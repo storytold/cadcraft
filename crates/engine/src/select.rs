@@ -2120,7 +2120,17 @@ fn locked_insert_text_contains(d: &Drawing, e: &Entity, view: PickView<'_>, p: V
             return false;
         }
         *left -= cost;
-        insert_text_outlines(d, &shown, ins, &ViewportBounds::new(view.frozen)).iter().any(|outline| point_in_polygon(outline, p))
+        let mut charge = |cost: usize| {
+            let ok = cost <= *left;
+            *left = left.saturating_sub(cost);
+            ok
+        };
+        let mut text_paid = false;
+        let mut charge_style = |d: &Drawing, name: &str| cadcraft_render::charge_text_style(d, name, &mut text_paid, |n| charge(n));
+        let Some(outlines) = insert_text_outlines_with(d, &shown, ins, &ViewportBounds::new(view.frozen), &mut charge_style) else {
+            return false;
+        };
+        outlines.iter().any(|outline| point_in_polygon(outline, p))
     })
 }
 
@@ -2140,6 +2150,7 @@ fn locked_in_text(d: &Drawing, e: &Entity, p: Vec2, view: PickView<'_>, work: &c
             *left = left.saturating_sub(cost);
             ok
         };
+        let mut text_paid = false;
         match &e.kind {
             // A dimension with a block (as AutoCAD saves them) is drawn from that block: its text is
             // the text there, not the text the dimension's own geometry would place.
@@ -2167,7 +2178,7 @@ fn locked_in_text(d: &Drawing, e: &Entity, p: Vec2, view: PickView<'_>, work: &c
                                     .saturating_mul(16)
                                     .saturating_add(t.contents.len().saturating_mul(16))
                                     .saturating_add(512);
-                                if !charge(cost) {
+                                if !charge(cost) || !cadcraft_render::charge_text_style(d, &t.style, &mut text_paid, |n| charge(n)) {
                                     return false;
                                 }
                                 if in_box(cadcraft_render::layout_mtext_entity(d, t).strokes.into_iter().flatten(), t.rotation, p) {
@@ -2180,7 +2191,7 @@ fn locked_in_text(d: &Drawing, e: &Entity, p: Vec2, view: PickView<'_>, work: &c
                                     .saturating_add(t.value.len().saturating_mul(16))
                                     .saturating_add(t.style.len().saturating_mul(16))
                                     .saturating_add(512);
-                                if !charge(cost) {
+                                if !charge(cost) || !cadcraft_render::charge_text_style(d, &t.style, &mut text_paid, |n| charge(n)) {
                                     return false;
                                 }
                                 // The box around the strokes the text draws, as ordinary selection
@@ -2206,7 +2217,7 @@ fn locked_in_text(d: &Drawing, e: &Entity, p: Vec2, view: PickView<'_>, work: &c
             EntityKind::MLeader(m) => match m.text.as_ref() {
                 Some(t) => {
                     let cost = cadcraft_doc::anno_work(e).saturating_mul(16).saturating_add(t.contents.len().saturating_mul(16)).saturating_add(512);
-                    if !charge(cost) {
+                    if !charge(cost) || !cadcraft_render::charge_text_style(d, &t.style, &mut text_paid, |n| charge(n)) {
                         return false;
                     }
                     in_box(cadcraft_render::layout_mtext_entity(d, t).strokes.into_iter().flatten(), t.rotation, p)
@@ -2307,9 +2318,21 @@ impl BlockTextWork {
 /// block's own shown text, the values of its constant attribute definitions and, the same way,
 /// the text of the block references nested in it, down to `MAX_BLOCK_DEPTH`.
 fn insert_text_outlines(d: &Drawing, e: &Entity, ins: &cadcraft_doc::Insert, view: &ViewportBounds<'_>) -> Vec<Vec<Vec2>> {
+    let mut charge = |_: &Drawing, _: &str| true;
+    insert_text_outlines_with(d, e, ins, view, &mut charge).unwrap_or_default()
+}
+
+/// [`insert_text_outlines`] with a charge before each text style is looked up or copied. `None`
+/// when that charge refuses, so a bounded caller never uses a partial list as a whole result.
+fn insert_text_outlines_with(
+    d: &Drawing,
+    e: &Entity,
+    ins: &cadcraft_doc::Insert,
+    view: &ViewportBounds<'_>,
+    charge: &mut dyn FnMut(&Drawing, &str) -> bool,
+) -> Option<Vec<Vec<Vec2>>> {
     let mut work = BlockTextWork { left: MAX_BLOCK_TEXT_WORK, boxes: std::collections::HashMap::new(), out: Vec::new() };
-    reference_text_outlines(d, ins, cadcraft_geom::Mat3::IDENTITY, (&e.common.layer, "0"), 0, view, &mut work);
-    work.out
+    reference_text_outlines(d, ins, cadcraft_geom::Mat3::IDENTITY, (&e.common.layer, "0"), 0, view, &mut work, charge).then_some(work.out)
 }
 
 /// Adds to `work.out` the text boxes of the block reference `ins`, drawn `depth` blocks down,
@@ -2326,11 +2349,12 @@ fn reference_text_outlines<'a>(
     depth: usize,
     view: &ViewportBounds<'_>,
     work: &mut BlockTextWork,
-) {
+    charge: &mut dyn FnMut(&Drawing, &str) -> bool,
+) -> bool {
     // The renderer's hit geometry already clips these glyphs. An unclipped synthetic box would
     // bring back text that the clip hides. Past the deepest level the renderer draws nothing.
     if ins.clip.as_ref().is_some_and(cadcraft_doc::ClipBoundary::active) || depth >= cadcraft_doc::MAX_BLOCK_DEPTH {
-        return;
+        return true;
     }
     // The attributes ATTDISP shows, as the renderer draws them.
     let attmode = d.header.i64("ATTMODE", 1);
@@ -2343,7 +2367,7 @@ fn reference_text_outlines<'a>(
     }
     for a in &ins.attribs {
         if !work.take() {
-            return;
+            return true;
         }
         let definition = definitions.get(&cadcraft_doc::TagKey(&a.tag));
         // Definition layer 0 inherits the reference's layer. An explicit layer 0 on the
@@ -2360,11 +2384,17 @@ fn reference_text_outlines<'a>(
             && definition.is_none_or(|common| common.visible)
             && d.layer(layer).is_none_or(cadcraft_doc::Layer::visible)
             && !view.frozen().iter().any(|name| name.eq_ignore_ascii_case(layer));
-        if let Some(o) = shown.then(|| attribute_box(d, a)).flatten() {
-            work.out.push(o.into_iter().map(|q| to.apply(q)).collect());
+        if shown {
+            let style = a.multiline.as_ref().map_or(a.text.style.as_str(), |m| m.mtext.style.as_str());
+            if !charge(d, style) {
+                return false;
+            }
+            if let Some(o) = attribute_box(d, a) {
+                work.out.push(o.into_iter().map(|q| to.apply(q)).collect());
+            }
         }
     }
-    let Some(blk) = block else { return };
+    let Some(blk) = block else { return true };
     // The shown text of the block, in block coordinates: its own TEXT and MTEXT, a constant
     // attribute definition's value unless the reference carries an attribute of that tag (then
     // that attribute is drawn instead, as the renderer does), and the nested references.
@@ -2392,21 +2422,38 @@ fn reference_text_outlines<'a>(
         }
         // Text set to match the layout's orientation is drawn upright, its stored rotation ignored.
         let upright = be.common.matches_layout_orientation();
-        let o = work.boxes.entry(std::ptr::from_ref::<Entity>(be)).or_insert_with(|| match &be.kind {
-            EntityKind::MText(t) if upright && t.rotation != 0.0 => mtext_box(d, &cadcraft_doc::MText { rotation: 0.0, ..t.clone() }),
-            EntityKind::Text(t) if upright && t.rotation != 0.0 => plain_text_box(d, &cadcraft_doc::Text { rotation: 0.0, ..t.clone() }),
-            EntityKind::MText(t) => mtext_box(d, t),
-            EntityKind::Text(t) => plain_text_box(d, t),
-            // A constant definition is drawn as text that keeps the definition's own properties,
-            // so one set to match the layout's orientation is drawn upright too.
-            EntityKind::AttDef(a) if upright => match a.multiline_text() {
-                Some(m) => mtext_box(d, &cadcraft_doc::MText { rotation: 0.0, ..m }),
-                None => plain_text_box(d, &cadcraft_doc::Text { rotation: 0.0, ..a.text.clone() }),
-            },
-            EntityKind::AttDef(a) => attribute_box(d, a),
-            _ => None,
-        });
-        boxes.extend(o.clone());
+        let key = std::ptr::from_ref::<Entity>(be);
+        if !work.boxes.contains_key(&key) {
+            let style = match &be.kind {
+                EntityKind::MText(t) => Some(t.style.as_str()),
+                EntityKind::Text(t) => Some(t.style.as_str()),
+                EntityKind::AttDef(a) => Some(a.multiline.as_ref().map_or(a.text.style.as_str(), |m| m.mtext.style.as_str())),
+                _ => None,
+            };
+            if let Some(style) = style
+                && !charge(d, style)
+            {
+                return false;
+            }
+            let o = match &be.kind {
+                EntityKind::MText(t) if upright && t.rotation != 0.0 => mtext_box(d, &cadcraft_doc::MText { rotation: 0.0, ..t.clone() }),
+                EntityKind::Text(t) if upright && t.rotation != 0.0 => plain_text_box(d, &cadcraft_doc::Text { rotation: 0.0, ..t.clone() }),
+                EntityKind::MText(t) => mtext_box(d, t),
+                EntityKind::Text(t) => plain_text_box(d, t),
+                // A constant definition is drawn as text that keeps the definition's own properties,
+                // so one set to match the layout's orientation is drawn upright too.
+                EntityKind::AttDef(a) if upright => match a.multiline_text() {
+                    Some(m) => mtext_box(d, &cadcraft_doc::MText { rotation: 0.0, ..m }),
+                    None => plain_text_box(d, &cadcraft_doc::Text { rotation: 0.0, ..a.text.clone() }),
+                },
+                EntityKind::AttDef(a) => attribute_box(d, a),
+                _ => None,
+            };
+            work.boxes.insert(key, o);
+        }
+        if let Some(o) = work.boxes.get(&key).and_then(Option::as_ref) {
+            boxes.push(o.clone());
+        }
     }
     // The boxes of every copy before any nested reference is entered, so the work a large nested
     // reference takes cannot leave out the block's own text in a later copy. A pass with nothing
@@ -2418,7 +2465,7 @@ fn reference_text_outlines<'a>(
             for o in &boxes {
                 // Each box placed is one unit of work.
                 if !work.take() {
-                    return;
+                    return true;
                 }
                 work.out.push(o.iter().map(|q| m.apply(*q)).collect());
             }
@@ -2430,12 +2477,15 @@ fn reference_text_outlines<'a>(
             for &(nested, inner) in &nested_refs {
                 // Each nested reference entered is one unit of work.
                 if !work.take() {
-                    return;
+                    return true;
                 }
-                reference_text_outlines(d, nested, m, (inner, layer), depth + 1, view, work);
+                if !reference_text_outlines(d, nested, m, (inner, layer), depth + 1, view, work, charge) {
+                    return false;
+                }
             }
         }
     }
+    true
 }
 
 /// The turned box around an attribute's (or attribute definition's) text, multiline or not.
@@ -4335,6 +4385,109 @@ mod tests {
         assert!(locked_distance(&d, e, p, 0.01, view, &facts, &spent) > 0.01, "a spent probe must not hit a label whose layout it cannot pay for");
         let funded = crate::image_lock::ProbeWork::new();
         assert_eq!(locked_distance(&d, e, p, 0.01, view, &facts, &funded), 0.0, "a funded probe keeps the label interior hit");
+    }
+
+    /// The dimension label fallback copies the drawing's text style to lay out a block label;
+    /// its style lookup and copy must be paid from the probe allowance before any layout runs.
+    #[test]
+    fn a_dimension_label_style_copy_is_charged_before_layout() {
+        let mut d = Drawing::new_metric();
+        d.text_styles.push(cadcraft_doc::TextStyle { name: "HEAVY".into(), big_font: "X".repeat(65_536), ..Default::default() });
+        let mut block = cadcraft_doc::Block::new("HEAVY_LABEL");
+        let mut locked = Common::default();
+        locked.set_image_position_locked(true);
+        block.entities.push(Entity {
+            handle: Handle(0x61),
+            common: locked,
+            kind: EntityKind::Image(Image {
+                insert: Vec3::new(20.0, 0.0, 0.0),
+                u: Vec3::new(1.0, 0.0, 0.0),
+                v: Vec3::new(0.0, 1.0, 0.0),
+                size: Vec2::new(4.0, 2.0),
+                ..Default::default()
+            }),
+        });
+        let mtext = cadcraft_doc::MText {
+            insert: Vec3::ZERO,
+            height: 4.0,
+            width: 0.0,
+            attach: 1,
+            rotation: 0.0,
+            style: "HEAVY".into(),
+            contents: "MMMM".into(),
+            line_spacing: 1.0,
+            line_spacing_exact: false,
+            columns: None,
+            background: None,
+        };
+        block.entities.push(Entity { handle: Handle(0x62), common: Common::default(), kind: EntityKind::MText(mtext.clone()) });
+        d.blocks.insert("HEAVY_LABEL".into(), std::sync::Arc::new(block));
+        let dm = cadcraft_doc::Dimension {
+            kind: cadcraft_doc::DimKind::Aligned,
+            defpt: Vec3::new(8.0, 6.0, 0.0),
+            text_mid: Vec3::new(4.0, 6.0, 0.0),
+            p13: Vec3::ZERO,
+            p14: Vec3::new(8.0, 0.0, 0.0),
+            p15: Vec3::ZERO,
+            p16: Vec3::ZERO,
+            text: String::new(),
+            style: "Standard".into(),
+            measurement: 8.0,
+            text_rotation: 0.0,
+            user_text_pos: false,
+            block: Some("HEAVY_LABEL".into()),
+            overrides: Default::default(),
+            assoc: Vec::new(),
+            marks: Default::default(),
+            insertion_point: Vec3::ZERO,
+        };
+        let h = d.add(&Space::Model, Common::default(), EntityKind::Dimension(dm)).unwrap();
+        let strokes = cadcraft_render::layout_mtext_entity(&d, &mtext).strokes;
+        let label = Bounds2::from_points(strokes.iter().flatten().copied());
+        let p = label.center();
+        let e = d.entity(h).unwrap();
+        let view = PickView::drawing();
+        let facts = crate::image_lock::facts(&d);
+        let tight = crate::image_lock::ProbeWork::new();
+        tight.with_remaining(|left| *left = 8_192);
+        assert!(locked_distance(&d, e, p, 0.01, view, &facts, &tight) > 0.01, "a style lookup past the allowance is refused before layout");
+        let funded = crate::image_lock::ProbeWork::new();
+        assert_eq!(locked_distance(&d, e, p, 0.01, view, &facts, &funded), 0.0, "a funded probe keeps the label hit");
+    }
+
+    /// The same style charge guards the block-reference attribute/text fallback.
+    #[test]
+    fn a_locked_insert_text_style_copy_is_charged_before_layout() {
+        let mut d = Drawing::new_metric();
+        d.text_styles.push(cadcraft_doc::TextStyle { name: "HEAVY".into(), big_font: "X".repeat(65_536), ..Default::default() });
+        let mut block = cadcraft_doc::Block::new("TEXT_ONLY");
+        let mtext = cadcraft_doc::MText {
+            insert: Vec3::ZERO,
+            height: 4.0,
+            width: 0.0,
+            attach: 1,
+            rotation: 0.0,
+            style: "HEAVY".into(),
+            contents: "MMMM".into(),
+            line_spacing: 1.0,
+            line_spacing_exact: false,
+            columns: None,
+            background: None,
+        };
+        block.entities.push(Entity { handle: Handle(0x71), common: Common::default(), kind: EntityKind::MText(mtext.clone()) });
+        d.blocks.insert("TEXT_ONLY".into(), std::sync::Arc::new(block));
+        let ins = d
+            .add(&Space::Model, Common::default(), EntityKind::Insert(cadcraft_doc::Insert { block: "TEXT_ONLY".into(), ..Default::default() }))
+            .unwrap();
+        let strokes = cadcraft_render::layout_mtext_entity(&d, &mtext).strokes;
+        let label = Bounds2::from_points(strokes.iter().flatten().copied());
+        let p = label.center();
+        let e = d.entity(ins).unwrap();
+        let work = crate::image_lock::ProbeWork::new();
+        work.with_remaining(|left| *left = 8_192);
+        assert!(!locked_insert_text_contains(&d, e, PickView::drawing(), p, &work), "a style lookup past the allowance is refused before layout");
+        let funded = crate::image_lock::ProbeWork::new();
+        assert!(locked_insert_text_contains(&d, e, PickView::drawing(), p, &funded), "a funded probe keeps the block text target");
     }
 
     #[test]

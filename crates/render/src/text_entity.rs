@@ -15,7 +15,7 @@ pub(crate) fn text_style(d: &Drawing, name: &str) -> cadcraft_doc::TextStyle {
 /// `table_paid` is the scan's flag, not one call's.
 ///
 /// This is [`super::table::charge_text_style`]'s shape. `charge` must not allocate.
-pub(crate) fn charge_text_style(d: &Drawing, name: &str, table_paid: &mut bool, mut charge: impl FnMut(usize) -> bool) -> bool {
+pub fn charge_text_style(d: &Drawing, name: &str, table_paid: &mut bool, mut charge: impl FnMut(usize) -> bool) -> bool {
     let whole_table = super::blocks::StyleCharges::whole(table_paid);
     let mut found = None;
     for ts in &d.text_styles {
