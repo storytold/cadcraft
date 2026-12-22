@@ -692,3 +692,25 @@ fn interactive_xy_refills_a_hatch_whose_boundary_a_prompt_edit_changed() {
         assert!((v.p.dist(Vec2::new(40., 0.)) - 7.).abs() < 1e-6);
     }
 }
+
+#[test]
+fn in_place_xy_refuses_to_unlink_a_hatch_whose_gap_would_open() {
+    let mut s = Session::new();
+    s.execute("setvar", &json!({"name":"HPGAPTOL","value":1})).unwrap();
+    for pts in [[[0.0, 0.0], [9.5, 0.0]], [[10.0, 0.0], [10.0, 10.0]], [[10.0, 10.0], [0.0, 10.0]], [[0.0, 10.0], [0.0, 0.5]]] {
+        s.execute("line", &json!({"points":pts})).unwrap();
+    }
+    let lines = all(&s);
+    s.execute("hatch", &json!({"points":[[5,5]],"associative":true,"pattern":"SOLID"})).unwrap();
+    let snapshot = |s: &Session| s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect::<Vec<_>>();
+    let linked = |s: &Session| s.doc().unwrap().model.iter().any(|e| matches!(&e.kind, EntityKind::Hatch(h) if h.associative));
+    assert!(linked(&s));
+    let before = snapshot(&s);
+    // The unselected hatch would lose its link: the gaps grow to 1.5 against a tolerance of 1.
+    assert!(s.execute("scale", &json!({"handles":lines,"base":[0,0],"x":3,"y":1})).is_err());
+    assert_eq!(snapshot(&s), before);
+    assert!(linked(&s));
+    // Gaps that stay within the tolerance keep the link.
+    s.execute("scale", &json!({"handles":lines,"base":[0,0],"x":1.2,"y":1})).unwrap();
+    assert!(linked(&s));
+}

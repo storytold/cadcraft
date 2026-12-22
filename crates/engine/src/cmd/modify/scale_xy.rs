@@ -174,6 +174,52 @@ fn check_conversion(d: &Drawing, curves: &HashSet<Handle>, edits: &HashMap<Handl
     Ok(())
 }
 
+// In place, the after-command pass retraces every associative hatch on the scaled
+// sources, the unselected ones too, and unlinks one whose boundary no longer encloses an
+// area. Run that pass on a preview first and refuse the edit instead of unlinking.
+fn check_hatches(before: &std::sync::Arc<Drawing>, handles: &[Handle], edits: &HashMap<Handle, EntityKind>, m: &Mat3, uid: u64) -> Result<()> {
+    let hatches = |d: &Drawing| -> Vec<(Handle, bool, bool)> {
+        let mut out = Vec::new();
+        for store in std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)) {
+            for e in store.iter() {
+                if let EntityKind::Hatch(h) = &e.kind {
+                    let on_scaled = h.loops.iter().flat_map(|l| &l.sources).any(|s| edits.contains_key(s));
+                    out.push((e.handle, h.associative, on_scaled));
+                }
+            }
+        }
+        out
+    };
+    let linked: Vec<Handle> = hatches(before).into_iter().filter(|&(_, assoc, on_scaled)| assoc && on_scaled).map(|(h, ..)| h).collect();
+    if linked.is_empty() {
+        return Ok(());
+    }
+    let mut preview = (**before).clone();
+    for h in handles {
+        preview.modify_entity(*h, |e| {
+            if let Some(k) = edits.get(h) {
+                e.kind = k.clone();
+            }
+            e.common.transform_moves(m);
+        })?;
+    }
+    let mut after = std::sync::Arc::new(preview);
+    let scale = crate::assoc::HatchScaleXY { before: before.clone(), uid, matrix: *m, sources: edits.clone() };
+    crate::cmd::hatch::refill_scaled(&mut after, before, &scale);
+    let unlinked: Vec<String> = linked
+        .iter()
+        .filter(|h| !matches!(after.entity(**h).map(|e| &e.kind), Some(EntityKind::Hatch(f)) if f.associative))
+        .map(|h| h.hex())
+        .collect();
+    if unlinked.is_empty() {
+        return Ok(());
+    }
+    Err(bad(
+        "scale",
+        format!("XY would unlink associative hatch {} because its boundary would no longer enclose an area. Use other factors.", unlinked.join(", ")),
+    ))
+}
+
 pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, copy: bool) -> Result<Value> {
     let (x, y) = (factor(x)?, factor(y)?);
     let frame = s.ucs();
@@ -269,6 +315,9 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
         handles.push(h);
     }
     let before = (!copy).then(|| std::sync::Arc::new(d.clone()));
+    if let Some(before) = &before {
+        check_hatches(before, &handles, &edits, &m, s.state()?.uid)?;
+    }
     let out = super::transform::edit_entities(s, &handles, copy, &[], |e| {
         if let Some(k) = edits.get(&e.handle) {
             e.kind = k.clone();
