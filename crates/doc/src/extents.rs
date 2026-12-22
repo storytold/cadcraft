@@ -593,8 +593,8 @@ fn blank(s: &str) -> bool {
     s.replace("\\~", " ").chars().all(char::is_whitespace)
 }
 
-/// Approximate box of an MTEXT, from its attachment point, width and line count, at the height
-/// it is laid out at ([`Drawing::mtext_height`]).
+/// Approximate box of an MTEXT, from its attachment point and its shown runs (each at its own inline
+/// height and width), at the height it is laid out at ([`Drawing::mtext_height`]).
 fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
     let sized;
     let t = match d.mtext_height(t) {
@@ -609,23 +609,27 @@ fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
     if cadcraft_geom::is_blank_mtext(&t.contents) {
         return Bounds2::EMPTY;
     }
-    let plain = cadcraft_geom::plain_mtext(&t.contents);
-    let lines = plain.split('\n').count().max(1);
-    let longest = plain.split('\n').map(|l| l.chars().count()).max().unwrap_or(1);
-    // The widest glyph's footprint per character — its advance plus the 1.6 gap, in cap
-    // heights ([`STROKE_ADV_MAX`] + 1.6, over the 6.0 cap height) — covers every glyph's
-    // ink: the widest stroke glyph ('m') plus its gap is over one cap-height, so the
-    // per-character estimate takes that footprint from the table's largest advance.
-    // Anything less cuts the widest glyphs out of the box, and spatial picking then
-    // rejects points on those strokes before testing glyph geometry.
-    let estimate = t.height * longest as f64 * ((STROKE_ADV_MAX + 1.6) / 6.0);
+    // Per shown character: the widest glyph's footprint, its advance plus the 1.6 gap, in cap
+    // heights ([`STROKE_ADV_MAX`] + 1.6, over the 6.0 cap height). It covers every glyph's ink:
+    // the widest stroke glyph ('m') plus its gap is over one cap-height, so anything less cuts the
+    // widest glyphs out of the box, and spatial picking then rejects points on those strokes
+    // before testing glyph geometry. Inline `\H` and `\W` codes scale the runs after them, as the
+    // layout does.
+    let cadcraft_geom::MTextSize { width: estimate, height: mut h, mut rise, mut fall } =
+        cadcraft_geom::mtext_size(&t.contents, t.height, (STROKE_ADV_MAX + 1.6) / 6.0, t.line_spacing, t.line_spacing_exact);
+    if t.width > 0.0 {
+        // The estimate does not wrap, so a wrapped text is never boxed shorter than one plain-height
+        // line per shown line, whatever heights its inline codes set.
+        let lines = cadcraft_geom::plain_mtext(&t.contents).split('\n').count().max(1);
+        h = h.max(t.height * 1.66 * lines as f64);
+    }
     // The wrap width only narrows the box: a garbage width must not stretch the drawing extents (#2465).
     let mut w = if t.width > 0.0 { t.width.min(estimate) } else { estimate };
-    let mut h = t.height * 1.66 * lines as f64;
     if let Some(c) = t.columns.as_ref().filter(|_| t.width > 0.0) {
         // Columns side by side, the text flowing down each in turn.
         w = c.total_width(t.width);
         h = if c.max_height() > 0.0 { c.max_height() } else { h };
+        (rise, fall) = (0.0, 0.0);
     }
     let (dx, dy) = match t.attach {
         2 | 5 | 8 => (-w / 2.0, 0.0),
@@ -638,8 +642,14 @@ fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
         _ => 0.0,
     };
     let o = t.insert.xy();
-    let pts = [Vec2::new(dx, top + dy), Vec2::new(dx + w, top + dy), Vec2::new(dx + w, top - h + dy), Vec2::new(dx, top - h + dy)]
-        .map(|p| o + p.rotate(t.rotation));
+    // Tall runs may rise above the block's top, and descenders and underlines fall below its bottom, without moving the attachment.
+    let pts = [
+        Vec2::new(dx, top + rise + dy),
+        Vec2::new(dx + w, top + rise + dy),
+        Vec2::new(dx + w, top - h - fall + dy),
+        Vec2::new(dx, top - h - fall + dy),
+    ]
+    .map(|p| o + p.rotate(t.rotation));
     Bounds2::from_points(pts)
 }
 
@@ -1045,7 +1055,8 @@ mod tests {
     fn mtext_without_width_is_measured_by_its_shown_text() {
         let plain = bounds(EntityKind::MText(mtext("AB", 0.0)));
         let coded = bounds(EntityKind::MText(mtext("{\\fArial|b0|i0|c0|p34;\\H0.8x;\\W0.9;AB}", 0.0)));
-        assert_eq!(coded, plain);
+        assert!((coded.width() - plain.width() * 0.8 * 0.9).abs() < 1e-9);
+        assert!((coded.height() - plain.height() * 0.8).abs() < 1e-9);
         let two_lines = bounds(EntityKind::MText(mtext("{\\fArial|b0;A}\\P{\\C1;B}", 0.0)));
         assert_eq!(two_lines.max.x, bounds(EntityKind::MText(mtext("A\\PB", 0.0))).max.x);
     }
@@ -1085,6 +1096,50 @@ mod tests {
         let back = bounds(EntityKind::Text(Text { backwards: true, upside_down: true, ..text(HAlign::Left, VAlign::Baseline) }));
         assert!(back.max.x <= 1e-9 && back.max.y <= 1e-9, "{back:?}");
         assert!((back.width() - plain.width()).abs() < 1e-9);
+    }
+
+    #[test]
+    fn mtext_extents_compound_relative_heights_and_restore_group_formats() {
+        let width = |contents: &str| bounds(EntityKind::MText(mtext(contents, 0.0))).width();
+        let half = width(r"\H0.5x;ABCD");
+        let quarter = width(r"\H0.5x;\H0.5x;ABCD");
+        let grouped = width(r"{\H0.5x;\H0.5x;AB}CD");
+        assert!(quarter < half && half < grouped && grouped < width("ABCD"));
+        let absolute = width(r"\H0.5;\H2;ABCD");
+        assert!(absolute > width(r"\H0.5;\H2x;ABCD") && absolute < width("ABCD"));
+        // The renderer clamps only relative heights: an absolute one below a million is used as written.
+        assert!(width(r"\H999999;ABCD") > width(r"\H999999x;ABCD"));
+    }
+    #[test]
+    fn mtext_extents_compound_widths_and_bound_formats() {
+        let width = |contents: &str| bounds(EntityKind::MText(mtext(contents, 0.0))).width();
+        let near = |actual: f64, expected: f64| assert!((actual - expected).abs() < 1e-8, "{actual} != {expected}");
+        let plain = width("ABCD");
+        near(width(r"\W0.5x;\W0.5X;ABCD"), plain * 0.25);
+        near(width(r"\W0.5;\W2;ABCD"), plain * 2.0);
+        near(width(r"{\W0.5;AB}CD"), plain * 0.75);
+        near(width(r"\W99x;\W99x;ABCD"), plain * 100.0);
+        near(width(r"\W0.02x;\W0.02x;ABCD"), plain * 0.01);
+        // Absolute heights are not clamped (the mtext helper's height is 2.5): the width scales with height / 2.5.
+        let relative = |actual: f64, expected: f64| assert!((actual - expected).abs() <= 1e-9 * expected, "{actual} != {expected}");
+        relative(width(r"\H999999;ABCD"), plain * 999_999.0 / 2.5);
+        relative(width(r"\H0.000001;ABCD"), plain * 0.000_001 / 2.5);
+        near(width(r"\HNaN;\W0;ABCD"), plain);
+    }
+
+    /// With no wrap width the box follows the inline height and width codes the renderer applies.
+    #[test]
+    fn mtext_without_width_scales_with_inline_height_and_width_codes() {
+        let sized = |contents: &str| EntityKind::MText(crate::MText { height: 1.0, ..mtext(contents, 0.0) });
+        let width = |contents: &str| bounds(sized(contents)).width();
+        let near = |actual: f64, expected: f64| assert!((actual - expected).abs() < 1e-8, "{actual} != {expected}");
+        let plain = width("mmmmmm");
+        assert!(plain > 0.0);
+        near(width(r"{\H2x;mmmmmm}"), plain * 2.0);
+        near(width(r"{\H3x;mmmmmm}"), plain * 3.0);
+        near(width(r"{\W2x;mmmmmm}"), plain * 2.0);
+        // Formatting without a shown character still takes no room.
+        assert_eq!(bounds(sized(r"{\H2x;\W2x;}")), Bounds2::EMPTY);
     }
 
     #[test]
