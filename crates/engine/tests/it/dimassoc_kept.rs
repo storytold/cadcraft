@@ -453,12 +453,12 @@ fn intersection_defaults_stay_with_the_secondary_path() -> TestResult {
 
 #[test]
 fn only_blank_endpoints_can_supply_missing_coordinates() -> TestResult {
-    for code in [10, 20] {
+    for omitted in [vec![10], vec![20], vec![10, 20]] {
         for snap in [1, 13] {
             let complete = blank_ends().replace("72\n1\n331\n52", &format!("72\n{snap}\n331\n52"));
             let input = edit_picks(&complete, |i, part| {
                 if i > 1 {
-                    part.retain(|t| t.code != code)
+                    part.retain(|t| !omitted.contains(&t.code))
                 }
             })?;
             check_points(&input, &complete)?;
@@ -483,6 +483,38 @@ fn incomplete_positions_drop_the_record_and_warn() -> TestResult {
             assert_eq!(body.iter().filter(|(code, _)| *code == 331).map(|(_, h)| h.as_str()).collect::<Vec<_>>(), ["52"]);
             assert!(body.iter().any(|(code, value)| *code == 90 && value == "2"));
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_partial_endpoint_cannot_invent_a_nonblank_position() -> TestResult {
+    for code in [10, 20] {
+        let input = edit_picks(&fixture::mixed(), |i, part| {
+            if i == 2 {
+                part.retain(|t| t.code != code);
+            }
+        })?;
+        let s = from_input(&input)?;
+        for path in OUTPUTS {
+            assert!(dimassoc_warning(s.doc()?, path).is_some_and(|note| note.contains("Lost imported links on 1 dimension(s) (DIMASSOC)")));
+            assert!(!output_record(&s, path)?.iter().any(|(code, value)| *code == 75 && value == "1"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn incomplete_midpoint_warns_even_when_the_standard_writer_can_encode_it() -> TestResult {
+    let src = fixture::source().replace("72\n8\n331\n50", "72\n2\n331\n50");
+    let input = edit_picks(&src, |i, part| {
+        if i == 1 {
+            part.retain(|t| t.code != 20)
+        }
+    })?;
+    let s = from_input(&input)?;
+    for path in OUTPUTS {
+        assert!(dimassoc_warning(s.doc()?, path).is_some_and(|note| note.contains("Lost imported links on 1 dimension(s) (DIMASSOC)")));
     }
     Ok(())
 }
