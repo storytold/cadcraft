@@ -358,6 +358,42 @@ fn without_xdata(s: &Session, path: &str) -> TestResult<cadcraft_doc::Drawing> {
 }
 
 #[test]
+fn reflected_arc_copy_keeps_the_physical_endpoint() -> TestResult {
+    use cadcraft_doc::AssocSnap::{End, Start};
+    use cadcraft_engine::geom::Vec2;
+    // The arc meets p14 at (10,20). Its other end is off the mirror axis.
+    for (angles, original, reflected) in [("50\n0\n51\n90\n", End, Start), ("50\n90\n51\n180\n", Start, End)] {
+        let arc = format!("0\nARC\n5\n52\n330\n1F\n100\nAcDbEntity\n8\n0\n100\nAcDbCircle\n10\n10\n20\n10\n30\n0\n40\n10\n100\nAcDbArc\n{angles}");
+        let mut input = fixture::mixed().replace(&fixture::line("52", "1F", 20.), &arc);
+        if original == Start {
+            input = input.replace("72\n1\n331\n52\n", "72\n13\n331\n52\n");
+        }
+        let mut s = from_input(&input)?;
+        assert!(s.doc()?.foreign.has_dimassoc(Handle(0x51)));
+        assert_eq!(dimension(s.doc()?, Handle(0x51))?.assoc[0].snap, original);
+        let r = s.execute("mirror", &json!({"handles":["50","51","52"],"p1":[0,0],"p2":[0,1],"erase":false}))?;
+        let copy = |i: usize| r["handles"][i].as_str().and_then(Handle::parse_hex).ok_or("missing copy");
+        let (dim, curve) = (copy(1)?, copy(2)?);
+        let dm = dimension(s.doc()?, dim)?;
+        assert_eq!(dm.assoc.len(), 1);
+        assert_eq!(dm.assoc[0].handle, curve);
+        assert_eq!(dm.assoc[0].snap, reflected);
+        assert!(dm.p14.xy().near(Vec2::new(-10., 20.), 1e-6));
+        s.execute("move", &json!({"handles":[curve.hex()],"delta":[3,4]}))?;
+        assert!(dimension(s.doc()?, dim)?.p14.xy().near(Vec2::new(-7., 24.), 1e-6));
+        assert_eq!(dimension(s.doc()?, Handle(0x51))?.assoc[0].snap, original);
+        for path in OUTPUTS {
+            let back = without_xdata(&s, path)?;
+            let dm = dimension(&back, dim)?;
+            assert_eq!(dm.assoc[0].handle, curve);
+            assert_eq!(dm.assoc[0].snap, reflected);
+            assert!(dm.p14.xy().near(Vec2::new(-7., 24.), 1e-6));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_stored_line_start_moved_to_zero_still_names_the_start() -> TestResult {
     // Some writers use code 1 for a line start with an explicit coordinate.
     let line = fixture::line("52", "1F", 20.);
