@@ -135,10 +135,11 @@ Only editable links follow their sources live. On save, a dependent last
 point that matches one editable link by source and snap follows that link.
 Other saved picks stay put. If a source changes and a saved pick no longer
 fits, the dimension can be out of date. Saving keeps the original reference
-and warns that the dimension was not updated. Sliding a line past a valid
-perpendicular foot is fine. An endpoint or midpoint must stay at that
-specific point. When the last point is known, the foot must still be
-perpendicular to it.
+and warns that the dimension was not updated. A perpendicular foot may
+lie on the line's extension after sliding or shortening the line. A
+nearest pick must stay on the segment. An endpoint or midpoint must stay
+at that specific point. When the last point is known, the line from it
+to the foot must still be perpendicular to the source.
 
 The check covers planar lines and numbered straight lightweight polyline
 edges (start, end, midpoint, nearest and perpendicular), points and circle

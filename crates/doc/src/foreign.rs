@@ -272,7 +272,7 @@ impl KeptDimAssoc {
         self.paths.iter().enumerate().any(|(i, path)| {
             let Some(pick) = &path.pick else { return false };
             let Some([a, b]) = path.geometry(d, st, pick.snap, pick.segment) else { return false };
-            let next = self.paths.get(i + 1).filter(|_| pick.has_last && pick.snap == 8);
+            let next = self.paths.get(i + 1).filter(|_| pick.has_last && matches!(pick.snap, 8 | 10));
             let changed_last = next.and_then(moved);
             let last = changed_last.or_else(|| Some(next?.pick.as_ref()?.at));
             let p = moved(path).unwrap_or(pick.at);
@@ -291,8 +291,8 @@ impl KeptDimAssoc {
                     let along = (p - a).dot(axis);
                     edge.len() <= tol
                         || (p - a).cross(axis).abs() > tol
-                        || along < -tol
-                        || along > edge.len() + tol
+                        // Perpendicular projects onto the line, nearest onto the segment.
+                        || (pick.snap == 10 && (along < -tol || along > edge.len() + tol))
                         || last.is_some_and(|q| (q - p).dot(axis).abs() > tol)
                 }
                 _ => false,
