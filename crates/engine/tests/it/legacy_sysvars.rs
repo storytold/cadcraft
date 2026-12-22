@@ -487,3 +487,21 @@ fn the_remembered_mode_is_not_a_variable_and_is_not_reported_lost() {
     let cmp = cadcraft_io::roundtrip::compare(&before, &after, &cadcraft_io::roundtrip::Options::default());
     assert!(!cmp.differences.iter().any(|d| d.place.contains("DIMASO")), "{:?}", cmp.differences.iter().map(|d| &d.place).collect::<Vec<_>>());
 }
+
+/// Choosing a dimension, multileader or table style that is already current changes nothing, so
+/// U still takes back the edit before it.
+#[test]
+fn choosing_the_current_style_keeps_the_previous_undo() {
+    for (command, params) in [
+        ("dimstyle.current", json!({ "name": "Standard" })),
+        ("mleaderstyle", json!({ "name": "Standard", "current": true })),
+        ("tablestyle", json!({ "name": "Standard", "current": true })),
+    ] {
+        let mut s = Session::new();
+        s.execute(command, &params).unwrap();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.execute(command, &params).unwrap();
+        s.execute("u", &json!({})).unwrap();
+        assert!(s.doc().unwrap().model.is_empty(), "Undo should remove the line after repeating {command}");
+    }
+}

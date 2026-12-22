@@ -842,8 +842,16 @@ fn run_dimstyle_list(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn run_dimstyle_current(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("dimstyle.current", "`name` is required"))?;
-    let d = s.doc_mut()?;
+    let d = s.doc()?;
     let n = d.dim_style(name).map(|t| t.name.clone()).ok_or_else(|| bad("dimstyle.current", format!("no dimension style `{name}`")))?;
+    // Choosing the style that is already current changes nothing; taking write access would add
+    // an empty Undo step. The header's spelling may differ, so compare the styles they name, and
+    // keep the sync when the header overrides differ from the style.
+    let current = d.dim_style(&d.header.str("DIMSTYLE", "Standard"));
+    if current.is_some_and(|st| st.name == n.as_str()) && d.dim_overrides().is_empty() {
+        return Ok(dimstyles_json(d));
+    }
+    let d = s.doc_mut()?;
     d.header.set_str("DIMSTYLE", &n);
     d.sync_dim_vars();
     Ok(dimstyles_json(d))
@@ -1066,7 +1074,34 @@ pub(super) fn dim_override(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(r)
 }
 
+/// Whether choosing or editing this table style would change the drawing. Choosing the current
+/// style with its values already stored changes nothing; taking write access would add an empty
+/// Undo step.
+fn tablestyle_would_change(d: &cadcraft_doc::Drawing, p: &Value) -> bool {
+    let Some(name) = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()) else { return false };
+    let Some(idx) = d.table_styles.iter().position(|t| t.name.eq_ignore_ascii_case(name)) else { return true };
+    if p.get("cellStyle").is_some_and(Value::is_object) {
+        return true;
+    }
+    let st = &d.table_styles[idx];
+    let changes_height = p.get("textHeight").and_then(Value::as_f64).filter(|h| h.is_finite() && *h > 0.0).is_some_and(|h| h != st.text_height);
+    let changes_margin = p.get("margin").and_then(Value::as_f64).filter(|h| h.is_finite() && *h >= 0.0).is_some_and(|m| m != st.margin);
+    let changes_title = p.get("title").and_then(Value::as_bool).is_some_and(|b| b != st.title);
+    let changes_header = p.get("header").and_then(Value::as_bool).is_some_and(|b| b != st.header);
+    if changes_height || changes_margin || changes_title || changes_header {
+        return true;
+    }
+    bool_or(p, "current", true) && d.table_styles.position_by_name(&d.header.str("CTABLESTYLE", "Standard")) != Some(idx)
+}
+
+fn tablestyles_json(d: &cadcraft_doc::Drawing) -> Value {
+    json!({ "current": d.header.str("CTABLESTYLE", "Standard"), "styles": serde_json::to_value(&d.table_styles).unwrap_or(Value::Null) })
+}
+
 fn run_tablestyle(s: &mut Session, p: &Value) -> Result<Value> {
+    if !tablestyle_would_change(s.doc()?, p) {
+        return Ok(tablestyles_json(s.doc()?));
+    }
     let d = s.doc_mut()?;
     if let Some(name) = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()) {
         let idx = match d.table_styles.iter().position(|t| t.name.eq_ignore_ascii_case(name)) {
@@ -1095,10 +1130,42 @@ fn run_tablestyle(s: &mut Session, p: &Value) -> Result<Value> {
             d.header.set_str("CTABLESTYLE", name);
         }
     }
-    Ok(json!({ "current": d.header.str("CTABLESTYLE", "Standard"), "styles": serde_json::to_value(&d.table_styles).unwrap_or(Value::Null) }))
+    Ok(tablestyles_json(d))
+}
+
+/// Whether choosing or editing this multileader style would change the drawing.
+fn mleaderstyle_would_change(d: &cadcraft_doc::Drawing, p: &Value) -> bool {
+    let Some(name) = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()) else { return false };
+    let Some(idx) = d.mleader_styles.iter().position(|t| t.name.eq_ignore_ascii_case(name)) else { return true };
+    let st = &d.mleader_styles[idx];
+    let num = |k: &str| p.get(k).and_then(Value::as_f64).filter(|h| h.is_finite() && *h >= 0.0);
+    if num("arrowSize").is_some_and(|v| v != st.arrow_size) {
+        return true;
+    }
+    if num("textHeight").filter(|v| *v > 0.0).is_some_and(|v| v != st.text_height) {
+        return true;
+    }
+    if num("landingGap").is_some_and(|v| v != st.landing_gap) || num("dogleg").is_some_and(|v| v != st.dogleg) {
+        return true;
+    }
+    if str_param(p, "textStyle").is_some_and(|t| t != st.text_style.as_str()) {
+        return true;
+    }
+    if p.get("annotative").and_then(Value::as_bool).is_some_and(|a| a != st.annotative) {
+        return true;
+    }
+    bool_or(p, "current", true)
+        && d.mleader_styles.iter().position(|t| t.name.eq_ignore_ascii_case(&d.header.str("CMLEADERSTYLE", "Standard"))) != Some(idx)
+}
+
+fn mleaderstyles_json(d: &cadcraft_doc::Drawing) -> Value {
+    json!({ "current": d.header.str("CMLEADERSTYLE", "Standard"), "styles": serde_json::to_value(&d.mleader_styles).unwrap_or(Value::Null) })
 }
 
 fn run_mleaderstyle(s: &mut Session, p: &Value) -> Result<Value> {
+    if !mleaderstyle_would_change(s.doc()?, p) {
+        return Ok(mleaderstyles_json(s.doc()?));
+    }
     let d = s.doc_mut()?;
     if let Some(name) = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()) {
         let idx = match d.mleader_styles.iter().position(|t| t.name.eq_ignore_ascii_case(name)) {
@@ -1133,7 +1200,7 @@ fn run_mleaderstyle(s: &mut Session, p: &Value) -> Result<Value> {
             d.header.set_str("CMLEADERSTYLE", name);
         }
     }
-    Ok(json!({ "current": d.header.str("CMLEADERSTYLE", "Standard"), "styles": serde_json::to_value(&d.mleader_styles).unwrap_or(Value::Null) }))
+    Ok(mleaderstyles_json(d))
 }
 
 fn run_ptype(s: &mut Session, p: &Value) -> Result<Value> {
