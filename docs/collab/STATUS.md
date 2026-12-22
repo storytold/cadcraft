@@ -1190,8 +1190,8 @@
    кадр снапшота в wire, ответ кабинета на commit, `Texts` для TEXT/ATTDEF,
    словарь кабинета на `craft-cloud`.
 2. PR #3937/#4091 — `MERGEABLE`/`CHANGES_REQUESTED` (2ez4gcx): #3937 docs
-   поверх кода `d80a45d2e` (§5.80), #4091 `8d28174e0`; форк-головы feat/truth
-   = docs-голова поверх `d80a45d2e`, fix `8d28174e0`, `.github` = форк-головы
+   поверх кода `d80a45d2e` (§5.81), #4091 `a39211d60`; форк-головы feat/truth
+   = docs-голова поверх `3ad1fc92f`, fix `a39211d60`, `.github` = форк-головы
    `d0b24ea08`/`f8047dc4f`. Единственный must-fix — `.github` = main:
    локальные коммиты `9200ee64`/`68b52e06`/`3f3389fc` готовы (гейт 8/8),
    пуш в форк отклонён workflow scope (§5.68); восстановление парковано —
@@ -1199,16 +1199,17 @@
    2026-12-24, не повторять. Нерезолвнутых тредов 0. #3935 `MERGED`
    2026-12-19 (`be81e900`). Держать `MERGEABLE`; новые треды CodeRabbit
    закрывать проверкой по коду, правкой с тестом, ответом и `resolve`.
-3. Гейты `agents` (§5.44 env): `cargo xtask ci` на `d80a45d2e` — 8/8 (nextest
-   8014 passed, 24 skipped) и на `8d28174e0` — 7/7 (7734 passed), §5.80;
+3. Гейты `agents` (§5.44 env): `cargo xtask ci` на `3ad1fc92f` — 8/8 (nextest
+   8143 passed, 24 skipped) и на `a39211d60` — 7/7 (7863 passed), §5.81;
    docs-only изменения полного гейта не требуют.
 4. Внешние ожидания (одной строкой): `storytold/craft-libs` #8139/#8201,
    #345 (`craft-crdt`), #8547 (`craft-structure`) OPEN — re-pin ждёт их
    мержа (пины `83724dbd` live и `85856141` cloud, оба storytold);
    approve/мерж #3937/#4091 — мейнтейнер.
 5. Следующий шаг — новый инкремент из очереди и RFC-0020; дрейф `main` —
-   merge-коммит `--no-ff` при сдвиге `origin/main` (сейчас `9980b3a98`,
-   behind 0), `.github` ветки остаётся как в форк-голове (ADR-0021 §2).
+   merge-коммит `--no-ff` при сдвиге `origin/main` (сейчас `e114cfc77`,
+   behind 0; `e80281a3b` #4308 — красный upstream-тест, ждёт фикса), `.github`
+   ветки остаётся как в форк-голове (ADR-0021 §2).
 
 
 ## 5.44 — 2026-12-13 — re-pin craft-libs на merge-коммит `83724dbd`
@@ -2129,6 +2130,35 @@
   nextest 8014 passed, 24 skipped, 0 failed; на `8d28174e0` — 7/7 (без
   collab-шага), nextest 7734 passed, 24 skipped, 0 failed; промежуточные
   `35e20df13`/`6b2f89733` — 8/8/7/7 (8014/7734).
+- Пуш в форк `copoka/cadcraft`: feat, `collab/integration` (truth, ff на docs
+  head), `fix/rename-cascade`; #3937/#4091 `MERGEABLE`/CHANGES_REQUESTED.
+  Восстановление `.github` веток к main парковано
+  (`cadcraft-3937-4091-restore-github-20261221`, blocked-platform, recheck
+  2026-12-24).
+
+## 5.81 — 2026-12-22 — дрейф `main` `e114cfc77` (+134) сведён в #3937 и #4091
+
+- `origin/main` ушёл с `9980b3a98` до `e114cfc77` (Merge #4069; 134 коммита,
+  58 файлов +6838/−416: SCALE XY, plot styles, spacemouse, hatch assoc и др.);
+  `.github`, пины `83724dbd`/`85856141` и `Cargo.toml`/`Cargo.lock` не
+  затронуты (diff vs форк-голов 0). `merge-tree --write-tree` rc=0 на обеих
+  ветках.
+- `feat/collab-adapter-cadcraft`: merge `--no-ff` `3ad1fc92f` (родители
+  `0069d7d1c`, `e114cfc77`); конфликтов нет, behind 0.
+- `fix/rename-cascade`: merge `--no-ff` `a39211d60` (родители `8d28174e0`,
+  `e114cfc77`); конфликтов нет, behind 0.
+- Гейт `agents` (env §5.44: `umask 022`, `CARGO_INCREMENTAL=0`,
+  `CARGO_BUILD_JOBS=4`, `CRAFT_FONTS_DIR=/home/markin/craft-fonts`,
+  `CRAFT_I18N_DIR=/home/markin/build/i18n-9fa32aec`): `cargo xtask ci` на
+  `3ad1fc92f` — 8/8 (fmt, clippy, test, collab, i18n, assets, layers, wasm),
+  nextest 8143 passed, 24 skipped, 0 failed; на `a39211d60` — 7/7 (без
+  collab-шага), nextest 7863 passed, 24 skipped, 0 failed.
+- Наблюдение по следующему сдвигу: `origin/main` уже ушёл до `e80281a3b`
+  (Merge #4308, SCALE XY +16), но там красный тест
+  `dimassoc_clearance::scaling_only_the_rectangle_carries_text_placed_at_one_annotation_scale`
+  — падает и на чистом `origin/main e80281a3b` на `agents`, а на `e114cfc77`
+  проходит; мерж остановлен на `e114cfc77`, следующий дрейф — после фикса
+  #4308 в upstream.
 - Пуш в форк `copoka/cadcraft`: feat, `collab/integration` (truth, ff на docs
   head), `fix/rename-cascade`; #3937/#4091 `MERGEABLE`/CHANGES_REQUESTED.
   Восстановление `.github` веток к main парковано
