@@ -112,6 +112,8 @@ fn hexes(hs: impl IntoIterator<Item = Handle>) -> Vec<String> {
 /// One level of a picked reference: a block, how its objects show in the drawing, and the
 /// reference inside it that leads to the next level (none at the last).
 struct Level {
+    /// The block's table key: its own name can be another spelling's.
+    key: String,
     block: Arc<Block>,
     to_world: Mat3,
     next: Option<Handle>,
@@ -145,7 +147,8 @@ fn unequal_scale() -> crate::EngineError {
 
 /// The levels from top reference `ins` down `path` (references inside the block definitions).
 fn levels(d: &Drawing, ins: &cadcraft_doc::Insert, path: &[Handle]) -> Result<Vec<Level>> {
-    let mut block = d.block(&ins.block).cloned().ok_or_else(|| bad("refedit", format!("block \"{}\" not found", ins.block)))?;
+    let entry = |name: &str| super::block_entry(d, name).map(|(key, block)| (key.clone(), block.clone()));
+    let (mut key, mut block) = entry(&ins.block).ok_or_else(|| bad("refedit", format!("block \"{}\" not found", ins.block)))?;
     if several(ins) {
         return Err(several_refused(&ins.block));
     }
@@ -160,7 +163,7 @@ fn levels(d: &Drawing, ins: &cadcraft_doc::Insert, path: &[Handle]) -> Result<Ve
     for h in path {
         let e = block.entities.get(*h).ok_or_else(|| bad("refedit", format!("object {} is not a reference in block \"{}\"", h.hex(), block.name)))?;
         let EntityKind::Insert(child) = &e.kind else { return Err(bad("refedit", format!("object {} is not a block reference", h.hex()))) };
-        let cb = d.block(&child.block).cloned().ok_or_else(|| bad("refedit", format!("block \"{}\" not found", child.block)))?;
+        let (child_key, cb) = entry(&child.block).ok_or_else(|| bad("refedit", format!("block \"{}\" not found", child.block)))?;
         if several(child) {
             return Err(several_refused(&cb.name));
         }
@@ -168,11 +171,11 @@ fn levels(d: &Drawing, ins: &cadcraft_doc::Insert, path: &[Handle]) -> Result<Ve
         if !editable_transform(&cm, child.scale.x, child.scale.y) {
             return Err(bad("refedit", format!("the nested reference to \"{}\" must be scaled equally in X and Y", cb.name)));
         }
-        out.push(Level { block, to_world: m, next: Some(*h) });
-        block = cb;
+        out.push(Level { key, block, to_world: m, next: Some(*h) });
+        (key, block) = (child_key, cb);
         m = cm;
     }
-    out.push(Level { block, to_world: m, next: None });
+    out.push(Level { key, block, to_world: m, next: None });
     Ok(out)
 }
 
@@ -386,9 +389,11 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
         (Some(Value::Array(a)), _) => {
             a.iter().map(|v| handle_value(v).ok_or_else(|| bad("refedit", format!("`path`: {v} is not an object handle")))).collect::<Result<_>>()?
         }
+        // The exact spelling first.
         (Some(Value::Null) | None, Some(n)) => level_list(d, ih)?
             .into_iter()
-            .find(|(path, name)| !path.is_empty() && name.eq_ignore_ascii_case(n))
+            .filter(|(path, name)| !path.is_empty() && name.eq_ignore_ascii_case(n))
+            .min_by_key(|(_, name)| name != n)
             .map(|(path, _)| path)
             .ok_or_else(|| bad("refedit", format!("no reference to \"{n}\" is nested in this one")))?,
         (Some(Value::Null) | None, None) => Vec::new(),
@@ -402,7 +407,7 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("refedit", format!("\"{}\" is generated geometry and can't be edited in place", blk.name)));
     }
     // An xref's block: where it is written back.
-    let xref = match xref_of(d, &blk.name) {
+    let xref = match xref_of(d, &edit.key) {
         Some((x, inner)) => {
             let (file, baseline) = xref_file(s, &x)?;
             let (src, read_as, head) = load::read_file(&file).map_err(|e| bad("refedit", format!("{}: {e}", file.display())))?;
@@ -451,7 +456,7 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
     s.refedit_instances += 1;
     let mut r = RefEdit {
         instance: s.refedit_instances,
-        block: blk.name.clone(),
+        block: edit.key.clone(),
         insert: ih,
         insert_was_visible: was_visible,
         space,
@@ -665,7 +670,10 @@ struct Written {
 /// Replace the block's objects by the working set (and move the drawing objects added to it
 /// into the block). Returns the number of objects the block has now.
 fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<usize> {
-    let (key, blk) = super::block_entry(nd, &r.block)
+    // The exact key: a block gone since must not send the edit to another spelling of its name.
+    let (key, blk) = nd
+        .blocks
+        .get_key_value(&r.block)
         .map(|(key, blk)| (key.clone(), blk.clone()))
         .ok_or_else(|| bad("refclose", format!("block \"{}\" is gone; use REFCLOSE Discard", r.block)))?;
     let inv = r.to_world.inverse().ok_or_else(|| bad("refclose", "the reference can't be inverted; use REFCLOSE Discard"))?;

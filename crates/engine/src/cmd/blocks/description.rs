@@ -8,6 +8,7 @@ use cadcraft_doc::Block;
 use serde_json::{Value, json};
 
 use super::bedit::selected_reference;
+use super::block_entry;
 use crate::cmd::{CommandSpec, bad, has_doc, str_param};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -24,7 +25,7 @@ pub(super) fn description_spec() -> CommandSpec {
 
 /// The block the Block Editor is editing, when it is open on a block (not on the drawing itself).
 fn edited_block(s: &Session) -> Option<String> {
-    s.state().ok()?.block_editor().filter(|n| !n.eq_ignore_ascii_case(crate::blockedit::CURRENT_DRAWING)).map(str::to_string)
+    s.state().ok()?.edited_key().map(str::to_string)
 }
 
 /// The block that a call without a name is about: the edited block, else the selected reference's.
@@ -32,32 +33,29 @@ fn default_block(s: &Session) -> Option<String> {
     edited_block(s).or_else(|| selected_reference(s))
 }
 
-/// Block `name` as the drawing spells it, when its description can be changed: while the Block
+/// The table key of block `name`, when its description can be changed: while the Block
 /// Editor edits a block, only that block's. The block the editor has started and not saved yet has
 /// no definition, and is named as the editor names it.
 fn check_block(s: &Session, name: &str) -> Result<String> {
     let name = name.trim();
-    if let Some(edited) = edited_block(s)
-        && !edited.eq_ignore_ascii_case(name)
-    {
+    if let Some(edited) = edited_block(s) {
+        if s.state()?.edits_block(name) {
+            return Ok(edited);
+        }
         return Err(bad(
             "blocks.description",
             format!("The Block Editor is editing \"{edited}\"; close it (BCLOSE) to change another block's description."),
         ));
     }
-    let d = s.doc()?;
-    match d.block(name) {
-        Some(b) if b.xref_path.is_some() => {
+    match block_entry(s.doc()?, name) {
+        Some((_, b)) if b.xref_path.is_some() => {
             Err(bad("blocks.description", format!("\"{}\" is an external reference; its description comes from its drawing.", b.name)))
         }
-        Some(b) if b.anonymous || b.name.starts_with('*') => {
+        Some((_, b)) if b.anonymous || b.name.starts_with('*') => {
             Err(bad("blocks.description", format!("\"{}\" is an anonymous block made by another object; it has no description to change.", b.name)))
         }
-        Some(b) => Ok(b.name.clone()),
-        None => match edited_block(s) {
-            Some(e) if e.eq_ignore_ascii_case(name) => Ok(e),
-            _ => Err(bad("blocks.description", format!("Block \"{name}\" not found."))),
-        },
+        Some((key, _)) => Ok(key.clone()),
+        None => Err(bad("blocks.description", format!("Block \"{name}\" not found."))),
     }
 }
 
@@ -76,7 +74,7 @@ pub(super) fn check_text(cmd: &str, text: &str) -> Result<()> {
 /// outside the editor (a block saved under a new name with BSAVEAS is not in the editor's tables).
 fn definition(s: &Session, name: &str) -> Option<Arc<Block>> {
     let st = s.state().ok()?;
-    st.doc.block(name).or_else(|| st.block_edit.as_ref().and_then(|be| be.host.doc.block(name))).cloned()
+    st.doc.blocks.get(name).or_else(|| st.block_edit.as_ref().and_then(|be| be.host.doc.blocks.get(name))).cloned()
 }
 
 /// The description of block `name` (as [`check_block`] gave it), or "" for one not yet saved.
@@ -89,8 +87,8 @@ fn set(s: &mut Session, name: &str, text: &str) -> Result<Value> {
     check_text("blocks.description", text)?;
     let outside = definition(s, name);
     let doc = s.doc_mut()?;
-    match doc.blocks.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(name)) {
-        Some((_, b)) => {
+    match doc.blocks.get_mut(name) {
+        Some(b) => {
             if b.description != text {
                 Arc::make_mut(b).description = text.to_string();
             }

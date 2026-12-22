@@ -70,6 +70,10 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
     if taken(&before, "block", key, &to) {
         return Err(bad("rename", format!("a block `{to}` already exists")));
     }
+    // REFCLOSE writes the file, then loads the xref again by the names the edit began with.
+    if before.refedit.as_ref().is_some_and(|r| r.xref.as_ref().is_some_and(|x| x.xref.eq_ignore_ascii_case(key) || r.block == *key)) {
+        return Err(bad("rename", format!("xref block `{key}` is being edited in place; finish with REFCLOSE first")));
+    }
     let d = s.doc_mut()?;
     let mut b = d.blocks.remove(key).ok_or_else(|| bad("rename", "no such block"))?;
     // Foreign records share a case-insensitive key. Keep it if a definition still uses it.
@@ -104,6 +108,12 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
                 }
             }
         }
+    }
+    // The block being edited in place: REFCLOSE saves it under its new name.
+    if let Some(r) = &mut d.refedit
+        && belongs(&r.block)
+    {
+        r.block.clone_from(&to);
     }
     if belongs(&d.header.str("INSNAME", "")) {
         d.header.set_str("INSNAME", &to);
