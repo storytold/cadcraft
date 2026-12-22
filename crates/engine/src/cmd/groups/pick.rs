@@ -59,7 +59,7 @@ pub(crate) fn expand(s: &Session, hs: Vec<Handle>) -> Vec<Handle> {
                 }
                 let Some(g) = d.groups.get(*gi) else { continue };
                 for m in &g.members {
-                    if store.get(*m).is_some_and(|e| crate::select::selectable(d, e, frozen)) && seen.insert(*m) {
+                    if store.get(*m).is_some_and(|e| crate::select::selectable(d, &space, e, frozen)) && seen.insert(*m) {
                         out.push(*m);
                     }
                 }
@@ -94,7 +94,7 @@ pub(crate) fn expand(s: &Session, hs: Vec<Handle>) -> Vec<Handle> {
                 }
             }
             for m in related {
-                if store.get(m).is_some_and(|e| crate::select::selectable(d, e, frozen)) && seen.insert(m) {
+                if store.get(m).is_some_and(|e| crate::select::selectable(d, &space, e, frozen)) && seen.insert(m) {
                     out.push(m);
                 }
             }

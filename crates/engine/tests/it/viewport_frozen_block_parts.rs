@@ -1380,7 +1380,7 @@ fn a_dimension_is_not_picked_on_text_that_is_not_drawn() {
 /// selectable. A pick or crossing selection on the empty edge finds nothing, even when the
 /// viewport also freezes the text layer.
 #[test]
-fn text_the_drawing_hides_keeps_no_room_in_a_dimensions_rectangle() {
+fn text_the_drawing_hides_leaves_the_dimension_line_pickable() {
     use cadcraft_engine::doc::Space;
     let (mut d, dim) = dimension_with_its_text_on_hidden();
     let through = ["Hidden".to_string()];
