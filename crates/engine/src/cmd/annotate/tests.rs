@@ -94,6 +94,52 @@ fn moving_the_line_keeps_a_free_continued_origin() {
 }
 
 #[test]
+fn multiple_linear_and_aligned_dimensions_keep_the_command_running() {
+    for id in ["dimlinear", "dimaligned"] {
+        let mut s = Session::new();
+        s.cmdline(id).unwrap();
+        s.cmdline("Multiple").unwrap();
+        for p in ["0,0", "10,0", "5,-2"] {
+            s.cmdline(p).unwrap();
+        }
+        assert!(s.running.is_some(), "{id} must continue after placing a dimension");
+        let first = s.last_dim.unwrap();
+        for p in ["20,5", "25,10", "22,13"] {
+            s.cmdline(p).unwrap();
+        }
+        assert!(s.running.is_some());
+        let second = s.last_dim.unwrap();
+        assert_ne!(first, second);
+        assert!(near(dim(&s, first).p13.xy(), Vec2::ZERO));
+        assert!(near(dim(&s, first).p14.xy(), Vec2::new(10.0, 0.0)));
+        let dm = dim(&s, second);
+        assert!(near(dm.p13.xy(), Vec2::new(20.0, 5.0)));
+        assert!(near(dm.p14.xy(), Vec2::new(25.0, 10.0)));
+        assert_eq!(matches!(dm.kind, DimKind::Aligned), id == "dimaligned");
+        s.cmdline("").unwrap();
+        assert!(s.running.is_none());
+        assert_eq!(s.doc().unwrap().model.len(), 2);
+        s.undo().unwrap();
+        assert!(s.doc().unwrap().model.is_empty());
+    }
+}
+
+#[test]
+fn multiple_dimensions_cancel_keeps_completed_dimensions() {
+    let mut s = Session::new();
+    s.cmdline("dimlinear").unwrap();
+    s.cmdline("Multiple").unwrap();
+    for p in ["0,0", "10,0", "5,-2", "20,0"] {
+        s.cmdline(p).unwrap();
+    }
+    let completed = s.last_dim.unwrap();
+    s.cancel();
+    assert!(s.running.is_none());
+    assert_eq!(s.doc().unwrap().model.len(), 1);
+    assert!(s.doc().unwrap().entity(completed).is_some());
+}
+
+#[test]
 fn interactive_dimlinear_select_object_is_associative() {
     let mut s = Session::new();
     s.cmdline("line 0,0 6,0").unwrap();
