@@ -699,6 +699,12 @@ mod tests {
         let mut st = LayerState::new("dup", vec![off, on], "");
         st.mask = LayerState::ON | 512;
         s.doc_mut().unwrap().layer_states.push(st);
+        // Walls starts on, which is also what the restore writes: turn it off first, so a restore
+        // that does nothing fails here.
+        s.execute("layer.set", &json!({ "name": "Walls", "on": false })).unwrap();
+        let d = s.doc().unwrap();
+        assert!(!d.layer("Walls").unwrap().on);
+        assert!(!super::state_is_applied(d, &d.layer_states[0]));
         s.execute("layerstate.restore", &json!({ "name": "dup" })).unwrap();
         let d = s.doc().unwrap();
         assert!(d.layer("Walls").unwrap().on);
