@@ -638,7 +638,11 @@ pub(crate) fn gather_in(
     let mut budget = MAX_BLOCK_LEAVES;
     for (e, known) in crate::select::candidates(d, space, ix, &probe.expand(aperture), true, false)? {
         // The ghost storey can be snapped to (and nothing else; it is not visible for selection).
-        if !(d.is_visible(e) || d.is_ghost(e)) || frozen.iter().any(|l| l.eq_ignore_ascii_case(&e.common.layer)) || Some(e.handle) == skip {
+        if !(d.is_visible(e) || d.is_ghost(e))
+            || crate::select::is_sheet_viewport(space, e)
+            || frozen.iter().any(|l| l.eq_ignore_ascii_case(&e.common.layer))
+            || Some(e.handle) == skip
+        {
             continue;
         }
         let inf = crate::select::is_infinite(e);
