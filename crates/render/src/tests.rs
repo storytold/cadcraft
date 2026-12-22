@@ -31,6 +31,52 @@ fn builds_lines_and_circles() {
 }
 
 #[test]
+fn unresolved_xref_insert_draws_its_path_as_text() {
+    // AutoCAD shows the stored path at the insertion point of an xref block it
+    // cannot find; an ordinary empty block draws nothing.
+    let mut d = Drawing::new_metric();
+    let mut blk = cadcraft_doc::Block::new("MYXREF");
+    blk.xref_path = Some("..\\xsections\\myxref.dwg".into());
+    blk.xref_status = cadcraft_doc::XrefStatus::NotFound;
+    d.blocks.insert("MYXREF".into(), std::sync::Arc::new(blk));
+    d.blocks.insert("EMPTY".into(), std::sync::Arc::new(cadcraft_doc::Block::new("EMPTY")));
+    d.add(
+        &Space::Model,
+        Common::default(),
+        EntityKind::Insert(cadcraft_doc::Insert { block: "MYXREF".into(), insert: Vec3::new(10.0, 20.0, 0.0), ..Default::default() }),
+    )
+    .unwrap();
+    d.add(
+        &Space::Model,
+        Common::default(),
+        EntityKind::Insert(cadcraft_doc::Insert { block: "EMPTY".into(), insert: Vec3::new(10.0, 60.0, 0.0), ..Default::default() }),
+    )
+    .unwrap();
+    let l = build(&d, &Space::Model, &Options::default());
+    assert!(l.prims.len() > 5, "placeholder text drawn: {} prims", l.prims.len());
+    assert!((l.bounds.min.x - 10.0).abs() < 1.0 && (l.bounds.min.y - 20.0).abs() < 1.0, "placeholder at the insert point: {:?}", l.bounds);
+    assert!(l.bounds.max.y < 40.0, "the empty block at y=60 drew nothing: {:?}", l.bounds);
+    // With a nonzero block base the label still lands on the insertion point.
+    {
+        let blk = std::sync::Arc::make_mut(d.blocks.get_mut("MYXREF").unwrap());
+        blk.base = Vec3::new(5.0, 5.0, 0.0);
+    }
+    let l = build(&d, &Space::Model, &Options::default());
+    assert!(
+        (l.bounds.min.x - 10.0).abs() < 1.0 && (l.bounds.min.y - 20.0).abs() < 1.0,
+        "label at the insert point with a nonzero base: {:?}",
+        l.bounds
+    );
+    // Unloaded: kept, but no label (and nothing else to draw).
+    {
+        let blk = std::sync::Arc::make_mut(d.blocks.get_mut("MYXREF").unwrap());
+        blk.xref_status = cadcraft_doc::XrefStatus::Unloaded;
+    }
+    let l = build(&d, &Space::Model, &Options::default());
+    assert!(l.prims.is_empty(), "unloaded xref draws no label: {} prims", l.prims.len());
+}
+
+#[test]
 fn linetype_dashes_line() {
     let mut d = sample();
     d.linetypes.extend(cadcraft_doc::library::standard_linetypes());
@@ -288,7 +334,8 @@ fn aligned_and_fit_text_extents_stay_near_the_drawn_text_at_the_cutoffs() {
     use cadcraft_doc::HAlign::{Aligned, Fit};
     // Wide letters over a span just where the fitted factor reaches the cutoff: the estimate says
     // the text is stretched, the fonts draw it unstretched, a million times wider than its span.
-    let (drawn, extents) = drawn_and_extents(Fit, "AAAAAAAAA", 1.0, 1.0, 8.12e-6);
+    // (3.8e-6 against the Hershey 'A' width puts the factor under the fonts' 1e-6 cutoff.)
+    let (drawn, extents) = drawn_and_extents(Fit, "AAAAAAAAA", 1.0, 1.0, 3.8e-6);
     assert!(drawn.width() > 1.0, "drawn unstretched: {drawn:?}");
     assert!(extents.width() > drawn.width() * 0.9, "drawn {drawn:?}, extents {extents:?}");
     // A narrow letter shrunk into a short span by Aligned stays about as tall as it was.
@@ -312,6 +359,9 @@ fn aligned_text_extents_hold_narrow_letters_stretched_over_a_long_span() {
         let (drawn, extents) = drawn_and_extents(cadcraft_doc::HAlign::Aligned, value, 1.0, 1.0, 20.0);
         assert!(drawn.height() > 1.0, "{value:?}: stretched taller than its own height: {drawn:?}");
         assert!(extents.max.y >= drawn.max.y - 1e-6, "{value:?}: drawn {drawn:?} above extents {extents:?}");
+        // The box spans from the tallest (narrowest-glyph) to the shortest (widest-glyph)
+        // fitted height: for a single wide letter that ratio is the font's own extreme
+        // (advances 2.6..7.45 grid units), about 2.9x, so the proportion bound is 5x.
         assert!(extents.height() < drawn.height() * 5.0, "{value:?}: drawn {drawn:?}, extents {extents:?}");
     }
 }
@@ -969,7 +1019,9 @@ fn a_decorated_linetype_in_a_nested_block_draws_where_only_its_text_shows() {
     for (name, own, inner, opts) in cases {
         for plotting in [false, true] {
             let points = |subject: Option<Common>| {
-                let (d, paper) = nested_subject(subject.map(|c| (c, line())), inner.clone(), 10.0, gas_layers);
+                // Width 12 (not 10): the Hershey 'G' inks a hair right of its
+                // origin, so at width 10 its strokes fall just past the window edge.
+                let (d, paper) = nested_subject(subject.map(|c| (c, line())), inner.clone(), 12.0, gas_layers);
                 viewport_point_count(&d, &paper, opts, plotting)
             };
             let without = points(None);
@@ -1243,10 +1295,12 @@ fn insert_built_within(
         list: DisplayList::default(),
         opts,
         plotting: false,
+        straight: false,
         styles: None,
         named: None,
         shared_budget: shared,
         transparency: 0,
+        own_transparency: 0,
         points: &points,
         max_points: MAX_DISPLAY_POINTS,
         prims: &prims,
@@ -1255,6 +1309,7 @@ fn insert_built_within(
         max_dashes: MAX_DASH_ELEMENTS,
         loops: &loops,
         fade: None,
+        ole_keys: Default::default(),
     };
     let window = Bounds2::from_points([Vec2::new(0.0, 0.0), Vec2::new(10.0, 10.0)]);
     let mut cull = Cull::new(d, window, &Mat3::IDENTITY);
@@ -1540,7 +1595,7 @@ fn viewport_decorated_linetypes_on_all_cores_match_one_thread() {
         let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::ZERO, b: Vec3::new(20.0, 0.0, 0.0) });
         let own = Common { linetype: "GAS".into(), ..Default::default() };
         let (mut d, paper) =
-            nested_subject(subject.then_some((own, line)), Common::default(), 10.0, |d: &mut Drawing| d.linetypes.push(gas_text_linetype()));
+            nested_subject(subject.then_some((own, line)), Common::default(), 12.0, |d: &mut Drawing| d.linetypes.push(gas_text_linetype()));
         // Enough model objects for the parallel path (screen builds), all outside the window.
         for i in 0..(2 * crate::pipeline::PARALLEL_CHUNK) {
             let x = 1000.0 + i as f64;
@@ -1636,6 +1691,7 @@ fn fixture_font_bytes() -> Vec<u8> {
         metrics: 2,                 // hmtx matches the two metrics hhea declares
         fs_type: 0,                 // any use
         ink_box: [0, 0, 1000, 700], // the ring's box; the 700-unit cap height is the unit scale
+        family: None,
     })
 }
 
@@ -1751,6 +1807,81 @@ fn truetype_mtext_and_dimension_text() {
     d.add(&Space::Model, Common::default(), EntityKind::Dimension(lin_dim())).unwrap();
     let l = build(&d, &Space::Model, &Options::default());
     assert!(l.prims.iter().filter(|p| p.kind == Kind::Tris).count() > 2, "arrows plus filled glyphs");
+}
+
+#[test]
+fn mtext_inline_bylayer_takes_the_layer_colour() {
+    // Blue MTEXT on a red layer: a `\C256;` (ByLayer) run is red, the rest blue (#3135).
+    let mut d = Drawing::new_imperial();
+    d.layers.push(cadcraft_doc::Layer { name: "Red".into(), color: Color::Index(1), ..Default::default() });
+    let mt = cadcraft_doc::MText {
+        insert: Vec3::ZERO,
+        height: 1.0,
+        width: 0.0,
+        attach: 1,
+        rotation: 0.0,
+        style: "Standard".into(),
+        contents: "{\\C256;A}B".into(),
+        line_spacing: 1.0,
+        line_spacing_exact: false,
+        columns: None,
+        background: None,
+    };
+    let common = Common { layer: "Red".into(), color: Color::Index(5), ..Common::default() };
+    d.add(&Space::Model, common, EntityKind::MText(mt)).unwrap();
+    let l = build(&d, &Space::Model, &Options::default());
+    let colours: Vec<Rgb> = l.prims.iter().map(|p| p.color).collect();
+    assert!(colours.contains(&Rgb(255, 0, 0)), "ByLayer run in the layer's red: {colours:?}");
+    assert!(colours.contains(&Rgb(0, 0, 255)), "plain run in the object's blue: {colours:?}");
+}
+
+fn bylayer_run_mtext() -> EntityKind {
+    EntityKind::MText(cadcraft_doc::MText {
+        insert: Vec3::ZERO,
+        height: 1.0,
+        width: 0.0,
+        attach: 1,
+        rotation: 0.0,
+        style: "Standard".into(),
+        contents: "{\\C256;A}B".into(),
+        line_spacing: 1.0,
+        line_spacing_exact: false,
+        columns: None,
+        background: None,
+    })
+}
+
+#[test]
+fn mtext_inline_bylayer_on_layer_0_in_a_block_takes_the_references_layer() {
+    // A blue MTEXT on layer 0 in a green block reference on a red layer: the `\C256;` run is red, not green.
+    let mut d = Drawing::new_imperial();
+    d.layers.push(cadcraft_doc::Layer { name: "Red".into(), color: Color::Index(1), ..Default::default() });
+    let mut blk = cadcraft_doc::Block::new("T");
+    blk.entities.push(block_entity(1, Common { color: Color::Index(5), ..Common::default() }, bylayer_run_mtext()));
+    d.blocks.insert("T".into(), std::sync::Arc::new(blk));
+    d.add(&Space::Model, Common { layer: "Red".into(), color: Color::Index(3), ..Common::default() }, insert_of("T")).unwrap();
+    let l = build(&d, &Space::Model, &Options::default());
+    let colours: Vec<Rgb> = l.prims.iter().map(|p| p.color).collect();
+    assert!(colours.contains(&Rgb(255, 0, 0)), "ByLayer run in the reference's red: {colours:?}");
+    assert!(!colours.contains(&Rgb(0, 255, 0)), "no run in the reference's own green: {colours:?}");
+    assert!(colours.contains(&Rgb(0, 0, 255)), "plain run in the object's blue: {colours:?}");
+}
+
+#[test]
+fn mtext_inline_bylayer_takes_a_viewports_layer_colour_override() {
+    // Seen through a viewport that shows layer Red in green, the `\C256;` run is green, not red.
+    let mut d = Drawing::new_imperial();
+    d.layers.push(cadcraft_doc::Layer { name: "Red".into(), color: Color::Index(1), ..Default::default() });
+    d.add(&Space::Model, Common { layer: "Red".into(), color: Color::Index(5), ..Common::default() }, bylayer_run_mtext()).unwrap();
+    let paper = Space::Paper("Layout1".into());
+    let mut view = vp(Vec2::new(5.0, 5.0), 20.0, 20.0, Vec2::ZERO, 20.0, 2);
+    view.layer_colors = vec![("Red".into(), Color::Index(3))];
+    d.add(&paper, Common::default(), EntityKind::Viewport(view)).unwrap();
+    let l = build(&d, &paper, &Options::default());
+    let colours: Vec<Rgb> = l.prims.iter().map(|p| p.color).collect();
+    assert!(colours.contains(&Rgb(0, 255, 0)), "ByLayer run in the viewport's green: {colours:?}");
+    assert!(!colours.contains(&Rgb(255, 0, 0)), "no run in the layer's own red: {colours:?}");
+    assert!(colours.contains(&Rgb(0, 0, 255)), "plain run in the object's blue: {colours:?}");
 }
 
 fn lin_dim() -> cadcraft_doc::Dimension {
@@ -2905,6 +3036,46 @@ fn rotated_and_reversed_copies_of_a_curved_loop_fill_once() {
 }
 
 #[test]
+fn ar_conc_shows_stones_and_dots_on_a_small_object() {
+    // #3140: AR-CONC at scale 1 drew a few strokes 2.4 long several units apart, so a 4x4 square
+    // came out nearly blank. It now draws small closed stones (triangles) and dots.
+    let h = pattern_hatch("AR-CONC", 1.0, (0.0, 0.0, 4.0, 4.0));
+    let runs = crate::hatch::pattern_lines(&Drawing::new_imperial(), &h, &loops_of(&h), 0.0, None);
+    let strokes: Vec<&Vec<Vec2>> = runs.iter().filter(|r| r.len() == 2).collect();
+    let dots = runs.iter().filter(|r| r.len() == 1).count();
+    assert!(strokes.len() >= 12 && dots >= 12, "{} strokes, {dots} dots", strokes.len());
+    assert!(strokes.iter().all(|r| (r[1] - r[0]).len() < 0.8), "{strokes:?}");
+    // Every stroke well inside the square meets two others end to end: each stone is closed.
+    let inner = Bounds2::new(Vec2::new(1.0, 1.0), Vec2::new(3.0, 3.0));
+    let ends: Vec<Vec2> = strokes.iter().flat_map(|r| [r[0], r[1]]).collect();
+    let mut checked = 0;
+    for r in strokes.iter().filter(|r| inner.contains(r[0]) && inner.contains(r[1])) {
+        for p in [r[0], r[1]] {
+            assert_eq!(ends.iter().filter(|q| (**q - p).len() < 1e-9).count(), 2, "{p:?}");
+        }
+        checked += 1;
+    }
+    assert!(checked >= 3, "{checked}");
+}
+
+#[test]
+fn ar_conc_stones_do_not_cross() {
+    // The stones sit side by side: no stroke crosses another at a point inside both.
+    let h = pattern_hatch("AR-CONC", 1.0, (0.0, 0.0, 16.0, 16.0));
+    let runs = crate::hatch::pattern_lines(&Drawing::new_imperial(), &h, &loops_of(&h), 0.0, None);
+    let strokes: Vec<&Vec<Vec2>> = runs.iter().filter(|r| r.len() == 2).collect();
+    assert!(strokes.len() >= 100, "{}", strokes.len());
+    let side = |p: Vec2, q: Vec2, r: Vec2| (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+    let crosses =
+        |s: &[Vec2], t: &[Vec2]| side(s[0], s[1], t[0]) * side(s[0], s[1], t[1]) < -1e-12 && side(t[0], t[1], s[0]) * side(t[0], t[1], s[1]) < -1e-12;
+    for (i, s) in strokes.iter().enumerate() {
+        for t in &strokes[i + 1..] {
+            assert!(!crosses(s, t), "{s:?} crosses {t:?}");
+        }
+    }
+}
+
+#[test]
 fn mtext_background_mask_emits_mask_before_text() {
     let mut d = Drawing::new_metric();
     d.add(
@@ -2973,8 +3144,21 @@ fn mtext_background_mask_emits_mask_before_text() {
         )
         .unwrap();
     let plain_list = build(&d2_plain, &Space::Model, &Options::default());
-    assert!((list2.bounds.width() - plain_list.bounds.width() - 2.0).abs() < 1e-6, "expected +2.0 width margin");
-    assert!((list2.bounds.height() - plain_list.bounds.height() - 2.0).abs() < 1e-6, "expected +2.0 height margin");
+    // The mask box is the layout block grown by the border offset, so it covers the
+    // drawn ink plus at least the offset on each side (the block can exceed the ink
+    // where a glyph inks short of its advance).
+    assert!(
+        list2.bounds.width() - plain_list.bounds.width() >= 2.0 - 1e-6,
+        "mask width margin: {} vs plain {}",
+        list2.bounds.width(),
+        plain_list.bounds.width()
+    );
+    assert!(
+        list2.bounds.height() - plain_list.bounds.height() >= 2.0 - 1e-6,
+        "mask height margin: {} vs plain {}",
+        list2.bounds.height(),
+        plain_list.bounds.height()
+    );
 }
 
 #[test]
@@ -4068,4 +4252,59 @@ fn leader_line_colour_override_colours_the_line_and_arrowhead() {
     assert_ne!(over, plain, "DIMCLRD override changes the colour");
     let by_block = serde_json::to_value(Color::ByBlock).unwrap();
     assert_eq!(colours(&leader_drawing(serde_json::json!({ "dimLineColor": by_block }))).0, plain, "ByBlock: the leader's own colour");
+}
+
+/// A mask draws with the object's own transparency, never with its locked layer's fade: on
+/// screen, a wipeout on a locked layer still hides what is under it.
+#[test]
+fn masks_on_locked_layers_keep_their_own_transparency() {
+    use cadcraft_doc::Transparency::{ByLayer, Percent};
+    let wipeout_on_locked = |own| {
+        let mut d = Drawing::new_imperial();
+        d.layers.push(cadcraft_doc::Layer { name: "Locked".into(), locked: true, ..Default::default() });
+        let common = Common { layer: "Locked".into(), transparency: own, ..Default::default() };
+        d.add(&Space::Model, common, EntityKind::Wipeout(cadcraft_doc::Wipeout { boundary: star(5) })).unwrap();
+        d
+    };
+    let mask = |l: &DisplayList| l.prims.iter().find(|p| p.kind == Kind::Mask).expect("a mask").transparency;
+    let frame = |l: &DisplayList| l.prims.iter().find(|p| p.kind != Kind::Mask).expect("a frame").transparency;
+    // The frame fades by LAYLOCKFADECTL (50); the opaque mask stays opaque, with transparency
+    // display off or on.
+    for opts in [on_screen(Options::default()), on_screen(with_transparency())] {
+        let l = build(&wipeout_on_locked(ByLayer), &Space::Model, &opts);
+        assert_eq!((mask(&l), frame(&l)), (0, 50));
+    }
+    // A 30 % wipeout keeps its own 30 % under the fade (opaque with transparency display off).
+    let d = wipeout_on_locked(Percent(30));
+    let l = build(&d, &Space::Model, &on_screen(with_transparency()));
+    assert_eq!((mask(&l), frame(&l)), (30, 50));
+    assert_eq!(mask(&build(&d, &Space::Model, &on_screen(Options::default()))), 0);
+}
+
+/// An MTEXT background mask draws with the text's own transparency, as a wipeout does.
+#[test]
+fn mtext_background_mask_takes_the_text_transparency() {
+    let mut d = Drawing::new_metric();
+    let common = Common { transparency: cadcraft_doc::Transparency::Percent(50), ..Default::default() };
+    d.add(
+        &Space::Model,
+        common,
+        EntityKind::MText(cadcraft_doc::MText {
+            insert: Vec3::ZERO,
+            height: 2.0,
+            width: 0.0,
+            attach: 1,
+            rotation: 0.0,
+            style: "Standard".into(),
+            contents: "ANCHOR".into(),
+            line_spacing: 1.0,
+            line_spacing_exact: false,
+            columns: None,
+            background: Some(cadcraft_doc::MTextBackground { mask: 2, color: None, scale: 1.5 }),
+        }),
+    )
+    .unwrap();
+    let mask = |o: &Options| build(&d, &Space::Model, o).prims.iter().find(|p| p.kind == Kind::Mask).expect("background mask").transparency;
+    assert_eq!(mask(&with_transparency()), 50);
+    assert_eq!(mask(&Options::default()), 0);
 }

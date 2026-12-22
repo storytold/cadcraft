@@ -227,6 +227,8 @@ pub(crate) const DIM_CODES: &[(&str, i32, K)] = &[
     ("textJust", 280, K::Int),
     ("tolZeroSuppression", 284, K::Int),
     ("altZeroSuppression", 285, K::Int),
+    ("altTolZeroTight", 286, K::Int),
+    ("userPositionedText", 288, K::Bool),
     ("textStyle", 340, K::TextStyle),
     ("arrowBlock", 342, K::Block),
     ("arrowBlock1", 343, K::Block),
@@ -530,13 +532,21 @@ fn xdata_list_body(body: &[Tag]) -> (usize, bool) {
     (body.len(), false)
 }
 
+/// The body of the first list `1000 <name>` `1002 {` … `1002 }` of an xdata run and whether a
+/// closing `1002 }` ended it. The name and opening brace are looked for together: a loose string
+/// that only reads `<name>` starts no list and does not hide a list after it.
+fn find_xdata_list<'a>(x: &'a [Tag], name: &str) -> Option<(&'a [Tag], bool)> {
+    let at = x.windows(2).position(|w| matches!(w, [n, open] if is_list_name(n, name) && is_brace(open, "{")))?;
+    let body = x.get(at + 2..)?;
+    let (len, closed) = xdata_list_body(body);
+    Some((body.get(..len)?, closed))
+}
+
 /// The groups inside the first list `1000 <name>` `1002 {` … `1002 }` of an xdata run (nested
 /// braces kept). The name and the opening brace are looked for together: a string that only
 /// reads `<name>`, with no brace after it, starts no list and does not hide a list after it.
 pub(crate) fn xdata_list<'a>(x: &'a [Tag], name: &str) -> &'a [Tag] {
-    let Some(at) = x.windows(2).position(|w| matches!(w, [n, open] if is_list_name(n, name) && is_brace(open, "{"))) else { return &[] };
-    let body = x.get(at + 2..).unwrap_or(&[]);
-    body.get(..xdata_list_body(body).0).unwrap_or(&[])
+    find_xdata_list(x, name).map_or(&[], |(body, _)| body)
 }
 
 /// Move the name strings held at brace depth `depth` or deeper from `held` to the end of `kept`,
@@ -788,6 +798,48 @@ pub(crate) fn read_arclen(tags: &[Tag]) -> Option<cadcraft_geom::Vec3> {
     let list = xdata_list(xdata(tags, APP), "ARCLEN");
     let g = |c: i32| list.iter().find(|t| t.code == c).map(Tag::f64).filter(|v| v.is_finite());
     Some(cadcraft_geom::Vec3::new(g(1010)?, g(1020)?, g(1030).unwrap_or(0.0)))
+}
+
+const TEXT_INSIDE_BEFORE_LIST: &str = "TIXBEFORE";
+
+/// The saved `DIMTIX` state from `DIMTEDIT` Left/Center/Right (`none`, `false`, or `true`) as
+/// CADCraft xdata (`1000 TIXBEFORE`, `1002 {`, `1000 <state>`, `1002 }`), written only while
+/// `textInside` is effectively overridden to `true`.
+pub(crate) fn text_inside_before_xdata(overrides: &serde_json::Map<String, Value>) -> Vec<Tag> {
+    let Some(before) = overrides.get(cadcraft_doc::Dimension::TEXT_INSIDE_BEFORE) else {
+        return Vec::new();
+    };
+    let is_inside = overrides.iter().rfind(|(k, _)| DimStyle::field_name(k) == Some("textInside")).and_then(|(_, v)| canonical("textInside", v))
+        == Some(Value::Bool(true));
+    if !is_inside {
+        return Vec::new();
+    }
+    let state = if before.is_null() {
+        "none"
+    } else {
+        match canonical("textInside", before).and_then(|v| v.as_bool()) {
+            Some(false) => "false",
+            Some(true) => "true",
+            None => return Vec::new(),
+        }
+    };
+    vec![Tag::s(1000, TEXT_INSIDE_BEFORE_LIST), Tag::s(1002, "{"), Tag::s(1000, state), Tag::s(1002, "}")]
+}
+
+/// The saved `DIMTIX` state written by [`text_inside_before_xdata`]; `None` when absent or
+/// damaged.
+pub(crate) fn read_text_inside_before(tags: &[Tag]) -> Option<Value> {
+    let (list, true) = find_xdata_list(xdata(tags, APP), TEXT_INSIDE_BEFORE_LIST)? else { return None };
+    let [t] = list else { return None };
+    if t.code != 1000 {
+        return None;
+    }
+    match t.str().as_str() {
+        "none" => Some(Value::Null),
+        "false" => Some(Value::Bool(false)),
+        "true" => Some(Value::Bool(true)),
+        _ => None,
+    }
 }
 
 /// A viewport's frozen layer names as CADCraft xdata: `1000 VPFROZEN`, `1002 {`, one `1000` per layer, `1002 }`.
@@ -1212,6 +1264,22 @@ mod tests {
         for (_, field) in cadcraft_doc::DIMVARS {
             assert!(dim_code(field).is_some(), "{field} has no DXF group code");
         }
+    }
+
+    /// 286/288 at the wire level: non-default values encode to the literal DXF
+    /// group codes and decode back, so a renumbered mapping cannot pass.
+    #[test]
+    fn dimvars_286_and_288_encode_to_literal_codes() {
+        let (code, kind) = dim_code("altTolZeroTight").unwrap();
+        assert_eq!(code, 286);
+        assert_eq!(encode(kind, &serde_json::json!(8), &|_| None, &|_| None, &|_| None), Some(DimVal::Int(8)));
+        assert_eq!(dim_field(286).map(|(f, _)| f), Some("altTolZeroTight"));
+        assert_eq!(canonical("altTolZeroTight", &serde_json::json!(8)), Some(serde_json::json!(8)));
+        let (code, kind) = dim_code("userPositionedText").unwrap();
+        assert_eq!(code, 288);
+        assert_eq!(encode(kind, &serde_json::json!(true), &|_| None, &|_| None, &|_| None), Some(DimVal::Int(1)));
+        assert_eq!(dim_field(288).map(|(f, _)| f), Some("userPositionedText"));
+        assert_eq!(canonical("userPositionedText", &serde_json::json!(true)), Some(serde_json::json!(true)));
     }
 
     #[test]
