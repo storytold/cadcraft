@@ -227,6 +227,8 @@ pub fn install_io() {
 fn services() -> Services {
     Services {
         pick_open: Some(Box::new(|| file_dialog(&Pick::Open).pick_file().map(|p| p.to_string_lossy().to_string()))),
+        // PDFIMPORT: PDF files first.
+        pick_pdf: Some(Box::new(|| file_dialog(&Pick::Pdf).pick_file().map(|p| p.to_string_lossy().to_string()))),
         pick_save: Some(Box::new(|name: &str| file_dialog(&Pick::Save(name.into())).save_file().map(|p| p.to_string_lossy().to_string()))),
         // macOS shows the dialogs as sheets (`sheet::start_pick`), set once the window exists.
         start_pick: None,
@@ -274,6 +276,7 @@ fn filters(pick: &Pick) -> Vec<(&'static str, Vec<&'static str>)> {
             (i18n::t("PDF files (PDF)"), vec!["pdf"]),
             (i18n::t("All files"), vec!["*"]),
         ],
+        Pick::Pdf => vec![(i18n::t("PDF files (PDF)"), vec!["pdf"]), (i18n::t("All files"), vec!["*"])],
         Pick::Save(name) => filters_for_save(name).iter().map(|(label, ext)| (i18n::t(label), vec![*ext])).collect(),
         Pick::Lisp(_) => vec![(i18n::t("AutoLISP (LSP)"), vec!["lsp"]), (i18n::t("All files"), vec!["*"])],
         Pick::Pgp(_) => vec![(i18n::t("Alias files (PGP)"), vec!["pgp"])],
@@ -924,6 +927,18 @@ fn first_drawing(app: &mut cadcraft_ui_egui::CadApp, defaults_error: Option<Stri
 mod tests {
     use super::{filters_for_save, follow_desktop, nightly_version_line, saved_window, version_string, window_options, without_tiny_window};
     use crate::renderer::STENCIL_BITS;
+
+    /// PDFIMPORT's dialog lists PDF files first and keeps All files; OPEN's keeps its drawing
+    /// types first, with PDF third.
+    #[test]
+    fn the_pdf_dialog_lists_pdf_files_first_and_open_keeps_its_types() {
+        use cadcraft_ui_egui::Pick;
+        let kinds = |pick: &Pick| super::filters(pick).into_iter().map(|(_, exts)| exts).collect::<Vec<_>>();
+        let pdf = kinds(&Pick::Pdf);
+        assert_eq!(pdf.first(), Some(&vec!["pdf"]));
+        assert_eq!(pdf.last(), Some(&vec!["*"]));
+        assert_eq!(kinds(&Pick::Open), [vec!["dwg", "dxf", "dwt"], vec!["svg", "svgz"], vec!["pdf"], vec!["*"]]);
+    }
 
     /// A Wayland desktop without the X11 libraries (libxkbcommon-x11 removed, or a package
     /// installed without its recommendations) crashed at startup: X11 was forced through XWayland
