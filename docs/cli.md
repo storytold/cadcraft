@@ -18,6 +18,7 @@ scripts and the JSON command forms in [customization.md](customization.md).
 | Usage errors | An unknown or repeated flag, a missing or malformed value (`--window`, `--view`, `--cmd` JSON, a sample name), flags that conflict (`--window` with `--view`) or that need another (`run --window` without `--export`) stop before any work, with exit 2. `--script`, `--script-file`, `--cmd` and `run`'s files repeat and run in command-line order. |
 | Outputs that replace an input | `convert IN OUT` and `run FILE… --save OUT` / `--export OUT` refuse an OUT that is the same file as an input (any spelling or symlink of it): usage error, exit 2, nothing opened or written. `--in-place` allows it. A save a script or `--cmd` runs is the engine's. |
 | Values starting with `-` | Written with `=`: `--window=-10,-10,10,10`, `--export=-plan.png`. |
+| SVG background | `--background white\|transparent` (and `PLOT` / `EXPORT`'s `background` option) controls the SVG page background only. `transparent` omits the full-page white rectangle; opaque drawing entities such as `WIPEOUT` still paint white as before. |
 | Paths | Read as given, including names that aren't valid Unicode. The engine opens files by text name, so such a name is reported as an error (exit 1) where a drawing is opened; an output takes any name whose extension is ASCII. |
 | Completions and man pages | The Linux packages install them. To generate them yourself: `cargo run -p cadcraft-cli --example man-and-completions -- <out-dir>`. |
 
@@ -40,9 +41,11 @@ One variable is not a flag fallback: **`CADCRAFT_CAP_HEIGHT`** pins the cap heig
 metric-compatible substitute font is scaled by, so text on a substitute keeps the size of the
 font it stands in for (`LiberationSans=715.8;LiberationSans-Bold=715.8`; each entry names the
 substitute's PostScript name and the cap height to give it, in font units at 1000 units per em —
-the cap height of the font it replaces, not the substitute's own; entries without a name or with
+the height of the "A" of the font it replaces, not the substitute's own; entries without a name or with
 a height below 1 or not finite are dropped). It is a packaging hook for installations whose
-substitutes lack the original's OS/2 cap height, and applies to every subcommand.
+substitutes lack the original's cap height, and applies to every subcommand. Without an entry, a
+TrueType text's height is the top of the outline of its font's "A", then
+the font's OS/2 cap height, then the height of its "H", then an estimate from the ascent.
 
 ## Not followed yet
 

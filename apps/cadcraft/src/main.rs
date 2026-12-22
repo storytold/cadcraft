@@ -1,13 +1,13 @@
 //! CADCraft desktop app.
 //!
-//! Usage: `cadcraft [--control <port>] [--sample] [--new-window] [files…]` (`cadcraft --help` lists the rest; see [`launch_args`])
+//! Usage: `cadcraft [--control <port>] [--defaults <file>] [--sample] [--new-window] [files…]` (`cadcraft --help` lists the rest; see [`launch_args`])
 //!
 //! `--control <port>` (or `CADCRAFT_CONTROL_PORT`) starts a localhost JSON-lines control server:
 //! `{"id":1,"method":"cmdline.input","params":{"text":"circle 0,0 5"}}` → `{"id":1,"ok":true,…}`.
 //! See `cadcraft_ui_egui::control` for the methods.
 //!
-//! `CADCRAFT_VSYNC=1` presents with vsync on Linux/BSD, where the default is the low-latency
-//! present mode (`CADCRAFT_VSYNC=0` selects that elsewhere); see `cadcraft_ui_egui::gpu::surface_config`.
+//! `CADCRAFT_VSYNC=1` presents with vsync on Windows and Linux/BSD, where the default is the
+//! low-latency present mode (`CADCRAFT_VSYNC=0` selects that on macOS); see `cadcraft_ui_egui::gpu::surface_config`.
 //!
 //! `log` records go to standard error and `<settings dir>/logs/cadcraft.log` (`RUST_LOG` sets the
 //! levels); see [`logging`]. The `CADCRAFT_*` variables are read once, at startup; see [`env`].
@@ -183,15 +183,30 @@ pub fn install_io() {
         write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
         plot: Some(|d, space, opts| cadcraft_io::plotter::plot(d, space, opts).map_err(|e| e.to_string())),
     });
+    // The same reader for a drawing opened in the background, which can be cancelled and shows
+    // how far it has got (#3830).
+    cadcraft_engine::cmd::file::set_controlled_read(|b, name, control| cadcraft_io::read_controlled(b, name, control).map_err(|e| e.to_string()));
     // The same writers, with what an image draws short of the drawing (dashed lines past the
     // dash limit), so EXPORT, SAVEAS and PLOT can say so.
     cadcraft_engine::cmd::file::set_noted_io(cadcraft_engine::cmd::file::NotedIo {
-        write: |d, name| cadcraft_io::write_framed_noted(d, name, None).map_err(|e| e.to_string()),
+        write: |d, name, background| {
+            let background = match background {
+                cadcraft_engine::cmd::file::ImageBackground::Transparent => cadcraft_io::svg::SvgBackground::Transparent,
+                cadcraft_engine::cmd::file::ImageBackground::White => cadcraft_io::svg::SvgBackground::White,
+            };
+            cadcraft_io::write_framed_noted_with_background(d, name, None, background).map_err(|e| e.to_string())
+        },
         plot: |d, space, opts| cadcraft_io::plotter::plot_noted(d, space, opts).map_err(|e| e.to_string()),
     });
     cadcraft_engine::cmd::file::set_image_decoder(|b| cadcraft_io::raster::decode(b).map_err(|e| e.to_string()));
     cadcraft_engine::cmd::file::set_write_as(|d, name, o| {
         cadcraft_io::write_with(d, name, &cadcraft_io::SaveOptions { version: o.version, binary: o.binary }).map_err(|e| e.to_string())
+    });
+    // System printers, through craft-print: CUPS on macOS and Linux, the spooler on Windows.
+    #[cfg(all(any(unix, windows), not(target_arch = "wasm32")))]
+    cadcraft_engine::cmd::plotters::set_system_printers(cadcraft_engine::cmd::plotters::SystemPrinters {
+        list: cadcraft_io::printers::printers,
+        print: |j| cadcraft_io::printers::print(j.printer, j.paper, j.copies, j.title, j.pdf),
     });
     cadcraft_engine::cmd::exchange::set_pdf_import(|bytes, options| cadcraft_io::pdf_read::read_json(bytes, options).map_err(|e| e.to_string()));
     // AutoLISP's entget, entmake and entmod see entities as DXF groups.
@@ -212,6 +227,12 @@ pub fn install_io() {
 fn services() -> Services {
     Services {
         pick_open: Some(Box::new(|| file_dialog(&Pick::Open).pick_file().map(|p| p.to_string_lossy().to_string()))),
+        pick_plot_style_open: Some(Box::new(|| file_dialog(&Pick::PlotStyleOpen).pick_file().map(|p| p.to_string_lossy().to_string()))),
+        pick_plot_style_save: Some(Box::new(|name: &str| {
+            file_dialog(&Pick::PlotStyleSave(name.into())).save_file().map(|p| p.to_string_lossy().to_string())
+        })),
+        // PDFIMPORT: PDF files first.
+        pick_pdf: Some(Box::new(|| file_dialog(&Pick::Pdf).pick_file().map(|p| p.to_string_lossy().to_string()))),
         pick_save: Some(Box::new(|name: &str| file_dialog(&Pick::Save(name.into())).save_file().map(|p| p.to_string_lossy().to_string()))),
         // macOS shows the dialogs as sheets (`sheet::start_pick`), set once the window exists.
         start_pick: None,
@@ -259,7 +280,11 @@ fn filters(pick: &Pick) -> Vec<(&'static str, Vec<&'static str>)> {
             (i18n::t("PDF files (PDF)"), vec!["pdf"]),
             (i18n::t("All files"), vec!["*"]),
         ],
+        Pick::Pdf => vec![(i18n::t("PDF files (PDF)"), vec!["pdf"]), (i18n::t("All files"), vec!["*"])],
         Pick::Save(name) => filters_for_save(name).iter().map(|(label, ext)| (i18n::t(label), vec![*ext])).collect(),
+        Pick::PlotStyleOpen | Pick::PlotStyleSave(_) => {
+            vec![(i18n::t("CADCraft plot styles (JSON)"), vec!["json"]), (i18n::t("All files"), vec!["*"])]
+        }
         Pick::Lisp(_) => vec![(i18n::t("AutoLISP (LSP)"), vec!["lsp"]), (i18n::t("All files"), vec!["*"])],
         Pick::Pgp(_) => vec![(i18n::t("Alias files (PGP)"), vec!["pgp"])],
     }
@@ -278,7 +303,7 @@ fn start_pick(ui: egui::Context) -> cadcraft_ui_egui::StartPick {
         let filters = filters(&pick);
         let spawned = std::thread::Builder::new().name("file-dialog".into()).spawn(move || {
             let dialog = file_dialog_with(&pick, &filters);
-            let picked = if matches!(pick, Pick::Save(_)) { dialog.save_file() } else { dialog.pick_file() };
+            let picked = if matches!(pick, Pick::Save(_) | Pick::PlotStyleSave(_)) { dialog.save_file() } else { dialog.pick_file() };
             done(picked.map(|p| p.to_string_lossy().to_string()));
             ui.request_repaint();
         });
@@ -298,7 +323,7 @@ fn file_dialog(pick: &Pick) -> rfd::FileDialog {
 fn file_dialog_with(pick: &Pick, filters: &[(&'static str, Vec<&'static str>)]) -> rfd::FileDialog {
     let dialog = filters.iter().fold(rfd::FileDialog::new(), |d, (label, exts)| d.add_filter(*label, exts));
     match pick {
-        Pick::Save(name) => dialog.set_file_name(name),
+        Pick::Save(name) | Pick::PlotStyleSave(name) => dialog.set_file_name(name),
         Pick::Lisp(dir) | Pick::Pgp(dir) if !dir.is_empty() => dialog.set_directory(dir),
         _ => dialog,
     }
@@ -556,6 +581,23 @@ fn set(v: Option<&std::ffi::OsStr>) -> bool {
     v.is_some_and(|v| !v.is_empty())
 }
 
+/// Leaves wgpu's check of indirect draw and dispatch arguments out of the window's instance, unless
+/// `WGPU_VALIDATION_INDIRECT_CALL` turns it on (any value but `0`, as for wgpu's other flags).
+/// Neither CADCraft nor egui issues indirect draws or dispatches, so the check only adds two compute
+/// pipelines that wgpu builds while it creates the device. The Metal compiler of older Intel Macs
+/// fails on them ("Compiler encountered an internal error") and the device is lost before the
+/// window opens (#2146, #1538). Without the check wgpu also stops capping the adapter's buffer size
+/// at 4 GiB, so the buffer limit asked for in `main` can be larger on Vulkan and Metal; DirectX 12
+/// and OpenGL adapters report just under 2 GiB either way. Code that adds an indirect draw or
+/// dispatch must bring the check back: without it, bad indirect arguments are undefined behaviour.
+fn skip_indirect_call_validation(options: &mut eframe::NativeOptions) {
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup {
+        let flags = &mut create.instance_descriptor.flags;
+        *flags = flags.difference(eframe::wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL).with_env();
+        log::info!("graphics: wgpu instance flags {flags:?}");
+    }
+}
+
 /// Parse CLI options (`--control`, `--sample`, files, `--version`), install logging and I/O hooks, build the services and app, and run eframe.
 fn main() -> eframe::Result {
     // A copy of this program started to read or write a DWG file does only that. It is started
@@ -565,6 +607,7 @@ fn main() -> eframe::Result {
     }
     let Some(arguments) = prepare_launch() else { return Ok(()) };
     cadcraft_io::dwg_worker::use_own_worker();
+    cadcraft_ui_egui::dialogs::set_build_version(built_version());
     // First, so every start-up record is captured; see `logging`.
     let logger = logging::install();
     // The update helper relaunches this binary after a self-update; it runs and exits here. A
@@ -584,7 +627,7 @@ fn main() -> eframe::Result {
     // standard error and exits 2 before the window opens.
     let launch = launch_args::parse(launch_args::command(), arguments).unwrap_or_else(|e| e.exit());
     let vars = env::Env::read();
-    let (control_port, sample, files) = (launch.control, launch.sample, launch.files);
+    let (control_port, sample, files, defaults) = (launch.control, launch.sample, launch.files, launch.defaults);
     // A nightly launch accepts no control server: the inherited CADCRAFT_CONTROL_PORT and the
     // Launcher's agent link belong to the stable app, and a second unauthenticated surface over
     // the nightly profile is not part of the protocol.
@@ -608,9 +651,11 @@ fn main() -> eframe::Result {
             }
         }
     }
-    // A launch that only names files hands them to the CADCraft already running and exits.
+    // A launch that only names files hands them to the CADCraft already running and exits. One with
+    // `--defaults` opens them in a window of its own: the running one would take the files but never
+    // read the defaults file, and the launch would exit without checking it.
     let handed = single_instance::absolute(&files);
-    let may_hand_off = handed.is_some() && !launch.new_window && !files.is_empty() && control_port.is_none() && !sample;
+    let may_hand_off = handed.is_some() && !launch.new_window && !files.is_empty() && control_port.is_none() && !sample && defaults.is_none();
     let instance = match single_instance::claim(handed.as_deref().unwrap_or_default(), may_hand_off, launch_profile::current().root()) {
         single_instance::Claim::HandedOff => return Ok(()),
         single_instance::Claim::Primary(server) => Some(server),
@@ -646,7 +691,7 @@ fn main() -> eframe::Result {
     if let Some(list) = &vars.font_fallback {
         cadcraft_engine::fonts::ttf::set_fallback_fonts(list);
     }
-    let surface = cadcraft_ui_egui::gpu::surface_config(vars.vsync, cfg!(all(unix, not(target_os = "macos"))));
+    let surface = cadcraft_ui_egui::gpu::surface_config(vars.vsync, cfg!(any(windows, all(unix, not(target_os = "macos")))));
     // winit runs natively on a Wayland desktop: sharp at fractional scales, with working input
     // methods, and file drops from the file manager through storytold/winit's W15 patch.
     // CADCRAFT_X11=1 runs through XWayland instead, as a fallback where the native backend
@@ -667,8 +712,9 @@ fn main() -> eframe::Result {
         .clone()
         .or_else(|| std::env::var_os("CADCRAFT_CONFIG_DIR").and_then(|_| vars.config_dir.as_ref().map(|d| d.join("app.ron"))));
     let mut options = eframe::NativeOptions {
-        // The crosshair is drawn by the app: present without a queue on Linux/BSD, where X11
-        // swapchains hold two frames back under vsync (`CADCRAFT_VSYNC=1` restores vsync).
+        // The crosshair is drawn by the app: present without a vsync queue on Windows and Linux/BSD
+        // (X11 swapchains hold two frames back; DX12 FIFO makes each input wait a whole vblank),
+        // `CADCRAFT_VSYNC=1` restores vsync.
         wgpu_options: eframe::egui_wgpu::WgpuConfiguration::default().with_surface_config(surface),
         persistence_path: persistence_path.clone(),
         ..window_options(restores_window(persistence_path.as_deref()), renderer::STENCIL_BITS, frame.as_ref())
@@ -679,14 +725,17 @@ fn main() -> eframe::Result {
     // Before eframe creates the wgpu instance: default Windows to DirectX 12 with FXC (see graphics.rs).
     #[cfg(target_os = "windows")]
     graphics::configure(&mut options, eframe::wgpu::Backends::from_env(), eframe::wgpu::Dx12Compiler::from_env());
+    skip_indirect_call_validation(&mut options);
     // Command previews (COPY, MOVE...) of large selections are tessellated by egui, whose index
     // buffer outgrew wgpu's default 256 MiB cap; the validation error is fatal. Ask for what the
     // adapter actually supports.
+    // Ask the adapter for no limit beyond what it reports, and for its largest buffers (see
+    // renderer::device_limits).
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup {
         let base = std::sync::Arc::clone(&create.device_descriptor);
         create.device_descriptor = std::sync::Arc::new(move |adapter| {
             let mut d = base(adapter);
-            d.required_limits.max_buffer_size = d.required_limits.max_buffer_size.max(adapter.limits().max_buffer_size);
+            d.required_limits = renderer::device_limits(d.required_limits, &adapter.limits());
             d
         });
     }
@@ -760,6 +809,22 @@ fn main() -> eframe::Result {
             if let Some(profile) = cc.storage.and_then(|s| s.get_string(cadcraft_ui_egui::options::PROFILE_KEY)) {
                 app.load_profile(&profile);
             }
+            // `--defaults FILE`: the shared shortcut's settings win over the saved profile. A bad
+            // file sets nothing, says why in the status line and the log, and the app still starts.
+            // The status line holds one message, so the first drawing's own problem must not hide this.
+            let mut defaults_error = None;
+            if let Some(path) = &defaults {
+                match cadcraft_engine::launch_defaults::load(&mut app.session, path) {
+                    Ok(names) => log::info!("defaults {}: set {}", path.display(), names.join(", ")),
+                    Err(e) => {
+                        log::warn!("defaults {e}");
+                        app.set_status(e.clone());
+                        // A drawing that fails to open later replaces the status line; the history keeps this.
+                        app.session.echo(e.clone());
+                        defaults_error = Some(e);
+                    }
+                }
+            }
             if let Some(prefs) = cc.storage.and_then(|s| s.get_string(cadcraft_ui_egui::PREFS_KEY)) {
                 app.load_prefs(&prefs);
             }
@@ -809,11 +874,7 @@ fn main() -> eframe::Result {
                 apple_events::poll(&inbox, &mut app, &cc.egui_ctx);
                 inbox
             };
-            if app.session.docs.is_empty() {
-                // In the units the profile asks for (MEASUREINIT, restored above).
-                let metric = app.session.settings.measureinit;
-                app.session.new_drawing(metric);
-            }
+            first_drawing(&mut app, defaults_error.take());
             if let Some(server) = &instance {
                 let ctx = cc.egui_ctx.clone();
                 server.set_wake(move || ctx.request_repaint());
@@ -846,10 +907,46 @@ fn main() -> eframe::Result {
     result
 }
 
+/// The drawing a start with no file of its own opens on.
+///
+/// From the default template when the profile names one (QNEWTEMPLATE, restored before this), and
+/// a template that cannot be read leaves a blank drawing and says why. While a file named on the
+/// launch line is still being read, no template is read first: a slow template (a network path)
+/// would keep the window from appearing, and the file is the drawing the launch asked for. The
+/// blank drawing in the units the profile asks for (MEASUREINIT) stands in until it arrives.
+fn first_drawing(app: &mut cadcraft_ui_egui::CadApp, defaults_error: Option<String>) {
+    if app.session.docs.is_empty()
+        && !app.opening.busy()
+        && let Err(e) = app.session.execute("new", &serde_json::json!({}))
+    {
+        // The status line holds one message: the defaults file's own problem is kept in it.
+        app.set_status(match defaults_error {
+            Some(first) => format!("{first}; {e}"),
+            None => e.to_string(),
+        });
+    }
+    if app.session.docs.is_empty() {
+        let metric = app.session.settings.measureinit;
+        app.session.new_drawing(metric);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{filters_for_save, follow_desktop, nightly_version_line, saved_window, version_string, window_options, without_tiny_window};
     use crate::renderer::STENCIL_BITS;
+
+    /// PDFIMPORT's dialog lists PDF files first and keeps All files; OPEN's keeps its drawing
+    /// types first, with PDF third.
+    #[test]
+    fn the_pdf_dialog_lists_pdf_files_first_and_open_keeps_its_types() {
+        use cadcraft_ui_egui::Pick;
+        let kinds = |pick: &Pick| super::filters(pick).into_iter().map(|(_, exts)| exts).collect::<Vec<_>>();
+        let pdf = kinds(&Pick::Pdf);
+        assert_eq!(pdf.first(), Some(&vec!["pdf"]));
+        assert_eq!(pdf.last(), Some(&vec!["*"]));
+        assert_eq!(kinds(&Pick::Open), [vec!["dwg", "dxf", "dwt"], vec!["svg", "svgz"], vec!["pdf"], vec!["*"]]);
+    }
 
     /// A Wayland desktop without the X11 libraries (libxkbcommon-x11 removed, or a package
     /// installed without its recommendations) crashed at startup: X11 was forced through XWayland
@@ -921,7 +1018,7 @@ mod tests {
     fn the_stencil_buffer_follows_cadcraft_stencil() {
         let stencils = |value: Option<&str>| {
             let vars = crate::env::Env::from_vars(|k| (k == "CADCRAFT_STENCIL").then_some(value).flatten().map(Into::into));
-            let attempts = crate::renderer::attempts(eframe::wgpu::Backends::DX12, false, vars.stencil);
+            let attempts = crate::renderer::attempts(eframe::wgpu::Backends::DX12, eframe::wgpu::Backends::all(), false, vars.stencil);
             attempts.iter().map(|a| a.stencil).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>()
         };
         for off in ["0", "no", "NO", "false", "False", " 0 "] {
@@ -933,7 +1030,10 @@ mod tests {
         for unset in [None, Some(""), Some("8"), Some("maybe")] {
             assert_eq!(stencils(unset), [false, true], "{unset:?}");
             let vars = crate::env::Env::from_vars(|k| (k == "CADCRAFT_STENCIL").then_some(unset).flatten().map(Into::into));
-            assert!(crate::renderer::attempts(eframe::wgpu::Backends::DX12, false, vars.stencil)[0].stencil, "{unset:?}: the first has one");
+            assert!(
+                crate::renderer::attempts(eframe::wgpu::Backends::DX12, eframe::wgpu::Backends::all(), false, vars.stencil)[0].stencil,
+                "{unset:?}: the first has one"
+            );
         }
     }
 
@@ -995,6 +1095,26 @@ mod tests {
         follow_desktop(&mut raw, None);
         assert_eq!(raw.system_theme, None);
     }
+
+    /// The window's wgpu instance leaves out the indirect-call check unless
+    /// `WGPU_VALIDATION_INDIRECT_CALL` turns it on (wgpu's own rule, asked through an empty set),
+    /// and keeps every other flag eframe chose.
+    #[test]
+    fn the_window_skips_indirect_call_validation_unless_asked() {
+        use eframe::egui_wgpu::WgpuSetup;
+        use eframe::wgpu::InstanceFlags;
+        let flags = |options: &eframe::NativeOptions| match &options.wgpu_options.wgpu_setup {
+            WgpuSetup::CreateNew(create) => create.instance_descriptor.flags,
+            WgpuSetup::Existing(_) => panic!("eframe creates its own wgpu setup"),
+        };
+        let mut options = eframe::NativeOptions::default();
+        let before = flags(&options);
+        super::skip_indirect_call_validation(&mut options);
+        let after = flags(&options);
+        let asked = InstanceFlags::empty().with_env().contains(InstanceFlags::VALIDATION_INDIRECT_CALL);
+        assert_eq!(after.contains(InstanceFlags::VALIDATION_INDIRECT_CALL), asked, "{before:?} -> {after:?}");
+        assert_eq!(after - InstanceFlags::VALIDATION_INDIRECT_CALL, before - InstanceFlags::VALIDATION_INDIRECT_CALL);
+    }
 }
 
 #[cfg(test)]
@@ -1008,5 +1128,37 @@ mod refusal_dialog_tests {
         assert!(!refusal_dialog(BuildFlavor::NightlyV1, true, true), "macOS has no run loop yet: the modal would hang");
         assert!(!refusal_dialog(BuildFlavor::NightlyV1, false, false), "a headless session has no box");
         assert!(!refusal_dialog(BuildFlavor::Stable, true, false), "only a nightly refusal explains itself in a box");
+    }
+}
+
+#[cfg(test)]
+mod first_drawing_tests {
+    use super::first_drawing;
+    use cadcraft_engine::Session;
+    use cadcraft_ui_egui::{CadApp, Services};
+
+    /// A template that cannot be read, whichever way it is reached: it says so only if NEW tried it.
+    fn app_with_a_missing_template() -> CadApp {
+        let mut app = CadApp::new(Session::empty(), Services::default());
+        app.session.settings.qnewtemplate = "no-such-folder/missing.dwt".into();
+        app
+    }
+
+    #[test]
+    fn a_start_with_a_file_to_open_does_not_read_the_template_first() {
+        let mut app = app_with_a_missing_template();
+        app.open_path(std::path::Path::new("no-such-folder/launch.dwg"));
+        assert!(app.opening.busy(), "the launch file is being read");
+        first_drawing(&mut app, None);
+        assert_eq!(app.session.docs.len(), 1, "a blank drawing stands in until the file arrives");
+        assert!(app.status.is_none(), "the template was not tried: {:?}", app.status);
+    }
+
+    #[test]
+    fn a_start_with_no_file_still_begins_from_the_template_and_says_when_it_cannot() {
+        let mut app = app_with_a_missing_template();
+        first_drawing(&mut app, None);
+        assert_eq!(app.session.docs.len(), 1, "a blank drawing when the template cannot be read");
+        assert!(app.status.is_some(), "the unreadable template is reported");
     }
 }
