@@ -628,6 +628,7 @@ const FACTS_CACHE: usize = 4;
 // counters, not clocks. Per thread, so one test's probes do not disturb another's.
 #[cfg(test)]
 std::thread_local! {
+    static OLE_KEY_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static FACTS_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static FACTS_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static REACHABLE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -1020,6 +1021,9 @@ struct Walk<'a> {
     /// What the definitions say about pictures: the walk spends its allowance only on the paths
     /// that can show one, and reads each block's relevant entities from here.
     facts: Arc<PictureFacts>,
+    /// OLE objects already checked for a loaded picture in this walk, by object address and tag
+    /// location, so an array's copies do not hash the same object data again.
+    ole_pictures: std::collections::HashMap<(usize, usize, usize), bool>,
 }
 
 impl<'a> Walk<'a> {
@@ -1033,7 +1037,34 @@ impl<'a> Walk<'a> {
             loops: Arc::clone(&facts.loops),
             visit_cap: MAX_LEAF_VISITS,
             facts,
+            ole_pictures: std::collections::HashMap::new(),
         }
+    }
+
+    /// Whether the OLE frame `u` draws a loaded picture in place of its proxy graphics, charged
+    /// against the walk allowance before the object's tags are scanned to make its key. A refusal
+    /// stops the walk (`None`) rather than treating the proxy graphics as paid or uncosted.
+    fn ole_pictured(&mut self, d: &Drawing, u: &cadcraft_doc::Unknown) -> Option<bool> {
+        if !d.rasters.has_ole() {
+            return Some(false);
+        }
+        let key = (std::ptr::from_ref(u) as usize, u.tags.len(), u.tags.as_ptr() as usize);
+        if let Some(&pictured) = self.ole_pictures.get(&key) {
+            return Some(pictured);
+        }
+        // Charge the tag scan and the hex data bytes before `ole_key` walks and hashes them.
+        if !self.budget.spend(u.tags.len().saturating_mul(16).max(1)) {
+            return None;
+        }
+        let data = u.tags.iter().filter(|t| t.code == 310).fold(0usize, |n, t| n.saturating_add(t.value.len()));
+        if !self.budget.spend(data) {
+            return None;
+        }
+        #[cfg(test)]
+        OLE_KEY_SCANS.with(|c| c.set(c.get().saturating_add(1)));
+        let pictured = u.is_ole_frame() && cadcraft_doc::ole_frame(&u.tags).is_some() && cadcraft_doc::has_ole_picture(d, u);
+        self.ole_pictures.insert(key, pictured);
+        Some(pictured)
     }
 
     /// Whether the dimension's own block `to` leads back to the block `from` that holds it, as
@@ -1161,8 +1192,12 @@ impl<'a> Walk<'a> {
         }
         // A loaded OLE picture is drawn in place of the object's proxy graphics (as the renderer,
         // extents and snap resolve it), so the graphics' images are not drawn leaves here either.
-        if u.is_ole_frame() && cadcraft_doc::ole_frame(&u.tags).is_some() && cadcraft_doc::has_ole_picture(d, u) {
-            return true;
+        if u.is_ole_frame() {
+            match self.ole_pictured(d, u) {
+                None => return false,
+                Some(true) => return true,
+                Some(false) => {}
+            }
         }
         let base_layer = effective_layer(inherited, e);
         for g in u.graphics.iter().rev() {
@@ -3548,6 +3583,62 @@ mod tests {
         let mut budget = Budget::default();
         let control = leaf_outlines(&collapsed, Mat3::IDENTITY, &[], None, Wanted::Control, &mut budget);
         assert!(control.is_some(), "a clipped collapsed placement does not lose its unlock control");
+    }
+
+    #[test]
+    fn ole_picture_lookup_is_charged_and_cached_across_array_copies() {
+        fn fixture(data_hex: &str) -> (Drawing, Entity) {
+            let tag = |code: i32, value: &str| cadcraft_doc::RawTag { code, value: value.into() };
+            let mut proxy_common = Common::default();
+            proxy_common.set_image_position_locked(true);
+            let proxy = Entity {
+                handle: Handle(0xC00),
+                common: proxy_common,
+                kind: EntityKind::Image(Image {
+                    insert: Vec3::ZERO,
+                    u: Vec3::new(1.0, 0.0, 0.0),
+                    v: Vec3::new(0.0, 1.0, 0.0),
+                    size: Vec2::new(8.0, 4.0),
+                    ..Default::default()
+                }),
+            };
+            let ole = cadcraft_doc::Unknown {
+                dxf_type: "OLE2FRAME".into(),
+                tags: vec![tag(100, "AcDbOle2Frame"), tag(10, "0"), tag(20, "10"), tag(11, "20"), tag(21, "0"), tag(310, data_hex)],
+                graphics: vec![proxy],
+            };
+            let mut block = Block::new("OLE_ARRAY");
+            block.entities.push(Entity::new(Handle(0xC01), EntityKind::Unknown(ole.clone())));
+            let mut d = Drawing::new_metric();
+            d.blocks.insert("OLE_ARRAY".into(), std::sync::Arc::new(block));
+            let top = d
+                .add(
+                    &Space::Model,
+                    Common::default(),
+                    EntityKind::Insert(Insert { block: "OLE_ARRAY".into(), cols: 8, rows: 1, col_spacing: 30.0, ..Default::default() }),
+                )
+                .unwrap();
+            let key = cadcraft_doc::ole_key(&ole.tags).expect("OLE key");
+            d.rasters.insert_ole(key, std::sync::Arc::new(cadcraft_doc::Raster::new(1, 1, vec![0; 4]).unwrap()));
+            let top_entity = d.entity(top).unwrap().as_ref().clone();
+            (d, top_entity)
+        }
+
+        let big = "01".repeat(65_536);
+        let (d, top) = fixture(&big);
+        let facts = super::facts(&d);
+        let mut remaining = 20_000;
+        let (hits, complete) = leaf_hit_scan_within(&d, &top, PickView::drawing(), &facts, &mut remaining);
+        assert!(hits.is_empty() && !complete, "the OLE tag hash beyond the allowance stops the walk as incomplete");
+        assert_eq!(remaining, 0, "the refused OLE lookup spent the remainder");
+
+        OLE_KEY_SCANS.with(|c| c.set(0));
+        let (d, top) = fixture("0102");
+        let facts = super::facts(&d);
+        let mut remaining = 1_000_000;
+        let (hits, complete) = leaf_hit_scan_within(&d, &top, PickView::drawing(), &facts, &mut remaining);
+        assert!(hits.is_empty() && complete, "the loaded picture hides the proxy graphics in all copies");
+        assert_eq!(OLE_KEY_SCANS.with(std::cell::Cell::get), 1, "the eight array copies reuse one OLE lookup");
     }
 
     #[test]
