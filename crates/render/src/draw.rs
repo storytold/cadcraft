@@ -1,8 +1,9 @@
 use super::blocks::{insert, proxy, sub_ctx};
 use super::dim_draw::{
-    MAX_FILL_SOLIDS, MAX_FILL_TEXTS, block_text_box, dim_text_fill, dimension, dimension_in, solid_covers, starts_text_marks, style_ink,
+    MAX_FILL_SOLIDS, MAX_FILL_TEXTS, block_text_box, dim_text_fill, dimension, dimension_in_space, in_paper, solid_covers, starts_text_marks,
+    style_ink,
 };
-use super::display::{Kind, NO_LAYER, VIEWPORT_CONTENT};
+use super::display::{NO_LAYER, VIEWPORT_CONTENT};
 use super::linetype::Layout;
 use super::props::{resolve, transparency};
 use super::text_entity::{mtext, place_text_entity};
@@ -10,6 +11,7 @@ use super::{
     Builder, Ctx, DimGeometry, Drawing, Entity, EntityKind, Handle, Ink, Mat3, Polyline, Prim, Vec2, dim, fill, hatch, linetype, linetype_text,
     mline, point, table, tolerance, wide,
 };
+use cadcraft_geom::Segment;
 
 /// The layer `e` is drawn on, as an index in the layer table: layer 0 inside a block is the
 /// block reference's layer.
@@ -32,11 +34,11 @@ pub(crate) fn entity(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     }
     // The entity's named plot style and transparency (set by `entity_parts`), for everything it
     // draws (block contents set their own).
-    let (saved, saved_transparency) = (b.named, b.transparency);
+    let (saved, saved_transparency) = (b.named, (b.transparency, b.own_transparency));
     b.named = b.styles.and_then(|s| s.named_index(ctx, &e.common));
     entity_parts(b, ctx, e);
     b.named = saved;
-    b.transparency = saved_transparency;
+    (b.transparency, b.own_transparency) = saved_transparency;
     if b.plotting && b.list.prim_layers.len() < b.list.prims.len() {
         // What it drew that its block contents didn't claim is on its own layer.
         let layer = entity_layer(ctx, e);
@@ -59,6 +61,7 @@ fn shown_transparency(b: &mut Builder, ctx: &Ctx, e: &Entity, layer_transparency
     let fade = if b.opts.on_screen { fade } else { 0 };
     let own = if b.opts.transparency { transparency(e.common.transparency, layer_transparency, ctx.block_transparency) } else { 0 };
     b.transparency = own.max(fade);
+    b.own_transparency = own;
     own
 }
 
@@ -136,7 +139,9 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     // every vertex.
     let centre_line = |b: &mut Builder, p: &cadcraft_doc::LwPolyline| {
         let pl = Polyline { vertices: p.vertices.clone(), closed: p.closed };
-        if p.plinegen && p.closed {
+        if b.straight {
+            straight_sides(b, ctx, rgb, lw, &pl);
+        } else if p.plinegen && p.closed {
             stroke_as(b, &pl.tessellate(tol), Layout::Closed { anchor: wide::second_vertex_at(p, tol) });
         } else if !b.opts.linetypes || p.plinegen || lt.is_none() {
             stroke(b, &pl.tessellate(tol));
@@ -149,6 +154,8 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
         }
     };
     match &e.kind {
+        // Attribute glyphs and view-dependent point markers are not geometric edges.
+        EntityKind::AttDef(_) | EntityKind::Point(_) if b.straight => {}
         EntityKind::Text(t) => {
             if !b.opts.text {
                 return;
@@ -181,7 +188,7 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
         EntityKind::Dimension(dm) => draw_dimension(b, ctx, e, dm, lw, (lt.as_ref(), ltscale), own),
         EntityKind::Hatch(h) => hatch::draw(b, ctx, e, h, rgb, lw, tol),
         EntityKind::MLine(m) => mline::draw(b, ctx, e, m, rgb, lw, tol),
-        EntityKind::LwPolyline(p) if p.const_width > 0.0 || p.vertices.iter().any(|v| v.start_width > 0.0 || v.end_width > 0.0) => {
+        EntityKind::LwPolyline(p) if (p.const_width > 0.0 || p.vertices.iter().any(|v| v.start_width > 0.0 || v.end_width > 0.0)) && !b.straight => {
             if b.opts.fill && ctx.d.header.i64("FILLMODE", 1) != 0 {
                 // The GPU canvas has no MSAA: a band narrower than a pixel lights only where it
                 // covers pixel centres, so whole sides vanish at some zooms (#1434). On screen the
@@ -249,16 +256,7 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             // arrowhead, as a dimension's dimension line; without one it has its own colour.
             let rgb = leader_color_override(ctx, e, l).unwrap_or(rgb);
             stroke_in(b, rgb, &pts, Layout::Open);
-            if l.arrow
-                && let (Some(a), Some(n)) = (pts.first(), pts.get(1))
-            {
-                let (kind, size) = leader_arrow(ctx.d, l);
-                let g = dim::arrowhead(kind, *a, (*a - *n).normalized(), size);
-                for l in &g.lines {
-                    b.polyline(ctx, rgb, lw, l);
-                }
-                b.tris(ctx, rgb, &g.tris);
-            }
+            draw_leader_arrow(b, ctx, l, rgb, lw, &pts);
         }
         EntityKind::MLeader(m) => draw_mleader(b, ctx, e, m, rgb, lw, own),
         EntityKind::Point(p) => {
@@ -276,36 +274,78 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             }
         }
         EntityKind::Unknown(u) if !u.graphics.is_empty() || u.is_ole_frame() => draw_unknown(b, ctx, e, u, rgb, lw, own),
-        kind => {
-            for prim in kind.prims() {
-                match prim {
-                    Prim::Seg(s) => {
-                        let mut pts = Vec::new();
-                        s.tessellate(tol, &mut pts);
-                        stroke(b, &pts);
-                    }
-                    // Closed runs from angle 0 (or the ellipse's start parameter).
-                    Prim::Circle(c) => {
-                        let mut pts = Vec::new();
-                        c.tessellate(tol, &mut pts);
-                        stroke_as(b, &pts, Layout::Closed { anchor: 0.0 });
-                    }
-                    Prim::Ellipse(el) => {
-                        let mut pts = Vec::new();
-                        el.tessellate(tol, &mut pts);
-                        stroke_as(b, &pts, if el.is_full() { Layout::Closed { anchor: 0.0 } } else { Layout::Open });
-                    }
-                    Prim::Spline(s) => stroke(b, &s.tessellate(tol)),
-                    Prim::Point(p) => b.point(ctx, rgb, p),
-                    Prim::Infinite { base, dir, ray } => b.infinite(ctx, rgb, base, dir, ray),
-                    Prim::Fill(pts) => {
-                        let tris = b.region_tris(&[pts]);
-                        b.tris(ctx, rgb, &tris);
-                    }
-                }
+        kind => draw_prims(b, ctx, kind, rgb, lw, tol, &mut |b: &mut Builder, pts: &[Vec2], how: Layout| stroke_as(b, pts, how)),
+    }
+}
+
+/// The primitives a simple entity draws. A selection-only build keeps only its drawn straight
+/// pieces: a line as drawn, and a curve's chord left out.
+fn draw_prims(b: &mut Builder, ctx: &Ctx, kind: &EntityKind, rgb: Ink, lw: f32, tol: f64, stroke_as: &mut dyn FnMut(&mut Builder, &[Vec2], Layout)) {
+    for prim in kind.prims() {
+        match prim {
+            Prim::Seg(s) if b.straight => straight_segment(b, ctx, rgb, lw, s),
+            Prim::Seg(s) => {
+                let mut pts = Vec::new();
+                s.tessellate(tol, &mut pts);
+                stroke_as(b, &pts, Layout::Open);
+            }
+            // Closed runs from angle 0 (or the ellipse's start parameter).
+            Prim::Circle(_) | Prim::Ellipse(_) | Prim::Spline(_) if b.straight => {}
+            Prim::Circle(c) => {
+                let mut pts = Vec::new();
+                c.tessellate(tol, &mut pts);
+                stroke_as(b, &pts, Layout::Closed { anchor: 0.0 });
+            }
+            Prim::Ellipse(el) => {
+                let mut pts = Vec::new();
+                el.tessellate(tol, &mut pts);
+                stroke_as(b, &pts, if el.is_full() { Layout::Closed { anchor: 0.0 } } else { Layout::Open });
+            }
+            Prim::Spline(s) => {
+                let pts = s.tessellate(tol);
+                stroke_as(b, &pts, Layout::Open);
+            }
+            Prim::Point(p) => b.point(ctx, rgb, p),
+            Prim::Infinite { base, dir, ray } => b.infinite(ctx, rgb, base, dir, ray),
+            Prim::Fill(pts) => {
+                let tris = b.region_tris(&[pts]);
+                b.tris(ctx, rgb, &tris);
             }
         }
     }
+}
+
+/// A polyline's straight sides, as a selection along a fence sees them: a curved side has no
+/// straight piece, not even its chord.
+fn straight_sides(b: &mut Builder, ctx: &Ctx, rgb: Ink, lw: f32, pl: &Polyline) {
+    for s in pl.segments() {
+        if let Segment::Line(l) = s {
+            b.polyline(ctx, rgb, lw, &[l.a, l.b]);
+        }
+    }
+}
+
+/// A segment as a selection along a fence sees it: a line as it is drawn, and a curve left out,
+/// since its chord is not a drawn straight piece.
+fn straight_segment(b: &mut Builder, ctx: &Ctx, rgb: Ink, lw: f32, s: Segment) {
+    if let Segment::Line(l) = s {
+        b.polyline(ctx, rgb, lw, &[l.a, l.b]);
+    }
+}
+
+fn draw_leader_arrow(b: &mut Builder, ctx: &Ctx, leader: &cadcraft_doc::Leader, rgb: Ink, lw: f32, pts: &[Vec2]) {
+    let [tip, next, ..] = pts else { return };
+    if !leader.arrow {
+        return;
+    }
+    let (kind, size) = leader_arrow(ctx.d, leader);
+    let arrow = dim::arrowhead(kind, *tip, (*tip - *next).normalized(), size);
+    if !b.straight || !kind.has_curved_outline() {
+        for outline in &arrow.lines {
+            b.polyline(ctx, rgb, lw, outline);
+        }
+    }
+    b.tris(ctx, rgb, &arrow.tris);
 }
 
 /// Fill off (FILLMODE 0): a wide polyline as the outline of its band, not its centre line. With
@@ -379,6 +419,11 @@ fn thin_runs(p: &cadcraft_doc::LwPolyline) -> Vec<cadcraft_doc::LwPolyline> {
 fn draw_mleader(b: &mut Builder, ctx: &Ctx, e: &Entity, m: &cadcraft_doc::MLeader, rgb: Ink, lw: f32, own: u8) {
     // Straight or spline leader lines; block content draws like a block reference.
     for pts in m.leader_paths() {
+        // A spline leader draws a curve: a selection along a fence takes no chord of it. With
+        // only two points it draws a straight line (`leader_paths` samples longer paths only).
+        if b.straight && m.spline && pts.len() > 2 {
+            continue;
+        }
         b.polyline(ctx, rgb, lw, &pts);
         if let (Some(a), Some(n)) = (pts.first(), pts.get(1)) {
             b.tris(ctx, rgb, &dim::arrow(*a, (*a - *n).normalized(), m.arrow_size));
@@ -402,13 +447,59 @@ fn draw_mleader(b: &mut Builder, ctx: &Ctx, e: &Entity, m: &cadcraft_doc::MLeade
     }
 }
 
+/// The picture of the OLE object `u`, when the drawing holds one. The key is a hash of the whole object, so it is made once
+/// per object and kept in the builder (the entities of a block are the same ones in every copy of it); a drawing without
+/// pictures hashes nothing.
+fn ole_picture<'a>(b: &mut Builder, ctx: &Ctx<'a>, u: &cadcraft_doc::Unknown) -> Option<&'a std::sync::Arc<cadcraft_doc::Raster>> {
+    if !ctx.d.rasters.has_ole() {
+        return None;
+    }
+    // Where the tags and their last group live, and how many there are: a temporary copy of an object that took the
+    // address of an earlier one would have to match all three.
+    let at = (u.tags.as_ptr() as usize, u.tags.len(), u.tags.last().map_or(0, |t| t.value.as_ptr() as usize));
+    let cached = b.ole_keys.borrow().get(&at).copied();
+    let key = cached.unwrap_or_else(|| {
+        let key = cadcraft_doc::ole_key(&u.tags);
+        b.ole_keys.borrow_mut().insert(at, key);
+        key
+    });
+    ctx.d.rasters.get_ole(key?)
+}
+
 /// A record kept as read that draws something: a proxy its proxy graphics, and an OLE object its
 /// frame, from its two corner points (its content is not drawn). `own`: the proxy's transparency
 /// without its locked-layer fade, for its graphics.
 fn draw_unknown(b: &mut Builder, ctx: &Ctx, e: &Entity, u: &cadcraft_doc::Unknown, rgb: Ink, lw: f32, own: u8) {
-    if !u.graphics.is_empty() {
+    // A picture the drawing was opened with is drawn inside the frame, and comes before proxy graphics: when the
+    // proxy draws only part of the object, the picture is the whole of it.
+    let q = if u.is_ole_frame() { cadcraft_doc::ole_frame(&u.tags) } else { None };
+    let picture = q.and_then(|_| ole_picture(b, ctx, u));
+    if !u.graphics.is_empty() && picture.is_none() {
         proxy(b, ctx, e, u, own);
-    } else if let Some(q) = cadcraft_doc::ole_frame(&u.tags) {
+    } else if let Some(q) = q {
+        if let Some(r) = picture {
+            let (w, h) = (f64::from(r.width()), f64::from(r.height()));
+            // The frame's corners can come in any order: the picture stands upright in the rectangle they span.
+            let (lo, hi) = (Vec2::new(q[0].x.min(q[2].x), q[0].y.min(q[2].y)), Vec2::new(q[0].x.max(q[2].x), q[0].y.max(q[2].y)));
+            let (ll, lr, ul) = (lo, Vec2::new(hi.x, lo.y), Vec2::new(lo.x, hi.y));
+            let image = cadcraft_doc::Image {
+                insert: cadcraft_geom::Vec3::new(ll.x, ll.y, 0.0),
+                u: cadcraft_geom::Vec3::new((lr.x - ll.x) / w, (lr.y - ll.y) / w, 0.0),
+                v: cadcraft_geom::Vec3::new((ul.x - ll.x) / h, (ul.y - ll.y) / h, 0.0),
+                size: Vec2::new(w, h),
+                path: String::new(),
+                name: String::new(),
+                clip: Vec::new(),
+                clipping: false,
+                display: 7,
+                brightness: 50,
+                contrast: 50,
+                fade: 0,
+                pixel_size: Vec2::new(1.0, 1.0),
+                resolution_units: 0,
+            };
+            b.image(ctx, rgb, &image, r);
+        }
         b.polyline(ctx, rgb, lw, &q);
     }
 }
@@ -417,14 +508,25 @@ fn draw_image(b: &mut Builder, ctx: &Ctx, i: &cadcraft_doc::Image, rgb: Ink, lw:
     let o = i.insert.xy();
     let u = i.u.xy() * i.size.x;
     let v = i.v.xy() * i.size.y;
-    // Display flag 1: show the image. Without pixels (file not found, not loaded yet, hidden)
-    // the rectangle is crossed out.
-    let raster = if i.display & 1 != 0 { ctx.d.rasters.get(&i.path) } else { None };
+    // Display flag 1: show the image.
+    let show_image = i.display & 1 != 0;
+    let raster = if show_image { ctx.d.rasters.get(&i.path) } else { None };
     if let Some(r) = raster {
         b.image(ctx, rgb, i, r);
     }
-    b.polyline(ctx, rgb, lw, &[o, o + u, o + u + v, o + v, o]);
-    if raster.is_none() {
+    // The frame per IMAGEFRAME, as WIPEOUTFRAME and XCLIPFRAME: 0 = none, 1 = shown and plotted,
+    // 2 = shown but not plotted. The pixels, placement and clip boundary are the same in every
+    // mode.
+    let frame = match ctx.d.header.i64("IMAGEFRAME", 1) {
+        0 => false,
+        2 => !b.plotting,
+        _ => true,
+    };
+    if frame {
+        b.polyline(ctx, rgb, lw, &[o, o + u, o + u + v, o + v, o]);
+    }
+    // An image with no pixels keeps a diagonal marker on screen even when its border is hidden.
+    if raster.is_none() && (frame || (show_image && !b.plotting)) {
         b.polyline(ctx, rgb, lw, &[o, o + u + v]);
         b.polyline(ctx, rgb, lw, &[o + u, o + v]);
     }
@@ -437,9 +539,7 @@ fn draw_wipeout(b: &mut Builder, ctx: &Ctx, w: &cadcraft_doc::Wipeout, rgb: Ink,
         let n = b.list.prims.len();
         let tris = b.region_tris(std::slice::from_ref(&w.boundary));
         b.tris(ctx, rgb, &tris);
-        if let Some(p) = b.list.prims.get_mut(n) {
-            p.kind = Kind::Mask;
-        }
+        b.mask(n);
     }
     let frame = match ctx.d.header.i64("WIPEOUTFRAME", 1) {
         0 => false,
@@ -478,7 +578,7 @@ fn draw_dimension(
         // around each of the block's texts is drawn before the block's first text or first
         // line of the text's marks, except for a text that a SOLID of the block covers.
         let style = ctx.d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
-        let g = if style.text_fill != 0 { dimension_in(ctx.d, dm) } else { DimGeometry::default() };
+        let g = if style.text_fill != 0 { dimension_in_space(ctx.d, dm, in_paper(ctx)) } else { DimGeometry::default() };
         let gap = style.text_gap.abs() * style.effective_scale(ctx.d.header.f64("DIMSCALE", 1.0));
         let boxes: Vec<Vec<Vec2>> = if g.text_fill.is_empty() {
             Vec::new()
