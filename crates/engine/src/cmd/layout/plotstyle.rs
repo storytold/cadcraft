@@ -533,7 +533,7 @@ fn run_stylesmanager(s: &mut Session, p: &Value) -> Result<Value> {
             }
             t.name = with_ending(cmd, &t, &t.name.clone())?;
             if p.get("confirmReplace") == Some(&Value::Bool(true)) && in_drawing(s.doc()?, &t.name) {
-                return Ok(json!({"name":t.name,"replacement":t.to_file_text()}));
+                return Ok(json!({"name":t.name,"replacement":t.to_readable_file_text().map_err(|e| bad(cmd, e))?}));
             }
             match where_param(cmd, p)?.unwrap_or(Where::Drawing) {
                 Where::Folder => {
@@ -551,7 +551,8 @@ fn run_stylesmanager(s: &mut Session, p: &Value) -> Result<Value> {
             } else {
                 table_at(cmd, s.doc()?, &name, where_param(cmd, p)?)?
             };
-            let text = table.to_file_text();
+            // A file the import would refuse as too large is not written (nor returned as `text`).
+            let text = table.to_readable_file_text().map_err(|e| bad(cmd, e))?;
             match str_param(p, "path") {
                 None => Ok(json!({ "name": name, "text": text })),
                 Some(_path) => {

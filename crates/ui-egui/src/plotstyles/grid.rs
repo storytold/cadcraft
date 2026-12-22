@@ -3,6 +3,7 @@ use cadcraft_doc::{Drawing, Entity, EntityKind};
 use egui::RichText;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
 
 use super::{LINEWEIGHTS, set_temp, temp};
 // Column widths are stored by egui and remain editable independently for CTB and STB.
@@ -53,13 +54,22 @@ pub(super) fn drawing_colors(d: &Drawing) -> (BTreeSet<u8>, BTreeSet<String>) {
             color => color,
         }
     }
-    struct VisitState {
+    // What a block's attribute definitions say, read once per block for the whole scan: every
+    // reference to the block needs it, and the block's other contents are not walked for it.
+    struct BlockAtts<'d> {
+        /// The common properties of each definition, by lower-case tag (the first one wins).
+        defs: HashMap<String, &'d cadcraft_doc::Common>,
+        /// The constant definitions: the entity, its tag and whether it is invisible.
+        constants: Vec<(&'d Entity, &'d str, bool)>,
+    }
+    struct VisitState<'d> {
         used: BTreeSet<u8>,
         rgb: BTreeSet<String>,
         stack: Vec<String>,
         visited: HashMap<(String, String, String), usize>,
+        atts: HashMap<String, Rc<BlockAtts<'d>>>,
     }
-    impl VisitState {
+    impl<'d> VisitState<'d> {
         fn record(&mut self, color: Color) {
             match color {
                 Color::Index(i) if i > 0 => {
@@ -71,8 +81,42 @@ pub(super) fn drawing_colors(d: &Drawing) -> (BTreeSet<u8>, BTreeSet<String>) {
                 _ => {}
             }
         }
+        fn block_atts(&mut self, name: &str, block: &'d cadcraft_doc::Block) -> Rc<BlockAtts<'d>> {
+            self.atts
+                .entry(name.to_ascii_lowercase())
+                .or_insert_with(|| {
+                    let mut atts = BlockAtts { defs: HashMap::new(), constants: Vec::new() };
+                    for child in block.entities.iter() {
+                        if let EntityKind::AttDef(def) = &child.kind {
+                            atts.defs.entry(def.tag.to_ascii_lowercase()).or_insert(&child.common);
+                            if def.constant {
+                                atts.constants.push((child, def.tag.as_str(), def.invisible));
+                            }
+                        }
+                    }
+                    Rc::new(atts)
+                })
+                .clone()
+        }
+        /// Whether the contents of block `name`, drawn with this layer and colour, are to be
+        /// walked now: not inside itself, and not again for the same layer and colour unless
+        /// reached nearer the top. When they are, the block is on the stack until [`Self::leave`].
+        fn enter(&mut self, name: &str, layer: &str, color: Color, depth: usize) -> bool {
+            let context = (name.to_ascii_lowercase(), layer.to_ascii_lowercase(), format!("{color:?}"));
+            let descend = depth < 64
+                && !self.stack.iter().any(|open| open.eq_ignore_ascii_case(name))
+                && self.visited.get(&context).is_none_or(|previous| depth < *previous);
+            if descend {
+                self.visited.insert(context, depth);
+                self.stack.push(name.to_owned());
+            }
+            descend
+        }
+        fn leave(&mut self) {
+            self.stack.pop();
+        }
     }
-    fn visit(d: &Drawing, e: &Entity, inherited_layer: Option<&str>, inherited_block: Color, state: &mut VisitState, depth: usize) {
+    fn visit<'d>(d: &'d Drawing, e: &Entity, inherited_layer: Option<&str>, inherited_block: Color, state: &mut VisitState<'d>, depth: usize) {
         if depth > 64 {
             return;
         }
@@ -81,42 +125,31 @@ pub(super) fn drawing_colors(d: &Drawing) -> (BTreeSet<u8>, BTreeSet<String>) {
         match &e.kind {
             EntityKind::Insert(insert) => {
                 // An INSERT is a container; only its instantiated geometry and attributes count.
-                let block = d.block(&insert.block);
                 let attmode = d.header.i64("ATTMODE", 1);
                 let visible = |hidden: bool| attmode != 0 && (!hidden || attmode == 2);
-                let mut defs = HashMap::new();
-                if let Some(block) = block {
-                    let context = (insert.block.to_ascii_lowercase(), layer_name.to_ascii_lowercase(), format!("{color:?}"));
-                    let descend = depth < 64
-                        && !state.stack.iter().any(|name| name.eq_ignore_ascii_case(&insert.block))
-                        && state.visited.get(&context).is_none_or(|previous| depth < *previous);
-                    if descend {
-                        state.visited.insert(context, depth);
-                        state.stack.push(insert.block.clone());
-                    }
+                let mut atts = None;
+                if let Some(block) = d.block(&insert.block) {
+                    let block_atts = state.block_atts(&insert.block, block);
+                    let descend = state.enter(&insert.block, layer_name, color, depth);
                     let mut carried = None;
-                    for child in block.entities.iter() {
-                        if let EntityKind::AttDef(def) = &child.kind {
-                            defs.entry(def.tag.to_ascii_lowercase()).or_insert(&child.common);
-                            if def.constant
-                                && visible(def.invisible)
-                                && !carried.get_or_insert_with(|| insert.attribs_by_tag()).contains_key(&cadcraft_doc::TagKey(&def.tag))
-                            {
-                                state.record(resolved(d, child, Some(layer_name), color));
-                            }
-                        } else if descend {
-                            visit(d, child, Some(layer_name), color, state, depth + 1);
+                    for (child, tag, invisible) in &block_atts.constants {
+                        if visible(*invisible) && !carried.get_or_insert_with(|| insert.attribs_by_tag()).contains_key(&cadcraft_doc::TagKey(tag)) {
+                            state.record(resolved(d, child, Some(layer_name), color));
                         }
                     }
                     if descend {
-                        state.stack.pop();
+                        for child in block.entities.iter().filter(|child| !matches!(child.kind, EntityKind::AttDef(_))) {
+                            visit(d, child, Some(layer_name), color, state, depth + 1);
+                        }
+                        state.leave();
                     }
+                    atts = Some(block_atts);
                 }
                 for attr in &insert.attribs {
                     if !visible(attr.invisible) || attr.modes.hidden {
                         continue;
                     }
-                    let def = defs.get(&attr.tag.to_ascii_lowercase());
+                    let def = atts.as_ref().and_then(|a| a.defs.get(&attr.tag.to_ascii_lowercase()));
                     let attr_layer = match attr.props.layer.as_deref() {
                         Some("0") => inherited_layer.unwrap_or("0"),
                         Some(layer) => layer,
@@ -132,12 +165,32 @@ pub(super) fn drawing_colors(d: &Drawing) -> (BTreeSet<u8>, BTreeSet<String>) {
                 }
             }
             EntityKind::AttDef(_) => {} // Definitions do not draw as independent objects.
-            _ => {
+            kind => {
                 state.record(color);
+                // What is drawn for the object inside it, as the plot draws it: a proxy's graphics,
+                // and the block a dimension was drawn into, take their layer 0 and ByBlock from it.
+                match kind {
+                    EntityKind::Unknown(u) => {
+                        for graphic in &u.graphics {
+                            visit(d, graphic, Some(layer_name), color, state, depth + 1);
+                        }
+                    }
+                    EntityKind::Dimension(dm) => {
+                        if let Some((name, block)) = dm.block.as_deref().and_then(|name| d.block(name).map(|block| (name, block)))
+                            && state.enter(name, layer_name, color, depth)
+                        {
+                            for child in block.entities.iter() {
+                                visit(d, child, Some(layer_name), color, state, depth + 1);
+                            }
+                            state.leave();
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
     }
-    let mut state = VisitState { rgb: BTreeSet::new(), used: BTreeSet::new(), stack: Vec::new(), visited: HashMap::new() };
+    let mut state = VisitState { rgb: BTreeSet::new(), used: BTreeSet::new(), stack: Vec::new(), visited: HashMap::new(), atts: HashMap::new() };
     for e in d.model.iter() {
         visit(d, e, None, Color::Index(7), &mut state, 0);
     }
@@ -228,6 +281,7 @@ pub(super) fn show(
     d: &Drawing,
     key: (u64, u64),
     place: &str,
+    fixed_height: Option<f32>,
 ) -> Vec<Value> {
     let ctx = ui.ctx().clone();
     let named = !table.is_color_dependent();
@@ -313,7 +367,8 @@ pub(super) fn show(
     let count = 7;
     let (state_id, mut columns) = column_state(&ctx, named);
     let fit_requested = ui.button(crate::tl!("Fit columns")).clicked();
-    let height = (ui.available_height().min(ui.clip_rect().bottom() - ui.cursor().top()) - if named { 125.0 } else { 85.0 }).max(120.0);
+    let height = fixed_height
+        .unwrap_or_else(|| (ui.available_height().min(ui.clip_rect().bottom() - ui.cursor().top()) - if named { 125.0 } else { 85.0 }).max(120.0));
     let headings = [
         crate::tl!("Plot style"),
         crate::tl!("Color"),
@@ -358,7 +413,11 @@ pub(super) fn show(
     ui.label(format!("{} {}", state.selected.len(), crate::tl!("styles selected")));
     // One scrollable grid: a single horizontal coordinate system for headers and rows.
     // The selection checkboxes share the same vertical scroll as their data rows.
-    egui::ScrollArea::horizontal().id_salt("pstyle_horizontal").auto_shrink([false, false]).show(ui, |ui| {
+    let mut grid = egui::ScrollArea::horizontal().id_salt("pstyle_horizontal").auto_shrink([false, false]);
+    if fixed_height.is_some() {
+        grid = grid.max_height(height);
+    }
+    grid.show(ui, |ui| {
         ui.set_min_width(total_width + 36.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = COLUMN_GAP;
@@ -569,4 +628,38 @@ fn bylayer_attribute_explicitly_on_layer_zero_uses_that_layer() {
     let insert = Insert { block: "Frame".into(), attribs: vec![attr], ..Default::default() };
     drawing.add(&Space::Model, Common { layer: "Frame".into(), ..Default::default() }, EntityKind::Insert(insert)).unwrap();
     assert_eq!(drawing_colors(&drawing).0, BTreeSet::from([3]));
+}
+
+#[test]
+fn colors_of_proxy_graphics_and_dimension_blocks_are_collected() {
+    use cadcraft_doc::{Block, Common, Dimension, Entity, Handle, Line, Space, Unknown};
+    use std::sync::Arc;
+    let true_line = |handle: u64, rgb: cadcraft_color::Rgb| {
+        let mut e = Entity::new(Handle(handle), EntityKind::Line(Line { a: cadcraft_geom::Vec3::ZERO, b: cadcraft_geom::Vec3::new(1.0, 0.0, 0.0) }));
+        e.common.color = Color::True(rgb);
+        e
+    };
+    let mut drawing = Drawing::default();
+    // A proxy drawn in colour 7 whose graphics hold a true colour.
+    let proxy =
+        Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics: vec![true_line(0x900, cadcraft_color::Rgb(0x34, 0x78, 0xB6))] };
+    drawing.add(&Space::Model, Common::default(), EntityKind::Unknown(proxy)).unwrap();
+    // A dimension in colour 7 whose block holds another one, and a block that refers to itself.
+    let mut block = Block::new("*D1");
+    block.entities.push(true_line(0x901, cadcraft_color::Rgb(0xBF, 0x14, 0x60)));
+    drawing.blocks.insert("*D1".into(), Arc::new(block));
+    let dimension: Dimension = serde_json::from_value(json!({
+        "kind": "aligned", "defpt": [0, 0, 0], "textMid": [0, 0, 0], "block": "*D1"
+    }))
+    .unwrap();
+    let looped = Dimension { block: Some("*D2".into()), ..dimension.clone() };
+    let mut own = Block::new("*D2");
+    own.entities.push(Entity::new(Handle(0x902), EntityKind::Dimension(looped.clone())));
+    own.entities.push(Entity::new(Handle(0x903), EntityKind::Dimension(looped.clone())));
+    drawing.blocks.insert("*D2".into(), Arc::new(own));
+    drawing.add(&Space::Model, Common::default(), EntityKind::Dimension(dimension)).unwrap();
+    drawing.add(&Space::Model, Common::default(), EntityKind::Dimension(looped)).unwrap();
+    let (used, rgb) = drawing_colors(&drawing);
+    assert!(used.contains(&7));
+    assert_eq!(rgb, BTreeSet::from(["#3478B6".to_string(), "#BF1460".to_string()]));
 }

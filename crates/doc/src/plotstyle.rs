@@ -42,6 +42,8 @@ pub const MAX_TABLE_FILE: usize = 4 << 20;
 /// Format marker and version of our table files.
 const FILE_MARKER: &str = "cadcraftPlotStyleTable";
 const FILE_VERSION: u64 = 1;
+/// Version of a colour-dependent table file that holds exact `#RRGGBB` entries.
+const FILE_VERSION_RGB: u64 = 2;
 
 /// Number of indexed styles in a colour-dependent table (one per index colour 1..=255).
 pub const CTB_STYLES: usize = 255;
@@ -373,12 +375,26 @@ impl PlotStyleTable {
     }
 
     /// The table as a file in our own format: pretty-printed JSON with a format marker.
+    ///
+    /// A table with exact `#RRGGBB` entries is written as version 2, so that a CADCraft that only
+    /// knows version 1 refuses it instead of reading the 255 indexed styles and dropping the rest.
     pub fn to_file_text(&self) -> String {
+        let version = if self.is_color_dependent() && self.styles.len() > CTB_STYLES { FILE_VERSION_RGB } else { FILE_VERSION };
         let mut v = serde_json::to_value(self).unwrap_or(serde_json::Value::Null);
         if let Some(o) = v.as_object_mut() {
-            o.insert(FILE_MARKER.into(), FILE_VERSION.into());
+            o.insert(FILE_MARKER.into(), version.into());
         }
         serde_json::to_string_pretty(&v).unwrap_or_default()
+    }
+
+    /// [`PlotStyleTable::to_file_text`], refused when the file would be larger than
+    /// [`MAX_TABLE_FILE`], the most [`PlotStyleTable::from_file_text`] reads back.
+    pub fn to_readable_file_text(&self) -> std::result::Result<String, String> {
+        let text = self.to_file_text();
+        if text.len() > MAX_TABLE_FILE {
+            return Err(format!("the plot style table `{}` is too large to save as a file (at most {} MiB)", self.name, MAX_TABLE_FILE >> 20));
+        }
+        Ok(text)
     }
 
     /// Read a table file written by [`PlotStyleTable::to_file_text`] (sanitized).
@@ -388,7 +404,7 @@ impl PlotStyleTable {
         }
         let v: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("not a CADCraft plot style table: {e}"))?;
         match v.get(FILE_MARKER).and_then(serde_json::Value::as_u64) {
-            Some(FILE_VERSION) => {}
+            Some(FILE_VERSION | FILE_VERSION_RGB) => {}
             Some(n) => return Err(format!("plot style table format version {n} is newer than this CADCraft reads")),
             None => return Err(format!("not a CADCraft plot style table (no `{FILE_MARKER}`)")),
         }
@@ -539,6 +555,32 @@ mod tests {
         let rgb: PlotStyle = serde_json::from_value(serde_json::json!({"name": "x", "color": [1, 2, 3]})).unwrap();
         assert_eq!(rgb.color, Some(Rgb(1, 2, 3)));
         assert!(serde_json::from_value::<PlotStyle>(serde_json::json!({"color": "#zz0000"})).is_err());
+    }
+
+    #[test]
+    fn exact_rgb_entries_need_a_reader_that_knows_them() {
+        let mut t = PlotStyleTable::builtin(MONOCHROME_CTB).unwrap();
+        assert!(t.to_file_text().contains("\"cadcraftPlotStyleTable\": 1"));
+        t.styles.push(PlotStyle { name: "#3478B6".into(), color: Some(Rgb(1, 2, 3)), ..PlotStyle::default() });
+        let text = t.to_file_text();
+        assert!(text.contains("\"cadcraftPlotStyleTable\": 2"));
+        assert_eq!(PlotStyleTable::from_file_text(&text).unwrap(), t);
+        // A reader of version 1 only refuses it; ours refuses the versions after 2.
+        assert!(PlotStyleTable::from_file_text(&text.replace("\"cadcraftPlotStyleTable\": 2", "\"cadcraftPlotStyleTable\": 3")).is_err());
+    }
+
+    #[test]
+    fn a_file_too_large_to_read_back_is_not_written() {
+        // Control characters take six bytes each once JSON escapes them.
+        let heavy = "\u{1}".repeat(255);
+        let styles = (0..MAX_NAMED_STYLES)
+            .map(|i| PlotStyle { name: format!("{i:04}{heavy}"), description: heavy.clone(), linetype: Some(heavy.clone()), ..PlotStyle::default() })
+            .collect();
+        let big = PlotStyleTable::named("big.stb", "", styles);
+        assert!(big.to_file_text().len() > MAX_TABLE_FILE);
+        assert!(big.to_readable_file_text().is_err());
+        let small = PlotStyleTable::builtin(DEFAULT_STB).unwrap();
+        assert_eq!(small.to_readable_file_text().unwrap(), small.to_file_text());
     }
 
     #[test]

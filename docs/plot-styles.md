@@ -29,7 +29,8 @@ table or a named table. Click a column heading to sort, drag a divider to
 resize a column or use **Fit columns** to restore automatic widths.
 
 For a colour-dependent table, the drawing's true colours appear automatically above the
-indexed colours. **Show only used colors** filters the rows.
+indexed colours, in the dock and in the dialog opened from Page Setup or Plot. They include the
+colours of a proxy object's graphics and of a dimension's own block. **Show only used colors** filters the rows.
 Click a swatch in the **Color** column and choose **Index Color** or **True Color**.
 For example, setting `#3478B6` to print as `#BF1460` in PDF and SVG leaves `#3478B7`
 and indexed objects unchanged. The source can come from a layer or a block.
@@ -170,13 +171,17 @@ object's" are omitted.
 - `fill` is one of `object`, `solid`, `checkerboard`, `crosshatch`, `diamonds`, `horizontalBars`,
   `slantLeft`, `slantRight`, `squareDots` or `verticalBars`.
 - `color` may also be written `[r, g, b]`.
+- A colour-dependent table with exact RGB entries is written with marker version `2`, so a
+  CADCraft that only reads version `1` refuses the file instead of dropping those entries. Other
+  tables keep version `1`; both versions are read.
 
 Reading fixes hostile values:
 
 - Screening is capped at 100 and lineweights at 211.
 - A colour-dependent table always gets 255 styles named `Color_n`, followed by up to 1024 unique RGB entries.
 - A named table gets unique style names (at most 1024), with `Normal` first.
-- Files over 4 MB are refused.
+- Files over 4 MB are refused. A table whose file would be larger is not saved or exported,
+  so a file written here can always be read back.
 
 Binary `.ctb`/`.stb` files are not read. We haven't found a public specification of that format.
 
