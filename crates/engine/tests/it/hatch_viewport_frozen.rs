@@ -155,3 +155,21 @@ fn a_hatch_traced_without_a_frozen_block_part_stays_associative() {
     assert_eq!(hatches.len(), 2);
     assert!(hatches.iter().all(|h| h.associative), "the hatch and its scaled copy keep their links");
 }
+
+/// The tolerance the end of the command traces with follows what the viewport draws too: a part of
+/// the block that lies far away and is not drawn does not break the hatch's link to the block.
+#[test]
+fn a_far_frozen_block_part_does_not_break_the_hatchs_link() {
+    let mut s = Session::new();
+    let outer = rectangle(&mut s, 0.0, 20.0);
+    let r = s.execute("line", &json!({ "points": [[1e12, 0], [1e12, 1]] })).unwrap();
+    let far = r["handles"][0].as_str().unwrap().to_string();
+    hide(&mut s, std::slice::from_ref(&far));
+    s.execute("block", &json!({ "name": "PART", "base": [0, 0], "handles": [outer, far] })).unwrap();
+    let (freezes, _) = viewports(&mut s);
+    enter(&mut s, Some(&freezes));
+    let r = s.execute("hatch", &json!({ "points": [[10, 10]], "pattern": "ANSI31" })).unwrap();
+    let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    let EntityKind::Hatch(made) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("not a hatch") };
+    assert!(made.associative && made.loops.iter().all(|l| !l.sources.is_empty()), "HATCH keeps the link to the block");
+}

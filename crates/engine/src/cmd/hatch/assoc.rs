@@ -19,7 +19,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use cadcraft_doc::{Drawing, EntityKind, Handle, Hatch, HatchLoop, ViewportBounds, entity_bounds};
+use cadcraft_doc::{Drawing, EntityKind, Handle, Hatch, HatchLoop, ViewportBounds};
 use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Vec2, region, shoelace};
 
 use super::{closed_loop, gap_tolerance, object_polys};
@@ -70,12 +70,10 @@ fn exists(d: &Drawing, h: Handle) -> bool {
     d.entity(h).is_some_and(|e| !matches!(e.kind, EntityKind::Hatch(_)))
 }
 
-fn bounds_of(d: &Drawing, hs: &[Handle]) -> Bounds2 {
-    let mut b = Bounds2::EMPTY;
-    for e in hs.iter().filter_map(|h| d.entity(*h)) {
-        b = b.union(&entity_bounds(d, e, 0));
-    }
-    b
+/// The box around `hs`, without the parts of blocks on the layers `frozen` in the viewport.
+fn bounds_of(d: &Drawing, hs: &[Handle], frozen: &[String]) -> Bounds2 {
+    let mut view = ViewportBounds::new(frozen);
+    hs.iter().filter_map(|h| d.entity(*h)).fold(Bounds2::EMPTY, |b, e| b.union(&view.entity_bounds(d, e)))
 }
 
 /// `p` moved from where it sat in `from` to the same place in `to` (per axis, so a move, a
@@ -133,7 +131,7 @@ fn refill(
     {
         return Refill::Loop(vs);
     }
-    let nb = bounds_of(after, &live);
+    let nb = bounds_of(after, &live, trace.frozen);
     if nb.is_empty() {
         return Refill::Open;
     }
@@ -151,7 +149,7 @@ fn refill(
     let gap = gap_tolerance(after);
     let found = if l.outer {
         // The face around a point inside the old loop, carried along with the objects.
-        let ob = if hatch_changed && prev_l.is_none() { nb } else { bounds_of(before, &live) };
+        let ob = if hatch_changed && prev_l.is_none() { nb } else { bounds_of(before, &live, trace.frozen) };
         let ob = if ob.is_empty() { nb } else { ob };
         let ref_l = prev_l.unwrap_or(l);
         let old = outline_of(&ref_l.vertices, (ob.width() + ob.height()).max(1e-9) / 20000.0);
@@ -238,8 +236,8 @@ fn region_loop(
         used.insert((h, i));
         return Refill::Loop(rl.vertices.clone());
     }
-    let nb = bounds_of(after, hs);
-    let ob = if hatch_changed && prev_l.is_none() { nb } else { bounds_of(before, hs) };
+    let nb = bounds_of(after, hs, &[]);
+    let ob = if hatch_changed && prev_l.is_none() { nb } else { bounds_of(before, hs, &[]) };
     let ob = if ob.is_empty() { nb } else { ob };
     let tol = super::outline_tol(nb);
     let old = Bounds2::from_points(outline_of(&ref_l.vertices, tol));
