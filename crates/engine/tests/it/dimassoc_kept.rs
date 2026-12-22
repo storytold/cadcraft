@@ -2,8 +2,9 @@
 //! DIMDISASSOCIATE on dimensions whose association CADCraft keeps without modelling it (FF1): the
 //! kept DIMASSOC goes, so the saved file's dimension is no longer associative; UNDO brings it back.
 
+mod editable;
 #[path = "../../../io/tests/it/support/dimassoc.rs"]
-mod fixture;
+pub(super) mod fixture;
 mod free;
 
 use cadcraft_doc::Handle;
@@ -348,8 +349,12 @@ fn without_xdata(s: &Session, path: &str) -> TestResult<cadcraft_doc::Drawing> {
     cadcraft_io::dwg_worker::allow_in_process();
     let bytes = cadcraft_io::write(s.doc()?, path)?;
     let dxf = if craft_dwg::is_dwg(&bytes) { craft_dwg::decode(&bytes, craft_dwg::Limits::DEFAULT)?.0 } else { bytes };
-    let text = String::from_utf8(dxf)?.replace("CADCRAFT", "IGNORED");
-    Ok(cadcraft_io::read_dxf(text.as_bytes())?)
+    // Angular labels can contain a degree sign in the drawing's code page.
+    let mut dxf = dxf;
+    while let Some(i) = dxf.windows(8).position(|w| w == b"CADCRAFT") {
+        dxf[i..i + 8].copy_from_slice(b"IGNORED_");
+    }
+    Ok(cadcraft_io::read_dxf(&dxf)?)
 }
 
 #[test]

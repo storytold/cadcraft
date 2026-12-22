@@ -744,6 +744,50 @@ fn a_host_dimension_styles_arrow_block_comes_along() {
     assert!(back.block("Pin").is_some(), "and the block its arrowheads are");
 }
 
+#[test]
+fn retained_xref_links_report_only_surviving_dimensions_that_lose_links() {
+    use crate::dimassoc_kept::fixture;
+    hooks();
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut results = Vec::new();
+    for ext in ["dxf", "dwg"] {
+        for (edit, mixed, expected) in [("none", false, 0), ("dimension", false, 0), ("source", false, 1), ("source", true, 1)] {
+            let dir = folder(&format!("retained-{edit}-{mixed}-{ext}"));
+            let name = format!("dims.{ext}");
+            let file = dir.join(&name);
+            let input = if mixed { fixture::mixed() } else { fixture::source() };
+            save(&cadcraft_io::read_dxf(input.as_bytes()).unwrap(), &file);
+            let before = read(&file);
+            assert!(before.foreign.has_dimassoc(Handle(0x51)));
+            assert_eq!(associative_dimensions(&before), usize::from(mixed));
+            let (mut s, insert) = host_with(&dir, &name, "dims");
+            let r = s.execute("refedit", &json!({"handle":insert})).unwrap();
+            if edit != "none" {
+                let remove = working(&r)
+                    .into_iter()
+                    .find(|h| {
+                        let e = s.doc().unwrap().entity(Handle::parse_hex(h).unwrap()).unwrap();
+                        match &e.kind {
+                            EntityKind::Dimension(_) => edit == "dimension",
+                            EntityKind::Line(l) => edit == "source" && (!mixed || l.a.x == l.b.x),
+                            _ => false,
+                        }
+                    })
+                    .unwrap();
+                s.execute("erase", &json!({"handles":[remove]})).unwrap();
+            }
+            let out = s.execute("refclose", &json!({"option":"save"})).unwrap();
+            let back = read(&file);
+            assert_eq!(back.model.get(Handle(0x51)).is_some(), edit != "dimension");
+            assert_eq!(back.foreign.has_dimassoc(Handle(0x51)), edit == "none");
+            let count = out["notSaved"]["dimension associations"].as_u64().unwrap_or_default();
+            let warnings = s.log.iter().filter(|m| m.contains("dimension associations")).count();
+            results.push((ext, edit, mixed, expected, count, warnings));
+        }
+    }
+    assert!(results.iter().all(|&(_, _, _, expected, count, warnings)| count == expected && warnings == expected as usize), "{results:?}");
+}
+
 /// Whether `d`'s model holds a dimension attached to the objects it measures.
 fn associative_dimensions(d: &Drawing) -> usize {
     d.model.iter().filter(|e| matches!(&e.kind, EntityKind::Dimension(dm) if !dm.assoc.is_empty())).count()

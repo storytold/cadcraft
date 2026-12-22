@@ -113,10 +113,8 @@ fn blank_feet_stay_blank_through_group_edits() -> TestResult {
     Ok(())
 }
 
-// A fully editable snap must not take the standard writer shortcut if
-// that would replace its blank with the dimension origin.
 #[test]
-fn editable_zero_picks_keep_the_blank_and_use_the_origin_for_the_angle() -> TestResult {
+fn editable_midpoint_and_circle_use_the_standard_writer() -> TestResult {
     use cadcraft_doc::AssocSnap;
     let src = fixture::source().replace("40\n0.0\n10\n0\n20\n20", "40\n0.0\n10\n0\n20\n0");
     let mid = src.replace("13\n0\n23\n20", "13\n5\n23\n20").replace("72\n8\n331\n50", "72\n2\n331\n50");
@@ -129,9 +127,11 @@ fn editable_zero_picks_keep_the_blank_and_use_the_origin_for_the_angle() -> Test
         let links = &dimension(s.doc()?, Handle(0x51))?.assoc;
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].snap, snap);
+        assert!(!s.doc()?.foreign.has_dimassoc(Handle(0x51)));
         check_notice(&s, false)?;
         for path in OUTPUTS {
-            check(&s, path, "51", &src)?;
+            let back = super::without_xdata(&s, path)?;
+            assert_eq!(&dimension(&back, Handle(0x51))?.assoc, links, "{path}");
         }
     }
     Ok(())
