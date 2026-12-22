@@ -655,13 +655,18 @@ fn blank(s: &str) -> bool {
     s.replace("\\~", " ").chars().all(char::is_whitespace)
 }
 
-/// The paragraphs of MTEXT contents: split at `\P`, but not at an escaped backslash before a
-/// `P` (`\\P`, as in a field value `C:\Plans` shown in the text).
+/// The paragraphs of MTEXT contents: split at `\P` and at a line feed (as the renderer breaks
+/// them), but not at an escaped backslash before a `P` (`\\P`, as in a field value `C:\Plans`
+/// shown in the text).
 fn paragraphs(s: &str) -> Vec<&str> {
     let b = s.as_bytes();
     let (mut out, mut start, mut i) = (Vec::new(), 0, 0);
     while i < b.len() {
         if b[i] != b'\\' {
+            if b[i] == b'\n' {
+                out.push(&s[start..i]);
+                start = i + 1;
+            }
             i += 1;
             continue;
         }
@@ -1137,6 +1142,9 @@ mod tests {
         assert_eq!(field, plain);
         let two = bounds(EntityKind::MText(mtext("C:\\Plans", 0.0)));
         assert!((two.max.y - two.min.y - 2.0 * 2.5 * 1.66).abs() < 1e-9, "an unescaped \\P still breaks: {two:?}");
+        // A line feed in a value (a drawing property with two lines) breaks the text as `\P` does.
+        let code = crate::fields::with_value("\\AcVar Comments", "First\nSecond");
+        assert_eq!(bounds(EntityKind::MText(mtext(&format!("%<{code}>%"), 0.0))), bounds(EntityKind::MText(mtext("First\\PSecond", 0.0))));
     }
 
     /// A garbage wrap width only narrows an MTEXT's box, never widens it: a huge group 41 must not

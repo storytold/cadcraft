@@ -1,10 +1,20 @@
 //! Fields are drawn as their values, on a grey background while FIELDDISPLAY is 1 and never
 //! when plotting (#532).
 
+use std::sync::Arc;
+
+use cadcraft_color::Rgb;
 use cadcraft_doc::fields;
-use cadcraft_doc::{Common, Drawing, EntityKind, HVal, Space, Table, TableCell, Text};
+use cadcraft_doc::{Common, Drawing, EntityKind, HVal, MTextBackground, PlotStyleTable, Space, Table, TableCell, Text};
 use cadcraft_geom::Vec3;
-use cadcraft_render::{Options, build, build_plot};
+use cadcraft_render::{Kind, Options, build, build_plot};
+
+/// The grey behind a field value.
+const GREY: Rgb = Rgb(128, 128, 128);
+
+fn on_screen() -> Options {
+    Options { on_screen: true, ..Default::default() }
+}
 
 fn drawing(value: &str) -> Drawing {
     let mut d = Drawing::new_metric();
@@ -33,16 +43,41 @@ fn values_on_a_grey_background_on_screen_only() {
     let (code, _) = fields::set_values(&fields::var_code("Title", None), |_| Some("PLATE".into()));
     let with_field = drawing(&format!("A {code}"));
     let plain = drawing("A PLATE");
-    let o = Options::default();
+    let o = on_screen();
     let f = build(&with_field, &Space::Model, &o);
     let p = build(&plain, &Space::Model, &o);
     // The same glyphs as the plain value, plus a grey box (two triangles) per text.
     assert_eq!(f.verts.len(), p.verts.len());
     assert_eq!(f.tris.len(), p.tris.len() + 12);
     assert!(build_plot(&with_field, &Space::Model, &o).tris.len() == p.tris.len());
+    // Exported pictures (SVG, PNG) are built without plotting, but not for the screen.
+    assert_eq!(build(&with_field, &Space::Model, &Options::default()).tris.len(), p.tris.len());
     let mut off = with_field.clone();
     off.header.set("FIELDDISPLAY", HVal::Int(0));
     assert_eq!(build(&off, &Space::Model, &o).tris.len(), p.tris.len());
+}
+
+/// The grey lies on an MTEXT's own background, not under it, and a plot style table shown on
+/// screen changes the glyphs' colour but not the grey, so the value stays readable.
+#[test]
+fn grey_stays_visible_over_a_text_background_and_under_plot_styles() {
+    let (code, _) = fields::set_values(&fields::var_code("Title", None), |_| Some("PLATE".into()));
+    let mut d = drawing(&code);
+    let mtext = d.model.iter().find(|e| matches!(e.kind, EntityKind::MText(_))).unwrap().handle;
+    d.model.modify(mtext, |e| {
+        if let EntityKind::MText(t) = &mut e.kind {
+            t.background = Some(MTextBackground { mask: 2, color: None, scale: 1.5 });
+        }
+    });
+    let table = PlotStyleTable::builtin("monochrome.ctb").unwrap();
+    let list = build(&d, &Space::Model, &Options { plot_style_table: Some(Arc::new(table)), ..on_screen() });
+    let of_mtext: Vec<_> = list.prims.iter().filter(|p| p.handle == mtext).collect();
+    let mask = of_mtext.iter().position(|p| p.kind == Kind::Mask).expect("the text's background");
+    let grey = of_mtext.iter().position(|p| p.kind == Kind::Tris && p.color == GREY).expect("the field's grey");
+    assert!(mask < grey && grey + 1 < of_mtext.len(), "background, grey, glyphs: {of_mtext:?}");
+    // One grey box per text; everything after the MTEXT's is its glyphs, in the table's black.
+    assert_eq!(list.prims.iter().filter(|p| p.color == GREY).count(), 2);
+    assert!(of_mtext[grey + 1..].iter().all(|p| p.color == Rgb(0, 0, 0)));
 }
 
 #[test]
@@ -65,7 +100,7 @@ fn layout_matching_fields_keep_glyphs_and_background_upright() {
         d
     };
     let points = |d: &Drawing, plot: bool| {
-        let list = if plot { build_plot(d, &Space::Model, &Options::default()) } else { build(d, &Space::Model, &Options::default()) };
+        let list = if plot { build_plot(d, &Space::Model, &on_screen()) } else { build(d, &Space::Model, &on_screen()) };
         list.prims.iter().flat_map(|p| list.points(p).iter().copied()).collect::<Vec<_>>()
     };
     let rotated = upright(&code, std::f64::consts::PI);
@@ -98,7 +133,7 @@ fn background_follows_rotated_text_and_attributes() {
             upside_down: false,
         };
         d.add(&Space::Model, Common::default(), EntityKind::Text(t)).unwrap();
-        let list = build(&d, &Space::Model, &Options::default());
+        let list = build(&d, &Space::Model, &on_screen());
         // The background is drawn first: two triangles; the glyphs follow.
         let grey: Vec<_> = list.tris[..6].to_vec();
         let (gx0, gx1) = grey.iter().fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p.x), a.1.max(p.x)));
