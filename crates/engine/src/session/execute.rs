@@ -120,6 +120,8 @@ impl Session {
             && (parked_baseline || Arc::ptr_eq(&run.before, &doc))
             && let Some(st) = self.docs.iter().find(|d| d.uid == uid)
         {
+            // The undo baseline follows this edit. The drawing the command opened on stays put,
+            // so the passes after it still see what it did before this edit.
             run.before = Arc::clone(&st.doc);
         }
         if let Some(snap) = in_routine {
