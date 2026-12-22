@@ -1112,6 +1112,49 @@ fn bclose_discard_cannot_swap_the_editor_while_a_routine_owns_the_drawing() {
     assert_eq!(s.state().unwrap().undo.len(), host_history, "the routine's end did not push the editor drawing onto the host's history");
 }
 
+/// An outside BEDIT or BCLOSE may not swap the Block Editor workspace during a yield in a
+/// command the routine itself runs (here its LINE): only the routine's own editor command is an
+/// exception, not any routine-started command that happens to be running.
+#[test]
+fn review_outside_bedit_and_bclose_refuse_during_a_routine_owned_line_yield() {
+    use cadcraft_engine::EngineError;
+    let mut s = Session::new();
+    s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+    let h = handles(&s)[0];
+    s.execute("block", &json!({"name": "K", "base": [0, 0], "handles": [h.hex()], "keep": "delete"})).unwrap();
+    assert_eq!(block_entities(&s, "K"), 1);
+    let routine = r#"(progn (command "_.LINE" "0,0")
+        (setq i 0) (while (< i 600000) (setq i (1+ i)))
+        (command "10,10" "") (princ))"#;
+    s.cmdline(routine).unwrap();
+    assert!(s.lisp_busy(), "the routine gave the interface a frame");
+    assert!(s.running.as_ref().is_some_and(|r| r.id == "line"), "the routine's LINE runs while it yields");
+    let refused = s.execute("bedit", &json!({"name": "K"})).unwrap_err();
+    assert!(refused.to_string().contains("busy"), "{refused}");
+    assert!(s.state().unwrap().block_edit.is_none(), "the outside BEDIT did not open");
+    finish(&mut s);
+    assert!(s.running.is_none() && !s.lisp_running(), "the routine finished");
+    s.execute("bedit", &json!({"name": "K"})).unwrap();
+    assert_eq!(block_entities(&s, "K"), 1, "the routine's LINE stayed in the host, not in K");
+    assert_eq!(s.state().unwrap().block_editor(), Some("K"));
+    drop(s);
+
+    let mut s = block_editor_with_an_edit();
+    let routine = r#"(progn (command "_.LINE" "0,5")
+        (setq i 0) (while (< i 600000) (setq i (1+ i)))
+        (command "10,5" "") (princ))"#;
+    s.cmdline(routine).unwrap();
+    assert!(s.lisp_busy(), "the routine gave the interface a frame");
+    assert!(s.running.as_ref().is_some_and(|r| r.id == "line"), "the routine's LINE runs while it yields");
+    assert!(
+        matches!(s.execute("bclose", &json!({"save": false})), Err(EngineError::Busy(_))),
+        "an outside BCLOSE may not close the editor during a yield in the routine's LINE"
+    );
+    assert!(s.state().unwrap().block_edit.is_some(), "the editor stayed open");
+    finish(&mut s);
+    assert!(s.state().unwrap().block_edit.is_some(), "the routine finished in the editor");
+}
+
 /// Opening or closing the Block Editor while a routine yields on its own swaps the workspace
 /// under the routine: `lisp_end` would then push the editor's drawing onto the host's undo
 /// stack (or the host's onto the editor's) and U would replace the wrong drawing's model. Opening

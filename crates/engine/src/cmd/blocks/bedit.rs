@@ -183,12 +183,13 @@ fn open(s: &mut Session, name: &str, create: bool, save: Option<bool>) -> Result
     Ok(r)
 }
 
-/// Whether the running routine owns the drawing and this is not its own command: swapping the
-/// Block Editor workspace would leave the routine's starting drawing and its undo step on the
-/// wrong drawing. `command_started_by_routine` remembers the last command's routine until a new
-/// one starts, so also require a command that is running or being fed.
+/// Whether the running routine owns the drawing and this is not its own editor command: swapping
+/// the Block Editor workspace would leave the routine's starting drawing and its undo step on the
+/// wrong drawing. `lisp_held_by_fed_command` identifies the routine's own paused command; a
+/// routine-started command still running while the routine yields (such as its LINE) is not an
+/// editor operation.
 fn routine_owns_workspace(s: &Session) -> bool {
-    let own_command = s.command_started_by_routine() && (s.running.is_some() || s.lisp_held_by_fed_command());
+    let own_command = s.command_started_by_routine() && s.lisp_held_by_fed_command();
     s.lisp_owns_drawing() && !own_command
 }
 
