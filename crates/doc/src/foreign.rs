@@ -121,7 +121,7 @@ pub struct DimPath {
 struct Pick {
     snap: i64,
     segment: i64,
-    /// None for a blank endpoint. Its position comes from the dimension.
+    /// None for a blank pick. Its position comes from the dimension.
     at: Option<Vec2>,
     original: [Vec2; 2],
     last: Option<LastPoint>,
@@ -202,19 +202,21 @@ impl DimPath {
         Some(ends.map(|p| m.apply(p)))
     }
 
-    fn blank_endpoint(snap: i64, at: Vec2) -> bool {
-        matches!(snap, 1 | 13) && at == Vec2::ZERO
+    /// A zero pair stands for the dimension origin, unless the origin itself
+    /// is zero. Without a known origin only endpoint snaps imply a blank.
+    pub fn blank_pick(snap: i64, at: Vec2, origin: Option<Vec2>) -> bool {
+        at == Vec2::ZERO && origin.map_or(matches!(snap, 1 | 13), |p| p != Vec2::ZERO)
     }
 
     pub fn is_line_start(&self) -> bool {
         self.target == "Line" && self.pick.as_ref().is_some_and(|pick| pick.snap == 13)
     }
 
-    pub fn remember_pick(&mut self, d: &crate::Drawing, st: &crate::EntityStore, snap: i64, segment: i64, at: Vec2) {
+    pub fn remember_pick(&mut self, d: &crate::Drawing, st: &crate::EntityStore, snap: i64, segment: i64, at: Vec2, origin: Option<Vec2>) {
         if let Some(original @ [a, b]) = self.geometry(d, st, snap, segment) {
             // As in the reader, code 1 can also name the start of a line.
             // Decide once. After a move the other end may be nearer.
-            let at = (!Self::blank_endpoint(snap, at)).then_some(at);
+            let at = (!Self::blank_pick(snap, at, origin)).then_some(at);
             let snap = if self.target == "Line" && snap == 1 && at.is_some_and(|p| a.dist(p) <= b.dist(p)) { 13 } else { snap };
             self.pick = Some(Pick { snap, segment, at, original, last: None });
         }
@@ -224,7 +226,7 @@ impl DimPath {
         if let Some(pick) = &mut self.pick {
             pick.last = match path {
                 Some(i) => Some(LastPoint::Path(i)),
-                None if Self::blank_endpoint(snap, at) => None,
+                None if Self::blank_pick(snap, at, None) => None,
                 None => Some(LastPoint::Free(at)),
             };
         }
@@ -265,16 +267,24 @@ impl KeptDimAssoc {
                 *other = remap(*other);
             }
         }
-        let height = |z| scale_z.map_or(z, |(base, f)| base + f * (z - base));
-        for p in &mut self.origins {
-            let xy = m.apply(p.xy());
-            *p = crate::geom::Vec3::new(xy.x, xy.y, height(p.z));
-        }
+        let height = |z: f64| scale_z.map_or(z, |(base, f)| base + f * (z - base));
+        // Compare the stored pair and its origin in the same pre-edit frame.
+        // Free last points have no path. Secondary paths have no origin.
+        let mut paths = self.paths.iter();
         for point in self.body.split_mut(|t| t.code == 1).skip(1) {
+            let origin = if point.iter().any(|t| t.code == 331) {
+                let slot = paths.next().and_then(|p| p.origin_slot);
+                if point.iter().any(|t| t.code == 332) {
+                    paths.next();
+                }
+                slot.and_then(|i| self.origins.get(i)).map(|p| p.xy())
+            } else {
+                None
+            };
             let value = |code| point.iter().find(|t| t.code == code)?.value.trim().parse::<f64>().ok();
             let at = value(10).zip(value(20)).map(|(x, y)| Vec2::new(x, y));
             let snap = point.iter().find(|t| t.code == 72).and_then(|t| t.value.trim().parse().ok());
-            let blank = snap.zip(at).is_some_and(|(s, p)| DimPath::blank_endpoint(s, p));
+            let blank = snap.zip(at).is_some_and(|(s, p)| DimPath::blank_pick(s, p, origin));
             let xy = at.filter(|_| !blank).map(|p| m.apply(p));
             for t in point {
                 match t.code {
@@ -296,6 +306,10 @@ impl KeptDimAssoc {
                     _ => {}
                 }
             }
+        }
+        for p in &mut self.origins {
+            let xy = m.apply(p.xy());
+            *p = crate::geom::Vec3::new(xy.x, xy.y, height(p.z));
         }
     }
 

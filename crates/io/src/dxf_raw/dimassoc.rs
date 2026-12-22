@@ -101,7 +101,7 @@ pub(super) fn keep(
     }
 }
 
-fn pick_position(point: &[Tag]) -> Option<Vec2> {
+pub(crate) fn pick_position(point: &[Tag]) -> Option<Vec2> {
     let coord = |code| point.iter().find(|t| t.code == code).map(Tag::f64);
     match (coord(10), coord(20)) {
         (Some(x), Some(y)) => Some(Vec2::new(x, y)),
@@ -171,6 +171,15 @@ pub(crate) fn body(d: &Drawing, st: &EntityStore, owner: Handle, dm: &Dimension)
         if point.iter().any(|t| t.code == 332) {
             paths.next()?;
         }
+        // Preserve a blank even for a centre that would normally be refreshed.
+        // An independently edited end still supplies its new position.
+        let changed = path.origin_slot.filter(|&i| a.origins.get(i) != current.get(i));
+        if changed.is_none()
+            && let Some(snap) = point.iter().find(|t| t.code == 72)
+            && DimPath::blank_pick(snap.i64(), pick_position(point)?, path.origin_slot.and_then(|i| current.get(i)).map(|p| p.xy()))
+        {
+            continue;
+        }
         // Either slot can name the centre, even if a previous save put a rim point there.
         let at = if radial && point.iter().any(|t| t.code == 72 && matches!(t.i64(), 3 | 4)) {
             let Some(h) = point.iter().find(|t| t.code == 331).and_then(|t| handle(&t.str())) else { continue };
@@ -180,7 +189,7 @@ pub(crate) fn body(d: &Drawing, st: &EntityStore, owner: Handle, dm: &Dimension)
                 _ => None,
             }
         } else {
-            path.origin_slot.filter(|&i| a.origins.get(i) != current.get(i)).and_then(|i| current.get(i).copied())
+            changed.and_then(|i| current.get(i).copied())
         };
         if let Some(at) = at {
             for t in point.iter_mut() {
@@ -226,6 +235,7 @@ fn paths(d: &Drawing, st: &EntityStore, owner: Handle, dm: &Dimension, body: &[T
     let radial = matches!(dm.kind, DimKind::Radius | DimKind::Diameter);
     let names: &[&str] = if radial { &["defpt", "p15"] } else { &["p13", "p14", "p15", "p16"] };
     let mut slots = names.iter().enumerate().filter(|(i, _)| flags & (1 << i) != 0);
+    let origins = KeptDimAssoc::origins(dm);
     let mut parent: Option<usize> = None;
     for point in groups {
         if paths.len() >= MAX_DEPTH
@@ -277,7 +287,7 @@ fn paths(d: &Drawing, st: &EntityStore, owner: Handle, dm: &Dimension, body: &[T
                         && let Some(at) = pick_position(point)
                     {
                         let edge = if value(point, 73) == 2 { segment } else { 0 };
-                        path.remember_pick(d, st, snap, edge, at);
+                        path.remember_pick(d, st, snap, edge, at, slot.and_then(|i| origins.get(i)).map(|p| p.xy()));
                     }
                 }
                 paths.push(path);

@@ -17,7 +17,11 @@ pub(crate) fn reproduces(d: &Drawing, dm: &Dimension, body: &[super::Tag]) -> bo
         let subentity = value(point, 73);
         // An edge with marker zero on a single curve names the whole object.
         let same_edge = if r.segment > 0 { subentity == 2 } else { matches!(subentity, 0 | 2) };
+        // The ordinary writer emits the actual origin. Keep the imported
+        // record when that would fill in a blank pick.
+        let at = crate::dxf_raw::dimassoc::pick_position(point);
         if value(point, 72) != r.osnap
+            || at.is_some_and(|p| cadcraft_doc::foreign::DimPath::blank_pick(r.osnap, p, Some(r.point.xy())))
             || (r.osnap == 10 && point.iter().find(|t| t.code == 40).is_none_or(|t| t.f64() != r.param))
             || !path(331).eq([Some(r.main)])
             || !path(332).eq(r.other.map(Some))

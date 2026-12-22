@@ -140,12 +140,15 @@ to the copies of the geometry. Rotation and reflection are limited to
 direct lines, points, lightweight polylines and inserts. Viewport paths
 are excluded from group transforms.
 
-For endpoint snaps 1 and 13, (0,0) means the file supplies no pick
-coordinate. Group transforms leave it blank. The save check uses the
-dimension origin for that slot, or the uniquely matching editable origin
-for a dependent point. Without either, it skips that endpoint check.
-Moving an editable end can write its new coordinates. A line start moved
-to (0,0) uses code 13. Other snaps can have a real pick at (0,0).
+For any snap, a stored (0,0) is blank when the corresponding dimension
+origin is elsewhere. If the origin is also (0,0), the pick is real.
+A dependent point can use a uniquely matching editable origin. Without
+a known origin, only endpoint snaps 1 and 13 treat (0,0) as blank.
+Group transforms compare the values before the edit and leave blanks
+at (0,0). The save check uses the current origin for a blank pick and
+skips the position check if that origin is unknown. Moving an editable
+end independently can write its new coordinates. A line start moved
+to (0,0) uses code 13.
 Without an edge number, (0,0) cannot identify a polyline vertex, so
 CADCraft no longer picks the nearest one and leaves the link uneditable
 even when the vertex really is at (0,0).

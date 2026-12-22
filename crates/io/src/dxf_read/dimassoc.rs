@@ -37,11 +37,11 @@ fn inferred_links(d: &Drawing, dm: &Dimension, tail: &[Tag]) -> Vec<DimAssoc> {
         DimKind::Radius | DimKind::Diameter => return radial_links(d, dm, tail),
     };
     let flags = T(tail).i(90).unwrap_or(0);
-    let used: Vec<&str> = slots.iter().enumerate().filter(|(i, _)| flags & (1 << i) != 0).map(|(_, s)| *s).collect();
+    let origins = cadcraft_doc::foreign::KeptDimAssoc::origins(dm);
     // Point references start at each `1 AcDbOsnapPointRef`.
     let starts: Vec<usize> = tail.iter().enumerate().filter(|(_, x)| x.code == 1).map(|(i, _)| i).take(8).collect();
     let mut links = Vec::new();
-    let mut points = used.into_iter();
+    let mut points = slots.iter().copied().zip(origins).enumerate().filter(|(i, _)| flags & (1 << i) != 0);
     let mut dependent = false;
     for (k, s) in starts.iter().enumerate() {
         let end = starts.get(k + 1).copied().unwrap_or(tail.len());
@@ -52,8 +52,8 @@ fn inferred_links(d: &Drawing, dm: &Dimension, tail: &[Tag]) -> Vec<DimAssoc> {
         if continuation {
             continue;
         }
-        let Some(point) = points.next() else { break };
-        if let Some((main, snap)) = direct_snap(d, r) {
+        let Some((_, (point, origin))) = points.next() else { break };
+        if let Some((main, snap)) = direct_snap(d, r, Some(origin.xy())) {
             links.push(DimAssoc { point: point.to_string(), handle: main, snap });
         }
     }
@@ -61,7 +61,7 @@ fn inferred_links(d: &Drawing, dm: &Dimension, tail: &[Tag]) -> Vec<DimAssoc> {
 }
 
 // Neither a nested path nor a dependent pick means a snap to its first object.
-fn direct_snap(d: &Drawing, r: T<'_>) -> Option<(Handle, AssocSnap)> {
+fn direct_snap(d: &Drawing, r: T<'_>, origin: Option<Vec2>) -> Option<(Handle, AssocSnap)> {
     if r.0.iter().filter(|t| t.code == 331).count() != 1 || r.0.iter().filter(|t| t.code == 332).count() > 1 || r.i(75) == Some(1) {
         return None;
     }
@@ -69,14 +69,21 @@ fn direct_snap(d: &Drawing, r: T<'_>) -> Option<(Handle, AssocSnap)> {
     let other = r.s(332).and_then(|h| Handle::parse_hex(&h));
     // A polyline's segment (subentity type 73 = 2, edge; 91 its 1-based index).
     let segment = r.i(91).filter(|k| *k >= 1 && r.i(73) == Some(2));
-    let snap = infer_snap(d, r.i(72)?, main, other, r.p(10).xy(), segment)?;
+    let osnap = r.i(72)?;
+    let mut at = r.p(10).xy();
+    // Circle angles need a position. Endpoints still use their snap and
+    // edge number, never a guessed vertex from a placeholder coordinate.
+    if matches!(osnap, 5 | 10) && cadcraft_doc::foreign::DimPath::blank_pick(osnap, at, origin) {
+        at = origin?;
+    }
+    let snap = infer_snap(d, osnap, main, other, at, segment)?;
     Some((main, snap))
 }
 
 /// Resolve at import, while the saved coordinates still distinguish opposite
 /// ends of a line. A repeated object alone does not identify the same pick.
 pub(crate) fn dependent_slot(d: &Drawing, dm: &Dimension, point: &[Tag], names: &[&str]) -> Option<usize> {
-    let (main, snap) = direct_snap(d, T(point))?;
+    let (main, snap) = direct_snap(d, T(point), None)?;
     let mut matches = dm.assoc.iter().filter(|a| a.handle == main && a.snap == snap);
     let link = matches.next()?;
     if matches.next().is_some() {
