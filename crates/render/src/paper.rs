@@ -223,6 +223,17 @@ impl Sheet {
     }
 }
 
+/// Margins in millimetres on the oriented sheet must leave a printable area.
+pub fn valid_page_margins(margins: [f64; 4], width: f64, height: f64, landscape: bool) -> bool {
+    if !width.is_finite() || !height.is_finite() {
+        return false;
+    }
+    let (w, h) = (width.min(height), width.max(height));
+    let (w, h) = if landscape { (h, w) } else { (w, h) };
+    let [l, b, r, t] = margins;
+    margins.iter().all(|m| m.is_finite() && (0.0..=1000.0).contains(m)) && l + r < w && b + t < h
+}
+
 /// The sheet of a named layout (`None` if there is no such layout).
 pub fn sheet(d: &Drawing, layout: &str) -> Option<Sheet> {
     let l = d.layouts.iter().find(|l| l.name == layout).or_else(|| d.layout(layout))?;

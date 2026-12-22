@@ -269,6 +269,46 @@ fn a_named_virtual_paper_preserves_explicit_margins() {
 }
 
 #[test]
+fn paper_change_rejects_retained_margins_that_do_not_fit() {
+    let mut s = session();
+    s.execute("pagesetup", &json!({"layout":"Layout1","device":"None","paper":"A3","landscape":false,"margins":[150,0,100,0]})).unwrap();
+    let before = s.doc().unwrap().layout("Layout1").unwrap().page.clone();
+    for change in [json!({"layout":"Layout1","paper":"A4"}), json!({"layout":"Layout1","width":200,"height":300})] {
+        let err = s.execute("pagesetup", &change).unwrap_err();
+        assert!(err.to_string().contains("printable area"));
+        assert_eq!(s.doc().unwrap().layout("Layout1").unwrap().page, before);
+    }
+    s.execute("pagesetup", &json!({"layout":"Layout1","paper":"A4","margins":[10,10,10,10]})).unwrap();
+    assert_eq!(s.doc().unwrap().layout("Layout1").unwrap().page.margins_mm, [10.0; 4]);
+}
+
+#[test]
+fn explicit_margins_override_selected_layouts_but_device_defaults_do_not() {
+    let mut s = session();
+    s.execute("pagesetup", &json!({"layout":"Layout1","device":"None","paper":"A4","landscape":false,"margins":[10,15,20,25]})).unwrap();
+    let space = Space::Paper("Layout1".into());
+    let saved = s.doc().unwrap().layout("Layout1").unwrap().page.margins_mm;
+    let mut params = json!({"layouts":["Layout1"],"device":"CADCraft PDF","paper":"A3"});
+    let defaults = plotted(s.execute("plot", &params).unwrap());
+    let d = s.doc().unwrap();
+    assert_eq!(cadcraft_io::pdf::page_for(d, &space, &cadcraft_io::PdfOptions::from_json(&defaults)).unwrap().margins_mm, saved);
+    params["margins"] = json!([30, 20, 10, 5]);
+    let opts = plotted(s.execute("plot", &params).unwrap());
+    let d = s.doc().unwrap();
+    assert_eq!(cadcraft_io::pdf::page_for(d, &space, &cadcraft_io::PdfOptions::from_json(&opts)).unwrap().margins_mm, [30.0, 20.0, 10.0, 5.0]);
+    assert!(cadcraft_io::plotter::plot(d, &Space::Model, &opts).unwrap().starts_with(b"%PDF"));
+    // No device: the renderer resolves the named size itself and checks explicit margins on
+    // the sheet actually selected, not the Model tab the command happens to run from.
+    let bad = json!({"layouts":["Layout1"],"device":"None","paper":"A4","landscape":false,"margins":[100,0,111,0]});
+    let opts = plotted(s.execute("plot", &bad).unwrap());
+    let err = cadcraft_io::plotter::plot(s.doc().unwrap(), &Space::Model, &opts).unwrap_err();
+    assert!(err.to_string().contains("printable area"));
+    assert_eq!(s.doc().unwrap().layout("Layout1").unwrap().page.margins_mm, saved);
+    // A no-device plot cannot silently discard malformed explicit margins.
+    assert!(s.execute("plot", &json!({"layout":"Layout1","device":"None","margins":[1001,0,0,0]})).is_err());
+}
+
+#[test]
 /// The typed -PLOTTERMANAGER prompt machine creates a device, adds a paper to it and deletes it.
 fn typed_plotter_manager() {
     let mut s = session();

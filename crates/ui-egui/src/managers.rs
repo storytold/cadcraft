@@ -1161,6 +1161,7 @@ fn apply_page_change(page: &mut cadcraft_doc::PageSetup, key: &str, v: &Value) {
     match key {
         "device" => {
             let _ = page_device("plot", &json!({ "device": v }), page);
+            normalize_named_paper(page);
         }
         "paper" => {
             // A device's paper, else a standard size (no device).
@@ -1271,6 +1272,7 @@ fn plot_page(d: &cadcraft_doc::Drawing, target: &str) -> cadcraft_doc::PageSetup
     if let Some(l) = d.layouts.iter().find(|l| l.name == target) {
         let mut page = l.page.clone();
         page.plot_area = "layout".into();
+        normalize_named_paper(&mut page);
         return page;
     }
     // Model remembers only its plot style table.
@@ -1284,6 +1286,16 @@ fn plot_page(d: &cadcraft_doc::Drawing, target: &str) -> cadcraft_doc::PageSetup
         page.height_mm = a4.height_mm;
     }
     page
+}
+
+/// A named sheet imported with rounded dimensions is plotted by its nominal paper size.
+/// Show and validate that same size in the preview, without changing the saved layout.
+fn normalize_named_paper(page: &mut cadcraft_doc::PageSetup) {
+    let device = cadcraft_engine::cmd::plotters::find_device(&page.device);
+    if let Some((w, h)) = cadcraft_engine::cmd::plotters::named_paper_size(device.as_ref(), page) {
+        page.width_mm = w;
+        page.height_mm = h;
+    }
 }
 
 /// The `plot` parameters for the dialog's settings (without the output path). `preview_dpi`
@@ -1941,6 +1953,26 @@ mod plot_dialog_tests {
         assert_eq!(kept.paper, paper);
         assert_eq!(kept.device, st.page.device);
         assert_eq!(json!(kept.margins_mm), margins);
+    }
+
+    #[test]
+    fn rounded_named_paper_uses_one_size_for_preview_and_plot() {
+        let mut drawing = cadcraft_doc::Drawing::new_metric();
+        let a4 = cadcraft_render::paper_size("A4").unwrap();
+        let page = &mut drawing.layouts.by_name_mut("Layout1").unwrap().page;
+        page.device = "None".into();
+        page.paper = a4.name.into();
+        page.width_mm = a4.width_mm + 0.3;
+        page.height_mm = a4.height_mm;
+        page.landscape = false;
+        page.margins_mm = [100.0, 0.0, 110.1, 0.0];
+        let mut st = state("Layout1");
+        st.page = plot_page(&drawing, "Layout1");
+        assert!(!margins_fit(&st.page, st.page.margins_mm), "the named sheet is too narrow for these margins");
+        assert_eq!(plot_params(&st, Some(150.0))["width"], json!(a4.width_mm));
+        assert_eq!(plot_params(&st, None)["paper"], json!(a4.name));
+        assert_eq!(apply_params(&st)["paper"], json!(a4.name));
+        assert_eq!(drawing.layout("Layout1").unwrap().page.width_mm, a4.width_mm + 0.3, "the dialog does not edit the drawing");
     }
 
     /// One frame of the Plot dialog, open.

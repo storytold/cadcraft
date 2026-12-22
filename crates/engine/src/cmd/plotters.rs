@@ -397,13 +397,24 @@ pub(crate) fn device_paper<'a>(dev: &'a PlotterConfig, name: &str) -> Option<&'a
 /// Whether `page`'s sheet is one of the user's own size (#4080): its name names no paper of `dev`
 /// (without a device, no standard size) of the same size.
 pub fn custom_paper(dev: Option<&PlotterConfig>, page: &PageSetup) -> bool {
+    named_paper_size(dev, page).is_none()
+}
+
+/// The actual dimensions used when plotting a page by its paper name rather than its size.
+pub fn named_paper_size(dev: Option<&PlotterConfig>, page: &PageSetup) -> Option<(f64, f64)> {
     const SAME_MM: f64 = 0.5;
     let (w, h) = (page.width_mm.min(page.height_mm), page.width_mm.max(page.height_mm));
-    let same = |a: f64, b: f64| (a.min(b) - w).abs() <= SAME_MM && (a.max(b) - h).abs() <= SAME_MM;
-    match dev {
-        Some(d) => !device_paper(d, &page.paper).is_some_and(|pp| same(pp.width, pp.height)),
-        None => !cadcraft_render::paper_size(&page.paper).is_some_and(|ps| same(ps.width_mm, ps.height_mm)),
-    }
+    let (a, b) = match dev {
+        Some(d) => {
+            let pp = device_paper(d, &page.paper)?;
+            (pp.width, pp.height)
+        }
+        None => {
+            let ps = cadcraft_render::paper_size(&page.paper)?;
+            (ps.width_mm, ps.height_mm)
+        }
+    };
+    ((a.min(b) - w).abs() <= SAME_MM && (a.max(b) - h).abs() <= SAME_MM).then_some((a, b))
 }
 
 /// Give `page` a sheet of the user's own size, `w` × `h` mm (named in that order, stored portrait),
@@ -441,17 +452,23 @@ pub fn portrait_margins([l, b, r, t]: [f64; 4]) -> [f64; 4] {
 
 /// Margins in millimetres on the oriented sheet must leave a printable area.
 pub fn valid_page_margins(margins: [f64; 4], width: f64, height: f64, landscape: bool) -> bool {
-    let (w, h) = if landscape { (height, width) } else { (width, height) };
-    let [l, b, r, t] = margins;
-    margins.iter().all(|m| m.is_finite() && (0.0..=1000.0).contains(m)) && l + r < w && b + t < h
+    cadcraft_render::paper::valid_page_margins(margins, width, height, landscape)
+}
+
+fn read_margins(cmd: &str, value: &Value) -> Result<[f64; 4]> {
+    serde_json::from_value::<[f64; 4]>(value.clone())
+        .ok()
+        .filter(|m| m.iter().all(|v| v.is_finite() && (0.0..=1000.0).contains(v)))
+        .ok_or_else(|| bad(cmd, "`margins` must be four millimetre values (left, bottom, right, top) from 0 to 1000"))
 }
 
 /// Read explicit margins without accepting missing sides or a sheet with no printable area.
 pub(crate) fn explicit_margins(cmd: &str, value: &Value, width: f64, height: f64, landscape: bool) -> Result<[f64; 4]> {
-    serde_json::from_value::<[f64; 4]>(value.clone())
-        .ok()
-        .filter(|m| valid_page_margins(*m, width, height, landscape))
-        .ok_or_else(|| bad(cmd, "`margins` must be [left, bottom, right, top] in mm, leaving a printable area"))
+    let margins = read_margins(cmd, value)?;
+    if !valid_page_margins(margins, width, height, landscape) {
+        return Err(bad(cmd, "`margins` must leave a printable area"));
+    }
+    Ok(margins)
 }
 
 fn set_paper(page: &mut PageSetup, p: &DevicePaper) {
@@ -571,12 +588,20 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
         Some(n) => Some(named_device(n).ok_or_else(|| unknown_device(cmd, n))?),
         None => layout.as_ref().and_then(|pg| named_device(&pg.device)),
     };
+    // Explicit margins must be well formed even if no device resolves a named paper for us.
+    // The renderer checks the final dimensions of each selected sheet.
+    if let Some(m) = p.get("margins").filter(|v| !v.is_null())
+        && !dev.as_ref().is_some_and(|d| d.system)
+    {
+        read_margins(cmd, m)?;
+    }
     let mut out = if p.is_object() { p.clone() } else { json!({}) };
     // Only a system printer chosen as the device prints (below): a `printer` passed with the
     // call is dropped, so EXPORTPDF always writes the PDF and PLOT without one writes its file.
     if let Some(o) = out.as_object_mut() {
         o.remove("printer");
         o.remove("printerPaper");
+        o.remove("keepLayoutMargins");
     }
     // The path's extension names the format, like EXPORT, unless a device is given; a given
     // device that writes another format is refused. EXPORTPDF always writes PDF.
@@ -667,6 +692,9 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
         // A virtual plotter's defaults yield to the margins explicitly chosen for this sheet.
         // System printers still use the printable area reported by the driver.
         let margins = match p.get("margins").filter(|m| !m.is_null() && !dev.system) {
+            // Several saved layouts can have different orientations. Only the renderer
+            // knows the final orientation of each one.
+            Some(m) if p.get("layouts").is_some() && only.is_none() && p.get("landscape").is_none() => read_margins(cmd, m)?,
             Some(m) => explicit_margins(cmd, m, pp.width, pp.height, landscape)?,
             None => {
                 if landscape {
@@ -677,6 +705,11 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
             }
         };
         o.insert("margins".into(), json!(margins));
+        // For a list of sheets, the device's default margins are for Model, not an
+        // explicit change to each layout's saved page setup. Printers keep their own margins.
+        if !dev.system && p.get("layouts").is_some() && p.get("margins").is_none_or(Value::is_null) {
+            o.insert("keepLayoutMargins".into(), json!(true));
+        }
         if p.get("landscape").is_none() && layout.is_none() {
             o.insert("landscape".into(), json!(landscape));
         }

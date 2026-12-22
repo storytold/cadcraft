@@ -97,9 +97,11 @@ pub struct PdfOptions {
     /// embedded font subset (like AutoCAD's PDFSHX for its own fonts). Stroke-font text is
     /// always geometry.
     pub text_as_geometry: bool,
-    /// Margins (left, bottom, right, top; mm) of the plot device's paper, bounding the printable
-    /// area of a model-space plot. `None` keeps the page setup's (none for model space).
+    /// Margins (left, bottom, right, top; mm) bounding the printable area of the plot.
+    /// `None` keeps the page setup's (none for model space).
     pub margins: Option<[f64; 4]>,
+    /// Device defaults on a list of sheets apply to Model, leaving the layouts' margins alone.
+    pub keep_layout_margins: bool,
     /// Entity hyperlinks read from a drawing file (`PE_URL` extended data) become link
     /// annotations too, after [`PdfOptions::links`]. Default on.
     pub hyperlinks: bool,
@@ -136,6 +138,7 @@ impl Default for PdfOptions {
             links: Vec::new(),
             text_as_geometry: false,
             margins: None,
+            keep_layout_margins: false,
             hyperlinks: true,
             portrait_media: false,
             plot_transparency: None,
@@ -174,6 +177,7 @@ impl PdfOptions {
             title: v.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
             window: window(v.get("window")),
             margins: margins(v.get("margins")),
+            keep_layout_margins: v.get("keepLayoutMargins").and_then(Value::as_bool).unwrap_or(false),
             hyperlinks: v.get("hyperlinks").and_then(Value::as_bool).unwrap_or(true),
             portrait_media: v.get("portraitMedia").and_then(Value::as_bool).unwrap_or(false),
             plot_transparency: v.get("plotTransparency").and_then(Value::as_bool),
@@ -345,16 +349,22 @@ pub fn page_for(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<PageSetup>
     if let Some(t) = &o.plot_style_table {
         page.plot_style_table = t.clone();
     }
-    // The plot device's margins bound a model-space plot (a layout's come with its page setup).
-    if let (Space::Model, Some(m)) = (space, o.margins) {
-        page.margins_mm = m;
-    }
     // A model-space plot takes its units from the paper it was given; a layout keeps its page setup's.
     if matches!(space, Space::Model) {
         paper::apply_model_paper_units(&mut page);
     }
     page.width_mm = page.width_mm.clamp(1.0, MAX_SHEET_MM);
     page.height_mm = page.height_mm.clamp(1.0, MAX_SHEET_MM);
+    // Every selected sheet receives explicit margins, after its actual size and orientation
+    // have been resolved. Invalid requested margins must not fall back to the whole sheet.
+    if let Some(m) = o.margins
+        && (matches!(space, Space::Model) || !o.keep_layout_margins)
+    {
+        if !paper::valid_page_margins(m, page.width_mm, page.height_mm, page.landscape) {
+            return Err(IoError::Format("Plot margins must leave a printable area".into()));
+        }
+        page.margins_mm = m;
+    }
     Ok(page)
 }
 
