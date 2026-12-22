@@ -9,9 +9,10 @@
 //!
 //! Not read (each is a follow-up): CSS class rules (`<style>`), `use` references, fills,
 //! gradients and hatch patterns, text, embedded raster images, rounded rectangle corners
-//! (`rx`/`ry`), and elliptical arcs under non-uniform transforms (those are flattened into
-//! line segments instead of losing the shape). What the drawing shows of those (all but fills,
-//! gradients and patterns) is named in a read note, so it is never left out silently.
+//! (`rx`/`ry`). What the drawing shows of those (all but fills, gradients and patterns) is
+//! named in a read note, so it is never left out silently.
+//!
+//! Elliptical arcs, and any arc under a non-uniform transform, are flattened into line segments.
 
 use std::collections::BTreeMap;
 
@@ -25,9 +26,9 @@ use crate::{IoError, Result};
 const MAX_DECOMPRESSED: usize = 64 << 20;
 /// Shape elements per file (rect, circle, path, …; each counted once).
 const MAX_ELEMENTS: usize = 500_000;
-/// Vertices in one polyline, and control points in one spline.
+/// Control points in one spline. A polyline is limited only by [`MAX_TOTAL_VERTS`].
 const MAX_CURVE_POINTS: usize = 100_001;
-/// Flattened chords per elliptical arc under a non-uniform transform.
+/// Chords per flattened arc.
 const MAX_ARC_CHORDS: usize = 10_000;
 /// Generated vertices retained across the whole document (all paths and shapes), so repeated
 /// arc/curve flattening cannot amplify a compact input into unbounded geometry.
@@ -382,8 +383,9 @@ impl Parser {
                     }
                 }
             }
-            if run.len() > MAX_CURVE_POINTS {
-                return Err(IoError::Format("SVG: one path has too many vertices".into()));
+            // Stop a run that the file's vertex budget can no longer take, before it grows further.
+            if run.len() > self.verts_left {
+                return Err(IoError::Format("SVG: too much generated geometry".into()));
             }
         }
         if sp.closed && has_spline {

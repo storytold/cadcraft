@@ -4865,6 +4865,21 @@ fn svg_closed_path_with_elliptical_arcs_stays_one_polyline() {
 }
 
 #[test]
+fn svg_long_closed_path_with_elliptical_arcs_reads_as_one_polyline() {
+    // 2,002 half ellipses flatten to more vertices than a spline may have control points.
+    let arcs = "A100 50 0 0 1 200 0 A100 50 0 0 1 0 0 ".repeat(1001);
+    let svg = format!("{SVG_PAGE}<path d=\"M0 0 {arcs}L0 5 Z\"/></svg>");
+    let d = read(svg.as_bytes(), "long.svg").unwrap();
+    assert_eq!(kinds(&d), ["Polyline"]);
+    let p = first(&d, |k| if let EntityKind::LwPolyline(p) = k { Some(p.clone()) } else { None });
+    assert!(p.closed && p.vertices.len() > 100_001, "{} vertices", p.vertices.len());
+    let start = Vec2::new(0.0, 10.0);
+    assert!((p.vertices[0].p - start).len() < 1e-6);
+    let back = p.vertices[p.vertices.len() - 2].p;
+    assert!((back - start).len() < 1e-6, "the arcs end at {back:?}");
+}
+
+#[test]
 fn svg_sheared_arc_chords_stay_within_tolerance() {
     let svg = format!("{SVG_PAGE}<path transform=\"matrix(1 0 1 1 0 0)\" d=\"M100 0 A100 100 0 0 1 -100 0\"/></svg>");
     let d = read(svg.as_bytes(), "h.svg").unwrap();
