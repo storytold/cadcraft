@@ -71,7 +71,8 @@ pub(crate) fn fit_vertices(vs: &[PolyVertex], closed: bool, tans: &[Option<Vec2>
 }
 
 /// Spline curve: a cubic B-spline with the vertices as its frame (control points).
-pub(crate) fn spline_vertices(vs: &[PolyVertex], closed: bool, segs: usize) -> Vec<PolyVertex> {
+pub(crate) fn spline_vertices(pl: &LwPolyline, segs: usize) -> Vec<PolyVertex> {
+    let vs = &pl.vertices;
     let pts: Vec<Vec2> = vs.iter().map(|v| v.p).collect();
     let n = pts.len();
     if n < 3 {
@@ -79,7 +80,7 @@ pub(crate) fn spline_vertices(vs: &[PolyVertex], closed: bool, segs: usize) -> V
     }
     let segs = segs.clamp(1, 64).min((MAX_GEN / n).max(1));
     let mut out: Vec<Vec2> = Vec::new();
-    if closed {
+    if pl.closed {
         // Uniform periodic cubic B-spline.
         let at = |i: usize| pts.get(i % n).copied().unwrap_or_default();
         for i in 0..n {
@@ -102,7 +103,37 @@ pub(crate) fn spline_vertices(vs: &[PolyVertex], closed: bool, segs: usize) -> V
             out.push(sp.eval(lo + (hi - lo) * k as f64 / m as f64));
         }
     }
-    out.into_iter().map(PolyVertex::new).collect()
+    let mut vertices: Vec<_> = out.into_iter().map(PolyVertex::new).collect();
+    if !pl.closed && pl.const_width <= 0.0 {
+        // Widths belong to outgoing segments. The final endpoint uses the end of the last drawn segment.
+        let start = vs[0].start_width.max(0.0);
+        let end = vs[n - 2].end_width.max(0.0);
+        if start.is_finite() && end.is_finite() && (start > 0.0 || end > 0.0) {
+            taper_spline_widths(&mut vertices, start, end);
+        }
+    }
+    vertices
+}
+
+/// Taper over the sampled curve's length and match widths at each shared segment endpoint.
+fn taper_spline_widths(vertices: &mut [PolyVertex], start: f64, end: f64) {
+    let segments = vertices.len().saturating_sub(1);
+    let length: f64 = vertices.windows(2).map(|pair| pair[0].p.dist(pair[1].p)).sum();
+    let has_length = length > 0.0 && length.is_finite();
+    let mut travelled = 0.0;
+    let mut width = start;
+    for i in 0..segments {
+        travelled += vertices[i].p.dist(vertices[i + 1].p);
+        let next = if i + 1 == segments {
+            end
+        } else {
+            let t = if has_length { travelled / length } else { (i + 1) as f64 / segments as f64 };
+            start + (end - start) * t
+        };
+        vertices[i].start_width = width;
+        vertices[i].end_width = next;
+        width = next;
+    }
 }
 
 /// Join connected lines/arcs/open polylines onto the ends of polyline `h` (kept in place).
@@ -394,7 +425,7 @@ pub(super) fn pedit_apply(s: &mut Session, h: Handle, opt: &str, p: &Value) -> R
         "fit" | "f" => pl.vertices = fit_vertices(&pl.vertices, pl.closed, &pedit_vertex::tangent_param(p, pl.vertices.len())?),
         "spline" | "s" => {
             let segs = s.doc()?.header.i64("SPLINESEGS", 8).clamp(1, 64) as usize;
-            pl.vertices = spline_vertices(&pl.vertices, pl.closed, segs);
+            pl.vertices = spline_vertices(&pl, segs);
         }
         "decurve" | "d" => pl.vertices.iter_mut().for_each(|v| v.bulge = 0.0),
         "reverse" | "r" => pl.vertices = curves::reverse_vertices(&pl.vertices, pl.closed),
