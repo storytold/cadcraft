@@ -94,10 +94,24 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     // A top-level annotative object draws at the view's annotation scale: a viewport's scale for
     // model space seen through it, else the drawing's (CANNOSCALE in model space, 1:1 on paper).
     if ctx.depth == 0 && cadcraft_doc::is_annotative(e) {
-        let mode = if ctx.top == VIEWPORT_CONTENT {
-            cadcraft_doc::anno_draw(e, 1.0 / ctx.xf.scale_factor().max(1e-12), ctx.d.anno_all_visible())
+        let view = if ctx.top == VIEWPORT_CONTENT {
+            cadcraft_doc::AnnoView::Viewport(1.0 / ctx.xf.scale_factor().max(1e-12))
         } else {
-            ctx.d.anno_draw(e)
+            cadcraft_doc::AnnoView::Drawing
+        };
+        // The lookup scans the object's stored scale list (and, in the drawing's own view, the
+        // drawing's scale table) before it can answer Hidden; an exact build charges it on that
+        // path too, not only when a copy is made. Only a Scaled answer pays for the copy.
+        let mode = if b.work.is_some() {
+            if !b.spend_work(cadcraft_doc::anno_lookup_work(e)) {
+                return;
+            }
+            let Some(mode) = ctx.d.anno_draw_for_within(e, view, |n| b.spend_work(n)) else {
+                return;
+            };
+            mode
+        } else {
+            ctx.d.anno_draw_for(e, view)
         };
         match mode {
             cadcraft_doc::AnnoDraw::Hidden => return,

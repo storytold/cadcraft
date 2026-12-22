@@ -4904,6 +4904,35 @@ fn dim_fill_with_payload(payload: usize) -> Drawing {
     d
 }
 
+/// An annotative object whose view scale is unsupported and hidden still charges the lookup that
+/// scanned its stored scale list (and the drawing's scale table); only a short balance truncates,
+/// while an affordable Hidden result draws nothing and is not marked incomplete.
+#[test]
+fn a_hidden_annotation_lookup_is_charged_before_returning() {
+    let mut d = Drawing::new_metric();
+    d.header.set_i64("ANNOALLVISIBLE", 0);
+    d.header.set_str("CANNOSCALE", "2:1");
+    let mut b = cadcraft_doc::Block::new("ANNO");
+    b.entities.push(block_entity(1, Common::default(), EntityKind::Line(cadcraft_doc::Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) })));
+    d.blocks.insert("ANNO".into(), std::sync::Arc::new(b));
+    let scales = vec![cadcraft_doc::AnnoScale::unit(); 500];
+    d.add(
+        &Space::Model,
+        Common { anno_scales: scales.clone(), ..Common::default() },
+        EntityKind::Insert(cadcraft_doc::Insert { block: "ANNO".into(), ..Default::default() }),
+    )
+    .unwrap();
+    let e = d.model.iter().next().unwrap();
+    let lookup = cadcraft_doc::anno_lookup_work(e.as_ref());
+    let (full, left) = build_exact(&d, EXACT_PROBE_WORK);
+    assert!(!full.truncated && full.prims.is_empty(), "an unsupported scale with ANNOALLVISIBLE 0 hides the whole reference");
+    let spent = EXACT_PROBE_WORK - left;
+    assert!(spent >= lookup, "the hidden lookup is charged: {spent} < {lookup}");
+    let (refused, _) = build_exact(&d, spent - 1);
+    assert!(refused.truncated && refused.prims.is_empty(), "a short balance refuses the lookup instead of returning Hidden for free");
+    let _ = scales;
+}
+
 /// DIMTFILL measures each stored block text before the block traversal draws it. The text's
 /// drawing-owned style is charged before the measurement, so a small balance refuses the large
 /// style before `block_text_box` starts, and never after the copy.
