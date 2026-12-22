@@ -1130,7 +1130,8 @@ mod tests {
         let mut s = Session::new();
         let (a, b) = (cadcraft_geom::Vec3::new(0.0, 0.0, 0.0), cadcraft_geom::Vec3::new(1.5e308, 0.0, 1.5e308));
         let h = s.add_entity(EntityKind::Line(Line { a, b })).unwrap();
-        let _ = s.execute("properties.set", &json!({ "handles": [h.hex()], "length": 10 }));
+        let r = s.execute("properties.set", &json!({ "handles": [h.hex()], "length": 10 })).unwrap();
+        assert_eq!((&r["changed"], &r["ignored"]), (&json!(0), &json!(["length"])));
         let EntityKind::Line(l) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("not a line") };
         assert_eq!((l.a, l.b), (a, b));
     }
