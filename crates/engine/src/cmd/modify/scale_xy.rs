@@ -326,12 +326,19 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
         if let Some(k) = edits.get(&e.handle) {
             e.kind = k.clone();
         }
+        // XY Copy drops links with missing sources. edit_entities remaps the
+        // surviving links once all the new handles are known.
+        if copy && let EntityKind::Dimension(dm) = &mut e.kind {
+            dm.assoc.retain(|a| {
+                edits.contains_key(&a.handle) && !matches!(a.snap, cadcraft_doc::AssocSnap::Intersection { other } if !edits.contains_key(&other))
+            });
+        }
         e.common.transform_moves(&m);
     })?;
-    if copy {
+    if copied_fills > 0 {
         let map: HashMap<_, _> = handles.iter().copied().zip(out.iter().copied()).collect();
         for (&old, &new) in handles.iter().zip(&out) {
-            if !matches!(edits.get(&old), Some(EntityKind::Hatch(_) | EntityKind::Dimension(_))) {
+            if !matches!(edits.get(&old), Some(EntityKind::Hatch(_))) {
                 continue;
             }
             s.doc_mut()?.modify_entity(new, |e| {
@@ -339,18 +346,7 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
                     for src in fill.loops.iter_mut().flat_map(|l| &mut l.sources) {
                         *src = map[src];
                     }
-                    return;
                 }
-                let EntityKind::Dimension(dm) = &mut e.kind else { return };
-                dm.assoc.retain_mut(|a| {
-                    let Some(&src) = map.get(&a.handle) else { return false };
-                    a.handle = src;
-                    if let cadcraft_doc::AssocSnap::Intersection { other } = &mut a.snap {
-                        let Some(&target) = map.get(other) else { return false };
-                        *other = target;
-                    }
-                    true
-                });
             })?;
         }
     }

@@ -40,7 +40,7 @@ fn copies(s: &mut Session, line: Handle, dim: Handle, n: usize) -> Vec<(Handle, 
     let r = s.execute("copy", &json!({"handles":[dim.hex(),line.hex()],"delta":[0,20],"count":n})).unwrap();
     let hs = r["handles"].as_array().unwrap();
     assert_eq!(hs.len(), 2 * n);
-    hs.chunks_exact(2).map(|p| (handle(&p[1]), handle(&p[0]))).collect()
+    hs.as_chunks::<2>().0.iter().map(|[d, l]| (handle(l), handle(d))).collect()
 }
 
 #[test]
