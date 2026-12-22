@@ -299,7 +299,9 @@ the device has reported this session, 0 before any press).
 ```
 
 `settings` replaces all the settings: a field left out gets its default, and the update is refused
-as a whole (`ok: false`, nothing changes) if any part is invalid. Sensitivities are 0.1 to 3.0.
+as a whole (`ok: false`, nothing changes) if any part is invalid. This includes `buttons`: a call
+that omits `buttons` resets the bindings to their defaults, so send the current table to keep
+custom bindings. Sensitivities are 0.1 to 3.0.
 `buttons` is the complete table of device buttons, numbered from 1 up to 32 as in the dialog's
 Buttons section. A button that is missing or `null` does nothing, and `"buttons": {}` clears them
 all. The defaults are button 1 = `zoom` with `{"mode": "extents"}` and button 2 =
