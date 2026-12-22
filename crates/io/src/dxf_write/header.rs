@@ -53,8 +53,6 @@ const HEADER_VARS: &[(&str, i32)] = &[
     ("MEASUREMENT", 70),
     ("REGENMODE", 70),
     ("PSLTSCALE", 70),
-    // Whether clipped references show their boundary: left out, a reader takes its default (shown).
-    ("XCLIPFRAME", 280),
     // The model view the drawing is saved at, as DXF keeps it in HEADER (the `*ACTIVE` VPORT
     // record below repeats it). Written so a drawing opened on its saved view saves it back.
     ("VIEWCTR", -2),
@@ -131,8 +129,25 @@ fn dim_header_vars(w: &mut W, d: &Drawing) {
     }
 }
 
+/// `$XCLIPFRAME`: whether clipped references show their boundary (0 no, 1 yes, 2 yes but not
+/// plotted). Left out, a reader takes its default, shown. From 2010 on it is a 280 with these
+/// values; 2004 and 2007 have a 290, yes or no, so there 2 is written as shown. No 2000 file is
+/// known to hold it, so a DXF of that version goes without; the DWG bridge is R2000 text
+/// whatever the DWG's version, and its reader takes the 280.
+fn clip_frame_var(w: &mut W, d: &Drawing, version: Version, bridge: bool) {
+    let Some(mode) = d.header.get("XCLIPFRAME").and_then(HVal::as_i64) else { return };
+    let (code, value) = match version {
+        _ if bridge || version >= Version::R2010 => (280, mode),
+        Version::R2000 => return,
+        _ => (290, i64::from(mode != 0)),
+    };
+    w.s(9, "$XCLIPFRAME");
+    w.i(code, value);
+}
+
 /// Write modelled HEADER variables with their declared DXF group types, then dimension style variables.
-pub(super) fn header_vars(w: &mut W, d: &Drawing) {
+/// `bridge`: the text is for the DWG bridge, not a DXF file.
+pub(super) fn header_vars(w: &mut W, d: &Drawing, version: Version, bridge: bool) {
     for (name, code) in HEADER_VARS {
         let Some(v) = d.header.get(name) else { continue };
         match (*code, v) {
@@ -180,6 +195,7 @@ pub(super) fn header_vars(w: &mut W, d: &Drawing) {
             }
         }
     }
+    clip_frame_var(w, d, version, bridge);
     dim_header_vars(w, d);
 }
 

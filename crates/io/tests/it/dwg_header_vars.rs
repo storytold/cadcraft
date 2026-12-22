@@ -77,19 +77,37 @@ fn plot_style_mode_round_trips() {
     assert_eq!(as_dwg.header.i64("PSTYLEMODE", -1), 0, "DWG");
 }
 
-/// `$XCLIPFRAME` (0 = the boundary of a clipped reference is hidden) is written as read, as DXF and
-/// as DWG: left out, readers show the frames, so hidden boundaries appeared after a save.
+/// `$XCLIPFRAME` (whether clipped references show their boundary: 0 no, 1 yes, 2 yes but not
+/// plotted) is kept by a save. A DXF from 2010 on holds it as 280 with those values and one of 2004
+/// or 2007 as 290, yes or no; one of 2000 has no such variable. The DWG bridge is R2000 text for every
+/// version, and holds it all the same.
 #[test]
-fn hidden_clip_frames_stay_hidden() {
+fn the_clip_frame_setting_is_kept_in_the_form_of_each_version() {
+    use cadcraft_io::{SaveOptions, Version, read, write_with};
     cadcraft_io::dwg_worker::allow_in_process();
-    let dxf = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n9\n$XCLIPFRAME\n280\n0\n0\nENDSEC\n0\nEOF\n";
-    let d = cadcraft_io::read_dxf(dxf.as_bytes()).unwrap();
-    assert_eq!(d.header.i64("XCLIPFRAME", -1), 0, "read");
-    let as_dxf = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
-    assert_eq!(as_dxf.header.i64("XCLIPFRAME", -1), 0, "DXF");
-    let dwg = cadcraft_io::write(&d, "x.dwg").unwrap();
-    let as_dwg = cadcraft_io::read(&dwg, "x.dwg").unwrap();
-    assert_eq!(as_dwg.header.i64("XCLIPFRAME", -1), 0, "DWG");
+    for mode in [0, 1, 2] {
+        let dxf = format!("0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n9\n$XCLIPFRAME\n280\n{mode}\n0\nENDSEC\n0\nEOF\n");
+        let d = cadcraft_io::read_dxf(dxf.as_bytes()).unwrap();
+        let shown = mode.min(1);
+        for (version, group) in [
+            (Version::R2000, None),
+            (Version::R2004, Some((290, shown))),
+            (Version::R2007, Some((290, shown))),
+            (Version::R2010, Some((280, mode))),
+            (Version::R2018, Some((280, mode))),
+        ] {
+            let bytes = write_with(&d, "x.dxf", &SaveOptions { version: Some(version), binary: false }).unwrap();
+            let tags = craft_dxf::parse(&bytes).unwrap();
+            let at = tags.iter().position(|t| t.code == 9 && t.str() == "$XCLIPFRAME");
+            let written = at.map(|i| (tags[i + 1].code, tags[i + 1].str().trim().parse::<i64>().unwrap()));
+            assert_eq!(written, group, "{mode} as {version:?} DXF");
+            assert_eq!(read(&bytes, "x.dxf").unwrap().header.i64("XCLIPFRAME", -1), group.map_or(-1, |g| g.1), "{mode} from {version:?} DXF");
+        }
+        for version in [Version::R2004, Version::R2018] {
+            let bytes = write_with(&d, "x.dwg", &SaveOptions { version: Some(version), binary: false }).unwrap();
+            assert_eq!(read(&bytes, "x.dwg").unwrap().header.i64("XCLIPFRAME", -1), mode, "{mode} as {version:?} DWG");
+        }
+    }
 }
 
 /// The current layer (`$CLAYER`) survives a DWG save and reopen, ASCII or not. A DWG stores a
