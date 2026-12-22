@@ -131,12 +131,29 @@ to the copies of the geometry. Rotation and reflection are limited to
 direct lines, points, lightweight polylines and inserts. Viewport paths
 are excluded from group transforms.
 
-Kept links do not update live. Editable links can still follow their sources.
-Moving an origin off its object breaks that link. If a reference becomes
-invalid, including when one linked object is erased, saving warns and
-writes only supported links that still match their objects. DIMDISASSOCIATE
-removes all links and DIMREASSOCIATE replaces them. Undo and redo restore
-the corresponding links and warnings.
+Only editable links follow their sources live. On save, a dependent last
+point that matches one editable link by source and snap follows that link.
+Other saved picks stay put. If a source changes and a saved pick no longer
+fits, the dimension can be out of date. Saving keeps the original reference
+and warns that the dimension was not updated. Sliding a line past a valid
+perpendicular foot is fine. An endpoint or midpoint must stay at that
+specific point. When the last point is known, the foot must still be
+perpendicular to it.
+
+The check covers planar lines and numbered straight lightweight polyline
+edges (start, end, midpoint, nearest and perpendicular), points and circle
+or arc centres, including paths through ordinary inserts. It cannot verify
+every snap. In particular, intersections, tangencies, curved edges, 3D,
+viewport paths and insert arrays are outside this check. Each save compares
+with the geometry at open, carried along by whole-group transforms. Saving
+again repeats the warning. Reopening starts a new comparison, so an existing
+mismatch alone produces no warning.
+
+Moving an origin off its object or erasing a source can break the original
+link. Saving then reports lost imported links and writes only supported
+links that still match their objects. Creating a copy without all its sources
+does not count as a loss. DIMDISASSOCIATE removes all links and DIMREASSOCIATE
+replaces them. Undo and redo restore the corresponding links and warnings.
 The tests use synthetic drawings (`dimassoc_kept`, `mixed_dimassoc`).
 
 **DXF ≈ 50% read, ≈ 30% write** (estimated; weights: common 2D entities 50%, annotation objects

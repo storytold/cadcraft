@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::geom::{Mat3, Vec2};
 use crate::{Handle, RawTag};
 
 /// What a file handle stood for when the object it named is one CADCraft writes itself (under a
@@ -106,6 +107,20 @@ pub struct DimPath {
     pub handles: Vec<Handle>,
     target: &'static str,
     polyline: Option<(usize, bool)>,
+    /// A last point can repeat an editable pick without consuming a slot.
+    pub editable_slot: Option<usize>,
+    pick: Option<Pick>,
+}
+
+/// Only the geometry needed to check a planar snap. This is an in-memory
+/// baseline, never written to the file or advanced by saving.
+#[derive(Clone, Debug, PartialEq)]
+struct Pick {
+    snap: i64,
+    segment: i64,
+    at: Vec2,
+    original: [Vec2; 2],
+    has_last: bool,
 }
 
 impl DimPath {
@@ -138,7 +153,50 @@ impl DimPath {
         {
             return None;
         }
-        Some(Self { handles, target: end.type_name(), polyline })
+        Some(Self { handles, target: end.type_name(), polyline, editable_slot: None, pick: None })
+    }
+
+    /// Use the actual instance chain, including block base points. A viewport
+    /// or an array needs more information than a path of handles supplies.
+    fn geometry<'a>(&self, d: &'a crate::Drawing, mut st: &'a crate::EntityStore, snap: i64, segment: i64) -> Option<[Vec2; 2]> {
+        use crate::EntityKind::*;
+        let (last, prefix) = self.handles.split_last()?;
+        let mut m = Mat3::IDENTITY;
+        for h in prefix {
+            let Insert(ins) = &st.get(*h)?.kind else { return None };
+            if ins.array_size() != (1, 1) {
+                return None;
+            }
+            let block = d.block(&ins.block)?;
+            m = m.then_before(ins.transform(block.base.xy()));
+            st = &block.entities;
+        }
+        let ends = match (&st.get(*last)?.kind, snap) {
+            (Line(l), 1 | 2 | 8 | 10 | 13) => [l.a.xy(), l.b.xy()],
+            (LwPolyline(p), 1 | 2 | 8 | 10 | 13) if segment > 0 => {
+                let i = usize::try_from(segment).ok()?.checked_sub(1)?;
+                let a = p.vertices.get(i)?;
+                if a.bulge != 0. {
+                    return None;
+                }
+                let b = p.vertices.get(i + 1).or_else(|| p.vertices.first().filter(|_| p.closed))?;
+                [a.p, b.p]
+            }
+            (Point(p), 1 | 3 | 4 | 13) => [p.p.xy(); 2],
+            (Circle(c), 3 | 4) => [c.center.xy(); 2],
+            (Arc(a), 3 | 4) => [a.center.xy(); 2],
+            _ => return None,
+        };
+        Some(ends.map(|p| m.apply(p)))
+    }
+
+    pub fn remember_pick(&mut self, d: &crate::Drawing, st: &crate::EntityStore, snap: i64, segment: i64, at: Vec2, has_last: bool) {
+        if let Some(original @ [a, b]) = self.geometry(d, st, snap, segment) {
+            // As in the reader, code 1 can also name the start of a line.
+            // Decide once. After a move the other end may be nearer.
+            let snap = if self.target == "Line" && snap == 1 && at != Vec2::ZERO && a.dist(at) <= b.dist(at) { 13 } else { snap };
+            self.pick = Some(Pick { snap, segment, at, original, has_last });
+        }
     }
 }
 
@@ -158,6 +216,10 @@ impl KeptDimAssoc {
     pub fn transform(&mut self, m: &crate::geom::Mat3, scale_z: Option<(f64, f64)>, moved: &std::collections::HashMap<Handle, Handle>) {
         let remap = |h: Handle| moved.get(&h).copied().unwrap_or(h);
         for path in &mut self.paths {
+            if let Some(pick) = &mut path.pick {
+                pick.at = m.apply(pick.at);
+                pick.original = pick.original.map(|p| m.apply(p));
+            }
             if let Some(h) = path.handles.first_mut() {
                 *h = remap(*h);
             }
@@ -198,6 +260,44 @@ impl KeptDimAssoc {
                 }
             }
         }
+    }
+
+    fn stale(&self, d: &crate::Drawing, st: &crate::EntityStore, dm: &crate::Dimension) -> bool {
+        let current = Self::origins(dm);
+        let moved = |path: &DimPath| {
+            let i = path.editable_slot?;
+            let now = current.get(i)?;
+            (Some(now) != self.origins.get(i)).then(|| now.xy())
+        };
+        self.paths.iter().enumerate().any(|(i, path)| {
+            let Some(pick) = &path.pick else { return false };
+            let Some([a, b]) = path.geometry(d, st, pick.snap, pick.segment) else { return false };
+            let next = self.paths.get(i + 1).filter(|_| pick.has_last && pick.snap == 8);
+            let changed_last = next.and_then(moved);
+            let last = changed_last.or_else(|| Some(next?.pick.as_ref()?.at));
+            let p = moved(path).unwrap_or(pick.at);
+            let edge = b - a;
+            let tol = 1e-9 + 16. * f64::EPSILON * a.len().max(b.len()).max(p.len());
+            let [old_a, old_b] = pick.original;
+            if a.dist(old_a) <= tol && b.dist(old_b) <= tol && changed_last.is_none() {
+                return false;
+            }
+            match pick.snap {
+                1 => p.dist(b) > tol,
+                2 => p.dist(a.mid(b)) > tol,
+                3 | 4 | 13 => p.dist(a) > tol,
+                8 | 10 => {
+                    let axis = edge.normalized();
+                    let along = (p - a).dot(axis);
+                    edge.len() <= tol
+                        || (p - a).cross(axis).abs() > tol
+                        || along < -tol
+                        || along > edge.len() + tol
+                        || last.is_some_and(|q| (q - p).dot(axis).abs() > tol)
+                }
+                _ => false,
+            }
+        })
     }
 
     fn origins_match(&self, d: &crate::Drawing, dm: &crate::Dimension) -> bool {
@@ -245,7 +345,14 @@ impl KeptDimAssoc {
 impl crate::Drawing {
     /// Only surviving dimensions need a warning. An explicit detach removes the entry.
     pub fn lost_dimassocs(&self) -> Vec<Handle> {
+        self.dimassoc_issues(false).0
+    }
+
+    /// Count a retained but stale reference separately from a discarded one.
+    /// Only saves need geometry checks. The post-command pass needs losses alone.
+    pub fn dimassoc_issues(&self, check_picks: bool) -> (Vec<Handle>, usize) {
         let mut lost = Vec::new();
+        let mut stale = 0;
         if !self.foreign.dimassocs.is_empty() {
             let stores =
                 std::iter::once(&self.model).chain(self.layouts.iter().map(|l| &l.entities)).chain(self.blocks.values().map(|b| &b.entities));
@@ -253,14 +360,18 @@ impl crate::Drawing {
                 for e in st.iter() {
                     if let crate::EntityKind::Dimension(dm) = &e.kind
                         && let Some(a) = self.foreign.dimassocs.get(&e.handle)
-                        && a.as_ref().is_none_or(|a| !a.applies_to(self, st, dm))
                     {
-                        lost.push(e.handle);
+                        match a {
+                            Some(a) if a.applies_to(self, st, dm) => {
+                                stale += usize::from(check_picks && a.stale(self, st, dm));
+                            }
+                            _ => lost.push(e.handle),
+                        }
                     }
                 }
             }
         }
-        lost
+        (lost, stale)
     }
 }
 

@@ -389,6 +389,13 @@ pub(crate) fn transform_kept(
         }
         let mut a = a.clone();
         a.kind = dm.kind;
+        if old != new {
+            // A partial copy starts with just the editable links whose sources
+            // came along. Never attach the copy to an original, even at zero offset.
+            a.links.retain(|link| {
+                moved.contains_key(&link.handle) && !matches!(link.snap, AssocSnap::Intersection { other } if !moved.contains_key(&other))
+            });
+        }
         a.transform(m, scale_z, moved);
         if old != new {
             let _ = d.modify_entity(new, |e| {
@@ -397,7 +404,9 @@ pub(crate) fn transform_kept(
                 }
             });
         }
-        Arc::make_mut(&mut d.foreign).dimassocs.insert(new, complete.then_some(a));
+        if complete {
+            Arc::make_mut(&mut d.foreign).dimassocs.insert(new, Some(a));
+        }
     }
 }
 
@@ -473,7 +482,14 @@ pub fn after_command(s: &mut crate::Session, before: Option<&Arc<Drawing>>, uid:
         for h in st.doc.lost_dimassocs() {
             if st.doc.foreign.has_dimassoc(h) {
                 let d = Arc::make_mut(&mut st.doc);
-                Arc::make_mut(&mut d.foreign).dimassocs.insert(h, None);
+                let records = &mut Arc::make_mut(&mut d.foreign).dimassocs;
+                if before.foreign.dimassocs.contains_key(&h) {
+                    records.insert(h, None);
+                } else {
+                    // Even a complete copy may fail validation (e.g. an end
+                    // already off its snap). It had no previous link to lose.
+                    records.remove(&h);
+                }
             }
         }
         notes = crate::cmd::hatch::refill_associative(&mut st.doc, before);

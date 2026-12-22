@@ -53,20 +53,36 @@ fn inferred_links(d: &Drawing, dm: &Dimension, tail: &[Tag]) -> Vec<DimAssoc> {
             continue;
         }
         let Some(point) = points.next() else { break };
-        // Neither a nested path nor a dependent pick means a snap to its first object.
-        if dependent || r.0.iter().filter(|t| t.code == 331).count() != 1 || r.0.iter().filter(|t| t.code == 332).count() > 1 {
-            continue;
-        }
-        let Some(main) = r.s(331).and_then(|h| Handle::parse_hex(&h)) else { continue };
-        let other = r.s(332).and_then(|h| Handle::parse_hex(&h));
-        let at = r.p(10).xy();
-        // A polyline's segment (subentity type 73 = 2, edge; 91 its 1-based index).
-        let segment = r.i(91).filter(|k| *k >= 1 && r.i(73) == Some(2));
-        if let Some(snap) = infer_snap(d, r.i(72).unwrap_or(0), main, other, at, segment) {
+        if let Some((main, snap)) = direct_snap(d, r) {
             links.push(DimAssoc { point: point.to_string(), handle: main, snap });
         }
     }
     links
+}
+
+// Neither a nested path nor a dependent pick means a snap to its first object.
+fn direct_snap(d: &Drawing, r: T<'_>) -> Option<(Handle, AssocSnap)> {
+    if r.0.iter().filter(|t| t.code == 331).count() != 1 || r.0.iter().filter(|t| t.code == 332).count() > 1 || r.i(75) == Some(1) {
+        return None;
+    }
+    let main = Handle::parse_hex(&r.s(331)?)?;
+    let other = r.s(332).and_then(|h| Handle::parse_hex(&h));
+    // A polyline's segment (subentity type 73 = 2, edge; 91 its 1-based index).
+    let segment = r.i(91).filter(|k| *k >= 1 && r.i(73) == Some(2));
+    let snap = infer_snap(d, r.i(72)?, main, other, r.p(10).xy(), segment)?;
+    Some((main, snap))
+}
+
+/// Resolve at import, while the saved coordinates still distinguish opposite
+/// ends of a line. A repeated object alone does not identify the same pick.
+pub(crate) fn dependent_slot(d: &Drawing, dm: &Dimension, point: &[Tag], names: &[&str]) -> Option<usize> {
+    let (main, snap) = direct_snap(d, T(point))?;
+    let mut matches = dm.assoc.iter().filter(|a| a.handle == main && a.snap == snap);
+    let link = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    names.iter().position(|name| *name == link.point)
 }
 
 /// Associations of a radial or diametric dimension from its one standard reference: the circle

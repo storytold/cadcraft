@@ -138,9 +138,9 @@ pub(super) fn run_saveas(s: &mut Session, p: &Value) -> Result<Value> {
             o.insert("notSaved".into(), json!(lost));
         }
     }
-    if drops_unknown(&path) {
-        report_dwg_notes(s, &mut r, dwg_notes(&t));
-    }
+    let mut notes = if drops_unknown(&path) { dwg_notes(&t) } else { Vec::new() };
+    notes.extend(super::super::file::dimassoc_warning(&t, &path));
+    report_dwg_notes(s, &mut r, notes);
     Ok(r)
 }
 

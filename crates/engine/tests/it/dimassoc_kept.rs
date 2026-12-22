@@ -72,6 +72,15 @@ fn dependent_endpoint_follows_the_editable_end() -> TestResult {
         assert_eq!(mixed_points(&round_trip(&s, path)?)?, [0., 20., 15., 20., 15., 20.], "{path}");
         assert_eq!(dimassoc_warning(s.doc()?, path), None);
     }
+    // A sideways move of the last point leaves the foot on the line
+    // but breaks perpendicularity. The endpoint itself is still valid.
+    s.execute("move", &json!({"handles":["52"],"delta":[0,4]}))?;
+    check_notice(&s, true)?;
+    for path in OUTPUTS {
+        assert_eq!(mixed_points(&round_trip(&s, path)?)?, [0., 20., 15., 24., 15., 24.]);
+    }
+    s.execute("undo", &json!({}))?;
+    check_notice(&s, false)?;
     Ok(())
 }
 
@@ -93,6 +102,128 @@ fn copy_dimension_alone_does_not_lose_an_imported_link() -> TestResult {
 #[test]
 fn copy_with_only_the_editable_source_does_not_warn() -> TestResult {
     copy_without_all_sources(&["51", "52"])
+}
+
+fn from_input(input: &str) -> TestResult<Session> {
+    let mut s = Session::empty();
+    s.open_drawing(cadcraft_io::read_dxf(input.as_bytes())?, "picks", None);
+    Ok(s)
+}
+
+fn check_notice(s: &Session, stale: bool) -> TestResult {
+    for path in OUTPUTS {
+        let note = dimassoc_warning(s.doc()?, path);
+        assert_eq!(note.is_some(), stale, "{path} {note:?}");
+        if let Some(note) = note {
+            assert!(note.contains("not updated") && !note.contains("Lost imported links"), "{note}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn perpendicular_checks_the_saved_foot_on_each_save() -> TestResult {
+    let mut s = mixed()?;
+    s.execute("move", &json!({"handles":["50"],"delta":[0,3]}))?;
+    check_notice(&s, false)?;
+    s.execute("rotate", &json!({"handles":["50"],"base":[0,20],"angle":90}))?;
+    // The point is still on the line but the segment to its last point is no longer normal.
+    check_notice(&s, true)?;
+    s.execute("undo", &json!({}))?;
+    check_notice(&s, false)?;
+    s.execute("redo", &json!({}))?;
+    for path in OUTPUTS {
+        for _ in 0..2 {
+            check_notice(&s, true)?;
+            let mut reopened = Session::empty();
+            reopened.open_drawing(round_trip(&s, path)?, "reopened", None);
+            check_notice(&reopened, false)?;
+        }
+    }
+    s.execute("dimdisassociate", &json!({"handles":["51"]}))?;
+    check_notice(&s, false)
+}
+
+#[test]
+fn a_preexisting_mismatch_is_quiet_until_its_source_changes() -> TestResult {
+    let mut s = from_input(&fixture::mixed().replace("10\n0\n20\n10\n30\n0\n11\n0\n21\n30", "10\n5\n20\n10\n30\n0\n11\n5\n21\n30"))?;
+    check_notice(&s, false)?;
+    s.execute("line", &json!({"points":[[90,90],[100,100]]}))?;
+    check_notice(&s, false)?;
+    s.execute("move", &json!({"handles":["50"],"delta":[1,0]}))?;
+    check_notice(&s, true)
+}
+
+#[test]
+fn inserted_picks_check_the_transformed_snap() -> TestResult {
+    for (code, base, stale) in [(8, 15, false), (2, 15, true), (13, 20, true), (1, 10, true)] {
+        let insert = format!("0\nINSERT\n5\n53\n8\n0\n2\nWALL\n10\n0\n20\n{base}\n50\n90\n0\nDIMENSION\n5\n51");
+        let input = fixture::mixed().replace("0\nDIMENSION\n5\n51", &insert).replace("72\n8\n331\n50\n", &format!("72\n{code}\n331\n53\n331\n30\n"));
+        let mut s = from_input(&input)?;
+        s.execute("move", &json!({"handles":["53"],"delta":[0,3]}))?;
+        check_notice(&s, stale)?;
+        s.execute("move", &json!({"handles":["53"],"delta":[5,0]}))?;
+        check_notice(&s, true)?;
+    }
+    let mut s = from_input(&radial_input(36, "AcDbRadialDimension", 0, true))?;
+    s.execute("move", &json!({"handles":["53"],"delta":[5,0]}))?;
+    check_notice(&s, true)
+}
+
+#[test]
+fn a_different_dependent_snap_is_checked_but_never_rebound() -> TestResult {
+    for (snap, x) in [(13, 0), (1, 0), (2, 5)] {
+        let input = fixture::mixed().replacen(
+            "72\n1\n331\n52\n73\n0\n91\n0\n40\n1\n10\n10\n",
+            &format!("72\n{snap}\n331\n52\n73\n0\n91\n0\n40\n1\n10\n{x}\n"),
+            1,
+        );
+        let mut s = from_input(&input)?;
+        check_notice(&s, false)?;
+        s.execute("move", &json!({"handles":["52"],"delta":[-2,0]}))?;
+        for path in OUTPUTS {
+            assert_eq!(mixed_points(&round_trip(&s, path)?)?, [0., 20., f64::from(x), 20., 8., 20.]);
+        }
+        check_notice(&s, true)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn complete_copy_of_a_mismatched_import_does_not_report_a_loss() -> TestResult {
+    // The original endpoint was already off its line. Checking the copy
+    // drops that attachment, but no imported dimension lost a link.
+    let input = fixture::mixed().replace("14\n10\n24\n20", "14\n11\n24\n20");
+    let mut s = from_input(&input)?;
+    check_notice(&s, false)?;
+    s.execute("copy", &json!({"handles":["50","51","52"],"delta":[25,0]}))?;
+    assert_eq!(saved(&s)?, (true, vec!["p14".to_owned()]));
+    check_notice(&s, false)
+}
+
+#[test]
+fn copied_dimensions_do_not_mask_a_later_real_loss() -> TestResult {
+    for (cmd, args) in [
+        ("mirror", json!({"handles":["51"],"p1":[5,0],"p2":[5,1]})),
+        ("rotate", json!({"handles":["51"],"base":[0,0],"angle":90,"copy":true})),
+        ("scale", json!({"handles":["51"],"base":[0,0],"factor":2,"copy":true})),
+        ("arrayrect", json!({"handles":["51"],"rows":2,"cols":2,"rowSpacing":4,"colSpacing":2,"associative":false})),
+        ("pasteclip", json!({"at":[50,50]})),
+    ] {
+        let mut s = mixed()?;
+        if cmd == "pasteclip" {
+            s.execute("copyclip", &json!({"handles":["51"]}))?;
+        }
+        s.execute(cmd, &args)?;
+        check_notice(&s, false)?;
+        assert_eq!(saved(&s)?, (true, vec!["p14".to_owned()]), "{cmd}");
+        s.execute("erase", &json!({"handles":["50"]}))?;
+        assert_eq!(s.doc()?.lost_dimassocs(), [Handle(0x51)], "{cmd}");
+        for path in OUTPUTS {
+            assert!(dimassoc_warning(s.doc()?, path).is_some_and(|note| note.contains("Lost imported links on 1")));
+        }
+    }
+    Ok(())
 }
 
 /// Read the output again to test persisted state, including the slot of the editable end.
@@ -326,6 +457,7 @@ fn whole_group_transforms_carry_the_perpendicular_and_its_last_point() -> TestRe
             ("mirror", json!({"handles":handles,"p1":[0,0],"p2":[0,1],"erase":true}), [0., -10., -10.], [20.; 3]),
         ] {
             s.execute(cmd, &args)?;
+            check_notice(&s, false)?;
             let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(s.doc()?).as_bytes())?;
             let a = back.foreign.dimassocs.get(&Handle(0x51)).and_then(Option::as_ref).ok_or("missing group association")?;
             for (code, expected) in [(10, x), (20, y)] {
@@ -407,14 +539,38 @@ fn moving_a_detached_origin_back_is_not_undo() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn document_bytes_reports_invalidated_paths_but_not_deliberate_detach() -> TestResult {
+fn enable_io() {
     use cadcraft_engine::cmd::file::{IoHooks, set_io};
+    cadcraft_io::dwg_worker::allow_in_process();
     set_io(IoHooks {
         read: |bytes, name| cadcraft_io::read(bytes, name).map_err(|e| e.to_string()),
         write: |drawing, name| cadcraft_io::write(drawing, name).map_err(|e| e.to_string()),
         plot: None,
     });
+}
+
+#[test]
+fn stale_and_lost_are_reported_separately_on_output() -> TestResult {
+    enable_io();
+    let mut s = mixed()?;
+    let copies = s.execute("copy", &json!({"handles":["50","51","52"],"delta":[25,0]}))?;
+    s.execute("move", &json!({"handles":["50"],"delta":[5,0]}))?;
+    s.execute("erase", &json!({"handles":[copies["handles"][0]]}))?;
+    assert_eq!(dimassoc_warning(s.doc()?, "out.png"), None);
+    for format in ["dxf", "dwg"] {
+        for cmd in ["document.bytes", "export"] {
+            let result = s.execute(cmd, &json!({"format":format}))?;
+            let notes = result["warnings"].to_string();
+            assert_eq!(notes.matches("Lost imported links on 1").count(), 1, "{cmd} {format} {notes}");
+            assert_eq!(notes.matches("1 dimension was not updated").count(), 1, "{cmd} {format} {notes}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn document_bytes_reports_invalidated_paths_but_not_deliberate_detach() -> TestResult {
+    enable_io();
     let mut s = mixed()?;
     let warns = |s: &mut Session| -> TestResult<bool> {
         let result = s.execute("document.bytes", &json!({"format":"dxf"}))?;

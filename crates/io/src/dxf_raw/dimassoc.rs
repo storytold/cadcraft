@@ -55,7 +55,7 @@ pub(super) fn keep(
             if crate::dxf_write::reproduces(d, dm, body) {
                 continue;
             }
-            let Some((flags, paths)) = paths(d, st, e.handle, dm.kind, body) else { continue };
+            let Some((flags, paths)) = paths(d, st, e.handle, dm, body) else { continue };
             let Some(reactor) = handle(&id) else { continue };
             let reverse = reverse.get_or_insert_with(|| reactors(records));
             let mut sources = BTreeSet::new();
@@ -101,16 +101,13 @@ pub(crate) fn body(d: &Drawing, st: &EntityStore, owner: Handle, dm: &Dimension)
     // Whole-group transforms have already carried the dependent points too.
     let radial = matches!(dm.kind, DimKind::Radius | DimKind::Diameter);
     if radial || (!a.links.is_empty() && a.origins != KeptDimAssoc::origins(dm)) {
-        let names: &[&str] = if radial { &["defpt", "p15"] } else { &["p13", "p14", "p15", "p16"] };
-        let mut slots = names.iter().copied().zip(KeptDimAssoc::origins(dm)).enumerate().filter(|(i, _)| a.flags & (1 << i) != 0);
-        let mut dependent = false;
+        let current = KeptDimAssoc::origins(dm);
+        let mut paths = a.paths.iter();
         for point in body.split_mut(|t| t.code == 1).skip(1) {
-            let continuation = dependent;
-            dependent = point.iter().any(|t| t.code == 75 && t.i64() == 1);
-            if continuation {
-                continue;
+            let path = paths.next()?;
+            if point.iter().any(|t| t.code == 332) {
+                paths.next()?;
             }
-            let Some((i, (name, at))) = slots.next() else { break };
             // Either slot can name the centre, even if a previous save put a rim point there.
             let at = if radial && point.iter().any(|t| t.code == 72 && matches!(t.i64(), 3 | 4)) {
                 let Some(h) = point.iter().find(|t| t.code == 331).and_then(|t| handle(&t.str())) else { continue };
@@ -119,9 +116,12 @@ pub(crate) fn body(d: &Drawing, st: &EntityStore, owner: Handle, dm: &Dimension)
                     Some(EntityKind::Arc(a)) => a.center,
                     _ => continue,
                 }
-            } else if a.origins.get(i) == Some(&at) || !a.links.iter().any(|l| l.point == name) {
-                continue;
             } else {
+                let Some(i) = path.editable_slot else { continue };
+                let at = *current.get(i)?;
+                if a.origins.get(i) == Some(&at) {
+                    continue;
+                }
                 at
             };
             for t in point {
@@ -137,12 +137,12 @@ pub(crate) fn body(d: &Drawing, st: &EntityStore, owner: Handle, dm: &Dimension)
     Some(body)
 }
 
-fn paths(d: &Drawing, st: &EntityStore, owner: Handle, kind: DimKind, body: &[Tag]) -> Option<(i64, Vec<DimPath>)> {
+fn paths(d: &Drawing, st: &EntityStore, owner: Handle, dm: &Dimension, body: &[Tag]) -> Option<(i64, Vec<DimPath>)> {
     let value = |group: &[Tag], code| group.iter().find(|t| t.code == code).map_or(0, Tag::i64);
     let mut groups = body.split(|t| t.code == 1);
     let header = groups.next().unwrap_or_default();
     let flags = value(header, 90);
-    let limit = match kind {
+    let limit = match dm.kind {
         DimKind::Angular => 15,
         DimKind::Angular3P => 7,
         DimKind::Ordinate { .. } => 1,
@@ -156,13 +156,14 @@ fn paths(d: &Drawing, st: &EntityStore, owner: Handle, kind: DimKind, body: &[Ta
         return None;
     }
     let mut paths = Vec::new();
-    let mut points = 0;
+    let radial = matches!(dm.kind, DimKind::Radius | DimKind::Diameter);
+    let names: &[&str] = if radial { &["defpt", "p15"] } else { &["p13", "p14", "p15", "p16"] };
+    let mut slots = names.iter().enumerate().filter(|(i, _)| flags & (1 << i) != 0);
     let mut dependent = false;
     for point in groups {
-        points += u32::from(!dependent);
+        let continuation = dependent;
         dependent = value(point, 75) == 1;
-        if points > flags.count_ones()
-            || paths.len() >= MAX_DEPTH
+        if paths.len() >= MAX_DEPTH
             || point.iter().filter(|t| t.code == 72).count() != 1
             || !point.iter().any(|t| t.code == 331)
             || !matches!(value(point, 75), 0 | 1)
@@ -171,6 +172,12 @@ fn paths(d: &Drawing, st: &EntityStore, owner: Handle, kind: DimKind, body: &[Ta
         {
             return None;
         }
+        let slot = if continuation {
+            crate::dxf_read::dependent_slot(d, dm, point, names)
+        } else {
+            let (i, name) = slots.next()?;
+            dm.assoc.iter().any(|link| link.point == *name).then_some(i)
+        };
         for (code, index) in [(331, 91), (332, 92)] {
             let mut handles = Vec::new();
             for t in point.iter().filter(|t| t.code == code) {
@@ -181,9 +188,23 @@ fn paths(d: &Drawing, st: &EntityStore, owner: Handle, kind: DimKind, body: &[Ta
                 handles.push(h);
             }
             if !handles.is_empty() {
-                paths.push(DimPath::new(d, st, handles, value(point, index))?);
+                let segment = value(point, index);
+                let mut path = DimPath::new(d, st, handles, segment)?;
+                if code == 331 {
+                    path.editable_slot = slot;
+                    let coord = |code| point.iter().find(|t| t.code == code).map(Tag::f64);
+                    let snap = value(point, 72);
+                    // A direct radial centre is already refreshed by body(), in either slot.
+                    if !(radial && matches!(snap, 3 | 4) && path.handles.len() == 1)
+                        && let Some((x, y)) = coord(10).zip(coord(20))
+                    {
+                        let edge = if value(point, 73) == 2 { segment } else { 0 };
+                        path.remember_pick(d, st, snap, edge, cadcraft_geom::Vec2::new(x, y), dependent);
+                    }
+                }
+                paths.push(path);
             }
         }
     }
-    (!dependent && points == flags.count_ones()).then_some((flags, paths))
+    (!dependent && slots.next().is_none()).then_some((flags, paths))
 }

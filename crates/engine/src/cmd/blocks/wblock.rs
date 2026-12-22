@@ -124,7 +124,8 @@ fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usi
     // The written drawing's own version: the writer is given no other.
     let version = own_version(&d, path);
     let lost = lost_writing(&d, path, version);
-    let notes = if drops_unknown(path) { dwg_notes(&d) } else { Vec::new() };
+    let mut notes = if drops_unknown(path) { dwg_notes(&d) } else { Vec::new() };
+    notes.extend(super::super::file::dimassoc_warning(&d, path));
     Ok((d.model.len(), bytes.len(), lost, version, notes))
 }
 
