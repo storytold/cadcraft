@@ -349,6 +349,9 @@ fn lengthen_from_a_grip_follows_a_sloped_line() {
     let p = |k: &str, v: serde_json::Value| json!({ "handle": h.hex(), "index": 2, "option": "lengthen", k: v });
     let e = s.execute("grip.option", &p("to", json!([5, 0]))).unwrap_err().to_string();
     assert!(e.contains("give a length instead of a point"), "{e}");
+    // The middle grip has no Lengthen, by a length either.
+    let e = s.execute("grip.option", &json!({ "handle": h.hex(), "index": 1, "option": "lengthen", "to": [5, 0] })).unwrap_err().to_string();
+    assert!(e.contains("doesn't apply"), "{e}");
     s.start_grip_edit(&[(h, 2)]).unwrap();
     s.cmdline("L").unwrap();
     let _ = s.cmdline("5,0");

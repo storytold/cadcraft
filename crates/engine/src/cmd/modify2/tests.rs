@@ -352,25 +352,50 @@ fn lengthen_a_vertical_line() {
     assert_ends(&s, &l, [0.0, 0.0, 0.0], [0.0, 0.0, 6.0]);
 }
 
-#[test]
-fn lengthen_never_stores_a_line_out_of_range() {
-    // The first line's length overflows; the second one's new end would.
-    for (z0, z1, p) in [(-1e308, 1e308, json!({"total": 10})), (1e308, 1.5e308, json!({"total": 1.5e308}))] {
-        let mut s = Session::new();
-        let l = sloped_line(&mut s);
-        let doc = s.doc_mut().unwrap();
-        doc.modify_entity(Handle::parse_hex(&l).unwrap(), |e| {
-            if let EntityKind::Line(x) = &mut e.kind {
-                x.a = cadcraft_geom::Vec3::new(0.0, 0.0, z0);
-                x.b = cadcraft_geom::Vec3::new(0.0, 0.0, z1);
+/// Give the line `h` new ends.
+fn set_ends(s: &mut Session, h: &str, a: [f64; 3], b: [f64; 3]) {
+    let v = |p: [f64; 3]| cadcraft_geom::Vec3::new(p[0], p[1], p[2]);
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(Handle::parse_hex(h).unwrap(), |e| {
+            if let EntityKind::Line(l) = &mut e.kind {
+                (l.a, l.b) = (v(a), v(b));
             }
         })
         .unwrap();
-        let mut p = p;
-        p["handle"] = json!(l);
-        assert!(s.execute("lengthen", &p).is_err(), "{p}");
-        let EntityKind::Line(x) = kind(&s, &l) else { panic!("not a line") };
-        assert_eq!((x.a.z, x.b.z), (z0, z1));
+}
+
+#[test]
+fn lengthen_refuses_a_line_too_long_to_measure() {
+    // Finite ends, but a length past the largest number: dividing by it collapsed the line.
+    let mut s = Session::new();
+    let l = sloped_line(&mut s);
+    for (a, b) in [([0.0; 3], [1.5e308, 0.0, 1.5e308]), ([0.0, 0.0, -1e308], [0.0, 0.0, 1e308])] {
+        set_ends(&mut s, &l, a, b);
+        let before = kind(&s, &l);
+        let e = s.execute("lengthen", &json!({"handle": l, "total": 10})).unwrap_err().to_string();
+        assert!(e.contains("out of range"), "{e}");
+        assert_eq!(kind(&s, &l), before);
+    }
+}
+
+#[test]
+fn lengthen_command_line_leaves_a_locked_layer_alone() {
+    // By a total, and by the dynamic new end.
+    for keys in [["T", "10", "3,0"], ["DY", "3,0", "20,0"]] {
+        let mut s = Session::new();
+        let l = sloped_line(&mut s);
+        s.execute("layer.new", &json!({"name": "K"})).unwrap();
+        s.execute("properties.set", &json!({"handles": [l], "layer": "K"})).unwrap();
+        s.execute("layer.set", &json!({"name": "K", "locked": true})).unwrap();
+        let before = kind(&s, &l);
+        s.cmdline("LENGTHEN").unwrap();
+        for k in keys {
+            let _ = s.cmdline(k);
+        }
+        assert!(s.log.iter().any(|x| x.contains("locked layer")), "{:?}", s.log);
+        assert_eq!(kind(&s, &l), before);
+        s.cancel();
     }
 }
 

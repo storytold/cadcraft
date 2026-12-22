@@ -236,8 +236,8 @@ impl GripEdit {
             return Err(other("The object is on a locked layer."));
         }
         let (h, k) = self.acted(s, action, to, value).ok_or_else(|| {
-            let kind = self.hot.first().and_then(|(h, _)| Some(&s.try_doc()?.entity(*h)?.kind));
-            other(kind.and_then(|k| grip_action_hint(k, action, to, value)).unwrap_or("That would make a degenerate object."))
+            let hint = self.hot.first().and_then(|(h, i)| grip_action_hint(&s.try_doc()?.entity(*h)?.kind, *i, action, to, value));
+            other(hint.unwrap_or("That would make a degenerate object."))
         })?;
         s.doc_mut()?.modify_entity(h, |e| e.kind = k)?;
         Ok(Step::Done)

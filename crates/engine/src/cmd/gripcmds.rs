@@ -244,7 +244,7 @@ fn run_grip_option(s: &mut Session, p: &Value) -> Result<Value> {
     let value = p.get("value").and_then(Value::as_f64);
     let to = point_param(p, "to");
     let k = grip_action(&e.kind, i, action, to, value).ok_or_else(|| {
-        let hint = grip_action_hint(&e.kind, action, to, value);
+        let hint = grip_action_hint(&e.kind, i, action, to, value);
         bad(cmd, hint.unwrap_or("that option doesn't apply to this grip, or the result would be degenerate"))
     })?;
     s.doc_mut()?.modify_entity(h, |e| e.kind = k)?;

@@ -50,7 +50,7 @@ pub(crate) fn lengthen_kind(k: &EntityKind, pick: Option<Vec2>, mode: LenMode) -
             if !(nl > 1e-12 && nl.is_finite()) {
                 return Err(too_short());
             }
-            let ne = run.end_at(nl).ok_or_else(|| other("The new end is out of range."))?;
+            let ne = run.end_at(nl);
             let mut out = l.clone();
             if at_b {
                 out.b = ne;
@@ -142,20 +142,28 @@ fn len_mode(p: &Value) -> Option<LenMode> {
     }
 }
 
+const LOCKED: &str = "The object is on a locked layer.";
+
 pub(super) fn run_lengthen(s: &mut Session, p: &Value) -> Result<Value> {
     let h = targets(s, p)?.first().copied().ok_or_else(|| bad("lengthen", "`handle` is required"))?;
-    let e = curves::entity(s, h)?;
     let Some(mode) = len_mode(p) else {
-        let (l, a) = measure_len(&e.kind).ok_or_else(|| other("Cannot measure that object."))?;
+        let (l, a) = measure_len(&curves::entity(s, h)?.kind).ok_or_else(|| other("Cannot measure that object."))?;
         return Ok(json!({ "length": l, "angle": a.map(f64::to_degrees) }));
     };
-    if curves::is_locked(s, h) {
-        return Err(other("The object is on a locked layer."));
-    }
-    let k = lengthen_kind(&e.kind, point_param(p, "pick"), mode)?;
-    let l = measure_len(&k).map(|x| x.0).unwrap_or(0.0);
-    set_kind(s, h, k)?;
+    lengthen_entity(s, h, point_param(p, "pick"), mode)?;
+    let l = measure_len(&curves::entity(s, h)?.kind).map(|x| x.0).unwrap_or(0.0);
     Ok(json!({ "handle": h.hex(), "length": l }))
+}
+
+/// Lengthen the object `h` in the drawing, unless its layer is locked; what it was before.
+fn lengthen_entity(s: &mut Session, h: Handle, pick: Option<Vec2>, mode: LenMode) -> Result<EntityKind> {
+    if curves::is_locked(s, h) {
+        return Err(other(LOCKED));
+    }
+    let k = curves::entity(s, h)?.kind;
+    let nk = lengthen_kind(&k, pick, mode)?;
+    set_kind(s, h, nk)?;
+    Ok(k)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -267,20 +275,19 @@ impl Interactive for LengthenM {
             (LPhase::Change, Input::Point(p)) => {
                 let h = curves::pick_at(s, *p).ok_or_else(|| other("*Invalid selection*"))?;
                 if self.dynamic {
+                    if curves::is_locked(s, h) {
+                        return Err(other(LOCKED));
+                    }
                     self.phase = LPhase::DynEnd(h, *p);
                     return Ok(Step::Continue);
                 }
                 let mode = self.mode.ok_or_else(|| other("No lengthen mode."))?;
-                let k = curves::entity(s, h)?.kind;
-                let nk = lengthen_kind(&k, Some(*p), mode)?;
-                set_kind(s, h, nk)?;
+                let k = lengthen_entity(s, h, Some(*p), mode)?;
                 self.history.push((h, k));
                 Ok(Step::Continue)
             }
             (LPhase::DynEnd(h, pick), Input::Point(p)) => {
-                let k = curves::entity(s, h)?.kind;
-                let nk = lengthen_kind(&k, Some(pick), LenMode::To(*p))?;
-                set_kind(s, h, nk)?;
+                let k = lengthen_entity(s, h, Some(pick), LenMode::To(*p))?;
                 self.history.push((h, k));
                 self.phase = LPhase::Change;
                 Ok(Step::Continue)
