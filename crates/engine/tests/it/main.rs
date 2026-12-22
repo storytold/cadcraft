@@ -236,6 +236,7 @@ mod setbylayer;
 mod setvar_cecolor;
 mod setvar_coverage;
 mod shapes;
+mod sheet_viewport_pick;
 mod snap_annotations;
 mod snap_blocks;
 mod snap_center_on_curve;
