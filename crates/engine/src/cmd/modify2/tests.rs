@@ -95,6 +95,86 @@ fn pedit_json_options() {
     assert!(s.execute("pedit", &json!({"handle": c, "option": "close"})).is_err());
 }
 
+fn spline_taper_frame(s: &mut Session, start: f64, end: f64) -> String {
+    pline(
+        s,
+        json!([
+            {"p": [0, 0], "startWidth": start, "endWidth": 1.0},
+            {"p": [3, 5], "startWidth": 1.0, "endWidth": 0.5},
+            {"p": [7, -2], "startWidth": 0.5, "endWidth": end},
+            {"p": [12, 3]},
+        ]),
+        false,
+    )
+}
+
+fn assert_spline_taper(p: &cadcraft_doc::LwPolyline, start: f64, end: f64) {
+    assert!(!p.closed && p.vertices.len() > 4);
+    let (_, segments) = p.vertices.split_last().unwrap();
+    assert_eq!(segments.first().unwrap().start_width, start, "first segment width");
+    assert_eq!(segments.last().unwrap().end_width, end, "last segment width");
+    assert!(segments.windows(2).all(|pair| (pair[0].end_width - pair[1].start_width).abs() < 1e-9));
+    let lower = start.min(end);
+    let upper = start.max(end);
+    let bounds = (lower - 1e-9)..=(upper + 1e-9);
+    for segment in segments {
+        assert!(bounds.contains(&segment.start_width) && bounds.contains(&segment.end_width));
+        let change = segment.end_width - segment.start_width;
+        assert!(change * (end - start).signum() >= -1e-9);
+    }
+    if lower < upper {
+        assert!(segments.iter().any(|segment| segment.start_width > lower && segment.start_width < upper));
+    }
+}
+
+#[test]
+fn pedit_spline_tapers_between_open_frame_widths() {
+    for (start, end, reversed) in [(2.0, 1.0, false), (0.0, 2.0, false), (2.0, 0.0, false), (2.0, 2.0, false), (0.0, 0.0, false), (2.0, 1.0, true)] {
+        let mut s = Session::new();
+        let handle = spline_taper_frame(&mut s, start, end);
+        if reversed {
+            s.execute("pedit", &json!({"handle": handle, "option": "reverse"})).unwrap();
+        }
+        s.execute("pedit", &json!({"handle": handle, "option": "spline"})).unwrap();
+        let (start, end) = if reversed { (end, start) } else { (start, end) };
+        assert_spline_taper(&poly(&kind(&s, &handle)), start, end);
+    }
+}
+
+#[test]
+fn pedit_spline_typed_taper_survives_dxf_roundtrip() {
+    let mut s = Session::new();
+    let handle = spline_taper_frame(&mut s, 2.0, 1.0);
+    s.cmdline("pedit 0,0 s").unwrap();
+    s.cmdline("").unwrap();
+    assert_spline_taper(&poly(&kind(&s, &handle)), 2.0, 1.0);
+
+    let dxf = cadcraft_io::write_dxf(s.doc().unwrap());
+    let read = cadcraft_io::read_dxf(dxf.as_bytes()).unwrap();
+    let entity = read.entity(Handle::parse_hex(&handle).unwrap()).unwrap();
+    assert_spline_taper(&poly(&entity.kind), 2.0, 1.0);
+}
+
+#[test]
+fn pedit_spline_preserves_uniform_widths_and_short_frames() {
+    for closed in [false, true] {
+        let mut s = Session::new();
+        let frame = json!({"points": [[0, 0], [3, 5], [7, -2], [12, 3]], "width": 2.0, "closed": closed});
+        let handle = h(&s.execute("pline", &frame).unwrap());
+        s.execute("pedit", &json!({"handle": handle, "option": "spline"})).unwrap();
+        let spline = poly(&kind(&s, &handle));
+        assert_eq!(spline.const_width, 2.0);
+        assert_eq!(spline.closed, closed);
+        assert!(spline.vertices.len() > 4);
+    }
+
+    let mut s = Session::new();
+    let handle = pline(&mut s, json!([{"p": [0, 0], "startWidth": 2.0, "endWidth": 1.0}, {"p": [3, 5]}]), false);
+    let before = poly(&kind(&s, &handle));
+    s.execute("pedit", &json!({"handle": handle, "option": "spline"})).unwrap();
+    assert_eq!(poly(&kind(&s, &handle)), before);
+}
+
 #[test]
 fn join_keeps_selected_objects_outside_the_chain() {
     let mut s = Session::new();
