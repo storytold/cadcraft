@@ -174,14 +174,39 @@ fn saved_from_the_block_editor_it_is_the_tab_of_the_drawing_outside_it() {
     assert_eq!(back.header.i64("TILEMODE", 0), 1, "the host drawing shows Model, whatever the file it was read from said");
 }
 
+#[test]
+fn saved_from_the_block_editor_entered_from_a_layout_it_reopens_on_that_layout() {
+    let dir = folder("bedit-layout");
+    let path = dir.0.join("t.dxf");
+    let mut s = Session::empty();
+    s.open_drawing(drawing_with_a_door(1), "t.dxf", Some(path.to_string_lossy().into_owned()));
+    let model = View { center: Vec2::new(40.0, 30.0), height: 12.0, twist: 0.0 };
+    let paper = View { center: Vec2::new(30.0, 20.0), height: 24.0, twist: 0.0 };
+    s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
+    assert!(s.state_mut().unwrap().set_view(model));
+    s.execute("layout.set", &json!({ "name": "B" })).unwrap();
+    assert!(s.state_mut().unwrap().set_view(paper));
+    s.execute("bedit", &json!({ "name": "DOOR" })).unwrap();
+    assert!(s.state_mut().unwrap().set_view(View { center: Vec2::new(1.0, 0.0), height: 3.0, twist: 0.0 }));
+    s.execute("saveas", &json!({ "path": path.to_string_lossy() })).unwrap();
+    let back = cadcraft_io::read_dxf(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(back.header.i64("TILEMODE", 1), 0);
+    assert_eq!(back.paper_space_layouts().first().map(|l| l.name.as_str()), Some("B"));
+    let v = sheet(&back, "B").expect("the sheet viewport");
+    assert_eq!((v.view_center, v.view_height), (paper.center, paper.height), "the layout's view, not the block's");
+    assert_eq!(back.header.saved_view(), Some((model.center, model.height)), "the Model tab's view, not the block's");
+    assert_eq!(model_line_ends(&back), vec![100.0], "the host's model space, not the block's objects");
+    assert!(back.block("DOOR").is_some_and(|b| b.entities.len() == 1), "the block is kept");
+}
+
 /// The `b.x` of every line in `d`'s model space.
 fn model_line_ends(d: &Drawing) -> Vec<f64> {
     d.model.iter().filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some(l.b.x) } else { None }).collect()
 }
 
 /// The drawing of `drawing()` with a line to x = 100 in model space and a block `DOOR` holding a
-/// line to x = 5, open in the Block Editor on `DOOR` from the tab `tab` of the host.
-fn in_the_block_editor(tab: &str, tilemode: i64) -> Session {
+/// line to x = 5.
+fn drawing_with_a_door(tilemode: i64) -> Drawing {
     let mut d = drawing();
     d.header.set_i64("TILEMODE", tilemode);
     d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(100.0, 0.0, 0.0) })).unwrap();
@@ -193,6 +218,12 @@ fn in_the_block_editor(tab: &str, tilemode: i64) -> Session {
         kind: EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(5.0, 5.0, 0.0) }),
     });
     d.blocks.insert("DOOR".into(), std::sync::Arc::new(door));
+    d
+}
+
+/// That drawing open in the Block Editor on `DOOR` from the tab `tab` of the host.
+fn in_the_block_editor(tab: &str, tilemode: i64) -> Session {
+    let d = drawing_with_a_door(tilemode);
     let mut s = Session::empty();
     s.open_drawing(d, "t.dxf", None);
     s.execute("layout.set", &json!({ "name": tab })).unwrap();
@@ -219,7 +250,7 @@ fn in_the_block_editor_export_and_wblock_write_the_drawing_being_edited_whatever
             assert_eq!(
                 back.header.i64("TILEMODE", 0),
                 1,
-                "{cmd}: the drawing being edited has model space only, host on {tab}, $TILEMODE {tilemode}"
+                "{cmd}: the drawing being edited is the block in model space, host on {tab}, $TILEMODE {tilemode}"
             );
         }
     }

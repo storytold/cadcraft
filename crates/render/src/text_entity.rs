@@ -73,8 +73,11 @@ pub fn layout_mtext_entity(d: &Drawing, t: &cadcraft_doc::MText) -> cadcraft_fon
     cadcraft_fonts::layout_mtext_with(&t.contents, &params)
 }
 
-fn mtext_color(c: Option<cadcraft_fonts::MTextColor>, rgb: Ink) -> Ink {
+/// The ink of an MTEXT run with inline colour `c`: `rgb` (the object's) when there is none,
+/// `layer` (its layer's) for ByLayer.
+fn mtext_color(c: Option<cadcraft_fonts::MTextColor>, rgb: Ink, layer: Ink) -> Ink {
     match c {
+        Some(cadcraft_fonts::MTextColor::Aci(256)) => layer,
         Some(cadcraft_fonts::MTextColor::Aci(i)) => {
             u8::try_from(i).ok().filter(|i| *i > 0).map(|i| ink(Color::Index(i), Color::Index(7), Color::Index(7))).unwrap_or(rgb)
         }
@@ -85,6 +88,8 @@ fn mtext_color(c: Option<cadcraft_fonts::MTextColor>, rgb: Ink) -> Ink {
     }
 }
 
+/// Draw an MTEXT on `layer` in the object's ink `rgb`; runs coloured ByLayer inline take the
+/// layer's ink.
 pub(crate) fn mtext(b: &mut Builder, ctx: &Ctx, layer: &str, t: &cadcraft_doc::MText, rgb: Ink, lw: f32) {
     let l = layout_mtext_entity(ctx.d, t);
     let layer_name = if layer == "0" { ctx.block_layer.as_deref().unwrap_or("0") } else { layer };
@@ -102,12 +107,13 @@ pub(crate) fn mtext(b: &mut Builder, ctx: &Ctx, layer: &str, t: &cadcraft_doc::M
             _ => Ink { rgb: Rgb(255, 255, 255), aci7: false, aci: 0 },
         };
         b.tris(ctx, fill_ink, &tris);
-        if use_mask && let Some(p) = b.list.prims.get_mut(n) {
-            p.kind = super::Kind::Mask;
+        if use_mask {
+            b.mask(n);
         }
     }
+    let by_layer = ink(Color::ByLayer, layer_color, ctx.block_color);
     for p in &l.pieces {
-        b.shaped(ctx, mtext_color(p.color, rgb), lw, &p.shaped);
+        b.shaped(ctx, mtext_color(p.color, rgb, by_layer), lw, &p.shaped);
     }
 }
 
