@@ -1592,6 +1592,73 @@ fn review_session_at_held_move() -> (Session, Handle, String) {
     (s, handle, prompt)
 }
 
+/// Two drawings, with a routine waiting at a keyword prompt in the first and a person's MOVE at
+/// its clean keyword wait holding that prompt.
+fn review_held_move_in_two_drawings() -> (Session, String) {
+    let mut s = Session::new();
+    s.execute("line", &json!({"points": [[0, 1], [10, 1]]})).unwrap();
+    s.new_drawing(false);
+    s.execute("document.switch", &json!({"index": 0})).unwrap();
+    s.cmdline(r#"(progn (initget "Go") (getkword "Direction: ") (princ))"#).unwrap();
+    assert!(s.lisp_running() && !s.lisp_busy(), "{}: {:?}", s.prompt_text(), s.log);
+    let prompt = s.prompt_text();
+    s.start("move").unwrap();
+    assert_eq!(s.running.as_ref().map(|r| r.id.as_str()), Some("move"));
+    (s, prompt)
+}
+
+/// Closing or switching drawings, CLOSEALL, NEW and OPEN end a routine whose keyword prompt a
+/// person's command holds, as they end a routine waiting on its own input. Left alive it would
+/// wait for a drawing that is no longer active and refuse every edit in the new one.
+#[test]
+fn review_drawing_changes_end_the_routine_when_a_command_holds_its_prompt() {
+    // Switch to the other drawing.
+    let (mut s, prompt) = review_held_move_in_two_drawings();
+    s.execute("document.switch", &json!({"index": 1})).unwrap();
+    assert!(!s.lisp_running(), "switching drawings ended the routine: {:?}", s.log);
+    assert!(s.running.is_none());
+    assert_eq!(s.active, 1);
+    assert_ne!(s.prompt_text(), prompt, "the old keyword prompt is gone");
+    s.execute("line", &json!({"points": [[0, 10], [10, 20]]})).unwrap();
+    assert_eq!(s.doc().unwrap().model.handles().len(), 1, "the new drawing takes edits");
+    s.execute("u", &json!({})).unwrap();
+    assert!(s.doc().unwrap().model.handles().is_empty(), "the edit has its own undo step");
+
+    // Close the active drawing.
+    let (mut s, _) = review_held_move_in_two_drawings();
+    let other_uid = s.docs[1].uid;
+    s.execute("close", &json!({})).unwrap();
+    assert!(!s.lisp_running(), "closing the drawing ended the routine: {:?}", s.log);
+    assert_eq!((s.docs.len(), s.active, s.state().unwrap().uid), (1, 0, other_uid));
+    s.execute("line", &json!({"points": [[0, 10], [10, 20]]})).unwrap();
+    assert_eq!(s.doc().unwrap().model.handles().len(), 1, "the remaining drawing takes edits");
+
+    // Close all drawings.
+    let (mut s, _) = review_held_move_in_two_drawings();
+    s.execute("closeall", &json!({})).unwrap();
+    assert!(!s.lisp_running(), "CLOSEALL ended the routine: {:?}", s.log);
+    assert!(s.docs.is_empty());
+    s.execute("new", &json!({})).unwrap();
+    s.execute("line", &json!({"points": [[0, 10], [10, 20]]})).unwrap();
+    assert_eq!(s.doc().unwrap().model.handles().len(), 1, "a new drawing after CLOSEALL takes edits");
+
+    // New drawing.
+    let (mut s, _) = review_held_move_in_two_drawings();
+    s.execute("new", &json!({})).unwrap();
+    assert!(!s.lisp_running(), "NEW ended the routine: {:?}", s.log);
+    assert_eq!((s.docs.len(), s.active), (3, 2));
+    s.execute("line", &json!({"points": [[0, 10], [10, 20]]})).unwrap();
+    assert_eq!(s.doc().unwrap().model.handles().len(), 1, "the new drawing takes edits");
+
+    // Open drawing (the same `end_running` as OPEN uses).
+    let (mut s, _) = review_held_move_in_two_drawings();
+    let i = s.open_drawing(cadcraft_doc::Drawing::new_metric(), "Opened", None);
+    assert!(!s.lisp_running(), "OPEN ended the routine: {:?}", s.log);
+    assert_eq!((i, s.active), (2, 2));
+    s.execute("line", &json!({"points": [[0, 10], [10, 20]]})).unwrap();
+    assert_eq!(s.doc().unwrap().model.handles().len(), 1, "the opened drawing takes edits");
+}
+
 #[test]
 fn review_interactive_replacements_keep_the_held_command() {
     use cadcraft_engine::{EngineError, Result};

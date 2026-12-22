@@ -112,11 +112,19 @@ impl Session {
         self.active_doc_epoch
     }
 
-    /// A command still waiting for input belongs to the drawing it started in: end it there
-    /// before another drawing becomes current, so its undo step lands in that drawing.
-    fn end_running(&mut self) {
+    /// A command or routine still waiting for input belongs to the drawing it started in: end
+    /// both there before another drawing becomes current, so no edit lands in the wrong drawing
+    /// and an active routine does not keep blocking the next drawing. `cancel` keeps a routine
+    /// waiting when a person's command holds its keyword prompt; end that routine too.
+    pub(crate) fn end_running(&mut self) {
+        let held_prompt = self.lisp_holds_prompt();
         if self.running.is_some() {
             self.cancel();
+        } else if self.lisp_waiting() && !held_prompt {
+            self.cancel();
+        }
+        if held_prompt && self.lisp_running() {
+            self.lisp_abort("Function cancelled");
         }
     }
 

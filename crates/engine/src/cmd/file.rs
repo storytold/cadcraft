@@ -766,7 +766,7 @@ fn run_close(s: &mut Session, p: &Value) -> Result<Value> {
     if i >= s.docs.len() {
         return Err(bad("close", "no such drawing"));
     }
-    s.cancel();
+    s.end_running();
     s.docs.remove(i);
     s.lisp_forget_closed();
     // A drawing in the Block Editor keeps the drawing outside it too, to go back to.
@@ -784,7 +784,7 @@ fn run_close(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// `closeall`: cancel the running command, remove every drawing, reset the active index to 0 and bump the document epoch.
 fn run_closeall(s: &mut Session, _p: &Value) -> Result<Value> {
-    s.cancel();
+    s.end_running();
     s.docs.clear();
     s.lisp_forget_closed();
     crate::spatial::forget_closed([]);
@@ -1278,7 +1278,7 @@ fn run_switch(s: &mut Session, p: &Value) -> Result<Value> {
     if i >= s.docs.len() {
         return Err(bad("document.switch", "no such drawing"));
     }
-    s.cancel();
+    s.end_running();
     s.active = i;
     // Bump even when `i` is already active. This is intentionally conservative: the command
     // cancels the active command, and a screenshot client can only see observed state, not
