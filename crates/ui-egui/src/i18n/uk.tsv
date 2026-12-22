@@ -1671,3 +1671,9 @@
 	Drawing list	Список креслень
 	Scroll tabs left	Прокрутити вкладки ліворуч
 	Scroll tabs right	Прокрутити вкладки праворуч
+	Insert a Drawing File...	Вставити файл креслення...
+	Place a DWG or DXF file in this drawing as a block	Розмістити файл DWG або DXF у цьому кресленні як блок
+	There is no file dialog here: type -INSERT and the drawing's path.	Тут немає діалогу вибору файлу: введіть -INSERT і шлях до креслення.
+	The drawing could not be inserted.	Не вдалося вставити креслення.
+	Pick the insertion point of {name} on the drawing.	Вкажіть на кресленні точку вставки {name}.
+	Drawing File...	Файл креслення...

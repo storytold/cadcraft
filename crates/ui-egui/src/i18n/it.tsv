@@ -1457,3 +1457,9 @@ menu	Modify	Edita
 	Drawing list	Elenco disegni
 	Scroll tabs left	Scorri le schede a sinistra
 	Scroll tabs right	Scorri le schede a destra
+	Insert a Drawing File...	Inserisci un file di disegno...
+	Place a DWG or DXF file in this drawing as a block	Inserisci un file DWG o DXF in questo disegno come blocco
+	There is no file dialog here: type -INSERT and the drawing's path.	Qui non c'è una finestra di scelta file: digita -INSERT e il percorso del disegno.
+	The drawing could not be inserted.	Impossibile inserire il disegno.
+	Pick the insertion point of {name} on the drawing.	Indica sul disegno il punto di inserimento di {name}.
+	Drawing File...	File di disegno...

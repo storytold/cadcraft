@@ -25,8 +25,8 @@ use cadcraft_engine::render::{DisplayList, Kind, Options, build_entities};
 use egui::{Color32, Pos2, RichText, Sense, Stroke, vec2};
 use serde_json::{Value, json};
 
-use crate::CadApp;
 use crate::docking::Panel;
+use crate::{CadApp, Pick};
 
 /// Points kept per block preview: a block with more geometry shows its first part only.
 const PREVIEW_POINTS: usize = 30_000;
@@ -61,6 +61,9 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
     if id == "ui.dialog.blocks" {
         return Some(open_palette(app));
     }
+    if id == INSERT_DRAWING {
+        return Some(insert_drawing(app, params));
+    }
     if !params.is_null() {
         return None;
     }
@@ -68,6 +71,46 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
         "blockspalette" => Some(open_palette(app)),
         _ => None,
     }
+}
+
+/// Insert ▸ Drawing File... and the palette's button: the id of the UI command.
+pub(crate) const INSERT_DRAWING: &str = "ui.insert.drawing";
+
+/// Insert ▸ Drawing File... and the palette's "Insert a Drawing File..." button: pick a DWG or DXF
+/// file, then place it as a block named after the file, the insertion point picked on the
+/// drawing (scale 1, rotation 0). `{path}` places that file without the picker.
+pub(crate) fn insert_drawing(app: &mut CadApp, params: &Value) -> Result<Value, String> {
+    if let Some(path) = params.get("path").and_then(Value::as_str) {
+        return place_drawing(app, path);
+    }
+    match app.pick_then(Pick::Open, |app, path| place_drawing(app, &path)) {
+        Some(r) => r,
+        None => {
+            let why = crate::tl!("There is no file dialog here: type -INSERT and the drawing's path.").to_string();
+            app.set_status(why.clone());
+            Err(why)
+        }
+    }
+}
+
+/// Place the drawing at `path` as a block named after the file, as a drawing of a library folder
+/// is placed. The insertion point is left to the drawing.
+fn place_drawing(app: &mut CadApp, path: &str) -> Result<Value, String> {
+    let item = drawing_item(path, path.to_string());
+    announce_existing(app, &item);
+    // insert() tells why it failed in the status bar: that is the answer then.
+    app.status = None;
+    if !insert(app, &item, &State::default(), false) {
+        return Err(app.status.take().map_or_else(|| crate::tl!("The drawing could not be inserted.").to_string(), |(why, _)| why));
+    }
+    app.set_status(crate::tf!("Pick the insertion point of {name} on the drawing.", name = item.label).to_string());
+    Ok(json!({ "block": item.label }))
+}
+
+/// A drawing file as a gallery item: placed whole, as a block named after the file.
+fn drawing_item(path: &str, id: String) -> Item {
+    let label = std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or(path).to_string();
+    Item { id, label, description: path.to_string(), picture: None, source: Source::LibraryDrawing { path: path.to_string() } }
 }
 
 /// Show the palette. The first time it docks below the other palettes; after that it comes back
@@ -490,12 +533,13 @@ fn read_library(path: &str) -> Loaded {
             .collect();
         return Ok(Listing { items: Arc::new(items), truncated });
     }
-    // A drawing file: its blocks, drawn from the file itself.
+    // A drawing file: the whole drawing first (placed as a block named after the file), then its
+    // blocks, drawn from the file itself.
     let drawing = cadcraft_engine::cmd::read_library_file(path).ok();
     let blocks = listed.get("blocks").and_then(Value::as_array).cloned().unwrap_or_default();
-    let items = blocks
-        .iter()
-        .map(|b| {
+    let whole = drawing_item(path, format!("{path}|"));
+    let items = std::iter::once(whole)
+        .chain(blocks.iter().map(|b| {
             let name = text(b, "name");
             let picture = drawing.as_ref().and_then(|d| d.block(&name).map(|block| Lazy { doc: d.clone(), block: block.clone() }));
             Item {
@@ -505,7 +549,7 @@ fn read_library(path: &str) -> Loaded {
                 label: name,
                 source: Source::LibraryBlock { path: path.to_string() },
             }
-        })
+        }))
         .collect();
     Ok(Listing { items: Arc::new(items), truncated })
 }
@@ -824,10 +868,15 @@ fn paint_preview(ui: &egui::Ui, rect: egui::Rect, shape: Option<&Shape>, color: 
 
 /// What a click in the palette asks for, run once the palette is drawn.
 enum Act {
-    Insert { item: Item, explode: bool },
+    Insert {
+        item: Item,
+        explode: bool,
+    },
     AddLibrary(String),
     PickLibrary,
     RemoveLibrary(String),
+    /// Pick a drawing file and place it whole ([`insert_drawing`]).
+    InsertDrawing,
 }
 
 /// The palette body.
@@ -847,6 +896,14 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
             if ui.selectable_label(st.tab == tab, label).clicked() {
                 st.tab = tab;
             }
+        }
+    });
+    // On its own row, so a narrow palette shows the whole label.
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        if ui.button(crate::tl!("Insert a Drawing File...")).on_hover_text(crate::tl!("Place a DWG or DXF file in this drawing as a block")).clicked()
+        {
+            act = Some(Act::InsertDrawing);
         }
     });
     if st.tab == Tab::Libraries {
@@ -943,6 +1000,11 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
             }
         }
         Some(Act::AddLibrary(path)) => add_library(app, &mut st, &path),
+        Some(Act::InsertDrawing) => {
+            if let Err(e) = insert_drawing(app, &Value::Null) {
+                app.set_status(e);
+            }
+        }
         Some(Act::RemoveLibrary(path)) => {
             st.libraries = Some(libraries(app, json!({ "op": "remove", "path": path })));
             if st.library.as_deref() == Some(path.as_str()) {

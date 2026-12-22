@@ -33,6 +33,7 @@ mod gpu_viewport_stencil;
 mod hidden_command_line;
 mod hidden_object_grips;
 mod insert_attrib_dialog;
+mod insert_drawing_file;
 mod instant_modals;
 mod keyboard_zoom;
 mod layer_list_keys;
