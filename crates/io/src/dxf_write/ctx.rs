@@ -63,6 +63,8 @@ pub(super) struct Ctx {
     /// The version the file ends up in (the DWG version for a DWG save): it decides which
     /// entity types exist (MULTILEADER from 2007).
     pub(super) target: Version,
+    /// The text is for the DWG bridge.
+    pub(super) bridge: bool,
     pub(super) modern_table_values: bool,
     /// A VIEWPORT's frozen layers in group 341, as an R2000 DXF has them; otherwise 331 (DXF 2004
     /// and later, and the DWG bridge, which reads only 331).
@@ -123,6 +125,22 @@ impl Ctx {
                 Handle(0) => "0".to_string(),
                 h => {
                     let (kind, name) = d.foreign.targets.get(&h)?;
+                    // The group names the kind of record it points at: a handle of another kind
+                    // (a source file's mistake) is not re-pointed by what it happens to name.
+                    let expected: &[&str] = match g.code {
+                        // Entity level: the style; in a context: the text style. A linetype is accepted too, for a
+                        // leader line's own override (the public leader line page lists no such code).
+                        340 => &["STYLE", "NOD/ACAD_MLEADERSTYLE", "LTYPE"],
+                        341 => &["LTYPE", "BLOCK_RECORD"],
+                        343 => &["STYLE"],
+                        344 => &["BLOCK_RECORD"],
+                        // Arrowheads are blocks.
+                        342 | 345 => &["BLOCK_RECORD"],
+                        _ => &[],
+                    };
+                    if !expected.is_empty() && !expected.contains(&kind.as_str()) {
+                        return None;
+                    }
                     match kind.as_str() {
                         "LTYPE" => self.ltypes.get(name)?.clone(),
                         "STYLE" => self.styles.get(name)?.clone(),

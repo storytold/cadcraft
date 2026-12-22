@@ -557,7 +557,9 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
         }
     }
     keep_placements(&mut f, d);
-    keep_groups(&mut f, d, entities.iter().chain(&blocks), secs);
+    // Every ENTITIES section, then every BLOCKS one, the priority the entity reader gives a repeated handle.
+    let sections: Vec<Recs> = ["ENTITIES", "BLOCKS"].iter().flat_map(|n| secs.iter().filter(move |s| s.name == *n).map(|s| split(s.tags))).collect();
+    keep_groups(&mut f, d, sections.iter().flatten(), secs);
     // The classes of kept objects and of entities of types CADCraft doesn't model.
     let mut types: HashSet<String> = f.objects.iter().map(|o| up(&o.kind)).collect();
     types.extend(all_entities(d).filter_map(|e| match &e.kind {
@@ -692,9 +694,10 @@ fn keep_attrib_dictionaries(f: &mut Foreign, (blocks, entities): (&Recs, &Recs),
 }
 
 /// The groups of multileaders, hatches with elliptic or spline edges and MTEXT that the model does
-/// not hold (`crate::dxf_kept`), by entity handle. The hatch and multileader ones are written
-/// only to a version not older than the file's, which is `Foreign::kept_version`; `version`,
-/// which the DWG writer reads for every kept object, is left as it was.
+/// not hold (`crate::dxf_kept`), by entity handle. The hatch and multileader ones, and an MTEXT's
+/// defined height, are written only to a version not older than the file's, which is
+/// `Foreign::kept_version`; `version`, which the DWG writer reads for every kept object, is left
+/// as it was.
 fn keep_groups<'a>(f: &mut Foreign, d: &Drawing, records: impl Iterator<Item = &'a ReadRec<'a>>, secs: &[SectionRef<'_>]) {
     // The record the entity reader gave the handle to: the first of ENTITIES, else the first of
     // BLOCKS (the reader renumbers the others), so `records` has ENTITIES first.
@@ -714,7 +717,7 @@ fn keep_groups<'a>(f: &mut Foreign, d: &Drawing, records: impl Iterator<Item = &
             _ => None,
         };
         if let Some(k) = kept {
-            versioned |= *kind != "MTEXT";
+            versioned = true;
             f.kept.entry(e.handle).or_insert(k);
         }
     }

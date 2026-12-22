@@ -261,3 +261,54 @@ fn changing_the_base_of_the_content_block_drops_the_matrix_it_made_stale() {
     assert_eq!(got.len(), 16);
     assert_eq!(got, want, "the matrix of the current block base, not the one read");
 }
+
+#[test]
+fn a_pointer_at_a_record_of_the_wrong_kind_is_not_repointed() {
+    // The source's text style pointer (343) names a linetype: a record this group never names.
+    // Re-pointing it by the kind of what it names would write a linetype's handle as a text style.
+    let source = patched_source();
+    let ltype = record_of(&source, "LTYPE");
+    let mut lines: Vec<String> = source.lines().map(str::to_string).collect();
+    let start = (1..lines.len()).find(|&i| lines[i].trim() == "MULTILEADER" && lines[i - 1].trim() == "0").unwrap();
+    let end = start + lines[start..].iter().position(|l| l.trim() == "ENDSEC").unwrap();
+    let at: Vec<usize> = (start..end).filter(|i| (i - start) % 2 == 1 && lines[*i].trim() == "343").collect();
+    assert!(!at.is_empty(), "the multileader has a text style pointer");
+    for i in at {
+        lines[i + 1] = ltype.clone();
+    }
+    let d = cadcraft_io::read_dxf((lines.join("\n") + "\n").as_bytes()).unwrap();
+    let recs = records(&save(&d));
+    let g = record(&recs, "MULTILEADER");
+    assert_ne!(numbers(g, 174).first(), Some(&(ATTACHMENT as f64)), "written from the model, not the kept groups");
+    let text_style = recs
+        .iter()
+        .find(|(k, g)| k == "STYLE" && g.iter().any(|(c, v)| *c == 2 && v == "Notes"))
+        .and_then(|(_, g)| g.iter().find(|(c, _)| *c == 5))
+        .map(|(_, v)| v.clone())
+        .unwrap();
+    let pointed: Vec<&str> = g.iter().filter(|(c, _)| *c == 343).map(|(_, v)| v.as_str()).collect();
+    assert!(!pointed.is_empty() && pointed.iter().all(|v| *v == text_style), "text style pointers {pointed:?}, the style is {text_style}");
+}
+
+/// The handle (group 5) of the first record of `kind` in a DXF text.
+fn record_of(text: &str, kind: &str) -> String {
+    let recs = records(text);
+    recs.iter().find(|(k, _)| k == kind).and_then(|(_, g)| g.iter().find(|(c, _)| *c == 5)).map(|(_, v)| v.clone()).unwrap()
+}
+
+#[test]
+fn an_arrowhead_pointer_at_a_linetype_is_not_repointed() {
+    // An arrowhead (342) is a block: one naming a linetype is a source file's mistake, and the
+    // kept groups are not written with the saved file's linetype in its place.
+    let source = patched_source();
+    let ltype = record_of(&source, "LTYPE");
+    let mut lines: Vec<String> = source.lines().map(str::to_string).collect();
+    let start = (1..lines.len()).find(|&i| lines[i].trim() == "MULTILEADER" && lines[i - 1].trim() == "0").unwrap();
+    // After the text style pointer (343), among the entity's own groups.
+    let at = (start..lines.len()).find(|&i| (i - start) % 2 == 1 && lines[i].trim() == "343").unwrap();
+    lines.splice(at + 2..at + 2, ["342".to_string(), ltype]);
+    let d = cadcraft_io::read_dxf((lines.join("\n") + "\n").as_bytes()).unwrap();
+    let recs = records(&save(&d));
+    let g = record(&recs, "MULTILEADER");
+    assert_ne!(numbers(g, 174).first(), Some(&(ATTACHMENT as f64)), "written from the model, not the kept groups");
+}

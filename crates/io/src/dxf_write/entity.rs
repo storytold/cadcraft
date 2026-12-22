@@ -373,8 +373,10 @@ fn write_text_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: boo
                 .filter(|k| k.fingerprint == crate::dxf_kept::mtext_fingerprint(t, d.text_styles.by_name(&t.style)))
                 .map_or(&[], |k| k.parts.as_slice());
             let sized_tags = sized.iter().flat_map(|(_, g)| g.iter());
-            // (Columns write the entity's 46 themselves.)
-            w.t.extend(sized_tags.clone().filter(|g| g.code == 46 && t.columns.is_none()).map(crate::dxf_raw::tag));
+            // Not with columns: the embedded object's form (2018) writes the entity's 46 itself,
+            // and the older column groups have none. Nor to a version older than the file's.
+            let height_fits = t.columns.is_none() && crate::dxf_kept::fits_target(d.foreign.kept_version.as_deref(), cx.target);
+            w.t.extend(sized_tags.clone().filter(|g| g.code == 46 && height_fits).map(crate::dxf_raw::tag));
             w.i(71, i64::from(t.attach));
             // Drawing direction (1 left to right, 3 top to bottom), as the file gave it; else 5,
             // by style.
@@ -749,6 +751,28 @@ fn write_annotations_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, pap
     }
 }
 
+/// A loop's edge groups as kept. With `fit_counts`, a spline edge (72 = 4) read from a file older
+/// than 2010, which has no fit count (97), gets `97 0` after its control points.
+fn write_kept_edges(w: &mut W, groups: &[cadcraft_doc::RawTag], fit_counts: bool) {
+    let mut uncounted = false;
+    for tag in groups.iter().map(crate::dxf_raw::tag) {
+        // The count comes before the tangents (12/22, 13/23) and the next edge.
+        if uncounted && matches!(tag.code, 72 | 12) {
+            w.i(97, 0);
+            uncounted = false;
+        }
+        match tag.code {
+            72 => uncounted = fit_counts && tag.i64() == 4,
+            97 => uncounted = false,
+            _ => {}
+        }
+        w.t.push(tag);
+    }
+    if uncounted {
+        w.i(97, 0);
+    }
+}
+
 /// Writes a HATCH: its pattern name, solid and associative flags, its boundary loops, and for a
 /// pattern fill its angle, scale, double flag and pattern lines.
 fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx) {
@@ -782,7 +806,9 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
             let flags = 2 | i64::from(l.outer) | (l.boundary_flags.unwrap_or(0) & (8 | 16)) | derived;
             if let Some((_, groups)) = retained.next_if(|(i, _)| *i == index) {
                 w.i(92, flags & !2);
-                w.t.extend(groups.iter().map(crate::dxf_raw::tag));
+                // From 2010 a spline edge counts its fit points, 0 when it has none, and the DWG
+                // bridge's reader takes the next 97 for that count in every version.
+                write_kept_edges(w, groups, cx.target >= Version::R2010 || cx.bridge);
             } else {
                 w.i(92, flags);
                 let has_bulge = l.vertices.iter().any(|v| v.bulge != 0.0);

@@ -161,3 +161,41 @@ fn a_mirrored_hatch_keeps_nothing_in_its_own_plane() {
     let g = hatch_groups(&save(&d));
     assert!(!values(&g, 72).contains(&4.0), "the spline edge is not written as an edge: {:?}", values(&g, 72));
 }
+
+#[test]
+fn a_spline_edge_from_before_2010_gets_its_fit_count_in_a_file_that_needs_one() {
+    let d = cadcraft_io::read_dxf(source().replace("AC1027", "AC1018").as_bytes()).unwrap();
+    let count = |version| {
+        let opts = cadcraft_io::SaveOptions { version: Some(version), binary: false };
+        let text = String::from_utf8(cadcraft_io::write_with(&d, "x.dxf", &opts).unwrap()).unwrap();
+        let g = hatch_groups(&text);
+        assert!(values(&g, 72).contains(&4.0), "the spline edge is kept: {g:?}");
+        values(&g, 97).len()
+    };
+    // Both loops count their source objects; from 2010 the spline edge counts its fit points too.
+    assert_eq!(count(cadcraft_io::Version::R2007), 2);
+    assert_eq!(count(cadcraft_io::Version::R2018), 3);
+}
+
+#[test]
+fn an_associative_spline_hatch_from_before_2010_keeps_its_source_through_dwg() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    // The loop ends in a spline edge with no fit data, then counts its source object, the line 90.
+    let line = "0\nLINE\n5\n90\n100\nAcDbEntity\n8\n0\n100\nAcDbLine\n10\n10\n20\n0\n11\n0\n21\n0\n";
+    let old = source().replace("AC1027", "AC1018");
+    let text = old
+        .replace("0\nHATCH\n", &format!("{line}0\nHATCH\n"))
+        .replace("71\n0\n91\n2\n", "71\n1\n91\n2\n")
+        .replace(&format!("{}97\n0\n", spline_edge()), &format!("{}97\n1\n330\n90\n", spline_edge()));
+    assert_eq!(text.matches("330\n90\n").count(), 1, "the loop names its source");
+    let d = cadcraft_io::read_dxf(text.as_bytes()).unwrap();
+    let opts = cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2018), binary: false };
+    let dwg = cadcraft_io::write_with(&d, "x.dwg", &opts).unwrap();
+    let back = cadcraft_io::read(&dwg, "x.dwg").unwrap();
+    let sources: Vec<_> = back
+        .model
+        .iter()
+        .filter_map(|e| if let EntityKind::Hatch(h) = &e.kind { h.loops.first().map(|l| l.sources.clone()) } else { None })
+        .collect();
+    assert_eq!(sources, vec![vec![cadcraft_doc::Handle(0x90)]]);
+}
