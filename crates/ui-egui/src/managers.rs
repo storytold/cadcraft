@@ -1444,7 +1444,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                     ui.end_row();
                 }
             });
-            sheet_sketch(ui, &st.page, &t);
+            sheet_sketch(ui, &st.page, plot_window_thumbnail(&app.session, &st), &t);
         });
         ui.separator();
         // After the size rows, so text they dropped this pass no longer holds the buttons.
@@ -1565,19 +1565,53 @@ fn run_plot(app: &mut CadApp, params: Value, target: &str) {
     }
 }
 
-/// The sheet in the chosen orientation with its printable area, and its size.
-fn sheet_sketch(ui: &mut egui::Ui, page: &cadcraft_doc::PageSetup, t: &Tokens) {
-    let (w, h) = if page.landscape { (page.height_mm, page.width_mm) } else { (page.width_mm, page.height_mm) };
+/// Resolve the same paper, device and units as the file plot.
+fn plot_window_thumbnail(session: &cadcraft_engine::Session, state: &PlotState) -> Option<cadcraft_io::plotter::ModelPlotWindow> {
+    if state.target != "Model" || state.page.plot_area != "window" {
+        return None;
+    }
+    let options = cadcraft_engine::cmd::plotters::plot_options(session, &plot_params(state, None), "plot").ok()?;
+    cadcraft_io::plotter::model_window_on_paper(session.doc().ok()?, &options)
+}
+
+/// The sheet in the chosen orientation, with its printable area and any selected plot window.
+fn sheet_sketch(ui: &mut egui::Ui, page: &cadcraft_doc::PageSetup, window: Option<cadcraft_io::plotter::ModelPlotWindow>, t: &Tokens) {
+    let (w, h) = match window {
+        Some(window) => (window.size_mm.x, window.size_mm.y),
+        None if page.landscape => (page.height_mm, page.width_mm),
+        None => (page.width_mm, page.height_mm),
+    };
     ui.vertical(|ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(120.0, 120.0), Sense::hover());
         let k = (110.0 / w.max(h).max(1.0)) as f32;
         let sheet = egui::Rect::from_center_size(rect.center(), vec2(w as f32 * k, h as f32 * k));
         ui.painter().rect_filled(sheet, 0.0, t.field);
         ui.painter().rect_stroke(sheet, 0.0, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
-        let [l, b, r, top] = page.margins_mm.map(|m| m as f32 * k);
-        let printable = egui::Rect::from_min_max(sheet.min + vec2(l, top), sheet.max - vec2(r, b));
+        let screen = |point: cadcraft_geom::Vec2| sheet.left_bottom() + vec2(point.x as f32, -point.y as f32) * k;
+        let bounds = |area: cadcraft_geom::Bounds2| egui::Rect::from_two_pos(screen(area.min), screen(area.max));
+        let printable = if let Some(window) = window {
+            bounds(window.printable_mm)
+        } else {
+            let [l, b, r, top] = page.margins_mm.map(|m| m as f32 * k);
+            egui::Rect::from_min_max(sheet.min + vec2(l, top), sheet.max - vec2(r, b))
+        };
         if printable.is_positive() {
             ui.painter().rect_stroke(printable, 0.0, Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
+        }
+        if let Some(window) = window {
+            let rect = bounds(window.visible_mm).intersect(printable);
+            if rect.is_positive() {
+                let painter = ui.painter().with_clip_rect(rect);
+                let color = if window.cropped { t.warn } else { t.accent };
+                let mut x = rect.left() - rect.height();
+                while x < rect.right() {
+                    painter.line_segment([egui::pos2(x, rect.bottom()), egui::pos2(x + rect.height(), rect.top())], Stroke::new(1.0, color));
+                    x += 5.0;
+                }
+            }
+            if window.cropped {
+                ui.label(RichText::new(crate::tl!("Window cropped")).color(t.warn));
+            }
         }
         ui.label(RichText::new(format!("{w:.1} × {h:.1} mm")).color(t.text_dim));
     });
@@ -1776,6 +1810,28 @@ mod plot_dialog_tests {
         st.page = plot_page(&cadcraft_doc::Drawing::new_metric(), "Layout1");
         let params = plot_params(&st, None);
         assert!(params.get("center").is_none() && params.get("offset").is_none(), "layout plots retain their page setup mapping");
+    }
+
+    #[test]
+    fn plot_window_thumbnail_preserves_inch_paper_units() {
+        let session = Session::new();
+        let mut st = state("Model");
+        apply_page_change(&mut st.page, "device", &json!("None"));
+        apply_page_change(&mut st.page, "paper", &json!("ANSI A"));
+        st.page.plot_area = "window".into();
+        st.window = [0.0, 0.0, 10.0, 10.0];
+        st.page.scale_to_fit = false;
+        st.page.scale = 0.5;
+
+        let window = plot_window_thumbnail(&session, &st).unwrap();
+        assert!(!window.cropped);
+        assert!((window.visible_mm.width() - 127.0).abs() < 1e-9, "five inches on the sheet");
+
+        st.page.scale = 1.0;
+        assert!(plot_window_thumbnail(&session, &st).unwrap().cropped, "ten inches on the short side of ANSI A is cropped");
+
+        st.page.plot_area = "extents".into();
+        assert!(plot_window_thumbnail(&session, &st).is_none());
     }
 
     #[test]
