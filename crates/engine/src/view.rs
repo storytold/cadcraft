@@ -105,6 +105,16 @@ pub(crate) fn open_fit(ext: Bounds2, twist: f64, px: (f64, f64)) -> Option<View>
     usable_view(&v).then_some(v)
 }
 
+/// The view a new drawing starts with: an A3 sheet for a metric one.
+pub(crate) fn start_view(metric: bool) -> View {
+    if metric { View { center: Vec2::new(210.0, 148.5), height: 297.0, twist: 0.0 } } else { View::default() }
+}
+
+/// Whether `v` is a [`start_view`], which shows nothing anyone chose to look at.
+pub(crate) fn is_start_view(v: &View) -> bool {
+    [true, false].map(start_view).iter().any(|s| s.center == v.center && s.height == v.height)
+}
+
 pub(crate) fn usable_view(v: &View) -> bool {
     v.center.is_finite() && v.height.is_finite() && v.height > 1e-12 && v.twist.is_finite()
 }
@@ -113,6 +123,19 @@ pub(crate) fn usable_view(v: &View) -> bool {
 /// after the open (resolving xrefs, the UI's first frame) fits the extents over it.
 pub(crate) fn saved_view(d: &cadcraft_doc::Drawing) -> Option<View> {
     d.header.saved_view().map(|(center, height)| View { center, height, twist: 0.0 }).filter(usable_view)
+}
+
+/// The part of its sheet layout `l` was saved showing: the centre and height of its own
+/// paper-space viewport (id 1, [`cadcraft_doc::Viewport::is_sheet`]), when usable. A layout
+/// without one, or with an unusable one, has no saved view.
+pub(crate) fn sheet_view(l: &cadcraft_doc::Layout) -> Option<View> {
+    l.entities
+        .iter()
+        .find_map(|e| match &e.kind {
+            cadcraft_doc::EntityKind::Viewport(v) if v.is_sheet() => Some(View { center: v.center.xy(), height: v.height, twist: 0.0 }),
+            _ => None,
+        })
+        .filter(usable_view)
 }
 
 /// Tiled model viewports (VPORTS): the session side of the drawing's `*Active` configuration.
