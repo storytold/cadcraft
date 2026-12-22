@@ -250,6 +250,10 @@ impl Default for UiState {
 #[derive(Default)]
 pub struct Services {
     pub pick_open: Option<Box<dyn Fn() -> Option<String>>>,
+    /// Select a native CADCraft plot-style JSON file.
+    pub pick_plot_style_open: Option<Box<dyn Fn() -> Option<String>>>,
+    /// Save a native CADCraft plot-style JSON file.
+    pub pick_plot_style_save: Option<Box<dyn Fn(&str) -> Option<String>>>,
     pub pick_save: Option<Box<dyn Fn(&str) -> Option<String>>>,
     /// Pick a PDF for PDFIMPORT, listing PDF files first. Where `None`, `pick_open` is used.
     pub pick_pdf: Option<Box<dyn Fn() -> Option<String>>>,
@@ -288,6 +292,8 @@ pub enum Pick {
     Open,
     Pdf,
     Save(String),
+    PlotStyleOpen,
+    PlotStyleSave(String),
     Lisp(String),
     Pgp(String),
 }
@@ -454,6 +460,42 @@ pub struct CadApp {
     pub updates_rt: updates_ui::Runtime,
 }
 
+/// The numeric keypad's decimal key types a point at the command line, whatever the system's
+/// language: with a German (or any decimal-comma) layout it sends a comma, and a comma separates
+/// coordinates here (`10,20`), so `2,5` typed on the keypad would be a point instead of a number.
+/// The main keyboard's comma stays. Only [`cmdline::keyboard`] passes events through this, and only
+/// while the prompt reads numbers or points: text prompts, text fields, dialogs and lists of names
+/// keep a keypad comma a comma.
+///
+/// The keypad key is told apart by its physical key: egui-winit (desktop) maps none for
+/// `KeyCode::NumpadDecimal`, and of the other keys that could type a comma only the ISO/JIS extra
+/// keys (`IntlBackslash`, `IntlRo`, `IntlYen`) share that. So a comma key press without a physical
+/// key, followed by a typed comma, is the keypad's. A release in between doesn't change that; any
+/// other event does. The web shell reads the DOM code `NumpadDecimal` as `Period`, the same as the
+/// main point key, so there the two can't be told apart and nothing changes.
+#[derive(Default)]
+pub struct NumpadDecimal {
+    armed: bool,
+}
+
+impl NumpadDecimal {
+    /// Pass the next event through: the keypad's comma becomes a point when `numeric` (the prompt
+    /// in force when its text arrives reads numbers or points), and stays a comma otherwise.
+    pub fn step(&mut self, e: &mut egui::Event, numeric: bool) {
+        match e {
+            egui::Event::Key { key: egui::Key::Comma, physical_key: None, pressed: true, .. } => self.armed = true,
+            egui::Event::Key { pressed: false, .. } => {}
+            egui::Event::Text(t) if self.armed && t == "," => {
+                if numeric {
+                    *t = ".".into();
+                }
+                self.armed = false;
+            }
+            _ => self.armed = false,
+        }
+    }
+}
+
 impl CadApp {
     /// Construct `CadApp` from a session and services with default UI state, options, canvas and command line; no control channel, capture geometry or pending shots are installed.
     pub fn new(mut session: Session, services: Services) -> Self {
@@ -567,6 +609,8 @@ impl CadApp {
     fn pick_for(&mut self, pick: Pick, bound: bool, then: PickDone) -> Option<Result<Value, String>> {
         let available = match pick {
             Pick::Open => self.services.pick_open.is_some(),
+            Pick::PlotStyleOpen => self.services.pick_plot_style_open.is_some(),
+            Pick::PlotStyleSave(_) => self.services.pick_plot_style_save.is_some(),
             Pick::Pdf => self.services.pick_pdf.is_some() || self.services.pick_open.is_some(),
             Pick::Save(_) => self.services.pick_save.is_some(),
             Pick::Lisp(_) => self.services.pick_lisp.is_some(),
@@ -600,6 +644,8 @@ impl CadApp {
         }
         let path = match &pick {
             Pick::Open => self.services.pick_open.as_ref().and_then(|f| f()),
+            Pick::PlotStyleOpen => self.services.pick_plot_style_open.as_ref().and_then(|f| f()),
+            Pick::PlotStyleSave(name) => self.services.pick_plot_style_save.as_ref().and_then(|f| f(name)),
             Pick::Pdf => self.services.pick_pdf.as_ref().or(self.services.pick_open.as_ref()).and_then(|f| f()),
             Pick::Save(name) => self.services.pick_save.as_ref().and_then(|f| f(name)),
             Pick::Lisp(dir) => self.services.pick_lisp.as_ref().and_then(|f| f(dir)),
@@ -790,6 +836,15 @@ impl CadApp {
             };
             let rename_with_inputs = !alone && matches!(name.as_str(), "rename" | "ren");
             if !first.is_empty() && !json_form && !rename_with_inputs && menus::run_ui_command(self, &name, &Value::Null).is_some() {
+                // With no file system (the web) a typed `OPEN plan.dxf` can only show the picker:
+                // say the name was not used rather than drop it unseen. `name` is the command as it
+                // dispatched, so `ΟΠΕΝ plan.dxf` (the Greek layout) is reported too.
+                if self.services.no_file_system
+                    && name.trim_start_matches(['_', '.']) == "open"
+                    && let Some(file) = text.trim_start().get(first.len()..).and_then(open_arg)
+                {
+                    self.session.echo(crate::tf!("There is no file system here to open {file} from; choose the file instead.", file = file));
+                }
                 return None;
             }
             // A bare PASTECLIP, PASTEBLOCK or PASTEORIG reads the system clipboard first.
@@ -882,7 +937,7 @@ impl CadApp {
             self.quickcalc.load_prefs(calculator);
         }
         if let Some(prefs) = v.get("spacemouse") {
-            let _ = self.spacemouse.load_settings(prefs);
+            self.spacemouse.load_prefs(prefs);
         }
         if let Some(t) = v.get("theme").and_then(Value::as_str).and_then(theme::ThemePref::parse) {
             self.ui.theme = t;
@@ -1509,10 +1564,20 @@ fn typed_open_path(line: &str) -> Option<String> {
     if cfg!(target_arch = "wasm32") {
         return None;
     }
+    open_line_path(line)
+}
+
+/// The file an `OPEN <path>` or `open {"path": "…"}` line names, on every target.
+fn open_line_path(line: &str) -> Option<String> {
     let (name, rest) = line.trim().split_once(char::is_whitespace)?;
     if !name.trim_start_matches(['_', '.']).eq_ignore_ascii_case("open") {
         return None;
     }
+    open_arg(rest)
+}
+
+/// The file the rest of an OPEN line (`<path>` or `{"path": "…"}`) names.
+fn open_arg(rest: &str) -> Option<String> {
     let rest = rest.trim();
     let path = if rest.starts_with('{') {
         let v: Value = serde_json::from_str(rest).ok()?;
