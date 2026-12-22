@@ -259,6 +259,32 @@ fn left_and_right_on_short_dimension_stay_on_their_side() {
 }
 
 #[test]
+fn matchprop_does_not_copy_the_saved_text_inside_to_the_target() {
+    use serde_json::json;
+
+    let mut s = Session::new();
+    s.script("dimlinear 0,0 1,0 0.5,1\n").unwrap();
+    s.script("dimlinear 0,5 1,5 0.5,6\n").unwrap();
+    let handles: Vec<String> = s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, EntityKind::Dimension(_))).map(|e| e.handle.hex()).collect();
+    let (src, dst) = (&handles[0], &handles[1]);
+    s.execute("dimoverride", &json!({ "handles": [src], "textInside": false })).unwrap();
+    s.execute("dimtedit", &json!({ "handles": [src], "mode": "left" })).unwrap();
+    assert_eq!(dim_by_handle(&s, src).overrides.get(Dimension::TEXT_INSIDE_BEFORE), Some(&json!(false)));
+
+    s.execute("matchprop", &json!({ "source": src, "targets": [dst] })).unwrap();
+    let copy = dim_by_handle(&s, dst);
+    assert_eq!(copy.overrides.get("textInside"), Some(&json!(true)), "{:?}", copy.overrides);
+    assert!(!copy.overrides.contains_key(Dimension::TEXT_INSIDE_BEFORE), "{:?}", copy.overrides);
+
+    // Home on the target leaves the copied override alone; Home on the source restores its own.
+    s.execute("dimtedit", &json!({ "handles": [dst], "mode": "home" })).unwrap();
+    assert_eq!(dim_by_handle(&s, dst).overrides.get("textInside"), Some(&json!(true)));
+    s.execute("dimtedit", &json!({ "handles": [src], "mode": "home" })).unwrap();
+    assert_eq!(dim_by_handle(&s, src).overrides.get("textInside"), Some(&json!(false)));
+    assert_eq!(dim_by_handle(&s, dst).overrides.get("textInside"), Some(&json!(true)));
+}
+
+#[test]
 fn dimcontinue_and_dimbaseline_drop_forced_text_inside_and_restore_marker() {
     use serde_json::json;
 
