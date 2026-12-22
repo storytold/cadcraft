@@ -716,16 +716,21 @@ fn line(l: &mut Line, c: &Call<'_>, used: &mut Used<'_>) {
     {
         used.insert("end");
     }
-    // Length / angle keep the start point and move the end point.
+    // Length / angle keep the start point and move the end point. The length is the 3D one and
+    // keeps the line's slope (#4505); the angle turns the line in plan.
     let (a, b) = (l.a.xy(), l.b.xy());
-    let length = c.num("length").filter(|x| *x > 0.0 && *x < 1e15);
-    let len = length.unwrap_or_else(|| a.dist(b));
+    let (run, rise, full) = (a.dist(b), l.b.z - l.a.z, (l.b - l.a).len());
+    // A slope whose length is past the largest number can't be scaled.
+    let length = c.num("length").filter(|x| *x > 0.0 && *x < 1e15 && (rise == 0.0 || full.is_finite()));
+    let (len, z) = match length {
+        Some(x) if rise != 0.0 => (run / full * x, l.a.z + rise / full * x),
+        _ => (length.unwrap_or(run), l.b.z),
+    };
     let ang = c.num("angle").map(f64::to_radians).unwrap_or_else(|| a.angle_to(b));
     if length.is_some() || c.num("angle").is_some() {
-        let e = Vec2::polar(a, len, ang);
+        let e = Vec2::polar(a, len, ang).to3(z);
         if e.is_finite() {
-            l.b.x = e.x;
-            l.b.y = e.y;
+            l.b = e;
             if length.is_some() {
                 used.insert("length");
             }
@@ -1085,6 +1090,73 @@ mod tests {
             EntityKind::Hatch(ha) => ha.clone(),
             other => panic!("{h:?} is a {}", other.type_name()),
         }
+    }
+
+    #[test]
+    fn a_sloped_lines_length_is_its_3d_length() {
+        // From (1, 2, 3), `d` to the end; the values set; the end and the length after (#4505).
+        let v = |p: [f64; 3]| cadcraft_geom::Vec3::new(p[0], p[1], p[2]);
+        for (d, set, end, length) in [
+            ([3.0, 0.0, 4.0], json!({}), [3.0, 0.0, 4.0], 5.0),
+            ([3.0, 0.0, 4.0], json!({ "length": 10 }), [6.0, 0.0, 8.0], 10.0),
+            ([2.0, 3.0, 6.0], json!({ "length": 3.5 }), [1.0, 1.5, 3.0], 3.5),
+            ([3.0, 0.0, -4.0], json!({ "length": 10 }), [6.0, 0.0, -8.0], 10.0),
+            // The angle turns the line in plan and leaves its length and slope.
+            ([3.0, 0.0, 4.0], json!({ "angle": 90 }), [0.0, 3.0, 4.0], 5.0),
+            ([3.0, 0.0, 4.0], json!({ "length": 10, "angle": 90 }), [0.0, 6.0, 8.0], 10.0),
+            // A vertical line stays vertical.
+            ([0.0, 0.0, 4.0], json!({ "length": 10 }), [0.0, 0.0, 10.0], 10.0),
+            // A level line as before.
+            ([3.0, 4.0, 0.0], json!({ "length": 10 }), [6.0, 8.0, 0.0], 10.0),
+        ] {
+            let mut s = Session::new();
+            let start = v([1.0, 2.0, 3.0]);
+            let h = s.add_entity(EntityKind::Line(Line { a: start, b: start + v(d) })).unwrap();
+            let mut p = set.clone();
+            p["handles"] = json!([h.hex()]);
+            if set != json!({}) {
+                s.execute("properties.set", &p).unwrap();
+            }
+            let got = s.execute("properties", &json!({ "handles": [h.hex()] })).unwrap()["objects"][0]["length"].as_f64().unwrap();
+            assert!((got - length).abs() < 1e-9, "{d:?} {set}: length {got}");
+            let EntityKind::Line(l) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("not a line") };
+            assert_eq!(l.a, start);
+            assert!((l.b - start - v(end)).len() < 1e-9, "{d:?} {set}: {l:?}");
+        }
+    }
+
+    #[test]
+    fn a_slope_too_long_to_measure_keeps_its_ends() {
+        let mut s = Session::new();
+        let (a, b) = (cadcraft_geom::Vec3::new(0.0, 0.0, 0.0), cadcraft_geom::Vec3::new(1.5e308, 0.0, 1.5e308));
+        let h = s.add_entity(EntityKind::Line(Line { a, b })).unwrap();
+        let _ = s.execute("properties.set", &json!({ "handles": [h.hex()], "length": 10 }));
+        let EntityKind::Line(l) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("not a line") };
+        assert_eq!((l.a, l.b), (a, b));
+    }
+
+    #[test]
+    fn a_level_lines_length_and_angle_are_set_exactly() {
+        let at = |x: f64, y: f64, z: f64| cadcraft_geom::Vec3::new(x, y, z);
+        let mut s = Session::new();
+        let h = s.add_entity(EntityKind::Line(Line { a: at(0.0, 0.0, 0.9), b: at(11.0, 0.0, 0.9) })).unwrap();
+        s.execute("properties.set", &json!({ "handles": [h.hex()], "length": 15 })).unwrap();
+        let end = |s: &Session| match &s.doc().unwrap().entity(h).unwrap().kind {
+            EntityKind::Line(l) => l.b,
+            k => panic!("not a line: {k:?}"),
+        };
+        assert_eq!(end(&s), at(15.0, 0.0, 0.9));
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                if let EntityKind::Line(l) = &mut e.kind {
+                    l.a.z = 0.2;
+                }
+            })
+            .unwrap();
+        // 0.2 + (0.9 - 0.2) is not 0.9: the angle leaves the end's Z alone.
+        s.execute("properties.set", &json!({ "handles": [h.hex()], "angle": 0 })).unwrap();
+        assert_eq!(end(&s), at(15.0, 0.0, 0.9));
     }
 
     #[test]

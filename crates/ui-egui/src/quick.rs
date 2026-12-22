@@ -345,7 +345,7 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
                 match &kind {
                     Some(EntityKind::Line(l)) => {
                         let dl = l.b.xy() - l.a.xy();
-                        num_row(ui, "Length", id("len"), dl.len(), &mut set, "length");
+                        num_row(ui, "Length", id("len"), (l.b - l.a).len(), &mut set, "length");
                         num_row(ui, "Angle", id("ang"), dl.angle().to_degrees(), &mut set, "angle");
                     }
                     Some(EntityKind::Circle(c)) => {
