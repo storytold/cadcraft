@@ -8,7 +8,7 @@ use cadcraft_doc::{EntityKind, Handle, HatchLoop};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
-use super::{HatchSettings, boundary_loops, boundary_object, loops_at};
+use super::{HatchSettings, boundary_loops, boundary_object, boundary_objects_kept, loops_at};
 use crate::cmd::{bad, points_param, targets};
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -81,17 +81,9 @@ pub(super) fn run_hatchpick(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // Kept: closed objects and the open curves (LINEs) that close a boundary together; the
         // rest is left out and counted, as the interactive picks do. None at all is an error.
-        let (_, used) = boundary_loops(s.doc()?, &hs)?;
-        let mut seen = std::collections::HashSet::new();
-        for h in hs {
-            if used.contains(&h) {
-                if seen.insert(h) {
-                    picks.handles.push(h);
-                }
-            } else {
-                left_out += 1;
-            }
-        }
+        let kept = boundary_objects_kept(s.doc()?, &hs)?;
+        left_out = hs.iter().filter(|h| !kept.contains(h)).count();
+        picks.handles = kept;
         // Refused only when nothing bounds a hatch: internal points given with an empty
         // `handles` are kept, as they were before open curves were taken.
         if picks.handles.is_empty() && picks.points.is_empty() {
@@ -143,11 +135,11 @@ impl HatchPickM {
             }
         }
         // Kept: closed objects and the curves that close a boundary together, not a stray line.
-        if let Ok((_, used)) = s.doc().and_then(|d| boundary_loops(d, &out.handles)) {
-            let picked = out.handles.len();
-            out.handles.retain(|h| used.contains(h));
-            if out.handles.len() < picked {
-                s.echo(format!("{} selected object(s) close no boundary and are left out", picked - out.handles.len()));
+        if let Ok(kept) = s.doc().and_then(|d| boundary_objects_kept(d, &out.handles)) {
+            let left = out.handles.iter().filter(|h| !kept.contains(h)).count();
+            out.handles = kept;
+            if left > 0 {
+                s.echo(format!("{left} selected object(s) close no boundary and are left out"));
             }
         }
         s.hatch_picks = Some(out);

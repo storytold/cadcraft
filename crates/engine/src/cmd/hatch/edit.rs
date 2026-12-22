@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 
 use super::assoc::{detach, same_shape};
 use super::{
-    GRADIENT_NAMES, ORIGIN_KW, OriginMode, boundary_loops, boundary_object, closed_loop, dedup_loops, gradient_name, island_style, joined_vertices,
-    loops_at, same_joined,
+    GRADIENT_NAMES, ORIGIN_KW, OriginMode, boundary_loops, boundary_object, closed_loop, counts_as_open, dedup_loops, gradient_name, island_style,
+    joined_vertices, loops_at, same_joined,
 };
 use crate::cmd::helpers::lwpoly;
 use crate::cmd::{bad, bool_or, point_param, points_param, size_param, str_param, targets};
@@ -735,15 +735,31 @@ impl Interactive for HatchEditM {
             }
             (Ask::AddPoint, Input::Point(p)) => self.apply(s, json!({ "addPoints": [[p.x, p.y]] })),
             (Ask::AddObject, Input::Pick(hs)) => {
-                let (used, left_out) = {
+                let (used, left_out, over) = {
                     let d = s.doc()?;
                     let mut have: HashSet<Handle> = self.added.iter().copied().collect();
-                    let mut open = self.added.iter().filter(|h| d.entity(**h).is_some_and(|e| closed_loop(d, e).is_none())).count();
-                    let mut left_out = 0;
+                    let mut open = self.added.iter().filter(|h| d.entity(**h).is_some_and(|e| counts_as_open(d, e))).count();
+                    let (mut left_out, mut over) = (0, 0);
+                    // Room for new loops in the fullest hatch selected: `addBoundary` and the
+                    // hatch both take at most MAX_LOOPS.
+                    let loops_now = self
+                        .hatches
+                        .iter()
+                        .filter_map(|h| match &d.entity(*h)?.kind {
+                            EntityKind::Hatch(x) => Some(x.loops.len()),
+                            _ => None,
+                        })
+                        .max()
+                        .unwrap_or(0);
+                    let room = MAX_LOOPS.saturating_sub(loops_now);
                     for h in hs {
                         let Some(e) = d.entity(h).filter(|e| !have.contains(&h) && boundary_object(d, e)) else { continue };
-                        let is_open = closed_loop(d, e).is_none();
-                        if !is_open || open < MAX_ADDED_OPEN {
+                        let is_open = counts_as_open(d, e);
+                        // Beyond the room, objects are left out here, while the selection is
+                        // kept, rather than the whole pick refused when it is applied.
+                        if self.added.len() >= room {
+                            over += 1;
+                        } else if !is_open || open < MAX_ADDED_OPEN {
                             open += usize::from(is_open);
                             have.insert(h);
                             self.added.push(h);
@@ -751,10 +767,13 @@ impl Interactive for HatchEditM {
                             left_out += 1;
                         }
                     }
-                    (boundary_loops(d, &self.added)?.1, left_out)
+                    (boundary_loops(d, &self.added)?.1, left_out, over)
                 };
                 if left_out > 0 {
                     s.echo(format!("At most {MAX_ADDED_OPEN} open curves trace boundaries together; {left_out} more are left out."));
+                }
+                if over > 0 {
+                    s.echo(format!("A hatch has at most {MAX_LOOPS} loops; {over} more selected objects are left out."));
                 }
                 // Added once every object picked so far is part of a boundary.
                 if !self.added.is_empty() && self.added.iter().all(|h| used.contains(h)) {

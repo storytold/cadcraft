@@ -234,6 +234,26 @@ fn dash_hatchedit_options_at_the_command_line() {
     assert_eq!(hatch(&s, &h).loops[0].sources, vec![Handle::parse_hex(&r).unwrap()]);
 }
 
+/// Review of #3916: HATCHEDIT's add Object takes objects up to the loops a hatch may have and
+/// says how many are left out, instead of refusing the whole pick when it is applied.
+#[test]
+fn hatchedit_add_object_leaves_out_what_a_hatch_has_no_room_for() {
+    let mut s = Session::new();
+    let outer = rect(&mut s, [0.0, 0.0], [10.0, 10.0]);
+    let h = handle(&s.execute("hatch", &json!({ "handles": [outer] })).unwrap());
+    let before = s.doc().unwrap().model.handles();
+    for i in 0..2001 {
+        s.execute("circle", &json!({ "center": [20.0 + 3.0 * f64::from(i), 0], "radius": 1 })).unwrap();
+    }
+    let circles: Vec<Handle> = s.doc().unwrap().model.handles().into_iter().filter(|c| !before.contains(c)).collect();
+    s.set_selection(vec![Handle::parse_hex(&h).unwrap()]);
+    s.start("hatchedit").unwrap();
+    s.input(Input::Keyword("add Object".into())).unwrap();
+    s.input(Input::Pick(circles)).unwrap();
+    assert!(s.log.iter().any(|l| l.contains("more selected objects are left out")), "{:?}", s.log);
+    assert!(hatch(&s, &h).loops.len() > 1, "the objects there was room for are added: {:?}", s.log.last());
+}
+
 #[test]
 fn dash_hatchedit_adds_and_removes_boundaries() {
     let mut s = Session::new();
