@@ -446,6 +446,8 @@ fn shift_removes_objects_during_select_phase_and_stretch() {
     s.input(Input::Point(Vec2::new(-1.0, -2.0))).unwrap();
     assert_eq!(s.selection(), vec![b], "Shift+crossing removes a in StretchM");
     s.shift_down = false;
+    s.input(Input::Text("u".into())).unwrap();
+    assert_eq!(s.selection(), vec![a, b], "Undo in StretchM restores Shift-removed object");
     s.cancel();
 }
 
