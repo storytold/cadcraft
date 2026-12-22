@@ -359,7 +359,36 @@ fn without_xdata(s: &Session, path: &str) -> TestResult<cadcraft_doc::Drawing> {
 
 #[test]
 fn reflected_arc_copy_keeps_the_physical_endpoint() -> TestResult {
+    check_reflected_arc_copy(|s| {
+        s.execute("mirror", &json!({"handles":["50","51","52"],"p1":[0,0],"p2":[0,1],"erase":false}))?;
+        Ok(())
+    })
+}
+
+#[test]
+fn reflected_arc_copy_by_grip() -> TestResult {
+    check_reflected_arc_copy(|s| {
+        s.execute("grip.mirror", &json!({"handles":["51","52","50"],"base":[0,0],"to":[0,1],"copy":true}))?;
+        Ok(())
+    })
+}
+
+#[test]
+fn reflected_arc_copy_by_interactive_grip() -> TestResult {
+    check_reflected_arc_copy(|s| {
+        s.set_selection(vec![Handle(0x52), Handle(0x50), Handle(0x51)]);
+        s.start_grip_edit(&[(Handle(0x50), 0)])?;
+        for key in ["", "", "", "", "B", "0,0", "C", "0,1", ""] {
+            s.cmdline(key)?;
+        }
+        assert!(s.running.is_none());
+        Ok(())
+    })
+}
+
+fn check_reflected_arc_copy(mirror: impl Fn(&mut Session) -> TestResult) -> TestResult {
     use cadcraft_doc::AssocSnap::{End, Start};
+    use cadcraft_doc::EntityKind;
     use cadcraft_engine::geom::Vec2;
     // The arc meets p14 at (10,20). Its other end is off the mirror axis.
     for (angles, original, reflected) in [("50\n0\n51\n90\n", End, Start), ("50\n90\n51\n180\n", Start, End)] {
@@ -371,9 +400,11 @@ fn reflected_arc_copy_keeps_the_physical_endpoint() -> TestResult {
         let mut s = from_input(&input)?;
         assert!(s.doc()?.foreign.has_dimassoc(Handle(0x51)));
         assert_eq!(dimension(s.doc()?, Handle(0x51))?.assoc[0].snap, original);
-        let r = s.execute("mirror", &json!({"handles":["50","51","52"],"p1":[0,0],"p2":[0,1],"erase":false}))?;
-        let copy = |i: usize| r["handles"][i].as_str().and_then(Handle::parse_hex).ok_or("missing copy");
-        let (dim, curve) = (copy(1)?, copy(2)?);
+        mirror(&mut s)?;
+        let model = &s.doc()?.model;
+        let dim =
+            model.iter().find(|e| e.handle != Handle(0x51) && matches!(e.kind, EntityKind::Dimension(_))).ok_or("missing dimension copy")?.handle;
+        let curve = model.iter().find(|e| e.handle != Handle(0x52) && matches!(e.kind, EntityKind::Arc(_))).ok_or("missing arc copy")?.handle;
         let dm = dimension(s.doc()?, dim)?;
         assert_eq!(dm.assoc.len(), 1);
         assert_eq!(dm.assoc[0].handle, curve);
