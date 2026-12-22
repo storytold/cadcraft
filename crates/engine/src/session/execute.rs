@@ -64,7 +64,9 @@ impl Session {
         // Opening, switching or closing the Block Editor swaps the whole drawing: nothing in it
         // changed, and what `before` holds is another drawing than the one now active. A refused
         // request can have been through a switch too (a handler ran while its command ended).
-        if self.state().ok().map(|s| s.editor_epoch) == editor_epoch {
+        // OPTIONS changes only header spacing, so it must not re-solve constraints or update
+        // geometry either.
+        if spec.id != "options" && self.state().ok().map(|s| s.editor_epoch) == editor_epoch {
             self.after_command(before.as_ref().map(|b| &b.0), before.as_ref().map(|b| b.2), spec.undoable && result.is_ok());
         }
         let result = match (result, &before) {

@@ -238,7 +238,7 @@ fn run_import(s: &mut Session, p: &Value) -> Result<Value> {
         picked = Some(b);
     }
     // Only the layers, linetypes and styles the block needs come along, not the whole file's.
-    let name = define_from(s, &src, &name, true)?;
+    let (name, cleared) = define_from(s, &src, &name, true, picked.as_ref().map(|b| b.name.as_str()))?;
     // The definition is a new one: what the block says about itself still comes along.
     if let Some(from) = picked
         && let Some(b) = s.doc_mut()?.blocks.get_mut(&name)
@@ -249,7 +249,7 @@ fn run_import(s: &mut Session, p: &Value) -> Result<Value> {
         b.units = from.units;
         b.explodable = from.explodable;
     }
-    Ok(json!({ "name": name }))
+    Ok(json!({ "name": name, "clearedReferences": cleared }))
 }
 
 /// Where the library list is kept.
