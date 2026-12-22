@@ -760,18 +760,13 @@ fn run_whohas(s: &mut Session, p: &Value) -> Result<Value> {
     }
 }
 
-/// `close [index]`: cancel the running command, remove the drawing (default: active), keep the active index valid, and bump the document epoch; an unknown index is an error. The target is
-/// remembered by its drawing ID before cancellation, since the routine's `*error*` handler can
-/// change the drawing list.
+/// `close [index]`: cancel the running command, remove the drawing (default: active), keep the active index valid, and bump the document epoch; an unknown index is an error.
 fn run_close(s: &mut Session, p: &Value) -> Result<Value> {
     let i = p.get("index").and_then(Value::as_u64).map(|i| i as usize).unwrap_or(s.active);
-    let Some(target) = s.docs.get(i).map(|d| d.uid) else {
+    if i >= s.docs.len() {
         return Err(bad("close", "no such drawing"));
-    };
-    s.end_running_for_close();
-    let Some(i) = s.docs.iter().position(|d| d.uid == target) else {
-        return Err(bad("close", "no such drawing"));
-    };
+    }
+    s.cancel();
     s.docs.remove(i);
     s.lisp_forget_closed();
     // A drawing in the Block Editor keeps the drawing outside it too, to go back to.
@@ -789,7 +784,7 @@ fn run_close(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// `closeall`: cancel the running command, remove every drawing, reset the active index to 0 and bump the document epoch.
 fn run_closeall(s: &mut Session, _p: &Value) -> Result<Value> {
-    s.end_running_for_close();
+    s.cancel();
     s.docs.clear();
     s.lisp_forget_closed();
     crate::spatial::forget_closed([]);
@@ -1277,29 +1272,19 @@ fn acadver(d: &Drawing) -> Option<Version> {
     d.header.get("ACADVER").and_then(cadcraft_doc::HVal::as_str).and_then(Version::for_acadver)
 }
 
-/// Switch to drawing `i`, resolving it by ID before cancellation because a routine's `*error*`
-/// handler can remove drawings; returns the target's actual index after cancellation.
-fn switch_to(s: &mut Session, i: usize) -> Result<usize> {
-    let Some(target) = s.docs.get(i).map(|d| d.uid) else {
+/// `document.switch index`: require the index, cancel the running command, activate that drawing and bump the epoch even if it was already active (screenshot identity).
+fn run_switch(s: &mut Session, p: &Value) -> Result<Value> {
+    let i = p.get("index").and_then(Value::as_u64).ok_or_else(|| bad("document.switch", "`index` is required"))? as usize;
+    if i >= s.docs.len() {
         return Err(bad("document.switch", "no such drawing"));
-    };
-    s.end_running_for_close();
-    let Some(i) = s.docs.iter().position(|d| d.uid == target) else {
-        return Err(bad("document.switch", "no such drawing"));
-    };
+    }
+    s.cancel();
     s.active = i;
     // Bump even when `i` is already active. This is intentionally conservative: the command
     // cancels the active command, and a screenshot client can only see observed state, not
     // whether the switch was a no-op. Rejecting an outstanding capture is safer than returning
     // an image whose queueing identity the client cannot distinguish from a real switch.
     s.bump_doc_epoch();
-    Ok(i)
-}
-
-/// `document.switch index`: require the index, cancel the running command, activate that drawing and bump the epoch even if it was already active (screenshot identity).
-fn run_switch(s: &mut Session, p: &Value) -> Result<Value> {
-    let i = p.get("index").and_then(Value::as_u64).ok_or_else(|| bad("document.switch", "`index` is required"))? as usize;
-    switch_to(s, i)?;
     ok()
 }
 
@@ -1310,7 +1295,7 @@ fn run_cycle(s: &mut Session, forward: bool) -> Result<Value> {
         return Ok(json!({ "index": s.active }));
     }
     let i = if forward { (s.active + 1) % count } else { (s.active + count - 1) % count };
-    let i = switch_to(s, i)?;
+    run_switch(s, &json!({ "index": i }))?;
     Ok(json!({ "index": i }))
 }
 

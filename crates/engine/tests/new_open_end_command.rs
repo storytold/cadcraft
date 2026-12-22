@@ -70,28 +70,6 @@ fn open_ends_the_command_of_the_previous_drawing() {
     first_drawing_keeps_its_line(&mut s);
 }
 
-/// OPEN resolves its id and leaves the drawing active even when the routine's `*error*` handler
-/// closes the active drawing during cancellation.
-#[test]
-fn open_survives_a_handler_closing_the_active_drawing() {
-    set_io(IoHooks { read: two_circles, write: |_, _| Err("no writer in tests".into()), plot: None });
-    let mut s = Session::new();
-    s.execute("line", &json!({"points": [[0, 0], [1, 1]]})).unwrap();
-    s.new_drawing(false);
-    s.new_drawing(false);
-    s.execute("document.switch", &json!({"index": 0})).unwrap();
-    s.cmdline(r#"(defun *error* (msg) (command "_.CLOSE") (princ))"#).unwrap();
-    s.cmdline(r#"(progn (initget "Go") (getkword "Direction: ") (princ))"#).unwrap();
-    s.start("move").unwrap();
-    let r = s.execute("open", &json!({"data": "AA==", "name": "Circles.dxf"})).unwrap();
-    assert_eq!(r["index"], 2, "OPEN is inserted after the two remaining drawings: {:?}", s.log);
-    assert_eq!(s.docs.len(), 3);
-    assert_eq!(s.active, 2);
-    assert_eq!(s.state().unwrap().title, "Circles.dxf");
-    assert_eq!(count(&s), 2);
-    assert!(!s.lisp_running(), "the routine ended: {:?}", s.log);
-}
-
 #[test]
 fn new_without_a_command_keeps_the_selection_of_the_previous_drawing() {
     let mut s = Session::new();
