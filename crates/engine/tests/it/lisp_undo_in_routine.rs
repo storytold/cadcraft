@@ -1657,6 +1657,75 @@ fn review_held_move_in_two_drawings() -> (Session, String) {
     (s, prompt)
 }
 
+/// Two drawings where B has one line and one Undo step, A has a routine waiting at a keyword
+/// prompt with a person's MOVE holding it, and A has the given `*error*` handler.
+fn review_held_move_with_error_handler(handler: &str) -> Session {
+    let mut s = Session::new();
+    s.execute("line", &json!({"points": [[0, 1], [10, 1]]})).unwrap();
+    s.new_drawing(false);
+    s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+    s.execute("document.switch", &json!({"index": 0})).unwrap();
+    s.cmdline(&format!("(defun *error* (msg) {handler})")).unwrap();
+    s.cmdline(r#"(progn (initget "Go") (getkword "Direction: ") (princ))"#).unwrap();
+    assert!(s.lisp_running() && !s.lisp_busy(), "{}: {:?}", s.prompt_text(), s.log);
+    s.start("move").unwrap();
+    assert_eq!(s.running.as_ref().map(|r| r.id.as_str()), Some("move"));
+    s
+}
+
+/// A routine's `*error*` handler that waits again (here it starts LINE and pauses) must not
+/// survive a drawing change: its command and the routine end in A before B becomes active, so
+/// answering the old handler point cannot draw in B without an Undo step.
+#[test]
+fn review_switch_ends_a_waiting_error_handler_and_its_command() {
+    let mut s = review_held_move_with_error_handler(r#"(command "_.LINE" "0,20" pause "") (princ)"#);
+    let b_uid = s.docs[1].uid;
+    let b_lines = s.docs[1].doc.model.handles().len();
+    let b_undo = s.docs[1].undo.len();
+    s.execute("document.switch", &json!({"index": 1})).unwrap();
+    assert!(!s.lisp_running(), "the waiting handler and its routine ended before the switch: {:?}", s.log);
+    assert!(s.running.is_none(), "the handler's LINE did not survive the switch: {:?}", s.log);
+    assert_eq!(s.state().unwrap().uid, b_uid);
+    assert_eq!(s.doc().unwrap().model.handles().len(), b_lines, "the handler drew nothing in B");
+    assert_eq!(s.state().unwrap().undo.len(), b_undo, "B's history is untouched");
+    s.input(cadcraft_engine::Input::Point(cadcraft_engine::geom::Vec2::new(10.0, 20.0))).unwrap();
+    assert_eq!(s.doc().unwrap().model.handles().len(), b_lines, "the old handler point drew nothing in B");
+    s.execute("u", &json!({})).unwrap();
+    assert!(s.doc().unwrap().model.handles().is_empty(), "U takes back only B's own line");
+}
+
+/// The same waiting handler (here `getpoint`) ends on switch, close, CLOSEALL, NEW and OPEN.
+#[test]
+fn review_drawing_changes_end_a_waiting_error_handler() {
+    for op in ["switch", "close", "closeall", "new", "open"] {
+        let mut s = review_held_move_with_error_handler(r#"(getpoint "Handler point: ")"#);
+        match op {
+            "switch" => {
+                s.execute("document.switch", &json!({"index": 1})).unwrap();
+            }
+            "close" => {
+                s.execute("close", &json!({})).unwrap();
+            }
+            "closeall" => {
+                s.execute("closeall", &json!({})).unwrap();
+            }
+            "new" => {
+                s.execute("new", &json!({})).unwrap();
+            }
+            _ => {
+                s.open_drawing(cadcraft_doc::Drawing::new_metric(), "Opened", None);
+            }
+        }
+        assert!(!s.lisp_running(), "{op}: the waiting handler ended: {:?}", s.log);
+        assert!(s.running.is_none(), "{op}: no command survived: {:?}", s.log);
+        assert!(!s.prompting(), "{op}: no old prompt survived: {:?}", s.log);
+        if op == "closeall" {
+            s.execute("new", &json!({})).unwrap();
+        }
+        s.execute("line", &json!({"points": [[0, 10], [10, 20]]})).unwrap();
+    }
+}
+
 /// Closing or switching drawings, CLOSEALL, NEW and OPEN end a routine whose keyword prompt a
 /// person's command holds, as they end a routine waiting on its own input. Left alive it would
 /// wait for a drawing that is no longer active and refuse every edit in the new one.
