@@ -1564,6 +1564,7 @@ mod tests {
             text_rotation: 0.0,
             user_text_pos: true,
             block: None,
+            block_scale: None,
             insertion_point: Vec3::ZERO,
             overrides: Default::default(),
             assoc: Vec::new(),

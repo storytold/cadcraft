@@ -481,7 +481,7 @@ pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
             .and_then(|(_, t)| entry(t, SCALES_KEY))
             .and_then(|s| objs.get(&s));
         let Some((_, dict)) = dict else { continue };
-        let mut list: Vec<(AnnoScale, bool)> = Vec::new();
+        let mut list: Vec<(AnnoScale, bool, Option<String>)> = Vec::new();
         let mut placed: Vec<(String, f64, cadcraft_geom::Vec2)> = Vec::new();
         for c in all_entries(dict) {
             let Some((_, t)) = objs.get(&c).filter(|(k, _)| k.ends_with("OBJECTCONTEXTDATA_CLASS")) else { continue };
@@ -489,10 +489,11 @@ pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
             let scale = g.iter().find(|t| t.code == 340).and_then(|t| key(&t.str())).and_then(|s| scales.get(&s));
             let default = g.iter().find(|t| t.code == 290).is_some_and(|t| t.i64() != 0);
             if let Some(s) = scale
-                && !list.iter().any(|(x, _)| x.name.eq_ignore_ascii_case(&s.name))
+                && !list.iter().any(|(x, _, _)| x.name.eq_ignore_ascii_case(&s.name))
             {
-                list.push((s.clone(), default));
                 let after = g.iter().position(|t| t.code == 340).map_or(&[][..], |i| g.get(i + 1..).unwrap_or(&[]));
+                let block = after.iter().find(|t| t.code == 2).map(|t| t.str().to_string()).filter(|s| !s.trim().is_empty());
+                list.push((s.clone(), default, block));
                 if let Some(at) = context_anchor(e, after) {
                     placed.push((s.name.clone(), s.factor(), at));
                 }
@@ -502,11 +503,18 @@ pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
             continue;
         }
         // The object's groups were written at the default context's scale.
-        let f = list.iter().find(|(_, default)| *default).or(list.first()).map_or(1.0, |(s, _)| s.factor());
-        let list: Vec<AnnoScale> = list.into_iter().map(|(s, _)| s).collect();
+        let selected = list.iter().find(|(_, default, _)| *default).or(list.first());
+        let f = selected.map_or(1.0, |(s, _, _)| s.factor());
+        let selected_block = selected.and_then(|(_, _, block)| block.clone());
+        let list: Vec<AnnoScale> = list.into_iter().map(|(s, _, _)| s).collect();
         let _ = d.modify_entity(h, |e| {
             e.common.anno_scales = list;
             to_paper(e, f);
+            if let EntityKind::Dimension(dm) = &mut e.kind {
+                let same_block =
+                    dm.block.as_ref().is_some_and(|name| selected_block.as_ref().is_some_and(|selected| name.eq_ignore_ascii_case(selected)));
+                dm.block_scale = same_block.then_some(f);
+            }
         });
         // A context placing the object elsewhere than its scale would: its offset there.
         let Some(e) = d.entity(h).map(|e| (**e).clone()) else { continue };
@@ -546,7 +554,10 @@ fn current_scale(objs: &HashMap<Handle, (String, &[Tag])>, d: &mut Drawing) {
 /// Take an object written at annotation scale `f` back to paper size (the inverse of
 /// [`at_scale`]).
 fn to_paper(e: &mut Entity, f: f64) {
-    if !(f.is_finite() && f > 0.0) || (f - 1.0).abs() < 1e-12 {
+    if !(f.is_finite() && f > 0.0) {
+        return;
+    }
+    if (f - 1.0).abs() < 1e-12 {
         return;
     }
     let inv = 1.0 / f;

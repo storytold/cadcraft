@@ -167,6 +167,7 @@ impl<'a> Signer<'a> {
         // cached measurement, and its text position unless the user placed the text.
         if let (Some(o), EntityKind::Dimension(dm)) = (v.as_object_mut(), k) {
             o.remove("block");
+            o.remove("blockScale");
             o.remove("measurement");
             if !dm.user_text_pos {
                 o.remove("textMid");

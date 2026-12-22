@@ -995,7 +995,8 @@ fn annotative_dimension_blocks(
     e: &Entity,
     n: &mut usize,
     w: &mut W,
-    (cx, dim_defs): (&mut Ctx, &mut Vec<DimDef>),
+    (cx, dim_defs, reused_handles): (&mut Ctx, &mut Vec<DimDef>, &mut std::collections::HashSet<Handle>),
+    dim_plan: &super::blocks::DimBlockPlan,
 ) -> Option<Vec<String>> {
     // Only dimensions have a block per scale (text and multileaders have none).
     if !matches!(e.kind, EntityKind::Dimension(_)) {
@@ -1004,6 +1005,21 @@ fn annotative_dimension_blocks(
     let (scales, default) = crate::dxf_anno::scales(d, e);
     let mut names = Vec::new();
     for s in &scales {
+        if let EntityKind::Dimension(dm) = &e.kind
+            && dm.block_scale.is_some_and(|f| cadcraft_doc::same_factor(f, s.factor()))
+            && let Some(b) = dm.block.as_deref().and_then(|name| d.block(name))
+            && dim_plan.reuse.contains_key(&e.handle)
+            && !b.entities.is_empty()
+        {
+            let ents = b.entities.iter().map(|x| x.as_ref().clone()).collect::<Vec<_>>();
+            reused_handles.extend(ents.iter().map(|x| x.handle).filter(|h| h.0 != 0));
+            names.push(b.name.clone());
+            dim_defs.push((b.name.clone(), w.h(), ents));
+            if scales.get(default).is_some_and(|d| cadcraft_doc::same_factor(s.factor(), d.factor())) {
+                cx.dim_blocks_as_read.insert(e.handle);
+            }
+            continue;
+        }
         let at = crate::dxf_anno::at_scale(e, s.factor());
         let EntityKind::Dimension(sdm) = &at.kind else { continue };
         let ents = dim_block_entities(d, sdm, &e.common.layer, in_paper(d, e));
@@ -1070,7 +1086,7 @@ fn dimension_block_definitions(
         for e in st.iter() {
             if contexts
                 && crate::dxf_anno::has_contexts(e)
-                && let Some(names) = annotative_dimension_blocks(d, e, &mut n, w, (cx, &mut dim_defs))
+                && let Some(names) = annotative_dimension_blocks(d, e, &mut n, w, (cx, &mut dim_defs, &mut reused_handles), dim_plan)
             {
                 anno_dim_blocks.insert(e.handle, names);
                 continue;

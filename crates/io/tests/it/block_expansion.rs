@@ -192,6 +192,7 @@ fn a_loop_through_a_multileader_or_proxy_graphics_is_cut_too() {
                 text_rotation: 0.0,
                 user_text_pos: false,
                 block: Some(block.into()),
+                block_scale: None,
                 overrides: Default::default(),
                 assoc: Vec::new(),
                 marks: Default::default(),

@@ -52,6 +52,9 @@ pub struct Dimension {
     /// Anonymous block with the rendered geometry (from files); regenerated when edited.
     #[serde(default)]
     pub block: Option<String>,
+    /// Annotation scale at which `block` was saved; another scale regenerates the geometry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_scale: Option<f64>,
     /// Insertion point (DXF group 12): a dimension moved by an older AutoCAD keeps its offset
     /// here with the `*D` block's contents left where they were, and is drawn translated by it.
     /// Zero once the geometry is regenerated from the definition points.
