@@ -153,3 +153,33 @@ fn naming_a_layouts_sheet_viewport_by_handle_from_model_space_does_not_select_it
     s.execute("select", &serde_json::json!({ "handles": [s0.sheet.hex(), s0.inner.hex()] })).unwrap();
     assert_eq!(s.selection(), vec![s0.inner]);
 }
+
+/// A proxy that draws something on a layout, with the layout's own viewport: ERASE's "Select
+/// objects" takes the proxy (main's rule) and still leaves the sheet viewport out (this one); with
+/// no command running a click on the proxy takes nothing. The rules test different kinds (a proxy
+/// is `Unknown`, the sheet viewport a `Viewport`), so neither changes the other.
+#[test]
+fn erase_on_a_layout_takes_a_drawn_proxy_and_leaves_the_sheet_viewport() {
+    use cadcraft_doc::{Entity, Unknown};
+    use cadcraft_engine::Input;
+    let s0 = sheet();
+    let mut d = s0.d;
+    let drawn = Entity::new(Handle(0), EntityKind::Line(Line { a: Vec3::new(10.0, 40.0, 0.0), b: Vec3::new(30.0, 40.0, 0.0) }));
+    let unknown = Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics: vec![drawn] };
+    let proxy = d.add(&s0.space, Common::default(), EntityKind::Unknown(unknown)).unwrap();
+    let mut s = cadcraft_engine::Session::new();
+    s.open_drawing(d, "t.dxf", None);
+    s.execute("layout.set", &serde_json::json!({ "name": "L" })).unwrap();
+    // No command running: the proxy is not picked up.
+    s.idle_click(Vec2::new(20.0, 40.0), false).unwrap();
+    assert!(s.selection().is_empty(), "{:?}", s.selection());
+    // ERASE: a window round the whole sheet takes the proxy and everything but the sheet viewport.
+    s.start("erase").unwrap();
+    s.input(Input::Point(Vec2::new(-5.0, -5.0))).unwrap();
+    s.input(Input::Point(Vec2::new(95.0, 65.0))).unwrap();
+    s.input(Input::Enter).unwrap();
+    let d = s.doc().unwrap();
+    assert!(d.entity(proxy).is_none(), "ERASE took the proxy on the layout");
+    assert!(d.entity(s0.line).is_none() && d.entity(s0.inner).is_none(), "and the other objects");
+    assert!(d.entity(s0.sheet).is_some(), "the sheet viewport is left");
+}
