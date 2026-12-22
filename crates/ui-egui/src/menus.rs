@@ -548,8 +548,13 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             let name = format.suggested_name(title.as_deref());
             // Bound to this drawing: the answer saves it, not whichever drawing is active then.
             app.pick_then(Pick::Save(name), move |app, p| {
-                // The default format is the format written, whatever extension the picker gave.
-                let p = crate::saveas::destination(&p, format.as_str()).inspect_err(|e| app.session.echo(e.clone()))?;
+                // A picked `.dxf` or `.dwg` is the format written, as the picker's file type says;
+                // any other name (`plan`, `plan.v2`) gets the default format's extension.
+                let typed = std::path::Path::new(&p).extension().and_then(|e| e.to_str()).and_then(crate::SaveFormat::parse);
+                let p = match typed {
+                    Some(_) => p,
+                    None => crate::saveas::destination(&p, format.as_str()).inspect_err(|e| app.session.echo(e.clone()))?,
+                };
                 let params = crate::exchange::version_params(&app.ui, &p);
                 // Onto the drawing's own file, which another program changed: ask first.
                 if app.hold_changed_save(&p, crate::save_changed::Save::SaveAs(params.clone())) {

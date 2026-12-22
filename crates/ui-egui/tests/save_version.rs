@@ -47,14 +47,24 @@ fn default_save_version_applies_to_new_drawings_and_persists() {
     assert_eq!(std::fs::read(picked()).unwrap(), b"plain");
     let _ = std::fs::remove_file(picked());
 
-    // QSAVE of an untitled drawing (the picker alone): a name picked with another extension
-    // gets the default format's, so DXF is what is written.
-    let dwg = std::env::temp_dir().join(format!("cadcraft-ui-save-version-{}.dwg", std::process::id()));
-    let services = Services { pick_save: Some(Box::new(move |_: &str| Some(dwg.to_string_lossy().to_string()))), ..Services::default() };
-    let mut untitled = CadApp::new(Session::new(), services);
-    untitled.start("qsave");
-    let written = std::env::temp_dir().join(format!("cadcraft-ui-save-version-{}.dwg.dxf", std::process::id()));
-    assert!(written.exists(), "saved as {written:?}");
+    // QSAVE of an untitled drawing (the picker alone), DXF being the default format: a name
+    // typed with `.dwg` is saved as DWG, as the picker's file type says …
+    let untitled_save = |name: String| {
+        let picked = std::env::temp_dir().join(name);
+        let answer = picked.to_string_lossy().to_string();
+        let services = Services { pick_save: Some(Box::new(move |_: &str| Some(answer.clone()))), ..Services::default() };
+        let mut untitled = CadApp::new(Session::new(), services);
+        untitled.start("qsave");
+        picked
+    };
+    let dwg = untitled_save(format!("cadcraft-ui-save-version-{}.dwg", std::process::id()));
+    assert!(dwg.exists(), "saved as {dwg:?}");
+    assert!(!dwg.with_extension("dwg.dxf").exists(), "not renamed to DXF");
+    let _ = std::fs::remove_file(&dwg);
+    // … while a name with another extension gets the default format's.
+    let other = untitled_save(format!("cadcraft-ui-save-version-{}.v2", std::process::id()));
+    let written = other.with_extension("v2.dxf");
+    assert!(written.exists() && !other.exists(), "saved as {written:?}");
     let _ = std::fs::remove_file(&written);
 
     // Menu items, preferences (bad values ignored) and resetting the palettes.
