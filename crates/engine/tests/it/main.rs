@@ -302,4 +302,5 @@ mod zoom_keywords;
 mod zoom_viewport;
 mod zoom_window_ortho;
 
+mod block_name_case;
 mod vertexedit;

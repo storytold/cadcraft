@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use cadcraft_doc::foreign::Foreign;
-use cadcraft_doc::{Drawing, Entity, EntityKind, EntityStore, Handle};
+use cadcraft_doc::{ArrayParams, Drawing, Entity, EntityKind, EntityStore, Handle};
 use serde_json::json;
 
 use super::super::bad;
@@ -56,7 +56,7 @@ fn repoint(d: &mut Drawing, uses: &dyn Fn(&EntityKind) -> bool, fix: &dyn Fn(&mu
 }
 
 /// Rename a block definition; inserts everywhere (nested ones and those with attributes
-/// included), INSNAME and dimension-style arrowheads follow.
+/// included), associative arrays, INSNAME and dimension-style arrowheads follow.
 pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
     let to = to.trim().to_string();
     if !valid_name(&to) {
@@ -82,15 +82,29 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
     let belongs = |name: &str| name.eq_ignore_ascii_case(key) && before.block(name).is_some_and(|b| std::ptr::eq(b, block));
     let uses = |k: &EntityKind| match k {
         EntityKind::Insert(i) => belongs(&i.block),
+        EntityKind::Dimension(dm) => dm.block.as_deref().is_some_and(belongs),
         EntityKind::MLeader(m) => m.block.as_ref().is_some_and(|b| belongs(&b.block)),
         _ => false,
     };
     let fix = |k: &mut EntityKind| match k {
         EntityKind::Insert(i) => i.block = to.clone(),
+        EntityKind::Dimension(dm) => dm.block = Some(to.clone()),
         EntityKind::MLeader(m) => m.block.iter_mut().for_each(|b| b.block = to.clone()),
         _ => {}
     };
     repoint(d, &uses, &fix)?;
+    for b in d.blocks.values_mut() {
+        let named = |a: &ArrayParams| belongs(&a.source) || a.replaced.iter().any(|r| belongs(&r.block));
+        if b.array.as_ref().is_some_and(named)
+            && let Some(a) = &mut Arc::make_mut(b).array
+        {
+            for name in std::iter::once(&mut a.source).chain(a.replaced.iter_mut().map(|r| &mut r.block)) {
+                if belongs(name) {
+                    name.clone_from(&to);
+                }
+            }
+        }
+    }
     if belongs(&d.header.str("INSNAME", "")) {
         d.header.set_str("INSNAME", &to);
     }

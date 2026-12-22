@@ -131,9 +131,10 @@ pub(super) fn synced(blk: &Block, defs: &[&Attrib], ins: &Insert) -> Vec<Attrib>
 
 /// The references of `name` among `ents`.
 fn references<'a>(d: &cadcraft_doc::Drawing, ents: impl Iterator<Item = &'a Arc<Entity>>, name: &str) -> Vec<Handle> {
+    let Some(target) = d.block(name) else { return Vec::new() };
     ents.filter_map(|e| {
         let EntityKind::Insert(i) = &e.kind else { return None };
-        (i.block.eq_ignore_ascii_case(name) && d.block(&i.block)?.name == name).then_some(e.handle)
+        (i.block.eq_ignore_ascii_case(name) && std::ptr::eq(d.block(&i.block)?, target)).then_some(e.handle)
     })
     .collect()
 }
@@ -208,15 +209,22 @@ pub(super) fn attdefs(blk: &Block) -> Vec<&Attrib> {
         .collect()
 }
 
+/// The block and its name in the block table, which its own name can spell in another case.
+pub(super) fn entry(s: &Session, name: &str) -> Result<(String, Arc<Block>)> {
+    super::block_entry(s.doc()?, name)
+        .map(|(key, b)| (key.clone(), b.clone()))
+        .ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))
+}
+
 /// Synchronize every reference of block `name` (in model space, layouts and other blocks).
-/// Returns the block's name as defined and how many references were updated.
+/// Returns the block's name in the block table and how many references were updated.
 pub(super) fn sync(s: &mut Session, name: &str) -> Result<(String, usize)> {
-    let blk = s.doc()?.block(name).cloned().ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))?;
+    let (key, blk) = entry(s, name)?;
     let defs = attdefs(&blk);
-    super::roomtag::check_sync_tags(s.doc()?, &blk.name, &defs, None, "attsync")?;
-    super::roomtag::check_unit_change(s.doc()?, &blk, None, true, "attsync")?;
+    super::roomtag::check_sync_tags(s.doc()?, &key, &defs, None, "attsync")?;
+    super::roomtag::check_unit_change(s.doc()?, &key, &blk, None, true, "attsync")?;
     let d = s.doc_mut()?;
-    let n = update_reference_entities(d, &blk.name, |e| {
+    let n = update_reference_entities(d, &key, |e| {
         super::roomtag::prepare_field_sync(e);
         if let EntityKind::Insert(ins) = &mut e.kind {
             ins.attribs = synced(&blk, &defs, ins);
@@ -225,7 +233,7 @@ pub(super) fn sync(s: &mut Session, name: &str) -> Result<(String, usize)> {
     });
     // The references have new ATTRIBs: names given to the old ones hold no longer (#1660).
     s.state_mut()?.expire_names();
-    Ok((blk.name.clone(), n))
+    Ok((key, n))
 }
 
 /// Whether block `name` has attribute definitions.

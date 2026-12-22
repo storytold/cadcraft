@@ -870,6 +870,22 @@ fn recovery_keeps_edits_that_block_save_refuses() {
 }
 
 #[test]
+fn battman_checks_the_host_label_only_for_its_own_table_entry() {
+    let mut d = studio(4, &[("AREA", "0.00"), ("AUX", "")], vec![]);
+    add_block(&mut d, "tag", &[("AREA", "0.00"), ("NOTE", "")], vec![]);
+    add_block(&mut d, "OTHER", &[], vec![]);
+    Arc::make_mut(d.blocks.get_mut("TAG").unwrap()).name = "tag".into();
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    let label = handle(&run(&mut s, "roomtag", json!({"block":"tag","outline":o.hex(),"attribs":{"NOTE":"VIP"}})));
+    run(&mut s, "bedit", json!({"name":"OTHER"}));
+    run(&mut s, "battman", json!({"name":"TAG","action":"remove","tag":"AUX"}));
+    assert!(s.execute("battman", &json!({"name":"tag","action":"remove","tag":"NOTE"})).is_err());
+    run(&mut s, "bclose", json!({"save":true}));
+    assert_eq!(field(&s, label, "NOTE"), "VIP");
+}
+
+#[test]
 fn battman_protects_a_host_note_after_a_case_only_block_rename() {
     let mut d = studio(4, &[("AREA", "0.00"), ("NOTE", "DESC")], vec![]);
     add_block(&mut d, "OTHER", &[], vec![]);

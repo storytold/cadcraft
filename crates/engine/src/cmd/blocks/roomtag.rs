@@ -463,13 +463,13 @@ pub(super) fn check_removal(d: &Drawing, block: &str, tag: &str, sync: bool) -> 
     .map_or(Ok(()), |why| Err(bad("battman", why)))
 }
 
-pub(super) fn check_unit_change(d: &Drawing, proposed: &Block, rename: Option<(&str, &str)>, sync: bool, cmd: &str) -> Result<()> {
-    let Some(original) = d.block(&proposed.name) else { return Ok(()) };
+pub(super) fn check_unit_change(d: &Drawing, name: &str, proposed: &Block, rename: Option<(&str, &str)>, sync: bool, cmd: &str) -> Result<()> {
+    let Some(original) = d.block(name) else { return Ok(()) };
     let already_defined = std::ptr::eq(original.as_ref(), proposed);
     let before: Vec<_> = area_definitions(original.entities.iter().map(AsRef::as_ref)).collect();
     let proposed_defs: Vec<_> = area_definitions(proposed.entities.iter().map(AsRef::as_ref)).collect();
     let proposed_editable = attribs::attdefs(proposed);
-    protected_field(d, &proposed.name, |link, ins| {
+    protected_field(d, name, |link, ins| {
         let shown = d.block(&ins.block);
         let effective = definition(d, &ins.block)?;
         let direct = shown.is_some_and(|b| Arc::ptr_eq(b, original));
@@ -644,13 +644,18 @@ pub(crate) fn invalid_redefinition<'a>(d: &Drawing, name: &str, replacement: imp
 
 /// Host labels can resolve to a different table key after an editor rename. BATTMAN can check
 /// its proposed replacement before inserting it into the editor's table.
-pub(crate) fn invalid_host_redefinition(host: &Drawing, edited: &Drawing, proposed: Option<&Block>) -> Option<String> {
+pub(crate) fn invalid_host_redefinition(host: &Drawing, edited: &Drawing, proposed: Option<(&str, &Block)>) -> Option<String> {
     protected_references(host).find_map(|(link, ins)| {
         let name = &ins.block;
         [(host.block(name), edited.block(name)), (definition(host, name), definition(edited, name))].into_iter().find_map(|(before, after)| {
             let before = before?.as_ref();
             let after = match proposed {
-                Some(b) => after.filter(|current| current.name == b.name).map(|_| b)?,
+                Some((key, b)) => {
+                    if !std::ptr::eq(after?, edited.block(key)?) {
+                        return None;
+                    }
+                    b
+                }
                 None => match after {
                     Some(b) => b.as_ref(),
                     None => return Some(format!("room label block \"{name}\" is missing")),
