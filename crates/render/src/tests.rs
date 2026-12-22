@@ -4317,3 +4317,124 @@ fn mtext_background_mask_takes_the_text_transparency() {
     assert_eq!(mask(&with_transparency()), 50);
     assert_eq!(mask(&Options::default()), 0);
 }
+
+/// A block of `objects` placed by a reference at the origin, and that reference.
+fn block_drawing(objects: Vec<EntityKind>) -> (Drawing, Entity) {
+    let mut d = Drawing::new_metric();
+    let mut blk = cadcraft_doc::Block::new("NEAR");
+    for (i, kind) in objects.into_iter().enumerate() {
+        blk.entities.push(Entity::new(cadcraft_doc::Handle(1_000 + i as u64), kind));
+    }
+    d.blocks.insert("NEAR".into(), std::sync::Arc::new(blk));
+    let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(cadcraft_doc::Insert { block: "NEAR".into(), ..Default::default() })).unwrap();
+    let e = d.model.get(h).unwrap().as_ref().clone();
+    (d, e)
+}
+
+/// Every point a display list draws (polyline points and triangle corners).
+fn drawn_points(list: &DisplayList) -> Vec<Vec2> {
+    list.prims.iter().flat_map(|p| list.points(p).iter().copied()).collect()
+}
+
+fn near(d: &Drawing, e: &Entity, win: Bounds2, kept: &mut BlockBoxes) -> DisplayList {
+    build_entities_near(d, std::iter::once(e), &Options { linetypes: false, ..Default::default() }, &[], win, kept)
+}
+
+/// A polyline with width in a block is left out of a build near a point it doesn't reach (it
+/// was drawn whole, wherever it lay), and drawn where it does, its mitred corner included: the
+/// tip of a sharp corner lies past the box of its band.
+#[test]
+fn a_build_near_a_point_culls_wide_polylines_by_their_mitred_corners() {
+    // A turn of 39 degrees: the miter reaches three half widths past the corner, inside the limit.
+    let turn = 39f64.to_radians();
+    let vertices = [Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0), Vec2::new(10.0 - 10.0 * turn.cos(), 10.0 * turn.sin())]
+        .map(|p| PolyVertex { p, ..Default::default() })
+        .to_vec();
+    let wide = EntityKind::LwPolyline(cadcraft_doc::LwPolyline { vertices, closed: false, const_width: 1.0, elevation: 0.0, plinegen: false });
+    let (d, e) = block_drawing(vec![wide]);
+    let whole = build_entities_in_viewport(&d, std::iter::once(&e), &Options { linetypes: false, ..Default::default() }, &[]);
+    let tip = drawn_points(&whole).into_iter().max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+    assert!(tip.x > 10.6, "the corner's tip ({tip:?}) lies past the band's box");
+    let mut kept = BlockBoxes::default();
+    let at_tip = Bounds2::new(tip, tip).expand(0.05);
+    assert!(drawn_points(&near(&d, &e, at_tip, &mut kept)).iter().any(|p| at_tip.contains(*p)), "the tip is drawn near it");
+    let far = Bounds2::new(Vec2::new(50.0, 50.0), Vec2::new(50.0, 50.0)).expand(1.0);
+    assert!(near(&d, &e, far, &mut kept).prims.is_empty(), "nothing is drawn far from the polyline");
+}
+
+/// A text in a block is left out of a build near a point it doesn't reach (laying it out again
+/// on every move of the cursor cost a pick 30 ms) and drawn near it: its box is measured once,
+/// by drawing it, and kept ([`BlockBoxes`]).
+#[test]
+fn a_build_near_a_point_culls_text_in_a_block_by_what_it_draws() {
+    let text = EntityKind::Text(cadcraft_doc::Text {
+        insert: Vec3::new(100.0, 100.0, 0.0),
+        align_pt: None,
+        height: 5.0,
+        value: "FAR AWAY".into(),
+        rotation: 0.0,
+        width_factor: 1.0,
+        oblique: 0.0,
+        style: "Standard".into(),
+        halign: cadcraft_doc::HAlign::Left,
+        valign: cadcraft_doc::VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
+    });
+    let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::ZERO, b: Vec3::new(10.0, 0.0, 0.0) });
+    let (d, e) = block_drawing(vec![line, text]);
+    let mut kept = BlockBoxes::default();
+    let at_line = Bounds2::new(Vec2::new(5.0, 0.0), Vec2::new(5.0, 0.0)).expand(1.0);
+    let list = near(&d, &e, at_line, &mut kept);
+    assert!(drawn_points(&list).iter().all(|p| p.x <= 10.0 && p.y.abs() < 1e-9), "only the line is drawn near it, not the text");
+    let whole = build_entities_in_viewport(&d, std::iter::once(&e), &Options { linetypes: false, ..Default::default() }, &[]);
+    let on_text = drawn_points(&whole).into_iter().find(|p| p.x > 50.0).expect("the text draws");
+    let at_text = Bounds2::new(on_text, on_text).expand(0.5);
+    assert!(drawn_points(&near(&d, &e, at_text, &mut kept)).iter().any(|p| at_text.contains(*p)), "the text is drawn near it");
+}
+
+/// Underlined TrueType text in a block is measured by its filled letters and not by its underline
+/// alone (the only stroke it draws): the top of a letter is drawn in a build near it.
+#[test]
+fn a_build_near_a_point_keeps_the_letters_of_underlined_truetype_text() {
+    let styled = text_doc(fixture_font(), "%%uOOOO");
+    let text = styled.model.iter().next().unwrap().kind.clone();
+    let (mut d, e) = block_drawing(vec![text]);
+    d.text_styles = styled.text_styles.clone();
+    let whole = build_entities_in_viewport(&d, std::iter::once(&e), &Options { linetypes: false, ..Default::default() }, &[]);
+    assert!(whole.prims.iter().any(|p| p.kind == Kind::Polyline), "an underline");
+    let top = drawn_points(&whole).into_iter().max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+    let at_top = Bounds2::new(top, top).expand(0.02);
+    let mut kept = BlockBoxes::default();
+    assert!(near(&d, &e, at_top, &mut kept).prims.iter().any(|p| p.kind == Kind::Tris), "the letter is drawn near its top");
+    let far = Bounds2::new(top + Vec2::new(50.0, 50.0), top + Vec2::new(50.0, 50.0)).expand(1.0);
+    assert!(near(&d, &e, far, &mut kept).prims.is_empty(), "and nothing far from the text");
+}
+
+/// [`DisplayList::fill_outlines_near`] is [`DisplayList::fill_outlines`] inside the window: the
+/// outline of a wide polyline of many vertices measures the same from each point near it.
+#[test]
+fn fill_outlines_near_a_window_are_the_whole_outlines_there() {
+    let vertices = (0..400).map(|i| PolyVertex { p: Vec2::new(i as f64, if i % 2 == 0 { 0.0 } else { 3.0 }), ..Default::default() }).collect();
+    let wide = EntityKind::LwPolyline(cadcraft_doc::LwPolyline { vertices, closed: false, const_width: 0.8, elevation: 0.0, plinegen: false });
+    let (d, e) = block_drawing(vec![wide]);
+    let list = build_entities_in_viewport(&d, std::iter::once(&e), &Options { linetypes: false, ..Default::default() }, &[]);
+    let fill = list.prims.iter().find(|p| p.kind == Kind::Tris).expect("a fill");
+    let dist = |outlines: &[Vec<Vec2>], p: Vec2| {
+        outlines.iter().flat_map(|o| o.windows(2).map(move |w| cadcraft_geom::Line::new(w[0], w[1]).dist(p))).fold(f64::INFINITY, f64::min)
+    };
+    let whole = list.fill_outlines(fill);
+    let reach = 0.75;
+    for i in 0..60 {
+        for j in 0..12 {
+            let p = Vec2::new(150.0 + i as f64 * 0.37, -1.0 + j as f64 * 0.43);
+            let win = Bounds2::new(p, p).expand(reach);
+            let (a, b) = (dist(&whole, p), dist(&list.fill_outlines_near(fill, &win), p));
+            if a <= reach {
+                assert!((a - b).abs() < 1e-9, "at {p:?}: {a} whole, {b} near");
+            } else {
+                assert!(b > reach, "at {p:?}: {b} near, past the reach of {a} whole");
+            }
+        }
+    }
+}
