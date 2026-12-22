@@ -2174,11 +2174,18 @@ fn locked_in_text(d: &Drawing, e: &Entity, p: Vec2, view: PickView<'_>, work: &c
                                     return true;
                                 }
                             }
-                            EntityKind::Text(_) => {
-                                if !charge(cadcraft_doc::anno_work(be).saturating_mul(16).saturating_add(256)) {
+                            EntityKind::Text(t) => {
+                                let cost = cadcraft_doc::anno_work(be)
+                                    .saturating_mul(16)
+                                    .saturating_add(t.value.len().saturating_mul(16))
+                                    .saturating_add(t.style.len().saturating_mul(16))
+                                    .saturating_add(512);
+                                if !charge(cost) {
                                     return false;
                                 }
-                                if entity_bounds(d, be, 0).contains(p) {
+                                // The box around the strokes the text draws, as ordinary selection
+                                // hits text in a dimension's block.
+                                if plain_text_box(d, t).is_some_and(|outline| point_in_polygon(&outline, p)) {
                                     return true;
                                 }
                             }
@@ -2192,7 +2199,7 @@ fn locked_in_text(d: &Drawing, e: &Entity, p: Vec2, view: PickView<'_>, work: &c
                     if !charge(cost) {
                         return false;
                     }
-                    let g = cadcraft_render::dimension_in(d, dm);
+                    let g = cadcraft_render::dimension_in_space(d, dm, d.space_of(e.handle).is_some_and(|s| s.is_paper()));
                     in_box(g.text.iter().flatten().chain(g.text_glyphs.iter().flatten().flatten()).copied(), g.text_angle, p)
                 }
             },

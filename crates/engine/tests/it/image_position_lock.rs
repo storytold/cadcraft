@@ -3704,6 +3704,9 @@ fn dimension_block_images_use_the_rendered_container_path() {
         (Some((h, leaf, Some("*D_LOCK".into()))), None, Some(h), Some(h), Vec::new()),
         "a rendered dimension image needs its leaf control, protected interior, visible geometry/text and complete enclosure"
     );
+    // Empty space beside the block's single-line label, inside the document's estimated text box
+    // but outside the letters it draws, is no hit through the lock's label fallback either.
+    assert_eq!(select::pick(d, &Space::Model, Vec2::new(105.0, 206.5), 0.01), None);
 }
 
 // The rendered containers beyond the multileader example.
