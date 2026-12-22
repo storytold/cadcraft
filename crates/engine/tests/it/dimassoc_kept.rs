@@ -4,6 +4,7 @@
 
 #[path = "../../../io/tests/it/support/dimassoc.rs"]
 mod fixture;
+mod free;
 
 use cadcraft_doc::Handle;
 use cadcraft_engine::Session;
@@ -38,6 +39,66 @@ fn mixed() -> TestResult<Session> {
 }
 
 const OUTPUTS: [&str; 2] = ["out.dxf", "out.dwg"];
+
+#[test]
+fn rejected_paths_warn_and_keep_the_supported_end() -> TestResult {
+    for input in [fixture::mixed().replacen("331\n52\n", "331\nFFFF\n", 1), fixture::mixed().replace("331\n50\n", "")] {
+        let s = from_input(&input)?;
+        for path in OUTPUTS {
+            let back = round_trip(&s, path)?;
+            let links = &dimension(&back, Handle(0x51))?.assoc;
+            assert_eq!(links.len(), 1);
+            assert_eq!((links[0].point.as_str(), links[0].handle), ("p14", Handle(0x52)));
+            assert!(dimassoc_warning(s.doc()?, path).is_some_and(|n| n.contains("Lost imported links on 1 dimension(s)")));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn zero_flags_unowned_and_reproducible_records_stay_quiet() -> TestResult {
+    for input in [
+        fixture::source().replace("330\n51\n90\n1", "330\n51\n90\n0"),
+        fixture::source().replace("330\n51\n90\n1", "330\n52\n90\n1"),
+        fixture::source().replace("72\n8\n331\n50", "72\n13\n331\n50"),
+    ] {
+        let s = from_input(&input)?;
+        assert!(!s.doc()?.foreign.dimassocs.contains_key(&Handle(0x51)));
+        check_notice(&s, false)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn wblock_counts_existing_losses_only_for_exported_dimensions() -> TestResult {
+    enable_io();
+    let dir = crate::temp_dir::TempDir::new("wblock-lost");
+    let mut s = mixed()?;
+    s.execute("erase", &json!({"handles":["50"]}))?;
+    s.execute("bedit", &json!({"name":"WALL"}))?;
+    s.execute("erase", &json!({"handles":["30"]}))?;
+    s.execute("bclose", &json!({"save":true}))?;
+    for h in [0x31, 0x51] {
+        assert_eq!(s.doc()?.foreign.dimassocs.get(&Handle(h)), Some(&None));
+    }
+    let mut notices = Vec::new();
+    for (args, count) in [(json!({"handles":["51"]}), 1), (json!({"name":"WALL"}), 1), (json!({"handles":["52"]}), 0)] {
+        for name in OUTPUTS {
+            let path = dir.path_str(name);
+            let mut params = args.clone();
+            params["path"] = json!(path);
+            let result = s.execute("wblock", &params)?;
+            let back = cadcraft_io::read(&std::fs::read(&path)?, &path)?;
+            assert_eq!(back.model.iter().filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Dimension(_))).count(), count);
+            notices.push((name, count, result["warnings"].to_string()));
+        }
+    }
+    for (name, count, notes) in &notices {
+        assert_eq!(notes.matches("Lost imported links on 1 dimension(s)").count(), *count, "{name} {notices:?}");
+        assert_eq!(notes.matches("DIMASSOC").count(), *count);
+    }
+    Ok(())
+}
 
 fn blank_ends() -> String {
     fixture::mixed().replace("40\n1\n10\n10\n20\n20\n30\n0\n75\n0\n", "40\n1\n10\n0\n20\n0\n30\n0\n75\n0\n")
@@ -358,17 +419,21 @@ fn edit_picks(src: &str, edit: impl Fn(usize, &mut Vec<craft_dxf::Tag>)) -> Test
 // Compare the complete standard record, before xdata or CADCraft's reader
 // can reconstruct any lost values. Empty xref strings can be absent in DWG.
 fn point_record(bytes: &[u8]) -> TestResult<Vec<(i32, String)>> {
+    record_for(bytes, "51")
+}
+
+fn record_for(bytes: &[u8], owner: &str) -> TestResult<Vec<(i32, String)>> {
     let tags = craft_dxf::parse(bytes)?;
     for (kind, record) in craft_dxf::records(&tags) {
         if kind != "DIMASSOC" {
             continue;
         }
         let mut body = record.iter().skip_while(|t| t.str() != "AcDbDimAssoc").skip(1);
-        if body.next().is_some_and(|t| t.code == 330 && t.str() == "51") {
+        if body.next().is_some_and(|t| t.code == 330 && t.str() == owner) {
             return Ok(body.filter(|t| !matches!(t.code, 301 | 302) || !t.str().is_empty()).map(|t| (t.code, t.str())).collect());
         }
     }
-    Err("missing DIMASSOC for 51".into())
+    Err(format!("missing DIMASSOC for {owner}").into())
 }
 
 fn output_record(s: &Session, path: &str) -> TestResult<Vec<(i32, String)>> {
