@@ -250,6 +250,10 @@ impl Default for UiState {
 #[derive(Default)]
 pub struct Services {
     pub pick_open: Option<Box<dyn Fn() -> Option<String>>>,
+    /// Select a native CADCraft plot-style JSON file.
+    pub pick_plot_style_open: Option<Box<dyn Fn() -> Option<String>>>,
+    /// Save a native CADCraft plot-style JSON file.
+    pub pick_plot_style_save: Option<Box<dyn Fn(&str) -> Option<String>>>,
     pub pick_save: Option<Box<dyn Fn(&str) -> Option<String>>>,
     /// Pick a PDF for PDFIMPORT, listing PDF files first. Where `None`, `pick_open` is used.
     pub pick_pdf: Option<Box<dyn Fn() -> Option<String>>>,
@@ -288,6 +292,8 @@ pub enum Pick {
     Open,
     Pdf,
     Save(String),
+    PlotStyleOpen,
+    PlotStyleSave(String),
     Lisp(String),
     Pgp(String),
 }
@@ -603,6 +609,8 @@ impl CadApp {
     fn pick_for(&mut self, pick: Pick, bound: bool, then: PickDone) -> Option<Result<Value, String>> {
         let available = match pick {
             Pick::Open => self.services.pick_open.is_some(),
+            Pick::PlotStyleOpen => self.services.pick_plot_style_open.is_some(),
+            Pick::PlotStyleSave(_) => self.services.pick_plot_style_save.is_some(),
             Pick::Pdf => self.services.pick_pdf.is_some() || self.services.pick_open.is_some(),
             Pick::Save(_) => self.services.pick_save.is_some(),
             Pick::Lisp(_) => self.services.pick_lisp.is_some(),
@@ -636,6 +644,8 @@ impl CadApp {
         }
         let path = match &pick {
             Pick::Open => self.services.pick_open.as_ref().and_then(|f| f()),
+            Pick::PlotStyleOpen => self.services.pick_plot_style_open.as_ref().and_then(|f| f()),
+            Pick::PlotStyleSave(name) => self.services.pick_plot_style_save.as_ref().and_then(|f| f(name)),
             Pick::Pdf => self.services.pick_pdf.as_ref().or(self.services.pick_open.as_ref()).and_then(|f| f()),
             Pick::Save(name) => self.services.pick_save.as_ref().and_then(|f| f(name)),
             Pick::Lisp(dir) => self.services.pick_lisp.as_ref().and_then(|f| f(dir)),
