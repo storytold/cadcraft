@@ -74,7 +74,7 @@ immediately. They cancel that command as Esc does, then attempt the requested hi
 At a clean keyword wait, an eligible drawing command can run in its own Undo step. A clean wait
 accepts only its listed keywords, with the drawing and history unchanged and no active command
 or error handler. The routine's prompt returns after the command ends. A command refused at a
-routine input prompt returns `busy` and `state: "not-run"`. A request is read the same way by admission and
+routine input prompt returns `busy` and `state: "not-run"`. Send a keyword alone: a keyword followed by a value on the same line is read as a command. A request is read the same way by admission and
 dispatch: the first of `command` and `id` that is a string names it, so a non-string `command`
 (such as `null`) does not hide a string `id`. If the routine reaches
 a prompt for its own input, held requests are answered `busy` with
