@@ -8,6 +8,7 @@
 //! the working copies and the state together and can never leave one without the other.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 use cadcraft_geom::Mat3;
 
@@ -16,9 +17,10 @@ use crate::{Drawing, Entity, Handle, Space};
 /// One object of the working set.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkItem {
-    /// The object in the drawing (a copy of the block object, or a drawing object added to the set).
+    /// The object in the drawing (a copy of the block object, or a drawing object of the set).
     pub copy: Handle,
-    /// The block object it was copied from; `None` for an object added from the drawing.
+    /// The block object it was copied from; `None` for a drawing object, added with REFSET or
+    /// made during the edit (see [`RefEdit::created`] for those REFCLOSE Discard removes).
     pub source: Option<Handle>,
 }
 
@@ -42,6 +44,10 @@ pub struct RefEdit {
     pub to_world: Mat3,
     /// The working set.
     pub items: Vec<WorkItem>,
+    /// The new objects of this edit that REFCLOSE Discard removes while they are in the working
+    /// set: made by a command during the edit, and not out of a drawing object. REFSET Remove
+    /// leaves a handle here, so an object added back is still a new one.
+    pub created: HashSet<Handle>,
     /// The rest of the block as faded copies: (copy, block object).
     pub ghosts: Vec<(Handle, Handle)>,
     /// Block objects taken out of the working set with their edits (block coordinates, the block
@@ -91,18 +97,32 @@ impl RefEdit {
 }
 
 impl Drawing {
-    /// The drawing as REFCLOSE Discard would leave it: the working copies and ghosts gone, the
-    /// reference shown, the block untouched. Borrowed when no edit is active. Files are written
-    /// from this, so a saved or autosaved drawing never holds half an edit.
+    /// The drawing as files are written while an edit is open: the working copies and ghosts
+    /// gone, the reference shown, the block untouched, so a saved or autosaved drawing never
+    /// holds a second copy of the block. Drawing objects stay, the ones made during the edit too
+    /// (unlike REFCLOSE Discard): a save in the middle of an edit must not lose new work.
+    /// Borrowed when no edit is active.
     pub fn committed(&self) -> Cow<'_, Drawing> {
         let Some(r) = &self.refedit else { return Cow::Borrowed(self) };
         let mut d = self.clone();
-        d.end_refedit_discard(r);
+        d.end_refedit(r);
         Cow::Owned(d)
     }
 
-    /// Remove the edit's working copies and ghosts, show the reference again and clear the state.
+    /// REFCLOSE Discard: remove the objects made during the edit that are in the working set,
+    /// the working copies and the ghosts, show the reference again and clear the state. Drawing
+    /// objects added with REFSET stay as they are.
     pub fn end_refedit_discard(&mut self, r: &RefEdit) {
+        for i in &r.items {
+            if r.created.contains(&i.copy) {
+                self.remove_entity(i.copy);
+            }
+        }
+        self.end_refedit(r);
+    }
+
+    /// Remove the edit's working copies and ghosts, show the reference again and clear the state.
+    fn end_refedit(&mut self, r: &RefEdit) {
         for i in &r.items {
             if i.source.is_some() {
                 self.remove_entity(i.copy);

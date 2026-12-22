@@ -294,3 +294,414 @@ fn an_xref_that_is_not_loaded_is_refused_with_a_message() {
     // Xrefs are edited in place and written back (refedit_xref.rs); one not loaded can't be.
     assert!(e.to_string().contains("not loaded"), "{e}");
 }
+
+/// Every object standing in the drawing, in model space and on the layouts.
+fn placed(s: &Session) -> std::collections::BTreeSet<String> {
+    let d = s.doc().unwrap();
+    d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())).map(|e| e.handle.hex()).collect()
+}
+
+/// Run a command and give the objects that appeared.
+fn made(s: &mut Session, id: &str, params: Value) -> Vec<String> {
+    let before = placed(s);
+    s.execute(id, &params).unwrap_or_else(|e| panic!("{id} {params}: {e}"));
+    placed(s).difference(&before).cloned().collect()
+}
+
+fn discard(s: &mut Session) {
+    s.execute("refclose", &json!({ "option": "discard" })).unwrap();
+}
+
+/// The working copy of B's line.
+fn working_line(s: &Session, work: &[String]) -> String {
+    let d = s.doc().unwrap();
+    work.iter().find(|w| matches!(d.entity(Handle::parse_hex(w).unwrap()).unwrap().kind, EntityKind::Line(_))).unwrap().clone()
+}
+
+fn entity(s: &Session, h: &str) -> cadcraft_engine::doc::Entity {
+    (**s.doc().unwrap().entity(Handle::parse_hex(h).unwrap()).unwrap_or_else(|| panic!("object {h} is gone"))).clone()
+}
+
+fn block_objects(s: &Session) -> Vec<cadcraft_engine::doc::Entity> {
+    s.doc().unwrap().block("B").unwrap().entities.iter().map(|e| (**e).clone()).collect()
+}
+
+#[test]
+fn discard_removes_what_any_command_made_during_the_edit() {
+    let (mut s, a, _) = setup();
+    let before = placed(&s);
+    let block = block_objects(&s);
+    let r = s.execute("refedit", &json!({ "handle": a })).unwrap();
+    let line = working_line(&s, &handles(&r));
+    let during = placed(&s);
+    for (id, params) in [
+        ("line", json!({ "points": [[100, 20], [110, 20]] })),
+        ("copy", json!({ "handles": [line], "delta": [0, 3] })),
+        ("mirror", json!({ "handles": [line], "p1": [100, -5], "p2": [110, -5] })),
+        ("arrayrect", json!({ "handles": [line], "rows": 2, "cols": 2, "rowSpacing": 40, "colSpacing": 40, "associative": false })),
+    ] {
+        assert!(!made(&mut s, id, params).is_empty(), "{id} made nothing");
+    }
+    s.execute("copyclip", &json!({ "handles": [line] })).unwrap();
+    assert!(!made(&mut s, "pasteclip", json!({ "at": [100, 60] })).is_empty());
+    let pline = made(&mut s, "pline", json!({ "vertices": [[100, 70], [110, 70], [110, 80]] }));
+    assert_eq!(made(&mut s, "explode", json!({ "handles": pline })).len(), 2);
+    let drawn = made(&mut s, "line", json!({ "points": [[100, 90], [110, 90]] }));
+    assert!(!made(&mut s, "arrayrect", json!({ "handles": drawn, "rows": 2, "cols": 2, "rowSpacing": 5, "colSpacing": 20 })).is_empty());
+    s.execute("layout", &json!({ "option": "set", "name": "Layout1" })).unwrap();
+    assert!(!made(&mut s, "line", json!({ "points": [[1, 1], [9, 9]] })).is_empty());
+    assert!(!s.doc().unwrap().layouts[0].entities.is_empty(), "the last line is on the layout");
+    assert!(placed(&s).len() > during.len());
+
+    discard(&mut s);
+    assert_eq!(placed(&s), before, "nothing made during the edit is left");
+    assert_eq!(block_objects(&s), block);
+}
+
+#[test]
+fn discard_keeps_objects_added_with_refset_as_they_are() {
+    let (mut s, a, _) = setup();
+    let host = h(&s.execute("line", &json!({ "points": [[300, 0], [310, 0]] })).unwrap());
+    let before = placed(&s);
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.execute("refset", &json!({ "add": [host] })).unwrap();
+    s.execute("move", &json!({ "handles": [host], "delta": [0, 5] })).unwrap();
+    let moved = entity(&s, &host);
+    // A copy of it is new; the object itself is not.
+    assert!(!made(&mut s, "copy", json!({ "handles": [host], "delta": [0, 7] })).is_empty());
+    discard(&mut s);
+    assert_eq!(placed(&s), before);
+    assert_eq!(entity(&s, &host), moved);
+}
+
+#[test]
+fn discard_keeps_the_pieces_of_an_added_object() {
+    let (mut s, a, _) = setup();
+    let pline = h(&s.execute("pline", &json!({ "vertices": [[300, 0], [310, 0], [310, 10]] })).unwrap());
+    let long = h(&s.execute("line", &json!({ "points": [[300, 30], [330, 30]] })).unwrap());
+    let before = placed(&s);
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.execute("refset", &json!({ "add": [pline, long] })).unwrap();
+    // EXPLODE replaces the object; BREAK shortens it and makes a second piece.
+    let mut pieces = made(&mut s, "explode", json!({ "handles": [pline] }));
+    assert_eq!(pieces.len(), 2);
+    let second = made(&mut s, "break", json!({ "handle": long, "p1": [310, 30], "p2": [320, 30] }));
+    assert_eq!(second.len(), 1);
+    pieces.extend(second);
+    // A piece of a piece is still that object's.
+    pieces.extend(made(&mut s, "break", json!({ "handle": pieces[0], "p1": [303, 0], "p2": [306, 0] })));
+    discard(&mut s);
+    let mut expected = before;
+    expected.remove(&pline);
+    expected.extend(pieces);
+    assert_eq!(placed(&s), expected);
+}
+
+#[test]
+fn discard_removes_the_pieces_of_block_and_new_objects() {
+    let (mut s, a, _) = setup();
+    let host = h(&s.execute("line", &json!({ "points": [[300, 0], [310, 0]] })).unwrap());
+    let before = placed(&s);
+    let block = block_objects(&s);
+    let r = s.execute("refedit", &json!({ "handle": a })).unwrap();
+    let line = working_line(&s, &handles(&r));
+    // An added object that is not touched changes nothing for the others.
+    s.execute("refset", &json!({ "add": [host] })).unwrap();
+    assert_eq!(made(&mut s, "break", json!({ "handle": line, "p1": [103, 0], "p2": [106, 0] })).len(), 1);
+    let drawn = made(&mut s, "line", json!({ "points": [[100, 20], [130, 20]] }));
+    assert_eq!(made(&mut s, "break", json!({ "handle": drawn[0], "p1": [110, 20], "p2": [120, 20] })).len(), 1);
+    discard(&mut s);
+    assert_eq!(placed(&s), before);
+    assert_eq!(block_objects(&s), block);
+}
+
+#[test]
+fn refset_remove_hands_a_new_object_to_the_drawing_and_add_takes_it_back() {
+    let (mut s, a, _) = setup();
+    let before = placed(&s);
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    let kept = made(&mut s, "line", json!({ "points": [[100, 20], [110, 20]] }));
+    let taken_back = made(&mut s, "line", json!({ "points": [[100, 30], [130, 30]] }));
+    s.execute("refset", &json!({ "remove": [kept[0], taken_back[0]] })).unwrap();
+    s.execute("refset", &json!({ "add": taken_back })).unwrap();
+    // Still a new object after that: so is what BREAK makes of it.
+    assert_eq!(made(&mut s, "break", json!({ "handle": taken_back[0], "p1": [110, 30], "p2": [120, 30] })).len(), 1);
+    discard(&mut s);
+    let mut expected = before;
+    expected.extend(kept);
+    assert_eq!(placed(&s), expected);
+}
+
+#[test]
+fn undo_and_redo_keep_track_of_new_objects() {
+    let (mut s, a, _) = setup();
+    let before = placed(&s);
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    let drawn = made(&mut s, "line", json!({ "points": [[100, 20], [110, 20]] }));
+    discard(&mut s);
+    assert_eq!(placed(&s), before);
+    // UNDO brings the edit back with the line still counted as new.
+    s.undo().unwrap();
+    assert!(s.doc().unwrap().refedit.is_some() && placed(&s).contains(&drawn[0]));
+    discard(&mut s);
+    assert_eq!(placed(&s), before);
+    s.undo().unwrap();
+    // Back before the line, then forward again.
+    s.undo().unwrap();
+    assert!(!placed(&s).contains(&drawn[0]));
+    s.redo().unwrap();
+    discard(&mut s);
+    assert_eq!(placed(&s), before);
+    s.undo().unwrap();
+    s.redo().unwrap();
+    assert_eq!(placed(&s), before);
+}
+
+#[test]
+fn a_save_during_the_edit_keeps_the_new_objects() {
+    let (mut s, a, _) = setup();
+    let before = placed(&s);
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    let drawn = made(&mut s, "circle", json!({ "center": [105, 5], "radius": 2 }));
+    let d = s.doc().unwrap();
+    let committed = d.committed();
+    assert!(committed.entity(Handle::parse_hex(&drawn[0]).unwrap()).is_some(), "a save must not lose new work");
+    assert_eq!(committed.model.len(), before.len() + 1);
+    let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(d).as_bytes()).unwrap();
+    assert_eq!(back.model.len(), before.len() + 1);
+}
+
+#[test]
+fn refclose_save_moves_new_and_added_objects_into_the_block() {
+    let (mut s, a, _) = setup();
+    let host = h(&s.execute("line", &json!({ "points": [[300, 0], [310, 0]] })).unwrap());
+    let before = placed(&s);
+    let n = block_objects(&s).len();
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.execute("refset", &json!({ "add": [host] })).unwrap();
+    s.execute("circle", &json!({ "center": [105, 5], "radius": 2 })).unwrap();
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    assert_eq!(block_objects(&s).len(), n + 2);
+    let mut expected = before;
+    expected.remove(&host);
+    assert_eq!(placed(&s), expected);
+}
+
+/// The length of all lines on the y = 30 row, where the tests below keep a drawing object.
+fn row_30(s: &Session) -> f64 {
+    let d = s.doc().unwrap();
+    d.model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Line(l) if (l.a.y - 30.0).abs() < 1e-9 && (l.b.y - 30.0).abs() < 1e-9 => Some((l.b.x - l.a.x).abs()),
+            _ => None,
+        })
+        .sum()
+}
+
+#[test]
+fn discard_takes_nothing_from_an_object_refset_added_while_break_waited() {
+    let (mut s, a, _) = setup();
+    let long = h(&s.execute("line", &json!({ "points": [[300, 30], [330, 30]] })).unwrap());
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.set_selection(Vec::new());
+    s.start("break").unwrap();
+    s.execute("refset", &json!({ "add": [long] })).unwrap();
+    s.input(point(310.0, 30.0)).unwrap();
+    s.input(point(320.0, 30.0)).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    let left = row_30(&s);
+    assert!(left > 0.0);
+    discard(&mut s);
+    assert!((row_30(&s) - left).abs() < 1e-9, "{} of {left} left", row_30(&s));
+}
+
+#[test]
+fn discard_keeps_what_offset_made_of_an_object_refset_removed_while_it_waited() {
+    use cadcraft_engine::Input;
+    let (mut s, a, _) = setup();
+    let long = h(&s.execute("line", &json!({ "points": [[300, 30], [330, 30]] })).unwrap());
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.execute("refset", &json!({ "add": [long] })).unwrap();
+    s.set_selection(Vec::new());
+    // OFFSET with Erase takes the picked object away when the side point is given.
+    s.start("offset").unwrap();
+    for i in [Input::Keyword("Erase".into()), Input::Keyword("Yes".into()), Input::Text("20".into()), point(310.0, 30.0)] {
+        s.input(i).unwrap();
+    }
+    s.execute("refset", &json!({ "remove": [long] })).unwrap();
+    let during = placed(&s);
+    s.input(point(310.0, 50.0)).unwrap();
+    s.input(Input::Enter).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    let offset: Vec<String> = placed(&s).difference(&during).cloned().collect();
+    assert_eq!(offset.len(), 1, "{:?}", s.log);
+    assert!(!placed(&s).contains(&long), "the source was erased");
+    discard(&mut s);
+    assert!(placed(&s).contains(&offset[0]), "the only thing left of the drawing's line");
+}
+
+fn point(x: f64, y: f64) -> cadcraft_engine::Input {
+    cadcraft_engine::Input::Point(cadcraft_engine::doc::geom::Vec2::new(x, y))
+}
+
+#[test]
+fn discard_keeps_a_new_object_that_took_in_an_added_one() {
+    let (mut s, a, _) = setup();
+    let host = h(&s.execute("line", &json!({ "points": [[300, 0], [310, 0]] })).unwrap());
+    let other = h(&s.execute("line", &json!({ "points": [[300, 50], [310, 50]] })).unwrap());
+    let before = placed(&s);
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.execute("refset", &json!({ "add": [host, other] })).unwrap();
+    let drawn = made(&mut s, "line", json!({ "points": [[290, 0], [300, 0]] }));
+    let apart = made(&mut s, "line", json!({ "points": [[100, 20], [110, 20]] }));
+    // Moved together with an added object, a new object is still new.
+    s.execute("move", &json!({ "handles": [other, apart[0]], "delta": [0, 1] })).unwrap();
+    // JOIN onto the new line removes the added one: the joined line now holds it.
+    s.execute("join", &json!({ "handles": [drawn[0], host] })).unwrap();
+    assert!(!placed(&s).contains(&host) && placed(&s).contains(&drawn[0]), "the new line took the added one in");
+    discard(&mut s);
+    let mut expected = before;
+    expected.remove(&host);
+    expected.insert(drawn[0].clone());
+    assert_eq!(placed(&s), expected);
+}
+
+#[test]
+fn discard_leaves_the_content_of_a_layout_made_during_the_edit() {
+    let (mut s, a, _) = setup();
+    let before = placed(&s);
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    let viewport = made(&mut s, "layout.new", json!({ "name": "Sheet A" }));
+    let copied = made(&mut s, "layout.copy", json!({ "from": "Sheet A", "to": "Sheet B" }));
+    assert!(!viewport.is_empty() && !copied.is_empty());
+    // Drawn on it afterwards: a new object like any other.
+    s.execute("layout", &json!({ "option": "set", "name": "Sheet A" })).unwrap();
+    s.execute("line", &json!({ "points": [[1, 1], [9, 9]] })).unwrap();
+    discard(&mut s);
+    let mut expected = before;
+    expected.extend(viewport);
+    expected.extend(copied);
+    assert_eq!(placed(&s), expected);
+}
+
+#[test]
+fn discard_removes_what_both_commands_made_when_one_ran_inside_another() {
+    let (mut s, a, _) = setup();
+    let before = placed(&s);
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.start("line").unwrap();
+    s.input(point(100.0, 20.0)).unwrap();
+    s.input(point(110.0, 20.0)).unwrap();
+    s.execute("circle", &json!({ "center": [105, 5], "radius": 2 })).unwrap();
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    discard(&mut s);
+    assert_eq!(placed(&s), before);
+}
+
+#[test]
+fn an_object_drawn_between_two_edits_survives_the_second_discard() {
+    let (mut s, a, _) = setup();
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.start("line").unwrap();
+    s.input(point(100.0, 20.0)).unwrap();
+    s.input(point(110.0, 20.0)).unwrap();
+    // The first edit ends and another begins while LINE still waits.
+    discard(&mut s);
+    let between = made(&mut s, "circle", json!({ "center": [200, 5], "radius": 2 }));
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    discard(&mut s);
+    assert!(placed(&s).contains(&between[0]), "drawn outside any edit");
+}
+
+#[test]
+fn discard_keeps_a_new_line_that_overkill_left_covering_an_added_one() {
+    let (mut s, a, _) = setup();
+    let host = h(&s.execute("line", &json!({ "points": [[300, 0], [310, 0]] })).unwrap());
+    let before = placed(&s);
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.execute("refset", &json!({ "add": [host] })).unwrap();
+    // It already holds the added line, within OVERKILL's tolerance: the command leaves it as it is.
+    let drawn = made(&mut s, "line", json!({ "points": [[290, 0.0000005], [320, 0.0000005]] }));
+    let kept = entity(&s, &drawn[0]);
+    s.execute("overkill", &json!({ "handles": [drawn[0], host] })).unwrap();
+    assert!(!placed(&s).contains(&host), "the added line was deleted as covered");
+    assert_eq!(entity(&s, &drawn[0]), kept);
+    discard(&mut s);
+    let mut expected = before;
+    expected.remove(&host);
+    expected.insert(drawn[0].clone());
+    assert_eq!(placed(&s), expected);
+}
+
+#[test]
+fn discard_keeps_a_new_region_that_an_intersection_with_an_added_one_reshaped() {
+    let (mut s, a, _) = setup();
+    let square = |s: &mut Session, x: f64| {
+        let p = h(&s.execute("pline", &json!({ "vertices": [[x, 0], [x + 10.0, 0], [x + 10.0, 10], [x, 10]], "closed": true })).unwrap());
+        let before = placed(s);
+        s.execute("region", &json!({ "handles": [p] })).unwrap();
+        // REGION may give the region a new handle or keep the outline's.
+        let region = placed(s).difference(&before).next().cloned().unwrap_or(p);
+        assert!(matches!(entity(s, &region).kind, EntityKind::Region(_)), "no region");
+        region
+    };
+    let host = square(&mut s, 300.0);
+    let before = placed(&s);
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.execute("refset", &json!({ "add": [host] })).unwrap();
+    let drawn = square(&mut s, 305.0);
+    let whole = entity(&s, &drawn);
+    // What is left is smaller than the added region was: it holds only part of it.
+    s.execute("intersect", &json!({ "handles": [drawn, host] })).unwrap();
+    assert!(!placed(&s).contains(&host) && entity(&s, &drawn) != whole);
+    discard(&mut s);
+    let mut expected = before;
+    expected.remove(&host);
+    expected.insert(drawn);
+    assert_eq!(placed(&s), expected);
+}
+
+#[test]
+fn discard_keeps_what_a_waiting_join_made_of_an_added_object_and_one_drawn_meanwhile() {
+    use cadcraft_engine::Input;
+    let (mut s, a, _) = setup();
+    let host = h(&s.execute("line", &json!({ "points": [[300, 0], [310, 0]] })).unwrap());
+    let before = placed(&s);
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.execute("refset", &json!({ "add": [host] })).unwrap();
+    s.set_selection(Vec::new());
+    s.start("join").unwrap();
+    let drawn = made(&mut s, "line", json!({ "points": [[290, 0], [300, 0]] }));
+    // Drawn while waiting too, away from the added line: it took nothing in and stays new.
+    s.execute("circle", &json!({ "center": [105, 5], "radius": 2 })).unwrap();
+    let picks = [drawn[0].as_str(), host.as_str()].map(|h| Handle::parse_hex(h).unwrap()).to_vec();
+    s.input(Input::Pick(picks)).unwrap();
+    s.input(Input::Enter).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert!(!placed(&s).contains(&host) && placed(&s).contains(&drawn[0]), "{:?}", s.log);
+    discard(&mut s);
+    let mut expected = before;
+    expected.remove(&host);
+    expected.insert(drawn[0].clone());
+    assert_eq!(placed(&s), expected);
+}
+
+#[test]
+fn a_new_object_refset_removed_while_a_command_waited_stays_out() {
+    let (mut s, a, _) = setup();
+    let before = placed(&s);
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.start("line").unwrap();
+    s.input(point(100.0, 20.0)).unwrap();
+    s.input(point(110.0, 20.0)).unwrap();
+    let circle = made(&mut s, "circle", json!({ "center": [105, 5], "radius": 2 }));
+    s.execute("refset", &json!({ "remove": [circle[0]] })).unwrap();
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    discard(&mut s);
+    let mut expected = before;
+    expected.extend(circle);
+    assert_eq!(placed(&s), expected);
+}
