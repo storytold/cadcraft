@@ -190,23 +190,41 @@ fn suggestions(prefix: &str, is_own_command: &dyn Fn(&str) -> bool) -> Vec<Sugge
         seen_ids.insert(c.id);
     }
 
-    // 3. Command alias prefix matches (for commands not yet added).
-    let mut alias_matches: Vec<(&'static str, &'static cadcraft_engine::CommandSpec)> = Vec::new();
+    // 3. Alias prefix matches (for commands not yet added): the user's aliases (ALIASEDIT) and the
+    //    built-in ones. A built-in alias the user gave to another command is not offered for its
+    //    old command, since Enter would run the user's.
+    //    A user alias is looked up as typed too: with the Greek-layout fallback `p` holds the Latin
+    //    keys, and an alias the user named in Greek would be missed.
+    let mut alias_matches: Vec<(String, &'static cadcraft_engine::CommandSpec)> = Vec::new();
+    let as_typed = prefix.to_ascii_lowercase();
+    let mut user_aliases = cadcraft_engine::cmd::file::user_aliases_starting_with(&p);
+    if as_typed != p {
+        user_aliases.extend(cadcraft_engine::cmd::file::user_aliases_starting_with(&as_typed));
+    }
+    for (alias, id) in user_aliases {
+        if let Some(c) = cadcraft_engine::cmd::find_command(&id)
+            && !c.id.contains('.')
+            && !seen_ids.contains(c.id)
+        {
+            alias_matches.push((alias, c));
+        }
+    }
     for c in cadcraft_engine::command_specs() {
         if c.id.contains('.') || seen_ids.contains(c.id) {
             continue;
         }
-        let matching_alias = c.aliases.iter().copied().filter(|a| a.starts_with(&p)).min_by_key(|a| (a.len(), *a));
+        let matching_alias =
+            c.aliases.iter().copied().filter(|a| a.starts_with(&p) && cadcraft_engine::cmd::resolve_alias(a) == c.id).min_by_key(|a| (a.len(), *a));
         if let Some(alias) = matching_alias {
-            alias_matches.push((alias, c));
+            alias_matches.push((alias.to_string(), c));
         }
     }
-    alias_matches.sort_by_key(|(alias, c)| (alias.len(), *alias, c.id));
+    alias_matches.sort_by(|(a, c), (b, d)| (a.chars().count(), a.as_str(), c.id).cmp(&(b.chars().count(), b.as_str(), d.id)));
     for (alias, c) in alias_matches {
         if seen_ids.insert(c.id) {
             out.push(Suggestion {
                 id: c.id.to_ascii_uppercase(),
-                display: format!("{} ({})", alias.to_ascii_uppercase(), c.id.to_ascii_uppercase()),
+                display: format!("{} ({})", alias.to_uppercase(), c.id.to_ascii_uppercase()),
                 label: c.label,
             });
         }
@@ -797,11 +815,8 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect) {
         if !sug.is_empty() {
             let rh = 20.0;
             let lr = Rect::from_min_size(
-                pos2(
-                    bar.left() + 24.0,
-                    bar.top() - 6.0 - rh * sug.len() as f32 - (if lines.is_empty() { 0.0 } else { 16.0 * lines.len() as f32 + 6.0 }),
-                ),
-                vec2((bar.width() - 24.0).max(0.0), rh * sug.len() as f32),
+                pos2(bar.left(), bar.top() - 6.0 - rh * sug.len() as f32 - (if lines.is_empty() { 0.0 } else { 16.0 * lines.len() as f32 + 6.0 })),
+                vec2(bar.width(), rh * sug.len() as f32),
             );
             p.rect_filled(lr, 3.0, t.list_bg);
             p.rect_stroke(lr, 3.0, Stroke::new(1.0, t.cmd_border), egui::StrokeKind::Inside);
@@ -995,6 +1010,47 @@ mod tests {
         assert_eq!(first.as_deref(), Some("QSAVE"));
     }
 
+    /// An alias from the user's alias file is offered while its name is typed, as built-in aliases
+    /// are, not only once the whole name is there; a built-in alias the user moved to another
+    /// command is not offered for its old one.
+    #[test]
+    fn autocomplete_offers_user_aliases_by_prefix() {
+        // The alias store is process-wide and the alias dialog's tests clear it.
+        let _alone = crate::aliasdlg::lock_alias_store();
+        let mut session = Session::empty();
+        // X is EXPLODE's built-in alias; here the user made it XLINE's.
+        session.execute("aliasedit", &serde_json::json!({ "set": { "zzkreis": "circle", "zzlänge": "lengthen", "x": "xline" } })).unwrap();
+        let partial = suggestions("zzkr", &|_| false);
+        let umlaut = suggestions("zzlä", &|_| false);
+        let moved = suggestions("x", &|_| false);
+        session.execute("aliasedit", &serde_json::json!({ "remove": ["zzkreis", "zzlänge", "x"] })).unwrap();
+        assert_eq!(partial.first().map(|s| (s.id.as_str(), s.display.as_str())), Some(("CIRCLE", "ZZKREIS (CIRCLE)")), "{partial:?}");
+        assert_eq!(umlaut.first().map(|s| (s.id.as_str(), s.display.as_str())), Some(("LENGTHEN", "ZZLÄNGE (LENGTHEN)")), "{umlaut:?}");
+        assert_eq!(moved.first().map(|s| s.id.as_str()), Some("XLINE"), "{moved:?}");
+        // EXPLODE's other aliases (XP, XPLODE) still match the prefix; only the moved X is gone.
+        assert!(!moved.iter().any(|s| s.display == "X (EXPLODE)"), "{moved:?}");
+    }
+
+    /// A user alias named in Greek is offered while its beginning is typed, though the
+    /// Greek-layout fallback reads the prefix as Latin keys.
+    #[test]
+    fn autocomplete_offers_a_greek_user_alias_by_prefix() {
+        let _alone = crate::aliasdlg::lock_alias_store();
+        let mut session = Session::empty();
+        session.execute("aliasedit", &serde_json::json!({ "set": { "ΖΖΚΥΚ": "circle" } })).unwrap();
+        let greek = suggestions("ΖΖΚ", &|_| false);
+        // In another case or with an accent, as Enter would still run it.
+        let lower = suggestions("ζζκ", &|_| false);
+        let accented = suggestions("ζζκύ", &|_| false);
+        // A Latin prefix is not read as Greek: zzk does not offer the Greek alias.
+        let latin = suggestions("zzk", &|_| false);
+        session.execute("aliasedit", &serde_json::json!({ "remove": ["ΖΖΚΥΚ"] })).unwrap();
+        for found in [&greek, &lower, &accented] {
+            assert!(found.iter().any(|s| s.id == "CIRCLE" && s.display == "ΖΖΚΥΚ (CIRCLE)"), "{found:?}");
+        }
+        assert!(!latin.iter().any(|s| s.display.starts_with("ΖΖΚΥΚ")), "{latin:?}");
+    }
+
     /// A Greek word the drawing's LISP defines as a command is not completed to the Latin name of
     /// its keys.
     #[test]
@@ -1051,6 +1107,31 @@ mod tests {
         // No text asked for: the next frame lets the IME go, so it can't swallow ASCII typing.
         let out = frame(&mut app, &ctx, Vec::new());
         assert!(out.platform_output.ime.is_none());
+    }
+
+    /// The AutoComplete list lines up with the command line on both sides (#4213).
+    #[test]
+    fn autocomplete_list_is_as_wide_as_the_command_line() {
+        let mut app = CadApp::new(Session::empty(), crate::Services::default());
+        app.start("ui.sample");
+        app.cmd.buffer = "lin".to_string();
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        ctx.enable_accesskit();
+        frame(&mut app, &ctx, Vec::new());
+        let out = frame(&mut app, &ctx, Vec::new());
+        let Some((bar, _)) = app.cmd.ime_rect else { panic!("the command line was drawn") };
+        let Some(update) = out.platform_output.accesskit_update else { panic!("an accessibility tree") };
+        let rows: Vec<_> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.label() == Some("LINE") && n.role() == egui::accesskit::Role::Button)
+            .filter_map(|(_, n)| n.bounds())
+            .collect();
+        assert!(!rows.is_empty(), "LINE is suggested");
+        for r in rows {
+            assert_eq!((r.x0 as f32, r.x1 as f32), (bar.left(), bar.right()), "the row spans the command line");
+        }
     }
 
     #[test]

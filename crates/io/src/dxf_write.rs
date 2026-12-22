@@ -38,7 +38,6 @@ pub(crate) use blocks::table_block_entities;
 use ctx::Ctx;
 use entity::entity;
 pub(crate) use header::code_page;
-use sections::tags_for;
 
 struct W {
     t: Vec<Tag>,
@@ -165,7 +164,20 @@ fn tags_kept(d: &Drawing, version: Version) -> (Vec<Tag>, std::collections::Hash
     // Kept proxies in this version's layout (#3229). Not for the DWG bridge, whose writer reads
     // them in the layout of the DWG they came from.
     proxy::proxy_layout(&mut tags, version);
+    capitalize_lookup_marker(&mut tags);
     (tags, kept)
+}
+
+/// AutoCAD's object-record subclass marker for a lookup parameter is `AcDbBlockLookUpParameter`,
+/// with a capital U, and it discards a DXF that writes any other spelling. The DWG bridge's reader
+/// (acadrust) matches the marker exactly and knows only the lower-case form, so a drawing read from
+/// a DWG carries that here; ordinary DXF output is where it must be spelled AutoCAD's way.
+fn capitalize_lookup_marker(tags: &mut [Tag]) {
+    for t in tags.iter_mut().filter(|t| t.code == 100) {
+        if t.str().trim().eq_ignore_ascii_case("AcDbBlockLookupParameter") {
+            *t = Tag::s(100, "AcDbBlockLookUpParameter");
+        }
+    }
 }
 
 /// One record written after an entity's own, at `index`: an INSERT's ATTRIB, then its SEQEND
@@ -216,19 +228,9 @@ pub const DWG_MAX_LINETYPE_ELEMENTS: usize = 255;
 /// version's (MULTILEADER from 2007), and its linetypes have at most
 /// [`DWG_MAX_LINETYPE_ELEMENTS`] elements.
 pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwritten) {
-    let (mut tags, kept, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true);
-    let mut unwritten = craft_dwg::Unwritten::new();
-    if dwg == Version::R2007 {
-        let omitted = legacy_visualstyles_kept(d, &kept);
-        if omitted != 0 {
-            let mut source = d.clone();
-            std::sync::Arc::make_mut(&mut source.foreign).objects.retain(|object| !legacy_visual_style(object));
-            tags = tags_for(&source, Version::R2000, dwg, false);
-            unwritten.insert("VISUALSTYLE".into(), omitted);
-        }
-    }
+    let (mut tags, _, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true);
     bridge_markers(&mut tags);
-    (craft_dxf::write_ascii(&tags), unwritten)
+    (craft_dxf::write_ascii(&tags), craft_dwg::Unwritten::new())
 }
 
 /// Version-specific DWG compatibility omissions, counted from the actual saved view.
@@ -243,6 +245,30 @@ pub fn dwg_compat_lost(d: &Drawing, version: Version) -> craft_dwg::Unwritten {
         }
     }
     lost
+}
+
+fn legacy_visualstyles_kept(d: &Drawing, kept: &std::collections::HashSet<cadcraft_doc::Handle>) -> usize {
+    d.foreign.objects.iter().filter(|object| kept.contains(&object.handle) && legacy_visual_style(object)).count()
+}
+
+/// The fixed-property VISUALSTYLE layout in the 2007/2010 DXF Reference has no 176/177
+/// property pairs. The bridge cannot faithfully save this layout as a 2007 DWG.
+fn legacy_visual_style(object: &cadcraft_doc::foreign::ForeignObject) -> bool {
+    if !object.kind.trim().eq_ignore_ascii_case("VISUALSTYLE") {
+        return false;
+    }
+    let mut properties = object.tags.iter().skip_while(|tag| tag.code != 100 || tag.value.trim() != "AcDbVisualStyle");
+    properties.next();
+    let mut fixed = false;
+    for tag in properties.take_while(|tag| tag.code != 100 && tag.code < 1000) {
+        if matches!(tag.code, 176 | 177) {
+            return false;
+        }
+        // The bridge's fixed-layout field list, so this count agrees with
+        // what the encoder omits at R2007.
+        fixed |= matches!(tag.code, 40..=44 | 62..=67 | 70..=79 | 90..=93 | 170 | 171 | 173..=175 | 290 | 291 | 421);
+    }
+    fixed
 }
 
 /// What a DWG keeps of `d` only in part, as notes for the user: one counting the linetypes with
@@ -261,28 +287,6 @@ pub fn dwg_notes(d: &Drawing) -> Vec<String> {
         1 => vec![format!("DWG: 1 linetype has more than {max} dash elements; only its first {max} were saved.")],
         n => vec![format!("DWG: {n} linetypes have more than {max} dash elements; only the first {max} of each were saved.")],
     }
-}
-
-fn legacy_visualstyles_kept(d: &Drawing, kept: &HashSet<cadcraft_doc::Handle>) -> usize {
-    d.foreign.objects.iter().filter(|object| kept.contains(&object.handle) && legacy_visual_style(object)).count()
-}
-
-/// The fixed-property VISUALSTYLE layout in the 2007/2010 DXF Reference has no 176/177
-/// property pairs. The bridge cannot faithfully save this layout as a 2007 DWG.
-fn legacy_visual_style(object: &cadcraft_doc::foreign::ForeignObject) -> bool {
-    if !object.kind.trim().eq_ignore_ascii_case("VISUALSTYLE") {
-        return false;
-    }
-    let mut properties = object.tags.iter().skip_while(|tag| tag.code != 100 || tag.value.trim() != "AcDbVisualStyle");
-    properties.next();
-    let mut fixed = false;
-    for tag in properties.take_while(|tag| tag.code != 100 && tag.code < 1000) {
-        if matches!(tag.code, 176 | 177) {
-            return false;
-        }
-        fixed |= matches!(tag.code, 40 | 71);
-    }
-    fixed
 }
 
 /// Proxy type names and lookup-parameter subclass names must match the bridge reader's spelling.
@@ -331,4 +335,23 @@ pub fn entity_groups(d: &Drawing, e: &Entity) -> (String, Vec<Tag>) {
     // Strings as AutoLISP sees them: `10^2`, not the file's `10^ 2`.
     crate::dxf_read::mtext_dxf::map_text_groups(&kind, &mut tags, crate::dxf_read::mtext_dxf::decode_line);
     (kind, tags)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dxf_object_records_spell_the_lookup_marker_autocads_way() {
+        let mut tags = vec![Tag::s(0, "BLOCKLOOKUPPARAMETER"), Tag::s(100, "AcDbBlockLookupParameter"), Tag::s(94, "0")];
+        capitalize_lookup_marker(&mut tags);
+        assert_eq!(tags[1].str().trim(), "AcDbBlockLookUpParameter", "the object-record marker AutoCAD requires");
+        // The action's marker is a different class and stays as it is, and a marker already
+        // spelled AutoCAD's way is left alone.
+        let mut action = vec![Tag::s(100, "AcDbBlockLookupAction")];
+        capitalize_lookup_marker(&mut action);
+        assert_eq!(action[0].str().trim(), "AcDbBlockLookupAction");
+        capitalize_lookup_marker(&mut tags);
+        assert_eq!(tags[1].str().trim(), "AcDbBlockLookUpParameter");
+    }
 }

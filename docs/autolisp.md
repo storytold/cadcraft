@@ -53,7 +53,8 @@ with a downloaded drawing does not run.
 Each drawing has its own variables and functions. A routine is one undo step, whatever commands
 it runs. A routine that waits for input (`getpoint`, `pause`) lets the window work meanwhile;
 Esc stops it with "Function cancelled", which `*error*` receives. A long loop runs a slice per
-frame, so the window stays live and Esc stops it too.
+frame, so the window stays live and Esc stops it too, also inside a function that `vl-sort`,
+`vl-remove-if`, `vl-remove-if-not`, `vl-member-if`, `vl-every` or `vl-some` calls.
 
 A script (SCRIPT, `cadcraft-cli run --script`, the control channel's and MCP's `script`) lets a
 routine it starts or answers run on to its end, or to the input it waits for, before it gives its
@@ -103,6 +104,10 @@ reached", malformed source is a reader error, and every built-in checks its argu
   LENGTHEN measures.
 - **Output and files:** `princ prin1 print prompt terpri alert open close read-line write-line
   read-char write-char findfile`
+- **Menus and status line:** `grtext` shows nothing (there is no status line or screen-menu box)
+  and returns its text. `menucmd` returns nil for menu actions, which have no menu to act on;
+  `"M=text"` returns the text, but a DIESEL expression (`$(...)`) is not evaluated yet: it returns
+  nil and says so on the command line.
 - **Files and folders:** `vl-file-copy` (never over an existing file; appends with its third
   argument) `vl-file-delete vl-file-rename vl-file-size vl-file-systime` (local time: 7 elements on Windows,
   8 with milliseconds elsewhere) `vl-file-directory-p vl-directory-files` (sorted) `vl-mkdir`. On the web, where there is no

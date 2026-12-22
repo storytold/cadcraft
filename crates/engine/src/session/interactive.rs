@@ -41,6 +41,19 @@ impl Session {
         blocks.keys().find(|k| *k == word).or_else(|| blocks.keys().find(|k| same(k))).cloned()
     }
 
+    /// The existing block `word` names, where its keys would be read as something else: a Greek
+    /// word ([`Session::greek_block_name`]), or a word with the Turkish İ or ı, as spelled or in
+    /// another ASCII case (PREVİOUS is that block, not Previous).
+    pub(super) fn layout_block_name(&self, word: &str) -> Option<String> {
+        self.greek_block_name(word).or_else(|| {
+            if !crate::keyboard::has_turkish_i(word) {
+                return None;
+            }
+            let blocks = &self.doc().ok()?.blocks;
+            blocks.keys().find(|k| *k == word).or_else(|| blocks.keys().find(|k| k.eq_ignore_ascii_case(word))).cloned()
+        })
+    }
+
     /// Launch a non-nested interactive state machine through the standard command-start checks
     /// (`enabled`, `refused_in_editor`, `commands_started`, `last_command`, `Guarded`, `feed`).
     /// As in [`Session::start`], the value of an expression the frames are working out answers
@@ -281,12 +294,23 @@ impl Session {
     /// command (as in AutoCAD) and points do nothing. A LISP routine waiting in a `get…`
     /// function takes the input instead; one paused in `command` carries on after it.
     pub fn input(&mut self, input: Input) -> Result<()> {
+        let typed = self.point_typed.take();
         self.lisp_settle_answer();
         self.inputs = self.inputs.wrapping_add(1);
         if self.lisp_input(input.clone()) {
             return Ok(());
         }
+        // A routine that gave the interface a frame in the middle of `command` (a slow argument)
+        // has the command it started running, and feeds it itself: a click or a typed token made
+        // meanwhile is not one of its inputs. Esc is, and stops the routine.
+        if self.lisp_busy() && self.running.is_some() && input != Input::Cancel {
+            return Ok(());
+        }
+        // How a typed point was typed travels with it to the command that gets it, and no further:
+        // not to a routine resumed afterwards, nor to a point a modifier builds from it.
+        self.feed_typed = typed;
         let r = self.input_to_command(input);
+        self.feed_typed = None;
         self.lisp_after_command_input();
         r
     }
@@ -303,11 +327,17 @@ impl Session {
                 {
                     return self.start_paste_table(&tsv, th);
                 }
+                if last == "pasteimage"
+                    && let Some(png) = self.last_paste_image.clone()
+                {
+                    return self.start_paste_image(&png);
+                }
                 return self.start(&last);
             }
             return Ok(());
         }
         if !self.point_mods.is_empty() {
+            self.feed_typed = None;
             return self.modifier_input(input);
         }
         // A deferred snap is only meaningful where the prompt resolves it; elsewhere it is the
@@ -341,6 +371,9 @@ impl Session {
         if !prompt.accept.select {
             return Ok(Some(input));
         }
+        // ERASE and EXPLODE take proxies too (see `select::ProxyPicking`). Set before a typed selection
+        // mode (`W`, `C`, `F`, ...) collects its points, which reach `select_mode_input` below.
+        let _proxies = select::ProxyPicking::allow(self.running.as_ref().is_some_and(|r| matches!(r.id.as_str(), "erase" | "explode")));
         if self.select_mode.is_some() {
             return self.select_mode_input(input);
         }
@@ -353,9 +386,10 @@ impl Session {
         // Latin keys. Only the lookup is: text that is no selection word (a block name at BEDIT's prompt,
         // which also takes a selection) reaches the command as typed. The name of an existing block at
         // a prompt that takes a name reaches it as stored, in whatever case it was typed: a block
-        // called Μ is that block there, not Multiple.
+        // called Μ is that block there, not Multiple. So does one whose name has the Turkish İ or ı,
+        // which also read as Latin keys: PREVİOUS is that block, not Previous.
         let block = match &input {
-            Input::Text(t) if prompt.accept.text => self.greek_block_name(t.trim()),
+            Input::Text(t) if prompt.accept.text => self.layout_block_name(t.trim()),
             _ => None,
         };
         let is_block = block.is_some();
@@ -387,6 +421,7 @@ impl Session {
             }
         }
         let space = self.space();
+
         match input {
             Input::Point(p) => {
                 let ap = self.pixel_size() * self.settings.pickbox.max(1.0) * 1.5;
@@ -482,7 +517,14 @@ impl Session {
             }
             Some(i) => {
                 if let Input::Point(p) = &i {
+                    // A typed displacement is a vector: LASTPOINT stays the point the typed text
+                    // names, as before.
+                    let typed = self.feed_typed.take();
+                    let p = &typed.map_or(*p, |(_, place)| place);
                     self.last_point = *p;
+                    if self.suspended.is_none() {
+                        self.last_point_vec = typed.map(|(v, place)| (place, v));
+                    }
                     self.last_point_z = (*p, self.point_z);
                     if let Some(b) = base.filter(|b| b.is_finite() && p.is_finite() && b.dist(*p) > 1e-12) {
                         self.last_segment = Some((b, *p));
@@ -853,7 +895,11 @@ impl Session {
     }
     /// The live parameters of the running array command ([`Interactive::array_live`]).
     pub fn array_live(&self) -> Option<crate::ArrayLive> {
-        self.running.as_ref().and_then(|r| r.machine.array_live())
+        let r = self.running.as_ref()?;
+        if !r.machine.array_alive(self) {
+            return None;
+        }
+        r.machine.array_live_in(self)
     }
 
     /// Change the running array's live parameters. With no array running this does nothing; an

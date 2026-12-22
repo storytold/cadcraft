@@ -1,6 +1,6 @@
 use super::break_join::{join, join_makes_circle};
 use super::explode::explode;
-use super::transform::{at_elevation, erase, scale_entities, transform_entities};
+use super::transform::{at_elevation, erase, say_skipped, scale_entities, transform_entities, transform_entities_quiet};
 use super::{
     Accept, EngineError, EntityKind, Handle, Input, Interactive, Mat3, Prompt, Result, SelOutcome, SelectPhase, Session, Step, Vec2, line,
     mirror_entities, mirror_kind, number,
@@ -38,6 +38,10 @@ pub(super) struct SelectThen {
     sel: SelectPhase,
     objs: Vec<Handle>,
     pts: Vec<Vec2>,
+    /// The base point taken as a displacement (Enter at the second point prompt), worked out when
+    /// the base point was entered: typed text is a vector, anything else the point itself. Kept
+    /// here because a later point, or an Undo of a placement, changes what the session remembers.
+    base_displacement: Option<Vec2>,
     reference: bool,
     /// ROTATE Reference: the reference angle (radians), once known.
     ref_angle: Option<f64>,
@@ -74,6 +78,7 @@ impl SelectThen {
             sel: SelectPhase::default(),
             objs: Vec::new(),
             pts: Vec::new(),
+            base_displacement: None,
             reference: false,
             ref_angle: None,
             ref_points: false,
@@ -274,9 +279,10 @@ impl SelectThen {
                 let p = if let Input::Point(p) = i { p } else { base };
                 let step = if fit { (p - base) * (1.0 / f64::from(n - 1)) } else { p - base };
                 self.copy_array = CopyArray::Off;
+                say_skipped(s, &self.objs);
                 let mut made = Vec::new();
                 for k in 1..n {
-                    match transform_entities(s, &self.objs, &Mat3::translate(step * f64::from(k)), true) {
+                    match transform_entities_quiet(s, &self.objs, &Mat3::translate(step * f64::from(k)), true) {
                         Ok(hs) => made.extend(hs),
                         Err(e) => {
                             // The items made so far are a placement Undo takes back.
@@ -306,7 +312,8 @@ impl SelectThen {
             (CopyArray::Off, Input::Keyword(kw)) if kw == "Exit" => return self.copy_done(s),
             (CopyArray::Off, Input::Enter) if !self.copies.is_empty() => return self.copy_done(s),
             (CopyArray::Off, Input::Enter) => {
-                transform_entities(s, &self.objs, &Mat3::translate(base), true)?;
+                let d = self.base_displacement.unwrap_or(base);
+                transform_entities(s, &self.objs, &Mat3::translate(d), true)?;
                 return self.copy_done(s);
             }
             (CopyArray::Off, Input::Point(p)) => transform_entities(s, &self.objs, &Mat3::translate(p - base), true)?,
@@ -671,7 +678,8 @@ impl Interactive for SelectThen {
     }
     fn prompt(&self, s: &Session) -> Prompt {
         if !self.sel.done {
-            return self.sel.prompt();
+            // EXPLODE can take every proxy of the drawing at once.
+            return if self.op == Op::Explode { self.sel.prompt().kw(&["PRoxies"]) } else { self.sel.prompt() };
         }
         if self.ask_erase {
             return Prompt::new("Erase source objects?", Accept::TEXT).kw(&["Yes", "No"]).default("No");
@@ -721,6 +729,12 @@ impl Interactive for SelectThen {
     /// Advance the selected transform command, applying MIRROR fill policy at commit.
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if !self.sel.done {
+            if self.op == Op::Explode && matches!(&i, Input::Keyword(k) if k == "PRoxies") {
+                let n = super::explode::explode_proxies(s, super::explode::ProxyAs::Objects)?;
+                s.set_selection(Vec::new());
+                s.echo(format!("{n} proxy objects exploded."));
+                return Ok(Step::Done);
+            }
             match self.sel.feed(s, &i)? {
                 SelOutcome::More => return Ok(Step::Continue),
                 SelOutcome::Empty => return Ok(Step::Done),
@@ -778,6 +792,7 @@ impl Interactive for SelectThen {
                 Ok(Step::Continue)
             }
             (_, 0, Input::Point(p)) => {
+                self.base_displacement = Some(s.first_point_as_displacement(p));
                 self.pts.push(p);
                 Ok(Step::Continue)
             }
@@ -788,7 +803,7 @@ impl Interactive for SelectThen {
                 Ok(Step::Done)
             }
             (Op::Move, 1, Input::Enter) => {
-                let d = self.pts[0];
+                let d = self.base_displacement.unwrap_or(self.pts[0]);
                 transform_entities(s, &self.objs, &Mat3::translate(d), false)?;
                 s.set_selection(Vec::new());
                 Ok(Step::Done)
@@ -935,7 +950,7 @@ impl Interactive for DisplaceM {
     }
     fn prompt(&self, s: &Session) -> Prompt {
         if self.displacement {
-            return Prompt::new("Specify displacement", Accept::POINT).default("0,0");
+            return Prompt::new("Specify displacement", Accept::POINT).default("0,0").displacement();
         }
         if self.ask_mode {
             let current = if s.settings.copymode { "Single" } else { "Multiple" };
