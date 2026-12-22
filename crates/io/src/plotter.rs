@@ -693,7 +693,7 @@ mod tests {
             let clip = points("<clipPath");
             assert!(Bounds2::new(lo, hi).corners().iter().all(|c| clip.iter().any(|p| near(*p, *c))), "inch={inch}, twist={twist}: {clip:?}");
             let id = svg.split("<clipPath id=\"").nth(1).unwrap().split('"').next().unwrap();
-            let group = svg.split(&format!("<g clip-path=\"url(#{id})\">")).nth(1).expect("a group uses the clip");
+            let group = svg.split(&format!("<g clip-path=\"url(#{id})\">")).nth(1).expect("a group uses the clip").split("</g>").next().unwrap();
             assert!(group.contains("<polyline"), "the line is inside the clipped group: {svg}");
         }
     }
