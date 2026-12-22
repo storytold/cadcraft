@@ -119,10 +119,20 @@ impl Session {
     /// waiting `*error*` handler and its command. An idle selection window belongs to the drawing
     /// it started in too.
     pub(crate) fn end_running(&mut self) {
+        self.end_running_with(false);
+    }
+
+    /// [`Self::end_running`] for close and switch, which also clear an idle selection as
+    /// [`Session::cancel`] does when it has no command to cancel.
+    pub(crate) fn end_running_for_close(&mut self) {
+        self.end_running_with(true);
+    }
+
+    fn end_running_with(&mut self, clear_idle_selection: bool) {
         let held_prompt = self.lisp_holds_prompt();
         if self.running.is_some() || (self.lisp_waiting() && !held_prompt) {
             self.cancel();
-        } else {
+        } else if clear_idle_selection {
             self.set_selection(Vec::new());
         }
         self.pending_window = None;
