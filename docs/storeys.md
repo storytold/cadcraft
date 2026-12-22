@@ -1,14 +1,26 @@
-# Storeys and the blueprint
+# Blueprints and storeys
 
-Drawings often come as a stack: the floors of a building, the versions of a product (last
-year's model beneath, this year's drawn over it), variants of one layout, or simply levels where
-material is kept that is needed now and then. CADCraft keeps such a stack apart as **storeys**,
-the way architectural CAD does with floors, without a building model: everything stays 2D
-drafting. Any storey can lie beneath the one being drawn as a **blueprint**, to trace over and
-snap to.
+Lay another drawing or sketch beneath the one you are working on, snap to it and trace it,
+without changing it. That is the **blueprint**: last year's version of a product under this
+year's, a concept sketch under the clean drawing, one variant of a layout under the next, the
+floor below under the floor you are drawing.
 
-The name comes from buildings; nothing else is assumed. A storey is a level of the drawing,
-whatever it holds.
+A drawing that uses this is a stack of levels, called **storeys** in the commands (the way
+architectural CAD does it with floors). The name comes from buildings; nothing else is assumed,
+there is no building model, and everything stays 2D drafting. A storey is a level of the drawing,
+whatever it holds. The interface says "Blueprints" and "Level" unless you choose the building
+words (Options ▸ Blueprints).
+
+A drawing has no storeys until you ask for them, and without them nothing looks or works
+differently.
+
+## Quick start
+
+- **Format ▸ Blueprints ▸ Import Drawing as Blueprint** asks for a DXF or DWG file and lays it
+  beneath the open drawing, at its own coordinates. Everything drawn so far stays where it is, on
+  a level called "Drawing"; the file is a level below it.
+- Or start from what is open: **Window ▸ Blueprints Palette**, then **Levels from Setup** or
+  **New Level**.
 
 ## Two independent switches: layers and storeys
 
@@ -29,9 +41,9 @@ Which storey is the blueprint lasts for the session; it is not saved.
 
 ## Working with storeys
 
-The **Storeys** palette (docked between Layers and Properties; Window ▸ Storeys Palette brings it
-back) lists the storeys from top to bottom, each with its **number**: the start storey is 0, the
-storeys above it count 1, 2, 3, those below -1, -2. A name is yours ("2.OG", "Roof",
+The storeys palette is not part of the default layout: Window ▸ Blueprints Palette (Storeys
+Palette with the building words) opens it between Layers and Properties. It lists the storeys from top to bottom, each with its **number**: the start storey is 0, the
+storeys above it count 1, 2, 3, those below -1, -2. A name is yours ("Floor 2", "Roof",
 "Version 2019"); the number is not, it follows the order.
 
 - **Click** a storey to go to it.
@@ -40,29 +52,31 @@ storeys above it count 1, 2, 3, those below -1, -2. A name is yours ("2.OG", "Ro
   another storey to show that one instead, or on the lit one to hide it.
 - **Right-click** a storey: go to it, show or hide it as the blueprint, make it the start storey,
   rename it, add a storey above or below it (named at once), move it up or down, delete it.
-- **Settings…** opens the storey settings (Options ▸ Storeys), with the blueprint colours for a dark
+- **Import Drawing as Blueprint** asks for a drawing file and lays it beneath.
+- **Settings…** opens the settings (Options ▸ Blueprints), with the blueprint colours for a dark
   and a light drawing area.
 
 Wherever a storey is asked for by name, its number works too (`STOREY` then `-1`).
 
 ### Start setup
 
-Options ▸ Storeys holds the **start setup**: the storeys a new drawing starts with, top first,
-and the start storey among them. A new drawing opens on its start storey; a drawing without
-storeys (an old one, another office's) gets the setup when it is opened, everything in it on the
-start storey; a drawing with storeys opens on its own start storey. Two setups are ready:
+Options ▸ Blueprints holds the **start setup**: a list of storeys, top first, and the start storey
+among them. Two are ready:
 
 | Setup | Storeys (top first) | Start (0) |
 |---|---|---|
-| Building | DG, 2.OG, 1.OG, EG, 1.UG, 2.UG | EG |
-| Neutral | Drawing 2, Drawing 1, Drawing, Blueprint 1, Blueprint 2, Blueprint 3 | Drawing |
+| Neutral (default) | Drawing 2, Drawing 1, Drawing, Blueprint 1, Blueprint 2, Blueprint 3 | Drawing |
+| Building | Roof, Floor 2, Floor 1, Ground Floor, Basement 1, Basement 2 | Ground Floor |
 
-Clear "New drawings, and opened drawings without storeys, get these storeys" to work without storeys unless you make them. "Apply to
-This Drawing" gives the open drawing the setup when it has no storeys yet.
+"Apply to This Drawing" gives the open drawing the setup when it has no storeys yet, everything in
+it on the start storey. If every drawing of yours is a stack, tick "New drawings, and opened
+drawings without levels, get these levels" (off by default): a new drawing then opens on its start
+storey, and a drawing without storeys gets the setup when it is opened. A drawing that has storeys
+always opens on its own start storey.
 
 **Shortcuts are yours**, like every command's: Storey Above (Ctrl+PageUp), Storey Below
 (Ctrl+PageDown), Blueprint On/Off (Ctrl+Shift+G) and Choose Blueprint… (Ctrl+G) come with one, Go
-to Storey… has none. Change them in Tools ▸ Customize ▸ Keyboard Shortcuts… (Options ▸ Storeys
+to Storey… has none. Change them in Tools ▸ Customize ▸ Keyboard Shortcuts… (Options ▸ Blueprints
 has a button for it); a key you give a storey command wins over another command's, and the
 dialog says which command lost it. On the number keys, for instance: Ctrl+4 go to storey, Ctrl+5
 down, Ctrl+6 up, Ctrl+7 choose blueprint, Ctrl+0 blueprint on/off.
@@ -74,14 +88,14 @@ Blueprint on/off works while a command runs.
 | `storey.new {name, below?, current?}` | A new storey above (or below) the current one. **The first storey takes everything drawn so far.** |
 | `storey.current {name}`, `storey.up`, `storey.down` | Go to a storey (by name or number; the selection is cleared) |
 | `storey.home {name}` | The start storey: number 0, the drawing opens on it |
-| `storey.template {names?, start?}` | Storeys for a drawing without them (default: the start setup), everything on the start storey |
+| `storey.template {names?, start?}` | Storeys for a drawing without them (default: the setup new drawings get, else Neutral), everything on the start storey |
 | `storey.ghost {name \| null, color?: "#rrggbb"}` | The blueprint and its colour |
 | `storey.ghost.toggle`, `storey.ghost.up`, `storey.ghost.down` | Blueprint off and on again (the last one, else the storey below); the next storey up or down as the blueprint |
 | `storey.rename {name, newName}`, `storey.order {name, index}` | Rename, reorder (index 0 is the bottom) |
 | `storey.delete {name}` | Delete an empty storey; deleting the last one turns storeys off |
 | `STOREYCOPY {handles?, to: name \| [names]}` | Copy objects to other storeys, in place |
 | `STOREYMOVE {handles?, to}` | Move objects to another storey |
-| `storey.import {file, name?, ghost?}` | Another office's plan (DXF/DWG) as a new storey at its own coordinates, with its own layers, shown as the ghost |
+| `storey.import {file, name?, ghost?}` | Another office's plan (DXF/DWG) as a new storey at its own coordinates, with its own layers, shown as the ghost. In a drawing without storeys, what is drawn becomes the start storey "Drawing", the plan the one beneath it |
 
 Undo takes back edits, never the storey you are looking at.
 

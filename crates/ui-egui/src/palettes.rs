@@ -370,8 +370,6 @@ pub fn right_palettes(app: &mut CadApp, ui: &mut egui::Ui) {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 layers_section(app, ui);
                 ui.add_space(8.0);
-                crate::storeys::storeys_section(app, ui);
-                ui.add_space(8.0);
                 properties_section(app, ui);
             });
         });

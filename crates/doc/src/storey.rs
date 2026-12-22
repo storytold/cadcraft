@@ -63,18 +63,25 @@ pub struct StoreyTemplate {
 }
 
 impl Default for StoreyTemplate {
-    /// A building: roof, two upper floors, the ground floor (the start, number 0), two basements.
+    /// The neutral stack ([`StoreyTemplate::blueprints`]).
     fn default() -> Self {
-        StoreyTemplate { names: ["DG", "2.OG", "1.OG", "EG", "1.UG", "2.UG"].map(String::from).to_vec(), start: "EG".into() }
+        Self::blueprints()
     }
 }
 
 impl StoreyTemplate {
-    /// Other stacks than buildings: the drawing (number 0), drawings above it, blueprints beneath.
+    /// Any stack: the drawing (the start, number 0), drawings above it, blueprints beneath.
     pub fn blueprints() -> Self {
         StoreyTemplate {
             names: ["Drawing 2", "Drawing 1", "Drawing", "Blueprint 1", "Blueprint 2", "Blueprint 3"].map(String::from).to_vec(),
             start: "Drawing".into(),
+        }
+    }
+    /// A building: roof, two upper floors, the ground floor (the start, number 0), two basements.
+    pub fn building() -> Self {
+        StoreyTemplate {
+            names: ["Roof", "Floor 2", "Floor 1", "Ground Floor", "Basement 1", "Basement 2"].map(String::from).to_vec(),
+            start: "Ground Floor".into(),
         }
     }
 }
@@ -607,16 +614,16 @@ mod tests {
     #[test]
     fn numbers_count_from_the_start_storey() {
         let mut d = Drawing::new_metric();
-        assert!(d.apply_storey_template(&StoreyTemplate::default()));
+        assert!(d.apply_storey_template(&StoreyTemplate::building()));
         let st = &d.storeys;
         let num = |name: &str| st.by_name(name).and_then(|x| st.number(x.id));
-        assert_eq!(num("EG"), Some(0));
-        assert_eq!(num("DG"), Some(3));
-        assert_eq!(num("2.UG"), Some(-2));
+        assert_eq!(num("Ground Floor"), Some(0));
+        assert_eq!(num("Roof"), Some(3));
+        assert_eq!(num("Basement 2"), Some(-2));
         assert_eq!(st.current, st.home, "a new drawing is on its start storey");
-        assert_eq!(st.find("-1").map(|x| x.name.as_str()), Some("1.UG"));
-        assert_eq!(st.find("0").map(|x| x.name.as_str()), Some("EG"));
-        assert_eq!(st.find("1.og").map(|x| x.name.as_str()), Some("1.OG"), "a name wins over a number");
+        assert_eq!(st.find("-1").map(|x| x.name.as_str()), Some("Basement 1"));
+        assert_eq!(st.find("0").map(|x| x.name.as_str()), Some("Ground Floor"));
+        assert_eq!(st.find("floor 1").map(|x| x.name.as_str()), Some("Floor 1"), "a name wins over a number");
         assert!(st.find("7").is_none());
         assert!(!d.apply_storey_template(&StoreyTemplate::blueprints()), "only on a drawing without storeys");
     }
@@ -624,8 +631,8 @@ mod tests {
     #[test]
     fn a_drawing_opens_on_its_start_storey() {
         let mut d = Drawing::new_metric();
-        d.apply_storey_template(&StoreyTemplate::default());
-        d.storeys.current = d.storeys.by_name("DG").map_or(0, |x| x.id);
+        d.apply_storey_template(&StoreyTemplate::building());
+        d.storeys.current = d.storeys.by_name("Roof").map_or(0, |x| x.id);
         d.ghost_storey = Some(d.storeys.home);
         d.go_home();
         assert_eq!(d.storeys.current, d.storeys.home);

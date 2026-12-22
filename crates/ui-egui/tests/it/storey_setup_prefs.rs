@@ -7,13 +7,13 @@ use cadcraft_ui_egui::{CadApp, Services};
 
 fn changed() -> StoreySetup {
     StoreySetup {
-        auto: false,
-        template: cadcraft_doc::StoreyTemplate::blueprints(),
+        auto: true,
+        template: cadcraft_doc::StoreyTemplate::building(),
         blueprint_dark: [1, 2, 3],
         blueprint_light: [4, 5, 6],
         blueprint_hatches: false,
         blueprint_per_storey: false,
-        naming: Naming::Blueprints,
+        naming: Naming::Storeys,
     }
 }
 
@@ -26,7 +26,7 @@ fn the_storey_setup_is_kept_across_restarts() {
     b.load_prefs(&a.prefs_json());
     assert_eq!(b.ui.storey_setup, changed());
     // A malformed value keeps what is there.
-    b.load_prefs(r#"{"storeySetup": "Blueprints"}"#);
+    b.load_prefs(r#"{"storeySetup": "Storeys"}"#);
     assert_eq!(b.ui.storey_setup, changed());
 }
 

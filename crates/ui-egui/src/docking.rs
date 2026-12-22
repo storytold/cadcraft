@@ -36,10 +36,19 @@ pub enum Panel {
 }
 
 impl Panel {
-    pub const ALL: &[Self] = &[Self::Canvas, Self::ToolSets, Self::Layers, Self::Storeys, Self::Properties, Self::ExternalRefs];
+    pub const ALL: &[Self] = &[Self::Canvas, Self::ToolSets, Self::Layers, Self::Properties, Self::ExternalRefs];
     /// Every panel, the ones opened on request included.
-    const EVERY: [Self; 9] =
-        [Self::Canvas, Self::ToolSets, Self::QuickCalc, Self::Layers, Self::Properties, Self::ExternalRefs, Self::Blocks, Self::PlotStyles, Self::Storeys];
+    const EVERY: [Self; 9] = [
+        Self::Canvas,
+        Self::ToolSets,
+        Self::QuickCalc,
+        Self::Layers,
+        Self::Properties,
+        Self::ExternalRefs,
+        Self::Blocks,
+        Self::PlotStyles,
+        Self::Storeys,
+    ];
     pub fn id(self) -> &'static str {
         match self {
             Self::Canvas => "canvas",
@@ -83,7 +92,7 @@ impl Panel {
         }
     }
     /// Palettes outside the default arrangement, opened on request (QUICKCALC).
-    pub const ON_DEMAND: &[Self] = &[Self::QuickCalc, Self::Blocks, Self::PlotStyles];
+    pub const ON_DEMAND: &[Self] = &[Self::QuickCalc, Self::Blocks, Self::PlotStyles, Self::Storeys];
 }
 
 /// The drawing view never moves, floats, closes or takes tabs; palettes dock beside it.
@@ -108,8 +117,8 @@ pub const TOOL_SETS_WIDTH: f32 = 220.0;
 pub const PALETTES_WIDTH: f32 = 300.0;
 /// Layers' body height above Properties in a dock column.
 const LAYERS_HEIGHT: f32 = 280.0;
-/// The Storeys palette's body height, between Layers and Properties: small enough that Layers
-/// keeps its own height in a short window (more storeys scroll).
+/// The Storeys palette's body height when it is opened between Layers and Properties: small enough
+/// that Layers keeps its own height in a short window (more storeys scroll).
 const STOREYS_HEIGHT: f32 = 150.0;
 
 fn dock(side: DockEdge, width: f32, groups: &[Panel]) -> Node<Panel> {
@@ -117,7 +126,7 @@ fn dock(side: DockEdge, width: f32, groups: &[Panel]) -> Node<Panel> {
     Node::dock(side, vec![Column::new(groups).with_width(width)])
 }
 
-/// Tool Sets in the left dock, the drawing, and Layers, Storeys and Properties in the right dock.
+/// Tool Sets in the left dock, the drawing, and Layers above Properties in the right dock.
 pub fn default_workspace() -> Workspace {
     Workspace::new(Layout::new(
         Some(Node::split(
@@ -128,7 +137,7 @@ pub fn default_workspace() -> Workspace {
                 Axis::X,
                 SplitSize::FixedSecond(PALETTES_WIDTH),
                 tabs(Panel::Canvas),
-                dock(DockEdge::End, PALETTES_WIDTH, &[Panel::Layers, Panel::Storeys, Panel::Properties]),
+                dock(DockEdge::End, PALETTES_WIDTH, &[Panel::Layers, Panel::Properties]),
             ),
         )),
         Vec::new(),
@@ -176,9 +185,9 @@ fn home_anchor(layout: &Layout<Panel>, panel: Panel) -> Option<(Panel, bool)> {
         Panel::ExternalRefs => &[(Panel::Properties, true), (Panel::Layers, true)],
         Panel::QuickCalc => &[(Panel::ExternalRefs, true), (Panel::Properties, true), (Panel::Layers, true)],
         Panel::Blocks => &[(Panel::QuickCalc, true), (Panel::ExternalRefs, true), (Panel::Properties, true), (Panel::Layers, true)],
-        Panel::PlotStyles => &[(Panel::ExternalRefs, true), (Panel::Properties, true), (Panel::Layers, true)],
         // Storeys below Layers, above Properties.
         Panel::Storeys => &[(Panel::Layers, true), (Panel::Properties, false), (Panel::ExternalRefs, false)],
+        Panel::PlotStyles => &[(Panel::ExternalRefs, true), (Panel::Properties, true), (Panel::Layers, true)],
     };
     if let Some(found) = neighbours.iter().copied().find(|(neighbour, _)| docked(layout, *neighbour)) {
         return Some(found);
@@ -444,38 +453,18 @@ fn sync(workspace: &mut Workspace, app: &crate::CadApp) -> Result<(), String> {
     set_visible(workspace, Panel::ToolSets, app.ui.show_toolsets)?;
     if !app.ui.show_palettes {
         set_visible(workspace, Panel::Layers, false)?;
-        set_visible(workspace, Panel::Storeys, false)?;
         set_visible(workspace, Panel::Properties, false)?;
-    } else if ![Panel::Layers, Panel::Storeys, Panel::Properties].iter().any(|p| workspace.layout().contains(p)) {
+    } else if !workspace.layout().contains(&Panel::Layers) && !workspace.layout().contains(&Panel::Properties) {
         // Reopen the palette that closed last before the one recorded beside it.
         set_visible(workspace, Panel::Properties, true)?;
-        set_visible(workspace, Panel::Storeys, true)?;
         set_visible(workspace, Panel::Layers, true)?;
     }
-    add_storeys(workspace);
     Ok(())
-}
-
-/// A layout saved before the Storeys palette existed gets it once, below Layers (in the same
-/// dock column). One the user closed stays closed: it is among the hidden panels then.
-fn add_storeys(workspace: &mut Workspace) {
-    if workspace.layout().contains(&Panel::Storeys) || workspace.hidden().iter().any(|(p, _)| *p == Panel::Storeys) {
-        return;
-    }
-    if ![Panel::Layers, Panel::Properties].iter().any(|p| workspace.layout().contains(p)) {
-        return;
-    }
-    // Where a panel that was never placed opens (beside its docked neighbour, `home_anchor`).
-    let mut next = workspace.clone();
-    if reveal_panel(&mut next, Panel::Storeys).is_ok() && validate(&next).is_ok() {
-        *workspace = next;
-    }
 }
 
 fn publish_visibility(app: &mut crate::CadApp, workspace: &Workspace) {
     app.ui.show_toolsets = workspace.layout().contains(&Panel::ToolSets);
-    // Any of the palettes open counts: a Storeys palette left alone stays.
-    app.ui.show_palettes = [Panel::Layers, Panel::Storeys, Panel::Properties].iter().any(|p| workspace.layout().contains(p));
+    app.ui.show_palettes = workspace.layout().contains(&Panel::Layers) || workspace.layout().contains(&Panel::Properties);
 }
 
 pub fn command(app: &mut crate::CadApp, reset: bool, params: &Value) -> Result<Value, String> {

@@ -189,6 +189,11 @@ fn route_ui_subsystems(app: &mut CadApp, id: &str, params: &Value) -> Option<Res
     if matches!(id, "ui.dock" | "ui.dock.reset") {
         return Some(crate::docking::command(app, id == "ui.dock.reset", params));
     }
+    if params.is_null()
+        && let Some(r) = crate::storeys::route(app, id)
+    {
+        return Some(r);
+    }
     if matches!(id, "ui.panel.properties" | "ui.panel.layers" | "ui.panel.storeys") {
         let panel = id.trim_start_matches("ui.panel.");
         return Some(crate::docking::command(app, false, &json!({"operation":"open", "panel":panel})));

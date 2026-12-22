@@ -67,7 +67,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("storey.home", "Start Storey", run_home)
             .params("{name} — number 0: the storeys above count up from it, those below down; the drawing opens on it"),
         CommandSpec::new("storey.template", "Storeys from Setup", run_template)
-            .params("{names?: [top to bottom], start?} (default: the user's storey setup) — a drawing without storeys gets them, everything drawn on the start storey"),
+            .params("{names?: [top to bottom], start?} (default: the setup new drawings get, else Drawing over blueprints) — a drawing without storeys gets them, everything drawn on the start storey"),
         CommandSpec::new("storey.delete", "Delete Storey", run_delete)
             .params("{name} (only an empty storey; deleting the last one turns storeys off)"),
         CommandSpec::new("storey.order", "Reorder Storey", run_order).params("{name, index} (0 = bottom)"),
@@ -75,12 +75,11 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("storey.up", "Storey Above", |s, _| step(s, 1)).menu(&["Format", "Storeys", "Storey Above"]).key("Cmd+PageUp").noundo(),
         CommandSpec::new("storey.down", "Storey Below", |s, _| step(s, -1)).menu(&["Format", "Storeys", "Storey Below"]).key("Cmd+PageDown").noundo(),
         CommandSpec::new("storey.ghost", "Blueprint", run_ghost)
-            .menu(&["Format", "Storeys", "Blueprint"])
             .params("{name|null (off), color?: \"#rrggbb\"} — shown beneath the current storey, snappable only")
             .noundo(),
         CommandSpec::new("storey.import", "Import Plan as Storey", run_import)
             .menu(&["Format", "Storeys", "Import Plan as Storey"])
-            .params("{file: DXF/DWG path, name? (default: the file name), ghost?: bool (default true)} — a new storey (above the current one) holding the file's model space at its own coordinates, its layers as they are; shown as the ghost"),
+            .params("{file: DXF/DWG path, name? (default: the file name), ghost?: bool (default true)} — a new storey (above the current one; in a drawing without storeys, beneath everything drawn so far) holding the file's model space at its own coordinates, its layers as they are; shown as the ghost"),
         CommandSpec::new("storey.ghost.toggle", "Blueprint On/Off", run_ghost_toggle)
             .menu(&["Format", "Storeys", "Blueprint On/Off"])
             .key("Cmd+Shift+G")
@@ -529,12 +528,17 @@ fn run_import(s: &mut Session, p: &Value) -> Result<Value> {
         .ok_or_else(|| bad("storey.import", "`file` (a DXF or DWG path) is required"))?;
     let stem = file.rsplit(['/', '\\']).next().unwrap_or(file);
     let stem = stem.rsplit_once('.').map_or(stem, |(a, _)| a).to_string();
-    let name = check_name("storey.import", str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()).unwrap_or(&stem))?;
+    let name = match str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()) {
+        Some(n) => check_name("storey.import", n)?,
+        // Named after the file; the same plan (or its next version) once more is "Plan 2".
+        None => {
+            let stem = check_name("storey.import", &stem)?;
+            let st = storeys(s)?;
+            let numbered = (2..=cadcraft_doc::MAX_STOREYS + 1).map(|n| format!("{stem} {n}"));
+            std::iter::once(stem.clone()).chain(numbered).find(|n| st.by_name(n).is_none()).unwrap_or(stem)
+        }
+    };
     let ghost = bool_or(p, "ghost", true);
-    let first = !storeys(s)?.active();
-    if first {
-        return Err(bad("storey.import", "make the drawing's first storey (STOREY New) before importing a plan as another one"));
-    }
     // Everything below changes the drawing in several steps; a failure anywhere puts it back whole.
     let snapshot = s.state()?.doc.clone();
     let r = import_into(s, file, &name, ghost, &snapshot);
@@ -545,8 +549,16 @@ fn run_import(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn import_into(s: &mut Session, file: &str, name: &str, ghost: bool, before: &Drawing) -> Result<Value> {
-    let previous = before.storeys.current;
-    run_new(s, &json!({ "name": name, "current": true }))?;
+    // A drawing without storeys becomes the first one itself: the start storey, the plan beneath it.
+    let first = !before.storeys.active();
+    if first {
+        let own = if cadcraft_doc::same_storey_name(name, "Drawing") { "Drawing 1" } else { "Drawing" };
+        run_new(s, &json!({ "name": own }))?;
+        let d = s.doc_mut()?;
+        d.storeys.home = d.storeys.current;
+    }
+    let previous = storeys(s)?.current;
+    run_new(s, &json!({ "name": name, "current": true, "below": first }))?;
     let id = storeys(s)?.current;
     // The file's model space, exploded, at its own coordinates (block point 0,0 at 0,0), through a
     // block of a name no drawing uses (a file named like one of this drawing's blocks must not

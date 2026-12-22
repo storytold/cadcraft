@@ -640,10 +640,27 @@ fn ghost_steps_past_the_current_storey() {
 
 // ---------------- start setup and numbers ----------------
 
+/// A building's setup with names of its own.
+fn floors() -> cadcraft_doc::StoreyTemplate {
+    cadcraft_doc::StoreyTemplate { names: ["DG", "2.OG", "1.OG", "EG", "1.UG", "2.UG"].map(String::from).to_vec(), start: "EG".into() }
+}
+
+#[test]
+fn a_session_without_a_setup_gives_no_drawing_storeys() {
+    let mut s = Session::new();
+    s.execute("new", &json!({ "metric": true })).unwrap();
+    assert!(!s.doc().unwrap().storeys.active());
+    s.open_drawing(cadcraft_doc::Drawing::new_metric(), "plain", None);
+    line(&mut s, [0.0, 0.0], [1.0, 0.0]);
+    let d = s.doc().unwrap();
+    assert!(!d.storeys.active());
+    assert!(d.model.iter().all(|e| e.common.xdata.is_empty()), "nothing is written to the objects either");
+}
+
 #[test]
 fn new_and_foreign_drawings_get_the_setup_on_the_start_storey() {
     let mut s = Session::new();
-    s.storey_template = Some(cadcraft_doc::StoreyTemplate::default());
+    s.storey_template = Some(floors());
     s.execute("new", &json!({ "metric": true })).unwrap();
     let d = s.doc().unwrap();
     assert_eq!(d.storeys.list.len(), 6);
@@ -667,7 +684,7 @@ fn new_and_foreign_drawings_get_the_setup_on_the_start_storey() {
 #[test]
 fn own_drawings_open_on_their_start_storey() {
     let mut s0 = Session::new();
-    s0.storey_template = Some(cadcraft_doc::StoreyTemplate::default());
+    s0.storey_template = Some(floors());
     s0.execute("new", &json!({})).unwrap();
     s0.execute("storey.current", &json!({ "name": "2" })).unwrap();
     assert_eq!(s0.doc().unwrap().storeys.current_storey().map(|x| x.name.as_str()), Some("2.OG"), "by number");
@@ -792,7 +809,7 @@ fn a_raster_image_on_the_blueprint_shows_in_the_ghost_colour() {
 #[test]
 fn each_storey_brings_back_its_own_blueprint() {
     let mut s = Session::new();
-    s.storey_template = Some(cadcraft_doc::StoreyTemplate::default());
+    s.storey_template = Some(floors());
     s.execute("new", &json!({})).unwrap();
     let ghost = |s: &Session| s.doc().unwrap().ghost_storey.and_then(|g| s.doc().unwrap().storeys.get(g)).map(|g| g.name.clone());
     s.execute("storey.current", &json!({ "name": "2.OG" })).unwrap();

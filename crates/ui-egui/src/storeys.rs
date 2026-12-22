@@ -1,5 +1,5 @@
-//! Storeys in the interface: the storey navigator in the Layers palette, the storey and blueprint
-//! choosers, and the storey setup in Options.
+//! Storeys in the interface: the Storeys palette (the storey navigator, opened on request), the
+//! storey and blueprint choosers, and the storey setup in Options.
 //!
 //! The navigator lists the storeys top to bottom. A click goes to a storey; the blueprint mark in
 //! front of a storey shows (and switches) the one drawn beneath the current storey; a right-click
@@ -24,13 +24,13 @@ use crate::theme::Tokens;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Naming {
-    #[default]
     Storeys,
+    #[default]
     Blueprints,
 }
 
 thread_local! {
-    static NAMING: std::cell::Cell<Naming> = const { std::cell::Cell::new(Naming::Storeys) };
+    static NAMING: std::cell::Cell<Naming> = const { std::cell::Cell::new(Naming::Blueprints) };
 }
 
 /// The words for storeys and their blueprint-stack counterparts. "Blueprint" itself already names
@@ -53,7 +53,7 @@ pub(crate) const TERMS: &[(&str, &str)] = &[
     ("Move to Storey...", "Move to Level..."),
     ("Delete Storey", "Delete Level"),
     ("Set as Start Storey", "Set as Start Level"),
-    ("Import Plan as Storey", "Import Plan as Level"),
+    ("Import Plan as Storey", "Import Drawing as Blueprint"),
     ("Storeys from Setup", "Levels from Setup"),
     ("Blueprint Storey Above", "Blueprint Level Above"),
     ("Blueprint Storey Below", "Blueprint Level Below"),
@@ -118,13 +118,14 @@ impl Default for StoreySetup {
     fn default() -> Self {
         let c = cadcraft_doc::DEFAULT_GHOST_COLOR;
         StoreySetup {
-            auto: true,
+            // Storeys come only when asked for.
+            auto: false,
             template: cadcraft_doc::StoreyTemplate::default(),
             blueprint_dark: [c.0, c.1, c.2],
             blueprint_light: [0xa8, 0x90, 0x60],
             blueprint_hatches: true,
             blueprint_per_storey: true,
-            naming: Naming::Storeys,
+            naming: Naming::default(),
         }
     }
 }
@@ -219,7 +220,7 @@ pub(crate) fn options_tab(app: &mut CadApp, ui: &mut egui::Ui) {
             ui.add_space(6.0);
             let mut preset = None;
             if ui.button(crate::tl!("Building")).clicked() {
-                preset = Some(cadcraft_doc::StoreyTemplate::default());
+                preset = Some(cadcraft_doc::StoreyTemplate::building());
                 setup.naming = Naming::Storeys;
             }
             if ui.button(crate::tl!("Neutral")).on_hover_text(crate::tl!("Drawing 0, drawings above, blueprints below")).clicked() {
@@ -323,8 +324,10 @@ pub(crate) fn storeys_section(app: &mut CadApp, ui: &mut egui::Ui) {
         })
         .collect();
     let count = rows.len();
+    let names: Vec<String> = rows.iter().map(|r| r.name.clone()).collect();
     let mut act: Option<(&str, Value)> = None;
     let mut open_dialog: Option<&str> = None;
+    let mut import = false;
     // The storey whose name is being typed over in place: (its name before, the text so far,
     // whether the field has had its focus and selection yet).
     let edit_id = ui.scope_id().with("storey_rename");
@@ -447,7 +450,7 @@ pub(crate) fn storeys_section(app: &mut CadApp, ui: &mut egui::Ui) {
                     ui.close();
                 }
                 ui.separator();
-                let fresh = fresh_name(&rows);
+                let fresh = fresh_name(&names);
                 if ui.button(w("New Storey Above")).clicked() {
                     act = Some(("storey.new", json!({ "name": fresh, "index": index + 1 })));
                     name_new = Some(fresh.clone());
@@ -481,9 +484,12 @@ pub(crate) fn storeys_section(app: &mut CadApp, ui: &mut egui::Ui) {
     ui.horizontal_wrapped(|ui| {
         ui.add_space(8.0);
         if ui.button(w("New Storey")).on_hover_text(w("Above the current storey")).clicked() {
-            let fresh = fresh_name(&rows);
+            let fresh = fresh_name(&names);
             act = Some(("storey.new", json!({ "name": fresh })));
             name_new = Some(fresh);
+        }
+        if ui.button(w("Import Plan as Storey")).on_hover_text(crate::tl!("A drawing file to trace over, at its own coordinates")).clicked() {
+            import = true;
         }
         if ui.button(crate::tl!("Settings...")).clicked() {
             open_dialog = Some("options:storeys");
@@ -508,6 +514,10 @@ pub(crate) fn storeys_section(app: &mut CadApp, ui: &mut egui::Ui) {
         // The new storey's name, ready to be typed over ("2.OG").
         editing = Some((n.clone(), n, false));
     }
+    if import {
+        // Null: chosen, not scripted, so it asks for the file (see [`route`]).
+        let _ = app.run("storey.import", Value::Null);
+    }
     if let Some(d) = open_dialog {
         app.ui.dialog = Some(d.to_string());
     }
@@ -521,13 +531,31 @@ pub(crate) fn storeys_section(app: &mut CadApp, ui: &mut egui::Ui) {
     });
 }
 
-/// "Storey 3": a name no storey has.
-fn fresh_name(rows: &[Row]) -> String {
+/// "Storey 3": a name none of `names` is.
+fn fresh_name(names: &[String]) -> String {
     let base = w("Storey");
-    (rows.len() + 1..)
+    (names.len() + 1..)
         .map(|n| format!("{base} {n}"))
-        .find(|n| !rows.iter().any(|r| cadcraft_doc::same_storey_name(&r.name, n)))
+        .find(|n| !names.iter().any(|x| cadcraft_doc::same_storey_name(x, n)))
         .unwrap_or_else(|| base.to_string())
+}
+
+/// The storey commands that need a name or a file, chosen from a menu (no parameters): New Storey
+/// makes one with a free name and shows the palette to rename it in, the import asks for the file.
+/// `None`: the engine runs the command.
+pub(crate) fn route(app: &mut CadApp, id: &str) -> Option<Result<Value, String>> {
+    match id {
+        "storey.new" => {
+            let names: Vec<String> = app.session.doc().ok()?.storeys.list.iter().map(|s| s.name.clone()).collect();
+            let made = app.run("storey.new", json!({ "name": fresh_name(&names) }));
+            if made.is_ok() {
+                let _ = app.run("ui.panel.storeys", json!({}));
+            }
+            Some(made)
+        }
+        "storey.import" => app.pick_then(crate::Pick::Open, |app, path| app.run("storey.import", json!({ "file": path }))),
+        _ => None,
+    }
 }
 
 // ---------------- the choosers ----------------

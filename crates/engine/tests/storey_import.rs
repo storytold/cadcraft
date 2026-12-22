@@ -102,6 +102,36 @@ fn a_plan_becomes_a_ghost_storey_at_its_own_coordinates() {
 }
 
 #[test]
+fn a_drawing_without_storeys_gets_the_plan_beneath_it() {
+    set_io(IoHooks { read, write: |_, _| Err("no writer in this test".into()), plot: None });
+    let mut s = Session::new();
+    let own = s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let own = Handle::parse_hex(own["handles"][0].as_str().unwrap()).unwrap();
+    // A file that can't be read leaves the drawing without storeys.
+    assert!(s.execute("storey.import", &json!({ "file": "/no/such/plan.dxf" })).is_err());
+    assert!(!s.doc().unwrap().storeys.active());
+    let undo_depth = s.state().unwrap().undo.len();
+    let plan = file("0,0");
+    s.execute("storey.import", &json!({ "file": plan })).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(d.storeys.list.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["Bestand Nachbar", "Drawing"], "bottom to top");
+    assert_eq!(d.storeys.current_storey().map(|x| x.name.as_str()), Some("Drawing"));
+    assert_eq!(d.storeys.home, d.storeys.current, "the drawing is number 0 and opens first");
+    assert_eq!(d.entity(own).and_then(|e| e.common.storey()), Some(d.storeys.current));
+    assert_eq!(d.ghost_storey, d.storeys.by_name("Bestand Nachbar").map(|x| x.id));
+    assert_eq!(s.state().unwrap().undo.len(), undo_depth + 1);
+    // The same file once more is a storey of its own.
+    let again = s.execute("storey.import", &json!({ "file": plan })).unwrap();
+    assert_eq!(again["storey"], "Bestand Nachbar 2");
+    s.undo().unwrap();
+    s.undo().unwrap();
+    let d = s.doc().unwrap();
+    assert!(!d.storeys.active());
+    assert_eq!(d.model.len(), 1);
+    assert!(d.is_visible(d.entity(own).unwrap()));
+}
+
+#[test]
 fn a_plan_named_like_a_block_of_the_drawing_leaves_the_block_alone() {
     set_io(IoHooks { read, write: |_, _| Err("no writer in this test".into()), plot: None });
     let mut s = Session::new();
