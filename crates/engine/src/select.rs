@@ -2619,19 +2619,31 @@ pub(crate) fn on_frozen_layer(frozen: &[String], e: &Entity) -> bool {
 /// The last object of `store`, in draw order, that is not on one of the layers in `frozen`, the
 /// layers frozen in the layout viewport the selection is made through: what the Last option
 /// takes there. With no such layers it is the last object, whether the drawing shows it or not.
-/// A proxy is passed over: no selection takes one in ([`kept_as_read`]).
-pub(crate) fn last_in(store: &cadcraft_doc::EntityStore, frozen: &[String]) -> Option<Handle> {
-    store.iter_rev().find(|e| !kept_as_read(&e.kind) && !on_frozen_layer(frozen, e)).map(|e| e.handle)
+/// A proxy is passed over: no selection takes one in ([`kept_as_read`]); nor a layout's own viewport ([`is_sheet_viewport`]).
+pub(crate) fn last_in(store: &cadcraft_doc::EntityStore, space: &Space, frozen: &[String]) -> Option<Handle> {
+    store.iter_rev().find(|e| !kept_as_read(&e.kind) && !is_sheet_viewport(space, e) && !on_frozen_layer(frozen, e)).map(|e| e.handle)
 }
 
 /// Whether a selection can take `e`: the drawing shows it ([`Drawing::is_visible`]), it is not
 /// on one of the layers in `frozen`, the layers frozen in the layout viewport the selection is
 /// made through ([`crate::DocState::viewport_frozen`]; empty anywhere else), and commands can
 /// edit it. A viewport shows model space, so `frozen` goes with a selection in model space only.
-/// A proxy (or another record CADCraft keeps as it was read) is drawn and snapped to, but never
+/// A layout's own viewport (id 1) is neither drawn nor selected ([`is_sheet_viewport`]). A proxy (or
+/// another record CADCraft keeps as it was read) is drawn and snapped to, but never
 /// selected: commands can't edit it, and saving writes its record as it was read.
-pub(crate) fn selectable<'a>(d: &Drawing, e: &Entity, view: impl Into<PickView<'a>>) -> bool {
-    d.is_visible(e) && !on_frozen_layer(view.into().frozen, e) && (!kept_as_read(&e.kind) || (proxies_pickable() && is_drawn_proxy(&e.kind)))
+pub(crate) fn selectable<'a>(d: &Drawing, space: &Space, e: &Entity, view: impl Into<PickView<'a>>) -> bool {
+    d.is_visible(e)
+        && !on_frozen_layer(view.into().frozen, e)
+        && (!kept_as_read(&e.kind) || (proxies_pickable() && is_drawn_proxy(&e.kind)))
+        && !is_sheet_viewport(space, e)
+}
+
+/// Whether `e` is a layout's own paper-space viewport (id 1, [`cadcraft_doc::Viewport::is_sheet`]): the
+/// sheet itself. Its frame is not drawn, plotted or counted in the extents, so selection and object
+/// snap skip it too. Only in paper space: a VIEWPORT record a file holds in model space is an
+/// ordinary object there. The renderer skips id 1 in paper space the same way.
+pub(crate) fn is_sheet_viewport(space: &Space, e: &Entity) -> bool {
+    Drawing::is_sheet_viewport(space, e)
 }
 
 thread_local! {
@@ -3176,7 +3188,7 @@ fn pick_scanning_with_facts<'a>(q: PickScan<'a>, facts: &std::sync::Arc<crate::i
     let work = std::rc::Rc::new(crate::image_lock::ProbeWork::new());
     let _cache = hit_geom_cache::scope(d, view.frozen);
     let hit = |e: &Entity, known: Option<Bounds2>| {
-        if !selectable(d, e, view) {
+        if !selectable(d, space, e, view) {
             return false;
         }
         if gate(d, e, view, facts, &work) {
@@ -3280,7 +3292,7 @@ pub fn pick_all_in<'a>(d: &'a Drawing, space: &Space, view: impl Into<PickView<'
     let _cache = hit_geom_cache::scope(d, view.frozen);
     cands
         .filter(|(e, known)| {
-            if !selectable(d, e, view) {
+            if !selectable(d, space, e, view) {
                 return false;
             }
             if gate(d, e, view, &facts, &work) {
@@ -3345,7 +3357,7 @@ pub(crate) fn image_edge_target_with_work<'a>(
     }
     if let Some(top) = top {
         let e = d.space(space)?.get(top)?;
-        if !selectable(d, e, view) {
+        if !selectable(d, space, e, view) {
             return None;
         }
         let facts = crate::image_lock::facts(d);
@@ -3359,7 +3371,7 @@ pub(crate) fn image_edge_target_with_work<'a>(
     let q = CandidateQuery { d, space, ix: &ix, query: &query, infinite: true, rev: true, view };
     // One exact allowance serves every candidate of this deliberate edge query.
     for (e, known) in edge_candidates_with_work(q, &facts, work)? {
-        if !selectable(d, e, view) {
+        if !selectable(d, space, e, view) {
             continue;
         }
         // A direct picture's own clip can share no area with it and keep the fallback control far
@@ -3454,7 +3466,7 @@ pub(crate) fn select_window_with<'a>(
     let mut boxes = ViewportBounds::new(view.frozen);
     cands
         .filter(|(e, known)| {
-            if !selectable(d, e, view) {
+            if !selectable(d, space, e, view) {
                 return false;
             }
             if gate(d, e, view, &facts, &work) {
@@ -3842,7 +3854,7 @@ fn fence_hits_with<'a>(
     let mut boxes = ViewportBounds::new(view.frozen);
     let mut out = Vec::new();
     for (e, known) in cands {
-        if !selectable(d, e, view) {
+        if !selectable(d, space, e, view) {
             continue;
         }
         // An object the view draws a locked picture through is crossed on its drawn content and the
@@ -4055,7 +4067,7 @@ pub fn select_polygon_in<'a>(d: &'a Drawing, space: &Space, view: impl Into<Pick
     let mut out = Vec::new();
     for (e, known) in cands {
         let infinite = is_infinite(e);
-        if !selectable(d, e, view) || (infinite && !crossing) {
+        if !selectable(d, space, e, view) || (infinite && !crossing) {
             continue;
         }
         if gate(d, e, view, &facts, &work) {
@@ -4110,7 +4122,7 @@ pub fn select_group_in<'a>(d: &Drawing, space: &Space, view: impl Into<PickView<
     let view = view.into();
     let g = d.groups.iter().find(|g| g.name.eq_ignore_ascii_case(name.trim()))?;
     let store = d.space(space)?;
-    Some(g.members.iter().copied().filter(|h| store.get(*h).is_some_and(|e| selectable(d, e, view))).collect())
+    Some(g.members.iter().copied().filter(|h| store.get(*h).is_some_and(|e| selectable(d, space, e, view))).collect())
 }
 
 /// A selection mode typed at "Select objects", collecting its points before it selects.

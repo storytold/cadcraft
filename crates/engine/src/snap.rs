@@ -649,7 +649,11 @@ pub(crate) fn gather_in(
         Box::new(d.space(space)?.iter().map(|e| (e.as_ref(), None)))
     };
     for (e, known) in candidates {
-        if !d.is_visible(e) || frozen.iter().any(|l| l.eq_ignore_ascii_case(&e.common.layer)) || Some(e.handle) == skip {
+        if !d.is_visible(e)
+            || crate::select::is_sheet_viewport(space, e)
+            || frozen.iter().any(|l| l.eq_ignore_ascii_case(&e.common.layer))
+            || Some(e.handle) == skip
+        {
             continue;
         }
         let inf = crate::select::is_infinite(e);
