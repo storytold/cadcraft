@@ -3678,7 +3678,7 @@ fn segments_share_length(a: &Line, b: &Line) -> bool {
 /// sides included. A pattern hatch's drawn strokes count too, its boundary sides staying with
 /// prims. A ray counts only ahead of its base, and an xline counts on both sides. A SOLID or TRACE
 /// draws the sides of its outline.
-fn has_straight_overlap(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], fence: &[Line]) -> bool {
+fn has_straight_overlap(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], fence: &[Line], skip_locked_images: bool) -> bool {
     let overlaps = |edge: Line| fence.iter().any(|f| segments_share_length(f, &edge));
     let renderer = matches!(
         &e.kind,
@@ -3695,7 +3695,7 @@ fn has_straight_overlap(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], fe
         let list = cadcraft_render::build_straight_entities_in_viewport(
             d,
             std::iter::once(e),
-            &cadcraft_render::Options { tolerance: tol, fill: false, ..Default::default() },
+            &cadcraft_render::Options { tolerance: tol, fill: false, image_frames: false, skip_locked_images, ..Default::default() },
             frozen,
         );
         let drawn = list.prims.iter().any(|p| match p.kind {
@@ -3799,7 +3799,18 @@ fn fence_hits_with<'a>(
         } else {
             ordinary_fence_crosses(&polys, fence_lines.iter().copied())
         };
-        let along = include_overlap && !crossed && has_straight_overlap(d, test_e, tol, view.frozen, &fence_lines);
+        let along = include_overlap
+            && !crossed
+            && if locked {
+                // A locked picture's frame and missing-pixel diagonals are no target; its painted
+                // boundary and the rest of the container's drawn straight pieces are. Check the
+                // painted edge polylines already paid for, and the renderer's straight pieces with
+                // locked images left out.
+                polylines_overlap(&polys, &fence_lines, &work).unwrap_or(false)
+                    || has_straight_overlap(d, test_e, tol, view.frozen, &fence_lines, true)
+            } else {
+                has_straight_overlap(d, test_e, tol, view.frozen, &fence_lines, false)
+            };
         if crossed || along {
             out.push(e.handle);
         }
@@ -3836,6 +3847,25 @@ fn polylines_cross(
             }
             let (Some(a), Some(b)) = (segment.first(), segment.get(1)) else { continue };
             if edges.clone().any(|edge| cadcraft_geom::line_line(&edge, &Line::new(*a, *b)).is_some()) {
+                return Some(true);
+            }
+        }
+    }
+    Some(false)
+}
+
+/// Whether a drawn segment of `polys` shares length with a fence segment, charged to the probe's
+/// shared allowance before each segment it tests. `None` when the allowance refuses the rest, so
+/// a refused test cannot report a hit.
+fn polylines_overlap(polys: &[Vec<Vec2>], edges: &[Line], work: &crate::image_lock::ProbeWork) -> Option<bool> {
+    for pl in polys {
+        for segment in pl.windows(2) {
+            if !probe_affords(work, edges.len()) {
+                return None;
+            }
+            let (Some(a), Some(b)) = (segment.first(), segment.get(1)) else { continue };
+            let seg = Line::new(*a, *b);
+            if edges.iter().any(|edge| segments_share_length(edge, &seg)) {
                 return Some(true);
             }
         }
@@ -5824,6 +5854,55 @@ mod tests {
                 assert_eq!(fence_hits_in(&d, diagonal.map(|(x, y)| (x + 1e-6, y)), &[]), 0, "beside the diagonal");
             }
         }
+    }
+
+    /// A locked image is selected along its painted boundary, never along the frame or
+    /// missing-pixel diagonals that the lock withdraws from selection.
+    #[test]
+    fn a_fence_along_a_locked_image_takes_the_painted_edge_not_its_frame_or_diagonal() {
+        let base = Image { u: Vec3::new(1.0, 0.0, 0.0), v: Vec3::new(0.0, 1.0, 0.0), size: Vec2::new(20.0, 20.0), ..Default::default() };
+        let mut d = Drawing::new_metric();
+        d.header.set_i64("IMAGEFRAME", 1);
+        let mut common = Common::default();
+        common.set_image_position_locked(true);
+        let image = Image { clipping: true, clip: vec![Vec2::new(0.0, 0.0), Vec2::new(10.0, 10.0)], ..base.clone() };
+        let h = d.add(&Space::Model, common, EntityKind::Image(image.clone())).unwrap();
+        // The frame side cut away by the clip still selects the unlocked picture, not the locked one.
+        assert_eq!(
+            select_fence(&d, &Space::Model, &[Vec2::new(12.0, 0.0), Vec2::new(18.0, 0.0)]),
+            Vec::<Handle>::new(),
+            "locked: cut-away frame side is no target"
+        );
+        let mut unlocked_d = d.clone();
+        unlocked_d.model.modify(h, |e| e.common.set_image_position_locked(false));
+        assert_eq!(
+            select_fence(&unlocked_d, &Space::Model, &[Vec2::new(12.0, 0.0), Vec2::new(18.0, 0.0)]).len(),
+            1,
+            "unlocked control follows the drawn frame"
+        );
+        // A painted clip edge selects the locked picture when the fence runs along it.
+        let painted = crate::image_lock::visible_edge_polylines(&image).0;
+        let segment = painted.iter().flat_map(|pl| pl.windows(2)).find_map(|w| {
+            let (Some(a), Some(b)) = (w.first(), w.get(1)) else { return None };
+            let mid = (*a + *b) / 2.0;
+            let on_frame = mid.x.abs() < 1e-6 || (mid.x - 20.0).abs() < 1e-6 || mid.y.abs() < 1e-6 || (mid.y - 20.0).abs() < 1e-6;
+            (!on_frame).then(|| Line::new(*a, *b))
+        });
+        let edge = segment.expect("the clip boundary has an inner edge");
+        let mid = edge.a.mid(edge.b);
+        let half = (edge.b - edge.a) * 0.25;
+        assert!(select_fence(&d, &Space::Model, &[mid - half, mid + half]).contains(&h), "locked painted clip edge is a fence target");
+        // The missing-image diagonal marker is not painted pixels: an unlocked picture takes it,
+        // the locked one does not.
+        let mut missing = Drawing::new_metric();
+        missing.header.set_i64("IMAGEFRAME", 0);
+        let mut locked = Common::default();
+        locked.set_image_position_locked(true);
+        let hm = missing.add(&Space::Model, locked, EntityKind::Image(base.clone())).unwrap();
+        let diagonal = [Vec2::new(6.0, 6.0), Vec2::new(14.0, 14.0)];
+        assert!(select_fence(&missing, &Space::Model, &diagonal).is_empty(), "a locked missing-image diagonal is not a target");
+        missing.model.modify(hm, |e| e.common.set_image_position_locked(false));
+        assert_eq!(select_fence(&missing, &Space::Model, &diagonal).len(), 1, "the unlocked missing-image diagonal remains drawn");
     }
 
     /// A clipped image still draws its whole frame: a fence along a frame side the clip cuts away
