@@ -4950,6 +4950,50 @@ fn a_bounded_entity_build_prepares_nothing_past_its_allowance() {
     assert!(!funded.truncated && !funded.prims.is_empty(), "a funded extents measurement draws the point figure");
 }
 
+/// An exact tolerance draw charges each symbol/frame preparation before tessellating it, and once
+/// a primitive's allowance is refused it stops instead of shaping every remaining symbol. The
+/// ordinary draw still prepares the same full frame.
+#[test]
+fn an_exact_tolerance_stops_preparing_symbols_after_a_refusal() {
+    let mut d = Drawing::new_metric();
+    let text = r"{\Fgdt;e}".repeat(48);
+    d.add(
+        &Space::Model,
+        Common::default(),
+        EntityKind::Tolerance(cadcraft_doc::Tolerance {
+            insert: Vec3::ZERO,
+            dir: Vec3::new(1.0, 0.0, 0.0),
+            style: "Standard".into(),
+            text: text.clone(),
+        }),
+    )
+    .unwrap();
+    let before = crate::tolerance::points_prepared();
+    let (full, left) = build_exact(&d, EXACT_PROBE_WORK);
+    let full_prepared = crate::tolerance::points_prepared() - before;
+    assert!(!full.truncated && !full.prims.is_empty(), "the funded frame draws");
+    assert!(full_prepared >= 48, "the funded frame prepares all its symbols: {full_prepared}");
+    let full_cost = EXACT_PROBE_WORK - left;
+    let mut partial = false;
+    for k in 1..=32 {
+        let allowance = full_cost.saturating_mul(k) / 32;
+        let before = crate::tolerance::points_prepared();
+        let (list, _) = build_exact(&d, allowance);
+        let prepared = crate::tolerance::points_prepared() - before;
+        if prepared > 0 && prepared < full_prepared {
+            assert!(list.truncated, "a stopped preparation marks the list incomplete");
+            partial = true;
+            break;
+        }
+    }
+    assert!(partial, "some allowance stops before tessellating every symbol");
+    // The ordinary build has no allowance and still prepares the whole frame.
+    let ordinary_before = crate::tolerance::points_prepared();
+    let ordinary = build_entities_in_viewport(&d, d.model.iter().map(|e| &**e), &Options::default(), &[]);
+    assert!(!ordinary.truncated && !ordinary.prims.is_empty());
+    assert!(crate::tolerance::points_prepared() - ordinary_before >= 48, "the ordinary draw prepares all symbols");
+}
+
 /// An annotative object whose view scale is unsupported and hidden still charges the lookup that
 /// scanned its stored scale list (and the drawing's scale table); only a short balance truncates,
 /// while an affordable Hidden result draws nothing and is not marked incomplete.

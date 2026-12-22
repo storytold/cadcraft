@@ -64,6 +64,32 @@ std::thread_local! {
     /// How many frame layouts the renderer started (the test witness for a refusal that must
     /// precede the layout).
     pub(crate) static TOLERANCE_LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many frame primitives the exact draw prepared before drawing them.
+    pub(crate) static TOLERANCE_POINTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn points_prepared() -> usize {
+    TOLERANCE_POINTS.with(std::cell::Cell::get)
+}
+
+/// The work a frame primitive may cost to turn into its points, charged before [`gdt_points`]
+/// tessellates it. A circle or arc is the expensive case; a line or fill only copies its points.
+fn preparation_work(p: &GdtPrim) -> usize {
+    match p {
+        GdtPrim::Line(v) => v.len().saturating_add(8),
+        GdtPrim::Fill(t) => t.len().saturating_add(8),
+        GdtPrim::Circle { .. } | GdtPrim::Arc { .. } => SYMBOL_WORK,
+    }
+}
+
+fn prepare_points(b: &mut Builder, p: &GdtPrim, tol: f64) -> Option<Vec<Vec2>> {
+    if b.work.is_some() && !b.spend_work(preparation_work(p)) {
+        return None;
+    }
+    #[cfg(test)]
+    TOLERANCE_POINTS.with(|n| n.set(n.get().saturating_add(1)));
+    Some(gdt_points(p, tol))
 }
 
 pub(crate) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, t: &Tolerance, lw: f32, tol: f64) {
@@ -100,14 +126,25 @@ pub(crate) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, t: &Tolerance, lw: f3
     for p in &g.frame {
         // A selection along a fence takes a straight frame edge, not a curve's chord.
         if !b.straight || matches!(p, GdtPrim::Line(_)) {
-            b.polyline(ctx, frame_rgb, lw, &gdt_points(p, tol));
+            if b.work.is_some_and(|w| w.left() == 0) {
+                b.list.truncated = true;
+                return;
+            }
+            let Some(pts) = prepare_points(b, p, tol) else { return };
+            b.polyline(ctx, frame_rgb, lw, &pts);
         }
     }
     if !b.opts.text {
         return;
     }
     for p in &g.symbols {
-        let pts = gdt_points(p, tol);
+        if b.work.is_some_and(|w| w.left() == 0) {
+            b.list.truncated = true;
+            return;
+        }
+        // A symbol's tessellation is charged before it runs; a refused charge stops the exact
+        // draw instead of tessellating every remaining symbol.
+        let Some(pts) = prepare_points(b, p, tol) else { return };
         if matches!(p, GdtPrim::Fill(_)) {
             b.tris(ctx, text_rgb, &pts);
         } else {
@@ -115,6 +152,13 @@ pub(crate) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, t: &Tolerance, lw: f3
         }
     }
     for tx in &g.texts {
+        if b.work.is_some_and(|w| w.left() == 0) {
+            b.list.truncated = true;
+            return;
+        }
+        if b.work.is_some() && !b.spend_work(tx.value.len().saturating_add(super::blocks::shape_work(&tx.value)).saturating_add(96)) {
+            return;
+        }
         let p = run_params(&dt, tx);
         let (sh, _) = cadcraft_fonts::place(&dt.font, &tx.value, &p);
         b.shaped(ctx, text_rgb, lw, &sh);
