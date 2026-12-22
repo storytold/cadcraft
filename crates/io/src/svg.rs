@@ -76,8 +76,19 @@ pub(crate) fn export_noted(d: &Drawing, space: &Space, window: Option<Bounds2>, 
 
 /// [`export_noted`] with `background`.
 pub fn export_noted_with(d: &Drawing, space: &Space, window: Option<Bounds2>, transparency: bool, background: SvgBackground) -> (String, usize) {
+    let output = render(d, space, window, transparency, background);
+    (output.svg, output.undashed)
+}
+
+pub(super) struct Output {
+    pub svg: String,
+    pub undashed: usize,
+    pub has_geometry: bool,
+}
+
+pub(super) fn render(d: &Drawing, space: &Space, window: Option<Bounds2>, transparency: bool, background: SvgBackground) -> Output {
     let list = cadcraft_render::build(d, space, &cadcraft_render::Options { transparency, ..cadcraft_render::Options::default() });
-    (export_list_with(&list, window, None, background), list.undashed)
+    render_list(&list, window, None, background)
 }
 
 /// Opacity for a transparent primitive, a transparent wipeout's mask included (none for an
@@ -105,6 +116,15 @@ pub fn export_list_with(
     polygon: Option<&[cadcraft_geom::Vec2]>,
     background: SvgBackground,
 ) -> String {
+    render_list(list, window, polygon, background).svg
+}
+
+fn render_list(
+    list: &cadcraft_render::DisplayList,
+    window: Option<Bounds2>,
+    polygon: Option<&[cadcraft_geom::Vec2]>,
+    background: SvgBackground,
+) -> Output {
     let window = window.filter(|w| !w.is_empty());
     let b = window.unwrap_or(list.bounds);
     // A single point (or a zero-size window) has no extent: show a unit box centred on it.
@@ -153,6 +173,9 @@ pub fn export_list_with(
         writer.close();
         writer.tag("g").attr("clip-path", "url(#twist-window)").open();
     }
+    // Count only what the primitive loop writes. The page and clip are not drawing
+    // geometry, and some primitives (such as images) write no SVG element.
+    let geometry_start = writer.len();
     for p in &list.prims {
         let c = p.display_rgb(white).hex();
         let op = opacity(p);
@@ -213,11 +236,12 @@ pub fn export_list_with(
             }
         }
     }
+    let has_geometry = writer.len() > geometry_start;
     if clipped {
         writer.close();
     }
     writer.close();
-    writer.finish()
+    Output { svg: writer.finish(), undashed: list.undashed, has_geometry }
 }
 
 #[cfg(test)]
