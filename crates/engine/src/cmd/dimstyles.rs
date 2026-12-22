@@ -16,7 +16,7 @@ fn other(m: impl Into<String>) -> EngineError {
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::new("dimoverride.clear", "Remove Style Overrides", run_clear)
-            .params("{handles?} (dimensions; they draw with their style's settings again) → {changed}")
+            .params("{handles?} (dimensions; they draw with their style's settings again) → {changed, locked: left as they are, message?}")
             .interactive(|_| Ok(Box::new(SelectRun::new("dimoverride.clear", "DIMOVERRIDE")))),
         CommandSpec::new("dimstyle.saveas", "Save as New Style...", run_save_as)
             .params(

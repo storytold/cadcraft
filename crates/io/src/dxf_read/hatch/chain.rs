@@ -5,7 +5,7 @@
 //! of them end to start. Read in file order, the vertex list of such a path jumps from edge to
 //! edge, and the even-odd fill then fills the polygon those jumps make instead of the outline.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 
 use super::{PolyVertex, Vec2};
@@ -46,9 +46,25 @@ const MEET_SHARE: f64 = 1e-6;
 /// twice, so it fills each loop as a loop of its own.
 pub(super) fn chain(points: &[PolyVertex], edges: &[Range<usize>]) -> Vec<PolyVertex> {
     let mut out = Vec::with_capacity(points.len().saturating_add(edges.len()));
-    let chained = Frame::of(points)
-        .filter(|frame| !runs_on(points, edges, frame.tol))
-        .and_then(|frame| runs(&frame, points, edges, CHECKS_PER_END).map(|runs| (frame, runs)));
+    let chained = Frame::of(points).and_then(|frame| {
+        if runs_on(points, edges, frame.tol) {
+            let is_closed = edges
+                .first()
+                .and_then(|e| ends(points, e))
+                .zip(edges.last().and_then(|e| ends(points, e)))
+                .is_some_and(|((start, _), (_, end))| end.near(start, frame.tol));
+            if is_closed {
+                return None;
+            }
+            let pruned = prune_spurs(&frame, points, edges, CHECKS_PER_END)?;
+            return runs(&frame, points, edges, CHECKS_PER_END, Some(pruned)).map(|r| (frame, r));
+        }
+        let unpruned = runs(&frame, points, edges, CHECKS_PER_END, None)?;
+        let result = prune_spurs(&frame, points, edges, CHECKS_PER_END)
+            .and_then(|pruned| runs(&frame, points, edges, CHECKS_PER_END, Some(pruned)))
+            .unwrap_or(unpruned);
+        Some((frame, result))
+    });
     let Some((frame, (order, run_ends))) = chained else {
         for edge in edges {
             append(&mut out, edge_points(points, edge), false);
@@ -61,12 +77,31 @@ pub(super) fn chain(points: &[PolyVertex], edges: &[Range<usize>]) -> Vec<PolyVe
         Some((first.0, last.1))
     };
     // Each loop as the runs it is made of, ranges of `order`.
+    // Why: when valid closed loops exist, do not stitch disjoint open runs together into one
+    // polygon, as that creates artificial diagonal jumps ("hatch spikes") across the drawing.
+    let has_closed = run_ends
+        .iter()
+        .scan(0, |from, &to| {
+            let run = *from..to;
+            *from = to;
+            let placed = order.get(run).unwrap_or_default();
+            Some(span(placed).is_some_and(|(start, end)| end.near(start, frame.tol)) && run_has_area(points, edges, placed, frame.tol))
+        })
+        .any(|c| c);
     let mut loops: Vec<Vec<Range<usize>>> = Vec::new();
     let (mut open, mut from): (Option<usize>, usize) = (None, 0);
     for &to in &run_ends {
         let run = from..to;
         from = to;
         let closed = span(order.get(run.clone()).unwrap_or_default()).is_some_and(|(start, end)| end.near(start, frame.tol));
+        if has_closed && !closed {
+            let edge_count = run.len();
+            if edge_count < 3 {
+                continue;
+            }
+            loops.push(vec![run]);
+            continue;
+        }
         match open.and_then(|i| loops.get_mut(i)) {
             Some(runs) if !closed => runs.push(run),
             _ => {
@@ -97,6 +132,48 @@ pub(super) fn chain(points: &[PolyVertex], edges: &[Range<usize>]) -> Vec<PolyVe
     out
 }
 
+/// Whether a closed run has non-degenerate geometry (a curved arc with sagitta > `tol`, or
+/// vertices deviating from the chord through the farthest point by > `tol`).
+/// Recognizes self-intersecting loops such as bow-ties whose signed area cancels out, while
+/// rejecting zero-length point runs and collinear back-and-forth segments.
+fn run_has_area(points: &[PolyVertex], edges: &[Range<usize>], placed: &[(usize, bool)], tol: f64) -> bool {
+    let mut pts_out: Vec<Vec2> = Vec::new();
+    for &(edge_idx, turned) in placed {
+        let pts = edges.get(edge_idx).map_or(&[][..], |e| edge_points(points, e));
+        let n_segs = pts.len().saturating_sub(1);
+        if n_segs == 0 {
+            if let Some(p) = pts.first() {
+                pts_out.push(p.p);
+            }
+            continue;
+        }
+        for step in 0..n_segs {
+            let (a, b, bulge) = if turned {
+                let k = n_segs - 1 - step;
+                (pts[k + 1].p, pts[k].p, -pts[k].bulge)
+            } else {
+                (pts[step].p, pts[step + 1].p, pts[step].bulge)
+            };
+            if bulge.is_finite() && bulge != 0.0 && 0.5 * a.dist(b) * bulge.abs() > tol {
+                return true;
+            }
+            pts_out.push(a);
+            if step + 1 == n_segs {
+                pts_out.push(b);
+            }
+        }
+    }
+    let Some(&p0) = pts_out.first() else { return false };
+    let Some((p1, len)) = pts_out.iter().map(|&p| (p, p0.dist(p))).max_by(|a, b| a.1.total_cmp(&b.1)) else {
+        return false;
+    };
+    if !len.is_finite() || len <= tol {
+        return false;
+    }
+    let dir = (p1 - p0) / len;
+    pts_out.iter().any(|&p| ((p - p0).cross(dir)).abs() > tol)
+}
+
 /// Whether each edge starts where the one before it ends.
 fn runs_on(points: &[PolyVertex], edges: &[Range<usize>], tol: f64) -> bool {
     edges.windows(2).all(|pair| match pair {
@@ -111,12 +188,421 @@ fn runs_on(points: &[PolyVertex], edges: &[Range<usize>], tol: f64) -> bool {
 /// returns to again and again, and visit them at every return.
 const CHECKS_PER_END: usize = 32;
 
+fn uf_find(uf: &mut [usize], mut x: usize) -> usize {
+    while uf[x] != x {
+        uf[x] = uf[uf[x]];
+        x = uf[x];
+    }
+    x
+}
+
+fn uf_union(uf: &mut [usize], a: usize, b: usize) {
+    let ra = uf_find(uf, a);
+    let rb = uf_find(uf, b);
+    if ra != rb {
+        uf[rb] = ra;
+    }
+}
+
+fn is_straight_two_point(pts: &[PolyVertex]) -> bool {
+    pts.len() == 2 && pts[0].bulge == 0.0 && pts[1].bulge == 0.0
+}
+
+fn is_real_self_loop(pts: &[PolyVertex], tol: f64) -> bool {
+    pts.first().zip(pts.last()).is_some_and(|(first, last)| {
+        first.p.near(last.p, tol)
+            && (pts.iter().any(|pt| !pt.p.near(first.p, tol))
+                || pts.windows(2).any(|w| w[0].bulge.is_finite() && w[0].bulge != 0.0 && 0.5 * w[0].p.dist(w[1].p) * w[0].bulge.abs() > tol))
+    })
+}
+
+/// Computes the graph's 2-core in `O(N)` time by peeling degree-1 vertices via a queue.
+///
+/// Why: peeling degree-1 vertices removes arbitrarily long or branching T-junction spurs
+/// attached to closed cycles as well as short stray open leaders (`< 3` edges), while
+/// preserving standalone open outlines (`>= 3` edges disconnected from the 2-core) and
+/// falling back unchanged when no closed cycle exists.
+fn prune_spurs(frame: &Frame, points: &[PolyVertex], edges: &[Range<usize>], checks_per_end: usize) -> Option<Vec<bool>> {
+    if edges.is_empty() {
+        return None;
+    }
+    let edge_ends: Vec<Option<(Vec2, Vec2)>> = edges.iter().map(|edge| ends(points, edge).filter(|(s, e)| s.is_finite() && e.is_finite())).collect();
+
+    let mut cells: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+    let mut rep_pos: Vec<Vec2> = Vec::new();
+    let mut uf: Vec<usize> = Vec::new();
+    let mut checks = (2 * edges.len()).saturating_mul(checks_per_end);
+
+    let mut intern = |p: Vec2| -> Option<usize> {
+        let cell = frame.cell(p)?;
+        let mut matched: Option<usize> = None;
+        let mut exact_match = false;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                if let Some(reps) = cells.get(&(cell.0 + dx, cell.1 + dy)) {
+                    for &rep in reps {
+                        if checks == 0 {
+                            return None;
+                        }
+                        checks -= 1;
+                        if rep_pos[rep].near(p, frame.tol) {
+                            if rep_pos[rep] == p {
+                                exact_match = true;
+                            }
+                            match matched {
+                                None => matched = Some(rep),
+                                Some(m) => uf_union(&mut uf, m, rep),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Why: index every distinct matched endpoint position (unioned with its cluster) so
+        // transitive tolerance chains A ~ B ~ C stay in one cluster regardless of insertion
+        // order, while skipping bitwise-identical duplicates to keep high-degree vertices O(1).
+        if let Some(m) = matched
+            && exact_match
+        {
+            return Some(m);
+        }
+        let v = uf.len();
+        let parent = matched.map_or(v, |m| uf_find(&mut uf, m));
+        uf.push(parent);
+        rep_pos.push(p);
+        cells.entry(cell).or_default().push(v);
+        Some(v)
+    };
+
+    let mut raw_verts: Vec<Option<(usize, usize)>> = Vec::with_capacity(edges.len());
+    for end_pair in &edge_ends {
+        match *end_pair {
+            Some((s, e)) => raw_verts.push(Some((intern(s)?, intern(e)?))),
+            None => raw_verts.push(None),
+        }
+    }
+
+    let edge_verts: Vec<Option<(usize, usize)>> =
+        raw_verts.into_iter().map(|pair| pair.map(|(u, v)| (uf_find(&mut uf, u), uf_find(&mut uf, v)))).collect();
+
+    let n_verts = uf.len();
+    let mut deg = vec![0usize; n_verts];
+    let mut adj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n_verts];
+    let mut in_core: Vec<bool> = vec![false; edges.len()];
+    let mut collapsed: Vec<(usize, usize)> = Vec::new();
+    let mut seen_straight: HashMap<(usize, usize), Vec<(Vec2, Vec2)>> = HashMap::new();
+    let mut is_duplicate = vec![false; edges.len()];
+    for (i, pair) in edge_verts.iter().enumerate() {
+        if let Some((u, v)) = *pair {
+            let pts = edge_points(points, &edges[i]);
+            if u == v {
+                // Why: only seed self-loops whose own endpoints meet and whose geometry extends
+                // beyond `frame.tol` (e.g. a full circle); short edges bridging across a cluster
+                // or tiny sub-tolerance arcs must not create a synthetic 2-core.
+                if is_real_self_loop(pts, frame.tol) {
+                    deg[u] += 2;
+                    in_core[i] = true;
+                } else {
+                    collapsed.push((i, u));
+                }
+            } else {
+                if is_straight_two_point(pts)
+                    && let Some((s, e)) = edge_ends[i]
+                {
+                    let bucket = seen_straight.entry((u.min(v), u.max(v))).or_default();
+                    for &(s0, e0) in bucket.iter() {
+                        if checks == 0 {
+                            return None;
+                        }
+                        checks -= 1;
+                        if (s == s0 && e == e0) || (s == e0 && e == s0) {
+                            is_duplicate[i] = true;
+                            break;
+                        }
+                    }
+                    if is_duplicate[i] {
+                        continue;
+                    }
+                    bucket.push((s, e));
+                }
+                deg[u] += 1;
+                deg[v] += 1;
+                adj[u].push((i, v));
+                adj[v].push((i, u));
+                in_core[i] = true;
+            }
+        }
+    }
+
+    let mut queue: VecDeque<usize> = (0..n_verts).filter(|&v| deg[v] == 1).collect();
+    while let Some(v) = queue.pop_front() {
+        if deg[v] != 1 {
+            continue;
+        }
+        for &(e, other) in &adj[v] {
+            if in_core[e] {
+                in_core[e] = false;
+                deg[v] = deg[v].saturating_sub(1);
+                deg[other] = deg[other].saturating_sub(1);
+                if deg[other] == 1 {
+                    queue.push_back(other);
+                }
+                break;
+            }
+        }
+    }
+
+    if !in_core.iter().any(|&c| c) {
+        return None;
+    }
+
+    // Why: collapsed sub-tolerance edges must not seed the 2-core (or an open outline becomes a
+    // synthetic cycle), but once a real 2-core survives, any collapsed edges bridging disconnected
+    // core endpoints within `frame.tol` are retained while dead-end spurs are dropped.
+    let collapsed_active: Vec<(usize, usize)> = collapsed.into_iter().filter(|&(_, u)| deg[u] >= 2).collect();
+    if !collapsed_active.is_empty() {
+        retain_collapsed_bridges(
+            &CollapsedBridgeContext { frame, edge_ends: &edge_ends, edge_verts: &edge_verts, checks_per_end },
+            &collapsed_active,
+            &mut in_core,
+        )?;
+    }
+
+    let mut comp_uf: Vec<usize> = (0..n_verts).collect();
+    for pair in &edge_verts {
+        if let Some((u, v)) = *pair {
+            uf_union(&mut comp_uf, u, v);
+        }
+    }
+    let mut comp_edges = vec![0usize; n_verts];
+    let mut comp_has_core = vec![false; n_verts];
+    for (i, pair) in edge_verts.iter().enumerate() {
+        if let Some((u, _)) = *pair {
+            let r = uf_find(&mut comp_uf, u);
+            if !is_duplicate[i] {
+                comp_edges[r] += 1;
+            }
+            if in_core[i] {
+                comp_has_core[r] = true;
+            }
+        }
+    }
+
+    let mut pruned = vec![false; edges.len()];
+    for (i, pair) in edge_verts.iter().enumerate() {
+        match *pair {
+            None => pruned[i] = true,
+            Some((u, _)) => {
+                let r = uf_find(&mut comp_uf, u);
+                let keep = in_core[i] || (!comp_has_core[r] && comp_edges[r] >= 3);
+                pruned[i] = !keep;
+            }
+        }
+    }
+
+    pruned.iter().any(|&p| p).then_some(pruned)
+}
+
+struct CollapsedBridgeContext<'a> {
+    frame: &'a Frame,
+    edge_ends: &'a [Option<(Vec2, Vec2)>],
+    edge_verts: &'a [Option<(usize, usize)>],
+    checks_per_end: usize,
+}
+
+/// Retains collapsed edges only where they bridge disconnected surviving core endpoints within a
+/// cluster at `frame.tol`; when all core endpoints in a cluster already meet within `frame.tol`,
+/// all collapsed edges there are dropped.
+fn retain_collapsed_bridges(ctx: &CollapsedBridgeContext<'_>, collapsed_active: &[(usize, usize)], in_core: &mut [bool]) -> Option<()> {
+    let mut by_cluster: HashMap<usize, Vec<usize>> = HashMap::new();
+    for &(orig_i, cluster) in collapsed_active {
+        by_cluster.entry(cluster).or_default().push(orig_i);
+    }
+
+    let mut core_pts: HashMap<usize, Vec<Vec2>> = HashMap::new();
+    let mut seen: HashSet<(usize, u64, u64)> = HashSet::new();
+    let bits = |v: f64| (v + 0.0).to_bits();
+    for (i, &core) in in_core.iter().enumerate() {
+        if !core {
+            continue;
+        }
+        let (Some((u, v)), Some((s, e))) = (ctx.edge_verts[i], ctx.edge_ends[i]) else { continue };
+        for (cluster, p) in [(u, s), (v, e)] {
+            if by_cluster.contains_key(&cluster) && seen.insert((cluster, bits(p.x), bits(p.y))) {
+                core_pts.entry(cluster).or_default().push(p);
+            }
+        }
+    }
+
+    let mut checks = (2 * collapsed_active.len() + ctx.edge_ends.len()).saturating_mul(ctx.checks_per_end);
+    for (cluster, col_edges) in &by_cluster {
+        let Some(pts) = core_pts.get(cluster) else { continue };
+        bridge_cluster(ctx.frame, pts, col_edges, ctx.edge_ends, &mut checks, in_core)?;
+    }
+    Some(())
+}
+
+/// Bridges disconnected core-endpoint components in one cluster via BFS at `frame.tol`.
+fn bridge_cluster(
+    frame: &Frame,
+    core_pts: &[Vec2],
+    col_edges: &[usize],
+    edge_ends: &[Option<(Vec2, Vec2)>],
+    checks: &mut usize,
+    in_core: &mut [bool],
+) -> Option<()> {
+    let k = core_pts.len();
+    if k <= 1 {
+        return Some(());
+    }
+    let mut core_uf: Vec<usize> = (0..k).collect();
+    for a in 0..k {
+        for b in (a + 1)..k {
+            if *checks == 0 {
+                return None;
+            }
+            *checks -= 1;
+            if core_pts[a].near(core_pts[b], frame.tol) {
+                uf_union(&mut core_uf, a, b);
+            }
+        }
+    }
+    let first_root = uf_find(&mut core_uf, 0);
+    if (1..k).all(|i| uf_find(&mut core_uf, i) == first_root) {
+        return Some(());
+    }
+
+    let mut grid: HashMap<(i64, i64), Vec<(usize, bool)>> = HashMap::new();
+    for (j, &orig_i) in col_edges.iter().enumerate() {
+        let Some((s, e)) = edge_ends[orig_i] else { continue };
+        if let Some(c) = frame.cell(s) {
+            grid.entry(c).or_default().push((j, false));
+        }
+        if let Some(c) = frame.cell(e) {
+            grid.entry(c).or_default().push((j, true));
+        }
+    }
+
+    let mut is_root = vec![false; k];
+    let mut components = 0usize;
+    for i in 0..k {
+        let r = uf_find(&mut core_uf, i);
+        if !is_root[r] {
+            is_root[r] = true;
+            components += 1;
+        }
+    }
+
+    let mut scratch = BfsScratch { visited: vec![false; 2 * col_edges.len()], parent: vec![None; 2 * col_edges.len()], touched: Vec::new() };
+    let mut searched = vec![false; k];
+    let mut i = 0;
+    while i < k && components > 1 {
+        let r = uf_find(&mut core_uf, i);
+        if searched[r] {
+            i += 1;
+            continue;
+        }
+        if bfs_bridge_from(frame, core_pts, col_edges, edge_ends, &grid, &mut core_uf, r, checks, &mut scratch, in_core)? {
+            components -= 1;
+        } else {
+            searched[uf_find(&mut core_uf, i)] = true;
+            i += 1;
+        }
+    }
+    Some(())
+}
+
+struct BfsScratch {
+    visited: Vec<bool>,
+    parent: Vec<Option<usize>>,
+    touched: Vec<usize>,
+}
+
+/// Runs one BFS from all core points in `start_root` across `col_edges` at `frame.tol`; returns
+/// `Some(true)` when it merges `start_root` with another component and marks bridge edges.
+#[allow(clippy::too_many_arguments)]
+fn bfs_bridge_from(
+    frame: &Frame,
+    core_pts: &[Vec2],
+    col_edges: &[usize],
+    edge_ends: &[Option<(Vec2, Vec2)>],
+    grid: &HashMap<(i64, i64), Vec<(usize, bool)>>,
+    core_uf: &mut [usize],
+    start_root: usize,
+    checks: &mut usize,
+    scratch: &mut BfsScratch,
+    in_core: &mut [bool],
+) -> Option<bool> {
+    for h in scratch.touched.drain(..) {
+        scratch.visited[h] = false;
+        scratch.parent[h] = None;
+    }
+    let mut queue: VecDeque<(Vec2, Option<usize>)> = VecDeque::new();
+    for (i, &p) in core_pts.iter().enumerate() {
+        if uf_find(core_uf, i) == start_root {
+            queue.push_back((p, None));
+        }
+    }
+
+    while let Some((pt, prev_half)) = queue.pop_front() {
+        for (t, &target) in core_pts.iter().enumerate() {
+            if uf_find(core_uf, t) == start_root {
+                continue;
+            }
+            if *checks == 0 {
+                return None;
+            }
+            *checks -= 1;
+            if pt.near(target, frame.tol) {
+                let mut cur = prev_half;
+                while let Some(h) = cur {
+                    in_core[col_edges[h / 2]] = true;
+                    cur = scratch.parent[h];
+                }
+                uf_union(core_uf, start_root, t);
+                return Some(true);
+            }
+        }
+        let Some(cell) = frame.cell(pt) else { continue };
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                let Some(entries) = grid.get(&(cell.0 + dx, cell.1 + dy)) else { continue };
+                for &(j, is_end) in entries {
+                    let half = j * 2 + usize::from(is_end);
+                    if scratch.visited[half] {
+                        continue;
+                    }
+                    if *checks == 0 {
+                        return None;
+                    }
+                    *checks -= 1;
+                    let Some((s_j, e_j)) = edge_ends[col_edges[j]] else { continue };
+                    let (entry, exit) = if is_end { (e_j, s_j) } else { (s_j, e_j) };
+                    if pt.near(entry, frame.tol) {
+                        scratch.visited[half] = true;
+                        scratch.parent[half] = prev_half;
+                        scratch.touched.push(half);
+                        queue.push_back((exit, Some(half)));
+                    }
+                }
+            }
+        }
+    }
+    Some(false)
+}
+
 /// The edges in the order they are chained, each with whether it is turned around, and where
 /// each run ends in that list. None when the lookups visit more than `checks_per_end` ends per
 /// end of the loop: the loop is then read in file order.
-fn runs(frame: &Frame, points: &[PolyVertex], edges: &[Range<usize>], checks_per_end: usize) -> Option<(Vec<(usize, bool)>, Vec<usize>)> {
+fn runs(
+    frame: &Frame,
+    points: &[PolyVertex],
+    edges: &[Range<usize>],
+    checks_per_end: usize,
+    pruned: Option<Vec<bool>>,
+) -> Option<(Vec<(usize, bool)>, Vec<usize>)> {
     let mut index = EndIndex::new(frame, points, edges, checks_per_end);
-    let mut used = vec![false; edges.len()];
+    let mut used = pruned.unwrap_or_else(|| vec![false; edges.len()]);
     let (mut order, mut run_ends) = (Vec::with_capacity(edges.len()), Vec::new());
     let mut run = VecDeque::new();
     for first in 0..edges.len() {

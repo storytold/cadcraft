@@ -555,6 +555,7 @@ impl Collector {
             origin: Vec2::ZERO,
             background: None,
             pattern_lines: Vec::new(),
+            pixel_size: None,
         };
         self.add(LAYER_FILLS, color, Lineweight::ByLayer, EntityKind::Hatch(hatch), verts);
     }

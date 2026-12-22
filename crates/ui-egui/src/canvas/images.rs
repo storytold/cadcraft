@@ -1,7 +1,10 @@
 //! Raster images on the canvas. Each image is a pyramid of levels, each half the size of the one
 //! before, cut into tiles that are uploaded as egui textures when first seen. The level drawn is
-//! the smallest that still has a pixel for every screen pixel, so a large scan stays sharp zoomed
-//! in, doesn't shimmer zoomed out, and only what is on screen takes texture memory. Images are
+//! the smallest that still has a pixel for every screen pixel: zoomed in past the file's own
+//! resolution that is the file's own pixels, smoothed by the texture filter (the pyramid adds no
+//! detail); zoomed out it is an averaged-down level (halving stops at the first level whose
+//! longer side is 256 px or less). Tiles are uploaded when first seen; once an image holds more
+//! than 64 million texels, those off screen are let go. Images are
 //! drawn as meshes under the drawing's lines (the drawing itself goes through the GPU callback,
 //! so images are not yet interleaved with it in draw order).
 

@@ -8,3 +8,10 @@ filehash = true
 [serve]
 addresses = ["127.0.0.1"]
 port = 8771
+
+# Publish the on-demand interface craft-fonts faces (crates/fonts/web-fonts.txt) into fonts/ui/;
+# a no-op without CRAFT_FONTS_DIR.
+[[hooks]]
+stage = "post_build"
+command = "cargo"
+command_arguments = ["xtask", "web-fonts"]

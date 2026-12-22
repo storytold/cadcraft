@@ -98,7 +98,12 @@ fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usi
     // The base point becomes the written drawing's origin: by default 0,0 for objects and the
     // block's base point for a block.
     let d = match what {
-        Source::Whole => src.clone(),
+        Source::Whole => {
+            // The written drawing is a drawing of its own.
+            let mut d = src.clone();
+            d.detach_floor();
+            d
+        }
         Source::Block(name, base) => {
             let b = src.block(name).ok_or_else(|| bad(cmd, format!("no block `{name}`")))?;
             let m = Mat3::translate(-base.unwrap_or(b.base.xy()));
@@ -116,6 +121,9 @@ fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usi
     crate::file_access::check_write(path).map_err(|e| bad(cmd, e))?;
     #[cfg(not(target_arch = "wasm32"))]
     crate::atomic_write::write_atomic_making_folders(std::path::Path::new(path), &bytes).map_err(|e| bad(cmd, format!("{path}: {e}")))?;
+    // The web build has no file system: hand the file to the browser as a download, as EXPORT and SAVE do.
+    #[cfg(target_arch = "wasm32")]
+    super::super::exchange::deliver_file(cmd, path, &bytes, super::super::file::deliver())?;
     // The written drawing's own version: the writer is given no other.
     let version = own_version(&d, path);
     let lost = lost_writing(&d, path, version);

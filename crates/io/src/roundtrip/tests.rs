@@ -573,3 +573,541 @@ fn types_the_dwg_writer_cannot_write_are_reported_lost() {
     assert!(report.strict_failures().is_empty());
     assert!(report.to_markdown().contains("- Lost on save (records a writer can't write): none"));
 }
+
+// ---------------------------------------------------------------------------------------------
+// The corpus baseline
+
+/// A corpus report over a drawing saved as DXF and as DWG: two files, four round trips.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn baseline_report() -> corpus::CorpusReport {
+    crate::dwg_worker::allow_in_process();
+    let d = drawing();
+    let opts = corpus::CorpusOptions::default();
+    let files = [("a.dxf", crate::write(&d, "a.dxf").unwrap()), ("sub/b.dwg", crate::write(&d, "b.dwg").unwrap())];
+    corpus::CorpusReport { files: files.iter().map(|(rel, bytes)| corpus::check_bytes(bytes, rel, &opts)).collect(), ..Default::default() }
+}
+
+/// What a check says, as `regression` lines and `improvement` lines.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn verdict(base: &baseline::Baseline, r: &corpus::CorpusReport) -> (Vec<String>, Vec<String>) {
+    let v = base.check(r);
+    (v.regressions, v.improvements)
+}
+
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn a_run_matches_its_own_baseline_and_the_file_reads_back() {
+    use baseline::Baseline;
+    let r = baseline_report();
+    let base = Baseline::from_report(&r);
+    assert_eq!(base.files.len(), 2);
+    assert!(base.files.values().all(|f| f.opens && f.routes.len() == 2 && f.routes.values().all(|x| x.ok)), "{base:#?}");
+    assert_eq!(verdict(&base, &r), (vec![], vec![]));
+    let text = base.to_json();
+    assert_eq!(Baseline::from_json(&text).unwrap(), base, "{text}");
+    // The same run writes the same text: nothing in it depends on the run's time or place.
+    assert_eq!(Baseline::from_report(&baseline_report()).to_json(), text);
+    // One line per route, so a change to it reads as a diff.
+    assert_eq!(text.lines().filter(|l| l.contains("\"ok\":")).count(), 4, "{text}");
+    assert!(Baseline::from_json("{\"version\": 1, \"files\": {}}").unwrap().files.is_empty());
+    assert!(Baseline { version: 1, files: Default::default() }.to_json().contains("\"files\": {}"));
+}
+
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn a_baseline_file_that_is_wrong_is_refused() {
+    use baseline::Baseline;
+    assert!(Baseline::from_json("").is_err());
+    assert!(Baseline::from_json("{\"version\": 2, \"files\": {}}").unwrap_err().contains("version 2"));
+    assert!(Baseline::from_json("{\"version\": 1, \"files\": {}, \"extra\": 1}").is_err(), "unknown fields are errors");
+    assert!(
+        Baseline::from_json(
+            "{\"version\": 1, \"files\": {\"a\": {\"opens\": true, \"routes\": {\"x\": {\"ok\": true, \"totals\": {\"nonsense\": [0,0,0]}}}}}}"
+        )
+        .is_err()
+    );
+}
+
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn more_differences_than_the_baseline_fail_and_fewer_only_say_so() {
+    use baseline::Baseline;
+    let r = baseline_report();
+    let base = Baseline::from_report(&r);
+    fn tally(r: &mut corpus::CorpusReport, f: impl FnOnce(&mut Tally)) {
+        let route = &mut r.files[0].routes[0];
+        f(route.comparison.totals.entry(Category::Geometry).or_default());
+    }
+    let mut worse = r.clone();
+    tally(&mut worse, |t| t.lost = 2);
+    let (reg, imp) = verdict(&base, &worse);
+    assert_eq!(reg.len(), 1, "{reg:?}");
+    assert!(reg[0].starts_with("a.dxf (dxf → dxf): geometry lost 0 → 2"), "{reg:?}");
+    assert!(imp.is_empty());
+    // Each of lost, added and changed counts.
+    for (i, kind) in ["lost", "added", "changed"].into_iter().enumerate() {
+        let mut w = r.clone();
+        tally(&mut w, |t| match i {
+            0 => t.lost = 1,
+            1 => t.added = 1,
+            _ => t.changed = 1,
+        });
+        assert!(verdict(&base, &w).0.iter().any(|l| l.contains(&format!("geometry {kind} 0 → 1"))), "{kind}");
+    }
+    // A baseline that allowed it: the same run is clean, and a run without it is better.
+    let allowed = Baseline::from_report(&worse);
+    assert_eq!(verdict(&allowed, &worse), (vec![], vec![]));
+    let (reg, imp) = verdict(&allowed, &r);
+    assert!(reg.is_empty(), "{reg:?}");
+    assert_eq!(imp.len(), 1, "{imp:?}");
+    assert!(imp[0].contains("geometry lost 2 → 0"), "{imp:?}");
+}
+
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn a_file_or_route_that_stops_working_is_a_regression() {
+    use baseline::Baseline;
+    let r = baseline_report();
+    let base = Baseline::from_report(&r);
+
+    let mut w = r.clone();
+    w.files[1].open_error = Some("bad header".into());
+    let (reg, _) = verdict(&base, &w);
+    assert_eq!(reg, ["sub/b.dwg: no longer opens"]);
+
+    let mut w = r.clone();
+    w.files[0].routes[1].reopen_error = Some("bad section".into());
+    let (reg, _) = verdict(&base, &w);
+    assert_eq!(reg, ["a.dxf (dxf → dwg): no longer saves and reopens"]);
+
+    let mut w = r.clone();
+    w.files[0].routes[0].not_written.insert("ACME_WIDGET".into(), 2);
+    let (reg, _) = verdict(&base, &w);
+    assert_eq!(reg, ["a.dxf (dxf → dxf): not written: ACME_WIDGET 0 → 2"]);
+
+    // A file that opened and routes that worked, where the baseline says they failed, are better.
+    let failing = {
+        let mut f = r.clone();
+        f.files[1].open_error = Some("x".into());
+        f.files[1].routes.clear();
+        f.files[0].routes[1].save_error = Some("y".into());
+        Baseline::from_report(&f)
+    };
+    let (reg, imp) = verdict(&failing, &r);
+    assert!(reg.is_empty(), "{reg:?}");
+    assert_eq!(imp, ["a.dxf (dxf → dwg): now saves and reopens", "sub/b.dwg: now opens"]);
+}
+
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn a_panic_fails_even_when_the_baseline_was_taken_with_it() {
+    use baseline::Baseline;
+    let mut r = baseline_report();
+    r.files[0].routes[0].save_error = Some("CRASH (panic): index out of bounds".into());
+    let base = Baseline::from_report(&r);
+    assert!(!base.files["a.dxf"].routes["dxf → dxf"].ok);
+    let (reg, _) = verdict(&base, &r);
+    assert_eq!(reg, ["a.dxf (dxf → dxf): CADCraft panicked"]);
+    r.files[1].open_error = Some("CRASH (panic): x".into());
+    let (reg, _) = verdict(&Baseline::from_report(&r), &r);
+    assert_eq!(reg, ["a.dxf (dxf → dxf): CADCraft panicked", "sub/b.dwg: CADCraft panicked opening it"]);
+}
+
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn the_corpus_and_the_baseline_must_list_the_same_files_and_routes() {
+    use baseline::Baseline;
+    let r = baseline_report();
+    let base = Baseline::from_report(&r);
+
+    let mut fewer = r.clone();
+    fewer.files.pop();
+    let (reg, _) = verdict(&base, &fewer);
+    assert_eq!(reg.len(), 1, "{reg:?}");
+    assert!(reg[0].starts_with("sub/b.dwg: in the baseline but not in the corpus"), "{reg:?}");
+
+    let (reg, _) = verdict(&Baseline::from_report(&fewer), &r);
+    assert_eq!(reg.len(), 1, "{reg:?}");
+    assert!(reg[0].starts_with("sub/b.dwg: not in the baseline"), "{reg:?}");
+
+    let mut one_route = r.clone();
+    one_route.files[0].routes.pop();
+    let (reg, _) = verdict(&base, &one_route);
+    assert_eq!(reg, ["a.dxf (dxf → dwg): in the baseline but not run"]);
+    let (reg, _) = verdict(&Baseline::from_report(&one_route), &r);
+    assert_eq!(reg, ["a.dxf (dxf → dwg): not in the baseline"]);
+}
+
+/// What the baseline records of the files read: a file that holds more than the drawing read from
+/// it counts as before.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn what_opening_leaves_out_is_part_of_the_baseline() {
+    use baseline::Baseline;
+    let r = baseline_report();
+    let base = Baseline::from_report(&r);
+    let mut w = r.clone();
+    w.files[0].read.totals.entry(Category::Read).or_default().lost = 3;
+    let (reg, _) = verdict(&base, &w);
+    assert_eq!(reg, ["a.dxf (read): read lost 0 → 3"]);
+    assert!(base.files["a.dxf"].read.is_empty());
+    assert_eq!(Baseline::from_report(&w).files["a.dxf"].read[&Category::Read], [3, 0, 0]);
+}
+
+/// The DWG library catches the panics of its reader and writer and reports them as plain errors;
+/// they are panics all the same, and a baseline taken with one does not accept it.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn panics_the_dwg_library_catches_are_panics_too() {
+    use baseline::Baseline;
+    for text in [
+        "the DWG reader failed on this file",
+        "the DWG→DXF conversion failed on this file",
+        "the DXF to DWG conversion failed on this file",
+        "the DWG worker stopped while opening it; nothing else is affected",
+    ] {
+        let mut r = baseline_report();
+        r.files[1].open_error = Some(text.into());
+        let (reg, _) = verdict(&Baseline::from_report(&r), &r);
+        assert_eq!(reg, ["sub/b.dwg: CADCraft panicked opening it"], "{text}");
+        let mut r = baseline_report();
+        r.files[0].routes[1].save_error = Some(text.into());
+        let (reg, _) = verdict(&Baseline::from_report(&r), &r);
+        assert_eq!(reg, ["a.dxf (dxf → dwg): CADCraft panicked"], "{text}");
+    }
+    // An ordinary failure to read is not one.
+    let mut r = baseline_report();
+    r.files[1].open_error = Some("not a DWG file".into());
+    assert!(verdict(&Baseline::from_report(&r), &r).0.is_empty());
+}
+
+/// The DWG library's caught panics that do not say "failed on this file" are panics as well,
+/// even where the baseline already has that open or save failing for an ordinary reason.
+#[test]
+fn caught_dwg_panics_in_other_words_are_not_known_failures() {
+    use baseline::Baseline;
+    use corpus::{CorpusReport, FileReport, RouteReport};
+    // Rows only: one file that fails to open, one that opens and fails to save as DWG.
+    fn run(open: &str, save: &str) -> CorpusReport {
+        let unopened = FileReport { path: "a.dwg".into(), open_error: Some(open.into()), ..Default::default() };
+        let route = RouteReport { route: "dxf → dwg".into(), save_error: Some(save.into()), ..Default::default() };
+        let unsaved = FileReport { path: "b.dxf".into(), file_census: Some(Default::default()), routes: vec![route], ..Default::default() };
+        CorpusReport { files: vec![unopened, unsaved], ..Default::default() }
+    }
+    let (open, save) = ("not a DWG file", "DXF: bad group code");
+    let base = Baseline::from_report(&run(open, save));
+    assert!(!base.files["a.dwg"].opens && !base.files["b.dxf"].routes["dxf → dwg"].ok, "{base:#?}");
+    // An ordinary failure the baseline has is accepted.
+    assert_eq!(base.check(&run(open, save)), baseline::Verdict::default());
+    let panicked = ["a.dwg: CADCraft panicked opening it", "b.dxf (dxf → dwg): CADCraft panicked"];
+    for text in ["the DWG application object conversion failed", "the DWG proxy conversion failed"] {
+        assert_eq!(base.check(&run(text, save)).regressions, panicked[..1], "{text}");
+    }
+    for text in ["the DXF proxy class conversion failed", "the DXF→DWG conversion failed", "the DWG writer failed on this drawing"] {
+        assert_eq!(base.check(&run(open, text)).regressions, panicked[1..], "{text}");
+    }
+}
+
+/// A census that did not run leaves every "read" number at 0: that is not a file that reads
+/// better, it is a check that did not happen.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn a_census_that_did_not_run_is_not_an_improvement() {
+    use baseline::Baseline;
+    let mut r = baseline_report();
+    r.files[0].read.totals.entry(Category::Read).or_default().lost = 56;
+    let base = Baseline::from_report(&r);
+    assert_eq!(verdict(&base, &r), (vec![], vec![]));
+    let mut broken = r.clone();
+    broken.files[0].file_census = None;
+    broken.files[0].read = Comparison::default();
+    let (reg, imp) = verdict(&base, &broken);
+    assert_eq!(reg, ["a.dxf: what the file holds could not be counted, so what reading leaves out is unknown"]);
+    assert!(imp.is_empty(), "{imp:?}");
+}
+
+/// Everything a baseline records survives its file, including what reading leaves out and the
+/// records a writer can't write.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn a_baseline_with_read_counts_and_unwritten_types_reads_back() {
+    use baseline::Baseline;
+    let mut r = baseline_report();
+    r.files[0].read.totals.entry(Category::Read).or_default().lost = 5;
+    r.files[0].routes[1].not_written.insert("ACME_WIDGET".into(), 2);
+    let base = Baseline::from_report(&r);
+    assert_eq!(base.files["a.dxf"].read[&Category::Read], [5, 0, 0]);
+    assert_eq!(base.files["a.dxf"].routes["dxf → dwg"].not_written["ACME_WIDGET"], 2);
+    let again = Baseline::from_json(&base.to_json()).unwrap();
+    assert_eq!(again, base);
+    assert_eq!(verdict(&again, &r), (vec![], vec![]));
+}
+
+/// A census that cannot count a file is a check that did not happen, also against a baseline
+/// that records no read losses for it.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn an_uncounted_file_fails_even_when_the_baseline_has_no_read_losses() {
+    use baseline::Baseline;
+    let r = baseline_report();
+    let base = Baseline::from_report(&r);
+    assert!(base.files["a.dxf"].read.is_empty());
+    let mut broken = r.clone();
+    broken.files[0].file_census = None;
+    let (reg, imp) = verdict(&base, &broken);
+    assert_eq!(reg, ["a.dxf: what the file holds could not be counted, so what reading leaves out is unknown"]);
+    assert!(imp.is_empty(), "{imp:?}");
+}
+
+/// The harness's own steps after a file opens do not stop a run when they panic; they leave a
+/// note, and the baseline does not accept it, with or without read losses on record.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn a_panic_counting_or_comparing_what_was_read_is_a_regression() {
+    use baseline::Baseline;
+    for note in
+        ["comparing what was read with the file: CRASH (panic): index out of bounds", "counting what was read: CRASH (panic): index out of bounds"]
+    {
+        let mut r = baseline_report();
+        r.files[0].open_notes.push(note.into());
+        let (reg, _) = verdict(&Baseline::from_report(&r), &r);
+        assert_eq!(reg, [format!("a.dxf: CADCraft panicked ({note})")]);
+    }
+    // An ordinary note is not one.
+    let mut r = baseline_report();
+    r.files[0].open_notes.push("12 record(s) of the OBJECTS section couldn't be placed and were skipped".into());
+    assert!(verdict(&Baseline::from_report(&r), &r).0.is_empty());
+}
+
+/// A route that saves but does not reopen still knows what the writer could not write.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn unwritten_types_are_compared_when_a_route_does_not_reopen() {
+    use baseline::Baseline;
+    let mut r = baseline_report();
+    r.files[0].routes[1].reopen_error = Some("the saved file is damaged".into());
+    let base = Baseline::from_report(&r);
+    assert_eq!(verdict(&base, &r), (vec![], vec![]));
+    let mut worse = r.clone();
+    let before = r.files[0].routes[1].not_written["ACME_WIDGET"];
+    *worse.files[0].routes[1].not_written.get_mut("ACME_WIDGET").unwrap() += 1;
+    let (reg, _) = verdict(&base, &worse);
+    assert_eq!(reg, [format!("a.dxf (dxf → dwg): not written: ACME_WIDGET {before} → {}", before + 1)]);
+}
+
+/// A run that does not save a route has no unwritten types to compare, and a failed comparison of
+/// what was read is a panic, not a file that reads better.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn a_run_that_did_not_get_so_far_is_not_judged_by_what_it_did_not_reach() {
+    use baseline::Baseline;
+    let mut r = baseline_report();
+    r.files[0].routes[1].reopen_error = Some("the saved file is damaged".into());
+    let base = Baseline::from_report(&r);
+    let mut worse = r.clone();
+    worse.files[0].routes[1].reopen_error = None;
+    worse.files[0].routes[1].save_error = Some("the writer failed".into());
+    worse.files[0].routes[1].not_written.clear();
+    assert_eq!(verdict(&base, &worse), (vec![], vec![]));
+
+    let mut r = baseline_report();
+    r.files[0].read.totals.entry(Category::Read).or_default().lost = 5;
+    let base = Baseline::from_report(&r);
+    let mut panicked = r.clone();
+    panicked.files[0].read = Comparison::default();
+    panicked.files[0].open_notes.push("comparing what was read with the file: CRASH (panic): x".into());
+    let (reg, imp) = verdict(&base, &panicked);
+    assert_eq!(reg, ["a.dxf: CADCraft panicked (comparing what was read with the file: CRASH (panic): x)"]);
+    assert!(imp.is_empty(), "{imp:?}");
+}
+
+/// A route that starts to work is an improvement, and the types the writer cannot write are still
+/// compared with what the baseline lists.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn a_route_that_starts_to_work_still_has_its_unwritten_types_compared() {
+    use baseline::Baseline;
+    let mut r = baseline_report();
+    r.files[0].routes[1].reopen_error = Some("the saved file is damaged".into());
+    let base = Baseline::from_report(&r);
+    let mut better = r.clone();
+    better.files[0].routes[1].reopen_error = None;
+    let (reg, imp) = verdict(&base, &better);
+    assert!(reg.is_empty(), "{reg:?}");
+    assert_eq!(imp, ["a.dxf (dxf → dwg): now saves and reopens"]);
+    *better.files[0].routes[1].not_written.get_mut("ACME_WIDGET").unwrap() += 1;
+    let before = r.files[0].routes[1].not_written["ACME_WIDGET"];
+    let (reg, imp) = verdict(&base, &better);
+    assert_eq!(reg, [format!("a.dxf (dxf → dwg): not written: ACME_WIDGET {before} → {}", before + 1)]);
+    assert_eq!(imp, ["a.dxf (dxf → dwg): now saves and reopens"]);
+}
+
+/// A baseline over the size a run reads is not written.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_baseline_over_the_size_a_run_reads_does_not_fit() {
+    assert!(baseline::fits(&"x".repeat(baseline::MAX_BYTES as usize)));
+    assert!(!baseline::fits(&"x".repeat(baseline::MAX_BYTES as usize + 1)));
+}
+
+/// A scratch folder of its own.
+#[cfg(not(target_arch = "wasm32"))]
+fn scratch_dir(tag: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("cc-io-replace-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn replacing_a_file_makes_it_new_and_leaves_no_temp_behind() {
+    let d = scratch_dir("plain");
+    let f = d.join("report.json");
+    corpus::replace_file(&f, b"one").unwrap();
+    corpus::replace_file(&f, b"two").unwrap();
+    assert_eq!(std::fs::read(&f).unwrap(), b"two");
+    let left: Vec<_> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(corpus::replace_file(&d.join("nope").join("x"), b"x").is_err());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A hard link cannot be seen from the path; writing to it would change the other name too.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn replacing_a_file_does_not_write_through_a_hard_link() {
+    let d = scratch_dir("hard");
+    let (other, f) = (d.join("baseline.json"), d.join("report.json"));
+    std::fs::write(&other, "keep").unwrap();
+    std::fs::hard_link(&other, &f).unwrap();
+    corpus::replace_file(&f, b"new").unwrap();
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), "keep");
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "new");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[test]
+fn replacing_a_file_does_not_write_through_a_symlink() {
+    let d = scratch_dir("sym");
+    let (other, f) = (d.join("baseline.json"), d.join("report.json"));
+    std::fs::write(&other, "keep").unwrap();
+    std::os::unix::fs::symlink(&other, &f).unwrap();
+    corpus::replace_file(&f, b"new").unwrap();
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), "keep");
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "new");
+    assert!(!std::fs::symlink_metadata(&f).unwrap().file_type().is_symlink());
+    // A link to nowhere is replaced as well.
+    let gone = d.join("gone.json");
+    let dangling = d.join("dangling.json");
+    std::os::unix::fs::symlink(&gone, &dangling).unwrap();
+    corpus::replace_file(&dangling, b"new").unwrap();
+    assert!(!gone.exists(), "a file was made where the link pointed");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The temp name does not grow with the destination's: a name near the 255-byte limit works.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn replacing_a_file_with_a_name_near_the_limit_works() {
+    let d = scratch_dir("long");
+    let f = d.join(format!("{}.json", "n".repeat(245)));
+    corpus::replace_file(&f, b"one").unwrap();
+    corpus::replace_file(&f, b"two").unwrap();
+    assert_eq!(std::fs::read(&f).unwrap(), b"two");
+    assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A DWG library error that is not a caught panic stays an ordinary failure: the panic texts must
+/// not be mistaken for the library's other errors (or the worker's that are not a stopped worker).
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn ordinary_dwg_failures_are_not_panics() {
+    use baseline::Baseline;
+    for text in [
+        "not a DWG file",
+        "DWG: the file is 12.0 MB, larger than the 8.0 MB accepted by this bridge",
+        "DWG: the file's objects couldn't be read",
+        "DXF: unexpected end of file",
+        "DWG write: unsupported version",
+        "DWG\u{2192}DXF: the output is too large",
+        "the DWG worker could not start (no pipes); nothing else is affected",
+        "the DWG worker could not read its request: broken pipe",
+        "opening it took too long, so the DWG worker was stopped; nothing else is affected",
+        "the writer failed",
+    ] {
+        let mut r = baseline_report();
+        r.files[1].open_error = Some(text.into());
+        r.files[0].routes[1].save_error = Some(text.into());
+        r.files[0].routes[1].reopen_error = Some(text.into());
+        let (reg, _) = verdict(&Baseline::from_report(&r), &r);
+        assert!(reg.is_empty(), "{text}: {reg:?}");
+    }
+}
+
+/// A panic the DWG library catches inside one proxy record is a note, not an error; it is a panic
+/// all the same. An ordinary note about a record that was left out is not.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn a_panic_the_dwg_library_notes_for_one_record_is_a_panic() {
+    use baseline::Baseline;
+    let note = "DWG: proxy entity 2F left out: application record conversion failed";
+    let mut r = baseline_report();
+    r.files[1].open_notes.push(note.into());
+    let (reg, _) = verdict(&Baseline::from_report(&r), &r);
+    assert_eq!(reg, [format!("sub/b.dwg: CADCraft panicked ({note})")]);
+    // The note's panic does not make the comparison count as empty: the read numbers are still compared.
+    let mut r = baseline_report();
+    r.files[1].open_notes.push(note.into());
+    let base = Baseline::from_report(&r);
+    r.files[1].read.totals.entry(Category::Read).or_default().lost = 2;
+    let (reg, _) = verdict(&base, &r);
+    assert!(reg.iter().any(|l| l.contains("read lost 0 \u{2192} 2")), "{reg:?}");
+    let mut r = baseline_report();
+    r.files[1].open_notes.push("DWG: proxy entity 2F left out: unknown class".into());
+    assert!(verdict(&Baseline::from_report(&r), &r).0.is_empty());
+}
+
+/// The same panic noted only while the saved file is read back belongs to that route.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn a_panic_noted_only_when_a_saved_file_is_reopened_is_a_panic() {
+    use baseline::Baseline;
+    let note = "DWG: proxy entity 2F left out: application record conversion failed";
+    let mut r = baseline_report();
+    r.files[0].routes[1].reopen_notes.push(note.into());
+    let (reg, _) = verdict(&Baseline::from_report(&r), &r);
+    assert_eq!(reg, [format!("a.dxf (dxf \u{2192} dwg): CADCraft panicked reopening it ({note})")]);
+    // An ordinary note there, and the harness's guard (a panic in its own step), are told apart.
+    let mut r = baseline_report();
+    r.files[0].routes[1].reopen_notes.push("DWG: proxy entity 2F left out: unknown class".into());
+    assert!(verdict(&Baseline::from_report(&r), &r).0.is_empty());
+    let mut r = baseline_report();
+    r.files[0].routes[1].reopen_notes.push("CRASH (panic): counting what was read".into());
+    let (reg, _) = verdict(&Baseline::from_report(&r), &r);
+    assert_eq!(reg.len(), 1, "{reg:?}");
+}
+
+/// A saved file that cannot be kept is the harness's note, not the reader's: its path names a
+/// panic text here, and the route still reopened, so it is not reported as a panic.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn a_keep_failure_whose_path_names_a_panic_is_not_a_panic() {
+    use baseline::Baseline;
+    use corpus::{Format, round_trip};
+    let d = scratch_dir("keep-failed");
+    // The keep folder is a file, so the saved file cannot be written into it.
+    let blocker = d.join("not-a-folder");
+    std::fs::write(&blocker, b"x").unwrap();
+    let keep = blocker.join("application record conversion failed.dxf.roundtrip.dxf");
+    let r = round_trip(&drawing(), Format::Dxf, Format::Dxf, &Options::default(), Some(&keep));
+    let _ = std::fs::remove_dir_all(&d);
+    assert!(r.reopen_error.is_none(), "{r:#?}");
+    assert!(r.reopen_notes.iter().any(|n| n.starts_with(corpus::KEEP_FAILED_NOTE)), "{:?}", r.reopen_notes);
+    let mut report = baseline_report();
+    report.files[0].routes[0] = r;
+    let (reg, _) = verdict(&Baseline::from_report(&report), &report);
+    assert!(reg.is_empty(), "{reg:?}");
+}

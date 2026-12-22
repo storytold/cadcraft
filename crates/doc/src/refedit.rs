@@ -25,6 +25,11 @@ pub struct WorkItem {
 /// An active in-place edit of a block reference. Never written to a file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RefEdit {
+    /// This edit's identity. The session gives each REFEDIT a number that it never reuses, so a
+    /// REFEDIT that starts again on the same reference is a different edit. Undo restores earlier
+    /// copies of the same edit, which keep its number; the counter stays with the session, not the
+    /// drawing, so undo can't hand a number out twice.
+    pub instance: u64,
     /// The block being edited.
     pub block: String,
     /// The reference that was picked (hidden while editing).

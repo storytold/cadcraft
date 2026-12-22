@@ -307,12 +307,23 @@ impl Parser {
 
         let mut run: Vec<PolyVertex> = Vec::new();
         let mut ctrl: Vec<Vec2> = Vec::new();
+        let mut has_spline = false;
         let mut cur_user = sp.start;
         let mut cur = m.apply(sp.start);
 
         for seg in &sp.segs {
+            // SVG 1.1 (F.6.2) draws an arc with a zero radius as a straight line to its end point.
+            let line;
+            let seg = match seg {
+                Seg::Arc { rx, ry, end, .. } if *rx == 0.0 || *ry == 0.0 => {
+                    line = Seg::Line(*end);
+                    &line
+                }
+                _ => seg,
+            };
             match seg {
                 Seg::Line(p) => {
+                    self.flush_ctrl(&mut ctrl)?;
                     if run.is_empty() {
                         run.push(PolyVertex::new(cur));
                     }
@@ -321,6 +332,7 @@ impl Parser {
                     cur_user = *p;
                 }
                 Seg::Cubic(c1, c2, p) => {
+                    has_spline = true;
                     self.flush_run(&mut run, false)?;
                     if ctrl.is_empty() {
                         ctrl.push(cur);
@@ -341,6 +353,7 @@ impl Parser {
                         if r > 0.0
                             && let Some((_, delta)) = arc_center_circular(cur, m.apply(*end), r, *large, *sweep != flipped)
                         {
+                            self.flush_ctrl(&mut ctrl)?;
                             if run.is_empty() {
                                 run.push(PolyVertex::new(cur));
                             }
@@ -369,7 +382,17 @@ impl Parser {
                 return Err(IoError::Format("SVG: one path has too many vertices".into()));
             }
         }
-        self.flush_run(&mut run, sp.closed)?;
+        if sp.closed && has_spline {
+            self.flush_ctrl(&mut ctrl)?;
+            let start = m.apply(sp.start);
+            if cur != start {
+                if run.is_empty() {
+                    run.push(PolyVertex::new(cur));
+                }
+                run.push(PolyVertex::new(start));
+            }
+        }
+        self.flush_run(&mut run, sp.closed && !has_spline)?;
         self.flush_ctrl(&mut ctrl)?;
         Ok(())
     }
@@ -549,6 +572,50 @@ mod tests {
             Seg::Arc { large, sweep, end, .. } => (*large, *sweep, *end),
             _ => panic!("not an arc"),
         }
+    }
+
+    fn mixed_path(d: &str) -> Drawing {
+        let mut parser = Parser::new();
+        for subpath in parse_path(d).expect("valid path") {
+            parser.emit_subpath(&subpath).expect("valid geometry");
+        }
+        parser.drawing
+    }
+
+    fn assert_separate_curves(d: &str, arc: bool) {
+        let drawing = mixed_path(d);
+        let entities: Vec<_> = drawing.model.iter().map(|e| &e.kind).collect();
+        let [EntityKind::Spline(first), EntityKind::LwPolyline(middle), EntityKind::Spline(last)] = entities.as_slice() else {
+            panic!("expected two splines separated by a polyline");
+        };
+        assert_eq!(first.control.len(), 4);
+        assert_eq!(last.control.len(), 4);
+        assert!((first.control[3] - middle.vertices[0].p).len() < 1e-9);
+        assert!((last.control[0] - middle.vertices[1].p).len() < 1e-9);
+        assert_eq!(middle.vertices[0].bulge != 0.0, arc);
+    }
+
+    #[test]
+    fn line_separates_curve_runs() {
+        assert_separate_curves("M0 0 C1 1 2 2 3 0 L5 0 C6 1 7 2 8 0", false);
+    }
+
+    #[test]
+    fn circular_arc_separates_curve_runs() {
+        assert_separate_curves("M0 0 C1 1 2 2 3 0 A1 1 0 0 1 5 0 C6 1 7 2 8 0", true);
+    }
+
+    #[test]
+    fn closed_mixed_path_returns_to_subpath_start() {
+        let drawing = mixed_path("M0 0 C1 1 2 2 3 0 L3 5 Z");
+        let entities: Vec<_> = drawing.model.iter().map(|e| &e.kind).collect();
+        let [EntityKind::Spline(curve), EntityKind::LwPolyline(line)] = entities.as_slice() else {
+            panic!("expected a spline and a polyline");
+        };
+        assert!(!line.closed);
+        assert_eq!(line.vertices.len(), 3);
+        assert!((line.vertices[0].p - curve.control[3]).len() < 1e-9);
+        assert!((line.vertices[2].p - curve.control[0]).len() < 1e-9);
     }
 
     #[test]

@@ -8,7 +8,9 @@ use cadcraft_engine::Session;
 use cadcraft_engine::cmd::clipboard;
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use cadcraft_engine::doc::color::Color;
-use cadcraft_engine::doc::{Block, Common, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line};
+use cadcraft_engine::doc::{
+    Block, Common, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line, Linetype, MLine, MLineElement, MLineJust, MLineStyle,
+};
 use cadcraft_engine::geom::{Vec2, Vec3};
 use serde_json::json;
 
@@ -116,6 +118,51 @@ fn paste_into_another_drawing_brings_layers_and_blocks() {
     // Undo removes the paste.
     s.execute("u", &json!({})).unwrap();
     assert!(s.doc().unwrap().model.is_empty());
+}
+
+/// Multiline style WALL with `linetype` on its upper element.
+fn wall_style(linetype: &str) -> MLineStyle {
+    let upper = MLineElement { offset: 3.0, linetype: linetype.into(), ..Default::default() };
+    let lower = MLineElement { offset: -3.0, ..Default::default() };
+    MLineStyle { name: "WALL".into(), elements: vec![upper, lower], ..Default::default() }
+}
+
+/// A pasted multiline brings its style and the linetypes of the elements, the style's and its own
+/// (drawn before the style changed, say).
+#[test]
+fn a_pasted_multiline_brings_its_style_and_linetypes() {
+    let mut a = Drawing::new_metric();
+    for n in ["CENTER", "HIDDEN", "PHANTOM"] {
+        a.linetypes.push(Linetype::simple(n, "", &[1.0, -0.5]));
+    }
+    a.mline_styles.push(wall_style("CENTER"));
+    a.mline_styles.push(MLineStyle { name: "UNUSED".into(), ..wall_style("PHANTOM") });
+    let ml = MLine::new(&wall_style("HIDDEN"), &[Vec2::new(0.0, 0.0), Vec2::new(50.0, 0.0)], false, MLineJust::Zero, 1.0);
+    let handle = a.new_handle();
+    a.model.push(Entity::new(handle, EntityKind::MLine(ml)));
+
+    let mut s = Session::empty();
+    let a = s.open_drawing(a, "A", None);
+    let b = s.open_drawing(Drawing::new_metric(), "B", None);
+    let mut own = Drawing::new_metric();
+    own.mline_styles.push(wall_style("ByLayer"));
+    let c = s.open_drawing(own, "C", None);
+    s.active = a;
+    s.execute("copyclip", &json!({ "handles": handles(&s) })).unwrap();
+
+    s.active = b;
+    s.execute("pasteclip", &json!({ "at": [0, 0] })).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(d.mline_style("WALL"), Some(&wall_style("CENTER")));
+    assert!(d.linetype("CENTER").is_some(), "the linetype of the style's element");
+    assert!(d.linetype("HIDDEN").is_some(), "the linetype of the multiline's element");
+    assert!(d.mline_style("UNUSED").is_none() && d.linetype("PHANTOM").is_none(), "nothing the multiline doesn't use");
+
+    // A drawing with a WALL of its own keeps it.
+    s.active = c;
+    s.execute("pasteclip", &json!({ "at": [0, 0] })).unwrap();
+    let walls: Vec<&MLineStyle> = s.doc().unwrap().mline_styles.iter().filter(|t| t.name == "WALL").collect();
+    assert_eq!(walls, [&wall_style("ByLayer")]);
 }
 
 #[test]

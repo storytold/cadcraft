@@ -58,7 +58,8 @@ pub struct Dimension {
     #[serde(default)]
     pub insertion_point: Vec3,
     /// Per-dimension style overrides (DIMOVERRIDE): DimStyle field names (camelCase) → values,
-    /// merged over the named style.
+    /// merged over the named style. May also hold [`Self::TEXT_INSIDE_BEFORE`], which is not a
+    /// `DimStyle` field and is skipped when merging.
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub overrides: serde_json::Map<String, serde_json::Value>,
     /// Associativity: which definition points follow which objects.
@@ -67,6 +68,14 @@ pub struct Dimension {
     /// Oblique extension lines, jogs, breaks and inspection frames.
     #[serde(default, skip_serializing_if = "DimMarks::is_empty")]
     pub marks: DimMarks,
+}
+
+impl Dimension {
+    /// Key in [`Dimension::overrides`] where `DIMTEDIT` Left/Center/Right on a linear or aligned
+    /// dimension saves the dimension's previous `textInside` (`DIMTIX`) override (`null` for none)
+    /// so `Home` can restore it. Not a DXF dimension variable: saved in `CADCRAFT` xdata rather
+    /// than `ACAD` `DSTYLE`.
+    pub const TEXT_INSIDE_BEFORE: &str = "textInsideBeforeJust";
 }
 
 /// What dimension edits add to a dimension's drawing: DIMEDIT Oblique, DIMJOGLINE, DIMJOGGED,

@@ -1,8 +1,8 @@
 //! HATCH and HATCHEDIT options (#451): HPGAPTOL gap tolerance, pattern origin, separate
 //! hatches, island style, linking and unlinking boundaries, recreated boundaries, -HATCHEDIT.
 
-use cadcraft_engine::doc::{EntityKind, Handle, Hatch};
-use cadcraft_engine::geom::Vec2;
+use cadcraft_engine::doc::{Common, EntityKind, Handle, Hatch, Line, Space};
+use cadcraft_engine::geom::{Vec2, Vec3};
 use cadcraft_engine::{Input, Session};
 use serde_json::{Value, json};
 
@@ -278,4 +278,71 @@ fn multiline_wall_hatch_keeps_the_room_as_an_island() {
     s.execute("mline", &json!({ "points": [[0, 0], [10, 0], [10, 10], [0, 10]], "closed": true, "scale": 1, "justification": "zero" })).unwrap();
     let h = handle(&s.execute("hatch", &json!({ "points": [[0, 5]], "pattern": "SOLID" })).unwrap());
     assert_eq!(hatch(&s, &h).loops.len(), 2, "outer face + the room as an island");
+}
+
+/// A drawing with more curves than the boundary search takes at once, far from the origin.
+fn crowded(s: &mut Session) {
+    let d = s.doc_mut().unwrap();
+    for i in 0..70_000u32 {
+        let (x, y) = (1000.0 + f64::from(i % 500) * 3.0, 1000.0 + f64::from(i / 500) * 3.0);
+        let line = Line { a: Vec3::new(x, y, 0.0), b: Vec3::new(x + 1.0, y + 1.0, 0.0) };
+        d.add(&Space::Model, Common::default(), EntityKind::Line(line)).unwrap();
+    }
+}
+
+#[test]
+fn pick_point_in_a_crowded_drawing_finds_the_boundary() {
+    // #1014: the whole drawing went into the boundary search, which gives up above its cap.
+    let mut s = Session::new();
+    crowded(&mut s);
+    let r = rect(&mut s, [0.0, 0.0], [10.0, 10.0]);
+    let island = rect(&mut s, [4.0, 4.0], [6.0, 6.0]);
+    let h = handle(&s.execute("hatch", &json!({ "points": [[2, 2]], "pattern": "SOLID" })).unwrap());
+    let hh = hatch(&s, &h);
+    assert_eq!(hh.loops.len(), 2, "outer loop and island");
+    assert_eq!(hh.loops[0].sources, vec![Handle::parse_hex(&r).unwrap()]);
+    assert_eq!(hh.loops[1].sources, vec![Handle::parse_hex(&island).unwrap()]);
+    // A boundary much larger than the first windows around the point, made of separate lines.
+    for pts in [[[-900, -900], [900, -900]], [[900, -900], [900, 900]], [[900, 900], [-900, 900]], [[-900, 900], [-900, -900]]] {
+        s.execute("line", &json!({ "points": pts })).unwrap();
+    }
+    let big = handle(&s.execute("hatch", &json!({ "points": [[-500, -500]], "pattern": "SOLID" })).unwrap());
+    let bh = hatch(&s, &big);
+    assert_eq!(bh.loops[0].sources.len(), 4);
+    assert_eq!(bh.loops.len(), 3, "the rectangle and the square nested in it are islands");
+    // No boundary at all, and one inside the crowd: errors, never a hang or a panic.
+    assert!(s.execute("hatch", &json!({ "points": [[-5000, -5000]] })).is_err());
+    assert!(s.execute("hatch", &json!({ "points": [[1700.2, 1200.9]] })).is_err());
+}
+
+#[test]
+fn a_gap_bridge_chain_from_outside_the_search_window_does_not_close_the_boundary() {
+    // A square whose right side has a 0.8 gap, HPGAPTOL 1, and free line ends above it, in x
+    // order: w, x, y. Gap bridges go greedily, so in the whole drawing w takes x, y takes the
+    // gap's upper end and the square stays open: no boundary. The drawing is 896 x 896, so one
+    // of the windows around the pick reaches 7 units out, holds the square with a margin of
+    // the gap and every line but w's; without w, x takes y, the gap closes, and the search
+    // must not stop at that square.
+    let mut s = Session::new();
+    s.execute("setvar", &json!({ "name": "HPGAPTOL", "value": 1 })).unwrap();
+    let mut lines = Vec::new();
+    for pts in [
+        [[0.0, 0.0], [10.0, 0.0]],
+        [[0.0, 0.0], [0.0, 10.0]],
+        [[0.0, 10.0], [10.0, 10.0]],
+        [[10.0, 0.0], [10.0, 9.0]],
+        [[10.0, 10.0], [10.0, 9.8]],
+        [[9.7, 10.6], [11.5, 10.6]], // y
+        [[8.0, 11.4], [9.2, 11.4]],  // x
+        [[8.9, 12.3], [8.9, 13.5]],  // w
+        [[895.0, 895.0], [896.0, 896.0]],
+    ] {
+        lines.push(s.execute("line", &json!({ "points": pts })).unwrap()["handles"][0].clone());
+    }
+    let e = s.execute("hatch", &json!({ "points": [[5, 5]], "pattern": "SOLID" })).unwrap_err();
+    assert_eq!(e.to_string(), "Valid hatch boundary not found.");
+    // Without the line that starts the chain, the gap closes in the whole drawing too.
+    s.execute("erase", &json!({ "handles": [lines[7]] })).unwrap();
+    let h = handle(&s.execute("hatch", &json!({ "points": [[5, 5]], "pattern": "SOLID" })).unwrap());
+    assert_eq!(hatch(&s, &h).loops[0].sources.len(), 5, "the square's five lines, bridged");
 }

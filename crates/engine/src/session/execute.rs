@@ -61,8 +61,9 @@ impl Session {
             (Some(m), Ok(_)) => Err(EngineError::Other(m)),
             (_, r) => r,
         };
-        // Opening or closing the Block Editor swaps the whole drawing: nothing in it changed.
-        if self.state().is_ok_and(|s| s.block_edit.is_some()) == editing {
+        // Opening or closing the Block Editor swaps the whole drawing. OPTIONS changes only
+        // header spacing, so it must not re-solve constraints or update geometry either.
+        if spec.id != "options" && self.state().is_ok_and(|s| s.block_edit.is_some()) == editing {
             self.after_command(before.as_ref().map(|b| &b.0), before.as_ref().map(|b| b.2), spec.undoable && result.is_ok());
         }
         let result = match (result, &before) {

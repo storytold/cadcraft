@@ -30,7 +30,8 @@ fn burst_pieces(d: &Drawing, e: &Entity) -> Option<Vec<Entity>> {
     let mut out: Vec<Entity> = explode_kind(d, e)?.into_iter().filter(|p| !matches!(p.kind, EntityKind::AttDef(_))).collect();
     // The block's definitions by tag, gathered once for all the attributes (#1923).
     let defs = d.block(&ins.block).map(|b| b.attdefs_by_tag()).unwrap_or_default();
-    for a in ins.attribs.iter().filter(|a| !a.invisible) {
+    // An attribute a visibility state hides isn't shown either (`Attrib::shown`).
+    for a in ins.attribs.iter().filter(|a| a.shown()) {
         let kind = match a.multiline_text() {
             Some(m) => EntityKind::MText(m),
             None => EntityKind::Text(a.text.clone()),

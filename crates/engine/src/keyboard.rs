@@ -1,10 +1,16 @@
-//! Words typed on a Greek keyboard layout.
+//! Words typed on a Greek or Turkish keyboard layout.
 //!
 //! With the Greek layout active, the keys that type LINE produce ΛΙΝΕ. Command names, aliases and
 //! prompt keywords are Latin, so a Greek speaker would have to switch layouts for every command.
 //! [`latin_keys`] reads a word as the Latin keys that produced it (the layout puts each Greek
 //! letter on the key of the Latin letter it sounds like): the command line then accepts ΛΙΝΕ and
 //! ΣΤΡΕΤΨΗ as LINE and STRETCH. Accents (the layout's dead key) are ignored.
+//!
+//! Turkish has two letters i: dotted i, whose capital is İ, and dotless ı, whose capital is I. A
+//! Turkish layout types the i of LINE on the dotted i's key, so with Caps Lock on LINE comes out
+//! as LİNE. No built-in command name, alias or prompt keyword has İ or ı, so [`latin_keys`] reads
+//! both as the Latin i. A name of the user's own can have them (a LISP program's keyword İptal):
+//! whoever looks such names up tries the word as typed first.
 
 /// The Latin key a Greek letter is typed on (lower case, accents removed).
 fn key_of(c: char) -> Option<char> {
@@ -47,12 +53,18 @@ fn is_greek_letter(c: char) -> bool {
 }
 
 /// `word` read as the Latin keys of a Greek-layout keyboard, lower case: `Some` only when the word
-/// has a Greek letter and every character is a Greek letter the layout types, the semicolon on
-/// the Q key, or ASCII (itself, in lower case). A combining tonos or dialytika, the accent of
-/// decomposed text, is ignored like the accent of a precomposed letter, but only straight after
-/// the Greek letter it accents and once each: anywhere else the word is not Greek-layout typing.
+/// has a Greek letter, or a Turkish İ or ı, and every character is a Greek letter the layout
+/// types, the semicolon on the Q key, İ or ı (the Latin i), or ASCII (itself, in lower case). A
+/// combining tonos or dialytika, the accent of decomposed text, is ignored like the accent of a
+/// precomposed letter, but only straight after the Greek letter it accents and once each: anywhere
+/// else the word is not Greek-layout typing.
 pub fn latin_keys(word: &str) -> Option<String> {
-    let mut greek = false;
+    keys(word, true)
+}
+
+/// [`latin_keys`], reading the Turkish İ and ı only when `turkish` is set.
+fn keys(word: &str, turkish: bool) -> Option<String> {
+    let mut layout_letter = false;
     // What the previous Greek letter already carries (tonos, dialytika); `None` when the previous
     // character is not a Greek letter, which leaves a combining mark nothing to accent.
     let mut marks: Option<(bool, bool)> = None;
@@ -65,6 +77,12 @@ pub fn latin_keys(word: &str) -> Option<String> {
             }
             continue;
         }
+        if turkish && matches!(c, 'İ' | 'ı') {
+            out.push('i');
+            layout_letter = true;
+            marks = None;
+            continue;
+        }
         if c.is_ascii() {
             // The Q key types the ASCII semicolon in the Greek layout; every other ASCII character is itself.
             out.push(if c == ';' { 'q' } else { c.to_ascii_lowercase() });
@@ -74,17 +92,22 @@ pub fn latin_keys(word: &str) -> Option<String> {
         let lower = c.to_lowercase().next().unwrap_or(c);
         out.push(key_of(lower)?);
         let letter = is_greek_letter(lower);
-        greek |= letter;
+        layout_letter |= letter;
         marks = letter.then_some((false, false));
     }
-    greek.then_some(out)
+    layout_letter.then_some(out)
 }
 
 /// `word` with its case, accents and final sigma folded away, when it is Greek-layout typing: every
 /// spelling of one Greek word gives the same string. It is the word's keys, with the final sigma
 /// read as the letter sigma instead of the W key.
 pub fn greek_fold(word: &str) -> Option<String> {
-    latin_keys(&word.replace('ς', "σ"))
+    keys(&word.replace('ς', "σ"), false)
+}
+
+/// Whether `word` has the Turkish İ or ı, which [`latin_keys`] reads as the Latin i.
+pub fn has_turkish_i(word: &str) -> bool {
+    word.contains(['İ', 'ı'])
 }
 
 /// Whether `a` and `b` are one Greek word, whatever their case, accents or final sigma.
@@ -102,7 +125,7 @@ pub fn same_greek_word_as(word: &str) -> Option<impl Fn(&str) -> bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{latin_keys, same_greek_word};
+    use super::{greek_fold, latin_keys, same_greek_word};
 
     /// One Greek word compares equal in any case, accent or final sigma; another word, or a Latin
     /// one, does not.
@@ -150,6 +173,19 @@ mod tests {
         // Prefixes and digits are kept.
         assert_eq!(latin_keys("-ΛΑΥΕΡ").as_deref(), Some("-layer"));
         assert_eq!(latin_keys("_ΛΙΝΕ").as_deref(), Some("_line"));
+    }
+
+    /// A command typed in capitals on a Turkish layout (LİNE: Caps Lock types the i key as İ), or
+    /// with the dotless ı, reads as its Latin name. A word with another Turkish letter is a name,
+    /// not a command, and Greek name folding does not change.
+    #[test]
+    fn turkish_dotted_capital_and_dotless_i_read_as_the_latin_i() {
+        assert_eq!(latin_keys("LİNE").as_deref(), Some("line"));
+        assert_eq!(latin_keys("Mİ").as_deref(), Some("mi"));
+        assert_eq!(latin_keys("-LİNETYPE").as_deref(), Some("-linetype"));
+        assert_eq!(latin_keys("lıne").as_deref(), Some("line"));
+        assert_eq!(latin_keys("DUVAR_İÇ"), None, "Ç is no Latin key");
+        assert_eq!(greek_fold("LİNE"), None, "only command, keyword and selection reading changes");
     }
 
     /// A word with no Greek letter, or with a character the layout does not type, is not read.

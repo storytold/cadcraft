@@ -279,8 +279,9 @@ fn read_link(id: &str, file: &std::path::Path) -> Result<String> {
         // The limit is enforced on the bytes read, not on reported metadata, so a device or FIFO
         // that misreports its length can't be buffered to EOF.
         let bytes = crate::capped_read::read_capped(file, MAX_LINK_BYTES).map_err(|e| bad(id, format!("{path}: {e}")))?;
-        let text = String::from_utf8_lossy(&bytes);
-        Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned())
+        // A spreadsheet saves "Unicode text" as UTF-16 with a byte order mark and a plain CSV in
+        // the Windows code page: both are read as the text they hold, not as damaged UTF-8.
+        Ok(craft_csv::decode_text(&bytes))
     }
     #[cfg(target_arch = "wasm32")]
     {

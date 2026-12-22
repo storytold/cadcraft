@@ -124,7 +124,8 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
                 ui.label(RichText::new(crate::tl!("Values typed at the command line work too")).small().color(t.text_dim));
             });
         });
-    if crate::framework::escape_pressed(ctx) {
+    // An Esc while a shortcut is being recorded is the recorder's.
+    if !crate::keys::recording(ctx) && crate::framework::escape_pressed(ctx) {
         done = Done::Cancel;
     }
     if fresh {

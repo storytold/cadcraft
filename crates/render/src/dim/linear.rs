@@ -31,7 +31,7 @@ struct LinearDimState {
 
 pub(super) fn draw_linear(config: &DimConfig<'_>, g: &mut DimGeometry, text_angle_out: &mut f64, text_mid_out: &mut Vec2) {
     let mut state = prepare_linear(config, g, *text_mid_out);
-    position_linear_text(config, &mut state);
+    g.text_moved_off_line = position_linear_text(config, &mut state);
     draw_linear_lines(config, g, &state);
     *text_angle_out = state.angle;
     *text_mid_out = state.text_mid;
@@ -143,7 +143,8 @@ fn text_angle(config: &DimConfig<'_>, horizontal: bool, along: f64) -> f64 {
     }
 }
 
-fn position_linear_text(config: &DimConfig<'_>, state: &mut LinearDimState) {
+/// Places the text; true when DIMTMOVE 2 moved it off the dimension line.
+fn position_linear_text(config: &DimConfig<'_>, state: &mut LinearDimState) -> bool {
     let st = config.style;
     let along_angle = readable(state.u.angle());
     let extent = |angle: f64| {
@@ -156,9 +157,11 @@ fn position_linear_text(config: &DimConfig<'_>, state: &mut LinearDimState) {
     state.along_center = if state.text_outside {
         state.f2 + state.u * (2.0 * config.arrow_size.max(config.tick_size) + config.gap + state.half_extent)
     } else {
+        let arrow_space = if state.arrows_inside { (state.arrow_width + config.arrow_size).max(0.0) } else { 0.0 };
+        let inset = (arrow_space + config.gap + state.half_extent).min(state.measurement / 2.0);
         match state.just {
-            1 => state.f1 + state.u * (state.arrow_width + config.gap + state.half_extent + config.arrow_size),
-            2 => state.f2 - state.u * (state.arrow_width + config.gap + state.half_extent + config.arrow_size),
+            1 => state.f1 + state.u * inset,
+            2 => state.f2 - state.u * inset,
             _ => state.f1.mid(state.f2),
         }
     };
@@ -195,14 +198,39 @@ fn position_linear_text(config: &DimConfig<'_>, state: &mut LinearDimState) {
             + outward * (config.gap + state.text_height / 2.0);
     } else if state.moved {
         let mid = state.f1.mid(state.f2);
-        // Half the text height either way, whatever DIMTAD says (#2222).
-        let clear = clearance(state.side_out, 0.5);
-        let lift = clear + 2.0 * config.arrow_size.max(config.tick_size);
-        state.text_mid =
-            if st.text_move == 1 { mid + state.side_out * lift + state.u * state.half_extent } else { mid + state.side_out * (lift + clear) };
+        if st.text_move == 1 {
+            // Half the text height either way, whatever DIMTAD says (#2222).
+            let lift = clearance(state.side_out, 0.5) + 2.0 * config.arrow_size.max(config.tick_size);
+            state.text_mid = mid + state.side_out * lift + state.u * state.half_extent;
+        } else {
+            state.text_mid = mid + state.side_out * moved_text_distance(config, state);
+            return true;
+        }
     } else if !config.dimension.user_text_pos {
         state.text_mid = state.along_center + state.offset;
     }
+    false
+}
+
+/// How far DIMTMOVE 2 puts the text's centre from the dimension line (#2513): DIMEXE, one and a
+/// half DIMGAP and half the text box across the line, plus the box height again when the text's
+/// top faces the line; at least twice DIMTSZ. DIMASZ does not count.
+///
+/// Observed by the reporter of #2513 on dimensions AutoCAD 2026 drew; not from a published source.
+/// Measured only for linear dimensions with DIMTAD 1, DIMSCALE 50, one line of text along the
+/// dimension line in the simplex font and DIMTSZ up to 0.006. Not measured, so not known to follow
+/// this: other DIMTAD values, DIMTIH and DIMTOH on, `\X` text turned away from the line, text of two
+/// or more lines (its measured height is used) and other fonts.
+fn moved_text_distance(config: &DimConfig<'_>, state: &LinearDimState) -> f64 {
+    // The box is at least one line with room below the baseline: about 1.2 text heights, the
+    // same allowance as DIMTAD 1 (#2004).
+    let box_height = state.text_height.max(1.2 * config.text_height);
+    let top = state.text_axis.perp();
+    let half_across = (state.text_width * state.text_axis.dot(state.side_out).abs() + box_height * top.dot(state.side_out).abs()) / 2.0;
+    let top_toward_line = (-top.dot(state.side_out)).max(0.0);
+    let extension = (config.style.ext_extend * config.scale).max(0.0);
+    let distance = extension + 1.5 * config.gap + half_across + box_height * top_toward_line;
+    distance.max(2.0 * config.tick_size)
 }
 
 fn draw_linear_lines(config: &DimConfig<'_>, g: &mut DimGeometry, state: &LinearDimState) {

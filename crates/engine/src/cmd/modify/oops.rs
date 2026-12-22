@@ -109,7 +109,7 @@ fn in_blocks(d: &Drawing, taken: &[Taken], editing: Option<&str>) -> HashSet<Han
 /// doesn't keep it out, and its layout, layer and block are still there.
 fn can_return(d: &Drawing, t: &Taken) -> bool {
     let h = t.entity.handle;
-    h.0 < d.handseed
+    d.gave_out(h)
         && d.entity(h).is_none()
         && !crate::cmd::blocks::refedit::locked(d, h)
         && d.space(&t.space).is_some()

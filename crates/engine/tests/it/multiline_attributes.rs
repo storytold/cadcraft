@@ -95,3 +95,20 @@ fn a_value_given_on_insert_replaces_the_definition_text() {
     let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
     assert_eq!(label(&s, h).multiline_text().map(|m| m.contents), Some("NORTH".to_string()));
 }
+
+#[test]
+fn attedit_among_several_handles_leaves_multiline_attributes_alone_even_without_a_line_break() {
+    let mut s = session();
+    let mut ids = Vec::new();
+    for x in [0.0, 50.0] {
+        let r = s.execute("insert", &json!({ "name": "TAG", "at": [x, 0], "attribs": { "LABEL": "NORTH" } })).unwrap();
+        ids.push(Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap());
+    }
+    let handles: Vec<String> = ids.iter().map(|h| h.hex()).collect();
+    let r = s.execute("attedit", &json!({ "handles": handles, "values": { "LABEL": "SOUTH" } })).unwrap();
+    assert_eq!(r["multilineTags"], json!(["LABEL"]));
+    assert!(ids.iter().all(|h| label(&s, *h).text.value == "NORTH"));
+    // One reference alone is edited whole, its multiline text with it.
+    s.execute("attedit", &json!({ "handle": ids[0].hex(), "values": { "LABEL": "SOUTH" } })).unwrap();
+    assert_eq!(label(&s, ids[0]).multiline_text().map(|m| m.contents), Some("SOUTH".to_string()));
+}

@@ -347,20 +347,23 @@ mod tests {
         (Cleanup(dir), path)
     }
 
-    /// Whether a socket can be bound at `path` here. It can't when `%TEMP%` is too long or lives
-    /// under a redirected `%LOCALAPPDATA%`; the socket tests then skip instead of failing.
+    /// Whether a socket at `path` works here: it binds, a connection reaches it, and the file it
+    /// leaves behind can be removed. It can't be bound when `%TEMP%` is too long, and in a process
+    /// with a redirected `%LOCALAPPDATA%` it can bind there but not be reached or removed (Windows
+    /// errors 10022 and 1920). The socket tests then skip instead of failing.
     #[cfg(windows)]
-    fn can_bind(path: &std::path::Path) -> bool {
-        let bound = uds_windows::UnixListener::bind(path)
-            .map(drop)
+    fn sockets_work(path: &std::path::Path) -> bool {
+        let reached = uds_windows::UnixListener::bind(path).and_then(|_listener| uds_windows::UnixStream::connect(path).map(drop));
+        // The listener is closed by now, and its socket file stays behind.
+        let removed = std::fs::remove_file(path);
+        reached
+            .and(removed)
             .map_err(|e| {
                 // Straight to stderr: the test harness hides `eprintln!` from a test that passes.
                 use std::io::Write;
-                let _ = writeln!(std::io::stderr(), "skipping: no AF_UNIX socket at {}: {e}", path.display());
+                let _ = writeln!(std::io::stderr(), "skipping: no working AF_UNIX socket at {}: {e}", path.display());
             })
-            .is_ok();
-        let _ = std::fs::remove_file(path);
-        bound
+            .is_ok()
     }
 
     #[cfg(windows)]
@@ -380,7 +383,7 @@ mod tests {
     #[test]
     fn a_later_launch_hands_its_files_to_the_first() {
         let (dir, path) = socket_dir("handoff");
-        if !can_bind(&path) {
+        if !sockets_work(&path) {
             return;
         }
         drop(uds_windows::UnixListener::bind(&path).unwrap());
@@ -404,7 +407,7 @@ mod tests {
     fn launches_at_once_open_one_window() {
         const LAUNCHES: usize = 6;
         let (dir, path) = socket_dir("together");
-        if !can_bind(&path) {
+        if !sockets_work(&path) {
             return;
         }
         let start = Arc::new(std::sync::Barrier::new(LAUNCHES));
@@ -460,7 +463,7 @@ mod tests {
 
         let sock_path = socket_path(Some(&profile)).unwrap();
         std::fs::create_dir_all(sock_path.parent().unwrap()).unwrap();
-        if !can_bind(&sock_path) {
+        if !sockets_work(&sock_path) {
             return;
         }
 

@@ -18,3 +18,12 @@ harfrust = { workspace = true }
 unicode-bidi = { workspace = true }
 icu_segmenter = { workspace = true }
 encoding_rs = { workspace = true }
+
+[dev-dependencies]
+cadcraft-doc = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+craft-fonts-build = { workspace = true }
+
+[build-dependencies]
+craft-fonts-build = { workspace = true }

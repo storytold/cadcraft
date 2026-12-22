@@ -657,3 +657,56 @@ fn limits_without_an_area_are_refused_at_the_area_question() {
     assert_ne!(asked(&s), question);
     s.input(Input::Cancel).unwrap();
 }
+
+/// A layout on a sheet of its own size (a road strip, #4080) keeps that sheet when -PLOT and
+/// -PAGESETUP are answered with Enter at the paper question: the device has no paper of that
+/// name, and its default paper must not replace the sheet.
+#[test]
+fn enter_keeps_a_custom_sheet_on_the_layouts_device() {
+    let mut s = session();
+    let dir = TempDir::new("dash-plot-custom-sheet");
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "device": "CADCraft PDF" })).unwrap();
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "width": 594, "height": 5000, "landscape": true, "margins": [12, 14, 16, 18] })).unwrap();
+    let before = page(&mut s, "Layout1");
+    let typed = out(&dir, "strip.pdf");
+    s.script(&format!("-PLOT Y\nLayout1\n\n\nM L N L F 0,0 Y\n.\nY N N N\n{typed}\nY Y\n")).unwrap();
+    assert!(s.current_prompt().is_none(), "the command ended: {:?}", s.current_prompt());
+    // 594 x 5000 mm in points, short side first.
+    let strip_pt = (594.0 / 25.4 * 72.0, 5000.0 / 25.4 * 72.0);
+    assert!(is_sheet(media(&typed), strip_pt, true), "{:?}", media(&typed));
+    let saved = page(&mut s, "Layout1");
+    for key in ["paper", "widthMm", "heightMm", "landscape", "marginsMm"] {
+        assert_eq!(saved[key], before[key], "-PLOT kept the layout's {key}");
+    }
+    s.script("-PAGESETUP\nLayout1\n\n\nM L N L F 0,0 Y\n.\nY N N N\n").unwrap();
+    assert!(s.current_prompt().is_none(), "the command ended: {:?}", s.current_prompt());
+    let saved = page(&mut s, "Layout1");
+    for key in ["paper", "widthMm", "heightMm", "landscape", "marginsMm"] {
+        assert_eq!(saved[key], before[key], "-PAGESETUP kept the layout's {key}");
+    }
+    // A file can name a paper the devices have for a sheet of another size: the size decides,
+    // also when the plot answers another device that has that paper.
+    s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page.paper = "ISO A4 (210.00 x 297.00 MM)".into();
+    s.execute(
+        "plottermanager",
+        &json!({ "action": "new", "name": "Strip PDF 4080", "from": "CADCraft PDF", "output": "pdf", "orientation": "portrait" }),
+    )
+    .unwrap();
+    let named = out(&dir, "named.pdf");
+    // Enter at the orientation question too: the sheet keeps its own.
+    s.script(&format!("-PLOT Y\nLayout1\nStrip PDF 4080\n\nM\n\nN L F 0,0 Y\n.\nY N N N\n{named}\nY Y\n")).unwrap();
+    assert!(s.current_prompt().is_none(), "the command ended: {:?}", s.current_prompt());
+    assert!(is_sheet(media(&named), strip_pt, true), "{:?}", media(&named));
+    assert_eq!(page(&mut s, "Layout1")["heightMm"], before["heightMm"]);
+    // On another device, a paper named at the question replaces the sheet, in the device's own
+    // orientation.
+    s.execute(
+        "plottermanager",
+        &json!({ "action": "new", "name": "Portrait PDF 4080", "from": "CADCraft PDF", "output": "pdf", "orientation": "portrait" }),
+    )
+    .unwrap();
+    let a4 = out(&dir, "a4.pdf");
+    s.script(&format!("-PLOT Y\nLayout1\nPortrait PDF 4080\nA4\nM\n\nN L F 0,0 Y\n.\nY N N N\n{a4}\nY Y\n")).unwrap();
+    assert!(s.current_prompt().is_none(), "the command ended: {:?}", s.current_prompt());
+    assert!(is_sheet(media(&a4), (210.0 / 25.4 * 72.0, 297.0 / 25.4 * 72.0), false), "{:?}", media(&a4));
+}

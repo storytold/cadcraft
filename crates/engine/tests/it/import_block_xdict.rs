@@ -1,0 +1,398 @@
+//! IMPORT and INSERT of a drawing file keep the extension dictionary of each block record they
+//! copy (#1614): a dynamic block keeps its parameters there. The dictionary's objects come along
+//! under new handles, their references to the block's own objects follow to the copies, and the
+//! saved file keeps all of it. Every handle in them names this drawing's counterpart (another
+//! copied block's record, a layer) or is cleared and counted, so none can name whatever this
+//! drawing holds under the source's number. The library drawing is built by hand and written by
+//! the real writer; the dynamic block data in it is hand-made kept data, like
+//! `dynamic_block_data.rs`.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use cadcraft_engine::Session;
+use cadcraft_engine::cmd::file::{IoHooks, set_io};
+use cadcraft_engine::doc::foreign::{ForeignExtra, ForeignObject, is_handle_group};
+use cadcraft_engine::doc::geom::Vec3;
+use cadcraft_engine::doc::{Block, Circle, Drawing, Entity, EntityKind, Handle, Insert, Line, RawTag};
+use serde_json::json;
+
+use crate::temp_dir::TempDir;
+
+fn session() -> Session {
+    set_io(IoHooks {
+        read: |bytes, name| cadcraft_io::read(bytes, name).map_err(|e| e.to_string()),
+        write: |drawing, name| cadcraft_io::write(drawing, name).map_err(|e| e.to_string()),
+        plot: None,
+    });
+    Session::new()
+}
+
+fn obj(handle: u64, kind: &str, tags: &[(i32, &str)]) -> ForeignObject {
+    ForeignObject { handle: Handle(handle), kind: kind.into(), tags: tags.iter().map(|(c, v)| RawTag { code: *c, value: (*v).into() }).collect() }
+}
+
+fn line(handle: u64, y: f64) -> Entity {
+    Entity::new(Handle(handle), EntityKind::Line(Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(1.0, y, 0.0) }))
+}
+
+fn reference(handle: u64, block: &str) -> Entity {
+    let insert: Insert = serde_json::from_value(json!({ "block": block, "insert": [0, 0, 0] })).unwrap();
+    Entity::new(Handle(handle), EntityKind::Insert(insert))
+}
+
+/// A library drawing: block SYM (a line and a circle) is a dynamic block whose record's extension
+/// dictionary holds an XRECORD "kept?" and a visibility parameter that shows the line in one state
+/// and nothing in the other. The XRECORD also names `*U1`'s record and layer WALLS (340), SYM's
+/// circle (480), SYM's line (xdata 1005), the model-space reference to SYM (340) and the paper
+/// space's record (340, which is never copied). Anonymous block `*U1` has a dictionary with an XRECORD "anon";
+/// block PLAIN has none. Model space refers to all three. The library also has a field list.
+/// Handles stand for the file's own.
+fn library() -> Drawing {
+    let mut d = Drawing::new_metric();
+    let mut sym = Block::new("SYM");
+    sym.entities.push(line(0x7001, 0.0));
+    sym.entities.push(Entity::new(Handle(0x7002), EntityKind::Circle(Circle { center: Vec3::ZERO, radius: 1.0 })));
+    d.blocks.insert("SYM".into(), Arc::new(sym));
+    let mut anon = Block::new("*U1");
+    anon.anonymous = true;
+    anon.entities.push(line(0x7011, 2.0));
+    d.blocks.insert("*U1".into(), Arc::new(anon));
+    let mut plain = Block::new("PLAIN");
+    plain.entities.push(line(0x7021, 3.0));
+    d.blocks.insert("PLAIN".into(), Arc::new(plain));
+    for (h, b) in [(0x7101, "SYM"), (0x7102, "*U1"), (0x7103, "PLAIN")] {
+        d.model.push(reference(h, b));
+    }
+    d.ensure_layer("WALLS");
+    d.handseed = 0x9000;
+    let f = Arc::make_mut(&mut d.foreign);
+    f.targets.insert(Handle(0x7E10), ("LAYER".into(), "WALLS".into()));
+    f.targets.insert(Handle(0x7E20), ("NOD".into(), String::new()));
+    f.dictionary.push(("ACAD_FIELDLIST".into(), Handle(0x7F20)));
+    f.objects.push(obj(0x7F20, "FIELDLIST", &[(5, "7F20"), (330, "7E20"), (100, "AcDbIdSet"), (90, "0"), (100, "AcDbFieldList")]));
+    f.targets.insert(Handle(0x7E00), ("BLOCK_RECORD".into(), "SYM".into()));
+    f.targets.insert(Handle(0x7E01), ("BLOCK_RECORD".into(), "*U1".into()));
+    f.targets.insert(Handle(0x7E30), ("BLOCK_RECORD".into(), "*PAPER_SPACE".into()));
+    f.records.insert(("BLOCK_RECORD".into(), "SYM".into()), ForeignExtra { xdict: Some(Handle(0x7F00)), ..Default::default() });
+    f.records.insert(("BLOCK_RECORD".into(), "*U1".into()), ForeignExtra { xdict: Some(Handle(0x7F10)), ..Default::default() });
+    f.objects.push(obj(
+        0x7F00,
+        "DICTIONARY",
+        &[(5, "7F00"), (330, "7E00"), (100, "AcDbDictionary"), (3, "OTTO_TEST"), (360, "7F01"), (3, "ACAD_ENHANCEDBLOCK"), (360, "7F02")],
+    ));
+    f.objects.push(obj(
+        0x7F01,
+        "XRECORD",
+        &[
+            (5, "7F01"),
+            (330, "7F00"),
+            (100, "AcDbXrecord"),
+            (1, "kept?"),
+            (340, "7E01"),
+            (340, "7E10"),
+            (340, "7101"),
+            (340, "7E30"),
+            (480, "7002"),
+            (1001, "ACAD"),
+            (1005, "7001"),
+        ],
+    ));
+    f.objects.push(obj(0x7F02, "ACAD_EVALUATION_GRAPH", &[(5, "7F02"), (330, "7F00"), (100, "AcDbEvalGraph"), (91, "0"), (95, "1"), (360, "7F03")]));
+    f.objects.push(obj(
+        0x7F03,
+        "BLOCKVISIBILITYPARAMETER",
+        &[
+            (5, "7F03"),
+            (330, "7F02"),
+            (100, "AcDbEvalExpr"),
+            (90, "1"),
+            (100, "AcDbBlockElement"),
+            (300, "Visibility State"),
+            (100, "AcDbBlockParameter"),
+            (280, "1"),
+            (100, "AcDbBlock1PtParameter"),
+            (1010, "0"),
+            (1020, "0"),
+            (1030, "0"),
+            (100, "AcDbBlockVisibilityParameter"),
+            (301, "Visibility1"),
+            (302, ""),
+            (93, "1"),
+            (331, "7001"),
+            (92, "2"),
+            (303, "On"),
+            (94, "1"),
+            (332, "7001"),
+            (95, "0"),
+            (303, "Off"),
+            (94, "0"),
+            (95, "0"),
+        ],
+    ));
+    f.objects.push(obj(0x7F10, "DICTIONARY", &[(5, "7F10"), (330, "7E01"), (100, "AcDbDictionary"), (3, "OTTO_TEST"), (360, "7F11")]));
+    f.objects.push(obj(0x7F11, "XRECORD", &[(5, "7F11"), (330, "7F10"), (100, "AcDbXrecord"), (1, "anon")]));
+    d
+}
+
+/// The library written by the real writer to `lib.dxf` in `dir`, and the drawing read back from it
+/// (the source as IMPORT and INSERT see it).
+fn library_file(dir: &TempDir) -> (String, Drawing) {
+    let bytes = cadcraft_io::write(&library(), "lib.dxf").unwrap();
+    let path = dir.file("lib.dxf", "");
+    std::fs::write(&path, &bytes).unwrap();
+    let src = cadcraft_io::read(&bytes, "lib.dxf").unwrap();
+    assert!(xdict(&src, "SYM").is_some() && xdict(&src, "*U1").is_some(), "the written library keeps the dictionaries");
+    assert!(src.foreign.objects.iter().any(|o| o.kind == "FIELDLIST"), "the written library keeps its field list");
+    let links = handles_of(&src, "SYM", "kept?");
+    assert_eq!(links.iter().filter(|(_, v)| v != "0").count(), 6, "the written library keeps the XRECORD's handles: {links:?}");
+    (path, src)
+}
+
+/// The handles (group, value) the XRECORD with `text` in block `block`'s dictionary holds,
+/// besides its owner.
+fn handles_of(d: &Drawing, block: &str, text: &str) -> Vec<(i32, String)> {
+    let tree = xdict(d, block).map(|r| d.foreign.tree(r)).unwrap_or_default();
+    let x = tree.iter().filter_map(|h| object(d, *h)).find(|o| o.kind == "XRECORD" && o.tags.iter().any(|t| t.code == 1 && t.value == text));
+    x.map(|o| o.tags.iter().filter(|t| is_handle_group(t.code) && t.code != 330).map(|t| (t.code, t.value.trim().to_ascii_uppercase())).collect())
+        .unwrap_or_default()
+}
+
+/// The object of block `block` that handle `v` names, if it is one.
+fn of_block<'a>(d: &'a Drawing, block: &str, v: &str) -> Option<&'a EntityKind> {
+    let h = Handle::parse_hex(v)?;
+    d.block(block)?.entities.iter().find(|e| e.handle == h).map(|e| &e.kind)
+}
+
+/// SYM's XRECORD names the copies of SYM's line (1005) and circle (480), the record of the block
+/// `anon` became, layer WALLS here and the copy of the model-space reference to SYM (in model space
+/// after IMPORT, in the new block after INSERT), and nothing for the paper space's record.
+fn assert_links(d: &Drawing, anon: &str) {
+    let links = handles_of(d, "SYM", "kept?");
+    let role = |v: &str| Handle::parse_hex(v).and_then(|h| d.foreign.targets.get(&h)).cloned();
+    let value = |code: i32| links.iter().filter(|(c, _)| *c == code).map(|(_, v)| v.clone()).collect::<Vec<_>>();
+    let xdata = value(1005);
+    assert!(matches!(xdata.as_slice(), [v] if matches!(of_block(d, "SYM", v), Some(EntityKind::Line(_)))), "1005 names SYM's line: {links:?}");
+    let pointer = value(480);
+    assert!(matches!(pointer.as_slice(), [v] if matches!(of_block(d, "SYM", v), Some(EntityKind::Circle(_)))), "480 names SYM's circle: {links:?}");
+    let soft: Vec<Option<(String, String)>> = value(340).iter().map(|v| role(v)).collect();
+    assert_eq!(
+        soft,
+        [Some(("BLOCK_RECORD".to_string(), anon.to_ascii_uppercase())), Some(("LAYER".to_string(), "WALLS".to_string())), None, None],
+        "340s: {links:?}"
+    );
+    let reference = value(340).get(2).and_then(|v| Handle::parse_hex(v));
+    let named = d.model.iter().chain(d.blocks.values().flat_map(|b| b.entities.iter())).find(|e| Some(e.handle) == reference);
+    assert!(named.is_some_and(|e| matches!(&e.kind, EntityKind::Insert(i) if i.block == "SYM")), "the copy of the reference to SYM: {links:?}");
+    assert_eq!(value(340).last().map(String::as_str), Some("0"), "the link to a record left behind is cleared");
+}
+
+fn xdict(d: &Drawing, block: &str) -> Option<Handle> {
+    d.foreign.records.get(&("BLOCK_RECORD".to_string(), block.to_ascii_uppercase()))?.xdict
+}
+
+fn object(d: &Drawing, h: Handle) -> Option<&ForeignObject> {
+    d.foreign.objects.iter().find(|o| o.handle == h)
+}
+
+/// Block `block` of `d`, copied from `src`'s `from`, has an extension dictionary whose tree holds
+/// an XRECORD with `text`, under handles that are not the source's, and every handle in the tree
+/// names an object of the tree, an object of `block`, the copy of a block reference, a record of
+/// this drawing, or nothing.
+fn assert_kept(d: &Drawing, src: &Drawing, block: &str, from: &str, text: &str) {
+    let root = xdict(d, block).unwrap_or_else(|| panic!("{block} has an extension dictionary"));
+    let tree = d.foreign.tree(root);
+    let source_tree: BTreeSet<Handle> = xdict(src, from).map(|r| src.foreign.tree(r)).unwrap_or_default().into_iter().collect();
+    assert_eq!(tree.len(), source_tree.len(), "{block}: the whole tree, nothing more");
+    assert!(tree.iter().all(|h| !source_tree.contains(h)), "{block}: the copies have new handles");
+    assert!(
+        tree.iter().filter_map(|h| object(d, *h)).any(|o| o.kind == "XRECORD" && o.tags.iter().any(|t| t.code == 1 && t.value == text)),
+        "{block}: the XRECORD comes along"
+    );
+    let own: BTreeSet<String> = d.block(block).unwrap().entities.iter().map(|e| e.handle.hex()).collect();
+    let everything = d.model.iter().chain(d.blocks.values().flat_map(|b| b.entities.iter()));
+    let references: BTreeSet<String> = everything.filter(|e| matches!(e.kind, EntityKind::Insert(_))).map(|e| e.handle.hex()).collect();
+    let in_tree: BTreeSet<String> = tree.iter().map(|h| h.hex()).collect();
+    let role = |v: &str| Handle::parse_hex(v).and_then(|h| d.foreign.targets.get(&h));
+    let record = |v: &str| role(v).is_some_and(|k| k.0 == "BLOCK_RECORD" && k.1 == block.to_ascii_uppercase());
+    for o in tree.iter().filter_map(|h| object(d, *h)) {
+        for t in o.tags.iter().filter(|t| is_handle_group(t.code)) {
+            let v = t.value.trim().to_ascii_uppercase();
+            assert!(
+                v == "0" || in_tree.contains(&v) || own.contains(&v) || references.contains(&v) || role(&v).is_some(),
+                "{block}: {} {} {v} names nothing of the copy",
+                o.kind,
+                t.code
+            );
+        }
+    }
+    let owner = object(d, root).and_then(|o| o.tags.iter().find(|t| t.code == 330)).map(|t| t.value.clone()).unwrap_or_default();
+    assert!(record(&owner), "{block}: the dictionary's owner is the block's record, not {owner}");
+}
+
+/// The handles the visibility parameter of block `block` shows in its states, and the handles of
+/// `block`'s objects.
+fn visibility(s: &mut Session, block: &str) -> (Vec<String>, BTreeSet<String>) {
+    let m = s.execute("blocks.dynamic", &json!({ "name": block })).unwrap();
+    let states = m["parameters"][0]["kind"]["states"].as_array().cloned().unwrap_or_default();
+    let shown =
+        states.iter().flat_map(|st| st["visible"].as_array().cloned().unwrap_or_default()).filter_map(|v| v.as_str().map(str::to_string)).collect();
+    let own = s.doc().unwrap().block(block).unwrap().entities.iter().map(|e| e.handle.hex()).collect();
+    (shown, own)
+}
+
+/// The dynamic block's visibility state shows the copy of the line: one object, of the block.
+fn assert_dynamic(s: &mut Session, block: &str) {
+    let (shown, own) = visibility(s, block);
+    assert_eq!(shown.len(), 1, "{block}: the state's object survives: {shown:?}");
+    assert!(shown.iter().all(|h| own.contains(h)), "{block}: the state shows the block's own copy {shown:?}, not the source's");
+}
+
+/// Save `s` to `name` in `dir` and open the file again with the real reader.
+fn round_trip(s: &mut Session, dir: &TempDir, name: &str) -> Session {
+    let path = dir.file(name, "");
+    s.execute("saveas", &json!({ "path": path })).unwrap();
+    let back = cadcraft_io::read(&std::fs::read(&path).unwrap(), name).unwrap();
+    let mut r = session();
+    r.open_drawing(back, name, None);
+    r
+}
+
+/// A drawing that already has an anonymous block `*U1`, so the library's `*U1` is renamed, and an
+/// unrelated line under the handle of the library's line in SYM: a source handle left in the copy
+/// would name it.
+fn target() -> Session {
+    let mut s = session();
+    let mut own = Block::new("*U1");
+    own.anonymous = true;
+    own.entities.push(line(0x30, 5.0));
+    let mut d = Drawing::new_metric();
+    d.blocks.insert("*U1".into(), Arc::new(own));
+    d.model.push(reference(0x31, "*U1"));
+    d.model.push(line(0x7001, 99.0));
+    d.handseed = 0x7002;
+    s.open_drawing(d, "target", None);
+    s
+}
+
+/// The block the library's `*U1` became in `d`: the anonymous one that isn't `d`'s own.
+fn renamed_anonymous(d: &Drawing) -> String {
+    let names: Vec<&String> = d.blocks.keys().filter(|k| k.starts_with("*U") && k.as_str() != "*U1").collect();
+    assert_eq!(names.len(), 1, "{names:?}");
+    names[0].clone()
+}
+
+/// The checks after IMPORT or INSERT: every copied record keeps its dictionary, the target's own
+/// `*U1` and the plain block get none, no handle names a source object, the library's field list
+/// stays behind, and a save keeps it all.
+fn check(s: &mut Session, src: &Drawing, dir: &TempDir, saved: &str) {
+    let d = s.doc().unwrap().clone();
+    assert_kept(&d, src, "SYM", "SYM", "kept?");
+    let anon = renamed_anonymous(&d);
+    assert_kept(&d, src, &anon, "*U1", "anon");
+    assert_links(&d, &anon);
+    assert!(!d.foreign.objects.iter().any(|o| o.kind == "FIELDLIST"), "no field list: the dictionaries hold no field");
+    assert!(!d.foreign.dictionary.iter().any(|(k, _)| k == "ACAD_FIELDLIST"));
+    assert!(xdict(&d, "*U1").is_none(), "the drawing's own *U1 gets nothing");
+    assert!(xdict(&d, "PLAIN").is_none(), "a block without a dictionary gets none");
+    assert_dynamic(s, "SYM");
+
+    let mut r = round_trip(s, dir, saved);
+    let back = r.doc().unwrap().clone();
+    let anon = renamed_anonymous(&back);
+    for (block, text) in [("SYM", "kept?"), (anon.as_str(), "anon")] {
+        let root = xdict(&back, block).unwrap_or_else(|| panic!("{block} keeps its dictionary through a save"));
+        let tree = back.foreign.tree(root);
+        assert!(
+            tree.iter().filter_map(|h| object(&back, *h)).any(|o| o.kind == "XRECORD" && o.tags.iter().any(|t| t.code == 1 && t.value == text)),
+            "{block}: the XRECORD is saved"
+        );
+    }
+    assert!(xdict(&back, "PLAIN").is_none());
+    assert_links(&back, &anon);
+    assert_dynamic(&mut r, "SYM");
+}
+
+#[test]
+fn import_keeps_the_block_records_extension_dictionaries() {
+    let dir = TempDir::new("import-block-xdict");
+    let (path, src) = library_file(&dir);
+    let mut s = target();
+    let r = s.execute("import", &json!({ "path": path })).unwrap();
+    assert_eq!(r["clearedReferences"], 1, "only the link to the paper space's record is cleared, and counted: {r}");
+    check(&mut s, &src, &dir, "imported.dxf");
+}
+
+#[test]
+fn insert_of_a_file_keeps_the_block_records_extension_dictionaries() {
+    let dir = TempDir::new("insert-block-xdict");
+    let (path, src) = library_file(&dir);
+    let mut s = target();
+    let r = s.execute("insert", &json!({ "name": "LIB", "file": path, "at": [0, 0] })).unwrap();
+    // In the result, which is all an agent or script sees, as well as on the command line.
+    assert_eq!(r["clearedReferences"], 1, "only the link to the paper space's record is cleared, and counted: {r}");
+    assert!(s.log.iter().any(|l| l.contains("1 link ")), "the removed link is told: {:?}", s.log);
+    check(&mut s, &src, &dir, "inserted.dxf");
+}
+
+/// A block picked from a library drawing keeps its own record's dictionary. What the library
+/// leaves behind is cleared and counted: the model-space reference, the paper space's record, layer WALLS (only the
+/// dictionary names it, so the library drops it) and the library's `*U1`, which is not copied and
+/// is not the target's own `*U1`.
+#[test]
+fn a_block_picked_from_a_library_keeps_its_extension_dictionary() {
+    let dir = TempDir::new("library-block-xdict");
+    let (path, src) = library_file(&dir);
+    let mut s = target();
+    let r = s.execute("blocklibimport", &json!({ "path": path, "block": "SYM" })).unwrap();
+    let d = s.doc().unwrap().clone();
+    assert_kept(&d, &src, "SYM", "SYM", "kept?");
+    let links = handles_of(&d, "SYM", "kept?");
+    let value = |code: i32| links.iter().filter(|(c, _)| *c == code).map(|(_, v)| v.clone()).collect::<Vec<_>>();
+    assert!(matches!(value(1005).as_slice(), [v] if matches!(of_block(&d, "SYM", v), Some(EntityKind::Line(_)))), "1005 names SYM's line: {links:?}");
+    assert!(
+        matches!(value(480).as_slice(), [v] if matches!(of_block(&d, "SYM", v), Some(EntityKind::Circle(_)))),
+        "480 names SYM's circle: {links:?}"
+    );
+    assert_eq!(value(340), ["0", "0", "0", "0"], "nothing left behind is named, the target's own *U1 included");
+    assert_eq!(r["clearedReferences"], 4, "the four are counted: {r}");
+    assert!(xdict(&d, "*U1").is_none(), "the drawing's own *U1 gets nothing");
+    assert_dynamic(&mut s, "SYM");
+}
+
+/// PURGE removes a block and leaves its kept record. A block that comes in under that name later
+/// doesn't take over the old one's extension dictionary, whichever way it comes.
+#[test]
+fn a_block_imported_under_a_purged_blocks_name_gets_no_dictionary_of_it() {
+    let dir = TempDir::new("purged-block-xdict");
+    let file = |name: &str, d: &Drawing| {
+        let path = dir.file(name, "");
+        std::fs::write(&path, cadcraft_io::write(d, name).unwrap()).unwrap();
+        path
+    };
+    let mut part = Drawing::new_metric();
+    part.model.push(line(0x50, 7.0));
+    let mut holds_sym = Drawing::new_metric();
+    let mut sym = Block::new("SYM");
+    sym.entities.push(line(0x50, 7.0));
+    holds_sym.blocks.insert("SYM".into(), Arc::new(sym));
+    holds_sym.model.push(reference(0x51, "SYM"));
+    let (part, holds_sym) = (file("part.dxf", &part), file("holds-sym.dxf", &holds_sym));
+    for (command, params) in [
+        ("import", json!({ "path": holds_sym })),
+        ("insert", json!({ "name": "PART", "file": holds_sym, "at": [0, 0] })),
+        ("insert", json!({ "name": "SYM", "file": part, "at": [0, 0] })),
+    ] {
+        let mut s = session();
+        let mut d = library();
+        d.model = Default::default();
+        s.open_drawing(d, "target", None);
+        assert!(xdict(s.doc().unwrap(), "SYM").is_some());
+        s.execute("purge", &json!({})).unwrap();
+        assert!(s.doc().unwrap().block("SYM").is_none(), "SYM is purged");
+        s.execute(command, &params).unwrap();
+        let d = s.doc().unwrap();
+        assert!(d.block("SYM").is_some(), "{command} {params} brings a SYM");
+        assert!(xdict(d, "SYM").is_none(), "{command} {params}: the purged block's dictionary");
+    }
+}

@@ -291,6 +291,12 @@ const MAX_GRADIENT_TRIS: usize = 200_000;
 fn gradient(b: &mut Builder, ctx: &Ctx, g: &Gradient, layer: Color, tris: &[Vec2]) {
     let c1 = ink(g.color1, layer, ctx.block_color);
     let c2 = ink(g.color2, layer, ctx.block_color);
+    // Both ends the same colour: every step would be that colour, so one plain fill draws the
+    // same picture without splitting the triangles into up to GRADIENT_LEVELS steps.
+    if c1 == c2 {
+        b.tris(ctx, c1, tris);
+        return;
+    }
     b.tris(ctx, mix(c1, c2, 0.5), tris);
     let Some(field) = Field::new(g, tris) else { return };
     let mut steps: Vec<Vec<Vec2>> = vec![Vec::new(); GRADIENT_LEVELS];
@@ -588,6 +594,7 @@ pub fn pattern_swatch(lines: &[PatternLine], side: f64) -> Vec<Vec<Vec2>> {
         origin: Vec2::ZERO,
         background: None,
         pattern_lines: lines.to_vec(),
+        pixel_size: None,
     };
     let square = vec![Vec2::new(0.0, 0.0), Vec2::new(side, 0.0), Vec2::new(side, side), Vec2::new(0.0, side)];
     // The generator stops at the swatch's own limits, so a compact pattern is never made in full
@@ -801,6 +808,7 @@ mod tests {
             gradient: None,
             background: None,
             pattern_lines: vec![],
+            pixel_size: None,
         };
         let loops = fill_loops(&hatch, 1e-4);
         assert_eq!(loops.len(), 1, "fill_loops must deduplicate duplicate loops");
@@ -842,6 +850,7 @@ mod role_dedup_tests {
             gradient: None,
             background: None,
             pattern_lines: vec![],
+            pixel_size: None,
         };
         let inner = |o: bool| square(40.0, 60.0, o);
         for order in [vec![true, false, true], vec![true, true, false], vec![false, true, true]] {

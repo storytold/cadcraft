@@ -2221,3 +2221,6 @@ menu	Modify	Ändra
 	Zero suppression	Nollundertryckning
 	{count} differences	{count} skillnader
 	{property}: that value can't be used here.	{property}: det värdet kan inte användas här.
+	Drawing list	Ritningslista
+	Scroll tabs left	Bläddra flikar åt vänster
+	Scroll tabs right	Bläddra flikar åt höger

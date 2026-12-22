@@ -25,7 +25,7 @@ fn reverse(s: &mut Session, hs: &[Handle]) -> Result<usize> {
         if curves::is_locked(s, *h) {
             continue;
         }
-        let Ok(e) = curves::entity(s, *h) else { continue };
+        let Some(e) = s.try_doc().and_then(|d| d.entity(*h)).map(|e| (**e).clone()) else { continue };
         if let Some(k) = reverse_kind(&e.kind) {
             set_kind(s, *h, k)?;
             n += 1;
@@ -145,7 +145,7 @@ pub(super) fn run_flatten(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Model↔paper transform through a viewport: paper = center + (model − viewCenter) / scale.
 fn viewport_of(s: &Session, layout: &str, vp: Option<Handle>) -> Option<cadcraft_doc::Viewport> {
-    let d = s.doc().ok()?;
+    let d = s.try_doc()?;
     if let Some(h) = vp
         && let Some(e) = d.entity(h)
         && let EntityKind::Viewport(v) = &e.kind

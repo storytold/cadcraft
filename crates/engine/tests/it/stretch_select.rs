@@ -71,6 +71,24 @@ fn fence_moves_what_it_crosses_whole() {
 }
 
 #[test]
+fn stretch_fence_leaves_an_overlap_only_line_in_place() {
+    let mut s = Session::new();
+    let along = line(&mut s, [2.0, 0.0], [8.0, 0.0]);
+    let across = line(&mut s, [9.0, -1.0], [9.0, 1.0]);
+    let along_before = ends(&s, &along);
+    let across_start = ends(&s, &across).0;
+
+    s.script("STRETCH\nF\n0,0\n10,0\n\n\n0,0\n0,3\n").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(ends(&s, &along), along_before);
+    assert_eq!(ends(&s, &across).0, across_start + Vec2::new(0.0, 3.0));
+
+    let result = s.execute("stretch", &json!({ "fence": [[0, 0], [10, 0]], "delta": [0, 3] })).unwrap();
+    assert_eq!(result["stretched"], 0);
+    assert_eq!(ends(&s, &along), along_before);
+}
+
+#[test]
 fn undo_takes_back_a_polygon_point_and_too_few_points_select_nothing() {
     let mut s = Session::new();
     let (a, _, _) = scene(&mut s);

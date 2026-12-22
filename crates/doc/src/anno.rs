@@ -334,6 +334,62 @@ pub fn anno_scaled(e: &Entity, f: f64) -> Entity {
 }
 
 impl Drawing {
+    /// [`anno_scaled`] for drawing and measuring: a text stored without a height first takes the
+    /// height it is drawn at ([`Drawing::text_height`], [`Drawing::mtext_height`]), the paper
+    /// height a new text gets, and that is scaled by `f`. Scaling the stored height instead would
+    /// leave 0 at paper size, or turn the reader's 1e-9 into a usable but invisible height.
+    pub fn anno_scaled(&self, e: &Entity, f: f64) -> Entity {
+        let mut resolved;
+        let e = match &e.kind {
+            EntityKind::Text(t) if self.text_height(t) != t.height => {
+                resolved = e.clone();
+                if let EntityKind::Text(r) = &mut resolved.kind {
+                    r.height = self.text_height(t);
+                }
+                &resolved
+            }
+            EntityKind::MText(t) if self.mtext_height(t) != t.height => {
+                resolved = e.clone();
+                if let EntityKind::MText(r) = &mut resolved.kind {
+                    r.height = self.mtext_height(t);
+                }
+                &resolved
+            }
+            EntityKind::Insert(ins)
+                if ins.attribs.iter().any(|a| {
+                    self.text_height(&a.text) != a.text.height || a.multiline.as_ref().is_some_and(|m| self.mtext_height(&m.mtext) != m.mtext.height)
+                }) =>
+            {
+                resolved = e.clone();
+                if let EntityKind::Insert(r) = &mut resolved.kind {
+                    for a in &mut r.attribs {
+                        a.text.height = self.text_height(&a.text);
+                        if let Some(m) = &mut a.multiline {
+                            m.mtext.height = self.mtext_height(&m.mtext);
+                        }
+                    }
+                }
+                &resolved
+            }
+            EntityKind::MLeader(m) if m.text.as_ref().is_some_and(|t| self.mtext_height(t) != t.height) => {
+                resolved = e.clone();
+                if let EntityKind::MLeader(r) = &mut resolved.kind
+                    && let Some(t) = &mut r.text
+                {
+                    t.height = self.mtext_height(t);
+                }
+                &resolved
+            }
+            _ => e,
+        };
+        anno_scaled(e, f)
+    }
+    /// [`anno_placed`] for drawing and measuring: [`Drawing::anno_scaled`], then [`shift_position`].
+    pub fn anno_placed(&self, e: &Entity, f: f64, by: Vec2) -> Entity {
+        let mut out = self.anno_scaled(e, f);
+        shift_position(&mut out.kind, by);
+        out
+    }
     /// The scale named `name` in the drawing's scale list (case-insensitive).
     pub fn anno_scale(&self, name: &str) -> Option<&AnnoScale> {
         let n = name.trim();

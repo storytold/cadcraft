@@ -1,7 +1,7 @@
 use super::common::{DimText, add_dim, assoc_enabled, circle_of, dim, linear_kind, pick_at};
 use super::{
     Accept, DimKind, Dimension, EngineError, EntityKind, Handle, Input, Interactive, Prim, Prompt, Result, Segment, Session, Step, Value, Vec2, bad,
-    json, point_req, points_param, str_param, v3,
+    home_text_inside, json, point_req, points_param, str_param, v3,
 };
 
 pub(super) fn run_linear(s: &mut Session, p: &Value) -> Result<Value> {
@@ -65,7 +65,7 @@ fn chained(s: &Session, prev: &Dimension, next: Vec2, baseline: bool) -> EntityK
         let side = if (defpt - prev.p13.xy()).dot(n) >= 0.0 { 1.0 } else { -1.0 };
         defpt += n * (spacing * side);
     }
-    EntityKind::Dimension(Dimension {
+    let mut d = Dimension {
         p13: v3(first),
         p14: v3(next),
         defpt: v3(defpt),
@@ -75,7 +75,11 @@ fn chained(s: &Session, prev: &Dimension, next: Vec2, baseline: bool) -> EntityK
         marks: Default::default(),
         user_text_pos: false,
         ..prev.clone()
-    })
+    };
+    // Drop any temporary DIMTIX override and restore marker from DIMTEDIT Left/Center/Right while
+    // keeping a DIMTIX override the source dimension had on its own.
+    home_text_inside(&mut d);
+    EntityKind::Dimension(d)
 }
 
 /// Most dimensions one DIMCONTINUE/DIMBASELINE call adds.
@@ -98,7 +102,7 @@ fn chain_run(s: &mut Session, p: &Value, baseline: bool) -> Result<Value> {
         if let (Some(ix), EntityKind::Dimension(dm)) = (&snaps, &mut k) {
             dm.assoc = ix.auto_assoc(&[("p13", dm.p13.xy()), ("p14", dm.p14.xy())]);
         }
-        let h = s.add_entity(k)?;
+        let h = s.add_dimension(k)?;
         s.last_dim = Some(h);
         out.push(h.hex());
     }
@@ -201,8 +205,14 @@ impl Interactive for LinearM {
                     s.echo("*Invalid selection*");
                     return Ok(Step::Continue);
                 };
-                let seg =
-                    s.doc()?.entity(h).and_then(|e| e.kind.prims().into_iter().find_map(|pr| if let Prim::Seg(sg) = pr { Some(sg) } else { None }));
+                // The segment nearest the pick, so a polyline is dimensioned along the segment clicked (#3014).
+                let seg = s.doc()?.entity(h).and_then(|e| {
+                    e.kind
+                        .prims()
+                        .into_iter()
+                        .filter_map(|pr| if let Prim::Seg(sg) = pr { Some(sg) } else { None })
+                        .min_by(|x, y| x.closest(p).dist(p).total_cmp(&y.closest(p).dist(p)))
+                });
                 match seg {
                     Some(sg @ Segment::Line(_)) | Some(sg @ Segment::Arc { .. }) => {
                         self.pts = vec![sg.start(), sg.end()];

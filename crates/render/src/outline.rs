@@ -48,6 +48,28 @@ pub fn fill_outlines(tris: &[Vec2]) -> Vec<Vec<Vec2>> {
     chain(segs)
 }
 
+/// Closed polylines around the union of the region `tris` covers, where the triangles may overlap
+/// (a wide polyline's segment bands and corner wedges, or a band that crosses itself): the
+/// triangles are filled again by the non-zero rule ([`crate::fill::triangulate_nonzero_whole`]),
+/// so where pieces overlap no edge of one is left inside another. [`fill_outlines`] of `tris`
+/// itself when that fill would be left part-done (very large or hostile inputs).
+pub fn union_outlines(tris: &[Vec2]) -> Vec<Vec<Vec2>> {
+    // Every triangle as a counter-clockwise loop: the non-zero rule fills what any of them covers.
+    let loops: Vec<Vec<Vec2>> = tris
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter_map(|&[a, b, c]| {
+            let turn = (b - a).cross(c - a);
+            (turn.is_finite() && turn != 0.0).then(|| if turn > 0.0 { vec![a, b, c] } else { vec![a, c, b] })
+        })
+        .collect();
+    match crate::fill::triangulate_nonzero_whole(&loops) {
+        (union, true) => fill_outlines(&union),
+        _ => fill_outlines(tris),
+    }
+}
+
 type Key = (u64, u64);
 
 /// -0.0 and 0.0 must meet.
@@ -211,6 +233,25 @@ mod tests {
         let moved: Vec<_> = tris.iter().map(|q| *q + shift).collect();
         let moved_expected: Vec<Vec<_>> = expected.iter().map(|line| line.iter().map(|q| *q + shift).collect()).collect();
         assert_eq!(fill_outlines(&moved), moved_expected, "translation preserves the contour's relative dash anchor");
+    }
+
+    /// Loops of a fill that touch along part of an edge, upright or slanted, in either order, are
+    /// one region: its outline runs round both, not along the part they share.
+    #[test]
+    fn loops_touching_along_an_edge_have_one_outline() {
+        let p = |x, y| Vec2::new(x, y);
+        let (a, b) = (vec![p(0.0, 0.0), p(1.0, 0.0), p(1.0, 1.0), p(0.0, 1.0)], vec![p(1.0, 0.0), p(2.0, 0.0), p(2.0, 2.0), p(1.0, 2.0)]);
+        for loops in [[a.clone(), b.clone()], [b, a]] {
+            let lines = fill_outlines(&crate::fill::triangulate_evenodd(&loops));
+            assert!(lines.len() == 1 && (total_len(&lines) - 8.0).abs() < 1e-12, "{lines:?}");
+        }
+        // Touching over the middle of both: each is carried on below or above that stretch.
+        let (a, b) = (vec![p(0.0, 0.0), p(1.0, 0.0), p(1.0, 2.0), p(0.0, 2.0)], vec![p(1.0, 1.0), p(2.0, 1.0), p(2.0, 3.0), p(1.0, 3.0)]);
+        let lines = fill_outlines(&crate::fill::triangulate_evenodd(&[a, b]));
+        assert!(lines.len() == 1 && (total_len(&lines) - 10.0).abs() < 1e-12, "{lines:?}");
+        let slanted = crate::fill::triangulate_evenodd(&[vec![p(0.0, 0.0), p(2.0, 2.0), p(0.0, 2.0)], vec![p(0.0, 0.0), p(4.0, 0.0), p(4.0, 4.0)]]);
+        let lines = fill_outlines(&slanted);
+        assert!(lines.len() == 1 && (total_len(&lines) - (12.0 + 8f64.sqrt())).abs() < 1e-12, "{lines:?}");
     }
 
     #[test]

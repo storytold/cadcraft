@@ -46,8 +46,11 @@ fn legacy_visualstyles_are_reported_and_left_out_of_2007_dwg_only() {
                 .iter()
                 .any(|object| object.kind == "VISUALSTYLE" && object.tags.iter().any(|tag| tag.code == 2 && tag.value.starts_with("Synthetic")));
             if version == Version::R2007 {
-                assert_eq!(report.get("VISUALSTYLE"), Some(&styles()));
-                assert!(!retained);
+                // The pinned encoder omits the fixed-layout styles and counts them;
+                // the compat count for hosts agrees.
+                assert_eq!(report.get("VISUALSTYLE"), Some(&2), "R2007 omissions reported");
+                assert_eq!(cadcraft_io::dwg_compat_lost(&drawing, version).get("VISUALSTYLE"), Some(&2));
+                assert!(!retained, "fixed-layout styles are left out of an R2007 DWG");
             } else {
                 assert!(!report.contains_key("VISUALSTYLE"));
                 assert!(retained);
@@ -72,6 +75,9 @@ fn orphaned_legacy_visualstyles_are_not_reported_as_compatibility_omissions() {
     let (bytes, report) = cadcraft_io::write_noted(&drawing, "styles.dwg", &options).unwrap();
     let back = cadcraft_io::read(&bytes, "styles.dwg").unwrap();
     assert!(back.model.iter().any(|entity| matches!(entity.kind, EntityKind::Line(_))));
+    // Only the still-owned style is in the saved view: it is omitted and counted
+    // (1). The orphan is not counted by either path.
+    assert_eq!(cadcraft_io::dwg_compat_lost(&drawing, Version::R2007).get("VISUALSTYLE"), Some(&1));
     assert_eq!(report.get("VISUALSTYLE"), Some(&1));
 }
 

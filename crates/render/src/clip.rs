@@ -330,6 +330,10 @@ pub struct PolyClip {
     tris_whole: bool,
 }
 
+/// Most (input triangle, region triangle) pairs one clip examines: a crafted file can hold millions of
+/// each, and pairs that clip to nothing never grow the output (#4268).
+const MAX_CLIP_PAIRS: usize = 64_000_000;
+
 impl PolyClip {
     /// A clip region for `poly` (see [`clean_polygon`]); `None` for a degenerate outline.
     pub fn new(poly: &[Vec2]) -> Option<PolyClip> {
@@ -484,9 +488,15 @@ impl PolyClip {
         self.clip_triangles_within(tris, usize::MAX).0
     }
     /// [`PolyClip::clip_triangles`] up to `max` points; false with the triangles that fit when it
-    /// stopped there (or past 6,000,000 points, for hostile files).
+    /// stopped there (or past 6,000,000 points or `MAX_CLIP_PAIRS` triangle pairs, for hostile files).
     pub fn clip_triangles_within(&self, tris: &[Vec2], max: usize) -> (Vec<Vec2>, bool) {
+        self.clip_triangles_budget(tris, max, MAX_CLIP_PAIRS)
+    }
+    /// [`PolyClip::clip_triangles_within`] that also stops (false) once more than `budget`
+    /// (input triangle, region triangle) pairs were examined, however little each one yields.
+    fn clip_triangles_budget(&self, tris: &[Vec2], max: usize, budget: usize) -> (Vec<Vec2>, bool) {
         let mut out = Vec::new();
+        let mut pairs = 0usize;
         for t in tris.as_chunks::<3>().0 {
             let tb = Bounds2::from_points(t.iter().copied());
             if !tb.intersects(&self.bounds) {
@@ -498,6 +508,10 @@ impl PolyClip {
                     return (out, false);
                 }
                 continue;
+            }
+            pairs = pairs.saturating_add(self.tris.len());
+            if pairs > budget {
+                return (out, false);
             }
             for (c, cb) in &self.tris {
                 if !cb.intersects(&tb) {
@@ -682,19 +696,21 @@ mod tests {
             let (a, b, c, d) = (Vec2::new(x, y), Vec2::new(x + s, y), Vec2::new(x + s, y + s), Vec2::new(x, y + s));
             vec![a, b, c, a, c, d]
         };
-        let star = PolyClip::new(&crate::fill::tests::star(251)).unwrap();
-        // The star's middle cell is inside it (each edge passes 6.26 from the centre).
-        let middle = square(-2.0, -2.0, 4.0);
-        assert!(!star.may_leave_out(&middle) && star.clip_triangles(&middle) == middle);
-        // Across the outline near the top, above where the region's triangles stop.
-        let top = square(-20.0, 900.0, 40.0);
-        assert!(star.may_leave_out(&top) && star.clip_triangles(&top).is_empty());
-        // Corners inside it but edges across its outline: cut against the triangles too.
-        let far = (100..1000).map(|k| Vec2::new(0.0, -f64::from(k))).find(|q| star.contains(*q)).unwrap();
-        assert!(star.may_leave_out(&[Vec2::new(-1.0, -1.0), Vec2::new(1.0, -1.0), far]));
-        assert!(!star.may_leave_out(&square(2000.0, 0.0, 1.0)));
+        // Strips leaning each way, all crossing: the first leaning right runs from 0 <= x <= 0.5
+        // at the bottom to 1024 <= x <= 1024.5 at the top, and the others cross it below y = 512.
+        let strips = PolyClip::new(&crate::fill::tests::lattice(512)).unwrap();
+        // Inside the first strip, near the bottom.
+        let inside = square(0.3, 0.1, 0.1);
+        assert!(!strips.may_leave_out(&inside) && strips.clip_triangles(&inside) == inside);
+        // Across its left edge near the top, above where the region's triangles stop.
+        let top = square(999.9, 1000.0, 0.2);
+        assert!(strips.may_leave_out(&top) && strips.clip_triangles(&top).is_empty());
+        // Corners inside it but edges across the strips crossing it: cut against the triangles too.
+        let far = Vec2::new(600.25, 600.0);
+        assert!(strips.contains(far) && strips.may_leave_out(&[Vec2::new(0.3, 0.1), Vec2::new(0.4, 0.1), far]));
+        assert!(!strips.may_leave_out(&square(3000.0, 0.0, 1.0)));
         // A region filled whole leaves nothing out.
-        let whole = PolyClip::new(&crate::fill::tests::star(121)).unwrap();
+        let whole = PolyClip::new(&crate::fill::tests::lattice(21)).unwrap();
         assert!(!whole.may_leave_out(&top) && !whole.clip_triangles(&top).is_empty());
     }
 
@@ -759,6 +775,19 @@ mod tests {
         let away: Vec<Vec2> = [Vec2::new(20.0, 20.0), Vec2::new(21.0, 20.0), Vec2::new(20.0, 21.0)].iter().copied().cycle().take(30).collect();
         assert_eq!(c.clip_triangles_outside_within(&away, 10), (away[..9].to_vec(), false));
         assert_eq!(c.clip_triangles_outside_within(&away, 30), (away.clone(), true));
+    }
+
+    #[test]
+    fn clip_triangles_stops_at_the_pair_budget() {
+        // Triangles that cross the outline reach the region triangles; every pair counts, even empty ones.
+        let c = notched();
+        let tri = [Vec2::new(-5.0, 0.0), Vec2::new(5.0, 0.0), Vec2::new(5.0, 10.0)];
+        let tris: Vec<Vec2> = tri.iter().copied().cycle().take(3 * 1000).collect();
+        let (_, whole) = c.clip_triangles_budget(&tris, usize::MAX, c.tris.len() * 999);
+        assert!(!whole);
+        let (out, whole) = c.clip_triangles_budget(&tris, usize::MAX, c.tris.len() * 1000);
+        assert!(whole && !out.is_empty());
+        assert_eq!(c.clip_triangles_within(&tris, usize::MAX), (out, true));
     }
 
     #[test]

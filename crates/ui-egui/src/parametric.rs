@@ -774,6 +774,12 @@ fn rename_field(ui: &mut egui::Ui, id: egui::Id, old: &str, buf: &mut String) ->
 /// `label` is the id of the visible label beside the field, so a screen reader reads the field as
 /// that label instead of an unnamed text box.
 pub fn expr_field(ui: &mut egui::Ui, id: egui::Id, value: &str, label: Option<egui::Id>) -> Option<String> {
+    expr_commit(ui, id, value, label).filter(|t| !t.is_empty())
+}
+
+/// [`expr_field`], also committing a field the user emptied (as `""`), for a caller that refuses
+/// that entry and says why rather than quietly putting the value back.
+pub fn expr_commit(ui: &mut egui::Ui, id: egui::Id, value: &str, label: Option<egui::Id>) -> Option<String> {
     let mut buf = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.to_string());
     let resp = ui.add(egui::TextEdit::singleline(&mut buf).id(id.with("te")).desired_width(150.0));
     let resp = match label {
@@ -787,7 +793,7 @@ pub fn expr_field(ui: &mut egui::Ui, id: egui::Id, value: &str, label: Option<eg
     } else {
         ui.data_mut(|d| d.remove::<String>(id));
     }
-    (resp.lost_focus() && buf.trim() != value && !buf.trim().is_empty()).then(|| buf.trim().to_string())
+    (resp.lost_focus() && buf.trim() != value).then(|| buf.trim().to_string())
 }
 
 #[cfg(test)]

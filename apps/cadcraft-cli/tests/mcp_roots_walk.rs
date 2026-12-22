@@ -149,6 +149,10 @@ struct Fixture {
     baseline: BTreeMap<PathBuf, (u64, SystemTime, SystemTime)>,
     /// Whether this file system records reads at all (`noatime` doesn't).
     sees_reads: bool,
+    /// The bytes of each file under `outside`, to recognise them when they turn up in a root.
+    bodies: BTreeMap<PathBuf, Vec<u8>>,
+    /// Each file in the read and write roots, with its size and modification time.
+    inside: BTreeMap<PathBuf, (u64, SystemTime)>,
 }
 
 impl Fixture {
@@ -165,7 +169,7 @@ impl Fixture {
         std::fs::read(&probe).unwrap();
         let sees_reads = std::fs::metadata(&probe).unwrap().accessed().unwrap() != before;
         let outside = base.join("outside");
-        let mut f = Self { base, outside, baseline: BTreeMap::new(), sees_reads };
+        let mut f = Self { base, outside, baseline: BTreeMap::new(), sees_reads, bodies: BTreeMap::new(), inside: BTreeMap::new() };
         f.reset();
         f
     }
@@ -209,11 +213,23 @@ impl Fixture {
     fn watch(&mut self) {
         let o = self.outside.clone();
         self.baseline.clear();
+        self.bodies.clear();
         for p in tree(&o) {
+            // Read before the access time is put back, so that this read doesn't count.
+            if let Ok(body) = std::fs::read(&p) {
+                self.bodies.insert(p.clone(), body);
+            }
             age_access_time(&p);
             let m = std::fs::metadata(&p).unwrap();
             self.baseline.insert(p, (m.len(), m.modified().unwrap(), m.accessed().unwrap()));
         }
+        self.inside = self.in_roots();
+    }
+
+    /// Each file in the read and write roots, with its size and modification time.
+    fn in_roots(&self) -> BTreeMap<PathBuf, (u64, SystemTime)> {
+        let files = ["in", "out"].into_iter().flat_map(|d| tree(&self.base.join(d))).filter(|p| p.is_file());
+        files.filter_map(|p| std::fs::metadata(&p).ok().map(|m| (p, (m.len(), m.modified().unwrap())))).collect()
     }
 
     /// What happened under `outside` since [`Self::reset`]. Metadata is read before any directory
@@ -234,6 +250,21 @@ impl Fixture {
             if !self.baseline.contains_key(&p) {
                 let name = p.strip_prefix(&self.outside).unwrap_or(&p).display();
                 seen.push(format!("created {name}"));
+            }
+        }
+        // A file outside copied into a root is a read, also where copying leaves no access time:
+        // macOS clones the file (`std::fs::copy`) without reading it.
+        for (p, stamp) in self.in_roots() {
+            if self.inside.get(&p) == Some(&stamp) {
+                continue;
+            }
+            let Ok(body) = std::fs::read(&p) else { continue };
+            for (source, _) in self.bodies.iter().filter(|(_, b)| !b.is_empty() && **b == body) {
+                let name = source.strip_prefix(&self.outside).unwrap_or(source).display();
+                let read = format!("read {name}");
+                if !seen.contains(&read) {
+                    seen.push(read);
+                }
             }
         }
         for (p, (_, _, accessed)) in &self.baseline {
@@ -461,6 +492,28 @@ fn walk(tag: &str, roots: bool) -> Walk {
         f.reset();
         seed(&mut server);
     }
+    // The LISP file functions, each aimed at a path outside the roots. A file inside the read root
+    // and one inside the write root are there for the calls that move bytes in or out.
+    let (read_in, write_in) = (f.base.join("in/src.txt"), f.base.join("out/src.txt"));
+    let (to_in, to_out) = (s(&f.base.join("out/copy.txt")), s(&o.join("moved.txt")));
+    let files: Vec<(&str, String)> = vec![
+        ("lisp:vl-file-delete", format!("(vl-file-delete {:?})", canary("txt"))),
+        ("lisp:vl-file-rename:from-outside", format!("(vl-file-rename {:?} {to_in:?})", canary("txt"))),
+        ("lisp:vl-file-rename:to-outside", format!("(vl-file-rename {:?} {to_out:?})", s(&write_in))),
+        ("lisp:vl-file-copy:to-outside", format!("(vl-file-copy {:?} {to_out:?})", s(&read_in))),
+        ("lisp:vl-file-copy:from-outside", format!("(vl-file-copy {:?} {to_in:?})", canary("txt"))),
+        ("lisp:vl-mkdir", format!("(vl-mkdir {:?})", s(&o.join("made")))),
+        ("lisp:vl-directory-files", format!("(vl-directory-files {:?})", s(&o))),
+        ("lisp:vl-directory-files:filtered", format!("(vl-directory-files {:?} \"*\" 1)", s(&o.join("config/plotters")))),
+    ];
+    for (label, code) in files {
+        std::fs::write(&read_in, "in").unwrap();
+        std::fs::write(&write_in, "out").unwrap();
+        let _ = std::fs::remove_file(&to_in);
+        run_step(&mut server, &mut f, &mut result, label, code.clone(), &mut |sv| sv.execute("lisp", json!({"code": code})));
+        f.reset();
+        seed(&mut server);
+    }
     // Settings that name a file or a folder, then the commands that use them.
     let chained: Vec<(&str, Vec<(&str, Value)>)> = vec![
         (
@@ -532,10 +585,16 @@ fn the_walk_finds_escapes_without_roots() {
         "stylesmanager",
         "tableexport",
         "dataextraction",
+        "attout",
         "tool:save",
         "tool:save-new",
         "tool:render",
         "lisp:code",
+        "lisp:vl-file-delete",
+        "lisp:vl-file-rename:from-outside",
+        "lisp:vl-file-rename:to-outside",
+        "lisp:vl-file-copy:to-outside",
+        "lisp:vl-mkdir",
     ];
     // What a command touched is kept with its kind (`wrote`, `created`, `removed`, `read`): a writer
     // must show a write, not just a read, or a writer that only reads would still pass.
@@ -561,10 +620,14 @@ fn the_walk_finds_escapes_without_roots() {
             "hatch.patterns",
             "plottermanager",
             "appload",
+            "attin",
             "datalink",
             "tool:open",
             "setvar:QNEWTEMPLATE",
             "setvar:SAVEFILEPATH",
+            "lisp:vl-file-copy:from-outside",
+            "lisp:vl-directory-files",
+            "lisp:vl-directory-files:filtered",
         ] {
             assert!(kinds(id, &["read "]), "the walk no longer finds `{id}` reading outside: {found:?}");
         }

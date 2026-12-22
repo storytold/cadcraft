@@ -206,6 +206,35 @@ impl EntityStore {
             None => false,
         }
     }
+    /// Changes many entities in one pass: `take` is asked about every entity, in draw order, and
+    /// each one it answers for is given the answer by `put`. Unlike calling [`modify`](Self::modify)
+    /// per handle, nothing is looked up, and only the chunks that hold a changed entity are copied.
+    /// Returns how many entities were changed.
+    pub fn modify_each<T>(&mut self, mut take: impl FnMut(&Entity) -> Option<T>, mut put: impl FnMut(&mut Entity, T)) -> usize {
+        let (mut n, mut edited) = (0, false);
+        for at in 0..self.chunks.len() {
+            let Some(c) = self.chunks.get(at) else { break };
+            let changes: Vec<(usize, T)> = c.items.iter().enumerate().filter_map(|(i, e)| Some((i, take(e)?))).collect();
+            if changes.is_empty() {
+                continue;
+            }
+            // Marked edited before the first change, as `modify` does: should `put` panic part
+            // way, the store still differs from a copy taken before.
+            if !edited {
+                self.edited();
+                edited = true;
+            }
+            let Some(c) = self.chunks.get_mut(at) else { break };
+            let chunk = Arc::make_mut(c);
+            for (i, v) in changes {
+                if let Some(slot) = chunk.items.get_mut(i) {
+                    put(Arc::make_mut(slot), v);
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
     pub fn bring_to_front(&mut self, h: Handle) -> bool {
         match self.remove(h) {
             Some(e) => {
@@ -324,6 +353,42 @@ mod tests {
     use super::*;
     use crate::{EntityKind, Point};
     use cadcraft_geom::Vec2;
+
+    /// `modify_each` changes the entities it is given changes for, in draw order, and nothing
+    /// else: the others keep their order and contents, and a copy taken before (an undo
+    /// snapshot) is untouched.
+    #[test]
+    fn modify_each_changes_only_what_it_is_given() {
+        let mut s = EntityStore::new();
+        for h in 1..=3000 {
+            s.push(ent(h));
+        }
+        let before = s.clone();
+        let token = s.content_token();
+        let mut asked = Vec::new();
+        let n = s.modify_each(
+            |e| {
+                asked.push(e.handle.0);
+                (e.handle.0 % 7 == 0).then_some((e.handle.0 % 200) as u8 + 1)
+            },
+            |e, c| e.common.color = cadcraft_color::Color::Index(c),
+        );
+        assert_eq!(n, 3000 / 7);
+        assert_eq!(asked, (1..=3000).collect::<Vec<u64>>(), "every entity, in draw order");
+        for (e, old) in s.iter().zip(before.iter()) {
+            assert_eq!(e.handle, old.handle);
+            if e.handle.0 % 7 == 0 {
+                assert_eq!(e.common.color, cadcraft_color::Color::Index((e.handle.0 % 200) as u8 + 1));
+            } else {
+                assert_eq!(e, old);
+            }
+        }
+        assert!(before.iter().all(|e| e.common.color == ent(e.handle.0).common.color), "the copy is untouched");
+        assert_ne!(s.content_token(), token);
+        let token = s.content_token();
+        assert_eq!(s.modify_each(|_| None::<()>, |_, ()| {}), 0);
+        assert_eq!(s.content_token(), token, "nothing changed");
+    }
 
     fn ent(h: u64) -> Entity {
         Entity::new(Handle(h), EntityKind::Point(Point { p: Vec2::new(h as f64, 0.0).to3(0.0), angle: 0.0 }))

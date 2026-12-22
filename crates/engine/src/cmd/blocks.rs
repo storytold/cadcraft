@@ -19,6 +19,7 @@ use crate::{Accept, AttribAsk, AttribEntry, EngineError, Input, Interactive, Ori
 
 mod attdef;
 pub(crate) mod attedit;
+mod attin;
 mod burst;
 mod description;
 mod dyngrip;
@@ -94,6 +95,8 @@ pub fn specs() -> Vec<CommandSpec> {
         blockreplace::blockreplace_spec(),
         extract::dataextraction_spec(),
         extract::eattext_spec(),
+        extract::attout_spec(),
+        attin::attin_spec(),
         description::description_spec(),
     ]
     .into_iter()
@@ -294,11 +297,13 @@ pub(crate) fn insert_with(
     base: Option<Vec2>,
     values: &serde_json::Map<String, Value>,
 ) -> Result<Handle> {
-    insert_scaled(s, name, at, Vec3::new(scale.x, scale.y, scale.x), rotation, base, values, Grid::ONE)
+    insert_scaled(s, name, at, Vec3::new(scale.x, scale.y, scale.x), rotation, base, &|_, ad| attedit::value_for(values, &ad.tag), Grid::ONE)
 }
 
 /// [`insert_with`] with a Z scale factor of its own, and MINSERT's grid. A grid has the one set
-/// of attributes (AutoCAD 2024 asks for their values once).
+/// of attributes (AutoCAD 2024 asks for their values once). `value` gives an attribute's value
+/// from its definition and the definition's place among the block's objects (two definitions
+/// can share a tag); `None` keeps the definition's default.
 #[allow(clippy::too_many_arguments)]
 fn insert_scaled(
     s: &mut Session,
@@ -307,14 +312,14 @@ fn insert_scaled(
     scale: Vec3,
     rotation: f64,
     base: Option<Vec2>,
-    values: &serde_json::Map<String, Value>,
+    value: &dyn Fn(usize, &Attrib) -> Option<String>,
     grid: Grid,
 ) -> Result<Handle> {
     let blk = s.doc()?.block(name).cloned().ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))?;
     let mut ins = insert_entity(&blk, at, scale, rotation, base);
     grid.apply(&mut ins);
     let m = ins.transform(blk.base.xy());
-    for e in blk.entities.iter() {
+    for (i, e) in blk.entities.iter().enumerate() {
         if let EntityKind::AttDef(ad) = &e.kind {
             if ad.constant {
                 continue;
@@ -325,7 +330,7 @@ fn insert_scaled(
             if let EntityKind::Text(tt) = k {
                 t = tt;
             }
-            t.value = attedit::value_for(values, &ad.tag).unwrap_or_else(|| ad.text.value.clone());
+            t.value = value(i, ad).unwrap_or_else(|| ad.text.value.clone());
             ins.attribs.push(Attrib {
                 tag: ad.tag.clone(),
                 text: t,
@@ -427,7 +432,8 @@ fn run_minsert(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// INSERT's and MINSERT's JSON form.
 fn insert_json(s: &mut Session, p: &Value, cmd: &str, grid: Grid) -> Result<Value> {
-    let p = &insert_file::json_params(s, p)?;
+    let (p, cleared) = insert_file::json_params(s, p)?;
+    let p = &p;
     let name = str_param(p, "name").ok_or_else(|| bad(cmd, "`name` is required"))?.to_string();
     let at = point_req(cmd, p, "at")?;
     // `scale`: one factor, or [x, y] for different X and Y scale factors.
@@ -443,13 +449,23 @@ fn insert_json(s: &mut Session, p: &Value, cmd: &str, grid: Grid) -> Result<Valu
     }
     let rot = f64_or(p, "rotation", 0.0).to_radians();
     let vals = p.get("attribs").and_then(Value::as_object).cloned().unwrap_or_default();
-    let h = insert_scaled(s, &name, at, Vec3::new(scale.x, scale.y, scale.x), rot, point_param(p, "basePoint"), &vals, grid)?;
+    let by_tag = |_: usize, ad: &Attrib| attedit::value_for(&vals, &ad.tag);
+    let h = insert_scaled(s, &name, at, Vec3::new(scale.x, scale.y, scale.x), rot, point_param(p, "basePoint"), &by_tag, grid)?;
     if cmd == "insert" && bool_or(p, "explode", false) {
         // The EXPLODE command body, not `execute`: INSERT records the one undo step.
         let explode = find_command("explode").ok_or_else(|| EngineError::UnknownCommand("explode".into()))?;
-        return (explode.run)(s, &json!({ "handles": [h.hex()] }));
+        return (explode.run)(s, &json!({ "handles": [h.hex()] })).map(|r| with_cleared(r, cleared));
     }
-    Ok(attedit::with_unknown_tags(s, h, &vals, json!({ "handle": h.hex() })))
+    Ok(with_cleared(attedit::with_unknown_tags(s, h, &vals, json!({ "handle": h.hex() })), cleared))
+}
+
+/// A result of INSERT of a file with `clearedReferences`, as IMPORT reports it: how many links in
+/// the file's blocks' extension dictionaries pointed at objects that were not copied.
+fn with_cleared(mut r: Value, cleared: Option<usize>) -> Value {
+    if let (Some(n), Some(o)) = (cleared, r.as_object_mut()) {
+        o.insert("clearedReferences".into(), json!(n));
+    }
+    r
 }
 
 /// The current text style (TEXTSTYLE).
@@ -868,6 +884,50 @@ const ANGLE_TWO_POINTS: &str = "Requires valid numeric angle or two points.";
 const SECOND_POINT: &str = "Requires numeric distance or second point.";
 const NUMERIC: &str = "Requires numeric value.";
 
+/// An attribute INSERT asks for. The answer stays with its definition, not its tag: two
+/// definitions can share a tag, and each keeps the answer given at its own prompt.
+#[derive(Clone, Default)]
+struct AttAsk {
+    /// The definition's place among the block's objects.
+    def: usize,
+    tag: String,
+    prompt: String,
+    default: String,
+    /// Verify: asked again once every value is in.
+    verify: bool,
+    /// The value given, once asked.
+    value: Option<String>,
+}
+
+impl AttAsk {
+    /// The attributes INSERT asks for in block `b`, in its order: not constant, not Preset.
+    fn of(b: &Block) -> Vec<AttAsk> {
+        b.entities
+            .iter()
+            .enumerate()
+            .filter_map(|(def, e)| {
+                if let EntityKind::AttDef(a) = &e.kind {
+                    (!a.constant && !a.modes.preset).then(|| AttAsk {
+                        def,
+                        tag: a.tag.clone(),
+                        prompt: a.prompt.clone(),
+                        default: a.text.value.clone(),
+                        verify: a.modes.verify,
+                        value: None,
+                    })
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// The same definition, asked for at the same place in the block.
+    fn same_as(&self, other: &AttAsk) -> bool {
+        (self.def, &self.tag, &self.prompt, self.verify) == (other.def, &other.tag, &other.prompt, other.verify)
+    }
+}
+
 #[derive(Default)]
 struct InsertM {
     stage: InsStage,
@@ -886,10 +946,9 @@ struct InsertM {
     /// Where the block was dropped to pick a Basepoint on it.
     dropped: Option<Vec2>,
     rotation: Option<f64>,
-    /// The attributes asked for: tag, prompt, default value, and Verify (asked again).
-    attdefs: Vec<(String, String, String, bool)>,
-    /// How many of `attdefs` have their value: counted here, not by `values`, whose key is the
-    /// tag, so two definitions with one tag are still each asked once.
+    /// The attributes asked for, in the block's order, each with its answer.
+    attdefs: Vec<AttAsk>,
+    /// How many of `attdefs` have their value.
     asked: usize,
     /// ATTDIA 1 and a person started the command: the values are asked for in the Edit
     /// Attributes dialog. A script, LISP routine or JSON call that opened INSERT has nobody to
@@ -898,7 +957,6 @@ struct InsertM {
     /// A person started this command ([`Session::command_origin`]), fixed for its whole life:
     /// only then may ATTDIA 1 open the dialog.
     person: bool,
-    values: serde_json::Map<String, Value>,
     /// Verify attributes asked again so far.
     verified: usize,
     /// `*name`: insert the block's objects (one uniform scale factor, no attribute values).
@@ -925,7 +983,7 @@ impl InsertM {
         } else {
             InsStage::Attribs
         };
-        if self.stage == InsStage::Attribs && self.values.is_empty() && !self.attdefs.is_empty() {
+        if self.stage == InsStage::Attribs && self.asked == 0 && !self.attdefs.is_empty() {
             s.echo("Enter attribute values");
         }
         // Then the Verify attributes are asked again, with the values typed.
@@ -940,7 +998,17 @@ impl InsertM {
             && self.asked >= self.attdefs.len()
             && let (Some(n), Some(a), Some(sc), Some(r)) = (self.name.clone(), self.at, self.scale, self.rotation)
         {
-            let h = insert_scaled(s, &n, a, self.scale3(sc), r, self.base, &self.values, self.grid())?;
+            // The answers belong to the definitions they were asked for. A block redefined since
+            // (a JSON `block` call while INSERT asks) may hold others at those places: insert
+            // nothing rather than give its attributes answers meant for other definitions.
+            let now = s.doc()?.block(&n).map(|b| AttAsk::of(b)).unwrap_or_default();
+            if !self.attdefs.is_empty() && !(now.len() == self.attdefs.len() && now.iter().zip(&self.attdefs).all(|(a, b)| a.same_as(b))) {
+                s.echo(format!("Block \"{n}\" was redefined while its attribute values were asked for; nothing was inserted."));
+                return Ok(Step::Cancel);
+            }
+            let asked = &self.attdefs;
+            let by_def = |i: usize, _: &Attrib| asked.iter().find(|a| a.def == i).and_then(|a| a.value.clone());
+            let h = insert_scaled(s, &n, a, self.scale3(sc), r, self.base, &by_def, self.grid())?;
             if self.explode {
                 insert_file::explode_insert(s, h)?;
             }
@@ -977,8 +1045,13 @@ impl InsertM {
     }
 
     /// The Verify attributes asked for.
-    fn verifying(&self) -> Vec<&(String, String, String, bool)> {
-        self.attdefs.iter().filter(|a| a.3).collect()
+    fn verifying(&self) -> Vec<&AttAsk> {
+        self.attdefs.iter().filter(|a| a.verify).collect()
+    }
+
+    /// The Verify attribute asked again now.
+    fn verifying_now(&mut self) -> Option<&mut AttAsk> {
+        self.attdefs.iter_mut().filter(|a| a.verify).nth(self.verified)
     }
 
     /// Block `name` chosen: collect its attribute prompts and ask for the insertion point. Constant
@@ -990,20 +1063,7 @@ impl InsertM {
         };
         // A program cannot click the dialog: it asks at the command line, as ATTDIA 0 does.
         self.dialog = s.settings.attdia && self.person;
-        self.attdefs = if self.explode || !s.settings.attreq {
-            Vec::new()
-        } else {
-            b.entities
-                .iter()
-                .filter_map(|e| {
-                    if let EntityKind::AttDef(a) = &e.kind {
-                        (!a.constant && !a.modes.preset).then(|| (a.tag.clone(), a.prompt.clone(), a.text.value.clone(), a.modes.verify))
-                    } else {
-                        None
-                    }
-                })
-                .collect()
-        };
+        self.attdefs = if self.explode || !s.settings.attreq { Vec::new() } else { AttAsk::of(&b) };
         self.asked = 0;
         self.name = Some(b.name.clone());
         self.stage = InsStage::Point;
@@ -1015,7 +1075,8 @@ impl InsertM {
     /// AutoCAD 2027.
     fn choose_file(&mut self, s: &mut Session, f: &insert_file::FileRef) -> Result<()> {
         match f.define(s) {
-            Ok(name) => self.choose(s, &name),
+            // The removed links, if any, are told on the command line.
+            Ok((name, _)) => self.choose(s, &name),
             Err(e) => {
                 s.echo(e.to_string());
                 Ok(())
@@ -1169,14 +1230,14 @@ impl Interactive for InsertM {
             InsStage::Cell(a) => Prompt::new("Specify opposite corner", Accept::POINT).corner(a),
             InsStage::ColSpacing => Prompt::new("Specify distance between columns (|||)", Accept::POINT_OR_NUMBER),
             InsStage::Attribs => {
-                let (_, prompt, default, _) = self.attdefs.get(self.asked).cloned().unwrap_or_default();
+                let AttAsk { prompt, default, .. } = self.attdefs.get(self.asked).cloned().unwrap_or_default();
                 let p = Prompt::new(if prompt.is_empty() { "Enter attribute value".into() } else { prompt }, Accept::TEXT);
                 // No default shown when there is none ("Value:", AutoCAD 2024), not "<>".
                 if default.is_empty() { p } else { p.default(default) }
             }
             InsStage::Verify => {
-                let (tag, prompt) = self.verifying().get(self.verified).map(|a| (a.0.clone(), a.1.clone())).unwrap_or_default();
-                let typed = self.values.get(&tag).and_then(Value::as_str).unwrap_or_default().to_string();
+                let (prompt, typed) =
+                    self.verifying().get(self.verified).map(|a| (a.prompt.clone(), a.value.clone().unwrap_or_default())).unwrap_or_default();
                 Prompt::new(if prompt.is_empty() { "Enter attribute value".into() } else { prompt }, Accept::TEXT).default(typed)
             }
         }
@@ -1399,24 +1460,27 @@ impl Interactive for InsertM {
                 };
             }
             InsStage::Attribs => {
-                let (tag, _, default, _) = self.attdefs.get(self.asked).cloned().unwrap_or_default();
+                let Some(ask) = self.attdefs.get_mut(self.asked) else {
+                    return self.advance(s);
+                };
                 let v = match i {
                     Input::Text(t) => t,
                     // A canvas click is no answer to a text prompt: the dialog stays up and the
                     // attribute is asked for again, as Verify does. Enter keeps the default.
                     Input::Point(_) => return Ok(Step::Continue),
-                    _ => default,
+                    _ => ask.default.clone(),
                 };
-                self.values.insert(tag, Value::String(v));
+                ask.value = Some(v);
                 self.asked += 1;
                 return self.advance(s);
             }
             // Enter keeps the value typed.
             InsStage::Verify => {
-                let tag = self.verifying().get(self.verified).map(|a| a.0.clone()).unwrap_or_default();
                 match i {
                     Input::Text(t) => {
-                        self.values.insert(tag, Value::String(t));
+                        if let Some(a) = self.verifying_now() {
+                            a.value = Some(t);
+                        }
                     }
                     Input::Enter => {}
                     // A click or anything else is no answer: the value is asked for again.
@@ -1454,7 +1518,7 @@ impl Interactive for InsertM {
         let rows = self
             .attdefs
             .iter()
-            .map(|(tag, prompt, default, verify)| AttribAsk { tag: tag.clone(), prompt: prompt.clone(), default: default.clone(), verify: *verify })
+            .map(|a| AttribAsk { tag: a.tag.clone(), prompt: a.prompt.clone(), default: a.default.clone(), verify: a.verify })
             .collect();
         Some(AttribEntry::idle(self.name.clone().unwrap_or_default(), rows))
     }

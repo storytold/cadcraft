@@ -64,7 +64,7 @@ thread_local! {
     static STRING_BYTES: Cell<(u64, u64)> = const { Cell::new((0, STRING_BUDGET)) };
     /// The running slice's cap on live cons cells.
     static CELL_LIMIT: Cell<usize> = const { Cell::new(MAX_CELLS) };
-    /// Work done inside the current machine step: list cells walked, steps of synchronous callbacks.
+    /// Work done inside the current machine step: list cells walked.
     static WORK: Cell<u64> = const { Cell::new(0) };
 }
 

@@ -184,7 +184,7 @@ pub(super) fn draw_angular(config: &DimConfig<'_>, g: &mut DimGeometry, text_ang
     g.mtext = inspected(apply_override(&txt, d), d);
     let mut pts = Vec::new();
     arc.tessellate(r * 1e-3, &mut pts);
-    g.dim(pts);
+    g.curve(pts);
     let sp = arc.start_point();
     let ep = arc.end_point();
     // The arc's ends with the outward tangents there, paired with leg 1 and leg 2: when
@@ -262,7 +262,7 @@ pub(super) fn draw_arc_length(config: &DimConfig<'_>, g: &mut DimGeometry, text_
     g.measurement = meas;
     let mut pts = Vec::new();
     arc.tessellate(arc.radius * 1e-3, &mut pts);
-    g.dim(pts);
+    g.curve(pts);
     for (i, (p, q)) in [(d.p13.xy(), arc.start_point()), (d.p14.xy(), arc.end_point())].into_iter().enumerate() {
         g.ext_n(ext_line(p, q, st, k), i == 1);
     }
@@ -288,7 +288,7 @@ pub(super) fn draw_arc_length(config: &DimConfig<'_>, g: &mut DimGeometry, text_
                 base + x * (t * half) + y * ((1.0 - t * t).max(0.0).sqrt() * th * 0.35)
             })
             .collect();
-        g.text_mark(sym);
+        g.curve_mark(sym);
     }
     *text_angle_out = text_angle;
     *text_mid_out = text_mid;

@@ -50,9 +50,10 @@ fn capture(app: &mut CadApp, save_as: bool) -> Result<Value, String> {
     if name.trim() == ".dxf" {
         name = "Drawing.dxf".into();
     }
+    let drawing = file::drawing_to_save(&app.session).map_err(|e| e.to_string())?;
     let bytes = match file::write_as() {
-        Some(writer) => writer(drawing, &name, &SaveAs::default())?,
-        None => (file::io().ok_or("file formats are unavailable")?.write)(drawing, &name)?,
+        Some(writer) => writer(&drawing, &name, &SaveAs::default())?,
+        None => (file::io().ok_or("file formats are unavailable")?.write)(&drawing, &name)?,
     };
     let request = host.begin(vec![state.clone()], state.uid, state.revision, name, bytes, save_as)?;
     app.set_status("Choose where to save the DXF drawing");

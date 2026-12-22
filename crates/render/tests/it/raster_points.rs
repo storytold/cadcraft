@@ -33,6 +33,23 @@ fn points_at_subpixel_positions_do_not_panic() {
     }
 }
 
+/// The mark is a device-pixel square that scales with point_scale (not the
+/// caller's hairline width), so a supersampled plot keeps its intended size
+/// after the downscale without enlarging points on other paths.
+#[test]
+fn point_marks_scale_with_point_scale() {
+    let mut d = Drawing::new_imperial();
+    add_point(&mut d, 50.0, 50.0);
+    let list = build(&d, &Space::Model, &Options::default());
+    let view = View { center: Vec2::new(50.0, 50.0), scale: 1.0, width: 100, height: 100 };
+    let inked = |point_scale: f32, hairline: f32| {
+        let pm = render(&list, &view, &RasterOptions { point_scale, hairline, antialias: false, ..Default::default() }).unwrap();
+        (0..100).flat_map(|y| (0..100).map(move |x| (x, y))).filter(|&(x, y)| pm.pixel(x, y).is_some_and(|p| p.red() > 128)).count()
+    };
+    assert!(inked(2.0, 1.0) > inked(1.0, 1.0), "supersampled mark covers more device pixels");
+    assert_eq!(inked(1.0, 3.0), inked(1.0, 1.0), "hairline width alone does not grow the mark");
+}
+
 /// The reported case: a POINT at (3,0) in a drawing exported to a 2400 x 1600 PNG.
 #[test]
 fn point_in_large_png_export_does_not_panic() {

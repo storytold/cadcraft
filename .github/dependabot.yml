@@ -27,6 +27,8 @@ updates:
         versions: [">=0.37"]
 
   # Maintain GitHub Actions workflows
+  # If a bump leaves .github/workflows/actions.lock behind, the "Lockfile is in sync" check fails
+  # on its PR until someone runs `gh actions-lock` on the branch and pushes the updated lockfile.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

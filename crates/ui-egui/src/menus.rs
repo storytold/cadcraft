@@ -95,6 +95,7 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("ui.toggle.quickcalc", "QuickCalc", &["Window", "QuickCalc"], Some("Cmd+8")),
     ("ui.panel.quickcalc", "QuickCalc", &[], None),
     ("ui.toggle.systemcursor", "Show System Cursor", &["View", "Accessibility", "Show System Cursor"], None),
+    ("ui.toggle.layoutmode", "Layout Mode", &["View", "Layout Mode"], None),
     ("ui.animations.system", "Use System Setting", &["View", "Accessibility", "Animation Effects", "Use System Setting"], None),
     ("ui.animations.on", "On", &["View", "Accessibility", "Animation Effects", "On"], None),
     ("ui.animations.off", "Off", &["View", "Accessibility", "Animation Effects", "Off"], None),
@@ -322,6 +323,10 @@ fn run_ui_toggle_command(app: &mut CadApp, id: &str, params: &Value) -> Option<R
             toggle(&mut app.ui.show_command_line, params);
             Ok(Value::Null)
         }
+        "ui.toggle.layoutmode" => {
+            toggle(&mut app.canvas.layout.on, params);
+            Ok(Value::Null)
+        }
         "ui.toggle.systemcursor" => {
             toggle(&mut app.ui.system_cursor, params);
             Ok(Value::Null)
@@ -355,6 +360,18 @@ fn run_ui_toggle_command(app: &mut CadApp, id: &str, params: &Value) -> Option<R
     Some(result)
 }
 
+/// Why Bangla stays English, naming only fonts `theme::bangla_font` looks for on this system. The web
+/// build embeds no Bangla face and cannot read installed fonts, so installing one would not help.
+const NO_BANGLA_FONT: &str = if cfg!(target_arch = "wasm32") {
+    "The web version has no Bangla font, so the interface stays in English. Use the desktop app for Bangla."
+} else if cfg!(windows) {
+    "No Bangla font is installed, so the interface stays in English. Install one (Nirmala UI or Vrinda) and restart CADCraft to use Bangla."
+} else if cfg!(target_os = "macos") {
+    "No Bangla font is installed, so the interface stays in English. Install one (Kohinoor Bangla or Bangla MN) and restart CADCraft to use Bangla."
+} else {
+    "No Bangla font is installed, so the interface stays in English. Install one (Noto Sans Bengali or Lohit Bengali) and restart CADCraft to use Bangla."
+};
+
 fn run_language_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     if id != "ui.language" {
         return None;
@@ -376,6 +393,7 @@ fn run_language_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             "he" => "No Hebrew font is installed, so the interface stays in English. Install one (Noto Sans Hebrew, for example) to use Hebrew.",
             "ka" => "This build has no Georgian font, so the interface stays in English. Build with craft-fonts (its Geor face) to use Georgian.",
             "ta" => "No Tamil font is installed, so the interface stays in English. Install one (Noto Sans Tamil or Lohit Tamil, for example) to use Tamil.",
+            "bn" => NO_BANGLA_FONT,
             _ => "No Chinese font is installed, so the interface stays in English. Install one (Noto Sans CJK, for example) to use Chinese.",
         });
     }
@@ -657,7 +675,17 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             crate::arraydlg::open(app, cadcraft_engine::ArrayLiveKind::Polar);
             Ok(Value::Null)
         }
+        // Typed or from a menu (no parameters): ARRAYEDIT starts the command and opens the Array
+        // window on it (edit mode: only Exit). JSON calls keep the JSON form.
+        "arrayedit" if params.is_null() => {
+            crate::arraydlg::open_edit(app);
+            Ok(Value::Null)
+        }
         // Typed or from the Tools menu: the Command Aliases dialog. JSON calls keep the JSON form.
+        "rename" | "ren" if params.is_null() && app.session.doc().is_ok() => {
+            crate::renamedlg::open(app);
+            Ok(Value::Null)
+        }
         "aliasedit" if params.is_null() => {
             crate::aliasdlg::open(app);
             Ok(Value::Null)
@@ -762,7 +790,11 @@ pub fn tree(app: &CadApp) -> Vec<(String, Vec<Entry>)> {
     };
     for c in cadcraft_engine::command_specs() {
         if !c.menu.is_empty() {
-            add(c.menu, c.label, c.id, c.shortcut, crate::clipboard::offered(&app.session, c));
+            let enabled = crate::clipboard::offered(&app.session, c);
+            add(c.menu, c.label, c.id, c.shortcut, enabled);
+            if c.id == "rename" {
+                add(&["Modify", ""], c.label, c.id, c.shortcut, enabled);
+            }
         }
     }
     for (id, label, menu, sc) in UI_COMMANDS {
@@ -771,6 +803,11 @@ pub fn tree(app: &CadApp) -> Vec<(String, Vec<Entry>)> {
             let enabled = !id.starts_with("ui.toggle.ucsicon") || app.session.doc().is_ok();
             add(menu, label, id, *sc, enabled);
         }
+    }
+    // File ▸ Exit runs `ui.quit`, as closing the window does: unsaved drawings are asked about
+    // first. macOS has Quit in its app menu, and a browser page has no window to close (#4352).
+    if cfg!(not(any(target_os = "macos", target_arch = "wasm32"))) {
+        add(&["File", "Exit"], "Exit", "ui.quit", None, true);
     }
     if let Some((_, file)) = out.iter_mut().find(|(m, _)| m == "File") {
         let at = file.iter().position(|e| matches!(e, Entry::Item { id, .. } if id == "open")).map_or(0, |i| i + 1);
@@ -1048,14 +1085,171 @@ pub(crate) fn builtin_shortcuts() -> Vec<(egui::KeyboardShortcut, &'static str)>
     ]
 }
 
+/// Where an Alt tap stands between frames: `None` while Alt is up, `Some(true)` while it is down with
+/// nothing else so far, `Some(false)` once it was not alone. Nothing else is kept: which keys and
+/// buttons are down is worked out afresh each frame, so a release that never came cannot stick.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct AltTap(Option<bool>);
+
+impl AltTap {
+    fn interrupt(&mut self) {
+        if let Some(alone) = &mut self.0 {
+            *alone = false;
+        }
+    }
+    /// Alt went down (`held`: a key or button was already down), or came up. Returns `true` when
+    /// that completes a tap nothing else touched.
+    fn step(&mut self, down: bool, held: bool) -> bool {
+        match (self.0, down) {
+            (None, true) => {
+                // A button or key that was down before Alt (a drag in progress) makes Alt part of that.
+                self.0 = Some(!held);
+                false
+            }
+            (Some(alone), false) => {
+                self.0 = None;
+                alone
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Whether `item` was down when the frame began, from whether it is down at its end and the first
+/// event about it in the frame (`Some(true)`: a press, `Some(false)`: a release): a press that is not a
+/// key repeat found it up, a release found it down.
+fn down_at_frame_start(down_now: bool, first: Option<(bool, bool)>) -> bool {
+    match first {
+        Some((pressed, repeat)) => !pressed || repeat,
+        None => down_now,
+    }
+}
+
+fn set_member<T: PartialEq>(set: &mut Vec<T>, item: T, down: bool) {
+    set.retain(|x| *x != item);
+    if down {
+        set.push(item);
+    }
+}
+
+/// Pressing and releasing Alt on its own shows a hidden in-window menu bar, as in other Windows and
+/// Linux programs: once the bar is hidden, nothing in the window says how to bring it back (#3836).
+/// Alt with a key, a click, the wheel or typed text is a shortcut, not this, and so is Alt-Tab (the
+/// window loses focus before Alt comes up), Alt with Shift, Ctrl or Win (a keyboard-layout switch),
+/// and Alt tapped while a mouse button or another key is already held. Where the host has a native
+/// menu bar (macOS), Option on its own does nothing.
+///
+/// The frame's events are read in order, so Alt going down and up within one frame counts. A real
+/// Alt arrives as a change of the modifiers and as a key event of its own (`AltLeft`, `AltRight`),
+/// in either order; both are taken for the same press, and the Alt keys themselves are not "another
+/// key". With both Alt keys down, letting go of one is not letting go of Alt.
+pub(crate) fn alt_shows_menu_bar(app: &mut CadApp, ctx: &egui::Context) {
+    use egui::{Event, Key, PointerButton};
+    fn is_alt(key: &Key) -> bool {
+        matches!(key, Key::AltLeft | Key::AltRight)
+    }
+    let mut tap = app.alt_tap;
+    let mut show = false;
+    let mut focus_changed = false;
+    ctx.input(|i| {
+        // What was down at the start of the frame: egui's end-of-frame state with this frame's
+        // events undone. Rebuilt every frame, so nothing stays down in it for longer than egui's own
+        // state says.
+        let first_key = |key: Key| {
+            i.events.iter().find_map(|e| match e {
+                Event::Key { key: k, pressed, repeat, .. } if *k == key => Some((*pressed, *repeat)),
+                _ => None,
+            })
+        };
+        let mut keys: Vec<Key> = Vec::new();
+        let mut alts: Vec<Key> = Vec::new();
+        for k in i.keys_down.iter().copied().chain(i.events.iter().filter_map(|e| match e {
+            Event::Key { key, .. } => Some(*key),
+            _ => None,
+        })) {
+            if down_at_frame_start(i.keys_down.contains(&k), first_key(k)) {
+                set_member(if is_alt(&k) { &mut alts } else { &mut keys }, k, true);
+            }
+        }
+        let mut buttons: Vec<PointerButton> = Vec::new();
+        for b in [PointerButton::Primary, PointerButton::Secondary, PointerButton::Middle, PointerButton::Extra1, PointerButton::Extra2] {
+            let first = i.events.iter().find_map(|e| match e {
+                Event::PointerButton { button, pressed, .. } if *button == b => Some((*pressed, false)),
+                _ => None,
+            });
+            if down_at_frame_start(i.pointer.button_down(b), first) {
+                buttons.push(b);
+            }
+        }
+        for e in &i.events {
+            match e {
+                Event::Key { key, pressed, .. } if is_alt(key) => {
+                    set_member(&mut alts, *key, *pressed);
+                    // The last Alt key coming up ends it; the modifiers change says the same.
+                    if alts.is_empty() || *pressed {
+                        show |= tap.step(*pressed, !keys.is_empty() || !buttons.is_empty());
+                    }
+                }
+                Event::ModifiersChanged(m) => {
+                    // Shift, Ctrl and Win: this change is what says they are down together with Alt.
+                    if m.shift || m.ctrl || m.command || m.mac_cmd {
+                        tap.interrupt();
+                    }
+                    if !m.alt {
+                        alts.clear();
+                    }
+                    show |= tap.step(m.alt, !keys.is_empty() || !buttons.is_empty());
+                    if m.alt && (m.shift || m.ctrl || m.command || m.mac_cmd) {
+                        tap.interrupt();
+                    }
+                }
+                // A key's release counts too: a key forwarded from a floating panel's window
+                // arrives with its own Alt, apart from the press.
+                Event::Key { key, pressed, .. } => {
+                    set_member(&mut keys, *key, *pressed);
+                    tap.interrupt();
+                }
+                Event::PointerButton { button, pressed, .. } => {
+                    set_member(&mut buttons, *button, *pressed);
+                    tap.interrupt();
+                }
+                Event::MouseWheel { .. } | Event::Text(_) => tap.interrupt(),
+                // A window that loses focus (Alt-Tab) first reports Alt as released, then the focus
+                // change, in the same frame: the release alone must not count as a tap. Nothing is
+                // down once the window is not in focus.
+                Event::WindowFocused(_) => {
+                    focus_changed = true;
+                    tap.interrupt();
+                    keys.clear();
+                    buttons.clear();
+                    alts.clear();
+                }
+                _ => {}
+            }
+        }
+        let m = i.modifiers;
+        if m.shift || m.ctrl || m.command || m.mac_cmd {
+            tap.interrupt();
+        }
+    });
+    app.alt_tap = tap;
+    if show && !focus_changed && !app.native_menus {
+        app.ui.in_window_menu = true;
+    }
+}
+
 /// Keyboard shortcuts and function keys: the user's ([`crate::keys`]) and CADCraft's own.
 pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
     use egui::{Key, KeyboardShortcut, Modifiers};
-    // A recording ends with the dialog it was started in; while it lasts the keys are its own.
+    // A recording ends with the dialog it was started in; while it lasts the keys are its own, and so
+    // is the key that ended it until it is released or the user moves on, even once the dialog has closed.
+    // A Copy, Cut or Paste a floating panel's window ran ends that wait, as the same chord here does;
+    // a recording in progress (no key pressed yet) drops it.
+    let float_edits = std::mem::take(&mut app.fired_edits);
+    crate::keys::settle_recording(ctx, !float_edits.is_empty());
     if app.ui.dialog.as_deref() != Some(crate::keys::DIALOG) {
         crate::keys::stop_recording(ctx);
     }
-    let float_edits = std::mem::take(&mut app.fired_edits);
     if crate::keys::recording(ctx) {
         return;
     }
@@ -1080,6 +1274,7 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
     enum QueuedShortcut {
         Command { id: String, from_clipboard: bool },
         PasteTable(String),
+        PasteImage(Vec<u8>),
     }
 
     let mut queue: Vec<QueuedShortcut> = Vec::new();
@@ -1098,6 +1293,7 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
                 pasted_table = true;
                 queue.push(QueuedShortcut::PasteTable(tsv));
             }
+            crate::clipboard::ShortcutAction::PasteImage(png) => queue.push(QueuedShortcut::PasteImage(png)),
         }
     }
     ctx.input_mut(|i| {
@@ -1113,6 +1309,13 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
             QueuedShortcut::PasteTable(tsv) => {
                 app.cmd.buffer.clear();
                 if let Err(e) = app.session.start_paste_table(&tsv, None) {
+                    app.session.echo(e.to_string());
+                }
+                continue;
+            }
+            QueuedShortcut::PasteImage(png) => {
+                app.cmd.buffer.clear();
+                if let Err(e) = app.session.start_paste_image(&png) {
                     app.session.echo(e.to_string());
                 }
                 continue;
@@ -1319,6 +1522,27 @@ mod reference_order_tests {
         let file = tree(&app).into_iter().find(|(m, _)| m == "File").map(|(_, e)| e).unwrap_or_default();
         let open = file.iter().position(|e| matches!(e, Entry::Item { id, .. } if id == "open")).unwrap();
         assert_eq!(file.get(open + 1).map(label), Some(super::OPEN_RECENT));
+    }
+
+    /// File ▸ Exit (#4352) closes the window the way its close button does: it asks for a close
+    /// (`quit_requested`) without confirming it, so unsaved drawings are still asked about
+    /// (`request_quit`). macOS and the web have no such item: macOS quits from its app menu.
+    #[test]
+    fn file_menu_ends_with_exit_which_closes_like_the_window_button() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let file = tree(&app).into_iter().find(|(m, _)| m == "File").map(|(_, e)| e).unwrap_or_default();
+        let exit = file.iter().find_map(|e| match e {
+            Entry::Item { label, id, .. } if id == "ui.quit" => Some(label.as_str()),
+            _ => None,
+        });
+        if cfg!(any(target_os = "macos", target_arch = "wasm32")) {
+            assert_eq!(exit, None);
+            return;
+        }
+        assert_eq!(exit, Some("Exit"));
+        assert_eq!(file.last().map(label), Some("Exit"), "Exit is the last item of File");
+        app.run("ui.quit", serde_json::json!({})).unwrap();
+        assert!(app.quit_requested && !app.quit_confirmed, "a close request, not a confirmed quit");
     }
 
     /// Edit starts with Undo and Redo, as the reference's does: its Undo is named by the last

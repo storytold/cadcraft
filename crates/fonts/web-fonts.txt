@@ -1,0 +1,13 @@
+# Craft-fonts faces the web (wasm32) build serves beside the wasm under fonts/ui/
+# instead of embedding them. One face per line: when | family | style (family and style
+# as in craft-fonts' fonts/manifest.txt).
+#   demand = fetched only when the interface's own text needs one of the face's scripts
+# Read by crates/fonts/build.rs (SERVED_FONTS) and `cargo xtask web-fonts` (Trunk post_build hook).
+demand | Noto Sans Devanagari | Regular
+demand | Noto Sans Bengali | Regular
+demand | Noto Sans Gurmukhi | Regular
+demand | Noto Sans Gujarati | Regular
+demand | Noto Sans Oriya | Regular
+demand | Noto Sans Telugu | Regular
+demand | Noto Sans Kannada | Regular
+demand | Noto Sans Malayalam | Regular

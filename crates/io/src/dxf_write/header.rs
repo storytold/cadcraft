@@ -57,6 +57,9 @@ const HEADER_VARS: &[(&str, i32)] = &[
     // record below repeats it). Written so a drawing opened on its saved view saves it back.
     ("VIEWCTR", -2),
     ("VIEWSIZE", 40),
+    // The drawing's "last saved by" property, kept as read: the DWG bridge stores it in the
+    // DWG's summary info, which was left empty.
+    ("LASTSAVEDBY", 1),
 ];
 
 /// Model space's current UCS from the header (UCSORG, UCSXDIR, UCSYDIR, UCSNAME): unusable

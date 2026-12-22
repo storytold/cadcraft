@@ -92,7 +92,9 @@ impl Report {
 
 /// Audit `d` without changing it.
 pub fn check(d: &Drawing) -> Report {
+    // The copy is thrown away: the handles its repair takes must not move `d`'s floor.
     let mut copy = d.clone();
+    copy.detach_floor();
     Report { issues: repair(&mut copy), fixed: false }
 }
 
