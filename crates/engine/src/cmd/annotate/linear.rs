@@ -1,7 +1,7 @@
 use super::common::{DimText, add_dim, assoc_enabled, circle_of, dim, linear_kind, pick_at};
 use super::{
     Accept, DimKind, Dimension, EngineError, EntityKind, Handle, Input, Interactive, Prim, Prompt, Result, Segment, Session, Step, Value, Vec2, bad,
-    json, point_req, points_param, str_param, v3,
+    json, point_param, point_req, points_param, str_param, v3,
 };
 
 pub(super) fn run_linear(s: &mut Session, p: &Value) -> Result<Value> {
@@ -27,8 +27,16 @@ pub(super) fn run_ordinate(s: &mut Session, p: &Value) -> Result<Value> {
     let f = point_req("dimordinate", p, "feature")?;
     let l = point_req("dimordinate", p, "leader")?;
     let xtype = p.get("xtype").and_then(Value::as_bool).unwrap_or((l - f).y.abs() > (l - f).x.abs());
-    let k = dim(s, DimKind::Ordinate { x_type: xtype }, Vec2::ZERO, f, l, Vec2::ZERO, "");
+    let origin = point_param(p, "origin").unwrap_or_else(|| ordinate_origin(s));
+    let k = dim(s, DimKind::Ordinate { x_type: xtype }, origin, f, l, Vec2::ZERO, "");
     Ok(json!({ "handle": add_dim(s, k)?.hex() }))
+}
+
+/// The point an ordinate dimension measures from: the origin of the current UCS, so moving the
+/// UCS to the datum point is how a different base is chosen. (While the UCS is tilted out of the
+/// drawing plane, the World origin, as for typed points.)
+fn ordinate_origin(s: &Session) -> Vec2 {
+    s.input_ucs().origin.xy()
 }
 
 /// The last linear/aligned dimension (for CONTINUE/BASELINE).
@@ -274,18 +282,56 @@ impl Interactive for LinearM {
     }
 }
 
+/// What DIMORDINATE is asking for besides a feature: the datum point, or a dimension to take it from.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum OrdinateAsk {
+    #[default]
+    Feature,
+    Origin,
+    Select,
+}
+
 #[derive(Default)]
 pub(super) struct OrdinateM {
+    ask: OrdinateAsk,
     feature: Option<Vec2>,
     /// Xdatum / Ydatum: the forced ordinate type (`true` = X datum).
     xtype: Option<bool>,
+    /// The ordinate type of the dimension before: the next ones keep it, so they all run the same
+    /// way as the dimension that marks the zero, however the leader is pointed.
+    axis: Option<bool>,
     text: DimText,
+    /// The point the values are measured from once Origin or Select has set one, kept for every
+    /// dimension of this command. Without one, the origin of the UCS (or, after Zero, the feature of
+    /// the first dimension).
+    origin: Option<Vec2>,
+    /// Zero: the feature of the first dimension is the origin, so that dimension reads 0 and the
+    /// next ones measure from it.
+    zero: bool,
 }
 
 impl OrdinateM {
+    /// Whether the dimension measures X: as asked with Xdatum or Ydatum, else as the one before,
+    /// else from the way the leader points.
+    fn is_x(&self, f: Vec2, l: Vec2) -> bool {
+        self.xtype.or(self.axis).unwrap_or((l - f).y.abs() > (l - f).x.abs())
+    }
+
     fn kind(&self, s: &Session, f: Vec2, l: Vec2) -> EntityKind {
-        let x = self.xtype.unwrap_or((l - f).y.abs() > (l - f).x.abs());
-        self.text.apply(dim(s, DimKind::Ordinate { x_type: x }, Vec2::ZERO, f, l, Vec2::ZERO, ""))
+        let x = self.is_x(f, l);
+        let origin = self.origin.unwrap_or_else(|| if self.zero { f } else { ordinate_origin(s) });
+        self.text.apply(dim(s, DimKind::Ordinate { x_type: x }, origin, f, l, Vec2::ZERO, ""))
+    }
+
+    /// The origin an existing ordinate dimension measures from, and whether it measures X.
+    fn origin_of(s: &Session, h: Handle) -> Option<(Vec2, bool)> {
+        match &s.doc().ok()?.entity(h)?.kind {
+            EntityKind::Dimension(d) => match d.kind {
+                DimKind::Ordinate { x_type } => Some((d.defpt.xy(), x_type)),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 }
 
@@ -294,20 +340,74 @@ impl Interactive for OrdinateM {
         "DIMORDINATE"
     }
     fn prompt(&self, _s: &Session) -> Prompt {
+        match self.ask {
+            OrdinateAsk::Origin => return Prompt::new("Specify the origin the values are measured from", Accept::POINT),
+            OrdinateAsk::Select => return Prompt::new("Select an ordinate dimension to measure from its origin", Accept::SELECT),
+            OrdinateAsk::Feature => {}
+        }
         if let Some(p) = self.text.prompt() {
             return p;
         }
         match (self.feature, self.xtype) {
-            (None, _) => Prompt::new("Specify feature location", Accept::POINT),
+            (None, _) => Prompt::new("Specify feature location", Accept::POINT).kw(&["Origin", "Select", "Zero"]),
             (Some(f), None) => Prompt::new("Specify leader endpoint", Accept::POINT).kw(&["Xdatum", "Ydatum", "Mtext", "Text", "Angle"]).base(f),
             (Some(f), Some(_)) => Prompt::new("Specify leader endpoint", Accept::POINT).kw(&["Mtext", "Text", "Angle"]).base(f),
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        match (self.ask, i) {
+            (OrdinateAsk::Origin, Input::Point(p)) => {
+                self.origin = Some(p);
+                self.ask = OrdinateAsk::Feature;
+                Ok(Step::Continue)
+            }
+            (OrdinateAsk::Select, Input::Pick(hs)) => {
+                match hs.first().and_then(|h| Self::origin_of(s, *h)) {
+                    Some((o, x)) => {
+                        self.origin = Some(o);
+                        self.axis = Some(x);
+                        self.ask = OrdinateAsk::Feature;
+                    }
+                    None => s.echo("That is not an ordinate dimension."),
+                }
+                Ok(Step::Continue)
+            }
+            // Enter with nothing chosen goes back to the feature prompt, the origin unchanged.
+            (OrdinateAsk::Origin | OrdinateAsk::Select, Input::Enter) => {
+                self.ask = OrdinateAsk::Feature;
+                Ok(Step::Continue)
+            }
+            (OrdinateAsk::Origin | OrdinateAsk::Select, _) => Ok(Step::Continue),
+            (OrdinateAsk::Feature, i) => self.input_feature(s, i),
+        }
+    }
+    fn preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
+        if self.ask != OrdinateAsk::Feature {
+            return Vec::new();
+        }
+        self.feature.map(|f| vec![self.kind(s, f, c)]).unwrap_or_default()
+    }
+}
+
+impl OrdinateM {
+    fn input_feature(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if self.text.answer(s, &i) {
             return Ok(Step::Continue);
         }
         match (self.feature, i) {
+            (None, Input::Keyword(k)) => {
+                match k.as_str() {
+                    "Origin" => self.ask = OrdinateAsk::Origin,
+                    // Zero replaces an origin set before: the next feature becomes the origin.
+                    "Zero" => {
+                        self.zero = true;
+                        self.origin = None;
+                    }
+                    "Select" => self.ask = OrdinateAsk::Select,
+                    _ => {}
+                }
+                Ok(Step::Continue)
+            }
             (None, Input::Point(p)) => {
                 self.feature = Some(p);
                 Ok(Step::Continue)
@@ -323,15 +423,20 @@ impl Interactive for OrdinateM {
                 Ok(Step::Continue)
             }
             (Some(f), Input::Point(l)) => {
+                if self.zero {
+                    self.origin.get_or_insert(f);
+                }
+                let axis = self.is_x(f, l);
                 add_dim(s, self.kind(s, f, l))?;
-                Ok(Step::Done)
+                // Ready for the next feature: the text options are asked again, the origin and the
+                // ordinate type stay, and Enter at the feature prompt ends the command.
+                *self = OrdinateM { origin: self.origin, axis: Some(axis), ..OrdinateM::default() };
+                Ok(Step::Continue)
             }
-            (_, Input::Enter) => Ok(Step::Cancel),
+            (None, Input::Enter) => Ok(Step::Done),
+            (Some(_), Input::Enter) => Ok(Step::Cancel),
             _ => Ok(Step::Continue),
         }
-    }
-    fn preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
-        self.feature.map(|f| vec![self.kind(s, f, c)]).unwrap_or_default()
     }
 }
 
