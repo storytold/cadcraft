@@ -1673,6 +1673,124 @@ fn review_held_move_with_error_handler(handler: &str) -> Session {
     s
 }
 
+/// `drawings` drawings with a line in the first, A active, and A's `*error*` handler closing
+/// the active drawing; a routine waits at a keyword prompt with MOVE holding it.
+fn review_held_move_with_close_handler(drawings: usize) -> Session {
+    let mut s = Session::new();
+    s.execute("line", &json!({"points": [[0, 1], [10, 1]]})).unwrap();
+    for _ in 1..drawings {
+        s.new_drawing(false);
+    }
+    s.execute("document.switch", &json!({"index": 0})).unwrap();
+    s.cmdline(r#"(defun *error* (msg) (command "_.CLOSE") (princ))"#).unwrap();
+    s.cmdline(r#"(progn (initget "Go") (getkword "Direction: ") (princ))"#).unwrap();
+    assert!(s.lisp_running() && !s.lisp_busy(), "{}: {:?}", s.prompt_text(), s.log);
+    s.start("move").unwrap();
+    assert_eq!(s.running.as_ref().map(|r| r.id.as_str()), Some("move"));
+    s
+}
+
+/// CLOSE names its target before the routine's handler can remove a drawing, and resolves
+/// that drawing by ID afterwards: the handler closes A, and the requested target B still closes.
+#[test]
+fn review_close_resolves_its_target_after_a_handler_closes_a_drawing() {
+    // Three drawings: close index 1 (B); handler closes active A; B is now index 0 and closes,
+    // leaving C.
+    let mut s = review_held_move_with_close_handler(3);
+    let uids: Vec<u64> = s.docs.iter().map(|d| d.uid).collect();
+    s.execute("close", &json!({"index": 1})).unwrap();
+    assert!(!s.lisp_running(), "the routine ended: {:?}", s.log);
+    assert_eq!(s.docs.len(), 1, "handler closed A and CLOSE closed B: {:?}", s.log);
+    assert_eq!(s.docs[0].uid, uids[2], "C remains, not B");
+    assert_eq!(s.active, 0);
+    assert!(s.state().is_ok(), "the active drawing is valid");
+
+    // Target A itself was closed by the handler: stop safely, leaving B and a valid active index.
+    let mut s = review_held_move_with_close_handler(2);
+    let uids: Vec<u64> = s.docs.iter().map(|d| d.uid).collect();
+    let err = s.execute("close", &json!({"index": 0})).unwrap_err();
+    assert!(err.to_string().contains("no such drawing"), "{err}");
+    assert_eq!(s.docs.len(), 1, "B was not closed on the stale index");
+    assert_eq!(s.docs[0].uid, uids[1]);
+    assert_eq!(s.active, 0);
+    assert!(s.state().is_ok(), "the active drawing is valid");
+
+    // With A and B, closing B after the handler closed A does not panic or remove twice.
+    let mut s = review_held_move_with_close_handler(2);
+    s.execute("close", &json!({"index": 1})).unwrap();
+    assert!(s.docs.is_empty(), "handler closed A and CLOSE closed B");
+    assert_eq!(s.active, 0);
+}
+
+/// Switch, next and prev resolve the named drawing by ID after the handler removed A, and return
+/// the target's actual index; if the handler removed the named target itself, they stop safely.
+#[test]
+fn review_switch_and_cycles_resolve_their_target_after_a_handler_closes_a_drawing() {
+    let mut s = review_held_move_with_close_handler(3);
+    let uids: Vec<u64> = s.docs.iter().map(|d| d.uid).collect();
+    s.execute("document.switch", &json!({"index": 1})).unwrap();
+    assert_eq!(s.docs.len(), 2, "the handler closed A");
+    assert_eq!(s.state().unwrap().uid, uids[1], "switch selected B, not C");
+    assert_eq!(s.active, 0, "B is now index 0");
+
+    let mut s = review_held_move_with_close_handler(3);
+    let uids: Vec<u64> = s.docs.iter().map(|d| d.uid).collect();
+    let r = s.execute("document.next", &json!({})).unwrap();
+    assert_eq!(r["index"], 0, "next returns the actual index of B");
+    assert_eq!(s.state().unwrap().uid, uids[1], "next selected B, not C");
+
+    let mut s = review_held_move_with_close_handler(3);
+    let uids: Vec<u64> = s.docs.iter().map(|d| d.uid).collect();
+    let r = s.execute("document.prev", &json!({})).unwrap();
+    assert_eq!(r["index"], 1, "prev returns the actual index of C");
+    assert_eq!(s.state().unwrap().uid, uids[2], "prev selected C");
+
+    // With A and B, switching to B after the handler closed A leaves B valid at index 0.
+    let mut s = review_held_move_with_close_handler(2);
+    let uids: Vec<u64> = s.docs.iter().map(|d| d.uid).collect();
+    s.execute("document.switch", &json!({"index": 1})).unwrap();
+    assert_eq!(s.docs.len(), 1);
+    assert_eq!(s.state().unwrap().uid, uids[1]);
+    assert_eq!(s.active, 0);
+
+    // Switching to A, which the handler closes, stops safely and keeps B valid.
+    let mut s = review_held_move_with_close_handler(2);
+    let uids: Vec<u64> = s.docs.iter().map(|d| d.uid).collect();
+    let err = s.execute("document.switch", &json!({"index": 0})).unwrap_err();
+    assert!(err.to_string().contains("no such drawing"), "{err}");
+    assert_eq!(s.docs.len(), 1);
+    assert_eq!(s.state().unwrap().uid, uids[1]);
+    assert_eq!(s.active, 0);
+}
+
+/// CLOSEALL, NEW and OPEN also work after the handler removes a drawing before they finish.
+#[test]
+fn review_closeall_new_and_open_survive_a_handler_closing_a_drawing() {
+    let mut s = review_held_move_with_close_handler(3);
+    s.execute("closeall", &json!({})).unwrap();
+    assert!(s.docs.is_empty(), "CLOSEALL closed the remaining drawings");
+    assert_eq!(s.active, 0);
+    assert!(!s.lisp_running(), "the routine ended: {:?}", s.log);
+
+    let mut s = review_held_move_with_close_handler(3);
+    let uids: Vec<u64> = s.docs.iter().map(|d| d.uid).collect();
+    let r = s.execute("new", &json!({"metric": true})).unwrap();
+    assert_eq!(r["index"], 2, "NEW returns its index after A was closed");
+    assert_eq!(s.docs.len(), 3);
+    assert_eq!(s.active, 2);
+    assert_eq!((s.docs[0].uid, s.docs[1].uid), (uids[1], uids[2]), "B and C remain before the new drawing");
+    assert!(s.state().is_ok());
+
+    let mut s = review_held_move_with_close_handler(3);
+    let uids: Vec<u64> = s.docs.iter().map(|d| d.uid).collect();
+    let i = s.open_drawing(cadcraft_doc::Drawing::new_metric(), "Opened", None);
+    assert_eq!(i, 2, "OPEN inserted after B and C");
+    assert_eq!(s.docs.len(), 3);
+    assert_eq!(s.active, 2);
+    assert_eq!((s.docs[0].uid, s.docs[1].uid), (uids[1], uids[2]), "B and C remain before the opened drawing");
+    assert_eq!(s.state().unwrap().uid, s.docs[2].uid);
+}
+
 /// A routine's `*error*` handler that waits again (here it starts LINE and pauses) must not
 /// survive a drawing change: its command and the routine end in A before B becomes active, so
 /// answering the old handler point cannot draw in B without an Undo step.
