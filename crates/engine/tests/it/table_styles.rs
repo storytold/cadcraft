@@ -127,3 +127,17 @@ fn typed_cell_style() {
     assert_eq!((c.text_height, c.fill, c.align, c.format), (0.3, Some(Color::Index(4)), 8, CellFormat::Percent));
     assert_eq!(c.name, "Notes");
 }
+
+/// Reselecting a built-in cell style whose stored height now equals the table's height must
+/// clear that redundant override, so a later table height change moves the cell with it.
+#[test]
+fn a_built_in_cell_styles_redundant_height_override_is_cleared() {
+    for cell in ["Header", "Data"] {
+        let mut s = Session::new();
+        s.execute("tablestyle", &json!({ "name": "Standard", "textHeight": 1, "cellStyle": { "name": cell, "textHeight": 2 } })).unwrap();
+        s.execute("tablestyle", &json!({ "name": "Standard", "textHeight": 2 })).unwrap();
+        s.execute("tablestyle", &json!({ "name": "Standard", "cellStyle": { "name": cell, "textHeight": 2 } })).unwrap();
+        s.execute("tablestyle", &json!({ "name": "Standard", "textHeight": 3 })).unwrap();
+        assert_eq!(style(&s, "Standard").cell_style(cell).text_height, 3.0, "{cell} follows the table height");
+    }
+}

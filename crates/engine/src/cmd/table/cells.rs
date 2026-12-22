@@ -262,11 +262,18 @@ pub(crate) fn tablestyle_cell_style_would_change(d: &Drawing, style: &str, p: &V
     if bool_or(cs, "delete", false) || !st.has_cell_style(name) {
         return true;
     }
-    let mut want = st.cell_style(name);
+    // Compare the stored override for this cell before and after a trial write: a write that
+    // clears a redundant built-in override changes no effective field yet matters for later
+    // table height changes. Order changes of other cell styles are ignored.
+    let stored = |st: &TableStyle| st.cell_styles.iter().find(|c| c.name.eq_ignore_ascii_case(name)).cloned();
+    let before = stored(st);
+    let mut trial = st.clone();
+    let mut want = trial.cell_style(name);
     if apply_fields(&mut want, cs).is_err() {
         return true;
     }
-    want.sanitized() != st.cell_style(name)
+    trial.set_cell_style(want);
+    stored(&trial) != before
 }
 
 fn run_cellstyle_use(s: &mut Session, p: &Value) -> Result<Value> {
