@@ -1,6 +1,5 @@
 //! ROOMTAG: a reference of the user's own block on a closed outline, whose area attribute follows
-//! the outline through everyday edits, or shows `####` with a reason. The numbers in the test names
-//! are the rows of the feature's list of everyday cases. Rooms are 5 m by 4 m unless a test says
+//! the outline through everyday edits, or shows `####` with a reason. Rooms are 5 m by 4 m unless a test says
 //! otherwise, so 20 m² (215.28 ft²).
 
 use std::sync::Arc;
@@ -212,7 +211,7 @@ fn said(s: &Session, words: &str) -> bool {
 // ---------------- placing ----------------
 
 #[test]
-fn case_03_the_area_is_written_as_the_sample_is() {
+fn the_area_is_written_as_the_sample_is() {
     for (sample, shown) in [
         ("0.00", "20.00"),
         ("0.00 m²", "20.00 m²"),
@@ -233,7 +232,7 @@ fn case_03_the_area_is_written_as_the_sample_is() {
 }
 
 #[test]
-fn case_04_and_48_every_drawing_unit_gives_true_areas() {
+fn every_drawing_unit_gives_true_areas() {
     // (INSUNITS, millimetres in one unit): mm, cm, m, inches, feet, yards, decimetres, survey feet.
     for (units, mm) in [(4, 1.0), (5, 10.0), (6, 1000.0), (1, 25.4), (2, 304.8), (10, 914.4), (14, 100.0), (21, 1_200_000.0 / 3937.0)] {
         for (sample, shown) in [("0.00 m²", "20.00 m²"), ("0.00 ft²", "215.28 ft²")] {
@@ -255,7 +254,7 @@ fn case_04_and_48_every_drawing_unit_gives_true_areas() {
 }
 
 #[test]
-fn case_05_l_shapes_curved_walls_and_rotated_plans() {
+fn l_shapes_curved_walls_and_rotated_plans() {
     let mut d = plain();
     let corners = [(0.0, 0.0), (5000.0, 0.0), (5000.0, 3000.0), (3000.0, 3000.0), (3000.0, 4000.0), (0.0, 4000.0)];
     let l = outline(&mut d, &corners.map(|(x, y)| (x, y, 0.0)), true);
@@ -269,7 +268,7 @@ fn case_05_l_shapes_curved_walls_and_rotated_plans() {
 }
 
 #[test]
-fn case_16_each_label_has_its_own_outline() {
+fn each_label_has_its_own_outline() {
     let mut d = plain();
     let a = room(&mut d, 0.0, 0.0);
     let next_door = rect(&mut d, 5000.0, 0.0, 3000.0, 4000.0);
@@ -283,7 +282,7 @@ fn case_16_each_label_has_its_own_outline() {
 }
 
 #[test]
-fn case_21_and_41_a_wrong_pick_is_refused_with_the_reason() {
+fn a_wrong_pick_is_refused_with_the_reason() {
     let mut d = plain();
     add_block(&mut d, "DOOR", &[], vec![fixed("D1")]);
     add_block(&mut d, "HIDDEN", &[], vec![EntityKind::AttDef(Attrib { invisible: true, ..attdef(0.0, "AREA", "0.00") })]);
@@ -332,7 +331,7 @@ fn case_21_and_41_a_wrong_pick_is_refused_with_the_reason() {
 }
 
 #[test]
-fn case_28_samples_that_are_refused_and_samples_that_work() {
+fn samples_that_are_refused_and_samples_that_work() {
     for sample in ["1,250 SF", "1,250.00 SF", "1.250,00 m²", "0.00 / 0.00", "1.250 m²", ".00 m²"] {
         let mut d = studio(4, &[("AREA", sample)], Vec::new());
         let o = room(&mut d, 0.0, 0.0);
@@ -359,7 +358,7 @@ fn case_28_samples_that_are_refused_and_samples_that_work() {
 }
 
 #[test]
-fn case_27_and_50_the_number_is_in_the_unit_printed_beside_it() {
+fn the_number_is_in_the_unit_printed_beside_it() {
     // In a millimetre drawing.
     for label in
         ["SQ.FT", "SFT", "SQ FOOT", "SQ FEET", "SQUARE FEET", "SQUARE FOOT", "ft^2", "ft2", "ft²", "S.F.", "AREA.....SF", "(sqft)", "ft%%178"]
@@ -391,7 +390,7 @@ fn case_27_and_50_the_number_is_in_the_unit_printed_beside_it() {
 }
 
 #[test]
-fn case_27_a_label_naming_both_units_needs_an_answer_and_units_can_be_corrected() {
+fn a_label_naming_both_units_needs_an_answer_and_units_can_be_corrected() {
     let mut d = studio(4, &[("AREA", "0.00")], vec![fixed("m² / SQ.FT")]);
     let o = room(&mut d, 0.0, 0.0);
     let mut s = open(d);
@@ -412,7 +411,7 @@ fn case_27_a_label_naming_both_units_needs_an_answer_and_units_can_be_corrected(
 }
 
 #[test]
-fn case_29_a_named_unit_needs_the_drawings_unit() {
+fn a_named_unit_needs_the_drawings_unit() {
     let mut d = studio(0, &[("AREA", "0.00 m²")], Vec::new());
     let o = room(&mut d, 0.0, 0.0);
     let mut s = open(d);
@@ -429,7 +428,7 @@ fn case_29_a_named_unit_needs_the_drawings_unit() {
 }
 
 #[test]
-fn case_30_an_outline_closed_by_clicking_its_first_corner() {
+fn an_outline_closed_by_clicking_its_first_corner() {
     for closed in [false, true] {
         let mut d = plain();
         let corners = [(0.0, 0.0), (5000.0, 0.0), (5000.0, 4000.0), (0.0, 4000.0), (0.0, 0.0)];
@@ -446,7 +445,7 @@ fn case_30_an_outline_closed_by_clicking_its_first_corner() {
 }
 
 #[test]
-fn case_31_outlines_whose_area_cannot_be_trusted() {
+fn outlines_whose_area_cannot_be_trusted() {
     let mut d = plain();
     // The right wall bulges in so far that it dips through the bottom wall beside it.
     let dips = outline(&mut d, &[(0.0, 0.0, 0.0), (5000.0, 0.0, -1.2), (5000.0, 4000.0, 0.0), (0.0, 4000.0, 0.0)], true);
@@ -467,7 +466,7 @@ fn case_31_outlines_whose_area_cannot_be_trusted() {
 }
 
 #[test]
-fn case_37_the_named_field_is_used_and_the_other_reported() {
+fn the_named_field_is_used_and_the_other_reported() {
     let mut d = studio(4, &[("NET_AREA", "0.00 m²"), ("GROSS_AREA", "0.00 m²")], Vec::new());
     let o = room(&mut d, 0.0, 0.0);
     let mut s = open(d);
@@ -482,7 +481,7 @@ fn case_37_the_named_field_is_used_and_the_other_reported() {
 }
 
 #[test]
-fn case_46_a_round_room_of_two_arcs() {
+fn a_round_room_of_two_arcs() {
     let mut d = plain();
     let o = outline(&mut d, &[(0.0, 0.0, 1.0), (2000.0, 0.0, 1.0)], true);
     let mut s = open(d);
@@ -491,7 +490,7 @@ fn case_46_a_round_room_of_two_arcs() {
 }
 
 #[test]
-fn case_44_and_52_the_unit_in_a_field_of_its_own_or_in_a_heading() {
+fn the_unit_in_a_field_of_its_own_or_in_a_heading() {
     for (other, default, value) in [("UNIT", "SF", "m²"), ("UNIT", "S.F.", "M2"), ("HEADING", "NET AREA (SF)", "NET AREA (m²)")] {
         let mut d = studio(4, &[(other, default), ("AREA", "0.00")], Vec::new());
         let o = room(&mut d, 0.0, 0.0);
@@ -531,7 +530,7 @@ fn case_44_and_52_the_unit_in_a_field_of_its_own_or_in_a_heading() {
 }
 
 #[test]
-fn case_54_a_room_numbered_m2_or_a_floor_named_sf_is_not_a_unit() {
+fn a_room_numbered_m2_or_a_floor_named_sf_is_not_a_unit() {
     for (tag, default, value) in [("LEVEL", "GF", "SF"), ("LEVEL", "GF", "S.F."), ("FINISH", "", "FT2"), ("FINISH", "FT1", "FT2")] {
         let mut d = studio(4, &[(tag, default), ("AREA", "0.00")], Vec::new());
         let o = room(&mut d, 0.0, 0.0);
@@ -551,7 +550,7 @@ fn case_54_a_room_numbered_m2_or_a_floor_named_sf_is_not_a_unit() {
 }
 
 #[test]
-fn case_55_a_zone_name_in_area_is_not_overwritten_unasked() {
+fn a_zone_name_in_area_is_not_overwritten_unasked() {
     for zone in ["ZONE A", "ZONE 1"] {
         let mut d = studio(4, &[("AREA", zone), ("SQM", "0.00")], Vec::new());
         let o = room(&mut d, 0.0, 0.0);
@@ -612,7 +611,7 @@ fn the_reference_is_placed_as_insert_places_it() {
 // ---------------- editing the outline ----------------
 
 #[test]
-fn case_06_and_09_outline_and_label_edited_together_in_one_undo_step() {
+fn outline_and_label_edited_together_in_one_undo_step() {
     let edits: [(&str, Value, &str); 5] = [
         ("stretch", json!({ "window": [[4500, -500], [5500, 4500]], "delta": [1000, 0] }), "24.00 m²"),
         ("move", json!({ "delta": [7000, 3000] }), "20.00 m²"),
@@ -642,7 +641,7 @@ fn case_06_and_09_outline_and_label_edited_together_in_one_undo_step() {
 }
 
 #[test]
-fn case_07_one_corner_moved_added_or_removed() {
+fn one_corner_moved_added_or_removed() {
     let (mut s, o, t) = tagged();
     // Corners and edge middles take turns: the third corner is grip 4.
     run(&mut s, "grip.stretch", json!({ "handle": o.hex(), "index": 4, "to": [5000, 6000] }));
@@ -657,7 +656,7 @@ fn case_07_one_corner_moved_added_or_removed() {
 }
 
 #[test]
-fn case_08_a_label_moved_out_of_its_room_still_measures_it() {
+fn a_label_moved_out_of_its_room_still_measures_it() {
     let mut d = plain();
     let o = room(&mut d, 0.0, 0.0);
     room(&mut d, 20_000.0, 0.0);
@@ -672,7 +671,7 @@ fn case_08_a_label_moved_out_of_its_room_still_measures_it() {
 }
 
 #[test]
-fn case_13_an_outline_that_is_gone_or_open() {
+fn an_outline_that_is_gone_or_open() {
     for (cmd, mut p, reason) in [
         ("erase", json!({}), "run ROOMTAG again"),
         ("explode", json!({}), "run ROOMTAG again"),
@@ -698,7 +697,7 @@ fn case_13_an_outline_that_is_gone_or_open() {
 }
 
 #[test]
-fn case_38_and_47_undo_and_oops_bring_the_area_back_and_a_new_outline_does_not() {
+fn undo_and_oops_bring_the_area_back_and_a_new_outline_does_not() {
     let (mut s, o, t) = tagged();
     erase(&mut s, o);
     undo(&mut s);
@@ -714,7 +713,7 @@ fn case_38_and_47_undo_and_oops_bring_the_area_back_and_a_new_outline_does_not()
 }
 
 #[test]
-fn case_39_fillet_trim_and_pedit() {
+fn fillet_trim_and_pedit() {
     let (mut s, o, t) = tagged();
     run(&mut s, "fillet", json!({ "handle": o.hex(), "polyline": true, "radius": 500 }));
     // Four corners lose (4 - π) r² between them.
@@ -733,14 +732,14 @@ fn case_39_fillet_trim_and_pedit() {
 }
 
 #[test]
-fn case_14_a_typed_area_is_put_back_and_other_fields_are_kept() {
+fn a_typed_area_is_put_back_and_other_fields_are_kept() {
     let (mut s, _, t) = tagged();
     run(&mut s, "attedit", json!({ "handle": t.hex(), "values": { "AREA": "99 m²", "NAME": "KITCHEN" } }));
     assert_eq!((area(&mut s, t), field(&s, t, "NAME")), ("20.00 m²".into(), "KITCHEN".into()));
 }
 
 #[test]
-fn case_17_and_32_layers_do_not_stop_the_area() {
+fn layers_do_not_stop_the_area() {
     for state in [json!({ "locked": true }), json!({ "frozen": true }), json!({ "on": false }), json!({ "plot": false })] {
         for layered in ["outline", "label"] {
             let (mut s, o, t) = tagged();
@@ -776,7 +775,7 @@ fn each_its_own(s: &mut Session, n: usize) {
 }
 
 #[test]
-fn case_10_copies_of_a_room_with_its_label() {
+fn copies_of_a_room_with_its_label() {
     for (cmd, mut p, n) in [
         ("copy", json!({ "delta": [0, 9000] }), 2),
         ("copy", json!({ "delta": [0, 9000], "count": 3 }), 4),
@@ -794,7 +793,7 @@ fn case_10_copies_of_a_room_with_its_label() {
 }
 
 #[test]
-fn case_11_a_label_copied_alone() {
+fn a_label_copied_alone() {
     for grip in [false, true] {
         let (mut s, _, t) = tagged();
         if grip {
@@ -1205,7 +1204,7 @@ fn paste_after_purge_recognizes_the_copied_definition_with_mixed_case() {
 }
 
 #[test]
-fn case_12_cut_copy_and_paste_in_one_drawing() {
+fn cut_copy_and_paste_in_one_drawing() {
     let (mut s, o, t) = tagged();
     run(&mut s, "copyclip", json!({ "handles": [t.hex(), o.hex()] }));
     run(&mut s, "pasteclip", json!({ "at": [0, 9000] }));
@@ -1235,7 +1234,7 @@ fn twin(outline: Handle, label: Handle) -> Drawing {
 }
 
 #[test]
-fn case_12_and_33_paste_into_another_drawing_where_handle_numbers_repeat() {
+fn paste_into_another_drawing_where_handle_numbers_repeat() {
     for through_system in [false, true] {
         for with_room in [false, true] {
             let (mut s, o, t) = tagged();
@@ -1264,7 +1263,7 @@ fn case_12_and_33_paste_into_another_drawing_where_handle_numbers_repeat() {
 }
 
 #[test]
-fn case_33_wblock_writes_a_room_with_its_label_a_label_alone_and_a_label_with_another_room() {
+fn wblock_writes_a_room_with_its_label_a_label_alone_and_a_label_with_another_room() {
     let temp = TempDir::new("roomtag-wblock");
     for ext in ["dxf", "dwg"] {
         let mut d = plain();
@@ -1323,7 +1322,7 @@ fn busy(src: &Session) -> Session {
 }
 
 #[test]
-fn case_43_import_of_twelve_rooms_with_repeating_handle_numbers() {
+fn import_of_twelve_rooms_with_repeating_handle_numbers() {
     let temp = TempDir::new("roomtag-import");
     let mut src = floor(12);
     for ext in ["dxf", "dwg"] {
@@ -1338,7 +1337,7 @@ fn case_43_import_of_twelve_rooms_with_repeating_handle_numbers() {
 }
 
 #[test]
-fn case_34_a_drawing_inserted_exploded() {
+fn a_drawing_inserted_exploded() {
     let temp = TempDir::new("roomtag-insert");
     let mut src = floor(4);
     let path = file_of(&mut src, &temp, "floor.dxf");
@@ -1361,7 +1360,7 @@ fn case_34_a_drawing_inserted_exploded() {
 }
 
 #[test]
-fn case_34_a_label_whose_link_died_before_stays_dead_in_another_drawing() {
+fn a_label_whose_link_died_before_stays_dead_in_another_drawing() {
     let temp = TempDir::new("roomtag-dead");
     let mut d = plain();
     let (a, b) = (room(&mut d, 0.0, 0.0), rect(&mut d, 10_000.0, 0.0, 1000.0, 2000.0));
@@ -1405,7 +1404,7 @@ fn inside(s: &Session, name: &str) -> Vec<String> {
 }
 
 #[test]
-fn case_20_labels_inside_blocks_and_arrays_show_no_area() {
+fn labels_inside_blocks_and_arrays_show_no_area() {
     let (mut s, o, t) = tagged();
     run(&mut s, "block", json!({ "name": "TYPICAL", "base": [0, 0], "handles": [o.hex(), t.hex()] }));
     assert_eq!(inside(&s, "TYPICAL"), [UNKNOWN]);
@@ -1437,7 +1436,7 @@ fn case_20_labels_inside_blocks_and_arrays_show_no_area() {
 }
 
 #[test]
-fn case_20_an_exploded_label_is_plain_objects() {
+fn an_exploded_label_is_plain_objects() {
     for cmd in ["explode", "burst"] {
         let (mut s, _, t) = tagged();
         run(&mut s, cmd, json!({ "handles": [t.hex()] }));
@@ -1456,7 +1455,7 @@ fn case_20_an_exploded_label_is_plain_objects() {
 }
 
 #[test]
-fn case_15_and_36_a_new_look_or_sample_is_taken_and_the_link_stays() {
+fn a_new_look_or_sample_is_taken_and_the_link_stays() {
     let (mut s, o, t) = tagged();
     run(&mut s, "battman", json!({ "name": "TAG", "action": "edit", "tag": "AREA", "height": 350 }));
     run(&mut s, "attsync", json!({ "name": "TAG" }));
@@ -1481,7 +1480,7 @@ fn case_15_and_36_a_new_look_or_sample_is_taken_and_the_link_stays() {
 }
 
 #[test]
-fn case_35_the_area_field_renamed_or_removed() {
+fn the_area_field_renamed_or_removed() {
     let rename = |sync: bool| json!({ "name": "TAG", "action": "edit", "tag": "AREA", "newTag": "SIZE", "sync": sync });
     let (mut s, _, t) = tagged();
     run(&mut s, "battman", rename(false));
@@ -1511,7 +1510,7 @@ fn case_35_the_area_field_renamed_or_removed() {
 }
 
 #[test]
-fn case_40_a_multiline_and_an_annotative_label() {
+fn a_multiline_and_an_annotative_label() {
     let mut d = plain();
     let multi = Attrib {
         multiline: Some(MultilineAttrib { mtext: mtext("Area\\P0.00 m²"), read_as: "Area\n0.00 m²".into() }),
@@ -1551,7 +1550,7 @@ fn dynamic_door() -> Drawing {
 }
 
 #[test]
-fn case_40_a_dynamic_label_takes_its_sample_from_the_block_it_came_from() {
+fn a_dynamic_label_takes_its_sample_from_the_block_it_came_from() {
     let mut d = dynamic_door();
     d.header.set_i64("INSUNITS", 4);
     let h = d.new_handle();
@@ -1575,7 +1574,7 @@ fn case_40_a_dynamic_label_takes_its_sample_from_the_block_it_came_from() {
 }
 
 #[test]
-fn case_51_a_copied_layout_and_a_replaced_block() {
+fn a_copied_layout_and_a_replaced_block() {
     let mut d = plain();
     add_block(&mut d, "OTHER", &[("AREA", "AREA: 0.0 m²")], Vec::new());
     add_block(&mut d, "LOGO", &[("FIRM", "X")], Vec::new());
@@ -1610,7 +1609,7 @@ fn written(path: &str) -> Drawing {
 }
 
 #[test]
-fn case_18_saved_reopened_and_stretched() {
+fn saved_reopened_and_stretched() {
     let temp = TempDir::new("roomtag-save");
     for ext in ["dxf", "dwg"] {
         let (mut s, _, _) = tagged();
@@ -1647,7 +1646,7 @@ fn a_routine_that_changes_the_outline_itself_is_followed_in_its_own_undo_step() 
 }
 
 #[test]
-fn case_19_a_file_edited_elsewhere_is_corrected_on_opening() {
+fn a_file_edited_elsewhere_is_corrected_on_opening() {
     let (s, o, _) = tagged();
     let mut d = s.doc().unwrap().clone();
     d.modify_entity(o, |e| {
@@ -1672,7 +1671,7 @@ fn case_19_a_file_edited_elsewhere_is_corrected_on_opening() {
 }
 
 #[test]
-fn case_49_a_copy_made_by_another_program_never_shows_another_rooms_area() {
+fn a_copy_made_by_another_program_never_shows_another_rooms_area() {
     // The link copied as it was, or with its object handles translated to the copy, as DXF allows.
     for translated in [false, true] {
         let mut d = studio(4, &[("AREA", "18.35 m²")], Vec::new());
@@ -1723,7 +1722,7 @@ fn case_49_a_copy_made_by_another_program_never_shows_another_rooms_area() {
 }
 
 #[test]
-fn case_42_audit_and_recover_keep_the_link() {
+fn audit_and_recover_keep_the_link() {
     let (mut s, _, t) = tagged();
     run(&mut s, "audit", json!({ "fix": true }));
     assert_eq!(areas(&mut s), ["20.00 m²"]);
@@ -1763,7 +1762,7 @@ fn with_xref(temp: &TempDir) -> (Session, String, String) {
 }
 
 #[test]
-fn case_45_a_tagged_xref_edited_in_place_keeps_its_links() {
+fn a_tagged_xref_edited_in_place_keeps_its_links() {
     let temp = TempDir::new("roomtag-xref");
     let (mut s, path, reference) = with_xref(&temp);
     assert_eq!(inside(&s, "plan"), ["20.00 m²", "2.00 m²"], "an attached drawing is shown as it was saved");
@@ -1788,7 +1787,7 @@ fn case_45_a_tagged_xref_edited_in_place_keeps_its_links() {
 }
 
 #[test]
-fn case_53_a_host_label_added_to_a_tagged_xref() {
+fn a_host_label_added_to_a_tagged_xref() {
     let temp = TempDir::new("roomtag-refset");
     let (mut s, path, reference) = with_xref(&temp);
     // Objects of the host until its next numbers are those of the xref's own rooms and labels.
@@ -1842,10 +1841,58 @@ fn a_room_spoilt_while_a_block_is_edited_in_place_shows_no_area_after_it() {
     assert!(said(&s, "crosses itself"), "{:?}", s.log);
 }
 
+/// A corner that stops short of the wall across the room by less than the drawing can tell
+/// touches it; one that clearly stops short does not.
+#[test]
+fn a_corner_that_touches_the_opposite_wall_is_refused() {
+    for (origin, gap, touches) in [(0.0, 0.0, true), (1e6, 0.0, true), (0.0, 1e-6, true), (0.0, 1.0, false), (1e6, 1.0, false)] {
+        let mut d = plain();
+        let corners = [(0.0, 0.0), (5000.0, 0.0), (5000.0, 4000.0), (3000.0, 4000.0), (2500.0, gap), (2000.0, 4000.0), (0.0, 4000.0)];
+        let o = outline(&mut d, &corners.map(|(x, y)| (origin + x, origin + y, 0.0)), true);
+        let mut s = open(d);
+        if touches {
+            assert!(refusal(&mut s, json!({"block":"TAG","outline":o.hex()})).contains("crosses itself"), "{origin} {gap}");
+        } else {
+            tag(&mut s, o);
+        }
+    }
+}
+
+#[test]
+fn nearly_parallel_walls_with_a_gap_do_not_cross() {
+    let mut d = plain();
+    let gap = 2.0_f64.powi(-10);
+    let rise = 2.0_f64.powi(-45);
+    let corners = [(0.0, 0.0), (1.0, 1.0), (1.0 + gap, 1.0 + gap), (2.0 + gap, 2.0 + gap + rise), (0.0, 2.0)];
+    let o = outline(&mut d, &corners.map(|(x, y)| (x, y, 0.0)), true);
+    tag(&mut open(d), o);
+}
+
+/// Work elsewhere leaves a label as it is, and each thing its area depends on still changes it.
+#[test]
+fn a_label_follows_each_change_after_unrelated_commands() {
+    let (mut s, o, t) = tagged();
+    let other = handle(&run(&mut s, "rectang", json!({"p1":[20_000,0],"p2":[25_000,4000]})));
+    let label = s.doc().unwrap().entity(t).unwrap().clone();
+    run(&mut s, "move", json!({"handles":[other.hex()],"delta":[0,9000]}));
+    assert!(Arc::ptr_eq(&label, s.doc().unwrap().entity(t).unwrap()));
+    run(&mut s, "setvar", json!({"name":"INSUNITS","value":5}));
+    assert_eq!(field(&s, t, "AREA"), "2000.00 m²", "centimetres");
+    run(&mut s, "setvar", json!({"name":"INSUNITS","value":4}));
+    run(&mut s, "battman", json!({"name":"TAG","action":"edit","tag":"AREA","default":"0.0 m²"}));
+    assert_eq!(field(&s, t, "AREA"), "20.0 m²");
+    run(&mut s, "attedit", json!({"handle":t.hex(),"values":{"AREA":"TBC"}}));
+    assert_eq!(field(&s, t, "AREA"), "20.0 m²");
+    erase(&mut s, o);
+    assert_eq!(field(&s, t, "AREA"), UNKNOWN);
+    undo(&mut s);
+    assert_eq!(field(&s, t, "AREA"), "20.0 m²");
+}
+
 // ---------------- many rooms ----------------
 
 #[test]
-fn case_23_an_edit_on_a_large_floor_touches_only_its_own_label() {
+fn an_edit_on_a_large_floor_touches_only_its_own_label() {
     let mut s = floor(500);
     let model = |s: &Session| s.doc().unwrap().model.iter().cloned().collect::<Vec<Arc<Entity>>>();
     let before = model(&s);
@@ -1860,7 +1907,7 @@ fn case_23_an_edit_on_a_large_floor_touches_only_its_own_label() {
 }
 
 #[test]
-fn stage2_measurements_are_not_unit_headings() {
+fn measurements_are_not_unit_headings() {
     for typed in ["22.50 (SF)", "22.50 SF", "GROSS AREA 22.50 SF"] {
         let mut d = studio(4, &[("GROSS", ""), ("AREA", "0.00")], Vec::new());
         let o = room(&mut d, 0.0, 0.0);
@@ -1871,7 +1918,7 @@ fn stage2_measurements_are_not_unit_headings() {
 }
 
 #[test]
-fn stage2_plot_inside_lisp_uses_current_area() {
+fn plot_inside_lisp_uses_current_area() {
     let temp = TempDir::new("roomtag-plot");
     let (mut s, o, _) = tagged();
     let path = temp.path_str("room.pdf").replace('\\', "/");
@@ -1881,7 +1928,7 @@ fn stage2_plot_inside_lisp_uses_current_area() {
 }
 
 #[test]
-fn stage2_xref_bind_and_explode_cannot_use_hosts_area() {
+fn xref_bind_and_explode_cannot_use_hosts_area() {
     let temp = TempDir::new("roomtag-bind");
     let (mut source, o, _) = tagged();
     let path = file_of(&mut source, &temp, "room.dxf");
@@ -1913,7 +1960,7 @@ fn stage2_xref_bind_and_explode_cannot_use_hosts_area() {
 }
 
 #[test]
-fn case_24_script_lisp_and_json_place_the_same_label() {
+fn script_lisp_and_json_place_the_same_label() {
     let mut d = plain();
     let mut name = attdef(0.0, "NAME", "ROOM");
     name.modes.verify = true;
@@ -1937,7 +1984,7 @@ fn case_24_script_lisp_and_json_place_the_same_label() {
 }
 
 #[test]
-fn case_02_48_54_starter_height_number_and_drawing_units() {
+fn starter_height_number_and_drawing_units() {
     for (units, expected, unit) in [(0, "28800.00", "square drawing units"), (1, "200.00", "ft²")] {
         let mut d = Drawing::new_metric();
         d.header.set_i64("INSUNITS", units);
@@ -1965,7 +2012,7 @@ fn case_02_48_54_starter_height_number_and_drawing_units() {
 }
 
 #[test]
-fn case_22_cancel_each_starter_prompt_without_creating_a_block() {
+fn cancel_each_starter_prompt_without_creating_a_block() {
     let mut d = Drawing::new_metric();
     let o = room(&mut d, 0.0, 0.0);
     for input in
@@ -1992,7 +2039,7 @@ fn case_22_cancel_each_starter_prompt_without_creating_a_block() {
 }
 
 #[test]
-fn case_01_21_25_37_41_55_prompts_and_remembered_defaults() {
+fn prompts_and_remembered_defaults() {
     let mut d = studio(4, &[("AREA", "ZONE 1"), ("SQM", "XX.XX m²"), ("GROSS_AREA", "0.00 SF")], Vec::new());
     add_block(&mut d, "EMPTY", &[], Vec::new());
     let o = room(&mut d, 0.0, 0.0);
@@ -2019,7 +2066,7 @@ fn case_01_21_25_37_41_55_prompts_and_remembered_defaults() {
 }
 
 #[test]
-fn case_27_room_label_asks_for_units_only_when_needed() {
+fn room_label_asks_for_units_only_when_needed() {
     let mut d = studio(4, &[("UNIT", "SF"), ("AREA", "0.00")], vec![fixed("m²")]);
     let o = room(&mut d, 0.0, 0.0);
     let mut s = open(d);
@@ -2105,7 +2152,7 @@ fn roomtag_refuses_ambiguous_decimal_placeholders() {
 }
 
 #[test]
-fn case_02_and_48_starter_keeps_its_unit_after_save_and_reopen() {
+fn starter_keeps_its_unit_after_save_and_reopen() {
     let temp = TempDir::new("roomtag-starter");
     let mut d = Drawing::new_metric();
     let o = rect(&mut d, 0.0, 0.0, 3048.0, 3048.0);
@@ -2120,7 +2167,7 @@ fn case_02_and_48_starter_keeps_its_unit_after_save_and_reopen() {
 }
 
 #[test]
-fn review_1_delayed_rename_never_restores_the_sample() {
+fn delayed_rename_never_restores_the_sample() {
     let mut d = studio(4, &[("AREA", "18.35 m²")], Vec::new());
     let o = room(&mut d, 0.0, 0.0);
     let mut s = open(d);
@@ -2138,7 +2185,7 @@ fn review_1_delayed_rename_never_restores_the_sample() {
 }
 
 #[test]
-fn review_2_burst_inside_lisp_uses_current_area() {
+fn burst_inside_lisp_uses_current_area() {
     let (mut s, o, t) = tagged();
     s.cmdline(&format!(r#"(progn (entdel (handent "{}")) (command "_.BURST" (handent "{}") ""))"#, o.hex(), t.hex())).unwrap();
     assert!(labels(&s).is_empty(), "{:?}", s.log);
@@ -2146,7 +2193,7 @@ fn review_2_burst_inside_lisp_uses_current_area() {
 }
 
 #[test]
-fn review_2_dataextraction_inside_lisp_uses_current_area() {
+fn dataextraction_inside_lisp_uses_current_area() {
     let (mut s, o, _) = tagged();
     let temp = TempDir::new("roomtag-extract");
     let file = temp.path_str("areas.csv").replace('\\', "/");
@@ -2163,7 +2210,7 @@ fn review_2_dataextraction_inside_lisp_uses_current_area() {
 }
 
 #[test]
-fn review_3_measurement_with_area_word_is_not_a_heading() {
+fn measurement_with_area_word_is_not_a_heading() {
     for (value, expected) in
         [("22.50 (SF) AREA", "20.00"), ("22.50 SF AREA", "20.00"), ("NET (SF)", "215.28"), ("NET AREA SF", "215.28"), ("AREA IN SQ. FT.", "215.28")]
     {
@@ -2176,7 +2223,7 @@ fn review_3_measurement_with_area_word_is_not_a_heading() {
 }
 
 #[test]
-fn review_4_zone_zero_needs_a_field_choice() {
+fn zone_zero_needs_a_field_choice() {
     let mut d = studio(4, &[("AREA", "ZONE 0"), ("SQM", "0")], Vec::new());
     let o = room(&mut d, 0.0, 0.0);
     let mut s = open(d);
@@ -2190,7 +2237,7 @@ fn review_4_zone_zero_needs_a_field_choice() {
 }
 
 #[test]
-fn review_5_late_unit_choice_preserves_answers_and_point() {
+fn late_unit_choice_preserves_answers_and_point() {
     let mut d = studio(4, &[("NAME", ""), ("UNIT", ""), ("AREA", "0.00")], vec![fixed("m²")]);
     let o = room(&mut d, 0.0, 0.0);
     let mut s = open(d);
@@ -2214,7 +2261,7 @@ fn review_5_late_unit_choice_preserves_answers_and_point() {
 }
 
 #[test]
-fn review_6_exact_block_name_wins_over_starter() {
+fn exact_block_name_wins_over_starter() {
     let mut d = studio(4, &[("AREA", "0.00")], Vec::new());
     add_block(&mut d, "ST", &[("AREA", "0.00")], Vec::new());
     let o = room(&mut d, 0.0, 0.0);
@@ -2226,7 +2273,7 @@ fn review_6_exact_block_name_wins_over_starter() {
 }
 
 #[test]
-fn review_7_placeholder_keeps_its_unit() {
+fn placeholder_keeps_its_unit() {
     for (sample, expected) in [("XX.XXft²", "215.28ft²"), ("XX.XX(SF)", "215.28(SF)")] {
         let mut d = studio(4, &[("AREA", sample)], vec![fixed("m²")]);
         let o = room(&mut d, 0.0, 0.0);
@@ -2253,7 +2300,7 @@ fn extracted_area(s: &mut Session, t: Handle, tag: &str, csv: Option<&str>) -> V
 }
 
 #[test]
-fn review_r2_pending_area_rejects_manual_text_after_reopening() {
+fn pending_area_rejects_manual_text_after_reopening() {
     let (mut s, _, t) = deferred_area_rename();
     let temp = TempDir::new("roomtag-pending-edit");
     let path = file_of(&mut s, &temp, "pending.dxf");
@@ -2267,7 +2314,7 @@ fn review_r2_pending_area_rejects_manual_text_after_reopening() {
 }
 
 #[test]
-fn review_r2_disconnected_pending_copy_stays_unknown_after_sync() {
+fn disconnected_pending_copy_stays_unknown_after_sync() {
     let (mut s, _, t) = deferred_area_rename();
     let copy = handle(&run(&mut s, "copy", json!({"handles":[t.hex()],"delta":[0,9000]})));
     let temp = TempDir::new("roomtag-pending-copy");
@@ -2288,7 +2335,7 @@ fn review_r2_disconnected_pending_copy_stays_unknown_after_sync() {
 }
 
 #[test]
-fn review_r2_pending_paired_copy_follows_its_own_outline_after_sync() {
+fn pending_paired_copy_follows_its_own_outline_after_sync() {
     let (mut s, o, t) = deferred_area_rename();
     run(&mut s, "copy", json!({"handles":[t.hex(),o.hex()],"delta":[0,9000]}));
     let copy = labels(&s).into_iter().find(|h| *h != t).unwrap();
@@ -2300,7 +2347,7 @@ fn review_r2_pending_paired_copy_follows_its_own_outline_after_sync() {
 }
 
 #[test]
-fn review_r2_battman_refuses_to_make_the_linked_area_constant() {
+fn battman_refuses_to_make_the_linked_area_constant() {
     for sync in [true, false] {
         for new_tag in [None, Some("SIZE")] {
             let mut d = studio(4, &[("AREA", "18.35 m²"), ("NAME", "Office")], Vec::new());
@@ -2324,7 +2371,7 @@ fn review_r2_battman_refuses_to_make_the_linked_area_constant() {
 }
 
 #[test]
-fn review_r2_battman_protects_the_target_of_a_pending_rename() {
+fn battman_protects_the_target_of_a_pending_rename() {
     let (mut s, _, t) = deferred_area_rename();
     let error = s
         .execute("battman", &json!({"name":"TAG","action":"edit","tag":"SIZE","newTag":"FINAL","constant":true,"sync":false}))
@@ -2335,7 +2382,7 @@ fn review_r2_battman_protects_the_target_of_a_pending_rename() {
 }
 
 #[test]
-fn review_r2_multiple_placeholders_are_refused_even_with_a_unit_answer() {
+fn multiple_placeholders_are_refused_even_with_a_unit_answer() {
     for sample in ["XX.XX m² / XX.XX ft²", "XX,XX m² / xx.xx ft²", "XX,XX m² / XX,XX ft²"] {
         let mut d = studio(4, &[("AREA", sample)], Vec::new());
         let o = room(&mut d, 0.0, 0.0);
@@ -2345,7 +2392,7 @@ fn review_r2_multiple_placeholders_are_refused_even_with_a_unit_answer() {
 }
 
 #[test]
-fn review_r2_numeric_and_placeholder_samples_cannot_mix() {
+fn numeric_and_placeholder_samples_cannot_mix() {
     for sample in ["XX,XX m² / 0.00 ft²", "0.00 m² / XX.XX ft²"] {
         let mut d = studio(4, &[("AREA", sample)], Vec::new());
         let o = room(&mut d, 0.0, 0.0);
@@ -2355,7 +2402,7 @@ fn review_r2_numeric_and_placeholder_samples_cannot_mix() {
 }
 
 #[test]
-fn review_r2_integer_zero_in_another_area_field_needs_a_choice() {
+fn integer_zero_in_another_area_field_needs_a_choice() {
     for (other, sample, shown) in [("NET", "0", "20"), ("NET", "0.00", "20.00"), ("GROSS", "00", "20")] {
         let mut d = studio(4, &[("AREA", ""), (other, sample), ("NUMBER", "0")], Vec::new());
         let o = room(&mut d, 0.0, 0.0);
@@ -2375,7 +2422,7 @@ fn review_r2_integer_zero_in_another_area_field_needs_a_choice() {
 }
 
 #[test]
-fn review_r2_numberless_sample_keeps_compact_units_as_written() {
+fn numberless_sample_keeps_compact_units_as_written() {
     for (sample, shown) in
         [("AREA(SF)", "215.28 SF"), ("NET AREA(SQ.FT.)", "215.28 SQ.FT."), ("NET AREA [sQ  fT]", "215.28 sQ  fT"), ("AREA", "20.00")]
     {
@@ -2388,7 +2435,7 @@ fn review_r2_numberless_sample_keeps_compact_units_as_written() {
 }
 
 #[test]
-fn review_r3_copy_and_deferred_rename_commute_through_sync_and_reopen() {
+fn copy_and_deferred_rename_commute_through_sync_and_reopen() {
     for ext in ["dxf", "dwg"] {
         let mut d = studio(4, &[("AREA", "18.35 m²")], Vec::new());
         let o = room(&mut d, 0.0, 0.0);
@@ -2416,7 +2463,7 @@ fn review_r3_copy_and_deferred_rename_commute_through_sync_and_reopen() {
 }
 
 #[test]
-fn review_r3_deferred_unit_rename_keeps_area_consistent_with_visible_units() {
+fn deferred_unit_rename_keeps_area_consistent_with_visible_units() {
     for (old, new, sample) in [("LABEL", "UNIT", "SF"), ("UNIT", "LABEL", "SF"), ("UNIT", "UOM", "")] {
         let mut d = studio(4, &[("AREA", "0.00"), (old, sample), ("LEVEL", "GF")], Vec::new());
         let o = room(&mut d, 0.0, 0.0);
@@ -2444,7 +2491,7 @@ fn review_r3_deferred_unit_rename_keeps_area_consistent_with_visible_units() {
 }
 
 #[test]
-fn review_r3_replacement_refuses_a_constant_protected_area() {
+fn replacement_refuses_a_constant_protected_area() {
     for state in ["live", "disconnected", "pending"] {
         let mut d = studio(4, &[("AREA", "18.35 m²")], Vec::new());
         let mut constant = attdef(0.0, if state == "pending" { "SIZE" } else { "AREA" }, "18.35 m²");
@@ -2476,7 +2523,7 @@ fn review_r3_replacement_refuses_a_constant_protected_area() {
 }
 
 #[test]
-fn review_r3_decorated_integer_zero_competes_without_overwriting_a_zone() {
+fn decorated_integer_zero_competes_without_overwriting_a_zone() {
     for (area_sample, net_sample) in [("", "NET: 0"), ("ZONE 0", "NET: 0.00"), ("ZONE 0", "")] {
         let mut d = studio(4, &[("AREA", area_sample), ("NET", net_sample), ("NUMBER", "0")], Vec::new());
         let o = room(&mut d, 0.0, 0.0);
@@ -2493,7 +2540,7 @@ fn review_r3_decorated_integer_zero_competes_without_overwriting_a_zone() {
 }
 
 #[test]
-fn review_r3_dotted_heading_keeps_the_unit_it_names() {
+fn dotted_heading_keeps_the_unit_it_names() {
     for (sample, wanted) in [("AREA.....SF", "215.28 SF"), ("AREA.....SQ.FT.", "215.28 SQ.FT."), ("AREA.....S.F.", "215.28 S.F.")] {
         let mut d = studio(4, &[("AREA", sample)], Vec::new());
         let o = room(&mut d, 0.0, 0.0);
@@ -2504,7 +2551,7 @@ fn review_r3_dotted_heading_keeps_the_unit_it_names() {
 }
 
 #[test]
-fn review_r3_prompt_rejects_unusable_blocks_and_retries_bad_fields() {
+fn prompt_rejects_unusable_blocks_and_retries_bad_fields() {
     let mut d = studio(4, &[("AREA", "1,250 SF"), ("NET", "0.00")], Vec::new());
     for (name, constant) in [("CONSTANT", true), ("HIDDEN", false)] {
         let mut a = attdef(0.0, "AREA", "0");
@@ -2528,7 +2575,7 @@ fn review_r3_prompt_rejects_unusable_blocks_and_retries_bad_fields() {
 }
 
 #[test]
-fn round4_grip_copies_keep_only_their_own_area() {
+fn grip_copies_keep_only_their_own_area() {
     for (paired, rename_first) in [(false, false), (false, true), (true, false), (true, true)] {
         let mut d = studio(4, &[("AREA", "18.35 m²")], Vec::new());
         let o = room(&mut d, 0.0, 0.0);
@@ -2561,7 +2608,7 @@ fn round4_grip_copies_keep_only_their_own_area() {
 }
 
 #[test]
-fn round4_reused_names_preserve_other_attribute_values() {
+fn reused_names_preserve_other_attribute_values() {
     for reverse in [false, true] {
         for sync in [false, true] {
             let mut d = studio(4, &[("AREA", "18.35 m²"), ("SIZE", "Queen")], Vec::new());
@@ -2583,8 +2630,8 @@ fn round4_reused_names_preserve_other_attribute_values() {
             if !sync {
                 assert_eq!(field(&s, t, "SIZE"), "KING");
                 assert_eq!(field(&s, t, "AREA"), UNKNOWN);
-                let temp = TempDir::new("round4");
-                let path = file_of(&mut s, &temp, "round4.dwg");
+                let temp = TempDir::new("roomtag-copies");
+                let path = file_of(&mut s, &temp, "copies.dwg");
                 s = reopen(&path);
                 assert_eq!(field(&s, t, "SIZE"), "KING");
                 run(&mut s, "attsync", json!({"name":"TAG"}));
@@ -2601,7 +2648,7 @@ fn round4_reused_names_preserve_other_attribute_values() {
 }
 
 #[test]
-fn round4_battman_trims_tag_input_for_protection_and_renaming() {
+fn battman_trims_tag_input_for_protection_and_renaming() {
     let (mut s, _, t) = tagged();
     assert!(s.execute("battman", &json!({"name":"TAG","action":"edit","tag":"area ","constant":true})).is_err());
     run(&mut s, "battman", json!({"name":"TAG","action":"edit","tag":" area ","newTag":"SIZE"}));
@@ -2610,7 +2657,7 @@ fn round4_battman_trims_tag_input_for_protection_and_renaming() {
 }
 
 #[test]
-fn round4_parse_rejects_partial_decimals_and_two_units_in_the_sample() {
+fn parse_rejects_partial_decimals_and_two_units_in_the_sample() {
     for sample in ["AREA:.00 m²", "(.00 m²)", "AREA:,00 m²", "(,00 m²)", "0.00 m² / SF", "XX,XX m² / SF"] {
         let mut d = studio(4, &[("AREA", sample)], Vec::new());
         let o = room(&mut d, 0.0, 0.0);
@@ -2620,7 +2667,7 @@ fn round4_parse_rejects_partial_decimals_and_two_units_in_the_sample() {
 }
 
 #[test]
-fn round4_punctuation_outside_zero_does_not_make_it_an_area_sample() {
+fn punctuation_outside_zero_does_not_make_it_an_area_sample() {
     let mut d = studio(4, &[("AREA", "ZONE NO. 0"), ("NET", "")], Vec::new());
     let o = room(&mut d, 0.0, 0.0);
     let mut s = open(d);
@@ -2632,7 +2679,7 @@ fn round4_punctuation_outside_zero_does_not_make_it_an_area_sample() {
 }
 
 #[test]
-fn round4_constant_measurement_does_not_supply_the_area_unit() {
+fn constant_measurement_does_not_supply_the_area_unit() {
     for (sample, expected) in [("(0.00 SF)", "20.00"), ("(18.35 SF)", "20.00"), ("SF", "215.28"), ("LEVEL 1 NET AREA SF", "215.28")] {
         let mut d = studio(4, &[("AREA", "0.00"), ("ALT", sample)], Vec::new());
         let o = room(&mut d, 0.0, 0.0);
@@ -2644,7 +2691,7 @@ fn round4_constant_measurement_does_not_supply_the_area_unit() {
 }
 
 #[test]
-fn round4_definition_changes_refuse_ineligible_linked_fields() {
+fn definition_changes_refuse_ineligible_linked_fields() {
     for kind in ["constant", "invisible", "duplicate"] {
         let mut d = studio(4, &[("AREA", "18.35 m²"), ("SIZE", "Queen")], Vec::new());
         let mut other = attdef(0.0, "area", "18.35 m²");
@@ -2666,7 +2713,7 @@ fn round4_definition_changes_refuse_ineligible_linked_fields() {
 }
 
 #[test]
-fn round4_block_editor_cannot_commit_a_constant_linked_field() {
+fn block_editor_cannot_commit_a_constant_linked_field() {
     let (mut s, _, t) = tagged();
     run(&mut s, "bedit", json!({"name":"TAG"}));
     let handles: Vec<_> =
@@ -2686,9 +2733,9 @@ fn draw_constant_area(s: &mut Session) -> Handle {
 }
 
 #[test]
-fn round4_block_and_file_insert_check_the_candidate_before_redefining() {
+fn block_and_file_insert_check_the_candidate_before_redefining() {
     let (mut s, _, t) = tagged();
-    let temp = TempDir::new("round4-redefinition");
+    let temp = TempDir::new("roomtag-redefinition");
     let mut d = Drawing::default();
     let mut constant = attdef(0.0, "AREA", "18.35 m²");
     constant.constant = true;
@@ -2705,18 +2752,18 @@ fn round4_block_and_file_insert_check_the_candidate_before_redefining() {
     run(&mut s, "insert", insert);
 }
 
-fn round5_constant_tag() -> Drawing {
+fn constant_tag() -> Drawing {
     let mut fixed = attdef(0.0, "AREA", "18.35 m²");
     fixed.constant = true;
     studio(4, &[], vec![EntityKind::AttDef(fixed)])
 }
 
-fn round5_rename(sync: bool) -> Value {
+fn rename_area(sync: bool) -> Value {
     json!({"name":"TAG","action":"edit","tag":"AREA","newTag":"SIZE","sync":sync})
 }
 
 #[test]
-fn round5_transfers_reject_incompatible_definitions_including_nested_labels() {
+fn transfers_reject_incompatible_definitions_including_nested_labels() {
     for nested in [false, true] {
         let (mut s, o, t) = tagged();
         let objects = if nested {
@@ -2725,10 +2772,10 @@ fn round5_transfers_reject_incompatible_definitions_including_nested_labels() {
         } else {
             vec![o.hex(), t.hex()]
         };
-        let temp = TempDir::new("round5-transfer");
+        let temp = TempDir::new("roomtag-transfer");
         let path = file_of(&mut s, &temp, "labels.dxf");
         run(&mut s, "copyclip", json!({"handles":objects}));
-        s.open_drawing(round5_constant_tag(), "host", None);
+        s.open_drawing(constant_tag(), "host", None);
         for (cmd, args) in [
             ("import", json!({"path":path})),
             ("pasteclip", json!({"at":[0,18000]})),
@@ -2742,22 +2789,22 @@ fn round5_transfers_reject_incompatible_definitions_including_nested_labels() {
     }
     let mut s = open(plain());
     let t = handle(&run(&mut s, "insert", json!({"name":"TAG","at":[0,0]})));
-    let temp = TempDir::new("round5-ordinary");
+    let temp = TempDir::new("roomtag-ordinary");
     let path = file_of(&mut s, &temp, "ordinary.dxf");
     run(&mut s, "copyclip", json!({"handles":[t.hex()]}));
-    s.open_drawing(round5_constant_tag(), "host", None);
+    s.open_drawing(constant_tag(), "host", None);
     run(&mut s, "import", json!({"path":path}));
     run(&mut s, "pasteclip", json!({"at":[0,9000]}));
     assert_eq!(labels(&s).len(), 2);
 }
 
 #[test]
-fn round5_replacement_cannot_expose_the_pending_fields_sample() {
+fn replacement_cannot_expose_the_pending_fields_sample() {
     let (mut s, _, t) = tagged();
-    let fixed = round5_constant_tag().block("TAG").unwrap().entities.iter().next().unwrap().kind.clone();
+    let fixed = constant_tag().block("TAG").unwrap().entities.iter().next().unwrap().kind.clone();
     add_block(s.doc_mut().unwrap(), "FIXED", &[], vec![fixed]);
     add_block(s.doc_mut().unwrap(), "EDITABLE", &[("AREA", "18.35 m²")], Vec::new());
-    run(&mut s, "battman", round5_rename(false));
+    run(&mut s, "battman", rename_area(false));
     assert!(s.execute("blockreplace", &json!({"block":"TAG","with":"EDITABLE"})).is_err());
     run(&mut s, "bedit", json!({"name":"EDITABLE"}));
     assert!(s.execute("bsaveas", &json!({"name":"TAG","replace":true})).is_err());
@@ -2777,11 +2824,11 @@ fn round5_replacement_cannot_expose_the_pending_fields_sample() {
 }
 
 #[test]
-fn round5_stale_clipboard_is_refused_before_paste() {
+fn stale_clipboard_is_refused_before_paste() {
     for sync in [false, true] {
         let (mut s, o, t) = tagged();
         run(&mut s, "copyclip", json!({"handles":[o.hex(),t.hex()]}));
-        run(&mut s, "battman", round5_rename(sync));
+        run(&mut s, "battman", rename_area(sync));
         let before = s.state().unwrap().doc.clone();
         assert!(s.execute("pasteclip", &json!({"at":[0,9000]})).is_err(), "sync={sync}");
         assert!(Arc::ptr_eq(&before, &s.state().unwrap().doc));
@@ -2797,7 +2844,7 @@ fn round5_stale_clipboard_is_refused_before_paste() {
 }
 
 #[test]
-fn round5_restoration_checks_the_definition_when_the_old_name_is_reused() {
+fn restoration_checks_the_definition_when_the_old_name_is_reused() {
     for cmd in ["pasteclip", "oops"] {
         let mut d = studio(4, &[("AREA", "18.35 m²"), ("BED", "KING")], Vec::new());
         let o = room(&mut d, 0.0, 0.0);
@@ -2808,7 +2855,7 @@ fn round5_restoration_checks_the_definition_when_the_old_name_is_reused() {
         } else {
             run(&mut s, "copyclip", json!({"handles":[o.hex(),t.hex()]}));
         }
-        run(&mut s, "battman", round5_rename(false));
+        run(&mut s, "battman", rename_area(false));
         run(&mut s, "battman", json!({"name":"TAG","action":"edit","tag":"BED","newTag":"AREA"}));
         let before = s.state().unwrap().doc.clone();
         assert!(s.execute(cmd, &json!({"at":[0,9000]})).is_err(), "{cmd}");
@@ -2817,11 +2864,11 @@ fn round5_restoration_checks_the_definition_when_the_old_name_is_reused() {
 }
 
 #[test]
-fn round5_oops_refuses_a_label_whose_area_definition_was_renamed() {
+fn oops_refuses_a_label_whose_area_definition_was_renamed() {
     for sync in [false, true] {
         let (mut s, _, t) = tagged();
         erase(&mut s, t);
-        run(&mut s, "battman", round5_rename(sync));
+        run(&mut s, "battman", rename_area(sync));
         let before = s.state().unwrap().doc.clone();
         assert!(s.execute("oops", &json!({})).is_err(), "sync={sync}");
         assert!(Arc::ptr_eq(&before, &s.state().unwrap().doc));
@@ -2836,18 +2883,18 @@ fn round5_oops_refuses_a_label_whose_area_definition_was_renamed() {
     let mut s = open(plain());
     let ordinary = handle(&run(&mut s, "insert", json!({"name":"TAG","at":[0,0]})));
     erase(&mut s, ordinary);
-    run(&mut s, "battman", round5_rename(false));
+    run(&mut s, "battman", rename_area(false));
     assert_eq!(run(&mut s, "oops", json!({}))["restored"], 1);
 }
 
 #[test]
-fn round5_battman_cannot_strand_the_host_labels_from_inside_bedit() {
+fn battman_cannot_strand_the_host_labels_from_inside_bedit() {
     for sync in [false, true] {
         let (mut s, _, t) = tagged();
         add_block(s.doc_mut().unwrap(), "OTHER", &[("AREA", "Zone")], Vec::new());
         run(&mut s, "bedit", json!({"name":"OTHER"}));
         let before = s.state().unwrap().doc.clone();
-        assert!(s.execute("battman", &round5_rename(sync)).is_err(), "sync={sync}");
+        assert!(s.execute("battman", &rename_area(sync)).is_err(), "sync={sync}");
         assert!(Arc::ptr_eq(&before, &s.state().unwrap().doc));
         run(&mut s, "battman", json!({"name":"OTHER","action":"edit","tag":"AREA","newTag":"ZONE","sync":sync}));
         run(&mut s, "bclose", json!({"save":false}));
@@ -2857,7 +2904,7 @@ fn round5_battman_cannot_strand_the_host_labels_from_inside_bedit() {
 }
 
 #[test]
-fn round5_independent_measurements_do_not_set_the_unit() {
+fn independent_measurements_do_not_set_the_unit() {
     for (sample, expected) in [
         ("GROSS AREA (SF): 250", "20.00"),
         ("GROSS AREA SF 250", "20.00"),
@@ -2931,19 +2978,19 @@ fn multiline_attribute_unit_hints_only_use_same_line_numbers() {
 }
 
 #[test]
-fn round6_serialized_clipboard_and_import_check_reused_fields() {
+fn serialized_clipboard_and_import_check_reused_fields() {
     let mut d = studio(4, &[("AREA", "18.35 m²"), ("BED", "KING")], Vec::new());
     let o = room(&mut d, 0.0, 0.0);
     let mut source = open(d);
     let t = handle(&run(&mut source, "roomtag", json!({"block":"TAG","outline":o.hex(),"areaTag":"AREA"})));
     run(&mut source, "copyclip", json!({"handles":[o.hex(),t.hex()]}));
     let serialized = clipboard::system_text(&source).expect("DXF clipboard text");
-    let temp = TempDir::new("round6-transfer");
+    let temp = TempDir::new("roomtag-transfer");
     let path = file_of(&mut source, &temp, "labels.dxf");
     let mut target = open(source.doc().unwrap().clone());
     assert!(clipboard::load_system_text(&mut target, &serialized));
     assert!(!clipboard::from_active(&target));
-    run(&mut target, "battman", round5_rename(false));
+    run(&mut target, "battman", rename_area(false));
     run(&mut target, "battman", json!({"name":"TAG","action":"edit","tag":"BED","newTag":"AREA"}));
     for (cmd, args) in [
         ("pasteclip", json!({"at":[0,9000]})),
@@ -2984,12 +3031,12 @@ fn round6_serialized_clipboard_and_import_check_reused_fields() {
 }
 
 #[test]
-fn round6_entdel_validates_a_room_label_before_restoring_it() {
+fn entdel_validates_a_room_label_before_restoring_it() {
     for rename in [false, true] {
         let (mut s, _, t) = tagged();
         s.cmdline(&format!(r#"(progn (setq label (handent "{}")) (entdel label))"#, t.hex())).unwrap();
         if rename {
-            run(&mut s, "battman", round5_rename(false));
+            run(&mut s, "battman", rename_area(false));
         }
         let result = s.cmdline("(entdel label)");
         if rename {
@@ -3005,8 +3052,8 @@ fn round6_entdel_validates_a_room_label_before_restoring_it() {
 }
 
 #[test]
-fn round6_xref_bind_checks_host_fields_including_nested_labels() {
-    let temp = TempDir::new("round6-bind");
+fn xref_bind_checks_host_fields_including_nested_labels() {
+    let temp = TempDir::new("roomtag-bind");
     for nested in [false, true] {
         let (mut source, _, t) = tagged();
         if nested {
@@ -3015,7 +3062,7 @@ fn round6_xref_bind_checks_host_fields_including_nested_labels() {
         }
         let path = file_of(&mut source, &temp, "room.dxf");
         for compatible in [false, true] {
-            let mut d = if compatible { plain() } else { round5_constant_tag() };
+            let mut d = if compatible { plain() } else { constant_tag() };
             if !compatible {
                 let name = Entity::new(d.new_handle(), EntityKind::AttDef(attdef(100.0, "NAME", "ROOM")));
                 Arc::make_mut(d.blocks.get_mut("TAG").unwrap()).entities.push(name);
@@ -3037,7 +3084,7 @@ fn round6_xref_bind_checks_host_fields_including_nested_labels() {
 }
 
 #[test]
-fn round7_redefinition_preserves_carried_values() {
+fn redefinition_preserves_carried_values() {
     for cmd in ["blockreplace", "bsaveas"] {
         for (fields, compatible) in [
             ([("AREA", "ROOM"), ("SIZE", "18.35 m²")], false),
@@ -3076,8 +3123,8 @@ fn round7_redefinition_preserves_carried_values() {
 }
 
 #[test]
-fn round7_xref_insert_bind_preserves_carried_values() {
-    let temp = TempDir::new("round7-bind");
+fn xref_insert_bind_preserves_carried_values() {
+    let temp = TempDir::new("roomtag-bind");
     for nested in [false, true] {
         let mut d = studio(4, &[("NAME", "ROOM"), ("AREA", "18.35 m²")], Vec::new());
         let o = room(&mut d, 0.0, 0.0);
@@ -3107,7 +3154,7 @@ fn round7_xref_insert_bind_preserves_carried_values() {
 }
 
 #[test]
-fn round7_signed_measurements_do_not_set_the_unit() {
+fn signed_measurements_do_not_set_the_unit() {
     for (sample, initial, stretched) in [
         ("GROSS AREA (SF) ≈250", "20.00", "24.00"),
         ("GROSS AREA (SF) ~250", "20.00", "24.00"),
@@ -3136,7 +3183,7 @@ fn round7_signed_measurements_do_not_set_the_unit() {
 }
 
 #[test]
-fn round7_nearby_crossings_are_distinct_from_shared_corners() {
+fn nearby_crossings_are_distinct_from_shared_corners() {
     for scale in [0.001, 1.0, 1000.0] {
         for width in [5000.0, 25_000.0] {
             let (w, h) = (width * scale, 4000.0 * scale);
@@ -3152,23 +3199,23 @@ fn round7_nearby_crossings_are_distinct_from_shared_corners() {
 }
 
 #[test]
-fn round8_a_new_area_field_cannot_take_over_the_old_field() {
+fn a_new_area_field_cannot_take_over_the_old_field() {
     assert_area_reassignment_refused("18.35 m²", "ZONE A", "18.35 m²");
     assert_area_reassignment_refused("18.35 m²", "ZONE A", "0.0 m²");
 }
 
 #[test]
-fn round9_a_linked_blank_sample_identifies_the_measured_field() {
+fn a_linked_blank_sample_identifies_the_measured_field() {
     assert_area_reassignment_refused("", "ZONE A", "18.35 m²");
 }
 
 #[test]
-fn round9_a_zone_ending_in_zero_is_not_a_measurement_sample() {
+fn a_zone_ending_in_zero_is_not_a_measurement_sample() {
     assert_area_reassignment_refused("18.35 m²", "ZONE 0", "18.35 m²");
 }
 
 fn assert_area_reassignment_refused(old_sample: &str, zone: &str, new_sample: &str) {
-    let temp = TempDir::new("round8-moved-area");
+    let temp = TempDir::new("roomtag-moved-area");
     let fields = [("NAME", "ROOM"), ("AREA", zone), ("SQM", new_sample)];
     for cmd in ["blockreplace", "bsaveas", "import", "-xref"] {
         let mut d = studio(4, &[("NAME", "ROOM"), ("AREA", old_sample)], Vec::new());
@@ -3209,7 +3256,7 @@ fn assert_area_reassignment_refused(old_sample: &str, zone: &str, new_sample: &s
 }
 
 #[test]
-fn round8_replacement_keeps_valid_area_formats_and_existing_secondary_values() {
+fn replacement_keeps_valid_area_formats_and_existing_secondary_values() {
     for (had_secondary, new_format, expected) in [(false, "0,0 m²", "24,0 m²"), (false, "NET: 0", "NET: 24"), (true, "ZONE A", "24.00")] {
         let mut before = vec![("NAME", "ROOM"), ("AREA", "18.35 m²")];
         if had_secondary {
@@ -3229,7 +3276,7 @@ fn round8_replacement_keeps_valid_area_formats_and_existing_secondary_values() {
 }
 
 #[test]
-fn round8_duplicate_editable_tags_are_refused_before_roomtag_answers() {
+fn duplicate_editable_tags_are_refused_before_roomtag_answers() {
     let mut d = studio(4, &[("AREA", "0.00 m²"), ("NOTE", "FIRST"), ("note", "SECOND")], Vec::new());
     let o = room(&mut d, 0.0, 0.0);
     let mut s = open(d);
@@ -3243,8 +3290,8 @@ fn round8_duplicate_editable_tags_are_refused_before_roomtag_answers() {
 }
 
 #[test]
-fn round8_duplicate_editable_tags_are_refused_on_replace_and_import() {
-    let temp = TempDir::new("round8-duplicate-transfer");
+fn duplicate_editable_tags_are_refused_on_replace_and_import() {
+    let temp = TempDir::new("roomtag-duplicate-transfer");
     let duplicates = [("AREA", "0.00 m²"), ("NOTE", "FIRST"), ("note", "SECOND")];
     let mut d = studio(4, &duplicates[..2], Vec::new());
     add_block(&mut d, "OTHER", &duplicates, Vec::new());
@@ -3262,7 +3309,7 @@ fn round8_duplicate_editable_tags_are_refused_on_replace_and_import() {
 }
 
 #[test]
-fn round8_sync_cannot_collapse_individually_edited_legacy_room_attributes() {
+fn sync_cannot_collapse_individually_edited_legacy_room_attributes() {
     let mut d = studio(4, &[("AREA", "0.00 m²"), ("NOTE", "FIRST")], Vec::new());
     add_block(&mut d, "OTHER", &[], vec![fixed("ROOM")]);
     let o = room(&mut d, 0.0, 0.0);
@@ -3293,8 +3340,8 @@ fn round8_sync_cannot_collapse_individually_edited_legacy_room_attributes() {
 }
 
 #[test]
-fn round8_rotated_tangent_area_survives_a_large_move_and_reopen() {
-    let temp = TempDir::new("round8-tangent");
+fn rotated_tangent_area_survives_a_large_move_and_reopen() {
+    let temp = TempDir::new("roomtag-tangent");
     let mut d = plain();
     let o = outline(&mut d, &[(0.0, 0.0, 0.0), (5000.0, 0.0, -1.0), (5000.0, 4000.0, 0.0), (0.0, 4000.0, 0.0)], true);
     let crossing = outline(&mut d, &[(0.0, 0.0, 0.0), (5000.0, 0.0, -1.000_001), (5000.0, 4000.0, 0.0), (0.0, 4000.0, 0.0)], true);
@@ -3337,7 +3384,7 @@ fn constant_before_editable_note() -> (Session, Handle, Handle) {
 }
 
 #[test]
-fn round9_renaming_a_constant_does_not_rename_an_editable_attribute() {
+fn renaming_a_constant_does_not_rename_an_editable_attribute() {
     for sync in [true, false] {
         let (mut s, label, ordinary) = constant_before_editable_note();
         let result = run(&mut s, "battman", json!({"name":"TAG","action":"edit","tag":"NOTE","newTag":"LEGEND","sync":sync}));
@@ -3356,7 +3403,7 @@ fn round9_renaming_a_constant_does_not_rename_an_editable_attribute() {
 }
 
 #[test]
-fn round9_converting_a_constant_cannot_create_a_duplicate_editable_tag() {
+fn converting_a_constant_cannot_create_a_duplicate_editable_tag() {
     for sync in [true, false] {
         let (mut s, label, ordinary) = constant_before_editable_note();
         let before = s.state().unwrap().doc.clone();
@@ -3384,21 +3431,21 @@ fn round9_converting_a_constant_cannot_create_a_duplicate_editable_tag() {
 }
 
 #[test]
-fn round10_replacement_recognizes_formatted_integer_measurements() {
+fn replacement_recognizes_formatted_integer_measurements() {
     for sample in ["NET AREA = 0", "NET: 0"] {
-        round10_moved_measurement("ZONE A", sample, Vec::new());
+        moved_measurement("ZONE A", sample, Vec::new());
     }
 }
 
 #[test]
-fn round10_replacement_ignores_hidden_constant_secondary_measurement() {
+fn replacement_ignores_hidden_constant_secondary_measurement() {
     let mut fixed = attdef(-300.0, "SQM", "0.00 m²");
     fixed.constant = true;
     fixed.invisible = true;
-    round10_moved_measurement("ZONE 0", "18.35 m²", vec![EntityKind::AttDef(fixed)]);
+    moved_measurement("ZONE 0", "18.35 m²", vec![EntityKind::AttDef(fixed)]);
 }
 
-fn round10_moved_measurement(zone: &str, sample: &str, extras: Vec<EntityKind>) {
+fn moved_measurement(zone: &str, sample: &str, extras: Vec<EntityKind>) {
     let mut d = studio(4, &[("AREA", "18.35 m²")], extras);
     add_block(&mut d, "OTHER", &[("AREA", zone), ("SQM", sample)], Vec::new());
     let o = room(&mut d, 0.0, 0.0);
@@ -3411,9 +3458,9 @@ fn round10_moved_measurement(zone: &str, sample: &str, extras: Vec<EntityKind>) 
 }
 
 #[test]
-fn round11_replacement_requires_a_trustworthy_retained_area_sample() {
+fn replacement_requires_a_trustworthy_retained_area_sample() {
     for sample in ["ZONE = 1", "ZONE: 1", "ZONE = 0", "ZONE: 0", "ZONE = 0.00", "LEVEL: 00", "SECTOR XX.XX"] {
-        round10_moved_measurement(sample, "18.35 m²", Vec::new());
+        moved_measurement(sample, "18.35 m²", Vec::new());
     }
     for (sample, expected) in [("NET AREA = 0", "NET AREA = 24"), ("NET: 0", "NET: 24")] {
         let mut d = studio(4, &[("AREA", "18.35 m²")], Vec::new());
@@ -3497,16 +3544,16 @@ fn replacement_distinguishes_new_area_samples_from_unchanged_notes() {
 }
 
 #[test]
-fn round11_deferred_area_removal_refuses_to_discard_pending_renames() {
-    round11_area_removal(false);
+fn deferred_area_removal_refuses_to_discard_pending_renames() {
+    area_removal(false);
 }
 
 #[test]
-fn round11_bsaveas_refuses_to_discard_pending_renames() {
-    round11_area_removal(true);
+fn bsaveas_refuses_to_discard_pending_renames() {
+    area_removal(true);
 }
 
-fn round11_area_removal(save_as: bool) {
+fn area_removal(save_as: bool) {
     let mut d = studio(4, &[("AREA", "18.35 m²"), ("NOTE", "DESC")], Vec::new());
     add_block(&mut d, "OTHER", &[("LEGEND", "DESC")], Vec::new());
     let o = room(&mut d, 0.0, 0.0);
@@ -3552,7 +3599,7 @@ fn round11_area_removal(save_as: bool) {
 }
 
 #[test]
-fn round10_replacement_compares_to_the_editable_note_default() {
+fn replacement_compares_to_the_editable_note_default() {
     for (entered, allowed) in [("FIXED", false), ("DESC", true)] {
         let mut d = constant_note_drawing();
         let o = room(&mut d, 0.0, 0.0);
@@ -3571,16 +3618,16 @@ fn round10_replacement_compares_to_the_editable_note_default() {
 }
 
 #[test]
-fn round10_restoration_preserves_note_after_constant_rename() {
-    round10_restore(false);
+fn restoration_preserves_note_after_constant_rename() {
+    restore(false);
 }
 
 #[test]
-fn round10_restoration_rejects_editable_rename_after_reorder() {
-    round10_restore(true);
+fn restoration_rejects_editable_rename_after_reorder() {
+    restore(true);
 }
 
-fn round10_restore(rename_editable: bool) {
+fn restore(rename_editable: bool) {
     for cmd in ["oops", "pasteclip"] {
         for sync in [false, true] {
             let (mut s, label, ordinary) = constant_before_editable_note();
@@ -3611,7 +3658,7 @@ fn round10_restore(rename_editable: bool) {
 }
 
 #[test]
-fn round10_battman_checks_proposed_mapping_before_editing() {
+fn battman_checks_proposed_mapping_before_editing() {
     for mode in ["defer", "sync", "interactive"] {
         let (mut s, label, _) = constant_before_editable_note();
         for _ in 0..2 {
@@ -3635,8 +3682,8 @@ fn round10_battman_checks_proposed_mapping_before_editing() {
 }
 
 #[test]
-fn round9_a_rotated_four_arc_circle_keeps_its_area() {
-    let temp = TempDir::new("round9-circle");
+fn a_rotated_four_arc_circle_keeps_its_area() {
+    let temp = TempDir::new("roomtag-circle");
     let mut d = plain();
     let b = 0.41421356237309503;
     let o = outline(&mut d, &[(2000.0, 0.0, b), (0.0, 2000.0, b), (-2000.0, 0.0, b), (0.0, -2000.0, b)], true);
@@ -3659,8 +3706,8 @@ fn round9_a_rotated_four_arc_circle_keeps_its_area() {
 }
 
 #[test]
-fn round6_roomtag_refuses_external_and_dependent_blocks() {
-    let temp = TempDir::new("round6-dependent");
+fn roomtag_refuses_external_and_dependent_blocks() {
+    let temp = TempDir::new("roomtag-dependent");
     let (mut source, _, t) = tagged();
     let path = file_of(&mut source, &temp, "room.dxf");
     let mut d = Drawing::new_metric();
@@ -3696,7 +3743,7 @@ fn round6_roomtag_refuses_external_and_dependent_blocks() {
 }
 
 #[test]
-fn pr4428_dynamic_parent_rename_keeps_the_selected_area_unit() {
+fn dynamic_parent_rename_keeps_the_selected_area_unit() {
     for dual in [true, false] {
         let mut d = dynamic_door();
         d.header.set_i64("INSUNITS", 4);
@@ -3732,7 +3779,7 @@ fn pr4428_dynamic_parent_rename_keeps_the_selected_area_unit() {
 }
 
 #[test]
-fn pr4428_nested_lisp_command_checks_the_edited_outline() {
+fn nested_lisp_command_checks_the_edited_outline() {
     use cadcraft_engine::cmd::file::{EntityCodec, set_entity_codec, set_entity_sub_record};
     set_entity_codec(EntityCodec { groups: cadcraft_io::entity_groups, entity: cadcraft_io::entity_from_groups });
     set_entity_sub_record(cadcraft_io::entity_sub_record);
@@ -3750,7 +3797,7 @@ fn pr4428_nested_lisp_command_checks_the_edited_outline() {
 }
 
 #[test]
-fn pr4428_unitless_interactive_label_checks_the_entered_unit() {
+fn unitless_interactive_label_checks_the_entered_unit() {
     for (sample, fixed_text) in [("0.00 m\u{b2}", vec![]), ("0.00", vec![fixed("m2")])] {
         let mut d = studio(0, &[("NAME", ""), ("AREA", sample)], fixed_text);
         let o = rect(&mut d, 0.0, 0.0, 5.0, 4.0);
@@ -3771,7 +3818,7 @@ fn pr4428_unitless_interactive_label_checks_the_entered_unit() {
 }
 
 #[test]
-fn pr4428_burst_reads_the_active_drawing_inside_bedit() {
+fn burst_reads_the_active_drawing_inside_bedit() {
     let (mut s, o, t) = tagged();
     run(&mut s, "bedit", json!({"name":"<Current Drawing>"}));
     s.cmdline(&format!(r#"(progn (entdel (handent "{}")) (command "_.BURST" (handent "{}") ""))"#, o.hex(), t.hex())).unwrap();
@@ -3785,7 +3832,7 @@ fn pr4428_burst_reads_the_active_drawing_inside_bedit() {
 }
 
 #[test]
-fn pr4428_nested_xref_cannot_remove_an_entered_room_note() {
+fn nested_xref_cannot_remove_an_entered_room_note() {
     let temp = TempDir::new("roomtag-xref-note");
     let mut d = studio(4, &[("AREA", "0.00"), ("NOTE", "")], Vec::new());
     let o = room(&mut d, 0.0, 0.0);
@@ -3806,11 +3853,11 @@ fn pr4428_nested_xref_cannot_remove_an_entered_room_note() {
 }
 
 #[test]
-fn pr4428_oops_restores_geometry_and_can_retry_the_skipped_label() {
+fn oops_restores_geometry_and_can_retry_the_skipped_label() {
     let (mut s, _, t) = tagged();
     let c = handle(&run(&mut s, "circle", json!({"center":[10000,0],"radius":250})));
     run(&mut s, "erase", json!({"handles":[t.hex(),c.hex()]}));
-    run(&mut s, "battman", round5_rename(false));
+    run(&mut s, "battman", rename_area(false));
     let mixed = run(&mut s, "oops", json!({}));
     assert_eq!(mixed["restored"], 1);
     assert!(!mixed["warnings"][0].as_str().unwrap().contains("invalid parameters"));
@@ -3825,7 +3872,7 @@ fn pr4428_oops_restores_geometry_and_can_retry_the_skipped_label() {
 }
 
 #[test]
-fn pr4428_reused_dynamic_tag_cannot_add_a_conflicting_unit() {
+fn reused_dynamic_tag_cannot_add_a_conflicting_unit() {
     let mut d = dynamic_door();
     d.header.set_i64("INSUNITS", 4);
     for (tag, value) in [("AREA", "0.00"), ("UNIT", "SF"), ("OLD", "Room"), ("Y", "Other")] {
@@ -3851,7 +3898,7 @@ fn pr4428_reused_dynamic_tag_cannot_add_a_conflicting_unit() {
 }
 
 #[test]
-fn pr4428_oops_restores_each_compatible_label_independently() {
+fn oops_restores_each_compatible_label_independently() {
     let mut d = studio(4, &[("AREA", "0.00")], vec![]);
     add_block(&mut d, "OTHER", &[("AREA", "0.00")], vec![]);
     let first = room(&mut d, 0.0, 0.0);
@@ -3860,7 +3907,7 @@ fn pr4428_oops_restores_each_compatible_label_independently() {
     let stale = tag(&mut s, first);
     let good = handle(&run(&mut s, "roomtag", json!({"block":"OTHER","outline":second.hex()})));
     run(&mut s, "erase", json!({"handles":[stale.hex(),good.hex()]}));
-    run(&mut s, "battman", round5_rename(false));
+    run(&mut s, "battman", rename_area(false));
     assert_eq!(run(&mut s, "oops", json!({}))["restored"], 1);
     assert!(said(&s, "Skipped room label"));
     assert!(s.doc().unwrap().entity(stale).is_none());
@@ -3882,7 +3929,7 @@ fn short_unit_label(dual: bool) -> (Session, Handle, Handle) {
 }
 
 #[test]
-fn pr4428_transfer_cannot_strip_the_meaning_of_a_visible_unit_code() {
+fn transfer_cannot_strip_the_meaning_of_a_visible_unit_code() {
     for dual in [false, true] {
         let (mut source, o, t) = short_unit_label(dual);
         let temp = TempDir::new("roomtag-short-unit-transfer");
@@ -3905,7 +3952,7 @@ fn pr4428_transfer_cannot_strip_the_meaning_of_a_visible_unit_code() {
 }
 
 #[test]
-fn pr4428_xref_cannot_drop_the_default_of_a_visible_unit_code() {
+fn xref_cannot_drop_the_default_of_a_visible_unit_code() {
     let (mut src, _, _) = short_unit_label(true);
     let temp = TempDir::new("roomtag-xref-unit");
     let path = file_of(&mut src, &temp, "plan.dxf");
@@ -3923,7 +3970,7 @@ fn pr4428_xref_cannot_drop_the_default_of_a_visible_unit_code() {
 }
 
 #[test]
-fn pr4428_battman_cannot_strip_the_meaning_of_a_visible_unit_code() {
+fn battman_cannot_strip_the_meaning_of_a_visible_unit_code() {
     for dual in [false, true] {
         let (mut s, _, t) = short_unit_label(dual);
         for args in [
@@ -3945,7 +3992,7 @@ fn pr4428_battman_cannot_strip_the_meaning_of_a_visible_unit_code() {
 }
 
 #[test]
-fn pr4428_explicit_sample_units_and_synchronized_unit_removal_still_work() {
+fn explicit_sample_units_and_synchronized_unit_removal_still_work() {
     let (mut s, _, t) = short_unit_label(false);
     run(&mut s, "battman", json!({"name":"TAG","action":"remove","tag":"LABEL","sync":true}));
     assert!(reference(&s, t).attribs.iter().all(|a| a.tag != "LABEL"));
@@ -3958,7 +4005,7 @@ fn pr4428_explicit_sample_units_and_synchronized_unit_removal_still_work() {
 }
 
 #[test]
-fn pr4428_oops_rechecks_the_default_of_a_visible_unit_code() {
+fn oops_rechecks_the_default_of_a_visible_unit_code() {
     for dual in [false, true] {
         let (mut s, _, t) = short_unit_label(dual);
         erase(&mut s, t);
@@ -3973,7 +4020,7 @@ fn pr4428_oops_rechecks_the_default_of_a_visible_unit_code() {
 }
 
 #[test]
-fn pr4428_preset_unit_in_a_unitless_drawing_is_refused_at_the_outline() {
+fn preset_unit_in_a_unitless_drawing_is_refused_at_the_outline() {
     let mut unit = attdef(-300.0, "UNIT", "SF");
     unit.modes.preset = true;
     let mut d = studio(0, &[("AREA", "0.00"), ("NOTE", "")], vec![EntityKind::AttDef(unit)]);
@@ -3985,7 +4032,7 @@ fn pr4428_preset_unit_in_a_unitless_drawing_is_refused_at_the_outline() {
 }
 
 #[test]
-fn pr4428_blank_unit_field_cannot_lose_the_meaning_of_entered_sf_on_rename() {
+fn blank_unit_field_cannot_lose_the_meaning_of_entered_sf_on_rename() {
     for sync in [false, true] {
         let mut d = studio(4, &[("AREA", "0.00"), ("UNIT", "")], vec![]);
         let o = room(&mut d, 0.0, 0.0);
@@ -4026,7 +4073,7 @@ fn pr4428_blank_unit_field_cannot_lose_the_meaning_of_entered_sf_on_rename() {
 }
 
 #[test]
-fn pr4428_nonzero_area_sample_requires_a_choice_before_replacing_a_zone() {
+fn nonzero_area_sample_requires_a_choice_before_replacing_a_zone() {
     let mut d = studio(4, &[("AREA", ""), ("NET", "18.35 m\u{b2}")], vec![]);
     let o = room(&mut d, 0.0, 0.0);
     let mut s = open(d);
@@ -4053,7 +4100,7 @@ fn pr4428_nonzero_area_sample_requires_a_choice_before_replacing_a_zone() {
 }
 
 #[test]
-fn pr4428_dynamic_placement_checks_the_area_field_on_the_anonymous_block() {
+fn dynamic_placement_checks_the_area_field_on_the_anonymous_block() {
     let mut d = dynamic_door();
     d.header.set_i64("INSUNITS", 4);
     let h = d.new_handle();
@@ -4089,7 +4136,7 @@ fn pr4428_dynamic_placement_checks_the_area_field_on_the_anonymous_block() {
 }
 
 #[test]
-fn pr4428_negative_area_samples_are_refused_and_heading_separators_still_work() {
+fn negative_area_samples_are_refused_and_heading_separators_still_work() {
     for sample in ["-0.00 m\u{b2}", "\u{2212}0.00 m\u{b2}", "NET: -0.00 m\u{b2}"] {
         let mut d = studio(4, &[("AREA", sample)], vec![]);
         let o = room(&mut d, 0.0, 0.0);
@@ -4106,7 +4153,7 @@ fn pr4428_negative_area_samples_are_refused_and_heading_separators_still_work() 
 }
 
 #[test]
-fn pr4428_retrying_unitless_placement_requires_a_new_point_after_scale() {
+fn retrying_unitless_placement_requires_a_new_point_after_scale() {
     let mut d = studio(0, &[("AREA", "0.00"), ("UNIT", "SF")], vec![]);
     let o = rect(&mut d, 0.0, 0.0, 5.0, 4.0);
     let mut s = open(d);
@@ -4125,7 +4172,7 @@ fn pr4428_retrying_unitless_placement_requires_a_new_point_after_scale() {
 }
 
 #[test]
-fn pr4428_metric_area_aliases_keep_the_correct_value_in_an_inch_drawing() {
+fn metric_area_aliases_keep_the_correct_value_in_an_inch_drawing() {
     for unit in ["SQ.MT", "SQMT", "SQ.MTR", "Sq.Mts", "\u{645}\u{b2}", "m\u{b2}", "SQM"] {
         let sample = format!("0.00 {unit}");
         let mut d = studio(1, &[("AREA", &sample)], vec![]);
@@ -4142,7 +4189,7 @@ fn pr4428_metric_area_aliases_keep_the_correct_value_in_an_inch_drawing() {
 }
 
 #[test]
-fn pr4428_unsupported_area_units_are_refused_before_placement() {
+fn unsupported_area_units_are_refused_before_placement() {
     for unit in ["mm\u{b2}", "cm\u{b2}", "sq in", "sq yd", "ha", "mm^2", "square yards"] {
         let sample = format!("0.00 {unit}");
         for (fields, printed) in [
@@ -4174,7 +4221,7 @@ fn pr4428_unsupported_area_units_are_refused_before_placement() {
 }
 
 #[test]
-fn pr4428_unsupported_unit_edit_marks_the_area_unknown_until_corrected() {
+fn unsupported_unit_edit_marks_the_area_unknown_until_corrected() {
     let mut d = studio(4, &[("AREA", "0.00"), ("UNIT", "SF"), ("LEVEL", "GF"), ("NOTE", "Courtyard 1.25 ha")], vec![fixed("PLOT: 8.00 ha")]);
     let o = room(&mut d, 0.0, 0.0);
     let mut s = open(d);
@@ -4190,7 +4237,7 @@ fn pr4428_unsupported_unit_edit_marks_the_area_unknown_until_corrected() {
 }
 
 #[test]
-fn pr4428_anonymous_rename_checks_the_parent_unit_default() {
+fn anonymous_rename_checks_the_parent_unit_default() {
     let mut d = dynamic_door();
     d.header.set_i64("INSUNITS", 4);
     for (tag, value) in [("AREA", "0.00"), ("LABEL", "SF")] {
@@ -4220,7 +4267,7 @@ fn pr4428_anonymous_rename_checks_the_parent_unit_default() {
 }
 
 #[test]
-fn pr4428_anonymous_printed_unit_covers_a_redundant_rename() {
+fn anonymous_printed_unit_covers_a_redundant_rename() {
     let mut d = dynamic_door();
     d.header.set_i64("INSUNITS", 4);
     for (tag, value) in [("AREA", "0.00"), ("LABEL", "SF")] {
@@ -4251,7 +4298,7 @@ fn pr4428_anonymous_printed_unit_covers_a_redundant_rename() {
 }
 
 #[test]
-fn pr4428_import_cannot_drop_both_explicit_and_attribute_units() {
+fn import_cannot_drop_both_explicit_and_attribute_units() {
     let mut d = studio(4, &[("AREA", "0.00 ft²"), ("LABEL", "SF")], vec![]);
     let o = room(&mut d, 0.0, 0.0);
     let mut src = open(d);
@@ -4275,7 +4322,7 @@ fn pr4428_import_cannot_drop_both_explicit_and_attribute_units() {
 }
 
 #[test]
-fn pr4428_unsupported_unit_on_a_custom_unit_attribute_recovers_after_attedit() {
+fn unsupported_unit_on_a_custom_unit_attribute_recovers_after_attedit() {
     let mut d = studio(4, &[("AREA", "0.00"), ("AREA_UNIT", "SF")], vec![]);
     let o = room(&mut d, 0.0, 0.0);
     let mut s = open(d);
@@ -4288,7 +4335,7 @@ fn pr4428_unsupported_unit_on_a_custom_unit_attribute_recovers_after_attedit() {
 }
 
 #[test]
-fn pr4428_fixed_unit_text_keeps_a_redundant_unit_rename_safe() {
+fn fixed_unit_text_keeps_a_redundant_unit_rename_safe() {
     for sync in [true, false] {
         for competing in [false, true] {
             let fields = &[("AREA", "0.00"), ("UNIT", ""), ("HEADING", if competing { "AREA m2" } else { "" })];
@@ -4311,7 +4358,7 @@ fn pr4428_fixed_unit_text_keeps_a_redundant_unit_rename_safe() {
 }
 
 #[test]
-fn pr4428_whole_unsupported_suffixes_are_units_and_short_codes_are_labels() {
+fn whole_unsupported_suffixes_are_units_and_short_codes_are_labels() {
     let mut d = studio(4, &[("AREA", "0.00"), ("SUFFIX", "mm\u{b2}")], vec![]);
     let o = room(&mut d, 0.0, 0.0);
     let mut s = open(d);
@@ -4329,7 +4376,7 @@ fn pr4428_whole_unsupported_suffixes_are_units_and_short_codes_are_labels() {
 }
 
 #[test]
-fn pr4428_constant_room_codes_do_not_supply_an_unsupported_unit() {
+fn constant_room_codes_do_not_supply_an_unsupported_unit() {
     let codes = [("LEVEL", "HA"), ("NUMBER", "MM2")];
     let mut d = studio(4, &[("AREA", "0.00"), codes[0], codes[1]], vec![]);
     let o = room(&mut d, 0.0, 0.0);
@@ -4356,7 +4403,7 @@ fn pr4428_constant_room_codes_do_not_supply_an_unsupported_unit() {
 }
 
 #[test]
-fn pr4428_editable_unsupported_default_can_reach_the_late_unit_choice() {
+fn editable_unsupported_default_can_reach_the_late_unit_choice() {
     let mut d = studio(4, &[("AREA", "0.00"), ("UNIT", "mm²")], vec![fixed("m² / ft²")]);
     let o = room(&mut d, 0.0, 0.0);
     let mut s = open(d);
@@ -4395,7 +4442,7 @@ fn blank_label(sync: bool) -> Value {
 }
 
 #[test]
-fn review_fix_fixed_unit_text_keeps_a_blank_unit_code_default_safe() {
+fn fixed_unit_text_keeps_a_blank_unit_code_default_safe() {
     let blank = blank_label;
     for sync in [false, true] {
         let (mut s, _, t) = fixed_ft2_label(&[], None);
@@ -4417,7 +4464,7 @@ fn review_fix_fixed_unit_text_keeps_a_blank_unit_code_default_safe() {
 }
 
 #[test]
-fn review_fix_fixed_unit_text_lets_oops_restore_after_a_blank_unit_code_default() {
+fn fixed_unit_text_lets_oops_restore_after_a_blank_unit_code_default() {
     let (mut s, _, t) = fixed_ft2_label(&[], None);
     erase(&mut s, t);
     run(&mut s, "battman", blank_label(false));
@@ -4426,7 +4473,7 @@ fn review_fix_fixed_unit_text_lets_oops_restore_after_a_blank_unit_code_default(
 }
 
 #[test]
-fn review_fix_fixed_unit_text_lets_a_redefinition_blank_the_unit_code_default() {
+fn fixed_unit_text_lets_a_redefinition_blank_the_unit_code_default() {
     // A redefinition keeping the fixed unit may blank the default; one changing it may not.
     let (mut s, _, t) = fixed_ft2_label(&[], None);
     add_block(s.doc_mut().unwrap(), "SAME", &[("AREA", "0.00"), ("LABEL", "")], vec![fixed("ft²")]);
@@ -4441,7 +4488,7 @@ fn review_fix_fixed_unit_text_lets_a_redefinition_blank_the_unit_code_default() 
 }
 
 #[test]
-fn review_fix_a_carried_attribute_masks_a_constant_unit_of_the_same_tag() {
+fn a_carried_attribute_masks_a_constant_unit_of_the_same_tag() {
     let mut note = attdef(300.0, "NOTE", "mm²");
     note.constant = true;
     let mut d = studio(4, &[("AREA", "0.00 m²"), ("NOTE", "ROOM")], vec![EntityKind::AttDef(note.clone())]);
@@ -4450,14 +4497,14 @@ fn review_fix_a_carried_attribute_masks_a_constant_unit_of_the_same_tag() {
     let [masked, bare] = rooms.map(|o| tag(&mut s, o));
     assert_eq!(field(&s, masked, "AREA"), "20.00 m²");
     // The same block without the carried NOTE draws the constant mm²: its label cannot be read.
-    s.doc_mut()
-        .unwrap()
-        .modify_entity(bare, |e| {
-            if let EntityKind::Insert(i) = &mut e.kind {
-                i.attribs.retain(|a| a.tag != "NOTE");
-            }
-        })
-        .unwrap();
+    let mut d = s.doc().unwrap().clone();
+    d.modify_entity(bare, |e| {
+        if let EntityKind::Insert(i) = &mut e.kind {
+            i.attribs.retain(|a| a.tag != "NOTE");
+        }
+    })
+    .unwrap();
+    let mut s = open(d);
     widen(&mut s, 0.0, 0.0);
     assert_eq!(field(&s, masked, "AREA"), "24.00 m²");
     assert_eq!(field(&s, bare, "AREA"), UNKNOWN);
@@ -4468,7 +4515,7 @@ fn review_fix_a_carried_attribute_masks_a_constant_unit_of_the_same_tag() {
 }
 
 #[test]
-fn review_fix_nested_xref_edit_refreshes_only_its_own_labels() {
+fn nested_xref_edit_refreshes_only_its_own_labels() {
     let temp = TempDir::new("roomtag-nested-scope");
     let mut d = studio(4, &[("AREA", "0.00")], vec![fixed("ft²")]);
     add_block(&mut d, "OTHER", &[("AREA", "0.00")], vec![]);
@@ -4531,7 +4578,7 @@ fn constant_ft2_label() -> (Session, Handle, Handle) {
 }
 
 #[test]
-fn review_fix_a_fixed_unit_must_outlast_the_sync_a_redefinition_brings() {
+fn a_fixed_unit_must_outlast_the_sync_a_redefinition_brings() {
     let (mut s, _, t) = constant_ft2_label();
     let before = s.state().unwrap().doc.clone();
     let err = s.execute("blockreplace", &json!({"block":"TAG","with":"HIDDEN"})).expect_err("the synced NOTE hides the constant ft²");
@@ -4543,7 +4590,7 @@ fn review_fix_a_fixed_unit_must_outlast_the_sync_a_redefinition_brings() {
 }
 
 #[test]
-fn review_fix_a_fixed_unit_must_outlast_the_sync_after_a_paste_or_oops() {
+fn a_fixed_unit_must_outlast_the_sync_after_a_paste_or_oops() {
     for hidden in [true, false] {
         let (mut source, o, t) = constant_ft2_label();
         run(&mut source, "copyclip", json!({"handles":[o.hex(),t.hex()]}));
@@ -4584,7 +4631,7 @@ fn review_fix_a_fixed_unit_must_outlast_the_sync_after_a_paste_or_oops() {
 }
 
 #[test]
-fn review_fix_xref_bind_keeps_a_label_whose_host_block_prints_the_same_unit() {
+fn xref_bind_keeps_a_label_whose_host_block_prints_the_same_unit() {
     let temp = TempDir::new("roomtag-bind-unit");
     let (mut source, _, _) = fixed_ft2_label(&[], None);
     let path = file_of(&mut source, &temp, "room.dxf");
@@ -4630,7 +4677,7 @@ fn erased_dynamic_label() -> (Session, Handle) {
 }
 
 #[test]
-fn review_fix_oops_restores_a_dynamic_label_whose_fixed_unit_is_kept() {
+fn oops_restores_a_dynamic_label_whose_fixed_unit_is_kept() {
     let (mut s, t) = erased_dynamic_label();
     run(&mut s, "battman", json!({"name":"Door","action":"edit","tag":"LABEL","default":""}));
     assert_eq!(run(&mut s, "oops", json!({}))["restored"], 1);
@@ -4651,7 +4698,7 @@ fn review_fix_oops_restores_a_dynamic_label_whose_fixed_unit_is_kept() {
 }
 
 #[test]
-fn review_fix_codes_in_descriptive_fixed_text_do_not_set_the_unit() {
+fn codes_in_descriptive_fixed_text_do_not_set_the_unit() {
     for insunits in [4, 2] {
         let measured = |kind: Option<EntityKind>| {
             let mut d = studio(insunits, &[("AREA", "0.00")], kind.into_iter().collect());
@@ -4677,7 +4724,7 @@ fn review_fix_codes_in_descriptive_fixed_text_do_not_set_the_unit() {
 }
 
 #[test]
-fn review_fix_a_script_missing_the_late_unit_choice_says_so_and_takes_no_command_for_it() {
+fn a_script_missing_the_late_unit_choice_says_so_and_takes_no_command_for_it() {
     let rooms = |d: &mut Drawing| [room(d, 0.0, 0.0), room(d, 10_000.0, 0.0)];
     let mut d = studio(4, &[("AREA", "0.00"), ("UNIT", "")], vec![fixed("SF")]);
     let [first, second] = rooms(&mut d);
@@ -4703,7 +4750,7 @@ fn review_fix_a_script_missing_the_late_unit_choice_says_so_and_takes_no_command
 }
 
 #[test]
-fn review_fix_choosing_the_area_attribute_at_the_prompt_is_not_an_error() {
+fn choosing_the_area_attribute_at_the_prompt_is_not_an_error() {
     let mut d = studio(4, &[("ROOM", "ROOM"), ("NIA", "0,00")], vec![]);
     let o = room(&mut d, 0.0, 0.0);
     let mut s = open(d);
@@ -4721,7 +4768,7 @@ fn printed(text: &str) -> [EntityKind; 3] {
 }
 
 #[test]
-fn rev_g_area_headings_in_fixed_text_name_the_unit() {
+fn area_headings_in_fixed_text_name_the_unit() {
     for insunits in [4, 2] {
         let place = |kind: Option<EntityKind>| {
             let mut d = studio(insunits, &[("AREA", "0.00")], kind.into_iter().collect());
@@ -4769,7 +4816,7 @@ fn door_label() -> (Session, Handle, Handle) {
 }
 
 #[test]
-fn rev_g_the_area_attribute_of_a_dynamic_labels_own_block_cannot_be_removed() {
+fn the_area_attribute_of_a_dynamic_labels_own_block_cannot_be_removed() {
     for sync in [true, false] {
         let (mut s, _, t) = door_label();
         let own = reference(&s, t).block.clone();
@@ -4784,7 +4831,7 @@ fn rev_g_the_area_attribute_of_a_dynamic_labels_own_block_cannot_be_removed() {
 }
 
 #[test]
-fn rev_g_a_copy_of_a_dynamic_label_cannot_lose_its_parents_defaults() {
+fn a_copy_of_a_dynamic_label_cannot_lose_its_parents_defaults() {
     let (mut s, o, t) = door_label();
     let own = reference(&s, t).block.clone();
     run(&mut s, "battman", json!({"name":own,"action":"edit","tag":"LABEL","default":""}));
@@ -4822,7 +4869,7 @@ fn rev_g_a_copy_of_a_dynamic_label_cannot_lose_its_parents_defaults() {
 }
 
 #[test]
-fn rev_g_attribute_prompts_follow_the_block_the_label_draws() {
+fn attribute_prompts_follow_the_block_the_label_draws() {
     let (mut s, _, t) = door_label();
     let own = reference(&s, t).block.clone();
     run(&mut s, "battman", json!({"name":own,"action":"edit","tag":"LABEL","newTag":"UNIT"}));
@@ -4909,7 +4956,7 @@ fn linked(s: &Session, t: Handle) -> bool {
 }
 
 #[test]
-fn rev_g_a_returned_label_keeps_what_was_entered_in_a_field_it_cannot_tell_apart() {
+fn a_returned_label_keeps_what_was_entered_in_a_field_it_cannot_tell_apart() {
     let pairs = |p: &[(&str, &str)]| p.iter().map(|(t, v)| (t.to_string(), v.to_string())).collect::<Vec<_>>();
     // A second AREA beside the linked one.
     let (s, t) = returned(|d, t| add_field(d, t, "AREA", "0.00 SF", "216.00 SF"));
@@ -4992,7 +5039,7 @@ fn returned_drawing(sample: &str, value: &str, reused: Option<&str>) -> (Drawing
 }
 
 #[test]
-fn rev_g_a_returned_label_tells_names_with_digits_from_areas() {
+fn a_returned_label_tells_names_with_digits_from_areas() {
     // A name, room or zone code in a reused AREA tag is kept, whatever digits it has.
     for value in ["Front of House 2", "A1", "Zone 1.25", "Zone 2B", "Front of House"] {
         for default in ["Zone", ""] {
@@ -5022,7 +5069,7 @@ fn rev_g_a_returned_label_tells_names_with_digits_from_areas() {
 }
 
 #[test]
-fn rev_g_typing_over_a_label_in_this_program_never_ends_its_link() {
+fn typing_over_a_label_in_this_program_never_ends_its_link() {
     // A sealed copy keeps its marker, so a later edit or ATTSYNC still protects its field.
     let (mut s, _, t) = tagged();
     run(&mut s, "copy", json!({ "handles": [t.hex()], "delta": [0, 9000] }));
@@ -5045,7 +5092,7 @@ fn rev_g_typing_over_a_label_in_this_program_never_ends_its_link() {
 /// IMPORT, an exploded file INSERT and WBLOCK leave behind the block a dynamic label came from:
 /// one whose own block reads another unit is refused, and one whose own block reads the same goes.
 #[test]
-fn rev_g_a_dynamic_label_taken_to_another_drawing_cannot_lose_its_parents_defaults() {
+fn a_dynamic_label_taken_to_another_drawing_cannot_lose_its_parents_defaults() {
     let temp = TempDir::new("roomtag-dynamic-transfer");
     let shown = |s: &mut Session| {
         settled(s);
@@ -5113,7 +5160,7 @@ fn rev_g_a_dynamic_label_taken_to_another_drawing_cannot_lose_its_parents_defaul
 }
 
 #[test]
-fn rev_g_an_outline_running_back_along_its_own_wall_is_refused() {
+fn an_outline_running_back_along_its_own_wall_is_refused() {
     let mut d = plain();
     let back = outline(
         &mut d,
@@ -5137,7 +5184,7 @@ fn rev_g_an_outline_running_back_along_its_own_wall_is_refused() {
 /// whose own block reads another unit is refused before the new drawing opens, one that reads the
 /// same goes.
 #[test]
-fn rev_h_compareexport_cannot_lose_a_dynamic_labels_parents_defaults() {
+fn compareexport_cannot_lose_a_dynamic_labels_parents_defaults() {
     for blank in [true, false] {
         for door_is_current in [true, false] {
             let (mut s, _, t) = door_label();
@@ -5187,7 +5234,7 @@ fn rev_h_compareexport_cannot_lose_a_dynamic_labels_parents_defaults() {
 /// Another program renamed the linked AREA to NIA, which still shows its measurement, and gave the
 /// tag to a zone: a number typed there is the zone's, kept as typed.
 #[test]
-fn rev_h_a_number_in_a_reused_zone_field_is_kept() {
+fn a_number_in_a_reused_zone_field_is_kept() {
     let pairs = |p: &[(&str, &str)]| p.iter().map(|(t, v)| (t.to_string(), v.to_string())).collect::<Vec<_>>();
     for value in ["101", "18"] {
         let (s, t) = returned_value("0.00 m²", value, Some("Zone"));
@@ -5225,7 +5272,7 @@ fn rev_h_a_number_in_a_reused_zone_field_is_kept() {
 /// The same block chosen on purpose: AREA (default `Zone`) takes the area, NIA was filled in by
 /// hand. What the label wrote is followed on reopening, and a number typed over it comes back.
 #[test]
-fn rev_h_an_area_chosen_on_a_zone_default_keeps_following() {
+fn an_area_chosen_on_a_zone_default_keeps_following() {
     for nia in ["18.00 m²", "0.00 m²"] {
         let chosen = || {
             let mut d = studio(4, &[("NAME", "Suite"), ("NIA", "0.00 m²"), ("AREA", "Zone")], vec![]);
@@ -5279,7 +5326,7 @@ fn rev_h_an_area_chosen_on_a_zone_default_keeps_following() {
 /// An area chosen on purpose beside a filled SQM, whose sample becomes `ZONE A` in the Block
 /// Editor: the label takes the new sample when it closes and keeps following.
 #[test]
-fn rev_h_a_zone_sample_set_in_the_block_editor_keeps_the_link() {
+fn a_zone_sample_set_in_the_block_editor_keeps_the_link() {
     let mut d = studio(4, &[("NAME", "ROOM"), ("AREA", "18.35 m²"), ("SQM", "0.0 m²")], Vec::new());
     let o = room(&mut d, 0.0, 0.0);
     let mut s = open(d);
@@ -5326,7 +5373,7 @@ fn closing_the_block_editor_reformats_the_linked_area_before_a_stretch() {
 /// BATTMAN gives the area a new sample format: what the label wrote in the old one is its own, so
 /// it keeps following its outline.
 #[test]
-fn rev_i_a_sample_reformatted_by_battman_keeps_the_link() {
+fn a_sample_reformatted_by_battman_keeps_the_link() {
     let mut d = studio(4, &[("AREA", "A: 0.0 sqm")], Vec::new());
     let o = room(&mut d, 0.0, 0.0);
     let mut s = open(d);
@@ -5351,7 +5398,7 @@ fn set_default(d: &mut Drawing, tag: &str, default: &str) {
 /// The renamed field's default is a measurement of its own rather than a zero sample: the number
 /// in the reused zone field is still the zone's.
 #[test]
-fn rev_i_a_reused_zone_field_beside_a_measured_default_is_kept() {
+fn a_reused_zone_field_beside_a_measured_default_is_kept() {
     let (mut d, t) = returned_drawing("0.00 m²", "101", Some("Zone"));
     set_default(&mut d, "NIA", "18.35 m²");
     let s = open(d);
@@ -5362,7 +5409,7 @@ fn rev_i_a_reused_zone_field_beside_a_measured_default_is_kept() {
 /// An xref edited in place and written back: its file may come from another program, so a reused
 /// zone field there keeps its number, for a whole-xref edit and a nested block edit alike.
 #[test]
-fn rev_i_an_xref_written_back_keeps_a_reused_zone_field() {
+fn an_xref_written_back_keeps_a_reused_zone_field() {
     for nested in [false, true] {
         let temp = TempDir::new("roomtag-xref-reused");
         let (d, t) = returned_drawing("0.00 m²", "101", Some("Zone"));
@@ -5385,7 +5432,7 @@ fn rev_i_an_xref_written_back_keeps_a_reused_zone_field() {
 /// BATTMAN gives an erased label's area a new heading: OOPS brings back this program's own label,
 /// which takes the new heading and keeps following its outline.
 #[test]
-fn rev_k_a_label_brought_back_by_oops_after_a_new_heading_keeps_following() {
+fn a_label_brought_back_by_oops_after_a_new_heading_keeps_following() {
     let mut d = studio(4, &[("AREA", "GIA: 0.00 m²")], Vec::new());
     let o = room(&mut d, 0.0, 0.0);
     let mut s = open(d);
@@ -5404,7 +5451,7 @@ fn rev_k_a_label_brought_back_by_oops_after_a_new_heading_keeps_following() {
 /// A nested block edit of an xref gives the area a new heading: the label written back to the
 /// file takes the new heading and keeps its link.
 #[test]
-fn rev_k_a_heading_changed_in_a_nested_xref_edit_is_written_back_linked() {
+fn a_heading_changed_in_a_nested_xref_edit_is_written_back_linked() {
     let temp = TempDir::new("roomtag-xref-heading");
     let mut d = studio(4, &[("AREA", "NIA: 0.00 m²")], Vec::new());
     let o = room(&mut d, 0.0, 0.0);
@@ -5429,7 +5476,7 @@ fn rev_k_a_heading_changed_in_a_nested_xref_edit_is_written_back_linked() {
 /// measurement: the number there is the zone's, kept as typed. Control: a label that chose that
 /// field for its area on purpose writes `Zone 20` and still follows its outline when reopened.
 #[test]
-fn rev_k_a_reused_zone_field_with_a_zero_default_is_kept() {
+fn a_reused_zone_field_with_a_zero_default_is_kept() {
     // The last is the returned file as it came, with a measurement typed in the renamed area.
     for (nia, shown) in [("0.00 m²", None), ("18.35 m²", None), ("18.35 m²", Some("18.00 m²"))] {
         let (mut d, t) = returned_drawing("0.00 m²", "101", Some("Zone 0"));
@@ -5468,7 +5515,7 @@ fn rev_k_a_reused_zone_field_with_a_zero_default_is_kept() {
 /// XREF Bind: the zone keeps its number, while a label of the file that measured its room shows
 /// #### in the block, as any label there does.
 #[test]
-fn rev_k_a_reused_zone_field_taken_into_a_block_is_kept() {
+fn a_reused_zone_field_taken_into_a_block_is_kept() {
     let temp = TempDir::new("roomtag-reused-zone-block");
     let mut d = studio(4, &[("NAME", "Suite"), ("AREA", "0.00 m²")], vec![]);
     add_block(&mut d, "OTHER", &[("AREA", "0.00")], vec![]);
@@ -5511,7 +5558,7 @@ fn rev_k_a_reused_zone_field_taken_into_a_block_is_kept() {
 
 /// The returned file copied as DXF text by another program and pasted: the zone keeps its number.
 #[test]
-fn rev_k_a_reused_zone_field_pasted_from_another_program_is_kept() {
+fn a_reused_zone_field_pasted_from_another_program_is_kept() {
     let text = cadcraft_io::write_dxf(&returned_drawing("0.00 m²", "101", Some("Zone")).0);
     let mut d = Drawing::new_metric();
     d.header.set_i64("INSUNITS", 4);
@@ -5523,7 +5570,7 @@ fn rev_k_a_reused_zone_field_pasted_from_another_program_is_kept() {
     assert_eq!(shown, ["101"], "{:?}", s.log);
 }
 
-// ---------------- PR #4428 review fixes ----------------
+// ---------------- recovery, xref edits and prompts ----------------
 
 /// The AREA a label in `d` shows: in a space, or in block `block`.
 fn shown_in(d: &Drawing, block: Option<&str>, h: Handle) -> String {
@@ -5547,13 +5594,13 @@ fn starter_units(d: &Drawing) -> Vec<String> {
 /// A new heading in the Block Editor, not saved yet, goes into the recovery file with the labels
 /// written for it: RECOVER keeps their links.
 #[test]
-fn pr4428_recovery_writes_the_labels_of_an_unsaved_heading_change() {
+fn recovery_writes_the_labels_of_an_unsaved_heading_change() {
     recovered_heading(false);
 }
 
 /// The same once BSAVE put the heading in the block and the editor is still open.
 #[test]
-fn pr4428_recovery_writes_the_labels_of_a_heading_saved_in_the_open_block_editor() {
+fn recovery_writes_the_labels_of_a_heading_saved_in_the_open_block_editor() {
     recovered_heading(true);
 }
 
@@ -5585,7 +5632,7 @@ fn recovered_heading(bsave: bool) {
 /// layouts and blocks keep what the file says, even out of date, and one holding text typed there
 /// keeps its link. A Starter its model draws follows the file's units.
 #[test]
-fn pr4428_a_whole_xref_edit_writes_back_only_model_space_labels() {
+fn a_whole_xref_edit_writes_back_only_model_space_labels() {
     let temp = TempDir::new("roomtag-xref-model");
     let mut d = plain();
     let o = room(&mut d, 0.0, 0.0);
@@ -5646,7 +5693,7 @@ fn show_area(e: &mut Entity, value: &str) {
 
 /// Every unit text of a Starter block follows the drawing units, not only the first.
 #[test]
-fn pr4428_every_starter_unit_follows_the_drawing_units() {
+fn every_starter_unit_follows_the_drawing_units() {
     let mut d = Drawing::new_metric();
     d.header.set_i64("INSUNITS", 4);
     let o = room(&mut d, 0.0, 0.0);
@@ -5668,13 +5715,13 @@ fn pr4428_every_starter_unit_follows_the_drawing_units() {
 /// asks takes no label, and ROOMTAG says why rather than drop an answer. The same answers given to
 /// the block as it is now place one.
 #[test]
-fn pr4428_interactive_roomtag_cancels_when_its_block_changes_while_it_asks() {
+fn interactive_roomtag_cancels_when_its_block_changes_while_it_asks() {
     block_changed_while_asked(false);
 }
 
 /// The same when the block changes before the late unit answer.
 #[test]
-fn pr4428_interactive_roomtag_cancels_when_its_block_changes_before_the_late_unit() {
+fn interactive_roomtag_cancels_when_its_block_changes_before_the_late_unit() {
     block_changed_while_asked(true);
 }
 
@@ -5696,7 +5743,7 @@ fn block_changed_while_asked(late: bool) {
 
 /// A Starter block made while the first Starter label is asked for is not replaced.
 #[test]
-fn pr4428_interactive_starter_keeps_a_starter_block_made_while_it_asks() {
+fn interactive_starter_keeps_a_starter_block_made_while_it_asks() {
     let mut d = Drawing::new_metric();
     d.header.set_i64("INSUNITS", 4);
     let [first, second] = [room(&mut d, 0.0, 0.0), room(&mut d, 10_000.0, 0.0)];
@@ -5712,7 +5759,7 @@ fn pr4428_interactive_starter_keeps_a_starter_block_made_while_it_asks() {
 /// The first Starter label is drawn under the cursor at its scale before its block exists, and
 /// Escape leaves no block behind.
 #[test]
-fn pr4428_the_first_starter_label_previews_without_a_definition() {
+fn the_first_starter_label_previews_without_a_definition() {
     let mut d = Drawing::new_metric();
     d.header.set_i64("INSUNITS", 4);
     let o = room(&mut d, 0.0, 0.0);
@@ -5740,7 +5787,7 @@ fn pr4428_the_first_starter_label_previews_without_a_definition() {
 /// The system clipboard's text is what another program pastes: a label copied without its room
 /// shows no area there, and one copied with its room shows its area and follows it.
 #[test]
-fn pr4428_system_clipboard_text_shows_no_area_for_a_label_copied_alone() {
+fn system_clipboard_text_shows_no_area_for_a_label_copied_alone() {
     for with_room in [true, false] {
         let (mut s, o, t) = tagged();
         let picked = if with_room { json!([t.hex(), o.hex()]) } else { json!([t.hex()]) };
@@ -5764,7 +5811,7 @@ fn pr4428_system_clipboard_text_shows_no_area_for_a_label_copied_alone() {
 /// label, as a changed definition does, rather than show the area in a unit the answers no longer
 /// name.
 #[test]
-fn pr4428_interactive_roomtag_cancels_when_a_default_changes_while_it_asks() {
+fn interactive_roomtag_cancels_when_a_default_changes_while_it_asks() {
     let mut d = studio(4, &[("AREA", "0.00"), ("LABEL", "SF"), ("NAME", "")], Vec::new());
     let o = room(&mut d, 0.0, 0.0);
     let mut s = open(d);
@@ -5793,7 +5840,7 @@ fn changed_while_asked(s: &mut Session, block: &str, first: &str, change: Value,
 /// The area attribute's default, and the unit it names, can change while ROOMTAG asks, also
 /// before the late unit answer.
 #[test]
-fn pr4428_interactive_roomtag_cancels_when_the_area_sample_changes_while_it_asks() {
+fn interactive_roomtag_cancels_when_the_area_sample_changes_while_it_asks() {
     for (first, rest) in [("", "Kitchen\nSF\n"), ("Kitchen\nSF\n", "m2\n")] {
         let mut s = open(studio(4, &[("NAME", ""), ("UNIT", ""), ("AREA", "0.00")], vec![fixed("m²")]));
         changed_while_asked(&mut s, "TAG", first, json!({"name":"TAG","action":"edit","tag":"AREA","default":"0.00 SF"}), rest);
@@ -5803,7 +5850,7 @@ fn pr4428_interactive_roomtag_cancels_when_the_area_sample_changes_while_it_asks
 /// A dynamic label's own block reads the defaults of the block it came from, which can change
 /// while ROOMTAG asks.
 #[test]
-fn pr4428_interactive_roomtag_cancels_when_a_dynamic_labels_parent_changes_while_it_asks() {
+fn interactive_roomtag_cancels_when_a_dynamic_labels_parent_changes_while_it_asks() {
     let (mut s, _, t) = door_label();
     let own = reference(&s, t).block.clone();
     let change = json!({"name":"Door","action":"edit","tag":"AREA","default":"0.00 m²"});
@@ -5813,7 +5860,7 @@ fn pr4428_interactive_roomtag_cancels_when_a_dynamic_labels_parent_changes_while
 /// Constant and Preset attributes are not asked for, but the unit they name can change while
 /// ROOMTAG asks.
 #[test]
-fn pr4428_interactive_roomtag_cancels_when_an_unasked_unit_changes_while_it_asks() {
+fn interactive_roomtag_cancels_when_an_unasked_unit_changes_while_it_asks() {
     let mut constant = attdef(-600.0, "LABEL", "m²");
     constant.constant = true;
     let mut preset = attdef(-600.0, "LABEL", "SF");
@@ -5828,14 +5875,14 @@ fn pr4428_interactive_roomtag_cancels_when_an_unasked_unit_changes_while_it_asks
 /// recovery file still holds the edit. The label keeps the area it showed there, and RECOVER
 /// shows it as unknown, saying so, rather than in the unit the drawing reads without that default.
 #[test]
-fn pr4428_recovery_keeps_the_area_of_a_label_whose_unit_the_block_editor_drops() {
+fn recovery_keeps_the_area_of_a_label_whose_unit_the_block_editor_drops() {
     recovered_unit(None);
 }
 
 /// The same edit gives the area a new heading too: the area kept in the old heading is not taken
 /// for text typed elsewhere, and RECOVER shows it as unknown.
 #[test]
-fn pr4428_recovery_shows_no_area_for_a_label_whose_unit_and_heading_the_block_editor_change() {
+fn recovery_shows_no_area_for_a_label_whose_unit_and_heading_the_block_editor_change() {
     recovered_unit(Some(("NIA: 0.00", "GIA: 0.00")));
 }
 
@@ -5878,7 +5925,7 @@ fn recovered_unit(heading: Option<(&str, &str)>) {
 /// in ft² from another program: written back, a whole xref edit would put the model's unit beside
 /// the area the layout keeps. The file is not written, and the edit stays open.
 #[test]
-fn pr4428_a_whole_xref_edit_does_not_change_a_starter_unit_a_layout_also_shows() {
+fn a_whole_xref_edit_does_not_change_a_starter_unit_a_layout_also_shows() {
     let temp = TempDir::new("roomtag-xref-shared-starter");
     let mut d = plain();
     let o = room(&mut d, 0.0, 0.0);
