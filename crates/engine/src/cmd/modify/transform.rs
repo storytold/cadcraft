@@ -113,7 +113,7 @@ pub(super) fn mirror_kind(k: &mut EntityKind, m: &Mat3) {
 
 /// Reflection reverses the endpoint order of arcs. Check the actual output
 /// handles after copies have been remapped, so unselected sources stay alone.
-fn mirror_dimension_ends(d: &mut cadcraft_doc::Drawing, mirrored: &[Handle]) -> Result<()> {
+fn mirror_dimension_ends(d: &mut cadcraft_doc::Drawing, mirrored: &[Handle], copy: bool) -> Result<()> {
     use cadcraft_doc::AssocSnap::{End, Start};
     let reversed: std::collections::HashSet<_> = mirrored
         .iter()
@@ -127,10 +127,15 @@ fn mirror_dimension_ends(d: &mut cadcraft_doc::Drawing, mirrored: &[Handle]) -> 
     if reversed.is_empty() {
         return Ok(());
     }
-    for &h in mirrored {
-        if !matches!(d.entity(h).map(|e| &e.kind), Some(EntityKind::Dimension(_))) {
-            continue;
-        }
+    // Only copies can reference newly allocated handles. In place, a linked
+    // dimension may be outside the selection, even on a different sheet.
+    let linked = |e: &Entity| matches!(&e.kind, EntityKind::Dimension(dm) if dm.assoc.iter().any(|a| reversed.contains(&a.handle) && matches!(a.snap, Start | End)));
+    let dims: Vec<_> = if copy {
+        mirrored.iter().copied().filter(|&h| d.entity(h).is_some_and(|e| linked(e))).collect()
+    } else {
+        d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())).filter(|e| linked(e)).map(|e| e.handle).collect()
+    };
+    for h in dims {
         d.modify_entity(h, |e| {
             let EntityKind::Dimension(dm) = &mut e.kind else { return };
             for a in &mut dm.assoc {
@@ -152,11 +157,7 @@ pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bo
     refuse_ole_frames(s, hs, m, copy)?;
     say_skipped(s, hs);
     let pairs = clip_pairs(s, hs);
-    let out = edit_entities(s, hs, copy, &pairs, m, None, |e| mirror_kind(&mut e.kind, m))?;
-    if copy && !out.is_empty() {
-        mirror_dimension_ends(s.doc_mut()?, &out)?;
-    }
-    Ok(out)
+    edit_entities(s, hs, copy, &pairs, m, None, |e| mirror_kind(&mut e.kind, m))
 }
 
 /// Scale `hs` by `f` about `base` in 3D, as AutoCAD 2024's SCALE does: about the base point's XY,
@@ -341,6 +342,9 @@ pub(super) fn edit_entities(
     } else if out.iter().any(|h| d.foreign.has_dimassoc(*h)) {
         let moved = out.iter().map(|&h| (h, h)).collect();
         crate::assoc::transform_kept(d, &moved, m, scale_z);
+    }
+    if copy && m.is_mirroring() {
+        mirror_dimension_ends(d, &out, copy)?;
     }
     Ok(out)
 }
