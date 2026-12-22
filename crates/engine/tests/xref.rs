@@ -372,6 +372,85 @@ fn circular_and_deeply_nested_references_are_bounded() {
     assert!(depth <= MAX_BLOCK_DEPTH, "nesting is bounded: {depth}");
 }
 
+fn xbind_layer_fixture(tag: &str, layer_collision: bool, linetype_collision: bool) -> (TempDir, Session) {
+    hooks();
+    let dir = folder(tag);
+    let mut source = site();
+    source.layers.iter_mut().find(|l| l.name == "Walls").unwrap().linetype = "GuideDash".into();
+    source.layers.push(Layer { name: "Roof".into(), linetype: "GuideDash".into(), ..Layer::default() });
+    source.linetypes.push(Linetype::simple("GuideDash", "Source dash", &[2.0, -1.0]));
+    save(&source, &dir.join("site.dxf"));
+    let host_path = dir.join("host.dxf");
+    let mut host = host_with(&[("site.dxf", false)]);
+    if layer_collision {
+        host.layers.push(Layer { name: "SITE$0$WALLS".into(), color: Color::Index(5), ..Layer::default() });
+    }
+    if linetype_collision {
+        host.linetypes.push(Linetype::simple("SITE$0$GUIDEDASH", "Host dash", &[7.0, -3.0]));
+    }
+    save(&host, &host_path);
+    let mut s = Session::new();
+    open(&mut s, &host_path);
+    assert_eq!(status(&s, "site"), Some(XrefStatus::Loaded));
+    assert_eq!(s.doc().unwrap().layer("site|Walls").unwrap().linetype, "site|GuideDash");
+    (dir, s)
+}
+
+#[test]
+fn xbind_layer_uses_the_zero_suffix_when_free() {
+    let (_dir, mut s) = xbind_layer_fixture("xbind-free", false, false);
+    let result = s.execute("xbind", &json!({ "type": "layer", "names": "site|Walls" })).unwrap();
+    assert_eq!(result["bound"], json!(["site$0$Walls"]));
+    let d = s.doc().unwrap();
+    let copied = d.layer("site$0$Walls").unwrap();
+    assert_eq!(copied.color, Color::Index(1));
+    assert_eq!(copied.linetype, "site$0$GuideDash");
+    assert_eq!(d.linetype(&copied.linetype).unwrap().pattern_length(), 3.0);
+}
+
+#[test]
+fn xbind_layer_does_not_reuse_an_unrelated_local_layer() {
+    let (dir, mut s) = xbind_layer_fixture("xbind-layer-collision", true, false);
+    let result = s.execute("xbind", &json!({ "type": "layer", "names": "site|Walls" })).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(d.layer("site$0$Walls").unwrap().color, Color::Index(5));
+    assert_eq!(result["bound"], json!(["site$1$Walls"]));
+    assert_eq!(d.layer("site$1$Walls").unwrap().color, Color::Index(1));
+    assert_eq!(d.layer("site|Walls").unwrap().color, Color::Index(1));
+
+    s.execute("qsave", &json!({})).unwrap();
+    std::fs::remove_file(dir.join("site.dxf")).unwrap();
+    let mut reopened = Session::new();
+    open(&mut reopened, &dir.join("host.dxf"));
+    let d = reopened.doc().unwrap();
+    assert_eq!(d.layer("site$0$Walls").unwrap().color, Color::Index(5));
+    assert_eq!(d.layer("site$1$Walls").unwrap().color, Color::Index(1));
+}
+
+#[test]
+fn xbind_layer_does_not_reuse_an_unrelated_local_linetype() {
+    let (_dir, mut s) = xbind_layer_fixture("xbind-linetype-collision", false, true);
+    let result = s.execute("xbind", &json!({ "type": "layer", "names": "site|Walls" })).unwrap();
+    assert_eq!(result["bound"], json!(["site$0$Walls"]));
+    let d = s.doc().unwrap();
+    assert_eq!(d.linetype("site$0$GuideDash").unwrap().pattern_length(), 10.0);
+    let copied = d.layer("site$0$Walls").unwrap();
+    assert_eq!(copied.linetype, "site$1$GuideDash");
+    assert_eq!(d.linetype(&copied.linetype).unwrap().pattern_length(), 3.0);
+}
+
+#[test]
+fn xbind_layer_shares_a_copied_linetype_within_one_command() {
+    let (_dir, mut s) = xbind_layer_fixture("xbind-shared-linetype", false, true);
+    let result = s.execute("xbind", &json!({ "type": "layer", "names": ["site|Walls", "site|Roof"] })).unwrap();
+    assert_eq!(result["bound"].as_array().unwrap().len(), 2);
+    let d = s.doc().unwrap();
+    for name in ["site$0$Walls", "site$0$Roof"] {
+        assert_eq!(d.layer(name).unwrap().linetype, "site$1$GuideDash");
+    }
+    assert!(d.linetype("site$2$GuideDash").is_none());
+}
+
 #[test]
 fn bind_makes_the_xref_part_of_the_drawing() {
     hooks();

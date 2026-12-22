@@ -47,7 +47,12 @@ fn bound_name(d: &Drawing, sym: Sym, key: &str, rest: &str, insert: bool, blocks
     if insert {
         return rest;
     }
-    (0..10_000).map(|n| format!("{key}${n}${rest}")).find(|c| !taken_with(d, sym, c, blocks)).unwrap_or_else(|| format!("{key}$${rest}"))
+    first_free_bound_name(d, sym, key, &rest, blocks).unwrap_or_else(|| format!("{key}$${rest}"))
+}
+
+/// Find a free numbered name; `rest` has already had nested separators flattened.
+fn first_free_bound_name(d: &Drawing, sym: Sym, key: &str, rest: &str, blocks: Option<&HashSet<String>>) -> Option<String> {
+    (0..10_000).map(|n| format!("{key}${n}${rest}")).find(|c| !taken_with(d, sym, c, blocks))
 }
 
 /// Every table's symbol names, for one table at a time.
@@ -164,14 +169,15 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> Result<(), Strin
     Ok(())
 }
 
-/// XBIND: copy dependent symbol `name` (`xref|name`, of a loaded xref) into the host as
-/// `xref$0$name`, with the dependent symbols it uses (a layer's linetype, a style's text style, a
-/// block's contents). A symbol bound before is used again. Returns the bound name.
-pub(crate) fn xbind(d: &mut Drawing, sym: Sym, name: &str) -> Result<String, String> {
-    xbind_in(d, sym, name, 0)
+/// XBIND: copy the requested dependent symbols and their dependencies using free local names.
+/// A dependency shared by several symbols is copied only once per command. Existing local
+/// symbols have no provenance linking them to the xref, so none are reused by name alone.
+pub(crate) fn xbind(d: &mut Drawing, sym: Sym, names: &[String]) -> Result<Vec<String>, String> {
+    let mut copied = HashMap::new();
+    names.iter().map(|n| xbind_in(d, sym, n, 0, &mut copied)).collect()
 }
 
-fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize) -> Result<String, String> {
+fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize, copied: &mut HashMap<(Sym, String), String>) -> Result<String, String> {
     if depth > MAX_BLOCK_DEPTH {
         return Err("blocks are nested too deeply".into());
     }
@@ -183,16 +189,19 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize) -> Result<Strin
     if !taken(d, sym, name) {
         return Err(format!("no symbol \"{name}\""));
     }
-    let new = format!("{key}$0${}", rest.replace('|', "$0$"));
-    if taken(d, sym, &new) {
-        return Ok(new);
+    let source = (sym, name.to_ascii_uppercase());
+    if let Some(new) = copied.get(&source) {
+        return Ok(new.clone());
     }
+    let rest = rest.replace('|', "$0$");
+    let allocate = |d: &Drawing| first_free_bound_name(d, sym, key, &rest, None).ok_or_else(|| format!("no free local name for \"{name}\""));
+    let mut new = allocate(d)?;
     let dep = |n: &str| n.contains('|');
     match sym {
         Sym::Layer => {
             let Some(mut l) = d.layer(name).cloned() else { return Err(format!("no layer \"{name}\"")) };
             if dep(&l.linetype) {
-                l.linetype = xbind_in(d, Sym::Linetype, &l.linetype, depth + 1)?;
+                l.linetype = xbind_in(d, Sym::Linetype, &l.linetype, depth + 1, copied)?;
             }
             l.name = new.clone();
             d.layers.push(l);
@@ -210,7 +219,7 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize) -> Result<Strin
         Sym::DimStyle => {
             let Some(mut t) = d.dim_style(name).cloned() else { return Err(format!("no dimension style \"{name}\"")) };
             if dep(&t.text_style) {
-                t.text_style = xbind_in(d, Sym::Style, &t.text_style, depth + 1)?;
+                t.text_style = xbind_in(d, Sym::Style, &t.text_style, depth + 1, copied)?;
             }
             t.name = new.clone();
             d.dim_styles.push(t);
@@ -230,10 +239,14 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize) -> Result<Strin
             }
             let mut map: HashMap<(Sym, String), String> = HashMap::new();
             for (s, n) in used.into_inner() {
-                let to = xbind_in(d, s, &n, depth + 1)?;
+                let to = xbind_in(d, s, &n, depth + 1, copied)?;
                 map.insert((s, n.to_ascii_uppercase()), to);
             }
             let get = |s: Sym, n: &str| map.get(&(s, n.to_ascii_uppercase())).cloned();
+            // Another block imported above can have the same flattened name.
+            if taken(d, sym, &new) {
+                new = allocate(d)?;
+            }
             let mut nb = cadcraft_doc::Block::new(&new);
             nb.base = b.base;
             nb.description = b.description.clone();
@@ -249,6 +262,7 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize) -> Result<Strin
         }
         Sym::MLeaderStyle | Sym::TableStyle => return Err("only blocks, dimension styles, layers, linetypes and text styles can be bound".into()),
     }
+    copied.insert(source, new.clone());
     Ok(new)
 }
 
