@@ -4981,6 +4981,33 @@ fn a_bounded_entity_build_prepares_nothing_past_its_allowance() {
     assert!(!funded.truncated && !funded.prims.is_empty(), "a funded extents measurement draws the point figure");
 }
 
+/// Relative point sizing measures the model extents. That measurement must pay for the geometry
+/// it scans: a huge polyline is refused under a small allowance, while a tiny model still draws
+/// its relative point.
+#[test]
+fn relative_point_sizing_charges_the_extents_geometry_it_scans() {
+    let point = cadcraft_doc::Entity::new(Handle(9999), EntityKind::Point(cadcraft_doc::Point { p: Vec3::new(5.0, 5.0, 0.0), angle: 0.0 }));
+    let build = |vertices: Vec<PolyVertex>| {
+        let mut d = Drawing::new_metric();
+        d.header.set_i64("PDMODE", 3);
+        d.header.set_f64("PDSIZE", -5.0);
+        d.add(
+            &Space::Model,
+            Common::default(),
+            EntityKind::LwPolyline(cadcraft_doc::LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 0.0, plinegen: false }),
+        )
+        .unwrap();
+        let mut remaining = 8_192;
+        build_entities_in_viewport_within(&d, std::iter::once(&point), &Options::default(), &[], &mut remaining)
+    };
+    let small = build(vec![PolyVertex::new(Vec2::new(0.0, 0.0)), PolyVertex::new(Vec2::new(10.0, 0.0))]);
+    assert!(!small.truncated && !small.prims.is_empty(), "a tiny extents model fits the allowance and draws the point");
+    let mut vertices: Vec<PolyVertex> = (0..100_000).map(|i| PolyVertex::new(Vec2::new(i as f64, 0.0))).collect();
+    vertices.push(PolyVertex::new(Vec2::new(10.0, 10.0)));
+    let large = build(vertices);
+    assert!(large.truncated && large.prims.is_empty(), "measuring 100,000 vertices must be refused before the extents scan");
+}
+
 /// An exact tolerance draw charges each symbol/frame preparation before tessellating it, and once
 /// a primitive's allowance is refused it stops instead of shaping every remaining symbol. The
 /// ordinary draw still prepares the same full frame.

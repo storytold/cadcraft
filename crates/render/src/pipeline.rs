@@ -433,15 +433,70 @@ fn point_view_needs_extents(d: &Drawing, opts: &Options) -> bool {
     relative && !(opts.view_height.is_finite() && opts.view_height > 0.0)
 }
 
-/// A conservative work charge for `Drawing::extents`: every space entity and every block
-/// definition's entity at each block depth it can be measured through. A hostile drawing cannot
-/// make relative point sizing measure the model for free.
-fn point_extents_work(d: &Drawing, space: &Space) -> usize {
-    let mut entities = d.space(space).map_or(0, |s| s.len());
-    for b in d.blocks.values() {
-        entities = entities.saturating_add(b.entities.len());
+/// The payload an entity can make `Drawing::extents` copy or scan: its vertex, edge, text and
+/// block-record lists. This only reads lengths; the budget is charged before the extents walk
+/// reads or measures an entity.
+fn extents_entity_payload(e: &Entity) -> usize {
+    let mut work = match &e.kind {
+        EntityKind::LwPolyline(p) => p.vertices.len().saturating_mul(8),
+        EntityKind::Polyline3d(p) => p.points.len().saturating_mul(8),
+        EntityKind::Spline(s) => s.control.len().saturating_add(s.knots.len()).saturating_mul(4),
+        EntityKind::Hatch(h) => {
+            h.loops.iter().fold(h.pattern_lines.len().saturating_mul(4), |n, l| n.saturating_add(l.vertices.len().saturating_mul(4)))
+        }
+        EntityKind::Wipeout(w) => w.boundary.len().saturating_mul(4),
+        EntityKind::Text(t) => t.value.len().saturating_mul(2),
+        EntityKind::MText(t) => t.contents.len().saturating_mul(2),
+        EntityKind::AttDef(a) => a.tag.len().saturating_add(a.text.value.len()),
+        EntityKind::Insert(i) => {
+            let attribs =
+                i.attribs.iter().fold(i.attribs.len().saturating_mul(16), |n, a| n.saturating_add(a.text.value.len()).saturating_add(a.tag.len()));
+            attribs.saturating_add(i.block.len())
+        }
+        EntityKind::Dimension(dm) => dm.text.len().saturating_add(dm.overrides.len().saturating_mul(16)),
+        EntityKind::MLeader(m) => {
+            let leaders = m.leaders.iter().fold(0usize, |n, l| n.saturating_add(l.len().saturating_mul(4)));
+            leaders.saturating_add(m.text.as_ref().map_or(0, |t| t.contents.len()))
+        }
+        EntityKind::Table(t) => t.col_widths.len().saturating_add(t.row_heights.len()).saturating_mul(4),
+        EntityKind::Image(i) => i.clip.len().saturating_mul(4).saturating_add(i.path.len()),
+        EntityKind::Unknown(u) => {
+            let tags = u.tags.iter().fold(u.tags.len().saturating_mul(8), |n, t| n.saturating_add(t.value.len()));
+            tags.saturating_add(u.graphics.len().saturating_mul(16))
+        }
+        _ => 0,
+    };
+    work = work.max(1);
+    work
+}
+
+/// Charge the extents measurement of the space and every block definition as it is scanned.
+/// A block definition's entities can be measured at each depth, so their payload is charged at
+/// that bound; a huge polyline or block table is refused before `Drawing::extents` scans it.
+fn point_extents_fits(d: &Drawing, space: &Space, work: &crate::work::ExactWork) -> bool {
+    let depth_bound = cadcraft_doc::MAX_BLOCK_DEPTH.saturating_add(1);
+    let charge = |e: &Entity| -> bool {
+        let payload = extents_entity_payload(e).saturating_mul(depth_bound);
+        work.spend(crate::WORK_PER_OBJECT.saturating_add(payload))
+    };
+    if let Some(store) = d.space(space) {
+        for e in store.iter() {
+            if !work.spend(crate::WORK_PER_OBJECT) || !charge(e) {
+                return false;
+            }
+        }
     }
-    entities.saturating_mul(cadcraft_doc::MAX_BLOCK_DEPTH.saturating_add(1)).saturating_mul(crate::WORK_PER_OBJECT).max(crate::WORK_PER_OBJECT)
+    for b in d.blocks.values() {
+        if !work.spend(crate::WORK_PER_OBJECT) {
+            return false;
+        }
+        for e in b.entities.iter() {
+            if !work.spend(crate::WORK_PER_OBJECT) || !charge(e) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 fn build_entities_in_viewport_work<'a, I: IntoIterator<Item = &'a Entity>>(
@@ -478,7 +533,7 @@ fn build_entities_in_viewport_work<'a, I: IntoIterator<Item = &'a Entity>>(
     let opts = if has_point {
         if let Some(work) = work
             && point_view_needs_extents(d, opts)
-            && !work.spend(point_extents_work(d, &Space::Model))
+            && !point_extents_fits(d, &Space::Model, work)
         {
             return DisplayList { truncated: true, ..Default::default() };
         }
