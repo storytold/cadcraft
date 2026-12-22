@@ -2109,7 +2109,7 @@ fn leaf_outlines_from(
         // the interior stays closed, with no edge list invented from a sample.
         OwnClip::Unresolved => return None,
         OwnClip::Outline(own) => {
-            if !budget.charge_clip(own.len()) {
+            if !budget.charge_clip(own.len()) || !budget.spend(own.len()) {
                 return None;
             }
             Some(own.clone())
@@ -2125,10 +2125,14 @@ fn leaf_outlines_from(
         Some(own) => {
             // The usual clip lies inside the rectangle and is the boundary as it is: one pass
             // over its points, charged first, instead of the general cut.
-            if !budget.charge_clip(own.len().saturating_mul(4)) {
+            let scan = own.len().saturating_mul(4);
+            if !budget.charge_clip(scan) || !budget.spend(scan) {
                 return None;
             }
             if own.iter().all(|p| in_convex(&quad, *p, eps)) {
+                if !budget.spend(own.len()) {
+                    return None;
+                }
                 Some(vec![own.clone()])
             } else {
                 let both = [
@@ -3832,6 +3836,37 @@ mod tests {
             assert!(limited.is_none(), "{remaining} work of {cost} returns no partial boundary");
             assert!(charged <= remaining, "and charges no more than was left");
         }
+    }
+
+    /// Copying a resolved own clip and testing every outline point against the placement
+    /// rectangle spend the shared allowance too, not only the fixed clip counter. A balance that
+    /// funds the fixed counter but not the shared work refuses the outline whole.
+    #[test]
+    fn own_clip_copies_and_containment_scans_spend_the_shared_allowance() {
+        let base = image(Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), Vec2::new(4.0, 2.0));
+        let i = Image { clipping: true, clip: vec![Vec2::new(0.5, -0.5), Vec2::new(2.5, 0.5)], ..base };
+        let own = own_clip(&i, Mat3::IDENTITY);
+        let OwnClip::Outline(points) = &own else { panic!("the fixture's clip is an inside outline") };
+        let mut none = Budget { remaining: Some(0), ..Budget::default() };
+        assert!(
+            leaf_outlines_from(&i, Mat3::IDENTITY, &[], None, Wanted::Painted, &mut none, &own).is_none(),
+            "no shared allowance means no outline copy or containment scan"
+        );
+        let mut full = Budget { remaining: Some(MAX_CLIP_WORK), ..Budget::default() };
+        let edges = leaf_outlines_from(&i, Mat3::IDENTITY, &[], None, Wanted::Painted, &mut full, &own).expect("the fast path completes");
+        let cost = MAX_CLIP_WORK - full.remaining.unwrap_or(0);
+        assert!(cost >= points.len() * 5, "the copies and the containment pass are charged: {cost} for {} points", points.len());
+        let mut exact = Budget { remaining: Some(cost), ..Budget::default() };
+        assert_eq!(
+            leaf_outlines_from(&i, Mat3::IDENTITY, &[], None, Wanted::Painted, &mut exact, &own),
+            Some(edges),
+            "a balance covering both budgets keeps the whole outline"
+        );
+        let mut short = Budget { remaining: Some(cost - 1), ..Budget::default() };
+        assert!(
+            leaf_outlines_from(&i, Mat3::IDENTITY, &[], None, Wanted::Painted, &mut short, &own).is_none(),
+            "one unit short refuses instead of certifying a partial outline"
+        );
     }
 
     #[test]
