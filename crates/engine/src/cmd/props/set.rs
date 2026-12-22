@@ -424,6 +424,9 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
             if after.len() > cadcraft_doc::MAX_XDATA_GROUPS {
                 return Err(bad("properties.set", format!("{}: xdata would exceed {} groups", h.hex(), cadcraft_doc::MAX_XDATA_GROUPS)));
             }
+            if let Some(name) = crate::cmd::unusable_xdata_layer(d, &after, &e.common.xdata) {
+                return Err(bad("properties.set", format!("{}: xdata group 1003 names \"{name}\", which is not a layer name", h.hex())));
+            }
         }
     }
     // A multileader's landing length; zero is no landing (#3134).
@@ -499,6 +502,9 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.doc_mut()?;
     if let Some(l) = str_param(p, "layer") {
         d.ensure_layer(l);
+    }
+    for (_, groups) in xd.iter().flatten() {
+        crate::cmd::ensure_xdata_layers(d, groups.as_deref().unwrap_or_default());
     }
     let mut used = Used::new();
     // An object counts as changed when it took one of the keys: one that took none (a key no

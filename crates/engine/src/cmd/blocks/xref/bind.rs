@@ -128,6 +128,8 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> Result<(), Strin
         }
     }
     let get = |sym: Sym, n: &str| map.get(&(sym, n.to_ascii_uppercase())).cloned();
+    // Objects outside the bound blocks can name the renamed layers in their XDATA.
+    d.rename_xdata_layers(|n| get(Sym::Layer, n));
     for l in &mut d.layers {
         if let Some(n) = get(Sym::Linetype, &l.linetype) {
             l.linetype = n;
@@ -230,6 +232,10 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize) -> Result<Strin
             }
             let mut map: HashMap<(Sym, String), String> = HashMap::new();
             for (s, n) in used.into_inner() {
+                // XDATA can name a layer the drawing doesn't have: there is nothing to bind.
+                if s == Sym::Layer && !taken(d, s, &n) {
+                    continue;
+                }
                 let to = xbind_in(d, s, &n, depth + 1)?;
                 map.insert((s, n.to_ascii_uppercase()), to);
             }

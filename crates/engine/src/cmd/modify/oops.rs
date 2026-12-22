@@ -149,6 +149,8 @@ fn restore(d: &mut Drawing, taken: &[Taken], back: &[bool]) -> usize {
 /// those are gone, directly under the nearest one that was above it; else on top.
 fn put_back(d: &mut Drawing, taken: &[Taken], index: &HashMap<Handle, usize>, i: usize) -> bool {
     let t = &taken[i];
+    // A layer only the object's XDATA named may have been purged since it was erased.
+    crate::cmd::ensure_xdata_layers(d, &t.entity.common.xdata);
     let Some(store) = d.space_mut(&t.space) else { return false };
     let h = t.entity.handle;
     store.push(Entity::clone(&t.entity));

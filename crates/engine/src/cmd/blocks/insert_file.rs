@@ -220,11 +220,39 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
         others = objects;
     }
     let cleared = crate::cmd::merge::adopt_record_xdicts(&mut d, src, &copied, &others);
+    if only_needed {
+        restore_xdata_layers(&mut d, src);
+    }
     *s.doc_mut()? = d;
     if cleared > 0 {
         s.echo(format!("Block \"{name}\" defined{}.", crate::cmd::exchange::cleared_note(cleared)));
     }
     Ok((name, cleared))
+}
+
+/// Put back the source layers XDATA names: the dictionaries copied after the unused layers were
+/// dropped can name one.
+fn restore_xdata_layers(d: &mut Drawing, src: &Drawing) {
+    let named = d.xdata_layers();
+    // In the source's order, so the table is the same every time.
+    for l in src.layers.iter().filter(|l| named.contains(&l.name.to_ascii_lowercase())) {
+        if d.layer(&l.name).is_some() {
+            continue;
+        }
+        if d.linetype(&l.linetype).is_none()
+            && let Some(t) = src.linetype(&l.linetype)
+        {
+            for style in t.pattern.iter().filter_map(|e| e.style.as_deref()) {
+                if d.text_style(style).is_none()
+                    && let Some(s) = src.text_style(style)
+                {
+                    d.text_styles.push(s.clone());
+                }
+            }
+            d.linetypes.push(t.clone());
+        }
+        d.layers.push(l.clone());
+    }
 }
 
 /// The tables a drawing merge adds to, in an order where removing the unused entries of one
@@ -697,6 +725,35 @@ mod tests {
             let copy = d.block("Arrow").and_then(|b| b.entities.iter().next().map(|e| e.handle.hex()));
             assert_eq!(link, Some(copy.unwrap_or_else(|| "0".into())));
         }
+    }
+
+    /// A kept block's dictionary whose XDATA names a layer nothing else uses: the layer comes, with
+    /// its linetype and that linetype's text style.
+    #[test]
+    fn the_block_library_brings_the_layers_a_dictionarys_xdata_names() {
+        use cadcraft_doc::foreign::{ForeignExtra, ForeignObject};
+        let mut src = Drawing::new_metric();
+        src.blocks.insert("Kept".into(), Arc::new(Block::new("Kept")));
+        src.model.push(reference(0x50, "Kept"));
+        let mut style = src.text_styles[0].clone();
+        style.name = "InLinetype".into();
+        src.text_styles.push(style);
+        let dash = cadcraft_doc::DashElement { style: Some("InLinetype".into()), ..cadcraft_doc::DashElement::dash(1.0) };
+        src.linetypes.push(cadcraft_doc::Linetype { name: "WithText".into(), description: String::new(), pattern: vec![dash] });
+        src.layers.push(cadcraft_doc::Layer { name: "Linked".into(), linetype: "WithText".into(), ..Default::default() });
+        let f = Arc::make_mut(&mut src.foreign);
+        f.records.insert(("BLOCK_RECORD".into(), "KEPT".into()), ForeignExtra { xdict: Some(Handle(0x60)), ..Default::default() });
+        let tag = |code: i32, value: &str| cadcraft_doc::RawTag { code, value: value.into() };
+        f.objects.push(ForeignObject { handle: Handle(0x60), kind: "DICTIONARY".into(), tags: vec![tag(5, "60"), tag(3, "X"), tag(360, "61")] });
+        f.objects.push(ForeignObject {
+            handle: Handle(0x61),
+            kind: "XRECORD".into(),
+            tags: vec![tag(5, "61"), tag(330, "60"), tag(1001, "DEMOAPP"), tag(1003, "Linked")],
+        });
+        let mut s = Session::new();
+        define_from(&mut s, &src, "Part", true, None).unwrap();
+        let d = s.doc().unwrap();
+        assert!(d.layer("Linked").is_some() && d.linetype("WithText").is_some() && d.text_style("InLinetype").is_some());
     }
 
     /// Block names are case-insensitive, so `*u1` is the file's `*U1` and takes its new name.

@@ -248,8 +248,10 @@ fn add_group(d: &mut Drawing, name: &str, objs: &[(&Entity, Color)], renames: &R
     // The layers this drawing has, looked up once per object rather than scanned.
     let mut layers: HashSet<String> = d.layers.iter().map(|l| l.name.to_ascii_uppercase()).collect();
     for (e, color) in objs {
-        if layers.insert(e.common.layer.to_ascii_uppercase()) {
-            d.layers.push(Layer::new(&e.common.layer));
+        for layer in std::iter::once(e.common.layer.as_str()).chain(cadcraft_doc::xdata_layer_names(&e.common.xdata)) {
+            if layers.insert(layer.to_ascii_uppercase()) {
+                d.layers.push(Layer::new(layer));
+            }
         }
         let h = d.new_handle();
         let mut copy = Entity { handle: h, ..(*e).clone() };
