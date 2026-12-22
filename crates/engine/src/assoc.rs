@@ -58,6 +58,16 @@ fn snap_on(d: &Drawing, kind: &EntityKind, snap: &AssocSnap) -> Option<Vec2> {
         (EntityKind::Arc(ar), AssocSnap::Mid) => Some(arc_geom(ar).mid_point()),
         (EntityKind::Arc(ar), AssocSnap::Center) => Some(ar.center.xy()),
         (EntityKind::Arc(ar), AssocSnap::OnCircle { angle }) => Some(ar.center.xy() + Vec2::from_angle(*angle) * ar.radius),
+        (EntityKind::Ellipse(e), AssocSnap::Center) => Some(e.center.xy()),
+        (EntityKind::Ellipse(e), AssocSnap::Start | AssocSnap::End | AssocSnap::Mid) => {
+            let curve = cadcraft_geom::Ellipse { center: e.center.xy(), major: e.major.xy(), ratio: e.ratio, start: e.start, end: e.end };
+            let t = match snap {
+                AssocSnap::Start => e.start,
+                AssocSnap::End => e.end,
+                _ => e.start + curve.sweep() * 0.5,
+            };
+            Some(curve.at_param(t))
+        }
         (EntityKind::Circle(c), AssocSnap::Center) => Some(c.center.xy()),
         (EntityKind::Circle(c), AssocSnap::OnCircle { angle }) => Some(c.center.xy() + Vec2::from_angle(*angle) * c.radius),
         (EntityKind::LwPolyline(p), AssocSnap::Vertex { index }) => p.vertices.get(*index).map(|v| v.p),
@@ -377,8 +387,19 @@ pub fn recompute(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing, aft
     }
     if nd != *dm {
         nd.block = None;
+        remeasure(&mut nd, after);
     }
     nd
+}
+
+/// Keep the cached DXF measurement and automatic label in sync with edited definition points.
+pub(crate) fn remeasure(dm: &mut Dimension, d: &Drawing) {
+    let style = d.dim_style(&dm.style).cloned().unwrap_or_default();
+    let g = cadcraft_render::dimension_geometry(dm, &style, d.header.f64("DIMSCALE", 1.0));
+    dm.measurement = g.measurement;
+    if !dm.user_text_pos {
+        dm.text_mid = g.text_pos.to3(dm.text_mid.z);
+    }
 }
 
 /// After a change: update every associative dimension whose objects changed.
@@ -429,6 +450,18 @@ pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
 /// The post-command pass: called by `Session::execute` and when an interactive command
 /// finishes. `uid` (when known) is the document the command started in.
 pub fn after_command(s: &mut crate::Session, before: Option<&Arc<Drawing>>, uid: Option<u64>) {
+    let scale = s.hatch_scale_xy.take();
+    after_command_with_scale(s, before, uid, scale.as_ref());
+}
+
+pub(crate) struct HatchScaleXY {
+    pub before: Arc<Drawing>,
+    pub uid: u64,
+    pub matrix: cadcraft_geom::Mat3,
+    pub sources: std::collections::HashMap<Handle, EntityKind>,
+}
+
+pub(crate) fn after_command_with_scale(s: &mut crate::Session, before: Option<&Arc<Drawing>>, uid: Option<u64>, scale: Option<&HatchScaleXY>) {
     let Some(before) = before else { return };
     let mut notes = Vec::new();
     if let Ok(st) = s.state_mut()
@@ -436,7 +469,11 @@ pub fn after_command(s: &mut crate::Session, before: Option<&Arc<Drawing>>, uid:
         && !Arc::ptr_eq(before, &st.doc)
     {
         update(&mut st.doc, before);
-        notes = crate::cmd::hatch::refill_associative(&mut st.doc, before);
+        notes = if let Some(scale) = scale.filter(|scale| scale.uid == st.uid) {
+            crate::cmd::hatch::refill_scaled(&mut st.doc, before, scale)
+        } else {
+            crate::cmd::hatch::refill_associative(&mut st.doc, before)
+        };
     }
     notes.into_iter().for_each(|n| s.echo(n));
 }
