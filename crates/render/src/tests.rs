@@ -5037,7 +5037,7 @@ fn a_dim_tfill_measurement_pays_the_stored_text_style_before_measuring() {
     // The text is measured twice for its background and placed once by the traversal; each of the
     // three copies of the style's payload must be paid for.
     let per_copy = 65_536 - 16;
-    assert!(long_cost >= short_cost + 2 * per_copy, "the stored text's style is charged per copy: {long_cost} vs {short_cost}");
+    assert!(long_cost >= short_cost + 3 * per_copy, "the stored text's style is charged per copy: {long_cost} vs {short_cost}");
     assert!(points(&short_list) > 0 && points(&long_list) > 0, "the block text draws under both styles");
 
     let before = exact_starts();
