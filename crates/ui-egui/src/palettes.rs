@@ -17,6 +17,7 @@ mod layer_menu_tests;
 pub mod patterns;
 /// The QuickCalc palette.
 pub mod quickcalc;
+pub(crate) mod wire;
 
 type Tool = (Icon, &'static str, &'static str);
 
@@ -1414,6 +1415,24 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
         ui.painter().rect_filled(r.shrink2(vec2(6.0, 1.0)), 2.0, t.chrome_dark);
         ui.painter().text(pos2(r.left() + 12.0, r.center().y), egui::Align2::LEFT_CENTER, crate::i18n::t(title), crate::theme::small(), t.text_dim);
     };
+    // Wires (polylines or lines): their wire list data, first.
+    let is_wire = |h: &cadcraft_engine::doc::Handle| {
+        d.entity(*h).is_some_and(|e| matches!(e.kind, EntityKind::LwPolyline(_) | EntityKind::Line(_) | EntityKind::Polyline3d(_)))
+    };
+    let wires: Vec<cadcraft_engine::doc::Handle> = sel.iter().copied().filter(is_wire).collect();
+    let wire_set = if !wires.is_empty() && wires.len() == sel.len() { wire::section(app, ui, &wires, &group) } else { None };
+    // A connector point (in a block, or in the Block Editor): its name.
+    let mut connector_set: Option<Value> = None;
+    if let [h] = sel.as_slice()
+        && let Some(name) = d.entity(*h).and_then(|e| cadcraft_engine::connect::connector_name(e))
+    {
+        group(ui, "Connector");
+        prop_row(ui, "Name", |ui| {
+            if let Some(v) = wire::combo_field(ui, egui::Id::unique(("connector-name", h.hex())), &name, &[]) {
+                connector_set = Some(json!({ "handle": h.hex(), "name": v }));
+            }
+        });
+    }
     group(ui, "General");
     prop_row(ui, "Color", |ui| {
         let width = (ui.available_width() - 10.0).max(0.0);
@@ -1918,6 +1937,16 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
             *r = json!(app.session.angle_settings().unshown(v.to_radians()).to_degrees());
         }
         let _ = app.run("properties.set", p);
+    }
+    if let Some(p) = wire_set
+        && let Err(e) = app.run("wire.set", p)
+    {
+        app.session.echo(e);
+    }
+    if let Some(p) = connector_set
+        && let Err(e) = app.run("connector.set", p)
+    {
+        app.session.echo(e);
     }
     // A described row the engine couldn't take (a value out of range…) says so.
     if let Some(e) = edit

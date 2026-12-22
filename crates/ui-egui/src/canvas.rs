@@ -26,7 +26,7 @@ mod viewport;
 mod widgets;
 
 use area_fill::{AreaPreviewCache, area_preview_fill};
-use cursor::{crosshair_spot, draw_crosshair, draw_snap_marker, draw_tracking, effective_point, override_cursor};
+use cursor::{crosshair_spot, draw_crosshair, draw_snap_marker, draw_tracking, effective_point, override_cursor, tooltip};
 use cycle::{CycleList, cycle_badge, cycle_click, cycle_list, over_canvas_menu, shift_space_cycle};
 use draw::{
     CLIP_MARGIN, dashed_path, dashed_polygon, dashed_rect, draw_drag_gpu, draw_highlight_gpu, draw_list_gpu, list_mesh_key, selection_area_fill,
@@ -213,6 +213,16 @@ pub struct CanvasState {
     /// Tab was pressed over a snap marker: show the next candidate ([`SnapCycle`]).
     pub snap_tab: bool,
     pub snap_cycle: Option<SnapCycle>,
+    /// Table cells picked with the mouse ([`crate::table_cells`]).
+    pub cells: Option<crate::table_cells::CellSel>,
+    /// A drag across table cells is selecting them.
+    pub cell_drag: bool,
+    /// A press-and-drag selection window is open.
+    drag_window: bool,
+    /// Cells just copied, as text for the system clipboard (put there next frame).
+    pub cell_text: Option<String>,
+    /// A table grid line being dragged to a new column width or row height.
+    pub line_drag: Option<crate::table_cells::LineDrag>,
     /// The selection cycling list a click over overlapping objects opened (SELECTIONCYCLING 2).
     cycle: Option<CycleList>,
     /// Selection cycling's badge shows beside the cursor, and where it was last worked out.
@@ -634,7 +644,8 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
         draw_tracking(painter, &xf, &app.session.tracking.acquired, app.canvas.track.as_ref(), view.height * 4.0, app.session.input_ucs().rotation());
     }
     if let (Some(hit), Some(_)) = (app.canvas.snap, app.canvas.cursor) {
-        draw_snap_marker(painter, xf.to_screen(hit.point), &hit);
+        let label = if hit.mode == snap::mode::CONN { crate::connectors::snap_label(app, hit.point, view.height) } else { None };
+        draw_snap_marker(painter, xf.to_screen(hit.point), &hit, label.as_deref());
     }
     draw_tiles(app, ui, tiles);
     // UCS icon, ViewCube and viewport label.
@@ -665,6 +676,19 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
     if inside && !on_menu {
         // Hide the OS cursor under the drawn crosshair, unless assistive tech needs it (#39).
         ui.ctx().set_cursor_icon(if app.ui.system_cursor { egui::CursorIcon::Crosshair } else { egui::CursorIcon::None });
+        // Over a grid line of the picked cells' table (or dragging one): the resize pointer.
+        let line = app.canvas.line_drag.map(|d| d.line).or_else(|| {
+            (!app.session.prompting())
+                .then_some(hover_pos)
+                .flatten()
+                .and_then(|hp| crate::table_cells::line_at(app, xf.to_world(hp), app.session.settings.pickbox.max(1.0) / xf.scale))
+                .map(|(_, l)| l)
+        });
+        match line {
+            Some(crate::table_cells::GridLine::Col(_)) => ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn),
+            Some(crate::table_cells::GridLine::Row(_)) => ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeRow),
+            None => {}
+        }
         if let Some(hp) = hover_pos {
             // Use the painted sheet even in MSPACE, where the editing transform follows a
             // model viewport. The whole cursor takes one colour from its centre.
@@ -689,6 +713,12 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
     }
     // Over the crosshair, so the row under the pointer reads clearly.
     cycle_list(app, painter);
+    // A wire under the cursor shows its data (number, length, terminals, type, colour).
+    if let (Some(h), Some(hp)) = (app.canvas.hover, hover_pos)
+        && let Some(text) = crate::palettes::wire::tip(app, ui.ctx(), h)
+    {
+        tooltip(painter, hp + vec2(18.0, 18.0), &text);
+    }
     // No continuous repaint while hovering: input events repaint by themselves. Repainting every
     // frame kept a vsync swapchain's queue full (every frame waited behind queued ones) and would
     // spin the CPU with the low-latency present mode (`gpu::surface_config`).
@@ -774,6 +804,62 @@ struct DoubleClickContext<'a> {
     active_clip: &'a Option<cadcraft_render::clip::PolyClip>,
 }
 
+/// What [`table_drags`] needs of the canvas frame.
+struct TableDrag {
+    rect: Rect,
+    xf: Xf,
+    scale: f64,
+    raw_world: Option<Vec2>,
+    middle_down: bool,
+}
+
+/// Drags over a table: a grid line resizing its column or row, and cells being picked.
+fn table_drags(app: &mut CadApp, ui: &egui::Ui, resp: &egui::Response, frame: TableDrag) {
+    let TableDrag { rect, xf, scale, raw_world, middle_down } = frame;
+    // A drag that starts on a grid line of the picked cells' table resizes its column or row.
+    let cell_tol = app.session.settings.pickbox.max(1.0) / scale;
+    if resp.drag_started_by(egui::PointerButton::Primary)
+        && !middle_down
+        && !app.session.prompting()
+        && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+        && rect.contains(origin)
+        && grip_at(app, &xf, Some(origin)).is_none()
+    {
+        crate::table_cells::start_line_drag(app, xf.to_world(origin), cell_tol);
+    }
+    if let Some(d) = &mut app.canvas.line_drag {
+        if let Some(w) = raw_world {
+            d.at = match d.line {
+                crate::table_cells::GridLine::Col(_) => w.x,
+                crate::table_cells::GridLine::Row(_) => w.y,
+            };
+        }
+        if resp.drag_stopped_by(egui::PointerButton::Primary) || !ui.input(|i| i.pointer.primary_down()) {
+            crate::table_cells::end_line_drag(app);
+        }
+    }
+    // A drag that starts inside a table cell (no command running) selects cells instead.
+    if resp.drag_started_by(egui::PointerButton::Primary)
+        && app.canvas.line_drag.is_none()
+        && !middle_down
+        && !app.session.prompting()
+        && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+        && rect.contains(origin)
+        && grip_at(app, &xf, Some(origin)).is_none()
+        && crate::table_cells::click(app, xf.to_world(origin), cell_tol, false)
+    {
+        app.canvas.cell_drag = true;
+    }
+    if app.canvas.cell_drag {
+        if let Some(w) = raw_world {
+            crate::table_cells::drag_to(app, w);
+        }
+        if resp.drag_stopped_by(egui::PointerButton::Primary) || !ui.input(|i| i.pointer.primary_down()) {
+            app.canvas.cell_drag = false;
+        }
+    }
+}
+
 fn handle_double_click(app: &mut CadApp, ctx: DoubleClickContext<'_>) -> Option<bool> {
     let DoubleClickContext { inside, double, hover, xf, xf_paper, scale, active_viewport, active_clip } = ctx;
     if inside
@@ -803,7 +889,8 @@ fn handle_double_click(app: &mut CadApp, ctx: DoubleClickContext<'_>) -> Option<
             return None;
         }
     }
-    // Double-click text to edit it, as in AutoCAD: TEXTEDIT with that object already picked.
+    // Double-click text to edit it, as in AutoCAD: TEXTEDIT with that object already picked (a
+    // table cell: TABLEDIT on that cell).
     if inside
         && double
         && app.session.running.is_none()
@@ -1187,8 +1274,57 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
             crate::dyngrips::click(app, g);
         } else if let Some(g) = grip_at(app, &xf, hover_pos) {
             click_grip(app, g, mods.shift);
+        } else if crate::table_cells::line_at(app, raw_world.unwrap_or(p), app.session.settings.pickbox.max(1.0) / scale).is_some() {
+            // A press on a grid line of the picked cells' table: dragging it resizes.
+        } else if crate::table_cells::click(app, raw_world.unwrap_or(p), app.session.settings.pickbox.max(1.0) / scale, mods.shift) {
+            // A click inside a table cell selects the cell.
         } else if let Err(e) = app.session.idle_click(raw_world.unwrap_or(p), mods.shift) {
             app.session.echo(e.to_string());
+        }
+    }
+    // Press-and-drag selection window (PICKDRAG = 2; click-click still works): a drag
+    // that starts while objects are being selected opens a window where the button went down,
+    // and letting go closes it. Drags on grips and drags while drawing are left alone.
+    // Dragging a grip (no command running): the grip edit starts when the drag does, and letting
+    // go places the point as a click would (above, at point prompts), so a grip can be dragged as
+    // well as clicked, then clicked again.
+    if resp.drag_started_by(egui::PointerButton::Primary)
+        && !middle_down
+        && !app.session.prompting()
+        && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+        && rect.contains(origin)
+        && let Some(g) = grip_at(app, &xf, Some(origin))
+    {
+        click_grip(app, g, false);
+    }
+    table_drags(app, ui, &resp, TableDrag { rect, xf, scale, raw_world, middle_down });
+    if !app.session.settings.pickdrag {
+        app.canvas.drag_window = false;
+    }
+    if app.session.settings.pickdrag
+        && resp.drag_started_by(egui::PointerButton::Primary)
+        && !app.canvas.cell_drag
+        && app.canvas.line_drag.is_none()
+        && !middle_down
+        && app.canvas.cycle.is_none()
+        && app.session.pending_window.is_none()
+        && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+        && rect.contains(origin)
+        && grip_at(app, &xf, Some(origin)).is_none()
+        && crate::dyngrips::at(app, &xf, Some(origin)).is_none()
+    {
+        app.canvas.drag_window = app.session.begin_window(xf.to_world(origin));
+    }
+    if app.canvas.drag_window && resp.drag_stopped_by(egui::PointerButton::Primary) {
+        app.canvas.drag_window = false;
+        if app.session.pending_window.is_some()
+            && let Some(end) = ui.input(|i| i.pointer.interact_pos())
+        {
+            let end = xf.to_world(end);
+            let done = if app.session.prompting() { app.session.input(Input::Point(end)) } else { app.session.idle_click(end, mods.shift) };
+            if let Err(e) = done {
+                app.session.echo(e.to_string());
+            }
         }
     }
     // A quick right-click is Enter (the classic CAD default): it enters what was typed, ends the
@@ -1521,13 +1657,13 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
             }
         }
     }
+    crate::connectors::draw(app, painter, &xf, rect);
     draw_selection_grips(app, painter, &xf, rect, hover_pos, t);
     // Do not retain AREA validation across separate commands. The exact
     // coordinates in the cache key also cover Undo and changed selections.
     if app.session.active_command_id() != Some("area") {
         app.canvas.area_preview_cache.clear();
     }
-
     // Rubber band preview of the active command.
     // `xf` is the space being edited: paper space, or model space inside the active viewport.
     // While the Array window is open the pointer is over it, so fall back to the last canvas
@@ -1559,6 +1695,10 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
             draw_list(painter, &xf, &list, bg, false);
         }
     }
+    // Selected table cells.
+    crate::table_cells::validate(app);
+    crate::table_cells::paint(app, painter, &xf);
+    crate::table_cells::paint_line_drag(app, painter, &xf);
     // After the reLative option of SCALE, grip SCALE or MOCORO's Scale, the factor prompt marks the
     // distance from the base point that gives a factor of 1.
     if let Some(p) = app.session.current_prompt()

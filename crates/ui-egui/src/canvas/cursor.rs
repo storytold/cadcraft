@@ -1,6 +1,6 @@
 use super::{CadApp, Color32, Pos2, Rect, Shape, SnapCycle, SnapHit, Stroke, Tokens, Vec2, Xf, pos2, snap, vec2};
 
-pub(super) fn draw_snap_marker(p: &egui::Painter, at: Pos2, hit: &SnapHit) {
+pub(super) fn draw_snap_marker(p: &egui::Painter, at: Pos2, hit: &SnapHit, label: Option<&str>) {
     let t = Tokens::get();
     let s = crate::theme::snap_marker_half();
     let st = Stroke::new(2.0, t.snap);
@@ -38,6 +38,10 @@ pub(super) fn draw_snap_marker(p: &egui::Painter, at: Pos2, hit: &SnapHit) {
             p.line_segment([at + vec2(-s, -s), at + vec2(s, s)], st);
             p.line_segment([at + vec2(s, -s), at + vec2(-s, s)], st);
         }
+        mode::CONN => {
+            p.circle_stroke(at, s, st);
+            p.circle_filled(at, s * 0.4, t.snap);
+        }
         mode::INS => {
             p.line(
                 vec![
@@ -56,8 +60,8 @@ pub(super) fn draw_snap_marker(p: &egui::Painter, at: Pos2, hit: &SnapHit) {
             p.line(vec![at + vec2(-s, -s), at + vec2(s, -s), at + vec2(-s, s), at + vec2(s, s), at + vec2(-s, -s)], st);
         }
     }
-    p.text(at + vec2(12.0, 12.0), egui::Align2::LEFT_TOP, crate::i18n::t(hit.name), crate::theme::small(), Color32::BLACK);
-    let galley = p.layout_no_wrap(crate::i18n::t(hit.name).to_string(), crate::theme::small(), Color32::BLACK);
+    let text = label.map_or_else(|| crate::i18n::t(hit.name).to_string(), str::to_string);
+    let galley = p.layout_no_wrap(text, crate::theme::small(), Color32::BLACK);
     let r = Rect::from_min_size(at + vec2(10.0, 10.0), galley.size() + vec2(6.0, 2.0));
     p.rect_filled(r, 2.0, Color32::from_rgb(0xff, 0xff, 0xe1));
     p.galley(r.min + vec2(3.0, 1.0), galley, Color32::BLACK);
@@ -177,7 +181,7 @@ pub(super) fn crosshair_spot(app: &CadApp, xf: &Xf, hover: Pos2, paper: Option<R
     (at, ink)
 }
 
-fn tooltip(p: &egui::Painter, at: Pos2, text: &str) {
+pub(super) fn tooltip(p: &egui::Painter, at: Pos2, text: &str) {
     let galley = p.layout_no_wrap(text.to_string(), crate::theme::small(), Color32::from_rgb(0x20, 0x20, 0x20));
     let r = Rect::from_min_size(at, galley.size() + vec2(8.0, 4.0));
     p.rect_filled(r, 2.0, Color32::from_rgb(0xf4, 0xf4, 0xf4));

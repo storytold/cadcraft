@@ -26,6 +26,10 @@ pub struct LastUsed {
     pub mleader: MLeaderOptions,
     /// MLEADER's block content name (Options > Content type > Block).
     pub mleader_block: String,
+    /// REPORT's report definition file.
+    pub report_file: String,
+    /// TABLETEMPLATE's table template file.
+    pub template_file: String,
     /// BREAKLINE's Block, Size and Extension.
     pub breakline: cmd::BreaklineOptions,
     /// -ARRAY's type: Polar instead of Rectangular.
@@ -47,6 +51,8 @@ impl Default for LastUsed {
             matchprop: cmd::MatchProps::default(),
             mleader: MLeaderOptions::default(),
             mleader_block: String::new(),
+            report_file: String::new(),
+            template_file: String::new(),
             breakline: cmd::BreaklineOptions::default(),
             classic_array_polar: false,
             rectang: RectangModes::default(),

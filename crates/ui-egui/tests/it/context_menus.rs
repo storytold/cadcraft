@@ -159,11 +159,11 @@ fn selection_menu_has_the_object_types_edit_commands() {
     several.run("text", json!({ "at": [0, 4], "text": "ho" })).unwrap();
     select_all(&mut several);
     assert!(ids(&[context_menu::object_entries(&several)]).iter().any(|i| i == "textedit"));
-    // Polyline Edit, not the command's bare "Polyline" label.
+    // Polyline Edit, not the command's bare "Polyline" label; a polyline can be a wire.
     let mut pline = app();
     pline.run("pline", json!({ "vertices": [[0, 0], [10, 0]] })).unwrap();
     select_all(&mut pline);
-    assert_eq!(labels(&[context_menu::object_entries(&pline)]), ["Polyline Edit"]);
+    assert_eq!(labels(&[context_menu::object_entries(&pline)]), ["Polyline Edit", "Wire Data...", "Number Wires"]);
 }
 
 #[test]

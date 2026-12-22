@@ -820,7 +820,7 @@ impl Interactive for WblockPickM {
     }
 }
 
-mod insert_file;
+pub(crate) mod insert_file;
 pub(crate) mod library;
 pub(crate) mod xref;
 

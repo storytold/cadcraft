@@ -213,6 +213,15 @@ pub struct TableCell {
     /// `None`: its cell style's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_height: Option<f64>,
+    /// A block shown in the cell instead of its text (TINSERT).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<crate::CellBlock>,
+    /// The cell's own borders, over its cell style's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edges: Option<crate::CellEdges>,
+    /// The cell's own alignment, margins and text rotation, over its cell style's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<crate::CellLook>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -241,6 +250,18 @@ pub struct Table {
     /// The CSV file the cells come from (DATALINK).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_link: Option<crate::DataLink>,
+    /// The report the data rows come from (REPORT).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<crate::TableReport>,
+    /// The template the table was laid out by (TABLETEMPLATE).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<crate::TableTemplateLink>,
+    /// How rows grow to fit their text.
+    #[serde(default, skip_serializing_if = "crate::RowGrow::is_free")]
+    pub row_grow: crate::RowGrow,
+    /// The heights the rows were given, when some grew for their text; empty: as drawn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub row_min: Vec<f64>,
     /// What another program's file held for this table beyond the model, kept while the table is
     /// unchanged ([`Table::kept_for`]) so that saving writes it back as read (#4178).
     #[serde(skip)]
@@ -292,6 +313,10 @@ impl Table {
             && self.row_styles == other.row_styles
             && self.breaks == other.breaks
             && self.data_link == other.data_link
+            && self.report == other.report
+            && self.template == other.template
+            && self.row_grow == other.row_grow
+            && self.row_min == other.row_min
     }
 
     /// What was kept of this table's file, while the table is unchanged since it was read, lies on

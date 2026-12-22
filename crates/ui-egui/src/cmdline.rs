@@ -38,6 +38,11 @@ pub struct CmdLine {
     pub option_rows: Vec<(Rect, String)>,
     /// Where the Dynamic Input tooltip stays while the options menu is open.
     pub options_anchor: Option<Pos2>,
+    /// The files a file prompt lists and completes on Tab.
+    pub files: Option<crate::file_prompt::FileList>,
+    /// The AutoComplete row the arrows or Tab moved to: (what was typed, row, the text Tab put
+    /// in the command line, if it did).
+    sug: Option<(String, usize, Option<String>)>,
     /// The IME's composition (pre-edit) text: shown after the buffer while composing, never saved.
     pub preedit: String,
     /// The command line's editing rectangle and caret (screen) from the last frame, for the IME's
@@ -48,6 +53,76 @@ pub struct CmdLine {
     ime_generation: u64,
     /// Whether the command line published an IME context last frame.
     ime_on: bool,
+}
+
+/// What the AutoComplete list is for: what was typed, also after Tab put a command name in.
+fn sug_prefix(c: &CmdLine) -> String {
+    match &c.sug {
+        Some((typed, _, Some(put))) if *put == c.buffer => typed.clone(),
+        _ => c.buffer.clone(),
+    }
+}
+
+/// The highlighted AutoComplete row: the first unless the arrows or Tab moved it.
+fn sug_index(c: &CmdLine) -> usize {
+    match &c.sug {
+        Some((typed, i, put)) if put.as_deref() == Some(c.buffer.as_str()) || (put.is_none() && *typed == c.buffer) => *i,
+        _ => 0,
+    }
+}
+
+/// Move the AutoComplete highlight by `step` (wrapping); `false` when no list shows. With `put`,
+/// the row's command name goes in the command line (Tab), as AutoCAD cycles through them.
+fn sug_step(app: &mut CadApp, step: isize, put: bool) -> bool {
+    if app.session.prompting() {
+        return false;
+    }
+    let typed = sug_prefix(&app.cmd);
+    let list = suggestions_in(&app.session, &typed);
+    if list.is_empty() {
+        return false;
+    }
+    // Whether the highlight was already moved for this typing, and whether by the arrows.
+    let buffer = app.cmd.buffer.as_str();
+    let current = app.cmd.sug.as_ref().is_some_and(|(t, _, p)| *t == typed && (p.as_deref() == Some(buffer) || (p.is_none() && t == buffer)));
+    let by_arrows = current && app.cmd.sug.as_ref().is_some_and(|s| s.2.is_none());
+    let at = sug_index(&app.cmd);
+    let i = match (put, current) {
+        // The first Tab puts the first row in; Tab after the arrows, the highlighted one.
+        (true, false) => 0,
+        (true, true) if by_arrows => at,
+        _ => (at as isize + step).rem_euclid(list.len() as isize) as usize,
+    };
+    let shown = if put {
+        // The name as listed: the alias of "RPT (REPORT)", else the command.
+        list.get(i).map(|s| s.display.split(" (").next().unwrap_or(&s.display).to_string())
+    } else {
+        app.cmd.sug.as_ref().and_then(|s| s.2.clone()).filter(|p| *p == app.cmd.buffer)
+    };
+    if let Some(t) = &shown
+        && put
+    {
+        app.cmd.buffer = t.clone();
+    }
+    app.cmd.sug = Some((typed, i, shown));
+    true
+}
+
+/// The command Enter starts from the AutoComplete list: the highlighted row once the arrows or
+/// Tab moved to it, or the first row when what was typed is no command (`rp` → RPT), as AutoCAD
+/// does. `None`: the typed text goes as it is.
+fn sug_choice(app: &CadApp) -> Option<String> {
+    if app.session.prompting() {
+        return None;
+    }
+    let list = suggestions_in(&app.session, &sug_prefix(&app.cmd));
+    let moved = app.cmd.sug.as_ref().is_some_and(|(typed, _, put)| put.as_deref() == Some(app.cmd.buffer.as_str()) || *typed == app.cmd.buffer);
+    if moved {
+        return list.get(sug_index(&app.cmd)).map(|s| s.id.to_ascii_lowercase());
+    }
+    let typed = app.cmd.buffer.trim().to_ascii_lowercase();
+    let known = cadcraft_engine::cmd::find_command(&cadcraft_engine::cmd::resolve_alias(&typed)).is_some();
+    if known { None } else { list.first().map(|s| s.id.to_ascii_lowercase()) }
 }
 
 /// The most history lines the command line shows above its bar.
@@ -102,6 +177,10 @@ fn tab(app: &mut CadApp) {
     }
     // Grip dimensional input: Tab locks the typed value and moves to the next field.
     if crate::grip_dyn::tab(app) {
+        return;
+    }
+    // A file prompt: Tab completes the file name.
+    if crate::file_prompt::tab(app) {
         return;
     }
     // The scale factor box is the only box: Tab types no separator and completes no command name
@@ -509,6 +588,7 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
                 Key::Escape => {
                     let reaches = esc_reaches_open(app, ctx);
                     escape_with(app, reaches);
+                    app.canvas.cells = None;
                 }
                 Key::Backspace => {
                     let press = KeyPress { repeat, plain: !(modifiers.alt || modifiers.ctrl || modifiers.command) };
@@ -534,6 +614,8 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
                         app.cmd.suggestion = Some((app.cmd.buffer.clone(), (index + step) % count));
                     }
                 }
+                // With the AutoComplete list showing, the arrows move through it.
+                Key::ArrowUp if !modifiers.any() && app.cmd.history_pos.is_none() && sug_step(app, -1, false) => {}
                 Key::ArrowUp if !modifiers.any() && !app.cmd.history.is_empty() => {
                     let n = app.cmd.history.len();
                     let pos = app.cmd.history_pos.map(|p| p.saturating_sub(1)).unwrap_or(n - 1);
@@ -543,6 +625,7 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
                 }
                 Key::ArrowDown if !modifiers.any() => {
                     if !options_key(app, 1)
+                        && !(app.cmd.history_pos.is_none() && sug_step(app, 1, false))
                         && let Some(p) = app.cmd.history_pos
                     {
                         let np = p + 1;
@@ -558,7 +641,12 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
                 }
                 Key::Tab => tab(app),
                 Key::Delete if app.cmd.buffer.is_empty() && !app.session.prompting() => {
-                    let _ = app.run("erase.selection", serde_json::json!({}));
+                    // Picked table cells lose their content; otherwise the selection is erased.
+                    if app.canvas.cells.is_some() {
+                        crate::table_cells::act(app, "delete");
+                    } else {
+                        let _ = app.run("erase.selection", serde_json::json!({}));
+                    }
                 }
                 _ => {}
             },
@@ -1373,11 +1461,50 @@ mod autocomplete_tests {
     }
 
     #[test]
-    fn tab_autocompletes_alias_to_resolved_command() {
+    fn tab_cycles_through_the_listed_names() {
         let mut app = CadApp::new(cadcraft_engine::Session::empty(), crate::Services::default());
         app.cmd.buffer = "rec".to_string();
         tab(&mut app);
-        assert_eq!(app.cmd.buffer, "RECTANG");
+        assert_eq!(app.cmd.buffer, "REC");
+        tab(&mut app);
+        assert_eq!(app.cmd.buffer, "RECOVER");
+        // The list stays the one for what was typed.
+        assert_eq!(suggestions_in(&app.session, &sug_prefix(&app.cmd))[0].id, "RECTANG");
+        assert_eq!(sug_choice(&app).as_deref(), Some("recover"));
+        // Down, then Tab: the highlighted row goes in.
+        app.cmd.sug = None;
+        app.cmd.buffer = "rec".into();
+        sug_step(&mut app, 1, false);
+        tab(&mut app);
+        assert_eq!(app.cmd.buffer, "RECOVER");
+    }
+
+    #[test]
+    fn arrows_pick_a_row_and_enter_starts_it() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.cmd.buffer = "rp".to_string();
+        let list = suggestions_in(&app.session, "rp");
+        assert_eq!(list[0].id, "REPORT");
+        // A partly typed name: Enter means the first row.
+        assert_eq!(sug_choice(&app).as_deref(), Some("report"));
+        assert!(sug_step(&mut app, 1, false));
+        assert_eq!(app.cmd.buffer, "rp", "the arrows leave the typing alone");
+        assert_eq!(sug_choice(&app).as_deref(), Some(list[1].id.to_ascii_lowercase().as_str()));
+        assert!(sug_step(&mut app, -1, false));
+        assert_eq!(sug_index(&app.cmd), 0);
+        assert!(sug_step(&mut app, -1, false));
+        assert_eq!(sug_index(&app.cmd), list.len() - 1, "wraps");
+        // A known alias or command runs as typed.
+        app.cmd.sug = None;
+        app.cmd.buffer = "l".into();
+        assert_eq!(sug_choice(&app), None);
+        submit(&mut app);
+        assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("line"));
+        // Enter on "rp" starts REPORT.
+        app.session.cancel();
+        app.cmd.buffer = "rp".into();
+        submit(&mut app);
+        assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("report"));
     }
 
     fn key(key: Key, modifiers: egui::Modifiers) -> egui::Event {

@@ -440,6 +440,10 @@
 	Insert tab	Вставити табуляцію
 	Insert this block	Вставити цей блок
 	Insert Table Formula	Вставити формулу в таблицю
+	Insert Block in Table Cell	Вставити блок у комірку таблиці
+	Format Table Cells	Форматувати комірки таблиці
+	Table Column Width and Row Height	Ширина стовпця і висота рядка таблиці
+	Set Table Cell Borders	Задати межі комірок таблиці
 	Insertion	Точка вставлення
 	Insertion X	Вставлення X
 	Insertion Y	Вставлення Y
@@ -1230,6 +1234,46 @@
 	−Bin	−двійк.
 	−LOC	−рядків
 	⌘↩ to finish	⌘↩ для завершення
+# Table cells picked with the mouse: the right-click menu.
+	Alignment	Вирівнювання
+	Top Left	Угорі ліворуч
+	Top Center	Угорі по центру
+	Top Right	Угорі праворуч
+	Middle Left	Посередині ліворуч
+	Middle Center	Посередині по центру
+	Middle Right	Посередині праворуч
+	Bottom Left	Унизу ліворуч
+	Bottom Center	Унизу по центру
+	Bottom Right	Унизу праворуч
+	Borders	Межі
+	Text Rotation	Поворот тексту
+	Vertical, Upwards	Вертикально, знизу вгору
+	Vertical, Downwards	Вертикально, згори вниз
+	Remove Formatting	Скинути форматування
+	Edit Text	Редагувати текст
+	Insert Block...	Вставити блок...
+	Delete Content	Видалити вміст
+	Insert Above	Вставити вище
+	Insert Below	Вставити нижче
+	Delete Rows	Видалити рядки
+	Insert Left	Вставити ліворуч
+	Insert Right	Вставити праворуч
+	Delete Columns	Видалити стовпці
+	Rows	Рядки
+	Columns	Стовпці
+	All Borders	Усі межі
+	Outside Borders	Зовнішні межі
+	Inside Borders	Внутрішні межі
+	Inside Horizontal	Внутрішні горизонтальні
+	Inside Vertical	Внутрішні вертикальні
+	Top Border	Верхня межа
+	Bottom Border	Нижня межа
+	Left Border	Ліва межа
+	Right Border	Права межа
+	Hidden	Приховано
+	As the Cell Style	Як у стилі комірки
+	Column Width and Row Height...	Ширина стовпців і висота рядків...
+	Other...	Інша...
 @plural	{n} commit	{n} коміт|{n} коміти|{n} комітів
 @plural	{n} contributor	{n} учасник|{n} учасники|{n} учасників
 	Drawing as bytes	Креслення як байти
@@ -1359,6 +1403,74 @@
 	Justify	За шириною
 	Text color	Колір тексту
 	Click the ruler to add a tab stop, right-click to remove one	Натисніть на лінійку, щоб додати табуляцію; права кнопка видаляє її
+	Freely	Вільно
+	In Steps of 8	Кратно 8
+	In Steps of...	Кратно кроку...
+	Fixed Height	Фіксована висота
+	Rows Grow for Text	Зростання рядків під текст
+	Copy Table Cells	Копіювати комірки таблиці
+	Paste Table Cells	Вставити комірки таблиці
+	Clear Table Cells	Очистити комірки таблиці
+# Report tables (REPORT, REPORTUPDATE).
+	Report Table...	Таблиця-звіт...
+	Update Report Tables	Оновити таблиці-звіти
+	Update Report	Оновити звіт
+	Enter report file name	Введіть ім’я файлу звіту
+	Select objects to report on <All>	Виберіть об’єкти для звіту <Усі>
+	Select report tables to update <All>	Виберіть таблиці-звіти для оновлення <Усі>
+	Report definition	Опис звіту
+	Browse...	Огляд...
+# Table templates (TABLETEMPLATE).
+	Table from Template...	Таблиця за шаблоном...
+	Apply Table Template...	Застосувати шаблон таблиці...
+	Enter table template file	Введіть ім’я файлу шаблону таблиці
+	Table template	Шаблон таблиці
+	No files in the usual folders: browse for one.	У звичних теках файлів немає: виберіть через «Огляд...».
+	Select objects to report on	Виберіть об’єкти для звіту
+# The in-place text editor on a table cell.
+	Stack	Стос (дріб)
+	Enter or Tab: next cell, Alt+Enter: new line, Esc: done	Enter або Tab — наступна комірка, Alt+Enter — новий рядок, Esc — готово
+	Fraction:	Дріб:
+	Upper text	Верхній текст
+	Lower text	Нижній текст
+	Horizontal bar	Горизонтальна риска
+	Diagonal bar	Коса риска
+	No bar (tolerance)	Без риски (допуск)
+# TABLEBREAK.
+	Table Breaks...	Розбиття таблиці...
+	Enter maximum part height or	Введіть найбільшу висоту частини або
+	Enter height of the first part	Введіть висоту першої частини
+# Wires (WIRE, WIRENUM, the Properties palette's Wire section).
+	Wires	Дроти
+	Wire Data...	Дані дроту...
+	Set Wire Data	Задати дані дроту
+	Wire Data	Дані дроту
+	Wire Data Choices	Списки даних дроту
+	Number Wires	Нумерація дротів
+	Wire	Дріт
+	Terminal 1	Наконечник 1
+	Terminal 2	Наконечник 2
+	Number	Номер
+	Select wires	Виберіть дроти
+	Enter wire length or	Введіть довжину дроту або
+	Enter terminal at the start	Введіть наконечник на початку
+	Enter terminal at the end	Введіть наконечник у кінці
+	Enter wire number	Введіть номер дроту
+	Enter wire type	Введіть тип дроту
+	Enter wire color	Введіть колір дроту
+	Enter first wire number	Введіть перший номер дроту
+	Select wire	Виберіть дріт
+	Sections	Ділянки
+	+ Section	+ ділянка
+	− Section	− ділянка
+	More than two terminals: a chain of sections	Більше двох наконечників: ланцюжок ділянок
+# Connectors (CONNECTOR, the wire ends attached to them).
+	Connector	З'єднувач
+	Set Connector	Задати з'єднувач
+	List Connectors	Список з'єднувачів
+	Specify connector point	Вкажіть точку з'єднувача
+	Enter connector name	Введіть ім'я з'єднувача
+	End	Кінець
 	Who Has	Хто відкрив креслення
 	3 Point	3 точки
 	New UCS	Нова СКК

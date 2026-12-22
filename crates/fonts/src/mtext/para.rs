@@ -442,6 +442,10 @@ struct LineBuilder<'a> {
     paragraph: usize,
     pending_space: Option<usize>,
     last_format: usize,
+    /// Width of the spaces beyond the first of a run, and of those that start a paragraph's first
+    /// line (a soft-wrapped line drops them).
+    extra: f64,
+    soft_wrapped: bool,
 }
 
 impl<'a> LineBuilder<'a> {
@@ -458,6 +462,8 @@ impl<'a> LineBuilder<'a> {
             paragraph: 0,
             pending_space: None,
             last_format: 0,
+            extra: 0.0,
+            soft_wrapped: false,
         }
     }
 
@@ -476,13 +482,20 @@ impl<'a> LineBuilder<'a> {
     fn push_atom(&mut self, atom: &Atom) {
         match atom {
             Atom::Space(format) => {
+                let width = crate::space_width(&self.format(*format).font, self.format(*format).height, self.format(*format).wf);
                 if !self.line.items.is_empty() || self.pending_space.is_some() {
+                    if self.pending_space.is_some() {
+                        self.extra += width;
+                    }
                     self.pending_space = Some(*format);
+                } else if !self.soft_wrapped {
+                    self.extra += width;
                 }
                 self.last_format = *format;
             }
             Atom::Para(format) => {
                 self.pending_space = None;
+                self.extra = 0.0;
                 let next_start = self.first_start(self.paragraph + 1);
                 self.last_format = *format;
                 self.finish(true, next_start);
@@ -503,6 +516,7 @@ impl<'a> LineBuilder<'a> {
         }
         self.line.para = self.paragraph;
         self.line.para_end = paragraph_end;
+        self.soft_wrapped = !paragraph_end;
         let next = PLine { width: next_start, ..Default::default() };
         self.lines.push(std::mem::replace(&mut self.line, next));
     }
@@ -519,6 +533,7 @@ impl<'a> LineBuilder<'a> {
 
     fn push_tab(&mut self, parts: &[Part], index: usize) {
         self.pending_space = None;
+        self.extra = 0.0;
         let (available, left) = {
             let props = self.paragraphs.props(self.paragraph);
             (self.available_width(props), props.left.max(0.0))
@@ -579,15 +594,18 @@ impl<'a> LineBuilder<'a> {
     fn place(&mut self, index: usize, segments: &[(Seg, usize)]) {
         let word_width = self.word_width(segments);
         let before = self.line.items.last().map(|item| &item.seg);
-        let space_width =
-            if index == 0 { self.pending_space.map(|format| space_width_in(self.format(format), before, segments)).unwrap_or(0.0) } else { 0.0 };
+        let space_width = if index == 0 {
+            self.pending_space.map(|format| space_width_in(self.format(format), before, segments)).unwrap_or(0.0) + self.extra
+        } else {
+            0.0
+        };
         let (available, left) = {
             let props = self.paragraphs.props(self.paragraph);
             (self.available_width(props), props.left.max(0.0))
         };
         if self.width > 0.0 && !self.line.items.is_empty() && self.line.width + self.line.trail + space_width + word_width > available + 1e-9 {
             self.finish(false, left);
-        } else if index == 0 && (!self.line.items.is_empty() || self.pending_space.is_some()) {
+        } else if index == 0 && (!self.line.items.is_empty() || self.pending_space.is_some() || self.extra > 0.0) {
             self.settle();
             self.line.width += space_width;
             if self.pending_space.is_some() {
@@ -596,6 +614,7 @@ impl<'a> LineBuilder<'a> {
             }
         }
         self.pending_space = None;
+        self.extra = 0.0;
         for (segment, format) in segments {
             self.settle();
             let segment_width = seg_width(segment, self.format(*format));

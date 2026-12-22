@@ -1446,6 +1446,27 @@
 	Save Layout as Template	将布局另存为样板
 	Set Dynamic Property	设置动态特性
 	Units	单位
+# Tables, wires and connectors.
+	Clear Table Cells	清除表格单元格
+	Connector	连接器
+	Copy Table Cells	复制表格单元格
+	Format Table Cells	设置表格单元格格式
+	Insert Block in Table Cell	在表格单元格中插入块
+	List Connectors	列出连接器
+	Number Wires	为导线编号
+	Paste Table Cells	粘贴表格单元格
+	Report Table...	报表表格...
+	Set Connector	设置连接器
+	Set Table Cell Borders	设置表格单元格边框
+	Set Wire Data	设置导线数据
+	Table Breaks...	表格断开...
+	Table Column Width and Row Height	表格列宽和行高
+	Table from Template...	从模板创建表格...
+	Update Report Tables	更新报表表格
+	Wire Data	导线数据
+	Wire Data Choices	导线数据选项
+	Wire Data...	导线数据...
+	Wires	导线
 	Find All	查找全部
 	Find what:	查找内容：
 	Match case	区分大小写

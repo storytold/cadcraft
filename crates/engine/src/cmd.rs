@@ -7,6 +7,7 @@ mod array;
 mod audit;
 pub(crate) mod blocks;
 pub mod clipboard;
+mod connector;
 pub mod constraints;
 mod dimstyle_cli;
 mod dimstyles;
@@ -53,6 +54,7 @@ mod selecttools;
 mod settings;
 mod spline_opts;
 pub mod table;
+pub use table::table_file_kind;
 mod text_justify;
 mod textstyle_cli;
 mod tolerance;
@@ -63,6 +65,7 @@ pub use txt2mtxt::Txt2MtxtOptions;
 mod ucs;
 mod utility;
 mod view;
+pub mod wire;
 
 pub mod curves;
 pub mod helpers;
@@ -233,6 +236,8 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(text_justify::specs());
         v.extend(constraints::specs());
         v.extend(lisp::specs());
+        v.extend(wire::specs());
+        v.extend(connector::specs());
         v
     })
 }

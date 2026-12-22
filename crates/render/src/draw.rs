@@ -248,7 +248,7 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
         }
         EntityKind::Wipeout(w) => draw_wipeout(b, ctx, w, rgb, lw),
         EntityKind::Image(i) => draw_image(b, ctx, i, rgb, lw),
-        EntityKind::Table(t) => table(b, ctx, t, rgb, lw),
+        EntityKind::Table(t) => table(b, ctx, e, t, rgb, lw, own),
         EntityKind::Tolerance(t) => tolerance::draw(b, ctx, e, t, lw, tol),
         EntityKind::Leader(l) => {
             let pts: Vec<Vec2> = l.vertices.iter().map(|v| v.xy()).collect();
@@ -633,8 +633,8 @@ pub(crate) fn stroke_with(b: &mut Builder, ctx: &Ctx, rgb: Ink, lw: f32, lt: Opt
     }
 }
 
-fn table(b: &mut Builder, ctx: &Ctx, t: &cadcraft_doc::Table, rgb: Ink, lw: f32) {
-    table::draw(b, ctx, t, rgb, lw);
+fn table(b: &mut Builder, ctx: &Ctx, e: &Entity, t: &cadcraft_doc::Table, rgb: Ink, lw: f32, own: u8) {
+    table::draw(b, ctx, e, t, rgb, lw, own);
 }
 
 /// The arrowhead a leader draws at its first vertex and its size, from the leader's dimension

@@ -4,6 +4,7 @@ use super::{
     Arc, Bounds2, Drag, Drawing, EngineError, Entity, Handle, Input, Origin, PendingWindow, Prompt, Result, Running, Session, Snapshot, Step, Value,
     Vec2, Vec3, assoc, cmd, find_command, guard, pointmod, select, snap, sysvars,
 };
+use crate::connect;
 
 impl Session {
     // ---------------- interactive commands ----------------
@@ -698,6 +699,7 @@ impl Session {
         cmd::groups::after_command(self, before);
         cmd::constraints::after_command(self, before, ok);
         assoc::after_command(self, before, uid);
+        connect::after_command(self, before, uid);
     }
 
     fn resume_suspended(&mut self) {

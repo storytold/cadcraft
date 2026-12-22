@@ -117,9 +117,9 @@ pub(crate) fn table_block_entities(d: &Drawing, t: &Table, layer: &str) -> Vec<E
                 kind: EntityKind::MText(MText {
                     insert: cell.at.to3(0.0),
                     height: cell.height,
-                    width: 0.0,
+                    width: cell.width,
                     attach: cell.attach,
-                    rotation: 0.0,
+                    rotation: cell.rotation,
                     style,
                     contents: cell.text.clone(),
                     line_spacing: 1.0,
@@ -131,6 +131,32 @@ pub(crate) fn table_block_entities(d: &Drawing, t: &Table, layer: &str) -> Vec<E
         }
     }
     out.extend(texts);
+    out.extend(g.blocks.iter().flat_map(|b| cell_block_entities(d, &b.block, &c)));
+    out
+}
+
+/// A cell's block in a table's `*T` block: a block reference, or for a dynamic block shown in a
+/// visibility state, copies of the objects the state shows and its attributes as text (a plain
+/// reference would show the block's default state).
+fn cell_block_entities(d: &Drawing, b: &cadcraft_doc::PlacedCellBlock, c: &Common) -> Vec<Entity> {
+    if b.visibility.controlled.is_empty() {
+        return vec![Entity { handle: Handle(0), common: c.clone(), kind: EntityKind::Insert(b.insert.clone()) }];
+    }
+    let Some(blk) = d.block(&b.insert.block) else { return Vec::new() };
+    let m = b.insert.transform(blk.base.xy());
+    let mut out = Vec::new();
+    for be in blk.entities.iter() {
+        if matches!(be.kind, EntityKind::AttDef(_)) || !b.visibility.shows(be) {
+            continue;
+        }
+        let mut kind = be.kind.clone();
+        kind.transform(&m);
+        let layer = if be.common.layer == "0" { c.layer.clone() } else { be.common.layer.clone() };
+        out.push(Entity { handle: Handle(0), common: Common { layer, visible: true, ..be.common.clone() }, kind });
+    }
+    for a in b.insert.attribs.iter().filter(|a| !a.invisible && !a.text.value.trim().is_empty()) {
+        out.push(Entity { handle: Handle(0), common: c.clone(), kind: EntityKind::Text(a.text.clone()) });
+    }
     out
 }
 

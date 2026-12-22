@@ -230,6 +230,15 @@ fn services() -> Services {
         // PDFIMPORT: PDF files first.
         pick_pdf: Some(Box::new(|| file_dialog(&Pick::Pdf).pick_file().map(|p| p.to_string_lossy().to_string()))),
         pick_save: Some(Box::new(|name: &str| file_dialog(&Pick::Save(name.into())).save_file().map(|p| p.to_string_lossy().to_string()))),
+        pick_file: Some(Box::new(|title: &str, exts: &[String]| {
+            let exts: Vec<&str> = exts.iter().map(String::as_str).collect();
+            rfd::FileDialog::new()
+                .set_title(title)
+                .add_filter(title, &exts)
+                .add_filter(i18n::t("All files"), &["*"])
+                .pick_file()
+                .map(|p| p.to_string_lossy().to_string())
+        })),
         // macOS shows the dialogs as sheets (`sheet::start_pick`), set once the window exists.
         start_pick: None,
         // APPLOAD: AutoLISP routines only, starting where the last one was loaded from.
