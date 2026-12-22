@@ -452,9 +452,9 @@ pub(super) fn attrib_record(w: &mut W, d: &Drawing, e: &Entity, index: usize, a:
     w.s(100, "AcDbEntity");
     let (c, base) = attrib_common(e, a, base);
     layer_and_props(w, &c, Some(&base));
-    // Hidden with its definition (a dynamic block's visibility state hides it), or by its own
-    // hidden mode (group 60).
-    if !base.visible || a.modes.hidden {
+    // Hidden with its definition (a dynamic block's visibility state hides it) unless it has a
+    // visibility of its own, or by its own hidden mode (group 60).
+    if !c.visible || a.modes.hidden {
         w.i(60, 1);
     }
     w.s(100, "AcDbText");
