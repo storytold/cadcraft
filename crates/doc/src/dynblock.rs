@@ -466,6 +466,18 @@ pub fn is_dynamic_block_in(d: &Drawing, objects: &ObjectIndex<'_>, name: &str) -
     block_xdict(d, name).and_then(|x| evaluation_graph(&objects.0, x)).is_some()
 }
 
+/// Whether two snapshots of one drawing have the same stored evaluation graph, including tags
+/// not exposed by the parsed model (for example the offset of a linear parameter's label).
+pub fn same_graph_in(a: &Drawing, a_objects: &ObjectIndex<'_>, b: &Drawing, b_objects: &ObjectIndex<'_>, name: &str) -> bool {
+    let (Some(ax), Some(bx)) = (block_xdict(a, name), block_xdict(b, name)) else { return false };
+    let (Some(ag), Some(bg)) = (evaluation_graph(&a_objects.0, ax), evaluation_graph(&b_objects.0, bx)) else { return false };
+    if ag.handle != bg.handle || ag.tags != bg.tags || ag.tags.iter().filter(|t| t.code == 360).count() > MAX_NODES {
+        return false;
+    }
+    let (Some(am), Some(bm)) = (graph_members(&a_objects.0, ax), graph_members(&b_objects.0, bx)) else { return false };
+    am.len() == bm.len() && am.iter().zip(&bm).all(|(a, b)| a.handle == b.handle && a.kind == b.kind && a.tags == b.tags)
+}
+
 /// [`dynamic_block`] with the drawing's [`ObjectIndex`] already built.
 pub fn dynamic_block_in(d: &Drawing, objects: &ObjectIndex<'_>, name: &str) -> Option<DynamicBlock> {
     let xdict = block_xdict(d, name)?;

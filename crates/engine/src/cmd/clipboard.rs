@@ -527,6 +527,28 @@ mod dynamic_collision_tests {
     }
 
     #[test]
+    fn dynamic_transfer_clipboard_preserves_changed_label_offset() {
+        use cadcraft_doc::dynblock::{ElementPoint, dynamic_block, element_points, set_element_point};
+        use cadcraft_doc::geom::Vec3;
+
+        let mut s = Session::new();
+        let source = box_with_parameter(&mut s, "Width", "20");
+        let node = dynamic_block(s.doc().unwrap(), "Box").unwrap().parameters[0].node;
+        let label = |d: &Drawing, name: &str| element_points(d, name, node).into_iter().find(|(p, _)| *p == ElementPoint::Label).unwrap().1;
+        let before = label(s.doc().unwrap(), "Box");
+        s.execute("copyclip", &json!({"handles":[source.hex()]})).unwrap();
+        let changed = Vec3::new(before.x, before.y + 30.0, before.z);
+        set_element_point(s.doc_mut().unwrap(), "Box", node, ElementPoint::Label, changed).unwrap();
+        assert_ne!(label(s.doc().unwrap(), "Box"), before);
+        let pasted = paste(&mut s, &Mat3::IDENTITY).unwrap()[0];
+        let d = s.doc().unwrap();
+        let definition = reference(d, pasted).unwrap().definition;
+        assert_ne!(definition.to_ascii_uppercase(), "BOX");
+        assert_eq!(label(d, &definition), before);
+        assert_eq!(label(d, "Box"), changed);
+    }
+
+    #[test]
     fn dynamic_transfer_clipboard_collisions_keep_the_source_graph_and_values() {
         let mut s = Session::new();
         let source = box_with_parameter(&mut s, "Width", "20");

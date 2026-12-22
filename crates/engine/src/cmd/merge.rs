@@ -71,7 +71,7 @@ pub(crate) fn transfer_block_renames(
     defining: Option<&str>,
     same_drawing: bool,
 ) -> Result<BTreeMap<String, String>, String> {
-    use cadcraft_doc::dynblock::{ObjectIndex, dynamic_block_in, is_dynamic_block_in};
+    use cadcraft_doc::dynblock::{ObjectIndex, dynamic_block_in, is_dynamic_block_in, same_graph_in};
 
     let mut out = block_renames(d, src, defining);
     // A generated name must not take another incoming block's original name either.
@@ -94,6 +94,7 @@ pub(crate) fn transfer_block_renames(
         if same_drawing
             && let Some(model) = dynamic_block_in(src, source, name)
             && dynamic_block_in(d, dest.get_or_init(|| ObjectIndex::new(d)), name).as_ref() == Some(&model)
+            && same_graph_in(src, source, d, dest.get_or_init(|| ObjectIndex::new(d)), name)
         {
             continue;
         }

@@ -146,14 +146,22 @@ pub fn remap_handles(store: &EntityStore, map: &HashMap<Handle, Handle>) -> Enti
                 t.value = n.hex();
             }
         }
-        if let EntityKind::Hatch(h) = &mut c.kind {
-            for l in &mut h.loops {
-                l.sources = l.sources.iter().map(|s| map.get(s).copied().unwrap_or(*s)).collect();
-            }
-        }
+        remap_hatch_sources(&mut c.kind, map);
         out.push(c);
     }
     out
+}
+
+fn remap_hatch_sources(kind: &mut EntityKind, map: &HashMap<Handle, Handle>) {
+    if let EntityKind::Hatch(h) = kind {
+        for l in &mut h.loops {
+            for s in &mut l.sources {
+                if let Some(new) = map.get(s) {
+                    *s = *new;
+                }
+            }
+        }
+    }
 }
 
 /// The kept extras of the objects of `store`, for their new handles, including their own
@@ -275,16 +283,24 @@ pub fn copy_definition(d: &mut Drawing, from: &str, to: &str, store: &mut Entity
     Ok(map)
 }
 
-/// Retarget XDATA only on entities adopted by the current transfer. The map must be complete:
+/// Retarget XDATA and associative hatch sources only on entities adopted by the current transfer.
+/// The map must be complete:
 /// one entity can name another copied later, or an object in a copied extension dictionary.
 /// The numeric element IDs (1071) are not handles and must stay as they were.
-fn remap_transferred_xdata(dst: &mut Drawing, targets: &HashSet<Handle>, map: &HashMap<Handle, Handle>) {
+fn remap_transferred_links(dst: &mut Drawing, targets: &HashSet<Handle>, map: &HashMap<Handle, Handle>) {
     if targets.is_empty() {
         return;
     }
     let take = |e: &crate::Entity| {
-        (targets.contains(&e.handle) && e.common.xdata.iter().any(|t| t.code == 1005 && mapped(map, &t.value).is_some_and(|h| h.hex() != t.value)))
-            .then_some(())
+        if !targets.contains(&e.handle) {
+            return None;
+        }
+        let xdata = e.common.xdata.iter().any(|t| t.code == 1005 && mapped(map, &t.value).is_some_and(|h| h.hex() != t.value));
+        let hatch = match &e.kind {
+            EntityKind::Hatch(h) => h.loops.iter().any(|l| l.sources.iter().any(|s| map.get(s).is_some_and(|new| new != s))),
+            _ => false,
+        };
+        (xdata || hatch).then_some(())
     };
     let update = |store: &mut EntityStore| {
         store.modify_each(take, |e, ()| {
@@ -293,6 +309,7 @@ fn remap_transferred_xdata(dst: &mut Drawing, targets: &HashSet<Handle>, map: &H
                     t.value = h.hex();
                 }
             }
+            remap_hatch_sources(&mut e.kind, map);
         });
     };
     update(&mut dst.model);
@@ -360,7 +377,7 @@ pub fn transfer(
         }
     }
     if records.is_empty() && inserts.is_empty() {
-        remap_transferred_xdata(dst, &targets, &handles);
+        remap_transferred_links(dst, &targets, &handles);
         return Ok(0);
     }
     let owned: HashSet<Handle> = owned_subtrees(src, roots)?.into_iter().collect();
@@ -468,7 +485,7 @@ pub fn transfer(
             f.classes.push(class.clone());
         }
     }
-    remap_transferred_xdata(dst, &targets, &handles);
+    remap_transferred_links(dst, &targets, &handles);
     Ok(cleared)
 }
 
@@ -653,6 +670,43 @@ mod copy_integrity_tests {
         assert_eq!(b.common.xdata[2].value, new_b.hex());
         assert_eq!(b.common.xdata[3].value, new_a.hex());
         assert_eq!(dst.entity(untouched).unwrap().common.xdata, original);
+    }
+
+    #[test]
+    fn transfer_retargets_only_adopted_hatch_sources() {
+        let src = Drawing::new_metric();
+        let mut dst = Drawing::new_metric();
+        let old_boundary = Handle(0x1000);
+        let old_hatch = Handle(0x1001);
+        let (boundary, hatch, untouched) = (dst.new_handle(), dst.new_handle(), dst.new_handle());
+        let make = |h| {
+            let kind = crate::Hatch {
+                pattern: "SOLID".into(),
+                solid: true,
+                loops: vec![crate::HatchLoop { vertices: Vec::new(), outer: true, boundary_flags: None, sources: vec![old_boundary] }],
+                scale: 1.0,
+                angle: 0.0,
+                associative: true,
+                style: 0,
+                elevation: 0.0,
+                gradient: None,
+                origin: Default::default(),
+                background: None,
+                pattern_lines: Vec::new(),
+                pixel_size: None,
+            };
+            Entity::new(h, EntityKind::Hatch(kind))
+        };
+        dst.model.push(make(untouched));
+        let mut b = Block::new("Imported");
+        b.entities.push(line(boundary));
+        b.entities.push(make(hatch));
+        dst.blocks.insert("Imported".into(), Arc::new(b));
+        transfer(&src, &mut dst, &BTreeMap::new(), HashMap::from([(old_boundary, boundary), (old_hatch, hatch)])).unwrap();
+        let EntityKind::Hatch(imported) = &dst.block("Imported").unwrap().entities.get(hatch).unwrap().kind else { panic!("expected hatch") };
+        assert_eq!(imported.loops[0].sources, [boundary]);
+        let EntityKind::Hatch(existing) = &dst.entity(untouched).unwrap().kind else { panic!("expected hatch") };
+        assert_eq!(existing.loops[0].sources, [old_boundary]);
     }
 
     #[test]
