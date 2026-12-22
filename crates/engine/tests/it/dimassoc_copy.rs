@@ -9,10 +9,15 @@ fn handle(v: &Value) -> Handle {
     Handle::parse_hex(v.as_str().unwrap()).unwrap()
 }
 
-fn drawing() -> (Session, Handle, Handle) {
-    let mut s = Session::new();
+fn draw_pair(s: &mut Session) -> (Handle, Handle) {
     let line = handle(&s.execute("line", &json!({"points":[[2,3],[12,3]]})).unwrap()["handles"][0]);
     let dim = handle(&s.execute("dimlinear", &json!({"object":line.hex(),"at":[7,7]})).unwrap()["handle"]);
+    (line, dim)
+}
+
+fn drawing() -> (Session, Handle, Handle) {
+    let mut s = Session::new();
+    let (line, dim) = draw_pair(&mut s);
     (s, line, dim)
 }
 
@@ -136,9 +141,7 @@ fn separate_array_items_each_have_their_own_links() {
     assert_eq!(n, 3);
 }
 
-#[test]
-fn intersection_names_both_copied_lines() {
-    let (mut s, line, dim) = drawing();
+fn intersect_start(s: &mut Session, dim: Handle) -> Handle {
     let v = handle(&s.execute("line", &json!({"points":[[2,0],[2,10]]})).unwrap()["handles"][0]);
     s.doc_mut()
         .unwrap()
@@ -147,6 +150,13 @@ fn intersection_names_both_copied_lines() {
             dm.assoc[0].snap = AssocSnap::Intersection { other: v };
         })
         .unwrap();
+    v
+}
+
+#[test]
+fn intersection_names_both_copied_lines() {
+    let (mut s, line, dim) = drawing();
+    let v = intersect_start(&mut s, dim);
     let r = s.execute("copy", &json!({"handles":[line.hex(),dim.hex(),v.hex()],"delta":[0,20]})).unwrap();
     let hs = &r["handles"];
     let d = handle(&hs[1]);
@@ -168,4 +178,83 @@ fn dimension_alone_keeps_the_commands_existing_policy() {
     let r = s.execute("scale", &json!({"handles":[dim.hex()],"base":[0,0],"x":2,"y":3,"copy":true})).unwrap();
     assert!(dimension(&s, handle(&r["handles"][0])).assoc.is_empty());
     check(&s, line, dim);
+}
+
+fn sheet() -> (Session, Handle, Handle) {
+    let mut s = Session::new();
+    s.new_drawing(true);
+    s.execute("layout.set", &json!({"name":"Layout1"})).unwrap();
+    let (line, dim) = draw_pair(&mut s);
+    (s, line, dim)
+}
+
+fn copy_sheet(s: &mut Session) -> (Handle, Handle) {
+    s.execute("layout.copy", &json!({"from":"Layout1","to":"Copy"})).unwrap();
+    let store = &s.doc().unwrap().layout("Copy").unwrap().entities;
+    let line = store.iter().find(|e| matches!(&e.kind, EntityKind::Line(l) if l.a.y == l.b.y)).unwrap();
+    let dim = store.iter().find(|e| matches!(e.kind, EntityKind::Dimension(_))).unwrap();
+    (line.handle, dim.handle)
+}
+
+#[test]
+fn layout_copy_keeps_moves_on_their_own_sheet() {
+    let (mut s, line, dim) = sheet();
+    let (l, d) = copy_sheet(&mut s);
+    shift(&mut s, line);
+    check(&s, line, dim);
+    assert_eq!(dimension(&s, d).p13.xy(), Vec2::new(2., 3.));
+    check(&s, l, d);
+    s.execute("layout.set", &json!({"name":"Copy"})).unwrap();
+    shift(&mut s, l);
+    check(&s, l, d);
+    check(&s, line, dim);
+    s.undo().unwrap();
+    check(&s, l, d);
+    assert_eq!(dimension(&s, d).p13.xy(), Vec2::new(2., 3.));
+    s.redo().unwrap();
+    check(&s, l, d);
+    assert_eq!(dimension(&s, d).p13.xy(), Vec2::new(7., 5.));
+}
+
+#[test]
+fn layout_copy_remaps_both_intersection_sources_across_undo() {
+    let (mut s, line, dim) = sheet();
+    let v = intersect_start(&mut s, dim);
+    let (l, d) = copy_sheet(&mut s);
+    s.undo().unwrap();
+    assert!(s.doc().unwrap().layout("Copy").is_none());
+    s.redo().unwrap();
+    let store = &s.doc().unwrap().layout("Copy").unwrap().entities;
+    let other = store.iter().find(|e| matches!(&e.kind, EntityKind::Line(l) if l.a.x == l.b.x)).unwrap().handle;
+    check(&s, l, d);
+    assert_eq!(dimension(&s, d).assoc[0].snap, AssocSnap::Intersection { other });
+    s.execute("layout.set", &json!({"name":"Copy"})).unwrap();
+    shift(&mut s, other);
+    assert_eq!(dimension(&s, d).p13.xy(), Vec2::new(7., 3.));
+    check(&s, line, dim);
+    assert_eq!(dimension(&s, dim).assoc[0].snap, AssocSnap::Intersection { other: v });
+}
+
+fn reopened_sheet(path: &str) {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let (mut s, line, dim) = sheet();
+    let (l, d) = copy_sheet(&mut s);
+    let bytes = cadcraft_io::write(s.doc().unwrap(), path).unwrap();
+    let mut back = Session::new();
+    back.open_drawing(cadcraft_io::read(&bytes, path).unwrap(), path, None);
+    back.execute("layout.set", &json!({"name":"Copy"})).unwrap();
+    shift(&mut back, l);
+    assert_eq!(dimension(&back, d).p13.xy(), Vec2::new(7., 5.));
+    check(&back, l, d);
+    check(&back, line, dim);
+}
+
+#[test]
+fn layout_copy_dxf_reopen() {
+    reopened_sheet("copy.dxf");
+}
+
+#[test]
+fn layout_copy_dwg_reopen() {
+    reopened_sheet("copy.dwg");
 }
