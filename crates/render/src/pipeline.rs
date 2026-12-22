@@ -356,7 +356,25 @@ pub fn build_entities<'a, I: IntoIterator<Item = &'a Entity>>(d: &Drawing, ents:
 /// viewport tests objects against this, so a part the viewport does not draw is not hit, and the
 /// highlight of an object seen through the viewport is built from it.
 pub fn build_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity>>(d: &Drawing, ents: I, opts: &Options, frozen: &[String]) -> DisplayList {
-    build_entities_with(d, ents, opts, frozen, false)
+    build_entities_with(d, ents, opts, frozen, false, None)
+}
+
+/// [`build_entities_in_viewport`] of what can come inside `win` (drawing coordinates): the
+/// objects in a block whose box can't reach `win` are left out, as for model space seen through
+/// a layout viewport (#1719), while each object that is drawn is drawn whole. Inside `win` it is
+/// the whole build: a test of what lies there (a pick near a point) reads only the part of a
+/// huge block around it. The objects passed in are drawn whatever their box. `kept` holds the
+/// boxes measured of block objects for the next call ([`crate::BlockBoxes`], which says how
+/// long it may be kept).
+pub fn build_entities_near<'a, I: IntoIterator<Item = &'a Entity>>(
+    d: &Drawing,
+    ents: I,
+    opts: &Options,
+    frozen: &[String],
+    win: Bounds2,
+    kept: &mut crate::BlockBoxes,
+) -> DisplayList {
+    build_entities_with(d, ents, opts, frozen, false, Some((win, kept)))
 }
 
 /// [`build_entities_in_viewport`] for a selection that asks which objects draw straight pieces
@@ -372,7 +390,7 @@ pub fn build_straight_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity
     frozen: &[String],
 ) -> DisplayList {
     let opts = Options { text: false, linetypes: false, ..opts.clone() };
-    build_entities_with(d, ents, &opts, frozen, true)
+    build_entities_with(d, ents, &opts, frozen, true, None)
 }
 
 fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
@@ -381,6 +399,7 @@ fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
     opts: &Options,
     frozen: &[String],
     straight: bool,
+    near: Option<(Bounds2, &mut crate::BlockBoxes)>,
 ) -> DisplayList {
     let ents: Vec<&Entity> = ents.into_iter().collect();
     // Only previews holding points need the model extents for relative point sizes.
@@ -415,8 +434,12 @@ fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
         fade: fade.as_ref(),
         ole_keys: Default::default(),
     };
+    let cull = near.map(|(win, kept)| crate::Cull {
+        kept: Some(std::cell::RefCell::new(kept)),
+        ..crate::Cull::with(d, win, &Mat3::IDENTITY, d.linetypes.iter().any(crate::decorated))
+    });
     for e in ents {
-        entity(&mut b, &Ctx { selecting: true, ..top_ctx(d, Mat3::IDENTITY, e.handle, frozen, &[]) }, e);
+        entity(&mut b, &Ctx { selecting: true, cull: cull.as_ref(), ..top_ctx(d, Mat3::IDENTITY, e.handle, frozen, &[]) }, e);
     }
     b.list
 }
