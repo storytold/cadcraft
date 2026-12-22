@@ -192,7 +192,13 @@ pub(crate) fn at_elevation(s: &Session, p: Vec2) -> Vec3 {
 
 /// Apply `edit` to each of `hs` still in the drawing, or to a copy of each when `copy`; an object
 /// on a locked layer is left alone unless it is copied. The handles edited or made.
-fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, pairs: &[(Handle, Handle)], edit: impl Fn(&mut Entity)) -> Result<Vec<Handle>> {
+pub(super) fn edit_entities(
+    s: &mut Session,
+    hs: &[Handle],
+    copy: bool,
+    pairs: &[(Handle, Handle)],
+    edit: impl Fn(&mut Entity),
+) -> Result<Vec<Handle>> {
     // Each handle once: a repeated target would be edited (or copied) twice, and on a copy
     // the source-to-copy map could keep only one destination, leaving the other copy
     // pointing at the original.
@@ -258,8 +264,9 @@ fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, pairs: &[(Handle, H
         if copy {
             let Some(e) = d.entity(*h).map(|e| (**e).clone()) else { continue };
             let nh = d.new_handle();
-            let mut ne = Entity { handle: nh, ..e };
+            let mut ne = e;
             edit(&mut ne);
+            ne.handle = nh;
             if let Some(st) = d.space_mut(&sp) {
                 st.push(ne);
                 out.push(nh);
@@ -387,6 +394,20 @@ pub(super) fn run_rotate(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn run_scale(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
     let base = point_req("scale", p, "base")?;
+    if p.get("x").is_some() || p.get("y").is_some() {
+        if p.get("factor").is_some() {
+            return Err(bad("scale", "Use either factor or both X and Y"));
+        }
+        // XY works in the UCS plane, but a Z that is not a number is still a bad base point.
+        if p.get("base").and_then(|b| b.get(2)).is_some_and(|z| z.as_f64().is_none()) {
+            return Err(bad("scale", "`base` Z must be a number"));
+        }
+        let copy = match p.get("copy") {
+            None => false,
+            Some(v) => v.as_bool().ok_or_else(|| bad("scale", "`copy` must be a boolean"))?,
+        };
+        return super::scale_xy::apply(s, &hs, base, f64_req("scale", p, "x")?, f64_req("scale", p, "y")?, copy);
+    }
     let f = f64_req("scale", p, "factor")?;
     if f <= 0.0 {
         return Err(bad("scale", "factor must be positive"));

@@ -938,6 +938,11 @@ pub struct Layout {
     /// had them; `None` for a layout CADCraft made, saved with the drawing's PSLTSCALE.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flags: Option<i64>,
+    /// The layout's block record name as the file had it (`*Paper_Space` for the active
+    /// layout, numbered `*PAPER_SPACE229` style for the others); `None` for a layout
+    /// CADCraft made, written under its layout-order name instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_name: Option<String>,
 }
 
 impl Layout {
@@ -952,7 +957,62 @@ impl Layout {
             ucs_previous: Vec::new(),
             limits: None,
             flags: None,
+            block_name: None,
         }
+    }
+
+    /// The name this layout's block record is written under: the file's own name when read
+    /// (numbered paper-space names survive a save), else the layout-order name for its
+    /// index in [`crate::Drawing::paper_space_layouts`]. The active layout (index 0) always
+    /// owns `*Paper_Space` — a reader takes it as the active layout — so a stored name is
+    /// only kept for a layout that is not active, and a stored `*Paper_Space` on one that
+    /// is not takes the numbered fallback instead. `*Model_Space` is reserved for the
+    /// model layout (fixed by the writer, whatever a caller stored here), so a stored
+    /// `*Model_Space` on a paper layout takes the numbered fallback too.
+    pub fn block_record_name(&self, index: usize) -> String {
+        if index == 0 {
+            return "*Paper_Space".to_string();
+        }
+        match &self.block_name {
+            Some(name) if !name.is_empty() && !name.eq_ignore_ascii_case("*Paper_Space") && !name.eq_ignore_ascii_case("*Model_Space") => {
+                name.clone()
+            }
+            _ => format!("*Paper_Space{}", index - 1),
+        }
+    }
+
+    /// The block record names for `layouts` (in [`crate::Drawing::paper_space_layouts`]
+    /// order), unique case-insensitively: each layout's [`Layout::block_record_name`], with
+    /// a collision (a stored name another layout already took, once the active layout owns
+    /// `*Paper_Space`) renumbered to the smallest free numbered name. A layout that falls
+    /// back to a numbered name never takes one a later layout has stored: the stored names
+    /// are reserved first. The one allocation both the writer's block plan and raw-entity
+    /// export must agree on.
+    pub fn block_record_names(layouts: &[&Layout]) -> Vec<String> {
+        let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
+        // The stored names, first come first kept (the active layout owns `*Paper_Space`).
+        let mut names: Vec<Option<String>> = layouts
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let stored = i == 0 || l.block_name.as_deref().is_some_and(|n| l.block_record_name(i).eq_ignore_ascii_case(n));
+                stored.then(|| l.block_record_name(i)).filter(|n| taken.insert(n.to_ascii_uppercase()))
+            })
+            .collect();
+        for (i, name) in names.iter_mut().enumerate() {
+            if name.is_none() {
+                // The layout-order name when it is free, else the smallest free numbered name.
+                let order = i.saturating_sub(1);
+                let mut n = if taken.contains(&format!("*PAPER_SPACE{order}")) { 0 } else { order };
+                while taken.contains(&format!("*PAPER_SPACE{n}")) {
+                    n += 1;
+                }
+                let fresh = format!("*Paper_Space{n}");
+                taken.insert(fresh.to_ascii_uppercase());
+                *name = Some(fresh);
+            }
+        }
+        names.into_iter().flatten().collect()
     }
 }
 

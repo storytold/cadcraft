@@ -10,13 +10,14 @@
 //! The clipboard can also travel as DXF text ([`system_text`], [`load_system_text`]), so a front
 //! end can put it on the system clipboard and paste it into another CADCraft window.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, HVal, Handle};
 use cadcraft_geom::{Mat3, Vec2};
 
 use super::{bad, has_doc};
+use crate::cmd::merge::Renames;
 use crate::{Result, Session};
 
 /// More objects than this aren't mirrored to (or read from) the system clipboard.
@@ -94,7 +95,7 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     let mut copies = Vec::new();
     for e in &ents {
         let old_h = e.handle;
-        let mut e = adopt(d, e, &renames);
+        let mut e = adopt(d, e, &renames.names);
         e.kind.transform(m);
         e.common.transform_moves(m);
         d.ensure_layer(&e.common.layer);
@@ -106,7 +107,7 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     }
     if let Some(src) = defs.as_deref() {
         renames.handles.extend(copies.iter().copied());
-        cadcraft_doc::dynblock::transfer(src, d, &renames.exact, renames.handles).map_err(crate::EngineError::Other)?;
+        cadcraft_doc::dynblock::transfer(src, d, &renames.names.exact, renames.handles).map_err(crate::EngineError::Other)?;
     }
     if let Some(c) = &defs
         && !c.groups.is_empty()
@@ -146,14 +147,14 @@ pub(crate) fn paste_block(s: &mut Session, at: Vec2) -> Result<Handle> {
     b.base = base.to3(0.0);
     for e in &ents {
         let old = e.handle;
-        let e = adopt(d, e, &renames);
+        let e = adopt(d, e, &renames.names);
         renames.handles.insert(old, e.handle);
         d.ensure_layer(&e.common.layer);
         b.entities.push(e);
     }
     d.blocks.insert(name.clone(), Arc::new(b));
     if let Some(defs) = defs {
-        cadcraft_doc::dynblock::transfer(&defs, d, &renames.exact, renames.handles).map_err(crate::EngineError::Other)?;
+        cadcraft_doc::dynblock::transfer(&defs, d, &renames.names.exact, renames.handles).map_err(crate::EngineError::Other)?;
     }
     *s.doc_mut()? = staged;
     let h = super::blocks::insert(s, &name, at, 1.0, 0.0, &serde_json::Map::new())?;
@@ -175,7 +176,7 @@ pub fn system_text(s: &Session) -> Option<String> {
             d.header = c.defs.header.clone();
             merge(&mut d, &c.defs, false).ok()?
         }
-        None => Renames::default(),
+        None => ClipboardTransfer::default(),
     };
     adopt_pictures(&mut d, &s.clipboard, defs);
     d.header.set("INSBASE", HVal::Point(s.clipboard_base.to3(0.0)));
@@ -186,13 +187,13 @@ pub fn system_text(s: &Session) -> Option<String> {
     d.header.set("ACADVER", HVal::Str("AC1032".into()));
     for e in &s.clipboard {
         let old = e.handle;
-        let e = adopt(&mut d, e, &renames);
+        let e = adopt(&mut d, e, &renames.names);
         renames.handles.insert(old, e.handle);
         d.ensure_layer(&e.common.layer);
         d.model.push(e);
     }
     if let Some(defs) = defs {
-        cadcraft_doc::dynblock::transfer(defs, &mut d, &renames.exact, renames.handles).ok()?;
+        cadcraft_doc::dynblock::transfer(defs, &mut d, &renames.names.exact, renames.handles).ok()?;
     }
     let bytes = (hooks.write)(&d, "clipboard.dxf").ok()?;
     String::from_utf8(bytes).ok()
@@ -379,22 +380,16 @@ fn adopt_pictures(d: &mut Drawing, ents: &[Entity], defs: Option<&Drawing>) {
 }
 
 #[derive(Default)]
-struct Renames {
-    exact: BTreeMap<String, String>,
-    upper: BTreeMap<String, String>,
-    handles: std::collections::HashMap<Handle, Handle>,
-}
-
-impl Renames {
-    fn get(&self, name: &str) -> Option<&String> {
-        self.exact.get(name).or_else(|| self.upper.get(&name.to_ascii_uppercase()))
-    }
+struct ClipboardTransfer {
+    names: Renames,
+    handles: HashMap<Handle, Handle>,
 }
 
 /// Add `defs`' table records and blocks that `d` doesn't have, including independent copies
 /// of colliding dynamic definitions. Returns the copied blocks and their destination handles.
-fn merge(d: &mut Drawing, defs: &Drawing, same_drawing: bool) -> Result<Renames> {
+fn merge(d: &mut Drawing, defs: &Drawing, same_drawing: bool) -> Result<ClipboardTransfer> {
     use crate::cmd::merge::merge_named as add;
+    let own_dim_styles: BTreeSet<String> = d.dim_styles.iter().map(|t| t.name.to_ascii_lowercase()).collect();
     add(&mut d.layers, &defs.layers, |l| &l.name);
     add(&mut d.linetypes, &defs.linetypes, |l| &l.name);
     add(&mut d.text_styles, &defs.text_styles, |t| &t.name);
@@ -403,17 +398,18 @@ fn merge(d: &mut Drawing, defs: &Drawing, same_drawing: bool) -> Result<Renames>
     add(&mut d.table_styles, &defs.table_styles, |t| &t.name);
     add(&mut d.mline_styles, &defs.mline_styles, |t| &t.name);
     let exact = crate::cmd::merge::transfer_block_renames(d, defs, None, same_drawing).map_err(crate::EngineError::Other)?;
-    let upper = exact.iter().map(|(from, to)| (from.to_ascii_uppercase(), to.clone())).collect();
-    let mut renames = Renames { exact, upper, ..Default::default() };
+    let mut renames = ClipboardTransfer { names: Renames::new(exact), ..Default::default() };
+    crate::cmd::merge::rename_style_arrows(d, &own_dim_styles, &renames.names);
     let mut copies = Vec::new();
-    for (from, to) in &renames.exact {
+    for (from, to) in &renames.names.exact {
         let Some(b) = defs.blocks.get(from) else { continue };
         let mut nb = (**b).clone();
         nb.name = to.clone();
+        crate::cmd::merge::remap_array_refs(&mut nb, &renames.names);
         nb.entities = Default::default();
         for e in b.entities.iter() {
             let old = e.handle;
-            let e = adopt(d, e, &renames);
+            let e = adopt(d, e, &renames.names);
             renames.handles.insert(old, e.handle);
             copies.push((old, e.handle));
             d.ensure_layer(&e.common.layer);
@@ -442,7 +438,9 @@ fn adopt(d: &mut Drawing, e: &Entity, renames: &Renames) -> Entity {
             if let Some(n) = dm.block.as_ref().and_then(|b| renames.get(b)) {
                 dm.block = Some(n.clone());
             }
+            crate::cmd::merge::rename_override_arrows(&mut dm.overrides, renames);
         }
+        EntityKind::Leader(l) => crate::cmd::merge::rename_override_arrows(&mut l.overrides, renames),
         EntityKind::MLeader(m) => {
             if let Some(b) = &mut m.block
                 && let Some(n) = renames.get(&b.block)
