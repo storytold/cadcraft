@@ -58,6 +58,17 @@ pub(super) struct Ctx {
     pub(super) mleader_style_names: ByName,
     /// Upper-case block name → BLOCK_RECORD handle (multileader block content).
     pub(super) block_records: HashMap<String, String>,
+    /// Upper-case user block name → the name it is written under because a layout
+    /// holds its own (references are pointed at the new name).
+    pub(super) block_renames: HashMap<String, String>,
+    /// Emitted dimension picture name → the linked block it was read with: its
+    /// description, base point and BLOCK_RECORD properties are written from it
+    /// even when the picture was renamed (or its `*D` name is one
+    /// `kept_named_dim_block` rejects).
+    pub(super) dim_block_props: HashMap<String, std::sync::Arc<cadcraft_doc::Block>>,
+    /// Upper-case read picture name → the fresh `*D` name it was emitted under
+    /// (raw-entity planning follows it there).
+    pub(super) dim_block_renames: HashMap<String, String>,
     /// Raster images' IMAGEDEF, IMAGEDEF_REACTOR and dictionary handles.
     pub(super) images: crate::dxf_image::Plan,
     /// The version the file ends up in (the DWG version for a DWG save): it decides which
@@ -134,7 +145,12 @@ impl Ctx {
             style: self.mleader_style(&m.style),
             style_def: self.mleader_style_def(d, &m.style),
             text_style: m.text.as_ref().and_then(|t| self.style(&t.style)),
-            block: m.block.as_ref().and_then(|b| self.block_records.get(&b.block.to_ascii_uppercase()).cloned()),
+            block: m.block.as_ref().and_then(|b| {
+                // Renamed for a layout collision: look the record up by its written name.
+                let up = b.block.to_ascii_uppercase();
+                let key = self.block_renames.get(&up).map(|n| n.to_ascii_uppercase()).unwrap_or(up);
+                self.block_records.get(&key).cloned()
+            }),
         };
         crate::dxf_mleader::entity_tags(d, m, &refs)
     }

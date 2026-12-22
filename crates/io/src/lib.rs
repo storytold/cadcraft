@@ -260,7 +260,12 @@ pub fn write_framed_noted_with_background(
             (svg.into_bytes(), undashed)
         }
         Some(Format::Png) => png_framed_noted(d, &Space::Model, 2400, 1600, window)?,
-        Some(Format::Pdf) => pdf::pdf_noted(d, &Space::Model, &PdfOptions { compress: true, window, ..PdfOptions::default() })?,
+        // An export is not a plot of the Model tab: it stays in plan, as the SVG and PNG
+        // exports do, whatever twist the saved `*Active` tile holds.
+        Some(Format::Pdf) => {
+            let o = PdfOptions { compress: true, window, model_view: Some((0.0, cadcraft_geom::Vec2::ZERO)), ..PdfOptions::default() };
+            pdf::pdf_noted(d, &Space::Model, &o)?
+        }
         _ => return Err(IoError::Unsupported(ext(name))),
     };
     Ok((bytes, undashed_note(undashed).into_iter().collect()))

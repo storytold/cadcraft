@@ -1410,25 +1410,23 @@ fn toggle_sheet(sheets: &mut Vec<String>, targets: &[String], name: &str, on: bo
 }
 
 /// Drop the ticked sheets that no longer exist (`targets` lists those that do). With none left,
-/// `target` is the one; with exactly one left, that one is the target, which the dialog then edits
-/// and OK plots. A deleted target gives way to the first ticked sheet left, or to `fallback` (the
-/// active tab) when none is. Returns whether the target changed.
+/// the target (or `fallback`, if that one is gone too) is the one. The target is always one of the
+/// ticked sheets: it is the sheet whose settings the dialog edits and previews, and the one OK
+/// plots when it is the only one. Returns whether the target changed.
 fn sync_sheets(sheets: &mut Vec<String>, target: &mut String, targets: &[String], fallback: &str) -> bool {
     sheets.retain(|n| targets.contains(n));
-    let mut changed = false;
-    if !targets.contains(target) {
-        *target = sheets.first().cloned().unwrap_or_else(|| fallback.to_string());
-        changed = true;
-    }
     if sheets.is_empty() {
-        sheets.push(target.clone());
+        sheets.push(if targets.contains(target) { target.clone() } else { fallback.to_string() });
     }
-    match sheets.as_slice() {
-        [only] if only != target => {
-            *target = only.clone();
+    if sheets.contains(target) {
+        return false;
+    }
+    match sheets.first() {
+        Some(first) => {
+            *target = first.clone();
             true
         }
-        _ => changed,
+        None => false,
     }
 }
 
@@ -1739,12 +1737,9 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                                         let mut on = st.sheets.contains(n);
                                         if ui.checkbox(&mut on, tab_label(n)).changed() {
                                             toggle_sheet(&mut st.sheets, &targets, n, on);
-                                            // One sheet left: it is the one whose settings the dialog edits.
-                                            if let [only] = st.sheets.as_slice()
-                                                && *only != st.target
-                                            {
-                                                st.page = plot_page(d, only);
-                                                st.target = only.clone();
+                                            // The target stays one of the ticked sheets: the dialog edits and previews it.
+                                            if sync_sheets(&mut st.sheets, &mut st.target, &targets, &active) {
+                                                st.page = plot_page(d, &st.target);
                                             }
                                         }
                                     }
@@ -1985,8 +1980,6 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                 });
             });
         });
-    // The output file type follows the device; a printer's file is its PDF.
-    let ext = device.as_ref().filter(|dv| !dv.system).map_or("pdf", |dv| dv.output.as_str());
     set_temp(ctx, "plot_state", st.clone());
     // The manager takes the dialog's place and brings it back, with these settings, when it closes.
     if let Some(change) = menu
@@ -2025,10 +2018,14 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         {
             o.insert("stamp".into(), json!(stamp_template(None)));
         }
-        // Several sheets always make a PDF; one sheet's file type follows its device.
-        let ext = if several { "pdf" } else { ext };
         let what = if several { crate::tf!("{n} sheets", n = st.sheets.len()) } else { st.target.clone() };
-        let printer = printer && !several;
+        // The device as it is now, not as the dialog's device list (kept a while) last saw it: a
+        // printer listed since prints rather than asking for a file, and one gone since (a user
+        // plotter of that name, say) asks for one. The file type follows that device too; a
+        // printer's file ("Plot to file") is its PDF, and several sheets always make a PDF file.
+        let found = cadcraft_engine::cmd::plotters::find_device(&st.page.device);
+        let printer = !several && found.as_ref().is_some_and(|d| d.system);
+        let ext = if several { "pdf" } else { found.as_ref().filter(|d| !d.system).map_or("pdf", |d| d.output.as_str()) };
         if printer && let Some(o) = params.as_object_mut() {
             o.insert("copies".into(), json!(st.copies.max(1)));
         }
@@ -2710,6 +2707,7 @@ mod plot_dialog_tests {
         plot_frame(&mut app, &ctx);
         let mut st = temp::<PlotState>(&ctx, "plot_state").unwrap();
         st.target = "Layout1".into();
+        // The ticked sheets follow the target, or the dialog puts the target back on the one ticked.
         st.sheets = vec!["Layout1".into()];
         st.page = app.session.doc().unwrap().layout("Layout1").unwrap().page.clone();
         set_temp(&ctx, "plot_state", st.clone());
@@ -2782,29 +2780,31 @@ mod plot_sheets_tests {
     fn deleted_sheets_drop_out_and_a_single_sheet_left_is_the_target() {
         let t = targets();
         let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        // Nothing deleted: nothing changes, whatever the target (it may have been unticked).
+        // Nothing deleted, but the target was unticked: the first ticked sheet becomes the target,
+        // so the dialog edits and previews a sheet that is in the PDF.
         let (mut sheets, mut target) = (names(&["Layout1", "Layout2"]), "Sheet 3".to_string());
-        assert!(!sync_sheets(&mut sheets, &mut target, &t, "Model"));
-        assert_eq!((sheets.as_slice(), target.as_str()), (names(&["Layout1", "Layout2"]).as_slice(), "Sheet 3"));
+        assert!(sync_sheets(&mut sheets, &mut target, &t, "Layout1"));
+        assert_eq!((sheets.as_slice(), target.as_str()), (names(&["Layout1", "Layout2"]).as_slice(), "Layout1"));
+        // The target itself was deleted: the surviving ticked sheets stay, one of them is the target.
+        let (mut sheets, mut target) = (names(&["Gone", "Layout1", "Layout2"]), "Gone".to_string());
+        assert!(sync_sheets(&mut sheets, &mut target, &t, "Sheet 3"));
+        assert_eq!((sheets.as_slice(), target.as_str()), (names(&["Layout1", "Layout2"]).as_slice(), "Layout1"));
+        // Everything ticked was deleted, the target too: the fallback (the current tab) is the sheet.
+        let (mut sheets, mut target) = (names(&["Gone"]), "Gone".to_string());
+        assert!(sync_sheets(&mut sheets, &mut target, &t, "Sheet 3"));
+        assert_eq!((sheets, target.as_str()), (names(&["Sheet 3"]), "Sheet 3"));
         // One of three ticked layouts is deleted while the target was not among them: two are left.
         let (mut sheets, mut target) = (names(&["Layout1", "Gone", "Layout2"]), "Sheet 3".to_string());
-        assert!(!sync_sheets(&mut sheets, &mut target, &t, "Model"));
-        assert_eq!(sheets, ["Layout1", "Layout2"]);
+        assert!(sync_sheets(&mut sheets, &mut target, &t, "Layout1"), "an unticked target moves to a ticked sheet");
+        assert_eq!((sheets.as_slice(), target.as_str()), (names(&["Layout1", "Layout2"]).as_slice(), "Layout1"));
         // One left: it becomes the target, so the dialog's single sheet is what OK plots.
         let (mut sheets, mut target) = (names(&["Gone", "Layout2"]), "Layout1".to_string());
-        assert!(sync_sheets(&mut sheets, &mut target, &t, "Model"));
+        assert!(sync_sheets(&mut sheets, &mut target, &t, "Layout1"));
         assert_eq!((sheets, target.as_str()), (names(&["Layout2"]), "Layout2"));
         // None left: the target alone.
         let (mut sheets, mut target) = (names(&["Gone", "Also gone"]), "Layout1".to_string());
-        assert!(!sync_sheets(&mut sheets, &mut target, &t, "Model"));
+        assert!(!sync_sheets(&mut sheets, &mut target, &t, "Layout1"));
         assert_eq!((sheets, target.as_str()), (names(&["Layout1"]), "Layout1"));
-        // The target itself deleted: a ticked sheet left takes over, else the active tab.
-        let (mut sheets, mut target) = (names(&["Gone", "Layout2", "Sheet 3"]), "Gone".to_string());
-        assert!(sync_sheets(&mut sheets, &mut target, &t, "Model"));
-        assert_eq!((sheets, target.as_str()), (names(&["Layout2", "Sheet 3"]), "Layout2"));
-        let (mut sheets, mut target) = (names(&["Gone"]), "Gone".to_string());
-        assert!(sync_sheets(&mut sheets, &mut target, &t, "Model"));
-        assert_eq!((sheets, target.as_str()), (names(&["Model"]), "Model"));
     }
     /// Ticking keeps tab order and leaves at least one sheet.
     #[test]
@@ -2832,6 +2832,26 @@ mod plot_sheets_tests {
         for k in ["paper", "width", "height", "landscape", "plotStyleTable", "lineweights", "plotTransparency", "fit"] {
             assert!(p.get(k).is_none(), "{k} would apply to every sheet");
         }
+    }
+
+    /// What the dialog sends for several sheets is accepted by `plot` and makes one PDF with a page
+    /// for each, so the dialog and the engine agree on the parameters.
+    #[test]
+    fn the_engine_plots_what_the_dialog_sends_for_several_sheets() {
+        // Any plotter will do: the point is that `plot` takes the parameters, not what it draws.
+        cadcraft_engine::cmd::file::set_io(cadcraft_engine::cmd::file::IoHooks {
+            read: |_, _| Err("no reader in tests".into()),
+            write: |_, _| Err("no writer in tests".into()),
+            plot: Some(|_, _, _| Ok(b"%PDF-1.4".to_vec())),
+        });
+        let mut app = crate::CadApp::new(cadcraft_engine::Session::default(), crate::Services::default());
+        for n in ["SheetA", "SheetB"] {
+            app.run("layout.new", json!({ "name": n })).unwrap();
+        }
+        let names: Vec<String> = app.session.doc().unwrap().layouts.iter().map(|l| l.name.clone()).collect();
+        assert!(names.len() >= 2, "the test needs two layouts: {names:?}");
+        let r = app.session.execute("plot", &sheets_params(&names[..2])).expect("plot with the dialog's parameters");
+        assert_eq!(r["pages"], 2, "{r}");
     }
 
     /// The summary names each sheet's paper and style table.

@@ -329,6 +329,10 @@ fn new_copies_the_table_from_the_place_chosen() {
         s.execute("stylesmanager", &json!({"action": "new", "name": name, "from": "twice.ctb", "fromWhere": place})).unwrap();
         style_color(s, name, 1)
     };
+    let export = |s: &mut Session, place: &str| {
+        s.execute("stylesmanager", &json!({"action":"save","name":"twice.ctb","where":place})).unwrap()["text"].clone()
+    };
+    assert_ne!(export(&mut s, "folder"), export(&mut s, "drawing"));
     let folder = from(&mut s, "fromfolder.ctb", "folder");
     let drawing = from(&mut s, "fromdrawing.ctb", "drawing");
     assert!(folder.is_some(), "the folder's table, with its red Color_1");
