@@ -268,10 +268,10 @@ fn canonical_key(v: &[PolyVertex]) -> Vec<[u64; 3]> {
 /// How many of the other loops enclose each loop. A loop is enclosed by a larger one that holds a
 /// point well inside it: loops may share an edge, so a point on the boundary can read as on either
 /// side, and a point just inside an outer loop's edge can be in an island drawn against that edge.
-/// Of two loops with the same area the first counts as the larger. Each loop is tested about its own
-/// first vertex: far from the world origin the point inside it could round onto an edge.
+/// Of two loops that fill the same area the first counts as the larger. Each loop is tested about its
+/// own first vertex: far from the world origin the point inside it could round onto an edge.
 pub fn nesting_depths(loops: &[&[Vec2]]) -> Vec<usize> {
-    let areas: Vec<f64> = loops.iter().map(|l| cadcraft_geom::shoelace(l).abs()).collect();
+    let areas: Vec<f64> = loops.iter().map(|l| filled_area(l)).collect();
     let mut local: Vec<Vec2> = Vec::new();
     loops
         .iter()
@@ -293,6 +293,27 @@ pub fn nesting_depths(loops: &[&[Vec2]]) -> Vec<usize> {
             loops.iter().zip(&areas).enumerate().filter(|(j, (o, other))| *j != i && larger(*j, other) && encloses(o)).count()
         })
         .collect()
+}
+
+/// Vertices up to which a loop's filled area is added up slab by slab, which takes a pass over the
+/// loop for each of them.
+const MAX_SLAB_VERTICES: usize = 256;
+
+/// The area a loop fills, to rank loops by. The net area is that for a loop that doesn't cross
+/// itself, but the lobes of one that does cancel out in it. So the widths inside the loop are added
+/// up between each two neighbouring vertex heights, a quarter of the way in from both: exact unless
+/// edges cross in between, and then still not cancelled. A longer loop goes by its net area.
+fn filled_area(l: &[Vec2]) -> f64 {
+    let Some(&origin) = l.first() else { return 0.0 };
+    if l.len() > MAX_SLAB_VERTICES {
+        return cadcraft_geom::shoelace(l).abs();
+    }
+    let l: Vec<Vec2> = l.iter().map(|p| *p - origin).collect();
+    let width = |y: f64| crossings(std::slice::from_ref(&l), y).as_chunks::<2>().0.iter().map(|[x0, x1]| x1 - x0).sum::<f64>();
+    let mut ys: Vec<f64> = l.iter().map(|p| p.y).collect();
+    ys.sort_by(f64::total_cmp);
+    ys.dedup();
+    ys.windows(2).map(|w| (w[1] - w[0], w[0])).map(|(gap, lo)| gap * 0.5 * (width(lo + gap * 0.25) + width(lo + gap * 0.75))).sum()
 }
 
 /// Heights tried for a point inside a loop, so that a loop of many vertices stays cheap.
@@ -944,6 +965,18 @@ mod role_dedup_tests {
                 }
             }
         }
+        // The lobes of a loop that crosses itself cancel out in its net area; it still encloses an island in one of them.
+        let bowtie = pts(&[(0.0, 0.0), (10.0, 10.0), (10.0, 0.0), (0.0, 10.0)]);
+        let island = pts(&[(7.0, 4.0), (9.0, 4.0), (9.0, 6.0), (7.0, 6.0)]);
+        assert_eq!(nesting_depths(&[&bowtie, &island]), [0, 1], "an island in a lobe of a bowtie");
+        assert_eq!(nesting_depths(&[&island, &bowtie]), [1, 0], "the same, the island first");
+        let square = pts(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
+        assert_eq!(nesting_depths(&[&bowtie, &square]), [1, 0], "a bowtie as wide and high as the square around it");
+        let diamond = pts(&[(5.0, 0.0), (10.0, 5.0), (5.0, 10.0), (0.0, 5.0)]);
+        assert_eq!(nesting_depths(&[&diamond, &square]), [1, 0], "a diamond through the middles of a square's sides");
+        // A spike out past the outer loop and back makes the island's box the larger one, but fills nothing.
+        let long_spike = pts(&[(2.0, 2.0), (8.0, 2.0), (8.0, 8.0), (8.0, 100.0), (8.0, 8.0), (2.0, 8.0)]);
+        assert_eq!(nesting_depths(&[&square, &long_spike]), [0, 1], "an island with a spike past the outer loop");
         // Far from the origin, loops one representable step high or wide have no world coordinate between their edges.
         let far = 2f64.powi(50);
         let wide = pts(&[(0.0, far - 1.0), (10.0, far - 1.0), (10.0, far + 2.0), (0.0, far + 2.0)]);
