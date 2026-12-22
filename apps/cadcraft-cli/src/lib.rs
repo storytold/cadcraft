@@ -512,6 +512,23 @@ mod tests {
     }
 
     #[test]
+    fn commands_file_accepts_utf16_with_a_byte_order_mark() {
+        let dir = scratch_dir("commands-utf16");
+        let json = r#"[{"command":"line","params":{"points":[[0,0],[1,0]]}},{"command":"line","params":{"points":[[0,1],[1,1]]}}]"#;
+        let le: Vec<u8> = [0xff, 0xfe].into_iter().chain(json.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        let be: Vec<u8> = [0xfe, 0xff].into_iter().chain(json.encode_utf16().flat_map(u16::to_be_bytes)).collect();
+        for (name, bytes) in [("le.json", le), ("be.json", be)] {
+            let cmds = dir.join(name);
+            std::fs::write(&cmds, bytes).unwrap();
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            assert_eq!(run(["run", "--commands", cmds.to_str().unwrap()], &mut out, &mut err), 0, "{name}: {}", String::from_utf8_lossy(&err));
+            assert_eq!(std::str::from_utf8(&out).unwrap().lines().count(), 2, "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn commands_file_reports_the_file_and_element_for_bad_json() {
         let dir = scratch_dir("commands-bad");
         let write = |name: &str, body: &[u8]| {
@@ -535,7 +552,9 @@ mod tests {
         check(&write("missing.json", br#"[{"command":"line","params":{"points":[[0,0],[1,0]]}},{"params":{}}]"#), &["[1]", "command"]);
         check(&write("params.json", br#"[{"command":"line","params":[]}]"#), &["[0]", "params", "JSON object"]);
         check(&write("entry.json", b"[42]"), &["[0]", "JSON object"]);
-        check(&write("utf8.json", &[0xff, 0xfe]), &["UTF-8"]);
+        check(&write("utf8.json", &[0xc3, 0x28]), &["UTF-8"]);
+        check(&write("utf16-odd.json", &[0xff, 0xfe, b'[', 0, b']']), &["UTF-16"]);
+        check(&write("utf16-surrogate.json", &[0xff, 0xfe, 0x00, 0xd8]), &["UTF-16"]);
         let missing = dir.join("missing-file.json");
         let mut err = Vec::new();
         assert_eq!(run(["run", "--commands", missing.to_str().unwrap()], &mut Vec::new(), &mut err), 2);

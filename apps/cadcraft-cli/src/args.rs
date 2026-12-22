@@ -206,7 +206,8 @@ impl Background {
 /// --commands FILE runs a JSON array of {"command": "...", "params": {...}} entries in order like
 /// --cmd steps; it cannot be combined with --script, --script-file or --cmd, and paths inside its
 /// params are relative to the current working directory (not the JSON file's folder). Unlike --cmd,
-/// it trims leading and trailing whitespace from each "command".
+/// it trims leading and trailing whitespace from each "command". The file is UTF-8, or UTF-16 with
+/// a byte-order mark (as Windows PowerShell 5.1 writes with `>`).
 /// An image --export (png 2400x1600, svg, pdf) shows model space:
 /// the current view if the steps changed it (zoom, pan, view.set…), otherwise the drawing
 /// extents, unless --window or --view says otherwise.
