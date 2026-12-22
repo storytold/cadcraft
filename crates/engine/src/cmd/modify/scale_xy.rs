@@ -322,7 +322,7 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
     if let Some(before) = &before {
         check_hatches(before, &handles, &edits, &m, s.state()?.uid)?;
     }
-    let out = super::transform::edit_entities(s, &handles, copy, &[], |e| {
+    let out = super::transform::edit_entities(s, &handles, copy, &[], &m, |e| {
         if let Some(k) = edits.get(&e.handle) {
             e.kind = k.clone();
         }
