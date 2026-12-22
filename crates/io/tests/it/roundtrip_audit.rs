@@ -809,6 +809,69 @@ fn an_xdata_handle_to_no_object_is_saved_as_read() {
     }
 }
 
+/// Arbitrary handles (320–329) in an XRECORD are the application's data, "taken as is" by the DXF
+/// reference: one to no object of the file is saved as read, even above the file's own handles, and
+/// one to an object of the file follows it (#4374).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_xrecords_arbitrary_handles_are_saved_as_read() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let src = dxf("
+        0 SECTION
+        2 HEADER
+        9 $ACADVER
+        1 AC1027
+        0 ENDSEC
+        0 SECTION
+        2 ENTITIES
+        0 ENDSEC
+        0 SECTION
+        2 OBJECTS
+        0 DICTIONARY
+        5 10
+        330 0
+        100 AcDbDictionary
+        281 1
+        3 DEMO
+        350 11
+        3 OTHER
+        350 12
+        0 XRECORD
+        5 11
+        330 10
+        100 AcDbXrecord
+        280 1
+        320 BEEF
+        325 CAFE
+        326 0
+        328 12
+        329 ABCD
+        0 XRECORD
+        5 12
+        330 10
+        100 AcDbXrecord
+        280 1
+        1 OTHER
+        0 ENDSEC
+        0 EOF
+    ");
+    let d = read_dxf(src.as_bytes()).expect("read");
+    let first = write_dxf(&d);
+    // Saved again after reopening too: the numbers CADCraft gives its own records may move.
+    let second = write_dxf(&read_dxf(first.as_bytes()).expect("reopen"));
+    let dwg = cadcraft_io::write(&d, "x.dwg").expect("save DWG");
+    let through_dwg = write_dxf(&cadcraft_io::read(&dwg, "x.dwg").expect("read DWG"));
+    for (route, saved) in [("saved", first), ("saved twice", second), ("through DWG", through_dwg)] {
+        let o = Out::new(&saved);
+        let records = o.of("XRECORD");
+        let record = records.iter().find(|r| r.iter().any(|t| t.code == 320)).expect("the XRECORD");
+        let values: Vec<String> = [320, 325, 326, 329].iter().map(|c| s(record, *c)).collect();
+        assert_eq!(values, ["BEEF", "CAFE", "0", "ABCD"], "{route}");
+        let (kind, named) = o.handle(&s(record, 328)).expect("the record 328 names");
+        assert_eq!((kind, s(named, 1).as_str()), ("XRECORD", "OTHER"), "{route}: 328 follows its object");
+    }
+}
+
 /// An xdata handle saved as read is one the reopened drawing never gives out: reopening a file
 /// CADCraft wrote starts numbering at its own seed, below the records it numbered above it, so a
 /// handle kept between the two would go to the next new object (#4177).
