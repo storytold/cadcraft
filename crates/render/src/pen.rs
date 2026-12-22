@@ -86,21 +86,22 @@ pub fn apply(list: &mut DisplayList, mm_per_unit: f64) {
 /// corners): the build's own limit, less in tests.
 pub(crate) fn apply_within(list: &mut DisplayList, mm_per_unit: f64, max_points: usize) {
     let pens = std::mem::take(&mut list.pens);
-    apply_pens(list, &pens, mm_per_unit, max_points);
+    let mut budget = MAX_PATTERN_CELLS;
+    apply_pens(list, &pens, mm_per_unit, max_points, &mut budget);
 }
 
-/// [`apply_within`] with `pens` apart from the list (they are not taken from it). Returns the
-/// primitives it replaced, as they were, with their indices: their own points stay in the list.
-pub(crate) fn apply_pens(list: &mut DisplayList, pens: &[Pen], mm_per_unit: f64, max_points: usize) -> Vec<(usize, DPrim)> {
+/// [`apply_within`] with `pens` apart from the list (they are not taken from it), and `budget` the
+/// pattern cells the list has left (see [`MAX_PATTERN_CELLS`]). Returns the primitives it
+/// replaced, as they were, with their indices: their own points stay in the list.
+pub(crate) fn apply_pens(list: &mut DisplayList, pens: &[Pen], mm_per_unit: f64, max_points: usize, budget: &mut usize) -> Vec<(usize, DPrim)> {
     let mut replaced = Vec::new();
     if !(mm_per_unit.is_finite() && mm_per_unit > 0.0) {
         return replaced;
     }
-    let mut budget = MAX_PATTERN_CELLS;
     for (i, pen) in pens.iter().enumerate() {
         let Some(p) = list.prims.get(i).copied() else { break };
         let room = max_points.saturating_sub(list.verts.len().saturating_add(list.tris.len()));
-        let Some(out) = geometry(list, &p, pen, mm_per_unit, &mut budget, room) else { continue };
+        let Some(out) = geometry(list, &p, pen, mm_per_unit, budget, room) else { continue };
         if out.full {
             list.truncated = true;
             break;
@@ -126,13 +127,26 @@ pub(crate) fn apply_pens(list: &mut DisplayList, pens: &[Pen], mm_per_unit: f64,
 /// pattern. `None` when the pen draws `p` as it is, or when its pattern would take more than the
 /// `budget` of cells left (drawn solid). `mm_per_unit` is finite and positive.
 pub(crate) fn geometry(list: &DisplayList, p: &DPrim, pen: &Pen, mm_per_unit: f64, budget: &mut usize, max: usize) -> Option<Out> {
+    if !shapes(p, pen) {
+        return None;
+    }
     match p.kind {
-        Kind::Polyline if pen.shapes_lines() && p.lw > WIDE_MM => {
+        Kind::Polyline => {
             let hw = f64::from(p.lw) / 2.0 / mm_per_unit;
             Some(stroke_within(list.points(p), hw, pen.end, pen.join, max))
         }
-        Kind::Tris if pen.patterned() => pattern_within(list.points(p), pen.fill, PATTERN_MM / mm_per_unit, budget, max),
+        Kind::Tris => pattern_within(list.points(p), pen.fill, PATTERN_MM / mm_per_unit, budget, max),
         _ => None,
+    }
+}
+
+/// Whether `pen` draws primitive `p` with geometry of its own (see [`geometry`]): a line wider
+/// than [`WIDE_MM`] whose style sets an end or join style, or a fill with a pattern.
+pub(crate) fn shapes(p: &DPrim, pen: &Pen) -> bool {
+    match p.kind {
+        Kind::Polyline => pen.shapes_lines() && p.lw > WIDE_MM,
+        Kind::Tris => pen.patterned(),
+        _ => false,
     }
 }
 
