@@ -19,7 +19,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use cadcraft_doc::{Drawing, EntityKind, Handle, Hatch, HatchLoop, entity_bounds};
+use cadcraft_doc::{Drawing, EntityKind, Handle, Hatch, HatchLoop, ViewportBounds, entity_bounds};
 use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Vec2, region, shoelace};
 
 use super::{closed_loop, gap_tolerance, object_polys};
@@ -120,8 +120,10 @@ fn refill(
     let tol = super::outline_tol(nb);
     let mut polys: Vec<Vec<Vec2>> = Vec::new();
     let mut pieces = Vec::new();
+    // A hatch follows its objects the same way whichever viewport the command ran in.
+    let mut view = ViewportBounds::new(&[]);
     for e in live.iter().filter_map(|h| after.entity(*h)) {
-        let ps = object_polys(after, e, tol, nb);
+        let ps = object_polys(after, e, &mut view, tol, nb);
         pieces.extend(super::arcs::pieces_of(e, ps.len()));
         polys.extend(ps);
     }
