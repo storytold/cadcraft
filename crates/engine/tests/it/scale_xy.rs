@@ -767,7 +767,8 @@ fn copies_keep_the_selection_draw_order_with_a_hatch_behind_other_objects() {
             let copies: Vec<_> = s.doc().unwrap().model.iter().skip(originals.len()).collect();
             let fill = copies.iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h) } else { None }).unwrap();
             assert!(fill.associative);
-            assert!(fill.loops.iter().flat_map(|l| &l.sources).all(|src| copies.iter().any(|e| e.handle == *src)));
+            let sources: Vec<_> = fill.loops.iter().flat_map(|l| &l.sources).collect();
+            assert!(!sources.is_empty() && sources.iter().all(|src| copies.iter().any(|e| e.handle == **src)), "{sources:?}");
         }
     }
 }
