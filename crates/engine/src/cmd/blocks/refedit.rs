@@ -793,7 +793,7 @@ fn put_edit(nd: &Drawing, r: &RefEdit, x: &XrefSource, src: &mut Drawing) -> Res
     let associative: HashSet<Handle> = replaced
         .map(|st| st.iter().filter(|e| matches!(&e.kind, EntityKind::Dimension(dm) if !dm.assoc.is_empty())).map(|e| e.handle).collect())
         .unwrap_or_default();
-    let mut dropped = 0usize;
+    let mut dropped = HashSet::new();
     for e in blk.entities.iter() {
         let mut e = (**e).clone();
         let source = map.get(&e.handle).copied();
@@ -807,7 +807,7 @@ fn put_edit(nd: &Drawing, r: &RefEdit, x: &XrefSource, src: &mut Drawing) -> Res
             _ => false,
         };
         if host_assoc || source.is_some_and(|h| associative.contains(&h)) {
-            dropped = dropped.saturating_add(1);
+            dropped.insert(e.handle);
         }
         store.push(e);
     }
@@ -826,7 +826,10 @@ fn put_edit(nd: &Drawing, r: &RefEdit, x: &XrefSource, src: &mut Drawing) -> Res
             }
         }
     }
-    Ok(dropped)
+    // Check retained paths against the replacement store. A surviving
+    // dimension can lose both kinds of link, but still counts only once.
+    dropped.extend(src.lost_dimassocs());
+    Ok(dropped.len())
 }
 
 /// Refuse a save when `file` no longer leads to `real` (the file the edit began with), or `real`
