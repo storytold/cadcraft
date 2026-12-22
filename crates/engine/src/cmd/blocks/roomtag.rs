@@ -1590,8 +1590,12 @@ fn place(s: &mut Session, p: &Value, draft: Option<&Block>, interactive: bool) -
         None
     };
     let draft = draft.or(starter_block.as_ref());
-    let block = draft.or_else(|| d.block(block).map(Arc::as_ref)).ok_or_else(|| refuse(&format!(r#"block "{block}" not found"#)))?;
-    let defs = if draft.is_some() { block } else { definition(d, &block.name).map_or(block, Arc::as_ref) };
+    // A block's own name can be spelt unlike its table key, which can name another block.
+    let (name, block) = match draft {
+        Some(b) => (b.name.clone(), b),
+        None => super::block_entry(d, block).map(|(k, b)| (k.clone(), b.as_ref())).ok_or_else(|| refuse(&format!(r#"block "{block}" not found"#)))?,
+    };
+    let defs = if draft.is_some() { block } else { definition(d, &name).map_or(block, Arc::as_ref) };
     if !local_block(block) || !local_block(defs) {
         return Err(refuse(Trouble::ExternalBlock.text()));
     }
@@ -1599,8 +1603,9 @@ fn place(s: &mut Session, p: &Value, draft: Option<&Block>, interactive: bool) -
     let look = Look::of_block(d, block, defs);
     let field = area_field(&look, block, defs, str_param(p, "areaTag")).map_err(|e| refuse(&e))?;
     let at = at.or_else(|| room.centroid()).unwrap_or(Vec2::ZERO);
-    let ins =
+    let mut ins =
         new_reference(block, at, scale, f64_or(p, "rotation", 0.0).to_radians(), None, &|_, ad| attedit::value_for(&values, &ad.tag), Grid::ONE);
+    ins.block.clone_from(&name);
     // The values of its other attributes can name the unit.
     let read = match reading(d, &look, &ins, &field, asked, room.area().abs(), None) {
         Ok(read) => read,
@@ -1612,7 +1617,6 @@ fn place(s: &mut Session, p: &Value, draft: Option<&Block>, interactive: bool) -
         return Err(refuse(&format!("the area of this label is in {in_unit}, not {}", u.label())));
     }
 
-    let name = block.name.clone();
     if let Some(b) = draft {
         let d = s.doc_mut()?;
         let mut created = Block::new(&name);

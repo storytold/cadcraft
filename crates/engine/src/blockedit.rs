@@ -177,9 +177,6 @@ impl BlockEdit {
         };
         // Block names are case-insensitive: an existing block keeps its name's spelling.
         let key = crate::cmd::blocks::block_entry(&d, name).map(|(key, _)| key.clone()).unwrap_or_else(|| name.to_string());
-        if !b.name.eq_ignore_ascii_case(name) {
-            b.name = key.clone();
-        }
         b.base.x = self.base.x;
         b.base.y = self.base.y;
         b.entities = entities;

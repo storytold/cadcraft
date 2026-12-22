@@ -26,6 +26,8 @@ enum Ask {
 pub(super) struct RoomTagM {
     ask: Ask,
     block: Option<Arc<Block>>,
+    /// The table key `block` was chosen by: the block's own name can be spelt unlike it.
+    key: String,
     /// The block `block` takes its attribute defaults from, as it was when chosen.
     parent: Option<Arc<Block>>,
     draft: bool,
@@ -37,14 +39,14 @@ pub(super) struct RoomTagM {
 
 fn block_default(s: &Session) -> String {
     if let Ok(d) = s.doc() {
-        let local = |b: &Block| local_block(b) && definition(d, &b.name).is_some_and(|defs| local_block(defs));
-        if let Some(b) = d.block(&s.room_label_defaults.block).filter(|b| local(b)) {
-            return b.name.clone();
+        let local = |key: &str, b: &Block| local_block(b) && definition(d, key).is_some_and(|defs| local_block(defs));
+        if let Some((key, _)) = crate::cmd::blocks::block_entry(d, &s.room_label_defaults.block).filter(|(key, b)| local(key, b)) {
+            return key.clone();
         }
-        if let Some(b) =
-            d.blocks.values().find(|b| !b.anonymous && local(b) && attribs::attdefs(b).iter().any(|a| a.tag.eq_ignore_ascii_case("AREA")))
+        if let Some((key, _)) =
+            d.blocks.iter().find(|(key, b)| !b.anonymous && local(key, b) && attribs::attdefs(b).iter().any(|a| a.tag.eq_ignore_ascii_case("AREA")))
         {
-            return b.name.clone();
+            return key.clone();
         }
     }
     STARTER.into()
@@ -71,12 +73,12 @@ impl RoomTagM {
     fn design<'a>(&'a self, s: &'a Session) -> Result<(&'a Block, Look)> {
         let b = self.block.as_deref().ok_or_else(|| bad("roomtag", "choose a room label block"))?;
         let d = s.doc()?;
-        let defs = if self.draft { b } else { definition(d, &b.name).map_or(b, Arc::as_ref) };
+        let defs = if self.draft { b } else { definition(d, &self.key).map_or(b, Arc::as_ref) };
         Ok((defs, Look::of_block(d, b, defs)))
     }
 
     fn remembered<'a>(&self, s: &'a Session) -> Option<&'a super::BlockDefaults> {
-        self.block.as_ref().and_then(|b| s.room_label_defaults.by_block.get(&b.name))
+        self.block.as_ref().and_then(|_| s.room_label_defaults.by_block.get(&self.key))
     }
 
     fn field_default(&self, s: &Session) -> String {
@@ -95,9 +97,9 @@ impl RoomTagM {
         Ok(())
     }
 
-    fn choose_block(&mut self, s: &mut Session, b: Arc<Block>) -> Result<()> {
+    fn choose_block(&mut self, s: &mut Session, key: String, b: Arc<Block>) -> Result<()> {
         let d = s.doc()?;
-        let defs = if self.draft { b.as_ref() } else { definition(d, &b.name).map_or(b.as_ref(), Arc::as_ref) };
+        let defs = if self.draft { b.as_ref() } else { definition(d, &key).map_or(b.as_ref(), Arc::as_ref) };
         if !local_block(&b) || !local_block(defs) {
             return Err(bad("roomtag", Trouble::ExternalBlock.text()));
         }
@@ -113,8 +115,9 @@ impl RoomTagM {
         }
         // The next prompt asks which attribute takes the area; one with an unusable default says why when chosen.
         let hint = format!("Enter the attribute that takes the area ({}).", fields.join(", "));
-        self.parent = definition(d, &b.name).cloned();
+        self.parent = definition(d, &key).cloned();
         self.block = Some(b);
+        self.key = key;
         self.ask = Ask::Field;
         if self.choose_field(s, None).is_err() {
             s.echo(hint);
@@ -155,7 +158,7 @@ impl RoomTagM {
         self.outline = Some(h);
         self.insert = InsertM {
             stage: InsStage::Point,
-            name: (!self.draft).then(|| b.name.clone()),
+            name: (!self.draft).then(|| self.key.clone()),
             collect_only: true,
             scale: Some(scale),
             rotation: Some(0.0),
@@ -173,12 +176,12 @@ impl RoomTagM {
         // block it takes its defaults from (the area's sample, a constant or Preset text) can change
         // the unit they show the area in, and a draft would replace a block made since.
         let d = s.doc()?;
-        let now = d.block(&b.name);
+        let now = d.block(&self.key);
         let changed = if self.draft {
             now.is_some()
         } else {
             let same = |now: Option<&Arc<Block>>, then: Option<&Arc<Block>>| now.zip(then).is_some_and(|(now, then)| Arc::ptr_eq(now, then));
-            !same(now, Some(b)) || !same(definition(d, &b.name), self.parent.as_ref())
+            !same(now, Some(b)) || !same(definition(d, &self.key), self.parent.as_ref())
         };
         if changed {
             s.echo(format!("Block \"{}\" changed while its attribute values were entered; no room label was placed.", b.name));
@@ -186,7 +189,7 @@ impl RoomTagM {
         }
         let scale = self.insert.scale.unwrap_or(Vec2::new(1.0, 1.0));
         let p = json!({
-            "block": b.name,
+            "block": self.key,
             "outline": self.outline.map(Handle::hex),
             "at": self.insert.at.map(|a| [a.x, a.y]),
             "attribs": self.insert.attdefs.iter().filter_map(|a| a.value.as_ref().map(|v| (a.tag.clone(), json!(v)))).collect::<serde_json::Map<_, _>>(),
@@ -258,7 +261,16 @@ impl Interactive for RoomTagM {
                     })
                     .collect()
             }
-            _ => self.insert.preview(s, cursor),
+            // The reference names the entry chosen: the block's own name can be another block's key.
+            _ => {
+                let mut shown = self.insert.preview(s, cursor);
+                for k in &mut shown {
+                    if let EntityKind::Insert(i) = k {
+                        i.block.clone_from(&self.key);
+                    }
+                }
+                shown
+            }
         }
     }
 
@@ -266,8 +278,8 @@ impl Interactive for RoomTagM {
         match self.ask {
             Ask::Block => {
                 let Some(name) = answer(input, || block_default(s)) else { return Ok(Step::Continue) };
-                if let Some(b) = s.doc()?.block(&name).cloned() {
-                    self.choose_block(s, b)?;
+                if let Some((key, b)) = crate::cmd::blocks::block_entry(s.doc()?, &name).map(|(k, b)| (k.clone(), b.clone())) {
+                    self.choose_block(s, key, b)?;
                 } else if name.eq_ignore_ascii_case(STARTER) {
                     self.ask = Ask::Height;
                 } else {
@@ -281,7 +293,8 @@ impl Interactive for RoomTagM {
                     return Err(bad("roomtag", "Specify a positive text height."));
                 }
                 self.draft = true;
-                self.choose_block(s, Arc::new(starter(s, height)))?;
+                let b = starter(s, height);
+                self.choose_block(s, b.name.clone(), Arc::new(b))?;
             }
             Ask::Field => {
                 let Some(name) = answer(input, || self.field_default(s)) else { return Ok(Step::Continue) };

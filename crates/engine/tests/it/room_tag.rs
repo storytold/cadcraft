@@ -5995,3 +5995,53 @@ fn cutting_an_xref_room_label_cannot_discard_its_source_link() {
     run(&mut s, "refclose", json!({"save":false}));
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
+
+/// `TAG` holds a metric definition whose own name reads `tag`; the block `tag` is imperial.
+fn mismatched_units() -> (Session, Handle) {
+    let mut d = studio(4, &[("AREA", "0.00 m²")], vec![]);
+    add_block(&mut d, "tag", &[("AREA", "0.00 ft²")], vec![]);
+    Arc::make_mut(d.blocks.get_mut("TAG").unwrap()).name = "tag".into();
+    let o = room(&mut d, 0.0, 0.0);
+    (open(d), o)
+}
+
+/// The block and AREA of every reference in model space, in draw order.
+fn placed(s: &mut Session) -> Vec<(String, String)> {
+    settled(s);
+    let d = s.doc().unwrap();
+    d.model
+        .iter()
+        .filter_map(|e| if let EntityKind::Insert(i) = &e.kind { Some((i.block.clone(), field(s, e.handle, "AREA"))) } else { None })
+        .collect()
+}
+
+#[test]
+fn roomtag_places_the_table_entry_it_looked_up() {
+    let (mut s, o) = mismatched_units();
+    run(&mut s, "roomtag", json!({"block":"TAG","outline":o.hex()}));
+    let labels = placed(&mut s);
+    assert_eq!(labels.len(), 1);
+    assert_eq!(labels[0].0, "TAG");
+    assert!(labels[0].1.ends_with("m²"), "{labels:?}");
+}
+
+#[test]
+fn roomtag_prompts_keep_the_table_entry_they_chose() {
+    let (mut s, o) = mismatched_units();
+    s.script(&format!("ROOMTAG\nTAG\n{}\n10,20\n", o.hex())).unwrap();
+    s.script("ROOMTAG\n").unwrap();
+    assert_eq!(s.current_prompt().unwrap().default.as_deref(), Some("TAG"));
+    s.script(&format!("\n{}\n30,20\n", o.hex())).unwrap();
+    let labels = placed(&mut s);
+    assert_eq!(labels.len(), 2, "{labels:?}");
+    assert!(labels.iter().all(|(block, area)| block == "TAG" && area.ends_with("m²")), "{labels:?}");
+}
+
+#[test]
+fn roomtag_previews_the_table_entry_it_chose() {
+    let (mut s, o) = mismatched_units();
+    s.script(&format!("ROOMTAG\nTAG\n{}\n", o.hex())).unwrap();
+    let shown: Vec<_> =
+        s.preview(Vec2::new(10.0, 20.0)).into_iter().filter_map(|e| if let EntityKind::Insert(i) = e.kind { Some(i.block) } else { None }).collect();
+    assert_eq!(shown, ["TAG"]);
+}
