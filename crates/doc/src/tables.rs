@@ -984,26 +984,35 @@ impl Layout {
     /// The block record names for `layouts` (in [`crate::Drawing::paper_space_layouts`]
     /// order), unique case-insensitively: each layout's [`Layout::block_record_name`], with
     /// a collision (a stored name another layout already took, once the active layout owns
-    /// `*Paper_Space`) renumbered to the smallest free numbered name. The one allocation
-    /// both the writer's block plan and raw-entity export must agree on.
+    /// `*Paper_Space`) renumbered to the smallest free numbered name. A layout that falls
+    /// back to a numbered name never takes one a later layout has stored: the stored names
+    /// are reserved first. The one allocation both the writer's block plan and raw-entity
+    /// export must agree on.
     pub fn block_record_names(layouts: &[&Layout]) -> Vec<String> {
         let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
-        layouts
+        // The stored names, first come first kept (the active layout owns `*Paper_Space`).
+        let mut names: Vec<Option<String>> = layouts
             .iter()
             .enumerate()
             .map(|(i, l)| {
-                let mut name = l.block_record_name(i);
-                if !taken.insert(name.to_ascii_uppercase()) {
-                    let mut n = 0;
-                    while taken.contains(&format!("*PAPER_SPACE{n}")) {
-                        n += 1;
-                    }
-                    name = format!("*Paper_Space{n}");
-                    taken.insert(name.to_ascii_uppercase());
-                }
-                name
+                let stored = i == 0 || l.block_name.as_deref().is_some_and(|n| l.block_record_name(i).eq_ignore_ascii_case(n));
+                stored.then(|| l.block_record_name(i)).filter(|n| taken.insert(n.to_ascii_uppercase()))
             })
-            .collect()
+            .collect();
+        for (i, name) in names.iter_mut().enumerate() {
+            if name.is_none() {
+                // The layout-order name when it is free, else the smallest free numbered name.
+                let order = i.saturating_sub(1);
+                let mut n = if taken.contains(&format!("*PAPER_SPACE{order}")) { 0 } else { order };
+                while taken.contains(&format!("*PAPER_SPACE{n}")) {
+                    n += 1;
+                }
+                let fresh = format!("*Paper_Space{n}");
+                taken.insert(fresh.to_ascii_uppercase());
+                *name = Some(fresh);
+            }
+        }
+        names.into_iter().flatten().collect()
     }
 }
 

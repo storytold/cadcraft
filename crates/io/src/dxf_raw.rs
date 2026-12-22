@@ -2186,6 +2186,10 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     for (h, k) in identities(&tables, &blocks, &entities, &objects) {
         roles.entry(k).or_insert(h);
     }
+    // The roles by written name, before the source names are added: an unmodelled entity's owner
+    // is found by the name its space is written under, which a source role (a renamed block's
+    // original name) may also be, for another record (a layout that kept it).
+    let written_roles = roles.clone();
     add_source_roles(&mut roles, d, &renames, layout_src);
     let mut written: HashSet<String> = recs.iter().filter_map(|r| head(body(r)).handle).collect();
     // The written CLASSES as numbered (500 for the first): the writer's own, then the kept ones it
@@ -2201,7 +2205,7 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     // A proxy is dropped when its class isn't written, or when its strings have no place here.
     let no_room = |t: &[(i32, &str)]| !strings && proxy_has_string_stream(t.iter().copied());
     // Entities of types CADCraft doesn't model, placed among the written ones.
-    let mut planned = plan_unknown(d, &recs, tags, &roles, modern, target_modern, renames);
+    let mut planned = plan_unknown(d, &recs, tags, &written_roles, modern, target_modern, renames);
     for list in planned.values_mut() {
         list.retain_mut(|(_, t)| {
             if !t.first().is_some_and(|z| is_proxy(&z.str())) {

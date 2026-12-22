@@ -1121,6 +1121,128 @@ fn renamed_user_blocks_unknown_entities_follow_the_rename() {
     assert!(second.entities.is_empty(), "nothing routed into Second");
 }
 
+/// An arrowhead block is not allocated under the name of a dimension picture: a
+/// layout holds `_DOT`, so the style's `_DOT` arrow takes the next variant, which
+/// the linked picture `_DOT_` already holds, and goes on to `_DOT__`.
+#[test]
+fn arrow_allocation_avoids_a_dimension_pictures_name() {
+    let mut d = Drawing::new_metric();
+    d.layouts.first_mut().unwrap().block_name = Some("*Paper_Space".into());
+    let mut second = cadcraft_doc::Layout::new("Second", 2);
+    second.block_name = Some("_DOT".into());
+    d.layouts.push(second);
+    let mut picture = cadcraft_doc::Block::new("_DOT_");
+    picture.entities.push(cadcraft_doc::Entity::new(
+        cadcraft_doc::Handle(0x777),
+        EntityKind::Line(cadcraft_doc::Line { a: cadcraft_doc::geom::Vec3::ZERO, b: cadcraft_doc::geom::Vec3::new(1.0, 0.0, 0.0) }),
+    ));
+    d.blocks.insert(picture.name.clone(), std::sync::Arc::new(picture));
+    let dim = cadcraft_doc::Dimension {
+        kind: cadcraft_doc::DimKind::Linear { rotation: 0.0 },
+        defpt: cadcraft_doc::geom::Vec3::new(20.0, 10.0, 0.0),
+        text_mid: cadcraft_doc::geom::Vec3::ZERO,
+        p13: cadcraft_doc::geom::Vec3::new(0.0, 0.0, 0.0),
+        p14: cadcraft_doc::geom::Vec3::new(10.0, 0.0, 0.0),
+        p15: cadcraft_doc::geom::Vec3::ZERO,
+        p16: cadcraft_doc::geom::Vec3::ZERO,
+        text: String::new(),
+        style: "Standard".into(),
+        measurement: 0.0,
+        text_rotation: 0.0,
+        user_text_pos: false,
+        block: Some("_DOT_".into()),
+        overrides: Default::default(),
+        assoc: Vec::new(),
+        marks: Default::default(),
+        insertion_point: cadcraft_doc::geom::Vec3::ZERO,
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Dimension(dim)).unwrap();
+    d.dim_styles.iter_mut().for_each(|s| s.arrow_block = "_DOT".into());
+    let text = write_dxf(&d);
+    let records = text.lines().map(str::trim).collect::<Vec<_>>();
+    let block_records = |name: &str| {
+        records
+            .iter()
+            .enumerate()
+            .filter(|(i, l)| **l == "BLOCK_RECORD" && records.get(i + 1..i + 14).is_some_and(|w| w.windows(2).any(|p| p[0] == "2" && p[1] == name)))
+            .count()
+    };
+    assert_eq!(block_records("_DOT_"), 1, "one record for the picture: {text}");
+    assert_eq!(block_records("_DOT__"), 1, "the arrowhead took the next variant");
+    assert_eq!(block_records("_DOT"), 1, "the layout's record");
+}
+
+/// A layout without a stored name never takes the numbered name a later layout
+/// stored: the stored names are reserved before the fallbacks are allocated.
+#[test]
+fn fallback_layout_names_stay_clear_of_later_stored_names() {
+    let a = cadcraft_doc::Layout::new("A", 2);
+    let mut b = cadcraft_doc::Layout::new("B", 3);
+    b.block_name = Some("*Paper_Space0".into());
+    let mut c = cadcraft_doc::Layout::new("C", 4);
+    c.block_name = Some("*PAPER_SPACE0".into());
+    let active = cadcraft_doc::Layout::new("Active", 1);
+    let names = cadcraft_doc::Layout::block_record_names(&[&active, &a, &b, &c]);
+    assert_eq!(names, ["*Paper_Space", "*Paper_Space1", "*Paper_Space0", "*Paper_Space2"]);
+    // Without a stored name anywhere, the layout-order names are unchanged.
+    let plain = cadcraft_doc::Layout::new("P", 5);
+    assert_eq!(cadcraft_doc::Layout::block_record_names(&[&active, &a, &plain]), ["*Paper_Space", "*Paper_Space0", "*Paper_Space1"]);
+}
+
+/// Unknown entities of a layout that keeps a name a user block also had stay in
+/// that layout: the renamed block's source role does not take over the layout
+/// record's own owner handle.
+#[test]
+fn layout_unknown_entities_keep_their_layout_owner_when_a_user_block_renames() {
+    let mut d = Drawing::new_metric();
+    d.layouts.first_mut().unwrap().block_name = Some("*Paper_Space".into());
+    let mut second = cadcraft_doc::Layout::new("Second", 2);
+    second.block_name = Some("B".into());
+    second.entities.push(cadcraft_doc::Entity::new(
+        cadcraft_doc::Handle(0x788),
+        EntityKind::Unknown(cadcraft_doc::Unknown {
+            dxf_type: "OLE2FRAME".into(),
+            tags: vec![
+                cadcraft_doc::RawTag { code: 5, value: "788".into() },
+                cadcraft_doc::RawTag { code: 330, value: "0".into() },
+                cadcraft_doc::RawTag { code: 100, value: "AcDbEntity".into() },
+                cadcraft_doc::RawTag { code: 8, value: "0".into() },
+                cadcraft_doc::RawTag { code: 100, value: "AcDbOle2Frame".into() },
+            ],
+            graphics: Vec::new(),
+        }),
+    ));
+    d.layouts.push(second);
+    let mut user = cadcraft_doc::Block::new("B");
+    user.entities.push(cadcraft_doc::Entity::new(
+        cadcraft_doc::Handle(0x789),
+        EntityKind::Line(cadcraft_doc::Line { a: cadcraft_doc::geom::Vec3::ZERO, b: cadcraft_doc::geom::Vec3::new(1.0, 0.0, 0.0) }),
+    ));
+    d.blocks.insert(user.name.clone(), std::sync::Arc::new(user));
+    let text = write_dxf(&d);
+    let r = read_dxf(text.as_bytes()).expect("reopen");
+    let second = r.layouts.iter().find(|l| l.name == "Second").expect("the Second layout");
+    assert!(
+        second.entities.iter().any(|e| matches!(&e.kind, EntityKind::Unknown(u) if u.dxf_type == "OLE2FRAME")),
+        "the unknown entity stays in its layout: {:?}",
+        second.entities.iter().map(|e| &e.kind).collect::<Vec<_>>()
+    );
+    let renamed = r.block("B1").expect("the renamed user block");
+    assert!(!renamed.entities.iter().any(|e| matches!(e.kind, EntityKind::Unknown(_))), "nothing unknown in the renamed block");
+    // The written owner (330) of the unknown entity is the layout's record `B`, not
+    // the renamed block's `B1`.
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let record_handle = |name: &str| {
+        let at = (0..lines.len())
+            .find(|&i| lines[i] == "BLOCK_RECORD" && lines.get(i + 1..i + 14).is_some_and(|w| w.windows(2).any(|p| p[0] == "2" && p[1] == name)))?;
+        lines.get(at + 1..).and_then(|w| w.windows(2).find(|p| p[0] == "5")).map(|p| p[1].to_string())
+    };
+    let ole = (0..lines.len()).find(|&i| lines[i] == "OLE2FRAME").expect("the unknown entity is written");
+    let owner = lines.get(ole + 1..).and_then(|w| w.windows(2).find(|p| p[0] == "330")).map(|p| p[1].to_string());
+    assert_eq!(owner, record_handle("B"), "owned by the layout's record");
+    assert_ne!(owner, record_handle("B1"), "not by the renamed block's record");
+}
+
 /// A renamed user block keeps its foreign BLOCK extras (looked up by source
 /// name), and the layout record keeping the original name does not inherit them.
 #[test]

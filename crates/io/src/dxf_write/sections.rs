@@ -1450,7 +1450,11 @@ pub(super) fn tags_kept_for(
         .flat_map(|s| s.iter().map(|e| e.as_ref()))
         .chain(d.blocks.values().flat_map(|b| b.entities.iter().map(|e| e.as_ref())))
         .collect();
-    let mut arrow_defs = arrow_block_definitions(d, &every, &user_blocks, &layout_names, &mut w, &mut cx);
+    // The dimension pictures just named are taken too: an arrowhead allocated under one of
+    // their names would be written twice (no user block can hold such a name, so the
+    // arrow walk's reuse of user blocks is unaffected).
+    let arrow_taken: HashSet<String> = layout_names.iter().cloned().chain(dim_defs.iter().map(|(n, _, _)| n.to_ascii_uppercase())).collect();
+    let mut arrow_defs = arrow_block_definitions(d, &every, &user_blocks, &arrow_taken, &mut w, &mut cx);
     let mut table_defs = table_block_definitions(d, &every, &ps_brs, &mut w, &mut cx);
     // Image definitions (IMAGEDEF objects) of raster images anywhere in the drawing, and the
     // drawing's IMAGEFRAME, which the RASTERVARIABLES object holds.
