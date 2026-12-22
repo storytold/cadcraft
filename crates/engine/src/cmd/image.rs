@@ -189,12 +189,6 @@ pub(crate) fn after_open(s: &mut Session, i: usize) {
     // A drawing with no saved view was fitted to its extents before the pictures were known, and they can add to them.
     if ole {
         s.fit_unsaved_view(i);
-        // Its spatial index, building since it opened, measured the OLE frames without their
-        // pictures, and is no longer used ([`crate::spatial::warm`]): build it with them.
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(st) = s.docs.get(i) {
-            let _ = crate::spatial::warm(&st.doc);
-        }
     }
     for n in notes {
         s.echo(n);
