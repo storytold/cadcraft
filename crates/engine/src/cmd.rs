@@ -23,7 +23,7 @@ pub(crate) mod hatch;
 mod image;
 pub(crate) mod inquiry;
 pub mod interface;
-pub(crate) mod layer;
+mod layer;
 pub(crate) use layer::valid_name as valid_layer_name;
 mod layout;
 pub(crate) use layout::parse_scale;

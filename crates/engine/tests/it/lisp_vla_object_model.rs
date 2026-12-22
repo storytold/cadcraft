@@ -1032,7 +1032,7 @@ fn a_dash_edit_at_a_large_origin_is_kept() {
     assert!(edit_at_a_large_origin("ANSI33", 0.1, edit) > 0, "the dash edit was lost");
 }
 
-/// A reference saved to an entity an undo then took away is erased for good: the next entity made
+/// A reference saved to an entity an undo then took away is erased until a redo brings it back: the next entity made
 /// gets another handle (`Drawing::handle_floor` keeps handles an undone step gave out from being
 /// issued again), so the saved object and ObjectID can never name the new entity.
 #[test]
@@ -1048,4 +1048,20 @@ fn a_reference_to_an_undone_entity_never_names_the_next_one() {
     assert!(lisp(&mut s, "(vla-get-Layer a)").unwrap_err().contains("erased"));
     assert!(lisp(&mut s, "(vla-ObjectIDToObject doc id)").unwrap_err().contains("no object has ObjectID"));
     assert!(is_t(&mut s, "(not (vlax-erased-p (vlax-ename->vla-object e2)))"));
+}
+
+/// A redo brings the undone entity back with its handle, so the reference saved to it is live
+/// again, and its ObjectID resolves again (no entity was drawn after the undo, so redo is there).
+#[test]
+fn a_redo_makes_the_saved_reference_live_again() {
+    let mut s = session();
+    lisp(&mut s, "(entmake '((0 . \"LINE\") (10 0 0 0) (11 5 0 0))) (setq e1 (entlast))").unwrap();
+    lisp(&mut s, "(setq doc (vla-get-ActiveDocument (vlax-get-acad-object))) (setq a (vlax-ename->vla-object e1)) (setq id (vla-get-ObjectID a))")
+        .unwrap();
+    s.execute("undo", &json!({})).unwrap();
+    assert!(is_t(&mut s, "(vlax-erased-p a)"));
+    s.execute("redo", &json!({})).unwrap();
+    assert!(!is_t(&mut s, "(vlax-erased-p a)"), "the saved object stayed erased after the redo");
+    assert!(is_t(&mut s, "(equal (vla-get-Layer a) (cdr (assoc 8 (entget e1))))"));
+    assert!(is_t(&mut s, "(equal (vla-ObjectIDToObject doc id) a)"), "the ObjectID did not resolve after the redo");
 }

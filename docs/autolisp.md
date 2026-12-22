@@ -341,9 +341,11 @@ and [`vlax-safearray-fill`](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD
   raises "the layout of this object is not the current one". Two layouts' PaperSpace objects
   compare equal but have different ObjectIDs.
 - **References follow handles, as enames do.** A reference or an ObjectID names an entity by its
-  handle. If undo takes an entity back and a later entity is given the same handle (undo restores the
-  handle seed), an old reference, an old ename and an old ObjectID all find the new entity; the
-  object model adds no identity of its own on top of the drawing's.
+  handle. The drawing does not give out again the handle of an entity an undo took away, so an old
+  reference, ename or ObjectID to that entity is erased (a read or a put raises "the object has been
+  erased") and never finds a later entity. A redo brings the entity back with its handle, and the
+  saved reference is then live again. The object model adds no identity of its own on top of the
+  drawing's.
 - **Not here:** COM to other programs (`vla-GetInterfaceObject`, `vlax-get-or-create-object`)
   and the list-returning `vlax-get`/`vlax-put`/`vlax-invoke`. Text styles, blocks and attributes
   (`vla-GetAttributes`, `vla-Delete`, `vla-Move`, `vla-CopyObjects`, `vla-get-TextStyles`) follow

@@ -669,7 +669,7 @@ fn put(ctx: &mut Ctx<'_>, o: &Vla, prop: &str, v: &Value) -> Result<(), LispErro
         }
         // The reader keeps a height of at least 1e-9, so a smaller one would be read back as another value.
         Value::Real(x) if prop == "HEIGHT" && *x < 1e-9 => return Err(LispError::new("Height must be at least 1e-9")),
-        Value::Str(n) if prop == "LAYER" && !crate::cmd::layer::valid_name(n.as_ref()) => {
+        Value::Str(n) if prop == "LAYER" && !crate::cmd::valid_layer_name(n.as_ref()) => {
             return Err(LispError::new("a layer needs a name the drawing accepts (not empty, no control or reserved characters)"));
         }
         Value::Str(n) if prop == "LINETYPE" && !linetype_known(ctx, n.as_ref()) => {
