@@ -938,7 +938,11 @@ impl SpatialIndex {
     ) -> Option<Bounds2> {
         let e = self.entity(i)?;
         if !crate::image_lock::may_hold_locked_picture_with(facts, e.as_ref()) {
-            return Some(self.bounds(i));
+            return Some(if view.anno != cadcraft_doc::AnnoView::Drawing && cadcraft_doc::is_annotative(e.as_ref()) {
+                crate::select::own_bounds(d, e.as_ref(), Some(self.bounds(i)), view)
+            } else {
+                self.bounds(i)
+            });
         }
         // The build could not bound this container: no stored or measured box may stand in for
         // its displayed content, so the exact test measures it without known bounds.
@@ -958,15 +962,16 @@ impl SpatialIndex {
     }
 
     /// The top-level annotative entities' boxes as a view at `factor` draws them, measured once
-    /// for `(factor, ANNOALLVISIBLE)` and kept with this index. Only an object the lock can reach is
-    /// measured: a viewport's annotation scale changes nothing for the rest, which are
-    /// reached through the stored box.
+    /// for `(factor, ANNOALLVISIBLE)` and kept with this index. Every top-level annotative object
+    /// is included, not only those the lock can reach: a viewport's annotation scale moves an
+    /// ordinary annotative text or reference too, so the stored box alone cannot say which the
+    /// probe meets.
     fn view_annotation_bounds(
         &self,
         d: &Drawing,
         factor: f64,
         all_visible: bool,
-        facts: &std::sync::Arc<crate::image_lock::PictureFacts>,
+        _facts: &std::sync::Arc<crate::image_lock::PictureFacts>,
     ) -> Arc<AnnoBoxes> {
         let key = (factor.to_bits(), all_visible);
         {
@@ -979,11 +984,6 @@ impl SpatialIndex {
         let mut items = Vec::with_capacity(self.annotative.len());
         for i in &self.annotative {
             let Some(e) = self.entity(*i) else { continue };
-            // This is a candidate search. Let the exact probe test the painted image with its
-            // shared allowance instead of starting a new image walk for each box.
-            if !crate::image_lock::may_hold_locked_picture_with(facts, e.as_ref()) {
-                continue;
-            }
             let b = cadcraft_doc::entity_bounds_bounded(d, e.as_ref(), 0, view);
             if b.is_empty() || !(b.min.is_finite() && b.max.is_finite()) {
                 continue;

@@ -1989,7 +1989,8 @@ pub fn entity_distance_through<'a>(d: &'a Drawing, e: &Entity, p: Vec2, tol: f64
     if gate(d, e, view, &facts, &work) {
         return locked_distance(d, e, p, tol, view, &facts, &work);
     }
-    entity_distance_in(d, e, &mut ViewportBounds::new(view.frozen), p, tol)
+    let Some((resolved, _)) = selection_geometry(d, e, view) else { return f64::INFINITY };
+    entity_distance_in(d, resolved.as_ref(), &mut ViewportBounds::new(view.frozen), p, tol)
 }
 
 /// [`entity_distance`] through the layout viewport `view`: to what that viewport draws of the
@@ -2799,6 +2800,17 @@ pub(crate) fn own_bounds(d: &Drawing, e: &Entity, known: Option<Bounds2>, view: 
     known.unwrap_or_else(|| pick_bounds(d, e, entity_bounds(d, e, 0)))
 }
 
+/// The geometry a selection test uses for `e` in `view`: through a viewport, a top-level
+/// annotative object is shown at the viewport's annotation scale (or hidden, `None`), and its
+/// displayed copy has no stored-space index box (`true`). Every other object borrows as stored.
+fn selection_geometry<'a>(d: &Drawing, e: &'a Entity, view: PickView<'_>) -> Option<(std::borrow::Cow<'a, Entity>, bool)> {
+    if view.anno != cadcraft_doc::AnnoView::Drawing && cadcraft_doc::is_annotative(e) {
+        shown(d, e, view).map(|shown| (shown, true))
+    } else {
+        Some((std::borrow::Cow::Borrowed(e), false))
+    }
+}
+
 /// The box a candidate filter probes for `e`: the stored box [`own_bounds`] gives, plus — for a
 /// block-content container — the regions the renderer draws its text in ([`displayed`]).
 ///
@@ -3113,6 +3125,9 @@ fn pick_scanning_with_facts<'a>(q: PickScan<'a>, facts: &std::sync::Arc<crate::i
             return (is_infinite(e) || bounds_of_with_facts(d, e, known, view, facts, &work).expand(aperture).intersects(&probe))
                 && locked_distance(d, e, p, aperture / 4.0, view, facts, &work) <= aperture;
         }
+        let Some((resolved, ann)) = selection_geometry(d, e, view) else { return false };
+        let e = resolved.as_ref();
+        let known = if ann { None } else { known };
         let boxes = &mut *boxes.borrow_mut();
         (is_infinite(e) || touch_box_in(d, e, known, boxes).expand(aperture).intersects(&probe))
             && entity_distance_in(d, e, boxes, p, aperture / 4.0) <= aperture
@@ -3214,7 +3229,10 @@ pub fn pick_all_in<'a>(d: &'a Drawing, space: &Space, view: impl Into<PickView<'
                 return (is_infinite(e) || bounds_of_with_facts(d, e, *known, view, &facts, &work).expand(aperture).intersects(&probe))
                     && locked_distance(d, e, p, aperture / 4.0, view, &facts, &work) <= aperture;
             }
-            (is_infinite(e) || touch_box_in(d, e, *known, &mut boxes).expand(aperture).intersects(&probe))
+            let Some((resolved, ann)) = selection_geometry(d, e, view) else { return false };
+            let e = resolved.as_ref();
+            let known = if ann { None } else { *known };
+            (is_infinite(e) || touch_box_in(d, e, known, &mut boxes).expand(aperture).intersects(&probe))
                 && entity_distance_in(d, e, &mut boxes, p, aperture / 4.0) <= aperture
         })
         .map(|(e, _)| e.handle)
@@ -3384,7 +3402,9 @@ pub(crate) fn select_window_with<'a>(
             if gate(d, e, view, &facts, &work) {
                 return locked_in_window(d, e, WindowProbe { known: *known, bx, crossing, tol }, view, &facts, &work);
             }
-            in_window_in(d, e, *known, &mut boxes, &bx, crossing, tol)
+            let Some((resolved, ann)) = selection_geometry(d, e, view) else { return false };
+            let known = if ann { None } else { *known };
+            in_window_in(d, resolved.as_ref(), known, &mut boxes, &bx, crossing, tol)
         })
         .map(|(e, _)| e.handle)
         .collect()
@@ -3758,20 +3778,28 @@ fn fence_hits_with<'a>(
         // An object the view draws a locked picture through is crossed on its drawn content and the
         // locked pictures' painted edges.
         let locked = gate(d, e, view, &facts, &work);
+        let resolved;
+        let (test_e, known) = if locked {
+            (e, known)
+        } else {
+            let Some((shown, ann)) = selection_geometry(d, e, view) else { continue };
+            resolved = shown;
+            (resolved.as_ref(), if ann { None } else { known })
+        };
         // Infinite objects have no useful bounds; like window selection, test their geometry directly.
-        if !is_infinite(e) {
-            let reach = if locked { bounds_of_with_facts(d, e, known, view, &facts, &work) } else { touch_box_in(d, e, known, &mut boxes) };
+        if !is_infinite(test_e) {
+            let reach = if locked { bounds_of_with_facts(d, test_e, known, view, &facts, &work) } else { touch_box_in(d, test_e, known, &mut boxes) };
             if !reach.intersects(&probe) {
                 continue;
             }
         }
-        let polys = if locked { hit_polylines_scan(d, e, tol, view, &facts, &work).0 } else { selection_polylines(d, e, &mut boxes, tol) };
+        let polys = if locked { hit_polylines_scan(d, test_e, tol, view, &facts, &work).0 } else { selection_polylines(d, test_e, &mut boxes, tol) };
         let crossed = if locked {
             polylines_cross(&polys, fence_lines.iter().copied(), fence_lines.len(), &work).unwrap_or(false)
         } else {
             ordinary_fence_crosses(&polys, fence_lines.iter().copied())
         };
-        let along = include_overlap && !crossed && has_straight_overlap(d, e, tol, view.frozen, &fence_lines);
+        let along = include_overlap && !crossed && has_straight_overlap(d, test_e, tol, view.frozen, &fence_lines);
         if crossed || along {
             out.push(e.handle);
         }
@@ -3938,6 +3966,9 @@ pub fn select_polygon_in<'a>(d: &'a Drawing, space: &Space, view: impl Into<Pick
             }
             continue;
         }
+        let Some((resolved, ann)) = selection_geometry(d, e, view) else { continue };
+        let e = resolved.as_ref();
+        let known = if ann { None } else { known };
         let eb = if crossing { touch_box_in(d, e, known, &mut boxes) } else { bounds_in(d, e, known, &mut boxes) };
         let boxed = infinite || if crossing { eb.intersects(&pb) } else { pb.contains_box(&eb) };
         let test = |polys: &[Vec<Vec2>]| {
@@ -5345,6 +5376,102 @@ mod tests {
 
     fn handles(d: &Drawing, ix: &Option<std::sync::Arc<SpatialIndex>>, probe: &Bounds2, view: PickView<'_>, rev: bool) -> Vec<Handle> {
         candidates(d, &Space::Model, ix, probe, false, rev, view).unwrap().map(|(e, _)| e.handle).collect()
+    }
+
+    /// Ordinary annotative entities (no locked image) are resolved at the view's annotation scale
+    /// in every selection route, indexed or not. A 1:5 view of a 1:1 drawing reaches the text's
+    /// displayed 1:5 box and not only its old 1:1 box; a 1:1 view of a 1:5 drawing reaches its
+    /// smaller displayed box and excludes the old 1:5 position.
+    #[test]
+    fn ordinary_annotative_selection_uses_the_view_scale_with_and_without_an_index() {
+        let five = cadcraft_doc::AnnoScale::new("1:5", 1.0, 5.0);
+        let build = |can_scale: &str, indexed: bool| {
+            let mut d = Drawing::new_metric();
+            d.header.set_str("CANNOSCALE", can_scale);
+            let text = cadcraft_doc::Text {
+                insert: Vec3::new(20.0, 20.0, 0.0),
+                align_pt: None,
+                height: 1.0,
+                value: "MMMM".into(),
+                rotation: 0.0,
+                width_factor: 1.0,
+                oblique: 0.0,
+                style: "Standard".into(),
+                halign: Default::default(),
+                valign: Default::default(),
+                backwards: false,
+                upside_down: false,
+            };
+            let h = d
+                .add(
+                    &Space::Model,
+                    Common { anno_scales: vec![cadcraft_doc::AnnoScale::unit(), five.clone()], ..Common::default() },
+                    EntityKind::Text(text),
+                )
+                .unwrap();
+            if indexed {
+                for n in 0..spatial::MIN_INDEXED {
+                    far_line(&mut d, 10_000.0 + n as f64);
+                }
+            }
+            let e = d.entity(h).unwrap();
+            let b1 = cadcraft_doc::entity_bounds_in(&d, e.as_ref(), 0, cadcraft_doc::AnnoView::Viewport(1.0));
+            let b5 = cadcraft_doc::entity_bounds_in(&d, e.as_ref(), 0, cadcraft_doc::AnnoView::Viewport(5.0));
+            (d, h, b1, b5)
+        };
+        for indexed in [false, true] {
+            // Larger view: the displayed 1:5 box extends past the old 1:1 box.
+            let (d, h, b1, b5) = build("1:1", indexed);
+            assert_eq!(spatial::index(&d, &Space::Model).is_some(), indexed);
+            assert!(b1.max.x < b5.max.x, "the fixture separates the drawing and view boxes");
+            let p = Vec2::new((b1.max.x + b5.max.x) / 2.0, b1.center().y);
+            assert!(b5.contains(p) && !b1.contains(p));
+            let view5 = PickView::in_viewport(&[], cadcraft_doc::AnnoView::Viewport(5.0));
+            assert_eq!(pick_in(&d, &Space::Model, view5, p, 0.01), Some(h), "indexed {indexed}: pick at the displayed position");
+            assert_eq!(pick_all_in(&d, &Space::Model, view5, p, 0.01), vec![h], "indexed {indexed}: cycling list");
+            let crossing = Bounds2::new(p - Vec2::new(0.1, 0.1), p + Vec2::new(0.1, 0.1));
+            assert_eq!(select_window_in(&d, &Space::Model, view5, crossing, true), vec![h], "indexed {indexed}: crossing window");
+            let fence = [Vec2::new(p.x, b5.min.y - 1.0), Vec2::new(p.x, b5.max.y + 1.0)];
+            assert_eq!(select_fence_in(&d, &Space::Model, view5, &fence), vec![h], "indexed {indexed}: fence");
+            let poly = [
+                Vec2::new(b5.max.x - 0.1, b5.center().y - 0.5),
+                Vec2::new(b5.max.x + 0.1, b5.center().y - 0.5),
+                Vec2::new(b5.max.x + 0.1, b5.center().y + 0.5),
+                Vec2::new(b5.max.x - 0.1, b5.center().y + 0.5),
+            ];
+            assert_eq!(select_polygon_in(&d, &Space::Model, view5, &poly, true), vec![h], "indexed {indexed}: crossing polygon");
+
+            // Smaller view: the displayed 1:1 box is inside the old drawing-scale 1:5 box.
+            let (d, h, b1, b5) = build("1:5", indexed);
+            assert!(b1.max.x < b5.max.x, "the fixture separates the view and drawing boxes");
+            let q = Vec2::new((b1.max.x + b5.max.x) / 2.0, b1.center().y);
+            assert!(b5.contains(q) && !b1.contains(q));
+            let view1 = PickView::in_viewport(&[], cadcraft_doc::AnnoView::Viewport(1.0));
+            assert_eq!(pick_in(&d, &Space::Model, view1, b1.center(), 0.01), Some(h), "indexed {indexed}: visible 1:1 position");
+            assert_eq!(pick_in(&d, &Space::Model, view1, q, 0.01), None, "indexed {indexed}: old 1:5 position is not this view's");
+            assert!(pick_all_in(&d, &Space::Model, view1, q, 0.01).is_empty());
+            let old_box = Bounds2::new(q - Vec2::new(0.1, 0.1), q + Vec2::new(0.1, 0.1));
+            assert!(select_window_in(&d, &Space::Model, view1, old_box, true).is_empty());
+            let visible_window = Bounds2::new(b1.min - Vec2::new(0.5, 0.5), b1.max + Vec2::new(0.5, 0.5));
+            assert_eq!(select_window_in(&d, &Space::Model, view1, visible_window, false), vec![h], "indexed {indexed}: enclosing window");
+            let visible_poly = vec![
+                Vec2::new(b1.min.x - 0.5, b1.min.y - 0.5),
+                Vec2::new(b1.max.x + 0.5, b1.min.y - 0.5),
+                Vec2::new(b1.max.x + 0.5, b1.max.y + 0.5),
+                Vec2::new(b1.min.x - 0.5, b1.max.y + 0.5),
+            ];
+            assert_eq!(select_polygon_in(&d, &Space::Model, view1, &visible_poly, false), vec![h], "indexed {indexed}: enclosing polygon");
+            assert!(
+                select_polygon_in(
+                    &d,
+                    &Space::Model,
+                    view1,
+                    &[q - Vec2::new(0.1, 0.1), q + Vec2::new(0.1, -0.1), q + Vec2::new(0.1, 0.1), q + Vec2::new(-0.1, 0.1)],
+                    true
+                )
+                .is_empty()
+            );
+        }
     }
 
     /// A viewport's annotation scale moves a top-level annotative object's box, so
