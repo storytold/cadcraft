@@ -163,6 +163,8 @@ even when the vertex really is at (0,0).
 
 Only editable links follow their sources live. On save, a dependent last
 point that matches one editable link by source and snap follows that link.
+For radial and diameter dimensions, saving can also refresh a direct
+centre pick from its circle or arc even when the link is not editable.
 Other saved picks stay put. If a source changes and a saved pick no longer
 fits, the dimension can be out of date. Saving keeps the original reference
 and warns that the dimension was not updated. A perpendicular foot may
