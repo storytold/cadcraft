@@ -47,6 +47,95 @@ fn check(s: &Session, path: &str, owner: &str, expected: &str) -> TestResult {
     Ok(())
 }
 
+// A zero stored foot can stand for either origin slot. The free case
+// includes flags 2 and Z = 2e50 as in the public perpendicular example.
+fn zero_feet() -> impl Iterator<Item = String> {
+    cases().map(|(second, linked, nearest)| {
+        let mut src = input(second, linked, true).replace("40\n0.5\n10\n0\n20\n20", "40\n0.5\n10\n0\n20\n0");
+        if nearest {
+            src = src.replace("72\n8\n331\n50", "72\n10\n331\n50");
+        }
+        if linked {
+            src = src
+                .replace("72\n1\n40\n1", "72\n1\n331\n52\n73\n0\n91\n0\n40\n1")
+                .replace("30\n2e50\n75", "30\n0\n75")
+                .replace("40\n1\n10\n10\n20\n20", "40\n1\n10\n0\n20\n0");
+        }
+        src
+    })
+}
+
+#[test]
+fn blank_feet_use_the_origin_after_two_saves_and_source_edits() -> TestResult {
+    for src in zero_feet() {
+        for path in OUTPUTS {
+            let mut s = from_input(&src)?;
+            for _ in 0..2 {
+                assert_eq!(dimassoc_warning(s.doc()?, path), None);
+                check(&s, path, "51", &src)?;
+                s.open_drawing(round_trip(&s, path)?, "foot", None);
+            }
+            s.execute("move", &json!({"handles":["50"],"delta":[0,3]}))?;
+            check_notice(&s, false)?;
+            check(&s, path, "51", &src)?;
+            s.execute("move", &json!({"handles":["50"],"delta":[5,0]}))?;
+            check_notice(&s, true)?;
+            check(&s, path, "51", &src)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn blank_feet_stay_blank_through_group_edits() -> TestResult {
+    let handles = ["50", "51", "52"];
+    for src in zero_feet() {
+        for (cmd, args) in [
+            ("move", json!({"handles":handles,"delta":[7,9]})),
+            ("rotate", json!({"handles":handles,"base":[5,5],"angle":90})),
+            ("mirror", json!({"handles":handles,"p1":[2,0],"p2":[2,1],"erase":true})),
+        ] {
+            let mut s = from_input(&src)?;
+            s.execute(cmd, &args)?;
+            check_notice(&s, false)?;
+            for path in OUTPUTS {
+                check(&s, path, "51", &src)?;
+            }
+            if cmd == "move" {
+                s.execute("move", &json!({"handles":["50"],"delta":[0,3]}))?;
+                check_notice(&s, false)?;
+                for path in OUTPUTS {
+                    check(&s, path, "51", &src)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_real_zero_foot_moves_from_the_pre_transform_origin() -> TestResult {
+    for src in zero_feet() {
+        let src = src
+            .replace("13\n0\n23\n20", "13\n0\n23\n0")
+            .replace("14\n0\n24\n20", "14\n0\n24\n0")
+            .replace("10\n0\n20\n10\n30\n0\n11\n0\n21\n30", "10\n0\n20\n-10\n30\n0\n11\n0\n21\n10")
+            .replace("14\n10\n24\n20", "14\n10\n24\n0")
+            .replace("13\n10\n23\n20", "13\n10\n23\n0")
+            .replace(&fixture::line("52", "1F", 20.), &fixture::line("52", "1F", 0.));
+        let mut s = from_input(&src)?;
+        s.execute("move", &json!({"handles":["50","51","52"],"delta":[7,9]}))?;
+        check_notice(&s, false)?;
+        let expected = src.replace("40\n0.5\n10\n0\n20\n0", "40\n0.5\n10\n7\n20\n9");
+        for path in OUTPUTS {
+            check(&s, path, "51", &expected)?;
+        }
+        s.execute("move", &json!({"handles":["50"],"delta":[0,3]}))?;
+        check_notice(&s, false)?;
+    }
+    Ok(())
+}
+
 #[test]
 fn both_slots_survive_two_saves_with_or_without_an_editable_end() -> TestResult {
     for (second, editable, blank) in cases() {
