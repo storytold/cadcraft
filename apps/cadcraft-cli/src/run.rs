@@ -1,7 +1,7 @@
-use super::args::{CmdStep, Drawing, RunArgs, Step};
+use super::args::{Background, CmdStep, Drawing, RunArgs, Step};
 use super::error::Result;
 use super::open;
-use super::output::{Streams, export, export_framed, export_window, model_views, undrawn_message};
+use super::output::{Streams, empty_model_layouts_message, export, export_framed, export_window, model_views, undrawn_message};
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::Handle;
 use serde_json::Value;
@@ -155,6 +155,7 @@ enum Ready<'a> {
 
 pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
     let framing = a.framing.framing();
+    let background = a.background.map(Background::svg).unwrap_or_default();
     let (save, export_to) = (a.save.as_deref(), a.export.as_deref());
     let mut s = Session::empty();
     for d in &a.drawings {
@@ -213,7 +214,7 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
         io.errln(format_args!("{l}"));
     }
     if let Some(p) = save {
-        export(&s, p, io)?;
+        export(&s, p, background, io)?;
     }
     if let Some(p) = export_to {
         let window = if cadcraft_io::is_image(p) {
@@ -221,11 +222,14 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
             if let Some(message) = undrawn_message(s.doc()?, &p.to_string_lossy()) {
                 io.errln(format_args!("{message}"));
             }
+            if let Some(message) = empty_model_layouts_message(s.doc()?, &p.to_string_lossy()) {
+                io.errln(format_args!("{message}"));
+            }
             window
         } else {
             None
         };
-        export_framed(&s, p, window, io)?;
+        export_framed(&s, p, window, background, io)?;
     }
     Ok(())
 }

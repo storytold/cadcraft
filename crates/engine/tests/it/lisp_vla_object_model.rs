@@ -1031,3 +1031,21 @@ fn a_dash_edit_at_a_large_origin_is_kept() {
     let edit = "(subst (cons 49 (+ (cdr (assoc 49 l)) 1e-7)) (assoc 49 l) l)";
     assert!(edit_at_a_large_origin("ANSI33", 0.1, edit) > 0, "the dash edit was lost");
 }
+
+/// A reference saved to an entity an undo then took away is erased for good: the next entity made
+/// gets another handle (`Drawing::handle_floor` keeps handles an undone step gave out from being
+/// issued again), so the saved object and ObjectID can never name the new entity.
+#[test]
+fn a_reference_to_an_undone_entity_never_names_the_next_one() {
+    let mut s = session();
+    lisp(&mut s, "(entmake '((0 . \"LINE\") (10 0 0 0) (11 5 0 0))) (setq e1 (entlast) h1 (cdr (assoc 5 (entget e1))))").unwrap();
+    lisp(&mut s, "(setq doc (vla-get-ActiveDocument (vlax-get-acad-object))) (setq a (vlax-ename->vla-object e1)) (setq id (vla-get-ObjectID a))")
+        .unwrap();
+    s.execute("undo", &json!({})).unwrap();
+    lisp(&mut s, "(entmake '((0 . \"LINE\") (10 0 0 0) (11 9 0 0))) (setq e2 (entlast) h2 (cdr (assoc 5 (entget e2))))").unwrap();
+    assert!(!is_t(&mut s, "(equal h1 h2)"), "the undone entity's handle was issued again");
+    assert!(is_t(&mut s, "(vlax-erased-p a)"));
+    assert!(lisp(&mut s, "(vla-get-Layer a)").unwrap_err().contains("erased"));
+    assert!(lisp(&mut s, "(vla-ObjectIDToObject doc id)").unwrap_err().contains("no object has ObjectID"));
+    assert!(is_t(&mut s, "(not (vlax-erased-p (vlax-ename->vla-object e2)))"));
+}

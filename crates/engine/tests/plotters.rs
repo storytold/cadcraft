@@ -368,3 +368,32 @@ fn paper_margins_are_checked_against_their_own_axis() {
     let banner = stored["papers"].as_array().unwrap().iter().find(|p| p["name"] == "Banner").unwrap().clone();
     assert_eq!(banner["margins"], json!([0.0, 150.0, 0.0, 150.0]));
 }
+
+/// A sheet of the user's own size (#4080) is no paper of any device: choosing a device that
+/// writes a file, or choosing the same device again, keeps its size, orientation and margins,
+/// while a paper named in the same call still wins.
+#[test]
+fn a_custom_sheet_survives_a_change_of_device() {
+    let mut s = session();
+    s.execute("pagesetup", &json!({"layout": "Layout1", "width": 594, "height": 5000, "landscape": false, "margins": [1, 2, 3, 4]})).unwrap();
+    let before = s.doc().unwrap().layout("Layout1").unwrap().page.clone();
+    for device in ["CADCraft PDF", "CADCraft PDF", "CADCraft PNG"] {
+        s.execute("pagesetup", &json!({"layout": "Layout1", "device": device})).unwrap();
+        let page = s.doc().unwrap().layout("Layout1").unwrap().page.clone();
+        assert_eq!(page.device, device);
+        assert_eq!(
+            (&page.paper, page.width_mm, page.height_mm, page.landscape, page.margins_mm),
+            (&before.paper, before.width_mm, before.height_mm, before.landscape, before.margins_mm),
+            "{device} keeps the custom sheet"
+        );
+    }
+    // What the Plot dialog sends for it: the device and the sheet's size and margins.
+    let o = plotted(
+        s.execute("plot", &json!({"layout": "Layout1", "device": "CADCraft PDF", "width": 594, "height": 5000, "margins": [1, 2, 3, 4]})).unwrap(),
+    );
+    assert_eq!((o["width"].as_f64(), o["height"].as_f64()), (Some(594.0), Some(5000.0)));
+    assert_eq!(o["margins"], json!([1, 2, 3, 4]));
+    s.execute("pagesetup", &json!({"layout": "Layout1", "device": "CADCraft PDF", "paper": "A3"})).unwrap();
+    let page = s.doc().unwrap().layout("Layout1").unwrap().page.clone();
+    assert_eq!((page.width_mm, page.height_mm), (297.0, 420.0), "a named paper still replaces it");
+}
