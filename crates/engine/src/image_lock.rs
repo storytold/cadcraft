@@ -3194,6 +3194,54 @@ mod tests {
         assert!(!complete, "an unaffordable lookup stops the walk");
     }
 
+    /// Model-space annotation resolution scans the drawing's scale table for `CANNOSCALE` and
+    /// clones the matching entry. That lookup is charged too, even when it returns Hidden, while
+    /// the viewport path uses its supplied factor without searching the table.
+    #[test]
+    fn a_drawing_scale_table_scan_is_charged_before_the_answer() {
+        fn walk(scales: Vec<cadcraft_doc::AnnoScale>, view: PickView<'_>) -> (bool, usize, usize) {
+            let mut d = Drawing::new_metric();
+            d.header.set_str("CANNOSCALE", "1:2");
+            d.header.set_i64("ANNOALLVISIBLE", 0);
+            d.scales = scales;
+            let mut b = cadcraft_doc::Block::new("ANNO");
+            b.entities.push(Entity::new(Handle(0x700), EntityKind::Line(cadcraft_doc::Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) })));
+            d.blocks.insert("ANNO".into(), Arc::new(b));
+            let h = d
+                .add(
+                    &Space::Model,
+                    Common { anno_scales: vec![cadcraft_doc::AnnoScale::unit()], ..Common::default() },
+                    EntityKind::Insert(cadcraft_doc::Insert { block: "ANNO".into(), ..Default::default() }),
+                )
+                .unwrap();
+            let e = d.entity(h).unwrap();
+            let lookup = cadcraft_doc::anno_lookup_work(e);
+            let mut walk = Walk::new(view, false, facts(&d));
+            let complete =
+                walk.collect(&d, Node { e, xf: Mat3::IDENTITY, inherited: None, owner: None, block: None, depth: 0 }, &mut |_, _, _, _, _| true);
+            (complete, walk.budget.anno_work, lookup)
+        }
+        let table = |entries: usize| {
+            let mut scales: Vec<_> =
+                (0..entries).map(|i| cadcraft_doc::AnnoScale::new(&format!("SCALE{i:04}"), 1.0, 1.0 + i as f64 / 10_000.0)).collect();
+            scales.push(cadcraft_doc::AnnoScale::new("1:2", 1.0, 2.0));
+            scales
+        };
+        let (complete, small_charged, lookup) = walk(table(1), PickView::drawing());
+        assert!(complete, "an affordable answer is complete");
+        assert!(small_charged > lookup, "resolving the drawing's scale is charged even for Hidden");
+        let (complete, large_charged, lookup) = walk(table(500), PickView::drawing());
+        assert!(complete, "an affordable table scan still returns the Hidden answer");
+        assert!(
+            large_charged >= small_charged + 400 * std::mem::size_of::<cadcraft_doc::AnnoScale>(),
+            "the scan pays for the entries it reads: {large_charged} vs {small_charged}"
+        );
+        let _ = lookup;
+        let (complete, charged, lookup) = walk(table(500), PickView::in_viewport(&[], cadcraft_doc::AnnoView::Viewport(2.0)));
+        assert!(complete, "the viewport's own factor is affordable");
+        assert_eq!(charged, lookup, "the viewport path uses its factor without scanning the drawing's scales");
+    }
+
     #[test]
     fn the_picture_walk_spends_nothing_on_objects_that_cannot_show_a_picture() {
         // Same picture content behind a hundred and behind a hundred thousand objects: the

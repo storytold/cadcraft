@@ -752,10 +752,15 @@ impl Drawing {
         }
     }
 
-    /// Resolve the annotation while paying for each stored offset before comparing its name.
-    /// Callers charge [`anno_lookup_work`] for the scale list before entering this method.
+    /// Resolve the annotation while paying for each stored offset before comparing its name,
+    /// and for scanning the drawing's scale table to resolve `CANNOSCALE` for the drawing's own
+    /// view. Callers charge [`anno_lookup_work`] for the object's scale list before entering this
+    /// method.
     pub fn anno_draw_for_within(&self, e: &Entity, view: AnnoView, mut charge: impl FnMut(usize) -> bool) -> Option<AnnoDraw> {
-        let moved = |c: &Common, name: &str| {
+        if !is_annotative(e) {
+            return Some(AnnoDraw::Plain);
+        }
+        let moved = |c: &Common, name: &str, charge: &mut dyn FnMut(usize) -> bool| {
             for entry in &c.anno_moves {
                 let compare = if entry.scale.len() == name.len() { name.len() } else { 0 };
                 if !charge(std::mem::size_of::<AnnoMove>().saturating_add(compare)) {
@@ -768,8 +773,19 @@ impl Drawing {
             Some(Vec2::ZERO)
         };
         match view {
-            AnnoView::Drawing => self.anno_draw_in_with(e, None, moved),
-            AnnoView::Viewport(factor) => anno_draw_with(e, factor, self.anno_all_visible(), moved),
+            AnnoView::Drawing => {
+                // Paper space shows every annotative object at 1:1 without looking up `CANNOSCALE`.
+                if !self.model.contains(e.handle) && self.layouts.iter().any(|l| l.entities.contains(e.handle)) {
+                    let by = match e.common.anno_scales.iter().find(|s| s.has_factor(1.0)) {
+                        Some(scale) => moved(&e.common, &scale.name, &mut charge)?,
+                        None => Vec2::ZERO,
+                    };
+                    return Some(AnnoDraw::Scaled { factor: 1.0, by });
+                }
+                let scale = self.current_anno_scale_within(&mut charge)?;
+                anno_draw_with(e, scale.factor(), self.anno_all_visible(), |c, name| moved(c, name, &mut charge))
+            }
+            AnnoView::Viewport(factor) => anno_draw_with(e, factor, self.anno_all_visible(), |c, name| moved(c, name, &mut charge)),
         }
     }
 
@@ -838,6 +854,32 @@ impl Drawing {
     pub fn current_anno_scale(&self) -> AnnoScale {
         let name = self.header.str("CANNOSCALE", "1:1");
         self.anno_scale(&name).filter(|s| s.is_valid()).cloned().unwrap_or_else(AnnoScale::unit)
+    }
+    /// [`current_anno_scale`] on a bounded charge: each scanned entry and the copied matching
+    /// scale are charged before they are read or cloned; `None` when the charge refuses the
+    /// lookup. A missing or invalid match costs the unit fallback without a clone of stored data.
+    fn current_anno_scale_within(&self, mut charge: impl FnMut(usize) -> bool) -> Option<AnnoScale> {
+        let name = self.header.str("CANNOSCALE", "1:1");
+        let wanted = name.trim();
+        let mut found = None;
+        for s in &self.scales {
+            if !charge(std::mem::size_of::<AnnoScale>().saturating_add(s.name.len()).saturating_add(wanted.len())) {
+                return None;
+            }
+            if s.name.eq_ignore_ascii_case(wanted) {
+                found = Some(s);
+                break;
+            }
+        }
+        match found.filter(|s| s.is_valid()) {
+            Some(s) => {
+                if !charge(std::mem::size_of::<AnnoScale>().saturating_add(s.name.len())) {
+                    return None;
+                }
+                Some(s.clone())
+            }
+            None => Some(AnnoScale::unit()),
+        }
     }
     /// Whether annotative objects that don't support the view's scale show (`ANNOALLVISIBLE`).
     pub fn anno_all_visible(&self) -> bool {
