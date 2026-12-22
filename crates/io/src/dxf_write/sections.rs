@@ -1263,8 +1263,7 @@ pub(super) fn tags_kept_for(
         .collect();
     user_blocks.iter_mut().for_each(|b| b.1 = format!("{:X}", 0));
     let user_blocks: Vec<(String, String, &Block)> = user_blocks.into_iter().map(|(n, _, b)| (n, w.h(), b)).collect();
-    // FIELD objects exist from AutoCAD 2004 (R2004) on.
-    let fields = if target >= Version::R2004 { crate::dxf_field::plan(d, read_as) } else { crate::dxf_field::Plan::default() };
+    let fields = crate::dxf_field::plan(d, read_as, target);
     let mut cx = Ctx {
         paper_views: paper_views(d),
         target,

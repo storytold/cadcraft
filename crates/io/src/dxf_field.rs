@@ -16,7 +16,8 @@
 //! (`AcVar` and `AcExpr`); the objects themselves stay in [`Drawing::foreign`] and are written back
 //! as they were while the text is unchanged (they hold more than CADCraft models, such as the
 //! time of a date). Writing ([`plan`]) makes the objects of a text that has no (or changed)
-//! objects, and [`fix_list`] keeps the FIELDLIST in step with the FIELD objects written.
+//! objects, or objects in the groups of another version, and [`fix_list`] keeps the FIELDLIST in
+//! step with the FIELD objects written.
 //! Fields of other kinds (an object's property, a sheet set field) stay as code in the text.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -129,7 +130,7 @@ fn rebuild(objs: &HashMap<Handle, &ForeignObject>, h: Handle, depth: usize, seen
     }
     out.push_str(template.get(last..)?);
     Some(match p.value {
-        Some(v) if !text => with_value(&out, v),
+        Some(v) if !text => with_value(&out, &crate::dxf_read::mtext_dxf::decode_contents(v)),
         _ => out,
     })
 }
@@ -173,8 +174,9 @@ pub(crate) fn absorb(d: &mut Drawing) {
         let Some(xdict) = f.entities.get(&e.handle).and_then(|x| x.xdict) else { continue };
         let Some((_, text)) = text_field(&objs, xdict) else { continue };
         let Some(code) = rebuild(&objs, text, 0, &mut HashSet::new()) else { continue };
-        // The objects must describe the text the MTEXT shows.
-        if fields::has_fields(&code) && fields::display_mtext(&code) == t.contents {
+        // The objects must describe the text the MTEXT shows, and the code must be one a save can
+        // write as objects again: any other would go out as code in the text.
+        if fields::display_mtext(&code) == t.contents && tree(&code).is_some() {
             found.push((e.handle, code));
         }
     }
@@ -348,12 +350,13 @@ fn field_objects(n: &Node, h: Handle, owner: Handle, legacy: bool, ids: &mut All
 /// 2007 (`legacy`) a value has no flags (93) and no unit, format and text groups (94 to 304); a
 /// field without a value has type 0 with its number (91), which the reader looks for.
 fn value_record(t: &mut Vec<RawTag>, n: &Node, legacy: bool) {
-    let shown = n.value.clone().unwrap_or_default();
+    let encode = crate::dxf_read::mtext_dxf::encode_contents;
+    let shown = n.value.as_deref().map(encode).unwrap_or_default();
     let (flags, body) = match n.value.as_deref() {
         None => ("3", if legacy { vec![rt(90, "0"), rt(91, "0")] } else { vec![rt(90, "0")] }),
         Some(v) => match (n.evaluator, v.trim().parse::<f64>().ok().filter(|x| x.is_finite())) {
             ("AcExpr", Some(x)) => ("4", vec![rt(90, "2"), rt(140, craft_dxf::format_real(x))]),
-            _ => ("4", vec![rt(90, "4"), rt(1, v)]),
+            _ => ("4", vec![rt(90, "4"), rt(1, encode(v))]),
         },
     };
     if !legacy {
@@ -363,7 +366,8 @@ fn value_record(t: &mut Vec<RawTag>, n: &Node, legacy: bool) {
     if !legacy {
         t.extend([rt(94, "0"), rt(300, n.format.clone().unwrap_or_default()), rt(302, shown.as_str()), rt(304, "ACVALUE_END")]);
     }
-    t.extend([rt(301, shown.as_str()), rt(98, shown.chars().count().to_string())]);
+    let length = n.value.as_deref().map_or(0, |v| v.chars().count());
+    t.extend([rt(301, shown), rt(98, length.to_string())]);
 }
 
 /// The objects below an MTEXT's extension dictionary `xdict`: the `ACAD_FIELD` dictionary (key
@@ -483,19 +487,26 @@ pub(crate) fn writes_fields(d: &Drawing) -> bool {
 }
 
 /// The file's field objects for the drawing's MTEXTs, in the groups of `version` (the version
-/// the file is read as).
-pub(crate) fn plan(d: &Drawing, version: Version) -> Plan {
+/// the file is read as). `target`: the version the file ends up in. FIELD objects exist from
+/// AutoCAD 2004 on: in an older file only a text that was read with field objects gets them (and
+/// so goes out as shown, as it was read), and any other keeps its field codes.
+pub(crate) fn plan(d: &Drawing, version: Version, target: Version) -> Plan {
     let mut plan = Plan::default();
+    // The objects read are in the groups of the version they were read from.
+    let other_groups = d.foreign.version.as_deref().and_then(Version::for_acadver).is_some_and(|kept| legacy(kept) != legacy(version));
     let mut make: Vec<(Handle, String, Vec<Node>)> = Vec::new();
     let mut drop: Vec<Handle> = Vec::new();
     for e in every_entity(d) {
         let EntityKind::MText(t) = &e.kind else { continue };
         let old = d.foreign.fields.get(&e.handle);
+        if old.is_none() && target < Version::R2004 {
+            continue;
+        }
         match tree(&t.contents) {
             Some((template, nodes)) => {
                 plan.fields.insert(e.handle);
                 // The objects read with this very text are written back as they were.
-                if old != Some(&t.contents) {
+                if other_groups || old != Some(&t.contents) {
                     make.push((e.handle, template, nodes));
                 }
             }

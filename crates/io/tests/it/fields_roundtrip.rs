@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use cadcraft_doc::fields::{self, FieldKind};
-use cadcraft_doc::{Common, Drawing, EntityKind, MText, Space};
+use cadcraft_doc::{AnnoScale, Common, Drawing, EntityKind, MText, Space};
 use cadcraft_geom::Vec3;
 use craft_dxf::Tag;
 
@@ -590,4 +590,80 @@ fn r2000_keeps_the_code() {
     let tags = craft_dxf::parse(&bytes).unwrap();
     assert_eq!(mtext_groups(&tags), [DATE_CODE]);
     check_structure(&tags, 0);
+}
+
+fn write_version(d: &Drawing, version: craft_dxf::Version) -> Vec<u8> {
+    cadcraft_io::write_with(d, "out.dxf", &cadcraft_io::SaveOptions { version: Some(version), ..Default::default() }).unwrap()
+}
+
+/// A drawing opened with field objects and saved as an older version goes out as it was read: the
+/// texts as shown, never as codes, and the fields still there.
+#[test]
+fn opened_fields_saved_as_r2000_stay_shown_texts() {
+    let d = cadcraft_io::read(&hand_written(), "sample.dxf").unwrap();
+    let bytes = write_version(&d, craft_dxf::Version::R2000);
+    let mut shown = mtext_groups(&craft_dxf::parse(&bytes).unwrap());
+    shown.sort();
+    assert_eq!(shown, [DATE, EXPR, TWO]);
+    assert_eq!(contents(&cadcraft_io::read(&bytes, "out.dxf").unwrap()), [DATE_CODE, TWO_CODE, EXPR_CODE]);
+}
+
+/// Unchanged fields saved to a version with other FIELD groups are written in those: before 2007
+/// the format is in group 4 and a value has no `ACVALUE_END` record.
+#[test]
+fn kept_fields_are_written_in_the_groups_of_the_saved_version() {
+    let modern = cadcraft_io::read(&hand_written(), "sample.dxf").unwrap();
+    let count = |tags: &[Tag], code: i32| objects(tags).iter().filter(|(k, t)| k == "FIELD" && t.iter().any(|x| x.code == code)).count();
+    let old = write_version(&modern, craft_dxf::Version::R2004);
+    let tags = craft_dxf::parse(&old).unwrap();
+    check_structure(&tags, 8);
+    assert_eq!((count(&tags, 4), count(&tags, 304)), (8, 0), "2004 groups");
+    let back = cadcraft_io::read(&old, "out.dxf").unwrap();
+    assert_eq!(contents(&back), [DATE_CODE, TWO_CODE, EXPR_CODE]);
+    let new = write_version(&back, craft_dxf::Version::R2010);
+    let tags = craft_dxf::parse(&new).unwrap();
+    assert_eq!((count(&tags, 4), count(&tags, 304)), (0, 8), "2010 groups");
+    assert_eq!(contents(&cadcraft_io::read(&new, "out.dxf").unwrap()), [DATE_CODE, TWO_CODE, EXPR_CODE]);
+}
+
+/// An annotative text has one extension dictionary with its fields and its annotation scale
+/// contexts, and keeps both through a second save.
+#[test]
+fn annotative_text_keeps_its_fields_and_its_scales() {
+    let mut d = drawing_with(&[DATE_CODE]);
+    let h = d.model.iter().next().unwrap().handle;
+    let scales = vec![AnnoScale::new("1:50", 1.0, 50.0), AnnoScale::new("1:100", 1.0, 100.0)];
+    d.model.modify(h, |e| e.common.anno_scales = scales.clone());
+    for round in 0..2 {
+        let saved = write_tags(&d);
+        check_structure(&saved, 2);
+        let recs = objects(&saved);
+        let mtext = &recs.iter().find(|(k, _)| k == "MTEXT").unwrap().1;
+        let x = norm(&mtext.iter().find(|t| t.code == 360).unwrap().str());
+        let dict = &recs.iter().find(|(k, t)| k == "DICTIONARY" && handle_of(t) == x).unwrap().1;
+        for key in ["ACAD_FIELD", "AcDbContextDataManager"] {
+            assert_eq!(dict.iter().filter(|t| t.code == 3 && t.str() == key).count(), 1, "save {round}: {key}");
+        }
+        d = reread(&d);
+        assert_eq!(contents(&d), [DATE_CODE], "save {round}");
+        assert_eq!(d.model.iter().next().unwrap().common.anno_scales, scales, "save {round}");
+    }
+}
+
+/// A value with a line break (a drawing property of two lines) is still the field's after a save.
+#[test]
+fn field_value_with_a_line_break_roundtrips() {
+    let code = "%<\\AcVar Comments \\CcValue \"First\nSecond\">%";
+    assert_eq!(contents(&reread(&drawing_with(&[code]))), [code]);
+}
+
+/// A text too long to be written as a FIELD's template again is read as shown and keeps its
+/// objects: read as code it would be saved as code.
+#[test]
+fn a_text_that_cannot_be_written_as_fields_is_read_as_shown() {
+    let long = format!("Date {}: ", "note ".repeat(400));
+    let sample = String::from_utf8(hand_written()).unwrap().replace("Date : ", &long);
+    let d = cadcraft_io::read(sample.as_bytes(), "sample.dxf").unwrap();
+    assert_eq!(contents(&d), [format!("{long}03/11/2026"), TWO_CODE.to_string(), EXPR_CODE.to_string()]);
+    assert_eq!(canonical(&write_tags(&d)), canonical(&craft_dxf::parse(sample.as_bytes()).unwrap()));
 }

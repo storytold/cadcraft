@@ -2312,8 +2312,9 @@ pub(crate) fn finish(
 }
 
 /// Kept extension dictionaries of written records: those that go on a record without its own,
-/// and those whose entries join the one the writer gave a table (the LAYER table's, holding the
-/// layer states) as kept dictionary → the written one.
+/// and those whose entries join the one the writer gave the record as kept dictionary → the written
+/// one: a table's (the LAYER table's, holding the layer states), and an MTEXT's with field objects
+/// (an annotative one's, holding its annotation scale contexts).
 fn kept_dictionaries(
     f: &Foreign,
     xd: &XdataOf,
@@ -2325,6 +2326,9 @@ fn kept_dictionaries(
     let mut block = String::new();
     let mut attached: HashSet<String> = HashSet::new();
     let mut merged: HashMap<String, String> = HashMap::new();
+    // The dictionaries that hold a text's field objects.
+    let holds_fields = |o: &&ForeignObject| is_dictionary(&o.kind) && o.tags.iter().any(|t| t.code == 3 && up(&t.value) == "ACAD_FIELD");
+    let with_fields: HashSet<Handle> = f.objects.iter().filter(holds_fields).map(|o| o.handle).collect();
     for r in recs {
         if r.kind == "BLOCK" {
             block = up(&val(body(r), 2).unwrap_or_default());
@@ -2334,7 +2338,7 @@ fn kept_dictionaries(
             None => {
                 attached.insert(kept.hex());
             }
-            Some(own) if r.sec == "TABLES" => {
+            Some(own) if r.sec == "TABLES" || (r.kind == "MTEXT" && with_fields.contains(&kept)) => {
                 merged.insert(kept.hex(), own);
             }
             Some(_) => {}
