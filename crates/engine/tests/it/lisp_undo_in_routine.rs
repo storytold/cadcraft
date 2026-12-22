@@ -1084,25 +1084,32 @@ fn bsaveas_and_a_saving_bclose_cannot_write_the_block_while_a_routine_owns_the_d
     assert_eq!(host_undo_len(&s), history + 1, "BSAVEAS pushes the host's history entry");
     assert!(block_entities(&s, "Second") > saved_len, "the new block has the edit");
     assert!(!s.state().unwrap().block_unsaved(), "the edit is saved");
+}
+
+/// Discarding writes nothing into the block, but closing the editor still swaps the drawing and
+/// its history: BCLOSE `{"save": false}` is refused while a routine yields on its own, and a
+/// discard after the routine ends restores the host without the editor's step on its history.
+#[test]
+fn bclose_discard_cannot_swap_the_editor_while_a_routine_owns_the_drawing() {
+    use cadcraft_engine::EngineError;
+    let mut s = block_editor_with_an_edit();
     let saved_host = s.state().unwrap().block_edit.as_ref().unwrap().host.doc.clone();
-    let editor_name = s.state().unwrap().block_editor().map(str::to_string);
-    let host_after_save = host_undo_len(&s);
-    // Discarding writes nothing into the block, but closing the editor still swaps the drawing.
+    let host_history = host_undo_len(&s);
     s.cmdline(YIELDING).unwrap();
     assert!(s.lisp_busy(), "the routine gave the interface a frame");
     assert!(s.state().unwrap().block_unsaved(), "the routine drew before giving the interface a frame");
     assert!(
-        matches!(s.execute("bclose", &json!({ "save": false })), Err(cadcraft_engine::EngineError::Busy(_))),
+        matches!(s.execute("bclose", &json!({ "save": false })), Err(EngineError::Busy(_))),
         "a discard may not swap the editor for the host while a routine owns the drawing"
     );
-    assert_eq!(s.state().unwrap().block_editor().map(str::to_string), editor_name, "the editor stayed open");
+    assert!(s.state().unwrap().block_edit.is_some(), "the editor stayed open");
     assert!(s.state().unwrap().block_unsaved(), "the routine's edit is still in the editor");
     finish(&mut s);
     let closed = s.execute("bclose", &json!({ "save": false })).unwrap();
     assert_eq!(closed["saved"], json!(false), "nothing was saved on the way out");
     assert!(s.state().unwrap().block_edit.is_none(), "the editor closed");
-    assert!(std::sync::Arc::ptr_eq(&saved_host, &s.state().unwrap().doc), "discard brings back the drawing as BSAVEAS saved it");
-    assert_eq!(s.state().unwrap().undo.len(), host_after_save, "the routine's end did not push the editor drawing onto the host's history");
+    assert!(std::sync::Arc::ptr_eq(&saved_host, &s.state().unwrap().doc), "discard brings back the host drawing");
+    assert_eq!(s.state().unwrap().undo.len(), host_history, "the routine's end did not push the editor drawing onto the host's history");
 }
 
 /// Opening or closing the Block Editor while a routine yields on its own swaps the workspace
