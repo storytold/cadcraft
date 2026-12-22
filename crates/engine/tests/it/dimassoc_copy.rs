@@ -154,6 +154,34 @@ fn intersect_start(s: &mut Session, dim: Handle) -> Handle {
 }
 
 #[test]
+fn xy_copy_drops_an_intersection_without_its_second_line() {
+    let (mut s, line, dim) = drawing();
+    let v = intersect_start(&mut s, dim);
+    let r = s.execute("scale", &json!({"handles":[dim.hex(),line.hex()],"base":[0,0],"x":2,"y":3,"copy":true})).unwrap();
+    let d = handle(&r["handles"][0]);
+    let l = handle(&r["handles"][1]);
+    let dm = dimension(&s, d);
+    assert_eq!(dm.assoc.len(), 1);
+    assert_eq!(dm.assoc[0].handle, l);
+    assert_eq!(dm.assoc[0].snap, AssocSnap::End);
+    assert_eq!(dimension(&s, dim).assoc[0].snap, AssocSnap::Intersection { other: v });
+}
+
+#[test]
+fn grip_stretch_copy_follows_its_own_line() {
+    let (mut s, line, dim) = drawing();
+    let r = s.execute("grip.stretch", &json!({"grips":[[dim.hex(),0]],"handles":[line.hex(),dim.hex()],"delta":[-2,0],"copy":true})).unwrap();
+    let d = handle(&r["handles"][0]);
+    let l = handle(&r["handles"][1]);
+    check(&s, l, d);
+    shift(&mut s, l);
+    check(&s, l, d);
+    check(&s, line, dim);
+    shift(&mut s, line);
+    check(&s, l, d);
+}
+
+#[test]
 fn intersection_names_both_copied_lines() {
     let (mut s, line, dim) = drawing();
     let v = intersect_start(&mut s, dim);
