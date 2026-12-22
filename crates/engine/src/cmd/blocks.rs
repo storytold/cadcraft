@@ -432,7 +432,8 @@ fn run_minsert(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// INSERT's and MINSERT's JSON form.
 fn insert_json(s: &mut Session, p: &Value, cmd: &str, grid: Grid) -> Result<Value> {
-    let p = &insert_file::json_params(s, p)?;
+    let (p, cleared) = insert_file::json_params(s, p)?;
+    let p = &p;
     let name = str_param(p, "name").ok_or_else(|| bad(cmd, "`name` is required"))?.to_string();
     let at = point_req(cmd, p, "at")?;
     // `scale`: one factor, or [x, y] for different X and Y scale factors.
@@ -453,9 +454,18 @@ fn insert_json(s: &mut Session, p: &Value, cmd: &str, grid: Grid) -> Result<Valu
     if cmd == "insert" && bool_or(p, "explode", false) {
         // The EXPLODE command body, not `execute`: INSERT records the one undo step.
         let explode = find_command("explode").ok_or_else(|| EngineError::UnknownCommand("explode".into()))?;
-        return (explode.run)(s, &json!({ "handles": [h.hex()] }));
+        return (explode.run)(s, &json!({ "handles": [h.hex()] })).map(|r| with_cleared(r, cleared));
     }
-    Ok(attedit::with_unknown_tags(s, h, &vals, json!({ "handle": h.hex() })))
+    Ok(with_cleared(attedit::with_unknown_tags(s, h, &vals, json!({ "handle": h.hex() })), cleared))
+}
+
+/// A result of INSERT of a file with `clearedReferences`, as IMPORT reports it: how many links in
+/// the file's blocks' extension dictionaries pointed at objects that were not copied.
+fn with_cleared(mut r: Value, cleared: Option<usize>) -> Value {
+    if let (Some(n), Some(o)) = (cleared, r.as_object_mut()) {
+        o.insert("clearedReferences".into(), json!(n));
+    }
+    r
 }
 
 /// The current text style (TEXTSTYLE).
@@ -1065,7 +1075,8 @@ impl InsertM {
     /// AutoCAD 2027.
     fn choose_file(&mut self, s: &mut Session, f: &insert_file::FileRef) -> Result<()> {
         match f.define(s) {
-            Ok(name) => self.choose(s, &name),
+            // The removed links, if any, are told on the command line.
+            Ok((name, _)) => self.choose(s, &name),
             Err(e) => {
                 s.echo(e.to_string());
                 Ok(())
