@@ -292,8 +292,10 @@ fn a_dimension_inside_a_dimension_block_draws_too() {
     assert!(b.max.x >= 40.0 && b.max.y >= 30.0, "{b:?}");
 }
 
-/// 25 blocks, each with two kept dimensions naming the one before: reading doesn't copy the
-/// contents (2^25 lines), and measuring stays within the block depth limit.
+/// 25 blocks, each with two arc-length dimensions naming the one before: reading doesn't copy
+/// the contents (2^25 lines), and measuring stays within the block depth limit. The dimensions
+/// read as the arc-length dimensions they are — no kept-as-read copies are materialized, so the
+/// definitions stay exactly as written.
 #[test]
 fn nested_dimension_blocks_are_not_multiplied() {
     let mut blocks = block("*D0", "0\nLINE\n8\n0\n10\n0\n20\n0\n11\n1\n21\n1\n");
@@ -309,16 +311,12 @@ fn nested_dimension_blocks_are_not_multiplied() {
     let text = format!("0\nSECTION\n2\nBLOCKS\n{blocks}0\nENDSEC\n0\nSECTION\n2\nENTITIES\n{}0\nENDSEC\n0\nEOF\n", kept_dim("50", "*D24"));
     let start = std::time::Instant::now();
     let d = read_dxf(text.as_bytes()).expect("read");
-    let graphics: usize = d
-        .blocks
-        .values()
-        .flat_map(|b| b.entities.iter())
-        .map(|e| match &e.kind {
-            EntityKind::Unknown(u) => u.graphics.len(),
-            _ => 0,
-        })
-        .sum();
-    assert_eq!(graphics, 48, "one reference per kept dimension");
+    let entities: usize = d.blocks.values().map(|b| b.entities.len()).sum();
+    assert_eq!(entities, 49, "the definitions are read, not multiplied");
+    assert!(
+        d.blocks.values().flat_map(|b| b.entities.iter()).all(|e| matches!(e.kind, EntityKind::Dimension(_)) || matches!(e.kind, EntityKind::Line(_))),
+        "a dimension is the arc-length entity it is, not a kept copy"
+    );
     let _ = d.extents(&Space::Model);
     assert!(start.elapsed().as_secs() < 10);
 }
