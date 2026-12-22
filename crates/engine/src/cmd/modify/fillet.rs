@@ -49,12 +49,11 @@ fn half_line(r: &cadcraft_doc::RayLine, forward: Option<bool>) -> Line {
 /// Fillet (or chamfer) two lines. `p1`/`p2` mark the kept side of each line.
 pub(crate) fn fillet_lines(
     s: &mut Session,
-    h1: Handle,
-    p1: Vec2,
-    h2: Handle,
-    p2: Vec2,
+    (h1, p1): (Handle, Vec2),
+    (h2, p2): (Handle, Vec2),
     radius: f64,
     chamfer: Option<(f64, f64)>,
+    trim: bool,
 ) -> Result<Option<Handle>> {
     if crate::cmd::curves::is_locked(s, h1) || crate::cmd::curves::is_locked(s, h2) {
         return Err(EngineError::Other("The object is on a locked layer.".into()));
@@ -70,7 +69,7 @@ pub(crate) fn fillet_lines(
     };
     let Some((x, _, _)) = line_line_infinite(l1.a, l1.b, l2.a, l2.b) else {
         if chamfer.is_none() {
-            return round_parallel(s, (&e1, l1, p1), (h2, &e2, l2, p2));
+            return round_parallel(s, (&e1, l1, p1), (h2, &e2, l2, p2), trim);
         }
         return Err(EngineError::Other("Lines are parallel.".into()));
     };
@@ -130,9 +129,15 @@ pub(crate) fn fillet_lines(
 /// them, whatever the fillet radius. The first line is left as it is and the arc starts at its end
 /// nearest `p1`; the second keeps its end on the side of `p2` and its other end moves onto the
 /// arc, so it is trimmed or extended to it (a second line that already ends on the arc and is
-/// picked right at that end is left as it is). Both lines must lie at one elevation and in one space,
-/// which the arc takes.
-fn round_parallel(s: &mut Session, (e1, l1, p1): (&Entity, Line, Vec2), (h2, e2, l2, p2): (Handle, &Entity, Line, Vec2)) -> Result<Option<Handle>> {
+/// picked right at that end is left as it is). With `trim` false the second line is not written at
+/// all, and the Trim-only refusal (the kept end already on the arc) does not apply. Both lines must
+/// lie at one elevation and in one space, which the arc takes.
+fn round_parallel(
+    s: &mut Session,
+    (e1, l1, p1): (&Entity, Line, Vec2),
+    (h2, e2, l2, p2): (Handle, &Entity, Line, Vec2),
+    trim: bool,
+) -> Result<Option<Handle>> {
     let (EntityKind::Line(r1), EntityKind::Line(r2)) = (&e1.kind, &e2.kind) else {
         return Err(EngineError::Other("Rounding parallel rays or xlines is not supported yet.".into()));
     };
@@ -178,7 +183,8 @@ fn round_parallel(s: &mut Session, (e1, l1, p1): (&Entity, Line, Vec2), (h2, e2,
             (l2.a - l2.b).dot(far1 - end1) > 0.0
         }
     };
-    if (if keep_a { l2.a } else { l2.b }).near(end2, 1e-12) {
+    // Only trimming would leave the second line with no length; with No trim neither line changes.
+    if trim && (if keep_a { l2.a } else { l2.b }).near(end2, 1e-12) {
         return Err(EngineError::Other("The second line would have no length left.".into()));
     }
     // The arc goes where the lines are, which need not be the current space (JSON handles).
@@ -189,13 +195,16 @@ fn round_parallel(s: &mut Session, (e1, l1, p1): (&Entity, Line, Vec2), (h2, e2,
     };
     let common = e1.common.clone();
     let doc = s.doc_mut()?;
-    // Only the moved end changes, so the second line keeps its direction and its kept end.
-    doc.modify_entity(h2, |e| {
-        if let EntityKind::Line(l) = &mut e.kind {
-            let moved = if keep_a { &mut l.b } else { &mut l.a };
-            (moved.x, moved.y) = (end2.x, end2.y);
-        }
-    })?;
+    // Only the moved end changes, so the second line keeps its direction and its kept end. With No
+    // trim it is not changed at all, so no line is ever written with no length.
+    if trim {
+        doc.modify_entity(h2, |e| {
+            if let EntityKind::Line(l) = &mut e.kind {
+                let moved = if keep_a { &mut l.b } else { &mut l.a };
+                (moved.x, moved.y) = (end2.x, end2.y);
+            }
+        })?;
+    }
     let mut kind = arc(&ar);
     if let EntityKind::Arc(a) = &mut kind {
         a.center.z = z;
@@ -615,7 +624,7 @@ fn fillet_corner(s: &mut Session, h1: Handle, p1: Vec2, h2: Handle, p2: Vec2, r:
         }
     };
     let lines = pair().is_some();
-    let made = fillet_lines(s, h1, p1, h2, p2, r, chamfer)?;
+    let made = fillet_lines(s, (h1, p1), (h2, p2), r, chamfer, trim)?;
     if !trim {
         let doc = s.doc_mut()?;
         for (h, k) in [(h1, k1), (h2, k2)] {

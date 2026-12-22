@@ -283,3 +283,92 @@ fn fillet_refuses_collinear_lines_and_parallel_rays() {
     assert!(s.execute("chamfer", &json!({ "h1": a, "p1": [9, 0], "h2": c, "p2": [7, 4], "d1": 1 })).is_err());
     assert_eq!((ends(&s, &a), ends(&s, &c)), before);
 }
+
+/// The first line ends at (10,0), so the arc ends at (10,4). The second line already ends there and
+/// is picked just beyond that end, at (10.02,4), so the end it keeps is the one on the arc. Trimming
+/// would leave that line with no length, so Trim refuses (the command line then asks for the first
+/// object again); with No trim neither line changes and the arc is valid. The same pick is used in
+/// all four cases (command line and JSON, Trim and No trim), with the second line stored both ways.
+#[test]
+fn no_trim_makes_the_arc_where_trim_would_leave_the_line_no_length() {
+    let tangent = Vec2::new(10.0, 4.0);
+    let far = Vec2::new(5.0, 4.0);
+    // Inside the pick aperture of the second line's end, and beyond the tangent.
+    let pick = [10.02, 4.0];
+    for (a, b) in [(far, tangent), (tangent, far)] {
+        for command_line in [true, false] {
+            // Trim: refused, the drawing is not modified and no undo step is added.
+            let mut s = Session::new();
+            let (first, second) = (line(&mut s, [0.0, 0.0], [10.0, 0.0]), line(&mut s, [a.x, a.y], [b.x, b.y]));
+            let (l1, l2) = (ends(&s, &first), ends(&s, &second));
+            let (objects, undo) = (s.doc().unwrap().model.iter().count(), s.state().unwrap().undo.len());
+            if command_line {
+                s.log.clear();
+                let _ = s.script("FILLET 9,0 10.02,4\n");
+                assert!(!s.log.iter().any(|l| l.contains("Invalid selection")), "the pick missed: {:?}", s.log);
+                assert!(s.log.iter().any(|l| l.contains("no length left")), "{:?}", s.log);
+                // The refusal ends the pair: FILLET asks for the first object again; Enter ends it.
+                assert!(s.prompt_text().contains("Select first object"), "{}", s.prompt_text());
+                s.cmdline("").unwrap();
+                assert!(s.running.is_none(), "{}", s.prompt_text());
+            } else {
+                let q = json!({ "h1": first, "p1": [9, 0], "h2": second, "p2": pick });
+                let err = s.execute("fillet", &q).unwrap_err().to_string();
+                assert!(err.contains("no length left"), "{err}");
+            }
+            assert_eq!((ends(&s, &first), ends(&s, &second)), (l1, l2), "Trim leaves both lines as they were");
+            assert_eq!(s.doc().unwrap().model.iter().count(), objects, "no object was added");
+            assert_eq!(s.state().unwrap().undo.len(), undo, "no undo step was added");
+
+            // No trim, the same pick: both lines stay exactly as they were, end order included,
+            // and the arc joins them: a half circle of radius 2 about (10,2), bulging past the
+            // first line's end towards +x.
+            let mut s = Session::new();
+            let (first, second) = (line(&mut s, [0.0, 0.0], [10.0, 0.0]), line(&mut s, [a.x, a.y], [b.x, b.y]));
+            let (l1, l2) = (ends(&s, &first), ends(&s, &second));
+            if command_line {
+                s.script("FILLET T N 9,0 10.02,4\n").unwrap();
+                assert!(s.running.is_none(), "{}", s.prompt_text());
+            } else {
+                let q = json!({ "h1": first, "p1": [9, 0], "h2": second, "p2": pick, "trim": false });
+                let made = s.execute("fillet", &q).unwrap();
+                assert!(made["arc"].is_string(), "{made}");
+            }
+            let (e1, e2) = (ends(&s, &first), ends(&s, &second));
+            assert!(e1.0 == l1.0 && e1.1 == l1.1, "the first line is exactly as it was: {e1:?}");
+            assert!(e2.0 == l2.0 && e2.1 == l2.1, "the second line is exactly as it was, end order included: {e2:?}");
+            let made = arcs(&s);
+            assert_eq!(made.len(), 1, "{made:?}");
+            let (c, r, from, to, mid) = made[0];
+            assert!(c.near(Vec2::new(10.0, 2.0), EPS) && (r - 2.0).abs() < EPS, "centre {c:?} radius {r}");
+            assert!(same_ends((from, to), (Vec2::new(10.0, 0.0), tangent)), "arc ends {from:?} {to:?}");
+            assert!(mid.near(Vec2::new(12.0, 2.0), EPS), "the arc bulges past the first line's end: {mid:?}");
+        }
+    }
+}
+
+/// No trim still refuses what is wrong with the pair itself, whatever happens to the lines.
+#[test]
+fn no_trim_still_refuses_lines_that_cannot_be_rounded() {
+    let q = |first: &str, second: &str| json!({ "h1": first, "p1": [9, 0], "h2": second, "p2": [7, 4], "trim": false });
+    let mut s = Session::new();
+    let (first, second) = (line(&mut s, [0.0, 0.0], [10.0, 0.0]), line(&mut s, [0.0, 4.0], [8.0, 4.0]));
+    let before = (ends(&s, &first), ends(&s, &second));
+    // Another elevation.
+    lift(&mut s, &second, 3.0);
+    let err = s.execute("fillet", &q(&first, &second)).unwrap_err().to_string();
+    assert!(err.contains("not in the same plane"), "{err}");
+    lift(&mut s, &second, 0.0);
+    // In line: no gap to round.
+    let inline = line(&mut s, [12.0, 0.0], [20.0, 0.0]);
+    let err = s.execute("fillet", &json!({ "h1": first, "p1": [9, 0], "h2": inline, "p2": [13, 0], "trim": false })).unwrap_err().to_string();
+    assert!(err.contains("no gap"), "{err}");
+    // A locked layer.
+    s.execute("layer.new", &json!({ "name": "L" })).unwrap();
+    s.doc_mut().unwrap().modify_entity(Handle::parse_hex(&second).unwrap(), |e| e.common.layer = "L".into()).unwrap();
+    s.execute("layer.set", &json!({ "name": "L", "locked": true })).unwrap();
+    let err = s.execute("fillet", &q(&first, &second)).unwrap_err().to_string();
+    assert!(err.contains("locked"), "{err}");
+    assert_eq!((ends(&s, &first), ends(&s, &second)), before);
+    assert!(arcs(&s).is_empty(), "nothing was added");
+}
