@@ -1432,7 +1432,27 @@ fn dxf_lost(d: &Drawing, version: Version) -> std::collections::BTreeMap<String,
         let m = lost.entry(kind).or_insert(0);
         *m = m.saturating_add(n);
     }
+    // The lock-position flag of attributes (DXF group 280) exists only from 2007 (#4584).
+    if version < Version::R2007 {
+        let n = lock_position_attribs(d);
+        if n > 0 {
+            lost.insert("attribute lock position".into(), n);
+        }
+    }
     lost
+}
+
+/// Attributes whose lock-position flag a DXF before 2007 cannot hold (#4584): the references'
+/// ATTRIBs and the definitions' ATTDEFs, anywhere in the drawing.
+fn lock_position_attribs(d: &Drawing) -> usize {
+    let count = |e: &cadcraft_doc::Entity| match &e.kind {
+        cadcraft_doc::EntityKind::Insert(i) => i.attribs.iter().filter(|a| a.modes.lock_position).count(),
+        cadcraft_doc::EntityKind::AttDef(a) => usize::from(a.modes.lock_position),
+        _ => 0,
+    };
+    d.model.iter().map(|e| count(e)).sum::<usize>()
+        + d.layouts.iter().map(|l| l.entities.iter().map(|e| count(e)).sum::<usize>()).sum::<usize>()
+        + d.blocks.values().map(|b| b.entities.iter().map(|e| count(e)).sum::<usize>()).sum::<usize>()
 }
 
 /// What a file at `path` leaves out of `d`, written at `version`: empty when it keeps everything.
@@ -1477,7 +1497,11 @@ pub(crate) fn lost_message(path: &str, version: Version, lost: &std::collections
     }
     // Solids (#2334) and, before 2007, proxies and what goes with them (#3229), each with its reason.
     let list = |solids: bool| -> Vec<String> {
-        lost.iter().filter(|(t, _)| MODELER_TYPES.iter().any(|m| t.eq_ignore_ascii_case(m)) == solids).map(|(t, n)| format!("{n} {t}")).collect()
+        lost.iter()
+            .filter(|(t, _)| t.as_str() != "attribute lock position")
+            .filter(|(t, _)| MODELER_TYPES.iter().any(|m| t.eq_ignore_ascii_case(m)) == solids)
+            .map(|(t, n)| format!("{n} {t}"))
+            .collect()
     };
     let mut parts = Vec::new();
     let solids = list(true);
@@ -1495,6 +1519,9 @@ pub(crate) fn lost_message(path: &str, version: Version, lost: &std::collections
             "Not saved in the DXF file (proxies that keep their strings apart from their data, which DXF before 2007 can't hold, and the objects that go with them; save as 2007 or later to keep them): {}",
             others.join(", ")
         ));
+    }
+    if let Some(n) = lost.get("attribute lock position") {
+        parts.push(format!("Not saved in the DXF file (the lock-position flag of attributes exists only in 2007 and later; save as 2007 or later to keep it): {n} attribute lock position"));
     }
     Some(parts.join(" "))
 }

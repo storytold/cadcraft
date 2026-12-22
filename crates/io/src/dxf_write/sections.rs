@@ -943,7 +943,7 @@ fn write_objects(w: &mut W, plan: ObjectWritePlan<'_>) {
     // Groups (members that still exist) and multileader styles.
     let group_owner = plan.group_dict.clone();
     let written: std::collections::HashSet<String> = w.t.iter().filter(|t| t.code == 5).map(Tag::str).collect();
-    let groups: Vec<(&Group, String)> = plan.d.groups.iter().filter(|g| !g.name.is_empty()).map(|g| (g, w.h())).collect();
+    let groups: Vec<(&Group, String)> = plan.d.groups.iter().filter(|g| !g.name.is_empty()).zip(plan.cx.group_handles.iter()).map(|(g, h)| (g, h.clone())).collect();
     let mleader_dict = w.h();
     let mleader_handles: Vec<String> = plan.cx.mleader_styles.iter().map(|(_, h)| h.clone()).collect();
     write_root_group_objects(w, &plan, &groups, &group_owner, &written, &mleader_dict);
@@ -1462,6 +1462,25 @@ pub(super) fn tags_kept_for(
     cx.images = crate::dxf_image::plan(every.iter().copied(), image_frame, || w.h());
     cx.mlines = crate::dxf_mline::plan(d, every.iter().copied(), || w.h());
     plan_dimension_associations(d, &all_spaces, &mut w, &mut cx);
+    // GROUP members name their group as a persistent reactor, as AutoCAD writes it (#4578).
+    // The handles are allocated here, before the entities are written, so common_x can give
+    // each member its back-pointer; write_objects reuses them.
+    let present: std::collections::HashSet<Handle> = every.iter().map(|e| e.handle).collect();
+    cx.group_handles = d
+        .groups
+        .iter()
+        .filter(|g| !g.name.is_empty())
+        .map(|g| {
+            let gh = w.h();
+            for m in g.members.iter().filter(|m| present.contains(m)) {
+                let reactors = w.reactors.entry(*m).or_default();
+                if !reactors.contains(&gh) {
+                    reactors.push(gh.clone());
+                }
+            }
+            gh
+        })
+        .collect();
     let default_table_style = [TableStyle::default()];
     let table_styles: &[TableStyle] = if d.table_styles.is_empty() { &default_table_style } else { &d.table_styles };
     cx.table_styles = table_styles.iter().map(|s| (s.name.clone(), w.h())).collect();

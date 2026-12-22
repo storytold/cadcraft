@@ -323,6 +323,28 @@ fn reads_r12_style_polyline_and_paper_flag() {
     assert_eq!(d.layouts[0].entities.len(), 1);
 }
 
+/// #4578: a written GROUP's members name it as a persistent reactor (ACAD_REACTORS), as AutoCAD
+/// writes it, so other readers keep the membership live.
+#[test]
+fn group_members_name_their_group_as_a_reactor() {
+    let mut d = Drawing::new_metric();
+    let h1 = d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) })).unwrap();
+    let h2 = d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(0.0, 1.0, 0.0) })).unwrap();
+    d.groups.push(Group { name: "G1".into(), description: String::new(), selectable: true, members: vec![h1, h2] });
+    let text = write_dxf(&d);
+    // DXF group codes are right-aligned to three characters ("  0", "  5").
+    let marker = "\r\n  0\r\nGROUP\r\n  5\r\n";
+    let at = text.find(marker).expect("a GROUP object") + marker.len();
+    let gh = &text[at..at + text[at..].find("\r\n").unwrap()];
+    for h in [h1, h2] {
+        let hex = h.hex();
+        let eat = text.find(&format!("\r\n  5\r\n{hex}\r\n")).expect("the member is written");
+        let record = &text[eat..eat + text[eat..].find("\r\n  0\r\n").unwrap()];
+        assert!(record.contains("{ACAD_REACTORS"), "member {hex} has reactors: {record}");
+        assert!(record.contains(&format!("\r\n330\r\n{gh}\r\n")), "member {hex} names group {gh}: {record}");
+    }
+}
+
 #[test]
 fn entity_transparency_roundtrips_as_group_440() {
     // Issue #132: ByLayer writes nothing, ByBlock 0x01000000, a percentage its alpha | 0x02000000.

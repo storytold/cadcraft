@@ -125,3 +125,31 @@ fn export_takes_the_version_and_binary_options() {
     assert!(err(&mut s, json!({ "format": "dxf", "version": "2005" })).contains("unknown version"));
     assert!(s.state().unwrap().path.is_none(), "the drawing keeps its name");
 }
+
+/// #4584: a down-version save counts the attribute lock-position flags it drops in notSaved and
+/// warns of them; 2007 and later keep them.
+#[test]
+fn down_version_save_reports_the_attribute_lock_position_it_drops() {
+    install();
+    let dir = std::env::temp_dir().join(format!("cadcraft-save-lockpos-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = |name: &str| dir.join(name).to_string_lossy().to_string();
+    let mut s = Session::new();
+    s.execute("attdef", &json!({"tag": "PN", "default": "AB-1", "at": [0, 0], "height": 1})).unwrap();
+    s.execute("selectall", &json!({})).unwrap();
+    s.execute("block", &json!({"name": "B", "base": [0, 0], "keep": "delete"})).unwrap();
+    s.execute("insert", &json!({"name": "B", "at": [5, 5], "attribs": {"PN": "AB-1"}})).unwrap();
+    let h = s.doc().unwrap().model.iter().last().unwrap().handle;
+    s.doc_mut().unwrap().modify_entity(h, |e| {
+        if let cadcraft_doc::EntityKind::Insert(i) = &mut e.kind {
+            i.attribs[0].modes.lock_position = true;
+        }
+    }).unwrap();
+
+    let r = s.execute("saveas", &json!({"path": path("old.dxf"), "version": 2000})).unwrap();
+    assert_eq!(r["notSaved"]["attribute lock position"], 1, "{r}");
+    assert!(s.log.iter().any(|l| l.contains("lock-position flag")), "{:?}", s.log);
+    let r = s.execute("saveas", &json!({"path": path("new.dxf"), "version": 2018})).unwrap();
+    assert!(r.get("notSaved").is_none(), "{r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
