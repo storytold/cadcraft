@@ -514,8 +514,8 @@ fn too_large(a: f64, per: f64) -> Option<&'static str> {
     }
 }
 
-/// Area and perimeter of a closed object (AREA's Object option).
-pub(super) fn object_area(s: &Session, h: Handle) -> Result<(f64, f64)> {
+/// Area and perimeter of a closed object (AREA's Object option); a hatch's area is what it fills.
+pub fn object_area(s: &Session, h: Handle) -> Result<(f64, f64)> {
     let d = s.doc()?;
     let e = d.entity(h).ok_or_else(|| bad("area", "no such object"))?;
     Ok(match &e.kind {

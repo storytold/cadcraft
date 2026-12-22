@@ -219,15 +219,9 @@ pub(super) fn describe(app: &CadApp, h: Handle, at: Option<Vec2>) -> Option<(Str
         }
         EntityKind::Hatch(hx) => {
             rows.push(row(crate::tl!("Pattern"), if hx.solid { crate::tl!("Solid").to_string() } else { hx.pattern.clone() }));
-            let area: f64 = hx
-                .loops
-                .iter()
-                .map(|lp| {
-                    let a = cadcraft_geom::Polyline { vertices: lp.vertices.clone(), closed: true }.area().abs();
-                    if lp.outer { a } else { -a }
-                })
-                .sum();
-            if area.is_finite() && area > 0.0 && hx.loops.iter().any(|lp| lp.outer) {
+            // As AREA measures it: what the hatch fills under its island style.
+            let area = cadcraft_engine::cmd::object_area(&app.session, h).map_or(0.0, |(a, _)| a);
+            if area.is_finite() && area > 0.0 {
                 rows.push(row(crate::tl!("Area"), f.area(area)));
             }
         }
@@ -437,6 +431,38 @@ mod tests {
         let r = number(&rows, "Radius");
         assert!(close(number(&rows, "Diameter"), 2.0 * r), "{rows:?}");
         assert!(close(number(&rows, "Area"), std::f64::consts::PI * r * r), "{rows:?}");
+    }
+
+    /// A hatch's area is what its island style fills (#4519): an island inside an island is filled
+    /// again under Normal, left out under Outer, and no island is cut out under Ignore.
+    #[test]
+    fn a_hatchs_area_is_what_its_island_style_fills() {
+        let sides = [100.0, 60.0, 20.0];
+        let area = |style: u8| {
+            let mut s = Session::new();
+            for side in sides {
+                let (lo, hi) = (50.0 - side / 2.0, 50.0 + side / 2.0);
+                s.execute("rectang", &json!({ "p1": [lo, lo], "p2": [hi, hi] })).unwrap();
+            }
+            s.execute("hatch", &json!({ "points": [[5, 5]], "pattern": "SOLID" })).unwrap();
+            let hatch = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Hatch(_))).map(|e| e.handle);
+            let h = hatch.expect("a hatch");
+            s.doc_mut()
+                .unwrap()
+                .modify_entity(h, |e| {
+                    let EntityKind::Hatch(hatch) = &mut e.kind else { panic!("not a hatch") };
+                    assert_eq!(hatch.loops.iter().filter(|l| !l.outer).count(), 2, "both inner squares are islands");
+                    hatch.style = style;
+                })
+                .unwrap();
+            let app = CadApp::new(s, crate::Services::default());
+            number(&describe(&app, h, None).unwrap().1, "Area")
+        };
+        let [outer, island, inner] = sides.map(|side| side * side);
+        for (name, style, want) in [("Normal", 0, outer - island + inner), ("Outer", 1, outer - island), ("Ignore", 2, outer)] {
+            let got = area(style);
+            assert!(close(got, want), "{name}: the card shows {got}, the hatch fills {want}");
+        }
     }
 
     /// The segment row follows the cursor: on a 100 × 40 rectangle, resting on a short side
