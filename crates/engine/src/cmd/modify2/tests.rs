@@ -255,6 +255,117 @@ fn lengthen_keeps_elevation() {
     assert!((arc_of(&kind(&s, &a)).sweep() - 100f64.to_radians()).abs() < 1e-9);
 }
 
+/// A line from (0, 0, 0) to (3, 0, 4): 5 long, 3 of it in plan.
+fn sloped_line(s: &mut Session) -> String {
+    let l = h(&s.execute("line", &json!({"points": [[0, 0], [3, 0]]})).unwrap());
+    let doc = s.doc_mut().unwrap();
+    doc.modify_entity(Handle::parse_hex(&l).unwrap(), |e| {
+        if let EntityKind::Line(x) = &mut e.kind {
+            x.b.z = 4.0;
+        }
+    })
+    .unwrap();
+    l
+}
+
+#[track_caller]
+fn assert_ends(s: &Session, l: &str, a: [f64; 3], b: [f64; 3]) {
+    let EntityKind::Line(x) = kind(s, l) else { panic!("not a line") };
+    for (got, want) in [(x.a, a), (x.b, b)] {
+        assert!((got - cadcraft_geom::Vec3::new(want[0], want[1], want[2])).len() < 1e-9, "{:?} {:?}, expected {a:?} {b:?}", x.a, x.b);
+    }
+}
+
+#[test]
+fn lengthen_runs_along_a_sloped_line() {
+    // Every mode counts the 3D length and leaves the line on its slope, whichever end moves (#4484).
+    for (p, length, a, b) in [
+        (json!({"delta": 5, "pick": [3, 0]}), 10.0, [0.0, 0.0, 0.0], [6.0, 0.0, 8.0]),
+        (json!({"delta": 5, "pick": [0, 0]}), 10.0, [-3.0, 0.0, -4.0], [3.0, 0.0, 4.0]),
+        (json!({"delta": -2.5}), 2.5, [0.0, 0.0, 0.0], [1.5, 0.0, 2.0]),
+        (json!({"percent": 300}), 15.0, [0.0, 0.0, 0.0], [9.0, 0.0, 12.0]),
+        (json!({"total": 10}), 10.0, [0.0, 0.0, 0.0], [6.0, 0.0, 8.0]),
+        // A point is in plan, so the end goes above it.
+        (json!({"to": [6, 1]}), 10.0, [0.0, 0.0, 0.0], [6.0, 0.0, 8.0]),
+        (json!({"to": [-3, 1], "pick": [0, 0]}), 10.0, [-3.0, 0.0, -4.0], [3.0, 0.0, 4.0]),
+    ] {
+        let mut s = Session::new();
+        let l = sloped_line(&mut s);
+        assert_eq!(s.execute("lengthen", &json!({"handle": l})).unwrap()["length"], 5.0);
+        let mut p = p;
+        p["handle"] = json!(l);
+        let got = s.execute("lengthen", &p).unwrap()["length"].as_f64().unwrap();
+        assert!((got - length).abs() < 1e-9, "{p}: length {got}");
+        assert_ends(&s, &l, a, b);
+    }
+    let mut s = Session::new();
+    let l = sloped_line(&mut s);
+    assert!(s.execute("lengthen", &json!({"handle": l, "delta": -5})).is_err());
+    assert_ends(&s, &l, [0.0, 0.0, 0.0], [3.0, 0.0, 4.0]);
+}
+
+#[test]
+fn lengthen_a_level_line_keeps_exact_coordinates() {
+    // 15 / 11 is not exact, so scaling the ends by it would leave 14.999999999999998.
+    let mut s = Session::new();
+    let l = h(&s.execute("line", &json!({"points": [[0, 0], [11, 0]]})).unwrap());
+    s.execute("lengthen", &json!({"handle": l, "total": 15})).unwrap();
+    let EntityKind::Line(x) = kind(&s, &l) else { panic!("not a line") };
+    assert_eq!((x.b.x, x.b.y, x.b.z), (15.0, 0.0, 0.0));
+}
+
+#[test]
+fn lengthen_a_line_sloped_in_x_and_y() {
+    // (2, 3, 6) long: 7.
+    let mut s = Session::new();
+    let l = sloped_line(&mut s);
+    let doc = s.doc_mut().unwrap();
+    doc.modify_entity(Handle::parse_hex(&l).unwrap(), |e| {
+        if let EntityKind::Line(x) = &mut e.kind {
+            x.a = cadcraft_geom::Vec3::new(1.0, 2.0, 3.0);
+            x.b = cadcraft_geom::Vec3::new(3.0, 5.0, 9.0);
+        }
+    })
+    .unwrap();
+    s.execute("lengthen", &json!({"handle": l, "delta": 7})).unwrap();
+    assert_ends(&s, &l, [1.0, 2.0, 3.0], [5.0, 8.0, 15.0]);
+    s.execute("lengthen", &json!({"handle": l, "to": [3, 5]})).unwrap();
+    assert_ends(&s, &l, [1.0, 2.0, 3.0], [3.0, 5.0, 9.0]);
+}
+
+#[test]
+fn lengthen_a_vertical_line() {
+    let mut s = Session::new();
+    let l = sloped_line(&mut s);
+    let doc = s.doc_mut().unwrap();
+    doc.modify_entity(Handle::parse_hex(&l).unwrap(), |e| {
+        if let EntityKind::Line(x) = &mut e.kind {
+            x.b.x = 0.0;
+        }
+    })
+    .unwrap();
+    s.execute("lengthen", &json!({"handle": l, "delta": 2})).unwrap();
+    assert_ends(&s, &l, [0.0, 0.0, 0.0], [0.0, 0.0, 6.0]);
+    // Seen from above it is a point, so a point in plan says nothing about its length.
+    let e = s.execute("lengthen", &json!({"handle": l, "to": [5, 0]})).unwrap_err();
+    assert!(e.to_string().contains("vertical"), "{e}");
+    assert_ends(&s, &l, [0.0, 0.0, 0.0], [0.0, 0.0, 6.0]);
+}
+
+#[test]
+fn lengthen_command_line_on_a_sloped_line() {
+    let mut s = Session::new();
+    let l = sloped_line(&mut s);
+    s.cmdline("lengthen 1,0").unwrap();
+    assert!(s.log.iter().any(|l| l.contains("Current length: 5.0000")));
+    s.cmdline("de 5 3,0").unwrap();
+    s.cmdline("").unwrap();
+    assert_ends(&s, &l, [0.0, 0.0, 0.0], [6.0, 0.0, 8.0]);
+    s.cmdline("lengthen dy 6,0 3,1").unwrap();
+    s.cmdline("").unwrap();
+    assert_ends(&s, &l, [0.0, 0.0, 0.0], [3.0, 0.0, 4.0]);
+}
+
 #[test]
 fn lengthen_command_line() {
     let mut s = Session::new();

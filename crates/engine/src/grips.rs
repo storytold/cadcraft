@@ -474,22 +474,17 @@ pub fn grip_action(kind: &EntityKind, index: usize, action: GripAction, to: Opti
             p.vertices.get_mut(i)?.bulge = 0.0;
         }
         (EntityKind::Line(l), GripAction::Lengthen) => {
-            let (fixed, end) = if index == 0 { (l.b.xy(), l.a.xy()) } else { (l.a.xy(), l.b.xy()) };
-            let len = fixed.dist(end);
-            let dir = (end - fixed).normalized();
-            if dir == Vec2::ZERO {
-                return None;
-            }
+            let (fixed, end) = if index == 0 { (l.b, l.a) } else { (l.a, l.b) };
+            let run = crate::cmd::curves::LineRun::new(fixed, end)?;
             let new_len = match (value, to) {
-                (Some(d), _) => len + d,
-                (None, Some(p)) => (p - fixed).dot(dir),
+                (Some(d), _) => run.len + d,
+                (None, Some(p)) => run.len_to(p)?,
                 _ => return None,
             };
             if !(new_len > EPS && new_len.is_finite()) {
                 return None;
             }
-            let q = fixed + dir * new_len;
-            set_xy(if index == 0 { &mut l.a } else { &mut l.b }, q);
+            *(if index == 0 { &mut l.a } else { &mut l.b }) = run.end_at(new_len);
         }
         (EntityKind::Arc(a), GripAction::Lengthen) => {
             let c = a.center.xy();

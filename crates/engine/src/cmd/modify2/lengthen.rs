@@ -18,9 +18,10 @@ pub(crate) enum LenMode {
     To(Vec2),
 }
 
-/// Current length (and included angle for arcs) of a curve.
+/// Current length (and included angle for arcs) of a curve. A line's is its 3D length.
 fn measure_len(k: &EntityKind) -> Option<(f64, Option<f64>)> {
     match k {
+        EntityKind::Line(l) => Some(((l.b - l.a).len(), None)),
         EntityKind::Arc(a) => {
             let g = Arc::new(a.center.xy(), a.radius, a.start, a.end);
             Some((g.len(), Some(g.sweep())))
@@ -36,30 +37,25 @@ pub(crate) fn lengthen_kind(k: &EntityKind, pick: Option<Vec2>, mode: LenMode) -
     let too_short = || other("Lengthening would make the object zero length or negative.");
     match k {
         EntityKind::Line(l) => {
-            let (a, b) = (l.a.xy(), l.b.xy());
-            let at_b = pick.is_none_or(|p| p.dist(b) <= p.dist(a));
-            let (fixed, end) = if at_b { (a, b) } else { (b, a) };
-            let len = fixed.dist(end);
-            let dir = (end - fixed).normalized();
-            if dir == Vec2::ZERO {
-                return Err(other("Zero-length line."));
-            }
+            let at_b = pick.is_none_or(|p| p.dist(l.b.xy()) <= p.dist(l.a.xy()));
+            let (fixed, end) = if at_b { (l.a, l.b) } else { (l.b, l.a) };
+            let run = curves::LineRun::new(fixed, end).ok_or_else(|| other("Zero-length line."))?;
             let nl = match mode {
-                LenMode::Delta(d) => len + d,
-                LenMode::Percent(p) => len * p / 100.0,
+                LenMode::Delta(d) => run.len + d,
+                LenMode::Percent(p) => run.len * p / 100.0,
                 LenMode::Total(t) => t,
-                LenMode::To(q) => (q - fixed).dot(dir),
+                LenMode::To(q) => run.len_to(q).ok_or_else(|| other("The line is vertical; give a length instead of a point."))?,
                 LenMode::DeltaAngle(_) | LenMode::TotalAngle(_) => return Err(other("Angle options apply to arcs.")),
             };
             if !(nl > 1e-12 && nl.is_finite()) {
                 return Err(too_short());
             }
-            let ne = fixed + dir * nl;
+            let ne = run.end_at(nl);
             let mut out = l.clone();
             if at_b {
-                out.b = ne.to3(l.b.z);
+                out.b = ne;
             } else {
-                out.a = ne.to3(l.a.z);
+                out.a = ne;
             }
             Ok(EntityKind::Line(out))
         }
