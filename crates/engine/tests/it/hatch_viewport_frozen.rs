@@ -122,3 +122,36 @@ fn a_far_object_frozen_in_the_viewport_does_not_coarsen_the_boundary() {
     let loops = hatch(&mut s, [4.5, 0.0]);
     assert!((width(&loops[0]) - 10.0).abs() < 0.1, "the circle's width: {}", width(&loops[0]));
 }
+
+/// A block reference with an outer square on layer 0 and an inner one on "Hidden". The hatch made
+/// where only the outer one is drawn stays tied to the block.
+#[test]
+fn a_hatch_traced_without_a_frozen_block_part_stays_associative() {
+    let mut s = Session::new();
+    let (outer, inner) = (rectangle(&mut s, 0.0, 20.0), rectangle(&mut s, 5.0, 15.0));
+    hide(&mut s, std::slice::from_ref(&inner));
+    s.execute("block", &json!({ "name": "PART", "base": [0, 0], "handles": [outer, inner] })).unwrap();
+    let (freezes, shows) = viewports(&mut s);
+    enter(&mut s, Some(&freezes));
+    let r = s.execute("hatch", &json!({ "points": [[10, 10]], "pattern": "ANSI31" })).unwrap();
+    let hatch_of = |s: &Session, h: &Value| match &s.doc().unwrap().entity(Handle::parse_hex(h.as_str().unwrap()).unwrap()).unwrap().kind {
+        EntityKind::Hatch(h) => h.clone(),
+        k => panic!("not a hatch: {k:?}"),
+    };
+    let made = hatch_of(&s, &r["handle"]);
+    assert!(width(&made.loops[0]) > 15.0, "the outer square");
+    assert!(made.associative && made.loops.iter().all(|l| !l.sources.is_empty()), "HATCH keeps the link to the block");
+
+    // A hatch made where the whole block is drawn follows the whole block here too: SCALE's XY Copy
+    // links its copy to the copied block, and keeps that link in the viewport that hides a part.
+    s.execute("undo", &json!({})).unwrap();
+    enter(&mut s, Some(&shows));
+    let whole = s.execute("hatch", &json!({ "points": [[10, 10]], "pattern": "ANSI31" })).unwrap()["handle"].clone();
+    assert!(width(&hatch_of(&s, &whole).loops[0]) < 15.0, "the inner square");
+    enter(&mut s, Some(&freezes));
+    let handles: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+    s.execute("scale", &json!({ "handles": handles, "base": [-100, 0], "x": 2, "y": 3, "copy": true })).unwrap();
+    let hatches: Vec<_> = s.doc().unwrap().model.iter().filter_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h) } else { None }).collect();
+    assert_eq!(hatches.len(), 2);
+    assert!(hatches.iter().all(|h| h.associative), "the hatch and its scaled copy keep their links");
+}
