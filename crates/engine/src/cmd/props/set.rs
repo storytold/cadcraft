@@ -215,6 +215,9 @@ fn shift(t: &mut Text, d: Vec2) {
 /// name read from a file).
 fn set_override(dm: &mut cadcraft_doc::Dimension, field: &'static str, v: Value) {
     dm.overrides.retain(|k, _| DimStyle::field_name(k) != Some(field));
+    if field == "textInside" {
+        crate::cmd::annotate::forget_text_inside(dm);
+    }
     dm.overrides.insert(field.to_string(), v);
 }
 
@@ -1010,6 +1013,9 @@ fn dimension<'c>(dm: &mut Dimension, c: &'c Call<'_>, h: Handle, used: &mut Used
         };
         for f in names.iter().filter_map(Value::as_str).filter_map(field) {
             dm.overrides.retain(|k, _| DimStyle::field_name(k) != Some(f));
+            if f == "textInside" {
+                crate::cmd::annotate::forget_text_inside(dm);
+            }
         }
         used.insert("clear");
     }
