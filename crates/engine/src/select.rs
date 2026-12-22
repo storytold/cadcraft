@@ -4471,12 +4471,11 @@ mod tests {
         let p = label.center();
         let e = d.entity(h).unwrap();
         let view = PickView::drawing();
-        let facts = crate::image_lock::facts(&d);
         let tight = crate::image_lock::ProbeWork::new();
         tight.with_remaining(|left| *left = 8_192);
-        assert!(locked_distance(&d, e, p, 0.01, view, &facts, &tight) > 0.01, "a style lookup past the allowance is refused before layout");
+        assert!(!locked_in_text(&d, e, p, view, &tight), "a style lookup past the allowance is refused before layout");
         let funded = crate::image_lock::ProbeWork::new();
-        assert_eq!(locked_distance(&d, e, p, 0.01, view, &facts, &funded), 0.0, "a funded probe keeps the label hit");
+        assert!(locked_in_text(&d, e, p, view, &funded), "a funded probe keeps the label hit");
     }
 
     /// The same style charge guards the block-reference attribute/text fallback.
