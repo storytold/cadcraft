@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Common, Drawing, EntityKind, Line, Space};
+use cadcraft_engine::doc::{Common, Drawing, Entity, EntityKind, Handle, Line, Raster, RawTag, Space, Unknown, ole_key};
 use cadcraft_engine::geom::{Vec2, Vec3};
 use cadcraft_engine::{select, spatial};
 
@@ -53,4 +53,24 @@ fn opening_a_drawing_builds_its_spatial_index_in_the_background() {
     let ready = spatial::cached_index(&doc, &Space::Model).unwrap();
     assert!(select::pick(&doc, &Space::Model, Vec2::new(10.0, 0.5), 0.1).is_some());
     assert!(Arc::ptr_eq(&ready, &spatial::index(&doc, &Space::Model).unwrap()), "the pick used it");
+
+    // An index built before the OLE pictures load (they load just after opening) isn't used once
+    // they have: an OLE frame is measured by its proxy graphics without its picture and by its
+    // frame with it, so a pick on the frame would find nothing.
+    let tag = |code: i32, value: &str| RawTag { code, value: value.into() };
+    let ole = Unknown {
+        dxf_type: "OLE2FRAME".into(),
+        tags: vec![tag(10, "0"), tag(20, "10"), tag(11, "20"), tag(21, "0"), tag(310, &format!("{}AABB", "00".repeat(98)))],
+        graphics: vec![Entity::new(Handle(0), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(5.0, 5.0, 0.0) }))],
+    };
+    let key = ole_key(&ole.tags).expect("a key");
+    let mut d = lines(400);
+    let frame = d.add(&Space::Model, Common::default(), EntityKind::Unknown(ole)).unwrap();
+    let before = Arc::new(d);
+    let _ = spatial::warm(&before).expect("a build starts").join();
+    assert!(spatial::cached_index(&before, &Space::Model).is_some());
+    let mut with_picture = (*before).clone();
+    with_picture.rasters.insert_ole(key, Arc::new(Raster::new(1, 1, vec![0; 4]).unwrap()));
+    assert!(spatial::cached_index(&with_picture, &Space::Model).is_none(), "not the index measured without the picture");
+    assert_eq!(select::pick(&with_picture, &Space::Model, Vec2::new(20.0, 5.0), 0.1), Some(frame), "the frame's edge is picked");
 }
