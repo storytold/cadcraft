@@ -14,6 +14,19 @@ pub struct Snapshot {
 /// one handle for every 47 and for every 18 objects.
 const LOOKUP_COST: usize = 32;
 
+/// What a save handed to a host that answers later will mark saved once the host accepts it.
+///
+/// The snapshot is the drawing the file was written from. An edit made while the answer is on its
+/// way is not part of the snapshot, so confirming this save leaves that edit unsaved.
+#[derive(Clone, Debug)]
+pub struct PendingSave {
+    pub(crate) drawing: Arc<Drawing>,
+    pub(crate) path: String,
+    pub(crate) title: String,
+    pub(crate) disk: Option<crate::disk_stamp::DiskStamp>,
+    pub(crate) binary_dxf: bool,
+}
+
 /// One open drawing.
 #[derive(Clone, Debug)]
 pub struct DocState {
@@ -66,6 +79,15 @@ pub struct DocState {
     /// The Model fit could not fit the drawing in a view (#3812), at open, after the xref pass or
     /// after RECOVER's repair. What OPEN and RECOVER report and say is [`Self::view_refused`].
     pub(crate) open_fit_refused: bool,
+    /// The identities of the drawing's named table records, so a table rename is a rename for
+    /// the shared session and not a delete and a create ([`crate::records`]).
+    pub(crate) records: crate::records::Registry,
+    /// The revision [`DocState::records`] last followed: a frame that changed nothing does not
+    /// walk the drawing again.
+    pub(crate) records_revision: Option<u64>,
+    /// A save the host took for an answer it will give later (the cabinet commit). The drawing
+    /// stays unsaved until the host accepts it ([`DocState::confirm_pending_save`]).
+    pub(crate) pending_save: Option<PendingSave>,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -76,6 +98,7 @@ impl DocState {
         // of its own: new handles in one don't move the other's.
         doc.detach_floor();
         let doc = Arc::new(doc);
+        let records = crate::records::Registry::new(&doc);
         DocState {
             saved: doc.clone(),
             doc,
@@ -102,6 +125,9 @@ impl DocState {
             fonts_noted: String::new(),
             chosen_links: Default::default(),
             open_fit_refused: false,
+            records,
+            records_revision: Some(1),
+            pending_save: None,
         }
     }
     /// The drawing has changes not saved to its file, or the Block Editor has changes not yet
@@ -109,10 +135,30 @@ impl DocState {
     pub fn is_dirty(&self) -> bool {
         !Arc::ptr_eq(self.drawing(), &self.saved) || self.block_unsaved()
     }
+
+    /// Mark the snapshot a pending save captured as saved under its path and title. Later edits
+    /// stay unsaved because they are a different drawing; returns whether a save was pending.
+    pub fn confirm_pending_save(&mut self) -> bool {
+        let Some(pending) = self.pending_save.take() else { return false };
+        self.saved = pending.drawing;
+        self.path = Some(pending.path);
+        self.title = pending.title;
+        self.disk = pending.disk;
+        self.binary_dxf = pending.binary_dxf;
+        self.end_undo_group();
+        true
+    }
+
+    /// Drop a pending save without marking the drawing saved (the host refused the commit).
+    pub fn cancel_pending_save(&mut self) -> bool {
+        self.pending_save.take().is_some()
+    }
     /// Show the drawing an undo or redo step holds, with nothing selected; returns the drawing as
     /// it was, as the step back.
     pub(crate) fn swap_in(&mut self, snap: Snapshot) -> Snapshot {
         let cur = Snapshot { label: snap.label, doc: std::mem::replace(&mut self.doc, snap.doc), selection: std::mem::take(&mut self.selection) };
+        self.records.observe(&self.doc.clone());
+        self.records_revision = None;
         self.follow_layout(&cur.doc);
         self.reconcile_untiled_twist();
         self.revision += 1;
@@ -126,6 +172,47 @@ impl DocState {
     pub(crate) fn expire_names(&mut self) {
         self.names_epoch = self.names_epoch.wrapping_add(1);
     }
+    /// Show the drawing a shared session's replica holds: the authoritative version replaced
+    /// what this window had.
+    ///
+    /// The records are another drawing's, so names given by AutoLISP end; the undo history
+    /// describes the copy that was on show and would take the drawing back to it, so it is
+    /// dropped rather than let an undo overwrite a peer's change. A live participant's own steps
+    /// are kept by the adapter as change sets (`cadcraft_collab_client::LiveHistory`) and replayed
+    /// on whatever the replica shows now, so per-user undo survives this drop.
+    /// A layer or layout that only
+    /// the old drawing had is not followed: the drawing's own active tab decides.
+    pub fn adopt_live(&mut self, doc: Drawing) {
+        let before = std::mem::replace(&mut self.doc, Arc::new(doc));
+        self.expire_names();
+        self.undo.clear();
+        self.redo.clear();
+        self.undo_ctl = undoctl::UndoCtl::default();
+        // A peer's change replaces the drawing, not this window's picks: the handles it did not
+        // touch stay selected, so a remote edit never silently clears the selection a command is
+        // about to use. The ones the change removed go.
+        let doc = self.doc.clone();
+        self.selection.retain(|handle| doc.entity(*handle).is_some());
+        self.previous_selection.clear();
+        self.follow_layout(&before);
+        self.records.adopt(&self.doc.clone());
+        self.revision = self.revision.wrapping_add(1);
+        self.records_revision = Some(self.revision);
+    }
+
+    /// The table renames this window made since the last call, following the drawing as it is
+    /// now: the shared session carries each as one change, and a replica that only saw the two
+    /// names would take a layer's objects away.
+    pub fn take_record_renames(&mut self) -> cadcraft_doc::TableRenames {
+        if self.records_revision == Some(self.revision) {
+            return cadcraft_doc::TableRenames::default();
+        }
+        let doc = self.doc.clone();
+        self.records.observe(&doc);
+        self.records_revision = Some(self.revision);
+        self.records.take_renames()
+    }
+
     /// Show `doc` again. It is a drawing this document already showed; its handle seed may be an
     /// older one, but new handles still start above the drawing's floor
     /// ([`cadcraft_doc::Drawing::handle_floor`]), so no removed object's handle is given out
@@ -136,6 +223,8 @@ impl DocState {
             return;
         }
         self.doc = doc;
+        self.records.observe(&self.doc.clone());
+        self.records_revision = None;
         self.expire_names();
     }
     /// After undo/redo replaced the drawing (`before` is the one shown until then): if the current
@@ -418,5 +507,41 @@ impl DocState {
             return;
         }
         let _ = self.store_view(v);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadcraft_doc::geom::Vec3;
+    use cadcraft_doc::{EntityKind, Point};
+
+    /// A peer's change replaces the drawing, ends the names and drops the history that would
+    /// take the window back over the peer's work. The picks that survived the change stay: a
+    /// remote edit does not silently clear the selection.
+    #[test]
+    fn adopt_live_replaces_the_drawing_and_drops_the_old_history() {
+        let mut state = DocState::new(Drawing::new_metric(), "plan.dxf", None);
+        let old = state.doc.clone();
+        state.undo.push(Snapshot { label: "LINE".into(), doc: old.clone(), selection: Vec::new() });
+        state.redo.push(Snapshot { label: "MOVE".into(), doc: old.clone(), selection: Vec::new() });
+        state.space = Space::Paper("Sheet".into());
+        state.revision = 5;
+        let names_before = state.names_epoch;
+
+        let mut live = Drawing::new_metric();
+        live.add(&Space::Model, Default::default(), EntityKind::Point(Point { p: Vec3::new(1.0, 0.0, 0.0), angle: 0.0 })).expect("a point");
+        let point = live.space(&Space::Model).expect("the model space").handles()[0];
+        state.selection = vec![point, Handle(1)];
+        state.previous_selection = vec![Handle(2)];
+        state.adopt_live(live.clone());
+
+        assert_eq!(state.doc.space(&Space::Model), live.space(&Space::Model), "the replica's drawing is on show");
+        assert_eq!(state.revision, 6, "the change is a revision");
+        assert!(state.undo.is_empty() && state.redo.is_empty(), "history described the old drawing");
+        assert_eq!(state.selection, vec![point], "the pick the change kept is still selected; the gone handle is not");
+        assert!(state.previous_selection.is_empty(), "the previous selection named the old drawing");
+        assert_eq!(state.space, Space::Model, "the old drawing's tab is gone");
+        assert_ne!(state.names_epoch, names_before, "AutoLISP names ended with the old records");
     }
 }

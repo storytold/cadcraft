@@ -22,6 +22,7 @@ mod raster;
 mod refedit;
 mod store;
 mod tables;
+mod unsupported;
 mod xclip;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,6 +50,7 @@ pub use raster::{OleKey, Raster, Rasters, RastersRef};
 pub use refedit::{RefEdit, WorkItem, XrefSource};
 pub use store::EntityStore;
 pub use tables::*;
+pub use unsupported::Unsupported;
 pub use xclip::{ClipBoundary, MAX_CLIP_VERTICES};
 
 /// Handles at or above this are not followed: a file may name one (an object's handle, or its

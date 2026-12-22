@@ -8,6 +8,11 @@ rust-version = "1.95"
 publish = false
 default-run = "cadcraft"
 
+[features]
+default = []
+# The shared session (RFC-0020); off by default, the editor stays single-user without it.
+collab = ["cadcraft-ui-egui/collab", "dep:cadcraft-collab-client", "dep:craft-live"]
+
 [lints]
 workspace = true
 
@@ -15,6 +20,8 @@ workspace = true
 cadcraft-engine = { workspace = true }
 cadcraft-ui-egui = { workspace = true }
 cadcraft-io = { workspace = true }
+cadcraft-collab-client = { workspace = true, optional = true }
+craft-live = { workspace = true, optional = true }
 # For the shared per-session control-token helper (control_server.rs authentication).
 cadcraft-mcp = { workspace = true }
 eframe = { workspace = true, features = ["clipboard", "wgpu", "accesskit", "wayland", "x11", "links", "persistence"] }

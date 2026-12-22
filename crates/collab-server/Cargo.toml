@@ -1,0 +1,34 @@
+[package]
+name = "cadcraft-collab-server"
+description = "CADCraft collaboration room: the authoritative drawing, the version order, the retry window and the in-process network"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "cadcraft-relay"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+cadcraft-doc = { workspace = true }
+cadcraft-collab = { workspace = true }
+cadcraft-collab-client = { workspace = true }
+craft-live = { workspace = true }
+craft-live-relay = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+# TLS termination is a host concern: the browser build has no socket to terminate, and the
+# `ring` provider does not build for wasm32.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rustls = { workspace = true }
+
+[dev-dependencies]
+cadcraft-io = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+rcgen = { workspace = true }

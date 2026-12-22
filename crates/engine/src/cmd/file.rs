@@ -301,9 +301,20 @@ pub fn image_decoder() -> Option<ImageHook> {
     IMAGE.get().copied()
 }
 
+/// How a delivery hook finished: stored now, or handed to an authority that answers later.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    /// The bytes are stored or the download started: a drawing save can mark the file saved.
+    Stored,
+    /// The bytes went to a host that decides later (the cabinet commit). The drawing stays
+    /// unsaved until the host confirms with [`Session::confirm_pending_save`].
+    Pending,
+}
+
 /// Hand finished file bytes to the user where there is no file system (the browser: a download).
-/// Arguments: file name, MIME type, bytes. `Ok` only once the delivery was actually started.
-pub type DeliverHook = fn(&str, &str, &[u8]) -> std::result::Result<(), String>;
+/// Arguments: file name, MIME type, bytes. `Err` means nothing was delivered; [`Delivery::Pending`]
+/// means a drawing save waits for a later acceptance instead of counting as saved now.
+pub type DeliverHook = fn(&str, &str, &[u8]) -> std::result::Result<Delivery, String>;
 
 static DELIVER: OnceLock<DeliverHook> = OnceLock::new();
 
@@ -793,7 +804,7 @@ fn run_closeall(s: &mut Session, _p: &Value) -> Result<Value> {
     ok()
 }
 
-pub(crate) fn save_to(s: &mut Session, path: &str, overwrite: bool) -> Result<(usize, Vec<String>)> {
+pub(crate) fn save_to(s: &mut Session, path: &str, overwrite: bool) -> Result<(usize, Vec<String>, bool)> {
     let opts = SaveAs { binary: s.state()?.binary_dxf && is_dxf(path), ..SaveAs::default() };
     save_as(s, "save", path, &opts, overwrite)
 }
@@ -881,7 +892,7 @@ fn check_disk(s: &Session, cmd: &str, path: &str, overwrite: bool) -> Result<()>
 /// Save to `path` with `opts`. A drawing file then keeps the version and binary choice: the
 /// version goes into the drawing's `$ACADVER`, so later saves (QSAVE) write it again. Also an
 /// image's notes ([`write_noted`]).
-fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: bool) -> Result<(usize, Vec<String>)> {
+fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: bool) -> Result<(usize, Vec<String>, bool)> {
     if s.doc()?.refedit.is_some() {
         return Err(bad(cmd, "A block reference is being edited in place: finish with REFCLOSE (Save or Discard) before saving."));
     }
@@ -900,7 +911,7 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
     } else {
         write_bytes(s.doc()?, cmd, path, opts)?
     };
-    let n = commit_save(s, path, &bytes, store)?;
+    let (n, pending) = commit_save(s, path, &bytes, store)?;
     if is_drawing_file(path) {
         let st = s.state_mut()?;
         st.binary_dxf = opts.binary;
@@ -908,10 +919,18 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
             && st.drawing().header.get("ACADVER").and_then(cadcraft_doc::HVal::as_str) != Some(v.code())
         {
             std::sync::Arc::make_mut(st.drawing_arc_mut()).header.set_str("ACADVER", v.code());
-            st.saved = st.drawing().clone();
+            if pending {
+                let current = st.drawing().clone();
+                if let Some(p) = &mut st.pending_save {
+                    p.drawing = current;
+                    p.binary_dxf = opts.binary;
+                }
+            } else {
+                st.saved = st.drawing().clone();
+            }
         }
     }
-    Ok((n, notes))
+    Ok((n, notes, pending))
 }
 
 /// The active drawing as a save writes it: with the Model tab's view as it is on screen as the view
@@ -948,7 +967,7 @@ pub fn drawing_to_save(s: &Session) -> Result<std::sync::Arc<Drawing>> {
 /// beside it, renamed over it), so a crash leaves either the old file or the new one, never a
 /// truncated one. Saving over a drawing first keeps the previous file as `<name>.bak` (ISAVEBAK,
 /// #540).
-fn store(path: &str, bytes: &[u8]) -> Result<()> {
+fn store(path: &str, bytes: &[u8]) -> Result<Delivery> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         crate::file_access::check_write(path).map_err(|e| bad("save", e))?;
@@ -959,7 +978,8 @@ fn store(path: &str, bytes: &[u8]) -> Result<()> {
         }
         // Exclusively create a fresh temporary file and rename it over `path`, so a planted
         // `<path>.cadcraft-tmp` symlink cannot redirect the write onto another file (CWE-59).
-        crate::atomic_write::write_atomic_making_folders(std::path::Path::new(path), bytes).map_err(|e| bad("save", format!("{path}: {e}")))
+        crate::atomic_write::write_atomic_making_folders(std::path::Path::new(path), bytes).map_err(|e| bad("save", format!("{path}: {e}")))?;
+        Ok(Delivery::Stored)
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -1201,20 +1221,32 @@ pub(crate) fn backup(path: &std::path::Path) -> std::io::Result<bool> {
 /// browser owns the file from there (we can't see whether the user keeps it), and the name stays so
 /// a later QSAVE downloads the drawing again under it. An image or PDF export (SVG, PNG, PDF) only
 /// stores the file: the drawing keeps its name, title and unsaved changes, so closing still asks.
-fn commit_save(s: &mut Session, path: &str, bytes: &[u8], store: impl FnOnce(&str, &[u8]) -> Result<()>) -> Result<usize> {
+fn commit_save(s: &mut Session, path: &str, bytes: &[u8], store: impl FnOnce(&str, &[u8]) -> Result<Delivery>) -> Result<(usize, bool)> {
     s.state()?;
-    store(path, bytes)?;
+    let delivery = store(path, bytes)?;
     if !is_drawing_file(path) {
-        return Ok(bytes.len());
+        return Ok((bytes.len(), delivery == Delivery::Pending));
     }
     let st = s.state_mut()?;
+    if delivery == Delivery::Pending {
+        // The host has the bytes and decides later: keep the drawing unsaved and remember what
+        // the acceptance will mark saved (edits made meanwhile are a different drawing).
+        st.pending_save = Some(crate::doc_state::PendingSave {
+            drawing: st.drawing().clone(),
+            path: path.to_string(),
+            title: file_name(path),
+            disk: Some(crate::disk_stamp::DiskStamp::of(bytes)),
+            binary_dxf: st.binary_dxf,
+        });
+        return Ok((bytes.len(), true));
+    }
     st.saved = st.drawing().clone();
     st.path = Some(path.to_string());
     st.title = file_name(path);
     st.disk = Some(crate::disk_stamp::DiskStamp::of(bytes));
     // A BEgin group still open when the drawing is saved ends there.
     st.end_undo_group();
-    Ok(bytes.len())
+    Ok((bytes.len(), false))
 }
 
 /// The save result; on the web it also names the file the browser downloaded.
@@ -1232,8 +1264,11 @@ fn run_save(s: &mut Session, p: &Value) -> Result<Value> {
         Some(p) => p.to_string(),
         None => s.state()?.path.clone().ok_or_else(|| bad("qsave", "drawing has no file name yet; use saveas {path}"))?,
     };
-    let (n, notes) = save_to(s, &path, overwrite_param("qsave", p)?)?;
+    let (n, notes, pending) = save_to(s, &path, overwrite_param("qsave", p)?)?;
     let mut r = saved(&path, n);
+    if pending {
+        r["pending"] = json!(true);
+    }
     report_notes(s, &mut r, notes);
     Ok(r)
 }
@@ -1242,8 +1277,11 @@ fn run_saveas(s: &mut Session, p: &Value) -> Result<Value> {
     refuse_background("saveas", p)?;
     let path = str_param(p, "path").ok_or_else(|| bad("saveas", "`path` is required"))?.to_string();
     let opts = save_options("saveas", p)?;
-    let (n, notes) = save_as(s, "saveas", &path, &opts, overwrite_param("saveas", p)?)?;
+    let (n, notes, pending) = save_as(s, "saveas", &path, &opts, overwrite_param("saveas", p)?)?;
     let mut r = saved(&path, n);
+    if pending {
+        r["pending"] = json!(true);
+    }
     report_notes(s, &mut r, notes);
     if is_drawing_file(&path) {
         r["version"] = json!(opts.version.unwrap_or_else(|| drawing_version(s, &path)).year());
@@ -1304,7 +1342,9 @@ fn run_bytes(s: &mut Session, p: &Value) -> Result<Value> {
     let fmt = str_param(p, "format").unwrap_or("dxf");
     let opts = save_options("document.bytes", p)?;
     let version = opts.version.unwrap_or_else(|| drawing_version(s, &format!("drawing.{fmt}")));
-    let lost = not_saved_as(s.doc()?, version);
+    // A drawing file is the drawing outside the Block Editor (see `write_bytes`), so count the
+    // drawing the bytes come from.
+    let lost = not_saved_as(s.state()?.drawing(), version);
     let name = format!("drawing.{fmt}");
     // A drawing file is the drawing outside the Block Editor; an image is what is shown.
     let d: &Drawing = if is_drawing_file(&name) { s.state()?.drawing() } else { s.doc()? };
@@ -1404,7 +1444,8 @@ pub fn not_saved_message(lost: &std::collections::BTreeMap<String, usize>) -> Op
 
 /// What saving the active drawing to `path` would leave out, before anything is written: empty
 /// when the format keeps everything. The interactive save asks with this; [`save_reporting`]
-/// reports the same list afterwards to callers that never get a dialog.
+/// reports the same list afterwards to callers that never get a dialog. A drawing file is the
+/// drawing outside the Block Editor, so that is the drawing counted there too.
 pub fn loss_on_save(s: &Session, path: &str) -> std::collections::BTreeMap<String, usize> {
     let version = drawing_version(s, path);
     if is_dxf_file(path) {
@@ -1413,7 +1454,7 @@ pub fn loss_on_save(s: &Session, path: &str) -> std::collections::BTreeMap<Strin
     if !drops_unknown(path) {
         return Default::default();
     }
-    s.try_doc().map(|d| not_saved_as(d, version)).unwrap_or_default()
+    s.try_state().map(|st| not_saved_as(st.drawing(), version)).unwrap_or_default()
 }
 
 /// What a DXF of `version` leaves out of the drawing a save writes: the host while the Block
@@ -1552,7 +1593,8 @@ fn save_reporting(s: &mut Session, p: &Value, run: fn(&mut Session, &Value) -> R
     // QSAVE takes no `version` and keeps the drawing's own; SAVEAS writes the one asked for.
     let path = str_param(p, "path").map(str::to_string).or_else(|| s.try_state().and_then(|st| st.path.clone())).unwrap_or_default();
     let version = asked.unwrap_or_else(|| drawing_version(s, &path));
-    let lost = s.try_doc().map(|d| not_saved_as(d, version)).unwrap_or_default();
+    // A drawing file is the drawing outside the Block Editor, which is what the save writes.
+    let lost = s.try_state().map(|st| not_saved_as(st.drawing(), version)).unwrap_or_default();
     let folder = new_folder(&path);
     let mut r = run(s, p)?;
     report_new_folder(s, &mut r, folder);
@@ -1921,16 +1963,44 @@ mod pr193_tests {
 
         // The file route took the bytes (written, or a download started): saved under that name.
         let mut got = None;
-        let n = commit_save(&mut s, "a/Owned.dxf", b"0\nEOF\n", |p, b| {
+        let (n, pending) = commit_save(&mut s, "a/Owned.dxf", b"0\nEOF\n", |p, b| {
             got = Some((p.to_string(), b.len()));
-            Ok(())
+            Ok(Delivery::Stored)
         })
         .unwrap();
-        assert_eq!((n, got), (6, Some(("a/Owned.dxf".to_string(), 6))));
+        assert_eq!((n, pending, got), (6, false, Some(("a/Owned.dxf".to_string(), 6))));
         let st = s.state().unwrap();
         assert!(!st.is_dirty());
         assert_eq!((st.path.as_deref(), st.title.as_str()), (Some("a/Owned.dxf"), "Owned.dxf"));
         assert_eq!(saved("a/Owned.dxf", n)["bytes"], 6);
+    }
+
+    #[test]
+    fn a_pending_save_keeps_the_drawing_unsaved_until_the_host_accepts_it() {
+        let mut s = Session::new();
+        s.cmdline("circle 4,4 1").unwrap();
+        let uid = s.state().unwrap().uid;
+
+        // The host took the bytes for an answer that comes later: nothing is marked saved yet.
+        let (n, pending) = commit_save(&mut s, "plan.dxf", b"0\nEOF\n", |_, _| Ok(Delivery::Pending)).unwrap();
+        assert_eq!((n, pending), (6, true));
+        let st = s.state().unwrap();
+        assert!(st.is_dirty(), "a pending save leaves the drawing unsaved");
+        assert_eq!((st.path.as_deref(), st.title.as_str()), (None, "Drawing1"), "the name waits for the acceptance");
+
+        // An edit made while the answer is on its way stays unsaved after the acceptance.
+        s.cmdline("line 0,0 1,1").unwrap();
+        assert!(s.confirm_pending_save(uid));
+        let st = s.state().unwrap();
+        assert_eq!((st.path.as_deref(), st.title.as_str()), (Some("plan.dxf"), "plan.dxf"));
+        assert!(st.is_dirty(), "the later edit is not part of the accepted snapshot");
+
+        // A refused commit is dropped without marking anything saved.
+        let (_, pending) = commit_save(&mut s, "plan.dxf", b"0\nEOF\n", |_, _| Ok(Delivery::Pending)).unwrap();
+        assert!(pending);
+        assert!(!s.confirm_pending_save(uid + 999), "an unknown drawing is not confirmed");
+        assert!(s.cancel_pending_save(uid));
+        assert!(s.state().unwrap().is_dirty());
     }
 }
 

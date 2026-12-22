@@ -225,6 +225,7 @@ const METHODS: &[(&str, &str, &str)] = &[
     ("engine.execute", "{command, params}", "Run any command with JSON parameters. Never opens a dialog."),
     ("engine.commands", "", "Every command: id, label, menu path, shortcut, aliases, params doc, enabled."),
     ("drawing.inspect", "{entities?, limit?}", "Drawing summary and entities with handles and geometry."),
+    ("collab.inspect", "", "The shared session: role, status, version and the other participants' cursors and selections."),
     ("ui.inspect", "", "UI state, canvas rect, view, cursor and snap, performance, keyboard focus."),
     ("ui.elements", "{label?, role?, focused?}", "Observed visible controls with their egui id, rectangle, state and focus."),
     ("ui.menu.list", "", "The menu tree."),
@@ -282,6 +283,49 @@ pub fn cmdline_state(app: &CadApp) -> Value {
 }
 
 /// Build the `ui.inspect` snapshot: UI state and theme, animations, focus, canvas/window rects, view, cursor, snap, session summary, close prompt and performance counters.
+/// The shared session as an agent sees it: whether it is on, the role and status the relay
+/// stamped, the replica's version, and the other participants with their cursor and selection.
+/// Without the `collab` feature the method still answers (the catalog is the same), with
+/// `enabled: false`.
+fn inspect_collab(app: &CadApp) -> Value {
+    #[cfg(feature = "collab")]
+    {
+        let now = crate::now_ms().max(0.0) as u64;
+        let participants: Vec<Value> = app
+            .collab
+            .participants(now)
+            .into_iter()
+            .map(|p| {
+                json!({
+                    "actor": p.actor,
+                    "window": p.window,
+                    "name": p.name,
+                    "role": p.role.word(),
+                    "space": p.space,
+                    "layer": p.layer,
+                    "cursor": p.cursor,
+                    "selection": p.selection.iter().map(|handle| handle.hex()).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        json!({
+            "enabled": app.collab.is_enabled(),
+            "role": app.collab.role().word(),
+            "status": app.collab.status().word(),
+            "version": app.collab.live_version(),
+            "pending": app.collab.join_pending(),
+            "error": app.collab.live_error(),
+            "unsupported": app.collab.unsupported_message(),
+            "participants": participants,
+        })
+    }
+    #[cfg(not(feature = "collab"))]
+    {
+        let _ = app;
+        json!({"enabled": false, "participants": []})
+    }
+}
+
 pub fn inspect(app: &CadApp, ctx: &egui::Context) -> Value {
     let r = ctx.content_rect();
     let view = app.session.state().map(|s| s.view()).ok();
@@ -400,6 +444,7 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
         "cmdline.state" => ok(cmdline_state(app)),
         "engine.commands" => ok(all_commands(app)),
         "drawing.inspect" | "document.inspect" => wrap(app.session.execute("drawing.inspect", p).map_err(|e| e.to_string())),
+        "collab.inspect" => ok(inspect_collab(app)),
         "ui.inspect" => ok(inspect(app, ctx)),
         "ui.elements" => ok(elements(ctx, p)),
         "ui.focus" => {

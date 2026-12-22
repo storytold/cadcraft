@@ -52,6 +52,33 @@ fn save_lists_the_entities_the_file_does_not_keep() {
     assert!(r.get("notSaved").is_none() && s.log.len() == n);
 }
 
+/// A save writes the drawing outside the Block Editor, so the loss list is that drawing's, not
+/// the block being edited: BEDIT puts the block's empty objects in front of the save.
+#[test]
+fn a_block_editor_save_counts_the_host_drawing() {
+    use cadcraft_engine::cmd::file::loss_on_save;
+    set_io(IoHooks { read: |_, _| Err("no reader in this test".into()), write: |_, _| Ok(b"0\nEOF\n".to_vec()), plot: None });
+    let mut d = Drawing::new_imperial();
+    d.add(&Space::Model, Common::default(), unknown("MLINE")).unwrap();
+    d.blocks.insert("Part".into(), std::sync::Arc::new(Block::new("Part")));
+    let mut s = Session::empty();
+    s.open_drawing(d, "host.dxf", None);
+    s.execute("bedit", &json!({ "name": "Part" })).unwrap();
+
+    assert_eq!(
+        loss_on_save(&s, "host.dwg"),
+        [("MLINE".to_string(), 1)].into_iter().collect(),
+        "the host drawing is what a save writes, so its loss is the one to ask about"
+    );
+    let r = s.execute("document.bytes", &json!({ "format": "dwg" })).unwrap();
+    assert_eq!(r["notSaved"], json!({ "MLINE": 1 }), "{:?}", s.log);
+
+    let path = std::env::temp_dir().join(format!("cadcraft-bed-save-{}.dwg", std::process::id()));
+    let r = s.execute("saveas", &json!({ "path": path.to_string_lossy() })).unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(r["notSaved"], json!({ "MLINE": 1 }), "{:?}", s.log);
+}
+
 #[test]
 fn export_and_wblock_say_what_a_dwg_leaves_out() {
     set_io(IoHooks { read: |_, _| Err("no reader in this test".into()), write: |_, _| Ok(b"0\nEOF\n".to_vec()), plot: None });
