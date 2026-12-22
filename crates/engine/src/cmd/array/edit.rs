@@ -106,7 +106,11 @@ fn drop_unused(d: &mut Drawing, names: &[String]) {
             _ => false,
         };
         let in_spaces = d.model.iter().any(used) || d.layouts.iter().any(|l| l.entities.iter().any(used));
-        let in_blocks = d.blocks.values().any(|b| b.entities.iter().any(used) || b.array.as_ref().is_some_and(|a| a.source.eq_ignore_ascii_case(n)));
+        // A replacement outside the visible item grid is still listed in the parameters and comes back when the array grows.
+        let in_blocks = d.blocks.values().any(|b| {
+            b.entities.iter().any(used)
+                || b.array.as_ref().is_some_and(|a| a.source.eq_ignore_ascii_case(n) || a.replaced.iter().any(|r| r.block.eq_ignore_ascii_case(n)))
+        });
         if !in_spaces && !in_blocks {
             d.blocks.remove(n);
         }
@@ -245,16 +249,9 @@ fn rebase(s: &mut Session, h: Handle, base: Vec2) -> Result<()> {
     p.source.clone_from(&ns.name);
     d.blocks.insert(ns.name.clone(), Arc::new(ns));
     // A replacement is placed as the source is, so its base point moves the same way (each block
-    // once, however many items share it). Records no item uses keep their names.
-    let used: Vec<bool> = {
-        let block_for = p.block_lookup();
-        p.replaced.iter().map(|r| block_for(r.i, r.j, r.level) == r.block).collect()
-    };
+    // once, however many items share it), also one outside the grid: it comes back when the array grows.
     let mut moved: HashMap<String, String> = HashMap::new();
-    for (r, used) in p.replaced.iter_mut().zip(used) {
-        if !used {
-            continue;
-        }
+    for r in &mut p.replaced {
         let key = r.block.to_ascii_uppercase();
         if let Some(n) = moved.get(&key) {
             r.block.clone_from(n);
