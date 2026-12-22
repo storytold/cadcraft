@@ -609,21 +609,41 @@ fn opened_fields_saved_as_r2000_stay_shown_texts() {
 }
 
 /// Unchanged fields saved to a version with other FIELD groups are written in those: before 2007
-/// the format is in group 4 and a value has no `ACVALUE_END` record.
+/// the format is in group 4 and a value has no `ACVALUE_END` record. Nothing is lost on the way
+/// there and back, also for fields CADCraft doesn't read (another evaluator, a date's binary value).
 #[test]
 fn kept_fields_are_written_in_the_groups_of_the_saved_version() {
-    let modern = cadcraft_io::read(&hand_written(), "sample.dxf").unwrap();
+    let sample = String::from_utf8(hand_written()).unwrap();
+    let mut other: Vec<Tag> = Vec::new();
+    for t in craft_dxf::parse(sample.as_bytes()).unwrap() {
+        match (t.code, t.str().as_str()) {
+            (1, "AcVar") => other.push(Tag::s(1, "AcObjProp")),
+            // A value of type 8 (90): its size and bytes, in place of a text (type 4).
+            (1, "03/11/2026") => {
+                other.pop();
+                other.extend([Tag::s(90, "8"), Tag::s(92, "4"), Tag::s(310, "EA070B03")]);
+            }
+            _ => other.push(t),
+        }
+    }
     let count = |tags: &[Tag], code: i32| objects(tags).iter().filter(|(k, t)| k == "FIELD" && t.iter().any(|x| x.code == code)).count();
-    let old = write_version(&modern, craft_dxf::Version::R2004);
-    let tags = craft_dxf::parse(&old).unwrap();
-    check_structure(&tags, 8);
-    assert_eq!((count(&tags, 4), count(&tags, 304)), (8, 0), "2004 groups");
-    let back = cadcraft_io::read(&old, "out.dxf").unwrap();
-    assert_eq!(contents(&back), [DATE_CODE, TWO_CODE, EXPR_CODE]);
-    let new = write_version(&back, craft_dxf::Version::R2010);
-    let tags = craft_dxf::parse(&new).unwrap();
-    assert_eq!((count(&tags, 4), count(&tags, 304)), (0, 8), "2010 groups");
-    assert_eq!(contents(&cadcraft_io::read(&new, "out.dxf").unwrap()), [DATE_CODE, TWO_CODE, EXPR_CODE]);
+    for (sample, texts) in [(sample, [DATE_CODE, TWO_CODE, EXPR_CODE]), (text_of(&other), [DATE, TWO, EXPR])] {
+        let modern = cadcraft_io::read(sample.as_bytes(), "sample.dxf").unwrap();
+        assert_eq!(contents(&modern), texts);
+        let old = write_version(&modern, craft_dxf::Version::R2004);
+        let tags = craft_dxf::parse(&old).unwrap();
+        check_structure(&tags, 8);
+        assert_eq!((count(&tags, 4), count(&tags, 304)), (8, 0), "2004 groups");
+        let back = cadcraft_io::read(&old, "out.dxf").unwrap();
+        assert_eq!(contents(&back), texts);
+        let new = write_version(&back, craft_dxf::Version::R2010);
+        assert_eq!(canonical(&craft_dxf::parse(&new).unwrap()), canonical(&craft_dxf::parse(sample.as_bytes()).unwrap()));
+    }
+}
+
+/// The DXF text of some groups.
+fn text_of(tags: &[Tag]) -> String {
+    tags.iter().map(|t| format!("{}\n{}\n", t.code, t.str())).collect()
 }
 
 /// An annotative text has one extension dictionary with its fields and its annotation scale

@@ -16,8 +16,8 @@
 //! (`AcVar` and `AcExpr`); the objects themselves stay in [`Drawing::foreign`] and are written back
 //! as they were while the text is unchanged (they hold more than CADCraft models, such as the
 //! time of a date). Writing ([`plan`]) makes the objects of a text that has no (or changed)
-//! objects, or objects in the groups of another version, and [`fix_list`] keeps the FIELDLIST in
-//! step with the FIELD objects written.
+//! objects, puts the kept ones of every kind in the groups of the version written ([`regroup`]), and
+//! [`fix_list`] keeps the FIELDLIST in step with the FIELD objects written.
 //! Fields of other kinds (an object's property, a sheet set field) stay as code in the text.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -481,6 +481,97 @@ fn legacy(version: Version) -> bool {
     version < Version::R2007
 }
 
+/// A value in a FIELD object: a data entry's or the field's own. Only the groups around the data
+/// depend on the version, the data has the same groups in all.
+struct ValueGroups {
+    /// The data type (90) and the data.
+    kind: String,
+    data: Vec<RawTag>,
+    /// The format (300, from AutoCAD 2007 on).
+    format: Option<String>,
+}
+
+/// The value at `tags[*i]`, in the groups of either version; `i` goes past it.
+fn read_value(tags: &[RawTag], i: &mut usize) -> Option<ValueGroups> {
+    if tags.get(*i)?.code == 93 {
+        *i += 1;
+    }
+    let kind = tags.get(*i).filter(|t| t.code == 90)?.value.trim().to_string();
+    *i += 1;
+    let mut v = ValueGroups { kind, data: Vec::new(), format: None };
+    // The data ends at the unit, or before AutoCAD 2007 at the next key or the field's text.
+    while let Some(t) = tags.get(*i).filter(|t| !matches!(t.code, 6 | 7 | 94 | 300..=304)) {
+        v.data.push(t.clone());
+        *i += 1;
+    }
+    while let Some(t) = tags.get(*i).filter(|t| matches!(t.code, 94 | 300 | 302..=304)) {
+        *i += 1;
+        match t.code {
+            300 => v.format = Some(t.value.clone()),
+            304 => break,
+            _ => {}
+        }
+    }
+    Some(v)
+}
+
+/// A value in the groups of a version before AutoCAD 2007 (`legacy`) or after; `flags` and `shown`
+/// (the value as text) are for the latter.
+fn write_value(out: &mut Vec<RawTag>, v: ValueGroups, legacy: bool, flags: &str, shown: &str) {
+    let none = v.kind == "0" || v.data.is_empty();
+    match (legacy, none) {
+        (true, true) => out.extend([rt(90, "0"), rt(91, "0")]),
+        (false, true) => out.extend([rt(93, "3"), rt(90, "0")]),
+        (_, false) => {
+            if !legacy {
+                out.push(rt(93, flags));
+            }
+            out.push(rt(90, v.kind));
+            out.extend(v.data);
+        }
+    }
+    if !legacy {
+        out.extend([rt(94, "0"), rt(300, v.format.unwrap_or_default()), rt(302, shown), rt(304, "ACVALUE_END")]);
+    }
+}
+
+/// The groups of a kept FIELD object as a version before AutoCAD 2007 (`legacy`) has them, or as
+/// one from then on: the format moves between group 4 and the field's value, the rest of the field
+/// stays, whatever its kind. `None`: not the groups of a FIELD.
+fn regroup(tags: &[RawTag], legacy: bool) -> Option<Vec<RawTag>> {
+    let start = tags.iter().position(|t| t.code == 100 && t.value.trim() == "AcDbField")?;
+    let state = start + tags.get(start..)?.iter().position(|t| t.code == 91)?;
+    let count = state + tags.get(state..)?.iter().position(|t| t.code == 93)?;
+    let head = tags.get(..state)?;
+    let mut i = count + 1;
+    let mut entries = Vec::new();
+    while let Some(key) = tags.get(i).filter(|t| t.code == 6) {
+        i += 1;
+        entries.push((key.clone(), read_value(tags, &mut i)?));
+    }
+    let key = tags.get(i).filter(|t| t.code == 7)?.clone();
+    i += 1;
+    let mut own = read_value(tags, &mut i)?;
+    let tail = tags.get(i..)?;
+    let format = head.iter().find(|t| t.code == 4).map(|t| t.value.clone()).or_else(|| own.format.take()).unwrap_or_default();
+
+    let mut out: Vec<RawTag> = head.iter().filter(|t| t.code != 4).cloned().collect();
+    if legacy {
+        out.push(rt(4, format.as_str()));
+    }
+    out.extend_from_slice(tags.get(state..=count)?);
+    for (key, v) in entries {
+        out.push(key);
+        write_value(&mut out, v, legacy, "2", "");
+    }
+    out.push(key);
+    own.format = Some(format);
+    let shown = tail.first().filter(|t| t.code == 301).map_or("", |t| t.value.as_str());
+    write_value(&mut out, own, legacy, "4", shown);
+    out.extend_from_slice(tail);
+    Some(out)
+}
+
 /// Whether saving the drawing (as 2004 or later) writes FIELD objects for its texts.
 pub(crate) fn writes_fields(d: &Drawing) -> bool {
     every_entity(d).any(|e| matches!(&e.kind, EntityKind::MText(t) if tree(&t.contents).is_some()))
@@ -493,7 +584,8 @@ pub(crate) fn writes_fields(d: &Drawing) -> bool {
 pub(crate) fn plan(d: &Drawing, version: Version, target: Version) -> Plan {
     let mut plan = Plan::default();
     // The objects read are in the groups of the version they were read from.
-    let other_groups = d.foreign.version.as_deref().and_then(Version::for_acadver).is_some_and(|kept| legacy(kept) != legacy(version));
+    let other_groups = d.foreign.version.as_deref().and_then(Version::for_acadver).is_some_and(|kept| legacy(kept) != legacy(version))
+        && d.foreign.objects.iter().any(|o| o.kind == "FIELD");
     let mut make: Vec<(Handle, String, Vec<Node>)> = Vec::new();
     let mut drop: Vec<Handle> = Vec::new();
     for e in every_entity(d) {
@@ -505,8 +597,8 @@ pub(crate) fn plan(d: &Drawing, version: Version, target: Version) -> Plan {
         match tree(&t.contents) {
             Some((template, nodes)) => {
                 plan.fields.insert(e.handle);
-                // The objects read with this very text are written back as they were.
-                if other_groups || old != Some(&t.contents) {
+                // The objects read with this very text are written back.
+                if old != Some(&t.contents) {
                     make.push((e.handle, template, nodes));
                 }
             }
@@ -514,10 +606,17 @@ pub(crate) fn plan(d: &Drawing, version: Version, target: Version) -> Plan {
             None => {}
         }
     }
-    if make.is_empty() && drop.is_empty() {
+    if make.is_empty() && drop.is_empty() && !other_groups {
         return plan;
     }
     let mut f = (*d.foreign).clone();
+    if other_groups {
+        for o in f.objects.iter_mut().filter(|o| o.kind == "FIELD") {
+            if let Some(tags) = regroup(&o.tags, legacy(version)) {
+                o.tags = tags;
+            }
+        }
+    }
     for h in &drop {
         f.fields.remove(h);
         drop_objects(&mut f, *h, false);
