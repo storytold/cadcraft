@@ -1,0 +1,171 @@
+//! A dimension and the objects copied with it form an independent set.
+
+use cadcraft_engine::Session;
+use cadcraft_engine::doc::{AssocSnap, Dimension, EntityKind, Handle};
+use cadcraft_engine::geom::Vec2;
+use serde_json::{Value, json};
+
+fn handle(v: &Value) -> Handle {
+    Handle::parse_hex(v.as_str().unwrap()).unwrap()
+}
+
+fn drawing() -> (Session, Handle, Handle) {
+    let mut s = Session::new();
+    let line = handle(&s.execute("line", &json!({"points":[[2,3],[12,3]]})).unwrap()["handles"][0]);
+    let dim = handle(&s.execute("dimlinear", &json!({"object":line.hex(),"at":[7,7]})).unwrap()["handle"]);
+    (s, line, dim)
+}
+
+fn dimension(s: &Session, h: Handle) -> &Dimension {
+    let EntityKind::Dimension(dm) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!() };
+    dm
+}
+
+fn check(s: &Session, line: Handle, dim: Handle) {
+    let dm = dimension(s, dim);
+    assert_eq!(dm.assoc.len(), 2);
+    for link in &dm.assoc {
+        assert_eq!(link.handle, line);
+    }
+    let EntityKind::Line(l) = &s.doc().unwrap().entity(line).unwrap().kind else { panic!() };
+    assert!(dm.p13.xy().near(l.a.xy(), 1e-6));
+    assert!(dm.p14.xy().near(l.b.xy(), 1e-6));
+}
+
+fn shift(s: &mut Session, line: Handle) {
+    s.execute("move", &json!({"handles":[line.hex()],"delta":[5,2]})).unwrap();
+}
+
+fn copies(s: &mut Session, line: Handle, dim: Handle, n: usize) -> Vec<(Handle, Handle)> {
+    let r = s.execute("copy", &json!({"handles":[dim.hex(),line.hex()],"delta":[0,20],"count":n})).unwrap();
+    let hs = r["handles"].as_array().unwrap();
+    assert_eq!(hs.len(), 2 * n);
+    hs.chunks_exact(2).map(|p| (handle(&p[1]), handle(&p[0]))).collect()
+}
+
+#[test]
+fn each_copy_follows_its_own_line_across_undo_and_redo() {
+    let (mut s, line, dim) = drawing();
+    let pairs = copies(&mut s, line, dim, 3);
+    s.undo().unwrap();
+    assert!(s.doc().unwrap().entity(pairs[0].1).is_none());
+    s.redo().unwrap();
+    for &(l, d) in &pairs {
+        let before = dimension(&s, d).p13.xy();
+        shift(&mut s, l);
+        assert!(dimension(&s, d).p13.xy().near(before + Vec2::new(5., 2.), 1e-6));
+        check(&s, line, dim);
+        for &(other, dm) in &pairs {
+            check(&s, other, dm);
+        }
+    }
+    shift(&mut s, line);
+    check(&s, line, dim);
+    for (l, d) in pairs {
+        check(&s, l, d);
+    }
+}
+
+fn reopened(path: &str) {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let (mut s, line, dim) = drawing();
+    let (l, d) = copies(&mut s, line, dim, 1)[0];
+
+    let bytes = cadcraft_io::write(s.doc().unwrap(), path).unwrap();
+    let mut back = Session::new();
+    back.open_drawing(cadcraft_io::read(&bytes, path).unwrap(), path, None);
+    shift(&mut back, line);
+    check(&back, l, d);
+    shift(&mut back, l);
+    check(&back, l, d);
+    check(&back, line, dim);
+}
+
+#[test]
+fn dxf_reopen() {
+    reopened("copy.dxf");
+}
+
+#[test]
+fn dwg_reopen() {
+    reopened("copy.dwg");
+}
+
+fn transform_copy(cmd: &str, mut p: Value) {
+    let (mut s, line, dim) = drawing();
+    p["handles"] = json!([line.hex(), dim.hex()]);
+    let r = s.execute(cmd, &p).unwrap();
+    let l = handle(&r["handles"][0]);
+    let d = handle(&r["handles"][1]);
+    shift(&mut s, l);
+    check(&s, l, d);
+    check(&s, line, dim);
+}
+
+#[test]
+fn mirrored_copy() {
+    transform_copy("mirror", json!({"p1":[0,0],"p2":[0,1],"erase":false}));
+}
+
+#[test]
+fn rotated_copy() {
+    transform_copy("rotate", json!({"base":[0,0],"angle":90,"copy":true}));
+}
+
+#[test]
+fn scaled_copy() {
+    transform_copy("scale", json!({"base":[0,0],"factor":2,"copy":true}));
+}
+
+#[test]
+fn xy_copy_remaps_once() {
+    transform_copy("scale", json!({"base":[0,0],"x":2,"y":3,"copy":true}));
+}
+
+#[test]
+fn separate_array_items_each_have_their_own_links() {
+    let (mut s, line, dim) = drawing();
+    s.execute("arrayrect", &json!({"handles":[line.hex(),dim.hex()],"rows":1,"cols":3,"colSpacing":30,"associative":false})).unwrap();
+    let mut n = 0;
+    for e in s.doc().unwrap().model.iter() {
+        if let EntityKind::Dimension(dm) = &e.kind {
+            check(&s, dm.assoc[0].handle, e.handle);
+            n += 1;
+        }
+    }
+    assert_eq!(n, 3);
+}
+
+#[test]
+fn intersection_names_both_copied_lines() {
+    let (mut s, line, dim) = drawing();
+    let v = handle(&s.execute("line", &json!({"points":[[2,0],[2,10]]})).unwrap()["handles"][0]);
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(dim, |e| {
+            let EntityKind::Dimension(dm) = &mut e.kind else { panic!() };
+            dm.assoc[0].snap = AssocSnap::Intersection { other: v };
+        })
+        .unwrap();
+    let r = s.execute("copy", &json!({"handles":[line.hex(),dim.hex(),v.hex()],"delta":[0,20]})).unwrap();
+    let hs = &r["handles"];
+    let d = handle(&hs[1]);
+    let other = handle(&hs[2]);
+    let a = &dimension(&s, d).assoc[0];
+    assert_eq!(a.handle, handle(&hs[0]));
+    assert_eq!(a.snap, AssocSnap::Intersection { other });
+    shift(&mut s, other);
+    assert!(dimension(&s, d).p13.xy().near(Vec2::new(7., 23.), 1e-6));
+    assert_eq!(dimension(&s, dim).assoc[0].snap, AssocSnap::Intersection { other: v });
+}
+
+#[test]
+fn dimension_alone_keeps_the_commands_existing_policy() {
+    let (mut s, line, dim) = drawing();
+    let r = s.execute("copy", &json!({"handles":[dim.hex()],"delta":[0,20]})).unwrap();
+    let copy = handle(&r["handles"][0]);
+    assert_eq!(dimension(&s, copy).assoc, dimension(&s, dim).assoc);
+    let r = s.execute("scale", &json!({"handles":[dim.hex()],"base":[0,0],"x":2,"y":3,"copy":true})).unwrap();
+    assert!(dimension(&s, handle(&r["handles"][0])).assoc.is_empty());
+    check(&s, line, dim);
+}
