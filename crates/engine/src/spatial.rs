@@ -83,10 +83,10 @@ impl ChunkIx {
     }
 }
 
-/// An R-tree over one space's entity bounds. Built incrementally from the previous index: only
-/// store chunks that changed are re-measured and patched into the tree.
-pub struct SpatialIndex {
-    store: EntityStore,
+/// What objects' bounds depend on besides the objects themselves: an index is used only for a
+/// drawing where all of it is the same.
+#[derive(Clone)]
+struct Context {
     blocks: BTreeMap<String, Arc<Block>>,
     dim_styles: Vec<DimStyle>,
     dimscale: f64,
@@ -103,6 +103,41 @@ pub struct SpatialIndex {
     /// frame is measured by its frame once its picture is loaded, by its proxy graphics before.
     /// A drawing's pictures load just after it opens, while its index may be building ([`warm`]).
     ole: Vec<cadcraft_doc::OleKey>,
+}
+
+impl Context {
+    fn of(d: &Drawing) -> Context {
+        Context {
+            blocks: (*d.blocks).clone(),
+            dim_styles: d.dim_styles.to_vec(),
+            dimscale: d.header.f64("DIMSCALE", 1.0),
+            attmode: d.header.i64("ATTMODE", 1),
+            anno: anno_key(d),
+            hidden_layers: hidden_layers(d).map(str::to_owned).collect(),
+            text_heights: text_heights(d).collect(),
+            ole: d.rasters.ole_keys().collect(),
+        }
+    }
+
+    /// Whether `d` has this context.
+    fn is_of(&self, d: &Drawing) -> bool {
+        self.blocks.len() == d.blocks.len()
+            && self.blocks.iter().zip(&d.blocks).all(|((ka, a), (kb, b))| ka == kb && Arc::ptr_eq(a, b))
+            && self.dimscale.to_bits() == d.header.f64("DIMSCALE", 1.0).to_bits()
+            && self.attmode == d.header.i64("ATTMODE", 1)
+            && self.dim_styles == *d.dim_styles
+            && self.anno == anno_key(d)
+            && self.hidden_layers.iter().map(String::as_str).eq(hidden_layers(d))
+            && self.text_heights.iter().copied().eq(text_heights(d))
+            && self.ole.iter().copied().eq(d.rasters.ole_keys())
+    }
+}
+
+/// An R-tree over one space's entity bounds. Built incrementally from the previous index: only
+/// store chunks that changed are re-measured and patched into the tree.
+pub struct SpatialIndex {
+    store: EntityStore,
+    context: Context,
     /// (draw index of the chunk's first entity, chunk), in draw order.
     chunks: Vec<(u32, Arc<ChunkIx>)>,
     /// Chunk serial → draw offset.
@@ -159,7 +194,7 @@ impl SpatialIndex {
     /// Build, reusing `prev` for chunks the two stores share (only when the bounds context —
     /// blocks, dimension styles, DIMSCALE, ATTMODE, hidden layers, text heights — is the same).
     fn build_from(d: &Drawing, store: &EntityStore, prev: Option<&SpatialIndex>) -> SpatialIndex {
-        let prev = prev.filter(|p| p.same_context(d));
+        let prev = prev.filter(|p| p.context.is_of(d));
         let old: std::collections::HashMap<usize, Arc<ChunkIx>> =
             prev.map(|p| p.chunks.iter().map(|(_, c)| (c.key, c.clone())).collect()).unwrap_or_default();
         let mut chunks = Vec::new();
@@ -190,38 +225,11 @@ impl SpatialIndex {
         let tree = patched.unwrap_or_else(|| RTree::bulk_load(chunks.iter().flat_map(|(_, c)| c.items()).collect()));
         let offsets = chunks.iter().map(|(off, c)| (c.serial, *off)).collect();
         let infinite = chunks.iter().flat_map(|(off, c)| c.infinite.iter().map(move |i| off + i)).collect();
-        SpatialIndex {
-            store: store.clone(),
-            blocks: (*d.blocks).clone(),
-            dim_styles: d.dim_styles.to_vec(),
-            dimscale: d.header.f64("DIMSCALE", 1.0),
-            attmode: d.header.i64("ATTMODE", 1),
-            anno: anno_key(d),
-            hidden_layers: hidden_layers(d).map(str::to_owned).collect(),
-            text_heights: text_heights(d).collect(),
-            ole: d.rasters.ole_keys().collect(),
-            chunks,
-            offsets,
-            tree,
-            infinite,
-            len: offset as usize,
-        }
-    }
-
-    fn same_context(&self, d: &Drawing) -> bool {
-        self.blocks.len() == d.blocks.len()
-            && self.blocks.iter().zip(&d.blocks).all(|((ka, a), (kb, b))| ka == kb && Arc::ptr_eq(a, b))
-            && self.dimscale.to_bits() == d.header.f64("DIMSCALE", 1.0).to_bits()
-            && self.attmode == d.header.i64("ATTMODE", 1)
-            && self.dim_styles == *d.dim_styles
-            && self.anno == anno_key(d)
-            && self.hidden_layers.iter().map(String::as_str).eq(hidden_layers(d))
-            && self.text_heights.iter().copied().eq(text_heights(d))
-            && self.ole.iter().copied().eq(d.rasters.ole_keys())
+        SpatialIndex { store: store.clone(), context: Context::of(d), chunks, offsets, tree, infinite, len: offset as usize }
     }
 
     fn matches(&self, d: &Drawing, store: &EntityStore) -> bool {
-        self.store.same_as(store) && self.same_context(d)
+        self.store.same_as(store) && self.context.is_of(d)
     }
 
     pub fn len(&self) -> usize {
@@ -382,9 +390,11 @@ pub fn index_store(d: &Drawing, store: &EntityStore) -> Arc<SpatialIndex> {
     if let Some(ix) = cached(d, store) {
         return ix;
     }
-    // Being built in the background since the drawing was opened ([`warm`]): wait for that
-    // build rather than run a second one beside it.
-    if let Some(ix) = awaited(d, store) {
+    // Being built in the background since the drawing was opened ([`warm`]): wait for that build
+    // rather than run a second one beside it. Looked up again even when none is under way: one may
+    // have ended since the first look.
+    wait_for_build(d, store);
+    if let Some(ix) = cached(d, store) {
         return ix;
     }
     let ix = Arc::new(build(d, store));
@@ -418,7 +428,10 @@ fn build(d: &Drawing, store: &EntityStore) -> SpatialIndex {
 
 /// Keeps `ix` as the most recent index, dropping the oldest past [`CACHE_SIZE`].
 fn keep(ix: Arc<SpatialIndex>) {
-    let mut cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    push(&mut CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner), ix);
+}
+
+fn push(cache: &mut Vec<Arc<SpatialIndex>>, ix: Arc<SpatialIndex>) {
     while cache.len() >= CACHE_SIZE {
         cache.remove(0);
     }
@@ -428,39 +441,32 @@ fn keep(ix: Arc<SpatialIndex>) {
 /// A build of the index of a store under way on a background thread ([`warm`]).
 struct Building {
     store: EntityStore,
-    /// The OLE pictures loaded when it started ([`SpatialIndex::ole`]).
-    ole: Vec<cadcraft_doc::OleKey>,
-    state: Mutex<Built>,
-    ready: Condvar,
+    /// The context it measures in: a query in another one (block definitions replaced by loading
+    /// XREFs, say) can't use its index, so it doesn't wait for it.
+    context: Context,
+    ended: Arc<Ended>,
 }
 
-/// How far a [`Building`] is.
-enum Built {
-    Running,
-    Done(Arc<SpatialIndex>),
-    /// It stopped without an index (it panicked): whoever waits builds one.
-    Failed,
-}
+/// Whether a background build has ended, with an index or not. It is all of the build that its
+/// thread still holds when it wakes whoever waits, so nothing of the drawing outlives it there.
+#[derive(Default)]
+struct Ended(Mutex<bool>, Condvar);
 
-/// The background builds under way ([`warm`]).
-static BUILDING: Mutex<Vec<Arc<Building>>> = Mutex::new(Vec::new());
+/// The background builds under way ([`warm`]). Where both are locked, [`CACHE`] is locked first.
+static BUILDING: Mutex<Vec<Building>> = Mutex::new(Vec::new());
 
-/// The index a background build of `store` gives, waiting for it: `None` when no build of it is
-/// under way, it failed, or what it gives doesn't fit `d` (other block definitions).
-fn awaited(d: &Drawing, store: &EntityStore) -> Option<Arc<SpatialIndex>> {
-    let b = BUILDING
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .iter()
-        .find(|b| b.store.same_as(store) && b.ole.iter().copied().eq(d.rasters.ole_keys()))
-        .cloned()?;
-    let mut state = b.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    while matches!(*state, Built::Running) {
-        state = b.ready.wait(state).unwrap_or_else(std::sync::PoisonError::into_inner);
-    }
-    match &*state {
-        Built::Done(ix) if ix.matches(d, store) => Some(ix.clone()),
-        _ => None,
+/// Waits for the background build of the index of `store` in `d`, when one is under way: its
+/// index is then in the cache, unless it failed.
+fn wait_for_build(d: &Drawing, store: &EntityStore) {
+    let ended = {
+        let building = BUILDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        building.iter().find(|b| b.store.same_as(store) && b.context.is_of(d)).map(|b| b.ended.clone())
+    };
+    if let Some(ended) = ended {
+        let mut done = ended.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        while !*done {
+            done = ended.1.wait(done).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
     }
 }
 
@@ -469,71 +475,55 @@ fn awaited(d: &Drawing, store: &EntityStore) -> Option<Arc<SpatialIndex>> {
 /// objects that froze the window for a second or more, wherever the cursor first went (#1087).
 /// A query that comes before the build ends waits for it rather than building another
 /// ([`index_store`]); one that comes after finds it in the cache. Nothing is started for a space
-/// too small to index ([`MIN_INDEXED`]) or one already indexed. The index is kept only while
-/// `d` is still held elsewhere (the drawing is still open): one closed meanwhile isn't kept
-/// alive by it. Returns the thread, which gives the index (tests wait for it).
+/// too small to index ([`MIN_INDEXED`]), or one already indexed or being indexed. Closing the
+/// drawing meanwhile ([`forget_closed`]) forgets the build, and its index isn't kept. Returns the
+/// thread, which gives the index it kept (tests wait for it).
 #[cfg(not(target_arch = "wasm32"))]
-pub fn warm(d: &Arc<Drawing>) -> Option<std::thread::JoinHandle<Option<Arc<SpatialIndex>>>> {
-    let store = &d.model;
-    if store.len() < MIN_INDEXED || cached(d, store).is_some() {
-        return None;
-    }
-    let ole: Vec<cadcraft_doc::OleKey> = d.rasters.ole_keys().collect();
-    let b = Arc::new(Building { store: store.clone(), ole: ole.clone(), state: Mutex::new(Built::Running), ready: Condvar::new() });
-    {
-        let mut building = BUILDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if building.iter().any(|o| o.store.same_as(store) && o.ole == ole) {
-            return None;
-        }
-        building.push(b.clone());
-    }
-    /// Ends the build: records what it gave (`Failed` when it unwound), wakes whoever waits and
-    /// forgets it.
-    struct Finish(Arc<Building>, Option<Arc<SpatialIndex>>);
+pub fn warm(d: &Arc<Drawing>) -> Option<std::thread::JoinHandle<std::sync::Weak<SpatialIndex>>> {
+    /// Ends the build however its thread does (a panic included): forgets it, then wakes whoever
+    /// waits, who builds the index when there is none.
+    struct Finish(Arc<Ended>);
     impl Drop for Finish {
         fn drop(&mut self) {
-            *self.0.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = match self.1.take() {
-                Some(ix) => Built::Done(ix),
-                None => Built::Failed,
-            };
-            self.0.ready.notify_all();
-            BUILDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|o| !Arc::ptr_eq(o, &self.0));
+            BUILDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|b| !Arc::ptr_eq(&b.ended, &self.0));
+            *self.0.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+            self.0.1.notify_all();
         }
     }
+    let store = &d.model;
+    if store.len() < MIN_INDEXED {
+        return None;
+    }
+    let ended = Arc::new(Ended::default());
+    {
+        let cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut building = BUILDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache.iter().any(|ix| ix.matches(d, store)) || building.iter().any(|b| b.store.same_as(store) && b.context.is_of(d)) {
+            return None;
+        }
+        building.push(Building { store: store.clone(), context: Context::of(d), ended: ended.clone() });
+    }
+    // Dropped with the closure when no thread starts: the first query then builds, as before.
+    let finish = Finish(ended);
     let d = d.clone();
-    let task = b.clone();
-    let spawned = std::thread::Builder::new().name("spatial index".into()).spawn(move || {
-        let mut finish = Finish(task, None);
+    let run = move || {
+        let finish = finish;
         let ix = Arc::new(build(&d, &d.model));
+        drop(d);
+        let kept = Arc::downgrade(&ix);
         {
-            // Under the cache's lock, which closing takes to drop a closed drawing's indexes
-            // ([`forget_closed`]): a drawing closed before this sees one holder left (this one)
-            // and isn't kept; one closed after has its index dropped by the close.
+            // Both locked, as closing locks them ([`forget_closed`]): a build it has forgotten
+            // isn't kept, and an index kept here is there for it to drop.
             let mut cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if Arc::strong_count(&d) > 1 {
-                while cache.len() >= CACHE_SIZE {
-                    cache.remove(0);
-                }
-                cache.push(ix.clone());
+            let building = BUILDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if building.iter().any(|b| Arc::ptr_eq(&b.ended, &finish.0)) {
+                push(&mut cache, ix);
             }
         }
-        // Let go of the drawing before anyone waiting is woken: one closed right after its
-        // first pick is freed then, not when this thread gets to its end.
-        drop(d);
-        finish.1 = Some(ix.clone());
         drop(finish);
-        Some(ix)
-    });
-    match spawned {
-        Ok(handle) => Some(handle),
-        Err(_) => {
-            // No thread: the first query builds it, as before.
-            *b.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Built::Failed;
-            b.ready.notify_all();
-            BUILDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|o| !Arc::ptr_eq(o, &b));
-            None
-        }
-    }
+        kept
+    };
+    std::thread::Builder::new().name("spatial index".into()).spawn(run).ok()
 }
 
 /// Drop the cached indexes that none of the `open` drawings' spaces can use: those of a drawing
@@ -542,7 +532,10 @@ pub fn warm(d: &Arc<Drawing>) -> Option<std::thread::JoinHandle<Option<Arc<Spati
 /// newer indexes pushed it out. The open drawings' indexes are kept, so they aren't rebuilt.
 pub fn forget_closed<'a>(open: impl IntoIterator<Item = &'a Drawing>) {
     let stores: Vec<&EntityStore> = open.into_iter().flat_map(|d| std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities))).collect();
-    CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|ix| stores.iter().any(|s| ix.store.same_as(s)));
+    let mut cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache.retain(|ix| stores.iter().any(|s| ix.store.same_as(s)));
+    // Nor is an index still being built for one kept ([`warm`]).
+    BUILDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|b| stores.iter().any(|s| b.store.same_as(s)));
 }
 
 /// Drop every cached index (frees memory held by closed drawings).
