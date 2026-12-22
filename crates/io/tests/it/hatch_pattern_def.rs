@@ -32,8 +32,8 @@ fn hatch(pattern: &str, scale: f64, angle: f64, origin: Vec2, lines: Vec<Pattern
 
 fn custom_lines() -> Vec<PatternLine> {
     vec![
-        PatternLine { angle: 0.0, origin: (0.0, 0.0), delta: (0.5, 1.0), dashes: vec![0.75, -0.25, 0.0, -0.25] },
-        PatternLine { angle: 90.0, origin: (0.25, 0.0), delta: (0.0, 1.0), dashes: vec![] },
+        PatternLine { angle: 0.0, origin: (0.0, 0.0), delta: (0.5, 1.0), dashes: vec![0.75, -0.25, 0.0, -0.25], file: None },
+        PatternLine { angle: 90.0, origin: (0.25, 0.0), delta: (0.0, 1.0), dashes: vec![], file: None },
     ]
 }
 
@@ -259,7 +259,7 @@ fn file_definition_is_drawn_instead_of_the_librarys() {
         cadcraft_render::build(&d, &Space::Model, &cadcraft_render::Options::default()).prims.len()
     };
     // One horizontal family 5 units apart from y = 2.5 across the 10 × 10 square: two lines.
-    let sparse = vec![PatternLine { angle: 0.0, origin: (0.0, 2.5), delta: (0.0, 5.0), dashes: vec![] }];
+    let sparse = vec![PatternLine { angle: 0.0, origin: (0.0, 2.5), delta: (0.0, 5.0), dashes: vec![], file: None }];
     assert_eq!(prims(sparse), 2);
     // Without file lines, the library's ANSI31 (0.125 apart) is drawn.
     assert!(prims(vec![]) > 100);
@@ -303,4 +303,52 @@ fn a_hatch_too_small_to_scale_saves_the_same_lines_each_time() {
     let spacing = |h: &Hatch| h.pattern_lines.first().map(|l| l.delta.1).unwrap_or(f64::NAN);
     let ratio = spacing(&twice) / spacing(&once);
     assert!((ratio - 1.0).abs() < 1e-6, "{:?} then {:?}", once.pattern_lines, twice.pattern_lines);
+}
+
+/// The pattern-line groups (53, 43-46, 49) of a DXF text, as written.
+fn line_groups(text: &str) -> Vec<(i32, String)> {
+    pairs(text).into_iter().filter(|(c, _)| matches!(c, 43..=46 | 49 | 53)).collect()
+}
+
+/// #4586: an unedited hatch writes back the pattern numbers it read, digit for digit.
+#[test]
+fn pattern_line_numbers_survive_resave_unchanged() {
+    let cases = [
+        ("ANSI31", 1.0, 0.0, Vec2::ZERO, Vec::new()),
+        ("ANSI31", 1.0, 45f64.to_radians(), Vec2::ZERO, Vec::new()),
+        ("ANSI31", 0.3, 30f64.to_radians(), Vec2::new(1.7, -2.3), Vec::new()),
+        ("CUSTOM", 1.0, 45f64.to_radians(), Vec2::ZERO, custom_lines()),
+        ("CUSTOM", 0.3, 30f64.to_radians(), Vec2::new(1.7, -2.3), custom_lines()),
+        ("CUSTOM", 2.5, 77f64.to_radians(), Vec2::new(-13.1, 4.9), custom_lines()),
+    ];
+    for (name, scale, angle, origin, lines) in cases {
+        let first = save(hatch(name, scale, angle, origin, lines));
+        let second = write_dxf(&read_dxf(first.as_bytes()).expect("read"));
+        let third = write_dxf(&read_dxf(second.as_bytes()).expect("read"));
+        assert!(!line_groups(&first).is_empty());
+        assert_eq!(line_groups(&first), line_groups(&second), "{name} scale {scale} angle {angle}");
+        assert_eq!(line_groups(&second), line_groups(&third), "{name} scale {scale} angle {angle}");
+    }
+}
+
+/// The file's numbers are not reused once the hatch changed: an edited hatch writes what a new
+/// hatch with the same values writes.
+#[test]
+fn edited_hatch_does_not_reuse_stale_file_numbers() {
+    let read = |h: Hatch| first_hatch(&save(h));
+    let origin = Vec2::new(1.7, -2.3);
+    for lines in [Vec::new(), custom_lines()] {
+        let base = || read(hatch("ANSI31", 1.0, 45f64.to_radians(), origin, lines.clone()));
+        let mut rescaled = base();
+        rescaled.scale = 0.3;
+        let mut rotated = base();
+        rotated.angle = 10f64.to_radians();
+        for edited in [rescaled, rotated] {
+            let mut fresh = edited.clone();
+            for l in &mut fresh.pattern_lines {
+                l.file = None;
+            }
+            assert_eq!(line_groups(&save(edited)), line_groups(&save(fresh)));
+        }
+    }
 }

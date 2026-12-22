@@ -820,6 +820,28 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
             // writes the lines it read back.
             let k = cadcraft_doc::library::effective_hatch_pattern_scale(h.scale);
             for pl in lines {
+                // Lines read from a file and not touched since write back the file's own numbers
+                // (#4586): deriving them again from the unit-scale form drifts in the last digit.
+                if let Some(f) = pl.file.as_ref().filter(|f| {
+                    f.derived.0 == pl.angle
+                        && f.derived.1 == pl.origin
+                        && f.derived.2 == pl.delta
+                        && f.derived.3 == pl.dashes
+                        && f.hatch_angle == h.angle
+                        && f.hatch_scale == k
+                        && f.hatch_origin == (h.origin.x, h.origin.y)
+                }) {
+                    w.f(53, f.angle_deg);
+                    w.f(43, f.base.0);
+                    w.f(44, f.base.1);
+                    w.f(45, f.offset.0);
+                    w.f(46, f.offset.1);
+                    w.i(79, f.dashes.len() as i64);
+                    for dsh in &f.dashes {
+                        w.f(49, *dsh);
+                    }
+                    continue;
+                }
                 let ang = pl.angle.to_radians() + h.angle;
                 w.f(53, ang.to_degrees());
                 let o = h.origin + Vec2::new(pl.origin.0, pl.origin.1).rotate(h.angle) * k;
