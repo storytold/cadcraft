@@ -62,7 +62,7 @@ pub(super) fn hatch_at(app: &CadApp, w: Vec2, scale: f64) -> Option<Handle> {
 pub(super) fn array_at(app: &CadApp, w: Vec2, scale: f64) -> Option<Handle> {
     let st = app.session.state().ok()?;
     let aperture = app.session.settings.pickbox.max(1.0) * 1.5 / scale.max(1e-12);
-    let h = cadcraft_engine::select::pick_in(&st.doc, &st.edit_space(), st.viewport_frozen(), w, aperture)?;
+    let h = cadcraft_engine::select::pick_in(&st.doc, &st.edit_space(), st.pick_view(), w, aperture)?;
     st.doc.array_params(st.doc.entity(h)?).is_some().then_some(h)
 }
 
@@ -112,5 +112,34 @@ mod hatch_pick_tests {
         assert_eq!(app.hatch_dlg.as_ref().map(|s| s.edit.iter().map(|h| h.hex()).collect::<Vec<_>>()), Some(vec![hx]));
         // The double-click (at the hatch's centre grip) only opens the dialog: no grip edit.
         assert!(app.session.running.is_none(), "{:?}", app.session.running.as_ref().map(|r| r.machine.name()));
+    }
+}
+
+#[cfg(test)]
+mod array_pick_tests {
+    use cadcraft_engine::Session;
+    use cadcraft_engine::doc::{AnnoScale, Handle};
+    use cadcraft_geom::Vec2;
+    use serde_json::json;
+
+    use crate::{CadApp, Services};
+
+    /// A double-click on an associative array of annotative objects reaches the array where the
+    /// active viewport draws it, not only at the drawing's own scale.
+    #[test]
+    fn array_at_follows_the_viewports_annotation_scale() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let line = app.session.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        let line = Handle::parse_hex(line["handle"].as_str().or_else(|| line["handles"][0].as_str()).unwrap()).unwrap();
+        let made = app.session.execute("arrayrect", &json!({ "handles": [line.hex()], "rows": 1, "cols": 2, "colSpacing": 2.0 })).unwrap();
+        let array = Handle::parse_hex(made["handle"].as_str().unwrap()).unwrap();
+        let five = AnnoScale::new("1:5", 1.0, 5.0);
+        app.session.doc_mut().unwrap().modify_entity(array, |e| e.common.anno_scales = vec![AnnoScale::unit(), five]).unwrap();
+        app.session.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+        let vp = app.session.execute("mview", &json!({ "p1": [0, 0], "p2": [200, 100] })).unwrap();
+        let vp = vp["viewports"][0].as_str().unwrap().to_string();
+        app.session.execute("viewport.set", &json!({ "handle": vp, "scale": "1:5", "center": [0, 0] })).unwrap();
+        app.session.execute("mspace", &json!({ "handle": vp })).unwrap();
+        assert_eq!(super::array_at(&app, Vec2::new(25.0, 0.0), 1.0), Some(array), "the viewport's 1:5 array");
     }
 }
