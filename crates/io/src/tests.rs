@@ -994,6 +994,25 @@ fn image_export_frames_window() {
     assert_eq!(write_framed(&d, "a.dxf", Some(win)).unwrap(), write(&d, "a.dxf").unwrap());
 }
 
+/// EXPORT is not a plot of the Model tab: a saved `*Active` tile twist does not turn it, in any
+/// format (the PDF export once turned while SVG and PNG stayed unturned).
+#[test]
+fn exports_do_not_follow_the_model_view_twist() {
+    let plain = sample();
+    let mut twisted = plain.clone();
+    twisted.vports.push(VportConfig {
+        name: VportConfig::ACTIVE.to_string(),
+        tiles: vec![VportTile { twist: std::f64::consts::FRAC_PI_2, center: Vec2::ZERO, ..VportTile::default() }],
+    });
+    for name in ["a.pdf", "a.png", "a.svg"] {
+        assert_eq!(
+            write_framed(&twisted, name, None).unwrap(),
+            write_framed(&plain, name, None).unwrap(),
+            "{name} ignores the saved Model view twist"
+        );
+    }
+}
+
 #[test]
 fn hostile_export_window_is_an_error() {
     use cadcraft_geom::Bounds2;
