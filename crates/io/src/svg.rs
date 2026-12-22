@@ -97,8 +97,7 @@ pub fn export_list_with_background(list: &cadcraft_render::DisplayList, window: 
     export_list_with(list, window, None, background)
 }
 
-/// [`export_list_with_background`] clipping further to `polygon` (a twisted plot window), if
-/// given: geometry past its slanted edges stays out of the output.
+/// [`export_list_with_background`] clipping the drawing to `polygon`, if given.
 pub fn export_list_with(
     list: &cadcraft_render::DisplayList,
     window: Option<Bounds2>,
@@ -143,8 +142,6 @@ pub fn export_list_with(
     let white = Rgb(255, 255, 255);
     let tx = |x: f64| x - x0;
     let ty = |y: f64| y1 - y;
-    // A twisted window clips to its rotated polygon, not the viewBox rectangle:
-    // geometry past the slanted edges stays out of the output.
     let clipped = polygon.is_some();
     if let Some(poly) = polygon {
         let points = craft_svg::drawing_write::points(poly.iter().map(|q| [tx(q.x), ty(q.y)]), dp);

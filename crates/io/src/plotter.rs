@@ -3,8 +3,9 @@
 //!
 //! PDF goes to [`crate::pdf`]. PNG draws the sheet on white paper at the device resolution
 //! (capped at [`MAX_PNG_PIXELS`]), with the plot style table and lineweights as PDF uses them.
-//! SVG shows the sheet of a layout (or its saved window), or the model-space extents (or the window
-//! given); `background: white|transparent` sets its page background (default white).
+//! SVG shows the whole layout sheet. A saved window is placed on the printable area and clipped
+//! to the window and the printable area. In model space, SVG shows the extents or the window given.
+//! The `background: white|transparent` option sets the page background (default white).
 
 use std::sync::Arc;
 
@@ -196,7 +197,7 @@ fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBack
     // A layout's SVG follows "Display plot styles", over its sheet or a window.
     let styled = !space.is_paper() || page.show_plot_styles;
     let table = if styled { cadcraft_doc::plot_style_table(d, &page.plot_style_table).map(Arc::new) } else { None };
-    // A layout with no window is its sheet; over a window it is plotted like model space (#1791).
+    // Without a window, a layout plots in sheet coordinates.
     if space.is_paper() && window.is_none() {
         let ropts = cadcraft_render::Options { transparency, plot_style_table: table, ..cadcraft_render::Options::default() };
         // Plot the layout with the same frame visibility as PDF and PNG.
@@ -229,6 +230,26 @@ fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBack
     };
     let s = pdf::plot_scale(&b, &sheet, fit, o.scale);
     cadcraft_render::pen::apply(&mut list, s * sheet.unit_mm);
+    if let (Space::Paper(_), Some(window)) = (space, window) {
+        // Use PDF/PNG placement, then map the sheet and clip into the display list's coordinates.
+        let (from, to) = pdf::placement(&Space::Model, &window, fit, &sheet, &o);
+        let to_drawing = |q: Vec2| (q - to) / s + from;
+        let (min, max) = (to_drawing(Vec2::ZERO), to_drawing(sheet.size));
+        let span = max - min;
+        // The SVG writer needs finite coordinates and clamps spans smaller than 1e-9.
+        if !(s.is_finite() && s > 0.0 && span.is_finite() && span.x > 1e-9 && span.y > 1e-9) {
+            return Err(IoError::Format("the plot scale cannot represent the sheet in SVG".into()));
+        }
+        let area = paper::plot_area(&sheet.printable, Some((&window, from, s, to)));
+        let polygon = if area.width() > 0.0 && area.height() > 0.0 {
+            Some(area.corners().map(to_drawing))
+        } else {
+            list.prims.clear();
+            None
+        };
+        let svg = crate::svg::export_list_with(&list, Some(Bounds2 { min, max }), polygon.as_ref().map(|p| p.as_slice()), background);
+        return Ok((svg.into_bytes(), list.undashed));
+    }
     let clip = window.map(|_| b);
     // Under a twist the window is a parallelogram in list coordinates: clip to
     // it with an SVG clipPath, not just the viewBox rectangle.
@@ -564,31 +585,75 @@ mod tests {
         assert!(!inked(&png, 120.0, 180.0, 135.0), "the line above the window is clipped away");
     }
 
-    /// Width and height of an SVG's `viewBox`.
-    fn svg_size(s: &str) -> (f64, f64) {
-        let v: Vec<f64> = s.split("viewBox=\"").nth(1).unwrap().split('"').next().unwrap().split(' ').map(|n| n.parse().unwrap()).collect();
-        (v[2], v[3])
-    }
-
-    /// The SVG plot of a layout shows the page setup's saved window, as a model-space SVG shows its
-    /// window, not the sheet at the paper origin (#1791): the picture has the shape of a window
-    /// away from the origin and the line through it is drawn inside. `fit: false` alone still
-    /// plots the sheet.
     #[test]
     fn svg_plots_a_layouts_saved_window() {
-        let d = saved_drawing([50.0, 20.0, 150.0, 40.0], 1.0, true);
         let sp = Space::Paper("L1".into());
-        let svg = String::from_utf8(plot(&d, &sp, &json!({"output": "svg", "background": "transparent"})).unwrap()).unwrap();
-        let (w, h) = svg_size(&svg);
-        assert!((w / h - 100.0 / 20.0).abs() < 1e-6, "the picture has the window's shape, got {w} x {h}");
-        let inside = svg.split("points=\"").skip(1).flat_map(|p| p.split('"').next().unwrap().split(' ')).any(|xy| {
-            let (x, y) = xy.split_once(',').unwrap();
-            (0.0..=w).contains(&x.parse().unwrap()) && (0.0..=h).contains(&y.parse().unwrap())
-        });
-        assert!(inside, "the line through the window is drawn inside the picture: {svg}");
-        assert!(!svg.contains(r#"width="100%" height="100%" fill="white""#), "the windowed SVG has no page background");
-        let (w, h) = svg_size(&String::from_utf8(plot(&d, &sp, &json!({"output": "svg", "fit": false})).unwrap()).unwrap());
-        assert!((w / h - 297.0 / 210.0).abs() < 1e-6, "the plain plot keeps the sheet's shape, got {w} x {h}");
+        let opts = json!({"output": "svg", "background": "transparent"});
+        let (paper_w, paper_h, margin) = (297.0, 210.0, 10.0);
+        let (print_w, print_h) = (paper_w - 2.0 * margin, paper_h - 2.0 * margin);
+        let (win_w, win_h) = (100.0, 60.0);
+        let fit_scale = f64::min(print_w / win_w, print_h / win_h);
+        for (fit, scale, expected_scale) in [(true, 1.0, fit_scale), (false, 1.5, 1.5), (false, 4.0, 4.0)] {
+            let mut d = saved_drawing([50.0, 20.0, 150.0, 80.0], scale, fit);
+            d.add(&sp, Common::default(), EntityKind::Line(Line { a: Vec3::new(50.0, 20.0, 0.0), b: Vec3::new(150.0, 80.0, 0.0) })).unwrap();
+            let svg = String::from_utf8(plot(&d, &sp, &opts).unwrap()).unwrap();
+            let vb = view_box(&svg);
+            assert!(
+                (vb[2] / vb[3] - paper_w / paper_h).abs() < 1e-6,
+                "the picture has the sheet's shape, got {} x {} (fit={fit}, scale={scale})",
+                vb[2],
+                vb[3]
+            );
+            let paper_points = |points: &str| -> Vec<Vec2> {
+                points
+                    .split_whitespace()
+                    .map(|xy| {
+                        let (x, y) = xy.split_once(',').unwrap();
+                        Vec2::new(x.parse::<f64>().unwrap() * paper_w / vb[2], y.parse::<f64>().unwrap() * paper_h / vb[3])
+                    })
+                    .collect()
+            };
+            let close = |a: Vec2, b: Vec2| (a - b).len() < 1e-5;
+
+            // The window is centred on the printable area. SVG Y increases down the page.
+            let half = Vec2::new(win_w, win_h) * (expected_scale / 2.0);
+            let center = Vec2::new(paper_w, paper_h) / 2.0;
+            let (lo, hi) = (center - half, center + half);
+            let diagonal = [Vec2::new(lo.x, hi.y), Vec2::new(hi.x, lo.y)];
+            assert!(
+                svg.split("<polyline").skip(1).any(|tag| {
+                    let points = tag.split("points=\"").nth(1).unwrap().split('"').next().unwrap();
+                    let actual = paper_points(points);
+                    actual.len() == 2 && close(actual[0], diagonal[0]) && close(actual[1], diagonal[1])
+                }),
+                "the window's corners land at {diagonal:?} mm: {svg}"
+            );
+
+            let clipped_lo = lo.max(Vec2::new(margin, margin));
+            let clipped_hi = hi.min(Vec2::new(paper_w - margin, paper_h - margin));
+            let expected_clip = Bounds2::new(clipped_lo, clipped_hi).corners();
+            let clip = svg.split("<clipPath").nth(1).unwrap().split("</clipPath>").next().unwrap();
+            let points = clip.split("<polygon points=\"").nth(1).unwrap().split('"').next().unwrap();
+            let actual_clip = paper_points(points);
+            assert_eq!(actual_clip.len(), 4);
+            assert!(expected_clip.iter().all(|p| actual_clip.iter().any(|q| close(*p, *q))), "expected {expected_clip:?}, got {actual_clip:?}");
+            assert!(svg.contains("<g clip-path="), "the polygon clips the geometry: {svg}");
+            assert!(!svg.contains(r#"width="100%" height="100%" fill="white""#), "the windowed SVG has no page background");
+
+            let plain = String::from_utf8(plot(&d, &sp, &json!({"output": "svg", "fit": false})).unwrap()).unwrap();
+            assert_eq!(view_box(&plain), [0.0, 0.0, paper_w, paper_h]);
+            assert!(!plain.contains("<clipPath"));
+        }
+    }
+
+    #[test]
+    fn svg_plot_layout_window_outside_printable_area_draws_only_the_background() {
+        let d = layout_drawing(false);
+        let sp = Space::Paper("L1".into());
+        let svg = String::from_utf8(plot(&d, &sp, &json!({"output": "svg", "center": false, "offset": [-1000.0, 0.0]})).unwrap()).unwrap();
+        assert_eq!(view_box(&svg), [0.0, 0.0, 297.0, 210.0]);
+        assert!(svg.contains(r#"width="100%" height="100%" fill="white""#));
+        assert!(!svg.contains("<polyline"), "an empty clip draws no lines: {svg}");
     }
 
     /// A layout with `window`/`scale` saved (any values, hostile ones included).
