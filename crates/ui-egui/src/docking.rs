@@ -25,6 +25,7 @@ pub enum Panel {
     Canvas,
     ToolSets,
     QuickCalc,
+    PlotStyles,
     Layers,
     Properties,
     #[serde(rename = "externalReferences")]
@@ -35,12 +36,14 @@ pub enum Panel {
 impl Panel {
     pub const ALL: &[Self] = &[Self::Canvas, Self::ToolSets, Self::Layers, Self::Properties, Self::ExternalRefs];
     /// Every panel, the ones opened on request included.
-    const EVERY: [Self; 7] = [Self::Canvas, Self::ToolSets, Self::QuickCalc, Self::Layers, Self::Properties, Self::ExternalRefs, Self::Blocks];
+    const EVERY: [Self; 8] =
+        [Self::Canvas, Self::ToolSets, Self::QuickCalc, Self::Layers, Self::Properties, Self::ExternalRefs, Self::Blocks, Self::PlotStyles];
     pub fn id(self) -> &'static str {
         match self {
             Self::Canvas => "canvas",
             Self::ToolSets => "toolSets",
             Self::QuickCalc => "quickCalc",
+            Self::PlotStyles => "plotStyles",
             Self::Layers => "layers",
             Self::Properties => "properties",
             Self::ExternalRefs => "externalReferences",
@@ -52,6 +55,7 @@ impl Panel {
             Self::Canvas => "Drawing",
             Self::ToolSets => "Tool Sets",
             Self::QuickCalc => "QuickCalc",
+            Self::PlotStyles => "Plot Style Manager",
             Self::Layers => "Layers",
             Self::Properties => "Properties",
             Self::ExternalRefs => "External References",
@@ -65,6 +69,7 @@ impl Panel {
             Self::Canvas => None,
             Self::ToolSets => Some(Icon::Switcher),
             Self::QuickCalc => Some(Icon::Table),
+            Self::PlotStyles => Some(Icon::Table),
             Self::Layers => Some(Icon::Layers),
             Self::Properties => Some(Icon::Properties),
             Self::ExternalRefs => Some(Icon::Attach),
@@ -72,7 +77,7 @@ impl Panel {
         }
     }
     /// Palettes outside the default arrangement, opened on request (QUICKCALC).
-    pub const ON_DEMAND: &[Self] = &[Self::QuickCalc, Self::Blocks];
+    pub const ON_DEMAND: &[Self] = &[Self::QuickCalc, Self::Blocks, Self::PlotStyles];
 }
 
 /// The drawing view never moves, floats, closes or takes tabs; palettes dock beside it.
@@ -162,6 +167,7 @@ fn home_anchor(layout: &Layout<Panel>, panel: Panel) -> Option<(Panel, bool)> {
         Panel::ExternalRefs => &[(Panel::Properties, true), (Panel::Layers, true)],
         Panel::QuickCalc => &[(Panel::ExternalRefs, true), (Panel::Properties, true), (Panel::Layers, true)],
         Panel::Blocks => &[(Panel::QuickCalc, true), (Panel::ExternalRefs, true), (Panel::Properties, true), (Panel::Layers, true)],
+        Panel::PlotStyles => &[(Panel::ExternalRefs, true), (Panel::Properties, true), (Panel::Layers, true)],
     };
     if let Some(found) = neighbours.iter().copied().find(|(neighbour, _)| docked(layout, *neighbour)) {
         return Some(found);
@@ -543,7 +549,7 @@ impl PanelGlyph {
         match panel {
             Panel::Canvas => None,
             Panel::ToolSets => Some(&TOOL_SETS),
-            Panel::QuickCalc => Some(&QUICK_CALC),
+            Panel::QuickCalc | Panel::PlotStyles => Some(&QUICK_CALC),
             Panel::Layers => Some(&LAYERS),
             Panel::Properties => Some(&PROPERTIES),
             Panel::ExternalRefs => Some(&EXTERNAL_REFS),
@@ -675,6 +681,7 @@ impl DockPanels<Panel> for Panels<'_> {
             Panel::Canvas => {}
             Panel::ToolSets => crate::palettes::toolsets(app, ui),
             Panel::QuickCalc => crate::palettes::quickcalc::show(app, ui),
+            Panel::PlotStyles => crate::plotstyles::panel(app, ui),
             Panel::Layers => {
                 egui::ScrollArea::vertical()
                     .id_salt("dock-layers")
@@ -730,6 +737,7 @@ fn panel_limits(panel: &Panel) -> SizeLimits {
         Panel::ToolSets => (vec2(220.0, 150.0), 480.0),
         Panel::Layers | Panel::Properties | Panel::ExternalRefs => (vec2(220.0, 100.0), 720.0),
         Panel::Blocks => (vec2(240.0, 260.0), 720.0),
+        Panel::PlotStyles => (vec2(300.0, 220.0), SizeLimits::BOUND),
     };
     SizeLimits::new(min, vec2(max_width, SizeLimits::BOUND))
 }
