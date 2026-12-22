@@ -2019,6 +2019,7 @@ mod geometry_budget_tests {
         let ltr_mixed = shape_dir_with(&face, "A%%c", 10.0, 1.0, 0.0, Some(false), &no_fb).expect("LTR shapes");
         let ltr_sign_left = ltr_mixed.strokes.iter().flatten().map(|p| p.x).fold(f64::INFINITY, f64::min);
         let ltr_letter_right = ltr_mixed.glyphs.iter().flatten().flatten().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+        assert!(ltr_sign_left.is_finite() && ltr_letter_right.is_finite(), "both the sign and the letter have points");
         assert!(ltr_sign_left >= ltr_letter_right - 1e-9, "left to right, the sign is right of the letter");
     }
 
