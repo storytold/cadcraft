@@ -326,6 +326,8 @@ fn vp_options(band: i32, lwdisplay: bool, paper_height: f64, area: Bounds2, tran
         transparency,
         on_screen: true,
         cancel: None,
+        view_twist: 0.0,
+        view_center: cadcraft_geom::Vec2::ZERO,
     }
 }
 
