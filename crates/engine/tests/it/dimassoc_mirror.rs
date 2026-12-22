@@ -39,12 +39,17 @@ fn shift(s: &mut Session, h: Handle) {
     s.execute("move", &json!({"handles":[h.hex()],"delta":[3,4]})).unwrap();
 }
 
-fn arc_and_line(copy: bool) {
+fn setup() -> (Session, [Handle; 3]) {
     let mut s = Session::new();
     let a = arc(&mut s);
     let l = handle(&s.execute("line", &json!({"points":[[30,0],[30,40]]})).unwrap()["handles"][0]);
     let d = handle(&s.execute("dimlinear", &json!({"p1":[10,0],"p2":[30,0],"at":[20,-5]})).unwrap()["handle"]);
     assert_eq!(dimension(&s, d).measurement, 20.);
+    (s, [a, l, d])
+}
+
+fn arc_and_line(copy: bool) {
+    let (mut s, [a, l, d]) = setup();
     let out = mirror(&mut s, &[a, l, d], copy);
     let (ma, ml, md) = (out[0], out[1], out[2]);
     assert!((dimension(&s, md).measurement - 20.).abs() < 1e-6);
@@ -68,6 +73,148 @@ fn mirror_in_place_keeps_twenty() {
 #[test]
 fn mirrored_copy_follows_the_reflected_arc() {
     arc_and_line(true);
+}
+
+fn assert_span(s: &Session, d: Handle, x1: f64, x2: f64) {
+    let dm = dimension(s, d);
+    assert!((dm.measurement - (x2 - x1).abs()).abs() < 1e-6, "{} from {:?} to {:?}", dm.measurement, dm.p13, dm.p14);
+    assert!(dm.p13.xy().near(Vec2::new(x1, 0.), 1e-6));
+    assert!(dm.p14.xy().near(Vec2::new(x2, 0.), 1e-6));
+}
+
+fn grip_mirror(interactive: bool, copy: bool) {
+    let (mut s, [a, l, d]) = setup();
+    if interactive {
+        s.set_selection(vec![d, l, a]);
+        s.start_grip_edit(&[(l, 0)]).unwrap();
+        for key in ["", "", "", "", "B", "0,0"] {
+            s.cmdline(key).unwrap();
+        }
+        assert!(s.prompt_text().contains("** MIRROR **"));
+        if copy {
+            s.cmdline("C").unwrap();
+        }
+        s.cmdline("0,1").unwrap();
+        if copy {
+            s.cmdline("").unwrap();
+        }
+        assert!(s.running.is_none());
+    } else {
+        s.execute("grip.mirror", &json!({"handles":[l.hex(),a.hex(),d.hex()],"base":[0,0],"to":[0,1],"copy":copy})).unwrap();
+    }
+    let [ma, ml, md] = if copy {
+        let store = &s.doc().unwrap().model;
+        let other = |h| {
+            store
+                .iter()
+                .find(|e| e.handle != h && std::mem::discriminant(&e.kind) == std::mem::discriminant(&store.get(h).unwrap().kind))
+                .unwrap()
+                .handle
+        };
+        [other(a), other(l), other(d)]
+    } else {
+        [a, l, d]
+    };
+    assert_span(&s, md, -10., -30.);
+    check(&s, md, [ma, ml], [AssocSnap::End, AssocSnap::Start]);
+    if copy {
+        assert_span(&s, d, 10., 30.);
+        check(&s, d, [a, l], [AssocSnap::Start, AssocSnap::Start]);
+    }
+    s.undo().unwrap();
+    assert_span(&s, d, 10., 30.);
+    check(&s, d, [a, l], [AssocSnap::Start, AssocSnap::Start]);
+    s.redo().unwrap();
+    assert_span(&s, md, -10., -30.);
+    check(&s, md, [ma, ml], [AssocSnap::End, AssocSnap::Start]);
+}
+
+#[test]
+fn grip_mirror_in_place() {
+    grip_mirror(false, false);
+}
+#[test]
+fn grip_mirror_copy() {
+    grip_mirror(false, true);
+}
+#[test]
+fn interactive_grip_mirror_in_place() {
+    grip_mirror(true, false);
+}
+#[test]
+fn interactive_grip_mirror_copy() {
+    grip_mirror(true, true);
+}
+
+fn follow_unselected(both: bool, sheet: bool) {
+    let (mut s, [a, l, d]) = setup();
+    if sheet {
+        // Model and paper space share the association lookup. Move the linked
+        // dimension to a layout without changing the two source handles.
+        let doc = s.doc_mut().unwrap();
+        let dm = doc.remove_entity(d).unwrap();
+        doc.layouts[0].entities.push((*dm).clone());
+    }
+    let selected = if both { vec![l, a] } else { vec![a] };
+    mirror(&mut s, &selected, false);
+    let end = if both { -30. } else { 30. };
+    assert_span(&s, d, -10., end);
+    check(&s, d, [a, l], [AssocSnap::End, AssocSnap::Start]);
+    s.undo().unwrap();
+    assert_span(&s, d, 10., 30.);
+    check(&s, d, [a, l], [AssocSnap::Start, AssocSnap::Start]);
+    s.redo().unwrap();
+    assert_span(&s, d, -10., end);
+    check(&s, d, [a, l], [AssocSnap::End, AssocSnap::Start]);
+}
+
+#[test]
+fn arc_only_updates_unselected_dimension() {
+    follow_unselected(false, false);
+}
+#[test]
+fn both_sources_update_unselected_dimension() {
+    follow_unselected(true, false);
+}
+#[test]
+fn reflected_model_arc_updates_link_on_a_sheet() {
+    follow_unselected(false, true);
+}
+
+#[test]
+fn partial_mirrors_leave_unselected_sources_alone() {
+    let (mut s, [a, l, d]) = setup();
+    mirror(&mut s, &[a], true);
+    assert_span(&s, d, 10., 30.);
+    check(&s, d, [a, l], [AssocSnap::Start, AssocSnap::Start]);
+    mirror(&mut s, &[d, a], false);
+    assert_span(&s, d, -10., 30.);
+    check(&s, d, [a, l], [AssocSnap::End, AssocSnap::Start]);
+
+    let (mut s, [a, l, d]) = setup();
+    mirror(&mut s, &[d], false);
+    assert_span(&s, d, -10., -30.);
+    assert_eq!(
+        dimension(&s, d).assoc.iter().map(|link| (link.handle, link.snap.clone())).collect::<Vec<_>>(),
+        [(a, AssocSnap::Start), (l, AssocSnap::Start)]
+    );
+}
+
+#[test]
+fn all_selection_orders_agree() {
+    for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        for copy in [false, true] {
+            let (mut s, hs) = setup();
+            let out = mirror(&mut s, &order.map(|i| hs[i]), copy);
+            let mut dst = hs;
+            for (i, h) in order.into_iter().zip(out) {
+                dst[i] = h;
+            }
+            let [a, l, d] = dst;
+            assert_span(&s, d, -10., -30.);
+            check(&s, d, [a, l], [AssocSnap::End, AssocSnap::Start]);
+        }
+    }
 }
 
 fn endpoints(s: &mut Session, ellipse: bool) -> (Handle, Handle) {
