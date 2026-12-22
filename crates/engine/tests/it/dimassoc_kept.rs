@@ -7,6 +7,7 @@ mod fixture;
 
 use cadcraft_doc::Handle;
 use cadcraft_engine::Session;
+use cadcraft_engine::cmd::file::dimassoc_warning;
 use serde_json::json;
 
 /// DIMDISASSOCIATE drops only the chosen dimension's kept DIMASSOC; UNDO brings it back.
@@ -34,6 +35,64 @@ fn mixed() -> TestResult<Session> {
     let mut s = Session::empty();
     s.open_drawing(cadcraft_io::read_dxf(fixture::mixed().as_bytes())?, "mixed", None);
     Ok(s)
+}
+
+const OUTPUTS: [&str; 2] = ["out.dxf", "out.dwg"];
+
+fn round_trip(s: &Session, path: &str) -> TestResult<cadcraft_doc::Drawing> {
+    cadcraft_io::dwg_worker::allow_in_process();
+    Ok(cadcraft_io::read(&cadcraft_io::write(s.doc()?, path)?, path)?)
+}
+
+fn mixed_points(d: &cadcraft_doc::Drawing) -> TestResult<Vec<f64>> {
+    let a = d.foreign.dimassocs.get(&Handle(0x51)).and_then(Option::as_ref).ok_or("lost original record")?;
+    Ok(a.body.iter().filter(|t| matches!(t.code, 10 | 20)).map(|t| t.value.parse()).collect::<Result<_, _>>()?)
+}
+
+#[test]
+fn moved_perpendicular_warns_without_losing_the_pick() -> TestResult {
+    let mut s = mixed()?;
+    s.execute("move", &json!({"handles":["50"],"delta":[5,0]}))?;
+    for path in OUTPUTS {
+        let d = round_trip(&s, path)?;
+        let Some(cadcraft_doc::EntityKind::Dimension(dm)) = d.entity(Handle(0x51)).map(|e| &e.kind) else { return Err("dimension missing".into()) };
+        assert_eq!((dm.p13.x, dm.p13.y, dm.p14.x, dm.p14.y), (0., 20., 10., 20.));
+        assert_eq!(mixed_points(&d)?, [0., 20., 10., 20., 10., 20.]);
+        let warning = dimassoc_warning(s.doc()?, path).ok_or("no warning after moving line 50")?;
+        assert!(warning.contains("not updated") && !warning.contains("Lost imported links"), "{warning}");
+    }
+    Ok(())
+}
+
+#[test]
+fn dependent_endpoint_follows_the_editable_end() -> TestResult {
+    let mut s = mixed()?;
+    s.execute("move", &json!({"handles":["52"],"delta":[5,0]}))?;
+    for path in OUTPUTS {
+        assert_eq!(mixed_points(&round_trip(&s, path)?)?, [0., 20., 15., 20., 15., 20.], "{path}");
+        assert_eq!(dimassoc_warning(s.doc()?, path), None);
+    }
+    Ok(())
+}
+
+fn copy_without_all_sources(handles: &[&str]) -> TestResult {
+    let mut s = mixed()?;
+    s.execute("copy", &json!({"handles":handles,"delta":[5,0]}))?;
+    for path in OUTPUTS {
+        assert_eq!(mixed_points(&round_trip(&s, path)?)?, [0., 20., 10., 20., 10., 20.]);
+        assert_eq!(dimassoc_warning(s.doc()?, path), None, "{path}");
+    }
+    Ok(())
+}
+
+#[test]
+fn copy_dimension_alone_does_not_lose_an_imported_link() -> TestResult {
+    copy_without_all_sources(&["51"])
+}
+
+#[test]
+fn copy_with_only_the_editable_source_does_not_warn() -> TestResult {
+    copy_without_all_sources(&["51", "52"])
 }
 
 /// Read the output again to test persisted state, including the slot of the editable end.
