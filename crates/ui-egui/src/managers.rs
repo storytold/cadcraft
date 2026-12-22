@@ -1276,7 +1276,7 @@ fn shown(name: &str) -> String {
 /// One line about a sheet's page setup for the summary shown with several sheets ticked.
 fn sheet_summary(d: &cadcraft_doc::Drawing, name: &str) -> String {
     let page = plot_page(d, name);
-    let orientation = if page.landscape { crate::tl!("landscape") } else { crate::tl!("portrait") };
+    let orientation = if page.landscape { crate::tl!("Landscape") } else { crate::tl!("Portrait") };
     let style = if style_label(&page) == "None" { crate::tl!("None") } else { style_label(&page) };
     format!("{}: {} · {orientation} · {style}", shown(name), page.paper)
 }
@@ -2141,12 +2141,11 @@ mod plot_sheets_tests {
         let line = sheet_summary(d, "Layout1");
         assert!(line.starts_with("Layout1: ") && line.contains("A3") && line.ends_with("monochrome.ctb"), "{line}");
         assert!(sheet_summary(d, "Model").starts_with("Model: "));
-        // In another language, the Model tab and "None" read as on the rest of the dialog.
+        // In another language, the Model tab, the orientation and "None" read as on the rest of the dialog.
         crate::i18n::with_language("pt-BR", || {
-            let (model, none) = (crate::tl!("Model"), crate::tl!("None"));
-            assert!(model != "Model" && none != "None", "pt-BR translates both");
             let line = sheet_summary(d, "Model");
-            assert!(line.starts_with(&format!("{model}: ")) && line.ends_with(none), "{line}");
+            assert!(line.starts_with("Modelo: ") && line.ends_with(" · Nenhum"), "{line}");
+            assert!(line.contains(" · Paisagem · ") || line.contains(" · Retrato · "), "{line}");
         });
     }
 }
