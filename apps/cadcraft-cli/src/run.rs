@@ -161,17 +161,26 @@ enum Ready {
 /// Maximum `--commands` file size read into memory (16 MiB, matching `roundtrip::baseline::MAX_BYTES`).
 pub(crate) const MAX_COMMANDS_FILE_BYTES: usize = 16 << 20;
 
+/// Why the bytes of a `--commands` file are not text.
+#[derive(Debug, thiserror::Error)]
+enum CommandsTextError {
+    #[error("the file is not valid UTF-16")]
+    Utf16,
+    #[error("the file is not valid UTF-8 (or UTF-16 with a byte-order mark)")]
+    Utf8,
+}
+
 /// The text of a `--commands` file: UTF-8 (a leading BOM is dropped), or UTF-16 when it starts with
 /// a little- or big-endian byte-order mark, the encoding Windows PowerShell 5.1 gives `>` and
 /// `Out-File` by default.
-fn commands_text(bytes: &[u8]) -> Result<std::borrow::Cow<'_, str>, &'static str> {
+fn commands_text(bytes: &[u8]) -> Result<std::borrow::Cow<'_, str>, CommandsTextError> {
     let utf16 = |body: &[u8], unit: fn([u8; 2]) -> u16| {
         let (pairs, rest) = body.as_chunks::<2>();
         if !rest.is_empty() {
-            return Err("the file is not valid UTF-16");
+            return Err(CommandsTextError::Utf16);
         }
         let units: Vec<u16> = pairs.iter().map(|c| unit(*c)).collect();
-        String::from_utf16(&units).map(std::borrow::Cow::Owned).map_err(|_| "the file is not valid UTF-16")
+        String::from_utf16(&units).map(std::borrow::Cow::Owned).map_err(|_| CommandsTextError::Utf16)
     };
     if let Some(body) = bytes.strip_prefix(b"\xFF\xFE") {
         utf16(body, u16::from_le_bytes)
@@ -179,7 +188,7 @@ fn commands_text(bytes: &[u8]) -> Result<std::borrow::Cow<'_, str>, &'static str
         utf16(body, u16::from_be_bytes)
     } else {
         let body = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-        std::str::from_utf8(body).map(std::borrow::Cow::Borrowed).map_err(|_| "the file is not valid UTF-8 (or UTF-16 with a byte-order mark)")
+        std::str::from_utf8(body).map(std::borrow::Cow::Borrowed).map_err(|_| CommandsTextError::Utf8)
     }
 }
 
@@ -192,7 +201,7 @@ fn load_commands(path: &Path) -> Result<Vec<CmdStep>, RunError> {
     let bytes = cadcraft_engine::capped_read::read_capped(path, MAX_COMMANDS_FILE_BYTES)
         .map_err(|source| RunError::ReadCommands { path: path.to_path_buf(), source })?;
     let value: Value = {
-        let text = commands_text(&bytes).map_err(|m| error(m.into()))?;
+        let text = commands_text(&bytes).map_err(|e| error(e.to_string()))?;
         serde_json::from_str(&text).map_err(|e| error(format!("invalid JSON: {e}")))?
     };
     drop(bytes);
