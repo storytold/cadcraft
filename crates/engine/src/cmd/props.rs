@@ -499,9 +499,7 @@ fn run_style(s: &mut Session, p: &Value) -> Result<Value> {
     // Dimensions whose text uses the style drop the geometry they were read with when it
     // changed: their text changes with it. Only making it current keeps that geometry.
     if before.as_ref() != d.text_styles.get(idx) {
-        let text_style_of: std::collections::HashMap<String, String> =
-            d.dim_styles.iter().map(|st| (st.name.to_ascii_lowercase(), st.text_style.clone())).collect();
-        regen_dims(d, |dm| dim_text_style(dm, &text_style_of).eq_ignore_ascii_case(&name))?;
+        regen_dims_using_text_style(d, &name)?;
     }
     if bool_or(p, "current", true) {
         d.header.set_str("TEXTSTYLE", &name);
@@ -741,6 +739,13 @@ pub(super) fn regen_dims(d: &mut cadcraft_doc::Drawing, uses: impl Fn(&cadcraft_
         }
     }
     Ok(())
+}
+
+/// [`regen_dims`] for the dimensions whose text is drawn with text style `name` (any case).
+pub(crate) fn regen_dims_using_text_style(d: &mut cadcraft_doc::Drawing, name: &str) -> Result<()> {
+    let text_style_of: std::collections::HashMap<String, String> =
+        d.dim_styles.iter().map(|st| (st.name.to_ascii_lowercase(), st.text_style.clone())).collect();
+    regen_dims(d, |dm| dim_text_style(dm, &text_style_of).eq_ignore_ascii_case(name))
 }
 
 /// The text style a dimension's text is drawn with: its DIMTXSTY override, else its style's
