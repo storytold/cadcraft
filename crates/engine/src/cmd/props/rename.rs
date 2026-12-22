@@ -7,6 +7,7 @@ use cadcraft_doc::{Drawing, Entity, EntityKind, EntityStore, Handle};
 use serde_json::json;
 
 use super::super::bad;
+use crate::cmd::blocks::block_entry;
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 pub(super) fn valid_name(n: &str) -> bool {
@@ -61,35 +62,43 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
     if !valid_name(&to) {
         return Err(bad("rename", "invalid block name"));
     }
-    let d = s.doc_mut()?;
-    let key = d.blocks.keys().find(|k| k.eq_ignore_ascii_case(from)).cloned().ok_or_else(|| bad("rename", "no such block"))?;
-    if key.starts_with('*') || d.blocks.get(&key).is_some_and(|b| b.anonymous) {
+    let before = s.state()?.doc.clone();
+    let (key, block) = block_entry(&before, from).ok_or_else(|| bad("rename", "no such block"))?;
+    if key.starts_with('*') || block.anonymous {
         return Err(bad("rename", "an anonymous block cannot be renamed"));
     }
-    if !to.eq_ignore_ascii_case(&key) && d.block(&to).is_some() {
+    if taken(&before, "block", key, &to) {
         return Err(bad("rename", format!("a block `{to}` already exists")));
     }
-    let mut b = d.blocks.remove(&key).ok_or_else(|| bad("rename", "no such block"))?;
+    let d = s.doc_mut()?;
+    let mut b = d.blocks.remove(key).ok_or_else(|| bad("rename", "no such block"))?;
+    // Foreign records share a case-insensitive key. Keep it if a definition still uses it.
+    if d.block(key).is_none() {
+        Foreign::rename_shared(&mut d.foreign, &["BLOCK_RECORD", "BLOCK", "ENDBLK"], key, &to);
+    }
     Arc::make_mut(&mut b).name = to.clone();
     d.blocks.insert(to.clone(), b);
-    Foreign::rename_shared(&mut d.foreign, &["BLOCK_RECORD", "BLOCK", "ENDBLK"], &key, &to);
+    // Resolve aliases against the original table, before the rename changes their meaning.
+    let belongs = |name: &str| name.eq_ignore_ascii_case(key) && before.block(name).is_some_and(|b| std::ptr::eq(b, block));
     let uses = |k: &EntityKind| match k {
-        EntityKind::Insert(i) => i.block.eq_ignore_ascii_case(&key),
-        EntityKind::MLeader(m) => m.block.as_ref().is_some_and(|b| b.block.eq_ignore_ascii_case(&key)),
+        EntityKind::Insert(i) => belongs(&i.block),
+        EntityKind::Dimension(dm) => dm.block.as_deref().is_some_and(belongs),
+        EntityKind::MLeader(m) => m.block.as_ref().is_some_and(|b| belongs(&b.block)),
         _ => false,
     };
     let fix = |k: &mut EntityKind| match k {
         EntityKind::Insert(i) => i.block = to.clone(),
+        EntityKind::Dimension(dm) => dm.block = Some(to.clone()),
         EntityKind::MLeader(m) => m.block.iter_mut().for_each(|b| b.block = to.clone()),
         _ => {}
     };
     repoint(d, &uses, &fix)?;
-    if d.header.str("INSNAME", "").eq_ignore_ascii_case(&key) {
+    if belongs(&d.header.str("INSNAME", "")) {
         d.header.set_str("INSNAME", &to);
     }
     for ds in &mut d.dim_styles {
         for a in [&mut ds.arrow_block, &mut ds.arrow_block1, &mut ds.arrow_block2] {
-            if a.eq_ignore_ascii_case(&key) {
+            if belongs(a) {
                 *a = to.clone();
             }
         }
@@ -380,7 +389,7 @@ fn any_named<'a>(mut names: impl Iterator<Item = &'a String>, name: &str) -> Opt
 /// The name as the drawing spells it of the `table` entry named `name` (without regard to case).
 fn stored(d: &Drawing, table: &str, name: &str) -> Option<String> {
     match table {
-        "block" => d.block(name).map(|t| t.name.clone()),
+        "block" => block_entry(d, name).map(|(key, _)| key.clone()),
         "layer" => d.layer(name).map(|t| t.name.clone()),
         "linetype" => d.linetype(name).map(|t| t.name.clone()),
         "style" => d.text_style(name).map(|t| t.name.clone()),
@@ -396,6 +405,15 @@ fn stored(d: &Drawing, table: &str, name: &str) -> Option<String> {
             held
         }
         _ => Some(name.to_string()),
+    }
+}
+
+fn taken(d: &Drawing, table: &str, old: &str, name: &str) -> bool {
+    if table == "block" {
+        // A first match can be the source itself while a case-distinct sibling also exists.
+        name != old && d.blocks.keys().any(|key| key != old && key.eq_ignore_ascii_case(name))
+    } else {
+        !name.eq_ignore_ascii_case(old) && exists(d, table, name)
     }
 }
 
@@ -542,7 +560,7 @@ impl Interactive for RenameM {
                     s.echo(format!("Invalid {} name.", title(noun)));
                     return Ok(Step::Done);
                 }
-                if !name.eq_ignore_ascii_case(&old) && exists(s.doc()?, table, &name) {
+                if taken(s.doc()?, table, &old, &name) {
                     s.echo(format!("A {noun} named \"{name}\" already exists."));
                     s.echo("*Invalid*");
                     return Ok(Step::Done);

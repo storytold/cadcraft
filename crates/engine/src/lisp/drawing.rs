@@ -1184,9 +1184,8 @@ fn end_block(ctx: &mut Ctx<'_>) -> Value {
         let prefix = if prefix.chars().count() == 2 && prefix.starts_with('*') { prefix.as_str() } else { "*U" };
         b.name = d.anonymous_block_name(prefix);
     } else {
-        // Block names are case-insensitive: a redefinition keeps the existing name.
-        if let Some(existing) = d.blocks.keys().find(|k| k.eq_ignore_ascii_case(&b.name)) {
-            b.name = existing.clone();
+        if let Some((key, _)) = crate::cmd::blocks::block_entry(d, &b.name) {
+            b.name.clone_from(key);
         }
         // As BLOCK: a block being edited in place isn't redefined until REFCLOSE.
         if d.refedit.as_ref().is_some_and(|r| r.block.eq_ignore_ascii_case(&b.name)) {

@@ -74,8 +74,7 @@ fn update_block(s: &mut Session, name: &str, f: impl FnOnce(&mut Block) -> Resul
     let mut b = (*block(s, name)?).clone();
     f(&mut b)?;
     let d = s.doc_mut()?;
-    let key = d.blocks.keys().find(|k| k.eq_ignore_ascii_case(name)).cloned().unwrap_or_else(|| b.name.clone());
-    d.blocks.insert(key, Arc::new(b));
+    d.blocks.insert(b.name.clone(), Arc::new(b));
     Ok(())
 }
 

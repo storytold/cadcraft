@@ -64,6 +64,7 @@ fn replace(s: &mut Session, old: &str, new: &str, purge: bool) -> Result<(usize,
         return Err(bad(cmd, why));
     }
     let blk = d.block(&new).cloned().ok_or_else(|| bad(cmd, format!("Block \"{new}\" not found.")))?;
+    let key = super::block_entry(d, &old).map(|(key, _)| key.clone());
     let defs = attdefs(&blk);
     let scale = d.current_anno_scale();
     let d = s.doc_mut()?;
@@ -79,8 +80,7 @@ fn replace(s: &mut Session, old: &str, new: &str, purge: bool) -> Result<(usize,
             e.common.anno_scales = vec![scale.clone()];
         }
     });
-    let key = d.blocks.keys().find(|k| k.eq_ignore_ascii_case(&old)).cloned();
-    let purged = purge && !referenced(d, &old) && key.is_some_and(|k| d.blocks.remove(&k).is_some());
+    let purged = purge && key.is_some_and(|k| !referenced(d, &k) && d.blocks.remove(&k).is_some());
     // Replaced references have new ATTRIBs: names given to the old ones hold no longer (#1660).
     s.state_mut()?.expire_names();
     Ok((n, purged))
@@ -102,9 +102,9 @@ fn referenced(d: &Drawing, name: &str) -> bool {
         }
     };
     d.blocks
-        .values()
-        .filter(|b| !b.name.eq_ignore_ascii_case(name))
-        .flat_map(|b| b.entities.iter())
+        .iter()
+        .filter(|(key, _)| key.as_str() != name)
+        .flat_map(|(_, b)| b.entities.iter())
         .any(|e| names(e).iter().any(|n| n.trim().eq_ignore_ascii_case(name)))
 }
 
