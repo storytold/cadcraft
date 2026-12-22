@@ -83,6 +83,12 @@ fn scaled(d: &Drawing, mut kind: EntityKind, m: &Mat3, ucs_angle: f64, x: f64, y
             }
         }
         EntityKind::Dimension(dm) => {
+            if x != y && matches!(dm.kind, DimKind::Radius | DimKind::Diameter | DimKind::ArcLength) {
+                return Err(bad(
+                    "scale",
+                    "XY cannot scale a radius, diameter or arc length dimension: it would no longer measure a circle. Use equal factors.",
+                ));
+            }
             for p in [&mut dm.defpt, &mut dm.text_mid, &mut dm.p13, &mut dm.p14, &mut dm.p15, &mut dm.p16] {
                 *p = m.apply(p.xy()).to3(p.z);
             }
@@ -95,6 +101,9 @@ fn scaled(d: &Drawing, mut kind: EntityKind, m: &Mat3, ucs_angle: f64, x: f64, y
             }
             for b in &mut dm.marks.breaks {
                 b.at = m.apply(b.at.xy()).to3(b.at.z);
+            }
+            if let Some(a) = &mut dm.marks.oblique {
+                *a = cadcraft_geom::norm_angle(m.apply_vec(Vec2::from_angle(*a)).angle());
             }
             if let DimKind::Linear { rotation } = &mut dm.kind {
                 *rotation = m.apply_vec(Vec2::from_angle(*rotation)).angle();

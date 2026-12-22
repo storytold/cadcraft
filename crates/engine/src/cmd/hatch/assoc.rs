@@ -457,7 +457,14 @@ fn update_hatches(
                 if erased.is_some() && !erased_source {
                     continue;
                 }
-                if let Some((nh, note)) = follow(before, d, e.handle, h, erased_source, &mut checked, scale) {
+                // A hatch on scaled sources compares with the drawing just before the scale, which
+                // an edit made at an earlier prompt does not disturb; any other hatch compares
+                // with the command's start, so a boundary edited at a prompt still refills it.
+                let from: &Drawing = match scale {
+                    Some(sc) if h.loops.iter().flat_map(|l| &l.sources).any(|s| sc.sources.contains_key(s)) => &sc.before,
+                    _ => before,
+                };
+                if let Some((nh, note)) = follow(from, d, e.handle, h, erased_source, &mut checked, scale) {
                     changes.push((e.handle, nh));
                     notes.extend(note);
                 }

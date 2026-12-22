@@ -13,6 +13,27 @@ fn lengths(s: &Session) -> Vec<f64> {
     s.doc().unwrap().model.iter().filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some(l.a.xy().dist(l.b.xy())) } else { None }).collect()
 }
 
+// A point through SCALE XY about the origin in a UCS turned 45 degrees.
+fn xy45(p: (f64, f64), x: f64, y: f64) -> (f64, f64) {
+    let (s, c) = std::f64::consts::FRAC_PI_4.sin_cos();
+    let (u, v) = (c * p.0 + s * p.1, -s * p.0 + c * p.1);
+    let (u, v) = (u * x, v * y);
+    (c * u - s * v, s * u + c * v)
+}
+
+fn assert_same_corners(vs: &[cadcraft_engine::geom::PolyVertex], want: &[(f64, f64)]) {
+    for w in want {
+        assert!(
+            vs.iter().any(|v| (v.p.x - w.0).abs() < 1e-6 && (v.p.y - w.1).abs() < 1e-6),
+            "{w:?} missing in {:?}",
+            vs.iter().map(|v| v.p).collect::<Vec<_>>()
+        );
+    }
+    for v in vs {
+        assert!(want.iter().any(|w| (v.p.x - w.0).abs() < 1e-6 && (v.p.y - w.1).abs() < 1e-6), "{:?} is not a corner", v.p);
+    }
+}
+
 #[test]
 fn copy_cancel_and_undo() {
     let mut s = Session::new();
@@ -334,6 +355,7 @@ fn unselected_hatch_follows_rotated_ucs_scale() {
     let area: f64 = v.iter().zip(v.iter().cycle().skip(1)).map(|(a, b)| a.p.x * b.p.y - b.p.x * a.p.y).sum();
 
     assert!((area.abs() * 0.5 - 50.).abs() < 1e-7);
+    assert_same_corners(v, &[(0., 0.), (10., 0.), (10., 5.), (0., 5.)].map(|p| xy45(p, 10., 0.1)));
 }
 
 #[test]
@@ -432,6 +454,10 @@ fn overlapping_hatch_keeps_correct_face_after_rotated_scale() {
     )
     .unwrap();
 
+    let corners = |s: &Session, want: &[(f64, f64)]| {
+        let h = s.doc().unwrap().model.iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h) } else { None }).unwrap();
+        assert_same_corners(&h.loops[0].vertices, want);
+    };
     let area = |s: &Session| {
         let h = s.doc().unwrap().model.iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h) } else { None }).unwrap();
 
@@ -467,9 +493,11 @@ fn overlapping_hatch_keeps_correct_face_after_rotated_scale() {
     .unwrap();
 
     assert!((area(&s) - 4.).abs() < 1e-7);
+    corners(&s, &[(8., 0.), (10., 0.), (10., 2.), (8., 2.)].map(|p| xy45(p, 10., 0.1)));
 
     s.undo().unwrap();
     assert!((area(&s) - 4.).abs() < 1e-7);
+    corners(&s, &[(8., 0.), (10., 0.), (10., 2.), (8., 2.)]);
 }
 
 #[test]
@@ -585,5 +613,82 @@ fn interactive_xy_uses_immediate_hatch_snapshot() {
     assert!(!fill.loops[0].sources.is_empty());
     for v in &fill.loops[0].vertices {
         assert!((v.p.len() - 5.0).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn xy_refuses_a_base_z_that_is_not_a_number() {
+    let mut s = Session::new();
+    s.execute("line", &json!({"points":[[0,0],[4,0]]})).unwrap();
+    let before: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect();
+    assert!(s.execute("scale", &json!({"handles":all(&s),"base":[2,3,"1"],"x":2,"y":3})).is_err());
+    assert!(s.doc().unwrap().model.iter().map(|e| &e.kind).eq(&before));
+    s.execute("scale", &json!({"handles":all(&s),"base":[2,3,1],"x":2,"y":3})).unwrap();
+}
+
+#[test]
+fn oblique_extension_angle_follows_the_matrix() {
+    let mut s = Session::new();
+    s.execute("dimlinear", &json!({"p1":[0,0],"p2":[10,0],"at":[5,5]})).unwrap();
+    s.execute("dimedit", &json!({"handles":all(&s),"mode":"oblique","angle":45})).unwrap();
+    s.execute("scale", &json!({"handles":all(&s),"base":[0,0],"x":2,"y":1})).unwrap();
+    let EntityKind::Dimension(d) = &s.doc().unwrap().model.iter().next().unwrap().kind else { panic!() };
+    let a = d.marks.oblique.unwrap().to_degrees();
+    assert!((a - 26.565051177).abs() < 1e-6, "{a}");
+}
+
+#[test]
+fn unattached_circular_dimension_is_refused_for_unequal_factors() {
+    let mut s = Session::new();
+    s.execute("setvar", &json!({"name":"DIMASSOC","value":1})).unwrap();
+    let c = s.execute("circle", &json!({"center":[0,0],"radius":5})).unwrap();
+    s.execute("dimradius", &json!({"handle":c["handle"],"at":[8,8]})).unwrap();
+    let before: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect();
+    for copy in [false, true] {
+        assert!(s.execute("scale", &json!({"handles":all(&s),"base":[0,0],"x":2,"y":1,"copy":copy})).is_err());
+        assert!(s.doc().unwrap().model.iter().map(|e| &e.kind).eq(&before));
+    }
+    s.execute("scale", &json!({"handles":all(&s),"base":[0,0],"x":2,"y":2})).unwrap();
+    assert!(s.doc().unwrap().model.iter().any(|e| matches!(&e.kind, EntityKind::Dimension(d) if d.measurement == 10.)));
+}
+
+#[test]
+fn interactive_xy_refills_a_hatch_whose_boundary_a_prompt_edit_changed() {
+    cadcraft_engine::cmd::file::set_entity_codec(cadcraft_engine::cmd::file::EntityCodec {
+        groups: cadcraft_io::entity_groups,
+        entity: cadcraft_io::entity_from_groups,
+    });
+    let mut s = Session::new();
+    let a = s.execute("circle", &json!({"center":[0,0],"radius":5})).unwrap();
+    s.execute("hatch", &json!({"handles":[a["handle"]],"associative":true,"pattern":"SOLID"})).unwrap();
+    let b = s.execute("circle", &json!({"center":[40,0],"radius":5})).unwrap();
+    s.execute("hatch", &json!({"handles":[b["handle"]],"associative":true,"pattern":"SOLID"})).unwrap();
+    let hatch_near = |s: &Session, x: f64| {
+        let d = s.doc().unwrap();
+        d.model
+            .iter()
+            .find_map(|e| {
+                if let EntityKind::Hatch(h) = &e.kind { h.loops[0].vertices.iter().all(|v| (v.p.x - x).abs() < 20.).then(|| h.clone()) } else { None }
+            })
+            .unwrap()
+    };
+    let bh = b["handle"].as_str().unwrap();
+    for input in [
+        "SCALE".to_string(),
+        "5,0".to_string(),
+        String::new(),
+        format!(r#"(progn (setq d (entget (handent "{bh}"))) (entmod (subst (cons 40 7.0) (assoc 40 d) d)) '(0 0))"#),
+    ] {
+        s.cmdline(&input).unwrap();
+    }
+    for input in ["XY", "2", "3"] {
+        s.cmdline(input).unwrap();
+    }
+    let EntityKind::Circle(circle) = &s.doc().unwrap().entity(cadcraft_engine::doc::Handle::parse_hex(bh).unwrap()).unwrap().kind else { panic!() };
+    assert_eq!(circle.radius, 7.);
+    let fill = hatch_near(&s, 40.);
+    assert!(fill.associative);
+    for v in &fill.loops[0].vertices {
+        assert!((v.p.dist(Vec2::new(40., 0.)) - 7.).abs() < 1e-6);
     }
 }

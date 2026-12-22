@@ -441,7 +441,7 @@ pub(crate) fn after_command_with_scale(s: &mut crate::Session, before: Option<&A
     {
         update(&mut st.doc, before);
         notes = if let Some(scale) = scale.filter(|scale| scale.uid == st.uid) {
-            crate::cmd::hatch::refill_scaled(&mut st.doc, &scale.before, scale)
+            crate::cmd::hatch::refill_scaled(&mut st.doc, before, scale)
         } else {
             crate::cmd::hatch::refill_associative(&mut st.doc, before)
         };

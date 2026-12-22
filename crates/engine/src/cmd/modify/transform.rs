@@ -389,6 +389,10 @@ pub(super) fn run_scale(s: &mut Session, p: &Value) -> Result<Value> {
         if p.get("factor").is_some() {
             return Err(bad("scale", "Use either factor or both X and Y"));
         }
+        // XY works in the UCS plane, but a Z that is not a number is still a bad base point.
+        if p.get("base").and_then(|b| b.get(2)).is_some_and(|z| z.as_f64().is_none()) {
+            return Err(bad("scale", "`base` Z must be a number"));
+        }
         let copy = match p.get("copy") {
             None => false,
             Some(v) => v.as_bool().ok_or_else(|| bad("scale", "`copy` must be a boolean"))?,
