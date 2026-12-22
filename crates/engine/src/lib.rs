@@ -114,6 +114,9 @@ pub struct Session {
     /// Monotonic count of changes to the open drawings and the active one. A screenshot queued
     /// across a switch is rejected even when a later switch returns to the same drawing.
     pub doc_epoch: u64,
+    /// How many REFEDIT edits were started in this session ([`cmd::blocks::refedit`]). Kept here,
+    /// not in a drawing, so undo can't roll it back and give an edit's number out again.
+    pub(crate) refedit_instances: u64,
     pub settings: Settings,
     pub running: Option<Running>,
     /// How many commands were started, nested transparent ones left out.
@@ -157,6 +160,16 @@ pub struct Session {
     /// The Z of the point being entered: the third number of a typed point
     /// ([`prompt::parse_point3_with`]), 0 for a picked one. See [`Session::point_z`].
     point_z: f64,
+    /// How the point being entered was typed, `(vector, place)`: the numbers typed as a world
+    /// vector ([`Session::parse_typed_displacement`]) and the point they name (what LASTPOINT
+    /// gets). Set by the command line around the input; `None` for a picked point.
+    point_typed: Option<(Vec2, Vec2)>,
+    /// `point_typed` on its way from `Session::input` to `feed`, which takes it.
+    feed_typed: Option<(Vec2, Vec2)>,
+    /// The last point entered in the command the user is in, `(place, vector)`, when it was typed
+    /// ([`Session::first_point_as_displacement`]). A transparent command running inside it
+    /// leaves it alone.
+    last_point_vec: Option<(Vec2, Vec2)>,
     /// AREA and PERIMETER: the last area AREA or MEASUREGEOM measured (in their Add and Subtract
     /// modes the running total) and that area's perimeter. Not saved, as in AutoCAD.
     pub area: f64,
@@ -249,6 +262,7 @@ impl Session {
             docs: Vec::new(),
             active: 0,
             doc_epoch: 0,
+            refedit_instances: 0,
             settings: Settings::default(),
             running: None,
             commands_started: 0,
@@ -266,6 +280,9 @@ impl Session {
             last_point: Vec2::ZERO,
             last_point_z: (Vec2::ZERO, 0.0),
             point_z: 0.0,
+            point_typed: None,
+            feed_typed: None,
+            last_point_vec: None,
             area: 0.0,
             perimeter: 0.0,
             distance: 0.0,

@@ -1176,7 +1176,20 @@ fn table_block_definitions(d: &Drawing, every: &[&Entity], w: &mut W, cx: &mut C
             tn += 1;
             let brh = w.h();
             cx.tables.insert(e.handle, (name.clone(), brh.clone()));
-            table_defs.push((name, brh, table_block_entities(d, t, &e.common.layer)));
+            let block = match cx.kept_table(d, t, &e.common.layer) {
+                // Copies of a table share what was kept, so the entities get handles of their own.
+                Some(k) => k
+                    .block
+                    .iter()
+                    .cloned()
+                    .map(|mut e| {
+                        e.handle = Handle(0);
+                        e
+                    })
+                    .collect(),
+                None => table_block_entities(d, t, &e.common.layer),
+            };
+            table_defs.push((name, brh, block));
         }
     }
 
@@ -1260,7 +1273,8 @@ pub(super) fn tags_kept_for(
         .collect();
     user_blocks.iter_mut().for_each(|b| b.1 = format!("{:X}", 0));
     let user_blocks: Vec<(String, String, &Block)> = user_blocks.into_iter().map(|(n, _, b)| (n, w.h(), b)).collect();
-    let mut cx = Ctx { paper_views: paper_views(d), target, frozen_341, modern_table_values: !bridge && version >= Version::R2007, ..Ctx::default() };
+    let mut cx =
+        Ctx { paper_views: paper_views(d), target, frozen_341, modern_table_values: !bridge && version >= Version::R2007, bridge, ..Ctx::default() };
     cx.block_records = user_blocks.iter().map(|(n, h, _)| (n.to_ascii_uppercase(), h.clone())).collect();
     let all_spaces: Vec<&EntityStore> = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).collect();
     // Annotation scale contexts (from AutoCAD 2008, the 2007 format). Not through the DWG bridge

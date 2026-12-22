@@ -803,7 +803,6 @@ dependencies = [
  "cadcraft-engine",
  "cadcraft-io",
  "cadcraft-mcp",
- "cadcraft-render",
  "clap",
  "clap_complete",
  "clap_mangen",
@@ -876,6 +875,7 @@ dependencies = [
  "cadcraft-geom",
  "craft-dxf",
  "craft-font-catalog",
+ "craft-fonts-build",
  "craft-shx",
  "encoding_rs",
  "harfrust 0.16.2",
@@ -924,7 +924,6 @@ name = "cadcraft-mcp"
 version = "0.22.1"
 dependencies = [
  "cadcraft-engine",
- "cadcraft-io",
  "cadcraft-render",
  "clap",
  "craft-automation",
@@ -934,7 +933,6 @@ dependencies = [
  "getrandom 0.4.3",
  "hmac",
  "libc",
- "log",
  "serde_json",
  "sha2 0.10.9",
  "tiny-skia",
@@ -973,6 +971,7 @@ dependencies = [
  "craft-automation",
  "craft-behavior",
  "craft-control",
+ "craft-fonts-build",
  "craft-host",
  "craft-image-codecs",
  "craft-keymap",
@@ -1001,6 +1000,7 @@ dependencies = [
  "cadcraft-fonts",
  "cadcraft-io",
  "cadcraft-ui-egui",
+ "craft-ui",
  "craft-web-api",
  "craft-web-host",
  "eframe",
@@ -8648,6 +8648,7 @@ name = "xtask"
 version = "0.22.1"
 dependencies = [
  "chrono",
+ "craft-fonts-build",
  "serde_json",
 ]
 

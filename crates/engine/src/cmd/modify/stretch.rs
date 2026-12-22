@@ -197,6 +197,10 @@ pub(super) struct StretchM {
     /// First corner of the window being drawn.
     corner: Option<Vec2>,
     base: Option<Vec2>,
+    /// The base point taken as a displacement (Enter at the second point prompt), worked out when
+    /// the base point was entered: typed text is a vector, anything else the point itself. Kept
+    /// here because a point refused at the second prompt changes what the session remembers.
+    base_displacement: Option<Vec2>,
 }
 
 impl StretchM {
@@ -359,6 +363,12 @@ impl StretchM {
     }
 
     fn apply(&self, s: &mut Session, d: Vec2) -> Result<Step> {
+        // Check every object is still in the drawing before any is written: one erased while
+        // STRETCH waited would otherwise leave the objects before it moved and the rest not.
+        let doc = s.doc()?;
+        if self.objs.iter().any(|h| doc.entity(*h).is_none()) {
+            return Err(bad("stretch", "an object selected for STRETCH is gone; nothing was moved"));
+        }
         let whole: Vec<Handle> = self.objs.iter().filter(|h| self.whole.contains(h)).copied().collect();
         transform_entities_uncoupled(s, &whole, &Mat3::translate(d), false)?;
         let doc = s.doc_mut()?;
@@ -393,7 +403,7 @@ impl Interactive for StretchM {
                 Prompt { picks_one: self.removing, ..Prompt::new(if self.removing { "Remove objects" } else { "Select objects" }, Accept::POINT) }
             }
             (StretchPhase::Base, _) => Prompt::new("Specify base point", Accept::POINT).kw(&["Displacement"]).default("Displacement"),
-            (StretchPhase::Displacement, _) => Prompt::new("Specify displacement", Accept::POINT).default("0,0"),
+            (StretchPhase::Displacement, _) => Prompt::new("Specify displacement", Accept::POINT).default("0,0").displacement(),
             (StretchPhase::Second, _) => Prompt::new("Specify second point or <use first point as displacement>", Accept::POINT).base_opt(self.base),
         }
     }
@@ -402,6 +412,7 @@ impl Interactive for StretchM {
             (StretchPhase::Select, i) => self.select(s, i),
             (StretchPhase::Base, Input::Point(p)) => {
                 self.base = Some(p);
+                self.base_displacement = Some(s.first_point_as_displacement(p));
                 self.phase = StretchPhase::Second;
                 Ok(Step::Continue)
             }
@@ -416,7 +427,10 @@ impl Interactive for StretchM {
             (StretchPhase::Displacement, Input::Point(p)) => self.apply(s, p),
             (StretchPhase::Displacement, Input::Enter) => Ok(Step::Done),
             (StretchPhase::Second, Input::Point(p)) => self.apply(s, p - self.base.unwrap_or(p)),
-            (StretchPhase::Second, Input::Enter) => self.apply(s, self.base.unwrap_or(Vec2::ZERO)),
+            (StretchPhase::Second, Input::Enter) => {
+                let d = self.base_displacement.or(self.base).unwrap_or(Vec2::ZERO);
+                self.apply(s, d)
+            }
             _ => Ok(Step::Continue),
         }
     }

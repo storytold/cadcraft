@@ -329,6 +329,16 @@ pub fn ui_fonts() -> craft_ui::fonts::UiFonts<'static> {
     craft_ui::fonts::UiFonts::new(&I18N_SCRIPTS).craft_faces(craft_embedded_faces())
 }
 
+/// Registers the fetcher used by the web build's on-demand interface font stack
+/// (`served_faces`). Call before the first frame.
+#[cfg(target_arch = "wasm32")]
+pub fn set_font_fetcher(fetcher: std::sync::Arc<dyn craft_ui::fonts::FontFetcher>) {
+    let _ = WEB_FONT_FETCHER.set(fetcher);
+}
+
+#[cfg(target_arch = "wasm32")]
+static WEB_FONT_FETCHER: std::sync::OnceLock<std::sync::Arc<dyn craft_ui::fonts::FontFetcher>> = std::sync::OnceLock::new();
+
 fn craft_embedded_faces() -> &'static [craft_ui::fonts::EmbeddedFace] {
     static FACES: std::sync::OnceLock<Vec<craft_ui::fonts::EmbeddedFace>> = std::sync::OnceLock::new();
     FACES.get_or_init(|| {
@@ -336,9 +346,29 @@ fn craft_embedded_faces() -> &'static [craft_ui::fonts::EmbeddedFace] {
     })
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
+fn web_ui_fonts<'a>(
+    language: &str,
+    served: &'a [craft_fonts_build::ServedFace],
+    fetcher: Option<std::sync::Arc<dyn craft_ui::fonts::FontFetcher>>,
+) -> craft_ui::fonts::UiFonts<'a> {
+    let fonts = craft_ui::fonts::UiFonts::new(&craft_ui::fonts::I18nScripts)
+        .craft_faces(craft_embedded_faces())
+        .on_demand(std::sync::Arc::new(craft_ui::fonts::NoCandidates))
+        .served_faces(served)
+        .family(craft_ui::fonts::Family::monospace())
+        .ui_language(language);
+    match fetcher {
+        Some(fetcher) => fonts.fetcher(fetcher),
+        None => fonts,
+    }
+}
 /// Builds the font stack with the system UI face first in Proportional when available.
 /// Monospace keeps Hack first, followed by the same system face.
 fn build_font_stack(language: &str) -> craft_ui::fonts::Stack {
+    #[cfg(target_arch = "wasm32")]
+    let mut stack = web_ui_fonts(language, cadcraft_fonts::SERVED_FONTS, WEB_FONT_FETCHER.get().cloned()).stack();
+    #[cfg(not(target_arch = "wasm32"))]
     let mut stack = ui_fonts().ui_language(language).stack();
     let defaults = craft_ui::fonts::deflated_default_definitions();
     let proportional = craft_ui::fonts::FontRef::proportional();
@@ -1404,6 +1434,48 @@ mod tests {
                     }
                 }
             });
+        }
+    }
+
+    /// On-demand web UI fonts resolve Devanagari ("हिन्दी देवनागरी") and other Indic scripts
+    /// through `UiFonts::served_faces` without embedding them in the wasm binary.
+    #[test]
+    fn indic_text_resolves_via_served_faces() {
+        let served = |family: &'static str, scripts: &'static [&'static str], start: u32, end: u32| {
+            let coverage: &'static [u8] = Box::leak(craft_fonts_build::coverage::encode(&[(start, end)]).into_boxed_slice());
+            craft_fonts_build::ServedFace { family, style: "Regular", scripts, index: 0, url: "fonts/ui/test.ttf", size: 1, integrity: "", coverage }
+        };
+        let faces = [
+            served("Noto Sans Devanagari", &["Deva"], 0x0900, 0x097F),
+            served("Noto Sans Bengali", &["Beng"], 0x0980, 0x09FF),
+            served("Noto Sans Gurmukhi", &["Guru"], 0x0A00, 0x0A7F),
+            served("Noto Sans Gujarati", &["Gujr"], 0x0A80, 0x0AFF),
+            served("Noto Sans Oriya", &["Orya"], 0x0B00, 0x0B7F),
+            served("Noto Sans Telugu", &["Telu"], 0x0C00, 0x0C7F),
+            served("Noto Sans Kannada", &["Knda"], 0x0C80, 0x0CFF),
+            served("Noto Sans Malayalam", &["Mlym"], 0x0D00, 0x0D7F),
+        ];
+        let stack = super::web_ui_fonts("en", &faces, None).stack();
+        let prop = craft_ui::fonts::FontRef::proportional();
+        for c in "हिन्दी देवनागरी".chars().filter(|c| !c.is_whitespace()) {
+            let downloads = stack.downloads_for(&prop, c);
+            assert!(
+                downloads.iter().any(|f| f.family == "Noto Sans Devanagari"),
+                "Devanagari U+{:04X} did not resolve to Noto Sans Devanagari: {downloads:?}",
+                c as u32
+            );
+        }
+        for (sample, expected) in [
+            ('ব', "Noto Sans Bengali"),
+            ('ਪ', "Noto Sans Gurmukhi"),
+            ('ગ', "Noto Sans Gujarati"),
+            ('ଓ', "Noto Sans Oriya"),
+            ('త', "Noto Sans Telugu"),
+            ('ಕ', "Noto Sans Kannada"),
+            ('മ', "Noto Sans Malayalam"),
+        ] {
+            let downloads = stack.downloads_for(&prop, sample);
+            assert!(downloads.iter().any(|f| f.family == expected), "Indic U+{:04X} did not resolve to {expected}: {downloads:?}", sample as u32);
         }
     }
 }

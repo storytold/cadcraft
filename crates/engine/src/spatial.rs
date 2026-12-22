@@ -99,6 +99,9 @@ pub struct SpatialIndex {
     /// TEXTSIZE and the text styles: MTEXT broadphase and height-less text depend on them.
     text_size: u64,
     text_styles: Vec<TextStyle>,
+    // Why: MTEXT broadphase bounds depend on loaded outline/SHX fonts and fallback tables;
+    // invalidate cached chunks whenever the global font revision changes.
+    fonts: [u64; 3],
     /// (draw index of the chunk's first entity, chunk), in draw order.
     chunks: Vec<(u32, Arc<ChunkIx>)>,
     /// Chunk serial → draw offset.
@@ -190,6 +193,7 @@ impl SpatialIndex {
             hidden_layers: hidden_layers(d).map(str::to_owned).collect(),
             text_size: d.header.f64("TEXTSIZE", 2.5).to_bits(),
             text_styles: d.text_styles.to_vec(),
+            fonts: cadcraft_fonts::ttf::revision(),
             chunks,
             offsets,
             tree,
@@ -208,6 +212,7 @@ impl SpatialIndex {
             && self.hidden_layers.iter().map(String::as_str).eq(hidden_layers(d))
             && self.text_size == d.header.f64("TEXTSIZE", 2.5).to_bits()
             && self.text_styles == *d.text_styles
+            && self.fonts == cadcraft_fonts::ttf::revision()
     }
 
     fn matches(&self, d: &Drawing, store: &EntityStore) -> bool {
@@ -944,5 +949,39 @@ mod tests {
             }
             prev = inc;
         }
+    }
+
+    #[test]
+    fn font_revision_invalidates_spatial_index() {
+        let mut d = drawing(1, MIN_INDEXED);
+        d.add(
+            &Space::Model,
+            Common::default(),
+            EntityKind::MText(cadcraft_doc::MText {
+                insert: v3(10.0, 10.0),
+                height: 2.5,
+                width: 0.0,
+                attach: 1,
+                contents: "HELLO".into(),
+                style: "Standard".into(),
+                rotation: 0.0,
+                line_spacing: 1.0,
+                line_spacing_exact: false,
+                columns: None,
+                background: None,
+            }),
+        )
+        .unwrap();
+        let ix = SpatialIndex::build(&d, &d.model);
+        assert!(ix.matches(&d, &d.model));
+
+        cadcraft_fonts::ttf::register("spatial-index-font-rev-test.ttf", Vec::new());
+        assert!(!ix.matches(&d, &d.model), "registering a font must invalidate SpatialIndex");
+
+        let rebuilt = SpatialIndex::build_from(&d, &d.model, Some(&ix));
+        let fresh = SpatialIndex::build(&d, &d.model);
+        let last = u32::try_from(MIN_INDEXED).unwrap();
+        assert!(rebuilt.matches(&d, &d.model));
+        assert_eq!(rebuilt.bounds(last), fresh.bounds(last));
     }
 }

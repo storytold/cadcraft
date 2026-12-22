@@ -1,4 +1,4 @@
-use super::{DocState, Drawing, EngineError, Result, Session, Space, Value, Vec2, View, cmd};
+use super::{DocState, Drawing, EngineError, Result, Session, Space, Value, View, cmd};
 
 impl Session {
     /// Append a new untitled drawing (`DrawingN`, metric or imperial default view), end a running command, make it active, bump the document epoch and return its index.
@@ -6,7 +6,7 @@ impl Session {
         self.untitled_counter += 1;
         let d = if metric { Drawing::new_metric() } else { Drawing::new_imperial() };
         let mut st = DocState::new(d, &format!("Drawing{}", self.untitled_counter), None);
-        st.set_view_quiet(if metric { View { center: Vec2::new(210.0, 148.5), height: 297.0, twist: 0.0 } } else { View::default() });
+        st.set_view_quiet(crate::view::start_view(metric));
         self.end_running();
         self.docs.push(st);
         self.active = self.docs.len() - 1;
@@ -21,7 +21,7 @@ impl Session {
     /// turned by that twist, and the command line says so (#3812).
     pub fn open_drawing(&mut self, d: Drawing, title: &str, path: Option<String>) -> usize {
         let i = self.open_drawing_unsaid(d, title, path);
-        if self.docs[i].open_fit_refused {
+        if self.docs[i].view_refused() {
             self.echo(crate::view::OPEN_TOO_LARGE);
         }
         i
@@ -49,11 +49,26 @@ impl Session {
             too_large = !ext.is_empty();
             st.set_view_quiet(View { twist, ..st.view() });
         }
+        // Each layout opens on the part of its sheet it was saved showing (its own paper-space
+        // viewport); without one, its first switch fits it as before.
+        let sheets: Vec<(Space, View)> =
+            st.doc.layouts.iter().filter_map(|l| Some((Space::Paper(l.name.clone()), crate::view::sheet_view(l)?))).collect();
+        st.views.extend(sheets);
+        // A drawing saved on a layout tab (`$TILEMODE` 0) opens on it: the current one is the
+        // layout of `*Paper_Space`, the first tab when none is marked.
+        let current_layout = (st.doc.header.i64("TILEMODE", 1) == 0).then(|| st.doc.paper_space_layouts().first().map(|l| l.name.clone())).flatten();
         st.open_fit_refused = too_large;
         self.end_running();
         self.docs.push(st);
         self.active = self.docs.len() - 1;
         self.bump_doc_epoch();
+        if let Some(name) = current_layout
+            && let Some(set) = cmd::find_command("layout.set")
+        {
+            // The command fits a layout that has no view yet. It can only fail for a missing
+            // layout, and the name is one of the drawing's.
+            let _ = (set.run)(self, &serde_json::json!({ "name": name }));
+        }
         self.active
     }
 
