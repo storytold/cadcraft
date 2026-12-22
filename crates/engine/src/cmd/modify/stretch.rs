@@ -28,11 +28,12 @@ impl StretchArea {
 /// the multiline's scale, so a small area around a vertex alone would miss them.
 fn add_mline_vertex_hits(s: &Session, area: &StretchArea, hs: &mut Vec<Handle>) {
     let Some(d) = s.try_doc() else { return };
-    let Some(store) = d.space(&s.space()) else { return };
+    let space = s.space();
+    let Some(store) = d.space(&space) else { return };
     let frozen = s.viewport_frozen();
     for e in store.iter() {
         if let EntityKind::MLine(m) = &e.kind
-            && crate::select::selectable(d, e, frozen)
+            && crate::select::selectable(d, &space, e, frozen)
             && !hs.contains(&e.handle)
             && m.vertices.iter().any(|v| area.contains(v.p.xy()))
         {
@@ -316,7 +317,8 @@ impl StretchM {
             Input::Text(t) | Input::Keyword(t) => {
                 self.corner = None;
                 let d = s.doc()?;
-                let store = d.space(&s.space());
+                let space = s.space();
+                let store = d.space(&space);
                 let frozen = s.viewport_frozen();
                 let word = t.trim().to_ascii_lowercase();
                 // `_C`, `_L`: the English name, as scripts write it.
@@ -335,9 +337,11 @@ impl StretchM {
                         None
                     }
                     "all" => Some(
-                        store.map(|st| st.iter().filter(|e| crate::select::selectable(d, e, frozen)).map(|e| e.handle).collect()).unwrap_or_default(),
+                        store
+                            .map(|st| st.iter().filter(|e| crate::select::selectable(d, &space, e, frozen)).map(|e| e.handle).collect())
+                            .unwrap_or_default(),
                     ),
-                    "l" | "last" => Some(store.and_then(|st| crate::select::last_in(st, frozen)).map(|h| vec![h]).unwrap_or_default()),
+                    "l" | "last" => Some(store.and_then(|st| crate::select::last_in(st, &space, frozen)).map(|h| vec![h]).unwrap_or_default()),
                     "p" | "previous" => {
                         let st = s.state()?;
                         Some(st.drawn_in_viewport(&st.previous_selection))
