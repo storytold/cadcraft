@@ -585,10 +585,11 @@ pub fn show(app: &mut crate::CadApp, ui: &mut egui::Ui) {
     let specs = std::mem::take(&mut app.dock.specs);
     let raise = app.dock.raise.take();
     // AutoCAD's palettes dock only in the left and right dock columns: a window edge without a dock makes one, and
-    // neither the drawing nor the top and bottom edges take a drop. Floating title bars only move windows. Each
-    // closable tab has its close button.
+    // neither the drawing nor the top and bottom edges take a drop. A floating palette dragged by its title bar
+    // docks too, as in AutoCAD (#3021); Ctrl/Cmd held at the release keeps it floating. Each closable tab has its close
+    // button.
     let config =
-        DockConfig::default().side_edge_zones(false).new_dock_zones(true).drop_edges(DockSides::NONE).title_bar_docks(false).tab_close_buttons(true);
+        DockConfig::default().side_edge_zones(false).new_dock_zones(true).drop_edges(DockSides::NONE).title_bar_docks(true).tab_close_buttons(true);
     let (output, focused_windows) = {
         let mut panels = Panels { app: &mut *app, focused_windows: Vec::new() };
         let mut area = DockArea::new("Panels", Bind::given(shown), &specs, &mut panels, config);
