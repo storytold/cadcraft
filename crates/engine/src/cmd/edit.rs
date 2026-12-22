@@ -131,6 +131,22 @@ fn run_undo(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(why) = s.undo_barrier_before_cancel()? {
             return Err(EngineError::Other(why));
         }
+    } else if mode == UndoMode::Back {
+        let st = s.state()?;
+        let has_mark = st.undo_marks() > 0;
+        let confirm = on_param(p, "confirm").unwrap_or(true);
+        let at_mark = has_mark && st.undo_ctl.marks.iter().copied().rfind(|m| *m <= st.undo.len()) == Some(st.undo.len());
+        // UNDO Back always ends a running command (and can abort a paused LISP routine with
+        // `*error*` side effects) before deciding what to undo, so guard that cancellation even
+        // when there is nothing to roll back. At a mark with no running command (a LISP routine
+        // waiting by itself is not cancelled) nothing is undone or cancelled: no need to refuse.
+        let may_cancel = s.running.is_some() || s.suspended.is_some();
+        let will_undo = !at_mark && (has_mark || confirm);
+        if (may_cancel || will_undo)
+            && let Some(why) = s.undo_barrier_before_cancel()?
+        {
+            return Err(EngineError::Other(why));
+        }
     }
     s.end_running_command()?;
     match mode {

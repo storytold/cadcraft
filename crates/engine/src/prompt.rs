@@ -490,6 +490,11 @@ pub trait Interactive: Send {
     fn array_pick_center(&mut self) -> bool {
         false
     }
+    /// The layout viewport handle whose view twist this command edits and records on exit
+    /// (DVIEW), if any.
+    fn viewport_edit_target(&self) -> Option<cadcraft_doc::Handle> {
+        None
+    }
 }
 
 /// See [`Interactive::display_only`]: the only things drawn in the current view while a command

@@ -112,22 +112,22 @@ pub(super) fn set_twist(s: &mut Session, target: Target, twist: f64) -> Result<(
     Ok(())
 }
 
-/// Whether ending a running `id` command would record a layout viewport twist edit
-/// ([`record_viewport_edit`]), even though `dview` is marked `.noundo()`.
-pub(crate) fn will_record_viewport_edit(s: &Session, id: &str, before: &Arc<cadcraft_doc::Drawing>) -> bool {
-    if s.lisp_groups_undo() || !crate::find_command(id).is_some_and(|c| c.id == "dview") {
+/// Whether ending `run` would record a layout viewport twist edit ([`record_viewport_edit`]),
+/// even though `dview` is marked `.noundo()`.
+pub(crate) fn will_record_viewport_edit(s: &Session, run: &crate::Running) -> bool {
+    if s.lisp_groups_undo() || crate::find_command(&run.id).is_none_or(|c| c.id != "dview") {
         return false;
     }
+    let Some(h) = run.machine.viewport_edit_target() else { return false };
     let Ok(st) = s.state() else { return false };
-    if Arc::ptr_eq(before, &st.doc) {
+    if Arc::ptr_eq(&run.before, &st.doc) {
         return false;
     }
-    let Some((h, vp)) = st.active_viewport() else { return false };
-    let old = before.entity(h).and_then(|e| match &e.kind {
+    let old = run.before.entity(h).and_then(|e| match &e.kind {
         EntityKind::Viewport(v) => Some(v.view_twist()),
         _ => None,
     });
-    old != Some(vp.view_twist())
+    old != viewport_twist(s, h)
 }
 
 /// Record a layout viewport's twist change as one undo step, `before` being the drawing (and
@@ -281,6 +281,12 @@ impl DviewM {
 impl Interactive for DviewM {
     fn name(&self) -> &'static str {
         "DVIEW"
+    }
+    fn viewport_edit_target(&self) -> Option<Handle> {
+        match self.target {
+            Some(Target::Viewport(h)) => Some(h),
+            _ => None,
+        }
     }
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
         self.target = Some(target(s)?);

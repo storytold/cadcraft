@@ -190,8 +190,7 @@ impl Session {
         // Check if cancelling the running interactive command (with any suspended outer command)
         // will record an undo step; if so, that snapshot is what `undo` will take back.
         if let Some(outer) = self.suspended.as_ref().or(self.running.as_ref()) {
-            let undoable =
-                !find_command(&outer.id).is_some_and(|c| !c.undoable) || cmd::view::dview::will_record_viewport_edit(self, &outer.id, &outer.before);
+            let undoable = find_command(&outer.id).is_none_or(|c| c.undoable) || cmd::view::dview::will_record_viewport_edit(self, outer);
             if undoable && !Arc::ptr_eq(&outer.before, &st.doc) && st.undo_ctl.control != crate::undoctl::Control::None {
                 return Ok(cmd::blocks::refedit::undo_barrier(&st.doc, &outer.before));
             }
@@ -638,5 +637,124 @@ mod tests {
         // A second undo hits the REFCLOSE Save barrier.
         let err = s.undo().unwrap_err().to_string();
         assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+    }
+
+    #[test]
+    fn undo_back_refused_by_refclose_barrier_keeps_paused_routine_without_error_side_effects() {
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.lisp_eval(r#"(defun *error* (msg) (command "LINE" "0,5" "10,5" ""))"#, false, true, Vec::new()).unwrap();
+        push_refclose_save_barrier(&mut s);
+        let entities_before = s.doc().unwrap().model.len();
+        s.lisp_eval(r#"(command "COPY" "L" "" pause)"#, false, false, Vec::new()).unwrap();
+        assert!(s.running.is_some() && s.lisp_running());
+
+        let err = s.execute("undo", &json!({ "mode": "back" })).unwrap_err().to_string();
+        assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+        assert!(s.running.is_some(), "refused UNDO Back must keep COPY waiting");
+        assert!(s.lisp_running(), "refused UNDO Back must not abort the paused LISP routine");
+        assert_eq!(s.doc().unwrap().model.len(), entities_before, "refused UNDO Back must not run *error* side effects");
+    }
+
+    #[test]
+    fn undo_back_without_mark_or_confirm_still_guards_cancellation_at_barrier() {
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.lisp_eval(r#"(defun *error* (msg) (command "LINE" "0,5" "10,5" ""))"#, false, true, Vec::new()).unwrap();
+        push_refclose_save_barrier(&mut s);
+        let entities_before = s.doc().unwrap().model.len();
+        s.lisp_eval(r#"(command "COPY" "L" "" pause)"#, false, false, Vec::new()).unwrap();
+        assert!(s.running.is_some() && s.lisp_running());
+
+        let err = s.execute("undo", &json!({ "mode": "back", "confirm": false })).unwrap_err().to_string();
+        assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+        assert!(s.running.is_some(), "refused UNDO Back must keep COPY waiting");
+        assert!(s.lisp_running(), "refused UNDO Back must not abort the paused LISP routine");
+        assert_eq!(s.doc().unwrap().model.len(), entities_before, "refused UNDO Back must not run *error* side effects");
+    }
+
+    #[test]
+    fn undo_back_at_mark_leaves_waiting_lisp_routine_but_guards_running_command() {
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        push_refclose_save_barrier(&mut s);
+        s.execute("undo", &json!({ "mode": "mark" })).unwrap();
+        s.cmdline("(getpoint \"Pick: \")").unwrap();
+        assert!(s.lisp_running() && s.running.is_none());
+        let before = s.doc().unwrap().clone();
+        let r = s.execute("undo", &json!({ "mode": "back" })).unwrap();
+        assert_eq!(r["message"], "Back at the mark");
+        assert_eq!(s.doc().unwrap(), &before);
+        assert!(s.lisp_running(), "UNDO Back at the mark must leave the waiting routine alone");
+
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        push_refclose_save_barrier(&mut s);
+        s.execute("undo", &json!({ "mode": "mark" })).unwrap();
+        start_copy_at_base_point(&mut s);
+        let err = s.execute("undo", &json!({ "mode": "back" })).unwrap_err().to_string();
+        assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+        assert!(s.running.is_some(), "refused UNDO Back at a mark must keep COPY waiting");
+    }
+
+    #[test]
+    fn undo_after_refclose_barrier_with_transparent_zoom_over_twisted_dview() {
+        let mut s = Session::new();
+        s.viewport_px = (1200.0, 800.0);
+        s.execute("line", &json!({ "points": [[0, 0], [100, 50]] })).unwrap();
+        s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+        let r = s.execute("mview", &json!({ "p1": [20, 20], "p2": [220, 120] })).unwrap();
+        let vp_h = cadcraft_doc::Handle::parse_hex(r["viewports"][0].as_str().unwrap()).unwrap();
+        s.execute("mspace", &json!({ "handle": vp_h.hex() })).unwrap();
+        push_refclose_save_barrier(&mut s);
+
+        let twist = |s: &Session| match &s.doc().unwrap().entity(vp_h).unwrap().kind {
+            cadcraft_doc::EntityKind::Viewport(v) => v.view_twist(),
+            _ => panic!("expected viewport"),
+        };
+
+        s.cmdline("dview").unwrap();
+        s.cmdline("").unwrap();
+        s.cmdline("tw").unwrap();
+        s.cmdline("30").unwrap();
+        s.cmdline("'zoom").unwrap();
+        assert!(s.running.is_some() && s.suspended.is_some());
+        assert!((twist(&s).to_degrees() - 30.0).abs() < 1e-9);
+
+        assert!(s.undo().unwrap().is_some());
+        assert!(s.running.is_none() && s.suspended.is_none());
+        assert!(twist(&s).abs() < 1e-9, "undo must cancel 'ZOOM + DVIEW and revert the viewport twist");
+
+        let err = s.undo().unwrap_err().to_string();
+        assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+    }
+
+    #[test]
+    fn will_record_viewport_edit_tracks_dview_captured_target_handle() {
+        let mut s = Session::new();
+        s.viewport_px = (1200.0, 800.0);
+        s.execute("line", &json!({ "points": [[0, 0], [100, 50]] })).unwrap();
+        s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+        let r1 = s.execute("mview", &json!({ "p1": [20, 20], "p2": [100, 120] })).unwrap();
+        let r2 = s.execute("mview", &json!({ "p1": [120, 20], "p2": [220, 120] })).unwrap();
+        let vp1 = cadcraft_doc::Handle::parse_hex(r1["viewports"][0].as_str().unwrap()).unwrap();
+        let vp2 = cadcraft_doc::Handle::parse_hex(r2["viewports"][0].as_str().unwrap()).unwrap();
+        s.execute("mspace", &json!({ "handle": vp1.hex() })).unwrap();
+        push_refclose_save_barrier(&mut s);
+
+        s.cmdline("dview").unwrap();
+        s.cmdline("").unwrap();
+        s.cmdline("tw").unwrap();
+        s.cmdline("30").unwrap();
+        // Switch the active viewport to vp2 while DVIEW stays open targeting vp1.
+        s.state_mut().unwrap().mspace = Some(vp2);
+
+        assert!(s.undo().unwrap().is_some(), "DVIEW still records vp1's twist even after active viewport changed");
+        assert!(s.running.is_none());
+        let vp1_twist = match &s.doc().unwrap().entity(vp1).unwrap().kind {
+            cadcraft_doc::EntityKind::Viewport(v) => v.view_twist(),
+            _ => panic!("expected viewport"),
+        };
+        assert!(vp1_twist.abs() < 1e-9);
     }
 }
