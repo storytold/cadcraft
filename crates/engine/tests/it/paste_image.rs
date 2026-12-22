@@ -120,6 +120,38 @@ fn bytes_that_are_not_a_png_that_reads_are_refused_and_add_nothing() {
     assert!(frames(&s).is_empty());
 }
 
+/// A PASTEIMAGE that is refused while a routine owns the drawing is not remembered: Enter
+/// repeats the last picture the paste actually started with.
+#[test]
+fn a_refused_paste_image_leaves_the_last_picture_for_enter() {
+    hooks();
+    let mut s = Session::new();
+    let accepted = png_sized(4, 2);
+    let refused = png_sized(6, 3);
+    s.start_paste_image(&accepted).unwrap();
+    s.input(Input::Point(Vec2::new(0.0, 0.0))).unwrap();
+    assert!(s.running.is_none());
+    s.cmdline(r#"(progn (setq i 0) (while (< i 600000) (setq i (1+ i))))"#).unwrap();
+    assert!(s.lisp_busy(), "the routine gave the interface a frame");
+    let err = s.start_paste_image(&refused).unwrap_err();
+    assert!(err.to_string().contains("busy"), "{err}");
+    for _ in 0..100 {
+        if !s.lisp_running() {
+            break;
+        }
+        s.lisp_tick();
+    }
+    assert!(!s.lisp_running(), "the routine finished");
+    s.input(Input::Enter).unwrap();
+    assert_eq!(s.running.as_ref().map(|r| r.id.as_str()), Some("pasteimage"), "Enter repeats PASTEIMAGE");
+    s.input(Input::Point(Vec2::new(30.0, 0.0))).unwrap();
+    let all = frames(&s);
+    assert_eq!(all.len(), 2, "the repeated paste added a second picture");
+    let second = ole_key(&all[1].tags).expect("second object key");
+    let shown = s.doc().unwrap().rasters.get_ole(second).expect("second picture raster");
+    assert_eq!((shown.width(), shown.height()), (4, 2), "Enter repeated the last accepted picture, not the refused one");
+}
+
 #[test]
 fn enter_after_a_paste_asks_for_another_point_with_the_same_picture() {
     hooks();

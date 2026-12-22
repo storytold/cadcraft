@@ -67,6 +67,55 @@ impl ControlRequest {
     pub fn begin(&self) -> bool {
         self.state.compare_exchange(QUEUED, STARTED, Ordering::AcqRel, Ordering::Acquire).is_ok()
     }
+
+    /// Whether the transport gave up on the request before the app started it. A held request
+    /// whose client timed out or dropped it can be pruned without a reply.
+    pub(crate) fn cancelled(&self) -> bool {
+        self.state.load(Ordering::Acquire) == CANCELLED
+    }
+}
+
+/// Most drawing commands held while a LISP routine owns the drawing. Both transports admit 64
+/// requests at once: the desktop control server's queue and the web page API's in-flight calls.
+pub(crate) const MAX_DEFERRED: usize = 64;
+
+/// Most request bytes held while a LISP routine owns the drawing. It is the desktop control
+/// server's 512 MiB total request-line budget, and the web page API's 64-call in-flight limit
+/// supplies the same count; both transports share this one held queue and its bounds.
+pub(crate) const MAX_DEFERRED_BYTES: usize = 512 * 1024 * 1024;
+
+/// The encoded size of the method and arguments, or `None` past the available queue budget.
+/// Count directly so a held file import does not allocate a second copy of its parameters.
+pub(crate) fn request_bytes(req: &ControlRequest, budget: usize) -> Option<usize> {
+    use std::io::{self, Write};
+
+    struct Remaining(usize);
+    impl Write for Remaining {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 = self.0.checked_sub(bytes.len()).ok_or(io::ErrorKind::WriteZero)?;
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut remaining = Remaining(budget.checked_sub(req.method.len())?);
+    serde_json::to_writer(&mut remaining, &req.params).ok()?;
+    Some(budget - remaining.0)
+}
+
+#[cfg(test)]
+#[test]
+fn review_request_bytes_counts_json_escaping_within_the_budget() {
+    let params = json!({"note": "quote \" and newline \n and Ω"});
+    let (req, _reply) = ControlRequest::new("engine.execute", params);
+    let expected = req.method.len() + serde_json::to_vec(&req.params).unwrap().len();
+    assert_eq!(request_bytes(&req, expected), Some(expected));
+    assert_eq!(request_bytes(&req, expected + 5), Some(expected));
+    assert_eq!(request_bytes(&req, expected - 1), None);
+    assert_eq!(request_bytes(&req, req.method.len() - 1), None);
 }
 
 /// The transport's side of a [`ControlRequest`]: waits for the reply.
@@ -117,6 +166,55 @@ impl Drop for PendingReply {
 pub enum Outcome {
     Done(Value),
     Screenshot { path: Option<String> },
+}
+
+/// The command a control request runs: the first of `command` and `id` that is a string, exactly
+/// as [`handle_request`] dispatches it. A value of the other key that is not a string (an absent
+/// one, or `null`) does not hide the other, so admission and dispatch always name the same
+/// command.
+pub(crate) fn request_command(params: &Value) -> Option<&str> {
+    ["command", "id"].iter().find_map(|key| params.get(*key).and_then(Value::as_str))
+}
+
+/// The command a control request would run, when it would change the drawing (or the steps U
+/// takes) and so must not run while a LISP routine owns it, with whether it may take its own undo
+/// step at a clean keyword wait ([`cadcraft_engine::Session::lisp_takes_its_own_step`]). `None`
+/// for requests that do not run a drawing command, and for one that changes nothing now: the
+/// engine's own classification ([`cadcraft_engine::CommandSpec::changes_drawing`]), read against
+/// the drawing as it is and with the request's own parameters. A view command counts only while
+/// an unlocked layout viewport keeps the view in the drawing, and ZOOM's Previous only while it
+/// would put back a twist the Model tab keeps in the drawing.
+pub(crate) fn drawing_command(session: &cadcraft_engine::Session, req: &ControlRequest) -> Option<(&'static cadcraft_engine::CommandSpec, bool)> {
+    match req.method.as_str() {
+        "engine.execute" | "command" => {
+            let spec = cadcraft_engine::cmd::find_command(request_command(&req.params)?)?;
+            // The command runs with the request's nested `params` (`handle_request` runs it with
+            // `{}` when they are absent or null, which no command's modes read differently), so the
+            // classification reads what it will be asked for: ZOOM's mode is one of them.
+            let empty = Value::Null;
+            let params = req.params.get("params").filter(|p| !p.is_null()).unwrap_or(&empty);
+            if spec.changes_drawing(session, params) { Some((spec, session.lisp_takes_its_own_step(spec))) } else { None }
+        }
+        _ => None,
+    }
+}
+
+/// A reply for a request that did not run and cannot have changed the drawing: the transport may
+/// retry it safely. Mirrors [`PendingReply::wait`]'s `not-run` timeout state.
+pub(crate) fn not_run(message: impl std::fmt::Display) -> Value {
+    json!({"ok": false, "error": message.to_string(), "state": "not-run"})
+}
+
+/// The reply for a drawing command a routine's own input prompt blocks, or one behind a held
+/// command when it cannot be held itself: no tokens were fed to the prompt and nothing changed,
+/// so a later retry is safe.
+pub(crate) fn busy_reply(command: &str) -> Value {
+    not_run(format!("`{command}` is busy: a LISP routine waits for input; finish or cancel it first"))
+}
+
+/// The reply when the bounded held-command queue has no room: nothing ran, so a retry is safe.
+pub(crate) fn full_reply(command: &str) -> Value {
+    not_run(format!("`{command}` did not run: {MAX_DEFERRED} drawing commands are already waiting for a LISP routine"))
 }
 
 #[derive(Clone)]
@@ -340,7 +438,7 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
     let f = |k: &str| p.get(k).and_then(Value::as_f64);
     match req.method.as_str() {
         "engine.execute" | "command" => {
-            let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
+            let Some(id) = request_command(p) else { return err("missing `command`") };
             let params = p.get("params").cloned().unwrap_or(json!({}));
             let params = if params.is_null() { json!({}) } else { params };
             wrap(app.run(id, params))

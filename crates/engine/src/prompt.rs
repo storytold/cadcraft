@@ -319,6 +319,11 @@ impl Prompt {
         self.match_latin_keyword(&tl)
     }
 
+    /// Match a typed keyword, including the underscore for its English name.
+    pub(crate) fn match_typed_keyword(&self, text: &str) -> Option<String> {
+        self.match_keyword(text).or_else(|| text.strip_prefix('_').and_then(|word| self.match_keyword(word)))
+    }
+
     /// [`Prompt::match_keyword`] for text in ASCII lower case: as typed, or read as Latin keys.
     fn match_latin_keyword(&self, tl: &str) -> Option<String> {
         let keys = self.keywords.iter().map(|k| {

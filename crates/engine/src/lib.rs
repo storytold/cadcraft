@@ -114,6 +114,8 @@ pub struct Session {
     /// Monotonic count of changes to the open drawings and the active one. A screenshot queued
     /// across a switch is rejected even when a later switch returns to the same drawing.
     pub doc_epoch: u64,
+    active_doc_uid: Option<u64>,
+    active_doc_epoch: u64,
     /// How many REFEDIT edits were started in this session ([`cmd::blocks::refedit`]). Kept here,
     /// not in a drawing, so undo can't roll it back and give an edit's number out again.
     pub(crate) refedit_instances: u64,
@@ -128,6 +130,10 @@ pub struct Session {
     /// with, so a scripted or LISP-started INSERT never opens a dialog, even when the user then
     /// answers its prompts by hand.
     command_origin: Origin,
+    /// The routine whose own input started the command running now, by its number
+    /// ([`Session::lisp_routine`]); None when a person or a script started it. A script's command
+    /// is [`Origin::Program`] too, so the origin alone does not tell the routine's own command.
+    command_routine: Option<u64>,
     /// The last command that ended by itself, not cancelled: its number in `commands_started`, and
     /// whether it took new handles (it added to the drawing, and nothing took that back).
     pub last_finished: Option<(u64, bool)>,
@@ -264,12 +270,15 @@ impl Session {
             docs: Vec::new(),
             active: 0,
             doc_epoch: 0,
+            active_doc_uid: None,
+            active_doc_epoch: 0,
             refedit_instances: 0,
             settings: Settings::default(),
             running: None,
             commands_started: 0,
             inputs: 0,
             command_origin: Origin::Person,
+            command_routine: None,
             last_finished: None,
             in_script: false,
             program_input: false,
