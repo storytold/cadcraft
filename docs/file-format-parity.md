@@ -188,6 +188,8 @@ replaces them. Undo and redo restore the corresponding links and warnings.
 
 When REFCLOSE saves an edited xref, it counts each surviving dimension
 that loses editable or retained links once. Erased dimensions do not count.
+If a retained pick no longer fits its source, REFCLOSE gives the same
+“not updated” warning as SAVE and keeps that link out of the loss count.
 
 WBLOCK and -WBLOCK exports of selected objects or a named block omit the
 retained records. The lost-link warning counts each affected dimension

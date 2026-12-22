@@ -1332,12 +1332,16 @@ pub fn dimassoc_warning(d: &Drawing, path: impl AsRef<std::path::Path>) -> Optio
     let (lost, stale) = d.committed().dimassoc_issues(true);
     let mut notes = Vec::new();
     notes.extend(dimassoc_loss_warning(lost.len()));
-    if stale == 1 {
-        notes.push("1 dimension was not updated after its source changed (DIMASSOC). The imported link was kept.".into());
-    } else if stale > 1 {
-        notes.push(format!("{stale} dimensions were not updated after their sources changed (DIMASSOC). The imported links were kept."));
-    }
+    notes.extend(dimassoc_stale_warning(stale));
     (!notes.is_empty()).then(|| notes.join(" "))
+}
+
+pub(super) fn dimassoc_stale_warning(stale: usize) -> Option<String> {
+    match stale {
+        0 => None,
+        1 => Some("1 dimension was not updated after its source changed (DIMASSOC). The imported link was kept.".into()),
+        _ => Some(format!("{stale} dimensions were not updated after their sources changed (DIMASSOC). The imported links were kept.")),
+    }
 }
 
 pub(super) fn dimassoc_loss_warning(lost: usize) -> Option<String> {

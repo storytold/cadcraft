@@ -64,7 +64,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(RefsetM::default()))),
         CommandSpec::new("refclose", "Save Reference Edits", run_refclose)
             .menu(&["Tools", "Xref and Block In-place Editing", "Save Reference Edits"])
-            .params("{option?: \"save\"|\"discard\" | save?: bool (default true)} → {block, saved, objects, file? (an xref's source drawing written), backup? (its previous file, as SAVE names it; null when none was kept), notSaved?: {type: count} (what the file couldn't keep, also echoed)}")
+            .params("{option?: \"save\"|\"discard\" | save?: bool (default true)} → {block, saved, objects, file? (an xref's source drawing written), backup? (its previous file, as SAVE names it; null when none was kept), warnings?: [string] (also echoed), notSaved?: {type: count} (what the file couldn't keep, also echoed)}")
             .enabled(editing)
             .interactive(|_| Ok(Box::new(RefcloseM))),
     ]
@@ -645,6 +645,9 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
             ));
             not_saved.insert("dimension associations".into(), w.associations);
         }
+        if let Some(msg) = crate::cmd::file::dimassoc_stale_warning(w.stale) {
+            crate::cmd::file::report_notes(s, &mut out, vec![msg]);
+        }
         if !not_saved.is_empty() {
             out["notSaved"] = json!(not_saved);
         }
@@ -654,12 +657,13 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
 
 /// What writing an xref back did: the backup it kept, the version it was written at, what the
 /// file couldn't keep ([`crate::cmd::file::lost_writing`]), and how many dimensions were written
-/// without their associations ([`put_edit`]).
+/// without their associations or kept with stale picks ([`put_edit`]).
 struct Written {
     backup: Option<String>,
     version: Version,
     lost: std::collections::BTreeMap<String, usize>,
     associations: usize,
+    stale: usize,
 }
 
 /// Replace the block's objects by the working set (and move the drawing objects added to it
@@ -726,7 +730,7 @@ fn write_back(nd: &Drawing, r: &RefEdit, x: &XrefSource) -> Result<Written> {
     let (mut src, read_as, _) = load::read_file(file).map_err(|e| bad("refclose", format!("{}: {e}", file.display())))?;
     // What is written over is what was just read, and that is the file the edit began with.
     unchanged(file, x, read_as)?;
-    let dropped = put_edit(nd, r, x, &mut src)?;
+    let (associations, stale) = put_edit(nd, r, x, &mut src)?;
     // The xref is loaded again from the file: one it could no longer load is not written.
     let objects = load::object_count(&src);
     if objects > load::MAX_XREF_OBJECTS {
@@ -757,7 +761,7 @@ fn write_back(nd: &Drawing, r: &RefEdit, x: &XrefSource) -> Result<Written> {
     // can't close it.)
     unchanged(file, x, load::stamp(file))?;
     let backup = replace_file(file, real, &bytes).map_err(|e| bad("refclose", e))?;
-    Ok(Written { backup, version: as_version, lost, associations: dropped })
+    Ok(Written { backup, version: as_version, lost, associations, stale })
 }
 
 /// Refuse when `now` (the xref's file as it is, or as just read) is not the file the edit began
@@ -777,8 +781,8 @@ fn unchanged(file: &std::path::Path, x: &XrefSource, now: Option<load::Stamp>) -
 /// dimensions written lose associations: those of the file's own dimensions (loading the xref
 /// dropped them; a dimension erased during the edit isn't written, so it doesn't count) and those
 /// of a dimension attached to objects of the host (drawn during the edit), whose handles mean
-/// nothing in the xref's file.
-fn put_edit(nd: &Drawing, r: &RefEdit, x: &XrefSource, src: &mut Drawing) -> Result<usize> {
+/// nothing in the xref's file. The second count is for retained links that no longer fit.
+fn put_edit(nd: &Drawing, r: &RefEdit, x: &XrefSource, src: &mut Drawing) -> Result<(usize, usize)> {
     let file = std::path::Path::new(&x.file);
     let blk = nd.block(&r.block).ok_or_else(|| bad("refclose", format!("block \"{}\" is gone", r.block)))?;
     let prefix = format!("{}|", x.xref);
@@ -828,8 +832,9 @@ fn put_edit(nd: &Drawing, r: &RefEdit, x: &XrefSource, src: &mut Drawing) -> Res
     }
     // Check retained paths against the replacement store. A surviving
     // dimension can lose both kinds of link, but still counts only once.
-    dropped.extend(src.lost_dimassocs());
-    Ok(dropped.len())
+    let (lost, stale) = src.dimassoc_issues(true);
+    dropped.extend(lost);
+    Ok((dropped.len(), stale))
 }
 
 /// Refuse a save when `file` no longer leads to `real` (the file the edit began with), or `real`
