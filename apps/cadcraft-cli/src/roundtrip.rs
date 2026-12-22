@@ -45,7 +45,7 @@ pub(crate) enum RoundtripError {
 /// folder it could be taken for. This is for a folder that is created (`--out`), and for the
 /// containment check; the file a baseline is written to is `write_target`, which the file system
 /// itself resolves.
-fn resolved(p: &std::path::Path) -> Result<std::path::PathBuf, &'static str> {
+pub(crate) fn resolved(p: &std::path::Path) -> Result<std::path::PathBuf, &'static str> {
     let mut hops_left = LINK_HOPS;
     resolved_through(p, &mut hops_left)
 }

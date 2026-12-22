@@ -2266,3 +2266,6 @@ menu	View	Görünüm
 	{count} more types	{count} tür daha
 	{n} more warnings; see the command line.	{n} uyarı daha; komut satırına bakın.
 	{property}: that value can't be used here.	{property}: bu değer burada kullanılamaz.
+	Drawing list	Çizim listesi
+	Scroll tabs left	Sekmeleri sola kaydır
+	Scroll tabs right	Sekmeleri sağa kaydır
