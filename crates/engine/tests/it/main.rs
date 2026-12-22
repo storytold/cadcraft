@@ -86,6 +86,7 @@ mod extend_polyline_arc_end;
 mod extend_polyline_end_choice;
 mod extrim;
 mod fillet_chamfer;
+mod find_text_filters;
 mod fix_holds_grips;
 mod followups_626;
 mod greek_keyboard;

@@ -196,3 +196,18 @@ fn set_area(s: &mut Session, p: &Value, h: Handle) -> Result<Value> {
     })?;
     Ok(json!({ "layout": layout, "handle": h.hex(), "center": [center.x, center.y], "height": height }))
 }
+
+/// The model windows the viewports of the layout called `name` (any case) show, or `None` when
+/// there is no such layout.
+pub(crate) fn layout_windows(d: &cadcraft_doc::Drawing, name: &str) -> Option<Vec<Bounds2>> {
+    let l = d.layouts.iter().find(|l| l.name.eq_ignore_ascii_case(name))?;
+    Some(
+        l.entities
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntityKind::Viewport(v) => window(v).map(|[a, b]| Bounds2::new(a, b)),
+                _ => None,
+            })
+            .collect(),
+    )
+}
