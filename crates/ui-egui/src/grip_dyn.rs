@@ -141,8 +141,8 @@ fn format(kind: GripDimKind, v: f64, (lu, lp): (i64, i64)) -> String {
 
 /// Draw the fields for the stretched grip at the cursor; `false` when there are none (the
 /// pointer boxes show instead). `surface` is what the lines are drawn over (the model background,
-/// or the sheet on a layout tab).
-pub fn draw(app: &mut CadApp, p: &egui::Painter, surface: egui::Color32) -> bool {
+/// or the sheet and the grey around it on a layout tab); each line takes the ink of what it is over.
+pub(crate) fn draw(app: &mut CadApp, p: &egui::Painter, surface: crate::canvas::AidSurface) -> bool {
     let dims = dims(app);
     let (Some(xf), Some(c)) = (app.canvas.xf, app.canvas.cursor) else { return false };
     if dims.is_empty() {
@@ -150,8 +150,6 @@ pub fn draw(app: &mut CadApp, p: &egui::Painter, surface: egui::Color32) -> bool
     }
     let t = Tokens::get();
     let font = crate::theme::small();
-    let (ink, faint) = t.aids_over(surface);
-    let line = Stroke::new(1.0, ink);
     let st = app.canvas.grip_dyn.clone();
     let cs = xf.to_screen(c);
     let units = crate::canvas::length_units(&app.session);
@@ -182,7 +180,9 @@ pub fn draw(app: &mut CadApp, p: &egui::Painter, surface: egui::Color32) -> bool
                 sweep += std::f32::consts::TAU;
             }
             let pts: Vec<Pos2> = (0..=24).map(|k| a + egui::Vec2::angled(a0 + sweep * k as f32 / 24.0) * r).collect();
-            p.add(Shape::line(pts, line));
+            surface.paint(p, &t, |p, (ink, _)| {
+                p.add(Shape::line(pts.clone(), Stroke::new(1.0, ink)));
+            });
             a + egui::Vec2::angled(a0 + sweep / 2.0) * (r + 24.0)
         } else {
             offset_rank += 1.0;
@@ -190,9 +190,11 @@ pub fn draw(app: &mut CadApp, p: &egui::Painter, surface: egui::Color32) -> bool
             let n = if along.length() > 1e-3 { vec2(-along.y, along.x) / along.length() } else { vec2(0.0, -1.0) };
             // Each further length sits farther out and farther along, clear of the one before.
             let off = n * (24.0 * offset_rank);
-            p.line_segment([a + off, cs + off], line);
-            p.line_segment([a + off * 0.2, a + off * 1.1], Stroke::new(1.0, faint));
-            p.line_segment([cs + off * 0.2, cs + off * 1.1], Stroke::new(1.0, faint));
+            surface.paint(p, &t, |p, (ink, faint)| {
+                p.line_segment([a + off, cs + off], Stroke::new(1.0, ink));
+                p.line_segment([a + off * 0.2, a + off * 1.1], Stroke::new(1.0, faint));
+                p.line_segment([cs + off * 0.2, cs + off * 1.1], Stroke::new(1.0, faint));
+            });
             a + off + along * (0.25 + 0.25 * offset_rank.min(2.0))
         };
         let live = locked.is_none() && !(active && !app.cmd.buffer.is_empty());

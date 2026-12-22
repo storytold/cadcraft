@@ -818,3 +818,42 @@ fn a_grid_held_crosshair_takes_its_ink_from_the_paper_it_sits_on() {
     assert_eq!(ink, crate::theme::crosshair_color(t.paper), "the ink of the paper under the crosshair");
     assert_ne!(ink, crate::theme::crosshair_color(surround));
 }
+
+/// On a layout tab the aids are drawn over the white sheet and the grey surround around it, and no
+/// one ink holds 3:1 on both. A line that runs off the sheet is split at its edge: the part over
+/// the sheet gets the sheet's ink, the rest the surround's, and together the regions cover the
+/// whole clip, none twice.
+#[test]
+fn aids_crossing_the_sheet_edge_take_the_ink_of_the_surface_under_each_part() {
+    let ctx = egui::Context::default();
+    let clip = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+    let painter = egui::Painter::new(ctx, egui::LayerId::background(), clip);
+    let t = Tokens::get();
+    let paper = Rect::from_min_max(pos2(100.0, 50.0), pos2(500.0, 400.0));
+    let mut seen = Vec::new();
+    AidSurface { model: t.canvas, paper: Some(paper) }.paint(&painter, &t, |p, ink| seen.push((p.clip_rect(), ink)));
+    let area: f32 = seen.iter().map(|(r, _)| r.width() * r.height()).sum();
+    assert_eq!(area, clip.width() * clip.height(), "the regions cover the clip exactly: {seen:?}");
+    for (i, (a, _)) in seen.iter().enumerate() {
+        for (b, _) in &seen[i + 1..] {
+            let o = a.intersect(*b);
+            assert!(o.width() <= 0.0 || o.height() <= 0.0, "regions overlap: {a:?} {b:?}");
+        }
+    }
+    let sheet = t.aids_over(t.paper);
+    let around = Tokens::aids_over_sheet_surround();
+    for (r, ink) in &seen {
+        let over_sheet = paper.contains_rect(*r);
+        assert_eq!(*ink, if over_sheet { sheet } else { around }, "{r:?}");
+    }
+    assert!(seen.iter().any(|(r, _)| paper.contains_rect(*r)) && seen.len() == 5, "the sheet and four strips of surround: {}", seen.len());
+
+    // Off the sheet entirely, or with no sheet, nothing is split.
+    let mut seen = Vec::new();
+    AidSurface { model: t.canvas, paper: Some(Rect::from_min_size(pos2(900.0, 0.0), vec2(10.0, 10.0))) }
+        .paint(&painter, &t, |p, ink| seen.push((p.clip_rect(), ink)));
+    assert_eq!(seen, vec![(clip, around)]);
+    let mut seen = Vec::new();
+    AidSurface { model: t.canvas, paper: None }.paint(&painter, &t, |p, ink| seen.push((p.clip_rect(), ink)));
+    assert_eq!(seen, vec![(clip, t.aids_over(t.canvas))]);
+}

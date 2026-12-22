@@ -236,6 +236,13 @@ impl Tokens {
         (t.canvas_ink, t.canvas_ink_faint())
     }
 
+    /// The ink and the fainter ink for graphics aids over the grey surround of a layout tab's
+    /// sheet ([`SHEET_SURROUND`], the same in both themes). The sheet's dark ink is 1.1:1 on it and
+    /// the usual light ink gives the fainter one only 2.4:1, so these are white and a mix of it.
+    pub fn aids_over_sheet_surround() -> (Color32, Color32) {
+        (Color32::WHITE, mix(SHEET_SURROUND, Color32::WHITE, 0.75))
+    }
+
     /// These tokens with `bg` as the model-space background: the grid, axes, crosshair and the
     /// lines drawn on the drawing area are recomputed to stay visible on it.
     pub fn with_model_background(self, bg: Color32) -> Tokens {
@@ -253,6 +260,9 @@ impl Tokens {
         }
     }
 }
+
+/// The grey a layout tab paints around its sheet.
+pub(crate) const SHEET_SURROUND: Color32 = Color32::from_rgb(0x50, 0x57, 0x63);
 
 /// The thin crosshair and pickbox contrast with the surface under their centre.
 pub(crate) fn crosshair_color(background: Color32) -> Color32 {
@@ -1181,8 +1191,8 @@ mod tests {
 
     /// Graphics aids drawn straight on the drawing area (grip dimension lines, extension lines,
     /// the unit circle of SCALE's reLative option) keep 3:1 over the surface under them: the
-    /// theme's own model background, a white and a black model background, and the sheet of a
-    /// layout tab, in both themes. The panel text tokens (`text_dim`, `text_faint`) do not on a
+    /// theme's own model background, a white and a black model background, the sheet of a
+    /// layout tab and the grey around it (its own pair), in both themes. The panel text tokens (`text_dim`, `text_faint`) do not on a
     /// white surface. Mid-grey backgrounds are not covered: `canvas_ink` itself is near 2:1 there.
     #[test]
     fn drawing_area_aids_keep_graphic_contrast_on_default_white_and_black_backgrounds_and_the_sheet() {
@@ -1196,6 +1206,13 @@ mod tests {
                 }
                 assert!(contrast(ink, surface) > contrast(faint, surface), "{name}/{surface_name}: faint stays fainter");
             }
+            // The grey around a layout tab's sheet has its own pair.
+            let (ink, faint) = super::Tokens::aids_over_sheet_surround();
+            for (inkname, c) in [("ink", ink), ("faint", faint)] {
+                let ratio = contrast(c, super::SHEET_SURROUND);
+                assert!(ratio >= 3.0, "{name} theme over the sheet surround: {inkname} is {ratio:.2}:1");
+            }
+            assert!(contrast(ink, super::SHEET_SURROUND) > contrast(faint, super::SHEET_SURROUND));
         }
     }
 
