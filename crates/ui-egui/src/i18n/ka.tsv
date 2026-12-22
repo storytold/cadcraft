@@ -340,7 +340,7 @@
 	Exclude from new selection set	ახალი მონიშნულიდან გამორიცხვა
 	Explode	დაშლა
 	Explode Attributes to Text	ატრიბუტების ტექსტად დაშლა
-	Export	ექსპორტი
+	Export	ექსპორტირება
 	Export Table	ცხრილის ექსპორტი
 	Export to PDF...	PDF-ად ექსპორტი...
 	Express Tools	Express Tools
@@ -707,8 +707,8 @@
 	Previous Change	წინა ცვლილება
 	Previous Layer	წინა შრე
 	Primitives	პრიმიტივები
-	Print	დაბეჭდვა
-	Print...	დაბეჭდვა...
+	Print	ბეჭდვა
+	Print...	ბეჭდვა...
 	Properties	თვისებები
 	Properties Inspector	თვისებების ინსპექტორი
 	Properties:	თვისებები:
@@ -1242,7 +1242,7 @@
 	Animation effects	ანიმაციის ეფექტები
 	Interface scale	ინტერფეისის მასშტაბი
 	Import...	იმპორტი...
-	Export...	ექსპორტი...
+	Export...	ექსპორტირება...
 	Batch Publish...	პაკეტური გამოქვეყნება...
 	Scale List...	მასშტაბების სია...
 	Annotative Object Scale	ანოტაციური ობიექტის მასშტაბი
@@ -1472,109 +1472,93 @@ menu	View	ხედი
 	Text to find	მოსაძებნი ტექსტი
 	Whole words	მთლიანი სიტყვები
 	Nothing found	ვერაფერი მოიძებნა
-# Storeys (storey management and the blueprint).
-	Storeys	სართულები
-	New Storey	ახალი სართული
-	Rename Storey	სართულის გადარქმევა
-	Delete Storey	სართულის წაშლა
-	Reorder Storey	სართულის რიგის შეცვლა
-	Go to Storey	სართულზე გადასვლა
-	Storey Above	ზედა სართული
-	Storey Below	ქვედა სართული
-	Copy to Storey	სართულზე კოპირება
-	Move to Storey	სართულზე გადატანა
-	No storeys yet: the first one takes everything drawn so far.	სართულები ჯერ არ არის: პირველი მიიღებს ყველაფერს, რაც აქამდე დაიხაზა.
-	Storey name	სართულის სახელი
-	Above the current storey	მიმდინარე სართულის ზემოთ
-	Only an empty storey can be deleted	წაშლა შეიძლება მხოლოდ ცარიელი სართულის
-	Import Plan as Storey	გეგმის იმპორტი სართულად
-	current	მიმდინარე
-	The storey shown beneath the current one	სართული, რომელიც მიმდინარის ქვეშ ჩანს
-	Arrow keys choose, Enter applies, Esc closes	ისრები ირჩევს, Enter ასრულებს, Esc ხურავს
-	Blueprint	ქვესაფენი
-	Blueprint On/Off	ქვესაფენი ჩართ./გამორთ.
-	Blueprint Storey Above	ქვესაფენი: ზედა სართული
-	Blueprint Storey Below	ქვესაფენი: ქვედა სართული
-	Choose Blueprint...	ქვესაფენის არჩევა...
-	Go to Storey...	სართულზე გადასვლა...
-	Hide Blueprint	ქვესაფენის დამალვა
-	Move Down	ქვემოთ გადატანა
-	Move Up	ზემოთ გადატანა
-	New Storey Above	ახალი სართული ზემოთ
-	New Storey Below	ახალი სართული ქვემოთ
-	Show as Blueprint	ქვესაფენად ჩვენება
-	Shown as blueprint (click to hide)	ჩანს ქვესაფენად (დააწკაპეთ დასამალად)
-	Storey	სართული
-	The storey to work on	სართული, რომელზეც მუშაობთ
-	Apply to This Drawing	ამ ნახაზზე გამოყენება
-	Building	შენობა
-	Double-click to rename	ორჯერ დააწკაპეთ გადასარქმევად
-	Drawing 0, drawings above, blueprints below	ნახაზი 0, ნახაზები ზემოთ, ქვესაფენები ქვემოთ
-	Everything drawn so far goes on the start storey	ყველაფერი, რაც აქამდე დაიხაზა, საწყის სართულზე გადადის
-	Neutral	ნეიტრალური
-	New drawings, and opened drawings without storeys, get these storeys	ახალი ნახაზები და გახსნილი ნახაზები სართულების გარეშე ამ სართულებს მიიღებენ
-	Rename	გადარქმევა
-	Set as Start Storey	საწყის სართულად დაყენება
-	Shortcuts	მალსახმობები
-	Start Setup	საწყისი პარამეტრები
-	Start Storey	საწყისი სართული
-	Start storey	საწყისი სართული
-	Start storey (number 0)	საწყისი სართული (ნომერი 0)
-	Storey Settings...	სართულების პარამეტრები...
-	Storey number	სართულის ნომერი
-	Storeys Palette	სართულების პალიტრა
-	Storeys from Setup	სართულები პარამეტრებიდან
-	Storeys, top first, one per line	სართულები, ზემოდან, თითო ხაზზე
-	The drawing has storeys already	ნახაზს უკვე აქვს სართულები
-	Above the current level	მიმდინარე დონის ზემოთ
-	Blueprint Level Above	ქვესაფენი: ზედა დონე
-	Blueprint Level Below	ქვესაფენი: ქვედა დონე
-	Blueprint Settings...	ქვესაფენის პარამეტრები...
-	Blueprints	ქვესაფენები
-	Blueprints Palette	ქვესაფენების პალიტრა
-	Blueprints and levels (any other stack)	ქვესაფენები და დონეები (ნებისმიერი სხვა წყობა)
-	Copy Selection Here	მონიშნულის აქ კოპირება
-	Copy to Level	დონეზე კოპირება
-	Copy to Level...	დონეზე კოპირება...
-	Copy to Storey...	სართულზე კოპირება...
-	Delete Level	დონის წაშლა
-	Each level remembers its blueprint	ყოველი დონე იმახსოვრებს თავის ქვესაფენს
-	Each storey remembers its blueprint	ყოველი სართული იმახსოვრებს თავის ქვესაფენს
-	Everything drawn so far goes on the start level	ყველაფერი, რაც აქამდე დაიხაზა, საწყის დონეზე გადადის
-	Go to Level	დონეზე გადასვლა
-	Go to Level...	დონეზე გადასვლა...
-	Import Plan as Level	გეგმის იმპორტი დონედ
-	Level	დონე
-	Level Above	ზედა დონე
-	Level Below	ქვედა დონე
-	Level name	დონის სახელი
-	Level number	დონის ნომერი
-	Levels from Setup	დონეები პარამეტრებიდან
-	Levels, top first, one per line	დონეები, ზემოდან, თითო ხაზზე
-	Move Selection Here	მონიშნულის აქ გადატანა
-	Move to Level	დონეზე გადატანა
-	Move to Level...	დონეზე გადატანა...
-	Move to Storey...	სართულზე გადატანა...
-	Names	სახელები
-	New Level	ახალი დონე
-	New Level Above	ახალი დონე ზემოთ
-	New Level Below	ახალი დონე ქვემოთ
-	New drawings, and opened drawings without levels, get these levels	ახალი ნახაზები და გახსნილი ნახაზები დონეების გარეშე ამ დონეებს მიიღებენ
-	No levels yet: the first one takes everything drawn so far.	დონეები ჯერ არ არის: პირველი მიიღებს ყველაფერს, რაც აქამდე დაიხაზა.
-	On a dark drawing area	მუქ სახაზავ არეზე
-	On a light drawing area	ღია სახაზავ არეზე
-	Only an empty level can be deleted	წაშლა შეიძლება მხოლოდ ცარიელი დონის
-	Select the objects first, then choose the level.	ჯერ მონიშნეთ ობიექტები, შემდეგ აირჩიეთ დონე.
-	Select the objects first, then choose the storey.	ჯერ მონიშნეთ ობიექტები, შემდეგ აირჩიეთ სართული.
-	Set as Start Level	საწყის დონედ დაყენება
-	Show hatches in the blueprint (off: hatches on the current level only)	დაშტრიხვების ჩვენება ქვესაფენში (გამორთული: დაშტრიხვები მხოლოდ მიმდინარე დონეზე)
-	Show hatches in the blueprint (off: hatches on the current storey only)	დაშტრიხვების ჩვენება ქვესაფენში (გამორთული: დაშტრიხვები მხოლოდ მიმდინარე სართულზე)
-	Start level	საწყისი დონე
-	Start level (number 0)	საწყისი დონე (ნომერი 0)
-	Storeys (buildings)	სართულები (შენობები)
-	The drawing has levels already	ნახაზს უკვე აქვს დონეები
-	The level shown beneath the current one	დონე, რომელიც მიმდინარის ქვეშ ჩანს
-	The level to work on	დონე, რომელზეც მუშაობთ
-	selected	მონიშნული
-	selected objects, copied in place to	მონიშნული ობიექტი, ადგილზე დაკოპირდა:
-	selected objects, moved in place to	მონიშნული ობიექტი, ადგილზე გადავიდა:
+	Multiple Insert	მრავალჯერადი ჩასმა
+	Ctrl+Enter to apply	გამოსაყენებლად: Ctrl+Enter
+	Edit Text	ტექსტის რედაქტირება
+	The drawing changed. Close the window and open it again.	ნახაზი შეიცვალა. დახურეთ ფანჯარა და ხელახლა გახსენით.
+	DView	დინამიკური ხედი
+	Raster Image Reference...	რასტრული გამოსახულების მიმართვა...
+	Raster Images	რასტრული გამოსახულებები
+	Clip Xref	გარე მიმართვის მოჭრა
+	Xref	გარე მიმართვა
+	Xref Clip Frame	გარე მიმართვის მოჭრის ჩარჩო
+	Backup copies are off, so the current file will be replaced.	სარეზერვო ასლები გამორთულია, ამიტომ მიმდინარე ფაილი ჩანაცვლდება.
+	DXF 2010 and earlier keep them. Use Save As to keep them in the drawing.	DXF 2010 და უფრო ძველი ვერსიები მათ ინახავს. ნახაზში მათ შესანარჩუნებლად გამოიყენეთ „შენახვა როგორც“.
+	DXF keeps them. Use Save As to keep them in the drawing.	DXF მათ ინახავს. ნახაზში მათ შესანარჩუნებლად გამოიყენეთ „შენახვა როგორც“.
+	Save Anyway	მაინც შენახვა
+	Save cancelled: {path} was not changed.	შენახვა გაუქმდა: {path} არ შეცვლილა.
+	Saving {name} will remove content	ფაილში {name} შენახვისას შიგთავსის ნაწილი წაიშლება
+	The current file doesn't look whole, so {name} stays as it is and the current file will be replaced.	მიმდინარე ფაილი არასრული ჩანს, ამიტომ {name} უცვლელი რჩება, მიმდინარე ფაილი კი ჩანაცვლდება.
+	The current file is kept as {name} until the next save.	მიმდინარე ფაილი შემდეგ შენახვამდე შენარჩუნდება სახელით {name}.
+	This format can't keep these objects yet: {objects}.	ეს ფორმატი ამ ობიექტებს ჯერ ვერ ინახავს: {objects}.
+	{count} more types	კიდევ {count} ტიპი
+	Add a drawing file as a block library	ნახაზის ფაილის დამატება ბლოკების ბიბლიოთეკად
+	Add a folder of drawings or a drawing file to use its blocks.	დაამატეთ ნახაზების საქაღალდე ან ნახაზის ფაილი მისი ბლოკების გამოსაყენებლად.
+	Block Libraries	ბლოკების ბიბლიოთეკები
+	Block Library	ბლოკების ბიბლიოთეკა
+	Blocks Palette	ბლოკების პალიტრა
+	Click a block, then pick its insertion point.	დაწკაპეთ ბლოკზე, შემდეგ მიუთითეთ მისი ჩასმის წერტილი.
+	Current Drawing	მიმდინარე ნახაზი
+	Details	დეტალები
+	Extra Large Icons	ძალიან დიდი ხატულები
+	Folder or file	საქაღალდე ან ფაილი
+	Import Library Block	ბიბლიოთეკის ბლოკის იმპორტი
+	Insert and Explode	ჩასმა და დაშლა
+	Large Icons	დიდი ხატულები
+	Libraries	ბიბლიოთეკები
+	Medium Icons	საშუალო ხატულები
+	No block matches the filter.	ფილტრს არც ერთი ბლოკი არ შეესაბამება.
+	This block is already in the drawing, so its definition is used.	ეს ბლოკი ნახაზში უკვე არის, ამიტომ გამოიყენება მისი განსაზღვრება.
+	Open Library...	ბიბლიოთეკის გახსნა...
+	Read the library again	ბიბლიოთეკის თავიდან წაკითხვა
+	Reading the library...	ბიბლიოთეკა იკითხება...
+	Refresh	განახლება
+	Remove from the list	სიიდან მოცილება
+	Repeat Placement	განთავსების გამეორება
+	Small Icons	პატარა ხატულები
+	This drawing has no blocks.	ამ ნახაზში ბლოკები არ არის.
+	This library has no drawings or blocks.	ამ ბიბლიოთეკაში ნახაზები ან ბლოკები არ არის.
+	Only the first {n} are shown.	ნაჩვენებია მხოლოდ პირველი {n}.
+	Use system title bar	სისტემის სათაურის ზოლის გამოყენება
+	Show a basic title bar for the window buttons above CADCraft's own. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme.	ფანჯრის ღილაკებისთვის მარტივი სათაურის ზოლის ჩვენება CADCraft-ის საკუთარი ზოლის ზემოთ. GNOME აპებისთვის სათაურის ზოლებს არ ხატავს, ამიტომ ეს ზოლი მის თემას არ მიჰყვება.
+
+# ArtCraft feature naming
+	Additional Tools	დამატებითი ხელსაწყოები
+
+# Keyboard Shortcuts, Right-Click Customization, alias import
+	Keyboard Shortcuts...	კლავიატურის მალსახმობები...
+	Keyboard Shortcuts	კლავიატურის მალსახმობები
+	Replaces the shortcut of {commands}	ჩაანაცვლებს ამ ბრძანებების მალსახმობს: {commands}
+	Needs Ctrl, Alt or a function key	საჭიროა Ctrl, Alt ან ფუნქციური კლავიში
+	Press the keys	დააჭირეთ კლავიშებს
+	Back to CADCraft's shortcut	CADCraft-ის მალსახმობზე დაბრუნება
+	A shortcut you give wins over CADCraft's own. Changes apply at once and are kept for next time.	თქვენ მიერ მინიჭებულ მალსახმობს უპირატესობა აქვს CADCraft-ის საკუთარზე. ცვლილებები მაშინვე მოქმედებს და შემდეგი ჯერისთვისაც ინახება.
+	Turned off, a right-click while a command runs does what Right-Click Customization sets for Command mode.	გამორთვისას ბრძანების შესრულების დროს მარჯვენა დაწკაპება იმას აკეთებს, რაც „მარჯვენა დაწკაპების მორგებაში“ ბრძანების რეჟიმისთვის არის არჩეული.
+	Right-Click Customization...	მარჯვენა დაწკაპების მორგება...
+	Right-Click Customization	მარჯვენა დაწკაპების მორგება
+	Turn on time-sensitive right-click	დროზე დამოკიდებული მარჯვენა დაწკაპების ჩართვა
+	Longer click duration:	გრძელი დაწკაპების ხანგრძლივობა:
+	milliseconds	მილიწამი
+	While a command runs, a quick click is Enter and a longer click opens the shortcut menu.	ბრძანების შესრულების დროს მოკლე დაწკაპება Enter-ია, გრძელი დაწკაპება კი კონტექსტურ მენიუს ხსნის.
+	Default Mode	ნაგულისხმევი რეჟიმი
+	No objects selected and no command running:	არაფერია მონიშნული და არცერთი ბრძანება არ სრულდება:
+	Edit Mode	რედაქტირების რეჟიმი
+	Objects selected and no command running:	ობიექტები მონიშნულია და არცერთი ბრძანება არ სრულდება:
+	Repeat last command	ბოლო ბრძანების გამეორება
+	Shortcut Menu	კონტექსტური მენიუ
+	Command Mode	ბრძანების რეჟიმი
+	While a command runs:	ბრძანების შესრულების დროს:
+	ENTER	ENTER
+	Shortcut Menu: always enabled	კონტექსტური მენიუ: ყოველთვის ჩართული
+	Shortcut Menu: enabled when command options are present	კონტექსტური მენიუ: ჩართული, როცა ბრძანებას ვარიანტები აქვს
+	Import: there is no file dialog here; run ALIASEDIT with the file's contents using its text parameter.	იმპორტი: აქ ფაილის არჩევის დიალოგი არ არის; გაუშვით ALIASEDIT და ფაილის შიგთავსი გადაეცით მის text პარამეტრს.
+	Aliases are saved in your CADCraft profile and survive restarts.	ფსევდონიმები თქვენს CADCraft-ის პროფილში ინახება და გადატვირთვის შემდეგაც რჩება.
+	Import…	იმპორტი…
+	Run ALIASEDIT with the file's contents using its text parameter.	გაუშვით ALIASEDIT და ფაილის შიგთავსი გადაეცით მის text პარამეტრს.
+	Importing a file replaces your {n} aliases, and any changes not applied yet.	ფაილის იმპორტი ჩაანაცვლებს თქვენს ფსევდონიმებს ({n}) და ჯერ გამოუყენებელ ცვლილებებს.
+	Import and replace	იმპორტი და ჩანაცვლება
+	Keep my aliases	ჩემი ფსევდონიმების შენარჩუნება
+	{n} more warnings; see the command line.	კიდევ {n} გაფრთხილება; იხილეთ ბრძანების სტრიქონი.
+	Drawing list	ნახაზების სია
+	Scroll tabs left	ჩანართების გადაადგილება მარცხნივ
+	Scroll tabs right	ჩანართების გადაადგილება მარჯვნივ

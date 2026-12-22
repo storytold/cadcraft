@@ -162,7 +162,7 @@ pub(crate) fn guard(s: &mut Session, before: &Arc<Drawing>, uid: Option<u64>, id
         return None;
     }
     let st = s.state_mut().ok()?;
-    if Arc::ptr_eq(before, &st.doc) || uid.is_some_and(|u| u != st.uid) || st.block_edit.is_some() || !st.doc.storeys.active() {
+    if Arc::ptr_eq(before, &st.doc) || uid.is_some_and(|u| u != st.uid) || !st.doc.storeys.active() {
         return None;
     }
     let current = st.doc.storeys.current;
@@ -186,7 +186,7 @@ pub(crate) fn guard(s: &mut Session, before: &Arc<Drawing>, uid: Option<u64>, id
         (touches, new, linked)
     };
     if !DRAWING_WIDE.contains(&id) && touches {
-        st.doc = before.clone();
+        st.restore_drawing(before.clone());
         return Some(format!(
             "{}: only objects on the current storey can be changed; objects on other storeys were left as they were.",
             id.to_ascii_uppercase()
@@ -438,7 +438,6 @@ fn run_order(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "index": to }))
 }
 
-/// Make storey `id` current: the selection (objects of the storey left) is cleared.
 /// A change of what is shown (storey, blueprint): no change to the drawing, so a drawing without
 /// changes stays without changes.
 fn view_change(s: &mut Session, f: impl FnOnce(&mut cadcraft_doc::Drawing)) -> Result<()> {
@@ -451,6 +450,7 @@ fn view_change(s: &mut Session, f: impl FnOnce(&mut cadcraft_doc::Drawing)) -> R
     Ok(())
 }
 
+/// Make storey `id` current: the selection (objects of the storey left) is cleared.
 fn go(s: &mut Session, id: u32) -> Result<Value> {
     let d = s.doc()?;
     let name = d.storeys.get(id).map(|x| x.name.clone()).unwrap_or_default();
@@ -536,10 +536,10 @@ fn run_import(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("storey.import", "make the drawing's first storey (STOREY New) before importing a plan as another one"));
     }
     // Everything below changes the drawing in several steps; a failure anywhere puts it back whole.
-    let snapshot = s.doc()?.clone();
+    let snapshot = s.state()?.doc.clone();
     let r = import_into(s, file, &name, ghost, &snapshot);
     if r.is_err() {
-        *s.doc_mut()? = snapshot;
+        s.state_mut()?.restore_drawing(snapshot);
     }
     r
 }

@@ -73,16 +73,54 @@ fn explode_block_ref(d: &cadcraft_doc::Drawing, e: &Entity, ins: &cadcraft_doc::
                 })
             })
             .map(|mut ne| {
-                if ne.common.layer == "0" {
-                    ne.common.layer = e.common.layer.clone();
-                }
-                if ne.common.color == cadcraft_color::Color::ByBlock {
-                    ne.common.color = e.common.color;
-                }
+                inherit_from_reference(d, e, &mut ne, is_proxy_block(blk));
                 ne
             })
             .collect(),
     )
+}
+
+/// Whether a block is the picture of a proxy made by [`proxies_to_blocks`]: its name and its description,
+/// which a block of the user's making does not carry together.
+fn is_proxy_block(b: &cadcraft_doc::Block) -> bool {
+    b.name.starts_with("PROXY_") && b.description.starts_with("Picture of a ") && b.description.ends_with(" object")
+}
+
+/// What a piece of an exploded reference takes from the reference: layer 0 becomes the reference's
+/// layer, and ByBlock colour becomes the reference's colour.
+///
+/// For the picture of a proxy (`proxy`, its own object or the generated `PROXY_*` block) ByBlock
+/// linetype and lineweight become the reference's too, since that picture was never a block of the
+/// user's making. A reference that is itself ByLayer passes on what its layer gives only when the
+/// piece stays on another layer: on the reference's own layer the piece stays ByLayer and keeps
+/// following it.
+fn inherit_from_reference(d: &cadcraft_doc::Drawing, reference: &Entity, piece: &mut Entity, proxy: bool) {
+    if piece.common.layer == "0" {
+        piece.common.layer = reference.common.layer.clone();
+    }
+    let own_layer = piece.common.layer.eq_ignore_ascii_case(&reference.common.layer);
+    let layer = if proxy && !own_layer { d.layer(&reference.common.layer) } else { None };
+    if piece.common.color == cadcraft_color::Color::ByBlock {
+        piece.common.color = match (reference.common.color, layer) {
+            (cadcraft_color::Color::ByLayer, Some(l)) => l.color,
+            (c, _) => c,
+        };
+    }
+    if !proxy {
+        return;
+    }
+    if piece.common.linetype.eq_ignore_ascii_case("ByBlock") {
+        piece.common.linetype = match layer {
+            Some(l) if reference.common.linetype.eq_ignore_ascii_case("ByLayer") => l.linetype.clone(),
+            _ => reference.common.linetype.clone(),
+        };
+    }
+    if piece.common.lineweight == cadcraft_doc::Lineweight::ByBlock {
+        piece.common.lineweight = match (reference.common.lineweight, layer) {
+            (cadcraft_doc::Lineweight::ByLayer, Some(l)) => l.lineweight,
+            (w, _) => w,
+        };
+    }
 }
 
 fn explode_mtext(e: &Entity, m: &cadcraft_doc::MText) -> Vec<Entity> {
@@ -105,6 +143,8 @@ fn explode_mtext(e: &Entity, m: &cadcraft_doc::MText) -> Vec<Entity> {
                     style: m.style.clone(),
                     halign: Default::default(),
                     valign: Default::default(),
+                    backwards: false,
+                    upside_down: false,
                 }),
             }
         })
@@ -127,7 +167,7 @@ fn segment_entities(e: &Entity, segs: impl IntoIterator<Item = Segment>) -> Vec<
 fn explode_dimension(d: &cadcraft_doc::Drawing, e: &Entity, dm: &cadcraft_doc::Dimension) -> Vec<Entity> {
     // The dimension as drawn: its overrides, DIMSCALE (0 = the drawing's) and text font.
     let style = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
-    let g = cadcraft_render::dimension_in(d, dm);
+    let g = cadcraft_render::dimension_in_space(d, dm, d.space_of(e.handle).is_some_and(|s| s.is_paper()));
     let line_entity = |l: &Vec<Vec2>| {
         if l.len() == 2 {
             Some(Entity { handle: Handle(0), common: e.common.clone(), kind: line(*l.first()?, *l.get(1)?) })
@@ -177,20 +217,82 @@ fn explode_dimension(d: &cadcraft_doc::Drawing, e: &Entity, dm: &cadcraft_doc::D
                 line_spacing: 1.0,
                 line_spacing_exact: false,
                 columns: None,
+                background: None,
             }),
         });
     }
     v
 }
 
+/// A multileader as drawn: each leader line (a LINE from two points, otherwise an LWPOLYLINE
+/// through its points, or through a spline leader's tessellated curve), its closed arrowhead as a
+/// SOLID, the landing line, then the MTEXT or block reference. The leader, arrowhead and landing
+/// pieces sit at the landing's elevation; the MTEXT and block reference keep their own. `None`
+/// (left whole) when a leader point is off that plane, as the pieces are drawn flat, or when there
+/// are no pieces to emit.
+fn explode_mleader(e: &Entity, m: &cadcraft_doc::MLeader) -> Option<Vec<Entity>> {
+    if !mleader_is_flat(m) {
+        return None;
+    }
+    let z = m.landing.z;
+    let piece = |kind| Entity { handle: Handle(0), common: e.common.clone(), kind };
+    // `draw_mleader` draws leader and landing paths continuously regardless of entity or layer
+    // linetype; attached block content keeps the multileader's own properties.
+    let path_common = cadcraft_doc::Common { linetype: "Continuous".into(), ..e.common.clone() };
+    let path_piece = |kind| Entity { handle: Handle(0), common: path_common.clone(), kind };
+    let line_at = |a: Vec2, b: Vec2| EntityKind::Line(cadcraft_doc::Line { a: a.to3(z), b: b.to3(z) });
+    let mut v = Vec::new();
+    for pts in m.leader_paths() {
+        match pts.as_slice() {
+            [a, b] => v.push(path_piece(line_at(*a, *b))),
+            [_, _, _, ..] => {
+                let vertices = pts.iter().map(|p| PolyVertex::new(*p)).collect();
+                let pl = cadcraft_doc::LwPolyline { vertices, closed: false, const_width: 0.0, elevation: z, plinegen: false };
+                v.push(path_piece(EntityKind::LwPolyline(pl)));
+            }
+            _ => {}
+        }
+        if let (Some(a), Some(n)) = (pts.first(), pts.get(1))
+            && m.arrow_size > 0.0
+            && !a.near(*n, 1e-12)
+            && let [p0, p1, p2] = cadcraft_render::arrow(*a, (*a - *n).normalized(), m.arrow_size).as_slice()
+        {
+            v.push(piece(EntityKind::Solid(cadcraft_doc::Solid { corners: [p0.to3(z), p1.to3(z), p2.to3(z), p2.to3(z)] })));
+        }
+    }
+    let content_x = m.text.as_ref().map(|t| t.insert.x).or(m.block.as_ref().map(|b| b.insert.x));
+    if let Some(cx) = content_x
+        && m.dogleg > 0.0
+        && (m.text.is_some() || !m.leaders.is_empty())
+    {
+        let land = m.landing.xy();
+        let dir = if cx >= land.x { 1.0 } else { -1.0 };
+        v.push(path_piece(line_at(land, land + Vec2::new(m.dogleg * dir, 0.0))));
+    }
+    if let Some(t) = &m.text {
+        v.push(piece(EntityKind::MText(t.clone())));
+    }
+    if let Some(b) = &m.block {
+        v.push(piece(EntityKind::Insert(b.clone())));
+    }
+    (!v.is_empty()).then_some(v)
+}
+
+/// Every leader point lies at the landing's elevation.
+fn mleader_is_flat(m: &cadcraft_doc::MLeader) -> bool {
+    let z = m.landing.z;
+    m.leaders.iter().flatten().all(|p| (p.z - z).abs() <= 1e-9 * (1.0 + z.abs()))
+}
+
 pub(crate) fn explode_kind(d: &cadcraft_doc::Drawing, e: &Entity) -> Option<Vec<Entity>> {
     // An annotative object explodes into plain objects as it draws at the current annotation scale.
     if cadcraft_doc::is_annotative(e) {
         let mut se = match d.anno_draw(e) {
-            cadcraft_doc::AnnoDraw::Scaled(f) => cadcraft_doc::anno_scaled(e, f),
+            cadcraft_doc::AnnoDraw::Scaled { factor, by } => d.anno_placed(e, factor, by),
             _ => e.clone(),
         };
         se.common.anno_scales.clear();
+        se.common.anno_moves.clear();
         return explode_kind(d, &se);
     }
     match &e.kind {
@@ -221,7 +323,20 @@ pub(crate) fn explode_kind(d: &cadcraft_doc::Drawing, e: &Entity) -> Option<Vec<
         // A region explodes into its boundary's lines and arcs.
         EntityKind::Region(r) => Some(segment_entities(e, r.segments())),
         EntityKind::Dimension(dm) => Some(explode_dimension(d, e, dm)),
+        EntityKind::MLeader(m) => explode_mleader(e, m),
         EntityKind::Tolerance(t) => Some(crate::cmd::tolerance::explode(d, e, t)),
+        // A proxy explodes into the picture its file carries, as ordinary objects (the link to the
+        // application's own object is gone). Layer 0 and ByBlock in that picture are the proxy's.
+        EntityKind::Unknown(u) if !u.graphics.is_empty() => Some(
+            u.graphics
+                .iter()
+                .map(|g| {
+                    let mut ne = g.clone();
+                    inherit_from_reference(d, e, &mut ne, true);
+                    ne
+                })
+                .collect(),
+        ),
         _ => None,
     }
 }
@@ -234,8 +349,32 @@ pub(super) fn explode(s: &mut Session, hs: &[Handle]) -> Result<Vec<Handle>> {
         .iter()
         .filter(|h| !crate::cmd::curves::is_locked(s, **h) && d.entity(**h).is_some_and(|e| matches!(&e.kind, EntityKind::Insert(i) if minserted(i))))
         .count();
+    // A multileader whose leader leaves its landing's plane is left whole, and said so.
+    let spatial = hs
+        .iter()
+        .filter(|h| {
+            !crate::cmd::curves::is_locked(s, **h) && d.entity(**h).is_some_and(|e| matches!(&e.kind, EntityKind::MLeader(m) if !mleader_is_flat(m)))
+        })
+        .count();
+    // A curved spline leader (two or more points before the landing) becomes a polyline through
+    // its curve, not a SPLINE: said so.
+    let splined = hs
+        .iter()
+        .filter(|h| {
+            !crate::cmd::curves::is_locked(s, **h)
+                && d.entity(**h).is_some_and(
+                    |e| matches!(&e.kind, EntityKind::MLeader(m) if m.spline && mleader_is_flat(m) && m.leaders.iter().any(|l| l.len() >= 2)),
+                )
+        })
+        .count();
     for _ in 0..grids {
         s.echo("The object is minserted.");
+    }
+    for _ in 0..spatial {
+        s.echo("A multileader with leader points off its landing's plane can't be exploded.");
+    }
+    for _ in 0..splined {
+        s.echo("A spline leader was exploded into a polyline that approximates its curve.");
     }
     explode_with(s, hs, explode_kind)
 }
@@ -253,6 +392,16 @@ pub(crate) fn explode_with(
     pieces: impl Fn(&cadcraft_doc::Drawing, &Entity) -> Option<Vec<Entity>>,
 ) -> Result<Vec<Handle>> {
     let space = s.space();
+    explode_in(s, &space, hs, pieces)
+}
+
+/// [`explode_with`] for objects of `space`, which need not be the one being edited.
+fn explode_in(
+    s: &mut Session,
+    space: &cadcraft_doc::Space,
+    hs: &[Handle],
+    pieces: impl Fn(&cadcraft_doc::Drawing, &Entity) -> Option<Vec<Entity>>,
+) -> Result<Vec<Handle>> {
     let mut out = Vec::new();
     for h in hs {
         if crate::cmd::curves::is_locked(s, *h) {
@@ -264,16 +413,19 @@ pub(crate) fn explode_with(
         // pieces are copies of the block's objects and keep theirs.
         let own_pieces = !matches!(e.kind, EntityKind::Insert(_));
         let d = s.doc_mut()?;
-        d.remove_entity(*h);
+        let Some(removed) = d.remove_entity(*h) else { continue };
         for mut p in parts {
             if own_pieces {
                 p.common.xdata.clear();
             }
             p.handle = d.new_handle();
             out.push(p.handle);
-            if let Some(st) = d.space_mut(&space) {
+            if let Some(st) = d.space_mut(space) {
                 st.push(p);
             }
+        }
+        if !own_pieces && let Some(names) = s.record_names() {
+            names.erased(&removed);
         }
     }
     s.set_selection(Vec::new());
@@ -281,7 +433,103 @@ pub(crate) fn explode_with(
 }
 
 pub(super) fn run_explode(s: &mut Session, p: &Value) -> Result<Value> {
+    // `proxies`: every proxy of the drawing, with no objects to name.
+    if p.get("proxies").and_then(Value::as_bool).unwrap_or(false) {
+        return Ok(json!({ "exploded": explode_proxies(s, ProxyAs::Objects)? }));
+    }
     let hs = targets(s, p)?;
     let r = explode(s, &hs)?;
     Ok(json!({ "handles": r.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
+}
+
+/// What a proxy (a custom object's picture) becomes in [`explode_proxies`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProxyAs {
+    /// The picture's ordinary objects, as EXPLODE makes them.
+    Objects,
+    /// One block reference to a block of the picture's objects, `PROXY_<handle>`: the symbol moves
+    /// and copies as one object, and EXPLODE takes it apart when needed.
+    Blocks,
+}
+
+/// Every proxy of the drawing that draws something (a custom object's picture), in model space and
+/// in each layout, made into `how`. Returns how many there were; those on a locked layer are left
+/// as they are.
+pub(crate) fn explode_proxies(s: &mut Session, how: ProxyAs) -> Result<usize> {
+    let d = s.doc()?;
+    let spaces: Vec<cadcraft_doc::Space> =
+        std::iter::once(cadcraft_doc::Space::Model).chain(d.layouts.iter().map(|l| cadcraft_doc::Space::Paper(l.name.clone()))).collect();
+    let mut done = 0;
+    for space in spaces {
+        let hs: Vec<Handle> = s
+            .doc()?
+            .space(&space)
+            .map(|st| st.iter().filter(|e| matches!(&e.kind, EntityKind::Unknown(u) if !u.graphics.is_empty())).map(|e| e.handle).collect())
+            .unwrap_or_default();
+        if hs.is_empty() {
+            continue;
+        }
+        match how {
+            ProxyAs::Objects => {
+                explode_in(s, &space, &hs, explode_kind)?;
+            }
+            ProxyAs::Blocks => proxies_to_blocks(s, &space, &hs)?,
+        }
+        // A locked proxy stays: count what went.
+        done += hs.iter().filter(|h| s.doc().is_ok_and(|d| d.entity(**h).is_none())).count();
+    }
+    Ok(done)
+}
+
+/// Replace each proxy of `hs` (off locked layers) by a reference to a new block of its picture.
+/// Layer 0 and ByBlock in the picture take the reference's layer and properties: this is how this
+/// implementation makes the block behave like the proxy it replaces.
+fn proxies_to_blocks(s: &mut Session, space: &cadcraft_doc::Space, hs: &[Handle]) -> Result<()> {
+    // Block names in lower case, built once: a drawing with many proxies must not scan every block
+    // name again for each one.
+    let mut taken: std::collections::HashSet<String> = s.doc()?.blocks.keys().map(|k| k.to_ascii_lowercase()).collect();
+    for h in hs {
+        if crate::cmd::curves::is_locked(s, *h) {
+            continue;
+        }
+        let Some(e) = s.doc()?.entity(*h).map(|e| (**e).clone()) else { continue };
+        let EntityKind::Unknown(u) = &e.kind else { continue };
+        if u.graphics.is_empty() {
+            continue;
+        }
+        let d = s.doc_mut()?;
+        let mut name = format!("PROXY_{}", h.hex());
+        let mut n = 1;
+        while taken.contains(&name.to_ascii_lowercase()) {
+            n += 1;
+            name = format!("PROXY_{}_{n}", h.hex());
+        }
+        taken.insert(name.to_ascii_lowercase());
+        let mut block = cadcraft_doc::Block::new(&name);
+        block.description = format!("Picture of a {} object", u.dxf_type);
+        // The grip of a reference sits on its insertion point: put it (and the block's base
+        // point, so the picture does not move) at the middle of the picture, not at 0,0.
+        let mut bounds = cadcraft_geom::Bounds2::EMPTY;
+        for g in &u.graphics {
+            bounds = bounds.union(&cadcraft_doc::entity_bounds(d, g, 0));
+        }
+        let anchor = bounds.center();
+        block.base = v3(anchor);
+        for g in &u.graphics {
+            let mut ge = g.clone();
+            ge.handle = d.new_handle();
+            block.entities.push(ge);
+        }
+        d.blocks.insert(name.clone(), std::sync::Arc::new(block));
+        d.remove_entity(*h);
+        let mut common = e.common.clone();
+        common.xdata.clear();
+        let handle = d.new_handle();
+        let insert = cadcraft_doc::Insert { block: name, insert: v3(anchor), ..Default::default() };
+        if let Some(st) = d.space_mut(space) {
+            st.push(Entity { handle, common, kind: EntityKind::Insert(insert) });
+        }
+    }
+    s.set_selection(Vec::new());
+    Ok(())
 }

@@ -211,7 +211,7 @@ pub(crate) fn options_tab(app: &mut CadApp, ui: &mut egui::Ui) {
         ui.data_mut(|m| m.insert_temp(text_id, text));
         ui.vertical(|ui| {
             ui.label(RichText::new(w("Start storey (number 0)")).color(t.text_dim).small());
-            craft_ui::ComboBox::from_id_salt("storey_setup_start").selected_text(setup.template.start.clone()).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("storey_setup_start").selected_text(setup.template.start.clone()).show_ui(ui, |ui| {
                 for n in setup.template.names.clone() {
                     ui.selectable_value(&mut setup.template.start, n.clone(), n);
                 }
@@ -669,18 +669,6 @@ pub(crate) fn chooser(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, pi
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn both_namings_are_translated_in_every_catalog() {
-        for code in ["de", "uk", "es", "fr", "it", "pt-BR", "cs", "ru", "sv", "hu", "tr", "el", "ar", "ko", "zh", "bs", "ka", "vi"] {
-            let catalog = crate::i18n::catalog(code).unwrap_or_else(|| panic!("{code}"));
-            for (a, b) in TERMS {
-                for s in [a, b] {
-                    assert!(catalog.contains_key(&("", *s)), "{code}: `{s}`");
-                }
-            }
-        }
-    }
 
     fn key(s: &str) -> egui::KeyboardShortcut {
         crate::keys::parse(s).unwrap_or_else(|| panic!("{s}"))

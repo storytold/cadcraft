@@ -1,7 +1,7 @@
 use super::common::{hex_param, style};
 use super::{
-    Accept, DimKind, EntityKind, Handle, Input, Interactive, Prompt, Result, SelOutcome, SelectPhase, Session, Step, Value, Vec2, bad, json,
-    point_param, str_param, targets, v3,
+    Accept, DimKind, Dimension, EntityKind, Handle, Input, Interactive, Prompt, Result, SelOutcome, SelectPhase, Session, Step, Value, Vec2, Vec3,
+    bad, json, point_param, str_param, targets, v3,
 };
 
 pub(super) fn run_update(s: &mut Session, p: &Value) -> Result<Value> {
@@ -26,7 +26,9 @@ pub(super) fn run_override(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("text").is_none() {
         return crate::cmd::props::dim_override(s, p);
     }
-    let hs = targets(s, p)?;
+    // The dimensions it may not change are left out here, for the text and the variables alike.
+    let all = targets(s, p)?;
+    let (hs, left_out) = crate::cmd::props::LeftOut::split_dimensions(s, all.clone())?;
     let t = str_param(p, "text").unwrap_or("").to_string();
     // Dimension variables given next to `text` are applied first, so an unknown name still errors before anything changes.
     let vars: serde_json::Map<String, Value> = p
@@ -36,22 +38,33 @@ pub(super) fn run_override(s: &mut Session, p: &Value) -> Result<Value> {
     let mut ignored = Value::Null;
     if !vars.is_empty() {
         let mut rest = vars;
-        rest.insert("handles".into(), json!(hs.iter().map(|h| h.hex()).collect::<Vec<_>>()));
+        // Every target goes to the variables, which leave the same dimensions out and refuse a
+        // handle that names no object, as they did.
+        rest.insert("handles".into(), json!(all.iter().map(|h| h.hex()).collect::<Vec<_>>()));
         ignored = crate::cmd::props::dim_override(s, &Value::Object(rest))?.get("ignored").cloned().unwrap_or(Value::Null);
     }
-    let d = s.doc_mut()?;
-    for h in &hs {
-        let _ = d.modify_entity(*h, |e| {
-            if let EntityKind::Dimension(dm) = &mut e.kind {
-                dm.text = t.clone();
-                dm.block = None;
-            }
-        });
+    // The dimensions that took the text: an object among the targets that is no dimension is
+    // left as it is and not counted, as for the variables (`dim_override`). With none to change
+    // the drawing is not touched, so no undo step is made.
+    let mut changed = 0;
+    if !hs.is_empty() {
+        let d = s.doc_mut()?;
+        for h in &hs {
+            let _ = d.modify_entity(*h, |e| {
+                if let EntityKind::Dimension(dm) = &mut e.kind {
+                    dm.text = t.clone();
+                    dm.block = None;
+                    changed += 1;
+                }
+            });
+        }
     }
-    match ignored {
-        Value::Null => Ok(json!({ "changed": hs.len() })),
-        ig => Ok(json!({ "changed": hs.len(), "ignored": ig })),
-    }
+    let mut r = match ignored {
+        Value::Null => json!({ "changed": changed }),
+        ig => json!({ "changed": changed, "ignored": ig }),
+    };
+    left_out.add_to(&mut r, changed);
+    Ok(r)
 }
 
 pub(super) fn dims_of(s: &Session, hs: &[Handle]) -> Vec<Handle> {
@@ -142,6 +155,7 @@ pub(super) fn run_dimtedit(s: &mut Session, p: &Value) -> Result<Value> {
                     dm.user_text_pos = false;
                     dm.text_rotation = 0.0;
                     dm.overrides.remove("textJust");
+                    home_text_inside(dm);
                 }
                 "angle" => dm.text_rotation = angle.unwrap_or(0.0),
                 "left" | "center" | "right" => {
@@ -152,6 +166,12 @@ pub(super) fn run_dimtedit(s: &mut Session, p: &Value) -> Result<Value> {
                         _ => 0,
                     };
                     dm.overrides.insert("textJust".into(), json!(j));
+                    // DIMJUST only places text that is already between the extension lines; text
+                    // that does not fit goes outside, so Left/Center/Right also keep it inside
+                    // (DIMTIX) or nothing moves (#3114).
+                    if matches!(dm.kind, DimKind::Linear { .. } | DimKind::Aligned) {
+                        keep_text_inside(dm);
+                    }
                 }
                 _ => {}
             }
@@ -160,23 +180,145 @@ pub(super) fn run_dimtedit(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "changed": hs.len() }))
 }
 
-/// DIMSPACE: equal spacing of parallel linear dimensions from a base dimension.
+/// The dimension's own DIMTIX override, under any spelling, taken out.
+fn take_text_inside(dm: &mut Dimension) -> Option<Value> {
+    let keys: Vec<String> = dm.overrides.keys().filter(|k| cadcraft_doc::DimStyle::field_name(k) == Some("textInside")).cloned().collect();
+    keys.into_iter().filter_map(|k| dm.overrides.remove(&k)).last()
+}
+
+/// DIMTIX on for DIMTEDIT Left/Center/Right, remembering the override it replaces the first time.
+fn keep_text_inside(dm: &mut Dimension) {
+    let before = take_text_inside(dm);
+    if !dm.overrides.contains_key(Dimension::TEXT_INSIDE_BEFORE) {
+        dm.overrides.insert(Dimension::TEXT_INSIDE_BEFORE.into(), before.unwrap_or(Value::Null));
+    }
+    dm.overrides.insert("textInside".into(), json!(true));
+}
+
+/// Forget the DIMTIX override [`keep_text_inside`] saved once an explicit edit changes or clears
+/// DIMTIX, so Home leaves the newer setting alone.
+pub(in crate::cmd) fn forget_text_inside(dm: &mut Dimension) {
+    dm.overrides.remove(Dimension::TEXT_INSIDE_BEFORE);
+}
+
+/// Home: undo [`keep_text_inside`]. A DIMTIX override it did not set, or one changed since, stays.
+pub(super) fn home_text_inside(dm: &mut Dimension) {
+    let Some(before) = dm.overrides.remove(Dimension::TEXT_INSIDE_BEFORE) else { return };
+    match take_text_inside(dm) {
+        Some(now) if now != json!(true) => {
+            dm.overrides.insert("textInside".into(), now);
+        }
+        Some(_) if !before.is_null() => {
+            dm.overrides.insert("textInside".into(), before);
+        }
+        _ => {}
+    }
+}
+
+/// The direction of a linear or aligned dimension line, independent of its extension lines.
+fn dimension_line_direction(dimension: &Dimension) -> Option<Vec2> {
+    match dimension.kind {
+        DimKind::Linear { rotation } => Some(Vec2::from_angle(rotation)),
+        DimKind::Aligned => Some((dimension.p14.xy() - dimension.p13.xy()).normalized()),
+        _ => None,
+    }
+    .filter(|dir| *dir != Vec2::ZERO && dir.is_finite())
+}
+
+struct AngularArc {
+    vertex: Vec3,
+    point: Vec3,
+    radius: f64,
+}
+
+/// Read the vertex and the movable arc point without changing the angular dimension's legs.
+fn angular_arc(dimension: &Dimension) -> Option<AngularArc> {
+    let (vertex, point) = match dimension.kind {
+        DimKind::Angular3P => (dimension.p15, dimension.defpt),
+        DimKind::Angular => {
+            // For a two-line dimension, defpt belongs to the second line and p16 places the arc.
+            let (vertex, first, second) =
+                cadcraft_geom::line_line_infinite(dimension.p13.xy(), dimension.p14.xy(), dimension.defpt.xy(), dimension.p15.xy())?;
+            let first_z = dimension.p13.z + first * (dimension.p14.z - dimension.p13.z);
+            let second_z = dimension.defpt.z + second * (dimension.p15.z - dimension.defpt.z);
+            if !first_z.is_finite() || !second_z.is_finite() || (first_z - second_z).abs() > cadcraft_geom::EPS {
+                return None;
+            }
+            (vertex.to3(first_z), dimension.p16)
+        }
+        _ => return None,
+    };
+    let radius = vertex.xy().dist(point.xy());
+    (vertex.is_finite() && point.is_finite() && radius.is_finite() && radius > cadcraft_geom::EPS).then_some(AngularArc { vertex, point, radius })
+}
+
+fn space_angular_dimensions(s: &mut Session, base: Handle, dimension: &Dimension, handles: &[Handle], spacing: f64) -> Result<Value> {
+    let base_arc = angular_arc(dimension).ok_or_else(|| bad("dimspace", "base dimension has no valid angular arc"))?;
+    let drawing = s.doc()?;
+    let space =
+        drawing.space_of(base).and_then(|owner| drawing.space(&owner)).ok_or_else(|| bad("dimspace", "base dimension has no drawing space"))?;
+    let mut arcs: Vec<_> = handles
+        .iter()
+        .filter_map(|&handle| {
+            let EntityKind::Dimension(target) = &space.get(handle)?.kind else { return None };
+            let arc = angular_arc(target)?;
+            ((arc.vertex - base_arc.vertex).len() <= cadcraft_geom::EPS).then_some((handle, arc))
+        })
+        .collect();
+    if arcs.is_empty() {
+        return Ok(json!({ "spaced": 0 }));
+    }
+    arcs.sort_by(|(_, a), (_, b)| a.radius.total_cmp(&b.radius));
+
+    // Keep each arc in its original quadrant and validate the whole edit before touching the drawing.
+    let placements = arcs
+        .into_iter()
+        .enumerate()
+        .map(|(index, (handle, arc))| {
+            let radius = base_arc.radius + spacing * (index as f64 + 1.0);
+            let direction = (arc.point.xy() - arc.vertex.xy()) / arc.radius;
+            let point = (arc.vertex.xy() + direction * radius).to3(arc.point.z);
+            point.is_finite().then_some((handle, point)).ok_or_else(|| bad("dimspace", "spacing places a dimension outside the drawing range"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let drawing = s.doc_mut()?;
+    for &(handle, point) in &placements {
+        drawing.modify_entity(handle, |entity| {
+            if let EntityKind::Dimension(target) = &mut entity.kind {
+                if matches!(target.kind, DimKind::Angular) {
+                    target.p16 = point;
+                } else {
+                    target.defpt = point;
+                }
+                target.user_text_pos = false;
+                target.block = None;
+            }
+        })?;
+    }
+    Ok(json!({ "spaced": placements.len() }))
+}
+
+/// DIMSPACE: equal spacing of parallel linear dimensions or angular dimensions with a common vertex.
+/// [Auto spacing](https://help.autodesk.com/cloudhelp/2023/ENU/AutoCAD-LT-MAC/files/GUID-18DF8B02-3E43-4531-ACE0-75FA7161F209.htm)
+/// uses twice the base dimension's text height.
 pub(super) fn run_dimspace(s: &mut Session, p: &Value) -> Result<Value> {
     let base = hex_param(p, "base").ok_or_else(|| bad("dimspace", "`base` dimension is required"))?;
     let hs: Vec<Handle> = dims_of(s, &targets(s, p)?).into_iter().filter(|h| *h != base).collect();
     let d = s.doc()?;
     let Some(EntityKind::Dimension(b)) = d.entity(base).map(|e| e.kind.clone()) else { return Err(bad("dimspace", "`base` is not a dimension")) };
-    let st = d.dim_style(&b.style).cloned().unwrap_or_default().with_overrides(&b.overrides);
-    let spacing = p
-        .get("spacing")
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && *v >= 0.0)
-        .unwrap_or(st.baseline_spacing * st.effective_scale(d.header.f64("DIMSCALE", 1.0)) * 2.0);
-    let dir = match b.kind {
-        DimKind::Linear { rotation } => Vec2::from_angle(rotation),
-        DimKind::Aligned => (b.p14.xy() - b.p13.xy()).normalized(),
-        _ => return Err(bad("dimspace", "base must be a linear or aligned dimension")),
-    };
+    let spacing = p.get("spacing").and_then(Value::as_f64).filter(|v| v.is_finite() && *v >= 0.0).unwrap_or_else(|| {
+        let st = d.dim_style(&b.style).cloned().unwrap_or_default().with_overrides(&b.overrides);
+        let text_height = d
+            .text_style(&st.text_style)
+            .map(|style| style.height)
+            .filter(|height| height.is_finite() && *height > 0.0)
+            .unwrap_or_else(|| st.text_height * st.effective_scale(d.header.f64("DIMSCALE", 1.0)));
+        2.0 * text_height
+    });
+    if matches!(b.kind, DimKind::Angular | DimKind::Angular3P) {
+        return space_angular_dimensions(s, base, &b, &hs, spacing);
+    }
+    let dir = dimension_line_direction(&b).ok_or_else(|| bad("dimspace", "base must be a linear, aligned, or angular dimension"))?;
     let n = dir.perp();
     let base_off = (b.defpt.xy() - b.p13.xy()).dot(n);
     let side = if base_off >= 0.0 { 1.0 } else { -1.0 };
@@ -184,12 +326,15 @@ pub(super) fn run_dimspace(s: &mut Session, p: &Value) -> Result<Value> {
     let mut others: Vec<(Handle, f64)> = hs
         .iter()
         .filter_map(|h| match d.entity(*h).map(|e| &e.kind) {
-            Some(EntityKind::Dimension(o)) if matches!(o.kind, DimKind::Linear { .. } | DimKind::Aligned) => {
+            Some(EntityKind::Dimension(o)) if dimension_line_direction(o).is_some_and(|target| dir.cross(target).abs() <= cadcraft_geom::EPS) => {
                 Some((*h, (o.defpt.xy() - b.defpt.xy()).dot(n) * side))
             }
             _ => None,
         })
         .collect();
+    if others.is_empty() {
+        return Ok(json!({ "spaced": 0 }));
+    }
     others.sort_by(|a, c| a.1.total_cmp(&c.1));
     let line_pt = b.defpt.xy();
     let dm = s.doc_mut()?;
@@ -209,7 +354,7 @@ pub(super) fn run_dimspace(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// DIMSPACE at the command line: select the base dimension, select the dimensions to space, then
-/// the spacing (Enter or Auto takes the DIMDLI-based default).
+/// the spacing (Enter or Auto uses the base dimension's text height).
 #[derive(Default)]
 pub(super) struct DimSpaceM {
     base: Option<Handle>,
@@ -312,6 +457,9 @@ impl OverrideM {
         }
         let r = crate::cmd::props::dim_override(s, &Value::Object(p))?;
         s.echo(format!("{} dimension(s) changed.", r.get("changed").and_then(Value::as_u64).unwrap_or(0)));
+        if let Some(m) = r.get("message").and_then(Value::as_str) {
+            s.echo(m.to_string());
+        }
         Ok(Step::Done)
     }
 }

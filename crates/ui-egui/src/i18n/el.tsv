@@ -47,6 +47,9 @@
 	Add: Pick points	Προσθήκη: επιλέξτε σημεία
 	Add: Select objects	Προσθήκη: επιλέξτε αντικείμενα
 	Additional angles	Πρόσθετες γωνίες
+	Add…	Προσθήκη…
+	Alias	Ψευδώνυμο
+	Alias file: {file}	Αρχείο ψευδωνύμων: {file}
 	Align	Στοίχιση
 	Align Multileaders	Στοίχιση πολλαπλών γραμμών υπόδειξης (Multileaders)
 	Align Text	Στοίχιση κειμένου
@@ -57,6 +60,8 @@
 	All Scales	Όλες οι κλίμακες
 	All Used Layers	Όλα τα χρησιμοποιούμενα επίπεδα (Layers)
 	An array that would create more objects than this is refused.	Απορρίπτεται η διάταξη επειδή θα δημιουργούσε περισσότερα αντικείμενα από το επιτρεπτό όριο.
+	Analyze Shapes	Ανάλυση σχημάτων
+	Analyze Usage	Ανάλυση χρήσης
 	Angle	Γωνία
 	Angular	Γωνιακό
 	Animation Effects	Εφέ κίνησης
@@ -89,6 +94,7 @@
 	Automatic save file location	Θέση αρχείων αυτόματης αποθήκευσης
 	Axis, End	Άξονας, τέλος
 	B	B
+	Backup copy	Αντίγραφο ασφαλείας
 	Base	Βάση
 	Baseline	Γραμμή βάσης (Baseline)
 	Batch Publish	Μαζική δημοσίευση
@@ -118,6 +124,7 @@
 	Box	Κουτί (Box)
 	Break	Διακοπή (Break)
 	Break At Point	Διακοπή σε σημείο (Break at Point)
+	Break-line Symbol	Σύμβολο γραμμής διακοπής (Break-line Symbol)
 	Bring Above Objects	Μεταφορά πάνω από τα αντικείμενα
 	Bring Annotations to Front	Μεταφορά σχολιασμών στο προσκήνιο
 	Bring to Front	Μεταφορά στο προσκήνιο
@@ -145,10 +152,13 @@
 	Center, Start, Length	Κέντρο, αρχή, μήκος
 	Centered	Κεντραρισμένο
 	Chamfer	Λοξότμηση (Chamfer)
+	Change	Αλλαγή
+	Change Properties	Αλλαγή ιδιοτήτων (Change Properties)
 	Change Space	Αλλαγή χώρου σχεδίασης
 	Change to Current Layer	Μεταφορά στο τρέχον επίπεδο (Layer)
 	Changed: {n}	Αλλαγές: {n}
 	Changes apply at once and are kept for next time.	Οι αλλαγές εφαρμόζονται αμέσως και διατηρούνται για την επόμενη φορά.
+	Choose the command the alias starts.	Επιλέξτε την εντολή που εκκινεί το ψευδώνυμο.
 	Circle	Κύκλος
 	Circumference	Περιφέρεια
 	Clear	Εκκαθάριση
@@ -166,6 +176,16 @@
 	Close Array Editing	Κλείσιμο επεξεργασίας διάταξης
 	Close Block Editor	Κλείσιμο επεξεργαστή μπλοκ
 	Close Comparison	Κλείσιμο σύγκρισης
+	Command	Εντολή
+	Convert Text to Mtext	Μετατροπή κειμένου σε πολυγραμμικό κείμενο (MText)
+	Create backup copy with each save	Δημιουργία αντιγράφου ασφαλείας σε κάθε αποθήκευση
+	Customize	Προσαρμογή
+	Define each corner of the selection window with a separate click.	Ορίστε κάθε γωνία του παραθύρου επιλογής με ξεχωριστό κλικ.
+	Discard	Απόρριψη
+	Don't Save	Να μην αποθηκευτεί
+	Edit Command Aliases (PGP)...	Επεξεργασία ψευδωνύμων εντολών (PGP)...
+	Edit…	Επεξεργασία…
+	Explode Attributes to Text	Διάσπαση ιδιοτήτων (Attributes) σε κείμενο
 	Export Comparison	Εξαγωγή σύγκρισης
 	Closed	Κλειστό
 	Coincident	Σύμπτωση (Coincident)
@@ -197,6 +217,29 @@
 	Constraint Bars	Γραμμές περιορισμών
 	Constraint Settings	Ρυθμίσεις περιορισμών
 	Construction Line	Βοηθητική ευθεία (Construction Line)
+	Express Tools	Εργαλεία Express (Express Tools)
+	Font	Γραμματοσειρά
+	Imperial (inches)	Αγγλοσαξονικό (ίντσες)
+	Implied Loops	Έμμεσοι βρόχοι
+	Interface scale	Κλίμακα περιβάλλοντος
+	Island	Νησίδα
+	Metric (millimetres)	Μετρικό (χιλιοστά)
+	More than {n} aliases.	Περισσότερα από {n} ψευδώνυμα.
+	Move/Copy/Rotate	Μετακίνηση/Αντιγραφή/Περιστροφή
+	Multiple Insert	Πολλαπλή εισαγωγή (Multiple Insert)
+	New and the first drawing at startup use these units unless a default template is set (QNEWTEMPLATE).	Τα νέα σχέδια και το πρώτο σχέδιο κατά την εκκίνηση χρησιμοποιούν αυτές τις μονάδες, εκτός αν έχει οριστεί προεπιλεγμένο πρότυπο (QNEWTEMPLATE).
+	No alias file loaded. REINIT replaces these aliases with a file's.	Δεν έχει φορτωθεί αρχείο ψευδωνύμων. Η εντολή REINIT αντικαθιστά αυτά τα ψευδώνυμα με αυτά ενός αρχείου.
+	Save Layout as Template	Αποθήκευση διάταξης ως πρότυπο (Save Layout as Template)
+	Save alias	Αποθήκευση ψευδωνύμου
+	Save changes to block "{name}"?	Να αποθηκευτούν οι αλλαγές στο μπλοκ «{name}»;
+	Save changes to {name}?	Να αποθηκευτούν οι αλλαγές στο {name};
+	Select boundaries to remove	Επιλέξτε περιγράμματα για αφαίρεση
+	Select using two clicks only	Επιλογή μόνο με δύο κλικ
+	Type an alias name.	Πληκτρολογήστε ένα όνομα ψευδωνύμου.
+	Units	Μονάδες
+	Units of new drawings	Μονάδες νέων σχεδίων
+	Your changes will be lost if you don't save them.	Οι αλλαγές σας θα χαθούν αν δεν τις αποθηκεύσετε.
+	built-in	ενσωματωμένο
 	contains authoring elements. Open in Block Editor?	περιέχει στοιχεία δημιουργίας. Άνοιγμα στον επεξεργαστή μπλοκ;
 	Contents	Περιεχόμενα
 	Continue	Συνέχεια
@@ -1317,6 +1360,9 @@
 	Zoom Realtime	Μεγέθυνση σε πραγματικό χρόνο
 	Zoom sensitivity	Ευαισθησία μεγέθυνσης
 	Zoom Window	Μεγέθυνση περιοχής παραθύρου
+	overrides built-in	υπερισχύει του ενσωματωμένου
+	{alias} is already defined; select it and use Edit.	Το {alias} είναι ήδη ορισμένο· επιλέξτε το και χρησιμοποιήστε την Επεξεργασία.
+	{command} is an unknown command.	Το {command} δεν είναι γνωστή εντολή.
 	{contributors} · {commits}	{contributors} · {commits}
 	{kind} (constraint {id})	{kind} (περιορισμός {id})
 	{kind} constraint {name} = {expression}  (double-click to edit)	{kind} περιορισμός {name} = {expression}  (διπλό κλικ για επεξεργασία)
@@ -1335,6 +1381,33 @@ menu	View	Προβολή
 	Check for Updates…	Έλεγχος για ενημερώσεις…
 	CADCraft is up to date.	Το CADCraft είναι ενημερωμένο.
 	Could not check for updates.	Δεν ήταν δυνατός ο έλεγχος για ενημερώσεις.
+	Add a drawing file as a block library	Προσθήκη αρχείου σχεδίου ως βιβλιοθήκης μπλοκ
+	Add a folder of drawings or a drawing file to use its blocks.	Προσθέστε έναν φάκελο με σχέδια ή ένα αρχείο σχεδίου για να χρησιμοποιήσετε τα μπλοκ του.
+	Block Libraries	Βιβλιοθήκες μπλοκ
+	Block Library	Βιβλιοθήκη μπλοκ
+	Blocks Palette	Παλέτα μπλοκ
+	Click a block, then pick its insertion point.	Κάντε κλικ σε ένα μπλοκ και μετά ορίστε το σημείο εισαγωγής του.
+	Current Drawing	Τρέχον σχέδιο
+	Details	Λεπτομέρειες
+	Extra Large Icons	Πολύ μεγάλα εικονίδια
+	Folder or file	Φάκελος ή αρχείο
+	Import Library Block	Εισαγωγή μπλοκ βιβλιοθήκης
+	Insert and Explode	Εισαγωγή και διάσπαση
+	Large Icons	Μεγάλα εικονίδια
+	Libraries	Βιβλιοθήκες
+	Medium Icons	Μεσαία εικονίδια
+	No block matches the filter.	Κανένα μπλοκ δεν ταιριάζει με το φίλτρο.
+	This block is already in the drawing, so its definition is used.	Αυτό το μπλοκ υπάρχει ήδη στο σχέδιο, οπότε χρησιμοποιείται ο ορισμός του.
+	Open Library...	Άνοιγμα βιβλιοθήκης...
+	Read the library again	Επανάγνωση της βιβλιοθήκης
+	Reading the library...	Ανάγνωση της βιβλιοθήκης...
+	Refresh	Ανανέωση
+	Remove from the list	Αφαίρεση από τη λίστα
+	Repeat Placement	Επανάληψη τοποθέτησης
+	Small Icons	Μικρά εικονίδια
+	This drawing has no blocks.	Αυτό το σχέδιο δεν έχει μπλοκ.
+	This library has no drawings or blocks.	Αυτή η βιβλιοθήκη δεν έχει σχέδια ή μπλοκ.
+	Only the first {n} are shown.	Εμφανίζονται μόνο τα πρώτα {n}.
 	Find All	Find All
 	Find what:	Find what:
 	Match case	Match case
@@ -1350,110 +1423,11 @@ menu	View	Προβολή
 	Ctrl+Enter to apply	Ctrl+Enter to apply
 	Edit Text	Edit Text
 	The drawing changed. Close the window and open it again.	Το σχέδιο άλλαξε. Κλείστε το παράθυρο και ανοίξτε το ξανά.
-# Storeys (storey management and the ghost storey).
-	Storeys	Όροφοι
-	New Storey	Νέος όροφος
-	Rename Storey	Μετονομασία ορόφου
-	Delete Storey	Διαγραφή ορόφου
-	Reorder Storey	Αλλαγή σειράς ορόφου
-	Go to Storey	Μετάβαση σε όροφο
-	Storey Above	Όροφος πάνω
-	Storey Below	Όροφος κάτω
-	Copy to Storey	Αντιγραφή σε όροφο
-	Move to Storey	Μετακίνηση σε όροφο
-	No storeys yet: the first one takes everything drawn so far.	Δεν υπάρχουν ακόμη όροφοι: ο πρώτος παίρνει ό,τι έχει ήδη σχεδιαστεί.
-	Storey name	Όνομα ορόφου
-	Above the current storey	Πάνω από τον τρέχοντα όροφο
-	Only an empty storey can be deleted	Μόνο κενός όροφος μπορεί να διαγραφεί
-	Import Plan as Storey	Εισαγωγή σχεδίου ως ορόφου
-	current	τρέχων
-	The storey shown beneath the current one	Ο όροφος που εμφανίζεται κάτω από τον τρέχοντα
-	Arrow keys choose, Enter applies, Esc closes	Βέλη για επιλογή, Enter εφαρμογή, Esc κλείσιμο
-	Blueprint	Υπόβαθρο
-	Blueprint On/Off	Υπόβαθρο ναι/όχι
-	Blueprint Storey Above	Όροφος-υπόβαθρο πάνω
-	Blueprint Storey Below	Όροφος-υπόβαθρο κάτω
-	Choose Blueprint...	Επιλογή υποβάθρου...
-	Go to Storey...	Μετάβαση σε όροφο...
-	Hide Blueprint	Απόκρυψη υποβάθρου
-	Move Down	Μετακίνηση κάτω
-	Move Up	Μετακίνηση πάνω
-	New Storey Above	Νέος όροφος από πάνω
-	New Storey Below	Νέος όροφος από κάτω
-	Press the keys	Πατήστε τα πλήκτρα
-	Show as Blueprint	Εμφάνιση ως υπόβαθρο
-	Shown as blueprint (click to hide)	Εμφανίζεται ως υπόβαθρο (κλικ για απόκρυψη)
-	Storey	Όροφος
-	The storey to work on	Ο όροφος στον οποίο εργάζεστε
-	Apply to This Drawing	Εφαρμογή σε αυτό το σχέδιο
-	Building	Κτίριο
-	Double-click to rename	Διπλό κλικ για μετονομασία
-	Drawing 0, drawings above, blueprints below	Σχέδιο 0, σχέδια από πάνω, υπόβαθρα από κάτω
-	Everything drawn so far goes on the start storey	Ό,τι έχει σχεδιαστεί πηγαίνει στον όροφο εκκίνησης
-	Neutral	Ουδέτερο
-	New drawings, and opened drawings without storeys, get these storeys	Τα νέα σχέδια και όσα ανοίγουν χωρίς ορόφους παίρνουν αυτούς τους ορόφους
-	Rename	Μετονομασία
-	Set as Start Storey	Ορισμός ως όροφος εκκίνησης
-	Shortcuts	Συντομεύσεις
-	Start Setup	Αρχική διάταξη
-	Start Storey	Όροφος εκκίνησης
-	Start storey	Όροφος εκκίνησης
-	Start storey (number 0)	Όροφος εκκίνησης (αριθμός 0)
-	Storey Settings...	Ρυθμίσεις ορόφων...
-	Storey number	Αριθμός ορόφου
-	Storeys Palette	Παλέτα ορόφων
-	Storeys from Setup	Όροφοι από τη διάταξη
-	Storeys, top first, one per line	Όροφοι, ο ψηλότερος πρώτος, ένας ανά γραμμή
-	The drawing has storeys already	Το σχέδιο έχει ήδη ορόφους
-	Above the current level	Πάνω από την τρέχουσα στάθμη
-	Blueprint Level Above	Υπόβαθρο της στάθμης από πάνω
-	Blueprint Level Below	Υπόβαθρο της στάθμης από κάτω
-	Blueprint Settings...	Ρυθμίσεις υποβάθρου...
-	Blueprints	Υπόβαθρα
-	Blueprints Palette	Παλέτα υποβάθρων
-	Blueprints and levels (any other stack)	Υπόβαθρα και στάθμες (οποιαδήποτε άλλη στοίβα)
-	Copy Selection Here	Αντιγραφή επιλογής εδώ
-	Copy to Level	Αντιγραφή σε στάθμη
-	Copy to Level...	Αντιγραφή σε στάθμη...
-	Copy to Storey...	Αντιγραφή σε όροφο...
-	Delete Level	Διαγραφή στάθμης
-	Each level remembers its blueprint	Κάθε στάθμη θυμάται το υπόβαθρό της
-	Each storey remembers its blueprint	Κάθε όροφος θυμάται το υπόβαθρό του
-	Everything drawn so far goes on the start level	Ό,τι έχει σχεδιαστεί μέχρι τώρα πηγαίνει στην αρχική στάθμη
-	Go to Level	Μετάβαση σε στάθμη
-	Go to Level...	Μετάβαση σε στάθμη...
-	Import Plan as Level	Εισαγωγή σχεδίου ως στάθμης
-	Level	Στάθμη
-	Level Above	Στάθμη από πάνω
-	Level Below	Στάθμη από κάτω
-	Level name	Όνομα στάθμης
-	Level number	Αριθμός στάθμης
-	Levels from Setup	Στάθμες από τη ρύθμιση
-	Levels, top first, one per line	Στάθμες, η ψηλότερη πρώτη, μία ανά γραμμή
-	Move Selection Here	Μετακίνηση επιλογής εδώ
-	Move to Level	Μετακίνηση σε στάθμη
-	Move to Level...	Μετακίνηση σε στάθμη...
-	Move to Storey...	Μετακίνηση σε όροφο...
-	Names	Ονόματα
-	New Level	Νέα στάθμη
-	New Level Above	Νέα στάθμη από πάνω
-	New Level Below	Νέα στάθμη από κάτω
-	New drawings, and opened drawings without levels, get these levels	Τα νέα σχέδια και τα ανοιγμένα σχέδια χωρίς στάθμες παίρνουν αυτές τις στάθμες
-	No levels yet: the first one takes everything drawn so far.	Δεν υπάρχουν στάθμες ακόμη: η πρώτη παίρνει ό,τι έχει σχεδιαστεί μέχρι τώρα.
-	On a dark drawing area	Σε σκούρα περιοχή σχεδίασης
-	On a light drawing area	Σε ανοιχτόχρωμη περιοχή σχεδίασης
-	Only an empty level can be deleted	Μόνο μια κενή στάθμη μπορεί να διαγραφεί
-	Select the objects first, then choose the level.	Επιλέξτε πρώτα τα αντικείμενα και μετά τη στάθμη.
-	Select the objects first, then choose the storey.	Επιλέξτε πρώτα τα αντικείμενα και μετά τον όροφο.
-	Set as Start Level	Ορισμός ως αρχικής στάθμης
-	Show hatches in the blueprint (off: hatches on the current level only)	Εμφάνιση εκκολαπτόμενων γραμμών στο υπόβαθρο (ανενεργό: μόνο της τρέχουσας στάθμης)
-	Show hatches in the blueprint (off: hatches on the current storey only)	Εμφάνιση εκκολαπτόμενων γραμμών στο υπόβαθρο (ανενεργό: μόνο του τρέχοντος ορόφου)
-	Start level	Αρχική στάθμη
-	Start level (number 0)	Αρχική στάθμη (αριθμός 0)
-	Storeys (buildings)	Όροφοι (κτίρια)
-	The drawing has levels already	Το σχέδιο έχει ήδη στάθμες
-	The level shown beneath the current one	Η στάθμη που εμφανίζεται κάτω από την τρέχουσα
-	The level to work on	Η στάθμη εργασίας
-	selected	επιλεγμένα
-	selected objects, copied in place to	επιλεγμένα αντικείμενα, αντιγραμμένα επί τόπου σε
-	selected objects, moved in place to	επιλεγμένα αντικείμενα, μετακινημένα επί τόπου σε
+	Use system title bar	Χρήση της γραμμής τίτλου του συστήματος
+	Show a basic title bar for the window buttons above CADCraft's own. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme.	Εμφανίζει μια απλή γραμμή τίτλου με τα κουμπιά του παραθύρου πάνω από τη γραμμή του CADCraft. Το GNOME δεν σχεδιάζει γραμμές τίτλου για τις εφαρμογές, οπότε αυτή δεν ακολουθεί το θέμα του.
+
+# ArtCraft feature naming
+	Additional Tools	Πρόσθετα εργαλεία
+	Drawing list	Λίστα σχεδίων
+	Scroll tabs left	Κύλιση καρτελών αριστερά
+	Scroll tabs right	Κύλιση καρτελών δεξιά

@@ -828,3 +828,68 @@ fn going_to_a_storey_or_a_blueprint_is_no_change() {
     s.execute("storey.down", &json!({})).unwrap();
     assert!(s.state().unwrap().is_dirty());
 }
+
+// ---------------- the Block Editor and REFEDIT ----------------
+
+/// A block of one line, made and inserted on EG, with OG1 current: (session, its reference).
+fn block_from_below() -> (Session, Handle) {
+    let (mut s, eg, _) = building();
+    s.execute("storey.current", &json!({ "name": "EG" })).unwrap();
+    s.execute("block", &json!({ "name": "Door", "base": [0, 0], "handles": [eg.hex()] })).unwrap();
+    s.execute("storey.current", &json!({ "name": "OG1" })).unwrap();
+    let r = h(&s.execute("insert", &json!({ "name": "Door", "at": [50, 0] })).unwrap());
+    (s, r)
+}
+
+#[test]
+fn the_block_editor_shows_a_block_whole_whatever_storey_it_was_drawn_on() {
+    let (mut s, _) = block_from_below();
+    let before = s.doc().unwrap().storeys.clone();
+    s.execute("bedit", &json!({ "name": "Door" })).unwrap();
+    let d = s.doc().unwrap();
+    assert!(!d.model.is_empty() && d.model.iter().all(|e| d.is_visible(e)));
+    let part = d.model.iter().next().unwrap().handle;
+    s.execute("move", &json!({ "handles": [part.hex()], "from": [0, 0], "to": [0, 1] })).unwrap();
+    assert!(s.execute("storey.new", &json!({ "name": "X" })).is_err(), "a block has no storeys");
+    s.execute("bclose", &json!({ "save": true })).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(d.storeys, before, "the drawing keeps its storeys");
+    let moved = d.block("Door").unwrap().entities.iter().next().unwrap();
+    assert!(matches!(&moved.kind, EntityKind::Line(l) if (l.a.y - 1.0).abs() < 1e-9), "{:?}", moved.kind);
+}
+
+#[test]
+fn the_block_editor_on_the_drawing_itself_keeps_other_storeys_out_of_reach() {
+    let (mut s, eg, _) = building();
+    s.execute("bedit", &json!({ "name": "<Current Drawing>" })).unwrap();
+    assert_eq!(view(&s, eg), StoreyView::Hidden);
+    assert!(s.execute("move", &json!({ "handles": [eg.hex()], "from": [0, 0], "to": [5, 5] })).is_err());
+    s.execute("bclose", &json!({ "save": true })).unwrap();
+    assert_eq!(s.doc().unwrap().storeys.list.len(), 2);
+}
+
+#[test]
+fn refedit_edits_a_block_drawn_on_another_storey() {
+    let (mut s, r) = block_from_below();
+    let v = s.execute("refedit", &json!({ "handle": r.hex() })).unwrap();
+    let part = Handle::parse_hex(v["working"][0].as_str().unwrap()).unwrap();
+    assert_eq!(view(&s, part), StoreyView::Current, "the working copy is on the current storey");
+    s.execute("move", &json!({ "handles": [part.hex()], "from": [0, 0], "to": [0, 2] })).unwrap();
+    s.execute("refclose", &json!({ "save": true })).unwrap();
+    let d = s.doc().unwrap();
+    assert!(d.refedit.is_none());
+    let moved = d.block("Door").unwrap().entities.iter().next().unwrap();
+    assert!(matches!(&moved.kind, EntityKind::Line(l) if (l.a.y - 2.0).abs() < 1e-9), "{:?}", moved.kind);
+}
+
+#[test]
+fn a_setup_puts_objects_with_another_drawings_storey_on_the_start_storey() {
+    let mut d = cadcraft_doc::Drawing::new_metric();
+    let mut c = cadcraft_doc::Common::default();
+    c.set_storey(Some(1));
+    let l = cadcraft_doc::Line { a: cadcraft_geom::Vec3::ZERO, b: cadcraft_geom::Vec3::new(1.0, 0.0, 0.0) };
+    let e = d.add(&Space::Model, c, EntityKind::Line(l)).unwrap();
+    let t = cadcraft_doc::StoreyTemplate { names: vec!["Top".into(), "Start".into(), "Bottom".into()], start: "Start".into() };
+    assert!(d.apply_storey_template(&t));
+    assert_eq!(d.entity(e).and_then(|e| e.common.storey()), Some(d.storeys.home), "not on the storey that has the same id here");
+}

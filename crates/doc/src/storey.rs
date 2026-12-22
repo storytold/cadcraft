@@ -340,8 +340,29 @@ impl Drawing {
         // A blueprint left from before means nothing on the new storeys.
         self.ghost_storey = None;
         self.ghost_memory.clear();
-        self.assign_storeys();
+        // Without storeys until now, a storey an object still carries (WBLOCK writes them so) is
+        // another drawing's, even when its id is one of the new ones.
+        let stale: Vec<Handle> = self.model.iter().filter(|e| e.common.storey() != Some(start)).map(|e| e.handle).collect();
+        for h in stale {
+            self.model.modify(h, |e| e.common.set_storey(Some(start)));
+        }
         true
+    }
+
+    /// Turn storeys off, the objects left as they are (the Block Editor's drawing).
+    pub fn clear_storeys(&mut self) {
+        self.storeys = Storeys::default();
+        self.ghost_storey = None;
+        self.ghost_memory.clear();
+        self.ghost_last = None;
+    }
+
+    /// Take the storeys and the blueprint shown from `other`, the drawing this one was made from.
+    pub fn storeys_from(&mut self, other: &Drawing) {
+        self.storeys = other.storeys.clone();
+        self.ghost_storey = other.ghost_storey;
+        self.ghost_memory.clone_from(&other.ghost_memory);
+        self.ghost_last = other.ghost_last;
     }
 
     /// As a drawing opens: on its start storey.
@@ -352,8 +373,6 @@ impl Drawing {
         }
     }
 
-    /// Keep the ghost storey meaningful: one that exists and is not the current storey (the
-    /// current storey is never its own ghost); otherwise none.
     /// Go to storey `id`. With [`Drawing::ghost_per_storey`] the storey left keeps its blueprint
     /// and the storey reached gets back the one it had (a storey not visited yet keeps the
     /// blueprint shown now).
@@ -370,6 +389,8 @@ impl Drawing {
         self.fix_ghost();
     }
 
+    /// Keep the ghost storey meaningful: one that exists and is not the current storey (the
+    /// current storey is never its own ghost); otherwise none.
     pub fn fix_ghost(&mut self) {
         let st = &self.storeys;
         self.ghost_storey = self.ghost_storey.filter(|g| *g != st.current && st.contains(*g));
