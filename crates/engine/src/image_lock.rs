@@ -1401,7 +1401,8 @@ pub fn edge_polylines(i: &Image) -> Vec<Vec<Vec2>> {
         OwnClip::Nothing | OwnClip::Unresolved => Vec::new(),
         OwnClip::Whole => {
             let quad = placement_quad(i);
-            if quad.iter().all(|q| q.is_finite()) { vec![closed(quad)] } else { Vec::new() }
+            let area = cadcraft_geom::shoelace(&quad);
+            if quad.iter().all(|q| q.is_finite()) && area.is_finite() && area != 0.0 { vec![closed(quad)] } else { Vec::new() }
         }
     }
 }
@@ -2105,7 +2106,12 @@ fn leaf_outlines_from(
 ) -> Option<Vec<Vec<Vec2>>> {
     let map = |poly: Vec<Vec2>| -> Vec<Vec2> { poly.iter().map(|q| xf.apply(*q)).collect() };
     let finite = |poly: &[Vec2]| poly.iter().all(|q| q.is_finite());
-    let quad = closed(map(placement_quad(i)));
+    // A placed rectangle with no area (zero pixel dimensions, parallel basis vectors, or a
+    // singular container transform) paints nothing, whatever own clip it carries.
+    let quad_raw = map(placement_quad(i));
+    let quad_area = cadcraft_geom::shoelace(&quad_raw);
+    let quad_painted = finite(&quad_raw) && quad_area.is_finite() && quad_area != 0.0;
+    let quad = closed(quad_raw);
     let own: Option<Vec<Vec2>> = match own_clip {
         OwnClip::Whole => None,
         // The renderer paints nothing under this clip; no edge, no interior.
@@ -2120,6 +2126,12 @@ fn leaf_outlines_from(
             Some(own.clone())
         }
     };
+    if !quad_painted {
+        return match wanted {
+            Wanted::Painted => Some(Vec::new()),
+            Wanted::Control => clip_edges(own.into_iter().collect(), clips, viewport, budget),
+        };
+    }
     let eps = boundary_tolerance(&Bounds2::from_points(quad.iter().copied()));
     // The picture's own part of the painted area: the rectangle, cut by its own clip.
     let base = match &own {
@@ -2314,11 +2326,19 @@ fn picture_strictly_inside(ring: &[Vec2], p: Vec2, work: &mut usize, limit: usiz
 /// Whether `p` is inside the closed convex outline `ring`, or within `eps` of its edge: on the
 /// same side of every edge. The placed rectangle of a picture is convex under any transform.
 fn in_convex(ring: &[Vec2], p: Vec2, eps: f64) -> bool {
-    let turn = cadcraft_geom::shoelace(ring).signum();
+    if !p.is_finite() || ring.len() < 4 {
+        return false;
+    }
+    let area = cadcraft_geom::shoelace(ring);
+    if !area.is_finite() || area == 0.0 {
+        return false;
+    }
+    let turn = area.signum();
     ring.windows(2).all(|w| {
-        let (Some(a), Some(b)) = (w.first(), w.get(1)) else { return true };
+        let (Some(a), Some(b)) = (w.first(), w.get(1)) else { return false };
         let d = *b - *a;
-        turn * d.cross(p - *a) >= -eps * d.len()
+        let len = d.len();
+        len.is_finite() && len > 0.0 && turn * d.cross(p - *a) >= -eps * len
     })
 }
 
@@ -3509,6 +3529,25 @@ mod tests {
         assert_eq!(visible_edge_polylines(&short), (edge_polylines(&short), true));
         assert_eq!(edge_polylines(&short).len(), 1);
         assert_eq!(edge_polylines(&short)[0].len(), 5, "the placed quadrilateral");
+    }
+
+    #[test]
+    fn a_collapsed_placement_paints_no_outline_even_with_its_own_clip() {
+        let collapsed = Image {
+            insert: Vec3::ZERO,
+            u: Vec3::new(1.0, 0.0, 0.0),
+            v: Vec3::new(0.0, 1.0, 0.0),
+            size: Vec2::ZERO,
+            clipping: true,
+            clip: vec![Vec2::new(-0.5, -0.5), Vec2::new(1.5, 1.5)],
+            ..Default::default()
+        };
+        let unclipped = Image { clipping: false, clip: Vec::new(), ..collapsed.clone() };
+        assert!(edge_polylines(&unclipped).is_empty(), "no area, no unclipped outline");
+        assert_eq!(visible_edge_polylines(&collapsed), (Vec::new(), true), "the scan is complete and paints nothing");
+        let mut budget = Budget::default();
+        let control = leaf_outlines(&collapsed, Mat3::IDENTITY, &[], None, Wanted::Control, &mut budget);
+        assert!(control.is_some(), "a clipped collapsed placement does not lose its unlock control");
     }
 
     #[test]
