@@ -857,3 +857,38 @@ fn aids_crossing_the_sheet_edge_take_the_ink_of_the_surface_under_each_part() {
     AidSurface { model: t.canvas, paper: None }.paint(&painter, &t, |p, ink| seen.push((p.clip_rect(), ink)));
     assert_eq!(seen, vec![(clip, t.aids_over(t.canvas))]);
 }
+
+/// While a comparison is shown it dims the sheet and the surround alike, so the aids are drawn as
+/// on a drawing area with no sheet; with no comparison, or one made for another drawing or
+/// another tab, the sheet stays.
+#[test]
+fn aids_ignore_the_sheet_only_while_the_comparison_dims_the_view() {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    let paper = Rect::from_min_size(Pos2::ZERO, vec2(100.0, 100.0));
+    assert_eq!(aid_paper(&app, Some(paper)), Some(paper), "no comparison");
+    let (uid, space) = {
+        let st = app.session.state().unwrap();
+        (st.uid, st.space.clone())
+    };
+    let cmp = |uid, space| cadcraft_engine::cmd::file::compare::Comparison {
+        uid,
+        space,
+        other_name: String::new(),
+        other: std::sync::Arc::new(cadcraft_doc::Drawing::default()),
+        other_path: None,
+        added: Vec::new(),
+        removed: Vec::new(),
+        changed: Vec::new(),
+        common: 0,
+        truncated: false,
+        regions: Vec::new(),
+        at: None,
+    };
+    app.session.compare = Some(cmp(uid, space.clone()));
+    assert_eq!(aid_paper(&app, Some(paper)), None, "the comparison for this drawing and tab dims the sheet");
+    assert!(compare::shown(&app).is_some());
+    app.session.compare = Some(cmp(uid + 1, space));
+    assert_eq!(aid_paper(&app, Some(paper)), Some(paper), "a comparison made for another drawing is not drawn");
+    app.session.compare = Some(cmp(uid, cadcraft_doc::Space::Paper("Layout1".into())));
+    assert_eq!(aid_paper(&app, Some(paper)), Some(paper), "a comparison made for another tab is not drawn");
+}

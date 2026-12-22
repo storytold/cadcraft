@@ -619,6 +619,7 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
     let ui = &mut *frame.ui;
     let painter = frame.painter;
     let t = frame.tokens;
+    let paper_for_aids = aid_paper(app, paper_rect);
     let rect = frame.rect;
     let full = frame.full;
     let tiles = frame.tiles;
@@ -680,7 +681,7 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
     {
         // A stretched grip shows its dimensions instead of the pointer boxes; a prompt asking for
         // a distance shows its one field and keeps the prompt and its options.
-        let fields = crate::grip_dyn::draw(app, painter, AidSurface { model: t.canvas, paper: paper_rect });
+        let fields = crate::grip_dyn::draw(app, painter, AidSurface { model: t.canvas, paper: paper_for_aids });
         if !fields || app.session.current_prompt().is_some_and(|p| p.distance) {
             dynamic_input(app, painter, hp, fields);
         }
@@ -749,6 +750,12 @@ fn unit_circle(xf: &Xf, base: Vec2, r: f64) -> Option<UnitArc> {
         .collect();
     // Wrapped into one turn, so the pattern's seam stays at angle 0 wherever the view lies.
     Some(UnitArc { pts, along: radius * start.rem_euclid(TAU) })
+}
+
+/// The sheet the aids are drawn over: while a comparison is shown it dims the whole view, sheet
+/// and surround alike, so they are then drawn as on a drawing area with no sheet.
+fn aid_paper(app: &CadApp, paper_rect: Option<Rect>) -> Option<Rect> {
+    if compare::shown(app).is_some() { None } else { paper_rect }
 }
 
 /// What the drawing-area aids (grip dimension lines, the unit circle) are drawn over: the model
@@ -1580,7 +1587,8 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
         && let (Some(base), Some(r)) = (p.base, p.factor_unit)
     {
         let clip = painter.clip_rect();
-        AidSurface { model: t.canvas, paper: paper_rect }.paint(painter, &t, |p, (_, faint)| {
+        let paper_for_aids = aid_paper(app, paper_rect);
+        AidSurface { model: t.canvas, paper: paper_for_aids }.paint(painter, &t, |p, (_, faint)| {
             p.extend(unit_circle_shapes(&xf, clip, base, r, Stroke::new(1.0, faint)));
         });
     }

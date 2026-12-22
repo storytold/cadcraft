@@ -226,7 +226,7 @@ impl Tokens {
     /// circle of SCALE's reLative option): it follows the model background like `canvas_ink`
     /// does, which `text_dim` and `text_faint` (colours for text on panels) do not.
     pub fn canvas_ink_faint(&self) -> Color32 {
-        mix(self.canvas, self.canvas_ink, 0.75)
+        mix(self.canvas, self.canvas_ink, 0.8)
     }
 
     /// The ink and the fainter ink for graphics aids drawn over `surface`: the model background,
@@ -238,7 +238,7 @@ impl Tokens {
 
     /// The ink and the fainter ink for graphics aids over the grey surround of a layout tab's
     /// sheet ([`SHEET_SURROUND`], the same in both themes). The sheet's dark ink is 1.1:1 on it and
-    /// the usual light ink gives the fainter one only 2.4:1, so these are white and a mix of it.
+    /// the usual light ink gives the fainter one only 2.5:1, so these are white and a mix of it.
     pub fn aids_over_sheet_surround() -> (Color32, Color32) {
         (Color32::WHITE, mix(SHEET_SURROUND, Color32::WHITE, 0.75))
     }
@@ -1192,8 +1192,9 @@ mod tests {
     /// Graphics aids drawn straight on the drawing area (grip dimension lines, extension lines,
     /// the unit circle of SCALE's reLative option) keep 3:1 over the surface under them: the
     /// theme's own model background, a white and a black model background, the sheet of a
-    /// layout tab and the grey around it (its own pair), in both themes. The panel text tokens (`text_dim`, `text_faint`) do not on a
-    /// white surface. Mid-grey backgrounds are not covered: `canvas_ink` itself is near 2:1 there.
+    /// layout tab and the grey around it (its own pair), in both themes. The dark theme's panel
+    /// text tokens (`text_dim`, `text_faint`) do not on a white surface. Mid-grey backgrounds are
+    /// not covered: `canvas_ink` itself is near 2:1 there.
     #[test]
     fn drawing_area_aids_keep_graphic_contrast_on_default_white_and_black_backgrounds_and_the_sheet() {
         for (name, base) in [("dark", super::Tokens::DARK), ("light", super::Tokens::LIGHT)] {
@@ -1213,6 +1214,37 @@ mod tests {
                 assert!(ratio >= 3.0, "{name} theme over the sheet surround: {inkname} is {ratio:.2}:1");
             }
             assert!(contrast(ink, super::SHEET_SURROUND) > contrast(faint, super::SHEET_SURROUND));
+        }
+    }
+
+    /// COMPARE dims the whole view by painting the canvas colour at three quarters opacity over
+    /// it, the sheet and the grey around it included. The aids drawn over it (as on a drawing area
+    /// with no sheet) read at least as well as the colours they had before #4170 (`text_dim` and
+    /// `text_faint` of each theme), over the theme's default drawing area dimmed over the sheet
+    /// and over the grey around it.
+    #[test]
+    fn aids_over_a_dimmed_comparison_view_are_no_worse_than_the_colours_they_had() {
+        let dim = |c: egui::Color32, under: egui::Color32| {
+            let m = |a: u8, b: u8| (f32::from(a) * 0.75 + f32::from(b) * 0.25).round() as u8;
+            egui::Color32::from_rgb(m(c.r(), under.r()), m(c.g(), under.g()), m(c.b(), under.b()))
+        };
+        let rgb = egui::Color32::from_rgb;
+        // The theme's text_dim and text_faint before #4170.
+        for (name, base, old_ink, old_faint) in [
+            ("dark", super::Tokens::DARK, rgb(0xa3, 0xaa, 0xb4), rgb(0x87, 0x8d, 0x96)),
+            ("light", super::Tokens::LIGHT, rgb(0x47, 0x50, 0x5c), rgb(0x62, 0x6a, 0x76)),
+        ] {
+            let (ink, faint) = base.aids_over(base.canvas);
+            for (under_name, under) in [("sheet", base.paper), ("surround", super::SHEET_SURROUND)] {
+                let d = dim(base.canvas, under);
+                assert!(contrast(ink, d) >= contrast(old_ink, d), "{name}/{under_name}: ink {:.2} vs {:.2}", contrast(ink, d), contrast(old_ink, d));
+                assert!(
+                    contrast(faint, d) >= contrast(old_faint, d),
+                    "{name}/{under_name}: faint {:.2} vs {:.2}",
+                    contrast(faint, d),
+                    contrast(old_faint, d)
+                );
+            }
         }
     }
 
