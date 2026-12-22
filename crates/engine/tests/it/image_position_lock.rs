@@ -262,6 +262,7 @@ fn direct_placement_edits_refuse_and_preserve_the_drawing_and_history() {
     refused(&mut s, "move", json!({ "handles": [hx], "delta": [5, 5] }));
     refused(&mut s, "rotate", json!({ "handles": [hx], "base": [0, 0], "angle": 45 }));
     refused(&mut s, "scale", json!({ "handles": [hx], "base": [0, 0], "factor": 2 }));
+    refused(&mut s, "scale", json!({ "handles": [hx], "base": [0, 0], "x": 2, "y": 3 }));
     // MIRROR without `erase` places a copy, which the lock allows; erasing the source moves it.
     refused(&mut s, "mirror", json!({ "handles": [hx], "p1": [0, 0], "p2": [0, 10], "erase": true }));
     refused(&mut s, "grip.stretch", json!({ "handle": hx, "index": 0, "to": [5, 5] }));
@@ -275,6 +276,22 @@ fn direct_placement_edits_refuse_and_preserve_the_drawing_and_history() {
     assert!(matches!(&moved.kind, EntityKind::Image(i) if i.insert.x == 5.0 && i.insert.y == 5.0));
     set_lock(&mut s, h, true);
     refused(&mut s, "move", json!({ "handles": [hx], "delta": [5, 5] }));
+}
+
+#[test]
+fn scale_xy_copy_places_a_new_picture_and_leaves_the_locked_original_alone() {
+    hooks();
+    let mut s = Session::new();
+    let h = add_image(&mut s, (5.0, 5.0), true);
+    let placed = image_of(&s, h);
+    let r = s.execute("scale", &json!({ "handles": [h.hex()], "base": [0, 0], "x": 2, "y": 3, "copy": true })).unwrap();
+    let made = r["handles"].as_array().unwrap();
+    assert_eq!(made.len(), 1, "the locked image is copied through SCALE XY");
+    let copy = Handle::parse_hex(made[0].as_str().unwrap()).unwrap();
+    assert_ne!(copy, h);
+    assert_eq!(image_of(&s, h), placed, "the locked original keeps its placement");
+    assert!(locked(&s, h) && locked(&s, copy), "both the original and its copy stay locked");
+    assert_ne!(image_of(&s, copy).insert, placed.insert, "the copy is placed by the XY factors");
 }
 
 #[test]
