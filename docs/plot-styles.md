@@ -32,6 +32,7 @@ For a colour-dependent table, the drawing's true colours appear automatically ab
 indexed colours, in the dock and in the dialog opened from Page Setup or Plot. They include the
 colours of a proxy object's graphics and of a dimension's own block. **Show only used colors** filters the rows.
 Click a swatch in the **Color** column and choose **Index Color** or **True Color**.
+Index colour 7 is stored as black (`#000000`), the colour it prints in on paper.
 For example, setting `#3478B6` to print as `#BF1460` in PDF and SVG leaves `#3478B7`
 and indexed objects unchanged. The source can come from a layer or a block.
 Editing a selected row applies the change to the selected styles.

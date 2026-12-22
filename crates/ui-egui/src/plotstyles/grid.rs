@@ -202,6 +202,13 @@ pub(super) fn drawing_colors(d: &Drawing) -> (BTreeSet<u8>, BTreeSet<String>) {
     (state.used, state.rgb)
 }
 
+/// The colour a style stores for a colour picked from the palette. Index colour 7 shows white on
+/// the dark screen but prints black on paper, which is what a style's colour is for: storing its
+/// screen white would print those objects white on white paper.
+fn picked_rgb(picked: Color) -> cadcraft_color::Rgb {
+    if picked == Color::Index(7) { cadcraft_color::Rgb(0, 0, 0) } else { picked.resolve(Color::WHITE, Color::WHITE) }
+}
+
 fn style_aci(name: &str) -> Option<u8> {
     name.strip_prefix("Color_").and_then(|s| s.parse::<u8>().ok()).filter(|i| *i > 0)
 }
@@ -529,7 +536,7 @@ pub(super) fn show(
                                         ui.close();
                                     }
                                     if let Some(picked) = crate::layers::color_palette(ui, id, current, false) {
-                                        let rgb = picked.resolve(Color::WHITE, Color::WHITE);
+                                        let rgb = picked_rgb(picked);
                                         edit("color", json!(rgb.hex()));
                                         ui.close();
                                     }
@@ -662,4 +669,11 @@ fn colors_of_proxy_graphics_and_dimension_blocks_are_collected() {
     let (used, rgb) = drawing_colors(&drawing);
     assert!(used.contains(&7));
     assert_eq!(rgb, BTreeSet::from(["#3478B6".to_string(), "#BF1460".to_string()]));
+}
+
+#[test]
+fn picking_index_color_7_for_a_style_stores_black() {
+    assert_eq!(picked_rgb(Color::Index(7)), cadcraft_color::Rgb(0, 0, 0));
+    assert_eq!(picked_rgb(Color::Index(1)), aci_rgb(1));
+    assert_eq!(picked_rgb(Color::True(cadcraft_color::Rgb(1, 2, 3))), cadcraft_color::Rgb(1, 2, 3));
 }
