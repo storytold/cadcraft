@@ -807,6 +807,62 @@ fn size_rows(ui: &mut egui::Ui, page: &cadcraft_doc::PageSetup, unit_mm: f64, id
     out
 }
 
+/// The four paper margins are measured on the sheet as shown, always in millimetres.
+fn margins_fit(page: &cadcraft_doc::PageSetup, margins: [f64; 4]) -> bool {
+    cadcraft_engine::cmd::plotters::valid_page_margins(margins, page.width_mm, page.height_mm, page.landscape)
+}
+
+fn margin_rows(ui: &mut egui::Ui, _salt: egui::Id, page: &cadcraft_doc::PageSetup, editable: bool, multiple: bool) -> Option<Value> {
+    let mut margins = page.margins_mm;
+    let (w, h) = if page.landscape { (page.height_mm, page.width_mm) } else { (page.width_mm, page.height_mm) };
+    let mut changed = false;
+    let enabled = editable && !multiple;
+
+    let labels = [crate::tl!("Left margin (mm)"), crate::tl!("Bottom margin (mm)"), crate::tl!("Right margin (mm)"), crate::tl!("Top margin (mm)")];
+
+    for (i, label) in labels.into_iter().enumerate() {
+        let label = ui.label(label);
+        let span = [w, h, w, h][i];
+        let limit = span - margins[(i + 2) % 4] - 0.01;
+        let limit = if limit.is_finite() { limit.clamp(0.0, 1000.0) } else { 1000.0 };
+
+        changed |= ui
+            .add_enabled(
+                enabled,
+                egui::DragValue::new(&mut margins[i]).range(0.0..=limit).clamp_existing_to_range(false).speed(0.5).max_decimals(2).suffix(" mm"),
+            )
+            .labelled_by(label.id)
+            .changed();
+
+        ui.end_row();
+    }
+
+    if enabled && !margins_fit(page, margins) {
+        ui.label("");
+        let shown = ui.colored_label(Tokens::get().warn, crate::tl!("Margins must leave a printable area"));
+        ui.ctx().accesskit_node_builder(shown.id, |node| node.set_live(egui::accesskit::Live::Polite));
+        ui.end_row();
+        ui.label("");
+        if ui.button(crate::tl!("Reset margins")).clicked() {
+            margins = [0.0; 4];
+            changed = true;
+        }
+        ui.end_row();
+    }
+
+    if multiple {
+        ui.label("");
+        ui.label(crate::tl!("Select one layout to edit margins"));
+        ui.end_row();
+    } else if !editable {
+        ui.label("");
+        ui.label(crate::tl!("Margins are set by the printer"));
+        ui.end_row();
+    }
+
+    (changed && margins_fit(page, margins)).then(|| json!(margins))
+}
+
 /// The devices and plot style tables the page-setup rows offer.
 struct PageChoices {
     devices: std::sync::Arc<Vec<cadcraft_doc::PlotterConfig>>,
@@ -970,6 +1026,9 @@ fn page_rows(
         }
     });
     ui.end_row();
+    if let Some(margins) = margin_rows(ui, salt, page, sizable, force) {
+        change = Some(("margins", margins));
+    }
     if let Some(mm) = rows.paper_mm {
         ui.label(crate::tl!("Paper units"));
         ui.horizontal(|ui| {
@@ -1122,6 +1181,13 @@ fn apply_page_change(page: &mut cadcraft_doc::PageSetup, key: &str, v: &Value) {
                 }
             }
         }
+        "margins" => {
+            if let Ok(margins) = serde_json::from_value::<[f64; 4]>(v.clone())
+                && margins_fit(page, margins)
+            {
+                page.margins_mm = margins;
+            }
+        }
         "plotStyleTable" => page.plot_style_table = v.as_str().unwrap_or_default().chars().take(260).collect(),
         "plotArea" => page.plot_area = v.as_str().unwrap_or("extents").into(),
         "scale" => page.scale = v.as_f64().filter(|s| s.is_finite() && *s > 0.0).unwrap_or(page.scale),
@@ -1234,6 +1300,9 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
     if let Some(o) = p.as_object_mut() {
         let device = device_label(page) != "None";
         let output = cadcraft_engine::cmd::plotters::find_device(&page.device).map_or("pdf", |d| d.output.as_str());
+        // The margins belong to this sheet, not just to custom sizes. A system printer's
+        // printable area is still resolved by the engine when it prints.
+        o.insert("margins".into(), json!(page.margins_mm));
         match preview_dpi {
             // The page's own sheet, so a device's paper and printable area show as they plot.
             Some(dpi) => {
@@ -1242,7 +1311,6 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
                 o.insert("resolution".into(), json!(dpi));
                 o.insert("width".into(), json!(page.width_mm));
                 o.insert("height".into(), json!(page.height_mm));
-                o.insert("margins".into(), json!(page.margins_mm));
             }
             // A sheet of the user's own size goes by its size and margins: no paper has its name.
             None => {
@@ -1250,7 +1318,6 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
                 if custom_sheet(page) {
                     o.insert("width".into(), json!(page.width_mm));
                     o.insert("height".into(), json!(page.height_mm));
-                    o.insert("margins".into(), json!(page.margins_mm));
                 } else {
                     o.insert("paper".into(), json!(page.paper));
                 }
@@ -1289,6 +1356,7 @@ fn apply_params(st: &PlotState) -> Value {
     }
     let mut params = json!({
         "layout": st.target,
+        "device": device_label(page),
         "landscape": page.landscape,
         "scaleToFit": page.scale_to_fit,
         "lineweights": page.lineweights,
@@ -1296,12 +1364,13 @@ fn apply_params(st: &PlotState) -> Value {
         "plotStyleTable": style_label(page),
     });
     if let Some(o) = params.as_object_mut() {
+        if !cadcraft_engine::cmd::plotters::find_device(&page.device).is_some_and(|d| d.system) {
+            o.insert("margins".into(), json!(page.margins_mm));
+        }
         if custom_sheet(page) {
-            // Its device, size and margins: no paper has its name.
-            o.insert("device".into(), json!(device_label(page)));
+            // Its size, not a paper name.
             o.insert("width".into(), json!(page.width_mm));
             o.insert("height".into(), json!(page.height_mm));
-            o.insert("margins".into(), json!(page.margins_mm));
         } else {
             o.insert("paper".into(), json!(page.paper));
         }
@@ -1448,7 +1517,9 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         });
         ui.separator();
         // After the size rows, so text they dropped this pass no longer holds the buttons.
-        let sized = !size_invalid(ctx, salt, unit_mm);
+        let good_size = !size_invalid(ctx, salt, unit_mm);
+        let good_margins = printer || margins_fit(&st.page, st.page.margins_mm);
+        let sized = good_size && good_margins;
         if !sized {
             // A Print... from the preview is dropped once a size is wrong, also while the
             // printers are still being listed: correcting it asks for another Print or OK.
@@ -1464,7 +1535,13 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 cancel = ui.button("Cancel").clicked();
                 let plot = ui.add_enabled(!unresolved && sized, egui::Button::new("OK"));
-                let why = if unresolved { crate::tl!("Looking for the system printers") } else { crate::tl!("Type a paper size first") };
+                let why = if unresolved {
+                    crate::tl!("Looking for the system printers")
+                } else if !good_size {
+                    crate::tl!("Type a paper size first")
+                } else {
+                    crate::tl!("Margins must leave a printable area")
+                };
                 ok |= plot.on_disabled_hover_text(why).clicked();
             });
         });
@@ -1839,6 +1916,31 @@ mod plot_dialog_tests {
         apply_page_change(&mut st.page, "paper", &json!(cadcraft_engine::cmd::plotters::find_device("CADCraft PDF").unwrap().papers[0].name));
         assert!(!custom_sheet(&st.page));
         assert!(plot_params(&st, None).get("width").is_none());
+    }
+
+    /// Editing the margins of a named paper keeps the same paper and margins in the layout,
+    /// and uses those margins for both preview and final plot.
+    #[test]
+    fn named_paper_margins_survive_apply_and_plot() {
+        let mut st = state("Layout1");
+        apply_page_change(&mut st.page, "device", &json!("CADCraft PDF"));
+        apply_page_change(&mut st.page, "paper", &json!("A3"));
+        let margins = json!([10.0, 15.0, 20.0, 25.0]);
+        apply_page_change(&mut st.page, "margins", &margins);
+        let paper = st.page.paper.clone();
+        for dpi in [None, Some(150.0)] {
+            let opts = plot_params(&st, dpi);
+            assert_eq!(opts["margins"], margins);
+            if dpi.is_none() {
+                assert_eq!(opts["paper"], json!(paper));
+            }
+        }
+        let mut s = Session::new();
+        s.execute("pagesetup", &apply_params(&st)).unwrap();
+        let kept = plot_page(s.doc().unwrap(), "Layout1");
+        assert_eq!(kept.paper, paper);
+        assert_eq!(kept.device, st.page.device);
+        assert_eq!(json!(kept.margins_mm), margins);
     }
 
     /// One frame of the Plot dialog, open.

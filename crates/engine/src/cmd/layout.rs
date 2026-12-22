@@ -1011,11 +1011,7 @@ fn pagesetup_one(s: &mut Session, p: &Value) -> Result<Value> {
         });
     }
     if let Some(m) = p.get("margins") {
-        let a: Vec<f64> = m.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
-        match a[..] {
-            [l, b, r, t] if a.iter().all(|v| v.is_finite() && (0.0..=1000.0).contains(v)) => page.margins_mm = [l, b, r, t],
-            _ => return Err(bad(cmd, "`margins` must be [left, bottom, right, top] in mm")),
-        }
+        page.margins_mm = super::plotters::explicit_margins(cmd, m, page.width_mm, page.height_mm, page.landscape)?;
     }
     if let Some(v) = p.get("lineweights").and_then(Value::as_bool) {
         page.lineweights = v;

@@ -145,8 +145,12 @@ In the file name, characters other than letters, digits, spaces and `-_()+,` bec
   - `Paper` asks for a device, a paper name and `width,height` in mm, and adds that paper.
 - `pagesetup {layout, device, paper?}` sets the layout's device. `paper` names one of the
   device's papers, or a standard size by its short name (`A3`, `Letter`). The paper's
-  margins become the layout's printable area. Without `paper`, a device change keeps the
-  current paper if the device has it, else takes the device's default paper. A device change
+  margins become the layout's printable area. With a file-output device or `None`, the
+  Page Setup Manager lets one layout's four margins be edited directly in millimetres.
+  The Plot dialog also offers these margins for a single plot, or Apply to Layout saves them
+  with its page setup. System printers use the driver's printable area. Without `paper`,
+  a device change keeps the current paper if the device has it, else takes the device's
+  default paper. A device change
   also takes the device's orientation unless `landscape` is given. `device: "None"` clears it.
 - `plot {device?, paper?, …}` plots with `device`, or with the layout's page setup device.
   - The device sets the output and resolution.

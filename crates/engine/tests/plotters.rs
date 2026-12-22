@@ -251,6 +251,24 @@ fn plot_uses_the_device() {
 }
 
 #[test]
+fn a_named_virtual_paper_preserves_explicit_margins() {
+    let mut s = session();
+    let margins = json!([10.0, 15.0, 20.0, 25.0]);
+    let opts = json!({"layout": "Layout1", "device": "CADCraft PDF", "paper": "A3", "landscape": true, "margins": margins});
+    let o = plotted(s.execute("plot", &opts).unwrap());
+    assert_eq!(o["margins"], margins, "explicit margins are already in the oriented sheet's axes");
+    assert_eq!((o["width"].as_f64(), o["height"].as_f64()), (Some(297.0), Some(420.0)));
+    let mut bad = opts.clone();
+    bad["margins"] = json!([0, 200, 0, 100]);
+    assert!(s.execute("plot", &bad).is_err(), "no printable height");
+    s.execute("pagesetup", &opts).unwrap();
+    let saved = s.doc().unwrap().layout("Layout1").unwrap().page.clone();
+    assert_eq!(json!(saved.margins_mm), margins);
+    assert!(s.execute("pagesetup", &bad).is_err());
+    assert_eq!(s.doc().unwrap().layout("Layout1").unwrap().page, saved, "an invalid margin edit leaves the page alone");
+}
+
+#[test]
 /// The typed -PLOTTERMANAGER prompt machine creates a device, adds a paper to it and deletes it.
 fn typed_plotter_manager() {
     let mut s = session();

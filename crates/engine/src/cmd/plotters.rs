@@ -439,6 +439,21 @@ pub fn portrait_margins([l, b, r, t]: [f64; 4]) -> [f64; 4] {
     [b, r, t, l]
 }
 
+/// Margins in millimetres on the oriented sheet must leave a printable area.
+pub fn valid_page_margins(margins: [f64; 4], width: f64, height: f64, landscape: bool) -> bool {
+    let (w, h) = if landscape { (height, width) } else { (width, height) };
+    let [l, b, r, t] = margins;
+    margins.iter().all(|m| m.is_finite() && (0.0..=1000.0).contains(m)) && l + r < w && b + t < h
+}
+
+/// Read explicit margins without accepting missing sides or a sheet with no printable area.
+pub(crate) fn explicit_margins(cmd: &str, value: &Value, width: f64, height: f64, landscape: bool) -> Result<[f64; 4]> {
+    serde_json::from_value::<[f64; 4]>(value.clone())
+        .ok()
+        .filter(|m| valid_page_margins(*m, width, height, landscape))
+        .ok_or_else(|| bad(cmd, "`margins` must be [left, bottom, right, top] in mm, leaving a printable area"))
+}
+
 fn set_paper(page: &mut PageSetup, p: &DevicePaper) {
     page.paper = p.name.clone();
     page.width_mm = p.width;
@@ -649,8 +664,19 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
             Some(pg) => pg.landscape,
             None => dev.orientation == Orientation::Landscape,
         });
-        let [l, b, r, t] = pp.margins;
-        o.insert("margins".into(), json!(if landscape { [t, l, b, r] } else { [l, b, r, t] }));
+        // A virtual plotter's defaults yield to the margins explicitly chosen for this sheet.
+        // System printers still use the printable area reported by the driver.
+        let margins = match p.get("margins").filter(|m| !m.is_null() && !dev.system) {
+            Some(m) => explicit_margins(cmd, m, pp.width, pp.height, landscape)?,
+            None => {
+                if landscape {
+                    landscape_margins(pp.margins)
+                } else {
+                    pp.margins
+                }
+            }
+        };
+        o.insert("margins".into(), json!(margins));
         if p.get("landscape").is_none() && layout.is_none() {
             o.insert("landscape".into(), json!(landscape));
         }
