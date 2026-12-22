@@ -124,6 +124,8 @@ impl Session {
             Err(_) => {
                 self.docs.truncate(n);
                 self.lisp_forget_closed();
+                // The dropped drawing's index may have been built in the background already.
+                crate::spatial::forget_closed(self.docs.iter().flat_map(|doc| [&*doc.doc, &**doc.drawing()]));
                 self.active = self.active.min(self.docs.len().saturating_sub(1));
                 self.bump_doc_epoch();
                 Err(EngineError::Internal("open".into(), "panic".into()))
