@@ -469,7 +469,7 @@ fn join_on_source(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
                     _ => None,
                 })
                 .collect();
-            if lines.len() != rest.len() || len <= 0.0 {
+            if lines.len() != rest.len() || len <= 0.0 || !len.is_finite() {
                 return Ok(None);
             }
             let u = run * (1.0 / len);
