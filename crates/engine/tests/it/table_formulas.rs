@@ -120,6 +120,15 @@ fn regen_recalculates() {
 }
 
 #[test]
+fn find_and_replace_recalculates_formulas() {
+    let (mut s, h) = session();
+    set(&mut s, &h, 3, 0, "=A1+A2");
+    s.execute("find", &json!({ "find": "2", "replace": "5" })).unwrap();
+    assert_eq!(text(&s, &h, 1, 0), "5");
+    assert_eq!(text(&s, &h, 3, 0), "6");
+}
+
+#[test]
 fn tabledit_at_the_command_line() {
     let (mut s, h) = session();
     // Cell A4 spans y -3..-4.

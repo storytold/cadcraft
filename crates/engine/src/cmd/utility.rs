@@ -349,6 +349,7 @@ fn run_find(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let n = edits.len();
     if rep.is_some() {
+        let hs: Vec<Handle> = edits.iter().map(|(h, _)| *h).collect();
         let doc = s.doc_mut()?;
         for (h, k) in edits {
             doc.modify_entity(h, |e| {
@@ -358,6 +359,8 @@ fn run_find(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             })?;
         }
+        // Formula cells show a result computed from other cells, which may have just changed.
+        super::table::recalc(s, Some(hs))?;
     } else {
         let sel: Vec<Handle> = found.iter().filter_map(|v| v["handle"].as_str().and_then(Handle::parse_hex)).collect();
         s.set_selection(sel);
