@@ -23,7 +23,7 @@ const DISABLE_LEGACY_FONT_HINT: &str = "CADCRAFT_DISABLE_LEGACY_FONT_HINT";
 pub(crate) const VARS: &[(&str, &str)] = &[
     (CONFIG_DIR, "the settings folder (logs, autosave, workspace, plotters); empty means no settings folder"),
     (LOCALE, "the interface language, instead of the system's"),
-    (VSYNC, "1 presents with vsync, 0 without it (default: without on Linux and BSD)"),
+    (VSYNC, "1 presents with vsync, 0 without it (default: without on Windows, Linux and BSD)"),
     (
         STENCIL,
         "0 opens the window without a stencil buffer, 1 keeps it on every attempt; unset, a start that can't draw with it drops it (clipped layout viewports then draw unclipped)",
@@ -49,7 +49,7 @@ pub(crate) struct Env {
     pub(crate) config_dir: Option<PathBuf>,
     /// The interface language, instead of the system's.
     pub(crate) locale: Option<String>,
-    /// Present with vsync (default: off on Linux and BSD, on elsewhere).
+    /// Present with vsync (default: off on Windows, Linux and BSD, on elsewhere).
     pub(crate) vsync: Switch,
     /// Off: the window has no stencil buffer; on: it keeps one on every attempt at starting the
     /// graphics. Default: it starts with one, and a start that can't draw with it drops it (see

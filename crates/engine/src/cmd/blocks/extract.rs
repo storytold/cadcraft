@@ -52,7 +52,7 @@ pub(super) fn dataextraction_spec() -> CommandSpec {
 /// editing elsewhere and reading back with ATTIN.
 pub(super) fn attout_spec() -> CommandSpec {
     CommandSpec::new("attout", "Export Attribute Values...", run_attout)
-        .params("{file: path (always tab-separated), blocks?: \"A*,B\" (block names, wildcards, default *), tags?: attribute tags to include (wildcards, default *), handles? (default: the block references in model space and every layout)} → {columns, rows, file}")
+        .params("{file: path (always tab-separated), blocks?: \"A*,B\" (block names, wildcards, default *), tags?: attribute tags to include (wildcards, default *), handles? (default: the block references in model space and every layout)} → {columns, rows, file, attinRefuses?: why ATTIN will not read the file back (it is written all the same)}")
         .interactive(|_| Ok(Box::new(ExtractM { attout: true, ..ExtractM::default() })))
 }
 
@@ -373,8 +373,15 @@ fn extract(s: &mut Session, p: &Value, o: &Options, file: Option<&str>, at: Opti
     }
     if let Some(path) = file {
         let tab = o.tab || std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("txt"));
-        write_file(path, &csv(&columns, &rows, if tab { '\t' } else { ',' }))?;
+        let text = csv(&columns, &rows, if tab { '\t' } else { ',' });
+        write_file(path, &text)?;
         r["file"] = json!(path);
+        // ATTOUT's file is for ATTIN: say so now when ATTIN's limits will keep it from coming back.
+        if o.tab
+            && let Some(why) = super::attin::refusal(&text)
+        {
+            r["attinRefuses"] = json!(why);
+        }
     }
     if let Some(at) = at {
         r["table"] = json!(insert_table(s, at, title, &columns, &rows)?);
@@ -458,6 +465,9 @@ impl ExtractM {
         s.echo(format!("{n} row{} extracted.", if n == 1 { "" } else { "s" }));
         if let Some(f) = r["file"].as_str() {
             s.echo(format!("Written to {f}."));
+        }
+        if let Some(why) = r["attinRefuses"].as_str() {
+            s.echo(format!("ATTIN will not read this file back: {why}."));
         }
         Ok(Step::Done)
     }

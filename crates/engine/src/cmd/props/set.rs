@@ -127,6 +127,9 @@ struct Prepared {
     /// The DIMPOST and DIMAPOST templates of each dimension style (by lowercase name), when a
     /// prefix or suffix is edited: a dimension's are worked out after its other edits.
     posts: Option<HashMap<String, (String, String)>>,
+    /// Multileaders with block content: the block's attachment anchor X (its extents centre or
+    /// its insertion point, whichever is nearer a landing end), used to pick the dogleg side.
+    mleader_block_x: HashMap<Handle, f64>,
 }
 
 impl Prepared {
@@ -134,8 +137,9 @@ impl Prepared {
         let mut out = Prepared::default();
         let two_points = str_param(p, "justify").and_then(crate::cmd::draw::justify).is_some_and(|(h, _)| matches!(h, HAlign::Aligned | HAlign::Fit));
         let moves_text = p.get("textPositionX").is_some() || p.get("textPositionY").is_some();
+        let sets_dogleg = p.get("dogleg").and_then(Value::as_f64).is_some_and(|x| x.is_finite() && x >= 0.0);
         let posts = ["prefix", "suffix", "altPrefix", "altSuffix"].iter().any(|k| p.get(*k).is_some());
-        if !(two_points || moves_text || posts) {
+        if !(two_points || moves_text || sets_dogleg || posts) {
             return out;
         }
         for h in hs {
@@ -161,6 +165,11 @@ impl Prepared {
                     // Where Properties shows the text: in paper space a negative DIMLFAC scales it.
                     let paper = d.space_of(*h).is_some_and(|s| s.is_paper());
                     out.text_pos.insert(*h, cadcraft_render::dimension_in_space(d, dm, paper).text_pos);
+                }
+                EntityKind::MLeader(m) if sets_dogleg && !m.leaders.is_empty() => {
+                    if let Some(b) = &m.block {
+                        out.mleader_block_x.insert(*h, mleader_block_anchor_x(d, m, b));
+                    }
                 }
                 _ => {}
             }
@@ -208,6 +217,9 @@ fn shift(t: &mut Text, d: Vec2) {
 /// name read from a file).
 fn set_override(dm: &mut cadcraft_doc::Dimension, field: &'static str, v: Value) {
     dm.overrides.retain(|k, _| DimStyle::field_name(k) != Some(field));
+    if field == "textInside" {
+        crate::cmd::annotate::forget_text_inside(dm);
+    }
     dm.overrides.insert(field.to_string(), v);
 }
 
@@ -241,9 +253,10 @@ impl Call<'_> {
 }
 
 /// The objects `properties.set` leaves alone, as CHPROP, MATCHPROP and MOVE do: those on locked
-/// layers and, while a reference is edited in place, those outside the working set.
+/// layers and, while a reference is edited in place, those outside the working set. DIMOVERRIDE
+/// leaves the same dimensions alone ([`LeftOut::split_dimensions`]).
 #[derive(Default)]
-struct LeftOut {
+pub(in crate::cmd) struct LeftOut {
     locked: usize,
     outside: usize,
 }
@@ -253,8 +266,7 @@ impl LeftOut {
     /// handle that names no object is an error, before anything changes.
     fn split(s: &Session, hs: Vec<Handle>) -> Result<(Vec<Handle>, LeftOut)> {
         let d = s.doc()?;
-        // The working set, once: `RefEdit::is_working` searches a list.
-        let working: Option<std::collections::HashSet<Handle>> = d.refedit.as_ref().map(|r| r.items.iter().map(|i| i.copy).collect());
+        let working = working_set(d);
         let mut seen = std::collections::HashSet::new();
         let mut out = LeftOut::default();
         let mut free = Vec::new();
@@ -265,19 +277,49 @@ impl LeftOut {
             if !seen.insert(h) {
                 continue;
             }
-            if working.as_ref().is_some_and(|w| !w.contains(&h)) {
-                out.outside += 1;
-            } else if d.layer(&e.common.layer).is_some_and(|l| l.locked) {
-                out.locked += 1;
-            } else {
+            if !out.leaves(d, working.as_ref(), h, e) {
                 free.push(h);
             }
         }
         Ok((free, out))
     }
 
+    /// [`LeftOut::split`] for a command that changes dimensions only (DIMOVERRIDE): the dimensions
+    /// of `hs` that can be edited, and how many could not. Whatever else `hs` names is passed over
+    /// and not counted, so an empty answer means the command has nothing to change.
+    pub(in crate::cmd) fn split_dimensions(s: &Session, hs: Vec<Handle>) -> Result<(Vec<Handle>, LeftOut)> {
+        let d = s.doc()?;
+        let working = working_set(d);
+        let mut out = LeftOut::default();
+        let free = hs
+            .into_iter()
+            .filter(|h| d.entity(*h).is_some_and(|e| matches!(e.kind, EntityKind::Dimension(_)) && !out.leaves(d, working.as_ref(), *h, e)))
+            .collect();
+        Ok((free, out))
+    }
+
+    /// Counts `e` when it can't be edited; whether it was counted.
+    fn leaves(&mut self, d: &Drawing, working: Option<&std::collections::HashSet<Handle>>, h: Handle, e: &Entity) -> bool {
+        if working.is_some_and(|w| !w.contains(&h)) {
+            self.outside += 1;
+        } else if d.layer(&e.common.layer).is_some_and(|l| l.locked) {
+            self.locked += 1;
+        } else {
+            return false;
+        }
+        true
+    }
+
     /// `{changed, locked, ignored}`, and a message saying how many were left out when any were.
     fn result(&self, changed: usize, ignored: &[&str]) -> Value {
+        let mut r = json!({ "changed": changed, "ignored": ignored });
+        self.add_to(&mut r, changed);
+        r
+    }
+
+    /// Adds `locked` (how many objects were left out) to the result `r` of a command that changed
+    /// `changed` objects, and a `message` saying so when any were.
+    pub(in crate::cmd) fn add_to(&self, r: &mut Value, changed: usize) {
         let mut notes = Vec::new();
         match self.locked {
             0 => {}
@@ -292,14 +334,18 @@ impl LeftOut {
         if changed == 0 && !notes.is_empty() {
             notes.push("Nothing was changed.".to_string());
         }
-        let mut r = json!({ "changed": changed, "locked": self.locked + self.outside, "ignored": ignored });
-        if !notes.is_empty()
-            && let Some(o) = r.as_object_mut()
-        {
+        let Some(o) = r.as_object_mut() else { return };
+        o.insert("locked".into(), json!(self.locked + self.outside));
+        if !notes.is_empty() {
             o.insert("message".into(), json!(notes.join(" ")));
         }
-        r
     }
+}
+
+/// The working set while a reference is edited in place, once: `RefEdit::is_working` searches a
+/// list.
+fn working_set(d: &Drawing) -> Option<std::collections::HashSet<Handle>> {
+    d.refedit.as_ref().map(|r| r.items.iter().map(|i| i.copy).collect())
 }
 
 pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
@@ -381,6 +427,12 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(bad("properties.set", format!("{}: xdata would exceed {} groups", h.hex(), cadcraft_doc::MAX_XDATA_GROUPS)));
             }
         }
+    }
+    // A multileader's landing length; zero is no landing (#3134).
+    if let Some(v) = p.get("dogleg").filter(|v| !v.is_null())
+        && !v.as_f64().is_some_and(|x| x.is_finite() && x >= 0.0)
+    {
+        return Err(bad("properties.set", "`dogleg` must be zero or a positive number"));
     }
     // A viewport scale goes to every viewport of the call or to none: a locked one keeps its
     // scale, as `viewport.set` has it, unless the call unlocks it, and one that `mspace` can't
@@ -469,7 +521,7 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                     text_position(t, &c, took);
                 }
                 EntityKind::MText(t) => mtext(t, &c, took),
-                EntityKind::MLeader(m) => mleader(m, &c, took),
+                EntityKind::MLeader(m) => mleader(m, &c, h, took),
                 EntityKind::LwPolyline(pl) => {
                     if let Some(x) = c.num("width").filter(|x| *x >= 0.0) {
                         pl.const_width = x;
@@ -517,8 +569,85 @@ fn viewport(v: &mut Viewport, c: &Call<'_>, used: &mut Used<'_>) {
     }
 }
 
-/// A multileader's text: its contents (#1081) and height.
-fn mleader<'c>(m: &mut cadcraft_doc::MLeader, c: &'c Call<'_>, used: &mut Used<'c>) {
+/// Extents centre of a multileader's block reference, preferring its block geometry alone (as
+/// `mleader_content::apply` centres it) and falling back to the full bounds when geometry is empty.
+fn mleader_block_center(d: &Drawing, b: &Insert) -> Option<Vec2> {
+    let center_of = |ins: Insert| {
+        let probe = Entity { handle: Handle(0), common: Default::default(), kind: EntityKind::Insert(ins) };
+        let bounds = cadcraft_doc::entity_bounds(d, &probe, 0);
+        (!bounds.is_empty()).then(|| bounds.center()).filter(|c| c.is_finite())
+    };
+    if !b.attribs.is_empty() { center_of(Insert { attribs: Vec::new(), ..b.clone() }).or_else(|| center_of(b.clone())) } else { center_of(b.clone()) }
+}
+
+/// X coordinate of the block's attachment anchor: its extents centre or its insertion point,
+/// whichever sits closer to a landing end (the attachment mode is not stored on the multileader).
+fn mleader_block_anchor_x(d: &Drawing, m: &cadcraft_doc::MLeader, b: &Insert) -> f64 {
+    let ins = b.insert.xy();
+    let Some(ctr) = mleader_block_center(d, b) else {
+        return ins.x;
+    };
+    let land = m.landing.xy();
+    let pos = land + Vec2::new(m.dogleg, 0.0);
+    let neg = land + Vec2::new(-m.dogleg, 0.0);
+    let end_dist = |pt: Vec2| pt.dist(pos).min(pt.dist(neg));
+    let d_ins = end_dist(ins);
+    let d_ctr = end_dist(ctr);
+    if d_ctr + 1e-9 < d_ins {
+        return ctr.x;
+    }
+    if d_ins + 1e-9 < d_ctr {
+        return ins.x;
+    }
+    // Tie (e.g. a symmetric block, or one whose insertion point and centre land on opposite
+    // dogleg ends): prefer whichever sits closer to the leader-inferred landing end.
+    let leader_end = if m.leaders.first().and_then(|l| l.first()).is_some_and(|a| a.x > land.x) { neg } else { pos };
+    if ctr.dist(leader_end) + 1e-9 < ins.dist(leader_end) { ctr.x } else { ins.x }
+}
+
+/// Side the multileader's landing runs toward (`+1.0` or `-1.0`): the side of the landing that
+/// `content_x` lies on, falling back to the leader direction when it sits on the landing. For text
+/// this is the side `draw_mleader` draws; for a block the caller passes its attachment anchor X,
+/// which can differ from the insertion X `draw_mleader` uses.
+fn dogleg_dir(m: &cadcraft_doc::MLeader, content_x: f64) -> f64 {
+    let dx = content_x - m.landing.x;
+    let left = dx < -1e-12 || (dx <= 1e-12 && m.leaders.first().and_then(|l| l.first()).is_some_and(|a| a.x > m.landing.x));
+    if left { -1.0 } else { 1.0 }
+}
+
+/// A multileader's landing (dogleg) length and arrowhead size (#3134), zero for none, and its
+/// text: its contents (#1081) and height.
+fn mleader<'c>(m: &mut cadcraft_doc::MLeader, c: &'c Call<'_>, h: Handle, used: &mut Used<'c>) {
+    // The attached text and block move with the landing's end. A length whose move would overflow
+    // is not applied, so it is reported as ignored rather than leaving the content behind.
+    // A stored length that is not finite gives no delta to move by: the content stays put.
+    if let Some(x) = c.num("dogleg").filter(|x| *x >= 0.0) {
+        let delta = x - m.dogleg;
+        let moves = delta.is_finite() && delta != 0.0;
+        let text_x = m.text.as_ref().filter(|_| moves).map(|t| t.insert.x + delta * dogleg_dir(m, t.insert.x));
+        let block_shift = m.block.as_ref().filter(|_| moves && !m.leaders.is_empty()).map(|b| {
+            let anchor_x = c.prep.mleader_block_x.get(&h).copied().unwrap_or(b.insert.x);
+            (b.insert.x, delta * dogleg_dir(m, anchor_x))
+        });
+        if text_x.is_none_or(f64::is_finite) && block_shift.is_none_or(|(bx, shift)| (bx + shift).is_finite()) {
+            if let (Some(t), Some(tx)) = (&mut m.text, text_x) {
+                t.insert.x = tx;
+            }
+            if let (Some(b), Some((_, shift))) = (&mut m.block, block_shift) {
+                let mut k = EntityKind::Insert(b.clone());
+                k.transform(&cadcraft_geom::Mat3::translate(Vec2::new(shift, 0.0)));
+                if let EntityKind::Insert(nb) = k {
+                    *b = nb;
+                }
+            }
+            m.dogleg = x;
+            used.insert("dogleg");
+        }
+    }
+    if let Some(x) = c.num("arrowSize").filter(|x| *x >= 0.0) {
+        m.arrow_size = x;
+        used.insert("arrowSize");
+    }
     let Some(t) = &mut m.text else { return };
     if let Some(v) = str_param(c.p, "text") {
         t.contents = v.replace('\n', "\\P");
@@ -886,6 +1015,9 @@ fn dimension<'c>(dm: &mut Dimension, c: &'c Call<'_>, h: Handle, used: &mut Used
         };
         for f in names.iter().filter_map(Value::as_str).filter_map(field) {
             dm.overrides.retain(|k, _| DimStyle::field_name(k) != Some(f));
+            if f == "textInside" {
+                crate::cmd::annotate::forget_text_inside(dm);
+            }
         }
         used.insert("clear");
     }

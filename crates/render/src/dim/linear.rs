@@ -157,9 +157,11 @@ fn position_linear_text(config: &DimConfig<'_>, state: &mut LinearDimState) -> b
     state.along_center = if state.text_outside {
         state.f2 + state.u * (2.0 * config.arrow_size.max(config.tick_size) + config.gap + state.half_extent)
     } else {
+        let arrow_space = if state.arrows_inside { (state.arrow_width + config.arrow_size).max(0.0) } else { 0.0 };
+        let inset = (arrow_space + config.gap + state.half_extent).min(state.measurement / 2.0);
         match state.just {
-            1 => state.f1 + state.u * (state.arrow_width + config.gap + state.half_extent + config.arrow_size),
-            2 => state.f2 - state.u * (state.arrow_width + config.gap + state.half_extent + config.arrow_size),
+            1 => state.f1 + state.u * inset,
+            2 => state.f2 - state.u * inset,
             _ => state.f1.mid(state.f2),
         }
     };
@@ -215,10 +217,10 @@ fn position_linear_text(config: &DimConfig<'_>, state: &mut LinearDimState) -> b
 /// top faces the line; at least twice DIMTSZ. DIMASZ does not count.
 ///
 /// Observed by the reporter of #2513 on dimensions AutoCAD 2026 drew; not from a published source.
-/// Measured only for linear dimensions with DIMTAD 1, DIMSCALE 50, one or two lines of text along
-/// the dimension line and DIMTSZ up to 0.006. Not measured, so not known to follow this: other
-/// DIMTAD values, DIMTIH and DIMTOH on, `\X` text turned away from the line, three or more lines of
-/// text and fonts other than simplex and Arial.
+/// Measured only for linear dimensions with DIMTAD 1, DIMSCALE 50, one line of text along the
+/// dimension line in the simplex font and DIMTSZ up to 0.006. Not measured, so not known to follow
+/// this: other DIMTAD values, DIMTIH and DIMTOH on, `\X` text turned away from the line, text of two
+/// or more lines (its measured height is used) and other fonts.
 fn moved_text_distance(config: &DimConfig<'_>, state: &LinearDimState) -> f64 {
     // The box is at least one line with room below the baseline: about 1.2 text heights, the
     // same allowance as DIMTAD 1 (#2004).
