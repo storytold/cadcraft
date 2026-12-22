@@ -29,6 +29,7 @@ pub mod grip_dims;
 pub mod grips;
 mod guard;
 pub mod keyboard;
+pub mod launch_defaults;
 pub mod lisp;
 pub mod mtext_edit;
 pub mod pointmod;
@@ -113,6 +114,9 @@ pub struct Session {
     /// Monotonic count of changes to the open drawings and the active one. A screenshot queued
     /// across a switch is rejected even when a later switch returns to the same drawing.
     pub doc_epoch: u64,
+    /// How many REFEDIT edits were started in this session ([`cmd::blocks::refedit`]). Kept here,
+    /// not in a drawing, so undo can't roll it back and give an edit's number out again.
+    pub(crate) refedit_instances: u64,
     pub settings: Settings,
     pub running: Option<Running>,
     /// How many commands were started, nested transparent ones left out.
@@ -146,6 +150,8 @@ pub struct Session {
     /// Last TSV payload and optional text height passed to [`Session::start_paste_table`], so
     /// pressing Enter to repeat `pastetable` restarts interactive placement.
     pub(crate) last_paste_table: Option<(String, Option<f64>)>,
+    /// The last picture passed to [`Session::start_paste_image`] (PNG file contents), so that Enter repeats `pasteimage`.
+    pub(crate) last_paste_image: Option<Vec<u8>>,
     /// LASTPOINT.
     pub last_point: Vec2,
     /// LASTPOINT's Z, as `(last_point, z)`: it holds only while `last_point` is still that point
@@ -154,6 +160,16 @@ pub struct Session {
     /// The Z of the point being entered: the third number of a typed point
     /// ([`prompt::parse_point3_with`]), 0 for a picked one. See [`Session::point_z`].
     point_z: f64,
+    /// How the point being entered was typed, `(vector, place)`: the numbers typed as a world
+    /// vector ([`Session::parse_typed_displacement`]) and the point they name (what LASTPOINT
+    /// gets). Set by the command line around the input; `None` for a picked point.
+    point_typed: Option<(Vec2, Vec2)>,
+    /// `point_typed` on its way from `Session::input` to `feed`, which takes it.
+    feed_typed: Option<(Vec2, Vec2)>,
+    /// The last point entered in the command the user is in, `(place, vector)`, when it was typed
+    /// ([`Session::first_point_as_displacement`]). A transparent command running inside it
+    /// leaves it alone.
+    last_point_vec: Option<(Vec2, Vec2)>,
     /// AREA and PERIMETER: the last area AREA or MEASUREGEOM measured (in their Add and Subtract
     /// modes the running total) and that area's perimeter. Not saved, as in AutoCAD.
     pub area: f64,
@@ -214,6 +230,8 @@ pub struct Session {
     lisp_last: Option<std::result::Result<lisp::value::Value, String>>,
     /// What the last HATCHPICK kept (the Hatch and Gradient dialog's picks).
     pub hatch_picks: Option<cmd::hatch::HatchPicks>,
+    /// Exact SCALE XY source geometry, consumed by the post-command pass.
+    pub(crate) hatch_scale_xy: Option<assoc::HatchScaleXY>,
     /// What the last WBLOCKPICK kept (the Write Block dialog's picks).
     pub wblock_picks: Option<cmd::blocks::WblockPicks>,
     /// The window's menu bar and tool bar as the UI shows them (it reports them every frame).
@@ -246,6 +264,7 @@ impl Session {
             docs: Vec::new(),
             active: 0,
             doc_epoch: 0,
+            refedit_instances: 0,
             settings: Settings::default(),
             running: None,
             commands_started: 0,
@@ -259,9 +278,13 @@ impl Session {
             echoed: 0,
             last_command: None,
             last_paste_table: None,
+            last_paste_image: None,
             last_point: Vec2::ZERO,
             last_point_z: (Vec2::ZERO, 0.0),
             point_z: 0.0,
+            point_typed: None,
+            feed_typed: None,
+            last_point_vec: None,
             area: 0.0,
             perimeter: 0.0,
             distance: 0.0,
@@ -289,6 +312,7 @@ impl Session {
             lisp: lisp::LispState::default(),
             lisp_last: None,
             hatch_picks: None,
+            hatch_scale_xy: None,
             wblock_picks: None,
             bars_shown: Default::default(),
             bars_request: Default::default(),
@@ -405,10 +429,47 @@ impl Session {
 
     /// Add an entity to the current space with current properties.
     pub fn add_entity(&mut self, kind: EntityKind) -> Result<Handle> {
-        let common = self.current_common();
+        self.add_entity_on(kind, None)
+    }
+
+    /// Add a new dimension: like [`Session::add_entity`], on the DIMLAYER layer when one is set.
+    pub fn add_dimension(&mut self, kind: EntityKind) -> Result<Handle> {
+        let layer = Some(self.settings.dimlayer.clone()).filter(|l| !l.is_empty());
+        self.add_entity_on(kind, layer.as_deref())
+    }
+
+    /// Add an entity to the current space with current properties, except its layer: `layer`
+    /// names the one to put it on (made when the drawing has none of that name), `None` is the
+    /// current layer.
+    pub fn add_entity_on(&mut self, kind: EntityKind, layer: Option<&str>) -> Result<Handle> {
+        let mut common = self.current_common();
+        // The layer made here, to take it away again if the entity cannot be added.
+        let mut made: Option<String> = None;
+        if let Some(name) = layer {
+            let d = self.doc_mut()?;
+            // An existing layer keeps its own spelling: names match without case.
+            common.layer = match d.layer(name) {
+                Some(existing) => existing.name.clone(),
+                None => {
+                    d.ensure_layer(name);
+                    made = Some(name.to_string());
+                    name.to_string()
+                }
+            };
+        }
+        let h = self.add_entity_with(kind, common);
+        if h.is_err()
+            && let Some(name) = made
+            && let Ok(d) = self.doc_mut()
+        {
+            d.layers.retain(|l| l.name != name);
+        }
+        h
+    }
+
+    fn add_entity_with(&mut self, kind: EntityKind, mut common: Common) -> Result<Handle> {
         let space = self.space();
         let true_color = self.doc()?.header.get("CECOLOR_RGB").and_then(|v| v.as_i64());
-        let mut common = common;
         if let Some(rgb) = true_color {
             common.color = cadcraft_color::Color::True(cadcraft_color::Rgb::from_u32(rgb as u32));
         }
