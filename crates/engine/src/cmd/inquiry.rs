@@ -56,7 +56,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("usage", "Analyze Usage", usage::run).params(usage::PARAMS).noundo(),
         CommandSpec::new("loops", "Implied Loops", loops::run).params(loops::PARAMS).noundo(),
         CommandSpec::new("texts", "Query Texts", run_texts)
-            .params("{contains?: text (any case; `query` is the same filter), layer?, window?: [[x,y],[x,y]] (by insertion point), limit? (default 200), offset?} → {count (all matches), returned, offset, texts: [{handle, type, layer, text, at, height, rotation (degrees), style, tag? (attributes)}]}: the readable text of TEXT, MTEXT (formatting removed), block attributes and multileaders")
+            .params("{contains?: text (any case; `query` is the same filter), layer? (of the text, or of the reference for an attribute), window?: [[x,y],[x,y]] (by insertion point), limit? (default 200), offset?} → {count (all matches), returned, offset, texts: [{handle, type, layer (an attribute's own: its definition's unless set), text, at, height, rotation (degrees), style, tag? (attributes)}]}: the readable text of TEXT, MTEXT (formatting removed), block attributes and multileaders")
             .noundo(),
         CommandSpec::new("countlist", "Count List", count::run_countlist)
             .params("{space?: all (default)|current|model|<layout>, nested?: bool} → per-block counts, as COUNT")
@@ -592,8 +592,32 @@ fn run_status(s: &mut Session, _p: &Value) -> Result<Value> {
     Ok(json!({ "message": msg }))
 }
 
-fn entity_summary(e: &cadcraft_doc::Entity) -> Value {
-    json!({ "handle": e.handle.hex(), "type": e.kind.type_name(), "layer": e.common.layer, "color": e.common.color.name(), "transparency": super::props::transparency_value(e.common.transparency), "geometry": e.kind })
+/// The layer of each of an Insert's attributes (see `Attrib::effective_layer`), in order.
+fn attrib_layers(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity, i: &cadcraft_doc::Insert) -> Vec<String> {
+    let block = d.block(&i.block);
+    let defs = block.map(|b| b.attdefs_by_tag());
+    i.attribs
+        .iter()
+        .map(|a| {
+            let def = defs.as_ref().and_then(|m| m.get(&cadcraft_doc::TagKey(a.tag.as_str())));
+            a.effective_layer(&e.common, def.map(|de| &de.common))
+        })
+        .collect()
+}
+
+fn entity_summary(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity) -> Value {
+    let mut v = json!({ "handle": e.handle.hex(), "type": e.kind.type_name(), "layer": e.common.layer, "color": e.common.color.name(), "transparency": super::props::transparency_value(e.common.transparency), "geometry": e.kind });
+    // Each attribute also reports the layer it is on: its `props` only hold what it sets itself.
+    if let EntityKind::Insert(i) = &e.kind
+        && let Some(list) = v.pointer_mut("/geometry/attribs").and_then(Value::as_array_mut)
+    {
+        for (a, layer) in list.iter_mut().zip(attrib_layers(d, e, i)) {
+            if let Some(o) = a.as_object_mut() {
+                o.insert("effectiveLayer".into(), json!(layer));
+            }
+        }
+    }
+    v
 }
 
 fn run_inspect(s: &mut Session, p: &Value) -> Result<Value> {
@@ -635,7 +659,7 @@ fn run_inspect(s: &mut Session, p: &Value) -> Result<Value> {
     if bool_or(p, "entities", true)
         && let (Some(o), Some(store)) = (out.as_object_mut(), d.space(&space))
     {
-        o.insert("entities".into(), Value::Array(store.iter().take(limit).map(|e| entity_summary(e)).collect()));
+        o.insert("entities".into(), Value::Array(store.iter().take(limit).map(|e| entity_summary(d, e)).collect()));
     }
     Ok(out)
 }
@@ -685,7 +709,7 @@ fn run_entities(s: &mut Session, p: &Value) -> Result<Value> {
         .skip(offset)
         .take(limit)
         .map(|e| {
-            let mut v = entity_summary(e);
+            let mut v = entity_summary(d, e);
             if let (Some(x), Some(o)) = (xdata.json(&e.common.xdata), v.as_object_mut()) {
                 o.insert("xdata".into(), x);
             }
@@ -735,7 +759,7 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
         if layer.as_ref().is_some_and(|l| e.common.layer.to_lowercase() != *l) {
             continue;
         }
-        let mut push = |ty: &str, value: String, at: cadcraft_geom::Vec3, height: f64, rotation: f64, style: &str, tag: Option<&str>| {
+        let mut push = |ty: &str, value: String, at: cadcraft_geom::Vec3, height: f64, rotation: f64, style: &str, tag: Option<(&str, &str)>| {
             let value = value.trim().to_string();
             if value.is_empty()
                 || contains.as_ref().is_some_and(|c| !value.to_lowercase().contains(c.as_str()))
@@ -744,10 +768,10 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
                 return;
             }
             let mut v = json!({
-                "handle": e.handle.hex(), "type": ty, "layer": e.common.layer, "text": value,
+                "handle": e.handle.hex(), "type": ty, "layer": tag.map_or(e.common.layer.as_str(), |(_, l)| l), "text": value,
                 "at": [at.x, at.y], "height": height, "rotation": rotation.to_degrees(), "style": style,
             });
-            if let (Some(t), Some(o)) = (tag, v.as_object_mut()) {
+            if let (Some((t, _)), Some(o)) = (tag, v.as_object_mut()) {
                 o.insert("tag".into(), json!(t));
             }
             found.push(v);
@@ -759,14 +783,15 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
             }
             EntityKind::MText(t) => push("MText", cadcraft_fonts::plain_mtext(&t.contents), t.insert, t.height, t.rotation, &t.style, None),
             EntityKind::Insert(i) => {
-                for a in i.attribs.iter().filter(|a| a.shown()) {
+                let layers = attrib_layers(&st.doc, e, i);
+                for (a, layer) in i.attribs.iter().zip(&layers).filter(|(a, _)| a.shown()) {
                     // A multiline attribute is placed by its embedded MTEXT; a
                     // single-line one by its baseline (recomputed when spent).
                     let at = match a.multiline_text() {
                         Some(m) => m.insert,
                         None => crate::cmd::ucs::text_origin(&st.doc, &a.text, a.text.rotation),
                     };
-                    push("Attribute", a.text.value.clone(), at, a.text.height, a.text.rotation, &a.text.style, Some(&a.tag));
+                    push("Attribute", a.text.value.clone(), at, a.text.height, a.text.rotation, &a.text.style, Some((&a.tag, layer)));
                 }
             }
             EntityKind::MLeader(m) => {
