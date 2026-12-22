@@ -259,6 +259,10 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
             continue;
         }
         if x != y && matches!(e.kind, EntityKind::Circle(_) | EntityKind::Arc(_)) {
+            // An ellipse is neither drawn nor saved with a thickness.
+            if e.common.thickness != 0.0 {
+                return Err(bad("scale", "XY cannot keep the thickness of a circle or arc it turns into an ellipse. Use equal factors."));
+            }
             converting.insert(h);
         }
         let bounds = cadcraft_doc::entity_bounds(d, e, 0);

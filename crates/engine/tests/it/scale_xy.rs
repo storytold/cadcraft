@@ -248,6 +248,26 @@ fn circular_dimensions_cannot_silently_lose_their_measurements() {
 }
 
 #[test]
+fn thick_circle_and_arc_are_refused_for_unequal_factors() {
+    let mut s = Session::new();
+    s.execute("circle", &json!({"center":[0,0],"radius":5})).unwrap();
+    s.execute("arc", &json!({"center":[0,0],"radius":4,"start":0,"end":90})).unwrap();
+    let hs: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.handle).collect();
+    for h in hs {
+        s.doc_mut().unwrap().modify_entity(h, |e| e.common.thickness = 5.0).unwrap();
+    }
+    let before: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect();
+    for copy in [false, true] {
+        let p = json!({"handles":all(&s),"base":[0,0],"x":2,"y":1,"copy":copy});
+        assert!(s.execute("scale", &p).is_err(), "copy {copy}");
+        assert_eq!(before, s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect::<Vec<_>>());
+    }
+    // Equal factors keep the circle, and its thickness.
+    s.execute("scale", &json!({"handles":all(&s),"base":[0,0],"x":2,"y":2})).unwrap();
+    assert!(s.doc().unwrap().model.iter().all(|e| e.common.thickness == 5.0 && !matches!(e.kind, EntityKind::Ellipse(_))));
+}
+
+#[test]
 fn radius_constraint_blocks_conversion_in_place() {
     let mut s = Session::new();
     let c = s.execute("circle", &json!({"center":[0,0],"radius":5})).unwrap();
