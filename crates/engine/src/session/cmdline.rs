@@ -209,7 +209,9 @@ impl Session {
 
     /// Answer the running command's prompt with the value of a LISP expression typed at it.
     pub(crate) fn lisp_answer(&mut self, v: lisp::value::Value) -> Result<()> {
-        match v {
+        let prev_shift = self.shift_down;
+        self.shift_down = false;
+        let result = match v {
             lisp::value::Value::Nil => Ok(()),
             lisp::value::Value::Int(i) => self.typed_token(&i.to_string(), false),
             lisp::value::Value::Real(r) => self.typed_token(&format!("{r}"), false),
@@ -230,7 +232,9 @@ impl Session {
                     Ok(())
                 }
             },
-        }
+        };
+        self.shift_down = prev_shift;
+        result
     }
 
     /// Run a script, as AutoCAD reads one: a space or a line end ends an input, and an empty

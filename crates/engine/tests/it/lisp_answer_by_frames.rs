@@ -433,3 +433,25 @@ fn a_dragged_window_comes_after_a_pending_expressions_point() {
         assert_eq!(centres(&s), [kept], "frames {frames}: only the circle at {inside:?} was in the window");
     }
 }
+
+/// A deferred LISP point answer with Shift held still uses add mode, matching synchronous evaluation,
+/// and leaves `shift_down` intact between frames and after delivery.
+#[test]
+fn deferred_lisp_point_answer_ignores_held_shift() {
+    for frames in [false, true] {
+        let mut s = session(frames);
+        s.cmdline("line 0,0 10,0 ").unwrap();
+        let h = s.doc().unwrap().model.handles()[0];
+        s.start("move").unwrap();
+        s.input(Input::Point(Vec2::new(5.0, 0.0))).unwrap();
+        assert_eq!(s.selection(), vec![h]);
+        s.shift_down = true;
+        s.cmdline(&slow("(list 5 0)")).unwrap();
+        assert!(s.shift_down, "frames {frames}: Shift stays intact between frames");
+        if frames {
+            frames_to_the_end(&mut s);
+        }
+        assert!(s.shift_down, "frames {frames}: Shift restored after answer delivery");
+        assert_eq!(s.selection(), vec![h], "frames {frames}: deferred LISP point must not remove");
+    }
+}

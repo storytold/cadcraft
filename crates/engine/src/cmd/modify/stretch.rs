@@ -179,6 +179,12 @@ enum StretchPhase {
     Second,
 }
 
+/// A selection window or polygon and the entities it selected in STRETCH.
+struct StretchWindow {
+    area: StretchArea,
+    handles: Vec<Handle>,
+}
+
 /// STRETCH: "Select objects" repeats until Enter. Crossing windows (implied right to left, or after
 /// `C`), windows (left to right, or after `W`) and polygons (`CP`, `WP`) select objects and mark
 /// the area whose vertices move; objects picked one at a time (or by a fence, `F`, or
@@ -190,7 +196,7 @@ pub(super) struct StretchM {
     /// Objects selected without a window: they move whole.
     whole: Vec<Handle>,
     /// The selection windows and polygons: vertices inside any of them move.
-    windows: Vec<StretchArea>,
+    windows: Vec<StretchWindow>,
     removing: bool,
     /// `C`, `W`, `BOX`, `CP`, `WP` or `F` was typed: the next points are that kind of selection.
     mode: Option<SelectMode>,
@@ -204,6 +210,10 @@ impl StretchM {
         self.removing || (s.shift_down && s.person_input())
     }
 
+    fn areas_for(&self, h: Handle) -> Vec<StretchArea> {
+        self.windows.iter().filter(|w| w.handles.contains(&h)).map(|w| w.area.clone()).collect()
+    }
+
     fn add(&mut self, s: &mut Session, hs: Vec<Handle>, whole: bool) {
         let removing = self.is_removing(s);
         let n = hs.len();
@@ -211,6 +221,10 @@ impl StretchM {
             if removing {
                 self.objs.retain(|o| *o != h);
                 self.whole.retain(|o| *o != h);
+                for w in &mut self.windows {
+                    w.handles.retain(|o| *o != h);
+                }
+                self.windows.retain(|w| !w.handles.is_empty());
             } else {
                 if !self.objs.contains(&h) {
                     self.objs.push(h);
@@ -257,8 +271,10 @@ impl StretchM {
         if let (Some(a), true) = (&area, crossing) {
             add_mline_vertex_hits(s, a, &mut hs);
         }
-        if let (Some(a), false) = (area, self.is_removing(s)) {
-            self.windows.push(a);
+        if let (Some(a), false) = (area, self.is_removing(s))
+            && !hs.is_empty()
+        {
+            self.windows.push(StretchWindow { area: a, handles: hs.clone() });
         }
         self.add(s, hs, whole);
         Ok(())
@@ -299,8 +315,8 @@ impl StretchM {
                     if crossing {
                         add_mline_vertex_hits(s, &StretchArea::Box(bx), &mut hs);
                     }
-                    if !self.is_removing(s) {
-                        self.windows.push(StretchArea::Box(bx));
+                    if !self.is_removing(s) && !hs.is_empty() {
+                        self.windows.push(StretchWindow { area: StretchArea::Box(bx), handles: hs.clone() });
                     }
                     self.add(s, hs, false);
                 }
@@ -367,11 +383,12 @@ impl StretchM {
     fn apply(&self, s: &mut Session, d: Vec2) -> Result<Step> {
         let whole: Vec<Handle> = self.objs.iter().filter(|h| self.whole.contains(h)).copied().collect();
         transform_entities_uncoupled(s, &whole, &Mat3::translate(d), false)?;
+        let areas: Vec<(Handle, Vec<StretchArea>)> = self.objs.iter().filter(|h| !self.whole.contains(h)).map(|h| (*h, self.areas_for(*h))).collect();
         let doc = s.doc_mut()?;
-        for h in self.objs.iter().filter(|h| !self.whole.contains(h)) {
-            let locked = doc.entity(*h).and_then(|e| doc.layer(&e.common.layer)).is_some_and(|l| l.locked);
+        for (h, entity_areas) in areas {
+            let locked = doc.entity(h).and_then(|e| doc.layer(&e.common.layer)).is_some_and(|l| l.locked);
             if !locked {
-                doc.modify_entity(*h, |e| stretch_entity(e, &self.windows, d))?;
+                doc.modify_entity(h, |e| stretch_entity(e, &entity_areas, d))?;
             }
         }
         s.set_selection(Vec::new());
@@ -459,7 +476,8 @@ impl Interactive for StretchM {
                         if self.whole.contains(&e.handle) {
                             e.kind.transform(&m);
                         } else {
-                            stretch_entity(&mut e, &self.windows, c - base);
+                            let areas = self.areas_for(e.handle);
+                            stretch_entity(&mut e, &areas, c - base);
                         }
                         e.kind
                     })

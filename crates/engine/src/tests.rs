@@ -513,6 +513,31 @@ fn shift_fence_enter_keyword_all_and_single_select_prompt() {
 }
 
 #[test]
+fn stretch_drops_removed_window_when_object_reselected() {
+    let mut s = Session::new();
+    s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+    let h = s.doc().unwrap().model.handles()[0];
+
+    s.start("stretch").unwrap();
+    s.input(Input::Point(Vec2::new(1.0, 1.0))).unwrap();
+    s.input(Input::Point(Vec2::new(-1.0, -1.0))).unwrap();
+    assert_eq!(s.selection(), vec![h]);
+    s.shift_down = true;
+    s.input(Input::Point(Vec2::new(5.0, 0.0))).unwrap();
+    assert!(s.selection().is_empty(), "Shift+pick removes line and drops W1");
+    s.shift_down = false;
+    s.input(Input::Point(Vec2::new(11.0, 1.0))).unwrap();
+    s.input(Input::Point(Vec2::new(9.0, -1.0))).unwrap();
+    assert_eq!(s.selection(), vec![h]);
+    s.input(Input::Enter).unwrap();
+    s.input(Input::Point(Vec2::ZERO)).unwrap();
+    s.input(Input::Point(Vec2::new(0.0, 2.0))).unwrap();
+    let EntityKind::Line(l) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("expected line") };
+    assert!(l.a.xy().near(Vec2::new(0.0, 0.0), 1e-9), "dropped W1 must not stretch a: {:?}", l.a);
+    assert!(l.b.xy().near(Vec2::new(10.0, 2.0), 1e-9), "W2 must stretch b: {:?}", l.b);
+}
+
+#[test]
 fn fillet_two_lines() {
     let mut s = Session::new();
     s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
