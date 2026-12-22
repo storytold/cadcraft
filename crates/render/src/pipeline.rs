@@ -45,6 +45,12 @@ pub struct Options {
     /// rebuild the view no longer needs). A cancelled build returns a partial list, which the
     /// caller must discard; see [`Options::cancelled`].
     pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Model-space plot only: rotate the built points by this view twist (radians,
+    /// counterclockwise) about `view_center`, as a model plot shows the saved view
+    /// (DXF VPORT group 51). Zero (every other build) leaves the list in plan.
+    pub view_twist: f64,
+    /// Centre of the view-twist rotation, in the space being built.
+    pub view_center: Vec2,
 }
 
 impl Options {
@@ -70,6 +76,8 @@ impl Default for Options {
             transparency: false,
             on_screen: false,
             cancel: None,
+            view_twist: 0.0,
+            view_center: Vec2::ZERO,
         }
     }
 }
@@ -192,7 +200,70 @@ pub(crate) fn build_space_within(
     if let Some(sheet) = b.list.sheet {
         pen::apply_within(&mut b.list, sheet.unit_mm, b.max_points);
     }
+    twist_view(&mut b.list, opts);
     b.list
+}
+
+/// Rotate a model-space plot by the saved view twist, as AutoCAD plots the model
+/// tab in its current view: display point = centre + R(twist)(point - centre)
+/// (the DXF display-coordinate convention, `dcs_center_to_model`'s inverse).
+fn twist_view(list: &mut DisplayList, opts: &Options) {
+    let t = opts.view_twist;
+    if t == 0.0 || !t.is_finite() || !opts.view_center.is_finite() {
+        return;
+    }
+    let c = opts.view_center;
+    // An infinite line keeps two entries: its base point and its unit direction. The direction
+    // turns as a vector, and neither entry is in the bounds (the builder never adds them).
+    let mut role = vec![VertRole::Point; list.verts.len()];
+    for prim in &list.prims {
+        if matches!(prim.kind, Kind::Infinite { .. }) {
+            let start = prim.start as usize;
+            if let Some(r) = role.get_mut(start) {
+                *r = VertRole::InfiniteBase;
+            }
+            if let Some(r) = role.get_mut(start + 1) {
+                *r = VertRole::InfiniteDir;
+            }
+        }
+    }
+    for (p, role) in list.verts.iter_mut().zip(&role) {
+        *p = match role {
+            VertRole::InfiniteDir => p.rotate(t),
+            _ => c + (*p - c).rotate(t),
+        };
+    }
+    for p in list.tris.iter_mut() {
+        *p = c + (*p - c).rotate(t);
+    }
+    for img in &mut list.images {
+        img.origin = c + (img.origin - c).rotate(t);
+        img.right = img.right.rotate(t);
+        img.down = img.down.rotate(t);
+        for clip in &mut img.clips {
+            for p in clip.iter_mut() {
+                *p = c + (*p - c).rotate(t);
+            }
+        }
+    }
+    for text in &mut list.texts {
+        text.glyph.origin = c + (text.glyph.origin - c).rotate(t);
+        text.glyph.x = text.glyph.x.rotate(t);
+        text.glyph.y = text.glyph.y.rotate(t);
+        text.bounds = Bounds2::from_points(text.bounds.corners().map(|p| c + (p - c).rotate(t)));
+    }
+    let counted = list.verts.iter().zip(&role).filter(|(_, r)| matches!(r, VertRole::Point)).map(|(p, _)| *p);
+    list.bounds = Bounds2::from_points(counted.chain(list.tris.iter().copied()));
+}
+
+/// What a display-list vertex is, for turning a plot.
+#[derive(Clone, Copy)]
+enum VertRole {
+    Point,
+    /// The base point of an infinite line (not part of the bounds).
+    InfiniteBase,
+    /// The unit direction of an infinite line (a vector, not part of the bounds).
+    InfiniteDir,
 }
 
 /// Top-level entities per task when a display list is built on all cores.

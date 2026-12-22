@@ -100,6 +100,7 @@
 	Center, Start, Length	中心点、起点、长度
 	Chamfer	倒角
 	Change Space	修改空间
+	Change to ByLayer	改为随层
 	Change to Current Layer	改至当前图层
 	Check Parallel	检查平行
 	Circle	圆
@@ -137,6 +138,7 @@
 	Copy	复制
 	Copy Layout	复制布局
 	Copy Nested Objects	复制嵌套对象
+	Copy Objects to New Layer	复制对象到新图层
 	Copy Selection	复制所选对象
 	Copy with Base Point	带基点复制
 	Count	计数
@@ -1551,3 +1553,6 @@ menu	View	视图
 
 # ArtCraft feature naming
 	Additional Tools	其他工具
+	Drawing list	图形列表
+	Scroll tabs left	向左滚动标签页
+	Scroll tabs right	向右滚动标签页
