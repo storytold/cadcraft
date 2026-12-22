@@ -105,6 +105,27 @@ pub fn export_list_with(
     polygon: Option<&[cadcraft_geom::Vec2]>,
     background: SvgBackground,
 ) -> String {
+    export_list_impl(list, window, polygon, background, None)
+}
+
+/// Write a plot whose display-list units represent `mm_per_unit` millimetres on paper.
+pub(crate) fn export_plot_list(
+    list: &cadcraft_render::DisplayList,
+    window: Option<Bounds2>,
+    polygon: Option<&[cadcraft_geom::Vec2]>,
+    background: SvgBackground,
+    mm_per_unit: f64,
+) -> String {
+    export_list_impl(list, window, polygon, background, Some(mm_per_unit))
+}
+
+fn export_list_impl(
+    list: &cadcraft_render::DisplayList,
+    window: Option<Bounds2>,
+    polygon: Option<&[cadcraft_geom::Vec2]>,
+    background: SvgBackground,
+    mm_per_unit: Option<f64>,
+) -> String {
     let window = window.filter(|w| !w.is_empty());
     let b = window.unwrap_or(list.bounds);
     // A single point (or a zero-size window) has no extent: show a unit box centred on it.
@@ -157,6 +178,11 @@ pub fn export_list_with(
         let c = p.display_rgb(white).hex();
         let op = opacity(p);
         let pts = list.points(p);
+        let stroke = mm_per_unit
+            .filter(|mm| *mm > 0.0 && mm.is_finite())
+            .map(|mm| f64::from(p.lw) / mm)
+            .filter(|width| *width > 0.0 && width.is_finite())
+            .unwrap_or(stroke);
         match p.kind {
             Kind::Polyline => {
                 let points = craft_svg::drawing_write::points(pts.iter().map(|q| [tx(q.x), ty(q.y)]), dp);

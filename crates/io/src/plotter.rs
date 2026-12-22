@@ -202,7 +202,8 @@ fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBack
         };
         // Plot the layout with the same frame visibility as PDF and PNG.
         let list = cadcraft_render::build_plot(d, space, &ropts);
-        return Ok((crate::svg::export_list_with(&list, Some(sheet.bounds()), None, background).into_bytes(), list.undashed));
+        let svg = crate::svg::export_plot_list(&list, Some(sheet.bounds()), None, background, sheet.unit_mm);
+        return Ok((svg.into_bytes(), list.undashed));
     };
     // Model space as plotted: the plot style table, lineweights, and the table's ends, joins and
     // fills at the scale that fits the window (or the extents) on the device's paper.
@@ -231,7 +232,8 @@ fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBack
         _ => list.bounds,
     };
     let s = fit_scale(&b, &sheet, &o);
-    cadcraft_render::pen::apply(&mut list, s * sheet.unit_mm);
+    let mm_per_unit = s * sheet.unit_mm;
+    cadcraft_render::pen::apply(&mut list, mm_per_unit);
     let clip = window.map(|_| b);
     // Under a twist the window is a parallelogram in list coordinates: clip to
     // it with an SVG clipPath, not just the viewBox rectangle.
@@ -239,7 +241,8 @@ fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBack
         (Some((t, c)), Some(w)) => Some(w.corners().iter().map(|p| c + (*p - c).rotate(t)).collect()),
         _ => None,
     };
-    Ok((crate::svg::export_list_with(&list, clip, clip_poly.as_deref(), background).into_bytes(), list.undashed))
+    let svg = crate::svg::export_plot_list(&list, clip, clip_poly.as_deref(), background, mm_per_unit);
+    Ok((svg.into_bytes(), list.undashed))
 }
 
 #[cfg(test)]
@@ -358,6 +361,47 @@ mod tests {
         .unwrap();
         let svg = String::from_utf8(svg).unwrap();
         assert!(svg.contains("clipPath") && svg.contains("url(#twist-window)"), "SVG carries the polygon clip: {svg}");
+    }
+
+    fn svg_stroke_widths(space: &Space, lineweights: bool) -> Vec<f64> {
+        let mut d = Drawing::new_metric();
+        for (y, weight) in [(20.0, 25), (40.0, 70)] {
+            let common = Common { lineweight: cadcraft_doc::Lineweight::Mm100(weight), ..Default::default() };
+            let line = Line { a: Vec3::new(20.0, y, 0.0), b: Vec3::new(120.0, y, 0.0) };
+            d.add(space, common, EntityKind::Line(line)).unwrap();
+        }
+        let opts = json!({"output": "svg", "lineweights": lineweights, "fit": false, "scale": 0.5});
+        let svg = String::from_utf8(plot(&d, space, &opts).unwrap()).unwrap();
+        svg.match_indices("<polyline")
+            .map(|(i, _)| {
+                let (tag, _) = svg[i..].split_once('>').unwrap();
+                let (_, value) = tag.split_once("stroke-width=\"").unwrap();
+                value.split_once('"').unwrap().0.parse().unwrap()
+            })
+            .collect()
+    }
+
+    fn assert_svg_lineweights(space: &Space, mm_per_unit: f64) {
+        let hairlines = svg_stroke_widths(space, false);
+        assert_eq!(hairlines.len(), 2, "both ordinary lines must be written");
+        assert!(hairlines[0] > 0.0 && hairlines[0] == hairlines[1], "lineweights off keeps a common hairline: {hairlines:?}");
+        let weights = svg_stroke_widths(space, true);
+        assert_eq!(weights.len(), 2, "both ordinary lines must be written");
+        for (width, expected_mm) in weights.into_iter().zip([0.25, 0.70]) {
+            assert!((width * mm_per_unit - expected_mm).abs() < 1e-5, "{space:?}: expected {expected_mm} mm, got SVG width {width}");
+        }
+    }
+
+    #[test]
+    fn svg_plot_honors_model_lineweights() {
+        // At 1:2, one metric drawing unit is half a millimetre on paper.
+        assert_svg_lineweights(&Space::Model, 0.5);
+    }
+
+    #[test]
+    fn svg_plot_honors_layout_lineweights() {
+        // Layout marks are already in paper units (millimetres here).
+        assert_svg_lineweights(&Space::Paper("Layout1".into()), 1.0);
     }
 
     #[test]
