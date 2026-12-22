@@ -111,12 +111,52 @@ pub(super) fn mirror_kind(k: &mut EntityKind, m: &Mat3) {
     }
 }
 
+/// Reflection reverses the endpoint order of arcs. Check the actual output
+/// handles after copies have been remapped, so unselected sources stay alone.
+fn mirror_dimension_ends(d: &mut cadcraft_doc::Drawing, mirrored: &[Handle]) -> Result<()> {
+    use cadcraft_doc::AssocSnap::{End, Start};
+    let reversed: std::collections::HashSet<_> = mirrored
+        .iter()
+        .copied()
+        .filter(|&h| match d.entity(h).map(|e| &e.kind) {
+            Some(EntityKind::Arc(_)) => true,
+            Some(EntityKind::Ellipse(e)) => (cadcraft_geom::ccw_sweep(e.start, e.end) - cadcraft_geom::TAU).abs() >= 1e-9,
+            _ => false,
+        })
+        .collect();
+    if reversed.is_empty() {
+        return Ok(());
+    }
+    for &h in mirrored {
+        if !matches!(d.entity(h).map(|e| &e.kind), Some(EntityKind::Dimension(_))) {
+            continue;
+        }
+        d.modify_entity(h, |e| {
+            let EntityKind::Dimension(dm) = &mut e.kind else { return };
+            for a in &mut dm.assoc {
+                if reversed.contains(&a.handle) {
+                    a.snap = match a.snap {
+                        Start => End,
+                        End => Start,
+                        _ => continue,
+                    };
+                }
+            }
+        })?;
+    }
+    Ok(())
+}
+
 /// Reflect selected entities with the command policy that retains individual hatch fill directions.
 pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
     refuse_ole_frames(s, hs, m, copy)?;
     say_skipped(s, hs);
     let pairs = clip_pairs(s, hs);
-    edit_entities(s, hs, copy, &pairs, |e| mirror_kind(&mut e.kind, m))
+    let out = edit_entities(s, hs, copy, &pairs, |e| mirror_kind(&mut e.kind, m))?;
+    if !out.is_empty() {
+        mirror_dimension_ends(s.doc_mut()?, &out)?;
+    }
+    Ok(out)
 }
 
 /// Scale `hs` by `f` about `base` in 3D, as AutoCAD 2024's SCALE does: about the base point's XY,
