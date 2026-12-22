@@ -1272,23 +1272,596 @@ menu	Modify	수정
 	This drawing has no blocks.	이 도면에는 블록이 없습니다.
 	This library has no drawings or blocks.	이 라이브러리에는 도면이나 블록이 없습니다.
 	Only the first {n} are shown.	처음 {n}개만 표시됩니다.
-	Find All	Find All
-	Find what:	Find what:
-	Match case	Match case
-	Replace	Replace
-	Replace All	Replace All
-	Replace with:	Replace with:
-	Replacement text	Replacement text
-	Results	Results
-	Searches the current space.	Searches the current space.
-	Text to find	Text to find
-	Whole words	Whole words
-	Nothing found	Nothing found
-	Ctrl+Enter to apply	Ctrl+Enter to apply
-	Edit Text	Edit Text
+	Find All	모두 찾기
+	Find what:	찾을 내용:
+	Match case	대/소문자 구분
+	Replace	바꾸기
+	Replace All	모두 바꾸기
+	Replace with:	바꿀 내용:
+	Replacement text	바꿀 문자
+	Results	결과
+	Searches the current space.	현재 공간에서 검색합니다.
+	Text to find	찾을 문자
+	Whole words	단어 단위로
+	Nothing found	찾은 항목 없음
+	Ctrl+Enter to apply	Ctrl+Enter로 적용
+	Edit Text	문자 편집
 	The drawing changed. Close the window and open it again.	도면이 변경되었습니다. 창을 닫고 다시 여십시오.
 	Use system title bar	시스템 제목 표시줄 사용
 	Show a basic title bar for the window buttons above CADCraft's own. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme.	CADCraft의 제목 표시줄 위에 창 단추가 있는 기본 제목 표시줄을 표시합니다. GNOME은 앱의 제목 표시줄을 그리지 않으므로 이 표시줄은 테마를 따르지 않습니다.
 
 # ArtCraft feature naming
 	Additional Tools	추가 도구
+
+# Restored and updated translations
+	3 Point	3점
+	Add to Working Set	작업 세트에 추가
+	Add: Pick points	추가: 점 선택
+	Add: Select objects	추가: 객체 선택
+	Align Multileaders	다중 지시선 정렬
+	Animation Effects	애니메이션 효과
+	Animation effects	애니메이션 효과
+	Associative	연관
+	Block to create or edit	작성 또는 편집할 블록
+	Bottom	저면
+	Bottom left	왼쪽 아래
+	Bottom right	오른쪽 아래
+	Boundaries	경계
+	Boundaries picked: {n}	선택된 경계: {n}
+	Break-line Symbol	단절선 기호
+	Centered	중심
+	Clear Recent Files	최근 파일 목록 지우기
+	Click the ruler to add a tab stop, right-click to remove one	눈금자를 클릭하여 탭 위치를 추가하고 마우스 오른쪽 버튼으로 제거합니다
+	Click to set new origin	새 원점을 설정하려면 클릭
+	Close Block Editor	블록 편집기 닫기
+	Collect	모으기
+	Collect Multileaders	다중 지시선 모으기
+	Color 1	색상 1
+	Color 2	색상 2
+	Convert Text to Mtext	문자를 여러 줄 문자로 변환
+	Create separate hatches	개별 해치 작성
+	Crossing selection color:	걸침 선택 색상:
+	Curved	곡선형
+	Custom	사용자 지정
+	Customize	사용자화
+	Default to boundary extents	경계 범위 기본값
+	Drag Dynamic Grip	동적 그립 끌기
+	Dynamic Block Data	동적 블록 데이터
+	Dynamic Block Grips	동적 블록 그립
+	Dynamic Block Reference	동적 블록 참조
+	Edit Block Definition	블록 정의 편집
+	Edit Command Aliases (PGP)...	명령 별칭 편집(PGP)...
+	Edit Multileader	다중 지시선 편집
+	Edit Reference In-Place	참조 내부 편집
+	Evaluate LISP	LISP 평가
+	Exclude:	제외:
+	Explode Attributes to Text	속성을 문자로 분해
+	Express Tools	Express Tools
+	Grips	그립
+	Groups	그룹
+	Hatch Pick	해치 선택
+	Hatch and Gradient	해치 및 그라데이션
+	Hatch origin	해치 원점
+	Hatches	해치
+	Hemispherical	반구형
+	Ignore	무시
+	Indicate selection area	선택 영역 표시
+	Inverted	반전
+	Island detection	고립영역 탐지
+	Italic	기울임꼴
+	Justify	자리맞추기
+	Load Application...	응용프로그램 로드...
+	Move/Copy/Rotate	이동/복사/회전
+	Multiline text	여러 줄 문자
+	New UCS	새 UCS
+	New block	새 블록
+	Not a number or distance: {text}	숫자 또는 거리가 아님: {text}
+	Object grouping	객체 그룹화
+	Object selection limit for display of grips	그립 표시를 위한 객체 선택 한계
+	Objects on locked layers	잠긴 도면층의 객체
+	Open Recent	최근 파일 열기
+	Open in Block Editor	블록 편집기에서 열기
+	Origin	원점
+	Origin: {x}, {y}	원점: {x}, {y}
+	Outer	외부
+	Overline	윗줄
+	Preview	미리보기
+	Query Texts	문자 조회
+	Raster Image Reference...	래스터 이미지 참조...
+	Save Block	블록 저장
+	Save Block As	블록을 다른 이름으로 저장
+	Save Reference Edits	참조 편집 저장
+	Selection Area Effect	선택 영역 효과
+	Selection Preview Filter	선택 미리보기 필터
+	Selection area opacity:	선택 영역 불투명도:
+	Selection effect color	선택 효과 색상
+	Selection modes	선택 모드
+	Selection preview	선택 미리보기
+	Set Dynamic Property	동적 특성 설정
+	Shape	모양
+	Sheet Books to PDF...	시트북을 PDF로...
+	Show grips	그립 표시
+	Specified origin	지정된 원점
+	Spherical	구형
+	Tables	표
+	Text color	문자 색상
+	This drawing	이 도면
+	Top	상단
+	Top left	왼쪽 위
+	Top right	오른쪽 위
+	Underline	밑줄
+	Unsaved changes	저장되지 않은 변경 사항
+	Use current origin	현재 원점 사용
+	Visual Effect Settings	시각 효과 설정
+	Visual Effect Settings...	시각 효과 설정...
+	When a command is active	명령이 활성화되어 있을 때
+	When no command is active	활성화된 명령이 없을 때
+	Window selection color:	창 선택 색상:
+	Working Set	작업 세트
+	World	전역(WCS)
+	Xref	외부 참조
+	Xref and Block In-place Editing	외부 참조 및 블록 내부 편집
+	Xrefs	외부 참조
+	Z	Z
+	contains authoring elements. Open in Block Editor?	작성 요소가 포함되어 있습니다. 블록 편집기에서 여시겠습니까?
+
+# Additional UI, dimension style, units, alias, and layout translations
+	<style overrides>	<스타일 재정의>
+	A dimension style with this name already exists.	이 이름의 치수 스타일이 이미 있습니다.
+	A shortcut you give wins over CADCraft's own. Changes apply at once and are kept for next time.	지정한 단축키가 CADCraft 기본 단축키보다 우선 적용됩니다. 변경 사항은 즉시 적용되며 다음 실행 시에도 유지됩니다.
+	Above	위
+	Above text	문자 위
+	Add…	추가…
+	Alias	별칭
+	Alias file: {file}	별칭 파일: {file}
+	Alias files (PGP)	별칭 파일(PGP)
+	Aliases are saved in your CADCraft profile and survive restarts.	별칭은 CADCraft 프로파일에 저장되며 다시 시작해도 유지됩니다.
+	All properties of {style}	{style}의 모든 특성
+	All styles	모든 스타일
+	Alt enabled	대체 단위 사용
+	Alt format	대체 단위 형식
+	Alt precision	대체 단위 정밀도
+	Alt prefix	대체 단위 접두어
+	Alt prefix and suffix	대체 단위 접두어 및 접미어
+	Alt round	대체 단위 반올림
+	Alt scale factor	대체 단위 축척 비율
+	Alt suffix	대체 단위 접미어
+	Alt zero suppression	대체 단위 0 억제
+	Alternate Units	대체 단위
+	Analyze Shapes	모양 분석
+	Analyze Usage	사용량 분석
+	Angle between	사이 각도
+	Angle format	각도 형식
+	Angle precision	각도 정밀도
+	Angstroms	옹스트롬
+	Angular zero suppression	각도 0 억제
+	Annotative	주석
+	Apply to Layout	배치에 적용
+	Arc length symbol	호 길이 기호
+	Architectural	건축
+	Architectural stacked	건축(누적)
+	Architectural tick	건축 눈금
+	Arrow 1	화살표 1
+	Arrow 2	화살표 2
+	Arrow size	화살표 크기
+	Arrowheads	화살촉
+	Arrows	화살표
+	Associate	연관
+	Astronomical Units	천문 단위
+	At Ext Line 1	치수보조선 1 위치
+	At Ext Line 2	치수보조선 2 위치
+	At least	최소
+	AutoLISP (LSP)	AutoLISP (LSP)
+	Back to CADCraft's shortcut	CADCraft 기본 단축키로 복원
+	Backup copy	백업 사본
+	Baseline spacing	기준선 간격
+	Before text	문자 앞
+	Below	아래
+	Best fit	최적 맞춤
+	Block name:	블록 이름:
+	Bottom center	아래쪽 중심
+	Box blank	빈 상자
+	Box filled	채워진 상자
+	Center mark size	중심 표시 크기
+	Center the plot	플롯 중심
+	Centimeters	센티미터
+	Change	변경
+	Change Properties	특성 변경
+	Check for updates when CADCraft starts	CADCraft 시작 시 업데이트 확인
+	Choose the command the alias starts.	별칭으로 실행할 명령을 선택하세요.
+	Clip Xref	외부 참조 자르기
+	Close panel	패널 닫기
+	Close {panel}	{panel} 닫기
+	Closed blank	닫힘(비어 있음)
+	Closed filled	닫힘(채워짐)
+	Column spacing	열 간격
+	Columns	열
+	Comma	쉼표
+	Command	명령
+	Command Mode	명령 모드
+	Compare	비교
+	Compare Dimension Styles	치수 스타일 비교
+	Compare...	비교...
+	Create New Dimension Style	새 치수 스타일 작성
+	Create backup copy with each save	저장할 때마다 백업 사본 작성
+	Current dimension style: {style}	현재 치수 스타일: {style}
+	DView	DView
+	Datum triangle	데이텀 삼각형
+	Datum triangle filled	채워진 데이텀 삼각형
+	Decameters	데카미터
+	Decimal	십진수
+	Decimal Degrees	십진 도수
+	Decimal degrees	십진 도수
+	Decimal separator	소수점 구분 기호
+	Decimeters	데시미터
+	Default Mode	기본 모드
+	Define each corner of the selection window with a separate click.	선택 창의 각 구석을 개별 클릭으로 지정합니다.
+	Deg/Min/Sec	도/분/초
+	Degrees Minutes Seconds	도/분/초
+	Diagonal stacking	대각선 누적
+	Dim line color	치수선 색상
+	Dim line ext	치수선 연장
+	Dim line forced	치수선 강제 그리기
+	Dim line linetype	치수선 선종류
+	Dim line lineweight	치수선 선가중치
+	Dim prefix	치수 접두어
+	Dim roundoff	치수 반올림
+	Dim scale linear	치수 선형 축척
+	Dim scale overall	치수 전체 축척
+	Dim suffix	치수 접미어
+	Dim units	치수 단위
+	Dimension Style	치수 스타일
+	Dimension Style Manager	치수 스타일 관리자
+	Dimension Style Overrides	치수 스타일 재정의
+	Discard	버리기
+	Discard Changes	변경 사항 버리기
+	Don't Save	저장 안 함
+	Dot	점
+	Dot blank	빈 점
+	Dot small	작은 점
+	Drawing Units	도면 단위
+	ENTER	ENTER
+	Edit Attributes	속성 편집
+	Edit Mode	편집 모드
+	Edit Reference	참조 편집
+	Edit…	편집…
+	Engineering	공학
+	Enter block names to extract	추출할 블록 이름 입력
+	Enter geometric characteristic	기하 공차 기호 입력
+	Enter name of LISP file to load	로드할 LISP 파일 이름 입력
+	Exactly	정확히
+	Ext line 1 linetype	치수보조선 1 선종류
+	Ext line 2 linetype	치수보조선 2 선종류
+	Ext line color	치수보조선 색상
+	Ext line ext	치수보조선 연장
+	Ext line fixed	고정 길이 치수보조선
+	Ext line length	치수보조선 길이
+	Ext line lineweight	치수보조선 선가중치
+	Ext line offset	치수보조선 간격띄우기
+	Extended Trim	확장 자르기
+	Feet	피트
+	Fill angle	채우기 각도
+	First corner	첫 번째 구석
+	Fit	맞춤
+	Fit to paper	용지에 맞춤
+	Font	글꼴
+	Fraction format	분수 형식
+	Fractional	분수
+	Fractional stacked	분수(누적)
+	Generate Boundary	경계 생성
+	Gigameters	기가미터
+	Gradians	그레이드
+	Grads	그레이드
+	Hectometers	헥토미터
+	Hide dim line 1	치수선 1 숨기기
+	Hide dim line 2	치수선 2 숨기기
+	Hide ext line 1	치수보조선 1 숨기기
+	Hide ext line 2	치수보조선 2 숨기기
+	Horizontal stacking	수평 누적
+	Imperial (inches)	영국식(인치)
+	Implied Loops	암시적 루프
+	Import PDF...	PDF 가져오기...
+	Import and replace	가져오기 및 바꾸기
+	Import: there is no file dialog here; run ALIASEDIT with the file's contents using its text parameter.	가져오기: 여기에는 파일 대화상자가 없습니다. text 매개변수에 파일 내용을 넣어 ALIASEDIT을 실행하세요.
+	Importing a file replaces your {n} aliases, and any changes not applied yet.	파일을 가져오면 기존 {n}개 별칭과 아직 적용되지 않은 변경 사항이 대체됩니다.
+	Import…	가져오기…
+	Inches	인치
+	Insertion scale	삽입 축척
+	Integral	적분 기호
+	Interface scale	인터페이스 배율
+	Island	고립영역
+	Items	항목
+	JIS	JIS
+	Jog angle	꺾기 각도
+	Justification	자리맞추기
+	Keep dim line with text	문자와 함께 치수선 유지
+	Keep my aliases	내 별칭 유지
+	Keyboard Shortcuts	키보드 단축키
+	Keyboard Shortcuts...	키보드 단축키...
+	Kilometers	킬로미터
+	Landscape	가로
+	Layout Areas	배치 영역
+	Layout Mode	배치 모드
+	Layout mode: click a rectangle to select it, click a grip and then where to put it, click twice on empty ground to add a layout, double-click to open	배치 모드: 사각형을 클릭하여 선택하고, 그립을 클릭한 다음 배치할 위치를 선택하세요. 빈 영역을 두 번 클릭하면 배치가 추가되고, 두 번 클릭하면 열립니다
+	Layouts	배치
+	Leader arrow	지시선 화살표
+	Leading	선행
+	Level spacing	레벨 간격
+	Levels	레벨
+	Light Years	광년
+	Limits	도면 한계
+	Line space distance	줄 간격 거리
+	Line space factor	줄 간격 비율
+	Line space style	줄 간격 스타일
+	Lines	선
+	Lines & Arrows	선 및 화살표
+	Longer click duration:	길게 클릭 유지 시간:
+	Lower tolerance	하한 공차
+	Measurement	측정
+	Menu Bar	메뉴 막대
+	Meters	미터
+	Metric (millimetres)	미터법(밀리미터)
+	Microinches	마이크로인치
+	Microns	마이크론
+	Middle	중간
+	Middle center	중간 중심
+	Middle left	중간 왼쪽
+	Middle right	중간 오른쪽
+	Miles	마일
+	Millimeters	밀리미터
+	Mils	밀
+	Misc	기타
+	Modify Dimension Style: {style}	치수 스타일 수정: {style}
+	Modify...	수정...
+	More than {n} aliases.	{n}개 이상의 별칭이 있습니다.
+	Move text, add leader	문자 이동, 지시선 추가
+	Move text, no leader	문자 이동, 지시선 없음
+	Multiple Insert	다중 삽입
+	Nanometers	나노미터
+	Needs Ctrl, Alt or a function key	Ctrl, Alt 또는 기능 키가 필요합니다
+	New Dimension Style: {style}	새 치수 스타일: {style}
+	New Layout from Area...	영역에서 새 배치...
+	New and the first drawing at startup use these units unless a default template is set (QNEWTEMPLATE).	기본 템플릿(QNEWTEMPLATE)이 설정되어 있지 않으면 새 도면과 시작 시 첫 도면에 이 단위가 사용됩니다.
+	New style name	새 스타일 이름
+	New...	새로 만들기...
+	No alias file loaded. REINIT replaces these aliases with a file's.	로드된 별칭 파일이 없습니다. REINIT를 실행하면 이 별칭들이 파일 내용으로 대체됩니다.
+	No objects selected and no command running:	선택된 객체가 없고 실행 중인 명령이 없을 때:
+	Not stacked	누적 안 함
+	Objects selected and no command running:	객체가 선택되어 있고 실행 중인 명령이 없을 때:
+	Obliquing	기울기
+	Open 30	열기 30
+	Open arrow	열린 화살표
+	Opposite corner	반대쪽 구석
+	Orientation	방향
+	Origin indicator	원점 표시기
+	Origin indicator 2	원점 표시기 2
+	Outside	외부
+	Over Ext Line 1	치수보조선 1 위
+	Over Ext Line 2	치수보조선 2 위
+	Override Current Style: {style}	현재 스타일 재정의: {style}
+	Override...	재정의...
+	Overrides the dimension style. Right-click to use the style's value.	치수 스타일을 재정의합니다. 스타일 값을 사용하려면 마우스 오른쪽 버튼을 클릭하세요.
+	Paper size	용지 크기
+	Parsecs	파섹
+	Paste Table	표 붙여넣기
+	Period	마침표
+	Pick center	중심 선택
+	Plot area	플롯 영역
+	Plot object lineweights	객체 선가중치 플롯
+	Plot offset	플롯 간격띄우기
+	Plot transparency	투명도 플롯
+	Portrait	세로
+	Precision	정밀도
+	Prefix and suffix	접두어 및 접미어
+	Press the keys	키를 누르세요
+	Preview of: {style}	미리보기: {style}
+	Preview of: {style} (overrides)	미리보기: {style} (재정의)
+	Primary Units	기본 단위
+	Printer/plotter	프린터/플로터
+	Radians	라디안
+	Raster Images	래스터 이미지
+	Remove Style Overrides	스타일 재정의 제거
+	Remove from Working Set	작업 세트에서 제거
+	Rename	이름 바꾸기
+	Repeat last command	마지막 명령 반복
+	Replaces the shortcut of {commands}	{commands}의 단축키를 대체합니다
+	Right angle	직각
+	Right-Click Customization	마우스 오른쪽 버튼 클릭 사용자화
+	Right-Click Customization...	마우스 오른쪽 버튼 클릭 사용자화...
+	Rotate items	항목 회전
+	Row elevation	행 고도
+	Row spacing	행 간격
+	Rows	행
+	Run ALIASEDIT with the file's contents using its text parameter.	text 매개변수에 파일 내용을 넣어 ALIASEDIT을 실행하세요.
+	Sample output	샘플 출력
+	Save Changes	변경 사항 저장
+	Save Layout as Template	배치를 템플릿으로 저장
+	Save alias	별칭 저장
+	Save as New Style...	새 스타일로 저장...
+	Save changes to block "{name}"?	블록 "{name}"에 변경 사항을 저장하시겠습니까?
+	Save changes to {name}?	{name}에 변경 사항을 저장하시겠습니까?
+	Save to current style	현재 스타일에 저장
+	Saving writes {file}	저장 시 {file}에 기록됩니다
+	Scientific	공학용
+	Select all	모두 선택
+	Select boundaries to remove	제거할 경계 선택
+	Select objects first	먼저 객체 선택
+	Select using two clicks only	두 번의 클릭만으로 선택
+	Set Layout Area	배치 영역 설정
+	Set by text style "{style}", which has a fixed height. Give the style a height of 0 to use the dimension text height.	고정 높이를 가진 문자 스타일 "{style}"에 의해 설정됩니다. 치수 문자 높이를 사용하려면 스타일 높이를 0으로 설정하세요.
+	Shortcut Menu	바로가기 메뉴
+	Shortcut Menu: always enabled	바로가기 메뉴: 항상 사용
+	Shortcut Menu: enabled when command options are present	바로가기 메뉴: 명령 옵션이 있을 때 사용
+	Show, move, resize and add the model area of every layout	모든 배치의 모형 영역 표시, 이동, 크기 조절 및 추가
+	Small	작게
+	Some of these dimensions take their text height from a fixed-height text style.	이 치수 중 일부는 고정 높이 문자 스타일에서 문자 높이를 가져옵니다.
+	Space	공백
+	Specify first corner of the model area to show in the layout, or press ENTER for the whole drawing	배치에 표시할 모형 영역의 첫 번째 구석을 지정하거나 전체 도면을 사용하려면 ENTER를 누르세요
+	Start with	시작 대상
+	Style	스타일
+	Styles	스타일
+	Styles in use	사용 중인 스타일
+	Suppress arrows	화살표 억제
+	Surveyor's Units	측량 단위
+	Symbols and Arrows	기호 및 화살표
+	Tag: {tag}	태그: {tag}
+	Text alignment X	문자 정렬 X
+	Text alignment Y	문자 정렬 Y
+	Text and arrows	문자 및 화살표
+	Text inside	내부 문자
+	Text inside align	내부 문자 정렬
+	Text movement	문자 이동
+	Text offset	문자 간격띄우기
+	Text outside align	외부 문자 정렬
+	Text pos hor	문자 수평 위치
+	Text pos vert	문자 수직 위치
+	Text position X	문자 위치 X
+	Text position Y	문자 위치 Y
+	Text rotation	문자 회전
+	Text vertical position	문자 수직 위치
+	The viewport of layout {name} is locked: unlock it to change its area	배치 {name}의 뷰포트가 잠겨 있습니다. 영역을 변경하려면 잠금을 해제하세요
+	Tick size	눈금 크기
+	Tolerance height	공차 높이
+	Tolerance pos vert	공차 수직 위치
+	Tolerance precision	공차 정밀도
+	Tolerance zero suppression	공차 0 억제
+	Tolerances	공차
+	Top center	위쪽 중심
+	Trailing	후행
+	Turn on time-sensitive right-click	시간에 따른 마우스 오른쪽 버튼 클릭 켜기
+	Turned off, CADCraft never offers an update on its own; Help ▸ Check for Updates… still looks.	끄면 CADCraft가 자동으로 업데이트를 알리지 않습니다. 도움말 ▸ 업데이트 확인…에서는 계속 확인할 수 있습니다.
+	Turned off, a right-click while a command runs does what Right-Click Customization sets for Command mode.	끄면 명령 실행 중 마우스 오른쪽 버튼을 클릭할 때 마우스 오른쪽 버튼 클릭 사용자화의 명령 모드 설정이 적용됩니다.
+	Type an alias name.	별칭 이름을 입력하세요.
+	UCS	UCS
+	UCS Icon at Origin	원점에 UCS 아이콘 표시
+	US Survey Feet	미국 측량 피트
+	US Survey Inch	미국 측량 인치
+	US Survey Mile	미국 측량 마일
+	US Survey Yard	미국 측량 야드
+	Unitless	단위 없음
+	Units	단위
+	Units of new drawings	새 도면의 단위
+	Units to scale inserted content	삽입된 컨텐츠의 축척 단위
+	Unnamed	이름 없음
+	Upper tolerance	상한 공차
+	Use the style's value	스타일 값 사용
+	Values typed at the command line work too	명령줄에 입력한 값도 작동합니다
+	Variable	가변
+	While a command runs, a quick click is Enter and a longer click opens the shortcut menu.	명령 실행 중 짧게 클릭하면 Enter가 입력되고, 길게 클릭하면 바로가기 메뉴가 열립니다.
+	While a command runs:	명령 실행 중:
+	Who Has	사용자 확인
+	Window <	창 <
+	Windows desktop	Windows 바탕 화면
+	With	대상
+	With no command running, a quick click repeats the last command or runs what was typed.	실행 중인 명령이 없을 때 짧게 클릭하면 마지막 명령을 반복하거나 입력된 명령을 실행합니다.
+	Write Block Pick	블록 쓰기 선택
+	X offset (mm)	X 간격띄우기(mm)
+	Xref Clip Frame	외부 참조 자르기 프레임
+	Y offset (mm)	Y 간격띄우기(mm)
+	Yards	야드
+	Your changes will be lost if you don't save them.	저장하지 않으면 변경 사항이 손실됩니다.
+	Zero suppression	0 억제
+	built-in	내장
+	locked	잠김
+	milliseconds	밀리초
+	overrides built-in	내장 단축키 재정의
+	{alias} is already defined; select it and use Edit.	{alias}은(는) 이미 정의되어 있습니다. 선택 후 편집을 사용하세요.
+	{command} is an unknown command.	{command}은(는) 알 수 없는 명령입니다.
+	{count} differences	{count}개 차이점
+	{n} in the working set	작업 세트에 {n}개
+	{n} layouts selected: a change applies to all of them	{n}개 배치가 선택됨: 변경 사항이 모두 적용됩니다
+	{n} more warnings; see the command line.	경고 {n}개 더 있음. 명령줄을 확인하세요.
+	{property}: that value can't be used here.	{property}: 이 값은 여기에서 사용할 수 없습니다.
+	0 asks for the height each time text is placed; a fixed height is used for all text in the style.	0은 문자를 배치할 때마다 높이를 묻고, 그 외의 값은 스타일의 모든 문자에 고정 높이가 사용됩니다.
+	A segment is too small for the tile capture precision.	선분이 너무 작아 타일 캡처 정밀도를 충족할 수 없습니다.
+	A text style with this name already exists.	이 이름의 문자 스타일이 이미 있습니다.
+	AI apps reach the open CADCraft window once ArtCraft Launcher › Settings › AI agents is available on this computer. Until then they work with CADCraft without a window.	이 컴퓨터에서 ArtCraft Launcher › 설정 › AI 에이전트를 사용할 수 있게 되면 AI 앱이 열린 CADCraft 창에 연결됩니다. 그전까지는 창 없이 CADCraft와 연동됩니다.
+	AI apps work with the desktop app; the web version has no connection for them.	AI 앱은 데스크톱 앱에서 작동하며, 웹 버전에서는 연결할 수 없습니다.
+	Add line family	선 패밀리 추가
+	Backwards	거꾸로
+	Base point	기준점
+	Become blocks	블록으로 변환
+	Become ordinary objects	일반 객체로 변환
+	Big Font	큰 글꼴
+	Both	모두
+	Capture hatch tile	해치 타일 캡처
+	Capture square tile from drawing	도면에서 정사각형 타일 캡처
+	Change to ByLayer	ByLayer로 변경
+	Check Parallel	평행 확인
+	Check the pattern name, spacing and dash values.	패턴 이름, 간격 및 대시 값을 확인하세요.
+	Constant	고정
+	Copy Objects to New Layer	새 도면층으로 객체 복사
+	Create a custom hatch pattern	사용자 지정 해치 패턴 작성
+	Current text style	현재 문자 스타일
+	Current text style: {style}	현재 문자 스타일: {style}
+	Dash	대시
+	Dashed	파선
+	Dashes	대시
+	Default template	기본 템플릿
+	Edit Selected Vertices	선택한 정점 편집
+	Edit Selected Vertices...	선택한 정점 편집...
+	Edit this plot style table in the Plot Style Manager	플롯 스타일 관리자에서 이 플롯 스타일 테이블 편집
+	Edit...	편집...
+	Effects	효과
+	Export Attribute Values...	속성 값 내보내기...
+	Font Name	글꼴 이름
+	Font Style	글꼴 스타일
+	Image Frame	이미지 프레임
+	Import Attribute Values...	속성 값 가져오기...
+	Invalid captured PAT definition	잘못된 캡처 PAT 정의입니다
+	Justify Text	문자 자리맞추기
+	Leave the default template empty to start from a blank drawing.	빈 도면으로 시작하려면 기본 템플릿을 비워 두세요.
+	List Fonts	글꼴 목록
+	Locked	잠김
+	Match text orientation to layout	문자 방향을 배치에 맞춤
+	Missing captured PAT definition	캡처된 PAT 정의가 없습니다
+	Multiline: edit it with Edit Attributes	여러 줄 문자: 속성 편집으로 편집하세요
+	New Text Style	새 문자 스타일
+	New and the first drawing at startup use these units.	새 도면과 시작 시 첫 도면에 이 단위가 사용됩니다.
+	Next Drawing	다음 도면
+	No complete line segments in the selected tile.	선택한 타일에 완전한 선분이 없습니다.
+	Not available yet: CADCraft doesn't keep this setting.	아직 사용할 수 없음: CADCraft가 이 설정을 저장하지 않습니다.
+	Object color	객체 색상
+	Oblique Angle	기울기 각도
+	Open Provider File	공급자 파일 열기
+	Paper Text Height	도면 문자 높이
+	Paste Image	이미지 붙여넣기
+	Pattern name	패턴 이름
+	Pick two opposite corners for the tile	타일의 대각선 두 구석을 선택하세요
+	Pick two opposite corners to define the repeating tile	반복 타일을 정의할 대각선 두 구석을 선택하세요
+	Previous Drawing	이전 도면
+	Proxy objects made into blocks or ordinary objects are saved as those, not as the custom objects they were.	블록이나 일반 객체로 변환된 프록시 객체는 원래의 사용자 지정 객체가 아닌 변환된 형태로 저장됩니다.
+	Proxy objects of opened drawings	열린 도면의 프록시 객체
+	Quick Leader	신속 지시선
+	Reference Nesting Levels	참조 내포 수준
+	Regular	보통
+	Rename Drawing Objects...	도면 객체 이름 바꾸기...
+	Reset	재설정
+	Save pattern	패턴 저장
+	Scale Text	문자 축척
+	Search fonts	글꼴 검색
+	Selected Objects Effect	선택한 객체 효과
+	Selection Preview Effect	선택 미리보기 효과
+	Selection color	선택 색상
+	Show Menu Bar	메뉴 막대 표시
+	Size	크기
+	Source	원본
+	Spacing	간격
+	Stay as they were read	읽어온 상태 유지
+	Style Name	스타일 이름
+	Text Style	문자 스타일
+	The attributes changed: the value was not applied.	속성이 변경되어 값이 적용되지 않았습니다.
+	The changes were not applied: {reason}	변경 사항이 적용되지 않았습니다: {reason}
+	The height must be a number, 0 or more.	높이는 0 이상의 숫자여야 합니다.
+	The oblique angle must be between -85 and 85 degrees.	기울기 각도는 -85도에서 85도 사이여야 합니다.
+	The style was not renamed: {reason}	스타일 이름을 바꾸지 못했습니다: {reason}
+	The style {style} has been modified. Do you want to save your changes?	{style} 스타일이 수정되었습니다. 변경 사항을 저장하시겠습니까?
+	The width factor must be above 0 and at most 100.	폭 비율은 0보다 크고 100 이하여야 합니다.
+	Thicken	두께 주기
+	Upside down	거꾸로 뒤집기
+	Use Big Font	큰 글꼴 사용
+	Use spaces between dashes: positive draws, negative skips, zero marks a dot.	대시 사이에 공백을 사용하세요: 양수는 선 그리기, 음수는 건너뛰기, 0은 점을 표시합니다.
+	Vertical text isn't available yet.	수직 문자는 아직 사용할 수 없습니다.
+	Width Factor	폭 비율
+	{font} (not installed)	{font} (설치되지 않음)
+	{style} (annotative)	{style} (주석)
