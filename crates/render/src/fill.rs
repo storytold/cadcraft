@@ -423,11 +423,7 @@ fn raw_slab_boundaries(edges: &[RawEdge], budget: &mut Option<&mut WorkBudget>) 
     Some(ys)
 }
 
-fn raw_triangulate(
-    loops: &[Vec<Vec2>],
-    mut slabs: Option<&mut Vec<Slab>>,
-    mut budget: Option<&mut WorkBudget>,
-) -> Option<(Vec<Vec2>, bool)> {
+fn raw_triangulate(loops: &[Vec<Vec2>], mut slabs: Option<&mut Vec<Slab>>, mut budget: Option<&mut WorkBudget>) -> Option<(Vec<Vec2>, bool)> {
     let mut edges = raw_fill_edges(loops, &mut budget)?;
     if edges.is_empty() {
         return Some((Vec::new(), true));
@@ -506,9 +502,7 @@ fn raw_triangulate(
             if cuts_left == 0 && !spend(&mut budget, xs.len()) {
                 return None;
             }
-            if cuts_left == 0
-                && xs.windows(2).any(|w| w.first().zip(w.get(1)).is_some_and(|(l, r)| crossing_y(l, r, ya, yb, true).is_some()))
-            {
+            if cuts_left == 0 && xs.windows(2).any(|w| w.first().zip(w.get(1)).is_some_and(|(l, r)| crossing_y(l, r, ya, yb, true).is_some())) {
                 return None;
             }
             if xs.len() >= 2 && out.len() > MAX_FILL_POINTS {
@@ -581,13 +575,7 @@ fn raw_parity_edges(edges: Vec<RawEdge>, budget: &mut Option<&mut WorkBudget>) -
     Some(odd.into_values().collect())
 }
 
-fn slab_crossings(
-    active: &[RawEdge],
-    ya: f64,
-    yb: f64,
-    crossings: &[RawCrossing],
-    budget: &mut Option<&mut WorkBudget>,
-) -> Option<Vec<Crossing>> {
+fn slab_crossings(active: &[RawEdge], ya: f64, yb: f64, crossings: &[RawCrossing], budget: &mut Option<&mut WorkBudget>) -> Option<Vec<Crossing>> {
     if !spend(budget, active.len().saturating_mul(crossings.len()).saturating_mul(4)) {
         return None;
     }
@@ -831,13 +819,7 @@ impl Runs {
     }
 
     /// End at `y` the open trapezoids that did not go on into the current slab.
-    fn end(
-        &mut self,
-        out: &mut Vec<Vec2>,
-        edges: &[(Vec2, Vec2)],
-        y: f64,
-        budget: &mut Option<&mut WorkBudget>,
-    ) -> Option<()> {
+    fn end(&mut self, out: &mut Vec<Vec2>, edges: &[(Vec2, Vec2)], y: f64, budget: &mut Option<&mut WorkBudget>) -> Option<()> {
         for &l in &self.lefts {
             if self.kept.get(l) == Some(&self.slabs) {
                 continue;
