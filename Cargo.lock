@@ -951,6 +951,7 @@ dependencies = [
  "kurbo",
  "lyon_tessellation",
  "rayon",
+ "rstar",
  "serde_json",
  "tiny-skia",
 ]
