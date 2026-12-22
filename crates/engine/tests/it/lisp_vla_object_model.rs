@@ -1065,3 +1065,69 @@ fn a_redo_makes_the_saved_reference_live_again() {
     assert!(is_t(&mut s, "(equal (vla-get-Layer a) (cdr (assoc 8 (entget e1))))"));
     assert!(is_t(&mut s, "(equal (vla-ObjectIDToObject doc id) a)"), "the ObjectID did not resolve after the redo");
 }
+
+/// A hatch as a file gives it (a pixel size, group 47), with the first loop's flags as asked.
+fn hatch_with_pixel_size(s: &mut Session, flags: Option<i64>) -> String {
+    let (h, _) = linked_hatch(s);
+    let handle = cadcraft_engine::doc::Handle::parse_hex(&h).unwrap();
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(handle, |e| {
+            if let cadcraft_engine::doc::EntityKind::Hatch(x) = &mut e.kind {
+                x.pixel_size = Some(0.5);
+                x.loops[0].boundary_flags = flags;
+            }
+        })
+        .unwrap();
+    h
+}
+
+/// A pixel size a file gave to a hatch with no Derived loop is not in its list (no group 47), yet
+/// a put on the hatch is accepted and leaves the size as it was.
+#[test]
+fn a_put_on_a_hatch_with_a_pixel_size_and_no_derived_loop_is_accepted() {
+    let mut s = session();
+    let h = hatch_with_pixel_size(&mut s, Some(3));
+    lisp(&mut s, &format!("(setq ho (vlax-ename->vla-object (handent \"{h}\")))")).unwrap();
+    assert!(is_t(&mut s, "(vlax-property-available-p ho 'Layer T)"), "a put on the hatch is refused");
+    lisp(&mut s, "(vla-put-Layer ho \"Fill\")").unwrap();
+    let after = hatch_of(&s, &h);
+    assert_eq!(after.pixel_size, Some(0.5), "a put dropped the pixel size");
+    assert_eq!(after.loops[0].boundary_flags, Some(3), "a put changed the loop flags");
+    // An entmod of something else, with no group 47 in the list, leaves both as they were.
+    lisp(&mut s, &format!("(setq l (entget (handent \"{h}\")))")).unwrap();
+    assert!(!is_t(&mut s, "(assoc 47 l)"), "the list carries a size for a hatch with no Derived loop");
+    assert!(is_t(&mut s, "(entmod (subst '(8 . \"Fill2\") (assoc 8 l) l))"));
+    let after = hatch_of(&s, &h);
+    assert_eq!(after.pixel_size, Some(0.5), "an entmod dropped the pixel size");
+    assert_eq!(after.loops[0].boundary_flags, Some(3), "an entmod changed the loop flags");
+}
+
+/// With a pixel size the list carries the Derived bit, so an `entmod` that clears it in group 92
+/// is kept, and a put leaves it set.
+#[test]
+fn an_entmod_of_the_derived_bit_is_kept_and_a_put_leaves_it() {
+    let mut s = session();
+    let h = hatch_with_pixel_size(&mut s, Some(7));
+    lisp(&mut s, &format!("(setq ho (vlax-ename->vla-object (handent \"{h}\")))")).unwrap();
+    lisp(&mut s, "(vla-put-Layer ho \"Fill\")").unwrap();
+    assert_eq!(hatch_of(&s, &h).loops[0].boundary_flags, Some(7), "a put changed the loop flags");
+    lisp(&mut s, &format!("(setq l (entget (handent \"{h}\")))")).unwrap();
+    assert!(is_t(&mut s, "(assoc 47 l)"), "the list does not carry the pixel size");
+    assert!(is_t(&mut s, "(entmod (subst '(92 . 3) (assoc 92 l) l))"));
+    let after = hatch_of(&s, &h);
+    assert_eq!(after.loops[0].boundary_flags.map(|f| f & 4), Some(0), "the Derived bit asked to clear stayed: {:?}", after.loops[0].boundary_flags);
+    assert_eq!(after.pixel_size, Some(0.5));
+}
+
+/// Where the list does carry group 47, the list wins: an edited size is kept.
+#[test]
+fn an_entmod_of_the_pixel_size_is_kept_where_the_list_shows_it() {
+    let mut s = session();
+    let h = hatch_with_pixel_size(&mut s, Some(7));
+    lisp(&mut s, &format!("(setq l (entget (handent \"{h}\")))")).unwrap();
+    assert!(is_t(&mut s, "(entmod (subst '(47 . 0.75) (assoc 47 l) l))"));
+    let after = hatch_of(&s, &h);
+    assert_eq!(after.pixel_size, Some(0.75), "the edited pixel size was not kept");
+    assert_eq!(after.loops[0].boundary_flags, Some(7), "the loop flags changed");
+}

@@ -258,8 +258,9 @@ and [`vlax-safearray-fill`](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD
   safearray; a put takes that variant or a list of two or three numbers. The drawing leaves out a
   group that holds its default, so `Color` reads 256 (ByLayer) and `Linetype` "BYLAYER" when the
   entity's list gives neither. `Rotation`, `Thickness`, `Normal` and the text of an MTEXT are not
-  properties here (a follow-up): a get, a put or `vlax-property-available-p` of one is the same
-  error or nil as for any name that is no property, and the entity is not touched. Putting a
+  properties here (a follow-up): a get, a put or `vlax-property-available-p` of `Rotation`,
+  `Thickness` or `Normal` is the same error or nil as for any name that is no property; `TextString`
+  on an MTEXT is reported as not available for this object. The entity is not touched. Putting a
   `Color` index replaces a true colour the entity had. Layer and linetype names compare without
   regard to case. A linetype the drawing has not loaded (the built-in BYLAYER, BYBLOCK and
   CONTINUOUS aside) and an empty layer name are refused before the entity is touched. A colour or linetype the entity's list does not carry yet is inserted right after
@@ -342,8 +343,9 @@ and [`vlax-safearray-fill`](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD
   compare equal but have different ObjectIDs.
 - **References follow handles, as enames do.** A reference or an ObjectID names an entity by its
   handle. The drawing does not give out again the handle of an entity an undo took away, so an old
-  reference, ename or ObjectID to that entity is erased (a read or a put raises "the object has been
-  erased") and never finds a later entity. A redo brings the entity back with its handle, and the
+  reference, ename or ObjectID to that entity never finds a later entity: a read or a put through
+  the reference raises "the object has been erased", `vla-ObjectIDToObject` raises "no object has
+  ObjectID", and `entget` of the ename is nil. A redo brings the entity back with its handle, and the
   saved reference is then live again. The object model adds no identity of its own on top of the
   drawing's.
 - **Not here:** COM to other programs (`vla-GetInterfaceObject`, `vlax-get-or-create-object`)

@@ -1232,15 +1232,24 @@ fn keep_from_old(d: &cadcraft_doc::Drawing, common: &mut cadcraft_doc::Common, k
     // flags a file gave, and it spells a library pattern out as lines: a loop the edit left as it
     // was keeps its links and flags, and a pattern left as it was keeps its own lines (none).
     if let (cadcraft_doc::EntityKind::Hatch(new), cadcraft_doc::EntityKind::Hatch(was)) = (&mut *kind, &old.kind) {
+        // The writer gives the Derived bit (4) and the pixel size (group 47) together, and only
+        // for a loop that has the bit: with a size on either side, bit 4 is the list's to set.
+        let derived_listed = new.pixel_size.is_some() || was.pixel_size.is_some();
         if new.loops.len() == was.loops.len() {
             for (n, w) in new.loops.iter_mut().zip(&was.loops) {
                 if n.vertices == w.vertices {
                     if n.sources.is_empty() {
                         n.sources.clone_from(&w.sources);
                     }
-                    n.boundary_flags = kept_loop_flags(n, w);
+                    n.boundary_flags = kept_loop_flags(n, w, derived_listed);
                 }
             }
+        }
+        // A size a file gave to a hatch with no Derived loop is not in its list (no group 47):
+        // a list without one leaves it as it was. Where the old hatch had a Derived loop, the
+        // list did show the size, so a list without it has removed it.
+        if new.pixel_size.is_none() && !was.loops.iter().any(|l| l.boundary_flags.is_some_and(|f| f & DERIVED != 0)) {
+            new.pixel_size = was.pixel_size;
         }
         // A pattern left as it was keeps its own lines (none) unless the list gave other ones than the library's.
         if new.pattern == was.pattern
@@ -1254,15 +1263,19 @@ fn keep_from_old(d: &cadcraft_doc::Drawing, common: &mut cadcraft_doc::Common, k
     common.anno_moves.clone_from(&old.common.anno_moves);
 }
 
+/// The Derived bit of a hatch loop's flags (group 92).
+const DERIVED: i64 = 4;
+
 /// The flags of a loop the edit left as it was (same vertices). The list carries the Textbox (8)
-/// and Outermost (16) bits as the writer gives them: those are the list's, so an edit of group 92
-/// that sets or clears one is kept. Every other bit (Derived, others a file gave) is the old
-/// loop's; a loop that had no flags stays without while the list adds none.
-fn kept_loop_flags(new: &cadcraft_doc::HatchLoop, was: &cadcraft_doc::HatchLoop) -> Option<i64> {
-    const LISTED: i64 = 8 | 16;
-    let listed = new.boundary_flags.unwrap_or(0) & LISTED;
+/// and Outermost (16) bits as the writer gives them, and the Derived bit (4) where a pixel size
+/// goes with it (`derived_listed`): those are the list's, so an edit of group 92 that sets or
+/// clears one is kept. Every other bit (others a file gave) is the old loop's; a loop that had no
+/// flags stays without while the list adds none.
+fn kept_loop_flags(new: &cadcraft_doc::HatchLoop, was: &cadcraft_doc::HatchLoop, derived_listed: bool) -> Option<i64> {
+    let listed_bits: i64 = 8 | 16 | if derived_listed { DERIVED } else { 0 };
+    let listed = new.boundary_flags.unwrap_or(0) & listed_bits;
     match was.boundary_flags {
-        Some(o) => Some((o & !LISTED) | listed),
+        Some(o) => Some((o & !listed_bits) | listed),
         None if listed == 0 => None,
         None => Some(2 | i64::from(was.outer) | listed),
     }
