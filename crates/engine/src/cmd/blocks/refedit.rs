@@ -448,7 +448,9 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => return Err(bad("refedit", format!("`objects` must be \"all\" or an array of handles, got {v}"))),
     };
     let was_visible = d.entity(ih).is_some_and(|e| e.common.visible);
+    s.refedit_instances += 1;
     let mut r = RefEdit {
+        instance: s.refedit_instances,
         block: blk.name.clone(),
         insert: ih,
         insert_was_visible: was_visible,
@@ -616,6 +618,7 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
     if let (Some(x), Some(_)) = (&r.xref, &written) {
         let host = s.state().ok().and_then(|st| st.path.clone());
         notes = load::load(&mut nd, &x.xref, host.as_deref(), false);
+        crate::cmd::image::load_pictures_of(&mut nd);
     }
     *s.doc_mut()? = nd;
     // The objects the edit managed were its own: OOPS doesn't bring them back after it.
@@ -1073,7 +1076,7 @@ pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) ->
         .iter()
         .any(|store| store.iter().any(|e| !owned.contains(&e.handle) && !st.doc.entity(e.handle).is_some_and(|a| Arc::ptr_eq(a, e))));
     if touched {
-        st.doc = before.clone();
+        st.restore_drawing(before.clone());
         return Some("Only the working set can be edited during REFEDIT (REFSET adds objects, REFCLOSE ends the edit).".into());
     }
     let seed = before.handseed;

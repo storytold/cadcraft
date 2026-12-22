@@ -59,6 +59,7 @@ fn sample() -> Drawing {
             line_spacing: 1.0,
             line_spacing_exact: false,
             columns: None,
+            background: None,
         }),
     )
     .unwrap();
@@ -125,6 +126,7 @@ fn sample() -> Drawing {
             origin: Vec2::ZERO,
             background: None,
             pattern_lines: Vec::new(),
+            pixel_size: None,
         }),
     )
     .unwrap();
@@ -341,6 +343,35 @@ fn entity_transparency_roundtrips_as_group_440() {
     let text = "0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n440\n-1\n10\n0\n20\n0\n11\n1\n21\n1\n0\nLINE\n8\n0\n440\n33554432\n10\n0\n20\n0\n11\n1\n21\n1\n0\nENDSEC\n0\nEOF\n";
     let d = read(text.as_bytes(), "a.dxf").unwrap();
     assert_eq!(d.model.iter().map(|e| e.common.transparency).collect::<Vec<_>>(), [Transparency::ByLayer, Transparency::Percent(90)]);
+}
+
+/// #2856: some writers put an entity's layer, colour, lineweight and linetype right after the
+/// entity's own subclass marker, leaving the AcDbEntity subclass empty. They are the entity's,
+/// not layer 0 and ByLayer. The entity's own groups that reuse an AcDbEntity code (an MTEXT's
+/// column width is 48, also the linetype scale) are not taken for them, and an ARC in the
+/// usual order reads as before.
+#[test]
+fn entity_groups_after_the_entitys_own_subclass_marker_are_read() {
+    let misplaced = "8\nDzialki\n62\n3\n370\n50\n6\nDASHED\n";
+    let entity = |kind: &str, marker: &str, own: &str| format!("0\n{kind}\n100\nAcDbEntity\n100\n{marker}\n{misplaced}{own}");
+    let records = [
+        entity("LINE", "AcDbLine", "10\n0\n20\n0\n30\n0\n11\n1\n21\n1\n31\n0\n"),
+        entity("CIRCLE", "AcDbCircle", "10\n0\n20\n0\n30\n0\n40\n1\n"),
+        entity("TEXT", "AcDbText", "10\n0\n20\n0\n30\n0\n40\n1\n1\nA\n100\nAcDbText\n"),
+        entity("INSERT", "AcDbBlockReference", "2\nB\n10\n0\n20\n0\n30\n0\n"),
+        entity("POINT", "AcDbPoint", "10\n0\n20\n0\n30\n0\n"),
+        entity("MTEXT", "AcDbMText", "10\n0\n20\n0\n30\n0\n40\n1\n1\nA\n75\n1\n76\n1\n48\n5\n49\n1\n"),
+        format!("0\nARC\n100\nAcDbEntity\n{misplaced}100\nAcDbCircle\n10\n0\n20\n0\n30\n0\n40\n1\n100\nAcDbArc\n50\n0\n51\n90\n"),
+    ];
+    let blocks = "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nB\n70\n0\n10\n0\n20\n0\n30\n0\n3\nB\n0\nENDBLK\n8\n0\n0\nENDSEC\n";
+    let text = format!("{blocks}0\nSECTION\n2\nENTITIES\n{}0\nENDSEC\n0\nEOF\n", records.concat());
+    let d = read(text.as_bytes(), "a.dxf").unwrap();
+    assert_eq!(d.model.iter().count(), records.len());
+    for e in d.model.iter() {
+        let c = &e.common;
+        let read = (c.layer.as_str(), c.color, c.lineweight, c.linetype.as_str(), c.ltscale);
+        assert_eq!(read, ("Dzialki", Color::from_aci(3), Lineweight::from_dxf(50), "DASHED", 1.0), "{}", e.kind.type_name());
+    }
 }
 
 /// Several SORTENTSTABLEs for one space sort it once, in the last table's order.
@@ -1089,6 +1120,9 @@ fn pdf_layout_one_to_one_with_viewport() {
             layer_colors: Vec::new(),
             clip: None,
             on: true,
+            ucs: None,
+            ucs_per_viewport: false,
+            extra: Vec::new(),
             twist: 0.0,
         }),
     )
@@ -1464,6 +1498,9 @@ fn viewport_frozen_layers_roundtrip() {
             layer_colors: Vec::new(),
             clip: None,
             on: true,
+            ucs: None,
+            ucs_per_viewport: false,
+            extra: Vec::new(),
             twist: 0.0,
         })
     };
@@ -1652,6 +1689,9 @@ fn frozen_vp_dxf() -> (Drawing, Vec<(String, String)>) {
         layer_colors: Vec::new(),
         clip: None,
         on: true,
+        ucs: None,
+        ucs_per_viewport: false,
+        extra: Vec::new(),
         twist: 0.0,
     });
     d.add(&paper, Common::default(), vp).unwrap();
@@ -1796,6 +1836,9 @@ fn viewport_layer_colors_roundtrip() {
             layer_colors: colors,
             clip: None,
             on: true,
+            ucs: None,
+            ucs_per_viewport: false,
+            extra: Vec::new(),
             twist: 0.0,
         })
     };
@@ -1867,6 +1910,8 @@ fn full_dim_style() -> DimStyle {
         alt_round: 0.005,
         alt_unit: 6,
         alt_zero_suppression: 4,
+        alt_tol_zero_tight: 3,
+        user_positioned_text: true,
         angular_unit: 1,
         suppress_ext1: true,
         suppress_ext2: true,
@@ -2088,6 +2133,134 @@ fn shared_dwg_diagnostics_keep_cadcraft_vocabulary() {
     );
 }
 
+/// An attribute's vertical alignment is group 74; its group 73 is the field length. acadrust's
+/// DWG bridge writes the field length (0) for every ATTRIB and ATTDEF, and the reader took it
+/// for the alignment, so a middle-centred attribute from any DWG was drawn with its baseline on
+/// the alignment point, half a height too high (a top-aligned one a whole height, a
+/// bottom-aligned one a third below); left-aligned ones were saved by their precomputed
+/// insertion point.
+#[test]
+fn attribute_vertical_alignment_is_group_74_not_the_field_length() {
+    let dxf = "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nB\n10\n0\n20\n0\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n1\n21\n0\n0\nENDBLK\n0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n\
+0\nINSERT\n66\n1\n2\nB\n10\n0\n20\n0\n\
+0\nATTRIB\n8\n0\n10\n0\n20\n0\n40\n2\n1\nX\n11\n5\n21\n7\n2\nT\n70\n0\n73\n0\n72\n1\n74\n3\n\
+0\nSEQEND\n\
+0\nATTDEF\n8\n0\n10\n0\n20\n0\n40\n2\n1\nX\n3\nP\n11\n5\n21\n7\n2\nT\n70\n0\n73\n0\n72\n2\n74\n2\n\
+0\nTEXT\n8\n0\n10\n0\n20\n0\n40\n2\n1\nX\n11\n5\n21\n7\n72\n1\n73\n2\n\
+0\nENDSEC\n0\nEOF\n";
+    let d = read(dxf.as_bytes(), "x.dxf").unwrap();
+    let ins = d.model.iter().find_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i) } else { None }).unwrap();
+    let a = &ins.attribs[0].text;
+    assert_eq!(
+        (a.halign, a.valign, a.align_pt),
+        (HAlign::Center, VAlign::Top, Some(Vec3::new(5.0, 7.0, 0.0))),
+        "placed attribute: 74 = 3 is top, 73 = 0 is the field length"
+    );
+    let def = d.model.iter().find_map(|e| if let EntityKind::AttDef(a) = &e.kind { Some(&a.text) } else { None }).unwrap();
+    assert_eq!(
+        (def.halign, def.valign, def.align_pt),
+        (HAlign::Right, VAlign::Middle, Some(Vec3::new(5.0, 7.0, 0.0))),
+        "definition: 74 = 2 is middle"
+    );
+    let t = d.model.iter().find_map(|e| if let EntityKind::Text(t) = &e.kind { Some(t) } else { None }).unwrap();
+    assert_eq!((t.halign, t.valign), (HAlign::Center, VAlign::Middle), "TEXT keeps group 73");
+}
+
+/// The writer's side of the above: an attribute definition and an attribute in each of the 15
+/// justifications come back with the same one from a DXF CADCraft saved (it writes the
+/// alignment as group 74 and no field length) and from a DWG saved from that DXF, whose
+/// DWG→DXF rendition writes the field length `73 0` before `74`.
+#[test]
+fn attributes_keep_all_fifteen_justifications_through_dxf_and_dwg() {
+    use HAlign as H;
+    use VAlign as V;
+    let justifications = [
+        (H::Left, V::Baseline),
+        (H::Center, V::Baseline),
+        (H::Right, V::Baseline),
+        (H::Aligned, V::Baseline),
+        (H::Middle, V::Baseline),
+        (H::Fit, V::Baseline),
+        (H::Left, V::Top),
+        (H::Center, V::Top),
+        (H::Right, V::Top),
+        (H::Left, V::Middle),
+        (H::Center, V::Middle),
+        (H::Right, V::Middle),
+        (H::Left, V::Bottom),
+        (H::Center, V::Bottom),
+        (H::Right, V::Bottom),
+    ];
+    let text = |i: usize, (halign, valign): (HAlign, VAlign)| Text {
+        insert: Vec3::new(0.0, 10.0 * i as f64, 0.0),
+        align_pt: ((halign, valign) != (H::Left, V::Baseline)).then(|| Vec3::new(20.0, 10.0 * i as f64, 0.0)),
+        height: 2.5,
+        value: format!("V{i}"),
+        rotation: 0.0,
+        width_factor: 1.0,
+        oblique: 0.0,
+        style: "Standard".into(),
+        halign,
+        valign,
+        backwards: false,
+        upside_down: false,
+    };
+    let attrib = |i: usize, j: (HAlign, VAlign)| Attrib {
+        tag: format!("T{i}"),
+        text: text(i, j),
+        invisible: false,
+        constant: false,
+        prompt: String::new(),
+        props: Default::default(),
+        multiline: None,
+        modes: Default::default(),
+    };
+    let mut d = Drawing::new_metric();
+    let mut b = Block::new("J");
+    for (i, &j) in justifications.iter().enumerate() {
+        b.entities.push(Entity::new(Handle(0x50 + i as u64), EntityKind::AttDef(attrib(i, j))));
+    }
+    d.blocks.insert("J".into(), std::sync::Arc::new(b));
+    let insert = Insert {
+        block: "J".into(),
+        insert: Vec3::ZERO,
+        scale: Vec3::new(1.0, 1.0, 1.0),
+        rotation: 0.0,
+        attribs: justifications.iter().enumerate().map(|(i, &j)| attrib(i, j)).collect(),
+        cols: 1,
+        rows: 1,
+        col_spacing: 0.0,
+        row_spacing: 0.0,
+        clip: None,
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).unwrap();
+    let dxf = write_dxf(&d);
+    // The DWG half needs the DWG bridge, which wasm32 and FreeBSD aarch64 build without
+    // (craft-dwg's build script); the DXF half runs everywhere.
+    #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+    let from_dwg = Some(read_dxf(&craft_dwg::dwg_to_dxf(&craft_dwg::dxf_to_dwg(dxf.as_bytes()).unwrap()).unwrap()).unwrap());
+    #[cfg(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))]
+    let from_dwg = None;
+    for (back, what) in [Some((read_dxf(dxf.as_bytes()).unwrap(), "DXF")), from_dwg.map(|d| (d, "DWG"))].into_iter().flatten() {
+        let ins = first(&back, |k| if let EntityKind::Insert(i) = k { Some(i.clone()) } else { None });
+        let defs: Vec<Attrib> = back
+            .block("J")
+            .unwrap()
+            .entities
+            .iter()
+            .filter_map(|e| if let EntityKind::AttDef(a) = &e.kind { Some(a.clone()) } else { None })
+            .collect();
+        for (i, &j) in justifications.iter().enumerate() {
+            let tag = format!("T{i}");
+            let att = ins.attribs.iter().find(|a| a.tag == tag).unwrap_or_else(|| panic!("{what}: attribute {tag}"));
+            assert_eq!((att.text.halign, att.text.valign), j, "{what}: attribute {tag}");
+            let def = defs.iter().find(|a| a.tag == tag).unwrap_or_else(|| panic!("{what}: definition {tag}"));
+            assert_eq!((def.text.halign, def.text.valign), j, "{what}: definition {tag}");
+        }
+    }
+}
+
 /// Issue #800: one unreadable object record doesn't fail the whole DWG. The reader skips it, the
 /// rest opens, and the drawing's read notes say how many records were left out and of which
 /// types, so a partial read never passes for a complete one. A complete read has no notes.
@@ -2122,6 +2295,40 @@ fn damaged_dwg_opens_partially_and_says_what_it_left_out() {
         }
     }
     assert!(partial > 0, "no damaged copy read partially");
+}
+
+/// #4313: an R11/R12 DWG (AC1009) opens. `craft_dwg::is_dwg` accepts the magic and acadrust
+/// 0.6.9's legacy dispatch (`AC1009`/`AD1009`) reads the file with no version gate, so the
+/// parity table's "read: no" for R12 ("acadrust doesn't target pre-R13") was stale: acadrust
+/// has shipped AC1009 DWG read since 0.6.2, with comprehensive support since 0.6.6.
+/// CADCraft cannot *write* R12 DWG (`craft_dwg::encode` starts at AC1012), so the fixture
+/// comes from acadrust itself, at the version it names.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn r12_ac1009_dwg_reads() {
+    use acadrust::{CadDocument, DwgWriter, DxfVersion, EntityType, Line};
+    crate::dwg_worker::allow_in_process();
+    let mut doc = CadDocument::with_version(DxfVersion::AC1009);
+    let lines = [(0.0, 0.0, 100.0, 50.0), (10.0, 20.0, 30.0, 40.0), (-5.0, 1.0, 0.0, 2.5)];
+    for &(x1, y1, x2, y2) in &lines {
+        doc.add_entity(EntityType::Line(Line::from_coords(x1, y1, 0.0, x2, y2, 0.0))).unwrap();
+    }
+    let dwg = DwgWriter::write_to_vec(&doc).unwrap();
+    assert_eq!(craft_dwg::version(&dwg).as_deref(), Some("AC1009"));
+    let back = read(&dwg, "x.dwg").unwrap();
+    assert_eq!(back.entity_count(), lines.len(), "every line opens");
+    assert!(back.read_notes.is_empty(), "a whole read leaves no notes: {:?}", back.read_notes);
+    let got: Vec<((f64, f64), (f64, f64))> = back
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Line(l) => Some(((l.a.x, l.a.y), (l.b.x, l.b.y))),
+            _ => None,
+        })
+        .collect();
+    for &(x1, y1, x2, y2) in &lines {
+        assert!(got.contains(&((x1, y1), (x2, y2))), "line ({x1}, {y1})-({x2}, {y2}) lost; got {got:?}");
+    }
 }
 
 /// A dimension's standard DIMASSOC objects carry the same associations as CADCraft's xdata, so
@@ -3054,6 +3261,7 @@ fn intl_sample() -> Drawing {
             line_spacing: 1.0,
             line_spacing_exact: false,
             columns: None,
+            background: None,
         }),
     )
     .unwrap();
@@ -3298,6 +3506,7 @@ fn mleader_is_written_as_multileader() {
         line_spacing: 1.0,
         line_spacing_exact: false,
         columns: None,
+        background: None,
     };
     let m = cadcraft_doc::MLeader {
         leaders: vec![vec![Vec3::new(0.0, 0.0, 0.0)]],
@@ -3459,6 +3668,7 @@ fn gradient_sample() -> (Drawing, Vec<Option<Gradient>>) {
             origin: Vec2::ZERO,
             background: None,
             pattern_lines: Vec::new(),
+            pixel_size: None,
         };
         d.add(&Space::Model, Common::default(), EntityKind::Hatch(h)).unwrap();
     }
@@ -3828,6 +4038,84 @@ fn mirrored_hatch_mirrors_its_pattern_lines() {
     assert_eq!(dashes, vec![0.5, -0.25]);
 }
 
+/// A TEXT in a tilted Z-up plane keeps its insertion point, alignment point and rotation in that
+/// plane's OCS, so read as WCS ones it lands millions of units away in a drawing near UTM
+/// coordinates and runs the wrong way — the read-side counterpart of #1886, which #2584 fixed for
+/// HATCH and LWPOLYLINE and left TEXT for a follow-up.
+#[test]
+fn tilted_text_is_placed_as_seen_from_above() {
+    // Extrusion (0.6,0,0.8): the OCS axes are x = (0,1,0) and y = (-0.8,0,0.6), so group 10
+    // (2000,-800,600) is WCS (1000,2000,0), and a text with group 50 = 0 is drawn turned 90°.
+    let text = "0\nSECTION\n2\nENTITIES\n0\nTEXT\n8\n0\n10\n2000\n20\n-800\n30\n600\n40\n2.5\n\
+                1\nSURVEY\n210\n0.6\n220\n0\n230\n0.8\n0\nENDSEC\n0\nEOF\n";
+    let d = read(text.as_bytes(), "t.dxf").unwrap();
+    let tx = first(&d, |k| if let EntityKind::Text(t) = k { Some(t.clone()) } else { None });
+    for (got, want) in [(tx.insert.x, 1000.0), (tx.insert.y, 2000.0), (tx.insert.z, 0.0)] {
+        assert!((got - want).abs() < 1e-9, "insert {:?}", tx.insert);
+    }
+    assert!((tx.rotation - std::f64::consts::FRAC_PI_2).abs() < 1e-12, "{}", tx.rotation);
+    // Its points are plan coordinates now, so the plane is spent rather than kept on the entity.
+    assert_eq!(d.model.iter().next().unwrap().common.extrusion, Vec3::Z);
+    // The text takes up its place in the drawing instead of an area millions of units across.
+    let b = d.extents(&Space::Model);
+    for (got, want) in [(b.min.x, 1000.0), (b.min.y, 2000.0)] {
+        assert!((got - want).abs() < 10.0, "extents {b:?}");
+    }
+    // Saved flat in the WCS (no extrusion), it reads back in the same place.
+    let b2 = roundtrip(&d).extents(&Space::Model);
+    assert!((b2.min - b.min).len() < 1e-6 && (b2.max - b.max).len() < 1e-6, "{b2:?} vs {b:?}");
+
+    // A plain text and one whose extrusion only carries noise are untouched.
+    for ext in ["", "210\n0.0001\n220\n0\n230\n1\n"] {
+        let plain = format!("0\nSECTION\n2\nENTITIES\n0\nTEXT\n8\n0\n10\n5\n20\n7\n40\n2.5\n1\nOK\n{ext}0\nENDSEC\n0\nEOF\n");
+        let p = first(&read(plain.as_bytes(), "p.dxf").unwrap(), |k| if let EntityKind::Text(t) = k { Some(t.clone()) } else { None });
+        assert_eq!((p.insert.x, p.insert.y, p.insert.z), (5.0, 7.0, 0.0), "{ext:?}");
+        assert_eq!(p.rotation, 0.0, "{ext:?}");
+    }
+}
+
+/// The two operations the plain fixture cannot reach: a nonzero turn (group 50) puts weight on the
+/// plane's y axis in `plan_frame`, and a justified text carries an alignment point (group 11) that
+/// has to be mapped with the insertion point. Numbers worked out by hand from the arbitrary axis
+/// algorithm: extrusion (0.6,0,0.8) gives x = (0,1,0) and y = (-0.8,0,0.6), so a turn of 45° runs
+/// along (−0.8,1)/√2 in plan, which is (−0.624695, 0.780869) normalized.
+#[test]
+fn tilted_text_turns_by_the_plane_axes_and_maps_its_alignment_point() {
+    let text = "0\nSECTION\n2\nENTITIES\n0\nTEXT\n8\n0\n10\n2000\n20\n-800\n30\n600\n11\n2100\n21\n-800\n31\n600\n\
+                40\n2.5\n50\n45\n72\n2\n73\n0\n1\nRIGHT\n210\n0.6\n220\n0\n230\n0.8\n0\nENDSEC\n0\nEOF\n";
+    let d = read(text.as_bytes(), "r.dxf").unwrap();
+    let tx = first(&d, |k| if let EntityKind::Text(t) = k { Some(t.clone()) } else { None });
+    // Both anchors go through the same frame: (2000,-800,600) → (1000,2000,0) and
+    // (2100,-800,600) → (1000,2100,0).
+    for (got, want) in [(tx.insert.x, 1000.0), (tx.insert.y, 2000.0), (tx.insert.z, 0.0)] {
+        assert!((got - want).abs() < 1e-9, "insert {:?}", tx.insert);
+    }
+    let align = tx.align_pt.expect("a right-justified text keeps its alignment point");
+    for (got, want) in [(align.x, 1000.0), (align.y, 2100.0), (align.z, 0.0)] {
+        assert!((got - want).abs() < 1e-9, "align_pt {:?}", tx.align_pt);
+    }
+    // The direction is the plane's x axis turned by 45° in the plane, seen from above.
+    let (want_x, want_y) = (-0.624695, 0.780869);
+    assert!((tx.rotation.cos() - want_x).abs() < 1e-6, "cos {} (rotation {})", tx.rotation.cos(), tx.rotation);
+    assert!((tx.rotation.sin() - want_y).abs() < 1e-6, "sin {} (rotation {})", tx.rotation.sin(), tx.rotation);
+}
+
+/// A mirrored plane (z < 0) maps its anchors once, in `text_from`'s mirror path. The tilted branch
+/// must leave those points alone: mapping them again would move the text twice. The mirrored
+/// tilted plane's footprint is otherwise unchanged from main and is a separate change.
+#[test]
+fn mirrored_tilted_text_anchors_are_mapped_once() {
+    let raw = Vec3::new(2000.0, -800.0, 600.0);
+    let n = Vec3::new(0.6, 0.0, -0.8);
+    let text = "0\nSECTION\n2\nENTITIES\n0\nTEXT\n8\n0\n10\n2000\n20\n-800\n30\n600\n40\n2.5\n\
+                1\nMIRROR\n210\n0.6\n220\n0\n230\n-0.8\n0\nENDSEC\n0\nEOF\n";
+    let d = read(text.as_bytes(), "m.dxf").unwrap();
+    let tx = first(&d, |k| if let EntityKind::Text(t) = k { Some(t.clone()) } else { None });
+    let once = cadcraft_geom::Mat4::ocs(n).apply(raw);
+    let twice = cadcraft_geom::Mat4::ocs(n).apply(once);
+    assert!((tx.insert - once).len() < 1e-9, "insert {:?}: wanted {once:?} (mapped once), not {twice:?} (twice)", tx.insert);
+}
+
 /// Issue #1886: a HATCH in a tilted plane (a terrain face) is drawn as seen from above, not turned
 /// about the origin. With extrusion (0, 0.5, -√3/2) the OCS axes are x = (-1,0,0) and
 /// y = (0, √3/2, 1/2): the square (1,0)..(3,2) lies over (-3,0)..(-1,√3), from z 0 up to z 1.
@@ -4105,7 +4393,10 @@ fn mirrored_text_extrusion_keeps_its_footprint() {
     let a = t.align_pt.expect("right-justified text has an alignment point");
     assert!((a.x - 10.0).abs() < 1e-9 && (a.y - 5.0).abs() < 1e-9, "{a:?}");
     let list = cadcraft_render::build(&d, &Space::Model, &cadcraft_render::Options::default());
-    assert!((list.bounds.max.x - 10.0).abs() < 1e-6 && list.bounds.min.x < 9.5, "drawn left of (10,5): {:?}", list.bounds);
+    // The footprint ends at the alignment point: in the Hershey table 'B' inks 0.2
+    // short of its advance, so the drawn right edge stops that much (1/30 at this
+    // height) short of 10 rather than flush on it.
+    assert!(list.bounds.max.x <= 10.0 + 1e-9 && list.bounds.max.x > 9.9 && list.bounds.min.x < 9.5, "drawn left of (10,5): {:?}", list.bounds);
 }
 
 #[test]
@@ -4439,6 +4730,17 @@ fn svg_path_lines_curves_and_arcs() {
     assert!(arc.closed && arc.vertices.len() == 2, "{arc:?}");
     let bulge = arc.vertices[0].bulge;
     assert!((bulge.abs() - 1.0).abs() < 1e-6, "semicircle bulge is ±1, got {bulge}");
+}
+
+#[test]
+fn svg_zero_radius_arc_is_a_line_to_its_end() {
+    // SVG 1.1 F.6.2: an arc with rx or ry of 0 is a straight line to its end point.
+    let line = read(format!("{SVG_PAGE}<path d=\"M0 0 L10 0 L10 10 Z\"/></svg>").as_bytes(), "line.svg").unwrap();
+    for radii in ["0 0", "5 0", "0 5"] {
+        let svg = format!("{SVG_PAGE}<path d=\"M0 0 A{radii} 0 0 1 10 0 L10 10 Z\"/></svg>");
+        let arc = read(svg.as_bytes(), "arc.svg").unwrap();
+        assert_eq!(geometry(&arc), geometry(&line), "radii {radii}");
+    }
 }
 
 #[test]
@@ -4819,6 +5121,30 @@ fn view_exports_draw_transparency() {
     assert_ne!(write(&d, "a.png").unwrap(), write(&transparent_over_line(0), "a.png").unwrap());
 }
 
+/// A line under a frameless wipeout at `percent` transparency (drawn after it, so on top).
+fn wipeout_over_line(percent: u8) -> Drawing {
+    let mut d = Drawing::new_metric();
+    d.header.set_i64("WIPEOUTFRAME", 0);
+    d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(-10.0, 30.0, 0.0), b: Vec3::new(110.0, 30.0, 0.0) })).unwrap();
+    let boundary = vec![Vec2::new(0.0, 0.0), Vec2::new(100.0, 0.0), Vec2::new(100.0, 60.0), Vec2::new(0.0, 60.0)];
+    let faded = Common { transparency: Transparency::Percent(percent), ..Common::default() };
+    d.add(&Space::Model, faded, EntityKind::Wipeout(Wipeout { boundary })).unwrap();
+    d
+}
+
+#[test]
+fn exports_fade_what_is_under_a_transparent_wipeout() {
+    // SVG: the white mask carries the wipeout's opacity; an opaque wipeout's carries none.
+    let svg = |d: &Drawing| String::from_utf8(write(d, "a.svg").unwrap()).unwrap();
+    let half = svg(&wipeout_over_line(50));
+    assert!(half.contains(r##"fill="#ffffff" opacity="0.50""##), "{half}");
+    assert!(!svg(&wipeout_over_line(0)).contains("opacity"));
+    // PDF: one graphics state, the mask's fill at alpha 0.5; none for an opaque wipeout.
+    let pdf = |d: &Drawing| plot(d, &Space::Model, &serde_json::json!({"paper": "A4", "compress": false, "plotTransparency": true})).unwrap();
+    assert_eq!(pdf_read::read(&pdf(&wipeout_over_line(50))).pages[0].alphas, [(1.0, 0.5)]);
+    assert!(pdf_read::read(&pdf(&wipeout_over_line(0))).pages[0].alphas.is_empty());
+}
+
 #[test]
 fn pdf_strokes_overlapping_transparent_objects_one_by_one() {
     // Two crossing lines, ByLayer on layer `layer_t` percent transparent.
@@ -5180,8 +5506,8 @@ fn proxies_take_the_layout_of_the_version_written() {
     // R2000: no 161/162 (ODA and BricsCAD refused the file), the data size is 93.
     assert_eq!(own(Version::R2000), "90 91 95 70 93 310 94");
     assert_eq!(own(Version::R2007), "90 91 95 70 96 93 310 94");
-    assert_eq!(own(Version::R2010), "90 91 95 70 162 161 310 94");
-    assert_eq!(own(Version::R2018), "90 91 71 97 70 162 161 310 94");
+    assert_eq!(own(Version::R2010), "90 91 95 70 162 160 161 310 94");
+    assert_eq!(own(Version::R2018), "90 91 71 97 70 162 160 161 310 94");
 }
 
 #[test]
@@ -5471,4 +5797,431 @@ fn a_layer_state_saved_before_masks_restores_everything() {
     let states = crate::dxf_ext::parse_layer_states(r#"{"version":1,"states":[{"name":"S","layers":[]}]}"#).unwrap();
     let got: Vec<(&str, u32, &str, &str)> = states.iter().map(|s| (s.name.as_str(), s.mask, s.current.as_str(), s.description.as_str())).collect();
     assert_eq!(got, [("S", LayerState::ALL, "", "")]);
+}
+
+/// The value of group `code` in `tags`.
+fn tag_text(tags: &[craft_dxf::Tag], code: i32) -> Option<String> {
+    tags.iter().find(|t| t.code == code).map(craft_dxf::Tag::str)
+}
+
+/// An INSERT with two attributes, for the records written after it (#1660).
+fn insert_with_attribs() -> (Drawing, Handle) {
+    let text = |value: &str| Text {
+        insert: Vec3::new(1.0, 2.0, 0.0),
+        align_pt: None,
+        height: 2.5,
+        value: value.into(),
+        rotation: 0.0,
+        width_factor: 1.0,
+        oblique: 0.0,
+        style: "Standard".into(),
+        halign: HAlign::Left,
+        valign: VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
+    };
+    let attrib = |tag: &str, value: &str| Attrib {
+        tag: tag.into(),
+        text: text(value),
+        invisible: false,
+        constant: false,
+        prompt: String::new(),
+        props: AttribProps::default(),
+        multiline: None,
+        modes: AttribModes::default(),
+    };
+    let mut d = Drawing::new_metric();
+    let insert =
+        Insert { block: "B".into(), insert: Vec3::new(10.0, 10.0, 0.0), attribs: vec![attrib("T1", "A1"), attrib("T2", "A2")], ..Insert::default() };
+    let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).expect("add");
+    (d, h)
+}
+
+#[test]
+fn an_inserts_records_are_read_one_at_a_time() {
+    let (mut d, h) = insert_with_attribs();
+    let e = d.entity(h).expect("the reference");
+    // The reference's own list is its record, with no attribute in it.
+    let (kind, own) = entity_groups(&d, e);
+    assert_eq!(kind, "INSERT");
+    assert_eq!(tag_text(&own, 66).as_deref(), Some("1"));
+    // The records after it: each attribute, then the SEQEND.
+    let first = entity_sub_record(&d, e, 0).expect("the first attribute");
+    assert_eq!(first.0, "ATTRIB");
+    assert_eq!((tag_text(&first.1, 2).as_deref(), tag_text(&first.1, 1).as_deref()), (Some("T1"), Some("A1")));
+    assert_eq!(tag_text(&first.1, 10).as_deref(), Some("1.0"), "its place is written as for the file");
+    let second = entity_sub_record(&d, e, 1).expect("the second attribute");
+    assert_eq!((tag_text(&second.1, 2).as_deref(), tag_text(&second.1, 1).as_deref()), (Some("T2"), Some("A2")));
+    let seqend = entity_sub_record(&d, e, 2).expect("the SEQEND");
+    assert_eq!(seqend.0, "SEQEND");
+    assert!(entity_sub_record(&d, e, 3).is_none(), "past the last record");
+    // They have no handle or owner of their own in the drawing: their names are LISP's.
+    for tags in [&first.1, &second.1, &seqend.1] {
+        assert!(tags.iter().all(|t| t.code != 5 && t.code != 330), "{tags:?}");
+    }
+    // An entity with no records after it has none, at any index.
+    let line = d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) })).expect("line");
+    let e = d.entity(line).expect("the line");
+    assert!(entity_sub_record(&d, e, 0).is_none());
+}
+
+#[test]
+fn an_attributes_value_reads_as_lisp_text() {
+    let (mut d, h) = insert_with_attribs();
+    // A caret is written `^ ` and read back as the caret LISP typed: what `entget` lists is
+    // what `entmod` takes again.
+    d.modify_entity(h, |e| {
+        if let EntityKind::Insert(i) = &mut e.kind
+            && let Some(a) = i.attribs.first_mut()
+        {
+            a.text.value = "10^2".into();
+        }
+    })
+    .expect("modify");
+    let e = d.entity(h).expect("the reference");
+    let (_, tags) = entity_sub_record(&d, e, 0).expect("the first attribute");
+    assert_eq!(tag_text(&tags, 1).as_deref(), Some("10^2"));
+}
+
+/// Reading every attribute of one reference examines the block definition once, and an edit of
+/// the definition once more.
+#[test]
+fn reading_attributes_scans_the_definition_once() {
+    const M: usize = 32;
+    let tags: Vec<String> = (0..M).map(|i| format!("T{i}")).collect();
+    let mut d = Drawing::new_metric();
+    let h = add_attributed(&mut d, "B", 1, &tags, "WALLS");
+    crate::dxf_write::reset_attdef_definition_visits();
+    let e = d.entity(h).expect("the reference").clone();
+    for i in 0..M {
+        let (kind, tags) = entity_sub_record(&d, &e, i).expect("attribute");
+        assert_eq!(kind, "ATTRIB");
+        assert_eq!(tag_text(&tags, 8).as_deref(), Some("WALLS"));
+    }
+    assert_eq!(crate::dxf_write::attdef_definition_visits(), M as u64, "one pass over the definition, not one scan per attribute");
+    // An edit of the definition is read on the next read, with one more pass.
+    set_attdef_layer(&mut d, "B", "DOOR");
+    let before = crate::dxf_write::attdef_definition_visits();
+    assert_eq!(read_attrib_layer(&d, h).as_deref(), Some("DOOR"));
+    assert_eq!(crate::dxf_write::attdef_definition_visits() - before, M as u64, "the edit builds the index once");
+}
+
+/// An attribute with value V and `tag`, for the definition tests below.
+fn plain_attrib(tag: &str) -> Attrib {
+    Attrib {
+        tag: tag.into(),
+        text: Text {
+            insert: Vec3::ZERO,
+            align_pt: None,
+            height: 1.0,
+            value: "V".into(),
+            rotation: 0.0,
+            width_factor: 1.0,
+            oblique: 0.0,
+            style: "Standard".into(),
+            halign: HAlign::Left,
+            valign: VAlign::Baseline,
+            backwards: false,
+            upside_down: false,
+        },
+        invisible: false,
+        constant: false,
+        prompt: String::new(),
+        props: AttribProps::default(),
+        multiline: None,
+        modes: AttribModes::default(),
+    }
+}
+
+/// Block `name` with an ATTDEF per tag on `layer`, its handles from `first` up, and a reference
+/// to it with the same attributes. The reference's handle.
+fn add_attributed(d: &mut Drawing, name: &str, first: u64, tags: &[String], layer: &str) -> Handle {
+    let mut block = Block::new(name);
+    for (i, tag) in tags.iter().enumerate() {
+        let mut e = Entity::new(Handle(first + i as u64), EntityKind::AttDef(plain_attrib(tag)));
+        e.common.layer = layer.into();
+        block.entities.push(e);
+    }
+    d.blocks.insert(name.into(), std::sync::Arc::new(block));
+    let insert = Insert { block: name.into(), attribs: tags.iter().map(|t| plain_attrib(t)).collect(), ..Insert::default() };
+    d.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).expect("add")
+}
+
+/// Block `name`'s first ATTDEF moved to `layer`: one edit of the definition's store.
+fn set_attdef_layer(d: &mut Drawing, name: &str, layer: &str) {
+    let b = std::sync::Arc::make_mut(d.blocks.get_mut(name).expect("block"));
+    let h = b.entities.iter().find(|e| matches!(e.kind, EntityKind::AttDef(_))).map(|e| e.handle).expect("an ATTDEF");
+    assert!(b.entities.modify(h, |e| e.common.layer = layer.into()));
+}
+
+/// Block B with ATTDEF T on layer BASE and ATTDEF U on layer DOOR, and a reference to it with
+/// both attributes. The reference's handle.
+fn add_on_two_layers(d: &mut Drawing) -> Handle {
+    let h = add_attributed(d, "B", 1, &["T".to_string(), "U".to_string()], "DOOR");
+    set_attdef_layer(d, "B", "BASE");
+    h
+}
+
+/// Block `name`'s ATTDEFs given `tags` in their order, so a tag can pass to another ATTDEF's
+/// handle: one edit of the definition's store for each ATTDEF.
+fn set_attdef_tags(d: &mut Drawing, name: &str, tags: &[&str]) {
+    let b = std::sync::Arc::make_mut(d.blocks.get_mut(name).expect("block"));
+    let handles: Vec<Handle> = b.entities.iter().filter(|e| matches!(e.kind, EntityKind::AttDef(_))).map(|e| e.handle).collect();
+    assert_eq!(handles.len(), tags.len(), "a tag for each ATTDEF");
+    for (h, tag) in handles.into_iter().zip(tags) {
+        assert!(b.entities.modify(h, |e| {
+            if let EntityKind::AttDef(ad) = &mut e.kind {
+                ad.tag = (*tag).into();
+            }
+        }));
+    }
+}
+
+/// The layer reference `h`'s first ATTRIB record is read on.
+fn read_attrib_layer(d: &Drawing, h: Handle) -> Option<String> {
+    let e = d.entity(h)?;
+    let (_, tags) = entity_sub_record(d, e, 0)?;
+    tag_text(&tags, 8)
+}
+
+/// The layer the first ATTRIB of `d`'s DXF is written on.
+fn written_attrib_layer(d: &Drawing) -> Option<String> {
+    let text = write_dxf(d);
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let at = lines.windows(2).position(|w| w == ["0", "ATTRIB"])?;
+    let pairs = lines.get(at + 2..)?.chunks(2);
+    pairs.take_while(|p| p.first() != Some(&"0")).find(|p| p.first() == Some(&"8")).and_then(|p| p.get(1)).map(|s| s.to_string())
+}
+
+/// Two copies of one drawing, each with its definition edited: each reads and writes its own
+/// definition's properties, whichever was read first. T stays with the first ATTDEF in one copy
+/// and passes to the second in the other, so an index kept from one copy names the wrong ATTDEF
+/// in the other.
+#[test]
+fn copies_edited_apart_read_their_own_definitions() {
+    let mut d = Drawing::new_metric();
+    let h = add_on_two_layers(&mut d);
+    let (mut a, mut b) = (d.clone(), d.clone());
+    set_attdef_layer(&mut a, "B", "WALLS");
+    set_attdef_tags(&mut b, "B", &["U", "T"]);
+    assert_eq!(read_attrib_layer(&a, h).as_deref(), Some("WALLS"));
+    assert_eq!(read_attrib_layer(&b, h).as_deref(), Some("DOOR"), "the other copy's edit is its own");
+    assert_eq!(written_attrib_layer(&b).as_deref(), Some("DOOR"));
+    assert_eq!(written_attrib_layer(&a).as_deref(), Some("WALLS"));
+    assert_eq!(read_attrib_layer(&d, h).as_deref(), Some("BASE"), "the drawing both came from is unchanged");
+}
+
+/// Undo back to a state, then a different edit of the definition: the edit that was undone is
+/// not read or written again. The second edit passes T to the other ATTDEF, so the index of
+/// the undone edit names the wrong one.
+#[test]
+fn an_edit_after_undo_reads_its_own_definition() {
+    let mut d = Drawing::new_metric();
+    let h = add_on_two_layers(&mut d);
+    let mut undone = d.clone();
+    set_attdef_layer(&mut undone, "B", "WALLS");
+    assert_eq!(read_attrib_layer(&undone, h).as_deref(), Some("WALLS"));
+    // Undo: the drawing before the edit, then another edit, read nothing in between.
+    let mut redone = d.clone();
+    set_attdef_tags(&mut redone, "B", &["U", "T"]);
+    assert_eq!(written_attrib_layer(&redone).as_deref(), Some("DOOR"));
+    assert_eq!(read_attrib_layer(&redone, h).as_deref(), Some("DOOR"));
+}
+
+/// Reads that alternate between two references of two blocks examine each definition once.
+#[test]
+fn alternating_definitions_are_each_indexed_once() {
+    const M: usize = 64;
+    let tags: Vec<String> = (0..M).map(|i| format!("T{i}")).collect();
+    let mut d = Drawing::new_metric();
+    let first = add_attributed(&mut d, "B1", 1, &tags, "ONE");
+    let second = add_attributed(&mut d, "B2", 1 + M as u64, &tags, "TWO");
+    let (first, second) = (d.entity(first).expect("first").clone(), d.entity(second).expect("second").clone());
+    crate::dxf_write::reset_attdef_definition_visits();
+    for i in 0..M {
+        for (e, layer) in [(&first, "ONE"), (&second, "TWO")] {
+            let (_, tags) = entity_sub_record(&d, e, i).expect("attribute");
+            assert_eq!(tag_text(&tags, 8).as_deref(), Some(layer));
+        }
+    }
+    assert_eq!(crate::dxf_write::attdef_definition_visits(), 2 * M as u64, "each definition is read once, not once per read");
+}
+
+/// Of two ATTDEFs whose tags differ only in case, the first is the attribute's definition.
+#[test]
+fn the_first_definition_of_a_tag_in_any_case_is_used() {
+    let mut block = Block::new("C");
+    for (i, (tag, layer)) in [("t", "FIRST"), ("T", "SECOND")].into_iter().enumerate() {
+        let mut e = Entity::new(Handle(i as u64 + 1), EntityKind::AttDef(plain_attrib(tag)));
+        e.common.layer = layer.into();
+        block.entities.push(e);
+    }
+    let mut d = Drawing::new_metric();
+    d.blocks.insert("C".into(), std::sync::Arc::new(block));
+    let insert = Insert { block: "C".into(), attribs: vec![plain_attrib("T")], ..Insert::default() };
+    let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).expect("add");
+    assert_eq!(read_attrib_layer(&d, h).as_deref(), Some("FIRST"));
+}
+
+/// A definition with more distinct tags than the index may store (`1 << 18`) is not cached.
+/// The first read builds and drops one bounded index and remembers the state; later reads go
+/// straight to one scan that stops at the first match. The first ATTDEF of the tag still wins,
+/// in any case.
+#[test]
+fn an_oversized_definition_is_not_indexed() {
+    const LIMIT: usize = 1 << 18;
+    // One extra distinct tag past the budget, plus a second ATTDEF of the first tag in
+    // another case, so the first match is not the only entity of that tag.
+    let mut tags = Vec::with_capacity(LIMIT + 2);
+    tags.push("Ab".to_string());
+    tags.push("AB".to_string());
+    for i in 0..LIMIT {
+        tags.push(format!("U{i}"));
+    }
+    let mut block = Block::new("HUGE");
+    for (i, tag) in tags.iter().enumerate() {
+        let layer = if i == 0 { "FIRST" } else { "SECOND" };
+        let mut e = Entity::new(Handle(i as u64 + 1), EntityKind::AttDef(plain_attrib(tag)));
+        e.common.layer = layer.into();
+        block.entities.push(e);
+    }
+    let mut d = Drawing::new_metric();
+    d.blocks.insert("HUGE".into(), std::sync::Arc::new(block));
+    let insert = Insert { block: "HUGE".into(), attribs: vec![plain_attrib("ab")], ..Insert::default() };
+    let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).expect("add");
+    crate::dxf_write::reset_attdef_definition_visits();
+    assert_eq!(read_attrib_layer(&d, h).as_deref(), Some("FIRST"));
+    let first = crate::dxf_write::attdef_definition_visits();
+    assert_eq!(read_attrib_layer(&d, h).as_deref(), Some("FIRST"));
+    let second = crate::dxf_write::attdef_definition_visits() - first;
+    // The failed index walks every entity (the last tag is the one past the budget), then
+    // the scan reads the first entity, where the tag matches.
+    assert_eq!(first, (LIMIT as u64) + 3, "one bounded pass, then the first match");
+    assert_eq!(second, 1, "the state is remembered as too large: the next read scans to the first match only");
+}
+
+/// An attribute whose ATTDEF lies past the index budget, at the end of an oversized definition,
+/// still reads and writes that definition's properties: the scan for a definition past the
+/// budget covers all of it.
+#[test]
+fn a_definition_past_the_index_budget_matches_its_last_tag() {
+    const LIMIT: usize = 1 << 18;
+    let mut block = Block::new("HUGE");
+    for i in 0..=LIMIT {
+        let mut e = Entity::new(Handle(i as u64 + 1), EntityKind::AttDef(plain_attrib(&format!("U{i}"))));
+        e.common.layer = if i == LIMIT { "LAST".into() } else { "OTHER".into() };
+        block.entities.push(e);
+    }
+    let mut d = Drawing::new_metric();
+    d.blocks.insert("HUGE".into(), std::sync::Arc::new(block));
+    let insert = Insert { block: "HUGE".into(), attribs: vec![plain_attrib(&format!("u{LIMIT}"))], ..Insert::default() };
+    let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).expect("add");
+    assert_eq!(read_attrib_layer(&d, h).as_deref(), Some("LAST"), "entget reads the matching definition");
+    assert_eq!(written_attrib_layer(&d).as_deref(), Some("LAST"), "the written ATTRIB keeps the definition's layer");
+}
+
+/// When two records name the same handle, the entity of that handle keeps the first non-empty
+/// xdata among them, as one record after the other gave it: with the records read on several
+/// threads (thousands of them), a duplicate after an entity with xdata leaves it alone, and one
+/// after an entity without gives it its own.
+#[test]
+fn duplicate_handles_keep_the_first_non_empty_xdata() {
+    let count = 3000;
+    // Every seventh record repeats the handle of the one before it, with its own xdata. Of the
+    // records before a repeat, every other one has xdata of its own and every other one none.
+    let handle = |i: usize| if i.is_multiple_of(7) { i - 1 } else { i };
+    let xdata = |i: usize| match (i % 7, (i + 1) % 14) {
+        (0, _) => Some(format!("DUP{i}")),
+        (6, 7) => None,
+        _ => Some(format!("ORIG{i}")),
+    };
+    let mut text = String::from("0\nSECTION\n2\nENTITIES\n");
+    for i in 1..=count {
+        text += &format!("0\nLINE\n5\n{:X}\n8\n0\n10\n{i}\n20\n0\n11\n{i}\n21\n1\n", handle(i) + 0x100);
+        if let Some(v) = xdata(i) {
+            text += &format!("1001\nAPP\n1000\n{v}\n");
+        }
+    }
+    text += "0\nENDSEC\n0\nEOF\n";
+    let d = read_dxf(text.as_bytes()).unwrap();
+    let kept = |h: usize| -> Option<String> {
+        let e = d.model.get(cadcraft_doc::Handle(h as u64 + 0x100))?;
+        e.common.xdata.iter().find(|t| t.code == 1000).map(|t| t.value.clone())
+    };
+    let (mut own, mut given) = (0, 0);
+    for i in (1..=count).filter(|i| i % 7 != 0) {
+        let expected = xdata(i).or_else(|| xdata(i + 1));
+        assert_eq!(kept(i), expected, "handle of record {i}");
+        if i % 7 == 6 {
+            if xdata(i).is_some() { own += 1 } else { given += 1 }
+        }
+    }
+    // Both cases come up, many times over.
+    assert!(own > 100 && given > 100, "{own} {given}");
+}
+
+/// #4175: other applications' xdata on an ATTRIB is written back with the attribute: its
+/// application, strings, integers and reals, and a handle group, in the file's order.
+#[test]
+fn attribute_keeps_its_xdata_on_save() {
+    let xdata = "1001\nAPP\n1000\npin 3\n1070\n7\n1040\n2.5\n1005\n7FFF1\n";
+    let text = format!(
+        "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nB\n70\n2\n10\n0\n20\n0\n30\n0\n3\nB\n\
+0\nATTDEF\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nx\n3\n\n2\nT\n70\n0\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n0\nINSERT\n5\n40\n8\n0\n66\n1\n2\nB\n10\n0\n20\n0\n30\n0\n\
+0\nATTRIB\n5\n2B0\n330\n40\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nv\n2\nT\n70\n0\n{xdata}0\nSEQEND\n5\n2B1\n330\n40\n8\n0\n0\nENDSEC\n0\nEOF\n"
+    );
+    let d = read_dxf(text.as_bytes()).unwrap();
+    let saved = String::from_utf8(crate::write_with(&d, "x.dxf", &crate::SaveOptions::default()).unwrap()).unwrap();
+    let lines: Vec<&str> = saved.lines().map(str::trim).collect();
+    let pairs: Vec<(&str, &str)> = lines.chunks(2).filter_map(|c| Some((*c.first()?, *c.get(1)?))).collect();
+    let at = pairs.iter().position(|p| *p == ("0", "ATTRIB")).expect("ATTRIB written");
+    let record: Vec<(&str, &str)> = pairs[at + 1..].iter().take_while(|(c, _)| *c != "0").copied().collect();
+    let app = record.iter().position(|p| *p == ("1001", "APP")).expect("the attribute's xdata");
+    let kept: Vec<&str> = record[app..].iter().map(|(c, _)| *c).collect();
+    let read: Vec<&str> = xdata.lines().step_by(2).collect();
+    assert_eq!(kept, read, "its groups: {:?}", &record[app..]);
+    assert!(record[app..].contains(&("1000", "pin 3")) && record[app..].contains(&("1070", "7")), "{record:?}");
+}
+
+/// An ATTRIB without an owner group (`330`) keeps its xdata on save too: it belongs to the
+/// INSERT before it, which is the owner the attribute is written with.
+#[test]
+fn attribute_without_an_owner_keeps_its_xdata_on_save() {
+    let text = "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nB\n70\n2\n10\n0\n20\n0\n30\n0\n3\nB\n\
+0\nATTDEF\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nx\n3\n\n2\nT\n70\n0\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n0\nINSERT\n5\n40\n8\n0\n66\n1\n2\nB\n10\n0\n20\n0\n30\n0\n\
+0\nATTRIB\n5\n2B0\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nv\n2\nT\n70\n0\n1001\nAPP\n1000\npin 3\n0\nSEQEND\n5\n2B1\n8\n0\n0\nENDSEC\n0\nEOF\n";
+    let d = read_dxf(text.as_bytes()).unwrap();
+    let saved = String::from_utf8(crate::write_with(&d, "x.dxf", &crate::SaveOptions::default()).unwrap()).unwrap();
+    let lines: Vec<&str> = saved.lines().map(str::trim).collect();
+    let pairs: Vec<(&str, &str)> = lines.chunks(2).filter_map(|c| Some((*c.first()?, *c.get(1)?))).collect();
+    let at = pairs.iter().position(|p| *p == ("0", "ATTRIB")).expect("ATTRIB written");
+    let record: Vec<(&str, &str)> = pairs[at + 1..].iter().take_while(|(c, _)| *c != "0").copied().collect();
+    assert!(record.contains(&("1001", "APP")) && record.contains(&("1000", "pin 3")), "{record:?}");
+}
+
+/// An ATTRIB belongs to the INSERT it follows, whatever its own owner group (`330`) says, so its
+/// xdata stays with it rather than moving to the attribute of the reference the `330` names.
+#[test]
+fn attribute_keeps_its_xdata_when_its_owner_group_names_another_reference() {
+    let text = "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nB\n70\n2\n10\n0\n20\n0\n30\n0\n3\nB\n\
+0\nATTDEF\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nx\n3\n\n2\nT\n70\n0\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n0\nINSERT\n5\n40\n8\n0\n66\n1\n2\nB\n10\n0\n20\n0\n30\n0\n\
+0\nATTRIB\n5\n2B0\n330\n41\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nfirst\n2\nT\n70\n0\n1001\nAPP\n1000\npin 3\n0\nSEQEND\n5\n2B1\n8\n0\n\
+0\nINSERT\n5\n41\n8\n0\n66\n1\n2\nB\n10\n5\n20\n0\n30\n0\n\
+0\nATTRIB\n5\n2B2\n330\n41\n8\n0\n10\n5\n20\n0\n30\n0\n40\n1\n1\nsecond\n2\nT\n70\n0\n0\nSEQEND\n5\n2B3\n8\n0\n0\nENDSEC\n0\nEOF\n";
+    let d = read_dxf(text.as_bytes()).unwrap();
+    let saved = String::from_utf8(crate::write_with(&d, "x.dxf", &crate::SaveOptions::default()).unwrap()).unwrap();
+    let lines: Vec<&str> = saved.lines().map(str::trim).collect();
+    let pairs: Vec<(&str, &str)> = lines.chunks(2).filter_map(|c| Some((*c.first()?, *c.get(1)?))).collect();
+    let attribs: Vec<Vec<(&str, &str)>> = pairs
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| **p == ("0", "ATTRIB"))
+        .map(|(at, _)| pairs[at + 1..].iter().take_while(|(c, _)| *c != "0").copied().collect())
+        .collect();
+    let with_value = |v: &str| attribs.iter().find(|r| r.contains(&("1", v))).unwrap_or_else(|| panic!("ATTRIB {v} written"));
+    assert!(with_value("first").contains(&("1001", "APP")), "first lost its xdata: {attribs:?}");
+    assert!(!with_value("second").contains(&("1001", "APP")), "second took first's xdata: {attribs:?}");
 }

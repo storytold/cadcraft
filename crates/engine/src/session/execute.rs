@@ -16,7 +16,7 @@ impl Session {
                 if let Some((doc, sel, uid)) = before
                     && let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid)
                 {
-                    st.doc = doc;
+                    st.restore_drawing(doc);
                     st.selection = sel;
                 }
                 Err(EngineError::Internal(id.into(), crate::guard::message(&*p)))
@@ -50,7 +50,7 @@ impl Session {
                 if let Some((doc, sel, uid)) = &before
                     && let Some(st) = self.docs.iter_mut().find(|d| d.uid == *uid)
                 {
-                    st.doc = doc.clone();
+                    st.restore_drawing(doc.clone());
                     st.selection = sel.clone();
                 }
                 return Err(EngineError::Internal(id.into(), msg));
@@ -61,8 +61,9 @@ impl Session {
             (Some(m), Ok(_)) => Err(EngineError::Other(m)),
             (_, r) => r,
         };
-        // Opening or closing the Block Editor swaps the whole drawing: nothing in it changed.
-        if self.state().is_ok_and(|s| s.block_edit.is_some()) == editing {
+        // Opening or closing the Block Editor swaps the whole drawing. OPTIONS changes only
+        // header spacing, so it must not re-solve constraints or update geometry either.
+        if spec.id != "options" && self.state().is_ok_and(|s| s.block_edit.is_some()) == editing {
             self.after_command(before.as_ref().map(|b| &b.0), before.as_ref().map(|b| b.2), spec.undoable && result.is_ok());
         }
         let result = match (result, &before) {

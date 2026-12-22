@@ -1,4 +1,4 @@
-use super::{DimVal, Handle, HashMap, K, Vec3, Version, dxf_ext};
+use super::{DimVal, Drawing, Entity, Handle, HashMap, K, MLeader, Tag, Vec3, Version, W, dxf_ext};
 use crate::dxf_ext::ByName;
 
 /// The `DIMASSOC` object of an associative dimension (stored in the dimension's extension
@@ -33,6 +33,9 @@ pub(super) struct Ctx {
     pub(super) paper_views: HashMap<Handle, usize>,
     /// Dimension → anonymous `*D` block name.
     pub(super) dim_blocks: HashMap<Handle, String>,
+    /// Dimensions whose `*D` block is written as it was read (unchanged since): their text
+    /// midpoint (group 11) is written as read too.
+    pub(super) dim_blocks_as_read: std::collections::HashSet<Handle>,
     /// Upper-case text style name → STYLE record handle.
     pub(super) styles: HashMap<String, String>,
     /// Upper-case arrow name (as stored in styles/overrides) → BLOCK_RECORD handle.
@@ -61,20 +64,85 @@ pub(super) struct Ctx {
     /// entity types exist (MULTILEADER from 2007).
     pub(super) target: Version,
     pub(super) modern_table_values: bool,
+    /// The text is for the DWG bridge, which reads a table's cells in either form.
+    pub(super) bridge: bool,
     /// A VIEWPORT's frozen layers in group 341, as an R2000 DXF has them; otherwise 331 (DXF 2004
     /// and later, and the DWG bridge, which reads only 331).
     pub(super) frozen_341: bool,
     /// MTEXT columns as the legacy groups 75..79 even from R2018 (the groups AutoLISP lists).
     pub(super) legacy_columns: bool,
+    /// Annotative text, MText and dimensions: their annotation scale contexts.
+    pub(super) anno: crate::dxf_anno::Plan,
     /// Saved layer states in AutoCAD's form (the LAYER table's extension dictionary).
     pub(super) layer_states: crate::dxf_layer_states::Plan,
 }
 
 impl Ctx {
+    /// What another program's file held for table `t` (on `layer`), while it is unchanged since it
+    /// was read and its cells are in the form this file writes them in (#4178).
+    pub(super) fn kept_table<'a>(&self, d: &Drawing, t: &'a cadcraft_doc::Table, layer: &str) -> Option<&'a cadcraft_doc::KeptTable> {
+        let uses_known = |k: &cadcraft_doc::KeptTable| {
+            k.block.iter().all(|e| {
+                use cadcraft_doc::EntityKind as K;
+                // Only what the block writer writes for entities outside the drawing's stores,
+                // with no foreign data of their own (the snapshot's entities are not in them).
+                let plain = matches!(
+                    e.kind,
+                    K::Line(_)
+                        | K::Arc(_)
+                        | K::Circle(_)
+                        | K::Ellipse(_)
+                        | K::LwPolyline(_)
+                        | K::Solid(_)
+                        | K::Text(_)
+                        | K::MText(_)
+                        | K::Point(_)
+                        | K::Face3d(_)
+                ) && e.common.xdata.is_empty()
+                    && !d.foreign.entities.contains_key(&e.handle);
+                let lt = e.common.linetype.as_str();
+                plain
+                    && d.layer(&e.common.layer).is_some()
+                    && (lt.is_empty() || lt.eq_ignore_ascii_case("ByLayer") || lt.eq_ignore_ascii_case("ByBlock") || d.linetype(lt).is_some())
+                    && match &e.kind {
+                        K::MText(m) => d.text_style(&m.style).is_some(),
+                        // Group 7 names the style, so it must still exist; aligned and fit text
+                        // take their height / width factor from the font it was read with, and
+                        // retained entities get no fit records, so those are rebuilt.
+                        K::Text(t) => {
+                            d.text_style(&t.style).is_some() && !matches!(t.halign, cadcraft_doc::HAlign::Aligned | cadcraft_doc::HAlign::Fit)
+                        }
+                        _ => true,
+                    }
+            })
+        };
+        t.kept_for(layer, d.table_styles.by_name(&t.style)).filter(|k| (self.bridge || k.modern == self.modern_table_values) && uses_known(k))
+    }
     /// Whether multileaders are written as MULTILEADER (AutoCAD 2007 / AC1021 and later);
     /// older files get LEADER + MTEXT/INSERT.
     pub(super) fn native_mleader(&self) -> bool {
         self.target >= Version::R2007
+    }
+    /// Annotative object `e` as its groups are written: at its default annotation scale (`None`:
+    /// not written with contexts, as it is).
+    pub(super) fn at_default(&self, e: &Entity) -> Option<Entity> {
+        self.anno.objs.get(&e.handle).map(|o| crate::dxf_anno::at_scale(e, crate::dxf_anno::default_factor(o)))
+    }
+    /// A native MULTILEADER's groups after its `AcDbMLeader` marker.
+    pub(super) fn mleader_tags(&self, d: &Drawing, m: &MLeader) -> Vec<Tag> {
+        let refs = crate::dxf_mleader::Refs {
+            style: self.mleader_style(&m.style),
+            style_def: self.mleader_style_def(d, &m.style),
+            text_style: m.text.as_ref().and_then(|t| self.style(&t.style)),
+            block: m.block.as_ref().and_then(|b| self.block_records.get(&b.block.to_ascii_uppercase()).cloned()),
+        };
+        crate::dxf_mleader::entity_tags(d, m, &refs)
+    }
+    /// `AcadAnnotative` xdata of an object written with contexts.
+    pub(super) fn anno_xdata(&self, w: &mut W, e: &Entity) {
+        if self.anno.objs.contains_key(&e.handle) {
+            w.xdata(crate::dxf_anno::xdata());
+        }
     }
     pub(super) fn style(&self, name: &str) -> Option<String> {
         self.styles.get(&name.to_ascii_uppercase()).cloned()

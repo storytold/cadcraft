@@ -1,13 +1,12 @@
 use super::common::{T, common, ocs_n};
 use super::{Attrib, AttribModes, AttribProps, Common, HAlign, MText, MultilineAttrib, Tag, Text, VAlign, Vec2, Vec3, mtext_dxf};
 
-/// The properties an ATTRIB carries itself: those it has groups for. Its layer counts only when
-/// it differs from its block reference's (an attribute defined on layer 0 goes on the reference's
-/// layer, as it is drawn anyway).
-pub(super) fn attrib_props(t: &T, insert_layer: &str) -> AttribProps {
+/// The properties an ATTRIB carries itself: those it has groups for, its layer (group 8) among
+/// them even when it is its block reference's, as its definition may be on another layer.
+pub(super) fn attrib_props(t: &T) -> AttribProps {
     let c = common(t);
     AttribProps {
-        layer: t.s(8).filter(|l| !l.is_empty() && !l.eq_ignore_ascii_case(insert_layer)),
+        layer: t.s(8).filter(|l| !l.is_empty()),
         color: (t.i(62).is_some() || t.i(420).is_some()).then_some(c.color),
         linetype: t.s(6).filter(|l| !l.is_empty()),
         lineweight: t.i(370).is_some().then_some(c.lineweight),
@@ -21,7 +20,7 @@ pub(super) fn attrib_modes(own: &[Tag]) -> AttribModes {
     let sub = own.iter().position(|t| t.code == 100 && t.str().trim().starts_with("AcDbAttribute")).unwrap_or(0);
     let rest = own.get(sub..).unwrap_or_default();
     let lock_position = rest.iter().position(|t| t.code == 2).is_some_and(|at| rest.iter().skip(at + 1).any(|t| t.code == 280 && t.i64() != 0));
-    AttribModes { verify: flags & 4 != 0, preset: flags & 8 != 0, lock_position }
+    AttribModes { verify: flags & 4 != 0, preset: flags & 8 != 0, lock_position, hidden: false }
 }
 
 /// An ATTRIB's or ATTDEF's groups split at its embedded multiline text (`101 Embedded Object`):
@@ -73,6 +72,16 @@ pub(super) fn mtext_from(tags: &[Tag], c: &Common) -> MText {
             a => a,
         };
     }
+    let background = own.i(90).filter(|&m| (m & 0x03) != 0).map(|m| {
+        let mask = (m & 0x03) as u8;
+        let color = if let Some(tc) = own.i(421) {
+            Some(cadcraft_color::Color::True(cadcraft_color::Rgb::from_u32(tc as u32)))
+        } else {
+            own.i(63).map(|aci| cadcraft_color::Color::from_aci(aci as i16))
+        };
+        let scale = own.fd(45, 1.5).clamp(1.0, 5.0);
+        cadcraft_doc::MTextBackground { mask, color, scale }
+    });
     MText {
         insert: t.p(10),
         height: t.fd(40, 0.2).max(1e-9),
@@ -89,10 +98,17 @@ pub(super) fn mtext_from(tags: &[Tag], c: &Common) -> MText {
         line_spacing: t.fd(44, 1.0),
         line_spacing_exact: t.i(73) == Some(2),
         columns: columns.map(|(c, _)| c),
+        background,
     }
 }
 
-pub(super) fn text_from(t: &T) -> Text {
+/// A TEXT, or (with `attribute`) an ATTRIB or ATTDEF. The vertical alignment is group 73 for
+/// TEXT and group 74 for attributes, whose group 73 is the field length: a writer that emits
+/// the field length (acadrust's DWG bridge always does, AutoCAD may) used to turn every
+/// attribute into baseline text, which put centred and right-aligned ones half a height too
+/// high and top-aligned ones a whole height (their alignment point is then taken for the
+/// baseline); left-aligned ones were saved by their precomputed insertion point.
+pub(super) fn text_from(t: &T, attribute: bool) -> Text {
     let h = match t.i(72).unwrap_or(0) {
         1 => HAlign::Center,
         2 => HAlign::Right,
@@ -101,7 +117,7 @@ pub(super) fn text_from(t: &T) -> Text {
         5 => HAlign::Fit,
         _ => HAlign::Left,
     };
-    let v = match t.i(73).or_else(|| t.i(74)).unwrap_or(0) {
+    let v = match t.i(if attribute { 74 } else { 73 }).unwrap_or(0) {
         1 => VAlign::Bottom,
         2 => VAlign::Middle,
         3 => VAlign::Top,
@@ -200,7 +216,7 @@ pub(super) fn attdef(tags: &[Tag], c: &mut Common) -> Attrib {
     let (own, embedded) = split_embedded(tags);
     let multiline = multiline_attrib(embedded, c);
     let own = T(own);
-    let mut text = text_from(&own);
+    let mut text = text_from(&own, true);
     if flatten_tilted(&mut text, &own) {
         c.extrusion = Vec3::Z;
     }

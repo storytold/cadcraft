@@ -1,6 +1,6 @@
 use cadcraft_geom::Mat3;
 
-use super::common::Handle;
+use super::common::{Handle, RawTag};
 use super::{Color, Deserialize, Serialize, Vec2, Vec3, standard, yes};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -27,6 +27,19 @@ pub struct Viewport {
     /// Display on (MVIEW ON/OFF). An off viewport shows its border but no model space.
     #[serde(default = "yes")]
     pub on: bool,
+    /// The viewport's own UCS (DXF groups 110–112, 79, 146, 345, 346), the one it keeps while
+    /// `ucs_per_viewport` is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ucs: Option<ViewportUcs>,
+    /// UCS per viewport (UCSVP, DXF group 71): the viewport keeps its own UCS instead of
+    /// following the current one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ucs_per_viewport: bool,
+    /// The viewport's groups CADCraft doesn't model (snap, grid, lens and clipping, render mode,
+    /// plot style sheet, shade plot, visual style, background, lighting…), as read: written back
+    /// on save and carried by copies, their references pointed at what they named.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra: Vec<RawTag>,
     /// The view twist (DVIEW TWist inside the viewport; DXF group 51): radians counterclockwise,
     /// the model view seen through the viewport is turned on the sheet by it. 0 is untwisted.
     #[serde(default, skip_serializing_if = "is_zero_twist")]
@@ -36,6 +49,12 @@ fn is_zero_twist(v: &f64) -> bool {
     *v == 0.0
 }
 impl Viewport {
+    /// Whether this is a layout's own paper-space viewport (DXF group 69 = 1), the one that stands
+    /// for the sheet itself. Its frame says nothing about where content is (some programs centre
+    /// it on 0,0), so it is not content for extents.
+    pub fn is_sheet(&self) -> bool {
+        self.id == 1
+    }
     /// The view twist, usable: 0 when it isn't finite.
     pub fn view_twist(&self) -> f64 {
         if self.twist.is_finite() { self.twist } else { 0.0 }
@@ -62,6 +81,27 @@ impl Viewport {
     }
 }
 
+/// A layout viewport's own UCS.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportUcs {
+    pub origin: Vec3,
+    pub x_axis: Vec3,
+    pub y_axis: Vec3,
+    /// Elevation (DXF group 146).
+    #[serde(default)]
+    pub elevation: f64,
+    /// Orthographic type (DXF group 79): 0 none, 1 top, 2 bottom, 3 front, 4 back, 5 left, 6 right.
+    #[serde(default)]
+    pub ortho: u8,
+    /// The named UCS it is, by UCS table name (DXF group 345).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named: Option<String>,
+    /// The UCS an orthographic one is based on, by UCS table name (DXF group 346); none: the WCS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+}
+
 impl Default for Viewport {
     fn default() -> Self {
         Viewport {
@@ -76,6 +116,9 @@ impl Default for Viewport {
             layer_colors: Vec::new(),
             clip: None,
             on: true,
+            ucs: None,
+            ucs_per_viewport: false,
+            extra: Vec::new(),
             twist: 0.0,
         }
     }
@@ -172,7 +215,7 @@ pub struct TableCell {
     pub text_height: Option<f64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Table {
     pub insert: Vec3,
@@ -198,6 +241,64 @@ pub struct Table {
     /// The CSV file the cells come from (DATALINK).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_link: Option<crate::DataLink>,
+    /// What another program's file held for this table beyond the model, kept while the table is
+    /// unchanged ([`Table::kept_for`]) so that saving writes it back as read (#4178).
+    #[serde(skip)]
+    pub kept: Option<std::sync::Arc<KeptTable>>,
+}
+
+/// A table of another program's file as it was read: its own groups and its `*T` display block,
+/// with the model they were read into. While the table still equals that model (and sits on the
+/// same layer) the writer puts the groups and the block back instead of rebuilding both from the
+/// model, which holds only part of what the file has.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeptTable {
+    /// The table as read (its own `kept` is `None`).
+    pub model: Table,
+    /// The layer of the table entity when it was read: the block's entities follow it.
+    pub layer: String,
+    /// The table style the table named, as it was when read (`None`: no such style): the block is
+    /// drawn from it, so a style changed since the table was read draws the table afresh.
+    pub style: Option<crate::TableStyle>,
+    /// The table's groups from its `AcDbTable` subclass on, without extended data. Groups 342 (the
+    /// style) and 343 (the block record) hold handles of the file and are written afresh.
+    pub groups: Vec<RawTag>,
+    /// The entities of the `*T` block, in the block's own coordinates.
+    pub block: Vec<crate::Entity>,
+    /// Whether the cells were written in the form of DXF 2007 and later (group 301 values).
+    pub modern: bool,
+}
+
+/// Tables are equal when their models are: `kept` is what the file held beyond the model, so two
+/// tables that differ only in it compare equal (undo snapshots and document comparisons see the
+/// same table). It is not serialized either.
+impl PartialEq for Table {
+    fn eq(&self, other: &Self) -> bool {
+        self.same_model(other)
+    }
+}
+
+impl Table {
+    /// Whether `self` and `other` agree in everything the model holds (not what was kept).
+    pub fn same_model(&self, other: &Table) -> bool {
+        self.insert == other.insert
+            && self.col_widths == other.col_widths
+            && self.row_heights == other.row_heights
+            && self.cells == other.cells
+            && self.style == other.style
+            && self.text_height == other.text_height
+            && self.title == other.title
+            && self.header == other.header
+            && self.row_styles == other.row_styles
+            && self.breaks == other.breaks
+            && self.data_link == other.data_link
+    }
+
+    /// What was kept of this table's file, while the table is unchanged since it was read, lies on
+    /// the layer it was read on and its table style (`style`, the one the table names) is as it was.
+    pub fn kept_for(&self, layer: &str, style: Option<&crate::TableStyle>) -> Option<&KeptTable> {
+        self.kept.as_deref().filter(|k| k.layer == layer && k.style.as_ref() == style && k.model.same_model(self))
+    }
 }
 
 fn default_text_h() -> f64 {

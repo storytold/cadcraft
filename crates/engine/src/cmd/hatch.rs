@@ -1,10 +1,11 @@
 //! HATCH, GRADIENT, BOUNDARY, REGION: boundaries from pick points or selected closed objects.
 //! HATCHGENERATEBOUNDARY: polylines around existing hatches.
 
+mod capture;
 mod patfile;
 pub(super) use edit::{set_pattern, takes_pattern};
-pub(super) use patfile::run_patterns;
-pub use patfile::{PatternChoice, pattern_choices};
+pub use patfile::{PatternChoice, pattern_choices, pattern_choices_in, register_drawing_patterns};
+pub(super) use patfile::{drawing_lines, run_patterns};
 
 use cadcraft_color::Color;
 use cadcraft_doc::library::{MIN_HATCH_PATTERN_SCALE, is_supported_hatch_pattern_scale};
@@ -20,9 +21,10 @@ use crate::{Accept, EngineError, Input, Interactive, Picker, Prompt, Result, Ses
 
 mod arcs;
 mod assoc;
-pub(crate) use assoc::detach;
+pub(crate) use assoc::{detach, refill_erased_boundaries};
 mod edit;
 mod pick;
+mod window;
 use super::has_doc;
 pub(crate) use assoc::update as refill_associative;
 pub use pick::{HatchPicks, PickMode};
@@ -43,7 +45,10 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|s| Ok(Box::new(HatchM::new(s, false, s.lisp_program_input())))),
         // -HATCH: the command-line form, a script's too. Its own id, so a dashed start takes its
         // prompts and never the HATCH sequence above.
-        CommandSpec::new("-hatch", "Hatch", run_hatch).params(HATCH_PARAMS).interactive(|s| Ok(Box::new(HatchM::new(s, false, false)))),
+        CommandSpec::new("-hatch", "Hatch", run_hatch)
+            .alias(&["-h", "-bh"])
+            .params(HATCH_PARAMS)
+            .interactive(|s| Ok(Box::new(HatchM::new(s, false, false)))),
         CommandSpec::new("gradient", "Gradient...", run_gradient).menu(&["Draw", "Gradient..."]).alias(&["gd"]).params("{points? and/or handles?, name?: \"LINEAR\"|\"CYLINDER\"|\"CURVED\"|\"SPHERICAL\"|\"HEMISPHERICAL\" or INV… (colours swapped), color1?, color2?, angle? (degrees), centered? (default true)}").interactive(|s| Ok(Box::new(HatchM::new(s, true, false)))),
         CommandSpec::new("boundary", "Boundary...", run_boundary).menu(&["Draw", "Boundary..."]).alias(&["bo", "bpoly"]).params("{points: [[x,y]]}").interactive(|_| Ok(Box::new(BoundaryM { region: false }))),
         CommandSpec::new("region", "Region", run_region)
@@ -56,6 +61,10 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("hatchgenerateboundary", "Generate Boundary", edit::run_hatchgenerateboundary)
             .params("{handles?} (a closed polyline around each boundary loop of the hatches, which stay as they are) → handles")
             .interactive(|_| Ok(Box::new(SelectRun::new("hatchgenerateboundary", "HATCHGENERATEBOUNDARY")))),
+        CommandSpec::new("hatch.capture", "Capture hatch tile", capture::run)
+            .params("{first:[x,y], second:[x,y], name?:string} → {pattern, patternText}; capture line segments inside the tile in the active space")
+            .enabled(has_doc)
+            .noundo(),
         CommandSpec::new("hatchpick", "Hatch Pick", pick::run_hatchpick)
             .params("{points?: [[x,y]] (internal points), handles?: [hex] (closed objects)} (typed: Points, Objects, oRigin or Hatch, then the picks): the Hatch and Gradient dialog's picks, kept in the session; changes nothing")
             .enabled(has_doc)
@@ -72,29 +81,21 @@ pub(super) fn outline_tol(ext: Bounds2) -> f64 {
 /// Tessellated outlines of every visible curve in the space (hatch boundary candidates), each
 /// with the handle of the object it came from and its exact piece ([`arcs::pieces_of`]), and
 /// the flattening tolerance.
-fn outlines(d: &Drawing, space: &Space, near: Option<Bounds2>) -> (Vec<Vec<Vec2>>, Vec<Handle>, Vec<Option<arcs::Piece>>, f64) {
+fn outlines(d: &Drawing, space: &Space) -> window::Outlines {
     let ext = d.extents(space);
-    let tol = outline_tol(ext);
-    let Some(store) = d.space(space) else { return (Vec::new(), Vec::new(), Vec::new(), tol) };
-    let mut out = Vec::new();
-    let mut owners = Vec::new();
-    let mut pieces = Vec::new();
+    let ftol = outline_tol(ext);
+    let mut o = window::Outlines { polys: Vec::new(), owners: Vec::new(), pieces: Vec::new(), ftol };
+    let Some(store) = d.space(space) else { return o };
     for e in store.iter() {
         if !d.is_visible(e) || matches!(e.kind, EntityKind::Hatch(_) | EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::Dimension(_)) {
             continue;
         }
-        if let Some(n) = near
-            && !matches!(e.kind, EntityKind::XLine(_) | EntityKind::Ray(_))
-            && !entity_bounds(d, e, 0).intersects(&n)
-        {
-            continue;
-        }
-        let polys = object_polys(d, e, tol, ext);
-        owners.extend(std::iter::repeat_n(e.handle, polys.len()));
-        pieces.extend(arcs::pieces_of(e, polys.len()));
-        out.extend(polys);
+        let polys = object_polys(d, e, ftol, ext);
+        o.owners.extend(std::iter::repeat_n(e.handle, polys.len()));
+        o.pieces.extend(arcs::pieces_of(e, polys.len()));
+        o.polys.extend(polys);
     }
-    (out, owners, pieces, tol)
+    o
 }
 
 /// An object's outline as polylines (tolerance `tol`), infinite lines clipped to a generous
@@ -262,11 +263,12 @@ pub(crate) fn loops_at(s: &Session, p: Vec2) -> Result<Vec<HatchLoop>> {
     let space = s.space();
     let ext = d.extents(&space);
     let tol = ((ext.width() + ext.height()) * 1e-9).max(1e-9);
-    let (polys, owners, pieces, ftol) = outlines(d, &space, None);
-    // A line that ends on a flattened curve (an ellipse) can stop short of its chords.
-    let polys = cadcraft_geom::region::snap_ends(&polys, ftol, tol);
-    let found = cadcraft_geom::region::boundary_at_gap(&polys, p, tol, gap_tolerance(d))
-        .ok_or_else(|| EngineError::Other("Valid hatch boundary not found.".into()))?;
+    let outlines = outlines(d, &space);
+    let ftol = outlines.ftol;
+    // Only the curves around the point are searched (#1014).
+    let near = window::boundary_near(&outlines, p, tol, gap_tolerance(d), window::radii(ext.width() + ext.height()))?;
+    let (owners, pieces) = (near.owners(&outlines), near.pieces(&outlines));
+    let found = near.boundary;
     let outer = found.outer;
     let ob = Bounds2::from_points(outer.iter().copied());
     let sources = handles_of(&owners, &found.outer_sources);
@@ -340,6 +342,7 @@ pub(crate) fn gradient_name(t: &str) -> Option<&'static str> {
 
 #[derive(Clone)]
 struct HatchSettings {
+    lines: Vec<cadcraft_doc::library::PatternLine>,
     pattern: String,
     scale: f64,
     /// HPSPACE for user-defined patterns. The entity stores it as its scale.
@@ -359,7 +362,7 @@ struct HatchSettings {
 
 impl HatchSettings {
     fn from(s: &Session, p: &Value, gradient: bool) -> Self {
-        let hdr = s.doc().map(|d| (d.header.str("HPNAME", "ANSI31"), d.header.f64("HPSCALE", 1.0), d.header.f64("HPANG", 0.0))).unwrap_or((
+        let hdr = s.try_doc().map(|d| (d.header.str("HPNAME", "ANSI31"), d.header.f64("HPSCALE", 1.0), d.header.f64("HPANG", 0.0))).unwrap_or((
             "ANSI31".into(),
             1.0,
             0.0,
@@ -372,29 +375,31 @@ impl HatchSettings {
             angle: f64_or(p, "angle", 0.0).to_radians(),
             centered: bool_or(p, "centered", true),
         });
+        let lines = s.try_doc().and_then(|d| drawing_lines(d, &pattern)).unwrap_or_else(|| patfile::lines_for(&pattern));
         let scale = f64_or(p, "scale", hdr.1).max(1e-9);
         HatchSettings {
+            lines,
             pattern,
             scale,
             user_spacing: scale,
             angle: p.get("angle").and_then(Value::as_f64).map(f64::to_radians).unwrap_or(hdr.2),
             double: false,
             gradient: g,
-            associative: bool_or(p, "associative", s.doc().map_or(true, |d| d.header.i64("HPASSOC", 1) != 0)),
+            associative: bool_or(p, "associative", s.try_doc().is_none_or(|d| d.header.i64("HPASSOC", 1) != 0)),
             separate: bool_or(p, "separate", s.doc().is_ok_and(|d| d.header.i64("HPSEPARATE", 0) != 0)),
             origin: point_param(p, "origin").filter(|o| o.is_finite()).unwrap_or_else(|| {
-                s.doc().ok().and_then(|d| d.header.point("HPORIGIN")).map(|o| o.xy()).filter(|o| o.is_finite()).unwrap_or(Vec2::ZERO)
+                s.try_doc().and_then(|d| d.header.point("HPORIGIN")).map(|o| o.xy()).filter(|o| o.is_finite()).unwrap_or(Vec2::ZERO)
             }),
             origin_mode: if point_param(p, "origin").is_some() {
                 OriginMode::Current
             } else {
                 str_param(p, "originMode")
                     .and_then(OriginMode::parse)
-                    .unwrap_or_else(|| OriginMode::from_index(s.doc().map_or(0, |d| d.header.i64("HPORIGINMODE", 0))))
+                    .unwrap_or_else(|| OriginMode::from_index(s.try_doc().map_or(0, |d| d.header.i64("HPORIGINMODE", 0))))
             },
             style: str_param(p, "style")
                 .and_then(island_style)
-                .unwrap_or_else(|| s.doc().map_or(0, |d| d.header.i64("HPISLANDDETECTION", 0).clamp(0, 2) as u8)),
+                .unwrap_or_else(|| s.try_doc().map_or(0, |d| d.header.i64("HPISLANDDETECTION", 0).clamp(0, 2) as u8)),
         }
     }
     fn hatch(&self, mut loops: Vec<HatchLoop>) -> EntityKind {
@@ -417,12 +422,13 @@ impl HatchSettings {
             background: None,
             // A user-defined hatch's families come from its angle, spacing and double flag, not
             // from a pattern definition; any other hatch takes the loaded pattern's, if any.
-            pattern_lines: if user_defined { cadcraft_doc::library::user_defined_lines(self.double) } else { patfile::lines_for(&self.pattern) },
+            pattern_lines: if user_defined { cadcraft_doc::library::user_defined_lines(self.double) } else { self.lines.clone() },
+            pixel_size: None,
         })
     }
 }
 
-fn make(s: &mut Session, p: &Value, gradient: bool) -> Result<Value> {
+fn make(s: &mut Session, p: &Value, gradient: bool, loaded: &[String]) -> Result<Value> {
     // A zero or negative pattern scale would be clamped to a near-zero spacing.
     size_param(if gradient { "gradient" } else { "hatch" }, p, "scale", false)?;
     let cmd = if gradient { "gradient" } else { "hatch" };
@@ -435,7 +441,10 @@ fn make(s: &mut Session, p: &Value, gradient: bool) -> Result<Value> {
     if gradient && str_param(p, "name").is_some_and(|t| gradient_name(t).is_none()) {
         return Err(bad(cmd, format!("unknown gradient `name`; use one of {}", GRADIENT_NAMES.join(", "))));
     }
-    let st = HatchSettings::from(s, p, gradient);
+    let mut st = HatchSettings::from(s, p, gradient);
+    if loaded.iter().any(|n| n.eq_ignore_ascii_case(&st.pattern)) {
+        st.lines = patfile::lines_for(&st.pattern);
+    }
     // Loops by picked point or selected object: one hatch each when separate.
     let mut groups: Vec<Vec<HatchLoop>> = Vec::new();
     // Internal points and boundary objects can come together (the dialog's Pick points and
@@ -534,18 +543,19 @@ fn add_hatches(s: &mut Session, st: &HatchSettings, groups: Vec<Vec<HatchLoop>>)
 }
 
 fn run_hatch(s: &mut Session, p: &Value) -> Result<Value> {
-    patfile::load_param(p)?;
+    let loaded = patfile::load_param(p)?;
     // Like the prompt: a name without a definition would be drawn as ANSI31.
     if let Some(up) = str_param(p, "pattern").map(str::to_ascii_uppercase)
         && cadcraft_doc::library::pattern(&up).is_none()
         && patfile::user_pattern(&up).is_none()
+        && drawing_lines(s.doc()?, &up).is_none()
     {
         return Err(bad("hatch", format!("unknown pattern {up}: not built in; load it with patternFile or patternText (a .pat file)")));
     }
-    make(s, p, false)
+    make(s, p, false, &loaded)
 }
 fn run_gradient(s: &mut Session, p: &Value) -> Result<Value> {
-    make(s, p, true)
+    make(s, p, true, &[])
 }
 
 fn boundary_at(s: &mut Session, q: Vec2) -> Result<Vec<Handle>> {
@@ -574,8 +584,9 @@ fn run_boundary(s: &mut Session, p: &Value) -> Result<Value> {
     for q in pts {
         out.extend(boundary_at(s, q)?.into_iter().map(|h| h.hex()));
         if out.len() > MAX_BOUNDARY_OUTPUT {
-            // The refused call leaves no partial result behind.
-            s.state_mut()?.doc = before;
+            // The refused call leaves no partial result behind. Handles it gave out can
+            // be given again, so names of INSERT records end.
+            s.state_mut()?.restore_drawing(before);
             return Err(bad("boundary", format!("more than {MAX_BOUNDARY_OUTPUT} boundary polylines in one call; split the work")));
         }
     }
@@ -622,6 +633,14 @@ pub(crate) fn pattern_named(name: &str) -> Option<String> {
     if pattern_exists(&up) { Some(up) } else { patfile::user_pattern_name(name) }
 }
 
+/// The existing pattern a name with the Turkish İ or ı means, typed at the pattern prompt: read
+/// upper-cased, as HATCH looks it up, among the patterns the hatches in `d` carry, the library's
+/// and the loaded ones.
+pub(crate) fn turkish_pattern_named(d: &Drawing, name: &str) -> Option<String> {
+    let up = name.trim().to_ascii_uppercase();
+    (crate::keyboard::has_turkish_i(name) && (drawing_lines(d, &up).is_some() || pattern_exists(&up))).then_some(up)
+}
+
 /// The origin sub-prompt's keywords (a point sets a new origin).
 const ORIGIN_KW: [&str; 6] = ["Bottom left", "bottom Right", "Top left", "top riGht", "Center", "Use current"];
 
@@ -654,7 +673,8 @@ struct HatchM {
     /// The pattern was asked by the Pattern option: its scale and angle follow, as at AutoCAD's
     /// -HATCH Properties.
     properties: bool,
-    /// "Select objects" mode instead of "Pick internal point"; the next HATCH starts in it again.
+    /// "Select objects" mode instead of "Pick internal point". A person's next HATCH starts in it
+    /// again; one a routine or script runs always starts at "Pick internal point" (#4310).
     selecting: bool,
 }
 
@@ -667,12 +687,16 @@ impl HatchM {
             loops: Vec::new(),
             asking: None,
             properties: false,
-            selecting: s.last_used.hatch_select,
+            selecting: s.person_input() && s.last_used.hatch_select,
         }
     }
+    /// Switch the boundary mode. Only a person's choice is remembered: a routine's would change
+    /// where the person's next HATCH starts.
     fn set_mode(&mut self, s: &mut Session, selecting: bool) {
         self.selecting = selecting;
-        s.last_used.hatch_select = selecting;
+        if s.person_input() {
+            s.last_used.hatch_select = selecting;
+        }
     }
     fn finish(&mut self, s: &mut Session) -> Result<Step> {
         add_hatches(s, &self.settings, std::mem::take(&mut self.loops))?;
@@ -705,13 +729,17 @@ impl HatchM {
                     self.settings.double = s.last_used.hatch_double;
                     return Ok(true);
                 }
-                let up = match patfile::typed_file(s, t) {
+                let file = patfile::typed_file(s, t);
+                let explicit = file.is_some();
+                let up = match file {
                     // Nothing loaded from it: the pattern is asked again.
                     Some(n) if n.is_empty() => return Ok(false),
                     Some(n) => n,
                     None => t.to_ascii_uppercase(),
                 };
-                if pattern_exists(&up) {
+                let local = if explicit { None } else { drawing_lines(s.doc()?, &up) };
+                if local.is_some() || pattern_exists(&up) {
+                    self.settings.lines = local.unwrap_or_else(|| patfile::lines_for(&up));
                     self.settings.pattern = up.clone();
                     // A named pattern, SOLID included, is not the user-defined one.
                     self.settings.double = false;
@@ -768,7 +796,7 @@ impl HatchM {
 
     /// The angle prompt `msg` with the current angle as its default, offered as it would be typed.
     fn angle_prompt(&self, s: &Session, msg: &str) -> Prompt {
-        let (au, ap) = s.doc().map(|d| (d.header.i64("AUNITS", 0), d.header.i64("AUPREC", 0))).unwrap_or((0, 0));
+        let (au, ap) = s.try_doc().map(|d| (d.header.i64("AUNITS", 0), d.header.i64("AUPREC", 0))).unwrap_or((0, 0));
         // Offered as it would be typed: clockwise is positive when ANGDIR is 1.
         let a = if s.angle_settings().clockwise { -self.settings.angle } else { self.settings.angle };
         Prompt::new(msg, Accept::NUMBER).default(crate::units::format_angle(a, au, ap))
@@ -1355,13 +1383,63 @@ mod tests {
     fn dash_hatch_keeps_its_pick_boundary_prompts() {
         let mut s = Session::new();
         s.execute("rectang", &json!({ "p1": [0, 0], "p2": [10, 10] })).unwrap();
-        s.cmdline("(command \"_.-hatch\")").unwrap();
-        assert!(s.prompt_text().contains("Pick internal point"), "{}", s.prompt_text());
-        s.cancel();
+        for name in ["-hatch", "-h", "-bh"] {
+            s.cmdline(&format!("(command \"_.{name}\")")).unwrap();
+            assert!(s.prompt_text().starts_with("-HATCH Pick internal point"), "{name}: {}", s.prompt_text());
+            s.cancel();
+        }
         // Typed by a person (the interface's dialog off) it is the same command line.
         s.start("hatch").unwrap();
         assert!(s.prompt_text().contains("Pick internal point"), "{}", s.prompt_text());
         s.cancel();
+    }
+
+    /// A routine's answers reach the same prompts whatever mode a HATCH before it used (#4310):
+    /// the ring between two circles is hatched at the scale given, not the inner circle.
+    #[test]
+    fn a_routines_hatch_starts_at_the_internal_point_after_select_objects() {
+        let circle = |s: &mut Session, x: f64, r: f64| s.execute("circle", &json!({ "center": [x, 0], "radius": r })).unwrap();
+        // "Select objects" used before by a routine, then by a person.
+        for person in [false, true] {
+            let mut s = Session::new();
+            circle(&mut s, 20.0, 1.0);
+            if person {
+                for answer in ["-hatch", "s"] {
+                    s.cmdline(answer).unwrap();
+                }
+                s.cancel();
+            } else {
+                s.cmdline("(command \"-HATCH\" \"S\" (entlast) \"\" \"\")").unwrap();
+            }
+            let before: Vec<Handle> = s.doc().unwrap().model.iter().map(|e| e.handle).collect();
+            circle(&mut s, 0.0, 3.3);
+            circle(&mut s, 0.0, 3.1);
+            s.cmdline("(command \"-HATCH\" \"P\" \"ANSI31\" 0.02 0.0 '(3.2 0.0) \"\")").unwrap();
+            assert!(s.running.is_none(), "person {person}: {}", s.prompt_text());
+            let d = s.doc().unwrap();
+            let new = d.model.iter().filter(|e| !before.contains(&e.handle));
+            let hatches: Vec<&Hatch> = new.filter_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h) } else { None }).collect();
+            assert_eq!(hatches.len(), 1, "person {person}: {:?}", s.log);
+            assert_eq!((hatches[0].loops.len(), hatches[0].scale), (2, 0.02), "person {person}");
+        }
+    }
+
+    /// A script's -HATCH line starts at "Pick internal point" too. A person's starts in the mode
+    /// they chose last, which a routine's choice doesn't change.
+    #[test]
+    fn only_a_person_is_offered_the_hatch_mode_they_used_last() {
+        let mut s = Session::new();
+        s.execute("circle", &json!({ "center": [20, 0], "radius": 1 })).unwrap();
+        s.cmdline("(command \"-HATCH\" \"S\" (entlast) \"\" \"\")").unwrap();
+        s.cmdline("-hatch").unwrap();
+        assert!(s.prompt_text().starts_with("-HATCH Pick internal point"), "{}", s.prompt_text());
+        s.cmdline("s").unwrap();
+        s.cancel();
+        s.script("-hatch\n").unwrap();
+        assert!(s.prompt_text().starts_with("-HATCH Pick internal point"), "{}", s.prompt_text());
+        s.cancel();
+        s.cmdline("-hatch").unwrap();
+        assert!(s.prompt_text().starts_with("-HATCH Select objects"), "{}", s.prompt_text());
     }
 
     /// A user-defined hatch is saved as one (pattern `_USER`, pattern type 0, its double flag) and

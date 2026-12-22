@@ -147,11 +147,23 @@ pub(in crate::cmd) fn override_name(v: &Value) -> Option<String> {
 
 /// The arrowhead block names a dimension's overrides set.
 pub(in crate::cmd) fn override_arrows(dm: &cadcraft_doc::Dimension) -> impl Iterator<Item = String> + '_ {
-    dm.overrides.iter().filter(|(k, _)| is_arrow_override(k)).filter_map(|(_, v)| override_name(v)).filter(|n| !n.is_empty())
+    arrows_in(&dm.overrides)
 }
 
-/// Upper-case names of blocks reachable from model space, the layouts and dimensions, and the
-/// arrowhead blocks dimension styles and dimension overrides name.
+/// The arrowhead block names a leader's overrides set (its DIMLDRBLK), as [`override_arrows`]
+/// gives a dimension's.
+pub(in crate::cmd) fn leader_override_arrows(l: &cadcraft_doc::Leader) -> impl Iterator<Item = String> + '_ {
+    arrows_in(&l.overrides)
+}
+
+/// The arrowhead block names a set of dimension style overrides names.
+fn arrows_in(overrides: &serde_json::Map<String, Value>) -> impl Iterator<Item = String> + '_ {
+    overrides.iter().filter(|(k, _)| is_arrow_override(k)).filter_map(|(_, v)| override_name(v)).filter(|n| !n.is_empty())
+}
+
+/// Upper-case names of blocks reachable from model space, the layouts and dimensions, the
+/// arrowhead blocks dimension styles and dimension or leader overrides name, and the source and
+/// replacement blocks an associative array's parameters name.
 pub(in crate::cmd) fn used_blocks(d: &Drawing) -> HashSet<String> {
     let mut used = HashSet::new();
     let mut frontier: Vec<String> = Vec::new();
@@ -170,6 +182,7 @@ pub(in crate::cmd) fn used_blocks(d: &Drawing) -> HashSet<String> {
                 frontier.extend(dm.block.clone());
                 frontier.extend(override_arrows(dm));
             }
+            EntityKind::Leader(l) => frontier.extend(leader_override_arrows(l)),
             EntityKind::MLeader(m) => frontier.extend(m.block.as_ref().map(|b| b.block.clone())),
             // A dimension kept as read draws, and is saved with, the block it names (#3438).
             EntityKind::Unknown(u) => frontier.extend(u.dimension_block().map(str::to_string)),
@@ -189,10 +202,16 @@ pub(in crate::cmd) fn used_blocks(d: &Drawing) -> HashSet<String> {
                         frontier.extend(dm.block.clone());
                         frontier.extend(override_arrows(dm));
                     }
+                    EntityKind::Leader(l) => frontier.extend(leader_override_arrows(l)),
                     EntityKind::MLeader(m) => frontier.extend(m.block.as_ref().map(|b| b.block.clone())),
                     EntityKind::Unknown(u) => frontier.extend(u.dimension_block().map(str::to_string)),
                     _ => {}
                 }
+            }
+            // A replacement outside a shrunk array's item grid comes back when the array grows.
+            if let Some(a) = &b.array {
+                frontier.push(a.source.clone());
+                frontier.extend(a.replaced.iter().map(|r| r.block.clone()));
             }
         }
     }
