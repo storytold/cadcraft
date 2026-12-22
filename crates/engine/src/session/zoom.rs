@@ -1,4 +1,5 @@
 use super::{Bounds2, Result, Session, Space, Vec2, View};
+use crate::view::{Refused, with_margin};
 
 impl Session {
     // ---------------- views ----------------
@@ -16,17 +17,35 @@ impl Session {
         Ok(Bounds2::new(lo, hi))
     }
 
-    pub fn zoom_extents(&mut self) -> Result<()> {
+    /// Fit the view to the extents of the space being edited (its limits when it is empty), 5%
+    /// to spare (none when that alone would overflow the height). A refused fit keeps the view, says why on the command line and returns that
+    /// message.
+    pub fn zoom_extents(&mut self) -> Result<Option<&'static str>> {
         let space = self.space();
         let ext = self.doc()?.extents(&space);
         let (w, h) = self.viewport_px;
         let ext = if ext.is_empty() { self.zoom_limits()? } else { ext };
         let st = self.state_mut()?;
         let aspect = st.zoom_aspect(w / h.max(1.0));
-        let height = ext.height().max(ext.width() / aspect.max(1e-6)).max(1e-6) * 1.05;
-        st.set_zoom_frame(View { center: ext.center(), height });
-        Ok(())
+        let twist = st.zoom_frame().twist;
+        // As ZOOM's other fits: extents a view can't hold keep the view, and say so (#3812).
+        let refused = match View::twisted_box_whole(ext, twist) {
+            None => Some(Refused::TooLarge),
+            Some((center, bw, bh)) => {
+                let height = with_margin(bh.max(bw / aspect.max(1e-6)).max(1e-6), 1.05);
+                st.try_zoom_frame(View { center, height, twist }).err()
+            }
+        };
+        let said = refused.map(Refused::zoom_message);
+        if let Some(m) = said {
+            self.echo(m);
+        }
+        Ok(said)
     }
+
+    /// The tallest view `zoom_about` keeps: it clamps to this, so a fit taller than this is cut
+    /// down by it.
+    pub(crate) const MAX_ZOOM_HEIGHT: f64 = 1e12;
 
     /// Zoom by `factor` (> 1 zooms in) keeping `about` fixed on screen.
     pub fn zoom_about(&mut self, factor: f64, about: Vec2) -> Result<()> {
@@ -35,10 +54,10 @@ impl Session {
         }
         let st = self.state_mut()?;
         let v = st.view();
-        let h = (v.height / factor).clamp(1e-9, 1e12);
+        let h = (v.height / factor).clamp(1e-9, Self::MAX_ZOOM_HEIGHT);
         let k = h / v.height;
         let c = about + (v.center - about) * k;
-        st.set_view_quiet(View { center: c, height: h });
+        st.set_view_quiet(View { center: c, height: h, twist: v.twist });
         Ok(())
     }
 }

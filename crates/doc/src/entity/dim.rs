@@ -52,8 +52,14 @@ pub struct Dimension {
     /// Anonymous block with the rendered geometry (from files); regenerated when edited.
     #[serde(default)]
     pub block: Option<String>,
+    /// Insertion point (DXF group 12): a dimension moved by an older AutoCAD keeps its offset
+    /// here with the `*D` block's contents left where they were, and is drawn translated by it.
+    /// Zero once the geometry is regenerated from the definition points.
+    #[serde(default)]
+    pub insertion_point: Vec3,
     /// Per-dimension style overrides (DIMOVERRIDE): DimStyle field names (camelCase) → values,
-    /// merged over the named style.
+    /// merged over the named style. May also hold [`Self::TEXT_INSIDE_BEFORE`], which is not a
+    /// `DimStyle` field and is skipped when merging.
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub overrides: serde_json::Map<String, serde_json::Value>,
     /// Associativity: which definition points follow which objects.
@@ -62,6 +68,14 @@ pub struct Dimension {
     /// Oblique extension lines, jogs, breaks and inspection frames.
     #[serde(default, skip_serializing_if = "DimMarks::is_empty")]
     pub marks: DimMarks,
+}
+
+impl Dimension {
+    /// Key in [`Dimension::overrides`] where `DIMTEDIT` Left/Center/Right on a linear or aligned
+    /// dimension saves the dimension's previous `textInside` (`DIMTIX`) override (`null` for none)
+    /// so `Home` can restore it. Not a DXF dimension variable: saved in `CADCRAFT` xdata rather
+    /// than `ACAD` `DSTYLE`.
+    pub const TEXT_INSIDE_BEFORE: &str = "textInsideBeforeJust";
 }
 
 /// What dimension edits add to a dimension's drawing: DIMEDIT Oblique, DIMJOGLINE, DIMJOGGED,
@@ -95,7 +109,9 @@ impl DimMarks {
     /// Transform the points and angles (part of [`super::EntityKind::transform`]).
     pub(super) fn transform(&mut self, t3: &dyn Fn(&mut Vec3), rot: f64, s: f64, mirror: bool) {
         if let Some(a) = &mut self.oblique {
-            *a = cadcraft_geom::norm_angle(if mirror { rot - (*a - rot) } else { *a + rot });
+            // A mirror reflects a direction about the mirror line: `rot` is the transformed X
+            // axis (twice the mirror line's angle), so a direction `a` lands at `rot - a`.
+            *a = cadcraft_geom::norm_angle(if mirror { rot - *a } else { *a + rot });
         }
         if let Some(j) = &mut self.jog_line {
             t3(j);
@@ -190,6 +206,11 @@ pub struct Leader {
     pub spline: bool,
     #[serde(default = "standard")]
     pub style: String,
+    /// Per-leader style overrides (the `ACAD` DSTYLE xdata of a LEADER): DimStyle field names
+    /// (camelCase) → values, merged over the named style as a dimension's are. A leader draws
+    /// with its arrow size, overall scale, leader arrowhead and dimension line colour.
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub overrides: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

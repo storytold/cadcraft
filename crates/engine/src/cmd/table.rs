@@ -6,11 +6,13 @@ mod cells;
 mod clip;
 mod content;
 pub(crate) mod formula;
+mod paste;
 mod report;
 mod template;
 
 pub(crate) use breaks::parse_csv;
 pub(crate) use cells::{recalc, tablestyle_cell_style};
+pub use paste::{MAX_PASTE_CELLS, is_tsv_table, parse_tsv};
 pub use report::file_kind as table_file_kind;
 pub(crate) use report::search_dirs;
 
@@ -42,6 +44,8 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("table.deletecol", "Delete Column", run_delete_col).params("{handle, col}"),
         CommandSpec::new("table.merge", "Merge Cells", run_merge).params("{handle, row, col, rows, cols}"),
         CommandSpec::new("table.unmerge", "Unmerge Cells", run_unmerge).params("{handle, row, col, rows?, cols? (every merge meeting the range)}"),
+        CommandSpec::new("pastetable", "Paste Table", paste::run_pastetable)
+            .params("{tsv: string, at?: [x,y], text_height?: number} → {handle, rows, cols}"),
     ]
     .into_iter()
     .chain(cells::specs())

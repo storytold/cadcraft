@@ -1,20 +1,45 @@
-use super::display::Kind;
 use super::draw::stroke_with;
 use super::props::default_lineweight;
-use super::text_entity::{layout_mtext_entity, place_text_entity, text_style};
-use super::{Builder, Color, Ctx, DimGeometry, DimText, Drawing, Entity, EntityKind, LineRole, Lineweight, Vec2, dim, ink};
+use super::text_entity::{layout_mtext_entity, place_text_entity, style_font, text_style};
+use super::{Builder, Color, Ctx, DimGeometry, DimText, Drawing, Entity, EntityKind, Ink, LineRole, Lineweight, Vec2, dim, ink};
 
 /// The font settings of a dimension style's text style.
 pub fn dim_text(d: &Drawing, st: &cadcraft_doc::DimStyle) -> DimText {
     let ts = text_style(d, &st.text_style);
-    DimText { font: cadcraft_fonts::TextFont::resolve(&ts.font), fixed_height: ts.height, width_factor: ts.width_factor, oblique: ts.oblique }
+    DimText { font: style_font(&ts), fixed_height: ts.height, width_factor: ts.width_factor, oblique: ts.oblique }
 }
 
-/// Geometry of a dimension in a drawing: its style, overrides and text font.
+/// Geometry of a dimension in a drawing: its style, overrides and text font, measured as in
+/// model space.
 pub fn dimension_in(d: &Drawing, dm: &cadcraft_doc::Dimension) -> DimGeometry {
+    dimension_in_space(d, dm, false)
+}
+
+/// Geometry of a dimension in a drawing, in paper space (`paper`) or model space: a negative
+/// DIMLFAC scales the measurement in paper space only.
+pub fn dimension_in_space(d: &Drawing, dm: &cadcraft_doc::Dimension, paper: bool) -> DimGeometry {
     let style = d.dim_style(&dm.style).cloned().unwrap_or_default();
     let st = style.with_overrides(&dm.overrides);
-    dim::dimension_geometry_with(dm, &style, d.header.f64("DIMSCALE", 1.0), &dim_text(d, &st))
+    dim::dimension_geometry_in(dm, &style, d.header.f64("DIMSCALE", 1.0), &dim_text(d, &st), paper)
+}
+
+/// Whether the object `ctx` draws (or the block reference it is part of) is in paper space.
+pub(crate) fn in_paper(ctx: &Ctx) -> bool {
+    ctx.d.space_of(ctx.top).is_some_and(|s| s.is_paper())
+}
+
+/// The colour a dimension style colour variable (`color`: DIMCLRD, DIMCLRE, DIMCLRT) gives a part
+/// of `e`: ByBlock is the object's own colour and ByLayer its layer's, as [`dimension`] resolves
+/// them.
+pub(crate) fn style_ink(ctx: &Ctx, e: &Entity, color: Color) -> Ink {
+    let layer_name = if e.common.layer == "0" { ctx.block_layer.as_deref().unwrap_or("0") } else { e.common.layer.as_str() };
+    let layer_color = ctx.layer_color(layer_name).unwrap_or(Color::Index(7));
+    let own = match e.common.color {
+        Color::ByLayer => layer_color,
+        Color::ByBlock => ctx.block_color,
+        c => c,
+    };
+    ink(color, layer_color, own)
 }
 
 /// `lw` / `lt` are the dimension's own lineweight and linetype (ByBlock in DIMLWD, DIMLWE,
@@ -30,7 +55,7 @@ pub(crate) fn dimension(
 ) {
     let d = ctx.d;
     let style = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
-    let g = dimension_in(d, dm);
+    let g = dimension_in_space(d, dm, in_paper(ctx));
     // DIMCLRD / DIMCLRE / DIMCLRT: ByBlock = the dimension's own colour.
     let layer_name = if e.common.layer == "0" { ctx.block_layer.as_deref().unwrap_or("0") } else { e.common.layer.as_str() };
     let layer_color = ctx.layer_color(layer_name).unwrap_or(Color::Index(7));
@@ -72,7 +97,9 @@ pub(crate) fn dimension(
         LineRole::Dim => (dim_rgb, dim_lw, dim_lt.as_ref()),
     };
     // The text's marks (arc length symbol, DIMINSPECT frame) come last, over the text background.
-    for (i, l) in g.lines.iter().enumerate().filter(|(i, _)| !g.text_marks.contains(i)) {
+    // A selection along a fence takes a dimension's straight lines, not a curve's chords.
+    let skipped: &[usize] = if b.straight { &g.curves } else { &[] };
+    for (i, l) in g.lines.iter().enumerate().filter(|(i, _)| !g.text_marks.contains(i) && !skipped.contains(i)) {
         let (rgb, w, t) = line_style(i);
         stroke_with(b, ctx, rgb, w, t, ltscale, l);
     }
@@ -80,7 +107,7 @@ pub(crate) fn dimension(
         b.tris(ctx, dim_rgb, t);
     }
     dim_text_fill(b, ctx, e, &style, &g.text_fill);
-    for (i, l) in g.lines.iter().enumerate().filter(|(i, _)| g.text_marks.contains(i)) {
+    for (i, l) in g.lines.iter().enumerate().filter(|(i, _)| g.text_marks.contains(i) && !skipped.contains(i)) {
         let (rgb, w, t) = line_style(i);
         stroke_with(b, ctx, rgb, w, t, ltscale, l);
     }
@@ -107,10 +134,8 @@ pub(crate) fn dim_text_fill(b: &mut Builder, ctx: &Ctx, e: &Entity, style: &cadc
     };
     let n = b.list.prims.len();
     b.tris(ctx, ink(style.text_fill_color, layer_color, own), &[*p0, *p1, *p2, *p0, *p2, *p3]);
-    if style.text_fill == 1
-        && let Some(p) = b.list.prims.get_mut(n)
-    {
-        p.kind = Kind::Mask;
+    if style.text_fill == 1 {
+        b.mask(n);
     }
 }
 

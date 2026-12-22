@@ -239,6 +239,7 @@ impl Default for Table {
             template: None,
             row_grow: crate::RowGrow::Free,
             row_min: Vec::new(),
+            kept: None,
         }
     }
 }

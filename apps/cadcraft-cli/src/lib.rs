@@ -16,6 +16,7 @@ mod info;
 mod mcp;
 mod output;
 mod perf;
+mod roundtrip;
 mod run;
 mod sample;
 
@@ -25,13 +26,14 @@ use args::{Command, parse};
 use clap::CommandFactory;
 use commands::commands;
 use convert::convert;
-use error::Result;
+use error::{CliError, Result};
 use info::info;
 use mcp::mcp;
 use output::Streams;
 #[cfg(test)]
 use output::{export_window, model_views, write_atomic};
 use perf::perf;
+use roundtrip::roundtrip;
 use run::run_cmds;
 #[cfg(test)]
 use run::{fill_last, returned_handle};
@@ -43,14 +45,36 @@ fn install_io() {
         write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
         plot: Some(|d, space, opts| cadcraft_io::plotter::plot(d, space, opts).map_err(|e| e.to_string())),
     });
+    // The same writers, with what an image draws short of the drawing (dashed lines past the
+    // dash limit), so EXPORT, SAVEAS and PLOT can say so.
+    cadcraft_engine::cmd::file::set_noted_io(cadcraft_engine::cmd::file::NotedIo {
+        write: |d, name, background| {
+            let background = match background {
+                cadcraft_engine::cmd::file::ImageBackground::Transparent => cadcraft_io::svg::SvgBackground::Transparent,
+                cadcraft_engine::cmd::file::ImageBackground::White => cadcraft_io::svg::SvgBackground::White,
+            };
+            cadcraft_io::write_framed_noted_with_background(d, name, None, background).map_err(|e| e.to_string())
+        },
+        plot: |d, space, opts| cadcraft_io::plotter::plot_noted(d, space, opts).map_err(|e| e.to_string()),
+    });
+    cadcraft_engine::cmd::file::set_image_decoder(|b| cadcraft_io::raster::decode(b).map_err(|e| e.to_string()));
     cadcraft_engine::cmd::file::set_write_as(|d, name, o| {
         cadcraft_io::write_with(d, name, &cadcraft_io::SaveOptions { version: o.version, binary: o.binary }).map_err(|e| e.to_string())
     });
+    cadcraft_engine::cmd::exchange::set_pdf_import(|bytes, options| cadcraft_io::pdf_read::read_json(bytes, options).map_err(|e| e.to_string()));
     // AutoLISP's entget, entmake and entmod see entities as DXF groups.
     cadcraft_engine::cmd::file::set_entity_codec(cadcraft_engine::cmd::file::EntityCodec {
         groups: cadcraft_io::entity_groups,
         entity: cadcraft_io::entity_from_groups,
     });
+    // ... and one record after an entity's own (an INSERT's ATTRIBs and SEQEND) for `entnext`.
+    cadcraft_engine::cmd::file::set_entity_sub_record(cadcraft_io::entity_sub_record);
+    // ... and non-graphic objects (tables, dictionaries, layouts) as DXF records.
+    cadcraft_engine::cmd::file::set_object_records(cadcraft_io::object_records);
+    // What a DXF before 2007 leaves out for its proxies' string streams (#3229).
+    cadcraft_engine::cmd::file::set_proxies_lost(cadcraft_io::proxies_lost);
+    cadcraft_engine::cmd::file::set_dwg_compat_lost(cadcraft_io::dwg_compat_lost);
+    cadcraft_engine::cmd::file::set_dwg_notes(cadcraft_io::dwg_notes);
 }
 
 /// `path` as text, for the engine and io calls that take a file name as a string.
@@ -71,6 +95,11 @@ pub fn command() -> clap::Command {
 /// Run the CLI on its arguments (without the program name). Returns the process exit code (0 ok,
 /// 1 failure, 2 usage). clap reads the arguments as they are: a value that is not valid Unicode
 /// is a usage error, never a panic as with `std::env::args()`.
+///
+/// Reading or writing DWG needs a conversion worker, which this function does not set up: the
+/// binary calls `cadcraft_io::dwg_worker::use_own_worker()` first. A caller that converts only its
+/// own, trusted files can call `cadcraft_io::dwg_worker::allow_in_process()` instead. With
+/// neither, a DWG file gets "no worker is configured" and exit code 1.
 pub fn run<I, T>(args: I, out: &mut dyn Write, err: &mut dyn Write) -> i32
 where
     I: IntoIterator<Item = T>,
@@ -83,7 +112,7 @@ where
         Ok(cli) => cli,
         Err(e) => {
             let to: &mut dyn Write = if e.use_stderr() { err } else { out };
-            return match write!(to, "{}", e.render()) {
+            return match write!(to, "{}", e.render()).and_then(|()| to.flush()) {
                 Err(w) if w.kind() != std::io::ErrorKind::BrokenPipe => {
                     let _ = writeln!(err, "error: can't write the output: {w}");
                     1
@@ -99,7 +128,7 @@ where
         Command::Run(a) => a.settings.apply(),
         Command::Mcp(a) => a.settings.apply(),
         Command::Sample(a) => a.settings.apply(),
-        Command::Info(_) | Command::Commands(_) | Command::Perf(_) => {}
+        Command::Info(_) | Command::Commands(_) | Command::Perf(_) | Command::Roundtrip(_) => {}
     }
     let mut io = Streams::new(out, err);
     let result = match &cli.command {
@@ -110,11 +139,13 @@ where
         Command::Mcp(a) => mcp(a),
         Command::Perf(a) => perf(a.target.as_ref(), &mut io),
         Command::Sample(a) => sample(a, &mut io),
+        Command::Roundtrip(a) => roundtrip(a, &mut io),
     };
     let mut code = 0;
     if let Err(e) = result {
+        let usage = matches!(&e, CliError::Usage(_));
         io.errln(format_args!("error: {e}"));
-        code = 1;
+        code = if usage { 2 } else { 1 };
     }
     io.finish();
     if io.stdout_failed() { 1 } else { code }
@@ -150,6 +181,25 @@ mod tests {
         assert_eq!(run(["--help"], &mut FailingWriter(std::io::ErrorKind::StorageFull), &mut err), 1);
         assert!(String::from_utf8_lossy(&err).starts_with("error: "));
         assert_eq!(run(["--help"], &mut FailingWriter(std::io::ErrorKind::BrokenPipe), &mut Vec::new()), 0);
+    }
+
+    struct FailingFlush(std::io::ErrorKind);
+
+    impl Write for FailingFlush {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(self.0.into())
+        }
+    }
+
+    #[test]
+    fn a_failed_flush_of_help_exits_1_unless_the_pipe_is_closed() {
+        let mut err = Vec::new();
+        assert_eq!(run(["--help"], &mut FailingFlush(std::io::ErrorKind::StorageFull), &mut err), 1);
+        assert!(String::from_utf8_lossy(&err).starts_with("error: "));
+        assert_eq!(run(["--help"], &mut FailingFlush(std::io::ErrorKind::BrokenPipe), &mut Vec::new()), 0);
     }
 
     #[test]
@@ -310,6 +360,246 @@ mod tests {
         assert_eq!(run(["run", "--sample", "--window", "0,0,NaN,1", "--export", &path("bad.png")], &mut Vec::new(), &mut err), 2);
         assert!(String::from_utf8_lossy(&err).contains("--window"));
         assert!(!dir.join("bad.png").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn svg_background_flag_keeps_white_by_default_and_omits_the_rect_when_transparent() {
+        const RECT: &str = r#"width="100%" height="100%" fill="white""#;
+        let dir = std::env::temp_dir().join(format!("cadcraft-cli-svg-bg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = |n: &str| dir.join(n).to_string_lossy().to_string();
+        let run_svg = |args: &[&str], out: &str| -> String {
+            let mut a: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+            a.extend(["--export".to_string(), path(out)]);
+            assert_eq!(run(a, &mut Vec::new(), &mut Vec::new()), 0);
+            std::fs::read_to_string(path(out)).unwrap()
+        };
+        let default = run_svg(&["run", "--sample"], "default.svg");
+        assert!(default.contains(RECT), "default SVG keeps the white page rectangle");
+        let transparent = run_svg(&["run", "--sample", "--background", "transparent"], "clear.svg");
+        assert!(!transparent.contains(RECT), "transparent SVG omits the white page rectangle");
+        assert!(transparent.contains("<polyline"), "the drawing is still exported");
+        // The engine EXPORT command takes the same option through the app's IO hooks.
+        let via_cmd = path("via-cmd.svg");
+        let cmd = format!(r#"export {{"path":"{}","background":"transparent"}}"#, via_cmd.replace('\\', "/"));
+        assert_eq!(run(["run", "--sample", "--cmd", &cmd], &mut Vec::new(), &mut Vec::new()), 0);
+        let svg = std::fs::read_to_string(path("via-cmd.svg")).unwrap();
+        assert!(!svg.contains(RECT), "engine EXPORT background reaches the SVG writer");
+        // convert accepts the same option and rejects it for a non-SVG output before writing.
+        let mut err = Vec::new();
+        assert_eq!(run(["convert", "in.dxf", &path("bad.png"), "--background", "transparent"], &mut Vec::new(), &mut err), 2);
+        assert!(String::from_utf8_lossy(&err).contains("--background"));
+        assert!(!dir.join("bad.png").exists());
+        // An unknown background value is a clap usage error (exit 2).
+        let mut err = Vec::new();
+        assert_eq!(run(["run", "--sample", "--background", "foo", "--export", &path("foo.svg")], &mut Vec::new(), &mut err), 2);
+        let msg = String::from_utf8_lossy(&err);
+        assert!(msg.contains("--background") && msg.contains("foo"), "{msg}");
+        assert!(!dir.join("foo.svg").exists());
+    }
+
+    #[test]
+    fn commands_file_runs_entries_in_order_and_round_trips_more_than_sixty_entities() {
+        let dir = scratch_dir("commands-file");
+        let cmds = dir.join("commands.json");
+        let entries: Vec<serde_json::Value> =
+            (0..65).map(|i| json!({"command": "line", "params": {"points": [[f64::from(i), 0.0], [f64::from(i), 1.0]]}})).collect();
+        // A UTF-8 BOM, as Windows editors often write, must not break parsing.
+        let mut bytes = b"\xEF\xBB\xBF".to_vec();
+        bytes.extend_from_slice(serde_json::to_string(&entries).unwrap().as_bytes());
+        std::fs::write(&cmds, bytes).unwrap();
+        let dxf = dir.join("many.dxf");
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let args = ["run", "--commands", cmds.to_str().unwrap(), "--save", dxf.to_str().unwrap()];
+        assert_eq!(run(args, &mut out, &mut err), 0, "{}", String::from_utf8_lossy(&err));
+        let lines: Vec<&str> = std::str::from_utf8(&out).unwrap().lines().collect();
+        assert_eq!(lines.len(), 65, "one JSON line per command result: {}", String::from_utf8_lossy(&err));
+        let handles: Vec<cadcraft_engine::doc::Handle> = lines
+            .iter()
+            .map(|l| {
+                let v: serde_json::Value = serde_json::from_str(l).expect("stdout must be JSON lines");
+                cadcraft_engine::doc::Handle::parse_hex(v["handles"][0].as_str().expect("handle string")).expect("valid handle")
+            })
+            .collect();
+        let doc = cadcraft_io::read(&std::fs::read(&dxf).unwrap(), "many.dxf").unwrap();
+        for (i, h) in handles.iter().enumerate() {
+            let e = doc.entity(*h).unwrap_or_else(|| panic!("missing handle {h:?} for entry {i}"));
+            let cadcraft_engine::doc::EntityKind::Line(l) = &e.kind else {
+                panic!("entry {i} ({h:?}) is not a Line: {:?}", e.kind);
+            };
+            let x = f64::from(i as u32);
+            assert!((l.a.x - x).abs() < 1e-9 && l.a.y.abs() < 1e-9, "entry {i} start {:?} != ({x}, 0)", l.a);
+            assert!((l.b.x - x).abs() < 1e-9 && (l.b.y - 1.0).abs() < 1e-9, "entry {i} end {:?} != ({x}, 1)", l.b);
+        }
+        let mut info = Vec::new();
+        assert_eq!(run(["info", dxf.to_str().unwrap(), "--compact"], &mut info, &mut Vec::new()), 0);
+        let v: serde_json::Value = serde_json::from_slice(&info).unwrap();
+        assert_eq!(v["counts"]["Line"].as_u64(), Some(65), "{v}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commands_file_cannot_be_overwritten_by_save_or_export() {
+        let dir = scratch_dir("commands-no-overwrite");
+        let cmds = dir.join("commands.json");
+        let body = br#"[{"command":"line","params":{"points":[[0,0],[1,0]]}}]"#;
+        std::fs::write(&cmds, body).unwrap();
+        let sub = dir.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let rel = sub.join("..").join("commands.json");
+        let missing_sub = dir.join("nonexistent_sub");
+        let missing_rel = missing_sub.join("..").join("commands.json");
+        let alias = dir.join("alias.json");
+        std::fs::hard_link(&cmds, &alias).unwrap();
+        let missing_alias = missing_sub.join("..").join("alias.json");
+        let cmds_s = cmds.to_str().unwrap();
+        let rel_s = rel.to_str().unwrap();
+        let missing_rel_s = missing_rel.to_str().unwrap();
+        let alias_s = alias.to_str().unwrap();
+        let missing_alias_s = missing_alias.to_str().unwrap();
+
+        #[cfg(unix)]
+        let sym = dir.join("sym.json");
+        #[cfg(unix)]
+        let sym_s = {
+            std::os::unix::fs::symlink(&cmds, &sym).unwrap();
+            sym.to_str().unwrap().to_string()
+        };
+        let cases: Vec<Vec<&str>> = vec![
+            vec!["run", "--commands", cmds_s, "--save", cmds_s],
+            vec!["run", "--commands", cmds_s, "--export", cmds_s],
+            vec!["run", "--commands", cmds_s, "--save", cmds_s, "--in-place"],
+            vec!["run", "--commands", cmds_s, "--export", cmds_s, "--in-place"],
+            vec!["run", "--commands", cmds_s, "--save", rel_s],
+            vec!["run", "--commands", cmds_s, "--export", alias_s],
+            vec!["run", "--commands", cmds_s, "--save", missing_rel_s],
+            vec!["run", "--commands", cmds_s, "--export", missing_rel_s],
+            vec!["run", "--commands", cmds_s, "--save", missing_rel_s, "--in-place"],
+            vec!["run", "--commands", cmds_s, "--export", missing_rel_s, "--in-place"],
+            vec!["run", "--commands", cmds_s, "--save", missing_alias_s],
+            #[cfg(unix)]
+            vec!["run", "--commands", cmds_s, "--save", &sym_s],
+        ];
+
+        for args in cases {
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            assert_eq!(run(args.clone(), &mut out, &mut err), 2, "{args:?}");
+            let msg = String::from_utf8_lossy(&err);
+            assert!(msg.contains("--commands"), "missing --commands in stderr for {args:?}: {msg}");
+            assert!(out.is_empty(), "{args:?}");
+            assert!(!missing_sub.exists(), "missing parent should not be created: {args:?}");
+            assert_eq!(std::fs::read(&cmds).unwrap(), body, "{args:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commands_file_accepts_an_empty_array() {
+        let dir = scratch_dir("commands-empty");
+        let cmds = dir.join("empty.json");
+        let dxf = dir.join("empty.dxf");
+        std::fs::write(&cmds, "[]").unwrap();
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        assert_eq!(run(["run", "--commands", cmds.to_str().unwrap(), "--save", dxf.to_str().unwrap()], &mut out, &mut err), 0);
+        assert!(out.is_empty(), "no command results");
+        assert!(!String::from_utf8_lossy(&err).contains("error:"), "{}", String::from_utf8_lossy(&err));
+        assert!(dxf.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commands_file_accepts_utf16_with_a_byte_order_mark() {
+        let dir = scratch_dir("commands-utf16");
+        let json = r#"[{"command":"line","params":{"points":[[0,0],[1,0]]}},{"command":"line","params":{"points":[[0,1],[1,1]]}}]"#;
+        let le: Vec<u8> = [0xff, 0xfe].into_iter().chain(json.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        let be: Vec<u8> = [0xfe, 0xff].into_iter().chain(json.encode_utf16().flat_map(u16::to_be_bytes)).collect();
+        for (name, bytes) in [("le.json", le), ("be.json", be)] {
+            let cmds = dir.join(name);
+            std::fs::write(&cmds, bytes).unwrap();
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            assert_eq!(run(["run", "--commands", cmds.to_str().unwrap()], &mut out, &mut err), 0, "{name}: {}", String::from_utf8_lossy(&err));
+            assert_eq!(std::str::from_utf8(&out).unwrap().lines().count(), 2, "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commands_file_reports_the_file_and_element_for_bad_json() {
+        let dir = scratch_dir("commands-bad");
+        let write = |name: &str, body: &[u8]| {
+            let p = dir.join(name);
+            std::fs::write(&p, body).unwrap();
+            p
+        };
+        let check = |p: &std::path::Path, needles: &[&str]| {
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            assert_eq!(run(["run", "--commands", p.to_str().unwrap()], &mut out, &mut err), 2, "{needles:?}");
+            let msg = String::from_utf8_lossy(&err);
+            assert!(msg.contains("--commands") && msg.contains(p.file_name().unwrap().to_str().unwrap()), "missing path: {msg}");
+            for n in needles {
+                assert!(msg.contains(n), "missing {n:?}: {msg}");
+            }
+            assert!(out.is_empty());
+        };
+        check(&write("syntax.json", b"{"), &["invalid JSON"]);
+        check(&write("not-array.json", b"{}"), &["expected a JSON array"]);
+        check(&write("missing.json", br#"[{"command":"line","params":{"points":[[0,0],[1,0]]}},{"params":{}}]"#), &["[1]", "command"]);
+        check(&write("params.json", br#"[{"command":"line","params":[]}]"#), &["[0]", "params", "JSON object"]);
+        check(&write("entry.json", b"[42]"), &["[0]", "JSON object"]);
+        check(&write("utf8.json", &[0xc3, 0x28]), &["UTF-8"]);
+        check(&write("utf16-odd.json", &[0xff, 0xfe, b'[', 0, b']']), &["UTF-16"]);
+        check(&write("utf16-surrogate.json", &[0xff, 0xfe, 0x00, 0xd8]), &["UTF-16"]);
+        let missing = dir.join("missing-file.json");
+        let mut err = Vec::new();
+        assert_eq!(run(["run", "--commands", missing.to_str().unwrap()], &mut Vec::new(), &mut err), 2);
+        let msg = String::from_utf8_lossy(&err);
+        assert!(msg.contains("--commands") && msg.contains("missing-file.json"), "{msg}");
+        // The file is validated before any drawing is opened or written.
+        let saved = dir.join("should-not-exist.dxf");
+        let bad = dir.join("early.json");
+        std::fs::write(&bad, br#"[{"params":{}}]"#).unwrap();
+        let mut err = Vec::new();
+        assert_eq!(run(["run", "--commands", bad.to_str().unwrap(), "--save", saved.to_str().unwrap()], &mut Vec::new(), &mut err), 2);
+        assert!(!saved.exists(), "nothing is saved when --commands fails validation");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commands_file_conflicts_with_inline_steps() {
+        let dir = scratch_dir("commands-conflict");
+        let cmds = dir.join("c.json");
+        std::fs::write(&cmds, "[]").unwrap();
+        for extra in [["--cmd", "line"], ["--script", "LINE"], ["--script-file", "a.scr"]] {
+            let mut args = vec!["run", "--commands", cmds.to_str().unwrap()];
+            args.extend(extra);
+            let mut err = Vec::new();
+            assert_eq!(run(args, &mut Vec::new(), &mut err), 2, "{extra:?}");
+            let msg = String::from_utf8_lossy(&err);
+            assert!(msg.contains("--commands") && msg.contains("cannot be used with"), "{msg}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commands_file_rejects_oversized_file_before_running() {
+        let dir = scratch_dir("commands-oversize");
+        let huge = dir.join("huge.json");
+        let saved = dir.join("should-not-exist.dxf");
+        std::fs::write(&huge, vec![b' '; run::MAX_COMMANDS_FILE_BYTES + 1]).unwrap();
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        assert_eq!(run(["run", "--commands", huge.to_str().unwrap(), "--save", saved.to_str().unwrap()], &mut out, &mut err), 2);
+        let msg = String::from_utf8_lossy(&err);
+        let limit = run::MAX_COMMANDS_FILE_BYTES.to_string();
+        assert!(msg.contains("--commands") && msg.contains("huge.json") && msg.contains(&limit), "{msg}");
+        assert!(out.is_empty());
+        assert!(!saved.exists(), "nothing is saved when --commands exceeds the size limit");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

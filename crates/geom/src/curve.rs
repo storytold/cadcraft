@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{Bounds2, EPS, PI, TAU, Vec2, angle_in_sweep, arc_segments, ccw_sweep, norm_angle};
+use crate::{Bounds2, EPS, Mat3, PI, TAU, Vec2, angle_in_sweep, arc_segments, ccw_sweep, norm_angle};
 
 /// A straight segment.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -113,13 +113,14 @@ impl Arc {
     pub fn bounds(&self) -> Bounds2 {
         let mut b = Bounds2::from_points([self.start_point(), self.end_point()]);
         for k in 0..4 {
-            let a = k as f64 * PI / 2.0;
+            let a = f64::from(k) * PI / 2.0;
             if self.contains_angle(a) {
                 b.add(Vec2::polar(self.center, self.radius, a));
             }
         }
         b
     }
+    #[expect(clippy::cast_precision_loss, reason = "arc_segments caps the sample count at 4096, so every sample index is exact as f64.")]
     pub fn tessellate(&self, tol: f64, out: &mut Vec<Vec2>) {
         let sweep = self.sweep();
         let n = arc_segments(self.radius, sweep, tol);
@@ -192,6 +193,7 @@ impl Circle {
     /// up to two outer (belt) tangents and two inner (crossed) tangents. Empty for concentric
     /// circles or when one circle lies inside the other; tangents that touch both circles at the
     /// same point (circles touching each other) are left out.
+    #[expect(clippy::many_single_char_names, reason = "Circle-tangent equations use conventional r/v/d/u/c/h/n/p/q notation.")]
     pub fn common_tangents(&self, other: &Circle) -> Vec<(Vec2, Vec2)> {
         let (r1, r2) = (self.radius, other.radius);
         let v = other.center - self.center;
@@ -247,6 +249,24 @@ impl Ellipse {
     pub fn sweep(&self) -> f64 {
         ccw_sweep(self.start, self.end)
     }
+    /// The image under the affine transform `m`, exactly: the conjugate semi-diameters
+    /// `A·major`, `A·minor` give the new principal axes; parameters shift with them (and
+    /// reverse under a mirroring transform).
+    pub fn transformed(&self, m: &Mat3) -> Ellipse {
+        let center = m.apply(self.center);
+        let (am, an) = (m.apply_vec(self.major), m.apply_vec(self.minor()));
+        // |am·cos t + an·sin t| is largest at t0: the new major axis.
+        let t0 = 0.5 * (2.0 * am.dot(an)).atan2(am.dot(am) - an.dot(an));
+        let (s0, c0) = t0.sin_cos();
+        let (u, v) = (am * c0 + an * s0, an * c0 - am * s0);
+        let ratio = if u.len() > 0.0 { (v.len() / u.len()).min(1.0) } else { 1.0 };
+        if self.is_full() {
+            return Ellipse::full(center, u, ratio);
+        }
+        let (start, end) = if u.cross(v) >= 0.0 { (self.start - t0, self.end - t0) } else { (t0 - self.end, t0 - self.start) };
+        Ellipse { center, major: u, ratio, start: norm_angle(start), end: norm_angle(end) }
+    }
+    #[expect(clippy::cast_precision_loss, reason = "arc_segments caps the sample count at 4096, so every sample index is exact as f64.")]
     pub fn tessellate(&self, tol: f64, out: &mut Vec<Vec2>) {
         let r = self.major.len();
         let sweep = self.sweep();
@@ -364,7 +384,7 @@ impl Segment {
                 let start = out.len();
                 arc.tessellate(tol, out);
                 if !ccw && let Some(s) = out.get_mut(start..) {
-                    s.reverse()
+                    s.reverse();
                 }
             }
         }
@@ -467,6 +487,9 @@ pub struct Polyline {
     pub closed: bool,
 }
 
+/// Sampled points one [`Polyline::tessellate`] call produces before arcs become chords.
+pub const MAX_TESSELLATED_POINTS: usize = 4_000_000;
+
 impl Polyline {
     pub fn from_points(pts: &[Vec2], closed: bool) -> Self {
         Polyline { vertices: pts.iter().map(|p| PolyVertex::new(*p)).collect(), closed }
@@ -499,10 +522,24 @@ impl Polyline {
         b
     }
     pub fn tessellate(&self, tol: f64) -> Vec<Vec2> {
+        let mut budget = MAX_TESSELLATED_POINTS;
+        self.tessellate_within(tol, &mut budget)
+    }
+    /// [`Polyline::tessellate`] spending about `budget` sampled points (shared by the caller
+    /// across many polylines). The budget is checked before each segment, so the last segment
+    /// started may overshoot it by that one segment's samples. Once it is spent, the remaining arcs are drawn as chords, so the
+    /// output stays proportional to the input vertices. Each arc can sample thousands of points,
+    /// so a compact polyline could otherwise expand into gigabytes (CWE-400).
+    pub fn tessellate_within(&self, tol: f64, budget: &mut usize) -> Vec<Vec2> {
         let mut out: Vec<Vec2> = Vec::new();
         for s in self.segments() {
             let mut pts = Vec::new();
-            s.tessellate(tol, &mut pts);
+            if *budget > 0 {
+                s.tessellate(tol, &mut pts);
+                *budget = budget.saturating_sub(pts.len());
+            } else {
+                pts.extend([s.start(), s.end()]);
+            }
             let skip = usize::from(out.last().is_some_and(|l| pts.first().is_some_and(|f| l.near(*f, 1e-9))));
             out.extend(pts.into_iter().skip(skip));
         }
@@ -533,8 +570,7 @@ impl Polyline {
             if (i + 1 < n || self.closed)
                 && let Some((arc, ccw)) = bulge_to_arc(a.p, b.p, a.bulge)
             {
-                let sweep = if ccw { arc.sweep() } else { -arc.sweep() };
-                twice_area += arc.radius * arc.radius * (sweep - sweep.sin());
+                twice_area += 2.0 * circular_cap_area(a.p, b.p, arc, ccw);
             }
         }
         twice_area / 2.0
@@ -556,6 +592,7 @@ impl Polyline {
     }
     /// Area centroid of the closed polyline, exact with bulges: the chord triangles fanned from the
     /// first vertex plus each bulge's circular segment, weighted by signed area. `None` at zero area.
+    #[expect(clippy::many_single_char_names, reason = "Centroid integration uses conventional a/b/c/d/t area and point notation.")]
     pub fn centroid(&self) -> Option<Vec2> {
         let origin = self.vertices.first()?.p;
         let n = self.vertices.len();
@@ -584,6 +621,155 @@ impl Polyline {
         }
         let scale = self.vertices.iter().map(|v| (v.p - origin).len()).fold(0.0, f64::max);
         (area.is_finite() && area.abs() > 1e-12 * scale * scale).then(|| origin + Vec2::new(mx / area, my / area))
+    }
+
+    /// Exact analytical Green's-theorem moments (signed area, first moments, and second moments)
+    /// about `origin`, including bulge circular arcs without tessellation.
+    pub fn moments(&self, origin: Vec2) -> LoopMoments {
+        let n = self.vertices.len();
+        if n == 0 {
+            return LoopMoments::default();
+        }
+        let local = self.vertices.iter().map(|v| v.p).find(|p| p.is_finite()).unwrap_or(origin);
+        let mut local_total = LoopMoments::default();
+        for i in 0..n {
+            let (Some(a), Some(b)) = (self.vertices.get(i), self.vertices.get((i + 1) % n)) else { continue };
+            let chord_tri = triangle_moments(a.p - local, b.p - local);
+            local_total.add_shifted(chord_tri, Vec2::ZERO);
+
+            if !(i + 1 < n || self.closed) {
+                continue;
+            }
+            let Some((arc, ccw)) = bulge_to_arc(a.p, b.p, a.bulge) else { continue };
+            let (cap, shift) = circular_cap_moments(a.p, b.p, arc, ccw);
+            local_total.add_shifted(cap, shift - local);
+        }
+        let mut total = LoopMoments::default();
+        total.add_shifted(local_total, local - origin);
+        total
+    }
+}
+
+/// Threshold (radians) below which circular cap area/moments use chord-relative 8-point
+/// Gauss-Legendre quadrature instead of sector-minus-triangle subtraction.
+const SHALLOW_CAP_RAD: f64 = 0.5;
+
+fn circular_cap_area(a: Vec2, b: Vec2, arc: Arc, ccw: bool) -> f64 {
+    let dt = if ccw { arc.sweep() } else { -arc.sweep() };
+    if dt.abs() < SHALLOW_CAP_RAD { cap_moments_gl(a, b, arc.radius, ccw).area } else { 0.5 * arc.radius * arc.radius * (dt - dt.sin()) }
+}
+
+fn cap_moments_gl(a: Vec2, b: Vec2, r: f64, ccw: bool) -> LoopMoments {
+    let chord = a.dist(b);
+    let w = 0.5 * chord;
+    if w <= 0.0 || r < w || !r.is_finite() {
+        return LoopMoments::default();
+    }
+    let u_hat = (b - a) / chord;
+    // A CCW bulge (> 0) bows to the right of a→b; a CW bulge bows to the left.
+    let v_hat = if ccw { -u_hat.perp() } else { u_hat.perp() };
+    const GL8: [(f64, f64); 8] = [
+        (-0.960_289_856_497_536_3, 0.101_228_536_290_376_26),
+        (-0.796_666_477_413_626_7, 0.222_381_034_453_374_47),
+        (-0.525_532_409_916_329, 0.313_706_645_877_887_29),
+        (-0.183_434_642_495_649_8, 0.362_683_783_378_362),
+        (0.183_434_642_495_649_8, 0.362_683_783_378_362),
+        (0.525_532_409_916_329, 0.313_706_645_877_887_29),
+        (0.796_666_477_413_626_7, 0.222_381_034_453_374_47),
+        (0.960_289_856_497_536_3, 0.101_228_536_290_376_26),
+    ];
+    let r2 = r * r;
+    let w2 = w * w;
+    let h_chord = (r2 - w2).max(0.0).sqrt();
+    let mut cap_a = 0.0;
+    let mut cap_mv = 0.0;
+    let mut cap_ivv = 0.0; // ∫ u² dA
+    let mut cap_iuu = 0.0; // ∫ v² dA
+    for &(xi, wi) in &GL8 {
+        let u = w * xi;
+        let u2 = u * u;
+        let denom = (r2 - u2).max(0.0).sqrt() + h_chord;
+        let v = if denom > 0.0 { (w2 - u2) / denom } else { 0.0 };
+        let weight = w * wi;
+        cap_a += weight * v;
+        cap_mv += weight * 0.5 * v * v;
+        cap_iuu += weight * (1.0 / 3.0) * v * v * v;
+        cap_ivv += weight * u2 * v;
+    }
+    let sgn = if ccw { 1.0 } else { -1.0 };
+    LoopMoments {
+        area: sgn * cap_a,
+        my: sgn * cap_mv * v_hat.x,
+        mx: sgn * cap_mv * v_hat.y,
+        ixx: sgn * (u_hat.y * u_hat.y * cap_ivv + v_hat.y * v_hat.y * cap_iuu),
+        iyy: sgn * (u_hat.x * u_hat.x * cap_ivv + v_hat.x * v_hat.x * cap_iuu),
+        ixy: sgn * (u_hat.x * u_hat.y * cap_ivv + v_hat.x * v_hat.y * cap_iuu),
+    }
+}
+
+fn circular_cap_moments(a: Vec2, b: Vec2, arc: Arc, ccw: bool) -> (LoopMoments, Vec2) {
+    let dt = if ccw { arc.sweep() } else { -arc.sweep() };
+    if dt.abs() < SHALLOW_CAP_RAD {
+        return (cap_moments_gl(a, b, arc.radius, ccw), a.mid(b));
+    }
+    let t0 = if ccw { arc.start } else { arc.end };
+    let t1 = t0 + dt;
+    let r = arc.radius;
+    let r2 = r * r;
+    let r3 = r2 * r;
+    let r4 = r2 * r2;
+    let sector = LoopMoments {
+        area: 0.5 * r2 * dt,
+        my: (r3 / 3.0) * (t1.sin() - t0.sin()),
+        mx: (r3 / 3.0) * (t0.cos() - t1.cos()),
+        iyy: (r4 / 4.0) * (0.5 * dt + 0.25 * ((2.0 * t1).sin() - (2.0 * t0).sin())),
+        ixx: (r4 / 4.0) * (0.5 * dt - 0.25 * ((2.0 * t1).sin() - (2.0 * t0).sin())),
+        ixy: (r4 / 16.0) * ((2.0 * t0).cos() - (2.0 * t1).cos()),
+    };
+    let sub = triangle_moments(a - arc.center, b - arc.center);
+    let cap = LoopMoments {
+        area: sector.area - sub.area,
+        mx: sector.mx - sub.mx,
+        my: sector.my - sub.my,
+        ixx: sector.ixx - sub.ixx,
+        iyy: sector.iyy - sub.iyy,
+        ixy: sector.ixy - sub.ixy,
+    };
+    (cap, arc.center)
+}
+
+/// Signed Green's-theorem area and first/second moments of a closed loop about a reference origin.
+/// `my = ∫ x dA`, `mx = ∫ y dA`, `ixx = ∫ y² dA`, `iyy = ∫ x² dA`, `ixy = ∫ x y dA`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LoopMoments {
+    pub area: f64,
+    pub mx: f64,
+    pub my: f64,
+    pub ixx: f64,
+    pub iyy: f64,
+    pub ixy: f64,
+}
+
+impl LoopMoments {
+    fn add_shifted(&mut self, local: LoopMoments, offset: Vec2) {
+        self.area += local.area;
+        self.mx += local.mx + offset.y * local.area;
+        self.my += local.my + offset.x * local.area;
+        self.ixx += local.ixx + 2.0 * offset.y * local.mx + offset.y * offset.y * local.area;
+        self.iyy += local.iyy + 2.0 * offset.x * local.my + offset.x * offset.x * local.area;
+        self.ixy += local.ixy + offset.x * local.mx + offset.y * local.my + offset.x * offset.y * local.area;
+    }
+}
+
+fn triangle_moments(p: Vec2, q: Vec2) -> LoopMoments {
+    let c = p.x * q.y - q.x * p.y;
+    LoopMoments {
+        area: c / 2.0,
+        mx: (p.y + q.y) * c / 6.0,
+        my: (p.x + q.x) * c / 6.0,
+        ixx: (p.y * p.y + p.y * q.y + q.y * q.y) * c / 12.0,
+        iyy: (p.x * p.x + p.x * q.x + q.x * q.x) * c / 12.0,
+        ixy: (p.x * q.y + 2.0 * p.x * p.y + 2.0 * q.x * q.y + q.x * p.y) * c / 24.0,
     }
 }
 

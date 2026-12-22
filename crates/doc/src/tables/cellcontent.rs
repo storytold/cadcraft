@@ -269,6 +269,7 @@ pub fn place_cell_block(d: &Drawing, cb: &CellBlock, vis: CellVisibility, min: V
         rows: 1,
         col_spacing: 0.0,
         row_spacing: 0.0,
+        clip: None,
     };
     ins.attribs = cell_attribs(blk, &ins, cb);
     let unit = shown_bounds(d, blk, &ins, &vis);

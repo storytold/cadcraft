@@ -67,7 +67,7 @@ struct Rec {
 struct Ctx<'a> {
     d: &'a Drawing,
     objs: &'a [&'a Entity],
-    xr: &'a HashMap<Handle, &'a ForeignObject>,
+    xr: &'a BTreeMap<Handle, &'a ForeignObject>,
     fields: &'a BTreeMap<String, Field>,
     lookups: &'a Lookups,
 }

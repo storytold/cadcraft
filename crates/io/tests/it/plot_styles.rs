@@ -50,6 +50,22 @@ fn layout_svg_follows_display_plot_styles() {
 }
 
 #[test]
+fn layout_svg_plot_follows_display_plot_styles() {
+    let mut d = layout_with_red_line();
+    d.layouts[0].page.plot_style_table = "monochrome.ctb".into();
+    let space = Space::Paper("Layout1".into());
+    for show in [false, true, false] {
+        d.layouts[0].page.show_plot_styles = show;
+        let bytes = cadcraft_io::plotter::plot(&d, &space, &json!({"output": "svg"})).unwrap();
+        let svg = String::from_utf8(bytes).unwrap();
+        assert_eq!(svg.contains("#ff0000"), !show, "Display plot styles {show}: {svg}");
+        if show {
+            assert!(svg.contains("#000000"), "monochrome layout plot: {svg}");
+        }
+    }
+}
+
+#[test]
 fn page_setup_table_and_display_flag_round_trip() {
     let mut d = layout_with_red_line();
     d.layouts[0].page.plot_style_table = "grayscale.ctb".into();
@@ -84,6 +100,19 @@ fn named_plot_styles_round_trip_through_the_plot_style_dictionary() {
     // A drawing without named styles still writes the dictionary with Normal, and no tables.
     let plain = write_dxf(&Drawing::new_metric());
     assert!(plain.contains("ACAD_PLOTSTYLENAME") && !plain.contains("CADCRAFT_PLOTSTYLES"));
+}
+
+/// #2242: a ByBlock plot style is group 380 = 1 (AcDb::PlotStyleNameType); it was written like
+/// ByLayer (no group at all) and read back as ByLayer.
+#[test]
+fn by_block_plot_style_round_trips() {
+    let mut d = Drawing::new_metric();
+    let line = EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(1.0, 0.0, 0.0) });
+    let h = d.add(&Space::Model, Common { plot_style: "ByBlock".into(), ..Default::default() }, line).unwrap();
+    let text = write_dxf(&d);
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(lines.windows(2).any(|w| w[0].trim() == "380" && w[1].trim() == "1"), "group 380 = 1 written");
+    assert_eq!(read_dxf(text.as_bytes()).unwrap().entity(h).unwrap().common.plot_style, "ByBlock");
 }
 
 #[test]

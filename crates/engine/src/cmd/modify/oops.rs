@@ -1,6 +1,7 @@
 //! OOPS: bring back the objects the last ERASE (or the Delete key) removed, or BLOCK deleting the
-//! objects it makes a block of, with their handles and each where it was in the draw order, as
-//! AutoCAD 2024 does (accoreconsole, the drawing's `entnext` order read back afterwards).
+//! objects it makes a block of, or -WBLOCK the objects it writes, with their handles and each where
+//! it was in the draw order, as AutoCAD 2024 does (accoreconsole, the drawing's `entnext` order read
+//! back afterwards).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -50,7 +51,17 @@ pub(crate) fn erase_kept(s: &mut Session, hs: &[Handle]) -> Result<usize> {
         }
     }
     let n = taken.len();
-    if n > 0 {
+    // During REFEDIT, removing an object outside the working set gets the command undone
+    // (`refedit::after_command`), so what OOPS had stays.
+    let refused = taken.iter().any(|t| crate::cmd::blocks::refedit::locked(d, t.entity.handle));
+    if n > 0 && !refused {
+        // The names of the erased references' records went with them: OOPS bringing them back
+        // brings none back. Other references' names keep holding (#1660).
+        if let Some(names) = s.record_names() {
+            for t in &taken {
+                names.erased(&t.entity);
+            }
+        }
         s.state_mut()?.erased = Erased(taken);
     }
     Ok(n)
@@ -58,9 +69,10 @@ pub(crate) fn erase_kept(s: &mut Session, hs: &[Handle]) -> Result<usize> {
 
 pub(super) fn run_oops(s: &mut Session, _p: &Value) -> Result<Value> {
     let taken = s.state()?.erased.0.clone();
+    let editing = s.state()?.block_edit.as_ref().map(|b| b.name.clone());
     let back: Vec<bool> = {
         let d = s.doc()?;
-        let in_blocks = in_blocks(d, &taken);
+        let in_blocks = in_blocks(d, &taken, editing.as_deref());
         taken.iter().map(|t| !in_blocks.contains(&t.entity.handle) && can_return(d, t)).collect()
     };
     // Nothing to bring back leaves the drawing as it is: no undo step.
@@ -72,11 +84,16 @@ pub(super) fn run_oops(s: &mut Session, _p: &Value) -> Result<Value> {
 }
 
 /// The handles of `taken` that a block's object has now (an undo can take the drawing back to
-/// before an erased object was made, and a block's new object take its handle).
-fn in_blocks(d: &Drawing, taken: &[Taken]) -> HashSet<Handle> {
+/// before an erased object was made, and a block's new object take its handle). The block open
+/// in the Block Editor (`editing`) doesn't count: its objects there keep the handles they have in
+/// it.
+fn in_blocks(d: &Drawing, taken: &[Taken], editing: Option<&str>) -> HashSet<Handle> {
     let hs: HashSet<Handle> = taken.iter().map(|t| t.entity.handle).collect();
     let mut out = HashSet::new();
     for b in d.blocks.values() {
+        if editing.is_some_and(|n| b.name.eq_ignore_ascii_case(n)) {
+            continue;
+        }
         // Through whichever is smaller.
         if b.entities.len() < hs.len() {
             out.extend(b.entities.iter().map(|e| e.handle).filter(|h| hs.contains(h)));
@@ -92,7 +109,7 @@ fn in_blocks(d: &Drawing, taken: &[Taken]) -> HashSet<Handle> {
 /// doesn't keep it out, and its layout, layer and block are still there.
 fn can_return(d: &Drawing, t: &Taken) -> bool {
     let h = t.entity.handle;
-    h.0 < d.handseed
+    d.gave_out(h)
         && d.entity(h).is_none()
         && !crate::cmd::blocks::refedit::locked(d, h)
         && d.space(&t.space).is_some()

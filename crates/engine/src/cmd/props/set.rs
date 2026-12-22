@@ -1,0 +1,1114 @@
+//! `properties.set`: change properties of the selected objects, the way the Properties palette
+//! edits them. Keys that no selected object takes come back in `ignored`.
+
+use std::collections::{BTreeSet, HashMap};
+
+use cadcraft_color::Color;
+use cadcraft_doc::{
+    AnnoScale, Arc, Circle, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Hatch, Insert, Line, Lineweight, MText, Text,
+    Transparency, VAlign, Viewport,
+};
+use cadcraft_geom::{Vec2, Vec3};
+use serde_json::{Value, json};
+
+use super::{parse_color, parse_transparency};
+use crate::cmd::layout::{MIN_VIEW, parse_scale, view_height_at};
+use crate::cmd::{bad, point_value, str_param, targets};
+use crate::properties::{LINE_PITCH, is_dim_linetype, join_post, split_post};
+use crate::{Result, Session};
+
+/// Set the X and Y of `p` from `v`; `false`, with `p` as it was, when `v` is no point.
+fn set_xy(p: &mut Vec3, v: &Value) -> bool {
+    let q = point_value(v);
+    if let Some(q) = q {
+        p.x = q.x;
+        p.y = q.y;
+    }
+    q.is_some()
+}
+
+/// Keys `properties.set` handles itself; the rest that name a dimension style variable (a field
+/// such as `textHeight` or a DIM* name such as `DIMTXT`) set per-dimension overrides.
+const SET_KEYS: &[&str] = &[
+    "handles",
+    "handle",
+    "layer",
+    "color",
+    "linetype",
+    "lineweight",
+    "ltscale",
+    "thickness",
+    "transparency",
+    "visible",
+    "annotative",
+    "dimStyle",
+    "textOverride",
+    "textRotation",
+    "textPositionX",
+    "textPositionY",
+    "clearOverrides",
+    "clear",
+    "prefix",
+    "suffix",
+    "altPrefix",
+    "altSuffix",
+    "xdata",
+    // An insert's, hatch's or layout viewport's scale; a dimension's overall scale is `dimScale`
+    // (or DIMSCALE).
+    "scale",
+    "locked",
+];
+
+/// The dimension style variables of a call, checked once: canonical field names with their
+/// values, and the keys they were given as. Unusable values are left out (and so `ignored`).
+struct DimVars {
+    fields: Vec<(&'static str, Value)>,
+    keys: Vec<String>,
+}
+
+impl DimVars {
+    fn new(d: &Drawing, p: &Value) -> Result<Self> {
+        // Text height, arrow size, overall scale (`dimScale`) and precision are refused, not
+        // ignored, when unusable, and the last two have names of their own (#1473).
+        let checked = super::dim_overrides(p)?;
+        let mut given = serde_json::Map::new();
+        for (k, v) in p.as_object().into_iter().flatten() {
+            if SET_KEYS.contains(&k.as_str()) {
+                continue;
+            }
+            let Some(field) = DimStyle::field_name(k).filter(|f| !matches!(*f, "name" | "annotative")) else { continue };
+            let v = match (field, v.as_str()) {
+                // A text style or linetype that doesn't exist would fall back without a word.
+                ("textStyle", Some(n)) => {
+                    json!(d.text_style(n).map(|st| st.name.clone()).ok_or_else(|| bad("properties.set", format!("text style `{n}` not found")))?)
+                }
+                (f, Some(n)) if is_dim_linetype(f) => {
+                    if n.is_empty() || n.eq_ignore_ascii_case("ByBlock") {
+                        json!("")
+                    } else {
+                        json!(d.linetype(n).map(|t| t.name.clone()).ok_or_else(|| bad("properties.set", format!("linetype `{n}` is not loaded")))?)
+                    }
+                }
+                // Closed filled is `""` among the arrowheads, but an empty per-end arrowhead draws
+                // DIMBLK's: chosen for one end, it's named.
+                ("arrowBlock1" | "arrowBlock2", Some("")) => json!("_CLOSEDFILLED"),
+                _ => v.clone(),
+            };
+            given.insert(k.clone(), v);
+        }
+        let rejected = DimStyle::default().apply_fields(&given);
+        let mut out = DimVars { fields: Vec::new(), keys: Vec::new() };
+        for (k, v) in given {
+            if rejected.contains(&k) {
+                continue;
+            }
+            if let Some(f) = DimStyle::field_name(&k) {
+                out.fields.push((f, v));
+                out.keys.push(k);
+            }
+        }
+        for (key, field) in [("dimScale", "scale"), ("precision", "decimals")] {
+            if let Some(v) = checked.get(field) {
+                out.fields.push((field, v.clone()));
+                out.keys.push(key.to_string());
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// What some edits need to know about objects before they change.
+#[derive(Default)]
+struct Prepared {
+    /// TEXT made aligned or fit: where its baseline ends (its width along its rotation).
+    ends: HashMap<Handle, Vec2>,
+    /// Dimensions: where their text is drawn now.
+    text_pos: HashMap<Handle, Vec2>,
+    /// The DIMPOST and DIMAPOST templates of each dimension style (by lowercase name), when a
+    /// prefix or suffix is edited: a dimension's are worked out after its other edits.
+    posts: Option<HashMap<String, (String, String)>>,
+    /// Multileaders with block content: the block's attachment anchor X (its extents centre or
+    /// its insertion point, whichever is nearer a landing end), used to pick the dogleg side.
+    mleader_block_x: HashMap<Handle, f64>,
+}
+
+impl Prepared {
+    fn new(d: &Drawing, p: &Value, hs: &[Handle]) -> Self {
+        let mut out = Prepared::default();
+        let two_points = str_param(p, "justify").and_then(crate::cmd::draw::justify).is_some_and(|(h, _)| matches!(h, HAlign::Aligned | HAlign::Fit));
+        let moves_text = p.get("textPositionX").is_some() || p.get("textPositionY").is_some();
+        let sets_dogleg = p.get("dogleg").and_then(Value::as_f64).is_some_and(|x| x.is_finite() && x >= 0.0);
+        let posts = ["prefix", "suffix", "altPrefix", "altSuffix"].iter().any(|k| p.get(*k).is_some());
+        if !(two_points || moves_text || sets_dogleg || posts) {
+            return out;
+        }
+        for h in hs {
+            let Some(e) = d.entity(*h) else { continue };
+            match &e.kind {
+                EntityKind::Text(t) if two_points => {
+                    // The text as this call leaves it: its contents, style, height, width factor
+                    // and rotation, where the call sets them too.
+                    let num = |k: &str| p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite());
+                    let style = str_param(p, "style").and_then(|n| d.text_style(n)).map_or(t.style.as_str(), |s| s.name.as_str());
+                    let value = str_param(p, "text").unwrap_or(&t.value);
+                    let height = num("height").filter(|x| *x > 0.0).unwrap_or(t.height);
+                    let width_factor = num("widthFactor").filter(|x| *x > 0.0).unwrap_or(t.width_factor);
+                    let rotation = num("rotation").map_or(t.rotation, f64::to_radians);
+                    let font = cadcraft_render::style_font(&d.text_style(style).cloned().unwrap_or_default());
+                    let w = cadcraft_fonts::text_width(&font, value, height, width_factor);
+                    let w = if w.is_finite() && w > 1e-9 { w } else { height.max(1e-9) };
+                    out.ends.insert(*h, Vec2::polar(t.justify_point(), w, rotation));
+                }
+                EntityKind::Dimension(dm) if moves_text => {
+                    // Where Properties shows the text: in paper space a negative DIMLFAC scales it.
+                    let paper = d.space_of(*h).is_some_and(|s| s.is_paper());
+                    out.text_pos.insert(*h, cadcraft_render::dimension_in_space(d, dm, paper).text_pos);
+                }
+                EntityKind::MLeader(m) if sets_dogleg && !m.leaders.is_empty() => {
+                    if let Some(b) = &m.block {
+                        out.mleader_block_x.insert(*h, mleader_block_anchor_x(d, m, b));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if posts {
+            out.posts = Some(d.dim_styles.iter().map(|st| (st.name.to_ascii_lowercase(), (st.post.clone(), st.alt_post.clone()))).collect());
+        }
+        out
+    }
+}
+
+/// Give TEXT a justification. It keeps the point it is placed by, so the text moves (as
+/// AutoCAD's Properties Justify does); aligned and fit text then ends at `end`.
+fn set_justify(t: &mut Text, h: HAlign, v: VAlign, end: Option<Vec2>) {
+    let at = t.justify_point();
+    let z = t.insert.z;
+    let was_two_points = matches!(t.halign, HAlign::Aligned | HAlign::Fit) && t.align_pt.is_some();
+    let two_points = matches!(h, HAlign::Aligned | HAlign::Fit);
+    t.halign = h;
+    t.valign = if two_points { VAlign::Baseline } else { v };
+    if two_points {
+        // Between aligned and fit the two points stay.
+        if !was_two_points {
+            t.insert = at.to3(z);
+            t.align_pt = Some(end.unwrap_or_else(|| Vec2::polar(at, t.height.max(1e-9), t.rotation)).to3(z));
+        }
+    } else if (h, v) == (HAlign::Left, VAlign::Baseline) {
+        t.insert = at.to3(z);
+        t.align_pt = None;
+    } else {
+        t.insert = at.to3(z);
+        t.align_pt = Some(at.to3(z));
+    }
+}
+
+/// Move TEXT by `d` (both of its points).
+fn shift(t: &mut Text, d: Vec2) {
+    for q in std::iter::once(&mut t.insert).chain(t.align_pt.as_mut()) {
+        q.x += d.x;
+        q.y += d.y;
+    }
+}
+
+/// Set a per-dimension override, replacing the same variable under another spelling (a DIM*
+/// name read from a file).
+fn set_override(dm: &mut cadcraft_doc::Dimension, field: &'static str, v: Value) {
+    dm.overrides.retain(|k, _| DimStyle::field_name(k) != Some(field));
+    if field == "textInside" {
+        crate::cmd::annotate::forget_text_inside(dm);
+    }
+    dm.overrides.insert(field.to_string(), v);
+}
+
+/// A `properties.set` call, checked before any object changes: the values every object takes,
+/// and what the edits need to know beforehand.
+struct Call<'a> {
+    hatch_lines: Option<Vec<cadcraft_doc::library::PatternLine>>,
+    p: &'a Value,
+    color: Option<Color>,
+    transparency: Option<Transparency>,
+    thickness: Option<f64>,
+    lineweight: Option<Lineweight>,
+    linetype: Option<String>,
+    dim_style: Option<String>,
+    text_style: Option<String>,
+    dim_vars: DimVars,
+    prep: Prepared,
+    anno_scale: AnnoScale,
+    /// The scale the call's viewports take, when it is theirs to take.
+    viewport_scale: Option<f64>,
+}
+
+/// The keys some object took.
+type Used<'c> = BTreeSet<&'c str>;
+
+impl Call<'_> {
+    /// A finite number under `k`.
+    fn num(&self, k: &str) -> Option<f64> {
+        self.p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite())
+    }
+}
+
+/// The objects `properties.set` leaves alone, as CHPROP, MATCHPROP and MOVE do: those on locked
+/// layers and, while a reference is edited in place, those outside the working set. DIMOVERRIDE
+/// leaves the same dimensions alone ([`LeftOut::split_dimensions`]).
+#[derive(Default)]
+pub(in crate::cmd) struct LeftOut {
+    locked: usize,
+    outside: usize,
+}
+
+impl LeftOut {
+    /// `hs` without the objects that can't be edited, each object once, and how many those were. A
+    /// handle that names no object is an error, before anything changes.
+    fn split(s: &Session, hs: Vec<Handle>) -> Result<(Vec<Handle>, LeftOut)> {
+        let d = s.doc()?;
+        let working = working_set(d);
+        let mut seen = std::collections::HashSet::new();
+        let mut out = LeftOut::default();
+        let mut free = Vec::new();
+        for h in hs {
+            let Some(e) = d.entity(h) else {
+                return Err(cadcraft_doc::DocError::NoEntity(h).into());
+            };
+            if !seen.insert(h) {
+                continue;
+            }
+            if !out.leaves(d, working.as_ref(), h, e) {
+                free.push(h);
+            }
+        }
+        Ok((free, out))
+    }
+
+    /// [`LeftOut::split`] for a command that changes dimensions only (DIMOVERRIDE): the dimensions
+    /// of `hs` that can be edited, and how many could not. Whatever else `hs` names is passed over
+    /// and not counted, so an empty answer means the command has nothing to change.
+    pub(in crate::cmd) fn split_dimensions(s: &Session, hs: Vec<Handle>) -> Result<(Vec<Handle>, LeftOut)> {
+        let d = s.doc()?;
+        let working = working_set(d);
+        let mut out = LeftOut::default();
+        let free = hs
+            .into_iter()
+            .filter(|h| d.entity(*h).is_some_and(|e| matches!(e.kind, EntityKind::Dimension(_)) && !out.leaves(d, working.as_ref(), *h, e)))
+            .collect();
+        Ok((free, out))
+    }
+
+    /// Counts `e` when it can't be edited; whether it was counted.
+    fn leaves(&mut self, d: &Drawing, working: Option<&std::collections::HashSet<Handle>>, h: Handle, e: &Entity) -> bool {
+        if working.is_some_and(|w| !w.contains(&h)) {
+            self.outside += 1;
+        } else if d.layer(&e.common.layer).is_some_and(|l| l.locked) {
+            self.locked += 1;
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// `{changed, locked, ignored}`, and a message saying how many were left out when any were.
+    fn result(&self, changed: usize, ignored: &[&str]) -> Value {
+        let mut r = json!({ "changed": changed, "ignored": ignored });
+        self.add_to(&mut r, changed);
+        r
+    }
+
+    /// Adds `locked` (how many objects were left out) to the result `r` of a command that changed
+    /// `changed` objects, and a `message` saying so when any were.
+    pub(in crate::cmd) fn add_to(&self, r: &mut Value, changed: usize) {
+        let mut notes = Vec::new();
+        match self.locked {
+            0 => {}
+            1 => notes.push("1 object was on a locked layer.".to_string()),
+            n => notes.push(format!("{n} objects were on a locked layer.")),
+        }
+        match self.outside {
+            0 => {}
+            1 => notes.push("1 object was not in the working set.".to_string()),
+            n => notes.push(format!("{n} objects were not in the working set.")),
+        }
+        if changed == 0 && !notes.is_empty() {
+            notes.push("Nothing was changed.".to_string());
+        }
+        let Some(o) = r.as_object_mut() else { return };
+        o.insert("locked".into(), json!(self.locked + self.outside));
+        if !notes.is_empty() {
+            o.insert("message".into(), json!(notes.join(" ")));
+        }
+    }
+}
+
+/// The working set while a reference is edited in place, once: `RefEdit::is_working` searches a
+/// list.
+fn working_set(d: &Drawing) -> Option<std::collections::HashSet<Handle>> {
+    d.refedit.as_ref().map(|r| r.items.iter().map(|i| i.copy).collect())
+}
+
+pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
+    let hs = targets(s, p)?;
+    if hs.is_empty() {
+        return Err(bad("properties.set", "nothing selected"));
+    }
+    // Every check reads the drawing first: a refused call leaves no empty undo step.
+    let d = s.doc()?;
+    // `scale` is a viewport's only when the call names viewports alone, the selection
+    // `properties.describe` gives the row: beside any other object, even one left out below,
+    // it keeps the meaning it has for an insert or a hatch.
+    let viewports_only = hs.iter().all(|h| matches!(d.entity(*h).map(|e| &e.kind), Some(EntityKind::Viewport(_))));
+    let (hs, left_out) = LeftOut::split(s, hs)?;
+    let color = p.get("color").map(|c| parse_color(c).ok_or_else(|| bad("properties.set", "bad colour"))).transpose()?;
+    let transparency = p
+        .get("transparency")
+        .map(|v| parse_transparency(v).ok_or_else(|| bad("properties.set", "transparency must be ByLayer, ByBlock or a percentage from 0 to 90")))
+        .transpose()?;
+    let thickness = p
+        .get("thickness")
+        .map(|v| v.as_f64().filter(|x| x.is_finite()).ok_or_else(|| bad("properties.set", "thickness must be a finite number")))
+        .transpose()?;
+    let lineweight =
+        p.get("lineweight").map(|v| crate::cmd::layer::parse_lw(v).ok_or_else(|| bad("properties.set", "bad lineweight"))).transpose()?;
+    // An explicit object linetype must be ByLayer, ByBlock or a loaded definition (as `linetype current` requires).
+    let linetype = str_param(p, "linetype")
+        .map(|n| {
+            if n.eq_ignore_ascii_case("ByLayer") || n.eq_ignore_ascii_case("ByBlock") {
+                Ok(n.to_string())
+            } else {
+                d.linetype(n).map(|t| t.name.clone()).ok_or_else(|| bad("properties.set", format!("linetype `{n}` is not loaded")))
+            }
+        })
+        .transpose()?;
+    let dim_style = str_param(p, "dimStyle")
+        .map(|n| d.dim_style(n).map(|st| st.name.clone()).ok_or_else(|| bad("properties.set", format!("dimension style `{n}` not found"))))
+        .transpose()?;
+    let text_style = str_param(p, "style")
+        .map(|n| d.text_style(n).map(|st| st.name.clone()).ok_or_else(|| bad("properties.set", format!("text style `{n}` not found"))))
+        .transpose()?;
+    let dim_vars = DimVars::new(d, p)?;
+    // xdata is checked before anything changes (`ensure_layer` below adds a layer the drawing
+    // keeps even when the command then fails): no object may end up with more xdata than a
+    // file holds for one.
+    let xd = p.get("xdata").filter(|v| !v.is_null()).map(super::xdata::xdata_from_json).transpose().map_err(|m| bad("properties.set", m))?;
+    if let Some(changes) = &xd {
+        for h in &hs {
+            let Some(e) = d.entity(*h) else { continue };
+            // A dimension's `ACAD` run is written from its overrides (textHeight, arrowSize…) and
+            // read back into them: raw groups under that name would be lost on save.
+            if let Some((app, _)) = changes.iter().find(|(app, _)| cadcraft_doc::is_model_xdata_app(app, &e.kind)) {
+                return Err(bad(
+                    "properties.set",
+                    format!(
+                        "{}: xdata application {app} of a {} is written from its own properties and can't be set as raw data",
+                        h.hex(),
+                        e.kind.dxf_name()
+                    ),
+                ));
+            }
+            // On a leader that holds for the DSTYLE list of its `ACAD` run (its overrides); the
+            // rest of the run is kept raw and may be set.
+            if let Some((app, _)) =
+                changes.iter().find(|(app, groups)| cadcraft_doc::is_model_xdata(app, groups.as_deref().unwrap_or_default(), &e.kind))
+            {
+                return Err(bad(
+                    "properties.set",
+                    format!(
+                        "{}: the DSTYLE list in xdata application {app} of a {} holds its dimension-style overrides, written from its own properties, and can't be set as raw data",
+                        h.hex(),
+                        e.kind.dxf_name()
+                    ),
+                ));
+            }
+            let mut after = e.common.xdata.clone();
+            super::xdata::apply(&mut after, changes);
+            if after.len() > cadcraft_doc::MAX_XDATA_GROUPS {
+                return Err(bad("properties.set", format!("{}: xdata would exceed {} groups", h.hex(), cadcraft_doc::MAX_XDATA_GROUPS)));
+            }
+        }
+    }
+    // A multileader's landing length; zero is no landing (#3134).
+    if let Some(v) = p.get("dogleg").filter(|v| !v.is_null())
+        && !v.as_f64().is_some_and(|x| x.is_finite() && x >= 0.0)
+    {
+        return Err(bad("properties.set", "`dogleg` must be zero or a positive number"));
+    }
+    // A viewport scale goes to every viewport of the call or to none: a locked one keeps its
+    // scale, as `viewport.set` has it, unless the call unlocks it, and one that `mspace` can't
+    // enter, or whose view at that scale it can't enter or whose scale would then be none to
+    // show, can't take it. A call that asks only for a scale that is none is refused: it would
+    // change nothing and still take an undo step. With another key, the key is reported as
+    // ignored.
+    let viewports: Vec<(Handle, &Viewport)> = hs
+        .iter()
+        .filter_map(|h| match d.entity(*h).map(|e| &e.kind) {
+            Some(EntityKind::Viewport(v)) if viewports_only && !v.is_sheet() => Some((*h, v)),
+            _ => None,
+        })
+        .collect();
+    let only_scale = p.as_object().is_some_and(|o| o.keys().all(|k| matches!(k.as_str(), "handles" | "handle" | "scale")));
+    let viewport_scale = match p.get("scale").filter(|v| !v.is_null() && !viewports.is_empty()) {
+        Some(v) => match parse_scale(v) {
+            None if only_scale => return Err(bad("properties.set", "a viewport scale is a positive number or a ratio such as 1:50")),
+            scale => scale,
+        },
+        None => None,
+    };
+    if let Some(scale) = viewport_scale {
+        let unlocks = p.get("locked").and_then(Value::as_bool) == Some(false);
+        for (h, v) in &viewports {
+            if v.locked && !unlocks {
+                return Err(bad("properties.set", format!("viewport {} is locked", h.hex())));
+            }
+            let taken = |vh: f64| vh > MIN_VIEW && (v.height / vh).is_normal();
+            if v.height <= MIN_VIEW || !view_height_at(v, scale).is_some_and(taken) {
+                return Err(bad("properties.set", format!("viewport {} can't show the model at that scale", h.hex())));
+            }
+        }
+    }
+    let hatch_lines = str_param(p, "pattern").and_then(|n| crate::cmd::hatch::drawing_lines(d, n.trim()));
+    // A pattern must be one each hatch can take, as HATCHEDIT refuses others.
+    if let Some(v) = str_param(p, "pattern").filter(|v| !v.trim().is_empty())
+        && hatch_lines.is_none()
+        && hs.iter().any(|h| matches!(d.entity(*h).map(|e| &e.kind), Some(EntityKind::Hatch(x)) if !crate::cmd::hatch::takes_pattern(x, v)))
+    {
+        return Err(bad("properties.set", format!("unknown pattern {}", v.trim().to_ascii_uppercase())));
+    }
+    if hs.is_empty() {
+        // Every object was left out: the drawing stays as it was, with no undo step.
+        return Ok(left_out.result(0, &[]));
+    }
+    let prep = Prepared::new(d, p, &hs);
+    let anno_scale = d.current_anno_scale();
+    let c = Call {
+        hatch_lines,
+        p,
+        color,
+        transparency,
+        thickness,
+        lineweight,
+        linetype,
+        dim_style,
+        text_style,
+        dim_vars,
+        prep,
+        anno_scale,
+        viewport_scale,
+    };
+    // A failed call changes nothing (a command's error doesn't undo what it did), so the drawing
+    // is taken for writing, and the layer made, only after every check.
+    let d = s.doc_mut()?;
+    if let Some(l) = str_param(p, "layer") {
+        d.ensure_layer(l);
+    }
+    let mut used = Used::new();
+    // An object counts as changed when it took one of the keys: one that took none (a key no
+    // object of its kind has, or an unusable value) is not reported as changed (#3729).
+    let mut changed = 0;
+    for h in &hs {
+        let h = *h;
+        let mut taken = Used::new();
+        let took = &mut taken;
+        d.modify_entity(h, |e| {
+            common(e, &c, took);
+            match &mut e.kind {
+                EntityKind::Line(l) => line(l, &c, took),
+                EntityKind::Circle(ci) => circle(ci, &c, took),
+                EntityKind::Arc(a) => arc(a, &c, took),
+                EntityKind::Text(t) => {
+                    text(t, &c, h, took);
+                    text_position(t, &c, took);
+                }
+                EntityKind::MText(t) => mtext(t, &c, took),
+                EntityKind::MLeader(m) => mleader(m, &c, h, took),
+                EntityKind::LwPolyline(pl) => {
+                    if let Some(x) = c.num("width").filter(|x| *x >= 0.0) {
+                        pl.const_width = x;
+                        took.insert("width");
+                    }
+                    if let Some(closed) = p.get("closed").and_then(Value::as_bool) {
+                        pl.closed = closed;
+                        took.insert("closed");
+                    }
+                }
+                EntityKind::Insert(i) => insert(i, &c, took),
+                EntityKind::Dimension(dm) => dimension(dm, &c, h, took),
+                EntityKind::Hatch(ha) => hatch(ha, &c, took),
+                EntityKind::Viewport(v) => viewport(v, &c, took),
+                _ => {}
+            }
+            if let Some(changes) = &xd {
+                super::xdata::apply(&mut e.common.xdata, changes);
+                took.insert("xdata");
+            }
+        })?;
+        changed += usize::from(!taken.is_empty());
+        used.extend(taken);
+    }
+    let ignored: Vec<&str> = p
+        .as_object()
+        .map(|o| o.keys().map(String::as_str).filter(|k| !matches!(*k, "handles" | "handle") && !used.contains(k)).collect())
+        .unwrap_or_default();
+    Ok(left_out.result(changed, &ignored))
+}
+
+/// A layout viewport's lock and scale (paper units per model unit, or a ratio such as "1:50").
+/// The sheet's own viewport has neither.
+fn viewport(v: &mut Viewport, c: &Call<'_>, used: &mut Used<'_>) {
+    if v.is_sheet() {
+        return;
+    }
+    if let Some(locked) = c.p.get("locked").and_then(Value::as_bool) {
+        v.locked = locked;
+        used.insert("locked");
+    }
+    if let Some(vh) = c.viewport_scale.and_then(|scale| view_height_at(v, scale)) {
+        v.view_height = vh;
+        used.insert("scale");
+    }
+}
+
+/// Extents centre of a multileader's block reference, preferring its block geometry alone (as
+/// `mleader_content::apply` centres it) and falling back to the full bounds when geometry is empty.
+fn mleader_block_center(d: &Drawing, b: &Insert) -> Option<Vec2> {
+    let center_of = |ins: Insert| {
+        let probe = Entity { handle: Handle(0), common: Default::default(), kind: EntityKind::Insert(ins) };
+        let bounds = cadcraft_doc::entity_bounds(d, &probe, 0);
+        (!bounds.is_empty()).then(|| bounds.center()).filter(|c| c.is_finite())
+    };
+    if !b.attribs.is_empty() { center_of(Insert { attribs: Vec::new(), ..b.clone() }).or_else(|| center_of(b.clone())) } else { center_of(b.clone()) }
+}
+
+/// X coordinate of the block's attachment anchor: its extents centre or its insertion point,
+/// whichever sits closer to a landing end (the attachment mode is not stored on the multileader).
+fn mleader_block_anchor_x(d: &Drawing, m: &cadcraft_doc::MLeader, b: &Insert) -> f64 {
+    let ins = b.insert.xy();
+    let Some(ctr) = mleader_block_center(d, b) else {
+        return ins.x;
+    };
+    let land = m.landing.xy();
+    let pos = land + Vec2::new(m.dogleg, 0.0);
+    let neg = land + Vec2::new(-m.dogleg, 0.0);
+    let end_dist = |pt: Vec2| pt.dist(pos).min(pt.dist(neg));
+    let d_ins = end_dist(ins);
+    let d_ctr = end_dist(ctr);
+    if d_ctr + 1e-9 < d_ins {
+        return ctr.x;
+    }
+    if d_ins + 1e-9 < d_ctr {
+        return ins.x;
+    }
+    // Tie (e.g. a symmetric block, or one whose insertion point and centre land on opposite
+    // dogleg ends): prefer whichever sits closer to the leader-inferred landing end.
+    let leader_end = if m.leaders.first().and_then(|l| l.first()).is_some_and(|a| a.x > land.x) { neg } else { pos };
+    if ctr.dist(leader_end) + 1e-9 < ins.dist(leader_end) { ctr.x } else { ins.x }
+}
+
+/// Side the multileader's landing runs toward (`+1.0` or `-1.0`): the side of the landing that
+/// `content_x` lies on, falling back to the leader direction when it sits on the landing. For text
+/// this is the side `draw_mleader` draws; for a block the caller passes its attachment anchor X,
+/// which can differ from the insertion X `draw_mleader` uses.
+fn dogleg_dir(m: &cadcraft_doc::MLeader, content_x: f64) -> f64 {
+    let dx = content_x - m.landing.x;
+    let left = dx < -1e-12 || (dx <= 1e-12 && m.leaders.first().and_then(|l| l.first()).is_some_and(|a| a.x > m.landing.x));
+    if left { -1.0 } else { 1.0 }
+}
+
+/// A multileader's landing (dogleg) length and arrowhead size (#3134), zero for none, and its
+/// text: its contents (#1081) and height.
+fn mleader<'c>(m: &mut cadcraft_doc::MLeader, c: &'c Call<'_>, h: Handle, used: &mut Used<'c>) {
+    // The attached text and block move with the landing's end. A length whose move would overflow
+    // is not applied, so it is reported as ignored rather than leaving the content behind.
+    // A stored length that is not finite gives no delta to move by: the content stays put.
+    if let Some(x) = c.num("dogleg").filter(|x| *x >= 0.0) {
+        let delta = x - m.dogleg;
+        let moves = delta.is_finite() && delta != 0.0;
+        let text_x = m.text.as_ref().filter(|_| moves).map(|t| t.insert.x + delta * dogleg_dir(m, t.insert.x));
+        let block_shift = m.block.as_ref().filter(|_| moves && !m.leaders.is_empty()).map(|b| {
+            let anchor_x = c.prep.mleader_block_x.get(&h).copied().unwrap_or(b.insert.x);
+            (b.insert.x, delta * dogleg_dir(m, anchor_x))
+        });
+        if text_x.is_none_or(f64::is_finite) && block_shift.is_none_or(|(bx, shift)| (bx + shift).is_finite()) {
+            if let (Some(t), Some(tx)) = (&mut m.text, text_x) {
+                t.insert.x = tx;
+            }
+            if let (Some(b), Some((_, shift))) = (&mut m.block, block_shift) {
+                let mut k = EntityKind::Insert(b.clone());
+                k.transform(&cadcraft_geom::Mat3::translate(Vec2::new(shift, 0.0)));
+                if let EntityKind::Insert(nb) = k {
+                    *b = nb;
+                }
+            }
+            m.dogleg = x;
+            used.insert("dogleg");
+        }
+    }
+    if let Some(x) = c.num("arrowSize").filter(|x| *x >= 0.0) {
+        m.arrow_size = x;
+        used.insert("arrowSize");
+    }
+    let Some(t) = &mut m.text else { return };
+    if let Some(v) = str_param(c.p, "text") {
+        t.contents = v.replace('\n', "\\P");
+        used.insert("text");
+    }
+    if let Some(x) = c.num("height").filter(|x| *x > 0.0) {
+        t.height = x;
+        used.insert("height");
+    }
+}
+
+/// The properties every object has: annotative, layer, color, linetype, lineweight, linetype
+/// scale, transparency, thickness and visibility.
+fn common<'c>(e: &mut Entity, c: &'c Call<'_>, used: &mut Used<'c>) {
+    let p = c.p;
+    // Annotative: Yes supports the current annotation scale; No drops every scale.
+    if let Some(a) = p.get("annotative").and_then(Value::as_bool)
+        && cadcraft_doc::can_be_annotative(&e.kind)
+    {
+        cadcraft_doc::set_annotative(e, a, &c.anno_scale);
+        if let EntityKind::Dimension(dm) = &mut e.kind {
+            dm.block = None;
+        }
+        used.insert("annotative");
+    }
+    if let Some(l) = str_param(p, "layer") {
+        e.common.layer = l.to_string();
+        used.insert("layer");
+    }
+    if let Some(color) = c.color {
+        e.common.color = color;
+        used.insert("color");
+    }
+    if let Some(lt) = &c.linetype {
+        e.common.linetype.clone_from(lt);
+        used.insert("linetype");
+    }
+    if let Some(w) = c.lineweight {
+        e.common.lineweight = w;
+        used.insert("lineweight");
+    }
+    if let Some(x) = p.get("ltscale").and_then(Value::as_f64).filter(|x| *x > 0.0 && x.is_finite()) {
+        e.common.ltscale = x;
+        used.insert("ltscale");
+    }
+    if let Some(t) = c.transparency {
+        e.common.transparency = t;
+        used.insert("transparency");
+    }
+    if let Some(th) = c.thickness {
+        e.common.thickness = th;
+        used.insert("thickness");
+    }
+    if let Some(v) = p.get("visible").and_then(Value::as_bool) {
+        e.common.visible = v;
+        used.insert("visible");
+    }
+}
+
+fn line(l: &mut Line, c: &Call<'_>, used: &mut Used<'_>) {
+    if let Some(v) = c.p.get("start")
+        && set_xy(&mut l.a, v)
+    {
+        used.insert("start");
+    }
+    if let Some(v) = c.p.get("end")
+        && set_xy(&mut l.b, v)
+    {
+        used.insert("end");
+    }
+    // Length / angle keep the start point and move the end point.
+    let (a, b) = (l.a.xy(), l.b.xy());
+    let length = c.num("length").filter(|x| *x > 0.0 && *x < 1e15);
+    let len = length.unwrap_or_else(|| a.dist(b));
+    let ang = c.num("angle").map(f64::to_radians).unwrap_or_else(|| a.angle_to(b));
+    if length.is_some() || c.num("angle").is_some() {
+        let e = Vec2::polar(a, len, ang);
+        if e.is_finite() {
+            l.b.x = e.x;
+            l.b.y = e.y;
+            if length.is_some() {
+                used.insert("length");
+            }
+            if c.num("angle").is_some() {
+                used.insert("angle");
+            }
+        }
+    }
+}
+
+fn circle(ci: &mut Circle, c: &Call<'_>, used: &mut Used<'_>) {
+    if let Some(v) = c.p.get("center")
+        && set_xy(&mut ci.center, v)
+    {
+        used.insert("center");
+    }
+    if let Some(r) = c.num("radius").filter(|r| *r > 0.0) {
+        ci.radius = r;
+        used.insert("radius");
+    }
+    if let Some(dm) = c.num("diameter").filter(|r| *r > 0.0) {
+        ci.radius = dm / 2.0;
+        used.insert("diameter");
+    }
+    if let Some(cf) = c.num("circumference").filter(|x| *x > 0.0) {
+        ci.radius = cf / cadcraft_geom::TAU;
+        used.insert("circumference");
+    }
+    if let Some(a) = c.num("area").filter(|x| *x > 0.0) {
+        ci.radius = (a / cadcraft_geom::PI).sqrt();
+        used.insert("area");
+    }
+}
+
+fn arc(a: &mut Arc, c: &Call<'_>, used: &mut Used<'_>) {
+    if let Some(v) = c.p.get("center")
+        && set_xy(&mut a.center, v)
+    {
+        used.insert("center");
+    }
+    if let Some(r) = c.num("radius").filter(|r| *r > 0.0) {
+        a.radius = r;
+        used.insert("radius");
+    }
+    if let Some(x) = c.num("startAngle") {
+        a.start = cadcraft_geom::norm_angle(x.to_radians());
+        used.insert("startAngle");
+    }
+    if let Some(x) = c.num("endAngle") {
+        a.end = cadcraft_geom::norm_angle(x.to_radians());
+        used.insert("endAngle");
+    }
+}
+
+/// TEXT's contents, style, size, angles and justification.
+fn text(t: &mut Text, c: &Call<'_>, h: Handle, used: &mut Used<'_>) {
+    let p = c.p;
+    if let Some(v) = str_param(p, "text") {
+        // set_value spends a justified text's insertion point to its alignment
+        // point, the writer's signal to recompute the baseline on save. UCS
+        // Object reads that spent state back as the computed baseline (in
+        // cmd::ucs), so the spent point is left as it is.
+        crate::cmd::blocks::attedit::set_value(t, v.to_string());
+        used.insert("text");
+    }
+    if let Some(st) = &c.text_style {
+        // Only an actual change spends the baseline (as set_value does): a
+        // no-op edit keeps the stored point the writer would otherwise
+        // recompute with a substituted font. Style names compare
+        // case-insensitively (the table's "Standard" is an imported
+        // text's "standard"); on a match the stored spelling stays.
+        if !st.eq_ignore_ascii_case(&t.style) {
+            t.style.clone_from(st);
+            crate::cmd::blocks::attedit::spend_baseline(t);
+        }
+        used.insert("style");
+    }
+    if let Some(x) = c.num("height").filter(|x| *x > 0.0) {
+        if x != t.height {
+            t.height = x;
+            crate::cmd::blocks::attedit::spend_baseline(t);
+        }
+        used.insert("height");
+    }
+    if let Some(x) = c.num("rotation") {
+        t.rotation = x.to_radians();
+        // Aligned and fit text run along their baseline's two ends: it turns too.
+        if matches!(t.halign, HAlign::Aligned | HAlign::Fit)
+            && let Some(end) = t.align_pt
+        {
+            let e = Vec2::polar(t.insert.xy(), t.insert.xy().dist(end.xy()), t.rotation);
+            t.align_pt = Some(Vec3::new(e.x, e.y, end.z));
+        }
+        used.insert("rotation");
+    }
+    if let Some(x) = c.num("widthFactor").filter(|x| *x > 0.0) {
+        if x != t.width_factor {
+            t.width_factor = x;
+            crate::cmd::blocks::attedit::spend_baseline(t);
+        }
+        used.insert("widthFactor");
+    }
+    if let Some(x) = c.num("oblique").filter(|x| x.abs() <= 85.0) {
+        t.oblique = x.to_radians();
+        used.insert("oblique");
+    }
+    if let Some(b) = p.get("backwards").and_then(Value::as_bool) {
+        t.backwards = b;
+        used.insert("backwards");
+    }
+    if let Some(b) = p.get("upsideDown").and_then(Value::as_bool) {
+        t.upside_down = b;
+        used.insert("upsideDown");
+    }
+    if let Some((ha, va)) = str_param(p, "justify").and_then(crate::cmd::draw::justify) {
+        set_justify(t, ha, va, c.prep.ends.get(&h).copied());
+        used.insert("justify");
+    }
+}
+
+/// Where TEXT is: its position (the point it's placed by), and an aligned or fit text's second
+/// point.
+fn text_position(t: &mut Text, c: &Call<'_>, used: &mut Used<'_>) {
+    // The position is the point the text is placed by: moving it moves the text.
+    if let Some(to) = c.p.get("position").and_then(point_value) {
+        shift(t, to - t.justify_point());
+        used.insert("position");
+    }
+    let (x, y) = (c.num("positionX"), c.num("positionY"));
+    if x.is_some() || y.is_some() {
+        let at = t.justify_point();
+        shift(t, Vec2::new(x.unwrap_or(at.x), y.unwrap_or(at.y)) - at);
+        used.extend(["positionX", "positionY"].into_iter().filter(|k| c.num(k).is_some()));
+    }
+    if let Some(z) = c.num("positionZ") {
+        t.insert.z = z;
+        if let Some(a) = &mut t.align_pt {
+            a.z = z;
+        }
+        used.insert("positionZ");
+    }
+    // Aligned and fit text: the second point alone (the text refits between them).
+    if matches!(t.halign, HAlign::Aligned | HAlign::Fit)
+        && let Some(a) = &mut t.align_pt
+    {
+        if let Some(x) = c.num("alignmentX") {
+            a.x = x;
+            used.insert("alignmentX");
+        }
+        if let Some(y) = c.num("alignmentY") {
+            a.y = y;
+            used.insert("alignmentY");
+        }
+    }
+}
+
+fn mtext(t: &mut MText, c: &Call<'_>, used: &mut Used<'_>) {
+    let p = c.p;
+    if let Some(v) = str_param(p, "text") {
+        t.contents = v.replace('\n', "\\P");
+        used.insert("text");
+    }
+    if let Some(st) = &c.text_style {
+        t.style.clone_from(st);
+        used.insert("style");
+    }
+    if let Some(x) = c.num("height").filter(|x| *x > 0.0) {
+        t.height = x;
+        used.insert("height");
+    }
+    if let Some(x) = c.num("width").filter(|x| *x >= 0.0) {
+        t.width = x;
+        used.insert("width");
+    }
+    if let Some(x) = c.num("rotation") {
+        t.rotation = x.to_radians();
+        used.insert("rotation");
+    }
+    // The attachment point stays where it is; the text moves around it.
+    if let Some(n) = str_param(p, "justify").and_then(crate::cmd::mtext_opts::attach_code) {
+        t.attach = n;
+        used.insert("justify");
+    }
+    mtext_spacing(t, c, used);
+    if let Some(to) = p.get("position").and_then(point_value) {
+        t.insert.x = to.x;
+        t.insert.y = to.y;
+        used.insert("position");
+    }
+    for (k, slot) in [("positionX", &mut t.insert.x), ("positionY", &mut t.insert.y), ("positionZ", &mut t.insert.z)] {
+        if let Some(v) = c.num(k) {
+            *slot = v;
+            used.insert(k);
+        }
+    }
+}
+
+/// MTEXT's line spacing: a factor, a distance, or its style.
+fn mtext_spacing(t: &mut MText, c: &Call<'_>, used: &mut Used<'_>) {
+    // MTEXT's Line spacing option takes factors from 0.25 to 4.
+    let factor = |f: f64| f.is_finite() && (0.25 - 1e-9..=4.0 + 1e-9).contains(&f);
+    if let Some(x) = c.num("lineSpacing").filter(|x| factor(*x)) {
+        t.line_spacing = x;
+        used.insert("lineSpacing");
+    }
+    if let Some(f) = c.num("lineSpacingDistance").map(|x| x / (t.height * LINE_PITCH)).filter(|f| factor(*f)) {
+        t.line_spacing = f;
+        used.insert("lineSpacingDistance");
+    }
+    // "atLeast", "At least", "exactly"…
+    let spacing = str_param(c.p, "lineSpacingStyle").map(|v| v.chars().filter(char::is_ascii_alphabetic).collect::<String>().to_ascii_lowercase());
+    if let Some(exact) = match spacing.as_deref() {
+        Some("atleast") => Some(false),
+        Some("exactly") => Some(true),
+        _ => None,
+    } {
+        t.line_spacing_exact = exact;
+        used.insert("lineSpacingStyle");
+    }
+}
+
+fn insert(i: &mut Insert, c: &Call<'_>, used: &mut Used<'_>) {
+    if let Some(x) = c.num("rotation") {
+        let turn = x.to_radians() - i.rotation;
+        i.rotation = x.to_radians();
+        // The attached text turns with the reference, around its insertion point (as ROTATE does).
+        let base = i.insert.xy();
+        for a in &mut i.attribs {
+            let t = &mut a.text;
+            for q in std::iter::once(&mut t.insert).chain(t.align_pt.as_mut()) {
+                let r = q.xy().rotate_about(base, turn);
+                q.x = r.x;
+                q.y = r.y;
+            }
+            t.rotation = cadcraft_geom::norm_angle(t.rotation + turn);
+            if let Some(ml) = &mut a.multiline {
+                let r = ml.mtext.insert.xy().rotate_about(base, turn);
+                ml.mtext.insert.x = r.x;
+                ml.mtext.insert.y = r.y;
+                ml.mtext.rotation = cadcraft_geom::norm_angle(ml.mtext.rotation + turn);
+            }
+        }
+        used.insert("rotation");
+    }
+    if let Some(x) = c.num("scale").filter(|x| *x != 0.0) {
+        // A new positive scale carries the attached attribute text with it, like SCALE about the insertion point.
+        if x > 0.0 && i.scale.x > 0.0 {
+            let m = cadcraft_geom::Mat3::scale_about(i.insert.xy(), x / i.scale.x);
+            for a in &mut i.attribs {
+                let mut k = EntityKind::Text(a.text.clone());
+                k.transform(&m);
+                if let EntityKind::Text(t) = k {
+                    a.text = t;
+                }
+                a.transform_multiline(&m);
+            }
+        }
+        i.scale = Vec3::new(x, x, x);
+        used.insert("scale");
+    }
+}
+
+fn dimension<'c>(dm: &mut Dimension, c: &'c Call<'_>, h: Handle, used: &mut Used<'c>) {
+    let p = c.p;
+    let before = dm.clone();
+    if let Some(v) = str_param(p, "textOverride") {
+        dm.text = v.to_string();
+        used.insert("textOverride");
+    }
+    if let Some(st) = &c.dim_style {
+        dm.style.clone_from(st);
+        used.insert("dimStyle");
+    }
+    // Overrides: clear first, then set (as DIMOVERRIDE does).
+    if p.get("clearOverrides").and_then(Value::as_bool) == Some(true) {
+        dm.overrides.clear();
+        used.insert("clearOverrides");
+    }
+    if let Some(names) = p.get("clear").and_then(Value::as_array) {
+        // Prefix and suffix rows reset DIMPOST (DIMAPOST), the variable they're halves of.
+        let field = |n: &str| match n {
+            "prefix" | "suffix" => Some("post"),
+            "altPrefix" | "altSuffix" => Some("altPost"),
+            n => DimStyle::field_name(n),
+        };
+        for f in names.iter().filter_map(Value::as_str).filter_map(field) {
+            dm.overrides.retain(|k, _| DimStyle::field_name(k) != Some(f));
+            if f == "textInside" {
+                crate::cmd::annotate::forget_text_inside(dm);
+            }
+        }
+        used.insert("clear");
+    }
+    for (f, v) in &c.dim_vars.fields {
+        set_override(dm, f, v.clone());
+    }
+    used.extend(c.dim_vars.keys.iter().map(String::as_str));
+    if let Some(x) = c.num("textRotation") {
+        dm.text_rotation = x.to_radians();
+        used.insert("textRotation");
+    }
+    let (x, y) = (c.num("textPositionX"), c.num("textPositionY"));
+    if x.is_some() || y.is_some() {
+        let at = c.prep.text_pos.get(&h).copied().unwrap_or_else(|| dm.text_mid.xy());
+        dm.text_mid.x = x.unwrap_or(at.x);
+        dm.text_mid.y = y.unwrap_or(at.y);
+        dm.user_text_pos = true;
+        used.extend(["textPositionX", "textPositionY"].into_iter().filter(|k| c.num(k).is_some()));
+    }
+    dimension_posts(dm, c, used);
+    // The geometry block read from a file no longer matches: draw and save it anew.
+    if *dm != before {
+        dm.block = None;
+    }
+}
+
+/// A dimension's prefix and suffix edits, which go into the DIMPOST and DIMAPOST templates it
+/// draws with after the call's other edits (its style, cleared and new overrides).
+fn dimension_posts(dm: &mut Dimension, c: &Call<'_>, used: &mut Used<'_>) {
+    let Some(styles) = &c.prep.posts else { return };
+    let (post, alt) = styles.get(&dm.style.to_ascii_lowercase()).cloned().unwrap_or_default();
+    let st = DimStyle { post, alt_post: alt, ..DimStyle::default() }.with_overrides(&dm.overrides);
+    for (field, template, keys) in [("post", &st.post, ["prefix", "suffix"]), ("altPost", &st.alt_post, ["altPrefix", "altSuffix"])] {
+        let (pre, suf) = (str_param(c.p, keys[0]), str_param(c.p, keys[1]));
+        if pre.is_some() || suf.is_some() {
+            let (pre0, suf0) = split_post(template);
+            set_override(dm, field, json!(join_post(pre.unwrap_or(&pre0), suf.unwrap_or(&suf0))));
+            used.extend(keys.into_iter().filter(|k| str_param(c.p, k).is_some()));
+        }
+    }
+}
+
+fn hatch(ha: &mut Hatch, c: &Call<'_>, used: &mut Used<'_>) {
+    // HATCHEDIT's pattern edit (a blank name changes nothing, so it's ignored).
+    if let Some(v) = str_param(c.p, "pattern")
+        && crate::cmd::hatch::set_pattern(ha, v, c.hatch_lines.as_deref())
+    {
+        used.insert("pattern");
+    }
+    if let Some(x) = c.num("scale").filter(|x| *x > 0.0) {
+        ha.scale = x;
+        used.insert("scale");
+    }
+    if let Some(x) = c.num("angle") {
+        ha.angle = x.to_radians();
+        used.insert("angle");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The hatch of a drawing, by handle.
+    fn hatch_of(s: &Session, h: Handle) -> Hatch {
+        match &s.doc().unwrap().entity(h).unwrap().kind {
+            EntityKind::Hatch(ha) => ha.clone(),
+            other => panic!("{h:?} is a {}", other.type_name()),
+        }
+    }
+
+    #[test]
+    fn setting_the_same_pattern_keeps_the_lines_the_hatch_carries() {
+        // The loaded patterns are session-wide: HATCH.PATTERNS can clear them, and a drawing
+        // reopened without its .pat file leaves the hatch's own families as the only copy.
+        // Setting the name the hatch already carries must keep them (#1232).
+        let mut s = Session::new();
+        let kind = EntityKind::Hatch(
+            serde_json::from_value(json!({
+                "pattern": "MYGRID",
+                "solid": false,
+                "loops": [],
+                "patternLines": [{"angle": 0.0, "origin": [0.0, 0.0], "delta": [0.0, 0.5], "dashes": []}],
+            }))
+            .unwrap(),
+        );
+        let h = s.add_entity(kind).unwrap();
+        s.execute("properties.set", &json!({ "handles": [h.hex()], "pattern": "mygrid" })).unwrap();
+        let ha = hatch_of(&s, h);
+        assert_eq!(ha.pattern, "MYGRID");
+        assert_eq!(ha.pattern_lines.len(), 1, "the definition the hatch carries was dropped");
+        // A library pattern is drawn from the library: it has no lines of its own.
+        s.execute("properties.set", &json!({ "handles": [h.hex()], "pattern": "ANSI31" })).unwrap();
+        assert!(hatch_of(&s, h).pattern_lines.is_empty());
+    }
+}

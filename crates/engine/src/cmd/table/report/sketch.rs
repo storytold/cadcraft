@@ -118,6 +118,8 @@ impl Sketch {
                 style: style.to_string(),
                 halign: h,
                 valign: v,
+                backwards: false,
+                upside_down: false,
             })
         };
         // The wire and its lengths.

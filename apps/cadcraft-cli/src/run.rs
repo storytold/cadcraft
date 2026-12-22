@@ -1,10 +1,11 @@
-use super::args::{CmdStep, Drawing, RunArgs, Step};
-use super::error::Result;
+use super::args::{Background, CmdStep, Drawing, RunArgs, Step};
+use super::error::{CliError, Result};
 use super::open;
-use super::output::{Streams, export, export_framed, export_window, model_views};
+use super::output::{Streams, empty_model_layouts_message, export, export_framed, export_window, model_views, undrawn_message};
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::Handle;
 use serde_json::Value;
+use std::path::{Path, PathBuf};
 
 /// A `--cmd` parameter value of exactly `{last}` is filled in with the last object handle an
 /// earlier `--cmd` in the same run returned: `mview` answers `{"viewports":["100"]}`, so
@@ -19,6 +20,10 @@ pub(crate) enum RunError {
     ReadScript { path: std::path::PathBuf, source: std::io::Error },
     #[error("--cmd {id}: {source}")]
     CmdLast { id: String, source: NoLastHandle },
+    #[error("--commands {}: {source}", .path.display())]
+    ReadCommands { path: PathBuf, source: std::io::Error },
+    #[error("--commands {}: {message}", .path.display())]
+    Commands { path: PathBuf, message: String },
 }
 
 /// A `{last}` placeholder with no handle to fill in.
@@ -148,13 +153,93 @@ pub(crate) fn fill_last(p: &Value, h: Option<Handle>) -> Result<Value, NoLastHan
 }
 
 /// A step ready to run: script text, or a command.
-enum Ready<'a> {
+enum Ready {
     Script(String),
-    Cmd(&'a CmdStep),
+    Cmd(CmdStep),
+}
+
+/// Maximum `--commands` file size read into memory (16 MiB, matching `roundtrip::baseline::MAX_BYTES`).
+pub(crate) const MAX_COMMANDS_FILE_BYTES: usize = 16 << 20;
+
+/// Why the bytes of a `--commands` file are not text.
+#[derive(Debug, thiserror::Error)]
+enum CommandsTextError {
+    #[error("the file is not valid UTF-16")]
+    Utf16,
+    #[error("the file is not valid UTF-8 (or UTF-16 with a byte-order mark)")]
+    Utf8,
+}
+
+/// The text of a `--commands` file: UTF-8 (a leading BOM is dropped), or UTF-16 when it starts with
+/// a little- or big-endian byte-order mark, the encoding Windows PowerShell 5.1 gives `>` and
+/// `Out-File` by default.
+fn commands_text(bytes: &[u8]) -> Result<std::borrow::Cow<'_, str>, CommandsTextError> {
+    let utf16 = |body: &[u8], unit: fn([u8; 2]) -> u16| {
+        let (pairs, rest) = body.as_chunks::<2>();
+        if !rest.is_empty() {
+            return Err(CommandsTextError::Utf16);
+        }
+        let units: Vec<u16> = pairs.iter().map(|c| unit(*c)).collect();
+        String::from_utf16(&units).map(std::borrow::Cow::Owned).map_err(|_| CommandsTextError::Utf16)
+    };
+    if let Some(body) = bytes.strip_prefix(b"\xFF\xFE") {
+        utf16(body, u16::from_le_bytes)
+    } else if let Some(body) = bytes.strip_prefix(b"\xFE\xFF") {
+        utf16(body, u16::from_be_bytes)
+    } else {
+        let body = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+        std::str::from_utf8(body).map(std::borrow::Cow::Borrowed).map_err(|_| CommandsTextError::Utf8)
+    }
+}
+
+/// Read a `--commands` file: a UTF-8 (optionally BOM-prefixed) or BOM-prefixed UTF-16 JSON array of
+/// `{"command": "...", "params": {...}}` entries. `params` defaults to `{}` when absent; when
+/// present it must be a JSON object. Paths inside `params` are handed to the commands as written,
+/// so they resolve against the current working directory like `--cmd` paths.
+fn load_commands(path: &Path) -> Result<Vec<CmdStep>, RunError> {
+    let error = |message: String| RunError::Commands { path: path.to_path_buf(), message };
+    let bytes = cadcraft_engine::capped_read::read_capped(path, MAX_COMMANDS_FILE_BYTES)
+        .map_err(|source| RunError::ReadCommands { path: path.to_path_buf(), source })?;
+    let value: Value = {
+        let text = commands_text(&bytes).map_err(|e| error(e.to_string()))?;
+        serde_json::from_str(&text).map_err(|e| error(format!("invalid JSON: {e}")))?
+    };
+    drop(bytes);
+    let Value::Array(entries) = value else {
+        return Err(error("expected a JSON array of {\"command\": string, \"params\": object} entries".into()));
+    };
+    let mut out = Vec::with_capacity(entries.len());
+    for (i, entry) in entries.into_iter().enumerate() {
+        let Value::Object(mut obj) = entry else {
+            return Err(error(format!("entry [{i}]: expected a JSON object")));
+        };
+        let Some(Value::String(raw)) = obj.remove("command") else {
+            return Err(error(format!("entry [{i}]: `command` must be a non-empty string")));
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(error(format!("entry [{i}]: `command` must be a non-empty string")));
+        }
+        let id = if trimmed.len() == raw.len() { raw } else { trimmed.to_string() };
+        let params = match obj.remove("params") {
+            None => Value::Object(serde_json::Map::new()),
+            Some(v @ Value::Object(_)) => v,
+            Some(_) => return Err(error(format!("entry [{i}]: `params` must be a JSON object"))),
+        };
+        out.push(CmdStep { id, params });
+    }
+    Ok(out)
 }
 
 pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
+    // Parse and validate --commands before opening any drawing or running any step: a malformed
+    // file or entry is a usage error (exit 2), never a half-run drawing (RFC-0018).
+    let file_steps = match &a.commands {
+        Some(path) => Some(load_commands(path).map_err(|e| CliError::Usage(e.to_string()))?),
+        None => None,
+    };
     let framing = a.framing.framing();
+    let background = a.background.map(Background::svg).unwrap_or_default();
     let (save, export_to) = (a.save.as_deref(), a.export.as_deref());
     let mut s = Session::empty();
     for d in &a.drawings {
@@ -173,8 +258,11 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
         steps.push(match step {
             Step::Script(text) => Ready::Script(text.replace("\\n", "\n")),
             Step::ScriptFile(p) => Ready::Script(std::fs::read_to_string(p).map_err(|source| RunError::ReadScript { path: p.clone(), source })?),
-            Step::Cmd(c) => Ready::Cmd(c),
+            Step::Cmd(c) => Ready::Cmd(c.clone()),
         });
+    }
+    if let Some(commands) = file_steps {
+        steps.extend(commands.into_iter().map(Ready::Cmd));
     }
     if s.docs.is_empty() {
         s.new_drawing(false);
@@ -194,9 +282,10 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
                     last_handle = None;
                 }
             }
-            Ready::Cmd(CmdStep { id, params }) => {
-                let params = fill_last(params, last_handle).map_err(|source| RunError::CmdLast { id: id.clone(), source })?;
-                let r = s.execute(id, &params)?;
+            Ready::Cmd(cmd) => {
+                let CmdStep { id, params } = cmd;
+                let params = fill_last(&params, last_handle).map_err(|source| RunError::CmdLast { id: id.clone(), source })?;
+                let r = s.execute(&id, &params)?;
                 if active_drawing(&s) != drawing {
                     last_handle = None;
                 }
@@ -213,11 +302,22 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
         io.errln(format_args!("{l}"));
     }
     if let Some(p) = save {
-        export(&s, p, io)?;
+        export(&s, p, background, io)?;
     }
     if let Some(p) = export_to {
-        let window = if cadcraft_io::is_image(p) { export_window(&s, framing, Some(&before))? } else { None };
-        export_framed(&s, p, window, io)?;
+        let window = if cadcraft_io::is_image(p) {
+            let window = export_window(&s, framing, Some(&before))?;
+            if let Some(message) = undrawn_message(s.doc()?, &p.to_string_lossy()) {
+                io.errln(format_args!("{message}"));
+            }
+            if let Some(message) = empty_model_layouts_message(s.doc()?, &p.to_string_lossy()) {
+                io.errln(format_args!("{message}"));
+            }
+            window
+        } else {
+            None
+        };
+        export_framed(&s, p, window, background, io)?;
     }
     Ok(())
 }
