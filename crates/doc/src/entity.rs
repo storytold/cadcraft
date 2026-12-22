@@ -404,6 +404,18 @@ impl EntityKind {
                 for p in [&mut d.defpt, &mut d.text_mid, &mut d.p13, &mut d.p14, &mut d.p15, &mut d.p16] {
                     t3(p);
                 }
+                // DIMARC measures counter-clockwise from p13 to p14. Reflecting
+                // reverses that order, even for a dimension with no links.
+                if mirror && matches!(d.kind, DimKind::ArcLength) {
+                    std::mem::swap(&mut d.p13, &mut d.p14);
+                    for link in &mut d.assoc {
+                        match link.point.as_str() {
+                            "p13" => link.point = "p14".into(),
+                            "p14" => link.point = "p13".into(),
+                            _ => {}
+                        }
+                    }
+                }
                 if let DimKind::Linear { rotation } = &mut d.kind {
                     // A mirror reflects the dimension line's direction about the mirror line:
                     // `rot` is twice the mirror line's angle, so `a` lands at `rot - a`.

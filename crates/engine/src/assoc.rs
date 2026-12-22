@@ -428,6 +428,15 @@ pub(crate) fn remeasure(dm: &mut Dimension, d: &Drawing) {
     }
 }
 
+// Mirroring DIMARC alone exchanges its endpoint slots. That isn't a new
+// attachment: leave the reflected points in place until a source moves.
+fn had_attachment(prev: &Dimension, a: &DimAssoc) -> bool {
+    prev.assoc.iter().any(|old| {
+        let exchanged = matches!(prev.kind, DimKind::ArcLength) && matches!((old.point.as_str(), a.point.as_str()), ("p13", "p14") | ("p14", "p13"));
+        (old.point == a.point || exchanged) && old.handle == a.handle && old.snap == a.snap
+    })
+}
+
 /// After a change: update every associative dimension whose objects changed.
 /// Returns the number of dimensions updated.
 pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
@@ -450,7 +459,7 @@ pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
                 let touched = dm.assoc.iter().any(|a| {
                     src_changed(before, d, a.handle)
                         || matches!(a.snap, AssocSnap::Intersection { other } if src_changed(before, d, other))
-                        || prev.is_some_and(|p| !p.assoc.contains(a))
+                        || prev.is_some_and(|p| !had_attachment(p, a))
                 });
                 if !touched {
                     continue;

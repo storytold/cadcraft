@@ -83,6 +83,37 @@ fn dimarc_grip_copy() {
 }
 
 #[test]
+fn dimarc_interactive_grip_mirror() {
+    for sweep in [90_f64, 250.] {
+        for copy in [false, true] {
+            let mut s = Session::new();
+            let (a, d) = on_arc(&mut s, sweep, "dimarc");
+            s.set_selection(vec![a, d]);
+            s.start_grip_edit(&[(a, 0)]).unwrap();
+            for key in ["", "", "", "", "B", "0,0"] {
+                s.cmdline(key).unwrap();
+            }
+            assert!(s.prompt_text().contains("** MIRROR **"));
+            if copy {
+                s.cmdline("C").unwrap();
+            }
+            s.cmdline("0,1").unwrap();
+            if copy {
+                s.cmdline("").unwrap();
+            }
+            assert!(s.running.is_none());
+            let model = &s.doc().unwrap().model;
+            let ma = model.iter().find(|e| matches!(e.kind, EntityKind::Arc(_)) && (e.handle != a) == copy).unwrap().handle;
+            let md = model.iter().find(|e| matches!(e.kind, EntityKind::Dimension(_)) && (e.handle != d) == copy).unwrap().handle;
+            assert!(dimension(&s, md).p14.xy().near(Vec2::new(-10., 0.), 1e-6));
+            linked_length(&s, ma, md, 10. * sweep.to_radians());
+            shift(&mut s, ma);
+            linked_length(&s, ma, md, 10. * sweep.to_radians());
+        }
+    }
+}
+
+#[test]
 fn dimarc_reopen() {
     cadcraft_io::dwg_worker::allow_in_process();
     for sweep in [90_f64, 250.] {
@@ -127,7 +158,15 @@ fn dimension_only(linked: bool, copy: bool) {
             assert!(dm.assoc.is_empty());
         }
         shift(&mut s, a);
-        measured(dimension(&s, md), length);
+        let moved = dimension(&s, md);
+        measured(moved, length);
+        // Only picks still on the unmoved source before MOVE can follow it.
+        if linked {
+            assert!(moved.p15.xy().near(Vec2::new(3., 4.), 1e-6));
+            assert_eq!(moved.assoc.len(), if sweep == 90. { 2 } else { 1 });
+        } else {
+            assert!(moved.assoc.is_empty());
+        }
     }
 }
 
@@ -175,6 +214,18 @@ fn angular_uses_the_placement_point() {
         mirror(&mut s, &[a], false);
         // As on main, (12,12) is now outside the reflected 90 degree sector.
         measured(dimension(&s, d), if sweep == 90. { 270_f64.to_radians() } else { sweep.to_radians() });
+    }
+}
+
+#[test]
+fn angular_between_lines() {
+    for copy in [false, true] {
+        let mut s = Session::new();
+        let mut line = |end| handle(&s.execute("line", &json!({"points":[[0,0],end]})).unwrap()["handles"][0]);
+        let (a, b) = (line([10, 0]), line([10, 10]));
+        let d = handle(&s.execute("dimangular", &json!({"lines":[a.hex(),b.hex()],"at":[6,2]})).unwrap()["handle"]);
+        let out = mirror(&mut s, &[d, a, b], copy);
+        measured(dimension(&s, out[0]), 45_f64.to_radians());
     }
 }
 

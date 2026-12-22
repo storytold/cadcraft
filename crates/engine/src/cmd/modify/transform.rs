@@ -129,7 +129,17 @@ fn mirror_dimension_ends(d: &mut cadcraft_doc::Drawing, mirrored: &[Handle], cop
     }
     // Only copies can reference newly allocated handles. In place, a linked
     // dimension may be outside the selection, even on a different sheet.
-    let linked = |e: &Entity| matches!(&e.kind, EntityKind::Dimension(dm) if dm.assoc.iter().any(|a| reversed.contains(&a.handle) && matches!(a.snap, Start | End)));
+    let selected: std::collections::HashSet<_> = mirrored.iter().copied().collect();
+    let linked = |e: &Entity| {
+        let EntityKind::Dimension(dm) = &e.kind else { return false };
+        // A reflected DIMARC exchanged p13 and p14. If only its arc
+        // moved, keep Start and End in their slots: recompute will put
+        // the new counter-clockwise endpoints there.
+        if matches!(dm.kind, cadcraft_doc::DimKind::ArcLength) && !selected.contains(&e.handle) {
+            return false;
+        }
+        dm.assoc.iter().any(|a| reversed.contains(&a.handle) && matches!(a.snap, Start | End))
+    };
     let dims: Vec<_> = if copy {
         mirrored.iter().copied().filter(|&h| d.entity(h).is_some_and(|e| linked(e))).collect()
     } else {
