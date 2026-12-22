@@ -168,11 +168,26 @@ impl Session {
         }
         if prompt.accept.point {
             self.note_tilted_ucs();
+            // A displacement is typed as the vector, not as a place the UCS origin is added to.
+            if prompt.displacement
+                && self.point_mods.is_empty()
+                && let Some(v) = self.parse_typed_displacement(tt)
+            {
+                let at = self.parse_typed_point3(tt, self.last_point3());
+                self.point_typed = Some((v, at.map_or(v, Vec3::xy)));
+                self.point_z = at.map_or(0.0, |p| p.z);
+                let r = self.input(Input::Point(v));
+                self.point_z = 0.0;
+                self.point_typed = None;
+                return r;
+            }
             if let Some(p) = self.parse_typed_point3(tt, self.last_point3()) {
                 self.last_polar = prompt::parse_polar_text(tt, &self.angle_settings());
                 self.point_z = p.z;
+                self.point_typed = self.parse_typed_displacement(tt).map(|v| (v, p.xy()));
                 let r = self.input(Input::Point(p.xy()));
                 self.point_z = 0.0;
+                self.point_typed = None;
                 return r;
             }
             // Direct distance entry along the tracking path the cursor is on, from the point it
