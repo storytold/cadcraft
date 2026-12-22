@@ -4852,6 +4852,33 @@ fn svg_elliptical_arc_is_flattened_and_reaches_its_end() {
 }
 
 #[test]
+fn svg_closed_path_with_elliptical_arcs_stays_one_polyline() {
+    for path in ["M0 0 L4 0 L4 3 A3 2 0 0 1 0 0 Z", "M0 0 A2 1 0 0 1 4 0 A2 1 0 0 1 0 0 Z"] {
+        let svg = format!("{SVG_PAGE}<path d=\"{path}\"/></svg>");
+        let d = read(svg.as_bytes(), "c.svg").unwrap();
+        assert_eq!(kinds(&d), ["Polyline"], "{path}");
+        let p = first(&d, |k| if let EntityKind::LwPolyline(p) = k { Some(p.clone()) } else { None });
+        assert!(p.closed, "{path}");
+        let last = p.vertices[p.vertices.len() - 1].p;
+        assert!((last - Vec2::new(0.0, 10.0)).len() < 1e-6, "{path} ends at {last:?}");
+    }
+}
+
+#[test]
+fn svg_sheared_arc_chords_stay_within_tolerance() {
+    let svg = format!("{SVG_PAGE}<path transform=\"matrix(1 0 1 1 0 0)\" d=\"M100 0 A100 100 0 0 1 -100 0\"/></svg>");
+    let d = read(svg.as_bytes(), "h.svg").unwrap();
+    let p = first(&d, |k| if let EntityKind::LwPolyline(p) = k { Some(p.clone()) } else { None });
+    let chords = p.vertices.len() - 1;
+    for (k, pair) in p.vertices.windows(2).enumerate() {
+        let t = std::f64::consts::PI * (k as f64 + 0.5) / chords as f64;
+        let on_curve = Vec2::new(100.0 * (t.cos() + t.sin()), 10.0 - 100.0 * t.sin());
+        let chord_mid = Vec2::new((pair[0].p.x + pair[1].p.x) / 2.0, (pair[0].p.y + pair[1].p.y) / 2.0);
+        assert!((chord_mid - on_curve).len() <= 0.05 + 1e-9, "chord {k} strays from the arc");
+    }
+}
+
+#[test]
 fn svg_zero_radius_arc_is_a_line_to_its_end() {
     // SVG 1.1 F.6.2: an arc with rx or ry of 0 is a straight line to its end point.
     let line = read(format!("{SVG_PAGE}<path d=\"M0 0 L10 0 L10 10 Z\"/></svg>").as_bytes(), "line.svg").unwrap();

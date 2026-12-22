@@ -368,12 +368,13 @@ impl Parser {
                             cur_user = *end;
                         }
                     } else if *rx > 0.0 && *ry > 0.0 {
-                        self.flush_run(&mut run, false)?;
                         self.flush_ctrl(&mut ctrl)?;
-                        for p in flatten_arc(&m, cur_user, *end, (*rx, *ry), *rot, *large, *sweep)? {
-                            if run.is_empty() {
-                                run.push(PolyVertex::new(cur));
-                            }
+                        if run.is_empty() {
+                            run.push(PolyVertex::new(cur));
+                        }
+                        // The samples join the current run, so a closed path stays one polyline.
+                        // The first sample repeats the current point.
+                        for p in flatten_arc(&m, cur_user, *end, (*rx, *ry), *rot, *large, *sweep)?.into_iter().skip(1) {
                             run.push(PolyVertex::new(p));
                         }
                         cur = m.apply(*end);
@@ -529,6 +530,13 @@ fn scale_up_radii(p0: Vec2, p1: Vec2, rx: f64, ry: f64, phi: f64) -> (f64, f64) 
     }
 }
 
+/// The most the transform lengthens any direction (its largest singular value).
+fn max_stretch(m: &Mat3) -> f64 {
+    let (ex, ey) = (m.apply_vec(Vec2::new(1.0, 0.0)), m.apply_vec(Vec2::new(0.0, 1.0)));
+    let (a, b, c) = (ex.x * ex.x + ex.y * ex.y, ey.x * ey.x + ey.y * ey.y, ex.x * ey.x + ex.y * ey.y);
+    ((a + b) / 2.0 + ((a - b) / 2.0).hypot(c)).sqrt()
+}
+
 /// Flatten a general elliptical arc (any `rx`/`ry`/rotation) from `p0` to `p1` in user
 /// space, then map every sample through `m`.
 fn flatten_arc(m: &Mat3, p0: Vec2, p1: Vec2, (rx, ry): (f64, f64), rot_deg: f64, large: bool, sweep: bool) -> Result<Vec<Vec2>> {
@@ -537,7 +545,7 @@ fn flatten_arc(m: &Mat3, p0: Vec2, p1: Vec2, (rx, ry): (f64, f64), rot_deg: f64,
         .ok_or_else(|| IoError::Format("SVG: elliptical arc cannot be converted".into()))?;
     let axes = Mat3::rotate(rot_deg.to_radians());
     // The chord tolerance is in drawing units, so size the chords by the radius after the transform.
-    let rmax = rx.max(ry) * m.apply_vec(Vec2::new(1.0, 0.0)).len().max(m.apply_vec(Vec2::new(0.0, 1.0)).len());
+    let rmax = rx.max(ry) * max_stretch(m);
     let tol = 0.05_f64;
     let steps = if rmax > tol {
         let step = 2.0 * (1.0 - (tol / rmax).min(1.0)).acos().max(1e-6);
