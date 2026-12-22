@@ -418,7 +418,7 @@ fn write_insert_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: b
         if !i.attribs.is_empty() {
             w.i(66, 1);
         }
-        w.s(2, &i.block);
+        w.s(2, cx.block_renames.get(&i.block.to_ascii_uppercase()).map(|s| s.as_str()).unwrap_or(&i.block));
         w.p(10, i.insert);
         w.f(41, i.scale.x);
         w.f(42, i.scale.y);
