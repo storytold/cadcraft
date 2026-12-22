@@ -119,6 +119,34 @@ fn a_layout_sheet_prints_on_the_printers_paper_of_its_size() {
 }
 
 #[test]
+fn caller_margins_do_not_override_system_printer_margins() {
+    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut s = session();
+    s.execute("pagesetup", &json!({"layout":"Layout1","device":"Office_T120","paper":"A4","landscape":false})).unwrap();
+    let saved = s.doc().unwrap().layout("Layout1").unwrap().page.margins_mm;
+    assert_eq!(saved, [5.0; 4]);
+
+    // No paper override: the layout's own margins survive, including for a PDF export.
+    let params = json!({"layout":"Layout1","device":"Office_T120","margins":[0,0,0,0]});
+    s.execute("plot", &params).unwrap();
+    let opts = JOBS.lock().unwrap().pop().unwrap().4;
+    assert!(opts.get("margins").is_none());
+    let page = cadcraft_io::pdf::page_for(s.doc().unwrap(), &Space::Paper("Layout1".into()), &cadcraft_io::PdfOptions::from_json(&opts)).unwrap();
+    assert_eq!(page.margins_mm, saved);
+    let r = s.execute("exportpdf", &params).unwrap();
+    let data = cadcraft_engine::cmd::file::base64_decode(r["data"].as_str().unwrap()).unwrap();
+    let opts: Value = serde_json::from_slice(&data).unwrap();
+    assert!(opts.get("margins").is_none());
+
+    // A paper explicitly chosen on the printer takes the driver's margins instead.
+    let mut params = params;
+    params["paper"] = json!("A4");
+    s.execute("plot", &params).unwrap();
+    let opts = JOBS.lock().unwrap().pop().unwrap().4;
+    assert_eq!(opts["margins"], json!([5.0, 5.0, 5.0, 5.0]));
+}
+
+#[test]
 fn a_printed_model_plot_remembers_its_plot_style_table() {
     let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut s = session();

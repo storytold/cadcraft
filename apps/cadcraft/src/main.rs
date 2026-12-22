@@ -227,6 +227,10 @@ pub fn install_io() {
 fn services() -> Services {
     Services {
         pick_open: Some(Box::new(|| file_dialog(&Pick::Open).pick_file().map(|p| p.to_string_lossy().to_string()))),
+        pick_plot_style_open: Some(Box::new(|| file_dialog(&Pick::PlotStyleOpen).pick_file().map(|p| p.to_string_lossy().to_string()))),
+        pick_plot_style_save: Some(Box::new(|name: &str| {
+            file_dialog(&Pick::PlotStyleSave(name.into())).save_file().map(|p| p.to_string_lossy().to_string())
+        })),
         // PDFIMPORT: PDF files first.
         pick_pdf: Some(Box::new(|| file_dialog(&Pick::Pdf).pick_file().map(|p| p.to_string_lossy().to_string()))),
         pick_save: Some(Box::new(|name: &str| file_dialog(&Pick::Save(name.into())).save_file().map(|p| p.to_string_lossy().to_string()))),
@@ -278,6 +282,9 @@ fn filters(pick: &Pick) -> Vec<(&'static str, Vec<&'static str>)> {
         ],
         Pick::Pdf => vec![(i18n::t("PDF files (PDF)"), vec!["pdf"]), (i18n::t("All files"), vec!["*"])],
         Pick::Save(name) => filters_for_save(name).iter().map(|(label, ext)| (i18n::t(label), vec![*ext])).collect(),
+        Pick::PlotStyleOpen | Pick::PlotStyleSave(_) => {
+            vec![(i18n::t("CADCraft plot styles (JSON)"), vec!["json"]), (i18n::t("All files"), vec!["*"])]
+        }
         Pick::Lisp(_) => vec![(i18n::t("AutoLISP (LSP)"), vec!["lsp"]), (i18n::t("All files"), vec!["*"])],
         Pick::Pgp(_) => vec![(i18n::t("Alias files (PGP)"), vec!["pgp"])],
     }
@@ -296,7 +303,7 @@ fn start_pick(ui: egui::Context) -> cadcraft_ui_egui::StartPick {
         let filters = filters(&pick);
         let spawned = std::thread::Builder::new().name("file-dialog".into()).spawn(move || {
             let dialog = file_dialog_with(&pick, &filters);
-            let picked = if matches!(pick, Pick::Save(_)) { dialog.save_file() } else { dialog.pick_file() };
+            let picked = if matches!(pick, Pick::Save(_) | Pick::PlotStyleSave(_)) { dialog.save_file() } else { dialog.pick_file() };
             done(picked.map(|p| p.to_string_lossy().to_string()));
             ui.request_repaint();
         });
@@ -316,7 +323,7 @@ fn file_dialog(pick: &Pick) -> rfd::FileDialog {
 fn file_dialog_with(pick: &Pick, filters: &[(&'static str, Vec<&'static str>)]) -> rfd::FileDialog {
     let dialog = filters.iter().fold(rfd::FileDialog::new(), |d, (label, exts)| d.add_filter(*label, exts));
     match pick {
-        Pick::Save(name) => dialog.set_file_name(name),
+        Pick::Save(name) | Pick::PlotStyleSave(name) => dialog.set_file_name(name),
         Pick::Lisp(dir) | Pick::Pgp(dir) if !dir.is_empty() => dialog.set_directory(dir),
         _ => dialog,
     }

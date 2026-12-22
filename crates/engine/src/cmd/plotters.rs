@@ -575,6 +575,7 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
     let given = str_param(p, "device").map(str::trim);
     // The sheet plotted: `layout`, else the one sheet `layouts` names, else the current tab.
     let only = p.get("layouts").and_then(Value::as_array).filter(|a| a.len() == 1).and_then(|a| a.first()?.as_str());
+    let several = p.get("layouts").is_some() && only.is_none();
     let layout = match str_param(p, "layout").or(only) {
         Some(n) if n.eq_ignore_ascii_case("model") => None,
         Some(n) => s.doc()?.layout(n).map(|l| l.page.clone()),
@@ -602,6 +603,7 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
         o.remove("printer");
         o.remove("printerPaper");
         o.remove("keepLayoutMargins");
+        o.remove("modelLandscape");
     }
     // The path's extension names the format, like EXPORT, unless a device is given; a given
     // device that writes another format is refused. EXPORTPDF always writes PDF.
@@ -638,6 +640,10 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
         return Ok(out);
     };
     o.remove("device");
+    // Caller margins never override a system printer, even without a named paper.
+    if dev.system {
+        o.remove("margins");
+    }
     let output = if cmd == "exportpdf" { PlotOutput::Pdf } else { by_path.unwrap_or(dev.output) };
     o.insert("output".into(), json!(output.as_str()));
     o.insert("resolution".into(), json!(dev.resolution));
@@ -685,16 +691,17 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
         o.insert("height".into(), json!(pp.height));
         // The paper's margins belong to its stored portrait sheet; the plot draws on the sheet in
         // the orientation it names, so they turn to it (#1266).
-        let landscape = p.get("landscape").and_then(Value::as_bool).unwrap_or_else(|| match &layout {
-            Some(pg) => pg.landscape,
-            None => dev.orientation == Orientation::Landscape,
+        let requested_orientation = p.get("landscape").and_then(Value::as_bool);
+        let landscape = requested_orientation.unwrap_or_else(|| match &layout {
+            Some(pg) if !several => pg.landscape,
+            _ => dev.orientation == Orientation::Landscape,
         });
         // A virtual plotter's defaults yield to the margins explicitly chosen for this sheet.
         // System printers still use the printable area reported by the driver.
         let margins = match p.get("margins").filter(|m| !m.is_null() && !dev.system) {
             // Several saved layouts can have different orientations. Only the renderer
             // knows the final orientation of each one.
-            Some(m) if p.get("layouts").is_some() && only.is_none() && p.get("landscape").is_none() => read_margins(cmd, m)?,
+            Some(m) if several && requested_orientation.is_none() => read_margins(cmd, m)?,
             Some(m) => explicit_margins(cmd, m, pp.width, pp.height, landscape)?,
             None => {
                 if landscape {
@@ -710,8 +717,14 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
         if !dev.system && p.get("layouts").is_some() && p.get("margins").is_none_or(Value::is_null) {
             o.insert("keepLayoutMargins".into(), json!(true));
         }
-        if p.get("landscape").is_none() && layout.is_none() {
-            o.insert("landscape".into(), json!(landscape));
+        if requested_orientation.is_none() {
+            if several {
+                // Only Model takes the device orientation. Retain the saved orientation of
+                // each layout, regardless of which tab is current.
+                o.insert("modelLandscape".into(), json!(landscape));
+            } else if layout.is_none() {
+                o.insert("landscape".into(), json!(landscape));
+            }
         }
     }
     Ok(out)

@@ -69,6 +69,8 @@ pub struct PdfOptions {
     /// Custom paper size in millimetres (portrait width, height).
     pub paper_mm: Option<(f64, f64)>,
     pub landscape: Option<bool>,
+    /// Device orientation for Model in a multi-sheet plot with no explicit orientation.
+    pub model_landscape: Option<bool>,
     /// Fit the drawing to the printable area. Default: on for model space, off for layouts (1:1).
     pub fit: Option<bool>,
     /// Plot scale in paper units per drawing unit (when not fitting).
@@ -125,6 +127,7 @@ impl Default for PdfOptions {
             paper: None,
             paper_mm: None,
             landscape: None,
+            model_landscape: None,
             fit: None,
             scale: None,
             center: None,
@@ -168,6 +171,7 @@ impl PdfOptions {
             paper: v.get("paper").and_then(Value::as_str).map(str::to_string),
             paper_mm,
             landscape: v.get("landscape").and_then(Value::as_bool),
+            model_landscape: v.get("modelLandscape").and_then(Value::as_bool),
             fit: v.get("fit").and_then(Value::as_bool),
             scale: num("scale").filter(|s| *s > 0.0),
             center: v.get("center").and_then(Value::as_bool),
@@ -343,7 +347,8 @@ pub fn page_for(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<PageSetup>
         page.width_mm = w.min(MAX_SHEET_MM);
         page.height_mm = h.min(MAX_SHEET_MM);
     }
-    if let Some(l) = o.landscape {
+    let orientation = if matches!(space, Space::Model) { o.landscape.or(o.model_landscape) } else { o.landscape };
+    if let Some(l) = orientation {
         page.landscape = l;
     }
     if let Some(t) = &o.plot_style_table {
