@@ -217,7 +217,9 @@ impl Background {
 /// evaluates bounded arithmetic (+ - * /, parentheses, numeric parameters and pi). An entry may
 /// also carry "as": "name" (keeps its last returned handle) or "append_to": "group" (appends all
 /// returned handles); a later params string of exactly "{ref:name}" is replaced by the handle or
-/// handle array.
+/// handle array. Only placeholders written directly in the template are replaced; parameter
+/// values from --param / --params-file stay literal and are forwarded unchanged even if their
+/// text is "{last}" or "{ref:name}".
 /// An image --export (png 2400x1600, svg, pdf) shows model space:
 /// the current view if the steps changed it (zoom, pan, view.set…), otherwise the drawing
 /// extents, unless --window or --view says otherwise.
@@ -242,7 +244,9 @@ impl Background {
   An entry may set "as": "name" (its last returned handle) or "append_to": "group" (all returned
   handles appended to a group), then a later params value of exactly "{ref:name}" is replaced by
   the handle string or a JSON array of handles. Bindings reset when the active drawing changes,
-  like "{last}". Every entry is checked before any step runs."#)]
+  like "{last}". Every entry is checked before any step runs.
+  Only placeholders written directly in the template are replaced; "{last}" or "{ref:name}" text
+  supplied through --param or --params-file is literal data, passed unchanged at any depth."#)]
 pub(crate) struct RunArgs {
     #[arg(value_name = "FILE", help = open_help())]
     pub(crate) files: Vec<PathBuf>,

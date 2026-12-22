@@ -2,18 +2,17 @@ use super::args::{Background, CmdStep, Drawing, RunArgs, Step};
 use super::error::{CliError, Result};
 use super::open;
 use super::output::{Streams, empty_model_layouts_message, export, export_framed, export_window, model_views, undrawn_message};
-use super::template::{self, BindingSpec, FileCmd, LoadError};
+use super::template::{self, BindingSpec, FileCmd, LAST_HANDLE, LoadError, ResolvedValue};
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::Handle;
 use serde_json::Value;
 use std::collections::{BTreeMap, btree_map::Entry};
 use std::path::{Path, PathBuf};
 
-/// A `--cmd` parameter value of exactly `{last}` is filled in with the last object handle an
-/// earlier `--cmd` in the same run returned: `mview` answers `{"viewports":["100"]}`, so
-/// `viewport.set {"handle":"{last}","scale":1}` changes viewport 100. Any other string is passed
-/// through unchanged, and `--script` text is never rewritten.
-const LAST_HANDLE: &str = "{last}";
+// A `--cmd` parameter value of exactly `{last}` is filled in with the last object handle an
+// earlier `--cmd` in the same run returned: `mview` answers `{"viewports":["100"]}`, so
+// `viewport.set {"handle":"{last}","scale":1}` changes viewport 100. Any other string is passed
+// through unchanged, and `--script` text is never rewritten.
 
 /// Why a `run` step fails.
 #[derive(Debug, thiserror::Error)]
@@ -183,27 +182,29 @@ pub(crate) enum BindingValue {
 /// Named handle bindings of the current drawing.
 pub(crate) type Bindings = BTreeMap<String, BindingValue>;
 
-/// Every `{last}` and `{ref:name}` in `p`, at any depth, replaced by its handle(s). With no
-/// handle (or a binding cleared by a drawing switch) it is an error, never a token reaching the
-/// command as a bad handle. Only exact whole-string placeholders are replaced.
-pub(crate) fn fill_refs(p: &Value, h: Option<Handle>, bindings: &Bindings) -> Result<Value, EntryError> {
+/// Fill the run-time handle placeholders of a resolved command's parameters. Only
+/// [`ResolvedValue::Last`] and [`ResolvedValue::Ref`] placeholders written directly in the
+/// template are replaced; [`ResolvedValue::Literal`] values (including everything supplied through
+/// `--param` / `--params-file`) are emitted unchanged. With no handle (or a binding cleared by a
+/// drawing switch) a placeholder is an error, never a token reaching the command as a bad handle.
+pub(crate) fn fill_refs(p: &ResolvedValue, h: Option<Handle>, bindings: &Bindings) -> Result<Value, EntryError> {
     match p {
-        Value::String(t) if t.as_str() == LAST_HANDLE => match h {
+        ResolvedValue::Literal(v) => Ok(v.clone()),
+        ResolvedValue::Last => match h {
             Some(h) => Ok(Value::String(h.hex())),
             None => Err(EntryError::Last),
         },
-        Value::String(t) if let Some(name) = template::ref_name(t) => match bindings.get(name) {
+        ResolvedValue::Ref(name) => match bindings.get(name) {
             Some(BindingValue::Single(h)) => Ok(Value::String(h.hex())),
             Some(BindingValue::Group(hs)) => Ok(Value::Array(hs.iter().map(|h| Value::String(h.hex())).collect())),
-            None => Err(EntryError::Ref(name.to_string())),
+            None => Err(EntryError::Ref(name.clone())),
         },
-        Value::Array(a) => a.iter().map(|x| fill_refs(x, h, bindings)).collect::<Result<Vec<_>, _>>().map(Value::Array),
-        Value::Object(m) => m
+        ResolvedValue::Array(a) => a.iter().map(|x| fill_refs(x, h, bindings)).collect::<Result<Vec<_>, _>>().map(Value::Array),
+        ResolvedValue::Object(m) => m
             .iter()
             .map(|(k, x)| Ok((k.clone(), fill_refs(x, h, bindings)?)))
             .collect::<Result<serde_json::Map<String, Value>, _>>()
             .map(Value::Object),
-        other => Ok(other.clone()),
     }
 }
 
@@ -324,6 +325,12 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
                     last_handle = None;
                     bindings.clear();
                 }
+                // Publish a successful engine result before any binding failure: a command such
+                // as SAVEAS may already have committed, and the caller needs its JSON line even
+                // when the requested binding fails (exit 1) afterwards.
+                if !r.is_null() {
+                    io.outln(format_args!("{r}"));
+                }
                 let mut returned = Vec::new();
                 result_handles(&s, &r, 0, &mut returned);
                 let last = returned.last().copied();
@@ -354,9 +361,6 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
                 }
                 if let Some(h) = last {
                     last_handle = Some(h);
-                }
-                if !r.is_null() {
-                    io.outln(format_args!("{r}"));
                 }
             }
         }

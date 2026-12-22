@@ -72,6 +72,11 @@ string for an `as` binding, or by a JSON array of handles for an `append_to` gro
 one); unknown, malformed or out-of-order references are usage errors (exit 2). `as`, `append_to`,
 binding-name checks and `{ref:name}` checks are all static, before any drawing opens.
 
+Only placeholders written directly in the template are replaced. A string supplied through
+`--param` or `--params-file` is literal data: even if its whole text is `{last}` or `{ref:name}`
+(or nested inside a substituted array or object), it is passed to the command unchanged and is
+never expanded or validated as a reference.
+
 Bindings belong to the active drawing and are cleared when it changes (`new`, `open`,
 `document.switch`, `close`, or a script that runs one), just like `{last}`. A later `{ref:name}`
 after a drawing switch has no live handle and fails with exit 1 rather than using a stale handle.

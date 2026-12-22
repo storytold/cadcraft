@@ -279,7 +279,7 @@ fn bindings_reset_when_the_active_drawing_changes() {
 }
 
 /// A binding that needs a returned handle fails with exit 1 when the command returns none, without
-/// saving.
+/// saving; the successful engine result line is still published before the binding error.
 #[test]
 fn a_binding_without_a_returned_handle_fails_at_runtime() {
     let s = Scratch::new("no-handle");
@@ -294,7 +294,31 @@ fn a_binding_without_a_returned_handle_fails_at_runtime() {
     let r = invoke(&["run", "--metric", "--commands", &commands, "--save", &out]);
     assert_eq!(r.code, 1, "stdout: {}\nstderr: {}", r.stdout, r.stderr);
     assert!(r.stderr.contains("entry [1]") && r.stderr.contains("erased") && r.stderr.contains("handle"), "{}", r.stderr);
+    let lines = json_lines(&r.stdout);
+    assert_eq!(lines.len(), 2, "both entry results print before the binding error: {}", r.stdout);
+    assert_eq!(lines[0]["handles"].as_array().map(Vec::len), Some(1), "line result: {}", lines[0]);
+    assert!(lines[1].is_object(), "the successful erase result prints before exit 1: {}", r.stdout);
     assert!(!Path::new(&out).exists());
+}
+
+/// Parameter values are literal data even when they spell `{last}` or `{ref:name}`: the static
+/// phase wraps them as literals, so run-time placeholder expansion never touches them.
+#[test]
+fn parameter_values_never_become_runtime_handle_placeholders() {
+    let s = Scratch::new("param-literal");
+    let params = s.write_json("vars.json", &json!({"from_file": "{last}"}));
+    let commands = s.write_json(
+        "literals.json",
+        &json!([
+            {"command":"text","params":{"at":[0,0],"text":"{{from_file}}","height":5}},
+            {"command":"text","params":{"at":[0,10],"text":"{{from_flag}}","height":5}}
+        ]),
+    );
+    let out = s.path("literals.dxf");
+    let r = invoke(&["run", "--metric", "--commands", &commands, "--params-file", &params, "--param", "from_flag={ref:missing}", "--save", &out]);
+    assert_eq!(r.code, 0, "stdout: {}\nstderr: {}", r.stdout, r.stderr);
+    let v = info(&out);
+    assert_eq!(v["counts"]["Text"].as_u64(), Some(2), "both literal texts were created: {v}");
 }
 
 /// Static template, expression, entry-schema and binding errors are usage errors (exit 2) that name

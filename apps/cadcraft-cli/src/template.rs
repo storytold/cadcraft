@@ -22,6 +22,10 @@ pub(crate) const MAX_RESOLVED_BYTES: usize = 16 << 20;
 /// Deepest JSON container walk accepted while resolving a command's parameters.
 const MAX_JSON_DEPTH: usize = 128;
 
+/// A whole-string `{last}` placeholder: filled at run time only when written directly in a
+/// template (or `--cmd` / `--script`), never when it comes from a template parameter value.
+pub(crate) const LAST_HANDLE: &str = "{last}";
+
 /// Why the bytes of a `--commands` or `--params-file` file are not text.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum TextError {
@@ -76,6 +80,29 @@ pub(crate) enum ParamError {
     Format(String),
     #[error("invalid parameter name `{0}`: expected a letter or _ followed by letters, digits or _, at most 64 characters, and not `pi`")]
     Name(String),
+}
+
+/// Why static template resolution failed for one entry (a usage error, exit 2).
+#[derive(Debug, thiserror::Error)]
+enum ResolveError {
+    #[error("resolved command parameters exceed the {MAX_RESOLVED_BYTES}-byte limit")]
+    Budget,
+    #[error("nested JSON is too deeply nested")]
+    TooDeep,
+    #[error("invalid binding name `{name}` in `{{ref:{name}}}`")]
+    InvalidRefName { name: String },
+    #[error("`{{ref:{name}}}` refers to an unknown binding; define it with `as` or `append_to` in an earlier entry")]
+    UnknownRef { name: String },
+    #[error("malformed handle reference; use `{{ref:name}}`")]
+    MalformedRef,
+    #[error("expression {shown}: {source}")]
+    Expression { shown: String, source: ExprError },
+    #[error("expression {shown}: unknown parameter `{name}`")]
+    UnknownVariable { shown: String, name: String },
+    #[error("expression {shown}: variable `{name}` must be a number, got {kind}")]
+    NonNumeric { shown: String, name: String, kind: &'static str },
+    #[error("expression {shown}: result is not a finite number")]
+    NonFinite { shown: String },
 }
 
 /// Parse one `--param K=V`: the name must satisfy [`expr::valid_name`], and the value is parsed as
@@ -184,12 +211,25 @@ pub(crate) enum BindingSpec {
     Append(String),
 }
 
+/// A resolved entry value that remembers where it came from. Template placeholders written
+/// directly in the file are [`Last`](Self::Last) / [`Ref`](Self::Ref) and are filled at run time;
+/// every value substituted from `--param` / `--params-file` is a [`Literal`](Self::Literal) and is
+/// never re-interpreted as template syntax, at any depth.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ResolvedValue {
+    Literal(Value),
+    Last,
+    Ref(String),
+    Array(Vec<ResolvedValue>),
+    Object(BTreeMap<String, ResolvedValue>),
+}
+
 /// One statically validated and template-resolved `--commands` entry.
 #[derive(Clone, Debug)]
 pub(crate) struct FileCmd {
     pub(crate) index: usize,
     pub(crate) id: String,
-    pub(crate) params: Value,
+    pub(crate) params: ResolvedValue,
     pub(crate) binding: Option<BindingSpec>,
 }
 
@@ -205,12 +245,9 @@ struct Budget {
 }
 
 impl Budget {
-    fn charge(&mut self, bytes: usize) -> Result<(), String> {
+    fn charge(&mut self, bytes: usize) -> Result<(), ResolveError> {
         self.used = self.used.saturating_add(bytes);
-        if self.used > MAX_RESOLVED_BYTES {
-            return Err(format!("resolved command parameters exceed the {MAX_RESOLVED_BYTES}-byte limit"));
-        }
-        Ok(())
+        if self.used > MAX_RESOLVED_BYTES { Err(ResolveError::Budget) } else { Ok(()) }
     }
 }
 
@@ -284,7 +321,7 @@ pub(crate) fn load_commands(path: &Path, params: &Params) -> Result<Vec<FileCmd>
         } else {
             None
         };
-        let resolved = resolve_value(&params_value, params, &defined, &mut budget, 0).map_err(|m| entry_content(i, m))?;
+        let resolved = resolve_value(&params_value, params, &defined, &mut budget, 0).map_err(|e| entry_content(i, e.to_string()))?;
         if let Some(spec) = &binding {
             match spec {
                 BindingSpec::Single(name) => {
@@ -321,14 +358,20 @@ pub(crate) fn ref_name(t: &str) -> Option<&str> {
     t.strip_prefix("{ref:")?.strip_suffix('}')
 }
 
-fn resolve_value(v: &Value, params: &Params, defined: &BTreeMap<String, BindingKind>, budget: &mut Budget, depth: usize) -> Result<Value, String> {
+fn resolve_value(
+    v: &Value,
+    params: &Params,
+    defined: &BTreeMap<String, BindingKind>,
+    budget: &mut Budget,
+    depth: usize,
+) -> Result<ResolvedValue, ResolveError> {
     if depth > MAX_JSON_DEPTH {
-        return Err("nested JSON is too deeply nested".into());
+        return Err(ResolveError::TooDeep);
     }
     match v {
         Value::Null | Value::Bool(_) | Value::Number(_) => {
             budget.charge(value_len(v))?;
-            Ok(v.clone())
+            Ok(ResolvedValue::Literal(v.clone()))
         }
         Value::String(t) => resolve_string(t, params, defined, budget),
         Value::Array(a) => {
@@ -337,46 +380,52 @@ fn resolve_value(v: &Value, params: &Params, defined: &BTreeMap<String, BindingK
             for x in a {
                 out.push(resolve_value(x, params, defined, budget, depth + 1)?);
             }
-            Ok(Value::Array(out))
+            Ok(ResolvedValue::Array(out))
         }
         Value::Object(m) => {
             budget.charge(2usize.saturating_add(m.len().saturating_sub(1)))?;
-            let mut out = Map::new();
+            let mut out = BTreeMap::new();
             for (k, x) in m {
                 budget.charge(string_len(k).saturating_add(1))?;
                 out.insert(k.clone(), resolve_value(x, params, defined, budget, depth + 1)?);
             }
-            Ok(Value::Object(out))
+            Ok(ResolvedValue::Object(out))
         }
     }
 }
 
-fn resolve_string(t: &str, params: &Params, defined: &BTreeMap<String, BindingKind>, budget: &mut Budget) -> Result<Value, String> {
+fn resolve_string(t: &str, params: &Params, defined: &BTreeMap<String, BindingKind>, budget: &mut Budget) -> Result<ResolvedValue, ResolveError> {
     if let Some(inner) = template_inner(t) {
         let trimmed = inner.trim();
         if expr::valid_name(trimmed)
             && let Some(p) = params.entry(trimmed)
         {
             budget.charge(p.json_len)?;
-            return Ok(p.value.clone());
+            // A parameter value is data, never template syntax: keep the whole value literal so
+            // fill_refs cannot expand `{last}` / `{ref:name}` text supplied through --param.
+            return Ok(ResolvedValue::Literal(p.value.clone()));
         }
-        return eval_expression(t, inner, params, budget);
+        return eval_expression(t, inner, params, budget).map(ResolvedValue::Literal);
     }
     if let Some(name) = ref_name(t) {
         if !expr::valid_name(name) {
-            return Err(format!("invalid binding name `{name}` in `{{ref:{name}}}`"));
+            return Err(ResolveError::InvalidRefName { name: name.to_string() });
         }
         if !defined.contains_key(name) {
-            return Err(format!("`{{ref:{name}}}` refers to an unknown binding; define it with `as` or `append_to` in an earlier entry"));
+            return Err(ResolveError::UnknownRef { name: name.to_string() });
         }
         budget.charge(string_len(t))?;
-        return Ok(Value::String(t.to_string()));
+        return Ok(ResolvedValue::Ref(name.to_string()));
+    }
+    if t == LAST_HANDLE {
+        budget.charge(string_len(t))?;
+        return Ok(ResolvedValue::Last);
     }
     if t.starts_with("{ref:") {
-        return Err("malformed handle reference; use `{ref:name}`".into());
+        return Err(ResolveError::MalformedRef);
     }
     budget.charge(string_len(t))?;
-    Ok(Value::String(t.to_string()))
+    Ok(ResolvedValue::Literal(Value::String(t.to_string())))
 }
 
 fn shown_expr(t: &str) -> String {
@@ -400,28 +449,38 @@ fn json_type(v: &Value) -> &'static str {
     }
 }
 
-/// A finite expression result as a JSON number: an integral value within `i64` becomes an integer
-/// number, so it also suits commands that read counts and indices with `as_u64`.
+/// A finite expression result as a JSON number: an integral value in `i64` becomes an integer
+/// number and one in `[2^63, 2^64)` becomes an unsigned integer number, so commands that read
+/// counts and indices with `as_u64` accept both.
 fn number_value(v: f64) -> Option<serde_json::Number> {
     if !v.is_finite() {
         return None;
     }
     const I64_MIN_F: f64 = -9_223_372_036_854_775_808.0;
     const I64_LIMIT_F: f64 = 9_223_372_036_854_775_808.0;
-    if v.fract() == 0.0 && (I64_MIN_F..I64_LIMIT_F).contains(&v) { Some(serde_json::Number::from(v as i64)) } else { serde_json::Number::from_f64(v) }
+    const U64_LIMIT_F: f64 = 18_446_744_073_709_551_616.0;
+    if v.fract() == 0.0 {
+        if (I64_MIN_F..I64_LIMIT_F).contains(&v) {
+            return Some(serde_json::Number::from(v as i64));
+        }
+        if (I64_LIMIT_F..U64_LIMIT_F).contains(&v) {
+            return Some(serde_json::Number::from(v as u64));
+        }
+    }
+    serde_json::Number::from_f64(v)
 }
 
-fn eval_expression(t: &str, inner: &str, params: &Params, budget: &mut Budget) -> Result<Value, String> {
+fn eval_expression(t: &str, inner: &str, params: &Params, budget: &mut Budget) -> Result<Value, ResolveError> {
     let shown = shown_expr(t);
-    let parsed = expr::parse(inner).map_err(|e| format!("expression {shown}: {e}"))?;
+    let parsed = expr::parse(inner).map_err(|source| ResolveError::Expression { shown: shown.clone(), source })?;
     let mut names = Vec::new();
     expr::names(&parsed, &mut names);
     for name in &names {
         match params.get(name) {
-            None => return Err(format!("expression {shown}: unknown parameter `{name}`")),
+            None => return Err(ResolveError::UnknownVariable { shown: shown.clone(), name: name.clone() }),
             Some(Value::Number(n)) if n.as_f64().is_some_and(f64::is_finite) => {}
             Some(v) => {
-                return Err(format!("expression {shown}: variable `{name}` must be a number, got {}", json_type(v)));
+                return Err(ResolveError::NonNumeric { shown: shown.clone(), name: name.clone(), kind: json_type(v) });
             }
         }
     }
@@ -429,8 +488,8 @@ fn eval_expression(t: &str, inner: &str, params: &Params, budget: &mut Budget) -
         Some(Value::Number(n)) => n.as_f64().filter(|v| v.is_finite()).ok_or(ExprError::NotFinite),
         _ => Err(ExprError::Unknown(name.to_string())),
     })
-    .map_err(|e| format!("expression {shown}: {e}"))?;
-    let number = number_value(value).ok_or_else(|| format!("expression {shown}: result is not a finite number"))?;
+    .map_err(|source| ResolveError::Expression { shown: shown.clone(), source })?;
+    let number = number_value(value).ok_or(ResolveError::NonFinite { shown })?;
     let value = Value::Number(number);
     budget.charge(value_len(&value))?;
     Ok(value)
@@ -451,21 +510,36 @@ mod tests {
         dir
     }
 
-    fn load(name: &str, entries: &Value, params: &Params) -> Result<Vec<FileCmd>, String> {
+    fn load(name: &str, entries: &Value, params: &Params) -> Result<Vec<FileCmd>, LoadError> {
         let dir = scratch_dir("load");
         let path = dir.join(name);
         std::fs::write(&path, serde_json::to_vec(entries).unwrap()).unwrap();
         let result = load_commands(&path, params);
         let _ = std::fs::remove_dir_all(&dir);
-        result.map_err(|e| match e {
+        result
+    }
+
+    fn message(e: LoadError) -> String {
+        match e {
             LoadError::Content(m) => m,
             LoadError::Read(source) => source.to_string(),
-        })
+        }
     }
 
     fn fail(name: &str, entries: &Value, params: &Params) -> String {
-        let e = load(name, entries, params).expect_err("must fail");
-        e.to_string()
+        message(load(name, entries, params).expect_err("must fail"))
+    }
+
+    /// The JSON shape of a resolved value, with direct placeholders rendered back to their
+    /// original template strings. Provenance is asserted separately where it matters.
+    fn literal(v: &ResolvedValue) -> Value {
+        match v {
+            ResolvedValue::Literal(v) => v.clone(),
+            ResolvedValue::Last => json!("{last}"),
+            ResolvedValue::Ref(name) => json!(format!("{{ref:{name}}}")),
+            ResolvedValue::Array(a) => Value::Array(a.iter().map(literal).collect()),
+            ResolvedValue::Object(m) => Value::Object(m.iter().map(|(k, v)| (k.clone(), literal(v))).collect()),
+        }
     }
 
     #[test]
@@ -540,8 +614,33 @@ mod tests {
             {"command":"text","params":{"at":[0,0],"text":"x {{width}} y","z":"{{width}} and {{flag}}","inner":"{{width"}}
         ]);
         let cmds = load("typed.json", &entries, &p).unwrap();
-        assert_eq!(cmds[0].params, json!({"a":120,"b":true,"c":"Gate","d":[1,2],"e":{"k":"v"}}));
-        assert_eq!(cmds[1].params, json!({"at":[0,0],"text":"x {{width}} y","z":"{{width}} and {{flag}}","inner":"{{width"}));
+        assert_eq!(literal(&cmds[0].params), json!({"a":120,"b":true,"c":"Gate","d":[1,2],"e":{"k":"v"}}));
+        assert_eq!(literal(&cmds[1].params), json!({"at":[0,0],"text":"x {{width}} y","z":"{{width}} and {{flag}}","inner":"{{width"}));
+    }
+
+    #[test]
+    fn parameter_values_stay_literal_at_any_depth() {
+        let mut p = Params::default();
+        p.insert("label".into(), json!("{last}"));
+        p.insert("ref_label".into(), json!("{ref:axes}"));
+        p.insert("nested".into(), json!(["{last}", {"k": "{ref:axes}"}]));
+        let entries = json!([
+            {"command":"line","as":"axes"},
+            {"command":"line","params":{
+                "from_param":"{{label}}",
+                "from_ref_param":"{{ref_label}}",
+                "from_nested":"{{nested}}",
+                "direct_last":"{last}",
+                "direct_ref":"{ref:axes}"
+            }}
+        ]);
+        let cmds = load("provenance.json", &entries, &p).unwrap();
+        let ResolvedValue::Object(map) = &cmds[1].params else { panic!("params must resolve to an object") };
+        assert_eq!(map.get("from_param"), Some(&ResolvedValue::Literal(json!("{last}"))));
+        assert_eq!(map.get("from_ref_param"), Some(&ResolvedValue::Literal(json!("{ref:axes}"))));
+        assert_eq!(map.get("from_nested"), Some(&ResolvedValue::Literal(json!(["{last}", {"k": "{ref:axes}"}]))));
+        assert_eq!(map.get("direct_last"), Some(&ResolvedValue::Last));
+        assert_eq!(map.get("direct_ref"), Some(&ResolvedValue::Ref("axes".into())));
     }
 
     #[test]
@@ -556,17 +655,32 @@ mod tests {
                 "{{(bay_width - 2 * post) / cols}}",
                 "{{-2 * 3 + 1e1}}",
                 "{{pi}}",
-                "{{2 * pi}}"
+                "{{2 * pi}}",
+                "{{9223372036854775808}}",
+                "{{9223372036854775808 + 2048}}"
             ]}}
         ]);
         let cmds = load("expr.json", &entries, &p).unwrap();
-        let v = cmds[0].params["v"].as_array().unwrap();
+        let flat = literal(&cmds[0].params);
+        let v = flat["v"].as_array().unwrap();
         assert_eq!(v[0], json!(176));
         assert_eq!(v[1], json!(44));
         assert_eq!(v[2], json!(4));
         assert!((v[3].as_f64().unwrap() - std::f64::consts::PI).abs() < 1e-12);
         assert!((v[4].as_f64().unwrap() - 2.0 * std::f64::consts::PI).abs() < 1e-12);
         assert!(v[0].as_u64().is_some(), "integral results suit integer parameters");
+        assert_eq!(v[5].as_u64(), Some(9_223_372_036_854_775_808));
+        assert_eq!(v[5].as_i64(), None, "values in [2^63, 2^64) are unsigned JSON integers");
+        assert_eq!(v[6].as_u64(), Some(9_223_372_036_854_777_856));
+    }
+
+    #[test]
+    fn integral_numbers_cover_negative_i64_and_unsigned_64_bit_range() {
+        assert_eq!(number_value(9_223_372_036_854_775_808.0).and_then(|n| n.as_u64()), Some(9_223_372_036_854_775_808));
+        assert_eq!(number_value(-9_223_372_036_854_775_808.0).and_then(|n| n.as_i64()), Some(i64::MIN));
+        assert_eq!(number_value(1.0).and_then(|n| n.as_i64()), Some(1));
+        assert!(number_value(2.5).is_some());
+        assert_eq!(number_value(f64::INFINITY), None);
     }
 
     #[test]
@@ -630,7 +744,7 @@ mod tests {
         let cmds = load("ok.json", &ok, &p).unwrap();
         assert_eq!(cmds[0].binding, Some(BindingSpec::Single("post".into())));
         assert_eq!(cmds[1].binding, Some(BindingSpec::Append("balusters".into())));
-        assert_eq!(cmds[3].params, json!({"handles":["{ref:post}","{ref:balusters}"]}));
+        assert_eq!(literal(&cmds[3].params), json!({"handles":["{ref:post}","{ref:balusters}"]}));
 
         let cases = [
             (json!([{"command":"line","params":{"x":"{ref:unknown}"}}]), "unknown binding"),
