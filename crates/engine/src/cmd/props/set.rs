@@ -720,8 +720,9 @@ fn line(l: &mut Line, c: &Call<'_>, used: &mut Used<'_>) {
     // keeps the line's slope (#4505); the angle turns the line in plan.
     let (a, b) = (l.a.xy(), l.b.xy());
     let (run, rise, full) = (a.dist(b), l.b.z - l.a.z, (l.b - l.a).len());
-    // A slope whose length is past the largest number can't be scaled.
-    let length = c.num("length").filter(|x| *x > 0.0 && *x < 1e15 && (rise == 0.0 || full.is_finite()));
+    // A slope can't be scaled when its length is past the largest number, or so small that it is
+    // stored rounded.
+    let length = c.num("length").filter(|x| *x > 0.0 && *x < 1e15 && (rise == 0.0 || full.is_normal()));
     let (len, z) = match length {
         Some(x) if rise != 0.0 => (run / full * x, l.a.z + rise / full * x),
         _ => (length.unwrap_or(run), l.b.z),
@@ -1126,14 +1127,16 @@ mod tests {
     }
 
     #[test]
-    fn a_slope_too_long_to_measure_keeps_its_ends() {
-        let mut s = Session::new();
-        let (a, b) = (cadcraft_geom::Vec3::new(0.0, 0.0, 0.0), cadcraft_geom::Vec3::new(1.5e308, 0.0, 1.5e308));
-        let h = s.add_entity(EntityKind::Line(Line { a, b })).unwrap();
-        let r = s.execute("properties.set", &json!({ "handles": [h.hex()], "length": 10 })).unwrap();
-        assert_eq!((&r["changed"], &r["ignored"]), (&json!(0), &json!(["length"])));
-        let EntityKind::Line(l) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("not a line") };
-        assert_eq!((l.a, l.b), (a, b));
+    fn a_slope_too_long_or_too_short_to_scale_keeps_its_ends() {
+        for d in [1.5e308, 5e-324] {
+            let mut s = Session::new();
+            let (a, b) = (cadcraft_geom::Vec3::new(0.0, 0.0, 0.0), cadcraft_geom::Vec3::new(d, 0.0, d));
+            let h = s.add_entity(EntityKind::Line(Line { a, b })).unwrap();
+            let r = s.execute("properties.set", &json!({ "handles": [h.hex()], "length": 10 })).unwrap();
+            assert_eq!((&r["changed"], &r["ignored"]), (&json!(0), &json!(["length"])));
+            let EntityKind::Line(l) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("not a line") };
+            assert_eq!((l.a, l.b), (a, b));
+        }
     }
 
     #[test]
