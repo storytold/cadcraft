@@ -61,6 +61,70 @@ fn reflect_length(copy: bool, grip: bool, arc_only: bool) {
     }
 }
 
+fn reflect_single_link(slot: &str, on_line: bool) {
+    // Keep the line's start off the mirror axis even for p14.
+    let sweep: f64 = if slot == "p13" { 90. } else { 250. };
+    let length = 10. * sweep.to_radians();
+    for copy in [true, false] {
+        let mut s = Session::new();
+        let (arc, d) = on_arc(&mut s, sweep, "dimarc");
+        let dm = dimension(&s, d);
+        let (point, exchanged, arc_snap) = if slot == "p13" { (dm.p13, "p14", AssocSnap::End) } else { (dm.p14, "p13", AssocSnap::Start) };
+        let source = if on_line { handle(&s.execute("line", &json!({"points":[[point.x,point.y],[30,40]]})).unwrap()["handles"][0]) } else { arc };
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(d, |e| {
+                let EntityKind::Dimension(dm) = &mut e.kind else { panic!() };
+                dm.assoc.retain(|a| a.point == slot);
+                if on_line {
+                    dm.assoc[0].handle = source;
+                    dm.assoc[0].snap = AssocSnap::Start;
+                }
+            })
+            .unwrap();
+        let out = mirror(&mut s, &[source, d], copy);
+        let snap = if on_line { AssocSnap::Start } else { arc_snap };
+        let check = |s: &Session, expected: Vec2| {
+            let dm = dimension(s, out[1]);
+            measured(dm, length);
+            assert_eq!(dm.assoc.len(), 1, "{slot} copy={copy}");
+            let link = &dm.assoc[0];
+            assert_eq!((link.point.as_str(), link.handle, &link.snap), (exchanged, out[0], &snap));
+            let p = if exchanged == "p13" { dm.p13 } else { dm.p14 };
+            assert!(p.xy().near(expected, 1e-6), "{p:?} vs {expected:?}");
+        };
+        let reflected = Vec2::new(-point.x, point.y);
+        check(&s, reflected);
+        shift(&mut s, out[0]);
+        check(&s, reflected + Vec2::new(3., 4.));
+        if copy {
+            let original = dimension(&s, d);
+            assert_eq!(original.assoc[0].point, slot);
+            assert_eq!(original.assoc[0].handle, source);
+        }
+    }
+}
+
+#[test]
+fn dimarc_single_p13_line() {
+    reflect_single_link("p13", true);
+}
+
+#[test]
+fn dimarc_single_p14_line() {
+    reflect_single_link("p14", true);
+}
+
+#[test]
+fn dimarc_single_p13_arc() {
+    reflect_single_link("p13", false);
+}
+
+#[test]
+fn dimarc_single_p14_arc() {
+    reflect_single_link("p14", false);
+}
+
 #[test]
 fn dimarc_both() {
     reflect_length(false, false, false);

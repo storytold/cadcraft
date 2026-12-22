@@ -1,7 +1,7 @@
 //! REFEDIT, REFSET and REFCLOSE: editing a block reference in place (#813).
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Common, Drawing, EntityKind, Handle, Insert, Space};
+use cadcraft_engine::doc::{AssocSnap, Common, Drawing, EntityKind, Handle, Insert, Space};
 use cadcraft_engine::geom::Vec3;
 use serde_json::{Value, json};
 
@@ -126,6 +126,62 @@ fn objects_outside_the_working_set_cannot_be_edited() {
     // Starting another edit, or saving, is refused.
     assert!(s.execute("refedit", &json!({ "handle": c })).is_err());
     assert!(s.execute("save", &json!({ "path": "/nonexistent-dir/x.dxf" })).is_err());
+}
+
+fn edit_with_host_dimension() -> (Session, String, Handle) {
+    let (mut s, insert, _) = setup();
+    let arc = h(&s.execute("arc", &json!({"center":[0,0],"radius":10,"start":0,"end":90})).unwrap());
+    let dim = h(&s.execute("dimaligned", &json!({"p1":[10,0],"p2":[30,0],"at":[20,-5]})).unwrap());
+    let d = Handle::parse_hex(&dim).unwrap();
+    s.execute("refedit", &json!({"handle":insert})).unwrap();
+    s.execute("refset", &json!({"add":[arc]})).unwrap();
+    (s, arc, d)
+}
+
+fn check_host_dimension(s: &Session, d: Handle, x: f64, snap: Option<AssocSnap>) {
+    let EntityKind::Dimension(dm) = &s.doc().unwrap().entity(d).unwrap().kind else { panic!() };
+    assert!(dm.p13.xy().near(cadcraft_engine::geom::Vec2::new(x, 0.), 1e-6));
+    assert!((dm.measurement - (30. - x)).abs() < 1e-6);
+    assert_eq!(dm.assoc.len(), usize::from(snap.is_some()));
+    if let Some(snap) = snap {
+        assert_eq!(dm.assoc[0].snap, snap);
+        assert!(dm.p13.xy().near(cadcraft_engine::assoc::snap_point(s.doc().unwrap(), &dm.assoc[0]).unwrap(), 1e-6));
+    }
+}
+
+#[test]
+fn mirror_working_arc_updates_outside_dimension_and_saves() {
+    let (mut s, arc, d) = edit_with_host_dimension();
+    check_host_dimension(&s, d, 10., Some(AssocSnap::Start));
+    s.execute("mirror", &json!({"handles":[arc],"p1":[0,0],"p2":[0,1],"erase":true})).unwrap();
+    check_host_dimension(&s, d, -10., Some(AssocSnap::End));
+    s.undo().unwrap();
+    check_host_dimension(&s, d, 10., Some(AssocSnap::Start));
+    s.redo().unwrap();
+    check_host_dimension(&s, d, -10., Some(AssocSnap::End));
+    s.execute("refclose", &json!({"option":"save"})).unwrap();
+    // Save moves the host arc into the block. Its old handle no longer exists.
+    assert!(s.doc().unwrap().block("B").unwrap().entities.iter().any(|e| matches!(e.kind, EntityKind::Arc(_))));
+    check_host_dimension(&s, d, -10., None);
+}
+
+#[test]
+fn grip_mirror_working_arc_updates_outside_dimension_and_discards() {
+    let (mut s, arc, d) = edit_with_host_dimension();
+    s.execute("grip.mirror", &json!({"handles":[arc],"base":[0,0],"to":[0,1],"copy":false})).unwrap();
+    check_host_dimension(&s, d, -10., Some(AssocSnap::End));
+    s.execute("refclose", &json!({"option":"discard"})).unwrap();
+    // Discard leaves objects added from the host in the host.
+    assert_eq!(s.doc().unwrap().block("B").unwrap().entities.len(), 2);
+    check_host_dimension(&s, d, -10., Some(AssocSnap::End));
+}
+
+#[test]
+fn mirror_cannot_edit_outside_dimension_alongside_its_links() {
+    let (mut s, arc, d) = edit_with_host_dimension();
+    let err = s.execute("mirror", &json!({"handles":[arc,d.hex()],"p1":[0,0],"p2":[0,1],"erase":true})).unwrap_err();
+    assert!(err.to_string().contains("Only the working set"), "{err}");
+    check_host_dimension(&s, d, 10., Some(AssocSnap::Start));
 }
 
 #[test]
