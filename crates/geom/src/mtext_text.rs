@@ -18,16 +18,17 @@ pub fn plain_mtext(s: &str) -> String {
 /// text heights at its own height and width factor, so inline `\H` and `\W` codes (absolute or
 /// relative, nested groups restored at their closing brace) scale the run that follows them.
 /// Spaces that are not drawn (at a line start, or the extra ones in a row) take no room. A line is
-/// as tall as its tallest drawn run; the lines are `line_spacing` apart by the renderer's pitch
+/// as tall as its tallest drawn run (overlines and stacked text reach further above and below); the lines are `line_spacing` apart by the renderer's pitch
 /// (5/3 of the line's height, or of the entity height when `exact`).
 pub fn mtext_size(s: &str, base: f64, advance: f64, line_spacing: f64, exact: bool) -> MTextSize {
     formatted_mtext(s, base, advance, line_spacing, exact).1
 }
 
 /// The estimated size of an MTEXT's text: the widest line, the height the lines are stacked over
-/// (the renderer's block height), how far a tall run rises above the top of that block, and how far
-/// descenders and underlines fall below its bottom. A run rises past the top when a line is taller
-/// than the pitch to the line above, as under exact line spacing.
+/// (the renderer's block height), how far the ink rises above the top of that block, and how far it
+/// falls below its bottom (descenders, underlines, stacked text). A run rises past the top when a line
+/// is taller than the pitch to the line above, as under exact line spacing, or carries an overline or
+/// a stack.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MTextSize {
     pub width: f64,
@@ -42,6 +43,14 @@ pub struct MTextSize {
 /// (`seg_shape` in `fonts/src/mtext.rs`), so the descent covers it.
 const DESCENT: f64 = 2.0 / 6.0;
 
+/// How far the top of an overline (drawn at 1.2) or of a stack's upper text (0.45 bar + 0.12 gap + 0.7
+/// scale) reaches above the baseline, in text heights (`seg_shape` in `fonts/src/mtext.rs`).
+const DECORATED_REACH: f64 = 1.27;
+
+/// How far a stack's lower text reaches below the baseline, in text heights: its baseline is 0.37
+/// below, and it may have descenders at the 0.7 stack scale.
+const STACK_SINK: f64 = 0.37 + 0.7 * DESCENT;
+
 /// The running size of the lines laid out so far, one line at a time, as the renderer lays them out.
 struct Lines {
     base: f64,
@@ -52,6 +61,10 @@ struct Lines {
     widest: f64,
     /// Tallest drawn run of the open line; 0 until it has drawn something.
     tallest: f64,
+    /// How far the open line's overlines and stacks reach above its baseline; 0 without any.
+    reach: f64,
+    /// How far the open line's stacks reach below its baseline; 0 without any.
+    sink: f64,
     /// The width of the space a following word is preceded by, once the line has a drawn run or a
     /// space after one.
     pending_space: Option<f64>,
@@ -59,7 +72,7 @@ struct Lines {
     last: f64,
     total: f64,
     rise: f64,
-    /// The deepest reach of a drawn line's descenders below the top of the block.
+    /// The deepest reach of a drawn line's ink below the top of the block.
     deepest: f64,
     lines: usize,
 }
@@ -76,6 +89,12 @@ impl Lines {
         self.width += height * factor * self.advance;
         self.tallest = self.tallest.max(height);
         self.last = height;
+    }
+
+    /// A drawn stack at `height`, after its characters.
+    fn stack(&mut self, height: f64) {
+        self.reach = self.reach.max(height * DECORATED_REACH);
+        self.sink = self.sink.max(height * STACK_SINK);
     }
 
     /// A space: a row of them is one space, and none at a line start is drawn.
@@ -100,11 +119,12 @@ impl Lines {
         self.lines += 1;
         // This line's baseline is `total` below the top; its tallest glyphs reach `own` above it.
         if self.tallest > 0.0 {
-            self.rise = self.rise.max(own - self.total);
-            self.deepest = self.deepest.max(self.total + own * DESCENT);
+            self.rise = self.rise.max(own.max(self.reach) - self.total);
+            self.deepest = self.deepest.max(self.total + (own * DESCENT).max(self.sink));
         }
         self.widest = self.widest.max(self.width);
         (self.width, self.tallest, self.pending_space) = (0.0, 0.0, None);
+        (self.reach, self.sink) = (0.0, 0.0);
     }
 }
 
@@ -115,7 +135,7 @@ fn formatted_mtext(s: &str, base: f64, advance: f64, line_spacing: f64, exact: b
     let base = if base.is_finite() && base > 0.0 { base } else { 1.0 };
     // Relative heights stay within a thousandth to a thousand times the base height.
     let (min_height, max_height) = (base * 1e-3, if (base * 1e3).is_finite() { base * 1e3 } else { f64::MAX });
-    let (mut height, mut factor) = (base, 1.0);
+    let (mut height, mut factor, mut over) = (base, 1.0, false);
     let mut formats = Vec::new();
     let spacing = if line_spacing.is_finite() && line_spacing > 0.0 { line_spacing.clamp(0.25, 4.0) } else { 1.0 };
     let mut lines = Lines {
@@ -126,6 +146,8 @@ fn formatted_mtext(s: &str, base: f64, advance: f64, line_spacing: f64, exact: b
         width: 0.0,
         widest: 0.0,
         tallest: 0.0,
+        reach: 0.0,
+        sink: 0.0,
         pending_space: None,
         last: base,
         total: 0.0,
@@ -138,11 +160,16 @@ fn formatted_mtext(s: &str, base: f64, advance: f64, line_spacing: f64, exact: b
     let mut out = String::with_capacity(s.len());
     // The text-reading rules of the renderer: a line feed ends the line, a space is a space, a
     // carriage return is dropped and anything else is drawn.
-    let text = |lines: &mut Lines, c: char, height: f64, factor: f64| match c {
+    let text = |lines: &mut Lines, c: char, height: f64, factor: f64, over: bool| match c {
         '\r' => {}
         '\n' => lines.end_line(height),
         ' ' => lines.space(height, factor),
-        _ => lines.word_char(height, factor),
+        _ => {
+            lines.word_char(height, factor);
+            if over {
+                lines.reach = lines.reach.max(height * DECORATED_REACH);
+            }
+        }
     };
     for token in Tokens::new(s, StackMode::Plain) {
         match token {
@@ -152,12 +179,14 @@ fn formatted_mtext(s: &str, base: f64, advance: f64, line_spacing: f64, exact: b
             }
             Token::Control('~') => {
                 out.push(' ');
-                lines.word_char(height, factor);
+                text(&mut lines, '\u{a0}', height, factor, over);
             }
             Token::Control(c @ ('\\' | '{' | '}')) => {
                 out.push(c);
-                lines.word_char(height, factor);
+                text(&mut lines, c, height, factor, over);
             }
+            Token::Control('O') => over = true,
+            Token::Control('o') => over = false,
             Token::Stack(raw) => {
                 let stack: String = raw.chars().map(|c| if matches!(c, '^' | '#') { '/' } else { c }).collect();
                 if out.chars().last().is_some_and(|c| c.is_ascii_digit()) && stack.starts_with(|c: char| c.is_ascii_digit()) {
@@ -169,21 +198,22 @@ fn formatted_mtext(s: &str, base: f64, advance: f64, line_spacing: f64, exact: b
                 for _ in shown.chars().chain(shown.is_empty().then_some(' ')) {
                     lines.word_char(height, factor);
                 }
+                lines.stack(height);
             }
-            // An unknown code or a malformed `\U+` / `\M+` is shown as typed, as AutoCAD shows it:
+            // An unknown code or a malformed `\U+` / `\M+` is shown as typed:
             // keep the backslash and read the code as text. A trailing lone backslash is dropped.
             Token::Unknown(c) => {
                 out.push('\\');
-                lines.word_char(height, factor);
+                text(&mut lines, '\\', height, factor, over);
                 if c != '\r' {
                     out.push(c);
                 }
-                text(&mut lines, c, height, factor);
+                text(&mut lines, c, height, factor, over);
             }
             Token::Char('\r') => {}
             Token::Char(c) => {
                 out.push(c);
-                text(&mut lines, c, height, factor);
+                text(&mut lines, c, height, factor, over);
             }
             Token::Argument(code @ ('H' | 'W'), argument) => {
                 let argument = argument.trim();
@@ -204,12 +234,12 @@ fn formatted_mtext(s: &str, base: f64, advance: f64, line_spacing: f64, exact: b
             // The renderer saves at most 256 formats; a closing brace restores the latest saved one.
             Token::OpenGroup => {
                 if formats.len() < 256 {
-                    formats.push((height, factor));
+                    formats.push((height, factor, over));
                 }
             }
             Token::CloseGroup => {
                 if let Some(saved) = formats.pop() {
-                    (height, factor) = saved;
+                    (height, factor, over) = saved;
                 }
             }
             _ => {}

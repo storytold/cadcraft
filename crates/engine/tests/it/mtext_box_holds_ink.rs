@@ -41,7 +41,7 @@ fn deep_groups() -> String {
     format!("{}\\H0.1x;}}mmmmmm{}", "{".repeat(257), "}".repeat(256))
 }
 
-/// Every no-wrap input: the contents reviewed in review 1, plus plain and mixed-height cases.
+/// Every no-wrap input: scaled, clamped, grouped, plain and mixed-height cases.
 fn inputs() -> Vec<(&'static str, String)> {
     let fixed = [
         ("scaled up 2x", r"{\H2x;mmmmmm}"),
@@ -89,7 +89,7 @@ fn describe(name: &str, t: &MText) -> String {
     )
 }
 
-/// R1: the box holds the ink, within 1e-6 of the ink's own size (no absolute floor; a zero-size ink is held
+/// The box holds the ink, within 1e-6 of the ink's own size (no absolute floor; a zero-size ink is held
 /// exactly). The renderer's strokes are in world coordinates, already turned by the MTEXT's rotation about
 /// its insertion point, and `entity_bounds` boxes the same turned rectangle, so box and ink share one frame.
 fn check_contains(name: &str, t: &MText, failures: &mut Vec<String>) {
@@ -118,7 +118,7 @@ fn a_no_wrap_mtext_box_holds_every_stroke_the_renderer_draws() {
     assert!(failures.is_empty(), "{} of {count} boxes miss ink:\n{}", failures.len(), failures.join("\n"));
 }
 
-/// A1.1: descenders and underline reach below the baseline; every attachment point, rotation 0 and 30 degrees,
+/// Descenders and underline reach below the baseline; every attachment point, rotation 0 and 30 degrees,
 /// both line-spacing values and styles.
 #[test]
 fn a_no_wrap_mtext_box_holds_descenders_and_underline() {
@@ -143,7 +143,28 @@ fn a_no_wrap_mtext_box_holds_descenders_and_underline() {
     assert!(failures.is_empty(), "{} of {count} boxes miss ink:\n{}", failures.len(), failures.join("\n"));
 }
 
-/// R2: where an estimate once ran far past the layout, the box is at most twice the layout's height.
+/// Overlines and stacked text reach above the line, and a stack's lower text below it: the middle and
+/// bottom attachments, where the block's top is close to the ink.
+#[test]
+fn a_no_wrap_mtext_box_holds_overlines_and_stacks() {
+    let inputs = [("overline", r"\OA"), ("stack", r"\S1/2;"), ("tolerance", r"\S+0.1^-0.1;"), ("stack descender", r"\S1/g;")];
+    let mut failures = Vec::new();
+    let mut count = 0;
+    for (name, s) in inputs {
+        for height in [1.0, 2.5] {
+            for attach in 4u8..=9 {
+                for rotation in [0.0, 30f64.to_radians()] {
+                    count += 1;
+                    let t = MText { rotation, ..mtext(s, height, attach, 1.0, false, 0.0) };
+                    check_contains(name, &t, &mut failures);
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{} of {count} boxes miss ink:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// Where an estimate once ran far past the layout, the box is at most twice the layout's height.
 #[test]
 fn a_no_wrap_mtext_box_is_not_grossly_taller_than_the_layout() {
     let mut failures = Vec::new();
@@ -160,21 +181,20 @@ fn a_no_wrap_mtext_box_is_not_grossly_taller_than_the_layout() {
     assert!(failures.is_empty(), "{} boxes too tall:\n{}", failures.len(), failures.join("\n"));
 }
 
-/// R7: a wrapped MTEXT is never boxed shorter than at base 64d858b3 (upstream PR 1684's head).
-/// That estimate does not wrap: height = base height * 1.66 * the shown lines (mtext_box in
-/// crates/doc/src/extents.rs at 64d858b3), whatever the inline codes. At height 1 and attach 1:
+/// A wrapped MTEXT is never boxed shorter than one plain-height line per shown line:
+/// base height * 1.66 * the shown lines, whatever the inline codes. At height 1:
 ///   `\H0.1x;A A A A A A` at width 0.2 is one shown line: 1.66.
 ///   `A A A A A A` at width 0.2 is one shown line: 1.66.
 ///   `AAA\PBBB` at width 0.5 is two shown lines: 3.32.
 #[test]
-fn a_wrapped_mtext_box_is_no_shorter_than_at_base() {
+fn a_wrapped_mtext_box_is_no_shorter_than_its_shown_lines() {
     let cases = [(r"\H0.1x;A A A A A A", 0.2, 1.66), ("A A A A A A", 0.2, 1.66), (r"AAA\PBBB", 0.5, 3.32)];
-    for (s, width, base_height) in cases {
+    for (s, width, floor) in cases {
         for attach in [1u8, 7] {
             let b = the_box(&mtext(s, 1.0, attach, 1.0, false, width));
             assert!(
-                b.height() >= base_height - 1e-9,
-                "{s:?} width {width} attach {attach}: box height {} is under the base's {base_height}",
+                b.height() >= floor - 1e-9,
+                "{s:?} width {width} attach {attach}: box height {} is under {floor}",
                 b.height()
             );
         }
