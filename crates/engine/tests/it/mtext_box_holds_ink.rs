@@ -200,11 +200,7 @@ fn a_wrapped_mtext_box_is_no_shorter_than_its_shown_lines() {
     for (s, width, floor) in cases {
         for attach in [1u8, 7] {
             let b = the_box(&mtext(s, 1.0, attach, 1.0, false, width));
-            assert!(
-                b.height() >= floor - 1e-9,
-                "{s:?} width {width} attach {attach}: box height {} is under {floor}",
-                b.height()
-            );
+            assert!(b.height() >= floor - 1e-9, "{s:?} width {width} attach {attach}: box height {} is under {floor}", b.height());
         }
     }
 }
