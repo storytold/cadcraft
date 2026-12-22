@@ -223,7 +223,9 @@ fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
     if !valid_name(&name) {
         return Err(bad("layer.new", "invalid layer name"));
     }
-    let d = s.doc_mut()?;
+    // Validate before borrowing the drawing mutably, so a refused call records no undo step
+    // and keeps what can be redone.
+    let d = s.doc()?;
     if d.layer(&name).is_some() {
         return Err(bad("layer.new", format!("layer `{name}` already exists")));
     }
@@ -233,6 +235,7 @@ fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(lt) = lt {
         l.linetype = lt;
     }
+    let d = s.doc_mut()?;
     d.layers.push(l);
     if bool_or(p, "current", false) {
         d.header.set_str("CLAYER", &name);
@@ -331,7 +334,7 @@ fn run_layerp(s: &mut Session, _p: &Value) -> Result<Value> {
     let d = s.doc_mut()?;
     let snap = d.header.str("CADCRAFT_LAYERP", "");
     let layers: Vec<Layer> = serde_json::from_str(&snap).map_err(|_| bad("layerp", "No previous layer state."))?;
-    d.layers = layers.into();
+    install_layers(d, layers);
     Ok(json!({"message": "Restored previous layer states."}))
 }
 
@@ -409,8 +412,17 @@ fn run_layuniso(s: &mut Session, _p: &Value) -> Result<Value> {
     let d = s.doc_mut()?;
     let snap = d.header.str("CADCRAFT_LAYISO", "");
     let layers: Vec<Layer> = serde_json::from_str(&snap).map_err(|_| bad("layuniso", "No isolated layers."))?;
-    d.layers = layers.into();
+    install_layers(d, layers);
     ok()
+}
+
+/// Put a stored copy of the layer table (LAYERP's or LAYUNISO's) back. A file can bring such a
+/// copy, so the layers that never plot are held to it here.
+fn install_layers(d: &mut cadcraft_doc::Drawing, mut layers: Vec<Layer>) {
+    for l in &mut layers {
+        l.plot &= !Layer::never_plots(&l.name);
+    }
+    d.layers = layers.into();
 }
 
 fn set_obj_layers(s: &mut Session, p: &Value, f: fn(&mut Layer)) -> Result<Value> {
@@ -513,7 +525,7 @@ pub(crate) fn restore_state(d: &mut cadcraft_doc::Drawing, st: &cadcraft_doc::La
             l.locked = saved.locked;
         }
         if has(S::PLOT) {
-            l.plot = saved.plot;
+            l.plot = saved.plot && !Layer::never_plots(&l.name);
         }
         if has(S::VP_FREEZE_NEW) {
             l.vp_freeze_new = saved.vp_freeze_new;
@@ -544,6 +556,7 @@ pub(crate) fn restore_layers(d: &mut cadcraft_doc::Drawing, saved: Vec<Layer>) {
     for layer in saved {
         if let Some(l) = index.get(&layer.name.to_ascii_lowercase()).and_then(|&i| d.layers.get_mut(i)) {
             *l = layer;
+            l.plot &= !Layer::never_plots(&l.name);
         }
     }
 }

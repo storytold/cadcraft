@@ -77,7 +77,7 @@ fn dash_layer_plot_refuses_defpoints_and_still_changes_the_others() {
 
 #[test]
 fn a_defpoints_layer_made_for_an_object_does_not_plot() {
-    // LAYMCH, COPYTOLAYER and any other caller of `ensure_layer` make the missing layer.
+    // LAYMCH (as any caller of `ensure_layer`) and COPYTOLAYER make the missing layer.
     let mut s = without_defpoints();
     let line = s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap()["handles"][0].as_str().unwrap().to_string();
     s.execute("laymch", &json!({ "handles": [line], "layer": "Defpoints" })).unwrap();
@@ -170,6 +170,77 @@ fn a_view_layer_snapshot_from_a_file_does_not_make_defpoints_plot() {
     *s.doc_mut().unwrap() = d;
     s.execute("view", &json!({ "option": "restore", "name": "V" })).unwrap();
     assert!(!plots(&s, "Defpoints"));
+}
+
+#[test]
+fn a_refused_layer_new_records_no_undo_step_and_keeps_redo() {
+    let mut s = without_defpoints();
+    s.execute("layer.new", &json!({ "name": "A" })).unwrap();
+    s.execute("layer.new", &json!({ "name": "B" })).unwrap();
+    s.execute("u", &json!({})).unwrap();
+    let steps = |s: &Session| {
+        let st = s.state().unwrap();
+        (st.undo.len(), st.redo.len())
+    };
+    let before = steps(&s);
+    assert!(before.1 > 0, "something to redo");
+    for params in [json!({ "name": "Defpoints", "plot": true }), json!({ "name": "A" }), json!({ "name": "C", "linetype": "NotLoaded" })] {
+        assert!(s.execute("layer.new", &params).is_err(), "{params}");
+        assert_eq!(steps(&s), before, "{params}");
+    }
+    s.execute("redo", &json!({})).unwrap();
+    assert!(s.doc().unwrap().layer("B").is_some());
+}
+
+/// `dxf` with the header variable `name` holding `value`, as a file can bring one.
+fn with_header(dxf: &str, name: &str, value: &str) -> String {
+    let variable = format!("${name}");
+    let mut lines: Vec<&str> = dxf.lines().collect();
+    // The first ENDSEC closes the header; its group code is the line before it.
+    let at = lines.iter().position(|l| l.trim() == "ENDSEC").expect("the header's end") - 1;
+    lines.splice(at..at, ["9", &variable, "1", value]);
+    lines.join("\r\n")
+}
+
+#[test]
+fn a_stored_layer_table_from_a_file_does_not_make_defpoints_plot() {
+    // LAYERP and LAYUNISO put back a table kept in a header variable.
+    for (variable, cmd) in [("CADCRAFT_LAYERP", "layerp"), ("CADCRAFT_LAYISO", "layuniso")] {
+        let mut s = Session::new();
+        s.execute("layer.new", &json!({ "name": "A" })).unwrap();
+        let mut stored = s.doc().unwrap().layers.to_vec();
+        // The stored copy says Defpoints plots and A does not.
+        for l in &mut stored {
+            l.plot = l.name != "A";
+        }
+        let dxf = with_header(&saved(&s), variable, &serde_json::to_string(&stored).unwrap());
+        *s.doc_mut().unwrap() = cadcraft_io::read(dxf.as_bytes(), "a.dxf").unwrap();
+        s.execute(cmd, &json!({})).unwrap();
+        assert!(!plots(&s, "Defpoints"), "{cmd}");
+        assert!(!plots(&s, "A"), "{cmd}: the stored table was put back");
+        assert!(plots(&s, "0"), "{cmd}");
+    }
+}
+
+#[test]
+fn restoring_a_layer_state_or_view_snapshot_holds_defpoints_to_the_rule() {
+    // Reading a drawing clears the flag in saved tables; restoring one must not rely on that.
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({ "name": "A" })).unwrap();
+    s.execute("layerstate.save", &json!({ "name": "base" })).unwrap();
+    s.execute("view", &json!({ "option": "save", "name": "V", "layerSnapshot": true })).unwrap();
+    // The stored tables say Defpoints plots and A does not.
+    for state in &mut s.doc_mut().unwrap().layer_states {
+        for l in &mut state.layers {
+            l.plot = l.name != "A";
+        }
+    }
+    for (cmd, params) in [("layerstate.restore", json!({ "name": "base" })), ("view", json!({ "option": "restore", "name": "V" }))] {
+        s.execute("layer.set", &json!({ "name": "A", "plot": true })).unwrap();
+        s.execute(cmd, &params).unwrap();
+        assert!(!plots(&s, "Defpoints"), "{cmd}");
+        assert!(!plots(&s, "A"), "{cmd}: the stored table was put back");
+    }
 }
 
 #[test]
