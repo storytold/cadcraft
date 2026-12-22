@@ -353,8 +353,18 @@ enum IslandCurve {
 
 struct IslandCandidate {
     loop_: HatchLoop,
+    /// The loop's vertices without those that only split a straight edge, joined once for the
+    /// comparisons against the other candidates.
+    joined: Vec<PolyVertex>,
     curve: IslandCurve,
     from_region: bool,
+}
+
+impl IslandCandidate {
+    fn new(loop_: HatchLoop, curve: IslandCurve, from_region: bool, tol: f64) -> Self {
+        let joined = join_collinear(&loop_.vertices, tol);
+        IslandCandidate { loop_, joined, curve, from_region }
+    }
 }
 
 fn entity_island_curve(e: &Entity) -> IslandCurve {
@@ -638,9 +648,8 @@ fn poly_approximates_spline(poly: &[PolyVertex], sp: &cadcraft_geom::Spline, ver
 }
 
 fn same_island(a: &IslandCandidate, b: &IslandCandidate, tol: f64, ftol: f64) -> bool {
-    let ja = join_collinear(&a.loop_.vertices, tol);
-    let jb = join_collinear(&b.loop_.vertices, tol);
-    if same_vertices_within(&ja, &jb, tol) {
+    let (ja, jb) = (&a.joined, &b.joined);
+    if same_vertices_within(ja, jb, tol) {
         return true;
     }
     let vertex_eps = tol * 4.0;
@@ -652,12 +661,12 @@ fn same_island(a: &IslandCandidate, b: &IslandCandidate, tol: f64, ftol: f64) ->
             let mb = ma * el.ratio;
             el.center.near(c.center, vertex_eps) && (ma - c.radius).abs() <= vertex_eps && (mb - c.radius).abs() <= vertex_eps
         }
-        (IslandCurve::Circle(c), IslandCurve::None) => poly_approximates_circle(&jb, c, vertex_eps, (c.radius * 1e-3).max(ftol) * 2.0),
-        (IslandCurve::None, IslandCurve::Circle(c)) => poly_approximates_circle(&ja, c, vertex_eps, (c.radius * 1e-3).max(ftol) * 2.0),
-        (IslandCurve::Ellipse(el), IslandCurve::None) => poly_approximates_ellipse(&jb, el, vertex_eps, (el.major.len() * 1e-3).max(ftol) * 2.0),
-        (IslandCurve::None, IslandCurve::Ellipse(el)) => poly_approximates_ellipse(&ja, el, vertex_eps, (el.major.len() * 1e-3).max(ftol) * 2.0),
-        (IslandCurve::Spline(sp), IslandCurve::None) => poly_approximates_spline(&jb, sp, vertex_eps, 1e-3_f64.max(ftol) * 2.0),
-        (IslandCurve::None, IslandCurve::Spline(sp)) => poly_approximates_spline(&ja, sp, vertex_eps, 1e-3_f64.max(ftol) * 2.0),
+        (IslandCurve::Circle(c), IslandCurve::None) => poly_approximates_circle(jb, c, vertex_eps, (c.radius * 1e-3).max(ftol) * 2.0),
+        (IslandCurve::None, IslandCurve::Circle(c)) => poly_approximates_circle(ja, c, vertex_eps, (c.radius * 1e-3).max(ftol) * 2.0),
+        (IslandCurve::Ellipse(el), IslandCurve::None) => poly_approximates_ellipse(jb, el, vertex_eps, (el.major.len() * 1e-3).max(ftol) * 2.0),
+        (IslandCurve::None, IslandCurve::Ellipse(el)) => poly_approximates_ellipse(ja, el, vertex_eps, (el.major.len() * 1e-3).max(ftol) * 2.0),
+        (IslandCurve::Spline(sp), IslandCurve::None) => poly_approximates_spline(jb, sp, vertex_eps, 1e-3_f64.max(ftol) * 2.0),
+        (IslandCurve::None, IslandCurve::Spline(sp)) => poly_approximates_spline(ja, sp, vertex_eps, 1e-3_f64.max(ftol) * 2.0),
         _ => false,
     }
 }
@@ -676,6 +685,7 @@ fn dedup_islands(candidates: Vec<IslandCandidate>, tol: f64, ftol: f64) -> Vec<H
             }
             if existing.from_region && !c.from_region {
                 existing.loop_.vertices = c.loop_.vertices;
+                existing.joined = c.joined;
                 existing.from_region = false;
             }
         } else {
@@ -743,11 +753,12 @@ fn loops_at_in(s: &Session, p: Vec2, only: Option<&HashSet<Handle>>, islands: bo
                         .take()
                         .filter(|c| !matches!(c, IslandCurve::None))
                         .unwrap_or_else(|| loop_circle(&vs, tol).map_or(IslandCurve::None, IslandCurve::Circle));
-                    island_candidates.push(IslandCandidate {
-                        loop_: HatchLoop { vertices: vs, outer: false, boundary_flags: None, sources: vec![e.handle] },
+                    island_candidates.push(IslandCandidate::new(
+                        HatchLoop { vertices: vs, outer: false, boundary_flags: None, sources: vec![e.handle] },
                         curve,
                         from_region,
-                    });
+                        tol,
+                    ));
                 }
             }
         }
@@ -762,11 +773,7 @@ fn loops_at_in(s: &Session, p: Vec2, only: Option<&HashSet<Handle>>, islands: bo
             let sources = handles_of(&owners, &island.sources);
             let vs = arcs::with_arcs(&island.outline, &island.edges, &pieces, ftol);
             let curve = loop_circle(&vs, tol).map_or(IslandCurve::None, IslandCurve::Circle);
-            island_candidates.push(IslandCandidate {
-                loop_: HatchLoop { vertices: vs, outer: false, boundary_flags: None, sources },
-                curve,
-                from_region: false,
-            });
+            island_candidates.push(IslandCandidate::new(HatchLoop { vertices: vs, outer: false, boundary_flags: None, sources }, curve, false, tol));
         } else if merge_crossing {
             crossing_islands.push(island);
         }
@@ -786,9 +793,13 @@ fn loops_at_in(s: &Session, p: Vec2, only: Option<&HashSet<Handle>>, islands: bo
                 .iter()
                 .enumerate()
                 .filter(|(idx, l)| {
-                    !merged[*idx]
-                        && l.sources.iter().any(|h| ih.contains(h))
-                        && ib.contains_box(&Polyline { vertices: l.vertices.clone(), closed: true }.bounds())
+                    if merged[*idx] || !l.sources.iter().any(|h| ih.contains(h)) {
+                        return false;
+                    }
+                    let poly = Polyline { vertices: l.vertices.clone(), closed: true };
+                    // Part of the island only when it lies on the island's traced outline: a loop
+                    // strictly inside it (the hole of a region) is its own island, nested.
+                    ib.contains_box(&poly.bounds()) && poly.tessellate(ftol).iter().any(|q| on_outline(&island.outline, *q, pad))
                 })
                 .map(|(idx, _)| idx)
                 .collect();
@@ -975,11 +986,19 @@ fn make(s: &mut Session, p: &Value, gradient: bool, loaded: &[String]) -> Result
     Ok(json!({ "handle": hex.first(), "handles": hex }))
 }
 
-/// True when two loops have the same vertex sequence after joining collinear straight edges
-/// (ignoring cyclic shift and winding order).
-fn same_loop(a: &HatchLoop, b: &HatchLoop) -> bool {
-    let eps = 1e-6;
-    same_vertices_within(&join_collinear(&a.vertices, eps), &join_collinear(&b.vertices, eps), eps)
+/// How closely two boundary loops must match to be the same loop.
+const LOOP_EPS: f64 = 1e-6;
+
+/// The loop's vertices without those that only split a straight edge: what [`same_joined`]
+/// compares. Join each loop once, then compare the results pair by pair.
+fn joined_vertices(l: &HatchLoop) -> Vec<PolyVertex> {
+    join_collinear(&l.vertices, LOOP_EPS)
+}
+
+/// True when two loops joined by [`joined_vertices`] have the same vertex sequence (ignoring
+/// cyclic shift and winding order). Loops with different vertex counts differ at once.
+fn same_joined(a: &[PolyVertex], b: &[PolyVertex]) -> bool {
+    same_vertices_within(a, b, LOOP_EPS)
 }
 
 /// True when two vertex loops match within `eps` (ignoring cyclic shift and winding order).
@@ -1006,56 +1025,74 @@ fn same_vertices_within(a: &[PolyVertex], b: &[PolyVertex], eps: f64) -> bool {
 /// one pick's outer loop and another's island (a pick inside a circle and one around it) stays
 /// twice: merged, the island would be gone and the even-odd fill would leave the circle empty.
 fn dedup_loops(loops: &mut Vec<HatchLoop>) {
-    dedup_loops_by(loops, same_loop);
-}
-
-/// The closed loop `vs` without vertices that only split a straight edge (within `eps` of
-/// the line between their neighbours, and between them).
-fn join_collinear(vs: &[PolyVertex], eps: f64) -> Vec<PolyVertex> {
-    let mut out = vs.to_vec();
-    let mut i = 0;
-    while out.len() > 3 && i < out.len() {
-        let n = out.len();
-        let (prev, cur, next) = (out[(i + n - 1) % n], out[i], out[(i + 1) % n]);
-        let ab = next.p - prev.p;
-        let t = if ab.len2() > 0.0 { (cur.p - prev.p).dot(ab) / ab.len2() } else { -1.0 };
-        if prev.bulge == 0.0 && cur.bulge == 0.0 && (0.0..=1.0).contains(&t) && cur.p.dist(prev.p + ab * t) <= eps {
-            out.remove(i);
-            i = i.saturating_sub(1);
-        } else {
-            i += 1;
-        }
-    }
-    out
-}
-
-fn dedup_loops_by(loops: &mut Vec<HatchLoop>, same: impl Fn(&HatchLoop, &HatchLoop) -> bool) {
     let mut unique: Vec<HatchLoop> = Vec::with_capacity(loops.len());
+    let mut joined: Vec<Vec<PolyVertex>> = Vec::with_capacity(loops.len());
     for l in loops.drain(..) {
-        if let Some(existing) = unique.iter_mut().find(|u| u.outer == l.outer && same(u, &l)) {
+        let jl = joined_vertices(&l);
+        if let Some(i) = unique.iter().zip(&joined).position(|(u, ju)| u.outer == l.outer && same_joined(ju, &jl)) {
             for s in l.sources {
-                if !existing.sources.contains(&s) {
-                    existing.sources.push(s);
+                if !unique[i].sources.contains(&s) {
+                    unique[i].sources.push(s);
                 }
             }
         } else {
             unique.push(l);
+            joined.push(jl);
         }
     }
     *loops = unique;
+}
+
+/// The closed loop `vs` without vertices that only split a straight edge (within `eps` of
+/// the line between their neighbours, and between them). Checks each vertex against its
+/// current neighbours, going back to the one before after a removal, in linear time.
+fn join_collinear(vs: &[PolyVertex], eps: f64) -> Vec<PolyVertex> {
+    let n = vs.len();
+    if n <= 3 {
+        return vs.to_vec();
+    }
+    let mut prev: Vec<usize> = (0..n).map(|i| (i + n - 1) % n).collect();
+    let mut next: Vec<usize> = (0..n).map(|i| (i + 1) % n).collect();
+    let mut gone = vec![false; n];
+    let mut alive = n;
+    let mut i = 0;
+    while i < n && alive > 3 {
+        if gone[i] {
+            i += 1;
+            continue;
+        }
+        let (p, q) = (prev[i], next[i]);
+        let (before, cur, after) = (vs[p], vs[i], vs[q]);
+        let ab = after.p - before.p;
+        let t = if ab.len2() > 0.0 { (cur.p - before.p).dot(ab) / ab.len2() } else { -1.0 };
+        if before.bulge == 0.0 && cur.bulge == 0.0 && (0.0..=1.0).contains(&t) && cur.p.dist(before.p + ab * t) <= eps {
+            gone[i] = true;
+            alive -= 1;
+            next[p] = q;
+            prev[q] = p;
+            // The vertex before it has a new neighbour: look at it again.
+            i = if p < i { p } else { i + 1 };
+        } else {
+            i += 1;
+        }
+    }
+    vs.iter().zip(&gone).filter(|(_, g)| !**g).map(|(v, _)| *v).collect()
 }
 
 /// Add the hatches for groups of loops: one per group when separate, otherwise one for all.
 fn add_hatches(s: &mut Session, st: &HatchSettings, groups: Vec<Vec<HatchLoop>>) -> Result<Vec<Handle>> {
     let groups: Vec<Vec<HatchLoop>> = if st.separate {
         let mut unique_groups: Vec<Vec<HatchLoop>> = Vec::new();
+        let mut unique_joined: Vec<Vec<Vec<PolyVertex>>> = Vec::new();
         for mut g in groups {
             dedup_loops(&mut g);
             if g.is_empty() {
                 continue;
             }
-            if !unique_groups.iter().any(|u| u.len() == g.len() && u.iter().zip(&g).all(|(a, b)| same_loop(a, b))) {
+            let jg: Vec<Vec<PolyVertex>> = g.iter().map(joined_vertices).collect();
+            if !unique_joined.iter().any(|u| u.len() == jg.len() && u.iter().zip(&jg).all(|(a, b)| same_joined(a, b))) {
                 unique_groups.push(g);
+                unique_joined.push(jg);
             }
         }
         unique_groups
@@ -2457,6 +2494,41 @@ mod tests {
         // Two radius-3 circles with centres 3 apart: union area is 2*9*pi - (6*pi - 9*sqrt(3)/2) = 12*pi + 4.5*sqrt(3).
         let expected = 400.0 - (12.0 * std::f64::consts::PI + 4.5 * 3.0_f64.sqrt());
         assert!((r.area() - expected).abs() < 0.5, "area {} expected {expected}", r.area());
+    }
+
+    #[test]
+    fn boundary_region_keeps_the_hole_of_a_holed_region_inside_the_picked_area() {
+        // A 12 x 12 region with a 4 x 4 hole inside a 20 x 20 rectangle, picked outside the
+        // region: the region's outer loop is an island and its hole is nested in it, so the
+        // area is 400 - 144 + 16, whether or not the rectangles the region came from remain.
+        for keep_sources in [false, true] {
+            let mut s = Session::new();
+            let a = s.execute("rectang", &json!({ "p1": [4, 4], "p2": [16, 16] })).unwrap();
+            let b = s.execute("rectang", &json!({ "p1": [8, 8], "p2": [12, 12] })).unwrap();
+            s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 6 6) \"\")").unwrap();
+            assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+            if !keep_sources {
+                s.execute("erase", &json!({ "handles": [a["handle"], b["handle"]] })).unwrap();
+            }
+            s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+            s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 2 2) \"\")").unwrap();
+            assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+            let d = s.doc().unwrap();
+            let r = d.model.iter().filter_map(|e| if let EntityKind::Region(r) = &e.kind { Some(r) } else { None }).last().unwrap();
+            assert_eq!(r.loops.iter().map(|l| l.outer).collect::<Vec<_>>(), [true, false, true], "keep_sources {keep_sources}");
+            assert!((r.area() - 272.0).abs() < 1e-6, "keep_sources {keep_sources}: area {}", r.area());
+        }
+    }
+
+    #[test]
+    fn join_collinear_drops_split_vertices_and_keeps_corners() {
+        let v = |x: f64, y: f64| PolyVertex::new(Vec2::new(x, y));
+        // A square with midpoints on two sides, and a run of collinear points on the closing side.
+        let sq = [v(0.0, 0.0), v(2.0, 0.0), v(4.0, 0.0), v(4.0, 4.0), v(0.0, 4.0), v(0.0, 3.0), v(0.0, 2.0), v(0.0, 1.0)];
+        let j = join_collinear(&sq, 1e-9);
+        assert_eq!(j.iter().map(|q| (q.p.x, q.p.y)).collect::<Vec<_>>(), [(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)]);
+        // Three vertices are never joined.
+        assert_eq!(join_collinear(&sq[..3], 1e-9).len(), 3);
     }
 
     #[test]
