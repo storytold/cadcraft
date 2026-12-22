@@ -264,8 +264,11 @@ fn a_clip_whose_repeated_connector_leaves_two_loops_says_incomplete() {
     let n = locked(&u);
     let (hits, complete) = cadcraft_engine::image_lock::leaf_hit_scan(&n, n.entity(top).expect("the reference"), &[]);
     assert!(hits.is_empty() && !complete, "several painted pieces are not one outline the lock follows");
-    // The unlocked picture is a real interior target, so the fixture paints; the locked one is not.
-    assert_eq!(select::pick(&u, &space, Vec2::new(1.5, 2.5), 0.01), Some(top), "the unlocked triangle is a target");
+    // Ordinary point picking reaches the unlocked picture on its painted outline, so the fixture
+    // paints; the locked interior stays closed.
+    let (clip_world, _) = painted(&u, top);
+    let edge = edge_point(&clip_world);
+    assert_eq!(select::pick(&u, &space, edge, 0.01), Some(top), "the unlocked painted outline is a target");
     assert_eq!(select::pick(&n, &space, Vec2::new(1.5, 2.5), 0.01), None, "the locked interior stays closed");
     assert_eq!(select::image_edge_target(&n, &space, &[], Vec2::new(2.5, 2.0), 0.01, None), None, "no edge control is claimed");
 }
