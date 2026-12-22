@@ -143,6 +143,7 @@ mod svg_arc_budget;
 mod svg_ellipse_transform_axis;
 mod svg_tiny_extents;
 mod table_cellstyle_roundtrip;
+mod table_kept_roundtrip;
 mod tables_objects_roundtrip;
 mod text_carets_roundtrip;
 mod text_left_justify;

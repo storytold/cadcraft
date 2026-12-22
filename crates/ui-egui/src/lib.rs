@@ -67,6 +67,7 @@ pub mod i18n;
 pub mod icons;
 pub mod keys;
 pub mod layers;
+pub mod layout_mode;
 pub mod managers;
 pub mod menus;
 pub mod modal;
@@ -253,6 +254,8 @@ impl Default for UiState {
 pub struct Services {
     pub pick_open: Option<Box<dyn Fn() -> Option<String>>>,
     pub pick_save: Option<Box<dyn Fn(&str) -> Option<String>>>,
+    /// Pick a PDF for PDFIMPORT, listing PDF files first. Where `None`, `pick_open` is used.
+    pub pick_pdf: Option<Box<dyn Fn() -> Option<String>>>,
     /// Where set, the file dialogs are shown with this instead of calling `pick_open` /
     /// `pick_save` / `pick_lisp` (which must still be set, to say which dialogs there are), and
     /// the answer is acted on in a later frame ([`CadApp::pick_then`]). macOS needs it: a panel run modally
@@ -280,11 +283,13 @@ pub struct Services {
 /// Runs once when the app leaves ([`Services::at_exit`]).
 pub type AtExitFn = Box<dyn FnOnce()>;
 
-/// The file dialog to show: Open, Save with the suggested file name, APPLOAD's `.lsp` picker or
-/// ALIASEDIT's `.pgp` picker, starting in the given folder (empty for the default one).
+/// The file dialog to show: Open, PDFIMPORT's PDF picker, Save with the suggested file name,
+/// APPLOAD's `.lsp` picker or ALIASEDIT's `.pgp` picker, starting in the given folder (empty
+/// for the default one).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pick {
     Open,
+    Pdf,
     Save(String),
     Lisp(String),
     Pgp(String),
@@ -320,6 +325,9 @@ pub struct CadApp {
     /// Whether the host has a native menu bar: off where the menus stay in the window
     /// ([`Self::set_native_menus`]).
     pub native_menus: bool,
+    /// Where an Alt tap stands, with the keys and buttons down: letting go of Alt with nothing else
+    /// having happened shows a hidden menu bar ([`menus::alt_shows_menu_bar`]).
+    pub(crate) alt_tap: menus::AltTap,
     pub session: Session,
     pub ui: UiState,
     /// The interface's own preferences from the Options dialog ([`options`]).
@@ -464,6 +472,7 @@ impl CadApp {
             system_animations: None,
             system_cursor_default: false,
             native_menus: cfg!(target_os = "macos"),
+            alt_tap: menus::AltTap::default(),
             session,
             ui: UiState::default(),
             options: options::UiOptions::default(),
@@ -567,6 +576,7 @@ impl CadApp {
     fn pick_for(&mut self, pick: Pick, bound: bool, then: PickDone) -> Option<Result<Value, String>> {
         let available = match pick {
             Pick::Open => self.services.pick_open.is_some(),
+            Pick::Pdf => self.services.pick_pdf.is_some() || self.services.pick_open.is_some(),
             Pick::Save(_) => self.services.pick_save.is_some(),
             Pick::Lisp(_) => self.services.pick_lisp.is_some(),
             Pick::Pgp(_) => self.services.pick_pgp.is_some(),
@@ -599,6 +609,7 @@ impl CadApp {
         }
         let path = match &pick {
             Pick::Open => self.services.pick_open.as_ref().and_then(|f| f()),
+            Pick::Pdf => self.services.pick_pdf.as_ref().or(self.services.pick_open.as_ref()).and_then(|f| f()),
             Pick::Save(name) => self.services.pick_save.as_ref().and_then(|f| f(name)),
             Pick::Lisp(dir) => self.services.pick_lisp.as_ref().and_then(|f| f(dir)),
             Pick::Pgp(dir) => self.services.pick_pgp.as_ref().and_then(|f| f(Some(dir.as_str()).filter(|d| !d.is_empty()))),
@@ -1345,6 +1356,7 @@ impl CadApp {
 
     /// Input-derived work, once per layout frame.
     fn ui_input(&mut self, ctx: &egui::Context) {
+        menus::alt_shows_menu_bar(self, ctx);
         menus::shortcuts(self, ctx);
         self.zoom_keys(ctx, egui::ViewportId::ROOT);
         #[cfg(not(target_arch = "wasm32"))]

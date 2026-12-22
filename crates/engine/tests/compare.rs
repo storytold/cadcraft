@@ -57,6 +57,18 @@ fn finds_added_removed_and_changed_objects() {
     assert!(!c.regions.is_empty());
 }
 
+/// COMPAREEXPORT puts its objects in model space, so the drawing it opens shows them: a drawing
+/// that was saved on a layout tab (`$TILEMODE` 0) does not make it open on a blank layout.
+#[test]
+fn the_exported_comparison_opens_on_model_even_from_a_drawing_saved_on_a_layout() {
+    let mut s = base();
+    s.doc_mut().unwrap().header.set_i64("TILEMODE", 0);
+    edited_copy(&mut s);
+    s.execute("compare", &json!({"document": "drawing1"})).unwrap();
+    s.execute("compareexport", &json!({})).unwrap();
+    assert_eq!(s.state().unwrap().space, Space::Model);
+}
+
 #[test]
 fn matches_objects_by_geometry_when_handles_differ() {
     let mut s = base();

@@ -89,6 +89,7 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     let mut staged = s.doc()?.clone();
     let d = &mut staged;
     let mut renames = defs.as_deref().map(|x| merge(d, x, from_active(s))).transpose()?.unwrap_or_default();
+    adopt_pictures(d, &ents, defs.as_deref());
     let mut out = Vec::new();
     let mut copies = Vec::new();
     for e in &ents {
@@ -135,6 +136,7 @@ pub(crate) fn paste_block(s: &mut Session, at: Vec2) -> Result<Handle> {
     let mut staged = s.doc()?.clone();
     let d = &mut staged;
     let mut renames = defs.as_deref().map(|x| merge(d, x, from_active(s))).transpose()?.unwrap_or_default();
+    adopt_pictures(d, &ents, defs.as_deref());
     let seed = d.handseed;
     let name = (0..1_000_000u64)
         .map(|i| format!("A$C{:08X}", seed.wrapping_add(i) & 0xFFFF_FFFF))
@@ -175,6 +177,7 @@ pub fn system_text(s: &Session) -> Option<String> {
         }
         None => Renames::default(),
     };
+    adopt_pictures(&mut d, &s.clipboard, defs);
     d.header.set("INSBASE", HVal::Point(s.clipboard_base.to3(0.0)));
     // The text travels as UTF-8 whatever version the source drawing has: written in its own (R12
     // or 2000, say), the text of its objects is in the header's code page, and one accented
@@ -204,10 +207,12 @@ pub fn load_system_text(s: &mut Session, text: &str) -> bool {
         return false;
     }
     let Some(hooks) = super::file::io() else { return false };
-    let Ok(src) = (hooks.read)(text.as_bytes(), "clipboard.dxf") else { return false };
+    let Ok(mut src) = (hooks.read)(text.as_bytes(), "clipboard.dxf") else { return false };
     if src.model.is_empty() || src.model.len() > MAX_SYSTEM_OBJECTS {
         return false;
     }
+    // The pictures of OLE objects are not in the text: they are read from the objects, as when a file is opened.
+    super::image::load_pictures_of(&mut src);
     let ents: Vec<Entity> = src.model.iter().map(|e| (**e).clone()).collect();
     let base = src.header.point("INSBASE").map(|p| p.xy()).filter(|p| p.is_finite()).unwrap_or(Vec2::ZERO);
     let defs = defs_for(&src, &ents);
@@ -339,7 +344,38 @@ fn defs_for(src: &Drawing, ents: &[Entity]) -> Drawing {
     let ent_handles: HashSet<Handle> = ents.iter().map(|e| e.handle).collect();
     d.groups = src.groups.iter().filter(|g| !g.members.is_empty() && g.members.iter().all(|m| ent_handles.contains(m))).cloned().collect();
     d.layouts.clear();
+    // The pictures of OLE objects, so that a paste into another drawing shows them at once.
+    if !src.rasters.is_empty() {
+        let found: Vec<_> =
+            ents.iter().chain(d.blocks.values().flat_map(|b| b.entities.iter().map(|e| &**e))).filter_map(|e| ole_picture_of(src, e)).collect();
+        for (key, r) in found {
+            d.rasters.insert_ole(key, r);
+        }
+    }
     d
+}
+
+/// The key and picture of `e` when it is an OLE object whose picture `d` holds.
+fn ole_picture_of(d: &Drawing, e: &Entity) -> Option<(cadcraft_doc::OleKey, Arc<cadcraft_doc::Raster>)> {
+    let EntityKind::Unknown(u) = &e.kind else { return None };
+    if !u.is_ole_frame() {
+        return None;
+    }
+    let key = cadcraft_doc::ole_key(&u.tags)?;
+    let r = d.rasters.get_ole(key)?.clone();
+    Some((key, r))
+}
+
+/// Give `d` the pictures of the OLE objects among `ents` and in the blocks of `defs`, from `defs`.
+fn adopt_pictures(d: &mut Drawing, ents: &[Entity], defs: Option<&Drawing>) {
+    let Some(defs) = defs.filter(|x| !x.rasters.is_empty()) else { return };
+    let found: Vec<_> =
+        ents.iter().chain(defs.blocks.values().flat_map(|b| b.entities.iter().map(|e| &**e))).filter_map(|e| ole_picture_of(defs, e)).collect();
+    for (key, r) in found {
+        if d.rasters.get_ole(key).is_none() {
+            d.rasters.insert_ole(key, r);
+        }
+    }
 }
 
 #[derive(Default)]

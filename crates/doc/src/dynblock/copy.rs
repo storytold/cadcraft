@@ -14,9 +14,9 @@ use super::{MAX_NODES, dynamic_block};
 const MAX_COPIED: usize = 8 * MAX_NODES;
 
 /// Group codes whose values are handles: the object's own (5), owners and pointers (320 to 369)
-/// and 390 to 399.
+/// and other DXF handle groups, including 480 and 481.
 fn is_handle_code(code: i32) -> bool {
-    code == 5 || (320..=369).contains(&code) || (390..=399).contains(&code)
+    code == 5 || crate::foreign::is_handle_group(code)
 }
 
 /// The owner of an object: its first 330 group outside the `{ACAD_REACTORS` ... `}` groups.
@@ -320,7 +320,7 @@ pub fn validate_transfer(src: &Drawing, entities: impl IntoIterator<Item = Handl
         .blocks
         .keys()
         .filter_map(|name| src.foreign.records.get(&("BLOCK_RECORD".to_string(), name.to_ascii_uppercase())))
-        .filter(|extra| transfer_record(src, extra))
+        .filter(|extra| extra.xdict.is_some() || transfer_record(src, extra))
         .filter_map(|extra| extra.xdict)
         .chain(
             entities
@@ -338,7 +338,7 @@ pub fn transfer(
     dst: &mut Drawing,
     blocks: &std::collections::BTreeMap<String, String>,
     mut handles: HashMap<Handle, Handle>,
-) -> Result<(), String> {
+) -> Result<usize, String> {
     let targets: HashSet<Handle> = handles.values().copied().collect();
     let key = |name: &str| ("BLOCK_RECORD".to_string(), name.to_ascii_uppercase());
     let mut records = Vec::new();
@@ -346,7 +346,7 @@ pub fn transfer(
     let mut roots = HashSet::new();
     for (from, to) in blocks {
         let Some(extra) = src.foreign.records.get(&key(from)) else { continue };
-        if !transfer_record(src, extra) {
+        if extra.xdict.is_none() && !transfer_record(src, extra) {
             continue;
         }
         roots.extend(extra.xdict);
@@ -361,16 +361,39 @@ pub fn transfer(
     }
     if records.is_empty() && inserts.is_empty() {
         remap_transferred_xdata(dst, &targets, &handles);
-        return Ok(());
+        return Ok(0);
     }
     let owned: HashSet<Handle> = owned_subtrees(src, roots)?.into_iter().collect();
+    // Resolve named records using the same allow-list as the engine's drawing merge.
+    // Anonymous blocks are only equivalent when explicitly copied by this transfer.
+    let renamed: HashMap<_, _> = blocks.iter().map(|(from, to)| (from.to_ascii_uppercase(), to.to_ascii_uppercase())).collect();
+    let mut roles: HashMap<_, _> = dst.foreign.targets.iter().map(|(h, role)| (role.clone(), *h)).collect();
+    let block_names: HashSet<_> = dst.blocks.keys().map(|n| n.to_ascii_uppercase()).collect();
+    let layers: HashSet<_> = dst.layers.iter().map(|l| l.name.to_ascii_uppercase()).collect();
+    let linetypes: HashSet<_> = dst.linetypes.iter().map(|l| l.name.to_ascii_uppercase()).collect();
+    let styles: HashSet<_> = dst.text_styles.iter().map(|l| l.name.to_ascii_uppercase()).collect();
+    let dims: HashSet<_> = dst.dim_styles.iter().map(|l| l.name.to_ascii_uppercase()).collect();
     for (old, (kind, name)) in &src.foreign.targets {
-        if kind != "BLOCK_RECORD" {
-            continue;
-        }
-        let to = blocks.iter().find(|(from, _)| from.eq_ignore_ascii_case(name)).map(|(_, to)| to.as_str()).unwrap_or(name);
-        if dst.block(to).is_some() {
-            handles.insert(*old, record_handle(dst, &to.to_ascii_uppercase()));
+        let upper = name.to_ascii_uppercase();
+        let block_role = matches!(kind.as_str(), "BLOCK_RECORD" | "BLOCK" | "ENDBLK");
+        let renamed_to = block_role.then(|| renamed.get(&upper)).flatten();
+        let to = renamed_to.unwrap_or(&upper);
+        let allowed = match kind.as_str() {
+            "BLOCK_RECORD" | "BLOCK" | "ENDBLK" => (renamed_to.is_some() || !to.starts_with('*')) && block_names.contains(to),
+            "LAYER" => layers.contains(to),
+            "LTYPE" => linetypes.contains(to),
+            "STYLE" => styles.contains(to),
+            "DIMSTYLE" => dims.contains(to),
+            _ => false,
+        };
+        if allowed {
+            let role = (kind.clone(), to.clone());
+            let h = *roles.entry(role.clone()).or_insert_with(|| {
+                let h = dst.new_handle();
+                std::sync::Arc::make_mut(&mut dst.foreign).targets.insert(h, role);
+                h
+            });
+            handles.insert(*old, h);
         }
     }
     for o in src.foreign.objects.iter().filter(|o| owned.contains(&o.handle)) {
@@ -391,16 +414,22 @@ pub fn transfer(
         None
     };
     let translate = |tags: &mut [RawTag]| {
+        let mut cleared = 0;
         for t in tags.iter_mut().filter(|t| is_handle_code(t.code) || t.code == 1005) {
             if let Some(h) = Handle::parse_hex(&t.value) {
+                if h != Handle(0) && !handles.contains_key(&h) {
+                    cleared += 1;
+                }
                 t.value = handles.get(&h).copied().unwrap_or(Handle(0)).hex();
             }
         }
+        cleared
     };
+    let mut cleared = 0;
     let f = std::sync::Arc::make_mut(&mut dst.foreign);
     for o in src.foreign.objects.iter().filter(|o| owned.contains(&o.handle)) {
         let mut copy = o.clone();
-        translate(&mut copy.tags);
+        cleared += translate(&mut copy.tags);
         copy.handle = handles[&o.handle];
         f.objects.push(copy);
     }
@@ -440,7 +469,7 @@ pub fn transfer(
         }
     }
     remap_transferred_xdata(dst, &targets, &handles);
-    Ok(())
+    Ok(cleared)
 }
 
 #[cfg(test)]
