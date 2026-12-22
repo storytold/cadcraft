@@ -1065,6 +1065,9 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                         } else if let Some(g) = grip_at(app, &xf, Some(at)) {
                             click_grip(app, g, m.shift);
                         }
+                    } else if app.session.running.as_ref().is_some_and(|r| r.id == "grip") && app.session.prompting() {
+                        // A grip dragged: its edit started when the drag did; letting go places the point.
+                        press_at(app, &xf, ui.ctx(), pos, mods);
                     }
                     continue;
                 }

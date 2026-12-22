@@ -21,13 +21,17 @@ fn harness() -> (Harness<'static, CadApp>, Handle, Handle) {
     app.run("block", json!({"name": "K", "base": [0, 0], "handles": [bx["handle"], a1["handle"]], "keep": "delete"})).unwrap();
     let k = h(&app.run("insert", json!({"name": "K", "at": [100, 0]})).unwrap()["handle"]);
     let w = h(&app.run("pline", json!({"vertices": [[50, 10], [90, 10]]})).unwrap()["handle"]);
-    let mut hh = Harness::builder().with_size(vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
-        |ui, app: &mut CadApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut hh = Harness::builder()
+        .with_context_setup(cadcraft_ui_egui::framework::install_headless)
+        .with_size(vec2(1400.0, 900.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
     hh.run_steps(3);
     hh.state_mut().session.execute("view.set", &json!({ "center": [80, 10], "height": 60 })).unwrap();
     hh.state_mut().canvas.zoom_pending = false;

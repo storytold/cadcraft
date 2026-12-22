@@ -150,7 +150,7 @@ impl Interactive for BreakM {
                 }
             }
             (Some(_), false) => {
-                let p = Prompt::new("Enter maximum part height or", Accept::POINT_OR_NUMBER).kw(&["Off", "First"]);
+                let p = Prompt::new("Enter maximum part height", Accept::POINT_OR_NUMBER).kw(&["Off", "First"]);
                 match current(false) {
                     Some(v) => p.default(v),
                     None => p,

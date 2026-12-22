@@ -254,6 +254,9 @@ pub fn choices(s: &Session) -> Choices {
     #[cfg(not(target_arch = "wasm32"))]
     for dir in super::table::search_dirs(s) {
         let path = dir.join(SETTINGS);
+        if crate::file_access::check_read(&path).is_err() {
+            continue;
+        }
         let Ok(meta) = std::fs::metadata(&path) else { continue };
         if meta.len() > 4 << 20 {
             continue;

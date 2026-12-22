@@ -73,5 +73,5 @@ fn ncopy_pedit_and_table_break() {
     s.execute("table", &json!({ "at": [0, 20], "cells": [["1", ""], ["2", ""]], "rowHeight": 1.0, "colWidth": 3.0 })).unwrap();
     s.cmdline("table.break").unwrap();
     s.cmdline("1,19.5").unwrap();
-    shows(&s, "Enter maximum part height or [Off]:");
+    shows(&s, "Enter maximum part height or [Off/First]:");
 }

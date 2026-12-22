@@ -55,8 +55,8 @@ fn link_text(d: &cadcraft_engine::doc::Drawing, l: Option<&cadcraft_engine::conn
     }
 }
 
-/// A text field with a ▾ list beside it: typed text commits on Enter or leaving the field, a
-/// list item at once.
+/// A text field with a drop-down list beside it: typed text commits on Enter or leaving the
+/// field, a list item at once.
 pub(super) fn combo_field(ui: &mut egui::Ui, id: egui::Id, value: &str, items: &[String]) -> Option<String> {
     let mut buf = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.to_string());
     let te = id.with("te");
@@ -69,7 +69,8 @@ pub(super) fn combo_field(ui: &mut egui::Ui, id: egui::Id, value: &str, items: &
     }
     let mut out = (resp.lost_focus() && buf != value && buf != VARIES).then(|| buf.trim().to_string());
     if !items.is_empty() {
-        ui.menu_button("▾", |ui| {
+        let button = egui::Button::new("").min_size(egui::vec2(20.0, 20.0));
+        let (resp, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
             egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                 for it in items {
                     if ui.button(it).clicked() {
@@ -79,6 +80,7 @@ pub(super) fn combo_field(ui: &mut egui::Ui, id: egui::Id, value: &str, items: &
                 }
             });
         });
+        crate::icons::paint(ui.painter(), resp.rect.shrink(4.0), crate::icons::Icon::ChevronDown, false);
     }
     out
 }

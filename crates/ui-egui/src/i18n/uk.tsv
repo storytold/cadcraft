@@ -1438,7 +1438,7 @@
 	No bar (tolerance)	Без риски (допуск)
 # TABLEBREAK.
 	Table Breaks...	Розбиття таблиці...
-	Enter maximum part height or	Введіть найбільшу висоту частини або
+	Enter maximum part height	Введіть максимальну висоту частини таблиці
 	Enter height of the first part	Введіть висоту першої частини
 # Wires (WIRE, WIRENUM, the Properties palette's Wire section).
 	Wires	Дроти
@@ -1554,7 +1554,6 @@
 	Whole words	Whole words
 	Nothing found	Nothing found
 	Ctrl+Enter to apply	Ctrl+Enter to apply
-	Edit Text	Edit Text
 	The drawing changed. Close the window and open it again.	Креслення змінилося. Закрийте вікно та відкрийте його знову.
 	Keyboard Shortcuts...	Комбінації клавіш...
 	Keyboard Shortcuts	Комбінації клавіш
@@ -1605,7 +1604,6 @@
 	Obliquing	Кут нахилу
 	Text alignment X	Точка вирівнювання X
 	Text alignment Y	Точка вирівнювання Y
-	Columns	Стовпці
 	Line space factor	Коефіцієнт міжрядкового інтервалу
 	Line space distance	Міжрядковий інтервал
 	Line space style	Тип міжрядкового інтервалу

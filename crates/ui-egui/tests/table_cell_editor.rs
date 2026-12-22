@@ -21,15 +21,19 @@ fn harness() -> (Harness<'static, CadApp>, Handle) {
     app.session.execute("tableformat", &json!({ "handle": h.hex(), "row": 0, "col": 0, "scope": "table", "textHeight": 3.5 })).unwrap();
     app.session.execute("view.set", &json!({ "center": [45, -10], "height": 40 })).unwrap();
     app.canvas.zoom_pending = false;
-    let mut harness = Harness::builder().with_size(vec2(1600.0, 1000.0)).with_step_dt(1.0 / 60.0).build_ui_state(
-        |ui, app: &mut CadApp| {
-            // The stacked-fraction placeholder is a private-use character no test font draws.
-            ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut harness = Harness::builder()
+        .with_context_setup(cadcraft_ui_egui::framework::install_headless)
+        .with_size(vec2(1600.0, 1000.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(
+            |ui, app: &mut CadApp| {
+                // The stacked-fraction placeholder is a private-use character no test font draws.
+                ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
     harness.run_steps(5);
     harness.state_mut().session.execute("view.set", &json!({ "center": [45, -10], "height": 40 })).unwrap();
     harness.state_mut().canvas.zoom_pending = false;

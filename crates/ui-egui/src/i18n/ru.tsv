@@ -1035,7 +1035,6 @@
 	Bottom Border	Нижняя граница
 	Left Border	Левая граница
 	Right Border	Правая граница
-	Hidden	Скрыть
 	As the Cell Style	Как в стиле ячейки
 	Column Width and Row Height...	Ширина столбцов и высота строк...
 	Other...	Другая...
@@ -1092,7 +1091,6 @@
 	No bar (tolerance)	Без черты (допуск)
 # TABLEBREAK.
 	Table Breaks...	Разбиение таблицы...
-	Enter maximum part height or	Введите наибольшую высоту части или
 	Enter height of the first part	Введите высоту первой части
 # Wires (WIRE, WIRENUM, the Properties palette's Wire section).
 	Wires	Провода
@@ -1170,7 +1168,6 @@
 	Whole words	Whole words
 	Nothing found	Nothing found
 	Ctrl+Enter to apply	Ctrl+Enter to apply
-	Edit Text	Edit Text
 	The drawing changed. Close the window and open it again.	Чертеж изменился. Закройте окно и откройте его снова.
 	Use system title bar	Использовать системный заголовок окна
 	Show a basic title bar for the window buttons above CADCraft's own. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme.	Показывает простой заголовок окна с кнопками над заголовком CADCraft. GNOME не рисует заголовки для приложений, поэтому этот не следует его теме.
@@ -2155,7 +2152,6 @@ menu	Dimension	Размеры
 	Obliquing	Наклон
 	Text alignment X	Выравнивание текста X
 	Text alignment Y	Выравнивание текста Y
-	Columns	Столбцы
 	Line space factor	Коэффициент межстрочного интервала
 	Line space distance	Расстояние межстрочного интервала
 	Line space style	Стиль межстрочного интервала
@@ -2380,7 +2376,6 @@ menu	Draw	Рисование
 menu	Modify	Модификация
 menu	View	Вид
 menu	Edit	Правка
-	Rows	Ряды
 	Levels	Уровни
 	Row spacing	Расстояние между рядами
 	Level spacing	Расстояние между уровнями

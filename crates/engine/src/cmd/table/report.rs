@@ -97,7 +97,7 @@ pub(super) fn locate(s: &Session, base: Option<&Path>, name: &str) -> String {
 fn exists(p: &Path) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        p.is_file()
+        crate::file_access::check_read(p).is_ok() && p.is_file()
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -474,6 +474,7 @@ fn write_csv(id: &str, path: &str, columns: &[String], rows: &[Row]) -> Result<(
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
+        crate::file_access::check_write(path).map_err(|e| bad(id, e))?;
         std::fs::write(path, out).map_err(|e| bad(id, format!("{path}: {e}")))
     }
     #[cfg(target_arch = "wasm32")]

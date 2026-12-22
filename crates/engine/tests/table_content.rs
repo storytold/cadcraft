@@ -320,8 +320,8 @@ fn cellformat_at_the_command_line() {
     s.cmdline("").unwrap();
     assert!(!s.prompting());
     let t = table(&s, &h);
-    for r in 0..2 {
-        let l = t.cells[r][1].look.unwrap();
+    for row in t.cells.iter().take(2) {
+        let l = row[1].look.unwrap();
         assert_eq!((l.align, l.margin_h, l.rotation), (Some(6), Some(1.5), None));
     }
     assert!(t.cells[0][0].look.is_none());
@@ -464,7 +464,9 @@ fn rows_grow_for_their_text_freely_in_steps_or_not_at_all() {
     let t = table(&s, &h);
     let (needs, _) = render::table_row_needs(s.doc().unwrap(), &t);
     assert!(needs[1] > 8.0, "several lines of 2.5: {needs:?}");
-    assert_eq!(t.row_heights, vec![4.0, needs[1]], "free: as much as the text needs");
+    assert_eq!(t.row_heights.len(), 2);
+    assert_eq!(t.row_heights[0], 4.0);
+    assert!((t.row_heights[1] - needs[1]).abs() < 1e-9, "free: as much as the text needs: {:?} vs {:?}", t.row_heights, needs);
     assert_eq!(t.row_min, vec![4.0, 4.0]);
     // ESKD: rows grow to multiples of 8.
     s.execute("tablesize", &json!({ "handle": h, "rowGrow": 8 })).unwrap();

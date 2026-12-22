@@ -16,7 +16,8 @@
 //!
 //! A press on a grip with no command running ([`Press::on_grip`]) is the exception: the grip is
 //! clicked when the button comes up within [`TOLERANCE`] of the press, however long it was held
-//! (#2813), and a drag from it does nothing.
+//! (#2813); a drag from it starts the grip edit when the drag does and places the point when the
+//! button comes up.
 
 use egui::{Modifiers, Pos2};
 

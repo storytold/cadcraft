@@ -18,8 +18,6 @@ pub struct CmdLine {
     typed_since_selection: bool,
     pub history: Vec<String>,
     pub history_pos: Option<usize>,
-    /// Explicit keyboard choice and the command prefix it belongs to.
-    suggestion: Option<(String, usize)>,
     /// What was typed at command prompts (not command names), oldest first: the in-command
     /// shortcut menu's Recent Input.
     pub recent_input: Vec<String>,
@@ -111,6 +109,7 @@ fn sug_step(app: &mut CadApp, step: isize, put: bool) -> bool {
 /// The command Enter starts from the AutoComplete list: the highlighted row once the arrows or
 /// Tab moved to it, or the first row when what was typed is no command (`rp` → RPT), as AutoCAD
 /// does. `None`: the typed text goes as it is.
+#[cfg(test)]
 fn sug_choice(app: &CadApp) -> Option<String> {
     if app.session.prompting() {
         return None;
@@ -209,8 +208,8 @@ fn tab(app: &mut CadApp) {
             }
             app.cmd.first_active = Some(app.cmd.buffer.clone());
         }
-    } else if let Some(s) = suggestions_in(&app.session, &app.cmd.buffer).get(app.cmd.suggestion_index().unwrap_or(0)) {
-        app.cmd.buffer = s.id.clone();
+    } else {
+        sug_step(app, 1, true);
     }
 }
 
@@ -315,7 +314,8 @@ fn suggestions(prefix: &str, is_own_command: &dyn Fn(&str) -> bool) -> Vec<Sugge
 
 impl CmdLine {
     fn suggestion_index(&self) -> Option<usize> {
-        self.suggestion.as_ref().filter(|(prefix, _)| prefix == &self.buffer).map(|(_, index)| *index)
+        let (typed, index, put) = self.sug.as_ref()?;
+        (put.as_deref() == Some(self.buffer.as_str()) || (put.is_none() && *typed == self.buffer)).then_some(*index)
     }
 
     /// Track the selection: a new selection starts with nothing typed since.
@@ -376,7 +376,7 @@ impl CmdLine {
     /// again later does not lock anything without Tab.
     pub fn clear_entry(&mut self) {
         self.buffer.clear();
-        self.suggestion = None;
+        self.sug = None;
         self.first_active = None;
         self.locked_second = None;
     }
@@ -607,12 +607,7 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
                     }
                 }
                 Key::ArrowUp | Key::ArrowDown if modifiers == egui::Modifiers::SHIFT && !app.session.prompting() => {
-                    let count = suggestions_in(&app.session, &app.cmd.buffer).len();
-                    if count > 0 {
-                        let index = app.cmd.suggestion_index().unwrap_or(0);
-                        let step = if key == Key::ArrowDown { 1 } else { count - 1 };
-                        app.cmd.suggestion = Some((app.cmd.buffer.clone(), (index + step) % count));
-                    }
+                    sug_step(app, if key == Key::ArrowDown { 1 } else { -1 }, false);
                 }
                 // With the AutoComplete list showing, the arrows move through it.
                 Key::ArrowUp if !modifiers.any() && app.cmd.history_pos.is_none() && sug_step(app, -1, false) => {}
@@ -653,7 +648,7 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
             _ => {}
         }
         if app.cmd.suggestion_index().is_none() {
-            app.cmd.suggestion = None;
+            app.cmd.sug = None;
         }
         app.cmd.note_typing();
     }
@@ -744,13 +739,14 @@ pub fn submit(app: &mut CadApp) {
         }
     }
     let selected = app.cmd.suggestion_index();
-    app.cmd.suggestion = None;
+    let prefix = sug_prefix(&app.cmd);
+    app.cmd.sug = None;
     let mut text = std::mem::take(&mut app.cmd.buffer);
     // Keep the normal alias and unknown-command fallback until the user explicitly chooses a row.
     let mut completion = None;
     if !app.session.prompting()
         && !text.trim().is_empty()
-        && let Some(choice) = suggestions_in(&app.session, text.trim()).into_iter().nth(selected.unwrap_or(0))
+        && let Some(choice) = suggestions_in(&app.session, prefix.trim()).into_iter().nth(selected.unwrap_or(0))
     {
         if selected.is_some() {
             text = choice.id;
@@ -916,8 +912,10 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect) {
     );
     // AutoComplete list.
     if !app.session.prompting() {
-        let sug = suggestions_in(&app.session, &app.cmd.buffer);
+        let typed = sug_prefix(&app.cmd);
+        let sug = suggestions_in(&app.session, &typed);
         if !sug.is_empty() {
+            let at = sug_index(&app.cmd);
             let rh = 20.0;
             let lr = Rect::from_min_size(
                 pos2(bar.left(), bar.top() - 6.0 - rh * sug.len() as f32 - (if lines.is_empty() { 0.0 } else { 16.0 * lines.len() as f32 + 6.0 })),
@@ -928,7 +926,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect) {
             for (i, s) in sug.iter().enumerate() {
                 let r = Rect::from_min_size(pos2(lr.left(), lr.top() + rh * i as f32), vec2(lr.width(), rh));
                 let resp = ui.interact(r, ui.scope_id().with(("sug", i)), Sense::click());
-                let selected = i == app.cmd.suggestion_index().unwrap_or(0);
+                let selected = i == at;
                 resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, resp.enabled(), selected, &s.display));
                 if resp.hovered() || selected {
                     p.rect_filled(r.shrink(1.0), 2.0, if resp.hovered() { t.cmd_keyword_hover } else { t.list_row });
@@ -977,7 +975,7 @@ fn zones(app: &CadApp, canvas: Rect, bar: Rect) -> Zones {
     let grip = Rect::from_min_max(pos2(bar.left(), top - 3.0), pos2(bar.right(), top + 3.0));
     let mut all = bar.union(grip);
     if !app.session.prompting() {
-        let k = suggestions_in(&app.session, &app.cmd.buffer).len();
+        let k = suggestions_in(&app.session, &sug_prefix(&app.cmd)).len();
         if k > 0 {
             let above = if n == 0 { 0.0 } else { LINE_H * n as f32 + 6.0 };
             all = all.union(Rect::from_min_size(pos2(bar.left(), bar.top() - 6.0 - 20.0 * k as f32 - above), vec2(bar.width(), 1.0)));
