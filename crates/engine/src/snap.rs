@@ -637,7 +637,11 @@ pub(crate) fn gather_in(
     let mut count = 0usize;
     let mut budget = MAX_BLOCK_LEAVES;
     for (e, known) in crate::select::candidates(d, space, ix, &probe.expand(aperture), true, false)? {
-        if !d.is_visible(e) || frozen.iter().any(|l| l.eq_ignore_ascii_case(&e.common.layer)) || Some(e.handle) == skip {
+        if !d.is_visible(e)
+            || crate::select::is_sheet_viewport(space, e)
+            || frozen.iter().any(|l| l.eq_ignore_ascii_case(&e.common.layer))
+            || Some(e.handle) == skip
+        {
             continue;
         }
         let inf = crate::select::is_infinite(e);
@@ -1278,53 +1282,49 @@ pub(crate) fn block_leaves(
         return;
     }
     let z = z.map(|(z0, zs)| (z0 - zs * blk.base.z, zs));
-    let (cols, rows) = (ins.cols.clamp(1, 10_000), ins.rows.clamp(1, 10_000));
-    for r in 0..rows {
-        for c in 0..cols {
-            // Each array cell spends budget too, so a huge array of tiny blocks stays bounded.
+    for copy in ins.copy_transforms(blk.base.xy()) {
+        // Each array cell spends budget too, so a huge array of tiny blocks stays bounded.
+        if *budget == 0 {
+            return;
+        }
+        *budget -= 1;
+        let mm = m.then_before(copy);
+        for be in blk.entities.iter() {
             if *budget == 0 {
                 return;
             }
             *budget -= 1;
-            let off = Vec2::new(ins.col_spacing * f64::from(c), ins.row_spacing * f64::from(r)).rotate(ins.rotation);
-            let mm = m.then_before(Mat3::translate(off).then_before(ins.transform(blk.base.xy())));
-            for be in blk.entities.iter() {
-                if *budget == 0 {
-                    return;
+            if !drawn_inside(d, be, inside.frozen) {
+                continue;
+            }
+            match &be.kind {
+                EntityKind::AttDef(_) => {}
+                EntityKind::Insert(inner) => {
+                    let zz = z.and_then(|z| plan_z(&be.common, inner, z));
+                    block_leaves(d, inner, &mm, zz, depth + 1, budget, inside, f);
                 }
-                *budget -= 1;
-                if !drawn_inside(d, be, inside.frozen) {
-                    continue;
-                }
-                match &be.kind {
-                    EntityKind::AttDef(_) => {}
-                    EntityKind::Insert(inner) => {
-                        let zz = z.and_then(|z| plan_z(&be.common, inner, z));
-                        block_leaves(d, inner, &mm, zz, depth + 1, budget, inside, f);
-                    }
-                    // A dimension draws its block, as at the top level.
-                    EntityKind::Dimension(dm) if let Some(blk) = dm.block.as_ref().filter(|_| inside.expand).and_then(|n| d.block(n)) => {
-                        if inside.visit_expanded_dim {
-                            f(be, &mm, z);
-                        }
-                        let r = dimension_reference(blk, dm);
-                        let zz = z.and_then(|z| plan_z(&be.common, &r, z));
-                        block_leaves(d, &r, &mm, zz, depth + 1, budget, inside, f);
-                    }
-                    EntityKind::Unknown(u) if inside.expand => graphics_leaves(d, u, &mm, z, depth + 1, budget, inside, f),
-                    // A record kept as read that comes as it is spends one count for each graphic
-                    // it holds as well, drawn or not: whoever takes it goes through them all to
-                    // find the drawn ones, in every reference.
-                    EntityKind::Unknown(u) => {
-                        if u.graphics.len() > *budget {
-                            *budget = 0;
-                            return;
-                        }
-                        *budget -= u.graphics.len();
+                // A dimension draws its block, as at the top level.
+                EntityKind::Dimension(dm) if let Some(blk) = dm.block.as_ref().filter(|_| inside.expand).and_then(|n| d.block(n)) => {
+                    if inside.visit_expanded_dim {
                         f(be, &mm, z);
                     }
-                    _ => f(be, &mm, z),
+                    let r = dimension_reference(blk, dm);
+                    let zz = z.and_then(|z| plan_z(&be.common, &r, z));
+                    block_leaves(d, &r, &mm, zz, depth + 1, budget, inside, f);
                 }
+                EntityKind::Unknown(u) if inside.expand => graphics_leaves(d, u, &mm, z, depth + 1, budget, inside, f),
+                // A record kept as read that comes as it is spends one count for each graphic
+                // it holds as well, drawn or not: whoever takes it goes through them all to
+                // find the drawn ones, in every reference.
+                EntityKind::Unknown(u) => {
+                    if u.graphics.len() > *budget {
+                        *budget = 0;
+                        return;
+                    }
+                    *budget -= u.graphics.len();
+                    f(be, &mm, z);
+                }
+                _ => f(be, &mm, z),
             }
         }
     }
@@ -1389,7 +1389,9 @@ pub(crate) fn drawn_graphics<'a>(
     u: &'a cadcraft_doc::Unknown,
     frozen: &'a [String],
 ) -> impl Iterator<Item = &'a cadcraft_doc::Entity> {
-    u.graphics.iter().filter(move |g| !matches!(g.kind, EntityKind::Hatch(_)) && drawn_inside(d, g, frozen))
+    // An OLE frame whose picture is loaded is drawn as the picture, not as its proxy graphics (render, extents).
+    let pictured = u.is_ole_frame() && cadcraft_doc::ole_frame(&u.tags).is_some() && cadcraft_doc::has_ole_picture(d, u);
+    u.graphics.iter().filter(move |g| !pictured && !matches!(g.kind, EntityKind::Hatch(_)) && drawn_inside(d, g, frozen))
 }
 
 /// The reference that places a dimension's block as the renderer draws it: the block holds world
@@ -1834,6 +1836,29 @@ mod tests {
         assert!(end(110.0, 21.0), "the block's own line");
     }
 
+    /// An OLE frame with proxy line graphics: its picture is drawn instead of them when loaded, so snap and TRIM (which
+    /// both read `drawn_graphics`) must not see the lines then, and still see them with no picture.
+    #[test]
+    fn a_pictured_ole_frame_has_no_snap_or_trim_geometry_from_its_proxy_graphics() {
+        let tag = |code: i32, value: &str| cadcraft_doc::RawTag { code, value: value.into() };
+        let line =
+            cadcraft_doc::Entity::new(cadcraft_doc::Handle(0), EntityKind::Line(Line { a: Vec3::new(1.0, 1.0, 0.0), b: Vec3::new(5.0, 5.0, 0.0) }));
+        let u = cadcraft_doc::Unknown {
+            dxf_type: "OLE2FRAME".into(),
+            tags: vec![tag(10, "0"), tag(20, "10"), tag(11, "20"), tag(21, "0"), tag(310, &"AB".repeat(8))],
+            graphics: vec![line],
+        };
+        let mut d = Drawing::new_imperial();
+        d.add(&Space::Model, Common::default(), EntityKind::Unknown(u.clone())).unwrap();
+        let end = |d: &Drawing| osnap(d, &Space::Model, Vec2::new(5.0, 5.0), 0.5, mode::END, None, false);
+        assert!(end(&d).is_some(), "no picture: the proxy line's end snaps");
+        assert_eq!(drawn_graphics(&d, &u, &[]).count(), 1, "no picture: TRIM sees the proxy line");
+
+        let key = cadcraft_doc::ole_key(&u.tags).unwrap();
+        d.rasters.insert_ole(key, std::sync::Arc::new(cadcraft_doc::Raster::new(1, 1, vec![0; 4]).unwrap()));
+        assert!(end(&d).is_none(), "a picture: the proxy line is not drawn, so it does not snap");
+        assert_eq!(drawn_graphics(&d, &u, &[]).count(), 0, "a picture: TRIM does not see the proxy line");
+    }
     #[test]
     fn endpoint_and_mid() {
         let d = drawing();

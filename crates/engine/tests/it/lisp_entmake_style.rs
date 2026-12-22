@@ -1,0 +1,152 @@
+//! `entmake` of a STYLE list adds a text style, as AutoCAD does (#3130).
+
+use cadcraft_engine::Session;
+use cadcraft_engine::cmd::file::{EntityCodec, set_entity_codec};
+
+fn session() -> Session {
+    set_entity_codec(EntityCodec { groups: cadcraft_io::entity_groups, entity: cadcraft_io::entity_from_groups });
+    Session::new()
+}
+
+const MAKE: &str = r#"(setq r (entmake '((0 . "STYLE") (100 . "AcDbSymbolTableRecord") (100 . "AcDbTextStyleTableRecord")
+    (2 . "MyStyle") (70 . 0) (40 . 2.5) (41 . 0.8) (50 . 0.2617993877991494) (71 . 2) (42 . 2.5) (3 . "arial.ttf") (4 . ""))))"#;
+
+#[test]
+fn entmake_style_creates_the_text_style() {
+    let mut s = session();
+    let before = s.doc().unwrap().text_styles.len();
+    s.cmdline(MAKE).unwrap();
+    let d = s.doc().unwrap();
+    let st = d.text_style("MyStyle").expect("style was made");
+    assert_eq!((st.height, st.width_factor, st.font.as_str(), st.backwards), (2.5, 0.8, "arial.ttf", true));
+    assert!((st.oblique - 0.2617993877991494).abs() < 1e-12);
+    assert_eq!(d.text_styles.len(), before + 1);
+    // A second make of the same name (any case) or an empty name makes nothing.
+    s.cmdline("(setq r2 (entmake '((0 . \"STYLE\") (2 . \"mystyle\") (70 . 0))))").unwrap();
+    s.cmdline("(setq r3 (entmake '((0 . \"STYLE\") (2 . \"\") (70 . 0))))").unwrap();
+    assert_eq!(s.doc().unwrap().text_styles.len(), before + 1);
+    // Text where a number belongs makes nothing, rather than reading as zero and passing.
+    s.cmdline("(setq r4 (entmake '((0 . \"STYLE\") (2 . \"BadHeight\") (70 . 0) (40 . \"bad\"))))").unwrap();
+    s.cmdline("(setq r5 (entmake '((0 . \"STYLE\") (2 . \"BadFlags\") (70 . \"bad\"))))").unwrap();
+    assert_eq!(s.doc().unwrap().text_styles.len(), before + 1);
+    assert!(s.doc().unwrap().text_style("BadHeight").is_none());
+    assert!(s.doc().unwrap().text_style("BadFlags").is_none());
+    // A numeric zero height is a height, and an omitted one keeps the default.
+    s.cmdline("(setq r6 (entmake '((0 . \"STYLE\") (2 . \"ZeroHeight\") (70 . 0) (40 . 0))))").unwrap();
+    s.cmdline("(setq r7 (entmake '((0 . \"STYLE\") (2 . \"NoHeight\") (70 . 0))))").unwrap();
+    assert_eq!(s.doc().unwrap().text_style("ZeroHeight").map(|st| st.height), Some(0.0));
+    assert_eq!(s.doc().unwrap().text_style("NoHeight").map(|st| st.height), Some(0.0));
+}
+
+#[test]
+fn entmake_style_refuses_what_style_cannot_make() {
+    let mut s = session();
+    let before = s.doc().unwrap().text_styles.len();
+    // A shape-file record (70 bit 1) isn't a text style; an oblique angle past ±85° or width factor > 100 is out of STYLE's range.
+    s.cmdline("(setq r8 (entmake '((0 . \"STYLE\") (2 . \"Shapes\") (70 . 1) (3 . \"shapes.shx\"))))").unwrap();
+    s.cmdline("(setq r9 (entmake '((0 . \"STYLE\") (2 . \"Steep\") (70 . 0) (50 . 1.5))))").unwrap();
+    s.cmdline("(setq r10 (entmake '((0 . \"STYLE\") (2 . \"SteepBack\") (70 . 0) (50 . -1.5))))").unwrap();
+    s.cmdline("(setq r12 (entmake '((0 . \"STYLE\") (2 . \"TooWide\") (70 . 0) (41 . 101.0))))").unwrap();
+    assert!(s.lisp_var("R8").is_nil() && s.lisp_var("R9").is_nil() && s.lisp_var("R10").is_nil() && s.lisp_var("R12").is_nil());
+    assert!(s.doc().unwrap().text_style("TooWide").is_none());
+    assert_eq!(s.doc().unwrap().text_styles.len(), before);
+    s.cmdline("(setq m (getvar \"DBMOD\"))").unwrap();
+    assert_eq!(s.lisp_var("M").as_number(), Some(0.0));
+    assert!(!s.state().unwrap().is_dirty());
+    // Just inside the limit still makes the style.
+    s.cmdline("(setq r11 (entmake '((0 . \"STYLE\") (2 . \"Leaning\") (70 . 0) (50 . 1.48))))").unwrap();
+    assert!(!s.lisp_var("R11").is_nil());
+    assert!(s.doc().unwrap().text_style("Leaning").is_some());
+    s.cmdline("(setq r13 (entmake '((0 . \"STYLE\") (2 . \"MaxWidth\") (70 . 0) (41 . 100.0))))").unwrap();
+    assert!(!s.lisp_var("R13").is_nil());
+    assert_eq!(s.doc().unwrap().text_style("MaxWidth").map(|st| st.width_factor), Some(100.0));
+}
+
+#[test]
+fn entmake_style_takes_names_and_fonts_as_text_only() {
+    let mut s = session();
+    let before = s.doc().unwrap().text_styles.len();
+    s.cmdline("(setq a (entmake '((0 . \"STYLE\") (2 . 42) (70 . 0))))").unwrap();
+    s.cmdline("(setq b (entmake '((0 . \"STYLE\") (2 . \"NumFont\") (70 . 0) (3 . 5))))").unwrap();
+    s.cmdline("(setq c (entmake '((0 . \"STYLE\") (2 . \"NumBig\") (70 . 0) (4 . 5))))").unwrap();
+    assert!(s.lisp_var("A").is_nil() && s.lisp_var("B").is_nil() && s.lisp_var("C").is_nil());
+    assert_eq!(s.doc().unwrap().text_styles.len(), before);
+    assert!(!s.state().unwrap().is_dirty());
+}
+
+#[test]
+fn entmake_style_reads_the_xdata_of_a_truetype_or_annotative_style() {
+    let mut s = session();
+    let before = s.doc().unwrap().text_styles.len();
+    // AutoCAD stores a TrueType style with an empty font file and the typeface in ACAD xdata.
+    s.cmdline(r#"(setq a (entmake '((0 . "STYLE") (2 . "T") (70 . 0) (3 . "") (-3 ("ACAD" (1000 . "Arial") (1071 . 34))))))"#).unwrap();
+    assert!(!s.lisp_var("A").is_nil());
+    assert_eq!(s.doc().unwrap().text_style("T").map(|st| st.font.clone()).as_deref(), Some("Arial"));
+    // A font file wins over the typeface.
+    s.cmdline(r#"(setq b (entmake '((0 . "STYLE") (2 . "F") (70 . 0) (3 . "romans.shx") (-3 ("ACAD" (1000 . "Arial"))))))"#).unwrap();
+    assert_eq!(s.doc().unwrap().text_style("F").map(|st| st.font.clone()).as_deref(), Some("romans.shx"));
+    // AcadAnnotative xdata with its flag set makes the style annotative.
+    let anno = |flag: i32| {
+        format!(
+            r#"(setq r (entmake '((0 . "STYLE") (2 . "An{flag}") (70 . 0) (3 . "romans.shx")
+              (-3 ("AcadAnnotative" (1000 . "AnnotativeData") (1002 . "{{") (1070 . 1) (1070 . {flag}) (1002 . "}}"))))))"#
+        )
+    };
+    s.cmdline(&anno(1)).unwrap();
+    assert!(s.doc().unwrap().text_style("An1").is_some_and(|st| st.annotative));
+    s.cmdline(&anno(0)).unwrap();
+    assert!(s.doc().unwrap().text_style("An0").is_some_and(|st| !st.annotative));
+    let made = s.doc().unwrap().text_styles.len();
+    assert_eq!(made, before + 4);
+    // A bad -3 group, an application the style can't keep and CADCraft's own data are refused.
+    for (i, x) in
+        ["(-3 . 7)", "(-3 (\"ACME\" (1000 . \"x\")))", "(-3 (\"CADCRAFT\" (1000 . \"FONT\") (1000 . \"Arial\")))", "(-3 (\"ACAD\" (1999 . \"x\")))"]
+            .iter()
+            .enumerate()
+    {
+        s.cmdline(&format!("(setq r (entmake '((0 . \"STYLE\") (2 . \"Bad{i}\") (70 . 0) {x})))")).unwrap();
+        assert!(s.lisp_var("R").is_nil(), "{x}");
+        assert!(s.doc().unwrap().text_style(&format!("Bad{i}")).is_none(), "{x}");
+    }
+    assert_eq!(s.doc().unwrap().text_styles.len(), made);
+}
+
+#[test]
+fn entmake_style_redraws_the_dimensions_that_use_its_name() {
+    use cadcraft_engine::doc::EntityKind;
+    use serde_json::json;
+    let mut s = session();
+    let dim = s.execute("dimlinear", &json!({ "p1": [0, 5], "p2": [40, 15], "at": [20, 40] })).unwrap();
+    let h = dim["handle"].as_str().or_else(|| dim["handles"][0].as_str()).and_then(cadcraft_engine::doc::Handle::parse_hex).unwrap();
+    let other = s.execute("dimlinear", &json!({ "p1": [0, 5], "p2": [40, 15], "at": [20, 60] })).unwrap();
+    let h2 = other["handle"].as_str().or_else(|| other["handles"][0].as_str()).and_then(cadcraft_engine::doc::Handle::parse_hex).unwrap();
+    // Dimensions read from a file with their geometry blocks; the first names a style that isn't there yet.
+    for (handle, style) in [(h, "Fresh"), (h2, "Elsewhere")] {
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(handle, |e| {
+                if let EntityKind::Dimension(dm) = &mut e.kind {
+                    dm.block = Some("*D1".into());
+                    dm.overrides.insert("textStyle".into(), json!(style));
+                }
+            })
+            .unwrap();
+    }
+    s.cmdline(r#"(setq r (entmake '((0 . "STYLE") (2 . "fresh") (70 . 0))))"#).unwrap();
+    assert!(!s.lisp_var("R").is_nil());
+    let block = |s: &Session, handle| match &s.doc().unwrap().entity(handle).unwrap().kind {
+        EntityKind::Dimension(dm) => dm.block.clone(),
+        _ => unreachable!(),
+    };
+    assert_eq!(block(&s, h), None, "the dimension using the new style's name is redrawn");
+    assert_eq!(block(&s, h2).as_deref(), Some("*D1"), "one using another style keeps its geometry");
+}
+
+#[test]
+fn entmake_style_duplicate_leaves_clean_drawing_unmodified() {
+    let mut s = session();
+    s.cmdline(r#"(progn (setq r (entmake '((0 . "STYLE") (2 . "Standard") (70 . 0)))) (setq m (getvar "DBMOD")))"#).unwrap();
+    assert!(s.lisp_var("R").is_nil());
+    assert_eq!(s.lisp_var("M").as_number(), Some(0.0));
+    assert!(!s.state().unwrap().is_dirty());
+}
