@@ -102,6 +102,7 @@ AutoCAD 2027 for Mac ships 8 interface languages; CADCraft ships English plus tw
 | German | partial | 1,031 catalog rows |
 | Korean | partial | 1,235 catalog rows |
 | Vietnamese | partial | 1,460 catalog rows (2026-11-07); native review pending |
+| Polish | partial | 1,981 catalog rows; independent proofreading pending |
 
 Other languages shipped: Ukrainian (1,357 rows, the reference catalog, #36), Czech (1,215), Russian (1,005), Italian (1,352), Swedish (1,382), Hungarian (1,326) and Turkish (1,330), counted 2026-10-24; engine messages stay English. Since those counts Polish (#218) and Tamil (#3105) landed and the Russian (#3378), Czech (#1579) and Vietnamese (#3500) catalogs were brought up to date; the counts here are not redone. Every catalog but Ukrainian's has strings added since it landed that still fall back to English: 6 (Italian, Swedish) to 296 (French) per `cargo xtask i18n` ([localization-parity.md](docs/localization-parity.md)).
 
