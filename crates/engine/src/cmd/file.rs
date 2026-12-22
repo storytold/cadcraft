@@ -376,16 +376,14 @@ fn is_dxf(path: &str) -> bool {
     Format::from_path(path) == Some(Format::Dxf)
 }
 
-/// The drawing written to `path` with `opts`: an image, or a drawing file with no option set,
+/// `d` written to `path` with `opts`: an image, or a drawing file with no option set,
 /// through [`IoHooks::write`] (with an image's notes, [`write_noted`]); a drawing file at a
 /// chosen version or as binary DXF through the [`write_as`] hook.
-fn write_bytes(s: &Session, cmd: &str, path: &str, opts: &SaveAs) -> Result<(Vec<u8>, Vec<String>)> {
+fn write_bytes(d: &Drawing, cmd: &str, path: &str, opts: &SaveAs) -> Result<(Vec<u8>, Vec<String>)> {
     let hooks = io().ok_or_else(|| bad(cmd, "file formats are not available in this build"))?;
     if opts.binary && !is_dxf(path) {
         return Err(bad(cmd, "binary applies to DXF files only"));
     }
-    // A drawing file is the drawing outside the Block Editor; an image is what is shown.
-    let d: &cadcraft_doc::Drawing = if is_drawing_file(path) { s.state()?.drawing() } else { s.doc()? };
     let copy = (opts.portable_fonts && is_drawing_file(path)).then(|| Drawing { portable_fonts: true, ..d.clone() });
     let d = copy.as_ref().unwrap_or(d);
     // An image has no version: `write_as` would write the same bytes without the notes.
@@ -896,7 +894,12 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
             *st.drawing_arc_mut() = d;
         }
     }
-    let (bytes, notes) = write_bytes(s, cmd, path, opts)?;
+    let (bytes, notes) = if is_drawing_file(path) {
+        let d = drawing_to_save(s)?;
+        write_bytes(&d, cmd, path, opts)?
+    } else {
+        write_bytes(s.doc()?, cmd, path, opts)?
+    };
     let n = commit_save(s, path, &bytes, store)?;
     if is_drawing_file(path) {
         let st = s.state_mut()?;
@@ -909,6 +912,33 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
         }
     }
     Ok((n, notes))
+}
+
+/// The active drawing as a save writes it: with the Model tab's view as it is on screen as the view
+/// it is saved at (`$VIEWCTR`/`$VIEWSIZE`, which the writer repeats in the first `*Active` VPORT
+/// record), so the file opens there again (#1602). Saving used to write the view it was opened at,
+/// or the extents.
+///
+/// - From a layout or the Block Editor, the Model tab's view as it was left, never the sheet's, a
+///   viewport's or the block's.
+/// - With tiled viewports, the first tile's: the first record is the one a reader takes the view
+///   from (and that tile opens current); the other tiles keep their records.
+/// - A drawing that stores no view and still shows the one a new drawing starts with (made and
+///   saved by a script, say) stays without: the writer then falls back to the extents.
+///
+/// Only the copy written carries the view. The open drawing is left alone, since the view is not
+/// an edit: it stays clean or not as it was, and no undo step, LISP routine or running command sees
+/// a change.
+pub fn drawing_to_save(s: &Session) -> Result<std::sync::Arc<Drawing>> {
+    let mut d = s.state()?.drawing().clone();
+    let stored = d.header.saved_view();
+    if let Some(v) = s.opening_view().filter(crate::view::usable_view)
+        && stored != Some((v.center, v.height))
+        && (stored.is_some() || !crate::view::is_start_view(&v))
+    {
+        std::sync::Arc::make_mut(&mut d).header.set_saved_view(v.center, v.height);
+    }
+    Ok(d)
 }
 
 /// Put saved bytes where the user gets them: natively the file at `path`; on the web, which has
@@ -1275,7 +1305,10 @@ fn run_bytes(s: &mut Session, p: &Value) -> Result<Value> {
     let opts = save_options("document.bytes", p)?;
     let version = opts.version.unwrap_or_else(|| drawing_version(s, &format!("drawing.{fmt}")));
     let lost = not_saved_as(s.doc()?, version);
-    let (bytes, notes) = write_bytes(s, "document.bytes", &format!("drawing.{fmt}"), &opts)?;
+    let name = format!("drawing.{fmt}");
+    // A drawing file is the drawing outside the Block Editor; an image is what is shown.
+    let d: &Drawing = if is_drawing_file(&name) { s.state()?.drawing() } else { s.doc()? };
+    let (bytes, notes) = write_bytes(d, "document.bytes", &name, &opts)?;
     let mut r = json!({ "data": base64_encode(&bytes), "bytes": bytes.len() });
     report_notes(s, &mut r, notes);
     if drops_unknown(format!("drawing.{fmt}")) {
