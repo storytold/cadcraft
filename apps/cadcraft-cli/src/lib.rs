@@ -19,6 +19,7 @@ mod perf;
 mod roundtrip;
 mod run;
 mod sample;
+mod template;
 
 #[cfg(test)]
 use args::Framing;
@@ -557,7 +558,7 @@ mod tests {
         check(&write("utf16-surrogate.json", &[0xff, 0xfe, 0x00, 0xd8]), &["UTF-16"]);
         let missing = dir.join("missing-file.json");
         let mut err = Vec::new();
-        assert_eq!(run(["run", "--commands", missing.to_str().unwrap()], &mut Vec::new(), &mut err), 2);
+        assert_eq!(run(["run", "--commands", missing.to_str().unwrap()], &mut Vec::new(), &mut err), 1);
         let msg = String::from_utf8_lossy(&err);
         assert!(msg.contains("--commands") && msg.contains("missing-file.json"), "{msg}");
         // The file is validated before any drawing is opened or written.
@@ -591,12 +592,12 @@ mod tests {
         let dir = scratch_dir("commands-oversize");
         let huge = dir.join("huge.json");
         let saved = dir.join("should-not-exist.dxf");
-        std::fs::write(&huge, vec![b' '; run::MAX_COMMANDS_FILE_BYTES + 1]).unwrap();
+        std::fs::write(&huge, vec![b' '; template::MAX_COMMANDS_FILE_BYTES + 1]).unwrap();
         let mut out = Vec::new();
         let mut err = Vec::new();
         assert_eq!(run(["run", "--commands", huge.to_str().unwrap(), "--save", saved.to_str().unwrap()], &mut out, &mut err), 2);
         let msg = String::from_utf8_lossy(&err);
-        let limit = run::MAX_COMMANDS_FILE_BYTES.to_string();
+        let limit = template::MAX_COMMANDS_FILE_BYTES.to_string();
         assert!(msg.contains("--commands") && msg.contains("huge.json") && msg.contains(&limit), "{msg}");
         assert!(out.is_empty());
         assert!(!saved.exists(), "nothing is saved when --commands exceeds the size limit");

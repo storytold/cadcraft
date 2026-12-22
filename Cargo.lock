@@ -800,6 +800,7 @@ dependencies = [
 name = "cadcraft-cli"
 version = "0.22.1"
 dependencies = [
+ "cadcraft-constraints",
  "cadcraft-engine",
  "cadcraft-io",
  "cadcraft-mcp",
