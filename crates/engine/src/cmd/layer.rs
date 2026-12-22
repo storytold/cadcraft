@@ -242,7 +242,8 @@ fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     // leaves the layer untouched and records no undo step.
     let d = s.doc()?;
     let cur = d.header.str("CLAYER", "0");
-    let mut updated = d.layer(&name).cloned().ok_or_else(|| bad("layer.set", format!("no layer `{name}`")))?;
+    let layer = d.layer(&name).ok_or_else(|| bad("layer.set", format!("no layer `{name}`")))?;
+    let mut updated = layer.clone();
     let old = updated.name.clone();
     let lt = loaded_linetype(d, "layer.set", p)?;
     apply(&mut updated, p)?;
@@ -262,6 +263,9 @@ fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
         if !nn.eq_ignore_ascii_case(&old) && d.layer(nn).is_some() {
             return Err(bad("layer.set", format!("layer `{nn}` already exists")));
         }
+    }
+    if new_name.is_none() && *layer == updated {
+        return ok();
     }
     let d = s.doc_mut()?;
     let l = d.layer_mut(&old).ok_or_else(|| bad("layer.set", format!("no layer `{name}`")))?;
@@ -297,6 +301,12 @@ fn repoint(store: &mut cadcraft_doc::EntityStore, old: &str, new: &str) {
 
 fn run_current(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("layer.current", "`name` is required"))?.to_string();
+    let d = s.doc()?;
+    let l = d.layer(&name).ok_or_else(|| bad("layer.current", format!("no layer `{name}`")))?;
+    // A frozen layer still has to be thawed, even if it is already current.
+    if !l.frozen && d.header.str("CLAYER", "0") == l.name {
+        return ok();
+    }
     let d = s.doc_mut()?;
     let l = d.layer_mut(&name).ok_or_else(|| bad("layer.current", format!("no layer `{name}`")))?;
     l.frozen = false;
