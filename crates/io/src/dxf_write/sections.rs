@@ -333,7 +333,7 @@ fn write_header(w: &mut W, d: &Drawing, version: Version) -> usize {
     w.s(1, version.code());
     w.s(9, "$DWGCODEPAGE");
     w.s(3, code_page(d, version));
-    let ext = d.extents(&Space::Model);
+    let ext = d.file_extents(&Space::Model);
     if !ext.is_empty() {
         w.s(9, "$EXTMIN");
         w.p(10, ext.min.to3(0.0));
@@ -1358,6 +1358,20 @@ fn renamed_user_blocks(d: &Drawing, layout_names: &HashSet<String>, dim_plan: &s
     block_renames
 }
 
+/// The storeys, plot style tables and annotation scales among CADCraft's records (key, handle,
+/// text chunks).
+fn push_storey_and_style_records(records: &mut Vec<(String, String, Vec<String>)>, d: &Drawing, contexts: bool, w: &mut W) {
+    if let Some(chunks) = dxf_ext::storey_chunks(&d.storeys) {
+        records.push((dxf_ext::STOREYS_KEY.into(), w.h(), chunks));
+    }
+    for (n, chunks) in dxf_ext::plot_style_records(&d.plot_style_tables).into_iter().enumerate() {
+        records.push((dxf_ext::plot_styles_key(n + 1), w.h(), chunks));
+    }
+    if let Some(chunks) = dxf_ext::anno_chunks(d, contexts) {
+        records.push((dxf_ext::ANNOTATION_KEY.into(), w.h(), chunks));
+    }
+}
+
 /// The drawing's DXF tags, declaring `version` in `$ACADVER`, with what `target` (the version the
 /// file ends up in) has, and the foreign objects the file keeps, by their handles in the drawing.
 /// `bridge`: the text is for the DWG bridge, not a DXF file. The versions alone can't say so: an
@@ -1494,15 +1508,7 @@ pub(super) fn tags_kept_for(
     if let Some(chunks) = dxf_ext::layer_state_chunks(&crate::dxf_layer_states::own(&d.layer_states)) {
         xrecords.push((dxf_ext::LAYER_STATES_KEY.into(), w.h(), chunks));
     }
-    if let Some(chunks) = dxf_ext::storey_chunks(&d.storeys) {
-        xrecords.push((dxf_ext::STOREYS_KEY.into(), w.h(), chunks));
-    }
-    for (n, chunks) in dxf_ext::plot_style_records(&d.plot_style_tables).into_iter().enumerate() {
-        xrecords.push((dxf_ext::plot_styles_key(n + 1), w.h(), chunks));
-    }
-    if let Some(chunks) = dxf_ext::anno_chunks(d, contexts) {
-        xrecords.push((dxf_ext::ANNOTATION_KEY.into(), w.h(), chunks));
-    }
+    push_storey_and_style_records(&mut xrecords, d, contexts, &mut w);
     // The annotation scale list: the ACAD_SCALELIST dictionary of SCALE objects.
     let scale_dict = w.h();
     // Only a drawing that holds WIPEOUTFRAME (set, or read from a file) gets the object. The DXF
@@ -1561,7 +1567,8 @@ pub(super) fn tags_kept_for(
     write_classes(&mut w, d, &cx, &every, wipeout_frame.is_some());
 
     let max_dashes = bridge.then_some(super::DWG_MAX_LINETYPE_ELEMENTS);
-    let (ltype_handles, linetypes_cut) = write_tables(&mut w, TableWritePlan { d, version, cx: &mut cx, ext: d.extents(&Space::Model), max_dashes });
+    let (ltype_handles, linetypes_cut) =
+        write_tables(&mut w, TableWritePlan { d, version, cx: &mut cx, ext: d.file_extents(&Space::Model), max_dashes });
 
     // BLOCK_RECORD
     let th = table_head(&mut w, "BLOCK_RECORD", 1 + ps_brs.len() + user_blocks.len() + dim_defs.len() + arrow_defs.len() + table_defs.len());

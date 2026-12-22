@@ -3,7 +3,7 @@
 //! to change as always.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::cmd::file::{EntityCodec, set_entity_codec};
+use cadcraft_engine::cmd::file::{EntityCodec, set_entity_codec, set_entity_sub_record};
 use cadcraft_engine::doc::Handle;
 use serde_json::{Value, json};
 
@@ -54,4 +54,28 @@ fn entmake_lands_on_the_current_storey_and_entdel_restores_only_there() {
     let r = s.execute("lisp", &json!({ "code": code })).unwrap();
     assert_eq!(r["value"], Value::from("(nil)"), "{r}");
     assert!(s.doc().unwrap().entity(h).is_none());
+}
+
+#[test]
+fn entmod_leaves_an_attribute_on_another_storey() {
+    set_entity_codec(EntityCodec { groups: cadcraft_io::entity_groups, entity: cadcraft_io::entity_from_groups });
+    set_entity_sub_record(cadcraft_io::entity_sub_record);
+    let mut s = Session::new();
+    s.execute("storey.new", &json!({ "name": "EG" })).unwrap();
+    let tag = s.execute("attdef", &json!({ "at": [0, 0], "tag": "T1", "height": 1, "default": "D1" })).unwrap();
+    let tag = tag["handle"].as_str().or_else(|| tag["handles"][0].as_str()).unwrap().to_string();
+    s.execute("block", &json!({ "name": "K", "base": [0, 0], "handles": [tag], "keep": "delete" })).unwrap();
+    let ins = s.execute("insert", &json!({ "name": "K", "at": [10, 10], "attribs": { "T1": "A1" } })).unwrap();
+    let code = format!(
+        "(setq a (entget (entnext (handent \"{}\")))) (list (cdr (assoc 1 a)) (null (entmod (subst '(1 . \"B2\") (assoc 1 a) a))))",
+        ins["handle"].as_str().unwrap()
+    );
+    s.execute("storey.new", &json!({ "name": "OG1" })).unwrap();
+    let before = dump(&s);
+    let r = s.execute("lisp", &json!({ "code": code })).unwrap();
+    assert_eq!(r["value"], Value::from("(\"A1\" T)"), "{r}");
+    assert_eq!(dump(&s), before);
+    s.execute("storey.down", &json!({})).unwrap();
+    let r = s.execute("lisp", &json!({ "code": code })).unwrap();
+    assert_eq!(r["value"], Value::from("(\"A1\" nil)"), "on its own storey it changes: {r}");
 }

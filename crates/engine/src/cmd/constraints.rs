@@ -1115,7 +1115,10 @@ fn infer_after(s: &mut Session, before: &Drawing) {
     }
     others.extend(parallel.map(|p| p.1));
     let o = cs::InferOptions { distance_tolerance: tol, angle_tolerance: 1e-7, types };
-    let cands = cs::infer_placed(d, &placed, &others, &o);
+    let mut cands = cs::infer_placed(d, &placed, &others, &o);
+    // None between two storeys (STOREYCOPY puts the copies right on their originals).
+    let storey = |h: Handle| d.entity(h).and_then(|e| d.storey_of(e));
+    cands.retain(|c| c.refs.windows(2).all(|r| storey(r[0].handle) == storey(r[1].handle)));
     if cands.is_empty() {
         return;
     }

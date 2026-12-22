@@ -42,15 +42,28 @@ pub(crate) const DRAWING_WIDE: &[&str] = &[
     "xref",
     "-xref",
     "xbind",
+    "blockreplace",
     "style",
+    "-style",
     "style.rename",
     "dimstyle",
+    "-dimstyle",
+    "dimstyle.dimension",
     "dimstyle.rename",
+    "tablestyle",
+    "tablestyle.cellstyle",
+    "table.recalc",
+    "datalinkupdate",
     "linetype",
     "-linetype",
     "units",
     "scalelistedit",
 ];
+
+/// Commands that change which storey objects land on: one under way in the drawing ends before
+/// they run, as it does when they are typed.
+pub(crate) const ENDS_RUNNING: &[&str] =
+    &["storey.new", "storey.template", "storey.delete", "storey.current", "storey.up", "storey.down", "storey.import", "storeycopy", "storeymove"];
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -437,18 +450,6 @@ fn run_order(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "index": to }))
 }
 
-/// A change of what is shown (storey, blueprint): no change to the drawing, so a drawing without
-/// changes stays without changes.
-fn view_change(s: &mut Session, f: impl FnOnce(&mut cadcraft_doc::Drawing)) -> Result<()> {
-    let st = s.state_mut()?;
-    let clean = st.block_edit.is_none() && !st.is_dirty();
-    f(std::sync::Arc::make_mut(&mut st.doc));
-    if clean {
-        st.saved = st.doc.clone();
-    }
-    Ok(())
-}
-
 /// Make storey `id` current: the selection (objects of the storey left) is cleared.
 fn go(s: &mut Session, id: u32) -> Result<Value> {
     let d = s.doc()?;
@@ -458,7 +459,7 @@ fn go(s: &mut Session, id: u32) -> Result<Value> {
         // it, a drawing gets them as it opens), so the switch itself touches no object.
         // Each storey brings back its own blueprint; going to the blueprint storey ends it there:
         // the current storey is never its own blueprint.
-        view_change(s, |d| d.switch_storey(id))?;
+        s.view_change(|d| d.switch_storey(id))?;
         s.set_selection(Vec::new());
         s.touch();
     }
@@ -504,7 +505,7 @@ fn run_ghost(s: &mut Session, p: &Value) -> Result<Value> {
             Some(id)
         }
     };
-    view_change(s, |d| {
+    s.view_change(|d| {
         if d.ghost_storey.is_some() && ghost.is_none() {
             d.ghost_last = d.ghost_storey;
         }
@@ -540,10 +541,13 @@ fn run_import(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let ghost = bool_or(p, "ghost", true);
     // Everything below changes the drawing in several steps; a failure anywhere puts it back whole.
-    let snapshot = s.state()?.doc.clone();
+    let st = s.state()?;
+    let (snapshot, selection) = (st.doc.clone(), st.selection.clone());
     let r = import_into(s, file, &name, ghost, &snapshot);
     if r.is_err() {
-        s.state_mut()?.restore_drawing(snapshot);
+        let st = s.state_mut()?;
+        st.restore_drawing(snapshot);
+        st.selection = selection;
     }
     r
 }
@@ -560,10 +564,8 @@ fn import_into(s: &mut Session, file: &str, name: &str, ghost: bool, before: &Dr
     let previous = storeys(s)?.current;
     run_new(s, &json!({ "name": name, "current": true, "below": first }))?;
     let id = storeys(s)?.current;
-    // The file's model space, exploded, at its own coordinates (block point 0,0 at 0,0), through a
-    // block of a name no drawing uses (a file named like one of this drawing's blocks must not
-    // redefine it), removed again afterwards. Called as a body, so the import is one undo step.
-    let insert = find_command("insert").ok_or_else(|| crate::EngineError::UnknownCommand("insert".into()))?;
+    // The file's model space comes through a block of a name no drawing uses (a file named like one
+    // of this drawing's blocks must not redefine it), removed again afterwards.
     let d = s.doc()?;
     let block = (1..=10_000u32)
         .map(|n| format!("STOREYIMPORT${n}"))
@@ -571,15 +573,19 @@ fn import_into(s: &mut Session, file: &str, name: &str, ghost: bool, before: &Dr
         .ok_or_else(|| bad("storey.import", "no free block name"))?;
     // Blocks of the file that this drawing has too come along renamed (see `define_foreign`).
     let block = super::blocks::insert_file::define_foreign(s, file, &block)?;
-    (insert.run)(s, &json!({ "name": format!("*{block}"), "at": [0, 0], "basePoint": [0, 0] }))?;
     let d = s.doc_mut()?;
-    let new: Vec<Handle> = d.model.iter().filter(|e| !before.model.contains(e.handle)).map(|e| e.handle).collect();
-    for h in &new {
-        d.model.modify(*h, |e| e.common.set_storey(Some(id)));
-    }
-    let used = d.model.iter().any(|e| matches!(&e.kind, cadcraft_doc::EntityKind::Insert(i) if i.block.eq_ignore_ascii_case(&block)));
-    if !used {
-        d.blocks.retain(|k, _| !k.eq_ignore_ascii_case(&block));
+    let plan: Vec<Arc<Entity>> = d.block(&block).map(|b| b.entities.iter().cloned().collect()).unwrap_or_default();
+    d.blocks.retain(|k, _| !k.eq_ignore_ascii_case(&block));
+    // Straight into model space, whatever tab is shown, at the file's own coordinates and with each
+    // object's own layer and colour (an INSERT would give them the current ones, and an EXPLODE
+    // stops at a locked layer). Links between the objects hold.
+    let map: std::collections::HashMap<Handle, Handle> = plan.iter().map(|e| (e.handle, d.new_handle())).collect();
+    for e in &plan {
+        let mut e = (**e).clone();
+        e.handle = map[&e.handle];
+        e.common.set_storey(Some(id));
+        relink(&mut e.kind, &map);
+        d.model.push(e);
     }
     d.storeys.current = previous;
     if ghost {
@@ -587,12 +593,12 @@ fn import_into(s: &mut Session, file: &str, name: &str, ghost: bool, before: &Dr
     }
     d.fix_ghost();
     s.set_selection(Vec::new());
-    Ok(json!({ "storey": name, "objects": new.len(), "ghost": ghost }))
+    Ok(json!({ "storey": name, "objects": plan.len(), "ghost": ghost }))
 }
 
 /// Set the ghost storey (`None`: off), remembering the one turned off.
 fn set_ghost(s: &mut Session, ghost: Option<u32>) -> Result<Value> {
-    view_change(s, |d| {
+    s.view_change(|d| {
         if d.ghost_storey.is_some() && ghost.is_none() {
             d.ghost_last = d.ghost_storey;
         }

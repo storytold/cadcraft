@@ -942,11 +942,11 @@ fn switch_on_hover(ctx: &egui::Context, titles: &[egui::Response]) {
     }
 }
 
-/// Activate a menu command. QuickCalc toggles transparently, and Reference Manager closes its
+/// Activate a menu command. QuickCalc and the blueprint toggle transparently, and Reference Manager closes its
 /// palette when it is open (typed XREF only opens it); other items clear pending command-line
 /// text and start their command interactively.
 pub fn activate(app: &mut CadApp, id: &str) {
-    if id == "ui.toggle.quickcalc" {
+    if matches!(id, "ui.toggle.quickcalc" | "storey.ghost.toggle") {
         run_transparent(app, id);
         return;
     }

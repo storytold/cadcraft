@@ -66,7 +66,7 @@ pub(crate) fn after_open(s: &mut Session, i: usize) {
     let host_too_large = st.view_refused();
     let out = load::load_all(Arc::make_mut(&mut st.doc), path.as_deref());
     st.saved = st.doc.clone();
-    let ext = st.doc.extents(&cadcraft_doc::Space::Model);
+    let ext = st.doc.view_extents(&cadcraft_doc::Space::Model);
     if refit && !ext.is_empty() {
         // Extents too large for a view keep the view open_drawing chose.
         match crate::view::open_fit(ext, twist, px) {

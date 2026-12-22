@@ -356,10 +356,11 @@ fn editable(s: &Session, h: Handle) -> Result<()> {
     Err(EngineError::Other(why.into()))
 }
 
-/// Every object in the current space.
+/// Every object in the current space (on the current storey).
 fn all_in_space(s: &Session) -> Result<Vec<Handle>> {
     let d = s.doc()?;
-    Ok(d.space(&s.space()).map(|st| st.iter().map(|e| e.handle).collect()).unwrap_or_default())
+    let on_storey = |e: &&std::sync::Arc<cadcraft_doc::Entity>| d.storey_view(e) == cadcraft_doc::StoreyView::Current;
+    Ok(d.space(&s.space()).map(|st| st.iter().filter(on_storey).map(|e| e.handle).collect()).unwrap_or_default())
 }
 
 /// Change attribute `k` of block reference `h`; returns whether its value changed.

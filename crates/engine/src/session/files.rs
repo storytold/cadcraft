@@ -51,7 +51,7 @@ impl Session {
         // view hundreds of times its content, with the drawing sub-pixel and no way to zoom in
         // (#1602). The extents remain the fallback for a drawing that stores no view.
         let saved = crate::view::saved_view(&st.doc);
-        let ext = st.doc.extents(&Space::Model);
+        let ext = st.doc.view_extents(&Space::Model);
         // The current tile (the first), or the lone untiled view, keeps its saved twist.
         let twist = cadcraft_geom::norm_angle(st.doc.vports.iter().find(|c| c.is_active()).and_then(|c| c.tiles.first()).map_or(0.0, |t| t.twist));
         let mut too_large = false;
@@ -95,7 +95,7 @@ impl Session {
         if crate::view::saved_view(&st.doc).is_some() {
             return;
         }
-        let ext = st.doc.extents(&Space::Model);
+        let ext = st.doc.view_extents(&Space::Model);
         if ext.is_empty() {
             return;
         }

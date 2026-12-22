@@ -89,14 +89,17 @@ pub(crate) fn parse_ratio(t: &str) -> Option<(f64, f64)> {
 }
 
 /// Make `name` the current annotation scale (CANNOSCALE). With ANNOAUTOSCALE on, the annotative
-/// objects of model space on layers that are on, thawed and unlocked get the scale too.
+/// objects of model space (the current storey's) on layers that are on, thawed and unlocked get
+/// the scale too.
 pub(crate) fn set_current(s: &mut Session, name: &str) -> Result<()> {
     let sc = find_scale(s.doc()?, "setvar", name)?;
     let auto = s.settings.annoautoscale;
     let d = s.doc_mut()?;
     d.header.set_str("CANNOSCALE", &sc.name);
     if auto {
-        let usable = |e: &cadcraft_doc::Entity| d.layer(&e.common.layer).is_none_or(|l| l.visible() && !l.locked);
+        let usable = |e: &cadcraft_doc::Entity| {
+            d.layer(&e.common.layer).is_none_or(|l| l.visible() && !l.locked) && d.storey_view(e) == cadcraft_doc::StoreyView::Current
+        };
         let hs: Vec<Handle> = d.model.iter().filter(|e| is_annotative(e) && usable(e)).map(|e| e.handle).collect();
         for h in hs {
             add_scale(d, h, &sc);

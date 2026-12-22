@@ -66,6 +66,9 @@ pub struct DocState {
     /// The Model fit could not fit the drawing in a view (#3812), at open, after the xref pass or
     /// after RECOVER's repair. What OPEN and RECOVER report and say is [`Self::view_refused`].
     pub(crate) open_fit_refused: bool,
+    /// The drawing before the last run of view changes and after it ([`DocState::view_change`]),
+    /// since a save of it last started ([`DocState::save_started`]).
+    viewed: Option<(Arc<Drawing>, Arc<Drawing>)>,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -102,12 +105,39 @@ impl DocState {
             fonts_noted: String::new(),
             chosen_links: Default::default(),
             open_fit_refused: false,
+            viewed: None,
         }
     }
     /// The drawing has changes not saved to its file, or the Block Editor has changes not yet
     /// saved into its block.
     pub fn is_dirty(&self) -> bool {
         !Arc::ptr_eq(self.drawing(), &self.saved) || self.block_unsaved()
+    }
+    /// Change what is shown (storey, blueprint, its colour): no edit, so a drawing without changes
+    /// stays without changes. Returns the drawing before and after.
+    pub(crate) fn view_change(&mut self, f: impl FnOnce(&mut Drawing)) -> (Arc<Drawing>, Arc<Drawing>) {
+        let old = self.doc.clone();
+        f(Arc::make_mut(&mut self.doc));
+        let new = self.doc.clone();
+        if self.block_edit.is_none() {
+            if Arc::ptr_eq(&old, &self.saved) {
+                self.saved = new.clone();
+            }
+            let base = self.viewed.take().filter(|(_, tip)| Arc::ptr_eq(tip, &old)).map_or_else(|| old.clone(), |(base, _)| base);
+            self.viewed = Some((base, new.clone()));
+        }
+        (old, new)
+    }
+    /// A save that is confirmed later starts from the drawing as it is now.
+    pub fn save_started(&mut self) {
+        self.viewed = None;
+    }
+    /// That save is confirmed: it wrote `written`. Going to another storey since is no change.
+    pub fn save_confirmed(&mut self, written: &Arc<Drawing>) {
+        self.saved = match &self.viewed {
+            Some((base, tip)) if Arc::ptr_eq(base, written) && Arc::ptr_eq(tip, self.drawing()) => tip.clone(),
+            _ => written.clone(),
+        };
     }
     /// Show the drawing an undo or redo step holds, with nothing selected; returns the drawing as
     /// it was, as the step back.
@@ -120,18 +150,30 @@ impl DocState {
         self.expire_names();
         cur
     }
-    /// After undo or redo: stay on the storey being looked at, with the same ghost. Which storey is
-    /// shown is a view, not an edit; undo takes back edits only.
+    /// After undo or redo: stay on the storey being looked at, with the same ghost and the same
+    /// memory of ghosts. Which storey is shown is a view, not an edit; undo takes back edits only.
     fn follow_storeys(&mut self, before: &Drawing) {
         let d = &self.doc;
-        let current = Some(before.storeys.current).filter(|c| d.storeys.contains(*c)).unwrap_or(d.storeys.current);
-        let ghost = before.ghost_storey.filter(|g| d.storeys.contains(*g));
-        if d.storeys.current != current || d.ghost_storey != ghost || d.ghost_color != before.ghost_color {
-            let d = Arc::make_mut(&mut self.doc);
-            d.storeys.current = current;
-            d.ghost_storey = ghost;
-            d.ghost_color = before.ghost_color;
-            d.fix_ghost();
+        // A drawing that had no storeys had none to stay on.
+        let from = if before.storeys.active() { before } else { d };
+        let current = Some(from.storeys.current).filter(|c| d.storeys.contains(*c)).unwrap_or(d.storeys.current);
+        let ghost = from.ghost_storey.filter(|g| d.storeys.contains(*g));
+        let last = from.ghost_last;
+        if d.storeys.current != current
+            || d.ghost_storey != ghost
+            || d.ghost_last != last
+            || d.ghost_memory != from.ghost_memory
+            || d.ghost_color != before.ghost_color
+        {
+            let memory = from.ghost_memory.clone();
+            self.view_change(|d| {
+                d.storeys.current = current;
+                d.ghost_storey = ghost;
+                d.ghost_last = last;
+                d.ghost_memory = memory;
+                d.ghost_color = before.ghost_color;
+                d.fix_ghost();
+            });
         }
     }
     /// Names given to records without handles (an INSERT's ATTRIBs and SEQEND) stop holding: the

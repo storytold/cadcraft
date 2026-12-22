@@ -11,6 +11,9 @@ use serde_json::json;
 /// office's layer names), the first from 100,200 to 110,200.
 fn read(bytes: &[u8], _name: &str) -> Result<Drawing, String> {
     let text = String::from_utf8_lossy(bytes);
+    if text.trim() == "plain" {
+        return Ok(plain_plan());
+    }
     let (x, y) = text.trim().split_once(',').ok_or("bad test file")?;
     let (x, y): (f64, f64) = (x.parse().map_err(|_| "x")?, y.parse().map_err(|_| "y")?);
     let mut d = Drawing::new_metric();
@@ -53,6 +56,37 @@ fn read(bytes: &[u8], _name: &str) -> Result<Drawing, String> {
     d.model.push(Entity::new(Handle(0x200), EntityKind::Insert(ins)));
     d.model.push(Entity::new(Handle(0x201), EntityKind::MLeader(ml)));
     Ok(d)
+}
+
+/// A plan drawn on layer 0: a ByBlock line, two doors whose names differ in an umlaut's case only,
+/// and a dimension style with an arrowhead block of its own.
+fn plain_plan() -> Drawing {
+    use cadcraft_engine::doc::{Block, Circle, DimStyle};
+    let mut d = Drawing::new_metric();
+    let mut e = Entity::new(Handle(0x100), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(9.0, 0.0, 0.0) }));
+    e.common.color = cadcraft_color::Color::ByBlock;
+    d.model.push(e);
+    for (i, (name, radius)) in [("T\u{dc}R", 1.0), ("T\u{fc}r", 2.0), ("TIP", 3.0), ("_ArchTick", 4.0)].into_iter().enumerate() {
+        let i = i as u64;
+        let mut b = Block::new(name);
+        b.entities.push(Entity::new(Handle(0x50 + i), EntityKind::Circle(Circle { center: Vec3::ZERO, radius })));
+        d.blocks.insert(name.into(), std::sync::Arc::new(b));
+        if i < 2 {
+            let insert: cadcraft_engine::doc::Insert = serde_json::from_value(json!({ "block": name, "insert": [0, 0, 0] })).unwrap();
+            d.model.push(Entity::new(Handle(0x200 + i), EntityKind::Insert(insert)));
+        }
+    }
+    let style = |name: &str, arrow: &str| DimStyle { name: name.into(), arrow_block: arrow.into(), ..Default::default() };
+    d.dim_styles.extend([style("Theirs", "TIP"), style("Ticks", "_ArchTick")]);
+    d
+}
+
+/// The radius of the circle block `name` holds.
+fn radius(d: &Drawing, name: &str) -> f64 {
+    match &d.block(name).unwrap().entities.iter().next().unwrap().kind {
+        EntityKind::Circle(c) => c.radius,
+        _ => 0.0,
+    }
 }
 
 /// The plan file, in a folder of its own per call: the tests run at once, and one writing the
@@ -169,4 +203,58 @@ fn their_door_and_ours_stay_apart() {
     });
     assert_eq!(leader.as_deref(), Some("DOOR$IMPORT1"), "a multileader's block follows the rename too");
     assert!(matches!(d.block("DOOR$IMPORT1").unwrap().entities.iter().next().unwrap().kind, EntityKind::Circle(_)));
+}
+
+#[test]
+fn a_plan_keeps_its_own_layers_whatever_is_current() {
+    set_io(IoHooks { read, write: |_, _| Err("no writer in this test".into()), plot: None });
+    let mut s = Session::new();
+    s.execute("storey.new", &json!({ "name": "EG" })).unwrap();
+    s.execute("layer.new", &json!({ "name": "Mine", "current": true })).unwrap();
+    s.execute("layer.set", &json!({ "name": "Mine", "locked": true })).unwrap();
+    s.execute("layout.new", &json!({ "name": "Sheet" })).unwrap();
+    s.execute("layout.set", &json!({ "name": "Sheet" })).unwrap();
+    let blocks = s.doc().unwrap().blocks.len();
+    let sheet = s.doc().unwrap().layouts.iter().map(|l| l.entities.len()).sum::<usize>();
+    let r = s.execute("storey.import", &json!({ "file": file("plain") })).unwrap();
+    assert_eq!(r["objects"], 3);
+    let d = s.doc().unwrap();
+    let plan = d.storeys.by_name("Bestand Nachbar").unwrap().id;
+    assert_eq!(d.model.iter().filter(|e| e.common.storey() == Some(plan)).count(), 3, "in model space");
+    assert_eq!(d.layouts.iter().map(|l| l.entities.len()).sum::<usize>(), sheet, "nothing on the sheet");
+    assert!(d.model.iter().all(|e| e.common.layer == "0"));
+    assert_eq!(d.model.iter().next().unwrap().common.color, cadcraft_color::Color::ByBlock);
+    assert_eq!(d.blocks.len(), blocks + 4, "no import block left behind");
+}
+
+#[test]
+fn blocks_and_arrowheads_of_a_plan_stay_theirs() {
+    set_io(IoHooks { read, write: |_, _| Err("no writer in this test".into()), plot: None });
+    let mut s = Session::new();
+    s.execute("storey.new", &json!({ "name": "EG" })).unwrap();
+    for name in ["T\u{fc}r", "TIP", "_ArchTick"] {
+        let c = s.execute("circle", &json!({ "center": [0, 0], "radius": 50 })).unwrap();
+        let c = c.get("handle").or_else(|| c["handles"].get(0)).cloned().unwrap();
+        s.execute("block", &json!({ "name": name, "base": [0, 0], "handles": [c], "keep": "delete" })).unwrap();
+    }
+    s.execute("storey.import", &json!({ "file": file("plain") })).unwrap();
+    let d = s.doc().unwrap();
+    let doors: Vec<f64> = d.model.iter().filter_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(radius(d, &i.block)) } else { None }).collect();
+    assert_eq!(doors, [1.0, 2.0], "each reference shows its own door");
+    assert!((radius(d, "T\u{fc}r") - 50.0).abs() < 1e-9, "ours unchanged");
+    let arrow = |name: &str| d.dim_styles.iter().find(|t| t.name == name).unwrap().arrow_block.clone();
+    assert!((radius(d, &arrow("Theirs")) - 3.0).abs() < 1e-9, "their arrowhead");
+    assert_eq!(arrow("Ticks"), "_ArchTick", "a built-in arrowhead keeps its name");
+}
+
+#[test]
+fn a_failed_import_keeps_the_selection() {
+    set_io(IoHooks { read, write: |_, _| Err("no writer in this test".into()), plot: None });
+    let mut s = Session::new();
+    let own = s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let own = Handle::parse_hex(own["handles"][0].as_str().unwrap()).unwrap();
+    s.set_selection(vec![own]);
+    assert!(s.execute("storey.import", &json!({ "file": file("not a plan") })).is_err());
+    assert_eq!(s.selection(), [own]);
+    assert!(!s.doc().unwrap().storeys.active());
 }

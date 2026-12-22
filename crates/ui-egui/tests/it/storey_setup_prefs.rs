@@ -37,3 +37,14 @@ fn reset_palettes_keeps_the_storey_setup() {
     app.run("ui.resetpalettes", serde_json::json!({})).unwrap();
     assert_eq!(app.ui.storey_setup, changed());
 }
+
+#[test]
+fn a_drawing_opened_before_the_first_frame_gets_the_setup() {
+    let mut a = CadApp::new(Session::new(), Services::default());
+    a.ui.storey_setup = changed();
+    let mut b = CadApp::new(Session::new(), Services::default());
+    b.load_prefs(&a.prefs_json());
+    // A file named on the command line opens before any frame was drawn.
+    b.session.open_drawing(cadcraft_doc::Drawing::new_metric(), "Plan.dxf", Some("Plan.dxf".into()));
+    assert_eq!(b.session.doc().unwrap().storeys.list.len(), changed().template.names.len());
+}

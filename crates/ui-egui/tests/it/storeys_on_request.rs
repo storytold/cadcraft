@@ -64,3 +64,17 @@ fn importing_a_plan_from_the_menu_asks_for_the_file() {
     assert!(app.run("storey.import", json!({})).is_err(), "a script is told the file is missing");
     assert_eq!(asked.get(), 1, "and never opens a dialog");
 }
+
+#[test]
+fn the_blueprint_menu_entry_leaves_the_command_running() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.run("new", json!({ "metric": true })).unwrap();
+    for name in ["Below", "Above"] {
+        app.run("storey.new", json!({ "name": name })).unwrap();
+    }
+    app.session.cmdline("pline").unwrap();
+    app.session.cmdline("0,0").unwrap();
+    cadcraft_ui_egui::menus::activate(&mut app, "storey.ghost.toggle");
+    assert_eq!(app.session.active_command_id(), Some("pline"));
+    assert!(app.session.doc().unwrap().ghost_storey.is_some());
+}

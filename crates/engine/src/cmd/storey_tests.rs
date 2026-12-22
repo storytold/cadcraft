@@ -910,3 +910,252 @@ fn a_setup_puts_objects_with_another_drawings_storey_on_the_start_storey() {
     assert!(d.apply_storey_template(&t));
     assert_eq!(d.entity(e).and_then(|e| e.common.storey()), Some(d.storeys.home), "not on the storey that has the same id here");
 }
+
+// ---------------- commands that reach the whole drawing ----------------
+
+fn name_of_current(s: &Session) -> String {
+    s.doc().unwrap().storeys.current_storey().unwrap().name.clone()
+}
+
+fn text(s: &mut Session, at: [f64; 2], value: &str) -> Handle {
+    h(&s.execute("text", &json!({ "at": at, "height": 1, "text": value })).unwrap())
+}
+
+fn order(s: &Session) -> Vec<Handle> {
+    s.doc().unwrap().model.iter().map(|e| e.handle).collect()
+}
+
+#[test]
+fn styles_follow_on_every_storey() {
+    let (mut s, _, _) = building();
+    s.execute("storey.down", &json!({})).unwrap();
+    let below = h(&s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [10, 0], "at": [5, -3] })).unwrap());
+    let style = {
+        // A picture stored with the dimension, as a file brings it.
+        let d = s.doc_mut().unwrap();
+        d.modify_entity(below, |e| {
+            if let EntityKind::Dimension(dm) = &mut e.kind {
+                dm.block = Some("*D9".into());
+            }
+        })
+        .unwrap();
+        d.header.str("DIMSTYLE", "Standard")
+    };
+    s.execute("storey.up", &json!({})).unwrap();
+    s.execute("dimstyle.dimension", &json!({ "name": style, "textHeight": 7.5 })).unwrap();
+    let EntityKind::Dimension(dm) = dim(&s, below) else { panic!("a dimension") };
+    assert_eq!(dm.block, None, "drawn again in the changed style");
+    // The table commands act on every table of the drawing too, but not on one named elsewhere.
+    s.execute("storey.down", &json!({})).unwrap();
+    let table = h(&s.execute("table", &json!({ "at": [0, 50], "rows": 2, "cols": 2, "cells": [["1", "2"], ["3", "=A2+B2"]] })).unwrap());
+    s.execute("storey.up", &json!({})).unwrap();
+    s.execute("table.recalc", &json!({})).unwrap();
+    let before = dump(&s);
+    assert!(s.execute("table.recalc", &json!({ "handle": table.hex() })).is_err());
+    assert_eq!(dump(&s), before);
+}
+
+#[test]
+fn blockreplace_replaces_references_on_every_storey() {
+    let mut s = Session::new();
+    for name in ["A", "B"] {
+        let c = line(&mut s, [0.0, 0.0], [1.0, 0.0]);
+        s.execute("block", &json!({ "name": name, "base": [0, 0], "handles": [c.hex()], "keep": "delete" })).unwrap();
+    }
+    s.execute("storey.new", &json!({ "name": "EG" })).unwrap();
+    s.execute("insert", &json!({ "name": "A", "at": [5, 5] })).unwrap();
+    s.execute("storey.new", &json!({ "name": "OG1" })).unwrap();
+    s.execute("insert", &json!({ "name": "A", "at": [5, 5] })).unwrap();
+    s.execute("blockreplace", &json!({ "block": "A", "with": "B" })).unwrap();
+    let blocks: Vec<String> =
+        s.doc().unwrap().model.iter().filter_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i.block.clone()) } else { None }).collect();
+    assert_eq!(blocks, ["B", "B"]);
+}
+
+#[test]
+fn reordering_annotations_and_hatches_leaves_other_storeys() {
+    let (mut s, _, _) = building();
+    let own = text(&mut s, [0.0, 0.0], "own");
+    let above = line(&mut s, [0.0, 6.0], [1.0, 6.0]);
+    s.execute("storey.down", &json!({})).unwrap();
+    let below = text(&mut s, [0.0, 0.0], "below");
+    let last = line(&mut s, [0.0, 7.0], [1.0, 7.0]);
+    s.execute("storey.up", &json!({})).unwrap();
+    let r = s.execute("texttofront", &json!({})).unwrap();
+    assert_eq!(r["moved"], 1, "the text of the current storey");
+    let o = order(&s);
+    let at = |h: Handle| o.iter().position(|x| *x == h).unwrap();
+    assert!(at(own) > at(above) && at(below) < at(last));
+}
+
+#[test]
+fn find_replaces_text_of_the_current_storey() {
+    let (mut s, _, _) = building();
+    let own = text(&mut s, [0.0, 0.0], "ROOM");
+    s.execute("storey.down", &json!({})).unwrap();
+    let below = text(&mut s, [0.0, 0.0], "ROOM");
+    s.execute("storey.up", &json!({})).unwrap();
+    let r = s.execute("find", &json!({ "find": "ROOM", "replace": "HALL" })).unwrap();
+    let value = |h: Handle| if let EntityKind::Text(t) = dim(&s, h) { t.value } else { String::new() };
+    assert_eq!((value(own).as_str(), value(below).as_str()), ("HALL", "ROOM"), "{r}");
+}
+
+#[test]
+fn a_new_annotation_scale_leaves_other_storeys() {
+    let (mut s, _, _) = building();
+    s.execute("style", &json!({ "name": "Notes", "annotative": true, "current": true })).unwrap();
+    s.execute("storey.down", &json!({})).unwrap();
+    let below = text(&mut s, [0.0, 0.0], "below");
+    s.execute("storey.up", &json!({})).unwrap();
+    let own = text(&mut s, [0.0, 0.0], "own");
+    s.settings.annoautoscale = true;
+    s.execute("setvar", &json!({ "name": "CANNOSCALE", "value": "1:2" })).unwrap();
+    let has = |h: Handle| s.doc().unwrap().entity(h).unwrap().common.supports_scale("1:2");
+    assert!(has(own) && !has(below));
+}
+
+#[test]
+fn storeycopy_with_inferred_constraints_ties_no_storeys_together() {
+    let (mut s, _, og) = building();
+    s.execute("constraintinfer", &json!({ "value": 1 })).unwrap();
+    s.execute("storeycopy", &json!({ "handles": [og.hex()], "to": "EG" })).unwrap();
+    let d = s.doc().unwrap();
+    let storeys = |c: &cadcraft_doc::Constraint| c.refs.iter().map(|r| storey_of(&s, r.handle)).collect::<std::collections::HashSet<_>>().len();
+    assert!(d.constraints.iter().all(|c| storeys(c) == 1), "{:?}", d.constraints);
+    s.execute("move", &json!({ "handles": [og.hex()], "delta": [0, 2] })).unwrap();
+}
+
+#[test]
+fn an_objects_storey_is_not_raw_data_to_set() {
+    let (mut s, _, og) = building();
+    let before = dump(&s);
+    let eg = id_of(&s, "EG");
+    for app in ["CADCRAFT_STOREY", "cadcraft_storey"] {
+        let r = s.execute("properties.set", &json!({ "handles": [og.hex()], "xdata": { app: [[1071, eg]] } }));
+        assert!(r.unwrap_err().to_string().contains("STOREYMOVE"));
+    }
+    assert_eq!(dump(&s), before);
+}
+
+#[test]
+fn zoom_extents_takes_in_the_blueprint_but_no_hidden_storey() {
+    let (mut s, _, _) = building();
+    s.execute("storey.down", &json!({})).unwrap();
+    line(&mut s, [0.0, 0.0], [5000.0, 0.0]);
+    s.execute("storey.up", &json!({})).unwrap();
+    let d = s.doc().unwrap();
+    assert!(d.view_extents(&Space::Model).width() < 11.0);
+    assert!(d.file_extents(&Space::Model).width() > 4999.0, "a file tells of every storey");
+    s.execute("zoom.extents", &json!({})).unwrap();
+    assert!(s.state().unwrap().view().height < 100.0);
+    s.execute("storey.ghost", &json!({ "name": "EG" })).unwrap();
+    s.execute("zoom.extents", &json!({})).unwrap();
+    assert!(s.state().unwrap().view().height > 1000.0);
+    assert!(s.doc().unwrap().extents(&Space::Model).width() < 11.0, "a plot leaves the blueprint out");
+}
+
+// ---------------- views and commands under way ----------------
+
+fn draw_line_so_far(s: &mut Session) {
+    s.cmdline("line").unwrap();
+    s.cmdline("0,20").unwrap();
+    s.cmdline("5,20").unwrap();
+    assert!(s.running.is_some());
+}
+
+#[test]
+fn what_a_command_drew_stays_on_the_storey_it_was_drawn_on() {
+    for (id, p) in [("storey.current", json!({ "name": "EG" })), ("storey.new", json!({ "name": "OG2" })), ("storeycopy", json!({ "to": "EG" }))] {
+        let (mut s, _, og) = building();
+        let og1 = id_of(&s, "OG1");
+        draw_line_so_far(&mut s);
+        let drawn = s.doc().unwrap().model.last().unwrap().handle;
+        let mut p = p;
+        if id == "storeycopy" {
+            p["handles"] = json!([og.hex()]);
+        }
+        s.execute(id, &p).unwrap();
+        assert!(s.running.is_none(), "{id} ends the command");
+        assert_eq!(storey_of(&s, drawn), Some(og1), "{id}");
+        if id == "storeycopy" {
+            assert_eq!(storey_of(&s, s.doc().unwrap().model.last().unwrap().handle), Some(id_of(&s, "EG")));
+        }
+        assert_eq!(s.state().unwrap().undo.last().map(|u| u.label.clone()).unwrap_or_default().contains("Line"), id == "storey.current");
+    }
+}
+
+#[test]
+fn a_blueprint_switched_during_a_cancelled_command_is_no_step() {
+    let (mut s, _, _) = building();
+    s.undo().unwrap();
+    s.state_mut().unwrap().saved = s.state().unwrap().doc.clone();
+    let (undo, redo) = (s.state().unwrap().undo.len(), s.state().unwrap().redo.len());
+    assert!(redo > 0);
+    s.cmdline("line").unwrap();
+    s.execute("storey.ghost.toggle", &json!({})).unwrap();
+    assert!(s.running.is_some(), "the command goes on");
+    s.cancel();
+    let st = s.state().unwrap();
+    assert_eq!((st.undo.len(), st.redo.len(), st.is_dirty()), (undo, redo, false));
+    assert!(st.doc.ghost_storey.is_some());
+}
+
+#[test]
+fn undo_back_to_the_saved_drawing_is_clean_on_any_storey() {
+    let (mut s, _, _) = building();
+    s.state_mut().unwrap().saved = s.state().unwrap().doc.clone();
+    line(&mut s, [0.0, 9.0], [1.0, 9.0]);
+    s.execute("storey.down", &json!({})).unwrap();
+    s.undo().unwrap();
+    assert_eq!(name_of_current(&s), "EG", "still looking at EG");
+    assert!(!s.state().unwrap().is_dirty());
+    // Without storeys, where only the blueprint colour of the theme differs.
+    let mut s = Session::new();
+    s.state_mut().unwrap().saved = s.state().unwrap().doc.clone();
+    line(&mut s, [0.0, 9.0], [1.0, 9.0]);
+    s.view_change(|d| d.ghost_color = cadcraft_color::Rgb(1, 2, 3)).unwrap();
+    s.undo().unwrap();
+    assert!(!s.state().unwrap().is_dirty());
+}
+
+#[test]
+fn undo_keeps_the_last_blueprint_in_mind() {
+    let (mut s, _, _) = building();
+    s.execute("storey.new", &json!({ "name": "OG2" })).unwrap();
+    line(&mut s, [0.0, 9.0], [1.0, 9.0]);
+    s.execute("storey.ghost", &json!({ "name": "EG" })).unwrap();
+    s.execute("storey.ghost.toggle", &json!({})).unwrap();
+    s.undo().unwrap();
+    s.execute("storey.ghost.toggle", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().ghost_storey, Some(id_of(&s, "EG")), "not the one next to OG2");
+}
+
+#[test]
+fn a_late_save_confirmation_takes_a_view_change_for_none() {
+    let (mut s, _, _) = building();
+    s.execute("storey.down", &json!({})).unwrap();
+    s.state_mut().unwrap().save_started();
+    let written = s.state().unwrap().drawing().clone();
+    s.execute("storey.up", &json!({})).unwrap();
+    s.execute("storey.down", &json!({})).unwrap();
+    s.state_mut().unwrap().save_confirmed(&written);
+    assert!(!s.state().unwrap().is_dirty());
+    s.state_mut().unwrap().save_started();
+    let written = s.state().unwrap().drawing().clone();
+    line(&mut s, [0.0, 9.0], [1.0, 9.0]);
+    s.execute("storey.up", &json!({})).unwrap();
+    s.state_mut().unwrap().save_confirmed(&written);
+    assert!(s.state().unwrap().is_dirty(), "the line is not in the file");
+}
+
+#[test]
+fn a_storey_replaces_every_group_a_file_left() {
+    let tag = |code: i32, value: &str| cadcraft_doc::RawTag { code, value: value.into() };
+    let mut common = cadcraft_doc::Common {
+        xdata: vec![tag(1001, "CADCRAFT_STOREY"), tag(1001, "ACME"), tag(1070, "1"), tag(1001, "cadcraft_storey"), tag(1071, "7")],
+        ..Default::default()
+    };
+    common.set_storey(Some(3));
+    let kept: Vec<_> = common.xdata.iter().map(|t| (t.code, t.value.as_str())).collect();
+    assert_eq!(kept, [(1001, "ACME"), (1070, "1"), (1001, "CADCRAFT_STOREY"), (1071, "3")]);
+}

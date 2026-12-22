@@ -55,6 +55,8 @@ fn capture(app: &mut CadApp, save_as: bool) -> Result<Value, String> {
         Some(writer) => writer(&drawing, &name, &SaveAs::default())?,
         None => (file::io().ok_or("file formats are unavailable")?.write)(&drawing, &name)?,
     };
+    let state = app.session.state_mut().map_err(|e| e.to_string())?;
+    state.save_started();
     let request = host.begin(vec![state.clone()], state.uid, state.revision, name, bytes, save_as)?;
     app.set_status("Choose where to save the DXF drawing");
     Ok(json!({"pending":"fileProvider","requestId":request}))
@@ -71,7 +73,7 @@ pub(crate) fn tick(app: &mut CadApp) {
                 if status == "saved" {
                     for snapshot in &capture.snapshots {
                         if let Some(doc) = app.session.docs.iter_mut().find(|d| d.uid == snapshot.uid) {
-                            doc.saved = snapshot.drawing().clone();
+                            doc.save_confirmed(snapshot.drawing());
                             doc.path = None;
                         }
                     }

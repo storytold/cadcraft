@@ -80,12 +80,17 @@ pub(crate) const TERMS: &[(&str, &str)] = &[
 
 /// `source` in the words the user chose (English; translate after).
 pub fn term(source: &str) -> &str {
-    if NAMING.with(std::cell::Cell::get) == Naming::Blueprints
+    if naming() == Naming::Blueprints
         && let Some((_, b)) = TERMS.iter().find(|(a, _)| *a == source)
     {
         return b;
     }
     source
+}
+
+/// What the levels are called now.
+pub fn naming() -> Naming {
+    NAMING.with(std::cell::Cell::get)
 }
 
 /// `source` in the user's words and language.
@@ -144,26 +149,29 @@ fn sync_blueprint(app: &mut CadApp) {
     let want = blueprint_color(&app.ui.storey_setup);
     let hatches = app.ui.storey_setup.blueprint_hatches;
     let per_storey = app.ui.storey_setup.blueprint_per_storey;
-    let Ok(st) = app.session.state_mut() else { return };
+    let Ok(st) = app.session.state() else { return };
     let d = &st.doc;
     if (d.ghost_color == want && d.ghost_hatches == hatches && d.ghost_per_storey == per_storey) || st.block_edit.is_some() {
         return;
     }
-    let clean = !st.is_dirty();
-    let d = std::sync::Arc::make_mut(&mut st.doc);
-    d.ghost_color = want;
-    d.ghost_hatches = hatches;
-    d.ghost_per_storey = per_storey;
-    if clean {
-        st.saved = st.doc.clone();
-    }
-    st.revision += 1;
+    let _ = app.session.view_change(|d| {
+        d.ghost_color = want;
+        d.ghost_hatches = hatches;
+        d.ghost_per_storey = per_storey;
+    });
+    app.session.touch();
 }
 
 /// Hand the setup to the engine, which applies it as drawings are made and opened.
 pub fn sync(app: &mut CadApp) {
     NAMING.with(|n| n.set(app.ui.storey_setup.naming));
     sync_blueprint(app);
+    hand_over(app);
+}
+
+/// The start setup to the engine: as the settings are loaded (before the first drawing opens) and
+/// whenever they change.
+pub(crate) fn hand_over(app: &mut CadApp) {
     let want = app.ui.storey_setup.auto.then(|| app.ui.storey_setup.template.clone());
     if app.session.storey_template == want {
         return;

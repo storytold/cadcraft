@@ -656,7 +656,7 @@ fn entmod_attrib(ctx: &mut Ctx<'_>, list: &Value, name: RecordName) -> Value {
         return Value::Nil;
     }
     let Ok(d) = ctx.s.doc() else { return Value::Nil };
-    if crate::cmd::blocks::refedit::locked(d, owner) {
+    if crate::cmd::blocks::refedit::locked(d, owner) || !crate::cmd::storey::editable(d, owner) {
         return Value::Nil;
     }
     let Some((expected, now)) = record_list(d, name, owner, slot) else { return Value::Nil };

@@ -74,13 +74,14 @@ drawings without levels, get these levels" (off by default): a new drawing then 
 storey, and a drawing without storeys gets the setup when it is opened. A drawing that has storeys
 always opens on its own start storey.
 
-**Shortcuts are yours**, like every command's: Storey Above (Ctrl+PageUp), Storey Below
+**Shortcuts are yours**, like every command's: Level Above (Ctrl+PageUp), Level Below
 (Ctrl+PageDown), Blueprint On/Off (Ctrl+Shift+G) and Choose Blueprint… (Ctrl+G) come with one, Go
-to Storey… has none. Change them in Tools ▸ Customize ▸ Keyboard Shortcuts… (Options ▸ Blueprints
+to Level… has none. Change them in Tools ▸ Customize ▸ Keyboard Shortcuts… (Options ▸ Blueprints
 has a button for it); a key you give a storey command wins over another command's, and the
 dialog says which command lost it. On the number keys, for instance: Ctrl+4 go to storey, Ctrl+5
 down, Ctrl+6 up, Ctrl+7 choose blueprint, Ctrl+0 blueprint on/off.
-Blueprint on/off works while a command runs.
+Blueprint on/off works while a command runs. Going to another storey ends the command first: what it
+drew stays on the storey it was drawn on.
 
 | Command | What it does |
 |---|---|
@@ -108,7 +109,8 @@ Undo takes back edits, never the storey you are looking at.
 - **Layers and block definitions belong to the whole building.** Commands that act on the
   drawing's tables reach every storey, as they should: renaming, merging or deleting a layer
   (LAYDEL deletes that layer's objects on every storey), editing a block (every reference shows
-  the new definition, on every storey), styles, AUDIT. Any other command that would change an
+  the new definition, on every storey), replacing a block, styles, table formulas and data links,
+  AUDIT. FIND, HATCHTOBACK, TEXTTOFRONT and the like take the current storey's objects. Any other command that would change an
   object of another storey is taken back with a message.
 - **No links between storeys.** A dimension measured from the ghost is not associative to it;
   STOREYCOPY links the copies to each other (a copied dimension follows its copied line) and drops

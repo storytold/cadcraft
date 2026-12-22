@@ -904,6 +904,16 @@ impl Session {
         }
     }
 
+    /// A change of view turned drawing `old` into `new`: a routine that had changed nothing still
+    /// has not.
+    pub(crate) fn lisp_view_changed(&mut self, old: &Arc<Drawing>, new: &Arc<Drawing>) {
+        if let Some((base, _)) = &mut self.lisp.steps.base
+            && Arc::ptr_eq(base, old)
+        {
+            *base = new.clone();
+        }
+    }
+
     /// The active drawing's uid when a routine runs in it.
     fn routine_steps(&self) -> Option<u64> {
         let uid = self.state().ok()?.uid;

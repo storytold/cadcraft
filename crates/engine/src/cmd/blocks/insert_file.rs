@@ -114,7 +114,8 @@ pub(crate) fn define_foreign(s: &mut Session, path: &str, name: &str) -> Result<
 
 /// Rename `src`'s named blocks that `d` has too, and every reference to them in `src`.
 fn rename_taken_blocks(d: &Drawing, src: &mut Drawing) {
-    let up = |n: &str| n.to_uppercase();
+    // As block names compare: `TÜR` and `Tür` are two blocks.
+    let up = |n: &str| n.to_ascii_uppercase();
     let mut taken: BTreeSet<String> = d.blocks.keys().chain(src.blocks.keys()).map(|k| up(k)).collect();
     let mut renames: BTreeMap<String, String> = BTreeMap::new();
     for name in src.blocks.keys().filter(|k| !k.starts_with('*') && d.block(k).is_some()) {
@@ -125,8 +126,18 @@ fn rename_taken_blocks(d: &Drawing, src: &mut Drawing) {
     if renames.is_empty() {
         return;
     }
+    // Arrowheads go by block name too; one CADCraft draws itself (`_ArchTick`) keeps that name.
+    let built_in = |n: &str| cadcraft_render::Arrowhead::parse(n) != cadcraft_render::Arrowhead::ClosedFilled;
+    let arrows = Renames::new(renames.iter().filter(|(from, _)| !built_in(from)).map(|(a, b)| (a.clone(), b.clone())).collect());
+    rename_style_arrows(src, &BTreeSet::new(), &arrows);
+    let sources = Renames::new(renames.clone());
     // Block references: inserts, and the block a multileader shows in place of its text.
     let rename = |e: &mut Entity| {
+        match &mut e.kind {
+            EntityKind::Dimension(dm) => rename_override_arrows(&mut dm.overrides, &arrows),
+            EntityKind::Leader(l) => rename_override_arrows(&mut l.overrides, &arrows),
+            _ => {}
+        }
         let block = match &mut e.kind {
             EntityKind::Insert(i) => Some(&mut i.block),
             EntityKind::MLeader(m) => m.block.as_mut().map(|i| &mut i.block),
@@ -159,6 +170,7 @@ fn rename_taken_blocks(d: &Drawing, src: &mut Drawing) {
         for h in b.entities.handles() {
             b.entities.modify(h, rename);
         }
+        crate::cmd::merge::remap_array_refs(&mut b, &sources);
         let key = renames.get(&up(&k)).cloned().unwrap_or(k);
         b.name = key.clone();
         src.blocks.insert(key, Arc::new(b));

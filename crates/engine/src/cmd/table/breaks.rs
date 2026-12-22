@@ -381,7 +381,11 @@ fn run_update(s: &mut Session, p: &Value) -> Result<Value> {
         let d = s.doc()?;
         match given {
             Some(hs) => {
-                hs.into_iter().filter(|h| matches!(d.entity(*h).map(|e| &e.kind), Some(EntityKind::Table(t)) if t.data_link.is_some())).collect()
+                hs.into_iter()
+                    .filter(|h| matches!(d.entity(*h).map(|e| &e.kind), Some(EntityKind::Table(t)) if t.data_link.is_some()))
+                    // Named here, a table is on the current storey; by default every link of the drawing follows.
+                    .filter(|h| crate::cmd::storey::editable(d, *h))
+                    .collect()
             }
             None => std::iter::once(&d.model)
                 .chain(d.layouts.iter().map(|l| &l.entities))

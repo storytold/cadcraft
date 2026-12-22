@@ -188,9 +188,13 @@ impl Common {
     /// Store `id` as the object's storey (`None` removes it). Every group of the application goes
     /// (a damaged file can carry several), so exactly one is left.
     pub fn set_storey(&mut self, id: Option<u32>) {
-        while let Some(r) = app_range(&self.xdata, STOREY_APP) {
-            self.xdata.drain(r);
-        }
+        let mut ours = false;
+        self.xdata.retain(|t| {
+            if t.code == 1001 {
+                ours = t.value.trim().eq_ignore_ascii_case(STOREY_APP);
+            }
+            !ours
+        });
         if let Some(id) = id {
             self.xdata.push(RawTag { code: 1001, value: STOREY_APP.into() });
             self.xdata.push(RawTag { code: 1071, value: id.to_string() });

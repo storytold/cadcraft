@@ -34,6 +34,10 @@ impl Session {
         if let Some(why) = cmd::blocks::bedit::refused_in_editor(self, spec.id) {
             return Err(EngineError::Disabled(spec.id.into(), why));
         }
+        // A command under way ends first: what it drew belongs to the storey it was drawn on.
+        if self.running.is_some() && cmd::storey::ENDS_RUNNING.contains(&spec.id) {
+            self.cancel();
+        }
         let before = self.state().ok().map(|s| (s.doc.clone(), s.selection.clone(), s.uid));
         let editing = self.state().is_ok_and(|s| s.block_edit.is_some());
         let run = spec.run;
@@ -97,6 +101,19 @@ impl Session {
             self.lisp_record_step(snap);
         }
         result
+    }
+
+    /// Change what is shown of the drawing ([`crate::doc_state::DocState::view_change`]). A command
+    /// or routine under way that has changed nothing yet still has not.
+    pub fn view_change(&mut self, f: impl FnOnce(&mut cadcraft_doc::Drawing)) -> Result<()> {
+        let (old, new) = self.state_mut()?.view_change(f);
+        for run in [&mut self.running, &mut self.suspended].into_iter().flatten() {
+            if Arc::ptr_eq(&run.before, &old) {
+                run.before = new.clone();
+            }
+        }
+        self.lisp_view_changed(&old, &new);
+        Ok(())
     }
 
     /// Bump the revision without an undo step (view-only or settings changes that redraw).
