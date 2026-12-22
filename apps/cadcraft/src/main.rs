@@ -6,8 +6,8 @@
 //! `{"id":1,"method":"cmdline.input","params":{"text":"circle 0,0 5"}}` → `{"id":1,"ok":true,…}`.
 //! See `cadcraft_ui_egui::control` for the methods.
 //!
-//! `CADCRAFT_VSYNC=1` presents with vsync on Linux/BSD, where the default is the low-latency
-//! present mode (`CADCRAFT_VSYNC=0` selects that elsewhere); see `cadcraft_ui_egui::gpu::surface_config`.
+//! `CADCRAFT_VSYNC=1` presents with vsync on Windows and Linux/BSD, where the default is the
+//! low-latency present mode (`CADCRAFT_VSYNC=0` selects that on macOS); see `cadcraft_ui_egui::gpu::surface_config`.
 //!
 //! `log` records go to standard error and `<settings dir>/logs/cadcraft.log` (`RUST_LOG` sets the
 //! levels); see [`logging`]. The `CADCRAFT_*` variables are read once, at startup; see [`env`].
@@ -227,6 +227,8 @@ pub fn install_io() {
 fn services() -> Services {
     Services {
         pick_open: Some(Box::new(|| file_dialog(&Pick::Open).pick_file().map(|p| p.to_string_lossy().to_string()))),
+        // PDFIMPORT: PDF files first.
+        pick_pdf: Some(Box::new(|| file_dialog(&Pick::Pdf).pick_file().map(|p| p.to_string_lossy().to_string()))),
         pick_save: Some(Box::new(|name: &str| file_dialog(&Pick::Save(name.into())).save_file().map(|p| p.to_string_lossy().to_string()))),
         // macOS shows the dialogs as sheets (`sheet::start_pick`), set once the window exists.
         start_pick: None,
@@ -274,6 +276,7 @@ fn filters(pick: &Pick) -> Vec<(&'static str, Vec<&'static str>)> {
             (i18n::t("PDF files (PDF)"), vec!["pdf"]),
             (i18n::t("All files"), vec!["*"]),
         ],
+        Pick::Pdf => vec![(i18n::t("PDF files (PDF)"), vec!["pdf"]), (i18n::t("All files"), vec!["*"])],
         Pick::Save(name) => filters_for_save(name).iter().map(|(label, ext)| (i18n::t(label), vec![*ext])).collect(),
         Pick::Lisp(_) => vec![(i18n::t("AutoLISP (LSP)"), vec!["lsp"]), (i18n::t("All files"), vec!["*"])],
         Pick::Pgp(_) => vec![(i18n::t("Alias files (PGP)"), vec!["pgp"])],
@@ -681,7 +684,7 @@ fn main() -> eframe::Result {
     if let Some(list) = &vars.font_fallback {
         cadcraft_engine::fonts::ttf::set_fallback_fonts(list);
     }
-    let surface = cadcraft_ui_egui::gpu::surface_config(vars.vsync, cfg!(all(unix, not(target_os = "macos"))));
+    let surface = cadcraft_ui_egui::gpu::surface_config(vars.vsync, cfg!(any(windows, all(unix, not(target_os = "macos")))));
     // winit runs natively on a Wayland desktop: sharp at fractional scales, with working input
     // methods, and file drops from the file manager through storytold/winit's W15 patch.
     // CADCRAFT_X11=1 runs through XWayland instead, as a fallback where the native backend
@@ -702,8 +705,9 @@ fn main() -> eframe::Result {
         .clone()
         .or_else(|| std::env::var_os("CADCRAFT_CONFIG_DIR").and_then(|_| vars.config_dir.as_ref().map(|d| d.join("app.ron"))));
     let mut options = eframe::NativeOptions {
-        // The crosshair is drawn by the app: present without a queue on Linux/BSD, where X11
-        // swapchains hold two frames back under vsync (`CADCRAFT_VSYNC=1` restores vsync).
+        // The crosshair is drawn by the app: present without a vsync queue on Windows and Linux/BSD
+        // (X11 swapchains hold two frames back; DX12 FIFO makes each input wait a whole vblank),
+        // `CADCRAFT_VSYNC=1` restores vsync.
         wgpu_options: eframe::egui_wgpu::WgpuConfiguration::default().with_surface_config(surface),
         persistence_path: persistence_path.clone(),
         ..window_options(restores_window(persistence_path.as_deref()), renderer::STENCIL_BITS, frame.as_ref())
@@ -924,6 +928,18 @@ fn first_drawing(app: &mut cadcraft_ui_egui::CadApp, defaults_error: Option<Stri
 mod tests {
     use super::{filters_for_save, follow_desktop, nightly_version_line, saved_window, version_string, window_options, without_tiny_window};
     use crate::renderer::STENCIL_BITS;
+
+    /// PDFIMPORT's dialog lists PDF files first and keeps All files; OPEN's keeps its drawing
+    /// types first, with PDF third.
+    #[test]
+    fn the_pdf_dialog_lists_pdf_files_first_and_open_keeps_its_types() {
+        use cadcraft_ui_egui::Pick;
+        let kinds = |pick: &Pick| super::filters(pick).into_iter().map(|(_, exts)| exts).collect::<Vec<_>>();
+        let pdf = kinds(&Pick::Pdf);
+        assert_eq!(pdf.first(), Some(&vec!["pdf"]));
+        assert_eq!(pdf.last(), Some(&vec!["*"]));
+        assert_eq!(kinds(&Pick::Open), [vec!["dwg", "dxf", "dwt"], vec!["svg", "svgz"], vec!["pdf"], vec!["*"]]);
+    }
 
     /// A Wayland desktop without the X11 libraries (libxkbcommon-x11 removed, or a package
     /// installed without its recommendations) crashed at startup: X11 was forced through XWayland
