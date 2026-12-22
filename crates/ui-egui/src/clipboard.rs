@@ -3,9 +3,12 @@
 //!
 //! egui turns Cmd/Ctrl+C, X and V into `Copy`, `Cut` and `Paste(text)` events instead of key
 //! presses, so the clipboard shortcuts are read from those. A `Paste` arrives only when the system
-//! clipboard holds text; every copy therefore puts its DXF text there.
+//! clipboard holds text; a drawing copy puts DXF text or a local-copy marker there.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use web_time::SystemTime;
 
 use cadcraft_engine::cmd::clipboard;
 use cadcraft_engine::{CommandSpec, Session};
@@ -18,6 +21,27 @@ fn serial_id() -> egui::Id {
 }
 fn text_id() -> egui::Id {
     egui::Id::unique("cc_clipboard_text")
+}
+
+const LOCAL_COPY_PREFIX: &str = "CADCraft clipboard (local drawing objects): ";
+
+#[derive(Clone)]
+struct LocalCopy {
+    serial: u64,
+    marker: String,
+}
+
+fn local_copy_id() -> egui::Id {
+    egui::Id::unique("cc_clipboard_local_copy")
+}
+
+impl LocalCopy {
+    fn new(serial: u64) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+        let time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        Self { serial, marker: format!("{LOCAL_COPY_PREFIX}{time}-{sequence}") }
+    }
 }
 
 /// Line endings normalised (pasted text arrives with `\n`), so our own text is recognised.
@@ -42,8 +66,20 @@ pub fn mirror(app: &CadApp, ctx: &egui::Context) {
     }
     ctx.data_mut(|d| d.insert_temp(serial_id(), src.serial));
     if let Some(text) = clipboard::system_text(&app.session) {
-        ctx.data_mut(|d| d.insert_temp(text_id(), hash(&text)));
+        ctx.data_mut(|d| {
+            d.remove::<LocalCopy>(local_copy_id());
+            d.insert_temp(text_id(), hash(&text));
+        });
         ctx.copy_text(text);
+    } else if !app.session.clipboard.is_empty() {
+        // If DXF encoding is unavailable, replace the old OS text with a marker for this copy.
+        // Unlike a sticky fallback flag, the marker cannot swallow text copied in another app.
+        let copy = LocalCopy::new(src.serial);
+        ctx.copy_text(copy.marker.clone());
+        ctx.data_mut(|d| {
+            d.remove::<u64>(text_id());
+            d.insert_temp(local_copy_id(), copy);
+        });
     }
 }
 
@@ -68,6 +104,7 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
     let shift = ctx.input(|i| i.modifiers.shift);
     let own = ctx.input_mut(|i| std::mem::take(&mut i.events));
     let mut last_hash = ctx.data(|d| d.get_temp::<u64>(text_id()));
+    let local_copy = ctx.data(|d| d.get_temp::<LocalCopy>(local_copy_id()));
     let mut kept = Vec::with_capacity(own.len());
     let mut out = Vec::new();
     let events = fired.into_iter().map(|e| (e, false, false)).chain(own.into_iter().map(|e| (e, shift, true)));
@@ -93,15 +130,30 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                 // no such request it is an ordinary Ctrl+V.
                 let (answered, held) = take_answer(app);
                 // The text is the system clipboard's either way, so a stale answer still counts.
-                let h = hash(&text);
-                let own_copy = last_hash == Some(h) && !app.session.clipboard.is_empty();
-                let is_dxf = if own_copy {
-                    true
-                } else if clipboard::load_system_text(&mut app.session, &text) {
-                    last_hash = Some(h);
+                let drawing_payload = if text.starts_with(LOCAL_COPY_PREFIX) {
+                    if held.is_none() && answered.is_some() {
+                        continue;
+                    }
+                    let matches_copy = local_copy.as_ref().is_some_and(|copy| {
+                        copy.marker == text
+                            && !app.session.clipboard.is_empty()
+                            && app.session.clipboard_source.as_ref().is_some_and(|src| src.uid.is_some() && src.serial == copy.serial)
+                    });
+                    if !matches_copy {
+                        app.session.echo("These clipboard objects are only available in the CADCraft window that copied them.");
+                        continue;
+                    }
                     true
                 } else {
-                    false
+                    let h = hash(&text);
+                    if last_hash == Some(h) && !app.session.clipboard.is_empty() {
+                        true
+                    } else if clipboard::load_system_text(&mut app.session, &text) {
+                        last_hash = Some(h);
+                        true
+                    } else {
+                        false
+                    }
                 };
                 if held.is_none() && answered.is_some() {
                     continue;
@@ -109,7 +161,7 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                 // While the user is typing or a command asks for input, a TSV clipboard paste is
                 // command-line text rather than a new table.
                 let command_line_owns = own && (!app.cmd.buffer.is_empty() || app.session.prompting());
-                if !is_dxf
+                if !drawing_payload
                     && !shift
                     && !command_line_owns
                     && cadcraft_engine::cmd::table::is_tsv_table(&text)
@@ -120,7 +172,8 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                 }
                 // Text that is not ours (cells copied in a spreadsheet come with text and a picture) while there is nothing
                 // to paste from the drawing: the picture on the clipboard, when it has one.
-                if !is_dxf
+                if !drawing_payload
+                    && !command_line_owns
                     && !shift
                     && app.session.clipboard.is_empty()
                     && held.as_ref().is_none_or(|p| p.id == "pasteclip")
@@ -141,7 +194,7 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                     }
                     continue;
                 }
-                if is_dxf {
+                if drawing_payload {
                     out.push(ShortcutAction::Command(paste_cmd()));
                     continue;
                 }
