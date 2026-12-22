@@ -265,7 +265,9 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             let size = point::size(ctx.d.header.f64("PDSIZE", 0.0), view);
             // A dimension's definition points are not point objects: always dots.
             let mode = if ctx.dim_block { 0 } else { ctx.d.header.i64("PDMODE", 0) };
-            let fig = point::figure(mode, size, p.p.xy(), p.angle, tol);
+            // POINT group 50 is the UCS X-axis angle from the OCS X-axis. Apply the
+            // opposite turn to the marker, leaving the stored DXF angle untouched.
+            let fig = point::figure(mode, size, p.p.xy(), -p.angle, tol);
             if fig.dot {
                 b.point(ctx, rgb, p.p.xy());
             }
