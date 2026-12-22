@@ -118,15 +118,23 @@ R2000 structure with the selected `$ACADVER`, version-specific groups and UTF-8 
 | Objects: dynamic block data (ACAD_EVALUATION_GRAPH, BLOCK…PARAMETER, BLOCK…ACTION, grips) | read into a model (`dynblock`, `blocks.dynamic`): parameters, visibility states, value sets, stretch and lookup actions; references: their dynamic block, values and custom properties (`blocks.reference`, Properties ▸ Custom); kept raw (#528) | written back as read; a changed reference is written as AutoCAD writes it (a new anonymous block with its `AcDbBlockRepBTag`, the objects' `AcDbBlockRepETag`, the reference's representation data) | visibility states, lookups (both ways), distances and positions can be changed (`blocks.reference.set`, Properties ▸ Custom, #860, #878), running the stretch and move actions that follow, and their grips show and drag (#883); polar, XY, angle, position, flip, base point and alignment parameters and the rotate, flip, scale, array and polar stretch actions are applied too, with their grips (#3424, which lands #963, #993, #1030, #1098, #1699, #1723 and #1752; `crates/doc/src/dynblock/apply.rs`; the new grips were not looked at on screen, as gaps.md F3 says); no authoring; DWG open and save keep it too (checked with an AutoCAD dynamic block; PR #1000, which kept the C++ class names the file gives, was closed without merging; whether DWG keeps them since is not checked) |
 | Handles and owners | entity handles kept; others regenerated | consistent | stable across CADCraft re-saves (#495); other programs' table and object handles renumbered once |
 
-**Dimension links.** DXF and DWG saves retain imported DIMASSOC point
-references that pass ownership and path checks, including nested inserts
-and perpendicular picks with a linked or free last point. Only a dependent
-last point can omit its source (group 331). It keeps its Z value and has
-no subentity type or marker (73 or 91). A blank free endpoint supplies no
-position for the right-angle check. A real point moves with the group.
+**Dimension links.** When CADCraft can reproduce every pick, DXF and DWG
+saves use the standard writer. A blank pick behaves like a stored one and
+can be written at its actual coordinates.
+
+Otherwise CADCraft keeps imported DIMASSOC references that pass ownership
+and path checks, including nested inserts and perpendicular picks with a
+linked or free last point. Only a dependent last point can omit its source
+(group 331). It keeps its Z value and has no subentity type or marker
+(73 or 91). A blank free endpoint supplies no position for the right-angle
+check. A real point moves with the group.
 If a dimension owns a record with active picks but a path fails validation,
 saving warns about the lost link and still writes any supported end.
 Zero flags alone cause no warning.
+
+In model and paper space, the writer fills vacant slots on linear, aligned,
+arc-length, two-line angular and three-point angular dimensions with supported
+links. Each retained pick stays with its dependent points in slot order.
 
 CADCraft writes retained point groups in order and supplies zero for
 omitted optional numeric groups so a DWG save keeps each point intact.
@@ -140,7 +148,7 @@ to the copies of the geometry. Rotation and reflection are limited to
 direct lines, points, lightweight polylines and inserts. Viewport paths
 are excluded from group transforms.
 
-For any snap, a stored (0,0) is blank when the corresponding dimension
+In retained records, a stored (0,0) is blank when the corresponding dimension
 origin is elsewhere. If the origin is also (0,0), the pick is real.
 A dependent point can use a uniquely matching editable origin. Without
 a known origin, only endpoint snaps 1 and 13 treat (0,0) as blank.
@@ -172,11 +180,14 @@ with the geometry at open, carried along by whole-group transforms. Saving
 again repeats the warning. Reopening starts a new comparison, so an existing
 mismatch alone produces no warning.
 
-Moving an origin off its object or erasing a source can break the original
-link. Saving then reports lost imported links and writes only supported
+Moving an origin off its object or erasing a source can invalidate a retained
+record. Saving then reports lost imported links and writes only supported
 links that still match their objects. Creating a copy without all its sources
 does not count as a loss. DIMDISASSOCIATE removes all links and DIMREASSOCIATE
 replaces them. Undo and redo restore the corresponding links and warnings.
+
+When REFCLOSE saves an edited xref, it counts each surviving dimension
+that loses editable or retained links once. Erased dimensions do not count.
 
 WBLOCK and -WBLOCK exports of selected objects or a named block omit the
 retained records. The lost-link warning counts each affected dimension
