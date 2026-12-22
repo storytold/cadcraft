@@ -208,9 +208,11 @@ impl Session {
     pub fn start_paste_image(&mut self, png: &[u8]) -> Result<()> {
         let data = base64_encode(png);
         let r = picture(&json!({ "data": data }))?;
-        // Kept for repeating the command only once the picture is known to read: a refused one leaves the last good one.
-        self.last_paste_image = Some(png.to_vec());
         let enabled = crate::find_command(ID).map_or((|_| Ok(())) as fn(&Session) -> std::result::Result<(), String>, |c| c.enabled);
-        self.launch_interactive(ID, enabled, Box::new(PasteImageM { data, pixels: (f64::from(r.width()), f64::from(r.height())) }))
+        self.launch_interactive(ID, enabled, Box::new(PasteImageM { data, pixels: (f64::from(r.width()), f64::from(r.height())) }))?;
+        // Kept for repeating the command only once the paste actually started: a refused one
+        // leaves the last good picture.
+        self.last_paste_image = Some(png.to_vec());
+        Ok(())
     }
 }
