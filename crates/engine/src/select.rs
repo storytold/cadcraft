@@ -2055,7 +2055,10 @@ fn locked_distance(
         || matches!(e.kind, EntityKind::Tolerance(_));
     // A dimension's or multileader's label is hit inside its box, as without the lock; a hidden,
     // off or frozen label in the dimension's block is no target ([`locked_in_text`]).
-    if (filled && cadcraft_doc::entity_bounds_bounded(d, e, 0, view.anno).contains(p)) || in_blank_mtext(d, e, p) || locked_in_text(d, e, p, view) {
+    if (filled && cadcraft_doc::entity_bounds_bounded(d, e, 0, view.anno).contains(p))
+        || in_blank_mtext(d, e, p)
+        || locked_in_text(d, e, p, view, work)
+    {
         best = 0.0;
     }
     // A solid hatch fills its loops with odd parity under its island style, as it is drawn, not
@@ -2121,48 +2124,90 @@ fn locked_insert_text_contains(d: &Drawing, e: &Entity, view: PickView<'_>, p: V
 }
 
 /// [`in_text`] for an object the view draws a locked picture through: also, a label in a
-/// dimension's block that this view hides, in any way, is no target.
-fn locked_in_text(d: &Drawing, e: &Entity, p: Vec2, view: PickView<'_>) -> bool {
+/// dimension's block that this view hides, in any way, is no target. Scanning the definition and
+/// laying out each visible label spend the probe's shared allowance before they run, so a refused
+/// label fallback cannot scan a hostile definition for free on a pointer miss.
+fn locked_in_text(d: &Drawing, e: &Entity, p: Vec2, view: PickView<'_>, work: &crate::image_lock::ProbeWork) -> bool {
     if !matches!(e.kind, EntityKind::Dimension(_) | EntityKind::MLeader(_)) {
         return false;
     }
     let Some(shown) = shown(d, e, view) else { return false };
     let e = shown.as_ref();
-    match &e.kind {
-        // A dimension with a block (as AutoCAD saves them) is drawn from that block: its text is
-        // the text there, not the text the dimension's own geometry would place.
-        EntityKind::Dimension(dm) => match dm.block.as_ref().and_then(|n| d.block(n)) {
-            // The block draws translated by the insertion point (group 12): test there (#2634).
-            Some(blk) => {
-                let p = p - dm.insertion_point.xy();
-                blk.entities.iter().any(|be| {
-                    // A hidden, off, frozen or viewport-frozen label is not drawn there, so it
-                    // cannot restore a target through protected pixels.
-                    let layer = if be.common.layer == "0" { e.common.layer.as_str() } else { be.common.layer.as_str() };
-                    if !be.common.visible
-                        || d.layer(layer).is_some_and(|l| !l.visible())
-                        || d.is_hidden_object(be.handle)
-                        || view.frozen.iter().any(|f| f.eq_ignore_ascii_case(layer))
-                    {
+    work.with_remaining(|left| {
+        let mut charge = |cost: usize| {
+            let ok = cost <= *left;
+            *left = left.saturating_sub(cost);
+            ok
+        };
+        match &e.kind {
+            // A dimension with a block (as AutoCAD saves them) is drawn from that block: its text is
+            // the text there, not the text the dimension's own geometry would place.
+            EntityKind::Dimension(dm) => match dm.block.as_ref().and_then(|n| d.block(n)) {
+                // The block draws translated by its insertion point (group 12): test there (#2634).
+                Some(blk) => {
+                    if !charge(blk.entities.len().saturating_mul(16)) {
                         return false;
                     }
-                    match &be.kind {
-                        EntityKind::MText(t) => in_box(cadcraft_render::layout_mtext_entity(d, t).strokes.into_iter().flatten(), t.rotation, p),
-                        EntityKind::Text(_) => entity_bounds(d, be, 0).contains(p),
-                        _ => false,
+                    let p = p - dm.insertion_point.xy();
+                    for be in blk.entities.iter() {
+                        // A hidden, off, frozen or viewport-frozen label is not drawn there, so it
+                        // cannot restore a target through protected pixels.
+                        let layer = if be.common.layer == "0" { e.common.layer.as_str() } else { be.common.layer.as_str() };
+                        if !be.common.visible
+                            || d.layer(layer).is_some_and(|l| !l.visible())
+                            || d.is_hidden_object(be.handle)
+                            || view.frozen.iter().any(|f| f.eq_ignore_ascii_case(layer))
+                        {
+                            continue;
+                        }
+                        match &be.kind {
+                            EntityKind::MText(t) => {
+                                let cost = cadcraft_doc::anno_work(be)
+                                    .saturating_mul(16)
+                                    .saturating_add(t.contents.len().saturating_mul(16))
+                                    .saturating_add(512);
+                                if !charge(cost) {
+                                    return false;
+                                }
+                                if in_box(cadcraft_render::layout_mtext_entity(d, t).strokes.into_iter().flatten(), t.rotation, p) {
+                                    return true;
+                                }
+                            }
+                            EntityKind::Text(_) => {
+                                if !charge(cadcraft_doc::anno_work(be).saturating_mul(16).saturating_add(256)) {
+                                    return false;
+                                }
+                                if entity_bounds(d, be, 0).contains(p) {
+                                    return true;
+                                }
+                            }
+                            _ => {}
+                        }
                     }
-                })
-            }
-            None => {
-                let g = cadcraft_render::dimension_in(d, dm);
-                in_box(g.text.iter().flatten().chain(g.text_glyphs.iter().flatten().flatten()).copied(), g.text_angle, p)
-            }
-        },
-        EntityKind::MLeader(m) => {
-            m.text.as_ref().is_some_and(|t| in_box(cadcraft_render::layout_mtext_entity(d, t).strokes.into_iter().flatten(), t.rotation, p))
+                    false
+                }
+                None => {
+                    let cost = cadcraft_doc::anno_work(e).saturating_mul(16).saturating_add(dm.text.len().saturating_mul(16)).saturating_add(512);
+                    if !charge(cost) {
+                        return false;
+                    }
+                    let g = cadcraft_render::dimension_in(d, dm);
+                    in_box(g.text.iter().flatten().chain(g.text_glyphs.iter().flatten().flatten()).copied(), g.text_angle, p)
+                }
+            },
+            EntityKind::MLeader(m) => match m.text.as_ref() {
+                Some(t) => {
+                    let cost = cadcraft_doc::anno_work(e).saturating_mul(16).saturating_add(t.contents.len().saturating_mul(16)).saturating_add(512);
+                    if !charge(cost) {
+                        return false;
+                    }
+                    in_box(cadcraft_render::layout_mtext_entity(d, t).strokes.into_iter().flatten(), t.rotation, p)
+                }
+                None => false,
+            },
+            _ => false,
         }
-        _ => false,
-    }
+    })
 }
 
 /// Whether `p` is on the text of a dimension, multileader or block reference: inside the box
@@ -4153,6 +4198,75 @@ mod tests {
         // The line is a real target when no clip hides it: a point on it selects its reference,
         // so the refusal above cannot have passed by an absent fixture.
         assert_eq!(pick(&open, &Space::Model, Vec2::new(-4.5, -4.5), 0.05), Some(ho), "the unclipped control selects");
+    }
+
+    /// A stored dimension block's label fallback spends the same probe allowance as its geometry
+    /// scan. With the allowance spent, the label cannot be laid out and read for free; with a
+    /// funded probe the interior label hit is unchanged.
+    #[test]
+    fn a_spent_probe_cannot_scan_a_stored_dimension_label_for_free() {
+        let mut d = Drawing::new_metric();
+        let mut block = cadcraft_doc::Block::new("BIG_LABEL");
+        let mut locked = Common::default();
+        locked.set_image_position_locked(true);
+        block.entities.push(Entity {
+            handle: Handle(0x51),
+            common: locked,
+            kind: EntityKind::Image(Image {
+                insert: Vec3::new(20.0, 0.0, 0.0),
+                u: Vec3::new(1.0, 0.0, 0.0),
+                v: Vec3::new(0.0, 1.0, 0.0),
+                size: Vec2::new(4.0, 2.0),
+                ..Default::default()
+            }),
+        });
+        let mtext = cadcraft_doc::MText {
+            insert: Vec3::new(0.0, 0.0, 0.0),
+            height: 4.0,
+            width: 0.0,
+            attach: 1,
+            rotation: 0.0,
+            style: "Standard".into(),
+            contents: "MMMM".into(),
+            line_spacing: 1.0,
+            line_spacing_exact: false,
+            columns: None,
+            background: None,
+        };
+        block.entities.push(Entity { handle: Handle(0x52), common: Common::default(), kind: EntityKind::MText(mtext.clone()) });
+        d.blocks.insert("BIG_LABEL".into(), std::sync::Arc::new(block));
+        let dm = cadcraft_doc::Dimension {
+            kind: cadcraft_doc::DimKind::Aligned,
+            defpt: Vec3::new(8.0, 6.0, 0.0),
+            text_mid: Vec3::new(4.0, 6.0, 0.0),
+            p13: Vec3::ZERO,
+            p14: Vec3::new(8.0, 0.0, 0.0),
+            p15: Vec3::ZERO,
+            p16: Vec3::ZERO,
+            text: String::new(),
+            style: "Standard".into(),
+            measurement: 8.0,
+            text_rotation: 0.0,
+            user_text_pos: false,
+            block: Some("BIG_LABEL".into()),
+            overrides: Default::default(),
+            assoc: Vec::new(),
+            marks: Default::default(),
+            insertion_point: Vec3::ZERO,
+        };
+        let h = d.add(&Space::Model, Common::default(), EntityKind::Dimension(dm)).unwrap();
+        let strokes = cadcraft_render::layout_mtext_entity(&d, &mtext).strokes;
+        let label = Bounds2::from_points(strokes.iter().flatten().copied());
+        assert!(!label.is_empty(), "the fixture label draws ink");
+        let p = label.center();
+        let e = d.entity(h).unwrap();
+        let view = PickView::drawing();
+        let facts = crate::image_lock::facts(&d);
+        let spent = crate::image_lock::ProbeWork::new();
+        spent.with_remaining(|left| *left = 0);
+        assert!(locked_distance(&d, e, p, 0.01, view, &facts, &spent) > 0.01, "a spent probe must not hit a label whose layout it cannot pay for");
+        let funded = crate::image_lock::ProbeWork::new();
+        assert_eq!(locked_distance(&d, e, p, 0.01, view, &facts, &funded), 0.0, "a funded probe keeps the label interior hit");
     }
 
     #[test]
