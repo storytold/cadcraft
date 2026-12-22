@@ -28,7 +28,7 @@ use super::{closed_loop, gap_tolerance, object_polys};
 const MAX_SOURCES: usize = 4096;
 /// Upper bound on new associative hatches checked against their objects in one command (bulk
 /// paste); the ones beyond it stop being associative.
-const MAX_NEW_CHECKED: usize = 1000;
+pub(crate) const MAX_NEW_CHECKED: usize = 1000;
 
 /// How a loop came out of its objects.
 enum Refill {
@@ -74,6 +74,14 @@ fn outline_of(vs: &[PolyVertex], tol: f64) -> Vec<Vec2> {
     Polyline { vertices: vs.to_vec(), closed: true }.tessellate(tol)
 }
 
+/// Trace a copied loop before remapping the handles. A circular
+/// bulge cannot describe the affine image of a circular arc.
+pub(crate) fn retrace_copy(before: &Drawing, after: &Drawing, l: &mut HatchLoop, m: &cadcraft_geom::Mat3) -> bool {
+    let Refill::Loop(vertices) = refill(before, after, l, None, false, &mut HashSet::new(), Some(m)) else { return false };
+    l.vertices = vertices;
+    true
+}
+
 /// The loop traced again from its objects in `after`; `before` places the point the loop is
 /// found around (the drawing the loop's vertices belong to).
 fn refill(
@@ -83,6 +91,7 @@ fn refill(
     prev_l: Option<&HatchLoop>,
     hatch_changed: bool,
     used: &mut HashSet<(Handle, usize)>,
+    transform: Option<&cadcraft_geom::Mat3>,
 ) -> Refill {
     let mut live: Vec<Handle> = l.sources.iter().copied().filter(|h| exists(after, *h)).take(MAX_SOURCES).collect();
     if live.is_empty() {
@@ -126,7 +135,7 @@ fn refill(
         let ref_l = prev_l.unwrap_or(l);
         let old = outline_of(&ref_l.vertices, (ob.width() + ob.height()).max(1e-9) / 20000.0);
         region::interior_point(&old)
-            .and_then(|q| region::enclosing_loop_edges_gap(&polys, map_point(q, &ob, &nb), snap, gap))
+            .and_then(|q| region::enclosing_loop_edges_gap(&polys, transform.map_or_else(|| map_point(q, &ob, &nb), |m| m.apply(q)), snap, gap))
             .or_else(|| region::outline_edges(&polys, snap, gap))
     } else {
         region::outline_edges(&polys, snap, gap)
@@ -300,12 +309,21 @@ fn valid_loop_edit(prev: &Hatch, h: &Hatch, after: &Drawing) -> bool {
     order.into_iter().all(|i| {
         let Some(l) = h.loops.get(i) else { return false };
         prev.loops.iter().any(|old| old.vertices == l.vertices)
-            || (!l.sources.is_empty() && matches!(refill(after, after, l, None, true, &mut used), Refill::Loop(vs) if same_shape(&vs, &l.vertices)))
+            || (!l.sources.is_empty()
+                && matches!(refill(after, after, l, None, true, &mut used, None), Refill::Loop(vs) if same_shape(&vs, &l.vertices)))
     })
 }
 
 /// What happens to one associative hatch after a command; `None` when nothing changes.
-fn follow(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, erased_source: bool, checked: &mut usize) -> Option<(Hatch, Option<String>)> {
+fn follow(
+    before: &Drawing,
+    after: &Drawing,
+    handle: Handle,
+    h: &Hatch,
+    erased_source: bool,
+    checked: &mut usize,
+    scale: Option<&crate::assoc::HatchScaleXY>,
+) -> Option<(Hatch, Option<String>)> {
     let prev = match before.entity(handle).map(|e| &e.kind) {
         Some(EntityKind::Hatch(p)) => Some(p),
         _ => None,
@@ -337,7 +355,7 @@ fn follow(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, erased_s
                     && order.into_iter().all(|i| {
                         h.loops.get(i).is_some_and(|l| {
                             l.sources.is_empty()
-                                || matches!(refill(after, after, l, None, true, &mut used), Refill::Loop(vs) if same_shape(&vs, &l.vertices))
+                                || matches!(refill(after, after, l, None, true, &mut used, None), Refill::Loop(vs) if same_shape(&vs, &l.vertices))
                         })
                     });
                 if fits {
@@ -348,6 +366,16 @@ fn follow(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, erased_s
             }
         }
     }
+    // Use the exact transform only where the constraint pass kept the scaled geometry.
+    let matrix_for = |l: &HatchLoop| {
+        scale
+            .filter(|scale| {
+                prev.is_some()
+                    && !l.sources.is_empty()
+                    && l.sources.iter().all(|src| scale.sources.get(src).is_some_and(|kind| after.entity(*src).is_some_and(|e| &e.kind == kind)))
+            })
+            .map(|scale| &scale.matrix)
+    };
     let hatch_changed = prev.is_some_and(|p| reshaped(p, h));
     let mut order: Vec<usize> = (0..h.loops.len()).collect();
     order.sort_by_key(|&i| !h.loops[i].outer);
@@ -361,7 +389,7 @@ fn follow(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, erased_s
         }
         let from = if prev.is_some() { before } else { after };
         let prev_l = prev.filter(|p| p.loops.len() == h.loops.len()).and_then(|p| p.loops.get(i));
-        match refill(from, after, l, prev_l, hatch_changed, &mut used) {
+        match refill(from, after, l, prev_l, hatch_changed, &mut used, matrix_for(l)) {
             Refill::Loop(vertices) => {
                 let sources = l.sources.iter().copied().filter(|s| exists(after, *s)).take(MAX_SOURCES).collect();
                 out[i] = Some(HatchLoop { vertices, outer: l.outer, boundary_flags: l.boundary_flags, sources });
@@ -380,6 +408,12 @@ fn follow(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, erased_s
         detach(&mut nh);
         return Some((nh, None));
     }
+    if !h.loops.is_empty()
+        && h.loops.iter().all(|l| matrix_for(l).is_some())
+        && let Some(scale) = scale
+    {
+        nh.origin = scale.matrix.apply(nh.origin);
+    }
     nh.loops = loops;
     (nh != *h).then_some((nh, None))
 }
@@ -387,16 +421,25 @@ fn follow(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, erased_s
 /// After a change: fill every associative hatch whose boundary objects changed again, and
 /// unlink hatches that no longer follow their boundary. Returns the messages to show.
 pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> Vec<String> {
-    update_hatches(after, before, None)
+    update_hatches(after, before, None, None)
 }
 
 /// A LISP routine may use `entdel` without starting a command. At the end of the routine, refresh
 /// only hatches that still have an erased source. A source brought back by `entdel` or Undo is live.
 pub fn refill_erased_boundaries(after: &mut Arc<Drawing>, before: &Drawing, erased: impl Fn(Handle) -> bool) -> Vec<String> {
-    update_hatches(after, before, Some(&erased))
+    update_hatches(after, before, Some(&erased), None)
 }
 
-fn update_hatches(after: &mut Arc<Drawing>, before: &Drawing, erased: Option<&dyn Fn(Handle) -> bool>) -> Vec<String> {
+pub(crate) fn refill_scaled(after: &mut Arc<Drawing>, before: &Drawing, scale: &crate::assoc::HatchScaleXY) -> Vec<String> {
+    update_hatches(after, before, None, Some(scale))
+}
+
+fn update_hatches(
+    after: &mut Arc<Drawing>,
+    before: &Drawing,
+    erased: Option<&dyn Fn(Handle) -> bool>,
+    scale: Option<&crate::assoc::HatchScaleXY>,
+) -> Vec<String> {
     let mut changes: Vec<(Handle, Hatch)> = Vec::new();
     let mut notes = Vec::new();
     {
@@ -414,7 +457,14 @@ fn update_hatches(after: &mut Arc<Drawing>, before: &Drawing, erased: Option<&dy
                 if erased.is_some() && !erased_source {
                     continue;
                 }
-                if let Some((nh, note)) = follow(before, d, e.handle, h, erased_source, &mut checked) {
+                // A hatch on scaled sources compares with the drawing just before the scale, which
+                // an edit made at an earlier prompt does not disturb; any other hatch compares
+                // with the command's start, so a boundary edited at a prompt still refills it.
+                let from: &Drawing = match scale {
+                    Some(sc) if h.loops.iter().flat_map(|l| &l.sources).any(|s| sc.sources.contains_key(s)) => &sc.before,
+                    _ => before,
+                };
+                if let Some((nh, note)) = follow(from, d, e.handle, h, erased_source, &mut checked, scale) {
                     changes.push((e.handle, nh));
                     notes.extend(note);
                 }
