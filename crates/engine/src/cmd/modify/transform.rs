@@ -16,7 +16,7 @@ pub(crate) fn transform_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy:
 pub(crate) fn transform_entities_quiet(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
     refuse_ole_frames(s, hs, m, copy)?;
     let pairs = clip_pairs(s, hs);
-    edit_entities(s, hs, copy, &pairs, |e| {
+    edit_entities(s, hs, copy, &pairs, m, None, |e| {
         e.kind.transform(m);
         e.common.transform_moves(m);
     })
@@ -27,7 +27,7 @@ pub(crate) fn transform_entities_quiet(s: &mut Session, hs: &[Handle], m: &Mat3,
 /// pay it per copy.
 pub(crate) fn transform_entities_paired(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool, pairs: &[(Handle, Handle)]) -> Result<Vec<Handle>> {
     refuse_ole_frames(s, hs, m, copy)?;
-    edit_entities(s, hs, copy, pairs, |e| {
+    edit_entities(s, hs, copy, pairs, m, None, |e| {
         e.kind.transform(m);
         e.common.transform_moves(m);
     })
@@ -39,7 +39,7 @@ pub(crate) fn transform_entities_paired(s: &mut Session, hs: &[Handle], m: &Mat3
 /// through the coupled paths, like MOVE.)
 pub(crate) fn transform_entities_uncoupled(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
     refuse_ole_frames(s, hs, m, copy)?;
-    edit_entities(s, hs, copy, &[], |e| {
+    edit_entities(s, hs, copy, &[], m, None, |e| {
         e.kind.transform(m);
         e.common.transform_moves(m);
     })
@@ -111,12 +111,53 @@ pub(super) fn mirror_kind(k: &mut EntityKind, m: &Mat3) {
     }
 }
 
+/// Reflection reverses the endpoint order of arcs. Check the actual output
+/// handles after copies have been remapped, so unselected sources stay alone.
+fn mirror_dimension_ends(d: &mut cadcraft_doc::Drawing, mirrored: &[Handle], copy: bool) -> Result<()> {
+    use cadcraft_doc::AssocSnap::{End, Start};
+    let reversed: std::collections::HashSet<_> = mirrored
+        .iter()
+        .copied()
+        .filter(|&h| match d.entity(h).map(|e| &e.kind) {
+            Some(EntityKind::Arc(_)) => true,
+            Some(EntityKind::Ellipse(e)) => (cadcraft_geom::ccw_sweep(e.start, e.end) - cadcraft_geom::TAU).abs() >= 1e-9,
+            _ => false,
+        })
+        .collect();
+    if reversed.is_empty() {
+        return Ok(());
+    }
+    // Only copies can reference newly allocated handles. In place, a linked
+    // dimension may be outside the selection, even on a different sheet.
+    let linked = |e: &Entity| matches!(&e.kind, EntityKind::Dimension(dm) if dm.assoc.iter().any(|a| reversed.contains(&a.handle) && matches!(a.snap, Start | End)));
+    let dims: Vec<_> = if copy {
+        mirrored.iter().copied().filter(|&h| d.entity(h).is_some_and(|e| linked(e))).collect()
+    } else {
+        d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())).filter(|e| linked(e)).map(|e| e.handle).collect()
+    };
+    for h in dims {
+        d.modify_entity(h, |e| {
+            let EntityKind::Dimension(dm) = &mut e.kind else { return };
+            for a in &mut dm.assoc {
+                if reversed.contains(&a.handle) {
+                    a.snap = match a.snap {
+                        Start => End,
+                        End => Start,
+                        _ => continue,
+                    };
+                }
+            }
+        })?;
+    }
+    Ok(())
+}
+
 /// Reflect selected entities with the command policy that retains individual hatch fill directions.
 pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
     refuse_ole_frames(s, hs, m, copy)?;
     say_skipped(s, hs);
     let pairs = clip_pairs(s, hs);
-    edit_entities(s, hs, copy, &pairs, |e| mirror_kind(&mut e.kind, m))
+    edit_entities(s, hs, copy, &pairs, m, None, |e| mirror_kind(&mut e.kind, m))
 }
 
 /// Scale `hs` by `f` about `base` in 3D, as AutoCAD 2024's SCALE does: about the base point's XY,
@@ -126,7 +167,7 @@ pub(crate) fn scale_entities(s: &mut Session, hs: &[Handle], base: Vec3, f: f64,
     refuse_ole_frames(s, hs, &m, copy)?;
     say_skipped(s, hs);
     let pairs = clip_pairs(s, hs);
-    edit_entities(s, hs, copy, &pairs, |e| {
+    edit_entities(s, hs, copy, &pairs, &m, Some((base.z, f)), |e| {
         e.kind.transform(&m);
         e.common.transform_moves(&m);
         e.kind.scale_heights(base.z, f);
@@ -197,6 +238,8 @@ pub(super) fn edit_entities(
     hs: &[Handle],
     copy: bool,
     pairs: &[(Handle, Handle)],
+    m: &Mat3,
+    scale_z: Option<(f64, f64)>,
     edit: impl Fn(&mut Entity),
 ) -> Result<Vec<Handle>> {
     // Each handle once: a repeated target would be edited (or copied) twice, and on a copy
@@ -295,6 +338,13 @@ pub(super) fn edit_entities(
         crate::cmd::groups::replicate_groups_for_copies(d, &copies);
         let picked = read_records(&d.foreign, &copies);
         keep_read_records(d, picked);
+        crate::assoc::transform_kept(d, &map, m, scale_z);
+    } else if out.iter().any(|h| d.foreign.has_dimassoc(*h)) {
+        let moved = out.iter().map(|&h| (h, h)).collect();
+        crate::assoc::transform_kept(d, &moved, m, scale_z);
+    }
+    if copy && m.is_mirroring() {
+        mirror_dimension_ends(d, &out, copy)?;
     }
     Ok(out)
 }

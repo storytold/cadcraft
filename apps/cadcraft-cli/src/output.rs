@@ -151,7 +151,7 @@ pub(crate) fn export_framed(s: &Session, out: &Path, window: Option<Bounds2>, ba
     report_new_folder(folder, io);
     io.errln(format_args!("wrote {} ({} bytes)", out.display(), bytes.len()));
     // What the image draws short of the drawing (dashed runs past a dash limit drawn continuous).
-    for note in notes {
+    for note in notes.into_iter().chain(cadcraft_engine::cmd::file::dimassoc_warning(d, out)) {
         io.errln(format_args!("{}: {note}", out.display()));
     }
     if cadcraft_engine::cmd::file::drops_unknown(out) {

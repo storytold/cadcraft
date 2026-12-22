@@ -905,10 +905,29 @@ fn write_associative_objects(w: &mut W, plan: &ObjectWritePlan<'_>) {
         w.s(330, a.xdict.clone());
         w.s(100, "AcDbDimAssoc");
         w.s(330, dh);
-        w.i(90, a.flags);
-        w.i(70, 0);
-        w.i(71, 0);
-        for r in &a.refs {
+        let body = a.kept.as_deref().unwrap_or_default();
+        let (header, points) = body.split_at(body.iter().position(|t| t.code == 1).unwrap_or(body.len()));
+        let kept_flags = header.iter().find(|t| t.code == 90).map_or(0, Tag::i64);
+        w.i(90, kept_flags | a.flags);
+        if header.is_empty() {
+            w.i(70, 0);
+            w.i(71, 0);
+        } else {
+            w.t.extend(header.iter().filter(|t| t.code != 90).cloned());
+        }
+        // Group 75 ends each normalized pick. A nonzero value continues
+        // the same slot, even when a new angular reference follows it.
+        let mut kept = points.split_inclusive(|t| t.code == 75 && t.i64() == 0);
+        let mut refs = a.refs.iter();
+        for slot in 0..4 {
+            if kept_flags & (1 << slot) != 0 {
+                w.t.extend_from_slice(kept.next().unwrap_or_default());
+                continue;
+            }
+            if a.flags & (1 << slot) == 0 {
+                continue;
+            }
+            let Some(r) = refs.next() else { break };
             w.s(1, "AcDbOsnapPointRef");
             w.i(72, r.osnap);
             w.s(331, r.main.hex());
@@ -1273,15 +1292,24 @@ fn table_block_definitions(
 }
 
 fn plan_dimension_associations(d: &Drawing, all_spaces: &[&EntityStore], w: &mut W, cx: &mut Ctx) {
-    for st in all_spaces {
+    let blocks = d.blocks.values().filter(|b| !d.foreign.dimassocs.is_empty() && cx.block_records.contains_key(&b.name.to_ascii_uppercase()));
+    for (st, in_block) in all_spaces.iter().map(|s| (*s, false)).chain(blocks.map(|b| (&b.entities, true))) {
         for e in st.iter() {
             if let EntityKind::Dimension(dm) = &e.kind {
-                let (flags, refs) = std_assoc_refs(d, dm);
-                if !refs.is_empty() {
-                    let assoc = AssocObj { xdict: w.h(), handle: w.h(), flags, refs };
+                let kept = crate::dxf_raw::dimassoc::body(d, st, e.handle, dm);
+                let kept_flags = kept.as_ref().and_then(|body| body.iter().find(|t| t.code == 90)).map_or(0, Tag::i64);
+                let (flags, refs) = if in_block { (0, Vec::new()) } else { std_assoc_refs(d, dm, kept_flags) };
+                if !refs.is_empty() || kept.is_some() {
+                    let assoc = AssocObj { xdict: w.h(), handle: w.h(), flags, refs, kept };
                     // Source geometry must name the DIMASSOC as well, or other readers do not
                     // follow later edits. Both objects of an intersection need the reactor.
-                    for source in assoc.refs.iter().flat_map(|r| std::iter::once(r.main).chain(r.other)) {
+                    let kept_sources = assoc
+                        .kept
+                        .as_ref()
+                        .and_then(|_| d.foreign.dimassocs.get(&e.handle)?.as_ref())
+                        .into_iter()
+                        .flat_map(|a| a.sources.iter().copied());
+                    for source in assoc.refs.iter().flat_map(|r| std::iter::once(r.main).chain(r.other)).chain(kept_sources) {
                         // common_x already gives the dimension its own DIMASSOC reactor.
                         if source == e.handle {
                             continue;

@@ -15,44 +15,7 @@ pub(super) fn dimassoc(d: &mut Drawing, tags: &[Tag]) {
     if !dm.assoc.is_empty() {
         return;
     }
-    // A radial or diametric dimension names its circle once, by its centre.
-    if matches!(dm.kind, DimKind::Radius | DimKind::Diameter) {
-        let links = radial_links(d, dm, tail);
-        if !links.is_empty() {
-            let _ = d.modify_entity(dim_h, |e| {
-                if let EntityKind::Dimension(dm) = &mut e.kind {
-                    dm.assoc = links;
-                }
-            });
-        }
-        return;
-    }
-    let slots: &[&str] = match dm.kind {
-        DimKind::Linear { .. } | DimKind::Aligned => &["p13", "p14"],
-        DimKind::Angular => &["p13", "p14", "p15", "p16"],
-        DimKind::Angular3P => &["p13", "p14", "p15"],
-        DimKind::ArcLength => &["p13", "p14"],
-        DimKind::Ordinate { .. } => &["p13"],
-        DimKind::Radius | DimKind::Diameter => return,
-    };
-    let flags = T(tail).i(90).unwrap_or(0);
-    let used: Vec<&str> = slots.iter().enumerate().filter(|(i, _)| flags & (1 << i) != 0).map(|(_, s)| *s).collect();
-    // Point references start at each `1 AcDbOsnapPointRef`.
-    let starts: Vec<usize> = tail.iter().enumerate().filter(|(_, x)| x.code == 1).map(|(i, _)| i).take(8).collect();
-    let mut links = Vec::new();
-    for (k, s) in starts.iter().enumerate() {
-        let Some(point) = used.get(k) else { break };
-        let end = starts.get(k + 1).copied().unwrap_or(tail.len());
-        let r = T(tail.get(s + 1..end).unwrap_or(&[]));
-        let Some(main) = r.s(331).and_then(|h| Handle::parse_hex(&h)) else { continue };
-        let other = r.s(332).and_then(|h| Handle::parse_hex(&h));
-        let at = r.p(10).xy();
-        // A polyline's segment (subentity type 73 = 2, edge; 91 its 1-based index).
-        let segment = r.i(91).filter(|k| *k >= 1 && r.i(73) == Some(2));
-        if let Some(snap) = infer_snap(d, r.i(72).unwrap_or(0), main, other, at, segment) {
-            links.push(DimAssoc { point: (*point).to_string(), handle: main, snap });
-        }
-    }
+    let links = inferred_links(d, dm, tail);
     if !links.is_empty() {
         let _ = d.modify_entity(dim_h, |e| {
             if let EntityKind::Dimension(dm) = &mut e.kind {
@@ -60,6 +23,73 @@ pub(super) fn dimassoc(d: &mut Drawing, tags: &[Tag]) {
             }
         });
     }
+}
+
+/// What reopening this DIMASSOC would recover without CADCraft ASSOC xdata.
+fn inferred_links(d: &Drawing, dm: &Dimension, tail: &[Tag]) -> Vec<DimAssoc> {
+    // A radial or diametric dimension names its circle once, by its centre.
+    let slots: &[&str] = match dm.kind {
+        DimKind::Linear { .. } | DimKind::Aligned => &["p13", "p14"],
+        DimKind::Angular => &["p13", "p14", "p15", "p16"],
+        DimKind::Angular3P => &["p13", "p14", "p15"],
+        DimKind::ArcLength => &["p13", "p14"],
+        DimKind::Ordinate { .. } => &["p13"],
+        DimKind::Radius | DimKind::Diameter => return radial_links(d, dm, tail),
+    };
+    let flags = T(tail).i(90).unwrap_or(0);
+    let origins = cadcraft_doc::foreign::KeptDimAssoc::origins(dm);
+    // Point references start at each `1 AcDbOsnapPointRef`.
+    let starts: Vec<usize> = tail.iter().enumerate().filter(|(_, x)| x.code == 1).map(|(i, _)| i).take(8).collect();
+    let mut links = Vec::new();
+    let mut points = slots.iter().copied().zip(origins).enumerate().filter(|(i, _)| flags & (1 << i) != 0);
+    let mut dependent = false;
+    for (k, s) in starts.iter().enumerate() {
+        let end = starts.get(k + 1).copied().unwrap_or(tail.len());
+        let r = T(tail.get(s + 1..end).unwrap_or(&[]));
+        // A last-point reference is part of this pick, never the next active slot.
+        let continuation = dependent;
+        dependent = r.i(75) == Some(1);
+        if continuation {
+            continue;
+        }
+        let Some((_, (point, origin))) = points.next() else { break };
+        if let Some((main, snap)) = direct_snap(d, r, Some(origin.xy())) {
+            links.push(DimAssoc { point: point.to_string(), handle: main, snap });
+        }
+    }
+    links
+}
+
+// Neither a nested path nor a dependent pick means a snap to its first object.
+fn direct_snap(d: &Drawing, r: T<'_>, origin: Option<Vec2>) -> Option<(Handle, AssocSnap)> {
+    if r.0.iter().filter(|t| t.code == 331).count() != 1 || r.0.iter().filter(|t| t.code == 332).count() > 1 || r.i(75) == Some(1) {
+        return None;
+    }
+    let main = Handle::parse_hex(&r.s(331)?)?;
+    let other = r.s(332).and_then(|h| Handle::parse_hex(&h));
+    // A polyline's segment (subentity type 73 = 2, edge; 91 its 1-based index).
+    let segment = r.i(91).filter(|k| *k >= 1 && r.i(73) == Some(2));
+    let osnap = r.i(72)?;
+    let mut at = r.p(10).xy();
+    // Circle angles need a position. Endpoints still use their snap and
+    // edge number, never a guessed vertex from a placeholder coordinate.
+    if matches!(osnap, 5 | 10) && cadcraft_doc::foreign::DimPath::blank_pick(osnap, at, origin) {
+        at = origin?;
+    }
+    let snap = infer_snap(d, osnap, main, other, at, segment)?;
+    Some((main, snap))
+}
+
+/// Resolve at import, while the saved coordinates still distinguish opposite
+/// ends of a line. A repeated object alone does not identify the same pick.
+pub(crate) fn dependent_slot(d: &Drawing, dm: &Dimension, point: &[Tag], names: &[&str]) -> Option<usize> {
+    let (main, snap) = direct_snap(d, T(point), None)?;
+    let mut matches = dm.assoc.iter().filter(|a| a.handle == main && a.snap == snap);
+    let link = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    names.iter().position(|name| *name == link.point)
 }
 
 /// Associations of a radial or diametric dimension from its one standard reference: the circle
@@ -134,7 +164,7 @@ fn infer_snap(d: &Drawing, osnap: i64, main: Handle, other: Option<Handle>, at: 
                     AssocSnap::End
                 }
             }
-            EntityKind::LwPolyline(p) => {
+            EntityKind::LwPolyline(p) if at != Vec2::ZERO => {
                 let index = p.vertices.iter().enumerate().min_by(|x, y| x.1.p.dist(at).total_cmp(&y.1.p.dist(at))).map(|(i, _)| i)?;
                 AssocSnap::Vertex { index }
             }

@@ -17,6 +17,7 @@ use craft_dxf::{Tag, Version};
 use crate::dxf_ext::{self, DimVal, K};
 
 mod assoc;
+pub(crate) use assoc::reproduces;
 mod blocks;
 mod common;
 #[cfg(test)]

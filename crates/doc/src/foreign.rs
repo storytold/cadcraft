@@ -4,11 +4,13 @@
 //! It is kept as the file's own DXF groups, with the file's handles. The file reader fills it and
 //! the writer puts it back, pointing references at whatever now has the referenced role (the
 //! named object dictionary, a table record, a block, an entity); references to objects that are
-//! gone are dropped. Commands don't edit it, apart from RENAME re-keying what a renamed record
+//! gone are dropped. Detaching a dimension removes its kept association.
+//! Otherwise, commands don't edit this data apart from RENAME re-keying what a renamed record
 //! carries ([`Foreign::rename`]) and renaming a kept material ([`Foreign::rename_material`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::geom::{Mat3, Vec2};
 use crate::{Handle, RawTag};
 
 /// What a file handle stood for when the object it named is one CADCraft writes itself (under a
@@ -85,9 +87,357 @@ impl ForeignExtra {
     }
 }
 
+/// An imported DIMASSOC the standard writer cannot reproduce completely. Only its body
+/// after the dimension handle is kept. Its owner and reactors are allocated again on save.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeptDimAssoc {
+    pub kind: crate::DimKind,
+    /// The editable subset at import. A replacement must never inherit the previous paths.
+    pub links: Vec<crate::DimAssoc>,
+    pub flags: i64,
+    pub origins: [crate::geom::Vec3; 4],
+    pub body: Vec<RawTag>,
+    /// Each main, secondary and dependent path in order, including its terminal shape.
+    pub paths: Vec<DimPath>,
+    /// The path members that carry the DIMASSOC reactor. A shared block definition
+    /// need not carry a reactor just because one of its inserts does.
+    pub sources: BTreeSet<Handle>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DimPath {
+    pub handles: Vec<Handle>,
+    target: &'static str,
+    polyline: Option<(usize, bool)>,
+    /// Primary picks have a dimension origin even inside inserts. A last point
+    /// has one only when it uniquely repeats an editable pick.
+    pub origin_slot: Option<usize>,
+    pick: Option<Pick>,
+}
+
+/// Only the geometry needed to check a planar snap. This is an in-memory
+/// baseline, never written to the file or advanced by saving.
+#[derive(Clone, Debug, PartialEq)]
+struct Pick {
+    snap: i64,
+    segment: i64,
+    /// None for a blank pick. Its position comes from the dimension.
+    at: Option<Vec2>,
+    original: [Vec2; 2],
+    last: Option<LastPoint>,
+}
+
+/// A dependent point can be a reference to another object or just a
+/// coordinate. A blank free endpoint has no position to check.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LastPoint {
+    Path(usize),
+    Free(Vec2),
+}
+
+impl DimPath {
+    /// Walk from the dimension's own space through the viewport or nested inserts.
+    /// Changing a block reference must invalidate a path even if all its handles exist.
+    fn end<'a>(d: &'a crate::Drawing, mut st: &'a crate::EntityStore, path: &[Handle]) -> Option<&'a crate::EntityKind> {
+        let (last, prefix) = path.split_last()?;
+        for (i, h) in prefix.iter().enumerate() {
+            st = match &st.get(*h)?.kind {
+                crate::EntityKind::Insert(ins) => &d.block(&ins.block)?.entities,
+                crate::EntityKind::Viewport(_) if i == 0 => &d.model,
+                _ => return None,
+            };
+        }
+        Some(&st.get(*last)?.kind)
+    }
+
+    fn shape(kind: &crate::EntityKind) -> Option<(usize, bool)> {
+        match kind {
+            crate::EntityKind::LwPolyline(p) => Some((p.vertices.len(), p.closed)),
+            _ => None,
+        }
+    }
+
+    pub fn new(d: &crate::Drawing, st: &crate::EntityStore, handles: Vec<Handle>, segment: i64) -> Option<Self> {
+        let end = Self::end(d, st, &handles)?;
+        let polyline = Self::shape(end);
+        if let Some((n, closed)) = polyline
+            && usize::try_from(segment).ok()? > n.saturating_sub(usize::from(!closed))
+        {
+            return None;
+        }
+        Some(Self { handles, target: end.type_name(), polyline, origin_slot: None, pick: None })
+    }
+
+    /// Use the actual instance chain, including block base points. A viewport
+    /// or an array needs more information than a path of handles supplies.
+    fn geometry<'a>(&self, d: &'a crate::Drawing, mut st: &'a crate::EntityStore, snap: i64, segment: i64) -> Option<[Vec2; 2]> {
+        use crate::EntityKind::*;
+        let (last, prefix) = self.handles.split_last()?;
+        let mut m = Mat3::IDENTITY;
+        for h in prefix {
+            let Insert(ins) = &st.get(*h)?.kind else { return None };
+            if ins.array_size() != (1, 1) {
+                return None;
+            }
+            let block = d.block(&ins.block)?;
+            m = m.then_before(ins.transform(block.base.xy()));
+            st = &block.entities;
+        }
+        let ends = match (&st.get(*last)?.kind, snap) {
+            (Line(l), 1 | 2 | 8 | 10 | 13) => [l.a.xy(), l.b.xy()],
+            (LwPolyline(p), 1 | 2 | 8 | 10 | 13) if segment > 0 => {
+                let i = usize::try_from(segment).ok()?.checked_sub(1)?;
+                let a = p.vertices.get(i)?;
+                if a.bulge != 0. {
+                    return None;
+                }
+                let b = p.vertices.get(i + 1).or_else(|| p.vertices.first().filter(|_| p.closed))?;
+                [a.p, b.p]
+            }
+            (Point(p), 1 | 3 | 4 | 13) => [p.p.xy(); 2],
+            (Circle(c), 3 | 4) => [c.center.xy(); 2],
+            (Arc(a), 3 | 4) => [a.center.xy(); 2],
+            _ => return None,
+        };
+        Some(ends.map(|p| m.apply(p)))
+    }
+
+    /// A zero pair stands for the dimension origin, unless the origin itself
+    /// is zero. Without a known origin only endpoint snaps imply a blank.
+    pub fn blank_pick(snap: i64, at: Vec2, origin: Option<Vec2>) -> bool {
+        at == Vec2::ZERO && origin.map_or(matches!(snap, 1 | 13), |p| p != Vec2::ZERO)
+    }
+
+    pub fn is_line_start(&self) -> bool {
+        self.target == "Line" && self.pick.as_ref().is_some_and(|pick| pick.snap == 13)
+    }
+
+    pub fn remember_pick(&mut self, d: &crate::Drawing, st: &crate::EntityStore, snap: i64, segment: i64, at: Vec2, origin: Option<Vec2>) {
+        if let Some(original @ [a, b]) = self.geometry(d, st, snap, segment) {
+            // As in the reader, code 1 can also name the start of a line.
+            // Decide once. After a move the other end may be nearer.
+            let at = (!Self::blank_pick(snap, at, origin)).then_some(at);
+            let snap = if self.target == "Line" && snap == 1 && at.is_some_and(|p| a.dist(p) <= b.dist(p)) { 13 } else { snap };
+            self.pick = Some(Pick { snap, segment, at, original, last: None });
+        }
+    }
+
+    pub fn remember_last(&mut self, path: Option<usize>, snap: i64, at: Vec2) {
+        if let Some(pick) = &mut self.pick {
+            pick.last = match path {
+                Some(i) => Some(LastPoint::Path(i)),
+                None if Self::blank_pick(snap, at, None) => None,
+                None => Some(LastPoint::Free(at)),
+            };
+        }
+    }
+}
+
+impl KeptDimAssoc {
+    /// A single radial circle reference constrains both measured points, even
+    /// when only flag 2 is set. Neither point is the text position.
+    pub fn origins(dm: &crate::Dimension) -> [crate::geom::Vec3; 4] {
+        match dm.kind {
+            crate::DimKind::Radius | crate::DimKind::Diameter => [dm.defpt, dm.p15, crate::geom::Vec3::ZERO, crate::geom::Vec3::ZERO],
+            _ => [dm.p13, dm.p14, dm.p15, dm.p16],
+        }
+    }
+
+    /// A common change of frame carries every saved point, including the last
+    /// point of a perpendicular. A copy changes only the outer handles: nested
+    /// entities still live in the same shared definition.
+    pub fn transform(&mut self, m: &crate::geom::Mat3, scale_z: Option<(f64, f64)>, moved: &std::collections::HashMap<Handle, Handle>) {
+        let remap = |h: Handle| moved.get(&h).copied().unwrap_or(h);
+        for path in &mut self.paths {
+            if let Some(pick) = &mut path.pick {
+                pick.at = pick.at.map(|p| m.apply(p));
+                pick.original = pick.original.map(|p| m.apply(p));
+                if let Some(LastPoint::Free(p)) = &mut pick.last {
+                    *p = m.apply(*p);
+                }
+            }
+            if let Some(h) = path.handles.first_mut() {
+                *h = remap(*h);
+            }
+        }
+        self.sources = self.sources.iter().copied().map(remap).collect();
+        for link in &mut self.links {
+            link.handle = remap(link.handle);
+            if let crate::AssocSnap::Intersection { other } = &mut link.snap {
+                *other = remap(*other);
+            }
+        }
+        let height = |z: f64| scale_z.map_or(z, |(base, f)| base + f * (z - base));
+        // Compare the stored pair and its origin in the same pre-edit frame.
+        // Free last points have no path. Secondary paths have no origin.
+        let mut paths = self.paths.iter();
+        for point in self.body.split_mut(|t| t.code == 1).skip(1) {
+            let origin = if point.iter().any(|t| t.code == 331) {
+                let slot = paths.next().and_then(|p| p.origin_slot);
+                if point.iter().any(|t| t.code == 332) {
+                    paths.next();
+                }
+                slot.and_then(|i| self.origins.get(i)).map(|p| p.xy())
+            } else {
+                None
+            };
+            let value = |code| point.iter().find(|t| t.code == code)?.value.trim().parse::<f64>().ok();
+            let at = value(10).zip(value(20)).map(|(x, y)| Vec2::new(x, y));
+            let snap = point.iter().find(|t| t.code == 72).and_then(|t| t.value.trim().parse().ok());
+            let blank = snap.zip(at).is_some_and(|(s, p)| DimPath::blank_pick(s, p, origin));
+            let xy = at.filter(|_| !blank).map(|p| m.apply(p));
+            for t in point {
+                match t.code {
+                    331 | 332 => {
+                        if let Some(h) = Handle::parse_hex(&t.value).and_then(|h| moved.get(&h)) {
+                            t.value = h.hex();
+                        }
+                    }
+                    10 | 20 => {
+                        if let Some(p) = xy {
+                            t.value = if t.code == 10 { p.x } else { p.y }.to_string();
+                        }
+                    }
+                    30 if !blank && scale_z.is_some() => {
+                        if let Ok(z) = t.value.trim().parse() {
+                            t.value = height(z).to_string();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for p in &mut self.origins {
+            let xy = m.apply(p.xy());
+            *p = crate::geom::Vec3::new(xy.x, xy.y, height(p.z));
+        }
+    }
+
+    fn stale(&self, d: &crate::Drawing, st: &crate::EntityStore, dm: &crate::Dimension) -> bool {
+        let current = Self::origins(dm);
+        let moved = |path: &DimPath| {
+            let i = path.origin_slot?;
+            let now = current.get(i)?;
+            (Some(now) != self.origins.get(i)).then(|| now.xy())
+        };
+        let position = |path: &DimPath| moved(path).or_else(|| path.pick.as_ref()?.at).or_else(|| current.get(path.origin_slot?).map(|p| p.xy()));
+        self.paths.iter().any(|path| {
+            let Some(pick) = &path.pick else { return false };
+            let Some([a, b]) = path.geometry(d, st, pick.snap, pick.segment) else { return false };
+            let (last, last_moved) = match pick.last.filter(|_| pick.snap == 8) {
+                Some(LastPoint::Path(i)) => {
+                    let next = self.paths.get(i);
+                    (next.and_then(position), next.and_then(moved).is_some())
+                }
+                Some(LastPoint::Free(p)) => (Some(p), false),
+                None => (None, false),
+            };
+            let Some(p) = position(path) else { return false };
+            let edge = b - a;
+            let tol = 1e-9 + 16. * f64::EPSILON * a.len().max(b.len()).max(p.len());
+            let [old_a, old_b] = pick.original;
+            if a.dist(old_a) <= tol && b.dist(old_b) <= tol && !last_moved {
+                return false;
+            }
+            match pick.snap {
+                1 => p.dist(b) > tol,
+                2 => p.dist(a.mid(b)) > tol,
+                3 | 4 | 13 => p.dist(a) > tol,
+                8 | 10 => {
+                    let axis = edge.normalized();
+                    let along = (p - a).dot(axis);
+                    edge.len() <= tol
+                        || (p - a).cross(axis).abs() > tol
+                        // Perpendicular projects onto the line, nearest onto the segment.
+                        || (pick.snap == 10 && (along < -tol || along > edge.len() + tol))
+                        || last.is_some_and(|q| (q - p).dot(axis).abs() > tol)
+                }
+                _ => false,
+            }
+        })
+    }
+
+    fn origins_match(&self, d: &crate::Drawing, dm: &crate::Dimension) -> bool {
+        let current = Self::origins(dm);
+        if matches!(dm.kind, crate::DimKind::Radius | crate::DimKind::Diameter) {
+            // A single circle constrains both points regardless of flags. A direct
+            // edit can leave the old links in place, so check the actual snap too.
+            return ["defpt", "p15"].into_iter().zip(self.origins).zip(current).all(|((name, was), now)| {
+                if was == now {
+                    return true;
+                }
+                let Some(link) = self.links.iter().find(|l| l.point == name) else { return false };
+                let (center, radius) = match d.entity(link.handle).map(|e| &e.kind) {
+                    Some(crate::EntityKind::Circle(c)) => (c.center.xy(), c.radius),
+                    Some(crate::EntityKind::Arc(a)) => (a.center.xy(), a.radius),
+                    _ => return false,
+                };
+                let snap = match link.snap {
+                    crate::AssocSnap::Center => center,
+                    crate::AssocSnap::OnCircle { angle } => center + crate::geom::Vec2::from_angle(angle) * radius,
+                    _ => return false,
+                };
+                now.z == was.z && now.xy().dist(snap) <= 1e-9 * (1.0 + radius.abs())
+            });
+        }
+        self.origins
+            .iter()
+            .zip(current)
+            .zip(["p13", "p14", "p15", "p16"])
+            .enumerate()
+            .all(|(i, ((was, now), name))| self.flags & (1 << i) == 0 || *was == now || self.links.iter().any(|link| link.point == name))
+    }
+
+    pub fn applies_to(&self, d: &crate::Drawing, st: &crate::EntityStore, dm: &crate::Dimension) -> bool {
+        self.kind == dm.kind
+            && self.links == dm.assoc
+            && self.origins_match(d, dm)
+            && self
+                .paths
+                .iter()
+                .all(|p| DimPath::end(d, st, &p.handles).is_some_and(|k| p.target == k.type_name() && p.polyline == DimPath::shape(k)))
+    }
+}
+
+impl crate::Drawing {
+    /// Only surviving dimensions need a warning. An explicit detach removes the entry.
+    pub fn lost_dimassocs(&self) -> Vec<Handle> {
+        self.dimassoc_issues(false).0
+    }
+
+    /// Count a retained but stale reference separately from a discarded one.
+    /// Only saves need geometry checks. The post-command pass needs losses alone.
+    pub fn dimassoc_issues(&self, check_picks: bool) -> (Vec<Handle>, usize) {
+        let mut lost = Vec::new();
+        let mut stale = 0;
+        if !self.foreign.dimassocs.is_empty() {
+            let stores =
+                std::iter::once(&self.model).chain(self.layouts.iter().map(|l| &l.entities)).chain(self.blocks.values().map(|b| &b.entities));
+            for st in stores {
+                for e in st.iter() {
+                    if let crate::EntityKind::Dimension(dm) = &e.kind
+                        && let Some(a) = self.foreign.dimassocs.get(&e.handle)
+                    {
+                        match a {
+                            Some(a) if a.applies_to(self, st, dm) => {
+                                stale += usize::from(check_picks && a.stale(self, st, dm));
+                            }
+                            _ => lost.push(e.handle),
+                        }
+                    }
+                }
+            }
+        }
+        (lost, stale)
+    }
+}
+
 /// Everything of a file CADCraft keeps without modelling it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Foreign {
+    /// Complete point references of partly or wholly unmodelled dimension associations.
+    /// `None` records a broken link for save warnings without retaining a path that could revive.
+    pub dimassocs: BTreeMap<Handle, Option<KeptDimAssoc>>,
     /// Original two-point text (justified, aligned or fit) and style, by entity handle and
     /// attribute position.
     /// Kept with imported metadata so new entities never inherit another entity's fitting. A
@@ -164,6 +514,18 @@ pub struct KeptAttrib {
 }
 
 impl Foreign {
+    /// Whether the dimension has a retained association, including a partially modelled one.
+    pub fn has_dimassoc(&self, dim: Handle) -> bool {
+        self.dimassocs.get(&dim).is_some_and(Option::is_some)
+    }
+
+    /// Explicit detach or reassociation, including when the editable subset is empty or
+    /// unchanged (adapted from CADCraft #2096). Removing a loss marker also counts.
+    /// The undo snapshot still holds the old map.
+    pub fn drop_dimassoc(this: &mut std::sync::Arc<Self>, dim: Handle) -> bool {
+        this.dimassocs.contains_key(&dim) && std::sync::Arc::make_mut(this).dimassocs.remove(&dim).is_some()
+    }
+
     /// The class of the file's CLASSES a proxy's group 91 names (see [`class_number`]), if any.
     /// Saving as DWG keeps a proxy with that class and leaves out one whose class it can't name.
     pub fn proxy_class(&self, tags: &[RawTag]) -> Option<&str> {
@@ -172,6 +534,7 @@ impl Foreign {
 
     pub fn is_empty(&self) -> bool {
         self.objects.is_empty()
+            && self.dimassocs.is_empty()
             && self.dictionary.is_empty()
             && self.entities.is_empty()
             && self.records.is_empty()

@@ -24,6 +24,7 @@ mod dim_text_below;
 mod dim_text_frame;
 mod dimassoc_angular_radial;
 mod dimassoc_header;
+mod dimassoc_kept;
 mod dimstyle_vars_roundtrip;
 mod dimtfill_roundtrip;
 mod drafting_spacing;
@@ -87,6 +88,7 @@ mod ltype_element_cap;
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 mod lwpolyline_vertex_ids;
 mod minsert_marker;
+mod mixed_dimassoc;
 mod mleader_content;
 mod mleader_roundtrip;
 mod mline_roundtrip;

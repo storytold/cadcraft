@@ -22,6 +22,8 @@ use cadcraft_doc::foreign::{
 use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, RawTag, Unknown};
 use craft_dxf::{SectionRef, Tag, Version};
 
+pub(crate) mod dimassoc;
+
 /// Named object dictionary entries CADCraft writes itself from its model (plus every key that
 /// starts with `CADCRAFT`): they are read into the model, not kept raw. A change that starts
 /// modelling another entry adds it here. (An entry the writer writes is also never written
@@ -516,6 +518,7 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
     let inserts = insert_handles(d);
     let memo = retained_objects(&objects, &ents, &ids, &by_handle, (root.as_deref(), &root_entries), &xdict_of, &inserts);
     let mut f = Foreign::default();
+    dimassoc::keep(&mut f, d, &objects, &by_handle, &xdict_of, (&blocks, &entities));
     let mut kept: HashSet<String> = HashSet::new();
     for (i, (kind, _, t)) in objects.iter().enumerate() {
         if memo.get(&i) != Some(&true) || f.objects.len() >= MAX_OBJECTS {

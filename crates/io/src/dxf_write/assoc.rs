@@ -1,6 +1,38 @@
 use super::ctx::OsnapRef;
 use super::{AssocSnap, DimAssoc, DimKind, Dimension, Drawing, EntityKind, LwPolyline};
 
+/// Compare against the references the writer would actually emit (not simply the number
+/// of links the reader inferred). A flag identifies a slot even if it is the only one.
+pub(crate) fn reproduces(d: &Drawing, dm: &Dimension, body: &[super::Tag]) -> bool {
+    let (flags, refs) = std_assoc_refs(d, dm, 0);
+    let mut groups = body.split(|t| t.code == 1);
+    let value = |tags: &[super::Tag], c| tags.iter().find(|t| t.code == c).map_or(0, super::Tag::i64);
+    let header = groups.next().unwrap_or_default();
+    if flags == 0 || value(header, 90) != flags || value(header, 70) != 0 || value(header, 71) != 0 {
+        return false;
+    }
+    for r in refs {
+        let Some(point) = groups.next() else { return false };
+        let path = |code| point.iter().filter(move |t| t.code == code).map(|t| super::Handle::parse_hex(&t.str()));
+        let subentity = value(point, 73);
+        // An edge with marker zero on a single curve names the whole object.
+        let same_edge = if r.segment > 0 { subentity == 2 } else { matches!(subentity, 0 | 2) };
+        // A blank pick can be written at the actual origin if every link matches.
+        if value(point, 72) != r.osnap
+            || (r.osnap == 10 && point.iter().find(|t| t.code == 40).is_none_or(|t| t.f64() != r.param))
+            || !path(331).eq([Some(r.main)])
+            || !path(332).eq(r.other.map(Some))
+            || !same_edge
+            || value(point, 91) != r.segment
+            || [74, 92, 75].iter().any(|c| value(point, *c) != 0)
+            || point.iter().any(|t| matches!(t.code, 301 | 302) && !t.str().trim().is_empty())
+        {
+            return false;
+        }
+    }
+    groups.next().is_none()
+}
+
 /// Whether a DIMASSOC point reference to `k` names a point of it without naming a segment:
 /// true for objects made of one curve. Polylines are referenced by segment ([`polyline_vertex_ref`]);
 /// 3D polylines and multilines can't be yet, and references to them are left out, as AutoCAD
@@ -39,7 +71,11 @@ pub(crate) fn polyline_vertex_ref(p: &LwPolyline, index: usize) -> Option<(i64, 
 /// origins of linear/aligned dimensions, both ends of both lines of an angular dimension, the
 /// feature point of ordinate dimensions and the circle of a radial/diametric dimension, linked
 /// to objects that exist ([`whole_object_ref`]). CADCraft's exact links travel in xdata as well.
-pub(super) fn std_assoc_refs(d: &Drawing, dm: &Dimension) -> (i64, Vec<OsnapRef>) {
+pub(super) fn std_assoc_refs(d: &Drawing, dm: &Dimension, kept_flags: i64) -> (i64, Vec<OsnapRef>) {
+    // Radial and ordinate references don't have independent vacant slots.
+    if kept_flags != 0 && matches!(dm.kind, DimKind::Radius | DimKind::Diameter | DimKind::Ordinate { .. }) {
+        return (0, Vec::new());
+    }
     if matches!(dm.kind, DimKind::Radius | DimKind::Diameter) {
         return radial_ref(d, &dm.assoc);
     }
@@ -55,6 +91,9 @@ pub(super) fn std_assoc_refs(d: &Drawing, dm: &Dimension) -> (i64, Vec<OsnapRef>
     let mut flags = 0;
     let mut refs = Vec::new();
     for (slot, name) in slots.iter().enumerate() {
+        if kept_flags & (1 << slot) != 0 {
+            continue;
+        }
         let Some(a) = dm.assoc.iter().find(|a| a.point == *name) else { continue };
         let Some(ent) = d.entity(a.handle) else { continue };
         let point = match *name {

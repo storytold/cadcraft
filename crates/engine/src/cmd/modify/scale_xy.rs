@@ -322,7 +322,7 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
     if let Some(before) = &before {
         check_hatches(before, &handles, &edits, &m, s.state()?.uid)?;
     }
-    let out = super::transform::edit_entities(s, &handles, copy, &[], |e| {
+    let out = super::transform::edit_entities(s, &handles, copy, &[], &m, None, |e| {
         if let Some(k) = edits.get(&e.handle) {
             e.kind = k.clone();
         }
@@ -342,6 +342,13 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
                     return;
                 }
                 let EntityKind::Dimension(dm) = &mut e.kind else { return };
+                // edit_entities already remaps the editable ends of a retained
+                // dimension. Looking up those new handles again would drop them.
+                if let Some(EntityKind::Dimension(source)) = edits.get(&old)
+                    && dm.assoc != source.assoc
+                {
+                    return;
+                }
                 dm.assoc.retain_mut(|a| {
                     let Some(&src) = map.get(&a.handle) else { return false };
                     a.handle = src;

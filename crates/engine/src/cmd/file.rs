@@ -393,7 +393,9 @@ fn write_bytes(d: &Drawing, cmd: &str, path: &str, opts: &SaveAs) -> Result<(Vec
         let w = write_as().ok_or_else(|| bad(cmd, "saving at a chosen version or as binary DXF is not available in this build"))?;
         w(d, path, opts).map(|bytes| (bytes, Vec::new()))
     };
-    r.map_err(|e| bad(cmd, e))
+    let (bytes, mut notes) = r.map_err(|e| bad(cmd, e))?;
+    notes.extend(dimassoc_warning(d, path));
+    Ok((bytes, notes))
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -1322,6 +1324,31 @@ fn run_bytes(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(r)
 }
 
+/// Save, export and command-line output use the same check as the writer.
+pub fn dimassoc_warning(d: &Drawing, path: impl AsRef<std::path::Path>) -> Option<String> {
+    if !is_drawing_file(path) || d.foreign.dimassocs.is_empty() {
+        return None;
+    }
+    let (lost, stale) = d.committed().dimassoc_issues(true);
+    let mut notes = Vec::new();
+    notes.extend(dimassoc_loss_warning(lost.len()));
+    notes.extend(dimassoc_stale_warning(stale));
+    (!notes.is_empty()).then(|| notes.join(" "))
+}
+
+pub(super) fn dimassoc_stale_warning(stale: usize) -> Option<String> {
+    match stale {
+        0 => None,
+        1 => Some("1 dimension was not updated after its source changed (DIMASSOC). The imported link was kept.".into()),
+        _ => Some(format!("{stale} dimensions were not updated after their sources changed (DIMASSOC). The imported links were kept.")),
+    }
+}
+
+pub(super) fn dimassoc_loss_warning(lost: usize) -> Option<String> {
+    (lost > 0)
+        .then(|| format!("Lost imported links on {lost} dimension(s) (DIMASSOC). Only supported links that still match their objects were saved."))
+}
+
 /// Entities a DXF or DWG file doesn't keep: those of object types CADCraft doesn't model
 /// (3DSOLID, MULTILEADER… read from other programs' files and kept in the drawing, but
 /// not written), counted by DXF type across model space, layouts and block definitions. Saved
@@ -1449,9 +1476,10 @@ pub(super) fn report_loss(s: &mut Session, r: &mut Value, path: &str, asked: Opt
     let Some(d) = s.try_doc() else { return };
     let version = asked.unwrap_or_else(|| own_version(d, path));
     let lost = lost_writing(d, path, version);
-    let notes = if drops_unknown(path) { dwg_notes(d) } else { Vec::new() };
+    let mut notes = if drops_unknown(path) { dwg_notes(d) } else { Vec::new() };
+    notes.extend(dimassoc_warning(d, path));
     report_lost(s, r, path, version, &lost);
-    report_dwg_notes(s, r, notes);
+    report_notes(s, r, notes);
 }
 
 /// Say on the command line what the file `path`, written at `version`, couldn't keep (`lost`),
@@ -1506,7 +1534,7 @@ pub fn drops_unknown(path: impl AsRef<std::path::Path>) -> bool {
 }
 
 /// Whether `path` is saved as a drawing (DXF, DWG) rather than exported as an image.
-fn is_drawing_file(path: impl AsRef<std::path::Path>) -> bool {
+pub(super) fn is_drawing_file(path: impl AsRef<std::path::Path>) -> bool {
     Format::from_path(path).is_some_and(Format::is_drawing)
 }
 

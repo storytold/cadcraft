@@ -187,6 +187,7 @@ pub(super) fn dim_xdata(w: &mut W, dm: &Dimension, cx: &Ctx) {
     if matches!(dm.kind, DimKind::ArcLength) {
         ours.extend(dxf_ext::arclen_xdata(dm.p15));
     }
+    // Older readers can mistake a dependent point for the next editable pick.
     if !dm.assoc.is_empty() {
         ours.extend(dxf_ext::assoc_xdata(&dm.assoc));
     }
