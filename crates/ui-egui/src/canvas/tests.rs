@@ -818,3 +818,74 @@ fn a_grid_held_crosshair_takes_its_ink_from_the_paper_it_sits_on() {
     assert_eq!(ink, crate::theme::crosshair_color(t.paper), "the ink of the paper under the crosshair");
     assert_ne!(ink, crate::theme::crosshair_color(surround));
 }
+
+/// #4272 review: a locked Dynamic Input value clicked on a displacement prompt goes through the
+/// click path, not just the helper. The UCS is moved to (100, 50) and turned 90°, a line runs from
+/// (0, 0) to (10, 0), and STRETCH's displacement prompt is reached with the crossing window around
+/// the line's start. `3,` is typed in the X box, so the displacement is X 3 and the pointer's UCS Y.
+/// Returns the app, the line, and the canvas transform.
+fn stretch_displacement_prompt_in_a_turned_ucs() -> (CadApp, Handle, Xf) {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    app.session.settings.dynmode = true;
+    app.run("line", serde_json::json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let line = app.session.doc().unwrap().model.handles()[0];
+    app.run("ucs", serde_json::json!({ "option": "origin", "origin": [100, 50] })).unwrap();
+    app.run("ucs", serde_json::json!({ "option": "z", "angle": 90 })).unwrap();
+    let xf = Xf { rect: Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)), center: Vec2::ZERO, scale: 20.0, twist: 0.0 };
+    app.canvas.xf = Some(xf);
+    app.start("stretch");
+    // The crossing window (right to left) takes the line's start (0, 0) alone; Enter ends
+    // selection, then Displacement at the base point prompt.
+    app.session.input(Input::Point(Vec2::new(1.0, 1.0))).unwrap();
+    app.session.input(Input::Point(Vec2::new(-1.0, -1.0))).unwrap();
+    app.session.input(Input::Enter).unwrap();
+    app.session.input(Input::Keyword("Displacement".into())).unwrap();
+    assert!(app.session.current_prompt().is_some_and(|p| p.displacement), "STRETCH asks for the displacement");
+    app.cmd.buffer = "3,".into();
+    (app, line, xf)
+}
+
+/// The displacement the UCS reads for `3,` with the pointer at (80, 99): X 3, and Y from the
+/// pointer (20 along the UCS Y axis, which is world -X), a world vector of (-20, 3).
+fn locked_x_displacement() -> Vec2 {
+    Vec2::new(-20.0, 3.0)
+}
+
+/// The line's ends after the stretch: the start has moved by the displacement, the end has not.
+fn line_ends(app: &CadApp, line: Handle) -> (Vec2, Vec2) {
+    let e = app.session.doc().unwrap().entity(line).unwrap();
+    match &e.kind {
+        cadcraft_doc::EntityKind::Line(l) => (Vec2::new(l.a.x, l.a.y), Vec2::new(l.b.x, l.b.y)),
+        other => panic!("not a line any more: {other:?}"),
+    }
+}
+
+/// A click on a locked displacement prompt moves the drawing by the vector Enter would send, read
+/// in the UCS, through `press_at` (track_cursor, then pick_command_point, as a press does).
+#[test]
+fn a_locked_click_on_a_displacement_prompt_moves_the_drawing_by_the_ucs_vector() {
+    let (mut app, line, xf) = stretch_displacement_prompt_in_a_turned_ucs();
+    let ctx = egui::Context::default();
+    let pointer = xf.to_screen(Vec2::new(80.0, 99.0));
+    press_at(&mut app, &xf, &ctx, pointer, egui::Modifiers::NONE);
+    assert!(app.session.running.is_none(), "the click completed STRETCH: {:?}", app.session.prompt_text());
+    let (start, end) = line_ends(&app, line);
+    assert!(start.near(locked_x_displacement(), 1e-6), "start moved by the UCS vector, not the world point: {start:?}");
+    assert!(end.near(Vec2::new(10.0, 0.0), 1e-6), "the end outside the window stays: {end:?}");
+}
+
+/// Enter on the same typed `3,` with the same pointer moves the drawing by the same vector as the
+/// click above, so the two entries agree on the drawing (not only in the helper's text).
+#[test]
+fn enter_on_a_locked_displacement_prompt_moves_the_drawing_by_the_same_vector() {
+    let (mut app, line, xf) = stretch_displacement_prompt_in_a_turned_ucs();
+    let ctx = egui::Context::default();
+    let world = Vec2::new(80.0, 99.0);
+    let frame = crate::cmdline::entry_frame(&app);
+    track_cursor(&mut app, Some(world), &xf, &ctx, frame);
+    crate::cmdline::submit(&mut app);
+    assert!(app.session.running.is_none(), "Enter completed STRETCH: {:?}", app.session.prompt_text());
+    let (start, end) = line_ends(&app, line);
+    assert!(start.near(locked_x_displacement(), 1e-6), "start moved by the UCS vector: {start:?}");
+    assert!(end.near(Vec2::new(10.0, 0.0), 1e-6), "the end outside the window stays: {end:?}");
+}
