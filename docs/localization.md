@@ -85,7 +85,7 @@ AI-assisted translations by @HolyZephyros written from CADCraft's English string
 or proprietary localization used as a source) and have not yet been reviewed by a native speaker.
 The bundled egui fonts cover `Ç Ğ İ Ö Ş Ü ç ğ ı ö ş ü`.
 
-Finnish has 1,803 catalog rows: the union of the existing catalogs, including the Ukrainian
+Finnish has 1,889 catalog rows: the union of the existing catalogs, including the Ukrainian
 reference, four contextual menu headings and two count templates. Its plural rule is `one|other`
 like English; after any number but 1 Finnish uses the partitive singular (`1 osallistuja`,
 `2 osallistujaa`). The menu headings **Muokkaa** (Edit) and **Muuta** (Modify) are kept apart, and
@@ -213,13 +213,16 @@ the catalog uses (Nirmala UI or Vrinda on Windows, Kohinoor Bangla, Bangla Sanga
 macOS, Noto Sans Bengali or Lohit Bengali on Linux), or the craft-fonts `Beng` face when a build
 embeds it, and the picker shows **বাংলা** there and **Bangla** in every other language. Without such a
 font the saved `bn` choice is kept, the interface stays in English, and the language command reports
-that a Bangla font is needed.
+that a Bangla font is needed. The web build embeds no Bangla face, so there the command points to the
+desktop app instead.
 
 ## Hebrew (`he`) interface
 
-Hebrew has **1,887 rows**: **1,881** ordinary labels, **4** contextual `menu` headings (**מידות / מידה** for Dimension, **שינוי / עריכה** for Modify, plus **ציור** for Draw and **תצוגה** for View), and **2** integer-count `@plural` templates using CLDR 3-form Hebrew pluralization (`one|two|other`). It accepts `he`, `he-*`, and legacy `iw` / `iw-*` locale tags. Commands use Hebrew action/construct nouns, instructions use gender-neutral impersonal forms, and command IDs, clickable keywords, technology/product names, and user data stay unchanged. CADCraft keeps its existing left-to-right shell layout (matching Arabic `ar`), while `egui` shapes inline bidirectional Hebrew/numeral/Latin text.
+Hebrew has **2,333 rows**: **2,325** ordinary labels, **4** contextual `menu` headings (**מידות / מידה** for Dimension, **שינוי / עריכה** for Modify, plus **ציור** for Draw and **תצוגה** for View), and **4** integer-count `@plural` templates using CLDR 3-form Hebrew pluralization (`one|two|other`). It accepts `he`, `he-*`, and legacy `iw` / `iw-*` locale tags. Commands use Hebrew action/construct nouns, instructions use gender-neutral impersonal forms, and command IDs, clickable keywords, technology/product names, and user data stay unchanged. CADCraft keeps its existing left-to-right shell layout (matching Arabic `ar`), while `egui` shapes inline bidirectional Hebrew/numeral/Latin text.
 
-The translations are original, clean-room, AI-assisted work written from the plain meaning of CADCraft's English strings; no other product's localization was consulted. **1,444** rows come from [storytold/craft-i18n#42](https://github.com/storytold/craft-i18n/pull/42) (`locales/he/common.tsv` and `locales/he/cadcraft.tsv`, revision `fdff86e3`, by @hrb9 with additional CADCraft rows by @nocturney with ChatGPT), and **443** additional CADCraft rows were written by @hrb9. Terminology and the running app were reviewed by @hrb9 (a native Hebrew speaker); independent line-by-line proofreading by a second native speaker remains pending.
+The translations are original, clean-room, AI-assisted work written from the plain meaning of CADCraft's English strings; no other product's localization was consulted. **1,444** rows come from [storytold/craft-i18n#42](https://github.com/storytold/craft-i18n/pull/42) (`locales/he/common.tsv` and `locales/he/cadcraft.tsv`, revision `fdff86e3`, by @hrb9 with additional CADCraft rows by @nocturney with ChatGPT), and **443** additional CADCraft rows were written by @hrb9. Terminology and the running app were reviewed by @hrb9 (a native Hebrew speaker) for those 1,887 rows; independent line-by-line proofreading by a second native speaker remains pending.
+
+A later update adds **446** rows: property palette and Dimension Style labels, dialogs, command-line prompts, two count templates, and the Plot dialog words that are not yet routed through the catalog (open pull request #3115 would route them). They are original, AI-assisted (Claude Code) translations written from CADCraft's English strings, contributed by @EphraimElgrabli. They have not been reviewed by a native speaker or checked in the running app.
 
 egui's bundled faces have no Hebrew letters. Desktop builds search for an installed Hebrew font whose first matching face covers `"עברית"` and every Hebrew letter in `he.tsv` (macOS `SFHebrew.ttf`, `ArialHB.ttc`, `Raanana.ttc`, `Arial.ttf`; Windows `segoeui.ttf`, `tahoma.ttf`, `arial.ttf`, `david.ttf`; Linux/BSD Noto Sans Hebrew, DejaVu Sans, FreeSans), or load a `Hebr` face from the optional `CRAFT_FONTS_DIR` build input when embedded. That validated face loads in every interface language so the language picker shows **עברית**; without a usable Hebrew font, the saved `he` choice is kept, the interface stays in English, the picker shows **Hebrew**, and the language command reports that a Hebrew font is needed.
 

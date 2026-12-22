@@ -345,6 +345,35 @@ pub fn recompute(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing, aft
         }
         nd.text_mid.x += first.x;
         nd.text_mid.y += first.y;
+    } else if linear && moved.len() == 2 && moved.iter().any(|p| p == "p13") && moved.iter().any(|p| p == "p14") {
+        // Scaling can spread the origins along the dimension while shifting both equally
+        // across it. Carry only that shared normal displacement, keeping the signed gap.
+        // Compare against dm (already transformed if selected), not the pre-command points.
+        let old_span = dm.p14.xy() - dm.p13.xy();
+        let new_span = nd.p14.xy() - nd.p13.xy();
+        let axis = match dm.kind {
+            DimKind::Linear { rotation } => Vec2::from_angle(rotation),
+            _ => old_span.normalized(),
+        };
+        let normal = axis.perp();
+        let a = (nd.p13.xy() - dm.p13.xy()).dot(normal);
+        let b = (nd.p14.xy() - dm.p14.xy()).dot(normal);
+        // Subtracting nearby survey coordinates can lose precision at either end.
+        // Allow a few rounding steps at the largest coordinate before or after the edit.
+        let magnitude = [dm.p13, dm.p14, nd.p13, nd.p14].iter().map(|p| p.x.abs().max(p.y.abs())).fold(0.0, f64::max);
+        let roundoff = 8.0 * f64::EPSILON * magnitude;
+        if a * b > 0.0
+            && (a - b).abs() <= (1e-9 * (1.0 + a.abs())).max(roundoff)
+            // Either pick order is valid, but it must not reverse along the dimension axis.
+            && old_span.dot(axis) * new_span.dot(axis) > 0.0
+        {
+            let shift = normal * a;
+            nd.defpt.x += shift.x;
+            nd.defpt.y += shift.y;
+            // Per-scale text offsets also use this anchor, even without user_text_pos.
+            nd.text_mid.x += shift.x;
+            nd.text_mid.y += shift.y;
+        }
     }
     if nd != *dm {
         nd.block = None;

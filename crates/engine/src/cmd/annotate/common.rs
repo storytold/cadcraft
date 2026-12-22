@@ -99,6 +99,30 @@ pub(super) fn circle_of(s: &Session, h: Handle) -> Option<(Vec2, f64)> {
     }
 }
 
+/// A circle with no size (for example, a zero radius read from a file) makes a degenerate dimension.
+fn usable_radial_geometry((c, r): &(Vec2, f64)) -> bool {
+    c.is_finite() && r.is_finite() && *r > 0.0
+}
+
+/// Centre and radius of `h` for programmatic radial dimensions: a circle or arc, the polyline arc
+/// segment at `pick`, or a polyline's sole arc segment when `pick` is omitted.
+pub(super) fn radial_of(s: &Session, h: Handle, pick: Option<Vec2>) -> Option<(Vec2, f64)> {
+    if let Some(cr) = circle_of(s, h) {
+        return Some(cr);
+    }
+    if let Some(p) = pick {
+        let Segment::Arc { arc, .. } = segment_at(s, h, p)? else { return None };
+        return Some((arc.center, arc.radius)).filter(usable_radial_geometry);
+    }
+    let EntityKind::LwPolyline(pl) = &s.doc().ok()?.entity(h)?.kind else { return None };
+    let mut arcs = cadcraft_geom::Polyline { vertices: pl.vertices.clone(), closed: pl.closed }.segments().into_iter().filter_map(|seg| match seg {
+        Segment::Arc { arc, .. } => Some((arc.center, arc.radius)),
+        Segment::Line(_) => None,
+    });
+    let first = arcs.next()?;
+    arcs.next().is_none().then_some(first).filter(usable_radial_geometry)
+}
+
 /// The dimension line location of a radius/diameter dimension puts the text there, inside or
 /// outside the circle, as a user-positioned text (DXF flag 70 bit 128), like AutoCAD.
 pub(super) fn text_at(mut k: EntityKind, at: Vec2) -> EntityKind {
@@ -123,17 +147,14 @@ pub(super) fn pick_at(s: &Session, p: Vec2) -> Option<Handle> {
 /// Most objects of a block reference looked at for one pick (nested references included).
 const MAX_NESTED_PICK: usize = 100_000;
 
-/// The circle or arc picked at `p`, in drawing coordinates: a circle or arc of the drawing, or
-/// one inside the block reference picked there (nested references too), as AutoCAD's DIMRADIUS,
-/// DIMDIAMETER and DIMJOGGED take one (#1967). Inside a reference it is the object under the
-/// cursor, so a pick on a block's line is not a circle; one the reference scales unevenly is
-/// drawn as an ellipse and is not taken either.
+/// The radial geometry picked at `p`, in drawing coordinates: a circle, arc, or polyline arc
+/// segment in the drawing, or a circle or arc inside the picked block reference (including nested
+/// references, #1967). A pick on a block's line is not a circle; a circle scaled unevenly by a
+/// reference is drawn as an ellipse and is not taken either.
 pub(super) fn circle_at(s: &Session, p: Vec2) -> Option<(Vec2, f64)> {
     let h = pick_at(s, p)?;
-    // A circle with no size (a zero radius read from a file) makes a degenerate dimension.
-    let usable = |(c, r): &(Vec2, f64)| c.is_finite() && r.is_finite() && *r > 0.0;
-    if let Some(c) = circle_of(s, h) {
-        return Some(c).filter(usable);
+    if let Some(c) = radial_of(s, h, Some(p)) {
+        return Some(c).filter(usable_radial_geometry);
     }
     let d = s.doc().ok()?;
     let EntityKind::Insert(ins) = &d.entity(h)?.kind else { return None };
@@ -173,7 +194,7 @@ pub(super) fn circle_at(s: &Session, p: Vec2) -> Option<(Vec2, f64)> {
             nearest = Some((dist, circle));
         }
     });
-    nearest.and_then(|(_, c)| c).filter(usable)
+    nearest.and_then(|(_, c)| c).filter(usable_radial_geometry)
 }
 
 /// The straight or curved piece of `h` picked at `p`: a line, an arc, or the polyline segment nearest `p`.
