@@ -157,9 +157,11 @@ fn position_linear_text(config: &DimConfig<'_>, state: &mut LinearDimState) -> b
     state.along_center = if state.text_outside {
         state.f2 + state.u * (2.0 * config.arrow_size.max(config.tick_size) + config.gap + state.half_extent)
     } else {
+        let arrow_space = if state.arrows_inside { (state.arrow_width + config.arrow_size).max(0.0) } else { 0.0 };
+        let inset = (arrow_space + config.gap + state.half_extent).min(state.measurement / 2.0);
         match state.just {
-            1 => state.f1 + state.u * (state.arrow_width + config.gap + state.half_extent + config.arrow_size),
-            2 => state.f2 - state.u * (state.arrow_width + config.gap + state.half_extent + config.arrow_size),
+            1 => state.f1 + state.u * inset,
+            2 => state.f2 - state.u * inset,
             _ => state.f1.mid(state.f2),
         }
     };

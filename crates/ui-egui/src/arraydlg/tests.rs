@@ -611,8 +611,11 @@ fn edit_window_shows_action_buttons_and_reset_stays_at_main() {
     h.run_steps(3);
     assert!(h.query_by_label("OK").is_some(), "the edit window shows OK");
     assert!(h.query_by_label("Cancel").is_none(), "the edit window has no Cancel");
+    // The command bar's own keyword buttons carry the same labels; count the window's on top of them.
+    let prompt_keywords = h.state().session.current_prompt().unwrap().keywords;
     for kw in ["Source", "Replace", "Base point", "Reset"] {
-        assert!(h.query_by_label(kw).is_some(), "the edit window shows the {kw} action button");
+        let in_bar = prompt_keywords.iter().filter(|k| k.as_str() == kw).count();
+        assert_eq!(h.query_all_by_label(kw).count(), in_bar + 1, "the edit window shows the {kw} action button");
     }
     h.get_by_label("Reset").click();
     h.run_steps(2);
@@ -844,9 +847,10 @@ fn edit_window_keeps_the_center_after_an_external_move() {
         app,
     );
     h.run_steps(3);
-    h.get_by_label("Items").click();
+    // The command bar may carry an "Items" keyword button too; the field is the spin button.
+    h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Items").click();
     h.run_steps(2);
-    h.get_by_label("Items").type_text("6");
+    h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Items").type_text("6");
     h.run_steps(3);
 
     let app = h.state();

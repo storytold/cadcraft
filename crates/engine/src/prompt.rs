@@ -131,6 +131,11 @@ pub struct Prompt {
     /// block's name is that block, not a keyword read from its Latin keys.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub takes_block: bool,
+    /// The point asked for is a displacement: a vector along the current UCS's axes, not a place
+    /// (the Displacement option of MOVE, COPY and STRETCH). A typed point is read as that vector
+    /// ([`crate::Session::parse_typed_displacement`]); a picked one is the world point it is.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub displacement: bool,
 }
 
 /// Parse `@distance<angle` (relative polar), returning `(distance, angle in radians)`. The
@@ -203,6 +208,11 @@ impl Prompt {
     /// Takes a block's name besides its keywords (the `takes_block` field).
     pub fn takes_block(mut self) -> Self {
         self.takes_block = true;
+        self
+    }
+    /// The point is a displacement vector (the `displacement` field).
+    pub fn displacement(mut self) -> Self {
+        self.displacement = true;
         self
     }
     pub fn kw(mut self, k: &[&str]) -> Self {

@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::corpus::{CorpusReport, FileReport, RouteReport};
+use super::corpus::{CorpusReport, FileReport, KEEP_FAILED_NOTE, RouteReport};
 use super::{Category, Tally};
 
 /// The baseline file format this build reads and writes.
@@ -82,7 +82,10 @@ pub struct Verdict {
 /// the panics of its reader and writer itself and reports them as these errors (or, when the
 /// process that ran them died, that its worker stopped). Most of the library's say "failed on
 /// this file"; the rest are listed as the pinned craft-dwg words them, each one an error it
-/// gives only for a panic.
+/// gives only for a panic. When the pinned craft-dwg moves, read the list again against its source.
+/// Not visible by text, so not caught here: the `catch_unwind` in `application_objects` that goes on
+/// with the next record without saying so, and a panic note of the proxy conversion that the
+/// library drops once it has kept six notes.
 const PANIC_MARKS: [&str; 8] = [
     "CRASH (panic)",
     "failed on this file",
@@ -94,9 +97,18 @@ const PANIC_MARKS: [&str; 8] = [
     "the DWG writer failed on this drawing",
 ];
 
+/// Panics reported as a note, not an error: the harness's own guard on a step that does not stop
+/// a run, and the DWG library's note for one proxy record whose conversion panicked (the record
+/// is left out and the rest of the file is read).
+const PANIC_NOTE_MARKS: [&str; 2] = ["CRASH (panic)", "application record conversion failed"];
+
 /// Whether a baseline's text is one a run reads back (not over [`MAX_BYTES`]).
 pub fn fits(text: &str) -> bool {
     text.len() as u64 <= MAX_BYTES
+}
+
+fn is_crash_note(n: &str) -> bool {
+    PANIC_NOTE_MARKS.iter().any(|m| n.contains(m))
 }
 
 fn is_crash(e: &Option<String>) -> bool {
@@ -178,13 +190,19 @@ fn crashes(f: &FileReport, v: &mut Verdict) {
     if is_crash(&f.open_error) {
         v.regressions.push(format!("{}: CADCraft panicked opening it", f.path));
     }
-    // The harness's own notes, from steps that do not stop a run: counting what was read, comparing it.
-    for n in f.open_notes.iter().filter(|n| n.contains(PANIC_MARKS[0])) {
+    // Notes, not errors: the harness's own, from steps that do not stop a run (counting what was read,
+    // comparing it), and the DWG library's for one record whose conversion panicked.
+    for n in f.open_notes.iter().filter(|n| is_crash_note(n)) {
         v.regressions.push(format!("{}: CADCraft panicked ({n})", f.path));
     }
     for r in &f.routes {
         if is_crash(&r.save_error) || is_crash(&r.reopen_error) {
             v.regressions.push(format!("{} ({}): CADCraft panicked", f.path, r.route));
+        }
+        // A note on a kept file that could not be written is the harness's, and its path may
+        // carry panic text: only the reader's notes on a reopen are looked at.
+        for n in r.reopen_notes.iter().filter(|n| !n.starts_with(KEEP_FAILED_NOTE) && is_crash_note(n)) {
+            v.regressions.push(format!("{} ({}): CADCraft panicked reopening it ({n})", f.path, r.route));
         }
     }
 }
