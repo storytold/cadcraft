@@ -723,8 +723,10 @@ fn line(l: &mut Line, c: &Call<'_>, used: &mut Used<'_>) {
     // A slope can't be scaled when its length is past the largest number, or so small that it is
     // stored rounded.
     let length = c.num("length").filter(|x| *x > 0.0 && *x < 1e15 && (rise == 0.0 || full.is_normal()));
+    // `d * x / full`, in the order that neither overflows nor drops a tiny `d` on the way.
+    let scaled = |d: f64, x: f64| if x >= 1.0 && (d * x).is_finite() { d * x / full } else { d / full * x };
     let (len, z) = match length {
-        Some(x) if rise != 0.0 => (run / full * x, l.a.z + rise / full * x),
+        Some(x) if rise != 0.0 => (scaled(run, x), l.a.z + scaled(rise, x)),
         _ => (length.unwrap_or(run), l.b.z),
     };
     let ang = c.num("angle").map(f64::to_radians).unwrap_or_else(|| a.angle_to(b));
@@ -1136,6 +1138,23 @@ mod tests {
             assert_eq!((&r["changed"], &r["ignored"]), (&json!(0), &json!(["length"])));
             let EntityKind::Line(l) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("not a line") };
             assert_eq!((l.a, l.b), (a, b));
+        }
+    }
+
+    #[test]
+    fn an_extreme_slope_is_kept_when_its_length_is_set() {
+        // The run and rise from the origin, the length set, and the run and rise after.
+        for (d, length, end) in
+            [([1e10, 5e-324], 1e14, [1e14, 4.9407e-320]), ([3e-300, 4e-300], 5e-10, [3e-10, 4e-10]), ([3e300, 4e300], 5e14, [3e14, 4e14])]
+        {
+            let mut s = Session::new();
+            let (a, b) = (cadcraft_geom::Vec3::new(0.0, 0.0, 0.0), cadcraft_geom::Vec3::new(d[0], 0.0, d[1]));
+            let h = s.add_entity(EntityKind::Line(Line { a, b })).unwrap();
+            s.execute("properties.set", &json!({ "handles": [h.hex()], "length": length })).unwrap();
+            let EntityKind::Line(l) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("not a line") };
+            // 5e-324 is stored as 4.9407e-324, and what comes of it to about four digits.
+            let near = |got: f64, want: f64| (got / want - 1.0).abs() < 1e-4;
+            assert!(near(l.b.x, end[0]) && near(l.b.z, end[1]), "{d:?} to {length}: {l:?}");
         }
     }
 
