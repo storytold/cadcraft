@@ -19,11 +19,8 @@ struct Sample {
 /// [`crate::fill::sample_within`]); past it segments are chords.
 fn segments(p: &LwPolyline, tol: f64, budget: &mut usize) -> Vec<Vec<Sample>> {
     let pl = Polyline { vertices: p.vertices.clone(), closed: p.closed };
-    let n = p.vertices.len();
     let mut out = Vec::new();
-    for (i, seg) in pl.segments().iter().enumerate() {
-        let v = p.vertices.get(i % n.max(1)).copied().unwrap_or_default();
-        let (w0, w1) = if p.const_width > 0.0 { (p.const_width, p.const_width) } else { (v.start_width, v.end_width) };
+    for (seg, (w0, w1)) in pl.segments().iter().zip(crate::fill::segment_widths(p)) {
         let mut pts = Vec::new();
         crate::fill::sample_within(seg, tol, budget, &mut pts);
         let m = pts.len();

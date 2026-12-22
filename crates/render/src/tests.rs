@@ -2916,6 +2916,28 @@ fn wide_polyline_zero_width_segment_keeps_a_dash_ending_at_the_wide_one() {
     }
 }
 
+/// #4280: a repeated vertex does not shift the widths of the segments after it: the last one, without
+/// width, still draws as a line, and only the wide ones have a band.
+#[test]
+fn wide_polyline_zero_width_segment_after_a_repeated_vertex_is_drawn() {
+    for lt in ["Continuous", "SHORTDASH"] {
+        let mut d = Drawing::new_imperial();
+        d.linetypes.push(cadcraft_doc::Linetype::simple("SHORTDASH", "", &[0.2, -0.1]));
+        let vertex = |(x, width): (f64, f64)| PolyVertex { start_width: width, end_width: width, ..PolyVertex::new(Vec2::new(x, 0.0)) };
+        let vertices = [(0.0, 0.5), (1.0, 0.0), (1.0, 0.5), (2.0, 0.0), (3.0, 0.0)].map(vertex).to_vec();
+        let p = cadcraft_doc::LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 0.0, plinegen: true };
+        let common = Common { linetype: lt.into(), ..Default::default() };
+        d.add(&Space::Model, common, EntityKind::LwPolyline(p)).unwrap();
+        let opts = Options { lineweights: true, ..screen(0.01, None) };
+        for l in plot_and_export_filled_and_outlined(&mut d, &opts) {
+            let thin = |p: &DPrim| p.kind == Kind::Polyline && l.points(p).iter().all(|q| q.x > 2.0 - 1e-9 && q.y.abs() < 1e-9);
+            assert!(l.prims.iter().any(thin), "{lt}: the segment without width");
+            let off_line = l.prims.iter().flat_map(|p| l.points(p)).filter(|q| q.y.abs() > 1e-9);
+            assert!(off_line.map(|q| q.x).fold(0.0, f64::max) < 2.0 + 1e-9, "{lt}: no band along it");
+        }
+    }
+}
+
 /// Each primitive stroked or filled on its own, as `render` did before it batched hairlines.
 fn render_one_by_one(list: &DisplayList, view: &View, o: &RasterOptions) -> tiny_skia::Pixmap {
     use tiny_skia::{FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
