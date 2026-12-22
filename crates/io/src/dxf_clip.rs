@@ -25,15 +25,35 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use cadcraft_doc::foreign::{Foreign, ForeignObject};
-use cadcraft_doc::{ClipBoundary, Drawing, EntityKind, Handle, MAX_CLIP_VERTICES, RawTag};
+use cadcraft_doc::{ClipBoundary, Drawing, EntityKind, HANDLE_LIMIT, Handle, MAX_CLIP_VERTICES, RawTag};
 use cadcraft_geom::{Mat3, Vec2};
 
 /// The filter's extension-dictionary entry of the reference app's inverted-clip record.
 const ROUNDTRIP_KEY: &str = "ACAD_XREC_ROUNDTRIP";
 const ROUNDTRIP: &str = "ACAD_INVERTEDCLIP_ROUNDTRIP";
 const COMPARE: &str = "ACAD_INVERTEDCLIP_ROUNDTRIP_COMPARE";
-/// Handles above this are not handed out (the DXF handle space is 64-bit, keep a margin).
-const MAX_HANDLE: u64 = 1 << 48;
+
+/// Free handles for the objects [`prepare`] adds. They only tell those objects apart until the
+/// raw-data writer gives every kept object its handle in the file, so none is too high to use:
+/// after the last one they go on in the reserved band above [`HANDLE_LIMIT`].
+struct Free {
+    next: u64,
+    used: HashSet<u64>,
+}
+
+impl Free {
+    fn take(&mut self) -> Handle {
+        while !self.used.insert(self.next) {
+            self.step();
+        }
+        let h = Handle(self.next);
+        self.step();
+        h
+    }
+    fn step(&mut self) {
+        self.next = self.next.checked_add(1).unwrap_or(HANDLE_LIMIT);
+    }
+}
 
 fn raw(code: i32, value: impl ToString) -> RawTag {
     RawTag { code, value: value.to_string() }
@@ -436,34 +456,30 @@ pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
     }
     let mut out = d.clone();
     let f = Arc::make_mut(&mut out.foreign);
-    let mut next = d.handseed.max(f.objects.iter().map(|o| o.handle.0).max().unwrap_or(0)).saturating_add(1);
-    fn fresh(next: &mut u64) -> Handle {
-        let h = Handle(*next);
-        *next = next.saturating_add(1);
-        h
-    }
+    let next = d.handseed.max(f.objects.iter().map(|o| o.handle.0).max().unwrap_or(0));
+    let used = f.objects.iter().map(|o| o.handle.0).chain(crate::dxf_write::entity_handles(d)).collect();
+    let mut free = Free { next, used };
     let mut idx = index(f);
     let mut gone = HashSet::new();
     for (insert, clip, to_world) in clips {
-        let Some(inverse) = to_world.inverse() else { continue };
-        if next.saturating_add(6) >= MAX_HANDLE {
-            break;
-        }
+        // A reference flattened by a zero scale has no inverse: its filter says the boundary in the
+        // block's own coordinates, which is what reading makes of any filter.
+        let (to_world, inverse) = to_world.inverse().map_or((Mat3::IDENTITY, Mat3::IDENTITY), |inverse| (to_world, inverse));
         // A filter kept from the file for this reference is replaced.
         forget(f, &idx, insert, &mut gone);
         let xd = match f.entities.get(&insert).and_then(|x| x.xdict).filter(|h| idx.contains_key(h) && !gone.contains(h)) {
             Some(h) => h,
             None => {
-                let h = fresh(&mut next);
+                let h = free.take();
                 idx.insert(h, f.objects.len());
                 f.objects.push(dictionary(h, insert));
                 f.entities.entry(insert).or_default().xdict = Some(h);
                 h
             }
         };
-        let (fd, sf) = (fresh(&mut next), fresh(&mut next));
+        let (fd, sf) = (free.take(), free.take());
         // An inverted clip's filter has an extension dictionary and the record in it.
-        let marks = clip.inverted.then(|| (fresh(&mut next), fresh(&mut next)));
+        let marks = clip.inverted.then(|| (free.take(), free.take()));
         if let Some(o) = idx.get(&xd).copied().and_then(|i| f.objects.get_mut(i)) {
             o.tags.extend([raw(3, "ACAD_FILTER"), raw(360, fd.hex())]);
         }
@@ -485,7 +501,7 @@ pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
     }
     f.objects.retain(|o| !gone.contains(&o.handle));
     // The writer hands out handles of its own from the seed on: start it past these.
-    out.handseed = out.handseed.max(next);
+    out.handseed = out.handseed.max(free.next);
     Some(out)
 }
 
@@ -835,6 +851,37 @@ mod tests {
         let to_world = Mat3::scale(-2.0, 3.0);
         let (_, pts) = filter_geometry(&poly, &to_world);
         assert_eq!(pts, vec![Vec2::new(-6.0, 7.5), Vec2::new(2.0, 7.5), Vec2::new(-2.0, -3.0)]);
+    }
+
+    /// Every clip is in the saved file: a seed near the top of the handle range and a reference
+    /// scaled flat used to drop it without a word (#4452).
+    #[test]
+    fn a_clip_is_saved_whatever_the_seed_and_the_scale() {
+        for (seed, x_scale) in [(1 << 49, 2.0), (u64::MAX - 2, 2.0), (u64::MAX, 2.0), (0x100, 0.0)] {
+            let mut d = Drawing::new_metric();
+            d.blocks.insert("B".into(), Arc::new(cadcraft_doc::Block::new("B")));
+            let corners = vec![Vec2::new(-1.0, 0.5), Vec2::new(3.0, 2.5)];
+            let clips = [false, true].map(|inverted| ClipBoundary { inverted, ..ClipBoundary::new(corners.clone()) });
+            for clip in clips.clone() {
+                let ins = cadcraft_doc::Insert {
+                    block: "B".into(),
+                    insert: cadcraft_geom::Vec3::new(10.0, 20.0, 0.0),
+                    scale: cadcraft_geom::Vec3::new(x_scale, 3.0, 1.0),
+                    clip: Some(clip),
+                    ..Default::default()
+                };
+                d.add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), EntityKind::Insert(ins)).unwrap();
+            }
+            d.handseed = d.handseed.max(seed);
+            let back = crate::read_dxf(crate::write_dxf(&d).as_bytes()).unwrap();
+            let read: Vec<ClipBoundary> =
+                back.model.iter().filter_map(|e| if let EntityKind::Insert(i) = &e.kind { i.clip.clone() } else { None }).collect();
+            assert_eq!(read.len(), clips.len(), "seed {seed:x}, scale {x_scale}");
+            for (got, want) in read.iter().zip(&clips) {
+                assert_eq!((got.inverted, got.points.len()), (want.inverted, want.points.len()));
+                assert!(got.points.iter().zip(&want.points).all(|(a, b)| (*a - *b).len() < 1e-9), "{got:?}");
+            }
+        }
     }
 
     #[test]
