@@ -47,6 +47,18 @@ fn rename_only_repoints_references_to_the_selected_definition() {
 }
 
 #[test]
+fn rename_at_the_prompts_refuses_the_other_spelling() {
+    let mut s = siblings();
+    let before = s.doc().unwrap().blocks.clone();
+    for answer in ["-rename", "block", "tag", "TAG"] {
+        s.cmdline(answer).unwrap();
+    }
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert!(s.log.iter().any(|m| m.contains("already exists")), "{:?}", s.log);
+    assert!(["TAG", "tag"].iter().all(|n| Arc::ptr_eq(&s.doc().unwrap().blocks[*n], &before[*n])));
+}
+
+#[test]
 fn replacing_one_spelling_does_not_change_the_other_insert() {
     let mut s = siblings();
     s.doc_mut().unwrap().blocks.insert("Suite".into(), Arc::new(Block::new("Suite")));
