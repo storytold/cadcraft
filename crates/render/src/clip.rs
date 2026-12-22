@@ -408,18 +408,6 @@ pub struct PolyClip {
     tris: Vec<([Vec2; 3], Bounds2)>,
     /// Whether `tris` cover the whole region: false when they stopped at the fill cap (#3636).
     tris_whole: bool,
-    /// Whether the outline has no repeated vertex, so the even-odd region is one simple loop and
-    /// cannot hold an enclosed hole. A polygon with holes joins them by a retraced bridge, which
-    /// repeats vertices; until checked against the triangle, its whole-triangle fast path is not
-    /// sound for such an outline.
-    simple: bool,
-}
-
-/// Whether every outline vertex is distinct (after `clean_polygon`'s normalization). A simple
-/// polygon has no enclosed hole; a bridge to a hole repeats its entry vertices.
-fn simple_outline(poly: &[Vec2]) -> bool {
-    let mut seen = std::collections::HashSet::with_capacity(poly.len());
-    poly.iter().all(|p| seen.insert(((p.x + 0.0).to_bits(), (p.y + 0.0).to_bits())))
 }
 
 /// Whether `p` lies strictly inside the non-degenerate triangle `t` (not on an edge).
@@ -452,8 +440,7 @@ impl PolyClip {
         let band_h = bounds.height() / BANDS as f64;
         let mut bands: Vec<Vec<u32>> = vec![Vec::new(); BANDS];
         let n = poly.len();
-        let simple = simple_outline(&poly);
-        let mut clip = PolyClip { poly: Vec::new(), bounds, bands: Vec::new(), band_h, tris: Vec::new(), tris_whole: true, simple };
+        let mut clip = PolyClip { poly: Vec::new(), bounds, bands: Vec::new(), band_h, tris: Vec::new(), tris_whole: true };
         for i in 0..n {
             let (Some(a), Some(b)) = (poly.get(i), poly.get((i + 1) % n)) else { continue };
             let (lo, hi) = (clip.band(a.y.min(b.y)), clip.band(a.y.max(b.y)));
@@ -686,6 +673,12 @@ impl PolyClip {
                     }
                 }
             }
+            if inside {
+                if !budget.spend(self.poly.len()) {
+                    return None;
+                }
+                inside = !self.poly.iter().any(|p| strictly_in_triangle(*p, t));
+            }
             if !inside {
                 if !budget.keep(out.len().saturating_add(3), 3) {
                     return None;
@@ -898,11 +891,12 @@ impl PolyClip {
             if !tb.intersects(&self.bounds) {
                 continue;
             }
-            // Wholly inside: no outline edge crosses it, and an outline with a hole has no
-            // boundary vertex strictly inside the triangle either.
+            // Wholly inside: no outline edge crosses it, and no boundary vertex lies strictly
+            // inside the triangle. Vertices alone do not prove the outline simple (a bridge can
+            // join two distinct points on an edge), so this check runs for every outline.
             if t.iter().all(|p| self.contains(*p))
                 && (0..3).all(|i| self.crossings(t[i], t[(i + 1) % 3]).is_empty())
-                && (self.simple || !self.poly.iter().any(|p| strictly_in_triangle(*p, t)))
+                && !self.poly.iter().any(|p| strictly_in_triangle(*p, t))
             {
                 if !push_triangle(&mut out, *t, max) {
                     return (out, false);
@@ -959,7 +953,7 @@ impl PolyClip {
                 }
                 uncut = self.crossings_bounded(t[i], t[(i + 1) % 3], budget)?.is_empty();
             }
-            if uncut && !self.simple {
+            if uncut {
                 if !budget.spend(self.poly.len()) {
                     return None;
                 }
@@ -1047,7 +1041,9 @@ impl PolyClip {
     pub fn clip_triangles_outside_within(&self, tris: &[Vec2], max: usize) -> (Vec<Vec2>, bool) {
         let mut out = Vec::new();
         for t in tris.as_chunks::<3>().0 {
-            let inside = t.iter().all(|p| self.contains(*p)) && (0..3).all(|i| self.crossings(t[i], t[(i + 1) % 3]).is_empty());
+            let inside = t.iter().all(|p| self.contains(*p))
+                && (0..3).all(|i| self.crossings(t[i], t[(i + 1) % 3]).is_empty())
+                && !self.poly.iter().any(|p| strictly_in_triangle(*p, t));
             if !inside && !push_triangle(&mut out, *t, max) {
                 return (out, false);
             }
@@ -1323,6 +1319,57 @@ mod tests {
         assert_eq!(square.clip_triangles(&tri), tri.to_vec());
         let mut budget = WorkBudget::new(1_000_000, 3072);
         assert_eq!(square.clip_triangles_bounded(&tri, &mut budget).expect("a simple inside triangle finishes"), tri.to_vec());
+    }
+
+    /// A bridge can enter and leave an enclosed hole at distinct vertices on the same edge, so
+    /// distinct vertices do not prove a simple outline. No whole-triangle shortcut may cover the
+    /// hole, in either clipping direction or either bounded/unbounded path.
+    #[test]
+    fn a_triangle_over_a_distinct_vertex_mask_hole_is_not_kept_whole() {
+        let mask = [
+            Vec2::new(-2.0, -2.0),
+            Vec2::new(12.0, -2.0),
+            Vec2::new(12.0, 12.0),
+            Vec2::new(8.0, 8.0),
+            Vec2::new(8.0, 7.0),
+            Vec2::new(7.0, 7.0),
+            Vec2::new(7.0, 8.0),
+            Vec2::new(8.5, 8.5),
+            Vec2::new(13.0, 13.0),
+            Vec2::new(-2.0, 13.0),
+        ];
+        assert_eq!(
+            mask.iter().map(|p| (p.x.to_bits(), p.y.to_bits())).collect::<std::collections::HashSet<_>>().len(),
+            mask.len(),
+            "the fixture has distinct vertices"
+        );
+        let c = PolyClip::new(&mask).expect("the mask has area");
+        let tri = [Vec2::new(0.0, 10.0), Vec2::new(10.0, 10.0), Vec2::new(10.0, 0.0)];
+        let hole = Vec2::new(7.5, 7.5);
+        assert!(!c.contains(hole), "the hole is not painted");
+        let covers = |tris: &[Vec2]| tris.as_chunks::<3>().0.iter().any(|t| cadcraft_geom::point_in_polygon(&[t[0], t[1], t[2]], hole));
+        let unbounded = c.clip_triangles(&tri);
+        assert!(!unbounded.is_empty() && !covers(&unbounded), "the clipped triangle must not cover the hole: {unbounded:?}");
+        let mut budget = WorkBudget::new(1_000_000, 3072);
+        let bounded = c.clip_triangles_bounded(&tri, &mut budget).expect("the generous budget finishes");
+        assert!(!covers(&bounded), "the bounded clip must not cover the hole either: {bounded:?}");
+        assert_eq!(bounded, unbounded, "bounded and ordinary clips agree");
+        // The inverted clip keeps a triangle that covers part of the hole outside the region.
+        assert!(!c.clip_triangles_outside(&tri).is_empty(), "an inside-looking triangle over the hole is not wholly inside");
+        let mut budget = WorkBudget::new(1_000_000, 3072);
+        let outside = c.clip_triangles_outside_bounded(&tri, &mut budget).expect("the inverted bounded clip finishes");
+        assert!(!outside.is_empty(), "the bounded inverted clip keeps the triangle");
+        let image = crate::DImage {
+            raster: std::sync::Arc::new(cadcraft_doc::Raster::new(10, 10, vec![255; 400]).unwrap()),
+            origin: Vec2::new(0.0, 10.0),
+            right: Vec2::new(1.0, 0.0),
+            down: Vec2::new(0.0, -1.0),
+            clips: vec![mask.to_vec()],
+            fade: 0,
+        };
+        let mut budget = WorkBudget::new(1_000_000, 3072);
+        let image_tris = image_triangles_bounded(&image, &mut budget).expect("the image clip finishes");
+        assert!(!covers(&image_tris), "the image's own clip must not cover its hole: {image_tris:?}");
     }
 
     #[test]
