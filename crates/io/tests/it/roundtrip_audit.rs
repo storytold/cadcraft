@@ -767,6 +767,179 @@ fn foreign_xdata_on_entities_tables_and_blocks_is_kept() {
     }
 }
 
+/// An xdata handle (1005) to an object the file no longer has (erased since) is data to the
+/// application that wrote it: it is saved as read, like one to an object that is there and the
+/// null handle (#4177).
+#[test]
+fn an_xdata_handle_to_no_object_is_saved_as_read() {
+    let src = dxf("
+        0 SECTION
+        2 HEADER
+        9 $ACADVER
+        1 AC1018
+        9 $HANDSEED
+        5 80000
+        0 ENDSEC
+        0 SECTION
+        2 ENTITIES
+        0 LINE
+        5 2A
+        100 AcDbEntity
+        8 0
+        100 AcDbLine
+        10 0
+        20 0
+        30 0
+        11 10
+        21 0
+        31 0
+        1001 APP
+        1005 7FFF0
+        1005 2A
+        1005 0
+        0 ENDSEC
+        0 EOF
+    ");
+    let d = read_dxf(src.as_bytes()).expect("read");
+    let read: Vec<(i32, String)> = ["7FFF0", "2A", "0"].iter().map(|h| (1005, h.to_string())).collect();
+    for version in [Version::R2004, Version::R2013, Version::R2018] {
+        let bytes = write_with(&d, "x.dxf", &SaveOptions { version: Some(version), binary: false }).expect("save");
+        let o = Out::new(std::str::from_utf8(&bytes).expect("UTF-8"));
+        assert_eq!(xdata(o.handle("2A").expect("line").1, "APP"), read, "{version:?}");
+    }
+}
+
+/// An xdata handle saved as read is one the reopened drawing never gives out: reopening a file
+/// CADCraft wrote starts numbering at its own seed, below the records it numbered above it, so a
+/// handle kept between the two would go to the next new object (#4177).
+#[test]
+fn an_xdata_handle_saved_as_read_is_not_given_to_a_new_object_after_reopening() {
+    use cadcraft_doc::{Common, Space};
+    use cadcraft_geom::Vec3;
+    // Every handle from the source's seed up past the records the save numbers above it.
+    let held: Vec<u64> = (0x100..0x600).collect();
+    let xd: String = held.iter().map(|h| format!("1005 {h:X}\n")).collect();
+    let src = dxf(&format!(
+        "
+        0 SECTION
+        2 HEADER
+        9 $ACADVER
+        1 AC1018
+        9 $HANDSEED
+        5 100
+        0 ENDSEC
+        0 SECTION
+        2 ENTITIES
+        0 LINE
+        5 2A
+        100 AcDbEntity
+        8 0
+        100 AcDbLine
+        10 0
+        20 0
+        30 0
+        11 10
+        21 0
+        31 0
+        1001 APP
+        {xd}
+        0 ENDSEC
+        0 EOF
+    "
+    ));
+    let d = read_dxf(src.as_bytes()).expect("read");
+    let saved = write_dxf(&d);
+    let o = Out::new(&saved);
+    let kept: std::collections::HashSet<u64> =
+        xdata(o.handle("2A").expect("line").1, "APP").into_iter().filter_map(|(_, v)| u64::from_str_radix(&v, 16).ok()).filter(|&h| h != 0).collect();
+    let top = held.iter().copied().max().unwrap_or(0);
+    let mut d = read_dxf(saved.as_bytes()).expect("reopen");
+    let line = || EntityKind::Line(cadcraft_doc::Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) });
+    while d.next_handle().0 <= top {
+        let h = d.add(&Space::Model, Common::default(), line()).expect("add");
+        assert!(!kept.contains(&h.0), "{:X} is saved as an xdata handle and given to a new line", h.0);
+    }
+}
+
+/// An entity numbered while a file CADCraft wrote is reopened (here one whose handle another
+/// block's entity has, as BSAVEAS leaves them) starts at the saved seed too, so it never takes a
+/// handle the file keeps as xdata (#4177).
+#[test]
+fn an_entity_renumbered_on_reopening_does_not_take_a_kept_xdata_handle() {
+    let src = dxf("
+        0 SECTION
+        2 HEADER
+        9 $ACADVER
+        1 AC1018
+        9 $HANDSEED
+        5 100
+        0 ENDSEC
+        0 SECTION
+        2 BLOCKS
+        0 BLOCK
+        5 1F
+        100 AcDbEntity
+        8 0
+        100 AcDbBlockBegin
+        2 A
+        70 0
+        10 0
+        20 0
+        30 0
+        3 A
+        0 CIRCLE
+        5 20
+        100 AcDbEntity
+        8 0
+        100 AcDbCircle
+        10 0
+        20 0
+        30 0
+        40 1
+        0 ENDBLK
+        5 21
+        100 AcDbEntity
+        8 0
+        100 AcDbBlockEnd
+        0 ENDSEC
+        0 SECTION
+        2 ENTITIES
+        0 LINE
+        5 2A
+        100 AcDbEntity
+        8 0
+        100 AcDbLine
+        10 0
+        20 0
+        30 0
+        11 10
+        21 0
+        31 0
+        1001 APP
+        1005 2B
+        1005 2C
+        1005 FF
+        1005 100
+        0 ENDSEC
+        0 EOF
+    ");
+    let mut d = read_dxf(src.as_bytes()).expect("read");
+    let mut copy = (**d.blocks.by_name("A").expect("block A")).clone();
+    copy.name = "B".into();
+    d.blocks.insert("B".into(), std::sync::Arc::new(copy));
+    let saved = write_dxf(&d);
+    let o = Out::new(&saved);
+    let kept: Vec<u64> =
+        xdata(o.handle("2A").expect("line").1, "APP").into_iter().filter_map(|(_, v)| u64::from_str_radix(&v, 16).ok()).filter(|&h| h != 0).collect();
+    assert!(kept.contains(&0x100), "the test needs 100 kept: {kept:X?}");
+    let d = read_dxf(saved.as_bytes()).expect("reopen");
+    for name in ["A", "B"] {
+        for e in d.blocks.by_name(name).expect("block").entities.iter() {
+            assert!(!kept.contains(&e.handle.0), "block {name}'s entity took {:X}, kept as an xdata handle", e.handle.0);
+        }
+    }
+}
+
 #[test]
 fn extension_dictionaries_on_entities_and_table_records_are_kept() {
     let (_, a, b) = saves(&fixture());

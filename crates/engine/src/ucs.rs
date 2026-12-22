@@ -244,6 +244,30 @@ impl Session {
         crate::prompt::parse_point_in(text, last, &self.angle_settings(), &self.input_ucs())
     }
 
+    /// A typed displacement as the user means it: a vector along the current UCS's axes (`*` for
+    /// world axes), whatever the UCS origin; `@` forms are the same vector. A world vector.
+    pub fn parse_typed_displacement(&self, text: &str) -> Option<Vec2> {
+        // `@`, `*@` and `@*` name the last point, not a vector.
+        let t = text.trim().trim_start_matches('*').trim_start();
+        if t.strip_prefix('@').is_some_and(|b| b.trim().trim_start_matches('*').trim().is_empty()) {
+            return None;
+        }
+        let at_origin = self.input_ucs().with_origin(Vec3::ZERO);
+        crate::prompt::parse_point_in(text, Vec2::ZERO, &self.angle_settings(), &at_origin)
+    }
+
+    /// The first point of a command, taken as the displacement (Enter at the second point
+    /// prompt of MOVE, COPY, STRETCH, NCOPY), as a world vector. When the user typed that point,
+    /// the numbers typed are the vector ([`Session::parse_typed_displacement`]); a point that was
+    /// picked (or any other) is used as the world point it is, as before. Typed and picked points
+    /// are told apart by the last point entered, which is the first point when Enter follows it.
+    pub fn first_point_as_displacement(&self, p: Vec2) -> Vec2 {
+        match self.last_point_vec {
+            Some((place, v)) if place.near(p, 1e-9) => v,
+            _ => p,
+        }
+    }
+
     /// [`Session::parse_typed_point`] keeping Z ([`crate::prompt::parse_point3_in`]).
     pub fn parse_typed_point3(&self, text: &str, last: Vec3) -> Option<Vec3> {
         crate::prompt::parse_point3_in(text, last, &self.angle_settings(), &self.input_ucs())

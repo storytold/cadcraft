@@ -126,19 +126,21 @@ fn many_attributes_are_written_without_comparing_every_pair_with_the_definitions
         blk.entities.push(Entity::new(Handle(h), EntityKind::AttDef(attrib(&tag('D', i), 0.0, AttribProps::default()))));
     }
     d.blocks.insert(blk.name.clone(), Arc::new(blk));
+    // The attributes carry a layer of their own, so the extents the writer takes need no lookup of
+    // a definition's layer: each count below is the writer's own matching.
+    let own_layer = AttribProps { layer: Some("0".into()), ..Default::default() };
     let ins = Insert {
         block: "TAGS".into(),
         insert: Vec3::ZERO,
         scale: Vec3::new(1.0, 1.0, 1.0),
         rotation: 0.0,
-        attribs: (0..N).map(|i| attrib(&tag('A', i), 0.0, AttribProps::default())).collect(),
+        attribs: (0..N).map(|i| attrib(&tag('A', i), 0.0, own_layer.clone())).collect(),
         cols: 1,
         rows: 1,
         col_spacing: 0.0,
         row_spacing: 0.0,
         clip: None,
     };
-    d.add(&Space::Model, Common::default(), EntityKind::Insert(ins.clone())).expect("add");
     let m = MLeader {
         leaders: vec![vec![Vec3::ZERO]],
         landing: Vec3::new(10.0, 0.0, 0.0),
@@ -147,15 +149,27 @@ fn many_attributes_are_written_without_comparing_every_pair_with_the_definitions
         style: "Standard".into(),
         arrow_size: 1.0,
         spline: false,
-        block: Some(ins),
+        block: Some(ins.clone()),
     };
-    d.add(&Space::Model, Common::default(), EntityKind::MLeader(m)).expect("add");
     // A version with native multileaders: R2000 writes one as a leader and a block reference.
     let opts = cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2007), binary: false };
-    let t = std::time::Instant::now();
-    let dxf = String::from_utf8(cadcraft_io::write_with(&d, "x.dxf", &opts).expect("write")).expect("text");
-    assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
-    assert!(dxf.contains("MULTILEADER") && dxf.contains("ATTRIB"));
+    // The reference and the multileader each look for the attributes' definitions in code of their
+    // own, so each is written alone and counted alone: a scan in one would hide behind the other's
+    // indexed lookups in a combined count.
+    for (name, kind, written) in [("reference", EntityKind::Insert(ins), "ATTRIB"), ("multileader", EntityKind::MLeader(m), "MULTILEADER")] {
+        let mut d = d.clone();
+        d.add(&Space::Model, Common::default(), kind).expect("add");
+        // Count the tag comparisons between the two sets rather than timing the write: a scan
+        // compares every pair (N x N), the ordered lookup about log N per attribute, and none
+        // means the matching was bypassed.
+        let (dxf, cross_probes) = cadcraft_doc::TagKey::with_cross_probes(150, || cadcraft_io::write_with(&d, "x.dxf", &opts).expect("write"));
+        let probes = cross_probes[0] + cross_probes[1];
+        assert!((N..N * N / 8).contains(&probes), "{name}: expected indexed cross-set work, got {cross_probes:?}");
+        // Building the index once costs about N log N comparisons within a set; rebuilding it for
+        // each item costs N times that.
+        assert!(cross_probes[2] < N * N / 8, "{name}: expected the index to be built once, got {cross_probes:?}");
+        assert!(String::from_utf8(dxf).expect("text").contains(written), "{name}: {written} written");
+    }
 }
 
 #[test]
@@ -205,6 +219,28 @@ fn attribute_on_layer_zero_stays_on_layer_zero() {
         let back = cadcraft_io::read(&saved, name).expect("reopen");
         assert_eq!(layers_and_colors(&back), read, "{name}: attribute layers or colours changed");
     }
+}
+
+/// #4181: an ATTRIB with no colour, linetype or lineweight groups is ByLayer, also where its
+/// definition is red, dashed and 0.50 mm; it is drawn ByLayer and saved without those groups.
+#[test]
+fn attribute_without_properties_of_its_own_is_bylayer_not_its_definitions() {
+    let dxf = "0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLTYPE\n70\n1\n0\nLTYPE\n2\nDASHED\n70\n0\n3\n\n72\n65\n73\n2\n40\n0.75\n49\n0.5\n49\n-0.25\n0\nENDTAB\n0\nENDSEC\n\
+0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nBLK\n70\n2\n10\n0\n20\n0\n30\n0\n3\nBLK\n\
+0\nATTDEF\n8\n0\n6\nDASHED\n62\n1\n370\n50\n10\n0\n20\n1\n30\n0\n40\n1\n1\nx\n3\n\n2\nT1\n70\n0\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n0\nINSERT\n8\n0\n66\n1\n2\nBLK\n10\n0\n20\n0\n30\n0\n\
+0\nATTRIB\n8\n0\n10\n0\n20\n1\n30\n0\n40\n1\n1\nv\n2\nT1\n70\n0\n0\nSEQEND\n8\n0\n0\nENDSEC\n0\nEOF\n";
+    let drawn = |d: &Drawing| {
+        let def = d.blocks.get("BLK").expect("block").entities.iter().next().expect("attdef").common.clone();
+        let EntityKind::Insert(i) = &d.model.iter().next().expect("insert").kind else { panic!("not an insert") };
+        let c = i.attribs.first().expect("attrib").props.over(&def);
+        (c.color, c.linetype.to_ascii_uppercase(), c.lineweight)
+    };
+    let bylayer = (Color::ByLayer, "BYLAYER".to_string(), Lineweight::ByLayer);
+    let d = read_dxf(dxf.as_bytes()).expect("read");
+    assert_eq!(drawn(&d), bylayer, "as read");
+    let saved = write_dxf(&d);
+    assert_eq!(drawn(&read_dxf(saved.as_bytes()).expect("reopen")), bylayer, "after a save");
 }
 
 /// A drawing with one INSERT on layer A in the model, whose block has an ATTDEF on layer C, and
