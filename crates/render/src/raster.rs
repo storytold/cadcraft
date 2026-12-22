@@ -4,7 +4,7 @@ use cadcraft_color::Rgb;
 use cadcraft_geom::{Bounds2, Vec2};
 use tiny_skia::{FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
-use crate::{DImage, DisplayList, Kind};
+use crate::{DImage, DisplayList, ImageTone, Kind};
 
 /// A 2D view: world point at the image centre and pixels per drawing unit.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -312,10 +312,10 @@ fn image(pm: &mut Pixmap, img: &DImage, view: &View, alpha: u8, antialias: bool)
     let Ok(mask) = clip_mask(pm, img, view, antialias) else { return };
     // tiny-skia wants premultiplied pixels; opaque ones already are.
     let owned;
-    let pixels = if r.opaque() {
+    let pixels = if r.opaque() && img.tone == ImageTone::default() {
         tiny_skia::PixmapRef::from_bytes(r.rgba(), r.width(), r.height())
     } else {
-        owned = premultiplied(r);
+        owned = premultiplied(r, img.tone);
         owned.as_ref().map(Pixmap::as_ref)
     };
     let Some(pixels) = pixels else { return };
@@ -385,10 +385,11 @@ fn outline_path(outline: &[Vec2], view: &View) -> Option<tiny_skia::Path> {
 }
 
 /// The pixels of `r` with each colour multiplied by its alpha.
-fn premultiplied(r: &cadcraft_doc::Raster) -> Option<Pixmap> {
+fn premultiplied(r: &cadcraft_doc::Raster, tone: ImageTone) -> Option<Pixmap> {
+    let lut = tone.lookup();
     let mut data = Vec::with_capacity(r.rgba().len());
     for [red, green, blue, a] in r.rgba().as_chunks::<4>().0 {
-        let m = |c: &u8| ((u16::from(*c) * u16::from(*a) + 127) / 255) as u8;
+        let m = |c: &u8| ((u16::from(lut[usize::from(*c)]) * u16::from(*a) + 127) / 255) as u8;
         data.extend_from_slice(&[m(red), m(green), m(blue), *a]);
     }
     Pixmap::from_vec(data, tiny_skia::IntSize::from_wh(r.width(), r.height())?)

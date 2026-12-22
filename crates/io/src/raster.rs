@@ -55,8 +55,9 @@ pub fn decode(bytes: &[u8]) -> Result<Raster> {
     if image.dimensions() != (width, height) {
         return Err(bad("decoded image size does not match its header"));
     }
+    let dpi = image.meta.dpi.map(|(x, y)| [f64::from(x), f64::from(y)]);
     let rgba = if image.layout() == ChannelLayout::Rgba && image.sample_type() == SampleType::U8 { image.into_data() } else { image.to_rgba8() };
-    Raster::new(width, height, rgba).ok_or_else(|| bad("the image is empty"))
+    Raster::new(width, height, rgba).map(|r| r.with_dpi(dpi)).ok_or_else(|| bad("the image is empty"))
 }
 
 /// `raster` as a PNG file, encoded in rows to avoid a full extra image copy.

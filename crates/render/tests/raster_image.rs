@@ -611,3 +611,25 @@ fn a_drawing_without_the_setting_shows_the_frame() {
         }
     }
 }
+
+#[test]
+fn image_tone_changes_only_the_placement_colours_and_keeps_pixel_alpha() {
+    let neutral = image();
+    let mut d = drawing(neutral.clone(), false);
+    let source = Arc::new(Raster::new(2, 2, [[80, 90, 100, 255], [170, 180, 190, 255], [80, 90, 100, 128], [170, 180, 190, 0]].concat()).unwrap());
+    d.rasters.insert("map.png", source.clone());
+    let unchanged = quarters(&d);
+    let mut bright = drawing(Image { brightness: 75, ..neutral.clone() }, false);
+    bright.rasters.insert("map.png", source.clone());
+    let adjusted = quarters(&bright);
+    assert!(adjusted[0][0] > unchanged[0][0]);
+    assert!(adjusted[2][0] > unchanged[2][0]);
+    assert_eq!(adjusted[3], unchanged[3], "transparent source pixels stay transparent");
+    let mut contrast = drawing(Image { contrast: 0, ..neutral }, false);
+    contrast.rasters.insert("map.png", source.clone());
+    let flat = quarters(&contrast);
+    assert!(flat[0][0].abs_diff(flat[1][0]) < unchanged[0][0].abs_diff(unchanged[1][0]));
+    let built = build(&bright, &Space::Model, &Options::default());
+    assert!(Arc::ptr_eq(&built.images[0].raster, &source));
+    assert_eq!(source.pixel(0, 0), Some([80, 90, 100, 255]));
+}

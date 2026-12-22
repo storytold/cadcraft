@@ -471,6 +471,7 @@ impl<'a> Builder<'a> {
         // stretched over the same rectangle.
         let img = DImage {
             raster: raster.clone(),
+            tone: ImageTone { brightness: i.brightness.min(100), contrast: i.contrast.min(100) },
             origin: top_left,
             right: right * (i.size.x / f64::from(raster.width())),
             down: down * (i.size.y / f64::from(raster.height())),
@@ -795,7 +796,7 @@ mod viewports;
 
 pub use dim_block::dim_block_entities;
 pub use dim_draw::{dim_text, dimension_in, dimension_in_space};
-pub use display::{DImage, DPrim, DisplayList, Kind, MAX_TRANSPARENCY, NO_LAYER, PlotText, VIEWPORT_CONTENT, alpha};
+pub use display::{DImage, DPrim, DisplayList, ImageTone, Kind, MAX_TRANSPARENCY, NO_LAYER, PlotText, VIEWPORT_CONTENT, alpha};
 pub use pipeline::{Options, build, build_entities, build_entities_in_viewport, build_plot, build_straight_entities_in_viewport};
 use props::{default_lineweight, resolve_common};
 use text_entity::text_style;

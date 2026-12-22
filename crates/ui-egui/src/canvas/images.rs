@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use cadcraft_doc::Raster;
 use cadcraft_geom::{Bounds2, Vec2};
-use cadcraft_render::{DImage, DisplayList, Kind};
+use cadcraft_render::{DImage, DisplayList, ImageTone, Kind};
 use egui::{Color32, Mesh, Rect, Shape, TextureHandle, TextureOptions, epaint::Vertex, pos2};
 
 use super::Xf;
@@ -32,8 +32,8 @@ struct Level {
     height: usize,
     /// Its pixels; empty for the first level, which is the raster's own.
     rgba: Vec<u8>,
-    /// Tiles uploaded so far, by column and row.
-    tiles: HashMap<(usize, usize), TextureHandle>,
+    /// Tiles uploaded so far, by column, row and placement tone.
+    tiles: HashMap<(usize, usize, ImageTone), TextureHandle>,
 }
 
 /// The pyramid of one image; it goes when its pixels do.
@@ -103,8 +103,8 @@ impl Pyramid {
 }
 
 /// The texture of tile (`col`, `row`), `side` pixels on a side at most, of level `l`.
-fn tile(ctx: &egui::Context, l: &mut Level, raster: &Raster, side: usize, col: usize, row: usize) -> Option<TextureHandle> {
-    if let Some(t) = l.tiles.get(&(col, row)) {
+fn tile(ctx: &egui::Context, l: &mut Level, raster: &Raster, side: usize, col: usize, row: usize, tone: ImageTone) -> Option<TextureHandle> {
+    if let Some(t) = l.tiles.get(&(col, row, tone)) {
         return Some(t.clone());
     }
     let rgba = if l.rgba.is_empty() { raster.rgba() } else { &l.rgba };
@@ -115,10 +115,11 @@ fn tile(ctx: &egui::Context, l: &mut Level, raster: &Raster, side: usize, col: u
         let start = r.checked_mul(l.width)?.checked_add(x)?.checked_mul(4)?;
         bytes.extend_from_slice(rgba.get(start..start.checked_add(w.checked_mul(4)?)?)?);
     }
-    let name = format!("raster-{:x}-{}x{}-{col}-{row}", std::ptr::from_ref(raster) as usize, l.width, l.height);
+    tone.apply_rgba(&mut bytes);
+    let name = format!("raster-{:x}-{}x{}-{col}-{row}-{}-{}", std::ptr::from_ref(raster) as usize, l.width, l.height, tone.brightness, tone.contrast);
     let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &bytes);
     let texture = ctx.load_texture(name, image, TextureOptions::LINEAR);
-    l.tiles.insert((col, row), texture.clone());
+    l.tiles.insert((col, row, tone), texture.clone());
     Some(texture)
 }
 
@@ -240,10 +241,10 @@ fn draw_one(p: &egui::Painter, xf: &Xf, img: &DImage, alpha: u8) {
             if mesh.indices.is_empty() {
                 continue;
             }
-            let Some(texture) = tile(ctx, level, raster, side, col, row) else { continue };
+            let Some(texture) = tile(ctx, level, raster, side, col, row, img.tone) else { continue };
             mesh.texture_id = texture.id();
             p.with_clip_rect(cut.rect).add(Shape::mesh(mesh));
-            drawn.push((col, row));
+            drawn.push((col, row, img.tone));
         }
     }
     if pyramid.texels() > MAX_UPLOADED_TEXELS {
@@ -364,7 +365,15 @@ mod tests {
 
     #[test]
     fn the_level_follows_the_zoom() {
-        let img = |px: f64| DImage { raster: raster(1, 1), origin: v(0.0, 0.0), right: v(px, 0.0), down: v(0.0, -px), clips: Vec::new(), fade: 0 };
+        let img = |px: f64| DImage {
+            raster: raster(1, 1),
+            tone: ImageTone::default(),
+            origin: v(0.0, 0.0),
+            right: v(px, 0.0),
+            down: v(0.0, -px),
+            clips: Vec::new(),
+            fade: 0,
+        };
         // One raster pixel to a screen pixel or larger: all of them.
         assert_eq!(level_for(&img(1.0), 1.0), 0);
         assert_eq!(level_for(&img(1.0), 5.0), 0);
@@ -417,6 +426,22 @@ mod tests {
         };
         assert_eq!(edge(m[0].1, true), edge(m[1].1, false), "no gap between them");
         assert_ne!(m[0].1.texture_id, m[1].1.texture_id);
+    }
+
+    #[test]
+    fn image_tone_uses_distinct_texture_tiles_for_the_same_source() {
+        let mut l = list(|_| {});
+        let mut img = l.images[0].clone();
+        img.tone = ImageTone { brightness: 75, contrast: 50 };
+        l.images.push(img);
+        let mut prim = *l.prims.iter().find(|p| matches!(p.kind, Kind::Image { .. })).unwrap();
+        prim.kind = Kind::Image { index: 1 };
+        l.prims.push(prim);
+        let (_ctx, shapes) = painted(&l);
+        let m = meshes(&shapes);
+        assert_eq!(m.len(), 2);
+        assert_ne!(m[0].1.texture_id, m[1].1.texture_id);
+        assert!(Arc::ptr_eq(&l.images[0].raster, &l.images[1].raster));
     }
 
     #[test]

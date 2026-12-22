@@ -503,7 +503,7 @@ fn write_pdf(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions, text_as
         let mut writer = Writer::new(settings, metadata);
         let mut fonts = fonts::Fonts::new(!text_as_geometry);
         let mut groups = Groups::default();
-        let mut images: std::collections::HashMap<(usize, u32, u32), KrillaImage> = std::collections::HashMap::new();
+        let mut images: RasterImages = std::collections::HashMap::new();
         // Link annotations of the whole file: each page keeps its own copy of the targets, so the
         // pages times the links must not multiply without a bound.
         let mut annotations_left = MAX_FILE_ANNOTATIONS;
@@ -965,7 +965,7 @@ fn write_page(
     p: &SheetPage,
     groups: &Groups,
     fonts: &mut fonts::Fonts,
-    images: &mut std::collections::HashMap<(usize, u32, u32), KrillaImage>,
+    images: &mut RasterImages,
     portrait_media: bool,
 ) -> std::result::Result<(), Failure> {
     // A twisted window clips further to its rotated polygon (as PNG blanks to it).
@@ -1022,9 +1022,11 @@ struct StrokeStyle {
     transparency: u8,
 }
 
+type RasterImages = std::collections::HashMap<(usize, u32, u32, cadcraft_render::ImageTone), KrillaImage>;
+
 /// Encode a raster as PNG so the PDF preserves exact `(width, height)` in `IHDR` (avoiding
 /// `KrillaImage::from_rgba8`'s dimension-blind pixel hash) and omits `/SMask` for opaque images.
-fn encode_png(r: &cadcraft_doc::Raster) -> Option<Vec<u8>> {
+fn encode_png(r: &cadcraft_doc::Raster, tone: cadcraft_render::ImageTone) -> Option<Vec<u8>> {
     use craft_image_codecs::{ChannelLayout, EncodeOptions, Image as CodecImage, PngRows};
     let (w, h) = (r.width(), r.height());
     let stride = usize::try_from(w).ok()?.checked_mul(4).filter(|n| *n > 0)?;
@@ -1035,15 +1037,22 @@ fn encode_png(r: &cadcraft_doc::Raster) -> Option<Vec<u8>> {
     let opaque = r.opaque();
     let layout = if opaque { ChannelLayout::Rgb } else { ChannelLayout::Rgba };
     let mut rows = r.rgba().chunks_exact(stride);
+    let lut = tone.lookup();
     let make_row = |rgba_row: &[u8]| -> Option<CodecImage> {
         let bytes = if opaque {
             let mut rgb = Vec::with_capacity(usize::try_from(w).ok()?.checked_mul(3)?);
             for px in rgba_row.as_chunks::<4>().0 {
-                rgb.extend_from_slice(&px[..3]);
+                rgb.extend_from_slice(&[lut[usize::from(px[0])], lut[usize::from(px[1])], lut[usize::from(px[2])]]);
             }
             rgb
         } else {
-            rgba_row.to_vec()
+            let mut rgba = rgba_row.to_vec();
+            for [r, g, b, _] in rgba.as_chunks_mut::<4>().0 {
+                *r = lut[usize::from(*r)];
+                *g = lut[usize::from(*g)];
+                *b = lut[usize::from(*b)];
+            }
+            rgba
         };
         CodecImage::from_u8(w, 1, layout, bytes).ok()
     };
@@ -1058,17 +1067,19 @@ fn encode_png(r: &cadcraft_doc::Raster) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn krilla_image(r: &std::sync::Arc<cadcraft_doc::Raster>, cache: &mut std::collections::HashMap<(usize, u32, u32), KrillaImage>) -> KrillaImage {
-    let key = (std::sync::Arc::as_ptr(r) as usize, r.width(), r.height());
+fn krilla_image(r: &std::sync::Arc<cadcraft_doc::Raster>, tone: cadcraft_render::ImageTone, cache: &mut RasterImages) -> KrillaImage {
+    let key = (std::sync::Arc::as_ptr(r) as usize, r.width(), r.height(), tone);
     if let Some(existing) = cache.get(&key) {
         return existing.clone();
     }
-    let img = if let Some(png) = encode_png(r)
+    let img = if let Some(png) = encode_png(r, tone)
         && let Ok(kimg) = KrillaImage::from_png(png.into(), true)
     {
         kimg
     } else {
-        KrillaImage::from_rgba8(r.rgba().to_vec(), r.width(), r.height())
+        let mut rgba = r.rgba().to_vec();
+        tone.apply_rgba(&mut rgba);
+        KrillaImage::from_rgba8(rgba, r.width(), r.height())
     };
     cache.insert(key, img.clone());
     img
@@ -1076,13 +1087,7 @@ fn krilla_image(r: &std::sync::Arc<cadcraft_doc::Raster>, cache: &mut std::colle
 
 /// Draw a raster image onto the Y-up PDF surface, respecting its world-to-page transform,
 /// clip outlines and fade/transparency.
-fn draw_raster_image(
-    s: &mut Surface<'_>,
-    p: &SheetPage,
-    img: &cadcraft_render::DImage,
-    t: u8,
-    cache: &mut std::collections::HashMap<(usize, u32, u32), KrillaImage>,
-) {
+fn draw_raster_image(s: &mut Surface<'_>, p: &SheetPage, img: &cadcraft_render::DImage, t: u8, cache: &mut RasterImages) {
     let (w, h) = (img.raster.width(), img.raster.height());
     if w == 0 || h == 0 {
         return;
@@ -1116,7 +1121,7 @@ fn draw_raster_image(
         let Some(path) = pb.finish() else { return };
         clip_paths.push(path);
     }
-    let k_img = krilla_image(&img.raster, cache);
+    let k_img = krilla_image(&img.raster, img.tone, cache);
     let clips_pushed = clip_paths.len();
     for path in &clip_paths {
         s.push_clip_path(path, &FillRule::EvenOdd);
@@ -1203,7 +1208,7 @@ fn marks(
     p: &SheetPage,
     groups: &Groups,
     fonts: &mut fonts::Fonts,
-    images: &mut std::collections::HashMap<(usize, u32, u32), KrillaImage>,
+    images: &mut RasterImages,
 ) -> std::result::Result<(), Failure> {
     let list = &p.list;
     let texts = fonts::texts(list);
@@ -1607,5 +1612,24 @@ mod saved_setup_tests {
         let m = map(&d, json!({"scale": 0.25}));
         assert!((m.s - 0.25).abs() < 1e-12, "{}", m.s);
         assert!(m.from.dist(Vec2::new(428.0, 297.0)) < 1e-9 && m.to.dist(Vec2::new(148.5, 105.0)) < 1e-9, "still placed: {:?} {:?}", m.from, m.to);
+    }
+}
+
+#[cfg(test)]
+mod image_tone_tests {
+    use super::*;
+
+    #[test]
+    fn image_tone_reaches_pdf_raster_encoding_and_preserves_alpha() -> Result<()> {
+        let pixels = [60, 100, 140, 128, 90, 120, 150, 255];
+        let source = cadcraft_doc::Raster::new(2, 1, pixels.to_vec()).expect("valid fixture");
+        let tone = cadcraft_render::ImageTone { brightness: 75, contrast: 50 };
+        let png = encode_png(&source, tone).expect("valid raster");
+        let decoded = crate::raster::decode(&png)?;
+        assert!(decoded.pixel(0, 0).expect("pixel")[0] > pixels[0]);
+        assert_eq!(decoded.pixel(0, 0).expect("pixel")[3], 128);
+        assert_eq!(decoded.pixel(1, 0).expect("pixel")[3], 255);
+        assert_eq!(source.rgba(), pixels);
+        Ok(())
     }
 }
