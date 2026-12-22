@@ -80,7 +80,8 @@ fn arithmetic_follows_autolisp() {
 /// `=` answers for the symbols `type` returns, which is how AutoLISP routines test a type:
 /// `(= (type x) 'INT)`. Coercing the symbol to a number failed the whole routine with "bad
 /// argument type" instead, so a routine written for AutoLISP stopped at its first type test
-/// (#1597). The ordering comparisons are still numbers and strings, as AutoLISP has them.
+/// (#1597). The ordering comparisons are still numbers and strings, plus nil against anything,
+/// as AutoLISP has them.
 #[test]
 fn equality_compares_symbols_as_autolisp_does() {
     let mut s = session();
@@ -108,6 +109,48 @@ fn equality_compares_symbols_as_autolisp_does() {
 
     // Ordering still refuses what AutoLISP refuses.
     assert_eq!(eval(&mut s, "(< 'a 'b)"), Err("bad argument type: numberp: A".into()));
+}
+
+/// The ordering comparisons take nil as below anything else, and equal to itself, so `(> var 0)`
+/// guards a variable that was never set (#2984). Each answer was checked in AutoCAD 2026: nil is
+/// not 0 there, since `(< nil -1e300)` and `(< nil 0)` are T.
+#[test]
+fn ordering_takes_nil_as_below_anything_else() {
+    let mut s = session();
+    for (code, want) in [
+        ("(> nil 0)", "nil"),
+        ("(>= nil 0)", "nil"),
+        ("(< nil 1)", "T"),
+        ("(<= nil 0)", "T"),
+        ("(< nil 0)", "T"),
+        ("(< nil 0.0)", "T"),
+        ("(> nil -1)", "nil"),
+        ("(< nil -1e300)", "T"),
+        ("(< 0 nil)", "nil"),
+        ("(> 0 nil)", "T"),
+        ("(>= 0 nil)", "T"),
+        ("(< nil \"a\")", "T"),
+        ("(> \"a\" nil)", "T"),
+        ("(< nil \"\")", "T"),
+        ("(>= nil \"\")", "nil"),
+        ("(< nil 'a)", "T"),
+        ("(>= nil 'a)", "nil"),
+        ("(> 'a nil)", "T"),
+        ("(< nil T)", "T"),
+        ("(> T nil)", "T"),
+        ("(< nil '(1))", "T"),
+        ("(> '(1) nil)", "T"),
+        ("(< nil nil)", "nil"),
+        ("(> nil nil)", "nil"),
+        ("(<= nil nil)", "T"),
+        ("(>= nil nil)", "T"),
+        ("(< 1 2 nil)", "nil"),
+        ("(> 3 nil 1)", "nil"),
+    ] {
+        assert_eq!(ok(&mut s, code), want, "{code}");
+    }
+    // A pair without nil is still refused: `'a` against `1` here, as in AutoCAD 2026.
+    assert_eq!(eval(&mut s, "(< nil 'a 1)"), Err("bad argument type: numberp: A".into()));
 }
 
 #[test]
@@ -1342,6 +1385,26 @@ fn tables_and_variables() {
 }
 
 #[test]
+fn tblsearch_block_reports_xref_flags_and_path() {
+    let mut s = session();
+    let d = s.doc_mut().unwrap();
+    d.blocks.insert("plain".to_string(), std::sync::Arc::new(cadcraft_doc::Block::new("plain")));
+    let mut b = cadcraft_doc::Block::new("xr");
+    b.xref_path = Some("c:/x/src.dxf".into());
+    b.xref_overlay = true;
+    b.xref_status = cadcraft_doc::XrefStatus::Loaded;
+    d.blocks.insert("xr".to_string(), std::sync::Arc::new(b));
+    let mut attached = cadcraft_doc::Block::new("xa");
+    attached.xref_path = Some("c:/x/other.dxf".into());
+    d.blocks.insert("xa".to_string(), std::sync::Arc::new(attached));
+    assert_eq!(ok(&mut s, "(cdr (assoc 70 (tblsearch \"BLOCK\" \"xa\")))"), "4");
+    assert_eq!(ok(&mut s, "(cdr (assoc 70 (tblsearch \"BLOCK\" \"xr\")))"), "44");
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (tblsearch \"BLOCK\" \"xr\")))"), "\"c:/x/src.dxf\"");
+    assert_eq!(ok(&mut s, "(cdr (assoc 70 (tblsearch \"BLOCK\" \"plain\")))"), "0");
+    assert_eq!(ok(&mut s, "(assoc 1 (tblsearch \"BLOCK\" \"plain\"))"), "nil");
+}
+
+#[test]
 fn getvar_drawing_and_session_variables() {
     let mut s = session();
     assert_eq!(ok(&mut s, "(list (getvar \"DWGPREFIX\") (getvar \"DWGTITLED\"))"), "(\"\" 0)");
@@ -2351,6 +2414,23 @@ fn an_empty_block_has_no_first_entity() {
 }
 
 #[test]
+fn close_reports_a_failed_write_and_keeps_the_stream() {
+    let mut s = session();
+    let dir = std::env::temp_dir().join(format!("cadcraft-lisp-close-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.to_string_lossy().replace('\\', "/");
+    // A directory cannot be opened for writing, so the buffered output cannot be saved.
+    ok(&mut s, &format!("(setq f (open \"{path}\" \"w\"))"));
+    ok(&mut s, "(write-line \"data\" f)");
+    let err = eval(&mut s, "(close f)").unwrap_err();
+    assert!(err.contains("cannot write file"), "{err}");
+    // The stream is still open, so closing it again reports the same failure instead of "bad argument".
+    let err = eval(&mut s, "(close f)").unwrap_err();
+    assert!(err.contains("cannot write file"), "{err}");
+    let _ = std::fs::remove_dir(&dir);
+}
+
+#[test]
 fn angtof_reads_the_string_in_the_given_units() {
     let mut s = Session::new();
     assert_eq!(ok(&mut s, "(angtof \"1.5\" 3)"), "1.5");
@@ -2500,6 +2580,30 @@ fn atof_out_of_range_exponent_reads_whole_token() {
     assert_eq!(ok(&mut s, "(> (atof \"1e400\") 1e300)"), "T");
     assert_eq!(ok(&mut s, "(< (atof \"-1e400\") -1e300)"), "T");
     assert_eq!(ok(&mut s, "(= (atof \"1e-400\") 0.0)"), "T");
+}
+
+/// #3002: routines that update menus or the status line called `menucmd` and `grtext`, which were
+/// undefined, so the routine stopped with "no function definition". Headless they show nothing but
+/// return as AutoLISP does: `grtext` its text, `menucmd` nil (or the text of a plain `M=` string).
+#[test]
+fn menucmd_and_grtext_are_defined() {
+    let mut s = session();
+    assert_eq!(ok(&mut s, "(list (type menucmd) (type grtext))"), "(SUBR SUBR)");
+    assert_eq!(ok(&mut s, "(grtext -1 \"Working...\")"), "\"Working...\"");
+    assert_eq!(ok(&mut s, "(grtext -2 \"x\" 1)"), "\"x\"");
+    assert_eq!(ok(&mut s, "(grtext)"), "nil");
+    assert_eq!(eval(&mut s, "(grtext -1)"), Err("too few arguments".into()));
+    assert_eq!(eval(&mut s, "(grtext \"a\" \"b\")"), Err("bad argument type: fixnump: \"a\"".into()));
+    assert_eq!(eval(&mut s, "(grtext -1 2)"), Err("bad argument type: stringp: 2".into()));
+    assert_eq!(ok(&mut s, "(menucmd \"P1=*\")"), "nil");
+    assert_eq!(ok(&mut s, "(menucmd \"M=plain\")"), "\"plain\"");
+    assert_eq!(ok(&mut s, "(menucmd \"m=\")"), "\"\"");
+    assert_eq!(eval(&mut s, "(menucmd 1)"), Err("bad argument type: stringp: 1".into()));
+    assert_eq!(eval(&mut s, "(menucmd)"), Err("too few arguments".into()));
+    // DIESEL is not evaluated: nil, and the command line says why.
+    s.log.clear();
+    assert_eq!(ok(&mut s, "(menucmd \"M=$(getvar,clayer)\")"), "nil");
+    assert!(s.log.iter().any(|l| l.contains("DIESEL")), "{:?}", s.log);
 }
 
 /// #1927: with a support folder, a relative `load` name is found there, never through the
