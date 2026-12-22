@@ -3735,7 +3735,15 @@ fn segments_share_length(a: &Line, b: &Line) -> bool {
 /// sides included. A pattern hatch's drawn strokes count too, its boundary sides staying with
 /// prims. A ray counts only ahead of its base, and an xline counts on both sides. A SOLID or TRACE
 /// draws the sides of its outline.
-fn has_straight_overlap(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], fence: &[Line], skip_locked_images: bool) -> bool {
+fn has_straight_overlap(
+    d: &Drawing,
+    e: &Entity,
+    tol: f64,
+    view: PickView<'_>,
+    fence: &[Line],
+    skip_locked_images: bool,
+    work: Option<&crate::image_lock::ProbeWork>,
+) -> bool {
     let overlaps = |edge: Line| fence.iter().any(|f| segments_share_length(f, &edge));
     let renderer = matches!(
         &e.kind,
@@ -3749,12 +3757,16 @@ fn has_straight_overlap(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], fe
         || matches!(&e.kind, EntityKind::Unknown(u) if u.is_ole_frame());
     let hatch = matches!(&e.kind, EntityKind::Hatch(h) if draws_pattern_lines(h));
     if renderer || hatch {
-        let list = cadcraft_render::build_straight_entities_in_viewport(
-            d,
-            std::iter::once(e),
-            &cadcraft_render::Options { tolerance: tol, fill: false, image_frames: false, skip_locked_images, ..Default::default() },
-            frozen,
-        );
+        let opts = cadcraft_render::Options { tolerance: tol, fill: false, image_frames: false, skip_locked_images, ..Default::default() };
+        let list = match work {
+            Some(work) => work
+                .with_remaining(|left| cadcraft_render::build_straight_entities_in_viewport_within(d, std::iter::once(e), &opts, view.frozen, left)),
+            None => cadcraft_render::build_straight_entities_in_viewport(d, std::iter::once(e), &opts, view.frozen),
+        };
+        if work.is_some() && list.truncated {
+            // A refused exact build supplies no partial list as an overlap proof.
+            return false;
+        }
         let drawn = list.prims.iter().any(|p| match p.kind {
             cadcraft_render::Kind::Polyline => list.points(p).windows(2).any(|w| overlaps(Line::new(w[0], w[1]))),
             cadcraft_render::Kind::Infinite { ray } => match list.points(p) {
@@ -3835,14 +3847,10 @@ fn fence_hits_with<'a>(
         // An object the view draws a locked picture through is crossed on its drawn content and the
         // locked pictures' painted edges.
         let locked = gate(d, e, view, &facts, &work);
-        let resolved;
-        let (test_e, known) = if locked {
-            (e, known)
-        } else {
-            let Some((shown, ann)) = selection_geometry(d, e, view) else { continue };
-            resolved = shown;
-            (resolved.as_ref(), if ann { None } else { known })
-        };
+        let Some((shown, ann)) = selection_geometry(d, e, view) else { continue };
+        let resolved = shown;
+        let test_e = resolved.as_ref();
+        let known = if ann { None } else { known };
         // Infinite objects have no useful bounds; like window selection, test their geometry directly.
         if !is_infinite(test_e) {
             let reach = if locked { bounds_of_with_facts(d, test_e, known, view, &facts, &work) } else { touch_box_in(d, test_e, known, &mut boxes) };
@@ -3859,14 +3867,15 @@ fn fence_hits_with<'a>(
         let along = include_overlap
             && !crossed
             && if locked {
-                // A locked picture's frame and missing-pixel diagonals are no target; its painted
-                // boundary and the rest of the container's drawn straight pieces are. Check the
-                // painted edge polylines already paid for, and the renderer's straight pieces with
-                // locked images left out.
-                polylines_overlap(&polys, &fence_lines, &work).unwrap_or(false)
-                    || has_straight_overlap(d, test_e, tol, view.frozen, &fence_lines, true)
+                // A locked picture's painted boundary and the container's straight drawn pieces
+                // are its overlap targets. The painted edges come only from the locked leaf scan,
+                // not from renderer polylines that include arc chords; the straight build draws
+                // on the same probe allowance and excludes curves and locked image frames.
+                let leaf = work.hits(d, e, view, &facts);
+                leaf_edges_overlap(&leaf.0, &fence_lines, &work).unwrap_or(false)
+                    || has_straight_overlap(d, test_e, tol, view, &fence_lines, true, Some(&work))
             } else {
-                has_straight_overlap(d, test_e, tol, view.frozen, &fence_lines, false)
+                has_straight_overlap(d, test_e, tol, view, &fence_lines, false, None)
             };
         if crossed || along {
             out.push(e.handle);
@@ -3911,19 +3920,21 @@ fn polylines_cross(
     Some(false)
 }
 
-/// Whether a drawn segment of `polys` shares length with a fence segment, charged to the probe's
-/// shared allowance before each segment it tests. `None` when the allowance refuses the rest, so
-/// a refused test cannot report a hit.
-fn polylines_overlap(polys: &[Vec<Vec2>], edges: &[Line], work: &crate::image_lock::ProbeWork) -> Option<bool> {
-    for pl in polys {
-        for segment in pl.windows(2) {
-            if !probe_affords(work, edges.len()) {
-                return None;
-            }
-            let (Some(a), Some(b)) = (segment.first(), segment.get(1)) else { continue };
-            let seg = Line::new(*a, *b);
-            if edges.iter().any(|edge| segments_share_length(edge, &seg)) {
-                return Some(true);
+/// Whether a locked picture's painted boundary shares length with a fence segment, charged to
+/// the probe's shared allowance before each segment it tests. `None` when the allowance refuses
+/// the rest, so a refused test cannot report a hit.
+fn leaf_edges_overlap(hits: &[crate::image_lock::LeafHit], edges: &[Line], work: &crate::image_lock::ProbeWork) -> Option<bool> {
+    for hit in hits {
+        for pl in &hit.edges {
+            for segment in pl.windows(2) {
+                if !probe_affords(work, edges.len()) {
+                    return None;
+                }
+                let (Some(a), Some(b)) = (segment.first(), segment.get(1)) else { continue };
+                let seg = Line::new(*a, *b);
+                if edges.iter().any(|edge| segments_share_length(edge, &seg)) {
+                    return Some(true);
+                }
             }
         }
     }
@@ -4628,6 +4639,32 @@ mod tests {
         let (x, y) = (0.001f64.cos(), 0.001f64.sin());
         assert_eq!(block_fence_hits(&block, &insert, [(1.0, 0.0), (x, y)], &[]), 0, "along the arc's chord");
         assert_eq!(block_fence_hits(&block, &insert, [(2.0, 0.0005), (0.5, 0.0005)], &[]), 1, "across the arc");
+    }
+
+    /// The lock's fence overlap follows only its painted image edges and straight drawn pieces:
+    /// an arc chord is never an overlap target merely because the container now has a locked
+    /// picture.
+    #[test]
+    fn a_locked_image_does_not_make_a_block_arc_chord_a_fence_target() {
+        let arc = EntityKind::Arc(cadcraft_doc::Arc { center: Vec3::ZERO, radius: 1.0, start: 0.0, end: 0.001 });
+        let mut block = block_of("arc_with_picture", vec![arc]);
+        let mut common = Common::default();
+        common.set_image_position_locked(true);
+        block.entities.push(Entity {
+            handle: Handle(20),
+            common,
+            kind: EntityKind::Image(Image {
+                insert: Vec3::new(20.0, 0.0, 0.0),
+                u: Vec3::new(1.0, 0.0, 0.0),
+                v: Vec3::new(0.0, 1.0, 0.0),
+                size: Vec2::new(4.0, 2.0),
+                ..Default::default()
+            }),
+        });
+        let insert = insert_of("arc_with_picture", (0.0, 0.0), 1.0, 0.0);
+        let (x, y) = (0.001f64.cos(), 0.001f64.sin());
+        assert_eq!(block_fence_hits(&block, &insert, [(1.0, 0.0), (x, y)], &[]), 0, "the arc chord is not a locked-image straight overlap");
+        assert_eq!(block_fence_hits(&block, &insert, [(2.0, 0.0005), (0.5, 0.0005)], &[]), 1, "a crossing fence still takes the block");
     }
 
     /// An arc length dimension draws its arc as a run of chords: a fence along the chord does not

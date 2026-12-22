@@ -973,6 +973,7 @@ pub use display::{DImage, DPrim, DisplayList, Kind, MAX_TRANSPARENCY, NO_LAYER, 
 pub use loops::BlockLoops;
 pub use pipeline::{
     Options, build, build_entities, build_entities_in_viewport, build_entities_in_viewport_within, build_plot, build_straight_entities_in_viewport,
+    build_straight_entities_in_viewport_within,
 };
 use props::{default_lineweight, resolve_common};
 use text_entity::text_style;

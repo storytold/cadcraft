@@ -409,6 +409,23 @@ pub fn build_straight_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity
     build_entities_in_viewport_work(d, ents, &opts, frozen, None, true)
 }
 
+/// [`build_straight_entities_in_viewport`] on an exact-selection allowance: the same straight
+/// pieces, with every object visit, block visit and primitive charged to `remaining` before it
+/// runs. A refused build is marked truncated and supplies no partial list as a proof.
+pub fn build_straight_entities_in_viewport_within<'a, I: IntoIterator<Item = &'a Entity>>(
+    d: &Drawing,
+    ents: I,
+    opts: &Options,
+    frozen: &[String],
+    remaining: &mut usize,
+) -> DisplayList {
+    let opts = Options { text: false, linetypes: false, ..opts.clone() };
+    let work = crate::work::ExactWork::new(*remaining);
+    let list = build_entities_in_viewport_work(d, ents, &opts, frozen, Some(&work), true);
+    *remaining = work.left();
+    list
+}
+
 /// Whether relative point sizing needs the model's extents (no supplied view height and a
 /// relative `PDSIZE` with a sized point mode).
 fn point_view_needs_extents(d: &Drawing, opts: &Options) -> bool {
