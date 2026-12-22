@@ -583,6 +583,12 @@ impl Session {
         if allow_keyword && p.takes_block && (self.doc().is_ok_and(|doc| doc.block(t).is_some()) || self.greek_block_name(t).is_some()) {
             return true;
         }
+        if crate::pointmod::accepts(&p) && self.parse_modifier(&p, t).is_some() {
+            return true;
+        }
+        if self.lisp_paused_in_command() && self.names_transparent_command(t) {
+            return true;
+        }
         if p.accept.point && self.parse_typed_point(t, self.last_point).is_some() {
             return true;
         }

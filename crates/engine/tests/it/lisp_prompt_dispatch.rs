@@ -215,6 +215,31 @@ fn review_prompt_fractional_radius_takes_a_command_alias_as_a_number() {
     assert!(matches!(&entity.kind, cadcraft_engine::doc::EntityKind::Circle(c) if (c.radius - 0.75).abs() < 1e-9));
 }
 
+/// Point filters and snap overrides are answers to a point prompt, and a quoted transparent
+/// command runs inside the paused command: they are not drawing commands refused for being
+/// named like EXPLODE, ZOOM or PARAMETERS.
+#[test]
+fn review_prompt_paused_point_command_takes_modifiers_and_quoted_transparent_commands() {
+    for (typed, prompt) in [(".X", ".X of"), (".Z", ".Z of"), ("PAR", "Parallel of")] {
+        let mut s = Session::new();
+        s.cmdline(r#"(progn (command "_.LINE" "0,0" pause) (princ))"#).unwrap();
+        assert!(s.lisp_paused_in_command(), "{}: {:?}", s.prompt_text(), s.log);
+        let before = s.inputs;
+        s.cmdline(typed).unwrap_or_else(|e| panic!("{typed}: {e}"));
+        assert!(s.prompt_text().contains(prompt), "{typed}: {}", s.prompt_text());
+        assert_eq!(s.inputs, before, "{typed}: a modifier takes no point yet");
+        assert!(s.lisp_paused_in_command(), "{typed}: the routine stays paused in LINE");
+        s.cancel();
+        assert!(!s.lisp_running());
+    }
+    let mut s = Session::new();
+    s.cmdline(r#"(progn (command "_.LINE" "0,0" pause) (princ))"#).unwrap();
+    assert!(s.lisp_paused_in_command(), "{}: {:?}", s.prompt_text(), s.log);
+    s.cmdline("'ZOOM").unwrap_or_else(|e| panic!("'ZOOM: {e}"));
+    assert!(s.log.iter().any(|l| l.contains(">>ZOOM")), "quoted ZOOM ran transparently inside LINE: {:?}", s.log);
+    assert!(s.running.is_some(), "a command is still running");
+}
+
 #[test]
 fn review_prompt_block_editor_takes_an_existing_command_named_block() {
     let mut s = Session::new();

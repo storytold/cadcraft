@@ -87,6 +87,12 @@ impl Session {
         self.typed_command_spec(name).is_some_and(|(spec, _)| self.lisp_takes_its_own_step(spec))
     }
 
+    /// Whether `name` is a quoted transparent command that runs inside the command paused now.
+    pub(crate) fn names_transparent_command(&self, name: &str) -> bool {
+        let Some((CommandName::Command(id), true)) = self.resolve_command_name(name.trim()) else { return false };
+        find_command(&id).is_some_and(|spec| spec.transparent) && self.running.is_some()
+    }
+
     /// The registered command a name typed at the command line starts, and whether it was quoted
     /// for a transparent run: a bare system variable name starts SETVAR on it, as
     /// [`Session::start`] runs it. A LISP command is none.

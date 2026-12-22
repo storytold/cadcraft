@@ -198,7 +198,7 @@ impl Session {
     }
 
     /// The modifier `t` names at `prompt`, if any.
-    fn parse_modifier(&self, prompt: &Prompt, t: &str) -> Option<Frame> {
+    pub(crate) fn parse_modifier(&self, prompt: &Prompt, t: &str) -> Option<Frame> {
         // The command's keywords come first (`cen` is ZOOM's or ARC's Center, `ext` ZOOM's
         // Extents); the `_` and `'` forms (`_cen`) always name the modifier.
         if prompt.match_keyword(t).is_some() {
