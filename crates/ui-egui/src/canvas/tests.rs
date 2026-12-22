@@ -763,6 +763,31 @@ fn shift_modifier_at_rest_flips_the_rollover_preview_through_the_canvas() {
     assert!((part.bounds.min.x - 4.0).abs() < 1e-6 && (part.bounds.max.x - 8.0).abs() < 1e-6, "back to the trim piece: {:?}", part.bounds);
 }
 
+/// The hovered object follows what is under a resting pointer: another drawing made active, or
+/// the object moved away from under it, repicks without the pointer moving.
+#[test]
+fn a_resting_pointer_repicks_after_a_drawing_switch_or_an_edit() {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    app.run("line", serde_json::json!({ "points": [[0, 0], [100, 0]] })).unwrap();
+    let line = app.session.doc().unwrap().model.handles()[0];
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    /// What is hovered after a frame with the pointer resting on the line's middle.
+    fn hover(app: &mut CadApp, ctx: &egui::Context) -> Option<Handle> {
+        let (at, on_line) = (Some(Pos2::new(200.0, 150.0)), Some(Vec2::new(50.0, 0.0)));
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| update_hover(app, ui, true, at, on_line, 2.0));
+        output.textures_delta.clear();
+        app.canvas.hover
+    }
+    assert_eq!(hover(&mut app, &ctx), Some(line), "the line is under the pointer");
+    app.run("new", serde_json::json!({})).unwrap();
+    assert_eq!(hover(&mut app, &ctx), None, "the new drawing is empty, yet the other drawing's line stayed hovered");
+    crate::menus::activate(&mut app, "document.prev");
+    assert_eq!(hover(&mut app, &ctx), Some(line), "back on the first drawing, its line is under the pointer again");
+    app.session.execute("move", &serde_json::json!({ "handles": [line.hex()], "delta": [0, 500] })).unwrap();
+    assert_eq!(hover(&mut app, &ctx), None, "the line moved away from under the pointer, yet stayed hovered");
+}
+
 /// With grid snap on, the crosshair steps onto the snap grid at a point prompt before the first
 /// point is picked, where it followed the pointer freely until a click (#3940). With snap off it
 /// follows the pointer.
