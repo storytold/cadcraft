@@ -301,6 +301,8 @@ pub(super) fn tables(tags: &[Tag], d: &mut Drawing, rx: &mut Rx) -> crate::Resul
 }
 
 fn index_table_handles(recs: &[(String, &[Tag])], rx: &mut Rx) {
+    // Per-handle counters for generated blank-record names (see below).
+    let mut generated_seq: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for (kind, tags) in recs {
         let table = T(tags);
         // Proxy graphics count every LAYER and LTYPE record, so one without a handle or a name
@@ -328,6 +330,23 @@ fn index_table_handles(recs: &[(String, &[Tag])], rx: &mut Rx) {
                     explodable: table.i(280).unwrap_or(1) != 0,
                     scale_uniformly: table.i(281).unwrap_or(0) != 0,
                     annotative: annotative(tags),
+                };
+                // An unnamed record is indexed under the generated name its block is
+                // kept under, so its properties and array parameters still resolve.
+                // The allocation avoids explicit BLOCK names (and repeats of it),
+                // so the indexed name can never be an explicit block's.
+                let name = if name.is_empty() {
+                    let key = handle.trim().to_ascii_uppercase();
+                    let seq = generated_seq.entry(key.clone()).or_insert(0);
+                    loop {
+                        let cand = if *seq == 0 { format!("$TD_AUDIT_GENERATED_({key})") } else { format!("$TD_AUDIT_GENERATED_({key}#{seq})") };
+                        *seq += 1;
+                        if !rx.explicit_block_names.contains(&cand.to_ascii_uppercase()) {
+                            break cand;
+                        }
+                    }
+                } else {
+                    name
                 };
                 rx.block_props.insert(name.to_ascii_uppercase(), props);
                 if let Some(array) = crate::dxf_ext::read_array(tags) {

@@ -42,6 +42,34 @@ fn viewport_set_after_mview_uses_the_returned_handle() {
     assert_eq!(vp[0]["scale"].as_f64(), Some(1.0), "{set}");
 }
 
+/// A `--commands` file's entries share the same `{last}` handle chain as `--cmd` steps.
+#[test]
+fn commands_file_entries_keep_last_handle_chaining() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-cli-commands-last-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("cmds.json");
+    let commands = serde_json::json!([
+        {"command": "layout.set", "params": {"name": "Layout1"}},
+        {"command": "mview", "params": {"p1": [20, 20], "p2": [200, 150]}},
+        {"command": "viewport.set", "params": {"handle": "{last}", "scale": 1}}
+    ]);
+    std::fs::write(&path, serde_json::to_string_pretty(&commands).unwrap()).unwrap();
+    let out = run(&["run", "--metric", "--commands", path.to_str().unwrap()]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "exit {:?}\nstdout: {stdout}\nstderr: {stderr}", out.status);
+    let mview = stdout.lines().find(|l| l.contains("\"viewports\"")).unwrap_or_else(|| panic!("no mview result in {stdout:?}"));
+    let created: serde_json::Value = serde_json::from_str(mview).expect("mview result is JSON");
+    let handle = created["viewports"].as_array().and_then(|a| a.first()).and_then(|h| h.as_str()).expect("a viewport handle");
+    assert!(handle.eq_ignore_ascii_case("100"), "{mview}");
+    let set = stdout.lines().find(|l| l.contains("\"viewHeight\"")).unwrap_or_else(|| panic!("no viewport.set result in {stdout:?}"));
+    let vp: serde_json::Value = serde_json::from_str(set).expect("viewport.set result is JSON");
+    assert_eq!(vp[0]["handle"].as_str(), Some(handle), "viewport.set changed the viewport `{handle}`: {set}");
+    assert_eq!(vp[0]["scale"].as_f64(), Some(1.0), "{set}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `{last}` with no handle to fill in is a clear error, not the token reaching the command.
 #[test]
 fn last_without_an_earlier_handle_is_an_error() {
