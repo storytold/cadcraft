@@ -122,6 +122,36 @@ fn check_notice(s: &Session, stale: bool) -> TestResult {
 }
 
 #[test]
+fn perpendicular_can_land_on_the_extension_but_nearest_cannot() -> TestResult {
+    // Line 50 spans y=10..30. The saved foot is (0,20) from (10,20).
+    let nearest = fixture::mixed()
+        .replace("72\n8\n331\n50", "72\n10\n331\n50")
+        .replace("75\n1\n1\nAcDbOsnapPointRef\n72\n1\n331\n52\n73\n0\n91\n0\n40\n1\n10\n10\n20\n20\n30\n0\n75\n0\n", "75\n0\n");
+    let mut notices = Vec::new();
+    for (input, cmd, args) in [
+        (fixture::mixed(), "move", json!({"handles":["50"],"delta":[0,-15]})),
+        (fixture::mixed(), "grip.move", json!({"handle":"50","index":2,"to":[0,15]})),
+        (nearest, "grip.move", json!({"handle":"50","index":2,"to":[0,15]})),
+    ] {
+        let mut s = from_input(&input)?;
+        s.execute(cmd, &args)?;
+        for path in OUTPUTS {
+            let back = round_trip(&s, path)?;
+            let Some(cadcraft_doc::EntityKind::Line(line)) = back.entity(Handle(0x50)).map(|e| &e.kind) else { return Err("missing line".into()) };
+            assert_eq!(line.b.y, 15.);
+            assert!(mixed_points(&back)?.starts_with(&[0., 20.]));
+            let note = dimassoc_warning(s.doc()?, path);
+            assert!(note.as_ref().is_none_or(|n| n.contains("not updated") && !n.contains("Lost imported links")));
+            notices.push(note.is_some());
+        }
+        s.execute("move", &json!({"handles":["50"],"delta":[5,0]}))?;
+        check_notice(&s, true)?;
+    }
+    assert_eq!(notices, [false, false, false, false, true, true], "DXF and DWG for slide, shorten and nearest");
+    Ok(())
+}
+
+#[test]
 fn perpendicular_checks_the_saved_foot_on_each_save() -> TestResult {
     let mut s = mixed()?;
     s.execute("move", &json!({"handles":["50"],"delta":[0,3]}))?;
