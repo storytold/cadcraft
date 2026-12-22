@@ -50,6 +50,22 @@ fn layout_svg_follows_display_plot_styles() {
 }
 
 #[test]
+fn layout_svg_plot_follows_display_plot_styles() {
+    let mut d = layout_with_red_line();
+    d.layouts[0].page.plot_style_table = "monochrome.ctb".into();
+    let space = Space::Paper("Layout1".into());
+    for show in [false, true, false] {
+        d.layouts[0].page.show_plot_styles = show;
+        let bytes = cadcraft_io::plotter::plot(&d, &space, &json!({"output": "svg"})).unwrap();
+        let svg = String::from_utf8(bytes).unwrap();
+        assert_eq!(svg.contains("#ff0000"), !show, "Display plot styles {show}: {svg}");
+        if show {
+            assert!(svg.contains("#000000"), "monochrome layout plot: {svg}");
+        }
+    }
+}
+
+#[test]
 fn page_setup_table_and_display_flag_round_trip() {
     let mut d = layout_with_red_line();
     d.layouts[0].page.plot_style_table = "grayscale.ctb".into();
@@ -115,4 +131,21 @@ fn pdf_applies_a_named_table_from_the_drawing() {
     d.layouts[0].page.plot_style_table = "blue.stb".into();
     let text = pdf_text(&d, json!({}));
     assert!(text.contains("0 0 1 RG") && !text.contains("1 0 0 RG"), "{text}");
+}
+
+/// A table with exact `#RRGGBB` entries is saved as payload version 2, so a build that knows only
+/// version 1 refuses the record instead of keeping the 255 indexed styles; tables without them
+/// stay at version 1.
+#[test]
+fn exact_rgb_tables_are_written_as_a_newer_payload_version() {
+    use cadcraft_doc::{PlotStyle, PlotStyleTable};
+    let mut d = Drawing::new_metric();
+    d.plot_style_tables.push(PlotStyleTable::builtin("monochrome.ctb").unwrap());
+    assert!(write_dxf(&d).contains("{\"version\":1,"));
+    let mut exact = PlotStyleTable::builtin("grayscale.ctb").unwrap();
+    exact.styles.push(PlotStyle { name: "#3478B6".into(), color: Some(cadcraft_color::Rgb(1, 2, 3)), ..PlotStyle::default() });
+    d.plot_style_tables.push(exact);
+    let text = write_dxf(&d);
+    assert!(text.contains("{\"version\":2,") && !text.contains("{\"version\":1,"));
+    assert_eq!(read_dxf(text.as_bytes()).unwrap().plot_style_tables, d.plot_style_tables);
 }

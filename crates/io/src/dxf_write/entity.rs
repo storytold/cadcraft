@@ -1,5 +1,7 @@
 use super::blocks::table_size;
-use super::common::{attrib_common, common, common_x, dim_xdata, dstyle_xdata, layer_and_props, multiline_tags, oblique_52, text_tags};
+use super::common::{
+    attrib_common, common, common_x, contents_tags, dim_xdata, dstyle_xdata, layer_and_props, multiline_tags, oblique_52, text_tags,
+};
 use super::ctx::Ctx;
 use super::layout::paper_view;
 use super::{
@@ -222,7 +224,15 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         EntityKind::Spline(s) => {
             w.s(0, "SPLINE");
             common(w, e, owner, paper, "AcDbSpline");
-            let flags = 8 | i64::from(s.closed) | if s.is_periodic() { 2 } else { 0 } | if s.weights.is_empty() { 0 } else { 4 };
+            // A fit spline's square-root (64) or uniform (128) knot spacing: a DWG keeps fit data
+            // without knots, so the DWG writer stores it from here (chord, 0, is its default).
+            let spacing = match s.fit_opts.knots {
+                _ if s.fit.is_empty() => 0,
+                cadcraft_geom::KnotParam::Chord => 0,
+                cadcraft_geom::KnotParam::SqrtChord => 64,
+                cadcraft_geom::KnotParam::Uniform => 128,
+            };
+            let flags = 8 | i64::from(s.closed) | if s.is_periodic() { 2 } else { 0 } | if s.weights.is_empty() { 0 } else { 4 } | spacing;
             // AutoCAD 2024 rebuilds a spline with fit data from its fit points and end tangents,
             // whatever its flags say. A closed one starts at its first fit point, has it again at
             // the end and its tangent where it closes at both ends: without the point AutoCAD
@@ -240,7 +250,7 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
             w.i(74, (s.fit.len() + usize::from(closing)) as i64);
             w.f(42, 1e-10);
             w.f(43, 1e-10);
-            // Fit data: tolerance and end tangents (the knot parametrisation is implied by the knots).
+            // Fit data: tolerance and end tangents (the knot spacing is in group 70).
             if !s.fit.is_empty() {
                 w.f(44, s.fit_opts.tolerance);
                 let (lo, hi) = s.domain();
@@ -319,7 +329,7 @@ fn write_text_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: boo
             w.s(0, "TEXT");
             common(w, e, owner, paper, "AcDbText");
             thickness(w, e);
-            text_tags(w, d, t, None, None, (e.handle, 0));
+            text_tags(w, d, t, None, None, (e.handle, 0), e.common.matches_layout_orientation());
             cx.anno_xdata(w, e);
         }
         // Closed polylines, one per loop (`dxf_region`): REGION's own data is ACIS.
@@ -340,7 +350,7 @@ fn write_text_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: boo
         EntityKind::AttDef(a) => {
             w.s(0, "ATTDEF");
             common(w, e, owner, paper, "AcDbText");
-            text_tags(w, d, &a.text, Some((a, cx.target)), Some(&a.prompt), (e.handle, 0));
+            text_tags(w, d, &a.text, Some((a, cx.target)), Some(&a.prompt), (e.handle, 0), false);
             if cx.target >= Version::R2007 {
                 multiline_tags(w, a, true);
             }
@@ -359,16 +369,7 @@ fn write_text_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: boo
             w.i(71, i64::from(t.attach));
             // Drawing direction: 5, by style.
             w.i(72, 5);
-            // Long contents go in 250-char 3-chunks, the remainder in 1.
-            let chars: Vec<char> = crate::dxf_read::mtext_dxf::encode_contents(&t.contents).chars().collect();
-            let chunks: Vec<String> = chars.chunks(250).map(|c| c.iter().collect()).collect();
-            let n = chunks.len();
-            for (i, c) in chunks.iter().enumerate() {
-                w.s(if i + 1 == n { 1 } else { 3 }, c.clone());
-            }
-            if n == 0 {
-                w.s(1, "");
-            }
+            contents_tags(w, &t.contents);
             w.s(7, &t.style);
             if t.rotation != 0.0 {
                 w.f(50, t.rotation.to_degrees());
@@ -417,7 +418,7 @@ fn write_insert_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: b
         if !i.attribs.is_empty() {
             w.i(66, 1);
         }
-        w.s(2, &i.block);
+        w.s(2, cx.block_renames.get(&i.block.to_ascii_uppercase()).map(|s| s.as_str()).unwrap_or(&i.block));
         w.p(10, i.insert);
         w.f(41, i.scale.x);
         w.f(42, i.scale.y);
@@ -457,7 +458,7 @@ pub(super) fn attrib_record(w: &mut W, d: &Drawing, e: &Entity, index: usize, a:
         w.i(60, 1);
     }
     w.s(100, "AcDbText");
-    text_tags(w, d, &a.text, Some((a, cx.target)), None, (e.handle, index));
+    text_tags(w, d, &a.text, Some((a, cx.target)), None, (e.handle, index), false);
     if cx.target >= Version::R2007 {
         multiline_tags(w, a, false);
     }
@@ -477,6 +478,9 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
     if let EntityKind::Dimension(dm) = &e.kind {
         w.s(0, "DIMENSION");
         common_x(w, e, owner, paper, "AcDbDimension", cx.assoc.get(&e.handle));
+        // What a negative DIMLFAC does follows the dimension's own space, as in its *D block;
+        // `paper` is false for the entities of later layouts, written inside their blocks.
+        let in_paper = d.space_of(e.handle).is_some_and(|s| s.is_paper());
         let bname = cx.dim_blocks.get(&e.handle).cloned().or_else(|| dm.block.clone()).unwrap_or_default();
         w.s(2, bname);
         w.p(10, dm.defpt);
@@ -487,7 +491,10 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
             Some(EntityKind::Dimension(s)) => s,
             _ => dm,
         };
-        let g = cadcraft_render::dimension_geometry(at, &style, d.header.f64("DIMSCALE", 1.0));
+        // Measured in the dimension's space, as its regenerated block is (a negative DIMLFAC
+        // scales the text in paper space only).
+        let font = cadcraft_render::DimText { width_factor: 1.0, ..Default::default() };
+        let g = cadcraft_render::dimension_geometry_in(at, &style, d.header.f64("DIMSCALE", 1.0), &font, in_paper);
         // The text midpoint: where the user put it, or, for a dimension unchanged since it was
         // read (its block written as read), where the file had it, which is where that block
         // draws the text; otherwise where the regenerated block puts it.
@@ -518,11 +525,7 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
         // file that left it at 0 gets it computed.
         let measurement = match dm.kind {
             DimKind::Angular | DimKind::Angular3P => g.measurement,
-            _ => {
-                let factor = style.with_overrides(&dm.overrides).linear_factor;
-                let factor = if factor < 0.0 { if paper { factor.abs() } else { 1.0 } } else { factor };
-                g.measurement * factor
-            }
+            _ => g.measurement * style.with_overrides(&dm.overrides).linear_factor_in(in_paper),
         };
         w.f(42, if as_read && dm.measurement != 0.0 && dm.measurement.is_finite() { dm.measurement } else { measurement });
         if !dm.text.is_empty() {
@@ -583,7 +586,7 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
     }
 }
 
-fn write_table_entity(w: &mut W, _d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx) {
+fn write_table_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx) {
     if let EntityKind::Table(t) = &e.kind {
         // Tables without a generated block (none expected) are not written.
         let Some((bname, brh)) = cx.tables.get(&e.handle) else { return };
@@ -592,6 +595,17 @@ fn write_table_entity(w: &mut W, _d: &Drawing, e: &Entity, owner: &str, paper: b
         w.s(2, bname);
         w.p(10, t.insert);
         w.s(100, "AcDbTable");
+        if let Some(k) = cx.kept_table(d, t, &e.common.layer) {
+            // As read, but for the handles of the style and the block, which are this file's.
+            for g in &k.groups {
+                match g.code {
+                    342 => w.s(342, cx.table_style(&t.style)),
+                    343 => w.s(343, brh),
+                    _ => w.s(g.code, &g.value),
+                }
+            }
+            return;
+        }
         w.i(280, 0);
         w.s(342, cx.table_style(&t.style));
         w.s(343, brh);

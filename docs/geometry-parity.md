@@ -122,8 +122,11 @@ bridges gaps between open curve ends only (`build_gap`). Each
 traced edge keeps the input polyline it came from, so the circular runs of a loop traced around a
 point become arcs again with their corners on the exact curves (`engine/src/cmd/hatch/arcs.rs`,
 #1167): a hatched circle is two half circles and its area is exact. BOUNDARY uses the same tracing,
-so its polylines keep the arcs too, as AutoCAD's do. Missing: ellipses and splines in traced
-boundaries (they stay tessellated), island detection modes beyond the default, boundary sets, and
+so its polylines keep the arcs too, as AutoCAD's do. BOUNDARY (and `-BOUNDARY`) has Advanced options: a boundary set (a new
+selection, or everything), island detection Yes or No, and the object type, Polyline or Region (a
+region keeps its holes and islands; more than 10,000 loops are refused, as in REGION's combining).
+Missing: ellipses and splines in traced
+boundaries (they stay tessellated), island detection modes beyond the default, and
 retained associative boundaries for every case. Pattern
 lines are scanline families clipped against the tessellated loops (`render/src/hatch.rs`).
 

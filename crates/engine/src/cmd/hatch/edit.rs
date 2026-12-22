@@ -4,11 +4,14 @@
 
 use cadcraft_color::Color;
 use cadcraft_doc::{Drawing, EntityKind, Gradient, Handle, Hatch, HatchLoop, entity_bounds};
-use cadcraft_geom::{Bounds2, Polyline, Vec2, point_in_polygon};
+use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Vec2, point_in_polygon};
 use serde_json::{Value, json};
 
 use super::assoc::{detach, same_shape};
-use super::{GRADIENT_NAMES, ORIGIN_KW, OriginMode, closed_loop, dedup_loops, gradient_name, island_style, loops_at, loops_from_handles, same_loop};
+use super::{
+    GRADIENT_NAMES, ORIGIN_KW, OriginMode, closed_loop, dedup_loops, gradient_name, island_style, joined_vertices, loops_at, loops_from_handles,
+    same_joined,
+};
 use crate::cmd::helpers::lwpoly;
 use crate::cmd::{bad, bool_or, point_param, points_param, size_param, str_param, targets};
 use crate::{Accept, Input, Interactive, Picker, Prompt, Result, Session, Step};
@@ -428,8 +431,10 @@ fn edit_loops(h: &mut Hatch, added: &[HatchLoop], removed: &[usize]) -> Result<(
     // A boundary the hatch already has is not added again (whatever role it has here): a second
     // copy would cancel it under the odd-parity fill. Its objects join the loop there, so picking
     // it links an unlinked loop to them.
+    let mut joined: Vec<Vec<PolyVertex>> = h.loops.iter().map(joined_vertices).collect();
     for a in added {
-        match h.loops.iter_mut().find(|l| same_loop(l, a)) {
+        let ja = joined_vertices(a);
+        match joined.iter().position(|j| same_joined(j, &ja)).and_then(|i| h.loops.get_mut(i)) {
             Some(l) => {
                 for s in &a.sources {
                     if !l.sources.contains(s) {
@@ -437,7 +442,10 @@ fn edit_loops(h: &mut Hatch, added: &[HatchLoop], removed: &[usize]) -> Result<(
                     }
                 }
             }
-            None => h.loops.push(a.clone()),
+            None => {
+                h.loops.push(a.clone());
+                joined.push(ja);
+            }
         }
     }
     dedup_loops(&mut h.loops);
@@ -452,6 +460,12 @@ fn edit_loops(h: &mut Hatch, added: &[HatchLoop], removed: &[usize]) -> Result<(
         let p = outlines.get(i).and_then(|v| v.first()).copied();
         let depth = p.map_or(0, |q| outlines.iter().enumerate().filter(|(j, other)| *j != i && point_in_polygon(other, q)).count());
         l.outer = depth % 2 == 0;
+        // Keep the stored External (1) bit in step with the new classification,
+        // as renest does: the writer derives it from `outer` either way, so
+        // this is for in-memory/JSON consistency (no phantom flag change).
+        if let Some(f) = &mut l.boundary_flags {
+            *f = (*f & !1) | i64::from(l.outer);
+        }
     }
     Ok(())
 }
