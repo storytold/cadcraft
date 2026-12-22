@@ -188,6 +188,22 @@ mod tests {
         assert_eq!(at(&app, &on, Some(on.to_screen(a.at))), Some(h));
     }
 
+    /// With XCLIPFRAME 0 the boundary is not shown: no arrow is drawn, and none takes a click.
+    #[test]
+    fn no_arrow_is_drawn_or_hit_with_the_frame_hidden() {
+        let (mut app, h) = clipped();
+        app.session.set_selection(vec![h]);
+        let xf = view(&app);
+        let (_, a) = of_selection(&app).remove(0);
+        let c = xf.to_screen(a.at);
+        assert_eq!(at(&app, &xf, Some(c)), Some(h));
+        app.session.execute("xclipframe", &json!({ "value": 0 })).unwrap();
+        assert!(of_selection(&app).is_empty());
+        assert_eq!(at(&app, &xf, Some(c)), None);
+        app.session.execute("xclipframe", &json!({ "value": 1 })).unwrap();
+        assert_eq!(at(&app, &xf, Some(c)), Some(h));
+    }
+
     /// The arrow points out of the boundary while the clip keeps the inside, and turns round once
     /// the clip is inverted.
     #[test]

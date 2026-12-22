@@ -318,3 +318,41 @@ fn a_small_boundary_far_from_the_origin_still_has_an_arrow_and_edits() {
     let p = clip_points(&s, r1);
     assert!(p[2].near(Vec2::new(o + 2.0, o + 2.0), 1e-4), "{p:?}");
 }
+
+/// XCLIPFRAME 0 hides the boundary, and with it the grips and the arrow; 1 and 2 show them.
+#[test]
+fn xclipframe_zero_hides_the_boundary_grips_and_the_arrow() {
+    let (mut s, r1, _) = setup();
+    s.execute("xclip", &json!({ "handle": r1.hex(), "rectangle": [[20, -10], [70, 10]] })).unwrap();
+    for (v, shown) in [(2, true), (1, true), (0, false), (2, true)] {
+        s.execute("xclipframe", &json!({ "value": v })).unwrap();
+        assert_eq!(s.grips_of(r1).unwrap().len(), if shown { 5 } else { 1 }, "XCLIPFRAME {v}");
+        assert_eq!(arrow(&s, r1).is_some(), shown, "XCLIPFRAME {v}");
+    }
+}
+
+/// The invert option is not a grip: it works with the frame hidden, and so does the clip itself.
+#[test]
+fn the_invert_option_still_works_with_the_frame_hidden() {
+    let (mut s, r1, _) = setup();
+    s.execute("xclip", &json!({ "handle": r1.hex(), "rectangle": [[20, -10], [70, 10]] })).unwrap();
+    s.execute("xclipframe", &json!({ "value": 0 })).unwrap();
+    s.execute("xclip", &json!({ "handle": r1.hex(), "option": "invert" })).unwrap();
+    assert!(inverted(&s, r1));
+}
+
+/// A boundary grip index kept from before the frame was hidden (a hot grip list) acts on
+/// nothing afterwards, and the reference's own grip still does.
+#[test]
+fn a_boundary_grip_index_is_refused_once_the_frame_is_hidden() {
+    let (mut s, r1, _) = setup();
+    s.execute("xclip", &json!({ "handle": r1.hex(), "rectangle": [[20, -10], [70, 10]] })).unwrap();
+    s.set_selection(vec![r1]);
+    let before = clip_points(&s, r1);
+    s.execute("xclipframe", &json!({ "value": 0 })).unwrap();
+    assert!(s.grip_edit(r1, 3, Vec2::new(90.0, 30.0), GripMode::Stretch).is_err());
+    assert_eq!(clip_points(&s, r1), before);
+    assert!(s.start_grip_edit(&[(r1, 3)]).is_err());
+    s.grip_edit(r1, 0, Vec2::new(5.0, 5.0), GripMode::Stretch).unwrap();
+    assert_eq!(clip_points(&s, r1), before);
+}

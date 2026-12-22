@@ -30,6 +30,12 @@ fn clipped<'a>(d: &Drawing, e: &'a Entity) -> Option<(&'a Insert, &'a ClipBounda
     if is_annotative(e) {
         return None;
     }
+    // The boundary is only there to work on while its frame is: XCLIPFRAME 0 hides it, and with
+    // it the grips and the arrow. Every reader (grips, location, stretch, arrow) comes through
+    // here, so a hot grip list from before the variable changed finds no boundary grip either.
+    if d.header.i64("XCLIPFRAME", 2) == 0 {
+        return None;
+    }
     let m = i.transform(d.block(&i.block)?.base.xy());
     m.inverse()?;
     Some((i, c, m))
