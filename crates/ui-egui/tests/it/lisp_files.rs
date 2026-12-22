@@ -71,3 +71,19 @@ fn a_canvas_click_answers_a_routine_waiting_for_a_point() {
     assert!((p[0] - target.x).abs() < 0.05 && (p[1] - target.y).abs() < 0.05, "{p:?}");
     assert!(app.session.selection().is_empty(), "the click selected nothing");
 }
+
+/// On the Start page a dropped LISP file is refused where the user can see it, and LISP still
+/// works in the next drawing (#4526).
+#[test]
+fn a_lisp_file_dropped_with_no_drawing_is_refused_and_says_why() {
+    let mut app = CadApp::new(Session::empty(), Services::default());
+    app.open_bytes("a.lsp", b"(defun c:a () (princ))");
+    let status = app.status.as_ref().map(|(message, _)| message.clone()).unwrap_or_default();
+    assert!(status.contains("no drawing is open"), "{status:?}");
+    // A page embedding the web app is not told that a file couldn't be opened.
+    assert!(app.take_open_error().is_none());
+
+    app.session.new_drawing(false);
+    app.open_bytes("a.lsp", b"(defun c:a () (princ))");
+    assert!(app.session.log.iter().any(|l| l == "a.lsp successfully loaded."), "{:?}", app.session.log);
+}
