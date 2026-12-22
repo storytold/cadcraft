@@ -857,6 +857,7 @@ dependencies = [
  "craft-control",
  "craft-csv",
  "craft-docpath",
+ "craft-dwg",
  "craft-dxf",
  "craft-mime",
  "libc",

@@ -39,6 +39,146 @@ fn mixed() -> TestResult<Session> {
 
 const OUTPUTS: [&str; 2] = ["out.dxf", "out.dwg"];
 
+fn blank_ends() -> String {
+    fixture::mixed().replace("40\n1\n10\n10\n20\n20\n30\n0\n75\n0\n", "40\n1\n10\n0\n20\n0\n30\n0\n75\n0\n")
+}
+
+fn variants() -> [String; 2] {
+    [fixture::mixed(), blank_ends()]
+}
+
+fn dimension(d: &cadcraft_doc::Drawing, h: Handle) -> TestResult<&cadcraft_doc::Dimension> {
+    let Some(cadcraft_doc::EntityKind::Dimension(dm)) = d.entity(h).map(|e| &e.kind) else { return Err("dimension missing".into()) };
+    Ok(dm)
+}
+
+#[test]
+fn moving_only_the_start_leaves_the_blank_end_valid() -> TestResult {
+    let mut s = from_input(&blank_ends())?;
+    s.execute("grip.move", &json!({"handle":"52","index":0,"to":[-3,20]}))?;
+    let mut notes = Vec::new();
+    for path in OUTPUTS {
+        let back = round_trip(&s, path)?;
+        let Some(cadcraft_doc::EntityKind::Line(line)) = back.entity(Handle(0x52)).map(|e| &e.kind) else { return Err("missing line".into()) };
+        assert_eq!((line.a.x, line.a.y, line.b.x, line.b.y), (-3., 20., 10., 20.));
+        assert_eq!(dimension(&back, Handle(0x51))?.p14, line.b);
+        assert_eq!(mixed_points(&back)?, [0., 20., 0., 0., 0., 0.]);
+        notes.push(dimassoc_warning(s.doc()?, path));
+    }
+    assert_eq!(notes, [None, None]);
+    Ok(())
+}
+
+#[test]
+fn sliding_under_a_perpendicular_with_a_blank_last_point_is_quiet() -> TestResult {
+    let mut s = from_input(&blank_ends())?;
+    s.execute("move", &json!({"handles":["50"],"delta":[0,3]}))?;
+    let mut notes = Vec::new();
+    for path in OUTPUTS {
+        assert_eq!(mixed_points(&round_trip(&s, path)?)?, [0., 20., 0., 0., 0., 0.]);
+        notes.push(dimassoc_warning(s.doc()?, path));
+    }
+    assert_eq!(notes, [None, None]);
+    Ok(())
+}
+
+fn translated_blank_ends() -> TestResult<Session> {
+    let mut s = from_input(&blank_ends())?;
+    s.execute("move", &json!({"handles":["50","51","52"],"delta":[7,9]}))?;
+    Ok(s)
+}
+
+#[test]
+fn translated_blank_end_reopens_as_end_without_xdata() -> TestResult {
+    use cadcraft_doc::AssocSnap;
+    let s = translated_blank_ends()?;
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut results = Vec::new();
+    for path in OUTPUTS {
+        let bytes = cadcraft_io::write(s.doc()?, path)?;
+        let dxf = if craft_dwg::is_dwg(&bytes) { craft_dwg::decode(&bytes, craft_dwg::Limits::DEFAULT)?.0 } else { bytes };
+        // Read the actual output without letting our own ASSOC xdata hide a wrong end.
+        let text = String::from_utf8(dxf)?.replace("CADCRAFT", "IGNORED");
+        let back = cadcraft_io::read_dxf(text.as_bytes())?;
+        let dm = dimension(&back, Handle(0x51))?;
+        let link = dm.assoc.iter().find(|l| l.point == "p14").ok_or("missing p14")?;
+        assert_eq!(link.handle, Handle(0x52));
+        results.push((mixed_points(&back)?, link.snap.clone()));
+    }
+    assert_eq!(results, vec![(vec![7., 29., 0., 0., 0., 0.], AssocSnap::End); 2]);
+    Ok(())
+}
+
+#[test]
+fn reopened_blank_dependent_follows_an_editable_end() -> TestResult {
+    let s = translated_blank_ends()?;
+    let mut results = Vec::new();
+    for path in OUTPUTS {
+        let mut reopened = Session::empty();
+        reopened.open_drawing(round_trip(&s, path)?, "translated", None);
+        reopened.execute("move", &json!({"handles":["52"],"delta":[5,0]}))?;
+        for _ in 0..2 {
+            results.push((mixed_points(&round_trip(&reopened, path)?)?, dimassoc_warning(reopened.doc()?, path)));
+        }
+    }
+    assert_eq!(results, vec![(vec![7., 29., 22., 29., 22., 29.], None); 4]);
+    Ok(())
+}
+
+#[test]
+fn nearest_does_not_require_a_perpendicular_last_point() -> TestResult {
+    let mut notes = Vec::new();
+    for input in variants() {
+        let mut s = from_input(&input.replace("72\n8\n331\n50", "72\n10\n331\n50"))?;
+        s.execute("move", &json!({"handles":["52"],"delta":[0,4]}))?;
+        s.execute("move", &json!({"handles":["50"],"delta":[0,3]}))?;
+        for path in OUTPUTS {
+            assert_eq!(mixed_points(&round_trip(&s, path)?)?, [0., 20., 10., 24., 10., 24.]);
+            notes.push(dimassoc_warning(s.doc()?, path));
+        }
+    }
+    assert_eq!(notes, vec![None; 4]);
+    Ok(())
+}
+
+#[test]
+fn wblock_reports_only_written_dimensions_that_lose_records() -> TestResult {
+    enable_io();
+    let dir = crate::temp_dir::TempDir::new("kept-wblock");
+    let mut s = from_input(&blank_ends())?;
+    let mut results = Vec::new();
+    for (args, count) in [
+        (json!({"handles":["50","51","52"]}), 1),
+        (json!({"handles":["51"]}), 1),
+        (json!({"handles":["50","52"]}), 0),
+        (json!({"name":"WALL"}), 1),
+        (json!({"name":"*"}), 0),
+    ] {
+        for name in OUTPUTS {
+            let mut params = args.clone();
+            let path = dir.path_str(name);
+            params["path"] = json!(path);
+            let result = s.execute("wblock", &params)?;
+            let back = cadcraft_io::read(&std::fs::read(&path)?, &path)?;
+            if args["name"] == "*" {
+                assert!(back.foreign.has_dimassoc(Handle(0x51)));
+            } else {
+                assert!(back.foreign.dimassocs.is_empty());
+                assert_eq!(back.model.iter().filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Dimension(_))).count(), count);
+            }
+            let notes = result["warnings"].to_string();
+            results.push((args.clone(), name, count, notes));
+        }
+    }
+    assert!(
+        results.iter().all(|(_, _, count, notes)| {
+            notes.matches("Lost imported links on 1 dimension(s) (DIMASSOC)").count() == *count && notes.matches("DIMASSOC").count() == *count
+        }),
+        "{results:?}"
+    );
+    Ok(())
+}
+
 fn round_trip(s: &Session, path: &str) -> TestResult<cadcraft_doc::Drawing> {
     cadcraft_io::dwg_worker::allow_in_process();
     Ok(cadcraft_io::read(&cadcraft_io::write(s.doc()?, path)?, path)?)
