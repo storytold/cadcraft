@@ -80,15 +80,15 @@ pub(super) fn outline_tol(ext: Bounds2) -> f64 {
 
 /// Tessellated outlines of every visible curve in the space (hatch boundary candidates), each
 /// with the handle of the object it came from and its exact piece ([`arcs::pieces_of`]), and
-/// the flattening tolerance. When `only` is `Some`, only those handles are used.
+/// the flattening tolerance. `ext` is the candidates' extents ([`candidate_extents`]), which the
+/// caller measured once for its own tolerances too. When `only` is `Some`, only those handles are used.
 fn outlines(
     d: &Drawing,
     space: &Space,
     near: Option<Bounds2>,
     only: Option<&HashSet<Handle>>,
-    pick: Option<Vec2>,
+    ext: Bounds2,
 ) -> (Vec<Vec<Vec2>>, Vec<Handle>, Vec<Option<arcs::Piece>>, f64) {
-    let ext = candidate_extents(d, space, only, pick);
     let tol = outline_tol(ext);
     let Some(store) = d.space(space) else { return (Vec::new(), Vec::new(), Vec::new(), tol) };
     let mut out = Vec::new();
@@ -688,8 +688,9 @@ fn dedup_islands(candidates: Vec<IslandCandidate>, tol: f64, ftol: f64) -> Vec<H
 fn loops_at_in(s: &Session, p: Vec2, only: Option<&HashSet<Handle>>, islands: bool, merge_crossing: bool) -> Result<Vec<HatchLoop>> {
     let d = s.doc()?;
     let space = s.space();
-    let tol = trace_tol(candidate_extents(d, &space, only, Some(p)));
-    let (polys, owners, pieces, ftol) = outlines(d, &space, None, only, Some(p));
+    let ext = candidate_extents(d, &space, only, Some(p));
+    let tol = trace_tol(ext);
+    let (polys, owners, pieces, ftol) = outlines(d, &space, None, only, ext);
     // A line that ends on a flattened curve (an ellipse) can stop short of its chords.
     let polys = cadcraft_geom::region::snap_ends(&polys, ftol, tol);
     let found = cadcraft_geom::region::boundary_at_gap(&polys, p, tol, gap_tolerance(d))
@@ -1097,11 +1098,22 @@ fn boundary_at(s: &mut Session, q: Vec2) -> Result<Vec<Handle>> {
 }
 
 fn boundary_at_with(s: &mut Session, q: Vec2, only: Option<&HashSet<Handle>>, islands: bool, region: bool) -> Result<Vec<Handle>> {
-    let loops = loops_at_in(s, q, only, islands, region)?;
+    let mut loops = loops_at_in(s, q, only, islands, region)?;
     if region {
         // The island pass only knows the depth of the loop it traced: a loop inside an island
         // (a square in a square in a square) is an outer loop again. Nest by depth, and make no
         // region at all rather than one whose area is wrong.
+        // The same cap UNION and SUBTRACT keep; checked before the nesting work.
+        if loops.len() > cadcraft_doc::MAX_REGION_LOOPS {
+            return Err(EngineError::Other(format!(
+                "The boundary has {} loops; a region has at most {}.",
+                loops.len(),
+                cadcraft_doc::MAX_REGION_LOOPS
+            )));
+        }
+        // The loops remember the objects they were traced from for a hatch; a region's loops
+        // have no sources (as REGION and the DXF reader make them).
+        loops.iter_mut().for_each(|l| l.sources.clear());
         let mut r = cadcraft_doc::Region { loops };
         if !r.renest() {
             return Err(EngineError::Other("The boundary has too many nested loops to make a region.".into()));
@@ -1580,6 +1592,10 @@ impl Interactive for BoundaryM {
                     Ok(Step::Continue)
                 }
                 Input::Enter => Ok(Step::Done),
+                Input::Text(_) => {
+                    s.echo("Point or option keyword required.");
+                    Ok(Step::Continue)
+                }
                 _ => Ok(Step::Continue),
             },
             Some(BoundaryAsk::Advanced) => match i {
@@ -1594,6 +1610,10 @@ impl Interactive for BoundaryM {
                 }
                 Input::Enter => {
                     self.asking = None;
+                    Ok(Step::Continue)
+                }
+                Input::Text(_) => {
+                    s.echo("Invalid option keyword.");
                     Ok(Step::Continue)
                 }
                 _ => Ok(Step::Continue),
@@ -1611,6 +1631,10 @@ impl Interactive for BoundaryM {
                 }
                 Input::Enter => {
                     self.asking = Some(BoundaryAsk::Advanced);
+                    Ok(Step::Continue)
+                }
+                Input::Text(_) => {
+                    s.echo("Invalid option keyword.");
                     Ok(Step::Continue)
                 }
                 _ => Ok(Step::Continue),
@@ -1643,6 +1667,10 @@ impl Interactive for BoundaryM {
                     self.asking = Some(BoundaryAsk::Advanced);
                     Ok(Step::Continue)
                 }
+                Input::Text(_) => {
+                    s.echo("Invalid option keyword.");
+                    Ok(Step::Continue)
+                }
                 _ => Ok(Step::Continue),
             },
             Some(BoundaryAsk::ObjectType) => match i {
@@ -1658,6 +1686,10 @@ impl Interactive for BoundaryM {
                 }
                 Input::Enter => {
                     self.asking = Some(BoundaryAsk::Advanced);
+                    Ok(Step::Continue)
+                }
+                Input::Text(_) => {
+                    s.echo("Invalid option keyword.");
                     Ok(Step::Continue)
                 }
                 _ => Ok(Step::Continue),
@@ -2185,6 +2217,12 @@ mod tests {
         s.cmdline("(command \"_.-boundary\" \"_A\" \"_I\" \"_N\" \"\" (list 2 2) \"\")").unwrap();
         assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
         assert_eq!(s.doc().unwrap().model.len(), 3, "island detection No creates 1 outer polyline");
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+        s.execute("circle", &json!({ "center": [10, 10], "radius": 3 })).unwrap();
+        s.cmdline("(command \"_.-boundary\" \"_A\" \"_I\" \"_Y\" \"\" (list 2 2) \"\")").unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        assert_eq!(s.doc().unwrap().model.len(), 4, "island detection Yes creates the outer polyline and the island's");
 
         // Object type: Region creates an EntityKind::Region.
         let mut s = Session::new();
@@ -2210,6 +2248,30 @@ mod tests {
         let r = d.model.iter().find_map(|e| if let EntityKind::Region(r) = &e.kind { Some(r) } else { None }).unwrap();
         assert_eq!(r.loops.iter().map(|l| l.outer).collect::<Vec<_>>(), [true, false, true]);
         assert!((r.area() - 272.0).abs() < 1e-9, "area {}", r.area());
+        assert!(r.loops.iter().all(|l| l.sources.is_empty()), "a region's loops keep no source handles");
+    }
+
+    #[test]
+    fn boundary_prompts_answer_text_that_is_no_option() {
+        let mut s = Session::new();
+        s.cmdline("-boundary").unwrap();
+        s.cmdline("zzz").unwrap();
+        assert_eq!(s.log.last().map(String::as_str), Some("Point or option keyword required."));
+        s.cmdline("_A").unwrap();
+        for (kw, prompt_end) in
+            [("", "[Boundary set/Island detection/Object type]"), ("_B", "[New/Everything]"), ("_I", "[Yes/No]"), ("_O", "[Region/Polyline]")]
+        {
+            if !kw.is_empty() {
+                s.cmdline(kw).unwrap();
+            }
+            s.log.clear();
+            s.cmdline("zzz").unwrap();
+            assert_eq!(s.log.last().map(String::as_str), Some("Invalid option keyword."), "after {kw:?}");
+            assert!(s.prompt_text().contains(prompt_end), "{}", s.prompt_text());
+            if !kw.is_empty() {
+                s.cmdline("").unwrap();
+            }
+        }
     }
 
     #[test]
@@ -2271,6 +2333,7 @@ mod tests {
         assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
         let d = s.doc().unwrap();
         let r = d.model.iter().filter_map(|e| if let EntityKind::Region(r) = &e.kind { Some(r) } else { None }).last().unwrap();
+        assert_eq!(r.loops.iter().map(|l| l.outer).collect::<Vec<_>>(), [true, false, true], "both inner squares stay, nested by depth");
         assert!(r.area() > 399.0, "area {}", r.area());
     }
 

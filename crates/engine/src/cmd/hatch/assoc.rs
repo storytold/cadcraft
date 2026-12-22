@@ -2,7 +2,10 @@
 //! (`HatchLoop::sources`) and is filled again when a command changes them. [`update`] runs after
 //! every command that changed the drawing, next to the associative dimension pass.
 //!
-//! - A changed boundary object: the loop is traced again from its objects.
+//! - A changed boundary object: the loop is traced again from its objects. A loop of one region,
+//!   or an island made only of regions, isn't traced: it takes the region's stored loop that
+//!   matches it (by shape, or by its place among the region's loops after a transform), so a hole
+//!   stays a hole; an island with no matching loop any more is dropped like an erased one.
 //! - An erased island: the loop goes, the hatch fills the area.
 //! - An erased outer boundary, or one that no longer closes: the hatch keeps its shape and
 //!   stops being associative (with a message).
