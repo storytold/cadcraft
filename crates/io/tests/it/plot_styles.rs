@@ -134,8 +134,8 @@ fn pdf_applies_a_named_table_from_the_drawing() {
 }
 
 /// A table with exact `#RRGGBB` entries is saved as payload version 2, so a build that knows only
-/// version 1 refuses the record instead of keeping the 255 indexed styles; tables without them
-/// stay at version 1.
+/// version 1 doesn't read it as its 255 indexed styles; tables without them stay at version 1, in
+/// the record that build reads.
 #[test]
 fn exact_rgb_tables_are_written_as_a_newer_payload_version() {
     use cadcraft_doc::{PlotStyle, PlotStyleTable};
@@ -146,6 +146,10 @@ fn exact_rgb_tables_are_written_as_a_newer_payload_version() {
     exact.styles.push(PlotStyle { name: "#3478B6".into(), color: Some(cadcraft_color::Rgb(1, 2, 3)), ..PlotStyle::default() });
     d.plot_style_tables.push(exact);
     let text = write_dxf(&d);
-    assert!(text.contains("{\"version\":2,") && !text.contains("{\"version\":1,"));
+    let (first, second) = (text.find("{\"version\":1,").unwrap(), text.find("{\"version\":2,").unwrap());
+    assert!(text[first..second].contains("monochrome.ctb") && !text[first..second].contains("grayscale.ctb"));
     assert_eq!(read_dxf(text.as_bytes()).unwrap().plot_style_tables, d.plot_style_tables);
+    cadcraft_io::dwg_worker::allow_in_process();
+    let dwg = cadcraft_io::write(&d, "x.dwg").unwrap();
+    assert_eq!(cadcraft_io::read(&dwg, "x.dwg").unwrap().plot_style_tables, d.plot_style_tables);
 }
