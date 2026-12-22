@@ -132,6 +132,65 @@ The existing response is unchanged: `count` is all matches, `returned` is the pa
 `entities` contains handles, layers and geometry. This query does not change selection, drawing
 contents or undo history. `entities` is a command, not a top-level protocol method.
 
+## Check dimension text
+
+Choose **Dimension → Audit** or type `DIMAUDIT` to compare the text
+on a drawing with the distances and angles its definition points measure. The check
+leaves the drawing, view, selection and undo history alone. **Select and zoom** on a
+result switches to its layout and shows that dimension. Hidden objects stay hidden.
+Run the check again after editing the drawing or changing the filters.
+
+The same check runs through `engine.execute`, the CLI or the [`audit_dimensions` MCP tool](mcp.md#tools).
+
+```json
+{"id":8,"method":"engine.execute","params":{"command":"dimaudit","params":{"tolerance":1,"layers":["DIM*"],"checkChains":true}}}
+```
+
+```sh
+cadcraft-cli run plan.dwg --cmd 'dimaudit {"tolerance":1,"layers":["DIM*"],"checkChains":true}'
+```
+
+By default `checked` counts top-level dimensions in Model and every paper layout,
+including hidden layers. Dimensions inside block definitions are outside this scan.
+Use `layout` for one tab and `layers` for any of up to 32 case-insensitive patterns
+(`*` matches any run, `?` one character, `#` one digit).
+
+| Result | How to read it |
+| --- | --- |
+| `flagged` | Numeric overrides that disagree with the geometry. `measured` is the unscaled length or angle in degrees. `expected` applies the dimension's linear factor in this space. `measuredText` uses its style and precision. `shown` is the visible override and `delta` is the absolute difference between `shownValue` and `expected`. |
+| `review` | Notes such as `EQ`, suppressed text, ambiguous values and decorated placeholders such as `<> TYP`. An empty override or a plain `<>` uses the measurement and needs no review. |
+| `nonAssociative` | With `checkAssociativity: true`, dimensions with no attachment that CADCraft can resolve to geometry. A partially attached dimension counts as attached. |
+| `chains` | With `checkChains: true`, overall dimensions whose displayed value differs from the sum of their parts. `handle` identifies the overall dimension and `parts` lists up to 128 part handles. Check `partsTruncated` for longer chains. |
+
+`tolerance` is the minimum nonzero difference in primary linear units after scaling.
+`angleTolerance` is independent and measured in degrees. Both default to zero and include
+the threshold. A label matching the style's rounded measurement passes. For example,
+a span of 555 inches formats as `46'-3"`. An override of `46'-4"` differs by one inch
+and appears at `tolerance: 1`. A discrepancy can be intentional. Inspect it before editing.
+
+Continued and baseline dimensions have no stored chain ID. The check follows the shortest
+unambiguous joined spans from one end of an overall dimension to the other. It requires at
+least two numeric parts, matching endpoints, a common line, elevation, scale, layer and
+layout. Gaps, tied alternatives and unreadable values can prevent a comparison.
+`chainsChecked` counts completed comparisons. Rounding of individual parts can explain
+a difference in a chain.
+
+`offset` and `limit` page each list independently (default 200, maximum 500). Each list
+has a total (`flaggedCount`, `reviewCount`, `nonAssociativeCount`, `chainCount`).
+Set `limit: 0` for counts only. `truncated` means more rows are available. If `incomplete`
+is true, inspect `selfCheck` for limits or skips before relying on the totals. The scan
+stops at 5 million objects or 100,000 matching dimensions and allows a million chain
+candidate visits. Overrides over 4096 bytes go to review. `textTruncated` marks excerpts.
+
+To inspect a finding through automation, pass its own `layout` and `handle` to the
+following commands. These commands change the current view and selection.
+
+```json
+{"id":9,"method":"engine.execute","params":{"command":"layout.set","params":{"name":"Model"}}}
+{"id":10,"method":"engine.execute","params":{"command":"select","params":{"handles":["2F1A"]}}}
+{"id":11,"method":"engine.execute","params":{"command":"zoom.object","params":{"handles":["2F1A"]}}}
+```
+
 ## The agent server
 
 While the ArtCraft Launcher's switch lets agents use CADCraft, the app runs a second server for them

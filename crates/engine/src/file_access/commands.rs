@@ -91,6 +91,7 @@ pub const NO_FILES: &[&str] = &[
     "toolbar",
     "blockspalette",
     "dimoverride.clear",
+    "dimaudit",
     "-dimstyle",
     "-style",
     "dimstyle.overrides",
