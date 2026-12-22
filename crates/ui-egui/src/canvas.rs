@@ -186,6 +186,8 @@ pub struct CanvasState {
     pub(crate) dyn_hot: Option<(Handle, i32, cadcraft_engine::doc::dynblock::GripPart)>,
     pub(crate) dyn_menu: Option<(Handle, cadcraft_engine::doc::dynblock::DynGrip)>,
     pub(crate) dyn_menu_fresh: bool,
+    /// Layout mode: the rectangles of the model areas the layouts show ([`crate::layout_mode`]).
+    pub layout: crate::layout_mode::LayoutMode,
     /// This pass's Esc closed the selection cycling list or a list grip's choices. Both close
     /// before the command line reads the key, so it can't see them open (#3830).
     pub(crate) esc_used: bool,
@@ -913,25 +915,28 @@ struct PressContext {
     /// double-click with no command running: that one opened the Hatch Edit dialog or did nothing,
     /// and must not also start a grip edit.
     grip_clicks: bool,
+    /// Layout mode is on: it takes the pointer, so no press picks or selects (see [`crate::layout_mode`]).
+    layout_mode: bool,
 }
 
 /// Clicks count when the button goes down, where it went down, however fast the mouse moves
 /// (#1001, #815): each press among this frame's events places its point, picks its object or sets a
 /// selection window's corner at once. What the pointer does while the button is held only decides
 /// whether the press becomes a drag ([`press`]): a drag closes the window its press opened where
-/// the button comes up; after a click the window waits for the next press. A press on a grip
+/// the button comes up, or far from where it went down whatever the time held ([`press::SWEEP_DISTANCE`]);
+/// after a click the window waits for the next press. A press on a grip
 /// (idle) clicks the grip when the button comes up near it, however long it was held (#2813).
 /// Presses while ZOOM Realtime runs are left to the clicks in [`show`]. Returns whether a press
 /// handled here was released this frame (its click must not count again).
 fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bool {
-    let PressContext { rect, xf, inside, middle_down, mods, grip_clicks } = *context;
+    let PressContext { rect, xf, inside, middle_down, mods, grip_clicks, layout_mode } = *context;
     let (steps, now, primary_down) = ui.input(|i| (press::steps(&i.events), i.time, i.pointer.primary_down()));
     let mut click_used = false;
     for step in steps {
         match step {
             press::Step::Down(pos, m) => {
                 app.canvas.press = None;
-                if !inside || !rect.contains(pos) || middle_down {
+                if !inside || !rect.contains(pos) || middle_down || layout_mode {
                     continue;
                 }
                 // A press on the Dynamic Input options menu is the menu's (picked on release);
@@ -1058,7 +1063,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     app.session.viewport_px = (f64::from(rect.width()).max(1.0), f64::from(rect.height()).max(1.0));
     if app.canvas.zoom_pending {
         app.canvas.zoom_pending = false;
-        let _ = app.session.zoom_extents();
+        let _ = app.session.fit_on_first_frame();
     }
     let Ok(st) = app.session.state() else { return };
     let view = st.view();
@@ -1097,11 +1102,13 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     };
     // A clipped active viewport's outline (picks and its heavy border follow it).
     let active_clip = app.session.state().ok().and_then(|st| st.active_viewport().and_then(|(h, v)| cadcraft_render::viewport_clip(&st.doc, h, &v)));
+    // Layout mode takes a double-click on a rectangle (it opens the layout) before text or hatch editing could.
+    let layout_on = app.canvas.layout.active(&app.session);
     let Some(hatch_dialog) = handle_double_click(
         app,
         DoubleClickContext {
             inside,
-            double: dbl_primary,
+            double: dbl_primary && !layout_on,
             hover: hover_pos,
             xf,
             xf_paper,
@@ -1129,9 +1136,15 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     }
     let idle_double = dbl_primary && app.session.running.is_none();
     let grip_clicks = !hatch_dialog && !idle_double;
-    let click_used = handle_presses(app, ui, &PressContext { rect, xf, inside, middle_down, mods, grip_clicks });
+    let click_used = handle_presses(
+        app,
+        ui,
+        &PressContext { rect, xf, inside, middle_down, mods, grip_clicks, layout_mode: app.canvas.layout.active(&app.session) },
+    );
 
     let (raw_world, dyn_frame) = update_canvas_cursor(app, ui, &xf, inside, hover_pos);
+    // Layout mode takes the pointer: the drawing's own objects are not picked meanwhile.
+    let layout_mode = crate::layout_mode::interact(app, ui, &xf, inside);
 
     // A click on the Dynamic Input options menu picks the keyword; elsewhere it closes the menu.
     let mut picked = false;
@@ -1151,7 +1164,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         app.session.pending_window = None;
         app.canvas.press = None;
     }
-    let pressed_primary = pressed_primary && !picked && !hatch_dialog && !idle_dbl;
+    let pressed_primary = pressed_primary && !picked && !hatch_dialog && !idle_dbl && !layout_mode;
     let cycled = pressed_primary && !click_used && !middle_down && cycle_click(app, &xf, hover_pos, raw_world.filter(|_| inside), mods.shift);
     // Clicks the presses above left alone: on grips, and during ZOOM Realtime.
     if inside
@@ -1307,10 +1320,20 @@ fn press_takes(app: &mut CadApp, xf: &Xf, pos: Pos2) -> bool {
 /// Toggle the unsnapped vertex under the pointer, or submit the normal snapped point.
 fn pick_command_point(app: &mut CadApp, p: Vec2, raw: Vec2, shift: bool, frame: Option<crate::dyninput::Frame>) -> cadcraft_engine::Result<()> {
     let mut vertex = raw;
-    if let Some(entry) = frame.and_then(|f| crate::dyninput::parse(&app.cmd.buffer, &f)) {
+    // A locked value on a displacement prompt is a vector, as Enter makes it: the text Enter
+    // sends (`#x,y` in the UCS), not the world point the boxes hold, which would carry the UCS
+    // origin into the displacement.
+    let mut typed = None;
+    if let Some(f) = frame.as_ref()
+        && let Some(entry) = crate::dyninput::parse(&app.cmd.buffer, f)
+    {
+        if app.session.current_prompt().is_some_and(|q| q.displacement) {
+            typed = crate::dyninput::complete(&entry, f, p, app.session.last_point);
+        }
         if crate::dyninput::holds_cursor(&entry, app.cmd.second_locked()) {
             vertex = p;
         }
+        // Clicking places the point; a value typed into the Dynamic Input boxes is used up.
         app.cmd.clear_entry();
     }
     if shift
@@ -1326,6 +1349,9 @@ fn pick_command_point(app: &mut CadApp, p: Vec2, raw: Vec2, shift: bool, frame: 
         && app.session.point_mods.iter().all(|m| matches!(m, cadcraft_engine::pointmod::Frame::Snap { mode: 0 }))
     {
         return app.session.input(Input::Point(vertex));
+    }
+    if let Some(text) = typed {
+        return app.session.cmdline(&text);
     }
     match app.canvas.snap {
         Some(hit) => app.session.input_snapped(hit),
@@ -1462,6 +1488,7 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
     );
     app.canvas.draw_ms = crate::now_ms() - t0;
     compare::paint(app, ui.ctx(), painter, &xf_paper, rect);
+    crate::layout_mode::paint(app, painter, &xf);
     blockedit::paint(app, ui.ctx(), painter, &xf_paper, rect);
     refedit::paint(app, ui.ctx(), rect);
     // Constraint bars and dynamic dimensional constraints (model space, or inside a viewport).

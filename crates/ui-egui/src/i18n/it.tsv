@@ -81,6 +81,8 @@ menu	Modify	Edita
 	Array	Serie
 	Attach	Associa
 	Attribute	Attributo
+	Select all	Seleziona tutti
+	{n} layouts selected: a change applies to all of them	{n} layout selezionati: una modifica vale per tutti
 	Attribute Definition	Definizione di attributo
 	Attribute Display	Visualizzazione attributi
 	Audit	Controlla
@@ -476,6 +478,13 @@ menu	Modify	Edita
 	Layers displayed: {shown} of {total}.   Current layer: {layer}	Layer visualizzati: {shown} di {total}.   Layer corrente: {layer}
 	Layout	Layout
 	Layout list	Elenco layout
+	Layout Mode	Modo layout
+	Show, move, resize and add the model area of every layout	Mostra, sposta, ridimensiona e aggiunge l'area del modello di ogni layout
+	locked	bloccato
+	The viewport of layout {name} is locked: unlock it to change its area	Il viewport del layout {name} è bloccato: sbloccalo per cambiarne l'area
+	Layout Areas	Aree dei layout
+	Set Layout Area	Imposta area del layout
+	Layout mode: click a rectangle to select it, click a grip and then where to put it, click twice on empty ground to add a layout, double-click to open	Modo layout: clicca un rettangolo per selezionarlo, clicca un grip e poi dove metterlo, clicca due volte su un punto vuoto per aggiungere un layout, doppio clic per aprire
 	Leader	Direttrice
 	Leaders Only	Solo direttrici
 	Left	Sinistra
@@ -1445,3 +1454,6 @@ menu	Modify	Edita
 	Block name:	Nome blocco:
 	Tag: {tag}	Etichetta: {tag}
 	Values typed at the command line work too	Anche i valori digitati nella riga di comando vengono accettati
+	Drawing list	Elenco disegni
+	Scroll tabs left	Scorri le schede a sinistra
+	Scroll tabs right	Scorri le schede a destra
