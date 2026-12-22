@@ -24,7 +24,7 @@ mod radial;
 
 use angular::{AngularM, ArcLenM, run_angular, run_arclen};
 pub(super) use common::segment_at;
-use common::{DimText, add_dim, assoc_enabled, circle_at, circle_of, dim};
+use common::{DimText, add_dim, assoc_enabled, circle_at, dim, radial_of};
 use edit::{DimSpaceM, OverrideM, dims_of, run_dimspace, run_dimtedit, run_disassociate, run_override, run_reassociate, run_tedit, run_update};
 use linear::{ChainM, LinearM, MAX_CHAIN, OrdinateM, run_aligned, run_baseline, run_continue, run_linear, run_ordinate};
 use mleader::{MLeaderM, run_leader, run_mleader};
@@ -46,12 +46,12 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("dimradius", "Radius", run_radius)
             .menu(&["Dimension", "Radius"])
             .alias(&["dra", "dimrad"])
-            .params("{handle, at?} | {center, point}")
+            .params("{handle, point?, at?} | {center, point}")
             .interactive(|_| Ok(Box::new(RadialM::new(false)))),
         CommandSpec::new("dimdiameter", "Diameter", run_diameter)
             .menu(&["Dimension", "Diameter"])
             .alias(&["ddi", "dimdia"])
-            .params("{handle, at?} | {center, point}")
+            .params("{handle, point?, at?} | {center, point}")
             .interactive(|_| Ok(Box::new(RadialM::new(true)))),
         CommandSpec::new("dimangular", "Angular", run_angular)
             .menu(&["Dimension", "Angular"])
@@ -106,7 +106,11 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("dimoverride", "Override", run_override)
             .menu(&["Dimension", "Override"])
             .alias(&["dov", "dimover"])
-            .params("{handles?, <DimStyle fields or DIM* variables: values>, clear?: bool, text?: override text}")
+            .params(
+                "{handles?, <DimStyle fields or DIM* variables: values>, clear?: bool, text?: override text} \
+                 → {changed: how many dimensions it changed (other objects are left as they are), locked: dimensions left as they are \
+                 (on a locked layer, or outside the working set of a reference edited in place), ignored?: names it did not take, message?}",
+            )
             .interactive(|s| Ok(Box::new(OverrideM::new(s)))),
         CommandSpec::new("dimreassociate", "Reassociate Dimensions", run_reassociate)
             .menu(&["Dimension", "Reassociate Dimensions"])
