@@ -184,6 +184,88 @@ fn mirror_cannot_edit_outside_dimension_alongside_its_links() {
     check_host_dimension(&s, d, 10., Some(AssocSnap::Start));
 }
 
+fn refuse_host_link_edit(s: &mut Session, d: Handle, command: &str) {
+    let before = s.doc().unwrap().entity(d).unwrap().clone();
+    let err = s.execute(command, &json!({"handles":[d.hex()]})).unwrap_err();
+    assert!(err.to_string().contains("Only the working set"), "{err}");
+    assert_eq!(s.doc().unwrap().entity(d).unwrap(), &before);
+}
+
+#[test]
+fn dimdisassociate_cannot_remove_outside_link() {
+    let (mut s, _, d) = edit_with_host_dimension();
+    refuse_host_link_edit(&mut s, d, "dimdisassociate");
+    check_host_dimension(&s, d, 10., Some(AssocSnap::Start));
+}
+
+#[test]
+fn dimreassociate_cannot_add_outside_link_at_the_same_point() {
+    let (mut s, _, d) = edit_with_host_dimension();
+    s.execute("refset", &json!({"add":[d.hex()]})).unwrap();
+    s.execute("dimdisassociate", &json!({"handles":[d.hex()]})).unwrap();
+    s.execute("refset", &json!({"remove":[d.hex()]})).unwrap();
+    refuse_host_link_edit(&mut s, d, "dimreassociate");
+    check_host_dimension(&s, d, 10., None);
+}
+
+#[test]
+fn dimreassociate_cannot_switch_only_the_outside_snap() {
+    let (mut s, _, d) = edit_with_host_dimension();
+    // Put the origin on the other end without changing its Start link.
+    s.execute("refset", &json!({"add":[d.hex()]})).unwrap();
+    s.execute("move", &json!({"handles":[d.hex()],"delta":[-10,10]})).unwrap();
+    s.execute("refset", &json!({"remove":[d.hex()]})).unwrap();
+    let doc = s.doc().unwrap();
+    let EntityKind::Dimension(dm) = &doc.entity(d).unwrap().kind else { panic!() };
+    let mut expected = dm.assoc.clone();
+    assert_eq!(expected[0].snap, AssocSnap::Start);
+    expected[0].snap = AssocSnap::End;
+    assert_eq!(cadcraft_engine::assoc::reassociate(doc, &Space::Model, dm), expected);
+    refuse_host_link_edit(&mut s, d, "dimreassociate");
+}
+
+#[test]
+fn dimreassociate_refuses_an_already_attached_outside_dimension() {
+    let (mut s, _, d) = edit_with_host_dimension();
+    refuse_host_link_edit(&mut s, d, "dimreassociate");
+    check_host_dimension(&s, d, 10., Some(AssocSnap::Start));
+}
+
+#[test]
+fn mirror_working_arc_leaves_the_other_outside_link_alone() {
+    let (mut s, arc, d) = edit_with_host_dimension();
+    let line = h(&s.execute("line", &json!({"points":[[30,0],[30,40]]})).unwrap());
+    s.execute("refset", &json!({"add":[d.hex()]})).unwrap();
+    s.execute("dimreassociate", &json!({"handles":[d.hex()]})).unwrap();
+    s.execute("refset", &json!({"remove":[d.hex(),line]})).unwrap();
+    s.execute("mirror", &json!({"handles":[arc],"p1":[0,0],"p2":[0,1],"erase":true})).unwrap();
+    let EntityKind::Dimension(dm) = &s.doc().unwrap().entity(d).unwrap().kind else { panic!() };
+    assert!((dm.measurement - 40.).abs() < 1e-6);
+    assert_eq!(dm.assoc.len(), 2);
+    assert_eq!(dm.assoc[0].snap, AssocSnap::End);
+    assert_eq!(dm.assoc[1].handle.hex(), line);
+    assert_eq!(dm.assoc[1].snap, AssocSnap::Start);
+}
+
+#[test]
+fn working_dimension_can_disassociate_and_reassociate() {
+    let (mut s, _, d) = edit_with_host_dimension();
+    s.execute("refset", &json!({"add":[d.hex()]})).unwrap();
+    s.execute("dimdisassociate", &json!({"handles":[d.hex()]})).unwrap();
+    check_host_dimension(&s, d, 10., None);
+    s.execute("dimreassociate", &json!({"handles":[d.hex()]})).unwrap();
+    check_host_dimension(&s, d, 10., Some(AssocSnap::Start));
+}
+
+#[test]
+fn mirror_cannot_reflect_arc_outside_working_set() {
+    let (mut s, arc, d) = edit_with_host_dimension();
+    s.execute("refset", &json!({"remove":[arc]})).unwrap();
+    let err = s.execute("mirror", &json!({"handles":[arc],"p1":[0,0],"p2":[0,1],"erase":true})).unwrap_err();
+    assert!(err.to_string().contains("Only the working set"), "{err}");
+    check_host_dimension(&s, d, 10., Some(AssocSnap::Start));
+}
+
 #[test]
 fn refset_adds_and_removes_objects() {
     let (mut s, a, _) = setup();
