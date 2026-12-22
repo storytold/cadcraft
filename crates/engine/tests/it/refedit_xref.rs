@@ -181,6 +181,33 @@ fn a_block_of_the_xref_is_written_into_that_block() {
 }
 
 #[test]
+fn a_block_of_the_xref_is_written_into_its_own_spelling() {
+    hooks();
+    let dir = folder("spelling");
+    let mut d = Drawing::new_metric();
+    let mut other = Block::new("TAG");
+    other.entities.push(Entity::new(d.new_handle(), EntityKind::Circle(Circle { center: Vec3::ZERO, radius: 1.0 })));
+    let mut own = Block::new("tag");
+    own.entities.push(Entity::new(d.new_handle(), EntityKind::Insert(insert("TAG", Vec3::ZERO))));
+    let l = d.new_handle();
+    own.entities.push(Entity::new(l, EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) })));
+    d.blocks.insert("TAG".into(), Arc::new(other));
+    d.blocks.insert("tag".into(), Arc::new(own));
+    let h = d.new_handle();
+    d.model.push(Entity::new(h, EntityKind::Insert(insert("tag", Vec3::ZERO))));
+    save(&d, &dir.join("site.dxf"));
+
+    let (mut s, host) = host_with(&dir, "site.dxf", "site");
+    let r = s.execute("refedit", &json!({ "handle": host, "nested": "site|tag" })).unwrap();
+    let line = find_line(&s, &working(&r));
+    s.execute("erase", &json!({ "handles": [line] })).unwrap();
+    s.execute("refclose", &json!({})).unwrap();
+    let back = read(&dir.join("site.dxf"));
+    assert!(matches!(back.blocks["TAG"].entities.iter().next().unwrap().kind, EntityKind::Circle(_)), "the other definition was overwritten");
+    assert_eq!(back.blocks["tag"].entities.len(), 1);
+}
+
+#[test]
 fn locked_read_only_or_changed_files_are_not_overwritten() {
     // A lock file of another program: refused at the start.
     let (mut s, dir, _, insert) = attached("locked");

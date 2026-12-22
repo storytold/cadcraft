@@ -209,16 +209,23 @@ pub(super) fn attdefs(blk: &Block) -> Vec<&Attrib> {
         .collect()
 }
 
+/// The block and its name in the block table, which its own name can spell in another case.
+pub(super) fn entry(s: &Session, name: &str) -> Result<(String, Arc<Block>)> {
+    super::block_entry(s.doc()?, name)
+        .map(|(key, b)| (key.clone(), b.clone()))
+        .ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))
+}
+
 /// Synchronize every reference of block `name` (in model space, layouts and other blocks).
-/// Returns the block's name as defined and how many references were updated.
+/// Returns the block's name in the block table and how many references were updated.
 pub(super) fn sync(s: &mut Session, name: &str) -> Result<(String, usize)> {
-    let blk = s.doc()?.block(name).cloned().ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))?;
+    let (key, blk) = entry(s, name)?;
     let defs = attdefs(&blk);
     let d = s.doc_mut()?;
-    let n = update_references(d, &blk.name, |ins| ins.attribs = synced(&blk, &defs, ins));
+    let n = update_references(d, &key, |ins| ins.attribs = synced(&blk, &defs, ins));
     // The references have new ATTRIBs: names given to the old ones hold no longer (#1660).
     s.state_mut()?.expire_names();
-    Ok((blk.name.clone(), n))
+    Ok((key, n))
 }
 
 /// Whether block `name` has attribute definitions.
