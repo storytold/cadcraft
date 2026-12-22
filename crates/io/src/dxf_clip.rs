@@ -457,7 +457,9 @@ pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
     let mut out = d.clone();
     let f = Arc::make_mut(&mut out.foreign);
     let next = d.handseed.max(f.objects.iter().map(|o| o.handle.0).max().unwrap_or(0));
-    let used = f.objects.iter().map(|o| o.handle.0).chain(crate::dxf_write::entity_handles(d)).collect();
+    // The records the writer rebuilds count too: kept data names them by their handles in the file.
+    let kept = f.objects.iter().map(|o| o.handle.0).chain(f.targets.keys().map(|h| h.0));
+    let used = kept.chain(crate::dxf_write::entity_handles(d)).collect();
     let mut free = Free { next, used };
     let mut idx = index(f);
     let mut gone = HashSet::new();
@@ -500,7 +502,9 @@ pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
         }
     }
     f.objects.retain(|o| !gone.contains(&o.handle));
-    // The writer hands out handles of its own from the seed on: start it past these.
+    // The writer hands out handles of its own from the seed on: start it past these. Where these went
+    // on in the reserved band the seed stays, and the two may share numbers there; the raw-data
+    // writer looks the kept objects up first and gives them other ones, so nothing mixes.
     out.handseed = out.handseed.max(free.next);
     Some(out)
 }
@@ -882,6 +886,32 @@ mod tests {
                 assert!(got.points.iter().zip(&want.points).all(|(a, b)| (*a - *b).len() < 1e-9), "{got:?}");
             }
         }
+    }
+
+    /// A file can name the first reserved handle as its seed and hold a layer just above it. A clip
+    /// made in that drawing takes none of the file's handles: the xdata that names the layer still
+    /// does after a save.
+    #[test]
+    fn a_new_clip_takes_no_handle_the_kept_data_names() {
+        let layer = HANDLE_LIMIT + 1;
+        let src = format!(
+            "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n9\n$HANDSEED\n5\n{HANDLE_LIMIT:X}\n0\nENDSEC\n\
+             0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n1\n0\nLAYER\n5\n{layer:X}\n2\nWALLS\n70\n0\n62\n1\n6\nCONTINUOUS\n0\nENDTAB\n0\nENDSEC\n\
+             0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nB\n70\n0\n10\n0\n20\n0\n30\n0\n0\nENDBLK\n0\nENDSEC\n\
+             0\nSECTION\n2\nENTITIES\n0\nINSERT\n5\n2A\n8\n0\n2\nB\n10\n0\n20\n0\n30\n0\n1001\nAPP\n1005\n{layer:X}\n0\nENDSEC\n0\nEOF\n"
+        );
+        let mut d = crate::read_dxf(src.as_bytes()).unwrap();
+        d.modify_entity(Handle(0x2A), |e| {
+            if let EntityKind::Insert(i) = &mut e.kind {
+                i.clip = Some(ClipBoundary::new(vec![Vec2::new(-1.0, 0.5), Vec2::new(3.0, 2.5)]));
+            }
+        })
+        .unwrap();
+        let back = crate::read_dxf(crate::write_dxf(&d).as_bytes()).unwrap();
+        let insert = back.model.iter().next().unwrap();
+        assert!(matches!(&insert.kind, EntityKind::Insert(i) if i.clip.is_some()), "the clip is saved");
+        let named = insert.common.xdata.iter().find(|t| t.code == 1005).and_then(|t| Handle::parse_hex(&t.value)).unwrap();
+        assert_eq!(back.foreign.targets.get(&named), Some(&("LAYER".to_string(), "WALLS".to_string())));
     }
 
     #[test]
