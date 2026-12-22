@@ -115,7 +115,9 @@ fn undo_off() -> EngineError {
 }
 
 fn run_undo(s: &mut Session, p: &Value) -> Result<Value> {
+    let target = s.state()?.uid;
     s.lisp_settle_answer();
+    s.require_history_target(target, "undo")?;
     let mode = match p.get("mode") {
         None | Some(Value::Null) => UndoMode::Count,
         Some(v) => v.as_str().and_then(undo_mode).ok_or_else(|| bad("undo", "mode: count, mark, back, begin, end, auto or control"))?,
@@ -149,6 +151,7 @@ fn run_undo(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     s.end_running_command()?;
+    s.require_history_target(target, "undo")?;
     match mode {
         UndoMode::Count => {
             if control == Control::None {
@@ -398,7 +401,9 @@ impl Interactive for UndoM {
 
 /// Redo up to `n` undone steps.
 fn redo_steps(s: &mut Session, n: u64) -> Result<Value> {
+    let target = s.state()?.uid;
     s.end_running_command()?;
+    s.require_history_target(target, "redo")?;
     let mut labels = Vec::new();
     for _ in 0..n {
         match s.redo()? {

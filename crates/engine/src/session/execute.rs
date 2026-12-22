@@ -206,16 +206,31 @@ impl Session {
         Ok(st.undo.last().and_then(|snap| cmd::blocks::refedit::undo_barrier(&st.doc, &snap.doc)))
     }
 
+    /// Refuse a history operation when cancellation switched the active drawing, so Undo or Redo
+    /// cannot read or change another open drawing's stack.
+    pub(crate) fn require_history_target(&self, target: u64, action: &str) -> Result<()> {
+        if self.state()?.uid != target {
+            return Err(EngineError::Other(format!(
+                "the active drawing changed during cancellation; {action} refused so it cannot act on another drawing"
+            )));
+        }
+        Ok(())
+    }
+
     /// Take the last step back. Checks REFCLOSE Save undo barriers before ending any running
     /// interactive command or waiting LISP routine so a refused undo leaves them intact; otherwise
     /// ends any running command first so undo never swaps the drawing underneath it. Inside a LISP
     /// routine, the routine's last command first; past those, the drawing's step before the
     /// routine, which then starts from there.
     pub fn undo(&mut self) -> Result<Option<String>> {
-        if let Some(why) = self.undo_barrier_before_cancel()? {
+        let target = self.state()?.uid;
+        let refused = self.undo_barrier_before_cancel()?;
+        self.require_history_target(target, "undo")?;
+        if let Some(why) = refused {
             return Err(EngineError::Other(why));
         }
         self.end_running_command()?;
+        self.require_history_target(target, "undo")?;
         // A REFCLOSE Save that wrote an xref's file stops U inside a routine as it does outside.
         if let Some(why) = self.lisp_undo_barrier() {
             return Err(EngineError::Other(why));
@@ -248,7 +263,9 @@ impl Session {
     /// redo never swaps the drawing underneath it. Inside a LISP routine, what U inside it took
     /// first.
     pub fn redo(&mut self) -> Result<Option<String>> {
+        let target = self.state()?.uid;
         self.end_running_command()?;
+        self.require_history_target(target, "redo")?;
         let pre = self.state().ok().map(|st| Arc::clone(&st.doc));
         if let Some(label) = self.lisp_take_back(true) {
             if let Some(pre) = pre {
@@ -543,6 +560,86 @@ mod tests {
         assert!(s.redo().unwrap().is_some());
         assert!(s.running.is_none(), "redo must cancel LINE restarted by *error* before swapping the drawing");
         assert!(s.doc().unwrap().layer("B").is_some());
+    }
+
+    /// Two open drawings: A active with a paused command whose LISP `*error*` handler switches
+    /// to B, and B with one history entry of its own (`redo` picks an undone one).
+    fn two_drawings_with_switching_error_handler(redo: bool) -> (Session, usize) {
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        let b = s.new_drawing(false);
+        s.execute("line", &json!({ "points": [[0, 100], [10, 100]] })).unwrap();
+        if redo {
+            assert!(s.undo().unwrap().is_some());
+        }
+        s.execute("document.switch", &json!({ "index": 0 })).unwrap();
+        s.lisp_eval(r#"(defun *error* (msg) (command "document.next"))"#, false, true, Vec::new()).unwrap();
+        s.lisp_eval(r#"(command "COPY" "L" "" pause)"#, false, false, Vec::new()).unwrap();
+        assert!(s.running.is_some() && s.lisp_waiting(), "COPY waits in A: {}", s.prompt_text());
+        (s, b)
+    }
+
+    fn assert_command_refuses_drawing_switch(command: &str, params: Value, redo: bool) {
+        let (mut s, b) = two_drawings_with_switching_error_handler(redo);
+        let b_doc = s.docs[b].doc.clone();
+        let b_undo = s.docs[b].undo.len();
+        let b_redo = s.docs[b].redo.len();
+        assert!(if redo { b_redo > 0 } else { b_undo > 0 });
+
+        let err = s.execute(command, &params).unwrap_err().to_string();
+        assert!(err.contains("drawing changed") && err.contains("refused"), "{err}");
+        assert_eq!(s.active, b, "the *error* handler switched the active drawing");
+        assert_eq!(s.docs[b].undo.len(), b_undo, "{command} must leave drawing B's undo stack alone");
+        assert_eq!(s.docs[b].redo.len(), b_redo, "{command} must leave drawing B's redo stack alone");
+        assert_eq!(&*s.docs[b].doc, &*b_doc, "{command} must leave drawing B as it was");
+    }
+
+    #[test]
+    fn u_command_refuses_when_error_handler_switches_drawing_during_cancellation() {
+        assert_command_refuses_drawing_switch("u", json!({}), false);
+    }
+
+    #[test]
+    fn undo_command_refuses_when_error_handler_switches_drawing_during_cancellation() {
+        assert_command_refuses_drawing_switch("undo", json!({}), false);
+    }
+
+    #[test]
+    fn redo_command_refuses_when_error_handler_switches_drawing_during_cancellation() {
+        assert_command_refuses_drawing_switch("redo", json!({}), true);
+    }
+
+    #[test]
+    fn mredo_command_refuses_when_error_handler_switches_drawing_during_cancellation() {
+        assert_command_refuses_drawing_switch("mredo", json!({ "all": true }), true);
+    }
+
+    #[test]
+    fn undo_refuses_when_error_handler_switches_drawing_during_cancellation() {
+        let (mut s, b) = two_drawings_with_switching_error_handler(false);
+        let b_doc = s.docs[b].doc.clone();
+        let b_undo = s.docs[b].undo.len();
+        assert!(b_undo > 0);
+
+        let err = s.undo().unwrap_err().to_string();
+        assert!(err.contains("drawing changed") && err.contains("refused"), "{err}");
+        assert_eq!(s.active, b, "the *error* handler switched the active drawing");
+        assert_eq!(s.docs[b].undo.len(), b_undo, "undo must leave drawing B's undo stack alone");
+        assert_eq!(&*s.docs[b].doc, &*b_doc, "undo must leave drawing B as it was");
+    }
+
+    #[test]
+    fn redo_refuses_when_error_handler_switches_drawing_during_cancellation() {
+        let (mut s, b) = two_drawings_with_switching_error_handler(true);
+        let b_doc = s.docs[b].doc.clone();
+        let b_redo = s.docs[b].redo.len();
+        assert!(b_redo > 0);
+
+        let err = s.redo().unwrap_err().to_string();
+        assert!(err.contains("drawing changed") && err.contains("refused"), "{err}");
+        assert_eq!(s.active, b, "the *error* handler switched the active drawing");
+        assert_eq!(s.docs[b].redo.len(), b_redo, "redo must leave drawing B's redo stack alone");
+        assert_eq!(&*s.docs[b].doc, &*b_doc, "redo must leave drawing B as it was");
     }
 
     #[test]

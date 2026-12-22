@@ -1215,10 +1215,12 @@ fn undo_control_one_keeps_lisp_refclose_save_barrier_after_later_edit() {
 fn u_inside_lisp_routine_after_control_one_refclose_save_stops_at_evicted_barrier() {
     let (mut s, dir, _, insert) = attached("u-ctl-one-lisp-refclose");
     let file = dir.join("site.dxf");
-    s.execute("line", &json!({ "points": [[0, 50], [10, 50]] })).unwrap();
+    let host_line = s.execute("line", &json!({ "points": [[0, 50], [10, 50]] })).unwrap();
+    let host = Handle::parse_hex(host_line["handles"][0].as_str().unwrap()).unwrap();
     s.execute("undo", &json!({ "mode": "control", "control": "one" })).unwrap();
     let ins_h = Handle::parse_hex(&insert).unwrap();
     s.set_selection(vec![ins_h]);
+    let host_before = s.doc().unwrap().model.len();
     s.lisp_eval(
         r#"(command "REFEDIT" "OK") (command "LINE" "100,20" "110,20" "") (command "REFCLOSE" "Save") (command "LINE" "0,60" "10,60" "") (command "U") (command "U")"#,
         false,
@@ -1231,6 +1233,10 @@ fn u_inside_lisp_routine_after_control_one_refclose_save_stops_at_evicted_barrie
     let d = s.doc().unwrap();
     assert!(d.refedit.is_none(), "U must not reopen the saved REFEDIT");
     assert_eq!(d.block("site").unwrap().entities.len(), 3, "U must stop at the saved xref edit");
+    assert_eq!(d.model.len(), host_before, "the first U removed the post-save host LINE");
+    assert!(!d.model.iter().any(|e| matches!(&e.kind, EntityKind::Line(l) if (l.a.y - 60.0).abs() < 1e-9)), "the post-save host LINE is gone");
+    let EntityKind::Line(kept) = &d.entity(host).expect("the pre-REFEDIT host LINE remains").kind else { panic!("expected the host LINE") };
+    assert!((kept.a.y - 50.0).abs() < 1e-9, "the pre-REFEDIT host LINE remains");
 }
 
 /// A second REFCLOSE Save under UNDO Control One also keeps its barrier when the following edit
@@ -1239,10 +1245,12 @@ fn u_inside_lisp_routine_after_control_one_refclose_save_stops_at_evicted_barrie
 fn u_inside_lisp_routine_after_two_control_one_refclose_saves_stops_at_evicted_barrier() {
     let (mut s, dir, _, insert) = attached("u-ctl-one-two-lisp-refcloses");
     let file = dir.join("site.dxf");
-    s.execute("line", &json!({ "points": [[0, 50], [10, 50]] })).unwrap();
+    let host_line = s.execute("line", &json!({ "points": [[0, 50], [10, 50]] })).unwrap();
+    let host = Handle::parse_hex(host_line["handles"][0].as_str().unwrap()).unwrap();
     s.execute("undo", &json!({ "mode": "control", "control": "one" })).unwrap();
     let ins_h = Handle::parse_hex(&insert).unwrap();
     s.set_selection(vec![ins_h]);
+    let host_before = s.doc().unwrap().model.len();
     let code = format!(
         r#"(command "REFEDIT" "OK") (command "LINE" "100,20" "110,20" "") (command "REFCLOSE" "Save") (sssetfirst nil (ssadd (handent "{insert}"))) (command "REFEDIT" "OK") (command "LINE" "120,30" "130,30" "") (command "REFCLOSE" "Save") (command "LINE" "0,60" "10,60" "") (command "U") (command "U")"#
     );
@@ -1252,4 +1260,8 @@ fn u_inside_lisp_routine_after_two_control_one_refclose_saves_stops_at_evicted_b
     let d = s.doc().unwrap();
     assert!(d.refedit.is_none(), "U must not reopen the saved REFEDIT");
     assert_eq!(d.block("site").unwrap().entities.len(), 4, "U must stop at the last saved xref edit");
+    assert_eq!(d.model.len(), host_before, "the first U removed the post-save host LINE");
+    assert!(!d.model.iter().any(|e| matches!(&e.kind, EntityKind::Line(l) if (l.a.y - 60.0).abs() < 1e-9)), "the post-save host LINE is gone");
+    let EntityKind::Line(kept) = &d.entity(host).expect("the pre-REFEDIT host LINE remains").kind else { panic!("expected the host LINE") };
+    assert!((kept.a.y - 50.0).abs() < 1e-9, "the pre-REFEDIT host LINE remains");
 }
