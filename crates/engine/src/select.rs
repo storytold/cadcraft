@@ -2126,7 +2126,7 @@ fn locked_insert_text_contains(d: &Drawing, e: &Entity, view: PickView<'_>, p: V
             ok
         };
         let mut text_paid = false;
-        let mut charge_style = |d: &Drawing, name: &str| cadcraft_render::charge_text_style(d, name, &mut text_paid, |n| charge(n));
+        let mut charge_style = |d: &Drawing, name: &str| cadcraft_render::charge_text_style(d, name, &mut text_paid, &mut charge);
         let Some(outlines) = insert_text_outlines_with(d, &shown, ins, &ViewportBounds::new(view.frozen), &mut charge_style) else {
             return false;
         };
@@ -2178,7 +2178,7 @@ fn locked_in_text(d: &Drawing, e: &Entity, p: Vec2, view: PickView<'_>, work: &c
                                     .saturating_mul(16)
                                     .saturating_add(t.contents.len().saturating_mul(16))
                                     .saturating_add(512);
-                                if !charge(cost) || !cadcraft_render::charge_text_style(d, &t.style, &mut text_paid, |n| charge(n)) {
+                                if !charge(cost) || !cadcraft_render::charge_text_style(d, &t.style, &mut text_paid, &mut charge) {
                                     return false;
                                 }
                                 if in_box(cadcraft_render::layout_mtext_entity(d, t).strokes.into_iter().flatten(), t.rotation, p) {
@@ -2191,7 +2191,7 @@ fn locked_in_text(d: &Drawing, e: &Entity, p: Vec2, view: PickView<'_>, work: &c
                                     .saturating_add(t.value.len().saturating_mul(16))
                                     .saturating_add(t.style.len().saturating_mul(16))
                                     .saturating_add(512);
-                                if !charge(cost) || !cadcraft_render::charge_text_style(d, &t.style, &mut text_paid, |n| charge(n)) {
+                                if !charge(cost) || !cadcraft_render::charge_text_style(d, &t.style, &mut text_paid, &mut charge) {
                                     return false;
                                 }
                                 // The box around the strokes the text draws, as ordinary selection
@@ -2217,7 +2217,7 @@ fn locked_in_text(d: &Drawing, e: &Entity, p: Vec2, view: PickView<'_>, work: &c
             EntityKind::MLeader(m) => match m.text.as_ref() {
                 Some(t) => {
                     let cost = cadcraft_doc::anno_work(e).saturating_mul(16).saturating_add(t.contents.len().saturating_mul(16)).saturating_add(512);
-                    if !charge(cost) || !cadcraft_render::charge_text_style(d, &t.style, &mut text_paid, |n| charge(n)) {
+                    if !charge(cost) || !cadcraft_render::charge_text_style(d, &t.style, &mut text_paid, &mut charge) {
                         return false;
                     }
                     in_box(cadcraft_render::layout_mtext_entity(d, t).strokes.into_iter().flatten(), t.rotation, p)
@@ -2296,13 +2296,14 @@ const MAX_COPY_TEXT_OUTLINES: usize = 100_000;
 /// What the text boxes of one block reference have used: the work left, the box of each block
 /// object's text in block coordinates (laid out once however many copies and nested references
 /// of this one reference draw it), and the boxes placed so far, in drawing coordinates.
-struct BlockTextWork {
+struct BlockTextWork<'c> {
     left: usize,
     boxes: std::collections::HashMap<*const Entity, Option<Vec<Vec2>>>,
     out: Vec<Vec<Vec2>>,
+    charge: &'c mut dyn FnMut(&Drawing, &str) -> bool,
 }
 
-impl BlockTextWork {
+impl BlockTextWork<'_> {
     /// Take one unit of work; `false` once there is none left.
     fn take(&mut self) -> bool {
         if self.left == 0 {
@@ -2331,8 +2332,8 @@ fn insert_text_outlines_with(
     view: &ViewportBounds<'_>,
     charge: &mut dyn FnMut(&Drawing, &str) -> bool,
 ) -> Option<Vec<Vec<Vec2>>> {
-    let mut work = BlockTextWork { left: MAX_BLOCK_TEXT_WORK, boxes: std::collections::HashMap::new(), out: Vec::new() };
-    reference_text_outlines(d, ins, cadcraft_geom::Mat3::IDENTITY, (&e.common.layer, "0"), 0, view, &mut work, charge).then_some(work.out)
+    let mut work = BlockTextWork { left: MAX_BLOCK_TEXT_WORK, boxes: std::collections::HashMap::new(), out: Vec::new(), charge };
+    reference_text_outlines(d, ins, cadcraft_geom::Mat3::IDENTITY, (&e.common.layer, "0"), 0, view, &mut work).then_some(work.out)
 }
 
 /// Adds to `work.out` the text boxes of the block reference `ins`, drawn `depth` blocks down,
@@ -2348,8 +2349,7 @@ fn reference_text_outlines<'a>(
     (layer, outer): (&'a str, &'a str),
     depth: usize,
     view: &ViewportBounds<'_>,
-    work: &mut BlockTextWork,
-    charge: &mut dyn FnMut(&Drawing, &str) -> bool,
+    work: &mut BlockTextWork<'_>,
 ) -> bool {
     // The renderer's hit geometry already clips these glyphs. An unclipped synthetic box would
     // bring back text that the clip hides. Past the deepest level the renderer draws nothing.
@@ -2386,7 +2386,7 @@ fn reference_text_outlines<'a>(
             && !view.frozen().iter().any(|name| name.eq_ignore_ascii_case(layer));
         if shown {
             let style = a.multiline.as_ref().map_or(a.text.style.as_str(), |m| m.mtext.style.as_str());
-            if !charge(d, style) {
+            if !(work.charge)(d, style) {
                 return false;
             }
             if let Some(o) = attribute_box(d, a) {
@@ -2423,7 +2423,8 @@ fn reference_text_outlines<'a>(
         // Text set to match the layout's orientation is drawn upright, its stored rotation ignored.
         let upright = be.common.matches_layout_orientation();
         let key = std::ptr::from_ref::<Entity>(be);
-        if !work.boxes.contains_key(&key) {
+        let charge = &mut *work.charge;
+        if let std::collections::hash_map::Entry::Vacant(entry) = work.boxes.entry(key) {
             let style = match &be.kind {
                 EntityKind::MText(t) => Some(t.style.as_str()),
                 EntityKind::Text(t) => Some(t.style.as_str()),
@@ -2449,7 +2450,7 @@ fn reference_text_outlines<'a>(
                 EntityKind::AttDef(a) => attribute_box(d, a),
                 _ => None,
             };
-            work.boxes.insert(key, o);
+            entry.insert(o);
         }
         if let Some(o) = work.boxes.get(&key).and_then(Option::as_ref) {
             boxes.push(o.clone());
@@ -2479,7 +2480,7 @@ fn reference_text_outlines<'a>(
                 if !work.take() {
                     return true;
                 }
-                if !reference_text_outlines(d, nested, m, (inner, layer), depth + 1, view, work, charge) {
+                if !reference_text_outlines(d, nested, m, (inner, layer), depth + 1, view, work) {
                     return false;
                 }
             }
