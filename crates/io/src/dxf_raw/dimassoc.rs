@@ -5,7 +5,8 @@
 
 use super::{Drawing, EntityKind, Foreign, Handle, HashMap, MAX_DEPTH, MAX_OBJECTS, Recs, Tag, entries, handle, head, is_dictionary, raw, tag};
 use cadcraft_doc::foreign::{DimPath, KeptDimAssoc};
-use cadcraft_doc::{DimKind, Dimension, EntityStore};
+use cadcraft_doc::{DimKind, Dimension, EntityStore, RawTag};
+use cadcraft_geom::Vec2;
 use std::collections::{BTreeSet, HashSet};
 
 /// Index original reverse links once, only when a DIMASSOC needs preservation. A
@@ -52,7 +53,10 @@ pub(super) fn keep(
             if head(tags).owner.as_ref() != Some(xd) || dim.code != 330 || handle(&dim.str()) != Some(e.handle) {
                 continue;
             }
-            if crate::dxf_write::reproduces(d, dm, body) {
+            // Even a supported snap can have an incomplete imported point.
+            // Check before the standard writer's fast path hides that loss.
+            let positions_valid = body.split(|t| t.code == 1).skip(1).all(|point| pick_position(point).is_some());
+            if positions_valid && crate::dxf_write::reproduces(d, dm, body) {
                 continue;
             }
             let Some((flags, paths)) = paths(d, st, e.handle, dm, body) else { continue };
@@ -71,12 +75,14 @@ pub(super) fn keep(
             }
             f.dimassocs.insert(
                 e.handle,
-                Some(KeptDimAssoc {
+                // None is the existing loss marker. The ordinary writer can
+                // still save any independently supported end.
+                positions_valid.then(|| KeptDimAssoc {
                     kind: dm.kind,
                     links: dm.assoc.clone(),
                     flags,
                     origins: KeptDimAssoc::origins(dm),
-                    body: body.iter().map(raw).collect(),
+                    body: ordered_body(body),
                     paths,
                     sources,
                 }),
@@ -86,6 +92,48 @@ pub(super) fn keep(
             }
         }
     }
+}
+
+fn pick_position(point: &[Tag]) -> Option<Vec2> {
+    let coord = |code| point.iter().find(|t| t.code == code).map(Tag::f64);
+    match (coord(10), coord(20)) {
+        (Some(x), Some(y)) => Some(Vec2::new(x, y)),
+        // Only an endpoint can omit coordinates, and only if supplying
+        // zero gives the blank pair without changing an existing value.
+        (x, y) if x.or(y).unwrap_or_default() == 0. && point.iter().any(|t| t.code == 72 && matches!(t.i64(), 1 | 13)) => Some(Vec2::ZERO),
+        _ => None,
+    }
+}
+
+/// The DWG bridge scans forward for each field. Complete each validated
+/// point separately so a missing field cannot borrow from the next one.
+/// Store the result once so edits and both writers see the same groups.
+fn ordered_body(body: &[Tag]) -> Vec<RawTag> {
+    fn append(out: &mut Vec<RawTag>, part: &[Tag], codes: &[i32]) {
+        for &code in codes {
+            let start = out.len();
+            // Preserve repeated handles and xref strings in path order.
+            out.extend(part.iter().filter(|t| t.code == code).map(raw));
+            if out.len() == start && matches!(code, 70 | 71 | 73 | 74 | 75 | 91 | 92 | 40 | 10 | 20 | 30) {
+                out.push(RawTag { code, value: "0".into() });
+            }
+        }
+    }
+
+    let mut groups = body.split(|t| t.code == 1);
+    let mut out = Vec::with_capacity(body.len());
+    append(&mut out, groups.next().unwrap_or_default(), &[90, 70, 71]);
+    for point in groups {
+        out.push(RawTag { code: 1, value: "AcDbOsnapPointRef".into() });
+        append(&mut out, point, &[72, 331, 73, 91, 301, 40, 10, 20, 30]);
+        if point.iter().any(|t| t.code == 332) {
+            append(&mut out, point, &[332, 74, 92, 302]);
+        } else {
+            out.extend(point.iter().filter(|t| matches!(t.code, 74 | 92 | 302)).map(raw));
+        }
+        append(&mut out, point, &[75]);
+    }
+    out
 }
 
 /// Recheck the ordered path on save. Even if all handles still exist, a retargeted
@@ -190,14 +238,13 @@ fn paths(d: &Drawing, st: &EntityStore, owner: Handle, dm: &Dimension, body: &[T
                 let mut path = DimPath::new(d, st, handles, segment)?;
                 if code == 331 {
                     path.origin_slot = slot;
-                    let coord = |code| point.iter().find(|t| t.code == code).map(Tag::f64);
                     let snap = value(point, 72);
                     // A direct radial centre is already refreshed by body(), in either slot.
                     if !(radial && matches!(snap, 3 | 4) && path.handles.len() == 1)
-                        && let Some((x, y)) = coord(10).zip(coord(20))
+                        && let Some(at) = pick_position(point)
                     {
                         let edge = if value(point, 73) == 2 { segment } else { 0 };
-                        path.remember_pick(d, st, snap, edge, cadcraft_geom::Vec2::new(x, y), dependent);
+                        path.remember_pick(d, st, snap, edge, at, dependent);
                     }
                 }
                 paths.push(path);

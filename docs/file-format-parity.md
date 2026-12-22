@@ -124,6 +124,11 @@ and perpendicular picks with a linked last point. A point without a source
 (group 331) is outside this support. A perpendicular-first pick followed by
 a free last point therefore does not round-trip in full.
 
+CADCraft writes retained point groups in order and supplies zero for
+omitted optional numeric groups so a DWG save keeps each point intact.
+Missing X or Y is allowed only for a blank endpoint. Otherwise the
+record is dropped and saving warns about the lost link.
+
 For linear and aligned dimensions, MOVE, uniform SCALE, ROTATE and MIRROR
 carry the saved points when the dimension and all its sources transform
 together. Moving an insert carries its nested path. Mirrored copies refer
@@ -137,6 +142,9 @@ dimension origin for that slot, or the uniquely matching editable origin
 for a dependent point. Without either, it skips that endpoint check.
 Moving an editable end can write its new coordinates. A line start moved
 to (0,0) uses code 13. Other snaps can have a real pick at (0,0).
+Without an edge number, (0,0) cannot identify a polyline vertex, so
+CADCraft no longer picks the nearest one and leaves the link uneditable
+even when the vertex really is at (0,0).
 
 Only editable links follow their sources live. On save, a dependent last
 point that matches one editable link by source and snap follows that link.
