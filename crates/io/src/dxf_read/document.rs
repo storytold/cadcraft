@@ -265,6 +265,13 @@ pub(super) fn read_blocks(
             }
             let body = recs.get(i + 1..j).unwrap_or(&[]);
             rx.block = Some(name.to_ascii_uppercase());
+            // The BLOCK record's own tags count too, and the ENDBLK record's: the writer emits a
+            // fixed header and footer without them.
+            let foreign = |tg: &[Tag]| tg.iter().any(|x| x.code == 1001 || (x.code == 102 && x.str().starts_with("{ACAD_XDICTIONARY")));
+            if foreign(tg) || recs.get(j).is_some_and(|(_, tg)| foreign(tg)) || body.iter().any(|(_, tg)| foreign(tg)) {
+                rx.block_extras.insert(name.to_ascii_uppercase());
+            }
+            let skipped_before = n;
             let ents = parse_entities(
                 body,
                 d,
@@ -273,6 +280,10 @@ pub(super) fn read_blocks(
                 table_cells_left,
                 &mut HandlePolicy { seen: seen_handles, reserved: reserved_handles, source_wins: false },
             )?;
+            // A record the reader skipped leaves the block short of what the file holds.
+            if n != skipped_before {
+                rx.partial_blocks.insert(name.to_ascii_uppercase());
+            }
             rx.block = None;
             blocks.try_reserve(1).map_err(|_| out_of_memory(blocks.len().saturating_add(1), "block definitions"))?;
             blocks.push((name, base, description, ents, xref));
@@ -439,6 +450,14 @@ pub(super) fn place_blocks(
             crate::dxf_ext::is_standard_arrow(&name) && !rx.inserted.contains(&up) && crate::dxf_write::is_generated_arrow(&name, &own)
         };
         if rx.table_blocks.contains(&up) || generated_arrow() {
+            if rx.table_keep_blocks.contains_key(&up)
+                && rx.table_block_claims.get(&up) == Some(&1)
+                && !rx.block_extras.contains(&up)
+                && !rx.partial_blocks.contains(&up)
+                && base == cadcraft_geom::Vec3::ZERO
+            {
+                rx.table_block_ents.insert(up, ents.into_iter().map(|(_, _, e)| e).collect());
+            }
             continue;
         }
         let mut b = Block::new(&name);

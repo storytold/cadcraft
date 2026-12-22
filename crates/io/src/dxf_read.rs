@@ -68,6 +68,21 @@ struct Rx {
     inserted: std::collections::HashSet<String>,
     /// Tables whose style is known only by TABLESTYLE handle: (table, style handle).
     table_style_fix: Vec<(Handle, String)>,
+    /// Tables of other programs whose own groups and `*T` block are kept while unchanged (#4178):
+    /// (table, upper-case block name, groups from `AcDbTable` on).
+    table_keep: Vec<(Handle, String, Vec<cadcraft_doc::RawTag>)>,
+    /// The block names of `table_keep`, and how many of them name each.
+    table_keep_blocks: HashMap<String, usize>,
+    /// Upper-case names of blocks whose records carry extended data or an extension dictionary,
+    /// which a table's retained display block would drop.
+    block_extras: std::collections::HashSet<String>,
+    /// Upper-case names of blocks in which the reader skipped a record: what it read is not the
+    /// whole block, so it is not a saved display block a table can keep (#4178).
+    partial_blocks: std::collections::HashSet<String>,
+    /// How many ACAD_TABLE entities of any kind name each (upper-case) block.
+    table_block_claims: HashMap<String, usize>,
+    /// Upper-case name of a `*T` block → its entities, for the tables in `table_keep`.
+    table_block_ents: HashMap<String, Vec<cadcraft_doc::Entity>>,
     /// Multileaders' style handles and block attribute values, resolved with the objects.
     mleader_fix: Vec<(Handle, crate::dxf_mleader::Pending)>,
     /// Upper-case xref block name → the external drawing's path (BLOCK group 1).
@@ -832,7 +847,12 @@ mod hatch_budget_tests {
     /// A HATCH of `edges` strongly curved degree-3 spline edges: a dozen groups each, sampled
     /// into thousands of points.
     fn spline_hatch(edges: usize) -> String {
-        let mut s = format!("0\nHATCH\n2\nSOLID\n70\n1\n91\n1\n92\n0\n93\n{edges}\n");
+        spline_hatch_flagged(edges, 0)
+    }
+
+    /// [`spline_hatch`] with the loop's type flags (group 92) given.
+    fn spline_hatch_flagged(edges: usize, flags: i32) -> String {
+        let mut s = format!("0\nHATCH\n2\nSOLID\n70\n1\n91\n1\n92\n{flags}\n93\n{edges}\n");
         for _ in 0..edges {
             s.push_str("72\n4\n94\n3\n73\n0\n74\n0\n95\n8\n96\n4\n");
             for k in [0, 0, 0, 0, 1, 1, 1, 1] {
@@ -867,6 +887,19 @@ mod hatch_budget_tests {
         assert!(hatch_points(&d) <= 1000 + 4001 + 20 * 4, "{}", hatch_points(&d));
         assert_eq!(d.model.len(), 2);
         assert!(matches!(d.read_notes.as_slice(), [note] if note.contains("2 hatches")), "{:?}", d.read_notes);
+    }
+
+    /// A loop flagged as not closed is dropped on read, so its spline edges spend none of the
+    /// file's curve-point budget and cause no coarse-read note: the closed hatch after it is
+    /// still sampled in full.
+    #[test]
+    fn a_not_closed_loop_spends_none_of_the_read_budget() {
+        let dxf = format!("0\nSECTION\n2\nENTITIES\n{}{}0\nENDSEC\n0\nEOF\n", spline_hatch_flagged(10, 32), spline_hatch(1));
+        let d = read_budgeted(dxf.as_bytes(), 4_000_000, 1000, None, false, &ReadControl::default()).unwrap();
+        assert_eq!(d.model.len(), 2);
+        // One edge sampled in full is far more than its four control points.
+        assert!(hatch_points(&d) > 4, "{}", hatch_points(&d));
+        assert!(d.read_notes.is_empty(), "{:?}", d.read_notes);
     }
 }
 

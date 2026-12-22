@@ -34,7 +34,7 @@ pub fn route(app: &mut CadApp, id: &str) -> Result<Value, String> {
             Ok(Value::Null)
         }
         "pdfimport" | "pdfi" => app
-            .pick_then(Pick::Open, |app, path| {
+            .pick_then(Pick::Pdf, |app, path| {
                 let doc = app.session.state().ok().map(|s| s.uid);
                 PDF_PENDING.with(|pending| {
                     *pending.borrow_mut() = Some(PdfImport {
@@ -525,6 +525,65 @@ mod tests {
             ..Services::default()
         };
         (CadApp::new(Session::new(), services), asked, answer)
+    }
+
+    /// IMPORT PDF asks for the PDF picker (PDF files first) while IMPORT keeps the Open picker, on
+    /// a host that shows its dialogs without waiting (macOS sheets, Linux threads).
+    #[test]
+    fn pdfimport_asks_for_the_pdf_picker_and_import_for_open() {
+        let (mut app, asked, answer) = deferred_app();
+        let ctx = egui::Context::default();
+        app.start("pdfimport");
+        assert_eq!(*asked.borrow(), [Pick::Pdf]);
+        answer.borrow_mut().take().unwrap()(None);
+        app.finish_pick(&ctx);
+        app.cmdline("pdfi");
+        assert_eq!(*asked.borrow(), [Pick::Pdf, Pick::Pdf], "the alias asks the same");
+        answer.borrow_mut().take().unwrap()(None);
+        app.finish_pick(&ctx);
+        app.start("imp");
+        assert_eq!(*asked.borrow(), [Pick::Pdf, Pick::Pdf, Pick::Open]);
+    }
+
+    /// On a host that blocks (Windows), PDFIMPORT calls the PDF picker, never the Open one, and
+    /// falls back to the Open picker only where the host has no PDF picker (the web).
+    #[test]
+    fn pdfimport_calls_the_pdf_picker_and_falls_back_to_open() {
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let (a, b) = (asked.clone(), asked.clone());
+        let services = Services {
+            pick_open: Some(Box::new(move || {
+                a.borrow_mut().push("open");
+                None
+            })),
+            pick_pdf: Some(Box::new(move || {
+                b.borrow_mut().push("pdf");
+                None
+            })),
+            ..Services::default()
+        };
+        let mut app = CadApp::new(Session::new(), services);
+        app.start("pdfimport");
+        app.start("imp");
+        assert_eq!(*asked.borrow(), ["pdf", "open"]);
+
+        let (mut app, asked) = app_without_pdf_picker();
+        app.start("pdfimport");
+        assert_eq!(*asked.borrow(), ["open"]);
+    }
+
+    /// [`app`] with the host's `pick_pdf` left unset.
+    fn app_without_pdf_picker() -> (CadApp, Rc<RefCell<Vec<&'static str>>>) {
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let a = asked.clone();
+        let services = Services {
+            pick_open: Some(Box::new(move || {
+                a.borrow_mut().push("open");
+                None
+            })),
+            ..Services::default()
+        };
+        (CadApp::new(Session::new(), services), asked)
     }
 
     #[test]

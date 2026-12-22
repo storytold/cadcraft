@@ -379,6 +379,19 @@ pub fn has_sat_text(tags: &[RawTag]) -> bool {
     false
 }
 
+/// Whether a group of kept data holds the handle of another object (DXF Reference, group code
+/// ranges): arbitrary object handles (320-329), soft and hard pointers and owners (330-369),
+/// handle strings (390-399), hard pointers (480-481) and xdata database handles (1005). The
+/// reader, the writer and any copy of kept data use this one list, so a handle none of them sees
+/// is never left pointing at whatever has that number elsewhere.
+///
+/// The DXF Reference says 320-329 are taken as is, not translated when a drawing is inserted or
+/// attached. They are in the list on purpose: a value kept verbatim would name whatever has that
+/// number in the drawing it lands in, so a copy points it at the copied object or clears it.
+pub fn is_handle_group(code: i32) -> bool {
+    matches!(code, 320..=369 | 390..=399 | 480..=481 | 1005)
+}
+
 /// The group naming the entity a data store record belongs to: its first `320`. A record is kept
 /// or dropped by this handle alone, in the writer and wherever the store is read.
 pub fn data_store_owner(record: &[RawTag]) -> Option<&RawTag> {
@@ -386,8 +399,10 @@ pub fn data_store_owner(record: &[RawTag]) -> Option<&RawTag> {
 }
 
 impl Foreign {
-    /// The kept objects by handle (the first of any that share one).
-    fn object_index(&self) -> BTreeMap<Handle, &ForeignObject> {
+    /// The kept objects by handle (the first of any that share one). A caller that copies several
+    /// trees from one drawing builds it once and passes it to [`Foreign::tree_in`] and
+    /// [`Foreign::adopt_linked_tree`].
+    pub fn object_index(&self) -> BTreeMap<Handle, &ForeignObject> {
         let mut m = BTreeMap::new();
         for o in &self.objects {
             m.entry(o.handle).or_insert(o);
@@ -400,7 +415,11 @@ impl Foreign {
     pub fn tree(&self, root: Handle) -> Vec<Handle> {
         // Indexed once: a file can keep many objects, and a lookup per pointer would grow with
         // their product.
-        let by_handle = self.object_index();
+        Self::tree_in(&self.object_index(), root)
+    }
+
+    /// [`Foreign::tree`] with the drawing's [`Foreign::object_index`] already built.
+    pub fn tree_in(by_handle: &BTreeMap<Handle, &ForeignObject>, root: Handle) -> Vec<Handle> {
         let mut out = vec![root];
         let mut seen = BTreeSet::from([root]);
         let mut i = 0;
@@ -418,33 +437,67 @@ impl Foreign {
 
     /// Copy the objects of `tree` (see [`Foreign::tree`]) of `src` into this one under the handles
     /// `fresh` (the same order; two more follow for a field list), `owner` taking the place of the
-    /// root's owner. References to objects outside the tree become null. Fields keep a field
-    /// list: this one gets a copy of the source's if it has none.
+    /// root's owner. References ([`is_handle_group`]) to objects outside the tree become null.
+    /// Fields keep a field list: when the tree holds a field, this one gets a copy of the source's
+    /// if it has none.
     pub fn adopt_tree(&mut self, src: &Foreign, tree: &[Handle], fresh: &[Handle], owner: Handle) {
+        self.adopt_linked_tree(src, &src.object_index(), tree, fresh, owner, &BTreeMap::new());
+    }
+
+    /// [`Foreign::adopt_tree`] with `src`'s [`Foreign::object_index`] already built, where a
+    /// reference to something outside the tree that `links` names (an object of the source copied
+    /// along with the tree, such as an entity of the block whose dictionary it is) points at the
+    /// handle `links` gives it instead of becoming null. Returns how many references became null.
+    pub fn adopt_linked_tree(
+        &mut self,
+        src: &Foreign,
+        by_handle: &BTreeMap<Handle, &ForeignObject>,
+        tree: &[Handle],
+        fresh: &[Handle],
+        owner: Handle,
+        links: &BTreeMap<Handle, Handle>,
+    ) -> usize {
         if fresh.len() < tree.len() + 2 {
-            return;
+            return 0;
         }
         let map: BTreeMap<Handle, Handle> = tree.iter().copied().zip(fresh.iter().copied()).collect();
-        let by_handle = src.object_index();
         let mut kinds = Vec::new();
+        let mut cleared = 0;
+        // What owns the root in the source: its group 330 outside the `102 {NAME` … `102 }` groups.
+        // A reactor in such a group is another object's handle, and takes `owner` only when it
+        // names that same owner.
+        let root_owner = tree.first().and_then(|r| by_handle.get(r)).and_then(|o| owner_of(&o.tags));
         for (n, h) in tree.iter().enumerate() {
             let Some(o) = by_handle.get(h) else { continue };
             let mut c = (*o).clone();
             let Some(&new) = fresh.get(n) else { continue };
             c.handle = new;
+            let mut in_group = false;
             for t in &mut c.tags {
-                if t.code == 5 {
+                if t.code == 102 {
+                    in_group = t.value.trim().starts_with('{');
+                } else if t.code == 5 {
                     t.value = new.hex();
-                } else if matches!(t.code, 320..=369 | 390..=399) {
-                    let to = Handle::parse_hex(t.value.trim()).and_then(|h| map.get(&h).copied()).or((n == 0 && t.code == 330).then_some(owner));
+                } else if is_handle_group(t.code) {
+                    let old = Handle::parse_hex(t.value.trim()).filter(|h| h.0 != 0);
+                    let owns = n == 0 && t.code == 330 && (!in_group || (old.is_some() && old == root_owner));
+                    let to = old.and_then(|h| map.get(&h).or_else(|| links.get(&h)).copied()).or(owns.then_some(owner));
+                    if to.is_none() && old.is_some() {
+                        cleared += 1;
+                    }
                     t.value = to.map_or_else(|| "0".to_string(), Handle::hex);
                 }
             }
             kinds.push(c.kind.clone());
             self.objects.push(c);
         }
-        if let Some(list) = src.objects.iter().find(|o| o.kind == "FIELDLIST").filter(|_| !self.objects.iter().any(|o| o.kind == "FIELDLIST")) {
-            let (Some(&h), Some(&nod)) = (fresh.get(tree.len()), fresh.get(tree.len() + 1)) else { return };
+        // Only a tree that holds a field needs the field list (a block record's dictionary usually
+        // holds none). Asked first: finding the list walks every kept object of both drawings.
+        let has_field = kinds.iter().any(|k| k.eq_ignore_ascii_case("FIELD"));
+        if has_field
+            && let Some(list) = src.objects.iter().find(|o| o.kind == "FIELDLIST").filter(|_| !self.objects.iter().any(|o| o.kind == "FIELDLIST"))
+        {
+            let (Some(&h), Some(&nod)) = (fresh.get(tree.len()), fresh.get(tree.len() + 1)) else { return cleared };
             let mut c = list.clone();
             c.handle = h;
             for t in &mut c.tags {
@@ -468,7 +521,22 @@ impl Foreign {
                 self.classes.extend(src.classes.iter().filter(|c| named(c)).cloned());
             }
         }
+        cleared
     }
+}
+
+/// The handle of the object that owns the one with these `tags`: its first group 330 outside the
+/// `102 {NAME` … `102 }` groups, which hold its reactors.
+fn owner_of(tags: &[RawTag]) -> Option<Handle> {
+    let mut in_group = false;
+    for t in tags {
+        match t.code {
+            102 => in_group = t.value.trim().starts_with('{'),
+            330 if !in_group => return Handle::parse_hex(t.value.trim()).filter(|h| h.0 != 0),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Where a proxy's class number is: its first group 91 outside the `102 {NAME` … `102 }` groups
@@ -521,6 +589,83 @@ mod tests {
         assert_eq!(f.targets.get(&Handle(0x10)), Some(&key("BLOCK_RECORD", "GATE")));
         assert_eq!(f.targets.get(&Handle(0x11)), Some(&key("BLOCK", "GATE")));
         assert_eq!(f.targets.get(&Handle(0x12)), Some(&key("LAYER", "DOOR")));
+    }
+
+    fn kept(handle: u64, kind: &str, tags: &[(i32, &str)]) -> ForeignObject {
+        ForeignObject { handle: Handle(handle), kind: kind.into(), tags: tags.iter().map(|(c, v)| RawTag { code: *c, value: (*v).into() }).collect() }
+    }
+
+    /// Every kind of handle group in a copied tree follows to the copy or becomes null: none keeps
+    /// a handle of the drawing it came from, which would name whatever has that number here.
+    #[test]
+    fn a_copied_tree_keeps_no_handle_of_its_source() {
+        let mut src = Foreign::default();
+        src.objects.push(kept(0x40, "DICTIONARY", &[(5, "40"), (330, "10"), (3, "A"), (360, "41")]));
+        let refs = [(340, "40"), (340, "77"), (480, "40"), (481, "77"), (1001, "APP"), (1005, "40"), (1005, "77")];
+        src.objects.push(kept(0x41, "XRECORD", &[&[(5, "41"), (330, "40")][..], &refs[..]].concat()));
+        let tree = src.tree(Handle(0x40));
+        assert_eq!(tree.len(), 2);
+        let mut ours = Foreign::default();
+        ours.adopt_tree(&src, &tree, &[Handle(0x90), Handle(0x91), Handle(0x92), Handle(0x93)], Handle(0x20));
+        let copy = ours.objects.iter().find(|o| o.handle == Handle(0x91)).expect("the XRECORD is copied");
+        let got: Vec<(i32, &str)> =
+            copy.tags.iter().filter(|t| is_handle_group(t.code) && t.code != 330).map(|t| (t.code, t.value.as_str())).collect();
+        assert_eq!(got, [(340, "90"), (340, "0"), (480, "90"), (481, "0"), (1005, "90"), (1005, "0")]);
+    }
+
+    /// A root's reactor is another object's handle: one that names nothing copied is cleared and
+    /// counted, and only one that names the root's own owner becomes the copy's owner.
+    #[test]
+    fn a_copied_roots_reactors_do_not_become_its_owner() {
+        let mut src = Foreign::default();
+        let reactors = [(102, "{ACAD_REACTORS"), (330, "10"), (330, "77"), (102, "}")];
+        src.objects.push(kept(0x40, "DICTIONARY", &[&[(5, "40")][..], &reactors[..], &[(330, "10"), (3, "A")][..]].concat()));
+        let mut ours = Foreign::default();
+        let fresh = [Handle(0x90), Handle(0x91), Handle(0x92)];
+        let cleared = ours.adopt_linked_tree(&src, &src.object_index(), &[Handle(0x40)], &fresh, Handle(0x20), &BTreeMap::new());
+        let got: Vec<&str> = ours.objects.iter().flat_map(|o| &o.tags).filter(|t| t.code == 330).map(|t| t.value.as_str()).collect();
+        assert_eq!((got, cleared), (vec!["20", "0", "20"], 1));
+    }
+
+    /// A tree past the cap on its size is cut short, and each link to a part left out is cleared
+    /// and counted, so the loss shows in the count.
+    #[test]
+    fn a_tree_over_the_cap_counts_what_it_leaves_out() {
+        let children: Vec<String> = (0..5000u64).map(|i| format!("{:X}", 0x1000 + i)).collect();
+        let mut root = vec![(5, "40"), (330, "10")];
+        root.extend(children.iter().map(|h| (360, h.as_str())));
+        let mut src = Foreign::default();
+        src.objects.push(kept(0x40, "DICTIONARY", &root));
+        for (h, hex) in (0x1000u64..).zip(&children) {
+            src.objects.push(kept(h, "XRECORD", &[(5, hex), (330, "40")]));
+        }
+        let tree = src.tree(Handle(0x40));
+        assert_eq!(tree.len(), 4096);
+        let fresh: Vec<Handle> = (0..tree.len() as u64 + 2).map(|i| Handle(0x9000 + i)).collect();
+        let mut ours = Foreign::default();
+        let cleared = ours.adopt_linked_tree(&src, &src.object_index(), &tree, &fresh, Handle(0x20), &BTreeMap::new());
+        assert_eq!((ours.objects.len(), cleared), (4096, 5001 - 4096));
+    }
+
+    /// The source's field list comes along with a tree that holds a field, and not with one that
+    /// holds none (a block record's dictionary): a stray list would name fields that aren't here.
+    #[test]
+    fn only_a_tree_with_a_field_brings_the_field_list() {
+        let mut src = Foreign::default();
+        src.objects.push(kept(0x40, "DICTIONARY", &[(5, "40"), (330, "10"), (3, "A"), (360, "41")]));
+        src.objects.push(kept(0x41, "XRECORD", &[(5, "41"), (330, "40"), (1, "data")]));
+        src.objects.push(kept(0x50, "DICTIONARY", &[(5, "50"), (330, "11"), (3, "TEXT"), (360, "51")]));
+        src.objects.push(kept(0x51, "FIELD", &[(5, "51"), (330, "50"), (1, "_text")]));
+        src.objects.push(kept(0x60, "FIELDLIST", &[(5, "60"), (330, "C"), (330, "51")]));
+        let lists = |f: &Foreign| f.objects.iter().filter(|o| o.kind == "FIELDLIST").count();
+        let mut ours = Foreign::default();
+        let fresh: Vec<Handle> = (0x90..0x94).map(Handle).collect();
+        ours.adopt_tree(&src, &src.tree(Handle(0x40)), &fresh, Handle(0x20));
+        assert_eq!((lists(&ours), ours.dictionary.len()), (0, 0), "no field, no field list");
+        let fresh: Vec<Handle> = (0xA0..0xA4).map(Handle).collect();
+        ours.adopt_tree(&src, &src.tree(Handle(0x50)), &fresh, Handle(0x21));
+        assert_eq!(lists(&ours), 1, "a field brings the list");
+        assert!(ours.dictionary.iter().any(|(k, _)| k == "ACAD_FIELDLIST"));
     }
 
     #[test]
