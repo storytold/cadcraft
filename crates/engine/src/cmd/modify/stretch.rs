@@ -1,4 +1,4 @@
-use super::transform::{delta_of, transform_entities};
+use super::transform::{delta_of, transform_entities_uncoupled};
 use super::{
     Accept, Entity, EntityKind, Handle, Input, Interactive, Mat3, Prompt, Result, SelectKind, SelectMode, Session, Step, Value, Vec2, bad, json,
     line, points_param,
@@ -28,11 +28,12 @@ impl StretchArea {
 /// the multiline's scale, so a small area around a vertex alone would miss them.
 fn add_mline_vertex_hits(s: &Session, area: &StretchArea, hs: &mut Vec<Handle>) {
     let Some(d) = s.try_doc() else { return };
-    let Some(store) = d.space(&s.space()) else { return };
+    let space = s.space();
+    let Some(store) = d.space(&space) else { return };
     let frozen = s.viewport_frozen();
     for e in store.iter() {
         if let EntityKind::MLine(m) = &e.kind
-            && crate::select::selectable(d, e, frozen)
+            && crate::select::selectable(d, &space, e, frozen)
             && !hs.contains(&e.handle)
             && m.vertices.iter().any(|v| area.contains(v.p.xy()))
         {
@@ -149,7 +150,7 @@ pub(super) fn run_stretch(s: &mut Session, p: &Value) -> Result<Value> {
     // A fence marks no area: the objects it crosses move whole.
     if let Some(fence) = listed("fence", 2)? {
         let hs = crate::select::select_fence_crossings_in(s.doc()?, &space, s.viewport_frozen(), &fence);
-        let moved = transform_entities(s, &hs, &Mat3::translate(d), false)?;
+        let moved = transform_entities_uncoupled(s, &hs, &Mat3::translate(d), false)?;
         return Ok(json!({ "stretched": moved.len() }));
     }
     let (mut hs, area) = if let Some(poly) = listed("polygon", 3)? {
@@ -197,6 +198,10 @@ pub(super) struct StretchM {
     /// First corner of the window being drawn.
     corner: Option<Vec2>,
     base: Option<Vec2>,
+    /// The base point taken as a displacement (Enter at the second point prompt), worked out when
+    /// the base point was entered: typed text is a vector, anything else the point itself. Kept
+    /// here because a point refused at the second prompt changes what the session remembers.
+    base_displacement: Option<Vec2>,
 }
 
 impl StretchM {
@@ -312,7 +317,8 @@ impl StretchM {
             Input::Text(t) | Input::Keyword(t) => {
                 self.corner = None;
                 let d = s.doc()?;
-                let store = d.space(&s.space());
+                let space = s.space();
+                let store = d.space(&space);
                 let frozen = s.viewport_frozen();
                 let word = t.trim().to_ascii_lowercase();
                 // `_C`, `_L`: the English name, as scripts write it.
@@ -331,9 +337,11 @@ impl StretchM {
                         None
                     }
                     "all" => Some(
-                        store.map(|st| st.iter().filter(|e| crate::select::selectable(d, e, frozen)).map(|e| e.handle).collect()).unwrap_or_default(),
+                        store
+                            .map(|st| st.iter().filter(|e| crate::select::selectable(d, &space, e, frozen)).map(|e| e.handle).collect())
+                            .unwrap_or_default(),
                     ),
-                    "l" | "last" => Some(store.and_then(|st| crate::select::last_in(st, frozen)).map(|h| vec![h]).unwrap_or_default()),
+                    "l" | "last" => Some(store.and_then(|st| crate::select::last_in(st, &space, frozen)).map(|h| vec![h]).unwrap_or_default()),
                     "p" | "previous" => {
                         let st = s.state()?;
                         Some(st.drawn_in_viewport(&st.previous_selection))
@@ -359,8 +367,14 @@ impl StretchM {
     }
 
     fn apply(&self, s: &mut Session, d: Vec2) -> Result<Step> {
+        // Check every object is still in the drawing before any is written: one erased while
+        // STRETCH waited would otherwise leave the objects before it moved and the rest not.
+        let doc = s.doc()?;
+        if self.objs.iter().any(|h| doc.entity(*h).is_none()) {
+            return Err(bad("stretch", "an object selected for STRETCH is gone; nothing was moved"));
+        }
         let whole: Vec<Handle> = self.objs.iter().filter(|h| self.whole.contains(h)).copied().collect();
-        transform_entities(s, &whole, &Mat3::translate(d), false)?;
+        transform_entities_uncoupled(s, &whole, &Mat3::translate(d), false)?;
         let doc = s.doc_mut()?;
         for h in self.objs.iter().filter(|h| !self.whole.contains(h)) {
             let locked = doc.entity(*h).and_then(|e| doc.layer(&e.common.layer)).is_some_and(|l| l.locked);
@@ -393,7 +407,7 @@ impl Interactive for StretchM {
                 Prompt { picks_one: self.removing, ..Prompt::new(if self.removing { "Remove objects" } else { "Select objects" }, Accept::POINT) }
             }
             (StretchPhase::Base, _) => Prompt::new("Specify base point", Accept::POINT).kw(&["Displacement"]).default("Displacement"),
-            (StretchPhase::Displacement, _) => Prompt::new("Specify displacement", Accept::POINT).default("0,0"),
+            (StretchPhase::Displacement, _) => Prompt::new("Specify displacement", Accept::POINT).default("0,0").displacement(),
             (StretchPhase::Second, _) => Prompt::new("Specify second point or <use first point as displacement>", Accept::POINT).base_opt(self.base),
         }
     }
@@ -402,6 +416,7 @@ impl Interactive for StretchM {
             (StretchPhase::Select, i) => self.select(s, i),
             (StretchPhase::Base, Input::Point(p)) => {
                 self.base = Some(p);
+                self.base_displacement = Some(s.first_point_as_displacement(p));
                 self.phase = StretchPhase::Second;
                 Ok(Step::Continue)
             }
@@ -416,7 +431,10 @@ impl Interactive for StretchM {
             (StretchPhase::Displacement, Input::Point(p)) => self.apply(s, p),
             (StretchPhase::Displacement, Input::Enter) => Ok(Step::Done),
             (StretchPhase::Second, Input::Point(p)) => self.apply(s, p - self.base.unwrap_or(p)),
-            (StretchPhase::Second, Input::Enter) => self.apply(s, self.base.unwrap_or(Vec2::ZERO)),
+            (StretchPhase::Second, Input::Enter) => {
+                let d = self.base_displacement.or(self.base).unwrap_or(Vec2::ZERO);
+                self.apply(s, d)
+            }
             _ => Ok(Step::Continue),
         }
     }

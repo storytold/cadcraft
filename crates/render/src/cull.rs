@@ -14,7 +14,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, Weak};
 
-use cadcraft_doc::{Block, Drawing, Entity, EntityKind, Space, entity_bounds};
+use cadcraft_doc::{Block, Drawing, Entity, EntityKind, RastersRef, Space, entity_bounds};
 use cadcraft_geom::{Bounds2, Mat3};
 
 use crate::Options;
@@ -139,10 +139,11 @@ type Nested = Vec<(String, Option<Arc<Block>>)>;
 /// [`Nested`] as the cache keeps it.
 type NestedRefs = Vec<(String, Option<Weak<Block>>)>;
 
-/// (definition, drawing key, the definitions it reaches, its measured bounds). The definitions are
-/// held weakly: a closed drawing's blocks are freed, and an address is not reused while an entry
-/// names it.
-type Entry = (Weak<Block>, u64, NestedRefs, Measured);
+/// (definition, drawing key, the loaded images, the definitions it reaches, its measured bounds). An
+/// OLE object with a loaded picture is measured as its frame, else as its proxy graphics. The
+/// definitions and images are held weakly: a closed drawing's are freed, and an address is not
+/// reused while an entry names it.
+type Entry = (Weak<Block>, u64, RastersRef, NestedRefs, Measured);
 
 static CACHE: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
 
@@ -221,12 +222,12 @@ fn unchanged(d: &Drawing, nested: &NestedRefs) -> bool {
 }
 
 /// The bounds of every entity of `blk` (block coordinates, draw order), measured once per block
-/// definition, drawing key ([`drawing_key`]) and set of nested definitions. The cache names the
+/// definition, drawing key ([`drawing_key`]), set of loaded images and set of nested definitions. The cache names the
 /// definitions themselves, so an edited block, or an edited block nested in it, is measured again.
 fn block_bounds(d: &Drawing, blk: &Arc<Block>) -> Measured {
     let key = drawing_key(d);
     if let Ok(cache) = CACHE.lock()
-        && let Some((_, _, _, b)) = cache.iter().find(|(blk2, k, n, _)| *k == key && same(blk2, blk) && unchanged(d, n))
+        && let Some((.., b)) = cache.iter().find(|(blk2, k, r, n, _)| *k == key && same(blk2, blk) && r.is(&d.rasters) && unchanged(d, n))
     {
         return b.clone();
     }
@@ -243,12 +244,12 @@ fn block_bounds(d: &Drawing, blk: &Arc<Block>) -> Measured {
     };
     let bounds = Measured::new(blk.entities.iter().map(|e| measure(e)).collect(), past);
     if let Ok(mut cache) = CACHE.lock() {
-        cache.retain(|(blk2, k, _, _)| blk2.strong_count() > 0 && !(*k == key && same(blk2, blk)));
+        cache.retain(|(blk2, k, ..)| blk2.strong_count() > 0 && !(*k == key && same(blk2, blk)));
         if cache.len() >= MAX_BLOCKS {
             cache.remove(0);
         }
         let deps = deps.into_iter().map(|(name, def)| (name, def.as_ref().map(Arc::downgrade))).collect();
-        cache.push((Arc::downgrade(blk), key, deps, bounds.clone()));
+        cache.push((Arc::downgrade(blk), key, d.rasters.downgrade(), deps, bounds.clone()));
     }
     bounds
 }
@@ -321,6 +322,26 @@ mod tests {
             s.width_factor = 2.0;
         }
         assert_ne!(drawing_key(&d), before, "MTEXT bounds in blocks follow the style's width factor");
+    }
+
+    /// An OLE object is drawn as its picture over its frame once that is loaded, and as its proxy
+    /// graphics before: a block holding one is measured again when the picture arrives.
+    #[test]
+    fn a_block_with_an_ole_object_is_measured_again_when_its_picture_loads() {
+        let tag = |code: i32, value: &str| cadcraft_doc::RawTag { code, value: value.into() };
+        let u = cadcraft_doc::Unknown {
+            dxf_type: "OLE2FRAME".into(),
+            tags: vec![tag(10, "0"), tag(20, "10"), tag(11, "20"), tag(21, "0"), tag(310, &format!("{}AABB", "00".repeat(98)))],
+            graphics: vec![Entity::new(Handle(0), line((0.0, 0.0), (5.0, 5.0)))],
+        };
+        let key = cadcraft_doc::ole_key(&u.tags).unwrap();
+        let mut d = Drawing::new_imperial();
+        let blk = block("CullOle", vec![EntityKind::Unknown(u)]);
+        // Over the right half of the frame, past the proxy graphics.
+        let window = Bounds2::from_points([Vec2::new(12.0, 2.0), Vec2::new(18.0, 8.0)]);
+        assert!(matches!(block_reach(&d, &blk).copy(&Mat3::IDENTITY, &window), CopyReach::Nothing));
+        d.rasters.insert_ole(key, Arc::new(cadcraft_doc::Raster::new(1, 1, vec![0; 4]).unwrap()));
+        assert!(matches!(block_reach(&d, &blk).copy(&Mat3::IDENTITY, &window), CopyReach::Some(s) if s == [true]));
     }
 
     #[test]

@@ -128,3 +128,20 @@ fn far_block_contents_leave_a_window_page_unchanged() {
     assert_eq!(page(true), page(false));
     assert_ne!(page(false), window_pdf(&drawing()), "the near block contents plot");
 }
+
+#[test]
+fn a_turned_view_keeps_what_the_window_shows() {
+    // The view is turned about a point far from the window: the window and the objects are compared
+    // before the turn, so what is in the window plots and what is far from it leaves no trace.
+    let window = Bounds2::new(Vec2::new(0.0, 0.0), Vec2::new(10.0, 10.0));
+    let options =
+        PdfOptions { window: Some(window), model_view: Some((std::f64::consts::FRAC_PI_4, Vec2::new(500.0, 0.0))), ..PdfOptions::default() };
+    let page = |d: &Drawing| pdf(d, &Space::Model, &options).unwrap();
+    let a = drawing();
+    let mut far = a.clone();
+    line(&mut far, (5000.0, 5000.0), (5400.0, 5003.0));
+    assert_eq!(page(&far), page(&a));
+    let mut near = a.clone();
+    line(&mut near, (4.0, 9.0), (6.0, 2.0));
+    assert_ne!(page(&near), page(&a));
+}

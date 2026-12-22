@@ -17,6 +17,7 @@ use cadcraft_render::paper::{self, Sheet};
 use cadcraft_render::raster::{RasterOptions, View};
 use serde_json::{Value, json};
 
+use super::file::ImageBackground;
 use super::file::{base64_decode, base64_encode, io};
 use super::{CommandSpec, bad, point_value, str_param};
 
@@ -43,7 +44,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("export", "Export...", run_export)
             .menu(&["File", "Export..."])
             .alias(&["exp"])
-            .params("{path? (else returns base64 `data`), format?: dxf|dwg|svg|png|pdf (default: the path's extension), version?: 2000|2004|2007|2010|2013|2018 (DXF and DWG; default: the drawing's own), binary?: false (DXF only)} → {format, bytes, version? (DXF and DWG), path? | data, warnings?: what an image draws short of the drawing}")
+            .params("{path? (else returns base64 `data`), format?: dxf|dwg|svg|png|pdf (default: the path's extension), version?: 2000|2004|2007|2010|2013|2018 (DXF and DWG; default: the drawing's own), binary?: false (DXF only), background?: white|transparent (SVG only; page background only, opaque entities such as WIPEOUT still paint as before; default white)} → {format, bytes, version? (DXF and DWG), path? | data, warnings?: what an image draws short of the drawing}")
             .noundo(),
         CommandSpec::new("preview", "Plot Preview", run_preview)
             .menu(&["File", "Plot Preview"])
@@ -52,7 +53,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .noundo(),
         CommandSpec::new("publish", "Batch Publish...", run_publish)
             .menu(&["File", "Batch Publish..."])
-            .params("{path?: \"NAME.pdf\" (writes NAME-<sheet>.pdf per sheet; else returns base64 `data` per sheet), layouts?: [name | \"Model\"] (default: Model if it has objects, then every layout in tab order)} → {sheets: [{layout, bytes, path? | data}]}")
+            .params("{path?: \"NAME.pdf\", layouts?: [name | \"Model\"] (default: non-empty \"Model\" then paper layouts in tab order), singlePdf?: bool (default false)} → singlePdf false: writes NAME-<sheet>.pdf per sheet or returns base64 `data` in each `sheets` entry ({sheets, message}); singlePdf true: one combined multi-page PDF ({path? | data, pages, bytes} as exportpdf)")
             .noundo(),
         CommandSpec::new("pdfbook", "Sheet Books to PDF...", run_pdfbook)
             .menu(&["File", "Sheet Books to PDF..."])
@@ -133,12 +134,21 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
     if opts.binary && format != "dxf" {
         return Err(bad("export", "`binary` applies to DXF files only"));
     }
+    let asked_background = p.get("background").filter(|v| !v.is_null());
+    let background = match asked_background {
+        None => ImageBackground::White,
+        Some(Value::String(s)) => ImageBackground::parse(s).ok_or_else(|| bad("export", "`background` must be white or transparent"))?,
+        Some(_) => return Err(bad("export", "`background` must be white or transparent")),
+    };
+    if asked_background.is_some() && format != "svg" {
+        return Err(bad("export", "`background` applies to SVG files only"));
+    }
     let (bytes, notes) = if opts.version.is_some() || opts.binary {
         let w =
             super::file::write_as().ok_or_else(|| bad("export", "exporting at a chosen version or as binary DXF is not available in this build"))?;
         (w(s.doc()?, &file, &opts).map_err(|e| bad("export", e))?, Vec::new())
     } else {
-        super::file::write_noted(hooks, s.doc()?, &file).map_err(|e| bad("export", e))?
+        super::file::write_noted(hooks, s.doc()?, &file, background).map_err(|e| bad("export", e))?
     };
     let folder = path.and_then(super::file::new_folder);
     let mut r = match path {
@@ -314,28 +324,40 @@ fn import_pdf(s: &mut Session, cmd: &str, p: &Value, bytes: &[u8], name: &str, a
 }
 
 /// Copy `src`'s model space into the current space (scaled about the origin, then moved to
-/// `at`), with the layers, linetypes, styles and blocks it needs.
+/// `at`), with the layers, linetypes, styles and blocks it needs (each block with its record's
+/// extension dictionary).
 fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &str) -> Result<Value> {
     let m = Mat3::scale(scale, scale).then(Mat3::translate(at));
     let moved = at != Vec2::ZERO || scale != 1.0;
     let space = s.space();
     let d = s.doc_mut()?;
+    let own_dim_styles: BTreeSet<String> = d.dim_styles.iter().map(|t| t.name.to_ascii_lowercase()).collect();
     let (layers, styles) = merge_tables(d, src);
-    let renames = crate::cmd::merge::block_renames(d, src, None);
-    for (from, to) in &renames {
+    let map = crate::cmd::merge::block_renames(d, src, None);
+    let renames = crate::cmd::merge::Renames::new(map.clone());
+    crate::cmd::merge::rename_style_arrows(d, &own_dim_styles, &renames);
+    let mut copied = Vec::new();
+    for (from, to) in &map {
         let Some(b) = src.blocks.get(from) else { continue };
         let mut nb = (**b).clone();
         nb.name = to.clone();
+        crate::cmd::merge::remap_array_refs(&mut nb, &renames);
         nb.entities = Default::default();
+        let mut objects = BTreeMap::new();
         for e in b.entities.iter() {
-            let e = adopt(d, e, &renames);
-            nb.entities.push(e);
+            let c = adopt(d, e, &renames);
+            objects.insert(e.handle, c.handle);
+            nb.entities.push(c);
         }
         d.blocks.insert(to.clone(), Arc::new(nb));
+        copied.push(crate::cmd::merge::CopiedBlock { from: from.clone(), to: to.clone(), objects });
     }
     let mut handles = Vec::new();
+    let mut placed = BTreeMap::new();
     for e in src.model.iter() {
+        let old = e.handle;
         let mut e = adopt(d, e, &renames);
+        placed.insert(old, e.handle);
         if moved {
             e.kind.transform(&m);
         }
@@ -345,6 +367,8 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
             st.push(e);
         }
     }
+    // After the model space's objects: a dictionary's link to one of them follows it to its copy.
+    let cleared = crate::cmd::merge::adopt_record_xdicts(d, src, &copied, &placed);
     s.set_selection(handles.clone());
     // The objects as ZOOM Extents counts them: none on a frozen layer.
     let d = s.doc()?;
@@ -362,9 +386,20 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
         "handles": handles.iter().map(|h| h.hex()).collect::<Vec<_>>(),
         "layers": layers,
         "styles": styles,
-        "blocks": renames.len(),
-        "message": format!("{} objects imported from {file}", handles.len()),
+        "blocks": map.len(),
+        "clearedReferences": cleared,
+        "message": format!("{} objects imported from {file}{}", handles.len(), cleared_note(cleared)),
     }))
+}
+
+/// What a message adds when copying the blocks' extension dictionaries removed `n` links (to
+/// objects of the source drawing that were not copied).
+pub(super) fn cleared_note(n: usize) -> String {
+    match n {
+        0 => String::new(),
+        1 => "; 1 link in the blocks' extension dictionaries pointed at an object that was not copied and was removed".to_string(),
+        n => format!("; {n} links in the blocks' extension dictionaries pointed at objects that were not copied and were removed"),
+    }
 }
 
 /// The bytes of the file to import, held to the automation roots.
@@ -394,7 +429,7 @@ fn merge_tables(d: &mut Drawing, src: &Drawing) -> (usize, usize) {
 
 /// A copy of a source entity for this drawing: a fresh handle, block references renamed, and
 /// links to other source objects (associative dimension points) dropped.
-fn adopt(d: &mut Drawing, e: &Entity, renames: &BTreeMap<String, String>) -> Entity {
+fn adopt(d: &mut Drawing, e: &Entity, renames: &crate::cmd::merge::Renames) -> Entity {
     let mut e = e.clone();
     e.handle = d.new_handle();
     match &mut e.kind {
@@ -407,6 +442,15 @@ fn adopt(d: &mut Drawing, e: &Entity, renames: &BTreeMap<String, String>) -> Ent
             dm.assoc.clear();
             if let Some(n) = dm.block.as_ref().and_then(|b| renames.get(b)) {
                 dm.block = Some(n.clone());
+            }
+            crate::cmd::merge::rename_override_arrows(&mut dm.overrides, renames);
+        }
+        EntityKind::Leader(l) => crate::cmd::merge::rename_override_arrows(&mut l.overrides, renames),
+        EntityKind::MLeader(m) => {
+            if let Some(b) = &mut m.block
+                && let Some(n) = renames.get(&b.block)
+            {
+                b.block = n.clone();
             }
         }
         _ => {}
@@ -441,6 +485,7 @@ fn plot_scale(b: &Bounds2, sheet: &Sheet, fit: bool, scale: Option<f64>) -> f64 
 
 fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
     let space = plot_space("preview", s, p)?;
+    let live_model_view = s.state().ok().and_then(|st| st.live_model_view());
     let d = s.doc()?;
     let mut page = match space.layout() {
         Some(n) => d.layout(n).map(|l| l.page.clone()).unwrap_or_default(),
@@ -478,7 +523,7 @@ fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
     // Curves are flattened to about half a pixel.
     let est = plot_scale(&saved.window.unwrap_or_else(|| d.extents(&space)), &sheet, fit, scale);
     let tol = 0.5 / (px_per_paper_unit * est);
-    let ropts = cadcraft_render::Options {
+    let mut ropts = cadcraft_render::Options {
         tolerance: if tol.is_finite() && tol > 0.0 { tol } else { 0.01 },
         min_dash: 0.0,
         text: true,
@@ -487,6 +532,20 @@ fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
         transparency,
         ..Default::default()
     };
+    // The preview turns with the Model tab's live view (the active tile's on a tiled Model tab),
+    // as the PDF/PNG plots do.
+    let twist = if matches!(space, Space::Model) {
+        match live_model_view {
+            Some(v) => Drawing::model_plot_twist(v.twist, v.center),
+            None => d.active_model_view_twist(),
+        }
+    } else {
+        None
+    };
+    if let Some((t, c)) = twist {
+        ropts.view_twist = t;
+        ropts.view_center = c;
+    }
     let list = cadcraft_render::build_plot(d, &space, &ropts);
     let b = saved.window.unwrap_or(list.bounds);
     // Paper point q shows drawing point (q - to) / k + from.
@@ -509,6 +568,7 @@ fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
     let ro = RasterOptions {
         background: Rgb(255, 255, 255),
         hairline: 1.0,
+        point_scale: 1.0,
         px_per_mm: if lineweights && px_per_mm.is_finite() { px_per_mm } else { 0.0 },
         antialias: true,
     };
@@ -591,6 +651,21 @@ fn run_publish(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if sheets.len() > MAX_SHEETS {
         return Err(bad("publish", format!("at most {MAX_SHEETS} sheets can be published at once")));
+    }
+    let single_pdf = match p.get("singlePdf") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(bad("publish", "`singlePdf` must be a boolean")),
+    };
+    if single_pdf {
+        let mut q = json!({ "layouts": sheets });
+        if let Some(path) = str_param(p, "path") {
+            q["path"] = json!(path);
+        }
+        return s.execute("exportpdf", &q).map_err(|e| match e {
+            crate::EngineError::BadParams { msg, .. } => bad("publish", msg),
+            other => other,
+        });
     }
     let base = str_param(p, "path").map(|path| {
         let pb = std::path::Path::new(path);
@@ -825,6 +900,39 @@ mod tests {
         assert!(e.contains("base64"), "{e}");
     }
 
+    /// A copied array block renamed for a layout collision keeps its array
+    /// source pointing at the renamed block (ARRAYEDIT reset reads it back).
+    #[test]
+    fn imported_array_source_follows_the_block_rename() {
+        let mut src_block = Block::new("B");
+        src_block.array = Some(cadcraft_doc::ArrayParams {
+            source: "B".into(),
+            kind: cadcraft_doc::ArrayKind::Rect(cadcraft_doc::RectArray {
+                cols: 2,
+                rows: 1,
+                col_spacing: 5.0,
+                row_spacing: 5.0,
+                axis_angle: 0.0,
+                row_elevation: 0.0,
+            }),
+            levels: 1,
+            level_spacing: 0.0,
+            replaced: Vec::new(),
+            editing: None,
+        });
+        let mut src = Drawing::new_metric();
+        src.blocks.insert("B".into(), std::sync::Arc::new(src_block));
+        src.model.push(Entity::new(Handle(0x910), EntityKind::Insert(Insert { block: "B".into(), ..Default::default() })));
+        let mut s = Session::new();
+        let mut second = cadcraft_doc::Layout::new("Second", 2);
+        second.block_name = Some("B".into());
+        s.doc_mut().unwrap().layouts.push(second);
+        import_drawing(&mut s, &src, Vec2::ZERO, 1.0, "test.dxf").unwrap();
+        let d = s.doc().unwrap();
+        let copied = d.block("B1").expect("the renamed array block");
+        assert_eq!(copied.array.as_ref().map(|a| a.source.as_str()), Some("B1"), "array source follows the rename");
+    }
+
     fn fake_plot(_: &Drawing, space: &Space, opts: &Value) -> std::result::Result<Vec<u8>, String> {
         // Same output as the layout tests' stand-in: whichever test installs first wins.
         Ok(format!("%PDF-1.4 fake {space:?} {opts}").into_bytes())
@@ -894,6 +1002,8 @@ mod tests {
         assert!(s.execute("export", &json!({})).is_err(), "a format or a path is required");
         assert!(s.execute("export", &json!({ "path": "x.txt" })).is_err());
         assert!(s.execute("export", &json!({ "format": "exe" })).is_err());
+        assert!(s.execute("export", &json!({ "format": "svg", "background": "canvas" })).is_err(), "unknown background");
+        assert!(s.execute("export", &json!({ "format": "png", "background": "transparent" })).is_err(), "SVG only");
         if !ours {
             return;
         }
@@ -1417,6 +1527,19 @@ mod tests {
         for p in [json!({ "layouts": [] }), json!({ "layouts": ["Nope"] }), json!({ "layouts": "Layout1" }), json!({ "layouts": [1] })] {
             assert!(s.execute("publish", &p).is_err(), "{p}");
         }
+    }
+
+    #[test]
+    fn publish_rejects_non_boolean_single_pdf_and_avoids_double_prefix() {
+        let mut s = session();
+        for bad_val in [json!("true"), json!(1)] {
+            let err = s.execute("publish", &json!({ "layouts": ["Layout1"], "singlePdf": bad_val })).unwrap_err().to_string();
+            assert!(err.contains("singlePdf"), "{err}");
+        }
+        let err = s.execute("publish", &json!({ "layouts": ["Layout1"], "singlePdf": true, "path": "" })).unwrap_err().to_string();
+        assert!(err.starts_with("invalid parameters for `publish`: "), "expected publish BadParams error: {err}");
+        assert!(!err.contains("`exportpdf`"), "should not mention exportpdf in publish error: {err}");
+        assert_eq!(err.matches("invalid parameters for").count(), 1, "should not double-prefix BadParams error: {err}");
     }
 
     #[test]
