@@ -131,15 +131,22 @@ to the copies of the geometry. Rotation and reflection are limited to
 direct lines, points, lightweight polylines and inserts. Viewport paths
 are excluded from group transforms.
 
+For endpoint snaps 1 and 13, (0,0) means the file supplies no pick
+coordinate. Group transforms leave it blank. The save check uses the
+dimension origin for that slot, or the uniquely matching editable origin
+for a dependent point. Without either, it skips that endpoint check.
+Moving an editable end can write its new coordinates. A line start moved
+to (0,0) uses code 13. Other snaps can have a real pick at (0,0).
+
 Only editable links follow their sources live. On save, a dependent last
 point that matches one editable link by source and snap follows that link.
 Other saved picks stay put. If a source changes and a saved pick no longer
 fits, the dimension can be out of date. Saving keeps the original reference
 and warns that the dimension was not updated. A perpendicular foot may
-lie on the line's extension after sliding or shortening the line. A
-nearest pick must stay on the segment. An endpoint or midpoint must stay
-at that specific point. When the last point is known, the line from it
-to the foot must still be perpendicular to the source.
+lie on the line's extension after sliding or shortening the line. When
+the last point is known, the line from it to the foot must still be
+perpendicular to the source. A nearest pick only needs to stay on the
+segment. An endpoint or midpoint must stay at that specific point.
 
 The check covers planar lines and numbered straight lightweight polyline
 edges (start, end, midpoint, nearest and perpendicular), points and circle
@@ -155,6 +162,12 @@ link. Saving then reports lost imported links and writes only supported
 links that still match their objects. Creating a copy without all its sources
 does not count as a loss. DIMDISASSOCIATE removes all links and DIMREASSOCIATE
 replaces them. Undo and redo restore the corresponding links and warnings.
+
+WBLOCK and -WBLOCK exports of selected objects or a named block omit the
+retained records. The lost-link warning counts only affected dimensions
+in the output, including those in block definitions it uses. These exports
+can also leave editable links pointing at old handles. WBLOCK of the whole
+drawing uses the ordinary save checks.
 The tests use synthetic drawings (`dimassoc_kept`, `mixed_dimassoc`).
 
 **DXF ≈ 50% read, ≈ 30% write** (estimated; weights: common 2D entities 50%, annotation objects

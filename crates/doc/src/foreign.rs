@@ -107,8 +107,9 @@ pub struct DimPath {
     pub handles: Vec<Handle>,
     target: &'static str,
     polyline: Option<(usize, bool)>,
-    /// A last point can repeat an editable pick without consuming a slot.
-    pub editable_slot: Option<usize>,
+    /// Primary picks have a dimension origin even inside inserts. A last point
+    /// has one only when it uniquely repeats an editable pick.
+    pub origin_slot: Option<usize>,
     pick: Option<Pick>,
 }
 
@@ -118,7 +119,8 @@ pub struct DimPath {
 struct Pick {
     snap: i64,
     segment: i64,
-    at: Vec2,
+    /// None for a blank endpoint. Its position comes from the dimension.
+    at: Option<Vec2>,
     original: [Vec2; 2],
     has_last: bool,
 }
@@ -153,7 +155,7 @@ impl DimPath {
         {
             return None;
         }
-        Some(Self { handles, target: end.type_name(), polyline, editable_slot: None, pick: None })
+        Some(Self { handles, target: end.type_name(), polyline, origin_slot: None, pick: None })
     }
 
     /// Use the actual instance chain, including block base points. A viewport
@@ -190,11 +192,20 @@ impl DimPath {
         Some(ends.map(|p| m.apply(p)))
     }
 
+    fn blank_endpoint(snap: i64, at: Vec2) -> bool {
+        matches!(snap, 1 | 13) && at == Vec2::ZERO
+    }
+
+    pub fn is_line_start(&self) -> bool {
+        self.target == "Line" && self.pick.as_ref().is_some_and(|pick| pick.snap == 13)
+    }
+
     pub fn remember_pick(&mut self, d: &crate::Drawing, st: &crate::EntityStore, snap: i64, segment: i64, at: Vec2, has_last: bool) {
         if let Some(original @ [a, b]) = self.geometry(d, st, snap, segment) {
             // As in the reader, code 1 can also name the start of a line.
             // Decide once. After a move the other end may be nearer.
-            let snap = if self.target == "Line" && snap == 1 && at != Vec2::ZERO && a.dist(at) <= b.dist(at) { 13 } else { snap };
+            let at = (!Self::blank_endpoint(snap, at)).then_some(at);
+            let snap = if self.target == "Line" && snap == 1 && at.is_some_and(|p| a.dist(p) <= b.dist(p)) { 13 } else { snap };
             self.pick = Some(Pick { snap, segment, at, original, has_last });
         }
     }
@@ -217,7 +228,7 @@ impl KeptDimAssoc {
         let remap = |h: Handle| moved.get(&h).copied().unwrap_or(h);
         for path in &mut self.paths {
             if let Some(pick) = &mut path.pick {
-                pick.at = m.apply(pick.at);
+                pick.at = pick.at.map(|p| m.apply(p));
                 pick.original = pick.original.map(|p| m.apply(p));
             }
             if let Some(h) = path.handles.first_mut() {
@@ -238,7 +249,10 @@ impl KeptDimAssoc {
         }
         for point in self.body.split_mut(|t| t.code == 1).skip(1) {
             let value = |code| point.iter().find(|t| t.code == code)?.value.trim().parse::<f64>().ok();
-            let xy = value(10).zip(value(20)).map(|(x, y)| m.apply(crate::geom::Vec2::new(x, y)));
+            let at = value(10).zip(value(20)).map(|(x, y)| Vec2::new(x, y));
+            let snap = point.iter().find(|t| t.code == 72).and_then(|t| t.value.trim().parse().ok());
+            let blank = snap.zip(at).is_some_and(|(s, p)| DimPath::blank_endpoint(s, p));
+            let xy = at.filter(|_| !blank).map(|p| m.apply(p));
             for t in point {
                 match t.code {
                     331 | 332 => {
@@ -251,7 +265,7 @@ impl KeptDimAssoc {
                             t.value = if t.code == 10 { p.x } else { p.y }.to_string();
                         }
                     }
-                    30 if scale_z.is_some() => {
+                    30 if !blank && scale_z.is_some() => {
                         if let Ok(z) = t.value.trim().parse() {
                             t.value = height(z).to_string();
                         }
@@ -265,21 +279,20 @@ impl KeptDimAssoc {
     fn stale(&self, d: &crate::Drawing, st: &crate::EntityStore, dm: &crate::Dimension) -> bool {
         let current = Self::origins(dm);
         let moved = |path: &DimPath| {
-            let i = path.editable_slot?;
+            let i = path.origin_slot?;
             let now = current.get(i)?;
             (Some(now) != self.origins.get(i)).then(|| now.xy())
         };
+        let position = |path: &DimPath| moved(path).or_else(|| path.pick.as_ref()?.at).or_else(|| current.get(path.origin_slot?).map(|p| p.xy()));
         self.paths.iter().enumerate().any(|(i, path)| {
             let Some(pick) = &path.pick else { return false };
             let Some([a, b]) = path.geometry(d, st, pick.snap, pick.segment) else { return false };
-            let next = self.paths.get(i + 1).filter(|_| pick.has_last && matches!(pick.snap, 8 | 10));
-            let changed_last = next.and_then(moved);
-            let last = changed_last.or_else(|| Some(next?.pick.as_ref()?.at));
-            let p = moved(path).unwrap_or(pick.at);
+            let next = self.paths.get(i + 1).filter(|_| pick.has_last && pick.snap == 8);
+            let Some(p) = position(path) else { return false };
             let edge = b - a;
             let tol = 1e-9 + 16. * f64::EPSILON * a.len().max(b.len()).max(p.len());
             let [old_a, old_b] = pick.original;
-            if a.dist(old_a) <= tol && b.dist(old_b) <= tol && changed_last.is_none() {
+            if a.dist(old_a) <= tol && b.dist(old_b) <= tol && next.and_then(moved).is_none() {
                 return false;
             }
             match pick.snap {
@@ -293,7 +306,7 @@ impl KeptDimAssoc {
                         || (p - a).cross(axis).abs() > tol
                         // Perpendicular projects onto the line, nearest onto the segment.
                         || (pick.snap == 10 && (along < -tol || along > edge.len() + tol))
-                        || last.is_some_and(|q| (q - p).dot(axis).abs() > tol)
+                        || next.and_then(position).is_some_and(|q| (q - p).dot(axis).abs() > tol)
                 }
                 _ => false,
             }

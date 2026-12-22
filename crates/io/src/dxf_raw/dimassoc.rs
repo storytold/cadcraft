@@ -100,31 +100,26 @@ pub(crate) fn body(d: &Drawing, st: &EntityStore, owner: Handle, dm: &Dimension)
     // moving an editable end, don't leave its old coordinates pointing to the other end.
     // Whole-group transforms have already carried the dependent points too.
     let radial = matches!(dm.kind, DimKind::Radius | DimKind::Diameter);
-    if radial || (!a.links.is_empty() && a.origins != KeptDimAssoc::origins(dm)) {
-        let current = KeptDimAssoc::origins(dm);
-        let mut paths = a.paths.iter();
-        for point in body.split_mut(|t| t.code == 1).skip(1) {
-            let path = paths.next()?;
-            if point.iter().any(|t| t.code == 332) {
-                paths.next()?;
+    let current = KeptDimAssoc::origins(dm);
+    let mut paths = a.paths.iter();
+    for point in body.split_mut(|t| t.code == 1).skip(1) {
+        let path = paths.next()?;
+        if point.iter().any(|t| t.code == 332) {
+            paths.next()?;
+        }
+        // Either slot can name the centre, even if a previous save put a rim point there.
+        let at = if radial && point.iter().any(|t| t.code == 72 && matches!(t.i64(), 3 | 4)) {
+            let Some(h) = point.iter().find(|t| t.code == 331).and_then(|t| handle(&t.str())) else { continue };
+            match d.entity(h).map(|e| &e.kind) {
+                Some(EntityKind::Circle(c)) => Some(c.center),
+                Some(EntityKind::Arc(a)) => Some(a.center),
+                _ => None,
             }
-            // Either slot can name the centre, even if a previous save put a rim point there.
-            let at = if radial && point.iter().any(|t| t.code == 72 && matches!(t.i64(), 3 | 4)) {
-                let Some(h) = point.iter().find(|t| t.code == 331).and_then(|t| handle(&t.str())) else { continue };
-                match d.entity(h).map(|e| &e.kind) {
-                    Some(EntityKind::Circle(c)) => c.center,
-                    Some(EntityKind::Arc(a)) => a.center,
-                    _ => continue,
-                }
-            } else {
-                let Some(i) = path.editable_slot else { continue };
-                let at = *current.get(i)?;
-                if a.origins.get(i) == Some(&at) {
-                    continue;
-                }
-                at
-            };
-            for t in point {
+        } else {
+            path.origin_slot.filter(|&i| a.origins.get(i) != current.get(i)).and_then(|i| current.get(i).copied())
+        };
+        if let Some(at) = at {
+            for t in point.iter_mut() {
                 match t.code {
                     10 => *t = Tag::f(10, at.x),
                     20 => *t = Tag::f(20, at.y),
@@ -132,6 +127,14 @@ pub(crate) fn body(d: &Drawing, st: &EntityStore, owner: Handle, dm: &Dimension)
                     _ => {}
                 }
             }
+        }
+        // Some writers use 1 with a stored line start. Once that start lands
+        // at (0,0), only code 13 can distinguish it from a blank end.
+        if path.is_line_start()
+            && point.iter().filter(|t| matches!(t.code, 10 | 20)).all(|t| t.f64() == 0.)
+            && let Some(snap) = point.iter_mut().find(|t| t.code == 72 && t.i64() == 1)
+        {
+            *snap = Tag::i(72, 13);
         }
     }
     Some(body)
@@ -172,12 +175,7 @@ fn paths(d: &Drawing, st: &EntityStore, owner: Handle, dm: &Dimension, body: &[T
         {
             return None;
         }
-        let slot = if continuation {
-            crate::dxf_read::dependent_slot(d, dm, point, names)
-        } else {
-            let (i, name) = slots.next()?;
-            dm.assoc.iter().any(|link| link.point == *name).then_some(i)
-        };
+        let slot = if continuation { crate::dxf_read::dependent_slot(d, dm, point, names) } else { Some(slots.next()?.0) };
         for (code, index) in [(331, 91), (332, 92)] {
             let mut handles = Vec::new();
             for t in point.iter().filter(|t| t.code == code) {
@@ -191,7 +189,7 @@ fn paths(d: &Drawing, st: &EntityStore, owner: Handle, dm: &Dimension, body: &[T
                 let segment = value(point, index);
                 let mut path = DimPath::new(d, st, handles, segment)?;
                 if code == 331 {
-                    path.editable_slot = slot;
+                    path.origin_slot = slot;
                     let coord = |code| point.iter().find(|t| t.code == code).map(Tag::f64);
                     let snap = value(point, 72);
                     // A direct radial centre is already refreshed by body(), in either slot.

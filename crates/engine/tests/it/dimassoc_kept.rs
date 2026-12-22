@@ -95,11 +95,7 @@ fn translated_blank_end_reopens_as_end_without_xdata() -> TestResult {
     cadcraft_io::dwg_worker::allow_in_process();
     let mut results = Vec::new();
     for path in OUTPUTS {
-        let bytes = cadcraft_io::write(s.doc()?, path)?;
-        let dxf = if craft_dwg::is_dwg(&bytes) { craft_dwg::decode(&bytes, craft_dwg::Limits::DEFAULT)?.0 } else { bytes };
-        // Read the actual output without letting our own ASSOC xdata hide a wrong end.
-        let text = String::from_utf8(dxf)?.replace("CADCRAFT", "IGNORED");
-        let back = cadcraft_io::read_dxf(text.as_bytes())?;
+        let back = without_xdata(&s, path)?;
         let dm = dimension(&back, Handle(0x51))?;
         let link = dm.assoc.iter().find(|l| l.point == "p14").ok_or("missing p14")?;
         assert_eq!(link.handle, Handle(0x52));
@@ -179,6 +175,157 @@ fn wblock_reports_only_written_dimensions_that_lose_records() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn blank_ends_survive_group_edits_undo_and_redo() -> TestResult {
+    let handles = ["50", "51", "52"];
+    for (cmd, args) in [
+        ("rotate", json!({"handles":handles,"base":[5,5],"angle":90})),
+        ("scale", json!({"handles":handles,"base":[5,5],"factor":2})),
+        ("mirror", json!({"handles":handles,"p1":[5,0],"p2":[5,1],"erase":true})),
+    ] {
+        let mut s = from_input(&blank_ends())?;
+        s.execute(cmd, &args)?;
+        for action in [None, Some("undo"), Some("redo")] {
+            if let Some(action) = action {
+                s.execute(action, &json!({}))?;
+            }
+            check_notice(&s, false)?;
+            for path in OUTPUTS {
+                let back = round_trip(&s, path)?;
+                let points = mixed_points(&back)?;
+                let dm = dimension(&back, Handle(0x51))?;
+                assert!((points[0] - dm.p13.x).abs() < 1e-8 && (points[1] - dm.p13.y).abs() < 1e-8);
+                assert_eq!(points[2..], [0.; 4], "{cmd} {action:?} {path}");
+                assert_eq!(dm.p14.x == 10., action == Some("undo"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn genuine_start_and_end_at_zero_follow_their_line() -> TestResult {
+    use cadcraft_doc::AssocSnap;
+    for snap in [AssocSnap::Start, AssocSnap::End] {
+        let mut input = blank_ends();
+        if snap == AssocSnap::Start {
+            input = input.replace("72\n1\n331\n52", "72\n13\n331\n52").replace(
+                &fixture::line("52", "1F", 20.),
+                &fixture::line("52", "1F", 20.).replace("10\n0\n20\n20", "10\n10\n20\n20").replace("11\n10\n21\n20", "11\n0\n21\n20"),
+            );
+        }
+        let mut s = from_input(&input)?;
+        s.execute("move", &json!({"handles":["50","51","52"],"delta":[-10,-20]}))?;
+        for path in OUTPUTS {
+            let back = round_trip(&s, path)?;
+            let dm = dimension(&back, Handle(0x51))?;
+            assert_eq!((dm.p14.x, dm.p14.y), (0., 0.));
+            assert_eq!(dm.assoc[0].snap, snap);
+            let mut reopened = Session::empty();
+            reopened.open_drawing(back, "zero", None);
+            reopened.execute("move", &json!({"handles":["52"],"delta":[3,0]}))?;
+            check_notice(&reopened, false)?;
+            assert_eq!(mixed_points(&round_trip(&reopened, path)?)?, [-10., 0., 3., 0., 3., 0.]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_perpendicular_at_zero_is_a_real_pick() -> TestResult {
+    let mut s = from_input(&blank_ends())?;
+    s.execute("move", &json!({"handles":["50","51","52"],"delta":[0,-20]}))?;
+    for path in OUTPUTS {
+        let back = round_trip(&s, path)?;
+        assert_eq!(mixed_points(&back)?, [0.; 6]);
+        let mut reopened = Session::empty();
+        reopened.open_drawing(back, "foot", None);
+        reopened.execute("move", &json!({"handles":["50","51","52"],"delta":[7,9]}))?;
+        assert_eq!(mixed_points(&round_trip(&reopened, path)?)?, [7., 9., 0., 0., 0., 0.]);
+        reopened.execute("move", &json!({"handles":["50"],"delta":[1,0]}))?;
+        check_notice(&reopened, true)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_blank_dependent_without_a_matching_slot_stays_unknown() -> TestResult {
+    let input = blank_ends().replacen("72\n1\n331\n52", "72\n13\n331\n52", 1);
+    let mut s = from_input(&input)?;
+    s.execute("move", &json!({"handles":["52"],"delta":[2,4]}))?;
+    s.execute("move", &json!({"handles":["50"],"delta":[0,3]}))?;
+    check_notice(&s, false)?;
+    for path in OUTPUTS {
+        assert_eq!(mixed_points(&round_trip(&s, path)?)?, [0., 20., 0., 0., 12., 24.]);
+    }
+    s.execute("move", &json!({"handles":["50"],"delta":[1,0]}))?;
+    check_notice(&s, true)
+}
+
+#[test]
+fn a_blank_endpoint_inside_an_insert_uses_its_dimension_origin() -> TestResult {
+    for (code, base) in [(13, 20), (1, 10)] {
+        let insert = format!("0\nINSERT\n5\n53\n8\n0\n2\nWALL\n10\n0\n20\n{base}\n50\n90\n0\nDIMENSION\n5\n51");
+        let input = blank_ends()
+            .replace("0\nDIMENSION\n5\n51", &insert)
+            .replace("72\n8\n331\n50\n", &format!("72\n{code}\n331\n53\n331\n30\n"))
+            .replace("40\n0.0\n10\n0\n20\n20\n30\n0\n75\n1", "40\n0.0\n10\n0\n20\n0\n30\n0\n75\n1");
+        let mut s = from_input(&input)?;
+        s.execute("rotate", &json!({"handles":["53"],"base":[0,20],"angle":90}))?;
+        check_notice(&s, false)?;
+        for path in OUTPUTS {
+            assert_eq!(mixed_points(&round_trip(&s, path)?)?, [0.; 6]);
+        }
+        s.execute("move", &json!({"handles":["53"],"delta":[1,0]}))?;
+        check_notice(&s, true)?;
+    }
+    Ok(())
+}
+
+// Read the actual output without letting our own ASSOC xdata hide a wrong end.
+fn without_xdata(s: &Session, path: &str) -> TestResult<cadcraft_doc::Drawing> {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let bytes = cadcraft_io::write(s.doc()?, path)?;
+    let dxf = if craft_dwg::is_dwg(&bytes) { craft_dwg::decode(&bytes, craft_dwg::Limits::DEFAULT)?.0 } else { bytes };
+    let text = String::from_utf8(dxf)?.replace("CADCRAFT", "IGNORED");
+    Ok(cadcraft_io::read_dxf(text.as_bytes())?)
+}
+
+#[test]
+fn a_stored_line_start_moved_to_zero_still_names_the_start() -> TestResult {
+    // Some writers use code 1 for a line start with an explicit coordinate.
+    let line = fixture::line("52", "1F", 20.);
+    let input = fixture::mixed().replace(&line, &line.replace("10\n0\n20\n20", "10\n10\n20\n20").replace("11\n10\n21\n20", "11\n0\n21\n20"));
+    for handles in [vec!["52"], vec!["50", "51", "52"]] {
+        let mut s = from_input(&input)?;
+        s.execute("move", &json!({"handles":handles,"delta":[-10,-20]}))?;
+        for path in OUTPUTS {
+            let back = without_xdata(&s, path)?;
+            let dm = dimension(&back, Handle(0x51))?;
+            assert_eq!((dm.p14.x, dm.p14.y), (0., 0.));
+            assert_eq!(dm.assoc[0].snap, cadcraft_doc::AssocSnap::Start);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn wblock_counts_a_referenced_definition_once() -> TestResult {
+    enable_io();
+    let dir = crate::temp_dir::TempDir::new("kept-wblock-insert");
+    let input = blank_ends().replace("0\nDIMENSION\n5\n51", "0\nINSERT\n5\n53\n8\n0\n2\nWALL\n10\n0\n20\n15\n0\nDIMENSION\n5\n51");
+    for name in OUTPUTS {
+        let mut s = from_input(&input)?;
+        let path = dir.path_str(name);
+        let result = s.execute("-wblock", &json!({"path":path,"handles":["51","53"]}))?;
+        let back = cadcraft_io::read(&std::fs::read(&path)?, &path)?;
+        assert!(back.block("WALL").is_some_and(|b| b.entities.get(Handle(0x31)).is_some()));
+        assert!(back.foreign.dimassocs.is_empty());
+        assert!(result["warnings"].to_string().contains("Lost imported links on 2 dimension(s) (DIMASSOC)"));
+    }
+    Ok(())
+}
+
 fn round_trip(s: &Session, path: &str) -> TestResult<cadcraft_doc::Drawing> {
     cadcraft_io::dwg_worker::allow_in_process();
     Ok(cadcraft_io::read(&cadcraft_io::write(s.doc()?, path)?, path)?)
@@ -191,45 +338,55 @@ fn mixed_points(d: &cadcraft_doc::Drawing) -> TestResult<Vec<f64>> {
 
 #[test]
 fn moved_perpendicular_warns_without_losing_the_pick() -> TestResult {
-    let mut s = mixed()?;
-    s.execute("move", &json!({"handles":["50"],"delta":[5,0]}))?;
-    for path in OUTPUTS {
-        let d = round_trip(&s, path)?;
-        let Some(cadcraft_doc::EntityKind::Dimension(dm)) = d.entity(Handle(0x51)).map(|e| &e.kind) else { return Err("dimension missing".into()) };
-        assert_eq!((dm.p13.x, dm.p13.y, dm.p14.x, dm.p14.y), (0., 20., 10., 20.));
-        assert_eq!(mixed_points(&d)?, [0., 20., 10., 20., 10., 20.]);
-        let warning = dimassoc_warning(s.doc()?, path).ok_or("no warning after moving line 50")?;
-        assert!(warning.contains("not updated") && !warning.contains("Lost imported links"), "{warning}");
+    for input in variants() {
+        let mut s = from_input(&input)?;
+        let original = if input == blank_ends() { [0., 20., 0., 0., 0., 0.] } else { [0., 20., 10., 20., 10., 20.] };
+        s.execute("move", &json!({"handles":["50"],"delta":[5,0]}))?;
+        for path in OUTPUTS {
+            let d = round_trip(&s, path)?;
+            let Some(cadcraft_doc::EntityKind::Dimension(dm)) = d.entity(Handle(0x51)).map(|e| &e.kind) else {
+                return Err("dimension missing".into());
+            };
+            assert_eq!((dm.p13.x, dm.p13.y, dm.p14.x, dm.p14.y), (0., 20., 10., 20.));
+            assert_eq!(mixed_points(&d)?, original);
+            let warning = dimassoc_warning(s.doc()?, path).ok_or("no warning after moving line 50")?;
+            assert!(warning.contains("not updated") && !warning.contains("Lost imported links"), "{warning}");
+        }
     }
     Ok(())
 }
 
 #[test]
 fn dependent_endpoint_follows_the_editable_end() -> TestResult {
-    let mut s = mixed()?;
-    s.execute("move", &json!({"handles":["52"],"delta":[5,0]}))?;
-    for path in OUTPUTS {
-        assert_eq!(mixed_points(&round_trip(&s, path)?)?, [0., 20., 15., 20., 15., 20.], "{path}");
-        assert_eq!(dimassoc_warning(s.doc()?, path), None);
+    for input in variants() {
+        let mut s = from_input(&input)?;
+        s.execute("move", &json!({"handles":["52"],"delta":[5,0]}))?;
+        for path in OUTPUTS {
+            assert_eq!(mixed_points(&round_trip(&s, path)?)?, [0., 20., 15., 20., 15., 20.], "{path}");
+            assert_eq!(dimassoc_warning(s.doc()?, path), None);
+        }
+        // A sideways move of the last point leaves the foot on the line
+        // but breaks perpendicularity. The endpoint itself is still valid.
+        s.execute("move", &json!({"handles":["52"],"delta":[0,4]}))?;
+        check_notice(&s, true)?;
+        for path in OUTPUTS {
+            assert_eq!(mixed_points(&round_trip(&s, path)?)?, [0., 20., 15., 24., 15., 24.]);
+        }
+        s.execute("undo", &json!({}))?;
+        check_notice(&s, false)?;
     }
-    // A sideways move of the last point leaves the foot on the line
-    // but breaks perpendicularity. The endpoint itself is still valid.
-    s.execute("move", &json!({"handles":["52"],"delta":[0,4]}))?;
-    check_notice(&s, true)?;
-    for path in OUTPUTS {
-        assert_eq!(mixed_points(&round_trip(&s, path)?)?, [0., 20., 15., 24., 15., 24.]);
-    }
-    s.execute("undo", &json!({}))?;
-    check_notice(&s, false)?;
     Ok(())
 }
 
 fn copy_without_all_sources(handles: &[&str]) -> TestResult {
-    let mut s = mixed()?;
-    s.execute("copy", &json!({"handles":handles,"delta":[5,0]}))?;
-    for path in OUTPUTS {
-        assert_eq!(mixed_points(&round_trip(&s, path)?)?, [0., 20., 10., 20., 10., 20.]);
-        assert_eq!(dimassoc_warning(s.doc()?, path), None, "{path}");
+    for input in variants() {
+        let mut s = from_input(&input)?;
+        let original = mixed_points(s.doc()?)?;
+        s.execute("copy", &json!({"handles":handles,"delta":[5,0]}))?;
+        for path in OUTPUTS {
+            assert_eq!(mixed_points(&round_trip(&s, path)?)?, original);
+            assert_eq!(dimassoc_warning(s.doc()?, path), None, "{path}");
+        }
     }
     Ok(())
 }
@@ -264,76 +421,84 @@ fn check_notice(s: &Session, stale: bool) -> TestResult {
 #[test]
 fn perpendicular_can_land_on_the_extension_but_nearest_cannot() -> TestResult {
     // Line 50 spans y=10..30. The saved foot is (0,20) from (10,20).
-    let nearest = fixture::mixed()
-        .replace("72\n8\n331\n50", "72\n10\n331\n50")
-        .replace("75\n1\n1\nAcDbOsnapPointRef\n72\n1\n331\n52\n73\n0\n91\n0\n40\n1\n10\n10\n20\n20\n30\n0\n75\n0\n", "75\n0\n");
-    let mut notices = Vec::new();
-    for (input, cmd, args) in [
-        (fixture::mixed(), "move", json!({"handles":["50"],"delta":[0,-15]})),
-        (fixture::mixed(), "grip.move", json!({"handle":"50","index":2,"to":[0,15]})),
-        (nearest, "grip.move", json!({"handle":"50","index":2,"to":[0,15]})),
-    ] {
-        let mut s = from_input(&input)?;
-        s.execute(cmd, &args)?;
-        for path in OUTPUTS {
-            let back = round_trip(&s, path)?;
-            let Some(cadcraft_doc::EntityKind::Line(line)) = back.entity(Handle(0x50)).map(|e| &e.kind) else { return Err("missing line".into()) };
-            assert_eq!(line.b.y, 15.);
-            assert!(mixed_points(&back)?.starts_with(&[0., 20.]));
-            let note = dimassoc_warning(s.doc()?, path);
-            assert!(note.as_ref().is_none_or(|n| n.contains("not updated") && !n.contains("Lost imported links")));
-            notices.push(note.is_some());
+    for input in variants() {
+        let (head, tail) = input.split_once("75\n1\n").ok_or("missing dependent pick")?;
+        let (_, end) = tail.split_once("75\n0\n").ok_or("missing end")?;
+        let nearest = format!("{}75\n0\n{end}", head.replace("72\n8\n331\n50", "72\n10\n331\n50"));
+        for (src, cmd, args, stale) in [
+            (&input, "move", json!({"handles":["50"],"delta":[0,-15]}), false),
+            (&input, "grip.move", json!({"handle":"50","index":2,"to":[0,15]}), false),
+            (&nearest, "grip.move", json!({"handle":"50","index":2,"to":[0,15]}), true),
+        ] {
+            let mut s = from_input(src)?;
+            s.execute(cmd, &args)?;
+            for path in OUTPUTS {
+                let back = round_trip(&s, path)?;
+                let Some(cadcraft_doc::EntityKind::Line(line)) = back.entity(Handle(0x50)).map(|e| &e.kind) else {
+                    return Err("missing line".into());
+                };
+                assert_eq!(line.b.y, 15.);
+                assert!(mixed_points(&back)?.starts_with(&[0., 20.]));
+            }
+            check_notice(&s, stale)?;
+            s.execute("move", &json!({"handles":["50"],"delta":[5,0]}))?;
+            check_notice(&s, true)?;
         }
-        s.execute("move", &json!({"handles":["50"],"delta":[5,0]}))?;
-        check_notice(&s, true)?;
     }
-    assert_eq!(notices, [false, false, false, false, true, true], "DXF and DWG for slide, shorten and nearest");
     Ok(())
 }
 
 #[test]
 fn perpendicular_checks_the_saved_foot_on_each_save() -> TestResult {
-    let mut s = mixed()?;
-    s.execute("move", &json!({"handles":["50"],"delta":[0,3]}))?;
-    check_notice(&s, false)?;
-    s.execute("rotate", &json!({"handles":["50"],"base":[0,20],"angle":90}))?;
-    // The point is still on the line but the segment to its last point is no longer normal.
-    check_notice(&s, true)?;
-    s.execute("undo", &json!({}))?;
-    check_notice(&s, false)?;
-    s.execute("redo", &json!({}))?;
-    for path in OUTPUTS {
-        for _ in 0..2 {
-            check_notice(&s, true)?;
-            let mut reopened = Session::empty();
-            reopened.open_drawing(round_trip(&s, path)?, "reopened", None);
-            check_notice(&reopened, false)?;
+    for input in variants() {
+        let mut s = from_input(&input)?;
+        s.execute("move", &json!({"handles":["50"],"delta":[0,3]}))?;
+        check_notice(&s, false)?;
+        s.execute("rotate", &json!({"handles":["50"],"base":[0,20],"angle":90}))?;
+        // The point is still on the line but the segment to its last point is no longer normal.
+        check_notice(&s, true)?;
+        s.execute("undo", &json!({}))?;
+        check_notice(&s, false)?;
+        s.execute("redo", &json!({}))?;
+        for path in OUTPUTS {
+            for _ in 0..2 {
+                check_notice(&s, true)?;
+                let mut reopened = Session::empty();
+                reopened.open_drawing(round_trip(&s, path)?, "reopened", None);
+                check_notice(&reopened, false)?;
+            }
         }
+        s.execute("dimdisassociate", &json!({"handles":["51"]}))?;
+        check_notice(&s, false)?;
     }
-    s.execute("dimdisassociate", &json!({"handles":["51"]}))?;
-    check_notice(&s, false)
+    Ok(())
 }
 
 #[test]
 fn a_preexisting_mismatch_is_quiet_until_its_source_changes() -> TestResult {
-    let mut s = from_input(&fixture::mixed().replace("10\n0\n20\n10\n30\n0\n11\n0\n21\n30", "10\n5\n20\n10\n30\n0\n11\n5\n21\n30"))?;
-    check_notice(&s, false)?;
-    s.execute("line", &json!({"points":[[90,90],[100,100]]}))?;
-    check_notice(&s, false)?;
-    s.execute("move", &json!({"handles":["50"],"delta":[1,0]}))?;
-    check_notice(&s, true)
+    for input in variants() {
+        let mut s = from_input(&input.replace("10\n0\n20\n10\n30\n0\n11\n0\n21\n30", "10\n5\n20\n10\n30\n0\n11\n5\n21\n30"))?;
+        check_notice(&s, false)?;
+        s.execute("line", &json!({"points":[[90,90],[100,100]]}))?;
+        check_notice(&s, false)?;
+        s.execute("move", &json!({"handles":["50"],"delta":[1,0]}))?;
+        check_notice(&s, true)?;
+    }
+    Ok(())
 }
 
 #[test]
 fn inserted_picks_check_the_transformed_snap() -> TestResult {
-    for (code, base, stale) in [(8, 15, false), (2, 15, true), (13, 20, true), (1, 10, true)] {
-        let insert = format!("0\nINSERT\n5\n53\n8\n0\n2\nWALL\n10\n0\n20\n{base}\n50\n90\n0\nDIMENSION\n5\n51");
-        let input = fixture::mixed().replace("0\nDIMENSION\n5\n51", &insert).replace("72\n8\n331\n50\n", &format!("72\n{code}\n331\n53\n331\n30\n"));
-        let mut s = from_input(&input)?;
-        s.execute("move", &json!({"handles":["53"],"delta":[0,3]}))?;
-        check_notice(&s, stale)?;
-        s.execute("move", &json!({"handles":["53"],"delta":[5,0]}))?;
-        check_notice(&s, true)?;
+    for input in variants() {
+        for (code, base, stale) in [(8, 15, false), (2, 15, true), (13, 20, true), (1, 10, true)] {
+            let insert = format!("0\nINSERT\n5\n53\n8\n0\n2\nWALL\n10\n0\n20\n{base}\n50\n90\n0\nDIMENSION\n5\n51");
+            let input = input.replace("0\nDIMENSION\n5\n51", &insert).replace("72\n8\n331\n50\n", &format!("72\n{code}\n331\n53\n331\n30\n"));
+            let mut s = from_input(&input)?;
+            s.execute("move", &json!({"handles":["53"],"delta":[0,3]}))?;
+            check_notice(&s, stale)?;
+            s.execute("move", &json!({"handles":["53"],"delta":[5,0]}))?;
+            check_notice(&s, true)?;
+        }
     }
     let mut s = from_input(&radial_input(36, "AcDbRadialDimension", 0, true))?;
     s.execute("move", &json!({"handles":["53"],"delta":[5,0]}))?;
@@ -342,55 +507,60 @@ fn inserted_picks_check_the_transformed_snap() -> TestResult {
 
 #[test]
 fn a_different_dependent_snap_is_checked_but_never_rebound() -> TestResult {
-    for (snap, x) in [(13, 0), (1, 0), (2, 5)] {
-        let input = fixture::mixed().replacen(
-            "72\n1\n331\n52\n73\n0\n91\n0\n40\n1\n10\n10\n",
-            &format!("72\n{snap}\n331\n52\n73\n0\n91\n0\n40\n1\n10\n{x}\n"),
-            1,
-        );
-        let mut s = from_input(&input)?;
-        check_notice(&s, false)?;
-        s.execute("move", &json!({"handles":["52"],"delta":[-2,0]}))?;
-        for path in OUTPUTS {
-            assert_eq!(mixed_points(&round_trip(&s, path)?)?, [0., 20., f64::from(x), 20., 8., 20.]);
+    for input in variants() {
+        for (snap, x) in [(13, 0), (1, 0), (2, 5)] {
+            let (head, tail) = input.split_once("75\n1\n").ok_or("missing dependent pick")?;
+            let (_, end) = tail.split_once("75\n0\n").ok_or("missing end")?;
+            let input = format!("{head}75\n1\n1\nAcDbOsnapPointRef\n72\n{snap}\n331\n52\n73\n0\n91\n0\n40\n1\n10\n{x}\n20\n20\n30\n0\n75\n0\n{end}");
+            let mut s = from_input(&input)?;
+            check_notice(&s, false)?;
+            s.execute("move", &json!({"handles":["52"],"delta":[-2,0]}))?;
+            for path in OUTPUTS {
+                assert_eq!(mixed_points(&round_trip(&s, path)?)?, [0., 20., f64::from(x), 20., 8., 20.]);
+            }
+            check_notice(&s, true)?;
         }
-        check_notice(&s, true)?;
     }
     Ok(())
 }
 
 #[test]
 fn complete_copy_of_a_mismatched_import_does_not_report_a_loss() -> TestResult {
-    // The original endpoint was already off its line. Checking the copy
-    // drops that attachment, but no imported dimension lost a link.
-    let input = fixture::mixed().replace("14\n10\n24\n20", "14\n11\n24\n20");
-    let mut s = from_input(&input)?;
-    check_notice(&s, false)?;
-    s.execute("copy", &json!({"handles":["50","51","52"],"delta":[25,0]}))?;
-    assert_eq!(saved(&s)?, (true, vec!["p14".to_owned()]));
-    check_notice(&s, false)
+    for input in variants() {
+        // The original endpoint was already off its line. Checking the copy
+        // drops that attachment, but no imported dimension lost a link.
+        let input = input.replace("14\n10\n24\n20", "14\n11\n24\n20");
+        let mut s = from_input(&input)?;
+        check_notice(&s, false)?;
+        s.execute("copy", &json!({"handles":["50","51","52"],"delta":[25,0]}))?;
+        assert_eq!(saved(&s)?, (true, vec!["p14".to_owned()]));
+        check_notice(&s, false)?;
+    }
+    Ok(())
 }
 
 #[test]
 fn copied_dimensions_do_not_mask_a_later_real_loss() -> TestResult {
-    for (cmd, args) in [
-        ("mirror", json!({"handles":["51"],"p1":[5,0],"p2":[5,1]})),
-        ("rotate", json!({"handles":["51"],"base":[0,0],"angle":90,"copy":true})),
-        ("scale", json!({"handles":["51"],"base":[0,0],"factor":2,"copy":true})),
-        ("arrayrect", json!({"handles":["51"],"rows":2,"cols":2,"rowSpacing":4,"colSpacing":2,"associative":false})),
-        ("pasteclip", json!({"at":[50,50]})),
-    ] {
-        let mut s = mixed()?;
-        if cmd == "pasteclip" {
-            s.execute("copyclip", &json!({"handles":["51"]}))?;
-        }
-        s.execute(cmd, &args)?;
-        check_notice(&s, false)?;
-        assert_eq!(saved(&s)?, (true, vec!["p14".to_owned()]), "{cmd}");
-        s.execute("erase", &json!({"handles":["50"]}))?;
-        assert_eq!(s.doc()?.lost_dimassocs(), [Handle(0x51)], "{cmd}");
-        for path in OUTPUTS {
-            assert!(dimassoc_warning(s.doc()?, path).is_some_and(|note| note.contains("Lost imported links on 1")));
+    for input in variants() {
+        for (cmd, args) in [
+            ("mirror", json!({"handles":["51"],"p1":[5,0],"p2":[5,1]})),
+            ("rotate", json!({"handles":["51"],"base":[0,0],"angle":90,"copy":true})),
+            ("scale", json!({"handles":["51"],"base":[0,0],"factor":2,"copy":true})),
+            ("arrayrect", json!({"handles":["51"],"rows":2,"cols":2,"rowSpacing":4,"colSpacing":2,"associative":false})),
+            ("pasteclip", json!({"at":[50,50]})),
+        ] {
+            let mut s = from_input(&input)?;
+            if cmd == "pasteclip" {
+                s.execute("copyclip", &json!({"handles":["51"]}))?;
+            }
+            s.execute(cmd, &args)?;
+            check_notice(&s, false)?;
+            assert_eq!(saved(&s)?, (true, vec!["p14".to_owned()]), "{cmd}");
+            s.execute("erase", &json!({"handles":["50"]}))?;
+            assert_eq!(s.doc()?.lost_dimassocs(), [Handle(0x51)], "{cmd}");
+            for path in OUTPUTS {
+                assert!(dimassoc_warning(s.doc()?, path).is_some_and(|note| note.contains("Lost imported links on 1")));
+            }
         }
     }
     Ok(())
@@ -643,23 +813,33 @@ fn whole_group_transforms_carry_the_perpendicular_and_its_last_point() -> TestRe
 
 #[test]
 fn mirrored_copies_use_the_new_objects_and_never_the_originals() -> TestResult {
-    for complete in [true, false] {
-        let mut s = mixed()?;
-        let mut handles = vec!["51", "52"];
-        if complete {
-            handles.push("50");
+    for input in variants() {
+        for complete in [true, false] {
+            let mut s = from_input(&input)?;
+            let mut handles = vec!["51", "52"];
+            if complete {
+                handles.push("50");
+            }
+            let r = s.execute("mirror", &json!({"handles":handles,"p1":[5,0],"p2":[5,1]}))?;
+            let copy = |i: usize| r["handles"][i].as_str().and_then(Handle::parse_hex).ok_or("missing copy");
+            check_notice(&s, false)?;
+            for path in OUTPUTS {
+                let back = round_trip(&s, path)?;
+                let dim = copy(0)?;
+                let Some(cadcraft_doc::EntityKind::Dimension(dm)) = back.entity(dim).map(|e| &e.kind) else { return Err("dimension missing".into()) };
+                assert_eq!(dm.assoc.iter().map(|a| a.handle).collect::<Vec<_>>(), [copy(1)?]);
+                assert_eq!(back.foreign.has_dimassoc(dim), complete);
+                if let Some(Some(a)) = back.foreign.dimassocs.get(&dim) {
+                    assert_eq!(a.sources, [copy(1)?, copy(2)?].into());
+                    if input == blank_ends() {
+                        let points =
+                            a.body.iter().filter(|t| matches!(t.code, 10 | 20)).map(|t| t.value.parse::<f64>()).collect::<Result<Vec<_>, _>>()?;
+                        assert_eq!(points, [10., 20., 0., 0., 0., 0.]);
+                    }
+                }
+                assert!(back.foreign.has_dimassoc(Handle(0x51)));
+            }
         }
-        let r = s.execute("mirror", &json!({"handles":handles,"p1":[5,0],"p2":[5,1]}))?;
-        let copy = |i: usize| r["handles"][i].as_str().and_then(Handle::parse_hex).ok_or("missing copy");
-        let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(s.doc()?).as_bytes())?;
-        let dim = copy(0)?;
-        let Some(cadcraft_doc::EntityKind::Dimension(dm)) = back.entity(dim).map(|e| &e.kind) else { return Err("dimension missing".into()) };
-        assert_eq!(dm.assoc.iter().map(|a| a.handle).collect::<Vec<_>>(), [copy(1)?]);
-        assert_eq!(back.foreign.has_dimassoc(dim), complete);
-        if let Some(Some(a)) = back.foreign.dimassocs.get(&dim) {
-            assert_eq!(a.sources, [copy(1)?, copy(2)?].into());
-        }
-        assert!(back.foreign.has_dimassoc(Handle(0x51)));
     }
     Ok(())
 }
@@ -721,18 +901,20 @@ fn enable_io() {
 
 #[test]
 fn stale_and_lost_are_reported_separately_on_output() -> TestResult {
-    enable_io();
-    let mut s = mixed()?;
-    let copies = s.execute("copy", &json!({"handles":["50","51","52"],"delta":[25,0]}))?;
-    s.execute("move", &json!({"handles":["50"],"delta":[5,0]}))?;
-    s.execute("erase", &json!({"handles":[copies["handles"][0]]}))?;
-    assert_eq!(dimassoc_warning(s.doc()?, "out.png"), None);
-    for format in ["dxf", "dwg"] {
-        for cmd in ["document.bytes", "export"] {
-            let result = s.execute(cmd, &json!({"format":format}))?;
-            let notes = result["warnings"].to_string();
-            assert_eq!(notes.matches("Lost imported links on 1").count(), 1, "{cmd} {format} {notes}");
-            assert_eq!(notes.matches("1 dimension was not updated").count(), 1, "{cmd} {format} {notes}");
+    for input in variants() {
+        enable_io();
+        let mut s = from_input(&input)?;
+        let copies = s.execute("copy", &json!({"handles":["50","51","52"],"delta":[25,0]}))?;
+        s.execute("move", &json!({"handles":["50"],"delta":[5,0]}))?;
+        s.execute("erase", &json!({"handles":[copies["handles"][0]]}))?;
+        assert_eq!(dimassoc_warning(s.doc()?, "out.png"), None);
+        for format in ["dxf", "dwg"] {
+            for cmd in ["document.bytes", "export"] {
+                let result = s.execute(cmd, &json!({"format":format}))?;
+                let notes = result["warnings"].to_string();
+                assert_eq!(notes.matches("Lost imported links on 1").count(), 1, "{cmd} {format} {notes}");
+                assert_eq!(notes.matches("1 dimension was not updated").count(), 1, "{cmd} {format} {notes}");
+            }
         }
     }
     Ok(())
@@ -740,22 +922,24 @@ fn stale_and_lost_are_reported_separately_on_output() -> TestResult {
 
 #[test]
 fn document_bytes_reports_invalidated_paths_but_not_deliberate_detach() -> TestResult {
-    enable_io();
-    let mut s = mixed()?;
-    let warns = |s: &mut Session| -> TestResult<bool> {
-        let result = s.execute("document.bytes", &json!({"format":"dxf"}))?;
-        Ok(result["warnings"].to_string().contains("DIMASSOC"))
-    };
-    assert!(!warns(&mut s)?);
-    s.execute("erase", &json!({"handles":["50"]}))?;
-    assert!(warns(&mut s)?);
-    assert!(warns(&mut s)?, "repeated output must still warn");
-    s.execute("undo", &json!({}))?;
-    assert!(!warns(&mut s)?);
-    s.execute("redo", &json!({}))?;
-    assert!(warns(&mut s)?);
-    s.execute("undo", &json!({}))?;
-    s.execute("dimdisassociate", &json!({"handles":["51"]}))?;
-    assert!(!warns(&mut s)?);
+    for input in variants() {
+        enable_io();
+        let mut s = from_input(&input)?;
+        let warns = |s: &mut Session| -> TestResult<bool> {
+            let result = s.execute("document.bytes", &json!({"format":"dxf"}))?;
+            Ok(result["warnings"].to_string().contains("DIMASSOC"))
+        };
+        assert!(!warns(&mut s)?);
+        s.execute("erase", &json!({"handles":["50"]}))?;
+        assert!(warns(&mut s)?);
+        assert!(warns(&mut s)?, "repeated output must still warn");
+        s.execute("undo", &json!({}))?;
+        assert!(!warns(&mut s)?);
+        s.execute("redo", &json!({}))?;
+        assert!(warns(&mut s)?);
+        s.execute("undo", &json!({}))?;
+        s.execute("dimdisassociate", &json!({"handles":["51"]}))?;
+        assert!(!warns(&mut s)?);
+    }
     Ok(())
 }

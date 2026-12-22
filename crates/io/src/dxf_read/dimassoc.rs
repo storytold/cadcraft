@@ -157,7 +157,7 @@ fn infer_snap(d: &Drawing, osnap: i64, main: Handle, other: Option<Handle>, at: 
                     AssocSnap::End
                 }
             }
-            EntityKind::LwPolyline(p) => {
+            EntityKind::LwPolyline(p) if at != Vec2::ZERO => {
                 let index = p.vertices.iter().enumerate().min_by(|x, y| x.1.p.dist(at).total_cmp(&y.1.p.dist(at))).map(|(i, _)| i)?;
                 AssocSnap::Vertex { index }
             }

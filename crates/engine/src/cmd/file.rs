@@ -1285,17 +1285,19 @@ pub fn dimassoc_warning(d: &Drawing, path: impl AsRef<std::path::Path>) -> Optio
         return None;
     }
     let (lost, stale) = d.committed().dimassoc_issues(true);
-    let lost = lost.len();
     let mut notes = Vec::new();
-    if lost > 0 {
-        notes.push(format!("Lost imported links on {lost} dimension(s) (DIMASSOC). Only supported links that still match their objects were saved."));
-    }
+    notes.extend(dimassoc_loss_warning(lost.len()));
     if stale == 1 {
         notes.push("1 dimension was not updated after its source changed (DIMASSOC). The imported link was kept.".into());
     } else if stale > 1 {
         notes.push(format!("{stale} dimensions were not updated after their sources changed (DIMASSOC). The imported links were kept."));
     }
     (!notes.is_empty()).then(|| notes.join(" "))
+}
+
+pub(super) fn dimassoc_loss_warning(lost: usize) -> Option<String> {
+    (lost > 0)
+        .then(|| format!("Lost imported links on {lost} dimension(s) (DIMASSOC). Only supported links that still match their objects were saved."))
 }
 
 /// Entities a DXF or DWG file doesn't keep: those of object types CADCraft doesn't model
@@ -1483,7 +1485,7 @@ pub fn drops_unknown(path: impl AsRef<std::path::Path>) -> bool {
 }
 
 /// Whether `path` is saved as a drawing (DXF, DWG) rather than exported as an image.
-fn is_drawing_file(path: impl AsRef<std::path::Path>) -> bool {
+pub(super) fn is_drawing_file(path: impl AsRef<std::path::Path>) -> bool {
     Format::from_path(path).is_some_and(Format::is_drawing)
 }
 

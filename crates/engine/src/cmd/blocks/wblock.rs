@@ -97,12 +97,12 @@ fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usi
     let src = s.doc()?;
     // The base point becomes the written drawing's origin: by default 0,0 for objects and the
     // block's base point for a block.
-    let d = match what {
+    let (d, dropped) = match what {
         Source::Whole => {
             // The written drawing is a drawing of its own.
             let mut d = src.clone();
             d.detach_floor();
-            d
+            (d, 0)
         }
         Source::Block(name, base) => {
             let b = src.block(name).ok_or_else(|| bad(cmd, format!("no block `{name}`")))?;
@@ -126,6 +126,9 @@ fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usi
     let lost = lost_writing(&d, path, version);
     let mut notes = if drops_unknown(path) { dwg_notes(&d) } else { Vec::new() };
     notes.extend(super::super::file::dimassoc_warning(&d, path));
+    if super::super::file::is_drawing_file(path) {
+        notes.extend(super::super::file::dimassoc_loss_warning(dropped));
+    }
     Ok((d.model.len(), bytes.len(), lost, version, notes))
 }
 
@@ -143,7 +146,7 @@ fn echo_not_saved(s: &mut Session, path: &str, version: Version, lost: &BTreeMap
 /// A new drawing of `ents`, with `src`'s settings and the layers, linetypes, styles and blocks
 /// they use, as AutoCAD's WBLOCK writes them (#2423): what nothing in it uses is purged, and
 /// the defaults and the current ones stay. Its insertion base is 0,0.
-fn with_objects(src: &Drawing, ents: impl Iterator<Item = Entity>) -> Drawing {
+fn with_objects(src: &Drawing, ents: impl Iterator<Item = Entity>) -> (Drawing, usize) {
     let mut d = Drawing::new_imperial();
     d.header = src.header.clone();
     d.layers = src.layers.clone();
@@ -161,12 +164,18 @@ fn with_objects(src: &Drawing, ents: impl Iterator<Item = Entity>) -> Drawing {
     for h in kept {
         d.bump_handseed(h);
     }
+    // Subsets omit the source's foreign records. Count dimensions before
+    // renumbering, and only count block definitions that survive the purge.
+    let loses_record = |e: &Entity| matches!(e.kind, cadcraft_doc::EntityKind::Dimension(_)) && src.foreign.has_dimassoc(e.handle);
+    let mut dropped = 0;
     for mut e in ents {
+        dropped += usize::from(loses_record(&e));
         e.handle = d.new_handle();
         d.model.push(e);
     }
     super::purge::purge_unused(&mut d);
-    d
+    dropped += d.blocks.values().flat_map(|b| b.entities.iter()).filter(|e| loses_record(e)).count();
+    (d, dropped)
 }
 
 fn moved(e: &Entity, m: &Mat3) -> Entity {
