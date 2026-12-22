@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cadcraft_doc::{Entity, EntityKind, Handle};
-use cadcraft_geom::{Polyline, Vec2, Vec3};
+use cadcraft_geom::{Bounds2, Polyline, Vec2, Vec3};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, bad, bool_or, f64_req, point_req, point_value, points_param, targets};
@@ -514,6 +514,28 @@ fn too_large(a: f64, per: f64) -> Option<&'static str> {
     }
 }
 
+/// How many of the other `loops` enclose each loop, tested as the fill does: at an edge's middle (a
+/// vertex may touch the loop around). The loops are swept from left to right, so each is tested only
+/// against those whose extents reach it: a hatch can have thousands of islands side by side.
+fn nesting_depths(loops: &[Vec<Vec2>]) -> Vec<usize> {
+    let mut boxes: Vec<(usize, Bounds2)> = loops.iter().map(|l| Bounds2::from_points(l.iter().copied())).enumerate().collect();
+    boxes.sort_by(|a, b| a.1.min.x.total_cmp(&b.1.min.x));
+    let mut probes: Vec<(usize, Vec2)> = loops.iter().enumerate().filter_map(|(i, l)| Some((i, cadcraft_render::hatch_loop_probe(l)?))).collect();
+    probes.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+    let mut depths = vec![0; loops.len()];
+    let mut ahead = boxes.into_iter().peekable();
+    let mut open: Vec<(usize, Bounds2)> = Vec::new();
+    for (i, p) in probes {
+        open.extend(std::iter::from_fn(|| ahead.next_if(|(_, b)| b.min.x <= p.x)));
+        open.retain(|(_, b)| b.max.x >= p.x);
+        let around = open.iter().filter(|(j, b)| *j != i && b.contains(p) && loops.get(*j).is_some_and(|l| cadcraft_geom::point_in_polygon(l, p)));
+        if let Some(depth) = depths.get_mut(i) {
+            *depth = around.count();
+        }
+    }
+    depths
+}
+
 /// Area and perimeter of a closed object (AREA's Object option); a hatch's area is what it fills.
 pub fn object_area(s: &Session, h: Handle) -> Result<(f64, f64)> {
     let d = s.doc()?;
@@ -546,10 +568,7 @@ pub fn object_area(s: &Session, h: Handle) -> Result<(f64, f64)> {
                 kept.iter().filter_map(|(i, _)| hh.loops.get(*i)).map(|l| Polyline { vertices: l.vertices.clone(), closed: true }).collect();
             let polys: Vec<Vec<Vec2>> = kept.into_iter().map(|(_, p)| p).collect();
             let mut total = (0.0, 0.0);
-            for (i, g) in geoms.iter().enumerate() {
-                // As the fill tests nesting: an edge's middle (a vertex may touch the loop around).
-                let probe = polys.get(i).and_then(|p| cadcraft_render::hatch_loop_probe(p));
-                let depth = probe.map_or(0, |pt| polys.iter().enumerate().filter(|(j, q)| *j != i && cadcraft_geom::point_in_polygon(q, pt)).count());
+            for (g, depth) in geoms.iter().zip(nesting_depths(&polys)) {
                 total.0 += if depth % 2 == 0 { g.area().abs() } else { -g.area().abs() };
                 total.1 += g.len();
             }
