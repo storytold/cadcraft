@@ -113,6 +113,30 @@ fn blank_feet_stay_blank_through_group_edits() -> TestResult {
     Ok(())
 }
 
+// A fully editable snap must not take the standard writer shortcut if
+// that would replace its blank with the dimension origin.
+#[test]
+fn editable_zero_picks_keep_the_blank_and_use_the_origin_for_the_angle() -> TestResult {
+    use cadcraft_doc::AssocSnap;
+    let src = fixture::source().replace("40\n0.0\n10\n0\n20\n20", "40\n0.0\n10\n0\n20\n0");
+    let mid = src.replace("13\n0\n23\n20", "13\n5\n23\n20").replace("72\n8\n331\n50", "72\n2\n331\n50");
+    let rim = src
+        .replace("13\n0\n23\n20", "13\n15\n23\n20")
+        .replace("72\n8\n331\n50", "72\n10\n331\n50")
+        .replace(&fixture::line("50", "1F", 20.), "0\nCIRCLE\n5\n50\n330\n1F\n100\nAcDbEntity\n8\n0\n100\nAcDbCircle\n10\n5\n20\n20\n40\n10\n");
+    for (src, snap) in [(mid, AssocSnap::Mid), (rim, AssocSnap::OnCircle { angle: 0. })] {
+        let s = from_input(&src)?;
+        let links = &dimension(s.doc()?, Handle(0x51))?.assoc;
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].snap, snap);
+        check_notice(&s, false)?;
+        for path in OUTPUTS {
+            check(&s, path, "51", &src)?;
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn a_real_zero_foot_moves_from_the_pre_transform_origin() -> TestResult {
     for src in zero_feet() {
