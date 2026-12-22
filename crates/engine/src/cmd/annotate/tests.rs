@@ -259,6 +259,72 @@ fn dimstyle_commands() {
 }
 
 #[test]
+fn typed_diameter_previews_and_saves_the_diameter_substyle() {
+    let mut s = Session::new();
+    s.execute("dimstyle", &json!({ "name": "Workshop", "DIMTXT": 0.5, "DIMCEN": 0, "DIMDEC": 0 })).unwrap();
+    s.execute("dimstyle", &json!({ "name": "workshop$3", "current": false, "DIMTXT": 2, "DIMCEN": -1, "DIMDEC": 1 })).unwrap();
+    s.execute("circle", &json!({ "center": [0, 0], "radius": 5 })).unwrap();
+
+    // An original DXF template containing a dimension style family.
+    let bytes = cadcraft_io::write_dxf(s.doc().unwrap());
+    let reopened = cadcraft_io::read_dxf(bytes.as_bytes()).unwrap();
+    s.open_drawing(reopened, "Workshop", None);
+    s.execute("setvar", &json!({ "name": "DIMDEC", "value": 2 })).unwrap();
+    s.cmdline("dimdiameter").unwrap();
+    s.cmdline("5,0").unwrap();
+    let preview = s.preview(Vec2::new(9.0, 3.0));
+    let [entity] = preview.as_slice() else { panic!("expected one diameter preview") };
+    let EntityKind::Dimension(preview) = &entity.kind else { panic!("expected a dimension") };
+    assert_eq!(preview.style, "workshop$3");
+    assert_eq!(preview.overrides, serde_json::Map::from_iter([("decimals".into(), json!(2))]));
+    let preview_geometry = cadcraft_render::dimension_in(s.doc().unwrap(), preview);
+    assert!(preview_geometry.text_height > s.doc().unwrap().dim_style("Workshop").unwrap().text_height);
+
+    s.cmdline("9,3").unwrap();
+    let handle = s.last_dim.unwrap();
+    let created = dim(&s, handle);
+    assert!(matches!(created.kind, DimKind::Diameter));
+    assert_eq!(created.style, preview.style);
+    assert_eq!(created.overrides, preview.overrides);
+    let drawing = s.doc().unwrap();
+    assert_eq!(drawing.header.str("DIMSTYLE", ""), "Workshop");
+    let geometry = cadcraft_render::dimension_in(drawing, &created);
+    assert_eq!(geometry.text_height, preview_geometry.text_height);
+    assert_eq!(geometry.value, preview_geometry.value);
+
+    let saved = cadcraft_io::write_dxf(drawing);
+    let read = cadcraft_io::read_dxf(saved.as_bytes()).unwrap();
+    let EntityKind::Dimension(read_dim) = &read.entity(handle).unwrap().kind else { panic!("expected a saved dimension") };
+    assert_eq!(read_dim.style, created.style);
+    assert_eq!(read_dim.overrides.get("decimals"), Some(&json!(2)));
+}
+
+#[test]
+fn diameter_substyle_selection_is_local_to_the_typed_diameter_command() {
+    let mut s = Session::new();
+    s.execute("dimstyle", &json!({ "name": "Workshop" })).unwrap();
+    s.execute("circle", &json!({ "center": [0, 0], "radius": 5 })).unwrap();
+    s.script("dimdiameter 5,0 9,3\n").unwrap();
+    assert_eq!(dim(&s, s.last_dim.unwrap()).style, "Workshop");
+
+    s.execute("dimstyle", &json!({ "name": "Workshop$3", "current": false, "DIMTXT": 2 })).unwrap();
+    let api = h(&s.execute("dimdiameter", &json!({ "center": [20, 0], "point": [25, 0] })).unwrap());
+    assert_eq!(dim(&s, api).style, "Workshop");
+    s.execute("circle", &json!({ "center": [40, 0], "radius": 5 })).unwrap();
+    s.script("dimradius 45,0 49,3\n").unwrap();
+    let radius = dim(&s, s.last_dim.unwrap());
+    assert!(matches!(radius.kind, DimKind::Radius));
+    assert_eq!(radius.style, "Workshop");
+
+    // A current child remains current even when the table contains a doubly suffixed name.
+    s.execute("dimstyle", &json!({ "name": "Workshop$4", "DIMTXT": 3 })).unwrap();
+    s.execute("dimstyle", &json!({ "name": "Workshop$4$3", "current": false, "DIMTXT": 4 })).unwrap();
+    s.execute("circle", &json!({ "center": [60, 0], "radius": 5 })).unwrap();
+    s.script("dimdiameter 65,0 69,3\n").unwrap();
+    assert_eq!(dim(&s, s.last_dim.unwrap()).style, "Workshop$4");
+}
+
+#[test]
 fn dimstyle_rename_updates_block_dimensions() {
     let mut s = Session::new();
     s.execute("dimstyle", &json!({ "name": "DS", "DIMTXT": 2 })).unwrap();

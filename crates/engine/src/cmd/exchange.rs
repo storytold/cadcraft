@@ -341,12 +341,15 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
     let space = s.space();
     let mut copied = Vec::new();
     let mut d = s.doc()?.clone();
+    let own_dim_styles: BTreeSet<String> = d.dim_styles.iter().map(|t| t.name.to_ascii_lowercase()).collect();
     let (layers, styles) = merge_tables(&mut d, src);
     let renames = Renames::new(crate::cmd::merge::block_renames(&d, src, None));
+    crate::cmd::merge::rename_style_arrows(&mut d, &own_dim_styles, &renames);
     for (from, to) in &renames.exact {
         let Some(b) = src.blocks.get(from) else { continue };
         let mut nb = (**b).clone();
         nb.name = to.clone();
+        crate::cmd::merge::remap_array_refs(&mut nb, &renames);
         nb.entities = Default::default();
         let mut objects = BTreeMap::new();
         for e in b.entities.iter() {
@@ -453,6 +456,15 @@ fn adopt(d: &mut Drawing, e: &Entity, renames: &Renames) -> Entity {
             dm.assoc.clear();
             if let Some(n) = dm.block.as_ref().and_then(|b| renames.get(b)) {
                 dm.block = Some(n.clone());
+            }
+            crate::cmd::merge::rename_override_arrows(&mut dm.overrides, renames);
+        }
+        EntityKind::Leader(l) => crate::cmd::merge::rename_override_arrows(&mut l.overrides, renames),
+        EntityKind::MLeader(m) => {
+            if let Some(b) = &mut m.block
+                && let Some(n) = renames.get(&b.block)
+            {
+                b.block = n.clone();
             }
         }
         _ => {}
@@ -900,6 +912,39 @@ mod tests {
         assert_eq!(got, [("Drawing1.svg".to_string(), "image/svg+xml".to_string(), 6), ("Plan.pdf".to_string(), "application/pdf".to_string(), 4)]);
         let e = deliver_file("export", "a.svg", b"x", None).unwrap_err().to_string();
         assert!(e.contains("base64"), "{e}");
+    }
+
+    /// A copied array block renamed for a layout collision keeps its array
+    /// source pointing at the renamed block (ARRAYEDIT reset reads it back).
+    #[test]
+    fn imported_array_source_follows_the_block_rename() {
+        let mut src_block = Block::new("B");
+        src_block.array = Some(cadcraft_doc::ArrayParams {
+            source: "B".into(),
+            kind: cadcraft_doc::ArrayKind::Rect(cadcraft_doc::RectArray {
+                cols: 2,
+                rows: 1,
+                col_spacing: 5.0,
+                row_spacing: 5.0,
+                axis_angle: 0.0,
+                row_elevation: 0.0,
+            }),
+            levels: 1,
+            level_spacing: 0.0,
+            replaced: Vec::new(),
+            editing: None,
+        });
+        let mut src = Drawing::new_metric();
+        src.blocks.insert("B".into(), std::sync::Arc::new(src_block));
+        src.model.push(Entity::new(Handle(0x910), EntityKind::Insert(Insert { block: "B".into(), ..Default::default() })));
+        let mut s = Session::new();
+        let mut second = cadcraft_doc::Layout::new("Second", 2);
+        second.block_name = Some("B".into());
+        s.doc_mut().unwrap().layouts.push(second);
+        import_drawing(&mut s, &src, Vec2::ZERO, 1.0, "test.dxf").unwrap();
+        let d = s.doc().unwrap();
+        let copied = d.block("B1").expect("the renamed array block");
+        assert_eq!(copied.array.as_ref().map(|a| a.source.as_str()), Some("B1"), "array source follows the rename");
     }
 
     fn fake_plot(_: &Drawing, space: &Space, opts: &Value) -> std::result::Result<Vec<u8>, String> {

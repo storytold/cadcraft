@@ -382,7 +382,7 @@ impl<'a> Objects<'a> {
         }
         d.layer_states = states;
         // The drawing's plot style tables.
-        if let Some(tables) = self.xrecord_text(crate::dxf_ext::PLOT_STYLES_KEY).and_then(|t| crate::dxf_ext::parse_plot_styles(&t)) {
+        if let Some(tables) = crate::dxf_ext::read_plot_style_records(|key| self.xrecord_text(key)) {
             d.plot_style_tables = tables;
         }
         self.apply_mleader_styles(d, rx);

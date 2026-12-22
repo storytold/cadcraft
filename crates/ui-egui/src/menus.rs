@@ -804,6 +804,11 @@ pub fn tree(app: &CadApp) -> Vec<(String, Vec<Entry>)> {
             add(menu, label, id, *sc, enabled);
         }
     }
+    // File ▸ Exit runs `ui.quit`, as closing the window does: unsaved drawings are asked about
+    // first. macOS has Quit in its app menu, and a browser page has no window to close (#4352).
+    if cfg!(not(any(target_os = "macos", target_arch = "wasm32"))) {
+        add(&["File", "Exit"], "Exit", "ui.quit", None, true);
+    }
     if let Some((_, file)) = out.iter_mut().find(|(m, _)| m == "File") {
         let at = file.iter().position(|e| matches!(e, Entry::Item { id, .. } if id == "open")).map_or(0, |i| i + 1);
         file.insert(at, Entry::Sub { label: OPEN_RECENT.into(), children: recent_entries(app) });
@@ -1517,6 +1522,27 @@ mod reference_order_tests {
         let file = tree(&app).into_iter().find(|(m, _)| m == "File").map(|(_, e)| e).unwrap_or_default();
         let open = file.iter().position(|e| matches!(e, Entry::Item { id, .. } if id == "open")).unwrap();
         assert_eq!(file.get(open + 1).map(label), Some(super::OPEN_RECENT));
+    }
+
+    /// File ▸ Exit (#4352) closes the window the way its close button does: it asks for a close
+    /// (`quit_requested`) without confirming it, so unsaved drawings are still asked about
+    /// (`request_quit`). macOS and the web have no such item: macOS quits from its app menu.
+    #[test]
+    fn file_menu_ends_with_exit_which_closes_like_the_window_button() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let file = tree(&app).into_iter().find(|(m, _)| m == "File").map(|(_, e)| e).unwrap_or_default();
+        let exit = file.iter().find_map(|e| match e {
+            Entry::Item { label, id, .. } if id == "ui.quit" => Some(label.as_str()),
+            _ => None,
+        });
+        if cfg!(any(target_os = "macos", target_arch = "wasm32")) {
+            assert_eq!(exit, None);
+            return;
+        }
+        assert_eq!(exit, Some("Exit"));
+        assert_eq!(file.last().map(label), Some("Exit"), "Exit is the last item of File");
+        app.run("ui.quit", serde_json::json!({})).unwrap();
+        assert!(app.quit_requested && !app.quit_confirmed, "a close request, not a confirmed quit");
     }
 
     /// Edit starts with Undo and Redo, as the reference's does: its Undo is named by the last

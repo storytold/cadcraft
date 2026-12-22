@@ -2,7 +2,7 @@
 //! they are loaded from the image files after a drawing opens and are never written to a file.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 /// The pixels of a raster image: 8-bit RGBA, not premultiplied, rows from the top.
 #[derive(Clone, PartialEq)]
@@ -112,6 +112,28 @@ impl Rasters {
     pub fn bytes(&self) -> u64 {
         let size = |r: &Arc<Raster>| u64::try_from(r.rgba().len()).unwrap_or(u64::MAX);
         self.files.values().chain(self.ole.values()).map(size).fold(0, u64::saturating_add)
+    }
+    /// A reference to this very set of loaded images that doesn't keep their pixels alive
+    /// ([`RastersRef::is`]).
+    pub fn downgrade(&self) -> RastersRef {
+        RastersRef { files: Arc::downgrade(&self.files), ole: Arc::downgrade(&self.ole) }
+    }
+}
+
+/// A set of loaded images, by identity, without keeping it alive ([`Rasters::downgrade`]).
+#[derive(Clone, Default)]
+pub struct RastersRef {
+    files: Weak<BTreeMap<String, Arc<Raster>>>,
+    ole: Weak<BTreeMap<OleKey, Arc<Raster>>>,
+}
+
+impl RastersRef {
+    /// Whether `r` holds this very set of loaded images and OLE pictures (not merely an equal one:
+    /// `==` is always true for rasters). Loading or dropping one while a copy is kept makes a new
+    /// set; each set's allocation outlives it while this reference does, so no other set can take
+    /// its place.
+    pub fn is(&self, r: &Rasters) -> bool {
+        Weak::as_ptr(&self.files) == Arc::as_ptr(&r.files) && Weak::as_ptr(&self.ole) == Arc::as_ptr(&r.ole)
     }
 }
 
