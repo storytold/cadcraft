@@ -31,6 +31,11 @@ impl Session {
     /// changes the drawing next (RECOVER) and says it, if still true, afterwards.
     pub(crate) fn open_drawing_unsaid(&mut self, d: Drawing, title: &str, path: Option<String>) -> usize {
         let mut st = DocState::new(d, title, path);
+        // The first pick or snap in a large drawing found no spatial index and built it then,
+        // freezing the window for a second or more: start it now, beside the rest of opening
+        // (measuring the extents below) and the first frames (#1087).
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = crate::spatial::warm(&st.doc);
         // The view the file was saved at is the one every other reader opens on. Fitting the
         // extents instead showed a drawing whose extents are dominated by far-off geometry at a
         // view hundreds of times its content, with the drawing sub-pixel and no way to zoom in
