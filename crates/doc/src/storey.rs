@@ -275,6 +275,30 @@ impl Drawing {
         }
     }
 
+    /// Whether all of `others` are on `e`'s storey ([`Drawing::same_storey`]), each looked up once.
+    pub fn all_on_same_storey(&self, e: &Entity, others: impl Iterator<Item = Handle>) -> bool {
+        if !self.storeys.active() || !self.model.contains(e.handle) {
+            return true;
+        }
+        let own = self.storey_of(e);
+        let mut seen = std::collections::HashSet::new();
+        others.filter(|h| seen.insert(*h)).all(|h| self.model.get(h).is_none_or(|o| self.storey_of(o) == own))
+    }
+
+    /// Whether `other` is this drawing looked at on another storey or with another blueprint.
+    pub fn differs_only_in_view(&self, other: &Drawing) -> bool {
+        let mut d = self.clone();
+        d.storeys.current = other.storeys.current;
+        d.ghost_storey = other.ghost_storey;
+        d.ghost_color = other.ghost_color;
+        d.ghost_color_chosen = other.ghost_color_chosen;
+        d.ghost_hatches = other.ghost_hatches;
+        d.ghost_per_storey = other.ghost_per_storey;
+        d.ghost_memory.clone_from(&other.ghost_memory);
+        d.ghost_last = other.ghost_last;
+        d == *other
+    }
+
     /// Drop the links of `e` (dimension associativity, associative hatch boundaries) to objects on
     /// other storeys: a storey can't follow another one it can't change, so such a link would only
     /// go stale. True when anything went.
@@ -284,7 +308,9 @@ impl Drawing {
         }
         // The storey `e` has (or gets: a new object without one is on the current storey).
         let own = Some(e.common.storey().filter(|id| self.storeys.contains(*id)).unwrap_or(self.storeys.current));
-        let same = |h: Handle| self.model.get(h).is_none_or(|o| self.storey_of(o) == own);
+        // Each object is looked up once, however often a (hostile) file names it.
+        let mut known = std::collections::HashMap::new();
+        let mut same = |h: Handle| *known.entry(h).or_insert_with(|| self.model.get(h).is_none_or(|o| self.storey_of(o) == own));
         match &mut e.kind {
             crate::EntityKind::Dimension(dm) => {
                 let n = dm.assoc.len();

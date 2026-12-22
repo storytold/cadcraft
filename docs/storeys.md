@@ -36,7 +36,8 @@ An object shows when both allow it. "Plumbing off" means no plumbing, whichever 
 Any other storey can lie beneath the current one as a **blueprint**: drawn in one colour (a light beige
 unless you choose another), under everything on the current storey. You can **snap** to it, and
 nothing else: it is never selected, picked or changed, by a command, a grip or a script. The
-ghost follows the layer switches too. It is not plotted, not in an exported PDF, SVG or PNG, and not
+ghost follows the layer switches too. Colour fills behind its text, table cells and hatch patterns are
+left out: in one colour they would hide what they lie behind. It is not plotted, not in an exported PDF, SVG or PNG, and not
 shown through layout viewports.
 Which storey is the blueprint lasts for the session; it is not saved.
 
@@ -101,7 +102,9 @@ drew stays on the storey it was drawn on.
 | `STOREYMOVE {handles?, to}` | Move objects to another storey; objects on locked layers stay |
 | `storey.import {file, name?, ghost?}` | Another office's plan (DXF/DWG) as a new storey at its own coordinates, with its own layers, shown as the ghost. In a drawing without storeys, what is drawn becomes the start storey "Drawing", the plan the one beneath it |
 
-Undo takes back edits, never the storey you are looking at.
+Undo takes back edits, never the storey you are looking at. That holds for the Undo option inside a
+command too, and a LISP routine that only goes to another storey leaves no undo step. While a
+routine runs, the storey stays the one it works on.
 
 ## What lands where
 
@@ -113,8 +116,9 @@ Undo takes back edits, never the storey you are looking at.
   drawing's tables reach every storey, as they should: renaming, merging or deleting a layer
   (LAYDEL deletes that layer's objects on every storey), editing a block (every reference shows
   the new definition, on every storey), replacing a block, styles, table formulas and data links,
-  parameters, AUDIT. FIND, QSELECT, OVERKILL, ISOLATEOBJECTS, COUNT (of a space), HATCHTOBACK,
-  TEXTTOFRONT and the like take the current storey's objects. Any other command that would change an
+  parameters, AUDIT, and ATTIN (ATTOUT writes the attributes of every storey, ATTIN reads them
+  back). FIND, QSELECT, OVERKILL, ISOLATEOBJECTS, COUNT (of a space), LOOPS, SHAPES,
+  PDFBOOK (its sheet frames), EXPLODE Proxies, HATCHTOBACK, TEXTTOFRONT and the like take the current storey's objects. Any other command that would change an
   object of another storey is taken back with a message.
 - COMPARE shows what differs on the current storey. An object moved to another storey counts as
   changed.
@@ -122,7 +126,8 @@ Undo takes back edits, never the storey you are looking at.
   until that storey is current.
 - **No links between storeys.** A dimension measured from the ghost is not associative to it;
   STOREYCOPY links the copies to each other (a copied dimension follows its copied line) and drops
-  links to anything not copied; STOREYMOVE drops links and constraints that would cross storeys.
+  links to anything not copied; STOREYMOVE drops links and constraints that would cross storeys (a dimensional constraint another expression
+  uses keeps the move from happening, as with DELCONSTRAINT).
 
 ## In files
 
@@ -133,7 +138,8 @@ join the current storey when the drawing is opened in CADCraft again.
 
 `storey.import` brings the plan's blocks along; a block whose name the drawing already uses comes
 under a name of its own (`DOOR$IMPORT1`), so the other office's DOOR and yours stay apart. The plan's
-images and xrefs are loaded from beside the plan's file; what is missing is reported.
+images and xrefs are loaded from beside the plan's file; what is missing is reported. A file that has
+storeys of its own comes in whole, all of them on the one new storey; the command says so.
 
 An xref edited in place (REFEDIT) keeps its own storeys: REFCLOSE leaves the file's objects on the
 storeys they had there. While a reference is edited, `storey.import` and STOREYCOPY are refused.

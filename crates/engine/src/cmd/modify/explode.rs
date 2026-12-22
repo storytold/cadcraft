@@ -395,6 +395,14 @@ pub(crate) fn explode_with(
     explode_in(s, &space, hs, pieces)
 }
 
+/// Drop the xdata of a piece of the object `whole` is of: all but its storey.
+fn clear_xdata(piece: &mut cadcraft_doc::Common, whole: &cadcraft_doc::Common) {
+    piece.xdata.clear();
+    if let Some(id) = whole.storey() {
+        piece.set_storey(Some(id));
+    }
+}
+
 /// [`explode_with`] for objects of `space`, which need not be the one being edited.
 fn explode_in(
     s: &mut Session,
@@ -416,7 +424,7 @@ fn explode_in(
         let Some(removed) = d.remove_entity(*h) else { continue };
         for mut p in parts {
             if own_pieces {
-                p.common.xdata.clear();
+                clear_xdata(&mut p.common, &e.common);
             }
             p.handle = d.new_handle();
             out.push(p.handle);
@@ -435,7 +443,7 @@ fn explode_in(
 pub(super) fn run_explode(s: &mut Session, p: &Value) -> Result<Value> {
     // `proxies`: every proxy of the drawing, with no objects to name.
     if p.get("proxies").and_then(Value::as_bool).unwrap_or(false) {
-        return Ok(json!({ "exploded": explode_proxies(s, ProxyAs::Objects)? }));
+        return Ok(json!({ "exploded": explode_shown_proxies(s)? }));
     }
     let hs = targets(s, p)?;
     let r = explode(s, &hs)?;
@@ -456,15 +464,26 @@ pub(crate) enum ProxyAs {
 /// in each layout, made into `how`. Returns how many there were; those on a locked layer are left
 /// as they are.
 pub(crate) fn explode_proxies(s: &mut Session, how: ProxyAs) -> Result<usize> {
+    explode_proxies_where(s, how, |_, _| true)
+}
+
+/// EXPLODE's Proxies: [`explode_proxies`] into objects, on the current storey and in the layouts.
+pub(crate) fn explode_shown_proxies(s: &mut Session) -> Result<usize> {
+    explode_proxies_where(s, ProxyAs::Objects, cadcraft_doc::Drawing::on_current_storey)
+}
+
+fn explode_proxies_where(s: &mut Session, how: ProxyAs, wanted: impl Fn(&cadcraft_doc::Drawing, &Entity) -> bool) -> Result<usize> {
     let d = s.doc()?;
     let spaces: Vec<cadcraft_doc::Space> =
         std::iter::once(cadcraft_doc::Space::Model).chain(d.layouts.iter().map(|l| cadcraft_doc::Space::Paper(l.name.clone()))).collect();
     let mut done = 0;
     for space in spaces {
-        let hs: Vec<Handle> = s
-            .doc()?
+        let d = s.doc()?;
+        let hs: Vec<Handle> = d
             .space(&space)
-            .map(|st| st.iter().filter(|e| matches!(&e.kind, EntityKind::Unknown(u) if !u.graphics.is_empty())).map(|e| e.handle).collect())
+            .map(|st| {
+                st.iter().filter(|e| matches!(&e.kind, EntityKind::Unknown(u) if !u.graphics.is_empty()) && wanted(d, e)).map(|e| e.handle).collect()
+            })
             .unwrap_or_default();
         if hs.is_empty() {
             continue;
@@ -523,7 +542,7 @@ fn proxies_to_blocks(s: &mut Session, space: &cadcraft_doc::Space, hs: &[Handle]
         d.blocks.insert(name.clone(), std::sync::Arc::new(block));
         d.remove_entity(*h);
         let mut common = e.common.clone();
-        common.xdata.clear();
+        clear_xdata(&mut common, &e.common);
         let handle = d.new_handle();
         let insert = cadcraft_doc::Insert { block: name, insert: v3(anchor), ..Default::default() };
         if let Some(st) = d.space_mut(space) {

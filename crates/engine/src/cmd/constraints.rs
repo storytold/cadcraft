@@ -828,6 +828,21 @@ fn run_autoconstrain(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "added": ids.len(), "ids": ids, "message": format!("{} constraint(s) applied to {} object(s)", ids.len(), hs.len()) }))
 }
 
+/// Why the constraints `after` no longer has can't be removed from `before`: a surviving expression
+/// would lose a dimension it refers to (same guard as `parameters delete`).
+pub(super) fn name_still_used(before: &Drawing, after: &Drawing) -> Option<EngineError> {
+    let broken_before: Vec<String> = cs::parameter_table(before).into_iter().filter(|r| r.error.is_some()).map(|r| r.name).collect();
+    let row = cs::parameter_table(after).into_iter().find(|r| r.error.is_some() && !broken_before.contains(&r.name))?;
+    let kept: std::collections::HashSet<u32> = after.constraints.iter().map(|c| c.id).collect();
+    let removed: Vec<&String> = before.constraints.iter().filter(|c| !kept.contains(&c.id)).map(|c| &c.name).collect();
+    let mut refs = Vec::new();
+    if let Ok(e) = cs::expr::parse(&row.expr) {
+        cs::expr::names(&e, &mut refs);
+    }
+    let used = removed.iter().find(|n| refs.contains(**n)).or(removed.first()).map(|n| n.to_string()).unwrap_or_default();
+    Some(EngineError::Other(format!("`{used}` is used by `{}`", row.name)))
+}
+
 fn run_delconstraint(s: &mut Session, p: &Value) -> Result<Value> {
     let ids: Option<Vec<u32>> =
         p.get("ids").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).filter_map(|v| u32::try_from(v).ok()).collect());
@@ -842,17 +857,9 @@ fn run_delconstraint(s: &mut Session, p: &Value) -> Result<Value> {
     let n = s.doc()?.constraints.iter().filter(|c| doomed(c)).count();
     if n > 0 {
         let mut d = s.doc()?.clone();
-        let broken_before: Vec<String> = cs::parameter_table(&d).into_iter().filter(|r| r.error.is_some()).map(|r| r.name).collect();
-        let removed: Vec<String> = d.constraints.iter().filter(|c| doomed(c)).map(|c| c.name.clone()).collect();
         d.constraints.retain(|c| !doomed(c));
-        // Reject when a surviving expression would lose a dimension it refers to (same guard as `parameters delete`).
-        if let Some(row) = cs::parameter_table(&d).into_iter().find(|r| r.error.is_some() && !broken_before.contains(&r.name)) {
-            let mut refs = Vec::new();
-            if let Ok(e) = cs::expr::parse(&row.expr) {
-                cs::expr::names(&e, &mut refs);
-            }
-            let used = removed.iter().find(|n| refs.contains(*n)).or(removed.first()).cloned().unwrap_or_default();
-            return Err(EngineError::Other(format!("`{used}` is used by `{}`", row.name)));
+        if let Some(e) = name_still_used(s.doc()?, &d) {
+            return Err(e);
         }
         *s.doc_mut()? = d;
     }

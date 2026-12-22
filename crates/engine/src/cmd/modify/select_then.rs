@@ -743,7 +743,7 @@ impl Interactive for SelectThen {
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if !self.sel.done {
             if self.op == Op::Explode && matches!(&i, Input::Keyword(k) if k == "PRoxies") {
-                let n = super::explode::explode_proxies(s, super::explode::ProxyAs::Objects)?;
+                let n = super::explode::explode_shown_proxies(s)?;
                 s.set_selection(Vec::new());
                 s.echo(format!("{n} proxy objects exploded."));
                 return Ok(Step::Done);

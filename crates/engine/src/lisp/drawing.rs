@@ -1334,7 +1334,12 @@ pub fn entdel(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     }
     match ctx.env.deleted.remove(&h) {
         Some((space, e)) => {
-            let restored = d.space_mut(&space).map(|store| store.push(Entity::clone(&e))).is_some();
+            let mut e = Entity::clone(&e);
+            // Deleted before the drawing had storeys: it comes back on the current one.
+            if space == cadcraft_doc::Space::Model && d.storeys.active() && e.common.storey().is_none() {
+                e.common.set_storey(Some(d.storeys.current));
+            }
+            let restored = d.space_mut(&space).map(|store| store.push(e)).is_some();
             ctx.s.touch();
             Ok(Flow::Value(if restored { Value::Ename(h) } else { Value::Nil }))
         }

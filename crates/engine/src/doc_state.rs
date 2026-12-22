@@ -158,10 +158,16 @@ impl DocState {
     /// memory of ghosts. Which storey is shown is a view, not an edit; undo takes back edits only.
     fn follow_storeys(&mut self, before: &Drawing) {
         let d = &self.doc;
-        // A drawing that had no storeys had none to stay on.
-        let from = if before.storeys.active() { before } else { d };
+        // A drawing that had no storeys had none to stay on, and one without them shows none.
+        let from = if before.storeys.active() && d.storeys.active() { before } else { d };
         let current = Some(from.storeys.current).filter(|c| d.storeys.contains(*c)).unwrap_or(d.storeys.current);
-        let ghost = from.ghost_storey.filter(|g| d.storeys.contains(*g));
+        // A blueprint whose storey the step takes away gives way to the one shown before it came, and
+        // one the step brings (an imported plan) shows.
+        let ghost = match from.ghost_storey {
+            _ if d.ghost_storey.is_some_and(|g| !from.storeys.contains(g)) => d.ghost_storey,
+            Some(g) if !d.storeys.contains(g) => d.ghost_storey,
+            shown => shown,
+        };
         let last = from.ghost_last;
         if d.storeys.current != current
             || d.ghost_storey != ghost
@@ -200,6 +206,13 @@ impl DocState {
         }
         self.doc = doc;
         self.expire_names();
+    }
+    /// [`Self::restore_drawing`] for a step a running command takes back: the storey and the blueprint
+    /// looked at stay, as with Undo ([`Self::follow_storeys`]).
+    pub(crate) fn restore_step(&mut self, doc: Arc<Drawing>) {
+        let before = self.doc.clone();
+        self.restore_drawing(doc);
+        self.follow_storeys(&before);
     }
     /// After undo/redo replaced the drawing (`before` is the one shown until then): if the current
     /// layout no longer exists, follow it to its other name when it was renamed (same tab order,

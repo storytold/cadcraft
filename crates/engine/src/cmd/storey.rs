@@ -39,6 +39,8 @@ pub(crate) const DRAWING_WIDE: &[&str] = &[
     "bsaveas",
     "bclose",
     "refclose",
+    "arrayclose",
+    "attin",
     "xref",
     "-xref",
     "xbind",
@@ -201,7 +203,7 @@ pub(crate) fn guard(s: &mut Session, before: &Arc<Drawing>, selection: &[Handle]
         (touches, new, linked)
     };
     if !DRAWING_WIDE.contains(&id) && touches {
-        st.restore_drawing(before.clone());
+        st.restore_step(before.clone());
         st.selection = selection.to_vec();
         return Some(format!(
             "{}: only objects on the current storey can be changed; objects on other storeys were left as they were.",
@@ -333,6 +335,10 @@ fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
     let name = check_name("storey.new", name_param("storey.new", p, "name")?)?;
     let below = bool_or(p, "below", false);
     let make_current = bool_or(p, "current", true);
+    let index = match p.get("index").filter(|v| !v.is_null()) {
+        Some(v) => Some(v.as_u64().ok_or_else(|| bad("storey.new", format!("`index` is a position from the bottom (0 = bottom), got {v}")))?),
+        None => None,
+    };
     let st = storeys(s)?;
     if st.by_name(&name).is_some() {
         return Err(bad("storey.new", format!("a storey `{name}` already exists")));
@@ -342,7 +348,7 @@ fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let first = !st.active();
     let id = st.next_id().ok_or_else(|| bad("storey.new", "no storey id left"))?;
-    let at = match (p.get("index").and_then(Value::as_u64), st.index(st.current)) {
+    let at = match (index, st.index(st.current)) {
         (Some(i), _) => usize::try_from(i).unwrap_or(usize::MAX).min(st.list.len()),
         (None, Some(i)) if below => i,
         (None, Some(i)) => i + 1,
@@ -377,6 +383,10 @@ fn run_rename(s: &mut Session, p: &Value) -> Result<Value> {
     if st.by_name(&new).is_some_and(|o| o.id != id) {
         return Err(bad("storey.rename", format!("a storey `{new}` already exists")));
     }
+    // The same name again is no change: no undo step, and Redo stays.
+    if st.get(id).is_some_and(|x| x.name == new) {
+        return Ok(json!({ "name": new }));
+    }
     let d = s.doc_mut()?;
     if let Some(x) = d.storeys.list.iter_mut().find(|x| x.id == id) {
         x.name = new.clone();
@@ -388,7 +398,9 @@ fn run_home(s: &mut Session, p: &Value) -> Result<Value> {
     let name = name_param("storey.home", p, "name")?;
     let st = find("storey.home", storeys(s)?, name)?;
     let (id, name) = (st.id, st.name.clone());
-    s.doc_mut()?.storeys.home = id;
+    if storeys(s)?.home != id {
+        s.doc_mut()?.storeys.home = id;
+    }
     Ok(json!({ "home": name }))
 }
 
@@ -458,8 +470,11 @@ fn run_order(s: &mut Session, p: &Value) -> Result<Value> {
     let index = p.get("index").and_then(Value::as_u64).ok_or_else(|| bad("storey.order", "`index` (0 = bottom) is required"))?;
     let st = storeys(s)?;
     let from = st.index(named("storey.order", st, name)?.id).unwrap_or(0);
+    let to = usize::try_from(index).unwrap_or(usize::MAX).min(st.list.len().saturating_sub(1));
+    if to == from {
+        return Ok(json!({ "index": to }));
+    }
     let d = s.doc_mut()?;
-    let to = usize::try_from(index).unwrap_or(usize::MAX).min(d.storeys.list.len().saturating_sub(1));
     let x = d.storeys.list.remove(from);
     d.storeys.list.insert(to, x);
     Ok(json!({ "index": to }))
@@ -619,6 +634,9 @@ fn import_into(s: &mut Session, file: &str, name: &str, ghost: bool, before: &Dr
     super::modify::keep_read_records(d, super::modify::read_records(&src.foreign, &copies));
     // What the plan refers to, as OPEN loads it. A file that can't be loaded is told, not fatal.
     let mut notes = src.read_notes.clone();
+    if src.storeys.list.len() > 1 {
+        notes.push(format!("The file has {} storeys of its own; all their objects are on `{name}` now.", src.storeys.list.len()));
+    }
     notes.extend(super::blocks::xref::load_added(d, before, host.as_deref()));
     notes.extend(super::image::load_added(d, before));
     d.storeys.current = previous;
@@ -791,12 +809,17 @@ fn run_move(s: &mut Session, p: &Value) -> Result<Value> {
     let to = targets_to("storeymove", s, p)?;
     let [id] = to.as_slice() else { return Err(bad("storeymove", "`to` is one storey")) };
     let id = *id;
+    if id == storeys(s)?.current {
+        return Err(bad("storeymove", "`to` is the current storey, where the objects are"));
+    }
     // Objects on locked layers stay where they are, as with MOVE.
     let (locked, hs): (Vec<Handle>, Vec<Handle>) = model_targets("storeymove", s, p)?.into_iter().partition(|h| super::curves::is_locked(s, *h));
     if hs.is_empty() {
         return Err(bad("storeymove", "the objects are on locked layers"));
     }
-    let d = s.doc_mut()?;
+    // On a copy: a move that is refused below leaves the drawing as it is.
+    let mut moved = s.doc()?.clone();
+    let d = &mut moved;
     for h in &hs {
         d.model.modify(*h, |e| e.common.set_storey(Some(id)));
     }
@@ -810,15 +833,20 @@ fn run_move(s: &mut Session, p: &Value) -> Result<Value> {
         ids.next().is_none_or(|first| ids.all(|x| x == first))
     });
     let cut = before - d.constraints.len();
+    // One whose name another expression uses can't go: nothing constrained could be solved any more.
+    if cut > 0
+        && let Some(e) = super::constraints::name_still_used(s.doc()?, d)
+    {
+        return Err(e);
+    }
     // The same for dimensions and associative hatches: the moved objects, and those left on the
     // current storey, lose links that now cross storeys.
     let current = d.storeys.current;
     let linked: Vec<Handle> =
         d.model.iter().filter(|e| has_links(e) && (hs.contains(&e.handle) || d.storey_of(e) == Some(current))).map(|e| e.handle).collect();
     cut_links(d, &linked);
-    if id != d.storeys.current {
-        s.set_selection(Vec::new());
-    }
+    *s.doc_mut()? = moved;
+    s.set_selection(Vec::new());
     let mut r = json!({ "moved": hs.len() });
     let mut said = Vec::new();
     if !locked.is_empty() {

@@ -88,6 +88,12 @@ fn doc_key(app: &CadApp) -> Option<(u64, u64, usize)> {
     Some((st.uid, st.revision, std::sync::Arc::as_ptr(&st.doc) as usize))
 }
 
+/// Whether the object `h` is shown as far as storeys go: what ties objects of another storey is not
+/// drawn over this one.
+fn on_this_storey(d: &Drawing, h: Handle) -> bool {
+    d.entity(h).is_none_or(|e| d.on_current_storey(e))
+}
+
 fn refresh(app: &mut CadApp) {
     let key = doc_key(app);
     if key.is_none() || app.canvas.param.key == key {
@@ -104,8 +110,20 @@ fn refresh(app: &mut CadApp) {
     {
         app.canvas.param.glyphs = serde_json::from_value(g.clone()).unwrap_or_default();
     }
-    // Every constrained object (an empty list: not the selection).
-    if let Ok(v) = app.session.execute("constraints.dof", &json!({ "handles": [] })) {
+    // Every constrained object (an empty list: not the selection), with storeys those of the current one.
+    let mut handles: Vec<String> = Vec::new();
+    if let Ok(d) = app.session.doc()
+        && d.storeys.active()
+    {
+        app.canvas.param.glyphs.retain(|g| g.handles.iter().filter_map(|h| Handle::parse_hex(h)).all(|h| on_this_storey(d, h)));
+        let hs: std::collections::BTreeSet<Handle> =
+            d.constraints.iter().flat_map(|c| &c.refs).map(|r| r.handle).filter(|h| d.entity(*h).is_some() && on_this_storey(d, *h)).collect();
+        if hs.is_empty() {
+            return;
+        }
+        handles = hs.iter().map(|h| h.hex()).collect();
+    }
+    if let Ok(v) = app.session.execute("constraints.dof", &json!({ "handles": handles })) {
         app.canvas.param.dof = serde_json::from_value(v).unwrap_or_default();
     }
 }
@@ -293,7 +311,8 @@ fn draw_dimensional_constraints(frame: DimensionalContext<'_>) -> Option<Act> {
     let dim_c = Color32::from_rgb(0x9f, 0xb6, 0xd6);
     let off_px: f32 = 26.0;
     let off = f64::from(off_px) / xf.scale.max(1e-300);
-    for c in d.constraints.iter().filter(|c| c.kind.is_dimensional()).take(2000) {
+    let here = |c: &&cadcraft_doc::Constraint| c.kind.is_dimensional() && c.refs.iter().all(|r| on_this_storey(d, r.handle));
+    for c in d.constraints.iter().filter(here).take(2000) {
         let shown = set.dims_visible != c.refs.iter().any(|r| set.dim_exceptions.contains(&r.handle));
         if !shown {
             continue;

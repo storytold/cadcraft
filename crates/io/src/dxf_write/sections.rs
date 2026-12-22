@@ -279,6 +279,7 @@ fn write_dimstyles(w: &mut W, d: &Drawing, cx: &mut Ctx, version: Version) {
             vport_ucs: Vec::new(),
             reactors: HashMap::new(),
             xdicts: HashMap::new(),
+            parts: Vec::new(),
         };
         for (field, code, kind) in dxf_ext::DIM_CODES {
             let Some(enc) = v.get(*field).and_then(|x| cx.encode(*kind, x)) else { continue };
@@ -1401,6 +1402,7 @@ pub(super) fn tags_kept_for(
         vport_ucs: Vec::new(),
         reactors: hatch_reactors(d),
         xdicts: HashMap::new(),
+        parts: Vec::new(),
     };
     // Pre-allocate handles for block records.
     let paper_layouts = d.paper_space_layouts();
@@ -1748,6 +1750,7 @@ pub(super) fn tags_kept_for(
             target_modern: target >= Version::R2013,
             strings,
             bridge,
+            parts: &w.parts,
             renames: crate::dxf_raw::BlockRenames { user: &cx.block_renames, dim: &cx.dim_block_renames, layout: &layout_sources },
         },
     );

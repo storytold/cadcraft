@@ -838,6 +838,14 @@ impl CadApp {
             } else {
                 name
             };
+            if !alone
+                && !json_form
+                && let Some(r) = storeys::typed(self, &name, text.trim_start().get(first.len()..).unwrap_or_default())
+            {
+                let e = r.err()?;
+                self.session.echo(e.clone());
+                return Some(e);
+            }
             let rename_with_inputs = !alone && matches!(name.as_str(), "rename" | "ren");
             if !first.is_empty() && !json_form && !rename_with_inputs && menus::run_ui_command(self, &name, &Value::Null).is_some() {
                 // With no file system (the web) a typed `OPEN plan.dxf` can only show the picker:

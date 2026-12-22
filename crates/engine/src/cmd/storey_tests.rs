@@ -1480,3 +1480,227 @@ fn hatchedit_ties_a_hatch_to_the_outline_on_its_storey() {
     assert!(x.associative);
     assert_eq!(x.loops[0].sources, [copy]);
 }
+
+#[test]
+fn undo_and_redo_of_an_import_bring_the_blueprint_along() {
+    let (mut s, _, _) = building();
+    s.execute("storey.ghost", &json!({ "name": "EG" })).unwrap();
+    // As STOREY.IMPORT leaves it: a new storey, shown beneath.
+    let before = s.state().unwrap().doc.clone();
+    s.execute("storey.new", &json!({ "name": "Plan", "current": false })).unwrap();
+    let plan = id_of(&s, "Plan");
+    std::sync::Arc::make_mut(&mut s.state_mut().unwrap().doc).ghost_storey = Some(plan);
+    assert!(!before.storeys.contains(plan));
+    s.undo().unwrap();
+    assert_eq!(s.doc().unwrap().ghost_storey, Some(id_of(&s, "EG")), "the blueprint shown before");
+    s.redo().unwrap();
+    assert_eq!(s.doc().unwrap().ghost_storey, Some(plan), "the plan shows again");
+    // Switched off by hand, it stays off.
+    s.execute("storey.ghost", &json!({ "name": null })).unwrap();
+    line(&mut s, [0.0, 7.0], [1.0, 7.0]);
+    s.undo().unwrap();
+    assert_eq!(s.doc().unwrap().ghost_storey, None);
+}
+
+#[test]
+fn undo_inside_a_command_keeps_the_blueprint_switched_on_meanwhile() {
+    let (mut s, _, _) = building();
+    s.cmdline("offset").unwrap();
+    s.cmdline("1").unwrap();
+    s.cmdline("5,5").unwrap();
+    s.cmdline("5,9").unwrap();
+    assert_eq!(s.doc().unwrap().model.len(), 3, "one offset made");
+    s.execute("storey.ghost.toggle", &json!({})).unwrap();
+    let ghost = s.doc().unwrap().ghost_storey;
+    assert!(ghost.is_some() && s.running.is_some());
+    s.cmdline("u").unwrap();
+    assert_eq!(s.doc().unwrap().model.len(), 2, "the offset is taken back");
+    assert_eq!(s.doc().unwrap().ghost_storey, ghost, "the blueprint is not");
+}
+
+#[test]
+fn an_array_closes_without_what_was_drawn_on_another_storey_meanwhile() {
+    for save in [true, false] {
+        let (mut s, _, og) = building();
+        let r = s
+            .execute("arrayrect", &json!({ "handles": [og.hex()], "rows": 2, "cols": 2, "rowSpacing": 20, "colSpacing": 20, "associative": true }))
+            .unwrap();
+        let array = h(&r);
+        s.execute("arrayedit", &json!({ "handle": array.hex(), "source": {} })).unwrap();
+        s.execute("storey.down", &json!({})).unwrap();
+        let below = line(&mut s, [50.0, 0.0], [60.0, 0.0]);
+        s.execute("storey.up", &json!({})).unwrap();
+        s.execute("arrayclose", &json!({ "save": save })).unwrap_or_else(|e| panic!("save {save}: {e}"));
+        assert_eq!(storey_of(&s, below), Some(id_of(&s, "EG")), "save {save}: the line on EG stays");
+        assert!(s.execute("arrayclose", &json!({ "save": save })).is_err(), "save {save}: no array is open any more");
+    }
+}
+
+#[test]
+fn a_storey_command_that_changes_nothing_is_no_step() {
+    let (mut s, _, og) = building();
+    s.execute("storey.home", &json!({ "name": "OG1" })).unwrap();
+    line(&mut s, [0.0, 7.0], [1.0, 7.0]);
+    s.undo().unwrap();
+    let before = s.state().unwrap().doc.clone();
+    for (id, p) in [
+        ("storey.rename", json!({ "name": "OG1", "newName": "OG1" })),
+        ("storey.home", json!({ "name": "OG1" })),
+        ("storey.order", json!({ "name": "OG1", "index": 9 })),
+    ] {
+        s.execute(id, &p).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&before, &s.state().unwrap().doc), "{id}");
+    }
+    assert!(s.execute("storeymove", &json!({ "handles": [og.hex()], "to": "OG1" })).is_err(), "it is there already");
+    s.redo().unwrap();
+    assert_eq!(s.doc().unwrap().model.len(), 3, "Redo is still there");
+}
+
+#[test]
+fn a_dimension_chain_goes_on_from_the_current_storey_only() {
+    let (mut s, _, _) = building();
+    s.execute("storey.down", &json!({})).unwrap();
+    s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [5, 0], "at": [2, -1] })).unwrap();
+    s.execute("storey.up", &json!({})).unwrap();
+    assert!(s.execute("dimcontinue", &json!({ "points": [[8, 3]] })).is_err(), "the dimension on EG is out of reach");
+    s.execute("storey.down", &json!({})).unwrap();
+    s.execute("dimcontinue", &json!({ "points": [[8, 0]] })).unwrap();
+}
+
+#[test]
+fn a_new_storey_with_an_unusable_index_is_refused() {
+    let (mut s, _, _) = building();
+    for index in [json!("0"), json!(-1), json!(1.5)] {
+        assert!(s.execute("storey.new", &json!({ "name": "X", "index": index })).is_err(), "{index}");
+    }
+    s.execute("storey.new", &json!({ "name": "UG", "index": 0 })).unwrap();
+    assert_eq!(s.doc().unwrap().storeys.list[0].name, "UG");
+}
+
+/// A proxy with a picture (a line at `y`) on the current storey.
+fn proxy(s: &mut Session, y: f64) -> Handle {
+    let at = |x| cadcraft_geom::Vec3::new(x, y, 0.0);
+    let drawn = cadcraft_doc::Entity::new(Handle(0), EntityKind::Line(cadcraft_doc::Line { a: at(0.0), b: at(10.0) }));
+    let unknown = cadcraft_doc::Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics: vec![drawn] };
+    let d = std::sync::Arc::make_mut(&mut s.state_mut().unwrap().doc);
+    let mut c = cadcraft_doc::Common::default();
+    c.set_storey(Some(d.storeys.current));
+    d.add(&Space::Model, c, EntityKind::Unknown(unknown)).unwrap()
+}
+
+#[test]
+fn exploding_all_proxies_takes_those_of_the_current_storey() {
+    let (mut s, _, _) = building();
+    let above = proxy(&mut s, 1.0);
+    s.execute("storey.down", &json!({})).unwrap();
+    let below = proxy(&mut s, 2.0);
+    let r = s.execute("explode", &json!({ "proxies": true })).unwrap();
+    assert_eq!(r["exploded"], 1, "{r}");
+    let d = s.doc().unwrap();
+    assert!(d.entity(above).is_some() && d.entity(below).is_none());
+}
+
+#[test]
+fn a_comparison_exports_onto_the_storey_compared() {
+    let mut s = Session::new();
+    // Several, so the last one's handle is none of the other drawing's.
+    for x in 0..9 {
+        line(&mut s, [70.0 + f64::from(x), 0.0], [70.0 + f64::from(x), 9.0]);
+    }
+    let old = s.doc().unwrap().clone();
+    let (mut s, _, _) = building();
+    s.execute("storey.home", &json!({ "name": "EG" })).unwrap();
+    let mine = s.active;
+    let other = s.open_drawing(old, "Old", None);
+    s.active = mine;
+    s.execute("compare", &json!({ "document": other })).unwrap();
+    let r = s.execute("compareexport", &json!({})).unwrap();
+    let d = s.doc().unwrap();
+    let theirs = d.model.iter().find(|e| matches!(&e.kind, EntityKind::Line(l) if l.a.x == 78.0)).expect("the other drawing's line");
+    assert!(d.on_current_storey(theirs), "{r}");
+    assert_eq!(d.storeys.current_storey().unwrap().name, "OG1");
+}
+
+#[test]
+fn storeymove_keeps_a_dimension_another_expression_uses() {
+    let (mut s, _, a) = building();
+    let b = line(&mut s, [0.0, 8.0], [10.0, 8.0]);
+    let c = line(&mut s, [0.0, 12.0], [4.0, 12.0]);
+    s.execute("dimconstraint", &json!({ "type": "vertical", "h1": a.hex(), "h2": b.hex() })).unwrap();
+    s.execute("dimconstraint", &json!({ "type": "aligned", "h1": c.hex(), "expr": "d1/2" })).unwrap();
+    let before = s.state().unwrap().doc.clone();
+    let e = s.execute("storeymove", &json!({ "handles": [b.hex()], "to": "EG" })).unwrap_err().to_string();
+    assert!(e.contains("`d1` is used by `d2`"), "{e}");
+    assert!(std::sync::Arc::ptr_eq(&before, &s.state().unwrap().doc), "nothing changed");
+    // With the one that uses it gone, the move goes ahead.
+    s.execute("delconstraint", &json!({ "handles": [c.hex()] })).unwrap();
+    s.execute("storeymove", &json!({ "handles": [b.hex()], "to": "EG" })).unwrap();
+}
+
+#[test]
+fn a_storey_visited_by_a_lisp_routine_is_no_step() {
+    let (mut s, _, _) = building();
+    line(&mut s, [0.0, 7.0], [1.0, 7.0]);
+    s.undo().unwrap();
+    let steps = s.state().unwrap().undo.len();
+    let r = s.execute("lisp", &json!({ "code": "(command \"STOREY\" \"EG\" \"\")" })).unwrap();
+    assert!(r["error"].is_null(), "{r}");
+    assert_eq!(s.doc().unwrap().storeys.current, id_of(&s, "EG"));
+    assert_eq!(s.state().unwrap().undo.len(), steps, "no step");
+    s.redo().unwrap();
+    assert_eq!(s.doc().unwrap().model.len(), 3, "Redo is still there");
+}
+
+#[test]
+fn the_storey_stays_while_a_lisp_routine_runs() {
+    let (mut s, _, _) = building();
+    s.lisp_eval("(setq i 0) (repeat 1000000 (setq i (1+ i)))", false, false, Vec::new()).unwrap();
+    assert!(s.lisp_busy());
+    assert!(s.execute("storey.down", &json!({})).is_err());
+    assert_eq!(s.doc().unwrap().storeys.current, id_of(&s, "OG1"));
+    s.cancel();
+    s.execute("storey.down", &json!({})).unwrap();
+}
+
+#[test]
+fn an_object_deleted_before_there_were_storeys_comes_back_on_the_current_one() {
+    let mut s = Session::new();
+    let gone = line(&mut s, [0.0, 0.0], [1.0, 0.0]);
+    let code = format!("(setq e (handent \"{}\")) (entdel e) (command \"STOREY\" \"New\" \"EG\" \"New\" \"OG\" \"\") (entdel e)", gone.hex());
+    // As typed at the command line: no command's passes come after it.
+    s.lisp_eval(&code, false, false, Vec::new()).unwrap();
+    assert_eq!(storey_of(&s, gone), Some(id_of(&s, "OG")));
+}
+
+#[test]
+fn shapes_and_sheet_frames_are_those_of_the_current_storey() {
+    let (mut s, _, _) = building();
+    let sheet = h(&s.execute("rectang", &json!({ "p1": [0, 100], "p2": [420, 397] })).unwrap());
+    s.execute("storeycopy", &json!({ "handles": [sheet.hex()], "to": "EG" })).unwrap();
+    let r = s.execute("shapes", &json!({})).unwrap();
+    assert_eq!(r["count"], 1, "the frame on OG1: {r}");
+}
+
+#[test]
+fn a_filled_text_on_the_blueprint_is_drawn_without_its_fill() {
+    let (mut s, _, _) = building();
+    s.execute("storey.down", &json!({})).unwrap();
+    let note = h(&s.execute("mtext", &json!({ "at": [0, 20], "text": "ROOM", "height": 1 })).unwrap());
+    s.execute("storey.up", &json!({})).unwrap();
+    s.execute("storey.ghost", &json!({ "name": "EG" })).unwrap();
+    let drawn = |s: &Session| {
+        let list = cadcraft_render::build(s.doc().unwrap(), &Space::Model, &cadcraft_render::Options::default());
+        list.prims.iter().filter(|p| p.handle == note).count()
+    };
+    let plain = drawn(&s);
+    let d = std::sync::Arc::make_mut(&mut s.state_mut().unwrap().doc);
+    d.model.modify(note, |e| {
+        if let EntityKind::MText(t) = &mut e.kind {
+            t.background = Some(cadcraft_doc::MTextBackground { mask: 1, scale: 1.5, color: Some(cadcraft_color::Color::Index(1)) });
+        }
+    });
+    assert!(plain > 0);
+    assert_eq!(drawn(&s), plain, "in one colour the fill would hide the text");
+    s.execute("storey.down", &json!({})).unwrap();
+    assert_eq!(drawn(&s), plain + 1, "on its own storey it has its fill");
+}

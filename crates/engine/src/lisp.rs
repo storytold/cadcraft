@@ -639,6 +639,13 @@ impl Session {
                 if !Arc::ptr_eq(&st.doc, &st.saved) {
                     st.doc = doc;
                 }
+            } else if doc.model.content_token() == st.doc.model.content_token() && doc != st.doc && doc.differs_only_in_view(&st.doc) {
+                // Going to another storey or blueprint is no edit: no step, Redo stays, and a drawing
+                // without changes stays one.
+                if Arc::ptr_eq(&doc, &st.saved) {
+                    st.saved = st.doc.clone();
+                }
+                st.revision += 1;
             } else {
                 st.push_undo(crate::Snapshot { label: run.label.clone(), doc, selection: sel });
                 st.revision += 1;

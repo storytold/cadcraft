@@ -315,9 +315,12 @@ fn close_source(s: &mut Session, save: bool) -> Result<Value> {
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let mut objs: Vec<Handle> = ed.objects.iter().copied().filter(|x| d.entity(*x).is_some()).collect();
     if let Some(st) = d.space(&space) {
+        // What was drawn on another storey meanwhile is no part of the array.
+        let own = std::iter::once(&ed.array).chain(&objs).find_map(|h| st.get(*h)).cloned();
+        let same_storey = |e: &Entity| own.as_ref().is_none_or(|o| d.same_storey(o, e.handle));
         let fresh: Vec<Handle> = st
             .iter()
-            .filter(|e| e.handle.0 >= ed.first_new && e.handle != ed.array && !objs.contains(&e.handle) && !refers_to(d, e, &refs))
+            .filter(|e| same_storey(e) && e.handle.0 >= ed.first_new && e.handle != ed.array && !objs.contains(&e.handle) && !refers_to(d, e, &refs))
             .map(|e| e.handle)
             .collect();
         objs.extend(fresh);

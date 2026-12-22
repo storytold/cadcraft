@@ -233,3 +233,53 @@ fn type_over_below(h: &mut Harness<'static, CadApp>) {
     h.event(egui::Event::Text("Typed".into()));
     h.run_steps(2);
 }
+
+#[test]
+fn a_name_or_file_typed_after_the_command_is_used() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.run("new", json!({ "metric": true })).unwrap();
+    app.cmdline("storey.new Ground Floor");
+    app.cmdline("storey.new \"Roof\"");
+    assert_eq!(storeys(&app), ["Ground Floor", "Roof"]);
+    // No dialog: the file named is missing, and that is said.
+    assert!(app.cmdline("storey.import no-such-plan.dxf").is_some());
+    assert_eq!(storeys(&app).len(), 2);
+}
+
+#[test]
+fn a_chooser_opened_again_starts_anew() {
+    let mut app = two_storeys();
+    app.run("storey.new", json!({ "name": "Top" })).unwrap();
+    app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let line = app.session.doc().unwrap().model.last().unwrap().handle;
+    app.session.set_selection(vec![line]);
+    let mut h = harness(app);
+    h.state_mut().run("ui.dialog.storeymove", json!({})).unwrap();
+    h.run_steps(2);
+    h.key_press(Key::ArrowDown);
+    h.run_steps(2);
+    // The selection goes: the chooser closes by itself, on its second row.
+    h.state_mut().session.set_selection(Vec::new());
+    h.run_steps(3);
+    assert_eq!(h.state().ui.dialog, None);
+    h.state_mut().session.set_selection(vec![line]);
+    h.state_mut().run("ui.dialog.storeymove", json!({})).unwrap();
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    let d = h.state().session.doc().unwrap();
+    assert_eq!(d.storey_of(d.entity(line).unwrap()), d.storeys.by_name("Above").map(|s| s.id), "the first row, not the one left marked");
+}
+
+#[test]
+fn the_palette_offers_nothing_in_the_block_editor() {
+    let mut app = two_storeys();
+    app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let line = app.session.doc().unwrap().model.last().unwrap().handle.hex();
+    app.run("block", json!({ "name": "K", "base": [0, 0], "handles": [line] })).unwrap();
+    app.run("ui.panel.storeys", json!({})).unwrap();
+    app.run("bedit", json!({ "name": "K" })).unwrap();
+    let h = harness(app);
+    assert!(h.query_by_label_contains("A block has no").is_some());
+    assert!(h.query_by_label_contains("New Level").is_none());
+}

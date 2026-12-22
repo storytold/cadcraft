@@ -344,27 +344,32 @@ pub(crate) fn storeys_section(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
     crate::palettes::section_header(ui, term("Storeys"));
     let Ok(st) = app.session.state() else { return };
+    if st.block_edit.is_some() {
+        ui.label(RichText::new(w("A block has no storeys: they are back once the Block Editor is closed.")).color(t.text_dim).small());
+        return;
+    }
     let d = &st.doc;
     let uid = st.uid;
     // Objects selected on the current storey: a right-click on another storey moves or copies them there.
     let selected = st.selection.len();
     // Objects per storey, counted again only when the drawing changed.
-    let key = (std::sync::Arc::as_ptr(d) as usize, st.revision);
+    let key = (uid, std::sync::Arc::as_ptr(d) as usize, st.revision);
     let count_id = ui.scope_id().with("storey_counts");
-    let counts: std::sync::Arc<std::collections::HashMap<u32, u64>> = match ui.data(|m| m.get_temp::<((usize, u64), std::sync::Arc<_>)>(count_id)) {
-        Some((k, c)) if k == key => c,
-        _ => {
-            let mut c = std::collections::HashMap::new();
-            for e in d.model.iter() {
-                if let Some(id) = d.storey_of(e) {
-                    *c.entry(id).or_insert(0u64) += 1;
+    let counts: std::sync::Arc<std::collections::HashMap<u32, u64>> =
+        match ui.data(|m| m.get_temp::<((u64, usize, u64), std::sync::Arc<_>)>(count_id)) {
+            Some((k, c)) if k == key => c,
+            _ => {
+                let mut c = std::collections::HashMap::new();
+                for e in d.model.iter() {
+                    if let Some(id) = d.storey_of(e) {
+                        *c.entry(id).or_insert(0u64) += 1;
+                    }
                 }
+                let c = std::sync::Arc::new(c);
+                ui.data_mut(|m| m.insert_temp(count_id, (key, c.clone())));
+                c
             }
-            let c = std::sync::Arc::new(c);
-            ui.data_mut(|m| m.insert_temp(count_id, (key, c.clone())));
-            c
-        }
-    };
+        };
     let rows: Vec<Row> = d
         .storeys
         .list
@@ -622,6 +627,22 @@ pub(crate) fn route(app: &mut CadApp, id: &str) -> Option<Result<Value, String>>
     }
 }
 
+/// `storey.new Roof` or `storey.import plan.dxf` typed with the name or the file (`rest`) on the line:
+/// nothing is left to ask. `None`: another command, or nothing given.
+pub(crate) fn typed(app: &mut CadApp, id: &str, rest: &str) -> Option<Result<Value, String>> {
+    let rest = rest.trim();
+    let rest = rest.strip_prefix('"').and_then(|r| r.strip_suffix('"')).unwrap_or(rest);
+    let key = match id.trim_start_matches(['_', '.']) {
+        "storey.new" => "name",
+        "storey.import" if !app.services.no_file_system => "file",
+        _ => return None,
+    };
+    if rest.is_empty() {
+        return None;
+    }
+    Some(app.run(id.trim_start_matches(['_', '.']), json!({ key: rest })))
+}
+
 // ---------------- the choosers ----------------
 
 /// The storey choosers: `blueprint` picks the storey drawn beneath the current one (or none);
@@ -653,6 +674,11 @@ pub(crate) fn chooser(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, pi
         *open = false;
         return;
     };
+    if st.block_edit.is_some() {
+        app.session.echo(w("A block has no storeys: they are back once the Block Editor is closed."));
+        *open = false;
+        return;
+    }
     let d = &st.doc;
     if !d.storeys.active() {
         app.session.echo(w("No storeys yet: the first one takes everything drawn so far."));
@@ -680,8 +706,12 @@ pub(crate) fn chooser(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, pi
     let pick_id = egui::Id::unique(("storey_chooser", pick));
     let start =
         items.iter().position(|i| i.0 == marked && !(elsewhere && i.2)).or_else(|| items.iter().position(|i| !(elsewhere && i.2))).unwrap_or(0);
-    let first_frame = ctx.data(|m| m.get_temp::<usize>(pick_id)).is_none();
-    let mut sel: usize = ctx.data(|m| m.get_temp(pick_id)).unwrap_or(start).min(items.len() - 1);
+    // The row marked in the frame before; one left by a chooser closed since (by whatever closed it)
+    // is not this one's.
+    let frame = ctx.cumulative_frame_nr();
+    let before = ctx.data(|m| m.get_temp::<(usize, u64)>(pick_id)).filter(|(_, at)| at.saturating_add(1) >= frame).map(|(sel, _)| sel);
+    let first_frame = before.is_none();
+    let mut sel = before.unwrap_or(start).min(items.len() - 1);
     // The keys are the chooser's only while no text field (the command line) has them, and the
     // Enter that opened it (typed at the command line) doesn't choose at once.
     let (up, down, enter, esc) = if crate::framework::widget_has_keyboard(ctx) {
@@ -759,9 +789,9 @@ pub(crate) fn chooser(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, pi
         *open = false;
     }
     if *open {
-        ctx.data_mut(|m| m.insert_temp(pick_id, sel));
+        ctx.data_mut(|m| m.insert_temp(pick_id, (sel, frame)));
     } else {
-        ctx.data_mut(|m| m.remove::<usize>(pick_id));
+        ctx.data_mut(|m| m.remove::<(usize, u64)>(pick_id));
     }
 }
 

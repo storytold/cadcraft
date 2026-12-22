@@ -451,7 +451,7 @@ fn update_hatches(
                 // A hatch does not follow a boundary on another storey (see `storey`).
                 if !h.associative
                     || h.loops.iter().all(|l| l.sources.is_empty())
-                    || h.loops.iter().flat_map(|l| &l.sources).any(|s| !d.same_storey(e, *s))
+                    || !d.all_on_same_storey(e, h.loops.iter().flat_map(|l| &l.sources).copied())
                 {
                     continue;
                 }

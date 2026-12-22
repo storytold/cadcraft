@@ -48,3 +48,11 @@ fn a_drawing_opened_before_the_first_frame_gets_the_setup() {
     b.session.open_drawing(cadcraft_doc::Drawing::new_metric(), "Plan.dxf", Some("Plan.dxf".into()));
     assert_eq!(b.session.doc().unwrap().storeys.list.len(), changed().template.names.len());
 }
+
+#[test]
+fn reset_to_defaults_keeps_the_storey_setup() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.ui.storey_setup = changed();
+    app.run("options", serde_json::json!({ "reset": true })).unwrap();
+    assert_eq!(app.ui.storey_setup, changed());
+}

@@ -97,6 +97,8 @@ pub(crate) fn mtext(b: &mut Builder, ctx: &Ctx, layer: &str, t: &cadcraft_doc::M
     if b.opts.fill
         && let Some(bg) = &t.background
         && (bg.mask & 0x03) != 0
+        // The blueprint has one colour: a fill in it would hide the text.
+        && (b.ghost.is_none() || (bg.mask & 2) != 0 || bg.color.is_none())
         && let tris = mtext_bg_tris(ctx.d, t, &l, bg.scale)
         && !tris.is_empty()
     {

@@ -114,3 +114,71 @@ fn exported_pictures_leave_the_blueprint_out() {
     assert!(cadcraft_io::svg::export(&d, &Space::Model) == plain.0, "SVG");
     assert!(cadcraft_io::png(&d, &Space::Model, 200, 100).unwrap() == plain.1, "PNG");
 }
+
+#[test]
+fn what_an_old_version_writes_in_parts_keeps_its_storey() {
+    use cadcraft_doc::{HatchLoop, MLeader, MText, Region};
+    use cadcraft_geom::PolyVertex;
+    cadcraft_io::dwg_worker::allow_in_process();
+    let (mut d, _) = building();
+    let on = |id| {
+        let mut c = Common::default();
+        c.set_storey(Some(id));
+        c
+    };
+    let text = MText {
+        insert: Vec3::new(56.0, 5.0, 0.0),
+        height: 1.0,
+        width: 0.0,
+        attach: 4,
+        rotation: 0.0,
+        style: "Standard".into(),
+        contents: "Note".into(),
+        line_spacing: 1.0,
+        line_spacing_exact: false,
+        columns: None,
+        background: None,
+    };
+    let leader = MLeader {
+        leaders: vec![vec![Vec3::new(50.0, 0.0, 0.0)]],
+        landing: Vec3::new(55.0, 5.0, 0.0),
+        dogleg: 1.0,
+        text: Some(text),
+        style: "Standard".into(),
+        arrow_size: 1.0,
+        spline: false,
+        block: None,
+    };
+    d.add(&Space::Model, on(1), EntityKind::MLeader(leader)).unwrap();
+    // Two loops of 200 corners each: written as two polylines.
+    let ring = |r: f64| HatchLoop {
+        vertices: (0..200).map(|i| PolyVertex::new(cadcraft_geom::Vec2::from_angle(f64::from(i) * std::f64::consts::TAU / 200.0) * r)).collect(),
+        outer: r > 5.0,
+        boundary_flags: None,
+        sources: Vec::new(),
+    };
+    d.add(&Space::Model, on(2), EntityKind::Region(Region { loops: vec![ring(9.0), ring(3.0)] })).unwrap();
+    for (version, name) in [("AC1015", "x.dxf"), ("AC1018", "x.dxf"), ("AC1018", "x.dwg")] {
+        d.header.set_str("ACADVER", version);
+        let r = cadcraft_io::read(&cadcraft_io::write(&d, name).unwrap(), name).unwrap();
+        let storeys = |of: fn(&EntityKind) -> bool| r.model.iter().filter(|e| of(&e.kind)).map(|e| e.common.storey()).collect::<Vec<_>>();
+        let leader = storeys(|k| matches!(k, EntityKind::Leader(_) | EntityKind::MText(_)));
+        assert!(leader.len() == 2 && leader.iter().all(|s| *s == Some(1)), "{name} {version}: {leader:?}");
+        let loops = storeys(|k| matches!(k, EntityKind::LwPolyline(_) | EntityKind::Region(_)));
+        assert!(!loops.is_empty() && loops.iter().all(|s| *s == Some(2)), "{name} {version}: {loops:?}");
+    }
+}
+
+#[test]
+fn an_object_full_of_other_xdata_keeps_its_storey() {
+    let (mut d, [a, ..]) = building();
+    let max = cadcraft_doc::MAX_XDATA_GROUPS;
+    d.model.modify(a, |e| {
+        e.common.xdata = vec![RawTag { code: 1000, value: "x".into() }; max];
+        e.common.xdata[0] = RawTag { code: 1001, value: "ACME".into() };
+        e.common.set_storey(Some(1));
+    });
+    let r = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
+    let e = r.model.iter().next().unwrap();
+    assert_eq!((e.common.storey(), e.common.xdata.len()), (Some(1), max + 2));
+}

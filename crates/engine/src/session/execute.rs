@@ -34,6 +34,10 @@ impl Session {
         if let Some(why) = cmd::blocks::bedit::refused_in_editor(self, spec.id) {
             return Err(EngineError::Disabled(spec.id.into(), why));
         }
+        // Between two slices of a LISP routine the storey stays: the rest of it would land on the other.
+        if self.lisp_busy() && cmd::storey::ENDS_RUNNING.contains(&spec.id) {
+            return Err(EngineError::Disabled(spec.id.into(), "a LISP routine is running; wait for it or stop it with Esc".into()));
+        }
         // A command under way ends first: what it drew belongs to the storey it was drawn on.
         if self.running.is_some() && cmd::storey::ENDS_RUNNING.contains(&spec.id) {
             self.cancel();

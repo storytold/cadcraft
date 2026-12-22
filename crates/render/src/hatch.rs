@@ -43,6 +43,8 @@ pub(super) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, h: &Hatch, rgb: Ink, 
     }
     if let Some(bg) = h.background
         && b.opts.fill
+        // The blueprint has one colour: the background would hide the pattern.
+        && b.ghost.is_none()
     {
         let tris = b.region_tris(&loops);
         b.tris(ctx, ink(bg, layer_color, ctx.block_color), &tris);

@@ -725,7 +725,7 @@ fn paper_for(w: f64, h: f64) -> Option<(&'static str, bool)> {
 fn frame_books(d: &Drawing, frame_height: f64, unit: f64) -> (Vec<Vec<Frame>>, usize) {
     let mut found: Vec<(i64, f64, Frame)> = Vec::new();
     let mut skipped = 0;
-    for e in d.model.iter().take(MAX_FRAMES) {
+    for e in d.model.iter().filter(|e| d.on_current_storey(e)).take(MAX_FRAMES) {
         let EntityKind::LwPolyline(pl) = &e.kind else { continue };
         if !pl.closed {
             continue;
@@ -1469,6 +1469,18 @@ mod tests {
             png(&mut s, json!({ "layout": "Layout1", "width": 200, "fit": false, "scale": 0.5 })),
             "scale decides, not the saved fit"
         );
+    }
+    #[test]
+    fn pdfbook_takes_the_frames_of_the_current_storey() {
+        let mut s = Session::new();
+        s.cmdline("pline 0,0 210,0 210,297 0,297 c").unwrap();
+        s.cmdline("").unwrap();
+        let frame = s.doc().unwrap().model.last().unwrap().handle.hex();
+        s.execute("storey.new", &json!({ "name": "EG" })).unwrap();
+        s.execute("storey.new", &json!({ "name": "OG", "current": false })).unwrap();
+        s.execute("storeycopy", &json!({ "handles": [frame], "to": "OG" })).unwrap();
+        let (books, _) = super::frame_books(s.doc().unwrap(), 297.0, 1.0);
+        assert_eq!(books.iter().map(Vec::len).collect::<Vec<_>>(), [1]);
     }
     #[test]
     fn pdfbook_collects_frames_into_one_pdf_per_row() {

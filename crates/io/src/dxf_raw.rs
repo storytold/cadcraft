@@ -303,6 +303,7 @@ fn foreign_xdata(kind: &str, tags: &[Tag]) -> Vec<RawTag> {
     let Some(start) = tags.iter().position(|t| t.code == 1001) else { return Vec::new() };
     let rest = tags.get(start..).unwrap_or(&[]);
     let mut out = Vec::new();
+    let mut storey_read = false;
     let mut i = 0;
     while let Some(first) = rest.get(i) {
         let len = rest.get(i + 1..).map_or(0, |r| r.iter().position(|t| t.code == 1001).unwrap_or(r.len()));
@@ -313,9 +314,13 @@ fn foreign_xdata(kind: &str, tags: &[Tag]) -> Vec<RawTag> {
         // A leader's DSTYLE list is modelled (its overrides); the rest of its `ACAD` run is kept.
         let split = (app == "ACAD" && kind == "LEADER").then(|| leader_acad_rest(chunk));
         let chunk = split.as_deref().unwrap_or(chunk);
-        if app.is_empty() || own || chunk.is_empty() || out.len() + chunk.len() > MAX_XDATA_GROUPS {
+        // An object's storey (two groups, once) always has room: without it the object would change
+        // storeys.
+        let storey = !storey_read && chunk.len() == 2 && app == cadcraft_doc::STOREY_APP;
+        if app.is_empty() || own || chunk.is_empty() || (!storey && out.len() + chunk.len() > MAX_XDATA_GROUPS) {
             continue;
         }
+        storey_read |= storey;
         let mut depth = 0i32;
         let mut ok = true;
         for t in chunk.iter().skip(1) {
@@ -2142,6 +2147,8 @@ pub(crate) struct FinishOpts<'a> {
     pub strings: bool,
     pub bridge: bool,
     pub renames: BlockRenames<'a>,
+    /// Records an object was written as besides its own, and its storey.
+    pub parts: &'a [(Handle, u32)],
 }
 
 /// Put the drawing's foreign data back into a written file's tags (see the module comment).
@@ -2149,11 +2156,20 @@ pub(crate) struct FinishOpts<'a> {
 /// later, or the DWG bridge); without one such a proxy is left out (#3229). Returns the foreign
 /// objects written, by their handles in the drawing (the file gives them new ones).
 pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle, Vec<String>>, opts: FinishOpts) -> HashSet<Handle> {
-    let FinishOpts { modern, target_modern, strings, bridge, renames } = opts;
+    let FinishOpts { modern, target_modern, strings, bridge, renames, parts } = opts;
     let layout_src = renames.layout;
     let f = d.foreign.as_ref();
     let unknown = unknown_handles(d);
-    let xd = own_data(d);
+    let parts: Vec<(Handle, Vec<RawTag>)> = parts
+        .iter()
+        .map(|(h, storey)| {
+            let mut c = cadcraft_doc::Common::default();
+            c.set_storey(Some(*storey));
+            (*h, c.xdata)
+        })
+        .collect();
+    let mut xd = own_data(d);
+    xd.extend(parts.iter().map(|(h, xdata)| (*h, Own { xdata, tail: &[] })));
     if f.is_empty() && unknown.is_empty() && xd.is_empty() {
         return HashSet::new();
     }

@@ -191,7 +191,7 @@ impl MocoroM {
                 // Settings changed meanwhile (a transparent command) stay. The drawing put
                 // back is an earlier one: names of INSERT records end with it.
                 let header = s.doc()?.header.clone();
-                s.state_mut()?.restore_drawing(doc);
+                s.state_mut()?.restore_step(doc);
                 if s.doc()?.header != header {
                     s.doc_mut()?.header = header;
                 }

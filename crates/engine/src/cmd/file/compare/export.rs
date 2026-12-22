@@ -198,6 +198,8 @@ fn snapshot(cur: &Drawing, c: &Comparison, folders: &Folders) -> Snapshot {
     d.hidden_objects.clear();
     d.read_notes.clear();
     d.refedit = None;
+    // What was compared is on the current storey: the comparison opens there.
+    d.storeys.home = d.storeys.current;
     d.skipped_records.clear();
     d.handseed = d.handseed.max(other.handseed);
 

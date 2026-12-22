@@ -330,3 +330,21 @@ fn attout_says_so_when_attin_will_refuse_the_header() {
     assert!(r.get("attinRefuses").is_some(), "ATTIN refuses the file ({read_back:?}) and ATTOUT did not say so: {r}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn attin_reads_back_what_attout_wrote_of_every_storey() {
+    let Drawing { mut s, valves, .. } = drawing();
+    s.execute("storey.new", &json!({ "name": "EG" })).unwrap();
+    s.execute("storey.new", &json!({ "name": "OG" })).unwrap();
+    s.execute("storey.current", &json!({ "name": "EG" })).unwrap();
+    s.execute("storeymove", &json!({ "handles": [valves[1].hex()], "to": "OG" })).unwrap();
+    let dir = temp_dir("storeys");
+    let file = dir.join("attributes.txt");
+    let path = file.to_str().unwrap();
+    s.execute("attout", &json!({ "file": path })).unwrap();
+    let edited = std::fs::read_to_string(&file).unwrap().replace("V-1", "W-1").replace("V-2", "W-2");
+    std::fs::write(&file, edited).unwrap();
+    let r = s.execute("attin", &json!({ "file": path })).unwrap();
+    assert_eq!(r["references"], 2, "{r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

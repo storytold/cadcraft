@@ -418,7 +418,8 @@ pub fn layout_table_text(d: &Drawing, tx: &TableText) -> cadcraft_fonts::MTextLa
 /// Draw a table into the display list.
 pub(crate) fn draw(b: &mut Builder, ctx: &Ctx, t: &Table, rgb: Ink, lw: f32) {
     let g = table_geometry(ctx.d, t);
-    if b.opts.fill {
+    // The blueprint has one colour: filled cells would hide their text.
+    if b.opts.fill && b.ghost.is_none() {
         for f in &g.fills {
             let [a, bb, c, dd] = f.corners;
             b.tris(ctx, style_ink(f.color, rgb), &[a, bb, c, a, c, dd]);

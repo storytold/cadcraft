@@ -123,7 +123,10 @@ impl Interactive for BreakM {
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         let table_at = |s: &Session, p| {
             let d = s.doc().ok()?;
-            d.space(&s.space())?.iter().find(|e| matches!(&e.kind, EntityKind::Table(t) if cell_of(t, p).is_some())).map(|e| e.handle)
+            d.space(&s.space())?
+                .iter()
+                .find(|e| d.on_current_storey(e) && matches!(&e.kind, EntityKind::Table(t) if cell_of(t, p).is_some()))
+                .map(|e| e.handle)
         };
         match (self.table, i) {
             (_, Input::Cancel) => Ok(Step::Cancel),
