@@ -147,7 +147,15 @@ fn a_no_wrap_mtext_box_holds_descenders_and_underline() {
 /// bottom attachments, where the block's top is close to the ink.
 #[test]
 fn a_no_wrap_mtext_box_holds_overlines_and_stacks() {
-    let inputs = [("overline", r"\OA"), ("stack", r"\S1/2;"), ("tolerance", r"\S+0.1^-0.1;"), ("stack descender", r"\S1/g;")];
+    let inputs = [
+        ("overline", r"\OA"),
+        ("stack", r"\S1/2;"),
+        ("tolerance", r"\S+0.1^-0.1;"),
+        ("stack descender", r"\S1/g;"),
+        ("slanted stack", r"\S1#g;"),
+        ("tolerance on the baseline", r"\A0;\S+0.1^-0.1;"),
+        ("tolerance level with the text", r"\A2;\S+0.1^-g;"),
+    ];
     let mut failures = Vec::new();
     let mut count = 0;
     for (name, s) in inputs {

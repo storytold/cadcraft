@@ -18,8 +18,9 @@ pub fn plain_mtext(s: &str) -> String {
 /// text heights at its own height and width factor, so inline `\H` and `\W` codes (absolute or
 /// relative, nested groups restored at their closing brace) scale the run that follows them.
 /// Spaces that are not drawn (at a line start, or the extra ones in a row) take no room. A line is
-/// as tall as its tallest drawn run (overlines and stacked text reach further above and below); the lines are `line_spacing` apart by the renderer's pitch
-/// (5/3 of the line's height, or of the entity height when `exact`).
+/// as tall as its tallest drawn run (overlines and stacked text reach further above and below); the
+/// lines are `line_spacing` apart by the renderer's pitch (5/3 of the line's height, or of the entity
+/// height when `exact`).
 pub fn mtext_size(s: &str, base: f64, advance: f64, line_spacing: f64, exact: bool) -> MTextSize {
     formatted_mtext(s, base, advance, line_spacing, exact).1
 }
@@ -43,13 +44,29 @@ pub struct MTextSize {
 /// (`seg_shape` in `fonts/src/mtext.rs`), so the descent covers it.
 const DESCENT: f64 = 2.0 / 6.0;
 
-/// How far the top of an overline (drawn at 1.2) or of a stack's upper text (0.45 bar + 0.12 gap + 0.7
-/// scale) reaches above the baseline, in text heights (`seg_shape` in `fonts/src/mtext.rs`).
+/// How far an overline (drawn at 1.2) reaches above the baseline, in text heights, with the margin a
+/// fraction's upper text has (`seg_shape` in `fonts/src/mtext.rs`).
 const DECORATED_REACH: f64 = 1.27;
 
-/// How far a stack's lower text reaches below the baseline, in text heights: its baseline is 0.37
-/// below, and it may have descenders at the 0.7 stack scale.
-const STACK_SINK: f64 = 0.37 + 0.7 * DESCENT;
+/// The scale of a stack's upper and lower text (`STACK_SCALE` in `fonts/src/mtext.rs`).
+const STACK_SCALE: f64 = 0.7;
+
+/// How far a stack reaches above and below the baseline, in text heights, by its separator and the
+/// `\A` alignment, where `seg_shape` in `fonts/src/mtext.rs` puts its upper and lower text: the upper
+/// text's top is its baseline plus the stack scale, the lower text may have descenders at that scale.
+fn stack_extent(separator: char, valign: u8) -> (f64, f64) {
+    let (top, bottom) = match (separator, valign) {
+        // A slanted stack: the upper text at 0.4, the lower text and the slash just under the baseline.
+        ('#', _) => (0.4, -0.1),
+        // A tolerance on the baseline, level with the text, or centred on the line.
+        ('^', 0) => (STACK_SCALE + 0.1, 0.0),
+        ('^', 2) => (0.0, -STACK_SCALE - 0.1),
+        ('^', _) => (0.55, 0.45 - STACK_SCALE),
+        // A fraction: the texts 0.12 above and under the bar at 0.45.
+        _ => (0.57, 0.33 - STACK_SCALE),
+    };
+    (top + STACK_SCALE, -bottom + STACK_SCALE * DESCENT)
+}
 
 /// The running size of the lines laid out so far, one line at a time, as the renderer lays them out.
 struct Lines {
@@ -91,10 +108,11 @@ impl Lines {
         self.last = height;
     }
 
-    /// A drawn stack at `height`, after its characters.
-    fn stack(&mut self, height: f64) {
-        self.reach = self.reach.max(height * DECORATED_REACH);
-        self.sink = self.sink.max(height * STACK_SINK);
+    /// A drawn stack at `height`, after its characters, with its separator and `\A` alignment.
+    fn stack(&mut self, height: f64, separator: char, valign: u8) {
+        let (reach, sink) = stack_extent(separator, valign);
+        self.reach = self.reach.max(height * reach);
+        self.sink = self.sink.max(height * sink);
     }
 
     /// A space: a row of them is one space, and none at a line start is drawn.
@@ -131,11 +149,11 @@ impl Lines {
 /// The shared MTEXT walker: the plain text, and the size of its runs for `base` height, a
 /// per-character `advance` in heights and the line spacing.
 fn formatted_mtext(s: &str, base: f64, advance: f64, line_spacing: f64, exact: bool) -> (String, MTextSize) {
-    use craft_dxf::mtext_tokens::{StackMode, Token, Tokens};
+    use craft_dxf::mtext_tokens::{StackMode, Token, Tokens, split_stack};
     let base = if base.is_finite() && base > 0.0 { base } else { 1.0 };
     // Relative heights stay within a thousandth to a thousand times the base height.
     let (min_height, max_height) = (base * 1e-3, if (base * 1e3).is_finite() { base * 1e3 } else { f64::MAX });
-    let (mut height, mut factor, mut over) = (base, 1.0, false);
+    let (mut height, mut factor, mut over, mut valign) = (base, 1.0, false, 1u8);
     let mut formats = Vec::new();
     let spacing = if line_spacing.is_finite() && line_spacing > 0.0 { line_spacing.clamp(0.25, 4.0) } else { 1.0 };
     let mut lines = Lines {
@@ -187,6 +205,11 @@ fn formatted_mtext(s: &str, base: f64, advance: f64, line_spacing: f64, exact: b
             }
             Token::Control('O') => over = true,
             Token::Control('o') => over = false,
+            Token::Argument('A', argument) => {
+                if let Ok(v @ 0..=2) = argument.trim().parse::<u8>() {
+                    valign = v;
+                }
+            }
             Token::Stack(raw) => {
                 let stack: String = raw.chars().map(|c| if matches!(c, '^' | '#') { '/' } else { c }).collect();
                 if out.chars().last().is_some_and(|c| c.is_ascii_digit()) && stack.starts_with(|c: char| c.is_ascii_digit()) {
@@ -198,7 +221,7 @@ fn formatted_mtext(s: &str, base: f64, advance: f64, line_spacing: f64, exact: b
                 for _ in shown.chars().chain(shown.is_empty().then_some(' ')) {
                     lines.word_char(height, factor);
                 }
-                lines.stack(height);
+                lines.stack(height, split_stack(raw).2.unwrap_or('/'), valign);
             }
             // An unknown code or a malformed `\U+` / `\M+` is shown as typed:
             // keep the backslash and read the code as text. A trailing lone backslash is dropped.
@@ -234,12 +257,12 @@ fn formatted_mtext(s: &str, base: f64, advance: f64, line_spacing: f64, exact: b
             // The renderer saves at most 256 formats; a closing brace restores the latest saved one.
             Token::OpenGroup => {
                 if formats.len() < 256 {
-                    formats.push((height, factor, over));
+                    formats.push((height, factor, over, valign));
                 }
             }
             Token::CloseGroup => {
                 if let Some(saved) = formats.pop() {
-                    (height, factor, over) = saved;
+                    (height, factor, over, valign) = saved;
                 }
             }
             _ => {}
