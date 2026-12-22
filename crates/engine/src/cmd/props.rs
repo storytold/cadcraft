@@ -846,9 +846,9 @@ fn run_dimstyle_current(s: &mut Session, p: &Value) -> Result<Value> {
     let n = d.dim_style(name).map(|t| t.name.clone()).ok_or_else(|| bad("dimstyle.current", format!("no dimension style `{name}`")))?;
     // Choosing the style that is already current changes nothing; taking write access would add
     // an empty Undo step. The header's spelling may differ, so compare the styles they name, and
-    // keep the sync when the header overrides differ from the style.
+    // keep the sync when a header DIM* variable differs from the style.
     let current = d.dim_style(&d.header.str("DIMSTYLE", "Standard"));
-    if current.is_some_and(|st| st.name == n.as_str()) && d.dim_overrides().is_empty() {
+    if current.is_some_and(|st| st.name == n.as_str()) && !d.dim_vars_need_sync() {
         return Ok(dimstyles_json(d));
     }
     let d = s.doc_mut()?;

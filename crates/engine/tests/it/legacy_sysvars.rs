@@ -505,3 +505,19 @@ fn choosing_the_current_style_keeps_the_previous_undo() {
         assert!(s.doc().unwrap().model.is_empty(), "Undo should remove the line after repeating {command}");
     }
 }
+
+/// A file can store a DIM* header value the current style would replace (zero for a text height,
+/// which style validation rejects). Choosing that style again must still sync the header, as it
+/// did before the no-op check; a zero text height otherwise stays and `getvar` reads it.
+#[test]
+fn choosing_the_current_dimstyle_restores_stored_dim_header_values() {
+    for (value_code, value, stored) in [(40, "0.0", json!(0.0)), (1, "bad", json!("bad"))] {
+        let text = format!("0\nSECTION\n2\nHEADER\n9\n$DIMTXT\n{value_code}\n{value}\n0\nENDSEC\n0\nEOF\n");
+        let mut s = Session::new();
+        s.open_drawing(cadcraft_io::read_dxf(text.as_bytes()).unwrap(), "dimtxt.dxf", None);
+        assert_eq!(getvar(&mut s, "DIMTXT"), stored, "the file stores {stored}");
+        let expected = s.doc().unwrap().dim_style("Standard").unwrap().text_height;
+        s.execute("dimstyle.current", &json!({ "name": "Standard" })).unwrap();
+        assert_eq!(getvar(&mut s, "DIMTXT"), json!(expected), "the current style restores DIMTXT from a stored {stored}");
+    }
+}
