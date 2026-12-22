@@ -1040,10 +1040,11 @@ fn block_entities(s: &Session, name: &str) -> usize {
 
 /// BSAVEAS writes the edited block into the drawing under another name, and BCLOSE with `save`
 /// writes it into the block it leaves: neither may run while a routine owns the drawing, where the
-/// write would join the routine's step. The refused requests change nothing, the routine keeps its
-/// frame, and its own save still works. BEDIT's check and BCLOSE's discard write nothing and still
-/// run: the check reaches its own answer, a switch that would have to save is refused, and one the
-/// command cannot make without `save` keeps its own validation answer.
+/// write would join the routine's step. Opening, switching or closing the Block Editor while a
+/// routine yields on its own also swaps the workspace and undo stack, so those are refused too.
+/// The refused requests change nothing, the routine keeps its frame, and its own save still works.
+/// BEDIT's check writes nothing and still runs; a switch that would have to save is refused, and
+/// one the command cannot make without `save` keeps its own validation answer.
 #[test]
 fn bsaveas_and_a_saving_bclose_cannot_write_the_block_while_a_routine_owns_the_drawing() {
     let mut s = block_editor_with_an_edit();
@@ -1073,6 +1074,8 @@ fn bsaveas_and_a_saving_bclose_cannot_write_the_block_while_a_routine_owns_the_d
     assert!(unsaved.to_string().contains("changes not saved"), "the command's validation still answers: {unsaved}");
     let refused = s.execute("bedit", &json!({ "name": "Second", "create": true, "save": true })).unwrap_err();
     assert!(refused.to_string().contains("busy"), "a switch that saves is busy: {refused}");
+    let refused = s.execute("bedit", &json!({ "name": "Second", "create": true, "save": false })).unwrap_err();
+    assert!(refused.to_string().contains("busy"), "a switch that discards is busy: {refused}");
     assert!(s.state().unwrap().block_unsaved(), "the refused switch saved nothing");
     assert_eq!(host_undo_len(&s), history);
     finish(&mut s);
@@ -1082,14 +1085,73 @@ fn bsaveas_and_a_saving_bclose_cannot_write_the_block_while_a_routine_owns_the_d
     assert!(block_entities(&s, "Second") > saved_len, "the new block has the edit");
     assert!(!s.state().unwrap().block_unsaved(), "the edit is saved");
     let saved_host = s.state().unwrap().block_edit.as_ref().unwrap().host.doc.clone();
-    // Discarding writes nothing, so a BCLOSE that discards still runs under a routine.
+    let editor_name = s.state().unwrap().block_editor().map(str::to_string);
+    let host_after_save = host_undo_len(&s);
+    // Discarding writes nothing into the block, but closing the editor still swaps the drawing.
     s.cmdline(YIELDING).unwrap();
     assert!(s.lisp_busy(), "the routine gave the interface a frame");
     assert!(s.state().unwrap().block_unsaved(), "the routine drew before giving the interface a frame");
+    assert!(
+        matches!(s.execute("bclose", &json!({ "save": false })), Err(cadcraft_engine::EngineError::Busy(_))),
+        "a discard may not swap the editor for the host while a routine owns the drawing"
+    );
+    assert_eq!(s.state().unwrap().block_editor().map(str::to_string), editor_name, "the editor stayed open");
+    assert!(s.state().unwrap().block_unsaved(), "the routine's edit is still in the editor");
+    finish(&mut s);
     let closed = s.execute("bclose", &json!({ "save": false })).unwrap();
     assert_eq!(closed["saved"], json!(false), "nothing was saved on the way out");
     assert!(s.state().unwrap().block_edit.is_none(), "the editor closed");
     assert!(std::sync::Arc::ptr_eq(&saved_host, &s.state().unwrap().doc), "discard brings back the drawing as BSAVEAS saved it");
+    assert_eq!(s.state().unwrap().undo.len(), host_after_save, "the routine's end did not push the editor drawing onto the host's history");
+}
+
+/// Opening or closing the Block Editor while a routine yields on its own swaps the workspace
+/// under the routine: `lisp_end` would then push the editor's drawing onto the host's undo
+/// stack (or the host's onto the editor's) and U would replace the wrong drawing's model. Opening
+/// a new editor and closing an open one are refused until the routine ends; a routine's own
+/// command is not refused.
+#[test]
+fn review_bedit_and_bclose_refuse_while_a_routine_yields_on_its_own() {
+    use cadcraft_engine::EngineError;
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let h = handles(&s)[0];
+    s.execute("block", &json!({ "name": "K", "base": [0, 0], "handles": [h.hex()], "keep": "delete" })).unwrap();
+    s.cmdline(YIELDING).unwrap();
+    assert!(s.lisp_busy(), "the routine gave the interface a frame");
+    let host = s.state().unwrap().doc.clone();
+    let refused = s.execute("bedit", &json!({ "name": "K" })).unwrap_err();
+    assert!(refused.to_string().contains("busy"), "opening the editor under a yielding routine is busy: {refused}");
+    assert!(s.state().unwrap().block_edit.is_none(), "the editor did not open");
+    assert!(std::sync::Arc::ptr_eq(&host, &s.state().unwrap().doc), "the host drawing stayed active");
+    assert!(s.lisp_busy(), "the refused open left the routine yielding");
+    finish(&mut s);
+
+    // With the routine ended, opening the editor works. Closing it under a new yielding routine
+    // is refused, and the host's undo stack is untouched.
+    let host_after_routine = s.state().unwrap().doc.clone();
+    s.execute("bedit", &json!({ "name": "K" })).unwrap();
+    assert_eq!(s.state().unwrap().block_editor(), Some("K"));
+    let host_history = host_undo_len(&s);
+    s.cmdline(YIELDING).unwrap();
+    assert!(s.lisp_busy(), "the routine gave the interface a frame");
+    let editor = s.state().unwrap().doc.clone();
+    assert!(matches!(s.execute("bclose", &json!({ "save": false })), Err(EngineError::Busy(_))));
+    assert_eq!(s.state().unwrap().block_editor(), Some("K"), "the editor stayed open");
+    assert!(std::sync::Arc::ptr_eq(&editor, &s.state().unwrap().doc), "the editor drawing stayed active");
+    assert_eq!(host_undo_len(&s), host_history, "no host history entry was pushed");
+    finish(&mut s);
+    s.execute("bclose", &json!({ "save": false })).unwrap();
+    assert!(s.state().unwrap().block_edit.is_none());
+    assert!(std::sync::Arc::ptr_eq(&host_after_routine, &s.state().unwrap().doc), "discard restored the host drawing, not the block's contents");
+
+    // The routine's own BCLOSE still closes the editor (its save or discard is its own step).
+    let mut s = block_editor_with_an_edit();
+    s.cmdline(r#"(progn (command "_.BCLOSE" pause) (princ))"#).unwrap();
+    assert!(s.prompt_text().contains("Save changes"), "{}", s.prompt_text());
+    s.cmdline("No").unwrap();
+    finish(&mut s);
+    assert!(s.state().unwrap().block_edit.is_none(), "the routine's own BCLOSE closed the editor: {:?}", s.log);
 }
 
 // ---------- a person's own command at a clean keyword wait ----------

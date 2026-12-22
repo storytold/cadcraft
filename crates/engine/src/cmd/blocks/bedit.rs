@@ -183,12 +183,21 @@ fn open(s: &mut Session, name: &str, create: bool, save: Option<bool>) -> Result
     Ok(r)
 }
 
+/// Whether the running routine owns the drawing and this is not its own command: swapping the
+/// Block Editor workspace would leave the routine's starting drawing and its undo step on the
+/// wrong drawing. `command_started_by_routine` remembers the last command's routine until a new
+/// one starts, so also require a command that is running or being fed.
+fn routine_owns_workspace(s: &Session) -> bool {
+    let own_command = s.command_started_by_routine() && (s.running.is_some() || s.lisp_held_by_fed_command());
+    s.lisp_owns_drawing() && !own_command
+}
+
 /// [`open`] with the Block Editor closed.
 fn open_closed(s: &mut Session, name: &str, create: bool) -> Result<Value> {
     // As in [`close`]: a running command that holds the routine's prompt, or that the routine
-    // paused in or answers, owns a snapshot of the host drawing. Do not swap the workspace in
-    // under it.
-    if s.lisp_holds_prompt() || s.lisp_held_by_command() {
+    // paused in or answers, owns a snapshot of the host drawing. A routine yielding on its own
+    // also owns its starting drawing, so do not swap the workspace under it either.
+    if s.lisp_holds_prompt() || s.lisp_held_by_command() || routine_owns_workspace(s) {
         return Err(crate::EngineError::Busy("bedit".into()));
     }
     let new = create && !name.eq_ignore_ascii_case(crate::blockedit::CURRENT_DRAWING) && s.doc()?.block(name).is_none();
@@ -288,9 +297,10 @@ fn run_bsaveas(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn close(s: &mut Session, save: bool) -> Result<Value> {
     // A running command that holds the routine's prompt, or that the routine's answer is
-    // answering, owns an editor snapshot. Do not swap the workspace out from under it, even for
-    // a discard that does not save a block.
-    if s.lisp_holds_prompt() || s.lisp_held_by_command() {
+    // answering, owns an editor snapshot. A routine yielding on its own also owns its starting
+    // drawing. Do not swap the workspace out from under it, even for a discard that does not save
+    // a block.
+    if s.lisp_holds_prompt() || s.lisp_held_by_command() || routine_owns_workspace(s) {
         return Err(crate::EngineError::Busy("bclose".into()));
     }
     let st = s.state()?;
