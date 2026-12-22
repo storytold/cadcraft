@@ -850,7 +850,8 @@ fn double_clicking_long_multiline_text_opens_the_editor() {
     // Over 10,000 bytes is valid text, drawn like any other; the old byte guard made it
     // unclickable rather than bounding the work.
     let contents = "A".repeat(12_000);
-    let m = mtext_at(Vec3::new(100.0, 0.0, 0.0), 0.1, 0.0, &contents);
+    // `\W50;` widens the drawn line 50 times, past the document's extent estimate.
+    let m = mtext_at(Vec3::new(100.0, 0.0, 0.0), 0.1, 0.0, &format!("\\W50;{contents}"));
     with_attrib(&mut app, reference, "NO", |a| {
         a.text.value = contents.clone();
         a.multiline = Some(multiline(&contents, m));
