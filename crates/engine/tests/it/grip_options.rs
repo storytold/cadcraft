@@ -347,7 +347,13 @@ fn lengthen_from_a_grip_follows_a_sloped_line() {
     // A vertical line takes a length, but no point.
     let (mut s, h) = sloped(0.0);
     let p = |k: &str, v: serde_json::Value| json!({ "handle": h.hex(), "index": 2, "option": "lengthen", k: v });
-    assert!(s.execute("grip.option", &p("to", json!([5, 0]))).is_err());
+    let e = s.execute("grip.option", &p("to", json!([5, 0]))).unwrap_err().to_string();
+    assert!(e.contains("give a length instead of a point"), "{e}");
+    s.start_grip_edit(&[(h, 2)]).unwrap();
+    s.cmdline("L").unwrap();
+    let _ = s.cmdline("5,0");
+    assert!(s.log.iter().any(|l| l.contains("give a length instead of a point")), "{:?}", s.log);
+    s.cancel();
     check(&s, h, [0.0, 0.0, 0.0], [0.0, 0.0, 4.0]);
     s.execute("grip.option", &p("value", json!(2))).unwrap();
     check(&s, h, [0.0, 0.0, 0.0], [0.0, 0.0, 6.0]);

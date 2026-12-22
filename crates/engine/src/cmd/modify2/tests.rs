@@ -353,6 +353,28 @@ fn lengthen_a_vertical_line() {
 }
 
 #[test]
+fn lengthen_never_stores_a_line_out_of_range() {
+    // The first line's length overflows; the second one's new end would.
+    for (z0, z1, p) in [(-1e308, 1e308, json!({"total": 10})), (1e308, 1.5e308, json!({"total": 1.5e308}))] {
+        let mut s = Session::new();
+        let l = sloped_line(&mut s);
+        let doc = s.doc_mut().unwrap();
+        doc.modify_entity(Handle::parse_hex(&l).unwrap(), |e| {
+            if let EntityKind::Line(x) = &mut e.kind {
+                x.a = cadcraft_geom::Vec3::new(0.0, 0.0, z0);
+                x.b = cadcraft_geom::Vec3::new(0.0, 0.0, z1);
+            }
+        })
+        .unwrap();
+        let mut p = p;
+        p["handle"] = json!(l);
+        assert!(s.execute("lengthen", &p).is_err(), "{p}");
+        let EntityKind::Line(x) = kind(&s, &l) else { panic!("not a line") };
+        assert_eq!((x.a.z, x.b.z), (z0, z1));
+    }
+}
+
+#[test]
 fn lengthen_command_line_on_a_sloped_line() {
     let mut s = Session::new();
     let l = sloped_line(&mut s);

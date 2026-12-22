@@ -423,6 +423,18 @@ pub fn grip_actions(kind: &EntityKind, index: usize) -> Vec<GripAction> {
     }
 }
 
+/// What to do instead when [`grip_action`] refuses, where there is something better to say than
+/// that the option doesn't work: a point given to Lengthen on a vertical line.
+pub(crate) fn grip_action_hint(kind: &EntityKind, action: GripAction, to: Option<Vec2>, value: Option<f64>) -> Option<&'static str> {
+    use crate::cmd::curves::{LineRun, VERTICAL_LINE};
+    match (kind, action, to, value) {
+        (EntityKind::Line(l), GripAction::Lengthen, Some(p), None) if p.is_finite() => {
+            LineRun::new(l.a, l.b)?.len_to(p).is_none().then_some(VERTICAL_LINE)
+        }
+        _ => None,
+    }
+}
+
 /// The object after the multifunctional `action` on grip `index`, with the picked point `to`
 /// (Add Vertex: the new vertex; Convert to Arc: a point on the arc; Lengthen: the new end,
 /// projected onto the object; Radius: a point on the new circle) or the typed `value` (Lengthen:
@@ -484,7 +496,7 @@ pub fn grip_action(kind: &EntityKind, index: usize, action: GripAction, to: Opti
             if !(new_len > EPS && new_len.is_finite()) {
                 return None;
             }
-            *(if index == 0 { &mut l.a } else { &mut l.b }) = run.end_at(new_len);
+            *(if index == 0 { &mut l.a } else { &mut l.b }) = run.end_at(new_len)?;
         }
         (EntityKind::Arc(a), GripAction::Lengthen) => {
             let c = a.center.xy();

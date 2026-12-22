@@ -39,18 +39,18 @@ pub(crate) fn lengthen_kind(k: &EntityKind, pick: Option<Vec2>, mode: LenMode) -
         EntityKind::Line(l) => {
             let at_b = pick.is_none_or(|p| p.dist(l.b.xy()) <= p.dist(l.a.xy()));
             let (fixed, end) = if at_b { (l.a, l.b) } else { (l.b, l.a) };
-            let run = curves::LineRun::new(fixed, end).ok_or_else(|| other("Zero-length line."))?;
+            let run = curves::LineRun::new(fixed, end).ok_or_else(|| other("The line has no length, or one out of range."))?;
             let nl = match mode {
                 LenMode::Delta(d) => run.len + d,
                 LenMode::Percent(p) => run.len * p / 100.0,
                 LenMode::Total(t) => t,
-                LenMode::To(q) => run.len_to(q).ok_or_else(|| other("The line is vertical; give a length instead of a point."))?,
+                LenMode::To(q) => run.len_to(q).ok_or_else(|| other(curves::VERTICAL_LINE))?,
                 LenMode::DeltaAngle(_) | LenMode::TotalAngle(_) => return Err(other("Angle options apply to arcs.")),
             };
             if !(nl > 1e-12 && nl.is_finite()) {
                 return Err(too_short());
             }
-            let ne = run.end_at(nl);
+            let ne = run.end_at(nl).ok_or_else(|| other("The new end is out of range."))?;
             let mut out = l.clone();
             if at_b {
                 out.b = ne;
