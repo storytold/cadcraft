@@ -251,6 +251,24 @@ pub(crate) fn tablestyle_cell_style(d: &mut Drawing, style: &str, p: &Value) -> 
     Ok(())
 }
 
+/// Whether TABLESTYLE's `cellStyle` parameter would change the stored cell style. Returns
+/// `true` for a malformed or uncomparable cell style so the command takes write access and
+/// reports its error or applies the change as before.
+pub(crate) fn tablestyle_cell_style_would_change(d: &Drawing, style: &str, p: &Value) -> bool {
+    let Some(cs) = p.get("cellStyle").filter(|v| v.is_object()) else { return false };
+    let Some(i) = style_index(d, Some(style)) else { return true };
+    let Some(st) = d.table_styles.get(i) else { return true };
+    let Some(name) = str_param(cs, "name").map(str::trim).filter(|n| !n.is_empty()) else { return true };
+    if bool_or(cs, "delete", false) || !st.has_cell_style(name) {
+        return true;
+    }
+    let mut want = st.cell_style(name);
+    if apply_fields(&mut want, cs).is_err() {
+        return true;
+    }
+    want.sanitized() != st.cell_style(name)
+}
+
 fn run_cellstyle_use(s: &mut Session, p: &Value) -> Result<Value> {
     let id = "table.cellstyle";
     let name = match p.get("style") {

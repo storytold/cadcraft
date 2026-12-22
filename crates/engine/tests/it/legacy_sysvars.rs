@@ -521,3 +521,16 @@ fn choosing_the_current_dimstyle_restores_stored_dim_header_values() {
         assert_eq!(getvar(&mut s, "DIMTXT"), json!(expected), "the current style restores DIMTXT from a stored {stored}");
     }
 }
+
+/// Repeating TABLESTYLE with a cell style equal to the stored one changes nothing, so U still
+/// takes back the edit before it.
+#[test]
+fn repeating_a_table_style_cell_style_keeps_the_previous_undo() {
+    let params = json!({ "name": "Standard", "current": true, "cellStyle": { "name": "Header", "fill": "red" } });
+    let mut s = Session::new();
+    s.execute("tablestyle", &params).unwrap();
+    s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    s.execute("tablestyle", &params).unwrap();
+    s.execute("u", &json!({})).unwrap();
+    assert!(s.doc().unwrap().model.is_empty(), "Undo should remove the line after repeating tablestyle");
+}

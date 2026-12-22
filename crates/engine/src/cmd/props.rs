@@ -1080,15 +1080,13 @@ pub(super) fn dim_override(s: &mut Session, p: &Value) -> Result<Value> {
 fn tablestyle_would_change(d: &cadcraft_doc::Drawing, p: &Value) -> bool {
     let Some(name) = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()) else { return false };
     let Some(idx) = d.table_styles.iter().position(|t| t.name.eq_ignore_ascii_case(name)) else { return true };
-    if p.get("cellStyle").is_some_and(Value::is_object) {
-        return true;
-    }
+    let changes_cell_style = super::table::tablestyle_cell_style_would_change(d, name, p);
     let st = &d.table_styles[idx];
     let changes_height = p.get("textHeight").and_then(Value::as_f64).filter(|h| h.is_finite() && *h > 0.0).is_some_and(|h| h != st.text_height);
     let changes_margin = p.get("margin").and_then(Value::as_f64).filter(|h| h.is_finite() && *h >= 0.0).is_some_and(|m| m != st.margin);
     let changes_title = p.get("title").and_then(Value::as_bool).is_some_and(|b| b != st.title);
     let changes_header = p.get("header").and_then(Value::as_bool).is_some_and(|b| b != st.header);
-    if changes_height || changes_margin || changes_title || changes_header {
+    if changes_height || changes_margin || changes_title || changes_header || changes_cell_style {
         return true;
     }
     bool_or(p, "current", true) && d.table_styles.position_by_name(&d.header.str("CTABLESTYLE", "Standard")) != Some(idx)
