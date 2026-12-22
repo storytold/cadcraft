@@ -227,6 +227,52 @@ fn extend_runs_an_elliptical_arc_to_a_line_that_touches_the_ellipse() {
     assert!(g.at_param(g.end).near(TILTED.at_param(2.0), 1e-9), "{g:?}");
 }
 
+/// The crest and the trough of [`s_curve`]: y = 9t(1 - t)(1 - 2t) is level at t = (3 ∓ √3) / 6,
+/// which falls between TRIM's 512 chords.
+fn s_curve_extremes() -> (Vec2, Vec2) {
+    let at = |t: f64| Vec2::new(9.0 * t, 9.0 * t * (1.0 - t) * (1.0 - 2.0 * t));
+    let r = 3.0_f64.sqrt();
+    (at((3.0 - r) / 6.0), at((3.0 + r) / 6.0))
+}
+
+/// A level line `gap` above the crest of [`s_curve`] and a circle of radius 1 `gap` below its trough.
+fn s_curve_edges(s: &mut Session, gap: f64) {
+    let (crest, trough) = s_curve_extremes();
+    s.execute("line", &json!({ "points": [[crest.x - 2.0, crest.y + gap], [crest.x + 2.0, crest.y + gap]] })).unwrap();
+    s.execute("circle", &json!({ "center": [trough.x, trough.y - 1.0 - gap], "radius": 1 })).unwrap();
+}
+
+#[test]
+fn trim_cuts_a_spline_where_a_line_and_a_circle_only_touch_it() {
+    let mut s = Session::new();
+    let sp = s_curve(&mut s);
+    let before = spline(&s, &sp);
+    s_curve_edges(&mut s, 0.0);
+    let (crest, trough) = s_curve_extremes();
+    // The middle of the S goes; the parts outside the two touch points stay.
+    let r = s.execute("trim", &json!({ "handle": sp, "pick": [4.5, 0] })).unwrap();
+    let hs = r["handles"].as_array().unwrap();
+    assert_eq!(hs.len(), 2, "{r}");
+    let mut pieces: Vec<Spline> = hs.iter().map(|v| spline(&s, v.as_str().unwrap())).collect();
+    pieces.sort_by(|a, b| ends(a).0.x.total_cmp(&ends(b).0.x));
+    let ((a0, a1), (b0, b1)) = (ends(&pieces[0]), ends(&pieces[1]));
+    assert!(a0.near(Vec2::ZERO, 1e-9) && a1.near(crest, 1e-9), "{a0:?} {a1:?}");
+    assert!(b0.near(trough, 1e-9) && b1.near(Vec2::new(9.0, 0.0), 1e-9), "{b0:?} {b1:?}");
+    for p in pieces.iter().flat_map(|piece| samples(piece, 20)) {
+        assert!(dist_to(&before, p) < 1e-9, "{p:?}");
+    }
+}
+
+#[test]
+fn trim_does_not_cut_a_spline_at_a_near_miss() {
+    let mut s = Session::new();
+    let sp = s_curve(&mut s);
+    let before = spline(&s, &sp);
+    s_curve_edges(&mut s, 1e-7);
+    assert!(s.execute("trim", &json!({ "handle": sp, "pick": [4.5, 0] })).is_err());
+    assert_eq!(spline(&s, &sp), before);
+}
+
 // ---------------- LENGTHEN ----------------
 
 /// A quarter of the ellipse x²/16 + y²/4 = 1, from (4,0) to (0,2).

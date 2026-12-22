@@ -154,8 +154,11 @@ fn mtext_params(d: &Drawing, t: &cadcraft_doc::MText, rotation: f64) -> cadcraft
     }
 }
 
-fn mtext_color(c: Option<cadcraft_fonts::MTextColor>, rgb: Ink) -> Ink {
+/// The ink of an MTEXT run with inline colour `c`: `rgb` (the object's) when there is none,
+/// `layer` (its layer's) for ByLayer.
+fn mtext_color(c: Option<cadcraft_fonts::MTextColor>, rgb: Ink, layer: Ink) -> Ink {
     match c {
+        Some(cadcraft_fonts::MTextColor::Aci(256)) => layer,
         Some(cadcraft_fonts::MTextColor::Aci(i)) => {
             u8::try_from(i).ok().filter(|i| *i > 0).map(|i| ink(Color::Index(i), Color::Index(7), Color::Index(7))).unwrap_or(rgb)
         }
@@ -166,6 +169,8 @@ fn mtext_color(c: Option<cadcraft_fonts::MTextColor>, rgb: Ink) -> Ink {
     }
 }
 
+/// Draw an MTEXT on `layer` in the object's ink `rgb`; runs coloured ByLayer inline take the
+/// layer's ink.
 pub(crate) fn mtext(b: &mut Builder, ctx: &Ctx, layer: &str, t: &cadcraft_doc::MText, rgb: Ink, lw: f32, upright: bool) {
     // The label's style, contents and columns are charged before the layout copies and shapes
     // them; a refused charge draws no text, not even a half-laid-out one.
@@ -194,8 +199,9 @@ pub(crate) fn mtext(b: &mut Builder, ctx: &Ctx, layer: &str, t: &cadcraft_doc::M
             b.mask(n);
         }
     }
+    let by_layer = ink(Color::ByLayer, layer_color, ctx.block_color);
     for p in &l.pieces {
-        b.shaped(ctx, mtext_color(p.color, rgb), lw, &p.shaped);
+        b.shaped(ctx, mtext_color(p.color, rgb, by_layer), lw, &p.shaped);
     }
 }
 

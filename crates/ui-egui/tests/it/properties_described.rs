@@ -1,4 +1,4 @@
-//! The Properties palette's text, mtext and dimension rows come from `properties.describe`: a
+//! The Properties palette's text, mtext, dimension and viewport rows come from `properties.describe`: a
 //! dimension's text height is an override of that dimension, several objects of one type edit
 //! together, styles are picked from the drawing's, and a fixed-height text style shows the
 //! height it fixes instead of a field that would change nothing.
@@ -11,7 +11,8 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{Queryable, by};
 use serde_json::json;
 
-/// The palettes with `setup` run on a new drawing, then everything in it selected.
+/// The palettes with `setup` run on a new drawing, then everything in model space selected
+/// unless `setup` left a selection of its own.
 fn palettes(setup: impl FnOnce(&mut CadApp)) -> Harness<'static, CadApp> {
     harness(setup, false)
 }
@@ -20,8 +21,10 @@ fn palettes(setup: impl FnOnce(&mut CadApp)) -> Harness<'static, CadApp> {
 fn harness(setup: impl FnOnce(&mut CadApp), render: bool) -> Harness<'static, CadApp> {
     let mut app = CadApp::new(Session::default(), Services::default());
     setup(&mut app);
-    let all: Vec<String> = app.session.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
-    app.run("select", json!({ "handles": all })).unwrap();
+    if app.session.selection().is_empty() {
+        let all: Vec<String> = app.session.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+        app.run("select", json!({ "handles": all })).unwrap();
+    }
     let builder = Harness::builder().with_size(vec2(400.0, 3000.0));
     let builder = if render { builder.wgpu() } else { builder };
     let mut h = builder.build_ui_state(
@@ -178,13 +181,113 @@ fn other_objects_keep_their_own_rows() {
     field(&h, "10.0000");
 }
 
+/// A viewport on Layout1 at 1:50, selected.
+fn viewport(app: &mut CadApp) {
+    app.run("layout.set", json!({ "name": "Layout1" })).unwrap();
+    let vp = app.run("mview", json!({ "p1": [0, 0], "p2": [200, 100] })).unwrap()["viewports"][0].as_str().unwrap().to_string();
+    app.run("viewport.set", json!({ "handle": vp, "scale": "1:50" })).unwrap();
+    app.run("select", json!({ "handles": [vp] })).unwrap();
+}
+
+fn viewport_scale(app: &CadApp) -> f64 {
+    let d = app.session.doc().unwrap();
+    let h = app.session.selection()[0];
+    match &d.entity(h).unwrap().kind {
+        EntityKind::Viewport(v) => v.scale(),
+        other => panic!("not a viewport: {}", other.type_name()),
+    }
+}
+
+#[test]
+fn a_viewport_scale_is_typed_as_a_ratio() {
+    let mut h = palettes(viewport);
+    type_into(&mut h, "1:50", "1:20");
+    assert!((viewport_scale(h.state()) - 0.05).abs() < 1e-12, "{}", viewport_scale(h.state()));
+    // The row follows, and a plain number is paper units per model unit.
+    type_into(&mut h, "1:20", "2");
+    assert!((viewport_scale(h.state()) - 2.0).abs() < 1e-12, "{}", viewport_scale(h.state()));
+    field(&h, "2:1");
+}
+
+#[test]
+fn a_viewport_scale_follows_a_zoom_inside_the_viewport() {
+    let mut h = palettes(viewport);
+    field(&h, "1:50");
+    // Into the viewport, a wheel step in, and back out: no command that edits the drawing ran,
+    // so its revision is the one the row was read at.
+    let vp = h.state().session.selection()[0].hex();
+    h.state_mut().run("mspace", json!({ "handle": vp })).unwrap();
+    let about = h.state().session.state().unwrap().active_viewport().unwrap().1.view_center;
+    h.state_mut().session.zoom_about(2.0, about).unwrap();
+    h.state_mut().run("pspace", json!({})).unwrap();
+    h.state_mut().run("select", json!({ "handles": [vp] })).unwrap();
+    h.run_steps(3);
+    field(&h, "1:25");
+}
+
+#[test]
+fn text_that_is_no_scale_is_reported_and_changes_nothing() {
+    let mut h = palettes(viewport);
+    // An edit undone waits for Redo, which a command would clear.
+    let vp = h.state().session.selection()[0].hex();
+    type_into(&mut h, "1:50", "1:20");
+    h.state_mut().session.undo().unwrap();
+    h.state_mut().run("select", json!({ "handles": [vp] })).unwrap();
+    h.run_steps(3);
+    let before = h.state().session.log.len();
+    type_into(&mut h, "1:50", "1:0");
+    let log: Vec<&String> = h.state().session.log[before..].iter().collect();
+    assert!(log.iter().any(|l| l.contains("1:0")), "{log:?}");
+    field(&h, "1:50");
+    assert!(h.state_mut().session.redo().unwrap().is_some());
+}
+
+#[test]
+fn an_angular_dimension_edits_the_angular_precision() {
+    let mut h = palettes(|app| {
+        app.run("dimstyle", json!({ "name": "Standard", "DIMAUNIT": 3 })).unwrap();
+        app.run("dimangular", json!({ "vertex": [0, 0], "p1": [10, 0], "p2": [0, 10], "at": [5, 5] })).unwrap();
+    });
+    // Radians: the row shows DIMADEC, and the choice changes the precision the text is drawn with.
+    h.get_by_role_and_label(Role::Button, "Angle precision: 0r").click();
+    h.run_steps(3);
+    h.get_by_label("0.00r").click();
+    h.run_steps(3);
+    let d = &dims(h.state())[0];
+    assert_eq!(d.overrides.get("angularDecimals"), Some(&json!(2)));
+    assert_eq!(d.overrides.get("decimals"), None, "the linear precision is left alone");
+}
+
+#[test]
+fn a_precision_sample_is_taken_by_position_not_by_its_text() {
+    let mut h = palettes(|app| {
+        // Deg/Min/Sec draws whole seconds, so precisions 3 to 8 share one sample.
+        app.run("dimstyle", json!({ "name": "Standard", "DIMAUNIT": 1 })).unwrap();
+        app.run("dimangular", json!({ "vertex": [0, 0], "p1": [10, 0], "p2": [0, 10], "at": [5, 5] })).unwrap();
+    });
+    h.get_by_role_and_label(Role::Button, "Angle precision: 0°").click();
+    h.run_steps(3);
+    let samples: Vec<_> = h.get_all_by_label("0°0'0\"").collect();
+    assert_eq!(samples.len(), 6, "precisions 3 to 8 share one sample");
+    // The second of them is precision 4; matching the label's text would give 3.
+    samples[1].click();
+    h.run_steps(3);
+    assert_eq!(dims(h.state())[0].overrides.get("angularDecimals"), Some(&json!(4)));
+}
+
 /// With `CADCRAFT_PROPERTIES_SHOTS=<directory>`, pictures of the palette for a dimension with a
-/// text height override, an MTEXT and two TEXTs of different heights, to look at the rows.
+/// text height override, an MTEXT, two TEXTs of different heights and a layout viewport, unlocked
+/// and locked, to look at the rows.
 #[test]
 fn pictures_of_the_rows() {
     let Some(directory) = std::env::var_os("CADCRAFT_PROPERTIES_SHOTS").map(std::path::PathBuf::from) else { return };
     std::fs::create_dir_all(&directory).unwrap();
-    let shots: [(&str, fn(&mut CadApp)); 3] = [
+    let shots: [(&str, fn(&mut CadApp)); 5] = [
+        ("properties-viewport.png", viewport),
+        ("properties-viewport-locked.png", |app| {
+            viewport(app);
+            app.run("properties.set", json!({ "locked": true })).unwrap();
+        }),
         ("properties-dimension.png", |app| {
             app.run("dimlinear", json!({ "p1": [0, 0], "p2": [10, 0], "at": [5, 3] })).unwrap();
             let h = app.session.doc().unwrap().model.last().unwrap().handle.hex();

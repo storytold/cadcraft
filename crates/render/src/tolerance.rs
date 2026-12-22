@@ -98,7 +98,10 @@ pub(crate) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, t: &Tolerance, lw: f3
     let frame_rgb: Ink = ink(st.dim_line_color, layer_color, own);
     let text_rgb: Ink = ink(st.text_color, layer_color, own);
     for p in &g.frame {
-        b.polyline(ctx, frame_rgb, lw, &gdt_points(p, tol));
+        // A selection along a fence takes a straight frame edge, not a curve's chord.
+        if !b.straight || matches!(p, GdtPrim::Line(_)) {
+            b.polyline(ctx, frame_rgb, lw, &gdt_points(p, tol));
+        }
     }
     if !b.opts.text {
         return;

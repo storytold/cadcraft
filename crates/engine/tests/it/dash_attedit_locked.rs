@@ -271,3 +271,27 @@ fn dash_attedit_refuses_a_reference_outside_the_working_set_after_it_was_chosen(
     assert!(said(&s, "the reference is not in the working set"), "{:?}", s.log);
     assert_eq!(values(&s, free), unchanged());
 }
+
+/// A reference outside the working set is refused as that, not as a locked layer, with one handle and with several.
+#[test]
+fn attedit_refuses_a_reference_outside_the_working_set_in_those_words() {
+    let Drawing { mut s, locked, free } = drawing();
+    let r = s.execute("insert", &json!({"name": "B", "at": [200, 0]})).unwrap();
+    s.execute("refedit", &json!({"handle": r["handle"]})).unwrap();
+    let one = s.execute("attedit", &json!({"handle": free.hex(), "values": {"T": "x"}})).unwrap_err().to_string();
+    assert!(one.contains("working set") && !one.contains("locked layer"), "{one}");
+    let all = s.execute("attedit", &json!({"handles": [locked.hex(), free.hex()], "values": {"T": "x"}})).unwrap_err().to_string();
+    assert!(all.contains("working set"), "{all}");
+    assert_eq!((values(&s, locked), values(&s, free)), (unchanged(), unchanged()));
+}
+
+/// Every value given is checked, a tag no reference has and a tag an `at` place replaces included.
+#[test]
+fn attedit_refuses_a_value_too_long_whatever_it_is_given_for() {
+    let Drawing { mut s, free, .. } = drawing();
+    let long = "x".repeat(70_000);
+    assert!(s.execute("attedit", &json!({"handle": free.hex(), "values": {"NOSUCH": long}})).is_err());
+    assert!(s.execute("attedit", &json!({"handle": free.hex(), "values": {"T": long}, "at": {"0": "y"}})).is_err());
+    assert!(s.execute("attedit", &json!({"handle": free.hex(), "at": {"0": long}})).is_err());
+    assert_eq!(values(&s, free), unchanged());
+}
