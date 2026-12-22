@@ -4632,6 +4632,37 @@ fn a_constant_value_pays_its_common_and_multiline_payload_before_copying() {
     assert_eq!(exact_starts().1, before.1, "the refused multiline value is never copied");
 }
 
+/// An attribute matching an ATTDEF pays for the definition's whole Common payload (including
+/// its XData) before `attribute_common` clones it; a balance that funds the plain definition
+/// refuses the heavy one before any attribute is drawn.
+#[test]
+fn a_matched_attribute_definition_pays_its_common_payload_before_copying() {
+    fn drawing(xdata: &str) -> Drawing {
+        let mut d = Drawing::new_metric();
+        d.header.set_i64("ATTMODE", 1);
+        let mut blk = cadcraft_doc::Block::new("ATTR_DEF");
+        let def = Common { xdata: vec![cadcraft_doc::RawTag { code: 1000, value: xdata.to_string() }], ..Default::default() };
+        blk.entities.push(block_entity(1, def, EntityKind::AttDef(attrib("TAG"))));
+        d.blocks.insert("ATTR_DEF".into(), std::sync::Arc::new(blk));
+        let EntityKind::Insert(mut ins) = insert_of("ATTR_DEF") else { panic!("an insert") };
+        ins.attribs.push(attrib("TAG"));
+        d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+        d
+    }
+    let plain = drawing("small");
+    let heavy = drawing(&"X".repeat(4096));
+    let (plain_list, plain_left) = build_exact(&plain, EXACT_PROBE_WORK);
+    let (heavy_list, heavy_left) = build_exact(&heavy, EXACT_PROBE_WORK);
+    assert!(!plain_list.truncated && !heavy_list.truncated);
+    assert!(!plain_list.prims.is_empty() && !heavy_list.prims.is_empty(), "the attributed value draws under both definitions");
+    let (plain_cost, heavy_cost) = (EXACT_PROBE_WORK - plain_left, EXACT_PROBE_WORK - heavy_left);
+    assert!(heavy_cost >= plain_cost + 4080, "the matched definition's common payload is charged: {heavy_cost} vs {plain_cost}");
+    let (refused, _) = build_exact(&heavy, plain_cost);
+    assert!(refused.truncated && refused.prims.is_empty(), "the heavy definition is refused before the attribute copy");
+    let (funded, _) = build_exact(&plain, plain_cost);
+    assert!(!funded.truncated && !funded.prims.is_empty(), "the same balance funds the plain attribute copy");
+}
+
 /// One aligned dimension naming `style`, with `payload` bytes in a dimension-style field neither
 /// the geometry nor the generated label uses.
 fn dimension_with_payload(payload: usize) -> Drawing {
