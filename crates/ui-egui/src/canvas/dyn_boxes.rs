@@ -45,7 +45,7 @@ pub(super) fn dynamic_input(app: &mut CadApp, p: &egui::Painter, hover: Pos2, fi
         options_menu(app, p, r, hover);
         return;
     }
-    // Any other scalar prompt (ROTATE's angle, array spacing, an insertion scale): one value box
+    // Any other scalar prompt (ROTATE's angle, array spacing, an insertion rotation): one value box
     // holding what was typed (or the command's live value), even with DYNPROMPT = 0, instead of
     // the two pointer boxes.
     if !fields
@@ -100,7 +100,7 @@ pub(super) fn dynamic_input(app: &mut CadApp, p: &egui::Painter, hover: Pos2, fi
 }
 
 /// What a scalar box shows before anything is typed: the command's live value at the cursor,
-/// else the prompt's default when it is a number (TEXT's height, INSERT's scale, array spacing),
+/// else the prompt's default when it is a number (TEXT's height, INSERT's rotation, array spacing),
 /// else nothing.
 fn scalar_box_text(session: &cadcraft_engine::Session, prompt: &cadcraft_engine::Prompt, c: Vec2) -> String {
     session.live_value(c).or_else(|| prompt.default.as_deref().filter(|d| d.trim().parse::<f64>().is_ok()).map(str::to_owned)).unwrap_or_default()

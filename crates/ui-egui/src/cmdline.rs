@@ -1893,6 +1893,84 @@ mod dyn_tab_tests {
         assert_eq!(line_length(&app), Some(20.0));
     }
 
+    /// A headless app with Dynamic Input on, a line drawn and the pointer over the canvas.
+    fn app_with_line() -> (CadApp, egui::Context) {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.session.settings.dynmode = true;
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        run_frame(&mut app, &ctx, Vec::new());
+        let center = app.canvas.rect.map_or(egui::pos2(700.0, 450.0), |r| r.center());
+        run_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(center)]);
+        app.cmdline("line 0,0 10,0");
+        app.cmdline("");
+        (app, ctx)
+    }
+
+    /// Run `commands`, then check the prompt and type `3`, Tab, `4` at it.
+    fn tab_through(app: &mut CadApp, ctx: &egui::Context, commands: &[&str], prompt: &str) {
+        for c in commands {
+            app.cmdline(c);
+        }
+        run_frame(app, ctx, Vec::new());
+        assert_eq!(app.session.current_prompt().unwrap().message, prompt, "{:?}", app.session.log);
+        run_frame(app, ctx, typed("3\t4"));
+    }
+
+    /// A point answers these prompts with a corner or the first of two points, so they keep the
+    /// pointer boxes and Tab's separator: `3`, Tab, `4` is the point (3,4) (`3<4` where there is a
+    /// base point and the format is polar), not the number 34. The separator and the next prompt
+    /// are the ones a point gives.
+    #[test]
+    fn prompts_where_a_point_is_a_corner_or_a_first_point_keep_the_tab_separator() {
+        const ARRAY_ROWS: &str = "Enter the distance between rows or specify unit cell (---)";
+        const MINSERT_ROWS: &str = "Enter distance between rows or specify unit cell (---)";
+        // (commands that reach the prompt, its message, what `3`, Tab, `4` reads, the prompt after Enter)
+        let cases: [(&[&str], &str, &str, &str); 10] = [
+            (&["offset"], "Specify offset distance", "3,4", "Specify second point"),
+            (&["-array", "all", "", "R", "2", "2"], ARRAY_ROWS, "3,4", "Specify opposite corner"),
+            (&["-insert", "B", "scale"], "Specify scale factor for XYZ axes", "3,4", "Specify second point"),
+            (&["-insert", "B", "X"], "Specify X scale factor", "3,4", "Specify second point"),
+            (&["-insert", "B", "Y"], "Specify Y scale factor", "3,4", "Specify second point"),
+            (&["-insert", "B", "Z"], "Specify Z scale factor", "3,4", "Specify second point"),
+            (&["-insert", "B", "20,10"], "Enter X scale factor, specify opposite corner", "3<4", "Specify rotation angle"),
+            // After XYZ the X scale still takes the opposite corner, and Z is asked next.
+            (&["-insert", "B", "20,10", "XYZ"], "Specify X scale factor", "3<4", "Specify Z scale factor or"),
+            (&["minsert", "B", "20,10", "1", "", "0", "2", "2"], MINSERT_ROWS, "3,4", "Specify opposite corner"),
+            (&["minsert", "B", "20,10", "1", "", "0", "2", "2", "5"], "Specify distance between columns (|||)", "3,4", "Specify second point"),
+        ];
+        for (commands, prompt, buffer, next) in cases {
+            let (mut app, ctx) = app_with_line();
+            let line = app.session.doc().unwrap().model.last().unwrap().handle.hex();
+            // Keep the line: the -ARRAY case selects it.
+            let block = serde_json::json!({"name": "B", "base": [0, 0], "keep": "retain", "handles": [line]});
+            app.session.execute("-block", &block).unwrap();
+            tab_through(&mut app, &ctx, commands, prompt);
+            assert!(!scalar_box(&app), "{prompt}: a point is not a number here");
+            assert_eq!(app.cmd.buffer, buffer, "{prompt}");
+            submit(&mut app);
+            assert_eq!(app.session.current_prompt().map(|p| p.message), Some(next.to_owned()), "{prompt}: {:?}", app.session.log);
+        }
+    }
+
+    /// INSERT's rotation angle takes a number, or a point measured from the insertion point as
+    /// the same number: it keeps the one value box, and Tab leaves what was typed.
+    #[test]
+    fn a_prompt_that_reads_a_point_as_the_same_number_keeps_one_scalar_box() {
+        let (mut app, ctx) = app_with_line();
+        let line = app.session.doc().unwrap().model.last().unwrap().handle.hex();
+        app.session.execute("-block", &serde_json::json!({"name": "B", "base": [0, 0], "handles": [line]})).unwrap();
+        for c in ["-insert", "B", "20,10", "1", ""] {
+            app.cmdline(c);
+        }
+        run_frame(&mut app, &ctx, Vec::new());
+        assert_eq!(app.session.current_prompt().unwrap().message, "Specify rotation angle", "{:?}", app.session.log);
+        assert!(scalar_box(&app));
+        assert!(dyn_frame(&app).is_none());
+        run_frame(&mut app, &ctx, typed("3\t"));
+        assert_eq!(app.cmd.buffer, "3");
+    }
+
     /// ROTATE Reference's new angle is a scalar prompt with the live angle from the base point,
     /// as ROTATE's own angle prompt.
     #[test]
@@ -2091,14 +2169,9 @@ mod dyn_tab_tests {
     fn other_non_distance_numeric_prompts_also_show_one_scalar_box() {
         let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
         app.session.settings.dynmode = true;
-        // OFFSET's distance prompt is POINT_OR_NUMBER without .distance().
-        app.cmdline("offset");
-        assert_eq!(app.session.current_prompt().unwrap().message, "Specify offset distance");
-        assert!(scalar_box(&app));
-        assert!(!factor_box(&app));
-        assert!(dyn_frame(&app).is_none());
-        app.session.cancel();
-        // TEXT's height prompt likewise, and it has a base point.
+        // TEXT's height prompt is POINT_OR_NUMBER with a base point, where a point is the same
+        // number measured from it. (OFFSET's distance prompt is POINT_OR_NUMBER too, but a point
+        // there is the first of two points: see the corner and first-point test above.)
         app.cmdline("text");
         app.cmdline("0,0");
         assert_eq!(app.session.current_prompt().unwrap().message, "Specify height");

@@ -409,10 +409,11 @@ impl Interactive for OffsetM {
             return Prompt::new("Specify second point", Accept::POINT).base(base);
         }
         match (self.dist.is_some() || self.through, self.picked) {
-            (false, _) => Prompt::new("Specify offset distance", Accept::POINT_OR_NUMBER)
-                .kw(&["Through", "Erase", "Layer"])
-                .default(if last < 0.0 { "Through".to_string() } else { format!("{last:.4}") })
-                .scalar(),
+            (false, _) => Prompt::new("Specify offset distance", Accept::POINT_OR_NUMBER).kw(&["Through", "Erase", "Layer"]).default(if last < 0.0 {
+                "Through".to_string()
+            } else {
+                format!("{last:.4}")
+            }),
             (true, None) => Prompt::new("Select object to offset", Accept::POINT).kw(&["Exit", "Undo"]).default("Exit"),
             (true, Some(_)) if self.multiple => {
                 let msg = if self.through { "Specify through point" } else { "Specify point on side to offset" };

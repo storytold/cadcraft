@@ -107,7 +107,9 @@ pub struct Prompt {
     pub distance: bool,
     /// The prompt asks for a scalar value (an angle, scale factor, spacing, height, etc.)
     /// using `Accept::POINT_OR_NUMBER` without `distance`: Dynamic Input shows one scalar box
-    /// rather than the two pointer boxes.
+    /// rather than the two pointer boxes. Only where a point answers with that same value
+    /// (measured from the base point): where a point is a corner or the first of two points,
+    /// the prompt keeps the pointer boxes, since Tab has to type the separator there.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub scalar: bool,
     /// The prompt picks one object whatever it says: an AutoLISP `entsel`/`nentsel`, whose message
