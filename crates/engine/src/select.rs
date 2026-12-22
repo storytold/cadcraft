@@ -4667,6 +4667,38 @@ mod tests {
         assert_eq!(block_fence_hits(&block, &insert, [(2.0, 0.0005), (0.5, 0.0005)], &[]), 1, "a crossing fence still takes the block");
     }
 
+    #[test]
+    fn a_refused_probe_does_not_start_a_straight_fence_overlap() {
+        let mut block = block_of("straight_with_picture", vec![line((0.0, 0.0), (10.0, 0.0))]);
+        let mut common = Common::default();
+        common.set_image_position_locked(true);
+        block.entities.push(Entity {
+            handle: Handle(30),
+            common,
+            kind: EntityKind::Image(Image {
+                insert: Vec3::new(20.0, 0.0, 0.0),
+                u: Vec3::new(1.0, 0.0, 0.0),
+                v: Vec3::new(0.0, 1.0, 0.0),
+                size: Vec2::new(4.0, 2.0),
+                ..Default::default()
+            }),
+        });
+        let mut d = Drawing::new_metric();
+        d.blocks.insert(block.name.clone(), std::sync::Arc::new(block));
+        let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(insert_of("straight_with_picture", (0.0, 0.0), 1.0, 0.0))).unwrap();
+        let e = d.entity(h).unwrap();
+        let fence = [Line::new(Vec2::ZERO, Vec2::new(10.0, 0.0))];
+        let view = PickView::drawing();
+        let spent = crate::image_lock::ProbeWork::new();
+        spent.with_remaining(|left| *left = 0);
+        assert!(
+            !has_straight_overlap(&d, e, 0.01, view, &fence, true, Some(&spent)),
+            "a refused probe must not start an unrestricted straight overlap build"
+        );
+        let funded = crate::image_lock::ProbeWork::new();
+        assert!(has_straight_overlap(&d, e, 0.01, view, &fence, true, Some(&funded)), "the funded straight edge remains an overlap target");
+    }
+
     /// An arc length dimension draws its arc as a run of chords: a fence along the chord does not
     /// run along a straight piece of it.
     #[test]
