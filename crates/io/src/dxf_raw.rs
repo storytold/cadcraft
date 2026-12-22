@@ -1899,9 +1899,9 @@ impl Map<'_> {
     /// below the seed, where a new object could take it, now or once the file is reopened.
     ///
     /// An arbitrary handle (320–329) is one the DXF reference says is taken as is, so one to no object
-    /// of the file stays as read whatever its number, unless it named an object or record that is gone
-    /// since: that number goes to another record of the saved file. A value from the drawing's next
-    /// handle up can still equal the number a record gets in the same file.
+    /// of the file stays as read, even above the seed, unless it named a kept object or a record that
+    /// is gone since, or a written record holds it now: a reader would take it for a reference to that
+    /// record, and a later save would renumber it. One that named a deleted entity stays as read.
     fn group(&self, r: &RawTag) -> Tag {
         if !is_pointer(r.code) {
             return tag(r);
@@ -1909,7 +1909,7 @@ impl Map<'_> {
         let mapped = self.get(&r.value).unwrap_or_else(|| {
             let v = norm(&r.value);
             let named = self.raw.contains(&v) || handle(&v).is_some_and(|h| self.f.targets.contains_key(&h));
-            if matches!(r.code, 320..=329) && !named {
+            if matches!(r.code, 320..=329) && !named && !self.taken.contains(&v) {
                 return r.value.clone();
             }
             let free = handle(&v).is_some_and(|h| h.0 < self.seed) && !self.raw.contains(&v) && !self.taken.contains(&v);
@@ -2841,6 +2841,8 @@ fn add_appids(out: &mut Vec<Tag>, kept: &[String]) {
     }
     // New handles above the seed, which is then moved past them.
     let mut fresh = Fresh::new(out);
+    // An arbitrary handle saved as read ([`Map::group`]) names no record: these must not take its number.
+    fresh.used.extend(out.iter().filter(|t| matches!(t.code, 320..=329)).filter_map(|t| Handle::parse_hex(&t.str())).map(|h| h.0));
     let mut add = Vec::new();
     for app in &missing {
         add.extend([
