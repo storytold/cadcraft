@@ -1595,13 +1595,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         return action;
     }
     if preview {
-        // A sheet about 1600 pixels on its long side.
-        let long_in = st.page.width_mm.max(st.page.height_mm).max(1.0) / 25.4;
-        let mut info = format!("{} · {}", st.target, st.page.paper);
-        if st.page.landscape {
-            info.push_str(" · landscape");
-        }
-        crate::exchange::preview_plot(app, ctx, plot_params(&st, Some((1600.0 / long_in).clamp(50.0, 300.0))), info);
+        crate::exchange::preview_plot(app, ctx, plot_params(&st, Some(preview_dpi(&st.page))), plot_caption(&st));
         return action;
     }
     if ok {
@@ -1638,6 +1632,42 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         }
     }
     action
+}
+
+/// The resolution (dpi) that draws a sheet about 1600 pixels on its long side: the preview's
+/// starting image of the whole sheet.
+fn preview_dpi(page: &cadcraft_doc::PageSetup) -> f64 {
+    let long_in = page.width_mm.max(page.height_mm).max(1.0) / 25.4;
+    (1600.0 / long_in).clamp(50.0, 300.0)
+}
+
+/// The caption of a preview of these settings: the sheet and its paper.
+fn plot_caption(st: &PlotState) -> String {
+    let mut info = format!("{} · {}", st.target, st.page.paper);
+    if st.page.landscape {
+        info.push_str(" · landscape");
+    }
+    info
+}
+
+/// The Plot Preview of the tab being shown: the `plot` parameters of a PNG of its sheet as its page
+/// setup plots it (the Plot dialog's starting settings, so the two previews agree), and a caption.
+pub(crate) fn current_preview(app: &CadApp) -> Result<(Value, String), String> {
+    let d = app.session.doc().map_err(|e| e.to_string())?;
+    let target = app.session.layout_space().tab_name().to_string();
+    let page = plot_page(d, &target);
+    let st = PlotState {
+        generation: 0,
+        uid: None,
+        page,
+        sheets: vec![target.clone()],
+        target,
+        window: [0.0; 4],
+        copies: 1,
+        center: true,
+        offset_mm: [0.0, 0.0],
+    };
+    Ok((plot_params(&st, Some(preview_dpi(&st.page))), plot_caption(&st)))
 }
 
 /// Plot with the Plot dialog's settings: it closes, and opens again when the plot fails.
@@ -1822,6 +1852,8 @@ mod plot_dialog_tests {
         let p = plot_params(&st, None);
         let a3 = cadcraft_render::paper_size("A3").unwrap().name;
         assert_eq!((p["device"].as_str(), p["paper"].as_str()), (Some("None"), Some(a3)));
+        // "None" is sent as such: left out, a layout's own table would plot and preview in a dialog
+        // that shows none.
         apply_page_change(&mut st.page, "plotStyleTable", &json!("None"));
         // Model says "None", or the plot would use the table Model remembers; a layout's plot
         // without a table leaves it to the layout's page setup.
