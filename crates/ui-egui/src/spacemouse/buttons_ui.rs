@@ -92,7 +92,7 @@ fn picker(ui: &mut Ui, index: u8, label: egui::Id, current: Option<&Binding>) ->
     let selected = current.map_or_else(|| crate::tl!("None").to_string(), |b| describe(&b.command));
     let filter_id = egui::Id::unique(("spacemouse_button_filter", index));
     let mut pick = Pick::Keep;
-    let combo = craft_ui::ComboBox::from_id_salt(("spacemouse_button", index)).selected_text(selected).width(260.0).show_ui(ui, |ui| {
+    let combo = egui::ComboBox::from_id_salt(("spacemouse_button", index)).selected_text(selected).width(260.0).show_ui(ui, |ui| {
         let mut filter: String = ui.data_mut(|d| d.get_temp(filter_id)).unwrap_or_default();
         let edit = ui.add(TextEdit::singleline(&mut filter).hint_text(crate::tl!("Search commands")).desired_width(f32::INFINITY));
         edit.request_focus();

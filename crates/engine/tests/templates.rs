@@ -94,6 +94,70 @@ fn qnewtemplate_is_the_default_for_new_and_qnew() {
 }
 
 #[test]
+fn qnewtemplate_is_kept_in_the_saved_profile() {
+    hooks();
+    let mut a = Session::new();
+    let dir = TempDir::new("templates");
+    let dwt = office_template(&mut a, &dir, "profile.dwt");
+    a.execute("options", &json!({ "QNEWTEMPLATE": dwt })).unwrap();
+    let saved = cadcraft_engine::cmd::options::profile(&a);
+    assert_eq!(saved["QNEWTEMPLATE"], json!(dwt), "the profile the app saves between runs names the template");
+
+    // A later run restores it: NEW starts from the template with no template named.
+    let mut b = Session::new();
+    assert!(b.settings.qnewtemplate.is_empty(), "a fresh session has no template");
+    cadcraft_engine::cmd::options::restore(&mut b, &saved);
+    b.execute("new", &json!({})).unwrap();
+    assert!(b.doc().unwrap().layers.iter().any(|l| l.name == "A-WALL"));
+
+    // It belongs to the session, so another session is not given it.
+    let mut c = Session::new();
+    c.execute("new", &json!({})).unwrap();
+    assert!(c.doc().unwrap().layers.iter().all(|l| l.name != "A-WALL"));
+
+    // OPTIONS reset puts the default back, a blank drawing.
+    b.execute("options", &json!({ "reset": true })).unwrap();
+    assert_eq!(b.settings.qnewtemplate, "");
+    b.execute("new", &json!({})).unwrap();
+    assert!(b.doc().unwrap().layers.iter().all(|l| l.name != "A-WALL"));
+}
+
+/// What `cadcraft --defaults FILE` does at start: the file gives the first drawing its template and
+/// puts the dimensions on its layer, over a profile that names something else.
+#[test]
+fn a_defaults_file_gives_the_first_drawing_its_template_and_the_dimension_layer() {
+    hooks();
+    let mut maker = Session::new();
+    let dir = TempDir::new("templates");
+    let office = office_template(&mut maker, &dir, "office.dwt");
+    let other = {
+        let mut s = Session::new();
+        s.execute("layer.new", &json!({ "name": "B-OTHER" })).unwrap();
+        let p = dir.path_str("other.dwt");
+        s.execute("saveas", &json!({ "path": p })).unwrap();
+        p
+    };
+
+    // The saved profile names another template and layer, as one made by hand would.
+    let mut app = Session::empty();
+    cadcraft_engine::cmd::options::restore(&mut app, &json!({ "QNEWTEMPLATE": other, "DIMLAYER": "MINE" }));
+    assert_eq!(app.settings.dimlayer, "MINE");
+
+    let defaults = dir.file("office.defaults", format!("QNEWTEMPLATE={office}\nDIMLAYER=QUOTE\n"));
+    cadcraft_engine::launch_defaults::load(&mut app, std::path::Path::new(&defaults)).unwrap();
+
+    // The start-up drawing is made by NEW, as the app does when no document is open.
+    app.execute("new", &json!({})).unwrap();
+    let layers: Vec<_> = app.doc().unwrap().layers.iter().map(|l| l.name.clone()).collect();
+    assert!(layers.contains(&"A-WALL".to_string()), "the file's template was used: {layers:?}");
+    assert!(!layers.contains(&"B-OTHER".to_string()), "not the profile's: {layers:?}");
+
+    let dim = app.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [100, 0], "at": [50, 20] })).unwrap();
+    let handle = cadcraft_engine::doc::Handle::parse_hex(dim["handle"].as_str().unwrap()).unwrap();
+    assert_eq!(app.doc().unwrap().entity(handle).unwrap().common.layer, "QUOTE", "the dimension went on the file's layer");
+}
+
+#[test]
 fn a_template_that_cannot_be_read_makes_no_drawing() {
     hooks();
     let mut s = Session::new();

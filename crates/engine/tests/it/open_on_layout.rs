@@ -1,0 +1,299 @@
+//! A drawing saved on a layout tab (`$TILEMODE` 0) opens on it, and each layout opens on the part
+//! of its sheet it was saved showing: the centre and height of its own paper-space viewport (id 1).
+//! The files are built here: a drawing through the writer, with the header variable added as text.
+//! The expected numbers are the ones typed into the file.
+
+use cadcraft_doc::{Common, Drawing, EntityKind, Layout, Line, Space, Viewport};
+use cadcraft_engine::{Session, View};
+use cadcraft_geom::{Vec2, Vec3};
+
+/// Two layouts, "A" (first tab) and "B", each with the sheet viewport given (centre, height), and
+/// a model line. `current` is the layout `*Paper_Space` holds; `tilemode` the header's value.
+fn file(tilemode: Option<i32>, current: Option<&str>, sheets: [Option<(Vec2, f64)>; 2]) -> Vec<u8> {
+    let mut d = Drawing::new_metric();
+    d.layouts = vec![Layout::new("A", 1), Layout::new("B", 2)].into();
+    d.active_layout = current.map(Into::into);
+    let line = EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(100.0, 50.0, 0.0) });
+    d.add(&Space::Model, Common::default(), line).unwrap();
+    for (name, sheet) in ["A", "B"].into_iter().zip(sheets) {
+        if let Some((center, height)) = sheet {
+            let vp = Viewport {
+                center: center.to3(0.0),
+                width: height * 1.5,
+                height,
+                view_center: Vec2::ZERO,
+                view_height: 100.0,
+                id: 1,
+                ..Viewport::default()
+            };
+            d.add(&Space::Paper(name.into()), Common::default(), EntityKind::Viewport(vp)).unwrap();
+        }
+    }
+    let text = String::from_utf8(cadcraft_io::write(&d, "t.dxf").unwrap()).unwrap();
+    match tilemode {
+        Some(t) => with_tilemode(&text, t),
+        None => text.into_bytes(),
+    }
+}
+
+/// `text` (a DXF) with `$TILEMODE` added as the first header variable.
+fn with_tilemode(text: &str, t: i32) -> Vec<u8> {
+    let mut out = String::new();
+    let mut done = false;
+    for l in text.split_inclusive('\n') {
+        out.push_str(l);
+        if !done && l.trim() == "HEADER" {
+            let nl = if l.ends_with("\r\n") { "\r\n" } else { "\n" };
+            out.push_str(&format!("  9{nl}$TILEMODE{nl} 70{nl}{t}{nl}"));
+            done = true;
+        }
+    }
+    assert!(done);
+    out.into_bytes()
+}
+
+fn open(bytes: &[u8]) -> Session {
+    let mut s = Session::new();
+    s.open_drawing(cadcraft_io::read(bytes, "t.dxf").unwrap(), "t", None);
+    s
+}
+
+const A: (Vec2, f64) = (Vec2::new(30.0, 20.0), 60.0);
+const B: (Vec2, f64) = (Vec2::new(150.0, 100.0), 210.0);
+
+fn paper(s: &Session) -> (Vec2, f64) {
+    let v = s.state().unwrap().view();
+    (v.center, v.height)
+}
+
+#[test]
+fn tilemode_0_opens_on_the_current_layout() {
+    let s = open(&file(Some(0), Some("B"), [None, None]));
+    assert_eq!(s.state().unwrap().space, Space::Paper("B".into()));
+}
+
+#[test]
+fn tilemode_0_without_a_marked_layout_opens_on_the_first_tab() {
+    let s = open(&file(Some(0), None, [None, None]));
+    assert_eq!(s.state().unwrap().space, Space::Paper("A".into()));
+}
+
+#[test]
+fn tilemode_1_and_none_open_on_model() {
+    for t in [Some(1), None] {
+        let s = open(&file(t, Some("B"), [Some(A), Some(B)]));
+        assert_eq!(s.state().unwrap().space, Space::Model, "{t:?}");
+    }
+}
+
+#[test]
+fn the_layout_opens_on_its_sheet_view() {
+    let s = open(&file(Some(0), Some("B"), [Some(A), Some(B)]));
+    assert_eq!(paper(&s), B);
+}
+
+#[test]
+fn another_layout_shows_its_own_sheet_view_on_the_first_switch() {
+    let mut s = open(&file(Some(0), Some("B"), [Some(A), Some(B)]));
+    s.execute("layout.set", &serde_json::json!({ "name": "A" })).unwrap();
+    assert_eq!(paper(&s), A);
+    s.execute("layout.set", &serde_json::json!({ "name": "B" })).unwrap();
+    assert_eq!(paper(&s), B);
+}
+
+#[test]
+fn a_file_opened_on_model_switches_to_the_sheet_view_too() {
+    let mut s = open(&file(Some(1), None, [Some(A), Some(B)]));
+    s.execute("layout.set", &serde_json::json!({ "name": "B" })).unwrap();
+    assert_eq!(paper(&s), B);
+}
+
+#[test]
+fn a_layout_without_a_sheet_viewport_keeps_the_default_first_view() {
+    let mut s = open(&file(Some(1), None, [None, Some(B)]));
+    s.execute("layout.set", &serde_json::json!({ "name": "A" })).unwrap();
+    let (c, h) = paper(&s);
+    // The default is the sheet in its own units, not anything the other layout holds.
+    assert!(h > 0.0 && (c, h) != A && (c, h) != B, "{c:?} {h}");
+    // The same file with no sheet viewports at all gives the same default.
+    let mut plain = open(&file(Some(1), None, [None, None]));
+    plain.execute("layout.set", &serde_json::json!({ "name": "A" })).unwrap();
+    assert_eq!(paper(&plain), (c, h));
+}
+
+#[test]
+fn a_layout_opened_on_without_a_sheet_viewport_is_fitted_like_a_switch_to_it() {
+    let open_on = open(&file(Some(0), None, [None, None]));
+    let mut switched = open(&file(Some(1), None, [None, None]));
+    switched.execute("layout.set", &serde_json::json!({ "name": "A" })).unwrap();
+    assert_eq!(open_on.state().unwrap().space, Space::Paper("A".into()));
+    assert_eq!(paper(&open_on), paper(&switched));
+}
+
+#[test]
+fn an_unusable_sheet_viewport_height_is_not_a_view() {
+    let mut s = open(&file(Some(1), None, [Some((Vec2::new(1.0, 1.0), 0.0)), None]));
+    s.execute("layout.set", &serde_json::json!({ "name": "A" })).unwrap();
+    assert!(paper(&s).1 > 1e-6);
+    assert_ne!(paper(&s), (Vec2::new(1.0, 1.0), 0.0));
+}
+
+#[test]
+fn the_model_view_is_kept_when_the_drawing_opens_on_a_layout() {
+    let mut d = Drawing::new_metric();
+    d.layouts = vec![Layout::new("A", 1)].into();
+    d.header.set_saved_view(Vec2::new(500.0, 400.0), 80.0);
+    let text = String::from_utf8(cadcraft_io::write(&d, "t.dxf").unwrap()).unwrap();
+    let mut s = open(&with_tilemode(&text, 0));
+    assert_eq!(s.state().unwrap().space, Space::Paper("A".into()));
+    s.execute("layout.set", &serde_json::json!({ "name": "Model" })).unwrap();
+    let v: View = s.state().unwrap().view();
+    assert_eq!((v.center, v.height), (Vec2::new(500.0, 400.0), 80.0));
+}
+
+/// A host drawing on layout "A" (current, `$TILEMODE` 0) whose paper space holds a reference to
+/// the xref `x.dxf`, a long line from (-reach, -reach) to (reach, reach) in its model space; the
+/// sheet viewport is given, if any. With `model`, the Model tab holds a reference too.
+fn xref_host(dir: &crate::temp_dir::TempDir, sheet: Option<(Vec2, f64)>, reach: f64, model: bool) -> String {
+    let mut x = Drawing::new_metric();
+    let far = EntityKind::Line(Line { a: Vec3::new(-reach, -reach, 0.0), b: Vec3::new(reach, reach, 0.0) });
+    x.add(&Space::Model, Common::default(), far).unwrap();
+    dir.file("x.dxf", cadcraft_io::write(&x, "x.dxf").unwrap());
+
+    let mut d = Drawing::new_metric();
+    d.layouts = vec![Layout::new("A", 1)].into();
+    let mut block = cadcraft_doc::Block::new("XR");
+    block.xref_path = Some("x.dxf".into());
+    d.blocks.insert("XR".into(), std::sync::Arc::new(block));
+    let insert = || EntityKind::Insert(cadcraft_doc::Insert { block: "XR".into(), ..Default::default() });
+    d.add(&Space::Paper("A".into()), Common::default(), insert()).unwrap();
+    if model {
+        d.add(&Space::Model, Common::default(), insert()).unwrap();
+    }
+    if let Some((center, height)) = sheet {
+        let vp = Viewport { center: center.to3(0.0), width: height * 1.5, height, id: 1, ..Viewport::default() };
+        d.add(&Space::Paper("A".into()), Common::default(), EntityKind::Viewport(vp)).unwrap();
+    }
+    let text = String::from_utf8(cadcraft_io::write(&d, "h.dxf").unwrap()).unwrap();
+    dir.file("h.dxf", with_tilemode(&text, 0))
+}
+
+#[test]
+fn a_layouts_derived_fit_includes_the_content_of_its_xrefs() {
+    crate::refedit_xref::hooks();
+    let dir = crate::temp_dir::TempDir::new("open-layout-xref");
+    let path = xref_host(&dir, None, 40_000.0, false);
+    let mut s = Session::new();
+    s.execute("open", &serde_json::json!({ "path": path })).unwrap();
+    assert_eq!(s.state().unwrap().space, Space::Paper("A".into()));
+    let (_, height) = paper(&s);
+    assert!(height > 30_000.0, "the xref's line is in the first view of the layout: {height}");
+}
+
+#[test]
+fn a_layouts_saved_sheet_view_is_kept_when_its_xrefs_load() {
+    crate::refedit_xref::hooks();
+    let dir = crate::temp_dir::TempDir::new("open-layout-xref-sheet");
+    let path = xref_host(&dir, Some(A), 40_000.0, false);
+    let mut s = Session::new();
+    s.execute("open", &serde_json::json!({ "path": path })).unwrap();
+    assert_eq!(paper(&s), A);
+}
+
+#[test]
+fn a_refused_model_fit_from_an_xref_does_not_refuse_the_layout_shown() {
+    crate::refedit_xref::hooks();
+    let dir = crate::temp_dir::TempDir::new("open-layout-xref-refused");
+    // Extents no view holds: the Model fit is refused once the xref loads (both tabs reference
+    // it), and the layout shown (with no sheet view of its own) still gets its first-frame fit.
+    let path = xref_host(&dir, None, 1e308, true);
+    let mut s = Session::new();
+    let r = s.execute("open", &serde_json::json!({ "path": path })).unwrap();
+    assert_eq!(s.state().unwrap().space, Space::Paper("A".into()));
+    // OPEN reports the layout shown, not the refused Model fit behind it.
+    assert_eq!(r["view_refused"], serde_json::json!(false), "{r}");
+    // The layout's own fit holds its sheet: its xref's extents overflow, so the sheet is the fit.
+    let sheet = cadcraft_render::paper::sheet(s.doc().unwrap(), "A").unwrap();
+    assert!(paper(&s).1 >= sheet.size.y, "the sheet is in view: {:?} {:?}", paper(&s), sheet.size);
+    // And Model's own fit is genuinely refused: ZOOM Extents there keeps the view and says why.
+    s.execute("layout.set", &serde_json::json!({ "name": "Model" })).unwrap();
+    let z = s.execute("zoom", &serde_json::json!({ "mode": "extents" })).unwrap();
+    assert!(z["refused"].is_string(), "the Model fit is refused: {z}");
+}
+
+#[test]
+fn an_empty_layouts_first_frame_is_as_wide_as_its_sheet_on_a_narrow_canvas() {
+    let mut s = open(&file(Some(0), None, [None, None]));
+    s.viewport_px = (400.0, 800.0);
+    s.fit_on_first_frame().unwrap();
+    let v = s.state().unwrap().view();
+    let sheet = cadcraft_render::paper::sheet(s.doc().unwrap(), "A").unwrap();
+    // The canvas is half as wide as it is tall: the view shows the sheet's width too, not only
+    // its height.
+    assert!(v.height * 0.5 >= sheet.size.x, "the sheet's width is in view: {v:?} {:?}", sheet.size);
+    assert!(v.height >= sheet.size.y, "the sheet's height is in view: {v:?} {:?}", sheet.size);
+}
+
+#[test]
+fn the_recover_reply_reports_a_restored_layout_view_as_saved() {
+    crate::refedit_xref::hooks();
+    let bytes = file(Some(0), None, [Some(A), None]);
+    let data = cadcraft_engine::cmd::file::base64_encode(&bytes);
+    let mut s = Session::new();
+    let r = s.execute("recover", &serde_json::json!({ "data": data, "name": "t.dxf" })).unwrap();
+    assert_eq!(s.state().unwrap().space, Space::Paper("A".into()));
+    assert_eq!(paper(&s), A);
+    assert_eq!(r["saved_view"], serde_json::json!(true));
+    // A layout with no sheet viewport opens on a fit made at the session's canvas size, which a
+    // viewer's first frame replaces with a fit at its own.
+    let derived = cadcraft_engine::cmd::file::base64_encode(&file(Some(0), None, [None, None]));
+    let r = s.execute("recover", &serde_json::json!({ "data": derived, "name": "t.dxf" })).unwrap();
+    assert_eq!(s.state().unwrap().space, Space::Paper("A".into()));
+    assert_eq!(r["saved_view"], serde_json::json!(false));
+}
+
+#[test]
+fn recover_refits_a_layout_after_the_repair_removes_junk_that_stretched_its_fit() {
+    crate::refedit_xref::hooks();
+    let mut d = Drawing::new_metric();
+    d.layouts = vec![Layout::new("A", 1)].into();
+    let real = EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(100.0, 50.0, 0.0) });
+    // A zero-length line far away: the audit removes it, but it stretches the fit before that.
+    let junk = EntityKind::Line(Line { a: Vec3::new(1e6, 1e6, 0.0), b: Vec3::new(1e6, 1e6, 0.0) });
+    for kind in [real, junk] {
+        d.add(&Space::Paper("A".into()), Common::default(), kind).unwrap();
+    }
+    let text = String::from_utf8(cadcraft_io::write(&d, "t.dxf").unwrap()).unwrap();
+    let data = cadcraft_engine::cmd::file::base64_encode(&with_tilemode(&text, 0));
+    let mut s = Session::new();
+    let r = s.execute("recover", &serde_json::json!({ "data": data, "name": "t.dxf" })).unwrap();
+    assert_eq!(r["fixed"], serde_json::json!(1), "{r}");
+    assert_eq!(s.state().unwrap().space, Space::Paper("A".into()));
+    let (_, height) = paper(&s);
+    assert!(height < 1000.0, "the layout is fitted to what is left: {height}");
+}
+
+#[test]
+fn recover_refits_the_model_after_the_repair_when_the_layout_shown_has_no_sheet_view() {
+    crate::refedit_xref::hooks();
+    let mut d = Drawing::new_metric();
+    d.layouts = vec![Layout::new("A", 1)].into();
+    // Two zero-length lines at the ends of a span no view holds: the Model fit is refused until
+    // the audit removes them. The layout shown has no sheet view, so it is not refused.
+    for x in [-1e308, 1e308] {
+        let junk = EntityKind::Line(Line { a: Vec3::new(x, 0.0, 0.0), b: Vec3::new(x, 0.0, 0.0) });
+        d.add(&Space::Model, Common::default(), junk).unwrap();
+    }
+    let real = EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(100.0, 50.0, 0.0) });
+    d.add(&Space::Model, Common::default(), real).unwrap();
+    let text = String::from_utf8(cadcraft_io::write(&d, "t.dxf").unwrap()).unwrap();
+    let data = cadcraft_engine::cmd::file::base64_encode(&with_tilemode(&text, 0));
+    let mut s = Session::new();
+    let r = s.execute("recover", &serde_json::json!({ "data": data, "name": "t.dxf" })).unwrap();
+    assert_eq!(r["fixed"], serde_json::json!(2), "{r}");
+    assert_eq!(s.state().unwrap().space, Space::Paper("A".into()));
+    s.execute("layout.set", &serde_json::json!({ "name": "Model" })).unwrap();
+    let v: View = s.state().unwrap().view();
+    // The Model is refitted to the line left, not left at the default view (ten units high).
+    assert!(v.height > 50.0 && (v.center.x - 50.0).abs() < v.height && (v.center.y - 25.0).abs() < v.height, "{v:?}");
+}
