@@ -104,9 +104,14 @@ fn tabs(panel: Panel) -> Node<Panel> {
 /// The saved panel arrangement: craft-ui's workspace over CADCraft's panels.
 pub type Workspace = craft_behavior::dock::Workspace<Panel>;
 
-/// The panel layout's shape version, saved beside it. Layouts saved without it, or with an
-/// older one, are the split frames from before the dock columns and give way to the default.
-pub const LAYOUT_VERSION: u32 = 2;
+/// The saved panel identities changed with the Layer Properties Manager. Version 3 was
+/// reserved for the Text Style Manager; version 2 and 3 use the same dock columns.
+pub const LAYOUT_VERSION: u32 = 4;
+
+/// Layouts of older compatible versions can be migrated into the new storage slot.
+pub fn supports_layout_version(version: u64) -> bool {
+    (2..=u64::from(LAYOUT_VERSION)).contains(&version)
+}
 
 /// Width of the left dock's Tool Sets column.
 pub const TOOL_SETS_WIDTH: f32 = 220.0;

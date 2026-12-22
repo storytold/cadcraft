@@ -54,7 +54,8 @@ fn source_refusal(d: &Drawing, name: &str, delete: bool) -> Option<String> {
 fn resolve_sources(d: &Drawing, cmd: &str, names: &[String], delete: bool) -> Result<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
     for n in names {
-        let l = d.layer(n.trim()).ok_or_else(|| bad(cmd, format!("no layer `{}`", n.trim())))?;
+        // Prefer the exact table name; typed names have historically allowed surrounding spaces.
+        let l = d.layer(n).or_else(|| d.layer(n.trim())).ok_or_else(|| bad(cmd, format!("no layer `{n}`")))?;
         if let Some(why) = source_refusal(d, &l.name, delete) {
             return Err(bad(cmd, why));
         }
@@ -160,9 +161,19 @@ fn lower_set(names: &[String]) -> HashSet<String> {
 /// `laymrg {from: [names] | name, to}`: move every object on the `from` layers to `to`, then
 /// delete the `from` layers. Merging away the current layer makes the target current.
 pub(super) fn run_laymrg(s: &mut Session, p: &Value) -> Result<Value> {
-    let to = str_param(p, "to").map(str::trim).ok_or_else(|| bad("laymrg", "`to` is required"))?;
+    let to = str_param(p, "to").ok_or_else(|| bad("laymrg", "`to` is required"))?;
     let d = s.doc()?;
-    let target = d.layer(to).ok_or_else(|| bad("laymrg", format!("no layer `{to}`")))?.name.clone();
+    // A layer merge changes every local definition and deletes table records. REFEDIT also
+    // holds snapshots of released objects which a merge cannot rewrite safely.
+    if d.refedit.is_some() {
+        return Err(bad("laymrg", "finish REFEDIT before merging layers"));
+    }
+    if let Some(a) = p.get("from").and_then(Value::as_array)
+        && (a.len() > 10_000 || a.iter().any(|n| !n.is_string()))
+    {
+        return Err(bad("laymrg", "`from` must contain at most 10000 layer names"));
+    }
+    let target = d.layer(to).or_else(|| d.layer(to.trim())).ok_or_else(|| bad("laymrg", format!("no layer `{to}`")))?.name.clone();
     if xref_layer(&target) {
         return Err(bad("laymrg", format!("cannot merge into xref-dependent layer \"{target}\"")));
     }

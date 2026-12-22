@@ -80,7 +80,7 @@ fn read(path: &Path) -> Result<Option<UiState>, String> {
         Some(fields) => (fields.remove("docking"), fields.remove("dockingVersion")),
         None => (None, None),
     };
-    let current = version.and_then(|version| version.as_u64()).is_some_and(|version| version >= u64::from(cadcraft_ui_egui::docking::LAYOUT_VERSION));
+    let current = version.and_then(|version| version.as_u64()).is_some_and(cadcraft_ui_egui::docking::supports_layout_version);
     let mut ui: UiState = serde_json::from_value(fields).map_err(|error| format!("{}: invalid workspace: {error}", path.display()))?;
     if let Some(docking) = docking.filter(|_| current)
         && let Ok(docking) = serde_json::from_value::<cadcraft_ui_egui::docking::Workspace>(docking)
@@ -126,13 +126,29 @@ fn write(path: &Path, workspace: &Value) -> Result<(), String> {
 }
 
 impl Workspace {
-    /// The workspace file in the settings directory `config_dir`; without one nothing is kept.
+    /// Keep a new layout in its own file. Older builds may write their original file after a
+    /// downgrade, but cannot overwrite the new panel arrangement. Import the old file once.
     pub fn load(config_dir: Option<&Path>) -> (Self, Option<UiState>, Option<String>) {
-        Self::at(config_dir.map(|root| root.join("workspace.json")))
+        Self::at_with_fallback(
+            config_dir.map(|root| root.join(format!("workspace-v{}.json", cadcraft_ui_egui::docking::LAYOUT_VERSION))),
+            config_dir.map(|root| {
+                let previous = root.join("workspace-v3.json");
+                if previous.is_file() { previous } else { root.join("workspace.json") }
+            }),
+        )
     }
 
+    #[cfg(test)]
     fn at(path: Option<PathBuf>) -> (Self, Option<UiState>, Option<String>) {
+        Self::at_with_fallback(path, None)
+    }
+
+    fn at_with_fallback(path: Option<PathBuf>, fallback: Option<PathBuf>) -> (Self, Option<UiState>, Option<String>) {
         let result = path.as_deref().map(read).transpose().map(Option::flatten);
+        let result = match result {
+            Ok(None) => fallback.as_deref().map(read).transpose().map(Option::flatten),
+            other => other,
+        };
         match result {
             Ok(ui) => {
                 let initial = ui.as_ref().cloned().unwrap_or_default();
@@ -239,6 +255,48 @@ mod tests {
         transient_only.start_tab = false;
         first.save_if_changed(&transient_only, Instant::now()).unwrap();
         assert_eq!(fs::read(&path).unwrap(), bytes);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn versioned_workspace_survives_an_older_build_saving_its_layout() {
+        use cadcraft_ui_egui::docking::Panel;
+        let directory = temp_dir();
+        let legacy = directory.join("workspace.json");
+        let mut previous = UiState::default();
+        previous.show_toolbar = false;
+        let mut old_record = snapshot(&previous).unwrap();
+        old_record["dockingVersion"] = json!(2);
+        write(&legacy, &old_record).unwrap();
+
+        let (_, restored, error) = Workspace::load(Some(&directory));
+        assert!(error.is_none());
+        let restored = restored.unwrap();
+        assert_eq!(restored.docking, previous.docking);
+        assert!(!restored.show_toolbar);
+        // A build introducing another panel can own a v3 file independently. Prefer it
+        // when present, while leaving it untouched when we save the v4 workspace.
+        let prior = directory.join("workspace-v3.json");
+        let mut version_three = snapshot(&restored).unwrap();
+        version_three["dockingVersion"] = json!(3);
+        write(&prior, &version_three).unwrap();
+        let (mut store, restored, error) = Workspace::load(Some(&directory));
+        assert!(error.is_none());
+        let mut app = cadcraft_ui_egui::CadApp::new(cadcraft_engine::Session::default(), Default::default());
+        app.ui = restored.unwrap();
+        app.run("layer", Value::Null).unwrap();
+        store.save_on_exit(&app.ui).unwrap();
+        assert!(app.ui.docking.layout().contains(&Panel::LayerManager));
+        // The old application still owns its original file and may change it after a downgrade.
+        previous.show_toolbar = true;
+        let mut old_record = snapshot(&previous).unwrap();
+        old_record["dockingVersion"] = json!(2);
+        write(&legacy, &old_record).unwrap();
+        old_record["dockingVersion"] = json!(3);
+        write(&prior, &old_record).unwrap();
+        let (_, restored, error) = Workspace::load(Some(&directory));
+        assert!(error.is_none());
+        assert_eq!(restored.unwrap().docking, app.ui.docking);
         fs::remove_dir_all(directory).unwrap();
     }
 

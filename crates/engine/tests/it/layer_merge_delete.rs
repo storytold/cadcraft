@@ -117,6 +117,39 @@ fn laymrg_refusals() {
 }
 
 #[test]
+fn laymrg_respects_exact_layer_names_and_rejects_oversized_lists() {
+    let mut s = Session::new();
+    for name in ["Source", " Source ", "Target", " Target "] {
+        s.execute("layer.new", &json!({"name":name})).unwrap();
+    }
+    line_on(&mut s, " Source ", 0.0);
+    line_on(&mut s, "Source", 1.0);
+    let r = s.execute("laymrg", &json!({"from":[" Source "],"to":" Target "})).unwrap();
+    assert_eq!(r["into"], " Target ");
+    assert!(s.doc().unwrap().layer(" Source ").is_none());
+    assert_eq!(count(&s, "Source"), 1);
+    assert_eq!(count(&s, " Target "), 1);
+    assert_eq!(count(&s, "Target"), 0);
+    let before = s.doc().unwrap().clone();
+    assert!(s.execute("laymrg", &json!({"from":vec!["Source"; 10_001],"to":"Target"})).is_err());
+    assert_eq!(s.doc().unwrap(), &before);
+}
+
+#[test]
+fn laymrg_refuses_to_transfer_layers_during_refedit() {
+    let mut s = drawing();
+    let reference = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Insert(_))).unwrap().handle.hex();
+    s.execute("refedit", &json!({"handle":reference})).unwrap();
+    let before = s.doc().unwrap().clone();
+    let err = s.execute("laymrg", &json!({"from":["A"],"to":"B"})).unwrap_err();
+    assert!(err.to_string().contains("REFEDIT"), "{err}");
+    assert_eq!(s.doc().unwrap(), &before);
+    s.execute("refclose", &json!({"option":"discard"})).unwrap();
+    assert!(s.doc().unwrap().layer("A").is_some());
+    assert!(s.execute("laymrg", &json!({"from":["A"],"to":"B"})).is_ok());
+}
+
+#[test]
 fn laydel_deletes_the_layer_and_its_objects() {
     let mut s = drawing();
     let undo = s.state().unwrap().undo.len();

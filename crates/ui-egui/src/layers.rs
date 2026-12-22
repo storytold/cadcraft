@@ -27,6 +27,8 @@ struct LpmState {
     filter_name: String,
     filter_pattern: String,
     drawing_uid: Option<u64>,
+    revision: Option<u64>,
+    allow_transfer: bool,
     pending_delete: Vec<String>,
     destination: String,
     /// (layer, buffer) while renaming.
@@ -252,7 +254,9 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
     if st.drawing_uid != Some(dst.uid) {
         st = LpmState { drawing_uid: Some(dst.uid), filters: st.filters, ..Default::default() };
     }
+    sync_layer_revision(&mut st, dst.revision);
     let d = &dst.doc;
+    st.allow_transfer = d.refedit.is_none();
     let cur = d.header.str("CLAYER", "0");
     let used = used_layers(d);
     let vp: Option<(Handle, cadcraft_doc::Viewport)> = dst.active_viewport();
@@ -292,7 +296,10 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
             st.selection = vec![name.clone()];
             st.selected = Some(name);
         }
-        if ui.add_enabled_ui(st.selected.is_some(), |ui| icons::button(ui, Icon::Close, 24.0, "Delete Layer", false)).inner.clicked()
+        if ui
+            .add_enabled_ui(st.selected.is_some() && st.allow_transfer, |ui| icons::button(ui, Icon::Close, 24.0, "Delete Layer", false))
+            .inner
+            .clicked()
             && let Some(s) = &st.selected
         {
             st.pending_delete = if st.selection.is_empty() { vec![s.clone()] } else { st.selection.clone() };
@@ -452,9 +459,8 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
                     ui.selectable_value(&mut st.destination, l.name.clone(), &l.name);
                 }
             });
-            if ui.add_enabled(!st.destination.is_empty(), egui::Button::new(crate::tl!("Transfer and delete"))).clicked() {
+            if ui.add_enabled(st.allow_transfer && !st.destination.is_empty(), egui::Button::new(crate::tl!("Transfer and delete"))).clicked() {
                 actions.push(("laymrg", json!({"from": st.pending_delete, "to": st.destination})));
-                st.pending_delete.clear();
             }
             if ui.button(crate::tl!("Cancel")).clicked() {
                 st.pending_delete.clear();
@@ -468,14 +474,57 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
     ctx.data_mut(|dd| dd.insert_temp(sid, st));
 }
 
-fn run_layer_action(app: &mut CadApp, st: &mut LpmState, cmd: &str, params: Value) {
-    let renamed = if cmd == "layer.set" { params.get("newName").and_then(Value::as_str).map(str::to_owned) } else { None };
-    if app.run(cmd, params).is_ok()
-        && let Some(name) = renamed
-    {
-        st.selection = vec![name.clone()];
-        st.selected = Some(name);
+/// Table records have names but no persistent identity: a command outside this panel can
+/// replace a layer under its old name. Do not apply a stale selection or pending transfer.
+fn sync_layer_revision(st: &mut LpmState, revision: u64) {
+    if st.revision.is_some_and(|r| r != revision) {
+        st.selection.clear();
+        st.selected = None;
+        st.renaming = None;
+        st.describing = None;
+        st.pending_delete.clear();
+        st.destination.clear();
     }
+    st.revision = Some(revision);
+}
+
+fn run_layer_action(app: &mut CadApp, st: &mut LpmState, cmd: &str, params: Value) {
+    // An earlier action in this same pass can have invalidated a queued confirmation.
+    if cmd == "laymrg" && st.pending_delete.is_empty() {
+        return;
+    }
+    let renamed = if cmd == "layer.set" {
+        params
+            .get("name")
+            .and_then(Value::as_str)
+            .zip(params.get("newName").and_then(Value::as_str))
+            .map(|(old, new)| (old.to_owned(), new.to_owned()))
+    } else {
+        None
+    };
+    let before = app.session.state().ok().map(|s| s.revision);
+    let success = app.run(cmd, params).is_ok();
+    let after = app.session.state().ok().map(|s| s.revision);
+    if success {
+        if cmd == "laymrg" || before != after {
+            // A successful transfer closes the confirmation; other changes invalidate it.
+            // Keep the user's staged choices after a refusal so they can retry or cancel.
+            st.pending_delete.clear();
+            st.destination.clear();
+        }
+        if let Some((old, name)) = renamed {
+            for selected in &mut st.selection {
+                if selected.eq_ignore_ascii_case(&old) {
+                    selected.clone_from(&name);
+                }
+            }
+            if st.selected.as_ref().is_some_and(|n| n.eq_ignore_ascii_case(&old)) {
+                st.selected = Some(name);
+            }
+        }
+    }
+    // Commands initiated by this panel preserve its selection until an external revision.
+    st.revision = after;
 }
 
 fn filter_editor(ctx: &egui::Context, st: &mut LpmState) {
@@ -827,7 +876,7 @@ fn layer_identity(
                     st.renaming = Some((name.clone(), name.clone()));
                     ui.close();
                 }
-                if ui.button(crate::tl!("Delete Layer")).clicked() {
+                if ui.add_enabled(st.allow_transfer, egui::Button::new(crate::tl!("Delete Layer"))).clicked() {
                     st.pending_delete = if selected { st.selection.clone() } else { vec![name.clone()] };
                     st.destination.clear();
                     ui.close();
@@ -921,6 +970,56 @@ mod tests {
         assert_eq!(st.selected.as_deref(), Some("Renamed"));
         assert_eq!(st.selection, vec!["Renamed".to_string()]);
         assert!(app.session.doc().unwrap().layer("Renamed").is_some());
+    }
+
+    #[test]
+    fn completing_rename_keeps_the_newly_clicked_layer_selected() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        for name in ["RenameSource", "Clicked"] {
+            app.run("layer.new", json!({"name":name})).unwrap();
+        }
+        let mut st = LpmState { selected: Some("Clicked".into()), selection: vec!["Clicked".into()], ..Default::default() };
+        run_layer_action(&mut app, &mut st, "layer.set", json!({"name":"RenameSource","newName":"Renamed"}));
+        assert_eq!(st.selected.as_deref(), Some("Clicked"));
+        assert_eq!(st.selection, vec!["Clicked".to_string()]);
+        assert!(app.session.doc().unwrap().layer("Renamed").is_some());
+    }
+
+    #[test]
+    fn external_layer_replacement_invalidates_selection_and_transfer() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.run("layer.new", json!({"name":"Source"})).unwrap();
+        let mut st = LpmState {
+            selected: Some("Source".into()),
+            selection: vec!["Source".into()],
+            pending_delete: vec!["Source".into()],
+            destination: "0".into(),
+            revision: Some(app.session.state().unwrap().revision),
+            ..Default::default()
+        };
+        // The original source is renamed, then a different layer reuses its name.
+        app.run("layer.set", json!({"name":"Source","newName":"Original"})).unwrap();
+        app.run("layer.new", json!({"name":"Source"})).unwrap();
+        sync_layer_revision(&mut st, app.session.state().unwrap().revision);
+        assert!(st.pending_delete.is_empty() && st.selection.is_empty() && st.selected.is_none());
+        // Even a queued click from that pass cannot run the now-invalid transfer.
+        run_layer_action(&mut app, &mut st, "laymrg", json!({"from":["Source"],"to":"0"}));
+        assert!(app.session.doc().unwrap().layer("Source").is_some());
+        assert!(app.session.doc().unwrap().layer("Original").is_some());
+    }
+
+    #[test]
+    fn a_refused_transfer_keeps_the_staged_request_until_success() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.run("layer.new", json!({"name":"Source"})).unwrap();
+        let mut st = LpmState { pending_delete: vec!["Source".into()], destination: "Missing".into(), ..Default::default() };
+        run_layer_action(&mut app, &mut st, "laymrg", json!({"from":["Source"],"to":"Missing"}));
+        assert_eq!(st.pending_delete, vec!["Source".to_string()]);
+        assert_eq!(st.destination, "Missing");
+        st.destination = "0".into();
+        run_layer_action(&mut app, &mut st, "laymrg", json!({"from":["Source"],"to":"0"}));
+        assert!(st.pending_delete.is_empty());
+        assert!(app.session.doc().unwrap().layer("Source").is_none());
     }
 
     #[test]
