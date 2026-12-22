@@ -45,6 +45,12 @@ pub struct Options {
     /// rebuild the view no longer needs). A cancelled build returns a partial list, which the
     /// caller must discard; see [`Options::cancelled`].
     pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Model-space plot only: rotate the built points by this view twist (radians,
+    /// counterclockwise) about `view_center`, as a model plot shows the saved view
+    /// (DXF VPORT group 51). Zero (every other build) leaves the list in plan.
+    pub view_twist: f64,
+    /// Centre of the view-twist rotation, in the space being built.
+    pub view_center: Vec2,
 }
 
 impl Options {
@@ -70,6 +76,8 @@ impl Default for Options {
             transparency: false,
             on_screen: false,
             cancel: None,
+            view_twist: 0.0,
+            view_center: Vec2::ZERO,
         }
     }
 }
@@ -83,13 +91,6 @@ pub fn build(d: &Drawing, space: &Space, opts: &Options) -> DisplayList {
 /// Like [`build`] but for plotting: layers marked "do not plot" (such as `Defpoints`) are left out.
 pub fn build_plot(d: &Drawing, space: &Space, opts: &Options) -> DisplayList {
     build_space(d, space, opts, true)
-}
-
-/// [`build_plot`] of model space as a view turned by `twist` (radians counterclockwise, as
-/// VIEWTWIST) shows it: the model is drawn turned by `twist` about the origin, so a plot window
-/// taken in the view's frame plots square to the screen (#3401). Layouts ignore it.
-pub fn build_plot_turned(d: &Drawing, space: &Space, opts: &Options, twist: f64) -> DisplayList {
-    build_space_turned(d, space, opts, true, (MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS), Mat3::rotate(twist))
 }
 
 pub(crate) fn top_ctx<'a>(d: &'a Drawing, xf: Mat3, top: Handle, frozen: &'a [String], vp_colors: &'a [(String, Color)]) -> Ctx<'a> {
@@ -141,13 +142,6 @@ pub(crate) fn build_space_within(
     max_prims: usize,
     max_dashes: usize,
 ) -> DisplayList {
-    build_space_turned(d, space, opts, plotting, (max_points, max_prims, max_dashes), Mat3::IDENTITY)
-}
-
-/// [`build_space_within`] with model space drawn through `model_xf` ([`build_plot_turned`]); `limits`
-/// are its `(max_points, max_prims, max_dashes)`.
-fn build_space_turned(d: &Drawing, space: &Space, opts: &Options, plotting: bool, limits: (usize, usize, usize), model_xf: Mat3) -> DisplayList {
-    let (max_points, max_prims, max_dashes) = limits;
     let opts = &with_point_view(d, space, opts);
     let styler = style_table(d, space, opts, plotting).map(|t| plotstyle::Styler::new(d, t));
     let (points, prims, dashes) =
@@ -158,10 +152,12 @@ fn build_space_turned(d: &Drawing, space: &Space, opts: &Options, plotting: bool
         list: DisplayList::default(),
         opts,
         plotting,
+        straight: false,
         styles: styler.as_ref(),
         named: None,
         shared_budget: None,
         transparency: 0,
+        own_transparency: 0,
         points: &points,
         max_points,
         prims: &prims,
@@ -170,6 +166,7 @@ fn build_space_turned(d: &Drawing, space: &Space, opts: &Options, plotting: bool
         max_dashes,
         loops: &loops,
         fade: fade.as_ref(),
+        ole_keys: Default::default(),
     };
     if let Space::Paper(name) = space {
         b.list.sheet = paper::sheet(d, name);
@@ -181,7 +178,6 @@ fn build_space_turned(d: &Drawing, space: &Space, opts: &Options, plotting: bool
         let paper_frozen = if paper { main_viewport_frozen(store) } else { Vec::new() };
         #[cfg(not(target_arch = "wasm32"))]
         if !paper && !plotting && b.styles.is_none() && store.len() >= 2 * PARALLEL_CHUNK {
-            // Never a plot, so never turned: the parallel build draws model space untransformed.
             build_parallel(&mut b, d, store);
             return b.list;
         }
@@ -197,14 +193,77 @@ fn build_space_turned(d: &Drawing, space: &Space, opts: &Options, plotting: bool
                 }
                 continue;
             }
-            entity(&mut b, &top_ctx(d, if paper { Mat3::IDENTITY } else { model_xf }, e.handle, &paper_frozen, &[]), e);
+            entity(&mut b, &top_ctx(d, Mat3::IDENTITY, e.handle, &paper_frozen, &[]), e);
         }
     }
     // A layout is drawn in paper units, so its pens become geometry now.
     if let Some(sheet) = b.list.sheet {
         pen::apply_within(&mut b.list, sheet.unit_mm, b.max_points);
     }
+    twist_view(&mut b.list, opts);
     b.list
+}
+
+/// Rotate a model-space plot by the saved view twist, as AutoCAD plots the model
+/// tab in its current view: display point = centre + R(twist)(point - centre)
+/// (the DXF display-coordinate convention, `dcs_center_to_model`'s inverse).
+fn twist_view(list: &mut DisplayList, opts: &Options) {
+    let t = opts.view_twist;
+    if t == 0.0 || !t.is_finite() || !opts.view_center.is_finite() {
+        return;
+    }
+    let c = opts.view_center;
+    // An infinite line keeps two entries: its base point and its unit direction. The direction
+    // turns as a vector, and neither entry is in the bounds (the builder never adds them).
+    let mut role = vec![VertRole::Point; list.verts.len()];
+    for prim in &list.prims {
+        if matches!(prim.kind, Kind::Infinite { .. }) {
+            let start = prim.start as usize;
+            if let Some(r) = role.get_mut(start) {
+                *r = VertRole::InfiniteBase;
+            }
+            if let Some(r) = role.get_mut(start + 1) {
+                *r = VertRole::InfiniteDir;
+            }
+        }
+    }
+    for (p, role) in list.verts.iter_mut().zip(&role) {
+        *p = match role {
+            VertRole::InfiniteDir => p.rotate(t),
+            _ => c + (*p - c).rotate(t),
+        };
+    }
+    for p in list.tris.iter_mut() {
+        *p = c + (*p - c).rotate(t);
+    }
+    for img in &mut list.images {
+        img.origin = c + (img.origin - c).rotate(t);
+        img.right = img.right.rotate(t);
+        img.down = img.down.rotate(t);
+        for clip in &mut img.clips {
+            for p in clip.iter_mut() {
+                *p = c + (*p - c).rotate(t);
+            }
+        }
+    }
+    for text in &mut list.texts {
+        text.glyph.origin = c + (text.glyph.origin - c).rotate(t);
+        text.glyph.x = text.glyph.x.rotate(t);
+        text.glyph.y = text.glyph.y.rotate(t);
+        text.bounds = Bounds2::from_points(text.bounds.corners().map(|p| c + (p - c).rotate(t)));
+    }
+    let counted = list.verts.iter().zip(&role).filter(|(_, r)| matches!(r, VertRole::Point)).map(|(p, _)| *p);
+    list.bounds = Bounds2::from_points(counted.chain(list.tris.iter().copied()));
+}
+
+/// What a display-list vertex is, for turning a plot.
+#[derive(Clone, Copy)]
+enum VertRole {
+    Point,
+    /// The base point of an infinite line (not part of the bounds).
+    InfiniteBase,
+    /// The unit direction of an infinite line (a vector, not part of the bounds).
+    InfiniteDir,
 }
 
 /// Top-level entities per task when a display list is built on all cores.
@@ -221,8 +280,8 @@ fn build_parallel(b: &mut Builder, d: &Drawing, store: &cadcraft_doc::EntityStor
     use rayon::prelude::*;
     let ents: Vec<&std::sync::Arc<Entity>> = store.iter().collect();
     let budget = std::sync::atomic::AtomicUsize::new(0);
-    let (opts, plotting, points, max_points, prims, max_prims, dashes, max_dashes, loops, fade) =
-        (b.opts, b.plotting, b.points, b.max_points, b.prims, b.max_prims, b.dashes, b.max_dashes, b.loops, b.fade);
+    let (opts, plotting, straight, points, max_points, prims, max_prims, dashes, max_dashes, loops, fade) =
+        (b.opts, b.plotting, b.straight, b.points, b.max_points, b.prims, b.max_prims, b.dashes, b.max_dashes, b.loops, b.fade);
     let parts: Vec<DisplayList> = ents
         .par_chunks(PARALLEL_CHUNK)
         .map(|chunk| {
@@ -230,10 +289,12 @@ fn build_parallel(b: &mut Builder, d: &Drawing, store: &cadcraft_doc::EntityStor
                 list: DisplayList::default(),
                 opts,
                 plotting,
+                straight,
                 styles: None,
                 named: None,
                 shared_budget: Some(&budget),
                 transparency: 0,
+                own_transparency: 0,
                 points,
                 max_points,
                 prims,
@@ -242,6 +303,7 @@ fn build_parallel(b: &mut Builder, d: &Drawing, store: &cadcraft_doc::EntityStor
                 max_dashes,
                 loops,
                 fade,
+                ole_keys: Default::default(),
             };
             for e in chunk {
                 entity(&mut part, &top_ctx(d, Mat3::IDENTITY, e.handle, &[], &[]), e);
@@ -294,6 +356,32 @@ pub fn build_entities<'a, I: IntoIterator<Item = &'a Entity>>(d: &Drawing, ents:
 /// viewport tests objects against this, so a part the viewport does not draw is not hit, and the
 /// highlight of an object seen through the viewport is built from it.
 pub fn build_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity>>(d: &Drawing, ents: I, opts: &Options, frozen: &[String]) -> DisplayList {
+    build_entities_with(d, ents, opts, frozen, false)
+}
+
+/// [`build_entities_in_viewport`] for a selection that asks which objects draw straight pieces
+/// along a fence: curves are left out rather than drawn as their chords, and lines are taken whole
+/// as picking sees them, so every polyline in the list is a run of drawn straight segments. Text is
+/// left out: its strokes are not an object's edges. The object's transform, block contents, frozen
+/// layers, clips and budgets are those of the selection build. Not for drawing or plotting: it
+/// leaves out what those show.
+pub fn build_straight_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity>>(
+    d: &Drawing,
+    ents: I,
+    opts: &Options,
+    frozen: &[String],
+) -> DisplayList {
+    let opts = Options { text: false, linetypes: false, ..opts.clone() };
+    build_entities_with(d, ents, &opts, frozen, true)
+}
+
+fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
+    d: &Drawing,
+    ents: I,
+    opts: &Options,
+    frozen: &[String],
+    straight: bool,
+) -> DisplayList {
     let ents: Vec<&Entity> = ents.into_iter().collect();
     // Only previews holding points need the model extents for relative point sizes.
     let with_view;
@@ -311,10 +399,12 @@ pub fn build_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity>>(d: &Dr
         list: DisplayList::default(),
         opts,
         plotting: false,
+        straight,
         styles: None,
         named: None,
         shared_budget: None,
         transparency: 0,
+        own_transparency: 0,
         points: &points,
         max_points: MAX_DISPLAY_POINTS,
         prims: &prims,
@@ -323,6 +413,7 @@ pub fn build_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity>>(d: &Dr
         max_dashes: MAX_DASH_ELEMENTS,
         loops: &loops,
         fade: fade.as_ref(),
+        ole_keys: Default::default(),
     };
     for e in ents {
         entity(&mut b, &Ctx { selecting: true, ..top_ctx(d, Mat3::IDENTITY, e.handle, frozen, &[]) }, e);

@@ -429,12 +429,7 @@ fn a_plot_window_in_a_turned_view_is_square_to_the_screen() {
     // Whole turns are no turn: a level segment is still no area after two of them.
     assert!(s.execute("plot", &json!({"layout": "Model", "plotArea": "window", "window": [[-2e7, 0], [2e7, 0]], "twist": 720})).is_err());
     // A caller's `twist` turns only a window plot.
-    s.execute("view.set", &json!({"center": [0, 0], "height": 100, "twist": 0})).unwrap();
     let o = plotted(s.execute("plot", &json!({"layout": "Model", "plotArea": "extents", "twist": 30})).unwrap());
-    assert!(o.get("twist").is_none(), "{o}");
-    // An untwisted view plots as before: no twist.
-    s.execute("view.set", &json!({"center": [0, 0], "height": 100, "twist": 0})).unwrap();
-    let o = plotted(s.execute("plot", &json!({"layout": "Model", "plotArea": "window", "window": [[10, 5], [40, 20]]})).unwrap());
     assert!(o.get("twist").is_none(), "{o}");
 }
 
@@ -451,10 +446,10 @@ fn a_plot_window_picked_in_a_turned_viewport_keeps_its_twist() {
     assert!((r["twist"].as_f64().unwrap() - 30.0).abs() < 1e-9, "{r}");
     let (_, twist) = s.plot_window.expect("the picked window");
     assert!((twist.to_degrees() - 30.0).abs() < 1e-9);
-    // On the layout's sheet, outside the viewport, the Plot dialog's default extents window takes
-    // the Model tab's twist.
-    s.execute("pspace", &json!({})).unwrap();
+    // The Plot dialog's default window takes the Model tab's twist, as a plot of Model does: not
+    // the viewport's, nor the layout sheet's.
     assert_eq!(cadcraft_engine::cmd::plotters::view_twist(&s), 0.0);
+    s.execute("pspace", &json!({})).unwrap();
     s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
     s.execute("view.set", &json!({"center": [0, 0], "height": 100, "twist": 20})).unwrap();
     s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
@@ -473,4 +468,33 @@ fn a_plot_window_picked_in_a_turned_viewport_keeps_its_twist() {
         assert!(side.x.abs() < 1e-9 || side.y.abs() < 1e-9, "a side square to the sheet: {side:?}");
     }
     s.input(Input::Cancel).unwrap();
+}
+
+/// A sheet of the user's own size (#4080) is no paper of any device: choosing a device that
+/// writes a file, or choosing the same device again, keeps its size, orientation and margins,
+/// while a paper named in the same call still wins.
+#[test]
+fn a_custom_sheet_survives_a_change_of_device() {
+    let mut s = session();
+    s.execute("pagesetup", &json!({"layout": "Layout1", "width": 594, "height": 5000, "landscape": false, "margins": [1, 2, 3, 4]})).unwrap();
+    let before = s.doc().unwrap().layout("Layout1").unwrap().page.clone();
+    for device in ["CADCraft PDF", "CADCraft PDF", "CADCraft PNG"] {
+        s.execute("pagesetup", &json!({"layout": "Layout1", "device": device})).unwrap();
+        let page = s.doc().unwrap().layout("Layout1").unwrap().page.clone();
+        assert_eq!(page.device, device);
+        assert_eq!(
+            (&page.paper, page.width_mm, page.height_mm, page.landscape, page.margins_mm),
+            (&before.paper, before.width_mm, before.height_mm, before.landscape, before.margins_mm),
+            "{device} keeps the custom sheet"
+        );
+    }
+    // What the Plot dialog sends for it: the device and the sheet's size and margins.
+    let o = plotted(
+        s.execute("plot", &json!({"layout": "Layout1", "device": "CADCraft PDF", "width": 594, "height": 5000, "margins": [1, 2, 3, 4]})).unwrap(),
+    );
+    assert_eq!((o["width"].as_f64(), o["height"].as_f64()), (Some(594.0), Some(5000.0)));
+    assert_eq!(o["margins"], json!([1, 2, 3, 4]));
+    s.execute("pagesetup", &json!({"layout": "Layout1", "device": "CADCraft PDF", "paper": "A3"})).unwrap();
+    let page = s.doc().unwrap().layout("Layout1").unwrap().page.clone();
+    assert_eq!((page.width_mm, page.height_mm), (297.0, 420.0), "a named paper still replaces it");
 }

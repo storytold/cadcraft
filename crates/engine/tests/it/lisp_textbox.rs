@@ -28,6 +28,25 @@ fn textbox(s: &mut Session, elist: &str) -> Option<[f64; 4]> {
     Some([n[0], n[1], n[3], n[4]])
 }
 
+/// `(textbox …)`'s corners as exact LISP reals, without the six-significant-digit
+/// print round trip: scaling relations are checked against the real coordinates,
+/// not their printed rounding.
+fn textbox_exact(s: &mut Session, elist: &str) -> Option<[f64; 4]> {
+    use cadcraft_engine::lisp::value::Value as Lisp;
+    match s.lisp_eval(&format!("(textbox {elist})"), false, true, Vec::new()).unwrap() {
+        Some(Ok(Lisp::Nil)) => None,
+        Some(Ok(v)) => {
+            let pts: Vec<Vec<f64>> =
+                v.iter().map(|p| p.iter().map(|x| x.as_number().unwrap_or_else(|| panic!("{x:?} is not a number"))).collect()).collect();
+            assert_eq!(pts.len(), 2, "{v:?}");
+            let (lo, hi) = (&pts[0], &pts[1]);
+            assert!(lo.len() >= 2 && hi.len() >= 2, "{v:?}");
+            Some([lo[0], lo[1], hi[0], hi[1]])
+        }
+        other => panic!("(textbox {elist}) returned {other:?}"),
+    }
+}
+
 fn width(b: [f64; 4]) -> f64 {
     b[2] - b[0]
 }
@@ -42,12 +61,13 @@ fn textbox_measures_text_as_drawn() {
 
     // Height 40 against the default TEXTSIZE: every edge scales by their ratio.
     let size: f64 = lisp(&mut s, "(getvar \"TEXTSIZE\")").parse().unwrap();
-    let tall = textbox(&mut s, "'((1 . \"AB\") (40 . 40.0))").unwrap();
+    let exact_short = textbox_exact(&mut s, "'((1 . \"AB\"))").expect("a list with only the string");
+    let tall = textbox_exact(&mut s, "'((1 . \"AB\") (40 . 40.0))").unwrap();
     for i in 0..4 {
-        assert!((tall[i] - short[i] * 40.0 / size).abs() <= 1e-6 * 40.0, "{tall:?} {short:?}");
+        assert!((tall[i] - exact_short[i] * 40.0 / size).abs() <= 1e-6 * 40.0, "{tall:?} {exact_short:?}");
     }
-    let wide = textbox(&mut s, "'((1 . \"AB\") (41 . 2.0))").unwrap();
-    assert!((width(wide) - 2.0 * width(short)).abs() <= 1e-9 + 1e-6 * width(short), "{wide:?} {short:?}");
+    let wide = textbox_exact(&mut s, "'((1 . \"AB\") (41 . 2.0))").unwrap();
+    assert!((width(wide) - 2.0 * width(exact_short)).abs() <= 1e-9 + 1e-6 * width(exact_short), "{wide:?} {exact_short:?}");
 
     // The box is the drawn text's: letters that reach below the baseline lower its first corner,
     // which capitals leave at about the insertion point.
