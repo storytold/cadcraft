@@ -19,6 +19,7 @@ mod draw;
 mod dyn_boxes;
 mod grid;
 mod grips;
+mod hover_details;
 mod list;
 mod pick;
 mod press;
@@ -196,9 +197,17 @@ pub struct CanvasState {
     pub build_ms: f64,
     pub draw_ms: f64,
     hover_at: Option<Pos2>,
+    /// The drawing point under the cursor and the view scale when `hover` was picked: a pan under
+    /// a resting pointer (trackpad scroll) moves the point, and a zoom about the pointer keeps the
+    /// point but changes the pick aperture; either repicks.
+    hover_world: Option<(Vec2, f64)>,
     /// The layers frozen in the active viewport when the object and the cycling badge under the
     /// cursor were last worked out ([`cadcraft_engine::DocState::viewport_frozen`]).
     hover_frozen: Vec<String>,
+    /// The drawing (`DocState::uid`) and its revision `hover` was picked in: another drawing made
+    /// active (a keyboard switch) or an edit (undo, a typed MOVE) while the pointer rests repicks,
+    /// so `hover` never names another drawing's object or one that is no longer under it.
+    hover_doc: (u64, u64),
     /// Constraint glyphs for the parametric overlay (cached per drawing revision).
     pub param: crate::parametric::Cache,
     /// The primary-button press being held, when it was acted on (see [`press`]).
@@ -218,6 +227,8 @@ pub struct CanvasState {
     /// Selection cycling's badge shows beside the cursor, and where it was last worked out.
     cycle_badge: bool,
     cycle_badge_at: Option<Pos2>,
+    /// The details card for the object under the cursor (see `hover_details`).
+    hover_details: Option<hover_details::HoverTip>,
     /// Shift+Space stepping the highlight through the objects under the cursor (selection
     /// cycling's temporary override): where it started, the objects, which one is highlighted.
     hover_cycle: Option<(Pos2, Vec<Handle>, usize)>,
@@ -239,6 +250,11 @@ impl CanvasState {
     /// times they have been built.
     pub fn viewport_content(&self) -> Option<(Bounds2, u64)> {
         self.vp.key.and(self.vp.paper_bounds()).map(|b| (b, self.vp.builds))
+    }
+
+    /// The details card for the object under the cursor: its title and (label, value) rows.
+    pub fn hover_details(&self) -> Option<(&str, &[(String, String)])> {
+        self.hover_details.as_ref().map(|t| (t.title.as_str(), t.rows.as_slice()))
     }
 
     /// Open the selection cycling list over `items` at `at`, as a click over them does.
@@ -621,6 +637,7 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
     let ui = &mut *frame.ui;
     let painter = frame.painter;
     let t = frame.tokens;
+    let paper_for_aids = aid_paper(app, paper_rect);
     let rect = frame.rect;
     let full = frame.full;
     let tiles = frame.tiles;
@@ -674,7 +691,15 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
             if app.canvas.cycle_badge && app.canvas.cycle.is_none() {
                 cycle_badge(painter, hp);
             }
+            let now = ui.input(|i| i.time);
+            let world = app.canvas.xf.map(|xf| xf.to_world(hp));
+            hover_details::update(app, now, hp, world);
+            hover_details::draw(app, ui, painter, hp, now);
+        } else {
+            hover_details::clear(app);
         }
+    } else {
+        hover_details::clear(app);
     }
     if inside
         && app.session.settings.dynmode
@@ -682,7 +707,7 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
     {
         // A stretched grip shows its dimensions instead of the pointer boxes; a prompt asking for
         // a distance shows its one field and keeps the prompt and its options.
-        let fields = crate::grip_dyn::draw(app, painter);
+        let fields = crate::grip_dyn::draw(app, painter, AidSurface { model: t.canvas, paper: paper_for_aids });
         if !fields || app.session.current_prompt().is_some_and(|p| p.distance) {
             dynamic_input(app, painter, hp, fields);
         }
@@ -751,6 +776,54 @@ fn unit_circle(xf: &Xf, base: Vec2, r: f64) -> Option<UnitArc> {
         .collect();
     // Wrapped into one turn, so the pattern's seam stays at angle 0 wherever the view lies.
     Some(UnitArc { pts, along: radius * start.rem_euclid(TAU) })
+}
+
+/// The sheet the aids are drawn over: while a comparison is shown it dims the whole view, sheet
+/// and surround alike, so they are then drawn as on a drawing area with no sheet.
+fn aid_paper(app: &CadApp, paper_rect: Option<Rect>) -> Option<Rect> {
+    if compare::shown(app).is_some() { None } else { paper_rect }
+}
+
+/// What the drawing-area aids (grip dimension lines, the unit circle) are drawn over: the model
+/// background, or on a layout tab the sheet with the grey surround around it. No one ink holds
+/// 3:1 on both the white sheet and the surround, so [`AidSurface::paint`] draws the aids once per
+/// region with the ink of the surface that region shows.
+#[derive(Clone, Copy)]
+pub(crate) struct AidSurface {
+    pub model: Color32,
+    pub paper: Option<Rect>,
+}
+
+impl AidSurface {
+    /// `draw` is called with a painter clipped to one region and the (ink, faint ink) pair for it:
+    /// once for the model background, or once for the part of the clip over the sheet and once for
+    /// each of up to four strips of it over the surround.
+    pub fn paint(&self, painter: &egui::Painter, t: &Tokens, mut draw: impl FnMut(&egui::Painter, (Color32, Color32))) {
+        let Some(paper) = self.paper else { return draw(painter, t.aids_over(self.model)) };
+        for (region, on_sheet) in Self::regions(painter.clip_rect(), paper) {
+            let ink = if on_sheet { t.aids_over(t.paper) } else { Tokens::aids_over_sheet_surround() };
+            draw(&painter.with_clip_rect(region), ink);
+        }
+    }
+
+    /// The parts of `clip` over the sheet (`true`) and over the surround (`false`): they do not
+    /// overlap and together cover `clip` exactly. Empty parts are left out.
+    fn regions(clip: Rect, paper: Rect) -> Vec<(Rect, bool)> {
+        let inner = clip.intersect(paper);
+        if inner.width() <= 0.0 || inner.height() <= 0.0 {
+            return vec![(clip, false)];
+        }
+        [
+            (inner, true),
+            (Rect::from_min_max(clip.min, pos2(clip.max.x, inner.min.y)), false),
+            (Rect::from_min_max(pos2(clip.min.x, inner.max.y), clip.max), false),
+            (Rect::from_min_max(pos2(clip.min.x, inner.min.y), pos2(inner.min.x, inner.max.y)), false),
+            (Rect::from_min_max(pos2(inner.max.x, inner.min.y), pos2(clip.max.x, inner.max.y)), false),
+        ]
+        .into_iter()
+        .filter(|(r, _)| r.width() > 0.0 && r.height() > 0.0)
+        .collect()
+    }
 }
 
 /// The dashed unit circle ([`unit_circle`]) as shapes, its dashes running on unbroken round the
@@ -871,8 +944,17 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
         }
         _ => false,
     };
+    // So do which drawing is active and what is in it, which can change while the pointer rests too.
+    let switched = match app.session.state() {
+        Ok(st) if (st.uid, st.revision) != app.canvas.hover_doc => {
+            app.canvas.hover_doc = (st.uid, st.revision);
+            true
+        }
+        _ => false,
+    };
     if inside && selecting && app.session.pending_window.is_none() {
-        if (hover_pos != app.canvas.hover_at || refrozen)
+        let view = raw_world.map(|w| (w, scale));
+        if (hover_pos != app.canvas.hover_at || view != app.canvas.hover_world || refrozen || switched)
             && let (Some(w), Ok(st)) = (raw_world, app.session.state())
         {
             let filter = app.session.settings.previewfilter;
@@ -880,10 +962,12 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
             app.canvas.hover = cadcraft_engine::select::pick_in(&st.doc, &st.edit_space(), st.viewport_frozen(), w, ap)
                 .filter(|h| st.doc.entity(*h).is_none_or(|e| !cadcraft_engine::select::preview_filtered(&st.doc, e, filter)));
             app.canvas.hover_at = hover_pos;
+            app.canvas.hover_world = view;
         }
     } else {
         app.canvas.hover = None;
         app.canvas.hover_at = None;
+        app.canvas.hover_world = None;
     }
     // An Esc while a shortcut is being recorded is the recorder's.
     if app.canvas.cycle.is_some() && !crate::keys::recording(ui.ctx()) && crate::framework::escape_pressed(ui.ctx()) {
@@ -894,6 +978,7 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
     if let Some(c) = &app.canvas.cycle {
         app.canvas.hover = hover_pos.and_then(|hp| c.row_at(hp));
         app.canvas.hover_at = None;
+        app.canvas.hover_world = None;
     }
     shift_space_cycle(app, ui, hover_pos.filter(|_| inside), raw_world);
     if inside && (hover_pos != app.canvas.cycle_badge_at || refrozen) {
@@ -1435,7 +1520,7 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
     }));
     ensure_list(app, &xf_paper, &views, ui.ctx());
     let sheet = app.canvas.list.as_ref().and_then(|l| l.sheet);
-    let surround = Color32::from_rgb(0x50, 0x57, 0x63);
+    let surround = crate::theme::SHEET_SURROUND;
     let (bg, paper_rect) = match sheet {
         Some(sh) => {
             // Paper space: grey surround, the sheet with a shadow, the printable area dashed.
@@ -1564,7 +1649,11 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
     if let Some(p) = app.session.current_prompt()
         && let (Some(base), Some(r)) = (p.base, p.factor_unit)
     {
-        painter.extend(unit_circle_shapes(&xf, painter.clip_rect(), base, r, Stroke::new(1.0, t.text_faint)));
+        let clip = painter.clip_rect();
+        let paper_for_aids = aid_paper(app, paper_rect);
+        AidSurface { model: t.canvas, paper: paper_for_aids }.paint(painter, &t, |p, (_, faint)| {
+            p.extend(unit_circle_shapes(&xf, clip, base, r, Stroke::new(1.0, faint)));
+        });
     }
     // Pending selection window: an implied one, or a typed W, C or BOX after its first corner.
     // Each is drawn to the point its closing click selects with: an implied window to the pointer

@@ -199,7 +199,12 @@ fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBack
     let table = if styled { cadcraft_doc::plot_style_table(d, &page.plot_style_table).map(Arc::new) } else { None };
     // Without a window, a layout plots in sheet coordinates.
     if space.is_paper() && window.is_none() {
-        let ropts = cadcraft_render::Options { transparency, plot_style_table: table, ..cadcraft_render::Options::default() };
+        let ropts = cadcraft_render::Options {
+            transparency,
+            lineweights: o.lineweights.unwrap_or(page.lineweights),
+            plot_style_table: table,
+            ..Default::default()
+        };
         // Plot the layout with the same frame visibility as PDF and PNG.
         let list = cadcraft_render::build_plot(d, space, &ropts);
         return Ok((crate::svg::export_list_with(&list, Some(sheet.bounds()), None, background).into_bytes(), list.undashed));
