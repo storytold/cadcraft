@@ -15,10 +15,81 @@ pub(crate) fn transform_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy:
 /// that makes several copies of the same objects and says it once ([`say_skipped`]).
 pub(crate) fn transform_entities_quiet(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
     refuse_ole_frames(s, hs, m, copy)?;
-    edit_entities(s, hs, copy, |e| {
+    let pairs = clip_pairs(s, hs);
+    edit_entities(s, hs, copy, &pairs, |e| {
         e.kind.transform(m);
         e.common.transform_moves(m);
     })
+}
+
+/// [`transform_entities_quiet`] reusing pairs a caller computed once for a whole
+/// command: discovering partners scans every entity, so a copy loop must not
+/// pay it per copy.
+pub(crate) fn transform_entities_paired(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool, pairs: &[(Handle, Handle)]) -> Result<Vec<Handle>> {
+    refuse_ole_frames(s, hs, m, copy)?;
+    edit_entities(s, hs, copy, pairs, |e| {
+        e.kind.transform(m);
+        e.common.transform_moves(m);
+    })
+}
+
+/// Like [`transform_entities`] but without viewport/boundary coupling: stretch
+/// moves whole objects through here, and a stretch that moves a clipping
+/// boundary whole must not drag its unselected viewport along. (Grip edits go
+/// through the coupled paths, like MOVE.)
+pub(crate) fn transform_entities_uncoupled(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
+    refuse_ole_frames(s, hs, m, copy)?;
+    edit_entities(s, hs, copy, &[], |e| {
+        e.kind.transform(m);
+        e.common.transform_moves(m);
+    })
+}
+
+/// The clipped-viewport pairs (viewport, boundary) touching `hs`: the scan
+/// edit_entities couples by. Only seeds still in the drawing discover
+/// partners (as `coupled_count` counts): an erased boundary's handle must not
+/// drag its live viewport into an edit. A live viewport seed keeps its pair
+/// even when the boundary it names is missing.
+pub(crate) fn clip_pairs(s: &Session, hs: &[Handle]) -> Vec<(Handle, Handle)> {
+    let Ok(d) = s.doc() else { return Vec::new() };
+    let seeds: std::collections::HashSet<Handle> = hs.iter().copied().filter(|h| d.entity(*h).is_some()).collect();
+    d.model
+        .iter()
+        .chain(d.layouts.iter().flat_map(|l| l.entities.iter()))
+        .chain(d.blocks.values().flat_map(|b| b.entities.iter()))
+        .filter_map(|e| {
+            if let EntityKind::Viewport(v) = &e.kind
+                && let Some(clip) = v.clip
+                && (seeds.contains(&e.handle) || seeds.contains(&clip))
+            {
+                Some((e.handle, clip))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// How many objects one coupled copy of `hs` makes: the deduplicated live handles plus
+/// the clipped-viewport partners they carry with them (the expansion `edit_entities`
+/// performs). Array preflight counts with this, so MAXARRAY cannot be exceeded through
+/// an unselected partner.
+pub(crate) fn coupled_count(s: &Session, hs: &[Handle]) -> usize {
+    let Ok(d) = s.doc() else { return hs.len() };
+    let wanted: std::collections::HashSet<Handle> = hs.iter().copied().filter(|h| d.entity(*h).is_some()).collect();
+    let mut seen = wanted.clone();
+    for e in d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())).chain(d.blocks.values().flat_map(|b| b.entities.iter())) {
+        if let EntityKind::Viewport(v) = &e.kind
+            && let Some(clip) = v.clip
+            && (wanted.contains(&e.handle) || wanted.contains(&clip))
+        {
+            seen.insert(e.handle);
+            if d.entity(clip).is_some() {
+                seen.insert(clip);
+            }
+        }
+    }
+    seen.len()
 }
 
 /// MIRROR's default hatch policy retains the fill direction while reflecting its boundary.
@@ -44,7 +115,8 @@ pub(super) fn mirror_kind(k: &mut EntityKind, m: &Mat3) {
 pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
     refuse_ole_frames(s, hs, m, copy)?;
     say_skipped(s, hs);
-    edit_entities(s, hs, copy, |e| mirror_kind(&mut e.kind, m))
+    let pairs = clip_pairs(s, hs);
+    edit_entities(s, hs, copy, &pairs, |e| mirror_kind(&mut e.kind, m))
 }
 
 /// Scale `hs` by `f` about `base` in 3D, as AutoCAD 2024's SCALE does: about the base point's XY,
@@ -53,7 +125,8 @@ pub(crate) fn scale_entities(s: &mut Session, hs: &[Handle], base: Vec3, f: f64,
     let m = Mat3::scale_about(base.xy(), f);
     refuse_ole_frames(s, hs, &m, copy)?;
     say_skipped(s, hs);
-    edit_entities(s, hs, copy, |e| {
+    let pairs = clip_pairs(s, hs);
+    edit_entities(s, hs, copy, &pairs, |e| {
         e.kind.transform(&m);
         e.common.transform_moves(&m);
         e.kind.scale_heights(base.z, f);
@@ -119,7 +192,67 @@ pub(crate) fn at_elevation(s: &Session, p: Vec2) -> Vec3 {
 
 /// Apply `edit` to each of `hs` still in the drawing, or to a copy of each when `copy`; an object
 /// on a locked layer is left alone unless it is copied. The handles edited or made.
-fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, edit: impl Fn(&mut Entity)) -> Result<Vec<Handle>> {
+pub(super) fn edit_entities(
+    s: &mut Session,
+    hs: &[Handle],
+    copy: bool,
+    pairs: &[(Handle, Handle)],
+    edit: impl Fn(&mut Entity),
+) -> Result<Vec<Handle>> {
+    // Each handle once: a repeated target would be edited (or copied) twice, and on a copy
+    // the source-to-copy map could keep only one destination, leaving the other copy
+    // pointing at the original.
+    let mut seen0: std::collections::HashSet<Handle> = std::collections::HashSet::new();
+    let deduped: Vec<Handle> = hs.iter().copied().filter(|h| seen0.insert(*h)).collect();
+    let hs: &[Handle] = &deduped;
+    // A clipped viewport and its boundary transform together (F15): transforming either
+    // carries the other (`pairs`, gathered by the caller before any edit; on a copy, the
+    // copied viewport is repointed at the copied boundary below). Stretch passes no
+    // pairs and keeps unselected partners where they are.
+    let mut expanded: Vec<Handle> = hs.to_vec();
+    {
+        // A partner on a locked layer is not added: an explicit edit of the
+        // unlocked side must not drag a locked partner along.
+        let partner_locked =
+            |p: Handle| -> bool { !copy && s.doc().ok().and_then(|d| d.entity(p).and_then(|e| d.layer(&e.common.layer))).is_some_and(|l| l.locked) };
+        // A seed on a locked layer is skipped below, so its pair is dropped too:
+        // moving only the unlocked partner would misalign the two.
+        let seed_locked =
+            |p: Handle| -> bool { !copy && s.doc().ok().and_then(|d| d.entity(p).and_then(|e| d.layer(&e.common.layer))).is_some_and(|l| l.locked) };
+        let mut seen: std::collections::HashSet<Handle> = expanded.iter().copied().collect();
+        for h in hs {
+            if seed_locked(*h) {
+                continue;
+            }
+            for (vp, clip) in pairs {
+                let partner = if *vp == *h {
+                    Some(*clip)
+                } else if *clip == *h {
+                    Some(*vp)
+                } else {
+                    None
+                };
+                if let Some(p) = partner
+                    && !partner_locked(p)
+                    && seen.insert(p)
+                {
+                    expanded.push(p);
+                }
+            }
+        }
+    }
+    let hs: &[Handle] = &expanded;
+    // Nothing to edit leaves the drawing untouched, so the command records no empty undo step.
+    let any = {
+        let d = s.doc()?;
+        hs.iter().any(|h| {
+            d.space_of(*h).is_some()
+                && d.entity(*h).is_some_and(|e| e.kind.transforms() && (copy || !d.layer(&e.common.layer).is_some_and(|l| l.locked)))
+        })
+    };
+    if !any {
+        return Ok(Vec::new());
+    }
     let d = s.doc_mut()?;
     let mut out = Vec::new();
     let mut copies = Vec::new();
@@ -131,8 +264,9 @@ fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, edit: impl Fn(&mut 
         if copy {
             let Some(e) = d.entity(*h).map(|e| (**e).clone()) else { continue };
             let nh = d.new_handle();
-            let mut ne = Entity { handle: nh, ..e };
+            let mut ne = e;
             edit(&mut ne);
+            ne.handle = nh;
             if let Some(st) = d.space_mut(&sp) {
                 st.push(ne);
                 out.push(nh);
@@ -148,9 +282,51 @@ fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, edit: impl Fn(&mut 
         }
     }
     if copy && !copies.is_empty() {
+        let map: std::collections::HashMap<Handle, Handle> = copies.iter().copied().collect();
+        for (vp, clip) in pairs {
+            if let (Some(&new_vp), Some(&new_clip)) = (map.get(vp), map.get(clip)) {
+                d.modify_entity(new_vp, |e| {
+                    if let EntityKind::Viewport(v) = &mut e.kind {
+                        v.clip = Some(new_clip);
+                    }
+                })?;
+            }
+        }
         crate::cmd::groups::replicate_groups_for_copies(d, &copies);
+        let picked = read_records(&d.foreign, &copies);
+        keep_read_records(d, picked);
     }
     Ok(out)
+}
+
+/// Read-time text records for copies, under the copies' handles ([`read_records`]).
+pub(crate) struct ReadRecords {
+    fits: Vec<(Handle, Vec<(cadcraft_doc::Text, std::sync::Arc<cadcraft_doc::TextStyle>)>)>,
+    tags: Vec<(Handle, String)>,
+}
+
+/// The read-time text records `records` holds (a drawing's own, or those the clipboard took
+/// with the objects) for the originals of `copies` (`(original, copy)`).
+pub(crate) fn read_records(records: &cadcraft_doc::foreign::Foreign, copies: &[(Handle, Handle)]) -> ReadRecords {
+    ReadRecords {
+        fits: copies.iter().filter_map(|(from, to)| records.text_fits.get(from).map(|r| (*to, r.clone()))).collect(),
+        tags: copies.iter().filter_map(|(from, to)| records.text_fit_tags.get(from).map(|t| (*to, t.clone()))).collect(),
+    }
+}
+
+/// Give the copies in `d` their originals' read-time text records, so the writer takes a copied
+/// text from a file as read, and keeps its stored baseline start, until it differs from how its
+/// original was read. Without them a copy was judged by distance alone, and one whose string
+/// grew by a letter kept the stale start (#3729). The records are picked before this call, so
+/// nothing else holds the drawing's own while they are added: COPY with a count comes here once
+/// for each copy, and must not copy all of them each time.
+pub(crate) fn keep_read_records(d: &mut cadcraft_doc::Drawing, picked: ReadRecords) {
+    if picked.fits.is_empty() && picked.tags.is_empty() {
+        return;
+    }
+    let f = std::sync::Arc::make_mut(&mut d.foreign);
+    f.text_fits.extend(picked.fits);
+    f.text_fit_tags.extend(picked.tags);
 }
 
 pub(super) fn erase(s: &mut Session, hs: &[Handle]) -> Result<usize> {
@@ -209,6 +385,20 @@ pub(super) fn run_rotate(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn run_scale(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
     let base = point_req("scale", p, "base")?;
+    if p.get("x").is_some() || p.get("y").is_some() {
+        if p.get("factor").is_some() {
+            return Err(bad("scale", "Use either factor or both X and Y"));
+        }
+        // XY works in the UCS plane, but a Z that is not a number is still a bad base point.
+        if p.get("base").and_then(|b| b.get(2)).is_some_and(|z| z.as_f64().is_none()) {
+            return Err(bad("scale", "`base` Z must be a number"));
+        }
+        let copy = match p.get("copy") {
+            None => false,
+            Some(v) => v.as_bool().ok_or_else(|| bad("scale", "`copy` must be a boolean"))?,
+        };
+        return super::scale_xy::apply(s, &hs, base, f64_req("scale", p, "x")?, f64_req("scale", p, "y")?, copy);
+    }
     let f = f64_req("scale", p, "factor")?;
     if f <= 0.0 {
         return Err(bad("scale", "factor must be positive"));

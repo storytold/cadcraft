@@ -15,7 +15,7 @@ use std::collections::HashMap;
 
 use std::sync::{Arc, Mutex};
 
-use cadcraft_doc::{Entity, Handle, RawTag, Space};
+use cadcraft_doc::{Entity, Handle, RawTag, Space, XrefStatus};
 use cadcraft_geom::Vec2;
 use craft_dxf::Tag;
 
@@ -675,7 +675,7 @@ fn entmod_attrib(ctx: &mut Ctx<'_>, list: &Value, name: RecordName) -> Value {
                     if let cadcraft_doc::EntityKind::Insert(i) = &mut e.kind
                         && let Some(a) = i.attribs.get_mut(slot)
                     {
-                        a.text.value = value.clone();
+                        crate::cmd::blocks::attedit::set_value(&mut a.text, value.clone());
                     }
                 })
                 .is_ok()
@@ -683,7 +683,19 @@ fn entmod_attrib(ctx: &mut Ctx<'_>, list: &Value, name: RecordName) -> Value {
             if ok {
                 ctx.s.touch();
             }
-            if ok { list.clone() } else { Value::Nil }
+            if ok {
+                // Return the record as it now stands (its group 10 may have moved
+                // with the baseline recompute), not the submitted list. Deliberate
+                // divergence from the other entmod paths, which return the argument:
+                // a submitted list here would present a stale group 10 that the
+                // next entget contradicts. (Not checked against AutoCAD.)
+                match ctx.s.doc().ok().and_then(|d| record_list(d, name, owner, slot)) {
+                    Some((fresh, _)) => fresh,
+                    None => Value::Nil,
+                }
+            } else {
+                Value::Nil
+            }
         }
     }
 }
@@ -770,8 +782,9 @@ fn xdata_to_list(xdata: &[RawTag], patterns: &[String]) -> Value {
 }
 
 /// The applications of a list's `-3` group, each with its groups (checked as xdata): `None`
-/// when the list has no `-3`. An application with no groups removes its data in `entmod`.
-fn xdata_from_list(list: &Value) -> Result<Option<Vec<(String, Vec<RawTag>)>>, LispError> {
+/// when the list has no `-3`. An application with no groups removes its data in `entmod`. The
+/// reserved applications (written from the model) are refused unless `allowed` names them.
+fn xdata_from_list(list: &Value, allowed: &[&str]) -> Result<Option<Vec<(String, Vec<RawTag>)>>, LispError> {
     let Some(x) = list.iter().find(|v| v.car().as_number() == Some(-3.0)).map(|v| v.cdr()) else { return Ok(None) };
     // `(-3 . 7)` is not a list of applications: refused, not read as "no applications".
     if !x.is_list() {
@@ -785,7 +798,7 @@ fn xdata_from_list(list: &Value) -> Result<Option<Vec<(String, Vec<RawTag>)>>, L
             other => return Err(LispError::bad_arg("stringp", &other)),
         };
         cadcraft_doc::check_xdata_app_name(&name).map_err(|e| bad(&e.to_string()))?;
-        if cadcraft_doc::is_reserved_xdata_app(&name) {
+        if cadcraft_doc::is_reserved_xdata_app(&name) && !allowed.iter().any(|a| a.eq_ignore_ascii_case(name.trim())) {
             return Err(bad(&format!("xdata application {name} is reserved")));
         }
         // The application's groups must be a proper list too: `("ACME" . 7)` would otherwise
@@ -943,7 +956,7 @@ fn xdata_app_names(d: &cadcraft_doc::Drawing) -> std::collections::BTreeSet<Stri
 type ListedEntity = (String, cadcraft_doc::Common, cadcraft_doc::EntityKind, Option<Vec<(String, Vec<RawTag>)>>);
 fn entity_from_list(ctx: &Ctx<'_>, list: &Value) -> Result<ListedEntity, LispError> {
     let (kind, mut tags) = list_to_groups(list)?;
-    let xdata = xdata_from_list(list)?;
+    let xdata = xdata_from_list(list, &[])?;
     convert_angles(&kind, &mut tags, f64::to_degrees);
     if !tags.iter().any(|t| t.code == 8) {
         let layer = crate::sysvars::get(ctx.s, "CLAYER").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| "0".into());
@@ -980,6 +993,7 @@ pub fn entmake(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     match list_to_groups(list) {
         Ok((k, tags)) if k == "BLOCK" => return Ok(Flow::Value(begin_block(ctx, list, &tags))),
         Ok((k, _)) if k == "ENDBLK" => return Ok(Flow::Value(end_block(ctx))),
+        Ok((k, tags)) if k == "STYLE" => return Ok(Flow::Value(make_style(ctx, list, &tags))),
         _ => {}
     }
     let (_, common, kind, _) = match entity_from_list(ctx, list) {
@@ -1006,6 +1020,124 @@ pub fn entmake(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         }
         Err(_) => Ok(Flow::Value(Value::Nil)),
     }
+}
+
+/// The most text styles `entmake` can leave in a drawing (a runaway loop can't fill memory).
+const MAX_TEXT_STYLES: usize = 100_000;
+
+/// The first `1070` flag of an `AcadAnnotative` run's `AnnotativeData` list after the version, as
+/// the DXF reader reads a style's annotative flag: set when it is not 0.
+fn style_annotative(groups: &[RawTag]) -> bool {
+    let Some(at) = groups.iter().position(|t| t.code == 1000 && t.value.trim().eq_ignore_ascii_case("AnnotativeData")) else { return false };
+    if !groups.get(at + 1).is_some_and(|t| t.code == 1002 && t.value.trim() == "{") {
+        return false;
+    }
+    let mut depth = 0usize;
+    let mut flags = Vec::new();
+    for t in groups.get(at + 2..).unwrap_or(&[]) {
+        match (t.code, t.value.trim()) {
+            (1002, "{") => depth += 1,
+            (1002, "}") if depth == 0 => break,
+            (1002, "}") => depth -= 1,
+            (1070, v) => flags.push(v.parse::<i64>().unwrap_or(0)),
+            _ => {}
+        }
+    }
+    flags.get(1).is_some_and(|f| *f != 0)
+}
+
+/// `entmake` of a STYLE list (2 name, 70 flags, 40 height, 41 width factor, 50 oblique angle in
+/// radians, as in every entity list, 71 generation flags, 3 font file, 4 big font, and a `-3`
+/// group): add a text style to the table. A font file that is empty or missing takes the
+/// typeface of the `ACAD` xdata (how AutoCAD stores a TrueType style), else the default font;
+/// `AcadAnnotative` xdata sets the annotative flag. The dimensions that use the style's name are
+/// redrawn, as with STYLE. nil, with the table unchanged, for:
+/// - a name that is empty, invalid or already in use (any case);
+/// - a missing group 70, and a shape-file record (70 bit 1), which STYLE can't make;
+/// - a number that isn't one, or isn't usable: a height below 0, a width factor that isn't in
+///   (0, 100], an oblique angle beyond ±85°, a value that isn't finite;
+/// - text that isn't text (a number in group 2, 3 or 4);
+/// - a `-3` group that is malformed, or names an application other than `ACAD` and
+///   `AcadAnnotative` (there is nowhere to keep its data);
+/// - a table that already holds `MAX_TEXT_STYLES` styles.
+fn make_style(ctx: &mut Ctx<'_>, list: &Value, tags: &[Tag]) -> Value {
+    let group = |code: i32| tags.iter().find(|t| t.code == code);
+    // A name or a font is text: a number in its group is refused, not read as its digits.
+    let text = |code: i32| match group(code) {
+        None => Some(String::new()),
+        Some(t) => t.str_ref().map(|s| s.trim().to_string()),
+    };
+    let (Some(name), Some(font), Some(big_font)) = (text(2), text(3), text(4)) else { return Value::Nil };
+    if !crate::cmd::blocks::valid_block_name(&name) || group(70).is_none() {
+        return Value::Nil;
+    }
+    let Ok(xdata) = xdata_from_list(list, &["AcadAnnotative"]) else { return Value::Nil };
+    let xdata = xdata.unwrap_or_default();
+    if xdata.iter().any(|(app, _)| !app.trim().eq_ignore_ascii_case("ACAD") && !app.trim().eq_ignore_ascii_case("AcadAnnotative")) {
+        return Value::Nil;
+    }
+    let xdata_app = |app: &str| xdata.iter().find(|(a, _)| a.trim().eq_ignore_ascii_case(app)).map(|(_, g)| g.as_slice());
+    let face = xdata_app("ACAD").and_then(|g| g.iter().find(|t| t.code == 1000)).map(|t| t.value.trim().to_string()).filter(|f| !f.is_empty());
+    let annotative = xdata_app("AcadAnnotative").is_some_and(style_annotative);
+    let font = Some(font).filter(|f| !f.is_empty()).or(face);
+    // A number must be a number: text in a numeric group is refused, not read as zero.
+    let real = |code: i32, default: f64| match group(code).map(|t| &t.value) {
+        None => Some(default),
+        Some(craft_dxf::Value::Real(r)) => Some(*r),
+        Some(craft_dxf::Value::Int(i)) => Some(*i as f64),
+        Some(_) => None,
+    };
+    let integer = |code: i32| match group(code).map(|t| &t.value) {
+        None => Some(0),
+        Some(craft_dxf::Value::Int(i)) => Some(*i),
+        Some(craft_dxf::Value::Real(r)) if r.is_finite() => Some(*r as i64),
+        Some(_) => None,
+    };
+    let (Some(flags), Some(gen_flags), Some(height), Some(width_factor), Some(oblique)) =
+        (integer(70), integer(71), real(40, 0.0), real(41, 1.0), real(50, 0.0))
+    else {
+        return Value::Nil;
+    };
+    // A shape-file record (70 bit 1) can't be made this way; STYLE's oblique limit is ±85°.
+    if flags & 1 != 0 || oblique.abs() > 85f64.to_radians() {
+        return Value::Nil;
+    }
+    let style = cadcraft_doc::TextStyle {
+        font: font.unwrap_or_else(|| cadcraft_doc::TextStyle::default().font),
+        big_font,
+        height,
+        width_factor,
+        oblique,
+        backwards: gen_flags & 2 != 0,
+        upside_down: gen_flags & 4 != 0,
+        vertical: flags & 4 != 0,
+        name,
+        annotative,
+    };
+    if !(style.height.is_finite()
+        && style.height >= 0.0
+        && style.width_factor.is_finite()
+        && style.width_factor > 0.0
+        && style.width_factor <= 100.0
+        && style.oblique.is_finite())
+    {
+        return Value::Nil;
+    }
+    let Ok(d) = ctx.s.doc() else { return Value::Nil };
+    if d.text_style(&style.name).is_some() || d.text_styles.len() >= MAX_TEXT_STYLES {
+        return Value::Nil;
+    }
+    let Ok(d) = ctx.s.doc_mut() else { return Value::Nil };
+    let name = style.name.clone();
+    d.text_styles.push(style);
+    // Dimensions whose text names the new style drop the geometry they were read with: their text
+    // changes with it, as when STYLE makes it.
+    if crate::cmd::props::regen_dims_using_text_style(d, &name).is_err() {
+        d.text_styles.pop();
+        return Value::Nil;
+    }
+    ctx.s.touch();
+    list.clone()
 }
 
 /// `entmake` of a BLOCK list (2 name, 70 flags, 10 base point, 4 description): begin a block
@@ -1722,12 +1854,20 @@ fn table_records(d: &cadcraft_doc::Drawing, table: &str) -> Vec<Value> {
             .blocks
             .values()
             .map(|b| {
+                // Group 70: 4 = external reference, 8 = overlay, 32 = resolved (loaded).
+                let flags = match b.xref_path {
+                    Some(_) => 4 | if b.xref_overlay { 8 } else { 0 } | if b.xref_status == XrefStatus::Loaded { 32 } else { 0 },
+                    None => 0,
+                };
                 let mut items = vec![
                     pair(0, Value::str("BLOCK")),
                     pair(2, Value::str(&b.name)),
-                    pair(70, Value::Int(0)),
+                    pair(70, Value::Int(flags)),
                     Value::list(vec![Value::Int(10), Value::Real(b.base.x), Value::Real(b.base.y), Value::Real(b.base.z)]),
                 ];
+                if let Some(path) = &b.xref_path {
+                    items.push(pair(1, Value::str(path)));
+                }
                 // Its first entity (-2): entnext walks the rest of the definition (#1700).
                 if let Some(first) = b.entities.iter().next() {
                     items.push(pair(-2, Value::Ename(first.handle)));
@@ -1977,7 +2117,10 @@ pub fn trans(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
 /// What `(load name)` reads: a file loaded through APPLOAD (the web), or one on disk, with
 /// `.lsp` added when the name has no extension.
 pub fn load_source(s: &Session, name: &str) -> Option<String> {
-    if let Some(t) = s.lisp_file(name) {
+    // An absolute path names a file first: an APPLOAD entry sharing its base name is only the
+    // fallback when no such file is on disk (a file registered where there is no file system).
+    let absolute = std::path::Path::new(name).is_absolute();
+    if !absolute && let Some(t) = s.lisp_file(name) {
         return Some(t);
     }
     let candidates =
@@ -1988,8 +2131,16 @@ pub fn load_source(s: &Session, name: &str) -> Option<String> {
     // `(load "tools")` (#1927). Without a support folder (the command-line tool, which has no
     // startup files) a relative name is read as given.
     let dir = match s.lisp_support_dir() {
-        Some(d) if !std::path::Path::new(name).is_absolute() => d,
-        _ => return read_module(candidates.iter().map(std::path::PathBuf::from)),
+        Some(d) if !absolute => d,
+        // A path in the support folder (an autoload target, see [`support_file`]) names that file
+        // only: an APPLOAD entry of the same base name from another folder is not it.
+        _ => {
+            let in_support = s
+                .lisp_support_dir()
+                .is_some_and(|d| std::path::Path::new(name).starts_with(std::path::absolute(d).unwrap_or_else(|_| d.to_path_buf())));
+            return read_module(candidates.iter().map(std::path::PathBuf::from))
+                .or_else(|| if absolute && !in_support { s.lisp_file(name) } else { None });
+        }
     };
     // A relative name stays inside the support folder: plain folder and file names only. `..` would
     // climb out of it, and on Windows a rooted name (`\tools`) or a drive-relative one (`C:tools`,
@@ -1999,6 +2150,30 @@ pub fn load_source(s: &Session, name: &str) -> Option<String> {
         return None;
     }
     read_module(candidates.iter().map(|c| dir.join(c)))
+}
+
+/// `name` in the support folder, as an absolute path, when a file it names is there: what an
+/// autoload registration loads, so an APPLOAD entry of the same base name cannot take its place.
+/// The path keeps `name` as given, so loading it tries the candidates in `load_source`'s order
+/// (`name.lsp`, then `name`) and falls back between them as a relative load does. `None` for an
+/// absolute path, no support folder, no such file there, or a folder path that is not valid UTF-8
+/// (the relative name, loaded as before, keeps the native path intact).
+pub fn support_file(s: &Session, name: &str) -> Option<String> {
+    // Plain folder and file names only, as `load_source` takes: `..` would climb out of the folder,
+    // and an absolute or rooted name would replace it.
+    use std::path::Component;
+    if !std::path::Path::new(name).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) {
+        return None;
+    }
+    let dir = s.lisp_support_dir()?;
+    let candidates =
+        if std::path::Path::new(name).extension().is_none() { vec![format!("{name}.lsp"), name.to_string()] } else { vec![name.to_string()] };
+    // Stating a candidate on a network path contacts its host: ask first, as `resolve_name_ignoring_case` does.
+    if !candidates.iter().map(|c| dir.join(c)).any(|p| crate::file_access::check_read(&p).is_ok() && p.is_file()) {
+        return None;
+    }
+    let p = dir.join(name);
+    std::path::absolute(&p).unwrap_or(p).to_str().map(str::to_owned)
 }
 
 /// Read the first candidate that exists, trying each exact name first. A module written on Windows
@@ -2095,6 +2270,27 @@ mod case_lookup_tests {
 #[cfg(test)]
 mod budget_tests {
     use super::*;
+
+    #[test]
+    fn autoload_prefers_the_support_folder_file() {
+        let dir = std::env::temp_dir().join(format!("cadcraft-lisp-support-file-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("lazy.lsp"), "").unwrap();
+        let mut s = Session::new();
+        assert_eq!(support_file(&s, "lazy"), None);
+        s.set_lisp_support_dir(Some(dir.clone()));
+        // The name as given: loading it tries `lazy.lsp`, then `lazy`, as a relative load does.
+        assert_eq!(support_file(&s, "lazy"), Some(dir.join("lazy").to_string_lossy().into_owned()));
+        assert_eq!(load_source(&s, &support_file(&s, "lazy").unwrap()).as_deref(), Some(""));
+        assert_eq!(support_file(&s, "other"), None);
+        assert_eq!(support_file(&s, dir.join("lazy.lsp").to_str().unwrap()), None);
+        // A name climbing out of the folder is refused, even when the file it names exists.
+        let outside = dir.with_extension("lsp");
+        std::fs::write(&outside, "").unwrap();
+        assert_eq!(support_file(&s, &format!("../{}", dir.file_name().unwrap().to_string_lossy())), None);
+        let _ = std::fs::remove_file(&outside);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// One 64 KB string occurring many times is charged by its length each time.
     #[test]

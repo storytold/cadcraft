@@ -55,6 +55,8 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
     let pattern = t.s(2).unwrap_or_else(|| "SOLID".into());
     let solid = t.i(70).unwrap_or(0) == 1;
     let n_loops = t.i(91).unwrap_or(0).clamp(0, 100_000) as usize;
+    // A Derived (4) loop bit is only writable with the hatch's pixel size (group 47).
+    let has_pixel = t.f(47).is_some_and(|size| size.is_finite() && size > 0.0);
     let mut budget = EdgeBudget { left: curves.left.min(MAX_HATCH_CURVE_POINTS), cut: false };
     let start_left = budget.left;
     let mut loops = Vec::new();
@@ -70,19 +72,39 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
         let flags = get(i)?.i64();
         i += 1;
         let outer = flags & 1 != 0;
-        let mut verts = if flags & 2 != 0 { polyline_boundary(tags, &mut i)? } else { edge_boundary(tags, &mut i, &mut budget)? };
+        // Bit 32 marks a loop that isn't closed (ObjectARX `kNotClosed`), such as edges that
+        // don't meet. It encloses nothing; joined into one polygon it would fill whatever lies
+        // between its edges. Its data is still consumed, but its curves are read coarsely from
+        // a spent allowance of their own, so they take nothing from the hatch's or the file's
+        // and don't count as a coarse read.
+        let not_closed = flags & 32 != 0;
+        let mut discarded = EdgeBudget { left: 0, cut: false };
+        let mut verts = if flags & 2 != 0 {
+            polyline_boundary(tags, &mut i)?
+        } else {
+            edge_boundary(tags, &mut i, if not_closed { &mut discarded } else { &mut budget })?
+        };
         if verts.len() > 1 && verts.first().map(|f| f.p).zip(verts.last().map(|l| l.p)).is_some_and(|(a, b)| a.near(b, 1e-9)) {
             verts.pop();
         }
         let sources = boundary_sources(tags, &mut i);
-        loops.push(HatchLoop { vertices: verts, outer, boundary_flags: Some(flags), sources });
+        if not_closed {
+            continue;
+        }
+        // Stored as read (#4061), except Derived (4) cleared when the hatch brought
+        // no pixel size (group 47) with it — AutoCAD rejects the bit without one
+        // (observed, #3664), and the writer clears it too (#3972).
+        let stored = if has_pixel { flags } else { flags & !4 };
+        loops.push(HatchLoop { vertices: verts, outer, boundary_flags: Some(stored), sources });
     }
     curves.left = curves.left.saturating_sub(start_left.saturating_sub(budget.left));
     if budget.cut {
         curves.cut = curves.cut.saturating_add(1);
     }
     let solid = solid || pattern.eq_ignore_ascii_case("SOLID");
-    let (scale, angle) = (t.fd(41, 1.0), t.fd(52, 0.0).to_radians());
+    // Solid fills carry no angle or scale on write (AutoCAD rejects groups 52/41 there), so
+    // hold the defaults at read instead of showing the file's values and flipping on save.
+    let (scale, angle) = if solid { (1.0, 0.0) } else { (t.fd(41, 1.0), t.fd(52, 0.0).to_radians()) };
     // Keep the file's definition lines even for a name the library knows: the library's versions
     // of some patterns (AR-CONC) only approximate AutoCAD's, and drawing them at the file's scale
     // could be hundreds of times denser than the hatch the author saw.
@@ -281,8 +303,13 @@ fn spline_edge(tags: &[Tag], index: &mut usize, vertices: &mut Vec<PolyVertex>, 
             *index += 1;
         }
     }
+    // Fit points are counted by a 97 only when 11-groups follow it (DXF 2010+).
+    // Before that the first 97 after the control points is the boundary-source
+    // count read by [`boundary_sources`]: consuming it here would lose the
+    // loop's sources (and with them, through the DWG bridge, its associativity).
     let mut fit = Vec::new();
-    if get(*index).is_some_and(|tag| tag.code == 97) {
+    let is_fit_count = get(*index).is_some_and(|tag| tag.code == 97) && matches!(get(*index + 1).map(|tag| tag.code), Some(11) | Some(97));
+    if is_fit_count {
         let count = get(*index).map(Tag::i64).unwrap_or(0).clamp(0, 100_000) as usize;
         *index += 1;
         while fit.len() < count && get(*index).is_some_and(|tag| tag.code == 11) {

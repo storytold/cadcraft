@@ -42,7 +42,8 @@ title/header suppression.
 
 | DWG version | Code | AutoCAD 2027 | CADCraft read | CADCraft write | Tested how |
 |---|---|---|---|---|---|
-| R1.0–R2.6, R9, R10, R11/R12 | MC0.0–AC1009 | read | **no** (`is_dwg`, now `craft_dwg::is_dwg` in craft-libs and not re-read on 2026-12-04, accepted only `AC10xx` magic; acadrust doesn't target pre-R13) | no | — |
+| R11/R12 | AC1009 | read | **yes** (#4313): `craft_dwg::is_dwg` accepts the magic and acadrust 0.6.9's legacy dispatch (`AC1009`/`AD1009`) reads it with no version gate | no | synthetic read (`r12_ac1009_dwg_reads`, #4313) |
+| R1.0–R2.6, R9, R10 | MC0.0–AC1006 | read | **no** outside `AC1009`: `is_dwg` needs an `AC10` magic (rejects `MC0.0`); acadrust's dispatch also names `AC1006` (R10) but nothing proves it, and refuses `AC1002`/`AC1004` | no | — |
 | R13 | AC1012 | read | acadrust claims support; untested | no | none |
 | R14 | AC1014 | read, write | acadrust claims support; untested | **no** | none |
 | 2000–2002 | AC1015 | read, write | yes via bridge | yes, when asked for (no true colours, transparency or table styles: the format has none) | synthetic round trips (`dwg_at_every_version_reads_back`, `dwg_roundtrip_keeps_non_ascii_text`) |
