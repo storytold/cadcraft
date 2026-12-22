@@ -741,6 +741,21 @@ fn unknown_entity_keeps_an_applications_own_102_group() {
     }
 }
 
+#[test]
+fn unknown_entity_ends_a_102_group_at_a_named_closer() {
+    let widget = "0 ACME_WIDGET\n5 30\n";
+    let entities = ENTITIES.replace(widget, &format!("{widget}102 {{ACME_DATA\n300 payload\n102 ACME_DATA}}\n"));
+    assert_ne!(entities, ENTITIES, "fixture edit");
+    let (_, a, b) = saves(&dxf(&[HEADER, TABLES, BLOCKS, &entities, OBJECTS].concat()));
+    for o in [&a, &b] {
+        let model = entity_by_text(o, "ACME_WIDGET", "widget-in-model");
+        assert!(model.iter().any(|t| t.code == 102 && t.str() == "ACME_DATA}"), "the closer is kept");
+        // The tags after the group are the entity's own again, not copied beside the written ones.
+        assert_eq!(model.iter().filter(|t| t.code == 330).count(), 1, "one owner");
+        assert_eq!(model.iter().filter(|t| t.code == 8).count(), 1, "one layer");
+    }
+}
+
 /// The reactors and extension dictionary groups are recognised in any case, so their handles are
 /// kept and written again under the usual names.
 #[test]
