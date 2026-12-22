@@ -200,10 +200,11 @@ impl LineRun {
         (len > EPS && len.is_finite()).then_some(LineRun { from, along, len })
     }
 
-    /// The moved end when the line is `len` long.
-    pub(crate) fn end_at(self, len: f64) -> Vec3 {
+    /// The moved end when the line is `len` long, `None` when it is out of range.
+    pub(crate) fn end_at(self, len: f64) -> Option<Vec3> {
         let part = |v: f64| v / self.len * len;
-        self.from + Vec3::new(part(self.along.x), part(self.along.y), part(self.along.z))
+        let end = self.from + Vec3::new(part(self.along.x), part(self.along.y), part(self.along.z));
+        end.is_finite().then_some(end)
     }
 
     /// The length that puts the end above or below `q`'s foot on the line seen from above. `None`

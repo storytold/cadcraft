@@ -496,7 +496,7 @@ pub fn grip_action(kind: &EntityKind, index: usize, action: GripAction, to: Opti
             if !(new_len > EPS && new_len.is_finite()) {
                 return None;
             }
-            *(if index == 0 { &mut l.a } else { &mut l.b }) = run.end_at(new_len);
+            *(if index == 0 { &mut l.a } else { &mut l.b }) = run.end_at(new_len)?;
         }
         (EntityKind::Arc(a), GripAction::Lengthen) => {
             let c = a.center.xy();

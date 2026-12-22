@@ -18,10 +18,11 @@ pub(crate) enum LenMode {
     To(Vec2),
 }
 
-/// Current length (and included angle for arcs) of a curve. A line's is its 3D length.
+/// Current length (and included angle for arcs) of a curve. A line's is its 3D length, `None`
+/// when that is out of range.
 fn measure_len(k: &EntityKind) -> Option<(f64, Option<f64>)> {
     match k {
-        EntityKind::Line(l) => Some(((l.b - l.a).len(), None)),
+        EntityKind::Line(l) => Some(((l.b - l.a).len(), None)).filter(|(len, _)| len.is_finite()),
         EntityKind::Arc(a) => {
             let g = Arc::new(a.center.xy(), a.radius, a.start, a.end);
             Some((g.len(), Some(g.sweep())))
@@ -50,7 +51,7 @@ pub(crate) fn lengthen_kind(k: &EntityKind, pick: Option<Vec2>, mode: LenMode) -
             if !(nl > 1e-12 && nl.is_finite()) {
                 return Err(too_short());
             }
-            let ne = run.end_at(nl);
+            let ne = run.end_at(nl).ok_or_else(|| other("The new end is out of range."))?;
             let mut out = l.clone();
             if at_b {
                 out.b = ne;

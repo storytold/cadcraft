@@ -376,7 +376,18 @@ fn lengthen_refuses_a_line_too_long_to_measure() {
         let e = s.execute("lengthen", &json!({"handle": l, "total": 10})).unwrap_err().to_string();
         assert!(e.contains("out of range"), "{e}");
         assert_eq!(kind(&s, &l), before);
+        assert!(s.execute("lengthen", &json!({"handle": l})).is_err(), "no length to report");
     }
+}
+
+#[test]
+fn lengthen_refuses_a_new_end_out_of_range() {
+    // Refused where it is worked out: left to the check when a command ends, it would also take
+    // back the edits made before it in the same LENGTHEN.
+    let (a, b) = (cadcraft_geom::Vec3::new(1.0, 2.0, 1e308), cadcraft_geom::Vec3::new(1.0, 2.0, 1.1e308));
+    let k = EntityKind::Line(cadcraft_doc::Line { a, b });
+    assert!(super::lengthen::lengthen_kind(&k, None, super::lengthen::LenMode::Total(1e308)).is_err());
+    assert!(super::lengthen::lengthen_kind(&k, None, super::lengthen::LenMode::Total(1e307)).is_ok());
 }
 
 #[test]
