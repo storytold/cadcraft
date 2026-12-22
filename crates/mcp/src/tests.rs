@@ -561,3 +561,79 @@ fn headless_output_survives_the_history_trim() {
     fill(&mut h);
     assert_eq!(ys(&mut h, "cmdline.key", json!({"key": "enter"})), 20);
 }
+
+/// Install the real file formats for a headless test (the app installs them; a unit test must).
+fn install_io() {
+    cadcraft_engine::cmd::file::set_io(cadcraft_engine::cmd::file::IoHooks {
+        read: |b, n| cadcraft_io::read(b, n).map_err(|e| e.to_string()),
+        write: |d, n| cadcraft_io::write(d, n).map_err(|e| e.to_string()),
+        plot: None,
+    });
+    cadcraft_engine::cmd::file::set_write_as(|d, n, o| {
+        cadcraft_io::write_with(d, n, &cadcraft_io::SaveOptions { version: o.version, binary: o.binary }).map_err(|e| e.to_string())
+    });
+}
+
+/// #4583: a headless session holds no drawing locks itself, so opening or saving a file another
+/// app holds a fresh lock on warns who has it open.
+#[test]
+fn open_and_save_warn_about_another_apps_lock() {
+    install_io();
+    let dir = std::env::temp_dir().join(format!("cc-mcp-lock-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Locked.dxf");
+    std::fs::write(&file, cadcraft_io::write(&cadcraft_engine::doc::Drawing::new_metric(), "x.dxf").unwrap()).unwrap();
+    let path = file.to_string_lossy().to_string();
+    let mut s = Server::new(Box::new(Headless::default()));
+
+    // No lock: no warning.
+    let r = tool(&mut s, "open", json!({"path": path}));
+    assert!(r["warnings"].as_array().unwrap().is_empty(), "{r}");
+
+    // A fresh lock by another instance.
+    let lock = dir.join(".Locked.dxf.cadcraft-lock");
+    let opened = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    std::fs::write(&lock, serde_json::to_vec(&json!({"user": "anna", "host": "WS1", "instance": "9-other", "opened": opened})).unwrap()).unwrap();
+    let r = tool(&mut s, "open", json!({"path": path}));
+    let w = r["warnings"].as_array().unwrap();
+    assert!(w.iter().any(|x| x.as_str().unwrap().contains("open in CADCraft by anna on WS1")), "{r}");
+    // Saving over it warns too.
+    let r = tool(&mut s, "save", json!({"path": path}));
+    let w = r["warnings"].as_array().unwrap();
+    assert!(w.iter().any(|x| x.as_str().unwrap().contains("open in CADCraft by anna")), "{r}");
+    // The execute route warns too: the check lives in the engine, on every save route.
+    let r = tool(&mut s, "execute", json!({"command": "saveas", "params": {"path": path}}));
+    let w = r["warnings"].as_array().unwrap();
+    assert!(w.iter().any(|x| x.as_str().unwrap().contains("open in CADCraft by anna")), "{r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #4579: the save tool takes the Save As options with a path, advertises them, and refuses them
+/// without a path instead of silently saving in the drawing's own version.
+#[test]
+fn save_takes_a_version_with_a_path() {
+    install_io();
+    let dir = std::env::temp_dir().join(format!("cc-mcp-savever-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("V.dxf");
+    std::fs::write(&file, cadcraft_io::write(&cadcraft_engine::doc::Drawing::new_metric(), "x.dxf").unwrap()).unwrap();
+    let mut s = Server::new(Box::new(Headless::default()));
+    let tools = call(&mut s, 1, "tools/list", json!({}));
+    let save = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "save").unwrap();
+    assert!(save["inputSchema"]["properties"].get("version").is_some(), "{save}");
+    tool(&mut s, "open", json!({"path": file.to_string_lossy()}));
+    let out = dir.join("V2000.dxf");
+    let r = tool(&mut s, "save", json!({"path": out.to_string_lossy(), "version": 2000}));
+    assert_eq!(r["version"], "2000", "{r}");
+    let bytes = std::fs::read_to_string(&out).unwrap();
+    assert!(bytes.contains("AC1015"), "R2000 DXF: {}", &bytes[..bytes.len().min(200)]);
+    // Without a path the Save As options are refused, not silently dropped.
+    let r = call(&mut s, 7, "tools/call", json!({"name": "save", "arguments": {"version": 2000}}));
+    assert_eq!(r["error"]["code"], -32602, "{r}");
+    // A null path counts as no path.
+    let r = call(&mut s, 8, "tools/call", json!({"name": "save", "arguments": {"path": null, "version": 2000}}));
+    assert_eq!(r["error"]["code"], -32602, "{r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

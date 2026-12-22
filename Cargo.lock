@@ -924,6 +924,7 @@ name = "cadcraft-mcp"
 version = "0.22.1"
 dependencies = [
  "cadcraft-engine",
+ "cadcraft-io",
  "cadcraft-render",
  "clap",
  "craft-automation",

@@ -408,14 +408,14 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("open", "Open...", run_open)
             .menu(&["File", "Open..."])
             .key("Cmd+O")
-            .params("{path} | {data: base64, name} → {index, entities?, warnings: what reading left out, view_refused: too large to fit in a view}")
+            .params("{path} | {data: base64, name} → {index, entities?, warnings: what reading left out and a path already open as another index, view_refused: too large to fit in a view}")
             .enabled(always)
             .noundo(),
         CommandSpec::new("whohas", "Who Has", run_whohas)
             .params("{path?: a drawing file (default: the current drawing's)} → {path, holder: {user, host, instance, opened} | null}")
             .enabled(always)
             .noundo(),
-        CommandSpec::new("close", "Close", run_close).menu(&["File", "Close"]).key("Cmd+W").params("{index?}").noundo(),
+        CommandSpec::new("close", "Close", run_close).menu(&["File", "Close"]).key("Cmd+W").params("{index?} → {closed: the drawing's saved name (or its title when never saved), discarded: whether unsaved changes were lost}").noundo(),
         CommandSpec::new("closeall", "Close All", run_closeall).menu(&["File", "Close All"]).enabled(always).noundo(),
         CommandSpec::new("qsave", "Save", run_qsave_reporting).menu(&["File", "Save"]).key("Cmd+S").alias(&["save"]).params("{path?, overwrite?: bool}").noundo(),
         CommandSpec::new("saveas", "Save As...", run_saveas_reporting)
@@ -426,6 +426,10 @@ pub fn specs() -> Vec<CommandSpec> {
             )
             .noundo(),
         CommandSpec::new("document.switch", "Switch Drawing", run_switch).params("{index}").enabled(always).noundo(),
+        CommandSpec::new("document.list", "List Drawings", run_document_list)
+            .params("{} → {documents: [{index, path, title, modified, current}]: every open drawing}")
+            .enabled(always)
+            .noundo(),
         CommandSpec::new("document.next", "Next Drawing", |s, _| run_cycle(s, true))
             .menu(&["Window", "Next Drawing"])
             .key(if cfg!(target_os = "macos") { "Ctrl+Tab" } else { "Cmd+Tab" })
@@ -724,6 +728,38 @@ fn opened(s: &Session, i: usize, entities: bool) -> Value {
     }
 }
 
+/// The index of a drawing this session already has open from `path`: the same text or the same
+/// file once resolved, case-sensitive where the platform is (#4588).
+#[cfg(not(target_arch = "wasm32"))]
+fn already_open(s: &Session, path: &str) -> Option<usize> {
+    s.docs.iter().position(|st| st.path.as_deref().is_some_and(|p| same_file(p, path)))
+}
+
+/// The warning that another instance holds `path` open (#4583), before a save overwrites it or
+/// an open adds a copy. A session that knows its own instance (the window) skips its own lock;
+/// a headless session holds none, so any fresh lock is another app's. The lock sidecar is read
+/// only where the automation roots allow it.
+#[cfg(not(target_arch = "wasm32"))]
+fn lock_note(s: &Session, path: &str) -> Option<String> {
+    if !is_drawing_file(path) {
+        return None;
+    }
+    let lock = crate::drawlock::lock_path(std::path::Path::new(path));
+    if crate::file_access::check_read(&lock.to_string_lossy()).is_err() {
+        return None;
+    }
+    let h = crate::drawlock::holder(std::path::Path::new(path))?;
+    if s.lock_instance.as_deref() == Some(h.instance.as_str()) {
+        return None;
+    }
+    Some(format!("{path} is open in CADCraft by {}. Saving it here can overwrite their changes (or theirs yours).", h.describe()))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn lock_note(_s: &Session, _path: &str) -> Option<String> {
+    None
+}
+
 /// Open a drawing from bounded regular-file bytes or base64 data and resolve its external references.
 fn run_open(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(_path) = str_param(p, "path") {
@@ -732,11 +768,23 @@ fn run_open(s: &mut Session, p: &Value) -> Result<Value> {
         #[cfg(not(target_arch = "wasm32"))]
         {
             crate::file_access::check_read(path).map_err(|e| bad("open", e))?;
+            // #4588: a path this session already has open opens a second copy; name the index
+            // that holds the first, so a later edit or save can't go to the wrong one unnoticed.
+            let already = already_open(s, path);
             let bytes =
                 crate::capped_read::read_capped(std::path::Path::new(path), MAX_DRAWING_BYTES).map_err(|e| bad("open", format!("{path}: {e}")))?;
             let i = open_bytes(s, &bytes, path, Some(path.to_string()))?;
             load_referenced(s, i);
-            return Ok(opened(s, i, true));
+            let mut r = opened(s, i, true);
+            if let Some(note) = lock_note(s, path)
+                && let Some(w) = r["warnings"].as_array_mut()
+            {
+                w.push(json!(note));
+            }
+            if let (Some(j), Some(w)) = (already, r["warnings"].as_array_mut()) {
+                w.push(json!(format!("{path} is already open as index {j}; this is a second copy")));
+            }
+            return Ok(r);
         }
         #[cfg(target_arch = "wasm32")]
         return Err(bad("open", "paths are not available on the web; pass `data`"));
@@ -779,12 +827,15 @@ fn run_whohas(s: &mut Session, p: &Value) -> Result<Value> {
     }
 }
 
-/// `close [index]`: cancel the running command, remove the drawing (default: active), keep the active index valid, and bump the document epoch; an unknown index is an error.
+/// `close [index]`: cancel the running command, remove the drawing (default: active), keep the active index valid, and bump the document epoch; an unknown index is an error. Says which file went and whether unsaved changes were lost with it (#4588).
 fn run_close(s: &mut Session, p: &Value) -> Result<Value> {
     let i = p.get("index").and_then(Value::as_u64).map(|i| i as usize).unwrap_or(s.active);
     if i >= s.docs.len() {
         return Err(bad("close", "no such drawing"));
     }
+    let st = &s.docs[i];
+    let closed = st.path.clone().unwrap_or_else(|| st.title.clone());
+    let discarded = st.is_dirty();
     s.cancel();
     s.docs.remove(i);
     s.lisp_forget_closed();
@@ -798,7 +849,15 @@ fn run_close(s: &mut Session, p: &Value) -> Result<Value> {
         s.active = s.docs.len().saturating_sub(1);
     }
     s.bump_doc_epoch();
-    ok()
+    Ok(json!({ "closed": closed, "discarded": discarded }))
+}
+
+/// `document.list`: every open drawing with its index, path, title, unsaved changes and which is
+/// current, so an agent can tell its copies apart (#4588).
+fn run_document_list(s: &mut Session, _p: &Value) -> Result<Value> {
+    Ok(json!({ "documents": s.docs.iter().enumerate().map(|(i, st)| json!({
+        "index": i, "path": st.path, "title": st.title, "modified": st.is_dirty(), "current": i == s.active
+    })).collect::<Vec<_>>() }))
 }
 
 /// `closeall`: cancel the running command, remove every drawing, reset the active index to 0 and bump the document epoch.
@@ -905,6 +964,9 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
         return Err(bad(cmd, "A block reference is being edited in place: finish with REFCLOSE (Save or Discard) before saving."));
     }
     check_disk(s, cmd, path, overwrite)?;
+    // #4583: another app holds this file open — say so before overwriting it. Every save route
+    // (SAVEAS, QSAVE, save) comes through here.
+    let lock = lock_note(s, path);
     // A saved drawing carries the folder's plot style tables its layouts use.
     if is_drawing_file(path) {
         let st = s.state_mut()?;
@@ -913,12 +975,15 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
             *st.drawing_arc_mut() = d;
         }
     }
-    let (bytes, notes) = if is_drawing_file(path) {
+    let (bytes, mut notes) = if is_drawing_file(path) {
         let d = drawing_to_save(s)?;
         write_bytes(&d, cmd, path, opts)?
     } else {
         write_bytes(s.doc()?, cmd, path, opts)?
     };
+    if let Some(note) = lock {
+        notes.push(note);
+    }
     let n = commit_save(s, path, &bytes, store)?;
     if is_drawing_file(path) {
         let st = s.state_mut()?;

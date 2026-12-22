@@ -111,6 +111,10 @@ pub enum Origin {
 pub struct Session {
     pub docs: Vec<DocState>,
     pub active: usize,
+    /// The drawing-lock instance this session writes its locks with (the window's autosaver);
+    /// `None` for a headless session, which holds no locks. The open/save lock warning skips
+    /// this instance's own lock (#4583).
+    pub lock_instance: Option<String>,
     /// Monotonic count of changes to the open drawings and the active one. A screenshot queued
     /// across a switch is rejected even when a later switch returns to the same drawing.
     pub doc_epoch: u64,
@@ -263,6 +267,7 @@ impl Session {
         Session {
             docs: Vec::new(),
             active: 0,
+            lock_instance: None,
             doc_epoch: 0,
             refedit_instances: 0,
             settings: Settings::default(),

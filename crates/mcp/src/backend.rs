@@ -575,7 +575,7 @@ const HEADLESS_METHODS: &[(&str, &str, &str)] = &[
     ("drawing.inspect", "{entities?, limit?}", "Drawing summary and entities with handles and geometry."),
     ("ui.render", "{path?, width?, height?, fit?, window?, background?, plot_style?}", "Render the drawing; replies pngBase64."),
     ("app.open", "{path}", "Open a drawing."),
-    ("app.save", "{path?}", "Save the drawing (Save As with a path)."),
+    ("app.save", "{path?, version?, binary?, portableFonts?, overwrite?}", "Save the drawing (Save As with a path, in the version asked)."),
     ("control.methods", "", "This list."),
     ("ping", "", "Replies \"pong\"."),
 ];
@@ -724,7 +724,13 @@ impl Headless {
                 s.execute("open", &json!({ "path": path })).map_err(|e| e.to_string())
             }
             "app.save" => {
-                let id = if p.get("path").is_some() { "saveas" } else { "qsave" };
+                // Save As options need somewhere to save to (#4579); a null path counts as none.
+                // The fresh-lock warning comes from the engine, on every save route.
+                let path = str_p("path");
+                if path.is_none() && ["version", "binary", "portableFonts"].iter().any(|k| p.get(k).is_some_and(|v| !v.is_null())) {
+                    return Err("`version`, `binary` and `portableFonts` need a `path` (Save As); without a path the drawing saves as it is".into());
+                }
+                let id = if path.is_some() { "saveas" } else { "qsave" };
                 s.execute(id, p).map_err(|e| e.to_string())
             }
             "ui.screenshot" => Err("no UI in headless mode; use render".into()),

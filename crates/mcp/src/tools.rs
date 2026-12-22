@@ -36,7 +36,8 @@ pub fn tool_definitions(has_ui: bool) -> Value {
         json!({"name": "new_drawing", "description": "Create a new drawing (imperial by default, or metric).",
             "inputSchema": {"type": "object", "properties": {"metric": {"type": "boolean"}}}}),
         json!({"name": "open", "description": "Open a DXF or DWG file.", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}),
-        json!({"name": "save", "description": "Save the drawing (DXF or DWG by extension). A .svg, .png or .pdf path exports instead: the drawing keeps its name and unsaved changes.", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}}}),
+        json!({"name": "save", "description": "Save the drawing (DXF or DWG by extension). With a path, saves there (Save As) and takes version (2000, 2004, 2007, 2010, 2013 or 2018), binary and portableFonts as saveas does, returning its result (version, bytes, nonPortableFonts, notSaved). A .svg, .png or .pdf path exports instead: the drawing keeps its name and unsaved changes. Without a path, saves the drawing as it is; to save in another version give a path, or use execute saveas.",
+            "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "version": {"type": ["integer", "string"], "enum": [2000, 2004, 2007, 2010, 2013, 2018, "2000", "2004", "2007", "2010", "2013", "2018"]}, "binary": {"type": "boolean"}, "portableFonts": {"type": "boolean"}, "overwrite": {"type": "boolean"}}}}),
         json!({"name": "cancel", "description": "Press Escape: cancel the running command (or clear the selection).", "inputSchema": {"type": "object", "properties": {}}}),
         craft_control::agents::folders_tool(),
     ];
@@ -136,6 +137,7 @@ pub fn call_tool(b: &mut dyn Backend, name: &str, args: &Value) -> Result<Value,
         "find_text" => b.call("engine.execute", json!({"command": "texts", "params": a})),
         "new_drawing" => b.call("engine.execute", json!({"command": "new", "params": a})),
         "open" => b.call("app.open", a),
+        // app.save itself refuses Save As options without a string path (#4579), on every route.
         "save" => b.call("app.save", a),
         "cancel" => b.call("cmdline.key", json!({"key": "escape"})),
         craft_control::agents::FOLDERS_TOOL => b.agent_folders(),
