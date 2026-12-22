@@ -782,8 +782,9 @@ fn xdata_to_list(xdata: &[RawTag], patterns: &[String]) -> Value {
 }
 
 /// The applications of a list's `-3` group, each with its groups (checked as xdata): `None`
-/// when the list has no `-3`. An application with no groups removes its data in `entmod`.
-fn xdata_from_list(list: &Value) -> Result<Option<Vec<(String, Vec<RawTag>)>>, LispError> {
+/// when the list has no `-3`. An application with no groups removes its data in `entmod`. The
+/// reserved applications (written from the model) are refused unless `allowed` names them.
+fn xdata_from_list(list: &Value, allowed: &[&str]) -> Result<Option<Vec<(String, Vec<RawTag>)>>, LispError> {
     let Some(x) = list.iter().find(|v| v.car().as_number() == Some(-3.0)).map(|v| v.cdr()) else { return Ok(None) };
     // `(-3 . 7)` is not a list of applications: refused, not read as "no applications".
     if !x.is_list() {
@@ -797,7 +798,7 @@ fn xdata_from_list(list: &Value) -> Result<Option<Vec<(String, Vec<RawTag>)>>, L
             other => return Err(LispError::bad_arg("stringp", &other)),
         };
         cadcraft_doc::check_xdata_app_name(&name).map_err(|e| bad(&e.to_string()))?;
-        if cadcraft_doc::is_reserved_xdata_app(&name) {
+        if cadcraft_doc::is_reserved_xdata_app(&name) && !allowed.iter().any(|a| a.eq_ignore_ascii_case(name.trim())) {
             return Err(bad(&format!("xdata application {name} is reserved")));
         }
         // The application's groups must be a proper list too: `("ACME" . 7)` would otherwise
@@ -955,7 +956,7 @@ fn xdata_app_names(d: &cadcraft_doc::Drawing) -> std::collections::BTreeSet<Stri
 type ListedEntity = (String, cadcraft_doc::Common, cadcraft_doc::EntityKind, Option<Vec<(String, Vec<RawTag>)>>);
 fn entity_from_list(ctx: &Ctx<'_>, list: &Value) -> Result<ListedEntity, LispError> {
     let (kind, mut tags) = list_to_groups(list)?;
-    let xdata = xdata_from_list(list)?;
+    let xdata = xdata_from_list(list, &[])?;
     convert_angles(&kind, &mut tags, f64::to_degrees);
     if !tags.iter().any(|t| t.code == 8) {
         let layer = crate::sysvars::get(ctx.s, "CLAYER").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| "0".into());
@@ -992,6 +993,7 @@ pub fn entmake(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     match list_to_groups(list) {
         Ok((k, tags)) if k == "BLOCK" => return Ok(Flow::Value(begin_block(ctx, list, &tags))),
         Ok((k, _)) if k == "ENDBLK" => return Ok(Flow::Value(end_block(ctx))),
+        Ok((k, tags)) if k == "STYLE" => return Ok(Flow::Value(make_style(ctx, list, &tags))),
         _ => {}
     }
     let (_, common, kind, _) = match entity_from_list(ctx, list) {
@@ -1018,6 +1020,124 @@ pub fn entmake(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         }
         Err(_) => Ok(Flow::Value(Value::Nil)),
     }
+}
+
+/// The most text styles `entmake` can leave in a drawing (a runaway loop can't fill memory).
+const MAX_TEXT_STYLES: usize = 100_000;
+
+/// The first `1070` flag of an `AcadAnnotative` run's `AnnotativeData` list after the version, as
+/// the DXF reader reads a style's annotative flag: set when it is not 0.
+fn style_annotative(groups: &[RawTag]) -> bool {
+    let Some(at) = groups.iter().position(|t| t.code == 1000 && t.value.trim().eq_ignore_ascii_case("AnnotativeData")) else { return false };
+    if !groups.get(at + 1).is_some_and(|t| t.code == 1002 && t.value.trim() == "{") {
+        return false;
+    }
+    let mut depth = 0usize;
+    let mut flags = Vec::new();
+    for t in groups.get(at + 2..).unwrap_or(&[]) {
+        match (t.code, t.value.trim()) {
+            (1002, "{") => depth += 1,
+            (1002, "}") if depth == 0 => break,
+            (1002, "}") => depth -= 1,
+            (1070, v) => flags.push(v.parse::<i64>().unwrap_or(0)),
+            _ => {}
+        }
+    }
+    flags.get(1).is_some_and(|f| *f != 0)
+}
+
+/// `entmake` of a STYLE list (2 name, 70 flags, 40 height, 41 width factor, 50 oblique angle in
+/// radians, as in every entity list, 71 generation flags, 3 font file, 4 big font, and a `-3`
+/// group): add a text style to the table. A font file that is empty or missing takes the
+/// typeface of the `ACAD` xdata (how AutoCAD stores a TrueType style), else the default font;
+/// `AcadAnnotative` xdata sets the annotative flag. The dimensions that use the style's name are
+/// redrawn, as with STYLE. nil, with the table unchanged, for:
+/// - a name that is empty, invalid or already in use (any case);
+/// - a missing group 70, and a shape-file record (70 bit 1), which STYLE can't make;
+/// - a number that isn't one, or isn't usable: a height below 0, a width factor that isn't in
+///   (0, 100], an oblique angle beyond ±85°, a value that isn't finite;
+/// - text that isn't text (a number in group 2, 3 or 4);
+/// - a `-3` group that is malformed, or names an application other than `ACAD` and
+///   `AcadAnnotative` (there is nowhere to keep its data);
+/// - a table that already holds `MAX_TEXT_STYLES` styles.
+fn make_style(ctx: &mut Ctx<'_>, list: &Value, tags: &[Tag]) -> Value {
+    let group = |code: i32| tags.iter().find(|t| t.code == code);
+    // A name or a font is text: a number in its group is refused, not read as its digits.
+    let text = |code: i32| match group(code) {
+        None => Some(String::new()),
+        Some(t) => t.str_ref().map(|s| s.trim().to_string()),
+    };
+    let (Some(name), Some(font), Some(big_font)) = (text(2), text(3), text(4)) else { return Value::Nil };
+    if !crate::cmd::blocks::valid_block_name(&name) || group(70).is_none() {
+        return Value::Nil;
+    }
+    let Ok(xdata) = xdata_from_list(list, &["AcadAnnotative"]) else { return Value::Nil };
+    let xdata = xdata.unwrap_or_default();
+    if xdata.iter().any(|(app, _)| !app.trim().eq_ignore_ascii_case("ACAD") && !app.trim().eq_ignore_ascii_case("AcadAnnotative")) {
+        return Value::Nil;
+    }
+    let xdata_app = |app: &str| xdata.iter().find(|(a, _)| a.trim().eq_ignore_ascii_case(app)).map(|(_, g)| g.as_slice());
+    let face = xdata_app("ACAD").and_then(|g| g.iter().find(|t| t.code == 1000)).map(|t| t.value.trim().to_string()).filter(|f| !f.is_empty());
+    let annotative = xdata_app("AcadAnnotative").is_some_and(style_annotative);
+    let font = Some(font).filter(|f| !f.is_empty()).or(face);
+    // A number must be a number: text in a numeric group is refused, not read as zero.
+    let real = |code: i32, default: f64| match group(code).map(|t| &t.value) {
+        None => Some(default),
+        Some(craft_dxf::Value::Real(r)) => Some(*r),
+        Some(craft_dxf::Value::Int(i)) => Some(*i as f64),
+        Some(_) => None,
+    };
+    let integer = |code: i32| match group(code).map(|t| &t.value) {
+        None => Some(0),
+        Some(craft_dxf::Value::Int(i)) => Some(*i),
+        Some(craft_dxf::Value::Real(r)) if r.is_finite() => Some(*r as i64),
+        Some(_) => None,
+    };
+    let (Some(flags), Some(gen_flags), Some(height), Some(width_factor), Some(oblique)) =
+        (integer(70), integer(71), real(40, 0.0), real(41, 1.0), real(50, 0.0))
+    else {
+        return Value::Nil;
+    };
+    // A shape-file record (70 bit 1) can't be made this way; STYLE's oblique limit is ±85°.
+    if flags & 1 != 0 || oblique.abs() > 85f64.to_radians() {
+        return Value::Nil;
+    }
+    let style = cadcraft_doc::TextStyle {
+        font: font.unwrap_or_else(|| cadcraft_doc::TextStyle::default().font),
+        big_font,
+        height,
+        width_factor,
+        oblique,
+        backwards: gen_flags & 2 != 0,
+        upside_down: gen_flags & 4 != 0,
+        vertical: flags & 4 != 0,
+        name,
+        annotative,
+    };
+    if !(style.height.is_finite()
+        && style.height >= 0.0
+        && style.width_factor.is_finite()
+        && style.width_factor > 0.0
+        && style.width_factor <= 100.0
+        && style.oblique.is_finite())
+    {
+        return Value::Nil;
+    }
+    let Ok(d) = ctx.s.doc() else { return Value::Nil };
+    if d.text_style(&style.name).is_some() || d.text_styles.len() >= MAX_TEXT_STYLES {
+        return Value::Nil;
+    }
+    let Ok(d) = ctx.s.doc_mut() else { return Value::Nil };
+    let name = style.name.clone();
+    d.text_styles.push(style);
+    // Dimensions whose text names the new style drop the geometry they were read with: their text
+    // changes with it, as when STYLE makes it.
+    if crate::cmd::props::regen_dims_using_text_style(d, &name).is_err() {
+        d.text_styles.pop();
+        return Value::Nil;
+    }
+    ctx.s.touch();
+    list.clone()
 }
 
 /// `entmake` of a BLOCK list (2 name, 70 flags, 10 base point, 4 description): begin a block

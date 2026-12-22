@@ -51,6 +51,8 @@ pub(super) struct SelectThen {
     ref_from: Option<Vec2>,
     /// SCALE Reference: the reference length, once known.
     ref_len: Option<f64>,
+    xy: bool,
+    x_factor: Option<f64>,
     copy_mode: bool,
     /// COPY: one copy and done (COPYMODE 1, until the Multiple option), else copies until Exit.
     copy_single: bool,
@@ -84,6 +86,8 @@ impl SelectThen {
             ref_points: false,
             ref_from: None,
             ref_len: None,
+            xy: false,
+            x_factor: None,
             copy_mode: false,
             copy_single: false,
             copies: Vec::new(),
@@ -126,6 +130,9 @@ impl SelectThen {
 
     /// The preview with the cursor at `c` and the base point at `base`.
     fn preview_from(&self, s: &Session, base: Vec2, c: Vec2) -> Vec<EntityKind> {
+        if self.xy {
+            return Vec::new();
+        }
         let (m, rubber_from) = match self.op {
             Op::Move | Op::Copy => (Mat3::translate(c - base), base),
             Op::Rotate => (Mat3::rotate_about(base, base.angle_to(c)), base),
@@ -163,6 +170,9 @@ impl SelectThen {
     }
     /// The drag with the cursor at `c` and the base point at `base`.
     fn drag_from(&self, s: &Session, base: Vec2, c: Vec2) -> Option<crate::prompt::Drag> {
+        if self.xy {
+            return None;
+        }
         let (matrix, rubber_from) = match self.op {
             Op::Move | Op::Copy => (Mat3::translate(c - base), base),
             Op::Rotate => (Mat3::rotate_about(base, base.angle_to(c)), base),
@@ -693,6 +703,9 @@ impl Interactive for SelectThen {
             return Prompt::new(msg, Accept::POINT).kw(&["cLose"]);
         }
         let k = self.pts.len();
+        if self.xy {
+            return Prompt::new(if self.x_factor.is_none() { "Enter X scale factor" } else { "Enter Y scale factor" }, Accept::NUMBER);
+        }
         let base = self.pts.first().copied();
         if self.op == Op::Scale && self.reference {
             return self.scale_reference_prompt();
@@ -716,7 +729,7 @@ impl Interactive for SelectThen {
                     .base_opt(base)
             }
             (Op::Scale, _) => Prompt::new("Specify scale factor", Accept::POINT_OR_NUMBER)
-                .kw(&["Copy", "Reference", "reLative"])
+                .kw(&["Copy", "Reference", "reLative", "Xy"])
                 .default(format!("{:.4}", s.last_used.scale_factor))
                 .base_opt(base)
                 .factor(self.extents_size())
@@ -769,7 +782,22 @@ impl Interactive for SelectThen {
         if self.op == Op::Rotate && self.reference {
             return self.rotate_reference(s, i);
         }
+        if self.xy {
+            let Input::Text(t) = i else { return Err(EngineError::Other("Requires a positive number.".into())) };
+            let v = super::scale_xy::factor(number(&t).unwrap_or_default())?;
+            if let Some(x) = self.x_factor {
+                super::scale_xy::apply(s, &self.objs, self.pts[0], x, v, self.copy_mode)?;
+                s.set_selection(Vec::new());
+                return Ok(Step::Done);
+            }
+            self.x_factor = Some(v);
+            return Ok(Step::Continue);
+        }
         match (self.op, k, i) {
+            (Op::Scale, 1, Input::Keyword(kw)) if kw.eq_ignore_ascii_case("xy") => {
+                self.xy = true;
+                Ok(Step::Continue)
+            }
             (_, _, Input::Keyword(kw)) if kw == "Copy" => {
                 self.copy_mode = true;
                 if self.op == Op::Scale {
@@ -874,7 +902,7 @@ impl Interactive for SelectThen {
     /// factor the preview is drawn at. Where a pick would be refused there is none, and the preview
     /// is drawn at [`scale_preview_factor`]'s fallback.
     fn live_factor(&self, _s: &Session, c: Vec2) -> Option<f64> {
-        if self.op != Op::Scale || self.reference || !self.sel.done || self.pts.len() != 1 {
+        if self.op != Op::Scale || self.xy || self.reference || !self.sel.done || self.pts.len() != 1 {
             return None;
         }
         positive_length(Some(self.drag_factor(self.pts[0], c)))
