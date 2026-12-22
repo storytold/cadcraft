@@ -316,3 +316,43 @@ fn within_the_tolerance_does_not_chain() {
     let d = s.doc().unwrap();
     assert!(d.entity(first).is_none() && d.entity(third).is_some() && d.entity(followed).is_some());
 }
+
+/// Data another program keeps on an object (its extension dictionary) is compared too: deleting the
+/// only copy of a record would lose it, whichever of the lines comes first (#4425).
+#[test]
+fn lines_with_different_data_of_their_own_are_both_kept() {
+    use cadcraft_engine::doc::RawTag;
+    use cadcraft_engine::doc::foreign::{ForeignExtra, ForeignObject};
+    let raw = |code: i32, value: String| RawTag { code, value };
+    // The lines left of two, the second `end` long, carrying `notes`.
+    let left = |notes: [Option<&str>; 2], end: f64| {
+        let mut s = Session::new();
+        let lines = [line(&mut s, [0.0, 0.0], [10.0, 0.0]), line(&mut s, [0.0, 0.0], [end, 0.0])];
+        let f = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().foreign);
+        for (i, (h, note)) in lines.into_iter().zip(notes).enumerate() {
+            let Some(note) = note else { continue };
+            let (dict, record) = (Handle(0x9000 + 2 * i as u64), Handle(0x9001 + 2 * i as u64));
+            f.objects.push(ForeignObject {
+                handle: dict,
+                kind: "DICTIONARY".into(),
+                tags: vec![raw(5, dict.hex()), raw(330, h.hex()), raw(3, "NOTE".into()), raw(360, record.hex())],
+            });
+            f.objects.push(ForeignObject {
+                handle: record,
+                kind: "XRECORD".into(),
+                tags: vec![raw(5, record.hex()), raw(330, dict.hex()), raw(1, note.into())],
+            });
+            f.entities.insert(h, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
+        }
+        ok(&mut s, json!({}));
+        count(&s)
+    };
+    // Coincident, then one lying on the other.
+    for end in [10.0, 6.0] {
+        assert_eq!(left([None, Some("A")], end), 2);
+        assert_eq!(left([Some("A"), None], end), 2);
+        assert_eq!(left([Some("A"), Some("B")], end), 2);
+        assert_eq!(left([Some("A"), Some("A")], end), 1, "each has its own copy of the same data");
+        assert_eq!(left([None, None], end), 1);
+    }
+}
