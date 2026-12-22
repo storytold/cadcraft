@@ -966,6 +966,14 @@ pub fn activate(app: &mut CadApp, id: &str) {
         }
         return;
     }
+    // Likewise a storey above or below: without one, the command waiting for input goes on.
+    if matches!(id, "storey.up" | "storey.down")
+        && let Some(why) = crate::storeys::no_step(app, id == "storey.up")
+    {
+        app.session.echo(why);
+        app.set_status(why);
+        return;
+    }
     app.cmd.buffer.clear();
     app.start(id);
 }

@@ -425,9 +425,12 @@ fn run_template(s: &mut Session, p: &Value) -> Result<Value> {
     if storeys(s)?.active() {
         return Err(bad(CMD, "the drawing has storeys already"));
     }
-    if !s.doc_mut()?.apply_storey_template(&t) {
+    // On a copy: a setup without a usable name changes nothing (no undo step, and Redo stays).
+    let mut d = s.doc()?.clone();
+    if !d.apply_storey_template(&t) {
         return Err(bad(CMD, "the setup has no usable storey names"));
     }
+    *s.doc_mut()? = d;
     s.set_selection(Vec::new());
     Ok(json!({ "storeys": storeys(s)?.list.len() }))
 }
@@ -610,7 +613,10 @@ fn import_into(s: &mut Session, file: &str, name: &str, ghost: bool, before: &Dr
     // The file's model space comes through a block of a name no drawing uses (a file named like one
     // of this drawing's blocks must not redefine it), removed again afterwards. Blocks of the file
     // that this drawing has too come along renamed (see `define_foreign`).
-    let (block, src) = super::blocks::insert_file::define_foreign(s, file)?;
+    let (block, src, cleared) = super::blocks::insert_file::define_foreign(s, file)?;
+    if src.model.is_empty() {
+        return Err(bad("storey.import", format!("{file}: model space is empty (what the file shows may be in its layouts only)")));
+    }
     let host = s.state()?.path.clone();
     let d = s.doc_mut()?;
     let plan: Vec<Arc<Entity>> = d.block(&block).map(|b| b.entities.iter().cloned().collect()).unwrap_or_default();
@@ -621,8 +627,12 @@ fn import_into(s: &mut Session, file: &str, name: &str, ghost: bool, before: &Dr
     // the file's order, with links by the file's handles.
     let copies: Vec<(Handle, Handle)> = src.model.iter().map(|e| (e.handle, d.new_handle())).collect();
     let map: std::collections::HashMap<Handle, Handle> = copies.iter().copied().collect();
+    let mut kept: Vec<(Handle, Handle)> = Vec::new();
     for ((e, was), (_, h)) in plan.iter().zip(src.model.iter()).zip(&copies) {
         let mut e = (**e).clone();
+        if d.foreign.entities.contains_key(&e.handle) {
+            kept.push((e.handle, *h));
+        }
         e.handle = *h;
         e.common.set_storey(Some(id));
         if let (cadcraft_doc::EntityKind::Dimension(dm), cadcraft_doc::EntityKind::Dimension(old)) = (&mut e.kind, &was.kind) {
@@ -632,8 +642,12 @@ fn import_into(s: &mut Session, file: &str, name: &str, ghost: bool, before: &Dr
         d.model.push(e);
     }
     super::modify::keep_read_records(d, super::modify::read_records(&src.foreign, &copies));
+    move_extras(d, &kept);
     // What the plan refers to, as OPEN loads it. A file that can't be loaded is told, not fatal.
     let mut notes = src.read_notes.clone();
+    if cleared > 0 {
+        notes.push(format!("{}.", super::exchange::cleared_note(cleared).trim_start_matches("; ")));
+    }
     if src.storeys.list.len() > 1 {
         notes.push(format!("The file has {} storeys of its own; all their objects are on `{name}` now.", src.storeys.list.len()));
     }
@@ -645,9 +659,33 @@ fn import_into(s: &mut Session, file: &str, name: &str, ghost: bool, before: &Dr
     }
     d.fix_ghost();
     s.set_selection(Vec::new());
-    let mut r = json!({ "storey": name, "objects": plan.len(), "ghost": ghost });
+    let mut r = json!({ "storey": name, "objects": plan.len(), "ghost": ghost, "clearedReferences": cleared });
     super::file::report_notes(s, &mut r, notes);
     Ok(r)
+}
+
+/// What is kept for the objects `from` (an attribute definition's field, in its extension dictionary)
+/// goes to the objects `to` that take their place.
+fn move_extras(d: &mut Drawing, moved: &[(Handle, Handle)]) {
+    if moved.is_empty() {
+        return;
+    }
+    let f = Arc::make_mut(&mut d.foreign);
+    // Each dictionary's owner: its group 330.
+    let mut owners = std::collections::HashMap::new();
+    for (from, to) in moved {
+        let Some(x) = f.entities.remove(from) else { continue };
+        if let Some(root) = x.xdict {
+            owners.insert(root, (*from, *to));
+        }
+        f.entities.insert(*to, x);
+    }
+    for o in &mut f.objects {
+        let Some((from, to)) = owners.get(&o.handle) else { continue };
+        for t in o.tags.iter_mut().filter(|t| t.code == 330 && Handle::parse_hex(t.value.trim()) == Some(*from)) {
+            t.value = to.hex();
+        }
+    }
 }
 
 /// Set the ghost storey (`None`: off), remembering the one turned off.
@@ -844,7 +882,7 @@ fn run_move(s: &mut Session, p: &Value) -> Result<Value> {
     let current = d.storeys.current;
     let linked: Vec<Handle> =
         d.model.iter().filter(|e| has_links(e) && (hs.contains(&e.handle) || d.storey_of(e) == Some(current))).map(|e| e.handle).collect();
-    cut_links(d, &linked);
+    let unlinked = cut_links(d, &linked);
     *s.doc_mut()? = moved;
     s.set_selection(Vec::new());
     let mut r = json!({ "moved": hs.len() });
@@ -855,6 +893,9 @@ fn run_move(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if cut > 0 {
         said.push(format!("{cut} constraint(s) between storeys removed."));
+    }
+    if unlinked > 0 {
+        said.push(format!("{unlinked} dimension(s) or hatch(es) no longer follow objects now on another storey."));
     }
     if !said.is_empty() {
         r["message"] = json!(said.join(" "));

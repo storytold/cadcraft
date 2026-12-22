@@ -107,8 +107,9 @@ fn read_file(_path: &str) -> Result<Vec<u8>> {
 /// block of the file whose name this drawing already uses comes along under a name of its own
 /// (`DOOR$IMPORT1`): another office's DOOR neither replaces this drawing's nor is drawn with it.
 /// Its images and xrefs are looked for beside the file, not beside this drawing. Returns the
-/// block, of a name neither drawing uses, and the file's drawing.
-pub(crate) fn define_foreign(s: &mut Session, path: &str) -> Result<(String, Drawing)> {
+/// block, of a name neither drawing uses, the file's drawing, and how many links of the copied
+/// blocks' extension dictionaries were removed (the caller says so: the block is gone by then).
+pub(crate) fn define_foreign(s: &mut Session, path: &str) -> Result<(String, Drawing, usize)> {
     let mut src = read_drawing(path)?;
     let d = s.doc()?;
     let name = (1..=10_000u32)
@@ -118,8 +119,8 @@ pub(crate) fn define_foreign(s: &mut Session, path: &str) -> Result<(String, Dra
     rename_taken_blocks(d, &mut src);
     crate::cmd::image::anchor_paths(&mut src, path);
     super::xref::anchor_paths(&mut src, path);
-    let (block, _) = define_from(s, &src, &name, false, None)?;
-    Ok((block, src))
+    let (block, cleared) = define_quietly(s, &src, &name, false, None)?;
+    Ok((block, src, cleared))
 }
 
 /// Rename `src`'s named blocks that `d` has too, and every reference to them in `src`.
@@ -203,6 +204,15 @@ fn rename_taken_blocks(d: &Drawing, src: &mut Drawing) {
 /// links in the copied blocks' extension dictionaries were removed (also told on the command
 /// line), which a command's result reports as `clearedReferences`.
 pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_needed: bool, picked: Option<&str>) -> Result<(String, usize)> {
+    let (name, cleared) = define_quietly(s, src, name, only_needed, picked)?;
+    if cleared > 0 {
+        s.echo(format!("Block \"{name}\" defined{}.", crate::cmd::exchange::cleared_note(cleared)));
+    }
+    Ok((name, cleared))
+}
+
+/// [`define_from`] without its message about removed links.
+fn define_quietly(s: &mut Session, src: &Drawing, name: &str, only_needed: bool, picked: Option<&str>) -> Result<(String, usize)> {
     if !valid_block_name(name) {
         return Err(bad("insert", format!("\"{name}\" is not a valid block name")));
     }
@@ -310,9 +320,6 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
     }
     let cleared = crate::cmd::merge::adopt_record_xdicts(&mut d, src, &copied, &others);
     *s.doc_mut()? = d;
-    if cleared > 0 {
-        s.echo(format!("Block \"{name}\" defined{}.", crate::cmd::exchange::cleared_note(cleared)));
-    }
     Ok((name, cleared))
 }
 

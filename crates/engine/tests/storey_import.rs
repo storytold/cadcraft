@@ -14,6 +14,17 @@ fn read(bytes: &[u8], _name: &str) -> Result<Drawing, String> {
     if text.trim() == "plain" {
         return Ok(plain_plan());
     }
+    if text.trim() == "layout only" {
+        return Ok(Drawing::new_metric());
+    }
+    if text.trim() == "field" {
+        return Ok(field_plan());
+    }
+    if text.trim() == "other storey" {
+        let mut d = plain_plan();
+        d.model.modify(Handle(0x100), |e| e.common.set_storey(Some(2)));
+        return Ok(d);
+    }
     let (x, y) = text.trim().split_once(',').ok_or("bad test file")?;
     let (x, y): (f64, f64) = (x.parse().map_err(|_| "x")?, y.parse().map_err(|_| "y")?);
     let mut d = Drawing::new_metric();
@@ -257,4 +268,58 @@ fn a_failed_import_keeps_the_selection() {
     assert!(s.execute("storey.import", &json!({ "file": file("not a plan") })).is_err());
     assert_eq!(s.selection(), [own]);
     assert!(!s.doc().unwrap().storeys.active());
+}
+
+/// An attribute definition with a field: its extension dictionary 0x60 owns the field 0x61.
+fn field_plan() -> Drawing {
+    use cadcraft_engine::doc::RawTag;
+    use cadcraft_engine::doc::foreign::{ForeignExtra, ForeignObject};
+    let tag = |code: i32, value: &str| RawTag { code, value: value.into() };
+    let mut d = Drawing::new_metric();
+    let mut s = Session::new();
+    s.execute("attdef", &json!({ "tag": "NUMBER", "at": [0, 0], "height": 2, "default": "A-1" })).unwrap();
+    let made = s.doc().unwrap().model.iter().next().unwrap();
+    let mut e = (**made).clone();
+    e.handle = Handle(0x50);
+    d.model.push(e);
+    let f = std::sync::Arc::make_mut(&mut d.foreign);
+    f.entities.insert(Handle(0x50), ForeignExtra { xdict: Some(Handle(0x60)), ..Default::default() });
+    let object = |handle: u64, kind: &str, tags| ForeignObject { handle: Handle(handle), kind: kind.into(), tags };
+    f.objects.push(object(0x60, "DICTIONARY", vec![tag(5, "60"), tag(330, "50"), tag(3, "ACAD_FIELD"), tag(360, "61")]));
+    f.objects.push(object(0x61, "FIELD", vec![tag(5, "61"), tag(330, "60"), tag(1, "_text")]));
+    d
+}
+
+#[test]
+fn an_imported_attribute_definition_keeps_its_field() {
+    set_io(IoHooks { read, write: |_, _| Err("no writer in this test".into()), plot: None });
+    let mut s = Session::new();
+    s.execute("storey.import", &json!({ "file": file("field") })).unwrap();
+    let d = s.doc().unwrap();
+    let def = d.model.iter().find(|e| matches!(e.kind, EntityKind::AttDef(_))).unwrap();
+    let root = d.foreign.entities.get(&def.handle).and_then(|x| x.xdict).expect("its extension dictionary");
+    assert_eq!(d.foreign.tree(root).len(), 2, "with the field");
+    let owner = d.foreign.objects.iter().find(|o| o.handle == root).and_then(|o| o.tags.iter().find(|t| t.code == 330)).unwrap();
+    assert_eq!(owner.value, def.handle.hex());
+}
+
+#[test]
+fn a_file_with_an_empty_model_space_is_refused() {
+    set_io(IoHooks { read, write: |_, _| Err("no writer in this test".into()), plot: None });
+    let mut s = Session::new();
+    let e = s.execute("storey.import", &json!({ "file": file("layout only") })).unwrap_err().to_string();
+    assert!(e.contains("model space is empty"), "{e}");
+    assert!(!s.doc().unwrap().storeys.active(), "the drawing is as it was");
+}
+
+#[test]
+fn imported_objects_are_selected_whatever_storey_their_file_had_them_on() {
+    set_io(IoHooks { read, write: |_, _| Err("no writer in this test".into()), plot: None });
+    let mut s = Session::new();
+    for name in ["Below", "Above"] {
+        s.execute("storey.new", &json!({ "name": name })).unwrap();
+    }
+    s.execute("storey.down", &json!({})).unwrap();
+    let r = s.execute("import", &json!({ "path": file("other storey") })).unwrap();
+    assert_eq!(Some(s.selection().len()), r["handles"].as_array().map(Vec::len), "{r}");
 }

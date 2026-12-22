@@ -264,3 +264,16 @@ fn typed_layout_saveas_asks_for_the_layout_and_the_template_file() {
     assert!(s.execute("layout.saveas", &json!({})).is_err());
     assert!(s.execute("layout.saveas", &json!({ "name": "Nope", "path": dir.path_str("nope.dwt") })).is_err());
 }
+
+/// Storeys are of model space, which a layout template leaves behind.
+#[test]
+fn layout_saveas_leaves_the_storeys_behind() {
+    hooks();
+    let mut s = Session::new();
+    let dir = TempDir::new("templates");
+    s.execute("storey.new", &json!({ "name": "Ground" })).unwrap();
+    s.execute("layout.new", &json!({ "name": "Plain" })).unwrap();
+    s.execute("layout.saveas", &json!({ "name": "Plain", "path": dir.path_str("no-storeys.dwt") })).unwrap();
+    assert!(!written("no-storeys.dwt").storeys.active());
+    assert!(s.doc().unwrap().storeys.active(), "the drawing keeps them");
+}

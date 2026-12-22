@@ -94,6 +94,7 @@ fn a_damaged_storeys_record_is_ignored_or_repaired() {
     let broken = text.replace("\"version\":1", "\"version\":9");
     let r = cadcraft_io::read_dxf(broken.as_bytes()).unwrap();
     assert!(!r.storeys.active());
+    assert!(r.read_notes.iter().any(|n| n.contains("storeys could not be read")), "and that is said: {:?}", r.read_notes);
     let d0 = r.model.iter().next().unwrap();
     assert_eq!(r.storey_view(d0), StoreyView::Current, "without storeys every object shows");
     // A current storey that doesn't exist: the bottom one.

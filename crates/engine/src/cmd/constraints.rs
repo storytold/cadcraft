@@ -202,8 +202,14 @@ fn object_size(kind: &EntityKind) -> f64 {
     .abs()
 }
 
+/// Refuses an object of another storey: the solver would move it, or be held up by it.
+fn on_current_storey(d: &Drawing, h: Handle) -> std::result::Result<(), String> {
+    if super::storey::editable(d, h) { Ok(()) } else { Err(format!("object {} is on another storey than the current one", h.hex())) }
+}
+
 fn resolve(d: &Drawing, h: Handle, hint: Hint, want: Want, aperture: f64) -> std::result::Result<GeomRef, String> {
     let e = d.entity(h).ok_or_else(|| format!("no such object {}", h.hex()))?;
+    on_current_storey(d, h)?;
     if !cs::supported(&e.kind) {
         return Err(format!("{} objects cannot be constrained", e.kind.type_name()));
     }
@@ -313,6 +319,8 @@ fn build_refs(s: &Session, kind: K, picks: &[(Handle, Hint)]) -> std::result::Re
     if kind == K::Coincident
         && let [(a, Hint::None), (b, Hint::None)] = picks
     {
+        on_current_storey(d, *a)?;
+        on_current_storey(d, *b)?;
         return closest_points(d, *a, *b).map(|(x, y)| vec![x, y]).ok_or_else(|| "Select two points".into());
     }
     let ap = aperture(s);

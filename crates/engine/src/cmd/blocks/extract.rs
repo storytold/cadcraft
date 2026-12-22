@@ -38,7 +38,7 @@ fn charge(used: &mut usize, add: usize, limit: usize) -> Result<()> {
     Ok(())
 }
 
-const PARAMS: &str = "{blocks?: \"A*,B\" (block names, wildcards, default *), tags?: attribute tags to include (wildcards, default *), handles? (default: the block references in model space and every layout), combine?: bool (default true: identical rows once, with a Count column; false: one row per reference with handle, layer, position and rotation), file?: path (.csv; .txt is tab-separated), at?: [x,y] (insert a table there), title?: table title} → {columns, rows, file?, table?}";
+const PARAMS: &str = "{blocks?: \"A*,B\" (block names, wildcards, default *), tags?: attribute tags to include (wildcards, default *), handles? (default: the block references in model space, on its current storey when it has storeys, and every layout), combine?: bool (default true: identical rows once, with a Count column; false: one row per reference with handle, layer, position and rotation), file?: path (.csv; .txt is tab-separated), at?: [x,y] (insert a table there), title?: table title} → {columns, rows, file?, table?}";
 
 pub(super) fn dataextraction_spec() -> CommandSpec {
     CommandSpec::new("dataextraction", "Data Extraction...", run)
@@ -185,13 +185,14 @@ fn selected_tags(ents: &[std::sync::Arc<cadcraft_doc::Entity>], d: &Drawing, o: 
     selected
 }
 
-/// The block references to extract from: `handles` when given, else model space and the layouts.
+/// The block references to extract from: `handles` when given, else model space (the current
+/// storey; ATTOUT takes every storey, as ATTIN reads them all back) and the layouts.
 fn found(s: &Session, p: &Value, o: &Options) -> Result<Vec<Found>> {
     let d = s.doc()?;
     let ents: Vec<std::sync::Arc<cadcraft_doc::Entity>> = if p.get("handles").is_some() || p.get("handle").is_some() {
         targets(s, p)?.iter().filter_map(|h| d.entity(*h).cloned()).collect()
     } else {
-        d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())).cloned().collect()
+        d.model.iter().filter(|e| o.tab || d.on_current_storey(e)).chain(d.layouts.iter().flat_map(|l| l.entities.iter())).cloned().collect()
     };
     let selected = selected_tags(&ents, d, o);
     let mut out = Vec::new();

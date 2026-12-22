@@ -86,6 +86,8 @@ fn to_host(to_world: &Mat3, e: &Entity, h: Handle) -> Entity {
     let mut c = e.clone();
     c.handle = h;
     c.kind.transform(to_world);
+    // On the current storey, whatever storey it was on when the block was made of it.
+    c.common.set_storey(None);
     c
 }
 
@@ -363,7 +365,7 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
             .model
             .iter()
             .chain(d.layouts.iter().flat_map(|l| l.entities.iter()))
-            .find(|e| matches!(&e.kind, EntityKind::Insert(i) if i.block.eq_ignore_ascii_case(n)))
+            .find(|e| d.on_current_storey(e) && matches!(&e.kind, EntityKind::Insert(i) if i.block.eq_ignore_ascii_case(n)))
             .map(|e| e.handle),
         None => targets(s, p)?.into_iter().find(|h| d.entity(*h).is_some_and(|e| matches!(e.kind, EntityKind::Insert(_)))),
     };
@@ -527,6 +529,10 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
         if d.entity(*h).is_none() {
             return Err(bad("refset", format!("no object {}", h.hex())));
         }
+    }
+    // The working set goes into the block and leaves the drawing: no object of another storey does.
+    if let Some(h) = add.iter().find(|h| !crate::cmd::storey::editable(d, **h)) {
+        return Err(bad("refset", format!("object {} is on another storey than the current one", h.hex())));
     }
     if let Some(h) = remove.iter().find(|h| !r.is_working(**h)) {
         return Err(bad("refset", format!("object {} is not in the working set", h.hex())));

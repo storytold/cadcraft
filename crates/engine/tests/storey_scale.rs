@@ -15,7 +15,7 @@ const OBJECTS: usize = 100_000;
 fn drawing(storeys: bool) -> Session {
     let mut s = Session::new();
     if storeys {
-        for n in ["UG", "EG", "OG1", "OG2"] {
+        for n in ["Basement", "Ground", "Floor 1", "Floor 2"] {
             s.execute("storey.new", &json!({ "name": n })).unwrap();
         }
     }
@@ -31,7 +31,7 @@ fn drawing(storeys: bool) -> Session {
         d.add(&Space::Model, c, EntityKind::Line(Line { a: Vec3::new(x, y, 0.0), b: Vec3::new(x + 0.5, y, 0.0) })).unwrap();
     }
     if storeys {
-        s.execute("storey.ghost", &json!({ "name": "EG" })).unwrap();
+        s.execute("storey.ghost", &json!({ "name": "Ground" })).unwrap();
     }
     s
 }

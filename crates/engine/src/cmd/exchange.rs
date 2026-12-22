@@ -432,6 +432,8 @@ fn merge_tables(d: &mut Drawing, src: &Drawing) -> (usize, usize) {
 fn adopt(d: &mut Drawing, e: &Entity, renames: &crate::cmd::merge::Renames) -> Entity {
     let mut e = e.clone();
     e.handle = d.new_handle();
+    // The file's storeys are not this drawing's: what is imported lands on the current one.
+    e.common.set_storey(None);
     match &mut e.kind {
         EntityKind::Insert(i) => {
             if let Some(n) = renames.get(&i.block) {

@@ -118,7 +118,8 @@ routine runs, the storey stays the one it works on.
   the new definition, on every storey), replacing a block, styles, table formulas and data links,
   parameters, AUDIT, and ATTIN (ATTOUT writes the attributes of every storey, ATTIN reads them
   back). FIND, QSELECT, OVERKILL, ISOLATEOBJECTS, COUNT (of a space), LOOPS, SHAPES,
-  PDFBOOK (its sheet frames), EXPLODE Proxies, HATCHTOBACK, TEXTTOFRONT and the like take the current storey's objects. Any other command that would change an
+  PDFBOOK (its sheet frames), EXPLODE Proxies, HATCHTOBACK, TEXTTOFRONT and the like take the current storey's objects, and
+  so do the lists scripts read (`entities`, `texts`, `drawing.inspect`) and DATAEXTRACTION. Any other command that would change an
   object of another storey is taken back with a message.
 - COMPARE shows what differs on the current storey. An object moved to another storey counts as
   changed.
@@ -140,6 +141,8 @@ join the current storey when the drawing is opened in CADCraft again.
 under a name of its own (`DOOR$IMPORT1`), so the other office's DOOR and yours stay apart. The plan's
 images and xrefs are loaded from beside the plan's file; what is missing is reported. A file that has
 storeys of its own comes in whole, all of them on the one new storey; the command says so.
+
+A layout saved as a template (LAYOUT SAveas) takes no storeys along: they belong to model space.
 
 An xref edited in place (REFEDIT) keeps its own storeys: REFCLOSE leaves the file's objects on the
 storeys they had there. While a reference is edited, `storey.import` and STOREYCOPY are refused.

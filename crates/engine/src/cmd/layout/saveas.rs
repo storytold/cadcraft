@@ -71,6 +71,8 @@ fn template_of(d: &Drawing, layout: &str) -> Result<Drawing> {
     // A drawing of its own: the handles it takes below must not move the open drawing's floor.
     let mut t = d.clone();
     t.detach_floor();
+    // Storeys are of the model-space objects, which stay behind.
+    t.clear_storeys();
     t.layouts.retain(|l| l.name == layout);
     t.active_layout = Some(layout.to_string());
     t.model = EntityStore::new();

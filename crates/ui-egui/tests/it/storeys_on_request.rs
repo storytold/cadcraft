@@ -9,7 +9,7 @@ use cadcraft_ui_egui::docking::{Panel, default_workspace};
 use cadcraft_ui_egui::{CadApp, Services};
 use egui::Key;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
 
 fn storeys(app: &CadApp) -> Vec<String> {
@@ -282,4 +282,92 @@ fn the_palette_offers_nothing_in_the_block_editor() {
     let h = harness(app);
     assert!(h.query_by_label_contains("A block has no").is_some());
     assert!(h.query_by_label_contains("New Level").is_none());
+}
+
+#[test]
+fn a_chooser_keeps_the_storey_marked_when_the_list_changes() {
+    let mut app = two_storeys();
+    app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let line = app.session.doc().unwrap().model.last().unwrap().handle;
+    app.session.set_selection(vec![line]);
+    let mut h = harness(app);
+    h.state_mut().run("ui.dialog.storeymove", json!({})).unwrap();
+    h.run_steps(2);
+    // A script adds a storey at the top: every row moves down by one.
+    h.state_mut().run("storey.new", json!({ "name": "Roof", "index": 2, "current": false })).unwrap();
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    let d = h.state().session.doc().unwrap();
+    assert_eq!(d.storey_of(d.entity(line).unwrap()), d.storeys.by_name("Below").map(|s| s.id));
+}
+
+#[test]
+fn a_chooser_with_many_storeys_stays_on_the_screen() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.run("new", json!({ "metric": true })).unwrap();
+    for n in 0..80 {
+        app.run("storey.new", json!({ "name": format!("Level {n}") })).unwrap();
+    }
+    let mut h = harness(app);
+    h.state_mut().run("ui.dialog.storeygoto", json!({})).unwrap();
+    h.run_steps(4);
+    let hint = h.get_by_label("Arrow keys choose, Enter applies, Esc closes").rect();
+    assert!(hint.max.y <= 1000.0, "{hint:?}");
+}
+
+#[test]
+fn the_storey_keys_leave_a_command_alone_when_there_is_no_storey_to_go_to() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.run("new", json!({ "metric": true })).unwrap();
+    app.session.cmdline("line").unwrap();
+    app.session.cmdline("0,0").unwrap();
+    app.cmd.buffer = "10,".into();
+    let goes_on = |app: &CadApp| app.session.active_command_id() == Some("line") && app.cmd.buffer == "10,";
+    cadcraft_ui_egui::menus::activate(&mut app, "storey.up");
+    assert!(goes_on(&app), "a drawing without storeys");
+    let mut app = two_storeys();
+    app.session.cmdline("line").unwrap();
+    app.cmd.buffer = "10,".into();
+    cadcraft_ui_egui::menus::activate(&mut app, "storey.up");
+    assert!(goes_on(&app), "on the top storey");
+    cadcraft_ui_egui::menus::activate(&mut app, "storey.down");
+    assert_eq!(app.session.active_command_id(), None);
+    let st = &app.session.doc().unwrap().storeys;
+    assert_eq!(st.current_storey().map(|s| s.name.as_str()), Some("Below"));
+}
+
+#[test]
+fn the_first_key_replaces_the_name_offered_for_a_new_storey() {
+    let mut app = two_storeys();
+    app.run("ui.panel.storeys", json!({})).unwrap();
+    let mut h = harness(app);
+    h.get_by_label("New Level").click();
+    // The key comes right after the first frame that has the field.
+    let field = |h: &Harness<'static, CadApp>| {
+        h.query_all_by_role(egui::accesskit::Role::TextInput).any(|n| n.accesskit_node().value().as_deref() == Some("Level 3"))
+    };
+    for _ in 0..10 {
+        if field(&h) {
+            break;
+        }
+        h.step();
+    }
+    assert!(field(&h));
+    h.event(egui::Event::Text("X".into()));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert!(storeys(h.state()).contains(&"X".to_string()), "{:?}", storeys(h.state()));
+}
+
+#[test]
+fn the_names_in_the_options_are_those_of_the_setup() {
+    let mut app = two_storeys();
+    app.ui.dialog = Some("options:storeys".into());
+    let mut h = harness(app);
+    h.state_mut().ui.storey_setup.template.names = vec!["Alpha".into(), "Beta".into()];
+    h.run_steps(2);
+    let shown = h.query_all_by_role(egui::accesskit::Role::MultilineTextInput).filter_map(|n| n.accesskit_node().value()).collect::<Vec<_>>();
+    assert_eq!(shown, ["Alpha\nBeta"]);
 }

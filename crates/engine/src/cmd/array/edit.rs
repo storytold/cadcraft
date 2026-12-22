@@ -284,6 +284,8 @@ fn open_source(s: &mut Session, h: Handle, item: (u32, u32, u32)) -> Result<Vec<
     for e in src.entities.iter() {
         let mut ne = (**e).clone();
         ne.handle = d.new_handle();
+        // On the current storey, whatever storey it was on when the array was made of it.
+        ne.common.set_storey(None);
         ne.kind.transform(&m);
         out.push(ne.handle);
         d.ensure_layer(&ne.common.layer);

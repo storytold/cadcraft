@@ -178,10 +178,11 @@ pub(crate) fn build_space_within(
         // A layout's paper-space viewport (id 1) freezes layers for the layout's own objects, as
         // a floating viewport freezes them for the model it shows.
         let paper_frozen = if paper { main_viewport_frozen(store) } else { Vec::new() };
-        let ents = in_draw_order(d, store, !paper && !plotting);
+        let (ghosts, ents) = ghosts_apart(d, store, !paper && !plotting);
         #[cfg(not(target_arch = "wasm32"))]
         if !paper && !plotting && b.styles.is_none() && store.len() >= 2 * PARALLEL_CHUNK {
             build_parallel(&mut b, d, &ents);
+            beneath(&mut b, !ghosts.is_empty(), |b| build_parallel(b, d, &ghosts));
             return b.list;
         }
         let mut viewports = 0usize;
@@ -198,6 +199,11 @@ pub(crate) fn build_space_within(
             }
             entity(&mut b, &top_ctx(d, Mat3::IDENTITY, e.handle, &paper_frozen, &[]), e);
         }
+        beneath(&mut b, !ghosts.is_empty(), |b| {
+            for e in ghosts {
+                entity(b, &top_ctx(d, Mat3::IDENTITY, e.handle, &[], &[]), e);
+            }
+        });
     }
     // A layout is drawn in paper units, so its pens become geometry now.
     if let Some(sheet) = b.list.sheet {
@@ -207,15 +213,39 @@ pub(crate) fn build_space_within(
     b.list
 }
 
-/// A space's entities in the order they are drawn: with a ghost storey shown (`ghosts`, model
-/// space on screen), its objects come first so the current storey is drawn over them.
-fn in_draw_order<'a>(d: &Drawing, store: &'a cadcraft_doc::EntityStore, ghosts: bool) -> Vec<&'a std::sync::Arc<Entity>> {
+/// A space's entities: those of the ghost storey when one is shown (`ghosts`, model space on
+/// screen), which are drawn [`beneath`] the others, and the others.
+#[allow(clippy::type_complexity)]
+fn ghosts_apart<'a>(
+    d: &Drawing,
+    store: &'a cadcraft_doc::EntityStore,
+    ghosts: bool,
+) -> (Vec<&'a std::sync::Arc<Entity>>, Vec<&'a std::sync::Arc<Entity>>) {
     if !ghosts || d.ghost_storey.is_none() {
-        return store.iter().collect();
+        return (Vec::new(), store.iter().collect());
     }
-    let (mut first, rest): (Vec<_>, Vec<_>) = store.iter().partition(|e| d.storey_view(e) == cadcraft_doc::StoreyView::Ghost);
-    first.extend(rest);
-    first
+    store.iter().partition(|e| d.storey_view(e) == cadcraft_doc::StoreyView::Ghost)
+}
+
+/// Build what `under` adds (when `any`) and put it beneath what `b` holds. It is built last, so it
+/// gets what the budgets have left: a huge ghost storey is cut short, never the current storey.
+fn beneath(b: &mut Builder, any: bool, under: impl FnOnce(&mut Builder)) {
+    if !any {
+        return;
+    }
+    let mut over = std::mem::take(&mut b.list);
+    // The expansion count goes on in the new list.
+    b.list.expanded = std::mem::take(&mut over.expanded);
+    under(b);
+    let points = |l: &DisplayList| l.verts.len().saturating_add(l.tris.len());
+    if b.list.prims.len().saturating_add(over.prims.len()) > b.max_prims || points(&b.list).saturating_add(points(&over)) > b.max_points {
+        // Clipped copies are in no count (see `Builder::join`): then the ghost storey goes.
+        over.expanded = b.list.expanded;
+        over.truncated = true;
+        b.list = over;
+    } else {
+        crate::display::append(&mut b.list, over);
+    }
 }
 
 /// Rotate a model-space plot by the saved view twist, as AutoCAD plots the model
@@ -292,7 +322,7 @@ pub(crate) const PARALLEL_CHUNK: usize = 256;
 #[cfg(not(target_arch = "wasm32"))]
 fn build_parallel(b: &mut Builder, d: &Drawing, ents: &[&std::sync::Arc<Entity>]) {
     use rayon::prelude::*;
-    let budget = std::sync::atomic::AtomicUsize::new(0);
+    let budget = std::sync::atomic::AtomicUsize::new(b.list.expanded);
     let (opts, plotting, straight, points, max_points, prims, max_prims, dashes, max_dashes, loops, fade) =
         (b.opts, b.plotting, b.straight, b.points, b.max_points, b.prims, b.max_prims, b.dashes, b.max_dashes, b.loops, b.fade);
     let parts: Vec<DisplayList> = ents

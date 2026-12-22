@@ -1704,3 +1704,85 @@ fn a_filled_text_on_the_blueprint_is_drawn_without_its_fill() {
     s.execute("storey.down", &json!({})).unwrap();
     assert_eq!(drawn(&s), plain + 1, "on its own storey it has its fill");
 }
+
+#[test]
+fn a_setup_that_fails_changes_nothing() {
+    let mut s = Session::new();
+    line(&mut s, [0.0, 0.0], [1.0, 0.0]);
+    line(&mut s, [0.0, 1.0], [1.0, 1.0]);
+    s.undo().unwrap();
+    let steps = s.state().unwrap().undo.len();
+    assert!(s.execute("storey.template", &json!({ "names": [] })).is_err());
+    assert_eq!(s.state().unwrap().undo.len(), steps, "no step");
+    s.redo().unwrap();
+    assert_eq!(s.doc().unwrap().model.len(), 2, "Redo is still there");
+}
+
+/// A door block on EG and OG1 (current), its reference on EG first in the drawing.
+fn doors() -> (Session, Handle, Handle) {
+    let (mut s, eg, _) = building();
+    s.execute("storey.down", &json!({})).unwrap();
+    s.execute("block", &json!({ "name": "DOOR", "handles": [eg.hex()], "base": [0, 0] })).unwrap();
+    let below = h(&s.execute("insert", &json!({ "name": "DOOR", "at": [0, 0] })).unwrap());
+    s.execute("storey.up", &json!({})).unwrap();
+    let here = h(&s.execute("insert", &json!({ "name": "DOOR", "at": [0, 9] })).unwrap());
+    (s, below, here)
+}
+
+#[test]
+fn refedit_by_name_takes_the_reference_on_the_current_storey() {
+    let (mut s, below, here) = doors();
+    let r = s.execute("refedit", &json!({ "name": "DOOR" })).unwrap();
+    assert_eq!(r["insert"], here.hex());
+    assert!(!s.selection().is_empty(), "the working copies are selected");
+    // An object of another storey can't join the working set: REFCLOSE would take it from there.
+    let e = s.execute("refset", &json!({ "add": [below.hex()] })).unwrap_err().to_string();
+    assert!(e.contains("another storey"), "{e}");
+    s.execute("refclose", &json!({ "save": true })).unwrap();
+    assert!(s.doc().unwrap().entity(below).is_some());
+}
+
+#[test]
+fn block_references_are_extracted_from_the_current_storey() {
+    let (mut s, _, _) = doors();
+    let r = s.execute("dataextraction", &json!({ "blocks": "DOOR", "combine": false })).unwrap();
+    assert_eq!(r["rows"].as_array().map(Vec::len), Some(1), "{r}");
+}
+
+#[test]
+fn the_lists_of_objects_hold_what_commands_take() {
+    let (mut s, _, og) = building();
+    s.execute("mtext", &json!({ "at": [0, 20], "text": "HERE", "height": 1 })).unwrap();
+    s.execute("storey.down", &json!({})).unwrap();
+    s.execute("mtext", &json!({ "at": [0, 20], "text": "BELOW", "height": 1 })).unwrap();
+    s.execute("storey.up", &json!({})).unwrap();
+    let r = s.execute("entities", &json!({ "type": "Line" })).unwrap();
+    assert_eq!((&r["count"], &r["entities"][0]["handle"]), (&json!(1), &json!(og.hex())), "{r}");
+    let r = s.execute("texts", &json!({})).unwrap();
+    assert!(r["count"] == 1 && r.to_string().contains("HERE"), "{r}");
+    let r = s.execute("drawing.inspect", &json!({})).unwrap();
+    assert_eq!((&r["counts"]["Line"], r["entities"].as_array().map(Vec::len)), (&json!(1), Some(2)), "{r}");
+}
+
+#[test]
+fn storeymove_says_what_no_longer_follows() {
+    let (mut s, _, og) = building();
+    let d = s.execute("dimlinear", &json!({ "p1": [0, 5], "p2": [10, 5], "at": [5, 8] })).unwrap();
+    assert_eq!(assoc(&s, h(&d)).len(), 2, "associative");
+    let r = s.execute("storeymove", &json!({ "handles": [og.hex()], "to": "EG" })).unwrap();
+    assert!(r["message"].as_str().is_some_and(|m| m.contains("1 dimension(s)")), "{r}");
+}
+
+#[test]
+fn constraints_refuse_objects_of_other_storeys() {
+    let (mut s, eg, og) = building();
+    for (id, p) in [
+        ("geomconstraint", json!({ "type": "parallel", "h1": eg.hex(), "h2": og.hex() })),
+        ("geomconstraint", json!({ "type": "coincident", "h1": og.hex(), "h2": eg.hex() })),
+        ("dimconstraint", json!({ "type": "aligned", "h1": eg.hex() })),
+    ] {
+        let e = s.execute(id, &p).unwrap_err().to_string();
+        assert!(e.contains("another storey"), "{id} {p}: {e}");
+    }
+    assert!(s.doc().unwrap().constraints.is_empty());
+}

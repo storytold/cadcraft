@@ -201,6 +201,11 @@ pub(crate) fn hand_over_at_start(app: &mut CadApp) {
     }
 }
 
+/// The storey names in the setup's text: one per line, without empty lines.
+fn setup_names(text: &str) -> Vec<String> {
+    text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
+}
+
 /// Keep `start` the start storey while the names (`text`, one per line) are typed over: it is the
 /// storey on its line, whatever that is called now. `line` is that line and how many lines there
 /// were. A line emptied to be typed anew keeps the name it had until then.
@@ -236,9 +241,12 @@ pub(crate) fn options_tab(app: &mut CadApp, ui: &mut egui::Ui) {
         // One name per line, the top storey first.
         let text_id = egui::Id::unique("storey_setup_text");
         let line_id = egui::Id::unique("storey_setup_start_line");
-        let mut text: String = ui.data(|m| m.get_temp(text_id)).unwrap_or_else(|| setup.template.names.join("\n"));
+        let mut text: String = ui
+            .data(|m| m.get_temp(text_id))
+            .filter(|text: &String| setup_names(text) == setup.template.names)
+            .unwrap_or_else(|| setup.template.names.join("\n"));
         ui.vertical(|ui| {
-            ui.label(RichText::new(w("Storeys, top first, one per line")).color(t.text_dim).small());
+            let caption = ui.label(RichText::new(w("Storeys, top first, one per line")).color(t.text_dim).small());
             // The start storey's line, from before this frame's typing.
             let mut line: Option<(usize, usize)> = ui.data(|m| m.get_temp(line_id));
             if !line.is_some_and(|(i, _)| text.split('\n').nth(i).is_some_and(|l| cadcraft_doc::same_storey_name(l, &setup.template.start))) {
@@ -246,10 +254,10 @@ pub(crate) fn options_tab(app: &mut CadApp, ui: &mut egui::Ui) {
                 let named = text.split('\n').position(|l| cadcraft_doc::same_storey_name(l, &setup.template.start));
                 line = named.map(|i| (i, n)).or(line);
             }
-            let r = ui.add(egui::TextEdit::multiline(&mut text).desired_rows(7).desired_width(200.0));
+            let r = ui.add(egui::TextEdit::multiline(&mut text).desired_rows(7).desired_width(200.0)).labelled_by(caption.id);
             typing = r.has_focus();
             if r.changed() {
-                setup.template.names = text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
+                setup.template.names = setup_names(&text);
                 follow_start(&mut line, &text, &mut setup.template.start);
             }
             if let Some(line) = line {
@@ -258,12 +266,13 @@ pub(crate) fn options_tab(app: &mut CadApp, ui: &mut egui::Ui) {
         });
         ui.data_mut(|m| m.insert_temp(text_id, text));
         ui.vertical(|ui| {
-            ui.label(RichText::new(w("Start storey (number 0)")).color(t.text_dim).small());
-            egui::ComboBox::from_id_salt("storey_setup_start").selected_text(setup.template.start.clone()).show_ui(ui, |ui| {
+            let caption = ui.label(RichText::new(w("Start storey (number 0)")).color(t.text_dim).small());
+            let start = egui::ComboBox::from_id_salt("storey_setup_start").selected_text(setup.template.start.clone()).show_ui(ui, |ui| {
                 for n in setup.template.names.clone() {
                     ui.selectable_value(&mut setup.template.start, n.clone(), n);
                 }
             });
+            start.response.labelled_by(caption.id);
             ui.add_space(6.0);
             let mut preset = None;
             if ui.button(crate::tl!("Building")).clicked() {
@@ -304,8 +313,9 @@ pub(crate) fn options_tab(app: &mut CadApp, ui: &mut egui::Ui) {
         [(crate::tl!("On a dark drawing area"), &mut setup.blueprint_dark), (crate::tl!("On a light drawing area"), &mut setup.blueprint_light)]
     {
         ui.horizontal(|ui| {
-            ui.color_edit_button_srgb(c);
-            ui.label(label);
+            let button = ui.color_edit_button_srgb(c);
+            let caption = ui.label(label);
+            button.labelled_by(caption.id);
         });
     }
     ui.checkbox(&mut setup.blueprint_per_storey, w("Each storey remembers its blueprint"));
@@ -446,17 +456,17 @@ pub(crate) fn storeys_section(app: &mut CadApp, ui: &mut egui::Ui) {
                     vec2(width, 20.0),
                     egui::TextEdit::singleline(text).id(egui::Id::unique(("storey_rename_field", &r.name))).hint_text(w("Storey name")),
                 );
+                ui.ctx().accesskit_node_builder(resp.id, |node| node.set_label(w("Storey name")));
                 if !*ready {
-                    // Focus until the field has it (the command line takes typing from a field without focus),
-                    // then the offered name selected once, so typing replaces it.
+                    // Focus until the field has it (the command line takes typing from a field without focus).
+                    // The offered name is selected along with it, so the first key typed replaces it.
                     if !resp.has_focus() {
                         resp.request_focus();
+                        let mut state = egui::text_edit::TextEditState::load(ui.ctx(), resp.id).unwrap_or_default();
+                        let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()));
+                        state.cursor.set_char_range(Some(all));
+                        state.store(ui.ctx(), resp.id);
                     } else {
-                        if let Some(mut state) = egui::text_edit::TextEditState::load(ui.ctx(), resp.id) {
-                            let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()));
-                            state.cursor.set_char_range(Some(all));
-                            state.store(ui.ctx(), resp.id);
-                        }
                         *ready = true;
                     }
                 } else if ui.input(|i| i.key_pressed(Key::Escape)) {
@@ -602,6 +612,20 @@ fn fresh_name(names: &[String]) -> String {
         .unwrap_or_else(|| base.to_string())
 }
 
+/// Why there is no storey above (`up`) or below the current one to go to; `None`: there is one.
+pub(crate) fn no_step(app: &CadApp, up: bool) -> Option<&'static str> {
+    let st = &app.session.doc().ok()?.storeys;
+    if !st.active() {
+        return Some(w("No storeys yet: the first one takes everything drawn so far."));
+    }
+    let i = st.index(st.current)?;
+    match up {
+        true if i + 1 >= st.list.len() => Some("already on the top storey"),
+        false if i == 0 => Some("already on the bottom storey"),
+        _ => None,
+    }
+}
+
 /// The storey commands that need a name or a file, chosen from a menu (no parameters): New Storey
 /// makes one with a free name and shows the palette to rename it in, the import asks for the file.
 /// `None`: the engine runs the command.
@@ -660,6 +684,14 @@ pub(crate) enum Pick {
     Move,
 }
 
+/// The row a chooser has marked: the storey (`None`: no blueprint), its drawing, and the frame.
+#[derive(Clone, Copy)]
+struct Marked {
+    storey: Option<u32>,
+    uid: u64,
+    frame: u64,
+}
+
 /// Whether a storey chooser is open: it takes the keyboard (arrows, Enter, Esc) from the command
 /// line, which would run them on the command under way.
 pub(crate) fn choosing(app: &CadApp) -> bool {
@@ -679,7 +711,7 @@ pub(crate) fn chooser(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, pi
         *open = false;
         return;
     }
-    let d = &st.doc;
+    let (d, uid) = (&st.doc, st.uid);
     if !d.storeys.active() {
         app.session.echo(w("No storeys yet: the first one takes everything drawn so far."));
         *open = false;
@@ -706,10 +738,13 @@ pub(crate) fn chooser(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, pi
     let pick_id = egui::Id::unique(("storey_chooser", pick));
     let start =
         items.iter().position(|i| i.0 == marked && !(elsewhere && i.2)).or_else(|| items.iter().position(|i| !(elsewhere && i.2))).unwrap_or(0);
-    // The row marked in the frame before; one left by a chooser closed since (by whatever closed it)
-    // is not this one's.
+    // The storey marked in the frame before, by its id (the list can change meanwhile). One left by a
+    // chooser closed since (by whatever closed it) is not this one's, nor is another drawing's.
     let frame = ctx.cumulative_frame_nr();
-    let before = ctx.data(|m| m.get_temp::<(usize, u64)>(pick_id)).filter(|(_, at)| at.saturating_add(1) >= frame).map(|(sel, _)| sel);
+    let before = ctx
+        .data(|m| m.get_temp::<Marked>(pick_id))
+        .filter(|m| m.uid == uid && m.frame.saturating_add(1) >= frame)
+        .and_then(|m| items.iter().position(|i| i.0 == m.storey));
     let first_frame = before.is_none();
     let mut sel = before.unwrap_or(start).min(items.len() - 1);
     // The keys are the chooser's only while no text field (the command line) has them, and the
@@ -762,14 +797,21 @@ pub(crate) fn chooser(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, pi
         .show(ctx, |ui| {
             ui.label(hint);
             ui.add_space(4.0);
-            for (k, (id, name, current)) in items.iter().enumerate() {
-                let text =
-                    if *current { RichText::new(format!("{name}  ({})", crate::tl!("current"))).color(t.text_dim) } else { RichText::new(name) };
-                let r = ui.add_enabled(usable(k), egui::Button::selectable(k == sel, text).min_size(vec2(220.0, 22.0)));
-                if r.clicked() {
-                    choose = Some(*id);
+            // A long list scrolls, so the title and the hint below stay on the screen.
+            let height = (ctx.content_rect().height() - 160.0).max(100.0);
+            egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
+                for (k, (id, name, current)) in items.iter().enumerate() {
+                    let text =
+                        if *current { RichText::new(format!("{name}  ({})", crate::tl!("current"))).color(t.text_dim) } else { RichText::new(name) };
+                    let r = ui.add_enabled(usable(k), egui::Button::selectable(k == sel, text).min_size(vec2(220.0, 22.0)));
+                    if k == sel && (up || down || first_frame) {
+                        r.scroll_to_me(None);
+                    }
+                    if r.clicked() {
+                        choose = Some(*id);
+                    }
                 }
-            }
+            });
             ui.add_space(4.0);
             ui.label(RichText::new(crate::tl!("Arrow keys choose, Enter applies, Esc closes")).color(t.text_dim).small());
         });
@@ -789,9 +831,10 @@ pub(crate) fn chooser(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, pi
         *open = false;
     }
     if *open {
-        ctx.data_mut(|m| m.insert_temp(pick_id, (sel, frame)));
+        let storey = items.get(sel).and_then(|i| i.0);
+        ctx.data_mut(|m| m.insert_temp(pick_id, Marked { storey, uid, frame }));
     } else {
-        ctx.data_mut(|m| m.remove::<(usize, u64)>(pick_id));
+        ctx.data_mut(|m| m.remove::<Marked>(pick_id));
     }
 }
 
