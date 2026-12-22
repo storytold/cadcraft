@@ -964,8 +964,20 @@ impl Session {
     /// and `(load name)` finds it later even where there is no file system. `blocking`: run to
     /// the end (programmatic calls).
     pub fn lisp_load(&mut self, name: &str, text: &str, blocking: bool) -> crate::Result<Option<std::result::Result<Value, String>>> {
-        self.lisp.files.insert(file_key(name), text.to_string());
-        let r = self.lisp_eval(text, false, blocking, Vec::new())?;
+        let key = file_key(name);
+        let before = self.lisp.files.insert(key.clone(), text.to_string());
+        // A load the start refuses (a routine is running, the text does not read) leaves what was
+        // registered under the name as it was; the file's own forms still find their source by name.
+        let r = match self.lisp_eval(text, false, blocking, Vec::new()) {
+            Ok(r) => r,
+            Err(e) => {
+                match before {
+                    Some(old) => self.lisp.files.insert(key, old),
+                    None => self.lisp.files.remove(&key),
+                };
+                return Err(e);
+            }
+        };
         let shown = std::path::Path::new(name).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(name).to_string();
         // A file still waiting for input has not loaded: `lisp_end` says so when it has.
         if r.is_none()

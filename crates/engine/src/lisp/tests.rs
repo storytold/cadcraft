@@ -3524,3 +3524,28 @@ fn a_string_a_ctx_built_in_hands_back_is_charged_once() {
     assert_eq!(least_budget(&mut s, "(strlen (rtos 1.5 2 2))"), n);
     ok(&mut s, "(setq b nil c nil)");
 }
+
+/// A load the start refuses leaves the source registered under its name as it was (#4012): a
+/// second file of the same name dropped while the first waits is refused and does not replace the
+/// first's source, and a file that does not read leaves no source behind.
+#[test]
+fn a_refused_load_leaves_the_registered_source_as_it_was() {
+    let mut s = session();
+    let r = s.lisp_load("same.lsp", "(setq a (getint)) (setq which 1)", false).unwrap();
+    assert!(r.is_none() && s.lisp_running(), "the first file does not wait");
+    // The second is refused while the first waits, and the first's source stays.
+    assert!(s.lisp_load("same.lsp", "(setq which 2)", false).is_err());
+    s.cmdline("7").unwrap();
+    assert!(!s.lisp_running());
+    assert_eq!(to_text(&s.lisp_var("WHICH"), true), "1");
+    ok(&mut s, "(load \"same\")");
+    assert_eq!(to_text(&s.lisp_var("WHICH"), true), "1", "a later load ran the refused text");
+}
+
+/// A file that does not read, under a name nothing was registered under, leaves no source behind.
+#[test]
+fn an_unreadable_load_registers_nothing() {
+    let mut s = session();
+    assert!(s.lisp_load("unread.lsp", "(setq x", false).is_err());
+    assert!(s.lisp_file("unread").is_none(), "a source that did not read stayed registered");
+}
