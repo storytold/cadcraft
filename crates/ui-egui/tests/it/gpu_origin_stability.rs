@@ -193,7 +193,7 @@ fn step_and_render(h: &mut Harness<'static, CadApp>, rs: &egui_wgpu::RenderState
 
 /// Attempts at the reuse checks before the tests give up on a font set that keeps changing (see
 /// [`font_stamp`]).
-const SETTLE_ATTEMPTS: usize = 40;
+pub(crate) const SETTLE_ATTEMPTS: usize = 40;
 
 /// The process-wide font-set change counters. Any test in this binary that registers a font,
 /// sets FONTALT/FONTFALLBACK or changes the SHX folders bumps them, and the canvas then drops its
@@ -201,7 +201,7 @@ const SETTLE_ATTEMPTS: usize = 40;
 /// the drawing, viewport and highlight layers new mesh keys and uploads. The hysteresis checks
 /// below assert that a view-only change reuses the meshes, so they only mean something when the
 /// stamp is the same before and after the frames they cover; otherwise the attempt is repeated.
-fn font_stamp() -> (u64, u64) {
+pub(crate) fn font_stamp() -> (u64, u64) {
     (cadcraft_fonts::ttf::generation(), cadcraft_fonts::shx::generation())
 }
 
@@ -471,6 +471,21 @@ fn layout_viewport_pass(rs: &egui_wgpu::RenderState, font_set_changed: impl Fn()
 #[test]
 fn hover_highlight_is_uploaded_once_per_hovered_object() {
     let rs = create_render_state();
+    // A font-set change made by another test rebuilds the list, and a new list uploads the hover
+    // highlight again (see `font_stamp`): repeat on a fresh app when that happened.
+    for attempt in 0..SETTLE_ATTEMPTS {
+        let stamp = font_stamp();
+        if hover_upload_pass(&rs, || font_stamp() != stamp) {
+            return;
+        }
+        eprintln!("gpu_origin_stability: the font set changed during attempt {attempt}; repeating");
+    }
+    panic!("the font set kept changing during every attempt");
+}
+
+/// One run of the hover upload checks on a fresh app. Returns `false` without asserting the upload
+/// counts when `font_set_changed()` says the font set changed since the pass began.
+fn hover_upload_pass(rs: &egui_wgpu::RenderState, font_set_changed: impl Fn() -> bool) -> bool {
     let mut d = Drawing::new_metric();
     let line = |y: f64| EntityKind::Line(Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(10.0, y, 0.0) });
     let a = d.add(&Space::Model, Common::default(), line(0.0)).unwrap();
@@ -479,7 +494,7 @@ fn hover_highlight_is_uploaded_once_per_hovered_object() {
     session.open_drawing(d, "gpu-hover", None);
     let mut app = CadApp::new(session, Services::default());
     app.canvas.zoom_pending = false;
-    app.set_wgpu(&rs, None);
+    app.set_wgpu(rs, None);
     let mut h = harness(app);
     // Nothing hovered yet: only the drawing's callback, so step without rendering.
     let step = |h: &mut Harness<'static, CadApp>| {
@@ -497,13 +512,16 @@ fn hover_highlight_is_uploaded_once_per_hovered_object() {
     let hover = |h: &mut Harness<'static, CadApp>, at: Vec2| {
         let p = h.state().canvas.xf.unwrap().to_screen(at);
         h.event(egui::Event::PointerMoved(p));
-        step_and_render(h, &rs, 0)
+        step_and_render(h, rs, 0)
     };
-    let uploads0 = gpu::layer_uploads(&rs, LAYER_HOVER);
+    let uploads0 = gpu::layer_uploads(rs, LAYER_HOVER);
     let r = hover(&mut h, Vec2::new(2.0, 0.0));
     assert_eq!(h.state().canvas.hover, Some(a));
     assert!(r.hl.lit > 0, "the hover highlight is drawn");
-    assert_eq!(gpu::layer_uploads(&rs, LAYER_HOVER), uploads0 + 1);
+    if font_set_changed() {
+        return false;
+    }
+    assert_eq!(gpu::layer_uploads(rs, LAYER_HOVER), uploads0 + 1);
     for x in [3.0, 4.0, 6.0] {
         let _ = hover(&mut h, Vec2::new(x, 0.0));
         assert_eq!(h.state().canvas.hover, Some(a));
@@ -511,10 +529,17 @@ fn hover_highlight_is_uploaded_once_per_hovered_object() {
     h.state_mut().session.state_mut().unwrap().set_view_quiet(cadcraft_engine::View { center: Vec2::new(5.5, 2.5), height: 21.0, twist: 0.0 });
     let _ = hover(&mut h, Vec2::new(6.0, 0.0));
     assert_eq!(h.state().canvas.hover, Some(a));
-    assert_eq!(gpu::layer_uploads(&rs, LAYER_HOVER), uploads0 + 1, "same object, moved pointer and view: no re-upload");
+    if font_set_changed() {
+        return false;
+    }
+    assert_eq!(gpu::layer_uploads(rs, LAYER_HOVER), uploads0 + 1, "same object, moved pointer and view: no re-upload");
     let _ = hover(&mut h, Vec2::new(6.0, 5.0));
     assert_eq!(h.state().canvas.hover, Some(b));
-    assert_eq!(gpu::layer_uploads(&rs, LAYER_HOVER), uploads0 + 2, "another object is uploaded");
+    if font_set_changed() {
+        return false;
+    }
+    assert_eq!(gpu::layer_uploads(rs, LAYER_HOVER), uploads0 + 2, "another object is uploaded");
+    true
 }
 
 /// A hovered POINT (PDMODE 0, dashed hover by default) is a quad with both ends at the point: its

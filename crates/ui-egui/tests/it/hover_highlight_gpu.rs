@@ -10,6 +10,7 @@ use cadcraft_ui_egui::{CadApp, Services};
 use egui_wgpu::ScreenDescriptor;
 use serde_json::json;
 
+use crate::gpu_origin_stability::{SETTLE_ATTEMPTS, font_stamp};
 use crate::software_gpu::{self, SoftwareGpu};
 
 const SIZE: egui::Vec2 = egui::vec2(1024.0, 768.0);
@@ -42,6 +43,21 @@ fn zigzag(n: usize) -> Vec<[f64; 2]> {
 
 #[test]
 fn the_hovered_objects_highlight_is_uploaded_once_not_rebuilt_every_frame() {
+    // A font-set change made by another test rebuilds the list, and a new list uploads the hover
+    // highlight again (see `font_stamp`): repeat on a fresh app when that happened.
+    for attempt in 0..SETTLE_ATTEMPTS {
+        let stamp = font_stamp();
+        if upload_pass(|| font_stamp() != stamp) {
+            return;
+        }
+        eprintln!("hover_highlight_gpu: the font set changed during attempt {attempt}; repeating");
+    }
+    panic!("the font set kept changing during every attempt");
+}
+
+/// One run on a fresh app and GPU. Returns `false` without asserting an upload count when
+/// `font_set_changed()` says the font set changed since the pass began.
+fn upload_pass(font_set_changed: impl Fn() -> bool) -> bool {
     let rs = software_gpu::render_state();
     let mut app = CadApp::new(Session::new(), Services::default());
     app.canvas.zoom_pending = false;
@@ -64,6 +80,9 @@ fn the_hovered_objects_highlight_is_uploaded_once_not_rebuilt_every_frame() {
     // No pointer over the canvas: nothing hovered, nothing uploaded for it.
     let (shapes_away, callbacks_away) = frame(&mut app, &ctx, &rs, vec![egui::Event::PointerGone]);
     assert_eq!(app.canvas.hover, None);
+    if font_set_changed() {
+        return false;
+    }
     assert_eq!(gpu::layer_uploads(&rs, LAYER_HOVER), 0);
 
     // On the plain line, then on a vertex of the polyline.
@@ -74,6 +93,9 @@ fn the_hovered_objects_highlight_is_uploaded_once_not_rebuilt_every_frame() {
     // What the user pays per frame: the highlight is no egui shapes (a dashed outline on the CPU is
     // one shape per dash).
     assert!(shapes_line <= shapes_away + 40, "{shapes_line} shapes with the line hovered, {shapes_away} without");
+    if font_set_changed() {
+        return false;
+    }
     assert_eq!(gpu::layer_uploads(&rs, LAYER_HOVER), 1, "the line's highlight is uploaded");
     assert_eq!(callbacks_line, callbacks_away + 1, "the highlight is one GPU paint callback");
 
@@ -83,6 +105,9 @@ fn the_hovered_objects_highlight_is_uploaded_once_not_rebuilt_every_frame() {
     }
     let zigzag_handle = app.canvas.hover.expect("the polyline is hovered");
     assert_ne!(zigzag_handle, line);
+    if font_set_changed() {
+        return false;
+    }
     assert_eq!(gpu::layer_uploads(&rs, LAYER_HOVER), 2, "one upload for the polyline, however many frames it stays hovered");
     // Its 4,000 segments are not painted as shapes: the count is the same as with no hover.
     assert!(shapes_zigzag <= shapes_away + 40, "{shapes_zigzag} shapes with the polyline hovered, {shapes_away} without");
@@ -91,10 +116,17 @@ fn the_hovered_objects_highlight_is_uploaded_once_not_rebuilt_every_frame() {
     let along = xf.to_screen(Vec2::new(40.0 + 100.0 / 4000.0, 60.0));
     frame(&mut app, &ctx, &rs, vec![egui::Event::PointerMoved(along)]);
     assert_eq!(app.canvas.hover, Some(zigzag_handle));
+    if font_set_changed() {
+        return false;
+    }
     assert_eq!(gpu::layer_uploads(&rs, LAYER_HOVER), 2, "moving over the same object uploads nothing");
 
     // Back to the line: it is uploaded again (the mesh holds one object).
     frame(&mut app, &ctx, &rs, vec![egui::Event::PointerMoved(on_line)]);
     assert_eq!(app.canvas.hover, Some(line));
+    if font_set_changed() {
+        return false;
+    }
     assert_eq!(gpu::layer_uploads(&rs, LAYER_HOVER), 3);
+    true
 }
