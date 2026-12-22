@@ -5,6 +5,7 @@
 //! `$DCTCUST` is data from the file and is ignored.
 
 use std::collections::{BTreeSet, HashSet};
+use std::ops::Range;
 
 use cadcraft_doc::fields;
 use cadcraft_doc::{EntityKind, Handle};
@@ -108,94 +109,167 @@ fn user_dictionary(s: &Session) -> Option<String> {
     None
 }
 
-/// The words of a text, in order: runs of letters (apostrophes inside), two letters or more.
-pub(crate) fn words(text: &str) -> Vec<String> {
+/// The words of a text, in order, as ranges of its characters: runs of letters (apostrophes
+/// inside), two letters or more.
+fn word_ranges(chars: impl Iterator<Item = char>) -> Vec<Range<usize>> {
     let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut flush = |cur: &mut String| {
-        let w = cur.trim_matches('\'');
-        if w.chars().count() >= 2 {
-            out.push(w.to_string());
-        }
-        cur.clear();
-    };
-    for c in text.chars() {
-        if c.is_alphabetic() || (c == '\'' && !cur.is_empty()) {
-            cur.push(c);
-        } else {
-            flush(&mut cur);
+    // The word so far: where it starts and where its last letter ends (an apostrophe counts only
+    // when a letter follows it).
+    let mut cur: Option<Range<usize>> = None;
+    for (i, c) in chars.enumerate() {
+        if c.is_alphabetic() {
+            cur = Some(cur.map_or(i, |w| w.start)..i + 1);
+        } else if c != '\'' {
+            out.extend(cur.take());
         }
     }
-    flush(&mut cur);
+    out.extend(cur);
+    out.retain(|w| w.len() >= 2);
     out
 }
 
-/// The texts of an object as shown (fields as their values, MTEXT codes stripped).
-fn shown_texts(k: &EntityKind) -> Vec<String> {
+/// A character of a text as shown, with the bytes of the text that make it (`None`: a field's
+/// value, or a code's character that SPELL doesn't replace).
+type Shown = (char, Option<Range<usize>>);
+
+/// The characters a text shows, in order: fields as their values and, for MTEXT, without the
+/// formatting codes.
+fn shown_chars(t: &str, mtext: bool) -> Vec<Shown> {
+    let mut out = Vec::new();
+    let mut last = 0;
+    let own = |out: &mut Vec<Shown>, from: usize, to: usize| {
+        let part = t.get(from..to).unwrap_or("");
+        if mtext {
+            mtext_chars(part, from, out);
+        } else {
+            out.extend(part.char_indices().map(|(i, c)| (c, Some(from + i..from + i + c.len_utf8()))));
+        }
+    };
+    for sp in fields::find(t) {
+        own(&mut out, last, sp.range.start);
+        let value = sp.field.value.as_deref().unwrap_or(fields::NO_VALUE);
+        out.extend(value.chars().map(|c| (c, None)));
+        last = sp.range.end;
+    }
+    own(&mut out, last, t.len());
+    out
+}
+
+/// [`shown_chars`] of MTEXT contents without fields, which start at byte `at` of the whole text.
+/// The codes are read as [`cadcraft_fonts::plain_mtext`] reads them.
+fn mtext_chars(t: &str, at: usize, out: &mut Vec<Shown>) {
+    let mut i = 0;
+    while let Some(c) = t.get(i..).and_then(|r| r.chars().next()) {
+        let start = i;
+        i += c.len_utf8();
+        if matches!(c, '{' | '}' | '\r') {
+            continue;
+        }
+        if c != '\\' {
+            out.push((c, Some(at + start..at + i)));
+            continue;
+        }
+        let Some(code) = t.get(i..).and_then(|r| r.chars().next()) else { break };
+        let rest = i + code.len_utf8();
+        let tail = t.get(rest..).unwrap_or("");
+        match code {
+            'P' | 'N' => out.push(('\n', None)),
+            '~' => out.push((' ', None)),
+            '\\' | '{' | '}' => out.push((code, None)),
+            'L' | 'l' | 'O' | 'o' | 'K' | 'k' => {}
+            // A stack's text is shown, its parts apart.
+            'S' => {
+                let end = tail.find(';').unwrap_or(tail.len());
+                let stack = tail.get(..end).unwrap_or("");
+                out.push((' ', None));
+                out.extend(stack.char_indices().map(|(k, c)| (c, Some(at + rest + k..at + rest + k + c.len_utf8()))));
+                out.push((' ', None));
+                i = (rest + end + 1).min(t.len());
+                continue;
+            }
+            c if craft_dxf::mtext::takes_arg(c) => {
+                i = tail.find(';').map_or(t.len(), |e| rest + e + 1);
+                continue;
+            }
+            // `\U+00E9` and `\M+5BCFE`: one character.
+            'U' | 'M' if tail.starts_with('+') => {
+                let digits = if code == 'U' { 4 } else { 5 };
+                let end = rest + 1 + digits;
+                let shown = t.get(start..end).map(cadcraft_fonts::plain_mtext).unwrap_or_default();
+                let mut cs = shown.chars();
+                if let (Some(c), None) = (cs.next(), cs.next()) {
+                    out.push((c, Some(at + start..at + end)));
+                    i = end;
+                    continue;
+                }
+                out.push(('\\', None));
+                continue;
+            }
+            // An unknown code is shown as typed.
+            _ => {
+                out.push(('\\', None));
+                continue;
+            }
+        }
+        i = rest;
+    }
+}
+
+/// The texts of an object that SPELL reads, with whether each is MTEXT contents.
+fn texts(k: &EntityKind) -> Vec<(&str, bool)> {
     match k {
-        EntityKind::Text(t) => vec![fields::display(&t.value).into_owned()],
-        EntityKind::MText(t) => vec![cadcraft_fonts::plain_mtext(&fields::display_mtext(&t.contents))],
-        EntityKind::Insert(i) => i.attribs.iter().map(|a| fields::display(&a.text.value).into_owned()).collect(),
-        EntityKind::MLeader(m) => m.text.iter().map(|t| cadcraft_fonts::plain_mtext(&fields::display_mtext(&t.contents))).collect(),
+        EntityKind::Text(t) => vec![(t.value.as_str(), false)],
+        EntityKind::MText(t) => vec![(t.contents.as_str(), true)],
+        EntityKind::Insert(i) => i.attribs.iter().map(|a| (a.text.value.as_str(), false)).collect(),
+        EntityKind::MLeader(m) => m.text.iter().map(|t| (t.contents.as_str(), true)).collect(),
         _ => Vec::new(),
     }
 }
 
-/// Byte ranges of the MTEXT formatting commands whose payload is not shown text: the codes with
-/// an argument ended by `;` (`\f`, `\H`, `\C`, ...) and `\U+XXXX`. The one-letter codes carry no
-/// payload and `\S` stacks hold shown text, so those stay open to replacement.
-fn mtext_payloads(t: &str) -> Vec<std::ops::Range<usize>> {
-    let mut out = Vec::new();
-    let mut it = t.char_indices().peekable();
-    while let Some((i, c)) = it.next() {
-        if c != '\\' {
-            continue;
-        }
-        let Some((_, code)) = it.next() else { break };
-        let rest = t.get(i + 2..).unwrap_or("");
-        let end = match code {
-            'f' | 'F' | 'H' | 'W' | 'Q' | 'T' | 'A' | 'C' | 'c' | 'p' => rest.find(';').map(|e| i + 2 + e + 1),
-            'U' if rest.starts_with('+') => Some((i + 2 + rest.char_indices().nth(5).map_or(rest.len(), |(k, _)| k)).min(t.len())),
-            _ => None,
-        };
-        if let Some(end) = end {
-            out.push(i..end);
-            while it.peek().is_some_and(|(k, _)| *k < end) {
-                it.next();
-            }
-        }
-    }
-    out
+/// The words of an object's texts as shown, in order.
+fn words(k: &EntityKind) -> Vec<String> {
+    let of = |(t, mtext): (&str, bool)| {
+        let chars = shown_chars(t, mtext);
+        let text = |w: Range<usize>| chars.get(w).unwrap_or(&[]).iter().map(|(c, _)| *c).collect::<String>();
+        word_ranges(chars.iter().map(|(c, _)| *c)).into_iter().map(text).collect::<Vec<_>>()
+    };
+    texts(k).into_iter().flat_map(of).collect()
 }
 
-/// Replace a whole word in an object's texts; returns the count. Field codes and (for MTEXT)
-/// formatting payloads such as a `\f` font name stay untouched.
+/// `t` with each shown word `word` replaced, and the count. Formatting codes stay, also those
+/// inside a word (the replacement takes the format of its first letter), and so do field codes
+/// and words with a field's value in them.
+fn replace_shown(t: &str, mtext: bool, word: &str, rep: &str) -> (String, usize) {
+    let chars = shown_chars(t, mtext);
+    let rep = if mtext { fields::mtext_escape(rep) } else { rep.to_string() };
+    let (mut out, mut last, mut n) = (String::with_capacity(t.len()), 0, 0);
+    for w in word_ranges(chars.iter().map(|(c, _)| *c)) {
+        let shown = chars.get(w).unwrap_or(&[]);
+        if !shown.iter().map(|(c, _)| *c).eq(word.chars()) {
+            continue;
+        }
+        let Some(bytes) = shown.iter().map(|(_, r)| r.clone()).collect::<Option<Vec<_>>>() else { continue };
+        for (i, r) in bytes.into_iter().enumerate() {
+            out.push_str(t.get(last..r.start).unwrap_or(""));
+            if i == 0 {
+                out.push_str(&rep);
+            }
+            last = r.end;
+        }
+        n += 1;
+    }
+    out.push_str(t.get(last..).unwrap_or(""));
+    (out, n)
+}
+
+/// Replace a whole word in an object's texts; returns the count.
 fn replace_word(k: &mut EntityKind, word: &str, rep: &str) -> usize {
     let mut n = 0;
     let mut apply = |t: &mut String, mtext: bool| {
-        let before = n;
-        let mut skip = fields::find(t).into_iter().map(|sp| sp.range).collect::<Vec<_>>();
-        if mtext {
-            skip.extend(mtext_payloads(t));
-        }
-        skip.sort_by_key(|r| r.start);
-        let mut out = String::new();
-        let mut last = 0;
-        for r in &skip {
-            if r.start < last {
-                continue;
-            }
-            let (seg, c) = super::replace_in(t.get(last..r.start).unwrap_or(""), word, rep, true, true);
+        let (new, c) = replace_shown(t, mtext, word, rep);
+        if c > 0 {
+            *t = new;
             n += c;
-            out.push_str(&seg);
-            out.push_str(t.get(r.clone()).unwrap_or(""));
-            last = r.end;
-        }
-        let (seg, c) = super::replace_in(t.get(last..).unwrap_or(""), word, rep, true, true);
-        n += c;
-        out.push_str(&seg);
-        if n > before {
-            *t = out;
         }
     };
     match k {
@@ -321,17 +395,18 @@ fn run_spell(s: &mut Session, p: &Value) -> Result<Value> {
     let mut checked = 0;
     let mut edits = Vec::new();
     let mut replaced = 0;
+    // Objects on locked layers whose words are not replaced.
+    let mut locked: Vec<String> = Vec::new();
     {
         let d = s.doc()?;
         for h in hs {
             let Some(e) = d.entity(h) else { continue };
-            let texts = shown_texts(&e.kind);
-            if texts.is_empty() {
+            if texts(&e.kind).is_empty() {
                 continue;
             }
             checked += 1;
             let mut seen = BTreeSet::new();
-            for w in texts.iter().flat_map(|t| words(t)) {
+            for w in words(&e.kind) {
                 if !known(&dict, &w) && seen.insert(w.clone()) && unknown.len() < MAX_REPORTED {
                     unknown.push(json!({ "handle": h.hex(), "word": w, "suggestions": suggestions(&dict, &w) }));
                 }
@@ -339,7 +414,9 @@ fn run_spell(s: &mut Session, p: &Value) -> Result<Value> {
             if !replace.is_empty() {
                 let mut k = e.kind.clone();
                 let n: usize = replace.iter().map(|(w, r)| replace_word(&mut k, w, r)).sum();
-                if n > 0 {
+                if n > 0 && crate::cmd::curves::is_locked(s, h) {
+                    locked.push(h.hex());
+                } else if n > 0 {
                     replaced += n;
                     edits.push((h, k));
                 }
@@ -353,12 +430,19 @@ fn run_spell(s: &mut Session, p: &Value) -> Result<Value> {
             d.modify_entity(h, |e| e.kind = k)?;
         }
     }
-    let message = if unknown.is_empty() { "Spelling check complete.".to_string() } else { format!("{} unknown word(s).", unknown.len()) };
-    Ok(json!({ "checked": checked, "unknown": unknown, "replaced": replaced, "message": message }))
+    let mut message = if unknown.is_empty() { "Spelling check complete.".to_string() } else { format!("{} unknown word(s).", unknown.len()) };
+    if !locked.is_empty() {
+        message.push_str(&format!(" {} object(s) on locked layers were not changed.", locked.len()));
+    }
+    Ok(json!({ "checked": checked, "unknown": unknown, "replaced": replaced, "locked": locked, "message": message }))
 }
 
+/// The answers to an unknown word besides a replacement. None is a word of its own, as any word
+/// can be the replacement (`all` for `al`, `add` for `ad`).
+const ANSWERS: [&str; 3] = ["IgnoreOnce", "IgnoreAll", "AddToDictionary"];
+
 /// SPELL at the command line: select objects, then each unknown word in turn: type a
-/// replacement, or Ignore it, ignore All of it, or Add it to the user dictionary.
+/// replacement, or ignore it once, ignore all of it, or add it to the user dictionary.
 #[derive(Default)]
 struct SpellM {
     sel: SelectPhase,
@@ -384,7 +468,7 @@ impl SpellM {
         for h in hs {
             let Some(e) = d.entity(*h) else { continue };
             let mut seen = BTreeSet::new();
-            for w in shown_texts(&e.kind).iter().flat_map(|t| words(t)) {
+            for w in words(&e.kind) {
                 if !known(&self.dict, &w) && seen.insert(w.clone()) && self.queue.len() < 10_000 {
                     self.queue.push((*h, w));
                 }
@@ -427,7 +511,7 @@ impl Interactive for SpellM {
             None => self.sel.prompt(),
             Some((_, w)) => {
                 let hint = if self.sug.is_empty() { String::new() } else { format!(" (suggestions: {})", self.sug.join(", ")) };
-                Prompt::new(format!("Unknown word \"{w}\"{hint}. Enter replacement"), Accept::TEXT).kw(&["Ignore", "All", "Add"]).default("Ignore")
+                Prompt::new(format!("Unknown word \"{w}\"{hint}. Enter replacement"), Accept::TEXT).kw(&ANSWERS).default("IgnoreOnce")
             }
         }
     }
@@ -439,35 +523,38 @@ impl Interactive for SpellM {
                 SelOutcome::Done(hs) => self.start(s, &hs),
             };
         };
-        let answer = match &i {
-            Input::Keyword(k) | Input::Text(k) => k.trim().to_string(),
-            Input::Enter => "Ignore".into(),
-            _ => return Ok(Step::Continue),
-        };
-        match answer.to_ascii_lowercase().as_str() {
-            "" | "ignore" | "i" => {}
-            "all" => {
+        match &i {
+            Input::Enter => {}
+            Input::Text(t) if t.trim().is_empty() => {}
+            Input::Keyword(k) if k == "IgnoreOnce" => {}
+            Input::Keyword(k) if k == "IgnoreAll" => {
                 self.ignored.insert(w.to_lowercase());
             }
-            "add" => {
+            Input::Keyword(k) if k == "AddToDictionary" => {
                 if let Some(path) = user_dictionary(s) {
                     append_word(&path, &w)?;
                 }
                 self.dict.insert(w.to_lowercase());
             }
-            _ => {
-                let d = s.doc()?;
-                if let Some(e) = d.entity(h) {
+            Input::Keyword(t) | Input::Text(t) => {
+                if crate::cmd::curves::is_locked(s, h) {
+                    // The word stays queued: it can still be ignored or added.
+                    s.echo("The object is on a locked layer.");
+                    return Ok(Step::Continue);
+                }
+                let edit = s.doc()?.entity(h).map(|e| {
                     let mut k = e.kind.clone();
-                    let n = replace_word(&mut k, &w, &answer);
-                    if n > 0 {
-                        self.changed += n;
-                        s.doc_mut()?.modify_entity(h, |e| e.kind = k)?;
-                    }
+                    let n = replace_word(&mut k, &w, t.trim());
+                    (k, n)
+                });
+                if let Some((k, n)) = edit.filter(|(_, n)| *n > 0) {
+                    self.changed += n;
+                    s.doc_mut()?.modify_entity(h, |e| e.kind = k)?;
                 }
             }
+            _ => return Ok(Step::Continue),
         }
-        // Only now: a failed `Add` write leaves the word queued.
+        // Only now: a failed write to the dictionary leaves the word queued.
         self.queue.pop();
         self.next(s)
     }
@@ -491,9 +578,28 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// SPELL replaces the words it reports: read as shown, whatever codes are around or in them.
+    #[test]
+    fn replaces_words_as_shown() {
+        let mtext = |t: &str, word: &str, rep: &str| replace_shown(t, true, word, rep).0;
+        assert_eq!(mtext("First line\\Pteh edges", "teh", "the"), "First line\\Pthe edges", "after a paragraph break");
+        assert_eq!(mtext("\\Lteh\\l {\\C1;teh}", "teh", "the"), "\\Lthe\\l {\\C1;the}", "inside formatting");
+        assert_eq!(mtext("t{\\C1;eh} end", "teh", "the"), "the{\\C1;} end", "a word in two formats");
+        assert_eq!(mtext("caf\\U+00E9s", "caf\u{e9}s", "bars"), "bars", "an escaped letter");
+        assert_eq!(mtext("a\\\\Plan B\\Plan", "Plan", "Map"), "a\\\\Map B\\Plan", "`\\P` is a code, after `\\\\` it is a letter");
+        assert_eq!(mtext("\\S1/teh; teh", "teh", "the"), "\\S1/the; the", "a stack's text");
+        // Checking and replacing agree on what a word is.
+        assert_eq!(replace_shown("can can't", false, "can", "tin"), ("tin can't".to_string(), 1));
+        // Nothing is replaced in a field's code or value.
+        let field = "Title %<\\AcVar Title \\CcValue \"Title\">%";
+        assert_eq!(replace_shown(field, false, "Title", "Name"), (field.replacen("Title", "Name", 1), 1));
+    }
+
     #[test]
     fn words_and_suggestions() {
-        assert_eq!(words("Don't BREAK 6061-T6 edges, x"), vec!["Don't", "BREAK", "edges"]);
+        let words =
+            |t: &str| -> Vec<String> { word_ranges(t.chars()).into_iter().map(|w| t.chars().skip(w.start).take(w.len()).collect()).collect() };
+        assert_eq!(words("Don't BREAK 6061-T6 'edges', x"), vec!["Don't", "BREAK", "edges"]);
         let dict = parse_words("# list\nthe\nten\nedges\nanodize\n");
         assert_eq!(suggestions(&dict, "teh"), vec!["ten", "the"]);
         assert_eq!(suggestions(&dict, "anodise"), vec!["anodize"]);

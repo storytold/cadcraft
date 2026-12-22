@@ -527,6 +527,10 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
         "GROUPDISPLAYMODE" => st.groupdisplaymode = small(v, 2).ok_or_else(bad)?,
         "GRIPSIZE" => st.gripsize = as_f64(v).ok_or_else(bad)?.clamp(1.0, 255.0),
         "CURSORSIZE" => st.cursorsize = as_f64(v).ok_or_else(bad)?.clamp(1.0, 100.0),
+        // The file SPELL reads and adds words to, kept in the user's profile after this session.
+        "SPELLDICTIONARY" if crate::file_access::current().is_some() => {
+            return Err(EngineError::Other("SPELLDICTIONARY cannot be changed under the automation roots".into()));
+        }
         "SPELLDICTIONARY" => st.spelldictionary = v.as_str().filter(|p| p.len() <= 4096 && !p.contains('\0')).ok_or_else(bad)?.trim().to_string(),
         "MAXARRAY" => st.maxarray = as_f64(v).ok_or_else(bad)?.clamp(100.0, 10_000_000.0) as u64,
         "ZOOMFACTOR" => st.zoomfactor = as_i(v).filter(|z| (3..=100).contains(z)).ok_or_else(bad)? as u32,

@@ -133,7 +133,7 @@ fn spell_reports_and_replaces_unknown_words() {
     s.execute("spell", &json!({"words": words, "replace": {"teh": "the"}})).unwrap();
     assert_eq!(contents(&s, &h), "Break the edges {\\H2x;of} the plate");
     // No word list at all is an error, not an empty pass.
-    assert!(s.execute("spell", &json!({})).is_err());
+    assert!(s.execute("spell", &json!({"words": []})).is_err());
 }
 
 #[test]
@@ -169,9 +169,9 @@ fn spell_at_the_command_line_with_a_user_dictionary() {
     assert!(s.prompt_text().contains("\"teh\""), "{}", s.prompt_text());
     s.cmdline("the").unwrap();
     assert!(s.prompt_text().contains("\"of\""), "{}", s.prompt_text());
-    s.cmdline("add").unwrap();
+    s.cmdline("addtodictionary").unwrap();
     assert!(s.prompt_text().contains("\"plaet\""), "{}", s.prompt_text());
-    s.cmdline("ignore").unwrap();
+    s.cmdline("ignoreonce").unwrap();
     assert!(s.running.is_none(), "{}", s.prompt_text());
     assert_eq!(contents(&s, &h), "the edges of plaet");
     assert!(std::fs::read_to_string(&dict).unwrap().lines().any(|l| l == "of"));
@@ -194,13 +194,115 @@ fn spell_never_uses_a_dictionary_path_from_the_drawing() {
     s.execute("setvar", &json!({"name": "SPELLDICTIONARY", "value": good.to_string_lossy()})).unwrap();
     s.cmdline("spell all").unwrap();
     s.cmdline("").unwrap();
-    s.cmdline("add").unwrap();
+    s.cmdline("addtodictionary").unwrap();
     assert_eq!(std::fs::read_to_string(&evil).unwrap(), "the\nedges\n");
     assert!(std::fs::read_to_string(&good).unwrap().lines().any(|l| l == "teh"));
     // The explicit `dictionary` parameter reads the named file.
     let r = s.execute("spell", &json!({"dictionary": good.to_string_lossy()})).unwrap();
     assert_eq!(r["unknown"].as_array().unwrap().len(), 0);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The options of SPELL are no words, so any word can be typed as the replacement.
+#[test]
+fn spell_takes_add_as_a_replacement() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-spell-add-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict = dir.join("user.dic");
+    std::fs::write(&dict, "add\nall\n").unwrap();
+    let mut s = Session::new();
+    s.execute("setvar", &json!({"name": "SPELLDICTIONARY", "value": dict.to_string_lossy()})).unwrap();
+    let t = s.execute("text", &json!({"at": [0, 0], "text": "ad al"})).unwrap();
+    let h = t["handle"].as_str().unwrap().to_string();
+    s.cmdline("spell all").unwrap();
+    for typed in ["", "add", "all"] {
+        s.cmdline(typed).unwrap();
+    }
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(contents(&s, &h), "add all");
+    assert_eq!(std::fs::read_to_string(&dict).unwrap(), "add\nall\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// SPELL reports the words of a text on a locked layer and leaves the text alone.
+#[test]
+fn spell_does_not_change_texts_on_locked_layers() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-spell-locked-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict = dir.join("user.dic");
+    std::fs::write(&dict, "the\n").unwrap();
+    let mut s = Session::new();
+    s.execute("setvar", &json!({"name": "SPELLDICTIONARY", "value": dict.to_string_lossy()})).unwrap();
+    let t = s.execute("text", &json!({"at": [0, 0], "text": "teh"})).unwrap();
+    let h = t["handle"].as_str().unwrap().to_string();
+    s.execute("layer.set", &json!({"name": "0", "locked": true})).unwrap();
+    let r = s.execute("spell", &json!({"replace": {"teh": "the"}})).unwrap();
+    assert_eq!((&r["replaced"], &r["locked"]), (&json!(0), &json!([h])));
+    assert_eq!(r["unknown"][0]["word"], "teh");
+    s.execute("spell", &json!({"handles": [h], "words": ["the"], "replace": {"teh": "the"}})).unwrap();
+    assert_eq!(contents(&s, &h), "teh");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// UPDATEFIELD keeps the value of a field it can't evaluate: a variable CADCraft doesn't know, or
+/// a property of a drawing whose properties it doesn't read.
+#[test]
+fn updatefield_keeps_values_it_cannot_evaluate() {
+    let mut s = Session::new();
+    let text = "%<\\AcVar PlotDate \\CcValue \"3.4.2025\">% %<\\AcVar Title \\CcValue \"Bracket\">%";
+    let t = s.execute("text", &json!({"at": [0, 0], "text": text})).unwrap();
+    let h = t["handle"].as_str().unwrap().to_string();
+    s.execute("updatefield", &json!({})).unwrap();
+    assert_eq!(shown(&s, &h), "3.4.2025 Bracket");
+    // A property set here is the drawing's own, also when it is empty.
+    s.execute("dwgprops", &json!({"title": ""})).unwrap();
+    s.execute("updatefield", &json!({})).unwrap();
+    assert_eq!(shown(&s, &h), "3.4.2025 ");
+}
+
+/// EXPLODE makes texts of what a multiline text shows, not of its field codes.
+#[test]
+fn explode_gives_the_value_of_a_field() {
+    let mut s = Session::new();
+    let r = s.execute("field", &json!({"at": [0, 0], "field": "date", "format": "yyyy", "now": NOW})).unwrap();
+    s.execute("explode", &json!({"handles": [r["handle"]]})).unwrap();
+    let texts: Vec<String> =
+        s.doc().unwrap().model.iter().filter_map(|e| if let EntityKind::Text(t) = &e.kind { Some(t.value.clone()) } else { None }).collect();
+    assert_eq!(texts, ["2026"]);
+}
+
+/// A field pasted into another drawing refers to the copy of its object, never to an object there
+/// that happens to have the old handle.
+#[test]
+fn pasted_object_fields_refer_to_the_pasted_objects() {
+    let mut s = Session::empty();
+    let a = s.open_drawing(cadcraft_doc::Drawing::new_metric(), "A", None);
+    let b = s.open_drawing(cadcraft_doc::Drawing::new_metric(), "B", None);
+    s.active = a;
+    let mut copied = Vec::new();
+    for radius in [2, 3] {
+        let c = s.execute("circle", &json!({"center": [0, 0], "radius": radius})).unwrap();
+        let f = s.execute("field", &json!({"at": [5, radius], "field": "object", "handle": c["handle"], "property": "radius"})).unwrap();
+        // The second circle stays behind.
+        copied.extend((radius == 2).then(|| c["handle"].clone()));
+        copied.push(f["handle"].clone());
+    }
+    s.execute("copyclip", &json!({"handles": copied})).unwrap();
+    s.active = b;
+    // Circles with the handles A's have.
+    for _ in 0..4 {
+        s.execute("circle", &json!({"center": [9, 9], "radius": 7})).unwrap();
+    }
+    s.execute("pasteclip", &json!({"at": [100, 0]})).unwrap();
+    s.execute("updatefield", &json!({})).unwrap();
+    let texts: Vec<String> = s
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .filter_map(|e| if let EntityKind::MText(t) = &e.kind { Some(fields::display(&t.contents).into_owned()) } else { None })
+        .collect();
+    assert_eq!(texts, ["2.0000", "####"]);
 }
 
 /// A formula field with a field nested in it (the LTSCALE case of #551) is computed: the nested

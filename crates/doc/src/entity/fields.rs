@@ -261,6 +261,32 @@ pub fn object_code(handle: Handle, property: &str, format: Option<&str>) -> Stri
     format!("%<\\AcObjProp Object(%<\\_ObjId {}>%).{property}{f}>%", handle.hex())
 }
 
+/// The text with the object ids in its fields changed to the handles `new` gives. A field of an
+/// object `new` doesn't know refers to no object (id 0). `None`: no field refers to an object.
+pub fn relink(s: &str, new: impl Fn(Handle) -> Option<Handle>) -> Option<String> {
+    const ID: &str = "\\_ObjId ";
+    let mut out = String::with_capacity(s.len());
+    let mut last = 0;
+    for r in nested_ranges(s) {
+        let mut i = r.start;
+        while let Some(off) = s.get(i..r.end).and_then(|t| t.find(ID)) {
+            let at = i + off + ID.len();
+            let rest = s.get(at..r.end).unwrap_or("");
+            let end = at + rest.find(|c: char| !c.is_ascii_hexdigit()).unwrap_or(rest.len());
+            i = end;
+            let Some(old) = s.get(at..end).and_then(Handle::parse_hex) else { continue };
+            out.push_str(s.get(last..at).unwrap_or(""));
+            out.push_str(&new(old).unwrap_or(Handle(0)).hex());
+            last = end;
+        }
+    }
+    if last == 0 {
+        return None;
+    }
+    out.push_str(s.get(last..).unwrap_or(""));
+    Some(out)
+}
+
 /// A field's code (between `%<` and `>%`) without its cached value, and that value.
 pub fn split_value(inner: &str) -> (String, Option<String>) {
     match quoted_opt(inner, VALUE_OPT) {
@@ -351,6 +377,15 @@ pub fn mtext_escape(v: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relinks_object_ids_in_fields_only() {
+        let new = |h: Handle| (h == Handle(0x2A)).then_some(Handle(0x3B));
+        let s = "\\_ObjId 2A %<\\AcExpr (%<\\AcObjProp Object(%<\\_ObjId 2A>%).Area>%+%<\\AcObjProp Object(%<\\_ObjId 2B>%).Area>%)>%";
+        let want = "\\_ObjId 2A %<\\AcExpr (%<\\AcObjProp Object(%<\\_ObjId 3B>%).Area>%+%<\\AcObjProp Object(%<\\_ObjId 0>%).Area>%)>%";
+        assert_eq!(relink(s, new).as_deref(), Some(want));
+        assert_eq!(relink("%<\\AcVar Date>%", new), None);
+    }
 
     #[test]
     fn finds_and_parses_fields() {

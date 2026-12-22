@@ -4,7 +4,8 @@
 //! Field kinds: Date (now), SaveDate (`TDUPDATE`), Filename, the drawing properties Title,
 //! Subject, Author, Keywords and Comments, any system variable, and object properties (Area,
 //! Length, Perimeter, Radius, Diameter, Layer, Contents) of an object by handle. A field whose
-//! object is gone, or that can't be evaluated, shows `####`.
+//! object is gone shows `####`; one that can't be evaluated here (a variable or drawing property
+//! this drawing doesn't have) keeps the value it had, `####` when it had none.
 
 use cadcraft_doc::fields::{self, Field, FieldKind};
 use cadcraft_doc::{EntityKind, Handle, MText, Prim, Space};
@@ -193,37 +194,46 @@ fn object_value(s: &Session, h: Handle, property: &str, format: Option<&str>) ->
     }
 }
 
+/// The value of an `AcVar` field, or `None` when this drawing has no such value: a variable
+/// CADCraft doesn't know (`PlotDate`, `Login`), or a drawing property that was never set here (a
+/// drawing from another program keeps its properties where CADCraft doesn't read them).
+fn variable_value(s: &Session, name: &str, format: Option<&str>, now: Option<f64>) -> Option<String> {
+    match name.to_ascii_lowercase().as_str() {
+        "date" => now.map(|t| format_date(t, format.unwrap_or("yyyy-MM-dd"))),
+        "savedate" => {
+            // TDUPDATE: a Julian date.
+            let jd = s.doc().ok()?.header.get("TDUPDATE")?.as_f64().filter(|v| v.is_finite() && *v > 0.0)?;
+            Some(format_date((jd - 2_440_587.5) * 86_400.0, format.unwrap_or("yyyy-MM-dd")))
+        }
+        "filename" => s.state().ok().map(|st| st.title.clone()),
+        n => {
+            if let Some(p) = DWGPROPS.iter().find(|p| p.eq_ignore_ascii_case(n)) {
+                let (header, var) = (&s.doc().ok()?.header, prop_var(p));
+                return header.get(&var).map(|_| header.str(&var, ""));
+            }
+            // A system variable.
+            match crate::sysvars::get(s, name)? {
+                Value::String(t) => Some(t),
+                Value::Number(x) => match (x.as_i64(), x.as_f64()) {
+                    (Some(i), _) => Some(i.to_string()),
+                    // A real without a format shows six decimals, as the value cached for a
+                    // formula to compute with; a `%luN%prN` format is the drawing's units.
+                    (None, Some(v)) if format.is_none() => Some(format!("{v:.6}")),
+                    (None, Some(v)) => format_number(s, v, format),
+                    _ => None,
+                },
+                v => Some(v.to_string()),
+            }
+        }
+    }
+}
+
 /// Evaluate a field (`None`: no value).
 pub(crate) fn evaluate(s: &Session, f: &Field, now: Option<f64>) -> Option<String> {
     let format = f.format.as_deref();
     match &f.kind {
-        FieldKind::Var(name) => match name.to_ascii_lowercase().as_str() {
-            "date" => now.map(|t| format_date(t, format.unwrap_or("yyyy-MM-dd"))),
-            "savedate" => {
-                // TDUPDATE: a Julian date.
-                let jd = s.doc().ok()?.header.get("TDUPDATE")?.as_f64().filter(|v| v.is_finite() && *v > 0.0)?;
-                Some(format_date((jd - 2_440_587.5) * 86_400.0, format.unwrap_or("yyyy-MM-dd")))
-            }
-            "filename" => s.state().ok().map(|st| st.title.clone()),
-            n => {
-                if let Some(p) = DWGPROPS.iter().find(|p| p.eq_ignore_ascii_case(n)) {
-                    return Some(s.doc().ok()?.header.str(&prop_var(p), ""));
-                }
-                // A system variable.
-                match crate::sysvars::get(s, name)? {
-                    Value::String(t) => Some(t),
-                    Value::Number(x) => match (x.as_i64(), x.as_f64()) {
-                        (Some(i), _) => Some(i.to_string()),
-                        // A real without a format shows six decimals, as the value cached for a
-                        // formula to compute with; a `%luN%prN` format is the drawing's units.
-                        (None, Some(v)) if format.is_none() => Some(format!("{v:.6}")),
-                        (None, Some(v)) => format_number(s, v, format),
-                        _ => None,
-                    },
-                    v => Some(v.to_string()),
-                }
-            }
-        },
+        // A value that can't be told here stays as the drawing had it.
+        FieldKind::Var(name) => variable_value(s, name, format, now).or_else(|| f.value.clone()),
         FieldKind::ObjProp { handle, property } => object_value(s, (*handle)?, property, format),
         // A formula that cannot be computed keeps the value it had.
         FieldKind::Expr(e) => calc(e).and_then(|v| format_number(s, v, format)).or_else(|| f.value.clone()),
@@ -317,7 +327,7 @@ fn calc(e: &str) -> Option<f64> {
 }
 
 /// The texts of an object that can hold fields, changed by `f`; returns the number of fields.
-fn each_text(k: &mut EntityKind, f: &mut dyn FnMut(&mut String) -> usize) -> usize {
+pub(crate) fn each_text(k: &mut EntityKind, f: &mut dyn FnMut(&mut String) -> usize) -> usize {
     match k {
         EntityKind::Text(t) => f(&mut t.value),
         EntityKind::MText(t) => f(&mut t.contents),
@@ -329,7 +339,7 @@ fn each_text(k: &mut EntityKind, f: &mut dyn FnMut(&mut String) -> usize) -> usi
 }
 
 /// Whether an object holds a text with a field code.
-fn has_field_code(k: &EntityKind) -> bool {
+pub(crate) fn has_field_code(k: &EntityKind) -> bool {
     let code = |t: &String| t.contains("%<");
     match k {
         EntityKind::Text(t) => code(&t.value),

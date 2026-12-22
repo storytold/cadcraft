@@ -124,7 +124,8 @@ fn inherit_from_reference(d: &cadcraft_doc::Drawing, reference: &Entity, piece: 
 }
 
 fn explode_mtext(e: &Entity, m: &cadcraft_doc::MText) -> Vec<Entity> {
-    cadcraft_fonts::plain_mtext(&m.contents)
+    // As shown: the lines of text hold the values of its fields, not their codes.
+    cadcraft_fonts::plain_mtext(&cadcraft_doc::fields::display_mtext(&m.contents))
         .split('\n')
         .enumerate()
         .map(|(i, l)| {

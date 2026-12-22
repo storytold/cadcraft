@@ -163,10 +163,11 @@ fn text_contents(t: &Text, base: f64) -> String {
 /// How wide a text's longest line is in the drafting font: word wrap's MTEXT width.
 fn line_width(k: &EntityKind) -> f64 {
     let w = match k {
-        EntityKind::Text(t) => cadcraft_fonts::line_width(&t.value, t.height, t.width_factor),
+        EntityKind::Text(t) => cadcraft_fonts::line_width(&cadcraft_doc::fields::display(&t.value), t.height, t.width_factor),
         EntityKind::MText(m) if m.width > 0.0 => m.width,
         EntityKind::MText(m) => {
-            cadcraft_fonts::plain_mtext(&m.contents).lines().map(|l| cadcraft_fonts::line_width(l, m.height, 1.0)).fold(0.0, f64::max)
+            let shown = cadcraft_fonts::plain_mtext(&cadcraft_doc::fields::display_mtext(&m.contents));
+            shown.lines().map(|l| cadcraft_fonts::line_width(l, m.height, 1.0)).fold(0.0, f64::max)
         }
         _ => 0.0,
     };

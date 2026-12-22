@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cadcraft_doc::{Entity, EntityKind, Handle};
+use cadcraft_doc::{Entity, EntityKind, Handle, fields};
 use cadcraft_geom::{Polyline, Vec2, Vec3};
 use serde_json::{Value, json};
 
@@ -755,9 +755,19 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
         match &e.kind {
             EntityKind::Text(t) => {
                 let rotation = if e.common.matches_layout_orientation() { 0.0 } else { t.rotation };
-                push("Text", t.value.clone(), crate::cmd::ucs::text_origin(&st.doc, t, rotation), t.height, t.rotation, &t.style, None)
+                push(
+                    "Text",
+                    fields::display(&t.value).into_owned(),
+                    crate::cmd::ucs::text_origin(&st.doc, t, rotation),
+                    t.height,
+                    t.rotation,
+                    &t.style,
+                    None,
+                )
             }
-            EntityKind::MText(t) => push("MText", cadcraft_fonts::plain_mtext(&t.contents), t.insert, t.height, t.rotation, &t.style, None),
+            EntityKind::MText(t) => {
+                push("MText", cadcraft_fonts::plain_mtext(&fields::display_mtext(&t.contents)), t.insert, t.height, t.rotation, &t.style, None)
+            }
             EntityKind::Insert(i) => {
                 for a in i.attribs.iter().filter(|a| a.shown()) {
                     // A multiline attribute is placed by its embedded MTEXT; a
@@ -766,12 +776,12 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
                         Some(m) => m.insert,
                         None => crate::cmd::ucs::text_origin(&st.doc, &a.text, a.text.rotation),
                     };
-                    push("Attribute", a.text.value.clone(), at, a.text.height, a.text.rotation, &a.text.style, Some(&a.tag));
+                    push("Attribute", fields::display(&a.text.value).into_owned(), at, a.text.height, a.text.rotation, &a.text.style, Some(&a.tag));
                 }
             }
             EntityKind::MLeader(m) => {
                 if let Some(t) = &m.text {
-                    push("MLeader", cadcraft_fonts::plain_mtext(&t.contents), t.insert, t.height, t.rotation, &t.style, None);
+                    push("MLeader", cadcraft_fonts::plain_mtext(&fields::display_mtext(&t.contents)), t.insert, t.height, t.rotation, &t.style, None);
                 }
             }
             _ => {}
