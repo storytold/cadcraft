@@ -170,6 +170,51 @@ pub(crate) fn bounded_geometry(
     }
     let parts = t.parts();
     let table_style_cost = |st: &TableStyle| st.name.len().saturating_add(t.style.len()).saturating_add(1).saturating_mul(2);
+    // `layout` (and `geometry_parts` for multiple parts) returns the outline without building
+    // the cell grid when the displayed cells pass MAX_LAYOUT_CELLS, and for a single part still
+    // clones its table style before the coverage check. Match that decision here so a huge sparse
+    // table is charged for the outline it actually builds, not for billions of cells it never
+    // allocates.
+    let total_cells: usize =
+        parts.iter().map(|p| p.rows.len().min(10_000).saturating_mul(cols)).fold(0usize, |total, cells| total.saturating_add(cells));
+    let single_outline = parts.len() <= 1 && rows.saturating_mul(cols) > MAX_LAYOUT_CELLS;
+    let multi_outline = parts.len() > 1 && total_cells > MAX_LAYOUT_CELLS;
+    if single_outline || multi_outline {
+        if single_outline {
+            // `layout` calls `table_style_of` before checking `coverage`, so the outline path still
+            // pays the style lookup and clone once.
+            let whole = super::blocks::StyleCharges::whole(table_style_paid);
+            let mut style: Option<&TableStyle> = None;
+            for st in &d.table_styles {
+                if !charge(table_style_cost(st)) {
+                    return None;
+                }
+                if style.is_none() && st.name.eq_ignore_ascii_case(&t.style) {
+                    style = Some(st);
+                    if !whole {
+                        break;
+                    }
+                }
+            }
+            if let Some(st) = style {
+                let style_bytes =
+                    512usize.saturating_add(st.name.len()).saturating_add(st.cell_styles.len().saturating_mul(std::mem::size_of::<CellStyle>()));
+                if !charge(style_bytes) {
+                    return None;
+                }
+                for cs in &st.cell_styles {
+                    if !charge(cs.name.len().saturating_add(cs.text_style.len())) {
+                        return None;
+                    }
+                }
+            }
+        }
+        // The outline's edge and per-part row sum work; no cell grid or cell strings are read.
+        if !charge(parts.len().saturating_mul(cols.saturating_add(rows.saturating_add(16))).saturating_mul(8)) {
+            return None;
+        }
+        return Some(geometry_parts(d, t, parts));
+    }
     let mut style: Option<&TableStyle> = None;
     let mut style_scan_done = false;
     for p in &parts {
@@ -622,6 +667,36 @@ mod budget_tests {
 
     use super::*;
     use cadcraft_doc::TableCell;
+
+    /// A table past MAX_LAYOUT_CELLS draws its outline only: the bounded preflight charges that
+    /// path rather than the unallocated grid, while a table that lays out cells keeps the full
+    /// preflight (covered by the refusal test below).
+    #[test]
+    fn bounded_outline_table_charges_the_outline_path_not_the_grid() {
+        let t = Table { row_heights: vec![1.0; 2_000], col_widths: vec![1.0; 1_000], ..Default::default() };
+        let d = Drawing::default();
+        let expected = table_geometry(&d, &t);
+        assert_eq!(expected.lines.len(), 4, "the fixture draws its outline");
+        let mut spent = 0usize;
+        let bounded = bounded_geometry(&d, &t, 128, &mut false, |n| {
+            spent = spent.saturating_add(n);
+            spent <= 1_000_000
+        })
+        .expect("the outline path fits a small allowance");
+        assert_eq!(bounded, expected);
+        assert!(bounded.fills.is_empty() && bounded.texts.is_empty());
+        assert!(spent < 1_000_000, "only the outline path was charged: {spent}");
+        // A smaller balance still refuses the outline path whole rather than returning a partial
+        // geometry, and the normal 40x40 grid below MAX_LAYOUT_CELLS still pays its full grid cost.
+        let mut spent = 0usize;
+        assert!(
+            bounded_geometry(&d, &t, 128, &mut false, |n| {
+                spent = spent.saturating_add(n);
+                spent <= 100
+            })
+            .is_none()
+        );
+    }
 
     /// Excessive overlapping merges draw only the table outline after coverage work is exhausted.
     #[test]
