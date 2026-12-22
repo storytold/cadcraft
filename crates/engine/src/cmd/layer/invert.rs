@@ -24,8 +24,10 @@ pub(super) fn run(s: &mut Session, p: &Value) -> Result<Value> {
         }
         return Ok(json!({"changed":0,"currentLayerSkipped":skipped}));
     }
+    let d = s.doc_mut()?;
+    super::prev_push(d);
     let mut changed = 0usize;
-    for layer in &mut s.doc_mut()?.layers {
+    for layer in &mut d.layers {
         if layer.name.eq_ignore_ascii_case(name) {
             continue;
         }

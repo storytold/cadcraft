@@ -1553,7 +1553,6 @@ menu	View	视图
 
 # ArtCraft feature naming
 	Additional Tools	其他工具
-	Shift-click: invert this state on all other layers	Shift+单击：反转所有其他图层的此状态
 	Invert Other Layer States	反转其他图层状态
 	Drawing list	图形列表
 	Scroll tabs left	向左滚动标签页

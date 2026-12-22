@@ -40,10 +40,28 @@ fn mixed_states_invert_individually_and_undo_together() {
 }
 
 #[test]
+fn previous_layer_restores_states_after_inversion() {
+    for property in ["on", "frozen", "locked"] {
+        let mut s = Session::new();
+        for name in ["Clicked", "A", "B"] {
+            s.execute("layer.new", &json!({"name":name})).unwrap();
+        }
+        s.execute("layer.set", &json!({"name":"A",property:true})).unwrap();
+        s.execute("layer.set", &json!({"name":"B",property:false})).unwrap();
+        let before = s.execute("layer", &json!({})).unwrap();
+        s.execute("layer.invertothers", &json!({"name":"Clicked","property":property})).unwrap();
+        assert_ne!(s.execute("layer", &json!({})).unwrap(), before);
+        s.execute("layerp", &json!({})).unwrap();
+        assert_eq!(s.execute("layer", &json!({})).unwrap(), before);
+    }
+}
+
+#[test]
 fn invalid_property_leaves_layers_unchanged() {
     let mut s = Session::new();
     let before = s.execute("layer", &json!({})).unwrap();
-    assert!(s.execute("layer.invertothers", &json!({"name":"0","property":"plot"})).is_err());
+    let err = s.execute("layer.invertothers", &json!({"name":"0","property":"plot"})).unwrap_err();
+    assert!(err.to_string().contains("Property must be on, frozen or locked"));
     assert_eq!(s.execute("layer", &json!({})).unwrap(), before);
 }
 
