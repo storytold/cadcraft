@@ -297,3 +297,40 @@ fn recover_refits_the_model_after_the_repair_when_the_layout_shown_has_no_sheet_
     // The Model is refitted to the line left, not left at the default view (ten units high).
     assert!(v.height > 50.0 && (v.center.x - 50.0).abs() < v.height && (v.center.y - 25.0).abs() < v.height, "{v:?}");
 }
+
+#[test]
+fn the_first_frame_fit_of_a_layout_fits_the_sheet_and_leaves_an_active_viewport_alone() {
+    use cadcraft_doc::Handle;
+    let mut d = Drawing::new_metric();
+    d.layouts = vec![Layout::new("A", 1)].into();
+    d.header.set_i64("TILEMODE", 0);
+    let line = EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(100.0, 50.0, 0.0) });
+    d.add(&Space::Paper("A".into()), Common::default(), line).unwrap();
+    // A viewport of the layout's own, not its sheet viewport (id 1): the layout has no sheet view.
+    let vp = Viewport {
+        center: Vec3::new(50.0, 25.0, 0.0),
+        width: 60.0,
+        height: 40.0,
+        view_center: Vec2::new(7.0, 8.0),
+        view_height: 90.0,
+        id: 2,
+        ..Viewport::default()
+    };
+    let h: Handle = d.add(&Space::Paper("A".into()), Common::default(), EntityKind::Viewport(vp)).unwrap();
+    let mut s = Session::new();
+    s.open_drawing(d, "t", None);
+    assert_eq!(s.state().unwrap().space, Space::Paper("A".into()));
+    // MSPACE entered in it before the first paint.
+    s.execute("mspace", &serde_json::json!({ "handle": h.hex() })).unwrap();
+    let before = format!("{:?}", s.doc().unwrap().entity(h).unwrap().kind);
+    s.viewport_px = (600.0, 800.0);
+    s.fit_on_first_frame().unwrap();
+    // The viewport is the drawing's own: a fit of the sheet is not an edit of it, and MSPACE stays.
+    assert_eq!(format!("{:?}", s.doc().unwrap().entity(h).unwrap().kind), before);
+    assert_eq!(s.state().unwrap().mspace, Some(h));
+    // The sheet itself is fitted to the line (the narrow canvas decides the height), not left at
+    // the default view, as back from PSPACE it would show.
+    let pv = s.state().unwrap().paper_view();
+    assert!((pv.center.x - 50.0).abs() < 1.0 && (pv.center.y - 25.0).abs() < 1.0, "{pv:?}");
+    assert!(pv.height >= 100.0 / 0.75 && pv.height < 400.0, "{pv:?}");
+}

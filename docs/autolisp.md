@@ -180,6 +180,18 @@ xref (flag 4), an invalid name, a block that inserts itself and a block being ed
 (REFEDIT) return nil. A definition stays open across routines until ENDBLK, but a routine that
 fails drops the one it began.
 
+`entmake` of a STYLE list adds a text style and returns the list: 2 name, 70 flags (4 vertical),
+40 height, 41 width factor, 50 oblique angle (radians, like every angle in a list), 71 generation
+flags (2 backwards, 4 upside down), 3 font file and 4 big font. Without a font file it takes the
+typeface of the `ACAD` xdata of a `-3` group (as AutoCAD stores a TrueType style), else the
+default font; `AcadAnnotative` xdata in the `-3` group sets the annotative flag. Dimensions that
+use the style's name are redrawn, as when STYLE makes it. It returns nil and changes nothing for
+a missing group 70 or a name that is empty, invalid or already in use (any case); a shape-file
+record (70 bit 1); a height below 0, a width factor not above 0 or above 100, or an oblique
+angle beyond ±85° (STYLE's limits), or a value that isn't finite; a number in group 2, 3 or 4 or
+text in a numeric group; a `-3` group that is bad or names an application other than `ACAD` and
+`AcadAnnotative`; and a drawing that holds 100,000 text styles.
+
 An INSERT in the drawing (not one inside a block definition) has its attributes as records
 after it, and `entnext` reaches them: from the block reference to its first ATTRIB, from an
 ATTRIB to the next, and from the last one to the SEQEND (group `-2`, its reference's name), then
@@ -213,7 +225,7 @@ object's own name. An object read from a file keeps that file's handle as its na
 name of its own (from `7F00000000000000` up). The names of table records, blocks, the named
 object dictionary and its dictionaries' entries stay the same while the drawing is open, also
 when it changes; an object deeper down (an entry of a dictionary inside those) keeps its name
-only until the drawing changes, after which the old name finds nothing. These lists are read-only for now: `entmod` and `entmake` don't take them.
+only until the drawing changes, after which the old name finds nothing. These lists are read-only for now: `entmod` doesn't take them, and `entmake` takes only a STYLE list (above), not another table record.
 
 ## Testing against the corpus
 

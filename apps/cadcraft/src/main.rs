@@ -6,8 +6,8 @@
 //! `{"id":1,"method":"cmdline.input","params":{"text":"circle 0,0 5"}}` → `{"id":1,"ok":true,…}`.
 //! See `cadcraft_ui_egui::control` for the methods.
 //!
-//! `CADCRAFT_VSYNC=1` presents with vsync on Linux/BSD, where the default is the low-latency
-//! present mode (`CADCRAFT_VSYNC=0` selects that elsewhere); see `cadcraft_ui_egui::gpu::surface_config`.
+//! `CADCRAFT_VSYNC=1` presents with vsync on Windows and Linux/BSD, where the default is the
+//! low-latency present mode (`CADCRAFT_VSYNC=0` selects that on macOS); see `cadcraft_ui_egui::gpu::surface_config`.
 //!
 //! `log` records go to standard error and `<settings dir>/logs/cadcraft.log` (`RUST_LOG` sets the
 //! levels); see [`logging`]. The `CADCRAFT_*` variables are read once, at startup; see [`env`].
@@ -684,7 +684,7 @@ fn main() -> eframe::Result {
     if let Some(list) = &vars.font_fallback {
         cadcraft_engine::fonts::ttf::set_fallback_fonts(list);
     }
-    let surface = cadcraft_ui_egui::gpu::surface_config(vars.vsync, cfg!(all(unix, not(target_os = "macos"))));
+    let surface = cadcraft_ui_egui::gpu::surface_config(vars.vsync, cfg!(any(windows, all(unix, not(target_os = "macos")))));
     // winit runs natively on a Wayland desktop: sharp at fractional scales, with working input
     // methods, and file drops from the file manager through storytold/winit's W15 patch.
     // CADCRAFT_X11=1 runs through XWayland instead, as a fallback where the native backend
@@ -705,8 +705,9 @@ fn main() -> eframe::Result {
         .clone()
         .or_else(|| std::env::var_os("CADCRAFT_CONFIG_DIR").and_then(|_| vars.config_dir.as_ref().map(|d| d.join("app.ron"))));
     let mut options = eframe::NativeOptions {
-        // The crosshair is drawn by the app: present without a queue on Linux/BSD, where X11
-        // swapchains hold two frames back under vsync (`CADCRAFT_VSYNC=1` restores vsync).
+        // The crosshair is drawn by the app: present without a vsync queue on Windows and Linux/BSD
+        // (X11 swapchains hold two frames back; DX12 FIFO makes each input wait a whole vblank),
+        // `CADCRAFT_VSYNC=1` restores vsync.
         wgpu_options: eframe::egui_wgpu::WgpuConfiguration::default().with_surface_config(surface),
         persistence_path: persistence_path.clone(),
         ..window_options(restores_window(persistence_path.as_deref()), renderer::STENCIL_BITS, frame.as_ref())
@@ -1010,7 +1011,7 @@ mod tests {
     fn the_stencil_buffer_follows_cadcraft_stencil() {
         let stencils = |value: Option<&str>| {
             let vars = crate::env::Env::from_vars(|k| (k == "CADCRAFT_STENCIL").then_some(value).flatten().map(Into::into));
-            let attempts = crate::renderer::attempts(eframe::wgpu::Backends::DX12, false, vars.stencil);
+            let attempts = crate::renderer::attempts(eframe::wgpu::Backends::DX12, eframe::wgpu::Backends::all(), false, vars.stencil);
             attempts.iter().map(|a| a.stencil).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>()
         };
         for off in ["0", "no", "NO", "false", "False", " 0 "] {
@@ -1022,7 +1023,10 @@ mod tests {
         for unset in [None, Some(""), Some("8"), Some("maybe")] {
             assert_eq!(stencils(unset), [false, true], "{unset:?}");
             let vars = crate::env::Env::from_vars(|k| (k == "CADCRAFT_STENCIL").then_some(unset).flatten().map(Into::into));
-            assert!(crate::renderer::attempts(eframe::wgpu::Backends::DX12, false, vars.stencil)[0].stencil, "{unset:?}: the first has one");
+            assert!(
+                crate::renderer::attempts(eframe::wgpu::Backends::DX12, eframe::wgpu::Backends::all(), false, vars.stencil)[0].stencil,
+                "{unset:?}: the first has one"
+            );
         }
     }
 
