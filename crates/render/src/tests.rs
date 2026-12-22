@@ -4904,6 +4904,52 @@ fn dim_fill_with_payload(payload: usize) -> Drawing {
     d
 }
 
+/// The bounded entity builder charges each candidate before retaining or inspecting it: with no
+/// allowance it stops at the first one instead of consuming the whole iterator. Relative point
+/// sizing also pays for the model extents before measuring them.
+#[test]
+fn a_bounded_entity_build_prepares_nothing_past_its_allowance() {
+    let mut d = Drawing::new_metric();
+    for i in 0..64 {
+        d.add(
+            &Space::Model,
+            Common::default(),
+            EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(i as f64, 0.0, 0.0), b: Vec3::new(i as f64, 1.0, 0.0) }),
+        )
+        .unwrap();
+    }
+    let pulled = std::cell::Cell::new(0usize);
+    let mut remaining = 0usize;
+    let iter = d.model.iter().map(|e| {
+        pulled.set(pulled.get() + 1);
+        &**e
+    });
+    let list = build_entities_in_viewport_within(&d, iter, &Options::default(), &[], &mut remaining);
+    assert!(list.truncated && list.prims.is_empty(), "no candidates are built with an empty allowance");
+    assert_eq!(pulled.get(), 1, "the iterator stops at the first refused candidate, not after collecting the space");
+
+    // A point with relative sizing needs the model extents; a balance that cannot pay for them
+    // refuses before measuring the model, while a funded build draws the point as before.
+    let mut d = Drawing::new_metric();
+    d.header.set_i64("PDMODE", 3);
+    d.header.set_f64("PDSIZE", -5.0);
+    for i in 0..200 {
+        d.add(
+            &Space::Model,
+            Common::default(),
+            EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(i as f64, 0.0, 0.0), b: Vec3::new(i as f64, 1.0, 0.0) }),
+        )
+        .unwrap();
+    }
+    let point = cadcraft_doc::Entity::new(Handle(9999), EntityKind::Point(cadcraft_doc::Point { p: Vec3::new(5.0, 5.0, 0.0), angle: 0.0 }));
+    let mut remaining = 4 * crate::WORK_PER_OBJECT;
+    let refused = build_entities_in_viewport_within(&d, std::iter::once(&point), &Options::default(), &[], &mut remaining);
+    assert!(refused.truncated && refused.prims.is_empty(), "an unpaid extents measurement draws no point");
+    let mut remaining = EXACT_PROBE_WORK;
+    let funded = build_entities_in_viewport_within(&d, std::iter::once(&point), &Options::default(), &[], &mut remaining);
+    assert!(!funded.truncated && !funded.prims.is_empty(), "a funded extents measurement draws the point figure");
+}
+
 /// An annotative object whose view scale is unsupported and hidden still charges the lookup that
 /// scanned its stored scale list (and the drawing's scale table); only a short balance truncates,
 /// while an affordable Hidden result draws nothing and is not marked incomplete.

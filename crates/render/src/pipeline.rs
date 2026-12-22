@@ -409,6 +409,24 @@ pub fn build_straight_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity
     build_entities_in_viewport_work(d, ents, &opts, frozen, None, true)
 }
 
+/// Whether relative point sizing needs the model's extents (no supplied view height and a
+/// relative `PDSIZE` with a sized point mode).
+fn point_view_needs_extents(d: &Drawing, opts: &Options) -> bool {
+    let relative = d.header.f64("PDSIZE", 0.0) <= 0.0 && point::sized(d.header.i64("PDMODE", 0));
+    relative && !(opts.view_height.is_finite() && opts.view_height > 0.0)
+}
+
+/// A conservative work charge for `Drawing::extents`: every space entity and every block
+/// definition's entity at each block depth it can be measured through. A hostile drawing cannot
+/// make relative point sizing measure the model for free.
+fn point_extents_work(d: &Drawing, space: &Space) -> usize {
+    let mut entities = d.space(space).map_or(0, |s| s.len());
+    for b in d.blocks.values() {
+        entities = entities.saturating_add(b.entities.len());
+    }
+    entities.saturating_mul(cadcraft_doc::MAX_BLOCK_DEPTH.saturating_add(1)).saturating_mul(crate::WORK_PER_OBJECT).max(crate::WORK_PER_OBJECT)
+}
+
 fn build_entities_in_viewport_work<'a, I: IntoIterator<Item = &'a Entity>>(
     d: &Drawing,
     ents: I,
@@ -417,10 +435,36 @@ fn build_entities_in_viewport_work<'a, I: IntoIterator<Item = &'a Entity>>(
     work: Option<&crate::work::ExactWork>,
     straight: bool,
 ) -> DisplayList {
-    let ents: Vec<&Entity> = ents.into_iter().collect();
+    // On the bounded route, pay for each candidate before retaining or inspecting it. With no
+    // allowance left the iterator stops immediately instead of collecting and scanning the whole
+    // space first. The unrestricted route keeps its ordinary preparation.
+    let mut retained: Vec<&Entity> = Vec::new();
+    let mut has_point = false;
+    let mut truncated = false;
+    if let Some(work) = work {
+        for e in ents {
+            if !work.spend(crate::WORK_PER_OBJECT) {
+                truncated = true;
+                break;
+            }
+            has_point |= matches!(e.kind, EntityKind::Point(_));
+            retained.push(e);
+        }
+    } else {
+        for e in ents {
+            has_point |= matches!(e.kind, EntityKind::Point(_));
+            retained.push(e);
+        }
+    }
     // Only previews holding points need the model extents for relative point sizes.
     let with_view;
-    let opts = if ents.iter().any(|e| matches!(e.kind, EntityKind::Point(_))) {
+    let opts = if has_point {
+        if let Some(work) = work
+            && point_view_needs_extents(d, opts)
+            && !work.spend(point_extents_work(d, &Space::Model))
+        {
+            return DisplayList { truncated: true, ..Default::default() };
+        }
         with_view = with_point_view(d, &Space::Model, opts);
         &with_view
     } else {
@@ -451,12 +495,11 @@ fn build_entities_in_viewport_work<'a, I: IntoIterator<Item = &'a Entity>>(
         fade: fade.as_ref(),
         ole_keys: Default::default(),
     };
-    for e in ents {
-        // The top-level object's own lookup work, charged whether or not it draws anything.
-        if !b.spend_work(crate::WORK_PER_OBJECT) {
-            break;
-        }
+    for e in retained {
         entity(&mut b, &Ctx { selecting: true, ..top_ctx(d, Mat3::IDENTITY, e.handle, frozen, &[]) }, e);
+    }
+    if truncated {
+        b.list.truncated = true;
     }
     b.list
 }
