@@ -63,14 +63,14 @@ pub(super) struct Ctx {
     /// The version the file ends up in (the DWG version for a DWG save): it decides which
     /// entity types exist (MULTILEADER from 2007).
     pub(super) target: Version,
-    /// The text is for the DWG bridge.
-    pub(super) bridge: bool,
     pub(super) modern_table_values: bool,
     /// A VIEWPORT's frozen layers in group 341, as an R2000 DXF has them; otherwise 331 (DXF 2004
     /// and later, and the DWG bridge, which reads only 331).
     pub(super) frozen_341: bool,
     /// MTEXT columns as the legacy groups 75..79 even from R2018 (the groups AutoLISP lists).
     pub(super) legacy_columns: bool,
+    /// A kept spline edge states its fit-point count: from 2010, and for the DWG bridge.
+    pub(super) edge_fit_counts: bool,
     /// Annotative text, MText and dimensions: their annotation scale contexts.
     pub(super) anno: crate::dxf_anno::Plan,
     /// Saved layer states in AutoCAD's form (the LAYER table's extension dictionary).

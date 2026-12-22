@@ -143,8 +143,9 @@ pub struct Foreign {
     /// an entity that is still as read, and holds nothing for one that is not.
     pub kept: BTreeMap<Handle, KeptGroups>,
     /// The `$ACADVER` of the file whose groups are in [`Foreign::kept`]: hatch and multileader
-    /// ones, and an MTEXT's defined height, are written only to a version not older than it. Separate from [`Foreign::version`],
-    /// which the DWG writer reads as the version of every kept object and is left as it was.
+    /// ones, and an MTEXT's defined height, are written only to a version not older than it.
+    /// Separate from [`Foreign::version`], which the DWG writer reads as the version of every
+    /// kept object and is left as it was.
     pub kept_version: Option<String>,
 }
 

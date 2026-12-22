@@ -1260,8 +1260,7 @@ pub(super) fn tags_kept_for(
         .collect();
     user_blocks.iter_mut().for_each(|b| b.1 = format!("{:X}", 0));
     let user_blocks: Vec<(String, String, &Block)> = user_blocks.into_iter().map(|(n, _, b)| (n, w.h(), b)).collect();
-    let mut cx =
-        Ctx { paper_views: paper_views(d), target, bridge, frozen_341, modern_table_values: !bridge && version >= Version::R2007, ..Ctx::default() };
+    let mut cx = Ctx { paper_views: paper_views(d), target, frozen_341, modern_table_values: !bridge && version >= Version::R2007, ..Ctx::default() };
     cx.block_records = user_blocks.iter().map(|(n, h, _)| (n.to_ascii_uppercase(), h.clone())).collect();
     let all_spaces: Vec<&EntityStore> = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).collect();
     // Annotation scale contexts (from AutoCAD 2008, the 2007 format). Not through the DWG bridge
@@ -1282,6 +1281,7 @@ pub(super) fn tags_kept_for(
     let image_frame = d.header.get("IMAGEFRAME").map(|value| value.as_i64().unwrap_or(1));
     cx.images = crate::dxf_image::plan(every.iter().copied(), image_frame, || w.h());
     cx.mlines = crate::dxf_mline::plan(d, every.iter().copied(), || w.h());
+    cx.edge_fit_counts = bridge || target >= Version::R2010;
     plan_dimension_associations(d, &all_spaces, &mut w, &mut cx);
     let default_table_style = [TableStyle::default()];
     let table_styles: &[TableStyle] = if d.table_styles.is_empty() { &default_table_style } else { &d.table_styles };

@@ -808,7 +808,7 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
                 w.i(92, flags & !2);
                 // From 2010 a spline edge counts its fit points, 0 when it has none, and the DWG
                 // bridge's reader takes the next 97 for that count in every version.
-                write_kept_edges(w, groups, cx.target >= Version::R2010 || cx.bridge);
+                write_kept_edges(w, groups, cx.edge_fit_counts);
             } else {
                 w.i(92, flags);
                 let has_bulge = l.vertices.iter().any(|v| v.bulge != 0.0);
