@@ -430,8 +430,12 @@ mod tests {
         // A file where a folder is needed, and a folder that is not there, are the file system's errors.
         assert!(super::write_target(&s.join("file/x.json")).is_err());
         assert!(super::write_target(&s.join("missing/x.json")).is_err());
-        // `..` after a file, which macOS `realpath` reads as the folder the file is in (#4400).
+        // `..` after a file: refused on Unix, where macOS `realpath` alone reads it as the folder the
+        // file is in (#4400). Windows cuts `file/..` out of the path before it opens it.
+        #[cfg(unix)]
         assert!(super::write_target(&s.join("file/../x.json")).is_err());
+        #[cfg(windows)]
+        assert_eq!(ok(s.join("file/../x.json")), dir.join("x.json"));
         let _ = std::fs::remove_dir_all(&s);
     }
 
