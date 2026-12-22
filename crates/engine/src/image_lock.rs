@@ -1159,6 +1159,11 @@ impl<'a> Walk<'a> {
         if depth >= MAX_BLOCK_DEPTH {
             return true;
         }
+        // A loaded OLE picture is drawn in place of the object's proxy graphics (as the renderer,
+        // extents and snap resolve it), so the graphics' images are not drawn leaves here either.
+        if u.is_ole_frame() && cadcraft_doc::ole_frame(&u.tags).is_some() && cadcraft_doc::has_ole_picture(d, u) {
+            return true;
+        }
         let base_layer = effective_layer(inherited, e);
         for g in u.graphics.iter().rev() {
             let child = Node { e: g, xf, inherited: base_layer, owner, block, depth: depth + 1 };

@@ -590,3 +590,46 @@ fn a_lock_the_view_does_not_paint_changes_no_route_and_never_adds_a_target() {
         }
     }
 }
+
+/// A loaded OLE picture is drawn in place of its proxy graphics, so a locked picture inside
+/// those graphics is not a drawn leaf, edge control or withdrawn container box while the picture
+/// is loaded; without the picture the proxy graphics are drawn and keep the lock.
+#[test]
+fn a_loaded_ole_picture_hides_locked_proxy_graphics_from_the_lock() {
+    let tag = |code: i32, value: &str| RawTag { code, value: value.into() };
+    let mut common = Common::default();
+    common.set_image_position_locked(true);
+    let proxy = Entity {
+        handle: Handle(0xC00),
+        common,
+        kind: EntityKind::Image(Image {
+            insert: Vec3::ZERO,
+            u: Vec3::new(1.0, 0.0, 0.0),
+            v: Vec3::new(0.0, 1.0, 0.0),
+            size: Vec2::new(8.0, 4.0),
+            ..Default::default()
+        }),
+    };
+    let ole = Unknown {
+        dxf_type: "OLE2FRAME".into(),
+        tags: vec![tag(100, "AcDbOle2Frame"), tag(10, "0"), tag(20, "10"), tag(11, "20"), tag(21, "0"), tag(310, "0102")],
+        graphics: vec![proxy],
+    };
+    let mut block = Block::new("OLE_PROXY");
+    block.entities.push(Entity::new(Handle(0xC01), EntityKind::Unknown(ole.clone())));
+    let mut d = Drawing::new_metric();
+    d.blocks.insert(block.name.clone(), Arc::new(block));
+    let top = d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "OLE_PROXY".into(), ..Default::default() })).unwrap();
+    let top_entity = d.entity(top).unwrap().clone();
+    let scan = cadcraft_engine::image_lock::leaf_images_bounded(&d, &top_entity, 2, &[]);
+    assert_eq!(scan.leaves.len(), 1, "no picture: the proxy graphics draw the locked picture");
+    assert!(select::image_edge_target(&d, &Space::Model, &[], EDGE, 0.01, None).is_some());
+    assert!(cadcraft_engine::image_lock::bounds_blocked(&d, &top_entity, &Bounds2::new(INSIDE, INSIDE), &[]));
+
+    let key = cadcraft_engine::doc::ole_key(&ole.tags).expect("an OLE key");
+    d.rasters.insert_ole(key, Arc::new(cadcraft_engine::doc::Raster::new(1, 1, vec![0; 4]).unwrap()));
+    let scan = cadcraft_engine::image_lock::leaf_images_bounded(&d, d.entity(top).unwrap(), 2, &[]);
+    assert!(scan.complete && scan.leaves.is_empty(), "the loaded picture replaces the proxy graphics");
+    assert!(select::image_edge_target(&d, &Space::Model, &[], EDGE, 0.01, None).is_none());
+    assert!(!cadcraft_engine::image_lock::bounds_blocked(&d, d.entity(top).unwrap(), &Bounds2::new(INSIDE, INSIDE), &[]));
+}
