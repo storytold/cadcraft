@@ -477,7 +477,8 @@ fn hovered_point_highlight_is_whole_and_centred() {
     h.event(egui::Event::PointerMoved(screen));
     let r = step_and_render(&mut h, &rs, 0);
     assert_eq!(h.state().canvas.hover, Some(p));
-    println!("point highlight: {} px, centroid {:?}, point at {screen:?}", r.hl.lit, r.hl.centroid);
-    assert!(r.hl.lit > 0, "the hover highlight is drawn");
+    println!("point highlight: {} px at {:?}; drawn point: {} px at {:?}; point at {screen:?}", r.hl.lit, r.hl.centroid, r.draw.lit, r.draw.centroid);
+    // With half of it dashed away the highlight was smaller than the point it outlines.
+    assert!(r.hl.lit >= r.draw.lit && r.draw.lit > 0, "highlight {} px, drawn point {} px", r.hl.lit, r.draw.lit);
     assert!(r.hl.centroid.distance(screen) <= 0.75, "highlight centroid {:?} vs point {screen:?}", r.hl.centroid);
 }
