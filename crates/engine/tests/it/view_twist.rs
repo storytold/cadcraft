@@ -207,3 +207,29 @@ fn a_drag_window_in_a_twisted_view_is_aligned_with_the_screen() {
     s.idle_click(start + Vec2::new(10.0 * 2f64.sqrt(), 0.0), false).unwrap();
     assert_eq!(s.selection(), vec![a]);
 }
+
+/// The preview uses the Model tab's live view, as PLOT does: on a tiled Model tab that is the
+/// active tile's twist, not the drawing's saved first `*Active` tile.
+#[test]
+fn preview_follows_the_active_tiles_live_twist() {
+    let preview = |s: &mut Session| s.execute("preview", &json!({ "layout": "Model", "width": 200 })).unwrap()["data"].as_str().unwrap().to_string();
+    let mut plain = session();
+    let plain_png = preview(&mut plain);
+    let mut untiled = session();
+    untiled.execute("dview", &json!({ "twist": 90 })).unwrap();
+    let turned_png = preview(&mut untiled);
+    assert_ne!(turned_png, plain_png, "the twist turns the preview");
+    // Split, then twist the current tile: the drawing's saved tiles still hold the old view.
+    let mut tiled = session();
+    tiled.execute("-vports", &json!({ "option": "2", "arrangement": "vertical" })).unwrap();
+    tiled.execute("dview", &json!({ "twist": 90 })).unwrap();
+    assert_eq!(preview(&mut tiled), turned_png, "the current tile's live twist shapes the preview");
+    // Split while twisted, then turn the other tile back: the saved first tile stays twisted.
+    let mut stale = session();
+    stale.execute("dview", &json!({ "twist": 90 })).unwrap();
+    stale.execute("-vports", &json!({ "option": "2", "arrangement": "vertical" })).unwrap();
+    let other = stale.model_tiles().iter().position(|t| !t.active).unwrap();
+    stale.activate_tile(other).unwrap();
+    stale.execute("dview", &json!({ "twist": 0 })).unwrap();
+    assert_eq!(preview(&mut stale), plain_png, "the untwisted active tile plots untwisted");
+}
