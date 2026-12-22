@@ -1,5 +1,5 @@
-//! `properties.describe`: the Properties palette's rows for text, mtext and dimensions, with
-//! shared values, *VARIES*, units, and the reason a dimension's text height can't be edited.
+//! `properties.describe`: the Properties palette's rows for text, mtext, dimensions and layout
+//! viewports, with shared values, *VARIES*, units, and the reason a row can't be edited.
 
 use cadcraft_engine::Session;
 use serde_json::{Value, json};
@@ -225,4 +225,192 @@ fn float_noise_does_not_vary_but_a_real_difference_does() {
     s.execute("properties.set", &json!({ "handles": [b.clone()], "height": 7.000001 })).unwrap();
     let both = describe(&mut s, json!({ "handles": [a, b] }));
     assert_eq!(row(&both, "Text", "height")["varies"], true);
+}
+
+/// A viewport on Layout1 at 1:50, by handle.
+fn viewport(s: &mut Session) -> String {
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let vp = s.execute("mview", &json!({ "p1": [0, 0], "p2": [200, 100] })).unwrap()["viewports"][0].as_str().unwrap().to_string();
+    s.execute("viewport.set", &json!({ "handle": vp, "scale": "1:50" })).unwrap();
+    vp
+}
+
+fn scale_of(s: &mut Session, vp: &str) -> Value {
+    row(&describe(s, json!({ "handles": [vp] })), "Misc", "scale").clone()
+}
+
+#[test]
+fn a_viewport_scale_reads_as_a_ratio_and_takes_one() {
+    let mut s = Session::new();
+    let vp = viewport(&mut s);
+    let r = scale_of(&mut s, &vp);
+    assert_eq!((r["display"].as_str(), r["kind"].as_str(), r["editable"].as_bool()), (Some("1:50"), Some("scale"), Some(true)));
+    assert!((r["value"].as_f64().unwrap() - 0.02).abs() < 1e-12);
+    // A ratio, as the row shows it, and a number of paper units per model unit are both taken.
+    for (given, shown) in [(json!("1:20"), "1:20"), (json!(2), "2:1"), (json!("1:37.5"), "1:37.5")] {
+        let done = s.execute("properties.set", &json!({ "handles": [vp], "scale": given })).unwrap();
+        assert_eq!(done["ignored"], json!([]), "{given}");
+        assert_eq!(scale_of(&mut s, &vp)["display"], shown);
+    }
+    // A scale that is none, asked for alone, is refused: nothing to undo, and Redo is kept.
+    s.execute("undo", &json!({})).unwrap();
+    let before = scale_of(&mut s, &vp)["value"].clone();
+    for unusable in [json!("1:0"), json!(-2), json!("-1:-50"), json!("fit")] {
+        s.execute("properties.set", &json!({ "handles": [vp], "scale": unusable })).unwrap_err();
+        assert_eq!(scale_of(&mut s, &vp)["value"], before, "{unusable}");
+    }
+    s.execute("redo", &json!({})).unwrap();
+    assert_ne!(scale_of(&mut s, &vp)["value"], before);
+    // Beside a change that is made, it is reported as ignored.
+    let done = s.execute("properties.set", &json!({ "handles": [vp], "scale": "fit", "locked": true })).unwrap();
+    assert_eq!(done["ignored"], json!(["scale"]));
+    assert_eq!(row(&describe(&mut s, json!({ "handles": [vp] })), "Misc", "locked")["value"], true);
+    // No scale at all is no request, as for an insert.
+    let done = s.execute("properties.set", &json!({ "handles": [vp], "scale": null })).unwrap();
+    assert_eq!(done["ignored"], json!(["scale"]));
+}
+
+#[test]
+fn a_scale_beside_another_object_is_not_a_viewport_scale() {
+    use cadcraft_engine::doc::{EntityKind, Handle};
+    let mut s = Session::new();
+    let vp = viewport(&mut s);
+    let line = s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap()["handles"][0].clone();
+    s.execute("block", &json!({ "name": "B", "base": [0, 0], "handles": [line], "keep": "delete" })).unwrap();
+    let ins = handle(&s.execute("insert", &json!({ "name": "B", "at": [0, 0] })).unwrap());
+    let ins_scale = |s: &Session| match &s.doc().unwrap().entity(Handle::parse_hex(&ins).unwrap()).unwrap().kind {
+        EntityKind::Insert(i) => i.scale.x,
+        _ => unreachable!(),
+    };
+    // `scale` is an insert's key too: with one in the call it is the insert's, and the viewport
+    // keeps its own, locked or not.
+    let done = s.execute("properties.set", &json!({ "handles": [ins, vp], "scale": 2 })).unwrap();
+    assert_eq!(done["ignored"], json!([]));
+    assert_eq!((ins_scale(&s), scale_of(&mut s, &vp)["display"].clone()), (2.0, json!("1:50")));
+    s.execute("properties.set", &json!({ "handles": [vp], "locked": true })).unwrap();
+    s.execute("properties.set", &json!({ "handles": [ins, vp], "scale": 3 })).unwrap();
+    assert_eq!((ins_scale(&s), scale_of(&mut s, &vp)["display"].clone()), (3.0, json!("1:50")));
+    s.execute("properties.set", &json!({ "handles": [vp], "locked": false })).unwrap();
+    // An object the call leaves out, on a locked layer, still makes it a mixed call.
+    s.execute("layer.new", &json!({ "name": "L" })).unwrap();
+    s.execute("properties.set", &json!({ "handles": [ins], "layer": "L" })).unwrap();
+    s.execute("layer.set", &json!({ "name": "L", "locked": true })).unwrap();
+    let done = s.execute("properties.set", &json!({ "handles": [ins, vp], "scale": 4 })).unwrap();
+    assert_eq!((done["locked"].clone(), done["ignored"].clone()), (json!(1), json!(["scale"])));
+    assert_eq!((ins_scale(&s), scale_of(&mut s, &vp)["display"].clone()), (3.0, json!("1:50")));
+    // Beside an object that has no scale, the key is no one's, usable or not.
+    let line = s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap()["handles"][0].clone();
+    for given in [json!("1:20"), json!("fit")] {
+        let done = s.execute("properties.set", &json!({ "handles": [vp, line], "scale": given })).unwrap();
+        assert_eq!(done["ignored"], json!(["scale"]), "{given}");
+        assert_eq!(scale_of(&mut s, &vp)["display"], "1:50");
+    }
+}
+
+#[test]
+fn a_locked_viewport_keeps_its_scale_until_it_is_unlocked() {
+    let mut s = Session::new();
+    let vp = viewport(&mut s);
+    let other = s.execute("mview", &json!({ "p1": [0, 120], "p2": [200, 220] })).unwrap()["viewports"][0].as_str().unwrap().to_string();
+    s.execute("viewport.set", &json!({ "handle": other, "scale": "1:50" })).unwrap();
+    s.execute("properties.set", &json!({ "handles": [vp], "locked": true })).unwrap();
+    let r = scale_of(&mut s, &vp);
+    assert_eq!((r["editable"].as_bool(), r["note"].is_string()), (Some(false), true));
+    // With an unlocked viewport beside it the row still can't be edited, and neither is changed.
+    let both = describe(&mut s, json!({ "handles": [other, vp] }));
+    assert_eq!(row(&both, "Misc", "scale")["editable"], false);
+    assert_eq!(row(&both, "Misc", "locked")["varies"], true);
+    let e = s.execute("properties.set", &json!({ "handles": [other, vp], "scale": "1:20" })).unwrap_err();
+    assert!(e.to_string().contains(&vp), "{e}");
+    assert_eq!((scale_of(&mut s, &vp)["display"].clone(), scale_of(&mut s, &other)["display"].clone()), (json!("1:50"), json!("1:50")));
+    // Unlocking in the same call lets the scale through.
+    s.execute("properties.set", &json!({ "handles": [vp], "locked": false, "scale": "1:20" })).unwrap();
+    let r = scale_of(&mut s, &vp);
+    assert_eq!((r["display"].as_str(), r["editable"].as_bool()), (Some("1:20"), Some(true)));
+}
+
+#[test]
+fn a_scale_goes_to_every_selected_viewport_or_to_none() {
+    use cadcraft_engine::doc::{EntityKind, Handle, Viewport};
+    let mut s = Session::new();
+    let vp = viewport(&mut s);
+    let other = s.execute("mview", &json!({ "p1": [0, 120], "p2": [200, 220] })).unwrap()["viewports"][0].as_str().unwrap().to_string();
+    let h = Handle::parse_hex(&other).unwrap();
+    let get = |s: &Session| match &s.doc().unwrap().entity(h).unwrap().kind {
+        EntityKind::Viewport(v) => v.clone(),
+        _ => unreachable!(),
+    };
+    let edit = |s: &mut Session, h: Handle, f: fn(&mut Viewport)| {
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                if let EntityKind::Viewport(v) = &mut e.kind {
+                    f(v);
+                }
+            })
+            .unwrap();
+    };
+    // A viewport without a height, as a file can hold one, has no scale to show or take.
+    edit(&mut s, h, |v| v.height = 0.0);
+    assert!(scale_of(&mut s, &other)["value"].is_null());
+    // Beside one that has a scale, the row varies, whichever is first.
+    for order in [[&vp, &other], [&other, &vp]] {
+        assert_eq!(row(&describe(&mut s, json!({ "handles": order })), "Misc", "scale")["varies"], true);
+    }
+    let e = s.execute("properties.set", &json!({ "handles": [vp, other], "scale": "1:20" })).unwrap_err();
+    assert!(e.to_string().contains(&other), "{e}");
+    assert_eq!(scale_of(&mut s, &vp)["display"], "1:50");
+    // Nor has one too low on the sheet for `mspace` to enter, though it shows a scale.
+    edit(&mut s, h, |v| (v.height, v.view_height) = (1e-12, 5e-11));
+    assert_eq!(scale_of(&mut s, &other)["display"], "1:50");
+    s.execute("properties.set", &json!({ "handles": [vp, other], "scale": "1:20" })).unwrap_err();
+    assert_eq!(scale_of(&mut s, &vp)["display"], "1:50");
+    // Nor does a scale that leaves the smaller one a view `mspace` can't enter (40 / 4e13 is
+    // the height it stops at): neither changes.
+    edit(&mut s, h, |v| v.height = 40.0);
+    let was = (scale_of(&mut s, &vp)["value"].clone(), scale_of(&mut s, &other)["value"].clone());
+    let e = s.execute("properties.set", &json!({ "handles": [vp, other], "scale": 4e13 })).unwrap_err();
+    assert!(e.to_string().contains(&other), "{e}");
+    assert_eq!((scale_of(&mut s, &vp)["value"].clone(), scale_of(&mut s, &other)["value"].clone()), was);
+    // Nor one so small that the viewport, though its view is one a number holds, would have no
+    // scale to show.
+    edit(&mut s, h, |v| v.height = 1.0);
+    s.execute("properties.set", &json!({ "handles": [other], "scale": 1e-308 })).unwrap_err();
+    edit(&mut s, h, |v| v.height = 40.0);
+    assert_eq!((scale_of(&mut s, &vp)["value"].clone(), scale_of(&mut s, &other)["value"].clone()), was);
+    // Scales that differ read as varying whichever viewport is first, though the middle one
+    // of three is a rounding from each of the others.
+    let third = s.execute("mview", &json!({ "p1": [0, 240], "p2": [200, 340] })).unwrap()["viewports"][0].as_str().unwrap().to_string();
+    for (handle, scale) in [(&vp, "1:1250000"), (&other, "1:1250000.000001"), (&third, "1:1250000.000002")] {
+        s.execute("properties.set", &json!({ "handles": [handle], "scale": scale })).unwrap();
+    }
+    for order in [[&vp, &other, &third], [&other, &vp, &third]] {
+        assert_eq!(row(&describe(&mut s, json!({ "handles": order })), "Misc", "scale")["varies"], true);
+    }
+    // However small they are.
+    s.execute("properties.set", &json!({ "handles": [vp], "scale": 1e-13 })).unwrap();
+    s.execute("properties.set", &json!({ "handles": [other], "scale": 5e-13 })).unwrap();
+    assert_eq!(row(&describe(&mut s, json!({ "handles": [vp, other] })), "Misc", "scale")["varies"], true);
+    // Viewports of different heights take a scale together, and it is one scale: the heights
+    // divide to numbers a rounding apart.
+    for given in ["1:20", "183:128", "12800003:128", "1:100000.0000185"] {
+        s.execute("properties.set", &json!({ "handles": [vp, other], "scale": given })).unwrap();
+        let both = describe(&mut s, json!({ "handles": [vp, other] }));
+        assert_eq!(
+            (row(&both, "Misc", "scale")["varies"].clone(), scale_of(&mut s, &vp)["display"].clone()),
+            (json!(false), scale_of(&mut s, &other)["display"].clone()),
+            "{given}"
+        );
+    }
+    s.execute("properties.set", &json!({ "handles": [vp, other], "scale": "1:20" })).unwrap();
+    // The sheet's own viewport, at another scale, is not described and keeps its view.
+    edit(&mut s, h, |v| (v.height, v.id) = (20.0, 1));
+    let sheet = get(&s).view_height;
+    let both = describe(&mut s, json!({ "handles": [vp, other] }));
+    assert_eq!(row(&both, "Misc", "scale")["display"], "1:20");
+    s.execute("properties.set", &json!({ "handles": [vp, other], "scale": "1:5" })).unwrap();
+    assert_eq!(scale_of(&mut s, &vp)["display"], "1:5");
+    assert_eq!(get(&s).view_height, sheet);
+    // Beside the sheet's viewport a scale that is none is still refused.
+    s.execute("properties.set", &json!({ "handles": [vp, other], "scale": "1:0" })).unwrap_err();
 }
