@@ -572,9 +572,10 @@ pub fn entity_from_groups(kind: &str, tags: &[Tag]) -> Option<(Common, EntityKin
     entity(&kind.to_ascii_uppercase(), &tags)
 }
 
-/// LISP can append common properties to an entget list (#3964). Place the colour, linetype,
-/// lineweight and transparency groups back in AcDbEntity before using the file reader. Keep
-/// their order, and leave codes reused by entity data (such as MTEXT's 48) where they are.
+/// LISP can append or replace common properties in an entget list (#3964). Place the colour,
+/// linetype, lineweight and transparency groups back in AcDbEntity before using the file reader,
+/// replacing any earlier value of the same property. Keep their order, and leave codes reused by
+/// entity data (such as MTEXT's 48) where they are.
 fn place_list_common_groups(tags: &mut Vec<Tag>) {
     let mut groups = common::outside_app(tags).take_while(|(_, t)| t.code != 101);
     if !groups.any(|(_, t)| t.code == 100 && t.str_ref() == Some("AcDbEntity")) {
@@ -585,6 +586,11 @@ fn place_list_common_groups(tags: &mut Vec<Tag>) {
     if late.is_empty() {
         return;
     }
+    let late_codes: Vec<i32> = late.iter().map(|&i| tags[i].code).collect();
+    // Colour has an indexed (62) and a true (420) form; either replaces the other.
+    let replaces = |old: i32, new: i32| old == new || (matches!(old, 62 | 420) && matches!(new, 62 | 420));
+    let replaced: Vec<usize> =
+        common::outside_app(tags).filter(|(i, t)| *i < subclass && late_codes.iter().any(|&new| replaces(t.code, new))).map(|(i, _)| i).collect();
     let mut late = late.into_iter().peekable();
     let mut index = subclass;
     let common: Vec<_> = tags
@@ -595,6 +601,9 @@ fn place_list_common_groups(tags: &mut Vec<Tag>) {
         })
         .collect();
     tags.splice(subclass..subclass, common);
+    for i in replaced.into_iter().rev() {
+        tags.remove(i);
+    }
 }
 
 #[cfg(test)]
