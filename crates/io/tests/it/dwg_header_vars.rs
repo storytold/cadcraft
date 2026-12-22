@@ -77,6 +77,21 @@ fn plot_style_mode_round_trips() {
     assert_eq!(as_dwg.header.i64("PSTYLEMODE", -1), 0, "DWG");
 }
 
+/// `$XCLIPFRAME` (0 = the boundary of a clipped reference is hidden) is written as read, as DXF and
+/// as DWG: left out, readers show the frames, so hidden boundaries appeared after a save.
+#[test]
+fn hidden_clip_frames_stay_hidden() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let dxf = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n9\n$XCLIPFRAME\n280\n0\n0\nENDSEC\n0\nEOF\n";
+    let d = cadcraft_io::read_dxf(dxf.as_bytes()).unwrap();
+    assert_eq!(d.header.i64("XCLIPFRAME", -1), 0, "read");
+    let as_dxf = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
+    assert_eq!(as_dxf.header.i64("XCLIPFRAME", -1), 0, "DXF");
+    let dwg = cadcraft_io::write(&d, "x.dwg").unwrap();
+    let as_dwg = cadcraft_io::read(&dwg, "x.dwg").unwrap();
+    assert_eq!(as_dwg.header.i64("XCLIPFRAME", -1), 0, "DWG");
+}
+
 /// The current layer (`$CLAYER`) survives a DWG save and reopen, ASCII or not. A DWG stores a
 /// handle to the layer, and the writer used the null handle, so the drawing came back on "0" (#2252).
 #[test]

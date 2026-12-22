@@ -53,6 +53,8 @@ const HEADER_VARS: &[(&str, i32)] = &[
     ("MEASUREMENT", 70),
     ("REGENMODE", 70),
     ("PSLTSCALE", 70),
+    // Whether clipped references show their boundary: left out, a reader takes its default (shown).
+    ("XCLIPFRAME", 280),
     // The model view the drawing is saved at, as DXF keeps it in HEADER (the `*ACTIVE` VPORT
     // record below repeats it). Written so a drawing opened on its saved view saves it back.
     ("VIEWCTR", -2),
