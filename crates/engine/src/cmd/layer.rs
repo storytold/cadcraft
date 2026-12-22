@@ -218,7 +218,8 @@ fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
     if !valid_name(&name) {
         return Err(bad("layer.new", "invalid layer name"));
     }
-    let d = s.doc_mut()?;
+    // Checked before the drawing is taken for writing, so a rejected call records no undo step.
+    let d = s.doc()?;
     if let Some(l) = d.layers.colliding(&name) {
         return Err(bad("layer.new", format!("layer `{}` already exists", l.name)));
     }
@@ -228,6 +229,7 @@ fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(lt) = lt {
         l.linetype = lt;
     }
+    let d = s.doc_mut()?;
     d.layers.push(l);
     if bool_or(p, "current", false) {
         d.header.set_str("CLAYER", &name);
@@ -259,9 +261,7 @@ fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
         if !valid_name(nn) {
             return Err(bad("layer.set", "invalid layer name"));
         }
-        if let Some(l) = d.layers.colliding(nn)
-            && l.name != old
-        {
+        if let Some(l) = d.layers.colliding_on_rename(&old, nn) {
             return Err(bad("layer.set", format!("layer `{}` already exists", l.name)));
         }
     }
@@ -354,6 +354,10 @@ fn run_laymcur(s: &mut Session, p: &Value) -> Result<Value> {
 fn run_laymch(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
     let layer = str_param(p, "layer").ok_or_else(|| bad("laymch", "`layer` is required"))?.to_string();
+    let d = s.doc()?;
+    if let Some(other) = d.layers.colliding(&layer).filter(|_| d.layer(&layer).is_none()) {
+        return Err(bad("laymch", format!("layer `{}` already exists", other.name)));
+    }
     let d = s.doc_mut()?;
     d.ensure_layer(&layer);
     for h in &hs {
@@ -800,14 +804,21 @@ mod tests {
             ("layer.set", json!({ "name": "Other", "newName": "étage" })),
             ("copytolayer", json!({ "handles": [line], "layer": "étage", "create": true })),
             ("properties.set", json!({ "handles": [line], "layer": "étage" })),
+            ("laymch", json!({ "handles": [line], "layer": "étage" })),
         ] {
+            // Something to redo, which a refused call leaves there.
+            s.execute("line", &json!({ "points": [[5, 0], [6, 1]] })).unwrap();
+            s.undo().unwrap();
             let e = s.execute(cmd, &p).unwrap_err().to_string();
             assert!(e.contains("Étage"), "{cmd}: {e}");
             assert_eq!(*s.doc().unwrap().layers, *before, "{cmd}");
+            assert_eq!(s.state().unwrap().redo.len(), 1, "{cmd} is no step of its own");
         }
-        // The layer itself may change its case.
+        // The layer itself may change its case, unless the drawing has another of that name already.
         s.execute("layer.set", &json!({ "name": "Étage", "newName": "étage" })).unwrap();
         assert!(s.doc().unwrap().layer("étage").is_some_and(|l| l.color == cadcraft_color::Color::Index(1)));
+        s.doc_mut().unwrap().layers.push(cadcraft_doc::Layer::new("Étage"));
+        s.execute("layer.set", &json!({ "name": "étage", "newName": "ÉTAGE" })).unwrap_err();
     }
 
     #[test]

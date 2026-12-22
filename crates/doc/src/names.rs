@@ -154,14 +154,21 @@ impl<T: Named> NamedList<T> {
     pub fn colliding(&self, name: &str) -> Option<&T> {
         self.by_name(name).or_else(|| self.list.iter().find(|t| differ_in_case_only(t.name(), name)))
     }
+
+    /// The entry other than `old` that its new name `name` would collide with ([`NamedList::colliding`]).
+    pub fn colliding_on_rename(&self, old: &str, name: &str) -> Option<&T> {
+        self.list.iter().find(|t| t.name() != old && differ_in_case_only(t.name(), name))
+    }
 }
 
 /// Whether two names are equal without the case of their letters, in any script. An ASCII letter
-/// only ever equals its own other case, so the Turkish `İ` and `ı` stay apart from `i`.
+/// only ever equals its own other case, so the Turkish `İ` and `ı` stay apart from `i`. The Greek
+/// `ς` is the small `Σ` at the end of a word.
 fn differ_in_case_only(a: &str, b: &str) -> bool {
     fn fold(c: char) -> char {
         let mut lower = c.to_lowercase();
         match (lower.next(), lower.next()) {
+            (Some('ς'), None) => 'σ',
             (Some(l), None) if l.is_ascii() == c.is_ascii() => l,
             _ => c,
         }
@@ -491,11 +498,12 @@ mod tests {
     #[test]
     fn a_name_collides_with_its_other_case_in_any_script() {
         let mut d = Drawing::new_imperial();
-        d.layers = ["Étage", "Стена", "i"].map(Layer::new).into_iter().collect();
+        d.layers = ["Étage", "Стена", "ΟΡΟΦΟΣ", "i"].map(Layer::new).into_iter().collect();
         let hit = |n: &str| d.layers.colliding(n).map(|l| l.name.as_str());
         assert_eq!(hit("étage"), Some("Étage"));
         assert_eq!(hit("ÉTAGE"), Some("Étage"));
         assert_eq!(hit("СТЕНА"), Some("Стена"));
+        assert_eq!(hit("οροφος"), Some("ΟΡΟΦΟΣ"), "the small sigma at the end of a word");
         assert_eq!(hit("I"), Some("i"));
         for other in ["Etage", "Étage2", "ı", "İ"] {
             assert_eq!(hit(other), None, "{other}");

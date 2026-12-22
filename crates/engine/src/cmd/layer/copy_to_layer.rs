@@ -152,7 +152,13 @@ impl CopyToLayer {
                 s.echo(format!("Invalid layer name \"{}\".", name.chars().take(60).collect::<String>()));
                 self.stage = Stage::Target;
             }
-            None => self.stage = Stage::Create(name.to_string()),
+            None => match d.layers.colliding(name).map(|l| l.name.clone()) {
+                Some(l) => {
+                    s.echo(format!("Layer \"{l}\" already exists."));
+                    self.stage = Stage::Target;
+                }
+                None => self.stage = Stage::Create(name.to_string()),
+            },
         }
         Ok(())
     }
