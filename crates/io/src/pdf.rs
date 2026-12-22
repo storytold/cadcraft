@@ -556,6 +556,8 @@ impl Groups {
 struct SheetPage {
     /// Page size in points.
     media: Vec2,
+    /// The saved rotation is opposite the ordinary orientation for this sheet size.
+    half_turn: bool,
     /// What it draws, the mapping to points and the plot area (points).
     list: cadcraft_render::DisplayList,
     map: Map,
@@ -622,6 +624,15 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     let saved = with_saved_setup(d, space, o);
     let o = &saved;
     let page = page_for(d, space, o)?;
+    // The landscape flag accounts for the quarter-turn parity, but loses which of the two
+    // opposite directions the file requested. Use the saved direction only while its paper
+    // size and orientation still describe the effective setup (as the DXF writer does).
+    let half_turn = page.file_paper.is_some_and(|(w, h, rotation)| {
+        matches!(rotation, 2 | 3)
+            && (w.min(h) - page.width_mm).abs() < 1e-6
+            && (w.max(h) - page.height_mm).abs() < 1e-6
+            && (matches!(rotation, 1 | 3) != (w > h)) == page.landscape
+    });
     let unit_mm = paper::page_unit_mm(d, &page);
     let sheet = Sheet::from_page(&page, unit_mm);
     let lineweights = o.lineweights.unwrap_or(if space.is_paper() { page.lineweights } else { true });
@@ -722,7 +733,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
         _ => None,
     };
     let links = links(&list, &map, &clip_pt, clip_poly.as_deref(), links_to);
-    Ok(SheetPage { media, list, map, clip_pt, clip_poly, layers, links, label: sheet_name(space) })
+    Ok(SheetPage { media, half_turn, list, map, clip_pt, clip_poly, layers, links, label: sheet_name(space) })
 }
 
 /// Source and destination origins for the shared model-space PDF/PNG placement behavior.
@@ -985,14 +996,26 @@ fn write_page(
     for (r, url) in p.links.iter().filter(|_| !turned) {
         let Some(uri) = uri(url) else { continue };
         // Annotation rectangles are given top-down, like the writer's page surface.
-        let Some(rect) = Rect::from_ltrb(r.min.x as f32, h - r.max.y as f32, r.max.x as f32, h - r.min.y as f32) else { continue };
+        let (left, top, right, bottom) = if p.half_turn {
+            (w - r.max.x as f32, r.min.y as f32, w - r.min.x as f32, r.max.y as f32)
+        } else {
+            (r.min.x as f32, h - r.max.y as f32, r.max.x as f32, h - r.min.y as f32)
+        };
+        let Some(rect) = Rect::from_ltrb(left, top, right, bottom) else { continue };
         let link = LinkAnnotation::new(rect, Target::Action(LinkAction::new(uri).into()));
         page.add_annotation(Annotation::new_link(link, None));
     }
     let mut surface = page.surface();
     // The surface's y axis points down; flip it so we draw in PDF points (y up). Turned: the
     // sheet's (x, y) lands at (h - y, x) on the page, y up.
-    let to_page = if turned { Transform::from_row(0.0, -1.0, -1.0, 0.0, h, w) } else { Transform::from_row(1.0, 0.0, 0.0, -1.0, 0.0, h) };
+    // The saved half-turn moves both the marks and their clip around the sheet's centre,
+    // without changing the media box. On portrait printer media combine it with the quarter turn.
+    let to_page = match (turned, p.half_turn) {
+        (false, false) => Transform::from_row(1.0, 0.0, 0.0, -1.0, 0.0, h),
+        (false, true) => Transform::from_row(-1.0, 0.0, 0.0, 1.0, w, 0.0),
+        (true, false) => Transform::from_row(0.0, -1.0, -1.0, 0.0, h, w),
+        (true, true) => Transform::from_row(0.0, 1.0, 1.0, 0.0, 0.0, 0.0),
+    };
     surface.push_transform(&to_page);
     // Clip to the plot area.
     let mut drawn = Ok(());
@@ -1561,6 +1584,7 @@ mod saved_setup_tests {
         let mut writer = Writer::new(kr::SerializeSettings::default(), metadata);
         let page = SheetPage {
             media: Vec2::new(595.0, 842.0),
+            half_turn: false,
             list: cadcraft_render::DisplayList::default(),
             map: Map { from: Vec2::ZERO, s: 1.0, to: Vec2::ZERO, k: 1.0 },
             clip_pt: Bounds2::new(Vec2::new(10.0, 10.0), Vec2::new(500.0, 500.0)),
