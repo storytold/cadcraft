@@ -300,6 +300,12 @@ impl PlotStyleTable {
         self.styles.get(usize::from(aci) - 1)
     }
 
+    /// Whether this is a colour-dependent table with exact `#RRGGBB` entries after its 255
+    /// indexed styles: data a build that predates them drops.
+    pub fn has_rgb_entries(&self) -> bool {
+        self.is_color_dependent() && self.styles.len() > CTB_STYLES
+    }
+
     /// Exact source colour of an optional CTB entry.
     pub fn rgb_key(name: &str) -> Option<Rgb> {
         (name.len() == 7 && name.starts_with('#')).then(|| Rgb::parse_hex(name)).flatten()
@@ -379,7 +385,7 @@ impl PlotStyleTable {
     /// A table with exact `#RRGGBB` entries is written as version 2, so that a CADCraft that only
     /// knows version 1 refuses it instead of reading the 255 indexed styles and dropping the rest.
     pub fn to_file_text(&self) -> String {
-        let version = if self.is_color_dependent() && self.styles.len() > CTB_STYLES { FILE_VERSION_RGB } else { FILE_VERSION };
+        let version = if self.has_rgb_entries() { FILE_VERSION_RGB } else { FILE_VERSION };
         let mut v = serde_json::to_value(self).unwrap_or(serde_json::Value::Null);
         if let Some(o) = v.as_object_mut() {
             o.insert(FILE_MARKER.into(), version.into());
