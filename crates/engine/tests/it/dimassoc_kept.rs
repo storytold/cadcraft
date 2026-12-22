@@ -1161,6 +1161,71 @@ fn whole_group_transforms_carry_the_perpendicular_and_its_last_point() -> TestRe
 }
 
 #[test]
+fn scale_xy_keeps_only_valid_imported_links_and_undo_restores_them() -> TestResult {
+    enable_io();
+    let original = Handle(0x51);
+    for input in variants() {
+        for copy in [false, true] {
+            let handles = ["50", "51", "52"];
+            let mut uniform = from_input(&input)?;
+            uniform.execute("scale", &json!({"handles":handles,"base":[0,0],"factor":2,"copy":copy}))?;
+            // Unequal factors cannot carry a saved perpendicular as a group.
+            // Keeping the foot fixed still lets the existing record fit.
+            for (base, y) in [([0, 0], 2), ([0, 0], 3), ([0, 20], 3)] {
+                let mut s = from_input(&input)?;
+                let result = s.execute("scale", &json!({"handles":handles,"base":base,"x":2,"y":y,"copy":copy}))?;
+                let target = |i: usize| result["handles"][i].as_str().and_then(Handle::parse_hex).ok_or("scaled object");
+                let owner = target(1)?;
+                let kept = y == 2 || (!copy && base[1] == 20);
+                for path in OUTPUTS {
+                    let note = dimassoc_warning(s.doc()?, path);
+                    let back = round_trip(&s, path)?;
+                    if y == 2 {
+                        let control = round_trip(&uniform, path)?;
+                        assert_eq!(note, dimassoc_warning(uniform.doc()?, path));
+                        assert_eq!(back.foreign.dimassocs, control.foreign.dimassocs, "{path} copy={copy}");
+                        assert_eq!(dimension(&back, owner)?.assoc, dimension(&control, owner)?.assoc);
+                    }
+                    // Only a pre-existing dimension can lose an imported link.
+                    if !kept && !copy {
+                        assert!(note.as_deref().is_some_and(|n| n.contains("Lost imported links on 1 dimension(s)")), "{note:?}");
+                    } else {
+                        assert_eq!(note, None);
+                    }
+                    let links = &dimension(&back, owner)?.assoc;
+                    assert_eq!(links.len(), 1, "{path} copy={copy} y={y} base={base:?}");
+                    assert_eq!((&*links[0].point, links[0].handle, &links[0].snap), ("p14", target(2)?, &cadcraft_doc::AssocSnap::End));
+                    assert_eq!(back.foreign.has_dimassoc(owner), kept);
+                    if kept {
+                        let a = back.foreign.dimassocs[&owner].as_ref().ok_or("missing record")?;
+                        assert_eq!(a.sources, [target(0)?, target(2)?].into());
+                    } else {
+                        assert_eq!(dimension(&without_xdata(&s, path)?, owner)?.assoc, *links);
+                    }
+                    if copy {
+                        assert_ne!(owner, original);
+                        assert!(back.foreign.has_dimassoc(original));
+                        assert_eq!(dimension(&back, original)?.assoc[0].handle, Handle(0x52));
+                    }
+                }
+                s.execute("undo", &json!({}))?;
+                check_notice(&s, false)?;
+                for path in OUTPUTS {
+                    let back = round_trip(&s, path)?;
+                    let before = round_trip(&from_input(&input)?, path)?;
+                    assert_eq!(back.foreign.dimassocs, before.foreign.dimassocs);
+                    assert_eq!(dimension(&back, original)?.assoc, dimension(&before, original)?.assoc);
+                    if copy {
+                        assert!(back.entity(owner).is_none());
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn mirrored_copies_use_the_new_objects_and_never_the_originals() -> TestResult {
     for input in variants() {
         for complete in [true, false] {

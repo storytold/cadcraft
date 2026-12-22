@@ -224,6 +224,7 @@ mod save_keeps_view;
 mod scale_drag_relative;
 mod scale_factor_field;
 mod scale_offset_z;
+mod scale_xy;
 mod scale_zero_factor;
 mod select_keywords;
 mod select_similar;
