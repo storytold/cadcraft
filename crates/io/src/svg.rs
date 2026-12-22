@@ -77,7 +77,7 @@ pub(crate) fn export_noted(d: &Drawing, space: &Space, window: Option<Bounds2>, 
 /// [`export_noted`] with `background`.
 pub fn export_noted_with(d: &Drawing, space: &Space, window: Option<Bounds2>, transparency: bool, background: SvgBackground) -> (String, usize) {
     let list = cadcraft_render::build(d, space, &cadcraft_render::Options { transparency, ..cadcraft_render::Options::default() });
-    (export_list_with_background(&list, window, background), list.undashed)
+    (export_list_with(&list, window, None, background), list.undashed)
 }
 
 /// Opacity for a transparent primitive, a transparent wipeout's mask included (none for an
@@ -88,12 +88,23 @@ fn opacity(p: &cadcraft_render::DPrim) -> Option<String> {
 
 /// Write a display list (as [`export_window`] does for a space's own) on a white background.
 pub fn export_list(list: &cadcraft_render::DisplayList, window: Option<Bounds2>) -> String {
-    export_list_with_background(list, window, SvgBackground::White)
+    export_list_with(list, window, None, SvgBackground::White)
 }
 
 /// [`export_list`] with `background`; without a page background (transparent), no full-page white
 /// rectangle is written, so empty areas stay transparent and the drawing shows through.
 pub fn export_list_with_background(list: &cadcraft_render::DisplayList, window: Option<Bounds2>, background: SvgBackground) -> String {
+    export_list_with(list, window, None, background)
+}
+
+/// [`export_list_with_background`] clipping further to `polygon` (a twisted plot window), if
+/// given: geometry past its slanted edges stays out of the output.
+pub fn export_list_with(
+    list: &cadcraft_render::DisplayList,
+    window: Option<Bounds2>,
+    polygon: Option<&[cadcraft_geom::Vec2]>,
+    background: SvgBackground,
+) -> String {
     let window = window.filter(|w| !w.is_empty());
     let b = window.unwrap_or(list.bounds);
     // A single point (or a zero-size window) has no extent: show a unit box centred on it.
@@ -132,6 +143,16 @@ pub fn export_list_with_background(list: &cadcraft_render::DisplayList, window: 
     let white = Rgb(255, 255, 255);
     let tx = |x: f64| x - x0;
     let ty = |y: f64| y1 - y;
+    // A twisted window clips to its rotated polygon, not the viewBox rectangle:
+    // geometry past the slanted edges stays out of the output.
+    let clipped = polygon.is_some();
+    if let Some(poly) = polygon {
+        let points = craft_svg::drawing_write::points(poly.iter().map(|q| [tx(q.x), ty(q.y)]), dp);
+        writer.tag("clipPath").attr("id", "twist-window").open();
+        writer.tag("polygon").attr("points", points).empty();
+        writer.close();
+        writer.tag("g").attr("clip-path", "url(#twist-window)").open();
+    }
     for p in &list.prims {
         let c = p.display_rgb(white).hex();
         let op = opacity(p);
@@ -191,6 +212,9 @@ pub fn export_list_with_background(list: &cadcraft_render::DisplayList, window: 
                 }
             }
         }
+    }
+    if clipped {
+        writer.close();
     }
     writer.close();
     writer.finish()
