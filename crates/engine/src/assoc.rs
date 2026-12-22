@@ -7,6 +7,21 @@ use std::sync::Arc;
 use cadcraft_doc::{AssocSnap, DimAssoc, DimKind, Dimension, Drawing, EntityKind, Handle, Space};
 use cadcraft_geom::{Vec2, Vec3};
 
+/// Point each reference at its counterpart in this set of copies, including
+/// the second line of an intersection. Leave unselected sources alone.
+pub(crate) fn remap_copied_links(dm: &mut Dimension, map: &std::collections::HashMap<Handle, Handle>) {
+    for a in &mut dm.assoc {
+        if let Some(&new) = map.get(&a.handle) {
+            a.handle = new;
+        }
+        if let AssocSnap::Intersection { other } = &mut a.snap
+            && let Some(&new) = map.get(other)
+        {
+            *other = new;
+        }
+    }
+}
+
 /// Definition point names in the order they are tried.
 const POINTS: [&str; 5] = ["defpt", "p13", "p14", "p15", "p16"];
 

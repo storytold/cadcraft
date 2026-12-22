@@ -292,16 +292,7 @@ pub(super) fn edit_entities(
         for dim in copied_dims {
             d.modify_entity(dim, |e| {
                 let EntityKind::Dimension(dm) = &mut e.kind else { return };
-                for a in &mut dm.assoc {
-                    if let Some(&new) = map.get(&a.handle) {
-                        a.handle = new;
-                    }
-                    if let cadcraft_doc::AssocSnap::Intersection { other } = &mut a.snap
-                        && let Some(&new) = map.get(other)
-                    {
-                        *other = new;
-                    }
-                }
+                crate::assoc::remap_copied_links(dm, &map);
             })?;
         }
         for (vp, clip) in pairs {
