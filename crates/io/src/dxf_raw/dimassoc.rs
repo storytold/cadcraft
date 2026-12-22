@@ -101,7 +101,7 @@ pub(super) fn keep(
     }
 }
 
-pub(crate) fn pick_position(point: &[Tag]) -> Option<Vec2> {
+fn pick_position(point: &[Tag]) -> Option<Vec2> {
     let coord = |code| point.iter().find(|t| t.code == code).map(Tag::f64);
     match (coord(10), coord(20)) {
         (Some(x), Some(y)) => Some(Vec2::new(x, y)),
