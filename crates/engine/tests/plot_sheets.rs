@@ -5,6 +5,9 @@ use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{IoHooks, base64_decode, set_io};
 use serde_json::{Value, json};
 
+#[path = "support/temp_dir.rs"]
+mod temp_dir;
+
 /// A plotter that echoes the sheets it was asked for.
 fn fake_plot(_: &cadcraft_doc::Drawing, space: &cadcraft_doc::Space, opts: &Value) -> Result<Vec<u8>, String> {
     Ok(format!("%PDF-1.4 {space:?} {}", opts.get("layouts").map(Value::to_string).unwrap_or_default()).into_bytes())
@@ -46,4 +49,23 @@ fn bad_sheet_lists_are_errors() {
     {
         assert!(s.execute("exportpdf", &p).is_err(), "{p}");
     }
+}
+
+#[test]
+fn publish_keeps_each_sheet_when_generated_names_collide() {
+    let mut s = session();
+    for name in ["A+B", "A_B", "A_B-2"] {
+        s.execute("layout.new", &json!({"name": name})).unwrap();
+    }
+    let folder = temp_dir::TempDir::new("publish-sheet-names");
+    let r = s.execute("publish", &json!({"path": folder.path_str("set.pdf"), "layouts": ["A+B", "A_B", "A_B-2", "A_B"]})).unwrap();
+    let sheets = r["sheets"].as_array().unwrap();
+    let paths: Vec<_> = sheets.iter().map(|sheet| sheet["path"].as_str().unwrap()).collect();
+    assert_eq!(paths.len(), 4);
+    for (path, name) in paths.iter().zip(["A+B", "A_B", "A_B-2", "A_B"]) {
+        let contents = std::fs::read_to_string(path).unwrap();
+        assert!(contents.contains(&format!("Paper({name:?})")), "{path}: {contents}");
+    }
+    assert_eq!(paths.iter().collect::<std::collections::BTreeSet<_>>().len(), paths.len());
+    assert_eq!(paths[2], folder.path_str("set-A_B-2.pdf"));
 }
