@@ -53,13 +53,23 @@ pub(super) fn keep(
             if head(tags).owner.as_ref() != Some(xd) || dim.code != 330 || handle(&dim.str()) != Some(e.handle) {
                 continue;
             }
+            if f.dimassocs.len() >= MAX_OBJECTS {
+                return;
+            }
             // Even a supported snap can have an incomplete imported point.
             // Check before the standard writer's fast path hides that loss.
             let positions_valid = body.split(|t| t.code == 1).skip(1).all(|point| pick_position(point).is_some());
             if positions_valid && crate::dxf_write::reproduces(d, dm, body) {
                 continue;
             }
-            let Some((flags, paths)) = paths(d, st, e.handle, dm, body) else { continue };
+            let Some((flags, paths)) = paths(d, st, e.handle, dm, body) else {
+                // A verified owner can lose unsupported picks even when an
+                // editable end survives. Zero flags describe no picks.
+                if body.iter().any(|t| t.code == 90 && t.i64() != 0) {
+                    f.dimassocs.insert(e.handle, None);
+                }
+                continue;
+            };
             let Some(reactor) = handle(&id) else { continue };
             let reverse = reverse.get_or_insert_with(|| reactors(records));
             let mut sources = BTreeSet::new();
@@ -87,9 +97,6 @@ pub(super) fn keep(
                     sources,
                 }),
             );
-            if f.dimassocs.len() >= MAX_OBJECTS {
-                return;
-            }
         }
     }
 }

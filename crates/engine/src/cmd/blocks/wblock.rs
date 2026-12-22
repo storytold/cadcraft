@@ -166,7 +166,8 @@ fn with_objects(src: &Drawing, ents: impl Iterator<Item = Entity>) -> (Drawing, 
     }
     // Subsets omit the source's foreign records. Count dimensions before
     // renumbering, and only count block definitions that survive the purge.
-    let loses_record = |e: &Entity| matches!(e.kind, cadcraft_doc::EntityKind::Dimension(_)) && src.foreign.has_dimassoc(e.handle);
+    // An existing loss marker and a record dropped here each count once.
+    let loses_record = |e: &Entity| matches!(e.kind, cadcraft_doc::EntityKind::Dimension(_)) && src.foreign.dimassocs.contains_key(&e.handle);
     let mut dropped = 0;
     for mut e in ents {
         dropped += usize::from(loses_record(&e));
