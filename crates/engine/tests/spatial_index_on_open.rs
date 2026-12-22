@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Common, Drawing, Entity, EntityKind, Handle, Line, Raster, RawTag, Space, Unknown, ole_key};
+use cadcraft_engine::doc::{Block, Common, Drawing, Entity, EntityKind, Handle, Line, Raster, RawTag, Space, Unknown, ole_key};
 use cadcraft_engine::geom::{Vec2, Vec3};
 use cadcraft_engine::{select, spatial};
 
@@ -24,7 +24,7 @@ fn lines(n: usize) -> Drawing {
 fn opening_a_drawing_builds_its_spatial_index_in_the_background() {
     // The first query finds the index built in the background, and nothing more is built.
     let d = Arc::new(lines(2_000));
-    let built = spatial::warm(&d).expect("a build starts").join().unwrap().expect("an index");
+    let built = spatial::warm(&d).expect("a build starts").join().unwrap().upgrade().expect("an index");
     let found = spatial::index(&d, &Space::Model).expect("indexed");
     assert!(Arc::ptr_eq(&built, &found), "the first query finds the background's index");
     assert!(spatial::warm(&d).is_none(), "an indexed space isn't built again");
@@ -34,8 +34,35 @@ fn opening_a_drawing_builds_its_spatial_index_in_the_background() {
     let big = Arc::new(lines(300_000));
     let running = spatial::warm(&big).expect("a build starts");
     let found = spatial::index(&big, &Space::Model).expect("indexed");
-    let built = running.join().unwrap().expect("an index");
+    let built = running.join().unwrap().upgrade().expect("an index");
     assert!(Arc::ptr_eq(&found, &built), "the query took the background's index");
+
+    // A build in another context (a block definition loaded since, as an XREF's is) is no build of
+    // this drawing: its index couldn't be used, so nothing waits for it and another one starts.
+    let bare = Arc::new(lines(300_000));
+    let mut loaded = (*bare).clone();
+    loaded.blocks.insert("XREF".into(), Arc::new(Block::new("XREF")));
+    let loaded = Arc::new(loaded);
+    let running = spatial::warm(&bare).expect("a build starts");
+    let other = spatial::warm(&loaded).expect("another context starts its own build").join().unwrap().upgrade().expect("an index");
+    assert!(Arc::ptr_eq(&other, &spatial::index(&loaded, &Space::Model).unwrap()));
+    running.join().unwrap();
+
+    // The drawing itself may be copied meanwhile (loading its image files does): the build is
+    // still of its objects, and its index is kept.
+    let first = Arc::new(lines(100_000));
+    let running = spatial::warm(&first).expect("a build starts");
+    let copy = (*first).clone();
+    drop(first);
+    let built = running.join().unwrap().upgrade().expect("kept, though the first copy is gone");
+    assert!(Arc::ptr_eq(&built, &spatial::index(&copy, &Space::Model).unwrap()));
+
+    // Closed while its index is being built: the index isn't kept.
+    let closed = Arc::new(lines(300_000));
+    let running = spatial::warm(&closed).expect("a build starts");
+    spatial::forget_closed([]);
+    assert!(running.join().unwrap().upgrade().is_none(), "a closed drawing's index isn't kept");
+    assert!(spatial::cached_index(&closed, &Space::Model).is_none());
 
     // Too small to index: nothing starts.
     assert!(spatial::warm(&Arc::new(lines(10))).is_none());
