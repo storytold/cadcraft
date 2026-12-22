@@ -2889,6 +2889,33 @@ fn wide_polyline_zero_width_segment_keeps_plinegen_linetype_text() {
     }
 }
 
+/// #4280: with PLINEGEN a dash that ends where a segment without width meets a wide one is drawn
+/// along the whole of that segment.
+#[test]
+fn wide_polyline_zero_width_segment_keeps_a_dash_ending_at_the_wide_one() {
+    let mut d = Drawing::new_imperial();
+    d.linetypes.push(cadcraft_doc::Linetype::simple("LONGDASH", "", &[2.0, -1.0]));
+    let mut wide = PolyVertex::new(Vec2::new(0.0, 1.0));
+    wide.start_width = 0.5;
+    wide.end_width = 0.5;
+    // 6 long, so the pattern's first dash is the piece from 0 to 1: the segment without width.
+    let vertices = vec![PolyVertex::new(Vec2::new(0.0, 0.0)), wide, PolyVertex::new(Vec2::new(5.0, 1.0))];
+    let p = cadcraft_doc::LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 0.0, plinegen: true };
+    let common = Common { linetype: "LONGDASH".into(), ..Default::default() };
+    d.add(&Space::Model, common, EntityKind::LwPolyline(p)).unwrap();
+    let opts = Options { lineweights: true, ..screen(0.01, None) };
+    for l in plot_and_export_filled_and_outlined(&mut d, &opts) {
+        let whole = |p: &DPrim| {
+            let pts = l.points(p);
+            p.kind == Kind::Polyline
+                && pts.iter().all(|q| q.x.abs() < 1e-9)
+                && pts.iter().any(|q| q.y.abs() < 1e-9)
+                && pts.iter().any(|q| (q.y - 1.0).abs() < 1e-9)
+        };
+        assert!(l.prims.iter().any(whole), "the dash along the segment without width");
+    }
+}
+
 /// Each primitive stroked or filled on its own, as `render` did before it batched hairlines.
 fn render_one_by_one(list: &DisplayList, view: &View, o: &RasterOptions) -> tiny_skia::Pixmap {
     use tiny_skia::{FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};

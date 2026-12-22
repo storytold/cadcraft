@@ -104,14 +104,7 @@ pub(crate) struct Along {
 /// a thin one is); otherwise it restarts at every vertex. A pattern shorter than `min_pattern` fills the whole band, as does
 /// a run past a dash limit (`dash_budget`, see [`linetype::Budget`]); a pattern of gaps only draws
 /// nothing.
-pub(crate) fn dashed(
-    p: &LwPolyline,
-    tol: f64,
-    lt: &Linetype,
-    scale: f64,
-    min_pattern: f64,
-    dash_budget: &mut impl linetype::Budget,
-) -> Dashed {
+pub(crate) fn dashed(p: &LwPolyline, tol: f64, lt: &Linetype, scale: f64, min_pattern: f64, dash_budget: &mut impl linetype::Budget) -> Dashed {
     let mut budget = MAX_TESSELLATED_POINTS;
     let mut runs = segments(p, tol, &mut budget);
     let mut how = Layout::Open;
@@ -149,7 +142,7 @@ pub(crate) fn dashed(
             // The samples strictly between a and b: `run` is ordered by `s`, so a slice, not a scan.
             let (lo, hi) = (run.partition_point(|x| x.s <= a), run.partition_point(|x| x.s < b));
             let inner = run.get(lo..hi.max(lo)).unwrap_or_default().iter().copied();
-            let pts: Vec<Sample> = std::iter::once(first).chain(inner).chain(std::iter::once(last)).collect();
+            let mut pts: Vec<Sample> = std::iter::once(first).chain(inner).chain(std::iter::once(last)).collect();
             for w in pts.windows(2) {
                 if let [x, y] = w {
                     let (a0, a1) = edges(x);
@@ -159,9 +152,20 @@ pub(crate) fn dashed(
             }
             out.centres.push(pts.iter().map(|x| x.p).collect());
             if p.plinegen {
+                // Where two segments meet, `last` is the outgoing one's sample: a dash ending there takes the incoming one's here.
+                if let Some((x, end)) = run.get(hi).filter(|x| x.s <= b).zip(pts.last_mut()) {
+                    *end = *x;
+                }
                 out.thin.extend(thin_parts(&pts).iter().map(|t| t.iter().map(|x| x.p).collect::<Vec<_>>()));
             }
             if out.tris.len() > 6_000_000 {
+                // No dashes past here, so no linetype text either.
+                if let Some(along) = &mut out.along {
+                    along.thin.retain_mut(|r| {
+                        r.1 = r.1.min(b);
+                        r.0 <= r.1
+                    });
+                }
                 return out;
             }
         }
