@@ -335,11 +335,17 @@ fn recompute_carrying(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing
     let mut deltas: Vec<Vec2> = Vec::new();
     let mut moved: Vec<String> = Vec::new();
     let was = prev.unwrap_or(dm);
+    let mut previous = was.assoc.iter();
     nd.assoc.retain(|a| {
-        let Some(old) = def_point(was, &a.point) else { return false };
-        // Only follow if the point sat on the object before the change, as attached then (BREAK
-        // and TRIM may have moved the attachment to a piece of the object since).
-        let held = was.assoc.iter().find(|o| o.point == a.point).unwrap_or(a);
+        // DIMARC reflection renames the links in place. Validate each against
+        // its old slot and snap, even if only one endpoint was attached.
+        let held = previous
+            .next()
+            .filter(|old| old.handle == a.handle && exchanged_endpoint(was, old, a))
+            // BREAK and TRIM can change the source while keeping the slot.
+            .or_else(|| was.assoc.iter().find(|o| o.point == a.point))
+            .unwrap_or(a);
+        let Some(old) = def_point(was, &held.point) else { return false };
         if let Some(prev) = snap_point(before, held)
             && !close(prev, old.xy())
         {
@@ -428,13 +434,14 @@ pub(crate) fn remeasure(dm: &mut Dimension, d: &Drawing) {
     }
 }
 
+fn exchanged_endpoint(prev: &Dimension, old: &DimAssoc, a: &DimAssoc) -> bool {
+    matches!(prev.kind, DimKind::ArcLength) && matches!((old.point.as_str(), a.point.as_str()), ("p13", "p14") | ("p14", "p13"))
+}
+
 // Mirroring DIMARC alone exchanges its endpoint slots. That isn't a new
 // attachment: leave the reflected points in place until a source moves.
 fn had_attachment(prev: &Dimension, a: &DimAssoc) -> bool {
-    prev.assoc.iter().any(|old| {
-        let exchanged = matches!(prev.kind, DimKind::ArcLength) && matches!((old.point.as_str(), a.point.as_str()), ("p13", "p14") | ("p14", "p13"));
-        (old.point == a.point || exchanged) && old.handle == a.handle && old.snap == a.snap
-    })
+    prev.assoc.iter().any(|old| (old.point == a.point || exchanged_endpoint(prev, old, a)) && old.handle == a.handle && old.snap == a.snap)
 }
 
 /// After a change: update every associative dimension whose objects changed.
