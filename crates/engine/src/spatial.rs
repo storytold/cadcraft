@@ -99,6 +99,10 @@ pub struct SpatialIndex {
     /// TEXTSIZE and the text styles' fixed heights: a text stored without a height measures at
     /// them ([`Drawing::text_height`]).
     text_heights: Vec<u64>,
+    /// The OLE objects whose pictures were loaded ([`cadcraft_doc::Rasters::ole_keys`]): an OLE
+    /// frame is measured by its frame once its picture is loaded, by its proxy graphics before.
+    /// A drawing's pictures load just after it opens, while its index may be building ([`warm`]).
+    ole: Vec<cadcraft_doc::OleKey>,
     /// (draw index of the chunk's first entity, chunk), in draw order.
     chunks: Vec<(u32, Arc<ChunkIx>)>,
     /// Chunk serial → draw offset.
@@ -195,6 +199,7 @@ impl SpatialIndex {
             anno: anno_key(d),
             hidden_layers: hidden_layers(d).map(str::to_owned).collect(),
             text_heights: text_heights(d).collect(),
+            ole: d.rasters.ole_keys().collect(),
             chunks,
             offsets,
             tree,
@@ -212,6 +217,7 @@ impl SpatialIndex {
             && self.anno == anno_key(d)
             && self.hidden_layers.iter().map(String::as_str).eq(hidden_layers(d))
             && self.text_heights.iter().copied().eq(text_heights(d))
+            && self.ole.iter().copied().eq(d.rasters.ole_keys())
     }
 
     fn matches(&self, d: &Drawing, store: &EntityStore) -> bool {
@@ -422,6 +428,8 @@ fn keep(ix: Arc<SpatialIndex>) {
 /// A build of the index of a store under way on a background thread ([`warm`]).
 struct Building {
     store: EntityStore,
+    /// The OLE pictures loaded when it started ([`SpatialIndex::ole`]).
+    ole: Vec<cadcraft_doc::OleKey>,
     state: Mutex<Built>,
     ready: Condvar,
 }
@@ -440,7 +448,12 @@ static BUILDING: Mutex<Vec<Arc<Building>>> = Mutex::new(Vec::new());
 /// The index a background build of `store` gives, waiting for it: `None` when no build of it is
 /// under way, it failed, or what it gives doesn't fit `d` (other block definitions).
 fn awaited(d: &Drawing, store: &EntityStore) -> Option<Arc<SpatialIndex>> {
-    let b = BUILDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().find(|b| b.store.same_as(store)).cloned()?;
+    let b = BUILDING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|b| b.store.same_as(store) && b.ole.iter().copied().eq(d.rasters.ole_keys()))
+        .cloned()?;
     let mut state = b.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     while matches!(*state, Built::Running) {
         state = b.ready.wait(state).unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -465,10 +478,11 @@ pub fn warm(d: &Arc<Drawing>) -> Option<std::thread::JoinHandle<Option<Arc<Spati
     if store.len() < MIN_INDEXED || cached(d, store).is_some() {
         return None;
     }
-    let b = Arc::new(Building { store: store.clone(), state: Mutex::new(Built::Running), ready: Condvar::new() });
+    let ole: Vec<cadcraft_doc::OleKey> = d.rasters.ole_keys().collect();
+    let b = Arc::new(Building { store: store.clone(), ole: ole.clone(), state: Mutex::new(Built::Running), ready: Condvar::new() });
     {
         let mut building = BUILDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if building.iter().any(|o| o.store.same_as(store)) {
+        if building.iter().any(|o| o.store.same_as(store) && o.ole == ole) {
             return None;
         }
         building.push(b.clone());
@@ -491,8 +505,17 @@ pub fn warm(d: &Arc<Drawing>) -> Option<std::thread::JoinHandle<Option<Arc<Spati
     let spawned = std::thread::Builder::new().name("spatial index".into()).spawn(move || {
         let mut finish = Finish(task, None);
         let ix = Arc::new(build(&d, &d.model));
-        if Arc::strong_count(&d) > 1 {
-            keep(ix.clone());
+        {
+            // Under the cache's lock, which closing takes to drop a closed drawing's indexes
+            // ([`forget_closed`]): a drawing closed before this sees one holder left (this one)
+            // and isn't kept; one closed after has its index dropped by the close.
+            let mut cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if Arc::strong_count(&d) > 1 {
+                while cache.len() >= CACHE_SIZE {
+                    cache.remove(0);
+                }
+                cache.push(ix.clone());
+            }
         }
         // Let go of the drawing before anyone waiting is woken: one closed right after its
         // first pick is freed then, not when this thread gets to its end.
