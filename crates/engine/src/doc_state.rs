@@ -63,10 +63,8 @@ pub struct DocState {
     /// DATALINKUPDATE reads these also outside the drawing's folder ([`crate::doc_path`]). Kept
     /// with the open drawing only, never saved.
     pub(crate) chosen_links: std::collections::HashMap<std::path::PathBuf, u64>,
-    /// Opening the drawing could not fit it in a view (#3812), and the command line says so:
-    /// OPEN, for its own extents (the xref pass after it then does not say it again), or the xref
-    /// pass, for the drawing with its xrefs; RECOVER says it after its repair, if still true.
-    /// The replies of OPEN and RECOVER report it.
+    /// The Model fit could not fit the drawing in a view (#3812), at open, after the xref pass or
+    /// after RECOVER's repair. What OPEN and RECOVER report and say is [`Self::view_refused`].
     pub(crate) open_fit_refused: bool,
 }
 
@@ -243,6 +241,11 @@ impl DocState {
     pub fn paper_view(&self) -> View {
         self.views.iter().find(|(s, _)| *s == self.space).map(|(_, v)| *v).unwrap_or_default()
     }
+    /// The Model tab's live view (centre, height and twist), if this session has shown it. On a
+    /// tiled Model tab the current tile's view lives here, not in the drawing's saved tiles.
+    pub fn live_model_view(&self) -> Option<View> {
+        self.views.iter().find(|(s, _)| *s == Space::Model).map(|(_, v)| *v)
+    }
     /// The screen view. Inside an MSPACE viewport this is the model-space view that maps the
     /// screen consistently with the paper view, so picks, snaps and previews work in model units.
     pub fn view(&self) -> View {
@@ -388,6 +391,26 @@ impl DocState {
             None => f,
         };
         self.try_set_view(v)
+    }
+    /// Whether OPEN and RECOVER say the drawing is too large for a view, and their replies report
+    /// it: `open_fit_refused`, except on a layout with no sheet view of its own, which shows a fit
+    /// of its own (its first frame makes it at the canvas's size) and is not refused.
+    pub(crate) fn view_refused(&self) -> bool {
+        let sheetless = matches!(&self.space, Space::Paper(n) if self.doc.layout(n).is_some_and(|l| crate::view::sheet_view(l).is_none()));
+        self.open_fit_refused && !sheetless
+    }
+    /// The Model tab's own view, whichever tab is shown (the default view before one is set).
+    pub(crate) fn model_view(&self) -> View {
+        self.views.iter().find(|(s, _)| *s == Space::Model).map(|(_, v)| *v).unwrap_or_default()
+    }
+    /// [`Self::set_view_quiet`] for the Model tab, whichever tab is shown: a drawing that opened
+    /// on a layout fits its model space (xrefs loaded after the open) without touching the sheet's view.
+    pub(crate) fn set_model_view_quiet(&mut self, v: View) {
+        let shown = std::mem::replace(&mut self.space, Space::Model);
+        let mspace = self.mspace.take();
+        self.set_view_quiet(v);
+        self.space = shown;
+        self.mspace = mspace;
     }
     /// Set without recording view history (realtime pan/zoom frames).
     pub fn set_view_quiet(&mut self, v: View) {

@@ -1,10 +1,6 @@
 use super::list::preview_options;
 use super::{Bounds2, CanvasState, Color32, DisplayList, Handle, Kind, ListKey, Mat3, Pos2, Rect, Rgb, Shape, Stroke, Vec2, Xf, vec2};
 
-fn color32(c: Rgb) -> Color32 {
-    Color32::from_rgb(c.0, c.1, c.2)
-}
-
 /// A primitive's colour on `bg`, with its transparency.
 fn prim_color32(prim: &cadcraft_render::DPrim, bg: Rgb) -> Color32 {
     let c = prim.display_rgb(bg);
@@ -154,8 +150,9 @@ pub(crate) fn draw_list(p: &egui::Painter, xf: &Xf, list: &DisplayList, bg: Rgb,
                 }
             }
             Kind::Tris | Kind::Mask => {
-                // A wipeout's mask hides what was drawn before it with the background colour.
-                let col = if prim.kind == Kind::Mask { color32(bg) } else { col };
+                // A wipeout's mask covers what was drawn before it with the background colour,
+                // faded by the wipeout's transparency (a transparent wipeout fades, as in AutoCAD).
+                let col = if prim.kind == Kind::Mask { Color32::from_rgba_unmultiplied(bg.0, bg.1, bg.2, prim.alpha()) } else { col };
                 let mut mesh = egui::Mesh::default();
                 for tri in pts.chunks(3) {
                     if let [a, b, c] = tri {
@@ -752,5 +749,47 @@ mod zoomed_highlight_tests {
         assert_eq!(dashed_rect(SCREEN, small, stroke, 4.0, 4.0).len(), 10 + 5 + 10 + 5);
         // Off screen, nothing.
         assert!(dashed_rect(SCREEN, small.translate(egui::vec2(5000.0, 0.0)), stroke, 4.0, 4.0).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod mask_tests {
+    use super::*;
+
+    /// The CPU canvas paints a mask in the background colour at the mask's own alpha: opaque at
+    /// 0 %, half at 50 %.
+    #[test]
+    fn cpu_masks_take_their_transparency() {
+        let p = |x, y| Vec2::new(x, y);
+        let mut list = DisplayList { tris: vec![p(0.0, 0.0), p(7.0, 0.0), p(7.0, 3.0)], ..Default::default() };
+        list.prims.push(cadcraft_render::DPrim {
+            handle: Handle(256),
+            color: Rgb(255, 0, 0),
+            aci7: false,
+            lw: 0.0,
+            transparency: 0,
+            kind: Kind::Mask,
+            start: 0,
+            len: 3,
+        });
+        let mask_color = |list: &DisplayList| {
+            let ctx = egui::Context::default();
+            let rect = Rect::from_min_size(Pos2::ZERO, vec2(600.0, 400.0));
+            let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
+                draw_list(ui.painter(), &Xf { rect, center: Vec2::ZERO, scale: 11.0, twist: 0.0 }, list, Rgb(10, 20, 30), false);
+            });
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Mesh(m) => m.vertices.first().map(|v| v.color),
+                    _ => None,
+                })
+                .expect("the mask's mesh")
+        };
+        assert_eq!(mask_color(&list), Color32::from_rgba_unmultiplied(10, 20, 30, 255));
+        list.prims[0].transparency = 50;
+        assert_eq!(mask_color(&list), Color32::from_rgba_unmultiplied(10, 20, 30, 128));
     }
 }

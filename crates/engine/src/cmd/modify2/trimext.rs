@@ -12,9 +12,11 @@ pub(super) fn ellipse_kind(e: &Ellipse) -> EntityKind {
     EntityKind::Ellipse(cadcraft_doc::Ellipse { center: v3(e.center), major: v3(e.major), ratio: e.ratio, start: e.start, end: e.end })
 }
 
-/// Intersections of a sampled curve `eval(t)` (parameters `ts`) with the cutting segments,
-/// as curve parameters refined by bisection on the exact curve.
-fn hits_on(eval: &dyn Fn(f64) -> Vec2, ts: &[f64], cut: &[Segment]) -> Vec<f64> {
+/// Intersections of a sampled curve `eval(t)` (derivative `deriv`, parameters `ts`) with the
+/// cutting segments, as curve parameters refined by bisection on the exact curve. Points where
+/// the curve only touches a segment come from [`touches`]: no chord of a convex curve crosses
+/// its tangent.
+fn hits_on(eval: &dyn Fn(f64) -> Vec2, deriv: &dyn Fn(f64) -> Vec2, ts: &[f64], cut: &[Segment]) -> Vec<f64> {
     let mut out = Vec::new();
     for w in ts.windows(2) {
         let (Some(t0), Some(t1)) = (w.first().copied(), w.get(1).copied()) else { continue };
@@ -27,7 +29,107 @@ fn hits_on(eval: &dyn Fn(f64) -> Vec2, ts: &[f64], cut: &[Segment]) -> Vec<f64> 
             }
         }
     }
+    let pts: Vec<Vec2> = ts.iter().map(|t| eval(*t)).collect();
+    for c in cut {
+        out.extend(touches(eval, deriv, ts, &pts, c));
+    }
     out
+}
+
+/// Parameters where the sampled curve touches `c` without crossing it (#3844). A candidate is a
+/// sample whose distance to `c` is no larger than its neighbours', all on one side of `c` (a
+/// sign change is a crossing, which the chords find). The distance is smallest where its slope
+/// changes sign, in one of the chords on either side of the sample; a touch is that smallest
+/// distance within rounding of zero, at a point on `c`. A closed curve's first and last samples
+/// are neighbours.
+fn touches(eval: &dyn Fn(f64) -> Vec2, deriv: &dyn Fn(f64) -> Vec2, ts: &[f64], pts: &[Vec2], c: &Segment) -> Vec<f64> {
+    let n = pts.len();
+    let (Some(first), Some(last)) = (pts.first(), pts.last()) else { return Vec::new() };
+    let size = pts.iter().fold(0.0_f64, |m, p| m.max(p.dist(*first)));
+    let closed = n > 2 && first.dist(*last) <= 1e-12 * size;
+    let d: Vec<f64> = pts.iter().map(|p| side_of(c, *p)).collect();
+    let slope = |t: f64| slope_of(c, eval(t), deriv(t));
+    // The neighbours of sample `i` as (sample, chord start, chord end); a closed curve's last
+    // sample repeats its first, so it is skipped and sample 0 looks back from it.
+    let neighbours = |i: usize| -> [Option<(usize, f64, f64)>; 2] {
+        let back = if i > 0 { Some(i - 1) } else { closed.then(|| n.saturating_sub(2)) };
+        let back_end = if i == 0 { n.saturating_sub(1) } else { i };
+        [
+            back.and_then(|j| Some((j, *ts.get(j)?, *ts.get(back_end)?))),
+            (i + 1 < n).then_some(i + 1).and_then(|j| Some((j, *ts.get(i)?, *ts.get(j)?))),
+        ]
+    };
+    let mut out = Vec::new();
+    for i in 0..if closed { n.saturating_sub(1) } else { n } {
+        let Some(&di) = d.get(i) else { continue };
+        let near = neighbours(i);
+        let is_low = near.iter().flatten().all(|(j, ..)| d.get(*j).is_some_and(|dj| di * dj > 0.0 && di.abs() <= dj.abs()));
+        if !is_low || near.iter().all(Option::is_none) {
+            continue;
+        }
+        let best = near
+            .iter()
+            .flatten()
+            .filter_map(|(_, a, b)| slope_root(&slope, *a, *b))
+            .min_by(|x, y| side_of(c, eval(*x)).abs().total_cmp(&side_of(c, eval(*y)).abs()));
+        let Some(t) = best else { continue };
+        let p = eval(t);
+        if side_of(c, p).abs() <= touch_tol(size, p) && on_segment(c, p) {
+            out.push(t);
+        }
+    }
+    out
+}
+
+/// d/dt of [`side_of`] along a curve at a point `p` with derivative `dp`.
+fn slope_of(c: &Segment, p: Vec2, dp: Vec2) -> f64 {
+    match c {
+        Segment::Line(l) => (l.b - l.a).cross(dp) / l.len().max(1e-300),
+        Segment::Arc { arc, .. } => (p - arc.center).dot(dp) / p.dist(arc.center).max(1e-300),
+    }
+}
+
+/// The parameter in `a..b` where `slope` changes sign, by bisection, or `None` if it keeps
+/// one sign there.
+fn slope_root(slope: &dyn Fn(f64) -> f64, a: f64, b: f64) -> Option<f64> {
+    let (mut a, mut b) = (a, b);
+    let (mut fa, fb) = (slope(a), slope(b));
+    if !(fa.is_finite() && fb.is_finite()) || fa * fb > 0.0 {
+        return None;
+    }
+    for _ in 0..80 {
+        let m = (a + b) / 2.0;
+        let fm = slope(m);
+        if fa * fm <= 0.0 {
+            b = m;
+        } else {
+            a = m;
+            fa = fm;
+        }
+    }
+    Some((a + b) / 2.0)
+}
+
+/// How far a touch point may be from the edge: the relative tolerance `line_circle` gives a
+/// tangent line (about 1e-12 of the curve's size), plus a few ulps of the coordinates, so a
+/// touch far from the origin is not lost to rounding.
+fn touch_tol(size: f64, p: Vec2) -> f64 {
+    1e-12 * size + 16.0 * f64::EPSILON * p.x.abs().max(p.y.abs())
+}
+
+/// Whether a point at a cutting edge's distance-zero lies on the edge itself, not on the
+/// rest of its line or circle (the same 1e-9 end tolerance `intersect_ext` uses for lines).
+/// The projection is taken directly: `Line::param_of` gives 0 for any line shorter than 1e-9,
+/// which would put every point of a short edge's line on the edge.
+fn on_segment(c: &Segment, p: Vec2) -> bool {
+    match c {
+        Segment::Line(l) => {
+            let d = l.b - l.a;
+            let l2 = d.len2();
+            l2 > 0.0 && (-1e-9..=1.0 + 1e-9).contains(&((p - l.a).dot(d) / l2))
+        }
+        Segment::Arc { arc, .. } => arc.contains_angle(arc.center.angle_to(p)),
+    }
 }
 
 /// Signed side of `p` relative to a cutting segment (line side, or inside/outside an arc's circle).
@@ -71,7 +173,7 @@ pub(crate) fn trim_other(k: &EntityKind, cut: &[Segment], pick: Vec2) -> Result<
             let ge = ellipse_of(e);
             let full = Ellipse { start: 0.0, end: TAU, ..ge };
             let eval = |t: f64| full.at_param(t);
-            let params: Vec<f64> = hits_on(&eval, &ellipse_samples(&ge), cut).into_iter().map(norm_angle).collect();
+            let params: Vec<f64> = hits_on(&eval, &|t| full.derivative(t), &ellipse_samples(&ge), cut).into_iter().map(norm_angle).collect();
             if ge.is_full() {
                 let mut ps = params;
                 ps.sort_by(f64::total_cmp);
@@ -116,8 +218,10 @@ pub(crate) fn trim_other(k: &EntityKind, cut: &[Segment], pick: Vec2) -> Result<
             let n = 512;
             let params: Vec<f64> = (0..=n).map(|i| lo_d + (hi_d - lo_d) * i as f64 / n as f64).collect();
             let eval = |t: f64| sp.eval(t);
-            let mut ts: Vec<f64> =
-                hits_on(&eval, &params, cut).into_iter().filter(|t| *t > lo_d + 1e-9 * (hi_d - lo_d) && *t < hi_d - 1e-9 * (hi_d - lo_d)).collect();
+            let mut ts: Vec<f64> = hits_on(&eval, &|t| sp.derivative(t), &params, cut)
+                .into_iter()
+                .filter(|t| *t > lo_d + 1e-9 * (hi_d - lo_d) && *t < hi_d - 1e-9 * (hi_d - lo_d))
+                .collect();
             ts.sort_by(f64::total_cmp);
             ts.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
             let tp = curves::spline_param_of(sp, pick);
@@ -195,7 +299,7 @@ pub(crate) fn extend_other(k: &EntityKind, cut: &[Segment], pick: Vec2) -> Resul
             let full = Ellipse { start: 0.0, end: TAU, ..ge };
             let from_end = pick.dist(ge.at_param(ge.end)) < pick.dist(ge.at_param(ge.start));
             let eval = |t: f64| full.at_param(t);
-            let hits: Vec<f64> = hits_on(&eval, &ellipse_samples(&full), cut)
+            let hits: Vec<f64> = hits_on(&eval, &|t| full.derivative(t), &ellipse_samples(&full), cut)
                 .into_iter()
                 .map(norm_angle)
                 .filter(|t| !cadcraft_geom::angle_in_sweep(*t, ge.start, ge.end))

@@ -446,3 +446,96 @@ fn mirrored_rectangular_clip_writes_canonical_corners_and_preserves_visible_regi
         same(&clips(&comb_dwg_back), &clips(&combined));
     }
 }
+
+/// `text` with the normal (groups 210/220/230) of every SPATIAL_FILTER set to `n`; returns the
+/// new text and how many filters it changed.
+fn with_filter_normal(text: &str, n: [&str; 3]) -> (String, usize) {
+    let mut lines: Vec<String> = text.lines().map(|l| l.trim().to_string()).collect();
+    let mut changed = 0;
+    let mut i = 0;
+    while i + 1 < lines.len() {
+        if lines[i] == "0" && lines[i + 1] == "SPATIAL_FILTER" {
+            let mut j = i + 2;
+            while j + 1 < lines.len() && lines[j] != "0" {
+                if let Some(k) = ["210", "220", "230"].iter().position(|c| lines[j] == *c) {
+                    lines[j + 1] = n[k].to_string();
+                }
+                j += 2;
+            }
+            changed += 1;
+            i = j;
+        } else {
+            i += 2;
+        }
+    }
+    (lines.join("\r\n") + "\r\n", changed)
+}
+
+/// The normal (groups 210/220/230, as written) of every SPATIAL_FILTER record in `text`.
+fn filter_normals(text: &str) -> Vec<[String; 3]> {
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 1 < lines.len() {
+        if lines[i] == "0" && lines[i + 1] == "SPATIAL_FILTER" {
+            let mut normal = [String::new(), String::new(), String::new()];
+            let mut j = i + 2;
+            while j + 1 < lines.len() && lines[j] != "0" {
+                if let Some(k) = ["210", "220", "230"].iter().position(|c| lines[j] == *c) {
+                    normal[k] = lines[j + 1].to_string();
+                }
+                j += 2;
+            }
+            out.push(normal);
+            i = j;
+        } else {
+            i += 2;
+        }
+    }
+    out
+}
+
+/// Whether the written normal `w` is `n`, as text or as the same number.
+fn normal_is(w: &[String; 3], n: [&str; 3]) -> bool {
+    w.iter().zip(n).all(|(a, b)| a.eq_ignore_ascii_case(b) || a.parse::<f64>().ok().is_some_and(|a| Some(a) == b.parse::<f64>().ok()))
+}
+
+/// A filter whose normal is (0,0,k) is the same clip as one with (0,0,1), and a save writes
+/// the unit normal, so the clip survives saving and reopening.
+#[test]
+fn scaled_up_filter_normal_is_the_same_clip() {
+    let d = drawing();
+    let text = String::from_utf8(save(&d, "a.dxf", Version::R2018)).unwrap();
+    for z in ["250", "0.001"] {
+        let (scaled, n) = with_filter_normal(&text, ["0", "0", z]);
+        assert_eq!(n, 3);
+        assert!(scaled.contains(&format!("\r\n230\r\n{z}\r\n")), "{z}");
+        let first = read(scaled.as_bytes(), "a.dxf").unwrap();
+        same(&clips(&first), &clips(&d));
+        assert!(!first.foreign.objects.iter().any(|o| o.kind == "SPATIAL_FILTER"), "{z}: the clips are the model's now");
+        let resaved = String::from_utf8(save(&first, "a.dxf", Version::R2018)).unwrap();
+        let written = filter_normals(&resaved);
+        assert_eq!(written.len(), 3, "{z}");
+        assert!(written.iter().all(|w| normal_is(w, ["0", "0", "1"])), "{z}: written as a unit normal, found {written:?}");
+        same(&clips(&read(resaved.as_bytes(), "a.dxf").unwrap()), &clips(&d));
+    }
+}
+
+/// Filters that are not planar along +Z are not shown clipped by the model: they stay foreign and
+/// are written back as they were.
+#[test]
+fn tilted_zero_and_down_filter_normals_stay_foreign() {
+    let text = String::from_utf8(save(&drawing(), "a.dxf", Version::R2018)).unwrap();
+    for n in [["0.5", "0", "1"], ["0", "0", "0"], ["0", "0", "NaN"], ["0", "0", "-1"], ["0", "0", "-250"]] {
+        let (bad, count) = with_filter_normal(&text, n);
+        assert_eq!(count, 3);
+        let d = read(bad.as_bytes(), "a.dxf").unwrap();
+        assert!(clips(&d).iter().all(Option::is_none), "{n:?}");
+        assert_eq!(d.foreign.objects.iter().filter(|o| o.kind == "SPATIAL_FILTER").count(), 3, "{n:?}");
+        let back = String::from_utf8(save(&d, "a.dxf", Version::R2018)).unwrap();
+        assert_eq!(back.matches("SPATIAL_FILTER").count(), 3, "{n:?}");
+        let written = filter_normals(&back);
+        assert_eq!(written.len(), 3, "{n:?}");
+        assert!(written.iter().all(|w| normal_is(w, n)), "{n:?}: the file's normal is written back, found {written:?}");
+    }
+}

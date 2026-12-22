@@ -35,7 +35,7 @@ fn font_of(fs_type: u16, metrics: usize, chars: &[char]) -> Vec<u8> {
     let glyphs: Vec<sfnt::Glyph> = std::iter::once(sfnt::notdef()).chain((0..chars.len()).map(|i| sfnt::glyph(&[shapes[i % 2].clone()]))).collect();
     // One segment per character: chars[i] → glyph i + 1.
     let cmap: Vec<(u16, u16, i16)> = chars.iter().zip(1u16..).map(|(c, g)| (*c as u16, *c as u16, g.wrapping_sub(*c as u16) as i16)).collect();
-    sfnt::bytes(&sfnt::Sfnt { glyphs: &glyphs, cmap: &cmap, advance: 600, lsb: 50, metrics, fs_type, ink_box: [0, 0, 600, 700] })
+    sfnt::bytes(&sfnt::Sfnt { glyphs: &glyphs, cmap: &cmap, advance: 600, lsb: 50, metrics, fs_type, ink_box: [0, 0, 600, 700], family: None })
 }
 
 /// The characters of the Thai test font: no, sara aa, sara am, mai tho and nikhahit.

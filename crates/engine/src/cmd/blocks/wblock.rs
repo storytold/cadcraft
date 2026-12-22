@@ -121,6 +121,9 @@ fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usi
     crate::file_access::check_write(path).map_err(|e| bad(cmd, e))?;
     #[cfg(not(target_arch = "wasm32"))]
     crate::atomic_write::write_atomic_making_folders(std::path::Path::new(path), &bytes).map_err(|e| bad(cmd, format!("{path}: {e}")))?;
+    // The web build has no file system: hand the file to the browser as a download, as EXPORT and SAVE do.
+    #[cfg(target_arch = "wasm32")]
+    super::super::exchange::deliver_file(cmd, path, &bytes, super::super::file::deliver())?;
     // The written drawing's own version: the writer is given no other.
     let version = own_version(&d, path);
     let lost = lost_writing(&d, path, version);

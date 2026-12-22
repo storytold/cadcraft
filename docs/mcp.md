@@ -17,6 +17,9 @@ cadcraft-cli mcp
 cadcraft-cli mcp --headless
 ```
 
+The Linux AppImage bundles the CLI: `CADCraft.AppImage cli <args>` runs `cadcraft-cli <args>`, so
+`/path/to/CADCraft.AppImage cli mcp` works wherever `cadcraft-cli mcp` appears here.
+
 ### Agents in the open window
 
 While the launcher's switch names CADCraft (the suite's `AI-MCP` flag is on), the open app serves its

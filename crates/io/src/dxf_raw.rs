@@ -129,9 +129,9 @@ fn handle(s: &str) -> Option<Handle> {
     Handle::parse_hex(s).filter(|h| h.0 != 0)
 }
 
-/// Group codes whose values are handles of other objects (DXF Reference, group code ranges).
+/// Group codes whose values are handles of other objects ([`cadcraft_doc::foreign::is_handle_group`]).
 pub(crate) fn is_pointer(code: i32) -> bool {
-    matches!(code, 320..=369 | 390..=399 | 480..=481 | 1005)
+    cadcraft_doc::foreign::is_handle_group(code)
 }
 
 /// The records of a run of tags: (type, index of the record's `0` group, groups after it).
@@ -254,8 +254,7 @@ fn identities(tables: &Recs, blocks: &Recs, entities: &Recs, objects: &Recs) -> 
         }
     };
     // Attributes (written with new handles each time) by their reference and tag.
-    let attribs: Vec<&[Tag]> = blocks.iter().chain(entities).filter(|(k, _, _)| *k == "ATTRIB").map(|(_, _, t)| *t).collect();
-    for (t, key) in attribs.iter().zip(attrib_keys(attribs.iter().copied())) {
+    for (t, key) in attrib_keys(blocks.iter().chain(entities).map(|(k, _, t)| (*k, *t, *t))) {
         put(head(t).handle, ("ATTRIB".into(), key));
     }
     for (kind, _, t) in tables {
@@ -674,12 +673,14 @@ fn extension_dictionaries(
     dictionaries
 }
 
-/// Attributes' extension dictionaries (their annotation scale contexts), by attribute.
+/// Attributes' extension dictionaries (their annotation scale contexts) and other applications'
+/// xdata, by attribute: an attribute is not an entity of the drawing, so its xdata stays here.
 fn keep_attrib_dictionaries(f: &mut Foreign, (blocks, entities): (&Recs, &Recs), kept: &HashSet<String>) {
-    let attribs: Vec<&[Tag]> = blocks.iter().chain(entities).filter(|(k, _, _)| *k == "ATTRIB").map(|(_, _, t)| *t).collect();
-    for (t, key) in attribs.iter().zip(attrib_keys(attribs.iter().copied())) {
-        if let Some(xd) = head(t).xdict.filter(|x| kept.contains(x)).and_then(|x| handle(&x)) {
-            f.records.entry(("ATTRIB".into(), key)).or_insert(ForeignExtra { xdict: Some(xd), ..ForeignExtra::default() });
+    for (t, key) in attrib_keys(blocks.iter().chain(entities).map(|(k, _, t)| (*k, *t, *t))) {
+        let xdict = head(t).xdict.filter(|x| kept.contains(x)).and_then(|x| handle(&x));
+        let xdata = foreign_xdata("ATTRIB", t);
+        if xdict.is_some() || !xdata.is_empty() {
+            f.records.entry(("ATTRIB".into(), key)).or_insert(ForeignExtra { xdict, xdata, ..ForeignExtra::default() });
         }
     }
 }
@@ -991,21 +992,30 @@ fn constraint_nodes(sec: &[Tag]) -> Option<Vec<(usize, usize, bool)>> {
     Some(out)
 }
 
-/// The identities across saves (an attribute's handle is new each time) of ATTRIB records, in
-/// order: the reference's handle, the tag and the attribute's place among the reference's
-/// attributes with that tag (a block can have two attributes with one tag; reading and writing
-/// keep their order).
-fn attrib_keys<'a>(attribs: impl Iterator<Item = &'a [Tag]>) -> Vec<String> {
+/// The identities across saves (an attribute's handle is new each time) of the ATTRIB records
+/// among `recs` (type, groups, payload), in order: the reference's handle, the tag and the
+/// attribute's place among the reference's attributes with that tag (a block can have two
+/// attributes with one tag; reading and writing keep their order). An attribute belongs to the
+/// INSERT it follows, as the reader assigns it, whatever its own owner group says; only an
+/// attribute that follows no INSERT falls back to that group.
+fn attrib_keys<'a, T>(recs: impl Iterator<Item = (&'a str, &'a [Tag], T)>) -> Vec<(T, String)> {
     let mut seen: HashMap<String, usize> = HashMap::new();
-    attribs
-        .map(|t| {
-            let base = format!("{}/{}", head(t).owner.unwrap_or_default(), up(&val(t, 2).unwrap_or_default()));
-            let n = seen.entry(base.clone()).or_insert(0);
-            let key = format!("{base}/{n}");
-            *n += 1;
-            key
-        })
-        .collect()
+    let mut insert: Option<String> = None;
+    let mut out = Vec::new();
+    for (kind, t, payload) in recs {
+        match kind {
+            "INSERT" => insert = head(t).handle,
+            "ATTRIB" => {
+                let owner = insert.clone().or_else(|| head(t).owner).unwrap_or_default();
+                let base = format!("{owner}/{}", up(&val(t, 2).unwrap_or_default()));
+                let n = seen.entry(base.clone()).or_insert(0);
+                out.push((payload, format!("{base}/{n}")));
+                *n += 1;
+            }
+            _ => insert = None,
+        }
+    }
+    out
 }
 
 /// An attribute's identity ([`attrib_keys`]) split: its reference, tag and place among the
@@ -1569,8 +1579,8 @@ struct Rec {
 /// The written attributes' identities ([`attrib_keys`]), by record start.
 fn written_attribs(recs: &[Rec], tags: &[Tag]) -> HashMap<usize, String> {
     let body = |r: &Rec| tags.get(r.start + 1..r.end).unwrap_or(&[]);
-    let attrib_recs: Vec<&Rec> = recs.iter().filter(|r| matches!(r.sec.as_str(), "ENTITIES" | "BLOCKS") && r.kind == "ATTRIB").collect();
-    attrib_recs.iter().map(|r| r.start).zip(attrib_keys(attrib_recs.iter().map(|r| body(r)))).collect()
+    let recs = recs.iter().filter(|r| matches!(r.sec.as_str(), "ENTITIES" | "BLOCKS"));
+    attrib_keys(recs.map(|r| (r.kind.as_str(), body(r), r.start))).into_iter().collect()
 }
 
 /// The kept annotation scale contexts of block references and their attributes, up to date with
@@ -1853,6 +1863,13 @@ struct Map<'a> {
     entities: HashSet<String>,
     /// Stand-in handles of the scales new contexts name ([`Reconciled::scales`]).
     scales: &'a HashMap<String, ForeignKey>,
+    /// Handles records of the written file hold, kept objects' new handles included.
+    taken: HashSet<String>,
+    /// The first handle a new object can get, in this drawing or the file reopened: the drawing's
+    /// own seed, which the file carries and reopening starts from (#495), not the written header's,
+    /// which is above the records numbered here. Never in the band reserved from
+    /// [`cadcraft_doc::HANDLE_LIMIT`] up, whose seeds reading does not restore.
+    seed: u64,
 }
 
 impl Map<'_> {
@@ -1876,9 +1893,20 @@ impl Map<'_> {
         self.entities.contains(&v).then_some(v)
     }
 
-    /// A kept group with its handle remapped (a dangling one becomes null).
+    /// A kept group with its handle remapped (a dangling one becomes null). An xdata handle (1005)
+    /// to no object of the file is left to the application that wrote it, not cleared: it stays as read
+    /// unless it was a kept object's (renumbered here), a written record holds it now, or it is not
+    /// below the seed, where a new object could take it, now or once the file is reopened.
     fn group(&self, r: &RawTag) -> Tag {
-        if is_pointer(r.code) { Tag::s(r.code, self.get(&r.value).unwrap_or_else(|| "0".into())) } else { tag(r) }
+        if !is_pointer(r.code) {
+            return tag(r);
+        }
+        let mapped = self.get(&r.value).unwrap_or_else(|| {
+            let v = norm(&r.value);
+            let free = handle(&v).is_some_and(|h| h.0 < self.seed) && !self.raw.contains(&v) && !self.taken.contains(&v);
+            if r.code == 1005 && free { v } else { "0".into() }
+        });
+        Tag::s(r.code, mapped)
     }
 
     /// A `102 {NAME` group of the handles that still exist (nothing if none does).
@@ -1960,6 +1988,43 @@ impl Map<'_> {
 }
 
 /// The extras of a written record, if the drawing keeps any for it.
+/// The foreign-record key for a written BLOCK name: a renamed user block's
+/// extras live under its source name; a record keeping a renamed block's
+/// original name (a layout's) gets none of them.
+fn source_block_key(
+    written: &str,
+    renamed_out: &HashMap<String, String>,
+    renamed_src: &HashSet<String>,
+    layout_src: &HashMap<String, String>,
+) -> Option<String> {
+    let w = up(written);
+    // A layout record whose written name was allocated differently from its
+    // stored source name keeps its own source key (even when the written name
+    // was a renamed user block's source name).
+    if let Some(s) = layout_src.get(&w) {
+        return Some(s.clone());
+    }
+    if let Some(s) = renamed_out.get(&w) {
+        return Some(s.clone());
+    }
+    if renamed_src.contains(&w) {
+        return None;
+    }
+    Some(w)
+}
+
+/// Written→source block-name resolution for renamed blocks, as [`finish`]
+/// computes it: `out` maps an emitted name to its source name, `src` holds
+/// the source names a layout record may have kept, and `layout` maps a
+/// layout's written block name to its stored source name when the writer
+/// allocated it a different name.
+#[derive(Clone, Copy)]
+struct RenamedSource<'a> {
+    out: &'a HashMap<String, String>,
+    src: &'a HashSet<String>,
+    layout: &'a HashMap<String, String>,
+}
+
 fn extra_for<'a>(
     f: &'a Foreign,
     xd: &XdataOf,
@@ -1967,6 +2032,7 @@ fn extra_for<'a>(
     rec: &Rec,
     body: &[Tag],
     block: &str,
+    renamed: RenamedSource,
 ) -> Option<Cow<'a, ForeignExtra>> {
     match (rec.sec.as_str(), rec.kind.as_str()) {
         ("BLOCKS", "BLOCK") => f.records.get(&("BLOCK".to_string(), block.to_string())).map(Cow::Borrowed),
@@ -1976,7 +2042,11 @@ fn extra_for<'a>(
         ("ENTITIES" | "BLOCKS", _) => entity_extra(f, xd, handle(&head(body).handle?)?),
         ("TABLES", kind) => {
             let name = up(&val(body, 2).unwrap_or_default());
-            f.records.get(&(kind.to_string(), name)).map(Cow::Borrowed)
+            // A BLOCK_RECORD's extras are keyed by the source block name, like
+            // the BLOCK record's: resolve through the rename plan (user blocks,
+            // dimension pictures and allocated layout names).
+            let key = if kind == "BLOCK_RECORD" { source_block_key(&name, renamed.out, renamed.src, renamed.layout)? } else { name };
+            f.records.get(&(kind.to_string(), key)).map(Cow::Borrowed)
         }
         _ => None,
     }
@@ -2053,25 +2123,59 @@ pub(crate) fn render_settings_versions(tags: &mut [Tag], source: Option<Version>
     }
 }
 
+/// How the writer renamed blocks for this write: user blocks colliding with a
+/// layout name, and dimension pictures allocated a fresh `*D` name. Raw-entity
+/// planning and foreign-extra lookups follow both maps to the written names.
+pub(crate) struct BlockRenames<'a> {
+    pub user: &'a HashMap<String, String>,
+    pub dim: &'a HashMap<String, String>,
+    /// Layout written block name → stored source block name, for layouts the
+    /// writer emitted under a different name (active `*Paper_Space` ownership,
+    /// collision renumbering).
+    pub layout: &'a HashMap<String, String>,
+}
+
+/// `finish`'s switches and rename maps, bundled to keep its signature small.
+pub(crate) struct FinishOpts<'a> {
+    pub modern: bool,
+    pub target_modern: bool,
+    pub strings: bool,
+    pub bridge: bool,
+    pub renames: BlockRenames<'a>,
+}
+
 /// Put the drawing's foreign data back into a written file's tags (see the module comment).
 /// `strings`: whether the file has a form for a proxy's separate string stream (a DXF of 2007 or
 /// later, or the DWG bridge); without one such a proxy is left out (#3229). Returns the foreign
 /// objects written, by their handles in the drawing (the file gives them new ones).
-pub(crate) fn finish(
-    tags: &mut Vec<Tag>,
-    d: &Drawing,
-    reactors: &HashMap<Handle, Vec<String>>,
-    modern: bool,
-    target_modern: bool,
-    strings: bool,
-    bridge: bool,
-) -> HashSet<Handle> {
+pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle, Vec<String>>, opts: FinishOpts) -> HashSet<Handle> {
+    let FinishOpts { modern, target_modern, strings, bridge, renames } = opts;
+    let layout_src = renames.layout;
     let f = d.foreign.as_ref();
     let unknown = unknown_handles(d);
     let xd = own_data(d);
     if f.is_empty() && unknown.is_empty() && xd.is_empty() {
         return HashSet::new();
     }
+    // Written (output) name → source name for renamed user blocks, and the
+    // renamed source names themselves: foreign BLOCK extras are keyed by
+    // source name, so a renamed block looks its extras up there, while a
+    // layout record whose written name took a renamed block's source name
+    // resolves through its own layout source-name map instead.
+    let (renamed_out, renamed_src): (HashMap<String, String>, HashSet<String>) = {
+        let mut inv: HashMap<String, String> = HashMap::new();
+        let mut srcs: HashSet<String> = HashSet::new();
+        for b in d.blocks.values() {
+            // Dimension pictures rename through the allocator's own map (they
+            // are excluded from the user-block renames): their extras follow too.
+            if let Some(out) = renames.user.get(&up(&b.name)).or_else(|| renames.dim.get(&up(&b.name))) {
+                inv.insert(up(out), up(&b.name));
+                srcs.insert(up(&b.name));
+            }
+        }
+        (inv, srcs)
+    };
+    let renamed = RenamedSource { out: &renamed_out, src: &renamed_src, layout: layout_src };
     let recs = written_records(tags);
     let body = |r: &Rec| tags.get(r.start + 1..r.end).unwrap_or(&[]);
     let by_sec = |name: &str| -> Recs {
@@ -2082,6 +2186,11 @@ pub(crate) fn finish(
     for (h, k) in identities(&tables, &blocks, &entities, &objects) {
         roles.entry(k).or_insert(h);
     }
+    // The roles by written name, before the source names are added: an unmodelled entity's owner
+    // is found by the name its space is written under, which a source role (a renamed block's
+    // original name) may also be, for another record (a layout that kept it).
+    let written_roles = roles.clone();
+    add_source_roles(&mut roles, d, &renames, layout_src);
     let mut written: HashSet<String> = recs.iter().filter_map(|r| head(body(r)).handle).collect();
     // The written CLASSES as numbered (500 for the first): the writer's own, then the kept ones it
     // doesn't write (appended below, in this order). A kept proxy's group 91 is renumbered to its
@@ -2096,7 +2205,7 @@ pub(crate) fn finish(
     // A proxy is dropped when its class isn't written, or when its strings have no place here.
     let no_room = |t: &[(i32, &str)]| !strings && proxy_has_string_stream(t.iter().copied());
     // Entities of types CADCraft doesn't model, placed among the written ones.
-    let mut planned = plan_unknown(d, &recs, tags, &roles, modern, target_modern);
+    let mut planned = plan_unknown(d, &recs, tags, &written_roles, modern, target_modern, renames);
     for list in planned.values_mut() {
         list.retain_mut(|(_, t)| {
             if !t.first().is_some_and(|z| is_proxy(&z.str())) {
@@ -2121,7 +2230,7 @@ pub(crate) fn finish(
     let root_keys: HashSet<String> =
         objects.iter().find(|(_, s, _)| Some(*s) == root).map(|(_, _, t)| entries(t).into_iter().map(|(k, _)| up(&k)).collect()).unwrap_or_default();
     let attribs = written_attribs(&recs, tags);
-    let (mut attached, merged) = kept_dictionaries(f, &xd, &attribs, &recs, tags);
+    let (mut attached, merged) = kept_dictionaries(f, &xd, &attribs, &recs, tags, renamed);
     for (_, t) in planned.values().flatten() {
         let x = head(t.get(1..).unwrap_or(&[])).handle.and_then(|h| handle(&h)).and_then(|h| entity_extra(f, &xd, h));
         attached.extend(x.and_then(|x| x.xdict).map(Handle::hex));
@@ -2214,7 +2323,17 @@ pub(crate) fn finish(
         }
     }
     let merged_into: HashMap<String, &ForeignObject> = merged.iter().filter_map(|(kept, own)| Some((own.clone(), *objs.get(kept)?))).collect();
-    let map = Map { f, alive, raw: objs.keys().cloned().collect(), roles, entities, scales: &rec.scales };
+    let taken = written.iter().chain(alive.values()).cloned().collect();
+    let map = Map {
+        f,
+        alive,
+        raw: objs.keys().cloned().collect(),
+        roles,
+        entities,
+        scales: &rec.scales,
+        taken,
+        seed: seed(tags).min(d.handseed).min(cadcraft_doc::HANDLE_LIMIT),
+    };
     let mut out: Vec<Tag> = Vec::with_capacity(tags.len() + f.objects.iter().map(|o| o.tags.len() + 1).sum::<usize>());
     let mut block = String::new();
     for r in &recs {
@@ -2250,7 +2369,14 @@ pub(crate) fn finish(
             record(&map, &ur, ub, x.as_deref(), Some(extra), false, &mut out);
         }
         out.extend(tags.get(r.start).cloned());
-        let x = extra_for(f, &xd, &attribs, r, b, &block);
+        // The rename resolution applies only to BLOCK records (whose extras are
+        // keyed by block name): entity records inside a renamed-away layout
+        // block keep their own handle-keyed extras.
+        let x = if r.kind == "BLOCK" {
+            source_block_key(&block, renamed.out, renamed.src, renamed.layout).and_then(|k| extra_for(f, &xd, &attribs, r, b, &k, renamed))
+        } else {
+            extra_for(f, &xd, &attribs, r, b, &block, renamed)
+        };
         let joined = joined_into(&merged_into, b);
         if x.is_none() && Some(r.start) != root && joined.is_none() {
             out.extend(b.iter().map(|tag| {
@@ -2274,6 +2400,27 @@ pub(crate) fn finish(
     map.alive.keys().filter_map(|h| handle(h)).collect()
 }
 
+/// Renamed layout records and user blocks keep their source roles: a retained
+/// pointer to a source record resolves to the written record.
+fn add_source_roles(roles: &mut HashMap<ForeignKey, String>, d: &Drawing, renames: &BlockRenames<'_>, layout_src: &HashMap<String, String>) {
+    for (written, source) in layout_src {
+        for kind in ["BLOCK", "BLOCK_RECORD", "ENDBLK"] {
+            if let Some(h) = roles.get(&(kind.to_string(), up(written))).cloned() {
+                roles.insert((kind.to_string(), source.clone()), h);
+            }
+        }
+    }
+    for b in d.blocks.values() {
+        if let Some(out) = renames.user.get(&up(&b.name)).or_else(|| renames.dim.get(&up(&b.name))) {
+            for kind in ["BLOCK", "BLOCK_RECORD", "ENDBLK"] {
+                if let Some(h) = roles.get(&(kind.to_string(), up(out))).cloned() {
+                    roles.insert((kind.to_string(), up(&b.name)), h);
+                }
+            }
+        }
+    }
+}
+
 /// Kept extension dictionaries of written records: those that go on a record without its own,
 /// and those whose entries join the one the writer gave a table (the LAYER table's, holding the
 /// layer states) as kept dictionary → the written one.
@@ -2283,6 +2430,7 @@ fn kept_dictionaries(
     attribs: &HashMap<usize, String>,
     recs: &[Rec],
     tags: &[Tag],
+    renamed: RenamedSource<'_>,
 ) -> (HashSet<String>, HashMap<String, String>) {
     let body = |r: &Rec| tags.get(r.start + 1..r.end).unwrap_or(&[]);
     let mut block = String::new();
@@ -2292,7 +2440,12 @@ fn kept_dictionaries(
         if r.kind == "BLOCK" {
             block = up(&val(body(r), 2).unwrap_or_default());
         }
-        let Some(kept) = extra_for(f, xd, attribs, r, body(r), &block).and_then(|x| x.xdict) else { continue };
+        let kept = if r.kind == "BLOCK" {
+            source_block_key(&block, renamed.out, renamed.src, renamed.layout).and_then(|k| extra_for(f, xd, attribs, r, body(r), &k, renamed))
+        } else {
+            extra_for(f, xd, attribs, r, body(r), &block, renamed)
+        };
+        let Some(kept) = kept.and_then(|x| x.xdict) else { continue };
         match head(body(r)).xdict {
             None => {
                 attached.insert(kept.hex());
@@ -2360,6 +2513,7 @@ fn plan_unknown(
     roles: &HashMap<ForeignKey, String>,
     modern: bool,
     target_modern: bool,
+    renames: BlockRenames,
 ) -> HashMap<usize, Vec<(String, Vec<Tag>)>> {
     let stored = d.foreign.data_store_entities();
     let mut out: HashMap<usize, Vec<(String, Vec<Tag>)>> = HashMap::new();
@@ -2390,16 +2544,24 @@ fn plan_unknown(
     let mut stores: Vec<(&cadcraft_doc::EntityStore, Option<String>, bool, Option<usize>, &str)> = Vec::new();
     let model_end = layouts.first().and_then(|l| first_at(&l.entities)).or(ents_end);
     stores.push((&d.model, br("*Model_Space"), false, model_end, "ENTITIES"));
+    // The final allocated names, as the writer's block plan emitted them: a layout read
+    // under a numbered name (`*PAPER_SPACE229`) keeps it, and raw entities follow it there.
+    let names = cadcraft_doc::Layout::block_record_names(&layouts);
     for (i, l) in layouts.iter().enumerate() {
         if i == 0 {
             stores.push((&l.entities, br("*Paper_Space"), true, ents_end, "ENTITIES"));
         } else {
-            let name = format!("*Paper_Space{}", i - 1);
-            stores.push((&l.entities, br(&name), true, endblk(&name), "BLOCKS"));
+            let name = &names[i];
+            stores.push((&l.entities, br(name), true, endblk(name), "BLOCKS"));
         }
     }
     for b in d.blocks.values() {
-        stores.push((&b.entities, br(&b.name), false, endblk(&b.name), "BLOCKS"));
+        // A block renamed for a layout collision is written under its new name:
+        // its raw entities follow it there, not into the layout's block. User
+        // blocks rename through `block_renames`; dimension pictures (skipped
+        // there) through the allocator's own map.
+        let out_name = renames.user.get(&up(&b.name)).or_else(|| renames.dim.get(&up(&b.name))).map(|s| s.as_str()).unwrap_or(&b.name);
+        stores.push((&b.entities, br(out_name), false, endblk(out_name), "BLOCKS"));
     }
     for (store, owner, paper, end, sec) in stores {
         let (Some(owner), Some(end)) = (owner, end) else { continue };

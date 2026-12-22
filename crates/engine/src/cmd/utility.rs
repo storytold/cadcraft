@@ -44,6 +44,12 @@ pub fn specs() -> Vec<CommandSpec> {
             .params("{vertex, p1, p2} | {h1, h2}")
             .noundo()
             .interactive(|_| Ok(Box::<AngleM>::default())),
+        CommandSpec::new("parallel.check", "Check Parallel", parallel::run)
+            .menu(&["Tools", "Inquiry", "Check Parallel"])
+            .alias(&["parallel"])
+            .params(parallel::PARAMS)
+            .noundo()
+            .interactive(|_| Ok(Box::<parallel::ParallelM>::default())),
         CommandSpec::new("volume.measure", "Volume", super::inquiry::run_volume)
             .menu(&["Tools", "Inquiry", "Volume"])
             .params("{points: [[x,y],...] (3 or more) | handle (a closed 2D object), height} → {volume, area, height}")
@@ -55,6 +61,7 @@ pub fn specs() -> Vec<CommandSpec> {
 // ---------------- CAL ----------------
 
 mod calc;
+mod parallel;
 pub(super) use calc::num_text;
 
 /// What QuickCalc's "get from the drawing" picks put on the command line before the value (the

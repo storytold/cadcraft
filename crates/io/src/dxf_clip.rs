@@ -165,6 +165,20 @@ fn roundtrip(f: &Foreign, idx: &Index, filter: &ForeignObject) -> Option<Vec<Vec
     (same && boundary.len() >= 2).then_some(boundary)
 }
 
+/// Whether the filter's normal (groups 210/220/230, default 0,0,1) points along +Z. The normal is a
+/// direction, so only its direction counts: a file may hold (0,0,250) for the same clip as
+/// (0,0,1). A component that is present but not a finite number, a zero normal, a tilted one and
+/// one along -Z are all refused.
+fn normal_points_up(tags: &[RawTag]) -> bool {
+    let component = |code: i32, default: f64| match tags.iter().find(|t| t.code == code) {
+        None => Some(default),
+        Some(t) => t.value.trim().parse::<f64>().ok().filter(|n| n.is_finite()),
+    };
+    let (Some(x), Some(y), Some(z)) = (component(210, 0.0), component(220, 0.0), component(230, 1.0)) else { return false };
+    let len = x.hypot(y).hypot(z);
+    len.is_finite() && z > 0.0 && x.abs() <= 1e-9 * len && y.abs() <= 1e-9 * len
+}
+
 /// The boundary a planar SPATIAL_FILTER holds, in the block's coordinates.
 ///
 /// Per the Autodesk DXF Reference for `SPATIAL_FILTER`:
@@ -186,9 +200,7 @@ fn parse_filter(o: &ForeignObject, boundary: Option<&[Vec2]>) -> Option<ClipBoun
     if !(2..=MAX_CLIP_VERTICES).contains(&count) {
         return None;
     }
-    let normal_up = number(&o.tags, 210).unwrap_or(0.0).abs() <= 1e-9
-        && number(&o.tags, 220).unwrap_or(0.0).abs() <= 1e-9
-        && (number(&o.tags, 230).unwrap_or(1.0) - 1.0).abs() <= 1e-9;
+    let normal_up = normal_points_up(&o.tags);
     let no_depth = number(&o.tags, 72).unwrap_or(0.0) == 0.0 && number(&o.tags, 73).unwrap_or(0.0) == 0.0;
     if !normal_up || !no_depth {
         return None;
@@ -719,6 +731,52 @@ mod tests {
         let small_shear = Mat3 { a: 0.001, b: 0.0, c: 0.0005, d: 0.001, e: 0.0, f: 0.0 };
         let filter = make_test_filter(&inverse, &small_shear);
         assert!(parse_filter(&filter, None).is_none(), "Small-scale sheared transform must be rejected");
+    }
+
+    fn with_normal(n: [&str; 3]) -> ForeignObject {
+        let mut filter = make_test_filter(&Mat3::IDENTITY, &Mat3::IDENTITY);
+        for (code, v) in [210, 220, 230].into_iter().zip(n) {
+            filter.tags.iter_mut().filter(|t| t.code == code).for_each(|t| t.value = v.into());
+        }
+        filter
+    }
+
+    /// The normal is a direction: (0,0,250) is the same clip as (0,0,1), however small or large.
+    #[test]
+    fn parse_filter_judges_the_normal_by_direction() {
+        let unit = parse_filter(&with_normal(["0", "0", "1"]), None).unwrap();
+        for z in ["250", "1e-3", "1e12", "0.999999", "  7  "] {
+            let clip = parse_filter(&with_normal(["0", "0", z]), None).unwrap_or_else(|| panic!("normal (0,0,{z}) must be accepted"));
+            assert_eq!((clip.points.len(), clip.enabled, clip.inverted), (unit.points.len(), unit.enabled, unit.inverted), "{z}");
+            assert!(clip.points.iter().zip(&unit.points).all(|(p, q)| p.near(*q, 1e-12)), "{z}");
+        }
+        // Components that are absent default to 0, 0, 1.
+        let mut bare = with_normal(["0", "0", "1"]);
+        bare.tags.retain(|t| !matches!(t.code, 210 | 220 | 230));
+        assert!(parse_filter(&bare, None).is_some());
+    }
+
+    #[test]
+    fn parse_filter_refuses_normals_that_are_not_up() {
+        let refused = [
+            ["0.5", "0", "1"],   // tilted
+            ["0", "0.5", "1"],   // tilted
+            ["0.001", "0", "1"], // slightly tilted, still not parallel
+            ["0", "0", "0"],     // no direction
+            ["0", "0", "-1"],    // down: the boundary would be mirrored, left foreign
+            ["0", "0", "-250"],  // down, not unit
+            ["1", "0", "0"],     // in the plane
+            ["0", "0", "NaN"],   // not a number: not read as the default
+            ["NaN", "0", "1"],
+            ["0", "inf", "1"],
+            ["0", "0", "1e999"], // beyond the range of f64
+            ["0", "0.001", "1"],
+            ["1.5e308", "1.5e308", "1.5e308"], // the length overflows
+            ["0", "0", "abc"],
+        ];
+        for n in refused {
+            assert!(parse_filter(&with_normal(n), None).is_none(), "normal {n:?} must stay foreign");
+        }
     }
 
     /// Verifies that a 2-corner rectangle rotated by 30°, 45°, 60°, or 90° (whether via

@@ -394,6 +394,26 @@ pub(crate) fn device_paper<'a>(dev: &'a PlotterConfig, name: &str) -> Option<&'a
     dev.paper(name).or_else(|| dev.paper(cadcraft_render::paper_size(name)?.name))
 }
 
+/// Whether `page`'s sheet is one of the user's own size (#4080): its name names no paper of `dev`
+/// (without a device, no standard size) of the same size.
+pub fn custom_paper(dev: Option<&PlotterConfig>, page: &PageSetup) -> bool {
+    const SAME_MM: f64 = 0.5;
+    let (w, h) = (page.width_mm.min(page.height_mm), page.width_mm.max(page.height_mm));
+    let same = |a: f64, b: f64| (a.min(b) - w).abs() <= SAME_MM && (a.max(b) - h).abs() <= SAME_MM;
+    match dev {
+        Some(d) => !device_paper(d, &page.paper).is_some_and(|pp| same(pp.width, pp.height)),
+        None => !cadcraft_render::paper_size(&page.paper).is_some_and(|ps| same(ps.width_mm, ps.height_mm)),
+    }
+}
+
+/// Give `page` a sheet of the user's own size, `w` × `h` mm (named in that order, stored portrait),
+/// as PAGESETUP's `width` and `height` do; the orientation and margins stay as they are.
+pub fn set_custom_size(page: &mut PageSetup, w: f64, h: f64) {
+    page.paper = format!("User ({w:.2} x {h:.2} MM)");
+    page.width_mm = w.min(h);
+    page.height_mm = w.max(h);
+}
+
 /// The printer paper a sheet called `name`, `width_mm` × `height_mm`, is printed on: the paper of
 /// that name and size, else (a sheet named as another device or a standard size names it, "ISO
 /// A4 (210.00 x 297.00 MM)" for the printer's "A4") the printer's paper of the same size, a
@@ -409,13 +429,13 @@ fn printer_paper<'a>(dev: &'a PlotterConfig, name: &str, width_mm: f64, height_m
 
 /// A paper's stored portrait margins on the landscape sheet: the sheet's axes swap, so left and
 /// right become bottom and top (#1266).
-pub(crate) fn landscape_margins([l, b, r, t]: [f64; 4]) -> [f64; 4] {
+pub fn landscape_margins([l, b, r, t]: [f64; 4]) -> [f64; 4] {
     [t, l, b, r]
 }
 
 /// The inverse: a landscape page's margins on the stored portrait sheet, for a page that keeps
 /// its paper when its orientation turns (#1266).
-pub(crate) fn portrait_margins([l, b, r, t]: [f64; 4]) -> [f64; 4] {
+pub fn portrait_margins([l, b, r, t]: [f64; 4]) -> [f64; 4] {
     [b, r, t, l]
 }
 
@@ -468,7 +488,13 @@ fn page_device_by(cmd: &str, p: &Value, page: &mut PageSetup, lookup: fn(&str) -
     };
     let Some(dev) = dev else { return Ok(false) };
     let switched = !page.device.eq_ignore_ascii_case(&dev.name);
+    // A sheet of the user's own size stays as it is on a device that writes a file: size,
+    // orientation and margins; a printer prints only its own papers.
+    let keep = given.is_some() && p.get("paper").is_none() && !dev.system && custom_paper(find_device(&page.device).as_ref(), page);
     page.device = dev.name.clone();
+    if keep {
+        return Ok(false);
+    }
     if switched && p.get("landscape").is_none() {
         page.landscape = dev.orientation == Orientation::Landscape;
     }

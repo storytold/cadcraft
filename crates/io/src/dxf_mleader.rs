@@ -622,15 +622,20 @@ pub(crate) fn entity_tags(d: &Drawing, m: &MLeader, r: &Refs<'_>) -> Vec<Tag> {
         f(&mut t, 43, b.rotation);
         i(&mut t, 176, 1);
         // Attribute values by their ATTDEF in the block, the definitions gathered by tag once.
-        let defs = d.block(&b.block).map(|blk| blk.attdefs_by_tag()).unwrap_or_default();
-        let mut n = 0i64;
+        let blk = d.block(&b.block);
+        let defs = blk.map(|blk| blk.attdefs_by_tag()).unwrap_or_default();
+        // 177 is the ATTDEF's place among the block's definitions, counting from 1, as AutoCAD
+        // writes it. AutoCAD reads a DWG multileader whose index is 0 as having no value and shows
+        // the definition's default text instead.
+        let place: HashMap<Handle, i64> = blk
+            .map(|blk| blk.entities.iter().filter(|e| matches!(e.kind, EntityKind::AttDef(_))).zip(1..).map(|(e, k)| (e.handle, k)).collect())
+            .unwrap_or_default();
         for a in &b.attribs {
             let Some(def) = defs.get(&cadcraft_doc::TagKey(&a.tag)) else { continue };
             s(&mut t, 330, &def.handle.hex());
-            i(&mut t, 177, n);
+            i(&mut t, 177, place.get(&def.handle).copied().unwrap_or(1));
             f(&mut t, 44, 0.0);
             s(&mut t, 302, &a.text.value);
-            n += 1;
         }
     }
     i(&mut t, 293, 0);

@@ -136,14 +136,15 @@ pub fn support_text(cmd: &str, p: &serde_json::Value, path_key: &str, text_key: 
 #[cfg(not(target_arch = "wasm32"))]
 /// The text of the support file at `path`, once the automation roots allow reading it, up to the size limit.
 fn read_support_file(cmd: &str, path: &str) -> crate::Result<String> {
-    use std::io::Read;
     crate::file_access::check_read(path).map_err(|e| super::bad(cmd, e))?;
-    let f = std::fs::File::open(path).map_err(|e| super::bad(cmd, format!("{path}: {e}")))?;
-    let mut bytes = Vec::new();
-    f.take(MAX_SUPPORT_FILE_BYTES + 1).read_to_end(&mut bytes).map_err(|e| super::bad(cmd, format!("{path}: {e}")))?;
-    if bytes.len() as u64 > MAX_SUPPORT_FILE_BYTES {
-        return Err(super::bad(cmd, format!("{path}: larger than {} MB", MAX_SUPPORT_FILE_BYTES >> 20)));
-    }
+    // `read_capped` opens without blocking and refuses anything but a regular file, so a FIFO cannot hang the thread.
+    let bytes = crate::capped_read::read_capped(std::path::Path::new(path), MAX_SUPPORT_FILE_BYTES as usize).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::InvalidData {
+            super::bad(cmd, format!("{path}: larger than {} MB", MAX_SUPPORT_FILE_BYTES >> 20))
+        } else {
+            super::bad(cmd, format!("{path}: {e}"))
+        }
+    })?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -151,4 +152,21 @@ fn read_support_file(cmd: &str, path: &str) -> crate::Result<String> {
 #[cfg(target_arch = "wasm32")]
 fn read_support_file(cmd: &str, _path: &str) -> crate::Result<String> {
     Err(super::bad(cmd, "paths are not available on the web; pass the file's contents"))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A support-file path naming a FIFO is refused at once instead of blocking on open.
+    #[test]
+    fn support_file_fifo_is_refused_without_blocking() {
+        let dir = std::env::temp_dir().join(format!("cadcraft-support-fifo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("pat.pat");
+        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+        let err = read_support_file("hatch", fifo.to_str().unwrap()).unwrap_err();
+        assert!(err.to_string().contains("not a regular file"), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

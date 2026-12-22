@@ -177,10 +177,18 @@ impl Spline {
         let tol = tol.max(1e-9);
         // With every weight 1 (or none) the curve is the non-rational one.
         let polynomial = self.weights.iter().all(|w| *w == 1.0);
+        // A span's bound covers the curve up to its end knot, but the span's last step is drawn to
+        // the next span's first point, so at a jump the bound does not hold.
+        let jumps = !polynomial && self.jumps();
+        // With no span, or more spans than the cap has segments, the spline takes one grid over
+        // its domain; that is settled before any span's bound is computed, as none would be used.
+        let count = self.indexed_knot_spans().take(MAX_SAMPLES + 1).count();
+        if count == 0 || count > MAX_SAMPLES {
+            return self.samples(self.sample_count(tol).max(1)).collect();
+        }
         // Each span with its control-polygon length and the segments it needs by itself.
         let spans: Vec<_> = self
             .indexed_knot_spans()
-            .take(MAX_SAMPLES + 1)
             .map(|(j, a, b)| {
                 let length: f64 = self
                     .control
@@ -189,19 +197,43 @@ impl Spline {
                     .windows(2)
                     .filter_map(|w| w.first().zip(w.get(1)).map(|(a, b)| a.dist(*b)))
                     .sum();
-                let need = if polynomial {
-                    self.span_sag_segments(j, b - a, tol)
+                // A count that keeps the span within the tolerance, when one is known, and the
+                // count the span takes without one.
+                if polynomial {
+                    let need = self.span_sag_segments(j, b - a, tol).unwrap_or_else(|| self.segments_for(length / tol)).max(1);
+                    (a, b, length, Some(need), need)
                 } else {
                     // With positive weights the span and its chord lie in the hull of its
-                    // control points, which is no wider than their polygon is long.
-                    (self.span_weights_positive(j) && length <= tol).then_some(1)
-                };
-                (a, b, length, need.unwrap_or_else(|| self.segments_for(length / tol)).max(1))
+                    // control points, which is no wider than their polygon is long, and its
+                    // chord error is bounded (`rational_span_sag_segments`). A control point
+                    // past the end of the weights has weight 1, as in `eval_valid`.
+                    let positive = self.span_weights_positive(j);
+                    let unbounded = if positive && length <= tol { 1 } else { self.segments_for(length / tol) }.max(1);
+                    let bound = if !positive || jumps {
+                        None
+                    } else if length <= tol {
+                        Some(1)
+                    } else {
+                        self.rational_span_sag_segments(j, a, b, tol)
+                    };
+                    (a, b, length, bound, unbounded)
+                }
             })
             .collect();
-        if spans.is_empty() || spans.len() > MAX_SAMPLES {
-            return self.samples(self.sample_count(tol).max(1)).collect();
-        }
+        // A rational spline samples by its spans' bounds only when every span has one (each
+        // weight it uses is positive, and the curve does not jump at an interior knot), none
+        // asks for more than its count without a bound, and together they fit under the cap;
+        // otherwise every span takes that count. The bound is loose where the weights are very
+        // unequal: there it would take more points than needed, and past the cap, where the
+        // needs share it, it would take segments from the other spans (#3872). So a rational
+        // spline is either sampled by its bounds, with no more points than before, or sampled
+        // exactly as before. By its bounds, each span is within the tolerance of its chords. A
+        // non-rational span's need is its bound either way.
+        let bounded = spans.iter().all(|s| s.3.is_some_and(|n| n <= s.4)) && spans.iter().filter_map(|s| s.3).sum::<usize>() <= MAX_SAMPLES;
+        let spans: Vec<_> = spans
+            .into_iter()
+            .map(|(a, b, length, bound, unbounded)| (a, b, length, if bounded { bound.map_or(unbounded, |n| n.max(1)) } else { unbounded }))
+            .collect();
         // The whole spline takes the segments its control polygon calls for (`sample_count`,
         // scale-free and with its floor), as it did before the spans were sampled one by one:
         // a floor for each span multiplies the count by the number of spans (#3920). Each span
@@ -283,6 +315,55 @@ impl Spline {
     /// finite (huge or non-finite coordinates or knots).
     fn span_sag_segments(&self, j: usize, width: f64, tol: f64) -> Option<usize> {
         sag_segments(self.span_second_derivative_bound(j, width, |i| self.control.get(i).copied())?, tol)
+    }
+
+    /// [`Spline::span_sag_segments`] for a rational span (`a` to `b` in parameter) whose
+    /// weights are all positive (#3872). Over the span `C = P[j] + A / w`, where `A` (control
+    /// points `w[i] (P[i] - P[j])`) and `w` (the weights) are non-rational. On a step from `s`
+    /// to `t`, interpolate `A` and `w` linearly between their values there as `LA` and `Lw`:
+    /// `Q = P[j] + LA / Lw` is a point of the chord from `C(s)` to `C(t)`, and
+    /// `C - Q = ((A - LA) - (Q - P[j]) (w - Lw)) / w`. Each interpolation error is at most
+    /// `h² / 8` times the largest second derivative ([`Spline::span_second_derivative_bound`]),
+    /// `Q` is no farther from `P[j]` than the farthest control point of the span (the chord
+    /// lies in their hull), and `w` is at least [`Spline::span_least_weight`]. So the chord
+    /// error is at most `h² / 8` times `(|A''| + far |w''|) / least`. A degree-1 span has no
+    /// second derivative: it lies on its chord and needs one segment, whatever its weights.
+    /// `None` when the bound is not finite.
+    fn rational_span_sag_segments(&self, j: usize, a: f64, b: f64, tol: f64) -> Option<usize> {
+        let weight = |i: usize| self.weights.get(i).copied().unwrap_or(1.0);
+        let origin = *self.control.get(j)?;
+        let mut far = 0.0_f64;
+        for i in j..=j + self.degree {
+            far = far.max(self.control.get(i)?.dist(origin));
+        }
+        let curve = self.span_second_derivative_bound(j, b - a, |i| Some((*self.control.get(i)? - origin) * weight(i)))?;
+        let weights = self.span_second_derivative_bound(j, b - a, |i| Some(Vec2::new(weight(i), 0.0)))?;
+        let least = self.span_least_weight(j, a, b, weights);
+        if least.is_nan() || least <= 0.0 {
+            return None;
+        }
+        sag_segments((curve + far * weights) / least, tol)
+    }
+
+    /// A lower bound for the weight function `w` on knot span `j` (`a` to `b`), whose second
+    /// derivative there, in the span's own parameter, is at most `bend`: the larger of the
+    /// span's least weight (the basis is a partition of unity there) and the least of `w` at
+    /// nine even samples less `bend / (8 * 8²)`, what `w` can sag below the chord between two
+    /// neighbouring samples. The samples lift the bound where a small weight is outweighed by
+    /// its neighbours over the whole span.
+    fn span_least_weight(&self, j: usize, a: f64, b: f64, bend: f64) -> f64 {
+        const STEPS: u32 = 8;
+        let p = self.degree;
+        let weight = |i: usize| self.weights.get(i).copied().unwrap_or(1.0);
+        let least = (j..=j + p).map(weight).fold(f64::INFINITY, f64::min);
+        let sampled = (0..=STEPS)
+            .map(|k| {
+                let u = a + (b - a) * f64::from(k) / f64::from(STEPS);
+                basis(j + p, u, p, &self.knots).iter().enumerate().map(|(i, n)| n * weight(j + i)).sum::<f64>()
+            })
+            // A NaN sample proves nothing, so it drops the samples' bound, which `min` would not.
+            .fold(f64::INFINITY, |low, w| if w.is_nan() { f64::NEG_INFINITY } else { low.min(w) });
+        least.max(sampled - bend / (8.0 * f64::from(STEPS * STEPS)))
     }
 
     /// The largest second derivative control point on knot span `j` (`width` wide in
@@ -458,6 +539,13 @@ impl Spline {
     fn indexed_knot_spans(&self) -> impl Iterator<Item = (usize, f64, f64)> + '_ {
         let knots = self.knots.get(self.degree..=self.control.len()).unwrap_or(&[]);
         knots.windows(2).enumerate().filter_map(|(j, w)| w.first().zip(w.get(1)).map(|(a, b)| (j, *a, *b)).filter(|(_, a, b)| b > a))
+    }
+
+    /// Whether a knot inside the domain repeats more than `degree` times, where the curve may
+    /// jump from the end of one span to the start of the next.
+    fn jumps(&self) -> bool {
+        let (lo, hi) = self.domain();
+        self.knots.chunk_by(|a, b| a == b).any(|run| run.len() > self.degree && run.first().is_some_and(|u| *u > lo && *u < hi))
     }
 }
 

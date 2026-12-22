@@ -565,7 +565,7 @@ fn run_selectall(s: &mut Session, _p: &Value) -> Result<Value> {
         .space(&space)
         .map(|st| {
             st.iter()
-                .filter(|e| crate::select::selectable(d, e, frozen) && d.layer(&e.common.layer).is_none_or(|l| !l.locked))
+                .filter(|e| crate::select::selectable(d, &space, e, frozen) && d.layer(&e.common.layer).is_none_or(|l| !l.locked))
                 .map(|e| e.handle)
                 .collect()
         })
@@ -596,9 +596,17 @@ fn run_select(s: &mut Session, p: &Value) -> Result<Value> {
     } else if let Some(f) = points_param(p, "fence") {
         crate::select::select_fence_in(s.doc()?, &space, s.viewport_frozen(), &f)
     } else if ["handles", "handle"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null())) {
-        // Handles named outright, less the proxies: no selection takes one in.
+        // Handles named outright, less the proxies and a layout's own viewport (by the space that holds it,
+        // not the one being edited): no selection takes one in.
         let d = s.doc()?;
-        targets(s, p)?.into_iter().filter(|h| !d.entity(*h).is_some_and(|e| crate::select::kept_as_read(&e.kind))).collect()
+        targets(s, p)?
+            .into_iter()
+            .filter(|h| {
+                !d.entity(*h).is_some_and(|e| {
+                    crate::select::kept_as_read(&e.kind) || d.space_of(*h).is_some_and(|sp| crate::select::is_sheet_viewport(&sp, e))
+                })
+            })
+            .collect()
     } else {
         // Nothing to select with: the selection stays, also what the active viewport does not draw.
         s.stored_selection()

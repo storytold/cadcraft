@@ -191,6 +191,20 @@ fn step_and_render(h: &mut Harness<'static, CadApp>, rs: &egui_wgpu::RenderState
     FrameRender { draw, hl }
 }
 
+/// Attempts at the reuse checks before the tests give up on a font set that keeps changing (see
+/// [`font_stamp`]).
+const SETTLE_ATTEMPTS: usize = 40;
+
+/// The process-wide font-set change counters. Any test in this binary that registers a font,
+/// sets FONTALT/FONTFALLBACK or changes the SHX folders bumps them, and the canvas then drops its
+/// display list and rebuilds it (`font_generation` in the canvas's `ensure_list`), which gives
+/// the drawing, viewport and highlight layers new mesh keys and uploads. The hysteresis checks
+/// below assert that a view-only change reuses the meshes, so they only mean something when the
+/// stamp is the same before and after the frames they cover; otherwise the attempt is repeated.
+fn font_stamp() -> (u64, u64) {
+    (cadcraft_fonts::ttf::generation(), cadcraft_fonts::shx::generation())
+}
+
 fn assert_aligned(app: &CadApp, r: &FrameRender, target: Vec2, label: &str) {
     let expected = app.canvas.xf.unwrap().to_screen(target);
     assert!(r.draw.lit > 0 && r.hl.lit > 0, "{label}: empty render");
@@ -202,6 +216,23 @@ fn assert_aligned(app: &CadApp, r: &FrameRender, target: Vec2, label: &str) {
 #[test]
 fn model_space_far_from_origin_reuses_mesh_recenters_and_keeps_highlight_aligned() {
     let rs = create_render_state();
+    // A font-set change made by another test while this one runs rebuilds the list and renews
+    // the mesh keys (see `font_stamp`). Each attempt builds its own app and harness: a repeat on
+    // the same app would keep the origin the cut-short attempt's rebuild chose for the zoomed
+    // view, and its hysteresis check would pass without testing anything.
+    for attempt in 0..SETTLE_ATTEMPTS {
+        let stamp = font_stamp();
+        if model_space_pass(&rs, || font_stamp() != stamp) {
+            return;
+        }
+        eprintln!("gpu_origin_stability: the font set changed during attempt {attempt}; repeating");
+    }
+    panic!("the font set kept changing during every attempt");
+}
+
+/// One run of the model-space checks on a fresh app. Returns `false` without asserting the reuse
+/// checks when `font_set_changed()` says the font set changed since the pass began.
+fn model_space_pass(rs: &egui_wgpu::RenderState, font_set_changed: impl Fn() -> bool) -> bool {
     let mut d = Drawing::new_metric();
     let anchor = d
         .add(
@@ -219,11 +250,11 @@ fn model_space_far_from_origin_reuses_mesh_recenters_and_keeps_highlight_aligned
 
     let mut app = CadApp::new(session, Services::default());
     app.canvas.zoom_pending = false;
-    app.set_wgpu(&rs, None);
+    app.set_wgpu(rs, None);
     let mut h = harness(app);
 
     // Warm up one frame to measure the exact canvas height and settle copy-on-write.
-    let _ = step_and_render(&mut h, &rs, 0);
+    let _ = step_and_render(&mut h, rs, 0);
     let canvas_h = f64::from(h.state().canvas.rect.unwrap().height());
     let k = (1.0 / canvas_h).log2().floor() as i32;
     let band_lo = canvas_h * 2.0_f64.powi(k);
@@ -238,18 +269,21 @@ fn model_space_far_from_origin_reuses_mesh_recenters_and_keeps_highlight_aligned
         let st = h.state_mut().session.state_mut().unwrap();
         st.set_view_quiet(cadcraft_engine::View { center: TARGET1, height: h_base, twist: 0.0 });
     }
-    let _ = step_and_render(&mut h, &rs, 0);
+    let _ = step_and_render(&mut h, rs, 0);
     while h.state().canvas.building() {
         std::thread::sleep(std::time::Duration::from_millis(5));
-        let _ = step_and_render(&mut h, &rs, 0);
+        let _ = step_and_render(&mut h, rs, 0);
     }
 
-    let r0 = step_and_render(&mut h, &rs, 0);
+    let r0 = step_and_render(&mut h, rs, 0);
     let s0 = h.state().canvas.gpu_mesh_state();
-    let draw_uploads0 = gpu::layer_uploads(&rs, LAYER_DRAWING);
-    let hl_uploads0 = gpu::layer_uploads(&rs, LAYER_HIGHLIGHT);
+    let draw_uploads0 = gpu::layer_uploads(rs, LAYER_DRAWING);
+    let hl_uploads0 = gpu::layer_uploads(rs, LAYER_HIGHLIGHT);
     assert!((s0.drawing_origin.x - TARGET1.x).abs() <= 128.0 && (s0.drawing_origin.y - TARGET1.y).abs() <= 128.0);
     assert_eq!(s0.drawing_origin, s0.highlight_origin);
+    // The check below only means something when the zoom would pick another origin than the one in use.
+    assert_eq!(s0.drawing_origin, base_origin);
+    assert_ne!(gpu::choose_origin(&list_bounds, TARGET1, h_zoom), s0.drawing_origin);
     assert_aligned(h.state(), &r0, TARGET1, "model initial");
 
     // Zoom and pan inside the hysteresis window: GPU meshes must be reused without re-uploading.
@@ -257,14 +291,18 @@ fn model_space_far_from_origin_reuses_mesh_recenters_and_keeps_highlight_aligned
         let st = h.state_mut().session.state_mut().unwrap();
         st.set_view_quiet(cadcraft_engine::View { center: TARGET1 + Vec2::new(0.12, -0.08), height: h_zoom, twist: 0.0 });
     }
-    let r1 = step_and_render(&mut h, &rs, 0);
+    let r1 = step_and_render(&mut h, rs, 0);
     let s1 = h.state().canvas.gpu_mesh_state();
+    let (draw_uploads1, hl_uploads1) = (gpu::layer_uploads(rs, LAYER_DRAWING), gpu::layer_uploads(rs, LAYER_HIGHLIGHT));
+    if font_set_changed() {
+        return false;
+    }
     assert_eq!(s1.drawing_key, s0.drawing_key);
     assert_eq!(s1.drawing_origin, s0.drawing_origin);
     assert_eq!(s1.highlight_key, s0.highlight_key);
     assert_eq!(s1.highlight_origin, s0.highlight_origin);
-    assert_eq!(gpu::layer_uploads(&rs, LAYER_DRAWING), draw_uploads0);
-    assert_eq!(gpu::layer_uploads(&rs, LAYER_HIGHLIGHT), hl_uploads0);
+    assert_eq!(draw_uploads1, draw_uploads0);
+    assert_eq!(hl_uploads1, hl_uploads0);
     assert_aligned(h.state(), &r1, TARGET1, "model hysteresis");
 
     // Pan across the recenter boundary (> 512 * view_height): both layers must recenter and re-upload.
@@ -272,28 +310,51 @@ fn model_space_far_from_origin_reuses_mesh_recenters_and_keeps_highlight_aligned
         let st = h.state_mut().session.state_mut().unwrap();
         st.set_view_quiet(cadcraft_engine::View { center: TARGET2, height: h_base, twist: 0.0 });
     }
-    let r2 = step_and_render(&mut h, &rs, 0);
+    let r2 = step_and_render(&mut h, rs, 0);
     let s2 = h.state().canvas.gpu_mesh_state();
+    // A font-triggered rebuild also changes the origins and raises the upload counts, so the
+    // recenter asserts below would pass without the recentering they are meant to check.
+    if font_set_changed() {
+        return false;
+    }
     assert_ne!(s2.drawing_origin, s0.drawing_origin);
     assert_ne!(s2.highlight_origin, s0.highlight_origin);
     assert!((s2.drawing_origin.x - TARGET2.x).abs() <= 128.0 && (s2.drawing_origin.y - TARGET2.y).abs() <= 128.0);
     assert!((s2.highlight_origin.x - TARGET2.x).abs() <= 128.0 && (s2.highlight_origin.y - TARGET2.y).abs() <= 128.0);
-    assert!(gpu::layer_uploads(&rs, LAYER_DRAWING) > draw_uploads0);
-    assert!(gpu::layer_uploads(&rs, LAYER_HIGHLIGHT) > hl_uploads0);
+    assert!(gpu::layer_uploads(rs, LAYER_DRAWING) > draw_uploads0);
+    assert!(gpu::layer_uploads(rs, LAYER_HIGHLIGHT) > hl_uploads0);
     assert_aligned(h.state(), &r2, TARGET2, "model recentered");
 
     // Wait for any background display-list rebuild to land and re-verify alignment.
     while h.state().canvas.building() {
         std::thread::sleep(std::time::Duration::from_millis(5));
-        let _ = step_and_render(&mut h, &rs, 0);
+        let _ = step_and_render(&mut h, rs, 0);
     }
-    let r3 = step_and_render(&mut h, &rs, 0);
+    let r3 = step_and_render(&mut h, rs, 0);
     assert_aligned(h.state(), &r3, TARGET2, "model post-rebuild");
+    true
 }
 
 #[test]
 fn layout_viewport_far_from_origin_reuses_mesh_recenters_and_keeps_highlight_aligned() {
     let rs = create_render_state();
+    // A font-set change made by another test while this one runs rebuilds the lists and renews
+    // the mesh keys (see `font_stamp`). Each attempt builds its own app and harness, so a repeat
+    // never inherits the view, the viewport content or the GPU buffers of one that was cut short.
+    for attempt in 0..SETTLE_ATTEMPTS {
+        let stamp = font_stamp();
+        if layout_viewport_pass(&rs, || font_stamp() != stamp) {
+            return;
+        }
+        eprintln!("gpu_origin_stability: the font set changed during attempt {attempt}; repeating");
+    }
+    panic!("the font set kept changing during every attempt");
+}
+
+/// One run of the layout-viewport checks on a fresh app. Returns `false` without asserting the
+/// reuse checks of a stage when `font_set_changed()` says the font set changed since the pass
+/// began (the frames rebuilt their lists for that, not for the view).
+fn layout_viewport_pass(rs: &egui_wgpu::RenderState, font_set_changed: impl Fn() -> bool) -> bool {
     let mut d = Drawing::new_metric();
     let anchor = d
         .add(
@@ -338,21 +399,22 @@ fn layout_viewport_far_from_origin_reuses_mesh_recenters_and_keeps_highlight_ali
 
     let mut app = CadApp::new(session, Services::default());
     app.canvas.zoom_pending = false;
-    app.set_wgpu(&rs, None);
-    let mut h = harness(app);
+    app.set_wgpu(rs, None);
+    let mut harness_state = harness(app);
+    let h = &mut harness_state;
 
     // Settle initial copy-on-write and measure initial GPU state.
-    let _ = step_and_render(&mut h, &rs, 0);
+    let _ = step_and_render(h, rs, 0);
     {
         let st = h.state_mut().session.state_mut().unwrap();
         let v = st.view();
         st.set_view_quiet(v);
     }
-    let r0 = step_and_render(&mut h, &rs, 0);
+    let r0 = step_and_render(h, rs, 0);
     let (_, builds0) = h.state().canvas.viewport_content().expect("active viewport content");
     let s0 = h.state().canvas.gpu_mesh_state();
-    let vp_uploads0 = gpu::layer_uploads(&rs, LAYER_VIEWPORT);
-    let hl_uploads0 = gpu::layer_uploads(&rs, LAYER_HIGHLIGHT);
+    let vp_uploads0 = gpu::layer_uploads(rs, LAYER_VIEWPORT);
+    let hl_uploads0 = gpu::layer_uploads(rs, LAYER_HIGHLIGHT);
     assert!((s0.viewport_origin.x - 1_000_000.0).abs() <= 128.0 && (s0.viewport_origin.y - 2_000_000.0).abs() <= 128.0);
     assert!((s0.highlight_origin.x - TARGET1.x).abs() <= 128.0 && (s0.highlight_origin.y - TARGET1.y).abs() <= 128.0);
     assert_aligned(h.state(), &r0, TARGET1, "viewport initial");
@@ -367,16 +429,20 @@ fn layout_viewport_far_from_origin_reuses_mesh_recenters_and_keeps_highlight_ali
         let v = st.view();
         st.set_view_quiet(cadcraft_engine::View { center: TARGET1 + Vec2::new(0.12, -0.08), height: v.height / zoom_factor, twist: 0.0 });
     }
-    let r1 = step_and_render(&mut h, &rs, 0);
+    let r1 = step_and_render(h, rs, 0);
     let (_, builds1) = h.state().canvas.viewport_content().expect("active viewport content");
     let s1 = h.state().canvas.gpu_mesh_state();
+    let (vp_uploads1, hl_uploads1) = (gpu::layer_uploads(rs, LAYER_VIEWPORT), gpu::layer_uploads(rs, LAYER_HIGHLIGHT));
+    if font_set_changed() {
+        return false;
+    }
     assert_eq!(builds1, builds0);
     assert_eq!(s1.viewport_key, s0.viewport_key);
     assert_eq!(s1.viewport_origin, s0.viewport_origin);
     assert_eq!(s1.highlight_key, s0.highlight_key);
     assert_eq!(s1.highlight_origin, s0.highlight_origin);
-    assert_eq!(gpu::layer_uploads(&rs, LAYER_VIEWPORT), vp_uploads0);
-    assert_eq!(gpu::layer_uploads(&rs, LAYER_HIGHLIGHT), hl_uploads0);
+    assert_eq!(vp_uploads1, vp_uploads0);
+    assert_eq!(hl_uploads1, hl_uploads0);
     assert_aligned(h.state(), &r1, TARGET1, "viewport hysteresis");
 
     // Pan inside MSPACE across the recenter boundary (> 512 * view_height, still inside VpContent margin).
@@ -384,13 +450,17 @@ fn layout_viewport_far_from_origin_reuses_mesh_recenters_and_keeps_highlight_ali
         let st = h.state_mut().session.state_mut().unwrap();
         st.set_view_quiet(cadcraft_engine::View { center: TARGET2, height: 1.0, twist: 0.0 });
     }
-    let r2 = step_and_render(&mut h, &rs, 0);
+    let r2 = step_and_render(h, rs, 0);
     let (_, builds2) = h.state().canvas.viewport_content().expect("active viewport content");
     let s2 = h.state().canvas.gpu_mesh_state();
+    if font_set_changed() {
+        return false;
+    }
     assert_eq!(builds2, builds0, "VpContent list must not rebuild within its margin");
     assert_ne!(s2.viewport_origin, s0.viewport_origin);
     assert_ne!(s2.highlight_origin, s0.highlight_origin);
-    assert!(gpu::layer_uploads(&rs, LAYER_VIEWPORT) > vp_uploads0);
-    assert!(gpu::layer_uploads(&rs, LAYER_HIGHLIGHT) > hl_uploads0);
+    assert!(gpu::layer_uploads(rs, LAYER_VIEWPORT) > vp_uploads0);
+    assert!(gpu::layer_uploads(rs, LAYER_HIGHLIGHT) > hl_uploads0);
     assert_aligned(h.state(), &r2, TARGET2, "viewport recentered");
+    true
 }

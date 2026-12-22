@@ -6,7 +6,7 @@
 //!
 //! CADCraft's own data lives under the registered application `CADCRAFT` (xdata) and the
 //! named-object-dictionary entries `CADCRAFT_CONSTRAINTS`, `CADCRAFT_LAYERSTATES`,
-//! `CADCRAFT_PLOTSTYLES`, `CADCRAFT_HANDSEED` and `CADCRAFT_MLEADERSTYLE` (XRECORDs). Other
+//! `CADCRAFT_PLOTSTYLES` (`_2`… when the tables are many), `CADCRAFT_HANDSEED` and `CADCRAFT_MLEADERSTYLE` (XRECORDs). Other
 //! readers keep or ignore them.
 
 use std::collections::HashMap;
@@ -532,13 +532,21 @@ fn xdata_list_body(body: &[Tag]) -> (usize, bool) {
     (body.len(), false)
 }
 
+/// The body of the first list `1000 <name>` `1002 {` … `1002 }` of an xdata run and whether a
+/// closing `1002 }` ended it. The name and opening brace are looked for together: a loose string
+/// that only reads `<name>` starts no list and does not hide a list after it.
+fn find_xdata_list<'a>(x: &'a [Tag], name: &str) -> Option<(&'a [Tag], bool)> {
+    let at = x.windows(2).position(|w| matches!(w, [n, open] if is_list_name(n, name) && is_brace(open, "{")))?;
+    let body = x.get(at + 2..)?;
+    let (len, closed) = xdata_list_body(body);
+    Some((body.get(..len)?, closed))
+}
+
 /// The groups inside the first list `1000 <name>` `1002 {` … `1002 }` of an xdata run (nested
 /// braces kept). The name and the opening brace are looked for together: a string that only
 /// reads `<name>`, with no brace after it, starts no list and does not hide a list after it.
 pub(crate) fn xdata_list<'a>(x: &'a [Tag], name: &str) -> &'a [Tag] {
-    let Some(at) = x.windows(2).position(|w| matches!(w, [n, open] if is_list_name(n, name) && is_brace(open, "{"))) else { return &[] };
-    let body = x.get(at + 2..).unwrap_or(&[]);
-    body.get(..xdata_list_body(body).0).unwrap_or(&[])
+    find_xdata_list(x, name).map_or(&[], |(body, _)| body)
 }
 
 /// Move the name strings held at brace depth `depth` or deeper from `held` to the end of `kept`,
@@ -792,6 +800,48 @@ pub(crate) fn read_arclen(tags: &[Tag]) -> Option<cadcraft_geom::Vec3> {
     Some(cadcraft_geom::Vec3::new(g(1010)?, g(1020)?, g(1030).unwrap_or(0.0)))
 }
 
+const TEXT_INSIDE_BEFORE_LIST: &str = "TIXBEFORE";
+
+/// The saved `DIMTIX` state from `DIMTEDIT` Left/Center/Right (`none`, `false`, or `true`) as
+/// CADCraft xdata (`1000 TIXBEFORE`, `1002 {`, `1000 <state>`, `1002 }`), written only while
+/// `textInside` is effectively overridden to `true`.
+pub(crate) fn text_inside_before_xdata(overrides: &serde_json::Map<String, Value>) -> Vec<Tag> {
+    let Some(before) = overrides.get(cadcraft_doc::Dimension::TEXT_INSIDE_BEFORE) else {
+        return Vec::new();
+    };
+    let is_inside = overrides.iter().rfind(|(k, _)| DimStyle::field_name(k) == Some("textInside")).and_then(|(_, v)| canonical("textInside", v))
+        == Some(Value::Bool(true));
+    if !is_inside {
+        return Vec::new();
+    }
+    let state = if before.is_null() {
+        "none"
+    } else {
+        match canonical("textInside", before).and_then(|v| v.as_bool()) {
+            Some(false) => "false",
+            Some(true) => "true",
+            None => return Vec::new(),
+        }
+    };
+    vec![Tag::s(1000, TEXT_INSIDE_BEFORE_LIST), Tag::s(1002, "{"), Tag::s(1000, state), Tag::s(1002, "}")]
+}
+
+/// The saved `DIMTIX` state written by [`text_inside_before_xdata`]; `None` when absent or
+/// damaged.
+pub(crate) fn read_text_inside_before(tags: &[Tag]) -> Option<Value> {
+    let (list, true) = find_xdata_list(xdata(tags, APP), TEXT_INSIDE_BEFORE_LIST)? else { return None };
+    let [t] = list else { return None };
+    if t.code != 1000 {
+        return None;
+    }
+    match t.str().as_str() {
+        "none" => Some(Value::Null),
+        "false" => Some(Value::Bool(false)),
+        "true" => Some(Value::Bool(true)),
+        _ => None,
+    }
+}
+
 /// A viewport's frozen layer names as CADCraft xdata: `1000 VPFROZEN`, `1002 {`, one `1000` per layer, `1002 }`.
 pub(crate) fn frozen_xdata(layers: &[String]) -> Vec<Tag> {
     let mut v = vec![Tag::s(1000, "VPFROZEN"), Tag::s(1002, "{")];
@@ -1016,21 +1066,69 @@ pub(crate) fn parse_layer_states(text: &str) -> Option<Vec<LayerState>> {
     Some(p.states)
 }
 
-/// The drawing's plot style tables stored in the `CADCRAFT_PLOTSTYLES` XRECORD.
-#[derive(Serialize, Deserialize)]
+/// The drawing's plot style tables stored in the `CADCRAFT_PLOTSTYLES` XRECORD, and when they
+/// do not fit its [`MAX_PAYLOAD`], in the records `CADCRAFT_PLOTSTYLES_2`, `_3`… after it.
+///
+/// Version 1 holds indexed tables only. Version 2 is written when a table holds exact `#RRGGBB`
+/// entries or the tables go on in a further record: a build that reads version 1 only refuses the
+/// record instead of keeping the 255 indexed styles and dropping the rest (or the later tables).
+#[derive(Deserialize)]
 struct PlotStylesPayload {
     version: u32,
     #[serde(default)]
     tables: Vec<PlotStyleTable>,
 }
 
-/// JSON chunks for the plot style tables XRECORD, or `None` when the drawing keeps none.
-pub(crate) fn plot_style_chunks(tables: &[PlotStyleTable]) -> Option<Vec<String>> {
-    if tables.is_empty() {
-        return None;
+/// [`PlotStylesPayload`] as written, borrowing its tables.
+#[derive(Serialize)]
+struct PlotStylesOut<'a> {
+    version: u32,
+    tables: &'a [&'a PlotStyleTable],
+}
+
+/// Version of a plot style payload that needs a reader which knows exact RGB entries or more
+/// than one record.
+const PLOT_STYLES_VERSION_RGB: u32 = 2;
+
+/// The key of the `n`th (from 1) XRECORD of plot style tables.
+pub(crate) fn plot_styles_key(n: usize) -> String {
+    if n <= 1 { PLOT_STYLES_KEY.to_string() } else { format!("{PLOT_STYLES_KEY}_{n}") }
+}
+
+/// The text chunks of each XRECORD that holds the drawing's plot style tables, in order (none
+/// when the drawing keeps none). Each record is no longer than the [`MAX_PAYLOAD`] the reader
+/// accepts, so the tables go on in a further record rather than being refused together. A table
+/// that alone would not fit (none does within the caps of a sanitized table) is left out.
+pub(crate) fn plot_style_records(tables: &[PlotStyleTable]) -> Vec<Vec<String>> {
+    plot_style_records_within(tables, MAX_PAYLOAD)
+}
+
+fn plot_style_records_within(tables: &[PlotStyleTable], budget: usize) -> Vec<Vec<String>> {
+    // `{"version":2,"tables":[` and `]}`, with room to spare.
+    const FRAME: usize = 40;
+    let room = budget.saturating_sub(FRAME);
+    let mut groups: Vec<Vec<&PlotStyleTable>> = Vec::new();
+    let mut size = 0usize;
+    for table in tables {
+        let Ok(json) = serde_json::to_string(table) else { continue };
+        // As the reader sees it, with its separating comma.
+        let cost = json_chunks(&json).iter().map(String::len).sum::<usize>() + 1;
+        if cost > room {
+            continue;
+        }
+        match groups.last_mut() {
+            Some(group) if group.len() < MAX_PLOT_STYLE_TABLES && size + cost <= room => {
+                group.push(table);
+                size += cost;
+            }
+            _ => {
+                groups.push(vec![table]);
+                size = cost;
+            }
+        }
     }
-    let json = serde_json::to_string(&PlotStylesPayload { version: 1, tables: tables.to_vec() }).ok()?;
-    Some(json_chunks(&json))
+    let version = if groups.len() > 1 || tables.iter().any(PlotStyleTable::has_rgb_entries) { PLOT_STYLES_VERSION_RGB } else { 1 };
+    groups.iter().filter_map(|group| serde_json::to_string(&PlotStylesOut { version, tables: group }).ok()).map(|json| json_chunks(&json)).collect()
 }
 
 /// Parse the plot style tables XRECORD text (tables sanitized); `None` when it is not a
@@ -1040,10 +1138,26 @@ pub(crate) fn parse_plot_styles(text: &str) -> Option<Vec<PlotStyleTable>> {
         return None;
     }
     let p: PlotStylesPayload = serde_json::from_str(text).ok()?;
-    if p.version != 1 || p.tables.len() > MAX_PLOT_STYLE_TABLES {
+    if !(1..=PLOT_STYLES_VERSION_RGB).contains(&p.version) || p.tables.len() > MAX_PLOT_STYLE_TABLES {
         return None;
     }
     Some(p.tables.into_iter().map(PlotStyleTable::sanitized).filter(|t| !t.name.is_empty()).collect())
+}
+
+/// The drawing's plot style tables from every record of them: `text_of` gives the text of the
+/// XRECORD with a key. `None` when the first record is missing or not understood; a later record
+/// that is not understood is left out. At most [`MAX_PLOT_STYLE_TABLES`] tables are kept.
+pub(crate) fn read_plot_style_records(mut text_of: impl FnMut(&str) -> Option<String>) -> Option<Vec<PlotStyleTable>> {
+    let mut tables = parse_plot_styles(&text_of(&plot_styles_key(1))?)?;
+    let mut n = 2;
+    while tables.len() < MAX_PLOT_STYLE_TABLES
+        && let Some(text) = text_of(&plot_styles_key(n))
+    {
+        tables.extend(parse_plot_styles(&text).unwrap_or_default());
+        n += 1;
+    }
+    tables.truncate(MAX_PLOT_STYLE_TABLES);
+    Some(tables)
 }
 
 /// Annotative scaling stored in the `CADCRAFT_ANNOTATION` XRECORD: the current annotation scale
@@ -1425,5 +1539,58 @@ mod tests {
                 }
             }
         }
+    }
+
+    use cadcraft_doc::PlotStyle;
+
+    fn named(name: &str) -> PlotStyleTable {
+        let styles = (0..40).map(|i| PlotStyle { name: format!("Pen {i}"), description: "d".repeat(100), ..PlotStyle::default() }).collect();
+        PlotStyleTable::named(name, "", styles)
+    }
+
+    fn text_of(records: &[Vec<String>]) -> impl FnMut(&str) -> Option<String> + '_ {
+        move |key| (1..=records.len()).find(|n| plot_styles_key(*n) == key).map(|n| records[n - 1].concat())
+    }
+
+    #[test]
+    fn tables_are_marked_for_the_readers_that_know_them() {
+        let mut indexed = PlotStyleTable::builtin(cadcraft_doc::MONOCHROME_CTB).unwrap();
+        let records = plot_style_records(std::slice::from_ref(&indexed));
+        assert!(records[0].concat().starts_with("{\"version\":1,"));
+        indexed.styles.push(PlotStyle { name: "#3478B6".into(), ..PlotStyle::default() });
+        let records = plot_style_records(std::slice::from_ref(&indexed));
+        assert!(records[0].concat().starts_with("{\"version\":2,"));
+        assert_eq!(read_plot_style_records(text_of(&records)).unwrap(), vec![indexed]);
+        assert!(plot_style_records(&[]).is_empty());
+    }
+
+    #[test]
+    fn tables_over_a_records_budget_go_on_in_the_next_record() {
+        let tables: Vec<_> = (0..6).map(|i| named(&format!("t{i}.stb"))).collect();
+        let one = serde_json::to_string(&tables[0]).unwrap().len();
+        // Room for two tables (and the frame) per record.
+        let budget = 2 * one + 100;
+        let records = plot_style_records_within(&tables, budget);
+        assert!(records.len() > 1);
+        for record in &records {
+            let text = record.concat();
+            assert!(text.len() <= budget, "{} > {budget}", text.len());
+            assert!(text.starts_with("{\"version\":2,"), "a record that continues is for readers that know it");
+        }
+        assert_eq!(read_plot_style_records(text_of(&records)).unwrap(), tables);
+        // A table that alone is over the budget is left out; the others are kept.
+        let kept = plot_style_records_within(&tables[..1], one / 2);
+        assert!(kept.is_empty());
+    }
+
+    #[test]
+    fn a_later_record_that_is_not_understood_leaves_the_first_alone() {
+        let tables: Vec<_> = (0..4).map(|i| named(&format!("t{i}.stb"))).collect();
+        let one = serde_json::to_string(&tables[0]).unwrap().len();
+        let mut records = plot_style_records_within(&tables, 2 * one + 100);
+        records[1] = vec!["not json".into()];
+        let read = read_plot_style_records(text_of(&records)).unwrap();
+        assert_eq!(read, tables[..2]);
+        assert!(read_plot_style_records(|_| None).is_none());
     }
 }

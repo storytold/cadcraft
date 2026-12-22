@@ -18,6 +18,14 @@ pub struct CraftFont {
 
 include!(concat!(env!("OUT_DIR"), "/craft_fonts.rs"));
 
+#[cfg(target_arch = "wasm32")]
+pub use craft_fonts_build::ServedFace;
+
+/// The craft-fonts faces the web build's interface font stack fetches from beside the wasm under
+/// `fonts/ui/` when its text needs them (empty unless built with `CRAFT_FONTS_DIR`).
+#[cfg(target_arch = "wasm32")]
+pub static SERVED_FONTS: &[ServedFace] = include!(concat!(env!("OUT_DIR"), "/craft_fonts_served.rs"));
+
 impl CraftFont {
     /// The key the font table lists this font under, like a lower-case file stem:
     /// `BIZ UDPGothic` `Regular` → `bizudpgothic-regular`.

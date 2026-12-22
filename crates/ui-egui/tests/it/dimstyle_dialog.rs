@@ -313,6 +313,50 @@ fn shortcut_menus_save_or_discard_overrides_and_rename() {
     assert!(h.state().session.doc().unwrap().dim_style("Site").is_some());
 }
 
+#[test]
+fn precision_dropdowns_follow_unit_format() {
+    let mut h = manager(|_| {});
+    click(&mut h, "Modify...");
+    click(&mut h, "Primary Units");
+    // Decimal default starts at 0.0000.
+    h.get(by().label("Precision").role(egui::accesskit::Role::ComboBox).value("0.0000"));
+
+    // Switching Dim units to Architectural immediately switches Precision to feet-inch fractions.
+    h.get(by().label("Dim units").role(egui::accesskit::Role::ComboBox)).click();
+    h.run_steps(3);
+    click(&mut h, "Architectural");
+    h.get(by().label("Precision").role(egui::accesskit::Role::ComboBox).value("0'-0 1/16\"")).click();
+    h.run_steps(3);
+    click(&mut h, "0'-0 1/8\"");
+
+    // Switching Angle format updates Angle precision to match.
+    h.get(by().label("Angle format").role(egui::accesskit::Role::ComboBox)).click();
+    h.run_steps(3);
+    click(&mut h, "Radians");
+    h.get(by().label("Angle precision").role(egui::accesskit::Role::ComboBox).value("0r")).click();
+    h.run_steps(3);
+    click(&mut h, "0.00r");
+
+    // Tolerance precision follows the primary Dim units format.
+    click(&mut h, "Tolerances");
+    h.get(by().label("Tolerance precision").role(egui::accesskit::Role::ComboBox).value("0'-0 1/16\""));
+
+    // Alternate precision follows Alt format.
+    click(&mut h, "Alternate Units");
+    h.get(by().label("Alt format").role(egui::accesskit::Role::ComboBox)).click();
+    h.run_steps(3);
+    click(&mut h, "Fractional");
+    h.get(by().label("Alt precision").role(egui::accesskit::Role::ComboBox).value("0 1/4"));
+
+    click(&mut h, "OK");
+    let style = h.state().session.doc().unwrap().dim_style("Standard").unwrap();
+    assert_eq!(style.linear_unit, 4);
+    assert_eq!(style.decimals, 3);
+    assert_eq!(style.angular_unit, 3);
+    assert_eq!(style.angular_decimals, 2);
+    assert_eq!(style.alt_unit, 7);
+}
+
 /// With `CADCRAFT_DIMSTYLE_SHOTS=<directory>`, pictures of the manager's pages to look at.
 #[test]
 fn pictures_of_the_pages() {

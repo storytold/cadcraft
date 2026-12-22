@@ -40,6 +40,7 @@ fn table() -> Table {
         row_styles: Default::default(),
         breaks: Default::default(),
         data_link: Default::default(),
+        kept: None,
     }
 }
 

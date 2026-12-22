@@ -70,7 +70,15 @@ mod fs {
             }
             let from = std::fs::File::open(src).ok()?;
             let len = from.metadata().ok()?.len();
-            let mut to = std::fs::OpenOptions::new().append(true).open(dst).ok()?;
+            // O_NOFOLLOW: a symlink planted at the destination is refused, not appended through.
+            let mut options = std::fs::OpenOptions::new();
+            options.append(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.custom_flags(libc::O_NOFOLLOW);
+            }
+            let mut to = options.open(dst).ok()?;
             std::io::copy(&mut std::io::Read::take(from, len), &mut to).ok()
         } else if Path::new(dst).exists() {
             // Never over an existing file.
@@ -727,6 +735,23 @@ mod tests {
         assert_eq!(fs::copy(&a, &c, false), Some(data.len() as u64));
         assert_eq!(fs::copy(&a, &c, false), None);
         assert_eq!(fs::copy(&a, &p("missing.bin"), true), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Appending onto a symlink planted at the destination is refused: its target stays unchanged.
+    #[cfg(unix)]
+    #[test]
+    fn copy_append_does_not_follow_a_symlink() {
+        let dir = std::env::temp_dir().join(format!("cadcraft-copysym-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        let (src, target, link) = (p("src.txt"), p("target.txt"), p("link.txt"));
+        std::fs::write(&src, "evil").unwrap();
+        std::fs::write(&target, "precious").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert_eq!(fs::copy(&src, &link, true), None);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "precious");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

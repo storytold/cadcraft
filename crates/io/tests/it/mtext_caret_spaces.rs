@@ -1,4 +1,5 @@
-//! Literal MTEXT carets and their adjacent whitespace survive DXF and DWG saves (#2250).
+//! Literal MTEXT carets and their adjacent whitespace, and carriage returns, survive DXF and DWG
+//! saves (#2250, #4179).
 
 use cadcraft_doc::{Common, Drawing, EntityKind, Handle, MText, Space};
 use cadcraft_geom::Vec3;
@@ -22,6 +23,9 @@ fn drawing() -> Result<(Drawing, Vec<(Handle, String)>), Box<dyn std::error::Err
         "^\t ^\n C",
         r"A\P^ C\P^I ^J",
         r"\S+0.1^-0.1; ^ C",
+        // A CR LF line break and a lone CR, written as `^M` (#4179), next to a literal `^M`.
+        "LINE A\r\nLINE B",
+        "A\rB ^M",
     ]
     .into_iter()
     .map(str::to_string)

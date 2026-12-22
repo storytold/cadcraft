@@ -53,9 +53,7 @@ impl Interactive for PointM {
     fn name(&self) -> &'static str {
         "POINT"
     }
-    fn prompt(&self, s: &Session) -> Prompt {
-        let d = s.doc().ok();
-        let _ = d;
+    fn prompt(&self, _s: &Session) -> Prompt {
         Prompt::new("Specify a point", Accept::POINT)
     }
     fn begin(&mut self, s: &mut Session) -> Result<Step> {

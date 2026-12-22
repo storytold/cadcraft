@@ -236,3 +236,25 @@ fn json_forms_take_fence_crossing_edge_mode_and_mode() {
     assert_eq!(r["extended"], 1);
     assert_eq!(lines(&s), vec![((0.0, 0.0), (10.0, 0.0)), ((10.0, -5.0), (10.0, 5.0))]);
 }
+
+#[test]
+fn quick_mode_trims_a_circle_back_to_a_tangent_circle() {
+    // #3843: a fillet circle tangent to a boss off the axes (the centre distance rounds an ulp
+    // past the radii sum). Trimming its outer part leaves the arc from the tangent point to the line.
+    let mut s = Session::new();
+    s.script("CIRCLE -0.75,1.875 0.8125\nCIRCLE 0.5859769567836768,2.405633414838367 0.625\nLINE 0.586,1.5 0.586,3.5\n\n").unwrap();
+    s.script("TRIM -0.039,2.4056\n\n").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    let arcs: Vec<_> = s
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .filter_map(|e| if let EntityKind::Arc(a) = &e.kind { Some((a.radius, a.start.to_degrees(), a.end.to_degrees())) } else { None })
+        .collect();
+    assert_eq!(arcs.len(), 1, "the fillet circle was erased or left whole: {arcs:?}");
+    let (radius, start, end) = arcs[0];
+    assert!((radius - 0.625).abs() < 1e-9, "{arcs:?}");
+    assert!((start.rem_euclid(360.0) - 201.66).abs() < 0.01, "should start at the tangent point: {arcs:?}");
+    assert!((end.rem_euclid(360.0) - 90.0).abs() < 0.1, "should end at the line: {arcs:?}");
+}

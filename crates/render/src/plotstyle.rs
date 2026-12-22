@@ -2,7 +2,7 @@
 //!
 //! Plots (PDF) and layouts shown with "Display plot styles" (screen, PNG and SVG) draw each
 //! object with the plot style that applies to it. In a colour-dependent table that is the style
-//! of the object's index colour; a true colour uses the style of its nearest index colour,
+//! of the object's index colour; a true colour uses its exact override or, by default, its nearest index colour,
 //! except that the style's colour does not replace it. In a
 //! named table it is the object's PlotStyle property: a style name, `ByLayer` (the layer's
 //! style; layer 0 inside a block takes the reference's layer) or `ByBlock` (the block
@@ -19,6 +19,7 @@ use crate::{Ctx, Ink, Pen};
 /// A table ready for the builder: styles plus their resolved linetype overrides.
 pub(crate) struct Styler {
     table: std::sync::Arc<PlotStyleTable>,
+    rgb_indices: std::collections::HashMap<Rgb, usize>,
     /// Per style: `None` keeps the object's linetype; `Some(None)` draws continuous;
     /// `Some(Some(lt))` uses `lt`.
     linetypes: Vec<Option<Option<Linetype>>>,
@@ -47,7 +48,14 @@ impl Styler {
             .collect();
         let may_draw_past_box =
             table.styles.iter().any(|s| Pen::of(s).shapes_lines()) || linetypes.iter().any(|l| matches!(l, Some(Some(lt)) if crate::decorated(lt)));
-        Styler { table, linetypes, may_draw_past_box }
+        let rgb_indices = table
+            .styles
+            .iter()
+            .enumerate()
+            .skip(cadcraft_doc::CTB_STYLES)
+            .filter_map(|(i, s)| PlotStyleTable::rgb_key(&s.name).map(|rgb| (rgb, i)))
+            .collect();
+        Styler { table, linetypes, may_draw_past_box, rgb_indices }
     }
 
     /// Whether some style can make an object draw past its geometric box: line ends or joins
@@ -85,6 +93,11 @@ impl Styler {
         if self.is_named() {
             return named.filter(|i| *i < self.table.styles.len());
         }
+        if ink.aci == 0
+            && let Some(i) = self.rgb_indices.get(&ink.rgb)
+        {
+            return Some(*i);
+        }
         let aci = if ink.aci == 0 { nearest_aci(ink.rgb) } else { ink.aci };
         let i = usize::from(aci).checked_sub(1)?;
         (i < self.table.styles.len()).then_some(i)
@@ -107,7 +120,7 @@ impl Styler {
         }
         // A true colour is not replaced by the colour of a colour-dependent table's style: those
         // colours are answers for index colours.
-        if ink.aci == 0 && !self.is_named() {
+        if ink.aci == 0 && !self.is_named() && !self.rgb_indices.contains_key(&ink.rgb) {
             return (Ink { rgb: s.shade(ink.rgb), ..ink }, lw);
         }
         // Colour 7 is black on the paper the style prints on.

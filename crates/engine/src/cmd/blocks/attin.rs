@@ -29,46 +29,122 @@ const SHOWN: usize = 10;
 /// Columns ATTOUT writes that are not attribute tags.
 const NOT_TAGS: &[&str] = &["Count", "Name", "Handle", "Layer", "Position X", "Position Y", "Rotation"];
 
-const PARAMS: &str = "{file: path of a tab-separated file as ATTOUT writes it | text: its contents} → {changed (attributes), references (changed), notFound?: [handle], notBlockReferences?: [handle], unknownTags?: [{handle, tags}], locked?: [handle], constantTags?: [{handle, tags}]}";
+const PARAMS: &str = "{file: path of a tab-separated file as ATTOUT writes it (UTF-8, or UTF-16 with its byte order mark) | text: its contents} → {changed (attributes), references (changed), notFound?: [handle], notBlockReferences?: [handle], unknownTags?: [{handle, tags}], locked?: [handle], constantTags?: [{handle, tags}]}";
 
 pub(super) fn attin_spec() -> CommandSpec {
     CommandSpec::new("attin", "Import Attribute Values...", run).params(PARAMS).interactive(|_| Ok(Box::new(AttinM)))
+}
+
+/// Where a row stands in the file, for messages: its number as a spreadsheet counts it (every row,
+/// blank ones too) and the line it starts on, which is further down once a value above it holds a
+/// line break.
+#[derive(Clone, Copy)]
+struct Place {
+    row: usize,
+    line: usize,
+}
+
+impl std::fmt::Display for Place {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "row {}", self.row)?;
+        if self.line != self.row {
+            write!(f, " (line {} of the file)", self.line)?;
+        }
+        Ok(())
+    }
+}
+
+/// One row of the file and where it stands.
+struct Row {
+    fields: Vec<String>,
+    at: Place,
+}
+
+/// Line breaks in a value: CR, LF or CRLF, as the reader ends rows.
+fn line_breaks(value: &str) -> usize {
+    let b = value.as_bytes();
+    b.iter().enumerate().filter(|&(i, &c)| c == b'\n' || (c == b'\r' && b.get(i + 1) != Some(&b'\n'))).count()
+}
+
+/// [`rows_of`] with its refusal as the command's error.
+fn parse(text: &str) -> Result<Vec<Row>> {
+    rows_of(text).map_err(|why| bad("attin", why))
+}
+
+/// Why ATTIN refuses `text` as a file's contents whatever the drawing holds, or `None` when it
+/// reads it: the size, the rows ([`rows_of`]) and the header ([`columns`]). ATTOUT asks this of
+/// what it wrote, so the two cannot disagree about a limit or a header.
+pub(super) fn refusal(text: &str) -> Option<String> {
+    if text.len() > MAX_BYTES {
+        return Some(format!("the file is larger than {} MB", MAX_BYTES >> 20));
+    }
+    match rows_of(text) {
+        Err(why) => Some(why),
+        Ok(rows) => match rows.first() {
+            None => Some(EMPTY.to_string()),
+            Some(header) => columns(&header.fields).err(),
+        },
+    }
+}
+
+const EMPTY: &str = "the file is empty";
+
+/// The header's `Handle` column and its attribute columns as `(column, tag)`, or why ATTIN
+/// refuses the header.
+fn columns(header: &[String]) -> std::result::Result<(usize, Vec<(usize, &str)>), String> {
+    let handle_col = header
+        .iter()
+        .position(|h| h == "Handle")
+        .ok_or_else(|| "the header has no Handle column: export with ATTOUT (one row per block reference)".to_string())?;
+    let mut tags: Vec<(usize, &str)> = Vec::new();
+    for (i, h) in header.iter().enumerate().filter(|(_, h)| !NOT_TAGS.contains(&h.as_str())) {
+        if h.trim().is_empty() {
+            return Err(format!("column {} has no tag in the header", i + 1));
+        }
+        if tags.iter().any(|(_, t)| t.eq_ignore_ascii_case(h)) {
+            return Err(format!("the tag {h} heads more than one column"));
+        }
+        tags.push((i, h.as_str()));
+    }
+    Ok((handle_col, tags))
 }
 
 /// The rows of tab-separated `text` (read by the shared delimited-text reader), quoted fields
 /// unquoted and blank lines left out. Refuses quotes that are not ATTOUT's ([`quotes_as_written`]):
 /// the reader takes a stray quote as text and lets an open field run to the end of the file.
 /// Refuses anything past the limits.
-fn parse(text: &str) -> Result<Vec<Vec<String>>> {
+fn rows_of(text: &str) -> std::result::Result<Vec<Row>, String> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     if !quotes_as_written(text) {
-        return Err(bad(
-            "attin",
-            "a quote is not closed, or stands in a value that is not quoted (a value with a quote in it must be quoted, with its quotes doubled)",
-        ));
+        return Err(
+            "a quote is not closed, or stands in a value that is not quoted (a value with a quote in it must be quoted, with its quotes doubled)"
+                .to_string(),
+        );
     }
-    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut rows: Vec<Row> = Vec::new();
     let mut fields = 0usize;
+    let mut at = Place { row: 1, line: 1 };
     let mut err = None;
     craft_csv::parse_records(text, '\t', '"', MAX_COLS + 1, |row| {
-        let row_no = rows.len() + 1;
         fields = fields.saturating_add(row.len());
         err = if row.len() > MAX_COLS || fields > MAX_FIELDS {
-            Some(format!("row {row_no}: more than {MAX_COLS} columns or {MAX_FIELDS} fields in all"))
+            Some(format!("{at}: more than {MAX_COLS} columns or {MAX_FIELDS} fields in all"))
         } else if row.iter().any(|f| f.len() > MAX_VALUE) {
-            Some(format!("row {row_no}: a value is longer than {MAX_VALUE} bytes"))
+            Some(format!("{at}: a value is longer than {MAX_VALUE} bytes"))
         } else if rows.len() >= MAX_ROWS {
             Some(format!("more than {MAX_ROWS} rows"))
         } else {
             None
         };
+        let next = Place { row: at.row + 1, line: at.line + 1 + row.iter().map(|f| line_breaks(f)).sum::<usize>() };
         if err.is_none() && !(row.len() == 1 && row.first().is_some_and(String::is_empty)) {
-            rows.push(row);
+            rows.push(Row { fields: row, at });
         }
+        at = next;
         err.is_none()
     });
     match err {
-        Some(e) => Err(bad("attin", e)),
+        Some(e) => Err(e),
         None => Ok(rows),
     }
 }
@@ -106,7 +182,7 @@ fn quotes_as_written(text: &str) -> bool {
 }
 
 /// The file's text: `text` as given, or the file at `file` (held to the automation roots, at most
-/// [`MAX_BYTES`], UTF-8).
+/// [`MAX_BYTES`], UTF-8 or UTF-16 with its byte order mark).
 fn source(p: &Value) -> Result<String> {
     if let Some(text) = str_param(p, "text") {
         if text.len() > MAX_BYTES {
@@ -122,7 +198,24 @@ fn source(p: &Value) -> Result<String> {
 fn read_file(path: &str) -> Result<String> {
     crate::file_access::check_read(path).map_err(|e| bad("attin", e))?;
     let bytes = crate::capped_read::read_capped(std::path::Path::new(path), MAX_BYTES).map_err(|e| bad("attin", format!("{path}: {e}")))?;
-    craft_csv::decode_utf8(&bytes).map_err(|_| bad("attin", format!("{path}: not UTF-8 text")))
+    decode(&bytes).map_err(|why| bad("attin", format!("{path}: {why}")))
+}
+
+/// The text of a file's bytes: UTF-16 when they start with its byte order mark (what a spreadsheet
+/// saves as "Unicode text"), UTF-8 otherwise. Nothing is guessed and nothing is replaced: bytes
+/// that are not valid text in that encoding are an error, so no value is written back damaged.
+#[cfg(not(target_arch = "wasm32"))]
+fn decode(bytes: &[u8]) -> std::result::Result<String, &'static str> {
+    let (rest, unit): (&[u8], fn([u8; 2]) -> u16) = match bytes {
+        [0xFF, 0xFE, rest @ ..] => (rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => (rest, u16::from_be_bytes),
+        _ => return craft_csv::decode_utf8(bytes).map_err(|_| "not UTF-8 text, nor UTF-16 with a byte order mark"),
+    };
+    let (units, odd) = rest.as_chunks::<2>();
+    if !odd.is_empty() {
+        return Err("not UTF-16 text: it ends in half a character");
+    }
+    char::decode_utf16(units.iter().map(|&u| unit(u))).collect::<std::result::Result<String, _>>().map_err(|_| "not UTF-16 text")
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -138,35 +231,23 @@ struct Change {
 
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let rows = parse(&source(p)?)?;
-    let Some((header, rows)) = rows.split_first() else { return Err(bad("attin", "the file is empty")) };
-    let handle_col = header
-        .iter()
-        .position(|h| h == "Handle")
-        .ok_or_else(|| bad("attin", "the header has no Handle column: export with ATTOUT (one row per block reference)"))?;
-    let mut tags: Vec<(usize, &str)> = Vec::new();
-    for (i, h) in header.iter().enumerate().filter(|(_, h)| !NOT_TAGS.contains(&h.as_str())) {
-        if h.trim().is_empty() {
-            return Err(bad("attin", format!("column {} has no tag in the header", i + 1)));
-        }
-        if tags.iter().any(|(_, t)| t.eq_ignore_ascii_case(h)) {
-            return Err(bad("attin", format!("the tag {h} heads more than one column")));
-        }
-        tags.push((i, h.as_str()));
-    }
+    let Some((header, rows)) = rows.split_first() else { return Err(bad("attin", EMPTY)) };
+    let header = &header.fields;
+    let (handle_col, tags) = columns(header).map_err(|why| bad("attin", why))?;
     let mut seen: HashSet<Handle> = HashSet::new();
     let (mut not_found, mut not_refs, mut locked) = (Vec::new(), Vec::new(), Vec::new());
     let (mut unknown, mut constant) = (Vec::new(), Vec::new());
     let mut changes: Vec<Change> = Vec::new();
     let d = s.doc()?;
-    for (r, row) in rows.iter().enumerate() {
+    for Row { fields: row, at } in rows {
         if row.len() != header.len() {
-            return Err(bad("attin", format!("row {} has {} fields; the header has {}", r + 2, row.len(), header.len())));
+            return Err(bad("attin", format!("{at} has {} fields; the header has {}", row.len(), header.len())));
         }
         let text = row.get(handle_col).map_or("", String::as_str);
         if let Some(h) = Handle::parse_hex(text)
             && !seen.insert(h)
         {
-            return Err(bad("attin", format!("row {}: handle {text} is in more than one row", r + 2)));
+            return Err(bad("attin", format!("{at}: handle {text} is in more than one row")));
         }
         let Some((h, e)) = Handle::parse_hex(text).and_then(|h| Some((h, d.entity(h)?))) else {
             not_found.push(text.to_string());
@@ -309,6 +390,7 @@ mod tests {
     #[test]
     fn quoted_fields_keep_tabs_quotes_and_line_breaks() {
         let rows = parse("A\tB\r\n\"x\ty\"\t\"say \"\"hi\"\"\r\nnext\"\r\n").unwrap_or_default();
+        let rows: Vec<Vec<String>> = rows.into_iter().map(|r| r.fields).collect();
         assert_eq!(rows, vec![vec!["A".to_string(), "B".into()], vec!["x\ty".into(), "say \"hi\"\r\nnext".into()]]);
         assert!(parse("A\t\"open").is_err());
         assert!(parse("6\" pipe\tx").is_err());

@@ -9,6 +9,7 @@ use std::sync::Mutex;
 mod temp_dir;
 
 mod alias_file;
+mod alias_prefix;
 mod greek_keyboard_aliases;
 
 /// Held by every test here while it changes the aliases.

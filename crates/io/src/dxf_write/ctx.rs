@@ -58,12 +58,25 @@ pub(super) struct Ctx {
     pub(super) mleader_style_names: ByName,
     /// Upper-case block name → BLOCK_RECORD handle (multileader block content).
     pub(super) block_records: HashMap<String, String>,
+    /// Upper-case user block name → the name it is written under because a layout
+    /// holds its own (references are pointed at the new name).
+    pub(super) block_renames: HashMap<String, String>,
+    /// Emitted dimension picture name → the linked block it was read with: its
+    /// description, base point and BLOCK_RECORD properties are written from it
+    /// even when the picture was renamed (or its `*D` name is one
+    /// `kept_named_dim_block` rejects).
+    pub(super) dim_block_props: HashMap<String, std::sync::Arc<cadcraft_doc::Block>>,
+    /// Upper-case read picture name → the fresh `*D` name it was emitted under
+    /// (raw-entity planning follows it there).
+    pub(super) dim_block_renames: HashMap<String, String>,
     /// Raster images' IMAGEDEF, IMAGEDEF_REACTOR and dictionary handles.
     pub(super) images: crate::dxf_image::Plan,
     /// The version the file ends up in (the DWG version for a DWG save): it decides which
     /// entity types exist (MULTILEADER from 2007).
     pub(super) target: Version,
     pub(super) modern_table_values: bool,
+    /// The text is for the DWG bridge, which reads a table's cells in either form.
+    pub(super) bridge: bool,
     /// A VIEWPORT's frozen layers in group 341, as an R2000 DXF has them; otherwise 331 (DXF 2004
     /// and later, and the DWG bridge, which reads only 331).
     pub(super) frozen_341: bool,
@@ -76,6 +89,46 @@ pub(super) struct Ctx {
 }
 
 impl Ctx {
+    /// What another program's file held for table `t` (on `layer`), while it is unchanged since it
+    /// was read and its cells are in the form this file writes them in (#4178).
+    pub(super) fn kept_table<'a>(&self, d: &Drawing, t: &'a cadcraft_doc::Table, layer: &str) -> Option<&'a cadcraft_doc::KeptTable> {
+        let uses_known = |k: &cadcraft_doc::KeptTable| {
+            k.block.iter().all(|e| {
+                use cadcraft_doc::EntityKind as K;
+                // Only what the block writer writes for entities outside the drawing's stores,
+                // with no foreign data of their own (the snapshot's entities are not in them).
+                let plain = matches!(
+                    e.kind,
+                    K::Line(_)
+                        | K::Arc(_)
+                        | K::Circle(_)
+                        | K::Ellipse(_)
+                        | K::LwPolyline(_)
+                        | K::Solid(_)
+                        | K::Text(_)
+                        | K::MText(_)
+                        | K::Point(_)
+                        | K::Face3d(_)
+                ) && e.common.xdata.is_empty()
+                    && !d.foreign.entities.contains_key(&e.handle);
+                let lt = e.common.linetype.as_str();
+                plain
+                    && d.layer(&e.common.layer).is_some()
+                    && (lt.is_empty() || lt.eq_ignore_ascii_case("ByLayer") || lt.eq_ignore_ascii_case("ByBlock") || d.linetype(lt).is_some())
+                    && match &e.kind {
+                        K::MText(m) => d.text_style(&m.style).is_some(),
+                        // Group 7 names the style, so it must still exist; aligned and fit text
+                        // take their height / width factor from the font it was read with, and
+                        // retained entities get no fit records, so those are rebuilt.
+                        K::Text(t) => {
+                            d.text_style(&t.style).is_some() && !matches!(t.halign, cadcraft_doc::HAlign::Aligned | cadcraft_doc::HAlign::Fit)
+                        }
+                        _ => true,
+                    }
+            })
+        };
+        t.kept_for(layer, d.table_styles.by_name(&t.style)).filter(|k| (self.bridge || k.modern == self.modern_table_values) && uses_known(k))
+    }
     /// Whether multileaders are written as MULTILEADER (AutoCAD 2007 / AC1021 and later);
     /// older files get LEADER + MTEXT/INSERT.
     pub(super) fn native_mleader(&self) -> bool {
@@ -92,7 +145,12 @@ impl Ctx {
             style: self.mleader_style(&m.style),
             style_def: self.mleader_style_def(d, &m.style),
             text_style: m.text.as_ref().and_then(|t| self.style(&t.style)),
-            block: m.block.as_ref().and_then(|b| self.block_records.get(&b.block.to_ascii_uppercase()).cloned()),
+            block: m.block.as_ref().and_then(|b| {
+                // Renamed for a layout collision: look the record up by its written name.
+                let up = b.block.to_ascii_uppercase();
+                let key = self.block_renames.get(&up).map(|n| n.to_ascii_uppercase()).unwrap_or(up);
+                self.block_records.get(&key).cloned()
+            }),
         };
         crate::dxf_mleader::entity_tags(d, m, &refs)
     }

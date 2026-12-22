@@ -1668,3 +1668,6 @@
 	Block name:	Ім’я блока:
 	Tag: {tag}	Мітка: {tag}
 	Values typed at the command line work too	Значення, введені в командному рядку, теж приймаються
+	Drawing list	Список креслень
+	Scroll tabs left	Прокрутити вкладки ліворуч
+	Scroll tabs right	Прокрутити вкладки праворуч

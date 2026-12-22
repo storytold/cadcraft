@@ -97,13 +97,13 @@ pub(super) fn run_classic(s: &mut Session, p: &Value) -> Result<Value> {
     let mats = if polar {
         let center = point_req("-array", p, "center")?;
         let items = count_or("-array", p, "count", 1)?;
-        check_size(s, items, hs.len())?;
+        check_size(s, items, crate::cmd::modify::coupled_count(s, &hs))?;
         let base = point_param(p, "base").or_else(|| last_point(s, &hs)).unwrap_or(center);
         polar_mats(center, items, f64_or(p, "angle", 360.0), bool_or(p, "rotate", true), base)
     } else {
         let rows = count_or("-array", p, "rows", 1)?;
         let columns = count_or("-array", p, "cols", 1)?;
-        check_size(s, rows.saturating_mul(columns), hs.len())?;
+        check_size(s, rows.saturating_mul(columns), crate::cmd::modify::coupled_count(s, &hs))?;
         rect_mats(rows, columns, f64_or(p, "rowSpacing", 0.0), f64_or(p, "colSpacing", 0.0))
     };
     let created = copy_all(s, &hs, mats.into_iter())?;
@@ -113,7 +113,7 @@ pub(super) fn run_classic(s: &mut Session, p: &Value) -> Result<Value> {
 impl ClassicM {
     /// Make the copies.
     fn finish(&mut self, s: &mut Session, mats: Vec<Mat3>) -> Result<Step> {
-        check_size(s, mats.len() as u64 + 1, self.objs.len())?;
+        check_size(s, mats.len() as u64 + 1, crate::cmd::modify::coupled_count(s, &self.objs))?;
         copy_all(s, &self.objs, mats.into_iter())?;
         s.set_selection(Vec::new());
         Ok(Step::Done)

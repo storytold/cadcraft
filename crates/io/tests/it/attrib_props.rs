@@ -221,6 +221,28 @@ fn attribute_on_layer_zero_stays_on_layer_zero() {
     }
 }
 
+/// #4181: an ATTRIB with no colour, linetype or lineweight groups is ByLayer, also where its
+/// definition is red, dashed and 0.50 mm; it is drawn ByLayer and saved without those groups.
+#[test]
+fn attribute_without_properties_of_its_own_is_bylayer_not_its_definitions() {
+    let dxf = "0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLTYPE\n70\n1\n0\nLTYPE\n2\nDASHED\n70\n0\n3\n\n72\n65\n73\n2\n40\n0.75\n49\n0.5\n49\n-0.25\n0\nENDTAB\n0\nENDSEC\n\
+0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nBLK\n70\n2\n10\n0\n20\n0\n30\n0\n3\nBLK\n\
+0\nATTDEF\n8\n0\n6\nDASHED\n62\n1\n370\n50\n10\n0\n20\n1\n30\n0\n40\n1\n1\nx\n3\n\n2\nT1\n70\n0\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n0\nINSERT\n8\n0\n66\n1\n2\nBLK\n10\n0\n20\n0\n30\n0\n\
+0\nATTRIB\n8\n0\n10\n0\n20\n1\n30\n0\n40\n1\n1\nv\n2\nT1\n70\n0\n0\nSEQEND\n8\n0\n0\nENDSEC\n0\nEOF\n";
+    let drawn = |d: &Drawing| {
+        let def = d.blocks.get("BLK").expect("block").entities.iter().next().expect("attdef").common.clone();
+        let EntityKind::Insert(i) = &d.model.iter().next().expect("insert").kind else { panic!("not an insert") };
+        let c = i.attribs.first().expect("attrib").props.over(&def);
+        (c.color, c.linetype.to_ascii_uppercase(), c.lineweight)
+    };
+    let bylayer = (Color::ByLayer, "BYLAYER".to_string(), Lineweight::ByLayer);
+    let d = read_dxf(dxf.as_bytes()).expect("read");
+    assert_eq!(drawn(&d), bylayer, "as read");
+    let saved = write_dxf(&d);
+    assert_eq!(drawn(&read_dxf(saved.as_bytes()).expect("reopen")), bylayer, "after a save");
+}
+
 /// A drawing with one INSERT on layer A in the model, whose block has an ATTDEF on layer C, and
 /// an ATTRIB on `attrib_layer`; the layer table lists `table` only.
 fn attrib_layer_dxf(attrib_layer: &str, table: &[&str]) -> String {

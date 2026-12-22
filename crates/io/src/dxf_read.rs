@@ -21,6 +21,8 @@ mod common;
 mod dimassoc;
 mod document;
 mod entities;
+/// IMAGEFRAME's group 70 in a RASTERVARIABLES object (see the module's own comment).
+mod frame;
 mod hatch;
 mod objects;
 mod tables;
@@ -28,7 +30,7 @@ mod text;
 
 use document::{
     HandlePolicy, append, apply_sortents, check_sections, count_skipped, drop_followed_attrib_layers, dropped_paper_views, out_of_memory,
-    parse_entities, place_blocks, place_entities, read_blocks, read_objects, setup_layouts,
+    parse_entities, place_blocks, place_entities, read_blocks, read_objects, remap_blank_inserts, setup_layouts,
 };
 #[cfg(test)]
 use entities::acad_table;
@@ -55,6 +57,10 @@ struct Rx {
     styles: HashMap<String, String>,
     /// BLOCK_RECORD handle (upper case) → block name.
     brs: HashMap<String, String>,
+    /// Upper-case names BLOCK markers carry explicitly: generated blank-block
+    /// names must avoid them (in the record index, block resolution and layout
+    /// setup alike) or an explicit block is replaced by a blank one's geometry.
+    explicit_block_names: HashSet<String>,
     /// LTYPE record handle (upper case) → linetype name (DIMLTYPE, DIMLTEX1, DIMLTEX2).
     ltypes: HashMap<String, String>,
     /// Upper-case block name → its BLOCK_RECORD's properties: units (70), explodable (280),
@@ -66,6 +72,21 @@ struct Rx {
     inserted: std::collections::HashSet<String>,
     /// Tables whose style is known only by TABLESTYLE handle: (table, style handle).
     table_style_fix: Vec<(Handle, String)>,
+    /// Tables of other programs whose own groups and `*T` block are kept while unchanged (#4178):
+    /// (table, upper-case block name, groups from `AcDbTable` on).
+    table_keep: Vec<(Handle, String, Vec<cadcraft_doc::RawTag>)>,
+    /// The block names of `table_keep`, and how many of them name each.
+    table_keep_blocks: HashMap<String, usize>,
+    /// Upper-case names of blocks whose records carry extended data or an extension dictionary,
+    /// which a table's retained display block would drop.
+    block_extras: std::collections::HashSet<String>,
+    /// Upper-case names of blocks in which the reader skipped a record: what it read is not the
+    /// whole block, so it is not a saved display block a table can keep (#4178).
+    partial_blocks: std::collections::HashSet<String>,
+    /// How many ACAD_TABLE entities of any kind name each (upper-case) block.
+    table_block_claims: HashMap<String, usize>,
+    /// Upper-case name of a `*T` block → its entities, for the tables in `table_keep`.
+    table_block_ents: HashMap<String, Vec<cadcraft_doc::Entity>>,
     /// Multileaders' style handles and block attribute values, resolved with the objects.
     mleader_fix: Vec<(Handle, crate::dxf_mleader::Pending)>,
     /// Upper-case xref block name → the external drawing's path (BLOCK group 1).
@@ -83,11 +104,13 @@ struct Rx {
     ucss: HashMap<String, String>,
     /// Upper-case UCS name → UCS name, for a viewport that names its UCS in CADCraft's xdata.
     ucs_names: HashMap<String, String>,
-    /// Owner handle, paper flag and enclosing block (upper case) of each generated sheet viewport
-    /// (PAPERVIEW) the reader dropped.
-    paper_views_dropped: Vec<(Option<String>, bool, Option<String>)>,
+    /// Enclosing BLOCK's owner handle, the viewport's owner handle, paper flag and enclosing
+    /// block (upper case) of each generated sheet viewport (PAPERVIEW) the reader dropped.
+    paper_views_dropped: Vec<(Option<String>, Option<String>, bool, Option<String>)>,
     /// Upper-case name of the BLOCK whose entities are being read, if any.
     block: Option<String>,
+    /// Owner handle (upper case) of that BLOCK, if any.
+    block_owner: Option<String>,
     /// The points HATCH boundary curves may still be sampled into.
     curves: hatch::CurvePoints,
     /// LTYPE records read with only their first `MAX_LINETYPE_ELEMENTS` dash elements.
@@ -231,7 +254,7 @@ pub(super) fn read_with_origin(bytes: &[u8], from_dwg: bool, control: &ReadContr
 
 /// A block definition read from BLOCKS: name, base point, description, entities (owner, paper
 /// flag, entity) and block flags.
-type BlockDef = (String, Vec3, String, Vec<(Option<String>, bool, Entity)>, i64);
+type BlockDef = (String, Vec3, String, Vec<(Option<String>, bool, Entity)>, i64, String);
 
 /// A layout read from OBJECTS: name, tab order, paper block handle and page setup.
 /// A LAYOUT object: name, tab order, block record, page setup, its limits (groups 10/11) and
@@ -241,6 +264,19 @@ type LayoutDef = (String, u32, String, PageSetup, Option<(Vec2, Vec2)>, Option<i
 /// The sections whose records are read one by one, counted for the progress shown and checked
 /// for a cancel as they are read (#3830).
 const RECORD_SECTIONS: [&str; 4] = ["TABLES", "BLOCKS", "ENTITIES", "OBJECTS"];
+
+/// The next handle a file CADCraft wrote saved for itself (its `CADCRAFT_HANDSEED` record), read
+/// from the raw OBJECTS section before anything is placed.
+fn saved_own_seed(secs: &[craft_dxf::SectionRef<'_>]) -> Option<Handle> {
+    let objects: Vec<_> = secs.iter().filter(|s| s.name == "OBJECTS").flat_map(|s| record_slices(s.tags)).collect();
+    let record = objects
+        .iter()
+        .flat_map(|(_, t)| t.windows(2))
+        .find(|w| w[0].code == 3 && w[0].str_ref() == Some(crate::dxf_ext::HANDSEED_KEY))
+        .and_then(|w| w[1].str_ref())?;
+    let (_, tags) = objects.iter().find(|(k, t)| k.as_str() == "XRECORD" && t.iter().any(|t| t.code == 5 && t.str_ref() == Some(record)))?;
+    tags.iter().find(|t| t.code == 1).and_then(Tag::str_ref).and_then(|t| Handle::parse_hex(t.trim()))
+}
 
 /// Import DXF sections while sharing one materialized-table-cell budget and one hatch curve-point
 /// budget across blocks and entity sections. `entities_refused_past` is for tests (see `Rx`).
@@ -282,6 +318,15 @@ fn read_budgeted(
         ..Rx::default()
     };
     control.report(ReadStage::ReadingRecords, 0, rx.records_total as u64);
+    rx.explicit_block_names = secs
+        .iter()
+        .filter(|s| s.name == "BLOCKS")
+        .flat_map(|s| record_slices(s.tags))
+        .filter(|(k, _)| k == "BLOCK")
+        .filter_map(|(_, tags)| tags.iter().find(|t| t.code == 2).and_then(Tag::str_ref))
+        .filter(|n| !n.is_empty())
+        .map(|n| n.to_ascii_uppercase())
+        .collect();
     let mut blocks: Vec<BlockDef> = Vec::new();
     let mut layout_objs: Vec<LayoutDef> = Vec::new();
     let mut entities = Vec::new();
@@ -307,6 +352,12 @@ fn read_budgeted(
     // section that names one is placed would otherwise be given it and replace the record (#1276).
     let ours = secs.iter().any(|s| s.name == "OBJECTS" && s.tags.iter().any(|t| t.code == 3 && t.str_ref() == Some(crate::dxf_ext::HANDSEED_KEY)));
     if ours {
+        // Entities numbered while reading (one with no handle, or one that repeats another's,
+        // as BSAVEAS leaves two blocks) start at its saved seed too: xdata may keep handles
+        // below it that name nothing, and a new entity must not take one (#4177).
+        if let Some(h) = saved_own_seed(&secs) {
+            d.bump_handseed(Handle(h.0.saturating_sub(1)));
+        }
         // Its table and object records are numbered above its seed and rebuilt on save (#495),
         // so only its entities are reserved. Reading is section by section: an entity that has
         // no handle, or repeats one within its section, gets a fresh handle, and that must not
@@ -381,6 +432,9 @@ fn read_budgeted(
     rx.check()?;
     control.stage(ReadStage::Finishing);
     let (paper_block_for, first_layout) = setup_layouts(&mut d, &mut layout_objs, &rx);
+    // Resolve blank INSERT targets before attribute normalization, which
+    // looks definitions up by the INSERT's block name.
+    remap_blank_inserts(&mut blocks, &mut entities, &paper_block_for, &rx.brs, &rx.explicit_block_names);
     drop_followed_attrib_layers(&mut blocks, &mut entities);
     place_blocks(&mut d, blocks, &mut rx, &paper_block_for, &first_layout)?;
     rx.check()?;
@@ -389,7 +443,15 @@ fn read_budgeted(
     draw_kept_dimensions_from_their_blocks(&mut d);
     number_unknown_viewport_ids(&mut d, &dropped_paper_views(&rx, &paper_block_for, &first_layout));
     apply_sortents(&mut d, &objs.sortents, &rx.brs, &paper_block_for, &first_layout);
+    // IMAGEFRAME is the RASTERVARIABLES object's group 70, not a HEADER variable: the mode the
+    // parser selected there, from the file's own spelling, else the default (1). A `$IMAGEFRAME`
+    // tag another writer put in HEADER must not decide what the drawing does.
+    let image_frame = frame::image_frame(bytes, &tags);
     objs.apply(&mut d, &rx);
+    d.header.vars.remove("IMAGEFRAME");
+    if let Some(mode) = image_frame {
+        d.header.set_i64("IMAGEFRAME", mode);
+    }
     rx.check()?;
     crate::dxf_image::resolve(&secs, &mut d, &rx.image_defs);
     crate::dxf_mline::resolve(&secs, &mut d);
@@ -803,7 +865,12 @@ mod hatch_budget_tests {
     /// A HATCH of `edges` strongly curved degree-3 spline edges: a dozen groups each, sampled
     /// into thousands of points.
     fn spline_hatch(edges: usize) -> String {
-        let mut s = format!("0\nHATCH\n2\nSOLID\n70\n1\n91\n1\n92\n0\n93\n{edges}\n");
+        spline_hatch_flagged(edges, 0)
+    }
+
+    /// [`spline_hatch`] with the loop's type flags (group 92) given.
+    fn spline_hatch_flagged(edges: usize, flags: i32) -> String {
+        let mut s = format!("0\nHATCH\n2\nSOLID\n70\n1\n91\n1\n92\n{flags}\n93\n{edges}\n");
         for _ in 0..edges {
             s.push_str("72\n4\n94\n3\n73\n0\n74\n0\n95\n8\n96\n4\n");
             for k in [0, 0, 0, 0, 1, 1, 1, 1] {
@@ -838,6 +905,19 @@ mod hatch_budget_tests {
         assert!(hatch_points(&d) <= 1000 + 4001 + 20 * 4, "{}", hatch_points(&d));
         assert_eq!(d.model.len(), 2);
         assert!(matches!(d.read_notes.as_slice(), [note] if note.contains("2 hatches")), "{:?}", d.read_notes);
+    }
+
+    /// A loop flagged as not closed is dropped on read, so its spline edges spend none of the
+    /// file's curve-point budget and cause no coarse-read note: the closed hatch after it is
+    /// still sampled in full.
+    #[test]
+    fn a_not_closed_loop_spends_none_of_the_read_budget() {
+        let dxf = format!("0\nSECTION\n2\nENTITIES\n{}{}0\nENDSEC\n0\nEOF\n", spline_hatch_flagged(10, 32), spline_hatch(1));
+        let d = read_budgeted(dxf.as_bytes(), 4_000_000, 1000, None, false, &ReadControl::default()).unwrap();
+        assert_eq!(d.model.len(), 2);
+        // One edge sampled in full is far more than its four control points.
+        assert!(hatch_points(&d) > 4, "{}", hatch_points(&d));
+        assert!(d.read_notes.is_empty(), "{:?}", d.read_notes);
     }
 }
 
@@ -970,5 +1050,66 @@ mod entity_list_tests {
             assert_eq!(d.model.len() + in_layouts + d.block("B").map_or(0, |b| b.entities.len()), 3, "{dxf}");
             assert!(matches!(open(Some(2)), Err(IoError::Format(m)) if m.contains("out of memory")), "{dxf}");
         }
+    }
+}
+
+#[cfg(test)]
+mod dwg_spline_tests {
+    use super::*;
+
+    /// A DXF converted from DWG holding one uniform-spacing SPLINE with these fit points, and the
+    /// converter's control points and knots for them.
+    fn dwg_spline(fit: &[Vec2], converted: &cadcraft_geom::Spline, closed: bool) -> cadcraft_geom::Spline {
+        let mut s = format!(
+            "0\nSECTION\n2\nENTITIES\n0\nSPLINE\n8\n0\n70\n{}\n71\n3\n72\n{}\n73\n{}\n74\n{}\n",
+            8 | 128 | u8::from(closed),
+            converted.knots.len(),
+            converted.control.len(),
+            fit.len()
+        );
+        for k in &converted.knots {
+            s.push_str(&format!("40\n{k}\n"));
+        }
+        for c in &converted.control {
+            s.push_str(&format!("10\n{}\n20\n{}\n30\n0\n", c.x, c.y));
+        }
+        for p in fit {
+            s.push_str(&format!("11\n{}\n21\n{}\n31\n0\n", p.x, p.y));
+        }
+        s.push_str("0\nENDSEC\n0\nEOF\n");
+        let d = read_with_origin(s.as_bytes(), true, &ReadControl::default()).unwrap();
+        let Some(EntityKind::Spline(sp)) = d.model.iter().next().map(|e| &e.kind) else { panic!("no spline") };
+        sp.clone()
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "The fit point count is bounded by MAX_INTERP_POINTS + 1, so it is exact as f64.")]
+    fn zigzag(n: usize) -> (Vec<Vec2>, cadcraft_geom::Spline) {
+        let fit: Vec<Vec2> = (0..n).map(|i| Vec2::new(i as f64, (i % 3) as f64)).collect();
+        let converted = cadcraft_geom::Spline::from_control(fit.iter().map(|p| *p + Vec2::new(0.0, 1.0)).collect(), 3);
+        (fit, converted)
+    }
+
+    /// A DWG fit spline with uniform spacing and more fit points than the fitter interpolates keeps
+    /// the converter's curve, which passes through them, rather than one that makes them its
+    /// control points, and keeps the spacing for later refits.
+    #[test]
+    fn a_dwg_spline_with_more_fit_points_than_are_interpolated_keeps_the_converted_curve() {
+        let (fit, converted) = zigzag(cadcraft_geom::MAX_INTERP_POINTS + 1);
+        for closed in [false, true] {
+            let sp = dwg_spline(&fit, &converted, closed);
+            assert_eq!(sp.control, converted.control, "closed={closed}");
+            assert_eq!(sp.knots, converted.knots, "closed={closed}");
+            assert_eq!(sp.fit_opts.knots, cadcraft_geom::KnotParam::Uniform, "closed={closed}");
+        }
+    }
+
+    /// An open fit of exactly as many points as the fitter interpolates is still rebuilt with the
+    /// spacing the file gives, not kept as the converter's curve.
+    #[test]
+    fn an_open_dwg_spline_at_the_fit_point_limit_is_rebuilt_with_its_spacing() {
+        let (fit, converted) = zigzag(cadcraft_geom::MAX_INTERP_POINTS);
+        let sp = dwg_spline(&fit, &converted, false);
+        assert_ne!(sp.control, converted.control, "rebuilt, not the converter's curve");
+        assert_eq!(sp.fit_opts.knots, cadcraft_geom::KnotParam::Uniform);
     }
 }
