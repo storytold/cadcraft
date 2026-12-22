@@ -474,6 +474,7 @@ fn read_budgeted(
     if CANCEL_AFTER_LAST_CHECK.with(std::cell::Cell::get) {
         control.cancel();
     }
+    warn_spaced_layers(&mut d);
     if rx.linetypes_cut > 0 {
         let (n, max) = (rx.linetypes_cut, craft_dxf::lin_pat::MAX_LINETYPE_ELEMENTS);
         d.read_notes.push(if n == 1 {
@@ -496,6 +497,18 @@ fn read_budgeted(
     d.reserved_handles.clear();
     remember_text_fits(&mut d);
     Ok(d)
+}
+
+/// Say which layer names have edge spaces. Such a name is kept as the file has it (trimming
+/// could merge two layers), so the reader is told before saving a DXF with it.
+pub(crate) fn warn_spaced_layers(d: &mut Drawing) {
+    let spaced = d.layers.iter().filter(|l| l.name.trim() != l.name).count();
+    if spaced > 0 {
+        let which = if spaced == 1 { "layer name starts or ends" } else { "layer names start or end" };
+        d.read_notes.push(format!(
+            "{spaced} {which} with a space, and AutoCAD can refuse to open a DXF with such a name. Rename in the Layers palette or the Rename dialog."
+        ));
+    }
 }
 
 /// Viewport ids another program left unknown (ZWCAD writes 69 = -1, read as 0). A layout whose

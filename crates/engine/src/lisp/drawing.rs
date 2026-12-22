@@ -966,6 +966,10 @@ fn entity_from_list(ctx: &Ctx<'_>, list: &Value) -> Result<ListedEntity, LispErr
         // A type the reader only carries through (an unknown or invalid name) isn't made.
         Some((_, cadcraft_doc::EntityKind::Unknown(_))) | None => Err(LispError::new(format!("bad DXF group: {kind} can't be made from this list"))),
         Some((mut common, k)) => {
+            // A layer the drawing lacks is named without edge spaces, as LAYER names one.
+            if let Ok(d) = ctx.s.doc() {
+                common.layer = d.new_layer_name(&common.layer).to_string();
+            }
             if let Some(apps) = &xdata {
                 for (app, groups) in apps {
                     // `ACAD` on a dimension holds its overrides (DSTYLE), written from the model; on

@@ -130,8 +130,9 @@ fn a_bad_dimlayer_is_refused_and_changes_nothing() {
 #[test]
 fn a_dimlayer_name_is_kept_as_typed_like_the_layer_it_names() {
     let mut s = session_with_layers();
-    // LAYER keeps " Dims " with its spaces, so DIMLAYER must name that very layer.
-    s.execute("layer.new", &json!({ "name": " Dims ", "color": 5 })).unwrap();
+    // A file can hold a layer " Dims " with its spaces (LAYER no longer makes one), so DIMLAYER
+    // must name that very layer.
+    s.doc_mut().unwrap().layers.push(cadcraft_engine::doc::Layer::new(" Dims "));
     set(&mut s, "DIMLAYER", json!(" Dims "));
     assert_eq!(s.execute("getvar", &json!({ "name": "DIMLAYER" })).unwrap()["value"], json!(" Dims "));
     let r = s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [10, 0], "at": [5, 5] })).unwrap();

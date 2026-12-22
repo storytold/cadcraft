@@ -234,6 +234,8 @@ struct Call<'a> {
     dim_style: Option<String>,
     text_style: Option<String>,
     dim_vars: DimVars,
+    /// The layer the objects move to, as [`cadcraft_doc::Drawing::new_layer_name`] names it.
+    layer: Option<String>,
     prep: Prepared,
     anno_scale: AnnoScale,
     /// The scale the call's viewports take, when it is theirs to take.
@@ -386,6 +388,11 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
         .map(|n| d.text_style(n).map(|st| st.name.clone()).ok_or_else(|| bad("properties.set", format!("text style `{n}` not found"))))
         .transpose()?;
     let dim_vars = DimVars::new(d, p)?;
+    let layer = str_param(p, "layer").map(|l| d.new_layer_name(l).to_string());
+    // A blank name is only good for a layer a file already holds.
+    if layer.as_deref().is_some_and(|l| l.trim().is_empty() && d.layer(l).is_none()) {
+        return Err(bad("properties.set", "invalid layer name"));
+    }
     // xdata is checked before anything changes (`ensure_layer` below adds a layer the drawing
     // keeps even when the command then fails): no object may end up with more xdata than a
     // file holds for one.
@@ -490,6 +497,7 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
         dim_style,
         text_style,
         dim_vars,
+        layer,
         prep,
         anno_scale,
         viewport_scale,
@@ -497,7 +505,7 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     // A failed call changes nothing (a command's error doesn't undo what it did), so the drawing
     // is taken for writing, and the layer made, only after every check.
     let d = s.doc_mut()?;
-    if let Some(l) = str_param(p, "layer") {
+    if let Some(l) = &c.layer {
         d.ensure_layer(l);
     }
     let mut used = Used::new();
@@ -671,8 +679,8 @@ fn common<'c>(e: &mut Entity, c: &'c Call<'_>, used: &mut Used<'c>) {
         }
         used.insert("annotative");
     }
-    if let Some(l) = str_param(p, "layer") {
-        e.common.layer = l.to_string();
+    if let Some(l) = &c.layer {
+        e.common.layer = l.clone();
         used.insert("layer");
     }
     if let Some(color) = c.color {

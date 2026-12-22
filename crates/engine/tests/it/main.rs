@@ -123,6 +123,7 @@ mod layer_cmdline;
 mod layer_match_prompts;
 mod layer_merge_delete;
 mod layer_name_control_chars;
+mod layer_name_edge_spaces;
 mod layer_state_cmdline;
 mod layoff_repeat;
 mod layout_extents_sheet_viewport;
