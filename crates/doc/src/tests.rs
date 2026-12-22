@@ -800,6 +800,7 @@ fn rotating_a_gradient_hatch_turns_its_gradient() {
         origin: Vec2::ZERO,
         background: None,
         pattern_lines: vec![],
+        pixel_size: None,
     });
     k.transform(&Mat3::rotate(std::f64::consts::FRAC_PI_2));
     let EntityKind::Hatch(h) = k else { panic!("a hatch") };
@@ -832,6 +833,7 @@ fn mirroring_a_gradient_hatch_reflects_its_angles() {
             origin: Vec2::ZERO,
             background: None,
             pattern_lines: vec![],
+            pixel_size: None,
         })
     };
     let quarter = std::f64::consts::FRAC_PI_4;
@@ -873,6 +875,7 @@ fn mirroring_a_file_defined_hatch_pattern_reflects_its_line_families() {
         origin: Vec2::new(2.0, 3.0),
         background: None,
         pattern_lines: vec![crate::library::PatternLine { angle: 45.0, origin: (1.0, 2.0), delta: (3.0, 4.0), dashes: vec![] }],
+        pixel_size: None,
     };
 
     // Across any mirror line, through any point: the family drawn after the mirror is the mirror
@@ -947,9 +950,102 @@ fn new_handles_in_the_reserved_band_skip_every_held_handle_and_wrap() {
     assert_eq!(d.next_handle(), Handle(HANDLE_LIMIT + 1), "a held handle was offered");
     assert_eq!(d.new_handle(), Handle(HANDLE_LIMIT + 1));
     assert_eq!(d.handseed, HANDLE_LIMIT + 2);
-    // Handle 0 means "no handle" in a file; a seed there moves on.
+    // The wrap starts the next pass: the next handle follows the seed, and it counts as given
+    // out.
+    let next = d.new_handle();
+    assert_eq!(next, Handle(HANDLE_LIMIT + 2));
+    assert!(d.passed_over.is_empty() && d.gave_out(next), "{:?}", d.passed_over);
+    // Handle 0 means "no handle" in a file; a seed there moves on. (A fresh drawing: this one's
+    // handle floor already stands at the top of the band.)
+    let mut d = Drawing::new_metric();
     d.handseed = 0;
     assert_eq!(d.new_handle(), Handle(1));
+}
+
+/// The top handle is given out once: the seed after it goes on at the band's start in the next
+/// pass, so the next handle is not the top one again.
+#[test]
+fn the_top_handle_is_given_out_once() {
+    let mut d = Drawing::new_metric();
+    d.handseed = u64::MAX - 1;
+    let hs = [d.new_handle(), d.new_handle(), d.new_handle()];
+    assert_eq!(hs, [Handle(u64::MAX - 1), Handle(u64::MAX), Handle(HANDLE_LIMIT)]);
+}
+
+/// An undo step from before the wrap (#4010): the copy with the seed at the top does not give the
+/// top handle out again once a later copy took it and went on at the band's start.
+#[test]
+fn an_older_copy_at_the_top_gives_out_no_handle_a_later_one_did_past_the_wrap() {
+    let mut d = Drawing::new_metric();
+    d.handseed = u64::MAX;
+    let before = d.clone();
+    let top = d.new_handle();
+    assert_eq!(top, Handle(u64::MAX));
+    d.model.push(Entity::new(top, line((0.0, 0.0), (1.0, 0.0))));
+    let band = d.new_handle();
+    assert_eq!(band, Handle(HANDLE_LIMIT));
+    let mut older = before.clone();
+    assert_eq!(older.next_handle(), Handle(HANDLE_LIMIT + 1), "HANDSEED offers a handle given out");
+    let next = older.new_handle();
+    assert_eq!(next, Handle(HANDLE_LIMIT + 1));
+    assert!(older.gave_out(next) && !older.gave_out(top) && !older.gave_out(band), "{:?}", older.passed_over);
+    // Another copy from before the wrap goes on after that one.
+    assert_eq!(before.clone().new_handle(), Handle(HANDLE_LIMIT + 2));
+}
+
+/// The same inside the reserved band: a file whose `$HANDSEED` is [`HANDLE_LIMIT`], a line, an
+/// undo, another line. The second line does not take the first one's handle (#4010).
+#[test]
+fn an_older_copy_in_the_reserved_band_gives_out_no_handle_a_later_one_did() {
+    let mut d = Drawing::new_metric();
+    d.handseed = HANDLE_LIMIT;
+    let before = d.clone();
+    let first = d.new_handle();
+    d.model.push(Entity::new(first, line((0.0, 0.0), (1.0, 0.0))));
+    let mut older = before.clone();
+    let second = older.new_handle();
+    assert_ne!(second, first);
+    assert!(older.gave_out(second) && !older.gave_out(first));
+}
+
+/// An older copy of a drawing (an undo step) gives out no handle a later copy gave out, and knows
+/// it did not give those out itself (#4010).
+#[test]
+fn an_older_copy_gives_out_no_handle_a_later_one_did() {
+    let mut d = Drawing::new_imperial();
+    let before = d.clone();
+    let taken = d.new_handle();
+    assert!(d.gave_out(taken));
+    let mut older = before.clone();
+    let next = older.new_handle();
+    assert!(next > taken);
+    assert!(!older.gave_out(taken), "the older copy never had {taken:?}");
+    assert!(older.gave_out(next));
+    // The floor is history, not content: a copy that went on still equals one that did not.
+    let (mut a, b) = (before.clone(), before.clone());
+    a.new_handle();
+    a.handseed = b.handseed;
+    a.passed_over.clone_from(&b.passed_over);
+    assert_eq!(a, b);
+}
+
+/// A detached copy is a drawing of its own: handles given out in either leave the other's next
+/// handle as it was.
+#[test]
+fn a_detached_copy_keeps_its_own_floor() {
+    let mut d = Drawing::new_imperial();
+    d.new_handle();
+    let mut copy = d.clone();
+    copy.detach_floor();
+    let next = copy.next_handle();
+    for _ in 0..3 {
+        d.new_handle();
+    }
+    assert_eq!(copy.next_handle(), next);
+    copy.new_handle();
+    let mine = d.next_handle();
+    copy.new_handle();
+    assert_eq!(d.next_handle(), mine);
 }
 
 /// Several spellings of one DIM field apply once, the last in the map's order, and none is rejected.
