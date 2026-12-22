@@ -336,6 +336,253 @@ fn mixed_points(d: &cadcraft_doc::Drawing) -> TestResult<Vec<f64>> {
     Ok(a.body.iter().filter(|t| matches!(t.code, 10 | 20)).map(|t| t.value.parse()).collect::<Result<_, _>>()?)
 }
 
+// Vary only the last DIMASSOC in mixed(), leaving the separate block
+// dimension intact. Group 1 starts a point, including the last-point ref.
+fn edit_picks(src: &str, edit: impl Fn(usize, &mut Vec<craft_dxf::Tag>)) -> TestResult<String> {
+    let mut tags = craft_dxf::parse(src.as_bytes())?;
+    let start = tags.iter().rposition(|t| t.code == 100 && t.str() == "AcDbDimAssoc").ok_or("missing body")? + 2;
+    let mut rest = tags.split_off(start);
+    let end = rest.split_off(rest.iter().position(|t| t.code == 0).ok_or("missing end")?);
+    for (index, part) in rest.split(|t| t.code == 1).enumerate() {
+        if index > 0 {
+            tags.push(craft_dxf::Tag::s(1, "AcDbOsnapPointRef"));
+        }
+        let mut part = part.to_vec();
+        edit(index, &mut part);
+        tags.extend(part);
+    }
+    tags.extend(end);
+    Ok(craft_dxf::write_ascii_as(&tags, true))
+}
+
+// Compare the complete standard record, before xdata or CADCraft's reader
+// can reconstruct any lost values. Empty xref strings can be absent in DWG.
+fn point_record(bytes: &[u8]) -> TestResult<Vec<(i32, String)>> {
+    let tags = craft_dxf::parse(bytes)?;
+    for (kind, record) in craft_dxf::records(&tags) {
+        if kind != "DIMASSOC" {
+            continue;
+        }
+        let mut body = record.iter().skip_while(|t| t.str() != "AcDbDimAssoc").skip(1);
+        if body.next().is_some_and(|t| t.code == 330 && t.str() == "51") {
+            return Ok(body.filter(|t| !matches!(t.code, 301 | 302) || !t.str().is_empty()).map(|t| (t.code, t.str())).collect());
+        }
+    }
+    Err("missing DIMASSOC for 51".into())
+}
+
+fn output_record(s: &Session, path: &str) -> TestResult<Vec<(i32, String)>> {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let bytes = cadcraft_io::write(s.doc()?, path)?;
+    if path.ends_with(".dwg") {
+        let (decoded, _) = craft_dwg::decode(&bytes, craft_dwg::Limits::DEFAULT)?;
+        point_record(&decoded)
+    } else {
+        point_record(&bytes)
+    }
+}
+
+fn check_points(input: &str, expected: &str) -> TestResult {
+    let s = from_input(input)?;
+    let expected = point_record(expected.as_bytes())?;
+    for path in OUTPUTS {
+        assert_eq!(dimassoc_warning(s.doc()?, path), None);
+        assert_eq!(output_record(&s, path)?, expected, "{path}");
+    }
+    Ok(())
+}
+
+#[test]
+fn complete_and_reordered_points_keep_every_value() -> TestResult {
+    let complete = fixture::mixed().replace("40\n0.0\n10\n0\n20\n20\n30\n0", "40\n0.25\n10\n0\n20\n20\n30\n3");
+    check_points(&complete, &complete)?;
+    let shuffled = edit_picks(&complete, |_, part| part.reverse())?;
+    check_points(&shuffled, &complete)
+}
+
+#[test]
+fn optional_groups_cannot_consume_the_next_point() -> TestResult {
+    let mut failures = Vec::new();
+    for code in [70, 71, 73, 91, 40, 30, 75] {
+        for all in [false, true] {
+            if all && matches!(code, 70 | 71) {
+                continue;
+            }
+            // Missing 40 defaults to zero even when later picks originally
+            // had a nonzero parameter. A 75 of 1 must stay on the first pick.
+            let expected = edit_picks(&fixture::mixed(), |i, part| {
+                if code == 40 && (all || i == 1) {
+                    for t in part.iter_mut().filter(|t| t.code == 40) {
+                        *t = craft_dxf::Tag::f(40, 0.);
+                    }
+                }
+            })?;
+            let input = edit_picks(&expected, |i, part| {
+                if all || i <= 1 || (code == 75 && i == 2) {
+                    part.retain(|t| t.code != code || (code == 75 && t.i64() == 1));
+                }
+            })?;
+            let s = from_input(&input)?;
+            check_notice(&s, false)?;
+            let want = point_record(expected.as_bytes())?;
+            for path in OUTPUTS {
+                match output_record(&s, path) {
+                    Ok(body) if body == want => {}
+                    other => failures.push(format!("{path} missing {code} all={all}: {other:?}")),
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+    Ok(())
+}
+
+#[test]
+fn intersection_defaults_stay_with_the_secondary_path() -> TestResult {
+    let complete = fixture::mixed().replace("72\n8\n331\n50", "72\n6\n331\n50").replace("30\n0\n75\n1\n", "30\n0\n332\n52\n74\n0\n92\n0\n75\n1\n");
+    for omitted in [vec![74], vec![92], vec![74, 92]] {
+        let input = edit_picks(&complete, |i, part| {
+            if i == 1 {
+                part.retain(|t| !omitted.contains(&t.code))
+            }
+        })?;
+        check_points(&input, &complete)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn only_blank_endpoints_can_supply_missing_coordinates() -> TestResult {
+    for code in [10, 20] {
+        for snap in [1, 13] {
+            let complete = blank_ends().replace("72\n1\n331\n52", &format!("72\n{snap}\n331\n52"));
+            let input = edit_picks(&complete, |i, part| {
+                if i > 1 {
+                    part.retain(|t| t.code != code)
+                }
+            })?;
+            check_points(&input, &complete)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn incomplete_positions_drop_the_record_and_warn() -> TestResult {
+    for code in [10, 20] {
+        let input = edit_picks(&fixture::mixed(), |i, part| {
+            if i == 1 {
+                part.retain(|t| t.code != code)
+            }
+        })?;
+        let s = from_input(&input)?;
+        for path in OUTPUTS {
+            assert!(dimassoc_warning(s.doc()?, path).is_some_and(|note| note.contains("Lost imported links on 1 dimension(s) (DIMASSOC)")));
+            // The supported p14 fallback survives without the damaged pair.
+            let body = output_record(&s, path)?;
+            assert_eq!(body.iter().filter(|(code, _)| *code == 331).map(|(_, h)| h.as_str()).collect::<Vec<_>>(), ["52"]);
+            assert!(body.iter().any(|(code, value)| *code == 90 && value == "2"));
+        }
+    }
+    Ok(())
+}
+
+// Replace line 52 in the synthetic mixed fixture. Edge 4 closes the
+// polyline, so its end is vertex 0, shared by p14 and the last point.
+fn closed_polyline(input: &str, numbered: bool, at_zero: bool) -> String {
+    let (x, y) = if at_zero { (0, 0) } else { (10, 20) };
+    let poly = format!(
+        "0\nLWPOLYLINE\n5\n52\n330\n1F\n100\nAcDbEntity\n8\n0\n100\nAcDbPolyline\n90\n4\n70\n1\n10\n{x}\n20\n{y}\n10\n10\n20\n30\n10\n-5\n20\n30\n10\n-5\n20\n20\n"
+    );
+    let edge = if numbered { "331\n52\n73\n2\n91\n4\n" } else { "331\n52\n73\n0\n" };
+    input
+        .replace(&fixture::line("52", "1F", 20.), &poly)
+        .replace("331\n52\n73\n0\n91\n0\n", edge)
+        .replace("14\n10\n24\n20\n", &format!("14\n{x}\n24\n{y}\n"))
+}
+
+fn check_closing_vertex(d: &cadcraft_doc::Drawing, x: f64, y: f64) -> TestResult {
+    let dm = dimension(d, Handle(0x51))?;
+    assert_eq!((dm.p14.x, dm.p14.y), (x, y));
+    assert_eq!(dm.assoc, [cadcraft_doc::DimAssoc { point: "p14".into(), handle: Handle(0x52), snap: cadcraft_doc::AssocSnap::Vertex { index: 0 } }]);
+    let Some(cadcraft_doc::EntityKind::LwPolyline(poly)) = d.entity(Handle(0x52)).map(|e| &e.kind) else { return Err("missing polyline".into()) };
+    assert!(poly.closed);
+    assert_eq!(poly.vertices[0].p, dm.p14.xy());
+    let a = d.foreign.dimassocs.get(&Handle(0x51)).and_then(Option::as_ref).ok_or("lost record")?;
+    assert_eq!(a.body.iter().filter(|t| t.code == 91 && t.value.trim() == "4").count(), 2);
+    Ok(())
+}
+
+#[test]
+fn closed_polyline_vertex_follows_its_numbered_edge() -> TestResult {
+    for input in variants() {
+        let src = closed_polyline(&input, true, false);
+        let mut s = from_input(&src)?;
+        let saved = mixed_points(s.doc()?)?;
+        s.execute("grip.move", &json!({"handle":"52","index":6,"to":[-8,22]}))?;
+        check_notice(&s, false)?;
+        for path in OUTPUTS {
+            let back = round_trip(&s, path)?;
+            check_closing_vertex(&back, 10., 20.)?;
+            let Some(cadcraft_doc::EntityKind::LwPolyline(poly)) = back.entity(Handle(0x52)).map(|e| &e.kind) else {
+                return Err("missing polyline".into());
+            };
+            assert_eq!((poly.vertices[3].p.x, poly.vertices[3].p.y), (-8., 22.));
+            assert_eq!(mixed_points(&back)?, saved);
+        }
+        s.execute("grip.move", &json!({"handle":"52","index":0,"to":[15,20]}))?;
+        check_notice(&s, false)?;
+        for path in OUTPUTS {
+            let back = round_trip(&s, path)?;
+            check_closing_vertex(&back, 15., 20.)?;
+            assert_eq!(mixed_points(&back)?, [0., 20., 15., 20., 15., 20.]);
+        }
+        // Start from the original so the blank variant is still blank.
+        let mut group = from_input(&src)?;
+        group.execute("move", &json!({"handles":["50","51","52"],"delta":[7,9]}))?;
+        check_notice(&group, false)?;
+        for path in OUTPUTS {
+            let back = without_xdata(&group, path)?;
+            check_closing_vertex(&back, 17., 29.)?;
+            let endpoints = if input == blank_ends() { [0.; 4] } else { [17., 29., 17., 29.] };
+            assert_eq!(mixed_points(&back)?[2..], endpoints);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn blank_polyline_endpoint_without_an_edge_keeps_only_the_record() -> TestResult {
+    let mut missing = Vec::new();
+    for at_zero in [false, true] {
+        let check = |d: &cadcraft_doc::Drawing| -> TestResult {
+            let dm = dimension(d, Handle(0x51))?;
+            assert!(dm.assoc.is_empty());
+            assert_eq!((dm.p14.x, dm.p14.y), if at_zero { (0., 0.) } else { (10., 20.) });
+            assert_eq!(mixed_points(d)?, [0., 20., 0., 0., 0., 0.]);
+            let a = d.foreign.dimassocs.get(&Handle(0x51)).and_then(Option::as_ref).ok_or("lost record")?;
+            assert_eq!(a.paths.iter().map(|p| p.handles.as_slice()).collect::<Vec<_>>(), [[Handle(0x50)], [Handle(0x52)], [Handle(0x52)]]);
+            assert!(!a.body.iter().any(|t| t.code == 91 && t.value.trim() != "0"));
+            Ok(())
+        };
+        let absent = closed_polyline(&blank_ends(), false, at_zero);
+        let zero = absent.replace("331\n52\n73\n0\n40", "331\n52\n73\n0\n91\n0\n40");
+        for (marker, src) in [("zero", zero), ("absent", absent)] {
+            let s = from_input(&src)?;
+            check_notice(&s, false)?;
+            check(s.doc()?)?;
+            for path in OUTPUTS {
+                let back = round_trip(&s, path)?;
+                if let Err(err) = check(&back) {
+                    missing.push(format!("{path}, group 91 {marker}, vertex at zero {at_zero}: {err}"));
+                }
+            }
+        }
+    }
+    assert!(missing.is_empty(), "{missing:?}");
+    Ok(())
+}
+
 #[test]
 fn moved_perpendicular_warns_without_losing_the_pick() -> TestResult {
     for input in variants() {
