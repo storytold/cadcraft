@@ -30,6 +30,7 @@ pub(crate) fn transform_entities_quiet(s: &mut Session, hs: &[Handle], m: &Mat3,
 /// command: discovering partners scans every entity, so a copy loop must not
 /// pay it per copy.
 pub(crate) fn transform_entities_paired(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool, pairs: &[(Handle, Handle)]) -> Result<Vec<Handle>> {
+    crate::image_lock::refuse_moved(s, hs, copy)?;
     refuse_ole_frames(s, hs, m, copy)?;
     edit_entities(s, hs, copy, pairs, |e| {
         e.kind.transform(m);
@@ -42,6 +43,7 @@ pub(crate) fn transform_entities_paired(s: &mut Session, hs: &[Handle], m: &Mat3
 /// boundary whole must not drag its unselected viewport along. (Grip edits go
 /// through the coupled paths, like MOVE.)
 pub(crate) fn transform_entities_uncoupled(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
+    crate::image_lock::refuse_moved(s, hs, copy)?;
     refuse_ole_frames(s, hs, m, copy)?;
     edit_entities(s, hs, copy, &[], |e| {
         e.kind.transform(m);

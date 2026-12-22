@@ -266,6 +266,7 @@ fn direct_placement_edits_refuse_and_preserve_the_drawing_and_history() {
     refused(&mut s, "mirror", json!({ "handles": [hx], "p1": [0, 0], "p2": [0, 10], "erase": true }));
     refused(&mut s, "grip.stretch", json!({ "handle": hx, "index": 0, "to": [5, 5] }));
     refused(&mut s, "stretch", json!({ "window": [[-10, -10], [20, 10]], "delta": [5, 0] }));
+    refused(&mut s, "stretch", json!({ "fence": [[-1, 2], [9, 2]], "delta": [5, 0] }));
     refused(&mut s, "chspace", json!({ "handles": [hx], "to": "Layout1" }));
     // An explicit unlock then makes the same edit work, and locking again protects the new place.
     set_lock(&mut s, h, false);
