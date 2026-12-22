@@ -36,7 +36,8 @@ An object shows when both allow it. "Plumbing off" means no plumbing, whichever 
 Any other storey can lie beneath the current one as a **blueprint**: drawn in one colour (a light beige
 unless you choose another), under everything on the current storey. You can **snap** to it, and
 nothing else: it is never selected, picked or changed, by a command, a grip or a script. The
-ghost follows the layer switches too. It is not plotted and not shown through layout viewports.
+ghost follows the layer switches too. It is not plotted, not in an exported PDF, SVG or PNG, and not
+shown through layout viewports.
 Which storey is the blueprint lasts for the session; it is not saved.
 
 ## Working with storeys
@@ -56,7 +57,9 @@ storeys above it count 1, 2, 3, those below -1, -2. A name is yours ("Floor 2", 
 - **Settings…** opens the settings (Options ▸ Blueprints), with the blueprint colours for a dark
   and a light drawing area.
 
-Wherever a storey is asked for by name, its number works too (`STOREY` then `-1`).
+Wherever a storey to go to, show, copy or move to is asked for by name, its number works too
+(`STOREY` then `-1`). Renaming, reordering and deleting take the name only, so a mistyped name never
+hits a storey it happens to number.
 
 ### Start setup
 
@@ -89,13 +92,13 @@ drew stays on the storey it was drawn on.
 | `storey.new {name, below?, current?}` | A new storey above (or below) the current one. **The first storey takes everything drawn so far.** |
 | `storey.current {name}`, `storey.up`, `storey.down` | Go to a storey (by name or number; the selection is cleared) |
 | `storey.home {name}` | The start storey: number 0, the drawing opens on it |
-| `storey.template {names?, start?}` | Storeys for a drawing without them (default: the setup new drawings get, else Neutral), everything on the start storey |
-| `storey.ghost {name \| null, color?: "#rrggbb"}` | The blueprint and its colour |
+| `storey.template {names?, start?}` | Storeys for a drawing without them (default: the setup new drawings get, else Neutral), everything on the start storey (the first name unless `start` says another) |
+| `storey.ghost {name \| null, color?: "#rrggbb" \| null}` | The blueprint, and a colour for it in this drawing (null: the one in the settings again) |
 | `storey.ghost.toggle`, `storey.ghost.up`, `storey.ghost.down` | Blueprint off and on again (the last one, else the storey below); the next storey up or down as the blueprint |
 | `storey.rename {name, newName}`, `storey.order {name, index}` | Rename, reorder (index 0 is the bottom) |
 | `storey.delete {name}` | Delete an empty storey; deleting the last one turns storeys off |
 | `STOREYCOPY {handles?, to: name \| [names]}` | Copy objects to other storeys, in place |
-| `STOREYMOVE {handles?, to}` | Move objects to another storey |
+| `STOREYMOVE {handles?, to}` | Move objects to another storey; objects on locked layers stay |
 | `storey.import {file, name?, ghost?}` | Another office's plan (DXF/DWG) as a new storey at its own coordinates, with its own layers, shown as the ghost. In a drawing without storeys, what is drawn becomes the start storey "Drawing", the plan the one beneath it |
 
 Undo takes back edits, never the storey you are looking at.
@@ -124,7 +127,11 @@ DWG. Other programs keep them and show every storey at once; objects they add ha
 join the current storey when the drawing is opened in CADCraft again.
 
 `storey.import` brings the plan's blocks along; a block whose name the drawing already uses comes
-under a name of its own (`DOOR$IMPORT1`), so the other office's DOOR and yours stay apart.
+under a name of its own (`DOOR$IMPORT1`), so the other office's DOOR and yours stay apart. The plan's
+images and xrefs are loaded from beside the plan's file; what is missing is reported.
+
+An xref edited in place (REFEDIT) keeps its own storeys: REFCLOSE leaves the file's objects on the
+storeys they had there. While a reference is edited, `storey.import` and STOREYCOPY are refused.
 
 ## Not yet
 

@@ -1159,3 +1159,106 @@ fn a_storey_replaces_every_group_a_file_left() {
     let kept: Vec<_> = common.xdata.iter().map(|t| (t.code, t.value.as_str())).collect();
     assert_eq!(kept, [(1001, "ACME"), (1070, "1"), (1001, "CADCRAFT_STOREY"), (1071, "3")]);
 }
+
+#[test]
+fn a_storey_named_like_a_keyword_is_reached_by_its_name() {
+    let mut s = Session::new();
+    for name in ["G", "D", "O"] {
+        s.execute("storey.new", &json!({ "name": name })).unwrap();
+    }
+    let current = |s: &Session| s.doc().unwrap().storeys.current_storey().map(|x| x.name.clone()).unwrap_or_default();
+    s.cmdline("storey").unwrap();
+    s.cmdline("d").unwrap();
+    assert_eq!(current(&s), "D", "the storey, not Delete");
+    s.cmdline("G").unwrap();
+    assert_eq!(current(&s), "G");
+    // The underscore still asks for the option; at its prompt O is the storey, not Off.
+    s.cmdline("_g").unwrap();
+    s.cmdline("o").unwrap();
+    assert_eq!(s.doc().unwrap().ghost_storey, Some(id_of(&s, "O")));
+    s.cmdline("ghost").unwrap();
+    s.cmdline("off").unwrap();
+    assert_eq!(s.doc().unwrap().ghost_storey, None);
+    assert_eq!(s.doc().unwrap().storeys.list.len(), 3);
+}
+
+#[test]
+fn a_setup_with_an_unknown_start_is_refused_and_without_one_starts_on_top() {
+    let mut s = Session::new();
+    line(&mut s, [0.0, 0.0], [1.0, 0.0]);
+    let e = s.execute("storey.template", &json!({ "names": ["OG", "EG", "UG"], "start": "E.G." })).unwrap_err().to_string();
+    assert!(e.contains("E.G."), "{e}");
+    assert!(!s.doc().unwrap().storeys.active());
+    s.execute("storey.template", &json!({ "names": ["OG", "EG", "UG"] })).unwrap();
+    assert_eq!(s.doc().unwrap().storeys.current, id_of(&s, "OG"));
+}
+
+#[test]
+fn storeymove_leaves_objects_on_locked_layers() {
+    let (mut s, _, og) = building();
+    s.execute("layer.new", &json!({ "name": "Axes", "current": true })).unwrap();
+    let axis = line(&mut s, [0.0, 7.0], [10.0, 7.0]);
+    s.execute("layer.set", &json!({ "name": "Axes", "locked": true })).unwrap();
+    let r = s.execute("storeymove", &json!({ "handles": [og.hex(), axis.hex()], "to": "EG" })).unwrap();
+    assert_eq!((r["moved"].as_u64(), r["locked"].as_u64()), (Some(1), Some(1)), "{r}");
+    assert_eq!(storey_of(&s, og), Some(id_of(&s, "EG")));
+    assert_eq!(storey_of(&s, axis), Some(id_of(&s, "OG1")));
+    assert!(s.execute("storeymove", &json!({ "handles": [axis.hex()], "to": "EG" })).is_err());
+}
+
+#[test]
+fn storeycopy_copies_groups_as_groups() {
+    let (mut s, _, og) = building();
+    let other = line(&mut s, [0.0, 7.0], [10.0, 7.0]);
+    s.execute("group", &json!({ "name": "Stair", "handles": [og.hex(), other.hex()] })).unwrap();
+    let r = s.execute("storeycopy", &json!({ "handles": [og.hex(), other.hex()], "to": "EG" })).unwrap();
+    let copies: Vec<Handle> = r["handles"].as_array().unwrap().iter().map(|v| Handle::parse_hex(v.as_str().unwrap()).unwrap()).collect();
+    let d = s.doc().unwrap();
+    assert_eq!(d.groups.len(), 2);
+    assert!(d.groups.iter().any(|g| g.members == copies), "{:?}", d.groups);
+}
+
+#[test]
+fn arc_continue_starts_from_the_current_storey() {
+    let (mut s, _, _) = building();
+    s.execute("storey.down", &json!({})).unwrap();
+    let (end, _) = super::super::curves::last_curve_end(&s).unwrap();
+    assert!(end.near(Vec2::new(10.0, 0.0), 1e-9), "the wall on EG, not the later line on OG1: {end:?}");
+}
+
+#[test]
+fn a_new_storey_leaves_the_blueprint_of_the_old_one_remembered() {
+    let (mut s, _, _) = building();
+    s.execute("storey.ghost", &json!({ "name": "EG" })).unwrap();
+    s.execute("storey.new", &json!({ "name": "OG2" })).unwrap();
+    s.execute("storey.ghost", &json!({ "name": "OG1" })).unwrap();
+    s.execute("storey.current", &json!({ "name": "OG1" })).unwrap();
+    assert_eq!(s.doc().unwrap().ghost_storey, Some(id_of(&s, "EG")));
+}
+
+#[test]
+fn nothing_goes_to_another_storey_while_a_reference_is_edited() {
+    let (mut s, _, og) = building();
+    s.execute("block", &json!({ "name": "Door", "base": [0, 0], "handles": [og.hex()], "keep": "delete" })).unwrap();
+    let ins = h(&s.execute("insert", &json!({ "name": "Door", "at": [5, 5] })).unwrap());
+    s.execute("refedit", &json!({ "handle": ins.hex() })).unwrap();
+    let work = s.selection();
+    let before = dump(&s);
+    let e = s.execute("storeycopy", &json!({ "handles": [work[0].hex()], "to": "EG" })).unwrap_err().to_string();
+    assert!(e.contains("REFCLOSE"), "{e}");
+    let e = s.execute("storey.import", &json!({ "file": "/no/such/plan.dxf" })).unwrap_err().to_string();
+    assert!(e.contains("REFCLOSE"), "{e}");
+    assert_eq!(dump(&s), before);
+}
+
+#[test]
+fn undo_keeps_a_blueprint_colour_chosen_for_the_drawing() {
+    let (mut s, _, _) = building();
+    s.execute("storey.ghost", &json!({ "name": "EG", "color": "#ff0000" })).unwrap();
+    s.undo().unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!((d.ghost_color, d.ghost_color_chosen), (cadcraft_color::Rgb(255, 0, 0), true));
+    s.execute("storey.ghost", &json!({ "color": null })).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!((d.ghost_color, d.ghost_color_chosen), (cadcraft_doc::DEFAULT_GHOST_COLOR, false));
+}

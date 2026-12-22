@@ -417,9 +417,10 @@ fn keypad_types_point(app: &CadApp) -> bool {
 }
 
 /// Handle keyboard input destined for the command line (with nothing or the drawing focused).
-/// While Tools ▸ Shortcuts records a key, every key is the recorder's, drawn later in the pass.
+/// While Tools ▸ Shortcuts records a key, every key is the recorder's, drawn later in the pass; a
+/// storey chooser takes the keys the same way.
 pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
-    if crate::framework::widget_has_keyboard(ctx) || crate::keys::recording(ctx) {
+    if crate::framework::widget_has_keyboard(ctx) || crate::keys::recording(ctx) || crate::storeys::choosing(app) {
         app.cmd.preedit.clear();
         app.cmd.ime_on = false;
         return;
@@ -593,6 +594,7 @@ pub(crate) fn esc_owned(app: &CadApp, ctx: &egui::Context) -> bool {
         || crate::framework::widget_has_keyboard(ctx)
         || crate::keys::recording(ctx)
         || app.ui.dialog.as_deref().is_some_and(|d| DIALOGS_TAKING_ESC.contains(&d))
+        || crate::storeys::choosing(app)
 }
 
 /// Whether an Esc may reach the drawings being opened in the background (#3830): not one that

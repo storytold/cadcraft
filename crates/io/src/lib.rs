@@ -331,7 +331,8 @@ pub fn png_framed(d: &Drawing, space: &Space, width: u32, height: u32, window: O
 /// [`png_framed`], also returning the dashed runs it drew continuous because of a dash limit
 /// ([`cadcraft_render::DisplayList::undashed`]).
 pub fn png_framed_noted(d: &Drawing, space: &Space, width: u32, height: u32, window: Option<Bounds2>) -> Result<(Vec<u8>, usize)> {
-    let list = cadcraft_render::build(d, space, &cadcraft_render::Options { transparency: true, ..cadcraft_render::Options::default() });
+    let d = d.without_ghost();
+    let list = cadcraft_render::build(&d, space, &cadcraft_render::Options { transparency: true, ..cadcraft_render::Options::default() });
     let view = png_view(&list.bounds, width, height, window);
     let png = cadcraft_render::raster::render_png(&list, &view, &cadcraft_render::raster::RasterOptions::default())
         .ok_or_else(|| IoError::Format("render failed".into()))?;

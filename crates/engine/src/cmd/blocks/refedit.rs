@@ -790,6 +790,10 @@ fn put_edit(nd: &Drawing, r: &RefEdit, x: &XrefSource, src: &mut Drawing) -> Res
         None => Some(&src.model),
         Some(n) => src.block(n).map(|b| &b.entities),
     };
+    // The file's storeys are its own: its objects stay on theirs, whatever storey of the host the
+    // working copies were on, and new ones have none (they join the storey the file is saved on).
+    let storeys: HashMap<Handle, u32> =
+        replaced.map(|st| st.iter().filter_map(|e| Some((e.handle, e.common.storey()?))).collect()).unwrap_or_default();
     let associative: HashSet<Handle> = replaced
         .map(|st| st.iter().filter(|e| matches!(&e.kind, EntityKind::Dimension(dm) if !dm.assoc.is_empty())).map(|e| e.handle).collect())
         .unwrap_or_default();
@@ -798,6 +802,7 @@ fn put_edit(nd: &Drawing, r: &RefEdit, x: &XrefSource, src: &mut Drawing) -> Res
         let mut e = (**e).clone();
         let source = map.get(&e.handle).copied();
         e.handle = source.unwrap_or_else(|| src.new_handle());
+        e.common.set_storey(source.and_then(|h| storeys.get(&h).copied()));
         rename_into_source(&mut e, &prefix, &mut wanted);
         let host_assoc = match &mut e.kind {
             EntityKind::Dimension(dm) if !dm.assoc.is_empty() => {

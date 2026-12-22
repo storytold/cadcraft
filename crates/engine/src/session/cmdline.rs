@@ -151,6 +151,8 @@ impl Session {
                 .or_else(|| self.doc().ok().and_then(|d| cmd::hatch::turkish_pattern_named(d, tt)))
         } else if prompt.takes_block {
             self.layout_block_name(tt)
+        } else if prompt.takes_storey {
+            self.doc().ok().and_then(|d| d.storeys.by_name(tt)).map(|x| x.name.clone())
         } else {
             None
         };

@@ -993,10 +993,7 @@ pub(crate) fn on_frozen_layer(frozen: &[String], e: &Entity) -> bool {
 /// So are the objects of storeys other than the current one.
 pub(crate) fn last_in(d: &Drawing, store: &cadcraft_doc::EntityStore, space: &Space, frozen: &[String]) -> Option<Handle> {
     let current = |e: &Entity| d.storey_view(e) == cadcraft_doc::StoreyView::Current;
-    store
-        .iter_rev()
-        .find(|e| !kept_as_read(&e.kind) && !is_sheet_viewport(space, e) && !on_frozen_layer(frozen, e) && current(e))
-        .map(|e| e.handle)
+    store.iter_rev().find(|e| !kept_as_read(&e.kind) && !is_sheet_viewport(space, e) && !on_frozen_layer(frozen, e) && current(e)).map(|e| e.handle)
 }
 
 /// Whether a selection can take `e`: the drawing shows it ([`Drawing::is_visible`]), it is not

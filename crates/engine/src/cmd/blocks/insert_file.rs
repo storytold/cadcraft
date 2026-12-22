@@ -103,13 +103,23 @@ fn read_file(_path: &str) -> Result<Vec<u8>> {
     Err(bad("insert", "paths are not available on the web"))
 }
 
-/// STOREY.IMPORT: block `name` from the drawing file at `path`, like a file INSERT, except that
-/// every block of the file whose name this drawing already uses comes along under a name of its
-/// own (`DOOR$IMPORT1`): another office's DOOR neither replaces this drawing's nor is drawn with it.
-pub(crate) fn define_foreign(s: &mut Session, path: &str, name: &str) -> Result<String> {
+/// STOREY.IMPORT: a block from the drawing file at `path`, like a file INSERT, except that every
+/// block of the file whose name this drawing already uses comes along under a name of its own
+/// (`DOOR$IMPORT1`): another office's DOOR neither replaces this drawing's nor is drawn with it.
+/// Its images and xrefs are looked for beside the file, not beside this drawing. Returns the
+/// block, of a name neither drawing uses, and the file's drawing.
+pub(crate) fn define_foreign(s: &mut Session, path: &str) -> Result<(String, Drawing)> {
     let mut src = read_drawing(path)?;
-    rename_taken_blocks(s.doc()?, &mut src);
-    define_from(s, &src, name, false, None).map(|(block, _)| block)
+    let d = s.doc()?;
+    let name = (1..=10_000u32)
+        .map(|n| format!("STOREYIMPORT${n}"))
+        .find(|b| d.block(b).is_none() && src.block(b).is_none())
+        .ok_or_else(|| bad("storey.import", "no free block name"))?;
+    rename_taken_blocks(d, &mut src);
+    crate::cmd::image::anchor_paths(&mut src, path);
+    super::xref::anchor_paths(&mut src, path);
+    let (block, _) = define_from(s, &src, &name, false, None)?;
+    Ok((block, src))
 }
 
 /// Rename `src`'s named blocks that `d` has too, and every reference to them in `src`.

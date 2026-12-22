@@ -80,7 +80,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("storey.home", "Start Storey", run_home)
             .params("{name} — number 0: the storeys above count up from it, those below down; the drawing opens on it"),
         CommandSpec::new("storey.template", "Storeys from Setup", run_template)
-            .params("{names?: [top to bottom], start?} (default: the setup new drawings get, else Drawing over blueprints) — a drawing without storeys gets them, everything drawn on the start storey"),
+            .params("{names?: [top to bottom], start?: one of them (default: the first)} (default: the setup new drawings get, else Drawing over blueprints) — a drawing without storeys gets them, everything drawn on the start storey"),
         CommandSpec::new("storey.delete", "Delete Storey", run_delete)
             .params("{name} (only an empty storey; deleting the last one turns storeys off)"),
         CommandSpec::new("storey.order", "Reorder Storey", run_order).params("{name, index} (0 = bottom)"),
@@ -88,7 +88,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("storey.up", "Storey Above", |s, _| step(s, 1)).menu(&["Format", "Storeys", "Storey Above"]).key("Cmd+PageUp").noundo(),
         CommandSpec::new("storey.down", "Storey Below", |s, _| step(s, -1)).menu(&["Format", "Storeys", "Storey Below"]).key("Cmd+PageDown").noundo(),
         CommandSpec::new("storey.ghost", "Blueprint", run_ghost)
-            .params("{name|null (off), color?: \"#rrggbb\"} — shown beneath the current storey, snappable only")
+            .params("{name|null (off), color?: \"#rrggbb\"|null (the one in the settings)} — shown beneath the current storey, snappable only")
             .noundo(),
         CommandSpec::new("storey.import", "Import Plan as Storey", run_import)
             .menu(&["Format", "Storeys", "Import Plan as Storey"])
@@ -355,7 +355,8 @@ fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
         d.storeys.current = id;
         d.assign_storeys();
     } else if make_current {
-        d.storeys.current = id;
+        // The storey left keeps its blueprint in mind.
+        d.switch_storey(id);
     }
     d.fix_ghost();
     if d.storeys.current == id {
@@ -389,10 +390,17 @@ fn run_home(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn run_template(s: &mut Session, p: &Value) -> Result<Value> {
     let t = match p.get("names").and_then(Value::as_array) {
-        Some(a) => cadcraft_doc::StoreyTemplate {
-            names: a.iter().filter_map(Value::as_str).map(str::to_string).collect(),
-            start: str_param(p, "start").unwrap_or_default().to_string(),
-        },
+        Some(a) => {
+            let names: Vec<String> = a.iter().filter_map(Value::as_str).map(str::to_string).collect();
+            let start = match str_param(p, "start") {
+                Some(n) if !names.iter().any(|x| cadcraft_doc::same_storey_name(x, n)) => {
+                    return Err(bad("storey.template", format!("`start`: no storey `{}` in `names`", n.trim())));
+                }
+                Some(n) => n.to_string(),
+                None => names.first().cloned().unwrap_or_default(),
+            };
+            cadcraft_doc::StoreyTemplate { names, start }
+        }
         None => s.storey_template.clone().unwrap_or_default(),
     };
     if storeys(s)?.active() {
@@ -488,9 +496,11 @@ fn step(s: &mut Session, by: isize) -> Result<Value> {
 }
 
 fn run_ghost(s: &mut Session, p: &Value) -> Result<Value> {
+    // Null: no longer a colour of this drawing's own (the interface then brings the user's).
     let color = match p.get("color") {
-        None | Some(Value::Null) => None,
-        Some(v) => Some(v.as_str().and_then(parse_hex).ok_or_else(|| bad("storey.ghost", format!("`color` must be \"#rrggbb\", got {v}")))?),
+        None => None,
+        Some(Value::Null) => Some((cadcraft_doc::DEFAULT_GHOST_COLOR, false)),
+        Some(v) => Some((v.as_str().and_then(parse_hex).ok_or_else(|| bad("storey.ghost", format!("`color` must be \"#rrggbb\", got {v}")))?, true)),
     };
     let ghost = match p.get("name") {
         None => s.doc()?.ghost_storey,
@@ -510,8 +520,9 @@ fn run_ghost(s: &mut Session, p: &Value) -> Result<Value> {
             d.ghost_last = d.ghost_storey;
         }
         d.ghost_storey = ghost;
-        if let Some(c) = color {
+        if let Some((c, chosen)) = color {
             d.ghost_color = c;
+            d.ghost_color_chosen = chosen;
         }
     })?;
     s.touch();
@@ -519,10 +530,20 @@ fn run_ghost(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "ghost": ghost.and_then(|g| d.storeys.get(g)).map(|g| g.name.clone()), "ghostColor": hex(d.ghost_color) }))
 }
 
+/// Refused while a reference is edited in place: every new object would join its working set and go
+/// into the block with it, off the storey it was put on.
+fn not_in_refedit(cmd: &str, s: &Session) -> Result<()> {
+    if s.doc()?.refedit.is_some() {
+        return Err(bad(cmd, "a reference is being edited in place; end that first (REFCLOSE)"));
+    }
+    Ok(())
+}
+
 /// STOREY.IMPORT: another office's plan as a storey of its own, to measure and trace from. Its
 /// objects keep their layers (they join the drawing's, however many), and as the ghost they all
 /// draw in one colour, so their layer names never need tidying.
 fn run_import(s: &mut Session, p: &Value) -> Result<Value> {
+    not_in_refedit("storey.import", s)?;
     let file = str_param(p, "file")
         .map(str::trim)
         .filter(|f| !f.is_empty())
@@ -565,35 +586,43 @@ fn import_into(s: &mut Session, file: &str, name: &str, ghost: bool, before: &Dr
     run_new(s, &json!({ "name": name, "current": true, "below": first }))?;
     let id = storeys(s)?.current;
     // The file's model space comes through a block of a name no drawing uses (a file named like one
-    // of this drawing's blocks must not redefine it), removed again afterwards.
-    let d = s.doc()?;
-    let block = (1..=10_000u32)
-        .map(|n| format!("STOREYIMPORT${n}"))
-        .find(|b| d.block(b).is_none())
-        .ok_or_else(|| bad("storey.import", "no free block name"))?;
-    // Blocks of the file that this drawing has too come along renamed (see `define_foreign`).
-    let block = super::blocks::insert_file::define_foreign(s, file, &block)?;
+    // of this drawing's blocks must not redefine it), removed again afterwards. Blocks of the file
+    // that this drawing has too come along renamed (see `define_foreign`).
+    let (block, src) = super::blocks::insert_file::define_foreign(s, file)?;
+    let host = s.state()?.path.clone();
     let d = s.doc_mut()?;
     let plan: Vec<Arc<Entity>> = d.block(&block).map(|b| b.entities.iter().cloned().collect()).unwrap_or_default();
     d.blocks.retain(|k, _| !k.eq_ignore_ascii_case(&block));
     // Straight into model space, whatever tab is shown, at the file's own coordinates and with each
     // object's own layer and colour (an INSERT would give them the current ones, and an EXPLODE
-    // stops at a locked layer). Links between the objects hold.
-    let map: std::collections::HashMap<Handle, Handle> = plan.iter().map(|e| (e.handle, d.new_handle())).collect();
-    for e in &plan {
+    // stops at a locked layer). Links between the objects hold: the block has the file's objects in
+    // the file's order, with links by the file's handles.
+    let copies: Vec<(Handle, Handle)> = src.model.iter().map(|e| (e.handle, d.new_handle())).collect();
+    let map: std::collections::HashMap<Handle, Handle> = copies.iter().copied().collect();
+    for ((e, was), (_, h)) in plan.iter().zip(src.model.iter()).zip(&copies) {
         let mut e = (**e).clone();
-        e.handle = map[&e.handle];
+        e.handle = *h;
         e.common.set_storey(Some(id));
+        if let (cadcraft_doc::EntityKind::Dimension(dm), cadcraft_doc::EntityKind::Dimension(old)) = (&mut e.kind, &was.kind) {
+            dm.assoc.clone_from(&old.assoc);
+        }
         relink(&mut e.kind, &map);
         d.model.push(e);
     }
+    super::modify::keep_read_records(d, super::modify::read_records(&src.foreign, &copies));
+    // What the plan refers to, as OPEN loads it. A file that can't be loaded is told, not fatal.
+    let mut notes = src.read_notes.clone();
+    notes.extend(super::blocks::xref::load_added(d, before, host.as_deref()));
+    notes.extend(super::image::load_added(d, before));
     d.storeys.current = previous;
     if ghost {
         d.ghost_storey = Some(id);
     }
     d.fix_ghost();
     s.set_selection(Vec::new());
-    Ok(json!({ "storey": name, "objects": plan.len(), "ghost": ghost }))
+    let mut r = json!({ "storey": name, "objects": plan.len(), "ghost": ghost });
+    super::file::report_notes(s, &mut r, notes);
+    Ok(r)
 }
 
 /// Set the ghost storey (`None`: off), remembering the one turned off.
@@ -691,6 +720,7 @@ fn model_targets(cmd: &str, s: &Session, p: &Value) -> Result<Vec<Handle>> {
 }
 
 fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
+    not_in_refedit("storeycopy", s)?;
     // A copy onto the current storey would lie exactly on its original.
     let current = storeys(s)?.current;
     let to: Vec<u32> = targets_to("storeycopy", s, p)?.into_iter().filter(|id| *id != current).collect();
@@ -703,7 +733,8 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
     for id in &to {
         // The copies on each storey link to each other as the originals did (a dimension to its
         // copied line); links to objects that were not copied go (they are on another storey).
-        let map: std::collections::HashMap<Handle, Handle> = hs.iter().map(|h| (*h, d.new_handle())).collect();
+        let copies: Vec<(Handle, Handle)> = hs.iter().map(|h| (*h, d.new_handle())).collect();
+        let map: std::collections::HashMap<Handle, Handle> = copies.iter().copied().collect();
         for h in &hs {
             let Some(mut e) = d.model.get(*h).map(|e| (**e).clone()) else { continue };
             e.handle = map[h];
@@ -712,6 +743,10 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
             out.push(e.handle);
             d.model.push(e);
         }
+        // Groups copied whole are groups there too, as with COPY.
+        super::groups::replicate_groups_for_copies(d, &copies);
+        let picked = super::modify::read_records(&d.foreign, &copies);
+        super::modify::keep_read_records(d, picked);
     }
     Ok(json!({ "copied": hs.len(), "handles": out.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
 }
@@ -749,7 +784,11 @@ fn run_move(s: &mut Session, p: &Value) -> Result<Value> {
     let to = targets_to("storeymove", s, p)?;
     let [id] = to.as_slice() else { return Err(bad("storeymove", "`to` is one storey")) };
     let id = *id;
-    let hs = model_targets("storeymove", s, p)?;
+    // Objects on locked layers stay where they are, as with MOVE.
+    let (locked, hs): (Vec<Handle>, Vec<Handle>) = model_targets("storeymove", s, p)?.into_iter().partition(|h| super::curves::is_locked(s, *h));
+    if hs.is_empty() {
+        return Err(bad("storeymove", "the objects are on locked layers"));
+    }
     let d = s.doc_mut()?;
     for h in &hs {
         d.model.modify(*h, |e| e.common.set_storey(Some(id)));
@@ -773,10 +812,19 @@ fn run_move(s: &mut Session, p: &Value) -> Result<Value> {
     if id != d.storeys.current {
         s.set_selection(Vec::new());
     }
-    if cut > 0 {
-        return Ok(json!({ "moved": hs.len(), "message": format!("{cut} constraint(s) between storeys removed.") }));
+    let mut r = json!({ "moved": hs.len() });
+    let mut said = Vec::new();
+    if !locked.is_empty() {
+        r["locked"] = json!(locked.len());
+        said.push(format!("{} object(s) on locked layers stayed.", locked.len()));
     }
-    Ok(json!({ "moved": hs.len() }))
+    if cut > 0 {
+        said.push(format!("{cut} constraint(s) between storeys removed."));
+    }
+    if !said.is_empty() {
+        r["message"] = json!(said.join(" "));
+    }
+    Ok(r)
 }
 
 // ---------------- interactive ----------------
@@ -846,7 +894,7 @@ impl Interactive for StoreyM {
         match self.stage {
             Stage::Main => {
                 let cur = s.doc().ok().and_then(|d| d.storeys.current_storey().map(|c| c.name.clone()));
-                let p = Prompt::new("Enter a storey name to make it current", Accept::TEXT).kw(&["New", "Rename", "Delete", "Ghost"]);
+                let p = Prompt::new("Enter a storey name to make it current", Accept::TEXT).kw(&["New", "Rename", "Delete", "Ghost"]).takes_storey();
                 match cur {
                     Some(c) => p.default(c),
                     None => p,
@@ -856,10 +904,12 @@ impl Interactive for StoreyM {
             Stage::RenameWhich => Prompt::new("Storey to rename", Accept::TEXT),
             Stage::RenameTo(_) => Prompt::new("New storey name", Accept::TEXT),
             Stage::Delete => Prompt::new("Empty storey to delete", Accept::TEXT),
-            Stage::Ghost => Prompt::new("Storey to show as the ghost", Accept::TEXT).kw(&["Off"]),
+            Stage::Ghost => Prompt::new("Storey to show as the ghost", Accept::TEXT).kw(&["Off"]).takes_storey(),
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        // A keyword chosen as such (`_G`, the options menu) is never a storey's name.
+        let keyword = matches!(i, Input::Keyword(_));
         let text = match i {
             Input::Enter if self.stage == Stage::Main => return Ok(Step::Done),
             Input::Enter => {
@@ -874,7 +924,7 @@ impl Interactive for StoreyM {
         match self.stage {
             Stage::Main => {
                 // A storey's own name wins over a keyword spelled the same.
-                if storeys(s)?.find(&text).is_some() {
+                if !keyword && storeys(s)?.find(&text).is_some() {
                     return self.run(s, "storey.current", json!({ "name": text }));
                 }
                 self.stage = match kw.as_str() {
@@ -903,7 +953,8 @@ impl Interactive for StoreyM {
             }
             Stage::Delete => self.run(s, "storey.delete", json!({ "name": text })),
             Stage::Ghost => {
-                let name = if matches!(kw.as_str(), "o" | "off") && storeys(s)?.by_name(&text).is_none() { Value::Null } else { json!(text) };
+                let name =
+                    if matches!(kw.as_str(), "o" | "off") && (keyword || storeys(s)?.by_name(&text).is_none()) { Value::Null } else { json!(text) };
                 self.run(s, "storey.ghost", json!({ "name": name }))
             }
         }
@@ -965,6 +1016,9 @@ impl Interactive for ToStoreyM {
             Ok(v) => {
                 let n = v.get("copied").or_else(|| v.get("moved")).and_then(Value::as_u64).unwrap_or(0);
                 s.echo(format!("{n} object(s) to storey {}.", text.trim()));
+                if let Some(m) = v.get("message").and_then(Value::as_str) {
+                    s.echo(m.to_string());
+                }
                 s.set_selection(Vec::new());
                 Ok(Step::Done)
             }

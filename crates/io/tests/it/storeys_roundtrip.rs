@@ -101,3 +101,16 @@ fn a_damaged_storeys_record_is_ignored_or_repaired() {
     let r = cadcraft_io::read_dxf(odd.as_bytes()).unwrap();
     assert_eq!(r.storeys.current, 1);
 }
+
+#[test]
+fn exported_pictures_leave_the_blueprint_out() {
+    let (mut d, _) = building();
+    d.ghost_storey = None;
+    let plain = (cadcraft_io::svg::export(&d, &Space::Model), cadcraft_io::png(&d, &Space::Model, 200, 100).unwrap());
+    let ghost = d.storeys.list.iter().map(|s| s.id).find(|id| *id != d.storeys.current && d.model.iter().any(|e| e.common.storey() == Some(*id)));
+    d.ghost_storey = Some(ghost.expect("a storey with objects besides the current one"));
+    let shown = cadcraft_render::build(&d, &Space::Model, &cadcraft_render::Options::default());
+    assert!(shown.prims.iter().any(|p| d.model.get(p.handle).is_some_and(|e| d.is_ghost(e))), "on the screen it is drawn");
+    assert!(cadcraft_io::svg::export(&d, &Space::Model) == plain.0, "SVG");
+    assert!(cadcraft_io::png(&d, &Space::Model, 200, 100).unwrap() == plain.1, "PNG");
+}

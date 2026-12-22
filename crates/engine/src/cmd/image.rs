@@ -85,6 +85,45 @@ fn paths(d: &Drawing) -> Vec<String> {
     paths
 }
 
+/// Give the images of `d`, a drawing read from the file `from`, full paths: they are looked for
+/// where that file has them once their objects are in another drawing.
+pub(crate) fn anchor_paths(d: &mut Drawing, from: &str) {
+    let fix = |e: &mut cadcraft_doc::Entity| {
+        if let EntityKind::Image(i) = &mut e.kind
+            && let Some(p) = super::blocks::xref::anchored(&i.path, from)
+        {
+            i.path = p;
+        }
+    };
+    let images = |st: &cadcraft_doc::EntityStore| -> Vec<cadcraft_doc::Handle> {
+        st.iter().filter(|e| matches!(e.kind, EntityKind::Image(_))).map(|e| e.handle).collect()
+    };
+    for h in images(&d.model) {
+        d.model.modify(h, fix);
+    }
+    for b in d.blocks.values_mut() {
+        let hs = images(&b.entities);
+        if !hs.is_empty() {
+            let b = Arc::make_mut(b);
+            for h in hs {
+                b.entities.modify(h, fix);
+            }
+        }
+    }
+}
+
+/// Load the pictures of the images and OLE objects `d` has and `before` had not. Returns one
+/// message per file that could not be loaded; its image stays a crossed-out frame.
+pub(crate) fn load_added(d: &mut Drawing, before: &Drawing) -> Vec<String> {
+    let had: BTreeSet<String> = paths(before).into_iter().collect();
+    let added: Vec<String> = paths(d).into_iter().filter(|p| !had.contains(p)).collect();
+    let mut rasters = d.rasters.clone();
+    let (_, bytes, mut notes) = load_ole_pictures(d, &mut rasters);
+    notes.extend(load_missing(&added, None, &mut rasters, bytes));
+    d.rasters = rasters;
+    notes
+}
+
 /// Whether `path` is a full path here, or on Windows where a drawing may have been written (a
 /// drive, `C:\maps\a.png`, or a share, `\\server\maps`), which other systems read as relative.
 #[cfg(not(target_arch = "wasm32"))]

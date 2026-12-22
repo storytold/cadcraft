@@ -975,7 +975,7 @@ impl CadApp {
         }
         if let Some(setup) = v.get("storeySetup").and_then(|s| storeys::StoreySetup::deserialize(s).ok()) {
             self.ui.storey_setup = setup;
-            storeys::hand_over(self);
+            storeys::hand_over_at_start(self);
         }
     }
 

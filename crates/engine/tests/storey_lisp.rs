@@ -79,3 +79,15 @@ fn entmod_leaves_an_attribute_on_another_storey() {
     let r = s.execute("lisp", &json!({ "code": code })).unwrap();
     assert_eq!(r["value"], Value::from("(\"A1\" nil)"), "on its own storey it changes: {r}");
 }
+
+#[test]
+fn ssget_last_passes_over_other_storeys() {
+    set_entity_codec(EntityCodec { groups: cadcraft_io::entity_groups, entity: cadcraft_io::entity_from_groups });
+    let mut s = Session::new();
+    let eg = line(&mut s, [0.0, 0.0], [10.0, 0.0]);
+    s.execute("storey.new", &json!({ "name": "EG" })).unwrap();
+    s.execute("storey.new", &json!({ "name": "OG1", "current": false })).unwrap();
+    s.execute("storeycopy", &json!({ "handles": [eg.hex()], "to": "OG1" })).unwrap();
+    let r = s.execute("lisp", &json!({ "code": "(cdr (assoc 5 (entget (ssname (ssget \"L\") 0))))" })).unwrap();
+    assert_eq!(r["value"], Value::from(format!("\"{}\"", eg.hex())), "{r}");
+}

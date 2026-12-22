@@ -194,6 +194,9 @@ pub struct Drawing {
     pub ghost_storey: Option<u32>,
     /// The colour the ghost storey is drawn in, for this session only.
     pub ghost_color: cadcraft_color::Rgb,
+    /// The ghost colour was chosen for this drawing (STOREY.GHOST) and is not the user's setting
+    /// (session only).
+    pub ghost_color_chosen: bool,
     /// Hatches of the ghost storey are drawn (and snapped to); off, only the current storey's
     /// hatches show (session only, from the user's settings).
     pub ghost_hatches: bool,
@@ -313,6 +316,7 @@ impl Drawing {
             storeys: Storeys::default(),
             ghost_storey: None,
             ghost_color: DEFAULT_GHOST_COLOR,
+            ghost_color_chosen: false,
             ghost_hatches: true,
             ghost_per_storey: true,
             ghost_memory: Vec::new(),

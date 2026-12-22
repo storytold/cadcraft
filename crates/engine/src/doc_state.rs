@@ -164,6 +164,7 @@ impl DocState {
             || d.ghost_last != last
             || d.ghost_memory != from.ghost_memory
             || d.ghost_color != before.ghost_color
+            || d.ghost_color_chosen != before.ghost_color_chosen
         {
             let memory = from.ghost_memory.clone();
             self.view_change(|d| {
@@ -172,6 +173,7 @@ impl DocState {
                 d.ghost_last = last;
                 d.ghost_memory = memory;
                 d.ghost_color = before.ghost_color;
+                d.ghost_color_chosen = before.ghost_color_chosen;
                 d.fix_ghost();
             });
         }

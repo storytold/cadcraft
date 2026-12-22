@@ -151,7 +151,10 @@ fn sync_blueprint(app: &mut CadApp) {
     let per_storey = app.ui.storey_setup.blueprint_per_storey;
     let Ok(st) = app.session.state() else { return };
     let d = &st.doc;
-    if (d.ghost_color == want && d.ghost_hatches == hatches && d.ghost_per_storey == per_storey) || st.block_edit.is_some() {
+    // A colour given to `storey.ghost` holds for its drawing.
+    let want = if d.ghost_color_chosen { d.ghost_color } else { want };
+    // Without storeys there is no blueprint, and the drawing is left alone.
+    if !d.storeys.active() || (d.ghost_color == want && d.ghost_hatches == hatches && d.ghost_per_storey == per_storey) || st.block_edit.is_some() {
         return;
     }
     let _ = app.session.view_change(|d| {
@@ -169,17 +172,20 @@ pub fn sync(app: &mut CadApp) {
     hand_over(app);
 }
 
-/// The start setup to the engine: as the settings are loaded (before the first drawing opens) and
-/// whenever they change.
-pub(crate) fn hand_over(app: &mut CadApp) {
-    let want = app.ui.storey_setup.auto.then(|| app.ui.storey_setup.template.clone());
-    if app.session.storey_template == want {
-        return;
+/// The start setup to the engine, for the drawings made and opened from now on.
+fn hand_over(app: &mut CadApp) {
+    let setup = &app.ui.storey_setup;
+    if app.session.storey_template.as_ref() != setup.auto.then_some(&setup.template) {
+        app.session.storey_template = setup.auto.then(|| setup.template.clone());
     }
-    app.session.storey_template = want.clone();
-    // The drawing the app opened with came before the setup was handed over: while it is untouched
-    // (new, empty, never edited) it gets the setup now, as a change of nothing.
-    if let (Some(t), Ok(st)) = (want, app.session.state_mut())
+}
+
+/// [`hand_over`] as the settings are loaded, before the first frame. The drawing the app starts
+/// with came before them: while it is untouched (new, empty, never edited) it gets the setup now,
+/// as a change of nothing. (Ticked later, the setup leaves the open drawing alone.)
+pub(crate) fn hand_over_at_start(app: &mut CadApp) {
+    hand_over(app);
+    if let (Some(t), Ok(st)) = (app.session.storey_template.clone(), app.session.state_mut())
         && st.path.is_none()
         && st.undo.is_empty()
         && st.redo.is_empty()
@@ -195,6 +201,24 @@ pub(crate) fn hand_over(app: &mut CadApp) {
     }
 }
 
+/// Keep `start` the start storey while the names (`text`, one per line) are typed over: it is the
+/// storey on its line, whatever that is called now. `line` is that line and how many lines there
+/// were. A line emptied to be typed anew keeps the name it had until then.
+fn follow_start(line: &mut Option<(usize, usize)>, text: &str, start: &mut String) {
+    let lines: Vec<&str> = text.split('\n').map(str::trim).collect();
+    let is_start = |i: usize| lines.get(i).is_some_and(|l| cadcraft_doc::same_storey_name(l, start));
+    let at = match *line {
+        // Edited in place, or still there.
+        Some((i, n)) if n == lines.len() || is_start(i) => Some(i),
+        // Lines came or went: the line with its name, else the one now in its place.
+        before => (0..lines.len()).find(|i| is_start(*i)).or_else(|| before.map(|(i, _)| i.min(lines.len() - 1))),
+    };
+    if let Some(name) = at.and_then(|i| lines.get(i)).filter(|l| !l.is_empty()) {
+        *start = (*name).to_string();
+    }
+    *line = at.map(|i| (i, lines.len()));
+}
+
 /// The Storeys tab of Options: the start setup and the blueprint; the storey shortcuts are in the
 /// Keyboard Shortcuts dialog, a click away.
 pub(crate) fn options_tab(app: &mut CadApp, ui: &mut egui::Ui) {
@@ -207,14 +231,29 @@ pub(crate) fn options_tab(app: &mut CadApp, ui: &mut egui::Ui) {
         ui.selectable_value(&mut setup.naming, Naming::Storeys, crate::tl!("Storeys (buildings)"));
         ui.selectable_value(&mut setup.naming, Naming::Blueprints, crate::tl!("Blueprints and levels (any other stack)"));
     });
+    let mut typing = false;
     ui.horizontal(|ui| {
         // One name per line, the top storey first.
         let text_id = egui::Id::unique("storey_setup_text");
+        let line_id = egui::Id::unique("storey_setup_start_line");
         let mut text: String = ui.data(|m| m.get_temp(text_id)).unwrap_or_else(|| setup.template.names.join("\n"));
         ui.vertical(|ui| {
             ui.label(RichText::new(w("Storeys, top first, one per line")).color(t.text_dim).small());
-            if ui.add(egui::TextEdit::multiline(&mut text).desired_rows(7).desired_width(200.0)).changed() {
+            // The start storey's line, from before this frame's typing.
+            let mut line: Option<(usize, usize)> = ui.data(|m| m.get_temp(line_id));
+            if !line.is_some_and(|(i, _)| text.split('\n').nth(i).is_some_and(|l| cadcraft_doc::same_storey_name(l, &setup.template.start))) {
+                let n = text.split('\n').count();
+                let named = text.split('\n').position(|l| cadcraft_doc::same_storey_name(l, &setup.template.start));
+                line = named.map(|i| (i, n)).or(line);
+            }
+            let r = ui.add(egui::TextEdit::multiline(&mut text).desired_rows(7).desired_width(200.0));
+            typing = r.has_focus();
+            if r.changed() {
                 setup.template.names = text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
+                follow_start(&mut line, &text, &mut setup.template.start);
+            }
+            if let Some(line) = line {
+                ui.data_mut(|m| m.insert_temp(line_id, line));
             }
         });
         ui.data_mut(|m| m.insert_temp(text_id, text));
@@ -251,7 +290,8 @@ pub(crate) fn options_tab(app: &mut CadApp, ui: &mut egui::Ui) {
             }
         });
     });
-    if !setup.template.names.iter().any(|n| cadcraft_doc::same_storey_name(n, &setup.template.start)) {
+    // While its line is typed over, the start storey waits for its new name.
+    if !typing && !setup.template.names.iter().any(|n| cadcraft_doc::same_storey_name(n, &setup.template.start)) {
         setup.template.start = setup.template.names.first().cloned().unwrap_or_default();
     }
     if setup != app.ui.storey_setup {
@@ -270,6 +310,13 @@ pub(crate) fn options_tab(app: &mut CadApp, ui: &mut egui::Ui) {
     }
     ui.checkbox(&mut setup.blueprint_per_storey, w("Each storey remembers its blueprint"));
     ui.checkbox(&mut setup.blueprint_hatches, w("Show hatches in the blueprint (off: hatches on the current storey only)"));
+    let old = &app.ui.storey_setup;
+    if (setup.blueprint_dark, setup.blueprint_light) != (old.blueprint_dark, old.blueprint_light)
+        && app.session.doc().is_ok_and(|d| d.ghost_color_chosen)
+    {
+        // The colour set here is the one wanted now, also where a command had chosen another.
+        let _ = app.session.view_change(|d| d.ghost_color_chosen = false);
+    }
     if setup != app.ui.storey_setup {
         app.ui.storey_setup = setup;
     }
@@ -561,6 +608,13 @@ pub(crate) fn route(app: &mut CadApp, id: &str) -> Option<Result<Value, String>>
             }
             Some(made)
         }
+        // On the web a picked file arrives later, as a drawing opened in a tab of its own.
+        "storey.import" if app.services.no_file_system => {
+            let hint = "There is no file system here to import a plan from; the desktop app has one";
+            app.session.echo(hint.to_string());
+            app.set_status(hint);
+            Some(Ok(Value::Null))
+        }
         "storey.import" => app.pick_then(crate::Pick::Open, |app, path| app.run("storey.import", json!({ "file": path }))),
         _ => None,
     }
@@ -581,6 +635,12 @@ pub(crate) enum Pick {
     Copy,
     /// Where the selected objects are moved to.
     Move,
+}
+
+/// Whether a storey chooser is open: it takes the keyboard (arrows, Enter, Esc) from the command
+/// line, which would run them on the command under way.
+pub(crate) fn choosing(app: &CadApp) -> bool {
+    matches!(app.ui.dialog.as_deref(), Some("storeyghost" | "storeygoto" | "storeycopy" | "storeymove"))
 }
 
 pub(crate) fn chooser(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, pick: Pick) {
@@ -622,17 +682,18 @@ pub(crate) fn chooser(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, pi
     let mut sel: usize = ctx.data(|m| m.get_temp(pick_id)).unwrap_or(start).min(items.len() - 1);
     // The keys are the chooser's only while no text field (the command line) has them, and the
     // Enter that opened it (typed at the command line) doesn't choose at once.
-    let (up, down, enter, esc) = if ctx.egui_wants_keyboard_input() {
+    let (up, down, enter, esc) = if crate::framework::widget_has_keyboard(ctx) {
         (false, false, false, false)
     } else {
-        ctx.input_mut(|i| {
+        let esc = crate::framework::escape_pressed(ctx);
+        let (up, down, enter) = ctx.input_mut(|i| {
             (
                 i.consume_key(Modifiers::NONE, Key::ArrowUp),
                 i.consume_key(Modifiers::NONE, Key::ArrowDown),
                 i.consume_key(Modifiers::NONE, Key::Enter) && !first_frame,
-                i.consume_key(Modifiers::NONE, Key::Escape),
             )
-        })
+        });
+        (up, down, enter, esc)
     };
     // Blueprint, copy and move pass the current storey: it can't be its own blueprint or target.
     let usable = |j: usize| items.get(j).is_some_and(|i| !(elsewhere && i.2));
@@ -744,6 +805,22 @@ mod tests {
         let replaced = crate::keys::assign(&mut user, "line", "Cmd+PageDown").unwrap_or_default();
         assert_eq!(replaced, vec!["storey.down".to_string()]);
         assert_eq!(runs(&user, "Cmd+PageDown").as_deref(), Some("line"));
+    }
+
+    #[test]
+    fn the_start_storey_is_followed_while_its_name_is_typed_over() {
+        let mut line = Some((1, 3));
+        let mut start = "Ground".to_string();
+        // Emptied, then typed anew, passing by the name of another storey.
+        for (text, want) in [("Roof\nGroun\nB", "Groun"), ("Roof\n\nB", "Groun"), ("Roof\nB\nB", "B"), ("Roof\nBase\nB", "Base")] {
+            follow_start(&mut line, text, &mut start);
+            assert_eq!((start.as_str(), line), (want, Some((1, 3))));
+        }
+        // A storey added above moves it down a line; its own line deleted, the next one starts.
+        follow_start(&mut line, "Roof\nAttic\nBase\nB", &mut start);
+        assert_eq!((start.as_str(), line), ("Base", Some((2, 4))));
+        follow_start(&mut line, "Roof\nAttic\nB", &mut start);
+        assert_eq!((start.as_str(), line), ("B", Some((2, 3))));
     }
 
     #[test]

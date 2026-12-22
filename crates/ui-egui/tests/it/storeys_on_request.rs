@@ -7,6 +7,8 @@ use std::rc::Rc;
 use cadcraft_engine::Session;
 use cadcraft_ui_egui::docking::{Panel, default_workspace};
 use cadcraft_ui_egui::{CadApp, Services};
+use egui::Key;
+use egui_kittest::Harness;
 use serde_json::{Value, json};
 
 fn storeys(app: &CadApp) -> Vec<String> {
@@ -77,4 +79,108 @@ fn the_blueprint_menu_entry_leaves_the_command_running() {
     cadcraft_ui_egui::menus::activate(&mut app, "storey.ghost.toggle");
     assert_eq!(app.session.active_command_id(), Some("pline"));
     assert!(app.session.doc().unwrap().ghost_storey.is_some());
+}
+
+#[test]
+fn the_web_app_says_that_it_cannot_import_a_plan() {
+    let services = Services {
+        pick_open: Some(Box::new(|| panic!("the browser's Open would open the plan as a drawing"))),
+        no_file_system: true,
+        ..Services::default()
+    };
+    let mut app = CadApp::new(Session::new(), services);
+    app.run("new", json!({ "metric": true })).unwrap();
+    app.run("storey.import", Value::Null).unwrap();
+    assert!(app.session.log.iter().any(|m| m.contains("no file system")));
+    assert!(storeys(&app).is_empty());
+}
+
+#[test]
+fn a_blueprint_colour_given_to_the_command_stays() {
+    let mut app = two_storeys();
+    app.run("storey.ghost", json!({ "name": "Below", "color": "#ff0000" })).unwrap();
+    cadcraft_ui_egui::storeys::sync(&mut app);
+    assert_eq!(app.run("storey", json!({})).unwrap()["ghostColor"], "#ff0000");
+    app.ui.storey_setup.blueprint_dark = [1, 2, 3];
+    app.ui.storey_setup.blueprint_light = [1, 2, 3];
+    app.run("storey.ghost", json!({ "color": null })).unwrap();
+    cadcraft_ui_egui::storeys::sync(&mut app);
+    assert_eq!(app.run("storey", json!({})).unwrap()["ghostColor"], "#010203", "the setting again");
+}
+
+#[test]
+fn the_blueprint_settings_leave_a_drawing_without_storeys_alone() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.run("new", json!({ "metric": true })).unwrap();
+    let before = app.session.state().unwrap().doc.clone();
+    app.ui.storey_setup.blueprint_dark = [1, 2, 3];
+    app.ui.storey_setup.blueprint_light = [1, 2, 3];
+    app.ui.storey_setup.blueprint_hatches = false;
+    cadcraft_ui_egui::storeys::sync(&mut app);
+    assert!(std::sync::Arc::ptr_eq(&before, &app.session.state().unwrap().doc));
+}
+
+#[test]
+fn ticking_the_start_setup_leaves_the_open_drawing_alone() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.run("new", json!({ "metric": true })).unwrap();
+    cadcraft_ui_egui::storeys::sync(&mut app);
+    app.ui.storey_setup.auto = true;
+    cadcraft_ui_egui::storeys::sync(&mut app);
+    assert!(storeys(&app).is_empty());
+    app.run("new", json!({ "metric": true })).unwrap();
+    assert_eq!(storeys(&app).len(), app.ui.storey_setup.template.names.len(), "the next one gets it");
+}
+
+fn two_storeys() -> CadApp {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.run("new", json!({ "metric": true })).unwrap();
+    for name in ["Below", "Above"] {
+        app.run("storey.new", json!({ "name": name })).unwrap();
+    }
+    app
+}
+
+fn harness(app: CadApp) -> Harness<'static, CadApp> {
+    let mut h =
+        Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn the_chooser_has_the_keyboard_while_it_is_open() {
+    let mut app = two_storeys();
+    app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    app.session.cmdline("line").unwrap();
+    app.session.cmdline("0,0").unwrap();
+    let mut h = harness(app);
+    let open = |h: &mut Harness<'static, CadApp>| {
+        h.state_mut().run("ui.dialog.storeyghost", json!({})).unwrap();
+        h.run_steps(2);
+        assert_eq!(h.state().ui.dialog.as_deref(), Some("storeyghost"));
+    };
+    // Esc closes the chooser; the command goes on.
+    open(&mut h);
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert_eq!(h.state().ui.dialog, None);
+    assert_eq!(h.state().session.active_command_id(), Some("line"));
+    // Down passes to None, up back to the storey below; Enter applies it and nothing else.
+    open(&mut h);
+    for key in [Key::ArrowDown, Key::ArrowUp, Key::Enter] {
+        h.key_press(key);
+        h.run_steps(2);
+    }
+    assert_eq!(h.state().ui.dialog, None);
+    assert_eq!(h.state().session.active_command_id(), Some("line"), "Enter did not end the command");
+    assert_eq!(h.state().cmd.buffer, "", "nor did an arrow bring back an earlier line");
+    let d = h.state().session.doc().unwrap();
+    assert_eq!(d.ghost_storey, d.storeys.by_name("Below").map(|s| s.id));
 }

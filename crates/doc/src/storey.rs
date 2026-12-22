@@ -342,7 +342,8 @@ impl Drawing {
         if !s.active() {
             return false;
         }
-        let start = s.by_name(&t.start).or_else(|| s.list.first()).map_or(0, |x| x.id);
+        // A start that names none of them: the top one, as the settings offer it.
+        let start = s.by_name(&t.start).or_else(|| s.list.last()).map_or(0, |x| x.id);
         s.current = start;
         s.home = start;
         let top = s.list.iter().map(|x| x.id).max().unwrap_or(0);
@@ -398,6 +399,17 @@ impl Drawing {
         }
         self.storeys.current = id;
         self.fix_ghost();
+    }
+
+    /// The drawing without its blueprint, as files and plots show it: the blueprint is a drawing
+    /// aid on the screen.
+    pub fn without_ghost(&self) -> std::borrow::Cow<'_, Drawing> {
+        if self.ghost_storey.is_none() {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut d = self.clone();
+        d.ghost_storey = None;
+        std::borrow::Cow::Owned(d)
     }
 
     /// Keep the ghost storey meaningful: one that exists and is not the current storey (the
