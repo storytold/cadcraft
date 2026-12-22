@@ -456,9 +456,11 @@ fn join_on_source(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
     let kind = match &src.kind {
         EntityKind::Line(l) => {
             // Compared in space, so sloped lines join too (AutoCAD 2025, #4483). A source whose ends
-            // are less than `tol` apart in height counts as level.
+            // are less than `tol` apart in height counts as level: there a line may be off by up to
+            // `tol` in plan and in height, each on its own.
             let run = l.b - l.a;
-            let run = if run.z.abs() < tol { run.xy().to3(0.0) } else { run };
+            let level = run.z.abs() < tol;
+            let run = if level { run.xy().to3(0.0) } else { run };
             let len = run.len();
             let lines: Vec<&cadcraft_doc::Line> = rest
                 .iter()
@@ -471,7 +473,11 @@ fn join_on_source(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
                 return Ok(None);
             }
             let u = run * (1.0 / len);
-            if !lines.iter().flat_map(|o| [o.a, o.b]).all(|p| (p - l.a).cross(u).len() < tol) {
+            let on_line = |p: cadcraft_geom::Vec3| {
+                let off = (p - l.a).cross(u);
+                if level { off.z.abs() < tol && (p.z - l.a.z).abs() < tol } else { off.len() < tol }
+            };
+            if !lines.iter().flat_map(|o| [o.a, o.b]).all(on_line) {
                 return Ok(None);
             }
             let ts = lines.iter().flat_map(|o| [o.a, o.b]).map(|p| (p - l.a).dot(u)).chain([0.0, len]);

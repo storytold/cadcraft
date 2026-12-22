@@ -614,6 +614,13 @@ fn lines_and_arcs_less_than_a_millionth_off_join_and_further_off_do_not() {
     join(&mut s, &[a, b]);
     let objs = objects(&s);
     assert!(objs.len() == 1 && matches!(&objs[0].1, EntityKind::Line(l) if l.b.x == 20.0 && l.b.z == 0.0), "{objs:?}");
+    // So does one less than a millionth off both in plan and in height, though further off in space.
+    let mut s = Session::new();
+    let a = line(&mut s, [0.0, 0.0], [10.0, 0.0]);
+    let b = line(&mut s, [12.0, 8e-7], [20.0, 8e-7]);
+    raise(&mut s, b, 8e-7);
+    assert_eq!(join(&mut s, &[a, b]), a);
+    assert!(matches!(&objects(&s)[..], [(_, EntityKind::Line(l))] if l.b.x == 20.0 && l.b.z == 0.0), "{:?}", objects(&s));
     // A line in line with the source but at another height is not on its line.
     let mut s = Session::new();
     let a = line(&mut s, [0.0, 0.0], [10.0, 0.0]);
