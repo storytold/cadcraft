@@ -52,6 +52,10 @@ const MAX_GLYPHS: usize = 2_000_000;
 const MAX_GLYPH_CHARS: usize = 32;
 /// Fills remembered as backgrounds for white ink; past this, white ink is the automatic colour.
 const MAX_BACKDROPS: usize = 1_000;
+/// The margin, in drawing units, for comparing the box of white ink with the box of a fill. Cut
+/// points are interpolated and land a rounding step off an edge, so a box that is this thin or
+/// less has no area, and ink on an edge counts as on the fill.
+const BOX_EPS: f64 = 1e-9;
 /// Characters of text read from one page.
 const MAX_TEXT_CHARS: usize = 4_000_000;
 /// A page is refused when its sides, in points, are not between these.
@@ -353,11 +357,13 @@ impl Collector {
     fn ink(&mut self, color: Color, white: bool, lo: Vec2, hi: Vec2) -> Color {
         // The ends of a line cut to a rectangle are interpolated and can land a rounding step beyond
         // an edge they lie on, as `relation` allows for.
-        const EPS: f64 = 1e-9;
         if !white {
             return color;
         }
-        let over = self.backdrops.iter().any(|(blo, bhi)| blo.x - EPS <= lo.x && blo.y - EPS <= lo.y && hi.x <= bhi.x + EPS && hi.y <= bhi.y + EPS);
+        let over = self
+            .backdrops
+            .iter()
+            .any(|(blo, bhi)| blo.x - BOX_EPS <= lo.x && blo.y - BOX_EPS <= lo.y && hi.x <= bhi.x + BOX_EPS && hi.y <= bhi.y + BOX_EPS);
         if over {
             return Color::True(Rgb(255, 255, 255));
         }
@@ -611,7 +617,12 @@ impl Collector {
         } else {
             // A bulged edge can bow past its end points, so the box is the arc-aware one.
             let boxes = loops.iter().map(|l| Polyline { vertices: l.vertices.clone(), closed: true }.bounds());
-            if let Some(b) = boxes.reduce(|a, b| a.union(&b)) {
+            // A box with no area paints nothing and is no backdrop: collinear points along a page
+            // axis, or a fill that only touches a clip edge and is cut to a sliver by rounding.
+            if let Some(b) = boxes.reduce(|a, b| a.union(&b))
+                && b.max.x - b.min.x > BOX_EPS
+                && b.max.y - b.min.y > BOX_EPS
+            {
                 self.backdrops.push((b.min, b.max));
             }
         }
@@ -866,7 +877,6 @@ enum Relation {
 }
 
 fn relation(verts: &[PolyVertex], closed: bool, lo: Vec2, hi: Vec2) -> Relation {
-    const EPS: f64 = 1e-9;
     if lo.x >= hi.x || lo.y >= hi.y {
         return Relation::Outside;
     }
@@ -881,7 +891,7 @@ fn relation(verts: &[PolyVertex], closed: bool, lo: Vec2, hi: Vec2) -> Relation 
         min = bounds.min;
         max = bounds.max;
     }
-    if min.x >= lo.x - EPS && min.y >= lo.y - EPS && max.x <= hi.x + EPS && max.y <= hi.y + EPS {
+    if min.x >= lo.x - BOX_EPS && min.y >= lo.y - BOX_EPS && max.x <= hi.x + BOX_EPS && max.y <= hi.y + BOX_EPS {
         Relation::Inside
     } else if max.x < lo.x || min.x > hi.x || max.y < lo.y || min.y > hi.y {
         Relation::Outside

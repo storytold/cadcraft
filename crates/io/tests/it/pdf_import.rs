@@ -219,6 +219,38 @@ fn a_white_arc_wholly_inside_a_fill_is_true_white() {
 }
 
 #[test]
+fn white_ink_on_a_fill_that_encloses_no_area_is_the_automatic_colour() {
+    // An even-odd path of collinear points along the diagonal, turned 45 degrees: on the page it is
+    // a flat line along x=100 (the numbers are exact in binary), which paints nothing. The reader
+    // does not widen it, since its own box has area. A white line along it lies on bare paper.
+    let d = import("q 0.5 0.5 -0.5 0.5 100 100 cm 1 0 0 rg 0 0 m 100 100 l 50 50 l h f* Q 1 1 1 RG 100 120 m 100 180 l S");
+    let lines: Vec<&Entity> = kinds(&d).into_iter().filter(|e| matches!(e.kind, EntityKind::Line(_))).collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].common.color, Color::Index(7));
+}
+
+#[test]
+fn white_ink_on_a_fill_that_only_touches_a_clip_edge_is_the_automatic_colour() {
+    // The fill lies below the clip and touches its bottom edge (y=20.7), so the cut leaves a box
+    // with no area. Rounding makes it about 1e-15 high rather than exactly flat (as the numbers are
+    // chosen to show with the default unit). A white line along that edge lies on bare paper.
+    let d = import("q 10 20.7 160 10 re W n 1 0 0 rg 40 0.7 60 20 re f* 1 1 1 RG 50 20.7 m 90 20.7 l S Q");
+    let lines: Vec<&Entity> = kinds(&d).into_iter().filter(|e| matches!(e.kind, EntityKind::Line(_))).collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].common.color, Color::Index(7));
+}
+
+#[test]
+fn white_ink_on_the_hairline_the_reader_makes_of_a_flat_fill_is_true_white() {
+    // The reader paints a fill whose box has no height as a hairline one point tall, and that is a
+    // fill like any other.
+    let d = import("0 0 1 rg 0 100 m 100 100 l 50 100 l h f* 1 1 1 RG 10 100.5 m 90 100.5 l S");
+    let lines: Vec<&Entity> = kinds(&d).into_iter().filter(|e| matches!(e.kind, EntityKind::Line(_))).collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].common.color, Color::True(Rgb(255, 255, 255)));
+}
+
+#[test]
 fn white_ink_over_a_fill_that_was_not_remembered_is_reported() {
     // 1001 squares of 10 on a grid 40 wide, then a white line on the last one (at the left of the
     // 26th row): only the first 1000 fills are remembered.
