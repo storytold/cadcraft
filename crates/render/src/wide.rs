@@ -78,7 +78,7 @@ pub(crate) fn second_vertex_at(p: &LwPolyline, tol: f64) -> f64 {
 /// What [`dashed`] lays out.
 #[derive(Default)]
 pub(crate) struct Dashed {
-    /// Triangles of the dashes.
+    /// Triangles of the dashes (none where the polyline has no width: they would have no area).
     pub tris: Vec<Vec2>,
     /// A line across the band for each dot (a point where the band has no width).
     pub ticks: Vec<Vec<Vec2>>,
@@ -144,7 +144,9 @@ pub(crate) fn dashed(p: &LwPolyline, tol: f64, lt: &Linetype, scale: f64, min_pa
             let inner = run.get(lo..hi.max(lo)).unwrap_or_default().iter().copied();
             let mut pts: Vec<Sample> = std::iter::once(first).chain(inner).chain(std::iter::once(last)).collect();
             for w in pts.windows(2) {
-                if let [x, y] = w {
+                if let [x, y] = w
+                    && (x.hw > 0.0 || y.hw > 0.0)
+                {
                     let (a0, a1) = edges(x);
                     let (b0, b1) = edges(y);
                     out.tris.extend_from_slice(&[a0, a1, b1, a0, b1, b0]);
