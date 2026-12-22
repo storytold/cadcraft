@@ -130,16 +130,16 @@ fn dim_header_vars(w: &mut W, d: &Drawing) {
 }
 
 /// `$XCLIPFRAME`: whether clipped references show their boundary (0 no, 1 yes, 2 yes but not
-/// plotted). Left out, a reader takes its default, shown. From 2010 on it is a 280 with these
-/// values; 2004 and 2007 have a 290, yes or no, so there 2 is written as shown. No 2000 file is
-/// known to hold it, so a DXF of that version goes without; the DWG bridge is R2000 text
-/// whatever the DWG's version, and its reader takes the 280.
+/// plotted). Left out, CADCraft takes its default, 2. From 2010 on it is a 280 with these
+/// values; 2004 and 2007 have a 290, yes or no, so there 2 is left out: written as 1 it would come
+/// back plotted. No 2000 file is known to hold it, so a DXF of that version goes without; the DWG
+/// bridge is R2000 text whatever the DWG's version, and its reader takes the 280.
 fn clip_frame_var(w: &mut W, d: &Drawing, version: Version, bridge: bool) {
     let Some(mode) = d.header.get("XCLIPFRAME").and_then(HVal::as_i64) else { return };
     let (code, value) = match version {
         _ if bridge || version >= Version::R2010 => (280, mode),
-        Version::R2000 => return,
-        _ => (290, i64::from(mode != 0)),
+        Version::R2004 | Version::R2007 if matches!(mode, 0 | 1) => (290, mode),
+        _ => return,
     };
     w.s(9, "$XCLIPFRAME");
     w.i(code, value);
