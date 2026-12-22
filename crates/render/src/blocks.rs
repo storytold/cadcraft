@@ -153,7 +153,14 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
             let mut part = clip.as_ref().map(|_| b.part());
             let target = part.as_mut().unwrap_or(&mut *b);
             let mut stop = false;
-            for be in blk.entities.iter() {
+            // Near a point ([`crate::build_entities_near`]) only the objects whose box may reach
+            // it are visited, from the kept R-tree of the block, not all of a huge block's.
+            let near = sub.cull.and_then(|c| c.near_objects(blk, &sub.xf, sub.depth));
+            let objects: Box<dyn Iterator<Item = (usize, &std::sync::Arc<Entity>)>> = match near {
+                Some(near) => Box::new(near.into_iter()),
+                None => Box::new(blk.entities.iter().enumerate()),
+            };
+            for (at, be) in objects {
                 // A cancelled build ends the reference here, before the cull reads geometry
                 // (a spline's control points) and without the clip, the frame and the
                 // attributes below, unlike an expansion-budget stop, which finishes them.
@@ -186,7 +193,7 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
                         continue;
                     }
                 }
-                if sub.cull.is_some_and(|c| !c.reaches(be, &sub.xf, sub.depth)) && !draws_past_box(target, &sub, be) {
+                if sub.cull.is_some_and(|c| !c.reaches_in(blk, at, be, &sub.xf, sub.depth)) && !draws_past_box(target, &sub, be) {
                     continue;
                 }
                 entity(target, &sub, be);
