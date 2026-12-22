@@ -1208,6 +1208,21 @@ mod tests {
     }
 
     #[test]
+    fn the_keypad_comma_is_a_point_at_a_prompt_that_takes_no_text() {
+        use cadcraft_engine::geom::Vec2;
+        let keypad = Event::Key { key: Key::Comma, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        app.start("text");
+        app.session.input(Input::Point(Vec2::new(0.0, 0.0))).unwrap();
+        assert_eq!(app.session.current_prompt().map(|p| p.message.clone()).as_deref(), Some("Specify height"));
+        assert!(app.session.current_prompt().is_some_and(|p| !p.accept.text), "this prompt takes no text");
+        frame(&mut app, &ctx, vec![Event::Text("2".into()), keypad, Event::Text(",".into()), Event::Text("5".into())]);
+        assert_eq!(app.cmd.buffer, "2.5");
+    }
+
+    #[test]
     fn a_prompt_that_takes_names_keeps_the_keypad_comma() {
         let keypad = Event::Key { key: Key::Comma, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
         let ctx = egui::Context::default();
