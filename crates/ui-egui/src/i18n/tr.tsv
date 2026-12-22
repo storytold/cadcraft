@@ -2266,14 +2266,3 @@ menu	View	Görünüm
 	{count} more types	{count} tür daha
 	{n} more warnings; see the command line.	{n} uyarı daha; komut satırına bakın.
 	{property}: that value can't be used here.	{property}: bu değer burada kullanılamaz.
-
-# 3D Mouse dialog: Buttons section, pan inversion and related labels.
-	Buttons	Düğmeler
-	Button {n}	Düğme {n}
-	Parameters, set through the ui.spacemouse control method	Parametreler, ui.spacemouse denetim yöntemiyle ayarlanır
-	Press a device button to find its row. Calibrate always stays available here.	Satırını bulmak için aygıttaki bir düğmeye basın. Kalibre Et burada her zaman kullanılabilir.
-	Reset all bindings	Tüm atamaları sıfırla
-	Restore this button's default	Bu düğmenin varsayılanını geri yükle
-	Reverse left/right pan	Sola/sağa kaydırmayı ters çevir
-	Reverse up/down pan	Yukarı/aşağı kaydırmayı ters çevir
-	Search commands	Komut ara

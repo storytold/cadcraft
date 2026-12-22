@@ -2221,14 +2221,3 @@ menu	Modify	Ändra
 	Zero suppression	Nollundertryckning
 	{count} differences	{count} skillnader
 	{property}: that value can't be used here.	{property}: det värdet kan inte användas här.
-
-# 3D Mouse dialog: Buttons section, pan inversion and related labels.
-	Buttons	Knappar
-	Button {n}	Knapp {n}
-	Parameters, set through the ui.spacemouse control method	Parametrar, anges via styrmetoden ui.spacemouse
-	Press a device button to find its row. Calibrate always stays available here.	Tryck på en knapp på enheten för att hitta dess rad. Kalibrera finns alltid kvar här.
-	Reset all bindings	Återställ alla tilldelningar
-	Restore this button's default	Återställ knappens standardtilldelning
-	Reverse left/right pan	Vänd panorering vänster/höger
-	Reverse up/down pan	Vänd panorering upp/ned
-	Search commands	Sök kommandon

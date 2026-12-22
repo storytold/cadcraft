@@ -2283,14 +2283,3 @@ menu	Edit	Правка
 	Check for updates when CADCraft starts	Проверять обновления при запуске CADCraft
 	Turned off, CADCraft never offers an update on its own; Help ▸ Check for Updates… still looks.	Если выключено, CADCraft сам никогда не предлагает обновление; Справка ▸ Проверить обновления… по-прежнему проверяет.
 	With no command running, a quick click repeats the last command or runs what was typed.	Если команда не выполняется, короткий щелчок повторяет последнюю команду или запускает введенный текст.
-
-# 3D Mouse dialog: Buttons section, pan inversion and related labels.
-	Buttons	Кнопки
-	Button {n}	Кнопка {n}
-	Parameters, set through the ui.spacemouse control method	Параметры задаются через метод управления ui.spacemouse
-	Press a device button to find its row. Calibrate always stays available here.	Нажмите кнопку на устройстве, чтобы найти строку этой кнопки. Кнопка «Калибровать» всегда доступна здесь.
-	Reset all bindings	Сбросить все назначения
-	Restore this button's default	Восстановить назначение кнопки по умолчанию
-	Reverse left/right pan	Инвертировать панорамирование влево/вправо
-	Reverse up/down pan	Инвертировать панорамирование вверх/вниз
-	Search commands	Поиск команд

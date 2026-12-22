@@ -1747,15 +1747,3 @@ menu	Modify	Modifikace
 	Upside down	Zrcadleně svisle
 	Use spaces between dashes: positive draws, negative skips, zero marks a dot.	Hodnoty čárkování oddělujte mezerami: kladná kreslí čárku, záporná vytváří mezeru, nula kreslí tečku.
 	Write Block Pick	Výběr pro zápis bloku
-
-# 3D Mouse dialog: Buttons section, pan inversion and related labels.
-	Buttons	Tlačítka
-	Button {n}	Tlačítko {n}
-	Parameters, set through the ui.spacemouse control method	Parametry, nastavují se pomocí řídicí metody ui.spacemouse
-	Press a device button to find its row. Calibrate always stays available here.	Stiskněte tlačítko na zařízení a najdete jeho řádek. Tlačítko Kalibrovat je tu vždy k dispozici.
-	Reset all bindings	Obnovit všechna přiřazení
-	Reset	Obnovit
-	Restore this button's default	Obnovit výchozí přiřazení tlačítka
-	Reverse left/right pan	Obrátit posun pohledu vlevo/vpravo
-	Reverse up/down pan	Obrátit posun pohledu nahoru/dolů
-	Search commands	Hledat příkazy
