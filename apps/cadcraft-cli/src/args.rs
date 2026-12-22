@@ -205,7 +205,8 @@ impl Background {
 /// --cmd prints its JSON result on one line (JSON lines); a command with no result prints nothing.
 /// --commands FILE runs a JSON array of {"command": "...", "params": {...}} entries in order like
 /// --cmd steps; it cannot be combined with --script, --script-file or --cmd, and paths inside its
-/// params are relative to the current working directory (not the JSON file's folder).
+/// params are relative to the current working directory (not the JSON file's folder). Unlike --cmd,
+/// it trims leading and trailing whitespace from each "command".
 /// An image --export (png 2400x1600, svg, pdf) shows model space:
 /// the current view if the steps changed it (zoom, pan, view.set…), otherwise the drawing
 /// extents, unless --window or --view says otherwise.
