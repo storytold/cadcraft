@@ -271,6 +271,42 @@ fn explode_gives_the_value_of_a_field() {
     assert_eq!(texts, ["2026"]);
 }
 
+/// TXT2MTXT keeps the field of a text: UPDATEFIELD still evaluates it.
+#[test]
+fn txt2mtxt_keeps_fields() {
+    let mut s = Session::new();
+    let text = "{A} %<\\AcVar Date \\f \"yyyy\" \\CcValue \"1999\">%";
+    let t = s.execute("text", &json!({"at": [0, 0], "text": text})).unwrap();
+    let r = s.execute("txt2mtxt", &json!({"handles": [t["handle"]]})).unwrap();
+    let h = r["handles"][0].as_str().unwrap().to_string();
+    assert_eq!(shown(&s, &h), "\\{A\\} 1999");
+    s.execute("updatefield", &json!({"handles": [h], "now": NOW})).unwrap();
+    assert_eq!(shown(&s, &h), "\\{A\\} 2026");
+}
+
+/// A field cut and pasted together with its object refers to the pasted object. A copy of the
+/// field alone keeps its object.
+#[test]
+fn cut_and_pasted_object_fields_refer_to_the_pasted_object() {
+    let mut s = Session::new();
+    let c = s.execute("circle", &json!({"center": [0, 0], "radius": 2})).unwrap();
+    let f = s.execute("field", &json!({"at": [5, 0], "field": "object", "handle": c["handle"], "property": "radius"})).unwrap();
+    s.execute("copyclip", &json!({"handles": [f["handle"]]})).unwrap();
+    s.execute("pasteclip", &json!({"at": [50, 0]})).unwrap();
+    s.execute("updatefield", &json!({})).unwrap();
+    assert_eq!(mtexts_shown(&s), ["2.0000", "2.0000"]);
+    s.execute("cutclip", &json!({"handles": [c["handle"], f["handle"]]})).unwrap();
+    s.execute("pasteclip", &json!({"at": [100, 0]})).unwrap();
+    s.execute("updatefield", &json!({})).unwrap();
+    // The copy pasted first has lost its circle.
+    assert_eq!(mtexts_shown(&s), ["####", "2.0000"]);
+}
+
+fn mtexts_shown(s: &Session) -> Vec<String> {
+    let shown = |k: &EntityKind| if let EntityKind::MText(t) = k { Some(fields::display(&t.contents).into_owned()) } else { None };
+    s.doc().unwrap().model.iter().filter_map(|e| shown(&e.kind)).collect()
+}
+
 /// A field pasted into another drawing refers to the copy of its object, never to an object there
 /// that happens to have the old handle.
 #[test]
@@ -295,14 +331,7 @@ fn pasted_object_fields_refer_to_the_pasted_objects() {
     }
     s.execute("pasteclip", &json!({"at": [100, 0]})).unwrap();
     s.execute("updatefield", &json!({})).unwrap();
-    let texts: Vec<String> = s
-        .doc()
-        .unwrap()
-        .model
-        .iter()
-        .filter_map(|e| if let EntityKind::MText(t) = &e.kind { Some(fields::display(&t.contents).into_owned()) } else { None })
-        .collect();
-    assert_eq!(texts, ["2.0000", "####"]);
+    assert_eq!(mtexts_shown(&s), ["2.0000", "####"]);
 }
 
 /// A formula field with a field nested in it (the LTSCALE case of #551) is computed: the nested

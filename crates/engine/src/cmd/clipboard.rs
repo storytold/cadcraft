@@ -343,9 +343,9 @@ fn merge(d: &mut Drawing, defs: &Drawing, same: bool) -> BTreeMap<String, String
 }
 
 /// Copies of clipboard objects for `d` ([`adopt`]), each with the handle it was copied from. The
-/// object fields in their texts keep their object in the drawing they were copied from (`same`). In
-/// another one they refer to the copy of that object, or to none when it stayed behind: its handle
-/// may be that of any object there.
+/// object fields in their texts keep their object in the drawing they were copied from (`same`), or
+/// refer to its copy when it is gone (cut). In another drawing they refer to the copy, or to no
+/// object when it stayed behind: its handle may be that of any object there.
 fn adopt_all<'a>(
     d: &mut Drawing,
     ents: impl IntoIterator<Item = &'a Entity>,
@@ -353,13 +353,17 @@ fn adopt_all<'a>(
     same: bool,
 ) -> Vec<(Handle, Entity)> {
     let mut out: Vec<(Handle, Entity)> = ents.into_iter().map(|e| (e.handle, adopt(d, e, renames))).collect();
-    if same || !out.iter().any(|(_, e)| super::utility::fields::has_field_code(&e.kind)) {
+    if !out.iter().any(|(_, e)| super::utility::fields::has_field_code(&e.kind)) {
         return out;
     }
     let new: HashMap<Handle, Handle> = out.iter().map(|(old, e)| (*old, e.handle)).collect();
     for (_, e) in &mut out {
         super::utility::fields::each_text(&mut e.kind, &mut |t: &mut String| {
-            let linked = cadcraft_doc::fields::relink(t, |h| new.get(&h).copied());
+            let linked = cadcraft_doc::fields::relink(t, |h| match new.get(&h).copied() {
+                _ if same && d.entity(h).is_some() => Some(h),
+                None if same => Some(h),
+                copy => copy,
+            });
             if let Some(linked) = linked {
                 *t = linked;
             }

@@ -145,6 +145,20 @@ fn differs(h: f64, base: f64) -> bool {
     h.is_finite() && h > 0.0 && (h - base).abs() > base.abs() * 1e-9
 }
 
+/// A TEXT's value as MTEXT contents: its characters literally, its field codes as they are (they
+/// are the same in both, and still fields).
+fn literal(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut last = 0;
+    for sp in cadcraft_doc::fields::find(value) {
+        out.push_str(&mtext_literal(value.get(last..sp.range.start).unwrap_or("")));
+        out.push_str(value.get(sp.range.clone()).unwrap_or(""));
+        last = sp.range.end;
+    }
+    out.push_str(&mtext_literal(value.get(last..).unwrap_or("")));
+    out
+}
+
 fn text_contents(t: &Text, base: f64) -> String {
     let mut codes = String::new();
     if differs(t.height, base) {
@@ -156,7 +170,7 @@ fn text_contents(t: &Text, base: f64) -> String {
     if t.oblique.is_finite() && t.oblique.abs() > 1e-9 {
         codes.push_str(&format!("\\Q{};", t.oblique.to_degrees()));
     }
-    let lit = mtext_literal(&t.value);
+    let lit = literal(&t.value);
     if codes.is_empty() { lit } else { format!("{{{codes}{lit}}}") }
 }
 
