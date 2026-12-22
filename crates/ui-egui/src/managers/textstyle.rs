@@ -20,7 +20,6 @@ use crate::parametric::expr_commit;
 use crate::theme::Tokens;
 
 const STATE: &str = "textstyle_dialog";
-const PANEL_STATE: &str = "textstyle_panel";
 
 /// What waits for an answer about edits not applied yet.
 #[derive(Clone, PartialEq)]
@@ -59,11 +58,13 @@ struct State {
     take_focus: bool,
     /// What had the focus when the dialog opened, to give it back when the dialog closes.
     focus_before: Option<egui::Id>,
-    /// The pass that last drew the dialog: a gap means it was closed or replaced and has just
-    /// opened again.
+    /// The pass that last drew the current surface: a gap means it was hidden or replaced.
     last_pass: Option<u64>,
     /// The dialog's window layer, to tell whether the focus or a click is in it.
     layer: Option<egui::LayerId>,
+    /// Docked bodies can share a layer with the drawing and other panels.
+    bounds: Option<egui::Rect>,
+    in_panel: bool,
     /// Whether the keys are the dialog's: the focus is in it, or was and nothing has taken it.
     /// egui drops the focus when an Escape arrives, before this code runs, when a control goes
     /// away and on a click on blank space; a list or menu holds it for a while. So only the focus
@@ -129,14 +130,36 @@ fn page(st: &State) -> Page {
     }
 }
 
+/// The fallback dialog and the panel share one draft, but not their focus state.
+fn switch_surface(st: &mut State, panel: bool) {
+    if st.in_panel != panel {
+        st.in_panel = panel;
+        st.take_focus = false;
+        st.focus_before = None;
+        st.last_pass = None;
+        st.layer = None;
+        st.bounds = None;
+        st.has_keys = false;
+        st.popup_was = false;
+        st.last_focus = None;
+        st.restore_to = None;
+        st.popup_closed = 0;
+        st.rename_focus = st.renaming.is_some();
+    }
+}
+
+fn owns_widget(st: &State, widget: &egui::Response) -> bool {
+    Some(widget.layer_id) == st.layer && st.bounds.is_none_or(|rect| rect.intersects(widget.rect))
+}
+
 /// Follows who has the keys (see `State::has_keys`) from where the focus and the pointer are.
 fn track_keys(ctx: &egui::Context, st: &mut State, popup_open: bool, pass: u64) {
-    let focus_layer = ctx.memory(|memory| memory.focused()).and_then(|id| ctx.read_response(id)).map(|widget| widget.layer_id);
-    match focus_layer {
-        Some(layer) if Some(layer) == st.layer => st.has_keys = true,
+    let focus = ctx.memory(|memory| memory.focused()).and_then(|id| ctx.read_response(id));
+    match focus {
+        Some(ref widget) if owns_widget(st, widget) => st.has_keys = true,
         // A list or menu: opened from the dialog or from anywhere else, so nothing changes. One that
         // has just closed still shows its item as focused for a pass or two.
-        Some(layer) if layer.order == egui::Order::Foreground && (popup_open || pass <= st.popup_closed.saturating_add(2)) => {}
+        Some(widget) if widget.layer_id.order == egui::Order::Foreground && (popup_open || pass <= st.popup_closed.saturating_add(2)) => {}
         // The drawing, the command line, another window, or an editor over the drawing.
         Some(_) => st.has_keys = false,
         None => {}
@@ -146,7 +169,7 @@ fn track_keys(ctx: &egui::Context, st: &mut State, popup_open: bool, pass: u64) 
         // list or menu changes nothing, anything else (another window, the drawing, a bar) takes
         // them away, even when a list is open and the click closes it.
         match ctx.layer_id_at(at) {
-            Some(layer) if Some(layer) == st.layer => st.has_keys = true,
+            Some(layer) if Some(layer) == st.layer && st.bounds.is_none_or(|rect| rect.contains(at)) => st.has_keys = true,
             Some(layer) if layer.order == egui::Order::Foreground && popup_open => {}
             _ => st.has_keys = false,
         }
@@ -334,6 +357,87 @@ fn face_of<'a>(font: &str, fonts: &'a [FontEntry]) -> Option<&'a FontEntry> {
         .or_else(|| fonts.iter().filter(|e| e.family.eq_ignore_ascii_case(&f)).min_by_key(|e| !e.style.eq_ignore_ascii_case("Regular")))
 }
 
+fn restore_popup_focus(ctx: &egui::Context, st: &mut State, pass: u64) {
+    // The focus a closed list or menu owes back: only to a control that is still there and
+    // enabled (the choice may have turned a button off, hidden a row or deleted a style); else the
+    // chosen style takes it. A focus request already waiting is not overridden.
+    if let Some((id, since)) = st.restore_to
+        && pass >= since.saturating_add(2)
+    {
+        st.restore_to = None;
+        // Not when the person has moved the focus to another control of the dialog meanwhile.
+        let moved = ctx
+            .memory(|memory| memory.focused())
+            .is_some_and(|now| now != id && ctx.read_response(now).is_some_and(|widget| owns_widget(st, &widget)));
+        if st.has_keys && !moved {
+            if !st.take_focus && ctx.read_response(id).is_some_and(|widget| widget.enabled() && owns_widget(st, &widget)) {
+                ctx.memory_mut(|memory| memory.request_focus(id));
+            } else {
+                st.take_focus = true;
+            }
+        }
+    }
+}
+
+fn remember_popup_focus(ctx: &egui::Context, st: &mut State, popup_open: bool, pass: u64) {
+    // A list or menu of the dialog that a key closed (Escape, or Enter or Space on an item) gives
+    // the focus back to the control that opened it, while the dialog has the keys. egui drops the
+    // focus as an Escape arrives and takes a chosen item's focus with the list, so nothing else
+    // would hold it.
+    let by_key = crate::framework::escape_pressed(ctx) || ctx.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
+    let popup_now = egui::Popup::is_any_open(ctx);
+    if popup_open
+        && !popup_now
+        && by_key
+        && st.has_keys
+        && let Some(id) = st.last_focus
+    {
+        // Given back two passes later, once what the menu or list did has been drawn.
+        st.restore_to = Some((id, pass));
+    }
+    // Only a list or menu that a key closed: its last item then still looks focused for a pass or
+    // two. One that a click closed gives the focus to whatever was clicked, an editor over the
+    // drawing included.
+    if popup_open && !popup_now && by_key {
+        st.popup_closed = pass;
+    }
+    st.popup_was = popup_now;
+    if let Some(id) = ctx.memory(|memory| memory.focused()).filter(|id| ctx.read_response(*id).is_some_and(|widget| owns_widget(st, &widget))) {
+        st.last_focus = Some(id);
+    }
+}
+
+fn reset_for_drawing(st: &mut State, uid: u64) {
+    if st.doc_uid != uid {
+        // A drawing switch starts the page state again. What the dialog remembers about the focus
+        // belongs to the dialog, not to the drawing, and a field of the old drawing that held the
+        // focus is gone: the styles take it when the dialog has the keys.
+        *st = State {
+            doc_uid: uid,
+            focus_before: st.focus_before,
+            last_pass: st.last_pass,
+            layer: st.layer,
+            bounds: st.bounds,
+            in_panel: st.in_panel,
+            has_keys: st.has_keys,
+            popup_was: st.popup_was,
+            last_focus: st.last_focus,
+            take_focus: st.has_keys,
+            ..State::default()
+        };
+    }
+}
+
+/// Escape dismisses only the innermost editor page, preserving pending style edits.
+fn cancel_inner_page(st: &mut State) -> bool {
+    if st.confirm.take().is_some() || st.new_name.take().is_some() || st.renaming.take().is_some() {
+        st.take_focus = true;
+        true
+    } else {
+        false
+    }
+}
+
 pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> super::Action {
     let used = in_use(ctx, app);
     let fonts = fonts(ctx);
@@ -343,6 +447,7 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
     };
     let d = &*doc_state.doc;
     let mut st: State = super::temp(ctx, STATE).unwrap_or_default();
+    switch_surface(&mut st, false);
     // The first pass of an opening: the dialog takes the focus, and remembers what had it, so
     // closing gives it back. It is drawn on every pass while it is open, so a gap means it was
     // closed (by any route, or replaced by another dialog) and has opened again.
@@ -357,41 +462,8 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
         st.has_keys = true;
         st.bad_input = None;
     }
-    // The focus a closed list or menu owes back: only to a control that is still there and
-    // enabled (the choice may have turned a button off, hidden a row or deleted a style); else the
-    // chosen style takes it. A focus request already waiting is not overridden.
-    if let Some((id, since)) = st.restore_to
-        && pass >= since.saturating_add(2)
-    {
-        st.restore_to = None;
-        // Not when the person has moved the focus to another control of the dialog meanwhile.
-        let moved = ctx
-            .memory(|memory| memory.focused())
-            .is_some_and(|now| now != id && ctx.read_response(now).is_some_and(|widget| Some(widget.layer_id) == st.layer));
-        if st.has_keys && !moved {
-            if !st.take_focus && ctx.read_response(id).is_some_and(|widget| widget.enabled()) {
-                ctx.memory_mut(|memory| memory.request_focus(id));
-            } else {
-                st.take_focus = true;
-            }
-        }
-    }
-    if st.doc_uid != doc_state.uid {
-        // A drawing switch starts the page state again. What the dialog remembers about the focus
-        // belongs to the dialog, not to the drawing, and a field of the old drawing that held the
-        // focus is gone: the styles take it when the dialog has the keys.
-        st = State {
-            doc_uid: doc_state.uid,
-            focus_before: st.focus_before,
-            last_pass: st.last_pass,
-            layer: st.layer,
-            has_keys: st.has_keys,
-            popup_was: st.popup_was,
-            last_focus: st.last_focus,
-            take_focus: st.has_keys,
-            ..State::default()
-        };
-    }
+    restore_popup_focus(ctx, &mut st, pass);
+    reset_for_drawing(&mut st, doc_state.uid);
     let current = d.header.str("TEXTSTYLE", "Standard");
     if d.text_style(&st.selected).is_none() {
         st.selected = current.clone();
@@ -426,16 +498,8 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
     // rename. Only the plain styles page closes on it, asking first when edits wait. A popup with
     // the keys (the font list) takes the Escape itself, so it closes the list, not the dialog; and
     // an Escape meant for something else (a command running in the drawing) is left to it.
-    if *open && keep && st.has_keys && !popup_open && crate::framework::escape_pressed(ctx) {
-        if st.confirm.is_some() {
-            st.confirm = None;
-        } else if st.new_name.is_some() {
-            st.new_name = None;
-        } else if st.renaming.take().is_some() {
-            st.take_focus = true;
-        } else {
-            request(d, &mut st, After::Close, &mut actions, open);
-        }
+    if *open && keep && st.has_keys && !popup_open && crate::framework::escape_pressed(ctx) && !cancel_inner_page(&mut st) {
+        request(d, &mut st, After::Close, &mut actions, open);
     }
     // A page that has just appeared takes the focus: the question, the name field, or the styles.
     if opening || page(&st) != page_before {
@@ -449,39 +513,13 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
             ctx.memory_mut(|memory| memory.request_focus(id));
         }
     }
-    // A list or menu of the dialog that a key closed (Escape, or Enter or Space on an item) gives
-    // the focus back to the control that opened it, while the dialog has the keys. egui drops the
-    // focus as an Escape arrives and takes a chosen item's focus with the list, so nothing else
-    // would hold it.
-    let by_key = crate::framework::escape_pressed(ctx) || ctx.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
-    let popup_now = egui::Popup::is_any_open(ctx);
-    if popup_open
-        && !popup_now
-        && by_key
-        && st.has_keys
-        && let Some(id) = st.last_focus
-    {
-        // Given back two passes later, once what the menu or list did has been drawn.
-        st.restore_to = Some((id, pass));
-    }
-    // Only a list or menu that a key closed: its last item then still looks focused for a pass or
-    // two. One that a click closed gives the focus to whatever was clicked, an editor over the
-    // drawing included.
-    if popup_open && !popup_now && by_key {
-        st.popup_closed = pass;
-    }
-    st.popup_was = popup_now;
-    if let Some(id) =
-        ctx.memory(|memory| memory.focused()).filter(|id| ctx.read_response(*id).is_some_and(|widget| Some(widget.layer_id) == st.layer))
-    {
-        st.last_focus = Some(id);
-    }
+    remember_popup_focus(ctx, &mut st, popup_open, pass);
     finish(app, ctx, STATE, st, actions, open);
     None
 }
 
-/// The same editor in a native dock. Its draft survives hiding the tab; a drawing switch
-/// resets it, just as in STYLE. The floating dialog continues to own its own focus and draft.
+/// The same editor in a native dock. Its draft survives hiding the tab and opening the
+/// fallback dialog; a drawing switch resets it, just as in STYLE.
 pub(crate) fn panel(app: &mut CadApp, ui: &mut egui::Ui, raised: bool) {
     if app.ui.dialog.as_deref() == Some("textstyle") {
         ui.label(crate::tl!("Editing text styles in the dialog."));
@@ -495,13 +533,27 @@ pub(crate) fn panel(app: &mut CadApp, ui: &mut egui::Ui, raised: bool) {
         return;
     };
     let d = &*doc_state.doc;
-    let mut st: State = super::temp(&ctx, PANEL_STATE).unwrap_or_default();
-    if st.doc_uid != doc_state.uid {
-        st = State { doc_uid: doc_state.uid, ..State::default() };
+    let mut st: State = super::temp(&ctx, STATE).unwrap_or_default();
+    switch_surface(&mut st, true);
+    let pass = ctx.cumulative_pass_nr();
+    // A hidden or replaced tab cannot own a popup or recover its old focus.
+    if st.last_pass.is_none_or(|last| last.saturating_add(1) < pass) {
+        st.has_keys = false;
+        st.last_focus = None;
+        st.restore_to = None;
+        st.popup_was = false;
     }
+    st.last_pass = Some(pass);
+    st.layer = Some(ui.layer_id());
+    st.bounds = Some(ui.max_rect().intersect(ui.clip_rect()));
+    let popup_open = st.popup_was || egui::Popup::is_any_open(&ctx);
+    track_keys(&ctx, &mut st, popup_open, pass);
+    reset_for_drawing(&mut st, doc_state.uid);
     if raised {
+        st.has_keys = true;
         st.take_focus = true;
     }
+    restore_popup_focus(&ctx, &mut st, pass);
     let current = d.header.str("TEXTSTYLE", "Standard");
     if d.text_style(&st.selected).is_none() {
         st.selected = current.clone();
@@ -520,10 +572,14 @@ pub(crate) fn panel(app: &mut CadApp, ui: &mut egui::Ui, raised: bool) {
             main_page(ui, d, &mut st, &saved, &current, &used, &fonts, &mut actions, &mut open, true);
         }
     });
+    if open && st.has_keys && !popup_open && crate::framework::escape_pressed(&ctx) {
+        cancel_inner_page(&mut st);
+    }
     if page(&st) != page_before {
         st.take_focus = true;
     }
-    finish(app, &ctx, PANEL_STATE, st, actions, &mut open);
+    remember_popup_focus(&ctx, &mut st, popup_open, pass);
+    finish(app, &ctx, STATE, st, actions, &mut open);
     if !open {
         let _ = crate::docking::command(app, false, &json!({"operation":"close", "panel":"textStyles"}));
     }
@@ -1158,6 +1214,50 @@ mod tests {
         assert!(h.state().session.doc().unwrap().text_style("Standard").unwrap().upside_down);
         h.state_mut().session.undo().unwrap();
         assert!(!h.state().session.doc().unwrap().text_style("Standard").unwrap().upside_down);
+    }
+
+    #[test]
+    fn textstyle_panel_and_fallback_share_the_draft_through_rename() {
+        use egui_kittest::kittest::{Queryable, by};
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.run("style", json!({"name":"Spare", "current":false})).unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1000.0, 1000.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                if app.ui.dialog.as_deref() == Some("textstyle") {
+                    let mut open = true;
+                    dialog(app, ui.ctx(), &mut open);
+                    if !open {
+                        app.ui.dialog = None;
+                    }
+                } else {
+                    panel(app, ui, false);
+                }
+            },
+            app,
+        );
+        h.run_steps(3);
+        h.get(by().label("Spare").role(egui::accesskit::Role::Button)).click();
+        h.run_steps(3);
+        h.get_by_label("Upside down").click();
+        h.run_steps(2);
+        assert!(!h.state().session.doc().unwrap().text_style("Spare").unwrap().upside_down);
+        h.state_mut().ui.dialog = Some("textstyle".into());
+        h.run_steps(4);
+        h.get(by().label("Rename").role(egui::accesskit::Role::Button)).click();
+        h.run_steps(3);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(1);
+        h.input_mut().events.push(egui::Event::Text("Renamed".into()));
+        h.run_steps(2);
+        h.get(by().label("OK").role(egui::accesskit::Role::Button)).click();
+        h.run_steps(3);
+        assert!(h.state().session.doc().unwrap().text_style("Spare").is_none());
+        // The fallback is replaced while the same drawing remains active, as when opening is cancelled.
+        h.state_mut().ui.dialog = None;
+        h.run_steps(3);
+        h.get_by_label("Apply").click();
+        h.run_steps(3);
+        assert!(h.state().session.doc().unwrap().text_style("Renamed").unwrap().upside_down);
     }
 
     #[test]

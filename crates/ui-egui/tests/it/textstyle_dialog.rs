@@ -31,7 +31,12 @@ fn style_typed_or_from_the_menu_opens_the_same_panel() {
         assert!(app.ui.dialog.is_none());
         app.run("ui.dock", json!({"operation":"close","panel":"textStyles"})).unwrap();
     }
-    // Programmatic calls and the command-line version never open it.
+    // Automation sends an empty object for an explicit panel command.
+    app.run("ui.panel.textstyles", json!({})).unwrap();
+    assert!(app.ui.docking.layout().contains(&Panel::TextStyles));
+    assert!(app.ui.dialog.is_none());
+    app.run("ui.dock", json!({"operation":"close","panel":"textStyles"})).unwrap();
+    // Parameterized STYLE calls and the command-line version never open it.
     app.run("style", json!({ "name": "Notes", "current": false })).unwrap();
     assert!(!app.ui.docking.layout().contains(&Panel::TextStyles));
     assert!(app.ui.dialog.is_none());
@@ -632,6 +637,54 @@ fn the_keyboard_opens_the_panel_and_the_panel_takes_the_focus() {
     h.get(by().label("Text Style Manager").role(Role::Tab));
 }
 
+fn open_full_height_textstyle_panel(h: &mut Harness<'static, CadApp>) {
+    for panel in ["layers", "properties"] {
+        h.state_mut().run("ui.dock", json!({"operation":"close","panel":panel})).unwrap();
+    }
+    h.state_mut().run("ui.panel.textstyles", json!({})).unwrap();
+    h.run_steps(4);
+}
+
+#[test]
+fn textstyle_panel_keeps_focus_after_popup_and_drawing_switch() {
+    let mut h = app_harness();
+    open_full_height_textstyle_panel(&mut h);
+    h.get(by().label("Font Name").role(Role::ComboBox)).focus();
+    h.run_steps(2);
+    press(&mut h, Key::Enter);
+    h.get(by().label("CADCraft Stroke").role(Role::Button));
+    press(&mut h, Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_all(by().label("CADCraft Stroke").role(Role::Button)).next().is_none());
+    assert_eq!(focus_name(&h).as_deref(), Some("Font Name"));
+    h.get(by().label("Height").role(Role::TextInput)).focus();
+    h.run_steps(2);
+    h.state_mut().session.new_drawing(true);
+    h.run_steps(4);
+    assert_eq!(focus_name(&h).as_deref(), Some("Standard"));
+}
+
+#[test]
+fn textstyle_panel_escape_cancels_rename_without_losing_the_draft() {
+    let mut h = app_harness();
+    h.state_mut().run("style", json!({"name":"Spare","current":false})).unwrap();
+    open_full_height_textstyle_panel(&mut h);
+    click(&mut h, "Spare");
+    check(&mut h, "Upside down");
+    // Focus the Rename button through the tree, as a keyboard user can.
+    h.get(by().label("Rename").role(Role::Button)).focus();
+    h.run_steps(2);
+    press(&mut h, Key::Enter);
+    assert_eq!(focus_name(&h).as_deref(), Some("Name"));
+    press(&mut h, Key::Escape);
+    h.run_steps(3);
+    assert!(h.query(by().label("Name").role(Role::TextInput)).is_none());
+    assert!(enabled(&h, "Apply"));
+    assert!(!style(&h, "Spare").upside_down);
+    click(&mut h, "Apply");
+    assert!(style(&h, "Spare").upside_down);
+}
+
 /// Every enabled control of the dialog, as (role, label).
 fn dialog_controls(h: &Harness<'static, CadApp>) -> Vec<(Role, String)> {
     use egui_kittest::kittest::NodeT;
@@ -877,16 +930,13 @@ fn escape_cancels_the_innermost_thing_before_it_closes_the_dialog() {
 }
 
 #[test]
-fn escape_closes_the_dialog_and_gives_the_focus_back() {
+fn escape_closes_the_fallback_dialog_and_gives_the_focus_back() {
     let mut h = app_harness();
     let before = h.ctx.memory(|memory| memory.focused());
     assert!(before.is_some(), "the drawing holds the focus before the dialog opens");
-    for ch in ["S", "T", "Y", "L", "E"] {
-        h.input_mut().events.push(egui::Event::Text(ch.into()));
-        h.run_steps(1);
-    }
-    h.run_steps(2);
-    press(&mut h, Key::Enter);
+    // STYLE now opens the native panel. Exercise the fallback dialog itself.
+    h.state_mut().ui.dialog = Some("textstyle".into());
+    h.run_steps(4);
     assert_eq!(h.state().ui.dialog.as_deref(), Some("textstyle"));
     assert_ne!(h.ctx.memory(|memory| memory.focused()), before, "the dialog took the focus");
     press(&mut h, Key::Escape);
@@ -1161,18 +1211,14 @@ fn a_font_list_closed_while_another_window_has_the_focus_does_not_take_it_back()
 }
 
 #[test]
-fn escape_meant_for_a_command_in_the_drawing_leaves_an_open_dialog_alone() {
+fn escape_meant_for_a_command_in_the_drawing_leaves_an_open_panel_alone() {
+    use cadcraft_ui_egui::docking::Panel;
     let mut h = app_harness();
-    for ch in ["S", "T", "Y", "L", "E"] {
-        h.input_mut().events.push(egui::Event::Text(ch.into()));
-        h.run_steps(1);
-    }
-    h.run_steps(2);
-    press(&mut h, Key::Enter);
-    assert_eq!(h.state().ui.dialog.as_deref(), Some("textstyle"));
-    // The person goes on with the drawing while the dialog stays open: a click on the drawing,
-    // away from the dialog, and a command starts.
-    let at = egui::pos2(1000.0, 700.0);
+    h.state_mut().run("ui.panel.textstyles", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(h.state().ui.docking.layout().contains(&Panel::TextStyles));
+    // The person goes on with the drawing while the panel stays open.
+    let at = h.state().canvas.rect.unwrap().center();
     h.input_mut().events.push(egui::Event::PointerMoved(at));
     h.run_steps(2);
     for pressed in [true, false] {
@@ -1188,7 +1234,7 @@ fn escape_meant_for_a_command_in_the_drawing_leaves_an_open_dialog_alone() {
     h.run_steps(2);
     assert!(h.state().session.running.is_some(), "LINE waits for its first point");
     press(&mut h, Key::Escape);
-    assert_eq!(h.state().ui.dialog.as_deref(), Some("textstyle"), "Escape was for the command, not for the dialog");
+    assert!(h.state().ui.docking.layout().contains(&Panel::TextStyles), "Escape was for the command, not for the panel");
     assert!(h.state().session.running.is_none(), "the command took the Escape");
 }
 

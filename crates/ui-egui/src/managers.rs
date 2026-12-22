@@ -27,7 +27,7 @@ pub(crate) mod textstyle;
 /// Open a manager for a typed or menu-invoked command. `None` if `id` has no manager here or the
 /// call carries parameters.
 pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
-    if !params.is_null() {
+    if !params.is_null() && id != "ui.panel.textstyles" {
         return None;
     }
     // Both the command and the Window menu raise the same native panel. Outside a drawing
