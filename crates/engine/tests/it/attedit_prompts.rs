@@ -543,3 +543,16 @@ fn attedit_among_several_handles_treats_a_carriage_return_as_a_line_break() {
     assert_eq!((value(&s, a, "T"), value(&s, b, "T")), ("x".into(), "one\rtwo".into()));
     assert_eq!(r["multilineTags"], json!(["T"]));
 }
+
+#[test]
+fn attedit_among_several_handles_does_not_spread_a_replacement_with_line_breaks() {
+    let mut s = with_block();
+    let a = handle(&insert(&mut s, 100.0, json!({"T": "a"})));
+    let b = handle(&insert(&mut s, 200.0, json!({"T": "b"})));
+    let r = s.execute("attedit", &json!({"handles": [a.hex(), b.hex()], "values": {"T": "one\ntwo"}})).unwrap();
+    assert_eq!((value(&s, a, "T"), value(&s, b, "T")), ("a".into(), "b".into()));
+    assert_eq!((r["changed"].clone(), r["multilineTags"].clone()), (json!(0), json!(["T"])));
+    // One reference alone takes it, as before.
+    s.execute("attedit", &json!({"handle": a.hex(), "values": {"T": "one\ntwo"}})).unwrap();
+    assert_eq!(value(&s, a, "T"), "one\ntwo");
+}

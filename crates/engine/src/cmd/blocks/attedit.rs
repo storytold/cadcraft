@@ -20,7 +20,7 @@ pub(super) fn attedit_spec() -> CommandSpec {
     CommandSpec::new("attedit", "Single...", run)
         .menu(&["Modify", "Object", "Attribute", "Single..."])
         .alias(&["ate", "eattedit"])
-        .params("{handle | handles (every block reference gets the values), values?: {TAG: value} (tags in any case; every attribute with the tag), at?: {index: value} (one attribute, by its place in the reference, for repeated tags; with one `handle`, or `handles` that are one reference); constant attributes are left alone; among several `handles` the references on locked layers (`locked`) and, during REFEDIT, outside the working set (`outside`) are left out and multiline attributes and values with line breaks are left alone; no handle: the first selected object} → {changed, locked?, outside?, unknownTags?, constantTags?, multilineTags?}")
+        .params("{handle | handles (every block reference gets the values), values?: {TAG: value} (tags in any case; every attribute with the tag), at?: {index: value} (one attribute, by its place in the reference, for repeated tags; with one `handle`, or `handles` that are one reference); constant attributes are left alone; among several `handles` the references on locked layers (`locked`) and, during REFEDIT, outside the working set (`outside`) are left out and multiline attributes, attributes whose value has line breaks and values with line breaks are left alone; no handle: the first selected object} → {changed, locked?, outside?, unknownTags?, constantTags?, multilineTags?}")
         .interactive(|_| Ok(Box::new(AtteditM::default())))
 }
 
@@ -92,7 +92,7 @@ fn keeps_lines(a: &Attrib) -> bool {
 /// reference and no value may be too long. A `handle` on a locked layer is refused; among several
 /// `handles` the references on locked layers are left out and counted in `locked`, as CHPROP does
 /// (all of them locked is refused). Constant attributes are left alone and named in `constantTags`. Among several
-/// `handles` an attribute whose value has line breaks is left alone too and named in `multilineTags`; with
+/// `handles` an attribute whose value has line breaks, or that would be given a value with line breaks, is left alone too and named in `multilineTags`; with
 /// neither `handle` nor `handles` only the first selected object is edited.
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let mut hs = targets(s, p)?;
@@ -126,6 +126,9 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("attedit", format!("the value for {k} is longer than {MAX_VALUE} bytes")));
     }
     let given = |i: usize, tag: &str| at.iter().find(|(j, _)| *j == i).map(|(_, v)| v.clone()).or_else(|| value_for(&vals, tag));
+    // Among several references a batch edit leaves to the Edit Attributes dialog an attribute that holds line
+    // breaks, and one that would be given a value with line breaks: it would flatten or spread them.
+    let kept = |i: usize, a: &Attrib| hs.len() > 1 && (keeps_lines(a) || given(i, &a.tag).is_some_and(|v| v.contains(['\n', '\r'])));
     let mut constant: Vec<String> = Vec::new();
     let mut multiline: Vec<String> = Vec::new();
     let mut free: Vec<Handle> = Vec::new();
@@ -152,13 +155,9 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some((i, _)) = at.iter().find(|(i, _)| *i >= ins.attribs.len()) {
             return Err(bad("attedit", format!("`at`: {i} is not the index of one of the reference's attributes")));
         }
-        // Among several references a value with line breaks is left to the Edit Attributes dialog, as the
-        // Properties palette does for one: a batch edit would flatten it.
-        if hs.len() > 1 {
-            for (_, a) in ins.attribs.iter().enumerate().filter(|(i, a)| !a.constant && keeps_lines(a) && given(*i, &a.tag).is_some()) {
-                if !multiline.iter().any(|t| t.eq_ignore_ascii_case(&a.tag)) {
-                    multiline.push(a.tag.clone());
-                }
+        for (_, a) in ins.attribs.iter().enumerate().filter(|(i, a)| !a.constant && kept(*i, a) && given(*i, &a.tag).is_some()) {
+            if !multiline.iter().any(|t| t.eq_ignore_ascii_case(&a.tag)) {
+                multiline.push(a.tag.clone());
             }
         }
         for (_, a) in ins.attribs.iter().enumerate().filter(|(i, a)| a.constant && given(*i, &a.tag).is_some()) {
@@ -174,7 +173,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     for h in &free {
         s.doc_mut()?.modify_entity(*h, |e| {
             if let EntityKind::Insert(i) = &mut e.kind {
-                for (j, a) in i.attribs.iter_mut().enumerate().filter(|(_, a)| !a.constant && (hs.len() == 1 || !keeps_lines(a))) {
+                for (j, a) in i.attribs.iter_mut().enumerate().filter(|(j, a)| !a.constant && !kept(*j, a)) {
                     if let Some(v) = given(j, &a.tag) {
                         set_value(&mut a.text, v);
                         n += 1;
