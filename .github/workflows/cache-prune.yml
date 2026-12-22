@@ -25,10 +25,10 @@ jobs:
       actions: write
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.24.0
+        uses: step-security/harden-runner@v2.24.1
         with:
           egress-policy: audit
       # A failed pass warns; the next run's prune deletes what it missed.
       - name: Prune replaced cache entries
-        uses: storytold/craft-common-actions/actions/cache-prune@cc7889d5b7b7d2ea5801d8ee46e1abd75abb0195 # main
+        uses: storytold/craft-common-actions/actions/cache-prune@5c6d94042c1d334c751ab24ed46e149043a02acd # main
         continue-on-error: true
