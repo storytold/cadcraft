@@ -1843,10 +1843,15 @@ fn table_records(d: &cadcraft_doc::Drawing, table: &str) -> Vec<Value> {
                 Value::list(vec![
                     pair(0, Value::str("STYLE")),
                     pair(2, Value::str(&s.name)),
-                    pair(70, Value::Int(0)),
+                    // As `make_style` reads them: 70 bit 4 vertical, 50 the oblique angle in
+                    // radians, 71 bits 2 and 4 backwards and upside down.
+                    pair(70, Value::Int(if s.vertical { 4 } else { 0 })),
                     pair(40, Value::Real(s.height)),
                     pair(41, Value::Real(s.width_factor)),
+                    pair(50, Value::Real(s.oblique)),
+                    pair(71, Value::Int(if s.backwards { 2 } else { 0 } | if s.upside_down { 4 } else { 0 })),
                     pair(3, Value::str(&s.font)),
+                    pair(4, Value::str(&s.big_font)),
                 ])
             })
             .collect(),

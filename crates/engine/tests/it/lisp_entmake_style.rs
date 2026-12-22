@@ -150,3 +150,35 @@ fn entmake_style_duplicate_leaves_clean_drawing_unmodified() {
     assert_eq!(s.lisp_var("M").as_number(), Some(0.0));
     assert!(!s.state().unwrap().is_dirty());
 }
+
+/// The record `tblsearch` and `tblnext` give of a style holds what `entmake` reads, so a renamed
+/// copy of it makes the same style (#4474).
+#[test]
+fn a_style_record_with_a_new_name_makes_the_same_style() {
+    use cadcraft_engine::doc::TextStyle;
+    let base = TextStyle { font: "romans.shx".into(), height: 2.5, width_factor: 0.8, ..TextStyle::default() };
+    let styles = [
+        TextStyle { name: "Plain".into(), ..base.clone() },
+        TextStyle { name: "Tall".into(), vertical: true, big_font: "gbcbig.shx".into(), ..base.clone() },
+        TextStyle { name: "Back".into(), backwards: true, oblique: 15f64.to_radians(), ..base.clone() },
+        TextStyle { name: "Over".into(), upside_down: true, oblique: (-20f64).to_radians(), ..base.clone() },
+        TextStyle { name: "Every".into(), vertical: true, backwards: true, upside_down: true, big_font: "bigfont.shx".into(), oblique: 0.3, ..base },
+    ];
+    let mut s = session();
+    s.doc_mut().unwrap().text_styles.extend(styles.iter().cloned());
+    // Every record of the table by name, as a routine that walks it with tblnext finds them.
+    s.cmdline(r#"(setq walked nil r (tblnext "STYLE" T))"#).unwrap();
+    s.cmdline(r#"(while r (setq walked (cons (cons (cdr (assoc 2 r)) r) walked) r (tblnext "STYLE")))"#).unwrap();
+    for style in styles {
+        let name = &style.name;
+        for (record, copy) in [
+            (format!(r#"(tblsearch "STYLE" "{name}")"#), format!("{name}Found")),
+            (format!(r#"(cdr (assoc "{name}" walked))"#), format!("{name}Walked")),
+        ] {
+            s.cmdline(&format!(r#"(setq r {record})"#)).unwrap();
+            s.cmdline(&format!(r#"(entmake (subst (cons 2 "{copy}") (assoc 2 r) r))"#)).unwrap();
+            let made = s.doc().unwrap().text_style(&copy).cloned();
+            assert_eq!(made, Some(TextStyle { name: copy, ..style.clone() }), "from {record}");
+        }
+    }
+}
