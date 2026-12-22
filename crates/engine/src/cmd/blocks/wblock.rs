@@ -107,7 +107,12 @@ fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usi
         Source::Block(name, base) => {
             let b = src.block(name).ok_or_else(|| bad(cmd, format!("no block `{name}`")))?;
             let m = Mat3::translate(-base.unwrap_or(b.base.xy()));
-            with_objects(src, b.entities.iter().map(|e| moved(e, &m)))
+            let mut d = with_objects(src, b.entities.iter().map(|e| moved(e, &m)));
+            // A block with units of its own keeps its geometry in them, so the file declares those.
+            if let Some(units) = super::insert_file::own_units(b) {
+                d.header.set_i64("INSUNITS", units);
+            }
+            d
         }
         Source::Objects(hs, base) => {
             let m = Mat3::translate(-base);

@@ -132,14 +132,17 @@ fn unit_metres(code: i64) -> Option<f64> {
     })
 }
 
-/// The scale that brings `block` from its own units (`Block::units`, an `$INSUNITS` code) into
-/// `target`'s, as AutoCAD does (an inch block in a metre drawing: 0.0254). A block or a drawing
-/// without units is taken as is, and so is an xref or an annotative block.
+/// The `$INSUNITS` code `block`'s geometry is converted from (`Block::units`); `None` when it has
+/// no known unit, and for an xref or an annotative block, which are never converted.
+pub(super) fn own_units(block: &Block) -> Option<i64> {
+    let code = i64::from(block.units);
+    (block.xref_path.is_none() && !block.annotative && unit_metres(code).is_some()).then_some(code)
+}
+
+/// The scale that brings `block` from its own units into `target`'s (an inch block in a metre
+/// drawing: 0.0254). A block or a drawing without units is taken as is.
 pub(super) fn units_factor(block: &Block, target: &Drawing) -> f64 {
-    if block.xref_path.is_some() || block.annotative {
-        return 1.0;
-    }
-    match (unit_metres(i64::from(block.units)), unit_metres(target.header.i64("INSUNITS", 0))) {
+    match (own_units(block).and_then(unit_metres), unit_metres(target.header.i64("INSUNITS", 0))) {
         (Some(from), Some(to)) => from / to,
         _ => 1.0,
     }
