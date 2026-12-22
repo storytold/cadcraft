@@ -149,6 +149,33 @@ fn svg_does_not_warn_for_an_empty_model_or_a_drawable_one() {
     }
 }
 
+/// A frameless wipeout's white mask alone leaves the page looking blank, so it earns the
+/// empty-SVG warning; the default visible frame is drawing geometry (review on #4555).
+#[test]
+fn svg_warns_when_only_frameless_wipeout_masks_paint_the_page() {
+    let scratch = Scratch::new("wipeout-svg");
+    let points = r#"wipeout {"points": [[0,0],[4,0],[4,3],[0,3]]}"#;
+    let masks = scratch.0.join("masks.dxf");
+    let out = cli(&["run", "--cmd", points, "--cmd", r#"wipeout {"frames": "off"}"#, "--save", masks.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let image = scratch.0.join("preview.svg");
+    let out = cli(&["convert", masks.to_str().unwrap(), image.to_str().unwrap()]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    let notes: Vec<_> = err.lines().filter(|l| l.contains("no drawing geometry")).collect();
+    assert_eq!(notes.len(), 1, "{err}");
+    assert!(notes[0].starts_with(image.to_str().unwrap()), "{err}");
+
+    // The default frame is visible geometry: no warning.
+    let framed = scratch.0.join("framed.dxf");
+    let out = cli(&["run", "--cmd", points, "--save", framed.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = cli(&["convert", framed.to_str().unwrap(), image.to_str().unwrap()]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(!err.contains("no drawing geometry"), "{err}");
+}
+
 /// An OLE2FRAME's frame outline is drawn, so an image export doesn't call it an undrawn entity (#2422); it
 /// says once that the OLE content inside the frame is not drawn (review on #2587).
 #[test]

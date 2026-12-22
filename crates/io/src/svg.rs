@@ -174,9 +174,11 @@ fn render_list(
         writer.tag("g").attr("clip-path", "url(#twist-window)").open();
     }
     // Count only what the primitive loop writes. The page and clip are not drawing
-    // geometry, and some primitives (such as images) write no SVG element.
-    let geometry_start = writer.len();
+    // geometry, and some primitives (such as images) write no SVG element. A wipeout's
+    // white mask alone leaves the page looking blank, so masks don't count either.
+    let mut geometry_bytes = 0;
     for p in &list.prims {
+        let before = writer.len();
         let c = p.display_rgb(white).hex();
         let op = opacity(p);
         let pts = list.points(p);
@@ -235,8 +237,11 @@ fn render_list(
                 }
             }
         }
+        if p.kind != Kind::Mask {
+            geometry_bytes += writer.len() - before;
+        }
     }
-    let has_geometry = writer.len() > geometry_start;
+    let has_geometry = geometry_bytes > 0;
     if clipped {
         writer.close();
     }
@@ -291,5 +296,33 @@ mod tests {
         let svg = export_with_background(&d, &Space::Model, SvgBackground::Transparent);
         assert!(!svg.contains(PAGE_RECT), "the page background is omitted: {svg}");
         assert!(svg.contains(r##"<path fill="#ffffff""##), "the WIPEOUT mask still paints white: {svg}");
+    }
+
+    fn wipeout_only(frames: i64) -> Drawing {
+        let mut d = Drawing::new_metric();
+        let boundary = vec![Vec2::ZERO, Vec2::new(4.0, 0.0), Vec2::new(4.0, 3.0), Vec2::new(0.0, 3.0)];
+        d.add(&Space::Model, Common::default(), EntityKind::Wipeout(cadcraft_doc::Wipeout { boundary })).unwrap();
+        d.header.set_i64("WIPEOUTFRAME", frames);
+        d
+    }
+
+    #[test]
+    fn a_wipeout_mask_alone_is_not_visible_geometry() {
+        let output = render(&wipeout_only(0), &Space::Model, None, true, SvgBackground::White);
+        assert!(output.svg.contains(r##"<path fill="#ffffff""##), "the mask is still painted: {}", output.svg);
+        assert!(!output.has_geometry, "a white mask on a white page looks blank");
+    }
+
+    #[test]
+    fn a_wipeout_frame_is_visible_geometry() {
+        assert!(render(&wipeout_only(1), &Space::Model, None, true, SvgBackground::White).has_geometry);
+    }
+
+    #[test]
+    fn a_line_with_a_frameless_wipeout_is_visible_geometry() {
+        let mut d = wipeout_only(0);
+        let line = EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(10.0, 5.0, 0.0) });
+        d.add(&Space::Model, Common::default(), line).unwrap();
+        assert!(render(&d, &Space::Model, None, true, SvgBackground::White).has_geometry);
     }
 }
