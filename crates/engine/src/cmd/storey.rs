@@ -58,6 +58,8 @@ pub(crate) const DRAWING_WIDE: &[&str] = &[
     "-linetype",
     "units",
     "scalelistedit",
+    // A parameter drives constraints on every storey.
+    "parameters",
 ];
 
 /// Commands that change which storey objects land on: one under way in the drawing ends before
@@ -168,8 +170,9 @@ impl<'a> Diff<'a> {
 /// back when it changed or removed an object of a storey that was not current before or after it
 /// ran, and return why; otherwise give the objects it added the current storey (an exploded block
 /// or a paste brings the storeys its parts were drawn on; STOREYCOPY and STOREY.IMPORT alone place
-/// objects elsewhere). `uid` is the document the command started in when known.
-pub(crate) fn guard(s: &mut Session, before: &Arc<Drawing>, uid: Option<u64>, id: &str) -> Option<String> {
+/// objects elsewhere). `selection` is what was selected before the command, and is again once it
+/// is taken back. `uid` is the document the command started in when known.
+pub(crate) fn guard(s: &mut Session, before: &Arc<Drawing>, selection: &[Handle], uid: Option<u64>, id: &str) -> Option<String> {
     if !before.storeys.active() || !find_command(id).is_some_and(|c| c.undoable) {
         return None;
     }
@@ -199,6 +202,7 @@ pub(crate) fn guard(s: &mut Session, before: &Arc<Drawing>, uid: Option<u64>, id
     };
     if !DRAWING_WIDE.contains(&id) && touches {
         st.restore_drawing(before.clone());
+        st.selection = selection.to_vec();
         return Some(format!(
             "{}: only objects on the current storey can be changed; objects on other storeys were left as they were.",
             id.to_ascii_uppercase()
@@ -247,7 +251,7 @@ const PLACES_ON_STOREYS: &[&str] = &["storeycopy", "storey.import"];
 /// Whether `h` may be acted on: it is on the current storey (or the drawing has no storeys, or it
 /// is not in model space).
 pub(crate) fn editable(d: &Drawing, h: Handle) -> bool {
-    !d.storeys.active() || d.model.get(h).is_none_or(|e| d.storey_view(e) == cadcraft_doc::StoreyView::Current)
+    !d.storeys.active() || d.model.get(h).is_none_or(|e| d.on_current_storey(e))
 }
 
 // ---------------- programmatic ----------------
@@ -389,12 +393,15 @@ fn run_home(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn run_template(s: &mut Session, p: &Value) -> Result<Value> {
-    let t = match p.get("names").and_then(Value::as_array) {
-        Some(a) => {
-            let names: Vec<String> = a.iter().filter_map(Value::as_str).map(str::to_string).collect();
+    const CMD: &str = "storey.template";
+    let t = match p.get("names").filter(|v| !v.is_null()) {
+        Some(v) => {
+            let list = v.as_array().ok_or_else(|| bad(CMD, "`names` is a list of storey names, top to bottom"))?;
+            let name = |v: &Value| v.as_str().ok_or_else(|| bad(CMD, format!("`names`: {v} is not a storey name"))).and_then(|n| check_name(CMD, n));
+            let names = list.iter().map(name).collect::<Result<Vec<String>>>()?;
             let start = match str_param(p, "start") {
                 Some(n) if !names.iter().any(|x| cadcraft_doc::same_storey_name(x, n)) => {
-                    return Err(bad("storey.template", format!("`start`: no storey `{}` in `names`", n.trim())));
+                    return Err(bad(CMD, format!("`start`: no storey `{}` in `names`", n.trim())));
                 }
                 Some(n) => n.to_string(),
                 None => names.first().cloned().unwrap_or_default(),
@@ -404,10 +411,10 @@ fn run_template(s: &mut Session, p: &Value) -> Result<Value> {
         None => s.storey_template.clone().unwrap_or_default(),
     };
     if storeys(s)?.active() {
-        return Err(bad("storey.template", "the drawing has storeys already"));
+        return Err(bad(CMD, "the drawing has storeys already"));
     }
     if !s.doc_mut()?.apply_storey_template(&t) {
-        return Err(bad("storey.template", "the setup has no usable storey names"));
+        return Err(bad(CMD, "the setup has no usable storey names"));
     }
     s.set_selection(Vec::new());
     Ok(json!({ "storeys": storeys(s)?.list.len() }))

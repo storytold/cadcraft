@@ -9,6 +9,7 @@ use cadcraft_ui_egui::docking::{Panel, default_workspace};
 use cadcraft_ui_egui::{CadApp, Services};
 use egui::Key;
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use serde_json::{Value, json};
 
 fn storeys(app: &CadApp) -> Vec<String> {
@@ -141,9 +142,13 @@ fn two_storeys() -> CadApp {
     app
 }
 
+/// 60 frames a second: the default step spreads two clicks past the double-click delay.
 fn harness(app: CadApp) -> Harness<'static, CadApp> {
-    let mut h =
-        Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1600.0, 1000.0)).build_ui_state(
+    let mut h = Harness::builder()
+        .with_context_setup(cadcraft_ui_egui::framework::install_headless)
+        .with_size(egui::vec2(1600.0, 1000.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(
             |ui, app: &mut CadApp| {
                 app.logic(ui.ctx());
                 app.ui(ui);
@@ -183,4 +188,48 @@ fn the_chooser_has_the_keyboard_while_it_is_open() {
     assert_eq!(h.state().cmd.buffer, "", "nor did an arrow bring back an earlier line");
     let d = h.state().session.doc().unwrap();
     assert_eq!(d.ghost_storey, d.storeys.by_name("Below").map(|s| s.id));
+}
+
+#[test]
+fn a_name_being_typed_stays_out_of_a_drawing_that_opens_meanwhile() {
+    let mut app = two_storeys();
+    app.run("ui.panel.storeys", json!({})).unwrap();
+    let mut h = harness(app);
+    type_over_below(&mut h);
+    // Another drawing with storeys of the same names becomes the active one.
+    let app = h.state_mut();
+    app.run("new", json!({ "metric": true })).unwrap();
+    for name in ["Below", "Above"] {
+        app.run("storey.new", json!({ "name": name })).unwrap();
+    }
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(storeys(h.state()), ["Below", "Above"], "the drawing that opened keeps its names");
+}
+
+#[test]
+fn a_double_click_renames_a_storey_in_place() {
+    let mut app = two_storeys();
+    app.run("ui.panel.storeys", json!({})).unwrap();
+    let mut h = harness(app);
+    type_over_below(&mut h);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(storeys(h.state()), ["Typed", "Above"]);
+}
+
+/// Double-click the storey "Below" in the palette and type "Typed" over its name.
+fn type_over_below(h: &mut Harness<'static, CadApp>) {
+    let pos = h.get_by_label("Below").rect().center();
+    h.event(egui::Event::PointerMoved(pos));
+    h.run_steps(2);
+    for pressed in [true, false, true, false] {
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        // The first click goes to the storey, and its row is drawn anew before the second.
+        h.run_steps(2);
+    }
+    h.run_steps(3);
+    h.event(egui::Event::Text("Typed".into()));
+    h.run_steps(2);
 }

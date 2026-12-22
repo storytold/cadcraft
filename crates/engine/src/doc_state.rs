@@ -119,7 +119,11 @@ impl DocState {
         let old = self.doc.clone();
         f(Arc::make_mut(&mut self.doc));
         let new = self.doc.clone();
-        if self.block_edit.is_none() {
+        if let Some(be) = &mut self.block_edit {
+            if Arc::ptr_eq(&old, &be.saved) {
+                be.saved = new.clone();
+            }
+        } else {
             if Arc::ptr_eq(&old, &self.saved) {
                 self.saved = new.clone();
             }

@@ -92,6 +92,8 @@ pub struct SolveOptions {
     /// Where a Fix on a derived point (by constraint id) holds it, instead of where the point is
     /// now: see [`moved_anchors`].
     pub anchors: Vec<(u32, Vec2)>,
+    /// Constraints (by id) left out of this solve: their objects stay as they are.
+    pub skip: HashSet<u32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -506,7 +508,7 @@ pub(crate) fn build_with(
 /// Solve all of the drawing's constraints and write the geometry back. On failure nothing is
 /// changed.
 pub fn solve(d: &mut Drawing, opts: &SolveOptions) -> Result<SolveReport, SolveError> {
-    let cons: Vec<&Constraint> = d.constraints.iter().take(MAX_CONSTRAINTS).collect();
+    let cons: Vec<&Constraint> = d.constraints.iter().take(MAX_CONSTRAINTS).filter(|c| !opts.skip.contains(&c.id)).collect();
     let (comps, skipped) = build(d, &cons, opts)?;
     let mut solutions = Vec::new();
     for c in comps {
@@ -686,9 +688,14 @@ pub fn moved_anchors(d: &Drawing, before: &Drawing) -> Vec<(u32, Vec2)> {
 
 /// True when every interpretable constraint holds at the current geometry.
 pub fn all_satisfied(d: &Drawing) -> bool {
+    all_satisfied_but(d, &HashSet::new())
+}
+
+/// [`all_satisfied`], whatever the constraints `skip` (by id) say.
+pub fn all_satisfied_but(d: &Drawing, skip: &HashSet<u32>) -> bool {
     let model = residual_model(d);
     let tol = scale_tol(&model.x0) * 10.0;
-    residuals_with_model(d, model).all(|(_, r)| r.is_none_or(|v| v <= tol))
+    residuals_with_model(d, model).all(|(id, r)| skip.contains(&id) || r.is_none_or(|v| v <= tol))
 }
 
 /// Check that a constraint's references make sense for its type.

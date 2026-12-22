@@ -151,7 +151,7 @@ pub fn last_curve_end(s: &Session) -> Option<(Vec2, Vec2)> {
     let store = d.space(&space)?;
     for e in store.iter().collect::<Vec<_>>().into_iter().rev() {
         // Never from an object of another storey, the ghost included.
-        if d.storey_view(e) != cadcraft_doc::StoreyView::Current {
+        if !d.on_current_storey(e) {
             continue;
         }
         match &e.kind {

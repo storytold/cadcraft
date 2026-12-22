@@ -164,7 +164,8 @@ pub fn find_snap(d: &Drawing, space: &Space, p: Vec2) -> Option<(Handle, AssocSn
     }
     let store = d.space(space)?;
     let mut best: Option<(usize, Handle, AssocSnap)> = None;
-    for e in store.iter() {
+    // Links stay on the storey: a copy right above its original must not lose out to it.
+    for e in store.iter().filter(|e| d.on_current_storey(e)) {
         for (i, (snap, q)) in candidates(&e.kind).into_iter().enumerate() {
             let rank = snap_rank(&snap, i);
             if close(p, q) && best.as_ref().is_none_or(|b| rank < b.0) {
@@ -201,7 +202,7 @@ pub struct SnapIndex {
 impl SnapIndex {
     pub fn new(d: &Drawing, space: &Space) -> Self {
         let mut pts = Vec::new();
-        for e in d.space(space).into_iter().flat_map(|st| st.iter()) {
+        for e in d.space(space).into_iter().flat_map(|st| st.iter()).filter(|e| d.on_current_storey(e)) {
             for (i, (snap, q)) in candidates(&e.kind).into_iter().enumerate() {
                 if q.is_finite() {
                     pts.push((q, snap_rank(&snap, i), pts.len(), e.handle, snap));
@@ -241,7 +242,7 @@ fn circle_of(d: &Drawing, h: Handle) -> Option<(Vec2, f64)> {
 
 /// A circle or arc whose centre is at `c` (and radius `r`, when given).
 fn circle_at(d: &Drawing, space: &Space, c: Vec2, r: Option<f64>) -> Option<Handle> {
-    d.space(space)?.iter().find_map(|e| {
+    d.space(space)?.iter().filter(|e| d.on_current_storey(e)).find_map(|e| {
         let (cc, rr) = match &e.kind {
             EntityKind::Circle(x) => (x.center.xy(), x.radius),
             EntityKind::Arc(x) => (x.center.xy(), x.radius),

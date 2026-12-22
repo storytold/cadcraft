@@ -202,8 +202,7 @@ fn reorder_all_spaces(s: &mut Session, order: Order, keep: impl Fn(&EntityKind) 
     let d = s.doc_mut()?;
     let mut total = 0;
     // Model space
-    let current = |e: &cadcraft_doc::Entity| d.storey_view(e) == cadcraft_doc::StoreyView::Current;
-    let hs: Vec<Handle> = d.model.iter().filter(|e| keep(&e.kind) && current(e)).map(|e| e.handle).collect();
+    let hs: Vec<Handle> = d.model.iter().filter(|e| keep(&e.kind) && d.on_current_storey(e)).map(|e| e.handle).collect();
     total += reorder_store(&mut d.model, &hs, order);
     // All paper space layouts
     for layout in &mut d.layouts {

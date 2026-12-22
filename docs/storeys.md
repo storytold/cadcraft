@@ -113,8 +113,13 @@ Undo takes back edits, never the storey you are looking at.
   drawing's tables reach every storey, as they should: renaming, merging or deleting a layer
   (LAYDEL deletes that layer's objects on every storey), editing a block (every reference shows
   the new definition, on every storey), replacing a block, styles, table formulas and data links,
-  AUDIT. FIND, HATCHTOBACK, TEXTTOFRONT and the like take the current storey's objects. Any other command that would change an
+  parameters, AUDIT. FIND, QSELECT, OVERKILL, ISOLATEOBJECTS, COUNT (of a space), HATCHTOBACK,
+  TEXTTOFRONT and the like take the current storey's objects. Any other command that would change an
   object of another storey is taken back with a message.
+- COMPARE shows what differs on the current storey. An object moved to another storey counts as
+  changed.
+- A constraint on another storey that no longer holds (another program moved its objects) waits
+  until that storey is current.
 - **No links between storeys.** A dimension measured from the ghost is not associative to it;
   STOREYCOPY links the copies to each other (a copied dimension follows its copied line) and drops
   links to anything not copied; STOREYMOVE drops links and constraints that would cross storeys.

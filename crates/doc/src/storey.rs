@@ -148,13 +148,13 @@ impl Storeys {
         })
     }
     /// Make the list usable after reading it from a file: no duplicate ids or names, names
-    /// trimmed and bounded, at most [`MAX_STOREYS`], and a current storey that exists.
+    /// trimmed and bounded and on one line, at most [`MAX_STOREYS`], and a current storey that exists.
     pub fn sanitize(&mut self) {
         let mut ids = std::collections::HashSet::new();
         let mut names = std::collections::HashSet::new();
         self.list.truncate(MAX_STOREYS);
         self.list.retain_mut(|s| {
-            s.name = s.name.trim().chars().take(MAX_STOREY_NAME).collect();
+            s.name = s.name.replace(char::is_control, " ").trim().chars().take(MAX_STOREY_NAME).collect();
             (1..=MAX_STOREY_ID).contains(&s.id) && !s.name.is_empty() && ids.insert(s.id) && names.insert(s.name.to_lowercase())
         });
         if !self.contains(self.current) {
@@ -219,6 +219,11 @@ fn storey_of_xdata(xdata: &[RawTag]) -> Option<u32> {
 }
 
 impl Drawing {
+    /// Whether `e` is on the current storey (or the drawing has none, or `e` is not in model space):
+    /// what a command that looks through the space itself may find.
+    pub fn on_current_storey(&self, e: &Entity) -> bool {
+        self.storey_view(e) == StoreyView::Current
+    }
     /// How `e` shows with respect to the storeys (see [`StoreyView`]). Objects outside model space
     /// (paper space, block contents) are always [`StoreyView::Current`].
     pub fn storey_view(&self, e: &Entity) -> StoreyView {
@@ -563,14 +568,18 @@ mod tests {
                 Storey { id: 2, name: "eg".into() },
                 Storey { id: 3, name: "   ".into() },
                 Storey { id: 4, name: "OG1".into() },
+                Storey { id: 5, name: "Roof\nSaved.\u{7}".into() },
             ],
             current: 42,
             ..Storeys::default()
         };
         s.sanitize();
-        assert_eq!(s.list, vec![Storey { id: 1, name: "EG".into() }, Storey { id: 4, name: "OG1".into() }]);
+        assert_eq!(
+            s.list,
+            vec![Storey { id: 1, name: "EG".into() }, Storey { id: 4, name: "OG1".into() }, Storey { id: 5, name: "Roof Saved.".into() }]
+        );
         assert_eq!(s.current, 1);
-        assert_eq!(s.next_id(), Some(5));
+        assert_eq!(s.next_id(), Some(6));
     }
 
     #[test]

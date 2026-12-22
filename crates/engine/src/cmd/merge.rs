@@ -137,7 +137,7 @@ pub(crate) struct CopiedBlock {
 }
 
 /// The block-name kinds of kept data's record roles: their names follow a block's rename.
-const BLOCK_ROLES: [&str; 3] = ["BLOCK_RECORD", "BLOCK", "ENDBLK"];
+pub(crate) const BLOCK_ROLES: [&str; 3] = ["BLOCK_RECORD", "BLOCK", "ENDBLK"];
 
 /// Give each block copied from `src` its block record's extension dictionary, where a dynamic
 /// block keeps its parameters (#1614): the dictionary and the kept objects under it are copied

@@ -1153,7 +1153,12 @@ pub fn after_command(s: &mut Session, before: Option<&Arc<Drawing>>, ok: bool) {
     let purged = cs::purge_invalid(&mut d);
     let restored = cs::restore_fixed(&mut d, before);
     let anchors = cs::moved_anchors(&d, before);
-    let satisfied = anchors.is_empty() && cs::all_satisfied(&d);
+    // One that holds an object of another storey waits until that storey is current, unless the
+    // command (a drawing-wide one) changed the object: solving it now would move what can't be
+    // changed from here.
+    let waits = |h: Handle| !super::storey::editable(&d, h) && matches!((before.entity(h), d.entity(h)), (Some(a), Some(b)) if Arc::ptr_eq(a, b));
+    let skip: std::collections::HashSet<u32> = d.constraints.iter().filter(|c| c.refs.iter().any(|r| waits(r.handle))).map(|c| c.id).collect();
+    let satisfied = anchors.is_empty() && cs::all_satisfied_but(&d, &skip);
     if purged.is_empty() && !restored && satisfied {
         return;
     }
@@ -1179,14 +1184,14 @@ pub fn after_command(s: &mut Session, before: Option<&Arc<Drawing>>, ok: bool) {
         let mut solved = None;
         if !hold.is_empty() {
             let mut trial = d.clone();
-            let opts = cs::SolveOptions { keep: keep.clone(), prefer_move: Vec::new(), hold, anchors: anchors.clone() };
+            let opts = cs::SolveOptions { keep: keep.clone(), prefer_move: Vec::new(), hold, anchors: anchors.clone(), skip: skip.clone() };
             solved = cs::solve(&mut trial, &opts).ok().map(|_| trial);
         }
         let solved = match solved {
             Some(t) => Ok(t),
             None => {
                 let mut trial = d.clone();
-                cs::solve(&mut trial, &cs::SolveOptions { keep, anchors, ..Default::default() }).map(|_| trial)
+                cs::solve(&mut trial, &cs::SolveOptions { keep, anchors, skip, ..Default::default() }).map(|_| trial)
             }
         };
         match solved {

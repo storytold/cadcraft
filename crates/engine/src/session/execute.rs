@@ -71,7 +71,7 @@ impl Session {
             self.after_command(before.as_ref().map(|b| &b.0), before.as_ref().map(|b| b.2), spec.undoable && result.is_ok());
         }
         // Storeys: checked last, over everything the command and the passes after it did.
-        let violation = before.as_ref().and_then(|b| cmd::storey::guard(self, &b.0, Some(b.2), spec.id));
+        let violation = before.as_ref().and_then(|b| cmd::storey::guard(self, &b.0, &b.1, Some(b.2), spec.id));
         let result = match (violation, result) {
             (Some(m), Ok(_)) => Err(EngineError::Other(m)),
             (_, r) => r,

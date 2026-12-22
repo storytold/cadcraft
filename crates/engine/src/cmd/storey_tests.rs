@@ -154,19 +154,20 @@ fn style_renames_reach_every_storey() {
 
 #[test]
 fn the_guard_takes_back_a_command_that_reaches_another_storey() {
-    let (mut s, eg, _) = building();
+    let (mut s, eg, og) = building();
     let before = dump(&s);
     // Simulate a command with a bug: it moves an object of another storey.
     let doc_before = s.state().unwrap().doc.clone();
     s.doc_mut().unwrap().modify_entity(eg, |e| e.kind.transform(&cadcraft_geom::Mat3::translate(Vec2::new(3.0, 0.0)))).unwrap();
-    let m = super::guard(&mut s, &doc_before, None, "move");
+    let m = super::guard(&mut s, &doc_before, &[og], None, "move");
     assert!(m.unwrap().contains("current storey"));
     assert_eq!(dump(&s), before, "taken back");
+    assert_eq!(s.selection(), vec![og], "and what was selected is again");
     // A drawing-wide command may.
     s.doc_mut().unwrap().modify_entity(eg, |e| e.common.layer = "0".into()).unwrap();
     let doc_before = s.state().unwrap().doc.clone();
     s.doc_mut().unwrap().modify_entity(eg, |e| e.common.color = cadcraft_color::Color::Index(1)).unwrap();
-    assert!(super::guard(&mut s, &doc_before, None, "laymrg").is_none());
+    assert!(super::guard(&mut s, &doc_before, &[og], None, "laymrg").is_none());
 }
 
 #[test]
@@ -1261,4 +1262,221 @@ fn undo_keeps_a_blueprint_colour_chosen_for_the_drawing() {
     s.execute("storey.ghost", &json!({ "color": null })).unwrap();
     let d = s.doc().unwrap();
     assert_eq!((d.ghost_color, d.ghost_color_chosen), (cadcraft_doc::DEFAULT_GHOST_COLOR, false));
+}
+
+#[test]
+fn an_object_back_from_a_layout_lands_on_the_current_storey() {
+    let (mut s, eg, _) = building();
+    s.execute("storey.down", &json!({})).unwrap();
+    s.execute("chspace", &json!({ "handles": [eg.hex()] })).unwrap();
+    assert_eq!(storey_of(&s, eg), None, "paper space has no storeys");
+    s.execute("storey.up", &json!({})).unwrap();
+    s.state_mut().unwrap().space = Space::Paper("Layout1".into());
+    s.execute("chspace", &json!({ "handles": [eg.hex()] })).unwrap();
+    assert_eq!(s.doc().unwrap().space_of(eg), Some(Space::Model));
+    assert_eq!(storey_of(&s, eg), Some(id_of(&s, "OG1")));
+}
+
+#[test]
+fn a_constraint_off_on_another_storey_waits_until_that_storey_is_current() {
+    let (mut s, eg, _) = building();
+    s.execute("storey.down", &json!({})).unwrap();
+    s.execute("geomconstraint", &json!({ "type": "horizontal", "h1": eg.hex() })).unwrap();
+    s.execute("storey.up", &json!({})).unwrap();
+    // As another program leaves it: the line turned, the constraint kept.
+    s.doc_mut().unwrap().modify_entity(eg, |e| e.kind.transform(&cadcraft_geom::Mat3::rotate(0.3))).unwrap();
+    let turned = dim(&s, eg);
+    let new = line(&mut s, [0.0, 20.0], [5.0, 20.0]);
+    assert!(s.doc().unwrap().entity(new).is_some(), "drawing on OG1 goes on");
+    for typed in ["line", "0,30", "5,30", ""] {
+        s.cmdline(typed).unwrap();
+    }
+    assert_eq!(dim(&s, eg), turned, "and EG is as it was");
+    s.execute("storey.down", &json!({})).unwrap();
+    line(&mut s, [0.0, 40.0], [5.0, 40.0]);
+    let EntityKind::Line(l) = dim(&s, eg) else { panic!("a line") };
+    assert!((l.a.y - l.b.y).abs() < 1e-6, "on EG it holds again: {l:?}");
+}
+
+#[test]
+fn a_parameter_reaches_the_constraints_of_every_storey() {
+    let (mut s, eg, og) = building();
+    s.execute("parameters", &json!({ "name": "width", "value": 10 })).unwrap();
+    s.execute("dclinear", &json!({ "h1": og.hex(), "expr": "width" })).unwrap();
+    s.execute("storey.down", &json!({})).unwrap();
+    s.execute("dclinear", &json!({ "h1": eg.hex(), "expr": "width" })).unwrap();
+    s.execute("parameters", &json!({ "name": "width", "value": 12 })).unwrap();
+    for h in [eg, og] {
+        let EntityKind::Line(l) = dim(&s, h) else { panic!("a line") };
+        assert!((l.a.xy().dist(l.b.xy()) - 12.0).abs() < 1e-6, "{l:?}");
+    }
+}
+
+#[test]
+fn a_setup_with_names_that_are_none_is_refused() {
+    let mut s = Session::new();
+    for names in [json!("EG"), json!(["OG", 1, "EG"]), json!(["OG\nx", "EG"]), json!(["OG", " "])] {
+        assert!(s.execute("storey.template", &json!({ "names": names })).is_err(), "{names}");
+        assert!(!s.doc().unwrap().storeys.active());
+    }
+    s.execute("storey.template", &json!({ "names": null })).unwrap();
+    assert!(s.doc().unwrap().storeys.active(), "none given: the default");
+}
+
+/// `building`, on OG1 with a copy of EG's wall right above it.
+fn stacked() -> (Session, Handle, Handle) {
+    let (mut s, eg, _) = building();
+    s.execute("storey.down", &json!({})).unwrap();
+    let copy = h(&s.execute("storeycopy", &json!({ "handles": [eg.hex()], "to": "OG1" })).unwrap());
+    s.execute("storey.up", &json!({})).unwrap();
+    (s, eg, copy)
+}
+
+#[test]
+fn a_dimension_follows_the_copy_above_its_original() {
+    let (mut s, _, copy) = stacked();
+    let assoc = |s: &Session, h: Handle| {
+        let EntityKind::Dimension(dm) = dim(s, h) else { panic!("a dimension") };
+        dm.assoc.iter().map(|a| a.handle).collect::<Vec<_>>()
+    };
+    let d = h(&s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [10, 0], "at": [5, 3] })).unwrap());
+    assert_eq!(assoc(&s, d), [copy, copy]);
+    s.execute("dimdisassociate", &json!({ "handles": [d.hex()] })).unwrap();
+    s.execute("dimreassociate", &json!({ "handles": [d.hex()] })).unwrap();
+    assert_eq!(assoc(&s, d), [copy, copy]);
+    let index = crate::assoc::SnapIndex::new(s.doc().unwrap(), &Space::Model);
+    assert_eq!(index.find(Vec2::ZERO).map(|f| f.0), Some(copy), "chains of dimensions too");
+}
+
+#[test]
+fn isolate_leaves_the_other_storeys_shown() {
+    let (mut s, eg, og) = building();
+    let other = line(&mut s, [0.0, 7.0], [10.0, 7.0]);
+    s.execute("storey.ghost", &json!({ "name": "EG" })).unwrap();
+    let r = s.execute("isolateobjects", &json!({ "handles": [og.hex()] })).unwrap();
+    assert_eq!(r["hidden"], 1);
+    let d = s.doc().unwrap();
+    assert!(d.hidden_objects.contains(&other) && !d.hidden_objects.contains(&eg));
+    assert!(d.is_ghost(d.entity(eg).unwrap()), "the blueprint stays");
+}
+
+#[test]
+fn dimbreak_breaks_at_what_crosses_on_the_storey() {
+    let (mut s, _, _) = building();
+    s.execute("storey.down", &json!({})).unwrap();
+    line(&mut s, [2.0, 5.0], [2.0, 20.0]);
+    s.execute("storey.up", &json!({})).unwrap();
+    let d = h(&s.execute("dimlinear", &json!({ "p1": [0, 5], "p2": [10, 5], "at": [5, 12] })).unwrap());
+    let breaks = |s: &Session| {
+        let EntityKind::Dimension(dm) = dim(s, d) else { panic!("a dimension") };
+        dm.marks.breaks.iter().map(|b| b.at.x).collect::<Vec<_>>()
+    };
+    s.execute("dimbreak", &json!({ "handles": [d.hex()] })).unwrap();
+    assert!(!breaks(&s).iter().any(|x| (x - 2.0).abs() < 1e-6), "{:?}", breaks(&s));
+    line(&mut s, [8.0, 6.0], [8.0, 20.0]);
+    s.execute("dimbreak", &json!({ "handles": [d.hex()] })).unwrap();
+    assert!(breaks(&s).iter().any(|x| (x - 8.0).abs() < 1e-6), "{:?}", breaks(&s));
+}
+
+#[test]
+fn tabledit_at_a_point_takes_the_table_that_shows() {
+    let (mut s, _, _) = building();
+    s.execute("storey.down", &json!({})).unwrap();
+    let below = h(&s.execute("table", &json!({ "at": [0, 0], "title": "Parts", "cols": 2, "rows": 1, "rowHeight": 1.0, "colWidth": 3.0 })).unwrap());
+    let copy = h(&s.execute("storeycopy", &json!({ "handles": [below.hex()], "to": "OG1" })).unwrap());
+    s.execute("storey.up", &json!({})).unwrap();
+    let before = (dim(&s, below), dim(&s, copy));
+    s.execute("tabledit", &json!({ "at": [1.5, -0.5], "text": "Doors" })).unwrap();
+    assert_eq!(dim(&s, below), before.0);
+    assert_ne!(dim(&s, copy), before.1);
+}
+
+#[test]
+fn compare_shows_the_current_storey_and_what_changed_storeys() {
+    let (mut s, eg, og) = building();
+    let now = s.doc().unwrap().clone();
+    s.open_drawing(now, "Now", None);
+    s.execute("storey.current", &json!({ "name": "OG1" })).unwrap();
+    // On EG something new and the wall moved: nothing of that is on OG1.
+    s.execute("storey.down", &json!({})).unwrap();
+    line(&mut s, [50.0, 0.0], [60.0, 0.0]);
+    s.execute("move", &json!({ "handles": [eg.hex()], "delta": [0, 1] })).unwrap();
+    s.execute("storey.up", &json!({})).unwrap();
+    let r = s.execute("compare", &json!({ "document": 0 })).unwrap();
+    let counts = |r: &Value| ["added", "removed", "changed"].map(|k| r["counts"][k].as_u64().unwrap());
+    assert_eq!(counts(&r), [0, 0, 0], "{r}");
+    // A wall that went to another storey is a change, seen from either.
+    s.execute("storeymove", &json!({ "handles": [og.hex()], "to": "EG" })).unwrap();
+    let r = s.execute("compare", &json!({ "document": 0 })).unwrap();
+    assert_eq!(counts(&r), [0, 0, 1], "{r}");
+    s.execute("storey.down", &json!({})).unwrap();
+    let r = s.execute("compare", &json!({ "document": 0 })).unwrap();
+    assert_eq!(counts(&r), [1, 0, 2], "{r}");
+}
+
+#[test]
+fn esc_brings_back_no_selection_of_a_storey_left_meanwhile() {
+    let (mut s, _, og) = building();
+    s.set_selection(vec![og]);
+    s.cmdline("zoom").unwrap();
+    let id = id_of(&s, "EG");
+    s.view_change(|d| d.storeys.current = id).unwrap();
+    s.cancel();
+    assert!(s.selection().is_empty(), "{:?}", s.selection());
+}
+
+#[test]
+fn text_goes_on_below_the_last_text_of_the_storey() {
+    let (mut s, _, _) = building();
+    s.execute("storey.down", &json!({})).unwrap();
+    s.execute("text", &json!({ "at": [0, 0], "text": "EG", "height": 1 })).unwrap();
+    s.execute("storey.up", &json!({})).unwrap();
+    s.execute("text", &json!({ "at": [100, 0], "text": "OG", "height": 1 })).unwrap();
+    s.execute("storey.down", &json!({})).unwrap();
+    for typed in ["text", "", "Next", ""] {
+        s.cmdline(typed).unwrap();
+    }
+    let d = s.doc().unwrap();
+    let next = d.model.iter().find_map(|e| if let EntityKind::Text(t) = &e.kind { (t.value == "Next").then_some(t) } else { None }).unwrap();
+    assert!(next.insert.x.abs() < 1e-9, "below the text on EG: {:?}", next.insert);
+}
+
+#[test]
+fn looking_at_another_storey_in_the_block_editor_is_no_edit() {
+    let (mut s, _, _) = building();
+    s.execute("bedit", &json!({ "name": "<Current Drawing>" })).unwrap();
+    assert!(!s.state().unwrap().block_unsaved());
+    s.execute("storey.down", &json!({})).unwrap();
+    assert!(!s.state().unwrap().block_unsaved());
+    line(&mut s, [0.0, 1.0], [1.0, 1.0]);
+    s.execute("storey.up", &json!({})).unwrap();
+    assert!(s.state().unwrap().block_unsaved(), "an edit stays one");
+}
+
+#[test]
+fn commands_on_the_whole_space_take_the_current_storey() {
+    let (mut s, eg, copy) = stacked();
+    let twice = line(&mut s, [0.0, 0.0], [10.0, 0.0]);
+    s.execute("overkill", &json!({})).unwrap();
+    let d = s.doc().unwrap();
+    assert!(d.entity(eg).is_some(), "EG's wall is no duplicate");
+    assert_eq!([copy, twice].iter().filter(|h| d.entity(**h).is_some()).count(), 1);
+    let r = s.execute("qselect", &json!({ "type": "Line" })).unwrap();
+    assert_eq!(s.selection().len(), 2, "{r}");
+    let r = s.execute("loops", &json!({})).unwrap();
+    assert!(!r.to_string().contains(&format!("\"{}\"", eg.hex())), "{r}");
+}
+
+#[test]
+fn hatchedit_ties_a_hatch_to_the_outline_on_its_storey() {
+    let (mut s, _, _) = building();
+    s.execute("storey.down", &json!({})).unwrap();
+    let below = h(&s.execute("rectang", &json!({ "p1": [20, 0], "p2": [30, 10] })).unwrap());
+    let copy = h(&s.execute("storeycopy", &json!({ "handles": [below.hex()], "to": "OG1" })).unwrap());
+    s.execute("storey.up", &json!({})).unwrap();
+    let hatch = h(&s.execute("hatch", &json!({ "handles": [copy.hex()], "pattern": "SOLID", "associative": false })).unwrap());
+    s.execute("hatchedit", &json!({ "handles": [hatch.hex()], "associative": true })).unwrap();
+    let EntityKind::Hatch(x) = dim(&s, hatch) else { panic!("a hatch") };
+    assert!(x.associative);
+    assert_eq!(x.loops[0].sources, [copy]);
 }

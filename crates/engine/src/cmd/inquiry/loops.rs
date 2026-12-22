@@ -103,7 +103,7 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let Some(store) = d.space(&st.space) else {
         return Ok(empty_report(offset, tol, 0, 0, pair_limit, false, skipped));
     };
-    let pieces: Vec<Piece> = store.iter().filter_map(|e| chainable(e.handle, &e.kind, &mut skipped)).collect();
+    let pieces: Vec<Piece> = store.iter().filter(|e| d.on_current_storey(e)).filter_map(|e| chainable(e.handle, &e.kind, &mut skipped)).collect();
     let mut ends: Vec<End> = Vec::with_capacity(pieces.len().saturating_mul(2));
     for (i, piece) in pieces.iter().enumerate() {
         ends.push(End { piece: i, at: piece.start });

@@ -345,6 +345,7 @@ pub(crate) fn storeys_section(app: &mut CadApp, ui: &mut egui::Ui) {
     crate::palettes::section_header(ui, term("Storeys"));
     let Ok(st) = app.session.state() else { return };
     let d = &st.doc;
+    let uid = st.uid;
     // Objects selected on the current storey: a right-click on another storey moves or copies them there.
     let selected = st.selection.len();
     // Objects per storey, counted again only when the drawing changed.
@@ -384,9 +385,10 @@ pub(crate) fn storeys_section(app: &mut CadApp, ui: &mut egui::Ui) {
     let mut open_dialog: Option<&str> = None;
     let mut import = false;
     // The storey whose name is being typed over in place: (its name before, the text so far,
-    // whether the field has had its focus and selection yet).
+    // whether the field has had its focus and selection yet), with the drawing it is in: the next
+    // one can have a storey of the same name.
     let edit_id = ui.scope_id().with("storey_rename");
-    let mut editing: Option<(String, String, bool)> = ui.data_mut(|d| d.get_temp(edit_id));
+    let mut editing: Option<(String, String, bool)> = ui.data_mut(|d| d.get_temp(edit_id)).filter(|(of, _): &(u64, _)| *of == uid).map(|(_, e)| e);
     // A storey made here gets its name typed at once.
     let mut name_new: Option<String> = None;
     // A storey renamed in place this frame.
@@ -578,10 +580,10 @@ pub(crate) fn storeys_section(app: &mut CadApp, ui: &mut egui::Ui) {
     }
     ui.data_mut(|d| match editing {
         Some(e) => {
-            d.insert_temp(edit_id, e);
+            d.insert_temp(edit_id, (uid, e));
         }
         None => {
-            d.remove::<(String, String, bool)>(edit_id);
+            d.remove::<(u64, (String, String, bool))>(edit_id);
         }
     });
 }

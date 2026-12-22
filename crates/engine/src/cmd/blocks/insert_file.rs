@@ -129,7 +129,12 @@ fn rename_taken_blocks(d: &Drawing, src: &mut Drawing) {
     let mut taken: BTreeSet<String> = d.blocks.keys().chain(src.blocks.keys()).map(|k| up(k)).collect();
     let mut renames: BTreeMap<String, String> = BTreeMap::new();
     for name in src.blocks.keys().filter(|k| !k.starts_with('*') && d.block(k).is_some()) {
-        let Some(to) = (1..=10_000).map(|n| format!("{name}$IMPORT{n}")).find(|n| !taken.contains(&up(n))) else { continue };
+        // Within the 255 bytes a block name can have.
+        let numbered = |n: u32| {
+            let suffix = format!("$IMPORT{n}");
+            format!("{}{suffix}", &name[..name.floor_char_boundary(255 - suffix.len())])
+        };
+        let Some(to) = (1..=10_000).map(numbered).find(|n| !taken.contains(&up(n))) else { continue };
         taken.insert(up(&to));
         renames.insert(up(name), to);
     }
@@ -164,7 +169,7 @@ fn rename_taken_blocks(d: &Drawing, src: &mut Drawing) {
     }
     // What the file keeps for the blocks' records (extension dictionaries) goes by name too.
     let renamed = |(kind, name): &(String, String)| {
-        let to = renames.get(&up(name)).filter(|_| matches!(kind.as_str(), "BLOCK" | "BLOCK_RECORD"))?;
+        let to = renames.get(&up(name)).filter(|_| crate::cmd::merge::BLOCK_ROLES.contains(&kind.as_str()))?;
         Some((kind.clone(), to.to_ascii_uppercase()))
     };
     let foreign = Arc::make_mut(&mut src.foreign);

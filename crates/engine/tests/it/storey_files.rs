@@ -6,8 +6,9 @@ use std::sync::Arc;
 
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::set_image_decoder;
+use cadcraft_engine::doc::foreign::{ForeignExtra, ForeignObject};
 use cadcraft_engine::doc::geom::{Vec2, Vec3};
-use cadcraft_engine::doc::{Block, Circle, Drawing, Entity, EntityKind, Handle, Image, Line, Storey, XrefStatus};
+use cadcraft_engine::doc::{Block, Circle, Drawing, Entity, EntityKind, Handle, Image, Line, RawTag, Storey, XrefStatus};
 use serde_json::{Value, json};
 
 struct Folder(PathBuf);
@@ -172,6 +173,47 @@ fn a_plan_using_the_import_blocks_name_and_links_of_its_own_comes_in_whole() {
         let e = d.entity(h).unwrap();
         assert!(matches!(e.kind, EntityKind::Line(_)) && e.common.storey() == ghost, "the dimension follows the plan's line");
     }
+}
+
+#[test]
+fn a_block_renamed_on_import_keeps_its_records_links_and_a_name_that_fits() {
+    let dir = folder("renamed");
+    let long = "D".repeat(250);
+    let mut plan = Drawing::new_metric();
+    for name in ["DOOR", &long] {
+        let mut b = Block::new(name);
+        let h = plan.new_handle();
+        b.entities.push(Entity::new(h, EntityKind::Circle(Circle { center: Vec3::ZERO, radius: 3.0 })));
+        plan.blocks.insert(name.into(), Arc::new(b));
+        insert(&mut plan, name);
+    }
+    plan.handseed = 0x9000;
+    // DOOR's record has a dictionary with an XRECORD that names the end of the block.
+    let obj = |h: u64, kind: &str, tags: &[(i32, &str)]| ForeignObject {
+        handle: Handle(h),
+        kind: kind.into(),
+        tags: tags.iter().map(|(c, v)| RawTag { code: *c, value: (*v).into() }).collect(),
+    };
+    let f = Arc::make_mut(&mut plan.foreign);
+    f.targets.insert(Handle(0x7E00), ("BLOCK_RECORD".into(), "DOOR".into()));
+    f.targets.insert(Handle(0x7E01), ("ENDBLK".into(), "DOOR".into()));
+    f.records.insert(("BLOCK_RECORD".into(), "DOOR".into()), ForeignExtra { xdict: Some(Handle(0x7F00)), ..Default::default() });
+    f.objects.push(obj(0x7F00, "DICTIONARY", &[(5, "7F00"), (330, "7E00"), (100, "AcDbDictionary"), (3, "ENDS"), (360, "7F01")]));
+    f.objects.push(obj(0x7F01, "XRECORD", &[(5, "7F01"), (330, "7F00"), (100, "AcDbXrecord"), (280, "1"), (340, "7E01")]));
+    let file = save(&plan, &dir.0.join("plan.dxf"));
+    let mut own = Drawing::new_metric();
+    for name in ["DOOR", &long] {
+        own.blocks.insert(name.into(), Arc::new(Block::new(name)));
+    }
+    let mut s = Session::new();
+    s.open_drawing(own, "own", None);
+    s.execute("storey.import", &json!({ "file": file })).unwrap();
+    let d = s.doc().unwrap();
+    assert!(d.blocks.keys().all(|k| k.len() <= 255), "{:?}", d.blocks.keys().map(String::len).collect::<Vec<_>>());
+    assert_eq!(d.blocks.keys().filter(|k| k.contains("$IMPORT")).count(), 2);
+    let record = d.foreign.objects.iter().find(|o| o.kind == "XRECORD").expect("the dictionary came along");
+    let link = record.tags.iter().find(|t| t.code == 340).and_then(|t| Handle::parse_hex(&t.value)).unwrap();
+    assert_eq!(d.foreign.targets.get(&link), Some(&("ENDBLK".to_string(), "DOOR$IMPORT1".to_string())), "the plan's DOOR, not this drawing's");
 }
 
 /// The objects each dimension of model space is tied to.

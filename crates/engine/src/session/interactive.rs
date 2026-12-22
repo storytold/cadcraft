@@ -638,13 +638,13 @@ impl Session {
         // asking. A pickfirst selection the command started with is kept. A cancel keeps what the
         // command already changed, so objects it removed are left out. A layout switch or
         // MSPACE/PSPACE run during the command (a program can run one) cleared the selection and
-        // changed the space, so only objects in the space the drawing is in now come back; the
+        // changed the space, so only objects in the space (and on the storey) the drawing is in now come back; the
         // next command would otherwise take objects from another space as its selection.
         if cancelled {
             let space = self.space();
             if let Ok(st) = self.state_mut() {
                 let mut kept = run.selection_before.clone();
-                kept.retain(|h| st.doc.space_of(*h).as_ref() == Some(&space));
+                kept.retain(|h| st.doc.space_of(*h).as_ref() == Some(&space) && cmd::storey::editable(&st.doc, *h));
                 st.selection = kept;
             }
         }
@@ -662,7 +662,7 @@ impl Session {
         }
         self.after_command(Some(&run.before), None, true);
         // Storeys: checked last, over everything the command and the passes after it did.
-        if let Some(m) = cmd::storey::guard(self, &run.before, None, &run.id) {
+        if let Some(m) = cmd::storey::guard(self, &run.before, &run.selection_before, None, &run.id) {
             self.echo(m);
         }
         // A transparent command's changes belong to the command it ran inside, and a command a
