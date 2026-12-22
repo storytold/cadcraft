@@ -24,7 +24,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(prompts::LayerM::default()))),
         CommandSpec::new("layer.new", "New Layer", run_new).params("{name, color?, linetype?, lineweight? (mm), current?: bool}"),
         CommandSpec::new("layer.set", "Set Layer Properties", run_set)
-            .params("{name, on?, frozen?, locked?, plot?, color?, linetype?, lineweight?, transparency?, description?, newVpFreeze?, plotStyle? (named plot style), newName?}"),
+            .params("{name, on?, frozen?, locked?, plot? (never true for Defpoints), color?, linetype?, lineweight?, transparency?, description?, newVpFreeze?, plotStyle? (named plot style), newName?}"),
         CommandSpec::new("layer.current", "Make Current", run_current)
             .menu(&["Format", "Layer Tools", "Make Current"])
             .alias(&["clayer"])
@@ -150,6 +150,8 @@ pub(super) fn parse_lw(v: &Value) -> Option<Lineweight> {
     }
 }
 
+const NEVER_PLOTS: &str = "layer Defpoints cannot be plotted";
+
 fn apply(l: &mut Layer, p: &Value) -> Result<()> {
     if let Some(v) = p.get("on").and_then(Value::as_bool) {
         l.on = v;
@@ -161,6 +163,9 @@ fn apply(l: &mut Layer, p: &Value) -> Result<()> {
         l.locked = v;
     }
     if let Some(v) = p.get("plot").and_then(Value::as_bool) {
+        if v && Layer::never_plots(&l.name) {
+            return Err(bad("layer", NEVER_PLOTS));
+        }
         l.plot = v;
     }
     if let Some(v) = str_param(p, "plotStyle").map(str::trim) {
@@ -262,7 +267,15 @@ fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
         if !nn.eq_ignore_ascii_case(&old) && d.layer(nn).is_some() {
             return Err(bad("layer.set", format!("layer `{nn}` already exists")));
         }
+        // A layer that becomes Defpoints stops plotting.
+        if Layer::never_plots(nn) {
+            if p.get("plot").and_then(Value::as_bool) == Some(true) {
+                return Err(bad("layer.set", NEVER_PLOTS));
+            }
+            updated.plot = false;
+        }
     }
+    let stops_plotting = new_name.as_deref().is_some_and(Layer::never_plots) && d.layer(&old).is_some_and(|l| l.plot);
     let d = s.doc_mut()?;
     let l = d.layer_mut(&old).ok_or_else(|| bad("layer.set", format!("no layer `{name}`")))?;
     *l = updated;
@@ -284,6 +297,9 @@ fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
         if cur.eq_ignore_ascii_case(&old) {
             d.header.set_str("CLAYER", &nn);
         }
+    }
+    if stops_plotting {
+        s.echo("Layer Defpoints cannot be plotted: plotting is now off.");
     }
     ok()
 }

@@ -50,7 +50,13 @@ impl Default for Layer {
 
 impl Layer {
     pub fn new(name: &str) -> Self {
-        Layer { name: name.into(), ..Default::default() }
+        Layer { name: name.into(), plot: !Self::never_plots(name), ..Default::default() }
+    }
+    /// Whether the layer called `name` can never be plotted: Defpoints, without regard to case.
+    /// AutoCAD 2025 refuses to open a DXF whose Defpoints record lacks 290 = 0 (issue #4384), so
+    /// no command or file may leave that layer plottable.
+    pub fn never_plots(name: &str) -> bool {
+        name.eq_ignore_ascii_case("Defpoints")
     }
     pub fn visible(&self) -> bool {
         self.on && !self.frozen
