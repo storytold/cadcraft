@@ -625,6 +625,45 @@ fn insert_fill_hits_box(d: &Drawing, e: &Entity, bx: &Bounds2, tol: f64, frozen:
     })
 }
 
+/// [`insert_fill_hits_box`] for a turned window, `poly` going round it.
+fn insert_fill_hits_polygon(d: &Drawing, e: &Entity, poly: &[Vec2], tol: f64, frozen: &[String]) -> bool {
+    let list = insert_geometry(d, e, tol, frozen);
+    let hits = |t: &[Vec2; 3]| {
+        poly.iter().any(|q| point_in_polygon(t, *q))
+            || t.iter().any(|q| point_in_polygon(poly, *q))
+            || (0..3).any(|i| {
+                let side = Line::new(t[i], t[(i + 1) % 3]);
+                poly.iter().zip(poly.iter().cycle().skip(1)).any(|(a, b)| cadcraft_geom::line_line(&side, &Line::new(*a, *b)).is_some())
+            })
+    };
+    list.image_tris.as_chunks::<3>().0.iter().any(hits)
+        || list
+            .prims
+            .iter()
+            .filter(|p| matches!(p.kind, cadcraft_render::Kind::Tris | cadcraft_render::Kind::Mask))
+            .any(|p| list.points(p).as_chunks::<3>().0.iter().any(hits))
+}
+
+/// Whether a turned crossing window (`poly`, its box `pb`) lies inside what `e` fills without
+/// touching its outline: plain text, a blank MTEXT's frame, a SOLID or a TRACE, as the box of
+/// [`in_window_in`] does.
+fn turned_window_inside(d: &Drawing, e: &Entity, eb: &Bounds2, pb: &Bounds2, poly: &[Vec2]) -> bool {
+    if blank_mtext_box(d, e).is_some_and(|frame| frame.contains_box(pb)) {
+        return true;
+    }
+    if !eb.contains_box(pb) {
+        return false;
+    }
+    match e.kind {
+        EntityKind::Text(_) | EntityKind::MText(_) => true,
+        EntityKind::Solid(_) | EntityKind::Trace(_) => e.kind.prims().iter().any(|prim| match prim {
+            Prim::Fill(fill) => poly.iter().all(|p| point_in_polygon(fill, *p)),
+            _ => false,
+        }),
+        _ => false,
+    }
+}
+
 fn dist_to_polyline(pts: &[Vec2], p: Vec2) -> f64 {
     if pts.len() == 1 {
         return pts.first().map(|q| q.dist(p)).unwrap_or(f64::INFINITY);
@@ -1752,11 +1791,27 @@ pub fn select_polygon(d: &Drawing, space: &Space, poly: &[Vec2], crossing: bool)
 /// [`select_polygon`] through a layout viewport that freezes the layers in `frozen`
 /// ([`select_window_in`]).
 pub fn select_polygon_in(d: &Drawing, space: &Space, frozen: &[String], poly: &[Vec2], crossing: bool) -> Vec<Handle> {
+    polygon_hits(d, space, frozen, poly, crossing, false)
+}
+
+/// A selection window turned in the drawing (a drag in a twisted view), `corners` going round it.
+/// It takes what the box of [`select_window_in`] takes: a window holds what touches its sides from
+/// inside, and a crossing window inside a fill or a text selects it.
+pub(crate) fn select_turned_window_in(d: &Drawing, space: &Space, frozen: &[String], corners: &[Vec2; 4], crossing: bool) -> Vec<Handle> {
+    polygon_hits(d, space, frozen, corners, crossing, true)
+}
+
+/// [`select_polygon_in`]; with `turned_window`, by the rules of [`select_turned_window_in`].
+fn polygon_hits(d: &Drawing, space: &Space, frozen: &[String], poly: &[Vec2], crossing: bool, turned_window: bool) -> Vec<Handle> {
     let (Some(first), true) = (poly.first(), poly.len() >= 3) else { return Vec::new() };
     let ix = spatial::index(d, space);
     let pb = Bounds2::from_points(poly.iter().copied());
     let tol = (pb.width() + pb.height()).max(1e-9) / 2000.0;
-    let Some(cands) = candidates(d, space, &ix, &pb, crossing, false) else { return Vec::new() };
+    // The rounding a turned window's corners carry: what is this near a side is on it.
+    let reach = poly.iter().fold(0.0_f64, |m, p| m.max(p.x.abs()).max(p.y.abs()));
+    let eps = if turned_window { ((pb.width() + pb.height()) * 1e-9).max(reach * f64::EPSILON * 16.0) } else { 0.0 };
+    let probe = pb.expand(eps);
+    let Some(cands) = candidates(d, space, &ix, &probe, crossing, false) else { return Vec::new() };
     let edges: Vec<Line> =
         poly.windows(2).filter_map(|w| Some(Line::new(*w.first()?, *w.get(1)?))).chain(poly.last().map(|l| Line::new(*l, *first))).collect();
     let _cache = hit_geom_cache::scope(d, frozen);
@@ -1768,7 +1823,8 @@ pub fn select_polygon_in(d: &Drawing, space: &Space, frozen: &[String], poly: &[
             continue;
         }
         let eb = if crossing { touch_box_in(d, e, known, &mut view) } else { bounds_in(d, e, known, &mut view) };
-        let boxed = infinite || if crossing { eb.intersects(&pb) } else { pb.contains_box(&eb) };
+        let boxed = infinite || if crossing { eb.intersects(&probe) } else { probe.contains_box(&eb) };
+        let inside = |p: Vec2| point_in_polygon(poly, p) || (turned_window && edges.iter().any(|f| f.dist(p) <= eps));
         let test = |polys: &[Vec<Vec2>]| {
             let crosses = polys.iter().any(|pl| {
                 pl.windows(2).any(|w| {
@@ -1777,9 +1833,10 @@ pub fn select_polygon_in(d: &Drawing, space: &Space, frozen: &[String], poly: &[
             });
             let mut pts = polys.iter().flatten();
             if crossing {
-                crosses || pts.any(|p| point_in_polygon(poly, *p))
+                crosses || pts.any(|p| inside(*p))
             } else {
-                !crosses && !polys.is_empty() && pts.all(|p| point_in_polygon(poly, *p))
+                // A window is convex: with every point inside it, nothing leaves it.
+                (turned_window || !crosses) && !polys.is_empty() && pts.all(|p| inside(*p))
             }
         };
         let mut hit = boxed
@@ -1788,6 +1845,10 @@ pub fn select_polygon_in(d: &Drawing, space: &Space, frozen: &[String], poly: &[
         // draws ([`drawn_text`], #3731).
         if !hit && !crossing && eb.intersects(&pb) {
             hit = drawn_text(d, e).is_some_and(|strokes| test(&strokes));
+        }
+        if !hit && turned_window && crossing {
+            hit = turned_window_inside(d, e, &eb, &pb, poly)
+                || (matches!(e.kind, EntityKind::Insert(_)) && insert_fill_hits_polygon(d, e, poly, tol, view.frozen()));
         }
         if hit {
             out.push(e.handle);

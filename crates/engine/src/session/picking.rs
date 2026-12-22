@@ -35,7 +35,7 @@ impl Session {
     }
 
     /// The objects a selection window dragged from `corner` to `p` takes. In a twisted view the
-    /// window is a turned rectangle, selected as a polygon; otherwise a plain box.
+    /// window is a turned rectangle; otherwise a plain box.
     pub(super) fn drag_window_hits(&self, corner: Vec2, p: Vec2) -> Result<Vec<Handle>> {
         let crossing = self.window_is_crossing(corner, p);
         let (space, frozen) = (self.space(), self.viewport_frozen());
@@ -43,7 +43,7 @@ impl Session {
         Ok(if twist == 0.0 || !twist.is_finite() {
             select::select_window_in(self.doc()?, &space, frozen, Bounds2::new(corner, p), crossing)
         } else {
-            select::select_polygon_in(self.doc()?, &space, frozen, &self.window_corners(corner, p), crossing)
+            select::select_turned_window_in(self.doc()?, &space, frozen, &self.window_corners(corner, p), crossing)
         })
     }
 

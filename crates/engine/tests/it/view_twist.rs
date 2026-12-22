@@ -208,6 +208,23 @@ fn a_drag_window_in_a_twisted_view_is_aligned_with_the_screen() {
     assert_eq!(s.selection(), vec![a]);
 }
 
+/// As with the box of an untwisted view, a window holds what ends on its side, and a crossing
+/// window inside a fill takes it.
+#[test]
+fn a_drag_window_in_a_twisted_view_keeps_the_rules_of_a_box() {
+    let drag = |points: serde_json::Value, command: &str, from: Vec2, to: Vec2| {
+        let mut s = Session::new();
+        s.viewport_px = (1200.0, 800.0);
+        s.execute(command, &json!({ "points": points })).unwrap();
+        s.execute("dview", &json!({ "twist": 90 })).unwrap();
+        assert!(s.begin_window(from));
+        s.idle_click(to, false).unwrap();
+        s.selection().len()
+    };
+    assert_eq!(drag(json!([[2, 5], [10, 5]]), "line", Vec2::new(0.0, 10.0), Vec2::new(10.0, 0.0)), 1);
+    assert_eq!(drag(json!([[0, 0], [20, 0], [0, 20]]), "solid", Vec2::new(2.0, 6.0), Vec2::new(4.0, 8.0)), 1);
+}
+
 /// The preview uses the Model tab's live view, as PLOT does: on a tiled Model tab that is the
 /// active tile's twist, not the drawing's saved first `*Active` tile.
 #[test]
