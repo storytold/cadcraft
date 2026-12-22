@@ -20,6 +20,7 @@ use crate::parametric::expr_commit;
 use crate::theme::Tokens;
 
 const STATE: &str = "textstyle_dialog";
+const PANEL_STATE: &str = "textstyle_panel";
 
 /// What waits for an answer about edits not applied yet.
 #[derive(Clone, PartialEq)]
@@ -217,8 +218,8 @@ fn send(st: &mut State, saved: &TextStyle, e: TextStyle, actions: &mut Vec<(&'st
 
 /// The style command took a rename: the selection and the edits waiting for Apply belong to the
 /// style under its new name.
-fn follow_rename(ctx: &egui::Context, r: &Renamed) {
-    let mut st: State = super::temp(ctx, STATE).unwrap_or_default();
+fn follow_rename(ctx: &egui::Context, state: &str, r: &Renamed) {
+    let mut st: State = super::temp(ctx, state).unwrap_or_default();
     if st.selected == r.from {
         if let Some(e) = &mut st.edit {
             e.name.clone_from(&r.to);
@@ -226,13 +227,13 @@ fn follow_rename(ctx: &egui::Context, r: &Renamed) {
         }
         st.selected.clone_from(&r.to);
     }
-    super::set_temp(ctx, STATE, st);
+    super::set_temp(ctx, state, st);
 }
 
 /// The style command refused the edits sent: they wait again on their style, the dialog stays
 /// open (a Close that asked first included), and it says why.
-fn keep_draft(ctx: &egui::Context, sent: Sent, why: &str, open: &mut bool) {
-    let mut st: State = super::temp(ctx, STATE).unwrap_or_default();
+fn keep_draft(ctx: &egui::Context, state: &str, sent: Sent, why: &str, open: &mut bool) {
+    let mut st: State = super::temp(ctx, state).unwrap_or_default();
     st.selected = sent.selected;
     st.edit = Some(sent.edit);
     st.base = sent.base;
@@ -240,7 +241,7 @@ fn keep_draft(ctx: &egui::Context, sent: Sent, why: &str, open: &mut bool) {
     st.new_name = None;
     st.bad_input = Some(crate::tf!("The changes were not applied: {reason}", reason = why));
     *open = true;
-    super::set_temp(ctx, STATE, st);
+    super::set_temp(ctx, state, st);
 }
 
 /// "style1", "style2", … : the first name not taken, as AutoCAD offers.
@@ -291,6 +292,20 @@ fn fonts(ctx: &egui::Context) -> Arc<Vec<FontEntry>> {
         return v;
     }
     let v = Arc::new(cadcraft_fonts::ttf::installed_fonts());
+    ctx.data_mut(|m| m.insert_temp(id, (generation, v.clone())));
+    v
+}
+
+/// SHX names are separate from the installed outline families and have no variants.
+fn shx_fonts(ctx: &egui::Context) -> Arc<Vec<String>> {
+    let id = egui::Id::unique("textstyle_shx_fonts");
+    let generation = cadcraft_fonts::shx::generation();
+    if let Some((g, v)) = ctx.data(|m| m.get_temp::<(u64, Arc<Vec<String>>)>(id))
+        && g == generation
+    {
+        return v;
+    }
+    let v: Arc<Vec<String>> = Arc::new(cadcraft_fonts::shx::installed().into_iter().map(|stem| format!("{stem}.shx")).collect());
     ctx.data_mut(|m| m.insert_temp(id, (generation, v.clone())));
     v
 }
@@ -398,7 +413,7 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
             } else if st.new_name.is_some() {
                 new_page(ui, d, &mut st, &saved, &mut actions);
             } else {
-                main_page(ui, d, &mut st, &saved, &current, &used, &fonts, &mut actions, open);
+                main_page(ui, d, &mut st, &saved, &current, &used, &fonts, &mut actions, open, false);
             }
         });
     if let Some(window) = &shown {
@@ -461,9 +476,63 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
     {
         st.last_focus = Some(id);
     }
+    finish(app, ctx, STATE, st, actions, open);
+    None
+}
+
+/// The same editor in a native dock. Its draft survives hiding the tab; a drawing switch
+/// resets it, just as in STYLE. The floating dialog continues to own its own focus and draft.
+pub(crate) fn panel(app: &mut CadApp, ui: &mut egui::Ui, raised: bool) {
+    if app.ui.dialog.as_deref() == Some("textstyle") {
+        ui.label(crate::tl!("Editing text styles in the dialog."));
+        return;
+    }
+    let ctx = ui.ctx().clone();
+    let used = in_use(&ctx, app);
+    let fonts = fonts(&ctx);
+    let Ok(doc_state) = app.session.state() else {
+        ui.label(crate::tl!("No drawing open."));
+        return;
+    };
+    let d = &*doc_state.doc;
+    let mut st: State = super::temp(&ctx, PANEL_STATE).unwrap_or_default();
+    if st.doc_uid != doc_state.uid {
+        st = State { doc_uid: doc_state.uid, ..State::default() };
+    }
+    if raised {
+        st.take_focus = true;
+    }
+    let current = d.header.str("TEXTSTYLE", "Standard");
+    if d.text_style(&st.selected).is_none() {
+        st.selected = current.clone();
+        st.edit = None;
+    }
+    let saved = d.text_style(&st.selected).cloned().unwrap_or_default();
+    let mut actions = Vec::new();
+    let mut open = true;
+    let page_before = page(&st);
+    egui::ScrollArea::both().id_salt("textstyle_panel_scroll").auto_shrink([false, false]).show(ui, |ui| {
+        if let Some(after) = st.confirm.clone() {
+            confirm_page(ui, d, &mut st, &saved, after, &mut actions, &mut open);
+        } else if st.new_name.is_some() {
+            new_page(ui, d, &mut st, &saved, &mut actions);
+        } else {
+            main_page(ui, d, &mut st, &saved, &current, &used, &fonts, &mut actions, &mut open, true);
+        }
+    });
+    if page(&st) != page_before {
+        st.take_focus = true;
+    }
+    finish(app, &ctx, PANEL_STATE, st, actions, &mut open);
+    if !open {
+        let _ = crate::docking::command(app, false, &json!({"operation":"close", "panel":"textStyles"}));
+    }
+}
+
+fn finish(app: &mut CadApp, ctx: &egui::Context, state: &str, mut st: State, actions: Vec<(&'static str, Value)>, open: &mut bool) {
     let sent = st.sent.take();
     let renamed = st.renamed.take();
-    super::set_temp(ctx, STATE, st);
+    super::set_temp(ctx, state, st);
     // Errors are echoed on the command line by `run`; a failed step stops the rest, and edits it
     // refused are kept.
     for (i, (cmd, p)) in actions.into_iter().enumerate() {
@@ -471,23 +540,22 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
         match app.run(cmd, p) {
             Ok(_) => {
                 if let Some(r) = rename {
-                    follow_rename(ctx, r);
+                    follow_rename(ctx, state, r);
                 }
             }
             Err(e) => {
                 if let Some(sent) = sent.filter(|sent| sent.at == i) {
-                    keep_draft(ctx, sent, &e.to_string(), open);
+                    keep_draft(ctx, state, sent, &e.to_string(), open);
                 }
                 if rename.is_some() {
-                    let mut st: State = super::temp(ctx, STATE).unwrap_or_default();
+                    let mut st: State = super::temp(ctx, state).unwrap_or_default();
                     st.bad_input = Some(crate::tf!("The style was not renamed: {reason}", reason = e.to_string()));
-                    super::set_temp(ctx, STATE, st);
+                    super::set_temp(ctx, state, st);
                 }
                 break;
             }
         }
     }
-    None
 }
 
 /// Do `after` now, or ask first when the chosen style has edits not applied.
@@ -609,6 +677,7 @@ fn main_page(
     fonts: &[FontEntry],
     actions: &mut Vec<(&'static str, Value)>,
     open: &mut bool,
+    compact: bool,
 ) {
     let t = Tokens::get();
     ui.label(RichText::new(crate::tf!("Current text style: {style}", style = current)).color(t.text_dim));
@@ -622,7 +691,7 @@ fn main_page(
     let before = st.selected.clone();
     let mut deleted = false;
     let mut pending = None;
-    ui.horizontal_top(|ui| {
+    let sections = |ui: &mut egui::Ui| {
         // The styles and the preview.
         ui.vertical(|ui| {
             ui.set_width(200.0);
@@ -685,7 +754,12 @@ fn main_page(
                 deleted = true;
             }
         });
-    });
+    };
+    if compact {
+        ui.vertical(sections);
+    } else {
+        ui.horizontal_top(sections);
+    }
     // An edit made this frame, or none when it is back to the saved style (kept as it was when
     // another style was chosen or a question is waiting).
     if deleted {
@@ -852,6 +926,14 @@ fn font_group(ui: &mut egui::Ui, st: &mut State, v: &mut TextStyle, fonts: &[Fon
                     {
                         v.font = BUILTIN_FONT.to_string();
                         ui.close();
+                    }
+                    for name in shx_fonts(ui.ctx()).iter() {
+                        if (filter.is_empty() || name.to_lowercase().contains(&filter))
+                            && ui.selectable_label(v.font.eq_ignore_ascii_case(name), name).clicked()
+                        {
+                            v.font.clone_from(name);
+                            ui.close();
+                        }
                     }
                     for fam in families.iter().filter(|f| filter.is_empty() || f.to_lowercase().contains(&filter)) {
                         if ui.selectable_label(face.as_ref().is_some_and(|f| f.family == *fam), *fam).clicked() {
@@ -1057,6 +1139,26 @@ fn sample(d: &Drawing, style: &TextStyle, w: u32, h: u32, bg: egui::Color32) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn textstyle_panel_keeps_the_draft_while_hidden_and_applies_through_the_command() {
+        use egui_kittest::kittest::Queryable;
+        let app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(500.0, 1000.0)).build_ui_state(|ui, app: &mut CadApp| panel(app, ui, false), app);
+        h.run();
+        h.get_by_label("Upside down").click();
+        h.run();
+        assert!(!h.state().session.doc().unwrap().text_style("Standard").unwrap().upside_down);
+        h.state_mut().ui.dialog = Some("textstyle".into());
+        h.run();
+        h.state_mut().ui.dialog = None;
+        h.run();
+        h.get_by_label("Apply").click();
+        h.run();
+        assert!(h.state().session.doc().unwrap().text_style("Standard").unwrap().upside_down);
+        h.state_mut().session.undo().unwrap();
+        assert!(!h.state().session.doc().unwrap().text_style("Standard").unwrap().upside_down);
+    }
 
     #[test]
     fn a_font_named_without_its_extension_is_found_in_any_case() {

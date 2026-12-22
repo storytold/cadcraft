@@ -1,4 +1,4 @@
-//! The Text Style dialog: STYLE typed or from the Format menu opens it (JSON calls and -STYLE
+//! The Text Style Manager: STYLE typed or from the Format menu opens the panel (JSON calls and -STYLE
 //! don't); edits wait for Apply, and leaving them asks first; the font is picked by family and
 //! style; Set Current, New, Rename and Delete.
 
@@ -16,21 +16,27 @@ mod names;
 use names::font_with_names;
 
 #[test]
-fn style_typed_or_from_the_menu_opens_the_dialog() {
+fn style_typed_or_from_the_menu_opens_the_same_panel() {
+    use cadcraft_ui_egui::docking::Panel;
     let mut app = CadApp::new(Session::new(), Services::default());
     for typed in ["STYLE", "style", "ST"] {
-        app.ui.dialog = None;
         assert!(app.cmdline(typed).is_none(), "bare {typed} is not an error");
-        assert_eq!(app.ui.dialog.as_deref(), Some("textstyle"), "{typed}");
+        assert!(app.ui.docking.layout().contains(&Panel::TextStyles), "{typed}");
+        assert!(app.ui.dialog.is_none());
+        app.run("ui.dock", json!({"operation":"close","panel":"textStyles"})).unwrap();
     }
-    app.ui.dialog = None;
-    menus::activate(&mut app, "style");
-    assert_eq!(app.ui.dialog.as_deref(), Some("textstyle"));
+    for command in ["style", "ui.panel.textstyles"] {
+        menus::activate(&mut app, command);
+        assert!(app.ui.docking.layout().contains(&Panel::TextStyles), "{command}");
+        assert!(app.ui.dialog.is_none());
+        app.run("ui.dock", json!({"operation":"close","panel":"textStyles"})).unwrap();
+    }
     // Programmatic calls and the command-line version never open it.
-    app.ui.dialog = None;
     app.run("style", json!({ "name": "Notes", "current": false })).unwrap();
+    assert!(!app.ui.docking.layout().contains(&Panel::TextStyles));
     assert!(app.ui.dialog.is_none());
     assert!(app.cmdline("-STYLE").is_none());
+    assert!(!app.ui.docking.layout().contains(&Panel::TextStyles));
     assert!(app.ui.dialog.is_none());
     assert!(app.session.prompt_text().contains("Enter name of text style"), "{}", app.session.prompt_text());
 }
@@ -608,7 +614,7 @@ fn app_harness() -> Harness<'static, CadApp> {
 }
 
 #[test]
-fn the_keyboard_opens_the_dialog_and_the_dialog_takes_the_focus() {
+fn the_keyboard_opens_the_panel_and_the_panel_takes_the_focus() {
     let mut h = app_harness();
     // Typed at the command line, as a person with no pointer would: nothing else has the keys.
     for ch in ["S", "T", "Y", "L", "E"] {
@@ -617,12 +623,13 @@ fn the_keyboard_opens_the_dialog_and_the_dialog_takes_the_focus() {
     }
     h.run_steps(2);
     press(&mut h, Key::Enter);
-    assert_eq!(h.state().ui.dialog.as_deref(), Some("textstyle"), "STYLE opens the Text Style dialog");
-    // A dialog nobody can reach from the keyboard is not usable: focus moves into it.
-    assert_eq!(focus_name(&h).as_deref(), Some("Standard"), "the dialog takes the focus, on the chosen style");
+    assert!(h.state().ui.docking.layout().contains(&cadcraft_ui_egui::docking::Panel::TextStyles));
+    assert!(h.state().ui.dialog.is_none());
+    // The keyboard reaches the chosen style in the native panel.
+    assert_eq!(focus_name(&h).as_deref(), Some("Standard"), "the panel takes the focus, on the chosen style");
     // And the tree says what it is, so a screen reader can follow.
     assert_eq!(focus_role_and_name(&h), Some((Role::Button, "Standard".to_string())), "role, name and state");
-    h.get(by().label("Text Style").role(Role::Window));
+    h.get(by().label("Text Style Manager").role(Role::Tab));
 }
 
 /// Every enabled control of the dialog, as (role, label).
@@ -1229,13 +1236,13 @@ fn a_chosen_style_hidden_by_the_filter_still_leaves_the_dialog_a_focus() {
 
 /// With `CADCRAFT_TEXTSTYLE_SHOTS=<directory>`, the dialog's picture and the accessibility tree of
 /// the same state, to read together as the accessibility standard asks. The state is the app's own
-/// synthetic sample drawing with the dialog opened from the command line, so neither file needs a
+/// synthetic sample drawing with the fallback dialog open, so neither file needs a
 /// user's drawing. Pictures and trees are evidence, not committed.
 #[test]
 fn the_dialog_picture_and_its_accessibility_tree() {
     let mut app = CadApp::new(Session::new(), Services::default());
     app.run("ui.sample", json!({})).unwrap();
-    assert!(app.cmdline("STYLE").is_none(), "STYLE opens the dialog");
+    app.ui.dialog = Some("textstyle".into());
     let mut h = Harness::builder().with_size(vec2(1000.0, 560.0)).build_ui_state(
         move |ui, app: &mut CadApp| {
             cadcraft_ui_egui::theme::apply(ui.ctx(), egui::Theme::Dark, false);
@@ -1252,7 +1259,6 @@ fn the_dialog_picture_and_its_accessibility_tree() {
     let mut h = harness(
         |app| {
             app.run("ui.sample", json!({})).unwrap();
-            assert!(app.cmdline("STYLE").is_none());
         },
         true,
     );
