@@ -656,6 +656,48 @@ mod tests {
         assert!(!svg.contains("<polyline"), "an empty clip draws no lines: {svg}");
     }
 
+    /// Uneven margins, an offset from the printable corner, millimetre and inch sheets, and a turned
+    /// model view (which turns no layout): the window's lower-left corner lands at the printable
+    /// corner plus the offset, and the clip follows it.
+    #[test]
+    fn svg_places_an_offset_window_from_the_printable_corner() {
+        let sp = Space::Paper("L1".into());
+        for (inch, twist) in [(false, 0.0), (true, 0.0), (false, std::f64::consts::FRAC_PI_4)] {
+            let unit = if inch { 25.4 } else { 1.0 };
+            let mut d = if inch { Drawing::new_imperial() } else { Drawing::new_metric() };
+            d.vports
+                .push(VportConfig { name: VportConfig::ACTIVE.into(), tiles: vec![VportTile { twist, center: Vec2::ZERO, ..VportTile::default() }] });
+            let mut l = layout_drawing(false).layouts.pop().unwrap();
+            l.page.margins_mm = [20.0, 5.0, 12.0, 30.0];
+            l.page.center = false;
+            // 100 x 60 mm on paper at 1:1, away from the origin.
+            l.page.plot_window = [500.0 / unit, 300.0 / unit, 600.0 / unit, 360.0 / unit];
+            d.layouts.push(l);
+            let (a, b) = (Vec3::new(500.0 / unit, 300.0 / unit, 0.0), Vec3::new(600.0 / unit, 360.0 / unit, 0.0));
+            d.add(&sp, Common::default(), EntityKind::Line(Line { a, b })).unwrap();
+            let opts = json!({"output": "svg", "center": false, "offset": [7.0, 11.0]});
+            let svg = String::from_utf8(plot(&d, &sp, &opts).unwrap()).unwrap();
+            let vb = view_box(&svg);
+            assert!((vb[2] * unit - 297.0).abs() < 1e-3 && (vb[3] * unit - 210.0).abs() < 1e-3, "the A4 sheet, inch={inch}: {vb:?}");
+            let points = |tag: &str| -> Vec<Vec2> {
+                let list = svg.split(tag).nth(1).unwrap().split("points=\"").nth(1).unwrap().split('"').next().unwrap();
+                list.split_whitespace()
+                    .map(|p| p.split_once(',').unwrap())
+                    .map(|(x, y)| Vec2::new(x.parse::<f64>().unwrap() * unit, 210.0 - y.parse::<f64>().unwrap() * unit))
+                    .collect()
+            };
+            let (lo, hi) = (Vec2::new(20.0 + 7.0, 5.0 + 11.0), Vec2::new(20.0 + 107.0, 5.0 + 71.0));
+            let near = |p: Vec2, q: Vec2| (p - q).len() < 1e-3;
+            let line = points("<polyline");
+            assert!(near(line[0], lo) && near(line[1], hi), "inch={inch}, twist={twist}: {line:?}");
+            let clip = points("<clipPath");
+            assert!(Bounds2::new(lo, hi).corners().iter().all(|c| clip.iter().any(|p| near(*p, *c))), "inch={inch}, twist={twist}: {clip:?}");
+            let id = svg.split("<clipPath id=\"").nth(1).unwrap().split('"').next().unwrap();
+            let group = svg.split(&format!("<g clip-path=\"url(#{id})\">")).nth(1).expect("a group uses the clip");
+            assert!(group.contains("<polyline"), "the line is inside the clipped group: {svg}");
+        }
+    }
+
     /// A layout with `window`/`scale` saved (any values, hostile ones included).
     fn saved_drawing(window: [f64; 4], scale: f64, fit: bool) -> Drawing {
         let mut d = layout_drawing(fit);
@@ -666,7 +708,7 @@ mod tests {
     }
 
     /// Degenerate windows, a window off the drawing, and a saved scale of 0 or not finite fall back
-    /// to the plain plot: the setup resolves to no window or scale, and PDF and PNG still plot.
+    /// to the plain plot: the setup resolves to no window or scale, and PDF, PNG and SVG still plot.
     #[test]
     fn hostile_saved_setups_fall_back_and_never_panic() {
         let sp = Space::Paper("L1".into());
@@ -678,6 +720,7 @@ mod tests {
             assert!(o.window.is_none(), "{window:?}: a degenerate window is dropped, got {:?}", o.window);
             assert!(plot(&d, &sp, &json!({})).unwrap().starts_with(b"%PDF"), "{window:?}");
             assert!(plot(&d, &sp, &serde_json::from_str(LAYOUT_PNG).unwrap()).is_ok(), "{window:?}");
+            assert!(plot(&d, &sp, &json!({"output": "svg"})).is_ok(), "{window:?}");
         }
         for scale in [0.0, -2.0, nan, inf] {
             let d = saved_drawing([0.0, 0.0, 100.0, 60.0], scale, false);
@@ -685,11 +728,16 @@ mod tests {
             assert!(o.scale.is_none(), "{scale}: an unusable saved scale is ignored");
             assert!(plot(&d, &sp, &json!({})).unwrap().starts_with(b"%PDF"), "{scale}");
             assert!(plot(&d, &sp, &serde_json::from_str(LAYOUT_PNG).unwrap()).is_ok(), "{scale}");
+            assert!(plot(&d, &sp, &json!({"output": "svg"})).is_ok(), "{scale}");
         }
         // A window far from everything drawn is plotted (an empty sheet), not an error.
         let d = saved_drawing([1e9, 1e9, 1e9 + 10.0, 1e9 + 10.0], 1.0, true);
         assert!(plot(&d, &sp, &json!({})).unwrap().starts_with(b"%PDF"));
         assert!(plot(&d, &sp, &serde_json::from_str(LAYOUT_PNG).unwrap()).is_ok());
+        assert!(plot(&d, &sp, &json!({"output": "svg"})).is_ok());
+        // An SVG cannot hold a sheet this small in drawing units: an error, not a distorted picture.
+        let d = saved_drawing([0.0, 0.0, 100.0, 60.0], 1e12, false);
+        assert!(plot(&d, &sp, &json!({"output": "svg"})).is_err());
     }
 
     /// A layout with no saved setup (`PageSetup::default()`) plots as the options say: nothing is
