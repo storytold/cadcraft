@@ -107,18 +107,17 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     let tol = b.opts.tolerance / ctx.xf.scale_factor().max(1e-12);
     let lw = if b.opts.lineweights { lw } else { 0.0 };
     // Stroke a run with the entity's linetype in colour `col`, laid out as `how` says.
-    let stroke_in = |b: &mut Builder, col: Ink, pts: &[Vec2], how: Layout| match lt.as_ref().filter(|_| b.opts.linetypes) {
+    // `dots`: whether the dots of the pattern (zero-length dashes) are drawn.
+    let stroke_in = |b: &mut Builder, col: Ink, pts: &[Vec2], how: Layout, dots: bool| match lt.as_ref().filter(|_| b.opts.linetypes) {
         Some(lt) => {
             let min = b.opts.min_dash / ctx.xf.scale_factor().max(1e-12);
             let dashes = linetype::apply_as(pts, lt, ltscale, min, how, b);
             let laid = dashes.is_some();
             for dash in dashes.unwrap_or_else(|| vec![pts.to_vec()]) {
-                if dash.len() == 1 {
-                    if let Some(p) = dash.first() {
-                        b.point(ctx, col, *p);
-                    }
-                } else {
-                    b.polyline(ctx, col, lw, &dash);
+                match dash.as_slice() {
+                    [p] if dots => b.point(ctx, col, *p),
+                    [_] => {}
+                    _ => b.polyline(ctx, col, lw, &dash),
                 }
             }
             // Text and shapes embedded in the linetype (shapes when their SHX file is found), on
@@ -132,24 +131,25 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
         None => b.polyline(ctx, col, lw, pts),
     };
     // The same in the entity's own colour.
-    let stroke_as = |b: &mut Builder, pts: &[Vec2], how: Layout| stroke_in(b, rgb, pts, how);
-    let stroke = |b: &mut Builder, pts: &[Vec2]| stroke_as(b, pts, Layout::Open);
+    let stroke_as = |b: &mut Builder, pts: &[Vec2], how: Layout| stroke_in(b, rgb, pts, how, true);
     // A polyline's centre line: with PLINEGEN the pattern runs along the whole of it (stretched
     // around a closed one from its second vertex, as AutoCAD lays it); otherwise it restarts at
     // every vertex.
-    let centre_line = |b: &mut Builder, p: &cadcraft_doc::LwPolyline| {
+    // `dots`: whether its dots are drawn (the band's own pass already draws those of its segments).
+    // `budget`: the points it may still sample before arcs become chords (shared by the runs of one polyline).
+    let centre_line = |b: &mut Builder, p: &cadcraft_doc::LwPolyline, dots: bool, budget: &mut usize| {
         let pl = Polyline { vertices: p.vertices.clone(), closed: p.closed };
         if b.straight {
             straight_sides(b, ctx, rgb, lw, &pl);
         } else if p.plinegen && p.closed {
-            stroke_as(b, &pl.tessellate(tol), Layout::Closed { anchor: wide::second_vertex_at(p, tol) });
+            stroke_in(b, rgb, &pl.tessellate_within(tol, budget), Layout::Closed { anchor: wide::second_vertex_at(p, tol) }, dots);
         } else if !b.opts.linetypes || p.plinegen || lt.is_none() {
-            stroke(b, &pl.tessellate(tol));
+            stroke_in(b, rgb, &pl.tessellate_within(tol, budget), Layout::Open, dots);
         } else {
             for s in pl.segments() {
                 let mut pts = Vec::new();
-                s.tessellate(tol, &mut pts);
-                stroke(b, &pts);
+                fill::sample_within(&s, tol, budget, &mut pts);
+                stroke_in(b, rgb, &pts, Layout::Open, dots);
             }
         }
     };
@@ -201,14 +201,16 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
                     // Dashed: each dash a filled piece of the band; dots a line across it.
                     Some(lt) => {
                         let min = b.opts.min_dash / ctx.xf.scale_factor().max(1e-12);
-                        let (tris, ticks, centres) = wide::dashed(p, tol, lt, ltscale, min, b);
-                        b.tris(ctx, rgb, &tris);
+                        let dashed = wide::dashed(p, tol, lt, ltscale, min, b);
+                        b.tris(ctx, rgb, &dashed.tris);
                         if hairline {
-                            for c in &centres {
+                            for c in &dashed.centres {
                                 b.hairline(ctx, rgb, c);
                             }
+                        } else {
+                            plinegen_thin(b, ctx, (rgb, lw), &dashed, (lt, ltscale));
                         }
-                        for t in &ticks {
+                        for t in &dashed.ticks {
                             match t.as_slice() {
                                 [q] => b.point(ctx, rgb, *q),
                                 _ => b.polyline(ctx, rgb, lw, t),
@@ -223,20 +225,28 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
                         }
                     }
                 }
+                // Without that hairline, its segments without width (no band) still show: their
+                // centre line, as a polyline without width draws, with the object's lineweight (#4280).
+                // With PLINEGEN `plinegen_thin` drew their dashes, in step with the band's.
+                let drawn = hairline || (p.plinegen && b.opts.linetypes && lt.is_some());
+                draw_thin_runs(b, &thin_runs_without_hairline(p, drawn), |b, run, budget| centre_line(b, run, false, budget));
             } else if b.opts.fill
                 && let Some(thin) = wide_outline(b, ctx, p, (lt.as_ref().filter(|_| b.opts.linetypes), ltscale), tol, rgb, lw)
             {
-                // Its segments without width have no band: their centre line.
-                for run in &thin {
-                    centre_line(b, run);
-                }
+                // Its segments without width have no band: their centre line (the outline's pass
+                // drew their dots).
+                draw_thin_runs(b, &thin, |b, run, budget| centre_line(b, run, false, budget));
             } else {
                 // Built without fills (picking), or a band with no outline: the centre line,
                 // dashed as a polyline without width is.
-                centre_line(b, p);
+                let mut budget = cadcraft_geom::MAX_TESSELLATED_POINTS;
+                centre_line(b, p, true, &mut budget);
             }
         }
-        EntityKind::LwPolyline(p) => centre_line(b, p),
+        EntityKind::LwPolyline(p) => {
+            let mut budget = cadcraft_geom::MAX_TESSELLATED_POINTS;
+            centre_line(b, p, true, &mut budget);
+        }
         EntityKind::Solid(s) | EntityKind::Trace(s) => {
             let c = &s.corners;
             let q = [c[0].xy(), c[1].xy(), c[3].xy(), c[2].xy()];
@@ -255,7 +265,7 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             // The leader's own DIMCLRD (an override in its DSTYLE xdata) colours its line and
             // arrowhead, as a dimension's dimension line; without one it has its own colour.
             let rgb = leader_color_override(ctx, e, l).unwrap_or(rgb);
-            stroke_in(b, rgb, &pts, Layout::Open);
+            stroke_in(b, rgb, &pts, Layout::Open, true);
             draw_leader_arrow(b, ctx, l, rgb, lw, &pts);
         }
         EntityKind::MLeader(m) => draw_mleader(b, ctx, e, m, rgb, lw, own),
@@ -358,7 +368,8 @@ fn draw_leader_arrow(b: &mut Builder, ctx: &Ctx, leader: &cadcraft_doc::Leader, 
 /// outline is the boundary of the band as filled: where segments meet at a corner, or the band
 /// crosses itself, no edges are drawn inside it ([`crate::outline::union_outlines`]).
 /// `None` when nothing was drawn (a band of no area has no outline); otherwise the runs of
-/// segments without width, which have no band, for the caller to draw as centre lines.
+/// segments without width, which have no band, for the caller to draw as centre lines (none when
+/// their dashes are drawn here, with PLINEGEN: see [`plinegen_thin`]).
 /// `stroke`: the linetype (none without linetypes) and its scale.
 fn wide_outline(
     b: &mut Builder,
@@ -370,28 +381,72 @@ fn wide_outline(
     lw: f32,
 ) -> Option<Vec<cadcraft_doc::LwPolyline>> {
     let (lt, ltscale) = stroke;
-    let (tris, ticks) = match lt {
+    let dashed = match lt {
         Some(lt) => {
             let min = b.opts.min_dash / ctx.xf.scale_factor().max(1e-12);
-            let (tris, ticks, _) = wide::dashed(p, tol, lt, ltscale, min, b);
-            (tris, ticks)
+            wide::dashed(p, tol, lt, ltscale, min, b)
         }
-        None => (fill::wide_polyline(p, tol), Vec::new()),
+        None => wide::Dashed { tris: fill::wide_polyline(p, tol), ..Default::default() },
     };
-    let outlines = crate::outline::union_outlines(&tris);
-    if outlines.is_empty() && ticks.is_empty() {
+    let outlines = crate::outline::union_outlines(&dashed.tris);
+    if outlines.is_empty() && dashed.ticks.is_empty() {
         return None;
     }
     for o in &outlines {
         b.polyline(ctx, rgb, lw, o);
     }
-    for t in &ticks {
+    for t in &dashed.ticks {
         match t.as_slice() {
             [q] => b.point(ctx, rgb, *q),
             _ => b.polyline(ctx, rgb, lw, t),
         }
     }
+    if let Some(lt) = lt.filter(|_| p.plinegen) {
+        plinegen_thin(b, ctx, (rgb, lw), &dashed, (lt, ltscale));
+        return Some(Vec::new());
+    }
     Some(thin_runs(p))
+}
+
+/// The dashes of a PLINEGEN polyline along its segments without width, which have no band to show
+/// them, with the text and shapes embedded in the linetype there: from the pattern laid along the
+/// whole polyline, as the band's dashes are (#4280). `ink`: the colour and lineweight; `stroke`: the
+/// linetype and its scale.
+fn plinegen_thin(b: &mut Builder, ctx: &Ctx, ink: (Ink, f32), dashed: &wide::Dashed, stroke: (&cadcraft_doc::Linetype, f64)) {
+    let ((rgb, lw), (lt, ltscale)) = (ink, stroke);
+    for t in &dashed.thin {
+        b.polyline(ctx, rgb, lw, t);
+    }
+    if b.opts.text
+        && let Some(along) = &dashed.along
+    {
+        let min = b.opts.min_dash / ctx.xf.scale_factor().max(1e-12);
+        for sh in linetype_text::texts_within(ctx.d, &along.pts, lt, ltscale, min, along.how, &along.thin) {
+            b.shaped(ctx, rgb, lw, &sh);
+        }
+    }
+}
+
+/// Draw each of `runs` with `draw`, none once the build is spent or cancelled. The runs of one
+/// polyline share one tessellation budget ([`cadcraft_geom::MAX_TESSELLATED_POINTS`], as its band
+/// has), which `draw` spends: past it their arcs are chords.
+fn draw_thin_runs(b: &mut Builder, runs: &[cadcraft_doc::LwPolyline], mut draw: impl FnMut(&mut Builder, &cadcraft_doc::LwPolyline, &mut usize)) {
+    let mut budget = cadcraft_geom::MAX_TESSELLATED_POINTS;
+    for run in runs {
+        if b.spent() {
+            b.list.truncated = true;
+        }
+        if b.spent() || b.opts.cancelled() {
+            break;
+        }
+        draw(b, run, &mut budget);
+    }
+}
+
+/// The runs of `p` without width that need their own centre line: none when it is `drawn` already (by
+/// the hairline or [`plinegen_thin`]).
+fn thin_runs_without_hairline(p: &cadcraft_doc::LwPolyline, drawn: bool) -> Vec<cadcraft_doc::LwPolyline> {
+    if drawn { Vec::new() } else { thin_runs(p) }
 }
 
 /// The runs of consecutive segments of `p` with no width at either end, each as an open polyline
