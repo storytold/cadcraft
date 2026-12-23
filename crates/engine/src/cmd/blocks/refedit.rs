@@ -1076,13 +1076,11 @@ pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) ->
     if Arc::ptr_eq(before, &st.doc) {
         return None;
     }
-    // A command that began before the open edit (outside one, or in an earlier one) can't tell what
-    // it wrote an added object into. If one is gone, no new object of this edit is Discard's.
-    let lost_from_outside = st.doc.refedit.as_ref().is_some_and(|ra| {
-        before.refedit.as_ref().is_none_or(|rb| rb.instance != ra.instance)
-            && ra.items.iter().any(|i| i.source.is_none() && !ra.created.contains(&i.copy) && st.doc.entity(i.copy).is_none())
-    });
-    if lost_from_outside && let Some(r) = Arc::make_mut(&mut st.doc).refedit.as_mut() {
+    // A command that began before the open edit (outside one, or in an earlier one) is not held to
+    // the working set, and what it took into which object can't be told. None of the new objects
+    // is Discard's to remove any more.
+    let from_outside = st.doc.refedit.as_ref().is_some_and(|ra| before.refedit.as_ref().is_none_or(|rb| rb.instance != ra.instance));
+    if from_outside && let Some(r) = Arc::make_mut(&mut st.doc).refedit.as_mut() {
         r.created.clear();
     }
     let rb = before.refedit.as_ref()?;
@@ -1111,11 +1109,12 @@ pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) ->
     let own: Vec<Handle> = rb.items.iter().chain(&ra.items).filter(|i| i.source.is_none() && !ra.created.contains(&i.copy)).map(|i| i.copy).collect();
     // Written or removed by the command, or by one that ran while it waited: the store makes a new
     // object on every write, so one that came out equal (INTERSECT of a region lying inside
-    // another) counts too. One not in `before` was either gone before the command began, and is
-    // in the set it began with, or came into the set while it waited (a piece BREAK cut off).
+    // another) counts too. One not in `before` has changed if it is there now (brought back while
+    // the command waited) or came into the set since (a piece BREAK cut off); one that was erased
+    // before the command began, and stays so, has not.
     let changed = |h: Handle| match before.entity(h) {
         Some(b) => !st.doc.entity(h).is_some_and(|a| Arc::ptr_eq(a, b)),
-        None => !rb.is_working(h),
+        None => st.doc.entity(h).is_some() || !owned.contains(&h),
     };
     // The command reshaped or removed one (BREAK, EXPLODE): what it made may be made out of it.
     let from_drawing = own.iter().any(|h| changed(*h));

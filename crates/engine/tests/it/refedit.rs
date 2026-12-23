@@ -695,6 +695,22 @@ fn discard_keeps_what_a_waiting_join_made_of_an_added_object_and_one_drawn_meanw
 }
 
 #[test]
+fn refclose_save_leaves_out_a_new_object_refset_removed_while_a_command_waited() {
+    let (mut s, a, _) = setup();
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.start("line").unwrap();
+    s.input(point(100.0, 20.0)).unwrap();
+    s.input(point(110.0, 20.0)).unwrap();
+    let circle = made(&mut s, "circle", json!({ "center": [105, 5], "radius": 2 }));
+    s.execute("refset", &json!({ "remove": [circle[0]] })).unwrap();
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    assert!(placed(&s).contains(&circle[0]), "it left the working set");
+    // The block's line and circle, and the line drawn.
+    assert_eq!(s.doc().unwrap().block("B").unwrap().entities.len(), 3);
+}
+
+#[test]
 fn a_new_object_refset_removed_while_a_command_waited_stays_out() {
     let (mut s, a, _) = setup();
     let before = placed(&s);
@@ -897,20 +913,65 @@ fn discard_keeps_what_a_join_begun_in_an_earlier_edit_made_of_an_added_object() 
 }
 
 #[test]
-fn discard_removes_what_was_drawn_in_an_edit_a_command_waited_across() {
+fn discard_keeps_what_was_drawn_in_an_edit_a_command_waited_across() {
     let (mut s, a, _) = setup();
-    let host = h(&s.execute("line", &json!({ "points": [[300, 0], [310, 0]] })).unwrap());
     let before = placed(&s);
     s.start("circle").unwrap();
-    let work = s.execute("refedit", &json!({ "handle": a })).unwrap()["working"].clone();
-    s.execute("refset", &json!({ "add": [host] })).unwrap();
-    // A block's copy and a new object are erased; neither is an object added from the drawing.
-    let drawn = made(&mut s, "line", json!({ "points": [[100, 20], [110, 20]] }));
-    s.execute("erase", &json!({ "handles": [work[0], drawn[0]] })).unwrap();
-    made(&mut s, "line", json!({ "points": [[100, 30], [110, 30]] }));
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    let drawn = made(&mut s, "line", json!({ "points": [[100, 30], [110, 30]] }));
+    // Even cancelled: what a command from outside the edit did can't be told.
     s.input(cadcraft_engine::Input::Cancel).unwrap();
     discard(&mut s);
-    assert_eq!(placed(&s), before);
+    let mut expected = before;
+    expected.extend(drawn);
+    assert_eq!(placed(&s), expected);
+}
+
+#[test]
+fn discard_keeps_what_an_intersection_begun_before_the_edit_made_of_a_drawing_object() {
+    use cadcraft_engine::Input;
+    let (mut s, a, _) = setup();
+    let host = square(&mut s, 300.0, 0.0, 10.0);
+    let before = placed(&s);
+    s.set_selection(Vec::new());
+    s.start("intersect").unwrap();
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    // Never added with REFSET: the running command is not held to the working set.
+    let drawn = square(&mut s, 305.0, 0.0, 10.0);
+    let picks = [drawn.as_str(), host.as_str()].map(|h| Handle::parse_hex(h).unwrap()).to_vec();
+    s.input(Input::Pick(picks)).unwrap();
+    s.input(Input::Enter).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert!(!placed(&s).contains(&host) && placed(&s).contains(&drawn), "{:?}", s.log);
+    discard(&mut s);
+    let mut expected = before;
+    expected.remove(&host);
+    expected.insert(drawn);
+    assert_eq!(placed(&s), expected);
+}
+
+#[test]
+fn discard_keeps_the_far_piece_when_an_erased_added_line_comes_back_while_break_waits() {
+    let (mut s, a, _) = setup();
+    let host = h(&s.execute("line", &json!({ "points": [[300, 0], [330, 0]] })).unwrap());
+    s.cmdline("(setq e (entlast))").unwrap();
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.execute("refset", &json!({ "add": [host] })).unwrap();
+    s.cmdline("(entdel e)").unwrap();
+    assert!(!placed(&s).contains(&host), "erased before BREAK begins");
+    s.set_selection(Vec::new());
+    s.start("break").unwrap();
+    // Typed at the prompt: the line is back, and nil answers nothing.
+    s.cmdline("(progn (entdel e) nil)").unwrap();
+    let whole = placed(&s);
+    s.input(point(310.0, 0.0)).unwrap();
+    s.input(point(320.0, 0.0)).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    let cut = placed(&s);
+    assert_eq!(cut.len(), whole.len() + 1, "{:?}", s.log);
+    discard(&mut s);
+    assert!(placed(&s).is_superset(&cut.difference(&whole).cloned().collect()), "the far piece is part of the line");
+    assert!(placed(&s).contains(&host));
 }
 
 #[test]
