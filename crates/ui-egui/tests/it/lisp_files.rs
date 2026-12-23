@@ -121,3 +121,23 @@ fn a_launch_lisp_file_waits_for_the_drawing_being_read() {
     app.session.cmdline("HELLO").unwrap();
     assert_eq!(app.session.log.last().map(String::as_str), Some("hi from lisp"), "known in the drawing that opened");
 }
+
+/// Launch LISP files go one after another: while a routine waits, the rest stay queued (not
+/// refused and dropped), and the drawing's startup files are loaded before the first of them.
+#[test]
+fn launch_lisp_files_keep_their_order_and_wait_for_a_running_routine() {
+    let dir = crate::temp_dir::TempDir::new("launch-lisp-queue");
+    dir.file("acad.lsp", b"(setq base 5)");
+    let first = dir.file("first.lsp", b"(setq a (+ base 1)) (setq p (getpoint \"\nPick: \"))");
+    let second = dir.file("second.lsp", b"(setq b (+ a 1))");
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.session.set_lisp_support_dir(Some(dir.to_path_buf()));
+    app.open_lisp_files_after_reads([std::path::PathBuf::from(&first), std::path::PathBuf::from(&second)]);
+    assert_eq!(app.session.lisp_var("A").as_number(), Some(6.0), "acad.lsp ran before the launch file");
+    assert!(app.session.lisp_running(), "the first file waits for a point");
+    assert!(app.session.lisp_var("B").as_number().is_none(), "the second file is not tried while a routine runs");
+
+    app.session.cancel();
+    app.finish_opening();
+    assert_eq!(app.session.lisp_var("B").as_number(), Some(7.0), "the second file loads once the routine ended");
+}

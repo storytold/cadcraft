@@ -1045,11 +1045,18 @@ impl CadApp {
     }
 
     /// Load the files [`Self::open_lisp_files_after_reads`] kept, unless a read is still running.
+    /// A file leaves the queue when it is tried; while a routine runs (one of the files may wait
+    /// for input) the rest stay queued, and the next [`Self::finish_opening`] goes on.
     fn load_pending_lisp(&mut self) {
         if self.opening.busy() || self.pending_lisp.is_empty() {
             return;
         }
-        for f in std::mem::take(&mut self.pending_lisp) {
+        // The drawing's startup files come first, as they do before a routine of the first frame.
+        if !self.session.lisp_running() {
+            self.session.lisp_tick();
+        }
+        while !self.session.lisp_running() && !self.pending_lisp.is_empty() {
+            let f = self.pending_lisp.remove(0);
             self.open_path(&f);
         }
     }
