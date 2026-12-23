@@ -71,10 +71,9 @@ fn mirroring_twice_gives_the_attribute_back() {
     }
 }
 
-#[test]
-fn a_multiline_attribute_reads_forward_too() {
-    let (mut s, h) = reference(json!({}));
-    let at = insert(&s, h).attribs[0].text.insert;
+/// Gives the reference's attribute a multiline text.
+fn make_multiline(s: &mut Session, h: Handle) {
+    let at = insert(s, h).attribs[0].text.insert;
     let mtext = json!({ "insert": at, "height": 4, "width": 0, "attach": 1, "rotation": 0, "style": "Standard", "contents": "one\\Pthree" });
     let multiline = MultilineAttrib { mtext: serde_json::from_value::<MText>(mtext).unwrap(), read_as: "F2".into() };
     s.doc_mut()
@@ -85,6 +84,33 @@ fn a_multiline_attribute_reads_forward_too() {
             }
         })
         .unwrap();
+}
+
+/// About a line at 45 degrees to the text, its mirrored direction is at right angles to its own.
+#[test]
+fn a_mirror_at_45_degrees_to_the_text_takes_it_back_too() {
+    for turn in (0..360).step_by(15) {
+        let (mut s, h) = reference(json!({}));
+        make_multiline(&mut s, h);
+        s.execute("rotate", &json!({ "handles": [h.hex()], "base": [60, 70], "angle": turn })).unwrap();
+        for side in [45.0, 135.0] {
+            let a = (f64::from(turn) + side).to_radians();
+            let p2 = [100.0 + 90.0 * a.cos(), 90.0 * a.sin()];
+            let once = mirrored(&mut s, h, p2);
+            let twice = mirrored(&mut s, once, p2);
+            let (a, b) = (insert(&s, h).attribs.remove(0), insert(&s, twice).attribs.remove(0));
+            assert_eq!((a.text.halign, a.text.valign), (b.text.halign, b.text.valign), "{turn}, {side}");
+            let (a, b) = (a.multiline_text().unwrap(), b.multiline_text().unwrap());
+            assert_eq!(a.attach, b.attach, "{turn}, {side}");
+            assert!(near((a.rotation - b.rotation).cos(), 1.0, 1e-9), "{turn}, {side}: {} to {}", a.rotation, b.rotation);
+        }
+    }
+}
+
+#[test]
+fn a_multiline_attribute_reads_forward_too() {
+    let (mut s, h) = reference(json!({}));
+    make_multiline(&mut s, h);
     let from = drawn(&s, h);
     let copy = mirrored(&mut s, h, [100.0, 200.0]);
     let t = insert(&s, copy).attribs[0].multiline_text().unwrap();

@@ -692,7 +692,8 @@ impl EntityKind {
 /// mirrors keeps the text's mirrored footprint: the text reads in whichever mirrored direction is
 /// nearer its own, and a footprint reversed along the text swaps left and right justification
 /// (AutoCAD moves the start back by the text's width instead, which draws the same), one reversed
-/// across it swaps top and bottom. Mirrored twice, baseline and top text come back as they were.
+/// across it swaps top and bottom. Mirrored twice, baseline and top text come back as they were;
+/// bottom text mirrored across comes back as baseline text, lower by the font's descent.
 pub(crate) fn carry_text(t: &mut Text, m: &Mat3) {
     let u = Vec2::new(t.rotation.cos(), t.rotation.sin());
     let mut k = EntityKind::Text(t.clone());
@@ -703,7 +704,7 @@ pub(crate) fn carry_text(t: &mut Text, m: &Mat3) {
     if ex.x * ey.y - ex.y * ey.x < 0.0 && mu.len() > 1e-12 {
         // The point the text is placed by, before its justification changes.
         let at = after.justify_point();
-        if mu.dot(u) >= 0.0 {
+        if keeps_direction(u, mu) {
             after.rotation = cadcraft_geom::norm_angle(mu.angle());
             after.valign = match after.valign {
                 VAlign::Top => VAlign::Baseline,
@@ -734,6 +735,13 @@ pub(crate) fn carry_text(t: &mut Text, m: &Mat3) {
     *t = after;
 }
 
+/// Whether text along `u`, which a mirror turns to `mu`, reads along `mu` rather than back along it.
+/// At right angles, where rounding decides the sign, it always reads along it, so that the same
+/// mirror takes the text back.
+fn keeps_direction(u: Vec2, mu: Vec2) -> bool {
+    mu.normalized().dot(u.normalized()) >= -1e-9
+}
+
 /// An attribute of a reference that `m` transforms: it stays readable where the mirrored block has
 /// it (MIRRTEXT 0), and turns with the block otherwise.
 fn follow_reference(a: &mut Attrib, m: &Mat3) {
@@ -756,7 +764,7 @@ fn carry_mtext(t: &mut MText, m: &Mat3) {
     if m.is_mirroring() {
         let along = m.apply_vec(dir);
         let (row, column) = ((t.attach.clamp(1, 9) - 1) / 3, (t.attach.clamp(1, 9) - 1) % 3);
-        let (along, row, column) = if along.dot(dir) >= 0.0 { (along, 2 - row, column) } else { (along * -1.0, row, 2 - column) };
+        let (along, row, column) = if keeps_direction(dir, along) { (along, 2 - row, column) } else { (along * -1.0, row, 2 - column) };
         after.rotation = cadcraft_geom::norm_angle(along.angle());
         after.attach = row * 3 + column + 1;
     }
