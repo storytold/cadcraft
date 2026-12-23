@@ -9,7 +9,9 @@ use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use cadcraft_engine::doc::color::Color;
 use cadcraft_engine::doc::geom::{Bounds2, Vec3};
-use cadcraft_engine::doc::{Block, Circle, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line, Linetype, MAX_BLOCK_DEPTH, XrefStatus};
+use cadcraft_engine::doc::{
+    Block, Circle, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line, Linetype, MAX_BLOCK_DEPTH, Space, Viewport, XrefStatus,
+};
 use serde_json::json;
 
 #[path = "support/temp_dir.rs"]
@@ -30,7 +32,7 @@ fn hooks() {
             cadcraft_io::read(b, name).map_err(|e| e.to_string())
         },
         write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
-        plot: None,
+        plot: Some(|d, space, opts| cadcraft_io::plotter::plot(d, space, opts).map_err(|e| e.to_string())),
     });
 }
 
@@ -355,6 +357,9 @@ fn circular_and_deeply_nested_references_are_bounded() {
     open(&mut s, &dir.join("a.dxf"));
     assert_eq!(status(&s, "b"), Some(XrefStatus::Loaded));
     assert_eq!(objects(&s, "b|a"), 0, "the circular reference back to a isn't loaded");
+    // The cycle leaves no file missing, so a strict PUBLISH goes through (#4486).
+    let r = s.execute("publish", &json!({ "layouts": ["Model"], "strict": true })).unwrap();
+    assert_eq!(r["missingXrefs"], json!([]));
     // A drawing can't reference itself.
     assert!(s.execute("xattach", &json!({ "path": "a.dxf", "name": "self" })).is_err());
 
@@ -779,4 +784,100 @@ fn a_large_xref_that_fits_frames_the_drawing_and_says_nothing() {
     assert!(v.height >= 500_000.0 && v.height * 1.5 >= 999_500.0, "{v:?}");
     assert!((v.center.x - 499_750.0).abs() < 1.0 && (v.center.y - 250_000.0).abs() < 1.0, "{v:?}");
     assert!(!s.log.iter().any(|m| m == TOO_LARGE), "{:?}", s.log);
+}
+
+/// PUBLISH names the xrefs its sheets lack (#4486): in the reply and `warnings`, per sheet, a nested
+/// one too; not one that loaded, was unloaded on purpose, is not on the sheets or is frozen there.
+#[test]
+fn publish_reports_the_xrefs_missing_from_its_sheets() {
+    hooks();
+    let dir = folder("publish-missing");
+    save(&site(), &dir.join("site.dxf"));
+    save(&site(), &dir.join("off.dxf"));
+    save(&host_with(&[("part.dxf", false)]), &dir.join("plan.dxf"));
+    let host = dir.join("host.dxf");
+    save(&host_with(&[("gone.dxf", false), ("plan.dxf", false), ("site.dxf", false), ("off.dxf", false)]), &host);
+    let mut s = Session::new();
+    open(&mut s, &host);
+    s.execute("-xref", &json!({ "option": "unload", "names": "off" })).unwrap();
+    // Layout1 shows the model through a viewport; Layout2 shows nothing of it.
+    let view = Viewport { width: 100.0, height: 100.0, view_height: 100.0, id: 2, ..Viewport::default() };
+    let vp = s.doc_mut().unwrap().add(&Space::Paper("Layout1".into()), Default::default(), EntityKind::Viewport(view)).unwrap();
+
+    for single in [false, true] {
+        let r = s.execute("publish", &json!({ "layouts": ["Model", "Layout1", "Layout2"], "singlePdf": single })).unwrap();
+        let on = json!(["Model", "Layout1"]);
+        let expected = json!([
+            { "name": "gone", "path": "gone.dxf", "status": "Not Found", "sheets": on },
+            { "name": "plan|part", "path": null, "status": "Not Found", "sheets": on },
+        ]);
+        assert_eq!(r["missingXrefs"], expected, "singlePdf {single}");
+        let warnings = r["warnings"].to_string();
+        assert!(warnings.contains("gone") && warnings.contains("plan|part"), "{warnings}");
+    }
+    let r = s.execute("publish", &json!({ "layouts": ["Layout2"], "strict": true })).unwrap();
+    assert_eq!(r["missingXrefs"], json!([]), "a sheet without the xrefs is complete");
+    assert!(r.get("warnings").is_none(), "{r}");
+
+    // Frozen in the viewport, the references are not on its sheet.
+    let sheet = s.doc_mut().unwrap().space_mut(&Space::Paper("Layout1".into())).unwrap();
+    sheet.modify(vp, |e| {
+        if let EntityKind::Viewport(v) = &mut e.kind {
+            v.frozen_layers.push("0".into());
+        }
+    });
+    let r = s.execute("publish", &json!({ "layouts": ["Layout1"], "strict": true })).unwrap();
+    assert_eq!(r["missingXrefs"], json!([]));
+}
+
+/// A nested xref whose reference is on a frozen layer of its parent is not on the sheet (#4486).
+#[test]
+fn publish_leaves_out_a_missing_nested_xref_on_a_frozen_layer() {
+    hooks();
+    let dir = folder("publish-frozen-nested");
+    let mut plan = host_with(&[("part.dxf", false)]);
+    plan.layers.push(Layer { name: "Refs".into(), ..Layer::default() });
+    let part = plan.model.iter().next().unwrap().handle;
+    plan.model.modify(part, |e| e.common.layer = "Refs".into());
+    save(&plan, &dir.join("plan.dxf"));
+    let host = dir.join("host.dxf");
+    save(&host_with(&[("plan.dxf", false)]), &host);
+    let mut s = Session::new();
+    open(&mut s, &host);
+    let frozen_layers = vec!["plan|Refs".into()];
+    let view = Viewport { width: 100.0, height: 100.0, view_height: 100.0, id: 2, frozen_layers, ..Viewport::default() };
+    s.doc_mut().unwrap().add(&Space::Paper("Layout1".into()), Default::default(), EntityKind::Viewport(view)).unwrap();
+
+    // Frozen in the viewport only: missing from the model sheet, not from the layout.
+    let r = s.execute("publish", &json!({ "layouts": ["Model", "Layout1"] })).unwrap();
+    assert_eq!(r["missingXrefs"], json!([{ "name": "plan|part", "path": null, "status": "Not Found", "sheets": ["Model"] }]));
+
+    s.doc_mut().unwrap().layers.iter_mut().find(|l| l.name == "plan|Refs").unwrap().frozen = true;
+    let r = s.execute("publish", &json!({ "layouts": ["Model", "Layout1"], "strict": true })).unwrap();
+    assert_eq!(r["missingXrefs"], json!([]));
+}
+
+/// `strict` refuses before the first file is written, though the first sheet alone is complete.
+#[test]
+fn strict_publish_writes_nothing_when_an_xref_is_missing() {
+    hooks();
+    let dir = folder("publish-strict");
+    let host = dir.join("host.dxf");
+    save(&host_with(&[("gone.dxf", false)]), &host);
+    let mut s = Session::new();
+    open(&mut s, &host);
+    for single in [false, true] {
+        let p = json!({ "path": dir.path_str("out/set.pdf"), "layouts": ["Layout1", "Model"], "singlePdf": single, "strict": true });
+        let e = s.execute("publish", &p).unwrap_err().to_string();
+        assert!(e.contains("gone (Not Found)"), "{e}");
+        assert!(!dir.join("out").exists(), "singlePdf {single}: nothing is written");
+    }
+    assert!(s.execute("publish", &json!({ "strict": "yes" })).unwrap_err().to_string().contains("strict"));
+
+    // Once the file is there and the xref reloaded, the same call publishes.
+    save(&site(), &dir.join("gone.dxf"));
+    s.execute("-xref", &json!({ "option": "reload", "names": "gone" })).unwrap();
+    let r = s.execute("publish", &json!({ "path": dir.path_str("set.pdf"), "layouts": ["Model"], "strict": true })).unwrap();
+    assert_eq!(r["missingXrefs"], json!([]));
+    assert!(dir.join("set-Model.pdf").is_file());
 }

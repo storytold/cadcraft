@@ -263,6 +263,11 @@ impl TableNames {
 /// Upper-case names of the blocks `roots` and every block they need, through nested references,
 /// dimension blocks, multileader block content and dimension arrowheads.
 fn reachable(d: &Drawing, roots: Vec<String>) -> BTreeSet<String> {
+    reachable_through(d, roots, |_| true)
+}
+
+/// [`reachable`], following only the objects inside blocks that `follow` accepts.
+pub(super) fn reachable_through(d: &Drawing, roots: Vec<String>, follow: impl Fn(&Entity) -> bool) -> BTreeSet<String> {
     let mut seen = BTreeSet::new();
     let mut todo = roots;
     // Each block is walked once, so this ends, cycles included.
@@ -271,7 +276,7 @@ fn reachable(d: &Drawing, roots: Vec<String>) -> BTreeSet<String> {
             continue;
         }
         let Some(b) = d.block(&n) else { continue };
-        for e in b.entities.iter() {
+        for e in b.entities.iter().filter(|e| follow(e)) {
             todo.extend(referenced_block(e));
             match &e.kind {
                 EntityKind::Dimension(dm) => todo.extend(override_arrows(dm)),

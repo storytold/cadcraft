@@ -9,9 +9,10 @@
 mod bind;
 pub(crate) mod load;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use cadcraft_doc::{Block, Drawing, EntityKind, EntityStore, XrefStatus};
+use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, XrefStatus};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
@@ -146,6 +147,70 @@ fn describe(d: &Drawing, b: &Block, host: Option<&str>) -> Value {
         "references": refs,
         "objects": b.entities.len(),
     })
+}
+
+/// Whether xref `b` should show objects but has none: not found, not readable or never loaded. One
+/// unloaded on purpose is not missing. A nested xref is a plain `xref|name` block here: only the
+/// status of its failed load tells it from the other blocks (an overlay is not meant to load).
+fn is_missing(b: &Block) -> bool {
+    match b.xref_status {
+        XrefStatus::NotFound | XrefStatus::Unresolved => b.xref_path.is_some() || b.name.contains('|'),
+        XrefStatus::NotLoaded => b.xref_path.is_some() && !b.name.contains('|'),
+        XrefStatus::Loaded | XrefStatus::Unloaded => false,
+    }
+}
+
+/// The blocks (upper-case names) the objects of `store` draw, directly or through other blocks,
+/// where the layers `frozen` are frozen besides the drawing's own frozen ones.
+fn blocks_shown(d: &Drawing, store: &EntityStore, frozen: &[String]) -> BTreeSet<String> {
+    let shown = |e: &Entity| d.in_extents(e) && !frozen.iter().any(|l| l.eq_ignore_ascii_case(&e.common.layer));
+    let roots = store.iter().filter(|e| shown(e)).filter_map(|e| super::referenced_block(e)).collect();
+    // Inside a block, layer 0 stands for the layer of the reference, which is shown.
+    let on_reference_layer = |e: &Entity| e.common.layer == "0" && e.common.visible && !d.is_hidden_object(e.handle);
+    super::insert_file::reachable_through(d, roots, |e| on_reference_layer(e) || shown(e))
+}
+
+/// The blocks drawn on `sheet` ("Model" or a layout), the model space its viewports show included
+/// ([`blocks_shown`]). An object on a layer frozen for that sheet or viewport doesn't count, inside
+/// a block or xref too; where a viewport looks doesn't matter, as the extents of a missing xref
+/// aren't known.
+fn sheet_blocks(d: &Drawing, sheet: &str) -> BTreeSet<String> {
+    if sheet == "Model" {
+        return blocks_shown(d, &d.model, &[]);
+    }
+    let Some(l) = d.layout(sheet) else { return BTreeSet::new() };
+    let mut out = BTreeSet::new();
+    let mut frozen: &[String] = &[];
+    for e in l.entities.iter() {
+        let EntityKind::Viewport(v) = &e.kind else { continue };
+        if v.is_sheet() {
+            frozen = &v.frozen_layers;
+        } else if v.on && d.in_extents(e) {
+            out.extend(blocks_shown(d, &d.model, &v.frozen_layers));
+        }
+    }
+    out.extend(blocks_shown(d, &l.entities, frozen));
+    out
+}
+
+/// The missing xrefs ([`is_missing`]) that `sheets` ("Model" or layout names) refer to, directly
+/// or through other blocks and xrefs, each with the sheets it is missing from. A circular reference
+/// is not missing. Once its parent is bound, a nested xref is an ordinary block and is not listed.
+pub(crate) fn missing_on(d: &Drawing, sheets: &[String]) -> Vec<Value> {
+    if !d.blocks.values().any(|b| is_missing(b)) {
+        return Vec::new();
+    }
+    let mut found: BTreeMap<&str, (&Arc<Block>, Vec<&str>)> = BTreeMap::new();
+    for sheet in sheets {
+        for name in sheet_blocks(d, sheet) {
+            let Some(b) = d.block(&name).filter(|b| is_missing(b)) else { continue };
+            let on = &mut found.entry(&b.name).or_insert_with(|| (b, Vec::new())).1;
+            if !on.contains(&sheet.as_str()) {
+                on.push(sheet);
+            }
+        }
+    }
+    found.into_iter().map(|(name, (b, on))| json!({ "name": name, "path": b.xref_path, "status": b.xref_status.label(), "sheets": on })).collect()
 }
 
 fn echo_all(s: &mut Session, out: &[Outcome]) {
