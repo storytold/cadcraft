@@ -301,6 +301,7 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
         }
         let mut fill = fill.clone();
         fill.origin = m.apply(fill.origin);
+        let frozen = d.entity(h).map(|e| crate::cmd::hatch::traced_without(e)).unwrap_or_default();
         for l in &mut fill.loops {
             if x == y {
                 for v in &mut l.vertices {
@@ -311,7 +312,7 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
                 for src in &l.sources {
                     after.modify_entity(*src, |e| e.kind = edits[src].clone())?;
                 }
-                if !crate::cmd::hatch::retrace_copy(d, after, l, &m) {
+                if !crate::cmd::hatch::retrace_copy(d, after, l, &m, &frozen) {
                     return Err(bad("scale", "Could not rebuild the copied hatch boundary"));
                 }
             }
