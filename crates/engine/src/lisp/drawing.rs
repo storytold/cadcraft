@@ -1093,8 +1093,9 @@ fn make_style(ctx: &mut Ctx<'_>, list: &Value, tags: &[Tag]) -> Value {
         Some(craft_dxf::Value::Real(r)) if r.is_finite() => Some(*r as i64),
         Some(_) => None,
     };
-    let (Some(flags), Some(gen_flags), Some(height), Some(width_factor), Some(oblique)) =
-        (integer(70), integer(71), real(40, 0.0), real(41, 1.0), real(50, 0.0))
+    let last_height = real(42, cadcraft_doc::TextStyle::default().last_height);
+    let (Some(flags), Some(gen_flags), Some(height), Some(last_height), Some(width_factor), Some(oblique)) =
+        (integer(70), integer(71), real(40, 0.0), last_height, real(41, 1.0), real(50, 0.0))
     else {
         return Value::Nil;
     };
@@ -1106,6 +1107,7 @@ fn make_style(ctx: &mut Ctx<'_>, list: &Value, tags: &[Tag]) -> Value {
         font: font.unwrap_or_else(|| cadcraft_doc::TextStyle::default().font),
         big_font,
         height,
+        last_height,
         width_factor,
         oblique,
         backwards: gen_flags & 2 != 0,
@@ -1116,6 +1118,7 @@ fn make_style(ctx: &mut Ctx<'_>, list: &Value, tags: &[Tag]) -> Value {
     };
     if !(style.height.is_finite()
         && style.height >= 0.0
+        && style.last_height.is_finite()
         && style.width_factor.is_finite()
         && style.width_factor > 0.0
         && style.width_factor <= 100.0
@@ -1642,7 +1645,16 @@ fn matches_filter(d: &cadcraft_doc::Drawing, e: &Entity, f: &Filter) -> bool {
         }
         None => vec![Value::cons(Value::Int(0), Value::str(e.kind.dxf_name())), Value::cons(Value::Int(8), Value::str(&e.common.layer))],
     };
-    let groups = groups();
+    let mut groups = groups();
+    // The layout tab (410) as `entget` lists it, and the space: 67 is 0 in model space too, where
+    // the record has no such group.
+    let (paper, tab) = match space_of(d, e.handle) {
+        Some(Space::Paper(name)) => (1, name),
+        _ => (0, "Model".into()),
+    };
+    groups.retain(|g| g.car().as_number() != Some(67.0));
+    groups.push(Value::cons(Value::Int(67), Value::Int(paper)));
+    groups.push(Value::cons(Value::Int(410), Value::str(&tab)));
     eval_filter(&groups, f)
 }
 

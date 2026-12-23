@@ -329,16 +329,21 @@ fn run_current(s: &mut Session, p: &Value) -> Result<Value> {
     ok()
 }
 
+/// The header variables that keep a copy of the layers, as JSON: LAYERP's and LAYUNISO's.
+const LAYERP: &str = "CADCRAFT_LAYERP";
+const LAYISO: &str = "CADCRAFT_LAYISO";
+
 fn prev_push(d: &mut cadcraft_doc::Drawing) {
     let snap = serde_json::to_string(&d.layers).unwrap_or_default();
-    d.header.set_str("CADCRAFT_LAYERP", &snap);
+    d.header.set_str(LAYERP, &snap);
 }
 
 fn run_layerp(s: &mut Session, _p: &Value) -> Result<Value> {
     let d = s.doc_mut()?;
-    let snap = d.header.str("CADCRAFT_LAYERP", "");
-    let layers: Vec<Layer> = serde_json::from_str(&snap).map_err(|_| bad("layerp", "No previous layer state."))?;
-    install_layers(d, layers);
+    let layers: Vec<Layer> = serde_json::from_str(&d.header.str(LAYERP, "")).map_err(|_| bad("layerp", "No previous layer state."))?;
+    // The settings of the layers the drawing has, not the table as it was: a layer keeps the name it
+    // was given since, one added since stays and one deleted since doesn't come back.
+    restore_layers(d, layers);
     Ok(json!({"message": "Restored previous layer states."}))
 }
 
@@ -400,7 +405,7 @@ fn run_layiso(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let d = s.doc_mut()?;
     prev_push(d);
-    d.header.set_str("CADCRAFT_LAYISO", &serde_json::to_string(&d.layers).unwrap_or_default());
+    d.header.set_str(LAYISO, &serde_json::to_string(&d.layers).unwrap_or_default());
     for l in &mut d.layers {
         if !keep.iter().any(|k| k.eq_ignore_ascii_case(&l.name)) {
             l.on = false;
@@ -414,19 +419,9 @@ fn run_layiso(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn run_layuniso(s: &mut Session, _p: &Value) -> Result<Value> {
     let d = s.doc_mut()?;
-    let snap = d.header.str("CADCRAFT_LAYISO", "");
-    let layers: Vec<Layer> = serde_json::from_str(&snap).map_err(|_| bad("layuniso", "No isolated layers."))?;
-    install_layers(d, layers);
+    let layers: Vec<Layer> = serde_json::from_str(&d.header.str(LAYISO, "")).map_err(|_| bad("layuniso", "No isolated layers."))?;
+    restore_layers(d, layers);
     ok()
-}
-
-/// Put a stored copy of the layer table (LAYERP's or LAYUNISO's) back. A file can bring such a
-/// copy, so the layers that never plot are held to it here.
-fn install_layers(d: &mut cadcraft_doc::Drawing, mut layers: Vec<Layer>) {
-    for l in &mut layers {
-        l.plot &= !Layer::never_plots(&l.name);
-    }
-    d.layers = layers.into();
 }
 
 fn set_obj_layers(s: &mut Session, p: &Value, f: fn(&mut Layer)) -> Result<Value> {
@@ -552,21 +547,29 @@ pub(crate) fn restore_state(d: &mut cadcraft_doc::Drawing, st: &cadcraft_doc::La
     }
 }
 
-/// Point every saved layer state, view snapshots included, at renamed layers: `renames` holds the
-/// new names by lower-case old name. AutoCAD's states hold layers by handle, so they follow a
-/// rename. An entry that already has a new name is of a layer the drawing no longer has, as a
-/// layer can't be renamed to a name in use: it goes, or it would set the renamed layer.
+/// Point every saved layer state, view snapshots included, and the layers LAYERP and LAYUNISO bring
+/// back at renamed layers: `renames` holds the new names by lower-case old name. AutoCAD's states
+/// hold layers by handle, so they follow a rename. An entry that already has a new name is of a
+/// layer the drawing no longer has, as a layer can't be renamed to a name in use: it goes, or it
+/// would set the renamed layer.
 pub(crate) fn rename_in_states(d: &mut cadcraft_doc::Drawing, renames: &std::collections::HashMap<String, String>) {
     let new_names: std::collections::HashSet<String> = renames.values().map(|n| n.to_ascii_lowercase()).collect();
+    let follow = |l: &mut Layer| {
+        let name = l.name.to_ascii_lowercase();
+        if let Some(new) = renames.get(&name) {
+            l.name.clone_from(new);
+            return true;
+        }
+        !new_names.contains(&name)
+    };
+    for key in [LAYERP, LAYISO] {
+        if let Ok(mut layers) = serde_json::from_str::<Vec<Layer>>(&d.header.str(key, "")) {
+            layers.retain_mut(follow);
+            d.header.set_str(key, &serde_json::to_string(&layers).unwrap_or_default());
+        }
+    }
     for st in &mut d.layer_states {
-        st.layers.retain_mut(|l| {
-            let name = l.name.to_ascii_lowercase();
-            if let Some(new) = renames.get(&name) {
-                l.name.clone_from(new);
-                return true;
-            }
-            !new_names.contains(&name)
-        });
+        st.layers.retain_mut(follow);
         let current = st.current.to_ascii_lowercase();
         if let Some(new) = renames.get(&current) {
             st.current.clone_from(new);
