@@ -110,8 +110,9 @@ enum Area {
     Limits,
     /// A layout's sheet.
     Layout,
-    /// A rectangle of model space, by two corners.
-    Window(Vec2, Vec2),
+    /// A rectangle of model space, by two corners, square to a view turned by this twist
+    /// (degrees).
+    Window(Vec2, Vec2, f64),
 }
 
 /// A plot scale as answered.
@@ -604,7 +605,8 @@ impl PlotM {
         if !(w.min.is_finite() && w.max.is_finite() && w.width() > 1e-9 && w.height() > 1e-9) {
             return Err(refuse(format!("View \"{}\" has no area.", v.name)));
         }
-        Ok(Area::Window(w.min, w.max))
+        // A named view is its own rectangle, whatever twist the screen has now.
+        Ok(Area::Window(w.min, w.max, 0.0))
     }
 
     /// The question after the one just answered; `None` after the last one.
@@ -672,7 +674,7 @@ impl PlotM {
                 Area::Layout => ("layout", None),
                 Area::Extents => ("extents", None),
                 Area::Display => ("display", None),
-                Area::Window(a, b) => ("window", Some(json!([[a.x, a.y], [b.x, b.y]]))),
+                Area::Window(a, b, _) => ("window", Some(json!([[a.x, a.y], [b.x, b.y]]))),
                 Area::Limits => ("limits", None),
             };
             o.insert("plotArea".into(), json!(name));
@@ -728,7 +730,7 @@ impl PlotM {
                     Area::Extents => ("extents", None),
                     Area::Display => ("display", None),
                     Area::Layout => ("layout", None),
-                    Area::Window(a, b) => ("window", Some(json!([[a.x, a.y], [b.x, b.y]]))),
+                    Area::Window(a, b, _) => ("window", Some(json!([[a.x, a.y], [b.x, b.y]]))),
                     Area::Limits => ("limits", None),
                 };
                 o.insert("plotArea".into(), json!(name));
@@ -743,8 +745,11 @@ impl PlotM {
                 Area::Extents => ("extents", None),
                 Area::Display => ("display", None),
                 Area::Layout => ("layout", None),
-                Area::Window(a, b) => ("window", Some(json!([[a.x, a.y], [b.x, b.y]]))),
                 Area::Limits => ("limits", None),
+                Area::Window(a, b, twist) => {
+                    o.insert("twist".into(), json!(twist));
+                    ("window", Some(json!([[a.x, a.y], [b.x, b.y]])))
+                }
             };
             o.insert("plotArea".into(), json!(area));
             if let Some(w) = window {
@@ -1027,11 +1032,13 @@ impl Interactive for PlotM {
                 return Ok(Step::Continue);
             }
             Ask::WindowSecond(a) => {
-                let w = Bounds2::new(a, point(&i)?);
-                if !(w.width() > 1e-9 && w.height() > 1e-9) {
-                    return Err(refuse("The window needs a width and a height."));
-                }
-                self.a.area = Some(Area::Window(w.min, w.max));
+                // The picked corners and the twist of the view they were picked in, kept as they
+                // are: the window is square to that view, and `plot` rules on its area (#3401).
+                let (b, twist) = (point(&i)?, crate::cmd::plotters::screen_twist(s).to_degrees());
+                let window = json!({ "plotArea": "window", "window": [[a.x, a.y], [b.x, b.y]], "twist": twist });
+                super::plot_area_turned(s, &window, "plot", &Space::Model, true, false)
+                    .map_err(|_| refuse("The window needs a width and a height."))?;
+                self.a.area = Some(Area::Window(a, b, twist));
             }
             Ask::View => {
                 let name = text.ok_or_else(|| refuse("Requires a view name."))?;

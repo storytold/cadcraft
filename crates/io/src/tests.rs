@@ -2767,6 +2767,7 @@ fn text_style_flags_roundtrip() {
         font: "romans.shx".into(),
         big_font: "bigfont.shx".into(),
         height: 0.0,
+        last_height: 3.7,
         width_factor: 0.8,
         oblique: 15f64.to_radians(),
         backwards: true,
@@ -4822,6 +4823,86 @@ fn svg_path_lines_curves_and_arcs() {
     assert!(arc.closed && arc.vertices.len() == 2, "{arc:?}");
     let bulge = arc.vertices[0].bulge;
     assert!((bulge.abs() - 1.0).abs() < 1e-6, "semicircle bulge is ±1, got {bulge}");
+}
+
+#[test]
+fn svg_elliptical_arc_is_flattened_and_reaches_its_end() {
+    // Unequal radii must not collapse into a circular bulge: the end must still be reached.
+    let svg = format!("{SVG_PAGE}<path d=\"M2 5 A4 2 0 0 1 10 5\"/></svg>");
+    let d = read(svg.as_bytes(), "a.svg").unwrap();
+    let p = first(&d, |k| if let EntityKind::LwPolyline(p) = k { Some(p.clone()) } else { None });
+    assert!(p.vertices.len() > 2 && p.vertices.iter().all(|v| v.bulge == 0.0), "{p:?}");
+    let top = p.vertices.iter().map(|v| v.p.y).fold(f64::MIN, f64::max);
+    assert!((top - 7.0).abs() < 0.1, "half ellipse rises by ry, got {top}");
+
+    // Radii too small for the chord are scaled up, so the flattened arc still ends at the endpoint.
+    let svg = format!("{SVG_PAGE}<path d=\"M2 5 A1 1 0 0 1 10 5\"/><path d=\"M2 5 A1 0.5 0 0 1 10 5\"/></svg>");
+    let d = read(svg.as_bytes(), "s.svg").unwrap();
+    let end = Vec2::new(10.0, 5.0);
+    let mut seen = 0;
+    for e in d.model.iter() {
+        if let EntityKind::LwPolyline(p) = &e.kind
+            && p.vertices.len() > 2
+        {
+            seen += 1;
+            let last = p.vertices[p.vertices.len() - 1].p;
+            assert!((last - end).len() < 1e-6, "arc ends at {last:?}");
+        }
+    }
+    assert_eq!(seen, 1, "only the elliptical arc is flattened");
+}
+
+#[test]
+fn svg_closed_path_with_elliptical_arcs_stays_one_polyline() {
+    for path in ["M0 0 L4 0 L4 3 A3 2 0 0 1 0 0 Z", "M0 0 A2 1 0 0 1 4 0 A2 1 0 0 1 0 0 Z"] {
+        let svg = format!("{SVG_PAGE}<path d=\"{path}\"/></svg>");
+        let d = read(svg.as_bytes(), "c.svg").unwrap();
+        assert_eq!(kinds(&d), ["Polyline"], "{path}");
+        let p = first(&d, |k| if let EntityKind::LwPolyline(p) = k { Some(p.clone()) } else { None });
+        assert!(p.closed, "{path}");
+        let last = p.vertices[p.vertices.len() - 1].p;
+        assert!((last - Vec2::new(0.0, 10.0)).len() < 1e-6, "{path} ends at {last:?}");
+    }
+}
+
+#[test]
+fn svg_long_closed_path_with_elliptical_arcs_reads_as_one_polyline() {
+    // 2,002 half ellipses flatten to more vertices than a spline may have control points.
+    let arcs = "A100 50 0 0 1 200 0 A100 50 0 0 1 0 0 ".repeat(1001);
+    let svg = format!("{SVG_PAGE}<path d=\"M0 0 {arcs}L0 5 Z\"/></svg>");
+    let d = read(svg.as_bytes(), "long.svg").unwrap();
+    assert_eq!(kinds(&d), ["Polyline"]);
+    let p = first(&d, |k| if let EntityKind::LwPolyline(p) = k { Some(p.clone()) } else { None });
+    assert!(p.closed && p.vertices.len() > 100_001, "{} vertices", p.vertices.len());
+    let start = Vec2::new(0.0, 10.0);
+    assert!((p.vertices[0].p - start).len() < 1e-6);
+    let back = p.vertices[p.vertices.len() - 2].p;
+    assert!((back - start).len() < 1e-6, "the arcs end at {back:?}");
+}
+
+#[test]
+fn svg_sheared_arc_chords_stay_within_tolerance() {
+    let svg = format!("{SVG_PAGE}<path transform=\"matrix(1 0 1 1 0 0)\" d=\"M100 0 A100 100 0 0 1 -100 0\"/></svg>");
+    let d = read(svg.as_bytes(), "h.svg").unwrap();
+    let p = first(&d, |k| if let EntityKind::LwPolyline(p) = k { Some(p.clone()) } else { None });
+    let chords = p.vertices.len() - 1;
+    for (k, pair) in p.vertices.windows(2).enumerate() {
+        let t = std::f64::consts::PI * (k as f64 + 0.5) / chords as f64;
+        let on_curve = Vec2::new(100.0 * (t.cos() + t.sin()), 10.0 - 100.0 * t.sin());
+        let chord_mid = Vec2::new((pair[0].p.x + pair[1].p.x) / 2.0, (pair[0].p.y + pair[1].p.y) / 2.0);
+        assert!((chord_mid - on_curve).len() <= 0.05 + 1e-9, "chord {k} strays from the arc");
+    }
+}
+
+#[test]
+fn svg_arc_chords_stay_within_tolerance_under_a_tiny_scale() {
+    // Radius 1e171 times 1e-170 is a radius of 10 (before the page's own scale).
+    let svg = format!("{SVG_PAGE}<path transform=\"scale(1e-170)\" d=\"M1e171 0 A1e171 1e171 0 0 1 -1e171 0\"/></svg>");
+    let d = read(svg.as_bytes(), "tiny.svg").unwrap();
+    let p = first(&d, |k| if let EntityKind::LwPolyline(p) = k { Some(p.clone()) } else { None });
+    let r = (p.vertices[0].p - p.vertices[p.vertices.len() - 1].p).len() / 2.0;
+    let chord_error = r * (1.0 - (std::f64::consts::PI / (p.vertices.len() - 1) as f64 / 2.0).cos());
+    assert!(chord_error <= 0.05 + 1e-9, "{} chords of a radius {r} arc", p.vertices.len() - 1);
 }
 
 #[test]
