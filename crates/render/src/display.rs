@@ -111,10 +111,18 @@ pub struct DisplayList {
     /// primitive budget ([`crate::MAX_DISPLAY_PRIMS`]) was spent: block contents or objects past it
     /// are not in the list; or a dashed run was drawn continuous past a dash limit
     /// ([`DisplayList::undashed`]); or plot style ends, joins or fill patterns were left out past
-    /// the point budget ([`pen::apply`]). The screen,
+    /// the point budget or the pattern cell budget ([`pen::apply`]). The screen,
     /// plots and exports draw what is here; the control channel and the MCP render report this,
     /// so an output that leaves contents out is never silent (#1070).
     pub truncated: bool,
+    /// Objects, block contents or plot style details are missing from the list because a budget
+    /// ran out (block expansion, points, primitives, a fill or clip cap, plot style geometry).
+    /// It implies [`DisplayList::truncated`], but not the other way round: dashed runs drawn
+    /// continuous ([`DisplayList::undashed`] counts them) and top-level objects past a spent
+    /// budget that are hidden or on an off or frozen layer set `truncated` alone. Contents of a
+    /// block reference past a spent budget set it whether or not they would have been drawn.
+    /// Plots and exports tell the user when it is set (#4110).
+    pub left_out: bool,
     /// Dashed runs drawn continuous because of a dash limit: one run repeating its pattern past
     /// [`crate::MAX_RUN_DASH_ELEMENTS`], or the build past [`crate::MAX_DASH_ELEMENTS`] (#1069). Runs drawn
     /// continuous by rule (shorter than one period, a pattern under two pixels or, on screen, past
@@ -240,5 +248,6 @@ pub(crate) fn append(dst: &mut DisplayList, src: DisplayList) {
     dst.bounds = dst.bounds.union(&src.bounds);
     dst.expanded = dst.expanded.saturating_add(src.expanded);
     dst.truncated |= src.truncated;
+    dst.left_out |= src.left_out;
     dst.undashed = dst.undashed.saturating_add(src.undashed);
 }

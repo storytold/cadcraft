@@ -743,6 +743,7 @@ impl<'a> Builder<'a> {
     fn region_tris(&mut self, loops: &[Vec<Vec2>]) -> Vec<Vec2> {
         let (tris, whole) = fill::triangulate_evenodd_whole(loops);
         self.list.truncated |= !whole;
+        self.list.left_out |= !whole;
         tris
     }
     /// Shaped text: strokes as polylines; TrueType glyphs filled (TEXTFILL) or outlined.
@@ -880,6 +881,7 @@ impl<'a> Builder<'a> {
             };
         if !ok {
             self.list.truncated = true;
+            self.list.left_out = true;
         }
         ok
     }
@@ -899,6 +901,7 @@ impl<'a> Builder<'a> {
     fn spend(&mut self) {
         self.points.fetch_max(self.max_points, std::sync::atomic::Ordering::Relaxed);
         self.list.truncated = true;
+        self.list.left_out = true;
     }
     /// Charge one primitive of `n` points to the build's budgets ([`MAX_DISPLAY_POINTS`] and
     /// [`MAX_DISPLAY_PRIMS`]) before it is pushed; false (and the list marked truncated) when it
@@ -916,6 +919,7 @@ impl<'a> Builder<'a> {
             && (!self.counts_prims() || self.prims.fetch_add(1, Relaxed) < self.max_prims);
         if !ok {
             self.list.truncated = true;
+            self.list.left_out = true;
         }
         ok
     }

@@ -217,6 +217,7 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
             if let (Some(part), Some((region, inverted))) = (part, &clip) {
                 b.list.expanded = part.list.expanded;
                 b.list.truncated |= part.list.truncated;
+                b.list.left_out |= part.list.left_out;
                 b.list.undashed = b.list.undashed.saturating_add(part.list.undashed);
                 let limits = b.limits();
                 if !append_clipped_keep(&mut b.list, &part.list, &if *inverted { Clip::Outside(region) } else { Clip::Poly(region) }, limits) {
@@ -240,6 +241,7 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
     attributes(part.as_mut().unwrap_or(&mut *b), ctx, e, ins, rgb, own);
     if let (Some(part), Some((region, inverted))) = (part, &attr_clip) {
         b.list.truncated |= part.list.truncated;
+        b.list.left_out |= part.list.left_out;
         let limits = b.limits();
         if !append_clipped_keep(&mut b.list, &part.list, &if *inverted { Clip::Outside(region) } else { Clip::Poly(region) }, limits) {
             b.spend();

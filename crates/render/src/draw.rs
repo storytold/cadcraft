@@ -5,7 +5,7 @@ use super::dim_draw::{
 };
 use super::display::{NO_LAYER, VIEWPORT_CONTENT};
 use super::linetype::Layout;
-use super::props::{contents_outlive_layer, layer_drawn_on, resolve, transparency};
+use super::props::{contents_outlive_layer, is_shown, layer_drawn_on, resolve, transparency};
 use super::text_entity::{mtext, place_text_entity};
 use super::{
     Builder, Ctx, DimGeometry, Drawing, Entity, EntityKind, Handle, Ink, Mat3, Polyline, Prim, Vec2, dim, fill, hatch, linetype, linetype_text,
@@ -52,6 +52,8 @@ pub(crate) fn entity(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     // computed).
     if b.spent() {
         b.list.truncated = true;
+        // An object that is not drawn anyway (hidden, on an off or frozen layer) is not left out.
+        b.list.left_out |= would_draw(ctx, e, b.plotting);
         return;
     }
     // The entity's named plot style and transparency (set by `entity_parts`), for everything it
@@ -63,6 +65,13 @@ pub(crate) fn entity(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     (b.transparency, b.own_transparency) = saved_transparency;
     // What it drew that its block contents (and attributes) didn't claim is on its own layer.
     claim_layer(b, ctx, || common_layer(ctx, &e.common));
+}
+
+/// Whether `e` would draw anything: it is shown, or it is a block reference on a layer that is off,
+/// whose objects on layers of their own still show ([`drawn`]). Its block is not read, so one with
+/// everything on layer 0 counts too.
+pub(crate) fn would_draw(ctx: &Ctx, e: &Entity, plotting: bool) -> bool {
+    is_shown(ctx, e, plotting) || (matches!(e.kind, EntityKind::Insert(_)) && contents_outlive_layer(ctx, e))
 }
 
 /// Whether `e`, `visible` as resolved, is drawn: `None` not at all, `Some(true)` in full,
@@ -456,7 +465,9 @@ fn draw_thin_runs(b: &mut Builder, runs: &[cadcraft_doc::LwPolyline], mut draw: 
     let mut budget = cadcraft_geom::MAX_TESSELLATED_POINTS;
     for run in runs {
         if b.spent() {
+            // The runs left are not drawn.
             b.list.truncated = true;
+            b.list.left_out = true;
         }
         if b.spent() || b.opts.cancelled() {
             break;

@@ -12,6 +12,19 @@ pub(crate) fn resolve(ctx: &Ctx, e: &Entity, plotting: bool) -> Resolved {
     resolve_in(ctx, &e.common, plotting, if kept { &[] } else { ctx.frozen })
 }
 
+/// Whether `e` is drawn at all in `ctx` (its own visibility, its layer being on, thawed and, when
+/// plotting, plottable, and the viewport not freezing it): what [`resolve`] reports as visible,
+/// without working out the rest of its properties.
+pub(crate) fn is_shown(ctx: &Ctx, e: &Entity, plotting: bool) -> bool {
+    let kept = ctx.selecting && ctx.depth > 0 && cadcraft_doc::point_on_defpoints(e);
+    let name = effective_layer(ctx, &e.common);
+    shown_in(&e.common, ctx.d.layer(name), name, plotting, if kept { &[] } else { ctx.frozen })
+}
+
+fn shown_in(c: &cadcraft_doc::Common, layer: Option<&cadcraft_doc::Layer>, layer_name: &str, plotting: bool, frozen: &[String]) -> bool {
+    c.visible && layer.is_none_or(|l| l.visible() && (!plotting || l.plot)) && !frozen.iter().any(|f| f.eq_ignore_ascii_case(layer_name))
+}
+
 /// The layer an object with properties `c` is drawn on: layer "0" inside a block takes the block
 /// reference's layer.
 fn effective_layer<'a>(ctx: &'a Ctx, c: &'a cadcraft_doc::Common) -> &'a str {
@@ -44,8 +57,7 @@ fn resolve_in(ctx: &Ctx, c: &cadcraft_doc::Common, plotting: bool, frozen: &[Str
     let d = ctx.d;
     let layer_name = effective_layer(ctx, c);
     let layer = d.layer(layer_name);
-    let visible =
-        c.visible && layer.is_none_or(|l| l.visible() && (!plotting || l.plot)) && !frozen.iter().any(|f| f.eq_ignore_ascii_case(layer_name));
+    let visible = shown_in(c, layer, layer_name, plotting, frozen);
     let layer_color = ctx.layer_color(layer_name).unwrap_or(Color::Index(7));
     let rgb = ink(c.color, layer_color, ctx.block_color);
     let lw = match c.lineweight {

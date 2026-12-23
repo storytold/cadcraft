@@ -3824,7 +3824,8 @@ fn block_copies_stop_at_the_point_budget_and_say_so() {
         crate::MAX_DISPLAY_PRIMS,
         crate::MAX_DASH_ELEMENTS,
     );
-    assert!(l.truncated);
+    assert!(l.truncated && l.left_out, "the point budget leaves objects out");
+    assert!(!full.left_out);
     assert!(points(&l) > 0 && points(&l) <= 10_000, "{}", points(&l));
     assert!(l.prims.iter().all(|p| p.start as usize + p.len as usize <= l.verts.len()));
 }
@@ -3845,8 +3846,94 @@ fn objects_built_on_all_cores_stop_at_the_point_budget_and_say_so() {
         crate::MAX_DISPLAY_PRIMS,
         crate::MAX_DASH_ELEMENTS,
     );
-    assert!(l.truncated);
+    assert!(l.truncated && l.left_out);
     assert!(points(&l) > 0 && points(&l) <= 10_000, "{}", points(&l));
+}
+
+/// The point budget at its boundary, computed from the input: `n` lines of two points each fit a
+/// budget of `2 n` points, and one more line does not (#4110).
+#[test]
+fn the_point_budget_leaves_objects_out_exactly_past_its_limit() {
+    let lines = |n: usize| {
+        let mut d = Drawing::new_imperial();
+        for i in 0..n {
+            let y = i as f64;
+            d.add(&Space::Model, Common::default(), EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(1.0, y, 0.0) }))
+                .unwrap();
+        }
+        d
+    };
+    let within = |d: &Drawing, max_points: usize| {
+        crate::pipeline::build_space_within(d, &Space::Model, &Options::default(), false, max_points, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS)
+    };
+    for n in [1usize, 7, 40] {
+        let fits = within(&lines(n), 2 * n);
+        assert!(!fits.left_out && !fits.truncated && fits.prims.len() == n, "{n} lines in {} points", 2 * n);
+        let short = within(&lines(n + 1), 2 * n);
+        assert!(short.left_out && short.truncated && short.prims.len() == n, "{} lines in {} points: {} drawn", n + 1, 2 * n, short.prims.len());
+    }
+}
+
+/// The block-expansion budget at its boundary: an empty block's copies are each charged one visit,
+/// so [`MAX_BLOCK_EXPANSION`] copies fit and one more leaves contents out (#4110).
+#[test]
+fn the_block_budget_leaves_contents_out_exactly_past_its_limit() {
+    let copies = |extra: usize| {
+        let mut d = Drawing::new_imperial();
+        d.blocks.insert("B".into(), std::sync::Arc::new(cadcraft_doc::Block::new("B")));
+        let EntityKind::Insert(mut ins) = insert_of("B") else { panic!("an insert") };
+        // 10,000 columns is the most one reference charges for a row.
+        (ins.cols, ins.rows) = (10_000, u32::try_from(MAX_BLOCK_EXPANSION / 10_000).unwrap());
+        d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+        for _ in 0..extra {
+            let EntityKind::Insert(single) = insert_of("B") else { panic!("an insert") };
+            d.add(&Space::Model, Common::default(), EntityKind::Insert(single)).unwrap();
+        }
+        build(&d, &Space::Model, &Options::default())
+    };
+    let at = copies(0);
+    assert!(at.expanded == MAX_BLOCK_EXPANSION && !at.truncated && !at.left_out, "{} visits", at.expanded);
+    let past = copies(1);
+    assert!(past.truncated && past.left_out, "one visit past the budget");
+}
+
+/// A viewport that comes after a block budget used up exactly has nothing left to show its model
+/// with: the list says so, and not for a viewport that shows nothing (#4110). The existing test
+/// in the io crate has the same for a follow-up viewport whose window is empty.
+#[test]
+fn a_viewport_after_the_block_budget_leaves_its_model_out_and_says_so() {
+    let layout = |model: bool, on: bool| {
+        let mut d = if model { sample() } else { Drawing::new_imperial() };
+        d.blocks.insert("B".into(), std::sync::Arc::new(cadcraft_doc::Block::new("B")));
+        let paper = Space::Paper("Layout1".into());
+        let EntityKind::Insert(mut ins) = insert_of("B") else { panic!("an insert") };
+        (ins.cols, ins.rows) = (10_000, u32::try_from(MAX_BLOCK_EXPANSION / 10_000).unwrap());
+        d.add(&paper, Common::default(), EntityKind::Insert(ins)).unwrap();
+        let mut v = vp(Vec2::new(5.0, 5.0), 20.0, 20.0, Vec2::new(5.0, 5.0), 20.0, 2);
+        v.on = on;
+        d.add(&paper, Common::default(), EntityKind::Viewport(v)).unwrap();
+        build(&d, &paper, &Options::default())
+    };
+    let shown = layout(true, true);
+    assert!(shown.expanded == MAX_BLOCK_EXPANSION, "{} visits", shown.expanded);
+    assert!(shown.truncated && shown.left_out, "the model seen through the viewport is left out");
+    let empty = layout(false, true);
+    assert!(!empty.truncated && !empty.left_out, "a viewport over an empty model leaves nothing out");
+    // Its window misses the model: the line is at the origin, the viewport 1000 units away.
+    let far = {
+        let mut d = sample();
+        d.blocks.insert("B".into(), std::sync::Arc::new(cadcraft_doc::Block::new("B")));
+        let paper = Space::Paper("Layout1".into());
+        let EntityKind::Insert(mut ins) = insert_of("B") else { panic!("an insert") };
+        (ins.cols, ins.rows) = (10_000, u32::try_from(MAX_BLOCK_EXPANSION / 10_000).unwrap());
+        d.add(&paper, Common::default(), EntityKind::Insert(ins)).unwrap();
+        let v = vp(Vec2::new(5.0, 5.0), 20.0, 20.0, Vec2::new(1000.0, 1000.0), 20.0, 2);
+        d.add(&paper, Common::default(), EntityKind::Viewport(v)).unwrap();
+        build(&d, &paper, &Options::default())
+    };
+    assert!(far.expanded == MAX_BLOCK_EXPANSION && !far.truncated && !far.left_out, "a viewport whose window has no objects");
+    let off = layout(true, false);
+    assert!(!off.truncated && !off.left_out, "a viewport that is off leaves nothing out");
 }
 
 fn point_at(x: f64) -> EntityKind {
@@ -4224,6 +4311,7 @@ fn dashed_runs_past_the_build_dash_budget_are_drawn_continuous_and_counted() {
     let l = crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), true, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS, 40_000);
     let dashed = 40 - l.undashed;
     assert!(l.truncated && l.undashed > 0 && dashed > 0, "{}", l.undashed);
+    assert!(!l.left_out, "dashes drawn continuous leave no object out");
     assert!(dashed * 2004 <= 40_000, "{dashed} lines dashed");
     // The first lines keep their dashes; from the first that does not fit, each is one stroke.
     let got = prims_per_entity(&l);
@@ -4308,6 +4396,90 @@ fn viewports_after_a_spent_layout_build_say_what_they_leave_out() {
     // The dashed line past the dash budget: drawn continuous, and both viewports drawn.
     let l = build(&both, MAX_DISPLAY_POINTS, 100);
     assert!(l.truncated && l.undashed == 1 && shown(&l) == 2, "{} {}", l.undashed, shown(&l));
+    // The same with the line drawn continuous (2 points), the clip outline (5) and the first
+    // viewport's point filling the list exactly: the list is truncated by the dash budget alone,
+    // which leaves nothing out, so the clipped viewport's point is still said to be left out.
+    let exact = points(&build(&first, MAX_DISPLAY_POINTS, 100));
+    let l = build(&first, exact, 100);
+    assert!(l.truncated && l.undashed == 1 && !l.left_out && shown(&l) == 1, "{} {}", l.undashed, shown(&l));
+    let l = build(&both, exact, 100);
+    assert!(l.truncated && l.left_out && shown(&l) == 1, "{} {}", l.left_out, shown(&l));
+}
+
+/// What a spent build leaves out is what would have been drawn: a model object that is hidden, on
+/// a frozen layer or on a layer the viewport freezes is not (#4110). Checked after the block
+/// budget is used up exactly, and after the point budget is.
+#[test]
+fn objects_that_are_not_drawn_anyway_are_not_left_out_by_a_spent_build() {
+    let paper = Space::Paper("Layout1".into());
+    // The model point is drawn (0), hidden (1), on a frozen layer (2), on a layer the viewport freezes (3) or hidden by HIDEOBJECTS (4).
+    let layout = |variant: u8| {
+        let mut d = Drawing::new_imperial();
+        d.blocks.insert("B".into(), std::sync::Arc::new(cadcraft_doc::Block::new("B")));
+        d.layers.push(cadcraft_doc::Layer { name: "Model".into(), ..Default::default() });
+        let mut common = Common { layer: "Model".into(), ..Default::default() };
+        match variant {
+            1 => common.visible = false,
+            2 => d.layer_mut("Model").unwrap().frozen = true,
+            _ => {}
+        }
+        let point = d.add(&Space::Model, common, point_at(5.0)).unwrap();
+        if variant == 4 {
+            d.hidden_objects.insert(point);
+        }
+        let EntityKind::Insert(mut ins) = insert_of("B") else { panic!("an insert") };
+        (ins.cols, ins.rows) = (10_000, u32::try_from(MAX_BLOCK_EXPANSION / 10_000).unwrap());
+        d.add(&paper, Common::default(), EntityKind::Insert(ins)).unwrap();
+        let mut v = vp(Vec2::new(5.0, 5.0), 20.0, 20.0, Vec2::new(5.0, 5.0), 20.0, 2);
+        if variant == 3 {
+            v.frozen_layers = vec!["Model".into()];
+        }
+        d.add(&paper, Common::default(), EntityKind::Viewport(v)).unwrap();
+        d
+    };
+    for variant in 0..5u8 {
+        let l = build(&layout(variant), &paper, &Options::default());
+        assert!(l.expanded == MAX_BLOCK_EXPANSION, "variant {variant}: {} visits", l.expanded);
+        assert_eq!(l.left_out, variant == 0, "block budget, variant {variant}");
+    }
+    // The point budget used up exactly by one line: a second object that is hidden is not left out.
+    let model = |visible: bool| {
+        let mut d = Drawing::new_imperial();
+        for (y, visible) in [(0.0, true), (1.0, visible)] {
+            let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(1.0, y, 0.0) });
+            d.add(&Space::Model, Common { visible, ..Default::default() }, line).unwrap();
+        }
+        crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, 2, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS)
+    };
+    let (shown, hidden) = (model(true), model(false));
+    assert!(shown.truncated && shown.left_out, "the second line is left out");
+    assert!(!hidden.left_out, "a hidden second line is not");
+}
+
+/// A block reference on a layer that is off still shows what its block has on other layers, so a
+/// spent build that skips it left something out (#4110). One on a frozen layer shows nothing.
+#[test]
+fn a_skipped_reference_on_an_off_layer_counts_as_left_out() {
+    let built = |frozen: bool| {
+        let mut d = Drawing::new_imperial();
+        for name in ["Off", "Tags"] {
+            d.layers.push(cadcraft_doc::Layer { name: name.into(), ..Default::default() });
+        }
+        let off = d.layer_mut("Off").unwrap();
+        (off.on, off.frozen) = (false, frozen);
+        let line = |y: f64| EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(1.0, y, 0.0) });
+        let mut block = cadcraft_doc::Block::new("B");
+        let mut tagged = cadcraft_doc::Entity::new(cadcraft_doc::Handle(1), line(1.0));
+        tagged.common.layer = "Tags".into();
+        block.entities.push(tagged);
+        d.blocks.insert("B".into(), std::sync::Arc::new(block));
+        d.add(&Space::Model, Common::default(), line(0.0)).unwrap();
+        d.add(&Space::Model, Common { layer: "Off".into(), ..Default::default() }, insert_of("B")).unwrap();
+        crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, 2, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS)
+    };
+    let (off, frozen) = (built(false), built(true));
+    assert!(off.truncated && off.left_out, "its line on the layer that is on is not drawn");
+    assert!(!frozen.left_out, "a frozen reference shows nothing");
 }
 
 /// A block reference cut by an XCLIP boundary is drawn apart and then joined: a run in it drawn

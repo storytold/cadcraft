@@ -58,9 +58,9 @@ pub fn export_window_with_background(d: &Drawing, space: &Space, window: Option<
     export_noted_with(d, space, window, true, background).0
 }
 
-/// [`export_window`], also returning the dashed runs it drew continuous because of a dash limit
-/// ([`cadcraft_render::DisplayList::undashed`]).
-pub fn export_window_noted(d: &Drawing, space: &Space, window: Option<Bounds2>) -> (String, usize) {
+/// [`export_window`], also returning what it left out because of a render limit or drew
+/// continuous because of a dash limit (a [`crate::PlotLoss`]).
+pub fn export_window_noted(d: &Drawing, space: &Space, window: Option<Bounds2>) -> (String, crate::PlotLoss) {
     export_noted(d, space, window, true)
 }
 
@@ -69,15 +69,21 @@ pub fn export_window_with(d: &Drawing, space: &Space, window: Option<Bounds2>, t
     export_noted(d, space, window, transparency).0
 }
 
-/// [`export_window_with`] and the list's [`cadcraft_render::DisplayList::undashed`].
-pub(crate) fn export_noted(d: &Drawing, space: &Space, window: Option<Bounds2>, transparency: bool) -> (String, usize) {
+/// [`export_window_with`] and the list's [`crate::PlotLoss`].
+pub(crate) fn export_noted(d: &Drawing, space: &Space, window: Option<Bounds2>, transparency: bool) -> (String, crate::PlotLoss) {
     export_noted_with(d, space, window, transparency, SvgBackground::White)
 }
 
 /// [`export_noted`] with `background`.
-pub fn export_noted_with(d: &Drawing, space: &Space, window: Option<Bounds2>, transparency: bool, background: SvgBackground) -> (String, usize) {
+pub fn export_noted_with(
+    d: &Drawing,
+    space: &Space,
+    window: Option<Bounds2>,
+    transparency: bool,
+    background: SvgBackground,
+) -> (String, crate::PlotLoss) {
     let list = cadcraft_render::build(d, space, &cadcraft_render::Options { transparency, ..cadcraft_render::Options::default() });
-    (export_list_with(&list, window, None, background), list.undashed)
+    (export_list_with(&list, window, None, background), crate::PlotLoss::of(&list))
 }
 
 /// Opacity for a transparent primitive, a transparent wipeout's mask included (none for an

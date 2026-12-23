@@ -14,7 +14,7 @@ use cadcraft_geom::{Bounds2, Vec2};
 use cadcraft_render::{Sheet, paper, raster};
 use serde_json::Value;
 
-use crate::{IoError, PdfOptions, Result, pdf};
+use crate::{IoError, PdfOptions, PlotLoss, Result, pdf};
 
 /// Largest PNG plot (pixels); larger sheets are drawn at a lower resolution.
 pub const MAX_PNG_PIXELS: f64 = 40.0e6;
@@ -27,7 +27,7 @@ pub fn plot(d: &Drawing, space: &Space, opts: &Value) -> Result<Vec<u8>> {
 }
 
 /// [`plot`], also returning what the plot draws short of the drawing because of a render limit,
-/// one note each ([`crate::undashed_note`]).
+/// one note each ([`crate::PlotLoss::notes`]).
 pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, Vec<String>)> {
     pdf::validate_plot_offset_json(opts)?;
     let output = opts.get("output").and_then(Value::as_str).map(str::to_ascii_lowercase);
@@ -53,13 +53,13 @@ pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, 
         }
         _ => d,
     };
-    let (bytes, undashed) = match output.as_deref() {
+    let (bytes, loss) = match output.as_deref() {
         None | Some("pdf") => pdf::plot_noted(d, space, opts)?,
         Some("png") => png(d, space, opts)?,
         Some("svg") => svg(d, space, opts, background)?,
         Some(other) => return Err(IoError::Unsupported(other.to_string())),
     };
-    Ok((bytes, crate::undashed_note(undashed).into_iter().collect()))
+    Ok((bytes, loss.notes()))
 }
 
 /// The `background` option of an SVG plot (`white` by default).
@@ -85,8 +85,8 @@ fn fit_scale(b: &Bounds2, sheet: &Sheet, o: &PdfOptions) -> f64 {
     pdf::plot_scale(b, sheet, o.fit != Some(false), o.scale)
 }
 
-/// The PNG plot and the dashed runs it drew continuous because of a dash limit.
-fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
+/// The PNG plot and what it left out or drew continuous (a [`PlotLoss`]).
+fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, PlotLoss)> {
     let o = pdf::with_saved_setup(d, space, &PdfOptions::from_json(opts));
     let (sheet, page) = sheet(d, space, &o)?;
     let dpi = opts.get("resolution").and_then(Value::as_f64).filter(|r| r.is_finite()).unwrap_or(300.0).clamp(50.0, 2400.0);
@@ -179,11 +179,11 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
         pm = raster::downscale_box(&pm, width, height, ss);
     }
     let png = raster::encode_png(&pm).ok_or_else(|| IoError::Format("render failed".into()))?;
-    Ok((png, list.undashed))
+    Ok((png, PlotLoss::of(&list)))
 }
 
-/// The SVG plot and the dashed runs it drew continuous because of a dash limit.
-fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBackground) -> Result<(Vec<u8>, usize)> {
+/// The SVG plot and what it left out or drew continuous (a [`PlotLoss`]).
+fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBackground) -> Result<(Vec<u8>, PlotLoss)> {
     let o = PdfOptions::from_json(opts);
     let Space::Model = space else {
         let (sheet, page) = sheet(d, space, &o)?;
@@ -194,7 +194,7 @@ fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBack
         // Plot the layout with the same frame visibility as PDF and PNG.
         let list = cadcraft_render::build_plot(d, space, &ropts);
         let svg = crate::svg::export_plot_list(&list, Some(sheet.bounds()), None, background, lineweights.then_some(sheet.unit_mm));
-        return Ok((svg.into_bytes(), list.undashed));
+        return Ok((svg.into_bytes(), PlotLoss::of(&list)));
     };
     // Model space as plotted: the plot style table, lineweights, and the table's ends, joins and
     // fills at the scale that fits the window (or the extents) on the device's paper.
@@ -229,7 +229,7 @@ fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBack
         _ => None,
     };
     let svg = crate::svg::export_plot_list(&list, window_bounds, clip_poly.as_deref(), background, lineweights.then_some(mm_per_unit));
-    Ok((svg.into_bytes(), list.undashed))
+    Ok((svg.into_bytes(), PlotLoss::of(&list)))
 }
 
 #[cfg(test)]
