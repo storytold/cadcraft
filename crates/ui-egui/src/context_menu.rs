@@ -411,7 +411,8 @@ pub fn show(app: &mut CadApp, resp: &egui::Response) {
     let snap = app.canvas.snap_menu;
     // Right-Click Customization: with the time-sensitive right-click off and nothing selected
     // (Default mode) or a selection (Edit mode), a right-click may repeat the last command instead
-    // of opening the menu. With no last command yet, it opens the menu. With the time-sensitive
+    // of opening the menu, and enters the text on the command line when there is some. With
+    // nothing typed and no last command yet, it opens the menu. With the time-sensitive
     // right-click on, a quick click is already Enter ([`in_command`]) and a longer one is this
     // menu, as in AutoCAD.
     let o = &app.options;

@@ -237,7 +237,7 @@ fn the_customization_window_sets_every_mode() {
 }
 
 /// Right-click set to repeat, after `ran` (a finished command, or nothing), with `typed` on the
-/// command line; `keys` are pressed after typing.
+/// command line; `keys` are pressed with Shift after typing.
 fn with_typed(ran: &str, typed: &str, keys: &[egui::Key]) -> (CadApp, egui::Context) {
     let mut a = app();
     a.run("options", json!({"timeSensitiveRightClick": false, "rightClickDefault": "repeat", "rightClickEdit": "repeat"})).unwrap();
@@ -249,7 +249,7 @@ fn with_typed(ran: &str, typed: &str, keys: &[egui::Key]) -> (CadApp, egui::Cont
     frame(&mut a, &ctx, Vec::new(), 0.0);
     frame(&mut a, &ctx, vec![egui::Event::Text(typed.into())], 0.02);
     for (i, key) in keys.iter().enumerate() {
-        let press = egui::Event::Key { key: *key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        let press = egui::Event::Key { key: *key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::SHIFT };
         frame(&mut a, &ctx, vec![press], 0.03 + 0.001 * i as f64);
     }
     assert_eq!(a.cmd.buffer, typed, "typed, not yet entered");
@@ -270,8 +270,9 @@ fn a_repeating_right_click_enters_what_was_typed() {
         assert_eq!(running(&a), Some("circle"), "{typed}");
         assert_eq!(a.cmd.buffer, "", "{typed}");
     }
-    // With objects selected, Edit mode decides.
+    // With objects selected, Edit mode decides, whatever Default mode says.
     let (mut a, ctx) = with_typed("LINE 0,0 10,0 ", "C", &[]);
+    a.run("options", json!({"rightClickDefault": "menu"})).unwrap();
     a.run("selectall", json!({})).unwrap();
     assert!(!a.session.selection().is_empty());
     right_click(&mut a, &ctx, 0.1, 0.05);
@@ -285,6 +286,9 @@ fn a_repeating_right_click_enters_the_highlighted_suggestion() {
     frame(&mut by_key, &key_ctx, vec![enter], 0.1);
     let (mut by_click, click_ctx) = with_typed("LINE 0,0 10,0 ", "C", &[egui::Key::ArrowDown]);
     right_click(&mut by_click, &click_ctx, 0.1, 0.05);
+    // Shift+Down moved off the first row: plain C would have started CIRCLE.
+    assert_ne!(by_key.session.last_command.as_deref(), Some("circle"));
+    assert_eq!(by_click.session.last_command, by_key.session.last_command);
     assert_eq!(by_click.session.prompt_text(), by_key.session.prompt_text());
     assert_eq!(running(&by_click), running(&by_key));
 }
@@ -307,13 +311,15 @@ fn a_right_click_set_to_the_menu_leaves_the_typed_text() {
     assert_eq!(a.cmd.buffer, "C");
 }
 
-/// The default right-click, with the pointer already resting on the drawing while typing, as a
+/// The time-sensitive right-click, with the pointer already resting on the drawing while typing, as a
 /// user does: a quick click enters the text, on a new drawing and after another command; a longer
 /// one opens the menu and leaves the text.
 #[test]
-fn the_default_quick_right_click_enters_what_was_typed() {
+fn the_time_sensitive_quick_right_click_enters_what_was_typed() {
     for (ran, typed, held, expected) in [("", "L", 0.05, Some("line")), ("LINE 0,0 10,0 ", "C", 0.2, Some("circle")), ("", "L", 0.4, None)] {
         let mut a = app();
+        // Set, not assumed: this is about the time-sensitive right-click.
+        a.run("options", json!({"timeSensitiveRightClick": true})).unwrap();
         if !ran.is_empty() {
             a.cmdline(ran);
         }
