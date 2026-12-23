@@ -80,7 +80,9 @@ fn read(path: &Path) -> Result<Option<UiState>, String> {
         Some(fields) => (fields.remove("docking"), fields.remove("dockingVersion")),
         None => (None, None),
     };
-    let current = version.and_then(|version| version.as_u64()).is_some_and(|version| version >= u64::from(cadcraft_ui_egui::docking::LAYOUT_VERSION));
+    let current = version
+        .and_then(|version| version.as_u64())
+        .is_some_and(|version| (2..=u64::from(cadcraft_ui_egui::docking::LAYOUT_VERSION)).contains(&version));
     let mut ui: UiState = serde_json::from_value(fields).map_err(|error| format!("{}: invalid workspace: {error}", path.display()))?;
     if let Some(docking) = docking.filter(|_| current)
         && let Ok(docking) = serde_json::from_value::<cadcraft_ui_egui::docking::Workspace>(docking)
@@ -128,7 +130,29 @@ fn write(path: &Path, workspace: &Value) -> Result<(), String> {
 impl Workspace {
     /// The workspace file in the settings directory `config_dir`; without one nothing is kept.
     pub fn load(config_dir: Option<&Path>) -> (Self, Option<UiState>, Option<String>) {
-        Self::at(config_dir.map(|root| root.join("workspace.json")))
+        let Some(root) = config_dir else { return Self::at(None) };
+        let path = root.join(format!("workspace-v{}.json", cadcraft_ui_egui::docking::LAYOUT_VERSION));
+        // Import the previous layout only once. An older CADCraft build may still write
+        // workspace.json; it never touches the new file.
+        if !path.exists() {
+            let legacy = root.join("workspace.json");
+            match read(&legacy) {
+                Ok(Some(ui)) => {
+                    if let Err(error) = snapshot(&ui).and_then(|value| write(&path, &value)) {
+                        let mut store = Self::at(Some(path)).0;
+                        store.read_failed = true;
+                        return (store, Some(ui), Some(format!("Workspace migration could not be saved: {error}")));
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    let mut store = Self::at(Some(path)).0;
+                    store.read_failed = true;
+                    return (store, None, Some(format!("Workspace could not be restored; its file was left unchanged. {error}")));
+                }
+            }
+        }
+        Self::at(Some(path))
     }
 
     fn at(path: Option<PathBuf>) -> (Self, Option<UiState>, Option<String>) {
@@ -206,6 +230,28 @@ mod tests {
         assert_eq!(dir(Some("")), None);
         let (_, restored, error) = Workspace::load(dir(Some("")).as_deref());
         assert!(restored.is_none() && error.is_none(), "no settings folder, no workspace file");
+    }
+
+    #[test]
+    fn linetype_manager_workspace_preserves_legacy_layout() {
+        let directory = temp_dir();
+        let legacy = directory.join("workspace.json");
+        let mut app = cadcraft_ui_egui::CadApp::new(cadcraft_engine::Session::default(), Default::default());
+        app.run("ui.dock", json!({"operation":"float","panel":"properties","rect":[120,90,340,410]})).unwrap();
+        let mut old = snapshot(&app.ui).unwrap();
+        old["dockingVersion"] = json!(2);
+        write(&legacy, &old).unwrap();
+        let bytes = fs::read(&legacy).unwrap();
+        let (mut store, restored, error) = Workspace::load(Some(&directory));
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(restored.unwrap().docking, app.ui.docking);
+        app.run("ui.dock", json!({"operation":"open","panel":"linetypes"})).unwrap();
+        store.save_if_changed(&app.ui, Instant::now()).unwrap();
+        assert_eq!(fs::read(&legacy).unwrap(), bytes);
+        let (_, restored, error) = Workspace::load(Some(&directory));
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(restored.unwrap().docking, app.ui.docking);
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

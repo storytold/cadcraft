@@ -4,7 +4,9 @@ use cadcraft_ui_egui::{UiState, docking};
 use serde_json::{Value, json};
 
 #[cfg(target_arch = "wasm32")]
-pub const KEY: &str = "cadcraft.panel-layout";
+pub const KEY: &str = "cadcraft.panel-layout.v3";
+#[cfg(target_arch = "wasm32")]
+pub const LEGACY_KEY: &str = "cadcraft.panel-layout";
 const MAX_BYTES: usize = 64 * 1024;
 
 /// Serialize only validated panel placement and visibility, with a bounded record size.
@@ -29,7 +31,7 @@ pub fn restore(ui: &mut UiState, saved: &str) -> Result<(), String> {
         return Err("panel layout exceeds 64 KiB".into());
     }
     let value: Value = serde_json::from_str(saved).map_err(|error| error.to_string())?;
-    if value.get("version").and_then(Value::as_u64) != Some(u64::from(docking::LAYOUT_VERSION)) {
+    if !value.get("version").and_then(Value::as_u64).is_some_and(|v| (2..=u64::from(docking::LAYOUT_VERSION)).contains(&v)) {
         return Err("unsupported panel layout version".into());
     }
     let workspace: docking::Workspace =
@@ -48,6 +50,17 @@ mod tests {
     use super::*;
     use cadcraft_engine::Session;
     use cadcraft_ui_egui::{CadApp, Services};
+
+    #[test]
+    fn linetype_manager_imports_version_two_layout() {
+        let mut source = CadApp::new(Session::default(), Services::default());
+        source.run("ui.dock", json!({"operation":"float","panel":"properties","rect":[120,90,340,410]})).unwrap();
+        let mut saved: Value = serde_json::from_str(&save(&source.ui).unwrap()).unwrap();
+        saved["version"] = json!(2);
+        let mut restored = UiState::default();
+        restore(&mut restored, &saved.to_string()).unwrap();
+        assert_eq!(restored.docking, source.ui.docking);
+    }
 
     #[test]
     fn floating_and_hidden_panels_survive_storage_without_replacing_drawing_state() {

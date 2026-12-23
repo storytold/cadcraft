@@ -564,3 +564,22 @@ fn every_closable_panel_tab_has_a_close_button_that_closes_it() {
     h.run_steps(4);
     assert!(!h.state().ui.docking.layout().contains(&Panel::Properties));
 }
+
+#[test]
+fn linetype_manager_command_and_menu_reopen_the_same_panel() {
+    let mut h = harness(None, 1280.0, 1.0);
+    h.state_mut().start("lt");
+    h.run_steps(4);
+    assert!(h.state().ui.docking.layout().contains(&Panel::Linetypes));
+    assert!(h.state().ui.dialog.is_none());
+    h.state_mut().run("ui.dock", json!({"operation":"float","panel":"linetypes","rect":[400,160,350,480]})).unwrap();
+    h.run_steps(4);
+    h.state_mut().run("ui.dock", json!({"operation":"close","panel":"linetypes"})).unwrap();
+    h.run_steps(4);
+    menus::activate(h.state_mut(), "linetype");
+    h.run_steps(4);
+    assert!(h.state().ui.docking.layout().floating.iter().any(|group| group.contains(&Panel::Linetypes)));
+    assert!(h.state().ui.dialog.is_none());
+    h.state_mut().run("linetype", json!({"load":"SOFT_INSULATION_100"})).unwrap();
+    assert!(h.state().session.doc().unwrap().linetype("SOFT_INSULATION_100").is_some());
+}

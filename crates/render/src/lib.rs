@@ -14,6 +14,42 @@ mod fill;
 mod hatch;
 mod linetype;
 mod linetype_text;
+
+/// A normalized sample of a linetype, including dots, text outlines and shape strokes,
+/// using the same dash placement and glyph shaping as the drawing renderer.
+/// The returned coordinates are in sample units, not the drawing's global scale.
+pub fn linetype_preview(d: &cadcraft_doc::Drawing, lt: &cadcraft_doc::Linetype) -> Vec<Vec<cadcraft_geom::Vec2>> {
+    use cadcraft_geom::Vec2;
+    if lt.pattern.len() > 128 || lt.pattern.iter().any(|e| e.text.as_ref().is_some_and(|t| t.len() > 128)) {
+        return Vec::new();
+    }
+    let period = lt.pattern_length();
+    if lt.pattern.is_empty() {
+        return vec![vec![Vec2::ZERO, Vec2::new(120.0, 0.0)]];
+    }
+    if !period.is_finite() || period <= 1e-12 {
+        return Vec::new();
+    }
+    // The tall insulation motif needs more repeats to use the sample's width without distorting it.
+    let insulation =
+        lt.pattern.iter().any(|e| e.style.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(cadcraft_doc::library::INSULATION_SHAPE_FILE)));
+    let scale = (if insulation { 12.0 } else { 40.0 }) / period;
+    let pts = [Vec2::ZERO, Vec2::new(120.0, 0.0)];
+    struct PreviewBudget;
+    impl linetype::Budget for PreviewBudget {
+        fn take(&mut self, visits: usize) -> bool {
+            visits <= 1024
+        }
+        fn refused(&mut self) {}
+    }
+    let mut strokes = linetype::apply(&pts, lt, scale, 0.0, &mut PreviewBudget);
+    for glyph in linetype_text::texts(d, &pts, lt, scale, 0.0, linetype::Layout::Open) {
+        strokes.extend(glyph.strokes);
+        strokes.extend(glyph.glyphs.into_iter().flatten());
+    }
+    strokes
+}
+
 mod loops;
 mod mline;
 mod outline;

@@ -61,6 +61,22 @@ fn linetype_text_and_shape_elements_round_trip() {
 }
 
 #[test]
+fn linetype_manager_insulation_round_trips_through_dxf() {
+    let mut d = Drawing::new_metric();
+    let insulation = library::standard_linetypes_for(&d).into_iter().find(|lt| lt.name == "SOFT_INSULATION_100").unwrap();
+    d.linetypes.push(insulation.clone());
+    let text = write_dxf(&d);
+    assert!(text.contains(library::INSULATION_SHAPE_FILE));
+    let restored = read_dxf(text.as_bytes()).expect("reopen insulation drawing");
+    let lt = restored.linetype(&insulation.name).unwrap();
+    assert_eq!(lt.pattern.len(), 1);
+    assert_eq!(lt.pattern[0].shape, Some(1));
+    assert_eq!(lt.pattern[0].style.as_deref(), Some(library::INSULATION_SHAPE_FILE));
+    assert!((lt.pattern[0].scale - 100.0).abs() < 1e-6);
+    assert!((lt.pattern_length() * 1.4 - 49.4).abs() < 1e-6);
+}
+
+#[test]
 fn multileader_styles_and_current_style_round_trip() {
     let mut d = Drawing::new_imperial();
     d.text_styles.push(TextStyle { name: "Slanted".into(), oblique: 0.2, ..TextStyle::default() });

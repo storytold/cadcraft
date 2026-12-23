@@ -57,7 +57,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .params("{source, targets?: [hex] (default: selection), properties?: [name] | {name: bool} (default: all; names: color, layer, linetype, ltscale, lineweight, transparency, thickness, plotStyle, dimension, text, hatch, polyline, viewport, table, multileader)} → {changed}")
             .interactive(|_| Ok(Box::new(matchprop::MatchPropM::new()))),
         CommandSpec::new("color", "Color...", run_color).menu(&["Format", "Color..."]).alias(&["col", "colour"]).params("{color: \"ByLayer\" | \"red\" | 1..255 | \"r,g,b\"}"),
-        CommandSpec::new("linetype", "Linetype...", run_linetype).menu(&["Format", "Linetype..."]).alias(&["lt", "ltype"]).params("{current?: name, load?: name | \"*\" (with a file: comma-separated names, wildcards), file?: path to a .lin file | text?: its contents, reload?: bool}"),
+        CommandSpec::new("linetype", "Linetype...", run_linetype).menu(&["Format", "Linetype..."]).alias(&["lt", "ltype"]).params("{current?: name, load?: name | \"*\" (with a file: comma-separated names, wildcards), file?: path to a .lin file | text?: its contents, reload?: bool} or {define: {name, description?, pattern?: [number], replace?: bool}} or {delete: exact unused name}"),
         CommandSpec::new("hatch.patterns", "Hatch Patterns", super::hatch::run_patterns)
             .params("{file?: path to a .pat file | text?: its contents, clear?: bool} → {standard, user, added, warnings} (HATCH also takes patternFile | patternText)")
             .enabled(always)
@@ -286,6 +286,13 @@ fn set_current_color(d: &mut cadcraft_doc::Drawing, c: Color) {
 mod linfile;
 
 fn run_linetype(s: &mut Session, p: &Value) -> Result<Value> {
+    if let Some(delete) = p.get("delete") {
+        let name = delete.as_str().ok_or_else(|| bad("linetype", "delete requires an exact linetype name"))?;
+        return super::blocks::purge::delete_linetype(s, name);
+    }
+    if let Some(define) = p.get("define") {
+        return define_linetype(s, define);
+    }
     if linfile::has_file(p) {
         return linfile::run(s, p);
     }
@@ -312,6 +319,59 @@ fn run_linetype(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(
         json!({ "loaded": d.linetypes.iter().map(|l| json!({"name": l.name, "description": l.description})).collect::<Vec<_>>(), "library": cadcraft_doc::library::standard_linetypes().iter().map(|l| l.name.clone()).collect::<Vec<_>>() }),
     )
+}
+
+/// Define or update a simple pattern; an omitted pattern changes only the description.
+fn define_linetype(s: &mut Session, p: &Value) -> Result<Value> {
+    let name = str_param(p, "name")
+        .map(str::trim)
+        .filter(|n| rename::valid_name(n) && !n.chars().any(char::is_control))
+        .ok_or_else(|| bad("linetype", "invalid linetype name"))?;
+    if ["ByLayer", "ByBlock", "Continuous"].iter().any(|n| name.eq_ignore_ascii_case(n)) {
+        return Err(bad("linetype", "reserved linetype name"));
+    }
+    let description = p
+        .get("description")
+        .map(|v| v.as_str().filter(|t| t.len() <= 255 && !t.chars().any(char::is_control)).ok_or_else(|| bad("linetype", "invalid description")))
+        .transpose()?;
+    let pattern = p
+        .get("pattern")
+        .map(|v| {
+            let a = v.as_array().filter(|a| !a.is_empty() && a.len() <= 128).ok_or_else(|| bad("linetype", "a pattern needs 1 to 128 elements"))?;
+            let values = a
+                .iter()
+                .map(|n| n.as_f64().filter(|x| x.is_finite() && x.abs() <= 1e12).ok_or_else(|| bad("linetype", "invalid pattern element")))
+                .collect::<Result<Vec<_>>>()?;
+            let total: f64 = values.iter().map(|x| x.abs()).sum();
+            if total <= 1e-12 || values.iter().all(|x| *x < 0.0) {
+                return Err(bad("linetype", "pattern needs a visible dash or dot and a nonzero period"));
+            }
+            Ok(values)
+        })
+        .transpose()?;
+    let replace = bool_or(p, "replace", false);
+    let d = s.doc_mut()?;
+    if let Some(old) = d.linetypes.by_name_mut(name) {
+        if !replace {
+            return Err(bad("linetype", "linetype already exists"));
+        }
+        if let Some(pattern) = pattern {
+            if old.pattern.iter().any(|e| e.shape.is_some() || e.text.is_some() || e.style.is_some()) {
+                return Err(bad("linetype", "cannot replace a complex pattern with a simple one"));
+            }
+            old.pattern = pattern.into_iter().map(cadcraft_doc::DashElement::dash).collect();
+        }
+        if let Some(description) = description {
+            old.description = description.into();
+        }
+    } else {
+        if replace {
+            return Err(bad("linetype", "linetype no longer exists"));
+        }
+        let pattern = pattern.ok_or_else(|| bad("linetype", "pattern is required"))?;
+        d.linetypes.push(cadcraft_doc::Linetype::simple(name, description.unwrap_or_default(), &pattern));
+    }
+    Ok(json!({"name":name}))
 }
 
 fn run_lweight(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1221,6 +1281,35 @@ mod tests {
         assert_eq!(col(&s), Color::ByLayer);
         s.execute("properties.set", &json!({ "handles": [h], "color": 0 })).unwrap();
         assert_eq!(col(&s), Color::ByBlock);
+    }
+
+    #[test]
+    fn linetype_manager_defines_edits_and_protects_patterns() {
+        let mut s = Session::new();
+        let create = json!({"define":{"name":"TEST_DASH","description":"Test","pattern":[10,-5,0]}});
+        s.execute("linetype", &create).unwrap();
+        assert!(s.execute("linetype", &create).is_err());
+        for pattern in [json!([]), json!([0, 0]), json!([-1, -2]), json!([1, "invalid"]), json!([1e20, -1])] {
+            let before = s.doc().unwrap().clone();
+            assert!(s.execute("linetype", &json!({"define":{"name":"TEST_DASH","replace":true,"pattern":pattern}})).is_err());
+            assert_eq!(s.doc().unwrap(), &before);
+        }
+        s.execute("linetype", &json!({"define":{"name":"TEST_DASH","replace":true,"pattern":[20,-3]}})).unwrap();
+        assert_eq!(s.doc().unwrap().linetype("TEST_DASH").unwrap().pattern_length(), 23.0);
+        s.execute("linetype", &json!({"load":"SOFT_INSULATION_100"})).unwrap();
+        let pattern = s.doc().unwrap().linetype("SOFT_INSULATION_100").unwrap().pattern.clone();
+        assert!(s.execute("linetype", &json!({"define":{"name":"SOFT_INSULATION_100","replace":true,"pattern":[2,-1]}})).is_err());
+        s.execute("linetype", &json!({"define":{"name":"SOFT_INSULATION_100","replace":true,"description":"Insulation"}})).unwrap();
+        assert_eq!(s.doc().unwrap().linetype("SOFT_INSULATION_100").unwrap().pattern, pattern);
+        s.execute("linetype", &json!({"current":"TEST_DASH"})).unwrap();
+        s.execute("rename", &json!({"table":"linetype","from":"TEST_DASH","to":"TEST_RENAMED"})).unwrap();
+        assert_eq!(s.doc().unwrap().header.str("CELTYPE", "ByLayer"), "TEST_RENAMED");
+        assert!(s.execute("linetype", &json!({"delete":"TEST_RENAMED"})).is_err());
+        assert!(s.execute("linetype", &json!({"delete":"*"})).is_err());
+        s.execute("linetype", &json!({"current":"ByLayer"})).unwrap();
+        s.execute("linetype", &json!({"delete":"TEST_RENAMED"})).unwrap();
+        assert!(s.doc().unwrap().linetype("TEST_RENAMED").is_none());
+        assert!(s.doc().unwrap().linetype("SOFT_INSULATION_100").is_some());
     }
 
     #[test]

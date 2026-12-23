@@ -8,11 +8,33 @@ use crate::{DashElement, Drawing, Linetype};
 
 pub mod files;
 
+/// Identifier of CADCraft's built-in insulation shape, rendered without a shape font.
+pub const INSULATION_SHAPE_FILE: &str = "cadcraft-insulation.shx";
+
+/// Horizontal distance between consecutive crowns relative to the total height.
+pub const INSULATION_PITCH_RATIO: f64 = 494. / 1400.;
+
+fn insulation() -> Linetype {
+    let thickness = 100.0 / 25.4;
+    let period = thickness * INSULATION_PITCH_RATIO;
+    Linetype {
+        name: "SOFT_INSULATION_100".into(),
+        description: "Soft insulation, 100 mm at linetype scale 1 in a millimetre drawing".into(),
+        pattern: vec![DashElement {
+            shape: Some(1),
+            style: Some(INSULATION_SHAPE_FILE.into()),
+            scale: thickness,
+            offset: cadcraft_geom::Vec2::new(-period, 0.0),
+            ..DashElement::dash(-period)
+        }],
+    }
+}
+
 /// The standard linetype library, defined in inches. Load it into a drawing with
 /// [`standard_linetypes_for`], which scales it for metric drawings.
 pub fn standard_linetypes() -> Vec<Linetype> {
     let s = |name: &str, desc: &str, d: &[f64]| Linetype::simple(name, desc, d);
-    vec![
+    let mut types = vec![
         s("BORDER", "Border __ __ . __ __ . __ __ .", &[0.5, -0.25, 0.5, -0.25, 0.0, -0.25]),
         s("CENTER", "Center ____ _ ____ _ ____", &[1.25, -0.25, 0.25, -0.25]),
         s("CENTER2", "Center (.5x) ___ _ ___ _", &[0.75, -0.125, 0.125, -0.125]),
@@ -48,7 +70,9 @@ pub fn standard_linetypes() -> Vec<Linetype> {
             ],
         },
         s("ZIGZAG", "Zig zag /\\/\\/\\/\\/", &[0.0001, -0.2, 0.0001, -0.2]),
-    ]
+    ];
+    types.push(insulation());
+    types
 }
 
 /// The standard linetypes as loaded into `d`. In a metric drawing (`MEASUREMENT` 1) every length
