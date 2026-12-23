@@ -24,6 +24,6 @@ pub(crate) struct PendingInput {
     window: Option<PendingWindow>,
     select_mode: Option<select::SelectMode>,
     select_single: bool,
-    /// LASTPOINT and its Z, when it is the first point of the innermost modifier.
+    /// LASTPOINT and its Z, when a modifier was given its first point.
     last_point: Option<(Vec2, (Vec2, f64))>,
 }

@@ -730,7 +730,7 @@ impl Session {
     /// Take what is pending at the prompt, for a transparent command to run inside it.
     fn take_pending_input(&mut self) -> PendingInput {
         PendingInput {
-            last_point: self.point_mods.last().is_some_and(|f| f.has_point()).then_some((self.last_point, self.last_point_z)),
+            last_point: self.point_mods.iter().any(|f| f.has_point()).then_some((self.last_point, self.last_point_z)),
             point_mods: std::mem::take(&mut self.point_mods),
             window: self.pending_window.take(),
             select_mode: self.select_mode.take(),

@@ -116,6 +116,7 @@ fn a_transparent_command_keeps_what_was_pending_at_the_prompt() {
         ("LINE 0,0 M2P 2,2 'CAL\n[10,10]\n\n", (6.0, 6.0)),
         ("LINE 0,0 .X 7,1 '-PAN 0,0 1,1 0,3\n\n", (7.0, 3.0)),
         ("LINE 0,0 FROM 10,10 'ZOOM W 1,1 2,2 @5,0\n\n", (15.0, 10.0)),
+        ("LINE 0,0 M2P 10,10 NON 'ZOOM W 1,1 2,2 @4,0\n\n", (12.0, 10.0)),
         ("LINE 0,0 <90 'CAL\n5+5\n\n", (0.0, 10.0)),
     ] {
         let mut s = Session::new();

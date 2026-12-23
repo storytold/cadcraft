@@ -112,7 +112,7 @@ fn run_cal(_s: &mut Session, p: &Value) -> Result<Value> {
 /// A value CAL gives a prompt: more digits than the text it shows, but not those that only hold
 /// the error of the sum (0.1*3*10 is 3, for a prompt that takes a whole number).
 fn answer_text(n: f64) -> String {
-    format!("{n:.14e}").parse().unwrap_or(n).to_string()
+    format!("{n:.14e}").parse().ok().filter(|r: &f64| r.is_finite()).unwrap_or(n).to_string()
 }
 
 /// CAL at the command line: one expression, its value echoed. Run inside another command (`'CAL`),
