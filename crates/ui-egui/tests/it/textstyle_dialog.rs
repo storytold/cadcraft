@@ -35,6 +35,12 @@ fn style_typed_or_from_the_menu_opens_the_dialog() {
     assert!(app.session.prompt_text().contains("Enter name of text style"), "{}", app.session.prompt_text());
 }
 
+/// The test window. The dialog lists the fonts of the machine the test runs on, and a family can be
+/// named in a script egui's own fonts lack (Arabic, on macOS): those names draw as boxes here.
+fn window() -> egui_kittest::HarnessBuilder<CadApp> {
+    Harness::builder().with_size(vec2(1000.0, 560.0)).allow_missing_glyphs()
+}
+
 /// The dialog open on a new drawing after `setup`.
 fn dialog(setup: impl FnOnce(&mut CadApp)) -> Harness<'static, CadApp> {
     harness(setup, false)
@@ -45,7 +51,7 @@ fn harness(setup: impl FnOnce(&mut CadApp), render: bool) -> Harness<'static, Ca
     let mut app = CadApp::new(Session::new(), Services::default());
     setup(&mut app);
     app.ui.dialog = Some("textstyle".into());
-    let builder = Harness::builder().with_size(vec2(1000.0, 560.0));
+    let builder = window();
     let builder = if render { builder.wgpu() } else { builder };
     let mut h = builder.build_ui_state(
         move |ui, app: &mut CadApp| {
@@ -943,7 +949,7 @@ fn a_choice_by_the_keyboard_closes_the_style_filter_list_and_keeps_the_focus() {
 fn escape_in_an_editor_over_the_drawing_is_not_the_dialogs() {
     let mut app = CadApp::new(Session::new(), Services::default());
     app.ui.dialog = Some("textstyle".into());
-    let mut h = Harness::builder().with_size(vec2(1000.0, 560.0)).build_ui_state(
+    let mut h = window().build_ui_state(
         |ui, app: &mut CadApp| {
             app.logic(&ui.ctx().clone());
             dialogs::show(app, ui.ctx());
@@ -973,7 +979,7 @@ fn escape_in_an_editor_over_the_drawing_is_not_the_dialogs() {
 fn a_click_on_another_window_while_a_list_is_open_takes_the_keys_from_the_dialog() {
     let mut app = CadApp::new(Session::new(), Services::default());
     app.ui.dialog = Some("textstyle".into());
-    let mut h = Harness::builder().with_size(vec2(1000.0, 560.0)).build_ui_state(
+    let mut h = window().build_ui_state(
         |ui, app: &mut CadApp| {
             app.logic(&ui.ctx().clone());
             dialogs::show(app, ui.ctx());
@@ -1010,7 +1016,7 @@ fn a_click_on_another_window_while_a_list_is_open_takes_the_keys_from_the_dialog
 fn a_click_on_an_editor_over_the_drawing_while_a_list_is_open_takes_the_keys_from_the_dialog() {
     let mut app = CadApp::new(Session::new(), Services::default());
     app.ui.dialog = Some("textstyle".into());
-    let mut h = Harness::builder().with_size(vec2(1000.0, 560.0)).build_ui_state(
+    let mut h = window().build_ui_state(
         |ui, app: &mut CadApp| {
             app.logic(&ui.ctx().clone());
             dialogs::show(app, ui.ctx());
@@ -1054,7 +1060,7 @@ fn a_click_on_a_window_over_the_dialog_takes_the_keys_from_it() {
     let seen = at.clone();
     let mut app = CadApp::new(Session::new(), Services::default());
     app.ui.dialog = Some("textstyle".into());
-    let mut h = Harness::builder().with_size(vec2(1000.0, 560.0)).build_ui_state(
+    let mut h = window().build_ui_state(
         move |ui, app: &mut CadApp| {
             app.logic(&ui.ctx().clone());
             dialogs::show(app, ui.ctx());
@@ -1120,7 +1126,7 @@ fn escape_after_a_closed_context_menu_closes_the_dialog() {
 fn a_font_list_closed_while_another_window_has_the_focus_does_not_take_it_back() {
     let mut app = CadApp::new(Session::new(), Services::default());
     app.ui.dialog = Some("textstyle".into());
-    let mut h = Harness::builder().with_size(vec2(1000.0, 560.0)).build_ui_state(
+    let mut h = window().build_ui_state(
         |ui, app: &mut CadApp| {
             app.logic(&ui.ctx().clone());
             dialogs::show(app, ui.ctx());
@@ -1236,7 +1242,7 @@ fn the_dialog_picture_and_its_accessibility_tree() {
     let mut app = CadApp::new(Session::new(), Services::default());
     app.run("ui.sample", json!({})).unwrap();
     assert!(app.cmdline("STYLE").is_none(), "STYLE opens the dialog");
-    let mut h = Harness::builder().with_size(vec2(1000.0, 560.0)).build_ui_state(
+    let mut h = window().build_ui_state(
         move |ui, app: &mut CadApp| {
             cadcraft_ui_egui::theme::apply(ui.ctx(), egui::Theme::Dark, false);
             app.logic(&ui.ctx().clone());
