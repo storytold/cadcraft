@@ -228,15 +228,13 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
                 // centre line, as a polyline without width draws, with the object's lineweight (#4280).
                 // With PLINEGEN `plinegen_thin` drew their dashes, in step with the band's.
                 let drawn = hairline || (p.plinegen && b.opts.linetypes && lt.is_some());
-                thin_runs_without_hairline(p, drawn).iter().for_each(|run| centre_line(b, run, false));
+                draw_thin_runs(b, &thin_runs_without_hairline(p, drawn), |b, run| centre_line(b, run, false));
             } else if b.opts.fill
                 && let Some(thin) = wide_outline(b, ctx, p, (lt.as_ref().filter(|_| b.opts.linetypes), ltscale), tol, rgb, lw)
             {
                 // Its segments without width have no band: their centre line (the outline's pass
                 // drew their dots).
-                for run in &thin {
-                    centre_line(b, run, false);
-                }
+                draw_thin_runs(b, &thin, |b, run| centre_line(b, run, false));
             } else {
                 // Built without fills (picking), or a band with no outline: the centre line,
                 // dashed as a polyline without width is.
@@ -416,6 +414,21 @@ fn plinegen_thin(b: &mut Builder, ctx: &Ctx, ink: (Ink, f32), dashed: &wide::Das
         for sh in linetype_text::texts_within(ctx.d, &along.pts, lt, ltscale, min, along.how, &along.thin) {
             b.shaped(ctx, rgb, lw, &sh);
         }
+    }
+}
+
+/// Draw each of `runs` with `draw`, none once the build is spent or cancelled (each run is
+/// tessellated on its own, so a polyline with many of them would otherwise be worked out only to be
+/// refused).
+fn draw_thin_runs(b: &mut Builder, runs: &[cadcraft_doc::LwPolyline], mut draw: impl FnMut(&mut Builder, &cadcraft_doc::LwPolyline)) {
+    for run in runs {
+        if b.spent() {
+            b.list.truncated = true;
+        }
+        if b.spent() || b.opts.cancelled() {
+            break;
+        }
+        draw(b, run);
     }
 }
 
