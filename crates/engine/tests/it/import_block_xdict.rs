@@ -14,7 +14,7 @@ use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use cadcraft_engine::doc::foreign::{ForeignExtra, ForeignObject, is_handle_group};
 use cadcraft_engine::doc::geom::Vec3;
-use cadcraft_engine::doc::{Block, Circle, Drawing, Entity, EntityKind, Handle, Insert, Line, RawTag};
+use cadcraft_engine::doc::{Block, Circle, Drawing, Entity, EntityKind, Handle, Insert, Line, RawTag, Unknown};
 use serde_json::json;
 
 use crate::temp_dir::TempDir;
@@ -394,5 +394,85 @@ fn a_block_imported_under_a_purged_blocks_name_gets_no_dictionary_of_it() {
         let d = s.doc().unwrap();
         assert!(d.block("SYM").is_some(), "{command} {params} brings a SYM");
         assert!(xdict(d, "SYM").is_none(), "{command} {params}: the purged block's dictionary");
+    }
+}
+
+/// A drawing with the classes `names` (numbered from 500) and a block whose record's dictionary
+/// holds a proxy object, and whose objects hold a proxy entity, for each of `proxies` (its data
+/// and its class number).
+fn with_proxies(block: &str, names: &[&str], proxies: &[(&str, &str)]) -> Drawing {
+    let mut d = Drawing::new_metric();
+    let mut b = Block::new(block);
+    b.entities.push(line(0x7001, 0.0));
+    let mut objects = Vec::new();
+    let mut root = vec![(5, "7F00".to_string()), (330, "7E00".to_string()), (100, "AcDbDictionary".to_string())];
+    for (i, (data, number)) in (0u64..).zip(proxies) {
+        let h = Handle(0x7F01 + i);
+        root.extend([(3, format!("P{i}")), (360, h.hex())]);
+        let own = [(91, *number), (95, "393245"), (70, "0"), (160, "0"), (162, "0"), (161, "16"), (310, *data), (94, "0")];
+        let hex = h.hex();
+        let common = [(5, hex.as_str()), (330, "7F00"), (100, "AcDbProxyObject"), (90, "499")];
+        objects.push(obj(h.0, "ACAD_PROXY_OBJECT", &[&common[..], &own[..]].concat()));
+        let common = [(100, "AcDbEntity"), (8, "0"), (100, "AcDbProxyEntity"), (90, "498")];
+        let entity = obj(0, "", &[&common[..], &own[..]].concat());
+        let entity = Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: entity.tags, graphics: Vec::new() };
+        b.entities.push(Entity::new(Handle(0x7100 + i), EntityKind::Unknown(entity)));
+    }
+    d.blocks.insert(block.into(), Arc::new(b));
+    d.model.push(reference(0x7201, block));
+    d.handseed = 0x9000;
+    let root: Vec<(i32, &str)> = root.iter().map(|(c, v)| (*c, v.as_str())).collect();
+    objects.push(obj(0x7F00, "DICTIONARY", &root));
+    let f = Arc::make_mut(&mut d.foreign);
+    f.targets.insert(Handle(0x7E00), ("BLOCK_RECORD".into(), block.into()));
+    f.records.insert(("BLOCK_RECORD".into(), block.into()), ForeignExtra { xdict: Some(Handle(0x7F00)), ..Default::default() });
+    f.objects = objects;
+    f.complete_class_table = true;
+    f.class_order = names.iter().map(|n| (*n).to_string()).collect();
+    let class = |n: &str| obj(0, "CLASS", &[(1, n), (2, n), (3, "Test"), (90, "4095"), (91, "1"), (280, "1"), (281, "0")]).tags;
+    f.classes = names.iter().map(|n| class(n)).collect();
+    d
+}
+
+/// A class number is a place in the file's CLASSES: 500 is GAMMA in the inserted file and ALPHA in
+/// the drawing it goes to. The copied proxies name their own classes there and in the saved file,
+/// and the drawing's own proxies keep theirs (#4295). One whose number names no class there (502)
+/// does not take the class added at that place.
+#[test]
+fn copied_proxies_keep_their_classes() {
+    let dir = TempDir::new("import-proxy-class");
+    let path = dir.file("parts.dxf", "");
+    let parts = with_proxies("SYM", &["GAMMA", "BETA"], &[("BBBB", "500"), ("CCCC", "501")]);
+    std::fs::write(&path, cadcraft_io::write(&parts, "parts.dxf").unwrap()).unwrap();
+    // The class each proxy with `data` names: the object, then the entity.
+    let classes = |d: &Drawing, data: &str| -> Vec<String> {
+        let entities = d.blocks.values().flat_map(|b| b.entities.iter()).chain(d.model.iter()).filter_map(|e| match &e.kind {
+            EntityKind::Unknown(u) => Some(&u.tags),
+            _ => None,
+        });
+        let proxies = d.foreign.objects.iter().map(|o| &o.tags).chain(entities).filter(|t| t.iter().any(|t| t.code == 310 && t.value == data));
+        proxies.map(|t| d.foreign.proxy_class(t).unwrap_or("none").to_string()).collect()
+    };
+    for (command, params) in [("import", json!({ "path": path })), ("insert", json!({ "name": "PARTS", "file": path, "at": [0, 0] }))] {
+        for own in [true, false] {
+            let mut s = session();
+            let mut target = Drawing::new_metric();
+            if own {
+                target = with_proxies("OWN", &["ALPHA", "BETA"], &[("AAAA", "500"), ("DDDD", "502")]);
+                let mut pasted = target.block("OWN").and_then(|b| b.entities.iter().last()).map(|e| (**e).clone()).unwrap();
+                pasted.handle = Handle(0x7300);
+                target.model.push(pasted);
+            }
+            s.open_drawing(target, "target", None);
+            s.execute(command, &params).unwrap();
+            assert_eq!(classes(s.doc().unwrap(), "DDDD"), vec!["none"; if own { 3 } else { 0 }], "{command} {own}");
+            let saved = round_trip(&mut s, &dir, "saved.dxf");
+            assert!(classes(saved.doc().unwrap(), "DDDD").is_empty(), "{command} {own}: saving leaves out a proxy without a class");
+            for (d, when) in [(s.doc().unwrap(), "copied"), (saved.doc().unwrap(), "saved")] {
+                assert_eq!(classes(d, "BBBB"), ["GAMMA", "GAMMA"], "{command} {own} {when}");
+                assert_eq!(classes(d, "CCCC"), ["BETA", "BETA"], "{command} {own} {when}");
+                assert_eq!(classes(d, "AAAA"), vec!["ALPHA"; if own { 2 } else { 0 }], "{command} {own} {when}");
+            }
+        }
     }
 }
