@@ -1097,6 +1097,28 @@ fn script_runs_commands() {
 }
 
 #[test]
+fn script_ends_an_open_line_command_at_the_next_command() {
+    // #2711: LINE is still waiting for its next point when the script line ends, so the CIRCLE
+    // line is eaten as more points (three lines, no circle) instead of starting CIRCLE.
+    let mut s = Session::new();
+    s.script("line 0,0 @30,0\ncircle 15,15 6\n").unwrap();
+    assert_eq!(kinds(&s), vec!["Line", "Circle"]);
+}
+
+#[test]
+fn script_line_with_a_prompt_keyword_still_answers_the_open_command() {
+    // The LINE prompt's own Close draws the closing segment back to the first point and ends
+    // the line; the CIRCLE after it is a new command either way.
+    let mut s = Session::new();
+    s.script("line 0,0 10,0 10,10\nclose\ncircle 5,5 2\n").unwrap();
+    assert_eq!(kinds(&s), vec!["Line", "Line", "Line", "Circle"]);
+    // A command name alone on a line still takes its arguments from the lines after it.
+    let mut s = Session::new();
+    s.script("ARC\nC\n0,0\n10,0\n0,10\n").unwrap();
+    assert_eq!(kinds(&s), vec!["Arc"]);
+}
+
+#[test]
 fn scripts_allow_one_leading_utf8_bom() {
     for text in ["\u{feff}LINE 0,0 10,10\n\n", "\u{feff}; first comment\r\nLINE 0,0 10,10\r\n\r\n"] {
         let mut s = Session::new();

@@ -270,7 +270,53 @@ impl Session {
             if line.trim_start().starts_with(';') {
                 continue;
             }
+            self.script_line_starts_new_command(line)?;
             self.input_line(line, true)?;
+        }
+        Ok(())
+    }
+
+    /// A script line whose first word names a command ends the command the line before it left
+    /// waiting (#2711): `LINE` at its next-point prompt would otherwise eat the `circle …` line
+    /// as more points. Only a point or number prompt is answered this way, and only when the
+    /// word cannot answer it — a prompt keyword, a point and a number still go to the running
+    /// command, and text and chooser prompts keep taking the line as theirs. The open command
+    /// ends as Enter would end it; one Enter only repeats or leaves waiting for a required
+    /// answer is cancelled.
+    fn script_line_starts_new_command(&mut self, line: &str) -> Result<()> {
+        if self.running.is_none() || self.lisp_prompt().is_some() {
+            return Ok(());
+        }
+        let Some(prompt) = self.current_prompt() else { return Ok(()) };
+        if !(prompt.accept.point || prompt.accept.number) || prompt.accept.text || prompt.picker.is_some() || prompt.takes_block {
+            return Ok(());
+        }
+        let word = line.trim_start().split([' ', '\t']).next().unwrap_or("");
+        if word.is_empty() || word.starts_with('\'') || lisp_expression(word) {
+            return Ok(());
+        }
+        let name = word.strip_prefix(['_', '-']).unwrap_or(word);
+        if prompt.accept.select && matches!(name.to_ascii_lowercase().as_str(), "all" | "l" | "last" | "p" | "previous") {
+            return Ok(());
+        }
+        if prompt.match_keyword(word).is_some() || prompt.match_keyword(name).is_some() {
+            return Ok(());
+        }
+        // Option words that are also commands (LINE's Close, prompts' Undo) stay answers to the
+        // running command even where it does not offer them yet; they must not close the drawing
+        // or undo in the middle of a script.
+        if matches!(name.to_ascii_lowercase().as_str(), "close" | "undo" | "exit" | "quit") {
+            return Ok(());
+        }
+        if self.parse_typed_point3(word, self.last_point3()).is_some() || word.parse::<f64>().is_ok() {
+            return Ok(());
+        }
+        if cmd::find_command(&cmd::resolve_alias(name)).is_none() {
+            return Ok(());
+        }
+        self.input(Input::Enter)?;
+        if self.running.is_some() {
+            self.cancel();
         }
         Ok(())
     }
