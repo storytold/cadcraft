@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::curves;
 use super::{CommandSpec, bad, bool_or, point_param, point_req, str_param, targets};
 
-use crate::grips::{GripAction, GripMode, grip_action, mode_matrix, shown_grips, stretch_shown};
+use crate::grips::{GripAction, GripMode, grip_action, mode_matrix, shown_grips, shown_own_grips, stretch_shown};
 use crate::{EngineError, Result, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -59,7 +59,7 @@ fn stretch(s: &mut Session, cmd: &str, p: &Value) -> Result<Value> {
             continue;
         }
         let Ok(oe) = curves::entity(s, o) else { continue };
-        if let Some(j) = shown_grips(doc, &oe, view).iter().position(|g| g.near(from, tol))
+        if let Some(j) = shown_own_grips(doc, &oe, view).iter().position(|g| g.near(from, tol))
             && let Some(ne) = stretch_shown(doc, &oe, j, to, view)
         {
             edits.push((o, ne));
@@ -283,7 +283,7 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
             if o == h {
                 continue;
             }
-            if let Some(j) = d.entity(o).and_then(|e| shown_grips(d, e, view).iter().position(|g| g.near(from, tol))) {
+            if let Some(j) = d.entity(o).and_then(|e| shown_own_grips(d, e, view).iter().position(|g| g.near(from, tol))) {
                 add(o, j, from + delta);
             }
         }

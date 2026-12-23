@@ -579,6 +579,14 @@ pub fn shown_grips(d: &Drawing, e: &Entity, view: Option<f64>) -> Vec<Vec2> {
     g
 }
 
+/// The grips of [`shown_grips`] without a clipped reference's boundary vertices: the ones another
+/// object's grip drags along when they sit on the same point (connected objects stay connected).
+/// A boundary vertex is only edited when it is itself the grip dragged, never by sharing a point
+/// with another object's grip. The indices are those of [`shown_grips`].
+pub fn shown_own_grips(d: &Drawing, e: &Entity, view: Option<f64>) -> Vec<Vec2> {
+    d.anno_shown_in(e, view).grips()
+}
+
 /// `e` with grip `index` of [`shown_grips`] moved to `to`, or `None` when that grip can't move
 /// there. An annotative object's position grip moves it at the scale it shows at only when it
 /// supports several scales; its other grips change its shape at every scale (the edit is taken

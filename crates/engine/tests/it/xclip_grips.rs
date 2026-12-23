@@ -356,3 +356,18 @@ fn a_boundary_grip_index_is_refused_once_the_frame_is_hidden() {
     s.grip_edit(r1, 0, Vec2::new(5.0, 5.0), GripMode::Stretch).unwrap();
     assert_eq!(clip_points(&s, r1), before);
 }
+
+/// A selected line whose end sits on a boundary corner: dragging the line's end does not drag the
+/// corner (a boundary vertex is edited only when it is itself the grip dragged).
+#[test]
+fn a_boundary_vertex_is_not_dragged_along_by_another_objects_grip() {
+    let (mut s, r1, _) = setup();
+    s.execute("xclip", &json!({ "handle": r1.hex(), "rectangle": [[20, -10], [70, 10]] })).unwrap();
+    let r = s.execute("line", &json!({ "points": [[20, -10], [20, -50]] })).unwrap();
+    let l = Handle::parse_hex(r.get("handle").unwrap_or(&r["handles"][0]).as_str().unwrap()).unwrap();
+    let before = clip_points(&s, r1);
+    s.set_selection(vec![l, r1]);
+    s.grip_edit(l, 0, Vec2::new(25.0, -15.0), GripMode::Stretch).unwrap();
+    assert_eq!(clip_points(&s, r1), before);
+    assert!(near(s.grips_of(l).unwrap()[0], Vec2::new(25.0, -15.0)));
+}
