@@ -182,3 +182,21 @@ fn a_style_record_with_a_new_name_makes_the_same_style() {
         }
     }
 }
+
+/// A style read from a file keeps its oblique angle as written; 345° is the slant of -15°, and
+/// its record gives that slant within ±180° so `entmake` takes it.
+#[test]
+fn a_style_record_of_an_angle_past_a_half_turn_makes_the_same_slant() {
+    use cadcraft_engine::doc::TextStyle;
+    let mut s = session();
+    s.doc_mut().unwrap().text_styles.push(TextStyle {
+        name: "Slant".into(),
+        font: "romans.shx".into(),
+        oblique: 345f64.to_radians(),
+        ..TextStyle::default()
+    });
+    s.cmdline(r#"(setq r (tblsearch "STYLE" "Slant"))"#).unwrap();
+    s.cmdline(r#"(entmake (subst (cons 2 "SlantCopy") (assoc 2 r) r))"#).unwrap();
+    let made = s.doc().unwrap().text_style("SlantCopy").cloned().expect("the record makes a style");
+    assert!((made.oblique - (-15f64).to_radians()).abs() < 1e-12, "{}", made.oblique);
+}

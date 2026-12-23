@@ -1805,6 +1805,16 @@ fn color_index(c: cadcraft_color::Color) -> i32 {
     }
 }
 
+/// A style's oblique angle for its record: as it is within ±180°, else the same slant brought
+/// into that range (a file may give -15° as 345°). A value that isn't finite stays as it is.
+fn style_record_angle(a: f64) -> f64 {
+    if !a.is_finite() || a.abs() <= cadcraft_geom::PI {
+        return a;
+    }
+    let n = cadcraft_geom::norm_angle(a);
+    if n > cadcraft_geom::PI { n - cadcraft_geom::TAU } else { n }
+}
+
 /// The records of a symbol table, as `tblsearch` lists them.
 fn table_records(d: &cadcraft_doc::Drawing, table: &str) -> Vec<Value> {
     let pair = |c: i32, v: Value| Value::cons(Value::Int(c), v);
@@ -1844,11 +1854,13 @@ fn table_records(d: &cadcraft_doc::Drawing, table: &str) -> Vec<Value> {
                     pair(0, Value::str("STYLE")),
                     pair(2, Value::str(&s.name)),
                     // As `make_style` reads them: 70 bit 4 vertical, 50 the oblique angle in
-                    // radians, 71 bits 2 and 4 backwards and upside down.
+                    // radians (a style read from a file keeps the angle as written, so one beyond a
+                    // half turn, like 345° for -15°, is given as the same slant within ±180°, which
+                    // `make_style` can take), 71 bits 2 and 4 backwards and upside down.
                     pair(70, Value::Int(if s.vertical { 4 } else { 0 })),
                     pair(40, Value::Real(s.height)),
                     pair(41, Value::Real(s.width_factor)),
-                    pair(50, Value::Real(s.oblique)),
+                    pair(50, Value::Real(style_record_angle(s.oblique))),
                     pair(71, Value::Int(if s.backwards { 2 } else { 0 } | if s.upside_down { 4 } else { 0 })),
                     pair(3, Value::str(&s.font)),
                     pair(4, Value::str(&s.big_font)),
