@@ -345,7 +345,7 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
         nb.entities = Default::default();
         let mut objects = BTreeMap::new();
         for e in b.entities.iter() {
-            let c = adopt(d, e, &renames);
+            let c = adopt(d, src, e, &renames);
             objects.insert(e.handle, c.handle);
             nb.entities.push(c);
         }
@@ -356,7 +356,7 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
     let mut placed = BTreeMap::new();
     for e in src.model.iter() {
         let old = e.handle;
-        let mut e = adopt(d, e, &renames);
+        let mut e = adopt(d, src, e, &renames);
         placed.insert(old, e.handle);
         if moved {
             e.kind.transform(&m);
@@ -429,7 +429,7 @@ fn merge_tables(d: &mut Drawing, src: &Drawing) -> (usize, usize) {
 
 /// A copy of a source entity for this drawing: a fresh handle, block references renamed, and
 /// links to other source objects (associative dimension points) dropped.
-fn adopt(d: &mut Drawing, e: &Entity, renames: &crate::cmd::merge::Renames) -> Entity {
+fn adopt(d: &mut Drawing, src: &Drawing, e: &Entity, renames: &crate::cmd::merge::Renames) -> Entity {
     let mut e = e.clone();
     e.handle = d.new_handle();
     match &mut e.kind {
@@ -452,6 +452,9 @@ fn adopt(d: &mut Drawing, e: &Entity, renames: &crate::cmd::merge::Renames) -> E
             {
                 b.block = n.clone();
             }
+        }
+        EntityKind::Unknown(u) if cadcraft_doc::foreign::is_proxy(&u.dxf_type) => {
+            Arc::make_mut(&mut d.foreign).adopt_proxy_class(&src.foreign, &mut u.tags);
         }
         _ => {}
     }

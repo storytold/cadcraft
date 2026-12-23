@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use cadcraft_doc::foreign::is_proxy;
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, Handle};
 use serde_json::{Value, json};
 
@@ -400,6 +401,7 @@ fn adopt(d: &mut Drawing, src: &Drawing, e: &Entity, renames: &Renames) -> Entit
                 b.block = n.clone();
             }
         }
+        EntityKind::Unknown(u) if is_proxy(&u.dxf_type) => Arc::make_mut(&mut d.foreign).adopt_proxy_class(&src.foreign, &mut u.tags),
         _ => {}
     }
     e
