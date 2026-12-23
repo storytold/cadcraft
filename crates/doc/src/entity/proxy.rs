@@ -844,6 +844,7 @@ impl Decoder<'_> {
             background: None,
             pattern_lines: Vec::new(),
             pixel_size: None,
+            open_loops: Vec::new(),
         }));
     }
 

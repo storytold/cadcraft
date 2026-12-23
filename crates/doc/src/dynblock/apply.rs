@@ -1401,8 +1401,8 @@ fn apply(
             }
         }
         if let EntityKind::Hatch(h) = &mut c.kind {
-            for l in &mut h.loops {
-                l.sources = l.sources.iter().map(|s| copies.get(s).copied().unwrap_or(*s)).collect();
+            for s in h.loops.iter_mut().flat_map(|l| &mut l.sources).chain(h.open_loops.iter_mut().flat_map(|l| &mut l.sources)) {
+                *s = copies.get(s).copied().unwrap_or(*s);
             }
         }
         // An arrayed object's other copies (attribute definitions aren't repeated: the

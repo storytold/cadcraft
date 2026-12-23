@@ -455,7 +455,10 @@ pub(super) fn entity_with_table_budget(
         "HATCH" => {
             let mut k = hatch(tags, &t, curves)?;
             if let EntityKind::Hatch(h) = &mut k
-                && tilted(c.extrusion, || h.loops.iter().flat_map(|l| run_points(&l.vertices, h.elevation, true)))
+                && tilted(c.extrusion, || {
+                    let open = h.open_loops.iter().flat_map(|l| &l.edges).flat_map(|e| run_points(e, h.elevation, false));
+                    h.loops.iter().flat_map(|l| run_points(&l.vertices, h.elevation, true)).chain(open)
+                })
             {
                 // In a tilted plane (a terrain face, a slope): the boundary as seen from above,
                 // at its mean height, and the pattern direction and origin projected the same way.
@@ -467,6 +470,16 @@ pub(super) fn entity_with_table_budget(
                     sum += z * v.len() as f64;
                     count += v.len();
                     l.vertices = v;
+                }
+                // The paths that enclose nothing set the height only of a hatch with no others.
+                let flat = count == 0;
+                for edge in h.open_loops.iter_mut().flat_map(|l| &mut l.edges) {
+                    let (v, z) = plan_of_tilted(n, h.elevation, edge, false);
+                    if flat {
+                        sum += z * v.len() as f64;
+                        count += v.len();
+                    }
+                    *edge = v;
                 }
                 // The pattern keeps the spacing and dashes of its plane: only its direction turns.
                 let plan_angle = |a: f64| {
@@ -488,7 +501,8 @@ pub(super) fn entity_with_table_budget(
                 && let EntityKind::Hatch(h) = &mut k
             {
                 // Boundary in the mirrored OCS, like LWPOLYLINE; the pattern direction mirrors too.
-                for v in h.loops.iter_mut().flat_map(|l| l.vertices.iter_mut()) {
+                let open = h.open_loops.iter_mut().flat_map(|l| l.edges.iter_mut().flatten());
+                for v in h.loops.iter_mut().flat_map(|l| l.vertices.iter_mut()).chain(open) {
                     v.p.x = -v.p.x;
                     v.bulge = -v.bulge;
                 }

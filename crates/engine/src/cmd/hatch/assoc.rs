@@ -471,6 +471,7 @@ pub(super) fn same_shape(a: &[PolyVertex], b: &[PolyVertex]) -> bool {
 pub(crate) fn detach(h: &mut Hatch) {
     h.associative = false;
     h.loops.iter_mut().for_each(|l| l.sources.clear());
+    h.open_loops.iter_mut().for_each(|l| l.sources.clear());
 }
 
 /// Loops of `h` that aren't loops of `prev` (a hatch split by HATCHEDIT, or one that lost an

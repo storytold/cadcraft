@@ -21,7 +21,7 @@ pub(super) fn hatch_reactors(d: &Drawing) -> HashMap<Handle, Vec<String>> {
             if !h.associative {
                 continue;
             }
-            for s in h.loops.iter().flat_map(|l| &l.sources) {
+            for s in h.loops.iter().flat_map(|l| &l.sources).chain(h.open_loops.iter().flat_map(|l| &l.sources)) {
                 if *s != e.handle && st.contains(*s) {
                     let r = out.entry(*s).or_default();
                     let own = e.handle.hex();
@@ -726,6 +726,69 @@ fn write_annotations_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, pap
     }
 }
 
+/// The source boundary objects of one path of an associative hatch (the ones still beside it, in
+/// its space or block, which carry the hatch as a reactor).
+fn hatch_sources(w: &mut W, e: &Entity, h: &cadcraft_doc::Hatch, sources: &[Handle]) {
+    let own = e.handle.hex();
+    let sources: Vec<String> =
+        sources.iter().filter(|s| h.associative && w.reactors.get(*s).is_some_and(|r| r.contains(&own))).map(|s| s.hex()).collect();
+    w.i(97, sources.len() as i64);
+    for s in &sources {
+        w.s(330, s);
+    }
+}
+
+/// One edge of a HATCH path written edge by edge.
+enum HatchEdge {
+    Line(Vec2, Vec2),
+    /// The arc, its sweep and whether it runs counter-clockwise from its start angle.
+    Arc { center: Vec2, radius: f64, start: f64, sweep: f64, ccw: bool },
+}
+
+/// The edges a kept path's points stand for: a line per chord, an arc per bulge, and one circle
+/// for the two half turns a full circle is read as.
+fn hatch_edges(points: &[cadcraft_geom::PolyVertex]) -> Vec<HatchEdge> {
+    use std::f64::consts::TAU;
+    let arc = |a: &cadcraft_geom::PolyVertex, b: &cadcraft_geom::PolyVertex, full: bool| {
+        let (c, ccw) = cadcraft_geom::bulge_to_arc(a.p, b.p, a.bulge)?;
+        let sweep = if full { TAU } else { cadcraft_geom::ccw_sweep(c.start, c.end) };
+        Some(HatchEdge::Arc { center: c.center, radius: c.radius, start: if ccw { c.start } else { c.end }, sweep, ccw })
+    };
+    if let [a, b, c] = points
+        && a.p.near(c.p, 1e-9)
+        && (a.bulge.abs() - 1.0).abs() < 1e-9
+        && a.bulge == b.bulge
+        && let Some(circle) = arc(a, b, true)
+    {
+        return vec![circle];
+    }
+    points.windows(2).filter_map(|w| if let [a, b] = w { arc(a, b, false).or(Some(HatchEdge::Line(a.p, b.p))) } else { None }).collect()
+}
+
+impl HatchEdge {
+    fn write(&self, w: &mut W) {
+        match *self {
+            HatchEdge::Line(a, b) => {
+                w.i(72, 1);
+                w.p2(10, a);
+                w.p2(11, b);
+            }
+            HatchEdge::Arc { center, radius, start, sweep, ccw } => {
+                // A clockwise edge's angles are measured clockwise too.
+                let start = cadcraft_geom::norm_angle(if ccw { start } else { -start });
+                // An angle a rounding short of a full turn is 0.
+                let start = if std::f64::consts::TAU - start < 1e-12 { 0.0 } else { start };
+                w.i(72, 2);
+                w.p2(10, center);
+                w.f(40, radius);
+                w.f(50, start.to_degrees());
+                w.f(51, (start + sweep).to_degrees());
+                w.i(73, i64::from(ccw));
+            }
+        }
+    }
+}
+
 /// Writes a HATCH: its pattern name, solid and associative flags, its boundary loops, and for a
 /// pattern fill its angle, scale, double flag and pattern lines.
 fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, _cx: &Ctx) {
@@ -740,12 +803,13 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         w.s(2, &h.pattern);
         w.i(70, i64::from(h.solid));
         w.i(71, i64::from(h.associative));
-        w.i(91, h.loops.len() as i64);
+        w.i(91, h.loops.len().saturating_add(h.open_loops.len()) as i64);
         // Derived (4) is written only with the pixel size the file gave this hatch. AutoCAD
         // refuses the bit with no group 47, and a stand-in size draws a pattern fill solid
         // (#3664). A size that was read is written back with the bit (#3972).
         let pixel_size = h.pixel_size.filter(|size| size.is_finite() && *size > 0.0);
-        let keep_derived = pixel_size.is_some() && h.loops.iter().any(|l| l.boundary_flags.unwrap_or(0) & 4 != 0);
+        let flags_read = h.loops.iter().map(|l| l.boundary_flags.unwrap_or(0)).chain(h.open_loops.iter().map(|l| l.boundary_flags));
+        let keep_derived = pixel_size.is_some() && flags_read.into_iter().any(|flags| flags & 4 != 0);
         for l in &h.loops {
             // Polyline (2), External (1) from `outer`, and Textbox (8) and Outermost (16) as read.
             let derived = if keep_derived { l.boundary_flags.unwrap_or(0) & 4 } else { 0 };
@@ -760,15 +824,32 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
                     w.f(42, v.bulge);
                 }
             }
-            // Source boundary objects of an associative hatch (the ones still beside it, in
-            // its space or block, which carry the hatch as a reactor).
-            let own = e.handle.hex();
-            let sources: Vec<String> =
-                l.sources.iter().filter(|s| h.associative && w.reactors.get(*s).is_some_and(|r| r.contains(&own))).map(|s| s.hex()).collect();
-            w.i(97, sources.len() as i64);
-            for s in &sources {
-                w.s(330, s);
+            hatch_sources(w, e, h, &l.sources);
+        }
+        for l in &h.open_loops {
+            // As read, but for undocumented bits; bit 32 says that the path isn't closed.
+            let kept = if keep_derived { 1 | 4 | 8 | 16 } else { 1 | 8 | 16 };
+            w.i(92, 32 | (l.boundary_flags & kept) | if l.polyline.is_some() { 2 } else { 0 });
+            if let Some(closed) = l.polyline {
+                let vertices: Vec<&cadcraft_geom::PolyVertex> = l.edges.iter().flatten().collect();
+                let has_bulge = vertices.iter().any(|v| v.bulge != 0.0);
+                w.i(72, i64::from(has_bulge));
+                w.i(73, i64::from(closed));
+                w.i(93, vertices.len() as i64);
+                for v in vertices {
+                    w.p2(10, v.p);
+                    if has_bulge {
+                        w.f(42, v.bulge);
+                    }
+                }
+            } else {
+                let edges: Vec<HatchEdge> = l.edges.iter().flat_map(|e| hatch_edges(e)).collect();
+                w.i(93, edges.len() as i64);
+                for edge in &edges {
+                    edge.write(w);
+                }
             }
+            hatch_sources(w, e, h, &l.sources);
         }
         w.i(75, i64::from(h.style));
         // Pattern type: 0 for a user-defined hatch (its lines come from its angle, spacing and

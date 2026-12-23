@@ -302,6 +302,9 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
         let mut fill = fill.clone();
         fill.origin = m.apply(fill.origin);
         let frozen = d.entity(h).map(|e| crate::cmd::hatch::traced_without(e)).unwrap_or_default();
+        for l in &mut fill.open_loops {
+            l.transform(&m);
+        }
         for l in &mut fill.loops {
             if x == y {
                 for v in &mut l.vertices {
@@ -342,6 +345,9 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
                 if let EntityKind::Hatch(fill) = &mut e.kind {
                     for src in fill.loops.iter_mut().flat_map(|l| &mut l.sources) {
                         *src = map[src];
+                    }
+                    for l in &mut fill.open_loops {
+                        l.sources = l.sources.iter().filter_map(|src| map.get(src).copied()).collect();
                     }
                     return;
                 }

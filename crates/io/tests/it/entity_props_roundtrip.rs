@@ -131,6 +131,7 @@ fn hatch(pattern: &str, gradient: Option<Gradient>) -> Hatch {
         background: Some(Color::Index(2)),
         pattern_lines: Vec::new(),
         pixel_size: None,
+        open_loops: Vec::new(),
     }
 }
 

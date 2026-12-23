@@ -30,6 +30,7 @@ fn user_linetypes_and_patterns_survive_dxf() {
         background: None,
         pattern_lines: steps.lines.clone(),
         pixel_size: None,
+        open_loops: Vec::new(),
     };
     d.add(&Space::Model, Common::default(), EntityKind::Hatch(h)).unwrap();
 

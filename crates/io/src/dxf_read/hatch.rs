@@ -1,5 +1,5 @@
 use super::common::T;
-use super::{Color, EntityKind, Gradient, Handle, Hatch, HatchLoop, PolyVertex, Rgb, Spline, Tag, Vec2};
+use super::{Color, EntityKind, Gradient, Handle, Hatch, HatchLoop, HatchOpenLoop, PolyVertex, Rgb, Spline, Tag, Vec2};
 
 mod chain;
 
@@ -15,17 +15,24 @@ const MAX_HATCH_CURVE_POINTS: usize = cadcraft_geom::MAX_TESSELLATED_POINTS;
 /// bounded by curves, a few hundred points an edge) is expected to sample a few million.
 pub(super) const MAX_READ_CURVE_POINTS: usize = 16_000_000;
 
+/// Upper bound on the points the curved edges of all not closed HATCH paths in one file are
+/// sampled into. These paths are not drawn, only saved again, so they have an allowance of their
+/// own (40 MB) and take nothing from the one above.
+const MAX_OPEN_CURVE_POINTS: usize = 1_000_000;
+
 /// The curve-point allowance of one read, shared by every HATCH in it.
 pub(super) struct CurvePoints {
     /// Points still to be sampled.
     pub(super) left: usize,
     /// Hatches with an edge read coarsely because the allowance was spent.
     pub(super) cut: usize,
+    /// Points still to be sampled for paths that aren't closed.
+    pub(super) open_left: usize,
 }
 
 impl Default for CurvePoints {
     fn default() -> Self {
-        CurvePoints { left: MAX_READ_CURVE_POINTS, cut: 0 }
+        CurvePoints { left: MAX_READ_CURVE_POINTS, cut: 0, open_left: MAX_OPEN_CURVE_POINTS }
     }
 }
 
@@ -59,7 +66,7 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
     let has_pixel = t.f(47).is_some_and(|size| size.is_finite() && size > 0.0);
     let mut budget = EdgeBudget { left: curves.left.min(MAX_HATCH_CURVE_POINTS), cut: false };
     let start_left = budget.left;
-    let mut loops = Vec::new();
+    let (mut loops, mut open_loops) = (Vec::new(), Vec::new());
     // Walk the boundary data after the 91 tag.
     let start = tags.iter().position(|x| x.code == 91).map(|i| i + 1)?;
     let mut i = start;
@@ -74,27 +81,33 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
         let outer = flags & 1 != 0;
         // Bit 32 marks a loop that isn't closed (ObjectARX `kNotClosed`), such as edges that
         // don't meet. It encloses nothing; joined into one polygon it would fill whatever lies
-        // between its edges. Its data is still consumed, but its curves are read coarsely from
-        // a spent allowance of their own, so they take nothing from the hatch's or the file's
-        // and don't count as a coarse read.
+        // between its edges. It is kept apart, edge by edge, for the next save.
         let not_closed = flags & 32 != 0;
-        let mut discarded = EdgeBudget { left: 0, cut: false };
-        let mut verts = if flags & 2 != 0 {
-            polyline_boundary(tags, &mut i)?
+        let polyline = flags & 2 != 0;
+        let (points, edges, closed) = if polyline {
+            let (points, closed) = polyline_boundary(tags, &mut i)?;
+            let whole = 0..points.len();
+            (points, vec![whole], closed)
         } else {
-            edge_boundary(tags, &mut i, if not_closed { &mut discarded } else { &mut budget })?
+            let mut open = EdgeBudget { left: curves.open_left, cut: false };
+            let (points, edges) = edge_boundary(tags, &mut i, if not_closed { &mut open } else { &mut budget })?;
+            curves.open_left = open.left;
+            (points, edges, true)
         };
-        if verts.len() > 1 && verts.first().map(|f| f.p).zip(verts.last().map(|l| l.p)).is_some_and(|(a, b)| a.near(b, 1e-9)) {
-            verts.pop();
-        }
         let sources = boundary_sources(tags, &mut i);
-        if not_closed {
-            continue;
-        }
         // Stored as read (#4061), except Derived (4) cleared when the hatch brought
         // no pixel size (group 47) with it — AutoCAD rejects the bit without one
         // (observed, #3664), and the writer clears it too (#3972).
         let stored = if has_pixel { flags } else { flags & !4 };
+        if not_closed {
+            let edges = edges.into_iter().filter_map(|r| points.get(r).filter(|e| !e.is_empty()).map(<[PolyVertex]>::to_vec)).collect();
+            open_loops.push(HatchOpenLoop { edges, polyline: polyline.then_some(closed), boundary_flags: stored, sources });
+            continue;
+        }
+        let mut verts = if polyline { points } else { chain::chain(&points, &edges) };
+        if verts.len() > 1 && verts.first().map(|f| f.p).zip(verts.last().map(|l| l.p)).is_some_and(|(a, b)| a.near(b, 1e-9)) {
+            verts.pop();
+        }
         loops.push(HatchLoop { vertices: verts, outer, boundary_flags: Some(stored), sources });
     }
     curves.left = curves.left.saturating_sub(start_left.saturating_sub(budget.left));
@@ -137,6 +150,7 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
         // A positive pixel size is what lets a derived path (92 bit 4) be written back (#3972).
         // Zero, negative and non-finite sizes are dropped, so the bit stays off (#3664).
         pixel_size: t.f(47).filter(|size| size.is_finite() && *size > 0.0),
+        open_loops,
     }))
 }
 
@@ -146,10 +160,13 @@ fn seek_code(tags: &[Tag], index: &mut usize, code: i32) {
     }
 }
 
-fn polyline_boundary(tags: &[Tag], index: &mut usize) -> Option<Vec<PolyVertex>> {
+/// A polyline path's vertices and its closed flag (group 73).
+fn polyline_boundary(tags: &[Tag], index: &mut usize) -> Option<(Vec<PolyVertex>, bool)> {
     let get = |i: usize| tags.get(i);
     let has_bulge = get(*index).filter(|tag| tag.code == 72).map(Tag::i64).unwrap_or(0) != 0;
+    let header = *index;
     seek_code(tags, index, 93);
+    let closed = tags.get(header..*index).unwrap_or(&[]).iter().find(|tag| tag.code == 73).is_none_or(|tag| tag.i64() != 0);
     let count = get(*index)?.i64().clamp(0, 1_000_000) as usize;
     *index += 1;
     let mut vertices = Vec::new();
@@ -164,16 +181,16 @@ fn polyline_boundary(tags: &[Tag], index: &mut usize) -> Option<Vec<PolyVertex>>
         }
         vertices.push(PolyVertex::with_bulge(Vec2::new(x, y), bulge));
     }
-    Some(vertices)
+    Some((vertices, closed))
 }
 
-/// An edge path's vertices. Each edge is read on its own, then [`chain::chain`] joins them.
-fn edge_boundary(tags: &[Tag], index: &mut usize, budget: &mut EdgeBudget) -> Option<Vec<PolyVertex>> {
+/// An edge path's points, each edge read on its own and all back to back, and where each edge's
+/// are. [`chain::chain`] joins them.
+fn edge_boundary(tags: &[Tag], index: &mut usize, budget: &mut EdgeBudget) -> Option<(Vec<PolyVertex>, Vec<std::ops::Range<usize>>)> {
     let get = |i: usize| tags.get(i);
     seek_code(tags, index, 93);
     let count = get(*index)?.i64().clamp(0, 1_000_000) as usize;
     *index += 1;
-    // Every edge's points back to back, and where each edge's are.
     let (mut points, mut edges) = (Vec::new(), Vec::new());
     let mut edge = Vec::new();
     for _ in 0..count {
@@ -193,7 +210,7 @@ fn edge_boundary(tags: &[Tag], index: &mut usize, budget: &mut EdgeBudget) -> Op
             edges.push(start..points.len());
         }
     }
-    Some(chain::chain(&points, &edges))
+    Some((points, edges))
 }
 
 fn edge_value(tags: &[Tag], index: usize) -> f64 {

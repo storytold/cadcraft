@@ -184,7 +184,8 @@ fn separate(s: &mut Session, handle: Handle) -> Result<Vec<Handle>> {
     let d = s.doc_mut()?;
     let mut out = Vec::new();
     for loops in rest {
-        let mut nh = Hatch { loops, ..h.clone() };
+        // The paths that enclose nothing stay with the first hatch only.
+        let mut nh = Hatch { loops, open_loops: Vec::new(), ..h.clone() };
         nh.associative = h.associative && nh.loops.iter().all(|l| !l.sources.is_empty());
         let n = d.add(&space, common.clone(), EntityKind::Hatch(nh))?;
         if let Some(st) = d.space_mut(&space) {

@@ -481,6 +481,7 @@ fn hatch_pattern_and_solid() {
         background: None,
         pattern_lines: Vec::new(),
         pixel_size: None,
+        open_loops: Vec::new(),
     };
     d.add(&Space::Model, Common::default(), EntityKind::Hatch(h.clone())).unwrap();
     let l = build(&d, &Space::Model, &Options::default());
@@ -2074,6 +2075,7 @@ fn pattern_hatch(pattern: &str, scale: f64, (x0, y0, x1, y1): (f64, f64, f64, f6
         background: None,
         pattern_lines: Vec::new(),
         pixel_size: None,
+        open_loops: Vec::new(),
     }
 }
 

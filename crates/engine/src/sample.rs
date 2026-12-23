@@ -152,6 +152,7 @@ pub fn bracket() -> Drawing {
             background: None,
             pattern_lines: Vec::new(),
             pixel_size: None,
+            open_loops: Vec::new(),
         })
     };
     add(on("Hatch"), hatch(Vec2::new(sx, c.y + 0.875), Vec2::new(sx + 0.5, y0 + h)));

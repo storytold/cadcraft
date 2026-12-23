@@ -255,6 +255,7 @@ pub(crate) fn hatches() -> Vec<Case> {
                     background: None,
                     pattern_lines: Vec::new(),
                     pixel_size: None,
+                    open_loops: Vec::new(),
                 }),
             )
         })

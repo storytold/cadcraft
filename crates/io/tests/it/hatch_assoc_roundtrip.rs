@@ -24,6 +24,7 @@ fn hatch(loops: Vec<HatchLoop>, associative: bool) -> Hatch {
         background: None,
         pattern_lines: Vec::new(),
         pixel_size: None,
+        open_loops: Vec::new(),
     }
 }
 

@@ -3336,6 +3336,7 @@ mod tests {
             background: None,
             pattern_lines: Vec::new(),
             pixel_size: None,
+            open_loops: Vec::new(),
         };
         let mut d = Drawing::new_metric();
         d.add(&Space::Model, Common::default(), EntityKind::Hatch(hatch)).unwrap();
@@ -3468,6 +3469,7 @@ mod hatch_pattern_pick_tests {
             background: None,
             pattern_lines: Vec::new(),
             pixel_size: None,
+            open_loops: Vec::new(),
         };
         d.add(&Space::Model, Common::default(), EntityKind::Hatch(hatch)).unwrap();
         d
@@ -3507,6 +3509,7 @@ mod hatch_pattern_pick_tests {
             background: None,
             pattern_lines: Vec::new(),
             pixel_size: None,
+            open_loops: Vec::new(),
         };
         d.add(&Space::Model, Common::default(), EntityKind::Hatch(hatch)).unwrap();
         d
@@ -3983,6 +3986,7 @@ mod hit_geom_cache_tests {
                 background: None,
                 pattern_lines: Vec::new(),
                 pixel_size: None,
+                open_loops: Vec::new(),
             }),
         ));
         d.blocks.insert("BIG".into(), Arc::new(big));

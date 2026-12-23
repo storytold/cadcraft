@@ -27,6 +27,7 @@ fn hatch(pattern: &str, scale: f64, angle: f64, origin: Vec2, lines: Vec<Pattern
         background: None,
         pattern_lines: lines,
         pixel_size: None,
+        open_loops: Vec::new(),
     }
 }
 

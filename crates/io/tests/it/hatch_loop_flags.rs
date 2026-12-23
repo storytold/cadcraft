@@ -135,8 +135,8 @@ fn reclassified_loops_write_current_external_bit() {
 
 #[test]
 fn undocumented_boundary_bits_are_not_written_back() {
-    // Bit 32 (not closed) is left out: such a loop is skipped when read, see
-    // `dxf_read::hatch`.
+    // Bit 32 (not closed) is left out: such a loop is kept apart when read, see
+    // `hatch_open_loops`.
     let flags = [i64::MAX & !32, !32, 64 | 7, i64::MIN | 22];
     let drawing = read_dxf(logo(flags).as_bytes()).unwrap();
     let expected = flags.map(|flag| saved(flag & 31));

@@ -275,6 +275,7 @@ fn detach(k: &mut EntityKind) {
         EntityKind::Hatch(h) => {
             h.associative = false;
             h.loops.iter_mut().for_each(|l| l.sources.clear());
+            h.open_loops.iter_mut().for_each(|l| l.sources.clear());
         }
         _ => {}
     }

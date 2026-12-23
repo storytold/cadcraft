@@ -1,0 +1,146 @@
+//! A hatch boundary path the file flags as not closed (group 92 bit 32: its edges are out of order
+//! or don't meet) encloses nothing and isn't filled, but a save keeps it, edge by edge: without it
+//! the hatch had no boundary left and was gone from other programs.
+
+use cadcraft_doc::{Drawing, EntityKind, Handle, Hatch, Space};
+use cadcraft_io::{read_dxf, write_dxf};
+
+type Pairs = Vec<(i32, String)>;
+
+fn line(a: (f64, f64), b: (f64, f64)) -> String {
+    format!("72\n1\n10\n{}\n20\n{}\n11\n{}\n21\n{}\n", a.0, a.1, b.0, b.1)
+}
+
+/// A break line's edges: out of order, and with one end that meets nothing.
+fn open_edges() -> Vec<String> {
+    vec![
+        line((0.0, 10.0), (10.0, 10.0)),
+        line((10.0, 0.0), (0.0, 0.0)),
+        line((10.0, 10.0), (10.0, 0.0)),
+        line((-0.5, 10.5), (1.5, 7.0)),
+        line((1.5, 7.0), (0.0, 4.0)),
+    ]
+}
+
+fn path(flags: i64, edges: &[String], sources: &[&str]) -> String {
+    let sources: String = std::iter::once(format!("97\n{}\n", sources.len())).chain(sources.iter().map(|s| format!("330\n{s}\n"))).collect();
+    format!("92\n{flags}\n93\n{}\n{}{sources}", edges.len(), edges.concat())
+}
+
+fn drawing(normal_z: i64, paths: &[String]) -> String {
+    format!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n\
+         0\nLINE\n5\n1A0\n100\nAcDbEntity\n8\n0\n100\nAcDbLine\n10\n0\n20\n10\n30\n0\n11\n10\n21\n10\n31\n0\n\
+         0\nHATCH\n5\n1A1\n100\nAcDbEntity\n8\n0\n100\nAcDbHatch\n10\n0\n20\n0\n30\n0\n210\n0\n220\n0\n230\n{normal_z}\n\
+         2\nSOLID\n70\n1\n71\n1\n91\n{}\n{}75\n0\n76\n1\n98\n0\n0\nENDSEC\n0\nEOF\n",
+        paths.len(),
+        paths.concat()
+    )
+}
+
+/// The boundary groups of the one HATCH of a DXF: from the path count (91) to the style (75).
+fn boundary(dxf: &str) -> Pairs {
+    let lines: Vec<&str> = dxf.lines().map(str::trim).collect();
+    let pairs = lines.as_chunks::<2>().0.iter().map(|[c, v]| (c.parse::<i32>().unwrap(), v.to_string()));
+    pairs.skip_while(|(c, v)| (*c, v.as_str()) != (0, "HATCH")).skip_while(|(c, _)| *c != 91).take_while(|(c, _)| *c != 75).collect()
+}
+
+/// The numbers of the boundary's groups, checked against `want` within rounding.
+fn assert_same(got: &Pairs, want: &Pairs, context: &str) {
+    assert_eq!(got.len(), want.len(), "{context}: {got:?}\nwant {want:?}");
+    for ((gc, gv), (wc, wv)) in got.iter().zip(want) {
+        let same = gc == wc
+            && match (gv.parse::<f64>(), wv.parse::<f64>()) {
+                (Ok(a), Ok(b)) => (a - b).abs() < 1e-9,
+                _ => gv == wv,
+            };
+        assert!(same, "{context}: {gc}={gv}, want {wc}={wv}");
+    }
+}
+
+fn hatch(d: &Drawing) -> &Hatch {
+    d.model.iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h) } else { None }).unwrap()
+}
+
+#[test]
+fn every_edge_of_an_open_path_survives_a_dxf_save() {
+    let text = drawing(1, &[path(33, &open_edges(), &["1A0"])]);
+    let d = read_dxf(text.as_bytes()).unwrap();
+    assert!(hatch(&d).loops.is_empty(), "nothing to fill");
+    let first = write_dxf(&d);
+    assert_same(&boundary(&first), &boundary(&text), "first save");
+    assert_same(&boundary(&write_dxf(&read_dxf(first.as_bytes()).unwrap())), &boundary(&text), "second save");
+    // Still linked to its source object.
+    assert_eq!(d.model.iter().next().map(|e| e.handle), Some(Handle(0x1A0)));
+}
+
+#[test]
+fn an_open_path_beside_a_closed_one_survives_and_fills_nothing() {
+    let square = [((20.0, 0.0), (21.0, 0.0)), ((21.0, 0.0), (21.0, 1.0)), ((21.0, 1.0), (20.0, 1.0)), ((20.0, 1.0), (20.0, 0.0))];
+    let square: Vec<String> = square.into_iter().map(|(a, b)| line(a, b)).collect();
+    let d = read_dxf(drawing(1, &[path(33, &open_edges(), &[]), path(17, &square, &[])]).as_bytes()).unwrap();
+    assert_eq!(hatch(&d).loops.len(), 1, "only the closed path is filled");
+    let got = boundary(&write_dxf(&d));
+    assert_eq!(got.first(), Some(&(91, "2".to_string())));
+    let open = boundary(&drawing(1, &[path(33, &open_edges(), &[])]))[1..].to_vec();
+    let at = got.iter().position(|(c, v)| *c == 92 && v == "33").expect("the open path");
+    assert_same(&got[at..].to_vec(), &open, "the open path");
+}
+
+/// Arcs, a full circle and a clockwise arc stay arcs; an ellipse is kept as the chords it is read
+/// as, the same number at every save.
+#[test]
+fn curved_edges_of_an_open_path_survive() {
+    let arc = |cx: f64, r: f64, a: f64, b: f64, ccw: i64| format!("72\n2\n10\n{cx}\n20\n0\n40\n{r}\n50\n{a}\n51\n{b}\n73\n{ccw}\n");
+    let edges = [arc(0.0, 2.0, 30.0, 300.0, 1), arc(10.0, 1.0, 0.0, 360.0, 1), arc(20.0, 3.0, 45.0, 90.0, 0)];
+    let text = drawing(1, &[path(32, &edges, &[])]);
+    let d = read_dxf(text.as_bytes()).unwrap();
+    assert_same(&boundary(&write_dxf(&d)), &boundary(&text), "arcs");
+
+    let ellipse = "72\n3\n10\n0\n20\n0\n11\n4\n21\n0\n40\n0.5\n50\n0\n51\n90\n73\n1\n".to_string();
+    let d = read_dxf(drawing(1, &[path(33, &[ellipse, line((9.0, 9.0), (12.0, 9.0))], &[])]).as_bytes()).unwrap();
+    let once = boundary(&write_dxf(&d));
+    let values = |code: i32| -> Vec<f64> { once.iter().filter(|(c, _)| *c == code).map(|(_, v)| v.parse().unwrap()).collect() };
+    let (x, y, ends) = (values(10), values(20), values(21));
+    assert!(x.len() > 4 && (x[0] - 4.0).abs() < 1e-9 && y[0].abs() < 1e-9, "the quarter ellipse from 4,0: {x:?}");
+    assert!((ends[ends.len() - 2] - 2.0).abs() < 1e-9, "to 0,2: {ends:?}");
+    assert_eq!(x.last(), Some(&9.0), "then the line");
+    // The points don't multiply at each save.
+    assert_same(&boundary(&write_dxf(&read_dxf(write_dxf(&d).as_bytes()).unwrap())), &once, "second save");
+}
+
+#[test]
+fn an_open_polyline_path_survives() {
+    let polyline = "92\n35\n72\n0\n73\n0\n93\n3\n10\n0\n20\n0\n10\n5\n20\n0\n10\n5\n20\n5\n97\n0\n".to_string();
+    let text = drawing(1, &[polyline]);
+    let d = read_dxf(text.as_bytes()).unwrap();
+    assert!(hatch(&d).loops.is_empty());
+    assert_same(&boundary(&write_dxf(&d)), &boundary(&text), "polyline");
+}
+
+/// The open path follows its hatch: when it is moved, and out of a mirrored plane.
+#[test]
+fn an_open_path_moves_with_its_hatch() {
+    let mut d = read_dxf(drawing(-1, &[path(33, &open_edges(), &[])]).as_bytes()).unwrap();
+    let xs = |d: &Drawing, code: i32| -> Vec<f64> {
+        boundary(&write_dxf(d)).iter().filter(|(c, _)| *c == code).map(|(_, v)| v.parse().unwrap()).collect()
+    };
+    assert_eq!(xs(&d, 10), [0.0, -10.0, -10.0, 0.5, -1.5], "mirrored into the world plane");
+    let h = d.model.iter().find(|e| matches!(e.kind, EntityKind::Hatch(_))).map(|e| e.handle).unwrap();
+    d.space_mut(&Space::Model).unwrap().modify(h, |e| e.kind.transform(&cadcraft_geom::Mat3::translate(cadcraft_geom::Vec2::new(100.0, 7.0))));
+    assert_eq!(xs(&d, 10), [100.0, 90.0, 90.0, 100.5, 98.5]);
+    assert_eq!(xs(&d, 21), [17.0, 7.0, 7.0, 14.0, 11.0]);
+}
+
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn every_edge_of_an_open_path_survives_a_dwg_save() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let text = drawing(1, &[path(33, &open_edges(), &["1A0"])]);
+    let mut d = read_dxf(text.as_bytes()).unwrap();
+    for save in 0..2 {
+        let dwg = cadcraft_io::write(&d, "open.dwg").unwrap();
+        d = cadcraft_io::read(&dwg, "open.dwg").unwrap();
+        assert_same(&boundary(&write_dxf(&d)), &boundary(&text), &format!("DWG save {save}"));
+    }
+}

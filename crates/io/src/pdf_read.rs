@@ -640,6 +640,7 @@ impl Collector {
             background: None,
             pattern_lines: Vec::new(),
             pixel_size: None,
+            open_loops: Vec::new(),
         };
         self.add(LAYER_FILLS, color, Lineweight::ByLayer, EntityKind::Hatch(hatch), verts);
     }

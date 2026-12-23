@@ -127,6 +127,7 @@ fn sample() -> Drawing {
             background: None,
             pattern_lines: Vec::new(),
             pixel_size: None,
+            open_loops: Vec::new(),
         }),
     )
     .unwrap();
@@ -3744,6 +3745,7 @@ fn gradient_sample() -> (Drawing, Vec<Option<Gradient>>) {
             background: None,
             pattern_lines: Vec::new(),
             pixel_size: None,
+            open_loops: Vec::new(),
         };
         d.add(&Space::Model, Common::default(), EntityKind::Hatch(h)).unwrap();
     }

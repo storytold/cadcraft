@@ -65,6 +65,7 @@ mod hatch_assoc_roundtrip;
 mod hatch_edge_chain;
 mod hatch_elliptic_edge_dedup;
 mod hatch_loop_flags;
+mod hatch_open_loops;
 mod hatch_pattern_def;
 mod helix_roundtrip;
 mod imageframe;

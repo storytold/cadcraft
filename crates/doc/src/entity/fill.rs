@@ -1,5 +1,5 @@
 use super::common::Handle;
-use super::{Color, Deserialize, PolyVertex, Serialize, Vec2, one};
+use super::{Color, Deserialize, Mat3, PolyVertex, Serialize, Vec2, one};
 
 /// A hatch boundary loop: closed polyline with bulges.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -18,6 +18,39 @@ pub struct HatchLoop {
     /// hatch re-fills the loop from them when they change.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<Handle>,
+}
+
+/// A boundary path stored as not closed (DXF group 92 bit 32): its edges are out of order or
+/// don't meet. It encloses nothing, so it is neither filled nor measured; it is kept edge by edge
+/// for the next save, without which the hatch would lose it (and with its only path, itself).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HatchOpenLoop {
+    /// Each edge's points in the file's order: two for a line or an arc (a bulge), three for a
+    /// full circle, more for a curve read as chords. A polyline path is one edge.
+    pub edges: Vec<Vec<PolyVertex>>,
+    /// The closed flag (group 73) of a path stored as a polyline; `None` for a path of edges.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub polyline: Option<bool>,
+    /// Group 92 as read, as in [`HatchLoop::boundary_flags`].
+    pub boundary_flags: i64,
+    /// The objects the path was made from (group 97 count, 330 handles).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<Handle>,
+}
+
+impl HatchOpenLoop {
+    /// Move the path with its hatch. An arc stays one, so a non-uniform scale is only right for
+    /// straight edges.
+    pub fn transform(&mut self, m: &Mat3) {
+        let mirror = m.is_mirroring();
+        for v in self.edges.iter_mut().flatten() {
+            v.p = m.apply(v.p);
+            if mirror {
+                v.bulge = -v.bulge;
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -54,6 +87,9 @@ pub struct Hatch {
     /// draws a pattern fill solid (#3972).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pixel_size: Option<f64>,
+    /// Boundary paths that enclose nothing, kept for the next save.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_loops: Vec<HatchOpenLoop>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
