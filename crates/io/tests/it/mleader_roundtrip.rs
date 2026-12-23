@@ -271,16 +271,22 @@ fn multileader_through_dwg() {
     assert_eq!(*got[0], m);
 }
 
-/// The leaders a multileader becomes in a 2004 file, read back from DXF and from DWG.
-fn leaders_in_2004(m: MLeader) -> [Vec<Leader>; 2] {
+/// The leaders a multileader becomes in a 2004 file, read back from DXF and from DWG. The DWG
+/// bridge is unavailable on wasm and FreeBSD ARM64 (#2526); DXF still works.
+fn leaders_in_2004(m: MLeader) -> Vec<Vec<Leader>> {
     cadcraft_io::dwg_worker::allow_in_process();
     let mut d = Drawing::new_metric();
     d.add(&Space::Model, Common { layer: "0".into(), ..Common::default() }, EntityKind::MLeader(m)).unwrap();
     let opts = cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2004), binary: false };
-    ["x.dxf", "x.dwg"].map(|name| {
+    let mut names = vec!["x.dxf"];
+    if cfg!(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))) {
+        names.push("x.dwg");
+    }
+    let leaders = |name: &str| {
         let back = cadcraft_io::read(&cadcraft_io::write_with(&d, name, &opts).unwrap(), name).unwrap();
         back.model.iter().filter_map(|e| if let EntityKind::Leader(l) = &e.kind { Some(l.clone()) } else { None }).collect()
-    })
+    };
+    names.into_iter().map(leaders).collect()
 }
 
 /// Versions before 2007 have no MULTILEADER: its leaders keep the landing line in front of the
