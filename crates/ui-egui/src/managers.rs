@@ -1426,6 +1426,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
             copies: 1,
         }
     });
+    let shown = st.clone();
     // Layouts deleted since the dialog was last open drop out of the ticked sheets.
     let current = app.session.layout_space().tab_name().to_string();
     if sync_sheets(&mut st.sheets, &mut st.target, &targets, &current) {
@@ -1456,7 +1457,6 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     // It plots the one sheet the preview showed, also with several ticked, and waits for the
     // printers only while the dialog still holds what was shown.
     let from_preview = ok;
-    let shown = st.clone();
     let (mut cancel, mut action, mut pick, mut preview) = (false, None, false, false);
     let mut menu = None;
     let center = ctx.content_rect().center();
@@ -1592,6 +1592,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     set_temp(ctx, "plot_state", st.clone());
     if st != shown {
         set_temp(ctx, PLOT_NOW, false);
+        ok &= !from_preview;
     }
     // The manager takes the dialog's place and brings it back, with these settings, when it closes.
     if let Some(change) = menu
@@ -2040,6 +2041,14 @@ mod plot_dialog_tests {
             }
         }
         assert!(asked.borrow().contains("Layout1"), "{asked:?}");
+        // A layout deleted since the preview showed it is not printed as another sheet.
+        asked.borrow_mut().clear();
+        let mut st = temp::<PlotState>(&ctx, "plot_state").unwrap();
+        (st.sheets, st.target) = (vec!["Deleted".into()], "Deleted".into());
+        set_temp(&ctx, "plot_state", st);
+        set_flag(&ctx, PLOT_NOW, true);
+        plot_frame(&mut app, &ctx);
+        assert_eq!(asked.borrow().as_str(), "");
     }
 
     /// The dialog left open on one drawing opens afresh on another, without that drawing's
