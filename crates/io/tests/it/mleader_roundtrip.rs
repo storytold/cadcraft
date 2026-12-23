@@ -270,3 +270,61 @@ fn multileader_through_dwg() {
     assert_eq!(got.len(), 1, "{:?}", back.model.iter().map(|e| e.kind.dxf_name()).collect::<Vec<_>>());
     assert_eq!(*got[0], m);
 }
+
+/// The leaders a multileader becomes in a 2004 file, read back from DXF and from DWG. The DWG
+/// bridge is unavailable on wasm and FreeBSD ARM64 (#2526); DXF still works.
+fn leaders_in_2004(m: MLeader) -> Vec<Vec<Leader>> {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut d = Drawing::new_metric();
+    d.add(&Space::Model, Common { layer: "0".into(), ..Common::default() }, EntityKind::MLeader(m)).unwrap();
+    let opts = cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2004), binary: false };
+    let mut names = vec!["x.dxf"];
+    if cfg!(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))) {
+        names.push("x.dwg");
+    }
+    let leaders = |name: &str| {
+        let back = cadcraft_io::read(&cadcraft_io::write_with(&d, name, &opts).unwrap(), name).unwrap();
+        back.model.iter().filter_map(|e| if let EntityKind::Leader(l) = &e.kind { Some(l.clone()) } else { None }).collect()
+    };
+    names.into_iter().map(leaders).collect()
+}
+
+/// Versions before 2007 have no MULTILEADER: its leaders keep the landing line in front of the
+/// text, on the text's side, and the multileader's arrowhead size.
+#[test]
+fn an_older_version_keeps_the_landing_and_the_arrow_size() {
+    let near = |a: Vec3, b: Vec3| (a - b).len() < 1e-6;
+    let m = text_mleader();
+    let mut left = m.clone();
+    left.text.as_mut().unwrap().insert.x = 4.0;
+    for (m, end_x) in [(m, 5.75), (left, 4.25)] {
+        for leaders in leaders_in_2004(m.clone()) {
+            assert_eq!(leaders.len(), m.leaders.len());
+            assert!(near(*leaders[0].vertices.last().unwrap(), Vec3::new(end_x, 4.0, 0.0)), "{:?}", leaders[0].vertices);
+            for (l, arm) in leaders.iter().zip(&m.leaders) {
+                assert!(l.arrow && near(l.vertices[0], arm[0]) && near(l.vertices[arm.len()], m.landing));
+                let style = DimStyle::default().with_overrides(&l.overrides);
+                assert!((style.arrow_size * style.scale - m.arrow_size).abs() < 1e-9, "{:?}", l.overrides);
+                assert_eq!(l.overrides.get("leaderArrowBlock").and_then(|v| v.as_str()), Some(""), "closed filled: {:?}", l.overrides);
+            }
+        }
+    }
+}
+
+/// A spline leader ends at the landing, which is a straight line of its own without an arrowhead.
+#[test]
+fn an_older_version_keeps_a_spline_leaders_landing_straight() {
+    let mut m = text_mleader();
+    m.spline = true;
+    for leaders in leaders_in_2004(m.clone()) {
+        let (curves, straight): (Vec<_>, Vec<_>) = leaders.iter().partition(|l| l.spline);
+        assert_eq!((curves.len(), straight.len()), (m.leaders.len(), 1));
+        assert!(curves.iter().all(|l| (*l.vertices.last().unwrap() - m.landing).len() < 1e-6));
+        for l in &leaders {
+            assert_eq!(l.overrides.get("leaderArrowBlock").and_then(|v| v.as_str()), Some(""), "closed filled: {:?}", l.overrides);
+        }
+        let [from, to] = straight[0].vertices[..] else { panic!("the landing is one line: {:?}", straight[0].vertices) };
+        assert!(!straight[0].arrow);
+        assert!((from - m.landing).len() < 1e-6 && (to - Vec3::new(5.75, 4.0, 0.0)).len() < 1e-6, "from the landing to the text: {from:?}, {to:?}");
+    }
+}

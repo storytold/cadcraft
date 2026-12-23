@@ -139,13 +139,15 @@ fn attin_reads_a_file_a_spreadsheet_saved_as_utf_16() {
         assert_eq!(value(&s, valves[0], "PART"), "V-7", "{order}");
     }
 
-    // UTF-16 without its mark is not guessed at: it is refused as before.
+    // UTF-16 without its mark is not guessed at. The value outside ASCII makes the bytes no UTF-8
+    // either, so it is the decoder that refuses them, and it names the mark that is missing.
     let Drawing { mut s, .. } = drawing();
     s.execute("attout", &json!({ "file": path })).unwrap();
     let before = all_values(&s);
-    let unmarked = utf16(&std::fs::read_to_string(&file).unwrap().replace("P-9", "P-10"), u16::to_le_bytes);
+    let unmarked = utf16(&std::fs::read_to_string(&file).unwrap().replace("P-9", "Ø 40"), u16::to_le_bytes);
     std::fs::write(&file, &unmarked[2..]).unwrap();
-    assert!(s.execute("attin", &json!({ "file": path })).is_err());
+    let e = s.execute("attin", &json!({ "file": path })).unwrap_err().to_string();
+    assert!(e.contains("byte order mark"), "{e}");
     assert_eq!(all_values(&s), before);
     let _ = std::fs::remove_dir_all(&dir);
 }

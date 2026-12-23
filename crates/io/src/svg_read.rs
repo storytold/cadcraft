@@ -135,7 +135,10 @@ impl Parser {
                 Event::Layer(name) => {
                     let color = Color::Index(layer_color);
                     layer_color = if layer_color >= 7 { 1 } else { layer_color + 1 };
-                    self.drawing.layers.push(Layer { name, color, ..Layer::default() });
+                    // The new drawing already has layers of its own (Defpoints): one name, one record.
+                    if self.drawing.layer(&name).is_none() {
+                        self.drawing.layers.push(Layer { color, ..Layer::new(&name) });
+                    }
                     Ok(())
                 }
                 Event::Shape(shape) => self.map_shape(shape),

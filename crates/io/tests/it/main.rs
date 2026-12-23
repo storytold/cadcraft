@@ -100,6 +100,7 @@ mod mtext_columns_roundtrip;
 mod mtext_embedded_object;
 mod mtext_line_spacing;
 mod multiline_attributes;
+mod named_page_setups;
 #[cfg(not(target_arch = "wasm32"))]
 mod ole2frame_roundtrip;
 #[cfg(not(target_arch = "wasm32"))]
@@ -113,6 +114,7 @@ mod pdf_layers;
 #[path = "../support/pdf_read.rs"]
 mod pdf_read;
 mod pdf_text;
+mod pdf_viewport_roundtrip;
 mod plot_layout_scale;
 mod plot_model_metric_units;
 mod plot_model_png_scale;
@@ -142,6 +144,7 @@ mod svg_arc_budget;
 mod svg_ellipse_transform_axis;
 mod svg_tiny_extents;
 mod table_cellstyle_roundtrip;
+mod table_kept_roundtrip;
 mod tables_objects_roundtrip;
 mod text_carets_roundtrip;
 mod text_left_justify;

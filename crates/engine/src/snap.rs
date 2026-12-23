@@ -637,7 +637,11 @@ pub(crate) fn gather_in(
     let mut count = 0usize;
     let mut budget = MAX_BLOCK_LEAVES;
     for (e, known) in crate::select::candidates(d, space, ix, &probe.expand(aperture), true, false)? {
-        if !d.is_visible(e) || frozen.iter().any(|l| l.eq_ignore_ascii_case(&e.common.layer)) || Some(e.handle) == skip {
+        if !d.is_visible(e)
+            || crate::select::is_sheet_viewport(space, e)
+            || frozen.iter().any(|l| l.eq_ignore_ascii_case(&e.common.layer))
+            || Some(e.handle) == skip
+        {
             continue;
         }
         let inf = crate::select::is_infinite(e);
@@ -1841,7 +1845,7 @@ mod tests {
             cadcraft_doc::Entity::new(cadcraft_doc::Handle(0), EntityKind::Line(Line { a: Vec3::new(1.0, 1.0, 0.0), b: Vec3::new(5.0, 5.0, 0.0) }));
         let u = cadcraft_doc::Unknown {
             dxf_type: "OLE2FRAME".into(),
-            tags: vec![tag(10, "0"), tag(20, "10"), tag(11, "20"), tag(21, "0")],
+            tags: vec![tag(10, "0"), tag(20, "10"), tag(11, "20"), tag(21, "0"), tag(310, &"AB".repeat(8))],
             graphics: vec![line],
         };
         let mut d = Drawing::new_imperial();

@@ -3,7 +3,7 @@
 //! hostile input; the compound file is read by `craft-cfb`, which bounds every chain and count.
 
 use craft_cfb::{CompoundFile, Limits, SIGNATURE};
-use craft_image_codecs::bmp_probe;
+use craft_image_codecs::{ChannelLayout, EncodeOptions, Format, Image, bmp_probe, encode};
 
 /// Where the compound file may start: the OLE data has a short header of its own before it.
 const SEARCH: usize = 512;
@@ -130,6 +130,66 @@ pub fn bitmap_file(data: &[u8]) -> Option<Vec<u8>> {
             let file = &file[..size];
             file.starts_with(b"BM").then(|| bmp_of(file)).flatten()
         })
+}
+
+/// A compound file holding `contents` as its `CONTENTS` stream.
+pub fn compound_file(contents: &[u8]) -> Option<Vec<u8>> {
+    craft_cfb::write_streams(craft_cfb::Version::V3, &[("CONTENTS", contents)]).ok()
+}
+
+/// The data of an OLE2FRAME holding `picture`, a bitmap as a DIB, in the frame whose corners are `ul`,
+/// `ur`, `lr` and `ll`: the frame header the corners are kept in, then the compound file with its size.
+///
+/// `None` when the picture cannot be written, or could not be read back: a bitmap of [`MAX_STREAM`] bytes or more would be
+/// stored but never shown, so the caller makes the picture smaller.
+pub fn frame_data(corners: [(f64, f64); 4], dib: &[u8]) -> Option<Vec<u8>> {
+    if u64::try_from(dib.len()).ok()? >= MAX_STREAM {
+        return None;
+    }
+    let object = compound_file(dib)?;
+    let mut data = 0x5580u16.to_le_bytes().to_vec();
+    for (x, y) in corners {
+        for v in [x, y, 0.0] {
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    let mut extension = [0u8; 26];
+    // An embedded object.
+    extension[16..20].copy_from_slice(&1u32.to_le_bytes());
+    data.extend_from_slice(&extension);
+    data.extend_from_slice(&u32::try_from(object.len()).ok()?.to_le_bytes());
+    data.extend_from_slice(&object);
+    Some(data)
+}
+
+/// Whether the DIB of a `width` by `height` picture (24 bits a pixel, rows padded to four bytes, a 40-byte header) is
+/// under [`MAX_STREAM`], the most the reader takes: known from the size alone, before any pixel is copied.
+pub fn dib_fits(width: u32, height: u32) -> bool {
+    let row = (u64::from(width) * 3).div_ceil(4) * 4;
+    width > 0 && height > 0 && row.checked_mul(u64::from(height)).and_then(|n| n.checked_add(40)).is_some_and(|n| n < MAX_STREAM)
+}
+
+/// A bottom-up 24-bit DIB (no file header) of RGBA pixels, laid over white where they are not opaque.
+pub fn dib_of_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+    // Before the pixels are copied: a picture whose DIB the reader would refuse is not built at all.
+    if !dib_fits(width, height) {
+        return None;
+    }
+    let n = usize::try_from(width).ok()?.checked_mul(usize::try_from(height).ok()?)?;
+    if n == 0 || rgba.len() != n.checked_mul(4)? {
+        return None;
+    }
+    // A picture with see-through pixels is laid on white, as an OLE bitmap has no alpha.
+    let mut rgb = Vec::with_capacity(n * 3);
+    for px in rgba.as_chunks::<4>().0 {
+        let a = u32::from(px[3]);
+        let over = |c: u8| ((u32::from(c) * a + 255 * (255 - a) + 127) / 255) as u8;
+        rgb.extend_from_slice(&[over(px[0]), over(px[1]), over(px[2])]);
+    }
+    let image = Image::from_u8(width, height, ChannelLayout::Rgb, rgb).ok()?;
+    // A BMP file is a DIB behind a 14-byte file header.
+    let bmp = encode(&image, Format::Bmp, &EncodeOptions::default()).ok()?;
+    bmp.get(14..).map(<[u8]>::to_vec)
 }
 
 #[cfg(test)]
@@ -317,5 +377,31 @@ mod tests {
         no_version[46] = 0;
         assert_eq!(emf_bytes(&ole(&no_version)), None);
         assert_eq!(emf_bytes(&ole(&emf_header()[..60])), None, "the header record is cut short");
+    }
+
+    #[test]
+    fn the_compound_file_made_here_reads_back_and_a_pasted_frame_carries_it() {
+        let d = dib_of_rgba(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255]).expect("a bitmap");
+        let file = compound_file(&d).expect("a compound file");
+        assert_eq!(stream(&file, "CONTENTS"), Some(d.clone()));
+        let data = frame_data([(0.0, 1.0), (2.0, 1.0), (2.0, 0.0), (0.0, 0.0)], &d).expect("frame data");
+        assert!(bitmap_file(&data).is_some(), "the picture is found in the frame's data");
+    }
+
+    #[test]
+    fn a_bitmap_the_reader_would_refuse_is_not_made_into_a_frame() {
+        // The reader takes no stream of this size, so a frame holding it would be stored and never shown.
+        let over = vec![0u8; usize::try_from(MAX_STREAM).unwrap()];
+        assert_eq!(frame_data([(0.0, 1.0), (2.0, 1.0), (2.0, 0.0), (0.0, 0.0)], &over), None);
+    }
+
+    /// The DIB limit is known from the size: a picture of 44.7 to 67 million pixels is under the clipboard's 256 MB of
+    /// RGBA but over the 128 MB of DIB, and is turned down before any DIB is built.
+    #[test]
+    fn the_dib_limit_is_checked_from_the_size_alone() {
+        assert!(dib_fits(4000, 4000), "a picture well under the limit");
+        assert!(!dib_fits(6800, 6800), "46 million pixels are over it, though under 256 MB as RGBA");
+        assert!(!dib_fits(u32::MAX, u32::MAX), "a size that overflows is over it");
+        assert!(!dib_fits(0, 5), "no pixels");
     }
 }

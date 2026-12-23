@@ -2,7 +2,7 @@
 //! like EXPORT does; a device that writes another format is refused.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::cmd::file::{IoHooks, set_io};
+use cadcraft_engine::cmd::file::{IoHooks, base64_decode, set_io};
 use cadcraft_engine::cmd::plotters::{PlotterStore, set_plotter_store};
 use serde_json::json;
 
@@ -68,6 +68,46 @@ fn a_device_that_disagrees_with_the_extension_is_refused() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+fn model_svg_view_box(s: &mut Session) -> Vec<f64> {
+    let r = s.execute("plot", &json!({ "layout": "Model", "output": "svg" })).unwrap();
+    let svg = String::from_utf8(base64_decode(r["data"].as_str().unwrap()).unwrap()).unwrap();
+    let vb: Vec<f64> = svg
+        .split("viewBox=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .map(|s| s.split_whitespace().filter_map(|n| n.parse().ok()).collect())
+        .unwrap_or_default();
+    assert_eq!(vb.len(), 4, "the SVG viewBox: {svg}");
+    vb
+}
+
+/// PLOT plots the Model tab in its live view: on a tiled Model tab that is the active tile's
+/// twist and centre, not the drawing's saved first `*Active` tile.
+#[test]
+fn plot_follows_the_active_tiled_model_view() {
+    let mut s = session();
+    s.execute("-vports", &json!({ "option": "2", "arrangement": "vertical" })).unwrap();
+    let active = s.model_tiles().iter().position(|t| t.active).unwrap();
+    let other = 1 - active;
+    // Twist the active tile after splitting: the saved tiles still hold the earlier view.
+    s.execute("dview", &json!({ "twist": 90 })).unwrap();
+    let vb = model_svg_view_box(&mut s);
+    assert!(vb[3] > vb[2] * 10.0, "the twisted active tile plots turned: {vb:?}");
+    s.activate_tile(other).unwrap();
+    let vb = model_svg_view_box(&mut s);
+    assert!(vb[2] > vb[3] * 10.0, "the untwisted other tile plots unturned: {vb:?}");
+    // Split while twisted, then make the other tile current and untwist it: the saved first
+    // tile is still twisted, so reading it would rotate the untwisted active tile.
+    let mut s = session();
+    s.execute("dview", &json!({ "twist": 90 })).unwrap();
+    s.execute("-vports", &json!({ "option": "2", "arrangement": "vertical" })).unwrap();
+    let other = s.model_tiles().iter().position(|t| !t.active).unwrap();
+    s.activate_tile(other).unwrap();
+    s.execute("dview", &json!({ "twist": 0 })).unwrap();
+    let vb = model_svg_view_box(&mut s);
+    assert!(vb[2] > vb[3] * 10.0, "the untwisted active tile is not turned by the saved tile: {vb:?}");
+}
+
 #[test]
 fn publish_single_pdf_respects_each_layout_page_setup_and_subset() {
     let mut s = session();
@@ -99,4 +139,66 @@ fn publish_single_pdf_respects_each_layout_page_setup_and_subset() {
     assert!((boxes[0].0 - 420.0 * pt_per_mm).abs() < 2.0 && (boxes[0].1 - 297.0 * pt_per_mm).abs() < 2.0, "page 1 A3: {:?}", boxes[0]);
     assert!((boxes[1].0 - 210.0 * pt_per_mm).abs() < 2.0 && (boxes[1].1 - 297.0 * pt_per_mm).abs() < 2.0, "page 2 A4: {:?}", boxes[1]);
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// PDFBOOK pages are world-aligned sheet frames: a twisted Model view must not turn, rescale or
+/// clip them, so the book is byte for byte the one an untwisted view gives (each page fits its
+/// frame at 1:1).
+#[test]
+fn pdfbook_pages_ignore_the_model_view_twist() {
+    let book = |twist: i32| {
+        let mut s = session();
+        for c in ["pline 0,0 297,0 297,210 0,210 c", "pline 297,0 594,0 594,210 297,210 c"] {
+            s.cmdline(c).unwrap();
+            s.cmdline("").unwrap();
+        }
+        s.execute("dview", &json!({ "twist": twist })).unwrap();
+        let dir = std::env::temp_dir().join(format!("cadcraft-pdfbook-twist-{}-{twist}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("book.pdf");
+        let r = s.execute("pdfbook", &json!({ "path": out.to_string_lossy(), "frameHeight": 210 })).unwrap();
+        assert_eq!(r["books"][0]["pages"], 2);
+        let bytes = std::fs::read(&out).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        bytes
+    };
+    let plan = book(0);
+    assert!(plan.starts_with(b"%PDF-"));
+    assert!(book(90) == plan, "a 90 degree view twist changes the book");
+    assert!(book(45) == plan, "a 45 degree view twist changes the book");
+}
+
+/// A turned display is a rectangle in view coordinates, not a world-space window.
+#[test]
+fn plot_display_uses_the_visible_rectangle_in_a_turned_view() {
+    use cadcraft_color::Color;
+    use cadcraft_doc::{Common, EntityKind, Line, Lineweight, Space};
+    use cadcraft_engine::View;
+    use cadcraft_geom::{Vec2, Vec3};
+    use serde_json::Value;
+
+    let mut s = session();
+    s.viewport_px = (400.0, 400.0);
+    let view = View { center: Vec2::new(10.0, 20.0), height: 100.0, twist: std::f64::consts::FRAC_PI_4 };
+    assert!(s.state_mut().unwrap().set_view(view));
+    // Relative to the view centre, red at (55, 0) is visible after the turn but
+    // lies outside the equivalent world window. Blue at (45, 45) does the reverse.
+    for (x, y, color) in [(65.0, 20.0, 1), (55.0, 65.0, 5)] {
+        let line = Line { a: Vec3::new(x, y - 2.0, 0.0), b: Vec3::new(x, y + 2.0, 0.0) };
+        let common = Common { color: Color::Index(color), lineweight: Lineweight::Mm100(100), ..Default::default() };
+        s.doc_mut().unwrap().add(&Space::Model, common, EntityKind::Line(line)).unwrap();
+    }
+    let mut colors = |area: &str, window: Value| {
+        let opts = json!({ "layout": "Model", "device": "CADCraft PNG", "plotArea": area, "window": window,
+            "width": 140, "height": 140, "margins": [5, 5, 5, 5], "resolution": 100, "lineweights": true });
+        let result = s.execute("plot", &opts).unwrap();
+        let png = base64_decode(result["data"].as_str().unwrap()).unwrap();
+        let raster = cadcraft_io::raster::decode(&png).unwrap();
+        let pixels = raster.rgba().as_chunks::<4>().0;
+        let red = pixels.iter().any(|&[r, g, b, _]| r > 200 && g < 100 && b < 100);
+        let blue = pixels.iter().any(|&[r, g, b, _]| b > 200 && r < 100 && g < 100);
+        (red, blue)
+    };
+    assert_eq!(colors("window", json!([[-40, -30], [60, 70]])), (false, true), "an explicit window still uses world coordinates");
+    assert_eq!(colors("display", Value::Null), (true, false), "Display must plot the red mark visible in the turned view, not the blue mark");
 }

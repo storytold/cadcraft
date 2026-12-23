@@ -376,16 +376,14 @@ fn is_dxf(path: &str) -> bool {
     Format::from_path(path) == Some(Format::Dxf)
 }
 
-/// The drawing written to `path` with `opts`: an image, or a drawing file with no option set,
+/// `d` written to `path` with `opts`: an image, or a drawing file with no option set,
 /// through [`IoHooks::write`] (with an image's notes, [`write_noted`]); a drawing file at a
 /// chosen version or as binary DXF through the [`write_as`] hook.
-fn write_bytes(s: &Session, cmd: &str, path: &str, opts: &SaveAs) -> Result<(Vec<u8>, Vec<String>)> {
+fn write_bytes(d: &Drawing, cmd: &str, path: &str, opts: &SaveAs) -> Result<(Vec<u8>, Vec<String>)> {
     let hooks = io().ok_or_else(|| bad(cmd, "file formats are not available in this build"))?;
     if opts.binary && !is_dxf(path) {
         return Err(bad(cmd, "binary applies to DXF files only"));
     }
-    // A drawing file is the drawing outside the Block Editor; an image is what is shown.
-    let d: &cadcraft_doc::Drawing = if is_drawing_file(path) { s.state()?.drawing() } else { s.doc()? };
     let copy = (opts.portable_fonts && is_drawing_file(path)).then(|| Drawing { portable_fonts: true, ..d.clone() });
     let d = copy.as_ref().unwrap_or(d);
     // An image has no version: `write_as` would write the same bytes without the notes.
@@ -580,12 +578,23 @@ fn read_file_in(path: &std::path::Path, given: Option<&ReadControl>) -> std::res
     }
 }
 
+/// Loads what the drawing at `i`, just opened, refers to: its XREFs, then its images. The spatial
+/// index building since it opened measured it without them; where they changed what it measures it
+/// is no longer used, and one is started with them (otherwise this starts nothing).
+fn load_referenced(s: &mut Session, i: usize) {
+    super::blocks::xref::after_open(s, i);
+    super::image::after_open(s, i);
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(st) = s.docs.get(i) {
+        let _ = crate::spatial::warm(&st.doc);
+    }
+}
+
 /// Add a [`read_file`] result to the session as the active drawing: the fast half of OPEN.
 pub fn finish_open(s: &mut Session, f: ReadFile) -> Result<Value> {
     let ReadFile { drawing, binary_dxf, name, path, disk } = f;
     let i = add_read(s, drawing, binary_dxf, &name, path, disk);
-    super::blocks::xref::after_open(s, i);
-    super::image::after_open(s, i);
+    load_referenced(s, i);
     Ok(opened(s, i, true))
 }
 
@@ -660,12 +669,22 @@ fn add_read(
         2 => Some(super::modify::ProxyAs::Blocks),
         _ => None,
     };
+    // The model space the index build started by opening is measuring ([`Session::open_drawing`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    let building = how.and_then(|_| s.docs.get(i)).map(|st| st.doc.model.clone());
     if let Some(how) = how
         && let Ok(n) = super::modify::explode_proxies(s, how)
         && n > 0
     {
         let into = if how == super::modify::ProxyAs::Blocks { "blocks" } else { "ordinary objects" };
         s.echo(format!("{n} proxy objects made into {into} (PROXYOBJECTSIMPORT)."));
+    }
+    // Changed by it, that model space is in no drawing: its build would only fill a cache slot.
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(building) = building
+        && s.docs.get(i).is_none_or(|st| !st.doc.model.same_as(&building))
+    {
+        crate::spatial::forget_builds_of(&building);
     }
     for note in notes {
         s.echo(note);
@@ -678,14 +697,26 @@ pub(crate) fn open_bytes(s: &mut Session, bytes: &[u8], name: &str, path: Option
     Ok(add_read(s, drawing, binary_dxf, &name, path, disk))
 }
 
+/// Whether drawing `st` opened on a view read from its file: the Model tab's saved view, or the
+/// shown layout's sheet viewport. A fit made at open time is not one: it used the session's
+/// canvas size, which is stale before the first canvas is shown, so a viewer fits it again on
+/// its first frame, as for a Model tab with no saved view.
+pub(crate) fn opened_on_a_view(st: &crate::DocState) -> bool {
+    match &st.space {
+        cadcraft_doc::Space::Model => crate::view::saved_view(&st.doc).is_some(),
+        cadcraft_doc::Space::Paper(name) => st.doc.layout(name).is_some_and(|l| crate::view::sheet_view(l).is_some()),
+    }
+}
+
 /// OPEN's reply: the drawing's index and what reading it left out.
 fn opened(s: &Session, i: usize, entities: bool) -> Value {
     let d = s.docs.get(i).map(|st| &st.doc);
     let warnings = d.map(|d| d.read_notes.clone()).unwrap_or_default();
     // Opened on the view it was saved at: a viewer keeps it instead of fitting the extents.
-    let saved_view = d.is_some_and(|d| crate::view::saved_view(d).is_some());
+    // On a layout tab: the sheet view it was saved at, which the UI's first zoom must not replace.
+    let saved_view = s.docs.get(i).is_some_and(opened_on_a_view);
     // Too large to fit in a view (the command line said so): a viewer doesn't fit it again.
-    let view_refused = s.docs.get(i).is_some_and(|st| st.open_fit_refused);
+    let view_refused = s.docs.get(i).is_some_and(|st| st.view_refused());
     if entities {
         json!({ "index": i, "entities": d.map(|d| d.entity_count()), "warnings": warnings, "saved_view": saved_view, "view_refused": view_refused })
     } else {
@@ -704,8 +735,7 @@ fn run_open(s: &mut Session, p: &Value) -> Result<Value> {
             let bytes =
                 crate::capped_read::read_capped(std::path::Path::new(path), MAX_DRAWING_BYTES).map_err(|e| bad("open", format!("{path}: {e}")))?;
             let i = open_bytes(s, &bytes, path, Some(path.to_string()))?;
-            super::blocks::xref::after_open(s, i);
-            super::image::after_open(s, i);
+            load_referenced(s, i);
             return Ok(opened(s, i, true));
         }
         #[cfg(target_arch = "wasm32")]
@@ -715,8 +745,7 @@ fn run_open(s: &mut Session, p: &Value) -> Result<Value> {
     let bytes = base64_decode(data).ok_or_else(|| bad("open", "invalid base64"))?;
     let name = str_param(p, "name").unwrap_or("Drawing.dxf");
     let i = open_bytes(s, &bytes, name, None)?;
-    super::blocks::xref::after_open(s, i);
-    super::image::after_open(s, i);
+    load_referenced(s, i);
     Ok(opened(s, i, false))
 }
 
@@ -884,7 +913,12 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
             *st.drawing_arc_mut() = d;
         }
     }
-    let (bytes, notes) = write_bytes(s, cmd, path, opts)?;
+    let (bytes, notes) = if is_drawing_file(path) {
+        let d = drawing_to_save(s)?;
+        write_bytes(&d, cmd, path, opts)?
+    } else {
+        write_bytes(s.doc()?, cmd, path, opts)?
+    };
     let n = commit_save(s, path, &bytes, store)?;
     if is_drawing_file(path) {
         let st = s.state_mut()?;
@@ -897,6 +931,33 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
         }
     }
     Ok((n, notes))
+}
+
+/// The active drawing as a save writes it: with the Model tab's view as it is on screen as the view
+/// it is saved at (`$VIEWCTR`/`$VIEWSIZE`, which the writer repeats in the first `*Active` VPORT
+/// record), so the file opens there again (#1602). Saving used to write the view it was opened at,
+/// or the extents.
+///
+/// - From a layout or the Block Editor, the Model tab's view as it was left, never the sheet's, a
+///   viewport's or the block's.
+/// - With tiled viewports, the first tile's: the first record is the one a reader takes the view
+///   from (and that tile opens current); the other tiles keep their records.
+/// - A drawing that stores no view and still shows the one a new drawing starts with (made and
+///   saved by a script, say) stays without: the writer then falls back to the extents.
+///
+/// Only the copy written carries the view. The open drawing is left alone, since the view is not
+/// an edit: it stays clean or not as it was, and no undo step, LISP routine or running command sees
+/// a change.
+pub fn drawing_to_save(s: &Session) -> Result<std::sync::Arc<Drawing>> {
+    let mut d = s.state()?.drawing().clone();
+    let stored = d.header.saved_view();
+    if let Some(v) = s.opening_view().filter(crate::view::usable_view)
+        && stored != Some((v.center, v.height))
+        && (stored.is_some() || !crate::view::is_start_view(&v))
+    {
+        std::sync::Arc::make_mut(&mut d).header.set_saved_view(v.center, v.height);
+    }
+    Ok(d)
 }
 
 /// Put saved bytes where the user gets them: natively the file at `path`; on the web, which has
@@ -1263,7 +1324,10 @@ fn run_bytes(s: &mut Session, p: &Value) -> Result<Value> {
     let opts = save_options("document.bytes", p)?;
     let version = opts.version.unwrap_or_else(|| drawing_version(s, &format!("drawing.{fmt}")));
     let lost = not_saved_as(s.doc()?, version);
-    let (bytes, notes) = write_bytes(s, "document.bytes", &format!("drawing.{fmt}"), &opts)?;
+    let name = format!("drawing.{fmt}");
+    // A drawing file is the drawing outside the Block Editor; an image is what is shown.
+    let d: &Drawing = if is_drawing_file(&name) { s.state()?.drawing() } else { s.doc()? };
+    let (bytes, notes) = write_bytes(d, "document.bytes", &name, &opts)?;
     let mut r = json!({ "data": base64_encode(&bytes), "bytes": bytes.len() });
     report_notes(s, &mut r, notes);
     if drops_unknown(format!("drawing.{fmt}")) {
@@ -1581,6 +1645,93 @@ mod tests {
 
     use crate::Session;
     use crate::temp_dir::TempDir;
+
+    /// A drawing opened on a layout tab reports a saved view only when it was read from the file
+    /// (the layout's sheet viewport): a fit made at open time used the session's stale canvas
+    /// size, so a viewer still fits it on its first frame.
+    #[test]
+    fn the_open_reply_reports_only_a_read_sheet_view_as_saved() {
+        use cadcraft_doc::{Common, Drawing, EntityKind, Layout, Space, Viewport};
+        for sheet in [true, false] {
+            let mut d = Drawing::new_metric();
+            d.layouts = vec![Layout::new("A", 1)].into();
+            d.header.set_i64("TILEMODE", 0);
+            if sheet {
+                let vp = Viewport { width: 90.0, height: 60.0, id: 1, ..Viewport::default() };
+                d.add(&Space::Paper("A".into()), Common::default(), EntityKind::Viewport(vp)).unwrap();
+            }
+            let mut s = Session::new();
+            let i = s.open_drawing(d, "t", None);
+            assert_eq!(s.docs[i].space, Space::Paper("A".into()));
+            assert_eq!(super::opened(&s, i, true)["saved_view"], json!(sheet), "sheet viewport: {sheet}");
+        }
+    }
+
+    /// A layout with no sheet view fits its visible content on its first frame, so a Model fit
+    /// that OPEN refused (no view holds the drawing) is not reported as one a viewer keeps.
+    #[test]
+    fn the_open_reply_does_not_refuse_a_layout_with_no_sheet_view_for_the_model_fit() {
+        use cadcraft_doc::{Common, Drawing, EntityKind, Layout, Line, Space};
+        use cadcraft_geom::Vec3;
+        let mut d = Drawing::new_metric();
+        d.layouts = vec![Layout::new("A", 1)].into();
+        d.header.set_i64("TILEMODE", 0);
+        // A span no view holds: the Model fit is refused at open.
+        let span = EntityKind::Line(Line { a: Vec3::new(-1e308, 0.0, 0.0), b: Vec3::new(1e308, 0.0, 0.0) });
+        d.add(&Space::Model, Common::default(), span).unwrap();
+        let line = EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(100.0, 50.0, 0.0) });
+        d.add(&Space::Paper("A".into()), Common::default(), line).unwrap();
+        let mut s = Session::new();
+        let i = s.open_drawing(d, "t", None);
+        assert_eq!(s.docs[i].space, Space::Paper("A".into()));
+        let r = super::opened(&s, i, true);
+        assert_eq!(r["view_refused"], json!(false), "{r}");
+        assert_eq!(r["saved_view"], json!(false), "{r}");
+    }
+
+    /// The first frame of a layout with no sheet view fits what is visible on it, as its first
+    /// switch does: geometry on a turned-off layer, which ZOOM Extents counts, does not make the
+    /// view taller.
+    #[test]
+    fn the_first_frame_of_a_layout_with_no_sheet_view_fits_its_visible_content() {
+        use cadcraft_doc::{Common, Drawing, EntityKind, Layout, Line, Space};
+        use cadcraft_geom::Vec3;
+        let mut d = Drawing::new_metric();
+        d.layouts = vec![Layout::new("A", 1)].into();
+        d.header.set_i64("TILEMODE", 0);
+        d.ensure_layer("Off");
+        d.layer_mut("Off").unwrap().on = false;
+        let far = EntityKind::Line(Line { a: Vec3::new(1e6, 1e6, 0.0), b: Vec3::new(1e6, 1e6 + 1.0, 0.0) });
+        d.add(&Space::Paper("A".into()), Common { layer: "Off".into(), ..Common::default() }, far).unwrap();
+        let near = EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(100.0, 50.0, 0.0) });
+        d.add(&Space::Paper("A".into()), Common::default(), near).unwrap();
+        let mut s = Session::new();
+        s.open_drawing(d, "t", None);
+        s.viewport_px = (1200.0, 800.0);
+        s.fit_on_first_frame().unwrap();
+        let v = s.state().unwrap().view();
+        assert!(v.height < 1e3, "the visible line is fitted, not the turned-off one: {v:?}");
+        assert!((v.center.x - 50.0).abs() < v.height && (v.center.y - 25.0).abs() < v.height, "{v:?}");
+    }
+
+    /// A visible line taller than a number can hold is no fit of its own: the first frame falls
+    /// back to ZOOM Extents, which holds it, instead of keeping the default view.
+    #[test]
+    fn the_first_frame_of_a_layout_holds_a_visible_line_no_fit_of_its_own_can_hold() {
+        use cadcraft_doc::{Common, Drawing, EntityKind, Layout, Line, Space};
+        use cadcraft_geom::Vec3;
+        let mut d = Drawing::new_metric();
+        d.layouts = vec![Layout::new("A", 1)].into();
+        d.header.set_i64("TILEMODE", 0);
+        let tall = EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(0.0, 1.6e308, 0.0) });
+        d.add(&Space::Paper("A".into()), Common::default(), tall).unwrap();
+        let mut s = Session::new();
+        s.open_drawing(d, "t", None);
+        s.viewport_px = (1200.0, 800.0);
+        s.fit_on_first_frame().unwrap();
+        let v = s.state().unwrap().view();
+        assert!(v.height >= 1.6e308, "the line is in the view, not the default one: {v:?}");
+    }
 
     /// Notes join the warnings a result already has instead of replacing them, and are said on
     /// the command line.
