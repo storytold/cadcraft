@@ -318,6 +318,16 @@ struct PendingPick {
     then: PickDone,
 }
 
+/// The LISP files a launch named, until they are loaded ([`CadApp::open_lisp_files_after_reads`]).
+#[derive(Default)]
+struct LaunchLisp {
+    files: Vec<std::path::PathBuf>,
+    /// The drawings that were being read when the files were queued, in launch order: the ones
+    /// the files were named with. Empty when nothing was being read, and the files load into the
+    /// active drawing.
+    drawings: Vec<std::path::PathBuf>,
+}
+
 pub struct CadApp {
     pub system_languages: Vec<String>,
     /// Whether the operating system shows animations, as the host reads it; `None` when the OS
@@ -351,7 +361,7 @@ pub struct CadApp {
     /// Drawings being read on worker threads ([`opening`]).
     pub opening: opening::Opening,
     /// LISP files named at launch that wait for the drawings being read ([`Self::open_lisp_files_after_reads`]).
-    pending_lisp: Vec<std::path::PathBuf>,
+    launch_lisp: LaunchLisp,
     pub integrated_titlebar: bool,
     /// Both frames of Use system title bar, where it applies ([`title_bar::TitleBar`]).
     title_bar: Option<title_bar::TitleBar>,
@@ -522,7 +532,7 @@ impl CadApp {
             status: None,
             open_error: None,
             opening: opening::Opening::default(),
-            pending_lisp: Vec::new(),
+            launch_lisp: LaunchLisp::default(),
             integrated_titlebar: false,
             title_bar: None,
             control_rx: None,
@@ -1036,11 +1046,16 @@ impl CadApp {
 
     /// Load LISP files named at launch once the drawings named with them have been read. A routine
     /// lives in the drawing that was active when it was loaded, so with a read still running the
-    /// files wait for [`Self::finish_opening`], which loads them after the finished reads have
-    /// been added (or failed, or been cancelled: then into the drawing that is active). With no
-    /// read running they load at once.
+    /// files wait for [`Self::finish_opening`], which loads them into the first of those drawings
+    /// (in launch order) that opened, switching to it when another is active. When none opened (the
+    /// reads failed or were cancelled) the files are not loaded, and the command line says so:
+    /// the stand-in or another drawing is not the one they were named with. With no read running
+    /// they load at once into the active drawing.
     pub fn open_lisp_files_after_reads(&mut self, files: impl IntoIterator<Item = std::path::PathBuf>) {
-        self.pending_lisp.extend(files);
+        self.launch_lisp.files.extend(files);
+        if self.opening.busy() {
+            self.launch_lisp.drawings = self.opening.paths();
+        }
         self.load_pending_lisp();
     }
 
@@ -1048,17 +1063,42 @@ impl CadApp {
     /// A file leaves the queue when it is tried; while a routine runs (one of the files may wait
     /// for input) the rest stay queued, and the next [`Self::finish_opening`] goes on.
     fn load_pending_lisp(&mut self) {
-        if self.opening.busy() || self.pending_lisp.is_empty() {
+        if self.opening.busy() || self.launch_lisp.files.is_empty() || self.session.lisp_running() {
+            return;
+        }
+        if !self.launch_lisp.drawings.is_empty() && !self.select_launch_drawing() {
+            let files = std::mem::take(&mut self.launch_lisp.files);
+            self.launch_lisp.drawings.clear();
+            for f in files {
+                self.session.echo(format!("{}: not loaded, the drawing it was named with did not open", f.display()));
+            }
             return;
         }
         // The drawing's startup files come first, as they do before a routine of the first frame.
-        if !self.session.lisp_running() {
-            self.session.lisp_tick();
-        }
-        while !self.session.lisp_running() && !self.pending_lisp.is_empty() {
-            let f = self.pending_lisp.remove(0);
+        self.session.lisp_tick();
+        while !self.session.lisp_running() && !self.launch_lisp.files.is_empty() {
+            let f = self.launch_lisp.files.remove(0);
             self.open_path(&f);
         }
+        if self.launch_lisp.files.is_empty() {
+            self.launch_lisp.drawings.clear();
+        }
+    }
+
+    /// Make the first drawing the launch named that is open the active one. False when none is
+    /// open (it failed, was cancelled, or was closed since).
+    fn select_launch_drawing(&mut self) -> bool {
+        let docs = &self.session.docs;
+        let target = self
+            .launch_lisp
+            .drawings
+            .iter()
+            .find_map(|p| docs.iter().position(|d| d.path.as_deref().is_some_and(|dp| opening::same_path(Path::new(dp), p))));
+        let Some(index) = target else { return false };
+        if self.session.state().is_ok_and(|s| s.uid == docs[index].uid) {
+            return true;
+        }
+        self.run("document.switch", json!({"index": index})).is_ok()
     }
 
     /// OPEN typed at the command line with the file to open (`OPEN C:\plans\big.dwg`, or the JSON
