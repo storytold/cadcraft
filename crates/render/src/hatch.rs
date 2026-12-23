@@ -719,6 +719,11 @@ impl Family<'_> {
                     None => (*x0, *x1),
                 };
                 if span_cut.is_some() && x1 <= x0 {
+                    // A view with no width (a pick with no aperture) keeps the strokes that reach
+                    // its line, as dots there: a span cut to it is a point, not nothing.
+                    if x1 == x0 && span_cut.is_some_and(|(a, b)| a == b) && (solid_line || self.inks(x0, offset, pat_len)) {
+                        out.push(vec![self.to_world(Vec2::new(x0, y))]);
+                    }
                     continue;
                 }
                 if solid_line {
@@ -728,6 +733,19 @@ impl Family<'_> {
                 }
             }
         }
+    }
+
+    /// Whether the line draws at `x` (on a dash, or at a dot), its phase anchored at x = `offset`.
+    fn inks(&self, x: f64, offset: f64, pat_len: f64) -> bool {
+        let phase = (x - offset).rem_euclid(pat_len);
+        let mut at = 0.0;
+        let mut ink = false;
+        for d in self.dashes {
+            let len = d.abs();
+            ink |= (*d > 0.0 && phase >= at && phase <= at + len) || (*d == 0.0 && phase == at);
+            at += len;
+        }
+        ink
     }
 
     /// The dashes and dots of the span `x0..x1` of the line at `y`, phase anchored at x = `offset`.

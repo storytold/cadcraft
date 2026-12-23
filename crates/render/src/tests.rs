@@ -2075,6 +2075,25 @@ fn normal_zoom_pattern_is_unchanged() {
     }
 }
 
+/// A view of no width (a pick with no aperture, on a stroke) keeps the strokes of the whole
+/// build that reach it, as dots, for a continuous family and a dashed one.
+#[test]
+fn a_view_of_no_width_keeps_the_stroke_through_it() {
+    for pattern in ["ANSI31", "ANSI33"] {
+        let h = pattern_hatch(pattern, 1.0, (0.0, 0.0, 6.0, 4.0));
+        let loops = loops_of(&h);
+        let d = cadcraft_doc::Drawing::new_imperial();
+        let full = crate::hatch::pattern_lines(&d, &h, &loops, 0.0, None);
+        let strokes: Vec<&Vec<Vec2>> = full.iter().filter(|r| r.len() == 2 && (r[1] - r[0]).len() > 0.05).collect();
+        assert!(strokes.len() > 3, "{pattern}");
+        for r in strokes.iter().step_by(strokes.len() / 3) {
+            let m = (r[0] + r[1]) * 0.5;
+            let at = crate::hatch::pattern_lines(&d, &h, &loops, 0.0, Some(&Bounds2::new(m, m)));
+            assert!(at.iter().any(|q| q.len() == 1 && (q[0] - m).len() < 1e-9), "{pattern}: a dot on the stroke at {m:?}");
+        }
+    }
+}
+
 #[test]
 fn dash_repeat_under_two_pixels_is_one_run() {
     // ANSI33's dashed family repeats every 0.1875: at 0.1 per pixel it reads as a continuous line,
