@@ -188,7 +188,10 @@ default font; `AcadAnnotative` xdata in the `-3` group sets the annotative flag.
 use the style's name are redrawn, as when STYLE makes it. It returns nil and changes nothing for
 a missing group 70 or a name that is empty, invalid or already in use (any case); a shape-file
 record (70 bit 1); a height below 0, a width factor not above 0 or above 100, or an oblique
-angle beyond ±85° (STYLE's limits), or a value that isn't finite; a number in group 2, 3 or 4 or
+angle that is beyond ±85° (STYLE's limits) once it is wrapped to -180° to 180° (a slant of 345°,
+as a file may hold it, is -15°, and the style keeps -15°; the list returned is the one given,
+and any whole number of turns is wrapped, so a number typed in degrees by mistake is read as
+radians), or a value that isn't finite; a number in group 2, 3 or 4 or
 text in a numeric group; a `-3` group that is bad or names an application other than `ACAD` and
 `AcadAnnotative`; and a drawing that holds 100,000 text styles.
 
