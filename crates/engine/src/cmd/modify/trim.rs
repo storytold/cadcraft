@@ -388,8 +388,8 @@ pub(super) fn replace_with_pieces(s: &mut Session, h: Handle, pieces: Vec<Entity
 /// (measured by 2ez4gcx for #2548; not from a published source).
 ///
 /// The rest follows the same rule without having been compared with AutoCAD: an elliptical arc's
-/// centre Z, a ray's base Z (and that of the line a ray or xline cut at both ends leaves), and
-/// every EXTEND and LENGTHEN, a sloped line's included.
+/// centre Z (LENGTHEN's too), a ray's base Z (and that of the line a ray or xline cut at both ends
+/// leaves), and every EXTEND, a sloped line's included.
 pub(crate) fn inherit(source: &EntityKind, mut piece: EntityKind) -> EntityKind {
     match (source, &mut piece) {
         (EntityKind::Line(s), EntityKind::Line(p)) => {
