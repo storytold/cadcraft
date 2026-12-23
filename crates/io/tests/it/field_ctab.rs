@@ -138,7 +138,7 @@ fn a_field_is_found_after_the_objects_were_reordered_at_the_same_count() {
     f.objects.push(first);
     for h in &texts {
         let field = d.foreign.text_field(*h);
-        assert_eq!(field.map(|f| f.cached), Some("MODEL".to_string()), "{h:?}");
+        assert_eq!(field.map(|f| f.cached), Some("MODEL".into()), "{h:?}");
     }
 }
 
@@ -275,7 +275,7 @@ fn a_compound_field_whose_children_cached_nothing_is_evaluated() {
     }
     f.entities.insert(h, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
     let field = d.foreign.text_field(h).unwrap();
-    assert_eq!(field.cached, "");
+    assert_eq!(&*field.cached, "");
     assert_eq!(field.text_for("anything", "S1").as_deref(), Some("Sheet S1"));
 }
 
@@ -293,7 +293,7 @@ fn the_field_survives_a_dxf_round_trip() {
             .filter_map(|e| d.foreign.text_field(e.handle))
             .collect();
         assert_eq!(fields.len(), 3, "{fields:?}");
-        assert!(fields.iter().all(|f| f.code == format!("%<{CODE}>%") && f.cached == "MODEL"));
+        assert!(fields.iter().all(|f| *f.code == format!("%<{CODE}>%") && &*f.cached == "MODEL"));
         for sheet in ["SHEET-01", "SHEET-02"] {
             assert_eq!(drawn(d, sheet), drawn(&sheets(false), sheet), "{sheet}");
         }
@@ -406,7 +406,7 @@ fn a_field_a_writer_left_the_cached_text_out_of_is_evaluated() {
     let h = d.layouts.iter().flat_map(|l| l.entities.iter()).next().unwrap().handle;
     let dict = field_objects(&mut d, h, CODE, "");
     Arc::make_mut(&mut d.foreign).entities.insert(h, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
-    assert_eq!(d.foreign.text_field(h).map(|f| f.cached), Some(String::new()));
+    assert_eq!(d.foreign.text_field(h).map(|f| f.cached), Some("".into()));
     assert_eq!(drawn(&d, "SHEET-01"), drawn(&one_sheet("SHEET-01", "SHEET-01", false), "SHEET-01"));
 }
 

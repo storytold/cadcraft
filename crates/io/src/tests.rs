@@ -897,6 +897,39 @@ const HOSTILE_FIELD: &str = "0\nSECTION\n2\nOBJECTS\n\
 0\nFIELD\n5\nF1\n2\n%<\\_FldIdx 0>%%<\\_FldIdx 0>%%<\\_FldIdx 0>%\n90\n1\n360\nF1\n97\n0\n301\n\n\
 0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nTEXT\n5\nA1\n102\n{ACAD_XDICTIONARY\n360\nD1\n102\n}\n1\nx\n40\n1\n10\n0\n20\n0\n0\nENDSEC\n0\nEOF\n";
 
+/// `texts` texts with one field of 64 children that all name the same long child: through one
+/// extension dictionary (`shared`), or each through its own to one field dictionary.
+fn linked_field_file(texts: usize, shared: bool) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::from("0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n5\nD2\n330\n1000\n3\nTEXT\n360\nF1\n");
+    for i in 0..if shared { 1 } else { texts } {
+        let _ = write!(s, "0\nDICTIONARY\n5\n{:X}\n330\n{:X}\n3\nACAD_FIELD\n360\nD2\n", 0x1000 + i, 0x9000 + i);
+    }
+    let _ = write!(s, "0\nFIELD\n5\nF1\n330\nD2\n2\n%<\\_FldIdx 0>%\n90\n64\n{}97\n0\n301\n\n", "360\nF2\n".repeat(64));
+    let _ = write!(s, "0\nFIELD\n5\nF2\n330\nF1\n2\n\\AcVar ctab \\f {}\n90\n0\n97\n0\n301\nMODEL\n0\nENDSEC\n", "x".repeat(65_000));
+    s.push_str("0\nSECTION\n2\nENTITIES\n");
+    for i in 0..texts {
+        let dictionary = 0x1000 + if shared { 0 } else { i };
+        let _ = write!(s, "0\nTEXT\n5\n{:X}\n102\n{{ACAD_XDICTIONARY\n360\n{dictionary:X}\n102\n}}\n1\nMODEL\n40\n1\n10\n0\n20\n0\n", 0x9000 + i);
+    }
+    s.push_str("0\nENDSEC\n0\nEOF\n");
+    s
+}
+
+/// A file can link one long field from any number of texts: it is read once, not for each.
+#[test]
+fn a_field_many_texts_link_is_read_once() {
+    for shared in [true, false] {
+        let reads = |texts: usize| {
+            let d = read(linked_field_file(texts, shared).as_bytes(), "x.dxf").unwrap();
+            let fields = d.model.iter().filter(|e| d.foreign.text_field(e.handle).is_some()).count();
+            assert_eq!(fields, texts, "every text has the field (shared: {shared})");
+            d.foreign.object_index.field_reads()
+        };
+        assert_eq!(reads(200), reads(2), "the reads do not grow with the texts (shared: {shared})");
+    }
+}
+
 #[test]
 fn hostile_dxf_does_not_panic() {
     for t in [
@@ -907,6 +940,7 @@ fn hostile_dxf_does_not_panic() {
         "0\nSECTION\n2\nENTITIES\n0\nLWPOLYLINE\n42\n5\n20\n1\n0\nENDSEC\n0\nEOF\n",
         // A text whose field names itself as its own child, and a dictionary chain that loops.
         HOSTILE_FIELD,
+        &linked_field_file(64, true),
     ] {
         if let Ok(d) = read(t.as_bytes(), "x.dxf") {
             let _ = cadcraft_render::build(&d, &Space::Model, &cadcraft_render::Options::default());

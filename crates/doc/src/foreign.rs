@@ -167,6 +167,11 @@ pub struct ObjectIndex {
     ctab: std::sync::Mutex<Option<(Shape, bool)>>,
     /// How many times the `CTAB` flag was worked out (for tests).
     ctab_scans: std::sync::atomic::AtomicUsize,
+    /// The fields worked out so far ([`crate::field`]), with the shape of the objects they were
+    /// read from.
+    fields: std::sync::Mutex<Option<(Shape, crate::field::FieldCache)>>,
+    /// How many field codes were read into that (for tests).
+    field_reads: std::sync::atomic::AtomicUsize,
 }
 
 type Shape = (usize, Option<Handle>, Option<Handle>);
@@ -231,6 +236,34 @@ impl ObjectIndex {
         let has = scan();
         *guard = Some((now, has));
         has
+    }
+
+    /// `look` with the fields of `objects` worked out so far, which are kept while the objects
+    /// keep their shape (or until [`ObjectIndex::forget_fields`]): a field that many texts link
+    /// is read once, not at every lookup of every text.
+    pub(crate) fn fields<T>(&self, objects: &[ForeignObject], look: impl FnOnce(&mut crate::field::FieldCache) -> T) -> T {
+        // A poisoned lock only means another thread panicked: every entry is complete when it is
+        // put in, so what is there is safe to use.
+        let mut guard = self.fields.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = shape(objects);
+        if guard.as_ref().is_some_and(|(at, _)| *at != now) {
+            *guard = None;
+        }
+        look(&mut guard.get_or_insert_with(|| (now, Default::default())).1)
+    }
+
+    /// Forgets the fields worked out so far, after objects were changed in place.
+    pub(crate) fn forget_fields(&self) {
+        *self.fields.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    pub(crate) fn count_field_read(&self) {
+        self.field_reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// How many field codes were read for [`Foreign::text_field`] and [`Foreign::attrib_field`].
+    pub fn field_reads(&self) -> usize {
+        self.field_reads.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// How many times [`ObjectIndex::ctab`] worked the flag out.

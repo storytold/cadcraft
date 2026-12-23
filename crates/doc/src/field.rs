@@ -5,6 +5,7 @@
 //! Everything else keeps showing its cached text.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use craft_dxf::mtext_tokens::{StackMode, Token, Tokens};
 
@@ -19,6 +20,26 @@ const MAX_GONE: usize = 4 * MAX_CHILDREN;
 const MAX_CHILDREN: usize = 64;
 /// The most places in an MTEXT's contents tried for the one that displays the cached text.
 const MAX_PLACES: usize = 8;
+
+/// A plain child field, as its parent takes it in.
+#[derive(Debug, Clone)]
+struct Child {
+    /// Its code between `%<` and `>%`.
+    mark: Arc<str>,
+    /// Its cached text.
+    shown: Arc<str>,
+}
+
+/// The fields worked out so far (see [`Foreign::field_in`]), each step by handle.
+#[derive(Debug, Default)]
+pub(crate) struct FieldCache {
+    /// The field dictionary each extension dictionary names.
+    dictionaries: HashMap<Handle, Option<Handle>>,
+    /// The `FIELD` object each field dictionary holds for the text.
+    field_dictionaries: HashMap<Handle, Option<Handle>>,
+    fields: HashMap<Handle, Option<TextField>>,
+    children: HashMap<Handle, Option<Child>>,
+}
 
 /// What links an extension dictionary that holds a field.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -275,9 +296,9 @@ pub fn attrib_key(insert: Handle, tag: &str, nth: usize) -> ForeignKey {
 pub struct TextField {
     /// The field code (DXF group 2, with its continuation groups 3): `\AcVar ctab \f "%tc1"`, or
     /// text with `%<\AcVar ctab>%` fields in it.
-    pub code: String,
+    pub code: Arc<str>,
     /// The text the field showed when the file was saved (group 301).
-    pub cached: String,
+    pub cached: Arc<str>,
     /// What the text read as when the file was loaded, for a field with no cached text of its
     /// own: the field shows only while the text still has it (an empty text counts). `None` when
     /// it is not known.
@@ -371,6 +392,8 @@ impl Foreign {
         for t in targets {
             self.drop_field(t, &mut links, &mut gone);
         }
+        // Dictionaries were changed in place, which the shape of the objects does not show.
+        self.object_index.forget_fields();
         if gone.is_empty() {
             return;
         }
@@ -570,13 +593,6 @@ impl Foreign {
         Some(field)
     }
 
-    /// The `FIELD` object the extension dictionary `xdict` holds for the text
-    /// (`ACAD_FIELD` -> `TEXT` -> `FIELD`).
-    fn top_field(&self, xdict: Handle) -> Option<&ForeignObject> {
-        let (_, _, fields) = acad_entry(&self.object(xdict)?.tags, "ACAD_FIELD")?;
-        self.field_dictionary_text(fields)
-    }
-
     /// The `FIELD` object the field dictionary `fields` holds under `TEXT`; `None` when `fields`
     /// is no such dictionary.
     fn field_dictionary_text(&self, fields: Handle) -> Option<&ForeignObject> {
@@ -606,8 +622,31 @@ impl Foreign {
         })
     }
 
+    /// The field the extension dictionary `xdict` holds for the text (`ACAD_FIELD` -> `TEXT` ->
+    /// `FIELD`). Many texts may link one dictionary, and many dictionaries one field dictionary or
+    /// field: each step is worked out once ([`crate::foreign::ObjectIndex::fields`]), and a
+    /// lookup copies no code.
     fn field_in(&self, xdict: Handle) -> Option<TextField> {
-        let field = self.top_field(xdict)?;
+        self.object_index.fields(&self.objects, |cache| {
+            let fields = *cache
+                .dictionaries
+                .entry(xdict)
+                .or_insert_with(|| self.object(xdict).and_then(|o| acad_entry(&o.tags, "ACAD_FIELD")).map(|(_, _, h)| h));
+            let fields = fields?;
+            let field = *cache.field_dictionaries.entry(fields).or_insert_with(|| self.field_dictionary_text(fields).map(|o| o.handle));
+            let field = field?;
+            if let Some(known) = cache.fields.get(&field) {
+                return known.clone();
+            }
+            let read = self.object(field).and_then(|o| self.read_field(o, &mut cache.children));
+            cache.fields.insert(field, read.clone());
+            read
+        })
+    }
+
+    /// The field object `field` with the codes of its children, each read once into `known`.
+    fn read_field(&self, field: &ForeignObject, known: &mut HashMap<Handle, Option<Child>>) -> Option<TextField> {
+        self.object_index.count_field_read();
         let code = code_of(field)?;
         // What the text showed when it was saved: the field's own cached text, which a compound
         // field leaves empty (its children hold theirs), else its code with each child's text.
@@ -618,7 +657,7 @@ impl Foreign {
         // A compound field (`%<\_FldIdx 0>%`) names its child fields by index: the 360 handles
         // between the child count (90) and the next numeric group (97), in order. A child that
         // is not a plain field keeps its index mark, which no evaluation matches.
-        let children: Vec<Option<(String, &str)>> = field
+        let children: Vec<Option<Child>> = field
             .tags
             .iter()
             .skip_while(|t| t.code != 90)
@@ -627,18 +666,13 @@ impl Foreign {
             .filter(|t| t.code == 360)
             .filter_map(|t| Handle::parse_hex(t.value.trim()))
             .take(MAX_CHILDREN)
-            .map(|h| {
-                let o = self.object(h).filter(|o| o.kind.eq_ignore_ascii_case("FIELD"))?;
-                let inner = code_of(o)?;
-                let shown = o.tags.iter().find(|t| t.code == 301).map(|t| t.value.as_str()).unwrap_or_default();
-                (!inner.is_empty() && !inner.contains("%<")).then_some((inner, shown))
-            })
+            .map(|h| known.entry(h).or_insert_with(|| self.read_child(h)).clone())
             .collect();
         // A child that would grow the field past the limit leaves the text as cached.
         let (code, shown) = if children.iter().any(Option::is_some) {
             (
-                expand_marks(&code, |i| children.get(i)?.as_ref().map(|(inner, _)| format!("%<{inner}>%")))?,
-                expand_marks(&code, |i| children.get(i)?.as_ref().map(|(_, shown)| (*shown).to_string()))?,
+                expand_marks(&code, |i| children.get(i)?.as_ref().map(|c| &*c.mark))?,
+                expand_marks(&code, |i| children.get(i)?.as_ref().map(|c| &*c.shown))?,
             )
         } else {
             (code, String::new())
@@ -647,7 +681,7 @@ impl Foreign {
         // wherever its text shows.
         // Children with no text of theirs leave nothing to compare with either, whatever literal
         // text surrounds their marks.
-        let childless = children.iter().flatten().all(|(_, shown)| shown.is_empty());
+        let childless = children.iter().flatten().all(|c| c.shown.is_empty());
         let cached = if !own.is_empty() {
             own.to_string()
         } else if childless {
@@ -655,7 +689,19 @@ impl Foreign {
         } else {
             shown
         };
-        (!code.is_empty()).then_some(TextField { code, cached, loaded: None })
+        (!code.is_empty()).then(|| TextField { code: code.into(), cached: cached.into(), loaded: None })
+    }
+
+    /// The child field `h`, when it is a plain field.
+    fn read_child(&self, h: Handle) -> Option<Child> {
+        let o = self.object(h).filter(|o| o.kind.eq_ignore_ascii_case("FIELD"))?;
+        self.object_index.count_field_read();
+        let inner = code_of(o)?;
+        if inner.is_empty() || inner.contains("%<") {
+            return None;
+        }
+        let shown = o.tags.iter().find(|t| t.code == 301).map(|t| t.value.as_str()).unwrap_or_default();
+        Some(Child { mark: format!("%<{inner}>%").into(), shown: shown.into() })
     }
 }
 
@@ -751,7 +797,7 @@ fn displayed(contents: &str) -> String {
 /// `template` with each index mark `%<\_FldIdx N>%` replaced by `pick(N)` (a mark `pick` has no
 /// text for stays), in one pass over `template`: what is put in is never searched for marks
 /// again. `None` when the result would pass [`MAX_CODE`].
-fn expand_marks(template: &str, pick: impl Fn(usize) -> Option<String>) -> Option<String> {
+fn expand_marks<S: AsRef<str>>(template: &str, pick: impl Fn(usize) -> Option<S>) -> Option<String> {
     const OPEN: &str = "%<\\_FldIdx ";
     let mut out = String::new();
     let mut rest = template;
@@ -766,7 +812,9 @@ fn expand_marks(template: &str, pick: impl Fn(usize) -> Option<String>) -> Optio
         let mark = after.get(..end + 2)?;
         let index = after.get(OPEN.len()..end)?.trim().parse::<usize>().ok();
         match index.and_then(&pick) {
-            Some(text) => out.push_str(&text),
+            // Checked first: a child's cached text has no limit of its own.
+            Some(text) if text.as_ref().len() > MAX_CODE.saturating_sub(out.len()) => return None,
+            Some(text) => out.push_str(text.as_ref()),
             None => out.push_str(mark),
         }
         if out.len() > MAX_CODE {
@@ -791,7 +839,7 @@ impl TextField {
             return ctab(code, tab, strict);
         }
         let mut out = String::new();
-        let mut rest = self.code.as_str();
+        let mut rest = &*self.code;
         while let Some(start) = rest.find("%<") {
             out.push_str(rest.get(..start)?);
             let after = rest.get(start + 2..)?;
@@ -812,7 +860,7 @@ impl TextField {
         // The text the field started from: the cached text, else what the text read as when
         // loaded. Edited since, it keeps what it was edited to. With neither known, the field is
         // evaluated wherever it shows.
-        let start = if self.cached.is_empty() { self.loaded.as_deref() } else { Some(self.cached.as_str()) };
+        let start = if self.cached.is_empty() { self.loaded.as_deref() } else { Some(&*self.cached) };
         if start.is_some_and(|s| s != value) {
             return None;
         }
@@ -824,12 +872,14 @@ impl TextField {
     /// longer the cached text (they were edited).
     pub fn in_contents(&self, contents: &str, tab: &str) -> Option<String> {
         let shown = self.text_on(tab)?;
-        if self.cached.is_empty() || self.cached == shown || displayed(contents) != displayed(&self.cached) {
+        // Contents without the cached text have no place to put another, and are told apart before
+        // the cached text (which many texts may share) is gone through.
+        if self.cached.is_empty() || *self.cached == *shown || !contents.contains(&*self.cached) || displayed(contents) != displayed(&self.cached) {
             return None;
         }
         let want = displayed(&shown);
         // The first place may be in a formatting code (a font's name): take the one that shows.
-        contents.match_indices(&self.cached).take(MAX_PLACES).find_map(|(at, found)| {
+        contents.match_indices(&*self.cached).take(MAX_PLACES).find_map(|(at, found)| {
             let out = [contents.get(..at)?, &shown, contents.get(at + found.len()..)?].concat();
             (displayed(&out) == want).then_some(out)
         })
@@ -910,7 +960,7 @@ mod tests {
 
     #[test]
     fn an_uncached_field_is_evaluated_only_while_the_text_is_as_loaded() {
-        let f = TextField { code: "\\AcVar ctab \\f \"%tc1\"".into(), cached: String::new(), loaded: Some(String::new()) };
+        let f = TextField { code: "\\AcVar ctab \\f \"%tc1\"".into(), cached: "".into(), loaded: Some(String::new()) };
         assert_eq!(f.text_for("", "S1").as_deref(), Some("S1"));
         assert_eq!(f.text_for("HELLO", "S1"), None);
         let g = TextField { loaded: Some("old".into()), ..f };
