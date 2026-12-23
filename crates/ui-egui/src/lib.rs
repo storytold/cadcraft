@@ -350,6 +350,8 @@ pub struct CadApp {
     open_error: Option<String>,
     /// Drawings being read on worker threads ([`opening`]).
     pub opening: opening::Opening,
+    /// LISP files named at launch that wait for the drawings being read ([`Self::open_lisp_files_after_reads`]).
+    pending_lisp: Vec<std::path::PathBuf>,
     pub integrated_titlebar: bool,
     /// Both frames of Use system title bar, where it applies ([`title_bar::TitleBar`]).
     title_bar: Option<title_bar::TitleBar>,
@@ -520,6 +522,7 @@ impl CadApp {
             status: None,
             open_error: None,
             opening: opening::Opening::default(),
+            pending_lisp: Vec::new(),
             integrated_titlebar: false,
             title_bar: None,
             control_rx: None,
@@ -1031,6 +1034,26 @@ impl CadApp {
         }
     }
 
+    /// Load LISP files named at launch once the drawings named with them have been read. A routine
+    /// lives in the drawing that was active when it was loaded, so with a read still running the
+    /// files wait for [`Self::finish_opening`], which loads them after the finished reads have
+    /// been added (or failed, or been cancelled: then into the drawing that is active). With no
+    /// read running they load at once.
+    pub fn open_lisp_files_after_reads(&mut self, files: impl IntoIterator<Item = std::path::PathBuf>) {
+        self.pending_lisp.extend(files);
+        self.load_pending_lisp();
+    }
+
+    /// Load the files [`Self::open_lisp_files_after_reads`] kept, unless a read is still running.
+    fn load_pending_lisp(&mut self) {
+        if self.opening.busy() || self.pending_lisp.is_empty() {
+            return;
+        }
+        for f in std::mem::take(&mut self.pending_lisp) {
+            self.open_path(&f);
+        }
+    }
+
     /// OPEN typed at the command line with the file to open (`OPEN C:\plans\big.dwg`, or the JSON
     /// form with only a path, `open {"path": "…"}`): read in the background as File ▸ Open reads it
     /// ([`Self::open_path`]), so a large drawing doesn't freeze the window. False, and the line runs
@@ -1044,7 +1067,8 @@ impl CadApp {
     }
 
     /// Add the files whose background read has finished; report the ones that failed as a failed
-    /// OPEN is reported. Called every frame.
+    /// OPEN is reported. Called every frame. Once no read is left, it loads the LISP files that
+    /// waited for them ([`Self::open_lisp_files_after_reads`]).
     pub fn finish_opening(&mut self) {
         for (path, outcome) in self.opening.poll() {
             // A drawing may have been opened or saved at this path while the read was pending.
@@ -1066,6 +1090,7 @@ impl CadApp {
             }
             self.opened(r);
         }
+        self.load_pending_lisp();
     }
 
     /// Cancel the drawings being read in the background (the Opening card's Cancel, or Esc with

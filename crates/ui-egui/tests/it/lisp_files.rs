@@ -87,3 +87,37 @@ fn a_lisp_file_dropped_with_no_drawing_is_refused_and_says_why() {
     app.open_bytes("a.lsp", b"(defun c:a () (princ))");
     assert!(app.session.log.iter().any(|l| l == "a.lsp successfully loaded."), "{:?}", app.session.log);
 }
+
+/// A LISP file named at launch with a drawing still being read waits for that drawing: a routine
+/// lives in the drawing that is active when it loads, and the one that opens is the one worked in.
+#[test]
+fn a_launch_lisp_file_waits_for_the_drawing_being_read() {
+    use std::time::{Duration, Instant};
+
+    cadcraft_engine::cmd::file::set_io(cadcraft_engine::cmd::file::IoHooks {
+        read: |_, _| Ok(cadcraft_engine::doc::Drawing::new_metric()),
+        write: |_, _| Ok(b"0\nSECTION\n0\nENDSEC\n0\nEOF\n".to_vec()),
+        plot: None,
+    });
+    let dir = crate::temp_dir::TempDir::new("launch-lisp");
+    let plan = dir.file("plan.dxf", b"0\nEOF\n");
+    let tools = dir.file("tools.lsp", b"(defun c:hello () (princ \"hi from lisp\") (princ))");
+    let mut app = CadApp::new(Session::empty(), Services::default());
+    app.open_path(std::path::Path::new(&plan));
+    assert!(app.opening.busy());
+    // The stand-in drawing a launch makes while the file is read.
+    app.session.new_drawing(false);
+    app.open_lisp_files_after_reads([std::path::PathBuf::from(&tools)]);
+    assert!(!app.session.log.iter().any(|l| l.contains("successfully loaded")), "waits for the read: {:?}", app.session.log);
+
+    let t = Instant::now();
+    while app.opening.busy() && t.elapsed() < Duration::from_secs(10) {
+        app.finish_opening();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    app.finish_opening();
+    assert_eq!(app.session.state().unwrap().title, "plan.dxf", "the drawing that opened is active");
+    assert!(app.session.log.iter().any(|l| l.ends_with("tools.lsp successfully loaded.")), "{:?}", app.session.log);
+    app.session.cmdline("HELLO").unwrap();
+    assert_eq!(app.session.log.last().map(String::as_str), Some("hi from lisp"), "known in the drawing that opened");
+}
