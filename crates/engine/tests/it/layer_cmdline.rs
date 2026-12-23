@@ -97,3 +97,61 @@ fn layer_cmdline_state_save_restore_rename_delete() {
     s.script("-LAYER A D St2 \n\n").unwrap();
     assert!(!s.doc().unwrap().layer_states.iter().any(|st| st.name == "St2"));
 }
+
+/// Space ends a layer name, so a name with a space in it is typed in double quotes, as in a script.
+#[test]
+fn a_quoted_layer_name_keeps_its_spaces_on_a_line_and_in_a_script() {
+    fn session() -> Session {
+        let mut s = Session::new();
+        for name in ["Wall", "Wall Exit", "Door"] {
+            s.execute("layer.new", &json!({ "name": name, "current": false })).unwrap();
+        }
+        s
+    }
+    let current = |s: &Session| s.doc().unwrap().header.str("CLAYER", "0");
+    let frozen = |s: &Session| -> Vec<String> { s.doc().unwrap().layers.iter().filter(|l| l.frozen).map(|l| l.name.clone()).collect() };
+
+    // Word by word, as the command line sends it: Space types a space only inside the quotes.
+    let mut s = session();
+    s.cmdline("-LAYER S").unwrap();
+    assert!(!s.space_is_text("Wall"));
+    assert!(s.space_is_text("\"Wall"));
+    assert!(!s.space_is_text("\"Wall Exit\""));
+    s.cmdline("\"Wall Exit\"").unwrap();
+    assert_eq!(current(&s), "Wall Exit");
+    assert!(s.running.is_some(), "the options are asked again");
+    s.cancel();
+
+    // What follows the closing quote is the next input; an unquoted word still ends at its space.
+    for (line, layer, off) in [("-LAYER S \"Wall Exit\" F Wall ", "Wall Exit", "Wall"), ("-LAYER S Wall F \"Wall Exit\" ", "Wall", "Wall Exit")] {
+        let mut s = session();
+        s.cmdline(line).unwrap();
+        assert_eq!((current(&s).as_str(), frozen(&s)), (layer, vec![off.to_string()]), "{line}: {:?}", s.log);
+    }
+
+    // Names of a list are quoted one by one.
+    let mut s = session();
+    s.script("-LAYER F \"Wall Exit\",Door\n\nLINE 0,0 1,0\n\n").unwrap();
+    assert_eq!(frozen(&s), ["Wall Exit", "Door"], "{:?}", s.log);
+    assert_eq!(s.doc().unwrap().model.len(), 1, "the script goes on: {:?}", s.log);
+
+    // Every command that asks for a layer's name reads it so.
+    let mut s = session();
+    s.cmdline("SETVAR CLAYER \"Wall Exit\"").unwrap();
+    assert_eq!(current(&s), "Wall Exit");
+    let line = s.execute("line", &json!({ "points": [[0, 0], [1, 0]] })).unwrap();
+    s.execute("setvar", &json!({ "name": "CLAYER", "value": "0" })).unwrap();
+    s.execute("select", &json!({ "handles": line["handles"] })).unwrap();
+    s.cmdline("COPYTOLAYER").unwrap();
+    s.cmdline("Name").unwrap();
+    s.cmdline("\"Wall Exit\"").unwrap();
+    // Enter at the base point: the copy stays in place.
+    s.cmdline("").unwrap();
+    assert_eq!(s.doc().unwrap().model.iter().filter(|e| e.common.layer == "Wall Exit").count(), 2, "{:?}", s.log);
+
+    // Quotes round nothing are no name, and not Enter either: PURGE's default is every layer.
+    let mut s = session();
+    s.cmdline("-PURGE LA \"\" N").unwrap();
+    s.cancel();
+    assert_eq!(s.doc().unwrap().layers.len(), session().doc().unwrap().layers.len(), "{:?}", s.log);
+}

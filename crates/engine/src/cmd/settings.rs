@@ -207,6 +207,8 @@ impl Interactive for SetvarM {
             None => Prompt::new("Enter variable name", accept).kw(&["?"]),
             Some(n) => {
                 let p = Prompt::new(format!("Enter new value for {n}"), accept);
+                // Only a layer's name: a quote is a value of its own elsewhere (`"` for inches in DIMPOST).
+                let p = if n == "CLAYER" { p.quoted_names() } else { p };
                 match crate::sysvars::get(s, n) {
                     Some(v) => p.default(show_value(&v)),
                     None => p,
