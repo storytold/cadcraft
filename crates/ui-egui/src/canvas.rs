@@ -410,8 +410,12 @@ fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) ->
 fn handle_scroll_zoom(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>, inside: bool) {
     let p = nav.pointer;
     let opts = ui.ctx().options(|o| o.input_options);
-    // A ⌘ or Ctrl scroll reaches the drawing as a pinch, below, until the fingers lift.
-    let as_pinch = app.options.trackpad_zooms && app.canvas.scroll_mods.matches_any(opts.zoom_modifier);
+    // A ⌘ or Ctrl scroll reaches the drawing as a pinch, below. With animation effects egui keeps
+    // it one until the fingers lift; without them each event counts by itself.
+    let zoom_key = |m: &egui::Modifiers| m.matches_any(opts.zoom_modifier);
+    let as_pinch = app.options.trackpad_zooms
+        && (app.shows_animations() && zoom_key(&app.canvas.scroll_mods)
+            || ui.input(|i| i.raw.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { modifiers, .. } if zoom_key(modifiers)))));
     // egui turns a ⇧ scroll sideways; where ⇧ is what makes the fingers pan, they pan both ways.
     let pan = match app.options.trackpad_zooms {
         true if as_pinch => egui::Vec2::ZERO,

@@ -77,4 +77,11 @@ fn fingers_zoom_when_options_say_so_and_pan_with_shift() {
         let (_, pan) = scroll(&mut h, Source::Trackpad, Phase::Move, vec2(20.0, 20.0), modifiers);
         assert!(pan.0.abs() < 1e-3 && pan.1.abs() < 1e-3, "{modifiers:?}: {pan:?}");
     }
+
+    // Letting go of Ctrl does not stop the zoom without animation effects either.
+    h.state_mut().run("options", json!({ "animations": "off" })).unwrap();
+    scroll(&mut h, Source::Trackpad, Phase::Start, Vec2::ZERO, Modifiers::CTRL);
+    for modifiers in [Modifiers::CTRL, Modifiers::NONE] {
+        assert!(scroll(&mut h, Source::Trackpad, Phase::Move, vec2(0.0, 20.0), modifiers).0 > 1.0, "{modifiers:?}");
+    }
 }
