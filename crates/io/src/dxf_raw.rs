@@ -752,8 +752,21 @@ fn without_edited_fields(d: &Drawing, f: &Foreign) -> Option<Foreign> {
         return None;
     }
     let mut owned = f.clone();
-    owned.drop_fields(&edited, &attribs);
+    let held = all_entities(d).flat_map(|e| kept_groups(e).map(move |t| (e.handle, t)));
+    let live: HashSet<Handle> = all_entities(d).map(|e| e.handle).collect();
+    owned.drop_fields(&edited, &attribs, held, Some(&live));
     Some(owned)
+}
+
+/// The groups an entity keeps as the file had them, which may link kept objects.
+fn kept_groups(e: &Entity) -> impl Iterator<Item = &RawTag> {
+    let own: &[RawTag] = match &e.kind {
+        EntityKind::Unknown(u) => &u.tags,
+        EntityKind::Table(t) => t.kept.as_ref().map_or(&[], |k| &k.groups),
+        EntityKind::Viewport(v) => &v.extra,
+        _ => &[],
+    };
+    e.common.xdata.iter().chain(own)
 }
 
 /// Block references whose extension dictionaries are kept (their annotation scale contexts), as
@@ -816,18 +829,6 @@ fn retained_objects(
     // hundreds of thousands of groups) would be read once per child (#862).
     let mut xdict_memo: HashMap<usize, bool> = HashMap::new();
     let mut is_xdict = |index: usize| *xdict_memo.entry(index).or_insert_with(|| is_xdict(index));
-    // The handles objects link, gathered only if an extension dictionary has no entry: one that
-    // something still links (it owns an object another dictionary names, say: what is left of an
-    // edited field, #2412) is kept, so that the link and what it owns survive.
-    let linked = std::cell::OnceCell::new();
-    let is_linked = |handle: &str| {
-        linked
-            .get_or_init(|| {
-                let links = objects.iter().flat_map(|(_, _, t)| t.iter().take_while(|t| t.code < 1000).filter(|t| matches!(t.code, 330..=369)));
-                links.filter_map(|t| t.str_ref().map(norm)).collect::<HashSet<String>>()
-            })
-            .contains(handle)
-    };
     let hard = hard_owners(objects.iter().filter_map(|(_, _, t)| Some((head(t).handle?, held(t)))));
     // One pass with `kept` the objects an earlier pass kept: a null-owner object goes with the
     // first of its hard owners that is kept.
@@ -865,9 +866,7 @@ fn retained_objects(
                     continue;
                 }
                 if is_xdict(current) {
-                    let held = entries(tags);
-                    break held.iter().any(|(key, _)| !modelled_xdict_key(key, of_insert(tags, inserts, records)))
-                        || (held.is_empty() && is_linked(&handle));
+                    break entries(tags).iter().any(|(key, _)| !modelled_xdict_key(key, of_insert(tags, inserts, records)));
                 }
                 break self::handle(&owner).and_then(|owner| entities.get(&owner)) == Some(&true);
             };

@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
-use cadcraft_doc::foreign::{ForeignExtra, ForeignObject};
-use cadcraft_doc::{Block, Common, Drawing, Entity, EntityKind, Handle, Insert, Layout, RawTag, Space, Text};
+use cadcraft_doc::foreign::{ForeignExtra, ForeignObject, is_handle_group};
+use cadcraft_doc::{Block, Common, Drawing, Entity, EntityKind, Handle, Insert, Layout, RawTag, Space, Text, Unknown};
 use cadcraft_geom::Vec3;
 use cadcraft_render::{Options, build_plot};
 
@@ -840,21 +840,29 @@ fn name_the_same_fields(d: &mut Drawing, other: Handle, dict: Handle) -> (Handle
     (second, fields)
 }
 
-/// The groups 330 to 369 of the kept objects, and the extension dictionary links of entities and
-/// records, that name a handle nothing has.
+/// The handle groups of the kept objects and of the groups entities keep, and the extension
+/// dictionary links of entities and records, that name a handle nothing has.
 fn dangling(d: &Drawing) -> Vec<(String, i32, String)> {
+    let entities = || d.layouts.iter().flat_map(|l| l.entities.iter()).chain(d.model.iter()).chain(d.blocks.values().flat_map(|b| b.entities.iter()));
     let mut held: std::collections::HashSet<Handle> = d.foreign.objects.iter().map(|o| o.handle).collect();
     held.extend(d.foreign.handles.keys().chain(d.foreign.targets.keys()).copied());
-    for e in d.layouts.iter().flat_map(|l| l.entities.iter()).chain(d.model.iter()).chain(d.blocks.values().flat_map(|b| b.entities.iter())) {
-        held.insert(e.handle);
-    }
+    held.extend(entities().map(|e| e.handle));
     held.insert(Handle(0));
     let mut missing = Vec::new();
-    for o in &d.foreign.objects {
-        for t in o.tags.iter().filter(|t| matches!(t.code, 330..=369)) {
+    let mut check = |of: Handle, tags: &[RawTag]| {
+        for t in tags.iter().filter(|t| is_handle_group(t.code)) {
             if !Handle::parse_hex(&t.value).is_some_and(|h| held.contains(&h)) {
-                missing.push((o.handle.hex(), t.code, t.value.clone()));
+                missing.push((of.hex(), t.code, t.value.clone()));
             }
+        }
+    };
+    for o in &d.foreign.objects {
+        check(o.handle, &o.tags);
+    }
+    for e in entities() {
+        check(e.handle, &e.common.xdata);
+        if let EntityKind::Unknown(u) = &e.kind {
+            check(e.handle, &u.tags);
         }
     }
     for x in d.foreign.entities.values().chain(d.foreign.records.values()).filter_map(|x| x.xdict) {
@@ -869,77 +877,162 @@ fn fields_left(d: &Drawing) -> usize {
     d.foreign.objects.iter().filter(|o| o.kind == "FIELD").count()
 }
 
+/// The texts of the layouts, in order.
+fn texts_of(d: &Drawing) -> Vec<Handle> {
+    d.layouts.iter().flat_map(|l| l.entities.iter()).filter(|e| matches!(e.kind, EntityKind::Text(_))).map(|e| e.handle).collect()
+}
+
+/// A sheet with a text `MODEL` that has an uncached field; returns the text and its extension
+/// dictionary.
+fn one_field() -> (Drawing, Handle, Handle) {
+    let mut d = Drawing::new_metric();
+    d.layouts.push(Layout::new("S1", 10));
+    let h = d.add(&Space::Paper("S1".into()), Common::default(), EntityKind::Text(text("MODEL", 20.0))).unwrap();
+    let dict = field_objects(&mut d, h, CODE, "");
+    Arc::make_mut(&mut d.foreign).entities.insert(h, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
+    (d, h, dict)
+}
+
+/// `d` saved and read, its first text edited, and saved again: the written file, and what it
+/// reads as with the texts of its layouts.
+fn saved_after_an_edit(d: &Drawing) -> (String, Drawing, Vec<Handle>) {
+    let mut back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(d).as_bytes()).unwrap();
+    let first = texts_of(&back)[0];
+    edit(&mut back, first, "HELLO");
+    let saved = cadcraft_io::write_dxf(&back);
+    let again = cadcraft_io::read_dxf(saved.as_bytes()).unwrap();
+    let texts = texts_of(&again);
+    (saved, again, texts)
+}
+
+/// How many `FIELD` objects a written file holds.
+fn fields_written(dxf: &str) -> usize {
+    let lines: Vec<&str> = dxf.lines().map(str::trim).collect();
+    lines.chunks(2).filter(|pair| pair == &["0", "FIELD"]).count()
+}
+
+/// The extension dictionary the field dictionary of `d` names as its owner.
+fn owner_of_the_fields(d: &Drawing) -> String {
+    let o = d.foreign.objects.iter().find(|o| o.kind == "DICTIONARY" && o.tags.iter().any(|t| t.code == 3 && t.value == "TEXT"));
+    o.and_then(|o| o.tags.iter().find(|t| t.code == 330)).map(|t| t.value.clone()).unwrap_or_default()
+}
+
 /// Two extension dictionaries may name one field dictionary, which only one of them owns:
-/// dropping the owning text's field leaves every object and owner to the other.
+/// editing the owning text leaves the field to the other, whose dictionary now owns it.
 #[test]
 fn a_field_dictionary_another_text_names_is_kept() {
-    let mut second = None;
-    let mut d = dropped_after(|d, _, dict| {
-        let other = d.add(&Space::Paper("S1".into()), Common::default(), EntityKind::Text(text("MODEL", 40.0))).unwrap();
-        second = Some((other, name_the_same_fields(d, other, dict), dict));
-    });
-    let (other, (_, fields), dict) = second.unwrap();
-    assert_eq!(d.foreign.text_field(other).map(|f| f.code), Some(format!("%<{CODE}>%")), "the other text keeps its field");
-    assert_eq!(fields_left(&d), 2);
-    assert_eq!(object_mut(&mut d, fields).tags.iter().find(|t| t.code == 330).map(|t| t.value.clone()), Some(dict.hex()), "no owner changes");
-    assert_eq!(dangling(&d), []);
-    let again = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
-    assert!(again.foreign.text_field(other).is_some(), "and after a save and read-back");
-    Arc::make_mut(&mut d.foreign).drop_text_field(other);
-    assert!(d.foreign.text_field(other).is_none());
-    assert_eq!(dangling(&d), []);
+    let (mut d, _, dict) = one_field();
+    let b = d.add(&Space::Paper("S1".into()), Common::default(), EntityKind::Text(text("MODEL", 40.0))).unwrap();
+    name_the_same_fields(&mut d, b, dict);
+
+    let (saved, again, texts) = saved_after_an_edit(&d);
+    assert!(shows_edit(&again, texts[0]));
+    assert!(again.foreign.text_field(texts[1]).is_some(), "the other text keeps its field through a save");
+    assert_eq!(fields_written(&saved), 2);
+    let second = again.foreign.entities.get(&texts[1]).and_then(|x| x.xdict).map(Handle::hex);
+    assert_eq!(Some(owner_of_the_fields(&again)), second, "the field dictionary is owned by the other text's");
+    assert_eq!(dangling(&again), []);
 }
 
-/// A field under the dictionary that something else links: no object goes, and the text only
-/// loses its `ACAD_FIELD` entry.
+/// Editing the text that does not own the shared field dictionary takes its dictionary out of the
+/// field dictionary's reactors, where the file listed it.
+#[test]
+fn an_edited_sharer_leaves_the_field_dictionarys_reactors() {
+    let (mut d, _, dict) = one_field();
+    let b = d.add(&Space::Paper("S1".into()), Common::default(), EntityKind::Text(text("MODEL", 40.0))).unwrap();
+    let (second, fields) = name_the_same_fields(&mut d, b, dict);
+    let o = object_mut(&mut d, fields);
+    let at = o.tags.iter().position(|t| t.code == 330).unwrap();
+    let reactors = [tag(102, "{ACAD_REACTORS"), tag(330, &dict.hex()), tag(330, &second.hex()), tag(102, "}")];
+    o.tags.splice(at..at, reactors);
+
+    let mut back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
+    let texts = texts_of(&back);
+    edit(&mut back, texts[1], "HELLO");
+    let again = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&back).as_bytes()).unwrap();
+    let texts = texts_of(&again);
+    assert!(shows_edit(&again, texts[1]));
+    assert!(again.foreign.text_field(texts[0]).is_some());
+    assert_eq!(dangling(&again), []);
+}
+
+/// Holds `linked` in a record of the named object dictionary, so that it is written and read back.
+fn held_by_a_record(d: &mut Drawing, linked: Handle) {
+    let (x, root) = (d.new_handle(), d.new_handle());
+    let f = Arc::make_mut(&mut d.foreign);
+    f.targets.insert(root, ("NOD".into(), String::new()));
+    f.dictionary.push(("HOLDER".into(), x));
+    f.objects.push(ForeignObject { handle: x, kind: "XRECORD".into(), tags: vec![tag(5, &x.hex()), tag(330, &root.hex()), tag(360, &linked.hex())] });
+}
+
+/// The known limit: the edit of the first text of `d` is saved, and its field is still there
+/// after reading the file, with everything it links.
+fn assert_the_field_stays(d: &Drawing) {
+    let (saved, again, texts) = saved_after_an_edit(d);
+    assert!(again.foreign.text_field(texts[0]).is_some(), "the field stays attached");
+    assert_eq!(fields_written(&saved), 2, "the linked field is written");
+    assert_eq!(dangling(&again), []);
+}
+
+/// A field under the dictionary that something else links is left as it is, text and all.
 #[test]
 fn a_child_field_linked_from_elsewhere_is_kept() {
-    let mut text_and_dict = None;
-    let d = dropped_after(|d, h, dict| {
-        text_and_dict = Some((h, dict));
-        let linked = d.foreign.objects.iter().find(|o| o.tags.iter().any(|t| t.code == 1 && t.value == "AcVar")).unwrap().handle;
-        let x = d.new_handle();
-        Arc::make_mut(&mut d.foreign).objects.push(ForeignObject {
-            handle: x,
-            kind: "XRECORD".into(),
-            tags: vec![tag(5, &x.hex()), tag(330, "0"), tag(360, &linked.hex())],
-        });
-    });
-    let (h, dict) = text_and_dict.unwrap();
-    assert!(d.foreign.text_field(h).is_none());
-    assert_eq!(fields_left(&d), 2);
-    assert_eq!(d.foreign.entities.get(&h).and_then(|e| e.xdict), Some(dict));
-    assert_eq!(dangling(&d), []);
+    let (mut d, _, _) = one_field();
+    let linked = d.foreign.objects.iter().find(|o| o.tags.iter().any(|t| t.code == 1 && t.value == "AcVar")).unwrap().handle;
+    held_by_a_record(&mut d, linked);
+    assert_the_field_stays(&d);
 }
 
-/// An extension dictionary something else owns too, with the field as its only entry: it stays,
-/// and the edited text still links it.
+/// An extension dictionary something else owns too is left as it is, with its text's link.
 #[test]
-fn an_extension_dictionary_linked_from_elsewhere_stays_on_its_text() {
-    let holder = |d: &mut Drawing, _: Handle, dict: Handle| {
-        // Held by the named object dictionary, so that it is written and read back.
-        let (x, root) = (d.new_handle(), d.new_handle());
-        let f = Arc::make_mut(&mut d.foreign);
-        f.targets.insert(root, ("NOD".into(), String::new()));
-        f.dictionary.push(("HOLDER".into(), x));
-        f.objects.push(ForeignObject {
-            handle: x,
-            kind: "XRECORD".into(),
-            tags: vec![tag(5, &x.hex()), tag(330, &root.hex()), tag(360, &dict.hex())],
-        });
+fn an_extension_dictionary_linked_from_elsewhere_is_left_as_it_is() {
+    let (mut d, _, dict) = one_field();
+    held_by_a_record(&mut d, dict);
+    assert_the_field_stays(&d);
+}
+
+/// A field linked from a group an entity keeps (a table cell of an entity CADCraft doesn't model,
+/// or a handle in another application's extended data) stays on its edited text.
+#[test]
+fn a_field_an_entity_links_is_kept() {
+    let table = |field: Handle| {
+        let tags = vec![tag(100, "AcDbMyTable"), tag(344, &field.hex())];
+        (Common::default(), EntityKind::Unknown(Unknown { dxf_type: "MYTABLE".into(), tags, graphics: Vec::new() }))
     };
-    let (again, h) = edited_after(holder);
-    assert!(shows_edit(&again, h));
-    let dict = again.foreign.entities.get(&h).and_then(|e| e.xdict).expect("the text still links its dictionary");
-    let record = again.foreign.objects.iter().find(|o| o.kind == "XRECORD").unwrap();
-    assert!(record.tags.iter().any(|t| t.code == 360 && Handle::parse_hex(&t.value) == Some(dict)));
-    let dropped = dropped_after(holder);
-    assert_eq!(fields_left(&dropped), 2);
-    assert_eq!(dangling(&dropped), []);
+    let xdata = |field: Handle| {
+        let common = Common { xdata: vec![tag(1001, "MYAPP"), tag(1005, &field.hex())], ..Common::default() };
+        (common, EntityKind::Text(text("other", 60.0)))
+    };
+    let links: [&dyn Fn(Handle) -> (Common, EntityKind); 2] = [&table, &xdata];
+    for link in links {
+        let (mut d, _, _) = one_field();
+        let (common, kind) = link(top_of(&d));
+        d.add(&Space::Paper("S1".into()), common, kind).unwrap();
+        assert_the_field_stays(&d);
+    }
+}
+
+/// An extension dictionary with no entry is not kept for what only its own contents say: a
+/// drawing without fields reads and saves the same objects.
+#[test]
+fn an_empty_extension_dictionary_with_a_stale_record_is_not_kept() {
+    let mut d = Drawing::new_metric();
+    d.layouts.push(Layout::new("S1", 10));
+    let h = d.add(&Space::Paper("S1".into()), Common::default(), EntityKind::Text(text("plain", 20.0))).unwrap();
+    let (dict, x) = (d.new_handle(), d.new_handle());
+    let f = Arc::make_mut(&mut d.foreign);
+    f.objects.push(ForeignObject { handle: dict, kind: "DICTIONARY".into(), tags: vec![tag(5, &dict.hex()), tag(330, &h.hex())] });
+    f.objects.push(ForeignObject { handle: x, kind: "XRECORD".into(), tags: vec![tag(5, &x.hex()), tag(330, &dict.hex())] });
+    f.entities.insert(h, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
+    let bytes = cadcraft_io::write_dxf(&d);
+    let read = cadcraft_io::read_dxf(bytes.as_bytes()).unwrap();
+    assert!(read.foreign.objects.iter().all(|o| o.kind != "XRECORD"), "the stale record is not kept");
+    let again = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&read).as_bytes()).unwrap();
+    assert_eq!(again.foreign.objects.len(), read.foreign.objects.len());
 }
 
 /// Three texts name one field dictionary. Editing its owner leaves the field to the other two;
-/// editing all three at once leaves no link to anything missing.
+/// editing all three removes it.
 #[test]
 fn a_field_dictionary_three_texts_name_survives_their_edits() {
     let mut d = Drawing::new_metric();
@@ -953,34 +1046,24 @@ fn a_field_dictionary_three_texts_name_survives_their_edits() {
         name_the_same_fields(&mut d, other, dict);
     }
 
-    let mut one = d.clone();
-    Arc::make_mut(&mut one.foreign).drop_fields(&texts[..1], &[]);
-    assert!(texts[1..].iter().all(|&h| one.foreign.text_field(h).is_some()));
-    assert_eq!(dangling(&one), []);
-
-    let mut all = d.clone();
-    Arc::make_mut(&mut all.foreign).drop_fields(&texts, &[]);
-    assert!(texts.iter().all(|&h| all.foreign.text_field(h).is_none()));
-    assert_eq!(fields_left(&all), 2, "no object goes while another text still named the field");
-    assert_eq!(dangling(&all), []);
-
-    // Through a save of the edited texts.
-    let mut back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
-    let held = |d: &Drawing| -> Vec<Handle> { d.layouts.iter().flat_map(|l| l.entities.iter()).map(|e| e.handle).collect() };
-    assert!(held(&back).into_iter().all(|h| back.foreign.text_field(h).is_some()));
-    let mut owner_only = back.clone();
-    edit(&mut owner_only, held(&back)[0], "HELLO");
-    let reread = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&owner_only).as_bytes()).unwrap();
-    let kept: Vec<bool> = held(&reread).into_iter().map(|h| reread.foreign.text_field(h).is_some()).collect();
-    assert_eq!(kept, [false, true, true], "the other two keep the field through a save");
-    assert_eq!(dangling(&reread), []);
-    for h in held(&back) {
-        edit(&mut back, h, "HELLO");
+    let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
+    let held = texts_of(&back);
+    assert!(held.iter().all(|&h| back.foreign.text_field(h).is_some()));
+    for (edited, expected, fields) in [(1, [false, true, true], 2), (3, [false, false, false], 0)] {
+        let mut some = back.clone();
+        for &h in held.iter().take(edited) {
+            edit(&mut some, h, "HELLO");
+        }
+        let saved = cadcraft_io::write_dxf(&some);
+        let again = cadcraft_io::read_dxf(saved.as_bytes()).unwrap();
+        let after = texts_of(&again);
+        assert!(after.iter().take(edited).all(|&h| shows_edit(&again, h)));
+        let kept: Vec<bool> = after.iter().map(|&h| again.foreign.text_field(h).is_some()).collect();
+        assert_eq!(kept, expected, "{edited} edited");
+        assert_eq!(fields_written(&saved), fields, "{edited} edited");
+        assert_eq!(fields_left(&again), fields, "{edited} edited");
+        assert_eq!(dangling(&again), [], "{edited} edited");
     }
-    let again = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&back).as_bytes()).unwrap();
-    assert_eq!(held(&again).len(), 3);
-    assert!(held(&again).into_iter().all(|h| shows_edit(&again, h)));
-    assert_eq!(dangling(&again), []);
 }
 
 /// `dxf` with the attribute's extension dictionary owned by the attribute, as a file stores it:
