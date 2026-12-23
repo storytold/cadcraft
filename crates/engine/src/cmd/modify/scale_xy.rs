@@ -205,7 +205,7 @@ fn check_hatches(before: &std::sync::Arc<Drawing>, handles: &[Handle], edits: &H
     }
     let mut after = std::sync::Arc::new(preview);
     let scale = crate::assoc::HatchScaleXY { before: before.clone(), uid, matrix: *m, sources: edits.clone() };
-    crate::cmd::hatch::refill_scaled(&mut after, before, &scale);
+    crate::cmd::hatch::refill_scaled(&mut after, before, &scale, &[]);
     let unlinked: Vec<String> = linked
         .iter()
         .filter(|h| !matches!(after.entity(**h).map(|e| &e.kind), Some(EntityKind::Hatch(f)) if f.associative))
@@ -255,6 +255,7 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
                 skipped.push(h.hex());
             } else {
                 fills.push((h, fill));
+                handles.push(h);
             }
             continue;
         }
@@ -300,6 +301,7 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
         }
         let mut fill = fill.clone();
         fill.origin = m.apply(fill.origin);
+        let frozen = d.entity(h).map(|e| crate::cmd::hatch::traced_without(e)).unwrap_or_default();
         for l in &mut fill.loops {
             if x == y {
                 for v in &mut l.vertices {
@@ -310,14 +312,16 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
                 for src in &l.sources {
                     after.modify_entity(*src, |e| e.kind = edits[src].clone())?;
                 }
-                if !crate::cmd::hatch::retrace_copy(d, after, l, &m) {
+                if !crate::cmd::hatch::retrace_copy(d, after, l, &m, &frozen) {
                     return Err(bad("scale", "Could not rebuild the copied hatch boundary"));
                 }
             }
         }
         edits.insert(h, EntityKind::Hatch(fill));
-        handles.push(h);
     }
+    // Copies are drawn in the order of `handles`, so a copied hatch keeps its place in the
+    // selection. Drop only the hatches this command does not scale itself.
+    handles.retain(|h| edits.contains_key(h));
     let before = (!copy).then(|| std::sync::Arc::new(d.clone()));
     if let Some(before) = &before {
         check_hatches(before, &handles, &edits, &m, s.state()?.uid)?;

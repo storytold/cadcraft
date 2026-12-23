@@ -450,7 +450,8 @@ mod tests {
         std::fs::create_dir_all(&profile).unwrap();
         let _cleanup = Cleanup(profile.clone());
 
-        let spec = crate::profile_root::spec();
+        // Without the environment fence: the shell running the tests may set `CADCRAFT_CONFIG_DIR`.
+        let spec = craft_nightly::AppProfileSpec { forbidden_env_vars: &[], ..crate::profile_root::spec() };
         let prepare_profile = |doc: &str| {
             let argv = launch_arguments(&profile, &[OsString::from(doc)]);
             let launch = parse_startup(BuildFlavor::NightlyV1, &spec, argv, &StartupOptions::new()).unwrap();
