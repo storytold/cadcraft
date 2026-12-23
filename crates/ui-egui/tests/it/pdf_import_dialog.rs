@@ -134,7 +134,7 @@ impl egui::DroppedFile for Dropped {
 }
 
 /// The whole window of `app`, which files are dropped on.
-fn drop_harness(app: CadApp) -> Harness<'static, CadApp> {
+pub(super) fn drop_harness(app: CadApp) -> Harness<'static, CadApp> {
     Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(900.0, 700.0)).build_ui_state(
         |ui, app: &mut CadApp| {
             app.logic(&ui.ctx().clone());
@@ -144,7 +144,7 @@ fn drop_harness(app: CadApp) -> Harness<'static, CadApp> {
     )
 }
 
-fn drop_files(h: &mut Harness<'_, CadApp>, paths: &[&std::path::Path]) {
+pub(super) fn drop_files(h: &mut Harness<'_, CadApp>, paths: &[&std::path::Path]) {
     for path in paths {
         h.input_mut().dropped_files.push(std::sync::Arc::new(Dropped(path.to_path_buf())));
     }

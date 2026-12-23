@@ -2,6 +2,8 @@
 //! then the command line asks where to put it. Cancelling the picker attaches nothing, and JSON
 //! calls never open it.
 
+use super::pdf_import_dialog::{drop_files, drop_harness};
+use super::workspace_focus::{drawing, focused, steps, tap};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -187,6 +189,79 @@ fn a_picked_name_that_a_drawing_cannot_keep_is_refused() {
         assert_eq!(picks.get(), 1);
         assert!(app.status.as_ref().is_some_and(|(why, _)| why.contains("file name")), "{name:?}: {:?}", app.status);
         assert!(app.session.running.is_none(), "{name:?}: nothing is left waiting");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_image_dropped_on_a_drawing_is_attached_where_it_is_placed() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-imageattach-drop-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (first, second) = (dir.join("site.PNG"), dir.join("plan.png"));
+    std::fs::write(&first, png()).unwrap();
+    std::fs::write(&second, b"not an image").unwrap();
+    let (app, picks) = app(None);
+    let mut h = drop_harness(app);
+    h.run_steps(3);
+
+    // A real drop puts the pointer over the drawing, where Escape reaches the command line.
+    h.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(450.0, 350.0)));
+    // A command left waiting gives way, as it does to a command chosen from a menu.
+    h.state_mut().start("line");
+    drop_files(&mut h, &[&first, &second]);
+    let app = h.state_mut();
+    let prompt = app.session.prompt_text();
+    assert!(prompt.contains("Specify insertion point"), "{prompt}");
+    assert!(app.status.as_ref().is_some_and(|(msg, _)| msg.contains("first image")), "{:?}", app.status);
+    app.cmdline("2,3");
+    assert!(app.session.prompt_text().contains("scale factor"));
+    app.cmdline("8");
+    assert!(app.session.prompt_text().contains("rotation angle"));
+    app.cmdline("0");
+    assert_eq!((images(app), app.session.docs.len(), picks.get()), (1, 1, 0), "one image, no new drawing, no picker");
+
+    for ext in ["jpg", "JPEG", "bmp", "tif", "tiff"] {
+        let path = dir.join(format!("site.{ext}"));
+        image::RgbImage::new(4, 2).save(&path).unwrap();
+        drop_files(&mut h, &[&path]);
+        let app = h.state_mut();
+        assert!(app.session.prompt_text().contains("Specify insertion point"), "{ext}: {:?}", app.session.log);
+        app.cmdline("1,2");
+        assert!(app.session.prompt_text().contains("scale factor"));
+        app.cmdline("1");
+        assert!(app.session.prompt_text().contains("rotation angle"));
+        steps(&mut h, 1);
+        assert_eq!(focused(&h), drawing(), "{ext}");
+        tap(&mut h, egui::Key::Escape, egui::Modifiers::NONE);
+        steps(&mut h, 3);
+        assert!(h.state().session.running.is_none(), "{ext}: {:?}", h.state().session.log);
+        assert_eq!(images(h.state()), 1);
+    }
+
+    // A damaged file is reported and leaves the drawing as it was.
+    drop_files(&mut h, &[&second]);
+    let app = h.state_mut();
+    assert!(app.session.prompt_text().contains("Enter image file name"));
+    app.session.cancel();
+    assert_eq!(images(app), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_drop_on_start_or_a_non_image_uses_open() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-drop-open-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (start, name, data) in [(true, "photo.png", png()), (false, "notes.txt", b"not a drawing".to_vec())] {
+        let path = dir.join(name);
+        std::fs::write(&path, data).unwrap();
+        let (mut app, _) = app(None);
+        app.ui.start_tab = start;
+        let mut h = drop_harness(app);
+        h.run_steps(3);
+        drop_files(&mut h, &[&path]);
+        let app = h.state_mut();
+        assert!(app.session.running.is_none());
+        assert!(app.opening.busy() || app.take_open_error().is_some(), "{name}: expected an ordinary open");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

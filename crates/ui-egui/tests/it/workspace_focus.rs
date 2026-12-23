@@ -25,7 +25,7 @@ fn harness() -> Harness<'static, CadApp> {
 
 /// Runs `n` frames as the desktop app does, each through its raw input hook; the first takes the events queued in
 /// `input_mut`.
-fn steps(h: &mut Harness<'_, CadApp>, n: usize) {
+pub(super) fn steps(h: &mut Harness<'_, CadApp>, n: usize) {
     for _ in 0..n {
         let ctx = h.ctx.clone();
         let mut raw = std::mem::take(h.input_mut());
@@ -37,7 +37,7 @@ fn steps(h: &mut Harness<'_, CadApp>, n: usize) {
 }
 
 /// Queues a press and release of `key` with `modifiers`.
-fn tap(h: &mut Harness<'_, CadApp>, key: Key, modifiers: Modifiers) {
+pub(super) fn tap(h: &mut Harness<'_, CadApp>, key: Key, modifiers: Modifiers) {
     let events = &mut h.input_mut().events;
     events.push(egui::Event::ModifiersChanged(modifiers));
     for pressed in [true, false] {
@@ -70,7 +70,7 @@ fn press(h: &mut Harness<'_, CadApp>, mods: Modifiers) {
     steps(h, 2);
 }
 
-fn focused(h: &Harness<'_, CadApp>) -> Option<egui::Id> {
+pub(super) fn focused(h: &Harness<'_, CadApp>) -> Option<egui::Id> {
     h.ctx.memory(|memory| memory.focused())
 }
 
@@ -210,7 +210,7 @@ fn the_focused_drawing_leaves_typing_to_the_command_line_and_keeps_tab_only_for_
 }
 
 /// The drawing's widget.
-fn drawing() -> Option<egui::Id> {
+pub(super) fn drawing() -> Option<egui::Id> {
     Some(egui::Id::unique("cadcraft-drawing"))
 }
 
