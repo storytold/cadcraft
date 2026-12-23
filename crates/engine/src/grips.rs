@@ -573,6 +573,17 @@ impl Session {
 /// the annotation scale it shows at and its position there. `view`: the active viewport's scale
 /// in MSPACE ([`crate::DocState::anno_view`]), else the current annotation scale applies.
 pub fn shown_grips(d: &Drawing, e: &Entity, view: Option<f64>) -> Vec<Vec2> {
+    let mut g = d.anno_shown_in(e, view).grips();
+    // A clipped reference's boundary vertices follow its own grips.
+    g.extend(clip::vertex_grips(d, e));
+    g
+}
+
+/// The grips of [`shown_grips`] without a clipped reference's boundary vertices: the ones another
+/// object's grip drags along when they sit on the same point (connected objects stay connected).
+/// A boundary vertex is only edited when it is itself the grip dragged, never by sharing a point
+/// with another object's grip. The indices are those of [`shown_grips`].
+pub fn shown_own_grips(d: &Drawing, e: &Entity, view: Option<f64>) -> Vec<Vec2> {
     d.anno_shown_in(e, view).grips()
 }
 
@@ -582,6 +593,10 @@ pub fn shown_grips(d: &Drawing, e: &Entity, view: Option<f64>) -> Vec<Vec2> {
 /// back to paper size).
 pub fn stretch_shown(d: &Drawing, e: &Entity, index: usize, to: Vec2, view: Option<f64>) -> Option<Entity> {
     let with = |kind: EntityKind| Some(Entity { kind, ..e.clone() });
+    // A boundary grip of a clipped reference comes after the reference's own grips.
+    if let Some(i) = index.checked_sub(e.kind.grips().len()).filter(|_| matches!(e.kind, EntityKind::Insert(_))) {
+        return clip::stretch(d, e, &[(i, to)]);
+    }
     let (Some(scale), cadcraft_doc::AnnoDraw::Scaled { factor, by }) = (d.anno_shown_scale_in(e, view), d.anno_draw_in(e, view)) else {
         return with(stretch_grip(&e.kind, index, to)?);
     };
@@ -659,6 +674,17 @@ fn keep_unedited_heights(back: &mut EntityKind, stored: &EntityKind, shown: &Ent
 /// Polyline helper kept public for the UI: segment midpoints are grips too.
 pub fn polyline_grip_count(p: &LwPolyline) -> usize {
     p.vertices.len() + Polyline { vertices: p.vertices.clone(), closed: p.closed }.segments().len().min(p.vertices.len())
+}
+
+mod clip;
+pub use clip::{ClipArrow, clip_arrow};
+
+/// `e` (a clipped reference) with several boundary grips moved at once: `moves` are
+/// `(index, to)` with `index` counted from the first boundary grip, `to` in drawing coordinates.
+/// All apply to the boundary as it is now, so two hot corners of one rectangle keep their
+/// meaning. `None` when a move is impossible or the result is not a boundary XCLIP accepts.
+pub fn stretch_boundary_grips(d: &Drawing, e: &Entity, moves: &[(usize, Vec2)]) -> Option<Entity> {
+    clip::stretch(d, e, moves)
 }
 
 #[cfg(test)]
