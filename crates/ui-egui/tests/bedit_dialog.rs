@@ -242,3 +242,21 @@ fn in_the_block_editor_the_dialog_switches_blocks_asking_to_save_first() {
     let window = h.state().session.doc().unwrap().block("Window").map(|b| b.entities.len());
     assert_eq!(window, Some(2), "Window saved with its new line before switching");
 }
+
+#[test]
+fn the_dialog_shows_the_spelling_chosen() {
+    let mut app = app_with_blocks();
+    for name in ["TAG", "tag"] {
+        let mut b = cadcraft_engine::doc::Block::new(name);
+        b.description = format!("described as {name}");
+        app.session.doc_mut().unwrap().blocks.insert(name.into(), std::sync::Arc::new(b));
+    }
+    app.cmdline("BEDIT");
+    app.bedit.name = "tag".into();
+    let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
+    app.logic(&ctx);
+    painted(&mut app, &ctx);
+    let text = painted(&mut app, &ctx);
+    assert!(text.contains("described as tag") && !text.contains("described as TAG"), "{text}");
+}

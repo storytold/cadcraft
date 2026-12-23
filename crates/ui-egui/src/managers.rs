@@ -870,11 +870,11 @@ fn style_label(page: &cadcraft_doc::PageSetup) -> &str {
 
 fn area_label(a: &str) -> &str {
     match a {
-        "layout" => "Layout",
-        "extents" => "Extents",
-        "display" => "Display",
-        "limits" => "Limits",
-        "window" => "Window",
+        "layout" => crate::tl!("Layout"),
+        "extents" => crate::tl!("Extents"),
+        "display" => crate::tl!("Display"),
+        "limits" => crate::tl!("Limits"),
+        "window" => crate::tl!("Window"),
         other => other,
     }
 }
@@ -904,29 +904,35 @@ fn page_rows(
     force: bool,
 ) -> Option<(&'static str, Value)> {
     let mut change = None;
-    ui.label("Printer/plotter");
-    egui::ComboBox::from_id_salt(salt.with("device")).selected_text(device_label(page)).width(190.0).show_ui(ui, |ui| {
-        if ui.selectable_label(device_label(page) == "None", "None").on_hover_text("PDF on the paper chosen below").clicked()
-            && (force || device_label(page) != "None")
-        {
-            change = Some(("device", json!("None")));
-        }
-        for dev in choices.devices.iter() {
-            let on = dev.name.eq_ignore_ascii_case(&page.device);
-            if ui.selectable_label(on, &dev.name).on_hover_text(format!("{} ({})", dev.description, dev.output.as_str().to_uppercase())).clicked()
-                && (force || !on)
+    ui.label(crate::tl!("Printer/plotter"));
+    egui::ComboBox::from_id_salt(salt.with("device"))
+        .selected_text(if device_label(page) == "None" { crate::tl!("None") } else { device_label(page) })
+        .width(190.0)
+        .show_ui(ui, |ui| {
+            if ui
+                .selectable_label(device_label(page) == "None", crate::tl!("None"))
+                .on_hover_text(crate::tl!("PDF on the paper chosen below"))
+                .clicked()
+                && (force || device_label(page) != "None")
             {
-                change = Some(("device", json!(dev.name)));
+                change = Some(("device", json!("None")));
             }
-        }
-    });
+            for dev in choices.devices.iter() {
+                let on = dev.name.eq_ignore_ascii_case(&page.device);
+                if ui.selectable_label(on, &dev.name).on_hover_text(format!("{} ({})", dev.description, dev.output.as_str().to_uppercase())).clicked()
+                    && (force || !on)
+                {
+                    change = Some(("device", json!(dev.name)));
+                }
+            }
+        });
     ui.end_row();
     // A sheet of the user's own size (#4080), then the device's papers, else the standard sizes;
     // a printer gets no custom size: it prints only its own papers.
     let device = choices.devices.iter().find(|dv| dv.name.eq_ignore_ascii_case(&page.device));
     let sizable = device.is_none_or(|dev| !dev.system);
     let custom = sizable && cadcraft_engine::cmd::plotters::custom_paper(device, page);
-    let paper_label = ui.label("Paper size");
+    let paper_label = ui.label(crate::tl!("Paper size"));
     let menu = egui::ComboBox::from_id_salt(salt.with("paper")).selected_text(page.paper.as_str()).width(190.0).show_ui(ui, |ui| {
         let names: Vec<&str> = match device {
             Some(dev) => dev.papers.iter().map(|p| p.name.as_str()).collect(),
@@ -960,12 +966,12 @@ fn page_rows(
     ui.data_mut(|d| d.insert_temp(salt.with("size_for"), typed_for));
     // A size typed and left by clicking another control wins this frame: the typing is not lost.
     let typed = if custom { size_rows(ui, page, rows.unit_mm, ids) } else { None };
-    ui.label("Orientation");
+    ui.label(crate::tl!("Orientation"));
     ui.horizontal(|ui| {
-        if ui.radio(!page.landscape, "Portrait").clicked() && (force || page.landscape) {
+        if ui.radio(!page.landscape, crate::tl!("Portrait")).clicked() && (force || page.landscape) {
             change = Some(("landscape", json!(false)));
         }
-        if ui.radio(page.landscape, "Landscape").clicked() && (force || !page.landscape) {
+        if ui.radio(page.landscape, crate::tl!("Landscape")).clicked() && (force || !page.landscape) {
             change = Some(("landscape", json!(true)));
         }
     });
@@ -987,7 +993,7 @@ fn page_rows(
         .on_hover_text(crate::tl!("What one paper-space unit is on this layout"));
         ui.end_row();
     }
-    ui.label("Plot area");
+    ui.label(crate::tl!("Plot area"));
     ui.add_enabled_ui(rows.areas.len() > 1, |ui| {
         egui::ComboBox::from_id_salt(salt.with("area")).selected_text(area_label(&page.plot_area)).show_ui(ui, |ui| {
             for a in rows.areas {
@@ -1000,19 +1006,19 @@ fn page_rows(
     ui.end_row();
     ui.label("");
     let mut fit = page.scale_to_fit;
-    if ui.checkbox(&mut fit, "Fit to paper").changed() {
+    if ui.checkbox(&mut fit, crate::tl!("Fit to paper")).changed() {
         change = Some(("scaleToFit", json!(fit)));
     }
     ui.end_row();
     if let Some((center, offset_mm, supported)) = placement {
-        ui.label("Plot offset");
-        ui.add_enabled_ui(supported, |ui| ui.checkbox(center, "Center the plot")).response.on_hover_text(if supported {
-            "Center the plotted model bounds on the printable area"
+        ui.label(crate::tl!("Plot offset"));
+        ui.add_enabled_ui(supported, |ui| ui.checkbox(center, crate::tl!("Center the plot"))).response.on_hover_text(if supported {
+            crate::tl!("Center the plotted model bounds on the printable area")
         } else {
-            "Model-space offset placement is not supported by SVG"
+            crate::tl!("Model-space offset placement is not supported by SVG")
         });
         ui.end_row();
-        for (i, label) in [(0, "X offset (mm)"), (1, "Y offset (mm)")] {
+        for (i, label) in [(0, crate::tl!("X offset (mm)")), (1, crate::tl!("Y offset (mm)"))] {
             let field_label = ui.label(label);
             ui.add_enabled_ui(supported && !*center, |ui| {
                 if let Some(v) = num_field(ui, ("plot_offset", i), offset_mm[i], Some(field_label.id)) {
@@ -1020,67 +1026,70 @@ fn page_rows(
                 }
             })
             .response
-            .on_hover_text("Distance from the printable area's lower-left corner; values range from −100000 to 100000 mm");
+            .on_hover_text(crate::tl!("Distance from the printable area's lower-left corner; values range from −100000 to 100000 mm"));
             ui.end_row();
         }
         if supported && !*center && offset_mm.iter().any(|v| !v.is_finite() || v.abs() > cadcraft_render::paper::MAX_PLOT_OFFSET_MM) {
             ui.label("");
-            ui.colored_label(Tokens::get().warn, "Offsets must be within ±100000 mm");
+            ui.colored_label(Tokens::get().warn, crate::tl!("Offsets must be within ±100000 mm"));
             ui.end_row();
         }
     }
     if rows.scale {
-        let label = ui.label("Scale");
+        let label = ui.label(crate::tl!("Scale"));
         ui.add_enabled_ui(!page.scale_to_fit, |ui| {
             if let Some(v) = expr_field(ui, salt.with("scale"), &fmt_num(page.scale), Some(label.id)).and_then(|t| parse_ratio(&t)) {
                 change = Some(("scale", json!(v)));
             }
         })
         .response
-        .on_hover_text("Paper units per drawing unit, or a ratio such as 1:50");
+        .on_hover_text(crate::tl!("Paper units per drawing unit, or a ratio such as 1:50"));
         ui.end_row();
     }
     if rows.center {
         ui.label("");
         let mut center = page.center;
-        if ui.checkbox(&mut center, "Center the plot").changed() {
+        if ui.checkbox(&mut center, crate::tl!("Center the plot")).changed() {
             change = Some(("center", json!(center)));
         }
         ui.end_row();
     }
     ui.label("");
     let mut lw = page.lineweights;
-    if ui.checkbox(&mut lw, "Plot object lineweights").changed() {
+    if ui.checkbox(&mut lw, crate::tl!("Plot object lineweights")).changed() {
         change = Some(("lineweights", json!(lw)));
     }
     ui.end_row();
     ui.label("");
     let mut transparency = page.plot_transparency;
     if ui
-        .checkbox(&mut transparency, "Plot transparency")
-        .on_hover_text("Plot objects with their transparency (PLOTTRANSPARENCYOVERRIDE can override it)")
+        .checkbox(&mut transparency, crate::tl!("Plot transparency"))
+        .on_hover_text(crate::tl!("Plot objects with their transparency (PLOTTRANSPARENCYOVERRIDE can override it)"))
         .changed()
     {
         change = Some(("plotTransparency", json!(transparency)));
     }
     ui.end_row();
-    let label = ui.label("Plot style table");
+    let label = ui.label(crate::tl!("Plot style table"));
     ui.horizontal(|ui| {
-        let menu = egui::ComboBox::from_id_salt(salt.with("styles")).selected_text(style_label(page)).width(190.0).show_ui(ui, |ui| {
-            if ui.selectable_label(style_label(page) == "None", "None").clicked() && (force || style_label(page) != "None") {
-                change = Some(("plotStyleTable", json!("None")));
-            }
-            for name in &choices.styles {
-                let on = name.eq_ignore_ascii_case(&page.plot_style_table);
-                if ui.selectable_label(on, name).clicked() && (force || !on) {
-                    change = Some(("plotStyleTable", json!(name)));
+        let menu = egui::ComboBox::from_id_salt(salt.with("styles"))
+            .selected_text(if style_label(page) == "None" { crate::tl!("None") } else { style_label(page) })
+            .width(190.0)
+            .show_ui(ui, |ui| {
+                if ui.selectable_label(style_label(page) == "None", crate::tl!("None")).clicked() && (force || style_label(page) != "None") {
+                    change = Some(("plotStyleTable", json!("None")));
                 }
-            }
-            ui.separator();
-            if ui.selectable_label(false, crate::tl!("New...")).on_hover_text(crate::tl!("Create a plot style table and use it here")).clicked() {
-                change = Some((NEW_TABLE, Value::Null));
-            }
-        });
+                for name in &choices.styles {
+                    let on = name.eq_ignore_ascii_case(&page.plot_style_table);
+                    if ui.selectable_label(on, name).clicked() && (force || !on) {
+                        change = Some(("plotStyleTable", json!(name)));
+                    }
+                }
+                ui.separator();
+                if ui.selectable_label(false, crate::tl!("New...")).on_hover_text(crate::tl!("Create a plot style table and use it here")).clicked() {
+                    change = Some((NEW_TABLE, Value::Null));
+                }
+            });
         menu.response.labelled_by(label.id);
         let edit = ui
             .add_enabled(style_label(page) != "None", egui::Button::new(crate::tl!("Edit...")))
@@ -1158,6 +1167,14 @@ const PICKING_WINDOW: &str = "plot_picking_window";
 /// Set by Print... in a preview opened from the Plot dialog: plot as soon as the dialog is back.
 pub(crate) const PLOT_NOW: &str = "plot_now";
 
+/// "Window <": PLOTWINDOW picks the window, then the dialog comes back ([`plot_window_resume`]).
+/// A window an earlier PLOTWINDOW left is dropped, so a cancelled pick brings none back.
+fn pick_plot_window(app: &mut CadApp, ctx: &egui::Context) {
+    set_temp(ctx, PICKING_WINDOW, true);
+    app.session.plot_window = None;
+    app.start("plotwindow");
+}
+
 /// Every frame: once PLOTWINDOW (started by the Plot dialog's "Window <") ends, bring the dialog
 /// back with its settings, plotting the picked window (unchanged if the pick was cancelled).
 pub fn plot_window_resume(app: &mut CadApp, ctx: &egui::Context) {
@@ -1165,8 +1182,8 @@ pub fn plot_window_resume(app: &mut CadApp, ctx: &egui::Context) {
         return;
     }
     set_temp(ctx, PICKING_WINDOW, false);
-    if let (Some(w), Some(mut st)) = (app.session.plot_window.take(), temp::<PlotState>(ctx, "plot_state")) {
-        st.window = [w.min.x, w.min.y, w.max.x, w.max.y];
+    if let (Some(([a, b], twist)), Some(mut st)) = (app.session.plot_window.take(), temp::<PlotState>(ctx, "plot_state")) {
+        (st.window, st.twist) = ([a.x, a.y, b.x, b.y], twist);
         st.page.plot_area = "window".into();
         set_temp(ctx, "plot_state", st);
     }
@@ -1195,6 +1212,8 @@ struct PlotState {
     page: cadcraft_doc::PageSetup,
     /// Plot area "window" corners in drawing units: [x1, y1, x2, y2].
     window: [f64; 4],
+    /// The twist (radians) of the view `window` was taken in: the plot keeps it (#3401).
+    twist: f64,
     /// Copies a system printer prints.
     copies: u32,
     /// Model-space placement; stays outside PageSetup so layouts keep their existing behavior.
@@ -1259,11 +1278,17 @@ fn sheets_params(sheets: &[String]) -> Value {
     json!({ "layouts": sheets, "device": "None" })
 }
 
+/// A sheet's name in the interface language, as the tab bar shows it: only "Model" is translated.
+fn shown(name: &str) -> String {
+    if name == "Model" { crate::tl!("Model").to_string() } else { name.to_string() }
+}
+
 /// One line about a sheet's page setup for the summary shown with several sheets ticked.
 fn sheet_summary(d: &cadcraft_doc::Drawing, name: &str) -> String {
     let page = plot_page(d, name);
-    let orientation = if page.landscape { "landscape" } else { "portrait" };
-    format!("{name}: {} · {orientation} · {}", page.paper, style_label(&page))
+    let orientation = if page.landscape { crate::tl!("Landscape") } else { crate::tl!("Portrait") };
+    let style = if style_label(&page) == "None" { crate::tl!("None") } else { style_label(&page) };
+    format!("{}: {} · {orientation} · {style}", shown(name), page.paper)
 }
 
 /// The `plot` parameters for the dialog's settings (without the output path). `preview_dpi`
@@ -1320,6 +1345,7 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
             if page.plot_area == "window" {
                 let [x1, y1, x2, y2] = st.window;
                 o.insert("window".into(), json!([[x1, y1], [x2, y2]]));
+                o.insert("twist".into(), json!(st.twist.to_degrees()));
             }
         }
     }
@@ -1400,13 +1426,18 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         if ext.is_empty() {
             ext = cadcraft_geom::Bounds2::new(cadcraft_geom::Vec2::ZERO, cadcraft_geom::Vec2::new(12.0, 9.0));
         }
+        // The extents as the model view shows them: in a turned view the window is square to the screen (#3401).
+        let t = cadcraft_engine::cmd::plotters::view_twist(&app.session);
+        let seen = cadcraft_geom::Bounds2::from_points(ext.corners().map(|p| p.rotate(t)));
+        let (lo, hi) = (seen.min.rotate(-t), seen.max.rotate(-t));
         PlotState {
             generation,
             uid,
             page: plot_page(d, &target),
             sheets: vec![target.clone()],
             target,
-            window: [ext.min.x, ext.min.y, ext.max.x, ext.max.y],
+            window: [lo.x, lo.y, hi.x, hi.y],
+            twist: t,
             center: true,
             offset_mm: [0.0, 0.0],
             copies: 1,
@@ -1442,12 +1473,13 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     let (mut cancel, mut action, mut pick, mut preview) = (false, None, false, false);
     let mut menu = None;
     let center = ctx.content_rect().center();
-    egui::Window::new("Plot").open(open).collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).default_pos(center).show(ctx, |ui| {
+    let window = egui::Window::new(crate::tl!("Plot")).id(egui::Id::unique("Plot")).open(open).collapsible(false).resizable(false);
+    window.pivot(egui::Align2::CENTER_CENTER).default_pos(center).show(ctx, |ui| {
         egui::Grid::new("plot_target").num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
-            ui.label("Layout");
-            egui::ComboBox::from_id_salt("plot_layout").selected_text(st.target.as_str()).width(190.0).show_ui(ui, |ui| {
+            ui.label(crate::tl!("Layout"));
+            egui::ComboBox::from_id_salt("plot_layout").selected_text(shown(&st.target)).width(190.0).show_ui(ui, |ui| {
                 for n in &targets {
-                    if ui.selectable_label(*n == st.target, n).clicked() && (*n != st.target || st.sheets.len() > 1) {
+                    if ui.selectable_label(*n == st.target, shown(n)).clicked() && (*n != st.target || st.sheets.len() > 1) {
                         st.page = plot_page(d, n);
                         st.target = n.clone();
                         st.sheets = vec![n.clone()];
@@ -1457,23 +1489,23 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
             ui.end_row();
         });
         // Several sheets in one PDF: tick them here. Each plots with its own page setup.
-        egui::CollapsingHeader::new("Plot several sheets").default_open(st.sheets.len() > 1).show(ui, |ui| {
+        egui::CollapsingHeader::new(crate::tl!("Plot several sheets")).id_salt("plot_several").default_open(st.sheets.len() > 1).show(ui, |ui| {
             ui.horizontal(|ui| {
-                if ui.small_button("All layouts").on_hover_text("Every layout, in tab order (not the Model tab)").clicked() {
+                if ui.small_button(crate::tl!("All layouts")).on_hover_text(crate::tl!("Every layout, in tab order (not the Model tab)")).clicked() {
                     st.sheets = targets.iter().filter(|n| *n != "Model").cloned().collect();
                     if let Some(first) = st.sheets.first().cloned() {
                         st.page = plot_page(d, &first);
                         st.target = first;
                     }
                 }
-                if ui.small_button("Only this one").clicked() {
+                if ui.small_button(crate::tl!("Only this one")).clicked() {
                     st.sheets = vec![st.target.clone()];
                 }
             });
             egui::ScrollArea::vertical().id_salt("plot_sheets").max_height(120.0).auto_shrink([true, true]).show(ui, |ui| {
                 for n in &targets {
                     let mut on = st.sheets.contains(n);
-                    if ui.checkbox(&mut on, n).changed() {
+                    if ui.checkbox(&mut on, shown(n)).changed() {
                         toggle_sheet(&mut st.sheets, &targets, n, on);
                         // The target stays one of the ticked sheets: the dialog edits and previews it.
                         if sync_sheets(&mut st.sheets, &mut st.target, &targets, &current) {
@@ -1519,7 +1551,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                         ui.end_row();
                     }
                     if model && st.page.plot_area == "window" {
-                        for (i, label) in [(0, "First corner"), (2, "Opposite corner")] {
+                        for (i, label) in [(0, crate::tl!("First corner")), (2, crate::tl!("Opposite corner"))] {
                             ui.label(label);
                             ui.horizontal(|ui| {
                                 for (j, axis) in ["X", "Y"].iter().enumerate() {
@@ -1535,7 +1567,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                             ui.end_row();
                         }
                         ui.label("");
-                        pick = ui.button("Window <").on_hover_text("Pick the window's corners in the drawing").clicked();
+                        pick = ui.button(crate::tl!("Window <")).on_hover_text(crate::tl!("Pick the window's corners in the drawing")).clicked();
                         ui.end_row();
                     }
                 });
@@ -1552,15 +1584,22 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
             ok = false;
         }
         ui.horizontal(|ui| {
-            let hover = if model { "Remember this plot style table for Model" } else { "Save these settings in the layout's page setup" };
+            let hover = if model {
+                crate::tl!("Remember this plot style table for Model")
+            } else {
+                crate::tl!("Save these settings in the layout's page setup")
+            };
             // With several sheets ticked there is no one page setup to save.
-            if !several && ui.add_enabled(sized, egui::Button::new("Apply to Layout")).on_hover_text(hover).clicked() {
+            if !several && ui.add_enabled(sized, egui::Button::new(crate::tl!("Apply to Layout"))).on_hover_text(hover).clicked() {
                 action = Some(("pagesetup", apply_params(&st)));
             }
-            preview = ui.add_enabled(sized, egui::Button::new("Preview")).on_hover_text("The sheet as these settings plot it").clicked();
+            preview = ui
+                .add_enabled(sized, egui::Button::new(crate::tl!("Preview")))
+                .on_hover_text(crate::tl!("The sheet as these settings plot it"))
+                .clicked();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                cancel = ui.button("Cancel").clicked();
-                let plot = ui.add_enabled(!unresolved && sized, egui::Button::new("OK"));
+                cancel = ui.button(crate::tl!("Cancel")).clicked();
+                let plot = ui.add_enabled(!unresolved && sized, egui::Button::new(crate::tl!("OK")));
                 let why = if unresolved { crate::tl!("Looking for the system printers") } else { crate::tl!("Type a paper size first") };
                 ok |= plot.on_disabled_hover_text(why).clicked();
             });
@@ -1589,9 +1628,8 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     }
     if pick {
         // The dialog comes back with these settings and the picked window (`plot_window_resume`).
-        set_temp(ctx, PICKING_WINDOW, true);
         *open = false;
-        app.start("plotwindow");
+        pick_plot_window(app, ctx);
         return action;
     }
     if preview {
@@ -1763,6 +1801,7 @@ mod plot_dialog_tests {
             sheets: vec![target.into()],
             target: target.into(),
             window: [0.0, 0.0, 10.0, 10.0],
+            twist: 0.0,
             center: true,
             offset_mm: [0.0, 0.0],
             copies: 1,
@@ -1883,8 +1922,7 @@ mod plot_dialog_tests {
         let ctx = egui::Context::default();
         let mut app = CadApp::new(Session::new(), crate::Services::default());
         set_temp(&ctx, "plot_state", state("Model"));
-        set_temp(&ctx, PICKING_WINDOW, true);
-        app.start("plotwindow");
+        pick_plot_window(&mut app, &ctx);
         plot_window_resume(&mut app, &ctx);
         assert_eq!(app.ui.dialog, None, "still picking");
         app.session.cmdline("2,3").unwrap();
@@ -1893,10 +1931,10 @@ mod plot_dialog_tests {
         assert_eq!(app.ui.dialog.as_deref(), Some("plot"));
         let st = temp::<PlotState>(&ctx, "plot_state").unwrap();
         assert_eq!((st.page.plot_area.as_str(), st.window), ("window", [2.0, 3.0, 12.0, 9.0]));
-        // A cancelled pick brings the dialog back unchanged.
+        // A cancelled pick brings the dialog back unchanged, also after a PLOTWINDOW of its own.
         app.ui.dialog = None;
-        set_temp(&ctx, PICKING_WINDOW, true);
-        app.start("plotwindow");
+        app.session.execute("plotwindow", &json!({"p1": [50, 50], "p2": [60, 60]})).unwrap();
+        pick_plot_window(&mut app, &ctx);
         app.session.input(cadcraft_engine::Input::Cancel).ok();
         plot_window_resume(&mut app, &ctx);
         assert_eq!(app.ui.dialog.as_deref(), Some("plot"));
@@ -2010,6 +2048,28 @@ mod plot_dialog_tests {
     }
 
     #[test]
+    /// #3401: a window picked in a turned view keeps that view's twist. Turning the view after the
+    /// pick changes neither the window nor the twist the preview and the plot are sent.
+    fn a_picked_window_keeps_the_twist_it_was_picked_in() {
+        let ctx = egui::Context::default();
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        app.session.execute("view.set", &json!({"center": [0, 0], "height": 100, "twist": 30})).unwrap();
+        set_temp(&ctx, "plot_state", state("Model"));
+        pick_plot_window(&mut app, &ctx);
+        app.session.cmdline("2,3").unwrap();
+        app.session.cmdline("12,9").unwrap();
+        let ([a, b], _) = app.session.plot_window.expect("the picked window");
+        // The view turns before the dialog comes back: nothing may read it late.
+        app.session.execute("view.set", &json!({"center": [0, 0], "height": 100, "twist": 0})).unwrap();
+        plot_window_resume(&mut app, &ctx);
+        let st = temp::<PlotState>(&ctx, "plot_state").unwrap();
+        for p in [plot_params(&st, None), plot_params(&st, Some(150.0))] {
+            assert!((p["twist"].as_f64().unwrap() - 30.0).abs() < 1e-9, "{p}");
+            assert_eq!(p["window"], json!([[a.x, a.y], [b.x, b.y]]));
+        }
+    }
+
+    #[test]
     fn num_rule_validates_ranges_and_precision() {
         assert_eq!(NumRule::NonNegative.validate(0.0), Ok(0.0));
         assert_eq!(NumRule::NonNegative.validate(1.5), Ok(1.5));
@@ -2118,6 +2178,12 @@ mod plot_sheets_tests {
         let line = sheet_summary(d, "Layout1");
         assert!(line.starts_with("Layout1: ") && line.contains("A3") && line.ends_with("monochrome.ctb"), "{line}");
         assert!(sheet_summary(d, "Model").starts_with("Model: "));
+        // In another language, the Model tab, the orientation and "None" read as on the rest of the dialog.
+        crate::i18n::with_language("pt-BR", || {
+            let line = sheet_summary(d, "Model");
+            assert!(line.starts_with("Modelo: ") && line.ends_with(" · Nenhum"), "{line}");
+            assert!(line.contains(" · Paisagem · ") || line.contains(" · Retrato · "), "{line}");
+        });
     }
 }
 

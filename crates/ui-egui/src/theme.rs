@@ -144,8 +144,8 @@ impl Tokens {
         axis_x: Color32::from_rgb(0x56, 0x28, 0x29),
         axis_y: Color32::from_rgb(0x28, 0x4a, 0x2e),
         text: Color32::from_rgb(0xd7, 0xdb, 0xe0),
-        text_dim: Color32::from_rgb(0xa3, 0xaa, 0xb4),
-        text_faint: Color32::from_rgb(0x87, 0x8d, 0x96),
+        text_dim: Color32::from_rgb(0xbc, 0xc3, 0xcc),
+        text_faint: Color32::from_rgb(0xad, 0xb4, 0xbe),
         icon: Color32::from_rgb(0xcf, 0xd4, 0xdb),
         icon_accent: Color32::from_rgb(0x4f, 0xa3, 0xf7),
         icon_point: Color32::from_rgb(0xf0, 0x7a, 0x3a),
@@ -222,6 +222,27 @@ impl Tokens {
         CANVAS.with(Cell::get).over(Tokens::of(active()))
     }
 
+    /// A fainter `canvas_ink` for graphics aids on the drawing area (extension lines, the unit
+    /// circle of SCALE's reLative option): it follows the model background like `canvas_ink`
+    /// does, which `text_dim` and `text_faint` (colours for text on panels) do not.
+    pub fn canvas_ink_faint(&self) -> Color32 {
+        mix(self.canvas, self.canvas_ink, 0.8)
+    }
+
+    /// The ink and the fainter ink for graphics aids drawn over `surface`: the model background,
+    /// or the sheet on a layout tab (as the crosshair takes its ink from the surface under it).
+    pub fn aids_over(&self, surface: Color32) -> (Color32, Color32) {
+        let t = self.with_model_background(surface);
+        (t.canvas_ink, t.canvas_ink_faint())
+    }
+
+    /// The ink and the fainter ink for graphics aids over the grey surround of a layout tab's
+    /// sheet ([`SHEET_SURROUND`], the same in both themes). The sheet's dark ink is 1.1:1 on it and
+    /// the usual light ink gives the fainter one only 2.5:1, so these are white and a mix of it.
+    pub fn aids_over_sheet_surround() -> (Color32, Color32) {
+        (Color32::WHITE, mix(SHEET_SURROUND, Color32::WHITE, 0.75))
+    }
+
     /// These tokens with `bg` as the model-space background: the grid, axes, crosshair and the
     /// lines drawn on the drawing area are recomputed to stay visible on it.
     pub fn with_model_background(self, bg: Color32) -> Tokens {
@@ -239,6 +260,9 @@ impl Tokens {
         }
     }
 }
+
+/// The grey a layout tab paints around its sheet.
+pub(crate) const SHEET_SURROUND: Color32 = Color32::from_rgb(0x50, 0x57, 0x63);
 
 /// The thin crosshair and pickbox contrast with the surface under their centre.
 pub(crate) fn crosshair_color(background: Color32) -> Color32 {
@@ -1143,6 +1167,115 @@ mod tests {
         let only_found = |p: &Path| p.starts_with("/nix");
         assert_eq!(super::ui_font_choice(installed(), true, only_found), Some(PathBuf::from("/nix/store/x/DejaVuSans.ttf")));
         assert_eq!(super::ui_font_choice(installed(), true, |_| false), None);
+    }
+
+    /// WCAG 2.x contrast ratio of two opaque colours (1 to 21).
+    fn contrast(a: egui::Color32, b: egui::Color32) -> f64 {
+        let lin = |c: u8| {
+            let c = f64::from(c) / 255.0;
+            if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        };
+        let lum = |c: egui::Color32| 0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b());
+        let (hi, lo) = (lum(a).max(lum(b)), lum(a).min(lum(b)));
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    /// The text colours of the dark theme read at WCAG AA (4.5:1 for normal text) on the six
+    /// surfaces below: the panels, chrome, fields and lists (#4170). The dim and faint colours
+    /// stay below the main one, so the hierarchy remains.
+    #[test]
+    fn dark_theme_text_reads_at_aa_on_its_surfaces() {
+        let t = super::Tokens::DARK;
+        let surfaces = [
+            ("panel", t.panel),
+            ("chrome", t.chrome),
+            ("chrome_dark", t.chrome_dark),
+            ("field", t.field),
+            ("list_bg", t.list_bg),
+            ("list_row", t.list_row),
+        ];
+        let texts = [("text", t.text), ("text_dim", t.text_dim), ("text_faint", t.text_faint), ("warn", t.warn), ("cmd_keyword", t.cmd_keyword)];
+        let mut failing = Vec::new();
+        for (tn, tc) in texts {
+            for (sn, sc) in surfaces {
+                let ratio = contrast(tc, sc);
+                if ratio < 4.5 {
+                    failing.push(format!("{tn} on {sn}: {ratio:.2}:1"));
+                }
+            }
+        }
+        assert!(failing.is_empty(), "below 4.5:1: {failing:?}");
+        let on_panel = |c| contrast(c, t.panel);
+        assert!(on_panel(t.text) > on_panel(t.text_dim) && on_panel(t.text_dim) > on_panel(t.text_faint), "text, dim and faint stay in that order");
+    }
+
+    /// The numbers on the MTEXT editor's ruler are 8 pt text on `control`. `text_faint` reads
+    /// about 3.3:1 there in the dark theme, so the ruler draws them in `text` (#4170).
+    #[test]
+    fn ruler_labels_read_at_aa_on_control() {
+        for (name, t) in [("dark", super::Tokens::DARK), ("light", super::Tokens::LIGHT)] {
+            let ratio = contrast(t.text, t.control);
+            assert!(ratio >= 4.5, "{name}: text on control is {ratio:.2}:1");
+        }
+    }
+
+    /// Graphics aids drawn straight on the drawing area (grip dimension lines, extension lines,
+    /// the unit circle of SCALE's reLative option) keep 3:1 over the surface under them: the
+    /// theme's own model background, a white and a black model background, the sheet of a
+    /// layout tab and the grey around it (its own pair), in both themes. The dark theme's panel
+    /// text tokens (`text_dim`, `text_faint`) do not on a white surface. Mid-grey backgrounds are
+    /// not covered: `canvas_ink` itself is near 2:1 there.
+    #[test]
+    fn drawing_area_aids_keep_graphic_contrast_on_default_white_and_black_backgrounds_and_the_sheet() {
+        for (name, base) in [("dark", super::Tokens::DARK), ("light", super::Tokens::LIGHT)] {
+            let surfaces = [("default", base.canvas), ("white", egui::Color32::WHITE), ("black", egui::Color32::BLACK), ("sheet", base.paper)];
+            for (surface_name, surface) in surfaces {
+                let (ink, faint) = base.aids_over(surface);
+                for (inkname, c) in [("ink", ink), ("faint", faint)] {
+                    let ratio = contrast(c, surface);
+                    assert!(ratio >= 3.0, "{name} theme over {surface_name}: {inkname} is {ratio:.2}:1");
+                }
+                assert!(contrast(ink, surface) > contrast(faint, surface), "{name}/{surface_name}: faint stays fainter");
+            }
+            // The grey around a layout tab's sheet has its own pair.
+            let (ink, faint) = super::Tokens::aids_over_sheet_surround();
+            for (inkname, c) in [("ink", ink), ("faint", faint)] {
+                let ratio = contrast(c, super::SHEET_SURROUND);
+                assert!(ratio >= 3.0, "{name} theme over the sheet surround: {inkname} is {ratio:.2}:1");
+            }
+            assert!(contrast(ink, super::SHEET_SURROUND) > contrast(faint, super::SHEET_SURROUND));
+        }
+    }
+
+    /// COMPARE dims the whole view by painting the canvas colour at three quarters opacity over
+    /// it, the sheet and the grey around it included. The aids drawn over it (as on a drawing area
+    /// with no sheet) read at least as well as the colours they had before #4170 (`text_dim` and
+    /// `text_faint` of each theme), over the theme's default drawing area dimmed over the sheet
+    /// and over the grey around it.
+    #[test]
+    fn aids_over_a_dimmed_comparison_view_are_no_worse_than_the_colours_they_had() {
+        let dim = |c: egui::Color32, under: egui::Color32| {
+            let m = |a: u8, b: u8| (f32::from(a) * 0.75 + f32::from(b) * 0.25).round() as u8;
+            egui::Color32::from_rgb(m(c.r(), under.r()), m(c.g(), under.g()), m(c.b(), under.b()))
+        };
+        let rgb = egui::Color32::from_rgb;
+        // The theme's text_dim and text_faint before #4170.
+        for (name, base, old_ink, old_faint) in [
+            ("dark", super::Tokens::DARK, rgb(0xa3, 0xaa, 0xb4), rgb(0x87, 0x8d, 0x96)),
+            ("light", super::Tokens::LIGHT, rgb(0x47, 0x50, 0x5c), rgb(0x62, 0x6a, 0x76)),
+        ] {
+            let (ink, faint) = base.aids_over(base.canvas);
+            for (under_name, under) in [("sheet", base.paper), ("surround", super::SHEET_SURROUND)] {
+                let d = dim(base.canvas, under);
+                assert!(contrast(ink, d) >= contrast(old_ink, d), "{name}/{under_name}: ink {:.2} vs {:.2}", contrast(ink, d), contrast(old_ink, d));
+                assert!(
+                    contrast(faint, d) >= contrast(old_faint, d),
+                    "{name}/{under_name}: faint {:.2} vs {:.2}",
+                    contrast(faint, d),
+                    contrast(old_faint, d)
+                );
+            }
+        }
     }
 
     use cadcraft_fonts::CraftFont;

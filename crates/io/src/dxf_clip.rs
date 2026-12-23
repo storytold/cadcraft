@@ -25,15 +25,35 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use cadcraft_doc::foreign::{Foreign, ForeignObject};
-use cadcraft_doc::{ClipBoundary, Drawing, EntityKind, Handle, MAX_CLIP_VERTICES, RawTag};
+use cadcraft_doc::{ClipBoundary, Drawing, EntityKind, HANDLE_LIMIT, Handle, MAX_CLIP_VERTICES, RawTag};
 use cadcraft_geom::{Mat3, Vec2};
 
 /// The filter's extension-dictionary entry of the reference app's inverted-clip record.
 const ROUNDTRIP_KEY: &str = "ACAD_XREC_ROUNDTRIP";
 const ROUNDTRIP: &str = "ACAD_INVERTEDCLIP_ROUNDTRIP";
 const COMPARE: &str = "ACAD_INVERTEDCLIP_ROUNDTRIP_COMPARE";
-/// Handles above this are not handed out (the DXF handle space is 64-bit, keep a margin).
-const MAX_HANDLE: u64 = 1 << 48;
+
+/// Free handles for the objects [`prepare`] adds. They only tell those objects apart until the
+/// raw-data writer gives every kept object its handle in the file, so none is too high to use:
+/// after the last one they go on in the reserved band above [`HANDLE_LIMIT`].
+struct Free {
+    next: u64,
+    used: HashSet<u64>,
+}
+
+impl Free {
+    fn take(&mut self) -> Handle {
+        while !self.used.insert(self.next) {
+            self.step();
+        }
+        let h = Handle(self.next);
+        self.step();
+        h
+    }
+    fn step(&mut self) {
+        self.next = self.next.checked_add(1).unwrap_or(HANDLE_LIMIT);
+    }
+}
 
 fn raw(code: i32, value: impl ToString) -> RawTag {
     RawTag { code, value: value.to_string() }
@@ -415,6 +435,31 @@ fn roundtrip_record(h: Handle, owner: Handle, points: &[Vec2]) -> ForeignObject 
     ForeignObject { handle: h, kind: "XRECORD".into(), tags }
 }
 
+/// Every handle a reference of the data the raw-data writer keeps names: the handle groups of kept
+/// objects and records, the xdata of every entity, the groups an unmodelled entity and a viewport
+/// keep, and the extension dictionaries and reactors kept for them. The writer looks a number up among the kept objects first, so a new object that
+/// held one would take the reference over.
+fn named_handles(d: &Drawing, f: &Foreign) -> Vec<u64> {
+    let extras = f.entities.values().chain(f.records.values());
+    let refs = extras.clone().flat_map(|x| x.xdict.iter().chain(&x.reactors).map(|h| h.0));
+    let own = d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())).chain(d.blocks.values().flat_map(|b| b.entities.iter()));
+    let tags = extras
+        .flat_map(|x| x.props.iter().chain(&x.tail).chain(&x.xdata))
+        .chain(f.objects.iter().flat_map(|o| o.tags.iter()))
+        .chain(own.flat_map(|e| {
+            let groups: &[RawTag] = match &e.kind {
+                EntityKind::Unknown(u) => &u.tags,
+                EntityKind::Viewport(v) => &v.extra,
+                _ => &[],
+            };
+            e.common.xdata.iter().chain(groups)
+        }))
+        .filter(|t| crate::dxf_raw::is_pointer(t.code))
+        .filter_map(|t| Handle::parse_hex(&t.value))
+        .map(|h| h.0);
+    refs.chain(tags).chain(f.dictionary.iter().map(|(_, h)| h.0)).collect()
+}
+
 /// A copy of `d` whose foreign data holds the SPATIAL_FILTER of every clipped reference (any
 /// filter kept from the file for it is replaced). `None` when no reference is clipped.
 pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
@@ -436,34 +481,35 @@ pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
     }
     let mut out = d.clone();
     let f = Arc::make_mut(&mut out.foreign);
-    let mut next = d.handseed.max(f.objects.iter().map(|o| o.handle.0).max().unwrap_or(0)).saturating_add(1);
-    fn fresh(next: &mut u64) -> Handle {
-        let h = Handle(*next);
-        *next = next.saturating_add(1);
-        h
-    }
+    let next = d.handseed.max(f.objects.iter().map(|o| o.handle.0).max().unwrap_or(0));
+    // The records the writer rebuilds count too: kept data names them by their handles in the file.
+    let kept = f.objects.iter().map(|o| o.handle.0).chain(f.targets.keys().map(|h| h.0));
+    // So do the numbers kept references name that no object holds: a new object with one would
+    // take such a reference over, where saving it without a clip writes it as null or as read.
+    let named = named_handles(d, f);
+    let used = kept.chain(crate::dxf_write::entity_handles(d)).chain(named).collect();
+    let mut free = Free { next, used };
     let mut idx = index(f);
     let mut gone = HashSet::new();
     for (insert, clip, to_world) in clips {
-        let Some(inverse) = to_world.inverse() else { continue };
-        if next.saturating_add(6) >= MAX_HANDLE {
-            break;
-        }
+        // A reference flattened by a zero scale has no inverse: its filter says the boundary in the
+        // block's own coordinates, which is what reading makes of any filter.
+        let (to_world, inverse) = to_world.inverse().map_or((Mat3::IDENTITY, Mat3::IDENTITY), |inverse| (to_world, inverse));
         // A filter kept from the file for this reference is replaced.
         forget(f, &idx, insert, &mut gone);
         let xd = match f.entities.get(&insert).and_then(|x| x.xdict).filter(|h| idx.contains_key(h) && !gone.contains(h)) {
             Some(h) => h,
             None => {
-                let h = fresh(&mut next);
+                let h = free.take();
                 idx.insert(h, f.objects.len());
                 f.objects.push(dictionary(h, insert));
                 f.entities.entry(insert).or_default().xdict = Some(h);
                 h
             }
         };
-        let (fd, sf) = (fresh(&mut next), fresh(&mut next));
+        let (fd, sf) = (free.take(), free.take());
         // An inverted clip's filter has an extension dictionary and the record in it.
-        let marks = clip.inverted.then(|| (fresh(&mut next), fresh(&mut next)));
+        let marks = clip.inverted.then(|| (free.take(), free.take()));
         if let Some(o) = idx.get(&xd).copied().and_then(|i| f.objects.get_mut(i)) {
             o.tags.extend([raw(3, "ACAD_FILTER"), raw(360, fd.hex())]);
         }
@@ -484,8 +530,13 @@ pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
         }
     }
     f.objects.retain(|o| !gone.contains(&o.handle));
-    // The writer hands out handles of its own from the seed on: start it past these.
-    out.handseed = out.handseed.max(next);
+    // The writer hands out handles of its own from the seed on: start it past these. Reopening keeps
+    // a seed only up to HANDLE_LIMIT and the raw-data writer counts the seed only up to there, so
+    // the seed stops at it: a seed in the reserved band would be dropped on reopening, and a new
+    // entity could then take a number the save kept as a reference to no object. Where these went on
+    // in the reserved band the writer's own handles may share numbers with them; the raw-data writer
+    // looks the kept objects up first and gives them other ones, so nothing mixes.
+    out.handseed = out.handseed.max(free.next.min(HANDLE_LIMIT));
     Some(out)
 }
 
@@ -835,6 +886,126 @@ mod tests {
         let to_world = Mat3::scale(-2.0, 3.0);
         let (_, pts) = filter_geometry(&poly, &to_world);
         assert_eq!(pts, vec![Vec2::new(-6.0, 7.5), Vec2::new(2.0, 7.5), Vec2::new(-2.0, -3.0)]);
+    }
+
+    /// Every clip is in the saved file: a seed near the top of the handle range and a reference
+    /// scaled flat used to drop it without a word (#4452).
+    #[test]
+    fn a_clip_is_saved_whatever_the_seed_and_the_scale() {
+        for (seed, x_scale) in [(1 << 49, 2.0), (u64::MAX - 2, 2.0), (u64::MAX, 2.0), (0x100, 0.0)] {
+            let mut d = Drawing::new_metric();
+            d.blocks.insert("B".into(), Arc::new(cadcraft_doc::Block::new("B")));
+            let corners = vec![Vec2::new(-1.0, 0.5), Vec2::new(3.0, 2.5)];
+            let clips = [false, true].map(|inverted| ClipBoundary { inverted, ..ClipBoundary::new(corners.clone()) });
+            for clip in clips.clone() {
+                let ins = cadcraft_doc::Insert {
+                    block: "B".into(),
+                    insert: cadcraft_geom::Vec3::new(10.0, 20.0, 0.0),
+                    scale: cadcraft_geom::Vec3::new(x_scale, 3.0, 1.0),
+                    clip: Some(clip),
+                    ..Default::default()
+                };
+                d.add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), EntityKind::Insert(ins)).unwrap();
+            }
+            d.handseed = d.handseed.max(seed);
+            let back = crate::read_dxf(crate::write_dxf(&d).as_bytes()).unwrap();
+            let read: Vec<ClipBoundary> =
+                back.model.iter().filter_map(|e| if let EntityKind::Insert(i) = &e.kind { i.clip.clone() } else { None }).collect();
+            assert_eq!(read.len(), clips.len(), "seed {seed:x}, scale {x_scale}");
+            for (got, want) in read.iter().zip(&clips) {
+                assert_eq!((got.inverted, got.points.len()), (want.inverted, want.points.len()));
+                assert!(got.points.iter().zip(&want.points).all(|(a, b)| (*a - *b).len() < 1e-9), "{got:?}");
+            }
+        }
+    }
+
+    /// A file can name the first reserved handle as its seed and hold a layer just above it. A clip
+    /// made in that drawing takes none of the file's handles: the xdata that names the layer still
+    /// does after a save.
+    #[test]
+    fn a_new_clip_takes_no_handle_the_kept_data_names() {
+        let layer = HANDLE_LIMIT + 1;
+        let src = format!(
+            "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n9\n$HANDSEED\n5\n{HANDLE_LIMIT:X}\n0\nENDSEC\n\
+             0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n1\n0\nLAYER\n5\n{layer:X}\n2\nWALLS\n70\n0\n62\n1\n6\nCONTINUOUS\n0\nENDTAB\n0\nENDSEC\n\
+             0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nB\n70\n0\n10\n0\n20\n0\n30\n0\n0\nENDBLK\n0\nENDSEC\n\
+             0\nSECTION\n2\nENTITIES\n0\nINSERT\n5\n2A\n8\n0\n2\nB\n10\n0\n20\n0\n30\n0\n1001\nAPP\n1005\n{layer:X}\n0\nENDSEC\n0\nEOF\n"
+        );
+        let mut d = crate::read_dxf(src.as_bytes()).unwrap();
+        d.modify_entity(Handle(0x2A), |e| {
+            if let EntityKind::Insert(i) = &mut e.kind {
+                i.clip = Some(ClipBoundary::new(vec![Vec2::new(-1.0, 0.5), Vec2::new(3.0, 2.5)]));
+            }
+        })
+        .unwrap();
+        let back = crate::read_dxf(crate::write_dxf(&d).as_bytes()).unwrap();
+        let insert = back.model.iter().next().unwrap();
+        assert!(matches!(&insert.kind, EntityKind::Insert(i) if i.clip.is_some()), "the clip is saved");
+        let named = insert.common.xdata.iter().find(|t| t.code == 1005).and_then(|t| Handle::parse_hex(&t.value)).unwrap();
+        assert_eq!(back.foreign.targets.get(&named), Some(&("LAYER".to_string(), "WALLS".to_string())));
+    }
+
+    /// xdata that names numbers no object holds, just above the seed, keeps naming them: the clip's
+    /// objects take other numbers, so the references are not rebound to one of them.
+    #[test]
+    fn a_new_clip_takes_no_number_dangling_xdata_names() {
+        let src = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
+                   0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nB\n70\n0\n10\n0\n20\n0\n30\n0\n0\nENDBLK\n0\nENDSEC\n\
+                   0\nSECTION\n2\nENTITIES\n0\nINSERT\n5\n2A\n8\n0\n2\nB\n10\n0\n20\n0\n30\n0\n\
+                   1001\nAPP\n1005\n100\n1005\n101\n1005\n102\n1005\n103\n1005\n104\n1005\n105\n0\nENDSEC\n0\nEOF\n";
+        let mut d = crate::read_dxf(src.as_bytes()).unwrap();
+        let named = |d: &Drawing| -> Vec<Option<Handle>> {
+            let back = crate::read_dxf(crate::write_dxf(d).as_bytes()).unwrap();
+            let e = back.model.iter().next().unwrap();
+            e.common.xdata.iter().filter(|t| t.code == 1005).map(|t| Handle::parse_hex(&t.value)).collect()
+        };
+        let as_read: Vec<_> = (0x100..=0x105).map(|h| Some(Handle(h))).collect();
+        d.modify_entity(Handle(0x2A), |e| {
+            if let EntityKind::Insert(i) = &mut e.kind {
+                i.clip = Some(ClipBoundary { inverted: true, ..ClipBoundary::new(vec![Vec2::new(-1.0, 0.5), Vec2::new(3.0, 2.5)]) });
+            }
+        })
+        .unwrap();
+        assert_eq!(named(&d), as_read);
+        let back = crate::read_dxf(crate::write_dxf(&d).as_bytes()).unwrap();
+        assert!(matches!(&back.model.iter().next().unwrap().kind, EntityKind::Insert(i) if i.clip.is_some()), "the clip is saved");
+    }
+
+    /// The groups an unmodelled entity and a viewport keep name numbers too: the clip's objects
+    /// take none of them.
+    #[test]
+    fn a_new_clip_takes_no_number_the_entities_own_groups_name() {
+        let mut d = Drawing::new_metric();
+        d.blocks.insert("B".into(), Arc::new(cadcraft_doc::Block::new("B")));
+        let clip = ClipBoundary::new(vec![Vec2::ZERO, Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)]);
+        let ins = cadcraft_doc::Insert { block: "B".into(), clip: Some(clip), ..Default::default() };
+        d.add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), EntityKind::Insert(ins)).unwrap();
+        let unknown = cadcraft_doc::Unknown { dxf_type: "FOO".into(), tags: vec![raw(340, "9001")], graphics: Vec::new() };
+        d.add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), EntityKind::Unknown(unknown)).unwrap();
+        let viewport = cadcraft_doc::Viewport { extra: vec![raw(340, "9002")], ..Default::default() };
+        d.add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), EntityKind::Viewport(viewport)).unwrap();
+        d.handseed = 0x9000;
+        let out = prepare(&d).unwrap();
+        let taken: Vec<u64> = out.foreign.objects.iter().map(|o| o.handle.0).collect();
+        assert!(taken.iter().all(|h| ![0x9001, 0x9002].contains(h)), "{taken:x?}");
+        assert!(taken.contains(&0x9003), "the numbers go on past the ones named: {taken:x?}");
+    }
+
+    /// A seed at the first reserved handle is one reading keeps: the clip's objects go on in the
+    /// band, but the seed the save publishes stays where reopening restores it.
+    #[test]
+    fn a_clip_leaves_a_seed_at_the_reserved_band_where_reading_restores_it() {
+        let mut d = Drawing::new_metric();
+        d.blocks.insert("B".into(), Arc::new(cadcraft_doc::Block::new("B")));
+        let clip = ClipBoundary::new(vec![Vec2::new(-1.0, 0.5), Vec2::new(3.0, 2.5)]);
+        let ins = cadcraft_doc::Insert { block: "B".into(), clip: Some(clip), ..Default::default() };
+        d.add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), EntityKind::Insert(ins)).unwrap();
+        d.handseed = HANDLE_LIMIT;
+        let out = prepare(&d).unwrap();
+        assert_eq!(out.handseed, HANDLE_LIMIT);
+        assert!(out.foreign.objects.iter().all(|o| o.handle.0 >= HANDLE_LIMIT));
+        let back = crate::read_dxf(crate::write_dxf(&d).as_bytes()).unwrap();
+        assert_eq!(back.handseed, HANDLE_LIMIT, "reopening restores the seed");
     }
 
     #[test]

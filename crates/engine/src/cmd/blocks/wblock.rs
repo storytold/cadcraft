@@ -93,6 +93,8 @@ fn run_dash_wblock(s: &mut Session, p: &Value) -> Result<Value> {
 /// save does. The written drawing keeps the source's settings and styles, as AutoCAD's -WBLOCK
 /// does: its units ($INSUNITS, $MEASUREMENT), so a block from a metric drawing is not declared in
 /// inches and scaled on insert, and its defaults (text size, current styles, annotation scales).
+/// A block that declares units of its own (1 to 24, the codes of $INSUNITS) is written in those
+/// (#4422); an unknown code keeps the source's units.
 fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usize, BTreeMap<String, usize>, Version, Vec<String>)> {
     let src = s.doc()?;
     // The base point becomes the written drawing's origin: by default 0,0 for objects and the
@@ -107,7 +109,13 @@ fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usi
         Source::Block(name, base) => {
             let b = src.block(name).ok_or_else(|| bad(cmd, format!("no block `{name}`")))?;
             let m = Mat3::translate(-base.unwrap_or(b.base.xy()));
-            with_objects(src, b.entities.iter().map(|e| moved(e, &m)))
+            let mut d = with_objects(src, b.entities.iter().map(|e| moved(e, &m)));
+            // The block's coordinates are in its own units; a unitless block, or one with a code
+            // outside $INSUNITS' 1 to 24 (a malformed file's), keeps the source's.
+            if (1..=24).contains(&b.units) {
+                d.header.set_i64("INSUNITS", i64::from(b.units));
+            }
+            d
         }
         Source::Objects(hs, base) => {
             let m = Mat3::translate(-base);

@@ -2,7 +2,7 @@
 //! circles (TTR/TTT), length parametrisation of curves, spline splitting and picking helpers.
 
 use cadcraft_doc::{Entity, EntityKind, Handle, Prim};
-use cadcraft_geom::{Arc, Circle, EPS, Line, PolyVertex, Polyline, Segment, Spline, TAU, Vec2, circle_circle, line_circle, line_line_infinite};
+use cadcraft_geom::{Arc, Circle, EPS, Line, PolyVertex, Polyline, Segment, Spline, TAU, Vec2, Vec3, circle_circle, line_circle, line_line_infinite};
 
 use crate::{EngineError, Result, Session};
 
@@ -177,6 +177,43 @@ pub fn last_curve_end(s: &Session) -> Option<(Vec2, Vec2)> {
         }
     }
     None
+}
+
+/// Why a picked point can't set the length of a vertical line.
+pub(crate) const VERTICAL_LINE: &str = "The line is vertical; give a length instead of a point.";
+
+/// A line from its fixed end to the end that LENGTHEN moves, in 3D: the moved end stays on the
+/// line's slope (#4484).
+#[derive(Clone, Copy)]
+pub(crate) struct LineRun {
+    from: Vec3,
+    along: Vec3,
+    pub(crate) len: f64,
+}
+
+impl LineRun {
+    /// `None` for a zero-length line, which has no direction, and for one whose length is out of
+    /// range.
+    pub(crate) fn new(from: Vec3, to: Vec3) -> Option<Self> {
+        let along = to - from;
+        let len = along.len();
+        (len > EPS && len.is_finite()).then_some(LineRun { from, along, len })
+    }
+
+    /// The moved end when the line is `len` long, `None` when it is out of range.
+    pub(crate) fn end_at(self, len: f64) -> Option<Vec3> {
+        let part = |v: f64| v / self.len * len;
+        let end = self.from + Vec3::new(part(self.along.x), part(self.along.y), part(self.along.z));
+        end.is_finite().then_some(end)
+    }
+
+    /// The length that puts the end above or below `q`'s foot on the line seen from above. `None`
+    /// for a vertical line, which is a point from there.
+    pub(crate) fn len_to(self, q: Vec2) -> Option<f64> {
+        let plan = self.along.xy();
+        let run = plan.len();
+        (run > EPS * self.len.max(1.0)).then(|| (q - self.from.xy()).dot(plan / run) * (self.len / run))
+    }
 }
 
 /// Signed bulge of the arc from `a` through `m` to `b` (0 when collinear).
