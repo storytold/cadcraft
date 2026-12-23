@@ -170,7 +170,8 @@ fn fill(store: &mut EntityStore, by_image: &HashMap<Handle, &Def>, budget: &mut 
     }
 }
 
-/// One IMAGEDEF to write, shared by the images with the same path and name.
+/// One IMAGEDEF to write, shared by the images with the same path and name (and, without a path,
+/// the same pixel size: see [`plan`]).
 struct PlannedDef {
     handle: String,
     name: String,
@@ -216,7 +217,7 @@ fn def_name(i: &Image) -> String {
 /// is needed when there are images or when an explicit IMAGEFRAME must survive in an empty drawing.
 pub(crate) fn plan<'a>(entities: impl Iterator<Item = &'a cadcraft_doc::Entity>, frame: Option<i64>, mut next: impl FnMut() -> String) -> Plan {
     let mut p = Plan::default();
-    let mut index: HashMap<(String, String), usize> = HashMap::new();
+    let mut index: HashMap<(String, String, Option<[u64; 2]>), usize> = HashMap::new();
     let mut used: HashSet<String> = HashSet::new();
     // Next suffix to try for each normalised base name, so allocating a unique name resumes where
     // the previous collision left off instead of re-probing `_2, _3, …` from the start — otherwise
@@ -227,7 +228,11 @@ pub(crate) fn plan<'a>(entities: impl Iterator<Item = &'a cadcraft_doc::Entity>,
         if p.by_entity.contains_key(&e.handle) {
             continue;
         }
-        let k = (i.path.clone(), i.name.clone());
+        // Images whose definition was missing or broken have no path, so nothing says they show the
+        // same file. Other programs take an image's pixel size and clip boundary from its
+        // definition, so those of another size need a definition of their own.
+        let size = i.path.trim().is_empty().then(|| [i.size.x.to_bits(), i.size.y.to_bits()]);
+        let k = (i.path.clone(), i.name.clone(), size);
         let at = match index.get(&k) {
             Some(&at) => at,
             None => {

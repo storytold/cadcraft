@@ -308,3 +308,53 @@ fn images_repeating_a_handle_each_keep_their_own_definition() {
     assert_eq!(paths.first(), Some(&(0x31, "first.png".to_string())), "{paths:?}");
     assert_eq!(paths.get(1).map(|p| p.1.as_str()), Some("second.png"), "{paths:?}");
 }
+
+/// The pixel size (groups 10/20) of the IMAGEDEF each IMAGE of a DXF text points to, next to the
+/// image's own (13/23).
+fn sizes_with_definitions(dxf: &str) -> Vec<([f64; 2], [f64; 2])> {
+    let num = |tags: &[Tag], code: i32| tags.iter().rfind(|t| t.code == code).map(Tag::f64).unwrap();
+    let defs = section(dxf, "OBJECTS");
+    section(dxf, "ENTITIES")
+        .iter()
+        .filter(|(k, _)| k == "IMAGE")
+        .map(|(_, image)| {
+            let (_, def) = defs.iter().find(|(k, d)| k == "IMAGEDEF" && val(d, 5) == val(image, 340)).unwrap();
+            ([num(image, 13), num(image, 23)], [num(def, 10), num(def, 20)])
+        })
+        .collect()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn images_without_definitions_keep_their_own_pixel_sizes() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    // Four images whose IMAGEDEF is missing, in three sizes. A definition holds the pixel size
+    // other programs show its images with, so one definition for all gives them the first's.
+    let sizes = [[40.0, 30.0], [120.0, 90.0], [40.0, 30.0], [38.0, 28.0]];
+    let images_dxf: String = sizes
+        .iter()
+        .enumerate()
+        .map(|(i, [w, h])| {
+            format!(
+                "0\nIMAGE\n5\n{}\n100\nAcDbEntity\n8\n0\n100\nAcDbRasterImage\n10\n{i}\n20\n0\n11\n0.1\n21\n0\n12\n0\n22\n0.1\n13\n{w}\n23\n{h}\n340\n99\n",
+                31 + i
+            )
+        })
+        .collect();
+    let dxf = format!("0\nSECTION\n2\nENTITIES\n{images_dxf}0\nENDSEC\n0\nEOF\n");
+    let mut d = cadcraft_io::read_dxf(dxf.as_bytes()).unwrap();
+    // The second round reads the definitions the first one wrote.
+    for round in ["first", "second"] {
+        for name in ["x.dxf", "x.dwg"] {
+            let bytes = cadcraft_io::write(&d, name).unwrap();
+            let text = if name.ends_with("dwg") { craft_dwg::dwg_to_dxf(&bytes).unwrap() } else { bytes.clone() };
+            let text = String::from_utf8(text).unwrap();
+            let saved = sizes_with_definitions(&text);
+            assert_eq!(saved, sizes.map(|s| (s, s)), "{round} {name}");
+            assert_eq!(section(&text, "OBJECTS").iter().filter(|(k, _)| k == "IMAGEDEF").count(), 3, "{round} {name}: one per size");
+            if name.ends_with("dwg") {
+                d = cadcraft_io::read(&bytes, name).unwrap();
+            }
+        }
+    }
+}
