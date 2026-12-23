@@ -149,18 +149,20 @@ fn extents_fallback_fits_through_the_stored_aspect() {
     // discriminates the aspect (a quarter turn would not: both give 110).
     let twisted = height_of(&write_dxf(&drawing(std::f64::consts::FRAC_PI_4)));
     assert!((twisted - 114.08).abs() < 0.01, "45-degree fit through 0.75: {twisted}");
-    // A stored aspect too tiny to fit through (1e-320) retries the fit with the
-    // normal fallback aspect and writes that same aspect, not an infinite height
-    // or a height of 9 beside an unusable 1e-320 aspect.
+    // A stored aspect too tiny to fit through (1e-307: a normal number that still
+    // overflows) retries the fit with the normal fallback aspect and writes that
+    // same aspect, not an infinite height or a height of 9 beside an unusable
+    // aspect. (A subnormal 1e-320 is unusable before the fit; see
+    // `empty_extents_ignore_a_subnormal_stored_aspect`.)
     let mut tiny = drawing(0.0);
-    tiny.vports[0].tiles[0].aspect = 1e-320;
+    tiny.vports[0].tiles[0].aspect = 1e-307;
     let tiny_text = write_dxf(&tiny);
     let fallback = height_of(&tiny_text);
     let fallback_aspect = aspect_of(&tiny_text);
     assert_eq!(fallback_aspect, 1.6, "the overflow fallback writes the normal aspect: {fallback_aspect}");
     assert!((fallback - 68.75).abs() < 0.01, "the fit retries through 1.6: {fallback}");
     let mut tiny_twisted = drawing(std::f64::consts::FRAC_PI_4);
-    tiny_twisted.vports[0].tiles[0].aspect = 1e-320;
+    tiny_twisted.vports[0].tiles[0].aspect = 1e-307;
     let tiny_twisted_text = write_dxf(&tiny_twisted);
     let twisted_fallback = height_of(&tiny_twisted_text);
     let twisted_fallback_aspect = aspect_of(&tiny_twisted_text);
