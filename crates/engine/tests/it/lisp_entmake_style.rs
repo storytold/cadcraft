@@ -184,19 +184,22 @@ fn a_style_record_with_a_new_name_makes_the_same_style() {
 }
 
 /// A style read from a file keeps its oblique angle as written; 345° is the slant of -15°, and
-/// its record gives that slant within ±180° so `entmake` takes it.
+/// its record gives that slant within ±180° so `entmake` takes it. So does one that rounding puts
+/// a hair past the ±85° limit (1885°).
 #[test]
 fn a_style_record_of_an_angle_past_a_half_turn_makes_the_same_slant() {
     use cadcraft_engine::doc::TextStyle;
-    let mut s = session();
-    s.doc_mut().unwrap().text_styles.push(TextStyle {
-        name: "Slant".into(),
-        font: "romans.shx".into(),
-        oblique: 345f64.to_radians(),
-        ..TextStyle::default()
-    });
-    s.cmdline(r#"(setq r (tblsearch "STYLE" "Slant"))"#).unwrap();
-    s.cmdline(r#"(entmake (subst (cons 2 "SlantCopy") (assoc 2 r) r))"#).unwrap();
-    let made = s.doc().unwrap().text_style("SlantCopy").cloned().expect("the record makes a style");
-    assert!((made.oblique - (-15f64).to_radians()).abs() < 1e-12, "{}", made.oblique);
+    for (written, slant) in [(345.0_f64, -15.0_f64), (1885.0, 85.0), (-1885.0, -85.0)] {
+        let mut s = session();
+        s.doc_mut().unwrap().text_styles.push(TextStyle {
+            name: "Slant".into(),
+            font: "romans.shx".into(),
+            oblique: written.to_radians(),
+            ..TextStyle::default()
+        });
+        s.cmdline(r#"(setq r (tblsearch "STYLE" "Slant"))"#).unwrap();
+        s.cmdline(r#"(entmake (subst (cons 2 "SlantCopy") (assoc 2 r) r))"#).unwrap();
+        let made = s.doc().unwrap().text_style("SlantCopy").cloned().expect("the record makes a style");
+        assert!((made.oblique - slant.to_radians()).abs() < 1e-12, "{written}: {}", made.oblique);
+    }
 }

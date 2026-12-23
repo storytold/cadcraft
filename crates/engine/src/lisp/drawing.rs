@@ -1806,13 +1806,18 @@ fn color_index(c: cadcraft_color::Color) -> i32 {
 }
 
 /// A style's oblique angle for its record: as it is within ±180°, else the same slant brought
-/// into that range (a file may give -15° as 345°). A value that isn't finite stays as it is.
+/// into that range (a file may give -15° as 345°). A slant that differs from ±85°, the limit
+/// `make_style` takes, only by rounding (1885° brought into range) is given as that limit. A value
+/// that isn't finite stays as it is.
 fn style_record_angle(a: f64) -> f64 {
-    if !a.is_finite() || a.abs() <= cadcraft_geom::PI {
-        return a;
-    }
-    let n = cadcraft_geom::norm_angle(a);
-    if n > cadcraft_geom::PI { n - cadcraft_geom::TAU } else { n }
+    let a = if a.is_finite() && a.abs() > cadcraft_geom::PI {
+        let n = cadcraft_geom::norm_angle(a);
+        if n > cadcraft_geom::PI { n - cadcraft_geom::TAU } else { n }
+    } else {
+        a
+    };
+    let limit = 85f64.to_radians();
+    if (a.abs() - limit).abs() <= cadcraft_geom::EPS { limit.copysign(a) } else { a }
 }
 
 /// The records of a symbol table, as `tblsearch` lists them.
