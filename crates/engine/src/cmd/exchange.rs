@@ -332,6 +332,9 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
     let space = s.space();
     let d = s.doc_mut()?;
     let own_dim_styles: BTreeSet<String> = d.dim_styles.iter().map(|t| t.name.to_ascii_lowercase()).collect();
+    if !src.foreign.classes.is_empty() {
+        cadcraft_doc::foreign::clear_unnamed_proxy_classes(d);
+    }
     let (layers, styles) = merge_tables(d, src);
     let map = crate::cmd::merge::block_renames(d, src, None);
     let renames = crate::cmd::merge::Renames::new(map.clone());

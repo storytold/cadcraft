@@ -436,7 +436,8 @@ fn with_proxies(block: &str, names: &[&str], proxies: &[(&str, &str)]) -> Drawin
 
 /// A class number is a place in the file's CLASSES: 500 is GAMMA in the inserted file and ALPHA in
 /// the drawing it goes to. The copied proxies name their own classes there and in the saved file,
-/// and the drawing's own proxies keep theirs (#4295).
+/// and the drawing's own proxies keep theirs (#4295). One whose number names no class there (502)
+/// does not take the class added at that place.
 #[test]
 fn copied_proxies_keep_their_classes() {
     let dir = TempDir::new("import-proxy-class");
@@ -445,7 +446,7 @@ fn copied_proxies_keep_their_classes() {
     std::fs::write(&path, cadcraft_io::write(&parts, "parts.dxf").unwrap()).unwrap();
     // The class each proxy with `data` names: the object, then the entity.
     let classes = |d: &Drawing, data: &str| -> Vec<String> {
-        let entities = d.blocks.values().flat_map(|b| b.entities.iter()).filter_map(|e| match &e.kind {
+        let entities = d.blocks.values().flat_map(|b| b.entities.iter()).chain(d.model.iter()).filter_map(|e| match &e.kind {
             EntityKind::Unknown(u) => Some(&u.tags),
             _ => None,
         });
@@ -455,10 +456,18 @@ fn copied_proxies_keep_their_classes() {
     for (command, params) in [("import", json!({ "path": path })), ("insert", json!({ "name": "PARTS", "file": path, "at": [0, 0] }))] {
         for own in [true, false] {
             let mut s = session();
-            let target = if own { with_proxies("OWN", &["ALPHA", "BETA"], &[("AAAA", "500")]) } else { Drawing::new_metric() };
+            let mut target = Drawing::new_metric();
+            if own {
+                target = with_proxies("OWN", &["ALPHA", "BETA"], &[("AAAA", "500"), ("DDDD", "502")]);
+                let mut pasted = target.block("OWN").and_then(|b| b.entities.iter().last()).map(|e| (**e).clone()).unwrap();
+                pasted.handle = Handle(0x7300);
+                target.model.push(pasted);
+            }
             s.open_drawing(target, "target", None);
             s.execute(command, &params).unwrap();
+            assert_eq!(classes(s.doc().unwrap(), "DDDD"), vec!["none"; if own { 3 } else { 0 }], "{command} {own}");
             let saved = round_trip(&mut s, &dir, "saved.dxf");
+            assert!(classes(saved.doc().unwrap(), "DDDD").is_empty(), "{command} {own}: saving leaves out a proxy without a class");
             for (d, when) in [(s.doc().unwrap(), "copied"), (saved.doc().unwrap(), "saved")] {
                 assert_eq!(classes(d, "BBBB"), ["GAMMA", "GAMMA"], "{command} {own} {when}");
                 assert_eq!(classes(d, "CCCC"), ["BETA", "BETA"], "{command} {own} {when}");

@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use cadcraft_doc::foreign::is_proxy;
+use cadcraft_doc::foreign::{clear_unnamed_proxy_classes, is_proxy};
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, Handle};
 use serde_json::{Value, json};
 
@@ -168,6 +168,9 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
         return Err(bad("insert", format!("Block \"{name}\" is being edited in place; finish with REFCLOSE first.")));
     }
     let own_dim_styles = names_of(&d, Kind::Dimstyles);
+    if !src.foreign.classes.is_empty() {
+        clear_unnamed_proxy_classes(&mut d);
+    }
     merge_tables(&mut d, src);
     let mut renames = crate::cmd::merge::block_renames(&d, src, Some(&name));
     if only_needed {

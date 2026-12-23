@@ -641,7 +641,8 @@ impl Foreign {
     /// The place here of the class at `index` in `src`'s CLASSES, added at the end if missing.
     fn adopt_class(&mut self, src: &Foreign, index: usize) -> Option<usize> {
         let name = src.class_order.get(index)?;
-        let class = if src.complete_class_table { src.classes.get(index) } else { src.classes.iter().find(|c| class_value(c, 1) == *name) }?;
+        let named = |c: &&Vec<RawTag>| class_text(c, 1).eq_ignore_ascii_case(name);
+        let class = if src.complete_class_table { src.classes.get(index) } else { src.classes.iter().find(named) }?;
         if !self.complete_class_table && self.class_order.is_empty() {
             // No proxy here yet, so no number depends on the order of the few classes kept: they
             // become the table that the numbers count in.
@@ -653,16 +654,17 @@ impl Foreign {
             if let Some(i) = self.class_order.iter().position(|n| n == name) {
                 return Some(i);
             }
-            if !self.classes.iter().any(|c| class_value(c, 1) == *name) {
+            if !self.classes.iter().any(|c| class_text(c, 1).eq_ignore_ascii_case(name)) {
                 self.push_class(class);
             }
             self.class_order.push(name.clone());
             return self.class_order.len().checked_sub(1);
         }
         // Two applications can use one DXF name: the C++ class name (group 2) tells them apart.
-        let id = |c: &[RawTag]| (class_value(c, 1), class_value(c, 2));
-        let wanted = id(class);
-        if let Some(i) = self.classes.iter().position(|c| id(c) == wanted) {
+        // Compared in place, as every copied proxy looks its class up here.
+        let (name, cpp) = (class_text(class, 1), class_text(class, 2));
+        let same = |c: &Vec<RawTag>| class_text(c, 1).eq_ignore_ascii_case(name) && class_text(c, 2).eq_ignore_ascii_case(cpp);
+        if let Some(i) = self.classes.iter().position(same) {
             return Some(i);
         }
         self.push_class(class);
@@ -676,6 +678,53 @@ impl Foreign {
             self.class_order.push(class_value(class, 1));
         }
         self.classes.push(class.to_vec());
+    }
+
+    /// Where the class number of a proxy with these `tags` is, when it names no class here.
+    fn unnamed_class(&self, tags: &[RawTag]) -> Option<usize> {
+        let at = class_group(tags.iter().map(|t| (t.code, t.value.as_str())))?;
+        (tags.get(at)?.value.trim() != "0" && self.proxy_class(tags).is_none()).then_some(at)
+    }
+}
+
+/// Set the class number of each proxy of `d` that names no class to 0, which never names one.
+/// Called before classes are added to `d` ([`Foreign::adopt_proxy_class`]): a class added at the
+/// end would otherwise become the class of a proxy whose number happens to be that place.
+pub fn clear_unnamed_proxy_classes(d: &mut crate::Drawing) {
+    let foreign = &d.foreign;
+    let unnamed = |e: &crate::Entity| match &e.kind {
+        crate::EntityKind::Unknown(u) if is_proxy(&u.dxf_type) => foreign.unnamed_class(&u.tags),
+        _ => None,
+    };
+    let clear = |tags: &mut [RawTag], at: usize| {
+        if let Some(t) = tags.get_mut(at) {
+            t.value = "0".to_string();
+        }
+    };
+    let clear_entity = |e: &mut crate::Entity, at: usize| {
+        if let crate::EntityKind::Unknown(u) = &mut e.kind {
+            clear(&mut u.tags, at);
+        }
+    };
+    d.model.modify_each(unnamed, clear_entity);
+    for l in d.layouts.iter_mut() {
+        l.entities.modify_each(unnamed, clear_entity);
+    }
+    for b in d.blocks.values_mut() {
+        if b.entities.iter().any(|e| unnamed(e).is_some()) {
+            std::sync::Arc::make_mut(b).entities.modify_each(unnamed, clear_entity);
+        }
+    }
+    let proxies = foreign.objects.iter().enumerate().filter(|(_, o)| is_proxy(&o.kind));
+    let objects: Vec<(usize, usize)> = proxies.filter_map(|(i, o)| Some((i, foreign.unnamed_class(&o.tags)?))).collect();
+    if objects.is_empty() {
+        return;
+    }
+    let foreign = std::sync::Arc::make_mut(&mut d.foreign);
+    for (i, at) in objects {
+        if let Some(o) = foreign.objects.get_mut(i) {
+            clear(&mut o.tags, at);
+        }
     }
 }
 
@@ -693,10 +742,15 @@ fn owner_of(tags: &[RawTag]) -> Option<Handle> {
     None
 }
 
-/// A CLASS record's group `code` (1 the DXF name, 2 the C++ class name) as names compare: trimmed
-/// and upper-case, like [`Foreign::class_order`]. Empty when the record has none.
+/// A CLASS record's group `code` (1 the DXF name, 2 the C++ class name), trimmed. Empty when the
+/// record has none. Names compare without letter case.
+fn class_text(class: &[RawTag], code: i32) -> &str {
+    class.iter().find(|t| t.code == code).map(|t| t.value.trim()).unwrap_or_default()
+}
+
+/// [`class_text`] in upper case, like [`Foreign::class_order`].
 fn class_value(class: &[RawTag], code: i32) -> String {
-    class.iter().find(|t| t.code == code).map(|t| t.value.trim().to_ascii_uppercase()).unwrap_or_default()
+    class_text(class, code).to_ascii_uppercase()
 }
 
 /// Where a proxy's class number is: its first group 91 outside the `102 {NAME` … `102 }` groups
