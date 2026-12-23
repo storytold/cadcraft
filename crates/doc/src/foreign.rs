@@ -261,6 +261,12 @@ impl ObjectIndex {
         self.field_reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// The bytes of the strings and handles kept for those fields (for tests).
+    pub fn field_cache_bytes(&self) -> usize {
+        let guard = self.fields.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.as_ref().map_or(0, |(_, cache)| cache.bytes())
+    }
+
     /// How many field codes were read for [`Foreign::text_field`] and [`Foreign::attrib_field`].
     pub fn field_reads(&self) -> usize {
         self.field_reads.load(std::sync::atomic::Ordering::Relaxed)

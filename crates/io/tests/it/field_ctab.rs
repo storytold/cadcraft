@@ -1345,3 +1345,41 @@ fn the_record_of_a_gone_attribute_does_not_take_a_shared_field() {
     assert_eq!(fields_written(&saved), 2);
     assert_eq!(dangling(&again), []);
 }
+
+/// A dictionary that the field's owner shares with other texts, and that holds more than the
+/// field, is owned by one of those when the owner lets go, edited as they all are: a dictionary
+/// that names an owner which no longer links it is not read back.
+#[test]
+fn a_shared_dictionary_keeps_its_other_entry_when_every_sharer_is_edited() {
+    for sharers in [2, 3] {
+        let (mut d, a, dict) = one_field();
+        for k in 1..sharers {
+            let h = d.add(&Space::Paper("S1".into()), Common::default(), EntityKind::Text(text("MODEL", 20.0 + 20.0 * f64::from(k)))).unwrap();
+            Arc::make_mut(&mut d.foreign).entities.insert(h, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
+        }
+        let record = d.new_handle();
+        object_mut(&mut d, dict).tags.extend([tag(3, "MYKEY"), tag(360, &record.hex())]);
+        Arc::make_mut(&mut d.foreign).objects.push(ForeignObject {
+            handle: record,
+            kind: "XRECORD".into(),
+            tags: vec![tag(5, &record.hex()), tag(330, &dict.hex()), tag(1, "mine")],
+        });
+
+        let mut back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
+        let texts = texts_of(&back);
+        assert_eq!(texts[0], a, "the owner is the first text");
+        for &h in &texts {
+            edit(&mut back, h, "HELLO");
+        }
+        let again = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&back).as_bytes()).unwrap();
+        let texts = texts_of(&again);
+        // Each sharer lets go of the link in turn; the last one has the dictionary left.
+        let held = texts.last().and_then(|h| again.foreign.entities.get(h)).and_then(|x| x.xdict);
+        let kept = held.and_then(|x| again.foreign.objects.iter().find(|o| o.handle == x));
+        assert!(kept.is_some_and(|o| o.tags.iter().any(|t| t.code == 3 && t.value == "MYKEY")), "{sharers}: the dictionary is kept");
+        assert!(again.foreign.objects.iter().any(|o| o.kind == "XRECORD"), "{sharers}: with its record");
+        assert!(texts.iter().all(|&h| again.foreign.text_field(h).is_none()), "{sharers}");
+        assert_eq!(fields_left(&again), 0, "{sharers}");
+        assert_eq!(dangling(&again), [], "{sharers}");
+    }
+}

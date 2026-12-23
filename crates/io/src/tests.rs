@@ -930,6 +930,40 @@ fn a_field_many_texts_link_is_read_once() {
     }
 }
 
+/// `parents` texts, each with its own extension dictionary, field dictionary and compound field,
+/// all naming the same long child.
+fn many_parent_fields_file(parents: usize) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::from("0\nSECTION\n2\nOBJECTS\n");
+    for i in 0..parents {
+        let (x, d, f, t) = (0x1000 + i, 0x3000 + i, 0x5000 + i, 0x9000 + i);
+        let _ = write!(s, "0\nDICTIONARY\n5\n{x:X}\n330\n{t:X}\n3\nACAD_FIELD\n360\n{d:X}\n");
+        let _ = write!(s, "0\nDICTIONARY\n5\n{d:X}\n330\n{x:X}\n3\nTEXT\n360\n{f:X}\n");
+        let _ = write!(s, "0\nFIELD\n5\n{f:X}\n330\n{d:X}\n2\n%<\\_FldIdx 0>%\n90\n1\n360\nF2\n97\n0\n301\n\n");
+    }
+    let _ = write!(s, "0\nFIELD\n5\nF2\n330\n5000\n2\n\\AcVar ctab \\f {}\n90\n0\n97\n0\n301\nMODEL\n0\nENDSEC\n", "x".repeat(65_000));
+    s.push_str("0\nSECTION\n2\nENTITIES\n");
+    for i in 0..parents {
+        let (x, t) = (0x1000 + i, 0x9000 + i);
+        let _ = write!(s, "0\nTEXT\n5\n{t:X}\n102\n{{ACAD_XDICTIONARY\n360\n{x:X}\n102\n}}\n1\nMODEL\n40\n1\n10\n0\n20\n0\n");
+    }
+    s.push_str("0\nENDSEC\n0\nEOF\n");
+    s
+}
+
+/// Many small fields can name one long child: what is kept of them must not be a copy of the
+/// child's text for each.
+#[test]
+fn many_fields_over_one_child_do_not_keep_a_copy_each() {
+    let kept = |parents: usize| {
+        let d = read(many_parent_fields_file(parents).as_bytes(), "x.dxf").unwrap();
+        let fields = d.model.iter().filter(|e| d.foreign.text_field(e.handle).is_some_and(|f| f.code.len() > 65_000)).count();
+        assert_eq!(fields, parents, "every text has the field with its child's code");
+        d.foreign.object_index.field_cache_bytes()
+    };
+    assert!(kept(200) < 2 * kept(2), "the kept bytes do not grow with the fields");
+}
+
 #[test]
 fn hostile_dxf_does_not_panic() {
     for t in [
@@ -941,6 +975,7 @@ fn hostile_dxf_does_not_panic() {
         // A text whose field names itself as its own child, and a dictionary chain that loops.
         HOSTILE_FIELD,
         &linked_field_file(64, true),
+        &many_parent_fields_file(64),
     ] {
         if let Ok(d) = read(t.as_bytes(), "x.dxf") {
             let _ = cadcraft_render::build(&d, &Space::Model, &cadcraft_render::Options::default());
