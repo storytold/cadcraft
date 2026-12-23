@@ -315,8 +315,13 @@ impl<'a> KeptData<'a> {
             (objects, owned)
         });
         let first = objects.get(&root)?;
-        // Nothing but the groups every dictionary has: handle, owner, reactors, class and flags.
-        let bare = is_dictionary(first) && first.tags.iter().all(|t| matches!(t.code, 5 | 100 | 102 | 280 | 281 | 330));
+        // Nothing but the groups every dictionary has: handle, owner, reactors, class and flags. An
+        // application's own group is data, whatever codes it holds.
+        let standard = |t: &RawTag| match t.code {
+            102 => matches!(t.value.trim(), "{ACAD_REACTORS" | "}"),
+            c => matches!(c, 5 | 100 | 280 | 281 | 330),
+        };
+        let bare = is_dictionary(first) && first.tags.iter().all(standard);
         if bare && !owned.contains_key(&root) {
             return None;
         }
