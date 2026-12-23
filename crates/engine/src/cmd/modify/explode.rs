@@ -63,8 +63,15 @@ pub(crate) fn place_in_z(
     from: &EntityKind,
     piece: &mut Entity,
 ) {
-    let Some((at, f)) = crate::snap::plan_z(common, ins, (0.0, 1.0)) else { return };
-    piece.kind.place_heights(blk.base.z, f, at);
+    if let Some(z) = crate::snap::plan_z(common, ins, (0.0, 1.0)) {
+        place_at(z, blk.base.z, from, piece);
+    }
+}
+
+/// [`place_in_z`] with the reference's height already worked out: `base_z`, the Z of the block's
+/// base point, lands at `at`, and heights from there are times `f`.
+pub(crate) fn place_at((at, f): (f64, f64), base_z: f64, from: &EntityKind, piece: &mut Entity) {
+    piece.kind.place_heights(base_z, f, at);
     piece.common.thickness *= f;
     // Sizes along Z, which the plan transform scaled by the X and Y scale.
     match (from, &mut piece.kind) {
