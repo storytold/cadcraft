@@ -11,14 +11,21 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
+#[path = "build/web_fonts.rs"]
+mod web_fonts;
+
 fn main() {
     println!("cargo::rerun-if-env-changed=CRAFT_FONTS_DIR");
     println!("cargo::rerun-if-env-changed=CRAFT_FONTS_REQUIRED");
+    println!("cargo::rerun-if-changed=web-fonts.txt");
+    println!("cargo::rerun-if-changed=build/web_fonts.rs");
+    let required = std::env::var_os("CRAFT_FONTS_REQUIRED").is_some();
+    let dir = std::env::var_os("CRAFT_FONTS_DIR").filter(|d| !d.is_empty()).map(|d| from_workspace(PathBuf::from(d)));
     let mut src = String::from("pub static CRAFT_FONTS: &[CraftFont] = &[\n");
-    if let Some(dir) = std::env::var_os("CRAFT_FONTS_DIR").filter(|d| !d.is_empty()).map(PathBuf::from) {
-        match craft_fonts(&dir) {
+    if let Some(dir) = &dir {
+        match craft_fonts(dir) {
             Ok(entries) => src.push_str(&entries),
-            Err(e) if std::env::var_os("CRAFT_FONTS_REQUIRED").is_some() => {
+            Err(e) if required => {
                 println!("cargo::error=CRAFT_FONTS_DIR={}: {}", one_line(&dir.display().to_string()), one_line(&e));
             }
             Err(e) => {
@@ -27,10 +34,46 @@ fn main() {
         }
     }
     src.push_str("];\n");
-    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default()).join("craft_fonts.rs");
+    let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default());
+    let out = out_dir.join("craft_fonts.rs");
     if let Err(e) = std::fs::write(&out, src) {
         println!("cargo::error=writing {}: {e}", out.display());
     }
+    if craft_fonts_build::target_is_wasm()
+        && let Err(e) = write_served_fonts(dir.as_deref(), required, &out_dir)
+    {
+        println!("cargo::error={e}");
+    }
+}
+
+/// A relative `CRAFT_FONTS_DIR` is resolved from the workspace root (matching `xtask web-fonts`),
+/// not from this crate's directory where build scripts run.
+fn from_workspace(dir: PathBuf) -> PathBuf {
+    if dir.is_absolute() {
+        return dir;
+    }
+    let crate_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_default());
+    crate_dir.join("../..").join(dir)
+}
+
+/// Write `craft_fonts_served.rs` for wasm32 builds: the `demand` faces listed in `web-fonts.txt`
+/// from `CRAFT_FONTS_DIR`, served under `fonts/ui/`. Empty slice when `CRAFT_FONTS_DIR` is unset.
+fn write_served_fonts(dir: Option<&std::path::Path>, required: bool, out_dir: &std::path::Path) -> Result<(), String> {
+    let list_path = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_default()).join("web-fonts.txt");
+    let list = std::fs::read_to_string(&list_path).map_err(|e| format!("{}: {e}", list_path.display()))?;
+    let faces: Vec<(String, String)> =
+        web_fonts::parse_list(&list)?.into_iter().filter(|e| e.demand).map(|e| (e.family.to_owned(), e.style.to_owned())).collect();
+    let embed = craft_fonts_build::Embed::new().required(required);
+    let embed = match dir {
+        Some(dir) => embed.dir(dir),
+        None => embed,
+    };
+    embed
+        .filter(move |f| faces.iter().any(|(family, style)| f.family == *family && f.style == *style))
+        .serve(out_dir.join("served"), "fonts/ui/")
+        .write("craft_fonts_served.rs")
+        .map(drop)
+        .map_err(|e| e.to_string())
 }
 
 /// Family-name prefixes AGENTS.md bars (no Adobe fonts, ever): Adobe's Source families and Noto

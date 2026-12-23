@@ -140,6 +140,9 @@ pub struct LispState {
     steps: RoutineSteps,
     /// Files loaded by APPLOAD, by name, for `(load name)` where there is no file system.
     files: HashMap<String, String>,
+    /// What `setenv` set under automation roots, by upper-case name: kept apart from the
+    /// program's own table, and all `getenv` answers there.
+    confined_env: HashMap<String, String>,
     /// Where startup files are read from (see `startup.rs`).
     support_dir: Option<std::path::PathBuf>,
     /// Drawings that had their startup files.
@@ -941,7 +944,7 @@ impl Session {
 }
 
 pub(crate) use drawing::from_json as drawing_from_json;
-pub(crate) use drawing::load_source;
+pub(crate) use drawing::{load_source, support_file};
 
 impl Session {
     /// A file APPLOAD loaded, by its name (with or without `.lsp`, any case).

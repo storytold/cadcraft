@@ -9,6 +9,7 @@
 
 pub mod clip;
 mod dim;
+pub mod emf;
 mod fill;
 mod hatch;
 mod linetype;
@@ -32,11 +33,13 @@ use cadcraft_geom::{Bounds2, Mat3, Polyline, Vec2};
 use pen::Pen;
 
 pub use dim::{
-    ArrowGeom, Arrowhead, DimGeometry, DimText, LineRole, arrowhead, dimension_geometry, dimension_geometry_in, dimension_geometry_with,
+    ArrowGeom, Arrowhead, DimGeometry, DimText, LineRole, arrow, arrowhead, dimension_geometry, dimension_geometry_in, dimension_geometry_with,
     format_linear_value,
 };
 pub use fill::triangulate_evenodd;
-pub use hatch::{fill_loop_indices as hatch_fill_loop_indices, fill_loops as hatch_fill_loops, pattern_swatch, probe as hatch_loop_probe};
+pub use hatch::{
+    fill_loop_indices as hatch_fill_loop_indices, fill_loops as hatch_fill_loops, nesting_depths as hatch_nesting_depths, pattern_swatch,
+};
 pub use paper::{PAPER_SIZES, PaperSize, Sheet, paper_size, sheet};
 pub use tolerance::{gdt_points, tolerance_in};
 
@@ -135,6 +138,9 @@ struct Builder<'a> {
     opts: &'a Options,
     /// Plotting: skip layers marked "do not plot".
     plotting: bool,
+    /// Selection-only: keep what an object draws straight and leave curves out, rather than
+    /// drawing their chords (see [`build_straight_entities_in_viewport`]).
+    straight: bool,
     /// The plot style table drawn with.
     styles: Option<&'a plotstyle::Styler>,
     /// Named plot style (table index) of the entity being drawn.
@@ -163,6 +169,9 @@ struct Builder<'a> {
     loops: &'a std::sync::OnceLock<loops::BlockLoops>,
     /// While a reference is edited in place: what is drawn faded ([`Fade::of`]).
     fade: Option<&'a Fade>,
+    /// The picture key of each OLE object met so far by this builder, by the address of its tags: a key hashes the whole
+    /// object, and the entities of a block are the same ones in every copy of it.
+    ole_keys: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<(usize, usize, usize), Option<cadcraft_doc::OleKey>>>>,
 }
 
 /// While a reference is edited in place (REFEDIT), everything outside the working set is drawn
@@ -641,6 +650,7 @@ impl<'a> Builder<'a> {
             list,
             opts: self.opts,
             plotting: self.plotting,
+            straight: self.straight,
             styles: self.styles,
             named: self.named,
             shared_budget: self.shared_budget,
@@ -654,6 +664,7 @@ impl<'a> Builder<'a> {
             max_dashes: self.max_dashes,
             loops: self.loops,
             fade: self.fade,
+            ole_keys: self.ole_keys.clone(),
         }
     }
     /// Whether block `to` leads back to block `from` in `d`, the drawing being built (see
@@ -787,7 +798,7 @@ mod viewports;
 pub use dim_block::dim_block_entities;
 pub use dim_draw::{dim_text, dimension_in, dimension_in_space};
 pub use display::{DImage, DPrim, DisplayList, Kind, MAX_TRANSPARENCY, NO_LAYER, PlotText, VIEWPORT_CONTENT, alpha};
-pub use pipeline::{Options, build, build_entities, build_entities_in_viewport, build_plot};
+pub use pipeline::{Options, build, build_entities, build_entities_in_viewport, build_plot, build_straight_entities_in_viewport};
 use props::{default_lineweight, resolve_common};
 use text_entity::text_style;
 pub use text_entity::{fitted_text_entity, layout_mtext_entity, place_text_entity, style_font, text_align};

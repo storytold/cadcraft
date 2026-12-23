@@ -297,6 +297,47 @@ fn arrayedit_base_replace_and_reset() {
 }
 
 #[test]
+fn shrinking_an_array_keeps_replacements_outside_the_grid() {
+    let mut s = Session::new();
+    let a = rect_array(&mut s);
+    let l = s.execute("line", &json!({"points": [[0, 20], [1, 20]]})).unwrap()["handles"][0].clone();
+    s.execute("arrayedit", &json!({"handle": a, "replace": {"handles": [l], "base": [0, 20], "items": [[2, 0, 0]]}})).unwrap();
+    assert_eq!(lines_in(&s, &a), 1);
+    s.execute("arrayedit", &json!({"handle": a, "cols": 2})).unwrap();
+    assert_eq!(lines_in(&s, &a), 0);
+    // Growing back brings the replaced item back; its block must still exist.
+    s.execute("arrayedit", &json!({"handle": a, "cols": 3})).unwrap();
+    assert_eq!(lines_in(&s, &a), 1);
+    assert_eq!(centres(&s, &a), vec![(0, 0), (2000, 0)]);
+}
+
+#[test]
+fn purge_keeps_replacements_outside_a_shrunk_array() {
+    let mut s = Session::new();
+    let a = rect_array(&mut s);
+    let l = s.execute("line", &json!({"points": [[0, 20], [1, 20]]})).unwrap()["handles"][0].clone();
+    s.execute("arrayedit", &json!({"handle": a, "replace": {"handles": [l], "base": [0, 20], "items": [[2, 0, 0]]}})).unwrap();
+    s.execute("arrayedit", &json!({"handle": a, "cols": 2})).unwrap();
+    s.execute("purge", &json!({"type": "blocks"})).unwrap();
+    s.execute("arrayedit", &json!({"handle": a, "cols": 3})).unwrap();
+    assert_eq!(lines_in(&s, &a), 1);
+}
+
+#[test]
+fn a_new_base_point_moves_replacements_outside_a_shrunk_array() {
+    let mut s = Session::new();
+    let a = rect_array(&mut s);
+    // Item 2 (at 4,0) becomes a circle one unit to its right.
+    let c = circle(&mut s, 3.0, 10.0);
+    s.execute("arrayedit", &json!({"handle": a, "replace": {"handles": [c], "base": [2, 10], "items": [[2, 0, 0]]}})).unwrap();
+    assert_eq!(centres(&s, &a), vec![(0, 0), (2000, 0), (5000, 0)]);
+    s.execute("arrayedit", &json!({"handle": a, "cols": 2})).unwrap();
+    s.execute("arrayedit", &json!({"handle": a, "base": [7, 7]})).unwrap();
+    s.execute("arrayedit", &json!({"handle": a, "cols": 3})).unwrap();
+    assert_eq!(centres(&s, &a), vec![(0, 0), (2000, 0), (5000, 0)]);
+}
+
+#[test]
 fn a_new_base_point_keeps_replaced_items_in_place() {
     let mut s = Session::new();
     let a = rect_array(&mut s);
