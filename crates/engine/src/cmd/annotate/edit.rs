@@ -281,11 +281,39 @@ fn spaced(n: usize, left_out: &LeftOut) -> Value {
     r
 }
 
+/// The distances from the base line that DIMSPACE gives the dimensions it may move: `free` holds
+/// their distances now, nearest first, and the answer is in that order. Each goes `spacing` beyond
+/// the line before it. A dimension it may not move (`held`) stays a line of the stack where it is:
+/// the ones beyond it, and the ones whose place would reach it, are spaced from it, so none is put
+/// on it.
+fn spaced_places(free: &[f64], held: &[f64], spacing: f64) -> Vec<f64> {
+    // A spacing of 0 puts them all on the base line, whatever else is there.
+    if spacing <= cadcraft_geom::EPS {
+        return vec![0.0; free.len()];
+    }
+    let mut held = held.to_vec();
+    held.sort_by(f64::total_cmp);
+    let mut line = 0.0;
+    free.iter()
+        .map(|&now| {
+            // `held` is nearest first, so the ones behind a line taken here are tried against the new reach.
+            for &h in &held {
+                if h > line && (h <= now || h <= line + spacing + cadcraft_geom::EPS) {
+                    line = h;
+                }
+            }
+            line += spacing;
+            line
+        })
+        .collect()
+}
+
 fn space_angular_dimensions(
     s: &mut Session,
     base: Handle,
     dimension: &Dimension,
     handles: &[Handle],
+    held: &[Handle],
     spacing: f64,
     left_out: &LeftOut,
 ) -> Result<Value> {
@@ -293,25 +321,27 @@ fn space_angular_dimensions(
     let drawing = s.doc()?;
     let space =
         drawing.space_of(base).and_then(|owner| drawing.space(&owner)).ok_or_else(|| bad("dimspace", "base dimension has no drawing space"))?;
-    let mut arcs: Vec<_> = handles
-        .iter()
-        .filter_map(|&handle| {
-            let EntityKind::Dimension(target) = &space.get(handle)?.kind else { return None };
-            let arc = angular_arc(target)?;
-            ((arc.vertex - base_arc.vertex).len() <= cadcraft_geom::EPS).then_some((handle, arc))
-        })
-        .collect();
+    let arc_of = |handle: &Handle| {
+        let EntityKind::Dimension(target) = &space.get(*handle)?.kind else { return None };
+        let arc = angular_arc(target)?;
+        ((arc.vertex - base_arc.vertex).len() <= cadcraft_geom::EPS).then_some(arc)
+    };
+    let mut arcs: Vec<_> = handles.iter().filter_map(|handle| Some((*handle, arc_of(handle)?))).collect();
     if arcs.is_empty() {
         return Ok(spaced(0, left_out));
     }
     arcs.sort_by(|(_, a), (_, b)| a.radius.total_cmp(&b.radius));
+    // The arcs it may not move keep their radius, and no other arc is put on one.
+    let beyond_base = |arc: &AngularArc| arc.radius - base_arc.radius;
+    let held: Vec<f64> = held.iter().filter_map(arc_of).map(|arc| beyond_base(&arc)).collect();
+    let places = spaced_places(&arcs.iter().map(|(_, arc)| beyond_base(arc)).collect::<Vec<_>>(), &held, spacing);
 
     // Keep each arc in its original quadrant and validate the whole edit before touching the drawing.
     let placements = arcs
         .into_iter()
-        .enumerate()
-        .map(|(index, (handle, arc))| {
-            let radius = base_arc.radius + spacing * (index as f64 + 1.0);
+        .zip(places)
+        .map(|((handle, arc), place)| {
+            let radius = base_arc.radius + place;
             let direction = (arc.point.xy() - arc.vertex.xy()) / arc.radius;
             let point = (arc.vertex.xy() + direction * radius).to3(arc.point.z);
             point.is_finite().then_some((handle, point)).ok_or_else(|| bad("dimspace", "spacing places a dimension outside the drawing range"))
@@ -341,7 +371,9 @@ pub(super) fn run_dimspace(s: &mut Session, p: &Value) -> Result<Value> {
     let base = hex_param(p, "base").ok_or_else(|| bad("dimspace", "`base` dimension is required"))?;
     // The base is only read, so it may be on a locked layer; the others are moved.
     let others: Vec<Handle> = dims_of(s, &targets(s, p)?).into_iter().filter(|h| *h != base).collect();
-    let (hs, left_out) = LeftOut::split_dimensions(s, others)?;
+    let (hs, left_out) = LeftOut::split_dimensions(s, others.clone())?;
+    // The ones it may not move stay where they are, and no other dimension is put on one.
+    let held: Vec<Handle> = others.into_iter().filter(|h| !hs.contains(h)).collect();
     let d = s.doc()?;
     let Some(EntityKind::Dimension(b)) = d.entity(base).map(|e| e.kind.clone()) else { return Err(bad("dimspace", "`base` is not a dimension")) };
     let spacing = p.get("spacing").and_then(Value::as_f64).filter(|v| v.is_finite() && *v >= 0.0).unwrap_or_else(|| {
@@ -354,30 +386,30 @@ pub(super) fn run_dimspace(s: &mut Session, p: &Value) -> Result<Value> {
         2.0 * text_height
     });
     if matches!(b.kind, DimKind::Angular | DimKind::Angular3P) {
-        return space_angular_dimensions(s, base, &b, &hs, spacing, &left_out);
+        return space_angular_dimensions(s, base, &b, &hs, &held, spacing, &left_out);
     }
     let dir = dimension_line_direction(&b).ok_or_else(|| bad("dimspace", "base must be a linear, aligned, or angular dimension"))?;
     let n = dir.perp();
     let base_off = (b.defpt.xy() - b.p13.xy()).dot(n);
     let side = if base_off >= 0.0 { 1.0 } else { -1.0 };
     // Order the others by their current distance from the base line.
-    let mut others: Vec<(Handle, f64)> = hs
-        .iter()
-        .filter_map(|h| match d.entity(*h).map(|e| &e.kind) {
-            Some(EntityKind::Dimension(o)) if dimension_line_direction(o).is_some_and(|target| dir.cross(target).abs() <= cadcraft_geom::EPS) => {
-                Some((*h, (o.defpt.xy() - b.defpt.xy()).dot(n) * side))
-            }
-            _ => None,
-        })
-        .collect();
+    let beyond_base = |h: &Handle| match d.entity(*h).map(|e| &e.kind) {
+        Some(EntityKind::Dimension(o)) if dimension_line_direction(o).is_some_and(|target| dir.cross(target).abs() <= cadcraft_geom::EPS) => {
+            Some((o.defpt.xy() - b.defpt.xy()).dot(n) * side)
+        }
+        _ => None,
+    };
+    let mut others: Vec<(Handle, f64)> = hs.iter().filter_map(|h| Some((*h, beyond_base(h)?))).collect();
     if others.is_empty() {
         return Ok(spaced(0, &left_out));
     }
     others.sort_by(|a, c| a.1.total_cmp(&c.1));
+    let held: Vec<f64> = held.iter().filter_map(beyond_base).collect();
+    let places = spaced_places(&others.iter().map(|o| o.1).collect::<Vec<_>>(), &held, spacing);
     let line_pt = b.defpt.xy();
     let dm = s.doc_mut()?;
-    for (i, (h, _)) in others.iter().enumerate() {
-        let target = line_pt + n * (side * spacing * (i as f64 + 1.0));
+    for ((h, _), place) in others.iter().zip(places) {
+        let target = line_pt + n * (side * place);
         dm.modify_entity(*h, |e| {
             if let EntityKind::Dimension(o) = &mut e.kind {
                 let cur = o.defpt.xy();

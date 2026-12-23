@@ -96,6 +96,12 @@ fn dimension_edits_leave_a_dimension_on_a_locked_layer_as_it_is() {
         assert!(r["message"].as_str().is_some_and(|m| m.contains("locked layer")), "{what}: {r}");
         assert_ne!(dim(&s, &free), before[0], "{what}: the free dimension");
         assert_eq!(dim(&s, &held), before[1], "{what}: the dimension on the locked layer");
+        // The step it made holds the free dimension alone.
+        let after = dim(&s, &free);
+        s.undo().unwrap();
+        assert_eq!([dim(&s, &free), dim(&s, &held)], before, "{what}: undone");
+        s.redo().unwrap();
+        assert_eq!([dim(&s, &free), dim(&s, &held)], [after, before[1].clone()], "{what}: redone");
 
         // With nothing it may change, it changes nothing and makes no undo step: one would drop
         // what can be redone.
@@ -174,14 +180,14 @@ fn edits_of_one_dimension_outside_the_working_set_say_so() {
     }
 }
 
-/// DIMJOGLINE and a DIMBREAK by two points refuse such a dimension before they ask for points, and
-/// another dimension can be selected in the same command. Kept, every point given after it was
-/// refused.
+/// DIMJOGLINE, a DIMBREAK by two points and DIMTEDIT at the prompts refuse such a dimension before
+/// they ask for points, and another dimension can be selected in the same command. Kept, every
+/// point given after it was refused, or (DIMTEDIT) changed nothing.
 #[test]
 fn the_prompts_for_one_dimension_ask_for_another_after_a_refusal() {
     let pick = |s: &mut Session, h: &String| s.input(Input::Pick(vec![Handle::parse_hex(h).unwrap()])).unwrap();
     let said = |s: &Session, from: usize| s.log[from..].iter().any(|l| l.contains("locked layer"));
-    for id in ["dimjogline", "dimbreak"] {
+    for id in ["dimjogline", "dimbreak", "dimtedit"] {
         let (mut s, [_, free, held]) = drawing();
         lock(&mut s, &held);
         let before = [dim(&s, &free), dim(&s, &held)];
@@ -242,4 +248,95 @@ fn the_command_line_says_that_a_dimension_was_on_a_locked_layer() {
     assert!(s.log.iter().any(|l| l.contains("locked layer")), "{:?}", s.log);
     assert_ne!(dim(&s, &free), before[0]);
     assert_eq!(dim(&s, &held), before[1]);
+}
+
+/// DIMTEDIT started with such a dimension selected says why it does not take it and asks for one.
+#[test]
+fn dimtedit_refuses_a_selected_dimension_on_a_locked_layer() {
+    let (mut s, [_, free, held]) = drawing();
+    lock(&mut s, &held);
+    let before = [dim(&s, &free), dim(&s, &held)];
+    s.set_selection(vec![Handle::parse_hex(&held).unwrap()]);
+    s.start("dimtedit").unwrap();
+    assert!(s.log.iter().any(|l| l.contains("locked layer")), "{:?}", s.log);
+    s.input(Input::Pick(vec![Handle::parse_hex(&free).unwrap()])).unwrap();
+    s.input(Input::Point(Vec2::new(4.0, 30.0))).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_ne!(dim(&s, &free), before[0]);
+    assert_eq!(dim(&s, &held), before[1]);
+}
+
+/// Dimensions over one line with their dimension lines at these heights, the base first.
+fn stack(heights: &[f64]) -> (Session, Vec<String>) {
+    let mut s = Session::new();
+    let dims = heights.iter().map(|y| {
+        s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [10, 0], "at": [5, y] })).unwrap();
+        s.doc().unwrap().model.last().unwrap().handle.hex()
+    });
+    let dims = dims.collect();
+    (s, dims)
+}
+
+/// DIMSPACE keeps a dimension on a locked layer in the stack, where it is: the ones beyond it, and
+/// the ones whose place would reach it, go one spacing beyond it. Left out of the stack, its place
+/// was given to the next dimension, which then lay on it.
+#[test]
+fn dimspace_puts_no_dimension_on_one_it_may_not_move() {
+    let (base_at, spacing) = (10.0, 10.0);
+    let height = |s: &Session, h: &String| dim(s, h).defpt.y;
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    // The locked dimension line and the free one: the locked one at the first place and off it,
+    // the free one beyond it and nearer the base.
+    for (held_at, free_at) in [(20.0, 30.0), (30.0, 40.0), (23.0, 40.0), (20.0, 15.0), (17.0, 15.0)] {
+        let what = format!("locked at {held_at}, free at {free_at}");
+        let (mut s, hs) = stack(&[base_at, held_at, free_at]);
+        let [base, held, free] = &hs[..] else { panic!("three dimensions") };
+        lock(&mut s, held);
+        let before = dim(&s, held);
+        let r = s.execute("dimspace", &json!({ "base": base, "handles": [held, free], "spacing": spacing })).unwrap();
+        assert_eq!((count(&r), &r["locked"]), (1, &json!(1)), "{what}: {r}");
+        assert_eq!(dim(&s, held), before, "{what}");
+        let beyond = height(&s, free) - height(&s, held);
+        assert!(near(beyond, spacing), "{what}: the free one is {beyond} beyond the locked one");
+    }
+
+    // One free dimension on each side of the locked one: an even stack, the locked one in it.
+    let (mut s, hs) = stack(&[base_at, 15.0, 30.0, 50.0]);
+    let [base, first, held, last] = &hs[..] else { panic!("four dimensions") };
+    lock(&mut s, held);
+    s.execute("dimspace", &json!({ "base": base, "handles": [first, held, last], "spacing": spacing })).unwrap();
+    let lines = [base, first, held, last].map(|h| height(&s, h));
+    assert!(lines.windows(2).all(|w| near(w[1] - w[0], spacing)), "{lines:?}");
+
+    // A locked dimension further out than the place is not in the way, and with a spacing of 0
+    // the free one goes on the base line whatever is locked.
+    for (spacing, held_at) in [(spacing, 50.0), (0.0, 20.0)] {
+        let (mut s, hs) = stack(&[base_at, held_at, 40.0]);
+        let [base, held, free] = &hs[..] else { panic!("three dimensions") };
+        lock(&mut s, held);
+        s.execute("dimspace", &json!({ "base": base, "handles": [held, free], "spacing": spacing })).unwrap();
+        assert!(near(height(&s, free) - height(&s, base), spacing), "spacing {spacing}: {}", height(&s, free));
+    }
+}
+
+/// The same for angular dimensions with one vertex, whose arcs are spaced by radius.
+#[test]
+fn dimspace_puts_no_angular_dimension_on_one_it_may_not_move() {
+    let radius = |s: &Session, h: &String| dim(s, h).defpt.xy().len();
+    for (held_at, free_at) in [(20.0, 30.0), (30.0, 40.0), (20.0, 15.0)] {
+        let what = format!("locked at {held_at}, free at {free_at}");
+        let mut s = Session::new();
+        let [base, held, free] = [10.0, held_at, free_at].map(|r: f64| {
+            let at = r * std::f64::consts::FRAC_1_SQRT_2;
+            s.execute("dimangular", &json!({ "vertex": [0, 0], "p1": [50, 0], "p2": [0, 50], "at": [at, at] })).unwrap();
+            s.doc().unwrap().model.last().unwrap().handle.hex()
+        });
+        lock(&mut s, &held);
+        let before = dim(&s, &held);
+        let r = s.execute("dimspace", &json!({ "base": base, "handles": [held, free], "spacing": 10 })).unwrap();
+        assert_eq!((count(&r), &r["locked"]), (1, &json!(1)), "{what}: {r}");
+        assert_eq!(dim(&s, &held), before, "{what}");
+        let beyond = radius(&s, &free) - radius(&s, &held);
+        assert!((beyond - 10.0).abs() < 1e-9, "{what}: the free arc is {beyond} beyond the locked one");
+    }
 }
