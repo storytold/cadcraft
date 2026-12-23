@@ -122,6 +122,43 @@ fn visualstyles_are_reported_at_2007_and_kept_from_2013() {
     }
 }
 
+/// A proxy object left out of a DWG for its DXF data takes what it owns with it: a proxy with
+/// binary data, and its extension dictionary with an XRECORD. The writer and the save's report
+/// count each of them once; the report also has the owned proxy whose class can't be named (#4601).
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn what_a_proxy_with_dxf_data_owns_is_reported_with_it() {
+    use cadcraft_engine::cmd::file::Version;
+    install();
+    cadcraft_io::dwg_worker::allow_in_process();
+    let binary = "70\n0\n160\n0\n161\n16\n310\nAABB\n94\n0\n";
+    let source = format!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
+         0\nSECTION\n2\nCLASSES\n0\nCLASS\n1\nWIDGETX\n2\nAcDbWidgetX\n3\nObjectDBX Classes\n90\n4095\n91\n2\n280\n1\n281\n0\n0\nENDSEC\n\
+         0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n5\nC\n330\n0\n100\nAcDbDictionary\n3\nWIDGETS\n350\n20\n\
+         0\nACAD_PROXY_OBJECT\n5\n20\n102\n{{ACAD_XDICTIONARY\n360\n23\n102\n}}\n330\nC\n100\nAcDbProxyObject\n90\n499\n91\n500\n71\n33\n97\n0\n\
+         70\n1\n100\nAcDbWidgetX\n90\n2\n\
+         0\nACAD_PROXY_OBJECT\n5\n21\n330\n20\n100\nAcDbProxyObject\n90\n499\n91\n500\n71\n33\n97\n0\n{binary}\
+         0\nACAD_PROXY_OBJECT\n5\n22\n330\n20\n100\nAcDbProxyObject\n90\n499\n91\n777\n71\n33\n97\n0\n{binary}\
+         0\nDICTIONARY\n5\n23\n330\n20\n100\nAcDbDictionary\n280\n1\n281\n1\n3\nWIDGETDATA\n350\n24\n\
+         0\nXRECORD\n5\n24\n330\n23\n100\nAcDbXrecord\n280\n1\n1\nkept with the widget\n0\nENDSEC\n0\nEOF\n"
+    );
+    let d = cadcraft_io::read_dxf(source.as_bytes()).unwrap();
+    assert_eq!(d.foreign.objects.len(), 5, "the reader keeps them all");
+    let mut s = Session::empty();
+    s.open_drawing(d.clone(), "widgets.dxf", None);
+    // Before 2013 the report counts every proxy by itself: still once each.
+    for (year, version) in [(2010, Version::R2010), (2018, Version::R2018)] {
+        let options = cadcraft_io::SaveOptions { version: Some(version), binary: false };
+        let (_, unwritten) = cadcraft_io::write_noted(&d, "widgets.dwg", &options).unwrap();
+        assert_eq!(json!(unwritten), json!({ "ACAD_PROXY_OBJECT": 2, "DICTIONARY": 1, "XRECORD": 1 }), "{year}: the writer");
+        let r = s.execute("document.bytes", &json!({ "format": "dwg", "version": year })).unwrap();
+        assert_eq!(not_saved(&r), json!({ "ACAD_PROXY_OBJECT": 3, "DICTIONARY": 1, "XRECORD": 1 }), "{year}: the report");
+    }
+    let r = s.execute("document.bytes", &json!({ "format": "dxf", "version": 2018 })).unwrap();
+    assert_eq!(not_saved(&r), Value::Null, "a DXF keeps what they own");
+}
+
 /// A linetype with more dash elements than a DWG counts is saved with its first 255, and each
 /// way of writing a DWG says so in one note (#1923, F-05); a DXF keeps it whole and says nothing.
 #[test]

@@ -22,7 +22,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use cadcraft_doc::foreign::{is_proxy, proxy_has_dxf_data};
+use cadcraft_doc::foreign::{ForeignObject, is_proxy, proxy_has_dxf_data};
 use cadcraft_doc::{Drawing, EntityKind, Handle};
 use craft_dxf::{Tag, Version};
 
@@ -58,6 +58,37 @@ pub fn proxies_lost(d: &Drawing, version: Version) -> BTreeMap<String, usize> {
     }
     for o in d.foreign.objects.iter().filter(|o| lost_object(o.handle)) {
         count(&o.kind);
+    }
+    out
+}
+
+/// Whether a kept object is a proxy the DWG bridge leaves out for its DXF data ([`proxy_has_dxf_data`]).
+pub(super) fn left_out_for_dxf_data(o: &ForeignObject) -> bool {
+    is_proxy(&o.kind) && proxy_has_dxf_data(o.tags.iter().map(|t| (t.code, t.value.as_str())))
+}
+
+/// The objects a `dwg` version DWG leaves out only because the proxies that own them are left out
+/// for their DXF data ([`left_out_for_dxf_data`]), counted by DXF type without those proxies.
+/// Found like [`proxies_lost`]: by writing the bridge text with and without that rule, so an
+/// object left out for another reason (a proxy whose class can't be named) is not counted (#4601).
+pub(super) fn lost_with_dxf_data(d: &Drawing, dwg: Version) -> BTreeMap<String, usize> {
+    let mut out = BTreeMap::new();
+    let d = d.committed();
+    if !d.foreign.objects.iter().any(left_out_for_dxf_data) {
+        return out;
+    }
+    // The same drawing with those proxies' format no longer DXF: the rule keeps them.
+    let mut without_rule = Drawing::clone(&d);
+    for o in &mut std::sync::Arc::make_mut(&mut without_rule.foreign).objects {
+        if left_out_for_dxf_data(o) {
+            o.tags.iter_mut().filter(|t| t.code == 70).for_each(|t| t.value = "0".into());
+        }
+    }
+    let kept = |d: &Drawing| super::sections::tags_kept_for(d, Version::R2000, dwg, false, true).1;
+    let (all, written) = (kept(&without_rule), kept(&d));
+    for o in d.foreign.objects.iter().filter(|o| all.contains(&o.handle) && !written.contains(&o.handle) && !left_out_for_dxf_data(o)) {
+        let n: &mut usize = out.entry(o.kind.trim().to_ascii_uppercase()).or_default();
+        *n = n.saturating_add(1);
     }
     out
 }
