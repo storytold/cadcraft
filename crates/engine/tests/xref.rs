@@ -452,6 +452,25 @@ fn xbind_layer_shares_a_copied_linetype_within_one_command() {
 }
 
 #[test]
+fn xbind_layer_reuses_equal_local_definitions_across_commands() {
+    let (_dir, mut s) = xbind_layer_fixture("xbind-repeat", false, true);
+    let mut bound = Vec::new();
+    for name in ["site|Walls", "site|Roof", "site|Walls"] {
+        let result = s.execute("xbind", &json!({ "type": "layer", "names": name })).unwrap();
+        bound.push(result["bound"][0].as_str().unwrap().to_string());
+    }
+    assert_eq!(bound, ["site$0$Walls", "site$0$Roof", "site$0$Walls"]);
+    let d = s.doc().unwrap();
+    for name in ["site$0$Walls", "site$0$Roof"] {
+        assert_eq!(d.layer(name).unwrap().linetype, "site$1$GuideDash");
+    }
+    assert_eq!(d.linetype("site$0$GuideDash").unwrap().pattern_length(), 10.0);
+    assert_eq!(d.linetype("site$1$GuideDash").unwrap().pattern_length(), 3.0);
+    assert!(d.linetype("site$2$GuideDash").is_none());
+    assert!(d.layer("site$1$Walls").is_none());
+}
+
+#[test]
 fn bind_makes_the_xref_part_of_the_drawing() {
     hooks();
     let dir = folder("bind");

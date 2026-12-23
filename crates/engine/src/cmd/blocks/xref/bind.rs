@@ -169,9 +169,35 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> Result<(), Strin
     Ok(())
 }
 
-/// XBIND: copy the requested dependent symbols and their dependencies using free local names.
-/// A dependency shared by several symbols is copied only once per command. Existing local
-/// symbols have no provenance linking them to the xref, so none are reused by name alone.
+/// XBIND table records can reuse an occupied numbered name only when the definitions
+/// match after dependencies have been bound. Use the existing spelling for the comparison.
+fn xbind_record<T: PartialEq>(
+    table: &mut Vec<T>,
+    key: &str,
+    rest: &str,
+    mut record: T,
+    name_of: impl Fn(&T) -> &str,
+    set_name: impl Fn(&mut T, String),
+) -> Option<String> {
+    for n in 0..10_000 {
+        let candidate = format!("{key}${n}${rest}");
+        if let Some(existing) = table.iter().find(|r| name_of(r).eq_ignore_ascii_case(&candidate)) {
+            let actual = name_of(existing);
+            set_name(&mut record, actual.to_string());
+            if existing == &record {
+                return Some(actual.to_string());
+            }
+        } else {
+            set_name(&mut record, candidate.clone());
+            table.push(record);
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// XBIND: copy the requested symbols and their dependencies into numbered local names.
+/// Reuse equal table definitions across commands and share copies within a command.
 pub(crate) fn xbind(d: &mut Drawing, sym: Sym, names: &[String]) -> Result<Vec<String>, String> {
     let mut copied = HashMap::new();
     names.iter().map(|n| xbind_in(d, sym, n, 0, &mut copied)).collect()
@@ -194,35 +220,29 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize, copied: &mut Ha
         return Ok(new.clone());
     }
     let rest = rest.replace('|', "$0$");
-    let allocate = |d: &Drawing| first_free_bound_name(d, sym, key, &rest, None).ok_or_else(|| format!("no free local name for \"{name}\""));
-    let mut new = allocate(d)?;
     let dep = |n: &str| n.contains('|');
-    match sym {
+    let new = match sym {
         Sym::Layer => {
             let Some(mut l) = d.layer(name).cloned() else { return Err(format!("no layer \"{name}\"")) };
             if dep(&l.linetype) {
                 l.linetype = xbind_in(d, Sym::Linetype, &l.linetype, depth + 1, copied)?;
             }
-            l.name = new.clone();
-            d.layers.push(l);
+            xbind_record(&mut d.layers, key, &rest, l, |t| &t.name, |t, new| t.name = new)
         }
         Sym::Linetype => {
-            let Some(mut t) = d.linetype(name).cloned() else { return Err(format!("no linetype \"{name}\"")) };
-            t.name = new.clone();
-            d.linetypes.push(t);
+            let Some(t) = d.linetype(name).cloned() else { return Err(format!("no linetype \"{name}\"")) };
+            xbind_record(&mut d.linetypes, key, &rest, t, |t| &t.name, |t, new| t.name = new)
         }
         Sym::Style => {
-            let Some(mut t) = d.text_style(name).cloned() else { return Err(format!("no text style \"{name}\"")) };
-            t.name = new.clone();
-            d.text_styles.push(t);
+            let Some(t) = d.text_style(name).cloned() else { return Err(format!("no text style \"{name}\"")) };
+            xbind_record(&mut d.text_styles, key, &rest, t, |t| &t.name, |t, new| t.name = new)
         }
         Sym::DimStyle => {
             let Some(mut t) = d.dim_style(name).cloned() else { return Err(format!("no dimension style \"{name}\"")) };
             if dep(&t.text_style) {
                 t.text_style = xbind_in(d, Sym::Style, &t.text_style, depth + 1, copied)?;
             }
-            t.name = new.clone();
-            d.dim_styles.push(t);
+            xbind_record(&mut d.dim_styles, key, &rest, t, |t| &t.name, |t, new| t.name = new)
         }
         Sym::Block => {
             let Some(b) = d.block(name).cloned() else { return Err(format!("no block \"{name}\"")) };
@@ -243,10 +263,8 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize, copied: &mut Ha
                 map.insert((s, n.to_ascii_uppercase()), to);
             }
             let get = |s: Sym, n: &str| map.get(&(s, n.to_ascii_uppercase())).cloned();
-            // Another block imported above can have the same flattened name.
-            if taken(d, sym, &new) {
-                new = allocate(d)?;
-            }
+            // Allocate after dependencies: another block can have the same flattened name.
+            let new = first_free_bound_name(d, sym, key, &rest, None).ok_or_else(|| format!("no free local name for \"{name}\""))?;
             let mut nb = cadcraft_doc::Block::new(&new);
             nb.base = b.base;
             nb.description = b.description.clone();
@@ -259,9 +277,11 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize, copied: &mut Ha
                 nb.entities.push(e);
             }
             d.blocks.insert(new.clone(), Arc::new(nb));
+            Some(new)
         }
         Sym::MLeaderStyle | Sym::TableStyle => return Err("only blocks, dimension styles, layers, linetypes and text styles can be bound".into()),
     }
+    .ok_or_else(|| format!("no free local name for \"{name}\""))?;
     copied.insert(source, new.clone());
     Ok(new)
 }
