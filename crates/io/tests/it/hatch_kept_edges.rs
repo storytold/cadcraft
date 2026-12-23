@@ -199,3 +199,53 @@ fn an_associative_spline_hatch_from_before_2010_keeps_its_source_through_dwg() {
         .collect();
     assert_eq!(sources, vec![vec![cadcraft_doc::Handle(0x90)]]);
 }
+
+/// The closed polyline loop beside a loop flagged as not closed (92 bit 32).
+const OUTLINE: [[f64; 2]; 3] = [[40.0, 40.0], [60.0, 40.0], [60.0, 55.0]];
+
+/// [`source`] with its two loops replaced by `first` and `second`.
+fn with_loops(first: &str, second: &str) -> String {
+    let s = source();
+    let (head, rest) = s.split_once("92\n1\n").unwrap();
+    let tail = &rest[rest.find("75\n0\n").unwrap()..];
+    format!("{head}{first}{second}{tail}")
+}
+
+fn has_outline(d: &Drawing) -> bool {
+    d.model.iter().any(|e| {
+        let EntityKind::Hatch(h) = &e.kind else { return false };
+        h.loops.iter().any(|l| l.vertices.len() == OUTLINE.len() && l.vertices.iter().zip(OUTLINE).all(|(v, p)| v.p.x == p[0] && v.p.y == p[1]))
+    })
+}
+
+// A reader may leave a loop flagged as not closed out of the model, and the loops kept by their
+// place in the file would then land on others: such a hatch is written from the model.
+#[test]
+fn an_open_loop_before_a_closed_one_keeps_no_edges() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let open = format!("92\n33\n93\n1\n{}97\n0\n", spline_edge());
+    let mut closed = format!("92\n2\n72\n0\n73\n1\n93\n{}\n", OUTLINE.len());
+    for p in OUTLINE {
+        closed.push_str(&format!("10\n{}\n20\n{}\n", p[0], p[1]));
+    }
+    closed.push_str("97\n0\n");
+    let d = cadcraft_io::read_dxf(with_loops(&open, &closed).as_bytes()).unwrap();
+    assert!(has_outline(&d), "the outline is read");
+    let text = save(&d);
+    let g = hatch_groups(&text);
+    assert!(!values(&g, 72).contains(&4.0), "no spline edge is written: {g:?}");
+    assert!(has_outline(&cadcraft_io::read_dxf(text.as_bytes()).unwrap()), "the outline is saved: {g:?}");
+    let opts = cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2018), binary: false };
+    let dwg = cadcraft_io::write_with(&d, "x.dwg", &opts).unwrap();
+    assert!(has_outline(&cadcraft_io::read(&dwg, "x.dwg").unwrap()), "the outline is saved to DWG");
+}
+
+#[test]
+fn an_open_loop_after_a_closed_spline_loop_keeps_no_edges() {
+    let closed = format!("92\n1\n93\n2\n72\n1\n10\n0\n20\n0\n11\n10\n21\n0\n{}97\n0\n", spline_edge());
+    let open = "92\n34\n72\n0\n73\n0\n93\n2\n10\n20\n20\n20\n10\n25\n20\n20\n97\n0\n";
+    let d = cadcraft_io::read_dxf(with_loops(&closed, open).as_bytes()).unwrap();
+    let g = hatch_groups(&save(&d));
+    assert!(!g.is_empty(), "the hatch is written");
+    assert!(!values(&g, 72).contains(&4.0), "no spline edge is kept: {g:?}");
+}

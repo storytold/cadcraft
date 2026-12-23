@@ -137,6 +137,11 @@ pub(crate) fn edge_loops(tags: &[Tag]) -> Vec<(usize, Vec<Tag>)> {
         seek_code(tags, &mut i, 92);
         let Some(flags) = tags.get(i).map(Tag::i64) else { break };
         i += 1;
+        // A loop flagged as not closed (bit 32) may be left out of the model, and the loops are
+        // told apart by their place: such a hatch keeps no edges and is written from the model.
+        if flags & 32 != 0 {
+            return Vec::new();
+        }
         if flags & 2 != 0 {
             if polyline_boundary(tags, &mut i).is_none() {
                 break;
