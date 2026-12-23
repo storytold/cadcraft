@@ -11,6 +11,9 @@ use cadcraft_geom::Vec2;
 const DELAY: f64 = 0.4;
 /// How far (screen points) the cursor may drift and still count as resting.
 const REST_SLOP: f32 = 3.0;
+/// The most a hatch's area may take to work out (its loops × their vertices, about 4,000 square
+/// islands) before its card leaves the area out: the card is worked out while the pointer moves.
+const MAX_HATCH_WORK: usize = 100_000_000;
 
 /// The details card for one hovered object.
 #[derive(Clone, Debug, PartialEq)]
@@ -220,8 +223,10 @@ pub(super) fn describe(app: &CadApp, h: Handle, at: Option<Vec2>) -> Option<(Str
         EntityKind::Hatch(hx) => {
             rows.push(row(crate::tl!("Pattern"), if hx.solid { crate::tl!("Solid").to_string() } else { hx.pattern.clone() }));
             // As AREA measures it: what the hatch fills under its island style.
-            let area = cadcraft_engine::cmd::object_area(&app.session, h).map_or(0.0, |(a, _)| a);
-            if area.is_finite() && area > 0.0 {
+            if let Some((area, _)) = cadcraft_engine::cmd::hatch_area(hx, MAX_HATCH_WORK)
+                && area.is_finite()
+                && area > 0.0
+            {
                 rows.push(row(crate::tl!("Area"), f.area(area)));
             }
         }
@@ -495,6 +500,34 @@ mod tests {
             let got = area(start, marked);
             assert!(close(got, 88.0), "from corner {start}, outer marked {marked}: the card shows {got}");
         }
+    }
+
+    /// The card is worked out while the pointer moves, so a hatch with too many loops to measure at once
+    /// has no area on it, and AREA still measures it.
+    #[test]
+    fn a_hatch_of_thousands_of_islands_has_a_card_without_an_area() {
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [10, 10] })).unwrap();
+        s.execute("hatch", &json!({ "points": [[5, 5]], "pattern": "SOLID" })).unwrap();
+        let h = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Hatch(_))).unwrap().handle;
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                let EntityKind::Hatch(hatch) = &mut e.kind else { panic!("not a hatch") };
+                let square = hatch.loops[0].clone();
+                hatch.loops = (0..5000)
+                    .map(|i| {
+                        let mut l = square.clone();
+                        l.vertices.iter_mut().for_each(|v| v.p.x += f64::from(i) * 20.0);
+                        l
+                    })
+                    .collect();
+            })
+            .unwrap();
+        let measured = s.execute("area", &json!({ "handle": h.hex() })).unwrap();
+        assert!(close(measured["area"].as_f64().unwrap(), 5000.0 * 100.0), "{measured}");
+        let rows = describe(&CadApp::new(s, crate::Services::default()), h, None).unwrap().1;
+        assert!(!rows.is_empty() && rows.iter().all(|(name, _)| name != "Area"), "{rows:?}");
     }
 
     /// The segment row follows the cursor: on a 100 × 40 rectangle, resting on a short side
