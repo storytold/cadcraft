@@ -4778,3 +4778,44 @@ fn a_build_near_a_point_visits_only_the_objects_there() {
         assert_eq!(drawn_points(&list), [Vec2::new(3_210.0, 50.0), Vec2::new(3_210.0, 51.0)]);
     }
 }
+
+/// A text in a drawing whose field (with `code`) caches `MODEL`, as a block would hold it.
+fn text_with_field(code: &str) -> (Drawing, cadcraft_doc::Entity) {
+    use cadcraft_doc::foreign::{ForeignExtra, ForeignObject};
+    use cadcraft_doc::{Handle, RawTag};
+    let mut d = Drawing::new_imperial();
+    let (e, dict, fields, field) = (d.new_handle(), d.new_handle(), d.new_handle(), d.new_handle());
+    let tag = |code: i32, value: &str| RawTag { code, value: value.into() };
+    let object = |handle: Handle, kind: &str, tags| ForeignObject { handle, kind: kind.into(), tags };
+    let f = std::sync::Arc::make_mut(&mut d.foreign);
+    f.objects.push(object(dict, "DICTIONARY", vec![tag(3, "ACAD_FIELD"), tag(350, &fields.hex())]));
+    f.objects.push(object(fields, "DICTIONARY", vec![tag(3, "TEXT"), tag(350, &field.hex())]));
+    f.objects.push(object(field, "FIELD", vec![tag(1, "AcVar"), tag(2, code), tag(90, "0"), tag(301, "MODEL")]));
+    f.entities.insert(e, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
+    let text = cadcraft_doc::Text {
+        insert: Vec3::ZERO,
+        align_pt: None,
+        height: 2.5,
+        value: "MODEL".into(),
+        rotation: 0.0,
+        width_factor: 1.0,
+        oblique: 0.0,
+        style: "Standard".into(),
+        halign: Default::default(),
+        valign: Default::default(),
+        backwards: false,
+        upside_down: false,
+    };
+    (d, cadcraft_doc::Entity { handle: e, common: Common::default(), kind: EntityKind::Text(text) })
+}
+
+/// Only a CTAB field, which reads differently on each tab, keeps a text in a block from the
+/// measured box that saves drawing it on every move of the cursor.
+#[test]
+fn only_a_ctab_field_leaves_a_block_text_unmeasured() {
+    let (d, e) = text_with_field("\\AcVar Date \\f \"M/d/yyyy\"");
+    assert!(d.foreign.text_field(e.handle).is_some(), "the fixture has a field");
+    assert!(Cull::drawn_text_box(&d, &e).is_some(), "a date field reads the same on every tab");
+    let (d, e) = text_with_field("\\AcVar ctab");
+    assert!(Cull::drawn_text_box(&d, &e).is_none(), "a CTAB field reads differently by tab");
+}

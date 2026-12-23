@@ -493,9 +493,10 @@ impl<'a> Cull<'a> {
     /// annotative one is scaled only at the top level), so not one that is annotative; nor one
     /// that draws nothing here (on a layer turned off), which may draw where its block is.
     fn drawn_text_box(d: &Drawing, e: &Entity) -> Option<Bounds2> {
-        // A text with a CTAB field reads differently on each tab, and the boxes serve them all.
-        if !matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_)) || cadcraft_doc::is_annotative(e) || d.foreign.text_field(e.handle).is_some()
-        {
+        // A text with a CTAB field reads differently on each tab, and the boxes serve them all;
+        // other fields read the same everywhere, and most drawings have no CTAB field at all.
+        let by_tab = || d.foreign.has_ctab_fields() && d.foreign.text_field(e.handle).is_some_and(|f| f.text_on("Model").is_some());
+        if !matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_)) || cadcraft_doc::is_annotative(e) || by_tab() {
             return None;
         }
         let list = pipeline::build_entities_in_viewport(d, std::iter::once(e), &Options { linetypes: false, ..Default::default() }, &[]);
