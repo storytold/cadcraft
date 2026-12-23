@@ -474,7 +474,6 @@ fn read_budgeted(
     if CANCEL_AFTER_LAST_CHECK.with(std::cell::Cell::get) {
         control.cancel();
     }
-    warn_spaced_layers(&mut d);
     if rx.linetypes_cut > 0 {
         let (n, max) = (rx.linetypes_cut, craft_dxf::lin_pat::MAX_LINETYPE_ELEMENTS);
         d.read_notes.push(if n == 1 {
@@ -491,6 +490,8 @@ fn read_budgeted(
             "DXF: {n} {which} more boundary curve points than CADCraft reads from one file; past that, elliptic and spline edges were read coarsely."
         ));
     }
+    // After the notes on content that was lost: only the first note shows in the status bar.
+    warn_spaced_layers(&mut d);
     d.skipped_records = skipped;
     // Every record is placed now, and an object holding a reserved handle keeps it from new
     // objects by itself. Kept, the set would be copied with every undo step of the drawing.
@@ -504,9 +505,9 @@ fn read_budgeted(
 pub(crate) fn warn_spaced_layers(d: &mut Drawing) {
     let spaced = d.layers.iter().filter(|l| l.name.trim() != l.name).count();
     if spaced > 0 {
-        let which = if spaced == 1 { "layer name starts or ends" } else { "layer names start or end" };
+        let (which, them) = if spaced == 1 { ("layer name starts or ends", "it") } else { ("layer names start or end", "them") };
         d.read_notes.push(format!(
-            "{spaced} {which} with a space, and AutoCAD can refuse to open a DXF with such a name. Rename in the Layers palette or the Rename dialog."
+            "{spaced} {which} with a space, and AutoCAD can refuse to open a DXF with such a name. Rename {them} in the Layer Properties Manager or the Rename dialog."
         ));
     }
 }

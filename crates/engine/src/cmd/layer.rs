@@ -214,8 +214,10 @@ pub(crate) fn valid_name(n: &str) -> bool {
 }
 
 fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
-    // Edge spaces are dropped before the name is checked: see `Drawing::new_layer_name`.
-    let name = str_param(p, "name").ok_or_else(|| bad("layer.new", "`name` is required"))?.trim().to_string();
+    // A name the drawing has is kept as it is, so that it reads as taken; any other loses its
+    // edge spaces before it is checked.
+    let given = str_param(p, "name").ok_or_else(|| bad("layer.new", "`name` is required"))?;
+    let name = s.doc()?.new_layer_name(given).to_string();
     if !valid_name(&name) {
         return Err(bad("layer.new", "invalid layer name"));
     }
@@ -357,14 +359,16 @@ fn run_laymcur(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn run_laymch(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
-    let layer = str_param(p, "layer").ok_or_else(|| bad("laymch", "`layer` is required"))?.to_string();
-    // A blank name is only good for a layer a file already holds. Refused before the drawing is
-    // borrowed mutably, so the call records no undo step.
-    if layer.trim().is_empty() && s.doc()?.layer(&layer).is_none() {
+    let given = str_param(p, "layer").ok_or_else(|| bad("laymch", "`layer` is required"))?;
+    // Any check goes by the name the layer will have, and comes before the drawing is borrowed
+    // mutably: a refused call records no undo step.
+    let d = s.doc()?;
+    let layer = d.new_layer_name(given).to_string();
+    // A blank name is only good for a layer a file already holds.
+    if layer.trim().is_empty() && d.layer(&layer).is_none() {
         return Err(bad("laymch", "invalid layer name"));
     }
     let d = s.doc_mut()?;
-    let layer = d.new_layer_name(&layer).to_string();
     d.ensure_layer(&layer);
     for h in &hs {
         d.modify_entity(*h, |e| e.common.layer = layer.clone())?;

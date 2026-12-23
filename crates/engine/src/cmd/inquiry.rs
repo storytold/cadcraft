@@ -669,6 +669,8 @@ fn run_entities(s: &mut Session, p: &Value) -> Result<Value> {
     let offset = count("offset", 0)?;
     let st = s.state()?;
     let d = &st.doc;
+    // The layer is found as the commands that name one find it: "DEMO " finds DEMO.
+    let layer = layer.map(|l| d.new_layer_name(&l).to_string());
     let Some(store) = d.space(&st.space) else { return Ok(json!({ "count": 0, "returned": 0, "entities": [] })) };
     let tol = window.as_ref().map(crate::select::window_tol).unwrap_or(0.0);
     let selection: std::collections::HashSet<Handle> = if selected { st.selection.iter().copied().collect() } else { Default::default() };
@@ -729,6 +731,7 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
     let limit = count("limit", 200)?;
     let offset = count("offset", 0)?;
     let st = s.state()?;
+    let layer = layer.map(|l| st.doc.new_layer_name(&l).to_string());
     let Some(store) = st.doc.space(&st.space) else { return Ok(json!({ "count": 0, "returned": 0, "offset": offset, "texts": [] })) };
     let mut found: Vec<Value> = Vec::new();
     for e in store.iter() {

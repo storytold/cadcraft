@@ -951,6 +951,12 @@ fn xdata_app_names(d: &cadcraft_doc::Drawing) -> std::collections::BTreeSet<Stri
         .collect()
 }
 
+/// Whether `entmake` and `entmod` can put an entity on `layer`: a blank name is only good for a
+/// layer a file already holds. (`textbox` reads a list too, and makes no layer.)
+fn usable_layer(ctx: &Ctx<'_>, layer: &str) -> bool {
+    !layer.trim().is_empty() || ctx.s.doc().is_ok_and(|d| d.layer(layer).is_some())
+}
+
 /// The entity a list describes, as the reader makes it, with the applications of its `-3`
 /// group (their xdata is on the entity); a missing layer (8) is the current one.
 type ListedEntity = (String, cadcraft_doc::Common, cadcraft_doc::EntityKind, Option<Vec<(String, Vec<RawTag>)>>);
@@ -1001,8 +1007,8 @@ pub fn entmake(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         _ => {}
     }
     let (_, common, kind, _) = match entity_from_list(ctx, list) {
-        Ok(x) => x,
-        Err(_) => return Ok(Flow::Value(Value::Nil)),
+        Ok(x) if usable_layer(ctx, &x.1.layer) => x,
+        _ => return Ok(Flow::Value(Value::Nil)),
     };
     if let Some((_, ents)) = ctx.env.pending_block.as_mut() {
         // Into the block being defined; it is added to the drawing, with handles and the layers
@@ -1227,8 +1233,8 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     };
     let Some(old) = ctx.s.doc().ok().and_then(|d| d.entity(h)).cloned() else { return Ok(Flow::Value(Value::Nil)) };
     let (kind_name, mut common, mut kind, xdata) = match entity_from_list(ctx, list) {
-        Ok(x) => x,
-        Err(_) => return Ok(Flow::Value(Value::Nil)),
+        Ok(x) if usable_layer(ctx, &x.1.layer) => x,
+        _ => return Ok(Flow::Value(Value::Nil)),
     };
     // entmod changes an entity, never its type.
     if !kind_name.eq_ignore_ascii_case(old.kind.dxf_name()) {

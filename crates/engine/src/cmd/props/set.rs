@@ -355,6 +355,12 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Every check reads the drawing first: a refused call leaves no empty undo step.
     let d = s.doc()?;
+    // The name the layer will have: any check of it goes by this one, not by what was typed.
+    let layer = str_param(p, "layer").map(|l| d.new_layer_name(l).to_string());
+    // A blank name is only good for a layer a file already holds.
+    if layer.as_deref().is_some_and(|l| l.trim().is_empty() && d.layer(l).is_none()) {
+        return Err(bad("properties.set", "invalid layer name"));
+    }
     // `scale` is a viewport's only when the call names viewports alone, the selection
     // `properties.describe` gives the row: beside any other object, even one left out below,
     // it keeps the meaning it has for an insert or a hatch.
@@ -388,11 +394,6 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
         .map(|n| d.text_style(n).map(|st| st.name.clone()).ok_or_else(|| bad("properties.set", format!("text style `{n}` not found"))))
         .transpose()?;
     let dim_vars = DimVars::new(d, p)?;
-    let layer = str_param(p, "layer").map(|l| d.new_layer_name(l).to_string());
-    // A blank name is only good for a layer a file already holds.
-    if layer.as_deref().is_some_and(|l| l.trim().is_empty() && d.layer(l).is_none()) {
-        return Err(bad("properties.set", "invalid layer name"));
-    }
     // xdata is checked before anything changes (`ensure_layer` below adds a layer the drawing
     // keeps even when the command then fails): no object may end up with more xdata than a
     // file holds for one.

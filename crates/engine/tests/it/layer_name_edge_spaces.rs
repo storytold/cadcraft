@@ -2,9 +2,15 @@
 //! a DXF with such a layer (as reported in issue #4385). A name a file already holds is kept as it
 //! is, so that no two layers are merged, and reading the file says so.
 
+use cadcraft_engine::cmd::file::{EntityCodec, set_entity_codec};
 use cadcraft_engine::doc::Layer;
 use cadcraft_engine::{Input, Session};
 use serde_json::json;
+
+/// What `entmake` and `entmod` need, installed by the app: a test can't count on another one.
+fn codec() {
+    set_entity_codec(EntityCodec { groups: cadcraft_io::entity_groups, entity: cadcraft_io::entity_from_groups });
+}
 
 fn layers(s: &Session) -> Vec<String> {
     s.doc().unwrap().layers.iter().map(|l| l.name.clone()).collect()
@@ -103,8 +109,65 @@ fn a_blank_layer_for_objects_is_refused_and_changes_nothing() {
     }
 }
 
+/// CLAYER and LISP name the layer of objects too.
+#[test]
+fn a_blank_current_layer_is_refused() {
+    let mut s = Session::new();
+    assert!(s.execute("setvar", &json!({ "name": "CLAYER", "value": "  " })).is_err());
+    line(&mut s);
+    assert!(layers(&s).iter().all(|n| !n.trim().is_empty()), "{:?}", layers(&s));
+    assert_eq!(object_layers(&s), ["0"]);
+}
+
+#[test]
+fn a_blank_lisp_layer_makes_no_layer() {
+    codec();
+    let mut s = Session::new();
+    line(&mut s);
+    line(&mut s);
+    let value = |s: &mut Session, code: &str| s.execute("lisp", &json!({ "code": code })).unwrap()["value"].as_str().unwrap().to_string();
+    assert_eq!(value(&mut s, r#"(entmake '((0 . "LINE") (8 . "  ") (10 0 0 0) (11 5 0 0)))"#), "nil");
+    assert_eq!(value(&mut s, r#"(setq e (entget (entlast))) (entmod (subst '(8 . "  ") (assoc 8 e) e))"#), "nil");
+    // `textbox` puts nothing on a layer: a blank one doesn't matter to it.
+    assert_ne!(value(&mut s, r#"(textbox '((0 . "TEXT") (1 . "abc") (8 . "  ")))"#), "nil");
+    assert!(layers(&s).iter().all(|n| !n.trim().is_empty()), "{:?}", layers(&s));
+    assert_eq!(object_layers(&s), ["0", "0"]);
+}
+
+/// The commands that look for objects by layer take the name `layer.new` was given.
+#[test]
+fn a_layer_filter_finds_the_layer_a_spaced_name_made() {
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({ "name": "DEMO ", "current": true })).unwrap();
+    s.execute("circle", &json!({ "center": [0, 0], "radius": 5 })).unwrap();
+    s.execute("text", &json!({ "at": [0, 0], "text": "NOTE", "height": 1 })).unwrap();
+    let filter = json!({ "layer": "DEMO " });
+    assert_eq!(s.execute("entities", &filter).unwrap()["count"], 2);
+    assert_eq!(s.execute("texts", &filter).unwrap()["count"], 1);
+    assert_eq!(s.execute("shapes", &filter).unwrap()["count"], 1);
+    assert_eq!(s.execute("qselect", &filter).unwrap()["selected"], 2);
+}
+
+/// A drawing whose only DEMO layer is one a file named with a space.
+#[test]
+fn a_file_s_spaced_layer_is_taken_as_written_and_can_be_renamed_to_the_trimmed_name() {
+    let mut s = Session::new();
+    s.doc_mut().unwrap().layers.push(Layer::new("DEMO "));
+    s.execute("layer.current", &json!({ "name": "DEMO " })).unwrap();
+    line(&mut s);
+    let before = layers(&s);
+    let e = s.execute("layer.new", &json!({ "name": "DEMO " })).unwrap_err().to_string();
+    assert!(e.contains("already exists"), "{e}");
+    assert_eq!(layers(&s), before);
+    // The repair reported in issue #4385.
+    s.execute("rename", &json!({ "table": "layer", "from": "DEMO ", "to": "DEMO" })).unwrap();
+    assert_demo(&s, "rename");
+    assert_eq!(object_layers(&s), ["DEMO"]);
+}
+
 #[test]
 fn dimlayer_and_lisp_drop_edge_spaces() {
+    codec();
     let mut s = Session::new();
     s.execute("setvar", &json!({ "name": "DIMLAYER", "value": "DEMO " })).unwrap();
     s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [10, 0], "at": [5, 3] })).unwrap();

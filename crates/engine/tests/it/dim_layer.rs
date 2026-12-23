@@ -138,7 +138,7 @@ fn a_dimlayer_name_is_kept_as_typed_like_the_layer_it_names() {
     let r = s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [10, 0], "at": [5, 5] })).unwrap();
     assert_eq!(layer_of(&s, &r), " Dims ", "the existing layer, not a new \"Dims\"");
     assert!(s.doc().unwrap().layer("Dims").is_none());
-    // A trailing newline makes the name invalid, as it does for LAYER: refused, nothing changes.
+    // A trailing newline makes the name invalid: refused, nothing changes.
     assert!(s.execute("setvar", &json!({ "name": "DIMLAYER", "value": "Dims\n" })).is_err());
     assert_eq!(s.execute("getvar", &json!({ "name": "DIMLAYER" })).unwrap()["value"], json!(" Dims "));
 }
