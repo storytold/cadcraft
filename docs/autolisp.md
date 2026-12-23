@@ -223,7 +223,12 @@ and make room.
 
 Non-graphic objects (the named object dictionary and its dictionaries, layouts, table records)
 are listed as a DXF file of the drawing holds them, pointers as entity names, group 5 (105 for a DIMSTYLE) as the
-object's own name, and the angles of a text style, view or viewport in radians, as `entmake` reads them. An object read from a file keeps that file's handle as its name, so
+object's own name, and the angles of a text style, view or viewport in radians, as `entmake` reads them. Versions up to
+0.22.1 listed these records' groups 50 and 51 (a text style's oblique angle, a view's twist, a
+viewport's snap and twist angles) in degrees as the file holds them, so a script written for
+that output reads a 30° twist as 0.52 now. To run on both, convert degrees with
+`(* a (/ pi 180.0))` where the list is the old one, which a script can tell by reading a record
+whose angle it knows (a view it made with `entmake`, say). Other records are listed as before. An object read from a file keeps that file's handle as its name, so
 `(handent "112C")` with a layer's handle from the file finds it; one the file didn't have gets a
 name of its own (from `7F00000000000000` up). The names of table records, blocks, the named
 object dictionary and its dictionaries' entries stay the same while the drawing is open, also
