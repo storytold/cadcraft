@@ -436,8 +436,8 @@ fn roundtrip_record(h: Handle, owner: Handle, points: &[Vec2]) -> ForeignObject 
 }
 
 /// Every handle a reference of the data the raw-data writer keeps names: the handle groups of kept
-/// objects and records, the xdata of every entity and the extension dictionaries and reactors
-/// kept for them. The writer looks a number up among the kept objects first, so a new object that
+/// objects and records, the xdata of every entity, the groups an unmodelled entity and a viewport
+/// keep, and the extension dictionaries and reactors kept for them. The writer looks a number up among the kept objects first, so a new object that
 /// held one would take the reference over.
 fn named_handles(d: &Drawing, f: &Foreign) -> Vec<u64> {
     let extras = f.entities.values().chain(f.records.values());
@@ -446,7 +446,14 @@ fn named_handles(d: &Drawing, f: &Foreign) -> Vec<u64> {
     let tags = extras
         .flat_map(|x| x.props.iter().chain(&x.tail).chain(&x.xdata))
         .chain(f.objects.iter().flat_map(|o| o.tags.iter()))
-        .chain(own.flat_map(|e| e.common.xdata.iter()))
+        .chain(own.flat_map(|e| {
+            let groups: &[RawTag] = match &e.kind {
+                EntityKind::Unknown(u) => &u.tags,
+                EntityKind::Viewport(v) => &v.extra,
+                _ => &[],
+            };
+            e.common.xdata.iter().chain(groups)
+        }))
         .filter(|t| crate::dxf_raw::is_pointer(t.code))
         .filter_map(|t| Handle::parse_hex(&t.value))
         .map(|h| h.0);
@@ -962,6 +969,26 @@ mod tests {
         assert_eq!(named(&d), as_read);
         let back = crate::read_dxf(crate::write_dxf(&d).as_bytes()).unwrap();
         assert!(matches!(&back.model.iter().next().unwrap().kind, EntityKind::Insert(i) if i.clip.is_some()), "the clip is saved");
+    }
+
+    /// The groups an unmodelled entity and a viewport keep name numbers too: the clip's objects
+    /// take none of them.
+    #[test]
+    fn a_new_clip_takes_no_number_the_entities_own_groups_name() {
+        let mut d = Drawing::new_metric();
+        d.blocks.insert("B".into(), Arc::new(cadcraft_doc::Block::new("B")));
+        let clip = ClipBoundary::new(vec![Vec2::ZERO, Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)]);
+        let ins = cadcraft_doc::Insert { block: "B".into(), clip: Some(clip), ..Default::default() };
+        d.add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), EntityKind::Insert(ins)).unwrap();
+        let unknown = cadcraft_doc::Unknown { dxf_type: "FOO".into(), tags: vec![raw(340, "9001")], graphics: Vec::new() };
+        d.add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), EntityKind::Unknown(unknown)).unwrap();
+        let viewport = cadcraft_doc::Viewport { extra: vec![raw(340, "9002")], ..Default::default() };
+        d.add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), EntityKind::Viewport(viewport)).unwrap();
+        d.handseed = 0x9000;
+        let out = prepare(&d).unwrap();
+        let taken: Vec<u64> = out.foreign.objects.iter().map(|o| o.handle.0).collect();
+        assert!(taken.iter().all(|h| ![0x9001, 0x9002].contains(h)), "{taken:x?}");
+        assert!(taken.contains(&0x9003), "the numbers go on past the ones named: {taken:x?}");
     }
 
     /// A seed at the first reserved handle is one reading keeps: the clip's objects go on in the
