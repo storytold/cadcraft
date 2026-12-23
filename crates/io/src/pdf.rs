@@ -43,6 +43,8 @@ mod outline;
 const PT_PER_MM: f64 = 72.0 / 25.4;
 /// Largest sheet side we accept, in millimetres (PDF viewers cap pages at 200 inches anyway).
 const MAX_SHEET_MM: f64 = 5080.0;
+/// Maximum per-side variation treated as the same paper for a saved PDF half-turn.
+const SAME_PAPER_TOLERANCE_MM: f64 = 0.5;
 /// Most sheets (pages) in one file.
 pub const MAX_PAGES: usize = 256;
 /// Most PDF layers in one file; objects on further layers print without one.
@@ -647,12 +649,13 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     let o = &saved;
     let page = page_for(d, space, o)?;
     // The landscape flag accounts for the quarter-turn parity, but loses which of the two
-    // opposite directions the file requested. Use the saved direction only while its paper
-    // size and orientation still describe the effective setup (as the DXF writer does).
+    // opposite directions the file requested. Match the short and long sides independently of
+    // dimension order, allowing small device-reported size differences but not a change of
+    // paper or orientation.
     let half_turn = page.file_paper.is_some_and(|(w, h, rotation)| {
         matches!(rotation, 2 | 3)
-            && (w.min(h) - page.width_mm).abs() < 1e-6
-            && (w.max(h) - page.height_mm).abs() < 1e-6
+            && (w.min(h) - page.width_mm.min(page.height_mm)).abs() <= SAME_PAPER_TOLERANCE_MM
+            && (w.max(h) - page.width_mm.max(page.height_mm)).abs() <= SAME_PAPER_TOLERANCE_MM
             && (matches!(rotation, 1 | 3) != (w > h)) == page.landscape
     });
     let unit_mm = paper::page_unit_mm(d, &page);

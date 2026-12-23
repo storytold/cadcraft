@@ -189,15 +189,12 @@ fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBack
         let (sheet, page) = sheet(d, space, &o)?;
         let transparency = o.plot_transparency.unwrap_or(page.plot_transparency);
         let table = if page.show_plot_styles { cadcraft_doc::plot_style_table(d, &page.plot_style_table).map(Arc::new) } else { None };
-        let ropts = cadcraft_render::Options {
-            transparency,
-            lineweights: o.lineweights.unwrap_or(page.lineweights),
-            plot_style_table: table,
-            ..Default::default()
-        };
+        let lineweights = o.lineweights.unwrap_or(page.lineweights);
+        let ropts = cadcraft_render::Options { transparency, lineweights, plot_style_table: table, ..Default::default() };
         // Plot the layout with the same frame visibility as PDF and PNG.
         let list = cadcraft_render::build_plot(d, space, &ropts);
-        return Ok((crate::svg::export_list_with(&list, Some(sheet.bounds()), None, background).into_bytes(), list.undashed));
+        let svg = crate::svg::export_plot_list(&list, Some(sheet.bounds()), None, background, lineweights.then_some(sheet.unit_mm));
+        return Ok((svg.into_bytes(), list.undashed));
     };
     // Model space as plotted: the plot style table, lineweights, and the table's ends, joins and
     // fills at the scale that fits the window (or the extents) on the device's paper.
@@ -223,14 +220,16 @@ fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBack
     let mut list = cadcraft_render::build_plot(d, space, &ropts);
     let b = window_bounds.unwrap_or(list.bounds);
     let s = fit_scale(&b, &sheet, &o);
-    cadcraft_render::pen::apply(&mut list, s * sheet.unit_mm);
+    let mm_per_unit = s * sheet.unit_mm;
+    cadcraft_render::pen::apply(&mut list, mm_per_unit);
     // Under a twist a world window is a parallelogram in list coordinates: clip to
     // it with an SVG clipPath, not just the viewBox rectangle.
     let clip_poly: Option<Vec<Vec2>> = match (window_twist, window) {
         (Some((t, c)), Some(w)) => Some(w.corners().iter().map(|p| c + (*p - c).rotate(t)).collect()),
         _ => None,
     };
-    Ok((crate::svg::export_list_with(&list, window_bounds, clip_poly.as_deref(), background).into_bytes(), list.undashed))
+    let svg = crate::svg::export_plot_list(&list, window_bounds, clip_poly.as_deref(), background, lineweights.then_some(mm_per_unit));
+    Ok((svg.into_bytes(), list.undashed))
 }
 
 #[cfg(test)]
@@ -373,6 +372,110 @@ mod tests {
         let svg = String::from_utf8(plot(&d, &Space::Model, &display).unwrap()).unwrap();
         assert_eq!(view_box(&svg), [0.0, 0.0, 100.0, 50.0], "Display keeps the SVG view rectangle");
         assert!(!svg.contains("twist-window"), "Display has no slanted clip");
+    }
+
+    fn svg_stroke_widths(space: &Space, lineweights: bool, scale: f64) -> Vec<f64> {
+        let mut d = Drawing::new_metric();
+        for (y, weight) in [(20.0, 25), (40.0, 70)] {
+            let common = Common { lineweight: cadcraft_doc::Lineweight::Mm100(weight), ..Default::default() };
+            let line = Line { a: Vec3::new(20.0, y, 0.0), b: Vec3::new(120.0, y, 0.0) };
+            d.add(space, common, EntityKind::Line(line)).unwrap();
+        }
+        let opts = json!({"output": "svg", "lineweights": lineweights, "fit": false, "scale": scale});
+        svg_polyline_widths(&d, space, &opts)
+    }
+
+    fn svg_polyline_widths(d: &Drawing, space: &Space, opts: &Value) -> Vec<f64> {
+        let svg = String::from_utf8(plot(d, space, opts).unwrap()).unwrap();
+        svg.match_indices("<polyline")
+            .map(|(i, _)| {
+                let (tag, _) = svg[i..].split_once('>').unwrap();
+                let (_, value) = tag.split_once("stroke-width=\"").unwrap();
+                value.split_once('"').unwrap().0.parse().unwrap()
+            })
+            .collect()
+    }
+
+    fn assert_svg_lineweights(space: &Space, mm_per_unit: f64) {
+        let hairlines = svg_stroke_widths(space, false, 0.5);
+        assert_eq!(hairlines.len(), 2, "both ordinary lines must be written");
+        assert!(hairlines[0] > 0.0 && hairlines[0] == hairlines[1], "lineweights off keeps a common hairline: {hairlines:?}");
+        let weights = svg_stroke_widths(space, true, 0.5);
+        assert_eq!(weights.len(), 2, "both ordinary lines must be written");
+        for (width, expected_mm) in weights.into_iter().zip([0.25, 0.70]) {
+            assert!((width * mm_per_unit - expected_mm).abs() < 1e-5, "{space:?}: expected {expected_mm} mm, got SVG width {width}");
+        }
+    }
+
+    #[test]
+    fn svg_plot_honors_model_lineweights() {
+        // At 1:2, one metric drawing unit is half a millimetre on paper.
+        assert_svg_lineweights(&Space::Model, 0.5);
+    }
+
+    #[test]
+    fn svg_plot_preserves_tiny_scaled_lineweights() {
+        // Exercise both fixed-decimal and exponent formatting.
+        for scale in [1e6, 1e10] {
+            let widths = svg_stroke_widths(&Space::Model, true, scale);
+            assert_eq!(widths.len(), 2, "both ordinary lines must be written");
+            for (width, expected_mm) in widths.into_iter().zip([0.25, 0.70]) {
+                assert!((width * scale - expected_mm).abs() < 1e-5, "scale {scale}: expected {expected_mm} mm, got SVG width {width}");
+            }
+        }
+    }
+
+    #[test]
+    fn svg_plot_honors_layout_lineweights() {
+        // Layout marks are already in paper units (millimetres here).
+        assert_svg_lineweights(&Space::Paper("Layout1".into()), 1.0);
+    }
+
+    #[test]
+    fn svg_plot_zero_lineweight_stays_thinner_on_a0() {
+        let mut d = Drawing::new_metric();
+        let space = Space::Paper("Layout1".into());
+        for (y, weight) in [(20.0, 0), (40.0, 25)] {
+            let common = Common { lineweight: cadcraft_doc::Lineweight::Mm100(weight), ..Default::default() };
+            let line = Line { a: Vec3::new(20.0, y, 0.0), b: Vec3::new(120.0, y, 0.0) };
+            d.add(&space, common, EntityKind::Line(line)).unwrap();
+        }
+        let widths = svg_polyline_widths(&d, &space, &json!({"output": "svg", "paper": "A0", "lineweights": true}));
+        assert_eq!(widths.len(), 2);
+        assert!((widths[1] - 0.25).abs() < 1e-5, "the weighted line must be 0.25 mm: {widths:?}");
+        assert!(widths[0] > 0.0 && widths[0] < widths[1], "zero lineweight must be visible and thinner: {widths:?}");
+    }
+
+    #[test]
+    fn svg_plot_disabled_lineweights_keep_table_borders_at_the_hairline() {
+        use cadcraft_doc::{CellStyle, Lineweight, Table, TableCell, TableStyle};
+        let mut d = Drawing::new_metric();
+        let space = Space::Paper("Layout1".into());
+        let mut cell = CellStyle::default();
+        for border in cell.borders.as_array_mut() {
+            border.lineweight = Lineweight::Mm100(70);
+        }
+        let mut style = TableStyle { name: "Wide borders".into(), ..TableStyle::metric() };
+        style.set_cell_style(cell);
+        let table = Table {
+            insert: Vec3::new(20.0, 40.0, 0.0),
+            col_widths: vec![40.0],
+            row_heights: vec![10.0],
+            cells: vec![vec![TableCell::default()]],
+            style: style.name.clone(),
+            ..Default::default()
+        };
+        d.table_styles.push(style);
+        let line = Line { a: Vec3::new(20.0, 10.0, 0.0), b: Vec3::new(60.0, 10.0, 0.0) };
+        d.add(&space, Common::default(), EntityKind::Line(line)).unwrap();
+        let off = json!({"output": "svg", "lineweights": false});
+        let hairline = svg_polyline_widths(&d, &space, &off)[0];
+        d.add(&space, Common::default(), EntityKind::Table(table)).unwrap();
+        let on_widths = svg_polyline_widths(&d, &space, &json!({"output": "svg", "lineweights": true}));
+        assert!(on_widths.iter().any(|w| (w - 0.70).abs() < 1e-5), "fixture must plot the weighted border: {on_widths:?}");
+        let off_widths = svg_polyline_widths(&d, &space, &off);
+        assert!(off_widths.len() > 1 && hairline > 0.0);
+        assert!(off_widths.iter().all(|&w| w == hairline), "all strokes must use the same hairline: {off_widths:?}");
     }
 
     #[test]

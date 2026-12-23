@@ -601,22 +601,62 @@ pub fn point_on_defpoints(e: &Entity) -> bool {
 /// as when drawing. Dimensional constraints of dynamic blocks (layer `*ADSK_CONSTRAINTS`) and the
 /// entities a visibility state hides are invisible this way, and they sit far from the block's
 /// geometry in real drawings. Layer "0" takes the insert's layer, which the caller has checked.
-/// `off_counts`: a layer turned off counts too, as in the drawing's extents ([`extent_bounds`]).
+/// `count.off_counts`: a layer turned off counts too, as in the drawing's extents ([`extent_bounds`]).
 /// `frozen`: the layers frozen in the layout viewport measured through ([`ViewportBounds`]); a
 /// point on the layer Defpoints counts whatever that viewport freezes ([`point_on_defpoints`]).
-fn in_block_visible(d: &Drawing, e: &Entity, off_counts: bool, frozen: &[String]) -> bool {
+/// A block reference on a layer that is off counts, as it still draws what its block has on
+/// layers of their own; a frozen one doesn't. What it has on layer "0" takes its layer and stays
+/// hidden ([`Counting::zero_hidden`]).
+fn in_block_visible(d: &Drawing, e: &Entity, count: Counting, frozen: &[String]) -> bool {
     let frozen: &[String] = if point_on_defpoints(e) { &[] } else { frozen };
+    // A reference is walked whatever hides its layer 0 here: on layer "0" it takes the layer that
+    // hides it, but what it has on layers of their own still draws.
+    let count = if matches!(e.kind, EntityKind::Insert(_)) { Counting { off_counts: true, zero_hidden: false } } else { count };
     // Attribute definitions are not drawn in an insert (its attribs are, see below), except
     // constant ones, which the insert's bounds add on their own.
-    !matches!(e.kind, EntityKind::AttDef(_)) && e.common.visible && layer_counts(d, &e.common.layer, off_counts, frozen)
+    !matches!(e.kind, EntityKind::AttDef(_)) && e.common.visible && layer_counts(d, &e.common.layer, count, frozen)
+}
+
+/// Which layers count in a measure.
+#[derive(Clone, Copy)]
+struct Counting {
+    /// A layer turned off counts too, as in the drawing's extents ([`extent_bounds`]).
+    off_counts: bool,
+    /// Layer "0" does not count: the objects of a block reference on it take the layer of the
+    /// reference, which is off and hides them (the renderer still draws the reference's objects
+    /// on layers of their own). Never set when `off_counts` is.
+    zero_hidden: bool,
+}
+
+impl Counting {
+    /// What counts at the top level: the layer of the entity measured is the caller's to check,
+    /// so layer "0" counts.
+    fn top(off_counts: bool) -> Counting {
+        Counting { off_counts, zero_hidden: false }
+    }
+
+    /// What counts inside block reference `e`, in a measure that counts `self` where `e` is: the
+    /// layer "0" of its objects is `e`'s layer, hidden when that is turned off and the measure
+    /// leaves such layers out; on layer "0" itself `e` takes the hidden state of where it is.
+    fn inside(self, d: &Drawing, e: &Entity) -> Counting {
+        if self.off_counts {
+            return self;
+        }
+        let zero_hidden = if e.common.layer == "0" { self.zero_hidden } else { d.layer(&e.common.layer).is_some_and(|l| !l.on) };
+        Counting { zero_hidden, ..self }
+    }
 }
 
 /// Whether what lies on `layer` inside an insert counts: layer "0" takes the insert's layer, which
-/// the caller has checked; a frozen layer never counts, one turned off only with `off_counts`.
-/// Nor does one of the layers in `frozen`, those frozen in the layout viewport measured through,
-/// which does not draw them (the names compared as the renderer compares them).
-fn layer_counts(d: &Drawing, layer: &str, off_counts: bool, frozen: &[String]) -> bool {
-    layer == "0" || (d.layer(layer).is_none_or(|l| !l.frozen && (l.on || off_counts)) && !frozen_in(frozen, layer))
+/// the caller has checked, so it counts unless `count` says the insert's layer hides it
+/// ([`Counting::zero_hidden`]); a frozen layer never counts, one turned off only with
+/// `off_counts`. Nor does one of the layers in `frozen`, those frozen in the layout viewport
+/// measured through, which does not draw them (the names compared as the renderer compares them).
+fn layer_counts(d: &Drawing, layer: &str, count: Counting, frozen: &[String]) -> bool {
+    if layer == "0" {
+        return !count.zero_hidden;
+    }
+    d.layer(layer).is_none_or(|l| !l.frozen && (l.on || count.off_counts)) && !frozen_in(frozen, layer)
 }
 
 /// Whether `layer` is one of the layers in `frozen`, those frozen in a layout viewport (the names
@@ -656,20 +696,24 @@ impl Contents<'_> {
     }
 }
 
+/// The [`Contents`] measured so far, by block name, depth and whether layer "0" is hidden in them
+/// ([`Counting::zero_hidden`]).
+type Blocks<'a> = HashMap<(&'a str, usize, bool), Contents<'a>>;
+
 /// [`Contents`] of `blk` referenced at `depth`, measured once and kept in `blocks`: the parts that
 /// count there ([`in_block_visible`], and a constant value by its layer as [`layer_counts`] says),
 /// so those on a layer in `frozen` are left out ([`bounds_in`] says what the maps hold and why the
-/// depth is part of the key).
+/// depth and whether layer "0" is hidden are part of the key).
 fn contents<'a, 'm>(
     d: &'a Drawing,
     blk: &'a crate::Block,
     depth: usize,
-    blocks: &'m mut HashMap<(&'a str, usize), Contents<'a>>,
-    in_drawing: &mut HashMap<(&'a str, usize), Contents<'a>>,
+    blocks: &'m mut Blocks<'a>,
+    in_drawing: &mut Blocks<'a>,
     scope: Scope<'_>,
     frozen: &[String],
 ) -> Option<&'m Contents<'a>> {
-    let key = (blk.name.as_str(), depth);
+    let key = (blk.name.as_str(), depth, scope.count.zero_hidden);
     if !blocks.contains_key(&key) {
         let mut c = Contents { geometry: Bounds2::EMPTY, constants: Vec::new(), defs: blk.attdefs_by_tag() };
         // ATTMODE, as the renderer applies it to a constant value: 0 shows none, 1 the visible
@@ -682,12 +726,12 @@ fn contents<'a, 'm>(
                         && attmode != 0
                         && (!a.invisible || attmode == 2)
                         && be.common.visible
-                        && layer_counts(d, &be.common.layer, scope.off_counts, frozen) =>
+                        && layer_counts(d, &be.common.layer, scope.count, frozen) =>
                 {
                     let field = scope.tab.and_then(|tab| Some((d.foreign.text_field(be.handle)?, tab)));
                     c.constants.push((a.tag.as_str(), constant_box(d, a, be.common.matches_layout_orientation(), field)));
                 }
-                _ if in_block_visible(d, be, scope.off_counts, frozen) => {
+                _ if in_block_visible(d, be, scope.count, frozen) => {
                     c.geometry = c.geometry.union(&bounds_in(d, be, depth + 1, blocks, in_drawing, scope, frozen));
                 }
                 _ => {}
@@ -706,7 +750,7 @@ fn drawing_contents<'a, 'm>(
     blk: &'a crate::Block,
     depth: usize,
     scope: Scope<'_>,
-    in_drawing: &'m mut HashMap<(&'a str, usize), Contents<'a>>,
+    in_drawing: &'m mut Blocks<'a>,
 ) -> Option<&'m Contents<'a>> {
     // With no layer left out, the measure never asks for the drawing's boxes itself.
     contents(d, blk, depth, in_drawing, &mut HashMap::new(), scope, &[])
@@ -792,34 +836,34 @@ fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
 /// field cached). The block bounds a measure keeps belong to one scope.
 #[derive(Clone, Copy)]
 struct Scope<'t> {
-    off_counts: bool,
+    count: Counting,
     tab: Option<&'t str>,
 }
 
 /// The box of what `e` draws (block contents on layers turned off left out).
 pub fn entity_bounds(d: &Drawing, e: &Entity, depth: usize) -> Bounds2 {
-    bounds_of(d, e, depth, Scope { off_counts: false, tab: None }, &[], &mut HashMap::new(), &mut HashMap::new())
+    bounds_of(d, e, depth, Scope { count: Counting::top(false), tab: None }, &[], &mut HashMap::new(), &mut HashMap::new())
 }
 
 /// The box `e` takes in the drawing's extents: as [`entity_bounds`], but block contents on a layer
 /// turned off count, as AutoCAD 2024's ZOOM Extents counts them (a frozen layer's do not).
 pub fn extent_bounds(d: &Drawing, e: &Entity) -> Bounds2 {
-    bounds_of(d, e, 0, Scope { off_counts: true, tab: None }, &[], &mut HashMap::new(), &mut HashMap::new())
+    bounds_of(d, e, 0, Scope { count: Counting::top(true), tab: None }, &[], &mut HashMap::new(), &mut HashMap::new())
 }
 
 /// The bounds of block contents measured so far, kept across the entities of one unchanged
 /// drawing. Measuring many entities with [`entity_bounds_cached`] or [`extent_bounds_cached`]
-/// and one cache measures each block definition once per depth for all of them; a fresh cache per
+/// and one cache measures each block definition once per depth (and per hidden state of its layer "0") for all of them; a fresh cache per
 /// entity would measure a block again for every reference to it, R references to a block of B
 /// entities costing R x B (CWE-407). Use a cache only while the drawing it measured is unchanged.
 /// A cache made with [`BlockBoundsCache::on_tab`] measures the texts with CTAB fields as they
 /// read on that tab, which the bounds it keeps are of.
 #[derive(Default)]
 pub struct BlockBoundsCache<'a> {
-    /// By block name and depth, block contents on layers turned off left out ([`entity_bounds`]).
-    drawn: HashMap<(&'a str, usize), Contents<'a>>,
+    /// By block name, depth and hidden layer "0", block contents on layers turned off left out ([`entity_bounds`]).
+    drawn: Blocks<'a>,
     /// The same with those contents counted ([`extent_bounds`]).
-    extents: HashMap<(&'a str, usize), Contents<'a>>,
+    extents: Blocks<'a>,
     /// The tab the texts are measured on.
     tab: Option<String>,
 }
@@ -834,13 +878,13 @@ impl BlockBoundsCache<'_> {
 
 /// [`entity_bounds`] reusing the block bounds `cache` holds from earlier calls on drawing `d`.
 pub fn entity_bounds_cached<'a>(d: &'a Drawing, e: &Entity, depth: usize, cache: &mut BlockBoundsCache<'a>) -> Bounds2 {
-    let scope = Scope { off_counts: false, tab: cache.tab.as_deref() };
+    let scope = Scope { count: Counting::top(false), tab: cache.tab.as_deref() };
     bounds_of(d, e, depth, scope, &[], &mut cache.drawn, &mut HashMap::new())
 }
 
 /// [`extent_bounds`] reusing the block bounds `cache` holds from earlier calls on drawing `d`.
 pub fn extent_bounds_cached<'a>(d: &'a Drawing, e: &Entity, cache: &mut BlockBoundsCache<'a>) -> Bounds2 {
-    let scope = Scope { off_counts: true, tab: cache.tab.as_deref() };
+    let scope = Scope { count: Counting::top(true), tab: cache.tab.as_deref() };
     bounds_of(d, e, 0, scope, &[], &mut cache.extents, &mut HashMap::new())
 }
 
@@ -855,11 +899,11 @@ pub fn extent_bounds_cached<'a>(d: &'a Drawing, e: &Entity, cache: &mut BlockBou
 pub struct ViewportBounds<'a> {
     /// The layers frozen in the viewport.
     frozen: &'a [String],
-    /// By block name and depth, the box of the block contents the viewport draws.
-    blocks: HashMap<(&'a str, usize), Contents<'a>>,
+    /// By block name, depth and hidden layer "0", the box of the block contents the viewport draws.
+    blocks: Blocks<'a>,
     /// The same with no layer of the viewport left out: the box the drawing gives the contents,
     /// which a clipped reference keeps.
-    in_drawing: HashMap<(&'a str, usize), Contents<'a>>,
+    in_drawing: Blocks<'a>,
     /// The tab the texts are measured on ([`BlockBoundsCache::on_tab`]).
     tab: Option<String>,
 }
@@ -905,7 +949,7 @@ impl<'a> ViewportBounds<'a> {
     /// The box of what the viewport draws of `e`. Like [`entity_bounds`] it does not look at the
     /// layer `e` itself is on: whether the viewport draws `e` at all is the caller's to check.
     pub fn entity_bounds(&mut self, d: &'a Drawing, e: &Entity) -> Bounds2 {
-        let scope = Scope { off_counts: false, tab: self.tab.as_deref() };
+        let scope = Scope { count: Counting::top(false), tab: self.tab.as_deref() };
         bounds_of(d, e, 0, scope, self.frozen, &mut self.blocks, &mut self.in_drawing)
     }
 }
@@ -918,8 +962,8 @@ fn bounds_of<'a>(
     depth: usize,
     scope: Scope<'_>,
     frozen: &[String],
-    blocks: &mut HashMap<(&'a str, usize), Contents<'a>>,
-    in_drawing: &mut HashMap<(&'a str, usize), Contents<'a>>,
+    blocks: &mut Blocks<'a>,
+    in_drawing: &mut Blocks<'a>,
 ) -> Bounds2 {
     // A top-level annotative object measures as it draws at the current annotation scale.
     if depth == 0 {
@@ -943,8 +987,8 @@ fn unknown_bounds<'a>(
     d: &'a Drawing,
     u: &crate::Unknown,
     depth: usize,
-    blocks: &mut HashMap<(&'a str, usize), Contents<'a>>,
-    in_drawing: &mut HashMap<(&'a str, usize), Contents<'a>>,
+    blocks: &mut Blocks<'a>,
+    in_drawing: &mut Blocks<'a>,
     scope: Scope<'_>,
     frozen: &[String],
 ) -> Bounds2 {
@@ -962,16 +1006,18 @@ fn unknown_bounds<'a>(
     }
     u.graphics
         .iter()
-        .filter(|g| in_block_visible(d, g, scope.off_counts, frozen))
+        .filter(|g| in_block_visible(d, g, scope.count, frozen))
         .fold(Bounds2::EMPTY, |b, g| b.union(&bounds_in(d, g, depth + 1, blocks, in_drawing, scope, frozen)))
 }
 
 /// [`entity_bounds`] with the bounds of block contents (in block coordinates) already computed,
-/// by block name and depth: every further reference to a block at that depth reuses them instead of
+/// by block name and depth: every further reference to a block at that depth (and hidden state) reuses them instead of
 /// expanding the block again, so nested or self-referencing blocks cost at most one pass over each
 /// definition per depth instead of one per reference (which grows exponentially with the nesting
 /// depth). The depth is part of the key because [`MAX_BLOCK_DEPTH`] cuts a deep visit short: its
-/// bounds must not stand in for a shallower reference to the same block (#706). The bounds in
+/// bounds must not stand in for a shallower reference to the same block (#706); so is whether layer
+/// "0" is hidden ([`Counting::zero_hidden`]), as a reference on a layer that is off measures its
+/// block without what is on layer "0", which another reference to the block counts. The bounds in
 /// `blocks` depend on `off_counts` and on `frozen` (see [`layer_counts`]), so one map goes with
 /// one value of each. `in_drawing` is the map that goes with the same `off_counts` and no frozen
 /// layer: a measure through a viewport takes from it the box the drawing gives the block of a
@@ -980,8 +1026,8 @@ fn bounds_in<'a>(
     d: &'a Drawing,
     e: &Entity,
     depth: usize,
-    blocks: &mut HashMap<(&'a str, usize), Contents<'a>>,
-    in_drawing: &mut HashMap<(&'a str, usize), Contents<'a>>,
+    blocks: &mut Blocks<'a>,
+    in_drawing: &mut Blocks<'a>,
     scope: Scope<'_>,
     frozen: &[String],
 ) -> Bounds2 {
@@ -1017,9 +1063,11 @@ fn bounds_in<'a>(
             // insertion point. Attributes below still count.
             let mut b = Bounds2::EMPTY;
             let mut defs = None;
+            // What the reference's layer hides of its block's layer "0".
+            let inside = Scope { count: scope.count.inside(d, e), ..scope };
             if let Some(blk) = d.block(&ins.block) {
                 let m = ins.transform(blk.base.xy());
-                let c = contents(d, blk, depth, blocks, in_drawing, scope, frozen);
+                let c = contents(d, blk, depth, blocks, in_drawing, inside, frozen);
                 defs = c.map(|c| &c.defs);
                 let mut inner = c.map_or(Bounds2::EMPTY, |c| c.in_reference(ins));
                 // XCLIP: the reference app selects a clipped reference by its boundary whatever a
@@ -1029,7 +1077,7 @@ fn bounds_in<'a>(
                     && let Some(c) = ins.clip.as_ref().filter(|c| c.active())
                     && (c.inverted || inner.is_empty())
                 {
-                    inner = drawing_contents(d, blk, depth, scope, in_drawing).map_or(Bounds2::EMPTY, |c| c.in_reference(ins));
+                    inner = drawing_contents(d, blk, depth, inside, in_drawing).map_or(Bounds2::EMPTY, |c| c.in_reference(ins));
                 }
                 b = if inner.is_empty() { Bounds2::EMPTY } else { Bounds2::from_points(inner.corners().map(|c| m.apply(c))) };
                 // XCLIP: the reference app takes the boundary's box, also where it reaches past the
@@ -1056,7 +1104,10 @@ fn bounds_in<'a>(
                 let n = nth.entry(a.tag.trim().to_ascii_uppercase()).or_insert(0);
                 let index = *n;
                 *n += 1;
-                if !a.invisible && layer_counts(d, attrib_layer(defs, a), scope.off_counts, frozen) {
+                // An attribute set on layer "0" itself is on layer 0 where its reference is, not on
+                // the reference's layer (as the renderer draws it).
+                let at = if a.props.layer.is_some() { scope.count } else { inside.count };
+                if !a.invisible && layer_counts(d, attrib_layer(defs, a), at, frozen) {
                     // A CTAB field (a title block's sheet name) takes the room of what it shows.
                     let field = scope.tab.and_then(|tab| Some((d.foreign.attrib_field(e.handle, &a.tag, index)?, tab)));
                     b = b.union(&match a.multiline_text() {
@@ -1101,7 +1152,9 @@ fn bounds_in<'a>(
                 // Reuse the shared block-bounds cache (as the Insert branch does) so a dimension
                 // block with branching or self-referencing children costs one pass per definition
                 // per depth, not one per reference (which grows exponentially) (CWE-400).
-                let inner = contents(d, blk, depth, blocks, in_drawing, scope, frozen).map_or(Bounds2::EMPTY, |c| c.geometry);
+                // Its layer 0 is the dimension's own layer, as the renderer draws it.
+                let inside = Scope { count: scope.count.inside(d, e), ..scope };
+                let inner = contents(d, blk, depth, blocks, in_drawing, inside, frozen).map_or(Bounds2::EMPTY, |c| c.geometry);
                 // The block draws translated by the insertion point (group 12), so its bounds
                 // move with it (#2634); the cache above keeps the block's own bounds.
                 let off = dm.insertion_point.xy();
@@ -1140,7 +1193,9 @@ fn bounds_in<'a>(
         EntityKind::LwPolyline(p) => lwpolyline_bounds(p),
         // A proxy measures as its proxy graphics draw. An OLE object's content is not drawn, but its
         // frame is, so the frame counts (#2422).
-        EntityKind::Unknown(u) if !u.graphics.is_empty() || u.is_ole_frame() => unknown_bounds(d, u, depth, blocks, in_drawing, scope, frozen),
+        EntityKind::Unknown(u) if !u.graphics.is_empty() || u.is_ole_frame() => {
+            unknown_bounds(d, u, depth, blocks, in_drawing, Scope { count: scope.count.inside(d, e), ..scope }, frozen)
+        }
         kind => {
             let mut b = Bounds2::EMPTY;
             for p in kind.prims() {

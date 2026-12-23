@@ -1076,7 +1076,9 @@ pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) ->
         return None;
     }
     let ra = st.doc.refedit.as_ref().filter(|ra| ra.insert == rb.insert)?;
-    let owned: HashSet<Handle> = rb.items.iter().map(|i| i.copy).chain(rb.ghosts.iter().map(|g| g.0)).chain([rb.insert]).collect();
+    // The working set as it was when the command began and as it is now: an object REFSET added while
+    // a typed command was waiting is the working set's, and the command may change it.
+    let owned: HashSet<Handle> = rb.items.iter().chain(&ra.items).map(|i| i.copy).chain(rb.ghosts.iter().map(|g| g.0)).chain([rb.insert]).collect();
     let stores = |d: &Drawing| std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).cloned().collect::<Vec<_>>();
     let touched = stores(before)
         .iter()
