@@ -887,9 +887,6 @@ fn reference_text_outlines<'a>(
             }
         }
     }
-    if !attribute_copies(ins, &attributes, to, work) {
-        return;
-    }
     if !nested_refs.is_empty() {
         for copy in ins.copy_transforms(blk.base.xy()) {
             let m = to.then_before(copy);
@@ -902,25 +899,26 @@ fn reference_text_outlines<'a>(
             }
         }
     }
+    // Last, so the attributes of a large array take no work from the block's own content.
+    attribute_copies(ins, &attributes, to, work);
 }
 
 /// The attribute boxes at the further copies of an array, which show the attributes too, also
-/// when the block is missing. `false` when the work ran out.
-fn attribute_copies(ins: &cadcraft_doc::Insert, boxes: &[Vec<Vec2>], to: cadcraft_geom::Mat3, work: &mut BlockTextWork) -> bool {
+/// when the block is missing.
+fn attribute_copies(ins: &cadcraft_doc::Insert, boxes: &[Vec<Vec2>], to: cadcraft_geom::Mat3, work: &mut BlockTextWork) {
     if boxes.is_empty() {
-        return true;
+        return;
     }
     let (rows, cols) = ins.array_size();
     for (row, col) in (0..rows).flat_map(|r| (0..cols).map(move |c| (r, c))).skip(1) {
         let off = ins.copy_offset(row, col);
         for o in boxes {
             if !work.take() {
-                return false;
+                return;
             }
             work.out.push(o.iter().map(|q| to.apply(*q + off)).collect());
         }
     }
-    true
 }
 
 /// The turned box around an attribute's (or attribute definition's) text, multiline or not.
