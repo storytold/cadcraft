@@ -318,6 +318,12 @@ fn leaving_edits_asks_first() {
     assert_eq!(style(&h, "Standard").oblique, 0.0, "the edits were dropped");
     // Now Notes is chosen: an edit, then Close, then Yes saves it.
     check(&mut h, "Backwards");
+    // Cmd+W asks too, whatever it finds open.
+    let ctx = h.ctx.clone();
+    menus::activate_native(h.state_mut(), &ctx, "close");
+    h.run_steps(3);
+    click(&mut h, "Cancel");
+    assert!(enabled(&h, "Apply"), "still editing Notes");
     click(&mut h, "Close");
     click(&mut h, "Yes");
     assert!(style(&h, "Notes").backwards);

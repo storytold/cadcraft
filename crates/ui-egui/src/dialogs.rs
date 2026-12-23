@@ -26,8 +26,9 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     crate::attentry::show(app, ctx);
     crate::line_editor::show(app, ctx);
     crate::quick::quick_properties(app, ctx);
+    let close = std::mem::take(&mut app.close_dialog);
     let Some(d) = app.ui.dialog.clone() else { return };
-    let mut open = true;
+    let mut open = !close;
     match d.as_str() {
         "spacemouse" => crate::spacemouse::dialog(app, ctx, &mut open),
         "language" => language(app, ctx, &mut open),
