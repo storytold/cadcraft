@@ -4,9 +4,11 @@
 //! cached value (the tab the file was saved on) cannot say for a title block drawn on many sheets.
 //! Everything else keeps showing its cached text.
 
-use crate::foreign::{Foreign, ForeignObject};
 use std::collections::HashSet;
 
+use craft_dxf::mtext_tokens::{StackMode, Token, Tokens};
+
+use crate::foreign::{Foreign, ForeignExtra, ForeignKey, ForeignObject};
 use crate::{Handle, RawTag};
 
 /// The longest field code read (a field's code is one string of a few hundred characters).
@@ -15,6 +17,19 @@ pub const MAX_CODE: usize = 64 * 1024;
 const MAX_GONE: usize = 4 * MAX_CHILDREN;
 /// The most child fields of one field read.
 const MAX_CHILDREN: usize = 64;
+/// The most places in an MTEXT's contents tried for the one that displays the cached text.
+const MAX_PLACES: usize = 8;
+
+/// What links an extension dictionary that holds a field.
+enum Owner {
+    Entity(Handle),
+    Record(ForeignKey),
+}
+
+/// The key of the kept record of an attribute ([`Foreign::attrib_field`]).
+pub fn attrib_key(insert: Handle, tag: &str, nth: usize) -> ForeignKey {
+    ("ATTRIB".to_string(), format!("{}/{}/{nth}", insert.hex(), tag.trim().to_ascii_uppercase()))
+}
 
 /// A text's field as the file stored it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +65,9 @@ impl Foreign {
     /// when nothing else is left in it. Used when the text was edited, as a field does in the
     /// reference app.
     ///
+    /// When anything else links the same extension dictionary, only this text is unlinked from
+    /// it: the dictionary and its field stay, unchanged, for the other.
+    ///
     /// The text is always detached: its `ACAD_FIELD` entry (the key and its handle; any other
     /// group a file puts between them belongs to the dictionary and stays) goes, and the
     /// extension dictionary with it when nothing else is left in it. Removing the field objects
@@ -59,7 +77,45 @@ impl Foreign {
     /// owner counts as owning it). Otherwise they stay in the drawing, unreferenced and
     /// harmless, and none is removed in part.
     pub fn drop_text_field(&mut self, entity: Handle) {
-        let Some(xdict) = self.entities.get(&entity).and_then(|e| e.xdict) else { return };
+        self.drop_field(&Owner::Entity(entity));
+    }
+
+    /// [`Self::drop_text_field`] for the attribute [`Self::attrib_field`] names.
+    pub fn drop_attrib_field(&mut self, insert: Handle, tag: &str, nth: usize) {
+        self.drop_field(&Owner::Record(attrib_key(insert, tag, nth)));
+    }
+
+    fn extra(&self, owner: &Owner) -> Option<&ForeignExtra> {
+        match owner {
+            Owner::Entity(h) => self.entities.get(h),
+            Owner::Record(k) => self.records.get(k),
+        }
+    }
+
+    /// Unlinks `owner` from its extension dictionary, and forgets it when nothing is left.
+    fn unlink_dictionary(&mut self, owner: &Owner) {
+        match owner {
+            Owner::Entity(h) => {
+                if let Some(x) = self.entities.get_mut(h) {
+                    x.xdict = None;
+                    if x.is_empty() {
+                        self.entities.remove(h);
+                    }
+                }
+            }
+            Owner::Record(k) => {
+                if let Some(x) = self.records.get_mut(k) {
+                    x.xdict = None;
+                    if x.is_empty() {
+                        self.records.remove(k);
+                    }
+                }
+            }
+        }
+    }
+
+    fn drop_field(&mut self, owner: &Owner) {
+        let Some(xdict) = self.extra(owner).and_then(|e| e.xdict) else { return };
         let Some(at) = self.object_index.position(&self.objects, xdict) else { return };
         let Some((at_key, at_handle, fields)) = self.objects.get(at).and_then(|o| acad_entry(&o.tags, "ACAD_FIELD")) else { return };
         let hard = |code: Option<i32>| code == Some(360);
@@ -67,6 +123,11 @@ impl Foreign {
         // Nothing is touched unless the entry names a field dictionary: a file's groups can
         // make another link pass for the entry's.
         if self.field_dictionary_text(fields).is_none() {
+            return;
+        }
+        let links = self.entities.values().chain(self.records.values()).filter(|x| x.xdict == Some(xdict)).take(2).count();
+        if links > 1 {
+            self.unlink_dictionary(owner);
             return;
         }
         let mut gone = self.field_objects_under(fields, xdict, hard(root_code)).unwrap_or_default();
@@ -82,12 +143,7 @@ impl Foreign {
         }
         if empty {
             gone.insert(xdict);
-            if let Some(x) = self.entities.get_mut(&entity) {
-                x.xdict = None;
-            }
-            if self.entities.get(&entity).is_some_and(|x| x.is_empty()) {
-                self.entities.remove(&entity);
-            }
+            self.unlink_dictionary(owner);
         }
         self.objects.retain(|o| !gone.contains(&o.handle));
         // The field list of the drawing names fields too: drop the entries that are gone and
@@ -150,8 +206,10 @@ impl Foreign {
     /// reference's attributes with that tag (the attribute's own handle is new on every save, so
     /// the file's attributes are kept by this identity).
     pub fn attrib_field(&self, insert: Handle, tag: &str, nth: usize) -> Option<TextField> {
-        let key = format!("{}/{}/{nth}", insert.hex(), tag.trim().to_ascii_uppercase());
-        self.field_in(self.records.get(&("ATTRIB".to_string(), key))?.xdict?)
+        let key = attrib_key(insert, tag, nth);
+        let mut field = self.field_in(self.records.get(&key)?.xdict?)?;
+        field.loaded = self.attrib_values.get(&key).cloned();
+        Some(field)
     }
 
     /// The `FIELD` object the extension dictionary `xdict` holds for the text
@@ -192,7 +250,7 @@ impl Foreign {
 
     fn field_in(&self, xdict: Handle) -> Option<TextField> {
         let field = self.top_field(xdict)?;
-        let code = code_of(field);
+        let code = code_of(field)?;
         // What the text showed when it was saved: the field's own cached text, which a compound
         // field leaves empty (its children hold theirs), else its code with each child's text.
         let own = field.tags.iter().find(|t| t.code == 301).map(|t| t.value.as_str()).unwrap_or_default();
@@ -213,7 +271,7 @@ impl Foreign {
             .take(MAX_CHILDREN)
             .map(|h| {
                 let o = self.object(h).filter(|o| o.kind.eq_ignore_ascii_case("FIELD"))?;
-                let inner = code_of(o);
+                let inner = code_of(o)?;
                 let shown = o.tags.iter().find(|t| t.code == 301).map(|t| t.value.as_str()).unwrap_or_default();
                 (!inner.is_empty() && !inner.contains("%<")).then_some((inner, shown))
             })
@@ -296,15 +354,40 @@ fn owner_of(o: &ForeignObject) -> Option<Handle> {
     None
 }
 
-/// A field object's code: its groups 2 and 3 before the child count (90), at most [`MAX_CODE`].
-fn code_of(field: &ForeignObject) -> String {
+/// A field object's code: its groups 2 and 3 before the child count (90); `None` when they come
+/// to more than [`MAX_CODE`] (a cut code could read as another).
+fn code_of(field: &ForeignObject) -> Option<String> {
     let mut code = String::new();
-    for t in field.tags.iter().take_while(|t| t.code != 90) {
-        if matches!(t.code, 2 | 3) && code.len() < MAX_CODE {
-            code.push_str(&t.value);
+    for t in field.tags.iter().take_while(|t| t.code != 90).filter(|t| matches!(t.code, 2 | 3)) {
+        if t.value.len() > MAX_CODE.saturating_sub(code.len()) {
+            return None;
+        }
+        code.push_str(&t.value);
+    }
+    Some(code)
+}
+
+/// What MTEXT contents display, formatting codes left out: enough to tell whether the contents
+/// still say what a field cached.
+fn displayed(contents: &str) -> String {
+    let contents = craft_dxf::mtext::unescape_codes(contents);
+    let mut out = String::new();
+    for token in Tokens::new(&contents, StackMode::Plain) {
+        match token {
+            Token::Control('P' | 'N') => out.push('\n'),
+            Token::Control('~') => out.push(' '),
+            Token::Control(c @ ('\\' | '{' | '}')) => out.push(c),
+            Token::Stack(raw) => out.push_str(raw),
+            Token::Unknown(c) => {
+                out.push('\\');
+                out.push(c);
+            }
+            Token::Char('\r') => {}
+            Token::Char(c) => out.push(c),
+            _ => {}
         }
     }
-    code
+    out
 }
 
 /// `template` with each index mark `%<\_FldIdx N>%` replaced by `pick(N)` (a mark `pick` has no
@@ -379,10 +462,19 @@ impl TextField {
     }
 
     /// `contents` (an MTEXT's, with its formatting codes) with the cached text replaced by the
-    /// text on `tab`; `None` when nothing is to change.
+    /// text on `tab`; `None` when nothing is to change, or when what the contents display is no
+    /// longer the cached text (they were edited).
     pub fn in_contents(&self, contents: &str, tab: &str) -> Option<String> {
         let shown = self.text_on(tab)?;
-        (!self.cached.is_empty() && self.cached != shown && contents.contains(&self.cached)).then(|| contents.replacen(&self.cached, &shown, 1))
+        if self.cached.is_empty() || self.cached == shown || displayed(contents) != displayed(&self.cached) {
+            return None;
+        }
+        let want = displayed(&shown);
+        // The first place may be in a formatting code (a font's name): take the one that shows.
+        contents.match_indices(&self.cached).take(MAX_PLACES).find_map(|(at, found)| {
+            let out = [contents.get(..at)?, &shown, contents.get(at + found.len()..)?].concat();
+            (displayed(&out) == want).then_some(out)
+        })
     }
 }
 
@@ -397,15 +489,18 @@ fn ctab(expr: &str, tab: &str, strict: bool) -> Option<String> {
     // `%tc1`: upper case, `%tc2`: lower case, `%tc3`: first capital, `%tc4`: title case (the file
     // saved from `Model` caches `MODEL` or the like). A format that is not known shows the tab as
     // it is named.
-    let code = |n: &str| format.starts_with("\\f") && format.contains(n);
-    Some(if code("%tc1") {
+    // Each `%tc` token is read whole: `%tc10` is not `%tc1`.
+    let code = |n: &str| {
+        format.starts_with("\\f") && format.split("%tc").skip(1).any(|rest| rest.split(|c: char| !c.is_ascii_alphanumeric()).next() == Some(n))
+    };
+    Some(if code("1") {
         tab.to_uppercase()
-    } else if code("%tc2") {
+    } else if code("2") {
         tab.to_lowercase()
-    } else if code("%tc3") {
+    } else if code("3") {
         let mut chars = tab.chars();
         chars.next().map(|c| c.to_uppercase().chain(chars.flat_map(char::to_lowercase)).collect()).unwrap_or_default()
-    } else if code("%tc4") {
+    } else if code("4") {
         let mut out = String::with_capacity(tab.len());
         let mut start = true;
         for c in tab.chars() {
@@ -492,6 +587,38 @@ mod tests {
         let f = field("\\AcVar ctab \\f \"%tc1\"", "MODEL");
         assert_eq!(f.in_contents("{\\fArial|b1;MODEL}", "S1").as_deref(), Some("{\\fArial|b1;S1}"));
         assert_eq!(f.in_contents("{\\fArial|b1;other}", "S1"), None);
+    }
+
+    #[test]
+    fn an_edited_mtext_that_still_holds_the_cached_text_is_not_replaced() {
+        let f = field("\\AcVar ctab \\f \"%tc1\"", "MODEL");
+        for edited in ["MODEL-EDIT", "{\\fArial;A MODEL}", "MODEL\\Pmore"] {
+            assert_eq!(f.in_contents(edited, "S1"), None, "{edited}");
+        }
+        // A font of the same name is not the text shown.
+        assert_eq!(f.in_contents("{\\fMODEL;MODEL}", "S1").as_deref(), Some("{\\fMODEL;S1}"));
+    }
+
+    #[test]
+    fn a_case_token_is_read_whole() {
+        assert_eq!(field("\\AcVar ctab \\f \"%tc10\"", "MODEL").text_on("Sheet-01"), None);
+        assert_eq!(field("\\AcVar ctab \\f \"%tc1x\"", "MODEL").text_on("Sheet-01"), None);
+        assert_eq!(field("\\AcVar ctab \\f \"%tc1%qf1\"", "MODEL").text_on("Sheet-01").as_deref(), Some("SHEET-01"));
+    }
+
+    #[test]
+    fn a_code_longer_than_the_budget_is_rejected_not_cut() {
+        use super::{MAX_CODE, code_of};
+        use crate::foreign::ForeignObject;
+        use crate::{Handle, RawTag};
+        let object = |parts: &[usize]| ForeignObject {
+            handle: Handle(1),
+            kind: "FIELD".into(),
+            tags: parts.iter().map(|n| RawTag { code: 2, value: "x".repeat(*n) }).collect(),
+        };
+        assert_eq!(code_of(&object(&[MAX_CODE - 1, 1])).map(|c| c.len()), Some(MAX_CODE));
+        assert!(code_of(&object(&[MAX_CODE - 1, 2])).is_none());
+        assert!(code_of(&object(&[MAX_CODE + 1])).is_none());
     }
 
     #[test]

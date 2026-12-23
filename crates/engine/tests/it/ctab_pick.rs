@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::foreign::{ForeignExtra, ForeignObject};
-use cadcraft_engine::doc::{BlockBoundsCache, Common, Drawing, EntityKind, Handle, Layout, RawTag, Space, Text, entity_bounds_cached};
+use cadcraft_engine::doc::{
+    Attrib, Block, BlockBoundsCache, Common, Drawing, Entity, EntityKind, Handle, Insert, Layout, RawTag, Space, Text, entity_bounds_cached,
+};
 use cadcraft_engine::geom::{Bounds2, Vec2, Vec3};
 use cadcraft_engine::select::{self, Sight};
 use serde_json::json;
@@ -38,6 +40,12 @@ fn drawing_with_field_text(space: &Space) -> (Drawing, Handle) {
         upside_down: false,
     };
     let h = d.add(space, Common::default(), EntityKind::Text(text)).unwrap();
+    attach_field(&mut d, h);
+    (d, h)
+}
+
+/// Gives the object `h` a CTAB field that cached `MODEL`.
+fn attach_field(d: &mut Drawing, h: Handle) {
     let (dict, fields, field, child) = (d.new_handle(), d.new_handle(), d.new_handle(), d.new_handle());
     let object = |handle, kind: &str, tags| ForeignObject { handle, kind: kind.into(), tags };
     let f = Arc::make_mut(&mut d.foreign);
@@ -63,7 +71,6 @@ fn drawing_with_field_text(space: &Space) -> (Drawing, Handle) {
         vec![tag(5, &child.hex()), tag(330, &field.hex()), tag(1, "AcVar"), tag(2, CODE), tag(90, "0"), tag(97, "0"), tag(301, "MODEL")],
     ));
     f.entities.insert(h, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
-    (d, h)
 }
 
 /// The text's box as it reads on `tab`, and a point just inside the right end of the letters
@@ -160,5 +167,54 @@ fn an_empty_text_with_an_uncached_field_is_bounded_and_picked_where_it_shows_the
     let shaped = cadcraft_engine::render::place_text_entity(&d, &shown, LONG).0;
     let drawn = Bounds2::from_points(shaped.strokes.into_iter().chain(shaped.glyphs.into_iter().flatten()).flatten());
     let tail = Vec2::new(drawn.max.x - 1.0, (drawn.min.y + drawn.max.y) * 0.5);
+    assert_eq!(select::pick_in(&d, &space, Sight::default(), tail, 0.5), Some(h), "pick");
+}
+
+/// A constant attribute definition of a block is picked where the tab's name draws it.
+#[test]
+fn a_reference_is_picked_by_the_tail_of_its_constant_attribute_field() {
+    let space = Space::Paper(LONG.into());
+    let (mut d, th) = drawing_with_field_text(&space);
+    let Some(EntityKind::Text(text)) = d.entity(th).map(|e| e.kind.clone()) else { panic!("not a text") };
+    d.remove_entity(th);
+    let ah = d.new_handle();
+    let def = Attrib {
+        tag: "Sheet".into(),
+        text: Text { insert: Vec3::ZERO, ..text },
+        invisible: false,
+        constant: true,
+        prompt: String::new(),
+        props: Default::default(),
+        multiline: None,
+        modes: Default::default(),
+    };
+    let mut block = Block::new("TB");
+    block.entities.push(Entity { handle: ah, common: Common::default(), kind: EntityKind::AttDef(def) });
+    d.blocks.insert("TB".into(), Arc::new(block));
+    attach_field(&mut d, ah);
+    let insert = Insert {
+        block: "TB".into(),
+        insert: Vec3::new(0.0, 50.0, 0.0),
+        scale: Vec3::new(1.0, 1.0, 1.0),
+        rotation: 0.0,
+        attribs: Vec::new(),
+        cols: 1,
+        rows: 1,
+        col_spacing: 0.0,
+        row_spacing: 0.0,
+        clip: None,
+    };
+    let h = d.add(&space, Common::default(), EntityKind::Insert(insert)).unwrap();
+    // Where the reference draws the letters: the definition's text, moved by the insertion point.
+    let Some(EntityKind::AttDef(a)) = d.blocks["TB"].entities.iter().next().map(|e| &e.kind) else { panic!("no definition") };
+    let placed = Text { insert: Vec3::new(0.0, 50.0, 0.0), ..a.text.clone() };
+    let letters = |value: &str| {
+        let shaped = cadcraft_engine::render::place_text_entity(&d, &placed, value).0;
+        Bounds2::from_points(shaped.strokes.into_iter().chain(shaped.glyphs.into_iter().flatten()).flatten())
+    };
+    // The definition says `MODEL`; the field shows the tab, far wider.
+    let (drawn, long) = (letters("MODEL"), letters(LONG));
+    assert!(long.max.x > drawn.max.x + 20.0);
+    let tail = Vec2::new(long.max.x - 1.0, (long.min.y + long.max.y) * 0.5);
     assert_eq!(select::pick_in(&d, &space, Sight::default(), tail, 0.5), Some(h), "pick");
 }

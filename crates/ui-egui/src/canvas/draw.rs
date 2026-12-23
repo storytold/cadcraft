@@ -244,6 +244,16 @@ pub(super) fn draw_highlight_gpu(
     ));
 }
 
+/// The clipboard's objects as `doc` will draw their pasted copies: with no handle of their own,
+/// since a handle they had where they were copied from may be another object's here, whose field
+/// they would show. The definitions in blocks keep theirs: they are `doc`'s own.
+fn as_pasted<'a>(doc: &cadcraft_doc::Drawing, clipboard: &'a [cadcraft_doc::Entity]) -> std::borrow::Cow<'a, [cadcraft_doc::Entity]> {
+    if !doc.foreign.has_ctab_fields() {
+        return std::borrow::Cow::Borrowed(clipboard);
+    }
+    clipboard.iter().map(|e| cadcraft_doc::Entity { handle: cadcraft_doc::Handle(0), ..e.clone() }).collect::<Vec<_>>().into()
+}
+
 /// Draw a MOVE/COPY/ROTATE/SCALE preview the way the drawing itself is drawn: the dragged
 /// objects are tessellated and uploaded once (again only when the drawing, the selection or the
 /// zoom band changes), and each frame only the transform in the view uniform moves. Rebuilding
@@ -278,7 +288,7 @@ pub(super) fn draw_drag_gpu(
         let band_scale = 2f64.powi(band);
         let opts = cadcraft_render::Options { transparency, tab: Some(tab.to_string()), ..preview_options(band_scale) };
         let list = if drag.clipboard {
-            cadcraft_render::build_entities(doc, clipboard.0.iter(), &opts)
+            cadcraft_render::build_entities(doc, as_pasted(doc, clipboard.0).iter(), &opts)
         } else {
             cadcraft_render::build_entities(doc, drag.handles.iter().filter_map(|h| doc.entity(*h)).map(|e| e.as_ref()), &opts)
         };

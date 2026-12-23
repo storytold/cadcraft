@@ -115,6 +115,9 @@ pub struct Foreign {
     /// too), by entity handle ([`crate::field::TextField::loaded`]). Session data: not saved, and
     /// not part of [`Foreign::is_empty`].
     pub text_values: BTreeMap<Handle, String>,
+    /// [`Foreign::text_values`] for attributes, by the key of the attribute's record
+    /// ([`crate::field::attrib_key`]). Session data too.
+    pub attrib_values: BTreeMap<ForeignKey, String>,
     /// Extras of table records (`("LAYER", "WALLS")`), tables (`("TABLE", "LAYER")`) and blocks
     /// (`("BLOCK", "DOOR")`), by [`ForeignKey`].
     pub records: BTreeMap<ForeignKey, ForeignExtra>,

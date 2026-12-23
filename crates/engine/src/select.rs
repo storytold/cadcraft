@@ -991,10 +991,10 @@ fn reference_text_outlines<'a>(
             // A constant definition is drawn as text that keeps the definition's own properties,
             // so one set to match the layout's orientation is drawn upright too.
             EntityKind::AttDef(a) if upright => match a.multiline_text() {
-                Some(m) => mtext_box(d, &cadcraft_doc::MText { rotation: 0.0, ..m }),
-                None => plain_text_box(d, &cadcraft_doc::Text { rotation: 0.0, ..a.text.clone() }),
+                Some(m) => mtext_box(d, &shown_mtext(d, be.handle, &cadcraft_doc::MText { rotation: 0.0, ..m }, view.tab())),
+                None => plain_text_box(d, &shown_text(d, be.handle, &cadcraft_doc::Text { rotation: 0.0, ..a.text.clone() }, view.tab())),
             },
-            EntityKind::AttDef(a) => attribute_box(d, a),
+            EntityKind::AttDef(a) => shown_attribute_box(d, a, view.tab().and_then(|tab| Some((d.foreign.text_field(be.handle)?, tab)))),
             _ => None,
         });
         boxes.extend(o.clone());

@@ -173,6 +173,57 @@ fn dragged_objects_keep_their_transparency() {
     assert_eq!(alpha(true), 128);
 }
 
+/// A pasted object from another drawing may have the handle of a text here with a field: its
+/// preview does not show that field.
+#[test]
+fn a_clipboard_preview_does_not_take_this_drawings_field_by_handle() {
+    use cadcraft_doc::foreign::{ForeignExtra, ForeignObject};
+    let mut d = cadcraft_doc::Drawing::new_metric();
+    let text = cadcraft_doc::Text {
+        insert: cadcraft_geom::Vec3::ZERO,
+        align_pt: None,
+        height: 5.0,
+        value: "MODEL".into(),
+        rotation: 0.0,
+        width_factor: 1.0,
+        oblique: 0.0,
+        style: "Standard".into(),
+        halign: Default::default(),
+        valign: Default::default(),
+        backwards: false,
+        upside_down: false,
+    };
+    let h = d.add(&cadcraft_doc::Space::Model, Default::default(), cadcraft_doc::EntityKind::Text(text)).unwrap();
+    let clipboard = [cadcraft_doc::Entity::clone(d.entity(h).unwrap())];
+    let drag = cadcraft_engine::Drag { handles: Vec::new(), matrix: cadcraft_geom::Mat3::IDENTITY, extra: Vec::new(), clipboard: true };
+    let rect = Rect::from_min_size(Pos2::ZERO, vec2(200.0, 100.0));
+    let xf = Xf { rect, center: Vec2::new(5.0, 0.0), scale: 2.0, twist: 0.0 };
+    let painter = egui::Painter::new(egui::Context::default(), egui::LayerId::background(), rect);
+    let lines = |d: &cadcraft_doc::Drawing| {
+        let mut c = CanvasState::default();
+        draw_drag_gpu(&mut c, &painter, &xf, d, "Sheet-01", &drag, (&clipboard[..], 1), Rgb(0, 0, 0), false);
+        let mesh = c.drag_slot.lock().unwrap().take().unwrap();
+        mesh.lines.clone()
+    };
+    let plain = lines(&d);
+    let dict = d.new_handle();
+    let fields = d.new_handle();
+    let field = d.new_handle();
+    let tag = |code, value: String| cadcraft_doc::RawTag { code, value };
+    let f = std::sync::Arc::make_mut(&mut d.foreign);
+    let object = |handle, kind: &str, tags| ForeignObject { handle, kind: kind.into(), tags };
+    f.objects.push(object(dict, "DICTIONARY", vec![tag(3, "ACAD_FIELD".into()), tag(350, fields.hex())]));
+    f.objects.push(object(fields, "DICTIONARY", vec![tag(3, "TEXT".into()), tag(350, field.hex())]));
+    f.objects.push(object(
+        field,
+        "FIELD",
+        vec![tag(1, "AcVar".into()), tag(2, "\\AcVar ctab".into()), tag(90, "0".into()), tag(301, "MODEL".into())],
+    ));
+    f.entities.insert(h, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
+    assert!(d.foreign.text_field(h).is_some());
+    assert_eq!(lines(&d), plain);
+}
+
 /// Previews the session rebuilds with the current properties (the rubber band, copies of
 /// objects) stay opaque even when CLAYER is transparent: they were opaque before transparency
 /// was drawn, and CLAYER's transparency isn't the objects'.

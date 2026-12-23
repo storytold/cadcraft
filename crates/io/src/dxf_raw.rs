@@ -700,13 +700,34 @@ fn keep_text_values(f: &mut Foreign, d: &Drawing) {
         }
     }
     f.text_values.extend(values);
+    let mut values = Vec::new();
+    for_each_attrib(d, |insert, tag, nth, value| {
+        if value.len() <= cadcraft_doc::field::MAX_CODE && f.attrib_field(insert, tag, nth).is_some_and(|x| x.cached.is_empty()) {
+            values.push((cadcraft_doc::field::attrib_key(insert, tag, nth), value.to_string()));
+        }
+    });
+    f.attrib_values.extend(values);
+}
+
+/// Each attribute of each block reference: the reference, the tag, the attribute's place among
+/// the reference's attributes with that tag, and its value.
+fn for_each_attrib(d: &Drawing, mut f: impl FnMut(Handle, &str, usize, &str)) {
+    for e in all_entities(d) {
+        let EntityKind::Insert(ins) = &e.kind else { continue };
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        for a in &ins.attribs {
+            let n = seen.entry(up(a.tag.trim())).or_insert(0);
+            f(e.handle, &a.tag, *n, &a.text.value);
+            *n += 1;
+        }
+    }
 }
 
 /// The foreign data without the fields of the texts edited since load that have no cached text:
 /// such a text is written as plain text, which is what an edited field becomes. `None` when there
 /// is nothing to take out (the usual case), so nothing is copied.
 fn without_edited_fields(d: &Drawing, f: &Foreign) -> Option<Foreign> {
-    if f.text_values.is_empty() {
+    if f.text_values.is_empty() && f.attrib_values.is_empty() {
         return None;
     }
     let edited: Vec<Handle> = all_entities(d)
@@ -715,12 +736,23 @@ fn without_edited_fields(d: &Drawing, f: &Foreign) -> Option<Foreign> {
             _ => None,
         })
         .collect();
-    if edited.is_empty() {
+    let mut attribs = Vec::new();
+    if !f.attrib_values.is_empty() {
+        for_each_attrib(d, |insert, tag, nth, value| {
+            if f.attrib_values.get(&cadcraft_doc::field::attrib_key(insert, tag, nth)).is_some_and(|v| v != value) {
+                attribs.push((insert, tag.to_string(), nth));
+            }
+        });
+    }
+    if edited.is_empty() && attribs.is_empty() {
         return None;
     }
     let mut owned = f.clone();
     for h in edited {
         owned.drop_text_field(h);
+    }
+    for (insert, tag, nth) in attribs {
+        owned.drop_attrib_field(insert, &tag, nth);
     }
     Some(owned)
 }

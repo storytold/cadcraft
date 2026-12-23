@@ -804,3 +804,152 @@ fn an_entry_that_names_no_field_dictionary_removes_nothing() {
     });
     assert!(d.foreign.objects.iter().any(|o| Some(o.handle) == other), "the named dictionary went");
 }
+
+/// Two texts may link one extension dictionary: dropping the field of one leaves it, and all its
+/// objects, to the other.
+#[test]
+fn dropping_a_shared_field_only_unlinks_that_text() {
+    let mut d = Drawing::new_metric();
+    d.layouts.push(Layout::new("S1", 10));
+    let space = Space::Paper("S1".into());
+    let a = d.add(&space, Common::default(), EntityKind::Text(text("MODEL", 20.0))).unwrap();
+    let b = d.add(&space, Common::default(), EntityKind::Text(text("MODEL", 40.0))).unwrap();
+    let dict = field_objects(&mut d, a, CODE, "MODEL");
+    for h in [a, b] {
+        Arc::make_mut(&mut d.foreign).entities.insert(h, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
+    }
+    let objects = d.foreign.objects.clone();
+    Arc::make_mut(&mut d.foreign).drop_text_field(a);
+    assert!(d.foreign.text_field(a).is_none());
+    assert_eq!(d.foreign.text_field(b).map(|f| f.cached), Some("MODEL".to_string()));
+    assert_eq!(d.foreign.objects, objects);
+}
+
+/// `dxf` with the attribute's extension dictionary owned by the attribute, as a file stores it:
+/// an attribute has no handle in the drawing, so only the written file can name it.
+fn owned_by_the_attribute(dxf: &str) -> String {
+    let mut lines: Vec<&str> = dxf.lines().collect();
+    let (mut kind, mut handle, mut attribute, mut dictionary) = ("", "", None, None);
+    for i in (0..lines.len().saturating_sub(1)).step_by(2) {
+        let (code, value) = (lines[i].trim(), lines[i + 1]);
+        match code {
+            "0" => kind = value,
+            "5" => handle = value,
+            "360" if kind == "ATTRIB" => (attribute, dictionary) = (Some(handle), Some(value)),
+            "330" if kind == "DICTIONARY" && Some(handle) == dictionary => lines[i + 1] = attribute.unwrap(),
+            _ => {}
+        }
+    }
+    assert!(attribute.is_some(), "the file has the attribute's dictionary");
+    lines.join("\n") + "\n"
+}
+
+/// An attribute with a field of no cached text shows the tab until it is edited; the edit shows,
+/// and is saved as plain text.
+#[test]
+fn an_edit_to_an_uncached_attribute_field_is_kept() {
+    let mut d = Drawing::new_metric();
+    d.layouts.push(Layout::new("S1", 10));
+    d.blocks.insert("TB".into(), Arc::new(Block::new("TB")));
+    let attrib = cadcraft_doc::Attrib {
+        tag: "Sheet".into(),
+        text: text("MODEL", 0.0),
+        invisible: false,
+        constant: false,
+        prompt: String::new(),
+        props: Default::default(),
+        multiline: None,
+        modes: Default::default(),
+    };
+    let insert = Insert {
+        block: "TB".into(),
+        insert: Vec3::new(0.0, 50.0, 0.0),
+        scale: Vec3::new(1.0, 1.0, 1.0),
+        rotation: 0.0,
+        attribs: vec![attrib],
+        cols: 1,
+        rows: 1,
+        col_spacing: 0.0,
+        row_spacing: 0.0,
+        clip: None,
+    };
+    let h = d.add(&Space::Paper("S1".into()), Common::default(), EntityKind::Insert(insert)).unwrap();
+    let dict = field_objects(&mut d, h, CODE, "");
+    let key = cadcraft_doc::field::attrib_key(h, "Sheet", 0);
+    Arc::make_mut(&mut d.foreign).records.insert(key, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
+    let insert_of = |d: &Drawing| d.layouts.iter().flat_map(|l| l.entities.iter()).find(|e| matches!(e.kind, EntityKind::Insert(_))).unwrap().handle;
+    let shown = |d: &Drawing, value: &str| d.foreign.attrib_field(insert_of(d), "Sheet", 0).and_then(|f| f.text_for(value, "S1"));
+    let file = owned_by_the_attribute(&cadcraft_io::write_dxf(&d));
+    let mut loaded = cadcraft_io::read_dxf(file.as_bytes()).unwrap();
+    assert_eq!(shown(&loaded, "MODEL").as_deref(), Some("S1"));
+    assert_eq!(shown(&loaded, "HELLO"), None, "the edit shows");
+    let ih = insert_of(&loaded);
+    loaded
+        .modify_entity(ih, |e| {
+            if let EntityKind::Insert(i) = &mut e.kind {
+                i.attribs[0].text.value = "HELLO".into();
+            }
+        })
+        .unwrap();
+    let again = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&loaded).as_bytes()).unwrap();
+    assert!(again.foreign.attrib_field(insert_of(&again), "Sheet", 0).is_none(), "saved as plain text");
+    assert!(again.foreign.objects.iter().all(|o| o.kind != "FIELD"), "its field objects are gone");
+}
+
+const LONG_SHEET: &str = "SHEET-A-VERY-LONG-LAYOUT-NAME-0001";
+
+/// A reference on `LONG_SHEET` to a block whose constant attribute definition says `MODEL`
+/// through a CTAB field (with `field`), and the reference's handle.
+fn constant_field_reference(field: bool) -> (Drawing, Handle) {
+    let mut d = Drawing::new_metric();
+    d.layouts.push(Layout::new(LONG_SHEET, 10));
+    let ah = d.new_handle();
+    let def = cadcraft_doc::Attrib {
+        tag: "Sheet".into(),
+        text: text("MODEL", 0.0),
+        invisible: false,
+        constant: true,
+        prompt: String::new(),
+        props: Default::default(),
+        multiline: None,
+        modes: Default::default(),
+    };
+    let mut block = Block::new("TB");
+    block.entities.push(Entity { handle: ah, common: Common::default(), kind: EntityKind::AttDef(def) });
+    d.blocks.insert("TB".into(), Arc::new(block));
+    if field {
+        attach_field(&mut d, ah);
+    }
+    let insert = Insert {
+        block: "TB".into(),
+        insert: Vec3::new(0.0, 50.0, 0.0),
+        scale: Vec3::new(1.0, 1.0, 1.0),
+        rotation: 0.0,
+        attribs: Vec::new(),
+        cols: 1,
+        rows: 1,
+        col_spacing: 0.0,
+        row_spacing: 0.0,
+        clip: None,
+    };
+    let h = d.add(&Space::Paper(LONG_SHEET.into()), Common::default(), EntityKind::Insert(insert)).unwrap();
+    (d, h)
+}
+
+#[test]
+fn a_constant_attribute_field_is_bounded_as_the_tab_shows_it() {
+    let space = Space::Paper(LONG_SHEET.into());
+    let (field, plain) = (constant_field_reference(true).0, constant_field_reference(false).0);
+    assert!(field.extents(&space).width() > 2.0 * plain.extents(&space).width());
+}
+
+/// Block boxes measured for one tab are not used for the next.
+#[test]
+fn viewport_bounds_forget_the_blocks_when_the_tab_changes() {
+    let (d, h) = constant_field_reference(true);
+    let e = d.entity(h).unwrap();
+    let mut measured = cadcraft_doc::ViewportBounds::new(&[]).on_tab("A");
+    let short = measured.entity_bounds(&d, e);
+    let long = measured.on_tab(LONG_SHEET).entity_bounds(&d, e);
+    assert!(long.width() > 2.0 * short.width(), "{short:?} {long:?}");
+}

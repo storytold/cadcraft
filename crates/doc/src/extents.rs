@@ -684,7 +684,8 @@ fn contents<'a, 'm>(
                         && be.common.visible
                         && layer_counts(d, &be.common.layer, scope.off_counts, frozen) =>
                 {
-                    c.constants.push((a.tag.as_str(), constant_box(d, a, be.common.matches_layout_orientation())));
+                    let field = scope.tab.and_then(|tab| Some((d.foreign.text_field(be.handle)?, tab)));
+                    c.constants.push((a.tag.as_str(), constant_box(d, a, be.common.matches_layout_orientation(), field)));
                 }
                 _ if in_block_visible(d, be, scope.off_counts, frozen) => {
                     c.geometry = c.geometry.union(&bounds_in(d, be, depth + 1, blocks, in_drawing, scope, frozen));
@@ -712,13 +713,28 @@ fn drawing_contents<'a, 'm>(
 }
 
 /// The box of a constant attribute definition's value, as a block reference draws it: upright
-/// when the definition matches the layout's orientation, like other text (#2498).
-fn constant_box(d: &Drawing, a: &crate::Attrib, upright: bool) -> Bounds2 {
+/// when the definition matches the layout's orientation, like other text (#2498), and showing
+/// what its CTAB `field` shows on the tab measured.
+fn constant_box(d: &Drawing, a: &crate::Attrib, upright: bool, field: Option<(crate::field::TextField, &str)>) -> Bounds2 {
     let turn = |r: f64| if upright { 0.0 } else { r };
     match a.multiline_text() {
-        Some(m) if !blank(&m.contents) => mtext_box(d, &crate::MText { rotation: turn(m.rotation), ..m }),
-        None if !blank(&a.text.value) => text_box(d, &crate::Text { rotation: turn(a.text.rotation), ..a.text.clone() }, drawn_text(&a.text.value)),
-        _ => Bounds2::EMPTY,
+        Some(mut m) => {
+            if let Some(contents) = field.and_then(|(f, tab)| f.in_contents(&m.contents, tab)) {
+                m.contents = contents;
+            }
+            if blank(&m.contents) {
+                return Bounds2::EMPTY;
+            }
+            mtext_box(d, &crate::MText { rotation: turn(m.rotation), ..m })
+        }
+        None => {
+            let shown = field.and_then(|(f, tab)| f.text_for(&a.text.value, tab));
+            let value = shown.as_deref().unwrap_or(&a.text.value);
+            if blank(value) {
+                return Bounds2::EMPTY;
+            }
+            text_box(d, &crate::Text { rotation: turn(a.text.rotation), ..a.text.clone() }, drawn_text(value))
+        }
     }
 }
 
@@ -857,6 +873,11 @@ impl<'a> ViewportBounds<'a> {
     /// Measuring the texts as they read on the tab named `tab` ([`BlockBoundsCache::on_tab`]).
     #[must_use]
     pub fn on_tab(mut self, tab: &str) -> Self {
+        // Block boxes are kept by name and depth: those of another tab do not answer for this one.
+        if self.tab.as_deref() != Some(tab) {
+            self.blocks.clear();
+            self.in_drawing.clear();
+        }
         self.tab = Some(tab.to_string());
         self
     }
