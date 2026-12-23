@@ -100,7 +100,7 @@ pub fn viewport_content(d: &Drawing, space: &Space, handle: Handle, area: Bounds
 /// `area` (the clip's bounds on paper) picks the model objects to draw, and the objects inside
 /// blocks: those that cannot reach it are not built (#1719).
 fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bounds2, clip: &Clip, unit_mm: f64) {
-    if b.list.expanded >= MAX_BLOCK_EXPANSION || !vp.on {
+    if b.list.expanded >= MAX_BLOCK_EXPANSION || !vp.on || b.opts.cancelled() {
         return;
     }
     // A spent build draws nothing more: once its list says so, the model is not scanned (and its
@@ -196,8 +196,13 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
                     // Each thread culls to the same window with block bounds of its own.
                     let cull = Cull::with(d, cull_win, &xf, decorated);
                     let c = content_ctx(d, vp, xf, lt_factor, &cull);
-                    for me in chunk.iter().filter(|me| seen(&cull, me, &win)) {
-                        entity(&mut part, &c, me);
+                    for me in chunk {
+                        if opts.cancelled() {
+                            break;
+                        }
+                        if seen(&cull, me, &win) {
+                            entity(&mut part, &c, me);
+                        }
                     }
                     part.list
                 })
@@ -207,8 +212,13 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
     } else {
         let cull = Cull::with(d, cull_win, &xf, decorated);
         let c = content_ctx(d, vp, xf, lt_factor, &cull);
-        for me in d.model.iter().filter(|me| seen(&cull, me, &win)) {
-            entity(&mut sub, &c, me);
+        for me in d.model.iter() {
+            if b.opts.cancelled() {
+                return;
+            }
+            if seen(&cull, me, &win) {
+                entity(&mut sub, &c, me);
+            }
         }
     }
     // Plotted text glyphs move to the layout's list; their outlines carry the glyph's index there

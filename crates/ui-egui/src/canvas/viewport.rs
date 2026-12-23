@@ -55,6 +55,35 @@ fn job_key(content: ContentKey, view: (Vec2, f64), twist: f64, area: Bounds2) ->
     }
 }
 
+impl JobKey {
+    fn built_view(&self) -> (Vec2, f64) {
+        (Vec2::new(f64::from_bits(self.view.0), f64::from_bits(self.view.1)), f64::from_bits(self.view.2))
+    }
+
+    fn built_twist(&self) -> f64 {
+        f64::from_bits(self.twist)
+    }
+
+    fn built_area(&self) -> Bounds2 {
+        Bounds2::new(
+            Vec2::new(f64::from_bits(self.area.0), f64::from_bits(self.area.1)),
+            Vec2::new(f64::from_bits(self.area.2), f64::from_bits(self.area.3)),
+        )
+    }
+}
+
+/// Whether a background build is for the current drawing content and twist, and its built area
+/// still covers the viewport at `vp`'s current view.
+fn job_serves(job_key: JobKey, key: ContentKey, twist: f64, vp: &cadcraft_doc::Viewport, rect: Bounds2) -> bool {
+    if !same_content_except_band(job_key.content, key) || job_key.built_twist() != twist {
+        return false;
+    }
+    vp_motion(vp, job_key.built_view()).is_some_and(|(k, b)| {
+        let visible = Bounds2::new((rect.min - b) / k, (rect.max - b) / k);
+        job_key.built_area().contains_box(&visible)
+    })
+}
+
 /// Model space seen through the active MSPACE viewport, drawn apart from the layout's list. It is
 /// built for an area around the viewport at one view and drawn clipped to the viewport, moved
 /// and scaled to the current view, so panning and zooming inside the viewport redraw without
@@ -96,7 +125,7 @@ pub(super) struct VpContent {
 
 /// What polling a background viewport build found.
 struct Polled {
-    /// The build for this exact request is still running.
+    /// A background build that serves the current view is still running.
     pending: bool,
     /// Time of a list build that was just installed.
     build_ms: Option<f64>,
@@ -155,24 +184,27 @@ impl VpContent {
         built.build_ms
     }
 
-    /// Poll a background viewport build: install it when it still matches the request, keep
-    /// waiting for the same request, or discard it once the request has changed. A worker that
-    /// died is reported and the list key dropped so the caller rebuilds it synchronously.
-    fn poll_build(&mut self, request: JobKey, key: ContentKey, view: (Vec2, f64), twist: f64, area: Bounds2) -> Polled {
+    /// Poll a background viewport build: install a finished build for the same content and twist
+    /// with its own view and area, keep waiting while it still covers the current view, or discard
+    /// it once the drawing content or twist changed, or its area no longer covers the viewport. A
+    /// worker that died is reported and the list key dropped so the caller rebuilds it
+    /// synchronously.
+    fn poll_build(&mut self, vp: &cadcraft_doc::Viewport, rect: Bounds2, key: ContentKey, twist: f64) -> Polled {
         let Some(job) = &self.job else { return Polled { pending: false, build_ms: None } };
+        let job_key = job.key;
         match job.poll() {
-            rebuild::Poll::Pending if job.key == request => Polled { pending: true, build_ms: None },
+            rebuild::Poll::Pending if job_serves(job_key, key, twist, vp, rect) => Polled { pending: true, build_ms: None },
             rebuild::Poll::Pending => {
                 self.job = None;
                 self.geometry_stale = false;
                 Polled { pending: false, build_ms: None }
             }
             rebuild::Poll::Done(built) => {
-                let job_key = job.key;
                 let built = *built;
                 self.job = None;
                 self.geometry_stale = false;
-                let build_ms = (job_key == request).then(|| self.install_build(key, view, twist, area, built));
+                let build_ms = (same_content_except_band(job_key.content, key) && job_key.built_twist() == twist)
+                    .then(|| self.install_build(job_key.content, job_key.built_view(), job_key.built_twist(), job_key.built_area(), built));
                 Polled { pending: false, build_ms }
             }
             rebuild::Poll::Lost => {
@@ -206,79 +238,6 @@ fn vp_geometry_stale(c: &VpContent, vp: &cadcraft_doc::Viewport, rect: Bounds2) 
             let visible = Bounds2::new((rect.min - b) / k, (rect.max - b) / k);
             (k - 1.0).abs() > VP_ZOOM_EPS || !c.area.contains_box(&visible)
         })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::Ordering;
-
-    #[test]
-    fn invalidating_drops_and_cancels_a_background_build() {
-        let key: ContentKey = (1, 2, Handle(3), 0, false, false, 7);
-        let view = (Vec2::new(10.0, 20.0), 40.0);
-        let area = Bounds2::new(Vec2::ZERO, Vec2::new(8.0, 6.0));
-        let mut c = VpContent { key: Some(key), ..Default::default() };
-        let (job, cancel) = rebuild::Job::detached(job_key(key, view, 0.0, area), None);
-        c.job = Some(job);
-        c.invalidate();
-        assert!(c.key.is_none());
-        assert!(!c.building());
-        assert!(cancel.load(Ordering::Relaxed), "the background build was cancelled");
-    }
-
-    #[test]
-    fn a_sub_threshold_zoom_does_not_leave_viewport_geometry_pending() {
-        let vp = |view_height: f64| -> cadcraft_doc::Viewport {
-            serde_json::from_value(serde_json::json!({
-                "center": [5.0, 4.0, 0.0],
-                "width": 8.0,
-                "height": 6.0,
-                "viewCenter": [10.0, 0.0],
-                "viewHeight": view_height,
-                "id": 2,
-            }))
-            .unwrap()
-        };
-        let c =
-            VpContent { view: (Vec2::new(10.0, 0.0), 40.0), area: Bounds2::new(Vec2::new(-3.0, -3.0), Vec2::new(13.0, 11.0)), ..Default::default() };
-        let rect = Bounds2::new(Vec2::new(1.0, 1.0), Vec2::new(9.0, 7.0));
-        assert!(!vp_geometry_stale(&c, &vp(40.0 * (1.0 + 5e-10)), rect), "below the rebuild zoom threshold");
-        assert!(vp_geometry_stale(&c, &vp(40.0 * (1.0 + 2e-9)), rect), "above the rebuild zoom threshold");
-    }
-
-    #[test]
-    fn content_identity_sees_font_changes_and_ignores_the_band() {
-        let base: ContentKey = (1, 2, Handle(3), 0, false, false, 7);
-        let band: ContentKey = (1, 2, Handle(3), 1, false, false, 7);
-        let font: ContentKey = (1, 2, Handle(3), 0, false, false, 8);
-        assert!(same_content_except_band(base, band));
-        assert!(!same_content_except_band(base, font));
-    }
-
-    #[test]
-    fn installed_mesh_keeps_the_background_it_was_built_for() {
-        let key: ContentKey = (1, 2, Handle(3), 0, false, false, 7);
-        let origin = Vec2::new(4.0, 5.0);
-        let old_bg = Rgb(10, 20, 30);
-        let new_bg = Rgb(40, 50, 60);
-        let built = rebuild::Built {
-            list: DisplayList::default(),
-            build_ms: 1.0,
-            mesh: Some(rebuild::BuiltMesh {
-                data: crate::gpu::MeshData::default(),
-                origin,
-                bg: old_bg,
-                lwdisplay: false,
-                infinite: Vec::new(),
-                ms: 0.0,
-            }),
-        };
-        let mut c = VpContent::default();
-        c.install_build(key, (Vec2::ZERO, 10.0), 0.0, Bounds2::new(Vec2::ZERO, Vec2::new(8.0, 6.0)), built);
-        assert_eq!(c.mesh_key, Some(vp_mesh_key(1, origin, old_bg, false)));
-        assert_ne!(c.mesh_key, Some(vp_mesh_key(1, origin, new_bg, false)));
-    }
 }
 
 /// How to draw the active viewport's [`VpContent`] this frame.
@@ -394,7 +353,7 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
         c.last_view = build.view;
         c.moved_at = now;
     }
-    let polled = c.poll_build(request, build.key, build.view, build.twist, build.area);
+    let polled = c.poll_build(&vp, rect, build.key, build.twist);
     let mut build_ms = polled.build_ms;
     if !polled.pending && vp_needs_rebuild(c, &vp, rect, build.key, build.twist, now, ctx) {
         let opts = vp_options(band, lwdisplay, paper_height, build.area, transparency);
@@ -647,5 +606,127 @@ impl HoverPart {
         let ents = session.highlight_all(c).or_else(|| hover.and_then(|h| session.highlight(h, c)));
         self.list = ents.map(|ents| super::list::rebuilt_preview(&st.doc, ents.iter(), scale));
         self.list_gen = self.list_gen.wrapping_add(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    #[test]
+    fn invalidating_drops_and_cancels_a_background_build() {
+        let key: ContentKey = (1, 2, Handle(3), 0, false, false, 7);
+        let view = (Vec2::new(10.0, 20.0), 40.0);
+        let area = Bounds2::new(Vec2::ZERO, Vec2::new(8.0, 6.0));
+        let mut c = VpContent { key: Some(key), ..Default::default() };
+        let (job, cancel) = rebuild::Job::detached(job_key(key, view, 0.0, area), None);
+        c.job = Some(job);
+        c.invalidate();
+        assert!(c.key.is_none());
+        assert!(!c.building());
+        assert!(cancel.load(Ordering::Relaxed), "the background build was cancelled");
+    }
+
+    #[test]
+    fn a_sub_threshold_zoom_does_not_leave_viewport_geometry_pending() {
+        let vp = |view_height: f64| -> cadcraft_doc::Viewport {
+            serde_json::from_value(serde_json::json!({
+                "center": [5.0, 4.0, 0.0],
+                "width": 8.0,
+                "height": 6.0,
+                "viewCenter": [10.0, 0.0],
+                "viewHeight": view_height,
+                "id": 2,
+            }))
+            .unwrap()
+        };
+        let c =
+            VpContent { view: (Vec2::new(10.0, 0.0), 40.0), area: Bounds2::new(Vec2::new(-3.0, -3.0), Vec2::new(13.0, 11.0)), ..Default::default() };
+        let rect = Bounds2::new(Vec2::new(1.0, 1.0), Vec2::new(9.0, 7.0));
+        assert!(!vp_geometry_stale(&c, &vp(40.0 * (1.0 + 5e-10)), rect), "below the rebuild zoom threshold");
+        assert!(vp_geometry_stale(&c, &vp(40.0 * (1.0 + 2e-9)), rect), "above the rebuild zoom threshold");
+    }
+
+    #[test]
+    fn content_identity_sees_font_changes_and_ignores_the_band() {
+        let base: ContentKey = (1, 2, Handle(3), 0, false, false, 7);
+        let band: ContentKey = (1, 2, Handle(3), 1, false, false, 7);
+        let font: ContentKey = (1, 2, Handle(3), 0, false, false, 8);
+        assert!(same_content_except_band(base, band));
+        assert!(!same_content_except_band(base, font));
+    }
+
+    fn viewport(view_center: Vec2, view_height: f64) -> cadcraft_doc::Viewport {
+        serde_json::from_value(serde_json::json!({
+            "center": [5.0, 4.0, 0.0],
+            "width": 8.0,
+            "height": 6.0,
+            "viewCenter": [view_center.x, view_center.y],
+            "viewHeight": view_height,
+            "id": 2,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_finished_build_installs_with_its_own_view_area_and_band() {
+        let key = |band| -> ContentKey { (1, 2, Handle(3), band, false, false, 7) };
+        let built_key = key(0);
+        let current_key = key(1);
+        let built_view = (Vec2::new(10.0, 0.0), 40.0);
+        let built_area = Bounds2::new(Vec2::new(-3.0, -3.0), Vec2::new(13.0, 11.0));
+        let (job, tx, _) = rebuild::Job::pending(job_key(built_key, built_view, 0.0, built_area), None);
+        let mut c = VpContent { job: Some(job), ..Default::default() };
+        tx.send(rebuild::Built { list: DisplayList::default(), build_ms: 12.0, mesh: None }).unwrap();
+        let polled = c.poll_build(&viewport(Vec2::new(12.0, 0.0), 40.0), Bounds2::new(Vec2::new(1.0, 1.0), Vec2::new(9.0, 7.0)), current_key, 0.0);
+        assert_eq!(polled.build_ms, Some(12.0));
+        assert!(!polled.pending && !c.building());
+        assert_eq!(c.key, Some(built_key));
+        assert_eq!(c.view, built_view);
+        assert_eq!(c.area, built_area);
+        assert_eq!(c.builds, 1);
+    }
+
+    #[test]
+    fn a_pending_build_is_kept_while_its_area_covers_the_view_and_cancelled_outside_it() {
+        let key: ContentKey = (1, 2, Handle(3), 0, false, false, 7);
+        let built_view = (Vec2::new(11.0, 0.0), 40.0);
+        let area = Bounds2::new(Vec2::new(-3.0, -3.0), Vec2::new(13.0, 11.0));
+        let (job, _tx, cancel) = rebuild::Job::pending(job_key(key, built_view, 0.0, area), None);
+        let mut c = VpContent { job: Some(job), ..Default::default() };
+        let rect = Bounds2::new(Vec2::new(1.0, 1.0), Vec2::new(9.0, 7.0));
+        let near = viewport(Vec2::new(10.0, 0.0), 40.0);
+        assert!(c.poll_build(&near, rect, key, 0.0).pending);
+        assert!(c.building(), "the pending build still covers the viewport");
+        assert!(!cancel.load(Ordering::Relaxed));
+        let far = viewport(Vec2::new(-20.0, 0.0), 40.0);
+        assert!(!c.poll_build(&far, rect, key, 0.0).pending);
+        assert!(!c.building(), "a pending build outside its area is cancelled");
+        assert!(cancel.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn installed_mesh_keeps_the_background_it_was_built_for() {
+        let key: ContentKey = (1, 2, Handle(3), 0, false, false, 7);
+        let origin = Vec2::new(4.0, 5.0);
+        let old_bg = Rgb(10, 20, 30);
+        let new_bg = Rgb(40, 50, 60);
+        let built = rebuild::Built {
+            list: DisplayList::default(),
+            build_ms: 1.0,
+            mesh: Some(rebuild::BuiltMesh {
+                data: crate::gpu::MeshData::default(),
+                origin,
+                bg: old_bg,
+                lwdisplay: false,
+                infinite: Vec::new(),
+                ms: 0.0,
+            }),
+        };
+        let mut c = VpContent::default();
+        c.install_build(key, (Vec2::ZERO, 10.0), 0.0, Bounds2::new(Vec2::ZERO, Vec2::new(8.0, 6.0)), built);
+        assert_eq!(c.mesh_key, Some(vp_mesh_key(1, origin, old_bg, false)));
+        assert_ne!(c.mesh_key, Some(vp_mesh_key(1, origin, new_bg, false)));
     }
 }

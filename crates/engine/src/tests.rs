@@ -27,10 +27,10 @@ fn line_via_command_line() {
 
 #[test]
 fn edits_while_a_command_runs_redraw() {
-    // The canvas rebuilds when (revision, doc pointer) changes; each new segment must change it (issue #4).
-    fn key(s: &Session) -> (u64, usize) {
-        let st = s.state().unwrap();
-        (st.revision, Arc::as_ptr(&st.doc) as usize)
+    // The canvas rebuilds when the document revision changes; each new segment must change it
+    // (issue #4).
+    fn key(s: &Session) -> u64 {
+        s.state().unwrap().revision
     }
     let mut s = Session::new();
     for (cmd, pts) in [("line", ["0,0", "10,0", "10,5", "0,5"]), ("pline", ["20,0", "30,0", "30,5", "20,5"])] {

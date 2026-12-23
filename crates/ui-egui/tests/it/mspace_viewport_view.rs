@@ -200,11 +200,12 @@ fn a_settled_zoom_rebuilds_the_viewport_contents_in_the_background() {
 }
 
 #[test]
-fn rapid_view_changes_replace_the_background_build_without_installing_a_stale_one() {
+fn rapid_view_changes_install_a_finished_build_for_its_own_view() {
     let mut h = harness(false);
     let (_, builds) = content(&h);
-    // Cross the 2x band to start a background rebuild, then change the view again before it
-    // lands: its result must not be installed for the newer view.
+    // Cross the 2x band to start a background rebuild, then change the view again while it
+    // runs. The finished build is installed for the view it was built for; its area still
+    // covers the newer view, which the drawing maps to.
     zoom(&mut h, std::f64::consts::SQRT_2);
     h.run_steps(1);
     zoom(&mut h, std::f64::consts::SQRT_2);
@@ -212,12 +213,56 @@ fn rapid_view_changes_replace_the_background_build_without_installing_a_stale_on
     assert!(h.state().canvas.building(), "the first view change started a background build");
     zoom(&mut h, std::f64::consts::SQRT_2);
     h.run_steps(1);
-    assert_eq!(content(&h).1, builds, "the stale background result was discarded");
     wait_for(&mut h, |app| app.canvas.viewport_content().is_some_and(|(_, n)| n == builds + 1));
     let (b, n) = content(&h);
-    assert_eq!(n, builds + 1, "only the latest view build is installed");
+    assert_eq!(n, builds + 1, "the finished build was installed while the view changed");
     let half = 1.5 * std::f64::consts::SQRT_2;
     assert!(spans(b, 5.0 - 2.0 * half, 5.0 + 2.0 * half), "{b:?}");
+}
+
+#[test]
+fn panning_every_frame_past_the_margin_installs_a_build_while_the_motion_continues() {
+    let mut h = harness(false);
+    let (_, builds) = content(&h);
+    // One model unit (0.15 paper units) per frame stays inside the half-viewport margin; after
+    // 27 frames the panned view leaves the area built around the starting view. The background
+    // rebuild for the crossed margin must land while the pan keeps moving, not only at rest.
+    let mut frames = 0;
+    while content(&h).1 == builds && frames < 120 {
+        pan(&mut h, 1.0);
+        h.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        frames += 1;
+    }
+    let (b, n) = content(&h);
+    assert!(frames >= 27, "the pan crossed the built area only after {frames} frames");
+    assert!(n > builds, "a background build installed while the pan kept moving (frames {frames})");
+    let shift = 0.15 * frames as f64;
+    assert!(spans(b, 3.5 + shift, 6.5 + shift), "the installed build follows the current view: {b:?}");
+}
+
+#[test]
+fn without_a_stencil_buffer_a_clipped_viewport_updates_the_layout_while_panning_every_frame() {
+    let mut h = harness(true);
+    assert!(h.state().canvas.viewport_content().is_none());
+    let mut last = in_layout_list(&h);
+    assert!(spans(last, 3.5, 6.5), "{last:?}");
+    let mut advanced = false;
+    for _ in 0..120 {
+        pan(&mut h, 1.0);
+        h.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let b = in_layout_list(&h);
+        if b.max.x > last.max.x + 1e-9 {
+            // The first build was started after the first pan; installing it leaves the layout
+            // one frame behind the still-moving view.
+            assert!(spans(b, 3.5 + 0.15, 6.5 + 0.15), "the layout follows the moving view: {b:?}");
+            advanced = true;
+            break;
+        }
+        last = b;
+    }
+    assert!(advanced, "the clipped viewport's layout list updated while the pan kept moving");
 }
 
 #[test]

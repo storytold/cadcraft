@@ -146,14 +146,16 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
     let (lwdisplay, transparency_display) = (app.session.settings.lwdisplay, app.session.settings.transparency_display);
     let key: ListKey = (st.uid, st.revision, band(px), lod_band, lwdisplay, transparency_display, vp_view, split.is_some());
     // A background build that finished: use it unless the drawing has changed since it started
-    // (or the list was dropped to force a rebuild).
+    // (or the list was dropped to force a rebuild). A view-only change (including a clipped
+    // viewport's baked view without a stencil buffer) is one frame behind, not stale drawing
+    // content; install it and let the latest view build in turn.
     if let Some(job) = &app.canvas.job {
         match job.poll() {
             rebuild::Poll::Pending => {}
             rebuild::Poll::Done(built) => {
                 let (job_key, window) = (job.key, job.window);
                 app.canvas.job = None;
-                if app.canvas.list.is_some() && same_content(&job_key, &key) {
+                if app.canvas.list.is_some() && same_drawing(&job_key, &key) && job_key.7 == key.7 {
                     app.canvas.install(job_key, window, *built);
                 }
             }
@@ -179,7 +181,11 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
     // baked into the list: changing that view is also view-only for the worker.
     let view_only = app.canvas.list.is_some()
         && (same_content(&app.canvas.key, &key) || (split.is_none() && !app.canvas.key.7 && same_drawing(&app.canvas.key, &key)));
-    if view_only && app.canvas.job.as_ref().is_some_and(|j| j.serves(&key, &visible)) {
+    let job_covers =
+        app.canvas.job.as_ref().is_some_and(|j| {
+            same_drawing(&j.key, &key) && j.key.7 == key.7 && j.window.is_none_or(|w| visible.is_empty() || w.contains_box(&visible))
+        });
+    if view_only && job_covers {
         return;
     }
     // A build for another view, or for a drawing that has since changed, is no longer wanted:
