@@ -393,10 +393,7 @@ impl EntityKind {
                     i.rotation = cadcraft_geom::norm_angle(std::f64::consts::PI + rot - (i.rotation - rot));
                     i.col_spacing = -i.col_spacing;
                 }
-                for a in &mut i.attribs {
-                    transform_text(&mut a.text, m, s, rot, false);
-                    a.transform_multiline(m);
-                }
+                i.attribs.iter_mut().for_each(|a| follow_reference(a, m));
                 i.col_spacing *= s;
                 i.row_spacing *= s;
             }
@@ -689,6 +686,81 @@ impl EntityKind {
             EntityKind::Unknown(_) => Vec::new(),
         }
     }
+}
+
+/// Text `t` carried by `m`, kept readable as AutoCAD keeps it (MIRRTEXT 0). A transform that
+/// mirrors keeps the text's mirrored footprint: the text reads in whichever mirrored direction is
+/// nearer its own, and a footprint reversed along the text swaps left and right justification
+/// (AutoCAD moves the start back by the text's width instead, which draws the same), one reversed
+/// across it swaps top and bottom. Mirrored twice, baseline and top text come back as they were.
+pub(crate) fn carry_text(t: &mut Text, m: &Mat3) {
+    let u = Vec2::new(t.rotation.cos(), t.rotation.sin());
+    let mut k = EntityKind::Text(t.clone());
+    k.transform(m);
+    let EntityKind::Text(mut after) = k else { return };
+    let o = m.apply(Vec2::ZERO);
+    let (ex, ey, mu) = (m.apply(Vec2::new(1.0, 0.0)) - o, m.apply(Vec2::new(0.0, 1.0)) - o, m.apply(u) - o);
+    if ex.x * ey.y - ex.y * ey.x < 0.0 && mu.len() > 1e-12 {
+        // The point the text is placed by, before its justification changes.
+        let at = after.justify_point();
+        if mu.dot(u) >= 0.0 {
+            after.rotation = cadcraft_geom::norm_angle(mu.angle());
+            after.valign = match after.valign {
+                VAlign::Top => VAlign::Baseline,
+                VAlign::Bottom | VAlign::Baseline => VAlign::Top,
+                v => v,
+            };
+        } else {
+            after.rotation = cadcraft_geom::norm_angle((mu * -1.0).angle());
+            match after.halign {
+                HAlign::Left => after.halign = HAlign::Right,
+                HAlign::Right => after.halign = HAlign::Left,
+                // Placed by both points: they swap ends.
+                HAlign::Aligned | HAlign::Fit => {
+                    if let Some(a) = after.align_pt {
+                        after.align_pt = Some(after.insert);
+                        after.insert = a;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !matches!(after.halign, HAlign::Aligned | HAlign::Fit) {
+            let at = at.to3(after.insert.z);
+            after.insert = at;
+            after.align_pt = (!matches!((after.halign, after.valign), (HAlign::Left, VAlign::Baseline))).then_some(at);
+        }
+    }
+    *t = after;
+}
+
+/// An attribute of a reference that `m` transforms: it stays readable where the mirrored block has
+/// it (MIRRTEXT 0), and turns with the block otherwise.
+fn follow_reference(a: &mut Attrib, m: &Mat3) {
+    if m.is_mirroring() {
+        carry_text(&mut a.text, m);
+    } else {
+        transform_text(&mut a.text, m, m.scale_factor(), m.rotation(), false);
+    }
+    if let Some(ml) = &mut a.multiline {
+        carry_mtext(&mut ml.mtext, m);
+    }
+}
+
+/// [`carry_text`] for a multiline attribute's text: its attachment swaps sides, or top and bottom.
+fn carry_mtext(t: &mut MText, m: &Mat3) {
+    let dir = Vec2::from_angle(t.rotation);
+    let mut k = EntityKind::MText(t.clone());
+    k.transform(m);
+    let EntityKind::MText(mut after) = k else { return };
+    if m.is_mirroring() {
+        let along = m.apply_vec(dir);
+        let (row, column) = ((t.attach.clamp(1, 9) - 1) / 3, (t.attach.clamp(1, 9) - 1) % 3);
+        let (along, row, column) = if along.dot(dir) >= 0.0 { (along, 2 - row, column) } else { (along * -1.0, row, 2 - column) };
+        after.rotation = cadcraft_geom::norm_angle(along.angle());
+        after.attach = row * 3 + column + 1;
+    }
+    *t = after;
 }
 
 fn transform_text(t: &mut Text, m: &Mat3, s: f64, rot: f64, mirror: bool) {
