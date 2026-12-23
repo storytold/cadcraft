@@ -139,13 +139,29 @@ fn a_blank_lisp_layer_makes_no_layer() {
 fn a_layer_filter_finds_the_layer_a_spaced_name_made() {
     let mut s = Session::new();
     s.execute("layer.new", &json!({ "name": "DEMO ", "current": true })).unwrap();
-    s.execute("circle", &json!({ "center": [0, 0], "radius": 5 })).unwrap();
-    s.execute("text", &json!({ "at": [0, 0], "text": "NOTE", "height": 1 })).unwrap();
-    let filter = json!({ "layer": "DEMO " });
-    assert_eq!(s.execute("entities", &filter).unwrap()["count"], 2);
-    assert_eq!(s.execute("texts", &filter).unwrap()["count"], 1);
-    assert_eq!(s.execute("shapes", &filter).unwrap()["count"], 1);
-    assert_eq!(s.execute("qselect", &filter).unwrap()["selected"], 2);
+    // A circle and a text on the current layer, then what each filter finds for `name`.
+    let draw = |s: &mut Session| {
+        s.execute("circle", &json!({ "center": [0, 0], "radius": 5 })).unwrap();
+        s.execute("text", &json!({ "at": [0, 0], "text": "NOTE", "height": 1 })).unwrap();
+    };
+    let found = |s: &mut Session, name: &str| {
+        let filter = json!({ "layer": name });
+        assert_eq!(s.execute("entities", &filter).unwrap()["count"], 2, "{name:?}");
+        assert_eq!(s.execute("texts", &filter).unwrap()["count"], 1, "{name:?}");
+        assert_eq!(s.execute("shapes", &filter).unwrap()["count"], 1, "{name:?}");
+        assert_eq!(s.execute("qselect", &filter).unwrap()["selected"], 2, "{name:?}");
+    };
+    draw(&mut s);
+    found(&mut s, "DEMO ");
+
+    // A file's spaced layer is found by its own name, letters beyond ASCII included, and not
+    // swapped for the layer without the space.
+    let d = s.doc_mut().unwrap();
+    d.layers.push(Layer::new("MÀN"));
+    d.layers.push(Layer::new("MÀN "));
+    s.execute("layer.current", &json!({ "name": "MÀN " })).unwrap();
+    draw(&mut s);
+    found(&mut s, "MÀN ");
 }
 
 /// A drawing whose only DEMO layer is one a file named with a space.

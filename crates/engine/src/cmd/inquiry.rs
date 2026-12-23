@@ -731,7 +731,8 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
     let limit = count("limit", 200)?;
     let offset = count("offset", 0)?;
     let st = s.state()?;
-    let layer = layer.map(|l| st.doc.new_layer_name(&l).to_string());
+    // TEXTS ignores case beyond ASCII, so the name as given is looked for that way first.
+    let layer = layer.map(|l| if st.doc.layers.iter().any(|x| x.name.to_lowercase() == l) { l } else { st.doc.new_layer_name(&l).to_string() });
     let Some(store) = st.doc.space(&st.space) else { return Ok(json!({ "count": 0, "returned": 0, "offset": offset, "texts": [] })) };
     let mut found: Vec<Value> = Vec::new();
     for e in store.iter() {
