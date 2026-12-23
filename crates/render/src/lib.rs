@@ -33,11 +33,13 @@ use cadcraft_geom::{Bounds2, Mat3, Polyline, Vec2};
 use pen::Pen;
 
 pub use dim::{
-    ArrowGeom, Arrowhead, DimGeometry, DimText, LineRole, arrowhead, dimension_geometry, dimension_geometry_in, dimension_geometry_with,
+    ArrowGeom, Arrowhead, DimGeometry, DimText, LineRole, arrow, arrowhead, dimension_geometry, dimension_geometry_in, dimension_geometry_with,
     format_linear_value,
 };
 pub use fill::triangulate_evenodd;
-pub use hatch::{fill_loop_indices as hatch_fill_loop_indices, fill_loops as hatch_fill_loops, pattern_swatch, probe as hatch_loop_probe};
+pub use hatch::{
+    fill_loop_indices as hatch_fill_loop_indices, fill_loops as hatch_fill_loops, nesting_depths as hatch_nesting_depths, pattern_swatch,
+};
 pub use paper::{PAPER_SIZES, PaperSize, Sheet, paper_size, sheet};
 pub use tolerance::{gdt_points, tolerance_in};
 

@@ -503,10 +503,16 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.doc_mut()?;
     let Some(src) = d.layouts.iter().find(|l| l.name == from).cloned() else { return Err(bad("layout.copy", "no such layout")) };
     let order = d.layouts.iter().map(|l| l.tab_order).max().unwrap_or(0).saturating_add(1);
+    let copies: std::collections::HashMap<Handle, Handle> = src.entities.iter().map(|e| (e.handle, d.new_handle())).collect();
     let mut store = EntityStore::new();
     for e in src.entities.iter() {
-        let h = d.new_handle();
-        store.push(Entity { handle: h, ..Entity::clone(e) });
+        let Some(&handle) = copies.get(&e.handle) else { continue };
+        let mut copy = Entity { handle, ..Entity::clone(e) };
+        // A clipped viewport takes the copy of its boundary, not the one left on the source layout.
+        if let EntityKind::Viewport(v) = &mut copy.kind {
+            v.clip = v.clip.map(|c| copies.get(&c).copied().unwrap_or(c));
+        }
+        store.push(copy);
     }
     d.layouts.push(Layout {
         name: to.clone(),
@@ -518,6 +524,7 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
         ucs_previous: Vec::new(),
         limits: src.limits,
         flags: src.flags,
+        block_name: None,
     });
     Ok(json!({ "name": to }))
 }
@@ -1032,7 +1039,19 @@ fn pagesetup_one(s: &mut Session, p: &Value) -> Result<Value> {
         let a: Vec<f64> = v.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
         match a[..] {
             [x, y] if v.as_array().is_some_and(|raw| raw.len() == 2) && a.iter().all(|c| c.is_finite() && c.abs() <= limit) => {
-                page.plot_offset = [x, y]
+                page.plot_offset = [x, y];
+                // A file's own offset groups that the reader took as none (a pair with a bad value)
+                // are kept to be written back as they were. An offset set here replaces them: an
+                // explicit 0,0 equals what was read, so it would otherwise save the bad values again.
+                // They become 0,0, which is what `kept.page` holds for them: a later offset is then
+                // written as a change, and one back to 0,0 as the file's own (now 0,0) groups.
+                if let Some(kept) = page.file_plot_settings.as_mut()
+                    && cadcraft_doc::plot_offset_from_tags(&kept.tags, limit).is_none()
+                {
+                    for tag in kept.tags.iter_mut().filter(|tag| matches!(tag.code, 46 | 47)) {
+                        tag.value = craft_dxf::Value::Real(0.0);
+                    }
+                }
             }
             _ => return Err(bad(cmd, format!("`plotOffset` must be [x, y], each from -{limit} to {limit}, in millimetres"))),
         }
@@ -1287,8 +1306,9 @@ fn plot_window(s: &Session, p: &Value, cmd: &str, space: &Space) -> Result<Optio
         (_, None) | (Space::Model, Some("extents")) | (Space::Paper(_), Some("layout")) => return Ok(None),
         (Space::Paper(_), Some(_)) => return Err(bad(cmd, "a layout plots its whole sheet: `plotArea` must be layout")),
         (Space::Model, Some("display")) => {
-            let st = s.state()?;
-            let v = st.views.iter().find(|(sp, _)| *sp == Space::Model).map(|(_, v)| *v).unwrap_or_default();
+            // Display is the rectangle in the live view's frame. Keep `plotArea` in
+            // the plotter options so it does not rotate these bounds like a world window.
+            let v = s.state()?.live_model_view().unwrap_or_default();
             let (px, py) = s.viewport_px;
             let aspect = if px.is_finite() && py.is_finite() && px > 0.0 && py > 0.0 { px / py } else { 1.0 };
             let half = Vec2::new(v.height * aspect / 2.0, v.height / 2.0);

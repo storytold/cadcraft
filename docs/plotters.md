@@ -184,7 +184,8 @@ above with the answers and add no plot behaviour of their own.
   7. the plot area: `Display`, `Extents`, `Limits`, `View` or `Window` on the Model tab (`Window`
      then asks two corners, `View` a model space view's name); on a layout, what a plot of it
      covers: `Layout`, its sheet, or `Window` or `Extents` when its page setup stores a plot window
-     or the extents;
+     or the extents (`Layout` is then refused, except on an SVG device, which plots the whole sheet: change the stored area with `-PAGESETUP`, or give
+     the scripted `plot` command `fit: false` without a `scale` for the plain sheet);
   8. the scale, as `plotted units=drawing units` (`1=50`), or `Fit`;
   9. the offset, as `x,y`, or `Center` (the Model tab, and a layout that plots its stored window or extents, where the
      default is the stored placement; an SVG device on the Model tab takes only `Center`,

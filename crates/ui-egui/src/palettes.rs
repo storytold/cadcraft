@@ -379,7 +379,7 @@ pub fn right_palettes(app: &mut CadApp, ui: &mut egui::Ui) {
 /// One of a layer row's On/Off, Freeze/Thaw or Lock/Unlock buttons, named with the layer as well,
 /// so a screen reader tells the rows' buttons apart.
 fn layer_row_icon(ui: &mut egui::Ui, icon: Icon, tip: &str, layer: &str) -> egui::Response {
-    let r = icons::button(ui, icon, 18.0, tip, false);
+    let r = crate::layers::state_button(ui, icon, 18.0, tip, false);
     let enabled = ui.is_enabled();
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, false, format!("{}, {layer}", crate::i18n::t(tip))));
     r
@@ -553,13 +553,13 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
         for (name, on, frozen, locked, color) in &layers {
             ui.horizontal(|ui| {
                 ui.add_space(14.0);
-                if icons::button(ui, if *on { Icon::Bulb } else { Icon::BulbOff }, 18.0, "On/Off", false).clicked() {
+                if crate::layers::state_button(ui, if *on { Icon::Bulb } else { Icon::BulbOff }, 18.0, "On/Off", false).clicked() {
                     toggle = Some((name.clone(), "on", !*on));
                 }
-                if icons::button(ui, if *frozen { Icon::Snowflake } else { Icon::Sun }, 18.0, "Freeze/Thaw", false).clicked() {
+                if crate::layers::state_button(ui, if *frozen { Icon::Snowflake } else { Icon::Sun }, 18.0, "Freeze/Thaw", false).clicked() {
                     toggle = Some((name.clone(), "frozen", !*frozen));
                 }
-                if icons::button(ui, if *locked { Icon::Lock } else { Icon::Unlock }, 18.0, "Lock/Unlock", false).clicked() {
+                if crate::layers::state_button(ui, if *locked { Icon::Lock } else { Icon::Unlock }, 18.0, "Lock/Unlock", false).clicked() {
                     toggle = Some((name.clone(), "locked", !*locked));
                 }
                 let (sr, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
@@ -576,7 +576,8 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
         let _ = app.run("layer.current", json!({ "name": n }));
     }
     if let Some((n, k, v)) = toggle {
-        let _ = app.run("layer.set", json!({ "name": n, k: v }));
+        let (command, params) = crate::layers::state_action(ui.input(|i| i.modifiers.shift), &n, k, v);
+        let _ = app.run(command, params);
     }
 }
 
@@ -689,6 +690,41 @@ fn attr_field(ui: &mut egui::Ui, id: egui::Id, a: &cadcraft_engine::AttributeRow
     (resp.lost_focus() && buf != a.value).then_some(buf)
 }
 
+/// Text waiting in a Properties field of several block references, kept with the values the references
+/// had under that tag when it was typed: `seen` is a hash of each reference's value (and of which have the attribute), `shown` what the field showed.
+#[derive(Clone)]
+struct PendingMulti {
+    seen: u64,
+    shown: String,
+    text: String,
+}
+
+/// [`edit_field`] for one tag of several block references. Pending text is bound to the values the
+/// references had when it was typed: when any of them changed since (an ATTEDIT, an undo) the text
+/// is dropped and `stale` set, as [`attr_field`] does for one reference, rather than written over the
+/// new values.
+fn several_attr_field(ui: &mut egui::Ui, id: egui::Id, shown: &str, seen: u64, stale: &mut bool) -> Option<String> {
+    let te = id.with("te");
+    let w = ui.available_width() - 10.0;
+    let pending = ui.data(|d| d.get_temp::<PendingMulti>(id));
+    if let Some(p) = pending.as_ref().filter(|p| p.seen != seen) {
+        *stale |= p.text != p.shown;
+        ui.data_mut(|d| d.remove::<PendingMulti>(id));
+        ui.memory_mut(|m| m.surrender_focus(te));
+        let mut buf = shown.to_string();
+        ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut buf).id(te).font(crate::theme::body()).interactive(false));
+        return None;
+    }
+    let mut buf = pending.map_or_else(|| shown.to_string(), |p| p.text);
+    let resp = ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut buf).id(te).font(crate::theme::body()));
+    if ui.memory(|m| m.has_focus(te)) {
+        ui.data_mut(|d| d.insert_temp(id, PendingMulti { seen, shown: shown.to_string(), text: buf.clone() }));
+    } else {
+        ui.data_mut(|d| d.remove::<PendingMulti>(id));
+    }
+    (resp.lost_focus() && buf != shown).then_some(buf)
+}
+
 /// Drop pending text when the row changed or disappeared. Return true if the field must ignore this frame's input.
 fn take_stale_pending(ui: &mut egui::Ui, id: egui::Id, current: Option<&cadcraft_engine::AttributeRow>, stale: &mut bool) -> bool {
     let pending = ui.data(|d| d.get_temp::<PendingAttr>(id));
@@ -741,6 +777,17 @@ fn report_stale_attribute(app: &mut CadApp, stale: bool) {
     }
 }
 
+/// Runs ATTEDIT for a Properties edit. A value with line breaks, or a multiline attribute, is not
+/// changed among several references: say which, so a partial edit is not taken for a whole one.
+fn run_attedit(app: &mut CadApp, p: Value) {
+    if let Ok(r) = app.run("attedit", p)
+        && let Some(tags) = r.get("multilineTags").and_then(Value::as_array)
+    {
+        let tags = tags.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+        app.session.echo(crate::tf!("Not changed (edit them one reference at a time, in Edit Attributes): {tags}", tags = tags));
+    }
+}
+
 /// Reports a numeric field the user typed that isn't a number; the field shows its value again.
 fn report_bad(app: &mut CadApp, bad: Option<String>) {
     if let Some(text) = bad {
@@ -759,6 +806,24 @@ fn pick_menu(ui: &mut egui::Ui, current: &str, items: impl IntoIterator<Item = S
             for it in items {
                 if ui.button(shown(&it)).clicked() {
                     out = Some(it);
+                    ui.close();
+                }
+            }
+        });
+    });
+    out
+}
+
+/// Like [`pick_menu`], but returns the picked item's position. Two items can carry the same
+/// label — the Deg/Min/Sec precision samples do — so the label alone does not say which of
+/// them was picked (#3691).
+fn pick_menu_index(ui: &mut egui::Ui, current: &str, items: impl IntoIterator<Item = String>) -> Option<usize> {
+    let mut out = None;
+    ui.menu_button(current.to_string(), |ui| {
+        egui::ScrollArea::vertical().max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
+            for (n, it) in items.into_iter().enumerate() {
+                if ui.button(it).clicked() {
+                    out = Some(n);
                     ui.close();
                 }
             }
@@ -1009,6 +1074,29 @@ fn plot_style_table_row(
     manager
 }
 
+/// Compare the precision values before formatting: different DMS precisions can have the same sample.
+fn shared_precision_sample(d: &cadcraft_doc::Drawing, dims: &[&cadcraft_doc::Dimension], angular: bool, labels: &[String]) -> String {
+    let mut precisions = dims.iter().map(|dm| {
+        let st = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
+        usize::from(if angular { st.angular_decimals } else { st.decimals })
+    });
+    let Some(n) = precisions.next().filter(|n| precisions.all(|value| value == *n)) else { return VARIES.into() };
+    labels.get(n).cloned().unwrap_or_else(|| n.to_string())
+}
+
+/// The precision labels of several selected dimensions when every one of them shows its
+/// measurement in the same unit format — DIMLUNIT, or DIMAUNIT for an angular dimension — as
+/// samples in that format (#3691); `None` when their units differ, so callers keep plain numbers.
+pub(crate) fn selected_precision_labels(d: &cadcraft_doc::Drawing, dims: &[&cadcraft_doc::Dimension]) -> Option<Vec<String>> {
+    let mut units = dims.iter().map(|dm| {
+        let st = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
+        let angular = matches!(dm.kind, cadcraft_doc::DimKind::Angular | cadcraft_doc::DimKind::Angular3P);
+        (if angular { st.angular_unit } else { st.linear_unit }, angular)
+    });
+    let (unit, angular) = units.next()?;
+    units.all(|u| u == (unit, angular)).then(|| cadcraft_engine::properties::precision_labels(i64::from(unit), angular))
+}
+
 /// Properties palette: the selection's common properties, or the current defaults when nothing is selected; formats lengths per drawing units and dispatches setter commands.
 pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
     // A field keeps unconfirmed text under its id, and handles repeat across drawings: with the
@@ -1016,6 +1104,107 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
     // drawing's field never reaches another's.
     let drawing = app.session.state().ok().map(|st| (st.uid, st.block_edit.as_ref().map(|be| be.name.clone())));
     ui.push_id(drawing, |ui| drawing_properties(app, ui));
+}
+
+/// The attributes the block references `sel` have, one row per tag (in any case): the tag, the value they
+/// share (`*VARIES*` where they differ or some reference has none), whether any can be edited here, and a
+/// hash of every reference's value, which tells a change made since text was typed. One pass over the
+/// attributes; a row keeps no value per reference, so the work grows with the attributes, not with their
+/// number times the references.
+fn several_attribute_summary(d: &cadcraft_doc::Drawing, sel: &[cadcraft_engine::doc::Handle]) -> Vec<(String, String, bool, u64)> {
+    use std::hash::{Hash, Hasher};
+    #[derive(Default)]
+    struct Row {
+        tag: String,
+        first: Option<String>,
+        varies: bool,
+        count: usize,
+        editable: bool,
+        hash: std::hash::DefaultHasher,
+    }
+    let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut rows: Vec<Row> = Vec::new();
+    for (n, h) in sel.iter().enumerate() {
+        // This reference's value per row: attributes sharing a tag show their value when they agree.
+        let mut mine: Vec<(usize, String)> = Vec::new();
+        for a in cadcraft_engine::attributes(d, *h) {
+            let at = *index.entry(a.tag.to_ascii_lowercase()).or_insert_with(|| {
+                rows.push(Row { tag: a.tag.clone(), ..Row::default() });
+                rows.len() - 1
+            });
+            rows[at].editable |= a.editable && !a.multiline && !a.value.contains(['\n', '\r']);
+            // Every attribute is hashed as it is, before attributes sharing a tag are collapsed to one value:
+            // a change to either of two duplicates tells.
+            (n, &a.value).hash(&mut rows[at].hash);
+            match mine.iter_mut().find(|(i, _)| *i == at) {
+                Some((_, v)) if *v != a.value => *v = VARIES.to_string(),
+                Some(_) => {}
+                None => mine.push((at, a.value)),
+            }
+        }
+        for (at, v) in mine {
+            let r = &mut rows[at];
+            r.count += 1;
+            r.varies |= v == VARIES || r.first.as_ref().is_some_and(|f| *f != v);
+            r.first.get_or_insert(v);
+        }
+    }
+    rows.into_iter()
+        .map(|r| {
+            let shared = r.first.filter(|_| !r.varies && r.count == sel.len());
+            (r.tag, shared.unwrap_or_else(|| VARIES.to_string()), r.editable, r.hash.finish())
+        })
+        .collect()
+}
+
+/// The attributes the selected block references have, one row per tag (in any case): the value they
+/// share, `*VARIES*` where they differ or some reference has no attribute with the tag. An edit
+/// gives the value to every attribute with the tag, in every reference, into `att_set`.
+fn several_attribute_rows(
+    ui: &mut egui::Ui,
+    d: &cadcraft_doc::Drawing,
+    sel: &[cadcraft_engine::doc::Handle],
+    memo: &SelectionMemo,
+    ids: &[String],
+    (att_set, stale): (&mut Option<Value>, &mut bool),
+    group: &dyn Fn(&mut egui::Ui, &str),
+) {
+    let rows: Vec<(String, String, bool, u64)> = memo.get("insert.attributes", || several_attribute_summary(d, sel));
+    // A tag the references no longer have (ATTSYNC, an undo) takes its pending text with it, and the
+    // user is told, as for a removed row of one reference.
+    let base = ui.scope_id();
+    let tags_id = base.with(("attvals tags", ids));
+    let now: Vec<String> = rows.iter().map(|r| r.0.clone()).collect();
+    let before = ui.data_mut(|data| data.get_temp::<Vec<String>>(tags_id).unwrap_or_default());
+    for tag in before.iter().filter(|t| !now.contains(t)) {
+        let id = base.with(("attvals", ids, tag));
+        if let Some(p) = ui.data(|data| data.get_temp::<PendingMulti>(id)) {
+            *stale |= p.text != p.shown;
+            ui.data_mut(|data| data.remove::<PendingMulti>(id));
+            ui.memory_mut(|m| m.surrender_focus(id.with("te")));
+        }
+    }
+    ui.data_mut(|data| data.insert_temp(tags_id, now));
+    if rows.is_empty() {
+        return;
+    }
+    group(ui, "Attributes");
+    for (tag, value, editable, seen) in &rows {
+        data_row(ui, tag, |ui| {
+            let id = base.with(("attvals", ids, tag));
+            if !editable {
+                // A row that turned read-only keeps no text typed while it could be edited.
+                if let Some(p) = ui.data(|d| d.get_temp::<PendingMulti>(id)) {
+                    *stale |= p.text != p.shown;
+                    ui.data_mut(|d| d.remove::<PendingMulti>(id));
+                    ui.memory_mut(|m| m.surrender_focus(id.with("te")));
+                }
+                value_box(ui, &value.replace('\n', " "), false, false);
+            } else if let Some(v) = several_attr_field(ui, id, value, *seen, stale) {
+                *att_set = Some(json!({ "handles": ids, "values": { tag.clone(): v } }));
+            }
+        });
+    }
 }
 
 fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
@@ -1033,7 +1222,8 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
     let mut bad: Option<String> = None;
     if sel.is_empty() {
         // Current properties for new objects; each row runs the command that sets it.
-        let layers: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
+        let mut layers: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
+        layers.sort_by_key(|name| crate::layers::natural_lower(name));
         let linetypes: Vec<String> = d.linetypes.iter().map(|l| l.name.clone()).collect();
         let text_styles: Vec<String> = d.text_styles.iter().map(|l| l.name.clone()).collect();
         let dim_styles: Vec<String> = d.dim_styles.iter().map(|l| l.name.clone()).collect();
@@ -1043,9 +1233,9 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
         let mut act = |c: &'static str, p: Value| action = Some((c, p));
         // In the Block Editor, the edited block's name and description come first.
         let edited = app.session.state().ok().and_then(|st| {
-            let be = st.block_edit.as_ref().filter(|be| !be.current)?;
-            let b = d.block(&be.name).or_else(|| be.host.doc.block(&be.name));
-            Some((be.name.clone(), b.map(|b| b.description.clone()).unwrap_or_default()))
+            let (key, be) = (st.edited_key()?, st.block_edit.as_ref()?);
+            let b = d.blocks.get(key).or_else(|| be.host.doc.blocks.get(&be.name));
+            Some((key.to_string(), b.map(|b| b.description.clone()).unwrap_or_default()))
         });
         if let Some((name, description)) = edited {
             prop_row(ui, "Name", |ui| {
@@ -1213,7 +1403,8 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
     let lts = same("ltscale", &|e| format!("{:.4}", e.common.ltscale));
     let lw = same("lineweight", &|e| e.common.lineweight.name());
     let tr = same("transparency", &|e| e.common.transparency.name());
-    let layers: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
+    let mut layers: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
+    layers.sort_by_key(|name| crate::layers::natural_lower(name));
     let linetypes: Vec<String> = d.linetypes.iter().map(|l| l.name.clone()).collect();
     let ids = &*memo.ids();
     let mut set: Option<Value> = None;
@@ -1362,7 +1553,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                 prop_row(ui, "Delta X", |ui| read_only(ui, &len(dlt.x)));
                 prop_row(ui, "Delta Y", |ui| read_only(ui, &len(dlt.y)));
                 // Length and angle keep the start point and move the end point.
-                num(ui, "Length", "length", len(dlt.len()), &mut set, &mut bad, ids);
+                num(ui, "Length", "length", len((l.b - l.a).len()), &mut set, &mut bad, ids);
                 num(ui, "Angle", "angle", real(dlt.angle().to_degrees()), &mut set, &mut bad, ids);
             }
             EntityKind::Circle(c) => {
@@ -1465,7 +1656,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                         data_row(ui, &a.tag, |ui| {
                             // A value with line breaks is edited in the Edit Attributes dialog;
                             // a single-line field would join its lines.
-                            if !a.editable || a.value.contains('\n') {
+                            if !a.editable || a.value.contains(['\n', '\r']) {
                                 // The value cannot be edited here now (it became constant, or it
                                 // gained a line break), but text typed while it could still waits
                                 // under this place: drop and report it, as `attr_field` does.
@@ -1538,10 +1729,17 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                 }
             });
         }
-        let precision = shared("dim.precision", &|_, st| st.decimals.to_string());
+        // The precisions as samples in the selected dimensions' unit format (#3691). An angular
+        // dimension's text is written with DIMADEC, so its row reads and writes that precision;
+        // a selection that mixes angular and linear dimensions keeps the plain decimal labels.
+        let angular = dims.iter().all(|dm| matches!(dm.kind, cadcraft_doc::DimKind::Angular | cadcraft_doc::DimKind::Angular3P));
+        let labels = selected_precision_labels(d, &dims).unwrap_or_else(|| (0..=8u8).map(|n| n.to_string()).collect());
+        let precision = memo.get("dim.precision", || shared_precision_sample(d, &dims, angular, &labels));
         prop_row(ui, "Precision", |ui| {
-            if let Some(n) = pick_menu(ui, &precision, (0..=8).map(|n: u8| n.to_string())).and_then(|n| n.parse::<u8>().ok()) {
-                set = Some(json!({ "handles": ids, "precision": n }));
+            // The picked position, not the first label that matches it: samples repeat.
+            if let Some(n) = pick_menu_index(ui, &precision, labels.iter().cloned()) {
+                let key = if angular { "angularDecimals" } else { "precision" };
+                set = Some(json!({ "handles": ids, key: n }));
             }
         });
     } else if !drawn && sel.iter().filter_map(|h| d.entity(*h)).all(|x| std::mem::discriminant(&x.kind) == std::mem::discriminant(&e.kind)) {
@@ -1573,7 +1771,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                 ] {
                     prop_row(ui, label, |ui| read_only(ui, &value));
                 }
-                num(ui, "Length", "length", shared("line.length", &|k| line(k).map(|l| lenx((l.b.xy() - l.a.xy()).len()))), &mut set, &mut bad, ids);
+                num(ui, "Length", "length", shared("line.length", &|k| line(k).map(|l| lenx((l.b - l.a).len()))), &mut set, &mut bad, ids);
                 num(
                     ui,
                     "Angle",
@@ -1709,6 +1907,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                 num(ui, "Rotation", "rotation", rotation, &mut set, &mut bad, ids);
                 let scale = shared("insert.scale", &|k| if let EntityKind::Insert(i) = k { Some(realx(i.scale.x)) } else { None });
                 num(ui, "Scale", "scale", scale, &mut set, &mut bad, ids);
+                several_attribute_rows(ui, d, &sel, &memo, ids, (&mut att_set, &mut att_stale), &group);
             }
             _ => {}
         }
@@ -1736,7 +1935,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
         let _ = app.run("blocks.reference.set", p);
     }
     if let Some(p) = att_set {
-        let _ = app.run("attedit", p);
+        run_attedit(app, p);
     }
 }
 
@@ -1848,6 +2047,33 @@ mod tests {
         assert!(!texts.iter().any(|t| t == "A"), "the tag is not translated; painted: {texts:?}");
     }
 
+    /// Several block references selected: one attributes row per tag, showing the value they share
+    /// or `*VARIES*`; an edit by tag, in any case, reaches every reference.
+    #[test]
+    fn several_block_references_show_one_attribute_row_per_tag() {
+        let mut app = CadApp::new(Session::default(), Services::default());
+        let mut hs = vec![app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap()["handles"][0].clone()];
+        for (tag, default) in [("SHARED", "same"), ("DIFFERS", "one")] {
+            hs.push(app.run("attdef", json!({ "tag": tag, "default": default, "at": [0, 1] })).unwrap()["handle"].clone());
+        }
+        app.run("block", json!({ "name": "B", "base": [0, 0], "handles": hs, "keep": "delete" })).unwrap();
+        let a = app.run("insert", json!({ "name": "B", "at": [0, 0] })).unwrap()["handle"].clone();
+        let b = app.run("insert", json!({ "name": "B", "at": [50, 0], "attribs": { "DIFFERS": "two" } })).unwrap()["handle"].clone();
+        app.run("select", json!({ "handles": [a.clone(), b.clone()] })).unwrap();
+
+        // The value is painted after its label.
+        let after = |texts: &[String], label: &str| texts.iter().position(|t| t == label).and_then(|i| texts.get(i + 1)).cloned();
+        let texts = painted_texts(&mut app, properties_section);
+        assert!(texts.iter().any(|t| t == "Attributes"), "painted: {texts:?}");
+        assert_eq!(after(&texts, "DIFFERS").as_deref(), Some(VARIES), "painted: {texts:?}");
+        assert_eq!(after(&texts, "SHARED").as_deref(), Some("same"), "painted: {texts:?}");
+
+        // Giving the tag one value to both references makes the row show it.
+        app.run("attedit", json!({ "handles": [a, b], "values": { "differs": "both" } })).unwrap();
+        let texts = painted_texts(&mut app, properties_section);
+        assert_eq!(after(&texts, "DIFFERS").as_deref(), Some("both"), "painted: {texts:?}");
+    }
+
     /// Several dimensions selected: the Properties palette shows all of a dimension's properties,
     /// `*VARIES*` for those that differ, and an edit applies to every dimension.
     #[test]
@@ -1867,6 +2093,28 @@ mod tests {
         app.run("properties.set", json!({ "handles": [first, second], "textHeight": 7 })).unwrap();
         let texts = painted_texts(&mut app, properties_section);
         assert!(texts.iter().any(|t| t == "7.0000" || t == "7"), "the common text height is shown; painted: {texts:?}");
+    }
+
+    #[test]
+    fn different_dms_precisions_vary_even_when_the_samples_match() {
+        let mut app = CadApp::new(Session::default(), Services::default());
+        app.run("dimstyle", json!({ "name": "Standard", "DIMAUNIT": 1, "DIMADEC": 3 })).unwrap();
+        let handles =
+            [10, 20].map(|x| app.run("dimangular", json!({ "vertex": [0, 0], "p1": [x, 0], "p2": [0, x], "at": [5, 5] })).unwrap()["handle"].clone());
+        let sample = |app: &CadApp| {
+            let d = app.session.doc().unwrap();
+            let dims: Vec<_> = d.model.iter().filter_map(|e| if let EntityKind::Dimension(dm) = &e.kind { Some(dm) } else { None }).collect();
+            assert_eq!(dims.len(), 2);
+            let labels = selected_precision_labels(d, &dims).unwrap();
+            assert_eq!(labels[3], labels[4], "DMS precisions 3 and 4 share a sample");
+            (shared_precision_sample(d, &dims, true, &labels), labels[3].clone())
+        };
+        let (shown, label) = sample(&app);
+        assert_eq!(shown, label, "two dimensions at precision 3 show their common sample");
+
+        app.run("properties.set", json!({ "handles": [&handles[1]], "angularDecimals": 4 })).unwrap();
+        let (shown, _) = sample(&app);
+        assert_eq!(shown, VARIES, "precisions 3 and 4 differ despite the identical samples");
     }
 
     /// Values the display rounds alike still count as different: two dimensions whose text heights
@@ -1904,6 +2152,32 @@ mod tests {
         app.run("properties.set", json!({ "handles": [circles[1].clone()], "radius": 2.000001 })).unwrap();
         let h = palette(app);
         assert!(h.query_all_by_value(VARIES).count() > 0, "radii 2 and 2.000001 vary");
+    }
+
+    /// The palette, for one line and for several, and Quick Properties show a sloped line's 3D
+    /// length, as LIST does (#4505).
+    #[test]
+    fn a_sloped_line_shows_its_3d_length() {
+        use cadcraft_doc::{EntityKind, Line};
+        use cadcraft_geom::Vec3;
+        let mut app = CadApp::new(Session::default(), Services::default());
+        // 5 long each, 3 of it in plan.
+        let handles = [0.0, 9.0]
+            .map(|y| app.session.add_entity(EntityKind::Line(Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(3.0, y, 4.0) })).unwrap().hex());
+        let quick: fn(&mut CadApp, &mut egui::Ui) = |app, ui| {
+            app.session.settings.qpmode = true;
+            crate::quick::quick_properties(app, &ui.ctx().clone());
+        };
+        for (name, section, shown) in [
+            ("one", properties_section as fn(&mut CadApp, &mut egui::Ui), &handles[..1]),
+            ("several", properties_section, &handles[..]),
+            ("quick", quick, &handles[..1]),
+        ] {
+            app.run("select", json!({ "handles": shown })).unwrap();
+            let texts = painted_texts(&mut app, section);
+            let length = texts.iter().position(|t| t == "Length").and_then(|i| texts.get(i + 1));
+            assert_eq!(length.map(String::as_str), Some("5.0000"), "{name}; painted: {texts:?}");
+        }
     }
 
     /// Two objects of each type, selected together: the palette shows the type's properties (not
