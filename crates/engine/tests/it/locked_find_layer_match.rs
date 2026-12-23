@@ -43,8 +43,10 @@ fn replacing_leaves_text_on_a_locked_layer_and_counts_what_it_changed() {
     assert_eq!((text(&s, free).as_str(), text(&s, held).as_str()), ("new free", "old old"));
     assert_eq!((r["total"].as_u64(), r["matches"].as_array().map(Vec::len)), (Some(1), Some(1)), "{r}");
     assert!(message(&r).contains("1 object was on a locked layer."), "{r}");
+    let undo = s.state().unwrap().undo.len();
     let r = s.execute("find", &json!({ "find": "old", "replace": "new" })).unwrap();
     assert_eq!(r["total"], 0, "{r}");
+    assert_eq!(s.state().unwrap().undo.len(), undo, "nothing to undo");
     assert!(message(&r).contains("Nothing was changed."), "{r}");
 }
 

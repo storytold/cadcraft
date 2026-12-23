@@ -357,7 +357,11 @@ fn run_find(s: &mut Session, p: &Value) -> Result<Value> {
         total = found.iter().filter_map(|v| v["count"].as_u64()).sum();
     }
     let n = edits.len();
-    if rep.is_some() {
+    if rep.is_none() {
+        let sel: Vec<Handle> = found.iter().filter_map(|v| v["handle"].as_str().and_then(Handle::parse_hex)).collect();
+        s.set_selection(sel);
+    } else if !edits.is_empty() {
+        // Nothing to replace leaves no undo step.
         let doc = s.doc_mut()?;
         for (h, k) in edits {
             doc.modify_entity(h, |e| {
@@ -367,9 +371,6 @@ fn run_find(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             })?;
         }
-    } else {
-        let sel: Vec<Handle> = found.iter().filter_map(|v| v["handle"].as_str().and_then(Handle::parse_hex)).collect();
-        s.set_selection(sel);
     }
     let mut msg =
         if rep.is_some() { format!("{total} replacement(s) in {n} object(s)") } else { format!("{total} match(es) in {} object(s)", found.len()) };
