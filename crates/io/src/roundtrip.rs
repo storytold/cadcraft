@@ -788,7 +788,9 @@ fn compare_store(name: &str, sa: &EntityStore, sb: &EntityStore, ctx: &Ctx, move
 
 /// Group 92 bit 2 describes how the file encodes the boundary, not its geometry. The
 /// model represents both encodings as closed polylines with bulges. Reclassify the
-/// change only when toggling that bit accounts for the entire hatch difference.
+/// change only when toggling that bit accounts for the entire hatch difference. A loop
+/// sampled from an elliptic or spline edge is not reclassified: its exact curve was
+/// already approximated when it was read.
 fn hatch_representation_only(a: &cadcraft_doc::Hatch, b: &cadcraft_doc::Hatch, n: &Norm) -> bool {
     const POLYLINE: i64 = 2;
     if a.loops.len() != b.loops.len() {
@@ -796,6 +798,11 @@ fn hatch_representation_only(a: &cadcraft_doc::Hatch, b: &cadcraft_doc::Hatch, n
     }
     let mut changed = false;
     for (x, y) in a.loops.iter().zip(&b.loops) {
+        if x.boundary_flags.is_some_and(|f| f & cadcraft_doc::HatchLoop::SAMPLED_CURVE != 0)
+            || y.boundary_flags.is_some_and(|f| f & cadcraft_doc::HatchLoop::SAMPLED_CURVE != 0)
+        {
+            return false;
+        }
         match (x.boundary_flags, y.boundary_flags) {
             (Some(x), Some(y)) if (x ^ y) == POLYLINE => changed = true,
             (x, y) if x == y => {}

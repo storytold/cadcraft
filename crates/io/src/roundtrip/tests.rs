@@ -181,6 +181,44 @@ fn hatch_boundary_representation_does_not_hide_other_flags() {
     assert_eq!(c.tally(Category::Representation).changed, 0);
 }
 
+/// A D-shaped SOLID hatch whose curved side is one elliptic edge (group 92 = 1). Reading samples
+/// that edge into straight segments, and the writer saves the sampled loop as a polyline.
+fn elliptic_edge_hatch_round_trip() -> (Drawing, Drawing) {
+    let dxf = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n0\nENDSEC\n\
+               0\nSECTION\n2\nENTITIES\n0\nHATCH\n5\n100\n100\nAcDbEntity\n8\n0\n100\nAcDbHatch\n\
+               10\n0\n20\n0\n30\n0\n210\n0\n220\n0\n230\n1\n2\nSOLID\n70\n1\n71\n0\n91\n1\n92\n1\n93\n3\n\
+               72\n1\n10\n0\n20\n0\n11\n10\n21\n0\n\
+               72\n3\n10\n0\n20\n0\n11\n10\n21\n0\n40\n0.5\n50\n0\n51\n90\n73\n1\n\
+               72\n1\n10\n0\n20\n5\n11\n0\n21\n0\n\
+               97\n0\n75\n0\n76\n1\n98\n0\n0\nENDSEC\n0\nEOF\n";
+    let before = crate::read_dxf(dxf.as_bytes()).unwrap();
+    let after = crate::read_dxf(crate::write_dxf(&before).as_bytes()).unwrap();
+    (before, after)
+}
+
+#[test]
+fn hatch_boundary_sampled_from_an_elliptic_edge_is_a_geometry_change() {
+    let (before, after) = elliptic_edge_hatch_round_trip();
+    let get_loop = |d: &Drawing| {
+        let e = d.model.iter().next().unwrap();
+        let EntityKind::Hatch(h) = &e.kind else { panic!("expected HATCH") };
+        assert_eq!(h.loops.len(), 1);
+        h.loops[0].clone()
+    };
+    let a = get_loop(&before);
+    let b = get_loop(&after);
+    assert_eq!(a.boundary_flags.map(|f| f & !HatchLoop::SAMPLED_CURVE), Some(1));
+    assert!(a.boundary_flags.is_some_and(|f| f & HatchLoop::SAMPLED_CURVE != 0), "the read side is marked sampled");
+    assert_eq!(b.boundary_flags, Some(3));
+    assert!(a.vertices.len() > 4, "the elliptic edge is sampled: {:?}", a.vertices);
+    assert_eq!(a.vertices, b.vertices);
+    let c = cmp(&before, &after);
+    let changes = only(&c, Category::Geometry, Change::Changed);
+    assert_eq!(changes.len(), 1, "sampling the elliptic edge changes the geometry: {:#?}", c.differences);
+    assert!(changes[0].detail.contains("loops[0].boundary_flags:"), "{:?}", changes[0]);
+    assert_eq!(c.tally(Category::Representation).changed, 0);
+}
+
 #[test]
 fn angles_a_whole_turn_apart_are_the_same() {
     let mut a = drawing();
