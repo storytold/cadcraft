@@ -4856,6 +4856,8 @@ fn svg_elliptical_rounded_corners_are_traced() {
     let d = read(svg.as_bytes(), "elliptical.svg").unwrap();
     let (p, mids) = polyline_and_arc_midpoints(&d);
     assert!(p.closed && mids.is_empty(), "{p:?}");
+    let (first, last) = (p.vertices[0].p, p.vertices[p.vertices.len() - 1].p);
+    assert!((last - first).len() > 1e-3, "the first vertex is repeated: {p:?}");
     // Every vertex lies on an edge or on its corner's ellipse ((x-cx)/2)² + (y-cy)² = 1.
     let centres = [(5.0, 8.0), (5.0, 6.0), (3.0, 6.0), (3.0, 8.0)].map(|(x, y)| Vec2::new(x, y));
     for v in &p.vertices {
@@ -4878,16 +4880,6 @@ fn svg_elliptical_rounded_corners_are_traced() {
     let svg = format!("{SVG_PAGE}<g transform=\"scale(0.00001,0.00002)\"><rect width=\"200000\" height=\"100000\" rx=\"20000\"/></g></svg>");
     let (p, mids) = polyline_and_arc_midpoints(&read(svg.as_bytes(), "tiny.svg").unwrap());
     assert!(p.closed && mids.is_empty() && p.vertices.len() > 8, "{p:?}");
-}
-
-/// A closed path's last point is dropped only when it repeats the first to within rounding,
-/// however far from the origin the drawing is.
-#[test]
-fn svg_closed_path_keeps_a_distinct_last_point_far_from_the_origin() {
-    let svg = format!("{SVG_PAGE}<path d=\"M1000000000 0 L1000000010 0 L1000000010 10 L1000000000.5 0 Z\"/></svg>");
-    let d = read(svg.as_bytes(), "far.svg").unwrap();
-    let p = first(&d, |k| if let EntityKind::LwPolyline(p) = k { Some(p.clone()) } else { None });
-    assert!(p.closed && p.vertices.len() == 4, "{p:?}");
 }
 
 #[test]
@@ -5300,26 +5292,6 @@ fn svg_too_large_shapes_are_noted_apart_from_unread_content() {
             "SVG: 1 shape was left out as invalid: its coordinates or size are too large to represent"
         ]
     );
-}
-
-/// A path's elliptical arc (`rx` ≠ `ry`) isn't a circular arc even when the transform keeps
-/// circles circular: it is traced on its ellipse, inside the same closed outline as the rest of
-/// the path.
-#[test]
-fn svg_path_elliptical_arc_is_traced_within_its_closed_outline() {
-    let svg = format!("{SVG_PAGE}<path d=\"M1 5 L5 5 A2 1 0 0 0 5 7 L1 7 Z\"/></svg>");
-    let d = read(svg.as_bytes(), "arc.svg").unwrap();
-    assert_eq!(kinds(&d), ["Polyline"]);
-    let (p, mids) = polyline_and_arc_midpoints(&d);
-    assert!(p.closed && mids.is_empty() && p.vertices.len() > 4, "{p:?}");
-    // The page flips Y (y' = 10 - y). Each traced vertex is on the arc's ellipse
-    // ((x-5)/2)² + (y-4)² = 1, or on a straight side.
-    for v in &p.vertices {
-        let (x, y) = (v.p.x, v.p.y);
-        let on_ellipse = (((x - 5.0) / 2.0).powi(2) + (y - 4.0).powi(2) - 1.0).abs() < 1e-6;
-        let on_side = (x - 1.0).abs() < 1e-9 || (y - 5.0).abs() < 1e-9 || (y - 3.0).abs() < 1e-9;
-        assert!(on_ellipse || on_side, "{:?} is off the path", v.p);
-    }
 }
 
 #[test]

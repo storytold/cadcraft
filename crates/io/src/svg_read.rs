@@ -198,6 +198,7 @@ impl Parser {
                     let path = Subpath {
                         start: point(path.start),
                         closed: path.closed,
+                        ends_on_start: false,
                         segs: path
                             .segs
                             .into_iter()
@@ -410,22 +411,16 @@ impl Parser {
                 run.push(PolyVertex::new(start));
             }
         }
+        if sp.ends_on_start && run.len() > 2 {
+            // The last segment's end repeats the first vertex; its bulge is on the vertex before.
+            run.pop();
+        }
         self.flush_run(&mut run, sp.closed && !has_spline)?;
         self.flush_ctrl(&mut ctrl)?;
         Ok(())
     }
 
     fn flush_run(&mut self, run: &mut Vec<PolyVertex>, closed: bool) -> Result<()> {
-        // A closed run that ends back on its first vertex (to within rounding): the closing
-        // segment is that last step, so the repeated vertex goes and the step's bulge stays on
-        // the vertex before it.
-        if closed
-            && run.len() > 2
-            && let (Some(first), Some(last)) = (run.first(), run.last())
-            && (last.p - first.p).len() <= 64.0 * f64::EPSILON * (1.0 + first.p.x.abs().max(first.p.y.abs()))
-        {
-            run.pop();
-        }
         if run.len() >= 2 {
             let vertices = std::mem::take(run);
             self.add(EntityKind::LwPolyline(LwPolyline { vertices, closed, const_width: 0.0, elevation: 0.0, plinegen: false }))?;
@@ -538,7 +533,7 @@ fn rounded_rect(x: f64, y: f64, w: f64, h: f64, rx: f64, ry: f64) -> Subpath {
         }
         segs.push(Seg::Arc { rx, ry, rot: 0.0, large: false, sweep: true, end: arc_end });
     }
-    Subpath { start, segs, closed: true }
+    Subpath { start, segs, closed: true, ends_on_start: true }
 }
 
 /// One `M …` run of a `d` attribute.
@@ -546,6 +541,8 @@ struct Subpath {
     start: Vec2,
     segs: Vec<Seg>,
     closed: bool,
+    /// The last segment ends on `start`, so its end isn't a vertex of its own.
+    ends_on_start: bool,
 }
 
 enum Seg {
@@ -632,6 +629,7 @@ fn parse_path(d: &str) -> Result<Vec<Subpath>> {
         .map(|sp| Subpath {
             start: point(sp.start),
             closed: sp.closed,
+            ends_on_start: false,
             segs: sp
                 .segs
                 .into_iter()
