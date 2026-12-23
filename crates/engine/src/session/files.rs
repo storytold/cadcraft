@@ -135,6 +135,7 @@ impl Session {
 mod tests {
     use super::*;
     use cadcraft_doc::{Common, EntityKind, Line, RawTag, Unknown, ole_key};
+    use cadcraft_geom::Vec2;
 
     /// An OLE frame with small proxy graphics and a frame far too large for a view: before its picture is known the
     /// drawing fits (the proxy), after it the extents are the frame's.
