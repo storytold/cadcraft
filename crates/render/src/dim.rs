@@ -395,7 +395,18 @@ pub fn dimension_geometry_with(d: &Dimension, st: &DimStyle, dimscale: f64, font
 /// Generate the geometry of a dimension in paper space (`paper`) or model space, which decides
 /// what a negative DIMLFAC does. The dimension's own overrides are applied to `st`.
 pub fn dimension_geometry_in(d: &Dimension, st: &DimStyle, dimscale: f64, font: &DimText, paper: bool) -> DimGeometry {
-    let mut overridden = st.with_overrides(&d.overrides);
+    geometry_with_style(d, st.with_overrides(&d.overrides), dimscale, font, paper, true)
+}
+
+/// The caller has applied the dimension's overrides and resolved the drawing's text style.
+pub(super) fn geometry_with_style(
+    d: &Dimension,
+    mut overridden: DimStyle,
+    dimscale: f64,
+    font: &DimText,
+    paper: bool,
+    fill_glyphs: bool,
+) -> DimGeometry {
     overridden.linear_factor = overridden.linear_factor_in(paper);
     let config = DimConfig::new(d, &overridden, dimscale, font);
     let st = config.style;
@@ -430,7 +441,7 @@ pub fn dimension_geometry_in(d: &Dimension, st: &DimStyle, dimscale: f64, font: 
         && split_below(&g.mtext).1.is_none()
     {
         let layout = cadcraft_fonts::layout_mtext_with(&g.mtext, &params(Vec2::ZERO, 0.0));
-        linear::clear_placed_text(&config, &mut g, &mut text_mid, text_angle, placement, &layout);
+        linear::clear_placed_text(&config, &mut g, &mut text_mid, text_angle, placement, &layout, fill_glyphs);
     }
     // DIMINSPECT: a frame round the text, with separators between label, value and rate.
     if let Some(ins) = &d.marks.inspect

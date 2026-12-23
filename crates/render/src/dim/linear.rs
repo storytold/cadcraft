@@ -1,5 +1,6 @@
 use super::text::linear_text;
 use super::{DimConfig, DimGeometry, DimKind, LineRole, Vec2, ext_line, readable};
+use cadcraft_geom::{Line, line_line};
 
 struct LinearDimState {
     p1: Vec2,
@@ -45,6 +46,24 @@ pub(super) fn draw_linear(config: &DimConfig<'_>, g: &mut DimGeometry, text_angl
     LinearPlacement { origin: state.f1, direction: state.u, offset: state.offset }
 }
 
+// The renderer fills a glyph by nonzero winding. Overlapping components can
+// wind twice in the same direction, while a counter winds the other way.
+fn in_glyph(glyph: &[Vec<Vec2>], p: Vec2) -> bool {
+    let mut winding = 0;
+    for ring in glyph {
+        let Some(mut a) = ring.last().copied() else { continue };
+        for &b in ring {
+            if a.y <= p.y && b.y > p.y && (b - a).cross(p - a) > 0.0 {
+                winding += 1;
+            } else if b.y <= p.y && a.y > p.y && (b - a).cross(p - a) < 0.0 {
+                winding -= 1;
+            }
+            a = b;
+        }
+    }
+    winding != 0
+}
+
 /// Test the visible line after suppression and DIMBREAK. A tolerance can extend
 /// past the measured box, and a line between paragraphs can miss both rows.
 pub(super) fn clear_placed_text(
@@ -54,8 +73,9 @@ pub(super) fn clear_placed_text(
     angle: f64,
     placement: LinearPlacement,
     layout: &cadcraft_fonts::MTextLayout,
+    fill_glyphs: bool,
 ) {
-    use cadcraft_geom::{Bounds2, Line, line_line, point_in_polygon};
+    use cadcraft_geom::Bounds2;
 
     let LinearPlacement { origin: a, direction: u, offset: automatic } = placement;
     let n = u.perp();
@@ -73,15 +93,32 @@ pub(super) fn clear_placed_text(
                 continue;
             }
             let segment = Line::new(local(*start), local(*end));
+            let tolerance = 1e-9 * g.text_height * segment.len();
+            let crosses = |edge: &[Vec2]| {
+                let stroke = Line::new(edge[0], edge[1]);
+                if let Some(p) = line_line(&segment, &stroke) {
+                    return visible(p);
+                }
+                // Parallel strokes can share a length. Clip the overlap to the
+                // finite segment. The rectangular mask can hide either end.
+                if segment.side(stroke.a).abs() > tolerance || segment.side(stroke.b).abs() > tolerance {
+                    return false;
+                }
+                let (s, t) = (segment.param_of(stroke.a), segment.param_of(stroke.b));
+                let (lo, hi) = (s.min(t).max(0.0), s.max(t).min(1.0));
+                hi > lo && (visible(segment.at(lo)) || visible(segment.at(hi)))
+            };
             for path in &layout.strokes {
-                if path.windows(2).any(|w| line_line(&segment, &Line::new(w[0], w[1])).is_some_and(visible)) {
+                if path.windows(2).any(crosses) {
                     hits = hits.union(&Bounds2::from_points(path.iter().copied()));
                 }
             }
             // A short segment can lie entirely in ink without crossing an edge.
-            // Count contours per filled glyph. Stroke-font loops have no fill.
+            if !fill_glyphs {
+                continue;
+            }
             for glyph in layout.pieces.iter().flat_map(|piece| &piece.shaped.glyphs) {
-                let in_ink = |p| visible(p) && glyph.iter().filter(|ring| point_in_polygon(ring, p)).count() % 2 == 1;
+                let in_ink = |p| visible(p) && in_glyph(glyph, p);
                 if in_ink(segment.a) || in_ink(segment.b) {
                     hits = hits.union(&Bounds2::from_points(glyph.iter().flatten().copied()));
                 }

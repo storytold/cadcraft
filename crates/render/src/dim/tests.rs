@@ -224,12 +224,74 @@ fn placed_number_on_coincident_feet_clears_arrow_stubs() {
     }
 }
 
-// The right arrow stub spans x = 0.3 to 0.66. Put it in the opening or in
-// the right bar of the fixture's zero without touching a contour.
+// The right arrow stub spans x = 0.3 to 0.66 at y = 10.
+fn short_dimension(text: &str, x: f64, y: f64) -> (Dimension, DimStyle) {
+    let d = Dimension { user_text_pos: true, text_mid: Vec3::new(x, y, 0.0), text: text.into(), ..lin((0.0, 0.0), (0.3, 0.0), (0.0, 10.0), 0.0) };
+    let st = DimStyle { arrow_size: 0.18, force_line_inside: false, suppress_dim1: true, text_above: 0, ..DimStyle::iso25() };
+    (d, st)
+}
+
 fn short_zero(x: f64, font: TextFont, text_fill: u8) -> DimGeometry {
-    let d = Dimension { user_text_pos: true, text_mid: Vec3::new(x, 10.0, 0.0), text: "0".into(), ..lin((0.0, 0.0), (0.3, 0.0), (0.0, 10.0), 0.0) };
-    let st = DimStyle { arrow_size: 0.18, force_line_inside: false, suppress_dim1: true, text_above: 0, text_fill, ..DimStyle::iso25() };
+    let (d, mut st) = short_dimension("0", x, 10.0);
+    st.text_fill = text_fill;
     dimension_geometry_with(&d, &st, 1.0, &DimText { font, ..Default::default() })
+}
+
+#[test]
+fn placed_number_clears_a_stub_along_a_stroke_but_leaves_a_parallel_one_alone() {
+    // The bar of the 1 is two grid units above its centre.
+    let (mut d, mut st) = short_dimension("1", 0.7, 10.0 - 2.0 * 2.5 / 6.0);
+    st.text_fill = 1;
+    let masked = dimension_geometry(&d, &st, 1.0);
+    let stub = masked.lines_of(LineRole::Dim).next().unwrap();
+    let bar = cadcraft_geom::Line::new(masked.text[0][0], masked.text[0][1]);
+    assert!(stub.iter().all(|p| bar.dist(*p) < 1e-9));
+    st.text_fill = 0;
+    assert!(dimension_geometry(&d, &st, 1.0).lines_of(LineRole::Dim).next().is_none());
+    d.text_mid.y += 0.001;
+    assert!(runs_under(&dimension_geometry(&d, &st, 1.0), 0.5));
+}
+
+#[test]
+fn placed_number_clears_ink_inside_a_duplicated_contour() {
+    let (d, st) = short_dimension("●", 0.48, 10.0);
+    let font = DimText { font: TextFont::resolve(crate::tests::fixture_font()), ..Default::default() };
+    let g = dimension_geometry_with(&d, &st, 1.0, &font);
+    assert_eq!(g.text_glyphs[0].len(), 2);
+    assert!(g.lines_of(LineRole::Dim).next().is_none());
+}
+
+#[test]
+fn placed_number_clears_only_the_drawn_parts_of_an_outlined_zero() {
+    use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, TextStyle};
+    let mut doc = Drawing::new_metric();
+    let (mut d, mut st) = short_dimension("0", -0.85, 10.0);
+    d.style = "Stub".into();
+    st.name = d.style.clone();
+    st.text_style = "Ring".into();
+    doc.text_styles.push(TextStyle { name: st.text_style.clone(), font: crate::tests::fixture_font().into(), ..Default::default() });
+    doc.dim_styles.push(st);
+    let is_stub = |a: Vec2, b: Vec2| a.dist(Vec2::new(0.3, 10.0)) < 1e-9 && b.dist(Vec2::new(0.66, 10.0)) < 1e-9;
+    let draws_stub = |doc: &Drawing, d: &Dimension, fill| {
+        let entity = Entity::new(Handle(1), EntityKind::Dimension(d.clone()));
+        let list = crate::build_entities_in_viewport(doc, [&entity], &crate::Options { fill, ..Default::default() }, &[]);
+        list.prims.iter().any(|p| matches!(list.points(p), [a, b] if is_stub(*a, *b)))
+    };
+    assert!(!draws_stub(&doc, &d, true));
+    assert!(draws_stub(&doc, &d, false));
+    doc.header.set_i64("TEXTFILL", 0);
+    assert!(draws_stub(&doc, &d, true));
+    assert!(runs_under(&crate::dimension_in(&doc, &d), 0.5));
+    // A saved block will be drawn with filled text on reopen.
+    let block = crate::dim_block_entities(&doc, &d, "0", false);
+    assert!(!block.iter().any(|e| matches!(&e.kind, EntityKind::Line(l) if is_stub(l.a.xy(), l.b.xy()))));
+    // Move the outline itself across the stub.
+    d.text_mid.x = -0.4;
+    assert!(!draws_stub(&doc, &d, true));
+    // TEXTFILL leaves the background enabled. A no-fill preview removes it.
+    d.overrides.insert("textFill".into(), 1.into());
+    assert!(draws_stub(&doc, &d, true));
+    assert!(!draws_stub(&doc, &d, false));
 }
 
 #[test]
