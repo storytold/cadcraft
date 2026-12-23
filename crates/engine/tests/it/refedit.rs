@@ -678,8 +678,9 @@ fn discard_keeps_what_a_waiting_join_made_of_an_added_object_and_one_drawn_meanw
     s.set_selection(Vec::new());
     s.start("join").unwrap();
     let drawn = made(&mut s, "line", json!({ "points": [[290, 0], [300, 0]] }));
-    // Drawn while waiting too, away from the added line: it took nothing in and stays new.
-    s.execute("circle", &json!({ "center": [105, 5], "radius": 2 })).unwrap();
+    // Drawn while waiting too, away from the added line: whether JOIN wrote to it can't be told,
+    // so it stays as well.
+    let circle = made(&mut s, "circle", json!({ "center": [105, 5], "radius": 2 }));
     let picks = [drawn[0].as_str(), host.as_str()].map(|h| Handle::parse_hex(h).unwrap()).to_vec();
     s.input(Input::Pick(picks)).unwrap();
     s.input(Input::Enter).unwrap();
@@ -689,6 +690,7 @@ fn discard_keeps_what_a_waiting_join_made_of_an_added_object_and_one_drawn_meanw
     let mut expected = before;
     expected.remove(&host);
     expected.insert(drawn[0].clone());
+    expected.extend(circle);
     assert_eq!(placed(&s), expected);
 }
 
@@ -794,4 +796,46 @@ fn discard_keeps_a_new_line_lying_over_an_added_one_that_was_erased() {
     expected.remove(&host);
     expected.extend(drawn);
     assert_eq!(placed(&s), expected);
+}
+
+#[test]
+fn discard_keeps_what_a_waiting_intersection_wrote_into_a_region_drawn_meanwhile() {
+    use cadcraft_engine::Input;
+    let (mut s, a, _) = setup();
+    let host = square(&mut s, 300.0, 0.0, 10.0);
+    let before = placed(&s);
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.execute("refset", &json!({ "add": [host] })).unwrap();
+    s.set_selection(Vec::new());
+    s.start("intersect").unwrap();
+    // Made by another command while INTERSECT waits; what is left is smaller than the added region.
+    let drawn = square(&mut s, 305.0, 0.0, 10.0);
+    let picks = [drawn.as_str(), host.as_str()].map(|h| Handle::parse_hex(h).unwrap()).to_vec();
+    s.input(Input::Pick(picks)).unwrap();
+    s.input(Input::Enter).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert!(!placed(&s).contains(&host) && placed(&s).contains(&drawn), "{:?}", s.log);
+    discard(&mut s);
+    let mut expected = before;
+    expected.remove(&host);
+    expected.insert(drawn);
+    assert_eq!(placed(&s), expected);
+}
+
+#[test]
+fn discard_keeps_an_object_entdel_brought_back_while_a_command_waited() {
+    let (mut s, a, _) = setup();
+    let host = h(&s.execute("line", &json!({ "points": [[300, 0], [310, 0]] })).unwrap());
+    let before = placed(&s);
+    s.cmdline("(setq e (entlast))").unwrap();
+    s.cmdline("(entdel e)").unwrap();
+    assert!(!placed(&s).contains(&host), "erased before the edit");
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.cmdline("circle 105,5").unwrap();
+    // Typed at the radius prompt: the line is back, with its old handle, and 2 is the radius.
+    s.cmdline("(progn (entdel e) 2)").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert!(placed(&s).contains(&host), "{:?}", s.log);
+    discard(&mut s);
+    assert_eq!(placed(&s), before);
 }
