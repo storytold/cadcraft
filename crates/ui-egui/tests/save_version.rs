@@ -134,10 +134,13 @@ fn a_deferred_qsave_keeps_the_format_the_picker_requested() {
     let mut app = CadApp::new(Session::new(), services);
     app.start("qsave");
     app.run("ui.saveformat", json!({ "format": "dwg" })).unwrap();
-    let path = std::env::temp_dir().join(format!("cadcraft-deferred-format-{}.dxf", std::process::id()));
-    let wrong = path.with_extension("dxf.dwg");
+    // Answered with no extension, so the format decides it: the one asked for when the picker
+    // opened (DXF), not the default changed while it was open (DWG).
+    let named = std::env::temp_dir().join(format!("cadcraft-deferred-format-{}", std::process::id()));
+    let path = named.with_extension("dxf");
+    let wrong = named.with_extension("dwg");
     std::fs::write(&wrong, b"keep").unwrap();
-    answer.borrow_mut().take().unwrap()(Some(path.to_string_lossy().into_owned()));
+    answer.borrow_mut().take().unwrap()(Some(named.to_string_lossy().into_owned()));
     let ctx = egui::Context::default();
     app.logic(&ctx);
     assert_eq!(app.session.state().unwrap().path.as_deref(), path.to_str());
