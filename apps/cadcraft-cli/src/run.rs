@@ -156,6 +156,19 @@ pub(crate) fn returned_handle(s: &Session, r: &Value) -> Option<Handle> {
     hs.last().copied()
 }
 
+/// The active drawing's identity ([`cadcraft_engine::DocState::uid`]): a handle is only meaningful
+/// in the drawing it came from.
+fn active_drawing(s: &Session) -> Option<u64> {
+    s.docs.get(s.active).map(|st| st.uid)
+}
+
+/// Commands that can mutate the open-document list (`doc_epoch`) without making a different
+/// drawing active: closing a non-active drawing or switching to the already-active drawing.
+fn uses_active_drawing_identity(id: &str) -> bool {
+    let id = id.trim();
+    id.eq_ignore_ascii_case("close") || id.eq_ignore_ascii_case("document.switch")
+}
+
 /// Every `{last}` in `p`, at any depth, replaced by `h`. With no handle to fill in it is an
 /// error, never a token reaching the command as a (bad) handle.
 pub(crate) fn fill_last(p: &Value, h: Option<Handle>) -> Result<Value, NoLastHandle> {
@@ -316,10 +329,13 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
     for step in steps {
         // A handle belongs to the drawing that returned it: if this step makes another drawing
         // current (`new`, `open`, `document.switch`, `close`, or a script running one of them),
-        // the remembered handle and bindings are stale. `doc_epoch` catches intermediate switches
-        // too (A -> B -> A in one script still clears them). Handles the step itself returns are
-        // taken afterwards, so they are handles of the drawing it made current.
+        // the remembered handle and bindings are stale. `close` and `document.switch` compare the
+        // active drawing UID so closing a non-active drawing or switching to the already-active
+        // drawing preserves `{last}` and bindings; other steps (including scripts/LISP) compare
+        // `doc_epoch` so intermediate switches (A -> B -> A) still clear them. Handles the step
+        // itself returns are taken afterwards, so they are handles of the drawing it made current.
         let epoch = s.doc_epoch;
+        let drawing = active_drawing(&s);
         match step {
             Ready::Script(body) => {
                 s.script(&body)?;
@@ -333,7 +349,8 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
                 let CmdStep { id, params } = cmd;
                 let params = fill_last(&params, last_handle).map_err(|source| RunError::CmdLast { id: id.clone(), source })?;
                 let r = s.execute(&id, &params)?;
-                if s.doc_epoch != epoch {
+                let changed = if uses_active_drawing_identity(&id) { active_drawing(&s) != drawing } else { s.doc_epoch != epoch };
+                if changed {
                     last_handle = None;
                     bindings.clear();
                     binding_budget = Budget::default();
@@ -350,7 +367,8 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
                 let entry_error = |source: EntryError| RunError::CommandsEntry { path: commands_path.clone(), index, source };
                 let params = fill_refs(&params, last_handle, &bindings, &mut runtime_budget).map_err(entry_error)?;
                 let r = s.execute(&id, &params)?;
-                if s.doc_epoch != epoch {
+                let changed = if uses_active_drawing_identity(&id) { active_drawing(&s) != drawing } else { s.doc_epoch != epoch };
+                if changed {
                     last_handle = None;
                     bindings.clear();
                     binding_budget = Budget::default();

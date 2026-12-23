@@ -299,6 +299,31 @@ fn bindings_reset_after_an_intermediate_drawing_switch_cycle() {
     assert!(!Path::new(&out).exists(), "nothing is saved after a runtime binding failure");
 }
 
+/// Closing a non-active drawing (`CLOSE`) and switching to the already-active drawing
+/// (`DOCUMENT.SWITCH`) preserve both `{last}` and named `{ref:...}` bindings.
+#[test]
+fn bindings_and_last_survive_noop_close_and_document_switch() {
+    let s = Scratch::new("noop-close-switch");
+    let commands = s.write_json(
+        "noop.json",
+        &json!([
+            {"command":"new","params":{"metric":true}},
+            {"command":"line","params":{"points":[[0,0],[10,0]]},"as":"post"},
+            {"command":"CLOSE","params":{"index":0}},
+            {"command":"DOCUMENT.SWITCH","params":{"index":0}},
+            {"command":"erase","params":{"handles":["{ref:post}"]}},
+            {"command":"line","params":{"points":[[0,5],[10,5]]}},
+            {"command":"DOCUMENT.SWITCH","params":{"index":0}},
+            {"command":"erase","params":{"handles":["{last}"]}}
+        ]),
+    );
+    let out = s.path("noop.dxf");
+    let r = invoke(&["run", "--metric", "--commands", &commands, "--save", &out]);
+    assert_eq!(r.code, 0, "stdout: {}\nstderr: {}", r.stdout, r.stderr);
+    let v = info(&out);
+    assert_eq!(v["entityCount"].as_u64(), Some(0), "both lines were erased: {v}");
+}
+
 /// A binding that needs a returned handle fails with exit 1 when the command returns none, without
 /// saving; the successful engine result line is still published before the binding error.
 #[test]
