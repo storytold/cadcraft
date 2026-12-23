@@ -216,8 +216,9 @@ impl VpContent {
                 let built = *built;
                 // A finished build for a view the user has left must not replace a list that still
                 // covers it: the build was clipped to its own area, which motion reprojection
-                // cannot fill back in.
-                let serves = job_serves(job_key, key, twist, vp, rect);
+                // cannot fill back in. Nor may it replace a list that already serves the current
+                // view: its details are baked at the worker's scale, not the view's.
+                let serves = job_serves(job_key, key, twist, vp, rect) && !installed_serves(self, vp, rect, key, twist);
                 self.job = None;
                 self.geometry_stale = false;
                 let build_ms =
@@ -726,12 +727,17 @@ mod tests {
     #[test]
     fn a_pending_build_is_cancelled_once_the_installed_list_serves_the_view() {
         let key: ContentKey = (1, 2, Handle(3), 0, false, false, 7);
-        let view = (Vec2::new(10.0, 0.0), 40.0);
-        let area = Bounds2::new(Vec2::new(-3.0, -3.0), Vec2::new(13.0, 11.0));
-        let (job, _tx, cancel) = rebuild::Job::pending(job_key(key, view, 0.0, area), None);
-        let mut c = VpContent { key: Some(key), view, area, job: Some(job), ..Default::default() };
+        let installed_view = (Vec2::new(10.0, 0.0), 40.0);
+        let installed_area = Bounds2::new(Vec2::new(-3.0, -3.0), Vec2::new(13.0, 11.0));
+        let job_view = (Vec2::new(12.0, 0.0), 40.0);
+        let job_area = Bounds2::new(Vec2::new(-5.0, -5.0), Vec2::new(17.0, 13.0));
+        let pending_key = job_key(key, job_view, 0.0, job_area);
+        let (job, _tx, cancel) = rebuild::Job::pending(pending_key, None);
+        let mut c = VpContent { key: Some(key), view: installed_view, area: installed_area, job: Some(job), ..Default::default() };
         let rect = Bounds2::new(Vec2::new(1.0, 1.0), Vec2::new(9.0, 7.0));
-        let polled = c.poll_build(&viewport(Vec2::new(10.0, 0.0), 40.0), rect, key, 0.0);
+        let vp = viewport(Vec2::new(10.0, 0.0), 40.0);
+        assert!(job_serves(pending_key, key, 0.0, &vp, rect), "the job covers the view too, so only the installed list can cancel it");
+        let polled = c.poll_build(&vp, rect, key, 0.0);
         assert!(!polled.pending);
         assert!(!c.building(), "the installed list already serves the view");
         assert!(cancel.load(Ordering::Relaxed));
@@ -750,6 +756,28 @@ mod tests {
         let rect = Bounds2::new(Vec2::new(1.0, 1.0), Vec2::new(9.0, 7.0));
         let polled = c.poll_build(&viewport(Vec2::new(10.0, 0.0), 40.0), rect, key, 0.0);
         assert_eq!(polled.build_ms, None, "the late result for another view is not installed");
+        assert!(!c.building());
+        assert_eq!(c.key, Some(key));
+        assert_eq!(c.view, installed_view);
+        assert_eq!(c.area, installed_area);
+        assert_eq!(c.builds, 0);
+    }
+
+    #[test]
+    fn a_finished_build_does_not_replace_an_installed_list_that_serves_the_view() {
+        let key: ContentKey = (1, 2, Handle(3), 0, false, false, 7);
+        let installed_view = (Vec2::new(10.0, 0.0), 40.0);
+        let installed_area = Bounds2::new(Vec2::new(-3.0, -3.0), Vec2::new(13.0, 11.0));
+        let job_view = (Vec2::new(12.0, 0.0), 40.0);
+        let job_area = Bounds2::new(Vec2::new(-5.0, -5.0), Vec2::new(17.0, 13.0));
+        let (job, tx, _) = rebuild::Job::pending(job_key(key, job_view, 0.0, job_area), None);
+        let mut c = VpContent { key: Some(key), view: installed_view, area: installed_area, job: Some(job), ..Default::default() };
+        tx.send(rebuild::Built { list: DisplayList::default(), build_ms: 12.0, mesh: None }).unwrap();
+        let rect = Bounds2::new(Vec2::new(1.0, 1.0), Vec2::new(9.0, 7.0));
+        let vp = viewport(Vec2::new(10.0, 0.0), 40.0);
+        assert!(job_serves(job_key(key, job_view, 0.0, job_area), key, 0.0, &vp, rect), "the result covers the view");
+        let polled = c.poll_build(&vp, rect, key, 0.0);
+        assert_eq!(polled.build_ms, None, "the installed list already serves the view");
         assert!(!c.building());
         assert_eq!(c.key, Some(key));
         assert_eq!(c.view, installed_view);
