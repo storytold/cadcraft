@@ -6,7 +6,7 @@ pub(in crate::cmd) mod purge;
 
 use std::sync::Arc;
 
-use cadcraft_doc::{Attrib, Block, Entity, EntityKind, HAlign, Handle, Insert, Text, VAlign};
+use cadcraft_doc::{Attrib, Block, Drawing, Entity, EntityKind, HAlign, Handle, Insert, Text, VAlign};
 use cadcraft_geom::{Vec2, Vec3};
 use serde_json::{Value, json};
 
@@ -115,7 +115,7 @@ pub(crate) fn valid_block_name(n: &str) -> bool {
 
 /// The block an entity draws, if any: a block reference's block, a dimension's block or a
 /// multileader's block content.
-fn referenced_block(e: &Entity) -> Option<String> {
+pub(crate) fn referenced_block(e: &Entity) -> Option<String> {
     match &e.kind {
         EntityKind::Insert(i) => Some(i.block.clone()),
         EntityKind::Dimension(dm) => dm.block.clone(),
@@ -136,15 +136,25 @@ pub(crate) fn object_attribs(e: &Entity) -> &[Attrib] {
 /// Whether any of `ents` refers to block `name`, directly or through nested block references,
 /// dimension blocks and multileader block content.
 pub(crate) fn references_block(d: &cadcraft_doc::Drawing, ents: &[Entity], name: &str) -> bool {
-    let mut todo: Vec<String> = ents.iter().filter_map(referenced_block).collect();
+    blocks_reach(d, ents.iter().filter_map(referenced_block).collect(), name)
+}
+
+/// Whether any of the blocks `todo` is block `name` or contains it, at any depth.
+pub(crate) fn blocks_reach(d: &cadcraft_doc::Drawing, mut todo: Vec<String>, name: &str) -> bool {
+    // Definitions are compared by identity: names can differ only by case.
+    let target = d.block(name).map(std::ptr::from_ref);
     let mut seen = std::collections::HashSet::new();
     while let Some(b) = todo.pop() {
-        if b.eq_ignore_ascii_case(name) {
+        let Some(blk) = d.block(&b) else {
+            if b.eq_ignore_ascii_case(name) {
+                return true;
+            }
+            continue;
+        };
+        if target == Some(std::ptr::from_ref(blk)) {
             return true;
         }
-        if seen.insert(b.to_ascii_uppercase())
-            && let Some(blk) = d.block(&b)
-        {
+        if seen.insert(std::ptr::from_ref(blk)) {
             todo.extend(blk.entities.iter().filter_map(|e| referenced_block(e)));
         }
     }
@@ -184,12 +194,22 @@ fn keep_param(cmd: &str, p: &Value, default: Keep) -> Result<Keep> {
     }
 }
 
+/// The table entry selected by the drawing's block lookup, including its write key.
+pub(crate) fn block_entry<'a>(d: &'a Drawing, name: &str) -> Option<(&'a String, &'a Arc<Block>)> {
+    d.blocks.get_key_value(name).or_else(|| {
+        let block = d.block(name)?;
+        d.blocks.iter().find(|(_, candidate)| std::ptr::eq(*candidate, block))
+    })
+}
+
 /// Create a block from entities. Returns the insert handle when converting.
 pub(crate) fn make_block(s: &mut Session, name: &str, base: Vec2, hs: &[Handle], keep: Keep, description: &str) -> Result<Option<Handle>> {
     if !valid_block_name(name) {
         return Err(bad("block", "invalid block name"));
     }
     let d = s.doc()?;
+    let name = block_entry(d, name).map_or(name, |(key, _)| key).to_owned();
+    let name = name.as_str();
     let ents: Vec<Entity> = hs.iter().filter_map(|h| d.entity(*h).map(|e| (**e).clone())).collect();
     if ents.is_empty() {
         return Err(bad("block", "no objects selected"));
@@ -197,12 +217,9 @@ pub(crate) fn make_block(s: &mut Session, name: &str, base: Vec2, hs: &[Handle],
     if references_block(d, &ents, name) {
         return Err(bad("block", format!("Block \"{name}\" references itself.")));
     }
-    if d.refedit.as_ref().is_some_and(|r| r.block.eq_ignore_ascii_case(name)) {
+    if d.refedit.as_ref().is_some_and(|r| r.block == name) {
         return Err(bad("block", format!("Block \"{name}\" is being edited in place; finish with REFCLOSE first.")));
     }
-    // Block names are case-insensitive: redefining keeps the existing definition's name.
-    let name = d.blocks.keys().find(|k| k.eq_ignore_ascii_case(name)).cloned().unwrap_or_else(|| name.to_string());
-    let name = name.as_str();
     let mut b = Block::new(name);
     b.base = v3(base);
     b.description = description.to_string();
@@ -371,7 +388,8 @@ fn run_block(s: &mut Session, p: &Value) -> Result<Value> {
     if bool_or(p, "annotative", false) {
         let d = s.doc_mut()?;
         let cur = d.current_anno_scale();
-        if let Some(b) = d.blocks.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(&name)).map(|(_, b)| b) {
+        let key = block_entry(d, &name).map(|(key, _)| key.clone());
+        if let Some(b) = key.and_then(|key| d.blocks.get_mut(&key)) {
             Arc::make_mut(b).annotative = true;
         }
         if let Some(h) = r {

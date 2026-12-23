@@ -50,7 +50,13 @@ impl Default for Layer {
 
 impl Layer {
     pub fn new(name: &str) -> Self {
-        Layer { name: name.into(), ..Default::default() }
+        Layer { name: name.into(), plot: !Self::never_plots(name), ..Default::default() }
+    }
+    /// Whether the layer called `name` can never be plotted: Defpoints, without regard to case.
+    /// AutoCAD 2025 refuses to open a DXF whose Defpoints record lacks 290 = 0 (issue #4384), so
+    /// no command or file may leave that layer plottable.
+    pub fn never_plots(name: &str) -> bool {
+        name.eq_ignore_ascii_case("Defpoints")
     }
     pub fn visible(&self) -> bool {
         self.on && !self.frozen
@@ -116,6 +122,9 @@ pub struct TextStyle {
     pub big_font: String,
     /// 0 = not fixed.
     pub height: f64,
+    /// The height last used with the style (group 42), which AutoCAD offers for the next text; kept for
+    /// saving, CADCraft does not use it.
+    pub last_height: f64,
     pub width_factor: f64,
     pub oblique: f64,
     pub backwards: bool,
@@ -131,6 +140,7 @@ impl Default for TextStyle {
             font: "CADCraft Stroke".into(),
             big_font: String::new(),
             height: 0.0,
+            last_height: 0.2,
             width_factor: 1.0,
             oblique: 0.0,
             backwards: false,

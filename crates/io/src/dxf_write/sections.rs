@@ -103,7 +103,7 @@ fn write_tables(w: &mut W, plan: TableWritePlan<'_>) -> (HashMap<String, String>
         w.f(41, s.width_factor);
         w.f(50, s.oblique.to_degrees());
         w.i(71, if s.backwards { 2 } else { 0 } | if s.upside_down { 4 } else { 0 });
-        w.f(42, 0.2);
+        w.f(42, s.last_height);
         // The built-in font goes out as `txt`, which every reader has, and a Linux font as its
         // Windows one with portable fonts; CADCraft's own name travels in `CADCRAFT` xdata
         // (`1000 FONT`, name) so the style reopens with it.
@@ -229,7 +229,8 @@ fn write_layer_table(w: &mut W, d: &Drawing, states: &mut crate::dxf_layer_state
             w.i(420, i64::from(rgb.to_u32()));
         }
         w.s(6, &l.linetype);
-        if !l.plot {
+        // Defpoints too, whatever its flag says: a DXF where it plots doesn't open.
+        if !l.plot || cadcraft_doc::Layer::never_plots(&l.name) {
             w.i(290, 0);
         }
         w.i(370, i64::from(l.lineweight.to_dxf()));
@@ -328,7 +329,7 @@ fn write_dimstyles(w: &mut W, d: &Drawing, cx: &mut Ctx, version: Version) {
     w.s(0, "ENDTAB");
 }
 
-fn write_header(w: &mut W, d: &Drawing, version: Version) -> usize {
+fn write_header(w: &mut W, d: &Drawing, version: Version, bridge: bool) -> usize {
     w.s(0, "SECTION");
     w.s(2, "HEADER");
     w.s(9, "$ACADVER");
@@ -342,7 +343,7 @@ fn write_header(w: &mut W, d: &Drawing, version: Version) -> usize {
         w.s(9, "$EXTMAX");
         w.p(10, ext.max.to3(0.0));
     }
-    header_vars(w, d);
+    header_vars(w, d, version, bridge);
     let seed_pos = w.t.len();
     w.s(9, "$HANDSEED");
     w.s(5, "0");
@@ -1956,7 +1957,7 @@ pub(super) fn tags_kept_for(
     let model_layout = w.h();
     let layout_handles: Vec<String> = ps_brs.iter().map(|_| w.h()).collect();
 
-    let seed_pos = write_header(&mut w, d, version);
+    let seed_pos = write_header(&mut w, d, version, bridge);
 
     write_classes(&mut w, d, &cx, &every, wipeout_frame.is_some());
 

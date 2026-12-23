@@ -110,7 +110,7 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     let placed = fit || window.is_some();
     // A model plot shows the saved view, twist included, as AutoCAD plots it.
     let twist = if matches!(space, Space::Model) { pdf::plot_view_twist(d, &o) } else { None };
-    let window_twist = o.window_twist(twist);
+    let window_twist = pdf::window_turn(&o, twist);
     let window_bounds = window.map(|w| pdf::turned_bounds(w, window_twist));
     let est = if fit {
         // The scale is fitted to the turned bounds, so the estimate is too.
@@ -207,7 +207,7 @@ fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBack
     let lineweights = o.lineweights.unwrap_or(true);
     // A model plot shows the saved view, twist included, as in PDF/PNG.
     let twist = pdf::plot_view_twist(d, &o);
-    let window_twist = o.window_twist(twist);
+    let window_twist = pdf::window_turn(&o, twist);
     let window_bounds = window.map(|w| pdf::turned_bounds(w, window_twist));
     // The scale is fitted to the turned bounds, so the estimate is too.
     let est = fit_scale(&window_bounds.unwrap_or_else(|| pdf::turned_bounds(d.extents(space), twist)), &sheet, &o);
@@ -250,6 +250,25 @@ mod tests {
         let mut d = Drawing::new_metric();
         d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(100.0, 50.0, 0.0) })).unwrap();
         d
+    }
+
+    /// #3401: a window in a turned view (`twist`, degrees) plots the drawing turned with the view:
+    /// a line along the turned X axis comes out level; without the twist it does not.
+    #[test]
+    fn a_turned_window_plots_the_drawing_as_the_view_shows_it() {
+        let end = Vec2::new(100.0, 0.0).rotate(-30f64.to_radians());
+        let mut d = Drawing::new_metric();
+        d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(end.x, end.y, 0.0) })).unwrap();
+        let ys = |twist: f64| -> Vec<f64> {
+            let opts = json!({"output": "svg", "twist": twist, "window": [[-10, -60], [110, 10]]});
+            let svg = String::from_utf8(plot(&d, &Space::Model, &opts).unwrap()).unwrap();
+            let pts = svg.split("points=\"").nth(1).unwrap().split('"').next().unwrap();
+            pts.split_whitespace().map(|xy| xy.split(',').nth(1).unwrap().parse().unwrap()).collect()
+        };
+        let level = ys(30.0);
+        assert!(level.len() == 2 && (level[0] - level[1]).abs() < 1e-6, "{level:?}");
+        let plain = ys(0.0);
+        assert!((plain[0] - plain[1]).abs() > 1.0, "{plain:?}");
     }
 
     #[test]

@@ -328,7 +328,8 @@ fn run_find(s: &mut Session, p: &Value) -> Result<Value> {
                     apply(&mut t.contents)
                 }
             }
-            EntityKind::Table(t) => t.cells.iter_mut().flatten().for_each(|c| apply(&mut c.text)),
+            // A formula cell's text is computed, so recalculation would discard a replacement in it.
+            EntityKind::Table(t) => t.cells.iter_mut().flatten().filter(|c| rep.is_none() || c.formula.is_none()).for_each(|c| apply(&mut c.text)),
             _ => {}
         }
         if hits > 0 {
@@ -361,7 +362,8 @@ fn run_find(s: &mut Session, p: &Value) -> Result<Value> {
         let sel: Vec<Handle> = found.iter().filter_map(|v| v["handle"].as_str().and_then(Handle::parse_hex)).collect();
         s.set_selection(sel);
     } else if !edits.is_empty() {
-        // Nothing to replace leaves no undo step.
+        // With nothing to edit, `doc_mut` must not run: it would record an empty undo step.
+        let hs: Vec<Handle> = edits.iter().map(|(h, _)| *h).collect();
         let doc = s.doc_mut()?;
         for (h, k) in edits {
             doc.modify_entity(h, |e| {
@@ -371,6 +373,8 @@ fn run_find(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             })?;
         }
+        // Formula cells show a result computed from other cells, which may have just changed.
+        super::table::recalc(s, Some(hs))?;
     }
     let mut msg =
         if rep.is_some() { format!("{total} replacement(s) in {n} object(s)") } else { format!("{total} match(es) in {} object(s)", found.len()) };
