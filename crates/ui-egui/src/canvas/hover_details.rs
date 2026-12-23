@@ -465,6 +465,38 @@ mod tests {
         }
     }
 
+    /// An island drawn against an edge of the outer loop is cut out whichever corner it starts at, and
+    /// a hatch with no loop marked outer (as some files have) shows its area too.
+    #[test]
+    fn a_hatchs_area_with_an_island_on_the_edge_and_with_no_outer_loop() {
+        let area = |start: usize, marked: bool| {
+            let mut s = Session::new();
+            for (p1, p2) in [([0, 0], [10, 10]), ([2, 4], [8, 6])] {
+                s.execute("rectang", &json!({ "p1": p1, "p2": p2 })).unwrap();
+            }
+            s.execute("hatch", &json!({ "points": [[1, 1]], "pattern": "SOLID" })).unwrap();
+            let h = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Hatch(_))).unwrap().handle;
+            s.doc_mut()
+                .unwrap()
+                .modify_entity(h, |e| {
+                    let EntityKind::Hatch(hatch) = &mut e.kind else { panic!("not a hatch") };
+                    for l in &mut hatch.loops {
+                        if !l.outer {
+                            l.vertices.iter_mut().for_each(|v| v.p.y += 4.0);
+                            l.vertices.rotate_left(start);
+                        }
+                        l.outer &= marked;
+                    }
+                })
+                .unwrap();
+            number(&describe(&CadApp::new(s, crate::Services::default()), h, None).unwrap().1, "Area")
+        };
+        for (start, marked) in (0..4).flat_map(|i| [(i, true), (i, false)]) {
+            let got = area(start, marked);
+            assert!(close(got, 88.0), "from corner {start}, outer marked {marked}: the card shows {got}");
+        }
+    }
+
     /// The segment row follows the cursor: on a 100 × 40 rectangle, resting on a short side
     /// gives a shorter segment than resting on a long side, and both are part of the total.
     #[test]
