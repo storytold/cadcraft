@@ -2885,10 +2885,15 @@ const ENCODER_ROOM: u64 = 0x1_0000;
 pub(crate) fn seed_past_arbitrary_handles(tags: &mut [Tag]) {
     let Some(at) = seed_index(tags) else { return };
     let old = seed(tags);
-    let mut held: Vec<u64> =
-        tags.iter().filter(|t| matches!(t.code, 320..=329)).filter_map(|t| Handle::parse_hex(&t.str())).map(|h| h.0).filter(|h| *h >= old).collect();
+    let mut held: Vec<u64> = tags
+        .iter()
+        .filter(|t| matches!(t.code, 320..=329))
+        .filter_map(|t| Handle::parse_hex(&t.str()))
+        .map(|h| h.0)
+        .filter(|h| (old..cadcraft_doc::HANDLE_LIMIT).contains(h))
+        .collect();
     held.sort_unstable();
-    let next = held.into_iter().fold(old, |next, h| if h.saturating_sub(next) < ENCODER_ROOM { h.saturating_add(1) } else { next });
+    let next = held.into_iter().fold(old, |next, h| if h.saturating_sub(next) < ENCODER_ROOM { h + 1 } else { next });
     if next != old
         && let Some(t) = tags.get_mut(at)
     {

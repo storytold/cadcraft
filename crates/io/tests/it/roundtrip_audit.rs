@@ -938,6 +938,23 @@ fn an_arbitrary_handle_to_a_deleted_record_is_cleared() {
     assert_eq!((layer(&o, 320).as_str(), layer(&o, 321).as_str()), ("0", "STAYS"));
 }
 
+/// Checks the 320 values of the XRECORD in `saved` against those it `held`: every value stays as read, in
+/// its place, except one that is now the number of a record, which is cleared. The values in `saved`.
+fn check_arbitrary_handles(saved: &str, held: &[String], when: &str) -> Vec<String> {
+    let o = Out::new(saved);
+    let records = o.of("XRECORD");
+    let record = records.iter().find(|r| r.iter().any(|t| t.code == 320)).expect("the XRECORD");
+    let now: Vec<String> = record.iter().filter(|t| t.code == 320).map(|t| t.str()).collect();
+    assert_eq!(now.len(), held.len(), "{when}");
+    for (now, read) in now.iter().zip(held) {
+        let record = o.handle(read).map(|(kind, _)| kind);
+        let want = if record.is_some() { "0" } else { read.as_str() };
+        assert_eq!(now, want, "{when}: {read} is the number of {record:?}");
+    }
+    assert!(now.iter().any(|v| v != "0"), "{when}: values no record has the number of stay");
+    now
+}
+
 /// An arbitrary handle saved as read never becomes a reference: no record of the saved file has its
 /// number, the APPIDs added last included, so a later save does not renumber it (#4374).
 #[test]
@@ -991,28 +1008,13 @@ fn an_arbitrary_handle_saved_as_read_names_no_record_of_the_file() {
         0 EOF
     "
     ));
-    // Every value stays as read, except one that is now the number of a record: that one is cleared.
-    let check = |saved: &str, held: &[String], when: &str| {
-        let o = Out::new(saved);
-        let records = o.of("XRECORD");
-        let record = records.iter().find(|r| r.iter().any(|t| t.code == 320)).expect("the XRECORD");
-        let now: Vec<String> = record.iter().filter(|t| t.code == 320).map(|t| t.str()).collect();
-        assert_eq!(now.len(), held.len(), "{when}");
-        for (now, read) in now.iter().zip(held) {
-            let record = o.handle(read).map(|(kind, _)| kind);
-            let want = if record.is_some() { "0" } else { read.as_str() };
-            assert_eq!(now, want, "{when}: {read} is the number of {record:?}");
-        }
-        assert!(now.iter().any(|v| v != "0"), "{when}: values no record has the number of stay");
-        now
-    };
     let saved = write_dxf(&read_dxf(src.as_bytes()).expect("read"));
-    let kept = check(&saved, &held, "saved");
+    let kept = check_arbitrary_handles(&saved, &held, "saved");
     assert!(kept.contains(&"0".to_string()), "the save gives a record one of the numbers");
     let mut d = read_dxf(saved.as_bytes()).expect("reopen");
     let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) });
     d.add(&Space::Model, Common::default(), line).expect("add");
-    check(&write_dxf(&d), &kept, "saved again with one more line");
+    check_arbitrary_handles(&write_dxf(&d), &kept, "saved again with one more line");
 }
 
 /// The same in a DWG, whose encoder adds records of its own (the dictionaries a drawing doesn't have):
@@ -1055,13 +1057,7 @@ fn an_arbitrary_handle_saved_as_read_names_no_record_of_a_dwg() {
     let d = read_dxf(src.as_bytes()).expect("read");
     let dwg = cadcraft_io::write(&d, "x.dwg").expect("save DWG");
     let saved = String::from_utf8(craft_dwg::dwg_to_dxf(&dwg).expect("decode DWG")).expect("text");
-    let o = Out::new(&saved);
-    let records = o.of("XRECORD");
-    let record = records.iter().find(|r| r.iter().any(|t| t.code == 320)).expect("the XRECORD");
-    let kept: Vec<String> = record.iter().filter(|t| t.code == 320).map(|t| t.str()).filter(|v| v != "0").collect();
-    assert!(!kept.is_empty(), "the values stay");
-    let named: Vec<_> = kept.iter().filter_map(|v| o.handle(v).map(|(kind, _)| (v, kind))).collect();
-    assert!(named.is_empty(), "stored numbers that are records now: {named:?}");
+    check_arbitrary_handles(&saved, &held, "saved as DWG");
 }
 
 /// An xdata handle saved as read is one the reopened drawing never gives out: reopening a file
