@@ -439,17 +439,22 @@ fn refresh_stale(prev: &Dimension, dm: &Dimension, d: &Drawing, paper: bool, ref
     // Compared before DIMLFAC, which would scale the tolerance too.
     let old = remeasure(&mut was, d, paper);
     let new = remeasure(&mut now, d, paper);
-    let changed = refactored || (new - old).abs() > 1e-9 * (1.0 + old.abs());
+    // A move or rotation far from the origin only changes the length by a few rounding steps of the
+    // coordinates; a larger difference is an edit, however long the dimension is.
+    let magnitude = POINTS.iter().flat_map(|name| [def_point(prev, name), def_point(dm, name)]).flatten();
+    let magnitude = magnitude.map(|p| p.x.abs().max(p.y.abs())).fold(old.abs(), f64::max);
+    let changed = refactored || (new - old).abs() > (8.0 * f64::EPSILON * magnitude).max(1e-9);
     let carry = now.text_mid.xy() - dm.text_mid.xy();
     changed.then_some((now, carry))
 }
 
 /// Whether the DIMLFAC applied to a dimension differs between `prev` in `before` and `dm` in
-/// `after`. `restyled` is whether that of any dimension style does: without it, only a dimension
-/// given another style or other overrides has to be looked at.
-fn factor_changed((prev, before): (&Dimension, &Drawing), (dm, after): (&Dimension, &Drawing), paper: bool, restyled: bool) -> bool {
-    let applied = |x: &Dimension, d: &Drawing| x.with_factor(1.0, &d.dim_style(&x.style).cloned().unwrap_or_default(), paper);
-    (restyled || dm.style != prev.style || dm.overrides != prev.overrides) && applied(prev, before) != applied(dm, after)
+/// `after`, each with whether it is in paper space there (CHSPACE moves it, and a negative factor
+/// applies in paper space only). `restyled` is whether that of any dimension style does: without
+/// it, only a dimension given another space, style or overrides has to be looked at.
+fn factor_changed((prev, before, from): (&Dimension, &Drawing, bool), (dm, after, to): (&Dimension, &Drawing, bool), restyled: bool) -> bool {
+    let applied = |x: &Dimension, d: &Drawing, paper: bool| x.with_factor(1.0, &d.dim_style(&x.style).cloned().unwrap_or_default(), paper);
+    (restyled || from != to || dm.style != prev.style || dm.overrides != prev.overrides) && applied(prev, before, from) != applied(dm, after, to)
 }
 
 /// Store `nd` in `e` after its text anchor moved by `carry` ([`refresh_stale`]).
@@ -502,7 +507,8 @@ pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
                 // nothing to follow, but the cached measurement still has to be refreshed.
                 if let Some((nd, carry)) = followed.or_else(|| {
                     let prev = prev?;
-                    refresh_stale(prev, dm, d, paper, factor_changed((prev, before), (dm, d), paper, restyled))
+                    let was_paper = !before.model.contains(e.handle);
+                    refresh_stale(prev, dm, d, paper, factor_changed((prev, before, was_paper), (dm, d, paper), restyled))
                 }) {
                     changes.push((e.handle, nd, carry));
                 }

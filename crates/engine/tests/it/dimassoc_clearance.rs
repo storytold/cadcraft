@@ -419,3 +419,41 @@ fn a_grip_stretched_copy_reports_its_own_measurement() {
         verify(&s);
     }
 }
+
+/// A small edit of a very long dimension updates its measurement at once.
+#[test]
+fn a_small_edit_of_a_long_dimension_updates_its_measurement() {
+    let mut s = Session::new();
+    s.execute("setvar", &json!({"name":"DIMASSOC", "value":1})).unwrap();
+    let h = handle(&s.execute("dimlinear", &json!({"p1":[0,0], "p2":[1_000_000,0], "at":[500_000,15]})).unwrap());
+    let before = dim(&s, h).measurement;
+    s.execute("grip.move", &json!({"handle":h.hex(), "index":1, "to":[1_000_000.000_5,0]})).unwrap();
+    let change = dim(&s, h).measurement - before;
+    assert!((change - 0.0005).abs() < 1e-6, "changed by {change}");
+}
+
+/// A negative DIMLFAC applies in paper space only, so CHSPACE changes the measurement even when the
+/// dimension keeps its points; UNDO and REDO bring each value back.
+#[test]
+fn a_dimension_moved_to_the_other_space_reports_its_measurement_there() {
+    for (from, to, made, moved) in [("Layout1", "Model", 200.0, 100.0), ("Model", "Layout1", 100.0, 200.0)] {
+        let what = format!("from {from} to {to}");
+        let mut s = Session::new();
+        s.execute("layout.set", &json!({"name":from})).unwrap();
+        s.execute("setvar", &json!({"name":"DIMLFAC", "value":-2})).unwrap();
+        let h = handle(&s.execute("dimlinear", &json!({"p1":[0,0], "p2":[100,0], "at":[50,15]})).unwrap());
+        let verify = |s: &Session, length: f64, step: &str| {
+            let d = dim(s, h);
+            assert!((d.p13.x, d.p14.x) == (0.0, 100.0), "{what}: the points {step}");
+            assert!((measured_as_saved(s, &what) - length).abs() < 1e-9, "{what}: {} {step}", d.measurement);
+        };
+        verify(&s, made, "as made");
+        let r = s.execute("chspace", &json!({"handles":[h.hex()], "to":to})).unwrap();
+        assert_eq!(r["moved"], 1, "{what}");
+        verify(&s, moved, "after chspace");
+        s.execute("undo", &json!({})).unwrap();
+        verify(&s, made, "after undo");
+        s.execute("redo", &json!({})).unwrap();
+        verify(&s, moved, "after redo");
+    }
+}
