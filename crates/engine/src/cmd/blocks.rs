@@ -6,7 +6,7 @@ pub(in crate::cmd) mod purge;
 
 use std::sync::Arc;
 
-use cadcraft_doc::{Attrib, Block, Entity, EntityKind, HAlign, Handle, Insert, Text, VAlign};
+use cadcraft_doc::{Attrib, Block, Drawing, Entity, EntityKind, HAlign, Handle, Insert, Text, VAlign};
 use cadcraft_geom::{Vec2, Vec3};
 use serde_json::{Value, json};
 
@@ -115,7 +115,7 @@ pub(crate) fn valid_block_name(n: &str) -> bool {
 
 /// The block an entity draws, if any: a block reference's block, a dimension's block or a
 /// multileader's block content.
-fn referenced_block(e: &Entity) -> Option<String> {
+pub(crate) fn referenced_block(e: &Entity) -> Option<String> {
     match &e.kind {
         EntityKind::Insert(i) => Some(i.block.clone()),
         EntityKind::Dimension(dm) => dm.block.clone(),
@@ -136,15 +136,25 @@ pub(crate) fn object_attribs(e: &Entity) -> &[Attrib] {
 /// Whether any of `ents` refers to block `name`, directly or through nested block references,
 /// dimension blocks and multileader block content.
 pub(crate) fn references_block(d: &cadcraft_doc::Drawing, ents: &[Entity], name: &str) -> bool {
-    let mut todo: Vec<String> = ents.iter().filter_map(referenced_block).collect();
+    blocks_reach(d, ents.iter().filter_map(referenced_block).collect(), name)
+}
+
+/// Whether any of the blocks `todo` is block `name` or contains it, at any depth.
+pub(crate) fn blocks_reach(d: &cadcraft_doc::Drawing, mut todo: Vec<String>, name: &str) -> bool {
+    // Definitions are compared by identity: names can differ only by case.
+    let target = d.block(name).map(std::ptr::from_ref);
     let mut seen = std::collections::HashSet::new();
     while let Some(b) = todo.pop() {
-        if b.eq_ignore_ascii_case(name) {
+        let Some(blk) = d.block(&b) else {
+            if b.eq_ignore_ascii_case(name) {
+                return true;
+            }
+            continue;
+        };
+        if target == Some(std::ptr::from_ref(blk)) {
             return true;
         }
-        if seen.insert(b.to_ascii_uppercase())
-            && let Some(blk) = d.block(&b)
-        {
+        if seen.insert(std::ptr::from_ref(blk)) {
             todo.extend(blk.entities.iter().filter_map(|e| referenced_block(e)));
         }
     }
@@ -184,12 +194,22 @@ fn keep_param(cmd: &str, p: &Value, default: Keep) -> Result<Keep> {
     }
 }
 
+/// The table entry selected by the drawing's block lookup, including its write key.
+pub(crate) fn block_entry<'a>(d: &'a Drawing, name: &str) -> Option<(&'a String, &'a Arc<Block>)> {
+    d.blocks.get_key_value(name).or_else(|| {
+        let block = d.block(name)?;
+        d.blocks.iter().find(|(_, candidate)| std::ptr::eq(*candidate, block))
+    })
+}
+
 /// Create a block from entities. Returns the insert handle when converting.
 pub(crate) fn make_block(s: &mut Session, name: &str, base: Vec2, hs: &[Handle], keep: Keep, description: &str) -> Result<Option<Handle>> {
     if !valid_block_name(name) {
         return Err(bad("block", "invalid block name"));
     }
     let d = s.doc()?;
+    let name = block_entry(d, name).map_or(name, |(key, _)| key).to_owned();
+    let name = name.as_str();
     let ents: Vec<Entity> = hs.iter().filter_map(|h| d.entity(*h).map(|e| (**e).clone())).collect();
     if ents.is_empty() {
         return Err(bad("block", "no objects selected"));
@@ -197,12 +217,9 @@ pub(crate) fn make_block(s: &mut Session, name: &str, base: Vec2, hs: &[Handle],
     if references_block(d, &ents, name) {
         return Err(bad("block", format!("Block \"{name}\" references itself.")));
     }
-    if d.refedit.as_ref().is_some_and(|r| r.block.eq_ignore_ascii_case(name)) {
+    if d.refedit.as_ref().is_some_and(|r| r.block == name) {
         return Err(bad("block", format!("Block \"{name}\" is being edited in place; finish with REFCLOSE first.")));
     }
-    // Block names are case-insensitive: redefining keeps the existing definition's name.
-    let name = d.blocks.keys().find(|k| k.eq_ignore_ascii_case(name)).cloned().unwrap_or_else(|| name.to_string());
-    let name = name.as_str();
     let mut b = Block::new(name);
     b.base = v3(base);
     b.description = description.to_string();
@@ -316,7 +333,20 @@ fn insert_scaled(
     grid: Grid,
 ) -> Result<Handle> {
     let blk = s.doc()?.block(name).cloned().ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))?;
-    let mut ins = insert_entity(&blk, at, scale, rotation, base);
+    s.add_entity(EntityKind::Insert(new_reference(&blk, at, scale, rotation, base, value, grid)))
+}
+
+/// The reference [`insert_scaled`] adds.
+fn new_reference(
+    blk: &Block,
+    at: Vec2,
+    scale: Vec3,
+    rotation: f64,
+    base: Option<Vec2>,
+    value: &dyn Fn(usize, &Attrib) -> Option<String>,
+    grid: Grid,
+) -> Insert {
+    let mut ins = insert_entity(blk, at, scale, rotation, base);
     grid.apply(&mut ins);
     let m = ins.transform(blk.base.xy());
     for (i, e) in blk.entities.iter().enumerate() {
@@ -343,7 +373,7 @@ fn insert_scaled(
             });
         }
     }
-    s.add_entity(EntityKind::Insert(ins))
+    ins
 }
 
 fn run_block(s: &mut Session, p: &Value) -> Result<Value> {
@@ -358,7 +388,8 @@ fn run_block(s: &mut Session, p: &Value) -> Result<Value> {
     if bool_or(p, "annotative", false) {
         let d = s.doc_mut()?;
         let cur = d.current_anno_scale();
-        if let Some(b) = d.blocks.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(&name)).map(|(_, b)| b) {
+        let key = block_entry(d, &name).map(|(key, _)| key.clone());
+        if let Some(b) = key.and_then(|key| d.blocks.get_mut(&key)) {
             Arc::make_mut(b).annotative = true;
         }
         if let Some(h) = r {
@@ -436,7 +467,20 @@ fn insert_json(s: &mut Session, p: &Value, cmd: &str, grid: Grid) -> Result<Valu
     let p = &p;
     let name = str_param(p, "name").ok_or_else(|| bad(cmd, "`name` is required"))?.to_string();
     let at = point_req(cmd, p, "at")?;
-    // `scale`: one factor, or [x, y] for different X and Y scale factors.
+    let scale = scale_param(cmd, p)?;
+    let rot = f64_or(p, "rotation", 0.0).to_radians();
+    let vals = p.get("attribs").and_then(Value::as_object).cloned().unwrap_or_default();
+    let h = insert_scaled(s, &name, at, scale, rot, point_param(p, "basePoint"), &|_, ad| attedit::value_for(&vals, &ad.tag), grid)?;
+    if cmd == "insert" && bool_or(p, "explode", false) {
+        // The EXPLODE command body, not `execute`: INSERT records the one undo step.
+        let explode = find_command("explode").ok_or_else(|| EngineError::UnknownCommand("explode".into()))?;
+        return (explode.run)(s, &json!({ "handles": [h.hex()] })).map(|r| with_cleared(r, cleared));
+    }
+    Ok(with_cleared(attedit::with_unknown_tags(s, h, &vals, json!({ "handle": h.hex() })), cleared))
+}
+
+/// `scale`: one factor, or [x, y] for different X and Y scale factors.
+fn scale_param(cmd: &str, p: &Value) -> Result<Vec3> {
     let scale = match p.get("scale") {
         Some(v) if v.is_array() => point_value(v).ok_or_else(|| bad(cmd, "`scale` must be a number or [x, y]"))?,
         _ => {
@@ -447,16 +491,7 @@ fn insert_json(s: &mut Session, p: &Value, cmd: &str, grid: Grid) -> Result<Valu
     if scale.x == 0.0 || scale.y == 0.0 {
         return Err(bad(cmd, "scale cannot be 0"));
     }
-    let rot = f64_or(p, "rotation", 0.0).to_radians();
-    let vals = p.get("attribs").and_then(Value::as_object).cloned().unwrap_or_default();
-    let by_tag = |_: usize, ad: &Attrib| attedit::value_for(&vals, &ad.tag);
-    let h = insert_scaled(s, &name, at, Vec3::new(scale.x, scale.y, scale.x), rot, point_param(p, "basePoint"), &by_tag, grid)?;
-    if cmd == "insert" && bool_or(p, "explode", false) {
-        // The EXPLODE command body, not `execute`: INSERT records the one undo step.
-        let explode = find_command("explode").ok_or_else(|| EngineError::UnknownCommand("explode".into()))?;
-        return (explode.run)(s, &json!({ "handles": [h.hex()] })).map(|r| with_cleared(r, cleared));
-    }
-    Ok(with_cleared(attedit::with_unknown_tags(s, h, &vals, json!({ "handle": h.hex() })), cleared))
+    Ok(Vec3::new(scale.x, scale.y, scale.x))
 }
 
 /// A result of INSERT of a file with `clearedReferences`, as IMPORT reports it: how many links in
@@ -1039,6 +1074,24 @@ impl InsertM {
         }
     }
 
+    /// The reference of `b` the preview draws with the cursor at `c`.
+    fn reference_at(&self, b: &Block, c: Vec2) -> Insert {
+        // Picking a new base point: the block sits at its definition position.
+        if self.stage == InsStage::BasePoint {
+            return insert_entity(b, self.dropped.unwrap_or(b.base.xy()), Vec3::new(1.0, 1.0, 1.0), 0.0, None);
+        }
+        let at = self.at.unwrap_or(c);
+        let scale = self.scale.unwrap_or_else(|| match (self.stage, self.x_scale) {
+            (InsStage::XScale | InsStage::Corner, _) => Self::corner(at, c).unwrap_or(Vec2::new(1.0, 1.0)),
+            (_, Some(x)) => Vec2::new(x, x),
+            _ => Vec2::new(1.0, 1.0),
+        });
+        let rot = self.rotation.unwrap_or(if self.stage == InsStage::Rotation { at.angle_to(c) } else { 0.0 });
+        let mut ins = insert_entity(b, at, self.scale3(scale), rot, self.base);
+        self.grid().apply(&mut ins);
+        ins
+    }
+
     /// The grid answered so far (one copy for INSERT).
     fn grid(&self) -> Grid {
         Grid::new(self.rows.unwrap_or(1), self.cols.unwrap_or(1), self.row_spacing.unwrap_or(0.0), self.col_spacing.unwrap_or(0.0))
@@ -1495,20 +1548,7 @@ impl Interactive for InsertM {
     fn preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
         let (Some(n), Ok(d)) = (&self.name, s.doc()) else { return Vec::new() };
         let Some(b) = d.block(n) else { return Vec::new() };
-        // Picking a new base point: the block sits at its definition position.
-        if self.stage == InsStage::BasePoint {
-            return vec![EntityKind::Insert(insert_entity(b, self.dropped.unwrap_or(b.base.xy()), Vec3::new(1.0, 1.0, 1.0), 0.0, None))];
-        }
-        let at = self.at.unwrap_or(c);
-        let scale = self.scale.unwrap_or_else(|| match (self.stage, self.x_scale) {
-            (InsStage::XScale | InsStage::Corner, _) => Self::corner(at, c).unwrap_or(Vec2::new(1.0, 1.0)),
-            (_, Some(x)) => Vec2::new(x, x),
-            _ => Vec2::new(1.0, 1.0),
-        });
-        let rot = self.rotation.unwrap_or(if self.stage == InsStage::Rotation { at.angle_to(c) } else { 0.0 });
-        let mut ins = insert_entity(b, at, self.scale3(scale), rot, self.base);
-        self.grid().apply(&mut ins);
-        vec![EntityKind::Insert(ins)]
+        vec![EntityKind::Insert(self.reference_at(b, c))]
     }
     fn attribute_entry(&self) -> Option<AttribEntry> {
         // Only before the first answer: values typed at the command line go on there.
