@@ -29,12 +29,72 @@ struct LinearDimState {
     text_mid: Vec2,
 }
 
-pub(super) fn draw_linear(config: &DimConfig<'_>, g: &mut DimGeometry, text_angle_out: &mut f64, text_mid_out: &mut Vec2) {
+pub(super) fn draw_linear(config: &DimConfig<'_>, g: &mut DimGeometry, text_angle_out: &mut f64, text_mid_out: &mut Vec2) -> Vec2 {
     let mut state = prepare_linear(config, g, *text_mid_out);
     g.text_moved_off_line = position_linear_text(config, &mut state);
     draw_linear_lines(config, g, &state);
     *text_angle_out = state.angle;
     *text_mid_out = state.text_mid;
+    state.offset
+}
+
+/// Test the visible line after suppression and DIMBREAK. A tolerance can extend
+/// past the measured box, and a line between paragraphs can miss both rows.
+pub(super) fn clear_placed_text(
+    config: &DimConfig<'_>,
+    g: &mut DimGeometry,
+    mid: &mut Vec2,
+    angle: f64,
+    automatic: Vec2,
+    layout: &cadcraft_fonts::MTextLayout,
+) {
+    use cadcraft_geom::{Bounds2, Line, line_line};
+
+    let Some((a, b)) = g.dim_axis else { return };
+    let u = (b - a).normalized();
+    let n = u.perp();
+    let height = (*mid - a).dot(n);
+    let st = config.style;
+    let mask = layout.bounds.expand(config.gap);
+    let axis = Vec2::from_angle(angle);
+    let crossed = |at: Vec2| {
+        let local = |p: Vec2| Vec2::new((p - at).dot(axis), (p - at).dot(axis.perp()));
+        let mut hits = Bounds2::EMPTY;
+        for line in g.lines_of(LineRole::Dim) {
+            let [start, end] = line.as_slice() else { continue };
+            if line.iter().any(|p| (*p - a).dot(n).abs() > 1e-3 * g.text_height) {
+                continue;
+            }
+            let segment = Line::new(local(*start), local(*end));
+            for path in &layout.strokes {
+                if path.windows(2).any(|w| line_line(&segment, &Line::new(w[0], w[1])).is_some_and(|p| st.text_fill == 0 || !mask.contains(p))) {
+                    hits = hits.union(&Bounds2::from_points(path.iter().copied()));
+                }
+            }
+        }
+        hits
+    };
+    let mut hits = crossed(*mid);
+    if !hits.is_empty() && st.text_above == 1 && st.text_move != 1 {
+        *mid += automatic - n * height;
+        hits = crossed(*mid);
+    }
+    if hits.is_empty() {
+        return;
+    }
+    // Include the rest of each crossed row, even a sign or decimal point
+    // the line misses. A wider paragraph above or below needs no gap.
+    let mut row = hits;
+    for path in &layout.strokes {
+        let bounds = Bounds2::from_points(path.iter().copied());
+        if bounds.min.y <= hits.max.y && bounds.max.y >= hits.min.y {
+            row = row.union(&bounds);
+        }
+    }
+    let center = *mid + row.center().rotate(angle);
+    if let Some((lo, hi)) = super::line_in_box(a, u, center, axis, row.width() + 2.0 * config.gap, row.height() + 2.0 * config.gap) {
+        g.cut_axis(a, u, lo, hi);
+    }
 }
 
 fn prepare_linear(config: &DimConfig<'_>, g: &mut DimGeometry, text_mid: Vec2) -> LinearDimState {

@@ -150,6 +150,9 @@ impl DimGeometry {
         let hit = rows.iter().filter(|(c, (w, h))| line_in_box(a, u, *c, x, 0.999 * w, 0.999 * h).is_some());
         let spans = hit.filter_map(|(c, (w, h))| line_in_box(a, u, *c, x, w + 2.0 * gap, h + 2.0 * gap));
         let Some((t0, t1)) = spans.reduce(|p, q| (p.0.min(q.0), p.1.max(q.1))) else { return };
+        self.cut_axis(a, u, t0, t1);
+    }
+    fn cut_axis(&mut self, a: Vec2, u: Vec2, t0: f64, t1: f64) {
         // Arrowheads, ticks, the jog, the text's own marks and DIMTMOVE 1's leader aren't on the line.
         let near = 1e-3 * self.text_height;
         self.cut_lines(a + u * ((t0 + t1) / 2.0), (t1 - t0) / 2.0, |g, i| {
@@ -403,9 +406,10 @@ pub fn dimension_geometry_in(d: &Dimension, st: &DimStyle, dimscale: f64, font: 
     let measure = |text: &str| config.measure(text);
     let mut text_angle = 0.0;
     let mut text_mid = d.text_mid.xy();
+    let mut automatic = Vec2::ZERO;
     // Place an end marker: tick or arrowhead. Returns how far the dimension line stops short.
     match d.kind {
-        DimKind::Linear { .. } | DimKind::Aligned => linear::draw_linear(&config, &mut g, &mut text_angle, &mut text_mid),
+        DimKind::Linear { .. } | DimKind::Aligned => automatic = linear::draw_linear(&config, &mut g, &mut text_angle, &mut text_mid),
         DimKind::Radius if d.marks.jogged.is_some() => variants::draw_jogged_radius(&config, &mut g, &mut text_angle, &mut text_mid),
         DimKind::Radius | DimKind::Diameter => variants::draw_radius_or_diameter(&config, &mut g, &mut text_angle, &mut text_mid),
         DimKind::Angular | DimKind::Angular3P => variants::draw_angular(&config, &mut g, &mut text_angle, &mut text_mid),
@@ -419,6 +423,10 @@ pub fn dimension_geometry_in(d: &Dimension, st: &DimStyle, dimscale: f64, font: 
     // DIMBREAK: gaps in the dimension and extension lines.
     for b in d.marks.breaks.iter().take(MAX_BREAKS) {
         g.cut(b.at.xy(), b.size / 2.0, None);
+    }
+    if d.user_text_pos && g.dim_axis.is_some() && !g.mtext.is_empty() && split_below(&g.mtext).1.is_none() {
+        let layout = cadcraft_fonts::layout_mtext_with(&g.mtext, &params(Vec2::ZERO, 0.0));
+        linear::clear_placed_text(&config, &mut g, &mut text_mid, text_angle, automatic, &layout);
     }
     // DIMINSPECT: a frame round the text, with separators between label, value and rate.
     if let Some(ins) = &d.marks.inspect
