@@ -415,7 +415,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .params("{path?: a drawing file (default: the current drawing's)} → {path, holder: {user, host, instance, opened} | null}")
             .enabled(always)
             .noundo(),
-        CommandSpec::new("close", "Close", run_close).menu(&["File", "Close"]).key("Cmd+W").params("{index?} → {closed: the drawing's saved name (or its title when never saved), discarded: whether unsaved changes were lost}").noundo(),
+        CommandSpec::new("close", "Close", run_close).menu(&["File", "Close"]).key("Cmd+W").params("{index?, uid? (from document.list, checked before closing)} → {closed: the drawing's saved name (or its title when never saved), discarded: whether unsaved changes were lost}").noundo(),
         CommandSpec::new("closeall", "Close All", run_closeall).menu(&["File", "Close All"]).enabled(always).noundo(),
         CommandSpec::new("qsave", "Save", run_qsave_reporting).menu(&["File", "Save"]).key("Cmd+S").alias(&["save"]).params("{path?, overwrite?: bool}").noundo(),
         CommandSpec::new("saveas", "Save As...", run_saveas_reporting)
@@ -425,9 +425,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 "{path, version?: 2000|2004|2007|2010|2013|2018, binary?: bool, portableFonts?: bool (Windows fonts for Linux ones, in this file), overwrite?: bool}",
             )
             .noundo(),
-        CommandSpec::new("document.switch", "Switch Drawing", run_switch).params("{index}").enabled(always).noundo(),
+        CommandSpec::new("document.switch", "Switch Drawing", run_switch).params("{index, uid? (from document.list, checked before switching)}").enabled(always).noundo(),
         CommandSpec::new("document.list", "List Drawings", run_document_list)
-            .params("{} → {documents: [{index, path, title, modified, current}]: every open drawing}")
+            .params("{} → {documents: [{index, uid, path, title, modified, current}]: pass both index and uid to close or document.switch to guard against reordered tabs}")
             .enabled(always)
             .noundo(),
         CommandSpec::new("document.next", "Next Drawing", |s, _| run_cycle(s, true))
@@ -735,17 +735,11 @@ fn already_open(s: &Session, path: &str) -> Option<usize> {
     s.docs.iter().position(|st| st.path.as_deref().is_some_and(|p| same_file(p, path)))
 }
 
-/// The warning that another instance holds `path` open (#4583), before a save overwrites it or
-/// an open adds a copy. A session that knows its own instance (the window) skips its own lock;
-/// a headless session holds none, so any fresh lock is another app's. The lock sidecar is read
-/// only where the automation roots allow it.
+/// Name the other instance holding the drawing (#4583). Opening adds this to the warnings.
+/// An automated save includes it in the refusal unless the caller asked to overwrite.
 #[cfg(not(target_arch = "wasm32"))]
 fn lock_note(s: &Session, path: &str) -> Option<String> {
     if !is_drawing_file(path) {
-        return None;
-    }
-    let lock = crate::drawlock::lock_path(std::path::Path::new(path));
-    if crate::file_access::check_read(lock.as_path()).is_err() {
         return None;
     }
     let h = crate::drawlock::holder(std::path::Path::new(path))?;
@@ -827,12 +821,23 @@ fn run_whohas(s: &mut Session, p: &Value) -> Result<Value> {
     }
 }
 
-/// `close [index]`: cancel the running command, remove the drawing (default: active), keep the active index valid, and bump the document epoch; an unknown index is an error. Says which file went and whether unsaved changes were lost with it (#4588).
-fn run_close(s: &mut Session, p: &Value) -> Result<Value> {
-    let i = p.get("index").and_then(Value::as_u64).map(|i| i as usize).unwrap_or(s.active);
-    if i >= s.docs.len() {
-        return Err(bad("close", "no such drawing"));
+/// A list index can name another drawing by the time a second request reaches the window.
+/// Check the optional session identity before cancelling a command or changing the active tab.
+fn document_index(s: &Session, cmd: &str, p: &Value, default: Option<usize>) -> Result<usize> {
+    let index = match p.get("index") {
+        None => default.ok_or_else(|| bad(cmd, "`index` is required"))?,
+        Some(v) => v.as_u64().and_then(|i| usize::try_from(i).ok()).ok_or_else(|| bad(cmd, "invalid drawing index"))?,
+    };
+    let st = s.docs.get(index).ok_or_else(|| bad(cmd, "no such drawing"))?;
+    if p.get("uid").is_some_and(|v| v.as_u64() != Some(st.uid)) {
+        return Err(bad(cmd, "drawing identity does not match this index. Check document.list again."));
     }
+    Ok(index)
+}
+
+/// Close the requested drawing (default active) and say which file and unsaved changes went with it.
+fn run_close(s: &mut Session, p: &Value) -> Result<Value> {
+    let i = document_index(s, "close", p, Some(s.active))?;
     let st = &s.docs[i];
     let closed = st.path.clone().unwrap_or_else(|| st.title.clone());
     let discarded = st.is_dirty();
@@ -856,7 +861,7 @@ fn run_close(s: &mut Session, p: &Value) -> Result<Value> {
 /// current, so an agent can tell its copies apart (#4588).
 fn run_document_list(s: &mut Session, _p: &Value) -> Result<Value> {
     Ok(json!({ "documents": s.docs.iter().enumerate().map(|(i, st)| json!({
-        "index": i, "path": st.path, "title": st.title, "modified": st.is_dirty(), "current": i == s.active
+        "index": i, "uid": st.uid, "path": st.path, "title": st.title, "modified": st.is_dirty(), "current": i == s.active
     })).collect::<Vec<_>>() }))
 }
 
@@ -876,7 +881,7 @@ pub(crate) fn save_to(s: &mut Session, path: &str, overwrite: bool) -> Result<(u
     save_as(s, "save", path, &opts, overwrite)
 }
 
-/// `overwrite`: save over the drawing's own file although another program changed it.
+/// `overwrite`: allow replacing a changed drawing or one another instance has open.
 fn overwrite_param(cmd: &str, p: &Value) -> Result<bool> {
     match p.get("overwrite") {
         None | Some(Value::Null) => Ok(false),
@@ -894,11 +899,13 @@ fn refuse_background(cmd: &str, p: &Value) -> Result<()> {
     }
 }
 
-/// Whether `a` and `b` name the same file: the same text, or the same file once resolved
-/// (`./plan.dxf` and `plan.dxf`, a relative and an absolute path, a link).
+/// Both callers have checked the requested path. An open tab may belong to a different
+/// automation root, so check its path too before resolving aliases.
 #[cfg(not(target_arch = "wasm32"))]
-fn same_file(a: &str, b: &str) -> bool {
-    a == b || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+fn same_file(open: &str, requested: &str) -> bool {
+    open == requested
+        || (crate::file_access::check_read(open).is_ok()
+            && matches!((std::fs::canonicalize(open), std::fs::canonicalize(requested)), (Ok(a), Ok(b)) if a == b))
 }
 
 /// What saving the active drawing to `path` would replace, before anything is written: whether the
@@ -917,8 +924,7 @@ pub fn on_disk(s: &Session, path: &str) -> crate::disk_stamp::OnDisk {
         if !is_drawing_file(path) || crate::file_access::check_write(path).is_err() {
             return OnDisk::Same;
         }
-        let own = st.path.as_deref().filter(|own| *own == path || (crate::file_access::check_read(own).is_ok() && same_file(own, path)));
-        if own.is_none() {
+        if !st.path.as_deref().is_some_and(|own| same_file(own, path)) {
             return OnDisk::Same;
         }
         crate::disk_stamp::compare(std::path::Path::new(path), stamp, MAX_DRAWING_BYTES)
@@ -930,30 +936,34 @@ pub fn on_disk(s: &Session, path: &str) -> crate::disk_stamp::OnDisk {
     }
 }
 
-/// Refuse to save over the drawing's own file when it no longer holds what was opened or last
-/// saved here (another program or person wrote it, and a save would silently replace their work),
-/// or when it can't be read to tell ([`on_disk`]).
-///
-/// The file is compared only where the save may go: with automation roots in force
-/// ([`crate::file_access`]), a target outside the write root is refused first, as the write
-/// itself would be.
-fn check_disk(s: &Session, cmd: &str, path: &str, overwrite: bool) -> Result<()> {
-    if overwrite || !is_drawing_file(path) || s.state()?.disk.is_none() {
-        return Ok(());
+/// Check the destination before preparing any bytes. The disk stamp protects the current
+/// file. A fresh lock also protects a Save As destination this session has never opened.
+/// An interactive save returns the lock note, while automation needs explicit consent.
+fn check_disk(s: &Session, cmd: &str, path: &str, overwrite: bool) -> Result<Option<String>> {
+    if !is_drawing_file(path) {
+        return Ok(None);
     }
     #[cfg(not(target_arch = "wasm32"))]
     crate::file_access::check_write(path).map_err(|e| bad(cmd, e))?;
-    let keep = "Nothing was saved. Save under another name (saveas), or reopen the file to see what it holds; \
-                `overwrite: true` replaces it anyway.";
-    match on_disk(s, path) {
-        crate::disk_stamp::OnDisk::Same => Ok(()),
-        crate::disk_stamp::OnDisk::Changed => {
-            Err(bad(cmd, format!("{path} changed on disk after it was opened: another program or person saved it. {keep}")))
-        }
-        crate::disk_stamp::OnDisk::Unchecked(e) => {
-            Err(bad(cmd, format!("{path} may have changed on disk after it was opened: it could not be read to check ({e}). {keep}")))
-        }
+    let lock = lock_note(s, path);
+    if overwrite {
+        return Ok(lock);
     }
+    // Agent input queued by the window keeps its automation roots on later frames.
+    let interactive = s.save_origin == crate::Origin::Person && !s.in_script && !s.program_input && crate::file_access::current().is_none();
+    let reason = match on_disk(s, path) {
+        crate::disk_stamp::OnDisk::Same if interactive || lock.is_none() => return Ok(lock),
+        crate::disk_stamp::OnDisk::Same => None,
+        crate::disk_stamp::OnDisk::Changed => Some(format!("{path} changed on disk after it was opened: another program or person saved it.")),
+        crate::disk_stamp::OnDisk::Unchecked(e) => {
+            Some(format!("{path} may have changed on disk after it was opened: it could not be read to check ({e})."))
+        }
+    };
+    let reasons = reason.into_iter().chain(lock).collect::<Vec<_>>().join(" ");
+    Err(bad(
+        cmd,
+        format!("{reasons} Nothing was saved. Save under another name (saveas), reopen the file, or pass `overwrite: true` to replace it anyway."),
+    ))
 }
 
 /// Save to `path` with `opts`. A drawing file then keeps the version and binary choice: the
@@ -963,10 +973,7 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
     if s.doc()?.refedit.is_some() {
         return Err(bad(cmd, "A block reference is being edited in place: finish with REFCLOSE (Save or Discard) before saving."));
     }
-    check_disk(s, cmd, path, overwrite)?;
-    // #4583: another app holds this file open — say so before overwriting it. Every save route
-    // (SAVEAS, QSAVE, save) comes through here.
-    let lock = lock_note(s, path);
+    let lock = check_disk(s, cmd, path, overwrite)?;
     // A saved drawing carries the folder's plot style tables its layouts use.
     if is_drawing_file(path) {
         let st = s.state_mut()?;
@@ -1310,9 +1317,32 @@ fn saved(path: &str, bytes: usize) -> Value {
     r
 }
 
+/// Only an omitted destination means the caller wants to save the active file in place.
+fn save_path(p: &Value) -> std::result::Result<Option<&str>, &'static str> {
+    if !p.is_null() && !p.is_object() {
+        return Err("Expected an object with an optional file path");
+    }
+    match p.get("path") {
+        Some(Value::String(path)) if !path.trim().is_empty() => Ok(Some(path)),
+        Some(_) => Err("`path` must be a non-empty file path. Omit it to save in place."),
+        None => Ok(None),
+    }
+}
+
+/// Pick the command behind `app.save` for both the headless and window control channels.
+pub fn app_save_command(p: &Value) -> std::result::Result<&'static str, &'static str> {
+    match save_path(p)? {
+        Some(_) => Ok("saveas"),
+        None if ["version", "binary", "portableFonts"].iter().any(|k| p.get(k).is_some_and(|v| !v.is_null())) => {
+            Err("`version`, `binary` and `portableFonts` need a `path` (Save As)")
+        }
+        None => Ok("qsave"),
+    }
+}
+
 fn run_save(s: &mut Session, p: &Value) -> Result<Value> {
     refuse_background("qsave", p)?;
-    let path = match str_param(p, "path") {
+    let path = match save_path(p).map_err(|why| bad("qsave", why))? {
         Some(p) => p.to_string(),
         None => s.state()?.path.clone().ok_or_else(|| bad("qsave", "drawing has no file name yet; use saveas {path}"))?,
     };
@@ -1358,10 +1388,7 @@ fn acadver(d: &Drawing) -> Option<Version> {
 
 /// `document.switch index`: require the index, cancel the running command, activate that drawing and bump the epoch even if it was already active (screenshot identity).
 fn run_switch(s: &mut Session, p: &Value) -> Result<Value> {
-    let i = p.get("index").and_then(Value::as_u64).ok_or_else(|| bad("document.switch", "`index` is required"))? as usize;
-    if i >= s.docs.len() {
-        return Err(bad("document.switch", "no such drawing"));
-    }
+    let i = document_index(s, "document.switch", p, None)?;
     s.cancel();
     s.active = i;
     // Bump even when `i` is already active. This is intentionally conservative: the command
@@ -1603,7 +1630,11 @@ fn is_dxf_file(path: impl AsRef<std::path::Path>) -> bool {
 /// The web has no folders.
 pub(super) fn new_folder(path: &str) -> Option<String> {
     #[cfg(not(target_arch = "wasm32"))]
-    return crate::atomic_write::missing_folder(std::path::Path::new(path)).map(|f| f.display().to_string());
+    {
+        // Inspect the destination's parents only where the write itself can go.
+        crate::file_access::check_write(path).ok()?;
+        crate::atomic_write::missing_folder(std::path::Path::new(path)).map(|f| f.display().to_string())
+    }
     #[cfg(target_arch = "wasm32")]
     {
         let _ = path;

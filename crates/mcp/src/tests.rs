@@ -574,10 +574,9 @@ fn install_io() {
     });
 }
 
-/// #4583: a headless session holds no drawing locks itself, so opening or saving a file another
-/// app holds a fresh lock on warns who has it open.
+/// #4583: an agent can open a locked file, but must explicitly opt in to replacing it.
 #[test]
-fn open_and_save_warn_about_another_apps_lock() {
+fn open_warns_and_saving_over_another_apps_lock_requires_overwrite() {
     install_io();
     let dir = std::env::temp_dir().join(format!("cc-mcp-lock-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -598,14 +597,41 @@ fn open_and_save_warn_about_another_apps_lock() {
     let r = tool(&mut s, "open", json!({"path": path}));
     let w = r["warnings"].as_array().unwrap();
     assert!(w.iter().any(|x| x.as_str().unwrap().contains("open in CADCraft by anna on WS1")), "{r}");
-    // Saving over it warns too.
-    let r = tool(&mut s, "save", json!({"path": path}));
-    let w = r["warnings"].as_array().unwrap();
-    assert!(w.iter().any(|x| x.as_str().unwrap().contains("open in CADCraft by anna")), "{r}");
-    // The execute route warns too: the check lives in the engine, on every save route.
-    let r = tool(&mut s, "execute", json!({"command": "saveas", "params": {"path": path}}));
-    let w = r["warnings"].as_array().unwrap();
-    assert!(w.iter().any(|x| x.as_str().unwrap().contains("open in CADCraft by anna")), "{r}");
+    let before = std::fs::read(&file).unwrap();
+    tool(&mut s, "execute", json!({"command": "line", "params": {"points": [[0, 0], [1, 2]]}}));
+    for (name, arguments) in [
+        ("save", json!({})),
+        ("save", json!({"path": path, "overwrite": false})),
+        ("execute", json!({"command": "saveas", "params": {"path": path}})),
+        ("execute", json!({"command": "qsave"})),
+    ] {
+        let r = call(&mut s, 9, "tools/call", json!({"name": name, "arguments": arguments}));
+        assert_eq!(r["result"]["isError"], true, "{r}");
+        let message = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(message.contains("anna on WS1") && message.contains("overwrite"), "{message}");
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+    }
+    let r = tool(&mut s, "save", json!({"overwrite": true}));
+    assert!(r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("anna on WS1")), "{r}");
+    assert_ne!(std::fs::read(&file).unwrap(), before);
+    // Both reasons for refusing the next save must reach the caller.
+    std::fs::write(&file, b"saved elsewhere").unwrap();
+    let r = call(&mut s, 10, "tools/call", json!({"name": "save", "arguments": {}}));
+    assert_eq!(r["result"]["isError"], true, "{r}");
+    let message = r["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(message.contains("changed on disk") && message.contains("anna on WS1"), "{message}");
+    assert_eq!(std::fs::read(&file).unwrap(), b"saved elsewhere");
+    // Save As to a free path is still possible. The lock also protects a different target.
+    let copy = dir.join("Copy.dxf");
+    tool(&mut s, "save", json!({"path": copy}));
+    assert!(copy.exists());
+    let r = call(&mut s, 11, "tools/call", json!({"name": "save", "arguments": {"path": path}}));
+    assert_eq!(r["result"]["isError"], true, "{r}");
+    assert_eq!(std::fs::read(&file).unwrap(), b"saved elsewhere");
+    tool(&mut s, "execute", json!({"command": "saveas", "params": {"path": path, "overwrite": true}}));
+    let saved = std::fs::read(&file).unwrap();
+    assert_eq!(cadcraft_io::read(&saved, "Locked.dxf").unwrap().model.len(), 1);
+    assert!(lock.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -633,8 +659,18 @@ fn save_takes_a_version_with_a_path() {
     let r = call(&mut s, 7, "tools/call", json!({"name": "save", "arguments": {"version": 2000}}));
     assert_eq!(r["result"]["isError"], true, "{r}");
     assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("need a `path`"), "{r}");
-    // A null path counts as no path.
+    // An explicitly invalid destination must never fall back to saving the active file.
+    tool(&mut s, "execute", json!({"command": "line", "params": {"points": [[1, 2], [3, 4]]}}));
     let r = call(&mut s, 8, "tools/call", json!({"name": "save", "arguments": {"path": null, "version": 2000}}));
     assert_eq!(r["result"]["isError"], true, "{r}");
+    let r = call(&mut s, 9, "tools/call", json!({"name": "save", "arguments": {"path": null, "overwrite": true}}));
+    assert_eq!(r["result"]["isError"], true, "{r}");
+    let r =
+        call(&mut s, 10, "tools/call", json!({"name": "execute", "arguments": {"command": "qsave", "params": {"path": null, "overwrite": true}}}));
+    assert_eq!(r["result"]["isError"], true, "{r}");
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), bytes);
+    // Omitting the path deliberately still saves in place.
+    tool(&mut s, "save", json!({"overwrite": true, "version": null}));
+    assert_ne!(std::fs::read_to_string(&out).unwrap(), bytes);
     let _ = std::fs::remove_dir_all(&dir);
 }

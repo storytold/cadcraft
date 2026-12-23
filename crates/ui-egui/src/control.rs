@@ -20,7 +20,7 @@
 //!   unless `fit` is false or a `window` is given; on the dark canvas unless `background` is
 //!   `white`, `paper` or `#rrggbb`; `plot_style` names a plot style table, which plots on white
 //!   unless `background` is given, or is `none`; replies `pngBase64`)
-//! - `app.open {path}`, `app.save {path?}`, `app.quit`
+//! - `app.open {path}`, `app.save {path?, version?, binary?, portableFonts?, overwrite?}`, `app.quit`
 //! - `control.methods`: this list, with params and a description; `ping`: replies `"pong"`
 
 use std::sync::Arc;
@@ -241,7 +241,11 @@ const METHODS: &[(&str, &str, &str)] = &[
     ("ui.screenshot", "{path?}", "PNG of the window (needs a presented frame)."),
     ("ui.render", "{path?, width?, height?, fit?, window?, background?, plot_style?}", "Headless render of the drawing; replies pngBase64."),
     ("app.open", "{path}", "Open a drawing."),
-    ("app.save", "{path?, version?, binary?, portableFonts?, overwrite?}", "Save the drawing (Save As with a path, in the version asked)."),
+    (
+        "app.save",
+        "{path?, version?, binary?, portableFonts?, overwrite?}",
+        "Omit path to save in place. version, binary and portableFonts require a file path. A changed or locked drawing requires overwrite: true.",
+    ),
     ("app.quit", "", "Quit without the unsaved-changes prompt."),
     ("control.methods", "", "This list."),
     ("ping", "", "Replies \"pong\"."),
@@ -327,7 +331,8 @@ fn key_from(name: &str) -> Option<egui::Key> {
 }
 
 pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Outcome {
-    let out = handle_request(app, ctx, req);
+    // Cover app.save, engine.execute and commands entered through the command line alike.
+    let out = app.with_control_input(|app| handle_request(app, ctx, req));
     // A command the request ran may have asked for a bar (MENUBAR, TOOLBAR): apply it before
     // the next request, so a later query or `ui.set` sees the bars as they are now.
     app.sync_bars();
@@ -581,15 +586,10 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
             wrap(app.run("open", json!({"path": path})))
         }
         // Never `null` params: those mean a user's Save, which may pick a file or ask.
-        "app.save" => {
-            // Save As options need a string path (#4579); a null path counts as none.
-            let has_path = p.get("path").and_then(Value::as_str).is_some();
-            if !has_path && ["version", "binary", "portableFonts"].iter().any(|k| p.get(k).is_some_and(|v| !v.is_null())) {
-                err("`version`, `binary` and `portableFonts` need a `path` (Save As); without a path the drawing saves as it is")
-            } else {
-                wrap(app.run(if has_path { "saveas" } else { "qsave" }, if p.is_null() { json!({}) } else { p.clone() }))
-            }
-        }
+        "app.save" => match cadcraft_engine::cmd::file::app_save_command(p) {
+            Ok(id) => wrap(app.run(id, if p.is_null() { json!({}) } else { p.clone() })),
+            Err(e) => err(e),
+        },
         "app.quit" => {
             // Programmatic calls never open dialogs: quit without the unsaved-changes prompt.
             app.quit_confirmed = true;

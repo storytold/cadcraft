@@ -10,6 +10,93 @@ use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use cadcraft_engine::drawlock::{Locks, holder, lock_path};
 use serde_json::json;
 
+#[path = "support/temp_dir.rs"]
+mod temp_dir;
+
+#[cfg(any(unix, windows))]
+#[test]
+fn drawing_locks_follow_the_file_through_an_alias_and_release_the_original_lock() {
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_file as symlink;
+
+    let dir = temp_dir::TempDir::new("lock-alias");
+    let data = cadcraft_io::write(&cadcraft_engine::doc::Drawing::new_metric(), "x.dxf").unwrap();
+    let real = dir.file("Real.dxf", &data);
+    let alias = dir.join("Alias.dxf");
+    symlink(&real, &alias).unwrap();
+    let mut s = session_with(&alias.to_string_lossy());
+    s.lock_instance = Some("first".into());
+    let mut locks = Locks::with_heartbeat(Duration::ZERO);
+    locks.sync(&s, "first");
+    assert_eq!(holder(std::path::Path::new(&real)).unwrap().instance, "first");
+    assert!(!lock_path(&alias).exists());
+    let mut other = session_with(&real);
+    let r = other.execute("open", &json!({"path": alias})).unwrap();
+    assert!(r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("open in CADCraft by")), "{r}");
+    assert_eq!(other.execute("whohas", &json!({"path": alias})).unwrap()["holder"]["instance"], "first");
+    let mut second = Locks::default();
+    second.sync(&other, "second");
+    assert_eq!(second.take_notes().len(), 1);
+    let refusal = other.execute("saveas", &json!({"path": alias})).unwrap_err();
+    assert!(refusal.to_string().contains("open in CADCraft by"), "{refusal}");
+    assert!(alias.is_symlink());
+    second.release_all("second");
+    let r = s.execute("qsave", &json!({})).unwrap();
+    assert!(r.get("warnings").is_none_or(|w| w.as_array().unwrap().is_empty()), "{r}");
+    // The original lock must still be released if the alias is replaced before close.
+    std::fs::remove_file(&alias).unwrap();
+    std::fs::write(&alias, data).unwrap();
+    locks.sync(&s, "first");
+    assert_eq!(holder(std::path::Path::new(&real)).unwrap().instance, "first");
+    assert!(!lock_path(&alias).exists());
+    s.execute("open", &json!({"path": alias})).unwrap();
+    locks.sync(&s, "first");
+    assert_eq!(holder(&alias).unwrap().instance, "first");
+    locks.release_all("first");
+    assert!(!lock_path(std::path::Path::new(&real)).exists());
+    assert!(!lock_path(&alias).exists());
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn an_older_alias_lock_is_seen_only_where_the_sidecar_can_be_read() {
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_file as symlink;
+
+    use cadcraft_engine::file_access::{AutomationRoots, confine};
+
+    let dir = temp_dir::TempDir::new("lock-legacy");
+    let elsewhere = temp_dir::TempDir::new("other-lock");
+    let file = dir.file("Real.dxf", cadcraft_io::write(&cadcraft_engine::doc::Drawing::new_metric(), "x.dxf").unwrap());
+    let alias = dir.join("Alias.dxf");
+    symlink(&file, &alias).unwrap();
+    let mut s = session_with(&file);
+    // A window can have other tabs open while handling an agent's confined input.
+    let mut locks = Locks::default();
+    confine(Some(&AutomationRoots::none()), || locks.sync(&s, "another"));
+    assert!(!lock_path(std::path::Path::new(&file)).exists());
+    let lock = lock_path(&alias);
+    let data = serde_json::to_vec(&json!({"user": "test", "host": "test", "instance": "legacy", "opened": 1})).unwrap();
+    std::fs::write(&lock, &data).unwrap();
+    s.execute("open", &json!({"path": alias})).unwrap();
+    locks.sync(&s, "another");
+    assert_eq!(locks.take_notes().len(), 1);
+    assert!(!lock_path(std::path::Path::new(&file)).exists());
+    let roots = AutomationRoots::new(Some(&dir), None).unwrap();
+    confine(roots.as_ref(), || {
+        assert_eq!(s.execute("whohas", &json!({"path": alias})).unwrap()["holder"]["instance"], "legacy");
+        std::fs::remove_file(&lock).unwrap();
+        symlink(elsewhere.file("external", data), &lock).unwrap();
+        assert!(s.execute("whohas", &json!({"path": alias})).unwrap()["holder"].is_null());
+        let r = s.execute("open", &json!({"path": alias})).unwrap();
+        assert!(!r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("open in CADCraft by")), "{r}");
+    });
+}
+
 fn session_with(path: &str) -> Session {
     set_io(IoHooks {
         read: |b, n| cadcraft_io::read(b, n).map_err(|e| e.to_string()),

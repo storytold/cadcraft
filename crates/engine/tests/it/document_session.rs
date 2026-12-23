@@ -12,6 +12,30 @@ fn dxf(dir: &TempDir, name: &str) -> String {
 }
 
 #[test]
+fn a_stale_list_index_cannot_close_or_switch_to_the_wrong_drawing() {
+    let mut s = Session::new();
+    s.execute("new", &json!({})).unwrap();
+    s.execute("new", &json!({})).unwrap();
+    s.execute("line", &json!({"points": [[1, 0], [2, 0]]})).unwrap();
+    let list = s.execute("document.list", &json!({})).unwrap();
+    let target = &list["documents"][1];
+    let survivor = &list["documents"][2];
+    let choice = json!({"index": target["index"], "uid": target["uid"]});
+    s.execute("document.switch", &choice).unwrap();
+    s.execute("close", &json!({"index": 0})).unwrap();
+    for command in ["document.switch", "close"] {
+        assert!(s.execute(command, &choice).is_err(), "{command}");
+    }
+    let current = s.execute("document.list", &json!({})).unwrap();
+    assert_eq!(current["documents"][0]["current"], true);
+    assert_eq!(current["documents"][1]["uid"], survivor["uid"]);
+    assert_eq!(current["documents"][1]["modified"], true);
+    s.execute("close", &json!({"index": 0, "uid": target["uid"]})).unwrap();
+    assert_eq!(s.docs.len(), 1);
+    assert!(s.state().unwrap().is_dirty());
+}
+
+#[test]
 fn document_list_close_and_duplicate_open() {
     set_io(IoHooks {
         read: |b, n| cadcraft_io::read(b, n).map_err(|e| e.to_string()),

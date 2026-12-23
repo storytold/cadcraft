@@ -503,6 +503,7 @@ impl CadApp {
         // The window draws frames, and `logic` ticks the session in each: an expression typed at
         // a prompt runs a slice per frame, so Esc reaches it.
         session.lisp_by_frames(true);
+        session.save_origin = cadcraft_engine::Origin::Person;
         CadApp {
             system_languages: Vec::new(),
             system_animations: None,
@@ -1322,8 +1323,25 @@ impl CadApp {
         self.synthetic_injected = true;
     }
 
+    /// Control commands and the input they queue have the same save policy, even when
+    /// the client runs without folder restrictions and the input arrives a frame later.
+    fn with_control_input<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        let origin = std::mem::replace(&mut self.session.save_origin, cadcraft_engine::Origin::Program);
+        let result = run(self);
+        self.session.save_origin = origin;
+        result
+    }
+
     /// Lay out the whole window. This is the only place with a real UI pass.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        if self.synthetic_injected {
+            self.with_control_input(|app| app.ui_pass(ui));
+        } else {
+            self.ui_pass(ui);
+        }
+    }
+
+    fn ui_pass(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let first_pass = ctx.current_pass_index() == 0;
         if first_pass {
