@@ -699,9 +699,8 @@ pub(crate) fn carry_text(t: &mut Text, m: &Mat3) {
     let mut k = EntityKind::Text(t.clone());
     k.transform(m);
     let EntityKind::Text(mut after) = k else { return };
-    let o = m.apply(Vec2::ZERO);
-    let (ex, ey, mu) = (m.apply(Vec2::new(1.0, 0.0)) - o, m.apply(Vec2::new(0.0, 1.0)) - o, m.apply(u) - o);
-    if ex.x * ey.y - ex.y * ey.x < 0.0 && mu.len() > 1e-12 {
+    let mu = m.apply_vec(u);
+    if m.is_mirroring() && mu.len() > 1e-12 {
         // The point the text is placed by, before its justification changes.
         let at = after.justify_point();
         if keeps_direction(u, mu) {

@@ -87,22 +87,33 @@ fn make_multiline(s: &mut Session, h: Handle) {
 }
 
 /// About a line at 45 degrees to the text, its mirrored direction is at right angles to its own.
+/// Far from the origin too, as survey coordinates are.
 #[test]
 fn a_mirror_at_45_degrees_to_the_text_takes_it_back_too() {
-    for turn in (0..360).step_by(15) {
+    let mirror = |s: &mut Session, h: Handle, line: [[f64; 2]; 2]| {
+        let r = s.execute("mirror", &json!({ "p1": line[0], "p2": line[1], "handles": [h.hex()], "erase": false })).unwrap();
+        Handle::parse_hex(r["handles"][0].as_str().unwrap()).unwrap()
+    };
+    for (turn, multiline, far) in (0..360).step_by(15).flat_map(|t| [(t, false, 0.0), (t, true, 0.0), (t, false, 3e6), (t, true, 3e6)]) {
         let (mut s, h) = reference(json!({}));
-        make_multiline(&mut s, h);
+        if multiline {
+            make_multiline(&mut s, h);
+        }
         s.execute("rotate", &json!({ "handles": [h.hex()], "base": [60, 70], "angle": turn })).unwrap();
         for side in [45.0, 135.0] {
+            let case = format!("{turn}, {side}, multiline {multiline}, {far} away");
             let a = (f64::from(turn) + side).to_radians();
-            let p2 = [100.0 + 90.0 * a.cos(), 90.0 * a.sin()];
-            let once = mirrored(&mut s, h, p2);
-            let twice = mirrored(&mut s, once, p2);
+            let line = [[far, 0.0], [far + 900.0 * a.cos(), 900.0 * a.sin()]];
+            let once = mirror(&mut s, h, line);
+            let twice = mirror(&mut s, once, line);
             let (a, b) = (insert(&s, h).attribs.remove(0), insert(&s, twice).attribs.remove(0));
-            assert_eq!((a.text.halign, a.text.valign), (b.text.halign, b.text.valign), "{turn}, {side}");
-            let (a, b) = (a.multiline_text().unwrap(), b.multiline_text().unwrap());
-            assert_eq!(a.attach, b.attach, "{turn}, {side}");
-            assert!(near((a.rotation - b.rotation).cos(), 1.0, 1e-9), "{turn}, {side}: {} to {}", a.rotation, b.rotation);
+            assert_eq!((a.text.halign, a.text.valign), (b.text.halign, b.text.valign), "{case}");
+            assert!(near((a.text.rotation - b.text.rotation).cos(), 1.0, 1e-9), "{case}: {} to {}", a.text.rotation, b.text.rotation);
+            assert!(a.text.justify_point().dist(b.text.justify_point()) < 1e-3, "{case}");
+            if let (Some(a), Some(b)) = (a.multiline_text(), b.multiline_text()) {
+                assert_eq!(a.attach, b.attach, "{case}");
+                assert!(near((a.rotation - b.rotation).cos(), 1.0, 1e-9), "{case}: {} to {}", a.rotation, b.rotation);
+            }
         }
     }
 }
