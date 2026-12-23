@@ -5467,6 +5467,23 @@ fn group<'a>(rec: &'a [(String, String)], code: &str) -> Option<&'a str> {
     rec.iter().find(|p| p.0 == code).map(|p| p.1.as_str())
 }
 
+#[test]
+fn raster_class_applications_in_dxf_and_dwg_bridge() {
+    let mut d = Drawing::new_imperial();
+    let image = Image { path: "logo.png".into(), ..Image::default() };
+    d.add(&Space::Model, Common::default(), EntityKind::Image(image)).unwrap();
+
+    let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018);
+    for (text, expected) in [(write_dxf(&d), "ISM"), (bridge, "ObjectDBX Classes")] {
+        let pairs = dxf_pairs(&text);
+        let classes = dxf_records(&pairs, "CLASS");
+        for name in ["IMAGE", "IMAGEDEF", "IMAGEDEF_REACTOR", "RASTERVARIABLES"] {
+            let class = classes.iter().find(|r| group(r, "1") == Some(name)).unwrap();
+            assert_eq!(group(class, "3"), Some(expected), "CLASS {name}");
+        }
+    }
+}
+
 /// #1812: a file whose CLASSES start with VISUALSTYLE (500) and WIDGETX (501), with proxy objects
 /// of both classes and of a number past its last class, and a proxy entity of WIDGETX.
 fn proxy_file() -> Vec<u8> {
