@@ -16,8 +16,13 @@ fn drawing(degrees: f64) -> Drawing {
 #[test]
 fn point_tick_follows_the_dxf_angle_when_plotted() {
     let base = Vec2::new(30.0, 40.0);
-    // The report's AutoCAD PDF points up at 0°, right at 90°, left at 270°.
-    for (degrees, tip) in [(0.0, Vec2::new(30.0, 50.0)), (90.0, Vec2::new(40.0, 40.0)), (270.0, Vec2::new(20.0, 40.0))] {
+    // The Autodesk DXF Release 12 Reference (p. 20, POINT) stores the negative
+    // of the entity-plane rotation. With default +Z, rotate the initial (0, 10)
+    // tick in XY by 0°, -90°, +90° and +30°, respectively (modulo one turn).
+    for (degrees, offset) in
+        [(0.0, Vec2::new(0.0, 10.0)), (90.0, Vec2::new(10.0, 0.0)), (270.0, Vec2::new(-10.0, 0.0)), (330.0, Vec2::new(-5.0, 5.0 * 3.0_f64.sqrt()))]
+    {
+        let tip = base + offset;
         let d = drawing(degrees);
         let list = build_plot(&d, &Space::Model, &Options::default());
         assert_eq!(list.prims.len(), 1, "POINT at {degrees}°");
