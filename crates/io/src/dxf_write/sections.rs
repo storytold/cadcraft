@@ -943,7 +943,8 @@ fn write_objects(w: &mut W, plan: ObjectWritePlan<'_>) {
     // Groups (members that still exist) and multileader styles.
     let group_owner = plan.group_dict.clone();
     let written: std::collections::HashSet<String> = w.t.iter().filter(|t| t.code == 5).map(Tag::str).collect();
-    let groups: Vec<(&Group, String)> = plan.d.groups.iter().filter(|g| !g.name.is_empty()).zip(plan.cx.group_handles.iter()).map(|(g, h)| (g, h.clone())).collect();
+    let groups: Vec<(&Group, String)> =
+        plan.d.groups.iter().filter(|g| !g.name.is_empty()).zip(plan.cx.group_handles.iter()).map(|(g, h)| (g, h.clone())).collect();
     let mleader_dict = w.h();
     let mleader_handles: Vec<String> = plan.cx.mleader_styles.iter().map(|(_, h)| h.clone()).collect();
     write_root_group_objects(w, &plan, &groups, &group_owner, &written, &mleader_dict);
@@ -1464,18 +1465,22 @@ pub(super) fn tags_kept_for(
     plan_dimension_associations(d, &all_spaces, &mut w, &mut cx);
     // GROUP members name their group as a persistent reactor, as AutoCAD writes it (#4578).
     // The handles are allocated here, before the entities are written, so common_x can give
-    // each member its back-pointer; write_objects reuses them.
-    let present: std::collections::HashSet<Handle> = every.iter().map(|e| e.handle).collect();
+    // each member its back-pointer; write_objects reuses them. Entities kept as raw records
+    // (Unknown) are placed by dxf_raw::finish after the GROUP's 340 list is built, so they get
+    // no back-pointer either: both sides agree. Members deduplicate per group, not by scanning
+    // the reactors earlier groups added.
+    let present: std::collections::HashSet<Handle> =
+        every.iter().filter(|e| !matches!(e.kind, cadcraft_doc::EntityKind::Unknown(_))).map(|e| e.handle).collect();
     cx.group_handles = d
         .groups
         .iter()
         .filter(|g| !g.name.is_empty())
         .map(|g| {
             let gh = w.h();
+            let mut seen = std::collections::HashSet::new();
             for m in g.members.iter().filter(|m| present.contains(m)) {
-                let reactors = w.reactors.entry(*m).or_default();
-                if !reactors.contains(&gh) {
-                    reactors.push(gh.clone());
+                if seen.insert(*m) {
+                    w.reactors.entry(*m).or_default().push(gh.clone());
                 }
             }
             gh

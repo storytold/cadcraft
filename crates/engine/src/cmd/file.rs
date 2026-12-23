@@ -1408,7 +1408,12 @@ pub fn not_saved_message(lost: &std::collections::BTreeMap<String, usize>) -> Op
 pub fn loss_on_save(s: &Session, path: &str) -> std::collections::BTreeMap<String, usize> {
     let version = drawing_version(s, path);
     if is_dxf_file(path) {
-        return host_dxf_lost(s, version);
+        let mut lost = host_dxf_lost(s, version);
+        // The lock-position flag is reported in notSaved and on the command line, but does not
+        // ask the interactive "will remove content" question: -ATTDEF locks by default and
+        // INSERT copies the lock, so the dialog would interrupt common QSAVEs (#4584 review).
+        lost.remove("attribute lock position");
+        return lost;
     }
     if !drops_unknown(path) {
         return Default::default();
@@ -1433,8 +1438,9 @@ fn dxf_lost(d: &Drawing, version: Version) -> std::collections::BTreeMap<String,
         *m = m.saturating_add(n);
     }
     // The lock-position flag of attributes (DXF group 280) exists only from 2007 (#4584).
+    // Count the committed drawing: a REFEDIT's working copies are not what the save writes.
     if version < Version::R2007 {
-        let n = lock_position_attribs(d);
+        let n = lock_position_attribs(&d.committed());
         if n > 0 {
             lost.insert("attribute lock position".into(), n);
         }
@@ -1443,7 +1449,7 @@ fn dxf_lost(d: &Drawing, version: Version) -> std::collections::BTreeMap<String,
 }
 
 /// Attributes whose lock-position flag a DXF before 2007 cannot hold (#4584): the references'
-/// ATTRIBs and the definitions' ATTDEFs, anywhere in the drawing.
+/// ATTRIBs and the definitions' ATTDEFs the save writes — xref blocks stay in their own file.
 fn lock_position_attribs(d: &Drawing) -> usize {
     let count = |e: &cadcraft_doc::Entity| match &e.kind {
         cadcraft_doc::EntityKind::Insert(i) => i.attribs.iter().filter(|a| a.modes.lock_position).count(),
@@ -1452,7 +1458,11 @@ fn lock_position_attribs(d: &Drawing) -> usize {
     };
     d.model.iter().map(|e| count(e)).sum::<usize>()
         + d.layouts.iter().map(|l| l.entities.iter().map(|e| count(e)).sum::<usize>()).sum::<usize>()
-        + d.blocks.values().map(|b| b.entities.iter().map(|e| count(e)).sum::<usize>()).sum::<usize>()
+        + d.blocks
+            .values()
+            .filter(|b| b.xref_path.is_none() && !b.name.contains('|'))
+            .map(|b| b.entities.iter().map(|e| count(e)).sum::<usize>())
+            .sum::<usize>()
 }
 
 /// What a file at `path` leaves out of `d`, written at `version`: empty when it keeps everything.
