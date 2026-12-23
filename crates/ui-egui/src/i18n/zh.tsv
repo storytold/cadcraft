@@ -1556,3 +1556,16 @@ menu	View	视图
 	Drawing list	图形列表
 	Scroll tabs left	向左滚动标签页
 	Scroll tabs right	向右滚动标签页
+
+# Dynamic block authoring
+	Action	动作
+	Erase Parameters and Actions	删除参数和动作
+	Lookup Table	查询表
+	Make Invisible	设为不可见
+	Make Visible	设为可见
+	Move Parameters and Actions	移动参数和动作
+	Move a Parameter's Point	移动参数点
+	Parameter	参数
+	Parameter Points	参数点
+	Pick Parameters and Actions	拾取参数和动作
+	Visibility States	可见性状态

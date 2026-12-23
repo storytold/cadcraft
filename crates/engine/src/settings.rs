@@ -88,6 +88,9 @@ pub struct Settings {
     pub pickadd: bool,
     /// COPYMODE: COPY makes one copy and ends (true, 1), or copies until Enter (false, 0).
     pub copymode: bool,
+    /// BVMODE: objects the Block Editor's visibility state hides are hidden (false, 0) or shown
+    /// dimmed and can be picked (true, 1), as BVSHOW needs them.
+    pub bvmode: bool,
     /// PROXYOBJECTSIMPORT: what a drawing's proxies (custom objects, drawn from their proxy graphics)
     /// become as it opens: 0 they stay as read, 1 ordinary objects, 2 one block each. CADCraft only,
     /// and 0 by default: saving then writes the pictures in place of the custom objects.
@@ -210,6 +213,7 @@ impl Default for Settings {
             filedia: true,
             pickadd: true,
             copymode: false,
+            bvmode: false,
             proxy_objects_import: 0,
             pickdrag: true,
             pickstyle: 1,

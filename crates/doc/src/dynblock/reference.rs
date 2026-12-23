@@ -120,6 +120,29 @@ fn value(o: &ForeignObject) -> Option<Value> {
     }
 }
 
+fn represented_block(d: &Drawing, objects: &HashMap<Handle, &ForeignObject>, rep: Handle) -> Option<String> {
+    let data = entry(objects, rep, "AcDbRepData").and_then(|h| objects.get(&h).copied())?;
+    let target = data.tags.iter().find(|t| t.code == 340).and_then(|t| Handle::parse_hex(&t.value))?;
+    let (kind, name) = d.foreign.targets.get(&target)?;
+    d.block(name).filter(|_| kind == "BLOCK_RECORD").map(|b| b.name.clone())
+}
+
+/// The named definition behind an evaluated INSERT, including one nested inside another block.
+pub fn representation_definition(d: &Drawing, e: &crate::Entity) -> Option<String> {
+    if !matches!(e.kind, EntityKind::Insert(_)) || d.foreign.entities.get(&e.handle)?.xdict.is_none() {
+        return None;
+    }
+    representation_definition_in(d, &super::ObjectIndex::new(d), e)
+}
+
+/// The same lookup using an existing object index, for dependency scans over many entities.
+pub fn representation_definition_in(d: &Drawing, objects: &super::ObjectIndex<'_>, e: &crate::Entity) -> Option<String> {
+    let EntityKind::Insert(_) = &e.kind else { return None };
+    let dict = d.foreign.entities.get(&e.handle)?.xdict?;
+    let rep = entry(&objects.0, dict, "AcDbBlockRepresentation")?;
+    represented_block(d, &objects.0, rep)
+}
+
 /// The dynamic block reference `insert` is, or `None` when it isn't one.
 pub fn reference(d: &Drawing, insert: Handle) -> Option<Reference> {
     let EntityKind::Insert(ins) = &d.entity(insert)?.kind else { return None };
@@ -131,10 +154,7 @@ pub fn reference(d: &Drawing, insert: Handle) -> Option<Reference> {
             .is_some()
             .then(|| Reference { definition: d.block(&ins.block).map_or_else(|| ins.block.clone(), |b| b.name.clone()), values: BTreeMap::new() });
     };
-    let data = entry(&objects, rep, "AcDbRepData").and_then(|h| objects.get(&h).copied())?;
-    let target = data.tags.iter().find(|t| t.code == 340).and_then(|t| Handle::parse_hex(&t.value))?;
-    let (kind, name) = d.foreign.targets.get(&target)?;
-    let definition = d.block(name).filter(|_| kind == "BLOCK_RECORD")?.name.clone();
+    let definition = represented_block(d, &objects, rep)?;
     let m = dynamic_block(d, &definition)?;
     let mut values = BTreeMap::new();
     let cache = entry(&objects, rep, "AppDataCache").and_then(|c| entry(&objects, c, "ACAD_ENHANCEDBLOCKDATA"));
@@ -327,10 +347,10 @@ pub fn custom_properties(d: &Drawing, insert: Handle) -> Option<(String, Vec<Cus
     Some((r.definition, out))
 }
 
-/// Whether every lookup table that sets lookup parameter `node` sets only what
-/// [`super::set_property`] can apply with it: visibility states, distances, angles, positions and
-/// flip states.
-fn lookup_sets_what_changes(m: &DynamicBlock, node: i32) -> bool {
+/// Whether every lookup table that sets lookup parameter `node` allows reverse lookup and sets
+/// only what [`super::set_property`] can apply with it: visibility states, distances, angles,
+/// positions and flip states.
+pub(super) fn lookup_sets_what_changes(m: &DynamicBlock, node: i32) -> bool {
     let mut any = false;
     for a in &m.actions {
         let ActionKind::Lookup { columns, rows } = &a.kind else { continue };
@@ -341,7 +361,7 @@ fn lookup_sets_what_changes(m: &DynamicBlock, node: i32) -> bool {
         let settable = |c: &super::LookupColumn| {
             m.parameters.iter().find(|p| p.node == c.node).is_some_and(|p| super::apply::column(&p.kind, &c.property).is_some())
         };
-        if !columns.iter().all(settable) {
+        if !columns.iter().any(|c| c.lookup && c.node == node && c.reverse) || !columns.iter().all(settable) {
             return false;
         }
     }
