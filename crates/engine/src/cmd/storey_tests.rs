@@ -1086,6 +1086,36 @@ fn what_a_command_drew_stays_on_the_storey_it_was_drawn_on() {
 }
 
 #[test]
+fn what_was_picked_for_a_command_under_way_is_what_moves() {
+    // As the palette and the dialog call them: without handles, on the selection they show.
+    for (id, typed) in [("storeymove", "copy"), ("storeycopy", "copy"), ("storeymove", "fillet")] {
+        let (mut s, _, og) = building();
+        let other = line(&mut s, [0.0, 8.0], [10.0, 8.0]);
+        // FILLET drops what was selected before it; COPY would take it at once.
+        s.set_selection(if typed == "fillet" { vec![og] } else { Vec::new() });
+        s.cmdline(typed).unwrap();
+        if typed == "fillet" {
+            s.cmdline("5,8").unwrap();
+        } else {
+            s.input(crate::Input::Pick(vec![other])).unwrap();
+        }
+        assert_eq!(s.selection(), [other], "{typed}");
+        assert!(s.running.is_some(), "{typed}");
+        let objects = s.doc().unwrap().model.len();
+        s.execute(id, &json!({ "to": "EG" })).unwrap();
+        assert!(s.running.is_none(), "{id} ends {typed}");
+        let (eg, og1) = (id_of(&s, "EG"), id_of(&s, "OG1"));
+        assert_eq!(storey_of(&s, og), Some(og1), "{id} during {typed}");
+        if id == "storeymove" {
+            assert_eq!(storey_of(&s, other), Some(eg), "{id} during {typed}");
+        } else {
+            assert_eq!(s.doc().unwrap().model.len(), objects + 1);
+            assert_eq!(storey_of(&s, s.doc().unwrap().model.last().unwrap().handle), Some(eg));
+        }
+    }
+}
+
+#[test]
 fn a_blueprint_switched_during_a_cancelled_command_is_no_step() {
     let (mut s, _, _) = building();
     s.undo().unwrap();
@@ -1296,6 +1326,27 @@ fn a_constraint_off_on_another_storey_waits_until_that_storey_is_current() {
     line(&mut s, [0.0, 40.0], [5.0, 40.0]);
     let EntityKind::Line(l) = dim(&s, eg) else { panic!("a line") };
     assert!((l.a.y - l.b.y).abs() < 1e-6, "on EG it holds again: {l:?}");
+}
+
+#[test]
+fn a_parameter_moves_on_other_storeys_only_what_it_drives() {
+    let (mut s, eg, og) = building();
+    s.execute("parameters", &json!({ "name": "width", "value": 10 })).unwrap();
+    s.execute("storey.down", &json!({})).unwrap();
+    let driven = line(&mut s, [0.0, 50.0], [10.0, 50.0]);
+    s.execute("dclinear", &json!({ "h1": driven.hex(), "expr": "width" })).unwrap();
+    s.execute("geomconstraint", &json!({ "type": "horizontal", "h1": eg.hex() })).unwrap();
+    s.execute("storey.up", &json!({})).unwrap();
+    s.execute("geomconstraint", &json!({ "type": "horizontal", "h1": og.hex() })).unwrap();
+    // As another program leaves it: the line turned, the constraint kept.
+    s.doc_mut().unwrap().modify_entity(eg, |e| e.kind.transform(&cadcraft_geom::Mat3::rotate(0.3))).unwrap();
+    let turned = dim(&s, eg);
+    s.execute("parameters", &json!({ "name": "depth", "value": 3 })).unwrap();
+    assert_eq!(dim(&s, eg), turned, "a new parameter");
+    s.execute("parameters", &json!({ "name": "width", "value": 12 })).unwrap();
+    assert_eq!(dim(&s, eg), turned, "one that drives another line");
+    let EntityKind::Line(l) = dim(&s, driven) else { panic!("a line") };
+    assert!((l.a.xy().dist(l.b.xy()) - 12.0).abs() < 1e-6, "{l:?}");
 }
 
 #[test]

@@ -124,7 +124,7 @@ routine runs or asks for input, the storey stays the one it works on.
 - COMPARE shows what differs on the current storey, while that storey is current; COMPAREEXPORT
   writes that storey only. An object moved to another storey counts as changed.
 - A constraint on another storey that no longer holds (another program moved its objects) waits
-  until that storey is current.
+  until that storey is current, or until a parameter it depends on changes.
 - **No links between storeys.** A dimension measured from the ghost is not associative to it;
   STOREYCOPY links the copies to each other (a copied dimension follows its copied line) and drops
   links to anything not copied; STOREYMOVE drops links and constraints that would cross storeys (a dimensional constraint another expression

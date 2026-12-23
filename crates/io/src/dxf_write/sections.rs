@@ -971,6 +971,7 @@ fn plot_settings_groups(d: &Drawing, s: &NamedPageSetup, page: &PageSetup, name:
         vport_ucs: Vec::new(),
         reactors: HashMap::new(),
         xdicts: HashMap::new(),
+        parts: Vec::new(),
     };
     write_plot_settings(&mut w, d, page, s.model, name);
     w.t.iter().map(|t| RawTag { code: t.code, value: t.str() }).collect()

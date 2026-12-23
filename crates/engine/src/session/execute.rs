@@ -41,7 +41,14 @@ impl Session {
         }
         // A command under way ends first: what it drew belongs to the storey it was drawn on.
         if self.running.is_some() && cmd::storey::ENDS_RUNNING.contains(&spec.id) {
+            // Ending it puts back the selection from before it. What is to be moved or copied is
+            // the one shown now, with what was picked for that command.
+            let shown = matches!(spec.id, "storeymove" | "storeycopy").then(|| self.stored_selection());
             self.cancel();
+            if let Some(mut shown) = shown {
+                shown.retain(|h| self.doc().is_ok_and(|d| d.entity(*h).is_some()));
+                self.set_selection(shown);
+            }
         }
         let mut before = self.state().ok().map(|s| (s.doc.clone(), s.selection.clone(), s.uid));
         let editing = self.state().is_ok_and(|s| s.block_edit.is_some());

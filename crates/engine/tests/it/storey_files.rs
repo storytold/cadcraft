@@ -323,3 +323,27 @@ fn files_an_imported_plan_names_are_the_ones_beside_the_plan() {
     let r = s.execute("datalinkupdate", &json!({})).unwrap();
     assert_eq!(r["updated"], 0, "{r}");
 }
+
+#[test]
+fn long_block_names_that_start_alike_all_get_a_name_of_their_own() {
+    let dir = folder("alike");
+    // More than 10,000, each different only in what a number appended to it cuts off.
+    let names: Vec<String> = (0..10_050).map(|i| format!("{}{i:06}", "D".repeat(249))).collect();
+    let with_blocks = || {
+        let mut d = Drawing::new_metric();
+        for name in &names {
+            d.blocks.insert(name.clone(), Arc::new(Block::new(name)));
+        }
+        d
+    };
+    let mut plan = with_blocks();
+    insert(&mut plan, &names[10_049]);
+    let file = save(&plan, &dir.0.join("plan.dxf"));
+    let mut s = Session::new();
+    s.open_drawing(with_blocks(), "own", None);
+    s.execute("storey.import", &json!({ "file": file })).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(d.blocks.keys().filter(|k| k.contains("$IMPORT")).count(), names.len());
+    let Some(EntityKind::Insert(i)) = d.model.last().map(|e| &e.kind) else { panic!("the plan's insert") };
+    assert!(i.block.contains("$IMPORT"), "the plan's block, not this drawing's: {}", i.block);
+}

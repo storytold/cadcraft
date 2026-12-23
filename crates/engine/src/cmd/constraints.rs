@@ -900,7 +900,9 @@ fn run_parameters(s: &mut Session, p: &Value) -> Result<Value> {
             _ => return Err(bad("parameters", "`expr` or `value` is required")),
         };
         let mut d = s.doc()?.clone();
-        cs::set_parameter(&mut d, name.trim(), &expr, &cs::SolveOptions::default()).map_err(err)?;
+        // On another storey only what the parameter drives is solved; the rest waits (see `after_command`).
+        let skip = cs::apart_from_parameter(&d, name.trim(), |h| !super::storey::editable(&d, h));
+        cs::set_parameter(&mut d, name.trim(), &expr, &cs::SolveOptions { skip, ..Default::default() }).map_err(err)?;
         if let Some(desc) = str_param(p, "description")
             && let Some(q) = d.parametric.parameters.iter_mut().find(|q| q.name == name.trim())
         {

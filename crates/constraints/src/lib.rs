@@ -935,6 +935,44 @@ pub fn set_parameter(d: &mut Drawing, name: &str, expr_text: &str, opts: &SolveO
     Ok(report)
 }
 
+/// The constraints (by id) that setting parameter `name` can leave alone: those connected to an
+/// object `apart` holds for, unless an expression among them goes back to `name`.
+pub fn apart_from_parameter(d: &Drawing, name: &str, apart: impl Fn(Handle) -> bool) -> HashSet<u32> {
+    let cons: Vec<&Constraint> = d.constraints.iter().take(MAX_CONSTRAINTS).collect();
+    let groups: Vec<_> = components(&cons).into_iter().filter(|g| g.iter().any(|c| c.refs.iter().any(|r| apart(r.handle)))).collect();
+    if groups.is_empty() {
+        return HashSet::new();
+    }
+    // Which names use a name directly, and from there every name that goes back to `name`.
+    let mut users: HashMap<String, Vec<&str>> = HashMap::new();
+    let dims = d.constraints.iter().filter(|c| c.kind.is_dimensional());
+    let named = d.parametric.parameters.iter().map(|p| (p.name.as_str(), p.expr.as_str())).chain(dims.map(|c| (c.name.as_str(), c.expr.as_str())));
+    let uses = |text: &str| {
+        let mut out = Vec::new();
+        if let Ok(e) = expr::parse(text) {
+            expr::names(&e, &mut out);
+        }
+        out
+    };
+    for (user, text) in named {
+        for used in uses(text) {
+            users.entry(used).or_default().push(user);
+        }
+    }
+    let mut driven: HashSet<&str> = HashSet::from([name]);
+    let mut open = vec![name];
+    while let Some(n) = open.pop() {
+        for user in users.get(n).into_iter().flatten() {
+            if driven.insert(user) {
+                open.push(user);
+            }
+        }
+    }
+    let reached =
+        |c: &Constraint| c.kind.is_dimensional() && (driven.contains(c.name.as_str()) || uses(&c.expr).iter().any(|n| driven.contains(n.as_str())));
+    groups.into_iter().filter(|g| !g.iter().any(|c| reached(c))).flatten().map(|c| c.id).collect()
+}
+
 /// Rename a parameter (dimensional constraint name or user parameter) and every expression that
 /// uses it. Geometry doesn't change. On error the drawing is unchanged.
 pub fn rename_parameter(d: &mut Drawing, old: &str, new: &str) -> Result<(), SolveError> {

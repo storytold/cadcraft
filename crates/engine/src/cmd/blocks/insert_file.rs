@@ -6,7 +6,7 @@
 //! (names this drawing already has keep this drawing's definitions). The file is read through the
 //! host's io hooks like OPEN, so the engine stays I/O-agnostic.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, Handle};
@@ -116,7 +116,7 @@ pub(crate) fn define_foreign(s: &mut Session, path: &str) -> Result<(String, Dra
         .map(|n| format!("STOREYIMPORT${n}"))
         .find(|b| d.block(b).is_none() && src.block(b).is_none())
         .ok_or_else(|| bad("storey.import", "no free block name"))?;
-    rename_taken_blocks(d, &mut src);
+    rename_taken_blocks(d, &mut src)?;
     crate::cmd::image::anchor_paths(&mut src, path);
     super::xref::anchor_paths(&mut src, path);
     let (block, cleared) = define_quietly(s, &src, &name, false, None)?;
@@ -124,23 +124,31 @@ pub(crate) fn define_foreign(s: &mut Session, path: &str) -> Result<(String, Dra
 }
 
 /// Rename `src`'s named blocks that `d` has too, and every reference to them in `src`.
-fn rename_taken_blocks(d: &Drawing, src: &mut Drawing) {
+fn rename_taken_blocks(d: &Drawing, src: &mut Drawing) -> Result<()> {
+    const MOST: u32 = 1_000_000;
     // As block names compare: `TÜR` and `Tür` are two blocks.
     let up = |n: &str| n.to_ascii_uppercase();
     let mut taken: BTreeSet<String> = d.blocks.keys().chain(src.blocks.keys()).map(|k| up(k)).collect();
     let mut renames: BTreeMap<String, String> = BTreeMap::new();
+    // The next number to try per start of a name: long names cut to the same start share their
+    // numbers, and trying them all again for each would be quadratic.
+    let shortest = 255 - format!("$IMPORT{MOST}").len();
+    let mut next: HashMap<String, u32> = HashMap::new();
     for name in src.blocks.keys().filter(|k| !k.starts_with('*') && d.block(k).is_some()) {
         // Within the 255 bytes a block name can have.
         let numbered = |n: u32| {
             let suffix = format!("$IMPORT{n}");
             format!("{}{suffix}", &name[..name.floor_char_boundary(255 - suffix.len())])
         };
-        let Some(to) = (1..=10_000).map(numbered).find(|n| !taken.contains(&up(n))) else { continue };
+        let cursor = next.entry(up(&name[..name.floor_char_boundary(shortest)])).or_insert(1);
+        let free = (*cursor..=MOST).map(|n| (n, numbered(n))).find(|(_, to)| !taken.contains(&up(to)));
+        let (n, to) = free.ok_or_else(|| bad("storey.import", format!("no free name for block \"{name}\"")))?;
+        *cursor = n + 1;
         taken.insert(up(&to));
         renames.insert(up(name), to);
     }
     if renames.is_empty() {
-        return;
+        return Ok(());
     }
     // Arrowheads go by block name too; one CADCraft draws itself (`_ArchTick`) keeps that name.
     let built_in = |n: &str| cadcraft_render::Arrowhead::parse(n) != cadcraft_render::Arrowhead::ClosedFilled;
@@ -191,6 +199,7 @@ fn rename_taken_blocks(d: &Drawing, src: &mut Drawing) {
         b.name = key.clone();
         src.blocks.insert(key, Arc::new(b));
     }
+    Ok(())
 }
 
 /// (Re)define block `name` from `src`'s model space with base point `$INSBASE`, adding the

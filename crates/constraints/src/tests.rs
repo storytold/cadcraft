@@ -518,3 +518,28 @@ fn next_name_skips_names_in_use() {
     });
     assert_eq!(next_name(&d, ConstraintKind::Distance(DistAxis::Aligned)), "d2");
 }
+
+/// Only what goes back to the parameter, through other names too, and whatever is connected to it.
+#[test]
+fn constraints_apart_from_a_parameter() {
+    let mut d = Drawing::default();
+    let lines: Vec<Handle> = (0..4).map(|i| line(&mut d, (0.0, f64::from(i) * 10.0), (10.0, f64::from(i) * 10.0))).collect();
+    set_parameter(&mut d, "width", "10", &SolveOptions::default()).unwrap();
+    set_parameter(&mut d, "half", "width/2", &SolveOptions::default()).unwrap();
+    let across = ConstraintKind::Distance(DistAxis::Horizontal);
+    let flat = |d: &mut Drawing, i: usize| ok(d, con(ConstraintKind::Horizontal, &[w(lines[i])]));
+    flat(&mut d, 0);
+    ok(&mut d, dim(across, &[w(lines[0])], "d1", "half*2"));
+    let alone = flat(&mut d, 1);
+    let fixed = ok(&mut d, dim(across, &[w(lines[2])], "d2", "10"));
+    flat(&mut d, 3);
+    let apart = |d: &Drawing, name: &str| {
+        let mut ids: Vec<u32> = apart_from_parameter(d, name, |h| h != lines[3]).into_iter().collect();
+        ids.sort_unstable();
+        ids
+    };
+    assert_eq!(apart(&d, "width"), [alone, fixed]);
+    assert_eq!(apart(&d, "d2").len(), 3, "all but its own line's");
+    assert_eq!(apart(&d, "new").len(), 4);
+    assert!(apart_from_parameter(&d, "width", |_| false).is_empty());
+}
