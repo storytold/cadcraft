@@ -966,13 +966,17 @@ fn bounds_in<'a>(
 ) -> Bounds2 {
     match &e.kind {
         EntityKind::Table(t) if t.is_broken() => t.bounds(),
-        EntityKind::Text(t) if blank(&t.value) => Bounds2::EMPTY,
         EntityKind::MText(t) if blank(&t.contents) => Bounds2::EMPTY,
         // Text that matches the layout's orientation is drawn upright (#2498).
         EntityKind::Text(t) => {
             // A CTAB field takes the room of the name it shows on the tab measured.
             let shown = scope.tab.and_then(|tab| d.foreign.text_field(e.handle)?.text_for(&t.value, tab));
-            let drawn = drawn_text(shown.as_deref().unwrap_or(&t.value));
+            let value = shown.as_deref().unwrap_or(&t.value);
+            // Blank by what it shows: an empty text with a field still draws the tab's name.
+            if blank(value) {
+                return Bounds2::EMPTY;
+            }
+            let drawn = drawn_text(value);
             let rotation = if e.common.matches_layout_orientation() { 0.0 } else { t.rotation };
             text_box(d, &crate::Text { rotation, ..t.clone() }, drawn)
         }

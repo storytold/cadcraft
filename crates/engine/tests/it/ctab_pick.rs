@@ -130,3 +130,35 @@ fn inside_a_viewport_picking_reads_the_text_on_the_layout_it_is_drawn_on() {
     // Back on the sheet (not through the viewport) model space reads on its own tab.
     assert_eq!(s.pick_object(&Space::Model, tail, 0.5).unwrap(), None);
 }
+
+/// An empty text with a CTAB field that cached nothing draws the tab's name, so it has that
+/// name's extents and is picked by its letters.
+#[test]
+fn an_empty_text_with_an_uncached_field_is_bounded_and_picked_where_it_shows_the_tab() {
+    let space = Space::Paper(LONG.into());
+    let (mut d, h) = drawing_with_field_text(&space);
+    d.modify_entity(h, |e| {
+        if let EntityKind::Text(t) = &mut e.kind {
+            t.value.clear();
+        }
+    })
+    .unwrap();
+    for o in Arc::make_mut(&mut d.foreign).objects.iter_mut().filter(|o| o.kind == "FIELD") {
+        for t in o.tags.iter_mut().filter(|t| t.code == 301) {
+            t.value.clear();
+        }
+    }
+    let e = d.entity(h).unwrap();
+    let b = entity_bounds_cached(&d, e, 0, &mut BlockBoundsCache::on_tab(LONG));
+    assert!(!b.is_empty() && b.width() > b.height(), "no bounds");
+    assert!(!d.extents(&space).is_empty(), "not in the extents");
+    let mut shown = match &e.kind {
+        EntityKind::Text(t) => t.clone(),
+        _ => panic!("not a text"),
+    };
+    shown.value = LONG.into();
+    let shaped = cadcraft_engine::render::place_text_entity(&d, &shown, LONG).0;
+    let drawn = Bounds2::from_points(shaped.strokes.into_iter().chain(shaped.glyphs.into_iter().flatten()).flatten());
+    let tail = Vec2::new(drawn.max.x - 1.0, (drawn.min.y + drawn.max.y) * 0.5);
+    assert_eq!(select::pick_in(&d, &space, Sight::default(), tail, 0.5), Some(h), "pick");
+}

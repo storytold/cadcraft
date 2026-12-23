@@ -397,6 +397,7 @@ pub fn index_on(d: &Drawing, space: &Space, tab: &str) -> Option<Arc<SpatialInde
 
 /// The cached index for a store regardless of its size.
 pub fn index_store(d: &Drawing, store: &EntityStore, tab: &str) -> Arc<SpatialIndex> {
+    let tab = bounds_tab(d, tab);
     if let Some(ix) = cached(d, store, tab) {
         return ix;
     }
@@ -416,7 +417,14 @@ pub fn index_store(d: &Drawing, store: &EntityStore, tab: &str) -> Arc<SpatialIn
 /// to index.
 pub fn cached_index(d: &Drawing, space: &Space) -> Option<Arc<SpatialIndex>> {
     let store = d.space(space)?;
-    (store.len() >= MIN_INDEXED).then(|| cached(d, store, space.tab_name())).flatten()
+    (store.len() >= MIN_INDEXED).then(|| cached(d, store, bounds_tab(d, space.tab_name()))).flatten()
+}
+
+/// The tab an index measured on `tab` is built and cached for: bounds depend on the tab only
+/// where a `CTAB` field can show its name, so every other drawing has one index for all tabs, the
+/// one [`warm`] builds.
+fn bounds_tab<'a>(d: &Drawing, tab: &'a str) -> &'a str {
+    if d.foreign.has_ctab_fields() { tab } else { Space::Model.tab_name() }
 }
 
 /// The cached index of `store` in `d`, made the most recent.
@@ -916,6 +924,23 @@ mod tests {
             .push(Entity::new(cadcraft_doc::Handle(2_000_000), EntityKind::Circle(cadcraft_doc::Circle { center: v3(0.0, 0.0), radius: 50.0 })));
         d.blocks.insert("B".into(), Arc::new(blk));
         assert!(!Arc::ptr_eq(&before, &index(&d, &Space::Model).unwrap()));
+    }
+
+    /// Without a `CTAB` field the bounds are the same on every tab: a lookup on a layout's tab (a
+    /// pick through its viewport) takes the Model index, the one [`warm`] builds. With one, each
+    /// tab has its own.
+    #[test]
+    fn a_tab_gets_its_own_index_only_with_ctab_fields() {
+        let mut d = drawing(17, MIN_INDEXED + 20);
+        let model = index_on(&d, &Space::Model, "Model").unwrap();
+        assert!(Arc::ptr_eq(&model, &index_on(&d, &Space::Model, "Sheet 1").unwrap()), "a second index was built");
+        Arc::make_mut(&mut d.foreign).objects.push(cadcraft_doc::foreign::ForeignObject {
+            handle: cadcraft_doc::Handle(3_000_000),
+            kind: "FIELD".into(),
+            tags: vec![cadcraft_doc::RawTag { code: 2, value: "\\AcVar CTAB".into() }],
+        });
+        let model = index_on(&d, &Space::Model, "Model").unwrap();
+        assert!(!Arc::ptr_eq(&model, &index_on(&d, &Space::Model, "Sheet 1").unwrap()), "a tab's index was not its own");
     }
 
     /// Hiding a layer used inside a block shrinks its inserts' bounds without touching the

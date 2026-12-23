@@ -64,6 +64,11 @@ impl Foreign {
         let Some((at_key, at_handle, fields)) = self.objects.get(at).and_then(|o| acad_entry(&o.tags, "ACAD_FIELD")) else { return };
         let hard = |code: Option<i32>| code == Some(360);
         let root_code = self.objects.get(at).and_then(|o| o.tags.get(at_handle)).map(|t| t.code);
+        // Nothing is touched unless the entry names a field dictionary: a file's groups can
+        // make another link pass for the entry's.
+        if self.field_dictionary_text(fields).is_none() {
+            return;
+        }
         let mut gone = self.field_objects_under(fields, xdict, hard(root_code)).unwrap_or_default();
         let mut empty = false;
         if let Some(o) = self.objects.get_mut(at) {
@@ -153,8 +158,31 @@ impl Foreign {
     /// (`ACAD_FIELD` -> `TEXT` -> `FIELD`).
     fn top_field(&self, xdict: Handle) -> Option<&ForeignObject> {
         let (_, _, fields) = acad_entry(&self.object(xdict)?.tags, "ACAD_FIELD")?;
-        let (_, _, text) = acad_entry(&self.object(fields)?.tags, "TEXT")?;
+        self.field_dictionary_text(fields)
+    }
+
+    /// The `FIELD` object the field dictionary `fields` holds under `TEXT`; `None` when `fields`
+    /// is no such dictionary.
+    fn field_dictionary_text(&self, fields: Handle) -> Option<&ForeignObject> {
+        let dict = self.object(fields).filter(|o| o.kind.eq_ignore_ascii_case("DICTIONARY"))?;
+        let (_, _, text) = acad_entry(&dict.tags, "TEXT")?;
         self.object(text).filter(|o| o.kind.eq_ignore_ascii_case("FIELD"))
+    }
+
+    /// Whether any field of the drawing names `CTAB`, so that what a text shows can depend on the
+    /// tab it is drawn on.
+    pub fn has_ctab_fields(&self) -> bool {
+        // Asked at every spatial index lookup, so nothing is copied: the code's bytes (as
+        // [`code_of`] joins them, the name may be split between two groups) are searched in place.
+        self.objects.iter().filter(|o| o.kind.eq_ignore_ascii_case("FIELD")).any(|o| {
+            let code = o.tags.iter().take_while(|t| t.code != 90).filter(|t| matches!(t.code, 2 | 3));
+            let mut last = [0u8; 4];
+            code.flat_map(|t| t.value.bytes()).take(MAX_CODE).any(|b| {
+                let [_, x, y, z] = last;
+                last = [x, y, z, b.to_ascii_lowercase()];
+                &last == b"ctab"
+            })
+        })
     }
 
     fn field_in(&self, xdict: Handle) -> Option<TextField> {
@@ -212,22 +240,32 @@ impl Foreign {
 
 /// The dictionary entry `key` of a dictionary's groups: the places of the key (group 3) and of
 /// the handle it names (the first 350/360 after it outside a 102 `{`..`}` group, before the next
-/// entry; the last one there when a group is left open), and the handle.
+/// entry; the last one there when a group is left open, the extension dictionary group's own
+/// link aside), and the handle.
 fn acad_entry(tags: &[RawTag], key: &str) -> Option<(usize, usize, Handle)> {
     let at = tags.iter().position(|t| t.code == 3 && t.value.trim().eq_ignore_ascii_case(key))?;
     let rest = tags.get(at + 1..)?;
     // The entry's handle is the first 350/360 after the key outside a 102 `{`..`}` group (an
     // extension dictionary or reactor link of the dictionary itself), before the next key. A
     // group a file never closes would hide it; the handle then follows the group's own links,
-    // so the last 350/360 before the next key is taken.
+    // so the last 350/360 before the next key is taken. An `{ACAD_XDICTIONARY` group's own link
+    // (its first) is never taken.
     let mut depth = 0usize;
     let mut last = None;
+    let mut own_link_due = false;
     for (k, t) in rest.iter().enumerate() {
         match t.code {
             3 => break,
-            102 if t.value.trim().starts_with('{') => depth += 1,
-            102 => depth = depth.saturating_sub(1),
+            102 if t.value.trim().starts_with('{') => {
+                depth += 1;
+                own_link_due = t.value.trim().eq_ignore_ascii_case("{ACAD_XDICTIONARY");
+            }
+            102 => {
+                depth = depth.saturating_sub(1);
+                own_link_due = false;
+            }
             350 | 360 if depth == 0 => return Some((at, at + 1 + k, Handle::parse_hex(t.value.trim())?)),
+            350 | 360 if own_link_due => own_link_due = false,
             350 | 360 => last = Some(k),
             _ => {}
         }

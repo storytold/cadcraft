@@ -743,3 +743,64 @@ fn a_link_to_a_shared_object_is_not_followed() {
     assert!(d.foreign.objects.iter().any(|o| Some(o.handle) == shared), "the shared dictionary went");
     assert!(d.foreign.objects.iter().all(|o| o.kind != "FIELD"), "the fields went");
 }
+
+/// An `ACAD_FIELD` key with no handle, followed by an extension dictionary group that is never
+/// closed: the group's link is the dictionary's own, not the field's. It is not read as a field,
+/// and dropping a field (as saving an edited text does) keeps it.
+#[test]
+fn an_unclosed_extension_group_without_a_field_handle_is_no_field() {
+    /// Leaves the key of `dict` with no handle and an unclosed group linking the returned
+    /// dictionary.
+    fn held(d: &mut Drawing, dict: Handle, looks_like_a_field: bool) -> Handle {
+        let (x, field) = (d.new_handle(), d.new_handle());
+        let top = top_of(d);
+        let mut tags = vec![tag(5, &x.hex()), tag(330, &dict.hex())];
+        if looks_like_a_field {
+            tags.extend([tag(3, "TEXT"), tag(360, &field.hex())]);
+        }
+        let f = Arc::make_mut(&mut d.foreign);
+        f.objects.push(ForeignObject { handle: x, kind: "DICTIONARY".into(), tags });
+        let code = f.objects.iter().find(|o| o.handle == top).unwrap().tags.clone();
+        if looks_like_a_field {
+            f.objects.push(ForeignObject { handle: field, kind: "FIELD".into(), tags: code });
+        }
+        let o = object_mut(d, dict);
+        let at = o.tags.iter().position(|t| t.code == 3).unwrap();
+        o.tags.remove(at + 1);
+        o.tags.extend([tag(102, "{ACAD_XDICTIONARY"), tag(360, &x.hex())]);
+        x
+    }
+    for looks_like_a_field in [false, true] {
+        let mut own = None;
+        let d = dropped_after(|d, h, dict| {
+            own = Some(held(d, dict, looks_like_a_field));
+            assert!(d.foreign.text_field(h).is_none(), "the group's link read as a field");
+        });
+        assert!(d.foreign.objects.iter().any(|o| Some(o.handle) == own), "the group's dictionary went ({looks_like_a_field})");
+    }
+    // Through a file: an edit and a save keep it.
+    let (again, h) = edited_after(|d, _, dict| {
+        held(d, dict, true);
+    });
+    assert!(shows_edit(&again, h));
+    assert!(again.foreign.objects.iter().any(|o| o.kind == "DICTIONARY" && o.tags.iter().any(|t| t.code == 3 && t.value == "TEXT")));
+}
+
+/// An `ACAD_FIELD` entry that names something other than a field dictionary removes nothing.
+#[test]
+fn an_entry_that_names_no_field_dictionary_removes_nothing() {
+    let mut other = None;
+    let d = dropped_after(|d, _, dict| {
+        let x = d.new_handle();
+        other = Some(x);
+        Arc::make_mut(&mut d.foreign).objects.push(ForeignObject {
+            handle: x,
+            kind: "DICTIONARY".into(),
+            tags: vec![tag(5, &x.hex()), tag(330, &dict.hex())],
+        });
+        let o = object_mut(d, dict);
+        let at = o.tags.iter().position(|t| t.code == 3).unwrap();
+        o.tags[at + 1] = tag(360, &x.hex());
+    });
+    assert!(d.foreign.objects.iter().any(|o| Some(o.handle) == other), "the named dictionary went");
+}
