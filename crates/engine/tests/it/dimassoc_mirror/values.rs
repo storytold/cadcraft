@@ -61,9 +61,9 @@ fn reflect_length(copy: bool, grip: bool, arc_only: bool) {
     }
 }
 
-fn reflect_single_link(slot: &str, on_line: bool) {
+fn reflect_single_link(slot: &str, on_line: bool, diagonal: bool) {
     // Keep the line's start off the mirror axis even for p14.
-    let sweep: f64 = if slot == "p13" { 90. } else { 250. };
+    let sweep: f64 = if diagonal || slot == "p13" { 90. } else { 250. };
     let length = 10. * sweep.to_radians();
     for copy in [true, false] {
         let mut s = Session::new();
@@ -82,7 +82,12 @@ fn reflect_single_link(slot: &str, on_line: bool) {
                 }
             })
             .unwrap();
-        let out = mirror(&mut s, &[source, d], copy);
+        let out = if diagonal {
+            let r = s.execute("mirror", &json!({"handles":[source.hex(),d.hex()],"p1":[0,0],"p2":[1,1],"erase":!copy})).unwrap();
+            r["handles"].as_array().unwrap().iter().map(handle).collect()
+        } else {
+            mirror(&mut s, &[source, d], copy)
+        };
         let snap = if on_line { AssocSnap::Start } else { arc_snap };
         let check = |s: &Session, expected: Vec2| {
             let dm = dimension(s, out[1]);
@@ -93,7 +98,7 @@ fn reflect_single_link(slot: &str, on_line: bool) {
             let p = if exchanged == "p13" { dm.p13 } else { dm.p14 };
             assert!(p.xy().near(expected, 1e-6), "{p:?} vs {expected:?}");
         };
-        let reflected = Vec2::new(-point.x, point.y);
+        let reflected = if diagonal { Vec2::new(point.y, point.x) } else { Vec2::new(-point.x, point.y) };
         check(&s, reflected);
         shift(&mut s, out[0]);
         check(&s, reflected + Vec2::new(3., 4.));
@@ -107,22 +112,73 @@ fn reflect_single_link(slot: &str, on_line: bool) {
 
 #[test]
 fn dimarc_single_p13_line() {
-    reflect_single_link("p13", true);
+    reflect_single_link("p13", true, false);
 }
 
 #[test]
 fn dimarc_single_p14_line() {
-    reflect_single_link("p14", true);
+    reflect_single_link("p14", true, false);
 }
 
 #[test]
 fn dimarc_single_p13_arc() {
-    reflect_single_link("p13", false);
+    reflect_single_link("p13", false, false);
 }
 
 #[test]
 fn dimarc_single_p14_arc() {
-    reflect_single_link("p14", false);
+    reflect_single_link("p14", false, false);
+}
+
+fn reassociate_endpoint(slot: &str) {
+    let mut s = Session::new();
+    let (arc, d) = on_arc(&mut s, 90., "dimarc");
+    // Leave only the stale link on the opposite end.
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(d, |e| {
+            let EntityKind::Dimension(dm) = &mut e.kind else { panic!() };
+            if slot == "p13" {
+                dm.assoc.retain(|a| a.point == "p14");
+                dm.p14.y = 25.;
+            } else {
+                dm.assoc.retain(|a| a.point == "p13");
+                dm.p13.x = 25.;
+            }
+        })
+        .unwrap();
+    s.execute("dimreassociate", &json!({"handles":[d.hex()]})).unwrap();
+    let (point, snap) = if slot == "p13" { (Vec2::new(10., 0.), AssocSnap::Start) } else { (Vec2::new(0., 10.), AssocSnap::End) };
+    let check = |s: &Session, expected: Vec2| {
+        let dm = dimension(s, d);
+        assert!(dm.assoc.iter().any(|a| a.point == slot && a.handle == arc && a.snap == snap), "{slot}: {:?}", dm.assoc);
+        let origin = if slot == "p13" { dm.p13 } else { dm.p14 };
+        assert!(origin.xy().near(expected, 1e-6));
+    };
+    check(&s, point);
+    shift(&mut s, arc);
+    check(&s, point + Vec2::new(3., 4.));
+}
+
+#[test]
+fn dimarc_reassociate_start_after_end_moved_off_arc() {
+    reassociate_endpoint("p13");
+}
+
+#[test]
+fn dimarc_reassociate_end_after_start_moved_off_arc() {
+    reassociate_endpoint("p14");
+}
+
+#[test]
+fn dimarc_single_link_across_diagonal() {
+    // Reflection in y=x exchanges the ends of this quarter circle, so
+    // p13 and p14 have the same coordinates before and after the swap.
+    for slot in ["p13", "p14"] {
+        for on_line in [false, true] {
+            reflect_single_link(slot, on_line, true);
+        }
+    }
 }
 
 #[test]

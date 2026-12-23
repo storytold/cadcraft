@@ -267,6 +267,30 @@ fn mirror_cannot_reflect_arc_outside_working_set() {
 }
 
 #[test]
+fn break_working_polyline_keeps_outside_dimension_on_its_vertex() {
+    let (mut s, insert, _) = setup();
+    let poly = h(&s.execute("pline", &json!({"vertices":[[0,0],[20,0],[20,20],[0,20]],"closed":true})).unwrap());
+    let dim = h(&s.execute("dimlinear", &json!({"p1":[0,20],"p2":[40,20],"at":[20,30]})).unwrap());
+    let d = Handle::parse_hex(&dim).unwrap();
+    s.execute("refedit", &json!({"handle":insert})).unwrap();
+    s.execute("refset", &json!({"add":[poly]})).unwrap();
+    let check = |s: &Session, index, x: f64| {
+        let EntityKind::Dimension(dm) = &s.doc().unwrap().entity(d).unwrap().kind else { panic!() };
+        assert_eq!(dm.assoc.len(), 1);
+        let link = &dm.assoc[0];
+        assert_eq!(link.point, "p13");
+        assert_eq!(link.handle.hex(), poly);
+        assert_eq!(link.snap, AssocSnap::Vertex { index });
+        assert_eq!((dm.p13.x, dm.p13.y), (x, 20.));
+    };
+    check(&s, 3, 0.);
+    s.execute("break", &json!({"handle":poly,"p1":[10,0],"p2":[20,10]})).unwrap();
+    check(&s, 2, 0.);
+    s.execute("move", &json!({"handles":[poly],"delta":[5,0]})).unwrap();
+    check(&s, 2, 5.);
+}
+
+#[test]
 fn refset_adds_and_removes_objects() {
     let (mut s, a, _) = setup();
     let other = h(&s.execute("line", &json!({ "points": [[300, 0], [310, 0]] })).unwrap());
