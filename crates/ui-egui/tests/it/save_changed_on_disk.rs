@@ -112,10 +112,11 @@ fn a_window_refuses_automated_saves_over_another_lock_but_a_person_can_save() {
     let mut raw = egui::RawInput::default();
     app.raw_input_hook(&ctx, &mut raw);
     app.before_input(&ctx);
-    let _ = ctx.run_ui(raw, |ui| {
+    let mut output = ctx.run_ui(raw, |ui| {
         app.logic(ui.ctx());
         app.ui(ui);
     });
+    output.textures_delta.clear(); // This headless frame has no renderer.
     assert!(app.session.log_since(before).iter().any(|line| line.contains("anna on WS1")));
     assert_eq!(on_disk(&path), MINE);
     assert!(dirty(&app));
