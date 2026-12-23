@@ -90,9 +90,12 @@ impl Session {
         let fit = crate::view::open_fit(ext, twist, px);
         let was_refused = st.open_fit_refused;
         st.open_fit_refused = fit.is_none();
+        // The fit belongs to the Model tab, whichever tab is shown: a drawing opened on a layout
+        // keeps that layout's sheet view. The refusal is said only when the view shown is the
+        // refused one, not for a layout's own fit.
         match fit {
-            Some(v) => st.set_view_quiet(v),
-            None if !was_refused => self.echo(crate::view::OPEN_TOO_LARGE),
+            Some(v) => st.set_model_view_quiet(v),
+            None if !was_refused && st.view_refused() => self.echo(crate::view::OPEN_TOO_LARGE),
             None => {}
         }
     }
