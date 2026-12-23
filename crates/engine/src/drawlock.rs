@@ -126,6 +126,15 @@ mod native {
         serde_json::from_slice(&std::fs::read(&lock).ok()?).ok()
     }
 
+    /// Like [`holder`], but `None` for a lock this process holds itself (its instance id starts
+    /// with this process's id, on this computer): only another app's lock is a reason to warn.
+    pub fn held_by_other(drawing: &Path) -> Option<Holder> {
+        let h = holder(drawing)?;
+        let pid = std::process::id().to_string();
+        let mine = h.host == host() && h.instance.split('-').next() == Some(pid.as_str());
+        (!mine).then_some(h)
+    }
+
     /// This instance's lock contents for `drawing`, staged next to its lock file.
     fn stage(drawing: &Path, h: &Holder) -> std::io::Result<PathBuf> {
         let lock = lock_path(drawing);
@@ -218,7 +227,7 @@ mod native {
     }
 
     /// This instance's lock contents.
-    fn me(instance: &str) -> Holder {
+    pub fn me(instance: &str) -> Holder {
         Holder { user: user(), host: host(), instance: instance.to_string(), opened: now_secs() }
     }
 

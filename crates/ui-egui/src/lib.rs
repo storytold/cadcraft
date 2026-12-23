@@ -460,6 +460,8 @@ impl CadApp {
         // The window draws frames, and `logic` ticks the session in each: an expression typed at
         // a prompt runs a slice per frame, so Esc reaches it.
         session.lisp_by_frames(true);
+        // The window holds its drawings' locks and tells the user about another app's itself.
+        session.window_locks = true;
         CadApp {
             system_languages: Vec::new(),
             system_animations: None,

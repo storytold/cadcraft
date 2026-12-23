@@ -705,6 +705,56 @@ fn opened(s: &Session, i: usize, entities: bool) -> Value {
     }
 }
 
+/// Who holds `path` open in another app (its fresh drawing lock, [`crate::drawlock`]), for a
+/// session whose window does not keep locks itself (the CLI, MCP): `None` when nobody does, when
+/// the lock is this process's own, or when the file may not be read here.
+#[cfg(not(target_arch = "wasm32"))]
+fn foreign_lock(s: &Session, path: &str) -> Option<crate::drawlock::Holder> {
+    if s.window_locks || !is_drawing_file(path) || crate::file_access::check_read(path).is_err() {
+        return None;
+    }
+    crate::drawlock::held_by_other(std::path::Path::new(path))
+}
+
+/// The warning for opening a drawing another app has open: it opens anyway, and the lock stays theirs.
+fn lock_note(s: &Session, path: &str) -> Option<String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let h = foreign_lock(s, path)?;
+        // Opening it again in this session says nothing new.
+        if s.docs.iter().any(|d| d.path.as_deref() == Some(path)) {
+            return None;
+        }
+        Some(format!(
+            "{} is open by {} (drawing lock). Saving over it can overwrite their changes: save under another name (saveas), or pass overwrite: true to replace it anyway.",
+            file_name(path),
+            h.describe()
+        ))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (s, path);
+        None
+    }
+}
+
+/// Refuse to save over a drawing another app has open, before anything is written (#4583).
+fn check_lock(s: &Session, cmd: &str, path: &str, overwrite: bool) -> Result<()> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if !overwrite && let Some(h) = foreign_lock(s, path) {
+        return Err(bad(
+            cmd,
+            format!(
+                "{path} is open by {} (drawing lock). Nothing was saved. Save under another name (saveas), or pass `overwrite: true` to replace it anyway.",
+                h.describe()
+            ),
+        ));
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (s, cmd, path, overwrite);
+    Ok(())
+}
+
 /// Open a drawing from bounded regular-file bytes or base64 data and resolve its external references.
 fn run_open(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(_path) = str_param(p, "path") {
@@ -715,10 +765,13 @@ fn run_open(s: &mut Session, p: &Value) -> Result<Value> {
             crate::file_access::check_read(path).map_err(|e| bad("open", e))?;
             let bytes =
                 crate::capped_read::read_capped(std::path::Path::new(path), MAX_DRAWING_BYTES).map_err(|e| bad("open", format!("{path}: {e}")))?;
+            let note = lock_note(s, path);
             let i = open_bytes(s, &bytes, path, Some(path.to_string()))?;
             super::blocks::xref::after_open(s, i);
             super::image::after_open(s, i);
-            return Ok(opened(s, i, true));
+            let mut r = opened(s, i, true);
+            report_notes(s, &mut r, note.into_iter().collect());
+            return Ok(r);
         }
         #[cfg(target_arch = "wasm32")]
         return Err(bad("open", "paths are not available on the web; pass `data`"));
@@ -888,6 +941,7 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
         return Err(bad(cmd, "A block reference is being edited in place: finish with REFCLOSE (Save or Discard) before saving."));
     }
     check_disk(s, cmd, path, overwrite)?;
+    check_lock(s, cmd, path, overwrite)?;
     // A saved drawing carries the folder's plot style tables its layouts use.
     if is_drawing_file(path) {
         let st = s.state_mut()?;

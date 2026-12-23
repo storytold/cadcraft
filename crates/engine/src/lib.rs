@@ -133,6 +133,10 @@ pub struct Session {
     pub last_finished: Option<(u64, bool)>,
     /// A script is running ([`Session::script`]); a SCRIPT command inside it is refused.
     in_script: bool,
+    /// The window keeps this session's drawing locks and tells the user about another app's
+    /// ([`drawlock::Locks`]). Set, OPEN and the saves leave the lock check (#4583) to it; unset
+    /// (the CLI, MCP, a script), they warn about and refuse a drawing another app has open.
+    pub window_locks: bool,
     /// The LISP evaluator is running ([`Session::lisp_drive`]): what a routine feeds the command
     /// line — the command it starts, or a `'command` token it types into a running one — is the
     /// program's input, so [`Session::start`] records [`Origin::Program`] for it. Saved and
@@ -270,6 +274,7 @@ impl Session {
             command_origin: Origin::Person,
             last_finished: None,
             in_script: false,
+            window_locks: false,
             program_input: false,
             suspended: None,
             log: Vec::new(),
