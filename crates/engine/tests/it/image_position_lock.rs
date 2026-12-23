@@ -442,6 +442,118 @@ fn imlock_all_pick_acts_on_images_with_safe_default_and_skipped_count() {
     assert!(s.log.iter().rev().any(|l| l.contains("Unlocked 2 images") && l.contains("1 other object")), "{:?}", s.log);
 }
 
+/// An image on `LOCKED`, a locked layer, locked or not.
+fn add_image_on_locked_layer(s: &mut Session, at: (f64, f64), lock: bool) -> Handle {
+    let (mut common, kind) = image(at, lock);
+    common.layer = "LOCKED".into();
+    s.doc_mut().unwrap().add(&Space::Model, common, kind).unwrap()
+}
+
+/// A drawing with a locked layer holding an unlocked and a locked image, and a free image on layer 0.
+/// `properties.set` leaves the objects on the locked layer alone, which IMLOCK is to match.
+fn locked_layer_drawing() -> (Session, Handle, Handle, Handle) {
+    hooks();
+    let mut s = Session::new();
+    s.doc_mut().unwrap().ensure_layer("LOCKED");
+    s.doc_mut().unwrap().layer_mut("LOCKED").unwrap().locked = true;
+    let held_unlocked = add_image_on_locked_layer(&mut s, (0.0, 0.0), false);
+    let held_locked = add_image_on_locked_layer(&mut s, (50.0, 0.0), true);
+    let free = add_image(&mut s, (100.0, 0.0), false);
+    let r = s.execute("properties.set", &json!({ "handles": [held_unlocked.hex()], "color": 1 })).unwrap();
+    assert_eq!(r["changed"], json!(0), "properties.set leaves the object on a locked layer alone");
+    (s, held_unlocked, held_locked, free)
+}
+
+#[test]
+fn imlock_by_handle_leaves_an_image_on_a_locked_layer_unchanged() {
+    let (mut s, held_unlocked, held_locked, _) = locked_layer_drawing();
+    let before = s.state().unwrap().doc.clone();
+    let dirty = s.state().unwrap().is_dirty();
+    let history = stacks(&s);
+    for (h, want) in [(held_unlocked, true), (held_locked, false)] {
+        let r = set_lock(&mut s, h, want);
+        assert_eq!(r["changed"], json!(false));
+        assert_eq!(r["changedCount"], json!(0));
+        assert_eq!(r["lockedLayer"], json!(1));
+        assert_eq!(r["locked"], json!(!want), "the result gives the state the image is still in: {r}");
+        let msg = r["message"].as_str().unwrap();
+        assert!(msg.contains("1 image was on a locked layer") && msg.contains("Nothing was changed"), "{msg}");
+        assert!(!msg.contains("Image position locked") && !msg.contains("Image position unlocked"), "{msg}");
+    }
+    assert!(!locked(&s, held_unlocked) && locked(&s, held_locked));
+    assert!(Arc::ptr_eq(&before, &s.state().unwrap().doc), "a refused request leaves the drawing alone");
+    assert_eq!(stacks(&s), history);
+    assert_eq!(s.state().unwrap().is_dirty(), dirty);
+    // Unlocking the layer makes the image editable again.
+    s.doc_mut().unwrap().layer_mut("LOCKED").unwrap().locked = false;
+    let r = set_lock(&mut s, held_locked, false);
+    assert_eq!((r["changed"].clone(), r["lockedLayer"].clone()), (json!(true), json!(0)));
+    assert!(!locked(&s, held_locked));
+}
+
+#[test]
+fn imlock_by_handle_and_block_leaves_a_nested_image_on_a_locked_layer_unchanged() {
+    let (mut s, ..) = locked_layer_drawing();
+    let (mut common, kind) = image((0.0, 0.0), false);
+    common.layer = "LOCKED".into();
+    let leaf = Handle(0x700);
+    let mut block = Block::new("TITLE");
+    block.entities.push(Entity { handle: leaf, common, kind });
+    s.doc_mut().unwrap().blocks.insert("TITLE".into(), Arc::new(block));
+    let history = stacks(&s);
+    let r = s.execute("imagepositionlock", &json!({ "handle": leaf.hex(), "block": "TITLE", "locked": true })).unwrap();
+    assert_eq!((r["changed"].clone(), r["lockedLayer"].clone()), (json!(false), json!(1)), "{r}");
+    assert!(!locked(&s, leaf));
+    assert_eq!(stacks(&s), history);
+}
+
+#[test]
+fn imlock_preselection_changes_only_images_off_locked_layers_and_counts_the_rest() {
+    let (mut s, held_unlocked, held_locked, free) = locked_layer_drawing();
+    let history = stacks(&s);
+    s.set_selection(vec![held_unlocked, held_locked, free]);
+    let r = s.execute("imagepositionlock", &json!({ "locked": true })).unwrap();
+    assert!(locked(&s, free) && !locked(&s, held_unlocked) && locked(&s, held_locked));
+    assert_eq!((r["count"].clone(), r["changedCount"].clone(), r["lockedLayer"].clone()), (json!(3), json!(1), json!(2)), "{r}");
+    assert_eq!(r["changed"], json!(true));
+    assert_eq!(r["locked"], Value::Null, "the images are not all locked: {r}");
+    let msg = r["message"].as_str().unwrap();
+    assert!(msg.contains("Image position locked.") && msg.contains("2 images were on a locked layer"), "{msg}");
+    assert_eq!(stacks(&s).0, history.0 + 1, "the one image that changed is one undoable step");
+    // Only images on the locked layer selected: nothing changes and nothing is recorded.
+    let history = stacks(&s);
+    let before = s.state().unwrap().doc.clone();
+    s.set_selection(vec![held_unlocked, held_locked]);
+    let r = s.execute("imagepositionlock", &json!({ "locked": false })).unwrap();
+    assert_eq!((r["changed"].clone(), r["lockedLayer"].clone()), (json!(false), json!(2)));
+    assert!(r["message"].as_str().unwrap().contains("Nothing was changed"), "{r}");
+    assert!(!locked(&s, held_unlocked) && locked(&s, held_locked));
+    assert!(Arc::ptr_eq(&before, &s.state().unwrap().doc));
+    assert_eq!(stacks(&s), history);
+}
+
+#[test]
+fn imlock_interactive_pick_leaves_images_on_locked_layers_unchanged_and_counts_them() {
+    let (mut s, held_unlocked, held_locked, free) = locked_layer_drawing();
+    let before = s.state().unwrap().doc.clone();
+    let history = stacks(&s);
+    s.start("imagepositionlock").unwrap();
+    s.input(Input::Pick(vec![held_unlocked, held_locked])).unwrap();
+    s.input(Input::Text("unlock".into())).unwrap();
+    assert!(!locked(&s, held_unlocked) && locked(&s, held_locked), "the pick route leaves both images as they were");
+    assert!(s.log.iter().rev().any(|l| l.contains("Nothing was changed") && l.contains("2 images were on a locked layer")), "{:?}", s.log);
+    assert!(Arc::ptr_eq(&before, &s.state().unwrap().doc));
+    assert_eq!(stacks(&s), history);
+    // The same pick with a free image beside them changes only the free one.
+    let free_locked = add_image(&mut s, (150.0, 0.0), true);
+    s.start("imagepositionlock").unwrap();
+    s.input(Input::Pick(vec![held_locked, free_locked])).unwrap();
+    s.input(Input::Text("unlock".into())).unwrap();
+    assert!(!locked(&s, free_locked) && locked(&s, held_locked));
+    assert!(!locked(&s, free));
+    assert!(s.log.iter().rev().any(|l| l.contains("Image position unlocked") && l.contains("1 image was on a locked layer")), "{:?}", s.log);
+}
+
 #[test]
 fn imlock_acts_only_on_directly_selected_images_and_refuses_block_references() {
     hooks();

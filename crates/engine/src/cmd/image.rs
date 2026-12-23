@@ -58,8 +58,8 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("imagepositionlock", "Image Position Lock", run_imagepositionlock)
             .alias(&["imlock"])
             .params(
-                "{handle?: an IMAGE's handle, block?: the block definition holding a nested image, locked?: true|false (omit to report)}; without handle acts on all directly selected images, ignoring other objects → \
-                 {handle?, handles, count, skipped, space?, layout?, block?, locked, changed, changedCount?, message}",
+                "{handle?: an IMAGE's handle, block?: the block definition holding a nested image, locked?: true|false (omit to report)}; without handle acts on all directly selected images, ignoring other objects; an image on a locked layer is left unchanged and counted in lockedLayer → \
+                 {handle?, handles, count, skipped, lockedLayer?, space?, layout?, block?, locked, changed, changedCount?, message}",
             )
             .interactive(|_| Ok(Box::new(ImagePositionLockM::default()))),
     ]
@@ -797,6 +797,15 @@ fn skipped_note(skipped: usize) -> String {
     }
 }
 
+/// A message suffix that says how many selected images were left unchanged on a locked layer.
+fn layer_note(held: usize) -> String {
+    match held {
+        0 => String::new(),
+        1 => " 1 image was on a locked layer and was left unchanged.".to_string(),
+        n => format!(" {n} images were on a locked layer and were left unchanged."),
+    }
+}
+
 fn lock_state(d: &Drawing, store: &ImageStore, h: Handle) -> Result<bool> {
     image_lock::entity_in(d, store, h)
         .filter(|e| matches!(e.kind, EntityKind::Image(_)))
@@ -881,17 +890,30 @@ fn execute_lock_targets(s: &mut Session, targets: &[LockTarget], skipped: usize,
             "message": format!("Selected {n} images: {locked_n} locked, {} unlocked.{note}", n - locked_n),
         }));
     };
-    for t in targets {
+    // As `properties.set` does, leave an image on a locked layer alone and count it. The refusal
+    // checks and the writes below see only the other images.
+    let on_locked_layer: Vec<bool> = {
+        let d = s.doc()?;
+        targets
+            .iter()
+            .map(|t| image_lock::entity_in(d, &t.store, t.handle).is_some_and(|e| d.layer(&e.common.layer).is_some_and(|l| l.locked)))
+            .collect()
+    };
+    let held = on_locked_layer.iter().filter(|h| **h).count();
+    let free = n - held;
+    for (t, _) in targets.iter().zip(&on_locked_layer).filter(|(_, h)| !**h) {
         check_lock_change(s, &t.store, t.handle)?;
     }
     let mut changed_count = 0usize;
-    for (t, was) in targets.iter().zip(states.iter()) {
+    for ((t, was), _) in targets.iter().zip(states.iter()).zip(&on_locked_layer).filter(|(_, h)| !**h) {
         if *was != want && apply_lock(s, &t.store, t.handle, want)? {
             changed_count += 1;
         }
     }
-    let note = skipped_note(skipped);
-    let message = if n == 1 {
+    let note = format!("{}{}", layer_note(held), skipped_note(skipped));
+    let message = if free == 0 {
+        format!("Nothing was changed.{note}")
+    } else if free == 1 {
         match (changed_count > 0, want) {
             (true, true) => format!("Image position locked.{note}"),
             (true, false) => format!("Image position unlocked.{note}"),
@@ -899,22 +921,33 @@ fn execute_lock_targets(s: &mut Session, targets: &[LockTarget], skipped: usize,
             (false, false) => format!("Image position is already unlocked.{note}"),
         }
     } else {
-        let already = n - changed_count;
+        let already = free - changed_count;
         let core = match (want, changed_count) {
-            (true, 0) => format!("{n} images are already locked."),
-            (true, c) if c == n => format!("Locked {n} images."),
-            (true, c) => format!("Locked {c} of {n} images; {already} already locked."),
-            (false, 0) => format!("{n} images are already unlocked."),
-            (false, c) if c == n => format!("Unlocked {n} images."),
-            (false, c) => format!("Unlocked {c} of {n} images; {already} already unlocked."),
+            (true, 0) => format!("{free} images are already locked."),
+            (true, c) if c == free => format!("Locked {free} images."),
+            (true, c) => format!("Locked {c} of {free} images; {already} already locked."),
+            (false, 0) => format!("{free} images are already unlocked."),
+            (false, c) if c == free => format!("Unlocked {free} images."),
+            (false, c) => format!("Unlocked {c} of {free} images; {already} already unlocked."),
         };
         format!("{core}{note}")
+    };
+    // The state the images are in now: an image left alone on a locked layer keeps its own, so the
+    // answer is `want` only when every image has it.
+    let now: Vec<bool> = targets.iter().map(|t| lock_state(s.doc()?, &t.store, t.handle)).collect::<Result<_>>()?;
+    let state = if now.iter().all(|b| *b) {
+        json!(true)
+    } else if now.iter().all(|b| !*b) {
+        json!(false)
+    } else {
+        Value::Null
     };
     let mut out = json!({
         "handles": handles,
         "count": n,
         "skipped": skipped,
-        "locked": want,
+        "lockedLayer": held,
+        "locked": state,
         "changed": changed_count > 0,
         "changedCount": changed_count,
         "message": message,
@@ -930,6 +963,8 @@ fn execute_lock_targets(s: &mut Session, targets: &[LockTarget], skipped: usize,
 /// Without `handle`, acts on every directly selected IMAGE and ignores other selected objects,
 /// stating how many were skipped. A selection with no image is refused. A report or a request
 /// that changes nothing records no undo step; changes across selected images are one command.
+/// As `properties.set` does, an image on a locked layer is left unchanged and counted in
+/// `lockedLayer`; the message says so.
 fn run_imagepositionlock(s: &mut Session, p: &Value) -> Result<Value> {
     let block = str_param(p, "block").map(str::trim).filter(|b| !b.is_empty()).map(str::to_string);
     let selection = match p.get("handle") {
