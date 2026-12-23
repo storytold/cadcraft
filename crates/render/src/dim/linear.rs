@@ -29,13 +29,20 @@ struct LinearDimState {
     text_mid: Vec2,
 }
 
-pub(super) fn draw_linear(config: &DimConfig<'_>, g: &mut DimGeometry, text_angle_out: &mut f64, text_mid_out: &mut Vec2) -> Vec2 {
+pub(super) struct LinearPlacement {
+    origin: Vec2,
+    direction: Vec2,
+    offset: Vec2,
+}
+
+pub(super) fn draw_linear(config: &DimConfig<'_>, g: &mut DimGeometry, text_angle_out: &mut f64, text_mid_out: &mut Vec2) -> LinearPlacement {
     let mut state = prepare_linear(config, g, *text_mid_out);
     g.text_moved_off_line = position_linear_text(config, &mut state);
     draw_linear_lines(config, g, &state);
     *text_angle_out = state.angle;
     *text_mid_out = state.text_mid;
-    state.offset
+    // The feet can coincide. Keep the direction chosen by prepare_linear even then.
+    LinearPlacement { origin: state.f1, direction: state.u, offset: state.offset }
 }
 
 /// Test the visible line after suppression and DIMBREAK. A tolerance can extend
@@ -45,17 +52,17 @@ pub(super) fn clear_placed_text(
     g: &mut DimGeometry,
     mid: &mut Vec2,
     angle: f64,
-    automatic: Vec2,
+    placement: LinearPlacement,
     layout: &cadcraft_fonts::MTextLayout,
 ) {
-    use cadcraft_geom::{Bounds2, Line, line_line};
+    use cadcraft_geom::{Bounds2, Line, line_line, point_in_polygon};
 
-    let Some((a, b)) = g.dim_axis else { return };
-    let u = (b - a).normalized();
+    let LinearPlacement { origin: a, direction: u, offset: automatic } = placement;
     let n = u.perp();
     let height = (*mid - a).dot(n);
     let st = config.style;
     let mask = layout.bounds.expand(config.gap);
+    let visible = |p| st.text_fill == 0 || !mask.contains(p);
     let axis = Vec2::from_angle(angle);
     let crossed = |at: Vec2| {
         let local = |p: Vec2| Vec2::new((p - at).dot(axis), (p - at).dot(axis.perp()));
@@ -67,8 +74,16 @@ pub(super) fn clear_placed_text(
             }
             let segment = Line::new(local(*start), local(*end));
             for path in &layout.strokes {
-                if path.windows(2).any(|w| line_line(&segment, &Line::new(w[0], w[1])).is_some_and(|p| st.text_fill == 0 || !mask.contains(p))) {
+                if path.windows(2).any(|w| line_line(&segment, &Line::new(w[0], w[1])).is_some_and(visible)) {
                     hits = hits.union(&Bounds2::from_points(path.iter().copied()));
+                }
+            }
+            // A short segment can lie entirely in ink without crossing an edge.
+            // Count contours per filled glyph. Stroke-font loops have no fill.
+            for glyph in layout.pieces.iter().flat_map(|piece| &piece.shaped.glyphs) {
+                let in_ink = |p| visible(p) && glyph.iter().filter(|ring| point_in_polygon(ring, p)).count() % 2 == 1;
+                if in_ink(segment.a) || in_ink(segment.b) {
+                    hits = hits.union(&Bounds2::from_points(glyph.iter().flatten().copied()));
                 }
             }
         }

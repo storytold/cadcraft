@@ -200,6 +200,70 @@ fn runs_under(g: &DimGeometry, x: f64) -> bool {
 }
 
 #[test]
+fn placed_number_on_coincident_feet_ignores_ticks() {
+    let d = zero_projection();
+    let st = DimStyle { tick_size: 2.0, dim_line_extend: 0.0, ..DimStyle::iso25() };
+    let g = dimension_geometry(&d, &st, 1.0);
+    assert_eq!(g.lines_of(LineRole::Dim).count(), 2);
+    assert_eq!(g.text_pos, d.text_mid.xy());
+}
+
+fn zero_projection() -> Dimension {
+    Dimension { user_text_pos: true, text_mid: Vec3::new(0.5, 20.0, 0.0), text: "0".into(), ..lin((0.0, 0.0), (0.0, 10.0), (0.0, 20.0), 0.0) }
+}
+
+#[test]
+fn placed_number_on_coincident_feet_clears_arrow_stubs() {
+    let d = zero_projection();
+    for text_above in [0, 1] {
+        let g = dimension_geometry(&d, &DimStyle { text_above, ..DimStyle::iso25() }, 1.0);
+        assert!(!line_enters(&g, &bbox(&g.text)));
+        assert!(runs_under(&g, -4.0) && runs_under(&g, 4.0));
+        assert_eq!(g.text_pos.x, d.text_mid.x);
+        assert_eq!(g.text_pos.y > d.defpt.y, text_above == 1);
+    }
+}
+
+// The right arrow stub spans x = 0.3 to 0.66. Put it in the opening or in
+// the right bar of the fixture's zero without touching a contour.
+fn short_zero(x: f64, font: TextFont, text_fill: u8) -> DimGeometry {
+    let d = Dimension { user_text_pos: true, text_mid: Vec3::new(x, 10.0, 0.0), text: "0".into(), ..lin((0.0, 0.0), (0.3, 0.0), (0.0, 10.0), 0.0) };
+    let st = DimStyle { arrow_size: 0.18, force_line_inside: false, suppress_dim1: true, text_above: 0, text_fill, ..DimStyle::iso25() };
+    dimension_geometry_with(&d, &st, 1.0, &DimText { font, ..Default::default() })
+}
+
+#[test]
+fn placed_number_clears_a_stub_inside_filled_ink_unless_masked() {
+    let font = TextFont::resolve(crate::tests::fixture_font());
+    let masked = short_zero(-0.85, font.clone(), 1);
+    let stub = masked.lines_of(LineRole::Dim).next().unwrap();
+    assert!(!masked.text_fill.is_empty());
+    let zero = &masked.text_glyphs[0];
+    assert_eq!(zero.len(), 2);
+    for p in stub {
+        assert!(cadcraft_geom::point_in_polygon(&zero[0], *p));
+        assert!(!cadcraft_geom::point_in_polygon(&zero[1], *p));
+    }
+    let visible = short_zero(-0.85, font, 0);
+    assert!(visible.lines_of(LineRole::Dim).next().is_none());
+}
+
+#[test]
+fn placed_number_keeps_a_stub_in_the_hole_of_a_truetype_zero() {
+    let g = short_zero(0.48, TextFont::resolve(crate::tests::fixture_font()), 0);
+    assert_eq!(g.text_glyphs[0].len(), 2);
+    assert!(runs_under(&g, 0.31) && runs_under(&g, 0.65));
+}
+
+#[test]
+fn placed_number_keeps_a_stub_inside_a_stroke_font_zero() {
+    let g = short_zero(0.48, TextFont::Stroke, 0);
+    assert!(g.text_glyphs.is_empty());
+    assert!(line_enters(&g, &bbox(&g.text)));
+    assert!(runs_under(&g, 0.31) && runs_under(&g, 0.65));
+}
+
+#[test]
 fn placed_number_with_a_background_keeps_its_position_and_line() {
     let d = placed_at(10.0, "");
     for text_fill in [1, 2] {

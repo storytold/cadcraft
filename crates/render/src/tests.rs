@@ -1757,10 +1757,10 @@ fn ring(rx: f64, ry: f64, points: usize, clockwise: bool) -> Vec<(i16, i16)> {
         .collect()
 }
 
-/// A TrueType font whose only glyph, "O", is a 128-point ring: the flattened outline a real font's
+/// A TrueType font whose only glyph, shared by "O" and "0", is a 128-point ring: the outline a real font's
 /// curve gives, at the same scale, with plenty of detail to simplify. It is built in code so the
 /// level-of-detail test needs no installed font and no font file in the repository (#651).
-fn fixture_font() -> &'static str {
+pub(crate) fn fixture_font() -> &'static str {
     const NAME: &str = "cadcraft-render-lod.ttf";
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| cadcraft_fonts::ttf::register(NAME, fixture_font_bytes()));
@@ -1769,10 +1769,10 @@ fn fixture_font() -> &'static str {
 
 fn fixture_font_bytes() -> Vec<u8> {
     sfnt::bytes(&sfnt::Sfnt {
-        // Glyph 1 is "O": a 128-point ring, its counter a second, oppositely wound contour.
+        // Glyph 1 is a ring, its counter a second, oppositely wound contour.
         glyphs: &[sfnt::notdef(), sfnt::glyph(&[ring(500.0, 350.0, 128, false), ring(250.0, 150.0, 128, true)])],
-        cmap: &[(0x4F, 0x4F, 1 - 0x4F)], // "O" → glyph 1
-        advance: 1000,                   // one em wide
+        cmap: &[(0x30, 0x30, 1 - 0x30), (0x4F, 0x4F, 1 - 0x4F)],
+        advance: 1000, // one em wide
         lsb: 0,
         metrics: 2,                 // hmtx matches the two metrics hhea declares
         fs_type: 0,                 // any use

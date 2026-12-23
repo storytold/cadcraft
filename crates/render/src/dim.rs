@@ -406,10 +406,10 @@ pub fn dimension_geometry_in(d: &Dimension, st: &DimStyle, dimscale: f64, font: 
     let measure = |text: &str| config.measure(text);
     let mut text_angle = 0.0;
     let mut text_mid = d.text_mid.xy();
-    let mut automatic = Vec2::ZERO;
+    let mut placement = None;
     // Place an end marker: tick or arrowhead. Returns how far the dimension line stops short.
     match d.kind {
-        DimKind::Linear { .. } | DimKind::Aligned => automatic = linear::draw_linear(&config, &mut g, &mut text_angle, &mut text_mid),
+        DimKind::Linear { .. } | DimKind::Aligned => placement = Some(linear::draw_linear(&config, &mut g, &mut text_angle, &mut text_mid)),
         DimKind::Radius if d.marks.jogged.is_some() => variants::draw_jogged_radius(&config, &mut g, &mut text_angle, &mut text_mid),
         DimKind::Radius | DimKind::Diameter => variants::draw_radius_or_diameter(&config, &mut g, &mut text_angle, &mut text_mid),
         DimKind::Angular | DimKind::Angular3P => variants::draw_angular(&config, &mut g, &mut text_angle, &mut text_mid),
@@ -424,9 +424,13 @@ pub fn dimension_geometry_in(d: &Dimension, st: &DimStyle, dimscale: f64, font: 
     for b in d.marks.breaks.iter().take(MAX_BREAKS) {
         g.cut(b.at.xy(), b.size / 2.0, None);
     }
-    if d.user_text_pos && g.dim_axis.is_some() && !g.mtext.is_empty() && split_below(&g.mtext).1.is_none() {
+    if let Some(placement) = placement
+        && d.user_text_pos
+        && !g.mtext.is_empty()
+        && split_below(&g.mtext).1.is_none()
+    {
         let layout = cadcraft_fonts::layout_mtext_with(&g.mtext, &params(Vec2::ZERO, 0.0));
-        linear::clear_placed_text(&config, &mut g, &mut text_mid, text_angle, automatic, &layout);
+        linear::clear_placed_text(&config, &mut g, &mut text_mid, text_angle, placement, &layout);
     }
     // DIMINSPECT: a frame round the text, with separators between label, value and rate.
     if let Some(ins) = &d.marks.inspect
