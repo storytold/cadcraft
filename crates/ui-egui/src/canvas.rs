@@ -1482,6 +1482,7 @@ fn pick_command_point(app: &mut CadApp, p: Vec2, raw: Vec2, shift: bool, frame: 
 /// Returns whether the press opened a selection window.
 fn press_at(app: &mut CadApp, xf: &Xf, ctx: &egui::Context, pos: Pos2, mods: egui::Modifiers) -> bool {
     let had_window = app.session.pending_window.is_some();
+    let nested = app.session.suspended.is_some();
     let raw = xf.to_world(pos);
     // A point typed into the Dynamic Input boxes holds the cursor, and a click uses it up; at a
     // scale factor prompt too, which shows one box but reads a typed point the same way.
@@ -1500,7 +1501,9 @@ fn press_at(app: &mut CadApp, xf: &Xf, ctx: &egui::Context, pos: Pos2, mods: egu
     } else if let Err(e) = app.session.idle_click(raw, mods.shift) {
         app.session.echo(e.to_string());
     }
-    !had_window && app.session.pending_window.is_some()
+    // A press that ends a transparent command brings back the window that was open before it.
+    let resumed = nested && app.session.suspended.is_none();
+    !had_window && !resumed && app.session.pending_window.is_some()
 }
 
 /// The selection rectangle to draw from its first corner to the cursor at `c`: that corner, and

@@ -1,8 +1,8 @@
 use crate::DisplayOnly;
 
 use super::{
-    Arc, Drag, Drawing, EngineError, Entity, Handle, Input, Origin, PendingWindow, Prompt, Result, Running, Session, Snapshot, Step, Value, Vec2,
-    Vec3, assoc, cmd, find_command, guard, pointmod, select, snap, sysvars,
+    Arc, Drag, Drawing, EngineError, Entity, Handle, Input, Origin, PendingInput, PendingWindow, Prompt, Result, Running, Session, Snapshot, Step,
+    Value, Vec2, Vec3, assoc, cmd, find_command, guard, pointmod, select, snap, sysvars,
 };
 
 impl Session {
@@ -214,6 +214,7 @@ impl Session {
                 let selection_before = st.selection.clone();
                 if nested {
                     self.suspended = self.running.take();
+                    self.suspended_input = self.take_pending_input();
                 }
                 self.running = Some(Running { id: spec.id.to_string(), machine, before, selection_before });
                 self.pending_window = None;
@@ -318,6 +319,13 @@ impl Session {
         self.feed_typed = typed;
         let r = self.input_to_command(input);
         self.feed_typed = None;
+        // `'CAL` worked out a value for the prompt it was typed at. Given as a typed input of its
+        // own, it is also what a paused routine carries on after.
+        if let Some(a) = self.cal_answer.take()
+            && self.running.is_some()
+        {
+            return self.typed(&a);
+        }
         self.lisp_after_command_input();
         r
     }
@@ -706,6 +714,27 @@ impl Session {
         if let Some(outer) = self.suspended.take() {
             self.echo(format!("Resuming {} command.", outer.id.to_ascii_uppercase()));
             self.running = Some(outer);
+            let pending = std::mem::take(&mut self.suspended_input);
+            self.point_mods = pending.point_mods;
+            self.pending_window = pending.window;
+            self.select_mode = pending.select_mode;
+            self.select_single = pending.select_single;
+            // The points given to the transparent command are not what `@` is measured from.
+            if let Some((p, z)) = pending.last_point {
+                self.last_point = p;
+                self.last_point_z = z;
+            }
+        }
+    }
+
+    /// Take what is pending at the prompt, for a transparent command to run inside it.
+    fn take_pending_input(&mut self) -> PendingInput {
+        PendingInput {
+            last_point: self.point_mods.last().is_some_and(|f| f.has_point()).then_some((self.last_point, self.last_point_z)),
+            point_mods: std::mem::take(&mut self.point_mods),
+            window: self.pending_window.take(),
+            select_mode: self.select_mode.take(),
+            select_single: std::mem::take(&mut self.select_single),
         }
     }
 
@@ -729,6 +758,7 @@ impl Session {
                     self.finish(nested, true);
                 }
                 self.running = self.suspended.take();
+                self.suspended_input = PendingInput::default();
             }
             let _ = self.feed(Some(Input::Cancel));
         } else {

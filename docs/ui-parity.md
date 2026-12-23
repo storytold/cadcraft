@@ -55,7 +55,7 @@ percentages below are from 2026-10-11 and were not re-measured. Remaining: **≈
 | Point filters `.x`, `.y`, `.xy`, `.z` | yes | yes (`.x` … `.yz`, "(need YZ):"); Z is asked for and dropped (no 3D) | `pointmod.rs` |
 | Angle override `<45` | yes | yes: `<a`, `<<a`, `<<<a`; a typed distance or a pick follows the angle, typed coordinates win | `pointmod.rs` |
 | Object snap overrides (`END`, `MID`, `INT` … `NON`) | yes | yes, every mode and `NON`, with long names and `_`/`'` prefixes, for the next pick only; a typed point is snapped within the aperture; a command's own keyword wins (`_cen` always snaps); also from the snap menu | `pointmod.rs` |
-| Typed calculator `'CAL` | yes | no | |
+| Typed calculator `'CAL` | yes | yes: the value answers the prompt it was typed at | `cmd/utility.rs` |
 
 ## Object snaps (≈ 45%)
 
