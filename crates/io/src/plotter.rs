@@ -1,7 +1,7 @@
-//! The plot hook the apps install ([`plot`]): PDF, PNG or SVG output of a plotter configuration (`output`), on the
-//! device's paper (`width`/`height`, `margins` in mm) at its `resolution`.
+//! The plot hook the apps install ([`plot`]): PDF, PNG, JPEG or SVG output of a plotter configuration (`output`), on
+//! the device's paper (`width`/`height`, `margins` in mm) at its `resolution`.
 //!
-//! PDF goes to [`crate::pdf`]. PNG draws the sheet on white paper at the device resolution
+//! PDF goes to [`crate::pdf`]. PNG and JPEG draw the sheet on white paper at the device resolution
 //! (capped at [`MAX_PNG_PIXELS`]), with the plot style table and lineweights as PDF uses them.
 //! SVG shows the sheet of a layout or the model-space extents; `background: white|transparent`
 //! sets its page background (default white).
@@ -16,11 +16,11 @@ use serde_json::Value;
 
 use crate::{IoError, PdfOptions, Result, pdf};
 
-/// Largest PNG plot (pixels); larger sheets are drawn at a lower resolution.
+/// Largest PNG or JPEG plot (pixels); larger sheets are drawn at a lower resolution.
 pub const MAX_PNG_PIXELS: f64 = 40.0e6;
 
-/// Plot `space` with JSON options (the engine's `plot` hook): PDF unless `output` is `png` or
-/// `svg`. `margins: [l, b, r, t]` (mm) bound the printable area of this plot (model space or a
+/// Plot `space` with JSON options (the engine's `plot` hook): PDF unless `output` is `png`,
+/// `jpg` or `svg`. `margins: [l, b, r, t]` (mm) bound the printable area of this plot (model space or a
 /// layout).
 pub fn plot(d: &Drawing, space: &Space, opts: &Value) -> Result<Vec<u8>> {
     plot_noted(d, space, opts).map(|(bytes, _)| bytes)
@@ -38,7 +38,7 @@ pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, 
     }
     let background = svg_background(opts)?;
     if matches!(space, Space::Model) && output.as_deref() == Some("svg") && opts.get("center").and_then(Value::as_bool) == Some(false) {
-        return Err(IoError::Format("model-space plot offsets are not supported for SVG; choose PDF/PNG or center the plot".into()));
+        return Err(IoError::Format("model-space plot offsets are not supported for SVG; choose PDF/PNG/JPEG or center the plot".into()));
     }
     let margins = pdf::margins(opts.get("margins"));
     let with_margins;
@@ -55,7 +55,8 @@ pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, 
     };
     let (bytes, undashed) = match output.as_deref() {
         None | Some("pdf") => pdf::plot_noted(d, space, opts)?,
-        Some("png") => png(d, space, opts)?,
+        Some("png") => image(d, space, opts, false)?,
+        Some("jpg" | "jpeg") => image(d, space, opts, true)?,
         Some("svg") => svg(d, space, opts, background)?,
         Some(other) => return Err(IoError::Unsupported(other.to_string())),
     };
@@ -85,8 +86,8 @@ fn fit_scale(b: &Bounds2, sheet: &Sheet, o: &PdfOptions) -> f64 {
     pdf::plot_scale(b, sheet, o.fit != Some(false), o.scale)
 }
 
-/// The PNG plot and the dashed runs it drew continuous because of a dash limit.
-fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
+/// The PNG (or JPEG) plot and the dashed runs it drew continuous because of a dash limit.
+fn image(d: &Drawing, space: &Space, opts: &Value, jpeg: bool) -> Result<(Vec<u8>, usize)> {
     let o = pdf::with_saved_setup(d, space, &PdfOptions::from_json(opts));
     let (sheet, page) = sheet(d, space, &o)?;
     let dpi = opts.get("resolution").and_then(Value::as_f64).filter(|r| r.is_finite()).unwrap_or(300.0).clamp(50.0, 2400.0);
@@ -98,6 +99,11 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
         return Err(IoError::Format("the sheet is too large to plot as an image".into()));
     }
     k *= shrink;
+    if jpeg {
+        // JPEG records whole dots per inch: at a fraction the image would not measure the paper.
+        let per_inch = 25.4 / sheet.unit_mm;
+        k = (k * per_inch + 1e-6).floor().max(1.0) / per_inch;
+    }
     let px = |v: f64| (v * k).round().clamp(1.0, 16384.0) as u32;
     let (width, height) = (px(sheet.size.x), px(sheet.size.y));
     let lineweights = o.lineweights.unwrap_or(if space.is_paper() { page.lineweights } else { true });
@@ -178,8 +184,8 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     if ss > 1 {
         pm = raster::downscale_box(&pm, width, height, ss);
     }
-    let png = raster::encode_png(&pm).ok_or_else(|| IoError::Format("render failed".into()))?;
-    Ok((png, list.undashed))
+    let bytes = if jpeg { raster::encode_jpeg(&pm, Some(k * 25.4 / sheet.unit_mm)) } else { raster::encode_png(&pm) };
+    Ok((bytes.ok_or_else(|| IoError::Format("render failed".into()))?, list.undashed))
 }
 
 /// The SVG plot and the dashed runs it drew continuous because of a dash limit.
@@ -286,6 +292,32 @@ mod tests {
         assert!(plot(&d, &layout, &json!({"output": "png", "resolution": f64::NAN, "margins": [1, 2, 3]})).is_ok());
         assert!(plot(&d, &Space::Model, &json!({"output": "dwf"})).is_err());
         assert!(plot(&d, &Space::Model, &json!({})).unwrap().starts_with(b"%PDF"));
+    }
+
+    /// A JPEG plot is the PNG's picture, thin coloured lines included, and measures the paper to the
+    /// pixel at the resolution it records, also on a sheet drawn below the resolution asked for.
+    #[test]
+    fn a_jpeg_plot_is_the_png_picture_at_the_papers_size() {
+        let mut d = Drawing::new_metric();
+        let red = Common { color: cadcraft_color::Color::Index(1), ..Common::default() };
+        d.add(&Space::Model, red, EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(100.0, 50.0, 0.0) })).unwrap();
+        for (resolution, width, height) in [(100.0, 210.0, 297.0), (600.0, 841.0, 1189.0)] {
+            let image = |output: &str, resolution: f32| {
+                let o =
+                    json!({"output": output, "resolution": resolution, "width": width, "height": height, "landscape": false, "lineweights": false});
+                craft_image_codecs::decode(&plot(&d, &Space::Model, &o).unwrap()).unwrap()
+            };
+            let jpeg = image("jpg", resolution);
+            let (dpi, _) = jpeg.meta.dpi.expect("the resolution is recorded");
+            let across = f64::from(jpeg.width()) / f64::from(dpi) * 25.4;
+            assert!((across - width).abs() < 25.4 / f64::from(dpi), "{across} mm of {width}");
+            let png = image("png", dpi);
+            assert_eq!((jpeg.width(), jpeg.height()), (png.width(), png.height()));
+            // Every pixel keeps the PNG's colour, within what the compression loses.
+            let (png, jpeg) = (png.to_rgba8(), jpeg.to_rgba8());
+            let off = png.iter().zip(&jpeg).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            assert!(off < 64, "a pixel is off by {off}");
+        }
     }
 
     #[test]

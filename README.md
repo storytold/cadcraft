@@ -97,7 +97,7 @@
   (also Options ▸ Open and Save, `saveVersion`, default 2018) sets the version Save As and
   Export write, for opened drawings too; Save (QSAVE) of an opened file keeps its own version,
   subject to supported-version mapping and the DWG minimum. SAVEAS `version` overrides this choice and is remembered for later
-  saves. Export to SVG and PNG today.
+  saves. Export to SVG, PNG and JPEG today.
 - **Fast and native.** Pure Rust and egui, no Electron, no web view. One binary on macOS
   (Apple silicon and Intel), Windows, Linux and FreeBSD, plus a WebAssembly build for the browser.
 - **Built for agents.** Every menu item, tool and prompt is a command. Agents can type at the
@@ -120,7 +120,7 @@ numbers):
 | Layers & properties | Layers palette and Layer Properties Manager (on/off, freeze, lock, plot, colour, linetype), layer tools (isolate, freeze, off, lock, match, previous), Properties palette with per-object editing, linetypes, lineweights, colour index and true colour |
 | Annotation | All DIM* commands with full DIMSTYLE variables, overrides and every arrowhead, associative dimensions that follow geometry, MLEADER, TABLE, TrueType fonts (`.ttf`, `.otf`, `.ttc` collections), MTEXT formatting codes (fonts, heights, colours, stacked fractions), our own single-stroke drafting font |
 | Hatch & blocks | Pick-point hatch boundaries with islands, pattern, solid and gradient fills from our own pattern library, BLOCK/INSERT, attributes and nested blocks |
-| Files | DXF read (R12–2018, binary from R13) and write (2000–2018, ASCII and binary), including dimension styles, associativity, tables and constraints; DWG read (via the acadrust library; R13 and R14 untested, 2018 tested only on synthetic files) and write (2000–2018). New drawings save as 2018 (AC1032); opened drawings keep their supported version, except DWG defaults to at least 2004. In the app's Save dialog, File ▸ Default Save Format (also Options ▸ Open and Save, `saveVersion`, default 2018) sets the version Save As and Export write, for opened drawings too; Save (QSAVE) of an opened file keeps its own version, subject to supported-version mapping and the DWG minimum. SAVEAS `version` overrides this choice and is remembered for later saves. DXF uses R2000 structure with the chosen `$ACADVER`. PDF plotting, SVG and PNG export. Entities CADCraft doesn't model yet are not kept on save: see [file-format parity](docs/file-format-parity.md) for version selection and fidelity |
+| Files | DXF read (R12–2018, binary from R13) and write (2000–2018, ASCII and binary), including dimension styles, associativity, tables and constraints; DWG read (via the acadrust library; R13 and R14 untested, 2018 tested only on synthetic files) and write (2000–2018). New drawings save as 2018 (AC1032); opened drawings keep their supported version, except DWG defaults to at least 2004. In the app's Save dialog, File ▸ Default Save Format (also Options ▸ Open and Save, `saveVersion`, default 2018) sets the version Save As and Export write, for opened drawings too; Save (QSAVE) of an opened file keeps its own version, subject to supported-version mapping and the DWG minimum. SAVEAS `version` overrides this choice and is remembered for later saves. DXF uses R2000 structure with the chosen `$ACADVER`. PDF plotting, SVG, PNG and JPEG export. Entities CADCraft doesn't model yet are not kept on save: see [file-format parity](docs/file-format-parity.md) for version selection and fidelity |
 | Layouts & plotting | Paper-space layouts, viewports (scale, lock, per-viewport layer freeze), MSPACE/PSPACE through viewports, page setups, PLOT and EXPORTPDF |
 | Parametric | Geometric and dimensional constraints, AUTOCONSTRAIN, PARAMETERS with expressions, conflict detection; constraints re-solve after every edit |
 | Grips | Hot grips with Space to cycle Stretch, Move, Rotate, Scale and Mirror |
@@ -260,7 +260,7 @@ cadcraft-cli run --metric --cmd 'layout.set {"name":"Layout1"}' \
   --cmd 'mview {"p1":[20,20],"p2":[200,150]}' --cmd 'viewport.set {"handle":"{last}","scale":1}'
 ```
 
-How image exports (PNG 2400×1600, SVG, PDF) are framed: `convert` fits the model-space extents.
+How image exports (PNG or JPEG 2400×1600, SVG, PDF) are framed: `convert` fits the model-space extents.
 `run --export` shows the current view when the script or commands changed it (`zoom`, `pan`,
 `view.set`, …) and otherwise fits the extents too. `--window x0,y0,x1,y1` shows exactly that
 rectangle, centred and scaled without distortion; `--view extents` or `--view current` forces
@@ -290,7 +290,7 @@ dxf   │  (standalone)         DXF tag reader/writer
 color ┤                       colour index, true colour
 doc   ┤                       drawing database, copy-on-write entity store (cheap undo)
 fonts ┤ render               stroke font + TEXT/MTEXT layout │ display lists, linetypes, hatches, dims, CPU raster
-io    ┤                       DXF mapping, SVG/PNG export
+io    ┤                       DXF mapping, SVG/PNG/JPEG export
 engine┤                       sessions, commands, command line + prompts, snaps, selection, undo
 ui-egui · mcp                 the swappable egui front end · MCP server
 apps: cadcraft · cadcraft-cli · cadcraft-web

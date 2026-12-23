@@ -1,4 +1,4 @@
-//! CADCraft file formats: DXF/DWG read, SVG/SVGZ import, PDF page conversion and SVG/PNG/PDF plotting.
+//! CADCraft file formats: DXF/DWG read, SVG/SVGZ import, PDF page conversion and SVG/PNG/JPEG/PDF plotting.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
@@ -158,7 +158,7 @@ fn read_source_with(bytes: &[u8], name: &Path, control: &ReadControl) -> Result<
     Ok((d, None))
 }
 
-/// Write a drawing in the format chosen by the name's extension. Images (PNG, SVG, PDF) show
+/// Write a drawing in the format chosen by the name's extension. Images (PNG, JPEG, SVG, PDF) show
 /// model space fitted to its extents. DXF and DWG are written in the drawing's version
 /// ([`save_version`]), DXF as ASCII.
 pub fn write(d: &Drawing, name: impl AsRef<Path>) -> Result<Vec<u8>> {
@@ -216,7 +216,7 @@ fn write_dwg(d: &Drawing, version: Version) -> Result<(Vec<u8>, craft_dwg::Unwri
     Ok((bytes, unwritten))
 }
 
-/// Like [`write`], but image formats (PNG, SVG, PDF) show `window` (a model-space rectangle in
+/// Like [`write`], but image formats (PNG, JPEG, SVG, PDF) show `window` (a model-space rectangle in
 /// drawing units, centred and scaled to fit the image without distortion) instead of the
 /// extents. Formats that are not images (DXF, DWG) ignore the window. The window is checked with
 /// [`check_window`].
@@ -224,7 +224,7 @@ pub fn write_framed(d: &Drawing, name: impl AsRef<Path>, window: Option<Bounds2>
     write_framed_noted(d, name, window).map(|(bytes, _)| bytes)
 }
 
-/// [`write_framed`], also returning what an image (PNG, SVG, PDF) draws short of the drawing
+/// [`write_framed`], also returning what an image (PNG, JPEG, SVG, PDF) draws short of the drawing
 /// because of a render limit, one note each: the dashed runs drawn continuous
 /// ([`undashed_note`]). DXF and DWG have none.
 pub fn write_framed_noted(d: &Drawing, name: impl AsRef<Path>, window: Option<Bounds2>) -> Result<(Vec<u8>, Vec<String>)> {
@@ -259,6 +259,7 @@ pub fn write_framed_noted_with_background(
             (svg.into_bytes(), undashed)
         }
         Some(Format::Png) => png_framed_noted(d, &Space::Model, 2400, 1600, window)?,
+        Some(Format::Jpg) => framed_noted(d, &Space::Model, (2400, 1600), window, cadcraft_render::raster::render_jpeg)?,
         // An export is not a plot of the Model tab: it stays in plan, as the SVG and PNG
         // exports do, whatever twist the saved `*Active` tile holds.
         Some(Format::Pdf) => {
@@ -288,7 +289,7 @@ pub fn undashed_note(n: usize) -> Option<String> {
     })
 }
 
-/// Whether `name` is written as an image (PNG, SVG, PDF), i.e. whether framing applies to it.
+/// Whether `name` is written as an image (PNG, JPEG, SVG, PDF), i.e. whether framing applies to it.
 pub fn is_image(name: impl AsRef<Path>) -> bool {
     Format::from_path(name).is_some_and(Format::is_image)
 }
@@ -331,11 +332,17 @@ pub fn png_framed(d: &Drawing, space: &Space, width: u32, height: u32, window: O
 /// [`png_framed`], also returning the dashed runs it drew continuous because of a dash limit
 /// ([`cadcraft_render::DisplayList::undashed`]).
 pub fn png_framed_noted(d: &Drawing, space: &Space, width: u32, height: u32, window: Option<Bounds2>) -> Result<(Vec<u8>, usize)> {
+    framed_noted(d, space, (width, height), window, cadcraft_render::raster::render_png)
+}
+
+type Encode = fn(&cadcraft_render::DisplayList, &cadcraft_render::raster::View, &cadcraft_render::raster::RasterOptions) -> Option<Vec<u8>>;
+
+/// [`png_framed_noted`] in the raster format `encode` writes.
+fn framed_noted(d: &Drawing, space: &Space, (width, height): (u32, u32), window: Option<Bounds2>, encode: Encode) -> Result<(Vec<u8>, usize)> {
     let list = cadcraft_render::build(d, space, &cadcraft_render::Options { transparency: true, ..cadcraft_render::Options::default() });
     let view = png_view(&list.bounds, width, height, window);
-    let png = cadcraft_render::raster::render_png(&list, &view, &cadcraft_render::raster::RasterOptions::default())
-        .ok_or_else(|| IoError::Format("render failed".into()))?;
-    Ok((png, list.undashed))
+    let image = encode(&list, &view, &cadcraft_render::raster::RasterOptions::default()).ok_or_else(|| IoError::Format("render failed".into()))?;
+    Ok((image, list.undashed))
 }
 
 /// The raster view a PNG export uses.
