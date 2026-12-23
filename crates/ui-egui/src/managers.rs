@@ -1439,6 +1439,8 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     let mut ok = temp::<bool>(ctx, PLOT_NOW) == Some(true);
     set_temp(ctx, PLOT_NOW, ok && unresolved);
     ok &= !unresolved;
+    // It plots the one sheet the preview showed, also with several ticked.
+    let from_preview = ok;
     let (mut cancel, mut action, mut pick, mut preview) = (false, None, false, false);
     let mut menu = None;
     let center = ctx.content_rect().center();
@@ -1601,11 +1603,14 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         if st.page.landscape {
             info.push_str(" · landscape");
         }
+        if st.sheets.len() > 1 {
+            info = crate::tf!("{sheet} (prints only this sheet)", sheet = info);
+        }
         crate::exchange::preview_plot(app, ctx, plot_params(&st, Some((1600.0 / long_in).clamp(50.0, 300.0))), info);
         return action;
     }
     if ok {
-        let several = st.sheets.len() > 1;
+        let several = st.sheets.len() > 1 && !from_preview;
         let mut params = if several { sheets_params(&st.sheets) } else { plot_params(&st, None) };
         let what = if several { crate::tf!("{n} sheets", n = st.sheets.len()) } else { st.target.clone() };
         // The device as it is now, not as the dialog's device list (kept a while) last saw it: a
@@ -1971,6 +1976,30 @@ mod plot_dialog_tests {
         let log = app.session.log.len();
         plot_frame(&mut app, &ctx);
         assert!(app.session.log[log..].is_empty(), "nothing plotted: {:?}", &app.session.log[log..]);
+    }
+
+    /// Print... in the preview plots the sheet it showed, not every ticked one (#4514): the file the
+    /// dialog asks for is that sheet's.
+    #[test]
+    fn print_from_the_preview_plots_only_the_sheet_it_shows() {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+        let name = asked.clone();
+        let pick = move |suggested: &str| {
+            *name.borrow_mut() = suggested.to_string();
+            None
+        };
+        let services = crate::Services { pick_save: Some(Box::new(pick)), ..Default::default() };
+        let mut app = CadApp::new(Session::new(), services);
+        plot_frame(&mut app, &ctx);
+        let mut st = temp::<PlotState>(&ctx, "plot_state").unwrap();
+        (st.sheets, st.target) = (vec!["Model".into(), "Layout1".into()], "Layout1".into());
+        st.page = app.session.doc().unwrap().layout("Layout1").unwrap().page.clone();
+        set_temp(&ctx, "plot_state", st);
+        set_flag(&ctx, PLOT_NOW, true);
+        plot_frame(&mut app, &ctx);
+        assert!(asked.borrow().contains("Layout1"), "{asked:?}");
     }
 
     /// The dialog left open on one drawing opens afresh on another, without that drawing's
