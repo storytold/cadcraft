@@ -18,7 +18,9 @@ use super::super::helpers::v3;
 use super::super::machines::{SelOutcome, SelectPhase, number};
 use super::super::{CommandSpec, bad, bool_or, point_param, targets};
 
-use super::{KEYWORDS, angle, check_size, count, fmt, nesting, other, yes, yes_no};
+use super::{
+    KEY_POINT_PROMPT, KEYWORDS, angle, check_size, count, fmt, key_point_of, key_point_param, nearest_key_point, nesting, other, yes, yes_no,
+};
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
 pub(super) fn specs() -> Vec<CommandSpec> {
@@ -26,7 +28,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("arrayedit", "Edit Array", run_arrayedit)
             .menu(&["Modify", "Object", "Array"])
             .params(
-                "{handle, cols?, rows?, colSpacing?, rowSpacing?, axisAngle? (degrees), rowElevation?, levels?, levelSpacing?, items?, angle? (fill, degrees), angleBetween?, rotate?: bool, center? ([x, y]), base? ([x, y], the new base point), reset?: bool, replace?: {handles, base? ([x, y], default the objects' centre), items: [[i, j, level]…] | \"source\"}, source?: {item? ([i, j, level], default [0, 0, 0])} (places the source objects for editing; ARRAYCLOSE ends)}",
+                "{handle, cols?, rows?, colSpacing?, rowSpacing?, axisAngle? (degrees), rowElevation?, levels?, levelSpacing?, items?, angle? (fill, degrees), angleBetween?, rotate?: bool, center? ([x, y]), base? ([x, y], the new base point), reset?: bool, replace?: {handles, base? ([x, y], default the objects' centre), items: [[i, j, level]…] | \"source\"}, keyPoint? ([x, y]: the new base point is the source objects' key point nearest it, on the item there), replace?.keyPoint? ([x, y]: the replacement objects' key point nearest it is their base point), source?: {item? ([i, j, level], default [0, 0, 0])} (places the source objects for editing; ARRAYCLOSE ends)}",
             )
             .interactive(|_| Ok(Box::new(EditM::default()))),
         CommandSpec::new("arrayclose", "Close Array Editing", run_arrayclose)
@@ -104,7 +106,11 @@ fn drop_unused(d: &mut Drawing, names: &[String]) {
             _ => false,
         };
         let in_spaces = d.model.iter().any(used) || d.layouts.iter().any(|l| l.entities.iter().any(used));
-        let in_blocks = d.blocks.values().any(|b| b.entities.iter().any(used) || b.array.as_ref().is_some_and(|a| a.source.eq_ignore_ascii_case(n)));
+        // A replacement outside the visible item grid is still listed in the parameters and comes back when the array grows.
+        let in_blocks = d.blocks.values().any(|b| {
+            b.entities.iter().any(used)
+                || b.array.as_ref().is_some_and(|a| a.source.eq_ignore_ascii_case(n) || a.replaced.iter().any(|r| r.block.eq_ignore_ascii_case(n)))
+        });
         if !in_spaces && !in_blocks {
             d.blocks.remove(n);
         }
@@ -188,8 +194,9 @@ fn item_at(d: &Drawing, h: Handle, at: Vec2, tol: f64) -> Option<(u32, u32, u32)
     let mut best: Option<((u32, u32, u32), f64)> = None;
     // Each block's own extents, measured once.
     let mut extents: HashMap<String, (Vec2, Bounds2)> = HashMap::new();
+    let block_for = p.block_lookup();
     for it in p.items()? {
-        let name = p.block_for(it.i, it.j, it.level);
+        let name = block_for(it.i, it.j, it.level);
         let (base, local) = match extents.get(name) {
             Some(x) => *x,
             None => {
@@ -214,6 +221,16 @@ fn item_at(d: &Drawing, h: Handle, at: Vec2, tol: f64) -> Option<(u32, u32, u32)
     best.map(|b| b.0)
 }
 
+/// ARRAYEDIT Key point: the key point of the source objects nearest `at`, with the objects as
+/// placed at the item under `at` (within `tol`).
+fn source_key_point(d: &Drawing, h: Handle, at: Vec2, tol: f64) -> Result<Vec2> {
+    let item = item_at(d, h, at, tol).ok_or_else(|| other("No array item there; specify a point on an item of the array."))?;
+    let (ins, blk, p) = array_of(d, h)?;
+    let src = d.block(&p.source).ok_or_else(|| other("The array's source block is missing."))?;
+    let m = ins.transform(blk.base.xy()).then_before(item_place(&p, item)?).then_before(Mat3::translate(-src.base.xy()));
+    nearest_key_point(src.entities.iter().map(|e| e.as_ref()), &m, at)?.ok_or_else(|| other("The source objects have no key point; specify a point."))
+}
+
 /// Move the base point of array `h` to world point `base` without moving the items.
 fn rebase(s: &mut Session, h: Handle, base: Vec2) -> Result<()> {
     let d = s.doc()?;
@@ -231,6 +248,23 @@ fn rebase(s: &mut Session, h: Handle, base: Vec2) -> Result<()> {
     ns.name = d.anonymous_block_name("*U");
     p.source.clone_from(&ns.name);
     d.blocks.insert(ns.name.clone(), Arc::new(ns));
+    // A replacement is placed as the source is, so its base point moves the same way (each block
+    // once, however many items share it), also one outside the grid: it comes back when the array grows.
+    let mut moved: HashMap<String, String> = HashMap::new();
+    for r in &mut p.replaced {
+        let key = r.block.to_ascii_uppercase();
+        if let Some(n) = moved.get(&key) {
+            r.block.clone_from(n);
+            continue;
+        }
+        let Some(rb) = d.block(&r.block).cloned() else { continue };
+        let mut nb = (*rb).clone();
+        nb.base = (nb.base.xy() + b).to3(nb.base.z);
+        nb.name = d.anonymous_block_name("*U");
+        moved.insert(key, nb.name.clone());
+        r.block.clone_from(&nb.name);
+        d.blocks.insert(nb.name.clone(), Arc::new(nb));
+    }
     if let ArrayKind::Polar(k) = &mut p.kind {
         k.center -= b;
     }
@@ -342,6 +376,9 @@ fn close_source(s: &mut Session, save: bool) -> Result<Value> {
 
 // ---------------- JSON ----------------
 
+/// How far outside an item's extents a JSON `keyPoint` may be.
+const KEY_POINT_TOLERANCE: f64 = 1e-6;
+
 fn item_param(v: &Value) -> Option<(u32, u32, u32)> {
     let a = v.as_array()?;
     let n = |k: usize| a.get(k).and_then(Value::as_u64).and_then(|x| u32::try_from(x).ok());
@@ -413,7 +450,7 @@ fn apply_params(a: &mut ArrayParams, p: &Value, to_local: &Mat3) -> Result<()> {
                 k.fill = fill_angle(f)?;
             }
             if let Some(b) = num_param(p, "angleBetween")? {
-                k.fill = fill_from_between(b, k.items)?;
+                k.fill = super::fill_for_between(u64::from(k.items), b)?;
             }
             if let Some(r) = p.get("rotate").and_then(Value::as_bool) {
                 k.rotate = r;
@@ -433,32 +470,35 @@ fn fill_angle(f: f64) -> Result<f64> {
     Ok(f.clamp(-360.0, 360.0))
 }
 
-fn fill_from_between(b: f64, items: u32) -> Result<f64> {
-    if b.abs() < 1e-9 {
-        return Err(other("Requires a nonzero angle."));
+/// ARRAYEDIT applies its changes one after another; a request that fails part-way leaves the drawing as it was.
+fn run_arrayedit(s: &mut Session, p: &Value) -> Result<Value> {
+    let saved = s.state()?.doc.clone();
+    let r = arrayedit_steps(s, p);
+    if r.is_err() {
+        s.state_mut()?.doc = saved;
     }
-    let n = f64::from(items);
-    let fill = if (b.abs() * n - 360.0).abs() < 1e-9 { 360.0 * b.signum() } else { b * (n - 1.0).max(1.0) };
-    if fill.abs() > 360.0 + 1e-9 {
-        return Err(other("The items would span more than 360 degrees; enter a smaller angle or fewer items."));
-    }
-    Ok(fill)
+    r
 }
 
-fn run_arrayedit(s: &mut Session, p: &Value) -> Result<Value> {
+fn arrayedit_steps(s: &mut Session, p: &Value) -> Result<Value> {
     let h = super::super::curves::handle_param(p, "handle").ok_or_else(|| bad("arrayedit", "`handle` (the array) is required"))?;
     refuse_while_editing(s)?;
-    let (ins, blk, _) = array_of(s.doc()?, h)?;
-    let w = ins.transform(blk.base.xy());
-    let to_local = w.inverse().ok_or_else(|| other("The array's scale is zero."))?;
+    array_of(s.doc()?, h)?;
+    // Both key points are read before anything changes: a bad one leaves the array as it was.
+    let replace = p.get("replace").filter(|v| !v.is_null());
+    let rep_key = replace.map(|r| key_point_param("arrayedit", r)).transpose()?.flatten();
+    let key = key_point_param("arrayedit", p)?;
     if bool_or(p, "reset", false) {
         let (_, _, mut a) = array_of(s.doc()?, h)?;
         a.replaced.clear();
         rebuild(s, h, a, None)?;
     }
-    if let Some(r) = p.get("replace").filter(|v| !v.is_null()) {
+    if let Some(r) = replace {
         let hs = targets(s, r)?;
-        let base = point_param(r, "base").unwrap_or_else(|| s.doc().map(|d| centroid(d, &hs)).unwrap_or_default());
+        let base = match rep_key {
+            Some(k) => key_point_of(s.doc()?, &hs, k)?,
+            None => point_param(r, "base").unwrap_or_else(|| s.doc().map(|d| centroid(d, &hs)).unwrap_or_default()),
+        };
         let name = block_from(s, h, &hs, base)?;
         let (_, _, mut a) = array_of(s.doc()?, h)?;
         match r.get("items") {
@@ -476,7 +516,13 @@ fn run_arrayedit(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(b) = point_param(p, "base") {
         rebase(s, h, b)?;
     }
-    let (_, _, mut a) = array_of(s.doc()?, h)?;
+    if let Some(k) = key {
+        let at = source_key_point(s.doc()?, h, k, KEY_POINT_TOLERANCE)?;
+        rebase(s, h, at)?;
+    }
+    // A new base point moves the array's insertion point: read `center` in its placement after.
+    let (ins, blk, mut a) = array_of(s.doc()?, h)?;
+    let to_local = ins.transform(blk.base.xy()).inverse().ok_or_else(|| other("The array's scale is zero."))?;
     let before = a.clone();
     apply_params(&mut a, p, &to_local)?;
     if a != before {
@@ -506,6 +552,8 @@ enum Stage {
     Select,
     Main,
     Base,
+    /// Base point: Key point (of the source objects).
+    BaseKey,
     ColsCount,
     ColsSpace,
     ColsTotal,
@@ -523,6 +571,8 @@ enum Stage {
     /// REPlace: objects, their base point, then the items to replace.
     RepSelect,
     RepBase,
+    /// REPlace base point: Key point (of the replacement objects).
+    RepKey,
     RepItems,
     /// Source: the item whose objects are placed for editing.
     SourceItem,
@@ -538,6 +588,98 @@ struct EditM {
     rep_block: Option<String>,
 }
 
+/// The array window's view of stored array parameters (`edit: true`).
+fn live_of(p: &ArrayParams, to_world: Option<Mat3>) -> crate::ArrayLive {
+    let (kind, cols, rows, cs, rs, elev, items, fill, rotate, center, between) = match &p.kind {
+        ArrayKind::Rect(r) => (
+            crate::ArrayLiveKind::Rectangular,
+            u64::from(r.cols),
+            u64::from(r.rows),
+            r.col_spacing,
+            r.row_spacing,
+            r.row_elevation,
+            0,
+            0.0,
+            false,
+            None,
+            None,
+        ),
+        ArrayKind::Polar(k) => {
+            let b = between(k.items, k.fill);
+            (
+                crate::ArrayLiveKind::Polar,
+                0,
+                u64::from(k.rows),
+                0.0,
+                k.row_spacing,
+                k.row_elevation,
+                u64::from(k.items),
+                k.fill,
+                k.rotate,
+                to_world.map(|m| m.apply(k.center)),
+                Some(b),
+            )
+        }
+    };
+    crate::ArrayLive {
+        kind,
+        cols,
+        rows,
+        col_spacing: cs,
+        row_spacing: rs,
+        levels: u64::from(p.levels),
+        level_spacing: p.level_spacing,
+        row_elevation: elev,
+        associative: true,
+        items,
+        fill,
+        rotate,
+        center,
+        between,
+        edit: true,
+    }
+}
+
+/// The window's defaults before an array is selected (the Select stage).
+fn default_live() -> crate::ArrayLive {
+    crate::ArrayLive {
+        kind: crate::ArrayLiveKind::Rectangular,
+        cols: 1,
+        rows: 1,
+        col_spacing: 0.0,
+        row_spacing: 0.0,
+        levels: 1,
+        level_spacing: 0.0,
+        row_elevation: 0.0,
+        associative: true,
+        items: 0,
+        fill: 0.0,
+        rotate: false,
+        center: None,
+        between: None,
+        edit: true,
+    }
+}
+
+/// World matrix of the array's block base (polar only; None for rectangular arrays).
+fn to_world(s: &Session, h: Handle) -> Option<Mat3> {
+    let d = s.doc().ok()?;
+    let (ins, blk, p) = array_of(d, h).ok()?;
+    match p.kind {
+        ArrayKind::Polar(_) => Some(ins.transform(blk.base.xy())),
+        ArrayKind::Rect(_) => None,
+    }
+}
+
+/// The angle between items derived from `items` and the stored fill angle.
+fn between(items: u32, fill: f64) -> f64 {
+    match items {
+        0 | 1 => fill,
+        n if (fill.abs() - 360.0).abs() < 1e-9 => fill / f64::from(n),
+        n => fill / f64::from(n - 1),
+    }
+}
+
 impl EditM {
     /// The array's parameters as stored (cheap: the prompt asks for them on every redraw).
     fn params(&self, s: &Session) -> Option<ArrayParams> {
@@ -548,12 +690,14 @@ impl EditM {
         }
     }
 
-    /// Apply `f` to the array's parameters and rebuild it.
-    fn change(&self, s: &mut Session, f: impl FnOnce(&mut ArrayParams) -> Result<()>) -> Result<()> {
+    /// Apply `f` to the array's parameters and rebuild it. A failed change leaves the array
+    /// untouched; the window reads the rebuilt array fresh each time.
+    fn change(&mut self, s: &mut Session, f: impl FnOnce(&mut ArrayParams) -> Result<()>) -> Result<()> {
         let h = self.array.ok_or_else(|| other("No array selected."))?;
         let (_, _, mut p) = array_of(s.doc()?, h)?;
         f(&mut p)?;
-        rebuild(s, h, p, None)
+        rebuild(s, h, p, None)?;
+        Ok(())
     }
 
     fn objs(&self, s: &Session) -> usize {
@@ -619,6 +763,107 @@ impl Interactive for EditM {
     fn name(&self) -> &'static str {
         "ARRAYEDIT"
     }
+    fn array_live(&self) -> Option<crate::ArrayLive> {
+        Some(default_live())
+    }
+    fn array_live_in(&self, s: &Session) -> Option<crate::ArrayLive> {
+        let (Some(p), Some(h)) = (self.params(s), self.array) else { return Some(default_live()) };
+        Some(live_of(&p, to_world(s, h)))
+    }
+    fn array_alive(&self, s: &Session) -> bool {
+        // Before an array is chosen the window opens disabled on the defaults.
+        if self.stage == Stage::Select {
+            return true;
+        }
+        // Otherwise the chosen handle must still name an array with stored parameters.
+        self.array.is_some() && self.params(s).is_some()
+    }
+    fn set_array_live(&mut self, s: &mut Session, v: &crate::ArrayLive) -> Result<()> {
+        // Refuse a kind that does not match the array before touching anything.
+        let kind = self.params(s).map(|p| match p.kind {
+            ArrayKind::Rect(_) => crate::ArrayLiveKind::Rectangular,
+            ArrayKind::Polar(_) => crate::ArrayLiveKind::Polar,
+        });
+        if let Some(k) = kind
+            && k != v.kind
+        {
+            return Err(other(if k == crate::ArrayLiveKind::Polar {
+                "That is a polar array; these are the rectangular parameters."
+            } else {
+                "That is a rectangular array; these are the polar parameters."
+            }));
+        }
+        // Validate exactly like ARRAYRECT/ARRAYPOLAR's apply_live, so the live window shows the
+        // same explicit errors and a refused value leaves the array (and the view) untouched.
+        match kind {
+            Some(crate::ArrayLiveKind::Rectangular) => {
+                if v.cols < 1 || v.rows < 1 || v.levels < 1 {
+                    return Err(other("Requires at least one column, row and level."));
+                }
+                if ![v.col_spacing, v.row_spacing, v.level_spacing, v.row_elevation].iter().all(|d| d.is_finite()) {
+                    return Err(other("Requires finite distances."));
+                }
+            }
+            Some(crate::ArrayLiveKind::Polar) => {
+                if v.items < 1 || v.rows < 1 || v.levels < 1 {
+                    return Err(other("Requires at least one item, row and level."));
+                }
+                if ![v.row_spacing, v.level_spacing, v.row_elevation].iter().all(|d| d.is_finite()) {
+                    return Err(other("Requires finite distances."));
+                }
+                if !v.fill.is_finite() || v.fill.abs() <= 0.0 || v.fill.abs() > 360.0 {
+                    return Err(other("Requires a fill angle between -360 and 360 degrees (not 0)."));
+                }
+                if let Some(c) = v.center
+                    && !c.is_finite()
+                {
+                    return Err(other("Requires a finite center point."));
+                }
+            }
+            None => {}
+        }
+        let to_world = self.array.and_then(|h| to_world(s, h));
+        self.change(s, |p| {
+            p.levels = super::count32(v.levels);
+            p.level_spacing = v.level_spacing;
+            match &mut p.kind {
+                ArrayKind::Rect(r) => {
+                    r.cols = super::count32(v.cols);
+                    r.rows = super::count32(v.rows);
+                    r.col_spacing = v.col_spacing;
+                    r.row_spacing = v.row_spacing;
+                    r.row_elevation = v.row_elevation;
+                }
+                ArrayKind::Polar(k) => {
+                    let old_fill = k.fill;
+                    let old_between = between(k.items, k.fill);
+                    k.items = super::count32(v.items);
+                    k.rows = super::count32(v.rows);
+                    k.row_spacing = v.row_spacing;
+                    k.row_elevation = v.row_elevation;
+                    k.fill = match v.between {
+                        Some(b) if (!b.is_finite() || b != old_between) && (v.fill - old_fill).abs() <= 1e-9 => super::fill_for_between(v.items, b)?,
+                        _ => v.fill,
+                    };
+                    k.rotate = v.rotate;
+                    if let Some(c) = v.center {
+                        let w = to_world.ok_or_else(|| other("The array's scale is zero."))?;
+                        let to_local = w.inverse().ok_or_else(|| other("The array's scale is zero."))?;
+                        k.center = to_local.apply(c);
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        // A live edit changes the drawing: bump the revision so the canvas cache is invalidated
+        // and the preview refreshes on the next frame, without pushing an undo step.
+        s.touch();
+        Ok(())
+    }
+    fn array_set_main(&mut self) -> bool {
+        self.stage = Stage::Main;
+        true
+    }
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
         refuse_while_editing(s)?;
         let pre = s.selection();
@@ -658,6 +903,7 @@ impl Interactive for EditM {
                 .kw(&["Source", "REPlace", "Base point", "Rows", "Columns", "Levels", "RESet", "eXit"])
                 .default("eXit"),
             Base => Prompt::new("Specify base point", Accept::POINT).kw(&["Key point"]).default("centroid"),
+            BaseKey => Prompt::new(KEY_POINT_PROMPT, Accept::POINT),
             ColsCount => Prompt::new("Enter the number of columns", Accept::NUMBER).default(cols.to_string()),
             ColsSpace => dist("Specify the distance between columns", cs).kw(&["Total"]),
             ColsTotal => dist("Specify the distance between the first and last column", total(cols, cs)),
@@ -686,6 +932,7 @@ impl Interactive for EditM {
             Rotate => Prompt::new("Rotate arrayed items?", KEYWORDS).kw(&["Yes", "No"]).default(yes(polar.as_ref().is_none_or(|k| k.rotate))),
             RepSelect => Prompt::new("Select replacement objects", Accept::SELECT),
             RepBase => Prompt::new("Select base point of replacement objects", Accept::POINT).kw(&["Key point"]).default("centroid"),
+            RepKey => Prompt::new("Specify key point on replacement objects to use as base point", Accept::POINT),
             RepItems => Prompt::new("Select an item in array to replace", Accept::POINT).kw(&["Source objects"]),
             SourceItem => Prompt::new("Select item in array", Accept::POINT),
         }
@@ -696,8 +943,11 @@ impl Interactive for EditM {
         if stage == Select {
             return match i {
                 Input::Pick(hs) => {
-                    let d = s.doc()?;
-                    match hs.iter().copied().find(|h| d.entity(*h).and_then(|e| d.array_params(e)).is_some()) {
+                    let found = {
+                        let d = s.doc()?;
+                        hs.iter().copied().find(|h| d.entity(*h).and_then(|e| d.array_params(e)).is_some())
+                    };
+                    match found {
                         Some(h) => {
                             self.array = Some(h);
                             self.stage = Main;
@@ -745,10 +995,21 @@ impl Interactive for EditM {
                 }
                 Main
             }
-            (Base | RepBase, Input::Keyword(_)) => {
-                s.echo("Key points are not available yet; specify a point.");
-                stage
+            (Base, Input::Keyword(_)) => BaseKey,
+            (RepBase, Input::Keyword(_)) => RepKey,
+            (BaseKey, Input::Point(p)) => {
+                let tol = s.pixel_size() * s.settings.pickbox;
+                let at = source_key_point(s.doc()?, h, *p, tol)?;
+                rebase(s, h, at)?;
+                Main
             }
+            (BaseKey, Input::Enter) => Base,
+            (RepKey, Input::Point(p)) => {
+                let base = key_point_of(s.doc()?, &self.rep_objs, *p)?;
+                self.rep_block = Some(block_from(s, h, &self.rep_objs.clone(), base)?);
+                RepItems
+            }
+            (RepKey, Input::Enter) => RepBase,
             (ColsCount | Items, _) => match count(&i, c64, self.max_for(s, r64.saturating_mul(l64)))? {
                 Some(n) => {
                     let n = super::count32(n);
@@ -839,7 +1100,7 @@ impl Interactive for EditM {
                 Some(a) => {
                     self.change(s, |p| {
                         if let ArrayKind::Polar(k) = &mut p.kind {
-                            k.fill = if stage == Fill { fill_angle(a)? } else { fill_from_between(a, k.items)? };
+                            k.fill = if stage == Fill { fill_angle(a)? } else { super::fill_for_between(u64::from(k.items), a)? };
                         }
                         Ok(())
                     })?;

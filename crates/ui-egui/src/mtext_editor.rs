@@ -98,6 +98,20 @@ fn color32(c: MTextColor) -> Color32 {
     Color32::from_rgb(rgb.0, rgb.1, rgb.2)
 }
 
+/// A run's screen colour: `default` (the theme's text) when it has no inline colour or is ByLayer.
+fn run_color32(c: Option<MTextColor>, default: Color32) -> Color32 {
+    match c {
+        None | Some(MTextColor::Aci(256)) => default,
+        Some(c) => color32(c),
+    }
+}
+
+/// The RGB picker's start value: the colour the run's swatch shows.
+fn picker_rgb(c: Option<MTextColor>, default: Color32) -> [u8; 3] {
+    let k = run_color32(c, default);
+    [k.r(), k.g(), k.b()]
+}
+
 /// Show the editor while MTEXT, or TEXTEDIT on an MTEXT, collects its text; clears its state
 /// when neither is running.
 pub fn show(app: &mut CadApp, ctx: &egui::Context) {
@@ -159,9 +173,11 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
             });
         });
     });
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    // Esc or Ctrl+Enter while a shortcut is being recorded is the recorder's.
+    let recording = crate::keys::recording(ctx);
+    if !recording && crate::framework::escape_pressed(ctx) {
         done = Done::Cancel;
-    } else if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter)) {
+    } else if !recording && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter)) {
         done = Done::Ok;
     }
     match done {
@@ -242,7 +258,7 @@ fn set_flag(c: &mut CharFmt, f: Flag, on: bool) {
     }
 }
 
-/// MTEXT formatting toolbar for the current selection: font, height, bold/italic/underline/overline, colour, alignment, lists, tab, degree/plus-minus and Diameter. Font, bold/italic/underline/overline, ByLayer/palette colour, alignment, list, tab and special-character changes refocus the editor; height and custom RGB colour changes do not.
+/// MTEXT formatting toolbar for the current selection: font, height, bold/italic/underline/overline, colour, alignment, lists, tab, degree/plus-minus and Diameter. Font, bold/italic/underline/overline, ByLayer/object/palette colour, alignment, list, tab and special-character changes refocus the editor; height and custom RGB colour changes do not.
 fn toolbar(ui: &mut egui::Ui, st: &mut State, base_h: f64) {
     let cur = current(st);
     let range = st.sel.0.min(st.sel.1)..st.sel.0.max(st.sel.1);
@@ -251,7 +267,7 @@ fn toolbar(ui: &mut egui::Ui, st: &mut State, base_h: f64) {
         ui.add_space(4.0);
         // Font
         let shown = cur.font.clone().unwrap_or_else(|| st.fmt.base_font.clone());
-        craft_ui::ComboBox::from_id_salt("mtext_font")
+        egui::ComboBox::from_id_salt("mtext_font")
             .width(120.0)
             .selected_text(shown.clone())
             .show_ui(ui, |ui| {
@@ -286,9 +302,16 @@ fn toolbar(ui: &mut egui::Ui, st: &mut State, base_h: f64) {
             }
         }
         // Colour
-        let swatch = cur.color.map_or(ui.visuals().text_color(), color32);
+        let swatch_default = ui.visuals().text_color();
+        let swatch = run_color32(cur.color, swatch_default);
         ui.menu_button(RichText::new("A").color(swatch).strong(), |ui| {
             if ui.button(crate::tl!("ByLayer")).clicked() {
+                change(st, |c| c.color = Some(MTextColor::Aci(256)));
+                refocus = true;
+                ui.close();
+            }
+            // No inline colour: the run is drawn in the MTEXT's own colour, which is not ByBlock (the block reference's colour).
+            if ui.button(crate::tl!("Object color")).clicked() {
                 change(st, |c| c.color = None);
                 refocus = true;
                 ui.close();
@@ -304,10 +327,7 @@ fn toolbar(ui: &mut egui::Ui, st: &mut State, base_h: f64) {
                     }
                 }
             });
-            let mut rgb = cur.color.map_or([255, 255, 255], |c| {
-                let k = color32(c);
-                [k.r(), k.g(), k.b()]
-            });
+            let mut rgb = picker_rgb(cur.color, swatch_default);
             if ui.color_edit_button_srgb(&mut rgb).changed() {
                 let v = (u32::from(rgb[0]) << 16) | (u32::from(rgb[1]) << 8) | u32::from(rgb[2]);
                 change(st, |c| c.color = Some(MTextColor::Rgb(v)));
@@ -479,7 +499,7 @@ fn ruler(ui: &mut egui::Ui, st: &mut State, px: f32, width: f32, base_h: f64) {
         let major = u % 5 == 0;
         painter.line_segment([pos2(x, rect.bottom() - if major { 7.0 } else { 3.0 }), pos2(x, rect.bottom())], Stroke::new(1.0, t.text_faint));
         if major && u > 0 {
-            painter.text(pos2(x + 2.0, rect.top() + 1.0), Align2::LEFT_TOP, u.to_string(), FontId::proportional(8.0), t.text_faint);
+            painter.text(pos2(x + 2.0, rect.top() + 1.0), Align2::LEFT_TOP, u.to_string(), FontId::proportional(8.0), t.text);
         }
     }
     let to_units = |x: f32| ((f64::from(x - rect.left()) / f64::from(px) / SNAP).round() * SNAP).clamp(0.0, 400.0) * base_h;
@@ -548,7 +568,7 @@ fn text_box(ui: &mut egui::Ui, st: &mut State, base_h: f64, px: f32, width: f32,
                 return;
             }
             let size = f.height.map_or(px, |h| (px * (h / base_h) as f32).clamp(6.0, 120.0));
-            let color = f.color.map_or(default_color, color32);
+            let color = run_color32(f.color, default_color);
             job.append(
                 run,
                 0.0,
@@ -592,7 +612,7 @@ fn text_box(ui: &mut egui::Ui, st: &mut State, base_h: f64, px: f32, width: f32,
     out.response.response.clone().accessible_name(crate::tl!("Text"));
     // On opening, and while the text is empty, the editor takes the focus; a field of the toolbar
     // the user clicked keeps it.
-    let free = ui.memory(|m| m.focused().is_none());
+    let free = !crate::framework::widget_has_keyboard(ui.ctx());
     if !out.response.has_focus() && (!st.focused || (buf.is_empty() && st.fmt.is_empty() && free)) {
         out.response.request_focus();
     }
@@ -625,6 +645,69 @@ mod tests {
     use egui_kittest::kittest::{NodeT, Queryable};
 
     use crate::Services;
+
+    #[test]
+    fn a_bylayer_run_shows_in_the_text_colour() {
+        let text = Color32::from_rgb(0x1d, 0x23, 0x2b);
+        assert_eq!(run_color32(Some(MTextColor::Aci(256)), text), run_color32(None, text));
+        assert_ne!(run_color32(Some(MTextColor::Aci(1)), text), text);
+    }
+
+    /// The RGB picker starts from the swatch's colour: the text colour for a ByLayer or uncoloured run, not white.
+    #[test]
+    fn the_rgb_picker_starts_from_the_runs_shown_colour() {
+        let text = Color32::from_rgb(0x1d, 0x23, 0x2b);
+        assert_eq!(picker_rgb(Some(MTextColor::Aci(256)), text), [0x1d, 0x23, 0x2b]);
+        assert_eq!(picker_rgb(None, text), [0x1d, 0x23, 0x2b]);
+        assert_eq!(picker_rgb(Some(MTextColor::Rgb(0x10_20_30)), text), [0x10, 0x20, 0x30]);
+    }
+
+    /// The colour menu's ByLayer button writes `\C256;`, so the run takes the layer's colour, not the object's.
+    #[test]
+    fn the_bylayer_button_writes_aci_256() {
+        let state = State {
+            fmt: Formatted::from_contents(r"{\C5;A}B"),
+            typing: CharFmt::default(),
+            typing_at: 0,
+            top: 70.0,
+            sel: (0, 1),
+            caret: None,
+            focused: true,
+            target: None,
+        };
+        let mut harness = Harness::builder().with_size(vec2(1100.0, 300.0)).build_ui_state(|ui, state| toolbar(ui, state, 2.5), state);
+        harness.run();
+        harness.get_by_role_and_label(Role::Button, "Text color").click();
+        harness.run();
+        harness.get_by_role_and_label(Role::Button, "ByLayer").click();
+        harness.run();
+        assert_eq!(harness.state().fmt.fmt_at(0).color, Some(MTextColor::Aci(256)));
+        assert!(harness.state().fmt.to_contents().contains(r"\C256;"), "{}", harness.state().fmt.to_contents());
+    }
+
+    /// The colour menu's Object color button clears a run's inline colour, so it follows the object's colour again. There is no ByBlock button: no inline colour is not ByBlock.
+    #[test]
+    fn the_object_color_button_clears_the_inline_colour() {
+        let state = State {
+            fmt: Formatted::from_contents(r"{\C1;A}B"),
+            typing: CharFmt::default(),
+            typing_at: 0,
+            top: 70.0,
+            sel: (0, 1),
+            caret: None,
+            focused: true,
+            target: None,
+        };
+        let mut harness = Harness::builder().with_size(vec2(1100.0, 300.0)).build_ui_state(|ui, state| toolbar(ui, state, 2.5), state);
+        harness.run();
+        harness.get_by_role_and_label(Role::Button, "Text color").click();
+        harness.run();
+        assert!(harness.query_by_label("ByBlock").is_none(), "no ByBlock button");
+        harness.get_by_role_and_label(Role::Button, "Object color").click();
+        harness.run();
+        assert_eq!(harness.state().fmt.fmt_at(0).color, None);
+        assert!(!harness.state().fmt.to_contents().contains(r"\C"), "{}", harness.state().fmt.to_contents());
+    }
 
     /// Clicking Diameter inserts U+2300 into both the formatted text and `to_contents()`, selects it, and leaves no unnamed widget.
     #[test]
@@ -712,6 +795,7 @@ mod tests {
     #[test]
     fn diameter_button_is_painted_and_named_under_bundled_fonts() {
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Panic);
         let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(120.0, 60.0))), ..Default::default() };
         let mut out = ctx.run_ui(raw, |ui| {
@@ -758,6 +842,7 @@ mod tests {
     #[test]
     fn editor_opens_only_for_mtext_text_entry_and_finishes_with_formatted_contents() {
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         let mut app = CadApp::new(Session::new(), Services::default());
         let frame = |app: &mut CadApp| {
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0))), ..Default::default() };
@@ -793,6 +878,7 @@ mod tests {
     #[test]
     fn textedit_on_the_next_mtext_does_not_keep_the_first_ones_text() {
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         let mut app = CadApp::new(Session::new(), Services::default());
         let frame = |app: &mut CadApp| {
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0))), ..Default::default() };
@@ -818,6 +904,7 @@ mod tests {
     #[test]
     fn textedit_opens_an_existing_mtext_with_its_contents() {
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         let mut app = CadApp::new(Session::new(), Services::default());
         let frame = |app: &mut CadApp| {
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0))), ..Default::default() };
@@ -853,6 +940,7 @@ mod tests {
     #[test]
     fn a_relative_height_in_a_multileaders_text_is_kept() {
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         let mut app = CadApp::new(Session::new(), Services::default());
         let frame = |app: &mut CadApp| {
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0))), ..Default::default() };
@@ -881,5 +969,42 @@ mod tests {
         let big = st.fmt.fmt_at(0).height.expect("the relative height is kept");
         assert!((big - 2.0 * height).abs() < 1e-9, "{big} for a {height} text");
         assert_eq!(st.fmt.fmt_at(5).height, None, "the rest keeps the text's height");
+    }
+
+    /// A Thai MTEXT, which the canvas draws from a Thai fallback font, opens in the editor in
+    /// letters, not boxes: the app's interface fonts take the face drawing text takes for a
+    /// character they lack. Both interface families do, so Thai typed at the command line or in a
+    /// layer name (proportional) and a FIND result (monospace) are letters too (#2949). Runs where
+    /// a Thai face is found (CI embeds craft-fonts' Noto Sans Thai).
+    #[test]
+    fn thai_text_opens_in_the_editor_without_boxes() {
+        let thai = "แบบขยายผนังห้องน้ำ ชั้นที่ ๒";
+        let letters: Vec<char> = thai.chars().filter(|c| !c.is_whitespace()).collect();
+        if letters.iter().any(|c| cadcraft_fonts::ttf::fallback_for(*c).is_none()) {
+            return;
+        }
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.run("mtext", serde_json::json!({ "at": [0, 20], "text": thai, "height": 2.5, "width": 40 })).unwrap();
+        app.start("textedit");
+        app.session.input(cadcraft_engine::Input::Point(cadcraft_geom::Vec2::new(1.0, 19.0))).unwrap();
+        // Real app frames: the fonts are the ones the app installs.
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0))), ..Default::default() };
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!(ctx.data_mut(|d| d.get_temp::<State>(state_id())).expect("editor open").fmt.text(), thai);
+        let mut missing = Vec::new();
+        ctx.fonts_mut(|f| {
+            for font in [FontId::proportional(MIN_PX), FontId::monospace(MIN_PX)] {
+                missing.extend(letters.iter().filter(|c| !f.has_glyph(&font, **c)).map(|c| format!("{:?} {c}", font.family)));
+            }
+        });
+        assert!(missing.is_empty(), "drawn as boxes: {missing:?}");
     }
 }

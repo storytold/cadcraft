@@ -37,6 +37,9 @@ fn harness(clipped: bool) -> Harness<'static, CadApp> {
             layer_colors: Vec::new(),
             clip,
             on: true,
+            ucs: None,
+            ucs_per_viewport: false,
+            extra: Vec::new(),
             twist: 0.0,
         }),
     )
@@ -48,7 +51,7 @@ fn harness(clipped: bool) -> Harness<'static, CadApp> {
     session.execute("mspace", &json!({})).unwrap();
     let mut app = CadApp::new(session, Services::default());
     app.canvas.zoom_pending = false;
-    let mut h = Harness::builder().with_size(vec2(1600.0, 1000.0)).build_ui_state(
+    let mut h = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
         |ui, app: &mut CadApp| {
             app.logic(ui.ctx());
             app.ui(ui);

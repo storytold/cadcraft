@@ -19,6 +19,8 @@ pub enum Preference {
     Greek,
     #[serde(rename = "uk")]
     Ukrainian,
+    #[serde(rename = "pl")]
+    Polish,
     #[serde(rename = "pt-BR")]
     BrazilianPortuguese,
     #[serde(rename = "de")]
@@ -27,12 +29,16 @@ pub enum Preference {
     Spanish,
     #[serde(rename = "cs")]
     Czech,
+    #[serde(rename = "sk")]
+    Slovak,
     #[serde(rename = "ru")]
     Russian,
     #[serde(rename = "fr")]
     French,
     #[serde(rename = "zh")]
     Chinese,
+    #[serde(rename = "zh-TW")]
+    TraditionalChinese,
     #[serde(rename = "it")]
     Italian,
     #[serde(rename = "ko")]
@@ -41,6 +47,8 @@ pub enum Preference {
     Swedish,
     #[serde(rename = "ar")]
     Arabic,
+    #[serde(rename = "he")]
+    Hebrew,
     #[serde(rename = "hu")]
     Hungarian,
     #[serde(rename = "tr")]
@@ -51,40 +59,62 @@ pub enum Preference {
     Bosnian,
     #[serde(rename = "vi")]
     Vietnamese,
+    #[serde(rename = "ta")]
+    Tamil,
+    #[serde(rename = "nl")]
+    Dutch,
+    #[serde(rename = "pt-PT")]
+    Portuguese,
+    #[serde(rename = "fi")]
+    Finnish,
+    #[serde(rename = "bn")]
+    Bangla,
 }
-
 impl Preference {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 29] = [
         Self::Auto,
         Self::English,
         Self::Greek,
         Self::Ukrainian,
+        Self::Polish,
         Self::BrazilianPortuguese,
         Self::German,
         Self::Spanish,
         Self::Czech,
+        Self::Slovak,
         Self::Russian,
         Self::French,
         Self::Chinese,
+        Self::TraditionalChinese,
         Self::Italian,
         Self::Korean,
         Self::Swedish,
         Self::Arabic,
+        Self::Hebrew,
         Self::Hungarian,
         Self::Turkish,
         Self::Georgian,
         Self::Bosnian,
         Self::Vietnamese,
+        Self::Tamil,
+        Self::Dutch,
+        Self::Portuguese,
+        Self::Finnish,
+        Self::Bangla,
     ];
 
     /// Every preference in the order the Interface Language dialog lists them: Auto, then English
     /// (the source language), then the rest by the language's own name with accents folded, so
     /// Čeština sits under C and Magyar under M. Names in other scripts follow the Latin ones in
-    /// code point order: Greek, Cyrillic, Arabic, then the CJK languages. The order follows the
-    /// registry's native name even where the dialog shows an English label instead (Korean
-    /// without a Hangul face), so the list does not reorder when a font appears.
+    /// code point order: Greek, Cyrillic, Hebrew, Arabic, Bangla, Tamil, Georgian, then the CJK languages.
+    /// The order follows the registry's native name even where the dialog shows an English label
+    /// instead (Korean without a Hangul face), so the list does not reorder when a font appears.
     pub fn for_picker() -> Vec<Self> {
-        let mut rest: Vec<Self> = Self::ALL.into_iter().filter(|p| !matches!(p, Self::Auto | Self::English)).collect();
+        let mut rest: Vec<Self> = Self::ALL
+            .into_iter()
+            // Hide Traditional Chinese until its catalog from craft-i18n is wired in.
+            .filter(|p| !matches!(p, Self::Auto | Self::English | Self::TraditionalChinese))
+            .collect();
         rest.sort_by_cached_key(|p| name_sort_key(p.native_name()));
         [Self::Auto, Self::English].into_iter().chain(rest).collect()
     }
@@ -109,23 +139,37 @@ impl Preference {
             Self::English => "en",
             Self::Greek => "el",
             Self::Ukrainian => "uk",
+            Self::Polish => "pl",
             Self::BrazilianPortuguese => "pt-BR",
             Self::German => "de",
             Self::Spanish => "es",
             Self::Czech => "cs",
+            Self::Slovak => "sk",
             Self::Russian => "ru",
             Self::French => "fr",
             Self::Chinese => "zh",
+            Self::TraditionalChinese => "zh-TW",
             Self::Italian => "it",
             Self::Korean => "ko",
             Self::Swedish => "sv",
             Self::Arabic => "ar",
+            Self::Hebrew => "he",
             Self::Hungarian => "hu",
             Self::Turkish => "tr",
             Self::Georgian => "ka",
             Self::Bosnian => "bs",
             Self::Vietnamese => "vi",
+            Self::Tamil => "ta",
+            Self::Dutch => "nl",
+            Self::Portuguese => "pt-PT",
+            Self::Finnish => "fi",
+            Self::Bangla => "bn",
         }
+    }
+
+    /// Picker label for Hebrew given whether a Hebrew UI font is available.
+    pub(crate) fn hebrew_picker_name(can_show: bool) -> &'static str {
+        if can_show { "עברית" } else { "Hebrew" }
     }
 
     pub fn name(self) -> &'static str {
@@ -134,13 +178,16 @@ impl Preference {
             Self::English => "English",
             Self::Greek => "Ελληνικά",
             Self::Ukrainian => "Українська",
+            Self::Polish => "Polski",
             Self::BrazilianPortuguese => "Português (Brasil)",
             Self::German => "Deutsch",
             Self::Spanish => "Español",
             Self::Czech => "Čeština",
+            Self::Slovak => "Slovenčina",
             Self::Russian => "Русский",
             Self::French => "Français",
             Self::Chinese => "简体中文",
+            Self::TraditionalChinese => "繁體中文",
             Self::Italian => "Italiano",
             Self::Korean => {
                 if crate::theme::shows_hangul(CURRENT.with(Cell::get)) {
@@ -151,6 +198,7 @@ impl Preference {
             }
             Self::Swedish => "Svenska",
             Self::Arabic => "العربية",
+            Self::Hebrew => Self::hebrew_picker_name(crate::theme::can_show("he")),
             Self::Hungarian => "Magyar",
             Self::Turkish => "Türkçe",
             // Georgian letters come from the craft-fonts Georgian face; a build without it shows
@@ -171,6 +219,26 @@ impl Preference {
                     "Vietnamese"
                 }
             }
+            // Its letters need a Tamil font, loaded only in the Tamil interface
+            // ([`crate::theme::shows_tamil`]); elsewhere the picker reads the English name.
+            Self::Tamil => {
+                if crate::theme::shows_tamil(CURRENT.with(Cell::get)) {
+                    "தமிழ்"
+                } else {
+                    "Tamil"
+                }
+            }
+            Self::Dutch => "Nederlands",
+            Self::Portuguese => "Português (Portugal)",
+            Self::Finnish => "Suomi",
+            // Its letters need a Bangla font, loaded only in the Bangla interface, as for Tamil.
+            Self::Bangla => {
+                if crate::theme::shows_bangla(CURRENT.with(Cell::get)) {
+                    "বাংলা"
+                } else {
+                    "Bangla"
+                }
+            }
         }
     }
 
@@ -188,23 +256,32 @@ impl Preference {
             Self::English => "en",
             Self::Greek => "el",
             Self::Ukrainian => "uk",
+            Self::Polish => "pl",
             Self::BrazilianPortuguese => "pt-BR",
             Self::German => "de",
             Self::Spanish => "es",
             Self::Czech => "cs",
+            Self::Slovak => "sk",
             Self::Russian => "ru",
             Self::French => "fr",
             Self::Chinese => "zh",
+            Self::TraditionalChinese => "zh-TW",
             Self::Italian => "it",
             Self::Korean => "ko",
             Self::Swedish => "sv",
             Self::Arabic => "ar",
+            Self::Hebrew => "he",
             Self::Hungarian => "hu",
             Self::Turkish => "tr",
             Self::Georgian => "ka",
             Self::Bosnian => "bs",
             Self::Vietnamese => "vi",
-            Self::Auto => locales.iter().find_map(|s| locale_language(s)).unwrap_or("en"),
+            Self::Tamil => "ta",
+            Self::Dutch => "nl",
+            Self::Portuguese => "pt-PT",
+            Self::Auto => locales.iter().find_map(|s| resolve_locale(s, language_is_available)).unwrap_or("en"),
+            Self::Finnish => "fi",
+            Self::Bangla => "bn",
         }
     }
 }
@@ -220,8 +297,9 @@ pub struct Language {
     catalog: OnceLock<Catalog<'static>>,
 }
 
-pub static LANGUAGES: [Language; 19] = [
+pub static LANGUAGES: [Language; 28] = [
     Language { code: "en", name: "English", source: "", plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
+    Language { code: "pl", name: "Polski", source: include_str!("i18n/pl.tsv"), plural: plural_pl, plural_forms: 3, catalog: OnceLock::new() },
     // Greek: one for exactly 1; other for zero and all other integer counts.
     Language {
         code: "el", name: "Ελληνικά", source: include_str!("i18n/el.tsv"), plural: plural_en, plural_forms: 2, catalog: OnceLock::new()
@@ -242,6 +320,7 @@ pub static LANGUAGES: [Language; 19] = [
     // Spanish integer plurals follow the English rule too.
     Language { code: "es", name: "Español", source: include_str!("i18n/es.tsv"), plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
     Language { code: "cs", name: "Čeština", source: include_str!("i18n/cs.tsv"), plural: plural_cs, plural_forms: 3, catalog: OnceLock::new() },
+    Language { code: "sk", name: "Slovenčina", source: include_str!("i18n/sk.tsv"), plural: plural_cs, plural_forms: 3, catalog: OnceLock::new() },
     // Russian integer plurals follow the Ukrainian rule: one (1, 21), few (2–4), many.
     Language {
         code: "ru", name: "Русский", source: include_str!("i18n/ru.tsv"), plural: plural_uk, plural_forms: 3, catalog: OnceLock::new()
@@ -251,6 +330,7 @@ pub static LANGUAGES: [Language; 19] = [
     // Chinese has no grammatical plural: both `@plural` forms read the same. Its glyphs come from
     // an installed CJK font (`theme::cjk_font`); without one the interface stays English.
     Language { code: "zh", name: "简体中文", source: include_str!("i18n/zh.tsv"), plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
+    Language { code: "zh-TW", name: "繁體中文", source: "", plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
     // Italian integer plurals (CLDR `it`) follow the English rule: one (1), other.
     Language { code: "it", name: "Italiano", source: include_str!("i18n/it.tsv"), plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
     // Korean has one integer plural form and needs a Hangul-capable interface font.
@@ -263,6 +343,10 @@ pub static LANGUAGES: [Language; 19] = [
     Language {
         code: "ar", name: "العربية", source: include_str!("i18n/ar.tsv"), plural: plural_arabic, plural_forms: 6, catalog: OnceLock::new()
     },
+    // עברית (Hebrew) is right-to-left; an installed Hebrew font (`theme::hebrew_font`) or
+    // embedded `Hebr` face covers its glyphs, and the shell keeps egui's left-to-right run order.
+    // Three integer plural forms: one (1), two (2), other (0, 3+).
+    Language { code: "he", name: "עברית", source: include_str!("i18n/he.tsv"), plural: plural_he, plural_forms: 3, catalog: OnceLock::new() },
     // Hungarian uses the singular after a numeral, so one form covers every count (the Korean rule).
     Language { code: "hu", name: "Magyar", source: include_str!("i18n/hu.tsv"), plural: plural_ko, plural_forms: 1, catalog: OnceLock::new() },
     // Turkish keeps a noun singular after a number ("3 commit"), so like Korean it has one form.
@@ -279,13 +363,113 @@ pub static LANGUAGES: [Language; 19] = [
     Language {
         code: "vi", name: "Tiếng Việt", source: include_str!("i18n/vi.tsv"), plural: plural_ko, plural_forms: 1, catalog: OnceLock::new()
     },
+    // தமிழ் (Tamil) plurals follow the English rule: one (1), other. Its letters come from an
+    // installed Tamil font or the craft-fonts `Taml` face (`theme::can_show`).
+    Language {
+        code: "ta", name: "தமிழ்", source: include_str!("i18n/ta.tsv"), plural: plural_en, plural_forms: 2, catalog: OnceLock::new()
+    },
+    // বাংলা (Bangla) keeps a noun unchanged after a counted number ("৩টি কমিট"), so like Korean it
+    // has one form. Its letters come from an installed Bangla font or the craft-fonts `Beng` face
+    // (`theme::can_show`).
+    Language {
+        code: "bn", name: "বাংলা", source: include_str!("i18n/bn.tsv"), plural: plural_ko, plural_forms: 1, catalog: OnceLock::new()
+    },
+    // Dutch integer plurals follow the English rule: one (1), other.
+    // Catalog lives in storytold/craft-i18n (`locales/nl/cadcraft.tsv`); falls back to English until cutover.
+    Language { code: "nl", name: "Nederlands", source: "", plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
+    // European Portuguese integer plurals (CLDR `pt-PT`): one (1), other.
+    // Catalog lives in storytold/craft-i18n (`locales/pt-pt/cadcraft.tsv`); falls back to English until cutover.
+    Language { code: "pt-PT", name: "Português (Portugal)", source: "", plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
+    // Finnish plurals follow the English rule: one (1), other (partitive singular after the number).
+    Language { code: "fi", name: "Suomi", source: include_str!("i18n/fi.tsv"), plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
 ];
 
-/// BCP 47 and POSIX locale tags, including `uk-UA`, `uk_UA.UTF-8` and `pt_BR.UTF-8`.
-/// A catalog is chosen by the tag's primary language, so any `pt-*` tag selects `pt-BR`.
+/// BCP 47 and POSIX locale tags, including `uk-UA`, `uk_UA.UTF-8`, `pt_BR.UTF-8`, `pt-PT`
+/// and `pt-Latn-PT`. An exact `<language>-<region>` catalog (e.g. `pt-PT`) wins over the
+/// primary-language fallback (`pt-BR`). Region matching is restricted to the language portion
+/// before any BCP 47 extension or private-use singleton (`x`, `u`, `t`, …) per RFC 5646 §2.1.
 pub fn locale_language(tag: &str) -> Option<&'static str> {
-    let primary = tag.trim().split(['-', '_', '.', '@']).next()?;
-    LANGUAGES.iter().find(|l| l.code.split('-').next().is_some_and(|p| p.eq_ignore_ascii_case(primary))).map(|l| l.code)
+    resolve_locale(tag, |_| true)
+}
+
+/// Whether `Auto` may select `language`: English itself, or a registered language whose catalog
+/// is loaded in this build. Locales registered ahead of `craft-i18n` cutover (`source: ""`) stay
+/// selectable explicitly while `Auto` keeps existing translated fallbacks (e.g. `nl-NL, de-DE` →
+/// `de`, `pt-PT` → `pt-BR`).
+fn language_is_available(language: &Language) -> bool {
+    language.code == "en" || !language.source.is_empty()
+}
+
+fn resolve_locale(tag: &str, eligible: impl Fn(&Language) -> bool) -> Option<&'static str> {
+    let base = tag.trim().split(['.', '@']).next()?;
+    let mut parts = base.split(['-', '_']);
+    let primary = parts.next()?;
+    // Legacy tag for Hebrew.
+    let primary = if primary.eq_ignore_ascii_case("iw") { "he" } else { primary };
+    if primary.eq_ignore_ascii_case("zh") {
+        let mut script = None;
+        let mut region = None;
+        for subtag in parts {
+            if subtag.len() == 1 {
+                break;
+            }
+            if subtag.len() == 4 && subtag.bytes().all(|b| b.is_ascii_alphabetic()) {
+                script = Some(subtag);
+            } else if (subtag.len() == 2 && subtag.bytes().all(|b| b.is_ascii_alphabetic()))
+                || (subtag.len() == 3 && subtag.bytes().all(|b| b.is_ascii_digit()))
+            {
+                region = Some(subtag);
+                break;
+            }
+        }
+        let target = if script.is_some_and(|s| s.eq_ignore_ascii_case("hans")) {
+            "zh"
+        } else if script.is_some_and(|s| s.eq_ignore_ascii_case("hant"))
+            || region.is_some_and(|r| r.eq_ignore_ascii_case("tw") || r.eq_ignore_ascii_case("hk") || r.eq_ignore_ascii_case("mo"))
+        {
+            "zh-TW"
+        } else {
+            "zh"
+        };
+        if let Some(exact) = LANGUAGES.iter().filter(|l| eligible(l)).find(|l| l.code == target) {
+            return Some(exact.code);
+        }
+        return LANGUAGES.iter().filter(|l| eligible(l)).find(|l| l.code == "zh").map(|l| l.code);
+    }
+    if let Some(reg) = bcp47_region(parts)
+        && let Some(exact) = LANGUAGES
+            .iter()
+            .filter(|l| eligible(l))
+            .find(|l| l.code.split_once('-').is_some_and(|(p, r)| p.eq_ignore_ascii_case(primary) && r.eq_ignore_ascii_case(reg)))
+    {
+        return Some(exact.code);
+    }
+    LANGUAGES.iter().filter(|l| eligible(l)).find(|l| l.code.split('-').next().is_some_and(|p| p.eq_ignore_ascii_case(primary))).map(|l| l.code)
+}
+
+/// Extract the BCP 47 region subtag (2 ASCII letters or 3 ASCII digits) from subtags following the
+/// primary language, skipping optional extlang (3 ASCII letters, up to 3) and script (4 ASCII
+/// letters) subtags, and stopping before variants or extension/private-use singletons (`len == 1`).
+fn bcp47_region<'a>(subtags: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let mut extlangs = 0usize;
+    let mut saw_script = false;
+    for subtag in subtags {
+        if subtag.len() == 1 {
+            return None;
+        }
+        if !saw_script && extlangs < 3 && subtag.len() == 3 && subtag.bytes().all(|b| b.is_ascii_alphabetic()) {
+            extlangs += 1;
+            continue;
+        }
+        if !saw_script && subtag.len() == 4 && subtag.bytes().all(|b| b.is_ascii_alphabetic()) {
+            saw_script = true;
+            continue;
+        }
+        let is_region = (subtag.len() == 2 && subtag.bytes().all(|b| b.is_ascii_alphabetic()))
+            || (subtag.len() == 3 && subtag.bytes().all(|b| b.is_ascii_digit()));
+        return is_region.then_some(subtag);
+    }
+    None
 }
 
 thread_local! {
@@ -327,8 +511,24 @@ fn parse(source: &str) -> (Catalog<'_>, Vec<String>) {
     (entries, errors)
 }
 
+fn merge_ordinary_zh<'a>(catalog: &mut Catalog<'a>, supplemental: &'a str) {
+    for ((context, key), value) in parse(supplemental).0 {
+        if context.is_empty() {
+            catalog.entry((context, key)).or_insert(value);
+        }
+    }
+}
+
 fn catalog(language: &str) -> Option<&'static Catalog<'static>> {
-    LANGUAGES.iter().find(|l| l.code == language && !l.source.is_empty()).map(|l| l.catalog.get_or_init(|| parse(l.source).0))
+    LANGUAGES.iter().find(|l| l.code == language && !l.source.is_empty()).map(|l| {
+        l.catalog.get_or_init(|| {
+            let mut entries = parse(l.source).0;
+            if l.code == "zh" {
+                merge_ordinary_zh(&mut entries, include_str!("i18n/zh_shared.tsv"));
+            }
+            entries
+        })
+    })
 }
 
 pub fn tr<'a>(language: &str, source: &'a str) -> &'a str {
@@ -375,6 +575,17 @@ pub fn format(source: &str, values: &[(&str, String)]) -> String {
     result
 }
 
+/// Polish plurals: one (1), few (2–4, 22–24), many (0, 5–21, 25–31).
+pub fn plural_pl(n: u64) -> usize {
+    if n == 1 {
+        0
+    } else if (2..=4).contains(&(n % 10)) && !(12..=14).contains(&(n % 100)) {
+        1
+    } else {
+        2
+    }
+}
+
 /// Ukrainian integer plurals: one (1, 21), few (2–4, 22–24), many (0, 5–20, 25…).
 pub fn plural_uk(n: u64) -> usize {
     match (n % 10, n % 100) {
@@ -412,11 +623,20 @@ fn plural_en(n: u64) -> usize {
     usize::from(n != 1)
 }
 
-/// Czech integer plurals: one (1), few (2–4), other (0 and 5 or more).
+/// Czech and Slovak integer plurals: one (1), few (2–4), other (0 and 5 or more).
 pub fn plural_cs(n: u64) -> usize {
     match n {
         1 => 0,
         2..=4 => 1,
+        _ => 2,
+    }
+}
+
+/// Hebrew integer plurals: one (1), two (2), other (0 and 3 or more).
+pub fn plural_he(n: u64) -> usize {
+    match n {
+        1 => 0,
+        2 => 1,
         _ => 2,
     }
 }
@@ -475,7 +695,7 @@ mod picker_order_tests {
     fn picker_lists_auto_and_english_first_then_names_alphabetically() {
         let order = Preference::for_picker();
         assert_eq!(&order[..2], &[Preference::Auto, Preference::English]);
-        assert_eq!(order.len(), Preference::ALL.len());
+        assert_eq!(order.len(), Preference::ALL.len() - 1);
         let keys: Vec<String> = order[2..].iter().map(|p| name_sort_key(p.native_name())).collect();
         assert!(keys.windows(2).all(|w| w[0] <= w[1]), "{keys:?}");
         let pos = |p: Preference| order.iter().position(|q| *q == p).unwrap_or(usize::MAX);
@@ -485,6 +705,8 @@ mod picker_order_tests {
         assert!(pos(Preference::Bosnian) < pos(Preference::Czech), "Bosanski sorts under B");
         assert!(pos(Preference::Swedish) < pos(Preference::Vietnamese), "Tiếng Việt sorts under T");
         assert!(pos(Preference::Vietnamese) < pos(Preference::Turkish), "Tiếng comes before Türkçe");
+        assert!(pos(Preference::Arabic) < pos(Preference::Tamil) && pos(Preference::Tamil) < pos(Preference::Georgian), "தமிழ் sorts by code point");
+        assert!(pos(Preference::Arabic) < pos(Preference::Bangla) && pos(Preference::Bangla) < pos(Preference::Tamil), "বাংলা sorts by code point");
         assert_eq!(name_sort_key("Türkçe"), "turkce");
     }
 }

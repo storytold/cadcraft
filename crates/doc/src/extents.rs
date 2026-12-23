@@ -1,13 +1,19 @@
 //! Approximate entity bounds (used for extents, zoom and selection pre-filtering).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use cadcraft_geom::{Arc, Bounds2, EPS, Polyline, Vec2, bulge_to_arc};
 
-use crate::{Drawing, Entity, EntityKind, LwPolyline, Prim};
+use crate::{Drawing, Entity, EntityKind, LwPolyline, Prim, TagKey};
 
 /// Nested block references deeper than this are ignored (cyclic or hostile files).
 pub const MAX_BLOCK_DEPTH: usize = 16;
+
+/// The stroke font table's smallest and largest glyph advances, in stroke units (cap
+/// height 6): the bounds a line of stroke glyphs can be measured between. Pinned
+/// against the table by `stroke_bounds` in cadcraft-fonts' tests.
+pub const STROKE_ADV_MIN: f64 = 1.4;
+pub const STROKE_ADV_MAX: f64 = 6.0;
 
 /// Positions in `tags` of the groups outside application-defined `102 {` .. `102 }` groups, whose
 /// codes are the application's own and not the entity's.
@@ -53,6 +59,140 @@ pub fn ole_frame(tags: &[crate::RawTag]) -> Option<[Vec2; 5]> {
     let [(_, x1), (_, y1), (_, x2), (_, y2)] = ole_corner_groups(tags)?;
     let (a, b) = (Vec2::new(x1, y1), Vec2::new(x2, y2));
     Some([a, Vec2::new(b.x, a.y), b, Vec2::new(a.x, b.y), a])
+}
+
+/// The groups 310 that hold an OLE object's data: those after the `AcDbOle2Frame` marker when the entity has one (a DXF
+/// file also keeps the 310 groups of the entity's own section, which are not the object), else all outside
+/// application groups.
+fn data_groups(tags: &[crate::RawTag]) -> impl Iterator<Item = &crate::RawTag> {
+    // The marker counts where the entity has it, not inside an application group (`102 {` .. `102 }`).
+    let from = outside_app(tags).find(|&i| tags.get(i).is_some_and(|t| t.code == 100 && t.value.trim() == "AcDbOle2Frame")).map_or(0, |p| p + 1);
+    outside_app(tags).filter(move |&i| i >= from).filter_map(|i| tags.get(i)).filter(|t| t.code == 310)
+}
+
+/// The value of a hexadecimal digit.
+fn hex_digit(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// The OLE data of an OLE2FRAME: its 310 groups' hex, as bytes. Empty when there is none or a group is not
+/// valid hex; at most `limit` bytes are read.
+pub fn ole_data(tags: &[crate::RawTag], limit: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    for t in data_groups(tags) {
+        let s = t.value.trim();
+        if s.len() % 2 != 0 || !s.is_ascii() || out.len() + s.len() / 2 > limit {
+            return Vec::new();
+        }
+        for pair in s.as_bytes().as_chunks::<2>().0 {
+            let (Some(hi), Some(lo)) = (hex_digit(pair[0]), hex_digit(pair[1])) else { return Vec::new() };
+            out.push(hi << 4 | lo);
+        }
+    }
+    out
+}
+
+/// Whether the drawing holds a picture for the OLE object `u`, which is then drawn in place of its proxy graphics
+/// (extents, snap and TRIM take the frame only). A drawing with no OLE picture hashes nothing.
+pub fn has_ole_picture(d: &Drawing, u: &crate::Unknown) -> bool {
+    d.rasters.has_ole() && ole_key(&u.tags).is_some_and(|k| d.rasters.get_ole(k).is_some())
+}
+
+/// The key under which the picture of an OLE2FRAME is kept in [`crate::Drawing::rasters`]: a hash of its object data
+/// after the frame corners, so a copy of the frame (another handle) and a moved or resized one (other corners) find
+/// the same picture. The corners are left out only where the data has the layout that holds them (a 2-byte marker and
+/// twelve doubles); data that starts with a compound file has no corners, and all of it counts. `None` for an object
+/// whose data is damaged (a group that is not hex): it has no picture to share with an intact one.
+pub fn ole_key(tags: &[crate::RawTag]) -> Option<crate::OleKey> {
+    // Of the decoded bytes (the same data written in capitals or in small letters is one object), in one pass that keeps
+    // no copy of the data: a drawing with a large picture asks for this key often.
+    let mut key = KeyBytes::default();
+    for t in data_groups(tags) {
+        let s = t.value.trim().as_bytes();
+        if s.len() % 2 != 0 {
+            return None;
+        }
+        for pair in s.as_chunks::<2>().0 {
+            key.push(hex_digit(pair[0])? << 4 | hex_digit(pair[1])?);
+        }
+    }
+    key.finish()
+}
+
+/// The bytes of an OLE object's data on their way into its key: the first ones are held until it is known where the
+/// corners end, then every byte after them is hashed.
+#[derive(Default)]
+struct KeyBytes {
+    head: Vec<u8>,
+    /// How many bytes of the data come before what is hashed; known once the head is full.
+    skip: Option<usize>,
+    hasher: std::hash::DefaultHasher,
+    /// Bytes waiting to be hashed: the hasher takes them a block at a time.
+    pending: Vec<u8>,
+    length: usize,
+    total: usize,
+}
+
+impl KeyBytes {
+    /// The corners, and room after them for the compound file header's sector size.
+    const HEAD: usize = OLE_HEADER + OLE_CORNERS * 8 + 32;
+
+    fn push(&mut self, b: u8) {
+        self.total += 1;
+        if self.skip.is_none() {
+            self.head.push(b);
+            if self.head.len() == Self::HEAD {
+                self.decide();
+            }
+        } else {
+            self.emit(b);
+        }
+    }
+
+    fn emit(&mut self, b: u8) {
+        use std::hash::Hasher;
+        self.pending.push(b);
+        self.length += 1;
+        if self.pending.len() == 4096 {
+            self.hasher.write(&self.pending);
+            self.pending.clear();
+        }
+    }
+
+    /// The reader finds the compound file wherever its signature is in the first bytes. One that starts inside what
+    /// would be the corners has none, and every byte of the data counts. A signature counts only where the header after
+    /// it reads as one (the sector size, 512 or 4096, at byte 30), as the reader requires: corner doubles that merely
+    /// spell the signature do not move the corners out of the key.
+    fn decide(&mut self) {
+        let header = OLE_HEADER + OLE_CORNERS * 8;
+        let head = std::mem::take(&mut self.head);
+        let starts_with_file = (0..header.min(head.len())).any(|i| {
+            head.get(i..i + 8) == Some(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1][..])
+                && matches!(head.get(i + 30..i + 32), Some([0x09 | 0x0C, 0]))
+        });
+        let skip = if starts_with_file { 0 } else { header };
+        self.skip = Some(skip);
+        for b in head.into_iter().skip(skip) {
+            self.emit(b);
+        }
+    }
+
+    fn finish(mut self) -> Option<crate::OleKey> {
+        use std::hash::Hasher;
+        if self.total == 0 {
+            return None;
+        }
+        if self.skip.is_none() {
+            self.decide();
+        }
+        self.hasher.write(&self.pending);
+        Some(crate::OleKey { hash: self.hasher.finish(), length: self.length })
+    }
 }
 
 /// The bytes of the OLE data before its corners: a 2-byte marker.
@@ -242,27 +382,219 @@ pub fn ole_frame_accepts(m: &cadcraft_geom::Mat3) -> bool {
     m.b.abs() < t && m.c.abs() < t && m.a > 0.0 && (m.a - m.d).abs() <= t
 }
 
-/// Bounds of a single-line TEXT / ATTDEF / ATTRIB of `len` characters, following its justification
-/// the same way the renderer places it (the stroke font is about 0.88 of the height per character).
-fn text_box(t: &crate::Text, len: usize) -> Bounds2 {
+/// What a single-line text value draws, as the fonts read it.
+#[derive(Clone, Copy, Default)]
+struct Drawn {
+    /// How many characters take room.
+    chars: usize,
+    /// Whether any of them is underlined, and whether any is overlined.
+    underlined: bool,
+    overlined: bool,
+    /// How far past its advance the last drawn character's ink runs, in stroke units
+    /// (0 for every glyph but '\\', which runs 0.2 past).
+    last_over: f64,
+}
+
+/// What a single-line text value draws, as the fonts read it: a `%%` code is the one character
+/// it stands for (`%%d`, `%%p`, `%%c`, `%%%`, `%%nnn`) or none (`%%u` and `%%o`, which turn the
+/// underline and the overline on and off for the characters after them), `\U+XXXX` is one
+/// character, and invisible formatting characters (joiners, directional marks) take no room.
+fn drawn_text(value: &str) -> Drawn {
+    let invisible = |c: char| matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}' | '\u{061C}');
+    let chars: Vec<char> = value.chars().collect();
+    let (mut i, mut drawn) = (0usize, 0usize);
+    // The toggles as they stand, and what the characters drawn so far have had.
+    let (mut under, mut over) = (false, false);
+    let mut last_over = 0.0f64;
+    let mut note = |ch: char| {
+        // Ink past the advance, per glyph; pinned against the stroke table by
+        // `only_the_documented_glyphs_ink_past_their_advance` in cadcraft-fonts.
+        last_over = match ch {
+            '\\' => 0.2,
+            _ => 0.0,
+        };
+    };
+    let mut out = Drawn::default();
+    while let Some(&c) = chars.get(i) {
+        let before = drawn;
+        let escaped = (c == '\\' && matches!(chars.get(i + 1), Some('U' | 'u')) && chars.get(i + 2) == Some(&'+'))
+            .then(|| chars.get(i + 3..i + 7))
+            .flatten()
+            .filter(|hex| hex.iter().all(char::is_ascii_hexdigit))
+            .and_then(|hex| u32::from_str_radix(&hex.iter().collect::<String>(), 16).ok())
+            .and_then(char::from_u32);
+        if let Some(u) = escaped {
+            if !invisible(u) {
+                note(u);
+            }
+            drawn += usize::from(!invisible(u));
+            i += 7;
+        } else if c == '%' && chars.get(i + 1) == Some(&'%') {
+            match chars.get(i + 2).map_or(' ', char::to_ascii_lowercase) {
+                'u' => (under, i) = (!under, i + 3),
+                'o' => (over, i) = (!over, i + 3),
+                'd' | 'p' | 'c' | '%' => {
+                    note('\0');
+                    (drawn, i) = (drawn + 1, i + 3)
+                }
+                digit if digit.is_ascii_digit() => {
+                    let digits = chars.iter().skip(i + 2).take(3).take_while(|d| d.is_ascii_digit()).count();
+                    // Decimal, as the fonts read the code (`%%086` is `V` there too).
+                    let ch = chars[i + 2..i + 2 + digits].iter().collect::<String>().parse::<u32>().ok().and_then(char::from_u32).unwrap_or('\0');
+                    note(ch);
+                    (drawn, i) = (drawn + 1, i + 2 + digits);
+                }
+                // Not a code: the percent sign is drawn, and the next one is read again.
+                _ => {
+                    note(c);
+                    (drawn, i) = (drawn + 1, i + 1)
+                }
+            }
+        } else {
+            if !invisible(c) {
+                note(c);
+            }
+            drawn += usize::from(!invisible(c));
+            i += 1;
+        }
+        if drawn > before {
+            (out.underlined, out.overlined) = (out.underlined || under, out.overlined || over);
+        }
+    }
+    Drawn { chars: drawn, last_over, ..out }
+}
+
+/// Bounds of a single-line TEXT / ATTDEF / ATTRIB that draws `drawn`, following its
+/// justification the same way the renderer places it (the stroke font is about 0.88 of the height
+/// per character), its underline and overline included, at the height it is drawn at
+/// ([`Drawing::text_height`]). Empty when nothing is drawn.
+fn text_box(d: &Drawing, t: &crate::Text, drawn: Drawn) -> Bounds2 {
     use crate::{HAlign, VAlign};
-    let w = t.height * 0.9 * t.width_factor.abs().max(0.01) * len.max(1) as f64;
+    let sized;
+    let t = match d.text_height(t) {
+        h if h == t.height => t,
+        h => {
+            sized = crate::Text { height: h, ..t.clone() };
+            &sized
+        }
+    };
+    let len = drawn.chars;
+    if len == 0 {
+        return Bounds2::EMPTY;
+    }
+    let natural = t.height * 0.9 * t.width_factor.abs().max(0.01) * len as f64;
     // Justified text (TL, ML and BL too) hangs from its alignment point (DXF group 11).
     let origin = t.justify_point();
+    // Aligned and Fit text span their two points (groups 10 and 11) whatever rotation is stored:
+    // the line runs from the first to the second, Fit at its own height with its width stretched,
+    // Aligned at the height that keeps its proportions. With no second point, or one on the
+    // first, they are placed like left-justified text, as the renderer places them.
+    let second = t.align_pt.map(|p| p.xy()).filter(|_| matches!(t.halign, HAlign::Aligned | HAlign::Fit));
+    let span = second.map(|p| origin.dist(p)).filter(|d| d.is_finite() && *d > 1e-12);
+    // The fonts shape with the width factor as it is, not floored like the fallback width above,
+    // with 1 when it is unusable, and with a height of 1 when the height is.
+    let usable = t.width_factor.is_finite() && t.width_factor.abs() > 1e-6;
+    let wf = if usable { t.width_factor.abs() } else { 1.0 };
+    let height = if t.height.is_finite() && t.height > 0.0 { t.height } else { 1.0 };
+    let shaped = height * 0.9 * wf * len as f64;
+    // Fit text is stretched by scaling its width factor by span / shaped width and shaping again.
+    // When the scaled factor is one the fonts cannot use (the stored one is, or the span is a tiny
+    // part of the text's width), the text is not stretched: it is drawn at a factor of 1.
+    // The shaped width here is an estimate, and the fonts decide by their own: it is taken to be
+    // within this factor of the estimate. Where the fonts decide by a cutoff, the box is the larger
+    // of the two outcomes unless the estimate is clear of the cutoff by this factor.
+    const MARGIN: f64 = 4.0;
+    let fits = |d: f64| {
+        let fitted = wf * d / shaped;
+        usable && fitted.is_finite() && fitted > 1e-6 * MARGIN
+    };
+    let unstretched = height * 0.9 * len as f64;
+    // The fonts leave a line of next to no width as it is, neither stretched nor scaled: the same
+    // cutoff as theirs, with no margin, since a box scaled for text that is left alone is
+    // enormous.
+    let no_width = shaped <= 1e-12;
+    // The line's advance in stroke units (cap height 6, 1.6 between characters): between
+    // the stroke table's smallest and largest advances a character ([`STROKE_ADV_MIN`],
+    // [`STROKE_ADV_MAX`], pinned against the table in cadcraft-fonts).
+    let len_u = drawn.chars as f64;
+    let adv_hi = STROKE_ADV_MAX * len_u + 1.6 * (len_u - 1.0).max(0.0);
+    let adv_lo = STROKE_ADV_MIN * len_u + 1.6 * (len_u - 1.0).max(0.0);
+    // Aligned text is scaled by span / shaped width, so the narrower the line, the taller it is
+    // drawn. The least and most width the stroke font gives this line (the table's extreme
+    // advances): the heights from those hold whatever the line is made of, also shrunk into a
+    // span shorter than its width.
+    let narrowest = height * wf * adv_lo / 6.0;
+    let widest = height * wf * adv_hi / 6.0;
+    // Justification places by the advance; the box must reach the ink, which can run past
+    // it (a backslash's stroke ends 0.2 past its advance), so the placement width and the
+    // box's right edge are kept apart.
+    let ink_hi = adv_hi + drawn.last_over;
+    // past the span: the last glyph's ink over its advance, at the span's scale (the least
+    // advance gives the largest scale).
+    let past_span = |d: f64| d * (1.0 + drawn.last_over / adv_lo.max(1e-12));
+    // Width (placement), the ink's right edge from the line's start, the most and least
+    // height the line is drawn at, and its direction.
+    let (w, right, h, low, rotation) = match (span, second) {
+        (Some(_), Some(p)) if no_width => (shaped, shaped.max(height * wf * ink_hi / 6.0), height, height, origin.angle_to(p)),
+        // Unstretched is the larger outcome: a span this near the cutoff is far shorter than the text.
+        (Some(d), Some(p)) if t.halign == HAlign::Fit && !fits(d) => {
+            (unstretched, unstretched.max(height * ink_hi / 6.0), height, height, origin.angle_to(p))
+        }
+        (Some(d), Some(p)) if t.halign == HAlign::Fit => (d, past_span(d), height, height, origin.angle_to(p)),
+        (Some(d), Some(p)) => (d, past_span(d), height * d / narrowest, height * d / widest, origin.angle_to(p)),
+        // Unspanned: placement by the larger of the 0.9-per-character estimate and the
+        // advance bound; the box reaches the ink's right edge. The renderer justifies by
+        // the actual advance, which the placement estimate can overshoot, so the ink's
+        // right edge sits further past the alignment point by that overshoot.
+        _ => {
+            let hi = height * wf * adv_hi / 6.0;
+            let place = natural.max(hi);
+            let ink = height * wf * ink_hi / 6.0;
+            // Past the alignment point the ink can reach its last glyph's overhang past
+            // its advance; the placement overshoot over the advance bound is added back
+            // so the box ends there, not at the alignment point.
+            let right = match t.halign {
+                HAlign::Left | HAlign::Aligned | HAlign::Fit => place.max(ink),
+                HAlign::Center | HAlign::Middle => place.max(ink + (place - hi) / 2.0),
+                HAlign::Right => place.max(ink + (place - hi)),
+            };
+            (place, right, t.height, t.height, t.rotation)
+        }
+    };
     let dx = match t.halign {
         HAlign::Left | HAlign::Aligned | HAlign::Fit => 0.0,
         HAlign::Center | HAlign::Middle => -w / 2.0,
         HAlign::Right => -w,
     };
-    let dy = match (t.halign, t.valign) {
-        (HAlign::Middle, _) => -t.height / 2.0,
+    // Where the baseline of a line drawn `drawn_h` high lies. Bottom justification lifts the line
+    // by a third of the height it is drawn at.
+    let baseline = |drawn_h: f64| match (t.halign, t.valign) {
+        (HAlign::Middle, _) | (_, VAlign::Middle) => -drawn_h / 2.0,
         (_, VAlign::Baseline) => 0.0,
-        (_, VAlign::Bottom) => t.height / 3.0,
-        (_, VAlign::Middle) => -t.height / 2.0,
-        (_, VAlign::Top) => -t.height,
+        (_, VAlign::Bottom) => drawn_h / 3.0,
+        (_, VAlign::Top) => -drawn_h,
     };
-    let local = [Vec2::new(dx, dy), Vec2::new(dx + w, dy), Vec2::new(dx + w, dy + t.height), Vec2::new(dx, dy + t.height)];
-    Bounds2::from_points(local.map(|p| origin + p.rotate(t.rotation)))
+    // The fonts draw an underline a fifth of the drawn height below the baseline and an overline
+    // a fifth of it above the line's top.
+    let below = if drawn.underlined { 0.2 } else { 0.0 };
+    let above = if drawn.overlined { 1.2 } else { 1.0 };
+    // The box from its bottom to its top: it starts where the lowest of the shortest and the
+    // tallest possible line would and ends where the highest of the two would.
+    let [(b0, t0), (b1, t1)] = [low, h].map(|drawn_h| (baseline(drawn_h) - below * drawn_h, baseline(drawn_h) + above * drawn_h));
+    let (y0, y1) = (b0.min(b1), t0.max(t1));
+    let local = [Vec2::new(dx, y0), Vec2::new(dx + right, y0), Vec2::new(dx + right, y1), Vec2::new(dx, y1)];
+    // Backwards and upside-down text is mirrored about the point it is placed by.
+    let (mx, my) = (if t.backwards { -1.0 } else { 1.0 }, if t.upside_down { -1.0 } else { 1.0 });
+    Bounds2::from_points(local.map(|p| origin + Vec2::new(p.x * mx, p.y * my).rotate(rotation)))
+}
+
+/// Whether `e` is a point on the layer Defpoints (the name in any case), as the block of a
+/// dimension holds the dimension's definition points. The reference app selects a dimension and a
+/// block reference by such a point of its block whatever a viewport freezes, the layer Defpoints
+/// too, where a line on that layer follows the viewport. So a selection through a viewport counts
+/// such a part of a block ([`ViewportBounds`]); the viewport itself does not draw it.
+pub fn point_on_defpoints(e: &Entity) -> bool {
+    matches!(e.kind, EntityKind::Point(_)) && e.common.layer.eq_ignore_ascii_case("Defpoints")
 }
 
 /// Whether an entity inside a block definition shows: its own invisible flag and its layer count,
@@ -270,25 +602,124 @@ fn text_box(t: &crate::Text, len: usize) -> Bounds2 {
 /// entities a visibility state hides are invisible this way, and they sit far from the block's
 /// geometry in real drawings. Layer "0" takes the insert's layer, which the caller has checked.
 /// `off_counts`: a layer turned off counts too, as in the drawing's extents ([`extent_bounds`]).
-fn in_block_visible(d: &Drawing, e: &Entity, off_counts: bool) -> bool {
-    // Attribute definitions are not drawn in an insert (its attribs are, see below).
-    !matches!(e.kind, EntityKind::AttDef(_)) && e.common.visible && layer_counts(d, &e.common.layer, off_counts)
+/// `frozen`: the layers frozen in the layout viewport measured through ([`ViewportBounds`]); a
+/// point on the layer Defpoints counts whatever that viewport freezes ([`point_on_defpoints`]).
+fn in_block_visible(d: &Drawing, e: &Entity, off_counts: bool, frozen: &[String]) -> bool {
+    let frozen: &[String] = if point_on_defpoints(e) { &[] } else { frozen };
+    // Attribute definitions are not drawn in an insert (its attribs are, see below), except
+    // constant ones, which the insert's bounds add on their own.
+    !matches!(e.kind, EntityKind::AttDef(_)) && e.common.visible && layer_counts(d, &e.common.layer, off_counts, frozen)
 }
 
 /// Whether what lies on `layer` inside an insert counts: layer "0" takes the insert's layer, which
 /// the caller has checked; a frozen layer never counts, one turned off only with `off_counts`.
-fn layer_counts(d: &Drawing, layer: &str, off_counts: bool) -> bool {
-    layer == "0" || d.layer(layer).is_none_or(|l| !l.frozen && (l.on || off_counts))
+/// Nor does one of the layers in `frozen`, those frozen in the layout viewport measured through,
+/// which does not draw them (the names compared as the renderer compares them).
+fn layer_counts(d: &Drawing, layer: &str, off_counts: bool, frozen: &[String]) -> bool {
+    layer == "0" || (d.layer(layer).is_none_or(|l| !l.frozen && (l.on || off_counts)) && !frozen_in(frozen, layer))
+}
+
+/// Whether `layer` is one of the layers in `frozen`, those frozen in a layout viewport (the names
+/// compared as the renderer compares them).
+fn frozen_in(frozen: &[String], layer: &str) -> bool {
+    frozen.iter().any(|f| f.eq_ignore_ascii_case(layer))
 }
 
 /// The layer an insert's attribute draws on, as the renderer takes it: its own, else its
-/// definition's (layer "0" being the insert's).
-fn attrib_layer<'a>(d: &'a Drawing, ins: &crate::Insert, a: &'a crate::Attrib) -> &'a str {
-    a.props.layer.as_deref().unwrap_or_else(|| {
-        d.block(&ins.block)
-            .and_then(|blk| blk.entities.iter().find(|be| matches!(&be.kind, EntityKind::AttDef(ad) if ad.tag.eq_ignore_ascii_case(&a.tag))))
-            .map_or("0", |be| be.common.layer.as_str())
-    })
+/// definition's, from the block's definitions by tag `defs` (layer "0" being the insert's).
+fn attrib_layer<'a>(defs: Option<&BTreeMap<TagKey<'a>, &'a Entity>>, a: &'a crate::Attrib) -> &'a str {
+    a.props.layer.as_deref().unwrap_or_else(|| defs.and_then(|defs| defs.get(&TagKey(&a.tag))).map_or("0", |be| be.common.layer.as_str()))
+}
+
+/// The bounds of a block's contents, in block coordinates: its geometry, which every reference to
+/// the block shows, and the value of each constant attribute definition ATTMODE shows, by tag, which
+/// only a block reference draws (a dimension's block does not), and only when the reference
+/// carries no attribute of that tag. They are kept apart so that the one cache serves every
+/// reference, whichever asks first. Also the block's attribute definitions by tag, for the layer
+/// of an attribute that has none of its own.
+struct Contents<'a> {
+    geometry: Bounds2,
+    constants: Vec<(&'a str, Bounds2)>,
+    defs: BTreeMap<TagKey<'a>, &'a Entity>,
+}
+
+impl Contents<'_> {
+    /// What reference `ins` shows of the block: its geometry and the constant values `ins` has
+    /// no attribute for (that attribute is drawn instead, and counted with the attributes).
+    fn in_reference(&self, ins: &crate::Insert) -> Bounds2 {
+        if self.constants.is_empty() {
+            return self.geometry;
+        }
+        // The reference's tags are gathered once, not scanned again for each constant (#1923).
+        let carried = ins.attribs_by_tag();
+        self.constants.iter().filter(|(tag, _)| !carried.contains_key(&TagKey(tag))).fold(self.geometry, |b, (_, c)| b.union(c))
+    }
+}
+
+/// [`Contents`] of `blk` referenced at `depth`, measured once and kept in `blocks`: the parts that
+/// count there ([`in_block_visible`], and a constant value by its layer as [`layer_counts`] says),
+/// so those on a layer in `frozen` are left out ([`bounds_in`] says what the maps hold and why the
+/// depth is part of the key).
+fn contents<'a, 'm>(
+    d: &'a Drawing,
+    blk: &'a crate::Block,
+    depth: usize,
+    blocks: &'m mut HashMap<(&'a str, usize), Contents<'a>>,
+    in_drawing: &mut HashMap<(&'a str, usize), Contents<'a>>,
+    off_counts: bool,
+    frozen: &[String],
+) -> Option<&'m Contents<'a>> {
+    let key = (blk.name.as_str(), depth);
+    if !blocks.contains_key(&key) {
+        let mut c = Contents { geometry: Bounds2::EMPTY, constants: Vec::new(), defs: blk.attdefs_by_tag() };
+        // ATTMODE, as the renderer applies it to a constant value: 0 shows none, 1 the visible
+        // ones, 2 all of them.
+        let attmode = d.header.i64("ATTMODE", 1);
+        for be in blk.entities.iter() {
+            match &be.kind {
+                EntityKind::AttDef(a)
+                    if a.constant
+                        && attmode != 0
+                        && (!a.invisible || attmode == 2)
+                        && be.common.visible
+                        && layer_counts(d, &be.common.layer, off_counts, frozen) =>
+                {
+                    c.constants.push((a.tag.as_str(), constant_box(d, a, be.common.matches_layout_orientation())));
+                }
+                _ if in_block_visible(d, be, off_counts, frozen) => {
+                    c.geometry = c.geometry.union(&bounds_in(d, be, depth + 1, blocks, in_drawing, off_counts, frozen));
+                }
+                _ => {}
+            }
+        }
+        blocks.insert(key, c);
+    }
+    blocks.get(&key)
+}
+
+/// [`Contents`] of the block `blk`, referenced at `depth`, as the drawing shows them: no viewport's
+/// frozen layers are left out. For a clipped reference measured through a viewport ([`bounds_in`]).
+/// `in_drawing` keeps them, apart from that viewport's own block bounds.
+fn drawing_contents<'a, 'm>(
+    d: &'a Drawing,
+    blk: &'a crate::Block,
+    depth: usize,
+    off_counts: bool,
+    in_drawing: &'m mut HashMap<(&'a str, usize), Contents<'a>>,
+) -> Option<&'m Contents<'a>> {
+    // With no layer left out, the measure never asks for the drawing's boxes itself.
+    contents(d, blk, depth, in_drawing, &mut HashMap::new(), off_counts, &[])
+}
+
+/// The box of a constant attribute definition's value, as a block reference draws it: upright
+/// when the definition matches the layout's orientation, like other text (#2498).
+fn constant_box(d: &Drawing, a: &crate::Attrib, upright: bool) -> Bounds2 {
+    let turn = |r: f64| if upright { 0.0 } else { r };
+    match a.multiline_text() {
+        Some(m) if !blank(&m.contents) => mtext_box(d, &crate::MText { rotation: turn(m.rotation), ..m }),
+        None if !blank(&a.text.value) => text_box(d, &crate::Text { rotation: turn(a.text.rotation), ..a.text.clone() }, drawn_text(&a.text.value)),
+        _ => Bounds2::EMPTY,
+    }
 }
 
 /// A text that draws no glyph (empty, or only blanks and non-breaking spaces) takes no room.
@@ -296,11 +727,26 @@ fn blank(s: &str) -> bool {
     s.replace("\\~", " ").chars().all(char::is_whitespace)
 }
 
-/// Approximate box of an MTEXT, from its attachment point, width and line count.
-fn mtext_box(t: &crate::MText) -> Bounds2 {
+/// Approximate box of an MTEXT, from its attachment point, width and line count, at the height
+/// it is laid out at ([`Drawing::mtext_height`]).
+fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
+    let sized;
+    let t = match d.mtext_height(t) {
+        h if h == t.height => t,
+        h => {
+            sized = crate::MText { height: h, ..t.clone() };
+            &sized
+        }
+    };
     let lines = t.contents.split("\\P").count().max(1);
     let longest = t.contents.split("\\P").map(|l| l.chars().count()).max().unwrap_or(1);
-    let estimate = t.height * 0.8 * longest as f64;
+    // The widest glyph's footprint per character — its advance plus the 1.6 gap, in cap
+    // heights ([`STROKE_ADV_MAX`] + 1.6, over the 6.0 cap height) — covers every glyph's
+    // ink: the widest stroke glyph ('m') plus its gap is over one cap-height, so the
+    // per-character estimate takes that footprint from the table's largest advance.
+    // Anything less cuts the widest glyphs out of the box, and spatial picking then
+    // rejects points on those strokes before testing glyph geometry.
+    let estimate = t.height * longest as f64 * ((STROKE_ADV_MAX + 1.6) / 6.0);
     // The wrap width only narrows the box: a garbage width must not stretch the drawing extents (#2465).
     let mut w = if t.width > 0.0 { t.width.min(estimate) } else { estimate };
     let mut h = t.height * 1.66 * lines as f64;
@@ -327,13 +773,13 @@ fn mtext_box(t: &crate::MText) -> Bounds2 {
 
 /// The box of what `e` draws (block contents on layers turned off left out).
 pub fn entity_bounds(d: &Drawing, e: &Entity, depth: usize) -> Bounds2 {
-    bounds_of(d, e, depth, false, &mut HashMap::new())
+    bounds_of(d, e, depth, false, &[], &mut HashMap::new(), &mut HashMap::new())
 }
 
 /// The box `e` takes in the drawing's extents: as [`entity_bounds`], but block contents on a layer
 /// turned off count, as AutoCAD 2024's ZOOM Extents counts them (a frozen layer's do not).
 pub fn extent_bounds(d: &Drawing, e: &Entity) -> Bounds2 {
-    bounds_of(d, e, 0, true, &mut HashMap::new())
+    bounds_of(d, e, 0, true, &[], &mut HashMap::new(), &mut HashMap::new())
 }
 
 /// The bounds of block contents measured so far, kept across the entities of one unchanged
@@ -344,31 +790,121 @@ pub fn extent_bounds(d: &Drawing, e: &Entity) -> Bounds2 {
 #[derive(Default)]
 pub struct BlockBoundsCache<'a> {
     /// By block name and depth, block contents on layers turned off left out ([`entity_bounds`]).
-    drawn: HashMap<(&'a str, usize), Bounds2>,
+    drawn: HashMap<(&'a str, usize), Contents<'a>>,
     /// The same with those contents counted ([`extent_bounds`]).
-    extents: HashMap<(&'a str, usize), Bounds2>,
+    extents: HashMap<(&'a str, usize), Contents<'a>>,
 }
 
 /// [`entity_bounds`] reusing the block bounds `cache` holds from earlier calls on drawing `d`.
 pub fn entity_bounds_cached<'a>(d: &'a Drawing, e: &Entity, depth: usize, cache: &mut BlockBoundsCache<'a>) -> Bounds2 {
-    bounds_of(d, e, depth, false, &mut cache.drawn)
+    bounds_of(d, e, depth, false, &[], &mut cache.drawn, &mut HashMap::new())
 }
 
 /// [`extent_bounds`] reusing the block bounds `cache` holds from earlier calls on drawing `d`.
 pub fn extent_bounds_cached<'a>(d: &'a Drawing, e: &Entity, cache: &mut BlockBoundsCache<'a>) -> Bounds2 {
-    bounds_of(d, e, 0, true, &mut cache.extents)
+    bounds_of(d, e, 0, true, &[], &mut cache.extents, &mut HashMap::new())
 }
 
-fn bounds_of<'a>(d: &'a Drawing, e: &Entity, depth: usize, off_counts: bool, blocks: &mut HashMap<(&'a str, usize), Bounds2>) -> Bounds2 {
+/// The boxes of what one layout viewport draws: [`entity_bounds`] with the block contents on the
+/// layers frozen in that viewport left out, as the viewport leaves them out when it draws. It
+/// keeps the block bounds it has measured, as a [`BlockBoundsCache`] does, so use one only while
+/// the drawing it measured is unchanged. The layers belong to it, so the bounds measured through
+/// one viewport never answer for another. Two things a selection counts whatever the viewport
+/// draws stay in: a clipped reference (XCLIP) is selected by its boundary, so it keeps the box the
+/// drawing gives it, and a dimension by its definition points, which its block holds as points on
+/// the layer Defpoints, so such a point counts in any block ([`point_on_defpoints`]).
+pub struct ViewportBounds<'a> {
+    /// The layers frozen in the viewport.
+    frozen: &'a [String],
+    /// By block name and depth, the box of the block contents the viewport draws.
+    blocks: HashMap<(&'a str, usize), Contents<'a>>,
+    /// The same with no layer of the viewport left out: the box the drawing gives the contents,
+    /// which a clipped reference keeps.
+    in_drawing: HashMap<(&'a str, usize), Contents<'a>>,
+}
+
+impl<'a> ViewportBounds<'a> {
+    /// For a viewport that freezes the layers in `frozen` (none: the drawing as it shows anywhere).
+    pub fn new(frozen: &'a [String]) -> Self {
+        ViewportBounds { frozen, blocks: HashMap::new(), in_drawing: HashMap::new() }
+    }
+
+    /// The layers frozen in the viewport.
+    pub fn frozen(&self) -> &'a [String] {
+        self.frozen
+    }
+
+    /// Whether the viewport leaves `part` out for its layer. `part` is an entity of the block
+    /// that an object the viewport draws is drawn from (a block reference, a dimension, a
+    /// multileader), and it is left out when its layer is frozen in the viewport, as in the
+    /// boxes above. A part on layer 0 never is: it takes the layer of the object, which the
+    /// caller has checked. What the drawing itself hides (a layer frozen for the whole drawing
+    /// or turned off) is not looked at here.
+    pub fn leaves_out(&self, part: &Entity) -> bool {
+        part.common.layer != "0" && frozen_in(self.frozen, &part.common.layer)
+    }
+
+    /// The box of what the viewport draws of `e`. Like [`entity_bounds`] it does not look at the
+    /// layer `e` itself is on: whether the viewport draws `e` at all is the caller's to check.
+    pub fn entity_bounds(&mut self, d: &'a Drawing, e: &Entity) -> Bounds2 {
+        bounds_of(d, e, 0, false, self.frozen, &mut self.blocks, &mut self.in_drawing)
+    }
+}
+
+/// The box of `e` at `depth` with the block bounds in `blocks` and `in_drawing`: [`bounds_in`], a
+/// top-level annotative object measured as it draws.
+fn bounds_of<'a>(
+    d: &'a Drawing,
+    e: &Entity,
+    depth: usize,
+    off_counts: bool,
+    frozen: &[String],
+    blocks: &mut HashMap<(&'a str, usize), Contents<'a>>,
+    in_drawing: &mut HashMap<(&'a str, usize), Contents<'a>>,
+) -> Bounds2 {
     // A top-level annotative object measures as it draws at the current annotation scale.
     if depth == 0 {
         match d.anno_draw(e) {
             crate::AnnoDraw::Plain => {}
             crate::AnnoDraw::Hidden => return Bounds2::EMPTY,
-            crate::AnnoDraw::Scaled(f) => return bounds_in(d, &crate::anno_scaled(e, f), 0, blocks, off_counts),
+            crate::AnnoDraw::Scaled { factor, by } => {
+                return bounds_in(d, &d.anno_placed(e, factor, by), 0, blocks, in_drawing, off_counts, frozen);
+            }
         }
     }
-    bounds_in(d, e, depth, blocks, off_counts)
+    bounds_in(d, e, depth, blocks, in_drawing, off_counts, frozen)
+}
+
+/// The bounds of a record kept as read that draws something: a proxy as its proxy graphics draw
+/// (layer 0 in them is the proxy's layer), each at the next depth as a block's contents are, and an
+/// OLE2FRAME as its frame. Measured through a viewport, the proxy graphics on a layer `frozen`
+/// there are left out as a block's parts are ([`in_block_visible`]), and a reference among them
+/// takes its boxes from `blocks` and `in_drawing` as any other does ([`bounds_in`]).
+fn unknown_bounds<'a>(
+    d: &'a Drawing,
+    u: &crate::Unknown,
+    depth: usize,
+    blocks: &mut HashMap<(&'a str, usize), Contents<'a>>,
+    in_drawing: &mut HashMap<(&'a str, usize), Contents<'a>>,
+    off_counts: bool,
+    frozen: &[String],
+) -> Bounds2 {
+    // An OLE object whose picture the drawing holds is drawn as that picture, over its frame, and not as its proxy
+    // graphics (the render crate draws it so).
+    // The frame has to be a valid one (corners), as in the drawing, and the proxy has to exist: with none of it there is
+    // nothing to hash.
+    let frame = ole_frame(&u.tags).filter(|_| u.is_ole_frame());
+    let pictured = frame.is_some() && !u.graphics.is_empty() && has_ole_picture(d, u);
+    if u.graphics.is_empty() || pictured {
+        return frame.map_or(Bounds2::EMPTY, Bounds2::from_points);
+    }
+    if depth >= MAX_BLOCK_DEPTH {
+        return Bounds2::EMPTY;
+    }
+    u.graphics
+        .iter()
+        .filter(|g| in_block_visible(d, g, off_counts, frozen))
+        .fold(Bounds2::EMPTY, |b, g| b.union(&bounds_in(d, g, depth + 1, blocks, in_drawing, off_counts, frozen)))
 }
 
 /// [`entity_bounds`] with the bounds of block contents (in block coordinates) already computed,
@@ -376,20 +912,32 @@ fn bounds_of<'a>(d: &'a Drawing, e: &Entity, depth: usize, off_counts: bool, blo
 /// expanding the block again, so nested or self-referencing blocks cost at most one pass over each
 /// definition per depth instead of one per reference (which grows exponentially with the nesting
 /// depth). The depth is part of the key because [`MAX_BLOCK_DEPTH`] cuts a deep visit short: its
-/// bounds must not stand in for a shallower reference to the same block (#706).
-fn bounds_in<'a>(d: &'a Drawing, e: &Entity, depth: usize, blocks: &mut HashMap<(&'a str, usize), Bounds2>, off_counts: bool) -> Bounds2 {
+/// bounds must not stand in for a shallower reference to the same block (#706). The bounds in
+/// `blocks` depend on `off_counts` and on `frozen` (see [`layer_counts`]), so one map goes with
+/// one value of each. `in_drawing` is the map that goes with the same `off_counts` and no frozen
+/// layer: a measure through a viewport takes from it the box the drawing gives the block of a
+/// clipped reference ([`drawing_contents`]). A measure with no frozen layer does not use it.
+fn bounds_in<'a>(
+    d: &'a Drawing,
+    e: &Entity,
+    depth: usize,
+    blocks: &mut HashMap<(&'a str, usize), Contents<'a>>,
+    in_drawing: &mut HashMap<(&'a str, usize), Contents<'a>>,
+    off_counts: bool,
+    frozen: &[String],
+) -> Bounds2 {
     match &e.kind {
         EntityKind::Table(t) if t.is_broken() => t.bounds(),
         EntityKind::Text(t) if blank(&t.value) => Bounds2::EMPTY,
         EntityKind::MText(t) if blank(&t.contents) => Bounds2::EMPTY,
         // Text that matches the layout's orientation is drawn upright (#2498).
         EntityKind::Text(t) if e.common.matches_layout_orientation() => {
-            text_box(&crate::Text { rotation: 0.0, ..t.clone() }, t.value.chars().count())
+            text_box(d, &crate::Text { rotation: 0.0, ..t.clone() }, drawn_text(&t.value))
         }
-        EntityKind::MText(t) if e.common.matches_layout_orientation() => mtext_box(&crate::MText { rotation: 0.0, ..t.clone() }),
-        EntityKind::Text(t) => text_box(t, t.value.chars().count()),
-        EntityKind::AttDef(a) => text_box(&a.text, a.tag.chars().count()),
-        EntityKind::MText(t) => mtext_box(t),
+        EntityKind::MText(t) if e.common.matches_layout_orientation() => mtext_box(d, &crate::MText { rotation: 0.0, ..t.clone() }),
+        EntityKind::Text(t) => text_box(d, t, drawn_text(&t.value)),
+        EntityKind::AttDef(a) => text_box(d, &a.text, drawn_text(&a.tag)),
+        EntityKind::MText(t) => mtext_box(d, t),
         EntityKind::Insert(ins) => {
             if depth >= MAX_BLOCK_DEPTH {
                 return Bounds2::EMPTY;
@@ -398,19 +946,21 @@ fn bounds_in<'a>(d: &'a Drawing, e: &Entity, depth: usize, blocks: &mut HashMap<
             // one draws nothing, so it contributes nothing: ZOOM Extents must not fly off to its
             // insertion point. Attributes below still count.
             let mut b = Bounds2::EMPTY;
+            let mut defs = None;
             if let Some(blk) = d.block(&ins.block) {
                 let m = ins.transform(blk.base.xy());
-                let inner = match blocks.get(&(blk.name.as_str(), depth)) {
-                    Some(b) => *b,
-                    None => {
-                        let mut inner = Bounds2::EMPTY;
-                        for be in blk.entities.iter().filter(|be| in_block_visible(d, be, off_counts)) {
-                            inner = inner.union(&bounds_in(d, be, depth + 1, blocks, off_counts));
-                        }
-                        blocks.insert((blk.name.as_str(), depth), inner);
-                        inner
-                    }
-                };
+                let c = contents(d, blk, depth, blocks, in_drawing, off_counts, frozen);
+                defs = c.map(|c| &c.defs);
+                let mut inner = c.map_or(Bounds2::EMPTY, |c| c.in_reference(ins));
+                // XCLIP: the reference app selects a clipped reference by its boundary whatever a
+                // viewport draws inside it, so a clipped reference keeps the box the drawing gives it.
+                // One that is not inverted and has a part drawn gets the boundary's box below as it is.
+                if !frozen.is_empty()
+                    && let Some(c) = ins.clip.as_ref().filter(|c| c.active())
+                    && (c.inverted || inner.is_empty())
+                {
+                    inner = drawing_contents(d, blk, depth, off_counts, in_drawing).map_or(Bounds2::EMPTY, |c| c.in_reference(ins));
+                }
                 b = if inner.is_empty() { Bounds2::EMPTY } else { Bounds2::from_points(inner.corners().map(|c| m.apply(c))) };
                 // XCLIP: the reference app takes the boundary's box, also where it reaches past the
                 // block or misses it (an inverted clip can show anything, so it keeps the block's).
@@ -422,20 +972,20 @@ fn bounds_in<'a>(d: &'a Drawing, e: &Entity, depth: usize, blocks: &mut HashMap<
                 if ins.cols > 1 || ins.rows > 1 {
                     // The grid's four corner copies (as many as are drawn): turned, the far corner
                     // alone misses the side ones.
-                    let (cols, rows) =
-                        (f64::from(ins.cols.clamp(1, 10_000).saturating_sub(1)), f64::from(ins.rows.clamp(1, 10_000).saturating_sub(1)));
+                    let (rows, cols) = ins.array_size();
+                    let (last_row, last_col) = (rows.saturating_sub(1), cols.saturating_sub(1));
                     let one = b;
-                    for (c, r) in [(cols, 0.0), (0.0, rows), (cols, rows)] {
-                        let off = Vec2::new(ins.col_spacing * c, ins.row_spacing * r).rotate(ins.rotation);
+                    for (r, c) in [(0, last_col), (last_row, 0), (last_row, last_col)] {
+                        let off = ins.copy_offset(r, c);
                         b = b.union(&Bounds2::from_points(one.corners().map(|p| p + off)));
                     }
                 }
             }
             for a in &ins.attribs {
-                if !a.invisible && layer_counts(d, attrib_layer(d, ins, a), off_counts) {
+                if !a.invisible && layer_counts(d, attrib_layer(defs, a), off_counts, frozen) {
                     b = b.union(&match a.multiline_text() {
-                        Some(m) => mtext_box(&m),
-                        None => text_box(&a.text, a.text.value.chars().count()),
+                        Some(m) => mtext_box(d, &m),
+                        None => text_box(d, &a.text, drawn_text(&a.text.value)),
                     });
                 }
             }
@@ -469,17 +1019,7 @@ fn bounds_in<'a>(d: &'a Drawing, e: &Entity, depth: usize, blocks: &mut HashMap<
                 // Reuse the shared block-bounds cache (as the Insert branch does) so a dimension
                 // block with branching or self-referencing children costs one pass per definition
                 // per depth, not one per reference (which grows exponentially) (CWE-400).
-                let inner = match blocks.get(&(blk.name.as_str(), depth)) {
-                    Some(cached) => *cached,
-                    None => {
-                        let mut inner = Bounds2::EMPTY;
-                        for be in blk.entities.iter().filter(|be| in_block_visible(d, be, off_counts)) {
-                            inner = inner.union(&bounds_in(d, be, depth + 1, blocks, off_counts));
-                        }
-                        blocks.insert((blk.name.as_str(), depth), inner);
-                        inner
-                    }
-                };
+                let inner = contents(d, blk, depth, blocks, in_drawing, off_counts, frozen).map_or(Bounds2::EMPTY, |c| c.geometry);
                 // The block draws translated by the insertion point (group 12), so its bounds
                 // move with it (#2634); the cache above keeps the block's own bounds.
                 let off = dm.insertion_point.xy();
@@ -493,12 +1033,12 @@ fn bounds_in<'a>(d: &'a Drawing, e: &Entity, depth: usize, blocks: &mut HashMap<
             if let Some(t) = &m.text {
                 b.add(t.insert.xy());
                 if !blank(&t.contents) {
-                    b = b.union(&mtext_box(t));
+                    b = b.union(&mtext_box(d, t));
                 }
             }
             if let Some(ins) = &m.block {
                 let be = Entity { handle: e.handle, common: e.common.clone(), kind: EntityKind::Insert(ins.clone()) };
-                b = b.union(&bounds_in(d, &be, depth, blocks, off_counts));
+                b = b.union(&bounds_in(d, &be, depth, blocks, in_drawing, off_counts, frozen));
             }
             b
         }
@@ -516,8 +1056,9 @@ fn bounds_in<'a>(d: &'a Drawing, e: &Entity, depth: usize, blocks: &mut HashMap<
             Bounds2::from_points([o, o + u, o + v, o + u + v])
         }
         EntityKind::LwPolyline(p) => lwpolyline_bounds(p),
-        // An OLE object's content is not drawn, but its frame is, so the frame counts (#2422).
-        EntityKind::Unknown(u) if u.is_ole_frame() => ole_frame(&u.tags).map_or(Bounds2::EMPTY, Bounds2::from_points),
+        // A proxy measures as its proxy graphics draw. An OLE object's content is not drawn, but its
+        // frame is, so the frame counts (#2422).
+        EntityKind::Unknown(u) if !u.graphics.is_empty() || u.is_ole_frame() => unknown_bounds(d, u, depth, blocks, in_drawing, off_counts, frozen),
         kind => {
             let mut b = Bounds2::EMPTY;
             for p in kind.prims() {
@@ -609,6 +1150,8 @@ mod tests {
             style: "Standard".into(),
             halign,
             valign,
+            backwards: false,
+            upside_down: false,
         }
     }
 
@@ -628,6 +1171,7 @@ mod tests {
             line_spacing: 1.0,
             line_spacing_exact: false,
             columns: None,
+            background: None,
         }
     }
 
@@ -636,8 +1180,9 @@ mod tests {
     #[test]
     fn a_huge_mtext_wrap_width_does_not_inflate_the_extents() {
         let b = bounds(EntityKind::MText(mtext("AB", 300_000_009_519_104.0)));
-        // "AB" at height 2.5 is 2 chars * 0.8 * 2.5 = 4 wide.
-        assert!(b.max.x <= 10.0 + 4.0 + 1e-9, "box ends at x = {}", b.max.x);
+        // "AB" at height 2.5 is 2 chars at the widest glyph's footprint
+        // ((STROKE_ADV_MAX + 1.6) / 6 heights each) wide.
+        assert!(b.max.x <= 10.0 + 2.0 * 2.5 * ((STROKE_ADV_MAX + 1.6) / 6.0) + 1e-9, "box ends at x = {}", b.max.x);
         assert!(b.min.x >= 10.0 - 1e-9);
     }
 
@@ -647,6 +1192,15 @@ mod tests {
         let b = bounds(EntityKind::MText(mtext("A LONG LINE OF WRAPPING TEXT", 5.0)));
         assert!((b.max.x - b.min.x - 5.0).abs() < 1e-9, "width {}", b.max.x - b.min.x);
     }
+    #[test]
+    fn mirrored_text_extends_the_other_way() {
+        let plain = bounds(EntityKind::Text(text(HAlign::Left, VAlign::Baseline)));
+        assert!(plain.min.x >= -1e-9 && plain.min.y >= -1e-9);
+        let back = bounds(EntityKind::Text(Text { backwards: true, upside_down: true, ..text(HAlign::Left, VAlign::Baseline) }));
+        assert!(back.max.x <= 1e-9 && back.max.y <= 1e-9, "{back:?}");
+        assert!((back.width() - plain.width()).abs() < 1e-9);
+    }
+
     #[test]
     fn right_justified_text_is_left_of_alignment_point() {
         let b = bounds(EntityKind::Text(text(HAlign::Right, VAlign::Baseline)));
@@ -694,6 +1248,7 @@ mod tests {
             line_spacing: 1.0,
             line_spacing_exact: false,
             columns: None,
+            background: None,
         };
         let ml = crate::MLeader {
             leaders: vec![vec![Vec3::new(0.0, 0.0, 0.0)]],
@@ -718,12 +1273,39 @@ mod tests {
     #[test]
     fn ole_frame_counts_in_extents() {
         let tag = |code: i32, value: &str| crate::RawTag { code, value: value.into() };
-        let frame = |tags: Vec<crate::RawTag>| EntityKind::Unknown(crate::Unknown { dxf_type: "OLE2FRAME".into(), tags });
+        let frame = |tags: Vec<crate::RawTag>| EntityKind::Unknown(crate::Unknown { dxf_type: "OLE2FRAME".into(), tags, graphics: Vec::new() });
         let b = bounds(frame(vec![tag(10, "30"), tag(20, "-19"), tag(11, "35"), tag(21, "-22")]));
         assert_eq!((b.min, b.max), (Vec2::new(30.0, -22.0), Vec2::new(35.0, -19.0)));
         assert!(bounds(frame(vec![tag(10, "1"), tag(20, "2")])).is_empty(), "one corner is not a frame");
         assert!(bounds(frame(vec![tag(10, "NaN"), tag(20, "0"), tag(11, "1"), tag(21, "inf")])).is_empty());
-        assert!(bounds(EntityKind::Unknown(crate::Unknown { dxf_type: "OTHER".into(), tags: vec![tag(10, "5"), tag(20, "5")] })).is_empty());
+        assert!(
+            bounds(EntityKind::Unknown(crate::Unknown { dxf_type: "OTHER".into(), tags: vec![tag(10, "5"), tag(20, "5")], graphics: Vec::new() }))
+                .is_empty()
+        );
+    }
+
+    /// An OLE object that has proxy graphics and a loaded picture is measured as its frame, as it is drawn.
+    #[test]
+    fn a_pictured_ole_frame_with_proxy_graphics_is_measured_as_its_frame() {
+        let tag = |code: i32, value: &str| crate::RawTag { code, value: value.into() };
+        let line = Entity::new(crate::Handle(0), EntityKind::Line(crate::Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(5.0, 5.0, 0.0) }));
+        let u = crate::Unknown {
+            dxf_type: "OLE2FRAME".into(),
+            tags: vec![tag(10, "0"), tag(20, "10"), tag(11, "20"), tag(21, "0"), tag(310, &format!("{}AABB", "00".repeat(98)))],
+            graphics: vec![line],
+        };
+        let mut d = crate::Drawing::new_imperial();
+        let measure = |d: &Drawing, u: crate::Unknown| entity_bounds(d, &Entity::new(crate::Handle(1), EntityKind::Unknown(u)), 0);
+        let with_proxy = measure(&d, u.clone());
+        assert_eq!(with_proxy.max, Vec2::new(5.0, 5.0), "no picture: the proxy graphics");
+        d.rasters.insert_ole(ole_key(&u.tags).unwrap(), std::sync::Arc::new(crate::Raster::new(1, 1, vec![0; 4]).unwrap()));
+        let u2 = u.clone();
+        let pictured = measure(&d, u);
+        assert_eq!(pictured.max, Vec2::new(20.0, 10.0), "a picture: the frame");
+        // Without valid corners the drawing draws the proxy, so the bounds are the proxy's.
+        let mut cut = u2.clone();
+        cut.tags.truncate(3);
+        assert_eq!(measure(&d, cut).max, Vec2::new(5.0, 5.0), "no frame: the proxy graphics");
     }
 
     /// Groups 10/20 inside an application-defined `102 {...}` group belong to the application, not
@@ -795,6 +1377,247 @@ mod tests {
             assert_eq!((drawn.min, drawn.max), (want_drawn.min, want_drawn.max));
             assert_eq!((extents.min, extents.max), (want_extents.min, want_extents.max));
             assert!(extents.width() > drawn.width());
+        }
+    }
+
+    /// A viewport leaves a part of a block out for its layer when that layer is frozen in the
+    /// viewport, its name matched whatever its case. A part on layer 0 is never left out, also
+    /// where the viewport freezes layer 0: it takes the layer of the object drawn from the block.
+    /// A layer the drawing itself hides (frozen for the whole drawing, or turned off) is not the
+    /// viewport's to leave out, and a viewport that freezes no layer leaves nothing out.
+    #[test]
+    fn a_viewport_leaves_out_the_parts_on_its_frozen_layers() {
+        let part = |layer: &str| {
+            let kind = EntityKind::Line(crate::Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(10.0, 0.0, 0.0) });
+            let mut e = Entity::new(crate::Handle(1), kind);
+            e.common.layer = layer.into();
+            e
+        };
+        let frozen = ["hidden".to_string(), "0".to_string()];
+        let (through, plain) = (ViewportBounds::new(&frozen), ViewportBounds::new(&[]));
+        assert!(through.leaves_out(&part("Hidden")), "a layer frozen in the viewport, its name in another case");
+        assert!(!plain.leaves_out(&part("Hidden")), "the same part where no layer is frozen");
+        assert!(!through.leaves_out(&part("0")), "layer 0 takes the object's layer");
+        assert!(!through.leaves_out(&part("Other")), "a layer the viewport does not freeze");
+    }
+
+    /// Through a layout viewport the block contents on a layer frozen in it take no room: a part
+    /// of a reference, a part two blocks deep, a nested reference that is itself on that layer
+    /// (with everything in it), an attribute, the parts of the block a dimension or a multileader
+    /// draws (a reference nested in a dimension's block too), and the parts of an annotative
+    /// reference. A clipped reference (XCLIP) keeps the box the drawing gives it, whatever is drawn
+    /// of it. The layer's name is matched whatever its case. With no layer frozen
+    /// the box is the one [`entity_bounds`] gives, and one [`ViewportBounds`] gives every entity
+    /// the box a fresh one gives it.
+    #[test]
+    fn a_viewport_leaves_out_block_contents_on_the_layers_frozen_in_it() {
+        let line = |handle: u64, y: f64, layer: &str| {
+            let kind = EntityKind::Line(crate::Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(10.0, y, 0.0) });
+            let mut e = Entity::new(crate::Handle(handle), kind);
+            e.common.layer = layer.into();
+            e
+        };
+        let reference = |block: &str| crate::Insert { block: block.into(), ..crate::Insert::default() };
+        let ins = |block: &str, layer: &str| {
+            let mut e = Entity::new(crate::Handle(2), EntityKind::Insert(reference(block)));
+            e.common.layer = layer.into();
+            e
+        };
+        let mut d = Drawing::new_metric();
+        d.ensure_layer("Hidden");
+        let mut add = |name: &str, parts: Vec<Entity>| {
+            let mut b = crate::Block::new(name);
+            for part in parts {
+                b.entities.push(part);
+            }
+            d.blocks.insert(name.into(), std::sync::Arc::new(b));
+        };
+        // B: a line on layer 0 along y = 0 and one on "Hidden" along y = 50. N nests B. Z holds a
+        // reference to B that is itself on "Hidden", and a line along y = 90. H is all on "Hidden".
+        add("B", vec![line(1, 0.0, "0"), line(3, 50.0, "Hidden")]);
+        add("N", vec![ins("B", "0")]);
+        add("Z", vec![ins("B", "Hidden"), line(1, 90.0, "0")]);
+        add("H", vec![line(1, 50.0, "Hidden")]);
+        // A reference to B with an attribute on "Hidden" at y = 70.
+        let mut tagged = ins("B", "0");
+        if let EntityKind::Insert(i) = &mut tagged.kind {
+            i.attribs.push(crate::Attrib {
+                tag: "T".into(),
+                text: Text { insert: Vec3::new(0.0, 70.0, 0.0), align_pt: None, ..text(HAlign::Left, VAlign::Baseline) },
+                invisible: false,
+                constant: false,
+                prompt: String::new(),
+                props: crate::AttribProps { layer: Some("Hidden".into()), ..Default::default() },
+                multiline: None,
+                modes: Default::default(),
+            });
+        }
+        // References to H clipped to a boundary around its line, and with that clip inverted: no
+        // part of either is drawn where "Hidden" is frozen in the viewport. And a reference to B
+        // with the inverted clip: its line along y = 0 is drawn there.
+        let clip = |block: &str, inverted: bool| {
+            let mut e = ins(block, "0");
+            if let EntityKind::Insert(i) = &mut e.kind {
+                let boundary = crate::ClipBoundary::new(vec![Vec2::new(-2.0, 40.0), Vec2::new(12.0, 60.0)]);
+                i.clip = Some(crate::ClipBoundary { inverted, ..boundary });
+            }
+            e
+        };
+        let (clipped, clipped_inverted, clipped_partly) = (clip("H", false), clip("H", true), clip("B", true));
+        // An annotative reference to B: measured as it draws at the annotation scale, here 1:1.
+        let mut scaled = ins("B", "0");
+        scaled.common.anno_scales = vec![crate::AnnoScale::unit()];
+        // Dimensions that draw B and N, and a multileader that draws B.
+        let dimension = |block: &str| {
+            let kind = EntityKind::Dimension(crate::Dimension {
+                kind: crate::DimKind::Aligned,
+                defpt: Vec3::new(5.0, 1.0, 0.0),
+                text_mid: Vec3::ZERO,
+                p13: Vec3::ZERO,
+                p14: Vec3::new(10.0, 0.0, 0.0),
+                p15: Vec3::ZERO,
+                p16: Vec3::ZERO,
+                text: String::new(),
+                style: "Standard".into(),
+                measurement: 0.0,
+                text_rotation: 0.0,
+                user_text_pos: false,
+                block: Some(block.into()),
+                insertion_point: Vec3::ZERO,
+                overrides: Default::default(),
+                assoc: Vec::new(),
+                marks: Default::default(),
+            });
+            Entity::new(crate::Handle(3), kind)
+        };
+        let (dim, dim_nested) = (dimension("B"), dimension("N"));
+        let leader = Entity::new(
+            crate::Handle(4),
+            EntityKind::MLeader(crate::MLeader {
+                leaders: vec![vec![Vec3::ZERO]],
+                landing: Vec3::new(1.0, 0.0, 0.0),
+                dogleg: 0.45,
+                text: None,
+                style: "Standard".into(),
+                arrow_size: 1.0,
+                spline: false,
+                block: Some(reference("B")),
+            }),
+        );
+        let frozen = ["HIDDEN".to_string()];
+        let mut view = ViewportBounds::new(&frozen);
+        let ys = |b: Bounds2| (b.min.y, b.max.y);
+        assert_eq!(ys(entity_bounds(&d, &ins("B", "0"), 0)), (0.0, 50.0));
+        assert_eq!(ys(view.entity_bounds(&d, &ins("B", "0"))), (0.0, 0.0), "a part on the frozen layer");
+        assert_eq!(ys(view.entity_bounds(&d, &ins("N", "0"))), (0.0, 0.0), "a part two blocks deep");
+        assert_eq!(ys(entity_bounds(&d, &ins("Z", "0"), 0)), (0.0, 90.0));
+        assert_eq!(ys(view.entity_bounds(&d, &ins("Z", "0"))), (90.0, 90.0), "a nested reference on the frozen layer");
+        assert!(!entity_bounds(&d, &ins("H", "0"), 0).is_empty());
+        assert!(view.entity_bounds(&d, &ins("H", "0")).is_empty(), "nothing of it is drawn");
+        let boundary = (Vec2::new(-2.0, 40.0), Vec2::new(12.0, 60.0));
+        let (drawn, seen) = (entity_bounds(&d, &clipped, 0), view.entity_bounds(&d, &clipped));
+        assert_eq!((drawn.min, drawn.max), boundary);
+        assert_eq!((seen.min, seen.max), boundary, "a clipped reference no part of which is drawn keeps its boundary");
+        assert_eq!(ys(entity_bounds(&d, &clipped_inverted, 0)), (50.0, 50.0));
+        assert_eq!(ys(view.entity_bounds(&d, &clipped_inverted)), (50.0, 50.0), "and one clipped the other way its block's box");
+        assert_eq!(ys(entity_bounds(&d, &clipped_partly, 0)), (0.0, 50.0));
+        assert_eq!(ys(view.entity_bounds(&d, &clipped_partly)), (0.0, 50.0), "with a part drawn too");
+        assert!(entity_bounds(&d, &tagged, 0).max.y >= 70.0);
+        assert_eq!(ys(view.entity_bounds(&d, &tagged)), (0.0, 0.0), "an attribute on the frozen layer");
+        assert_eq!(ys(entity_bounds(&d, &scaled, 0)), (0.0, 50.0));
+        assert_eq!(ys(view.entity_bounds(&d, &scaled)), (0.0, 0.0), "an annotative reference");
+        assert_eq!(entity_bounds(&d, &dim, 0).max.y, 50.0);
+        assert!(view.entity_bounds(&d, &dim).max.y < 50.0, "the block a dimension draws");
+        assert_eq!(entity_bounds(&d, &dim_nested, 0).max.y, 50.0);
+        assert!(view.entity_bounds(&d, &dim_nested).max.y < 50.0, "a reference nested in the block a dimension draws");
+        assert_eq!(entity_bounds(&d, &leader, 0).max.y, 50.0);
+        assert!(view.entity_bounds(&d, &leader).max.y < 50.0, "the block a multileader draws");
+        let clips = [clipped, clipped_inverted, clipped_partly];
+        let all = [ins("B", "0"), ins("N", "0"), ins("Z", "0"), ins("H", "0"), tagged, scaled, dim, dim_nested, leader].into_iter().chain(clips);
+        let all: Vec<Entity> = all.collect();
+        let mut plain = ViewportBounds::new(&[]);
+        for e in &all {
+            let (shared, fresh) = (view.entity_bounds(&d, e), ViewportBounds::new(&frozen).entity_bounds(&d, e));
+            assert_eq!((shared.min, shared.max), (fresh.min, fresh.max));
+            let (unfrozen, drawn) = (plain.entity_bounds(&d, e), entity_bounds(&d, e, 0));
+            assert_eq!((unfrozen.min, unfrozen.max), (drawn.min, drawn.max));
+        }
+    }
+
+    /// With the layer Defpoints frozen in the viewport, a point on that layer that is a part of a
+    /// block still counts: in the block of a reference, one block deeper, in the block of a
+    /// dimension, as its definition points are held, and in that of a dimension that is itself a
+    /// part of a block. Here the point lies far above all the rest. A line on Defpoints, a point
+    /// on another frozen layer and a line on one are left out. One [`ViewportBounds`] gives each of
+    /// them the box a fresh one gives it.
+    #[test]
+    fn a_viewport_keeps_the_points_on_defpoints_in_a_block() {
+        let line = |handle: u64, y: f64, layer: &str| {
+            let kind = EntityKind::Line(crate::Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(10.0, y, 0.0) });
+            let mut e = Entity::new(crate::Handle(handle), kind);
+            e.common.layer = layer.into();
+            e
+        };
+        let point = |handle: u64, y: f64, layer: &str| {
+            let mut e = Entity::new(crate::Handle(handle), EntityKind::Point(crate::Point { p: Vec3::new(5.0, y, 0.0), angle: 0.0 }));
+            e.common.layer = layer.into();
+            e
+        };
+        let ins = |block: &str| Entity::new(crate::Handle(9), EntityKind::Insert(crate::Insert { block: block.into(), ..crate::Insert::default() }));
+        let dimension = |block: &str| {
+            let kind = EntityKind::Dimension(crate::Dimension {
+                kind: crate::DimKind::Aligned,
+                defpt: Vec3::new(5.0, 1.0, 0.0),
+                text_mid: Vec3::ZERO,
+                p13: Vec3::ZERO,
+                p14: Vec3::new(10.0, 0.0, 0.0),
+                p15: Vec3::ZERO,
+                p16: Vec3::ZERO,
+                text: String::new(),
+                style: "Standard".into(),
+                measurement: 0.0,
+                text_rotation: 0.0,
+                user_text_pos: false,
+                block: Some(block.into()),
+                insertion_point: Vec3::ZERO,
+                overrides: Default::default(),
+                assoc: Vec::new(),
+                marks: Default::default(),
+            });
+            Entity::new(crate::Handle(8), kind)
+        };
+        let mut d = Drawing::new_metric();
+        d.ensure_layer("Hidden");
+        d.ensure_layer("Defpoints");
+        let mut add = |name: &str, parts: Vec<Entity>| {
+            let mut block = crate::Block::new(name);
+            for part in parts {
+                block.entities.push(part);
+            }
+            d.blocks.insert(name.into(), std::sync::Arc::new(block));
+        };
+        // P: a line along y = 0 on layer 0, a point on Defpoints at y = 200, a line on Defpoints
+        // along y = 250 and a line on "Hidden" along y = 300. NP holds a reference to P, DP a
+        // dimension that draws P. H is P with the point on "Hidden".
+        add("P", vec![line(1, 0.0, "0"), point(2, 200.0, "Defpoints"), line(3, 250.0, "Defpoints"), line(4, 300.0, "Hidden")]);
+        add("NP", vec![ins("P")]);
+        add("DP", vec![dimension("P")]);
+        add("H", vec![line(1, 0.0, "0"), point(2, 200.0, "Hidden")]);
+        let ys = |b: Bounds2| (b.min.y, b.max.y);
+        assert_eq!(ys(entity_bounds(&d, &ins("P"), 0)), (0.0, 300.0));
+        let frozen = ["HIDDEN".to_string(), "defpoints".to_string()];
+        let mut view = ViewportBounds::new(&frozen);
+        assert_eq!(ys(view.entity_bounds(&d, &ins("P"))), (0.0, 200.0), "the point on Defpoints in a reference's block, not the lines");
+        assert_eq!(ys(view.entity_bounds(&d, &ins("NP"))), (0.0, 200.0), "the same one block deeper");
+        assert_eq!(view.entity_bounds(&d, &dimension("P")).max.y, 200.0, "a dimension's definition point");
+        assert_eq!(view.entity_bounds(&d, &ins("DP")).max.y, 200.0, "the same for a dimension in a block");
+        assert_eq!(ys(view.entity_bounds(&d, &ins("H"))), (0.0, 0.0), "a point on another frozen layer");
+        // Where the viewport freezes only the other layer, the line on Defpoints counts too.
+        let hidden = ["Hidden".to_string()];
+        assert_eq!(ys(ViewportBounds::new(&hidden).entity_bounds(&d, &ins("P"))), (0.0, 250.0));
+        for e in [ins("P"), ins("NP"), dimension("P"), ins("DP"), ins("H")] {
+            let (shared, fresh) = (view.entity_bounds(&d, &e), ViewportBounds::new(&frozen).entity_bounds(&d, &e));
+            assert_eq!((shared.min, shared.max), (fresh.min, fresh.max));
         }
     }
 
@@ -1114,5 +1937,107 @@ mod tests {
         ole_frame_transform(&mut tags, &m.inverse().unwrap());
         let (w, h, c) = size(&tags);
         assert!(close(w, 5.0) && close(h, 6.0) && close(c.x, 4.5) && close(c.y, 6.0), "{w} x {h} at {c:?}");
+    }
+
+    /// A backslash (advance 2.8, ink to 3) places by its advance and reaches its ink:
+    /// right-justified it overhangs past the alignment point, fitted to a span it runs
+    /// past the span's end, and `%%092` is the same backslash the fonts draw.
+    #[test]
+    fn wide_glyph_boxes_cover_the_ink_past_the_advance() {
+        // In the Hershey Simplex stroke table only '\' inks past its advance
+        // (grid ink to 3 against an advance of 2.8); the box must cover it.
+        let mut right = text(HAlign::Right, VAlign::Baseline);
+        right.value = "\\".into();
+        let rb = text_box(&Drawing::default(), &right, drawn_text(&right.value));
+        assert!(rb.min.x < -0.4 && rb.max.x > 0.0, "right-justified backslash: {rb:?}");
+        let mut centre = text(HAlign::Center, VAlign::Baseline);
+        centre.value = "\\".into();
+        let b = text_box(&Drawing::default(), &centre, drawn_text(&centre.value));
+        assert!(b.max.x > 0.26 && b.min.x < -0.23, "centred backslash box covers ink past centre + advance/2: {b:?}");
+        let coded = text_box(&Drawing::default(), &right, drawn_text("%%092"));
+        assert!((coded.min.x - rb.min.x).abs() < 1e-9 && (coded.max.x - rb.max.x).abs() < 1e-9, "%%092 is backslash: {coded:?} vs {rb:?}");
+        // Fitted from (0,0) to (10,0): the ink ends past 10 by the 3/2.8 overhang.
+        let mut fit = text(HAlign::Fit, VAlign::Baseline);
+        fit.value = "\\".into();
+        fit.align_pt = Some(Vec3::new(10.0, 0.0, 0.0));
+        let b = text_box(&Drawing::default(), &fit, drawn_text(&fit.value));
+        assert!(b.max.x > 10.0, "fitted backslash box covers ink past the span (ink ends near 10.7): {b:?}");
+    }
+
+    /// Left-aligned boxes end past the ink of the stroke table's widest glyphs at
+    /// height 1: 'H' inks to 7.67, 'm' (the table maximum) to 9.70, '@' to 9.00.
+    #[test]
+    fn left_aligned_boxes_cover_the_widest_glyphs_ink() {
+        for (value, ink_end) in [("HHHHHHHH", 7.6), ("mmmmmmmm", 9.6), ("@@@@@@@@", 8.9)] {
+            let mut t = text(HAlign::Left, VAlign::Baseline);
+            t.value = value.into();
+            let b = text_box(&Drawing::default(), &t, drawn_text(value));
+            assert!(b.max.x > ink_end, "{value:?}: box ends at {} before ink at {ink_end}", b.max.x);
+            assert!(b.min.x <= 1e-9, "{value:?}: box starts at {}", b.min.x);
+        }
+    }
+}
+
+#[cfg(test)]
+mod ole_key_tests {
+    use super::ole_key as ole_picture_key;
+    use crate::RawTag;
+
+    fn tags(hex: &str) -> Vec<RawTag> {
+        hex.as_bytes().chunks(254).map(|c| RawTag { code: 310, value: String::from_utf8_lossy(c).into_owned() }).collect()
+    }
+
+    /// The data of a frame: marker, the twelve doubles of the corners (`c` fills them), then `rest`.
+    fn framed(c: u8, rest: &str) -> String {
+        format!("8055{}{rest}", format!("{c:02X}").repeat(96))
+    }
+
+    #[test]
+    fn frames_of_one_object_share_a_key_wherever_their_corners_are_and_other_objects_do_not() {
+        let a = ole_picture_key(&tags(&framed(0x00, "AABBCCDD")));
+        assert_eq!(a, ole_picture_key(&tags(&framed(0x11, "AABBCCDD"))), "moved or copied: the same picture");
+        assert_ne!(a, ole_picture_key(&tags(&framed(0x00, "AABBCCDE"))), "another object");
+        assert!(a.is_some());
+    }
+
+    #[test]
+    fn corner_bytes_that_spell_the_signature_do_not_change_the_key() {
+        // The first corner starts with the eight bytes of the signature, and no header follows: the corners are left
+        // out of the key as with any other value.
+        let spelled = format!("8055D0CF11E0A1B11AE1{}AABBCCDD", "00".repeat(88));
+        assert_eq!(ole_picture_key(&tags(&spelled)), ole_picture_key(&tags(&framed(0x00, "AABBCCDD"))));
+    }
+
+    #[test]
+    fn the_case_of_the_hex_digits_does_not_change_the_key() {
+        let upper = tags(&framed(0x00, "AABBCCDD"));
+        let lower = tags(&framed(0x00, "aabbccdd"));
+        assert_eq!(ole_picture_key(&upper), ole_picture_key(&lower));
+    }
+
+    #[test]
+    fn a_marker_inside_an_application_group_does_not_start_the_data() {
+        let mut t = vec![RawTag { code: 310, value: "AABB".into() }, RawTag { code: 102, value: "{APP".into() }];
+        t.push(RawTag { code: 100, value: "AcDbOle2Frame".into() });
+        t.push(RawTag { code: 102, value: "}".into() });
+        t.extend(tags(&framed(0x00, "AABBCCDD")));
+        assert_eq!(super::ole_data(&t, usize::MAX).get(..2), Some(&[0xAA, 0xBB][..]));
+    }
+
+    #[test]
+    fn an_object_with_a_damaged_group_has_no_picture_key_to_share() {
+        let mut damaged = tags(&framed(0x00, "AABBCCDD"));
+        damaged.push(RawTag { code: 310, value: "+A".into() });
+        assert_eq!(ole_picture_key(&damaged), None);
+    }
+
+    #[test]
+    fn data_that_starts_with_a_compound_file_is_hashed_whole() {
+        // Also when the signature is a few bytes in (the reader finds it there): the header is hashed too.
+        let late = |dir: &str| format!("8055D0CF11E0A1B11AE1{}0900{}{dir}{}", "00".repeat(22), "00".repeat(16), "11".repeat(200));
+        assert_ne!(ole_picture_key(&tags(&late("01000000"))), ole_picture_key(&tags(&late("02000000"))));
+        // The bytes a frame's corners would take are a compound file's header here (the directory start among them).
+        let file = |dir: &str| format!("D0CF11E0A1B11AE1{}0900{}{dir}{}", "00".repeat(22), "00".repeat(16), "11".repeat(200));
+        assert_ne!(ole_picture_key(&tags(&file("01000000"))), ole_picture_key(&tags(&file("02000000"))));
     }
 }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use cadcraft_doc::{Attrib, Block, EntityKind, EntityStore, Handle};
 use serde_json::{Value, json};
 
-use super::attribs::{blocks_with_attdefs, has_attdefs, reference_count, rename_tag, sync};
+use super::attribs::{blocks_with_attdefs, entry, has_attdefs, reference_count, rename_tag, sync};
 use crate::cmd::curves::KW;
 use crate::cmd::{CommandSpec, bad, bool_or, str_param};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
@@ -53,29 +53,24 @@ fn find(b: &Block, tag: &str) -> Result<Handle> {
         .ok_or_else(|| EngineError::Other(format!("Block \"{}\" has no attribute tagged \"{}\".", b.name, tag.trim())))
 }
 
-fn block(s: &Session, name: &str) -> Result<Arc<Block>> {
-    s.doc()?.block(name).cloned().ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))
-}
-
 /// The block's attribute definitions and how many references it has.
 fn listing(s: &Session, name: &str) -> Result<Value> {
-    let b = block(s, name)?;
+    let (key, b) = entry(s, name)?;
     let atts: Vec<Value> = defs(&b)
         .into_iter()
         .map(|(_, a, layer)| {
             json!({"tag": a.tag, "prompt": a.prompt, "default": a.text.value, "invisible": a.invisible, "constant": a.constant, "height": a.text.height, "layer": layer})
         })
         .collect();
-    Ok(json!({ "block": b.name, "attributes": atts, "references": reference_count(s.doc()?, &b.name) }))
+    Ok(json!({ "block": key, "attributes": atts, "references": reference_count(s.doc()?, &key) }))
 }
 
 /// Replace block `name` with `f` applied to a copy of it; nothing changes when `f` fails.
 fn update_block(s: &mut Session, name: &str, f: impl FnOnce(&mut Block) -> Result<()>) -> Result<()> {
-    let mut b = (*block(s, name)?).clone();
+    let (key, b) = entry(s, name)?;
+    let mut b = (*b).clone();
     f(&mut b)?;
-    let d = s.doc_mut()?;
-    let key = d.blocks.keys().find(|k| k.eq_ignore_ascii_case(name)).cloned().unwrap_or_else(|| b.name.clone());
-    d.blocks.insert(key, Arc::new(b));
+    s.doc_mut()?.blocks.insert(key, Arc::new(b));
     Ok(())
 }
 
@@ -208,7 +203,7 @@ fn apply(s: &mut Session, name: &str, renamed: Option<(&str, &str)>) -> Result<u
 
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("battman", "`name` is required"))?.to_string();
-    let name = block(s, &name)?.name.clone();
+    let (name, _) = entry(s, &name)?;
     let action = str_param(p, "action").unwrap_or("list").to_ascii_lowercase();
     let tag = || str_param(p, "tag").map(str::to_string).ok_or_else(|| bad("battman", format!("`tag` is required for \"{action}\"")));
     let mut renamed = None;
@@ -319,9 +314,9 @@ impl BattmanM {
 
     /// Echo the block's attribute definitions, one per line.
     fn list(&self, s: &mut Session) -> Result<()> {
-        let b = block(s, &self.block)?;
-        let n = reference_count(s.doc()?, &b.name);
-        s.echo(format!("Block {}: {n} reference{} in the drawing.", b.name, if n == 1 { "" } else { "s" }));
+        let (key, b) = entry(s, &self.block)?;
+        let n = reference_count(s.doc()?, &key);
+        s.echo(format!("Block {key}: {n} reference{} in the drawing.", if n == 1 { "" } else { "s" }));
         let lines: Vec<String> = defs(&b)
             .into_iter()
             .map(|(_, a, _)| {
@@ -427,11 +422,11 @@ impl Interactive for BattmanM {
                     });
                 }
                 Input::Text(t) if !t.trim().is_empty() => {
-                    let b = block(s, t.trim())?;
+                    let (key, b) = entry(s, t.trim())?;
                     if !b.entities.iter().any(|e| matches!(e.kind, EntityKind::AttDef(_))) {
-                        return Err(EngineError::Other(format!("Block \"{}\" has no attribute definitions.", b.name)));
+                        return Err(EngineError::Other(format!("Block \"{key}\" has no attribute definitions.")));
                     }
-                    self.block = b.name.clone();
+                    self.block = key;
                     self.stage = Stage::Option;
                     self.list(s)?;
                 }
@@ -457,7 +452,7 @@ impl Interactive for BattmanM {
             Stage::Tag(op) => match &i {
                 Input::Text(t) if !t.trim().is_empty() => {
                     let name = self.block.clone();
-                    let b = block(s, &name)?;
+                    let (_, b) = entry(s, &name)?;
                     let h = find(&b, t)?;
                     let tag = defs(&b).into_iter().find(|(o, ..)| *o == h).map(|(_, a, _)| a.tag.clone()).unwrap_or_default();
                     match op {
