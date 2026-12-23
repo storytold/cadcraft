@@ -165,18 +165,20 @@ sandbox as well if other programs can change these folders.
 | `agent_folders` | The folders this session may open from (`read_folder`) and save to (`write_folder`), and whether files outside them are refused (`confined`). A headless session given several roots of a kind names the first there and lists them all in `read_folders` or `write_folders`. |
 | `screenshot`, `ui_inspect`, `ui_click {x, y}` | Only when connected to the app. |
 
-If another instance holds a fresh drawing lock, `save` refuses to write the file and names
-the holder. This also applies to `execute` with `qsave` or `saveas`, whether headless or
-connected to a window. A window ignores its own lock. Save to a different path to keep both
-copies. Pass `overwrite: true` only if you mean to replace the file despite the lock or a
-change on disk.
-
 Resources: `cadcraft://drawing` (inspect JSON) and `cadcraft://commands` (catalog).
 
 Arguments are checked against each tool's input schema. An unknown tool, `arguments` that aren't an
 object, a missing required argument or one of the wrong type is a JSON-RPC error `-32602` (invalid
 params), so `command_line {}` never presses Enter by accident. A tool that runs and fails (a bad
 point, an unknown command) returns a result with `isError: true` and the message.
+
+### Saving a locked drawing
+
+If another instance holds a fresh drawing lock, `save` refuses to write the file and names
+the holder. This also applies to `execute` with `qsave` or `saveas`, whether headless or
+connected to a window. A window ignores its own lock. Save to a different path to keep both
+copies. Pass `overwrite: true` only if you mean to replace the file despite the lock or a
+change on disk.
 
 ## A typical session
 
