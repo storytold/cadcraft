@@ -154,6 +154,79 @@ fn an_area_added_in_another_view_does_not_change_the_first_one_later() {
         b.iter().map(|b| (b.min.x.round(), b.width().round())).collect::<Vec<_>>()
     };
     assert_eq!(loops(&d), [(5.0, 10.0), (200.0, 20.0)]);
+    assert!(d.s.log.iter().any(|l| l.contains("no longer associative")), "{:?}", d.s.log);
     d.run("move", json!({ "handles": [second.hex()], "from": [0, 0], "to": [0, 50] }));
     assert_eq!(loops(&d), [(5.0, 10.0), (200.0, 20.0)]);
+}
+
+/// A session in a viewport of Layout1 that freezes `first`, with another that freezes `second`, and
+/// the references of blocks holding `squares`: lower left corner, size and the layer of each side.
+fn blocks_seen(squares: &[(f64, f64, [&str; 4])], names: &[&str], first: &[String], second: &[String]) -> (Session, Vec<Handle>, Value) {
+    let mut s = Session::new();
+    for l in first.iter().chain(second) {
+        s.execute("layer.new", &json!({ "name": l })).unwrap();
+    }
+    for name in names {
+        let mut parts = Vec::new();
+        for (at, size, layers) in squares.iter().filter(|(at, ..)| (*at >= 100.0) == (*name == "FAR")) {
+            let (a, b) = (*at, at + size);
+            for ((p, q), layer) in
+                [([a, 0.0], [b, 0.0]), ([b, 0.0], [b, *size]), ([b, *size], [a, *size]), ([a, *size], [a, 0.0])].into_iter().zip(layers)
+            {
+                let h = s.execute("line", &json!({ "points": [p, q] })).unwrap()["handles"][0].clone();
+                s.execute("properties.set", &json!({ "handles": [h], "layer": layer })).unwrap();
+                parts.push(h);
+            }
+        }
+        s.execute("block", &json!({ "name": name, "base": [0, 0], "handles": parts })).unwrap();
+    }
+    let refs = s.doc().unwrap().model.iter().map(|e| e.handle).collect();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let r = s.execute("mview", &json!({ "count": 2, "p1": [20, 20], "p2": [220, 120] })).unwrap();
+    let (one, two) = (r["viewports"][0].clone(), r["viewports"][1].clone());
+    s.execute("vplayer", &json!({ "handles": [one], "freeze": first })).unwrap();
+    s.execute("vplayer", &json!({ "handles": [two], "freeze": second })).unwrap();
+    s.execute("mspace", &json!({ "handle": one })).unwrap();
+    (s, refs, two)
+}
+
+fn only_hatch(s: &Session) -> Hatch {
+    s.doc().unwrap().model.iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h.clone()) } else { None }).unwrap()
+}
+
+/// The hatch was made without layer A. HATCHEDIT, where B is hidden instead, adds an area that A
+/// draws. The whole blocks give the new area but not the old one; the active view gives both.
+#[test]
+fn an_edit_keeps_the_link_when_the_active_view_gives_every_area() {
+    // The inner square is open with either layer hidden, so the outer one is filled.
+    let squares = [(0.0, 20.0, ["0"; 4]), (0.0, 10.0, ["A", "A", "B", "B"]), (200.0, 10.0, ["A"; 4])];
+    let (mut s, refs, two) = blocks_seen(&squares, &["NEAR", "FAR"], &["A".into()], &["B".into()]);
+    let hatch = s.execute("hatch", &json!({ "points": [[5, 5]], "pattern": "ANSI31" })).unwrap()["handle"].clone();
+    s.execute("mspace", &json!({ "handle": two })).unwrap();
+    s.execute("hatchedit", &json!({ "handles": [hatch], "addPoints": [[205, 5]] })).unwrap();
+    s.execute("move", &json!({ "handles": refs.iter().map(|h| h.hex()).collect::<Vec<_>>(), "from": [0, 0], "to": [0, 50] })).unwrap();
+    let h = only_hatch(&s);
+    let mut fills: Vec<_> =
+        h.loops.iter().map(|l| Bounds2::from_points(l.vertices.iter().map(|v| v.p))).map(|b| [b.min.x, b.min.y, b.width()].map(f64::round)).collect();
+    fills.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    assert!(h.associative);
+    assert_eq!(fills, [[0.0, 50.0, 20.0], [200.0, 50.0, 10.0]]);
+}
+
+/// More hidden layers than an entity's xdata has room for: the hatch says it isn't associative,
+/// rather than write a record other programs refuse, or change its fill later.
+#[test]
+fn a_record_too_long_for_a_file_is_not_kept() {
+    let layers: Vec<String> = (0..400).map(|i| format!("Services-{i:03}-{}", "x".repeat(40))).collect();
+    let mut squares = vec![(0.0, 20.0, ["0"; 4])];
+    squares.extend(layers.chunks(4).map(|c| (0.0, 10.0, [c[0].as_str(), &c[1], &c[2], &c[3]])));
+    let (mut s, refs, _) = blocks_seen(&squares, &["NEAR"], &layers, &[]);
+    s.execute("hatch", &json!({ "points": [[5, 5]], "pattern": "ANSI31" })).unwrap();
+    assert!(s.log.iter().any(|l| l.contains("no longer associative")), "{:?}", s.log);
+    s.execute("move", &json!({ "handles": [refs[0].hex()], "from": [0, 0], "to": [50, 0] })).unwrap();
+    let h = only_hatch(&s);
+    let b = Bounds2::from_points(h.loops.iter().flat_map(|l| l.vertices.iter().map(|v| v.p)));
+    assert_eq!((h.associative, b.min.x.round(), b.width().round()), (false, 0.0, 20.0));
+    let text: usize = s.doc().unwrap().model.iter().flat_map(|e| &e.common.xdata).map(|t| t.value.len()).sum();
+    assert!(text < 16 * 1024);
 }

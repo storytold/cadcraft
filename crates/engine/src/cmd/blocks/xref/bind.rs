@@ -97,7 +97,8 @@ fn rename_symbol(d: &mut Drawing, sym: Sym, old: &str, new: &str, merge: bool) {
 const TABLES: [Sym; 7] = [Sym::Linetype, Sym::Style, Sym::Layer, Sym::DimStyle, Sym::MLeaderStyle, Sym::TableStyle, Sym::Block];
 
 /// XREF Bind: xref `key` (loaded) becomes a normal block, its dependent symbols the host's.
-pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> Result<(), String> {
+/// Returns the messages to show.
+pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> Result<Vec<String>, String> {
     let b = d.block(key).ok_or_else(|| format!("no xref \"{key}\""))?;
     if b.xref_path.is_none() {
         return Err(format!("\"{key}\" is not an xref"));
@@ -112,6 +113,7 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> Result<(), Strin
     let mut renamed_layers: HashMap<String, String> = HashMap::new();
     // Every bound layer, those merged into a layer of the host too.
     let mut bound_layers: HashMap<String, String> = HashMap::new();
+    let mut merged_layers: HashSet<String> = HashSet::new();
     for sym in TABLES {
         let mut blocks: Option<HashSet<String>> = (sym == Sym::Block).then(|| d.blocks.keys().map(|k| k.to_ascii_uppercase()).collect());
         for old in names(d, sym).into_iter().filter(|n| has_prefix(n, &prefix)) {
@@ -129,9 +131,11 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> Result<(), Strin
             }
             if sym == Sym::Layer {
                 bound_layers.insert(old.to_ascii_lowercase(), new.clone());
-            }
-            if sym == Sym::Layer && !merged {
-                renamed_layers.insert(old.to_ascii_lowercase(), new.clone());
+                if merged {
+                    merged_layers.insert(new.to_ascii_lowercase());
+                } else {
+                    renamed_layers.insert(old.to_ascii_lowercase(), new.clone());
+                }
             }
             map.insert((sym, old.to_ascii_uppercase()), new);
         }
@@ -172,7 +176,7 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> Result<(), Strin
         b.xref_overlay = false;
         b.xref_status = XrefStatus::NotLoaded;
     }
-    Ok(())
+    Ok(crate::cmd::hatch::recheck_traced(d, &merged_layers))
 }
 
 /// XBIND: copy dependent symbol `name` (`xref|name`, of a loaded xref) into the host as
