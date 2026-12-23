@@ -230,3 +230,44 @@ fn focused_text_edit_keeps_its_paste_event() {
     assert!(app.cmd.buffer.is_empty());
     assert!(app.session.running.is_none());
 }
+
+#[test]
+fn empty_paste_after_copy_still_pastes_the_copied_objects() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let ctx = egui::Context::default();
+    frame(&mut app, &ctx, Vec::new());
+    app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let handles = app.session.doc().unwrap().model.handles();
+    app.session.set_selection(handles);
+    frame(&mut app, &ctx, vec![Event::Copy]);
+    assert_eq!(app.session.clipboard.len(), 1);
+    frame(&mut app, &ctx, Vec::new());
+
+    // The pinned egui fork sends an empty Paste when the OS clipboard holds neither text nor a picture.
+    frame(&mut app, &ctx, vec![Event::Paste(String::new())]);
+    assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("pasteclip"));
+    assert!(app.cmd.buffer.is_empty());
+}
+
+#[test]
+fn dynamic_input_paste_edits_the_active_first_box() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.session.settings.dynmode = true;
+    let ctx = egui::Context::default();
+    frame(&mut app, &ctx, Vec::new());
+    app.cmdline("line");
+    app.cmdline("0,0");
+    assert!(cadcraft_ui_egui::cmdline::dyn_frame(&app).is_some());
+    let tab = Event::Key { key: Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    frame(&mut app, &ctx, vec![Event::Text("40".into())]);
+    frame(&mut app, &ctx, vec![tab.clone()]);
+    frame(&mut app, &ctx, vec![Event::Text("90".into())]);
+    frame(&mut app, &ctx, vec![tab]);
+    assert!(app.cmd.first_active(), "buffer {:?}", app.cmd.buffer);
+    let before = app.cmd.buffer.clone();
+
+    frame(&mut app, &ctx, vec![Event::Paste("50".into())]);
+    let separator = before.chars().find(|c| *c == ',' || *c == '<').unwrap();
+    assert_eq!(app.cmd.buffer, format!("4050{separator}90"));
+    assert!(app.cmd.first_active());
+}

@@ -139,10 +139,12 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                             && !app.session.clipboard.is_empty()
                             && app.session.clipboard_source.as_ref().is_some_and(|src| src.uid.is_some() && src.serial == copy.serial)
                     });
-                    if !matches_copy {
+                    if !matches_copy && held.is_none() {
                         app.session.echo("These clipboard objects are only available in the CADCraft window that copied them.");
                         continue;
                     }
+                    // An explicit paste command still runs below when the marker does not match;
+                    // its local-object fallback is its concern.
                     true
                 } else {
                     let h = hash(&text);
@@ -160,7 +162,7 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                 }
                 // While the user is typing or a command asks for input, a TSV clipboard paste is
                 // command-line text rather than a new table.
-                let command_line_owns = own && (!app.cmd.buffer.is_empty() || app.session.prompting());
+                let command_line_owns = own && held.is_none() && (!app.cmd.buffer.is_empty() || app.session.prompting());
                 if !drawing_payload
                     && !shift
                     && !command_line_owns
@@ -200,7 +202,10 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                 }
                 // Plain text from this window's clipboard chord belongs to the command line; a
                 // floating panel's paste (no event of its own here) keeps pasting what it asked for.
-                if own {
+                if own && !text.is_empty() {
+                    // The text did not answer a held paste; cancel any request still waiting so its
+                    // later fallback cannot replace the command-line text with a paste.
+                    app.paste.cancel();
                     kept.push(egui::Event::Paste(text));
                 } else {
                     out.push(ShortcutAction::Command(paste_cmd()));

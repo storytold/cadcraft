@@ -416,8 +416,8 @@ fn keypad_types_point(app: &CadApp) -> bool {
     !app.session.current_prompt().is_some_and(|p| p.accept.text)
 }
 
-/// Append pasted clipboard text to the command line as editable single-line text: CR/LF/Tab
-/// become spaces (a CRLF pair becomes one space), and no character acts as Enter/Space/Tab input.
+/// Format pasted clipboard text as editable single-line text: CR/LF/Tab become spaces (a CRLF
+/// pair becomes one space), and no character acts as Enter/Space/Tab input.
 fn paste_into_buffer(buffer: &mut String, text: &str) {
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
@@ -526,7 +526,10 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
                     app.session.echo("Clipboard text is too long for the command line (64 KiB limit)");
                     continue;
                 }
-                paste_into_buffer(&mut app.cmd.buffer, &t);
+                let mut pasted = String::with_capacity(t.len());
+                paste_into_buffer(&mut pasted, &t);
+                let f = dyn_frame(app);
+                app.cmd.type_text(&pasted, f);
             }
             egui::Event::Text(t) => {
                 if t == " " && !space_is_text {

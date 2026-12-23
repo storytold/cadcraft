@@ -686,3 +686,108 @@ fn a_late_picture_does_not_cancel_a_command_started_after_the_paste_was_given_up
     frame(&mut app, vec![picture], 0.01);
     assert_eq!(running(&app).as_deref(), Some("line"), "the late picture answers a paste that was given up");
 }
+
+/// Edit > Paste of TSV text must still start PASTETABLE while a command waits for input.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn explicit_paste_of_tsv_while_a_command_waits_starts_pastetable() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let ctx = egui::Context::default();
+    let mut now = 0.0;
+    let mut frame = |app: &mut CadApp, events: Vec<egui::Event>, dt: f64| {
+        now += dt;
+        ctx.begin_pass(egui::RawInput { events, time: Some(now), ..Default::default() });
+        cadcraft_ui_egui::menus::shortcuts(app, &ctx);
+        ctx.end_pass().textures_delta.clear();
+    };
+    let running = |app: &CadApp| app.session.running.as_ref().map(|r| r.id.clone());
+
+    app.start("line");
+    assert!(app.session.prompting());
+    app.start("pasteclip");
+    assert_eq!(running(&app).as_deref(), Some("line"));
+    frame(&mut app, vec![], 0.01);
+    frame(&mut app, vec![egui::Event::Paste("A\tB\n1\t2".into())], 0.01);
+    assert_eq!(running(&app).as_deref(), Some("pastetable"));
+}
+
+/// An explicit paste command still runs its local-object fallback when the clipboard holds another window's marker.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn explicit_paste_with_a_foreign_local_marker_still_pastes_local_objects() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let h = app.session.doc().unwrap().model.handles();
+    app.session.set_selection(h);
+    app.run("copyclip", json!({})).unwrap();
+    let ctx = egui::Context::default();
+    let mut now = 0.0;
+    let mut frame = |app: &mut CadApp, events: Vec<egui::Event>, dt: f64| {
+        now += dt;
+        ctx.begin_pass(egui::RawInput { events, time: Some(now), ..Default::default() });
+        cadcraft_ui_egui::menus::shortcuts(app, &ctx);
+        ctx.end_pass().textures_delta.clear();
+    };
+    let running = |app: &CadApp| app.session.running.as_ref().map(|r| r.id.clone());
+
+    app.start("pasteclip");
+    frame(&mut app, vec![], 0.01);
+    frame(&mut app, vec![egui::Event::Paste("CADCraft clipboard (local drawing objects): foreign".into())], 0.01);
+    assert_eq!(running(&app).as_deref(), Some("pasteclip"));
+}
+
+/// Plain text that arrives while a paste request waits in its launch frame is command-line text and cancels that wait.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn unsolicited_paste_text_cancels_the_waiting_paste_it_does_not_answer() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.set_clipboard_late_answers(false);
+    app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let h = app.session.doc().unwrap().model.handles();
+    app.session.set_selection(h);
+    app.run("copyclip", json!({})).unwrap();
+    let ctx = egui::Context::default();
+    let mut now = 0.0;
+    let mut frame = |app: &mut CadApp, events: Vec<egui::Event>, dt: f64| {
+        now += dt;
+        ctx.begin_pass(egui::RawInput { events, time: Some(now), ..Default::default() });
+        cadcraft_ui_egui::menus::shortcuts(app, &ctx);
+        cadcraft_ui_egui::cmdline::keyboard(app, &ctx);
+        ctx.end_pass().textures_delta.clear();
+    };
+    let running = |app: &CadApp| app.session.running.as_ref().map(|r| r.id.clone());
+
+    app.start("pasteblock");
+    frame(&mut app, vec![egui::Event::Paste("10,20".into())], 0.01);
+    assert_eq!(app.cmd.buffer, "10,20");
+    frame(&mut app, vec![], 0.01);
+    frame(&mut app, vec![], 0.01);
+    assert_eq!(app.cmd.buffer, "10,20", "the old paste's fallback must not clear the pasted text");
+    assert_eq!(running(&app), None);
+}
+
+/// A rejected local marker still counts as this frame's Paste, so the same frame's Cmd/Ctrl+V chord is not run again.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn rejected_paste_marker_still_suppresses_its_keyboard_chord() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let h = app.session.doc().unwrap().model.handles();
+    app.session.set_selection(h);
+    app.run("copyclip", json!({})).unwrap();
+    let ctx = egui::Context::default();
+    let mut now = 0.0;
+    let mut frame = |app: &mut CadApp, events: Vec<egui::Event>, dt: f64| {
+        now += dt;
+        ctx.begin_pass(egui::RawInput { events, time: Some(now), ..Default::default() });
+        cadcraft_ui_egui::menus::shortcuts(app, &ctx);
+        let mut out = ctx.end_pass();
+        out.textures_delta.clear();
+        out.viewport_output.into_values().flat_map(|v| v.commands).any(|c| c == egui::ViewportCommand::RequestPaste)
+    };
+
+    let key = egui::Event::Key { key: egui::Key::V, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
+    frame(&mut app, vec![key, egui::Event::Paste("CADCraft clipboard (local drawing objects): foreign".into())], 0.01);
+    assert!(!frame(&mut app, vec![], 0.01), "the rejected paste's chord must not start another paste");
+    assert!(app.session.running.is_none());
+}
