@@ -60,8 +60,15 @@ The server waits up to 60 s for the app to answer a request. After that it repli
 - `{"id": …, "ok": false, "error": "timeout", "state": "not-run"}`: the app had not started the request.
   It is cancelled and will never run, so sending it again is safe.
 - `{"id": …, "ok": false, "error": "timeout", "state": "may-have-run"}`: the app had already started it.
-  It may still finish and change the drawing, and its late result is discarded. Inspect the drawing
-  (`drawing.inspect`) before sending it again.
+  It may still change the drawing. The server discards the late reply. Wait for the operation
+  to finish and check the affected state in the same drawing and space before retrying.
+  A `drawing.inspect` summary alone cannot tell you whether a MOVE ran. Pass
+  `{"entities": true}` to `drawing.inspect` and compare the affected handles' geometry with
+  the original positions. To search beyond the first page, call `engine.execute` with
+  `{"command": "entities", "params": {"offset": 0, "limit": 200}}`. Increase `offset` by
+  `returned` until you find the handles or reach `count`. Stop on an empty page.
+  For a layer change, pass `{"layers": true}` to `drawing.inspect`.
+  If you cannot establish that the edit did not run, do not repeat it.
 
 The table below describes top-level control-protocol methods: names for the request's `method`
 field. `engine.commands` returns a separate command catalog, not a list of additional methods.

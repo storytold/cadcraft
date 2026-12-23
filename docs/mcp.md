@@ -143,19 +143,13 @@ sandbox as well if other programs can change these folders.
 
 ## Tools
 
-When connecting to a running window, use the matching version of `cadcraft-cli`.
-The CLI lists the available options and the window builds the reply. An older window can
-return full lists and ignore `brief`. With a newer window and an older CLI, inspection can
-return only the summary even though the CLI still advertises lists. Update both and request
-the lists you need, for example `inspect_drawing {"layers": true, "entities": true}`.
-
 | Tool | What it does |
 |---|---|
 | `command_line {text}` | Type at the command line exactly like a person: `line 0,0 @10,0 @0,5 c`, `circle 5,2 1`, `offset 0.5`, `zoom e`. Spaces act as Enter; empty text is Enter. Returns the new prompt, keywords and output. |
 | `script {text}` | A multi-line script (like `.scr` files). |
 | `execute {command, params}` | Any command with JSON parameters, never a dialog. `list_commands` shows ids and parameter docs. |
 | `list_commands {filter?}` | The command catalog; `filter` matches part of a command's id, label or an alias. |
-| `inspect_drawing {entities?, layers?, linetypes?, textStyles?, dimStyles?, blocks?, layouts?, limit?}` | A summary small by default on a large drawing: counts by type, extents, numbers of layers/styles/blocks/layouts, current layer, selection, view, undo labels, `skipped` and `readNotes`. `entities: true` adds up to `limit` entities (default 200) with handles and geometry; `layers: true`, `blocks: true`, … each add that full list. |
+| `inspect_drawing {entities?, layers?, linetypes?, textStyles?, dimStyles?, blocks?, layouts?, limit?}` | The default summary includes counts by type, extents, numbers of layers/styles/blocks/layouts, current layer, selection, view, undo labels, `skipped` and `readNotes`. `entities: true` adds up to `limit` entities (default 200) with handles and geometry. `layers: true`, `blocks: true`, … each add that full list. In a connected session both the CLI and the window must support the requested inspection flags. |
 | `execute {"command": "shapes", "params": {type?, layer?, window?, crossing?, limit?, offset?, tolerance?}}` | Facts about the closed shapes — closed polylines, circles, full ellipses, closed splines: perimeter, area, centroid, winding, the first self-intersection and coincident vertices, exact with arcs and bulges. Other matches are counted under `skipped` with the reason. `selfCheck` says what was found, analysed and skipped, the caps hit with their values (`limit`, `crossingSegments`) and implausible values (perimeter past 10× the bounding-box diagonal, area larger than the drawing extents, each past a 1e-9 relative tolerance for rounding; with no visible objects there are no extents, so no area bound applies). |
 | `execute {"command": "shapes", "params": {type?, layer?, window?, crossing?, limit?, offset?, tolerance?}}` | Facts about the closed shapes — closed polylines, circles, full ellipses, closed splines: perimeter, area, centroid, winding, the first self-intersection and coincident vertices, exact with arcs and bulges. Other matches are counted under `skipped` with the reason. |
 | `execute {"command": "usage", "params": {type?, limit?, offset?}}` | Read-only cross-reference of the layers, blocks, text styles and linetypes: for each, the objects in model space and layouts that use it, the objects in block definitions that use it, whether it is used only inside block definitions, and whether it is empty or unused. `summary` counts each kind and `unused` lists what PURGE would offer, in table order. One scan reads at most 5,000,000 objects; a larger drawing sets `incomplete: true` with an `incompleteReason`, because counts, statuses and summaries then omit the objects past the limit. |
@@ -168,6 +162,12 @@ the lists you need, for example `inspect_drawing {"layers": true, "entities": tr
 | `screenshot`, `ui_inspect`, `ui_click {x, y}` | Only when connected to the app. |
 
 Resources: `cadcraft://drawing` (the `inspect_drawing` summary — counts, extents, list sizes, selection; entities and full lists only via the tool's opt-in parameters) and `cadcraft://commands` (catalog).
+
+If a reply is lost and an edit may have run, check the affected objects in the same drawing
+and space before retrying. For example, after a MOVE, use `query_entities` to compare the
+geometry at the original handles. Counts and extents can stay the same even when the objects
+moved. For a layer change, use `inspect_drawing {"layers": true}`. Retry only if you can
+confirm the edit did not run.
 
 Arguments are checked against each tool's input schema. An unknown tool, `arguments` that aren't an
 object, a missing required argument or one of the wrong type is a JSON-RPC error `-32602` (invalid

@@ -495,9 +495,13 @@ impl Remote {
     }
 }
 
+// The default inspection omits geometry. A MOVE can leave even the extents unchanged.
+const CHECK_BEFORE_RETRY: &str = "Inspect the drawing first. Check the affected handles with `query_entities` in the same drawing and space, \
+    or request the affected list from `inspect_drawing`. Only retry an edit if you know it did not run.";
+
 /// The error for a mutation that may have reached the app but whose reply was lost.
 fn maybe_applied(addr: &str, method: &str, e: &std::io::Error) -> String {
-    format!("CADCraft at {addr}: {e}; the reply was lost, so `{method}` may or may not have been applied. Inspect the drawing first")
+    format!("CADCraft at {addr}: {e}. The reply was lost, so `{method}` may or may not have been applied. {CHECK_BEFORE_RETRY}")
 }
 
 /// An `unauthorized` reply (the app also closes the connection).
@@ -538,7 +542,7 @@ impl Backend for Remote {
             // A timeout says whether the request can still have run (#345).
             Err(match v.get("state").and_then(Value::as_str) {
                 Some("not-run") => format!("{e}: CADCraft did not start `{method}` and won't; it is safe to send again"),
-                Some("may-have-run") => format!("{e}: `{method}` may or may not have been applied. Inspect the drawing first"),
+                Some("may-have-run") => format!("{e}: `{method}` may or may not have been applied. {CHECK_BEFORE_RETRY}"),
                 _ => e.to_string(),
             })
         }
@@ -912,6 +916,7 @@ mod tests {
         remote.token = Some("stale-token".into());
         let err = remote.call("engine.execute", json!({"command": "circle", "params": {}})).unwrap_err();
         assert!(err.contains("may or may not have been applied"), "{err}");
+        assert!(err.contains("query_entities") && err.contains("inspect_drawing"), "{err}");
         assert_eq!(server.join().unwrap(), 1);
         crate::control_token::revoke(port);
         assert!(remote.token.is_none());
@@ -937,6 +942,7 @@ mod tests {
             let mut remote = Remote::connect(&addr).unwrap();
             let err = remote.call("engine.execute", json!({"command": "circle", "params": {}})).unwrap_err();
             assert!(err.starts_with("timeout") && err.contains(want), "{err}");
+            assert_eq!(err.contains("query_entities"), state == "may-have-run", "{err}");
             server.join().unwrap();
             crate::control_token::revoke(port);
         }
