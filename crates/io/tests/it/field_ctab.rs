@@ -943,6 +943,30 @@ fn a_constant_attribute_field_is_bounded_as_the_tab_shows_it() {
     assert!(field.extents(&space).width() > 2.0 * plain.extents(&space).width());
 }
 
+/// A constant attribute definition with a field of no cached text shows the tab until it is
+/// edited; the edit shows, and is saved as plain text.
+#[test]
+fn an_edit_to_an_uncached_constant_attribute_field_is_kept() {
+    let (mut d, _) = constant_field_reference(false);
+    let def_of = |d: &Drawing| d.blocks["TB"].entities.iter().find(|e| matches!(e.kind, EntityKind::AttDef(_))).unwrap().handle;
+    let ah = def_of(&d);
+    let dict = field_objects(&mut d, ah, CODE, "");
+    Arc::make_mut(&mut d.foreign).entities.insert(ah, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
+    let shown = |d: &Drawing, value: &str| d.foreign.text_field(def_of(d)).and_then(|f| f.text_for(value, LONG_SHEET));
+    let mut loaded = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
+    assert!(shown(&loaded, "MODEL").is_some(), "the loaded value shows the tab");
+    let lh = def_of(&loaded);
+    let block = Arc::make_mut(loaded.blocks.get_mut("TB").unwrap());
+    assert!(block.entities.modify(lh, |e| {
+        if let EntityKind::AttDef(a) = &mut e.kind {
+            a.text.value = "REV A".into();
+        }
+    }));
+    assert_eq!(shown(&loaded, "REV A"), None, "the edit shows");
+    let again = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&loaded).as_bytes()).unwrap();
+    assert!(again.foreign.text_field(def_of(&again)).is_none(), "saved as plain text");
+}
+
 /// Block boxes measured for one tab are not used for the next.
 #[test]
 fn viewport_bounds_forget_the_blocks_when_the_tab_changes() {

@@ -692,11 +692,14 @@ fn keep_attrib_dictionaries(f: &mut Foreign, (blocks, entities): (&Recs, &Recs),
 fn keep_text_values(f: &mut Foreign, d: &Drawing) {
     let mut values = Vec::new();
     for e in all_entities(d) {
-        if let EntityKind::Text(t) = &e.kind
-            && t.value.len() <= cadcraft_doc::field::MAX_CODE
-            && f.text_field(e.handle).is_some_and(|x| x.cached.is_empty())
-        {
-            values.push((e.handle, t.value.clone()));
+        // A constant attribute definition is drawn as the text it holds, with its own field.
+        let value = match &e.kind {
+            EntityKind::Text(t) => &t.value,
+            EntityKind::AttDef(a) => &a.text.value,
+            _ => continue,
+        };
+        if value.len() <= cadcraft_doc::field::MAX_CODE && f.text_field(e.handle).is_some_and(|x| x.cached.is_empty()) {
+            values.push((e.handle, value.clone()));
         }
     }
     f.text_values.extend(values);
@@ -733,6 +736,7 @@ fn without_edited_fields(d: &Drawing, f: &Foreign) -> Option<Foreign> {
     let edited: Vec<Handle> = all_entities(d)
         .filter_map(|e| match &e.kind {
             EntityKind::Text(t) if f.text_values.get(&e.handle).is_some_and(|v| *v != t.value) => Some(e.handle),
+            EntityKind::AttDef(a) if f.text_values.get(&e.handle).is_some_and(|v| *v != a.text.value) => Some(e.handle),
             _ => None,
         })
         .collect();
