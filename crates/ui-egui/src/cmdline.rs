@@ -681,12 +681,7 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
                 }
                 Key::ArrowLeft | Key::ArrowRight | Key::Home | Key::End if !modifiers.any() => app.cmd.move_caret(key),
                 Key::Tab => tab(app),
-                Key::Delete if !modifiers.any() && app.cmd.caret() < app.cmd.buffer.len() => app.cmd.delete_forward(),
-                // A held Delete's repeats stay with the command line: holding it to erase typed text
-                // can't run on into the drawing, as with Backspace on a Mac.
-                Key::Delete if !repeat && app.cmd.buffer.is_empty() && !app.session.prompting() => {
-                    let _ = app.run("erase.selection", serde_json::json!({}));
-                }
+                Key::Delete => forward_delete(app, repeat, modifiers),
                 _ => {}
             },
             _ => {}
@@ -697,6 +692,18 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
         app.cmd.note_typing();
     }
     app.cmd.forget_stale_first(dyn_frame(app).is_some());
+}
+
+/// The Delete key at the command line: erase the character after the caret. With nothing typed
+/// and no command running, a fresh press erases the selection; a held Delete's repeats stay with
+/// the command line, so holding it to erase typed text can't run on into the drawing, as with
+/// Backspace on a Mac.
+fn forward_delete(app: &mut CadApp, repeat: bool, modifiers: egui::Modifiers) {
+    if !modifiers.any() && app.cmd.caret() < app.cmd.buffer.len() {
+        app.cmd.delete_forward();
+    } else if !repeat && app.cmd.buffer.is_empty() && !app.session.prompting() {
+        let _ = app.run("erase.selection", serde_json::json!({}));
+    }
 }
 
 /// What Escape does, and the right-click or menu "Cancel" that stand for it: what was typed so far
