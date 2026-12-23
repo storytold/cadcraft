@@ -399,7 +399,10 @@ fn write_classes(w: &mut W, d: &Drawing, cx: &Ctx, every: &[&Entity], wipeout_va
         w.s(0, "CLASS");
         w.s(1, dxf_name);
         w.s(2, cpp);
-        w.s(3, "ObjectDBX Classes");
+        // CLASS group 3 names the application that registers the type. Raster classes
+        // belong to the Imaging Support Module (ISM), as in the pinned DWG class table.
+        let raster = matches!(dxf_name, "IMAGE" | "IMAGEDEF" | "IMAGEDEF_REACTOR" | "RASTERVARIABLES");
+        w.s(3, if raster && !cx.bridge { "ISM" } else { "ObjectDBX Classes" });
         w.i(90, proxy);
         w.i(280, 0);
         w.i(281, i64::from(is_entity));
