@@ -26,7 +26,7 @@ use args::{Command, parse};
 use clap::CommandFactory;
 use commands::commands;
 use convert::convert;
-use error::Result;
+use error::{CliError, Result};
 use info::info;
 use mcp::mcp;
 use output::Streams;
@@ -143,8 +143,9 @@ where
     };
     let mut code = 0;
     if let Err(e) = result {
+        let usage = matches!(&e, CliError::Usage(_));
         io.errln(format_args!("error: {e}"));
-        code = 1;
+        code = if usage { 2 } else { 1 };
     }
     io.finish();
     if io.stdout_failed() { 1 } else { code }
@@ -396,6 +397,209 @@ mod tests {
         let msg = String::from_utf8_lossy(&err);
         assert!(msg.contains("--background") && msg.contains("foo"), "{msg}");
         assert!(!dir.join("foo.svg").exists());
+    }
+
+    #[test]
+    fn commands_file_runs_entries_in_order_and_round_trips_more_than_sixty_entities() {
+        let dir = scratch_dir("commands-file");
+        let cmds = dir.join("commands.json");
+        let entries: Vec<serde_json::Value> =
+            (0..65).map(|i| json!({"command": "line", "params": {"points": [[f64::from(i), 0.0], [f64::from(i), 1.0]]}})).collect();
+        // A UTF-8 BOM, as Windows editors often write, must not break parsing.
+        let mut bytes = b"\xEF\xBB\xBF".to_vec();
+        bytes.extend_from_slice(serde_json::to_string(&entries).unwrap().as_bytes());
+        std::fs::write(&cmds, bytes).unwrap();
+        let dxf = dir.join("many.dxf");
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let args = ["run", "--commands", cmds.to_str().unwrap(), "--save", dxf.to_str().unwrap()];
+        assert_eq!(run(args, &mut out, &mut err), 0, "{}", String::from_utf8_lossy(&err));
+        let lines: Vec<&str> = std::str::from_utf8(&out).unwrap().lines().collect();
+        assert_eq!(lines.len(), 65, "one JSON line per command result: {}", String::from_utf8_lossy(&err));
+        let handles: Vec<cadcraft_engine::doc::Handle> = lines
+            .iter()
+            .map(|l| {
+                let v: serde_json::Value = serde_json::from_str(l).expect("stdout must be JSON lines");
+                cadcraft_engine::doc::Handle::parse_hex(v["handles"][0].as_str().expect("handle string")).expect("valid handle")
+            })
+            .collect();
+        let doc = cadcraft_io::read(&std::fs::read(&dxf).unwrap(), "many.dxf").unwrap();
+        for (i, h) in handles.iter().enumerate() {
+            let e = doc.entity(*h).unwrap_or_else(|| panic!("missing handle {h:?} for entry {i}"));
+            let cadcraft_engine::doc::EntityKind::Line(l) = &e.kind else {
+                panic!("entry {i} ({h:?}) is not a Line: {:?}", e.kind);
+            };
+            let x = f64::from(i as u32);
+            assert!((l.a.x - x).abs() < 1e-9 && l.a.y.abs() < 1e-9, "entry {i} start {:?} != ({x}, 0)", l.a);
+            assert!((l.b.x - x).abs() < 1e-9 && (l.b.y - 1.0).abs() < 1e-9, "entry {i} end {:?} != ({x}, 1)", l.b);
+        }
+        let mut info = Vec::new();
+        assert_eq!(run(["info", dxf.to_str().unwrap(), "--compact"], &mut info, &mut Vec::new()), 0);
+        let v: serde_json::Value = serde_json::from_slice(&info).unwrap();
+        assert_eq!(v["counts"]["Line"].as_u64(), Some(65), "{v}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commands_file_cannot_be_overwritten_by_save_or_export() {
+        let dir = scratch_dir("commands-no-overwrite");
+        let cmds = dir.join("commands.json");
+        let body = br#"[{"command":"line","params":{"points":[[0,0],[1,0]]}}]"#;
+        std::fs::write(&cmds, body).unwrap();
+        let sub = dir.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let rel = sub.join("..").join("commands.json");
+        let missing_sub = dir.join("nonexistent_sub");
+        let missing_rel = missing_sub.join("..").join("commands.json");
+        let alias = dir.join("alias.json");
+        std::fs::hard_link(&cmds, &alias).unwrap();
+        let missing_alias = missing_sub.join("..").join("alias.json");
+        let cmds_s = cmds.to_str().unwrap();
+        let rel_s = rel.to_str().unwrap();
+        let missing_rel_s = missing_rel.to_str().unwrap();
+        let alias_s = alias.to_str().unwrap();
+        let missing_alias_s = missing_alias.to_str().unwrap();
+
+        #[cfg(unix)]
+        let sym = dir.join("sym.json");
+        #[cfg(unix)]
+        let sym_s = {
+            std::os::unix::fs::symlink(&cmds, &sym).unwrap();
+            sym.to_str().unwrap().to_string()
+        };
+        let cases: Vec<Vec<&str>> = vec![
+            vec!["run", "--commands", cmds_s, "--save", cmds_s],
+            vec!["run", "--commands", cmds_s, "--export", cmds_s],
+            vec!["run", "--commands", cmds_s, "--save", cmds_s, "--in-place"],
+            vec!["run", "--commands", cmds_s, "--export", cmds_s, "--in-place"],
+            vec!["run", "--commands", cmds_s, "--save", rel_s],
+            vec!["run", "--commands", cmds_s, "--export", alias_s],
+            vec!["run", "--commands", cmds_s, "--save", missing_rel_s],
+            vec!["run", "--commands", cmds_s, "--export", missing_rel_s],
+            vec!["run", "--commands", cmds_s, "--save", missing_rel_s, "--in-place"],
+            vec!["run", "--commands", cmds_s, "--export", missing_rel_s, "--in-place"],
+            vec!["run", "--commands", cmds_s, "--save", missing_alias_s],
+            #[cfg(unix)]
+            vec!["run", "--commands", cmds_s, "--save", &sym_s],
+        ];
+
+        for args in cases {
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            assert_eq!(run(args.clone(), &mut out, &mut err), 2, "{args:?}");
+            let msg = String::from_utf8_lossy(&err);
+            assert!(msg.contains("--commands"), "missing --commands in stderr for {args:?}: {msg}");
+            assert!(out.is_empty(), "{args:?}");
+            assert!(!missing_sub.exists(), "missing parent should not be created: {args:?}");
+            assert_eq!(std::fs::read(&cmds).unwrap(), body, "{args:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commands_file_accepts_an_empty_array() {
+        let dir = scratch_dir("commands-empty");
+        let cmds = dir.join("empty.json");
+        let dxf = dir.join("empty.dxf");
+        std::fs::write(&cmds, "[]").unwrap();
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        assert_eq!(run(["run", "--commands", cmds.to_str().unwrap(), "--save", dxf.to_str().unwrap()], &mut out, &mut err), 0);
+        assert!(out.is_empty(), "no command results");
+        assert!(!String::from_utf8_lossy(&err).contains("error:"), "{}", String::from_utf8_lossy(&err));
+        assert!(dxf.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commands_file_accepts_utf16_with_a_byte_order_mark() {
+        let dir = scratch_dir("commands-utf16");
+        let json = r#"[{"command":"line","params":{"points":[[0,0],[1,0]]}},{"command":"line","params":{"points":[[0,1],[1,1]]}}]"#;
+        let le: Vec<u8> = [0xff, 0xfe].into_iter().chain(json.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        let be: Vec<u8> = [0xfe, 0xff].into_iter().chain(json.encode_utf16().flat_map(u16::to_be_bytes)).collect();
+        for (name, bytes) in [("le.json", le), ("be.json", be)] {
+            let cmds = dir.join(name);
+            std::fs::write(&cmds, bytes).unwrap();
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            assert_eq!(run(["run", "--commands", cmds.to_str().unwrap()], &mut out, &mut err), 0, "{name}: {}", String::from_utf8_lossy(&err));
+            assert_eq!(std::str::from_utf8(&out).unwrap().lines().count(), 2, "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commands_file_reports_the_file_and_element_for_bad_json() {
+        let dir = scratch_dir("commands-bad");
+        let write = |name: &str, body: &[u8]| {
+            let p = dir.join(name);
+            std::fs::write(&p, body).unwrap();
+            p
+        };
+        let check = |p: &std::path::Path, needles: &[&str]| {
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            assert_eq!(run(["run", "--commands", p.to_str().unwrap()], &mut out, &mut err), 2, "{needles:?}");
+            let msg = String::from_utf8_lossy(&err);
+            assert!(msg.contains("--commands") && msg.contains(p.file_name().unwrap().to_str().unwrap()), "missing path: {msg}");
+            for n in needles {
+                assert!(msg.contains(n), "missing {n:?}: {msg}");
+            }
+            assert!(out.is_empty());
+        };
+        check(&write("syntax.json", b"{"), &["invalid JSON"]);
+        check(&write("not-array.json", b"{}"), &["expected a JSON array"]);
+        check(&write("missing.json", br#"[{"command":"line","params":{"points":[[0,0],[1,0]]}},{"params":{}}]"#), &["[1]", "command"]);
+        check(&write("params.json", br#"[{"command":"line","params":[]}]"#), &["[0]", "params", "JSON object"]);
+        check(&write("entry.json", b"[42]"), &["[0]", "JSON object"]);
+        check(&write("utf8.json", &[0xc3, 0x28]), &["UTF-8"]);
+        check(&write("utf16-odd.json", &[0xff, 0xfe, b'[', 0, b']']), &["UTF-16"]);
+        check(&write("utf16-surrogate.json", &[0xff, 0xfe, 0x00, 0xd8]), &["UTF-16"]);
+        let missing = dir.join("missing-file.json");
+        let mut err = Vec::new();
+        assert_eq!(run(["run", "--commands", missing.to_str().unwrap()], &mut Vec::new(), &mut err), 2);
+        let msg = String::from_utf8_lossy(&err);
+        assert!(msg.contains("--commands") && msg.contains("missing-file.json"), "{msg}");
+        // The file is validated before any drawing is opened or written.
+        let saved = dir.join("should-not-exist.dxf");
+        let bad = dir.join("early.json");
+        std::fs::write(&bad, br#"[{"params":{}}]"#).unwrap();
+        let mut err = Vec::new();
+        assert_eq!(run(["run", "--commands", bad.to_str().unwrap(), "--save", saved.to_str().unwrap()], &mut Vec::new(), &mut err), 2);
+        assert!(!saved.exists(), "nothing is saved when --commands fails validation");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commands_file_conflicts_with_inline_steps() {
+        let dir = scratch_dir("commands-conflict");
+        let cmds = dir.join("c.json");
+        std::fs::write(&cmds, "[]").unwrap();
+        for extra in [["--cmd", "line"], ["--script", "LINE"], ["--script-file", "a.scr"]] {
+            let mut args = vec!["run", "--commands", cmds.to_str().unwrap()];
+            args.extend(extra);
+            let mut err = Vec::new();
+            assert_eq!(run(args, &mut Vec::new(), &mut err), 2, "{extra:?}");
+            let msg = String::from_utf8_lossy(&err);
+            assert!(msg.contains("--commands") && msg.contains("cannot be used with"), "{msg}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commands_file_rejects_oversized_file_before_running() {
+        let dir = scratch_dir("commands-oversize");
+        let huge = dir.join("huge.json");
+        let saved = dir.join("should-not-exist.dxf");
+        std::fs::write(&huge, vec![b' '; run::MAX_COMMANDS_FILE_BYTES + 1]).unwrap();
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        assert_eq!(run(["run", "--commands", huge.to_str().unwrap(), "--save", saved.to_str().unwrap()], &mut out, &mut err), 2);
+        let msg = String::from_utf8_lossy(&err);
+        let limit = run::MAX_COMMANDS_FILE_BYTES.to_string();
+        assert!(msg.contains("--commands") && msg.contains("huge.json") && msg.contains(&limit), "{msg}");
+        assert!(out.is_empty());
+        assert!(!saved.exists(), "nothing is saved when --commands exceeds the size limit");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

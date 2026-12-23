@@ -29,6 +29,8 @@ pub enum Preference {
     Spanish,
     #[serde(rename = "cs")]
     Czech,
+    #[serde(rename = "sk")]
+    Slovak,
     #[serde(rename = "ru")]
     Russian,
     #[serde(rename = "fr")]
@@ -71,7 +73,7 @@ pub enum Preference {
     Thai,
 }
 impl Preference {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::Auto,
         Self::English,
         Self::Greek,
@@ -81,6 +83,7 @@ impl Preference {
         Self::German,
         Self::Spanish,
         Self::Czech,
+        Self::Slovak,
         Self::Russian,
         Self::French,
         Self::Chinese,
@@ -144,6 +147,7 @@ impl Preference {
             Self::German => "de",
             Self::Spanish => "es",
             Self::Czech => "cs",
+            Self::Slovak => "sk",
             Self::Russian => "ru",
             Self::French => "fr",
             Self::Chinese => "zh",
@@ -183,6 +187,7 @@ impl Preference {
             Self::German => "Deutsch",
             Self::Spanish => "Español",
             Self::Czech => "Čeština",
+            Self::Slovak => "Slovenčina",
             Self::Russian => "Русский",
             Self::French => "Français",
             Self::Chinese => "简体中文",
@@ -268,6 +273,7 @@ impl Preference {
             Self::German => "de",
             Self::Spanish => "es",
             Self::Czech => "cs",
+            Self::Slovak => "sk",
             Self::Russian => "ru",
             Self::French => "fr",
             Self::Chinese => "zh",
@@ -304,7 +310,7 @@ pub struct Language {
     catalog: OnceLock<Catalog<'static>>,
 }
 
-pub static LANGUAGES: [Language; 28] = [
+pub static LANGUAGES: [Language; 29] = [
     Language { code: "en", name: "English", source: "", plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
     Language { code: "pl", name: "Polski", source: include_str!("i18n/pl.tsv"), plural: plural_pl, plural_forms: 3, catalog: OnceLock::new() },
     // Greek: one for exactly 1; other for zero and all other integer counts.
@@ -327,6 +333,7 @@ pub static LANGUAGES: [Language; 28] = [
     // Spanish integer plurals follow the English rule too.
     Language { code: "es", name: "Español", source: include_str!("i18n/es.tsv"), plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
     Language { code: "cs", name: "Čeština", source: include_str!("i18n/cs.tsv"), plural: plural_cs, plural_forms: 3, catalog: OnceLock::new() },
+    Language { code: "sk", name: "Slovenčina", source: include_str!("i18n/sk.tsv"), plural: plural_cs, plural_forms: 3, catalog: OnceLock::new() },
     // Russian integer plurals follow the Ukrainian rule: one (1, 21), few (2–4), many.
     Language {
         code: "ru", name: "Русский", source: include_str!("i18n/ru.tsv"), plural: plural_uk, plural_forms: 3, catalog: OnceLock::new()
@@ -632,7 +639,7 @@ fn plural_en(n: u64) -> usize {
     usize::from(n != 1)
 }
 
-/// Czech integer plurals: one (1), few (2–4), other (0 and 5 or more).
+/// Czech and Slovak integer plurals: one (1), few (2–4), other (0 and 5 or more).
 pub fn plural_cs(n: u64) -> usize {
     match n {
         1 => 0,
