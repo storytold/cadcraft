@@ -134,6 +134,19 @@ fn inspect_defaults_to_a_summary_and_lists_are_opt_in() {
     assert!(!full["layouts"].as_array().unwrap().is_empty());
 }
 
+#[test]
+fn brief_keeps_the_full_tagged_geometry_of_curves() {
+    let mut s = Session::new();
+    s.execute("circle", &json!({"center": [0, 0], "radius": 2})).unwrap();
+    s.execute("arc", &json!({"center": [5, 0], "radius": 2, "start": 30, "end": 120})).unwrap();
+    for kind in ["circle", "arc"] {
+        let full = s.execute("entities", &json!({"type": kind})).unwrap();
+        let brief = s.execute("entities", &json!({"type": kind, "brief": true})).unwrap();
+        assert_eq!(full["returned"], 1);
+        assert_eq!(brief["entities"][0]["geometry"], full["entities"][0]["geometry"], "{kind}");
+    }
+}
+
 /// #4581: `brief: true` returns handle, type, layer and a minimal geometry — a block reference
 /// without its attributes' full text objects — while the full form stays the default.
 #[test]

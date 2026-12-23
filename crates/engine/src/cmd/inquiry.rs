@@ -605,8 +605,6 @@ fn entity_brief(e: &cadcraft_doc::Entity) -> Value {
     use cadcraft_doc::EntityKind as K;
     let geometry = match &e.kind {
         K::Line(l) => json!({ "a": l.a, "b": l.b }),
-        K::Circle(c) => json!({ "center": c.center, "radius": c.radius }),
-        K::Arc(a) => json!({ "center": a.center, "radius": a.radius, "start": a.start, "end": a.end }),
         K::Text(t) => json!({ "insert": t.insert, "text": t.value }),
         K::MText(t) => json!({ "insert": t.insert, "text": cadcraft_fonts::plain_mtext(&t.contents) }),
         K::Insert(i) => {
