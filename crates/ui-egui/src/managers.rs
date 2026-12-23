@@ -1158,6 +1158,14 @@ const PICKING_WINDOW: &str = "plot_picking_window";
 /// Set by Print... in a preview opened from the Plot dialog: plot as soon as the dialog is back.
 pub(crate) const PLOT_NOW: &str = "plot_now";
 
+/// "Window <": PLOTWINDOW picks the window, then the dialog comes back ([`plot_window_resume`]).
+/// A window an earlier PLOTWINDOW left is dropped, so a cancelled pick brings none back.
+fn pick_plot_window(app: &mut CadApp, ctx: &egui::Context) {
+    set_temp(ctx, PICKING_WINDOW, true);
+    app.session.plot_window = None;
+    app.start("plotwindow");
+}
+
 /// Every frame: once PLOTWINDOW (started by the Plot dialog's "Window <") ends, bring the dialog
 /// back with its settings, plotting the picked window (unchanged if the pick was cancelled).
 pub fn plot_window_resume(app: &mut CadApp, ctx: &egui::Context) {
@@ -1597,9 +1605,8 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     }
     if pick {
         // The dialog comes back with these settings and the picked window (`plot_window_resume`).
-        set_temp(ctx, PICKING_WINDOW, true);
         *open = false;
-        app.start("plotwindow");
+        pick_plot_window(app, ctx);
         return action;
     }
     if preview {
@@ -1892,8 +1899,7 @@ mod plot_dialog_tests {
         let ctx = egui::Context::default();
         let mut app = CadApp::new(Session::new(), crate::Services::default());
         set_temp(&ctx, "plot_state", state("Model"));
-        set_temp(&ctx, PICKING_WINDOW, true);
-        app.start("plotwindow");
+        pick_plot_window(&mut app, &ctx);
         plot_window_resume(&mut app, &ctx);
         assert_eq!(app.ui.dialog, None, "still picking");
         app.session.cmdline("2,3").unwrap();
@@ -1902,10 +1908,10 @@ mod plot_dialog_tests {
         assert_eq!(app.ui.dialog.as_deref(), Some("plot"));
         let st = temp::<PlotState>(&ctx, "plot_state").unwrap();
         assert_eq!((st.page.plot_area.as_str(), st.window), ("window", [2.0, 3.0, 12.0, 9.0]));
-        // A cancelled pick brings the dialog back unchanged.
+        // A cancelled pick brings the dialog back unchanged, also after a PLOTWINDOW of its own.
         app.ui.dialog = None;
-        set_temp(&ctx, PICKING_WINDOW, true);
-        app.start("plotwindow");
+        app.session.execute("plotwindow", &json!({"p1": [50, 50], "p2": [60, 60]})).unwrap();
+        pick_plot_window(&mut app, &ctx);
         app.session.input(cadcraft_engine::Input::Cancel).ok();
         plot_window_resume(&mut app, &ctx);
         assert_eq!(app.ui.dialog.as_deref(), Some("plot"));
@@ -2026,8 +2032,7 @@ mod plot_dialog_tests {
         let mut app = CadApp::new(Session::new(), crate::Services::default());
         app.session.execute("view.set", &json!({"center": [0, 0], "height": 100, "twist": 30})).unwrap();
         set_temp(&ctx, "plot_state", state("Model"));
-        set_temp(&ctx, PICKING_WINDOW, true);
-        app.start("plotwindow");
+        pick_plot_window(&mut app, &ctx);
         app.session.cmdline("2,3").unwrap();
         app.session.cmdline("12,9").unwrap();
         let ([a, b], _) = app.session.plot_window.expect("the picked window");

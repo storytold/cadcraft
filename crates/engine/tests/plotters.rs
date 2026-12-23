@@ -411,6 +411,23 @@ fn a_plot_window_in_a_turned_view_is_square_to_the_screen() {
     assert!((o["twist"].as_f64().unwrap() - 30.0).abs() < 1e-9, "{o}");
     let w2: Vec<f64> = o["window"].as_array().unwrap().iter().flat_map(|c| c.as_array().unwrap().iter().map(|v| v.as_f64().unwrap())).collect();
     assert_eq!(w2, w, "the same window as the pick's view shows it");
+    // The two sent without `plotArea` are the same window plot; a layout still plots its sheet.
+    let bare = |layout: &str| json!({"layout": layout, "window": [[p.x, p.y], [q.x, q.y]], "twist": 30});
+    let o2 = plotted(s.execute("plot", &bare("Model")).unwrap());
+    assert_eq!((&o2["window"], &o2["twist"]), (&o["window"], &o["twist"]), "`plotArea` left out");
+    let o2 = plotted(s.execute("plot", &bare("Layout1")).unwrap());
+    assert!(o2.get("twist").is_none(), "{o2}");
+    // They are Model's among several sheets too, whatever tab is showing.
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    for sheets in [json!(["Model"]), json!(["Layout1", "Model"])] {
+        let o2 = plotted(s.execute("plot", &json!({"layouts": sheets, "window": [[p.x, p.y], [q.x, q.y]], "twist": 30})).unwrap());
+        assert_eq!((&o2["window"], &o2["twist"]), (&o["window"], &o["twist"]), "{sheets}");
+    }
+    assert!(s.execute("plot", &json!({"layouts": ["Model"], "plotArea": "layout"})).is_ok(), "without a `twist`, as before");
+    s.execute("layout.set", &json!({"name": "Model"})).unwrap();
+    // A null `twist` alone does not make it one.
+    let o2 = plotted(s.execute("plot", &json!({"layout": "Model", "window": [[0, 0], [10, 10]], "twist": null})).unwrap());
+    assert!(o2.get("twist").is_none(), "{o2}");
     // A pick with no area on screen is refused, as the plot would refuse it: at 90° two points
     // level in the drawing stand one above the other on screen.
     s.execute("view.set", &json!({"center": [0, 0], "height": 100, "twist": 90})).unwrap();

@@ -2151,7 +2151,9 @@ pub(crate) struct FinishOpts<'a> {
 pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle, Vec<String>>, opts: FinishOpts) -> HashSet<Handle> {
     let FinishOpts { modern, target_modern, strings, bridge, renames } = opts;
     let layout_src = renames.layout;
-    let f = d.foreign.as_ref();
+    // The named page setups go into the dictionary the file had, when they changed.
+    let patched = crate::dxf_write::page_setups_foreign(d);
+    let f = patched.as_ref().unwrap_or(d.foreign.as_ref());
     let unknown = unknown_handles(d);
     let xd = own_data(d);
     if f.is_empty() && unknown.is_empty() && xd.is_empty() {

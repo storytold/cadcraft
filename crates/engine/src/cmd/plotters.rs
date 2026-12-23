@@ -778,7 +778,7 @@ impl Interactive for PlotWindowM {
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::new("plotwindow", "Plot Window", run_plotwindow)
-            .params("{p1: [x,y], p2: [x,y]} (typed: two corners): the window the Plot dialog's \"Window <\" plots, kept in the session with the twist of the view it was picked in; returns {window, twist (degrees)}")
+            .params("{p1: [x,y], p2: [x,y]} (typed: two corners): the window the Plot dialog's \"Window <\" plots, kept in the session with the twist of the view it was picked in; returns {window, twist (degrees)}: pass both to PLOT, as in a turned view the corners alone are another rectangle")
             .enabled(has_doc)
             .noundo()
             .interactive(|_| Ok(Box::new(PlotWindowM::default()))),
