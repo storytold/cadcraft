@@ -435,6 +435,24 @@ fn roundtrip_record(h: Handle, owner: Handle, points: &[Vec2]) -> ForeignObject 
     ForeignObject { handle: h, kind: "XRECORD".into(), tags }
 }
 
+/// Every handle a reference of the data the raw-data writer keeps names: the handle groups of kept
+/// objects and records, the xdata of every entity and the extension dictionaries and reactors
+/// kept for them. The writer looks a number up among the kept objects first, so a new object that
+/// held one would take the reference over.
+fn named_handles(d: &Drawing, f: &Foreign) -> Vec<u64> {
+    let extras = f.entities.values().chain(f.records.values());
+    let refs = extras.clone().flat_map(|x| x.xdict.iter().chain(&x.reactors).map(|h| h.0));
+    let own = d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())).chain(d.blocks.values().flat_map(|b| b.entities.iter()));
+    let tags = extras
+        .flat_map(|x| x.props.iter().chain(&x.tail).chain(&x.xdata))
+        .chain(f.objects.iter().flat_map(|o| o.tags.iter()))
+        .chain(own.flat_map(|e| e.common.xdata.iter()))
+        .filter(|t| crate::dxf_raw::is_pointer(t.code))
+        .filter_map(|t| Handle::parse_hex(&t.value))
+        .map(|h| h.0);
+    refs.chain(tags).chain(f.dictionary.iter().map(|(_, h)| h.0)).collect()
+}
+
 /// A copy of `d` whose foreign data holds the SPATIAL_FILTER of every clipped reference (any
 /// filter kept from the file for it is replaced). `None` when no reference is clipped.
 pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
@@ -459,7 +477,10 @@ pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
     let next = d.handseed.max(f.objects.iter().map(|o| o.handle.0).max().unwrap_or(0));
     // The records the writer rebuilds count too: kept data names them by their handles in the file.
     let kept = f.objects.iter().map(|o| o.handle.0).chain(f.targets.keys().map(|h| h.0));
-    let used = kept.chain(crate::dxf_write::entity_handles(d)).collect();
+    // So do the numbers kept references name that no object holds: a new object with one would
+    // take such a reference over, where saving it without a clip writes it as null or as read.
+    let named = named_handles(d, f);
+    let used = kept.chain(crate::dxf_write::entity_handles(d)).chain(named).collect();
     let mut free = Free { next, used };
     let mut idx = index(f);
     let mut gone = HashSet::new();
@@ -915,6 +936,32 @@ mod tests {
         assert!(matches!(&insert.kind, EntityKind::Insert(i) if i.clip.is_some()), "the clip is saved");
         let named = insert.common.xdata.iter().find(|t| t.code == 1005).and_then(|t| Handle::parse_hex(&t.value)).unwrap();
         assert_eq!(back.foreign.targets.get(&named), Some(&("LAYER".to_string(), "WALLS".to_string())));
+    }
+
+    /// xdata that names numbers no object holds, just above the seed, keeps naming them: the clip's
+    /// objects take other numbers, so the references are not rebound to one of them.
+    #[test]
+    fn a_new_clip_takes_no_number_dangling_xdata_names() {
+        let src = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
+                   0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nB\n70\n0\n10\n0\n20\n0\n30\n0\n0\nENDBLK\n0\nENDSEC\n\
+                   0\nSECTION\n2\nENTITIES\n0\nINSERT\n5\n2A\n8\n0\n2\nB\n10\n0\n20\n0\n30\n0\n\
+                   1001\nAPP\n1005\n100\n1005\n101\n1005\n102\n1005\n103\n1005\n104\n1005\n105\n0\nENDSEC\n0\nEOF\n";
+        let mut d = crate::read_dxf(src.as_bytes()).unwrap();
+        let named = |d: &Drawing| -> Vec<Option<Handle>> {
+            let back = crate::read_dxf(crate::write_dxf(d).as_bytes()).unwrap();
+            let e = back.model.iter().next().unwrap();
+            e.common.xdata.iter().filter(|t| t.code == 1005).map(|t| Handle::parse_hex(&t.value)).collect()
+        };
+        let as_read: Vec<_> = (0x100..=0x105).map(|h| Some(Handle(h))).collect();
+        d.modify_entity(Handle(0x2A), |e| {
+            if let EntityKind::Insert(i) = &mut e.kind {
+                i.clip = Some(ClipBoundary { inverted: true, ..ClipBoundary::new(vec![Vec2::new(-1.0, 0.5), Vec2::new(3.0, 2.5)]) });
+            }
+        })
+        .unwrap();
+        assert_eq!(named(&d), as_read);
+        let back = crate::read_dxf(crate::write_dxf(&d).as_bytes()).unwrap();
+        assert!(matches!(&back.model.iter().next().unwrap().kind, EntityKind::Insert(i) if i.clip.is_some()), "the clip is saved");
     }
 
     /// A seed at the first reserved handle is one reading keeps: the clip's objects go on in the
