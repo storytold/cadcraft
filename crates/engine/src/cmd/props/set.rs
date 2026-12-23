@@ -296,6 +296,18 @@ impl LeftOut {
         Ok((free, out))
     }
 
+    /// For a command that edits the one object `h`: the refusal when it can't be edited, saying
+    /// which of the two reasons holds.
+    pub(in crate::cmd) fn refuse(s: &Session, h: Handle) -> Result<()> {
+        let d = s.doc()?;
+        let mut out = LeftOut::default();
+        if !d.entity(h).is_some_and(|e| out.leaves(d, working_set(d).as_ref(), h, e)) {
+            return Ok(());
+        }
+        let why = if out.outside > 0 { "The object is not in the working set." } else { "The object is on a locked layer." };
+        Err(crate::EngineError::Other(why.into()))
+    }
+
     /// Counts `e` when it can't be edited; whether it was counted.
     fn leaves(&mut self, d: &Drawing, working: Option<&std::collections::HashSet<Handle>>, h: Handle, e: &Entity) -> bool {
         if working.is_some_and(|w| !w.contains(&h)) {
@@ -316,7 +328,8 @@ impl LeftOut {
     }
 
     /// Adds `locked` (how many objects were left out) to the result `r` of a command that changed
-    /// `changed` objects, and a `message` saying so when any were.
+    /// `changed` objects, and a `message` saying so when any were: after the command's own
+    /// message, when `r` has one.
     pub(in crate::cmd) fn add_to(&self, r: &mut Value, changed: usize) {
         let mut notes = Vec::new();
         match self.locked {
@@ -335,7 +348,8 @@ impl LeftOut {
         let Some(o) = r.as_object_mut() else { return };
         o.insert("locked".into(), json!(self.locked + self.outside));
         if !notes.is_empty() {
-            o.insert("message".into(), json!(notes.join(" ")));
+            let said = o.get("message").and_then(Value::as_str).map(str::to_string);
+            o.insert("message".into(), json!(said.into_iter().chain(notes).collect::<Vec<_>>().join(" ")));
         }
     }
 }
