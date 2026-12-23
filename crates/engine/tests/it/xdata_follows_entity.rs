@@ -118,3 +118,49 @@ fn exploded_pieces_do_not_keep_the_xdata() {
         assert!(s.doc().unwrap().entity(h).unwrap().common.xdata.is_empty());
     }
 }
+
+/// The numbers of the groups `code` starts in `h`'s xdata: a point's x and y, or one real.
+fn world(s: &Session, h: Handle, code: i32) -> Vec<f64> {
+    let codes = if code < 1020 { vec![code, code + 10] } else { vec![code] };
+    let x = xdata_of(s.doc().unwrap(), h);
+    codes.iter().map(|c| x.iter().find(|(k, _)| k == c).unwrap().1.parse().unwrap()).collect()
+}
+
+/// The world-space groups follow their object, each by its code; the plain point and real stay
+/// (#4377).
+#[test]
+fn world_space_xdata_follows_its_object() {
+    let point = |c: i32, x: i32, y: i32| format!("{c}\n{x}\n{}\n{y}\n{}\n0\n", c + 10, c + 20);
+    let text = format!(
+        "0\nSECTION\n2\nENTITIES\n0\nLINE\n5\n31\n8\n0\n10\n0\n20\n0\n30\n0\n11\n10\n21\n10\n31\n0\n1001\nDEMOAPP\n{}{}{}{}1040\n3\n1041\n3\n1042\n3\n0\nENDSEC\n0\nEOF\n",
+        point(1010, 1, 2),
+        point(1011, 1, 2),
+        point(1012, 1, 2),
+        point(1013, 1, 0)
+    );
+    // Command, parameters, then the position, displacement, direction, distance and scale factor.
+    let cases = [
+        ("move", json!({ "delta": [4, 5] }), [5.0, 7.0], [1.0, 2.0], [1.0, 0.0], 3.0),
+        ("rotate", json!({ "base": [0, 0], "angle": 90 }), [-2.0, 1.0], [-2.0, 1.0], [0.0, 1.0], 3.0),
+        ("scale", json!({ "base": [0, 0], "factor": 2 }), [2.0, 4.0], [2.0, 4.0], [1.0, 0.0], 6.0),
+        ("mirror", json!({ "p1": [0, 0], "p2": [0, 1], "erase": true }), [-1.0, 2.0], [-1.0, 2.0], [-1.0, 0.0], 3.0),
+    ];
+    for (cmd, mut params, position, displacement, direction, size) in cases {
+        let mut s = Session::empty();
+        s.open_drawing(cadcraft_io::read_dxf(text.as_bytes()).unwrap(), "world", None);
+        let h = s.doc().unwrap().model.iter().next().unwrap().handle;
+        params["handles"] = json!([h.hex()]);
+        s.execute(cmd, &params).unwrap();
+        let near = |code: i32, want: &[f64]| {
+            let got = world(&s, h, code);
+            assert!(got.len() == want.len() && got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-9), "{cmd} {code}: {got:?}, not {want:?}");
+        };
+        near(1010, &[1.0, 2.0]);
+        near(1011, &position);
+        near(1012, &displacement);
+        near(1013, &direction);
+        near(1040, &[3.0]);
+        near(1041, &[size]);
+        near(1042, &[size]);
+    }
+}

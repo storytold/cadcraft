@@ -5,7 +5,7 @@
 //! list) before it goes onto an entity: input is hostile, so codes, values, brace nesting and
 //! sizes are all checked and nothing here panics.
 
-use super::RawTag;
+use super::{Mat3, RawTag, Vec2};
 
 /// Most xdata groups one object may carry (AutoCAD allows 16 KB of xdata per object).
 pub const MAX_XDATA_GROUPS: usize = 16_384;
@@ -227,6 +227,71 @@ pub fn set_xdata_app(xdata: &mut Vec<RawTag>, app: &str, groups: Option<&[RawTag
         kept.extend(groups.iter().cloned());
     }
     *xdata = kept;
+}
+
+/// Carry xdata through `m` with its object. The group code says how a value follows, whatever the
+/// application: a position (`1011`) as a point of the object, a displacement (`1012`) without
+/// the translation, a direction (`1013`) turned and mirrored with its length kept, a distance
+/// (`1041`) and a scale factor (`1042`) by `m`'s scale (the mean one when `m` stretches
+/// unevenly). Every other group stays, the plain point `1010` and real `1040` included. A value
+/// that doesn't change keeps its text, and an incomplete point or unreadable number is left alone.
+pub fn transform_xdata(xdata: &mut [RawTag], m: &Mat3) {
+    let s = m.scale_factor();
+    for i in 0..xdata.len() {
+        let Some(code) = xdata.get(i).map(|t| t.code) else { continue };
+        match code {
+            1011..=1013 => {
+                let (Some(x), Some(y)) = (number_at(xdata, i, code), number_at(xdata, i + 1, code + 10)) else { continue };
+                let v = Vec2::new(x, y);
+                let to = match code {
+                    1011 => m.apply(v),
+                    1012 => m.apply_vec(v),
+                    _ => {
+                        let turned = m.apply_vec(v);
+                        turned * (v.len() / turned.len())
+                    }
+                };
+                if to.is_finite() {
+                    put_number(xdata, i, to.x);
+                    put_number(xdata, i + 1, to.y);
+                }
+            }
+            // A rotation's or a mirror's scale is 1 but for rounding.
+            1041 | 1042 if (s - 1.0).abs() > 1e-12 => {
+                if let Some(v) = number_at(xdata, i, code) {
+                    put_number(xdata, i, v * s);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The heights of xdata scaled by `f` about the height `base_z`, as SCALE does its object's: a
+/// position's Z (`1031`) about it, a displacement's (`1032`) by `f`. A direction keeps its own.
+pub fn scale_xdata_heights(xdata: &mut [RawTag], base_z: f64, f: f64) {
+    for i in 0..xdata.len() {
+        if let Some(z) = number_at(xdata, i, 1031) {
+            put_number(xdata, i, base_z + (z - base_z) * f);
+        } else if let Some(z) = number_at(xdata, i, 1032) {
+            put_number(xdata, i, z * f);
+        }
+    }
+}
+
+/// The finite number at `i`, when that group's code is `code`.
+fn number_at(xdata: &[RawTag], i: usize, code: i32) -> Option<f64> {
+    xdata.get(i).filter(|t| t.code == code).and_then(|t| real(t).ok())
+}
+
+/// Store `v` at `i`, unless it is not finite or already there.
+fn put_number(xdata: &mut [RawTag], i: usize, v: f64) {
+    if let Some(t) = xdata.get_mut(i)
+        && v.is_finite()
+        && real(t).ok() != Some(v)
+    {
+        t.value = craft_dxf::format_real(v);
+    }
 }
 
 #[cfg(test)]

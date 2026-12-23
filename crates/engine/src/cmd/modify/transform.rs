@@ -18,7 +18,7 @@ pub(crate) fn transform_entities_quiet(s: &mut Session, hs: &[Handle], m: &Mat3,
     let pairs = clip_pairs(s, hs);
     edit_entities(s, hs, copy, &pairs, |e| {
         e.kind.transform(m);
-        e.common.transform_moves(m);
+        e.common.transform(m);
     })
 }
 
@@ -29,7 +29,7 @@ pub(crate) fn transform_entities_paired(s: &mut Session, hs: &[Handle], m: &Mat3
     refuse_ole_frames(s, hs, m, copy)?;
     edit_entities(s, hs, copy, pairs, |e| {
         e.kind.transform(m);
-        e.common.transform_moves(m);
+        e.common.transform(m);
     })
 }
 
@@ -41,7 +41,7 @@ pub(crate) fn transform_entities_uncoupled(s: &mut Session, hs: &[Handle], m: &M
     refuse_ole_frames(s, hs, m, copy)?;
     edit_entities(s, hs, copy, &[], |e| {
         e.kind.transform(m);
-        e.common.transform_moves(m);
+        e.common.transform(m);
     })
 }
 
@@ -116,7 +116,10 @@ pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bo
     refuse_ole_frames(s, hs, m, copy)?;
     say_skipped(s, hs);
     let pairs = clip_pairs(s, hs);
-    edit_entities(s, hs, copy, &pairs, |e| mirror_kind(&mut e.kind, m))
+    edit_entities(s, hs, copy, &pairs, |e| {
+        mirror_kind(&mut e.kind, m);
+        cadcraft_doc::transform_xdata(&mut e.common.xdata, m);
+    })
 }
 
 /// Scale `hs` by `f` about `base` in 3D, as AutoCAD 2024's SCALE does: about the base point's XY,
@@ -128,8 +131,9 @@ pub(crate) fn scale_entities(s: &mut Session, hs: &[Handle], base: Vec3, f: f64,
     let pairs = clip_pairs(s, hs);
     edit_entities(s, hs, copy, &pairs, |e| {
         e.kind.transform(&m);
-        e.common.transform_moves(&m);
+        e.common.transform(&m);
         e.kind.scale_heights(base.z, f);
+        cadcraft_doc::scale_xdata_heights(&mut e.common.xdata, base.z, f);
         e.common.thickness *= f;
     })
 }
