@@ -424,7 +424,8 @@ pub fn cached_index(d: &Drawing, space: &Space) -> Option<Arc<SpatialIndex>> {
 /// where a `CTAB` field can show its name, so every other drawing has one index for all tabs, the
 /// one [`warm`] builds.
 fn bounds_tab<'a>(d: &Drawing, tab: &'a str) -> &'a str {
-    if d.foreign.has_ctab_fields() { tab } else { Space::Model.tab_name() }
+    let model = Space::Model.tab_name();
+    if tab != model && d.foreign.has_ctab_fields() { tab } else { model }
 }
 
 /// The cached index of `store` in `d`, made the most recent.

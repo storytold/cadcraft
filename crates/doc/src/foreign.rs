@@ -160,15 +160,21 @@ pub struct ObjectIndex {
     built: std::sync::Mutex<Option<IndexBuilt>>,
     /// How many times the map was built (for tests).
     builds: std::sync::atomic::AtomicUsize,
+    /// Whether a field names `CTAB`, with the shape of the objects it was found for.
+    ctab: std::sync::Mutex<Option<(Shape, bool)>>,
+    /// How many times the `CTAB` flag was worked out (for tests).
+    ctab_scans: std::sync::atomic::AtomicUsize,
 }
+
+type Shape = (usize, Option<Handle>, Option<Handle>);
 
 #[derive(Debug)]
 struct IndexBuilt {
-    shape: (usize, Option<Handle>, Option<Handle>),
+    shape: Shape,
     map: std::collections::HashMap<Handle, usize>,
 }
 
-fn shape(objects: &[ForeignObject]) -> (usize, Option<Handle>, Option<Handle>) {
+fn shape(objects: &[ForeignObject]) -> Shape {
     (objects.len(), objects.first().map(|o| o.handle), objects.last().map(|o| o.handle))
 }
 
@@ -205,6 +211,28 @@ impl ObjectIndex {
         let i = map.get(&h).copied();
         *guard = Some(IndexBuilt { shape: now, map });
         i
+    }
+
+    /// Whether a field of `objects` names `CTAB`, as `scan` works it out: kept while the objects
+    /// keep the shape it was worked out for (the count and the first and last handle), so it is
+    /// not worked out again at every lookup.
+    pub(crate) fn ctab(&self, objects: &[ForeignObject], scan: impl FnOnce() -> bool) -> bool {
+        // A poisoned lock only means another thread panicked: the flag is worked out again below
+        // when it does not fit the objects.
+        let mut guard = self.ctab.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = shape(objects);
+        if let Some((_, has)) = guard.as_ref().filter(|(at, _)| *at == now) {
+            return *has;
+        }
+        self.ctab_scans.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let has = scan();
+        *guard = Some((now, has));
+        has
+    }
+
+    /// How many times [`ObjectIndex::ctab`] worked the flag out.
+    pub fn ctab_scans(&self) -> usize {
+        self.ctab_scans.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 

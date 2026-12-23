@@ -172,8 +172,13 @@ impl Foreign {
     /// Whether any field of the drawing names `CTAB`, so that what a text shows can depend on the
     /// tab it is drawn on.
     pub fn has_ctab_fields(&self) -> bool {
-        // Asked at every spatial index lookup, so nothing is copied: the code's bytes (as
-        // [`code_of`] joins them, the name may be split between two groups) are searched in place.
+        // Asked at every spatial index lookup: worked out once per shape of the objects, and then
+        // nothing is copied: the code's bytes (as [`code_of`] joins them, the name may be split
+        // between two groups) are searched in place.
+        self.object_index.ctab(&self.objects, || self.scan_ctab_fields())
+    }
+
+    fn scan_ctab_fields(&self) -> bool {
         self.objects.iter().filter(|o| o.kind.eq_ignore_ascii_case("FIELD")).any(|o| {
             let code = o.tags.iter().take_while(|t| t.code != 90).filter(|t| matches!(t.code, 2 | 3));
             let mut last = [0u8; 4];
@@ -499,5 +504,27 @@ mod tests {
         // Index 0's text names mark 1, which is not expanded again; mark 2 has no text.
         assert_eq!(expand_marks("%<\\_FldIdx 0>%|%<\\_FldIdx 1>%|%<\\_FldIdx 2>%", pick).as_deref(), Some("a %<\\_FldIdx 1>% b|one|%<\\_FldIdx 2>%"));
         assert_eq!(expand_marks("x %<\\_FldIdx 0", pick).as_deref(), Some("x %<\\_FldIdx 0"));
+    }
+
+    #[test]
+    fn the_ctab_question_is_worked_out_once_until_the_objects_change() {
+        use crate::foreign::{Foreign, ForeignObject};
+        use crate::{Handle, RawTag};
+        let field = |h: u64, code: &str| ForeignObject {
+            handle: Handle(h),
+            kind: "FIELD".into(),
+            tags: vec![RawTag { code: 1, value: "AcVar".into() }, RawTag { code: 2, value: code.into() }],
+        };
+        let mut f = Foreign::default();
+        f.objects.push(field(1, "\\AcVar Date"));
+        for _ in 0..50 {
+            assert!(!f.has_ctab_fields());
+        }
+        let after_first = f.object_index.ctab_scans();
+        assert!(after_first <= 1, "the flag was worked out {after_first} times for unchanged objects");
+        f.objects.push(field(2, "\\AcVar ctab"));
+        assert!(f.has_ctab_fields(), "a field added later is seen");
+        f.objects.pop();
+        assert!(!f.has_ctab_fields(), "a field taken away is no longer seen");
     }
 }
