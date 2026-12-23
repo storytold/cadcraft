@@ -863,18 +863,26 @@ fn main() -> eframe::Result {
             if sample {
                 let _ = app.run("ui.sample", serde_json::json!({}));
             }
-            for f in &files {
+            // LISP files wait for the first drawing (and the drawings being read): with none open a
+            // routine is refused, and the refusal would replace the startup notices in the status line.
+            let (launch_lisp, other): (Vec<_>, Vec<_>) = files.iter().map(|f| f.as_path()).partition(|f| cadcraft_ui_egui::is_lisp_file(f));
+            for f in other {
                 app.open_path(f);
             }
             // Start reading any launch-time documents before the first frame. Later events use
             // this same inbox, including the normal unsaved-changes handling for quit requests.
             #[cfg(target_os = "macos")]
-            let apple_events = {
+            let (apple_events, from_finder) = {
                 let inbox = apple_events.connect(&cc.egui_ctx);
-                apple_events::poll(&inbox, &mut app, &cc.egui_ctx);
-                inbox
+                let lisp = apple_events::poll_at_launch(&inbox, &mut app, &cc.egui_ctx);
+                (inbox, lisp)
             };
+            #[cfg(target_os = "macos")]
+            let launch_lisp: Vec<&std::path::Path> = launch_lisp.into_iter().chain(from_finder.iter().map(std::path::Path::new)).collect();
             first_drawing(&mut app, defaults_error.take());
+            // With a drawing still being read they wait for it: a routine belongs to the drawing
+            // that is active when it loads, and the stand-in is not the drawing the launch asked for.
+            app.open_lisp_files_after_reads(launch_lisp.into_iter().map(std::path::Path::to_path_buf));
             if let Some(server) = &instance {
                 let ctx = cc.egui_ctx.clone();
                 server.set_wake(move || ctx.request_repaint());
