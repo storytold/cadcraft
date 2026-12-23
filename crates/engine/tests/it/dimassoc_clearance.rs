@@ -282,3 +282,56 @@ fn a_scaled_copy_reports_its_own_measurement() {
         }
     }
 }
+
+/// Every dimension of `s` reports the measurement it has once saved and reopened; the last one's.
+fn measured_as_saved(s: &Session, what: &str) -> f64 {
+    let d = s.doc().unwrap();
+    let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(d).as_bytes()).unwrap();
+    let mut last = 0.0;
+    for e in d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())) {
+        let EntityKind::Dimension(now) = &e.kind else { continue };
+        let EntityKind::Dimension(saved) = &back.entity(e.handle).unwrap().kind else { panic!("expected a dimension") };
+        assert!((now.measurement - saved.measurement).abs() < 1e-9, "{what}: {}, but {} once reopened", now.measurement, saved.measurement);
+        last = now.measurement;
+    }
+    last
+}
+
+/// The stored measurement has DIMLFAC in it, as the file has, when the dimension is made and after
+/// each edit, in the session that made it and in one that read it. A negative factor applies in
+/// paper space only, and none applies to an angle.
+#[test]
+fn the_measurement_has_dimlfac_applied_as_in_the_file() {
+    for (paper, factor, applied) in [(false, 0.001, 0.001), (false, -0.001, 1.0), (true, -0.001, 0.001)] {
+        for (reopened, edit) in [false, true].into_iter().flat_map(|r| (0..5).map(move |e| (r, e))) {
+            let what = format!("paper {paper}, DIMLFAC {factor}, reopened {reopened}, edit {edit}");
+            let mut s = Session::new();
+            let show = |s: &mut Session| {
+                if paper {
+                    s.execute("layout.set", &json!({"name":"Layout1"})).unwrap();
+                }
+            };
+            show(&mut s);
+            s.execute("setvar", &json!({"name":"DIMLFAC", "value":factor})).unwrap();
+            let mut line = |a: [i32; 2], b: [i32; 2]| s.execute("line", &json!({"points":[a, b]})).unwrap()["handles"][0].clone();
+            let (level, upright, l) = (line([1000, 0], [1020, 0]), line([1000, 0], [1000, 20]), line([0, 0], [100, 0]));
+            s.execute("dimangular", &json!({"lines":[level, upright], "at":[1010, 10]})).unwrap();
+            let h = handle(&s.execute("dimlinear", &json!({"p1":[0,0], "p2":[100,0], "at":[50,15]})).unwrap()).hex();
+            assert!((measured_as_saved(&s, &what) - 100.0 * applied).abs() < 1e-9, "{what}: as made");
+            if reopened {
+                let text = cadcraft_io::write_dxf(s.doc().unwrap());
+                s.open_drawing(cadcraft_io::read_dxf(text.as_bytes()).unwrap(), "reopened", None);
+                show(&mut s);
+            }
+            let (command, params, length) = match edit {
+                0 => ("scale", json!({"handles":[l], "base":[0,0], "factor":2}), 200.0),
+                1 => ("scale", json!({"handles":[l, h], "base":[0,0], "factor":2}), 200.0),
+                2 => ("scale", json!({"handles":[h], "base":[0,0], "factor":2, "copy":true}), 200.0),
+                3 => ("scale", json!({"handles":[l, h], "base":[0,0], "x":2, "y":2}), 200.0),
+                _ => ("stretch", json!({"window":[[90,-5],[110,20]], "delta":[40,0]}), 140.0),
+            };
+            s.execute(command, &params).unwrap();
+            assert!((measured_as_saved(&s, &what) - length * applied).abs() < 1e-9, "{what}: after {command}");
+        }
+    }
+}

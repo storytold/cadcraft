@@ -305,16 +305,17 @@ fn src_changed(before: &Drawing, after: &Drawing, h: Handle) -> bool {
 /// Recompute an associative dimension's definition points from its objects. Attachments that
 /// no longer hold (the object was erased, or the point had been moved off the object before
 /// this change) are dropped.
-/// `prev` is the dimension as it was before the change (when it existed).
-pub fn recompute(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing, after: &Drawing) -> Dimension {
-    recompute_carrying(dm, prev, before, after).0
+/// `prev` is the dimension as it was before the change (when it existed), `paper` whether it is in
+/// paper space.
+pub fn recompute(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing, after: &Drawing, paper: bool) -> Dimension {
+    recompute_carrying(dm, prev, before, after, paper).0
 }
 
 /// [`recompute`], and how far the shared text anchor slid along the dimension line when the
 /// objects were scaled (zero otherwise). An offset kept for one annotation scale
 /// (`Common::anno_moves`) is measured from that anchor, so it takes the slide off again to keep
 /// the number where it was placed along the line, as a number placed at every scale stays.
-fn recompute_carrying(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing, after: &Drawing) -> (Dimension, Vec2) {
+fn recompute_carrying(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing, after: &Drawing, paper: bool) -> (Dimension, Vec2) {
     let mut carry_axis = None;
     let mut nd = dm.clone();
     let mut deltas: Vec<Vec2> = Vec::new();
@@ -397,20 +398,24 @@ fn recompute_carrying(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing
     }
     if nd != *dm {
         nd.block = None;
-        remeasure(&mut nd, after);
+        remeasure(&mut nd, after, paper);
     }
     let carry = carry_axis.map_or(Vec2::ZERO, |axis| axis * (nd.text_mid.xy() - dm.text_mid.xy()).dot(axis));
     (nd, carry)
 }
 
-/// Keep the cached DXF measurement and automatic label in sync with edited definition points.
-pub(crate) fn remeasure(dm: &mut Dimension, d: &Drawing) {
+/// Keep the cached DXF measurement and automatic label in sync with edited definition points, as
+/// the writer works them out for a dimension in paper space (`paper`) or model space. Returns what
+/// the geometry measures, before DIMLFAC.
+pub(crate) fn remeasure(dm: &mut Dimension, d: &Drawing, paper: bool) -> f64 {
     let style = d.dim_style(&dm.style).cloned().unwrap_or_default();
-    let g = cadcraft_render::dimension_geometry(dm, &style, d.header.f64("DIMSCALE", 1.0));
-    dm.measurement = g.measurement;
+    let font = cadcraft_render::DimText { width_factor: 1.0, ..Default::default() };
+    let g = cadcraft_render::dimension_geometry_in(dm, &style, d.header.f64("DIMSCALE", 1.0), &font, paper);
+    dm.measurement = dm.with_factor(g.measurement, &style, paper);
     if !dm.user_text_pos {
         dm.text_mid = g.text_pos.to3(dm.text_mid.z);
     }
+    g.measurement
 }
 
 /// The dimension with its cached measurement and automatic label brought up to date, when a
@@ -419,7 +424,7 @@ pub(crate) fn remeasure(dm: &mut Dimension, d: &Drawing) {
 /// set by the command (or brought back by UNDO), and one kept through a move is still right, so
 /// both stay. The second value is how far the shared text anchor moved, which the offsets kept
 /// for one annotation scale take off again, as in [`recompute_carrying`].
-fn refresh_stale(prev: &Dimension, dm: &Dimension, d: &Drawing) -> Option<(Dimension, Vec2)> {
+fn refresh_stale(prev: &Dimension, dm: &Dimension, d: &Drawing, paper: bool) -> Option<(Dimension, Vec2)> {
     if dm.block.is_some() || dm.measurement != prev.measurement {
         return None;
     }
@@ -427,9 +432,10 @@ fn refresh_stale(prev: &Dimension, dm: &Dimension, d: &Drawing) -> Option<(Dimen
         return None;
     }
     let (mut was, mut now) = (prev.clone(), dm.clone());
-    remeasure(&mut was, d);
-    remeasure(&mut now, d);
-    let changed = (now.measurement - was.measurement).abs() > 1e-9 * (1.0 + was.measurement.abs());
+    // Compared before DIMLFAC, which would scale the tolerance too.
+    let old = remeasure(&mut was, d, paper);
+    let new = remeasure(&mut now, d, paper);
+    let changed = (new - old).abs() > 1e-9 * (1.0 + old.abs());
     let carry = now.text_mid.xy() - dm.text_mid.xy();
     changed.then_some((now, carry))
 }
@@ -449,7 +455,8 @@ fn put_refreshed(e: &mut Entity, nd: Dimension, carry: Vec2) {
 pub(crate) fn refresh_copy(e: &mut Entity, d: &Drawing) {
     let Some(EntityKind::Dimension(original)) = d.entity(e.handle).map(|x| &x.kind) else { return };
     let EntityKind::Dimension(dm) = &e.kind else { return };
-    if let Some((nd, carry)) = refresh_stale(original, dm, d) {
+    let paper = d.space_of(e.handle).is_some_and(|s| s.is_paper());
+    if let Some((nd, carry)) = refresh_stale(original, dm, d, paper) {
         put_refreshed(e, nd, carry);
     }
 }
@@ -461,8 +468,8 @@ pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
     let mut changes: Vec<(Handle, Dimension, Vec2)> = Vec::new();
     {
         let d: &Drawing = after;
-        let stores = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities));
-        for store in stores {
+        let stores = std::iter::once((&d.model, false)).chain(d.layouts.iter().map(|l| (&l.entities, true)));
+        for (store, paper) in stores {
             for e in store.iter() {
                 let EntityKind::Dimension(dm) = &e.kind else { continue };
                 let prev = match before.entity(e.handle).map(|x| &x.kind) {
@@ -476,10 +483,10 @@ pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
                         || matches!(a.snap, AssocSnap::Intersection { other } if src_changed(before, d, other))
                         || prev.is_some_and(|p| !p.assoc.contains(a))
                 });
-                let followed = touched.then(|| recompute_carrying(dm, prev, before, d)).filter(|(nd, _)| nd != dm);
+                let followed = touched.then(|| recompute_carrying(dm, prev, before, d, paper)).filter(|(nd, _)| nd != dm);
                 // A command that moved the dimension's points along with its objects leaves
                 // nothing to follow, but the cached measurement still has to be refreshed.
-                if let Some((nd, carry)) = followed.or_else(|| refresh_stale(prev?, dm, d)) {
+                if let Some((nd, carry)) = followed.or_else(|| refresh_stale(prev?, dm, d, paper)) {
                     changes.push((e.handle, nd, carry));
                 }
             }

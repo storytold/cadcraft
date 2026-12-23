@@ -49,7 +49,7 @@ fn move_text(t: &mut Text, m: &Mat3) -> Mat3 {
     shift
 }
 
-fn scaled(d: &Drawing, mut kind: EntityKind, m: &Mat3, ucs_angle: f64, x: f64, y: f64) -> Result<EntityKind> {
+fn scaled(d: &Drawing, mut kind: EntityKind, paper: bool, m: &Mat3, ucs_angle: f64, x: f64, y: f64) -> Result<EntityKind> {
     match &mut kind {
         EntityKind::Text(t) => {
             move_text(t, m);
@@ -109,7 +109,7 @@ fn scaled(d: &Drawing, mut kind: EntityKind, m: &Mat3, ucs_angle: f64, x: f64, y
                 *rotation = m.apply_vec(Vec2::from_angle(*rotation)).angle();
             }
             dm.block = None;
-            crate::assoc::remeasure(dm, d);
+            crate::assoc::remeasure(dm, d, paper);
         }
         EntityKind::Circle(_) | EntityKind::Arc(_) | EntityKind::Ellipse(_) | EntityKind::LwPolyline(_) if x == y => kind.transform(m),
         EntityKind::Circle(c) => {
@@ -270,7 +270,8 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
         if !bounds.is_empty() && bounds.corners().iter().any(|p| !m.apply(*p).is_finite()) {
             return Err(bad("scale", "Scaled geometry exceeds numeric limits"));
         }
-        edits.insert(h, scaled(d, e.kind.clone(), &m, a, x, y)?);
+        let paper = d.space_of(h).is_some_and(|s| s.is_paper());
+        edits.insert(h, scaled(d, e.kind.clone(), paper, &m, a, x, y)?);
         handles.push(h);
     }
     if !super::transform::clip_pairs(s, &handles).is_empty() {

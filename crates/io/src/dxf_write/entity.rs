@@ -501,10 +501,7 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
         // space and its absolute value in paper space (Autodesk's model/paper-space rule). A
         // dimension unchanged since it was read keeps the file's value (what its block shows); a
         // file that left it at 0 gets it computed.
-        let measurement = match dm.kind {
-            DimKind::Angular | DimKind::Angular3P => g.measurement,
-            _ => g.measurement * style.with_overrides(&dm.overrides).linear_factor_in(in_paper),
-        };
+        let measurement = dm.with_factor(g.measurement, &style, in_paper);
         w.f(42, if as_read && dm.measurement != 0.0 && dm.measurement.is_finite() { dm.measurement } else { measurement });
         if !dm.text.is_empty() {
             w.s(1, crate::dxf_read::mtext_dxf::encode_line(&dm.text));
