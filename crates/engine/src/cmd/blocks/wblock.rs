@@ -1,9 +1,9 @@
 //! WBLOCK (its JSON form) and -WBLOCK at the command line: objects, a block or the whole drawing
 //! written to a drawing file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
-use cadcraft_doc::{Drawing, Entity, Handle};
+use cadcraft_doc::{AssocSnap, Drawing, Entity, EntityKind, Handle};
 use cadcraft_geom::{Mat3, Vec2, Vec3};
 use serde_json::{Value, json};
 
@@ -171,12 +171,50 @@ fn with_objects(src: &Drawing, ents: impl Iterator<Item = Entity>) -> Drawing {
     for h in kept {
         d.bump_handseed(h);
     }
+    let mut copies = HashMap::new();
+    let mut written: Vec<Entity> = Vec::new();
     for mut e in ents {
-        e.handle = d.new_handle();
+        let handle = d.new_handle();
+        copies.insert(e.handle, handle);
+        e.handle = handle;
+        written.push(e);
+    }
+    // Once every object has its new handle: a link can name an object that comes later.
+    for mut e in written {
+        relink(&mut e.kind, &copies);
         d.model.push(e);
     }
     super::purge::purge_unused(&mut d);
     d
+}
+
+/// Point the links of an associative dimension or hatch at the written `copies` (old handle to
+/// new) of the objects it follows. A dimension point whose object isn't written is no longer
+/// attached, and a hatch that misses any of its boundary objects is no longer associative.
+fn relink(kind: &mut EntityKind, copies: &HashMap<Handle, Handle>) {
+    match kind {
+        EntityKind::Dimension(dm) => dm.assoc.retain_mut(|a| {
+            let Some(&to) = copies.get(&a.handle) else { return false };
+            a.handle = to;
+            if let AssocSnap::Intersection { other } = &mut a.snap {
+                let Some(&to) = copies.get(other) else { return false };
+                *other = to;
+            }
+            true
+        }),
+        EntityKind::Hatch(h) => {
+            if h.loops.iter().flat_map(|l| &l.sources).any(|src| !copies.contains_key(src)) {
+                h.associative = false;
+                h.loops.iter_mut().for_each(|l| l.sources.clear());
+            }
+            for src in h.loops.iter_mut().flat_map(|l| &mut l.sources) {
+                if let Some(&to) = copies.get(src) {
+                    *src = to;
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 fn moved(e: &Entity, m: &Mat3) -> Entity {

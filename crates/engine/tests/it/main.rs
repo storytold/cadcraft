@@ -304,6 +304,7 @@ mod viewport_ucs_copy;
 mod vplayer_prompts;
 mod vports;
 mod wblock_block_units;
+mod wblock_links;
 mod wblock_pick;
 mod window_rotated_text;
 mod wipeout_grips;
