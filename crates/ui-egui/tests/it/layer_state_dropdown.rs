@@ -4,7 +4,7 @@
 use cadcraft_engine::Session;
 use cadcraft_ui_egui::{CadApp, Services};
 use egui::accesskit::Role;
-use egui::vec2;
+use egui::{Key, Modifiers, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
@@ -111,4 +111,109 @@ fn a_long_state_name_stays_inside_the_dropdown_and_is_shown_whole_on_hover() {
     h.get_by_role_and_label(Role::ComboBox, name).hover();
     h.run_steps(10);
     assert!(h.query_by_role_and_label(Role::Label, name).is_some(), "the tooltip shows the whole name");
+}
+
+/// A state saved with a narrow mask matches whenever the properties it covers agree, so it matches
+/// alongside a fuller state: the box names the state just picked, and only that row is marked.
+#[test]
+fn the_box_names_the_state_just_picked_when_several_match() {
+    let mut app = CadApp::new(Session::default(), Services::default());
+    app.run("layer.new", json!({ "name": "Walls" })).unwrap();
+    app.run("layerstate.save", json!({ "name": "On only", "mask": 1 })).unwrap();
+    app.run("layerstate.save", json!({ "name": "Plan" })).unwrap();
+    app.run("layer.set", json!({ "name": "Walls", "on": false })).unwrap();
+    let mut h = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(SCREEN).build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(&ui.ctx().clone());
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(5);
+    h.get_by_role_and_label(Role::ComboBox, "Unsaved Layer State").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Plan").click();
+    h.run_steps(3);
+    assert!(layer_on(&h, "Walls"));
+    assert!(h.query_by_role_and_label(Role::ComboBox, "Plan").is_some(), "the box names the picked state");
+    // Picking the narrow one names it instead.
+    h.get_by_role_and_label(Role::ComboBox, "Plan").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "On only").click();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::ComboBox, "On only").is_some(), "the box names the picked state");
+    // After the layers change so that the pick no longer matches, the state covering more
+    // properties of those that still match is named.
+    let mut app = CadApp::new(Session::default(), Services::default());
+    app.run("layer.new", json!({ "name": "Walls" })).unwrap();
+    app.run("layerstate.save", json!({ "name": "On only", "mask": 1 })).unwrap();
+    app.run("layerstate.save", json!({ "name": "Plan" })).unwrap();
+    let mut h = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(SCREEN).build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(&ui.ctx().clone());
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(5);
+    assert!(h.query_by_role_and_label(Role::ComboBox, "Plan").is_some(), "the fuller of two matching states is named");
+}
+
+/// Runs `n` frames as the desktop app does, each through its raw input hook.
+fn steps(h: &mut Harness<'_, CadApp>, n: usize) {
+    for _ in 0..n {
+        let ctx = h.ctx.clone();
+        let mut raw = std::mem::take(h.input_mut());
+        h.state_mut().raw_input_hook(&ctx, &mut raw);
+        h.state_mut().before_input(&ctx);
+        *h.input_mut() = raw;
+        h.run_steps(1);
+    }
+}
+
+fn tap(h: &mut Harness<'_, CadApp>, key: Key) {
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+    }
+    steps(h, 2);
+}
+
+fn focused(h: &Harness<'_, CadApp>, name: &str) -> bool {
+    h.query_all_by_role_and_label(Role::Button, name).any(|n| n.is_focused())
+}
+
+/// The state list by keyboard, as the current layer list: Down from the box goes to the state in
+/// force, and Up and Down move from state to state.
+#[test]
+fn arrow_keys_move_through_the_state_list() {
+    let mut app = CadApp::new(Session::default(), Services::default());
+    app.run("layer.new", json!({ "name": "Walls" })).unwrap();
+    for name in ["First", "Second", "Third"] {
+        app.run("layerstate.save", json!({ "name": name })).unwrap();
+        app.run("layer.set", json!({ "name": "Walls", "on": false })).unwrap();
+        app.run("layer.set", json!({ "name": "Walls", "on": true })).unwrap();
+    }
+    app.run("layer.set", json!({ "name": "Walls", "color": 3 })).unwrap();
+    let mut h = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(SCREEN).build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(&ui.ctx().clone());
+            app.ui(ui);
+        },
+        app,
+    );
+    steps(&mut h, 5);
+    h.get_by_role_and_label(Role::ComboBox, "Unsaved Layer State").focus();
+    steps(&mut h, 2);
+    tap(&mut h, Key::Enter);
+    assert!(h.query_by_role_and_label(Role::Button, "Third").is_some(), "Enter on the box opens the list");
+    // Nothing is in force (the colour changed): Down from the box goes to the first row.
+    tap(&mut h, Key::ArrowDown);
+    assert!(focused(&h, "First"), "Down from the box goes to the first state");
+    tap(&mut h, Key::ArrowDown);
+    assert!(focused(&h, "Second"), "Down goes to the next state");
+    tap(&mut h, Key::ArrowDown);
+    tap(&mut h, Key::ArrowDown);
+    assert!(focused(&h, "Third"), "Down stops at the last state");
+    tap(&mut h, Key::ArrowUp);
+    assert!(focused(&h, "Second"), "Up goes back one state");
 }

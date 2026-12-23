@@ -419,6 +419,26 @@ fn arrow_through_layer_names(ui: &mut egui::Ui, rows: &[(egui::Response, bool)],
 /// Tallest a drop-down list of layers (or linetypes) grows before it scrolls.
 const LAYER_MENU_HEIGHT: f32 = 300.0;
 
+/// The saved layer state the state box names: the one last picked in the palette while the layers
+/// still match it; else, of the states the layers match, the one whose mask covers the most
+/// properties (the first of equals), as a narrow state matches wherever a fuller one does; `None`
+/// when no saved state matches. Returns its index in `d.layer_states`.
+fn shown_layer_state(d: &cadcraft_doc::Drawing, picked: Option<&str>) -> Option<usize> {
+    let applied = |s: &cadcraft_doc::LayerState| cadcraft_engine::cmd::layer_state_is_applied(d, s);
+    if let Some(i) = picked.and_then(|p| d.layer_states.iter().position(|s| s.name == p)).filter(|&i| applied(&d.layer_states[i])) {
+        return Some(i);
+    }
+    let covered = |s: &cadcraft_doc::LayerState| (s.mask & cadcraft_doc::LayerState::ALL & !512).count_ones();
+    let mut best: Option<(usize, u32)> = None;
+    for (i, s) in d.layer_states.iter().enumerate() {
+        let n = covered(s);
+        if best.is_none_or(|(_, b)| n > b) && applied(s) {
+            best = Some((i, n));
+        }
+    }
+    best.map(|(i, _)| i)
+}
+
 pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
     section_header(ui, "Layers");
@@ -459,6 +479,7 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
     layers.sort_by_key(|l| crate::layers::natural_lower(&l.0));
     let cur_info = layers.iter().find(|l| l.0.eq_ignore_ascii_case(&cur)).cloned();
     let mut restore_state: Option<String> = None;
+    let picked_state = app.ui.layer_state_picked.clone();
     let mut set_current = None;
     let mut toggle: Option<(String, &str, bool)> = None;
     ui.horizontal(|ui| {
@@ -524,11 +545,12 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
         let w = ui.available_width() - 10.0;
         let (rect, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
         ui.painter().rect_filled(rect, 3.0, t.control);
-        // The first saved state the drawing's layers already match (every layer it names has the
-        // properties its mask covers, as a restore would leave them) is the one shown; with none,
-        // the layers are an unsaved state.
-        let applied = |s: &cadcraft_doc::LayerState| cadcraft_engine::cmd::layer_state_is_applied(d, s);
-        let label: String = d.layer_states.iter().find(|s| applied(s)).map_or_else(|| crate::tl!("Unsaved Layer State").into(), |s| s.name.clone());
+        // A saved state the drawing's layers already match (every layer it names has the properties
+        // its mask covers, as a restore would leave them) is the one shown, and the only row marked
+        // in the list; with none, the layers are an unsaved state.
+        let shown = shown_layer_state(d, picked_state.as_deref());
+        let label: String = shown.map_or_else(|| crate::tl!("Unsaved Layer State").into(), |i| d.layer_states[i].name.clone());
+        let combo_focused = resp.has_focus();
         // A long name is cut short before the chevron, and shown whole on hover.
         let mut job = egui::text::LayoutJob::simple_singleline(label.clone(), crate::theme::body(), t.text);
         job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 30.0).max(0.0));
@@ -539,12 +561,17 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &label));
         egui::Popup::from_toggle_button_response(&resp).width(w).show(|ui| {
             egui::ScrollArea::vertical().id_salt("layer_states_menu").max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
-                for s in &d.layer_states {
-                    if ui.selectable_label(applied(s), &s.name).clicked() {
+                let mut rows = Vec::with_capacity(d.layer_states.len());
+                for (i, s) in d.layer_states.iter().enumerate() {
+                    let row = ui.selectable_label(shown == Some(i), &s.name);
+                    if row.clicked() {
                         restore_state = Some(s.name.clone());
                         ui.close();
                     }
+                    let focused = row.has_focus();
+                    rows.push((row, focused));
                 }
+                arrow_through_layer_names(ui, &rows, combo_focused, shown);
                 if d.layer_states.is_empty() {
                     ui.label(egui::RichText::new(crate::tl!("No saved layer states")).color(t.text_dim));
                 }
@@ -594,8 +621,10 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
     if let Some(n) = set_current {
         let _ = app.run("layer.current", json!({ "name": n }));
     }
-    if let Some(n) = restore_state {
-        let _ = app.run("layerstate.restore", json!({ "name": n }));
+    if let Some(n) = restore_state
+        && app.run("layerstate.restore", json!({ "name": n })).is_ok()
+    {
+        app.ui.layer_state_picked = Some(n);
     }
     if let Some((n, k, v)) = toggle {
         let (command, params) = crate::layers::state_action(ui.input(|i| i.modifiers.shift), &n, k, v);
