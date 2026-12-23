@@ -55,6 +55,9 @@ const GLYPH_REACH: f64 = 1.5;
 /// The largest indent or tab position the renderer accepts (`MAX_UNITS` in `fonts/src/mtext/para.rs`).
 const MAX_UNITS: f64 = 10_000.0;
 
+/// The tab interval past the last tab stop, in entity text heights (`DEFAULT_TAB` in `fonts/src/mtext/para.rs`).
+const DEFAULT_TAB: f64 = 4.0;
+
 /// The scale of a stack's upper and lower text (`STACK_SCALE` in `fonts/src/mtext.rs`).
 const STACK_SCALE: f64 = 0.7;
 
@@ -161,6 +164,12 @@ impl Lines {
         self.last = height;
     }
 
+    /// A tab: past the last tab stop it moves the text on by up to a whole default interval.
+    fn tab(&mut self, height: f64) {
+        self.word_char(height, 0.0);
+        self.width += self.base * DEFAULT_TAB;
+    }
+
     /// A drawn stack at `height`, after its characters, with its separator and `\A` alignment.
     fn stack(&mut self, height: f64, separator: char, valign: u8) {
         self.sink = self.sink.max(height * stack_sink(separator, valign));
@@ -233,6 +242,7 @@ fn formatted_mtext(s: &str, base: f64, advance: f64, line_spacing: f64, exact: b
         '\r' => {}
         '\n' => lines.end_line(height),
         ' ' => lines.space(height, factor),
+        '\t' => lines.tab(height),
         _ => lines.word_char(height, factor),
     };
     for token in Tokens::new(s, StackMode::Plain) {

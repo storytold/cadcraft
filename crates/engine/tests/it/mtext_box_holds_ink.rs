@@ -186,6 +186,8 @@ fn an_mtext_box_holds_aligned_indented_and_tabbed_paragraphs() {
         ("first-line indent", r"\pi1;\H0.1x;A", 0.0),
         ("left and right indents", r"\pxl3,r2;TITLE", 0.0),
         ("tab stop", "\\pxt8;A\tB", 0.0),
+        ("default tab stop", "A\tB", 0.0),
+        ("tabs past the last stop", "\\pxt2;A\t\t\tB", 0.0),
     ];
     let mut failures = Vec::new();
     let mut count = 0;
