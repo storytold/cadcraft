@@ -1,6 +1,6 @@
 # UI parity
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-10-27 · **Change:** minor (WIPEOUT closure-aware grips; previously: re-audit of the evidence text against main 41d9b5e95: point entry, tracking, Dynamic Input, grips, scripts, views; percentages not re-measured; previously: distinct polyline midpoint grips) · **Target:** Autodesk AutoCAD 2027 for Mac (26.0)
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-16 · **Change:** minor (plain-text clipboard paste reaches the command line; previously: WIPEOUT closure-aware grips; previously: re-audit of the evidence text against main 41d9b5e95: point entry, tracking, Dynamic Input, grips, scripts, views; percentages not re-measured; previously: distinct polyline midpoint grips) · **Target:** Autodesk AutoCAD 2027 for Mac (26.0)
 
 How CADCraft's interaction compares with AutoCAD's: point entry, object snaps, tracking, dynamic
 input, grips, selection, the command line, chrome and navigation. A drafter's speed in AutoCAD
@@ -148,6 +148,7 @@ dimensions are edited).
 | AutoComplete (commands, sysvars, mid-string, synonyms) | yes | command list with Tab to accept (`cmdline.rs:30,176,317`); no sysvar or mid-string search confirmed |
 | Aliases | about 250 in `acad.pgp` | 144 aliases across the commands (counted from source) |
 | History (F2), Up/Down recall | yes | yes |
+| Clipboard text paste | not re-measured | ⌘/Ctrl+V appends editable text (also with the command overlay hidden); CR/LF/Tab become spaces, execution waits for Enter; focused text fields keep their paste; DXF objects still use PASTECLIP/PASTEBLOCK |
 | Transparent commands (`'zoom`, `'pan`, `'osnap`) | yes | yes (`lib.rs:496-503`) |
 | Enter/Space repeats last command | yes | yes |
 | Clickable keywords in the prompt | yes | yes (`cmdline.rs:253-267`) |
@@ -209,6 +210,7 @@ dimensions are edited).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-16 | minor | Plain-text paste is routed to the command line rather than stale copied objects; native macOS paste accelerators are left to winit's clipboard events (explicit drawing menu actions stay unchanged, but those native items no longer display key equivalents); copying objects that cannot be saved as DXF (over 50,000 objects, or a failed DXF write) now puts a local-copy marker on the system clipboard instead of leaving the earlier text there, and another CADCraft window refuses to paste that marker; Unicode, whitespace, hidden overlay, focused fields, oversized payloads and DXF drawing paste covered by regression tests |
 | 2026-10-27 | minor | WIPEOUT grips treat implicit and explicit closure alike; moving the first vertex carries the closing marker, and moving endpoints together keeps both corners editable. Open/closed polyline flags and coincident polyline vertices remain independent (#2256) |
 | 2026-10-26 | minor | Browser host stores bounded, validated panel layout separately from drawing state; malformed or unsupported records retain defaults. Native workspace storage is unchanged. |
 | 2026-10-24 | minor | Re-audit against main 41d9b5e95: evidence text for TK and typed snap overrides, PolarSnap, Dynamic Input, hot-grip options, dynamic block grips, SCRIPT, ZOOM Realtime/Dynamic, named views and VPORTS; headline no longer lists selection cycling as missing; the 48% and the area percentages are not re-measured |

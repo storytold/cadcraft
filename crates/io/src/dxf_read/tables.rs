@@ -194,6 +194,7 @@ pub(super) fn tables(tags: &[Tag], d: &mut Drawing, rx: &mut Rx) -> crate::Resul
                     font: style_font(tg, t.s(3).unwrap_or_default()),
                     big_font: t.s(4).unwrap_or_default(),
                     height: t.fd(40, 0.0),
+                    last_height: t.fd(42, TextStyle::default().last_height),
                     width_factor: t.fd(41, 1.0),
                     oblique: t.fd(50, 0.0).to_radians(),
                     backwards: gen_flags & 2 != 0,

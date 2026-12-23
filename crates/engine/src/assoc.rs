@@ -487,10 +487,11 @@ pub(crate) fn after_command_with_scale(s: &mut crate::Session, before: Option<&A
         && !Arc::ptr_eq(before, &st.doc)
     {
         update(&mut st.doc, before);
+        let frozen = st.viewport_frozen().to_vec();
         notes = if let Some(scale) = scale.filter(|scale| scale.uid == st.uid) {
-            crate::cmd::hatch::refill_scaled(&mut st.doc, before, scale)
+            crate::cmd::hatch::refill_scaled(&mut st.doc, before, scale, &frozen)
         } else {
-            crate::cmd::hatch::refill_associative(&mut st.doc, before)
+            crate::cmd::hatch::refill_associative(&mut st.doc, before, &frozen)
         };
     }
     notes.into_iter().for_each(|n| s.echo(n));

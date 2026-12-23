@@ -102,6 +102,11 @@ impl Rasters {
     pub fn has_ole(&self) -> bool {
         !self.ole.is_empty()
     }
+    /// The objects whose OLE pictures are loaded, by key, in order: an OLE frame with a picture is
+    /// measured by its frame, one without by its proxy graphics.
+    pub fn ole_keys(&self) -> impl Iterator<Item = OleKey> + '_ {
+        self.ole.keys().copied()
+    }
     pub fn len(&self) -> usize {
         self.files.len() + self.ole.len()
     }

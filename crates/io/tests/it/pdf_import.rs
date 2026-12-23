@@ -136,6 +136,158 @@ fn a_near_white_fill_is_left_out_like_a_white_one() {
     assert!(d.read_notes.iter().any(|n| n.contains("1 white or near-white fill")), "{:?}", d.read_notes);
 }
 
+/// The colour of the one text object whose value is `value`.
+fn text_colour(d: &Drawing, value: &str) -> Color {
+    let hit: Vec<&Entity> = kinds(d).into_iter().filter(|e| matches!(&e.kind, EntityKind::Text(t) if t.value == value)).collect();
+    assert_eq!(hit.len(), 1, "{value}: {:?}", kinds(d));
+    hit[0].common.color
+}
+
+#[test]
+fn white_text_over_a_fill_stays_white_and_over_the_page_is_automatic() {
+    // The fill spans 20..180 x 20..80 pt. WHITE sits inside it, PAPER on the bare page.
+    let d = import(
+        "1 0 0 rg 20 20 160 60 re f \
+         BT /F1 24 Tf 1 1 1 rg 40 42 Td (WHITE) Tj ET \
+         BT /F1 24 Tf 1 1 1 rg 300 300 Td (PAPER) Tj ET \
+         BT /F1 24 Tf 1 1 0 rg 120 100 Td (YEL) Tj ET",
+    );
+    assert_eq!(text_colour(&d, "WHITE"), Color::True(Rgb(255, 255, 255)));
+    assert_eq!(text_colour(&d, "PAPER"), Color::Index(7));
+    assert_eq!(text_colour(&d, "YEL"), Color::True(Rgb(255, 255, 0)));
+}
+
+#[test]
+fn white_ink_is_true_white_only_when_a_fill_was_drawn_before_it_and_holds_it() {
+    // A white line inside the fill, one half outside it, and one inside a fill drawn later.
+    let d = import(
+        "1 1 1 RG 30 50 m 100 50 l S \
+         1 1 1 RG 100 50 m 300 50 l S \
+         0 0 1 rg 20 20 160 60 re f \
+         1 1 1 RG 30 60 m 100 60 l S \
+         1 1 1 RG 100 60 m 300 60 l S",
+    );
+    let line_at = |y_pt: f64| -> Color {
+        let hit: Vec<&Entity> = kinds(&d).into_iter().filter(|e| matches!(&e.kind, EntityKind::Line(l) if near(l.a.y, y_pt * MM_PER_PT))).collect();
+        assert_eq!(hit.len(), 2, "{hit:?}");
+        let colours: Vec<Color> = hit.iter().map(|e| e.common.color).collect();
+        // Short line first: it lies in the fill when the fill came first; the long one never does.
+        assert_eq!(colours[1], Color::Index(7), "a line leaving the fill");
+        colours[0]
+    };
+    assert_eq!(line_at(50.0), Color::Index(7), "the fill is drawn after the line");
+    assert_eq!(line_at(60.0), Color::True(Rgb(255, 255, 255)));
+}
+
+#[test]
+fn white_ink_cut_by_a_clip_is_judged_by_what_stays() {
+    // The line runs from x=0 to 300, but the clip and the fill both span 20..180: the part kept lies
+    // wholly on the fill.
+    let d = import("q 20 20 160 60 re W n 0 0 1 rg 20 20 160 60 re f 1 1 1 RG 0 50 m 300 50 l S Q");
+    let line: Vec<&Entity> = kinds(&d).into_iter().filter(|e| matches!(e.kind, EntityKind::Line(_))).collect();
+    assert_eq!(line.len(), 1, "{line:?}");
+    assert_eq!(line[0].common.color, Color::True(Rgb(255, 255, 255)));
+}
+
+#[test]
+fn white_arcs_keep_the_automatic_colour_since_they_may_leave_the_fill() {
+    // The end points lie in the fill; the half circle bows out of it, to y=140.
+    let d = import("0 0 1 rg 0 0 100 100 re f 1 1 1 RG 10 100 m 10 122.09 27.91 140 50 140 c 72.09 140 90 122.09 90 100 c S");
+    let strokes: Vec<&Entity> = kinds(&d).into_iter().filter(|e| e.common.layer == "PDF_Geometry").collect();
+    assert!(!strokes.is_empty());
+    assert!(strokes.iter().all(|e| e.common.color == Color::Index(7)), "{strokes:?}");
+}
+
+#[test]
+fn white_ink_cut_to_a_fill_edge_is_still_on_the_fill_whatever_the_rounding() {
+    // The clip and the fill are the same rectangle, 10..170. These two lines are cut at its left and
+    // right edge, and the cut points come out a rounding step beyond the edge (as the numbers
+    // 214 and 249 are chosen to show with the default unit).
+    let d = import("q 10 20 160 60 re W n 0 0 1 rg 10 20 160 60 re f 1 1 1 RG 0 50 m 214 50 l S 0 60 m 249 60 l S Q");
+    let lines: Vec<&Entity> = kinds(&d).into_iter().filter(|e| matches!(e.kind, EntityKind::Line(_))).collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines.iter().all(|e| e.common.color == Color::True(Rgb(255, 255, 255))), "{lines:?}");
+}
+
+#[test]
+fn a_white_arc_wholly_inside_a_fill_is_true_white() {
+    // The half circle rises from y=10 to y=50 and stays inside the 100 x 100 fill.
+    let d = import("0 0 1 rg 0 0 100 100 re f 1 1 1 RG 10 10 m 10 32.09 27.91 50 50 50 c 72.09 50 90 32.09 90 10 c S");
+    let strokes: Vec<&Entity> = kinds(&d).into_iter().filter(|e| e.common.layer == "PDF_Geometry").collect();
+    assert!(!strokes.is_empty());
+    assert!(strokes.iter().all(|e| e.common.color == Color::True(Rgb(255, 255, 255))), "{strokes:?}");
+}
+
+#[test]
+fn white_ink_on_a_fill_that_encloses_no_area_is_the_automatic_colour() {
+    // An even-odd path of collinear points along the diagonal, turned 45 degrees: on the page it is
+    // a flat line along x=100 (the numbers are exact in binary), which paints nothing. The reader
+    // does not widen it, since its own box has area. A white line along it lies on bare paper.
+    let d = import("q 0.5 0.5 -0.5 0.5 100 100 cm 1 0 0 rg 0 0 m 100 100 l 50 50 l h f* Q 1 1 1 RG 100 120 m 100 180 l S");
+    let lines: Vec<&Entity> = kinds(&d).into_iter().filter(|e| matches!(e.kind, EntityKind::Line(_))).collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].common.color, Color::Index(7));
+}
+
+#[test]
+fn white_ink_on_a_fill_that_only_touches_a_clip_edge_is_the_automatic_colour() {
+    // The fill lies below the clip and touches its bottom edge (y=20.7), so the cut leaves a box
+    // with no area. Rounding makes it about 1e-15 high rather than exactly flat (as the numbers are
+    // chosen to show with the default unit). A white line along that edge lies on bare paper.
+    let d = import("q 10 20.7 160 10 re W n 1 0 0 rg 40 0.7 60 20 re f* 1 1 1 RG 50 20.7 m 90 20.7 l S Q");
+    let lines: Vec<&Entity> = kinds(&d).into_iter().filter(|e| matches!(e.kind, EntityKind::Line(_))).collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].common.color, Color::Index(7));
+}
+
+#[test]
+fn white_ink_on_the_hairline_the_reader_makes_of_a_flat_fill_is_true_white() {
+    // The reader paints a fill whose box has no height as a hairline one point tall, and that is a
+    // fill like any other.
+    let d = import("0 0 1 rg 0 100 m 100 100 l 50 100 l h f* 1 1 1 RG 10 100.5 m 90 100.5 l S");
+    let lines: Vec<&Entity> = kinds(&d).into_iter().filter(|e| matches!(e.kind, EntityKind::Line(_))).collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].common.color, Color::True(Rgb(255, 255, 255)));
+}
+
+#[test]
+fn white_ink_over_a_fill_that_was_not_remembered_is_reported() {
+    // 1001 squares of 10 on a grid 40 wide, then a white line on the last one (at the left of the
+    // 26th row): only the first 1000 fills are remembered.
+    let fills: String = (0..=1000).map(|i| format!("0 0 1 rg {} {} 10 10 re f ", (i % 40) * 14, (i / 40) * 14)).collect();
+    let d = import(&format!("{fills} 1 1 1 RG 2 355 m 8 355 l S"));
+    let lines: Vec<&Entity> = kinds(&d).into_iter().filter(|e| matches!(e.kind, EntityKind::Line(_))).collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].common.color, Color::Index(7));
+    assert!(d.read_notes.iter().any(|n| n.contains("past the 1000th")), "{:?}", d.read_notes);
+    // A white line on bare paper in a drawing with few fills raises no such note.
+    let d = import("0 0 1 rg 0 0 10 10 re f 1 1 1 RG 2 50 m 8 50 l S");
+    assert!(!d.read_notes.iter().any(|n| n.contains("past the 1000th")), "{:?}", d.read_notes);
+    // After the cap, white text that is clipped away is not counted either.
+    let d = import(&format!("{fills} q 0 0 5 5 re W n BT /F1 12 Tf 1 1 1 rg 200 700 Td (X) Tj ET Q"));
+    assert!(!d.read_notes.iter().any(|n| n.contains("past the 1000th")), "{:?}", d.read_notes);
+}
+
+#[test]
+fn white_ink_near_the_top_of_a_round_fill_is_inside_it_even_past_the_corner_points() {
+    // A circle of radius 50 drawn as four curves turned 45 degrees: its end points all lie within
+    // 35.4 of the centre, yet the fill reaches 50. A short white line at 45 above the centre is
+    // inside the fill and above those end points.
+    let circle = "q 0.7071067811865476 0.7071067811865476 -0.7071067811865476 0.7071067811865476 100 100 cm 0 0 1 rg \
+        50 0 m 50 27.614 27.614 50 0 50 c -27.614 50 -50 27.614 -50 0 c -50 -27.614 -27.614 -50 0 -50 c \
+        27.614 -50 50 -27.614 50 0 c f Q";
+    let d = import(&format!("{circle} 1 1 1 RG 98 145 m 102 145 l S"));
+    let strokes: Vec<&Entity> = kinds(&d).into_iter().filter(|e| e.common.layer == "PDF_Geometry").collect();
+    assert!(!strokes.is_empty());
+    assert!(strokes.iter().all(|e| e.common.color == Color::True(Rgb(255, 255, 255))), "{strokes:?}");
+}
+
+#[test]
+fn white_text_over_a_black_fill_stays_white() {
+    let d = import("0 0 0 rg 0 0 200 100 re f BT /F1 12 Tf 1 1 1 rg 10 10 Td (ON BLACK) Tj ET");
+    assert_eq!(text_colour(&d, "ON BLACK"), Color::True(Rgb(255, 255, 255)));
+}
+
 #[test]
 fn a_hole_stays_a_second_loop() {
     let d = import("0 0 1 rg 0 0 100 100 re 25 25 50 50 re f*");

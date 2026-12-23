@@ -318,39 +318,57 @@ fn glob(text: &str, pattern: &str) -> bool {
 
 // ---------------- environment ----------------
 
-/// Variables `setenv` set this session, by upper-case name. AutoCAD keeps them in its own
-/// settings; here they live as long as the program.
+/// Variables `setenv` set outside automation roots, by upper-case name. AutoCAD keeps them in its
+/// own settings; here they live as long as the program. Under roots ([`crate::file_access`]) they
+/// are kept in the session instead ([`super::LispState`]).
 fn env_table() -> &'static Mutex<HashMap<String, String>> {
     static T: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
     T.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Most variables `setenv` keeps.
+/// Most variables `setenv` keeps in one table.
 const MAX_ENV_VARS: usize = 4096;
 
-/// `(getenv name)`: what `setenv` set, else the operating system's variable, else nil.
-pub(super) fn getenv(a: &[Value]) -> R {
-    arity(a, 1, 1)?;
+/// `(getenv name)`: what `setenv` set, else the operating system's variable, else nil. Under
+/// automation roots only what `setenv` set under them in this session: an agent held to folders
+/// must not read the process's variables, which can hold secrets.
+pub(super) fn getenv(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    arity(&a, 1, 1)?;
     let name = string(&a[0])?;
-    let set = env_table().lock().unwrap_or_else(PoisonError::into_inner).get(&name.to_ascii_uppercase()).cloned();
-    Ok(set.or_else(|| std::env::var(&name).ok()).map(|v| Value::str(&v)).unwrap_or_default())
+    let key = name.to_ascii_uppercase();
+    let value = if crate::file_access::current().is_some() {
+        ctx.s.lisp.confined_env.get(&key).cloned()
+    } else {
+        let set = env_table().lock().unwrap_or_else(PoisonError::into_inner).get(&key).cloned();
+        set.or_else(|| std::env::var(&name).ok())
+    };
+    Ok(Flow::Value(value.map(|v| Value::str(&v)).unwrap_or_default()))
 }
 
 /// `(setenv name value)`: `value`.
-pub(super) fn setenv(a: &[Value]) -> R {
-    arity(a, 2, 2)?;
+pub(super) fn setenv(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    arity(&a, 2, 2)?;
     let (name, value) = (string(&a[0])?, string(&a[1])?);
     if name.is_empty() {
         return Err(LispError::bad_arg("variable name", &a[0]));
     }
     check_string_len(name.len().saturating_add(value.len()))?;
-    let mut t = env_table().lock().unwrap_or_else(PoisonError::into_inner);
     let key = name.to_ascii_uppercase();
-    if t.len() >= MAX_ENV_VARS && !t.contains_key(&key) {
+    if crate::file_access::current().is_some() {
+        keep(&mut ctx.s.lisp.confined_env, key, value)?;
+    } else {
+        keep(&mut env_table().lock().unwrap_or_else(PoisonError::into_inner), key, value)?;
+    }
+    Ok(Flow::Value(a[1].clone()))
+}
+
+/// Put `key` in a table of variables, which holds at most [`MAX_ENV_VARS`].
+fn keep(table: &mut HashMap<String, String>, key: String, value: String) -> Result<(), LispError> {
+    if table.len() >= MAX_ENV_VARS && !table.contains_key(&key) {
         return Err(LispError::new("too many environment variables"));
     }
-    t.insert(key, value);
-    Ok(a[1].clone())
+    table.insert(key, value);
+    Ok(())
 }
 
 // ---------------- object snaps ----------------

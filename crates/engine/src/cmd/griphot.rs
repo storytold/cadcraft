@@ -17,7 +17,7 @@ use super::machines::number;
 use super::modify::{
     at_elevation, extents_size, scale_drag_factor, scale_entities, scale_point_unit, scale_preview_factor, selection_extents, transform_entities,
 };
-use crate::grips::{GripAction, GripMode, grip_action, grip_actions, mode_matrix};
+use crate::grips::{GripAction, GripMode, grip_action, grip_action_hint, grip_actions, mode_matrix};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Running, Session, Step};
 
 /// At most this many grips are hot at once (input-derived: a cap on the work per edit).
@@ -235,7 +235,10 @@ impl GripEdit {
         if self.hot.first().is_some_and(|(h, _)| super::curves::is_locked(s, *h)) {
             return Err(other("The object is on a locked layer."));
         }
-        let (h, k) = self.acted(s, action, to, value).ok_or_else(|| other("That would make a degenerate object."))?;
+        let (h, k) = self.acted(s, action, to, value).ok_or_else(|| {
+            let hint = self.hot.first().and_then(|(h, i)| grip_action_hint(&s.try_doc()?.entity(*h)?.kind, *i, action, to, value));
+            other(hint.unwrap_or("That would make a degenerate object."))
+        })?;
         s.doc_mut()?.modify_entity(h, |e| e.kind = k)?;
         Ok(Step::Done)
     }

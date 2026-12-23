@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 
 use super::ctx::{AssocObj, Ctx};
 use super::{
-    Attrib, Block, Color, Common, DimKind, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, HashMap, Lineweight, Text, Transparency,
-    VAlign, Vec3, Version, W, dxf_ext,
+    Attrib, Block, Color, Common, DimKind, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, HashMap, Lineweight, MText, Text,
+    Transparency, VAlign, Vec3, Version, W, dxf_ext,
 };
 
 /// The most ATTDEF tags the definition indexes on one thread hold in all (a block with none
@@ -329,6 +329,32 @@ fn contents_chunks(encoded: &str) -> Vec<String> {
     out
 }
 
+/// The background mask of multiline text (groups 90, 63/421 and 45), an MTEXT entity's or a
+/// multiline attribute's.
+pub(super) fn background_tags(w: &mut W, t: &MText) {
+    // Why: Strict DXF parsers (e.g. AutoCAD 2027) reject conditional MTEXT background tags
+    // (63/421/45) when group 90 disables the mask or color bit; emit only tags active for
+    // the current bitmask.
+    let Some(bg) = &t.background else { return };
+    let mask = bg.mask & 0x03;
+    if mask == 0 {
+        return;
+    }
+    w.i(90, i64::from(mask));
+    let uses_window_bg = (mask & 2) != 0;
+    if !uses_window_bg && let Some(c) = bg.color {
+        match c {
+            Color::True(rgb) => {
+                w.i(63, i64::from(cadcraft_color::nearest_aci(rgb)));
+                w.i(421, i64::from(rgb.to_u32()));
+            }
+            c => w.i(63, i64::from(c.to_aci())),
+        }
+    }
+    let scale = if bg.scale.is_finite() { bg.scale.clamp(1.0, 5.0) } else { 1.5 };
+    w.f(45, scale);
+}
+
 /// A multiline attribute's groups after its own (DXF 2007 and later): attribute type 2 (ATTRIB)
 /// or 4 (ATTDEF), its alignment point, then its text as embedded MTEXT (`101 Embedded Object`).
 /// Only what differs from unrotated text goes in the embedded object, as AutoCAD writes it.
@@ -351,6 +377,7 @@ pub(super) fn multiline_tags(w: &mut W, a: &Attrib, attdef: bool) {
     }
     w.i(73, if m.line_spacing_exact { 2 } else { 1 });
     w.f(44, m.line_spacing);
+    background_tags(w, &m);
 }
 
 /// ATTRIB/ATTDEF flags (group 70): 1 invisible, 2 constant, 4 verify, 8 preset.
@@ -465,6 +492,14 @@ fn records_near(
 /// removed before it, or added. Further off it counts as changed, and its start is computed.
 const MAX_MOVED_ATTRIBS: usize = 64;
 
+/// Whether the text style `name` still draws its texts as `read`, the style it was then, does. The
+/// height last used with the style is no part of that: it is only offered for the next text.
+fn draws_as_read(d: &Drawing, name: &str, read: &cadcraft_doc::TextStyle) -> bool {
+    let default = cadcraft_doc::TextStyle::default();
+    let now = d.text_style(name).unwrap_or(&default);
+    now == read || *now == cadcraft_doc::TextStyle { last_height: now.last_height, ..read.clone() }
+}
+
 /// Whether `t` is as `original` was read, with the text style `style` it had then, in what
 /// places its baseline start relative to its alignment point ([`changed_since_read`]).
 fn as_read(d: &Drawing, t: &Text, original: &Text, style: &cadcraft_doc::TextStyle) -> bool {
@@ -482,7 +517,7 @@ fn as_read(d: &Drawing, t: &Text, original: &Text, style: &cadcraft_doc::TextSty
     same_offset
         && original.value == t.value
         && original.style == t.style
-        && d.text_style(&t.style).map_or_else(|| *style == cadcraft_doc::TextStyle::default(), |now| now == style)
+        && draws_as_read(d, &t.style, style)
         && original.halign == t.halign
         && original.valign == t.valign
         && relative_match(original.width_factor, t.width_factor)
@@ -520,7 +555,7 @@ fn imported_fit_height(d: &Drawing, t: &Text, original: &Text, style: &cadcraft_
     let scale = imported_fit_scale(original, t)?;
     let same = original.value == t.value
         && original.style == t.style
-        && d.text_style(&t.style).map_or_else(|| *style == cadcraft_doc::TextStyle::default(), |now| now == style)
+        && draws_as_read(d, &t.style, style)
         && original.halign == t.halign
         && original.valign == t.valign
         && original.oblique == t.oblique

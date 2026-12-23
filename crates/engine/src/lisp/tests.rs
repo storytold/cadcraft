@@ -1371,6 +1371,24 @@ fn selection_sets_and_filters() {
     assert_eq!(ok(&mut s, "(ssname (ssget \"X\") 99)"), "nil");
 }
 
+/// The layout tab (410) and the space (67) filter a selection, though a model space object has no
+/// group 67 of its own (#4495).
+#[test]
+fn selection_filters_by_layout_and_space() {
+    let mut s = session();
+    ok(&mut s, "(command \"_.LINE\" '(0 0) '(1 0) \"\") (command \"_.LINE\" '(0 1) '(1 1) \"\")");
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    ok(&mut s, "(command \"_.LINE\" '(0 2) '(1 2) \"\")");
+    let mut count = |filter: &str| ok(&mut s, &format!("(setq ss (ssget \"_X\" (list '(0 . \"LINE\") {filter}))) (if ss (sslength ss) 0)"));
+    assert_eq!(count("'(410 . \"Model\")"), "2");
+    assert_eq!(count("(cons 410 (getvar \"CTAB\"))"), "1");
+    assert_eq!(count("'(410 . \"layout*\")"), "1", "a pattern, in any case");
+    assert_eq!(count("'(410 . \"Layout2\")"), "0");
+    assert_eq!(count("'(67 . 0)"), "2");
+    assert_eq!(count("'(67 . 1)"), "1");
+    assert_eq!(count("'(-4 . \"<NOT\") '(67 . 1) '(-4 . \"NOT>\")"), "2");
+}
+
 #[test]
 fn tables_and_variables() {
     let mut s = session();
@@ -1707,6 +1725,96 @@ fn a_named_object_holds_for_its_own_input_in_its_own_space() {
     ok(&mut s, &format!("(command \"_.BREAK\" (handent \"{}\"))", p.hex()));
     assert!(s.prompt_text().contains("Select object"), "{}", s.prompt_text());
     s.cancel();
+}
+
+/// How many times `shown successfully loaded.` is in the log.
+fn loaded_lines(s: &Session, shown: &str) -> usize {
+    s.log.iter().filter(|l| **l == format!("{shown} successfully loaded.")).count()
+}
+
+/// A file that waits for input is not loaded yet: the line comes when its last form has run, and
+/// not at all when the run ends in an error, in Esc or under an `*error*` handler (#4009).
+#[test]
+fn a_loaded_file_that_waits_reports_success_when_it_finishes() {
+    let mut s = session();
+    let r = s.lisp_load("wait.lsp", "(setq a (getint)) (setq b (* a 2))", false).unwrap();
+    assert!(r.is_none() && s.lisp_running(), "the file does not wait");
+    assert_eq!(loaded_lines(&s, "wait.lsp"), 0, "success reported while the file waits: {:?}", s.log);
+    s.cmdline("7").unwrap();
+    assert!(!s.lisp_running());
+    assert_eq!(to_text(&s.lisp_var("B"), true), "14");
+    assert_eq!(loaded_lines(&s, "wait.lsp"), 1, "{:?}", s.log);
+    // A wait inside a function the file calls, and a second wait after the first.
+    let r = s.lisp_load("two.lsp", "(defun f () (getint)) (setq c (+ (f) (getint)))", false).unwrap();
+    assert!(r.is_none());
+    s.cmdline("1").unwrap();
+    assert_eq!(loaded_lines(&s, "two.lsp"), 0, "reported after the first of two waits: {:?}", s.log);
+    s.cmdline("2").unwrap();
+    assert_eq!(to_text(&s.lisp_var("C"), true), "3");
+    assert_eq!(loaded_lines(&s, "two.lsp"), 1, "{:?}", s.log);
+}
+
+#[test]
+fn a_loaded_file_that_waits_and_then_fails_is_not_reported_loaded() {
+    // The error itself, then the same with an `*error*` handler that returns normally.
+    for (name, text) in [("bad.lsp", "(getint) (/ 1 0)"), ("handled.lsp", "(defun *error* (m) (princ)) (getint) (/ 1 0)")] {
+        let mut s = session();
+        let r = s.lisp_load(name, text, false).unwrap();
+        assert!(r.is_none() && s.lisp_running(), "{name} does not wait");
+        s.cmdline("7").unwrap();
+        assert!(!s.lisp_running(), "{name} still running");
+        assert_eq!(loaded_lines(&s, name), 0, "{name} reported loaded after it failed: {:?}", s.log);
+        if name == "bad.lsp" {
+            assert!(s.log.iter().any(|l| l.contains("divide by zero")), "{:?}", s.log);
+        }
+    }
+}
+
+#[test]
+fn a_loaded_file_that_waits_and_is_stopped_with_esc_is_not_reported_loaded() {
+    let mut s = session();
+    let r = s.lisp_load("esc.lsp", "(getint) (setq done 1)", false).unwrap();
+    assert!(r.is_none());
+    s.cancel();
+    assert!(!s.lisp_running());
+    assert_eq!(loaded_lines(&s, "esc.lsp"), 0, "{:?}", s.log);
+    assert!(s.lisp_var("DONE").is_nil());
+}
+
+/// A file that finishes during the call keeps the line it has always had (once), and one that
+/// fails during the call has none; a blocking load never waits.
+#[test]
+fn a_loaded_file_that_does_not_wait_is_reported_at_once() {
+    let mut s = session();
+    let r = s.lisp_load("now.lsp", "(setq a 1)", false).unwrap();
+    assert!(matches!(r, Some(Ok(_))));
+    assert_eq!(loaded_lines(&s, "now.lsp"), 1, "{:?}", s.log);
+    let r = s.lisp_load("boom.lsp", "(/ 1 0)", false).unwrap();
+    assert!(matches!(r, Some(Err(_))));
+    assert_eq!(loaded_lines(&s, "boom.lsp"), 0, "{:?}", s.log);
+    // Blocking: the wait is answered with nil, so the file ends and says so.
+    let r = s.lisp_load("block.lsp", "(setq b (getint)) (setq c 1)", true).unwrap();
+    assert!(matches!(r, Some(Ok(_))), "{r:?}");
+    assert_eq!(loaded_lines(&s, "block.lsp"), 1, "{:?}", s.log);
+}
+
+/// The typed command, which reaches `lisp_load` through the command's own prompt.
+#[test]
+fn appload_typed_reports_a_waiting_file_when_it_finishes() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-appload-wait-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Wait.lsp");
+    std::fs::write(&path, "(setq z (getint))").unwrap();
+    let mut s = session();
+    s.cmdline("APPLOAD").unwrap();
+    s.cmdline(&path.to_string_lossy()).unwrap();
+    assert!(s.lisp_running(), "the file does not wait");
+    assert_eq!(loaded_lines(&s, "Wait.lsp"), 0, "{:?}", s.log);
+    s.cmdline("5").unwrap();
+    assert_eq!(to_text(&s.lisp_var("Z"), true), "5");
+    assert_eq!(loaded_lines(&s, "Wait.lsp"), 1, "{:?}", s.log);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn var_text(s: &Session, name: &str) -> String {
@@ -3476,4 +3584,29 @@ fn a_string_a_ctx_built_in_hands_back_is_charged_once() {
     let n: u64 = ok(&mut s, "(strlen (rtos 1.5 2 2))").parse().unwrap();
     assert_eq!(least_budget(&mut s, "(strlen (rtos 1.5 2 2))"), n);
     ok(&mut s, "(setq b nil c nil)");
+}
+
+/// A load the start refuses leaves the source registered under its name as it was (#4012): a
+/// second file of the same name dropped while the first waits is refused and does not replace the
+/// first's source, and a file that does not read leaves no source behind.
+#[test]
+fn a_refused_load_leaves_the_registered_source_as_it_was() {
+    let mut s = session();
+    let r = s.lisp_load("same.lsp", "(setq a (getint)) (setq which 1)", false).unwrap();
+    assert!(r.is_none() && s.lisp_running(), "the first file does not wait");
+    // The second is refused while the first waits, and the first's source stays.
+    assert!(s.lisp_load("same.lsp", "(setq which 2)", false).is_err());
+    s.cmdline("7").unwrap();
+    assert!(!s.lisp_running());
+    assert_eq!(to_text(&s.lisp_var("WHICH"), true), "1");
+    ok(&mut s, "(load \"same\")");
+    assert_eq!(to_text(&s.lisp_var("WHICH"), true), "1", "a later load ran the refused text");
+}
+
+/// A file that does not read, under a name nothing was registered under, leaves no source behind.
+#[test]
+fn an_unreadable_load_registers_nothing() {
+    let mut s = session();
+    assert!(s.lisp_load("unread.lsp", "(setq x", false).is_err());
+    assert!(s.lisp_file("unread").is_none(), "a source that did not read stayed registered");
 }

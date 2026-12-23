@@ -12,6 +12,7 @@
 //! registers an application name.
 
 use std::collections::HashMap;
+use std::f64::consts::{PI, TAU};
 
 use std::sync::{Arc, Mutex};
 
@@ -280,7 +281,7 @@ fn point_group(code: i32) -> bool {
 /// Groups 50–58 are angles: degrees in a DXF file, radians in entity lists (DXF Reference,
 /// group code value types). `f` converts each one; an MTEXT's 50 after its column type (75) is
 /// a column height.
-fn convert_angles(kind: &str, tags: &mut [Tag], f: fn(f64) -> f64) {
+pub(super) fn convert_angles(kind: &str, tags: &mut [Tag], f: fn(f64) -> f64) {
     let mtext = kind.eq_ignore_ascii_case("MTEXT");
     for t in tags {
         if mtext && t.code == 75 {
@@ -1055,7 +1056,8 @@ fn style_annotative(groups: &[RawTag]) -> bool {
 /// - a name that is empty, invalid or already in use (any case);
 /// - a missing group 70, and a shape-file record (70 bit 1), which STYLE can't make;
 /// - a number that isn't one, or isn't usable: a height below 0, a width factor that isn't in
-///   (0, 100], an oblique angle beyond ±85°, a value that isn't finite;
+///   (0, 100], an oblique angle that, wrapped to the range -180° to 180° (345° is -15°, and any
+///   number of turns is taken), is beyond ±85°, a value that isn't finite;
 /// - text that isn't text (a number in group 2, 3 or 4);
 /// - a `-3` group that is malformed, or names an application other than `ACAD` and
 ///   `AcadAnnotative` (there is nowhere to keep its data);
@@ -1093,19 +1095,32 @@ fn make_style(ctx: &mut Ctx<'_>, list: &Value, tags: &[Tag]) -> Value {
         Some(craft_dxf::Value::Real(r)) if r.is_finite() => Some(*r as i64),
         Some(_) => None,
     };
-    let (Some(flags), Some(gen_flags), Some(height), Some(width_factor), Some(oblique)) =
-        (integer(70), integer(71), real(40, 0.0), real(41, 1.0), real(50, 0.0))
+    let last_height = real(42, cadcraft_doc::TextStyle::default().last_height);
+    let (Some(flags), Some(gen_flags), Some(height), Some(last_height), Some(width_factor), Some(oblique)) =
+        (integer(70), integer(71), real(40, 0.0), last_height, real(41, 1.0), real(50, 0.0))
     else {
         return Value::Nil;
     };
+    // A file may hold a slant to the left as 345° instead of -15°, and `entget` lists it so. The
+    // list's angle is wrapped to -180°..180° before the limit is checked, and the style keeps the
+    // wrapped angle; the list returned is the one given.
+    let limit = 85f64.to_radians();
+    let oblique = if oblique.abs() > PI {
+        let wrapped = (oblique + PI).rem_euclid(TAU) - PI;
+        // The turns taken off round the result: an angle within that rounding of ±85° is the limit.
+        if (wrapped.abs() - limit).abs() < 1e-9 { limit.copysign(wrapped) } else { wrapped }
+    } else {
+        oblique
+    };
     // A shape-file record (70 bit 1) can't be made this way; STYLE's oblique limit is ±85°.
-    if flags & 1 != 0 || oblique.abs() > 85f64.to_radians() {
+    if flags & 1 != 0 || oblique.abs() > limit {
         return Value::Nil;
     }
     let style = cadcraft_doc::TextStyle {
         font: font.unwrap_or_else(|| cadcraft_doc::TextStyle::default().font),
         big_font,
         height,
+        last_height,
         width_factor,
         oblique,
         backwards: gen_flags & 2 != 0,
@@ -1116,6 +1131,7 @@ fn make_style(ctx: &mut Ctx<'_>, list: &Value, tags: &[Tag]) -> Value {
     };
     if !(style.height.is_finite()
         && style.height >= 0.0
+        && style.last_height.is_finite()
         && style.width_factor.is_finite()
         && style.width_factor > 0.0
         && style.width_factor <= 100.0
@@ -1184,12 +1200,11 @@ fn end_block(ctx: &mut Ctx<'_>) -> Value {
         let prefix = if prefix.chars().count() == 2 && prefix.starts_with('*') { prefix.as_str() } else { "*U" };
         b.name = d.anonymous_block_name(prefix);
     } else {
-        // Block names are case-insensitive: a redefinition keeps the existing name.
-        if let Some(existing) = d.blocks.keys().find(|k| k.eq_ignore_ascii_case(&b.name)) {
-            b.name = existing.clone();
+        if let Some((key, _)) = crate::cmd::blocks::block_entry(d, &b.name) {
+            b.name.clone_from(key);
         }
         // As BLOCK: a block being edited in place isn't redefined until REFCLOSE.
-        if d.refedit.as_ref().is_some_and(|r| r.block.eq_ignore_ascii_case(&b.name)) {
+        if d.refedit.as_ref().is_some_and(|r| r.block == b.name) {
             return Value::Nil;
         }
     }
@@ -1643,7 +1658,16 @@ fn matches_filter(d: &cadcraft_doc::Drawing, e: &Entity, f: &Filter) -> bool {
         }
         None => vec![Value::cons(Value::Int(0), Value::str(e.kind.dxf_name())), Value::cons(Value::Int(8), Value::str(&e.common.layer))],
     };
-    let groups = groups();
+    let mut groups = groups();
+    // The layout tab (410) as `entget` lists it, and the space: 67 is 0 in model space too, where
+    // the record has no such group.
+    let (paper, tab) = match space_of(d, e.handle) {
+        Some(Space::Paper(name)) => (1, name),
+        _ => (0, "Model".into()),
+    };
+    groups.retain(|g| g.car().as_number() != Some(67.0));
+    groups.push(Value::cons(Value::Int(67), Value::Int(paper)));
+    groups.push(Value::cons(Value::Int(410), Value::str(&tab)));
     eval_filter(&groups, f)
 }
 
@@ -1805,6 +1829,21 @@ fn color_index(c: cadcraft_color::Color) -> i32 {
     }
 }
 
+/// A style's oblique angle for its record: as it is within ±180°, else the same slant brought
+/// into that range (a file may give -15° as 345°). A slant that differs from ±85°, the limit
+/// `make_style` takes, only by rounding (1885° brought into range) is given as that limit. A value
+/// that isn't finite stays as it is.
+fn style_record_angle(a: f64) -> f64 {
+    let a = if a.is_finite() && a.abs() > cadcraft_geom::PI {
+        let n = cadcraft_geom::norm_angle(a);
+        if n > cadcraft_geom::PI { n - cadcraft_geom::TAU } else { n }
+    } else {
+        a
+    };
+    let limit = 85f64.to_radians();
+    if (a.abs() - limit).abs() <= cadcraft_geom::EPS { limit.copysign(a) } else { a }
+}
+
 /// The records of a symbol table, as `tblsearch` lists them.
 fn table_records(d: &cadcraft_doc::Drawing, table: &str) -> Vec<Value> {
     let pair = |c: i32, v: Value| Value::cons(Value::Int(c), v);
@@ -1843,10 +1882,17 @@ fn table_records(d: &cadcraft_doc::Drawing, table: &str) -> Vec<Value> {
                 Value::list(vec![
                     pair(0, Value::str("STYLE")),
                     pair(2, Value::str(&s.name)),
-                    pair(70, Value::Int(0)),
+                    // As `make_style` reads them: 70 bit 4 vertical, 50 the oblique angle in
+                    // radians (a style read from a file keeps the angle as written, so one beyond a
+                    // half turn, like 345° for -15°, is given as the same slant within ±180°, which
+                    // `make_style` can take), 71 bits 2 and 4 backwards and upside down.
+                    pair(70, Value::Int(if s.vertical { 4 } else { 0 })),
                     pair(40, Value::Real(s.height)),
                     pair(41, Value::Real(s.width_factor)),
+                    pair(50, Value::Real(style_record_angle(s.oblique))),
+                    pair(71, Value::Int(if s.backwards { 2 } else { 0 } | if s.upside_down { 4 } else { 0 })),
                     pair(3, Value::str(&s.font)),
+                    pair(4, Value::str(&s.big_font)),
                 ])
             })
             .collect(),
@@ -1911,7 +1957,9 @@ pub fn tblsearch(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     let name = string(&a[1])?;
     let Ok(d) = ctx.s.doc() else { return Ok(Flow::Value(Value::Nil)) };
     let records = table_records_with(ctx, d, &table);
-    let found = records.iter().position(|r| record_name(r).eq_ignore_ascii_case(&name));
+    // The exact spelling first: block names can differ only by case.
+    let found =
+        records.iter().position(|r| record_name(r) == name).or_else(|| records.iter().position(|r| record_name(r).eq_ignore_ascii_case(&name)));
     if let Some(i) = found
         && a.get(2).is_some_and(|v| !v.is_nil())
     {

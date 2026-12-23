@@ -1525,7 +1525,7 @@ mod tests {
         let d = s.doc().unwrap();
         let ext = d.extents(&Space::Model);
         let tol = ((ext.width() + ext.height()) * 1e-9).max(1e-9);
-        (super::super::outlines(d, &Space::Model, None, ext), tol, ext.width() + ext.height())
+        (super::super::outlines(d, &Space::Model, &[], None, ext), tol, ext.width() + ext.height())
     }
 
     #[test]

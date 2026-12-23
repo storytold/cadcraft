@@ -1,0 +1,126 @@
+//! System-clipboard DXF events must reach drawing paste, not the command line, with the real DXF
+//! reader and writer, and a copy that cannot be written falls back to a local marker.
+//!
+//! In its own test binary, not `tests/it`, because it installs the real DXF io hooks: they are
+//! process-wide and set once (`set_io` keeps the first value), so in `tests/it` they would change
+//! what the other tests' saves and reads do, by test order. The rest of the command-line paste
+//! tests are in `tests/it/command_line_paste.rs`.
+
+use cadcraft_engine::Session;
+use cadcraft_ui_egui::{CadApp, Services};
+use egui::{Event, Modifiers};
+use serde_json::json;
+
+fn frame(app: &mut CadApp, ctx: &egui::Context, events: Vec<Event>) {
+    let _ = frame_commands(app, ctx, events);
+}
+
+fn frame_commands(app: &mut CadApp, ctx: &egui::Context, events: Vec<Event>) -> Vec<egui::OutputCommand> {
+    let installed = egui::Id::unique("command_line_paste_headless_framework");
+    if !ctx.data(|d| d.get_temp::<bool>(installed).unwrap_or(false)) {
+        cadcraft_ui_egui::framework::install_headless(ctx);
+        ctx.data_mut(|d| d.insert_temp(installed, true));
+    }
+    let input =
+        egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), events, ..Default::default() };
+    let mut out = ctx.run_ui(input, |ui| {
+        app.logic(ui.ctx());
+        app.ui(ui);
+    });
+    out.textures_delta.clear();
+    out.platform_output.commands
+}
+
+const UNMIRRORABLE_LINE_X: f64 = -12345.0;
+
+fn install_clipboard_io() {
+    use cadcraft_doc::EntityKind;
+    use cadcraft_engine::cmd::file;
+    file::set_io(file::IoHooks {
+        read: |bytes, name| cadcraft_io::read(bytes, name).map_err(|e| e.to_string()),
+        write: |drawing, name| {
+            if name == "clipboard.dxf" && drawing.model.iter().any(|e| matches!(&e.kind, EntityKind::Line(line) if line.a.x == UNMIRRORABLE_LINE_X)) {
+                return Err("synthetic clipboard DXF write failure".into());
+            }
+            cadcraft_io::write(drawing, name).map_err(|e| e.to_string())
+        },
+        plot: None,
+    });
+}
+
+#[test]
+fn drawing_paste_consumes_dxf_for_own_and_foreign_windows_including_paste_as_block() {
+    use cadcraft_engine::cmd::clipboard;
+    install_clipboard_io();
+    for foreign in [false, true] {
+        for as_block in [false, true] {
+            let mut app = CadApp::new(Session::new(), Services::default());
+            app.run("line", json!({"points": [[0, 0], [10, 0]]})).unwrap();
+            app.session.set_selection(app.session.doc().unwrap().model.handles());
+            let mut ctx = egui::Context::default();
+            frame(&mut app, &ctx, Vec::new());
+            frame(&mut app, &ctx, vec![Event::Copy]);
+            assert_eq!(app.session.clipboard.len(), 1);
+            frame(&mut app, &ctx, Vec::new()); // mirror the copy to this window's system clipboard
+            let dxf = clipboard::system_text(&app.session).unwrap().replace("\r\n", "\n");
+            if foreign {
+                app = CadApp::new(Session::new(), Services::default());
+                ctx = egui::Context::default();
+                frame(&mut app, &ctx, Vec::new());
+            }
+            let before = app.session.doc().unwrap().model.len();
+            let modifiers = if as_block { Modifiers::SHIFT } else { Modifiers::NONE };
+            frame(&mut app, &ctx, vec![Event::ModifiersChanged(modifiers), Event::Paste(dxf)]);
+            assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some(if as_block { "pasteblock" } else { "pasteclip" }));
+            assert!(app.cmd.buffer.is_empty(), "DXF must not leak into the command line");
+            app.cmdline("20,30");
+            assert_eq!(app.session.doc().unwrap().model.len(), before + 1);
+            let handle = app.session.selection().into_iter().next().unwrap();
+            let entity = app.session.doc().unwrap().model.get(handle).unwrap();
+            assert_eq!(matches!(entity.kind, cadcraft_doc::EntityKind::Insert(_)), as_block);
+        }
+    }
+}
+
+#[test]
+fn failed_dxf_mirror_pastes_local_objects_without_swallowing_new_text() {
+    use cadcraft_engine::cmd::clipboard;
+    install_clipboard_io();
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let ctx = egui::Context::default();
+    frame(&mut app, &ctx, Vec::new());
+    app.run("line", json!({"points": [[UNMIRRORABLE_LINE_X, 0.0], [UNMIRRORABLE_LINE_X + 10.0, 0.0]]})).unwrap();
+    app.session.set_selection(app.session.doc().unwrap().model.handles());
+
+    // Simulate the OS clipboard: if the app never writes new text, the old text remains.
+    let old_text = "old clipboard text";
+    let mut system_text = old_text.to_string();
+    let commands = frame_commands(&mut app, &ctx, vec![Event::Copy]);
+    for command in commands.into_iter().chain(frame_commands(&mut app, &ctx, Vec::new())) {
+        if let egui::OutputCommand::CopyText(text) = command {
+            system_text = text;
+        }
+    }
+    assert_eq!(app.session.clipboard.len(), 1);
+    assert!(clipboard::system_text(&app.session).is_none(), "fixture must fail to serialize to DXF");
+
+    frame(&mut app, &ctx, vec![Event::Paste(system_text.clone())]);
+    assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("pasteclip"), "paste must use the copied object, not old text");
+    assert!(app.cmd.buffer.is_empty());
+    app.cmdline("20,30");
+    assert_eq!(app.session.doc().unwrap().model.len(), 2);
+
+    // A real text copy replaces the marker, even if it has the same contents as the earlier text.
+    frame(&mut app, &ctx, vec![Event::Paste(old_text.into())]);
+    assert_eq!(app.cmd.buffer, old_text);
+    assert!(app.session.running.is_none());
+
+    // A different window must neither paste its own drawing objects nor type an opaque marker.
+    let mut other = CadApp::new(Session::new(), Services::default());
+    let other_ctx = egui::Context::default();
+    frame(&mut other, &other_ctx, Vec::new());
+    frame(&mut other, &other_ctx, vec![Event::Paste(system_text)]);
+    assert!(other.cmd.buffer.is_empty());
+    assert!(other.session.running.is_none());
+    assert!(other.session.doc().unwrap().model.is_empty());
+}

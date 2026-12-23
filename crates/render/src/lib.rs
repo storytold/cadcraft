@@ -37,7 +37,9 @@ pub use dim::{
     format_linear_value,
 };
 pub use fill::triangulate_evenodd;
-pub use hatch::{fill_loop_indices as hatch_fill_loop_indices, fill_loops as hatch_fill_loops, pattern_swatch, probe as hatch_loop_probe};
+pub use hatch::{
+    fill_loop_indices as hatch_fill_loop_indices, fill_loops as hatch_fill_loops, nesting_depths as hatch_nesting_depths, pattern_swatch,
+};
 pub use paper::{PAPER_SIZES, PaperSize, Sheet, paper_size, sheet};
 pub use tolerance::{gdt_points, tolerance_in};
 
@@ -209,6 +211,79 @@ struct Cull<'a> {
     /// Whether some linetype of `d` has text or shapes: without one (and without a plot style
     /// that may draw past a box) no object needs a check for its decorations.
     decorated_linetypes: bool,
+    /// The boxes of block objects measured by earlier builds ([`BlockBoxes`]), when the caller
+    /// keeps them.
+    kept: Option<std::cell::RefCell<&'a mut BlockBoxes>>,
+}
+
+/// The boxes [`Cull`] measures of the objects in block definitions, kept from one build to the
+/// next by a caller that builds the same block references again and again ([`build_entities_near`]
+/// for a pick near the cursor), with an R-tree of them per block: measuring every polyline of a
+/// block of a hundred thousand vertices, or even reading the box of each of the 180,000 objects
+/// of another, on each build was most of what such a pick cost. Keyed by the block definition
+/// (its address), checked against its contents ([`cadcraft_doc::EntityStore::content_token`]), so
+/// a set holds only while those definitions are alive: the caller keeps one no longer than that.
+/// It holds no object, only places and boxes: some 70 bytes an object of the blocks drawn.
+#[derive(Default)]
+pub struct BlockBoxes(std::collections::HashMap<usize, BlockIndex>);
+
+impl BlockBoxes {
+    /// About how many bytes the boxes and their trees hold: a caller that keeps them counts them,
+    /// as they grow with each block first met.
+    pub fn bytes(&self) -> usize {
+        self.0.values().map(BlockIndex::bytes).sum()
+    }
+}
+
+/// [`BlockBoxes`] of one block definition: the box [`Cull`] tests of each of its objects by place
+/// (`None`: it may draw past any box known of it), those with a box in an R-tree, and the places
+/// of the others, which every build visits.
+struct BlockIndex {
+    token: u64,
+    boxes: Vec<Option<Bounds2>>,
+    tree: rstar::RTree<PlacedBox>,
+    unboxed: Vec<usize>,
+}
+
+/// A box in a [`BlockIndex`]'s tree with the place of its object.
+type PlacedBox = rstar::primitives::GeomWithData<rstar::primitives::Rectangle<[f64; 2]>, usize>;
+
+impl BlockIndex {
+    fn bytes(&self) -> usize {
+        use std::mem::{size_of, size_of_val};
+        // The tree has a node for each box and, six to a node, at most about a third as many above.
+        let nodes = self.tree.size() + self.tree.size() / 3 + 1;
+        size_of::<(usize, BlockIndex)>() + size_of_val(&*self.boxes) + size_of_val(&*self.unboxed) + nodes * size_of::<rstar::RTreeNode<PlacedBox>>()
+    }
+}
+
+/// `win` mapped back through `xf`: a box that holds every point `xf` maps into `win` as it is
+/// computed, rounding included. At coordinates of 1e15 a point's image is off by a tenth of a
+/// unit and more, so the exact inverse can miss a point that is drawn in `win`; the box is widened
+/// by a bound on that error and on the inverse's own. `None` when `xf` can't be undone, or only
+/// with an error of the size of the result (scales far apart or a near-singular shear).
+fn window_before(xf: &Mat3, win: &Bounds2) -> Option<Bounds2> {
+    let inv = xf.inverse()?;
+    // How far the determinant's terms cancel, and so how many digits the inverse has lost.
+    let terms = (xf.a * xf.d).abs() + (xf.b * xf.c).abs();
+    let lost = terms / xf.det().abs();
+    if !lost.is_finite() || lost > 1e6 {
+        return None;
+    }
+    let local = Bounds2::from_points(win.corners().map(|c| inv.apply(c)));
+    let largest = |b: &Bounds2| (b.min.x.abs().max(b.max.x.abs()), b.min.y.abs().max(b.max.y.abs()));
+    let ((wx, wy), (lx, ly)) = (largest(win), largest(&local));
+    // The size of what is added up to map a point of `local` forward, on each axis of `win`, then
+    // back: each sum is off by a few units in the last place of its largest term.
+    let ex = (xf.a * lx).abs() + (xf.c * ly).abs() + xf.e.abs() + wx;
+    let ey = (xf.b * lx).abs() + (xf.d * ly).abs() + xf.f.abs() + wy;
+    let off = 16.0 * f64::EPSILON * lost;
+    let pad = Vec2::new(
+        off * ((inv.a * ex).abs() + (inv.c * ey).abs() + inv.e.abs() + lx),
+        off * ((inv.b * ex).abs() + (inv.d * ey).abs() + inv.f.abs() + ly),
+    );
+    let wide = Bounds2::new(local.min - pad, local.max + pad);
+    (wide.min.is_finite() && wide.max.is_finite()).then_some(wide)
 }
 
 /// Whether linetype `lt` has text or shape elements, drawn outside the line they decorate.
@@ -295,6 +370,7 @@ impl<'a> Cull<'a> {
             win,
             blocks: std::cell::RefCell::new(Default::default()),
             decorated_linetypes,
+            kept: None,
         }
     }
 
@@ -304,29 +380,151 @@ impl<'a> Cull<'a> {
     }
 
     /// Whether `e`, drawn at nesting depth `depth` through `xf`, may reach the window: false only
-    /// for a plain shape (or a spline, by its control points) whose box is known and, mapped whole
-    /// through `xf`, misses it.
+    /// for a plain shape (a spline by its control points, a polyline with width by its box grown by
+    /// its mitred corners) whose box is known and, mapped whole through `xf`, misses it.
     fn reaches(&self, e: &Entity, xf: &Mat3, depth: usize) -> bool {
         #[cfg(test)]
         if let Some(hook) = &self.reach_hook {
             hook(e);
         }
         let Some(win) = self.win else { return true };
-        let eb = match &e.kind {
-            // The sampled entity box can miss a bulge. Use a conservative
-            // control-point box or retain the spline for ordinary clipping.
-            EntityKind::Spline(s) => match spline_cull_box(s) {
-                Some(bounds) => bounds,
-                None => return true,
-            },
-            _ if Self::boxed(e) => self.bounds(e, depth),
-            _ => return true,
-        };
+        Self::box_reaches(self.cull_box(e, depth), xf, &win)
+    }
+
+    /// [`Cull::reaches`] of the object at `at` in block `blk`, its box taken from the caller's
+    /// [`BlockBoxes`] when there are some ([`Cull::near_objects`] measured it).
+    fn reaches_in(&self, blk: &cadcraft_doc::Block, at: usize, e: &Entity, xf: &Mat3, depth: usize) -> bool {
+        let Some(kept) = &self.kept else { return self.reaches(e, xf, depth) };
+        #[cfg(test)]
+        if let Some(hook) = &self.reach_hook {
+            hook(e);
+        }
+        let Some(win) = self.win else { return true };
+        let known = kept
+            .borrow()
+            .0
+            .get(&(std::ptr::from_ref(blk) as usize))
+            .filter(|ix| ix.token == blk.entities.content_token())
+            .and_then(|ix| ix.boxes.get(at).copied());
+        let eb = known.unwrap_or_else(|| self.cull_box(e, depth));
+        Self::box_reaches(eb, xf, &win)
+    }
+
+    /// The objects of block `blk`, drawn through `xf` at depth `depth`, that may reach the window,
+    /// with their places, in draw order: those whose box ([`Cull::cull_box`]) meets the window
+    /// mapped back into the block, found in its R-tree ([`BlockBoxes`], made on first use), and
+    /// those with no box. An object drawn inside the window meets it there, so none is left out
+    /// that draws there; [`Cull::reaches_in`] still tests each as before. `None` without kept
+    /// boxes or a window, or through a transform that can't be undone: then each is tested. So too
+    /// when `cancelled`, asked before each object read to make the tree: then no tree is kept.
+    /// Making it is the only time all the objects are read, and happens once for a block however
+    /// many references and copies draw it, so it isn't charged to [`MAX_BLOCK_EXPANSION`]: charged,
+    /// a block of about that many objects would leave nothing to draw what is near with.
+    fn near_objects<'b>(
+        &self,
+        blk: &'b cadcraft_doc::Block,
+        xf: &Mat3,
+        depth: usize,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<Vec<(usize, &'b std::sync::Arc<Entity>)>> {
+        let kept = self.kept.as_ref()?;
+        let win = self.win?;
+        let local = window_before(xf, &win)?;
+        let key = std::ptr::from_ref(blk) as usize;
+        let token = blk.entities.content_token();
+        let mut kept = kept.borrow_mut();
+        if kept.0.get(&key).is_none_or(|ix| ix.token != token) {
+            let mut boxes: Vec<Option<Bounds2>> = Vec::with_capacity(blk.entities.len());
+            for e in blk.entities.iter() {
+                if cancelled() {
+                    return None;
+                }
+                boxes.push(
+                    self.cull_box(e, depth)
+                        .or_else(|| Self::drawn_text_box(self.d, e))
+                        .filter(|b| !b.is_empty() && b.min.is_finite() && b.max.is_finite()),
+                );
+            }
+            let unboxed = boxes.iter().enumerate().filter(|(_, b)| b.is_none()).map(|(i, _)| i).collect();
+            let tree = rstar::RTree::bulk_load(
+                boxes
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, b)| {
+                        b.map(|b| PlacedBox::new(rstar::primitives::Rectangle::from_corners([b.min.x, b.min.y], [b.max.x, b.max.y]), i))
+                    })
+                    .collect(),
+            );
+            kept.0.insert(key, BlockIndex { token, boxes, tree, unboxed });
+        }
+        let ix = kept.0.get(&key)?;
+        let found = ix.tree.locate_in_envelope_intersecting(rstar::AABB::from_corners([local.min.x, local.min.y], [local.max.x, local.max.y]));
+        let mut places: Vec<usize> = found.map(|g| g.data).chain(ix.unboxed.iter().copied()).collect();
+        places.sort_unstable();
+        // The objects at those places, reading only the chunks they are in.
+        let mut objects = Vec::with_capacity(places.len());
+        let mut chunks = blk.entities.chunk_slices();
+        let (mut start, mut chunk): (usize, &[std::sync::Arc<Entity>]) = (0, &[]);
+        for at in places {
+            while at - start >= chunk.len() {
+                start += chunk.len();
+                chunk = chunks.next()?.1;
+            }
+            objects.extend(chunk.get(at - start).map(|e| (at, e)));
+        }
+        Some(objects)
+    }
+
+    /// Whether box `eb` (`None`: not known, so it may reach anywhere) mapped through `xf` reaches
+    /// `win`.
+    fn box_reaches(eb: Option<Bounds2>, xf: &Mat3, win: &Bounds2) -> bool {
+        let Some(eb) = eb else { return true };
         if eb.is_empty() {
             return true;
         }
         let corners = eb.corners().map(|c| xf.apply(c));
-        corners.iter().any(|c| !c.is_finite()) || Bounds2::from_points(corners).intersects(&win)
+        corners.iter().any(|c| !c.is_finite()) || Bounds2::from_points(corners).intersects(win)
+    }
+
+    /// For [`BlockBoxes`], the box of what the text `e` in a block draws, measured once by drawing
+    /// it (its box is otherwise only estimated, so every build drew and laid it out again: 30 ms
+    /// for one MTEXT on each move of the cursor), widened by a fiftieth of its size for the
+    /// detail it is drawn at. In a block a text draws the same wherever the block is placed (an
+    /// annotative one is scaled only at the top level), so not one that is annotative; nor one
+    /// that draws nothing here (on a layer turned off), which may draw where its block is.
+    fn drawn_text_box(d: &Drawing, e: &Entity) -> Option<Bounds2> {
+        if !matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_)) || cadcraft_doc::is_annotative(e) {
+            return None;
+        }
+        let list = pipeline::build_entities_in_viewport(d, std::iter::once(e), &Options { linetypes: false, ..Default::default() }, &[]);
+        // Every primitive's points: strokes (SHX letters, underlines) and fills (TrueType letters).
+        let b = Bounds2::from_points(list.prims.iter().flat_map(|p| list.points(p).iter().copied()));
+        (!b.is_empty()).then(|| b.expand((b.max - b.min).len() / 50.0))
+    }
+
+    /// The box [`Cull::reaches`] tests of `e` at nesting depth `depth`, in the coordinates it is
+    /// drawn in: `None` for an object that may draw past any box known of it.
+    fn cull_box(&self, e: &Entity, depth: usize) -> Option<Bounds2> {
+        Some(match &e.kind {
+            // The sampled entity box can miss a bulge. Use a conservative
+            // control-point box or retain the spline for ordinary clipping.
+            EntityKind::Spline(s) => spline_cull_box(s)?,
+            _ if Self::boxed(e) => self.bounds(e, depth),
+            // A polyline with width draws its band, which its box holds, and mitred corners,
+            // each at most `MITER_LIMIT` half widths from its vertex (`fill::corner`).
+            EntityKind::LwPolyline(p) => {
+                let half = std::iter::once(p.const_width)
+                    .chain(p.vertices.iter().flat_map(|v| [v.start_width, v.end_width]))
+                    .map(|w| if w.is_finite() && w > 0.0 { w / 2.0 } else { 0.0 })
+                    .fold(0.0, f64::max);
+                let reach = half * pen::MITER_LIMIT;
+                if !reach.is_finite() {
+                    return None;
+                }
+                self.bounds(e, depth).expand(reach)
+            }
+            _ => return None,
+        })
     }
 
     /// Whether `e` draws inside its box ([`cadcraft_doc::entity_bounds`]): a plain shape, its box
@@ -796,7 +994,9 @@ mod viewports;
 pub use dim_block::dim_block_entities;
 pub use dim_draw::{dim_text, dimension_in, dimension_in_space};
 pub use display::{DImage, DPrim, DisplayList, Kind, MAX_TRANSPARENCY, NO_LAYER, PlotText, VIEWPORT_CONTENT, alpha};
-pub use pipeline::{Options, build, build_entities, build_entities_in_viewport, build_plot, build_straight_entities_in_viewport};
+pub use pipeline::{
+    Options, build, build_entities, build_entities_in_viewport, build_entities_near, build_plot, build_straight_entities_in_viewport,
+};
 use props::{default_lineweight, resolve_common};
 use text_entity::text_style;
 pub use text_entity::{fitted_text_entity, layout_mtext_entity, place_text_entity, style_font, text_align};

@@ -130,8 +130,13 @@ pub(super) fn synced(blk: &Block, defs: &[&Attrib], ins: &Insert) -> Vec<Attrib>
 }
 
 /// The references of `name` among `ents`.
-fn references<'a>(ents: impl Iterator<Item = &'a Arc<Entity>>, name: &str) -> Vec<Handle> {
-    ents.filter(|e| matches!(&e.kind, EntityKind::Insert(i) if i.block.eq_ignore_ascii_case(name))).map(|e| e.handle).collect()
+fn references<'a>(d: &cadcraft_doc::Drawing, ents: impl Iterator<Item = &'a Arc<Entity>>, name: &str) -> Vec<Handle> {
+    let Some(target) = d.block(name) else { return Vec::new() };
+    ents.filter_map(|e| {
+        let EntityKind::Insert(i) = &e.kind else { return None };
+        (i.block.eq_ignore_ascii_case(name) && std::ptr::eq(d.block(&i.block)?, target)).then_some(e.handle)
+    })
+    .collect()
 }
 
 /// Apply `f` to every reference of block `name` (in model space, layouts and other blocks);
@@ -150,22 +155,27 @@ pub(super) fn update_reference_entities(d: &mut cadcraft_doc::Drawing, name: &st
     let spaces: Vec<cadcraft_doc::Space> =
         std::iter::once(cadcraft_doc::Space::Model).chain(d.layouts.iter().map(|l| cadcraft_doc::Space::Paper(l.name.clone()))).collect();
     for sp in spaces {
+        let Some(store) = d.space(&sp) else { continue };
+        let hs = references(d, store.iter(), name);
         let Some(store) = d.space_mut(&sp) else { continue };
-        let hs = references(store.iter(), name);
         for h in hs {
             n += usize::from(store.modify(h, &mut update));
         }
     }
-    for (bname, b) in d.blocks.iter_mut() {
-        if bname.eq_ignore_ascii_case(name) {
-            continue;
-        }
-        let hs = references(b.entities.iter(), name);
-        if !hs.is_empty() {
-            let b = Arc::make_mut(b);
-            for h in hs {
-                n += usize::from(b.entities.modify(h, &mut update));
-            }
+    let nested: Vec<_> = d
+        .blocks
+        .iter()
+        .filter(|(k, _)| k.as_str() != name)
+        .filter_map(|(key, b)| {
+            let hs = references(d, b.entities.iter(), name);
+            (!hs.is_empty()).then(|| (key.clone(), hs))
+        })
+        .collect();
+    for (key, hs) in nested {
+        let Some(b) = d.blocks.get_mut(&key) else { continue };
+        let b = Arc::make_mut(b);
+        for h in hs {
+            n += usize::from(b.entities.modify(h, &mut update));
         }
     }
     n
@@ -174,10 +184,7 @@ pub(super) fn update_reference_entities(d: &mut cadcraft_doc::Drawing, name: &st
 /// How many references block `name` has (in model space, layouts and other blocks).
 pub(super) fn reference_count(d: &cadcraft_doc::Drawing, name: &str) -> usize {
     let spaces = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities));
-    spaces
-        .chain(d.blocks.iter().filter(|(k, _)| !k.eq_ignore_ascii_case(name)).map(|(_, b)| &b.entities))
-        .map(|st| references(st.iter(), name).len())
-        .sum()
+    spaces.chain(d.blocks.iter().filter(|(k, _)| k.as_str() != name).map(|(_, b)| &b.entities)).map(|st| references(d, st.iter(), name).len()).sum()
 }
 
 /// Rename the attributes tagged `old` (any case) to `new` on every reference of block `name`, so
@@ -202,16 +209,23 @@ pub(super) fn attdefs(blk: &Block) -> Vec<&Attrib> {
         .collect()
 }
 
+/// The block and its name in the block table, which its own name can spell in another case.
+pub(super) fn entry(s: &Session, name: &str) -> Result<(String, Arc<Block>)> {
+    super::block_entry(s.doc()?, name)
+        .map(|(key, b)| (key.clone(), b.clone()))
+        .ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))
+}
+
 /// Synchronize every reference of block `name` (in model space, layouts and other blocks).
-/// Returns the block's name as defined and how many references were updated.
+/// Returns the block's name in the block table and how many references were updated.
 pub(super) fn sync(s: &mut Session, name: &str) -> Result<(String, usize)> {
-    let blk = s.doc()?.block(name).cloned().ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))?;
+    let (key, blk) = entry(s, name)?;
     let defs = attdefs(&blk);
     let d = s.doc_mut()?;
-    let n = update_references(d, &blk.name, |ins| ins.attribs = synced(&blk, &defs, ins));
+    let n = update_references(d, &key, |ins| ins.attribs = synced(&blk, &defs, ins));
     // The references have new ATTRIBs: names given to the old ones hold no longer (#1660).
     s.state_mut()?.expire_names();
-    Ok((blk.name.clone(), n))
+    Ok((key, n))
 }
 
 /// Whether block `name` has attribute definitions.

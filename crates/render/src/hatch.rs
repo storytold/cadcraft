@@ -5,8 +5,10 @@
 //! On-screen builds get a level of detail (`Options::min_dash` > 0 is two pixels, `Options::view`
 //! the area being looked at): a pattern whose lines run together on screen is drawn as a solid
 //! fill of its boundary ([`reads_solid`]), a dash or dot repeat under two pixels as a continuous
-//! line (as linetypes already are), and nothing is generated outside the view. Plots, exports and
-//! picks pass `min_dash = 0` and `view = None` and get every line.
+//! line (as linetypes already are), and nothing is generated outside the view. Plots and exports
+//! pass `min_dash = 0` and `view = None` and get every line, as does a pick of an object that fits
+//! the hit-geometry cache; a pick on a block reference too large to keep passes a `view` of its
+//! aperture (`build_entities_near`) and `min_dash = 0`.
 
 use super::{Builder, Ctx, Ink, ink, max_scale};
 use cadcraft_color::{Color, Rgb};
@@ -217,11 +219,8 @@ pub fn fill_loop_indices(h: &Hatch, tol: f64) -> Vec<(usize, Vec<Vec2>)> {
     if loops.len().saturating_mul(verts) > MAX_ISLAND_WORK {
         return loops;
     }
-    let depth = |i: usize, l: &[Vec2]| {
-        let Some(p) = probe(l) else { return 0 };
-        loops.iter().enumerate().filter(|(j, (_, o))| *j != i && point_in_polygon(o, p)).count()
-    };
-    loops.iter().enumerate().filter(|(i, (_, l))| depth(*i, l) <= max_depth).map(|(_, x)| x.clone()).collect()
+    let depths = nesting_depths(&loops.iter().map(|(_, l)| l.as_slice()).collect::<Vec<_>>());
+    loops.into_iter().zip(depths).filter(|(_, depth)| *depth <= max_depth).map(|(l, _)| l).collect()
 }
 
 /// Start index of the least rotation of `s` (two-pointer scan, O(n)).
@@ -268,14 +267,101 @@ fn canonical_key(v: &[PolyVertex]) -> Vec<[u64; 3]> {
     rotated(&fwd).min(rotated(&rev))
 }
 
-/// A point of a loop to test its nesting with: the middle of its first non-degenerate edge
-/// (vertices may touch an enclosing loop; edge midpoints rarely do).
-pub fn probe(l: &[Vec2]) -> Option<Vec2> {
-    let n = l.len();
-    (0..n).find_map(|i| {
-        let (a, b) = (*l.get(i)?, *l.get((i + 1) % n)?);
-        (a.dist(b) > 1e-12).then(|| (a + b) * 0.5).filter(|m| m.is_finite())
-    })
+/// How many of the other loops enclose each loop. A loop is enclosed by a larger one that holds a
+/// point well inside it: loops may share an edge, so a point on the boundary can read as on either
+/// side, and a point just inside an outer loop's edge can be in an island drawn against that edge.
+/// Of two loops that fill the same area the first counts as the larger. Each loop is tested about its
+/// own first vertex: far from the world origin the point inside it could round onto an edge.
+pub fn nesting_depths(loops: &[&[Vec2]]) -> Vec<usize> {
+    let areas: Vec<f64> = loops.iter().map(|l| filled_area(l)).collect();
+    let mut local: Vec<Vec2> = Vec::new();
+    loops
+        .iter()
+        .zip(&areas)
+        .enumerate()
+        .map(|(i, (l, area))| {
+            let Some(&origin) = l.first() else { return 0 };
+            let set_local = |local: &mut Vec<Vec2>, o: &[Vec2]| {
+                local.clear();
+                local.extend(o.iter().map(|q| *q - origin));
+            };
+            set_local(&mut local, l);
+            let Some(p) = interior_point(&local) else { return 0 };
+            let larger = |j: usize, other: &f64| other.total_cmp(area).then(i.cmp(&j)).is_gt();
+            let mut encloses = |o: &[Vec2]| {
+                set_local(&mut local, o);
+                point_in_polygon(&local, p)
+            };
+            loops.iter().zip(&areas).enumerate().filter(|(j, (o, other))| *j != i && larger(*j, other) && encloses(o)).count()
+        })
+        .collect()
+}
+
+/// Vertices up to which a loop's filled area is added up slab by slab, which takes a pass over the
+/// loop for each of them.
+const MAX_SLAB_VERTICES: usize = 256;
+
+/// The area a loop fills, to rank loops by. The net area is that for a loop that doesn't cross
+/// itself, but the lobes of one that does cancel out in it. So the widths inside the loop are added
+/// up between each two neighbouring vertex heights, a quarter of the way in from both: exact unless
+/// edges cross in between, and then still not cancelled. A longer loop goes by its net area.
+fn filled_area(l: &[Vec2]) -> f64 {
+    let Some(&origin) = l.first() else { return 0.0 };
+    if l.len() > MAX_SLAB_VERTICES {
+        return cadcraft_geom::shoelace(l).abs();
+    }
+    let l: Vec<Vec2> = l.iter().map(|p| *p - origin).collect();
+    let width = |y: f64| crossings(std::slice::from_ref(&l), y).as_chunks::<2>().0.iter().map(|[x0, x1]| x1 - x0).sum::<f64>();
+    let mut ys: Vec<f64> = l.iter().map(|p| p.y).collect();
+    ys.sort_by(f64::total_cmp);
+    ys.dedup();
+    ys.windows(2).map(|w| (w[1] - w[0], w[0])).map(|(gap, lo)| gap * 0.5 * (width(lo + gap * 0.25) + width(lo + gap * 0.75))).sum()
+}
+
+/// Heights tried for a point inside a loop, so that a loop of many vertices stays cheap.
+const MAX_PROBE_HEIGHTS: usize = 32;
+
+/// A point inside a loop and away from its edges: the middle of the widest part of the loop on a
+/// horizontal line halfway between two neighbouring vertex heights (a quarter and three quarters of
+/// the way up when the loop has no width halfway, as where it crosses itself). Of the largest gaps between
+/// heights, the one with the most room both ways is taken: a spike that runs out and back along one
+/// line can be the tallest part of a loop, and has no inside. The loop is given about a point of its
+/// own, so that the middles don't round onto an edge.
+fn interior_point(l: &[Vec2]) -> Option<Vec2> {
+    let mut ys: Vec<f64> = l.iter().map(|p| p.y).collect();
+    ys.sort_by(f64::total_cmp);
+    let mut gaps: Vec<(f64, f64)> = ys.iter().zip(ys.iter().skip(1)).map(|(lo, hi)| (hi - lo, *lo)).collect();
+    gaps.sort_by(|(a, _), (b, _)| b.total_cmp(a));
+    let mut best: Option<(f64, Vec2)> = None;
+    for (gap, lo) in gaps.into_iter().take(MAX_PROBE_HEIGHTS) {
+        let room = best.map_or(0.0, |(r, _)| r);
+        // The gaps left are no larger, so none can have more room.
+        if gap <= room {
+            break;
+        }
+        // Where the loop crosses itself in the middle of the gap its lobes can meet there and have no
+        // width, so a quarter and three quarters of the way up are tried before the next gap.
+        for fraction in [0.5, 0.25, 0.75] {
+            let y = lo + gap * fraction;
+            let mut xs: Vec<f64> = l
+                .iter()
+                .zip(l.iter().cycle().skip(1))
+                .filter(|(a, b)| (a.y > y) != (b.y > y))
+                .map(|(a, b)| a.x + (b.x - a.x) * ((y - a.y) / (b.y - a.y)))
+                .collect();
+            xs.sort_by(f64::total_cmp);
+            let widest = xs.iter().step_by(2).zip(xs.iter().skip(1).step_by(2)).max_by(|(a, b), (c, d)| (*b - *a).total_cmp(&(*d - *c)));
+            let Some((x0, x1)) = widest else { continue };
+            let p = Vec2::new(x0 + (x1 - x0) * 0.5, y);
+            if *x0 < p.x && p.x < *x1 && p.is_finite() {
+                if gap.min(x1 - x0) > room {
+                    best = Some((gap.min(x1 - x0), p));
+                }
+                break;
+            }
+        }
+    }
+    best.map(|(_, p)| p)
 }
 
 /// Colour steps a gradient is drawn with (one display-list primitive each).
@@ -717,6 +803,11 @@ impl Family<'_> {
                     None => (*x0, *x1),
                 };
                 if span_cut.is_some() && x1 <= x0 {
+                    // A view with no width (a pick with no aperture) keeps the strokes that reach
+                    // its line, as dots there: a span cut to it is a point, not nothing.
+                    if x1 == x0 && span_cut.is_some_and(|(a, b)| a == b) && (solid_line || self.inks(x0, offset, pat_len)) {
+                        out.push(vec![self.to_world(Vec2::new(x0, y))]);
+                    }
                     continue;
                 }
                 if solid_line {
@@ -726,6 +817,19 @@ impl Family<'_> {
                 }
             }
         }
+    }
+
+    /// Whether the line draws at `x` (on a dash, or at a dot), its phase anchored at x = `offset`.
+    fn inks(&self, x: f64, offset: f64, pat_len: f64) -> bool {
+        let phase = (x - offset).rem_euclid(pat_len);
+        let mut at = 0.0;
+        let mut ink = false;
+        for d in self.dashes {
+            let len = d.abs();
+            ink |= (*d > 0.0 && phase >= at && phase <= at + len) || (*d == 0.0 && phase == at);
+            at += len;
+        }
+        ink
     }
 
     /// The dashes and dots of the span `x0..x1` of the line at `y`, phase anchored at x = `offset`.
@@ -859,6 +963,82 @@ mod role_dedup_tests {
             let kept = fill_loops(&hatch(loops), 1e-4);
             assert_eq!(kept.len(), 1, "{order:?}: only the enclosing square is left");
         }
+    }
+
+    /// Loops that share an edge nest by what they enclose, whichever vertex each one starts at.
+    #[test]
+    fn loops_sharing_an_edge_nest_by_what_they_enclose() {
+        let pts = |v: &[(f64, f64)]| v.iter().map(|&(x, y)| Vec2::new(x, y)).collect::<Vec<_>>();
+        let outer = pts(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
+        let cases = [
+            ("island on the top edge", outer.clone(), pts(&[(2.0, 10.0), (8.0, 10.0), (8.0, 8.0), (2.0, 8.0)]), [0, 1]),
+            ("beside the bottom edge", outer.clone(), pts(&[(2.0, 0.0), (8.0, 0.0), (8.0, -3.0), (2.0, -3.0)]), [0, 0]),
+            (
+                "side by side on a slanted edge",
+                pts(&[(0.0, 0.0), (10.0, 1.0), (10.0, 11.0), (0.0, 10.0)]),
+                pts(&[(0.0, 0.0), (10.0, 1.0), (10.0, -2.0), (0.0, -3.0)]),
+                [0, 0],
+            ),
+            ("the same square with one more vertex", outer, pts(&[(0.0, 0.0), (5.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]), [0, 1]),
+        ];
+        for (name, a, b, want) in cases {
+            for i in 0..a.len() {
+                for j in 0..b.len() {
+                    let (mut a, mut b) = (a.clone(), b.clone());
+                    a.rotate_left(i);
+                    b.rotate_left(j);
+                    assert_eq!(nesting_depths(&[&a, &b]), want, "{name}, started at {i} and {j}");
+                    a.reverse();
+                    assert_eq!(nesting_depths(&[&a, &b]), want, "{name}, started at {i} and {j}, one reversed");
+                }
+            }
+        }
+        // The lobes of a loop that crosses itself cancel out in its net area; it still encloses an island in one of them.
+        let bowtie = pts(&[(0.0, 0.0), (10.0, 10.0), (10.0, 0.0), (0.0, 10.0)]);
+        let island = pts(&[(7.0, 4.0), (9.0, 4.0), (9.0, 6.0), (7.0, 6.0)]);
+        assert_eq!(nesting_depths(&[&bowtie, &island]), [0, 1], "an island in a lobe of a bowtie");
+        assert_eq!(nesting_depths(&[&island, &bowtie]), [1, 0], "the same, the island first");
+        let square = pts(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
+        assert_eq!(nesting_depths(&[&bowtie, &square]), [1, 0], "a bowtie as wide and high as the square around it");
+        let diamond = pts(&[(5.0, 0.0), (10.0, 5.0), (5.0, 10.0), (0.0, 5.0)]);
+        assert_eq!(nesting_depths(&[&diamond, &square]), [1, 0], "a diamond through the middles of a square's sides");
+        // A spike out past the outer loop and back makes the island's box the larger one, but fills nothing.
+        let long_spike = pts(&[(2.0, 2.0), (8.0, 2.0), (8.0, 8.0), (8.0, 100.0), (8.0, 8.0), (2.0, 8.0)]);
+        assert_eq!(nesting_depths(&[&square, &long_spike]), [0, 1], "an island with a spike past the outer loop");
+        // The lobes of an hourglass meet halfway up, where it has no width.
+        let hourglass = pts(&[(0.0, 0.0), (10.0, 10.0), (0.0, 10.0), (10.0, 0.0)]);
+        let frame = pts(&[(-1.0, -1.0), (11.0, -1.0), (11.0, 11.0), (-1.0, 11.0)]);
+        assert_eq!(nesting_depths(&[&hourglass, &frame]), [1, 0], "an hourglass in a square");
+        // Far from the origin, loops one representable step high or wide have no world coordinate between their edges.
+        let far = 2f64.powi(50);
+        let wide = pts(&[(0.0, far - 1.0), (10.0, far - 1.0), (10.0, far + 2.0), (0.0, far + 2.0)]);
+        let thin = pts(&[(2.0, far + 0.25), (8.0, far + 0.25), (8.0, far + 0.5), (2.0, far + 0.5)]);
+        assert_eq!(nesting_depths(&[&wide, &thin]), [0, 1], "an island one step high");
+        let beside = pts(&[(-8.0, far + 0.5), (-2.0, far + 0.5), (0.0, far + 0.25)]);
+        assert_eq!(nesting_depths(&[&wide, &beside]), [0, 0], "a triangle touching the left edge from outside");
+        let tall = pts(&[(far - 10.0, -1.0), (far, -1.0), (far, 2.0), (far - 10.0, 2.0)]);
+        let sliver = pts(&[(far - 0.125, 0.0), (far, 0.0), (far, 1.0), (far - 0.125, 1.0)]);
+        assert_eq!(nesting_depths(&[&tall, &sliver]), [0, 1], "an island one step wide on the right edge");
+        // A spike drawn up the outer loop's edge and back is the tallest part of the island, with nothing inside it.
+        let outer = pts(&[(0.0, 0.0), (10.0, 0.0), (10.0, 20.0), (0.0, 20.0)]);
+        let spiked = pts(&[(2.0, 2.0), (10.0, 2.0), (10.0, 8.0), (10.0, 20.0), (10.0, 8.0), (2.0, 8.0)]);
+        assert_eq!(nesting_depths(&[&outer, &spiked]), [0, 1], "an island with a spike along the shared edge");
+        // Part of this island is one representable step wide, far from the island's first vertex.
+        let outer = pts(&[(-1.0, -1.0), (far + 0.5, -1.0), (far + 0.5, 5.0), (-1.0, 5.0)]);
+        let hooked = pts(&[
+            (0.0, 0.0),
+            (0.125, 0.0),
+            (0.125, 1.0),
+            (far + 0.5, 1.0),
+            (far + 0.5, 2.0),
+            (far + 0.25, 2.0),
+            (far + 0.25, 1.0625),
+            (0.125, 1.0625),
+            (0.125, 4.0),
+            (0.0, 4.0),
+        ]);
+        assert_eq!(nesting_depths(&[&outer, &hooked]), [0, 1], "an island whose far part has no width to take a point in");
+        assert_eq!(nesting_depths(&[&[], &pts(&[(0.0, 0.0), (1.0, 0.0), (2.0, 0.0)])]), [0, 0], "loops with no inside");
     }
 }
 

@@ -1,7 +1,7 @@
 //! Polygon filling: even-odd regions to triangles (slab decomposition), wide polylines.
 
 use cadcraft_doc::LwPolyline;
-use cadcraft_geom::{MAX_TESSELLATED_POINTS, Polyline, Segment, Vec2};
+use cadcraft_geom::{MAX_TESSELLATED_POINTS, PolyVertex, Polyline, Segment, Vec2};
 
 use crate::pen::MITER_LIMIT;
 
@@ -430,6 +430,18 @@ pub(crate) fn sample_within(seg: &Segment, tol: f64, budget: &mut usize, pts: &m
     }
 }
 
+/// The start and end width of each segment of [`Polyline::segments`], which leaves out a segment of no
+/// length (a repeated vertex): the others keep the widths of the vertex they start at (#4280).
+pub(crate) fn segment_widths(p: &LwPolyline) -> Vec<(f64, f64)> {
+    let count = if p.closed { p.vertices.len() } else { p.vertices.len().saturating_sub(1) };
+    let next = p.vertices.iter().cycle().skip(1);
+    let width = |(v, w): (&PolyVertex, &PolyVertex)| {
+        let left_out = v.p.near(w.p, cadcraft_geom::EPS) && v.bulge.abs() < 1e-12;
+        (!left_out).then_some(if p.const_width > 0.0 { (p.const_width, p.const_width) } else { (v.start_width, v.end_width) })
+    };
+    p.vertices.iter().zip(next).take(count).filter_map(width).collect()
+}
+
 /// Triangles for a polyline with widths (constant or tapered per segment), sampling at most
 /// about [`MAX_TESSELLATED_POINTS`] points as the centre line does.
 pub fn wide_polyline(p: &LwPolyline, tol: f64) -> Vec<Vec2> {
@@ -442,10 +454,7 @@ fn wide_polyline_within(p: &LwPolyline, tol: f64, budget: &mut usize) -> Vec<Vec
     let pl = Polyline { vertices: p.vertices.clone(), closed: p.closed };
     let mut out = Vec::new();
     let mut ends: Vec<(BandEnd, BandEnd)> = Vec::new();
-    let n = p.vertices.len();
-    for (i, seg) in pl.segments().iter().enumerate() {
-        let v = p.vertices.get(i % n.max(1)).copied().unwrap_or_default();
-        let (w0, w1) = if p.const_width > 0.0 { (p.const_width, p.const_width) } else { (v.start_width, v.end_width) };
+    for (seg, (w0, w1)) in pl.segments().iter().zip(segment_widths(p)) {
         let mut pts = Vec::new();
         sample_within(seg, tol, budget, &mut pts);
         let m = pts.len();

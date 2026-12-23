@@ -232,10 +232,15 @@ fn load_commands(path: &Path) -> Result<Vec<CmdStep>, RunError> {
 }
 
 pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
-    // Parse and validate --commands before opening any drawing or running any step: a malformed
-    // file or entry is a usage error (exit 2), never a half-run drawing (RFC-0018).
+    // Parse and validate --commands before opening any drawing or running any step, so a bad file
+    // never leaves a half-run drawing or a written output (RFC-0018). A file that cannot be read
+    // is an I/O failure like a missing --script-file (exit 1); malformed content and a file over
+    // the size limit are usage errors (exit 2).
     let file_steps = match &a.commands {
-        Some(path) => Some(load_commands(path).map_err(|e| CliError::Usage(e.to_string()))?),
+        Some(path) => Some(load_commands(path).map_err(|e| match &e {
+            RunError::ReadCommands { source, .. } if source.kind() != std::io::ErrorKind::InvalidData => CliError::Run(e),
+            _ => CliError::Usage(e.to_string()),
+        })?),
         None => None,
     };
     let framing = a.framing.framing();

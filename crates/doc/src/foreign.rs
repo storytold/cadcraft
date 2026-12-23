@@ -485,6 +485,7 @@ pub fn has_sat_text(tags: &[RawTag]) -> bool {
 /// The DXF Reference says 320-329 are taken as is, not translated when a drawing is inserted or
 /// attached. They are in the list on purpose: a value kept verbatim would name whatever has that
 /// number in the drawing it lands in, so a copy points it at the copied object or clears it.
+/// Saving a drawing is no such move: there a value that names nothing in it stays as read.
 pub fn is_handle_group(code: i32) -> bool {
     matches!(code, 320..=369 | 390..=399 | 480..=481 | 1005)
 }

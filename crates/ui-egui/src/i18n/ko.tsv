@@ -31,7 +31,7 @@
 	% of all commits	전체 커밋 중 비율(%)
 	* Wildcard Match	* 와일드카드 일치
 	*VARIES*	*다양함*
-	+  |  Top  |  2D Wireframe	+  |  평면  |  2D 와이어프레임
+	+  |  Top  |  2D Wireframe	+  |  위  |  2D 와이어프레임
 	+Bin	+Bin
 	+LOC	+LOC
 	1 Viewport	뷰포트 1개
@@ -757,7 +757,7 @@
 	Save As...	다른 이름으로 저장...
 	Save Layer State	도면층 상태 저장
 	Save State	상태 저장
-	Scale	축척
+	Scale	배율
 	Search for layer	도면층 검색
 	Search for parameter	매개변수 검색
 	Second and next points:	두 번째 이후 점:
@@ -868,7 +868,7 @@
 	Solid	솔리드
 	Sort	정렬
 	Specify a point	점 지정
-	Specify a scale for the hatch pattern	해치 패턴 축척 지정
+	Specify a scale for the hatch pattern	해치 패턴 배율 지정
 	Specify a second extension line origin	두 번째 치수보조선 시작점 지정
 	Specify an angle for the hatch pattern	해치 패턴 각도 지정
 	Specify angle end point	각도 끝점 지정
@@ -990,7 +990,7 @@
 	Specify radius of circle	원 반지름 지정
 	Specify rotation angle	회전 각도 지정
 	Specify rotation angle of text	문자 회전 각도 지정
-	Specify scale factor	축척 비율 지정
+	Specify scale factor	배율 지정
 	Specify second angle endpoint	두 번째 각도 끝점 지정
 	Specify second break point	두 번째 끊기점 지정
 	Specify second chamfer distance for rectangles	직사각형의 두 번째 모따기 거리 지정
@@ -1056,7 +1056,7 @@
 	To	대상
 	Toggle PICKADD (off: each pick replaces the selection)	PICKADD 전환(꺼짐: 선택할 때마다 기존 선택 대체)
 	Toggle PICKADD (on: picks add to the selection)	PICKADD 전환(켜짐: 선택할 때마다 기존 선택에 추가)
-	TOP	평면
+	TOP	위
 	Table	표
 	Table Breaks	표 분할
 	Table Cell Style	표 셀 스타일

@@ -118,7 +118,7 @@ fn check_target(s: &Session, name: &str, create: bool) -> Result<()> {
 fn open(s: &mut Session, name: &str, create: bool, save: Option<bool>) -> Result<Value> {
     let mut saved = None;
     if let Some(current) = s.state()?.block_editor().map(str::to_string) {
-        if current.eq_ignore_ascii_case(name.trim()) {
+        if s.state()?.edits_block(name) {
             s.echo(format!("The Block Editor is already editing \"{current}\"."));
             return Ok(json!({ "block": current, "new": false }));
         }
@@ -220,7 +220,7 @@ fn check_save_as(s: &Session, name: &str, replace: bool) -> Result<()> {
         return Err(bad("bsaveas", format!("\"{name}\" is not a valid block name")));
     }
     let d = s.doc()?;
-    let current = s.state()?.block_editor().is_some_and(|b| b.eq_ignore_ascii_case(name));
+    let current = s.state()?.edits_block(name);
     if !current && !replace && d.block(name).is_some() {
         return Err(bad("bsaveas", format!("Block \"{name}\" already exists; pass `replace: true` to redefine it")));
     }
@@ -268,8 +268,7 @@ impl BeditM {
     /// Go to block `name`: at once, or after asking about the changes not saved yet.
     fn go(&mut self, s: &mut Session, name: &str) -> Result<Step> {
         let st = s.state()?;
-        let other = st.block_editor().is_some_and(|b| !b.eq_ignore_ascii_case(name.trim()));
-        if other && st.block_unsaved() {
+        if st.block_unsaved() && !st.edits_block(name) {
             // A block it can't switch to is refused before the question, which would trap the user.
             check_target(s, name.trim(), false)?;
             self.pending = Some(name.trim().to_string());
@@ -396,8 +395,7 @@ impl Interactive for BsaveasM {
             Input::Enter => return Ok(Step::Done),
             _ => return Ok(Step::Continue),
         };
-        let current = s.state()?.block_editor().is_some_and(|b| b.eq_ignore_ascii_case(&name));
-        if !current && s.doc()?.block(&name).is_some() {
+        if !s.state()?.edits_block(&name) && s.doc()?.block(&name).is_some() {
             check_save_as(s, &name, true)?;
             self.name = Some(name);
             return Ok(Step::Continue);

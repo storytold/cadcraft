@@ -30,7 +30,8 @@ pub struct Options {
     /// "Display plot styles" on uses the layout's table; [`build_plot`] uses none.
     pub plot_style_table: Option<std::sync::Arc<cadcraft_doc::PlotStyleTable>>,
     /// The area being looked at (world units of the space being built), for on-screen builds:
-    /// hatch patterns are only generated inside it. `None` = everywhere (plots, exports, picks).
+    /// hatch patterns are only generated inside it. `None` = everywhere (plots, exports, most picks;
+    /// a pick near a point of a huge block reference sets it, [`build_entities_near`]).
     pub view: Option<Bounds2>,
     /// Draw objects with their transparency ([`DPrim::transparency`]). Off by default: the screen
     /// follows TRANSPARENCYDISPLAY, plots the page setup's "Plot transparency".
@@ -142,6 +143,16 @@ pub(crate) fn build_space_within(
     max_prims: usize,
     max_dashes: usize,
 ) -> DisplayList {
+    let sheet = match space {
+        Space::Paper(name) => paper::sheet(d, name),
+        Space::Model => None,
+    };
+    // For a sheet plot without a supplied view height, size the layout's own relative
+    // POINTs from the sheet rather than from the extents of its contents. The separate
+    // options leave the model geometry inside floating viewports on its own sizing path.
+    let paper_point_opts = sheet
+        .filter(|_| plotting && !(opts.view_height.is_finite() && opts.view_height > 0.0))
+        .map(|sheet| Options { view_height: sheet.size.y * 0.5, ..opts.clone() });
     let opts = &with_point_view(d, space, opts);
     let styler = style_table(d, space, opts, plotting).map(|t| plotstyle::Styler::new(d, t));
     let (points, prims, dashes) =
@@ -168,9 +179,7 @@ pub(crate) fn build_space_within(
         fade: fade.as_ref(),
         ole_keys: Default::default(),
     };
-    if let Space::Paper(name) = space {
-        b.list.sheet = paper::sheet(d, name);
-    }
+    b.list.sheet = sheet;
     if let Some(store) = d.space(space) {
         let paper = matches!(space, Space::Paper(_));
         // A layout's paper-space viewport (id 1) freezes layers for the layout's own objects, as
@@ -193,7 +202,9 @@ pub(crate) fn build_space_within(
                 }
                 continue;
             }
+            b.opts = paper_point_opts.as_ref().unwrap_or(opts);
             entity(&mut b, &top_ctx(d, Mat3::IDENTITY, e.handle, &paper_frozen, &[]), e);
+            b.opts = opts;
         }
     }
     // A layout is drawn in paper units, so its pens become geometry now.
@@ -356,7 +367,25 @@ pub fn build_entities<'a, I: IntoIterator<Item = &'a Entity>>(d: &Drawing, ents:
 /// viewport tests objects against this, so a part the viewport does not draw is not hit, and the
 /// highlight of an object seen through the viewport is built from it.
 pub fn build_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity>>(d: &Drawing, ents: I, opts: &Options, frozen: &[String]) -> DisplayList {
-    build_entities_with(d, ents, opts, frozen, false)
+    build_entities_with(d, ents, opts, frozen, false, None)
+}
+
+/// [`build_entities_in_viewport`] of what can come inside `win` (drawing coordinates): the
+/// objects in a block whose box can't reach `win` are left out, as for model space seen through
+/// a layout viewport (#1719), while each object that is drawn is drawn whole. Inside `win` it is
+/// the whole build: a test of what lies there (a pick near a point) reads only the part of a
+/// huge block around it. The objects passed in are drawn whatever their box. `kept` holds the
+/// boxes measured of block objects for the next call ([`crate::BlockBoxes`], which says how
+/// long it may be kept).
+pub fn build_entities_near<'a, I: IntoIterator<Item = &'a Entity>>(
+    d: &Drawing,
+    ents: I,
+    opts: &Options,
+    frozen: &[String],
+    win: Bounds2,
+    kept: &mut crate::BlockBoxes,
+) -> DisplayList {
+    build_entities_with(d, ents, opts, frozen, false, Some((win, kept)))
 }
 
 /// [`build_entities_in_viewport`] for a selection that asks which objects draw straight pieces
@@ -372,7 +401,7 @@ pub fn build_straight_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity
     frozen: &[String],
 ) -> DisplayList {
     let opts = Options { text: false, linetypes: false, ..opts.clone() };
-    build_entities_with(d, ents, &opts, frozen, true)
+    build_entities_with(d, ents, &opts, frozen, true, None)
 }
 
 fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
@@ -381,6 +410,7 @@ fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
     opts: &Options,
     frozen: &[String],
     straight: bool,
+    near: Option<(Bounds2, &mut crate::BlockBoxes)>,
 ) -> DisplayList {
     let ents: Vec<&Entity> = ents.into_iter().collect();
     // Only previews holding points need the model extents for relative point sizes.
@@ -415,8 +445,12 @@ fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
         fade: fade.as_ref(),
         ole_keys: Default::default(),
     };
+    let cull = near.map(|(win, kept)| crate::Cull {
+        kept: Some(std::cell::RefCell::new(kept)),
+        ..crate::Cull::with(d, win, &Mat3::IDENTITY, d.linetypes.iter().any(crate::decorated))
+    });
     for e in ents {
-        entity(&mut b, &Ctx { selecting: true, ..top_ctx(d, Mat3::IDENTITY, e.handle, frozen, &[]) }, e);
+        entity(&mut b, &Ctx { selecting: true, cull: cull.as_ref(), ..top_ctx(d, Mat3::IDENTITY, e.handle, frozen, &[]) }, e);
     }
     b.list
 }

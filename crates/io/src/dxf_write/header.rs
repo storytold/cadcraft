@@ -129,8 +129,25 @@ fn dim_header_vars(w: &mut W, d: &Drawing) {
     }
 }
 
+/// `$XCLIPFRAME`: whether clipped references show their boundary (0 no, 1 yes, 2 yes but not
+/// plotted). Left out, CADCraft takes its default, 2. From 2010 on it is a 280 with these
+/// values; 2004 and 2007 have a 290, yes or no, so there 2 is left out: written as 1 it would come
+/// back plotted. No 2000 file is known to hold it, so a DXF of that version goes without; the DWG
+/// bridge is R2000 text whatever the DWG's version, and its reader takes the 280.
+fn clip_frame_var(w: &mut W, d: &Drawing, version: Version, bridge: bool) {
+    let Some(mode) = d.header.get("XCLIPFRAME").and_then(HVal::as_i64) else { return };
+    let (code, value) = match version {
+        _ if bridge || version >= Version::R2010 => (280, mode),
+        Version::R2004 | Version::R2007 if matches!(mode, 0 | 1) => (290, mode),
+        _ => return,
+    };
+    w.s(9, "$XCLIPFRAME");
+    w.i(code, value);
+}
+
 /// Write modelled HEADER variables with their declared DXF group types, then dimension style variables.
-pub(super) fn header_vars(w: &mut W, d: &Drawing) {
+/// `bridge`: the text is for the DWG bridge, not a DXF file.
+pub(super) fn header_vars(w: &mut W, d: &Drawing, version: Version, bridge: bool) {
     for (name, code) in HEADER_VARS {
         let Some(v) = d.header.get(name) else { continue };
         match (*code, v) {
@@ -178,6 +195,7 @@ pub(super) fn header_vars(w: &mut W, d: &Drawing) {
             }
         }
     }
+    clip_frame_var(w, d, version, bridge);
     dim_header_vars(w, d);
 }
 

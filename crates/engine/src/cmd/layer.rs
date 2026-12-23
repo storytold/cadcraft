@@ -1,6 +1,7 @@
 //! Layers: LAYER (programmatic sub-ids, -LAYER prompts), layer tools (LAYMCUR, LAYISO, LAYOFF, LAYFRZ…).
 
 mod copy_to_layer;
+mod invert;
 mod matching;
 mod prompts;
 mod setbylayer;
@@ -17,6 +18,8 @@ use crate::{Result, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
+        CommandSpec::new("layer.invertothers", "Invert Other Layer States", invert::run)
+            .params("{name, property: on|frozen|locked} → {changed, currentLayerSkipped}; current layer is not frozen"),
         CommandSpec::new("layer", "Layers", run_list)
             .menu(&["Format", "Layers"])
             .alias(&["la", "layers", "-layer"])
@@ -24,7 +27,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(prompts::LayerM::default()))),
         CommandSpec::new("layer.new", "New Layer", run_new).params("{name, color?, linetype?, lineweight? (mm), current?: bool}"),
         CommandSpec::new("layer.set", "Set Layer Properties", run_set)
-            .params("{name, on?, frozen?, locked?, plot?, color?, linetype?, lineweight?, transparency?, description?, newVpFreeze?, plotStyle? (named plot style), newName?}"),
+            .params("{name, on?, frozen?, locked?, plot? (never true for Defpoints), color?, linetype?, lineweight?, transparency?, description?, newVpFreeze?, plotStyle? (named plot style), newName?}"),
         CommandSpec::new("layer.current", "Make Current", run_current)
             .menu(&["Format", "Layer Tools", "Make Current"])
             .alias(&["clayer"])
@@ -150,6 +153,8 @@ pub(super) fn parse_lw(v: &Value) -> Option<Lineweight> {
     }
 }
 
+const NEVER_PLOTS: &str = "layer Defpoints cannot be plotted";
+
 fn apply(l: &mut Layer, p: &Value) -> Result<()> {
     if let Some(v) = p.get("on").and_then(Value::as_bool) {
         l.on = v;
@@ -161,6 +166,9 @@ fn apply(l: &mut Layer, p: &Value) -> Result<()> {
         l.locked = v;
     }
     if let Some(v) = p.get("plot").and_then(Value::as_bool) {
+        if v && Layer::never_plots(&l.name) {
+            return Err(bad("layer", NEVER_PLOTS));
+        }
         l.plot = v;
     }
     if let Some(v) = str_param(p, "plotStyle").map(str::trim) {
@@ -218,7 +226,9 @@ fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
     if !valid_name(&name) {
         return Err(bad("layer.new", "invalid layer name"));
     }
-    let d = s.doc_mut()?;
+    // Validate before borrowing the drawing mutably, so a refused call records no undo step
+    // and keeps what can be redone.
+    let d = s.doc()?;
     if d.layer(&name).is_some() {
         return Err(bad("layer.new", format!("layer `{name}` already exists")));
     }
@@ -228,6 +238,7 @@ fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(lt) = lt {
         l.linetype = lt;
     }
+    let d = s.doc_mut()?;
     d.layers.push(l);
     if bool_or(p, "current", false) {
         d.header.set_str("CLAYER", &name);
@@ -242,7 +253,8 @@ fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     // leaves the layer untouched and records no undo step.
     let d = s.doc()?;
     let cur = d.header.str("CLAYER", "0");
-    let mut updated = d.layer(&name).cloned().ok_or_else(|| bad("layer.set", format!("no layer `{name}`")))?;
+    let layer = d.layer(&name).ok_or_else(|| bad("layer.set", format!("no layer `{name}`")))?;
+    let mut updated = layer.clone();
     let old = updated.name.clone();
     let lt = loaded_linetype(d, "layer.set", p)?;
     apply(&mut updated, p)?;
@@ -262,7 +274,18 @@ fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
         if !nn.eq_ignore_ascii_case(&old) && d.layer(nn).is_some() {
             return Err(bad("layer.set", format!("layer `{nn}` already exists")));
         }
+        // A layer that becomes Defpoints stops plotting.
+        if Layer::never_plots(nn) {
+            if p.get("plot").and_then(Value::as_bool) == Some(true) {
+                return Err(bad("layer.set", NEVER_PLOTS));
+            }
+            updated.plot = false;
+        }
     }
+    if new_name.as_deref().is_none_or(|nn| nn == old.as_str()) && *layer == updated {
+        return ok();
+    }
+    let stops_plotting = new_name.as_deref().is_some_and(Layer::never_plots) && d.layer(&old).is_some_and(|l| l.plot);
     let d = s.doc_mut()?;
     let l = d.layer_mut(&old).ok_or_else(|| bad("layer.set", format!("no layer `{name}`")))?;
     *l = updated;
@@ -280,10 +303,14 @@ fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         merge::rename_in_viewports(d, &old, &nn);
+        rename_in_states(d, &std::collections::HashMap::from([(old.to_ascii_lowercase(), nn.clone())]));
         d.rename_proxy_layer(&old, &nn);
         if cur.eq_ignore_ascii_case(&old) {
             d.header.set_str("CLAYER", &nn);
         }
+    }
+    if stops_plotting {
+        s.echo("Layer Defpoints cannot be plotted: plotting is now off.");
     }
     ok()
 }
@@ -297,6 +324,12 @@ fn repoint(store: &mut cadcraft_doc::EntityStore, old: &str, new: &str) {
 
 fn run_current(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("layer.current", "`name` is required"))?.to_string();
+    let d = s.doc()?;
+    let l = d.layer(&name).ok_or_else(|| bad("layer.current", format!("no layer `{name}`")))?;
+    // A frozen layer still has to be thawed, even if it is already current.
+    if !l.frozen && d.header.str("CLAYER", "0") == l.name {
+        return ok();
+    }
     let d = s.doc_mut()?;
     let l = d.layer_mut(&name).ok_or_else(|| bad("layer.current", format!("no layer `{name}`")))?;
     l.frozen = false;
@@ -306,16 +339,21 @@ fn run_current(s: &mut Session, p: &Value) -> Result<Value> {
     ok()
 }
 
+/// The header variables that keep a copy of the layers, as JSON: LAYERP's and LAYUNISO's.
+const LAYERP: &str = "CADCRAFT_LAYERP";
+const LAYISO: &str = "CADCRAFT_LAYISO";
+
 fn prev_push(d: &mut cadcraft_doc::Drawing) {
     let snap = serde_json::to_string(&d.layers).unwrap_or_default();
-    d.header.set_str("CADCRAFT_LAYERP", &snap);
+    d.header.set_str(LAYERP, &snap);
 }
 
 fn run_layerp(s: &mut Session, _p: &Value) -> Result<Value> {
     let d = s.doc_mut()?;
-    let snap = d.header.str("CADCRAFT_LAYERP", "");
-    let layers: Vec<Layer> = serde_json::from_str(&snap).map_err(|_| bad("layerp", "No previous layer state."))?;
-    d.layers = layers.into();
+    let layers: Vec<Layer> = serde_json::from_str(&d.header.str(LAYERP, "")).map_err(|_| bad("layerp", "No previous layer state."))?;
+    // The settings of the layers the drawing has, not the table as it was: a layer keeps the name it
+    // was given since, one added since stays and one deleted since doesn't come back.
+    restore_layers(d, layers);
     Ok(json!({"message": "Restored previous layer states."}))
 }
 
@@ -377,7 +415,7 @@ fn run_layiso(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let d = s.doc_mut()?;
     prev_push(d);
-    d.header.set_str("CADCRAFT_LAYISO", &serde_json::to_string(&d.layers).unwrap_or_default());
+    d.header.set_str(LAYISO, &serde_json::to_string(&d.layers).unwrap_or_default());
     for l in &mut d.layers {
         if !keep.iter().any(|k| k.eq_ignore_ascii_case(&l.name)) {
             l.on = false;
@@ -391,9 +429,8 @@ fn run_layiso(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn run_layuniso(s: &mut Session, _p: &Value) -> Result<Value> {
     let d = s.doc_mut()?;
-    let snap = d.header.str("CADCRAFT_LAYISO", "");
-    let layers: Vec<Layer> = serde_json::from_str(&snap).map_err(|_| bad("layuniso", "No isolated layers."))?;
-    d.layers = layers.into();
+    let layers: Vec<Layer> = serde_json::from_str(&d.header.str(LAYISO, "")).map_err(|_| bad("layuniso", "No isolated layers."))?;
+    restore_layers(d, layers);
     ok()
 }
 
@@ -497,7 +534,7 @@ pub(crate) fn restore_state(d: &mut cadcraft_doc::Drawing, st: &cadcraft_doc::La
             l.locked = saved.locked;
         }
         if has(S::PLOT) {
-            l.plot = saved.plot;
+            l.plot = saved.plot && !Layer::never_plots(&l.name);
         }
         if has(S::VP_FREEZE_NEW) {
             l.vp_freeze_new = saved.vp_freeze_new;
@@ -520,14 +557,50 @@ pub(crate) fn restore_state(d: &mut cadcraft_doc::Drawing, st: &cadcraft_doc::La
     }
 }
 
+/// Point every saved layer state, view snapshots included, and the layers LAYERP and LAYUNISO bring
+/// back at renamed layers: `renames` holds the new names by lower-case old name. AutoCAD's states
+/// hold layers by handle, so they follow a rename. An entry that already has a new name is of a
+/// layer the drawing no longer has, as a layer can't be renamed to a name in use: it goes, or it
+/// would set the renamed layer.
+pub(crate) fn rename_in_states(d: &mut cadcraft_doc::Drawing, renames: &std::collections::HashMap<String, String>) {
+    let new_names: std::collections::HashSet<String> = renames.values().map(|n| n.to_ascii_lowercase()).collect();
+    let follow = |l: &mut Layer| {
+        let name = l.name.to_ascii_lowercase();
+        if let Some(new) = renames.get(&name) {
+            l.name.clone_from(new);
+            return true;
+        }
+        !new_names.contains(&name)
+    };
+    for key in [LAYERP, LAYISO] {
+        if let Ok(mut layers) = serde_json::from_str::<Vec<Layer>>(&d.header.str(key, "")) {
+            layers.retain_mut(follow);
+            d.header.set_str(key, &serde_json::to_string(&layers).unwrap_or_default());
+        }
+    }
+    for st in &mut d.layer_states {
+        st.layers.retain_mut(follow);
+        let current = st.current.to_ascii_lowercase();
+        if let Some(new) = renames.get(&current) {
+            st.current.clone_from(new);
+        } else if new_names.contains(&current) {
+            st.current.clear();
+        }
+    }
+}
+
 /// Put the saved layers back over the drawing's layers of the same name (without regard to case);
-/// saved layers the drawing no longer has are skipped. Both lists can come from a file, so the
-/// drawing's layers are looked up in an index rather than scanned per saved layer.
+/// saved layers the drawing no longer has are skipped, and the current layer is never frozen. Both
+/// lists can come from a file, so the drawing's layers are looked up in an index rather than
+/// scanned per saved layer.
 pub(crate) fn restore_layers(d: &mut cadcraft_doc::Drawing, saved: Vec<Layer>) {
+    let current = d.header.str("CLAYER", "0");
     let index = layer_index(d);
-    for layer in saved {
+    for mut layer in saved {
         if let Some(l) = index.get(&layer.name.to_ascii_lowercase()).and_then(|&i| d.layers.get_mut(i)) {
+            layer.frozen &= !l.name.eq_ignore_ascii_case(&current);
             *l = layer;
+            l.plot &= !Layer::never_plots(&l.name);
         }
     }
 }

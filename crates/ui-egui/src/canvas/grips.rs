@@ -87,6 +87,7 @@ pub(super) fn draw_selection_grips(app: &mut CadApp, painter: &egui::Painter, xf
         }
     }
     crate::dyngrips::draw(app, painter, xf, rect, hover_pos);
+    crate::clipgrips::draw(app, painter, xf, rect, hover_pos);
 }
 
 /// A click on grip `g` (idle): Shift+click makes it hot or cold again; a plain click starts

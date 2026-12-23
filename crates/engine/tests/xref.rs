@@ -372,6 +372,30 @@ fn circular_and_deeply_nested_references_are_bounded() {
     assert!(depth <= MAX_BLOCK_DEPTH, "nesting is bounded: {depth}");
 }
 
+/// Bind renames the xref's layers and their linetypes, and a saved layer state follows both.
+#[test]
+fn a_layer_state_follows_the_layers_bind_renames() {
+    hooks();
+    let dir = folder("bind-layer-state");
+    let mut site = site();
+    site.linetypes.push(Linetype::simple("Fence", "Fence", &[0.5, -0.25]));
+    site.layer_mut("Walls").unwrap().linetype = "Fence".into();
+    save(&site, &dir.join("site.dxf"));
+    let host = dir.join("host.dxf");
+    save(&host_with(&[("site.dxf", false)]), &host);
+    for (insert, bound, linetype) in [(false, "site$0$Walls", "site$0$Fence"), (true, "Walls", "Fence")] {
+        let mut s = Session::new();
+        open(&mut s, &host);
+        s.execute("layerstate.save", &json!({ "name": "PRESET" })).unwrap();
+        let saved = s.doc().unwrap().layer("site|Walls").unwrap().color;
+        s.execute("-xref", &json!({ "option": "bind", "names": "site", "insert": insert })).unwrap();
+        s.execute("layer.set", &json!({ "name": bound, "color": 5, "linetype": "Continuous" })).unwrap();
+        s.execute("layerstate.restore", &json!({ "name": "PRESET" })).unwrap();
+        let l = s.doc().unwrap().layer(bound).unwrap();
+        assert_eq!((l.color, l.linetype.as_str()), (saved, linetype));
+    }
+}
+
 #[test]
 fn bind_makes_the_xref_part_of_the_drawing() {
     hooks();
