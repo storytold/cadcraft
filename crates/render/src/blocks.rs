@@ -211,15 +211,26 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
             }
         }
     }
-    // Attributes are cut by the reference's clip too.
-    let attr_clip = ctx.d.block(&ins.block).and_then(|blk| xclip_region(ins, &ctx.xf.then_before(ins.transform(blk.base.xy()))));
-    let mut part = attr_clip.as_ref().map(|_| b.part());
-    attributes(part.as_mut().unwrap_or(&mut *b), ctx, e, ins, rgb, own);
-    if let (Some(part), Some((region, inverted))) = (part, &attr_clip) {
-        b.list.truncated |= part.list.truncated;
-        let limits = b.limits();
-        if !append_clipped_keep(&mut b.list, &part.list, &if *inverted { Clip::Outside(region) } else { Clip::Poly(region) }, limits) {
-            b.spend();
+    if ins.attribs.is_empty() {
+        return;
+    }
+    // Every copy of an array shows the attributes, as it shows the block.
+    let (rows, cols) = ins.array_size();
+    for (row, col) in (0..rows).flat_map(|r| (0..cols).map(move |c| (r, c))) {
+        if (row, col) != (0, 0) && (b.opts.cancelled() || !ins.attribs.iter().all(|_| b.expand())) {
+            return;
+        }
+        let ctx = &Ctx { xf: ctx.xf.then_before(Mat3::translate(ins.copy_offset(row, col))), ..ctx.clone() };
+        // Attributes are cut by the reference's clip too.
+        let attr_clip = ctx.d.block(&ins.block).and_then(|blk| xclip_region(ins, &ctx.xf.then_before(ins.transform(blk.base.xy()))));
+        let mut part = attr_clip.as_ref().map(|_| b.part());
+        attributes(part.as_mut().unwrap_or(&mut *b), ctx, e, ins, rgb, own);
+        if let (Some(part), Some((region, inverted))) = (part, &attr_clip) {
+            b.list.truncated |= part.list.truncated;
+            let limits = b.limits();
+            if !append_clipped_keep(&mut b.list, &part.list, &if *inverted { Clip::Outside(region) } else { Clip::Poly(region) }, limits) {
+                b.spend();
+            }
         }
     }
 }

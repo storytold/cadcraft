@@ -969,17 +969,6 @@ fn bounds_in<'a>(
                 {
                     b = Bounds2::from_points(c.polygon().into_iter().map(|p| m.apply(p)));
                 }
-                if ins.cols > 1 || ins.rows > 1 {
-                    // The grid's four corner copies (as many as are drawn): turned, the far corner
-                    // alone misses the side ones.
-                    let (rows, cols) = ins.array_size();
-                    let (last_row, last_col) = (rows.saturating_sub(1), cols.saturating_sub(1));
-                    let one = b;
-                    for (r, c) in [(0, last_col), (last_row, 0), (last_row, last_col)] {
-                        let off = ins.copy_offset(r, c);
-                        b = b.union(&Bounds2::from_points(one.corners().map(|p| p + off)));
-                    }
-                }
             }
             for a in &ins.attribs {
                 if !a.invisible && layer_counts(d, attrib_layer(defs, a), off_counts, frozen) {
@@ -987,6 +976,17 @@ fn bounds_in<'a>(
                         Some(m) => mtext_box(d, &m),
                         None => text_box(d, &a.text, drawn_text(&a.text.value)),
                     });
+                }
+            }
+            if (ins.cols > 1 || ins.rows > 1) && !b.is_empty() {
+                // The grid's four corner copies (as many as are drawn): turned, the far corner
+                // alone misses the side ones.
+                let (rows, cols) = ins.array_size();
+                let (last_row, last_col) = (rows.saturating_sub(1), cols.saturating_sub(1));
+                let one = b;
+                for (r, c) in [(0, last_col), (last_row, 0), (last_row, last_col)] {
+                    let off = ins.copy_offset(r, c);
+                    b = b.union(&Bounds2::from_points(one.corners().map(|p| p + off)));
                 }
             }
             b
@@ -1650,6 +1650,25 @@ mod tests {
         // The renderer draws at most 10,000 columns.
         let b = entity_bounds(&d, &array(u32::MAX, 1, 0.0), 0);
         assert!((b.max.x - (10.0 * 9_999.0 + 1.0)).abs() < 1e-6, "{b:?}");
+        // Every copy shows the attributes too (#4393): the box holds those of the last copy.
+        let boxed = |cols: u32| {
+            let mut e = array(cols, 1, 0.0);
+            if let EntityKind::Insert(i) = &mut e.kind {
+                let text = Text { insert: Vec3::new(3.0, 5.0, 0.0), align_pt: None, ..text(HAlign::Left, VAlign::Baseline) };
+                i.attribs.push(crate::Attrib {
+                    tag: "T".into(),
+                    text,
+                    invisible: false,
+                    constant: false,
+                    prompt: String::new(),
+                    props: Default::default(),
+                    multiline: None,
+                    modes: Default::default(),
+                });
+            }
+            entity_bounds(&d, &e, 0)
+        };
+        assert!((boxed(3).max.x - boxed(1).max.x - 20.0).abs() < 1e-9);
     }
 
     /// An OLE2FRAME at large coordinates, with its OLE data header holding the frame's corners
