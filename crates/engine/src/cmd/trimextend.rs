@@ -12,17 +12,17 @@ use serde_json::{Value, json};
 use super::curves::KW;
 use super::helpers::{line, lwpoly, rect_vertices};
 use super::modify::{
-    CUT_ONCE, Edges, Overlay, edge_segments, edge_segments_over, extend, extend_kind, extended, json_pick_error, trim, trim_kind, trimmed,
+    CUT_ONCE, EdgeSet, Edges, edge_segments, extend_against, extend_kind, extended, json_pick_error, trim_against, trim_kind, trimmed,
 };
 use super::{bad, point_param, points_param};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 /// Most fence points the JSON form takes.
 const MAX_FENCE: usize = 10_000;
-/// Most picks a Fence or Crossing preview works out ([`TrimM`]'s `highlight_all`). Each pick
-/// gathers the cutting edges over the whole drawing again, on every cursor move, so a fence across
-/// a crowded drawing shows no part highlight at all rather than slow the drawing area down; the
-/// fence itself still trims everything it crosses.
+/// Most picks a Fence or Crossing preview works out ([`TrimM`]'s `highlight_all`). It works them
+/// all out again on every cursor move, so a fence across a crowded drawing shows no part highlight
+/// at all rather than slow the drawing area down; the fence itself still trims everything it
+/// crosses.
 pub const PREVIEW_MAX_PICKS: usize = 64;
 
 /// TRIMEXTENDMODE: 1 (default) Quick, 0 Standard.
@@ -49,11 +49,17 @@ fn misses_edges(e: &EngineError) -> bool {
 /// Trim or extend `h` at `at`. A Quick-mode (`quick`) trim of an object no cutting edge crosses
 /// erases it. Returns what `h` became: its pieces, `h` itself first (none when it was erased).
 fn apply(s: &mut Session, h: Handle, at: Vec2, extending: bool, edges: Edges, quick: bool) -> Result<Vec<Handle>> {
+    let cut = edge_segments(s, edges, h)?;
+    apply_against(s, h, at, extending, edges, &cut, quick)
+}
+
+/// [`apply`] with `cut` the edges `h` can meet.
+fn apply_against(s: &mut Session, h: Handle, at: Vec2, extending: bool, edges: Edges, cut: &[Segment], quick: bool) -> Result<Vec<Handle>> {
     if extending {
-        extend(s, h, at, edges)?;
+        extend_against(s, h, at, cut)?;
         return Ok(vec![h]);
     }
-    match trim(s, h, at, edges) {
+    match trim_against(s, h, at, edges, cut) {
         Err(e) if quick && misses_edges(&e) => {
             s.doc_mut()?.remove_entity(h);
             Ok(Vec::new())
@@ -159,7 +165,7 @@ fn crossing_work(s: &Session, a: Vec2, b: Vec2) -> Result<(Vec<(Handle, Vec<Vec2
 /// piece it removes (a whole object Quick mode erases), and for each extend the stretch it adds,
 /// with the handle of the object it belongs to. Each object is trimmed at its picks in turn, as
 /// `run_picks` does, against edges that include what the run has already made of other objects
-/// ([`Overlay`]), so the preview of a fence or a crossing window is what it will do. `px`: the
+/// ([`EdgeSet`]), so the preview of a fence or a crossing window is what it will do. `px`: the
 /// tolerance the changes are drawn to.
 fn picks_preview(
     s: &Session,
@@ -171,7 +177,13 @@ fn picks_preview(
     px: f64,
 ) -> Vec<(Handle, EntityKind)> {
     let Ok(d) = s.doc() else { return Vec::new() };
-    let mut overlay = Overlay::new();
+    let mut set = match EdgeSet::gather(s, edges, None) {
+        Ok(set) => set,
+        Err(e) => {
+            log::trace!("trim/extend: no edges: {e}");
+            return Vec::new();
+        }
+    };
     let mut out = Vec::new();
     // Handles for the pieces a trim makes, apart from any in the drawing.
     let mut next = u64::MAX;
@@ -181,7 +193,7 @@ fn picks_preview(
     };
     for (h, picks) in work {
         let Some(orig) = d.entity(*h) else { continue };
-        if crate::cmd::curves::is_locked(s, *h) {
+        if crate::cmd::curves::is_locked(s, *h) || matches!(orig.kind, EntityKind::Insert(_)) {
             continue;
         }
         let entity = |handle: Handle, kind: &EntityKind| Entity { handle, common: orig.common.clone(), kind: kind.clone() };
@@ -196,46 +208,34 @@ fn picks_preview(
                 .map(|(i, _)| i);
             let Some(i) = target else { continue };
             let Some((ph, piece)) = live.get(i).cloned() else { continue };
-            overlay.insert(*h, live.clone());
-            let cut = match edge_segments_over(s, edges, ph, &overlay) {
-                Ok(cut) => cut,
-                Err(e) => {
-                    log::trace!("trim/extend: no edge segments for {ph:?}: {e}");
-                    continue;
-                }
-            };
             if extending {
-                match extend_kind(&piece, *x, &cut) {
+                match extend_kind(&piece, *x, &set.bounding(ph)) {
                     Ok(grown) => {
                         out.extend(uncovered(d, &entity(ph, &grown), std::slice::from_ref(&piece), px).into_iter().map(|k| (*h, k)));
-                        if let Some(slot) = live.get_mut(i) {
-                            slot.1 = grown;
-                        }
+                        set.replace(d, ph, [(ph, &grown)]);
                     }
                     Err(e) => log::trace!("trim/extend: cannot extend {ph:?}: {e}"),
                 }
                 break;
             }
             let itself = edges.only.is_none_or(|o| o.contains(&ph));
-            match trim_kind(&piece, *x, itself, &cut) {
+            match trim_kind(&piece, *x, itself, &set.cutting(ph, &piece)) {
                 Ok(Some(kept)) => {
                     out.extend(uncovered(d, &entity(ph, &piece), &kept, px).into_iter().map(|k| (*h, k)));
                     live.remove(i);
-                    let mut kept = kept.into_iter();
-                    if let Some(first) = kept.next() {
-                        live.insert(i, (ph, first));
-                    }
-                    live.extend(kept.map(|k| (fresh(), k)));
+                    let kept: Vec<_> = kept.into_iter().enumerate().map(|(n, k)| (if n == 0 { ph } else { fresh() }, k)).collect();
+                    set.replace(d, ph, kept.iter().map(|(h, k)| (*h, k)));
+                    live.extend(kept);
                 }
                 Err(err) if quick && misses_edges(&err) => {
                     out.push((*h, piece));
                     live.remove(i);
+                    set.replace(d, ph, []);
                 }
                 Ok(None) => {}
                 Err(e) => log::trace!("trim/extend: cannot trim {ph:?}: {e}"),
             }
         }
-        overlay.insert(*h, live);
     }
     out
 }
@@ -245,7 +245,16 @@ fn picks_preview(
 fn run_picks(s: &mut Session, work: Vec<(Handle, Vec<Vec2>)>, extending: bool, edges: Edges, quick: bool, tol: f64) -> Result<usize> {
     let mut n = 0;
     let mut last_err = None;
+    let mut set = EdgeSet::gather(s, edges, None)?;
     for (h, picks) in work {
+        // A block reference is refused without looking whether each pick is on it: that draws
+        // everything in the block, at every place the fence crosses it.
+        if s.doc()?.entity(h).is_some_and(|e| matches!(e.kind, EntityKind::Insert(_))) {
+            if let Some(x) = picks.first() {
+                last_err = apply_against(s, h, *x, extending, edges, &[], quick).err().or(last_err);
+            }
+            continue;
+        }
         let mut live = vec![h];
         for x in picks {
             let target = {
@@ -257,8 +266,14 @@ fn run_picks(s: &mut Session, work: Vec<(Handle, Vec<Vec2>)>, extending: bool, e
                     .map(|(l, _)| l)
             };
             let Some(t) = target else { continue };
-            match apply(s, t, x, extending, edges, quick) {
+            let cut = match s.doc()?.entity(t) {
+                Some(e) if !extending => set.cutting(t, &e.kind),
+                _ => set.bounding(t),
+            };
+            match apply_against(s, t, x, extending, edges, &cut, quick) {
                 Ok(new) => {
+                    let d = s.doc()?;
+                    set.replace(d, t, new.iter().filter_map(|h| Some((*h, &d.entity(*h)?.kind))));
                     live.retain(|l| *l != t);
                     live.extend(new);
                     n += 1;
@@ -866,4 +881,51 @@ fn chains(pls: Vec<Vec<Vec2>>) -> Vec<Vec<Vec2>> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cmd::modify::GATHERED;
+
+    /// A fence takes as many looks over the whole drawing for its edges however many objects it
+    /// crosses: one at every crossing made a fence across a large plan take half a minute.
+    #[test]
+    fn a_fence_gathers_the_edges_once_for_all_its_crossings() {
+        for cmd in ["trim", "extend"] {
+            let gathered = |crossed: usize| {
+                let mut s = Session::new();
+                for x in [0.0, 10.0] {
+                    s.execute("line", &json!({ "points": [[x, -5.0], [x, 500.0]] })).unwrap();
+                }
+                for y in 0..crossed {
+                    s.execute("line", &json!({ "points": [[2, y], [if cmd == "trim" { 15 } else { 8 }, y]] })).unwrap();
+                }
+                GATHERED.set(0);
+                let r = s.execute(cmd, &json!({ "fence": [[5, -1], [5, 400]] })).unwrap();
+                assert_eq!(r[if cmd == "trim" { "trimmed" } else { "extended" }], json!(crossed), "{cmd}");
+                GATHERED.get()
+            };
+            assert_eq!(gathered(20), gathered(2), "{cmd}");
+        }
+    }
+
+    /// Every leg of a long zigzag is cut in turn, each time leaving new pieces that are edges too.
+    #[test]
+    fn a_fence_cuts_every_leg_of_a_long_zigzag() {
+        const LEGS: usize = 120;
+        let mut s = Session::new();
+        let points: Vec<_> = (0..=LEGS).map(|i| json!([i, if i % 2 == 0 { 0 } else { 10 }])).collect();
+        s.execute("pline", &json!({ "points": points })).unwrap();
+        for y in [4, 6] {
+            s.execute("line", &json!({ "points": [[-5, y], [LEGS + 5, y]] })).unwrap();
+        }
+        s.execute("trim", &json!({ "fence": [[-1, 5], [LEGS + 1, 5]] })).unwrap();
+        let pieces: Vec<_> = s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, EntityKind::LwPolyline(_))).cloned().collect();
+        assert_eq!(pieces.len(), LEGS + 1);
+        for e in &pieces {
+            let b = cadcraft_doc::entity_bounds(s.doc().unwrap(), e, 0);
+            assert!(b.max.y < 4.001 || b.min.y > 5.999, "{b:?}");
+        }
+    }
 }
