@@ -824,7 +824,10 @@ fn reference_text_outlines<'a>(
             attributes.push(o);
         }
     }
-    let Some(blk) = block else { return };
+    let Some(blk) = block else {
+        attribute_copies(ins, &attributes, to, work);
+        return;
+    };
     // The shown text of the block, in block coordinates: its own TEXT and MTEXT, a constant
     // attribute definition's value unless the reference carries an attribute of that tag (then
     // that attribute is drawn instead, as the renderer does), and the nested references.
@@ -884,18 +887,8 @@ fn reference_text_outlines<'a>(
             }
         }
     }
-    // Every further copy of an array shows the attributes too.
-    if !attributes.is_empty() {
-        let (rows, cols) = ins.array_size();
-        for (row, col) in (0..rows).flat_map(|r| (0..cols).map(move |c| (r, c))).skip(1) {
-            let off = ins.copy_offset(row, col);
-            for o in &attributes {
-                if !work.take() {
-                    return;
-                }
-                work.out.push(o.iter().map(|q| to.apply(*q + off)).collect());
-            }
-        }
+    if !attribute_copies(ins, &attributes, to, work) {
+        return;
     }
     if !nested_refs.is_empty() {
         for copy in ins.copy_transforms(blk.base.xy()) {
@@ -909,6 +902,25 @@ fn reference_text_outlines<'a>(
             }
         }
     }
+}
+
+/// The attribute boxes at the further copies of an array, which show the attributes too, also
+/// when the block is missing. `false` when the work ran out.
+fn attribute_copies(ins: &cadcraft_doc::Insert, boxes: &[Vec<Vec2>], to: cadcraft_geom::Mat3, work: &mut BlockTextWork) -> bool {
+    if boxes.is_empty() {
+        return true;
+    }
+    let (rows, cols) = ins.array_size();
+    for (row, col) in (0..rows).flat_map(|r| (0..cols).map(move |c| (r, c))).skip(1) {
+        let off = ins.copy_offset(row, col);
+        for o in boxes {
+            if !work.take() {
+                return false;
+            }
+            work.out.push(o.iter().map(|q| to.apply(*q + off)).collect());
+        }
+    }
+    true
 }
 
 /// The turned box around an attribute's (or attribute definition's) text, multiline or not.

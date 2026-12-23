@@ -947,6 +947,7 @@ fn bounds_in<'a>(
             // insertion point. Attributes below still count.
             let mut b = Bounds2::EMPTY;
             let mut defs = None;
+            let mut clipped = false;
             if let Some(blk) = d.block(&ins.block) {
                 let m = ins.transform(blk.base.xy());
                 let c = contents(d, blk, depth, blocks, in_drawing, off_counts, frozen);
@@ -967,11 +968,13 @@ fn bounds_in<'a>(
                 if let Some(c) = ins.clip.as_ref().filter(|c| c.active() && !c.inverted)
                     && !b.is_empty()
                 {
-                    b = Bounds2::from_points(c.polygon().into_iter().map(|p| m.apply(p)));
+                    let outline: Vec<Vec2> = c.polygon().into_iter().map(|p| m.apply(p)).collect();
+                    b = Bounds2::from_points(outline.iter().copied());
+                    // One the reference's scale flattens cuts nothing.
+                    clipped = cadcraft_geom::shoelace(&outline).abs() > 1e-18;
                 }
             }
             // The attributes are cut by the clip too, so its boundary holds what they show.
-            let clipped = !b.is_empty() && ins.clip.as_ref().is_some_and(|c| c.active() && !c.inverted);
             for a in &ins.attribs {
                 if !clipped && !a.invisible && layer_counts(d, attrib_layer(defs, a), off_counts, frozen) {
                     b = b.union(&match a.multiline_text() {
@@ -1654,10 +1657,11 @@ mod tests {
         assert!((b.max.x - (10.0 * 9_999.0 + 1.0)).abs() < 1e-6, "{b:?}");
         // Every copy shows the attributes too (#4393): the box holds those of the last copy.
         // A clip cuts them as it cuts the block, so its boundary holds what is left.
-        let boxed = |cols: u32, clip: Option<crate::ClipBoundary>| {
+        let boxed = |cols: u32, sx: f64, clip: Option<&crate::ClipBoundary>| {
             let mut e = array(cols, 1, 0.0);
             if let EntityKind::Insert(i) = &mut e.kind {
-                i.clip = clip;
+                i.clip = clip.cloned();
+                i.scale.x = sx;
                 let text = Text { insert: Vec3::new(3.0, 5.0, 0.0), align_pt: None, ..text(HAlign::Left, VAlign::Baseline) };
                 i.attribs.push(crate::Attrib {
                     tag: "T".into(),
@@ -1672,9 +1676,11 @@ mod tests {
             }
             entity_bounds(&d, &e, 0)
         };
-        assert!((boxed(3, None).max.x - boxed(1, None).max.x - 20.0).abs() < 1e-9);
+        assert!((boxed(3, 1.0, None).max.x - boxed(1, 1.0, None).max.x - 20.0).abs() < 1e-9);
         let clip = crate::ClipBoundary::new(vec![Vec2::new(0.0, -1.0), Vec2::new(1.0, 1.0)]);
-        assert!(boxed(3, None).max.y > 5.0 && boxed(3, Some(clip)).max.y < 1.0 + 1e-9);
+        assert!(boxed(3, 1.0, None).max.y > 5.0 && boxed(3, 1.0, Some(&clip)).max.y < 1.0 + 1e-9);
+        // A clip that a zero scale flattens cuts nothing, so the attributes show whole.
+        assert!(boxed(3, 0.0, Some(&clip)).max.y > 5.0);
     }
 
     /// An OLE2FRAME at large coordinates, with its OLE data header holding the frame's corners

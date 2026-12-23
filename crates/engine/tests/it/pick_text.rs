@@ -685,10 +685,19 @@ fn attributes_are_picked_at_every_copy_of_an_array() {
             (i.rows, i.cols, i.row_spacing, i.col_spacing) = (2, 2, 50.0, 80.0);
         })
         .unwrap();
-    let d = s.doc().unwrap();
-    let EntityKind::Insert(ins) = &d.entity(h).unwrap().kind else { unreachable!() };
-    let (inside, _) = turned_box(d, &ins.attribs[0].text);
-    for (row, col) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
-        assert_eq!(pick(d, &Space::Model, inside + ins.copy_offset(row, col), 0.01), Some(h), "copy {row}, {col}");
+    // The attributes are drawn also when the block is missing.
+    for block in ["Tagged", "Gone"] {
+        let named = |e: &mut cadcraft_doc::Entity| {
+            if let EntityKind::Insert(i) = &mut e.kind {
+                i.block = block.into()
+            }
+        };
+        s.doc_mut().unwrap().modify_entity(h, named).unwrap();
+        let d = s.doc().unwrap();
+        let EntityKind::Insert(ins) = &d.entity(h).unwrap().kind else { unreachable!() };
+        let (inside, _) = turned_box(d, &ins.attribs[0].text);
+        for (row, col) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            assert_eq!(pick(d, &Space::Model, inside + ins.copy_offset(row, col), 0.01), Some(h), "{block}: copy {row}, {col}");
+        }
     }
 }
