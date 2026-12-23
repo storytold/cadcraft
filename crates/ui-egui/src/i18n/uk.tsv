@@ -647,7 +647,6 @@
 	Pattern	Візерунок
 	Perpendicular	Перпендикулярність
 	Plot	Друк креслення
-	Plot...	Друк креслення...
 	Plot (click: do not plot)	Друкувати (натисніть, щоб вимкнути друк)
 	Plot Preview	Попередній перегляд друку
 	Plot Window	Вікно друку
@@ -1469,6 +1468,8 @@
 	ENTER	Клавіша Enter
 	Shortcut Menu: always enabled	Контекстне меню: завжди
 	Shortcut Menu: enabled when command options are present	Контекстне меню: коли команда має параметри
+	Use system title bar	Використовувати системний заголовок вікна
+	Show a basic title bar for the window buttons above CADCraft's own. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme.	Показує простий заголовок вікна з кнопками над заголовком CADCraft. GNOME не малює заголовки для застосунків, тому цей не відповідає його темі.
 	Check for updates when CADCraft starts	Перевіряти оновлення під час запуску CADCraft
 	Turned off, CADCraft never offers an update on its own; Help ▸ Check for Updates… still looks.	Якщо вимкнено, CADCraft ніколи сам не пропонує оновлення; Довідка ▸ Перевірити оновлення… усе одно перевіряє.
 
@@ -1667,3 +1668,6 @@
 	Block name:	Ім’я блока:
 	Tag: {tag}	Мітка: {tag}
 	Values typed at the command line work too	Значення, введені в командному рядку, теж приймаються
+	Drawing list	Список креслень
+	Scroll tabs left	Прокрутити вкладки ліворуч
+	Scroll tabs right	Прокрутити вкладки праворуч

@@ -763,7 +763,6 @@
 	Perpendicular	Dik
 	Pickbox size	Seçim kutusu boyutu
 	Plot	Çizdir
-	Plot...	Çizdir...
 	Plot (click: do not plot)	Çizdir (tıklayın: çizdirme)
 	Plot Preview	Çizdirme Önizlemesi
 	Plot Style Manager	Çizdirme Stili Yöneticisi
@@ -1392,6 +1391,8 @@ menu	View	Görünüm
 	Ctrl+Enter to apply	Ctrl+Enter to apply
 	Edit Text	Edit Text
 	The drawing changed. Close the window and open it again.	Çizim değişti. Pencereyi kapatıp yeniden açın.
+	Use system title bar	Sistem başlık çubuğunu kullan
+	Show a basic title bar for the window buttons above CADCraft's own. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme.	CADCraft'ın başlık çubuğunun üstünde pencere düğmelerini içeren basit bir başlık çubuğu gösterir. GNOME uygulamalar için başlık çubuğu çizmediğinden bu çubuk onun temasına uymaz.
 
 # ArtCraft feature naming
 	Additional Tools	Ek Araçlar
@@ -2265,3 +2266,6 @@ menu	View	Görünüm
 	{count} more types	{count} tür daha
 	{n} more warnings; see the command line.	{n} uyarı daha; komut satırına bakın.
 	{property}: that value can't be used here.	{property}: bu değer burada kullanılamaz.
+	Drawing list	Çizim listesi
+	Scroll tabs left	Sekmeleri sola kaydır
+	Scroll tabs right	Sekmeleri sağa kaydır

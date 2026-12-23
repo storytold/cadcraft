@@ -131,7 +131,8 @@ fn preview(app: &mut CadApp, name: &str) -> Option<Arc<DisplayList>> {
     Some(list)
 }
 
-/// Draw `list` fitted into `rect`, or `note` when there is nothing to draw.
+/// Draw `list` fitted into `rect`, or `note` when there is nothing to draw. The note is in
+/// `canvas_ink`, which follows the model background it sits on (`text_dim` follows the panels).
 fn draw_preview(ui: &mut egui::Ui, list: Option<&DisplayList>, note: &str) {
     let t = Tokens::get();
     let (rect, _) = ui.allocate_exact_size(vec2(220.0, 170.0), egui::Sense::hover());
@@ -148,7 +149,7 @@ fn draw_preview(ui: &mut egui::Ui, list: Option<&DisplayList>, note: &str) {
             crate::canvas::draw_list(&p, &xf, l, Rgb(t.canvas.r(), t.canvas.g(), t.canvas.b()), false);
         }
         None => {
-            p.text(rect.center(), egui::Align2::CENTER_CENTER, note, crate::theme::small(), t.text_dim);
+            p.text(rect.center(), egui::Align2::CENTER_CENTER, note, crate::theme::small(), t.canvas_ink);
         }
     }
 }
