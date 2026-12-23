@@ -17,9 +17,18 @@ mod temp_dir;
 
 use temp_dir::TempDir;
 
+thread_local! {
+    static CHILD_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn hooks() {
     set_io(IoHooks {
-        read: |b, name| cadcraft_io::read(b, name).map_err(|e| e.to_string()),
+        read: |b, name| {
+            if Path::new(name).ends_with("shared.dxf") {
+                CHILD_READS.set(CHILD_READS.get() + 1);
+            }
+            cadcraft_io::read(b, name).map_err(|e| e.to_string())
+        },
         write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
         plot: None,
     });
@@ -295,6 +304,43 @@ fn overlays_do_not_load_in_the_drawings_that_reference_their_host() {
 }
 
 #[test]
+fn shared_source_decodes_once_but_expands_for_each_branch() {
+    hooks();
+    CHILD_READS.set(0);
+    let dir = folder("shared");
+    let host = dir.join("host.dxf");
+    save(&host_with(&[("left.dxf", false), ("right.dxf", false)]), &host);
+    for parent in ["left.dxf", "right.dxf"] {
+        save(&host_with(&[("shared.dxf", false)]), &dir.join(parent));
+    }
+    // The edge back to left is circular under left, but legal under right.
+    let mut child = host_with(&[("left.dxf", false), ("overlay.dxf", true)]);
+    child.layers.push(Layer { name: "Walls".into(), ..Layer::default() });
+    line(&mut child, "Walls", (0., 0.), (1., 1.));
+    save(&child, &dir.join("shared.dxf"));
+    save(&site(), &dir.join("overlay.dxf"));
+    let mut s = Session::new();
+    open(&mut s, &host);
+    assert_eq!(CHILD_READS.get(), 1);
+    for parent in ["left", "right"] {
+        let key = format!("{parent}|shared");
+        assert_eq!(objects(&s, &key), child.model.len());
+        assert!(has_layer(&s, &format!("{key}|Walls")));
+        assert_eq!(objects(&s, &format!("{key}|overlay")), 0);
+    }
+    assert_eq!(objects(&s, "left|shared|left"), 0);
+    assert!(objects(&s, "right|shared|left") > 0);
+    assert_eq!(objects(&s, "right|shared|left|shared"), 0);
+
+    line(&mut child, "Walls", (2., 2.), (3., 3.));
+    save(&child, &dir.join("shared.dxf"));
+    let mut reopened = Session::new();
+    open(&mut reopened, &host);
+    assert_eq!(CHILD_READS.get(), 2);
+    assert_eq!(objects(&reopened, "right|shared"), child.model.len());
+}
+
+#[test]
 fn circular_and_deeply_nested_references_are_bounded() {
     hooks();
     let dir = folder("cycle");
@@ -324,6 +370,30 @@ fn circular_and_deeply_nested_references_are_bounded() {
     assert_eq!(status(&t, "f1"), Some(XrefStatus::Loaded));
     let depth = t.doc().unwrap().blocks.keys().map(|k| k.matches('|').count()).max().unwrap_or(0);
     assert!(depth <= MAX_BLOCK_DEPTH, "nesting is bounded: {depth}");
+}
+
+/// Bind renames the xref's layers and their linetypes, and a saved layer state follows both.
+#[test]
+fn a_layer_state_follows_the_layers_bind_renames() {
+    hooks();
+    let dir = folder("bind-layer-state");
+    let mut site = site();
+    site.linetypes.push(Linetype::simple("Fence", "Fence", &[0.5, -0.25]));
+    site.layer_mut("Walls").unwrap().linetype = "Fence".into();
+    save(&site, &dir.join("site.dxf"));
+    let host = dir.join("host.dxf");
+    save(&host_with(&[("site.dxf", false)]), &host);
+    for (insert, bound, linetype) in [(false, "site$0$Walls", "site$0$Fence"), (true, "Walls", "Fence")] {
+        let mut s = Session::new();
+        open(&mut s, &host);
+        s.execute("layerstate.save", &json!({ "name": "PRESET" })).unwrap();
+        let saved = s.doc().unwrap().layer("site|Walls").unwrap().color;
+        s.execute("-xref", &json!({ "option": "bind", "names": "site", "insert": insert })).unwrap();
+        s.execute("layer.set", &json!({ "name": bound, "color": 5, "linetype": "Continuous" })).unwrap();
+        s.execute("layerstate.restore", &json!({ "name": "PRESET" })).unwrap();
+        let l = s.doc().unwrap().layer(bound).unwrap();
+        assert_eq!((l.color, l.linetype.as_str()), (saved, linetype));
+    }
 }
 
 #[test]

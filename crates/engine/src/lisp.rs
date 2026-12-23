@@ -140,6 +140,9 @@ pub struct LispState {
     steps: RoutineSteps,
     /// Files loaded by APPLOAD, by name, for `(load name)` where there is no file system.
     files: HashMap<String, String>,
+    /// What `setenv` set under automation roots, by upper-case name: kept apart from the
+    /// program's own table, and all `getenv` answers there.
+    confined_env: HashMap<String, String>,
     /// Where startup files are read from (see `startup.rs`).
     support_dir: Option<std::path::PathBuf>,
     /// Drawings that had their startup files.
@@ -726,6 +729,22 @@ impl Session {
         }
     }
 
+    /// Whether the routine waits for text that takes the whole line a script gives it, spaces
+    /// included: `getstring` with its first argument non-nil, or `getfiled` (a file name may have
+    /// spaces) except while it asks whether to replace a file (Yes/No). The same holds for a CAD
+    /// prompt that takes free text. `getstring` without that argument stops at the first space, so
+    /// a script splits its line there as before, and a prompt with keywords still reads a word at
+    /// a time.
+    pub(crate) fn lisp_takes_line(&self) -> bool {
+        let Some(Need::Get(req)) = self.lisp.run.as_ref().and_then(|r| r.waiting.as_ref()) else { return false };
+        req.initget.keywords.is_empty()
+            && match req.kind {
+                input::GetKind::String { spaces } => spaces,
+                input::GetKind::File { .. } => req.file.replace.is_none(),
+                _ => false,
+            }
+    }
+
     /// A routine waits for the user's answer to a `get…` function: its prompt.
     pub(crate) fn lisp_prompt(&self) -> Option<Prompt> {
         match self.lisp.run.as_ref()?.waiting.as_ref()? {
@@ -925,7 +944,7 @@ impl Session {
 }
 
 pub(crate) use drawing::from_json as drawing_from_json;
-pub(crate) use drawing::load_source;
+pub(crate) use drawing::{load_source, support_file};
 
 impl Session {
     /// A file APPLOAD loaded, by its name (with or without `.lsp`, any case).
