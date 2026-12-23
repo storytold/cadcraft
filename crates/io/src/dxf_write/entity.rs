@@ -950,15 +950,38 @@ fn write_other_entity(w: &mut W, _d: &Drawing, e: &Entity, owner: &str, paper: b
     }
 }
 
-/// A multileader for a file older than 2007 (no MULTILEADER): a LEADER per leader line, ending
-/// at the landing, plus its MTEXT or its block's INSERT, with the multileader's properties.
+/// A multileader for a file older than 2007 (no MULTILEADER): a LEADER per leader line, running
+/// along the landing, plus its MTEXT or its block's INSERT, with the multileader's properties. The
+/// leaders carry the multileader's own arrowhead, not the current dimension style's.
 fn mleader_fallback(w: &mut W, d: &Drawing, e: &Entity, m: &MLeader, owner: &str, paper: bool, cx: &Ctx) {
     let part = |w: &mut W, kind: EntityKind| Entity { handle: Handle::parse_hex(&w.h()).unwrap_or(Handle(0)), common: e.common.clone(), kind };
     let style = d.header.str("DIMSTYLE", "Standard");
-    for arm in m.leaders.iter().take(64) {
+    let overrides: serde_json::Map<String, serde_json::Value> =
+        [("arrowSize", m.arrow_size.into()), ("scale", 1.0.into()), ("leaderArrowBlock", "".into())]
+            .map(|(k, v)| (k.to_string(), v))
+            .into_iter()
+            .collect();
+    let leader = |vertices: Vec<Vec3>, arrow: bool, spline: bool| {
+        EntityKind::Leader(Leader { vertices, arrow, spline, style: style.clone(), overrides: overrides.clone() })
+    };
+    // The landing runs from the leader lines' common end toward the content.
+    let content = m.text.as_ref().map(|t| t.insert).or(m.block.as_ref().map(|b| b.insert));
+    let landing_end = content.filter(|_| m.dogleg > 0.0).map(|c| {
+        let dogleg = if c.x >= m.landing.x { m.dogleg } else { -m.dogleg };
+        m.landing + Vec3::new(dogleg, 0.0, 0.0)
+    });
+    for (i, arm) in m.leaders.iter().take(64).enumerate() {
         let mut vertices = arm.clone();
         vertices.push(m.landing);
-        let le = part(w, EntityKind::Leader(Leader { vertices, arrow: true, spline: m.spline, style: style.clone(), overrides: Default::default() }));
+        // One leader carries the landing they share. A spline would bend through it.
+        if let Some(end) = landing_end.filter(|_| i == 0 && !m.spline) {
+            vertices.push(end);
+        }
+        let le = part(w, leader(vertices, true, m.spline));
+        entity(w, d, &le, owner, paper, cx);
+    }
+    if let Some(end) = landing_end.filter(|_| m.spline && !m.leaders.is_empty()) {
+        let le = part(w, leader(vec![m.landing, end], false, false));
         entity(w, d, &le, owner, paper, cx);
     }
     if let Some(t) = &m.text {
