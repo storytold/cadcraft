@@ -81,13 +81,17 @@ pub struct DocState {
 #[derive(Debug, Default)]
 struct ViewportDoc(std::sync::Mutex<Option<ShownAt>>);
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct ShownAt {
     of: std::sync::Weak<Drawing>,
-    scale: u64,
-    /// `None`: nothing in model space depends on the scale.
+    /// The viewport's scale.
+    view: u64,
+    /// `None`: the viewport shows every object as the drawing itself does.
     shown: Option<Arc<Drawing>>,
 }
+
+/// An annotation scale that no object supports.
+const UNSUPPORTED: f64 = 1e-100;
 
 impl Clone for ViewportDoc {
     fn clone(&self) -> Self {
@@ -220,28 +224,43 @@ impl DocState {
         self.active_viewport().map(|(_, v)| v.view_height / v.height).filter(|f| f.is_finite() && *f > 0.0)
     }
     /// The drawing to pick and select in ([`crate::select`]): the drawing itself, or, inside an
-    /// MSPACE viewport at another scale than the current annotation scale, a copy whose current
-    /// annotation scale is the viewport's, so annotative objects are hit where the viewport draws
-    /// them. For hit testing only: the copy's scale list holds that one scale.
+    /// MSPACE viewport that draws annotative objects otherwise than the current annotation scale
+    /// does, a copy whose current annotation scale is the viewport's, so they are hit where the
+    /// viewport draws them. For hit testing only: the copy's scale list holds that one scale.
     pub fn pick_doc(&self) -> Arc<Drawing> {
-        let Some(scale) = self.anno_view().filter(|f| !cadcraft_doc::same_factor(*f, self.doc.current_anno_scale().factor())) else {
+        let current = self.doc.current_anno_scale().factor();
+        let Some(view) = self.anno_view().filter(|f| !cadcraft_doc::same_factor(*f, current)) else {
             return self.doc.clone();
         };
         let mut kept = self.viewport_doc.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let same = |k: &&ShownAt| k.scale == scale.to_bits() && std::ptr::eq(k.of.as_ptr(), Arc::as_ptr(&self.doc));
-        let shown = if let Some(k) = kept.as_ref().filter(same) {
-            k.shown.clone()
+        let same = kept.take().filter(|k| std::ptr::eq(k.of.as_ptr(), Arc::as_ptr(&self.doc)));
+        let now = if let Some(k) = same.as_ref().filter(|k| k.view == view.to_bits()) {
+            k.clone()
         } else {
-            let shown = self.doc.model.iter().any(|e| cadcraft_doc::is_annotative(e)).then(|| {
-                let mut d = (*self.doc).clone();
-                let view = cadcraft_doc::AnnoScale::new("Viewport", 1.0, scale);
-                d.header.set_str("CANNOSCALE", &view.name);
-                d.scales = vec![view];
-                Arc::new(d)
+            let supported = |f: f64| self.doc.model.iter().any(|e| cadcraft_doc::is_annotative(e) && e.common.supports_factor(f));
+            // Every scale no object supports shows the same (`anno_draw`), so they share one copy
+            // and its spatial index: zooming the viewport passes through a new one at every step.
+            let scale = if supported(view) {
+                Some(view)
+            } else if supported(current) {
+                Some(UNSUPPORTED)
+            } else {
+                None
+            };
+            let shown = scale.map(|scale| match same.and_then(|k| k.shown).filter(|d| d.current_anno_scale().factor() == scale) {
+                Some(shown) => shown,
+                None => {
+                    let mut d = (*self.doc).clone();
+                    let at = cadcraft_doc::AnnoScale::new("Viewport", 1.0, scale);
+                    d.header.set_str("CANNOSCALE", &at.name);
+                    d.scales = vec![at];
+                    Arc::new(d)
+                }
             });
-            *kept = Some(ShownAt { of: Arc::downgrade(&self.doc), scale: scale.to_bits(), shown: shown.clone() });
-            shown
+            ShownAt { of: Arc::downgrade(&self.doc), view: view.to_bits(), shown }
         };
+        let shown = now.shown.clone();
+        *kept = Some(now);
         shown.unwrap_or_else(|| self.doc.clone())
     }
     /// The layers frozen in the active MSPACE viewport (VPLAYER, "VP Freeze"): that viewport does

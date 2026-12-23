@@ -266,3 +266,31 @@ fn in_a_viewport_picks_and_selections_find_what_it_draws() {
     s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
     assert!(!selects(&mut s, at));
 }
+
+#[test]
+fn viewports_at_different_scales_each_pick_what_they_draw() {
+    // Going from one viewport to another edits nothing, so only the scale tells them apart.
+    let (mut s, h) = two_scales();
+    let on = bounds(s.doc().unwrap(), h).center();
+    setvar(&mut s, "CANNOSCALE", json!("1:1"));
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let mut viewport = |at: f64, scale: &str| {
+        let vp = s.execute("mview", &json!({ "p1": [at, 0], "p2": [at + 90.0, 90] })).unwrap();
+        let vh = vp["viewports"][0].as_str().unwrap().to_string();
+        s.execute("viewport.set", &json!({ "handle": vh, "scale": scale, "center": [0, 0] })).unwrap();
+        vh
+    };
+    let (at_50, at_20, at_30) = (viewport(0.0, "1:50"), viewport(100.0, "1:20"), viewport(200.0, "1:30"));
+    let mut picks = |vh: &str| {
+        s.execute("mspace", &json!({ "handle": vh })).unwrap();
+        let hit = s.execute("select", &json!({ "at": [on.x, on.y], "aperture": 0.01 })).unwrap()["selected"] == 1;
+        (hit, s.pick_doc().unwrap())
+    };
+    assert!(picks(&at_50).0);
+    let (hit, shown) = picks(&at_20);
+    assert!(!hit, "the size another viewport draws");
+    // The text supports neither 1:20 nor 1:30: both show the same, so zooming from one such scale
+    // to the next keeps the drawing and its spatial index.
+    assert!(std::sync::Arc::ptr_eq(&shown, &picks(&at_30).1));
+    assert!(picks(&at_50).0);
+}
