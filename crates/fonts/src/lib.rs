@@ -782,23 +782,19 @@ pub fn place_text(
 mod tests {
     use super::*;
 
-    /// Only the documented glyphs ink past their advance (the extents overhang
-    /// table in cadcraft-doc mirrors this list): a typo introducing ink past
-    /// another glyph's advance fails here.
+    /// No glyph inks past its advance (the text boxes of cadcraft-doc count on
+    /// it): a typo that draws past another character's place fails here.
     #[test]
-    fn only_the_documented_glyphs_ink_past_their_advance() {
+    fn no_glyph_inks_past_its_advance() {
         let inked_past: Vec<char> = (0x20u32..=0x2FFF)
             .filter_map(char::from_u32)
             .filter_map(|c| {
                 let (width, strokes) = stroke::glyph(c)?;
-                let max_x = strokes
-                    .split_whitespace()
-                    .flat_map(|tok| tok.chars().enumerate().filter(|(i, _)| i % 2 == 0).filter_map(|(_, x)| x.to_digit(10)))
-                    .max()?;
-                (max_x as f64 > width).then_some(c)
+                let max_x = stroke::strokes(strokes).iter().flatten().map(|p| p.0).fold(0.0, f64::max);
+                (max_x > width).then_some(c)
             })
             .collect();
-        assert_eq!(inked_past, ['\\']);
+        assert!(inked_past.is_empty(), "{inked_past:?}");
     }
 
     /// Relational invariants between glyph advances and outlines, so widening
@@ -931,13 +927,10 @@ mod tests {
             let (w, spec) = stroke::glyph(c).unwrap();
             for st in stroke::strokes(spec) {
                 for (x, y) in st {
-                    // Ink may run into the gap after the glyph's own width (the
-                    // backslash's tail does, in the Hershey table), but not past
-                    // the advance plus the gap.
-                    assert!(x >= 0.0 && x <= w + stroke::GAP, "{c:?} x={x} w={w}");
+                    assert!(x >= 0.0 && x <= w, "{c:?} x={x} w={w}");
                     // Hershey's tall symbols (parens, brackets, '#', '/') overshoot
-                    // the cap height by one grid unit.
-                    assert!((-2.0..=7.0).contains(&y), "{c:?} y={y}");
+                    // the cap height by 4 of its 21 units.
+                    assert!((-2.0..=25.0 * stroke::CAP / 21.0).contains(&y), "{c:?} y={y}");
                 }
             }
         }

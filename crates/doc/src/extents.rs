@@ -390,8 +390,8 @@ struct Drawn {
     /// Whether any of them is underlined, and whether any is overlined.
     underlined: bool,
     overlined: bool,
-    /// How far past its advance the last drawn character's ink runs, in stroke units
-    /// (0 for every glyph but '\\', which runs 0.2 past).
+    /// How far past its advance the box lets the last drawn character's ink run, in stroke
+    /// units (0 for every glyph but '\\', which has 0.2; none of the table's needs it).
     last_over: f64,
 }
 
@@ -407,8 +407,8 @@ fn drawn_text(value: &str) -> Drawn {
     let (mut under, mut over) = (false, false);
     let mut last_over = 0.0f64;
     let mut note = |ch: char| {
-        // Ink past the advance, per glyph; pinned against the stroke table by
-        // `only_the_documented_glyphs_ink_past_their_advance` in cadcraft-fonts.
+        // Room past the advance, per glyph; `no_glyph_inks_past_its_advance` in
+        // cadcraft-fonts checks that no other glyph needs any.
         last_over = match ch {
             '\\' => 0.2,
             _ => 0.0,
@@ -526,7 +526,7 @@ fn text_box(d: &Drawing, t: &crate::Text, drawn: Drawn) -> Bounds2 {
     let narrowest = height * wf * adv_lo / 6.0;
     let widest = height * wf * adv_hi / 6.0;
     // Justification places by the advance; the box must reach the ink, which can run past
-    // it (a backslash's stroke ends 0.2 past its advance), so the placement width and the
+    // it (a backslash has room for 0.2 past its advance), so the placement width and the
     // box's right edge are kept apart.
     let ink_hi = adv_hi + drawn.last_over;
     // past the span: the last glyph's ink over its advance, at the span's scale (the least
@@ -1990,13 +1990,12 @@ mod tests {
         assert!(close(w, 5.0) && close(h, 6.0) && close(c.x, 4.5) && close(c.y, 6.0), "{w} x {h} at {c:?}");
     }
 
-    /// A backslash (advance 2.8, ink to 3) places by its advance and reaches its ink:
+    /// A backslash (advance 2.8, with room for ink to 3) places by its advance:
     /// right-justified it overhangs past the alignment point, fitted to a span it runs
     /// past the span's end, and `%%092` is the same backslash the fonts draw.
     #[test]
     fn wide_glyph_boxes_cover_the_ink_past_the_advance() {
-        // In the Hershey Simplex stroke table only '\' inks past its advance
-        // (grid ink to 3 against an advance of 2.8); the box must cover it.
+        // The box leaves room for ink to 3 against an advance of 2.8.
         let mut right = text(HAlign::Right, VAlign::Baseline);
         right.value = "\\".into();
         let rb = text_box(&Drawing::default(), &right, drawn_text(&right.value));
