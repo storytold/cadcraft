@@ -225,14 +225,63 @@ struct Cull<'a> {
 #[derive(Default)]
 pub struct BlockBoxes(std::collections::HashMap<usize, BlockIndex>);
 
+impl BlockBoxes {
+    /// About how many bytes the boxes and their trees hold: a caller that keeps them counts them,
+    /// as they grow with each block first met.
+    pub fn bytes(&self) -> usize {
+        self.0.values().map(BlockIndex::bytes).sum()
+    }
+}
+
 /// [`BlockBoxes`] of one block definition: the box [`Cull`] tests of each of its objects by place
 /// (`None`: it may draw past any box known of it), those with a box in an R-tree, and the places
 /// of the others, which every build visits.
 struct BlockIndex {
     token: u64,
     boxes: Vec<Option<Bounds2>>,
-    tree: rstar::RTree<rstar::primitives::GeomWithData<rstar::primitives::Rectangle<[f64; 2]>, usize>>,
+    tree: rstar::RTree<PlacedBox>,
     unboxed: Vec<usize>,
+}
+
+/// A box in a [`BlockIndex`]'s tree with the place of its object.
+type PlacedBox = rstar::primitives::GeomWithData<rstar::primitives::Rectangle<[f64; 2]>, usize>;
+
+impl BlockIndex {
+    fn bytes(&self) -> usize {
+        use std::mem::{size_of, size_of_val};
+        // The tree has a node for each box and, six to a node, at most about a third as many above.
+        let nodes = self.tree.size() + self.tree.size() / 3 + 1;
+        size_of::<(usize, BlockIndex)>() + size_of_val(&*self.boxes) + size_of_val(&*self.unboxed) + nodes * size_of::<rstar::RTreeNode<PlacedBox>>()
+    }
+}
+
+/// `win` mapped back through `xf`: a box that holds every point `xf` maps into `win` as it is
+/// computed, rounding included. At coordinates of 1e15 a point's image is off by a tenth of a
+/// unit and more, so the exact inverse can miss a point that is drawn in `win`; the box is widened
+/// by a bound on that error and on the inverse's own. `None` when `xf` can't be undone, or only
+/// with an error of the size of the result (scales far apart or a near-singular shear).
+fn window_before(xf: &Mat3, win: &Bounds2) -> Option<Bounds2> {
+    let inv = xf.inverse()?;
+    // How far the determinant's terms cancel, and so how many digits the inverse has lost.
+    let terms = (xf.a * xf.d).abs() + (xf.b * xf.c).abs();
+    let lost = terms / xf.det().abs();
+    if !lost.is_finite() || lost > 1e6 {
+        return None;
+    }
+    let local = Bounds2::from_points(win.corners().map(|c| inv.apply(c)));
+    let largest = |b: &Bounds2| (b.min.x.abs().max(b.max.x.abs()), b.min.y.abs().max(b.max.y.abs()));
+    let ((wx, wy), (lx, ly)) = (largest(win), largest(&local));
+    // The size of what is added up to map a point of `local` forward, on each axis of `win`, then
+    // back: each sum is off by a few units in the last place of its largest term.
+    let ex = (xf.a * lx).abs() + (xf.c * ly).abs() + xf.e.abs() + wx;
+    let ey = (xf.b * lx).abs() + (xf.d * ly).abs() + xf.f.abs() + wy;
+    let off = 16.0 * f64::EPSILON * lost;
+    let pad = Vec2::new(
+        off * ((inv.a * ex).abs() + (inv.c * ey).abs() + inv.e.abs() + lx),
+        off * ((inv.b * ex).abs() + (inv.d * ey).abs() + inv.f.abs() + ly),
+    );
+    let wide = Bounds2::new(local.min - pad, local.max + pad);
+    (wide.min.is_finite() && wide.max.is_finite()).then_some(wide)
 }
 
 /// Whether linetype `lt` has text or shape elements, drawn outside the line they decorate.
@@ -364,41 +413,41 @@ impl<'a> Cull<'a> {
     /// mapped back into the block, found in its R-tree ([`BlockBoxes`], made on first use), and
     /// those with no box. An object drawn inside the window meets it there, so none is left out
     /// that draws there; [`Cull::reaches_in`] still tests each as before. `None` without kept
-    /// boxes or a window, or through a transform that can't be undone: then each is tested.
-    fn near_objects<'b>(&self, blk: &'b cadcraft_doc::Block, xf: &Mat3, depth: usize) -> Option<Vec<(usize, &'b std::sync::Arc<Entity>)>> {
+    /// boxes or a window, or through a transform that can't be undone: then each is tested. So too
+    /// when `visit`, asked before each object read to make the tree (the only time all of them
+    /// are), answers false: the build is cancelled or its budget spent, and no tree is kept.
+    fn near_objects<'b>(
+        &self,
+        blk: &'b cadcraft_doc::Block,
+        xf: &Mat3,
+        depth: usize,
+        mut visit: impl FnMut() -> bool,
+    ) -> Option<Vec<(usize, &'b std::sync::Arc<Entity>)>> {
         let kept = self.kept.as_ref()?;
         let win = self.win?;
-        let inv = xf.inverse()?;
-        let corners = win.corners().map(|c| inv.apply(c));
-        if corners.iter().any(|c| !c.is_finite()) {
-            return None;
-        }
-        let local = Bounds2::from_points(corners);
-        let ents: Vec<&std::sync::Arc<Entity>> = blk.entities.iter().collect();
+        let local = window_before(xf, &win)?;
         let key = std::ptr::from_ref(blk) as usize;
         let token = blk.entities.content_token();
         let mut kept = kept.borrow_mut();
         if kept.0.get(&key).is_none_or(|ix| ix.token != token) {
-            let boxes: Vec<Option<Bounds2>> = ents
-                .iter()
-                .map(|e| {
+            let mut boxes: Vec<Option<Bounds2>> = Vec::with_capacity(blk.entities.len());
+            for e in blk.entities.iter() {
+                if !visit() {
+                    return None;
+                }
+                boxes.push(
                     self.cull_box(e, depth)
                         .or_else(|| Self::drawn_text_box(self.d, e))
-                        .filter(|b| !b.is_empty() && b.min.is_finite() && b.max.is_finite())
-                })
-                .collect();
+                        .filter(|b| !b.is_empty() && b.min.is_finite() && b.max.is_finite()),
+                );
+            }
             let unboxed = boxes.iter().enumerate().filter(|(_, b)| b.is_none()).map(|(i, _)| i).collect();
             let tree = rstar::RTree::bulk_load(
                 boxes
                     .iter()
                     .enumerate()
                     .filter_map(|(i, b)| {
-                        b.map(|b| {
-                            rstar::primitives::GeomWithData::new(
-                                rstar::primitives::Rectangle::from_corners([b.min.x, b.min.y], [b.max.x, b.max.y]),
-                                i,
-                            )
-                        })
+                        b.map(|b| PlacedBox::new(rstar::primitives::Rectangle::from_corners([b.min.x, b.min.y], [b.max.x, b.max.y]), i))
                     })
                     .collect(),
             );
@@ -408,7 +457,18 @@ impl<'a> Cull<'a> {
         let found = ix.tree.locate_in_envelope_intersecting(rstar::AABB::from_corners([local.min.x, local.min.y], [local.max.x, local.max.y]));
         let mut places: Vec<usize> = found.map(|g| g.data).chain(ix.unboxed.iter().copied()).collect();
         places.sort_unstable();
-        Some(places.into_iter().filter_map(|i| ents.get(i).map(|e| (i, *e))).collect())
+        // The objects at those places, reading only the chunks they are in.
+        let mut objects = Vec::with_capacity(places.len());
+        let mut chunks = blk.entities.chunk_slices();
+        let (mut start, mut chunk): (usize, &[std::sync::Arc<Entity>]) = (0, &[]);
+        for at in places {
+            while at - start >= chunk.len() {
+                start += chunk.len();
+                chunk = chunks.next()?.1;
+            }
+            objects.extend(chunk.get(at - start).map(|e| (at, e)));
+        }
+        Some(objects)
     }
 
     /// Whether box `eb` (`None`: not known, so it may reach anywhere) mapped through `xf` reaches
