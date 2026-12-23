@@ -123,6 +123,10 @@ pub struct CanvasState {
     /// [`cadcraft_fonts::shx::generation`]): a new font folder redraws the text.
     font_generation: u64,
     key: ListKey,
+    /// The active viewport's view and whether its contents are drawn apart, as the current
+    /// frame wants them in the layout list. [`CanvasState::geometry_pending`] compares the
+    /// installed list's against this, independently of a retained background job.
+    wanted_vp_view: (u64, bool),
     /// Cache of the current layout's embedded viewport view hash: the layout entity store's
     /// content token it was computed from, the viewport left out of the layout list when drawn
     /// apart (if any), and the hash. The token changes on every edit to the layout, including
@@ -295,7 +299,7 @@ impl CanvasState {
     /// interval before its rebuild is queued). Screenshot capture waits for geometry to settle
     /// instead of issuing a stale frame after its rebuild allowance.
     pub(crate) fn geometry_pending(&self) -> bool {
-        self.job.as_ref().is_some_and(|j| j.key.6 != self.key.6 || j.key.7 != self.key.7) || self.vp.geometry_pending()
+        (self.key.6, self.key.7) != self.wanted_vp_view || self.vp.geometry_pending()
     }
 
     /// Snapshot of the cached GPU mesh keys and vertex origins across the drawing, active

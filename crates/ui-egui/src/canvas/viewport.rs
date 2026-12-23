@@ -84,6 +84,18 @@ fn job_serves(job_key: JobKey, key: ContentKey, twist: f64, vp: &cadcraft_doc::V
     })
 }
 
+/// Whether the installed list is already for `key` and `twist`, at the viewport's current scale,
+/// and covers its view: a background build would replace it with the same geometry.
+fn installed_serves(c: &VpContent, vp: &cadcraft_doc::Viewport, rect: Bounds2, key: ContentKey, twist: f64) -> bool {
+    if c.key != Some(key) || c.twist != twist {
+        return false;
+    }
+    vp_motion(vp, c.view).is_some_and(|(k, b)| {
+        let visible = Bounds2::new((rect.min - b) / k, (rect.max - b) / k);
+        (k - 1.0).abs() <= VP_ZOOM_EPS && c.area.contains_box(&visible)
+    })
+}
+
 /// Model space seen through the active MSPACE viewport, drawn apart from the layout's list. It is
 /// built for an area around the viewport at one view and drawn clipped to the viewport, moved
 /// and scaled to the current view, so panning and zooming inside the viewport redraw without
@@ -185,26 +197,31 @@ impl VpContent {
     }
 
     /// Poll a background viewport build: install a finished build for the same content and twist
-    /// with its own view and area, keep waiting while it still covers the current view, or discard
-    /// it once the drawing content or twist changed, or its area no longer covers the viewport. A
-    /// worker that died is reported and the list key dropped so the caller rebuilds it
+    /// whose area still covers the current view, keep waiting while such a build runs and the
+    /// installed list still needs replacing, or discard it once the drawing content or twist
+    /// changed, its area no longer covers the viewport, or the installed list already serves the
+    /// view. A worker that died is reported and the list key dropped so the caller rebuilds it
     /// synchronously.
     fn poll_build(&mut self, vp: &cadcraft_doc::Viewport, rect: Bounds2, key: ContentKey, twist: f64) -> Polled {
         let Some(job) = &self.job else { return Polled { pending: false, build_ms: None } };
         let job_key = job.key;
         match job.poll() {
-            rebuild::Poll::Pending if job_serves(job_key, key, twist, vp, rect) => Polled { pending: true, build_ms: None },
-            rebuild::Poll::Pending => {
+            rebuild::Poll::Pending if !job_serves(job_key, key, twist, vp, rect) || installed_serves(self, vp, rect, key, twist) => {
                 self.job = None;
                 self.geometry_stale = false;
                 Polled { pending: false, build_ms: None }
             }
+            rebuild::Poll::Pending => Polled { pending: true, build_ms: None },
             rebuild::Poll::Done(built) => {
                 let built = *built;
+                // A finished build for a view the user has left must not replace a list that still
+                // covers it: the build was clipped to its own area, which motion reprojection
+                // cannot fill back in.
+                let serves = job_serves(job_key, key, twist, vp, rect);
                 self.job = None;
                 self.geometry_stale = false;
-                let build_ms = (same_content_except_band(job_key.content, key) && job_key.built_twist() == twist)
-                    .then(|| self.install_build(job_key.content, job_key.built_view(), job_key.built_twist(), job_key.built_area(), built));
+                let build_ms =
+                    serves.then(|| self.install_build(job_key.content, job_key.built_view(), job_key.built_twist(), job_key.built_area(), built));
                 Polled { pending: false, build_ms }
             }
             rebuild::Poll::Lost => {
@@ -704,6 +721,40 @@ mod tests {
         assert!(!c.poll_build(&far, rect, key, 0.0).pending);
         assert!(!c.building(), "a pending build outside its area is cancelled");
         assert!(cancel.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_pending_build_is_cancelled_once_the_installed_list_serves_the_view() {
+        let key: ContentKey = (1, 2, Handle(3), 0, false, false, 7);
+        let view = (Vec2::new(10.0, 0.0), 40.0);
+        let area = Bounds2::new(Vec2::new(-3.0, -3.0), Vec2::new(13.0, 11.0));
+        let (job, _tx, cancel) = rebuild::Job::pending(job_key(key, view, 0.0, area), None);
+        let mut c = VpContent { key: Some(key), view, area, job: Some(job), ..Default::default() };
+        let rect = Bounds2::new(Vec2::new(1.0, 1.0), Vec2::new(9.0, 7.0));
+        let polled = c.poll_build(&viewport(Vec2::new(10.0, 0.0), 40.0), rect, key, 0.0);
+        assert!(!polled.pending);
+        assert!(!c.building(), "the installed list already serves the view");
+        assert!(cancel.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_finished_build_outside_the_current_view_is_discarded() {
+        let key: ContentKey = (1, 2, Handle(3), 0, false, false, 7);
+        let installed_view = (Vec2::new(10.0, 0.0), 40.0);
+        let installed_area = Bounds2::new(Vec2::new(-3.0, -3.0), Vec2::new(13.0, 11.0));
+        let far_view = (Vec2::new(-100.0, 0.0), 40.0);
+        let far_area = Bounds2::new(Vec2::new(-113.0, -3.0), Vec2::new(-87.0, 11.0));
+        let (job, tx, _) = rebuild::Job::pending(job_key(key, far_view, 0.0, far_area), None);
+        let mut c = VpContent { key: Some(key), view: installed_view, area: installed_area, job: Some(job), ..Default::default() };
+        tx.send(rebuild::Built { list: DisplayList::default(), build_ms: 12.0, mesh: None }).unwrap();
+        let rect = Bounds2::new(Vec2::new(1.0, 1.0), Vec2::new(9.0, 7.0));
+        let polled = c.poll_build(&viewport(Vec2::new(10.0, 0.0), 40.0), rect, key, 0.0);
+        assert_eq!(polled.build_ms, None, "the late result for another view is not installed");
+        assert!(!c.building());
+        assert_eq!(c.key, Some(key));
+        assert_eq!(c.view, installed_view);
+        assert_eq!(c.area, installed_area);
+        assert_eq!(c.builds, 0);
     }
 
     #[test]

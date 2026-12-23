@@ -770,6 +770,18 @@ fn returning_to_the_installed_clipped_viewport_view_cancels_the_obsolete_layout_
     assert!(!app.canvas.geometry_pending());
 }
 
+/// A retained layout job must not hide that the installed list embeds an older viewport view:
+/// capture would issue a screenshot of the previous view while the job is still running.
+#[test]
+fn geometry_pending_follows_the_current_viewport_view_not_a_retained_job() {
+    let installed: ListKey = (1, 2, 0, 0, false, false, 7, true);
+    let (job, _tx, _cancel) = super::rebuild::Job::pending(installed, None);
+    let mut c = CanvasState { key: installed, wanted_vp_view: (8, true), job: Some(job), ..Default::default() };
+    assert!(c.geometry_pending(), "the layout's embedded viewport view moved");
+    c.wanted_vp_view = (7, true);
+    assert!(!c.geometry_pending(), "the installed list is current again");
+}
+
 /// #1118: at TRIM's Crossing stage the prompt does not change with Shift, so holding Shift flips
 /// the cached highlight to the opposite edit and back only through the `session.shift_down` cache bit.
 /// The cursor stays fixed; only `shift_down` changes across the frames below.

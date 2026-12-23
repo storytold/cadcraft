@@ -145,6 +145,9 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
     };
     let (lwdisplay, transparency_display) = (app.session.settings.lwdisplay, app.session.settings.transparency_display);
     let key: ListKey = (st.uid, st.revision, band(px), lod_band, lwdisplay, transparency_display, vp_view, split.is_some());
+    // What the frame wants embedded, whether or not a covering job keeps the old list: capture
+    // must see the installed list is behind even while that job makes progress in the background.
+    app.canvas.wanted_vp_view = (key.6, key.7);
     // A background build that finished: use it unless the drawing has changed since it started
     // (or the list was dropped to force a rebuild). A view-only change (including a clipped
     // viewport's baked view without a stencil buffer) is one frame behind, not stale drawing
