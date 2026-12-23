@@ -299,6 +299,7 @@ fn an_older_version_keeps_the_landing_and_the_arrow_size() {
                 assert!(l.arrow && near(l.vertices[0], arm[0]) && near(l.vertices[arm.len()], m.landing));
                 let style = DimStyle::default().with_overrides(&l.overrides);
                 assert!((style.arrow_size * style.scale - m.arrow_size).abs() < 1e-9, "{:?}", l.overrides);
+                assert_eq!(l.overrides.get("leaderArrowBlock").and_then(|v| v.as_str()), Some(""), "closed filled: {:?}", l.overrides);
             }
         }
     }
@@ -313,6 +314,9 @@ fn an_older_version_keeps_a_spline_leaders_landing_straight() {
         let (curves, straight): (Vec<_>, Vec<_>) = leaders.iter().partition(|l| l.spline);
         assert_eq!((curves.len(), straight.len()), (m.leaders.len(), 1));
         assert!(curves.iter().all(|l| (*l.vertices.last().unwrap() - m.landing).len() < 1e-6));
+        for l in &leaders {
+            assert_eq!(l.overrides.get("leaderArrowBlock").and_then(|v| v.as_str()), Some(""), "closed filled: {:?}", l.overrides);
+        }
         let [from, to] = straight[0].vertices[..] else { panic!("the landing is one line: {:?}", straight[0].vertices) };
         assert!(!straight[0].arrow);
         assert!((from - m.landing).len() < 1e-6 && (to - Vec3::new(5.75, 4.0, 0.0)).len() < 1e-6, "from the landing to the text: {from:?}, {to:?}");
