@@ -114,6 +114,56 @@ fn lines_on_the_source_line_make_it_one_line_with_its_handle() {
     }
 }
 
+/// A line between two points in space.
+fn line3(s: &mut Session, a: [f64; 3], b: [f64; 3]) -> Handle {
+    let h = line(s, [a[0], a[1]], [b[0], b[1]]);
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            if let EntityKind::Line(l) = &mut e.kind {
+                (l.a.z, l.b.z) = (a[2], b[2]);
+            }
+        })
+        .unwrap();
+    h
+}
+
+#[test]
+fn sloped_lines_on_the_source_line_make_one_sloped_line() {
+    // The source climbs 4 over 3 in plan. The first case is #4483's, whose result is AutoCAD
+    // 2025's; the others go over the same line: turned round, past a gap, and behind the start.
+    let src = ([0.0, 0.0, 0.0], [3.0, 0.0, 4.0]);
+    for (other, want) in [
+        (([3.0, 0.0, 4.0], [6.0, 0.0, 8.0]), ([0.0, 0.0, 0.0], [6.0, 0.0, 8.0])),
+        (([6.0, 0.0, 8.0], [3.0, 0.0, 4.0]), ([0.0, 0.0, 0.0], [6.0, 0.0, 8.0])),
+        (([6.0, 0.0, 8.0], [9.0, 0.0, 12.0]), ([0.0, 0.0, 0.0], [9.0, 0.0, 12.0])),
+        (([-3.0, 0.0, -4.0], [0.0, 0.0, 0.0]), ([-3.0, 0.0, -4.0], [3.0, 0.0, 4.0])),
+    ] {
+        let mut s = Session::new();
+        let a = line3(&mut s, src.0, src.1);
+        let b = line3(&mut s, other.0, other.1);
+        assert_eq!(join(&mut s, &[a, b]), a, "{other:?}");
+        let objs = objects(&s);
+        let [(_, EntityKind::Line(l))] = &objs[..] else { panic!("{other:?}: not one line: {objs:?}") };
+        let got = [l.a.x, l.a.y, l.a.z, l.b.x, l.b.y, l.b.z];
+        assert!(got.iter().zip(want.0.iter().chain(&want.1)).all(|(g, w)| near(*g, *w)), "{other:?}: {got:?}, not {want:?}");
+    }
+    // In line with the source only in plan: one at another slope, one beside it in height, and a
+    // level source with a line that climbs.
+    for (src, other) in [
+        (src, ([6.0, 0.0, 8.0], [9.0, 0.0, 8.0])),
+        (src, ([6.0, 0.0, 9.0], [9.0, 0.0, 13.0])),
+        (([0.0, 0.0, 0.0], [3.0, 0.0, 0.0]), ([6.0, 0.0, 0.0], [9.0, 0.0, 4.0])),
+    ] {
+        let mut s = Session::new();
+        let a = line3(&mut s, src.0, src.1);
+        let b = line3(&mut s, other.0, other.1);
+        let before = objects(&s);
+        assert!(s.execute("join", &json!({ "handles": [a.hex(), b.hex()] })).is_err(), "{other:?}");
+        assert_eq!(objects(&s), before, "{other:?}");
+    }
+}
+
 #[test]
 fn arcs_on_the_source_circle_join_counterclockwise_from_its_start() {
     // (source, others, AutoCAD's end angle) in degrees, radius 5 round (0, 0): a gap, others
@@ -564,6 +614,13 @@ fn lines_and_arcs_less_than_a_millionth_off_join_and_further_off_do_not() {
     join(&mut s, &[a, b]);
     let objs = objects(&s);
     assert!(objs.len() == 1 && matches!(&objs[0].1, EntityKind::Line(l) if l.b.x == 20.0 && l.b.z == 0.0), "{objs:?}");
+    // So does one less than a millionth off both in plan and in height, though further off in space.
+    let mut s = Session::new();
+    let a = line(&mut s, [0.0, 0.0], [10.0, 0.0]);
+    let b = line(&mut s, [12.0, 8e-7], [20.0, 8e-7]);
+    raise(&mut s, b, 8e-7);
+    assert_eq!(join(&mut s, &[a, b]), a);
+    assert!(matches!(&objects(&s)[..], [(_, EntityKind::Line(l))] if l.b.x == 20.0 && l.b.z == 0.0), "{:?}", objects(&s));
     // A line in line with the source but at another height is not on its line.
     let mut s = Session::new();
     let a = line(&mut s, [0.0, 0.0], [10.0, 0.0]);
