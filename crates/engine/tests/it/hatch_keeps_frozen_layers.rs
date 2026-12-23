@@ -1,0 +1,136 @@
+//! A hatch made in a viewport that hides a part of a block keeps being traced without that part,
+//! wherever its block is edited from (#4636).
+
+use cadcraft_engine::Session;
+use cadcraft_engine::doc::{EntityKind, Handle, Hatch};
+use cadcraft_engine::geom::Bounds2;
+use serde_json::{Value, json};
+
+/// A block with a 20 x 20 square on layer 0 and a 10 x 10 one inside it on "Hidden", which the
+/// active viewport freezes; and the hatch made there, which fills the outer square.
+struct Drawn {
+    s: Session,
+    freezes: Value,
+    shows: Value,
+    block: Handle,
+    hatch: Handle,
+}
+
+fn handle(v: &Value) -> Handle {
+    Handle::parse_hex(v.as_str().unwrap()).unwrap()
+}
+
+fn drawn() -> Drawn {
+    let mut s = Session::new();
+    let mut square = |a: f64, b: f64| s.execute("rectang", &json!({ "p1": [a, a], "p2": [b, b] })).unwrap()["handle"].clone();
+    let (outer, inner) = (square(0.0, 20.0), square(5.0, 15.0));
+    s.execute("layer.new", &json!({ "name": "Hidden" })).unwrap();
+    s.execute("properties.set", &json!({ "handles": [inner], "layer": "Hidden" })).unwrap();
+    s.execute("block", &json!({ "name": "PART", "base": [0, 0], "handles": [outer, inner] })).unwrap();
+    let block = s.doc().unwrap().model.iter().next().unwrap().handle;
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let r = s.execute("mview", &json!({ "count": 2, "p1": [20, 20], "p2": [220, 120] })).unwrap();
+    let (freezes, shows) = (r["viewports"][0].clone(), r["viewports"][1].clone());
+    s.execute("vplayer", &json!({ "handles": [freezes], "freeze": ["Hidden"] })).unwrap();
+    s.execute("mspace", &json!({ "handle": freezes })).unwrap();
+    let hatch = handle(&s.execute("hatch", &json!({ "points": [[10, 10]], "pattern": "ANSI31" })).unwrap()["handle"]);
+    let d = Drawn { s, freezes, shows, block, hatch };
+    assert_eq!(d.fill(), (0.0, 20.0));
+    d
+}
+
+impl Drawn {
+    fn enter(&mut self, viewport: &Value) {
+        self.s.execute("mspace", &json!({ "handle": viewport })).unwrap();
+    }
+
+    fn run(&mut self, id: &str, p: Value) {
+        self.s.execute(id, &p).unwrap();
+    }
+
+    fn hatches(&self) -> Vec<(Handle, Hatch)> {
+        let hatch = |k: &EntityKind| if let EntityKind::Hatch(h) = k { Some(h.clone()) } else { None };
+        self.s.doc().unwrap().model.iter().filter_map(|e| Some((e.handle, hatch(&e.kind)?))).collect()
+    }
+
+    /// The left edge and the width of what the hatch fills; it is still associative.
+    fn fill(&self) -> (f64, f64) {
+        self.fill_of(self.hatch)
+    }
+
+    fn fill_of(&self, h: Handle) -> (f64, f64) {
+        let (_, h) = self.hatches().into_iter().find(|(x, _)| *x == h).unwrap();
+        assert!(h.associative && h.loops.iter().all(|l| !l.sources.is_empty()), "linked to the block");
+        let b = Bounds2::from_points(h.loops.iter().flat_map(|l| l.vertices.iter().map(|v| v.p)));
+        (b.min.x.round(), b.width().round())
+    }
+
+    fn move_block(&mut self, by: f64) {
+        let block = self.block.hex();
+        self.run("move", json!({ "handles": [block], "from": [0, 0], "to": [by, 0] }));
+    }
+}
+
+#[test]
+fn moving_the_block_and_undoing_it_keep_the_fill() {
+    let mut d = drawn();
+    d.move_block(100.0);
+    assert_eq!(d.fill(), (100.0, 20.0));
+    d.run("undo", json!({}));
+    assert_eq!(d.fill(), (0.0, 20.0));
+    // From a viewport that draws the whole block, too.
+    let shows = d.shows.clone();
+    d.enter(&shows);
+    d.move_block(50.0);
+    assert_eq!(d.fill(), (50.0, 20.0));
+    d.run("undo", json!({}));
+    assert_eq!(d.fill(), (0.0, 20.0));
+}
+
+#[test]
+fn scaled_and_plain_copies_keep_the_fill_from_any_viewport() {
+    for (x, y) in [(2, 3), (2, 2)] {
+        for whole in [false, true] {
+            let mut d = drawn();
+            let v = if whole { d.shows.clone() } else { d.freezes.clone() };
+            d.enter(&v);
+            let both = json!([d.block.hex(), d.hatch.hex()]);
+            d.run("scale", json!({ "handles": both, "base": [-100, 0], "x": x, "y": y, "copy": true }));
+            let copy = d.hatches().iter().map(|(h, _)| *h).find(|h| *h != d.hatch).unwrap();
+            assert_eq!(d.fill_of(copy), (100.0, 40.0), "{x} by {y}, whole block shown: {whole}");
+            assert_eq!(d.fill(), (0.0, 20.0));
+        }
+    }
+}
+
+#[test]
+fn the_fill_follows_a_rename_of_the_frozen_layer_and_a_reload() {
+    let mut d = drawn();
+    d.run("layer.set", json!({ "name": "Hidden", "newName": "Inside" }));
+    d.move_block(100.0);
+    assert_eq!(d.fill(), (100.0, 20.0), "the layer was renamed");
+    cadcraft_io::dwg_worker::allow_in_process();
+    let saved = d.s.doc().unwrap().clone();
+    // DWG is not in every build.
+    let dwg = !cfg!(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")));
+    for name in ["a.dxf", "a.dwg"].into_iter().take(if dwg { 2 } else { 1 }) {
+        let bytes = cadcraft_io::write(&saved, name).unwrap();
+        d.s.open_drawing(cadcraft_io::read(&bytes, name).unwrap(), name, None);
+        d.run("layout.set", json!({ "name": "Model" }));
+        d.move_block(-60.0);
+        assert_eq!(d.fill(), (40.0, 20.0), "{name}: read back, and moved on the Model tab");
+    }
+}
+
+/// A hatch made where the whole block is drawn still follows the whole block.
+#[test]
+fn a_hatch_of_the_whole_block_follows_the_whole_block() {
+    let mut d = drawn();
+    let shows = d.shows.clone();
+    d.enter(&shows);
+    let whole = handle(&d.s.execute("hatch", &json!({ "points": [[10, 10]], "pattern": "ANSI31" })).unwrap()["handle"]);
+    let freezes = d.freezes.clone();
+    d.enter(&freezes);
+    d.move_block(100.0);
+    assert_eq!((d.fill_of(whole), d.fill()), ((105.0, 10.0), (100.0, 20.0)));
+}

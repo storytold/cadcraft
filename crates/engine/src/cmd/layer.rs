@@ -283,7 +283,9 @@ fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         merge::rename_in_viewports(d, &old, &nn);
-        rename_in_states(d, &std::collections::HashMap::from([(old.to_ascii_lowercase(), nn.clone())]));
+        let renames = std::collections::HashMap::from([(old.to_ascii_lowercase(), nn.clone())]);
+        rename_in_states(d, &renames);
+        super::hatch::rename_traced_layers(d, &renames);
         d.rename_proxy_layer(&old, &nn);
         if cur.eq_ignore_ascii_case(&old) {
             d.header.set_str("CLAYER", &nn);
