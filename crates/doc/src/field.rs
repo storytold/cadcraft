@@ -26,6 +26,102 @@ enum Owner {
     Record(ForeignKey),
 }
 
+/// What names a handle: see [`Links`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Linker {
+    /// A group 330 to 369 of a kept object (a field list's entries aside: they only index).
+    Object(Handle),
+    /// The extension dictionary link of an entity or a record.
+    Dictionary,
+    /// A reactor or property group of an entity or a record, or a named object dictionary entry.
+    Other,
+}
+
+/// What links each handle: built once for all the fields dropped together, and updated as
+/// links are taken out.
+struct Links(HashMap<Handle, HashMap<Linker, usize>>);
+
+impl Links {
+    fn new(f: &Foreign) -> Self {
+        let mut links = Links(HashMap::new());
+        for o in &f.objects {
+            for (_, to) in links_of(o) {
+                links.add(to, Linker::Object(o.handle));
+            }
+        }
+        for x in f.entities.values().chain(f.records.values()) {
+            if let Some(h) = x.xdict {
+                links.add(h, Linker::Dictionary);
+            }
+            let groups = x.props.iter().chain(&x.tail).filter(|t| matches!(t.code, 330..=369));
+            for h in x.reactors.iter().copied().chain(groups.filter_map(|t| Handle::parse_hex(t.value.trim()))) {
+                links.add(h, Linker::Other);
+            }
+        }
+        for (_, h) in &f.dictionary {
+            links.add(*h, Linker::Other);
+        }
+        links
+    }
+
+    fn add(&mut self, to: Handle, by: Linker) {
+        if to.0 != 0 {
+            *self.0.entry(to).or_default().entry(by).or_insert(0) += 1;
+        }
+    }
+
+    fn remove(&mut self, to: Handle, by: Linker) {
+        let Some(by_whom) = self.0.get_mut(&to) else { return };
+        if let Some(n) = by_whom.get_mut(&by) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                by_whom.remove(&by);
+            }
+        }
+    }
+
+    fn count(&self, to: Handle, by: Linker) -> usize {
+        self.0.get(&to).and_then(|m| m.get(&by)).copied().unwrap_or(0)
+    }
+
+    /// Whether anything outside `set` links one of its objects, the two links that are being
+    /// taken out aside: one from the owner to `xdict`, and one from `xdict` to `fields`. It
+    /// stops at the first, so a handle with very many links costs no more than the set.
+    fn linked_outside(&self, set: &HashSet<Handle>, xdict: Handle, fields: Handle) -> bool {
+        set.iter().any(|&to| {
+            self.0.get(&to).is_some_and(|m| {
+                m.iter().any(|(by, &n)| match *by {
+                    Linker::Object(o) => !set.contains(&o) && !(o == xdict && to == fields && n == 1),
+                    Linker::Dictionary => !(to == xdict && n == 1),
+                    Linker::Other => true,
+                })
+            })
+        })
+    }
+}
+
+/// The places of a field list's entries: the groups 330 after its count (group 90), and the
+/// count's place.
+fn field_list_entries(o: &ForeignObject) -> Option<(usize, std::ops::Range<usize>)> {
+    if !o.kind.to_ascii_uppercase().contains("FIELDLIST") {
+        return None;
+    }
+    let count = o.tags.iter().position(|t| t.code == 90)?;
+    let end = o.tags.iter().skip(count + 1).position(|t| t.code != 330).map_or(o.tags.len(), |k| count + 1 + k);
+    Some((count, count + 1..end))
+}
+
+/// The handles an object links by its groups 330 to 369, a field list's entries aside.
+fn links_of(o: &ForeignObject) -> impl Iterator<Item = (usize, Handle)> {
+    let entries = field_list_entries(o).map_or(0..0, |(_, r)| r);
+    o.tags
+        .iter()
+        .take_while(|t| t.code < 1000)
+        .enumerate()
+        .filter(move |(i, t)| matches!(t.code, 330..=369) && !entries.contains(i))
+        .filter_map(|(i, t)| Some((i, Handle::parse_hex(t.value.trim())?)))
+}
+
 /// The key of the kept record of an attribute ([`Foreign::attrib_field`]).
 pub fn attrib_key(insert: Handle, tag: &str, nth: usize) -> ForeignKey {
     ("ATTRIB".to_string(), format!("{}/{}/{nth}", insert.hex(), tag.trim().to_ascii_uppercase()))
@@ -65,28 +161,53 @@ impl Foreign {
     /// when nothing else is left in it. Used when the text was edited, as a field does in the
     /// reference app.
     ///
-    /// When anything else links the same extension dictionary, only this text is unlinked from
-    /// it: the dictionary and its field stay, unchanged, for the other.
+    /// When another entity or record links the same extension dictionary, only this text is
+    /// unlinked from it: the dictionary and its field stay, unchanged, for the other.
     ///
-    /// The text is always detached: its `ACAD_FIELD` entry (the key and its handle; any other
-    /// group a file puts between them belongs to the dictionary and stays) goes, and the
-    /// extension dictionary with it when nothing else is left in it. Removing the field objects
-    /// is best effort: they go (with their field list entries) only when [`Self::field_objects_under`] finds the whole
-    /// owned tree within bounds ([`MAX_GONE`] objects, [`MAX_GONE`] * 4 links looked at; a child
-    /// whose owner group names another object is not owned, a hard link to a child that names no
-    /// owner counts as owning it). Otherwise they stay in the drawing, unreferenced and
-    /// harmless, and none is removed in part.
-    ///
-    /// An object of that tree which something outside it also links (another dictionary that
-    /// names the same field dictionary, say) stays with everything under it, and a dictionary
-    /// that links it takes over its ownership from this text's.
+    /// The field objects (and an emptied dictionary) go only when [`Self::field_objects_under`]
+    /// finds the whole owned tree within bounds ([`MAX_GONE`] objects, [`MAX_GONE`] * 4 links
+    /// looked at; a child whose owner group names another object is not owned, a hard link to a
+    /// child that names no owner counts as owning it) and nothing outside what goes links any
+    /// of it (groups 330 to 369 of an object, a link of an entity or record, a named object
+    /// dictionary entry; the drawing's field list only indexes). Otherwise no object goes and
+    /// no owner or link changes: the text's dictionary only loses the `ACAD_FIELD` key and its
+    /// handle (any other group a file puts between them belongs to the dictionary and stays).
     pub fn drop_text_field(&mut self, entity: Handle) {
-        self.drop_field(&Owner::Entity(entity));
+        self.drop_fields(&[entity], &[]);
     }
 
     /// [`Self::drop_text_field`] for the attribute [`Self::attrib_field`] names.
     pub fn drop_attrib_field(&mut self, insert: Handle, tag: &str, nth: usize) {
-        self.drop_field(&Owner::Record(attrib_key(insert, tag, nth)));
+        self.drop_fields(&[], &[(insert, tag.to_string(), nth)]);
+    }
+
+    /// [`Self::drop_text_field`] for each of `texts` and [`Self::drop_attrib_field`] for each of
+    /// `attribs` (reference, tag, place), looking over the objects once for all of them.
+    pub fn drop_fields(&mut self, texts: &[Handle], attribs: &[(Handle, String, usize)]) {
+        let mut links = Links::new(self);
+        let mut gone = HashSet::new();
+        for &h in texts {
+            self.drop_field(&Owner::Entity(h), &mut links, &mut gone);
+        }
+        for (insert, tag, nth) in attribs {
+            self.drop_field(&Owner::Record(attrib_key(*insert, tag, *nth)), &mut links, &mut gone);
+        }
+        if gone.is_empty() {
+            return;
+        }
+        self.objects.retain(|o| !gone.contains(&o.handle));
+        // The field list of the drawing names fields too: drop the entries that are gone and
+        // fix its count.
+        for o in &mut self.objects {
+            let Some((count, entries)) = field_list_entries(o) else { continue };
+            let listed: Vec<RawTag> = o.tags.get(entries.clone()).unwrap_or_default().to_vec();
+            let kept: Vec<RawTag> = listed.into_iter().filter(|t| !Handle::parse_hex(t.value.trim()).is_some_and(|h| gone.contains(&h))).collect();
+            let n = kept.len().to_string();
+            o.tags.splice(entries, kept);
+            if let Some(c) = o.tags.get_mut(count) {
+                c.value = n;
+            }
+        }
     }
 
     fn extra(&self, owner: &Owner) -> Option<&ForeignExtra> {
@@ -118,7 +239,9 @@ impl Foreign {
         }
     }
 
-    fn drop_field(&mut self, owner: &Owner) {
+    /// One drop of [`Self::drop_fields`]: the objects to remove are added to `gone` (they are
+    /// taken out of `objects` once, afterwards), and `links` follows what is unlinked.
+    fn drop_field(&mut self, owner: &Owner, links: &mut Links, gone: &mut HashSet<Handle>) {
         let Some(xdict) = self.extra(owner).and_then(|e| e.xdict) else { return };
         let Some(at) = self.object_index.position(&self.objects, xdict) else { return };
         let Some((at_key, at_handle, fields)) = self.objects.get(at).and_then(|o| acad_entry(&o.tags, "ACAD_FIELD")) else { return };
@@ -129,86 +252,41 @@ impl Foreign {
         if self.field_dictionary_text(fields).is_none() {
             return;
         }
-        let links = self.entities.values().chain(self.records.values()).filter(|x| x.xdict == Some(xdict)).take(2).count();
-        if links > 1 {
+        if links.count(xdict, Linker::Dictionary) > 1 {
             self.unlink_dictionary(owner);
+            links.remove(xdict, Linker::Dictionary);
             return;
         }
-        let mut gone = self.field_objects_under(fields, xdict, hard(root_code)).unwrap_or_default();
-        let mut empty = false;
+        let mut removed = self.field_objects_under(fields, xdict, hard(root_code)).unwrap_or_default();
+        // The entry is the dictionary's only one: it goes with its last entry.
+        let empties = self.objects.get(at).is_some_and(|o| o.tags.iter().filter(|t| t.code == 3).take(2).count() == 1);
+        if empties {
+            removed.insert(xdict);
+        }
+        let shared = links.linked_outside(&removed, xdict, fields);
         if let Some(o) = self.objects.get_mut(at) {
             // Only the key and its handle: a dictionary entry has no other groups, so anything a
             // file puts between them is the dictionary's own (flags, owner, reactors) and stays.
             if at_key < at_handle && o.tags.get(at_handle).is_some() {
                 o.tags.remove(at_handle);
                 o.tags.remove(at_key);
-            }
-            empty = !o.tags.iter().any(|t| t.code == 3);
-        }
-        if empty {
-            gone.insert(xdict);
-            self.unlink_dictionary(owner);
-        }
-        self.keep_shared(&mut gone, xdict);
-        self.objects.retain(|o| !gone.contains(&o.handle));
-        // The field list of the drawing names fields too: drop the entries that are gone and
-        // fix its count.
-        for o in self.objects.iter_mut().filter(|o| o.kind.to_ascii_uppercase().contains("FIELDLIST")) {
-            let Some(count) = o.tags.iter().position(|t| t.code == 90) else { continue };
-            let end = o.tags.iter().skip(count + 1).position(|t| t.code != 330).map_or(o.tags.len(), |k| count + 1 + k);
-            let listed: Vec<RawTag> = o.tags.get(count + 1..end).unwrap_or_default().to_vec();
-            let kept: Vec<RawTag> = listed.into_iter().filter(|t| !Handle::parse_hex(t.value.trim()).is_some_and(|h| gone.contains(&h))).collect();
-            let n = kept.len().to_string();
-            o.tags.splice(count + 1..end, kept);
-            if let Some(c) = o.tags.get_mut(count) {
-                c.value = n;
+                links.remove(fields, Linker::Object(xdict));
             }
         }
-    }
-
-    /// Takes out of `gone` the objects something that stays still links (a pointer or owner
-    /// group of an object outside `gone`, an extension dictionary link, a named object
-    /// dictionary entry) and everything they own there. An owner group or reactor naming
-    /// `xdict`, which lets go of them, is moved to the dictionary that links them. A field
-    /// list's 330 entries only index the fields and keep none. One pass over the objects.
-    fn keep_shared(&mut self, gone: &mut HashSet<Handle>, xdict: Handle) {
-        if gone.is_empty() {
+        if shared {
             return;
         }
-        let mut kept: Vec<Handle> = Vec::new();
-        let mut referrers: HashMap<Handle, Handle> = HashMap::new();
-        for o in self.objects.iter().filter(|o| !gone.contains(&o.handle)) {
-            for t in o.tags.iter().take_while(|t| t.code < 1000).filter(|t| matches!(t.code, 340..=369)) {
-                if let Some(h) = Handle::parse_hex(t.value.trim()).filter(|h| gone.contains(h)) {
-                    kept.push(h);
-                    if o.handle != xdict {
-                        referrers.entry(h).or_insert(o.handle);
-                    }
-                }
+        if empties {
+            self.unlink_dictionary(owner);
+            links.remove(xdict, Linker::Dictionary);
+        }
+        for &h in &removed {
+            let Some(o) = self.object(h) else { continue };
+            for (_, to) in links_of(o) {
+                links.remove(to, Linker::Object(h));
             }
         }
-        let linked = self.entities.values().chain(self.records.values()).filter_map(|x| x.xdict);
-        kept.extend(linked.chain(self.dictionary.iter().map(|(_, h)| *h)).filter(|h| gone.contains(h)));
-        let mut i = 0;
-        while let Some(h) = kept.get(i).copied() {
-            i += 1;
-            if !gone.remove(&h) {
-                continue;
-            }
-            if let Some(o) = self.object(h) {
-                let children = o.tags.iter().take_while(|t| t.code < 1000).filter(|t| matches!(t.code, 350 | 360));
-                kept.extend(children.filter_map(|t| Handle::parse_hex(t.value.trim())).filter(|c| gone.contains(c)));
-            }
-        }
-        for (h, referrer) in referrers {
-            let Some(at) = self.object_index.position(&self.objects, h) else { continue };
-            let Some(o) = self.objects.get_mut(at) else { continue };
-            for t in o.tags.iter_mut().take_while(|t| t.code < 1000).filter(|t| t.code == 330) {
-                if Handle::parse_hex(t.value.trim()) == Some(xdict) {
-                    t.value = referrer.hex();
-                }
-            }
-        }
+        gone.extend(removed);
     }
 
     /// The field dictionary `fields` (linked from `xdict`, `hard` for a hard-owner link) and

@@ -840,33 +840,64 @@ fn name_the_same_fields(d: &mut Drawing, other: Handle, dict: Handle) -> (Handle
     (second, fields)
 }
 
+/// The groups 330 to 369 of the kept objects, and the extension dictionary links of entities and
+/// records, that name a handle nothing has.
+fn dangling(d: &Drawing) -> Vec<(String, i32, String)> {
+    let mut held: std::collections::HashSet<Handle> = d.foreign.objects.iter().map(|o| o.handle).collect();
+    held.extend(d.foreign.handles.keys().chain(d.foreign.targets.keys()).copied());
+    for e in d.layouts.iter().flat_map(|l| l.entities.iter()).chain(d.model.iter()).chain(d.blocks.values().flat_map(|b| b.entities.iter())) {
+        held.insert(e.handle);
+    }
+    held.insert(Handle(0));
+    let mut missing = Vec::new();
+    for o in &d.foreign.objects {
+        for t in o.tags.iter().filter(|t| matches!(t.code, 330..=369)) {
+            if !Handle::parse_hex(&t.value).is_some_and(|h| held.contains(&h)) {
+                missing.push((o.handle.hex(), t.code, t.value.clone()));
+            }
+        }
+    }
+    for x in d.foreign.entities.values().chain(d.foreign.records.values()).filter_map(|x| x.xdict) {
+        if !d.foreign.objects.iter().any(|o| o.handle == x) {
+            missing.push(("xdict".to_string(), 360, x.hex()));
+        }
+    }
+    missing
+}
+
+fn fields_left(d: &Drawing) -> usize {
+    d.foreign.objects.iter().filter(|o| o.kind == "FIELD").count()
+}
+
 /// Two extension dictionaries may name one field dictionary, which only one of them owns:
-/// dropping the owning text's field leaves it to the other, which becomes its owner.
+/// dropping the owning text's field leaves every object and owner to the other.
 #[test]
 fn a_field_dictionary_another_text_names_is_kept() {
     let mut second = None;
     let mut d = dropped_after(|d, _, dict| {
         let other = d.add(&Space::Paper("S1".into()), Common::default(), EntityKind::Text(text("MODEL", 40.0))).unwrap();
-        second = Some((other, name_the_same_fields(d, other, dict)));
+        second = Some((other, name_the_same_fields(d, other, dict), dict));
     });
-    let (other, (own, fields)) = second.unwrap();
+    let (other, (_, fields), dict) = second.unwrap();
     assert_eq!(d.foreign.text_field(other).map(|f| f.code), Some(format!("%<{CODE}>%")), "the other text keeps its field");
-    assert_eq!(d.foreign.objects.iter().filter(|o| o.kind == "FIELD").count(), 2);
-    assert_eq!(object_mut(&mut d, fields).tags.iter().find(|t| t.code == 330).map(|t| t.value.clone()), Some(own.hex()));
+    assert_eq!(fields_left(&d), 2);
+    assert_eq!(object_mut(&mut d, fields).tags.iter().find(|t| t.code == 330).map(|t| t.value.clone()), Some(dict.hex()), "no owner changes");
+    assert_eq!(dangling(&d), []);
     let again = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
     assert!(again.foreign.text_field(other).is_some(), "and after a save and read-back");
-    // Its last user takes it out.
     Arc::make_mut(&mut d.foreign).drop_text_field(other);
-    assert!(d.foreign.objects.iter().all(|o| o.kind != "FIELD"));
+    assert!(d.foreign.text_field(other).is_none());
+    assert_eq!(dangling(&d), []);
 }
 
-/// A field under the dictionary that something else links stays; the rest goes.
+/// A field under the dictionary that something else links: no object goes, and the text only
+/// loses its `ACAD_FIELD` entry.
 #[test]
 fn a_child_field_linked_from_elsewhere_is_kept() {
-    let mut child = None;
-    let d = dropped_after(|d, _, _| {
+    let mut text_and_dict = None;
+    let d = dropped_after(|d, h, dict| {
+        text_and_dict = Some((h, dict));
         let linked = d.foreign.objects.iter().find(|o| o.tags.iter().any(|t| t.code == 1 && t.value == "AcVar")).unwrap().handle;
-        child = Some(linked);
         let x = d.new_handle();
         Arc::make_mut(&mut d.foreign).objects.push(ForeignObject {
             handle: x,
@@ -874,8 +905,82 @@ fn a_child_field_linked_from_elsewhere_is_kept() {
             tags: vec![tag(5, &x.hex()), tag(330, "0"), tag(360, &linked.hex())],
         });
     });
-    let fields: Vec<Handle> = d.foreign.objects.iter().filter(|o| o.kind == "FIELD").map(|o| o.handle).collect();
-    assert_eq!(fields, vec![child.unwrap()]);
+    let (h, dict) = text_and_dict.unwrap();
+    assert!(d.foreign.text_field(h).is_none());
+    assert_eq!(fields_left(&d), 2);
+    assert_eq!(d.foreign.entities.get(&h).and_then(|e| e.xdict), Some(dict));
+    assert_eq!(dangling(&d), []);
+}
+
+/// An extension dictionary something else owns too, with the field as its only entry: it stays,
+/// and the edited text still links it.
+#[test]
+fn an_extension_dictionary_linked_from_elsewhere_stays_on_its_text() {
+    let holder = |d: &mut Drawing, _: Handle, dict: Handle| {
+        // Held by the named object dictionary, so that it is written and read back.
+        let (x, root) = (d.new_handle(), d.new_handle());
+        let f = Arc::make_mut(&mut d.foreign);
+        f.targets.insert(root, ("NOD".into(), String::new()));
+        f.dictionary.push(("HOLDER".into(), x));
+        f.objects.push(ForeignObject {
+            handle: x,
+            kind: "XRECORD".into(),
+            tags: vec![tag(5, &x.hex()), tag(330, &root.hex()), tag(360, &dict.hex())],
+        });
+    };
+    let (again, h) = edited_after(holder);
+    assert!(shows_edit(&again, h));
+    let dict = again.foreign.entities.get(&h).and_then(|e| e.xdict).expect("the text still links its dictionary");
+    let record = again.foreign.objects.iter().find(|o| o.kind == "XRECORD").unwrap();
+    assert!(record.tags.iter().any(|t| t.code == 360 && Handle::parse_hex(&t.value) == Some(dict)));
+    let dropped = dropped_after(holder);
+    assert_eq!(fields_left(&dropped), 2);
+    assert_eq!(dangling(&dropped), []);
+}
+
+/// Three texts name one field dictionary. Editing its owner leaves the field to the other two;
+/// editing all three at once leaves no link to anything missing.
+#[test]
+fn a_field_dictionary_three_texts_name_survives_their_edits() {
+    let mut d = Drawing::new_metric();
+    d.layouts.push(Layout::new("S1", 10));
+    let space = Space::Paper("S1".into());
+    let texts: Vec<Handle> =
+        (0..3).map(|k| d.add(&space, Common::default(), EntityKind::Text(text("MODEL", 20.0 * f64::from(k)))).unwrap()).collect();
+    let dict = field_objects(&mut d, texts[0], CODE, "");
+    Arc::make_mut(&mut d.foreign).entities.insert(texts[0], ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
+    for &other in &texts[1..] {
+        name_the_same_fields(&mut d, other, dict);
+    }
+
+    let mut one = d.clone();
+    Arc::make_mut(&mut one.foreign).drop_fields(&texts[..1], &[]);
+    assert!(texts[1..].iter().all(|&h| one.foreign.text_field(h).is_some()));
+    assert_eq!(dangling(&one), []);
+
+    let mut all = d.clone();
+    Arc::make_mut(&mut all.foreign).drop_fields(&texts, &[]);
+    assert!(texts.iter().all(|&h| all.foreign.text_field(h).is_none()));
+    assert_eq!(fields_left(&all), 2, "no object goes while another text still named the field");
+    assert_eq!(dangling(&all), []);
+
+    // Through a save of the edited texts.
+    let mut back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
+    let held = |d: &Drawing| -> Vec<Handle> { d.layouts.iter().flat_map(|l| l.entities.iter()).map(|e| e.handle).collect() };
+    assert!(held(&back).into_iter().all(|h| back.foreign.text_field(h).is_some()));
+    let mut owner_only = back.clone();
+    edit(&mut owner_only, held(&back)[0], "HELLO");
+    let reread = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&owner_only).as_bytes()).unwrap();
+    let kept: Vec<bool> = held(&reread).into_iter().map(|h| reread.foreign.text_field(h).is_some()).collect();
+    assert_eq!(kept, [false, true, true], "the other two keep the field through a save");
+    assert_eq!(dangling(&reread), []);
+    for h in held(&back) {
+        edit(&mut back, h, "HELLO");
+    }
+    let again = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&back).as_bytes()).unwrap();
+    assert_eq!(held(&again).len(), 3);
+    assert!(held(&again).into_iter().all(|h| shows_edit(&again, h)));
+    assert_eq!(dangling(&again), []);
 }
 
 /// `dxf` with the attribute's extension dictionary owned by the attribute, as a file stores it:
