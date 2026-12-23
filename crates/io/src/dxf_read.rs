@@ -490,6 +490,10 @@ fn read_budgeted(
             "DXF: {n} {which} more boundary curve points than CADCraft reads from one file; past that, elliptic and spline edges were read coarsely."
         ));
     }
+    // Defpoints never plots, in the layer table or in a saved layer state (a restore copies it).
+    for l in d.layers.iter_mut().chain(d.layer_states.iter_mut().flat_map(|s| s.layers.iter_mut())) {
+        l.plot &= !Layer::never_plots(&l.name);
+    }
     d.skipped_records = skipped;
     // Every record is placed now, and an object holding a reserved handle keeps it from new
     // objects by itself. Kept, the set would be copied with every undo step of the drawing.
