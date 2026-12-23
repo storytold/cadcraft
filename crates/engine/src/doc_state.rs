@@ -90,7 +90,7 @@ struct ShownAt {
     shown: Option<Arc<Drawing>>,
 }
 
-/// An annotation scale that no object supports.
+/// An annotation scale that no object is expected to support.
 const UNSUPPORTED: f64 = 1e-100;
 
 impl Clone for ViewportDoc {
@@ -243,7 +243,7 @@ impl DocState {
             let scale = if supported(view) {
                 Some(view)
             } else if supported(current) {
-                Some(UNSUPPORTED)
+                Some(if supported(UNSUPPORTED) { view } else { UNSUPPORTED })
             } else {
                 None
             };
