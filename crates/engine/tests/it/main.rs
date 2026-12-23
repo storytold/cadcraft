@@ -129,6 +129,7 @@ mod layer_merge_delete;
 mod layer_name_control_chars;
 mod layer_state_cmdline;
 mod layer_state_rename;
+mod layerp_renamed_layer;
 mod layoff_repeat;
 mod layout_extents_sheet_viewport;
 mod layout_prompts;
