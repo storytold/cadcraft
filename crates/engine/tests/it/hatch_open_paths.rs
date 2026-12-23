@@ -65,3 +65,82 @@ fn a_path_filled_again_from_its_object_keeps_its_last_side() {
     let (first, last) = (l.vertices[0].p, l.vertices[l.vertices.len() - 1].p);
     assert!(!l.open || first.near(last, 1e-9), "stored open with {} points and no last side", l.vertices.len());
 }
+
+#[test]
+fn a_command_that_leaves_the_path_and_its_object_alone_keeps_the_link() {
+    let (mut s, [square, line, h]) = drawing();
+    s.execute("move", &json!({ "handles": [square.hex()], "from": [0, 0], "to": [3, 0] })).unwrap();
+    s.execute("line", &json!({ "points": [[50, 0], [60, 0]] })).unwrap();
+    let x = hatch(&s, h);
+    assert!(x.associative);
+    assert_eq!(x.open_loops[0].sources, [line]);
+}
+
+#[test]
+fn moving_everything_keeps_the_link() {
+    let (mut s, [square, line, h]) = drawing();
+    s.execute("move", &json!({ "handles": [square.hex(), line.hex(), h.hex()], "from": [0, 0], "to": [3, 1] })).unwrap();
+    let x = hatch(&s, h);
+    assert!(x.associative);
+    assert_eq!((x.open_loops[0].sources.as_slice(), x.open_loops[0].edges[0][0].p), (&[line][..], Vec2::new(23.0, 1.0)));
+}
+
+/// The path isn't traced again, so once its object goes elsewhere it no longer comes from it.
+#[test]
+fn an_edited_or_erased_object_ends_the_link_of_its_path() {
+    let edits: [(&str, Value); 3] = [
+        ("move", json!({ "from": [0, 0], "to": [3, 0] })),
+        ("rotate", json!({ "base": [0, 0], "angle": 30 })),
+        ("erase", json!({})),
+    ];
+    for (command, args) in edits {
+        for closed_path in [true, false] {
+            let (mut s, [_, line, h]) = drawing();
+            if !closed_path {
+                change(&mut s, h, |x| x.loops.clear());
+            }
+            let mut args = args.clone();
+            args["handles"] = json!([line.hex()]);
+            s.execute(command, &args).unwrap();
+            let x = hatch(&s, h);
+            assert!(x.open_loops[0].sources.is_empty(), "{command}, {closed_path}: {:?}", x.open_loops[0].sources);
+            assert_eq!(x.open_loops[0].edges[0][0].p, Vec2::new(20.0, 0.0), "the path itself stays");
+            // The closed path is still linked to the square; a hatch with no link left says so.
+            assert_eq!(x.associative, closed_path, "{command}");
+        }
+    }
+}
+
+#[test]
+fn a_hatch_moved_away_on_its_own_ends_the_link_of_its_path() {
+    let (mut s, [.., h]) = drawing();
+    change(&mut s, h, |x| x.loops.clear());
+    s.execute("move", &json!({ "handles": [h.hex()], "from": [0, 0], "to": [3, 0] })).unwrap();
+    let x = hatch(&s, h);
+    assert!(x.open_loops[0].sources.is_empty() && !x.associative);
+}
+
+#[test]
+fn a_copy_is_not_linked_to_the_object_of_the_first_path() {
+    for paste in [false, true] {
+        for closed_path in [true, false] {
+            let (mut s, [square, line, h]) = drawing();
+            if !closed_path {
+                change(&mut s, h, |x| x.loops.clear());
+            }
+            let all = json!([square.hex(), line.hex(), h.hex()]);
+            let new: Vec<Handle> = if paste {
+                s.execute("copyclip", &json!({ "handles": all })).unwrap();
+                s.execute("pasteclip", &json!({ "at": [100, 100] })).unwrap();
+                s.doc().unwrap().model.iter().map(|e| e.handle).skip(3).collect()
+            } else {
+                s.execute("copy", &json!({ "handles": all, "delta": [100, 100] })).unwrap();
+                s.doc().unwrap().model.iter().map(|e| e.handle).skip(3).collect()
+            };
+            let copy = new.into_iter().find(|n| matches!(s.doc().unwrap().entity(*n).unwrap().kind, EntityKind::Hatch(_))).unwrap();
+            let x = hatch(&s, copy);
+            assert!(!x.open_loops[0].sources.contains(&line), "paste {paste}, {closed_path}: {:?}", x.open_loops[0].sources);
+            assert_eq!(hatch(&s, h).open_loops[0].sources, [line], "the first hatch keeps its link");
+        }
+    }
+}

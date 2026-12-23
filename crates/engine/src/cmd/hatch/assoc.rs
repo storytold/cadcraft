@@ -25,7 +25,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use cadcraft_doc::{
-    Drawing, Entity, EntityKind, Handle, Hatch, HatchLoop, RawTag, ViewportBounds, check_xdata_groups, set_xdata_app, xdata_apps, xdata_of,
+    Drawing, Entity, EntityKind, Handle, Hatch, HatchLoop, HatchOpenLoop, RawTag, ViewportBounds, check_xdata_groups, set_xdata_app, xdata_apps,
+    xdata_of,
 };
 use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Vec2, region, shoelace};
 
@@ -652,6 +653,77 @@ fn follow(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, erased_s
     (nh != *h).then(|| Followed::new(nh))
 }
 
+/// Whether `now` is `was` moved by `by`, as far as a boundary object's shape goes.
+fn moved_by(was: &EntityKind, now: &EntityKind, by: Vec2) -> bool {
+    let near = |a: &[Vec2], b: &[Vec2]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (*a + by).near(*b, 1e-6));
+    if std::mem::discriminant(was) != std::mem::discriminant(now) || !near(&was.grips(), &now.grips()) {
+        return false;
+    }
+    match (was, now) {
+        (EntityKind::LwPolyline(a), EntityKind::LwPolyline(b)) => {
+            a.closed == b.closed && a.vertices.len() == b.vertices.len() && a.vertices.iter().zip(&b.vertices).all(|(a, b)| a.bulge == b.bulge)
+        }
+        _ => true,
+    }
+}
+
+/// Whether the path `l`, that isn't closed, still comes from its objects. It is never traced again,
+/// so it does only while neither changed, or both moved together. `prev`: the path before the
+/// change; `None` for a new hatch, whose path keeps new objects only (a copy's are the first one's).
+fn path_linked(before: &Drawing, after: &Drawing, prev: Option<&HatchOpenLoop>, new_hatch: bool, l: &HatchOpenLoop) -> bool {
+    if new_hatch {
+        return l.sources.iter().all(|s| exists(after, *s) && !exists(before, *s));
+    }
+    let Some(prev) = prev.filter(|p| p.edges.len() == l.edges.len()) else { return false };
+    let first = |l: &HatchOpenLoop| l.edges.iter().flatten().next().map(|v| v.p);
+    let by = first(prev).zip(first(l)).map_or(Vec2::ZERO, |(a, b)| b - a);
+    let same_path = prev.edges == l.edges
+        || prev.edges.iter().zip(&l.edges).all(|(a, b)| {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.bulge == b.bulge && (a.p + by).near(b.p, 1e-6))
+        });
+    same_path
+        && l.sources.iter().all(|s| match (before.entity(*s), after.entity(*s)) {
+            (Some(a), Some(b)) => (by == Vec2::ZERO && Arc::ptr_eq(a, b)) || moved_by(&a.kind, &b.kind, by),
+            // Missing from the file already: left as it was read.
+            (None, None) => true,
+            _ => false,
+        })
+}
+
+/// End the links of the paths of `h` that no longer come from their objects (see `path_linked`),
+/// and of the hatch when none is left. `erased`: only objects a LISP routine erased count.
+/// Returns the changed hatch.
+fn unlink_paths(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, erased: Option<&dyn Fn(Handle) -> bool>) -> Option<Hatch> {
+    if h.open_loops.iter().all(|l| l.sources.is_empty()) {
+        return None;
+    }
+    let was = before.entity(handle);
+    let prev = match was.map(|e| &e.kind) {
+        Some(EntityKind::Hatch(p)) => Some(p),
+        _ => None,
+    };
+    let linked = |i: usize, l: &HatchOpenLoop| match erased {
+        Some(erased) => !l.sources.iter().any(|s| erased(*s) && !exists(after, *s)),
+        None => path_linked(before, after, prev.and_then(|p| p.open_loops.get(i)), prev.is_none(), l),
+    };
+    let stale: Vec<usize> =
+        h.open_loops.iter().enumerate().filter(|(i, l)| !l.sources.is_empty() && !linked(*i, l)).map(|(i, _)| i).collect();
+    if stale.is_empty() {
+        return None;
+    }
+    let mut nh = h.clone();
+    for i in stale {
+        if let Some(l) = nh.open_loops.get_mut(i) {
+            l.sources.clear();
+        }
+    }
+    let left = nh.loops.iter().map(|l| &l.sources).chain(nh.open_loops.iter().map(|l| &l.sources)).any(|s| !s.is_empty());
+    if !left {
+        detach(&mut nh);
+    }
+    Some(nh)
+}
+
 /// After a change: fill every associative hatch whose boundary objects changed again, and
 /// unlink hatches that no longer follow their boundary. `frozen`: the layers frozen in the active
 /// viewport, whose block parts a new loop may have been traced without. Returns the messages to show.
@@ -678,13 +750,20 @@ fn update_hatches(after: &mut Arc<Drawing>, before: &Drawing, erased: Option<&dy
         for store in std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)) {
             for e in store.iter() {
                 let EntityKind::Hatch(h) = &e.kind else { continue };
+                if !h.associative {
+                    continue;
+                }
+                let unlinked = unlink_paths(before, d, e.handle, h, erased);
+                let h = unlinked.as_ref().unwrap_or(h);
                 if !h.associative || h.loops.iter().all(|l| l.sources.is_empty()) {
+                    changes.extend(unlinked.map(|nh| (e.handle, Followed::new(nh))));
                     continue;
                 }
                 let erased_source = erased.is_some_and(|erased| {
                     h.loops.iter().flat_map(|loop_| &loop_.sources).copied().any(|source| erased(source) && !exists(d, source))
                 });
                 if erased.is_some() && !erased_source {
+                    changes.extend(unlinked.map(|nh| (e.handle, Followed::new(nh))));
                     continue;
                 }
                 // A hatch on scaled sources compares with the drawing just before the scale, which
@@ -697,6 +776,8 @@ fn update_hatches(after: &mut Arc<Drawing>, before: &Drawing, erased: Option<&dy
                 if let Some(mut f) = follow(from, d, e.handle, h, erased_source, &mut checked, pass) {
                     notes.extend(f.note.take());
                     changes.push((e.handle, f));
+                } else {
+                    changes.extend(unlinked.map(|nh| (e.handle, Followed::new(nh))));
                 }
             }
         }
