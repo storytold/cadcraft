@@ -136,9 +136,10 @@ pub(crate) fn draw_list(p: &egui::Painter, xf: &Xf, list: &DisplayList, bg: Rgb,
                 if !bb.expand(0.5 * f64::from(w) * px).intersects(&vis) {
                     continue;
                 }
-                // Skip sub-pixel objects except as a dot, on a layout as wide as the line.
-                if bb.width() < px && bb.height() < px {
-                    let dot = if matches!(weights, Weights::Paper(_)) { w } else { 1.0 };
+                // Objects smaller than a point are one dot; on a layout those smaller than a pixel,
+                // as wide as the line.
+                let (small, dot) = if matches!(weights, Weights::Paper(_)) { (px / f64::from(ppp), w) } else { (px, 1.0) };
+                if bb.width() < small && bb.height() < small {
                     shapes.push(Shape::rect_filled(Rect::from_center_size(xf.to_screen(bb.center()), vec2(dot, dot)), 0.0, col));
                     continue;
                 }

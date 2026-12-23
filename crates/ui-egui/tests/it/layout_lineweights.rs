@@ -211,8 +211,11 @@ fn a_transparent_line_on_a_layout_has_one_colour() {
         };
         let line = row(Vec2::new(90.0, 98.0), Vec2::new(99.0, 98.0));
         assert_eq!(line.len(), 1, "view {height} high: {line:?}");
-        assert!(!line.contains(&[255, 255, 0, 255]), "the sheet shows through it");
-        assert_ne!(line, row(Vec2::new(90.0, 92.0), Vec2::new(99.0, 92.0)), "the line is there");
+        // Yellow and the sheet in equal parts.
+        let sheet = row(Vec2::new(90.0, 92.0), Vec2::new(99.0, 92.0));
+        let (Some(line), Some(sheet)) = (line.first(), sheet.first()) else { panic!("nothing drawn") };
+        let half = [255, 255, 0].iter().zip(sheet).map(|(c, s)| (c + i32::from(*s)) / 2);
+        assert!(half.zip(line).all(|(h, l)| (h - i32::from(*l)).abs() <= 3), "view {height} high: {line:?} on {sheet:?}");
     }
 }
 

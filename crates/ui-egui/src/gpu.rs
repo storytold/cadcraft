@@ -185,7 +185,7 @@ impl Weights {
     /// layout it is whole pixels and never under one, as the shader draws it.
     pub fn points(self, lw: f32, ppp: f32) -> f32 {
         match self {
-            Weights::Paper(per_mm) if lw > 0.0 => (lw * per_mm * ppp).round().max(1.0) / ppp,
+            Weights::Paper(per_mm) if lw > 0.0 => (lw * per_mm * ppp).round_ties_even().max(1.0) / ppp,
             _ => self.stored(lw).unwrap_or(1.0),
         }
     }
@@ -1158,6 +1158,7 @@ mod tests {
         assert_eq!(Weights::Paper(0.5).points(0.25, 2.0) * 2.0, 1.0, "one pixel when zoomed out");
         let pixels = Weights::Paper(10.0).points(0.33, 2.0) * 2.0;
         assert!(pixels.fract() == 0.0 && (pixels - 6.6).abs() < 1.0, "{pixels}");
+        assert_eq!(Weights::Paper(10.0).points(0.25, 1.0), 2.0, "a half goes to the even number, as in WGSL");
     }
 
     #[test]
