@@ -143,12 +143,15 @@ fn a_no_wrap_mtext_box_holds_descenders_and_underline() {
     assert!(failures.is_empty(), "{} of {count} boxes miss ink:\n{}", failures.len(), failures.join("\n"));
 }
 
-/// Overlines and stacked text reach above the line, and a stack's lower text below it: the middle and
-/// bottom attachments, where the block's top is close to the ink.
+/// Tall glyphs, overlines and stacked text reach above the line, and a stack's lower text below it: the
+/// middle and bottom attachments, where the block's top is close to the ink.
 #[test]
 fn a_no_wrap_mtext_box_holds_overlines_and_stacks() {
     let inputs = [
         ("overline", r"\OA"),
+        ("parentheses", "(A)"),
+        ("capital with an acute", "\u{c9}"),
+        ("capital with a circumflex", "\u{c2}"),
         ("stack", r"\S1/2;"),
         ("tolerance", r"\S+0.1^-0.1;"),
         ("stack descender", r"\S1/g;"),
@@ -166,6 +169,31 @@ fn a_no_wrap_mtext_box_holds_overlines_and_stacks() {
                     let t = MText { rotation, ..mtext(s, height, attach, 1.0, false, 0.0) };
                     check_contains(name, &t, &mut failures);
                 }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{} of {count} boxes miss ink:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// Paragraph alignment in a column, indents and tab stops move a line away from where the width of its
+/// shown characters alone would put it.
+#[test]
+fn an_mtext_box_holds_aligned_indented_and_tabbed_paragraphs() {
+    let inputs = [
+        ("centred in a column", r"\pxqc;TITLE", 20.0),
+        ("right in a column", r"\pxqr;TITLE", 20.0),
+        ("indent in a column", r"\pxi2;TITLE", 20.0),
+        ("first-line indent", r"\pi1;\H0.1x;A", 0.0),
+        ("left and right indents", r"\pxl3,r2;TITLE", 0.0),
+        ("tab stop", "\\pxt8;A\tB", 0.0),
+    ];
+    let mut failures = Vec::new();
+    let mut count = 0;
+    for (name, s, width) in inputs {
+        for height in [1.0, 2.5] {
+            for attach in 1u8..=9 {
+                count += 1;
+                check_contains(name, &mtext(s, height, attach, 1.0, false, width), &mut failures);
             }
         }
     }

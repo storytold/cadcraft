@@ -615,7 +615,7 @@ fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
     // widest glyphs out of the box, and spatial picking then rejects points on those strokes
     // before testing glyph geometry. Inline `\H` and `\W` codes scale the runs after them, as the
     // layout does.
-    let cadcraft_geom::MTextSize { width: estimate, height: mut h, mut rise, mut fall } =
+    let cadcraft_geom::MTextSize { width: estimate, height: mut h, mut rise, mut fall, offset, aligned } =
         cadcraft_geom::mtext_size(&t.contents, t.height, (STROKE_ADV_MAX + 1.6) / 6.0, t.line_spacing, t.line_spacing_exact);
     if t.width > 0.0 {
         // The estimate does not wrap, so a wrapped text is never boxed shorter than one plain-height
@@ -624,7 +624,14 @@ fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
         h = h.max(t.height * 1.66 * lines as f64);
     }
     // The wrap width only narrows the box: a garbage width must not stretch the drawing extents (#2465).
-    let mut w = if t.width > 0.0 { t.width.min(estimate) } else { estimate };
+    // Indents and tab stops add to the text's own width. An aligned paragraph can sit anywhere in its
+    // column, so it takes the whole of it.
+    let shown = estimate + offset;
+    let mut w = match t.width {
+        column if column > 0.0 && column.is_finite() && aligned => column,
+        column if column > 0.0 => column.min(shown),
+        _ => shown,
+    };
     if let Some(c) = t.columns.as_ref().filter(|_| t.width > 0.0) {
         // Columns side by side, the text flowing down each in turn.
         w = c.total_width(t.width);
@@ -642,7 +649,7 @@ fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
         _ => 0.0,
     };
     let o = t.insert.xy();
-    // Tall runs may rise above the block's top, and descenders and underlines fall below its bottom, without moving the attachment.
+    // Tall glyphs and runs may rise above the block's top, and descenders and underlines fall below its bottom, without moving the attachment.
     let pts = [
         Vec2::new(dx, top + rise + dy),
         Vec2::new(dx + w, top + rise + dy),
