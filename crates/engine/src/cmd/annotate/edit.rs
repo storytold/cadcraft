@@ -373,7 +373,8 @@ pub(super) fn run_dimspace(s: &mut Session, p: &Value) -> Result<Value> {
     let others: Vec<Handle> = dims_of(s, &targets(s, p)?).into_iter().filter(|h| *h != base).collect();
     let (hs, left_out) = LeftOut::split_dimensions(s, others.clone())?;
     // The ones it may not move stay where they are, and no other dimension is put on one.
-    let held: Vec<Handle> = others.into_iter().filter(|h| !hs.contains(h)).collect();
+    let movable: std::collections::HashSet<Handle> = hs.iter().copied().collect();
+    let held: Vec<Handle> = others.into_iter().filter(|h| !movable.contains(h)).collect();
     let d = s.doc()?;
     let Some(EntityKind::Dimension(b)) = d.entity(base).map(|e| e.kind.clone()) else { return Err(bad("dimspace", "`base` is not a dimension")) };
     let spacing = p.get("spacing").and_then(Value::as_f64).filter(|v| v.is_finite() && *v >= 0.0).unwrap_or_else(|| {
