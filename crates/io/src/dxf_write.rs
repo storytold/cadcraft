@@ -231,7 +231,15 @@ pub const DWG_MAX_LINETYPE_ELEMENTS: usize = 255;
 pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwritten) {
     let (mut tags, _, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true);
     bridge_markers(&mut tags);
-    (craft_dxf::write_ascii(&tags), craft_dwg::Unwritten::new())
+    // The proxy objects left out of the bridge text because the DWG writer can't write their data (#4601).
+    let proxies = d.foreign.objects.iter().filter(|o| cadcraft_doc::foreign::is_proxy(&o.kind));
+    let has_dxf_data =
+        |o: &cadcraft_doc::foreign::ForeignObject| cadcraft_doc::foreign::proxy_has_dxf_data(o.tags.iter().map(|t| (t.code, t.value.as_str())));
+    let omitted = match proxies.filter(|o| has_dxf_data(o)).count() {
+        0 => craft_dwg::Unwritten::new(),
+        n => [("ACAD_PROXY_OBJECT".to_string(), n)].into_iter().collect(),
+    };
+    (craft_dxf::write_ascii(&tags), omitted)
 }
 
 /// Version-specific DWG compatibility omissions, counted from the actual saved view.

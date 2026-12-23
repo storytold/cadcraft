@@ -15,10 +15,14 @@
 //!   the data stream.
 //! - 2018 and later: as 2010, with the drawing format split into 71 (DWG version) and 97
 //!   (maintenance release).
+//!
+//! A proxy whose data format (70) is DXF can hold the object's own DXF groups after the 70 instead
+//! of sizes and binary data. Those groups are the object's, not the layout's: they are written as
+//! they were read (#4601).
 
 use std::collections::{BTreeMap, HashSet};
 
-use cadcraft_doc::foreign::is_proxy;
+use cadcraft_doc::foreign::{is_proxy, proxy_has_dxf_data};
 use cadcraft_doc::{Drawing, EntityKind, Handle};
 use craft_dxf::{Tag, Version};
 
@@ -128,6 +132,8 @@ fn convert(body: &[Tag], version: Version, out: &mut Vec<Tag>) {
     };
     let (common, own) = body.split_at(marker.saturating_add(1));
     out.extend_from_slice(common);
+    let dxf_data = dxf_data_start(body, own);
+    let (own, data) = own.split_at(dxf_data.unwrap_or(own.len()));
     let format = drawing_format(own);
     let mut format_written = false;
     // R2010 and later require the graphics size (160) before the data size. A record that never
@@ -161,9 +167,21 @@ fn convert(body: &[Tag], version: Version, out: &mut Vec<Tag>) {
             None => out.push(t.clone()),
         }
     }
-    if need_graphics {
+    if need_graphics && dxf_data.is_none() {
         out.push(Tag::i(160, graphics_bytes));
     }
+    out.extend_from_slice(data);
+}
+
+/// Where the object's own DXF groups start in `own`, the groups after the proxy marker of `body`:
+/// after the data format (70) when that is DXF and no size or binary data follows it.
+fn dxf_data_start(body: &[Tag], own: &[Tag]) -> Option<usize> {
+    if !proxy_has_dxf_data(body.iter().map(|t| (t.code, t.str()))) {
+        return None;
+    }
+    let start = own.iter().position(|t| t.code == 70)?.saturating_add(1);
+    let binary = own.get(start).is_some_and(|t| t.code == 310 || field(t.code).is_some());
+    (!binary).then_some(start)
 }
 
 /// Bytes of the 310 groups that precede the data-size field. Those are the graphics stream; the
@@ -306,6 +324,31 @@ mod tests {
         let mut t = record(&[(0, "ACAD_PROXY_OBJECT"), (100, "AcDbProxyObject"), (160, "8"), (161, "4"), (310, "00")]);
         proxy_layout(&mut t, Version::R2010);
         assert_eq!(codes(&t), [s(0, "ACAD_PROXY_OBJECT"), s(100, "AcDbProxyObject"), s(160, "8"), s(161, "4"), s(310, "00")]);
+    }
+
+    /// The object's own groups after `70 1` use the layout's codes for other things: a 71 was
+    /// taken for the drawing format and left out, a 93 took the version's code, and a 160 was
+    /// added at the end (#4601).
+    #[test]
+    fn an_objects_own_dxf_groups_are_written_as_read() {
+        let head = [(0, "ACAD_PROXY_OBJECT"), (100, "AcDbProxyObject"), (91, "500"), (71, "33"), (97, "2"), (70, "1")];
+        let data = [(100, "AcDbX"), (71, "5"), (93, "7"), (95, "8"), (97, "9"), (160, "3"), (70, "0")];
+        for version in [Version::R2000, Version::R2007, Version::R2013, Version::R2018] {
+            for data in [&data[..], &[]] {
+                let mut t = record(&[&head[..], data].concat());
+                proxy_layout(&mut t, version);
+                let format = if version >= Version::R2018 { vec![s(71, "33"), s(97, "2")] } else { vec![s(95, "131105")] };
+                let mut expected = vec![s(0, "ACAD_PROXY_OBJECT"), s(100, "AcDbProxyObject"), s(91, "500")];
+                expected.extend(format);
+                expected.push(s(70, "1"));
+                expected.extend(data.iter().map(|(c, v)| s(*c, v)));
+                assert_eq!(codes(&t), expected, "{version:?}");
+            }
+        }
+        // Sizes after the 70 are the layout's, even when they are 0 and no data follows.
+        let mut t = record(&[&head[..], &[(160, "0"), (161, "0"), (94, "0")]].concat());
+        proxy_layout(&mut t, Version::R2000);
+        assert_eq!(codes(&t).split_off(5), [s(92, "0"), s(93, "0"), s(94, "0")]);
     }
 
     #[test]
