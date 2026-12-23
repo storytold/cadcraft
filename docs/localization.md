@@ -94,9 +94,11 @@ locale (`fi-FI`) selects Finnish; `sv-FI` keeps Swedish. The bundled fonts cover
 `ŠšŽž`. The translation is AI-assisted (Claude Code), written from the English strings in
 ordinary Finnish CAD vocabulary; it has not yet been proofread line by line.
 
-Traditional Chinese has 2,391 catalog rows: the union of the existing catalogs, including the
-Ukrainian reference, five contextual menu headings and two count templates, plus five newer
-interface strings that no catalog had yet. Its plural rule is
+Traditional Chinese has 2,396 catalog rows: it covers the Ukrainian reference and most of the
+other catalogs, with five contextual menu headings and two count templates, plus eight
+interface strings that no other catalog had yet. It does not yet cover the full union of the
+other catalogs (`Attribute Editor` is one string without a row); text without a row shows in
+English. Its plural rule is
 `one|other` like English; both forms read the same, since Chinese has no grammatical plural
 (`1 次提交`, `5 次提交`). The menu headings read **標註** (Dimension), **繪圖** (Draw),
 **編輯** (Edit), **修改** (Modify) and **檢視** (View). A Traditional Chinese system locale
