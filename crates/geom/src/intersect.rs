@@ -14,6 +14,7 @@ pub fn line_line_infinite(a1: Vec2, a2: Vec2, b1: Vec2, b2: Vec2) -> Option<(Vec
 }
 
 /// Intersection of two finite segments.
+#[expect(clippy::many_single_char_names, reason = "Segment endpoints and parameters use conventional a/b/p/t/u geometric notation.")]
 pub fn line_line(a: &Line, b: &Line) -> Option<Vec2> {
     let (p, t, u) = line_line_infinite(a.a, a.b, b.a, b.b)?;
     let tol = 1e-9;
@@ -21,6 +22,7 @@ pub fn line_line(a: &Line, b: &Line) -> Option<Vec2> {
 }
 
 /// Intersections of the infinite line through `l` with a circle. Returns points with line params.
+#[expect(clippy::many_single_char_names, reason = "The line/circle quadratic uses conventional a/d/f/t mathematical notation.")]
 pub fn line_circle(l: &Line, c: &Circle) -> Vec<(Vec2, f64)> {
     let d = l.b - l.a;
     let f = l.a - c.center;
@@ -68,15 +70,27 @@ pub fn circle_circle(c1: &Circle, c2: &Circle) -> Vec<Vec2> {
     let (from, dir) = if swapped { (c2.center, -(delta / d)) } else { (c1.center, delta / d) };
     let scale = d.max(r1).max(r2);
     let (ds, r1s, r2s) = (d / scale, r1 / scale, r2 / scale);
-    if ds > r1s + r2s || ds < (r1s - r2s).abs() {
+    // No early exit on `ds > r1s + r2s` or `ds < |r1s - r2s|`: a tangent pair often rounds a
+    // few ulps apart, and only the tolerance on `h2` below can tell that from a real miss.
+    let (rs, ro) = if swapped { (r2s, r1s) } else { (r1s, r2s) };
+    // Take the radius difference from the radii themselves: normalising each one first rounds
+    // them, and dividing by a small `ds` below magnifies that (nearly concentric tangent pairs).
+    let diff = (if swapped { r2 - r1 } else { r1 - r2 }) / scale;
+    // Rounding in `ds`, at unit scale: a few ulps of the circles' own size, plus one ulp of the
+    // world coordinates the centre distance was taken from (far from the origin that dominates).
+    let coord = c1.center.x.abs().max(c1.center.y.abs()).max(c2.center.x.abs()).max(c2.center.y.abs());
+    let eps = f64::EPSILON * (1.0 + coord / scale);
+    // A gap wider than rounding is a miss, however small next to the chord tolerance below
+    // (two circles of radius 1e5 a twentieth of a micron apart must not touch).
+    let margin = 16.0 * eps;
+    if ds - (rs + ro) > margin || diff.abs() - ds > margin {
         return Vec::new();
     }
-    let (rs, ro) = if swapped { (r2s, r1s) } else { (r1s, r2s) };
-    let a = ((rs - ro) * (rs + ro) + ds * ds) / (2.0 * ds);
+    let a = (diff * (rs + ro) + ds * ds) / (2.0 * ds);
     let h2 = (rs - a) * (rs + a);
     // Tangency is judged against the smaller circle, which sets the size of the chord, with
     // room for the rounding in `a` (a few ulps of the unit scale over ds, times 2a in h2).
-    let tol = (1e-12 * rs * rs).max(8.0 * f64::EPSILON * rs / ds);
+    let tol = (1e-12 * rs * rs).max(8.0 * eps * rs / ds);
     if h2 < -tol {
         return Vec::new();
     }
@@ -85,7 +99,20 @@ pub fn circle_circle(c1: &Circle, c2: &Circle) -> Vec<Vec2> {
         return Vec::new();
     }
     if h2 <= tol {
-        return vec![p];
+        // `tol` grows as the centres close in (it divides by ds), so a nearly concentric pair can
+        // pass it with no common point: keep the tangent point only if it lies on both circles.
+        // Measure along the centre line at unit scale (the point is `a` from the base centre and
+        // `a - ds` from the other), so rounding in large world coordinates does not count.
+        // 1e-9 of the unit scale is the same relative tolerance the callers use for points on a
+        // segment; it only widens when the coordinates themselves cannot resolve that finely.
+        let on = 1e-9_f64.max(64.0 * eps);
+        if (a.abs() - rs).abs() <= on && ((a - ds).abs() - ro).abs() <= on {
+            return vec![p];
+        }
+        // Not a tangency: a pair that meets (h2 > 0) still has its two points, however close.
+        if h2 <= 0.0 {
+            return Vec::new();
+        }
     }
     let step = dir.perp() * (h2.sqrt() * scale);
     let (p1, p2) = (p + step, p - step);

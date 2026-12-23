@@ -8,8 +8,8 @@
 use std::collections::HashMap;
 
 use cadcraft_doc::{Drawing, EntityKind};
-use cadcraft_dxf::{Tag, records, sections};
 use cadcraft_io::{SaveOptions, Version, read_dxf, write_dxf, write_with};
+use craft_dxf::{Tag, records, sections};
 
 /// DXF text from lines of `code value` (the value may be empty).
 fn dxf(src: &str) -> String {
@@ -492,11 +492,16 @@ const OBJECTS: &str = "
 330 61
 100 AcDbXrecord
 280 1
-91 0
+91 2047
 301 Plan
-8 WALLS
-90 0
+290 0
+302 0
+330 11
+90 8
 62 1
+370 -3
+1 Normal
+440 0
 0 DICTIONARY
 5 63
 330 10
@@ -565,7 +570,7 @@ struct Out {
 
 impl Out {
     fn new(text: &str) -> Out {
-        let tags = cadcraft_dxf::parse(text.as_bytes()).expect("parse written DXF");
+        let tags = craft_dxf::parse(text.as_bytes()).expect("parse written DXF");
         let mut recs = Vec::new();
         for s in sections(&tags) {
             for (k, t) in records(&s.tags) {
@@ -762,6 +767,385 @@ fn foreign_xdata_on_entities_tables_and_blocks_is_kept() {
     }
 }
 
+/// An xdata handle (1005) to an object the file no longer has (erased since) is data to the
+/// application that wrote it: it is saved as read, like one to an object that is there and the
+/// null handle (#4177).
+#[test]
+fn an_xdata_handle_to_no_object_is_saved_as_read() {
+    let src = dxf("
+        0 SECTION
+        2 HEADER
+        9 $ACADVER
+        1 AC1018
+        9 $HANDSEED
+        5 80000
+        0 ENDSEC
+        0 SECTION
+        2 ENTITIES
+        0 LINE
+        5 2A
+        100 AcDbEntity
+        8 0
+        100 AcDbLine
+        10 0
+        20 0
+        30 0
+        11 10
+        21 0
+        31 0
+        1001 APP
+        1005 7FFF0
+        1005 2A
+        1005 0
+        0 ENDSEC
+        0 EOF
+    ");
+    let d = read_dxf(src.as_bytes()).expect("read");
+    let read: Vec<(i32, String)> = ["7FFF0", "2A", "0"].iter().map(|h| (1005, h.to_string())).collect();
+    for version in [Version::R2004, Version::R2013, Version::R2018] {
+        let bytes = write_with(&d, "x.dxf", &SaveOptions { version: Some(version), binary: false }).expect("save");
+        let o = Out::new(std::str::from_utf8(&bytes).expect("UTF-8"));
+        assert_eq!(xdata(o.handle("2A").expect("line").1, "APP"), read, "{version:?}");
+    }
+}
+
+/// Arbitrary handles (320–329) in an XRECORD are the application's data, "taken as is" by the DXF
+/// reference: one to no object of the file is saved as read, even above the file's own handles, and
+/// one to an object of the file follows it (#4374).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_xrecords_arbitrary_handles_are_saved_as_read() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let src = dxf("
+        0 SECTION
+        2 HEADER
+        9 $ACADVER
+        1 AC1027
+        0 ENDSEC
+        0 SECTION
+        2 ENTITIES
+        0 ENDSEC
+        0 SECTION
+        2 OBJECTS
+        0 DICTIONARY
+        5 10
+        330 0
+        100 AcDbDictionary
+        281 1
+        3 DEMO
+        350 11
+        3 OTHER
+        350 12
+        0 XRECORD
+        5 11
+        330 10
+        100 AcDbXrecord
+        280 1
+        320 BEEF
+        325 CAFE
+        326 0
+        327 00beef
+        328 12
+        329 not a handle
+        0 XRECORD
+        5 12
+        330 10
+        100 AcDbXrecord
+        280 1
+        1 OTHER
+        0 ENDSEC
+        0 EOF
+    ");
+    let d = read_dxf(src.as_bytes()).expect("read");
+    let first = write_dxf(&d);
+    // Saved again after reopening too: the numbers CADCraft gives its own records may move.
+    let second = write_dxf(&read_dxf(first.as_bytes()).expect("reopen"));
+    let dwg = cadcraft_io::write(&d, "x.dwg").expect("save DWG");
+    let through_dwg = write_dxf(&cadcraft_io::read(&dwg, "x.dwg").expect("read DWG"));
+    for (route, saved) in [("saved", first), ("saved twice", second), ("through DWG", through_dwg)] {
+        let o = Out::new(&saved);
+        let records = o.of("XRECORD");
+        let record = records.iter().find(|r| r.iter().any(|t| t.code == 320)).expect("the XRECORD");
+        let values: Vec<String> = [320, 325, 326, 327, 329].iter().map(|c| s(record, *c)).collect();
+        assert_eq!(values, ["BEEF", "CAFE", "0", "00beef", "not a handle"], "{route}");
+        let (kind, named) = o.handle(&s(record, 328)).expect("the record 328 names");
+        assert_eq!((kind, s(named, 1).as_str()), ("XRECORD", "OTHER"), "{route}: 328 follows its object");
+    }
+}
+
+/// An arbitrary handle that names a layer or a block follows it, and is cleared once that is deleted:
+/// the number it had goes to another record of the next file.
+#[test]
+fn an_arbitrary_handle_to_a_deleted_record_is_cleared() {
+    let src = dxf("
+        0 SECTION
+        2 HEADER
+        9 $ACADVER
+        1 AC1027
+        0 ENDSEC
+        0 SECTION
+        2 TABLES
+        0 TABLE
+        2 LAYER
+        5 2
+        70 2
+        0 LAYER
+        5 A0
+        2 GONE
+        70 0
+        62 1
+        6 CONTINUOUS
+        0 LAYER
+        5 A1
+        2 STAYS
+        70 0
+        62 2
+        6 CONTINUOUS
+        0 ENDTAB
+        0 ENDSEC
+        0 SECTION
+        2 OBJECTS
+        0 DICTIONARY
+        5 10
+        330 0
+        100 AcDbDictionary
+        281 1
+        3 DEMO
+        350 11
+        0 XRECORD
+        5 11
+        330 10
+        100 AcDbXrecord
+        280 1
+        320 A0
+        321 A1
+        0 ENDSEC
+        0 EOF
+    ");
+    // The file as CADCraft saves it: its records have the numbers the next save gives out again.
+    let saved = write_dxf(&read_dxf(src.as_bytes()).expect("read"));
+    let layer = |o: &Out, code: i32| {
+        let records = o.of("XRECORD");
+        let record = records.iter().find(|r| r.iter().any(|t| t.code == 320)).expect("the XRECORD");
+        let value = s(record, code);
+        o.handle(&value).map_or(value, |(_, named)| s(named, 2))
+    };
+    let o = Out::new(&saved);
+    assert_eq!((layer(&o, 320).as_str(), layer(&o, 321).as_str()), ("GONE", "STAYS"));
+    let mut d = read_dxf(saved.as_bytes()).expect("reopen");
+    d.layers = d.layers.iter().filter(|l| l.name != "GONE").cloned().collect();
+    let o = Out::new(&write_dxf(&d));
+    assert_eq!((layer(&o, 320).as_str(), layer(&o, 321).as_str()), ("0", "STAYS"));
+}
+
+/// An arbitrary handle saved as read never becomes a reference: no record of the saved file has its
+/// number, the APPIDs added last included, so a later save does not renumber it (#4374).
+#[test]
+fn an_arbitrary_handle_saved_as_read_names_no_record_of_the_file() {
+    use cadcraft_doc::{Common, Space};
+    use cadcraft_geom::Vec3;
+    // The numbers the save gives its own records: from the source's next handle, plus headroom, up.
+    let held: Vec<String> = (0x1000..0x1600).map(|h| format!("{h:X}")).collect();
+    let values: String = held.iter().map(|h| format!("320 {h}\n")).collect();
+    let src = dxf(&format!(
+        "
+        0 SECTION
+        2 HEADER
+        9 $ACADVER
+        1 AC1027
+        9 $HANDSEED
+        5 100
+        0 ENDSEC
+        0 SECTION
+        2 ENTITIES
+        0 LINE
+        5 2A
+        100 AcDbEntity
+        8 0
+        100 AcDbLine
+        10 0
+        20 0
+        30 0
+        11 10
+        21 0
+        31 0
+        1001 APP
+        1000 text
+        0 ENDSEC
+        0 SECTION
+        2 OBJECTS
+        0 DICTIONARY
+        5 10
+        330 0
+        100 AcDbDictionary
+        281 1
+        3 DEMO
+        350 11
+        0 XRECORD
+        5 11
+        330 10
+        100 AcDbXrecord
+        280 1
+        {values}
+        0 ENDSEC
+        0 EOF
+    "
+    ));
+    // Every value stays as read, except one that is now the number of a record: that one is cleared.
+    let check = |saved: &str, held: &[String], when: &str| {
+        let o = Out::new(saved);
+        let records = o.of("XRECORD");
+        let record = records.iter().find(|r| r.iter().any(|t| t.code == 320)).expect("the XRECORD");
+        let now: Vec<String> = record.iter().filter(|t| t.code == 320).map(|t| t.str()).collect();
+        assert_eq!(now.len(), held.len(), "{when}");
+        for (now, read) in now.iter().zip(held) {
+            let record = o.handle(read).map(|(kind, _)| kind);
+            let want = if record.is_some() { "0" } else { read.as_str() };
+            assert_eq!(now, want, "{when}: {read} is the number of {record:?}");
+        }
+        assert!(now.iter().any(|v| v != "0"), "{when}: values no record has the number of stay");
+        now
+    };
+    let saved = write_dxf(&read_dxf(src.as_bytes()).expect("read"));
+    let kept = check(&saved, &held, "saved");
+    assert!(kept.contains(&"0".to_string()), "the save gives a record one of the numbers");
+    let mut d = read_dxf(saved.as_bytes()).expect("reopen");
+    let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) });
+    d.add(&Space::Model, Common::default(), line).expect("add");
+    check(&write_dxf(&d), &kept, "saved again with one more line");
+}
+
+/// An xdata handle saved as read is one the reopened drawing never gives out: reopening a file
+/// CADCraft wrote starts numbering at its own seed, below the records it numbered above it, so a
+/// handle kept between the two would go to the next new object (#4177).
+#[test]
+fn an_xdata_handle_saved_as_read_is_not_given_to_a_new_object_after_reopening() {
+    use cadcraft_doc::{Common, Space};
+    use cadcraft_geom::Vec3;
+    // Every handle from the source's seed up past the records the save numbers above it.
+    let held: Vec<u64> = (0x100..0x600).collect();
+    let xd: String = held.iter().map(|h| format!("1005 {h:X}\n")).collect();
+    let src = dxf(&format!(
+        "
+        0 SECTION
+        2 HEADER
+        9 $ACADVER
+        1 AC1018
+        9 $HANDSEED
+        5 100
+        0 ENDSEC
+        0 SECTION
+        2 ENTITIES
+        0 LINE
+        5 2A
+        100 AcDbEntity
+        8 0
+        100 AcDbLine
+        10 0
+        20 0
+        30 0
+        11 10
+        21 0
+        31 0
+        1001 APP
+        {xd}
+        0 ENDSEC
+        0 EOF
+    "
+    ));
+    let d = read_dxf(src.as_bytes()).expect("read");
+    let saved = write_dxf(&d);
+    let o = Out::new(&saved);
+    let kept: std::collections::HashSet<u64> =
+        xdata(o.handle("2A").expect("line").1, "APP").into_iter().filter_map(|(_, v)| u64::from_str_radix(&v, 16).ok()).filter(|&h| h != 0).collect();
+    let top = held.iter().copied().max().unwrap_or(0);
+    let mut d = read_dxf(saved.as_bytes()).expect("reopen");
+    let line = || EntityKind::Line(cadcraft_doc::Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) });
+    while d.next_handle().0 <= top {
+        let h = d.add(&Space::Model, Common::default(), line()).expect("add");
+        assert!(!kept.contains(&h.0), "{:X} is saved as an xdata handle and given to a new line", h.0);
+    }
+}
+
+/// An entity numbered while a file CADCraft wrote is reopened (here one whose handle another
+/// block's entity has, as BSAVEAS leaves them) starts at the saved seed too, so it never takes a
+/// handle the file keeps as xdata (#4177).
+#[test]
+fn an_entity_renumbered_on_reopening_does_not_take_a_kept_xdata_handle() {
+    let src = dxf("
+        0 SECTION
+        2 HEADER
+        9 $ACADVER
+        1 AC1018
+        9 $HANDSEED
+        5 100
+        0 ENDSEC
+        0 SECTION
+        2 BLOCKS
+        0 BLOCK
+        5 1F
+        100 AcDbEntity
+        8 0
+        100 AcDbBlockBegin
+        2 A
+        70 0
+        10 0
+        20 0
+        30 0
+        3 A
+        0 CIRCLE
+        5 20
+        100 AcDbEntity
+        8 0
+        100 AcDbCircle
+        10 0
+        20 0
+        30 0
+        40 1
+        0 ENDBLK
+        5 21
+        100 AcDbEntity
+        8 0
+        100 AcDbBlockEnd
+        0 ENDSEC
+        0 SECTION
+        2 ENTITIES
+        0 LINE
+        5 2A
+        100 AcDbEntity
+        8 0
+        100 AcDbLine
+        10 0
+        20 0
+        30 0
+        11 10
+        21 0
+        31 0
+        1001 APP
+        1005 2B
+        1005 2C
+        1005 FF
+        1005 100
+        0 ENDSEC
+        0 EOF
+    ");
+    let mut d = read_dxf(src.as_bytes()).expect("read");
+    let mut copy = (**d.blocks.by_name("A").expect("block A")).clone();
+    copy.name = "B".into();
+    d.blocks.insert("B".into(), std::sync::Arc::new(copy));
+    let saved = write_dxf(&d);
+    let o = Out::new(&saved);
+    let kept: Vec<u64> =
+        xdata(o.handle("2A").expect("line").1, "APP").into_iter().filter_map(|(_, v)| u64::from_str_radix(&v, 16).ok()).filter(|&h| h != 0).collect();
+    assert!(kept.contains(&0x100), "the test needs 100 kept: {kept:X?}");
+    let d = read_dxf(saved.as_bytes()).expect("reopen");
+    for name in ["A", "B"] {
+        for e in d.blocks.by_name(name).expect("block").entities.iter() {
+            assert!(!kept.contains(&e.handle.0), "block {name}'s entity took {:X}, kept as an xdata handle", e.handle.0);
+        }
+    }
+}
+
 #[test]
 fn extension_dictionaries_on_entities_and_table_records_are_kept() {
     let (_, a, b) = saves(&fixture());
@@ -803,14 +1187,19 @@ fn ucs_layer_states_and_block_descriptions_are_kept() {
     assert_eq!((u.origin.x, u.origin.y, u.origin.z), (1.0, 2.0, 3.0));
     assert_eq!((u.x_axis.y, u.y_axis.x), (1.0, -1.0));
     assert_eq!(d.block("DOOR").map(|b| b.description.as_str()), Some("A door leaf"));
+    let states: Vec<(&str, Vec<&str>)> =
+        d.layer_states.iter().map(|s| (s.name.as_str(), s.layers.iter().map(|l| l.name.as_str()).collect())).collect();
+    assert_eq!(states, [("Plan", vec!["WALLS"])]);
     for o in [&a, &b] {
-        // Layer states live in the LAYER table's extension dictionary.
+        // Layer states live in the LAYER table's extension dictionary, each layer named by its
+        // handle (as AutoCAD 2024 writes them; CADCraft reads and rewrites them).
         let table = o.of("TABLE").into_iter().find(|t| s(t, 2) == "LAYER").expect("LAYER table");
         let [xd] = group(table, "ACAD_XDICTIONARY").try_into().expect("LAYER table extension dictionary");
         let (_, dict) = o.handle(&xd).expect("dictionary");
         let (_, states) = o.entry(dict, "ACAD_LAYERSTATES").expect("ACAD_LAYERSTATES");
         let (_, plan) = o.entry(states, "Plan").expect("layer state Plan");
-        assert_eq!((s(plan, 301), s(plan, 8)), ("Plan".into(), "WALLS".into()));
+        let layers = plan.iter().skip_while(|t| t.code != 302).filter(|t| t.code == 330).map(Tag::str).collect::<Vec<_>>();
+        assert_eq!((s(plan, 301), layers), ("Plan".into(), vec![h(o.named("LAYER", "WALLS"))]));
     }
 }
 
@@ -898,7 +1287,7 @@ fn class_records_have_instance_counts_from_2004_only() {
     // Binary files the same way: none at R2000, the count at 2018.
     let acme = |version: Version| {
         let bytes = write_with(&d, "x.dxf", &SaveOptions { version: Some(version), binary: true }).expect("save binary");
-        let tags = cadcraft_dxf::parse(&bytes).expect("parse binary");
+        let tags = craft_dxf::parse(&bytes).expect("parse binary");
         let class = sections(&tags)
             .into_iter()
             .filter(|sec| sec.name == "CLASSES")
@@ -990,6 +1379,7 @@ fn hostile_raw_data_never_panics() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn dwg_keeps_extension_dictionaries_xrecords_and_entity_xdata() {
+    cadcraft_io::dwg_worker::allow_in_process();
     let via_dwg = |d: &Drawing| cadcraft_io::read(&cadcraft_io::write(d, "x.dwg").expect("write DWG"), "x.dwg").expect("read DWG");
     let d = via_dwg(&via_dwg(&read_dxf(fixture().as_bytes()).expect("read fixture")));
     let o = Out::new(&write_dxf(&d));

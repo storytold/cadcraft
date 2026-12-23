@@ -1,7 +1,7 @@
 use super::{
-    Accept, Chain, EntityKind, Handle, Input, Interactive, LwPolyline, MAX_GEN, PolyVertex, Prompt, Result, SelOutcome, SelectPhase, Session, Spline,
-    Step, Value, Vec2, as_lwpoly, bad, bool_or, curves, f64_or, f64_req, json, line, number, other, pedit_vertex, point_req, set_kind, str_param,
-    targets,
+    Accept, Chain, Entity, EntityKind, Handle, Input, Interactive, Line, LwPolyline, MAX_GEN, PolyVertex, Prompt, Result, Segment, SelOutcome,
+    SelectPhase, Session, Spline, Step, Value, Vec2, Vec3, as_lwpoly, bad, bool_or, curves, f64_or, f64_req, json, line, line_line_infinite, number,
+    other, pedit_vertex, point_req, polyline_of, set_kind, set_polyline, str_param, targets,
 };
 
 /// Fit curve: a tangent-continuous pair of arcs (biarc) per segment through every vertex,
@@ -71,7 +71,8 @@ pub(crate) fn fit_vertices(vs: &[PolyVertex], closed: bool, tans: &[Option<Vec2>
 }
 
 /// Spline curve: a cubic B-spline with the vertices as its frame (control points).
-pub(crate) fn spline_vertices(vs: &[PolyVertex], closed: bool, segs: usize) -> Vec<PolyVertex> {
+pub(crate) fn spline_vertices(pl: &LwPolyline, segs: usize) -> Vec<PolyVertex> {
+    let vs = &pl.vertices;
     let pts: Vec<Vec2> = vs.iter().map(|v| v.p).collect();
     let n = pts.len();
     if n < 3 {
@@ -79,7 +80,7 @@ pub(crate) fn spline_vertices(vs: &[PolyVertex], closed: bool, segs: usize) -> V
     }
     let segs = segs.clamp(1, 64).min((MAX_GEN / n).max(1));
     let mut out: Vec<Vec2> = Vec::new();
-    if closed {
+    if pl.closed {
         // Uniform periodic cubic B-spline.
         let at = |i: usize| pts.get(i % n).copied().unwrap_or_default();
         for i in 0..n {
@@ -102,11 +103,58 @@ pub(crate) fn spline_vertices(vs: &[PolyVertex], closed: bool, segs: usize) -> V
             out.push(sp.eval(lo + (hi - lo) * k as f64 / m as f64));
         }
     }
-    out.into_iter().map(PolyVertex::new).collect()
+    let mut vertices: Vec<_> = out.into_iter().map(PolyVertex::new).collect();
+    if !pl.closed && pl.const_width <= 0.0 {
+        // Widths belong to outgoing segments. The final endpoint uses the end of the last drawn segment.
+        let start = vs[0].start_width.max(0.0);
+        let end = vs[n - 2].end_width.max(0.0);
+        if start.is_finite() && end.is_finite() && (start > 0.0 || end > 0.0) {
+            taper_spline_widths(&mut vertices, start, end);
+        }
+    }
+    vertices
+}
+
+/// Taper over the sampled curve's length and match widths at each shared segment endpoint.
+fn taper_spline_widths(vertices: &mut [PolyVertex], start: f64, end: f64) {
+    let segments = vertices.len().saturating_sub(1);
+    let length: f64 = vertices.windows(2).map(|pair| pair[0].p.dist(pair[1].p)).sum();
+    let has_length = length > 0.0 && length.is_finite();
+    let mut travelled = 0.0;
+    let mut width = start;
+    for i in 0..segments {
+        travelled += vertices[i].p.dist(vertices[i + 1].p);
+        let next = if i + 1 == segments {
+            end
+        } else {
+            let t = if has_length { travelled / length } else { (i + 1) as f64 / segments as f64 };
+            start + (end - start) * t
+        };
+        vertices[i].start_width = width;
+        vertices[i].end_width = next;
+        width = next;
+    }
 }
 
 /// Join connected lines/arcs/open polylines onto the ends of polyline `h` (kept in place).
-pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f64) -> Result<usize> {
+///
+/// As AutoCAD 2024 joins (measured), none facing the other way: an arc or a polyline whose normal
+/// points down Z where the polyline's points up, or the other way round; a line counts as facing
+/// up. Multiple's Join (`same_height` false) takes them at any height (lines at Z 5 and Z 0 join).
+///
+/// PEDIT's own Join takes only objects in one plane with the polyline: the plane the polyline and
+/// every line picked share, when they share one, else the polyline's own. So a sloped line joins
+/// only when the polyline and all the lines picked lie in one plane (a vertical one for a sloped
+/// line continuing a straight polyline in plan), and then no arc or polyline joins, as those lie
+/// flat; otherwise only objects at the polyline's height join (a line, arc or polyline at Z 0
+/// stays off one at Z 5). Ends meet within `fuzz` in plan and within 1e-6 in height, which `fuzz`
+/// doesn't widen. After a sloped line the chain's end is at the line's far end, so the next object
+/// meets it there; AutoCAD's polyline then lies in the lines' plane, CADCraft's keeps the source's
+/// elevation and runs through the objects' points seen from above.
+///
+/// With a fuzz, two lines joined across a gap are extended or trimmed to where they cross
+/// ([`meet_lines_at_corners`]).
+pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f64, same_height: bool) -> Result<usize> {
     let e = curves::entity(s, h)?;
     let mut base = as_lwpoly(&e.kind).ok_or_else(|| other("Select a polyline."))?;
     if base.closed {
@@ -114,46 +162,86 @@ pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f6
     }
     let mut chain = Chain::of(&EntityKind::LwPolyline(base.clone())).unwrap_or_default();
     let tol = fuzz.max(1e-6);
-    let mut pool: Vec<(Handle, Chain)> = Vec::new();
-    for o in others {
-        if *o == h {
+    // Two ends meet in plan within the fuzz distance and, for PEDIT's own Join, at the same height
+    // ([`curves::ends_meet`]); which way an object faces and its end heights are
+    // [`curves::faces_down`] and [`curves::end_heights`].
+    let at = |p: Vec2, ph: f64, q: Vec2, qh: f64| curves::ends_meet((p, ph), (q, qh), tol, same_height.then_some(1e-6));
+    let picked: Vec<(Handle, Entity)> = others.iter().filter(|o| **o != h).filter_map(|o| Some((*o, (**s.try_doc()?.entity(*o)?).clone()))).collect();
+    // The plane PEDIT's own Join works in (AutoCAD 2024, measured): the polyline's points, with a
+    // point off the chord of an arc segment, which lies flat, and the ends of every line picked.
+    let z0 = curves::end_heights(&e).0;
+    let mut pts: Vec<Vec3> = base.vertices.iter().map(|v| Vec3::new(v.p.x, v.p.y, z0)).collect();
+    if let Some(w) = base.vertices.windows(2).find(|w| w[0].bulge.abs() > 1e-12) {
+        let (a, b) = (w[0].p, w[1].p);
+        let off = (a + b) * 0.5 + Vec2::new(a.y - b.y, b.x - a.x);
+        pts.push(Vec3::new(off.x, off.y, z0));
+    }
+    let lines: Vec<(Vec3, Vec3)> =
+        picked.iter().filter_map(|(_, oe)| if let EntityKind::Line(l) = &oe.kind { Some((l.a, l.b)) } else { None }).collect();
+    pts.extend(lines.iter().flat_map(|(a, b)| [*a, *b]));
+    let shared = coplanar(&pts);
+    // That plane is the polyline's own, flat, when every line is at its height.
+    let level = lines.iter().all(|(a, b)| (a.z - z0).abs() < 1e-6 && (b.z - z0).abs() < 1e-6);
+    let mut pool: Vec<(Handle, Chain, (f64, f64))> = Vec::new();
+    for (o, oe) in &picked {
+        if curves::faces_down(oe) != curves::faces_down(&e) {
             continue;
         }
-        let Ok(oe) = curves::entity(s, *o) else { continue };
-        let ok = matches!(&oe.kind, EntityKind::Line(_) | EntityKind::Arc(_)) || matches!(&oe.kind, EntityKind::LwPolyline(p) if !p.closed);
+        let line = matches!(oe.kind, EntityKind::Line(_));
+        let (ah, bh) = curves::end_heights(oe);
+        // A sloped line lies in no flat plane, and an arc or a polyline in no other.
+        let off_plane = if shared && !level { !line } else { (ah - bh).abs() >= 1e-6 };
+        if same_height && off_plane {
+            continue;
+        }
+        let ok = line || matches!(&oe.kind, EntityKind::Arc(_)) || matches!(&oe.kind, EntityKind::LwPolyline(p) if !p.closed);
         if ok && let Some(c) = Chain::of(&oe.kind) {
-            pool.push((*o, c));
+            pool.push((*o, c, (ah, bh)));
         }
     }
+    let (mut st_h, mut en_h) = curves::end_heights(&e);
     let mut joined = Vec::new();
     while let (Some(st), Some(en)) = (chain.start(), chain.end()) {
-        let Some(i) = pool
-            .iter()
-            .position(|(_, c)| c.start().zip(c.end()).is_some_and(|(a, b)| a.near(en, tol) || b.near(en, tol) || a.near(st, tol) || b.near(st, tol)))
-        else {
+        let meets = |c: &Chain, (ah, bh): (f64, f64)| {
+            c.start().zip(c.end()).is_some_and(|(a, b)| at(a, ah, en, en_h) || at(b, bh, en, en_h) || at(a, ah, st, st_h) || at(b, bh, st, st_h))
+        };
+        let Some(i) = pool.iter().position(|(_, c, z)| meets(c, *z)) else {
             break;
         };
-        let (oh, c) = pool.remove(i);
+        let (oh, c, (ah, bh)) = pool.remove(i);
         let (Some(a), Some(b)) = (c.start(), c.end()) else { continue };
-        if a.near(en, tol) {
+        // An object short enough for both its ends to be within the requested fuzz of the same end
+        // of the chain goes on by the nearer one, not by whichever way it was drawn. Ends that meet
+        // only within the 1e-6 floor (always so with no fuzz) go on as drawn, as before.
+        let nearer = |drawn: Vec2, other: Vec2, end: Vec2| fuzz > 0.0 && drawn.dist(end) <= fuzz && other.dist(end) < drawn.dist(end);
+        let (a_en, b_en, a_st, b_st) = (at(a, ah, en, en_h), at(b, bh, en, en_h), at(a, ah, st, st_h), at(b, bh, st, st_h));
+        if a_en && !(b_en && nearer(a, b, en)) {
             chain.segs.extend(c.segs);
-        } else if b.near(en, tol) {
+            en_h = bh;
+        } else if b_en {
             chain.segs.extend(c.reversed().segs);
-        } else if b.near(st, tol) {
+            en_h = ah;
+        } else if b_st && !(a_st && nearer(b, a, st)) {
             let mut v = c.segs;
             v.extend(chain.segs);
             chain.segs = v;
+            st_h = ah;
         } else {
             let mut v = c.reversed().segs;
             v.extend(chain.segs);
             chain.segs = v;
+            st_h = bh;
         }
         joined.push(oh);
     }
     if joined.is_empty() {
         return Ok(0);
     }
-    chain.closed = chain.start().zip(chain.end()).is_some_and(|(a, b)| a.near(b, tol)) && chain.segs.len() > 1;
+    chain.closed = chain.start().zip(chain.end()).is_some_and(|(a, b)| at(a, st_h, b, en_h)) && chain.segs.len() > 1;
+    // The requested fuzz, not `tol`: below 1e-6 no end moves further than ten of it.
+    if fuzz > 0.0 {
+        meet_lines_at_corners(&mut chain, fuzz);
+    }
     base.vertices = chain.vertices();
     base.closed = chain.closed;
     let d = s.doc_mut()?;
@@ -164,14 +252,160 @@ pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f6
     Ok(joined.len())
 }
 
+/// How far, in fuzz distances, an end may move to the crossing in [`meet_lines_at_corners`]. Two
+/// ends within the fuzz of each other are at most fuzz / sin(angle) from where their lines cross,
+/// so every corner at least asin(1/10), about 5.7 degrees, away from parallel meets at its
+/// crossing unless a line is too short to reach it without turning round; lines nearer parallel
+/// meet there only when the crossing is within reach.
+///
+/// A safety bound chosen here, not AutoCAD's: its help states no limit.
+const CORNER_REACH: f64 = 10.0;
+
+/// The shortest part of a line, as a fraction of its length, that [`meet_lines_at_corners`] leaves
+/// it: a corner at or within rounding of a line's far end (its neighbour running exactly through
+/// that end) would leave it of no length, and which side the rounding falls on would depend on
+/// which way the chain runs, so such a line keeps its ends.
+const SHORTEST: f64 = 1e-9;
+
+/// Two lines in a row whose ends a fuzz distance bridged (#3784) meet where they cross, so each
+/// keeps its direction and its far end. Autodesk's help describes the Extend join type as joining
+/// "by extending or trimming the segments to the nearest endpoints" (PEDIT, 2D polyline, Jointype:
+/// <https://help.autodesk.com/cloudhelp/2026/ENU/AutoCAD-LT/files/GUID-648BDC21-E835-478F-A318-9D201479998D.htm>);
+/// it doesn't say which join type is the default, nor where the corner lands. Meeting at the
+/// crossing is what #3784 asks for (a fillet of radius 0). Only when their ends are within `fuzz`
+/// of each other, neither moves further than [`CORNER_REACH`] times `fuzz` and neither line turns
+/// round; any other gap (an arc, parallel or nearly parallel lines, a line too short) stays as
+/// before, the polyline running on to the next segment's start.
+///
+/// Every corner is worked out from the lines as joined, so none depends on which was met first. A
+/// line whose two corners would pass each other or meet (a line shorter than its neighbours' trims),
+/// or whose one corner would pass the neighbour's end across its other gap, keeps both its ends, and
+/// its neighbours run to them at its corners, so it neither turns round nor depends on which way the
+/// chain runs. A neighbour that runs to such an end is tested again from there, until every line is
+/// drawn its own way; two lines in a row that both keep their ends are joined by a segment across
+/// the gap, as the polyline runs from each segment's start to the next one's and would otherwise
+/// drop the first line's end (#4151 review).
+pub(super) fn meet_lines_at_corners(chain: &mut Chain, fuzz: f64) {
+    let n = chain.segs.len();
+    let pairs = if chain.closed { n } else { n.saturating_sub(1) };
+    let line = |k: usize| if let Some(Segment::Line(l)) = chain.segs.get(k) { Some(*l) } else { None };
+    // Corner i joins segment i to the next: where the two lines meet, if they do.
+    let corners: Vec<Option<Vec2>> = (0..pairs)
+        .map(|i| {
+            let (a, b) = (line(i)?, line((i + 1) % n)?);
+            if a.b == b.a || a.b.dist(b.a) > fuzz {
+                return None;
+            }
+            let x = crossing(a, b)?;
+            // The end `near` moves to the crossing, within reach and on the same side of `far`.
+            let keeps = |far: Vec2, near: Vec2| near.dist(x) <= CORNER_REACH * fuzz && (near - far).dot(x - far) > SHORTEST * (near - far).len2();
+            (keeps(a.a, a.b) && keeps(b.b, b.a)).then_some(x)
+        })
+        .collect();
+    let corner = |i: usize| corners.get(i).copied().flatten();
+    let kept = |whole: &[bool], k: usize| whole.get(k).copied().unwrap_or(false);
+    // Where the lines at corner i end and start, given the lines that keep both ends: at the
+    // crossing; at the end of the one that keeps it, the other running to it; or, both keeping
+    // theirs, each at its own, a segment across the gap joining them.
+    let meeting = |whole: &[bool], i: usize| -> Option<(Vec2, Vec2)> {
+        let (j, x) = ((i + 1) % n, corner(i)?);
+        let (a, b) = (line(i)?, line(j)?);
+        Some(match (kept(whole, i), kept(whole, j)) {
+            (false, false) => (x, x),
+            (true, false) => (a.b, a.b),
+            (false, true) => (b.a, b.a),
+            (true, true) => (a.b, b.a),
+        })
+    };
+    // Whether line k, its ends where `meeting` puts them, would be drawn running back or of no
+    // length. The polyline runs from each segment's start to the next segment's start, so on a side
+    // with no corner it runs on to the next segment's start, or, with the chain the other way
+    // round, comes from the previous segment's end: both are tested, so the line keeps its ends
+    // whichever way the chain runs.
+    let turns = |whole: &[bool], k: usize| {
+        let Some(l) = line(k) else { return false };
+        let (has_before, has_after) = (k > 0 || chain.closed, k + 1 < n || chain.closed);
+        let before = if has_before { meeting(whole, (k + n - 1) % n).map(|m| m.1) } else { None };
+        let after = if has_after { meeting(whole, k).map(|m| m.0) } else { None };
+        if before.is_none() && after.is_none() {
+            return false;
+        }
+        let neighbour = |has: bool, i: usize| if has { chain.segs.get(i) } else { None };
+        let on = after.or_else(|| neighbour(has_after, (k + 1) % n).map(Segment::start)).unwrap_or(l.b);
+        let from = before.or_else(|| neighbour(has_before, (k + n - 1) % n).map(Segment::end)).unwrap_or(l.a);
+        [(before.unwrap_or(l.a), on), (from, after.unwrap_or(l.b))].iter().any(|(p, q)| (*q - *p).dot(l.b - l.a) <= SHORTEST * (l.b - l.a).len2())
+    };
+    // The lines that keep both ends: meeting their corners would leave them running back or of no
+    // length. A line that keeps its ends moves its neighbour's end there, so the others are tested
+    // again with it, all at once so the order does not count, until none changes (#4151 review).
+    let mut whole = vec![false; n];
+    loop {
+        let more: Vec<usize> = (0..n).filter(|k| !kept(&whole, *k) && turns(&whole, *k)).collect();
+        if more.is_empty() {
+            break;
+        }
+        for k in more {
+            if let Some(w) = whole.get_mut(k) {
+                *w = true;
+            }
+        }
+    }
+    // Only a corner moves ends; two lines that both keep theirs get a segment across the gap, so
+    // the polyline, which runs from each segment's start to the next one's, keeps both.
+    let joins: Vec<(usize, Vec2, Vec2)> = (0..pairs).filter_map(|i| meeting(&whole, i).map(|(p, q)| (i, p, q))).collect();
+    let mut bridges = Vec::new();
+    for (i, p, q) in joins {
+        if let Some(Segment::Line(l)) = chain.segs.get_mut(i) {
+            l.b = p;
+        }
+        if let Some(Segment::Line(l)) = chain.segs.get_mut((i + 1) % n) {
+            l.a = q;
+        }
+        if p != q {
+            bridges.push((i, p, q));
+        }
+    }
+    for (i, p, q) in bridges.into_iter().rev() {
+        chain.segs.insert(i + 1, Segment::Line(Line::new(p, q)));
+    }
+}
+
+/// Where the lines through `a` and `b` cross, worked out from their points taken in one order
+/// whichever way each runs and whichever comes first, so a chain and the same chain the other way
+/// round get the same point to the last bit (for nearly parallel lines the two orders can round
+/// apart visibly, by 0.002 in one generated chain).
+pub(super) fn crossing(a: Line, b: Line) -> Option<Vec2> {
+    let before = |p: Vec2, q: Vec2| p.x.total_cmp(&q.x).then(p.y.total_cmp(&q.y)).is_le();
+    let sorted = |l: Line| if before(l.a, l.b) { (l.a, l.b) } else { (l.b, l.a) };
+    let ((p1, p2), (q1, q2)) = (sorted(a), sorted(b));
+    let first = p1.x.total_cmp(&q1.x).then(p1.y.total_cmp(&q1.y)).then(p2.x.total_cmp(&q2.x)).then(p2.y.total_cmp(&q2.y)).is_le();
+    let (x, _, _) = if first { line_line_infinite(p1, p2, q1, q2) } else { line_line_infinite(q1, q2, p1, p2) }?;
+    Some(x)
+}
+
+/// Whether the points `pts` lie in one plane, to within 1e-6 (points in a line always do).
+fn coplanar(pts: &[Vec3]) -> bool {
+    let Some(&p0) = pts.first() else { return true };
+    let far = |a: &&Vec3, b: &&Vec3| (**a - p0).len().total_cmp(&(**b - p0).len());
+    let Some(&p1) = pts.iter().max_by(far) else { return true };
+    let d = p1 - p0;
+    // The normal from the point farthest off the line p0 p1, for the least rounding.
+    let Some(n) = pts.iter().map(|p| d.cross(*p - p0)).max_by(|a, b| a.len().total_cmp(&b.len())) else { return true };
+    if n.len() <= 1e-6 * d.len() {
+        return true;
+    }
+    let n = n.normalized();
+    pts.iter().all(|p| n.dot(*p - p0).abs() < 1e-6)
+}
+
 pub(super) fn pedit_apply(s: &mut Session, h: Handle, opt: &str, p: &Value) -> Result<Value> {
     let e = curves::entity(s, h)?;
     if curves::is_locked(s, h) {
         return Err(other("The object is on a locked layer."));
     }
-    let mut pl = match &e.kind {
-        EntityKind::LwPolyline(pl) => pl.clone(),
-        EntityKind::Line(_) | EntityKind::Arc(_) if bool_or(p, "convert", true) => as_lwpoly(&e.kind).ok_or_else(|| other("Cannot convert."))?,
+    let (mut pl, normal) = match &e.kind {
+        EntityKind::LwPolyline(pl) => (pl.clone(), e.common.extrusion),
+        EntityKind::Line(_) | EntityKind::Arc(_) if bool_or(p, "convert", true) => polyline_of(&e).ok_or_else(|| other("Cannot convert."))?,
         _ => return Err(other("Object selected is not a polyline.")),
     };
     match opt {
@@ -191,20 +425,20 @@ pub(super) fn pedit_apply(s: &mut Session, h: Handle, opt: &str, p: &Value) -> R
         "fit" | "f" => pl.vertices = fit_vertices(&pl.vertices, pl.closed, &pedit_vertex::tangent_param(p, pl.vertices.len())?),
         "spline" | "s" => {
             let segs = s.doc()?.header.i64("SPLINESEGS", 8).clamp(1, 64) as usize;
-            pl.vertices = spline_vertices(&pl.vertices, pl.closed, segs);
+            pl.vertices = spline_vertices(&pl, segs);
         }
         "decurve" | "d" => pl.vertices.iter_mut().for_each(|v| v.bulge = 0.0),
         "reverse" | "r" => pl.vertices = curves::reverse_vertices(&pl.vertices, pl.closed),
         "ltypegen" | "l" => pl.plinegen = bool_or(p, "on", !pl.plinegen),
         "join" | "j" => {
-            set_kind(s, h, EntityKind::LwPolyline(pl))?;
+            set_polyline(s, h, pl, normal)?;
             let others: Vec<Handle> = p
                 .get("handles2")
                 .or_else(|| p.get("join"))
                 .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(curves::handle_value).collect())
+                .map(|a| crate::cmd::distinct(a.iter().filter_map(curves::handle_value)))
                 .unwrap_or_default();
-            let n = pedit_join(s, h, &others, f64_or(p, "fuzz", 0.0))?;
+            let n = pedit_join(s, h, &others, f64_or(p, "fuzz", 0.0), true)?;
             return Ok(json!({ "handle": h.hex(), "joined": n }));
         }
         "vertex" | "e" => {
@@ -254,7 +488,7 @@ pub(super) fn pedit_apply(s: &mut Session, h: Handle, opt: &str, p: &Value) -> R
         }
         _ => return Err(bad("pedit", "unknown option")),
     }
-    set_kind(s, h, EntityKind::LwPolyline(pl))?;
+    set_polyline(s, h, pl, normal)?;
     Ok(json!({ "handle": h.hex() }))
 }
 
@@ -344,7 +578,7 @@ pub(super) fn clear_widths(vs: &mut [PolyVertex]) {
 
 impl PeditM {
     pub(super) fn poly(&self, s: &Session) -> Option<LwPolyline> {
-        let e = s.doc().ok()?.entity(self.h?)?.clone();
+        let e = s.try_doc()?.entity(self.h?)?.clone();
         match &e.kind {
             EntityKind::LwPolyline(p) => Some(p.clone()),
             _ => None,
@@ -468,10 +702,9 @@ impl Interactive for PeditM {
                     return Ok(Step::Done);
                 }
                 let h = self.h.ok_or_else(|| other("No object."))?;
-                let k = curves::entity(s, h)?.kind;
-                let pl = as_lwpoly(&k).ok_or_else(|| other("Cannot convert."))?;
+                let (pl, normal) = polyline_of(&curves::entity(s, h)?).ok_or_else(|| other("Cannot convert."))?;
                 self.original = Some(pl.vertices.clone());
-                set_kind(s, h, EntityKind::LwPolyline(pl))?;
+                set_polyline(s, h, pl, normal)?;
                 self.phase = PPhase::Main;
                 Ok(Step::Continue)
             }
@@ -544,7 +777,7 @@ impl Interactive for PeditM {
                 SelOutcome::Done(hs) => {
                     let h = self.h.ok_or_else(|| other("No polyline."))?;
                     self.snapshot(s);
-                    let n = pedit_join(s, h, &hs, 0.0)?;
+                    let n = pedit_join(s, h, &hs, 0.0, true)?;
                     s.echo(format!("{n} segments added to polyline"));
                     s.set_selection(vec![h]);
                     self.phase = PPhase::Main;

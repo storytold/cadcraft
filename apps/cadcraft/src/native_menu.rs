@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::str::FromStr;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 
 use cadcraft_ui_egui::menus::{self, Entry};
 use cadcraft_ui_egui::{CadApp, i18n};
@@ -15,6 +15,9 @@ pub struct NativeMenu {
     items: HashMap<String, (String, String, MenuItem)>,
     submenus: Vec<(String, Submenu)>,
     predefined: Vec<(&'static str, PredefinedMenuItem)>,
+    /// Quit CADCraft: a close request of the main window, so unsaved drawings are asked about first.
+    /// muda's predefined Quit ends the process through `terminate:` without asking.
+    quit: MenuItem,
     language: &'static str,
     /// Monotonic time of the last enablement refresh. `NEG_INFINITY` makes the first poll refresh
     /// immediately: `now_ms` starts near zero, so the old `0.0` sentinel suppressed the first
@@ -27,8 +30,10 @@ pub struct NativeMenu {
 }
 
 /// Accelerator for "Cmd+Shift+S" (modifier-less shortcuts stay in the app so typing works).
+/// Paste shortcuts also stay in winit: only its clipboard event carries the text/DXF payload.
+/// Explicit drawing menu actions still use the internal clipboard, even if DXF mirroring fails.
 fn accel(sc: &str) -> Option<Accelerator> {
-    if !(sc.contains("Cmd") || sc.contains("Ctrl") || sc.contains("Alt")) {
+    if matches!(sc, "Cmd+V" | "Cmd+Shift+V") || !(sc.contains("Cmd") || sc.contains("Ctrl") || sc.contains("Alt")) {
         return None;
     }
     Accelerator::from_str(&sc.replace("Cmd", "CMD").replace("Alt", "ALT").replace("Shift", "SHIFT").replace("Ctrl", "CTRL")).ok()
@@ -41,10 +46,10 @@ impl NativeMenu {
         // wake the app for it: the handler does, and the choice runs in the next frame.
         let (sender, events) = mpsc::channel();
         let wake = ctx.clone();
-        MenuEvent::set_event_handler(Some(move |event| {
+        MenuEvent::set_event_handler(Some(Arc::new(move |event| {
             let _ = sender.send(event);
             wake.request_repaint();
-        }));
+        })));
         let menu = Menu::new();
         let mut items = HashMap::new();
         let language = app.language();
@@ -58,7 +63,6 @@ impl NativeMenu {
             ("Hide CADCraft", PredefinedMenuItem::hide(Some(i18n::tr(language, "Hide CADCraft")))),
             ("Hide Others", PredefinedMenuItem::hide_others(Some(i18n::tr(language, "Hide Others")))),
             ("Show All", PredefinedMenuItem::show_all(Some(i18n::tr(language, "Show All")))),
-            ("Quit CADCraft", PredefinedMenuItem::quit(Some(i18n::tr(language, "Quit CADCraft")))),
         ];
         // The Mac place for preferences: CADCraft ▸ Settings… (⌘,) opens the Options dialog.
         let settings = MenuItem::with_id("cc-settings", i18n::tr(language, "Settings..."), true, accel("Cmd+Comma"));
@@ -69,6 +73,8 @@ impl NativeMenu {
                 let _ = app_menu.append(&PredefinedMenuItem::separator());
             }
         }
+        let quit = MenuItem::with_id(craft_quit::QUIT_MENU_ID, i18n::tr(language, "Quit CADCraft"), true, accel("Cmd+Q"));
+        let _ = app_menu.append(&quit);
         items.insert("cc-about".into(), ("ui.dialog.about".into(), "About CADCraft".into(), about));
         items.insert("cc-discord".into(), ("ui.discord".into(), "Join the ArtCraft Discord…".into(), discord));
         items.insert("cc-settings".into(), ("options".into(), "Settings...".into(), settings));
@@ -85,6 +91,7 @@ impl NativeMenu {
             items,
             submenus,
             predefined,
+            quit,
             language,
             last_refresh: f64::NEG_INFINITY,
             recent: app.ui.recent_files.clone(),
@@ -114,7 +121,9 @@ impl NativeMenu {
     /// Drain queued menu events into commands (Discord opens externally), rebuild Open Recent, retranslate on a language change and refresh enablement when 300 ms have elapsed.
     pub fn poll(&mut self, app: &mut CadApp, ctx: &egui::Context) {
         while let Ok(ev) = self.events.try_recv() {
-            if let Some((cmd, _, _)) = self.items.get(ev.id.as_ref()) {
+            if craft_quit::on_menu_event(ctx, ev.id.as_ref()) {
+                ctx.request_repaint();
+            } else if let Some((cmd, _, _)) = self.items.get(ev.id.as_ref()) {
                 if cmd == "ui.discord" {
                     ctx.open_url(egui::OpenUrl::new_tab("https://discord.gg/artcraft"));
                 } else {
@@ -133,6 +142,7 @@ impl NativeMenu {
             for (label, item) in &self.predefined {
                 item.set_text(i18n::tr(language, label));
             }
+            self.quit.set_text(i18n::tr(language, "Quit CADCraft"));
             for (label, submenu) in &self.submenus {
                 submenu.set_text(i18n::tr_menu(language, label));
             }
@@ -144,7 +154,12 @@ impl NativeMenu {
         self.last_refresh = now;
         let typing = menus::text_field_window(ctx).is_some();
         for (cmd, _, item) in self.items.values() {
-            let en = (typing && menus::edits_text(cmd)) || cadcraft_engine::find_command(cmd).is_none_or(|c| (c.enabled)(&app.session).is_ok());
+            // Open Recent rebuilds this item with the correct enabled state.
+            if cmd == menus::RECENT_CLEAR {
+                continue;
+            }
+            let en = (typing && menus::edits_text(cmd))
+                || cadcraft_engine::find_command(cmd).is_none_or(|c| cadcraft_ui_egui::clipboard::offered(&app.session, c));
             item.set_enabled(en);
         }
     }
@@ -186,7 +201,7 @@ fn build(
 
 #[cfg(test)]
 mod tests {
-    use super::refresh_due;
+    use super::{accel, refresh_due};
 
     /// `refresh_due` treats `NEG_INFINITY` as due at any finite time and `0.0` as due once 300 ms have elapsed; `install` initializes a fresh menu with `last_refresh = NEG_INFINITY`.
     #[test]
@@ -195,5 +210,12 @@ mod tests {
         assert!(!refresh_due(0.5, 0.0), "the old 0.0 sentinel delayed the first refresh");
         assert!(!refresh_due(299.9, 0.0));
         assert!(refresh_due(300.0, 0.0));
+    }
+
+    #[test]
+    fn native_menu_does_not_intercept_clipboard_paste_shortcuts() {
+        assert!(accel("Cmd+V").is_none());
+        assert!(accel("Cmd+Shift+V").is_none());
+        assert!(accel("Cmd+Shift+S").is_some(), "other native shortcuts are retained");
     }
 }
