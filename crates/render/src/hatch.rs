@@ -13,7 +13,7 @@
 use super::{Builder, Ctx, Ink, ink, max_scale};
 use cadcraft_color::{Color, Rgb};
 use cadcraft_doc::library::{PatternLine, effective_hatch_pattern_scale, pattern_for};
-use cadcraft_doc::{Drawing, Entity, Gradient, Hatch, HatchLoop};
+use cadcraft_doc::{Drawing, Entity, Gradient, Hatch, HatchLoop, HatchOpenLoop};
 use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Vec2, point_in_polygon};
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,9 +25,11 @@ fn is_set(cancel: Option<&AtomicBool>) -> bool {
 }
 
 pub(super) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, h: &Hatch, rgb: Ink, lw: f32, tol: f64) {
-    // A path stored as not closed has no closing side, so it bounds no area to fill.
+    // A path stored as not closed has no closing side. It bounds no area to fill, but pattern lines
+    // run between the sides it has, as other programs draw it.
     let filled = h.solid || h.pattern.eq_ignore_ascii_case("SOLID") || h.gradient.is_some();
-    let h = &*if filled && h.loops.iter().any(|l| !l.encloses()) {
+    let sides = if filled { Vec::new() } else { open_sides(h, tol) };
+    let h = &*if h.loops.iter().any(|l| !l.encloses()) {
         let mut closed = h.clone();
         closed.loops.retain(HatchLoop::encloses);
         Cow::Owned(closed)
@@ -42,7 +44,8 @@ pub(super) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, h: &Hatch, rgb: Ink, 
     // that show apart in any direction are never merged); 0 = full detail.
     let stretch = max_scale(&ctx.xf);
     let px = if stretch > 1e-12 { b.opts.min_dash / 2.0 / stretch } else { 0.0 };
-    let dense = b.opts.fill && reads_solid(ctx.d, h, px);
+    // (Lines between the sides of open paths have no boundary to fill in their place.)
+    let dense = b.opts.fill && sides.is_empty() && reads_solid(ctx.d, h, px);
     if filled || dense {
         if b.opts.fill {
             let tris = b.region_tris(&loops);
@@ -64,7 +67,7 @@ pub(super) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, h: &Hatch, rgb: Ink, 
         let inv = ctx.xf.inverse()?;
         Some(Bounds2::from_points(v.corners().iter().map(|p| inv.apply(*p))))
     });
-    for seg in pattern_lines_until(ctx.d, h, &loops, px, view.as_ref(), b.opts.cancel.as_deref()) {
+    for seg in pattern_lines_until(ctx.d, h, &loops, &sides, px, view.as_ref(), b.opts.cancel.as_deref()) {
         if seg.len() == 1 {
             if let Some(p) = seg.first() {
                 b.point(ctx, rgb, *p);
@@ -73,6 +76,13 @@ pub(super) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, h: &Hatch, rgb: Ink, 
             b.polyline(ctx, rgb, lw, &seg);
         }
     }
+}
+
+/// The sides of the hatch's paths that aren't closed, as point runs with no closing side.
+fn open_sides(h: &Hatch, tol: f64) -> Vec<Vec<Vec2>> {
+    let mut budget = cadcraft_geom::MAX_TESSELLATED_POINTS;
+    let polylines = h.loops.iter().filter(|l| !l.encloses()).map(|l| Polyline { vertices: l.vertices.clone(), closed: false });
+    polylines.chain(h.open_loops.iter().flat_map(HatchOpenLoop::sides)).map(|p| p.tessellate_within(tol, &mut budget)).collect()
 }
 
 /// Upper bound on loop count × vertex count for island detection (the nesting test compares
@@ -321,7 +331,7 @@ fn filled_area(l: &[Vec2]) -> f64 {
         return cadcraft_geom::shoelace(l).abs();
     }
     let l: Vec<Vec2> = l.iter().map(|p| *p - origin).collect();
-    let width = |y: f64| crossings(std::slice::from_ref(&l), y).as_chunks::<2>().0.iter().map(|[x0, x1]| x1 - x0).sum::<f64>();
+    let width = |y: f64| crossings(std::slice::from_ref(&l), &[], y).as_chunks::<2>().0.iter().map(|[x0, x1]| x1 - x0).sum::<f64>();
     let mut ys: Vec<f64> = l.iter().map(|p| p.y).collect();
     ys.sort_by(f64::total_cmp);
     ys.dedup();
@@ -588,7 +598,7 @@ pub fn reads_solid(d: &Drawing, h: &Hatch, px: f64) -> bool {
 /// the part of the hatch inside it is generated; `None` = all of it.
 #[cfg(test)]
 pub fn pattern_lines(d: &Drawing, h: &Hatch, loops: &[Vec<Vec2>], px: f64, view: Option<&Bounds2>) -> Vec<Vec<Vec2>> {
-    pattern_lines_until(d, h, loops, px, view, None)
+    pattern_lines_until(d, h, loops, &[], px, view, None)
 }
 
 /// [`pattern_lines`] that stops early (with what it has) once `cancel` is set: a dense pattern
@@ -597,11 +607,12 @@ pub(crate) fn pattern_lines_until(
     d: &Drawing,
     h: &Hatch,
     loops: &[Vec<Vec2>],
+    sides: &[Vec<Vec2>],
     px: f64,
     view: Option<&Bounds2>,
     cancel: Option<&AtomicBool>,
 ) -> Vec<Vec<Vec2>> {
-    pattern_lines_within(d, h, loops, px, view, cancel, MAX_RUNS, MAX_HATCH_WORK)
+    pattern_lines_within(d, h, loops, sides, px, view, cancel, MAX_RUNS, MAX_HATCH_WORK)
 }
 
 /// [`pattern_lines_until`] with the most runs and the dash-work allowance given.
@@ -610,6 +621,7 @@ fn pattern_lines_within(
     d: &Drawing,
     h: &Hatch,
     loops: &[Vec<Vec2>],
+    sides: &[Vec<Vec2>],
     px: f64,
     view: Option<&Bounds2>,
     cancel: Option<&AtomicBool>,
@@ -638,7 +650,7 @@ fn pattern_lines_within(
             continue;
         }
         let dashes: Vec<f64> = fam.dashes.iter().map(|d| d * scale).collect();
-        Family { max_runs, origin, ang, delta, spacing, dashes: &dashes }.sweep(loops, px, view, cancel, &mut out, &mut work);
+        Family { max_runs, sides, origin, ang, delta, spacing, dashes: &dashes }.sweep(loops, px, view, cancel, &mut out, &mut work);
         if out.len() >= max_runs || work == 0 || is_set(cancel) {
             break;
         }
@@ -697,7 +709,7 @@ pub fn pattern_swatch(lines: &[PatternLine], side: f64) -> Vec<Vec<Vec2>> {
     // The generator stops at the swatch's own limits, so a compact pattern is never made in full
     // (about a million runs) to keep a few thousand.
     let loops = [square];
-    let render = |h: &Hatch| pattern_lines_within(&Drawing::default(), h, &loops, 0.0, None, None, MAX_SWATCH_RUNS, MAX_SWATCH_WORK);
+    let render = |h: &Hatch| pattern_lines_within(&Drawing::default(), h, &loops, &[], 0.0, None, None, MAX_SWATCH_RUNS, MAX_SWATCH_WORK);
     let mut runs = render(&h);
     if runs.is_empty() {
         let full = estimate(false);
@@ -716,6 +728,8 @@ pub fn pattern_swatch(lines: &[PatternLine], side: f64) -> Vec<Vec<Vec2>> {
 struct Family<'a> {
     /// Most runs the hatch may hold in all ([`MAX_RUNS`], less for a swatch).
     max_runs: usize,
+    /// The sides of the hatch's open paths ([`open_sides`]), which cut the lines as the loops do.
+    sides: &'a [Vec<Vec2>],
     origin: Vec2,
     ang: f64,
     delta: Vec2,
@@ -755,14 +769,15 @@ impl Family<'_> {
     /// Intersect a pattern family with boundary loops, respecting view, output, cancellation, and shared dash-work limits.
     fn sweep(&self, loops: &[Vec<Vec2>], px: f64, view: Option<&Bounds2>, cancel: Option<&AtomicBool>, out: &mut Vec<Vec<Vec2>>, work: &mut u64) {
         // Transforming the boundary is charged before it is done, at the scanline rate (one unit per 8 vertices).
-        let verts: u64 = loops.iter().map(|l| l.len() as u64).sum();
+        let verts: u64 = loops.iter().chain(self.sides).map(|l| l.len() as u64).sum();
         let transform_charge = verts / 8 + 1;
         if transform_charge > *work {
             return;
         }
         *work -= transform_charge;
-        let local: Vec<Vec<Vec2>> = loops.iter().map(|l| l.iter().map(|p| self.to_local(*p)).collect()).collect();
-        let bb = Bounds2::from_points(local.iter().flatten().copied());
+        let to_local = |ls: &[Vec<Vec2>]| -> Vec<Vec<Vec2>> { ls.iter().map(|l| l.iter().map(|p| self.to_local(*p)).collect()).collect() };
+        let (local, sides) = (to_local(loops), to_local(self.sides));
+        let bb = Bounds2::from_points(local.iter().chain(&sides).flatten().copied());
         if bb.is_empty() {
             return;
         }
@@ -786,7 +801,7 @@ impl Family<'_> {
         // Each scanline visits every boundary edge and sorts the intersections. Charge both the
         // traversal and an n*ceil(log2(n)) upper bound for sorting, scaled to one unit per eight
         // operations, whether or not any dash is made.
-        let edges: u64 = local.iter().map(|l| l.len() as u64).sum();
+        let edges: u64 = local.iter().chain(&sides).map(|l| l.len() as u64).sum();
         let sort_levels = if edges > 1 { (u64::BITS - (edges - 1).leading_zeros()) as u64 } else { 0 };
         let crossings_charge = edges.saturating_add(edges.saturating_mul(sort_levels)) / 8 + 1;
         for k in k0..=k1 {
@@ -806,7 +821,7 @@ impl Family<'_> {
             }
             *work -= crossings_charge;
             let y = k as f64 * self.spacing;
-            let xs = crossings(&local, y);
+            let xs = crossings(&local, &sides, y);
             for span in xs.chunks(2) {
                 let [x0, x1] = span else { continue };
                 let (x0, x1) = match span_cut {
@@ -874,12 +889,15 @@ impl Family<'_> {
     }
 }
 
-/// The x positions where the boundary loops cross the horizontal line at `y`, in order.
-fn crossings(local: &[Vec<Vec2>], y: f64) -> Vec<f64> {
+/// The x positions where the boundary loops and the `sides` of open paths cross the horizontal line
+/// at `y`, in order, for pairing. Closed loops cross it an even number of times; when open paths
+/// make the number odd, the middle crossing is left out, as other programs draw it.
+fn crossings(local: &[Vec<Vec2>], sides: &[Vec<Vec2>], y: f64) -> Vec<f64> {
     let mut xs: Vec<f64> = Vec::new();
-    for l in local {
+    let closed = local.iter().map(|l| (l, l.len()));
+    for (l, edges) in closed.chain(sides.iter().map(|l| (l, l.len().saturating_sub(1)))) {
         let n = l.len();
-        for i in 0..n {
+        for i in 0..edges {
             let (Some(a), Some(b)) = (l.get(i), l.get((i + 1) % n)) else { continue };
             if (a.y > y) != (b.y > y) {
                 xs.push(a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y));
@@ -887,6 +905,9 @@ fn crossings(local: &[Vec<Vec2>], y: f64) -> Vec<f64> {
         }
     }
     xs.sort_by(f64::total_cmp);
+    if xs.len() % 2 == 1 {
+        xs.remove(xs.len() / 2);
+    }
     xs
 }
 

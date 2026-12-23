@@ -1,5 +1,5 @@
 use super::common::Handle;
-use super::{Color, Deserialize, Mat3, PolyVertex, Serialize, Vec2, one};
+use super::{Color, Deserialize, Mat3, PolyVertex, Polyline, Serialize, Vec2, one};
 
 /// A hatch boundary loop: closed polyline with bulges.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -33,8 +33,9 @@ impl HatchLoop {
 }
 
 /// A boundary path stored as not closed (DXF group 92 bit 32): its edges are out of order or
-/// don't meet. It encloses nothing, so it is neither filled nor measured; it is kept edge by edge
-/// for the next save, without which the hatch would lose it (and with its only path, itself).
+/// don't meet. It encloses nothing, so it is neither filled nor measured, but pattern lines run
+/// between its sides. It is kept edge by edge for the next save, without which the hatch would
+/// lose it (and with its only path, itself).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HatchOpenLoop {
@@ -52,6 +53,11 @@ pub struct HatchOpenLoop {
 }
 
 impl HatchOpenLoop {
+    /// The path's stored sides, edge by edge.
+    pub fn sides(&self) -> impl Iterator<Item = Polyline> + '_ {
+        self.edges.iter().map(|e| Polyline { vertices: e.clone(), closed: self.polyline == Some(true) })
+    }
+
     /// Move the path with its hatch. An arc stays one, so a non-uniform scale is only right for
     /// straight edges.
     pub fn transform(&mut self, m: &Mat3) {
@@ -99,7 +105,7 @@ pub struct Hatch {
     /// draws a pattern fill solid (#3972).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pixel_size: Option<f64>,
-    /// Boundary paths that enclose nothing, kept for the next save.
+    /// Boundary paths that enclose nothing: kept for the next save, and sides for pattern lines.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub open_loops: Vec<HatchOpenLoop>,
 }

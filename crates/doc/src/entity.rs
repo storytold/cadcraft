@@ -248,7 +248,11 @@ impl EntityKind {
             }
             EntityKind::Region(r) => r.segments().into_iter().map(Prim::Seg).collect(),
             EntityKind::Hatch(h) => {
-                h.loops.iter().flat_map(|l| Polyline { vertices: l.vertices.clone(), closed: true }.segments()).map(Prim::Seg).collect()
+                // Pattern lines also run between the sides of the paths that enclose nothing.
+                let lines = !h.solid && h.gradient.is_none();
+                let open = h.open_loops.iter().filter(|_| lines).flat_map(HatchOpenLoop::sides);
+                let loops = h.loops.iter().map(|l| Polyline { vertices: l.vertices.clone(), closed: true });
+                loops.chain(open).flat_map(|p| p.segments()).map(Prim::Seg).collect()
             }
             EntityKind::Wipeout(w) => {
                 w.closed_boundary().windows(2).filter_map(|w| Some(Prim::Seg(Segment::Line(GLine::new(*w.first()?, *w.get(1)?))))).collect()

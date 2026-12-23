@@ -4,7 +4,7 @@
 use cadcraft_color::{Color, Rgb, aci_rgb};
 use cadcraft_doc::library::PatternLine;
 use cadcraft_doc::{Common, Drawing, EntityKind, Gradient, Hatch, HatchLoop, HatchOpenLoop, Layer, Space};
-use cadcraft_geom::{PolyVertex, Vec2};
+use cadcraft_geom::{Bounds2, PolyVertex, Vec2};
 use cadcraft_render::{DisplayList, Kind, Options, build};
 
 fn square(lo: f64, hi: f64) -> HatchLoop {
@@ -271,4 +271,73 @@ fn a_path_stored_as_open_is_not_filled() {
         near(closed(path(&repeated, true)), closed(path(&corners, false)), "first point repeated");
         near(area(vec![], vec![chain.clone()]), 0.0, "edge path");
     }
+}
+
+/// Pattern lines run between the stored sides of all the paths, with no side added to an open one.
+/// Crossings pair up in order; of an odd number the middle one is left out.
+#[test]
+fn pattern_lines_run_between_the_stored_sides_of_open_paths() {
+    // The runs of a pattern with one line in reach, at `angle` degrees and `at` from the origin.
+    let runs = |loops: &[HatchLoop], open_loops: &[HatchOpenLoop], angle: f64, at: f64, opts: &Options| -> Vec<(f64, f64)> {
+        let origin = if angle == 0.0 { (0.0, at) } else { (at, 0.0) };
+        let pattern_lines = vec![PatternLine { angle, origin, delta: (0.0, 1000.0), dashes: vec![] }];
+        let mut d = Drawing::new_imperial();
+        let h = Hatch { pattern_lines, open_loops: open_loops.to_vec(), ..hatch("ONE", loops.to_vec()) };
+        d.add(&Space::Model, Common::default(), EntityKind::Hatch(h)).expect("add");
+        let l = build(&d, &Space::Model, opts);
+        assert!(l.prims.iter().all(|p| p.kind == Kind::Polyline), "nothing is filled");
+        let along = |p: &Vec2| if angle == 0.0 { p.x } else { p.y };
+        let mut out: Vec<(f64, f64)> = l.prims.iter().filter_map(|p| Some((along(l.points(p).first()?), along(l.points(p).last()?)))).collect();
+        out.sort_by(|a, b| a.0.total_cmp(&b.0));
+        out
+    };
+    // A zigzag between y = 0 and y = 6 through the x positions given.
+    let zigzag = |xs: &[f64]| -> Vec<(f64, f64)> { xs.iter().enumerate().map(|(i, x)| (*x, if i % 2 == 0 { 0.0 } else { 6.0 })).collect() };
+    let corner = vec![(0.0, 0.0), (8.0, 0.0), (8.0, 6.0)];
+    let around = [(-1.0, -1.0), (9.0, -1.0), (9.0, 9.0), (-1.0, 9.0)];
+    let beside = [(20.0, -1.0), (24.0, -1.0), (24.0, 9.0), (20.0, 9.0)];
+    let twelfth = 1.0 / 12.0;
+    type Case<'a> = (&'a str, Vec<(f64, f64)>, Option<&'a [(f64, f64)]>, f64, f64, Vec<(f64, f64)>);
+    let cases: Vec<Case> = vec![
+        ("one crossing", corner.clone(), None, 0.0, 0.25, vec![]),
+        ("first point repeated", [&corner[..], &corner[..1]].concat(), None, 0.0, 0.25, vec![(1.0 / 3.0, 8.0)]),
+        ("two sides facing", vec![(0.0, 0.0), (8.0, 0.0), (8.0, 6.0), (0.0, 6.0)], None, 90.0, 0.25, vec![(0.0, 6.0)]),
+        ("three", zigzag(&[0.0, 2.0, 4.0, 6.0]), None, 0.0, 0.25, vec![(twelfth, 4.0 + twelfth)]),
+        ("four", zigzag(&[0.0, 1.0, 3.0, 6.0, 8.0]), None, 0.0, 0.25, vec![(twelfth / 2.0, 3.0 - twelfth), (3.125, 8.0 - twelfth)]),
+        ("five", zigzag(&[0.0, 1.0, 3.0, 6.0, 8.0, 12.0]), None, 0.0, 5.25, vec![(0.875, 1.25), (6.25, 11.5)]),
+        (
+            "seven",
+            zigzag(&[0.0, 1.0, 3.0, 6.0, 8.0, 12.0, 15.0, 17.0]),
+            None,
+            0.0,
+            0.25,
+            vec![(twelfth / 2.0, 3.0 - twelfth), (3.125, 8.0 + 2.0 * twelfth), (14.875, 15.0 + twelfth)],
+        ),
+        ("inside a closed path", corner.clone(), Some(&around), 0.0, 0.25, vec![(-1.0, 9.0)]),
+        ("beside a closed path", corner, Some(&beside), 0.0, 0.25, vec![(8.0, 24.0)]),
+    ];
+    let same =
+        |a: &[(f64, f64)], b: &[(f64, f64)]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9);
+    for (name, mut at, closed, angle, line, want) in cases {
+        for order in ["as given", "reversed"] {
+            let loops: Vec<HatchLoop> = std::iter::once(path(&at, true)).chain(closed.map(|c| path(c, false))).collect();
+            let mut got = runs(&loops, &[], angle, line, &Options::default());
+            got.iter_mut().filter(|r| r.0 > r.1).for_each(|r| *r = (r.1, r.0));
+            assert!(same(&got, &want), "{name}, {order}: {got:?}, not {want:?}");
+            at.reverse();
+        }
+    }
+    // The edges of an edge path count the same way, on screen too: they are inside its box, and
+    // lines too close to tell apart don't turn into a fill.
+    let edges = edge_path(&[0.0, 3.0, 6.0].map(|x| [(x, 0.0), (x, 5.0)]));
+    let screen = Options { view: Some(Bounds2::new(Vec2::new(-1.0, -1.0), Vec2::new(7.0, 6.0))), min_dash: 5000.0, ..Options::default() };
+    for opts in [Options::default(), screen] {
+        let got = runs(&[], std::slice::from_ref(&edges), 0.0, 0.25, &opts);
+        assert!(same(&got, &[(0.0, 6.0)]), "edge path: {got:?}");
+    }
+    let mut d = Drawing::new_imperial();
+    let h = Hatch { open_loops: vec![edges], ..hatch("ANSI31", vec![]) };
+    d.add(&Space::Model, Common::default(), EntityKind::Hatch(h)).expect("add");
+    let b = cadcraft_doc::entity_bounds(&d, d.model.iter().next().expect("hatch"), 0);
+    assert!(b.min.near(Vec2::ZERO, 1e-9) && b.max.near(Vec2::new(6.0, 5.0), 1e-9), "{b:?}");
 }

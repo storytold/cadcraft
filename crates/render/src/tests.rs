@@ -2703,8 +2703,8 @@ fn cancelled_build_stops_early() {
     let h = pattern_hatch("ANSI31", 1.0, (0.0, 0.0, 6.0, 4.0));
     let loops = loops_of(&h);
     let drawing = cadcraft_doc::Drawing::new_imperial();
-    assert!(!crate::hatch::pattern_lines_until(&drawing, &h, &loops, 0.0, None, None).is_empty());
-    assert!(crate::hatch::pattern_lines_until(&drawing, &h, &loops, 0.0, None, set.as_deref()).is_empty());
+    assert!(!crate::hatch::pattern_lines_until(&drawing, &h, &loops, &[], 0.0, None, None).is_empty());
+    assert!(crate::hatch::pattern_lines_until(&drawing, &h, &loops, &[], 0.0, None, set.as_deref()).is_empty());
 }
 
 // ---------- locked-layer fade ----------
