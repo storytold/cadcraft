@@ -78,6 +78,13 @@ fn fingers_zoom_when_options_say_so_and_pan_with_shift() {
         assert!(pan.0.abs() < 1e-3 && pan.1.abs() < 1e-3, "{modifiers:?}: {pan:?}");
     }
 
+    // Fingers that rest long enough for egui to forget Ctrl go on zooming.
+    h.run_steps(8);
+    assert!(scroll(&mut h, Source::Trackpad, Phase::Start, Vec2::ZERO, Modifiers::CTRL).0 >= 1.0);
+    scroll(&mut h, Source::Trackpad, Phase::Move, vec2(0.0, 20.0), Modifiers::CTRL);
+    h.run_steps(8);
+    assert!(scroll(&mut h, Source::Trackpad, Phase::Move, vec2(0.0, 20.0), Modifiers::NONE).0 > 1.0);
+
     // Letting go of Ctrl does not stop the zoom without animation effects either.
     h.state_mut().run("options", json!({ "animations": "off" })).unwrap();
     scroll(&mut h, Source::Trackpad, Phase::Start, Vec2::ZERO, Modifiers::CTRL);

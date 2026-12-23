@@ -410,12 +410,11 @@ fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) ->
 fn handle_scroll_zoom(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>, inside: bool) {
     let p = nav.pointer;
     let opts = ui.ctx().options(|o| o.input_options);
-    // A ⌘ or Ctrl scroll reaches the drawing as a pinch, below. With animation effects egui keeps
-    // it one until the fingers lift; without them each event counts by itself.
-    let zoom_key = |m: &egui::Modifiers| m.matches_any(opts.zoom_modifier);
-    let as_pinch = app.options.trackpad_zooms
-        && (app.shows_animations() && zoom_key(&app.canvas.scroll_mods)
-            || ui.input(|i| i.raw.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { modifiers, .. } if zoom_key(modifiers)))));
+    // A ⌘ or Ctrl scroll zooms here, like a pinch: egui decides how long the key holds after it is
+    // let go. The same scroll must not zoom or pan again below.
+    let pinch = ui.input(|i| crate::animation::zoom_delta(i, &opts, app.shows_animations()));
+    let pinched = (pinch - 1.0).abs() > 1e-4;
+    let as_pinch = app.options.trackpad_zooms && pinched;
     // egui turns a ⇧ scroll sideways; where ⇧ is what makes the fingers pan, they pan both ways.
     let pan = match app.options.trackpad_zooms {
         true if as_pinch => egui::Vec2::ZERO,
@@ -441,9 +440,8 @@ fn handle_scroll_zoom(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>,
         let about = nav.xf.to_world(at);
         let _ = app.session.zoom_about(factor, about);
     }
-    let pinch = ui.input(|i| crate::animation::zoom_delta(i, &opts, app.shows_animations()));
     if inside
-        && (pinch - 1.0).abs() > 1e-4
+        && pinched
         && let Some(at) = p.hover_pos
     {
         let _ = app.session.zoom_about(f64::from(pinch), nav.xf.to_world(at));
