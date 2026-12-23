@@ -245,6 +245,28 @@ impl DisplayList {
             _ => Vec::new(),
         }
     }
+    /// [`DisplayList::fill_outlines`] inside `win`: what lies in `win` of the boundary of the
+    /// region filled. Only the triangles whose box meets `win` are outlined: an edge in `win`
+    /// belongs only to such triangles, so it is boundary here when it is in the whole outline,
+    /// and the edges left by the others lie on them, outside `win`. A pick near a point outlines
+    /// the part of a wide polyline of twenty thousand vertices around it, not all of it.
+    pub fn fill_outlines_near(&self, p: &DPrim, win: &Bounds2) -> Vec<Vec<Vec2>> {
+        match p.kind {
+            Kind::Tris | Kind::Mask => {
+                let near: Vec<Vec2> = self
+                    .points(p)
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .filter(|t| Bounds2::from_points(t.iter().copied()).intersects(win))
+                    .flatten()
+                    .copied()
+                    .collect();
+                outline::fill_outlines(&near)
+            }
+            _ => Vec::new(),
+        }
+    }
 }
 
 /// Append `src` to `dst`: its primitives index into `dst`'s vertex and triangle arrays.

@@ -28,16 +28,36 @@ pub(crate) fn justify(j: &str) -> Option<(HAlign, VAlign)> {
 /// The justification options TEXT offers, in prompt order.
 const JUSTIFY_OPTIONS: [&str; 15] = ["Left", "Center", "Right", "Align", "Middle", "Fit", "TL", "TC", "TR", "ML", "MC", "MR", "BL", "BC", "BR"];
 
-/// The prompt for a justification option. Align and Fit run between two baseline points, so a
-/// command that takes one point (`-ATTDEF`) passes `two_points: false` and doesn't list them.
-pub(crate) fn justify_prompt(two_points: bool) -> Prompt {
-    let options: Vec<&str> = JUSTIFY_OPTIONS.into_iter().filter(|o| two_points || !matches!(*o, "Align" | "Fit")).collect();
-    Prompt::new("Enter an option", Accept::TEXT).kw(&options)
+/// The prompt for a justification option, as TEXT and -ATTDEF ask it (Align and Fit then ask for
+/// the baseline's two endpoints).
+pub(crate) fn justify_prompt() -> Prompt {
+    Prompt::new("Enter an option", Accept::TEXT).kw(&JUSTIFY_OPTIONS)
 }
 
 /// The height text style `style` fixes for its text (`None`: asked when text is placed).
 pub(crate) fn fixed_height(d: &cadcraft_doc::Drawing, style: &str) -> Option<f64> {
     d.text_style(style).map(|t| t.height).filter(|h| h.is_finite() && *h > 0.0)
+}
+
+/// Aligned and fit text span the baseline between their two points (and take its angle).
+pub(crate) fn spans_baseline(h: HAlign) -> bool {
+    matches!(h, HAlign::Aligned | HAlign::Fit)
+}
+
+/// The width of `s` in text style `style`'s font as the text is drawn: with the style's big font
+/// and vertical flag ([`cadcraft_render::style_font`]); the stroke font without a style.
+pub(crate) fn styled_width(style: Option<&cadcraft_doc::TextStyle>, s: &str, height: f64, width_factor: f64) -> f64 {
+    let font = style.map_or_else(|| cadcraft_fonts::TextFont::resolve(""), cadcraft_render::style_font);
+    cadcraft_fonts::text_width(&font, s, height, width_factor)
+}
+
+/// The second baseline point that keeps aligned or fit text `s`, started at `at` along
+/// `rotation`, at its own size: its width away. Never `at` itself, which would lose the text's
+/// direction (an empty text gets one height).
+pub(crate) fn baseline_end(style: Option<&cadcraft_doc::TextStyle>, s: &str, height: f64, width_factor: f64, at: Vec2, rotation: f64) -> Vec2 {
+    let w = styled_width(style, s, height, width_factor);
+    let w = if w.is_finite() && w > 1e-9 { w } else { height.max(1e-6) };
+    at + Vec2::from_angle(rotation) * w
 }
 
 /// TEXT in `style`, which gives it its width factor and obliquing angle, as AutoCAD's new text
@@ -233,7 +253,7 @@ impl Interactive for TextM {
         let th = s.doc().map(|d| d.header.f64("TEXTSIZE", 0.2)).unwrap_or(0.2);
         match self.ask {
             Some(TextAsk::Justify) => {
-                return justify_prompt(true);
+                return justify_prompt();
             }
             Some(TextAsk::Style) => return Prompt::new("Enter style name", Accept::TEXT).kw(&["?"]).default(self.style(s)),
             Some(TextAsk::StyleList) => return Prompt::new("Enter text style(s) to list", Accept::TEXT).default("*"),

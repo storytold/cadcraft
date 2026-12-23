@@ -16,7 +16,12 @@ pub fn circle(c: Vec2, r: f64) -> EntityKind {
 }
 
 pub fn arc(a: &cadcraft_geom::Arc) -> EntityKind {
-    EntityKind::Arc(cadcraft_doc::Arc { center: v3(a.center), radius: a.radius, start: a.start, end: a.end })
+    arc_at(a, 0.0)
+}
+
+/// The arc `a` at height `z`.
+pub fn arc_at(a: &cadcraft_geom::Arc, z: f64) -> EntityKind {
+    EntityKind::Arc(cadcraft_doc::Arc { center: a.center.to3(z), radius: a.radius, start: a.start, end: a.end })
 }
 
 pub fn lwpoly(vs: Vec<PolyVertex>, closed: bool) -> EntityKind {

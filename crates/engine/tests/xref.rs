@@ -8,7 +8,7 @@ use std::sync::Arc;
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use cadcraft_engine::doc::color::Color;
-use cadcraft_engine::doc::geom::Vec3;
+use cadcraft_engine::doc::geom::{Bounds2, Vec3};
 use cadcraft_engine::doc::{Block, Circle, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line, Linetype, MAX_BLOCK_DEPTH, XrefStatus};
 use serde_json::json;
 
@@ -372,6 +372,30 @@ fn circular_and_deeply_nested_references_are_bounded() {
     assert!(depth <= MAX_BLOCK_DEPTH, "nesting is bounded: {depth}");
 }
 
+/// Bind renames the xref's layers and their linetypes, and a saved layer state follows both.
+#[test]
+fn a_layer_state_follows_the_layers_bind_renames() {
+    hooks();
+    let dir = folder("bind-layer-state");
+    let mut site = site();
+    site.linetypes.push(Linetype::simple("Fence", "Fence", &[0.5, -0.25]));
+    site.layer_mut("Walls").unwrap().linetype = "Fence".into();
+    save(&site, &dir.join("site.dxf"));
+    let host = dir.join("host.dxf");
+    save(&host_with(&[("site.dxf", false)]), &host);
+    for (insert, bound, linetype) in [(false, "site$0$Walls", "site$0$Fence"), (true, "Walls", "Fence")] {
+        let mut s = Session::new();
+        open(&mut s, &host);
+        s.execute("layerstate.save", &json!({ "name": "PRESET" })).unwrap();
+        let saved = s.doc().unwrap().layer("site|Walls").unwrap().color;
+        s.execute("-xref", &json!({ "option": "bind", "names": "site", "insert": insert })).unwrap();
+        s.execute("layer.set", &json!({ "name": bound, "color": 5, "linetype": "Continuous" })).unwrap();
+        s.execute("layerstate.restore", &json!({ "name": "PRESET" })).unwrap();
+        let l = s.doc().unwrap().layer(bound).unwrap();
+        assert_eq!((l.color, l.linetype.as_str()), (saved, linetype));
+    }
+}
+
 #[test]
 fn bind_makes_the_xref_part_of_the_drawing() {
     hooks();
@@ -422,6 +446,70 @@ fn bind_makes_the_xref_part_of_the_drawing() {
     open(&mut u, &host2);
     u.execute("-xref", &json!({ "option": "unload" })).unwrap();
     assert!(u.execute("-xref", &json!({ "option": "bind" })).is_err());
+}
+
+/// A host with a layer Hidden and an xref "part": a 20 x 20 square, and a 10 x 10 one inside it on
+/// "part|Hidden", which the active viewport freezes. Returns the reference's handle too.
+fn frozen_part(dir: &TempDir) -> (Session, String) {
+    let mut part = Drawing::new_metric();
+    for (layer, a, b) in [("0", 0.0, 20.0), ("Hidden", 5.0, 15.0)] {
+        for (p, q) in [((a, a), (b, a)), ((b, a), (b, b)), ((b, b), (a, b)), ((a, b), (a, a))] {
+            line(&mut part, layer, p, q);
+        }
+    }
+    let hidden = || Layer { name: "Hidden".into(), ..Layer::default() };
+    part.layers.push(hidden());
+    save(&part, &dir.join("part.dxf"));
+    let host = dir.join("host.dxf");
+    let mut d = Drawing::new_metric();
+    d.layers.push(hidden());
+    save(&d, &host);
+    let mut s = Session::new();
+    open(&mut s, &host);
+    s.execute("xattach", &json!({ "path": "part.dxf", "at": [0, 0] })).unwrap();
+    let xref = s.doc().unwrap().model.iter().next().unwrap().handle.hex();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let v = s.execute("mview", &json!({ "p1": [20, 20], "p2": [220, 120] })).unwrap()["viewports"][0].clone();
+    s.execute("vplayer", &json!({ "handles": [v], "freeze": ["part|Hidden"] })).unwrap();
+    s.execute("mspace", &json!({ "handle": v })).unwrap();
+    (s, xref)
+}
+
+/// Whether the drawing's hatch is associative, and its left edge, width and height.
+fn hatch_fill(s: &Session) -> (bool, [f64; 3]) {
+    let h = s.doc().unwrap().model.iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h) } else { None }).unwrap();
+    let b = Bounds2::from_points(h.loops.iter().flat_map(|l| l.vertices.iter().map(|v| v.p)));
+    (h.associative, [b.min.x, b.width(), b.height()].map(f64::round))
+}
+
+/// A hatch made in a viewport that hides a layer of the xref is still traced without that layer
+/// when Bind merges it into the host's layer of the same name.
+#[test]
+fn bind_into_a_layer_of_the_host_keeps_a_hatch_made_without_it() {
+    hooks();
+    let (mut s, xref) = frozen_part(&folder("bind-hatch"));
+    s.execute("hatch", &json!({ "points": [[10, 10]], "pattern": "ANSI31" })).unwrap();
+    s.execute("-xref", &json!({ "option": "bind", "insert": true })).unwrap();
+    s.execute("move", &json!({ "handles": [xref], "from": [0, 0], "to": [100, 0] })).unwrap();
+    assert_eq!(hatch_fill(&s), (true, [100.0, 20.0, 20.0]));
+}
+
+/// The hatch's boundary also has a block of the host on that layer, which the viewport shows: no
+/// layers left out give the hatch any more, so it keeps its shape and lets go of its objects.
+#[test]
+fn bind_into_a_layer_the_hatch_also_uses_unlinks_it_as_it_is() {
+    hooks();
+    let (mut s, xref) = frozen_part(&folder("bind-hatch-shared"));
+    let wall = s.execute("line", &json!({ "points": [[-5, 12], [25, 12]] })).unwrap()["handles"][0].clone();
+    s.execute("properties.set", &json!({ "handles": [wall], "layer": "Hidden" })).unwrap();
+    s.execute("block", &json!({ "name": "WALL", "base": [0, 0], "handles": [wall] })).unwrap();
+    let wall = s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::Insert(i) if i.block == "WALL")).unwrap().handle.hex();
+    s.execute("hatch", &json!({ "points": [[10, 6]], "pattern": "ANSI31" })).unwrap();
+    assert_eq!(hatch_fill(&s), (true, [0.0, 20.0, 12.0]));
+    s.execute("-xref", &json!({ "option": "bind", "insert": true })).unwrap();
+    assert!(s.log.iter().any(|l| l.contains("no longer associative")), "{:?}", s.log);
+    s.execute("move", &json!({ "handles": [xref, wall], "from": [0, 0], "to": [100, 0] })).unwrap();
+    assert_eq!(hatch_fill(&s), (false, [0.0, 20.0, 12.0]));
 }
 
 #[test]
