@@ -92,6 +92,9 @@ pub struct DisplayList {
     pub prims: Vec<DPrim>,
     pub verts: Vec<Vec2>,
     pub tris: Vec<Vec2>,
+    /// Triangles of areas that are not painted but count in [`DisplayList::bounds`]: hatch paths
+    /// stored as not closed.
+    pub unpainted: Vec<Vec2>,
     /// The raster images drawn by [`Kind::Image`] primitives.
     pub images: Vec<DImage>,
     /// Plots ([`build_plot`]): for each primitive, the index in [`Drawing::layers`] of the layer
@@ -229,6 +232,7 @@ pub(crate) fn append(dst: &mut DisplayList, src: DisplayList) {
     dst.images.extend(src.images);
     dst.verts.extend(src.verts);
     dst.tris.extend(src.tris);
+    dst.unpainted.extend(src.unpainted);
     dst.prim_layers.extend(src.prim_layers);
     dst.texts.extend(src.texts.into_iter().map(|mut t| {
         if t.prim < PlotText::CLIPPED {

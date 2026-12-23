@@ -244,7 +244,7 @@ fn twist_view(list: &mut DisplayList, opts: &Options) {
             _ => c + (*p - c).rotate(t),
         };
     }
-    for p in list.tris.iter_mut() {
+    for p in list.tris.iter_mut().chain(list.unpainted.iter_mut()) {
         *p = c + (*p - c).rotate(t);
     }
     for img in &mut list.images {
@@ -264,7 +264,7 @@ fn twist_view(list: &mut DisplayList, opts: &Options) {
         text.bounds = Bounds2::from_points(text.bounds.corners().map(|p| c + (p - c).rotate(t)));
     }
     let counted = list.verts.iter().zip(&role).filter(|(_, r)| matches!(r, VertRole::Point)).map(|(p, _)| *p);
-    list.bounds = Bounds2::from_points(counted.chain(list.tris.iter().copied()));
+    list.bounds = Bounds2::from_points(counted.chain(list.tris.iter().chain(&list.unpainted).copied()));
 }
 
 /// What a display-list vertex is, for turning a plot.

@@ -341,3 +341,21 @@ fn pattern_lines_run_between_the_stored_sides_of_open_paths() {
     let b = cadcraft_doc::entity_bounds(&d, d.model.iter().next().expect("hatch"), 0);
     assert!(b.min.near(Vec2::ZERO, 1e-9) && b.max.near(Vec2::new(6.0, 5.0), 1e-9), "{b:?}");
 }
+
+/// An open path's area counts in the extents a plot or export is sized and centred by, as other
+/// programs count it: frame (0,0)-(10,10) and an open path at (100,100)-(110,110).
+#[test]
+fn a_path_stored_as_open_still_counts_in_the_plotted_extents() {
+    for pattern in ["SOLID", "ANSI31"] {
+        let mut d = Drawing::new_imperial();
+        for (a, b) in [((0.0, 0.0), (10.0, 0.0)), ((10.0, 0.0), (10.0, 10.0)), ((10.0, 10.0), (0.0, 10.0)), ((0.0, 10.0), (0.0, 0.0))] {
+            let line = cadcraft_doc::Line { a: Vec2::new(a.0, a.1).to3(0.0), b: Vec2::new(b.0, b.1).to3(0.0) };
+            d.add(&Space::Model, Common::default(), EntityKind::Line(line)).expect("add");
+        }
+        let far = HatchLoop { open: true, outer: true, ..square(100.0, 110.0) };
+        d.add(&Space::Model, Common::default(), EntityKind::Hatch(hatch(pattern, vec![far]))).expect("add");
+        let l = build(&d, &Space::Model, &Options::default());
+        assert!(l.prims.iter().all(|p| p.kind != Kind::Tris), "{pattern}: painted");
+        assert!(l.bounds.min.near(Vec2::ZERO, 1e-9) && l.bounds.max.near(Vec2::new(110.0, 110.0), 1e-9), "{pattern}: {:?}", l.bounds);
+    }
+}

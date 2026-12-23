@@ -26,8 +26,15 @@ fn is_set(cancel: Option<&AtomicBool>) -> bool {
 
 pub(super) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, h: &Hatch, rgb: Ink, lw: f32, tol: f64) {
     // A path stored as not closed has no closing side. It bounds no area to fill, but pattern lines
-    // run between the sides it has, as other programs draw it.
+    // run between the sides it has, as other programs draw it. Its area still counts in the
+    // extents, as they count it too.
     let filled = h.solid || h.pattern.eq_ignore_ascii_case("SOLID") || h.gradient.is_some();
+    if (b.opts.fill || !filled) && h.loops.iter().any(|l| !l.encloses()) {
+        let mut open = h.clone();
+        open.loops.retain(|l| !l.encloses());
+        let tris = b.region_tris(&fill_loops(&open, tol));
+        b.unpainted(ctx, &tris);
+    }
     let sides = if filled { Vec::new() } else { open_sides(h, tol) };
     let h = &*if h.loops.iter().any(|l| !l.encloses()) {
         let mut closed = h.clone();

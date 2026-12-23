@@ -738,6 +738,17 @@ impl<'a> Builder<'a> {
             len,
         });
     }
+    /// Count the region `tris` in the list's bounds without painting it.
+    fn unpainted(&mut self, ctx: &Ctx, tris: &[Vec2]) {
+        if tris.is_empty() || !self.charge(tris.len()) {
+            return;
+        }
+        for p in tris {
+            let q = ctx.xf.apply(*p);
+            self.list.bounds.add(q);
+            self.list.unpainted.push(q);
+        }
+    }
     /// The triangles of the even-odd region bounded by `loops` ([`fill::triangulate_evenodd`]),
     /// marking the list truncated when a cap left part of the region out of them (#3636).
     fn region_tris(&mut self, loops: &[Vec<Vec2>]) -> Vec<Vec2> {

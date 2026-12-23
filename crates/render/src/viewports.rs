@@ -332,6 +332,7 @@ pub(crate) enum Clip<'a> {
 /// Append `src` to `dst`, clipped to `clip`, within `limits`; false once a piece did not fit
 /// (`dst` is then marked truncated and nothing after that piece is appended).
 pub(crate) fn append_clipped(dst: &mut DisplayList, src: &DisplayList, clip: &Clip, limits: Limits) -> bool {
+    append_unpainted(dst, &src.unpainted, clip, limits);
     src.prims.iter().all(|p| clip_prim(dst, src, p, clip, limits))
 }
 
@@ -341,6 +342,7 @@ pub(crate) fn append_clipped(dst: &mut DisplayList, src: &DisplayList, clip: &Cl
 pub(crate) fn append_clipped_keep(dst: &mut DisplayList, src: &DisplayList, clip: &Clip, limits: Limits) -> bool {
     let texts: std::collections::HashMap<usize, &PlotText> =
         src.texts.iter().filter(|t| t.prim != PlotText::NONE && t.prim != PlotText::CLIPPED).map(|t| (t.prim as usize, t)).collect();
+    append_unpainted(dst, &src.unpainted, clip, limits);
     for (i, p) in src.prims.iter().enumerate() {
         let first = dst.prims.len();
         let fits = clip_prim(dst, src, p, clip, limits);
@@ -370,6 +372,24 @@ pub(crate) fn append_clipped_keep(dst: &mut DisplayList, src: &DisplayList, clip
         }
     }
     true
+}
+
+/// Carry `src`'s unpainted areas into `dst`, clipped as fills are.
+fn append_unpainted(dst: &mut DisplayList, src: &[Vec2], clip: &Clip, limits: Limits) {
+    if src.is_empty() {
+        return;
+    }
+    let max = limits.left(dst).points;
+    let (cut, all) = match clip {
+        Clip::Rect(rect) => clip::clip_triangles_within(src, rect, max),
+        Clip::Poly(c) => c.clip_triangles_within(src, max),
+        Clip::Outside(c) => c.clip_triangles_outside_within(src, max),
+    };
+    for q in &cut {
+        dst.bounds.add(*q);
+    }
+    dst.unpainted.extend(cut);
+    whole(dst, all);
 }
 
 /// Append primitive `p` of `src` to `dst`, clipped to `clip`, within `limits`; false when a piece
