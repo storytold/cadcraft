@@ -24,7 +24,7 @@ mod radial;
 
 use angular::{AngularM, ArcLenM, run_angular, run_arclen};
 pub(super) use common::segment_at;
-use common::{DimText, add_dim, assoc_enabled, circle_at, dim, radial_of};
+use common::{DimText, assoc_enabled, circle_at, dim, radial_of};
 pub(super) use edit::forget_text_inside;
 use edit::{
     DimSpaceM, OverrideM, dims_of, home_text_inside, run_dimspace, run_dimtedit, run_disassociate, run_override, run_reassociate, run_tedit,
