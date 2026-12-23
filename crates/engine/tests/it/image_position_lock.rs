@@ -142,8 +142,11 @@ fn lock_command_locks_unlocks_reports_and_is_undoable() {
     let a = add_image(&mut s, (100.0, 0.0), false);
     let b = add_image(&mut s, (200.0, 0.0), false);
     s.set_selection(vec![a, b]);
-    assert!(s.execute("imagepositionlock", &json!({ "locked": true })).is_err(), "two selected images are ambiguous");
-    assert!(!locked(&s, a) && !locked(&s, b));
+    let r = s.execute("imagepositionlock", &json!({ "locked": true })).unwrap();
+    assert_eq!(r["count"], json!(2));
+    assert_eq!(r["handles"].as_array().unwrap().len(), 2);
+    assert!(locked(&s, a) && locked(&s, b), "every directly selected image is acted on");
+    assert!(r["message"].as_str().unwrap().contains("Locked 2 images"), "{r}");
     s.cancel();
 }
 
@@ -341,6 +344,102 @@ fn mocoro_refuses_before_any_copy_for_a_locked_viewport_partner() {
     assert!(!r["handles"].as_array().unwrap().is_empty(), "the copy returns the new handles");
     assert_eq!(image_of(&s, img), placed, "the original image did not move");
     assert!(s.doc().unwrap().model.len() > before, "the copy was placed");
+}
+
+#[test]
+fn imlock_preselection_acts_on_images_and_skips_other_objects() {
+    hooks();
+    let mut s = Session::new();
+    let img = add_image(&mut s, (0.0, 0.0), true);
+    let line = s.execute("line", &json!({ "points": [[0.0, 10.0], [10.0, 10.0]] })).unwrap();
+    let lh = Handle::parse_hex(line["handles"][0].as_str().unwrap()).unwrap();
+    let history = stacks(&s);
+    s.set_selection(vec![img, lh]);
+    let r = s.execute("imagepositionlock", &json!({ "locked": false })).unwrap();
+    assert!(!locked(&s, img), "the selected image is unlocked despite the skipped line");
+    assert_eq!(r["skipped"], json!(1));
+    assert_eq!(r["count"], json!(1));
+    let msg = r["message"].as_str().unwrap();
+    assert!(msg.contains("unlocked") && msg.contains("1 other object") && msg.contains("skipped"), "{msg}");
+    assert_eq!(stacks(&s), (history.0 + 1, history.1), "the mixed selection is one undoable action");
+    let r = s.execute("imagepositionlock", &json!({})).unwrap();
+    assert_eq!(r["locked"], json!(false));
+    assert!(r["message"].as_str().unwrap().contains("1 other object") && r["message"].as_str().unwrap().contains("skipped"));
+    // Two images plus a line: both images are acted on and the message states the counts.
+    let a = add_image(&mut s, (100.0, 0.0), true);
+    let b = add_image(&mut s, (200.0, 0.0), false);
+    s.set_selection(vec![a, b, lh]);
+    let r = s.execute("imagepositionlock", &json!({ "locked": true })).unwrap();
+    assert_eq!(r["count"], json!(2));
+    assert_eq!(r["skipped"], json!(1));
+    assert_eq!(r["changedCount"], json!(1));
+    let msg = r["message"].as_str().unwrap();
+    assert!(msg.contains("Locked 1 of 2 images") && msg.contains("1 already locked") && msg.contains("1 other object"), "{msg}");
+    assert!(locked(&s, a) && locked(&s, b));
+    let r = s.execute("imagepositionlock", &json!({ "locked": false })).unwrap();
+    assert_eq!(r["changedCount"], json!(2));
+    let msg = r["message"].as_str().unwrap();
+    assert!(msg.contains("Unlocked 2 images") && msg.contains("1 other object"), "{msg}");
+    assert!(!locked(&s, a) && !locked(&s, b));
+}
+
+#[test]
+fn imlock_all_pick_acts_on_images_with_safe_default_and_skipped_count() {
+    hooks();
+    let mut s = Session::new();
+    let img = add_image(&mut s, (0.0, 0.0), true);
+    let line = s.execute("line", &json!({ "points": [[0.0, 10.0], [10.0, 10.0]] })).unwrap();
+    let lh = Handle::parse_hex(line["handles"][0].as_str().unwrap()).unwrap();
+    let before = s.state().unwrap().doc.clone();
+    let dirty = s.state().unwrap().is_dirty();
+    let history = stacks(&s);
+    s.start("imagepositionlock").unwrap();
+    // The pick route receives every object ALL selects; the line is skipped and counted.
+    s.input(Input::Pick(vec![img, lh])).unwrap();
+    assert!(s.log.iter().any(|l| l.contains("1 image selected") && l.contains("1 other object") && l.contains("skipped")), "{:?}", s.log);
+    assert!(s.log.iter().any(|l| l.contains("defaults to Lock")), "a mixed pick defaults to Lock: {:?}", s.log);
+    assert!(s.state().unwrap().doc.entity(img).is_some(), "the image remains selected");
+    s.input(Input::Enter).unwrap();
+    assert!(locked(&s, img), "Enter with a skipped object does not silently unlock the image");
+    assert!(Arc::ptr_eq(&before, &s.state().unwrap().doc), "the no-op Lock leaves the drawing unchanged");
+    assert_eq!(stacks(&s), history, "Enter leaves history unchanged");
+    assert_eq!(s.state().unwrap().is_dirty(), dirty);
+    assert!(s.log.iter().rev().any(|l| l.contains("already locked") && l.contains("1 other object")), "{:?}", s.log);
+    // Explicit Unlock acts on the selected image, skips the line and says so.
+    s.set_selection(vec![img, lh]);
+    s.start("imagepositionlock").unwrap();
+    s.input(Input::Text("unlock".into())).unwrap();
+    assert!(!locked(&s, img));
+    assert_eq!(stacks(&s).0, history.0 + 1);
+    assert!(s.log.iter().rev().any(|l| l.contains("unlocked") && l.contains("1 other object")), "{:?}", s.log);
+    // Two images, one locked and one unlocked, plus a line: ALL + Enter defaults to Lock and never
+    // silently unlocks the locked one; explicit Unlock unlocks both and reports the counts.
+    let mut s = Session::new();
+    let a = add_image(&mut s, (0.0, 0.0), true);
+    let b = add_image(&mut s, (100.0, 0.0), false);
+    let l2 = s.execute("line", &json!({ "points": [[0.0, 10.0], [10.0, 10.0]] })).unwrap();
+    let l2 = Handle::parse_hex(l2["handles"][0].as_str().unwrap()).unwrap();
+    s.start("imagepositionlock").unwrap();
+    s.input(Input::Pick(vec![a, b, l2])).unwrap();
+    assert!(locked(&s, a) && !locked(&s, b), "picking only selects the targets and reports them");
+    assert!(
+        s.log.iter().any(|l| l.contains("2 images selected") && l.contains("1 locked, 1 unlocked") && l.contains("1 other object")),
+        "{:?}",
+        s.log
+    );
+    s.input(Input::Enter).unwrap();
+    assert!(locked(&s, a), "Enter with several images never unlocks the locked image");
+    assert!(locked(&s, b), "Enter with several images locks the unlocked image");
+    assert!(
+        s.log.iter().rev().any(|l| l.contains("Locked 1 of 2 images") && l.contains("1 already locked") && l.contains("1 other object")),
+        "{:?}",
+        s.log
+    );
+    s.set_selection(vec![a, b, l2]);
+    s.start("imagepositionlock").unwrap();
+    s.input(Input::Text("unlock".into())).unwrap();
+    assert!(!locked(&s, a) && !locked(&s, b), "explicit Unlock unlocks every selected image");
+    assert!(s.log.iter().rev().any(|l| l.contains("Unlocked 2 images") && l.contains("1 other object")), "{:?}", s.log);
 }
 
 #[test]

@@ -58,8 +58,8 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("imagepositionlock", "Image Position Lock", run_imagepositionlock)
             .alias(&["imlock"])
             .params(
-                "{handle?: an IMAGE's handle, block?: the block definition holding a nested image, locked?: true|false (omit to report)} → \
-                 {handle, space, layout?, block?, locked, changed, message}",
+                "{handle?: an IMAGE's handle, block?: the block definition holding a nested image, locked?: true|false (omit to report)}; without handle acts on all directly selected images, ignoring other objects → \
+                 {handle?, handles, count, skipped, space?, layout?, block?, locked, changed, changedCount?, message}",
             )
             .interactive(|_| Ok(Box::new(ImagePositionLockM::default()))),
     ]
@@ -730,7 +730,20 @@ fn resolve_image(d: &Drawing, h: Handle, block: Option<&str>) -> Result<(ImageSt
     image_lock::image_entry(d, h).map(|(store, _)| (store, h)).ok_or_else(|| bad(LOCK_ID, format!("no image with handle {}", h.hex())))
 }
 
-const SELECT_IMAGE: &str = "select one image directly (use handle and block for a nested image)";
+const SELECT_IMAGE: &str = "select at least one image directly (use handle and block for a nested image)";
+
+/// One directly selected image target.
+#[derive(Clone)]
+struct LockTarget {
+    store: ImageStore,
+    handle: Handle,
+}
+
+/// The directly selected images and how many selected objects were not images (skipped).
+struct LockSelection {
+    targets: Vec<LockTarget>,
+    skipped: usize,
+}
 
 /// A directly selected image handle, with the store that holds it. Block references are not
 /// searched: name a nested image by its handle and block instead.
@@ -741,17 +754,47 @@ fn image_target_in(d: &Drawing, h: Handle) -> Option<(ImageStore, Handle)> {
     image_lock::image_entry(d, h).map(|(store, _)| (store, h))
 }
 
-/// The single directly selected image; a block reference, several objects or no selection is
-/// refused with the rule the command uses.
-fn selected_image(s: &Session) -> Result<(ImageStore, Handle)> {
-    let selected = s.selection();
-    if let [h] = selected.as_slice() {
-        let d = s.doc()?;
-        if let Some(target) = image_target_in(d, *h) {
-            return Ok(target);
+/// Collect every directly selected image, ignoring other selected objects and counting them as
+/// skipped. Refuse only when no selected object is an image.
+fn direct_image_targets(d: &Drawing, hs: &[Handle]) -> Result<LockSelection> {
+    let mut targets = Vec::new();
+    let mut skipped = 0usize;
+    let mut seen = std::collections::HashSet::new();
+    for h in hs {
+        if !seen.insert(*h) {
+            continue;
+        }
+        if let Some((store, handle)) = image_target_in(d, *h) {
+            targets.push(LockTarget { store, handle });
+        } else {
+            skipped += 1;
         }
     }
-    Err(bad(LOCK_ID, SELECT_IMAGE))
+    if targets.is_empty() {
+        let detail = if skipped == 0 {
+            SELECT_IMAGE.to_string()
+        } else {
+            format!("{SELECT_IMAGE}; {skipped} other {} skipped", if skipped == 1 { "object" } else { "objects" })
+        };
+        return Err(bad(LOCK_ID, detail));
+    }
+    Ok(LockSelection { targets, skipped })
+}
+
+fn selected_targets(s: &Session) -> Result<LockSelection> {
+    let d = s.doc()?;
+    direct_image_targets(d, &s.selection())
+}
+
+/// A message suffix that says how many selected non-image objects were skipped.
+fn skipped_note(skipped: usize) -> String {
+    if skipped == 0 {
+        String::new()
+    } else if skipped == 1 {
+        " 1 other object was skipped.".to_string()
+    } else {
+        format!(" {skipped} other objects were skipped.")
+    }
 }
 
 fn lock_state(d: &Drawing, store: &ImageStore, h: Handle) -> Result<bool> {
@@ -761,10 +804,9 @@ fn lock_state(d: &Drawing, store: &ImageStore, h: Handle) -> Result<bool> {
         .ok_or_else(|| bad(LOCK_ID, format!("no image with handle {}", h.hex())))
 }
 
-/// Lock or unlock through copy-on-write; the caller's command records the one undo step. The
-/// state is read first: `doc_mut` is copy-on-write, so taking it for a request that changes
-/// nothing would clone the drawing and mark it dirty.
-fn apply_lock(s: &mut Session, store: &ImageStore, h: Handle, locked: bool) -> Result<bool> {
+/// Whether a lock change on this target is allowed (not a linked drawing or outside a REFEDIT
+/// working set). Checked for every target before any target is written.
+fn check_lock_change(s: &Session, store: &ImageStore, h: Handle) -> Result<()> {
     if let Some(r) = s.doc()?.refedit.as_ref() {
         if r.xref.is_some() && (r.owns(h) || matches!(store, ImageStore::Block(_))) {
             return Err(bad(LOCK_ID, "This picture comes from a linked drawing. Change its lock in the source drawing."));
@@ -773,14 +815,21 @@ fn apply_lock(s: &mut Session, store: &ImageStore, h: Handle, locked: bool) -> R
             return Err(bad(LOCK_ID, "Only the working set can be edited during REFEDIT (REFSET adds objects, REFCLOSE ends the edit)."));
         }
     }
-    if lock_state(s.doc()?, store, h)? == locked {
-        return Ok(false);
-    }
     if let ImageStore::Block(name) = store
         && let Some(b) = s.doc()?.block(name)
         && (b.xref_path.is_some() || b.name.contains('|'))
     {
         return Err(bad(LOCK_ID, "This picture comes from a linked drawing. Change its lock in the source drawing."));
+    }
+    Ok(())
+}
+
+/// Lock or unlock through copy-on-write. The state is read first: `doc_mut` is copy-on-write, so
+/// taking it for a request that changes nothing would clone the drawing and mark it dirty.
+fn apply_lock(s: &mut Session, store: &ImageStore, h: Handle, locked: bool) -> Result<bool> {
+    check_lock_change(s, store, h)?;
+    if lock_state(s.doc()?, store, h)? == locked {
+        return Ok(false);
     }
     let changed = image_lock::set_locked(s.doc_mut()?, store, h, locked).ok_or_else(|| bad(LOCK_ID, format!("no image with handle {}", h.hex())))?;
     if changed
@@ -797,55 +846,150 @@ fn apply_lock(s: &mut Session, store: &ImageStore, h: Handle, locked: bool) -> R
     Ok(changed)
 }
 
+/// Report or set the lock on every target image. `skipped` is the number of selected non-image
+/// objects ignored; every message states it. Multiple images are all acted on, and the message
+/// states how many changed and how many were already in the requested state.
+fn execute_lock_targets(s: &mut Session, targets: &[LockTarget], skipped: usize, locked: Option<bool>) -> Result<Value> {
+    let n = targets.len();
+    let states: Vec<bool> = targets.iter().map(|t| lock_state(s.doc()?, &t.store, t.handle)).collect::<Result<_>>()?;
+    let handles: Vec<String> = targets.iter().map(|t| t.handle.hex()).collect();
+    let Some(want) = locked else {
+        let note = skipped_note(skipped);
+        if n == 1 {
+            let current = states.first().copied().unwrap_or(false);
+            let mut out = with_store(
+                json!({ "handle": targets[0].handle.hex(), "handles": handles, "count": n, "skipped": skipped, "locked": current, "changed": false }),
+                &targets[0].store,
+            );
+            out["message"] = json!(format!("{}{note}", if current { "Image position is locked." } else { "Image position is not locked." }));
+            return Ok(out);
+        }
+        let locked_n = states.iter().filter(|s| **s).count();
+        let state = if locked_n == n {
+            json!(true)
+        } else if locked_n == 0 {
+            json!(false)
+        } else {
+            Value::Null
+        };
+        return Ok(json!({
+            "handles": handles,
+            "count": n,
+            "skipped": skipped,
+            "locked": state,
+            "changed": false,
+            "message": format!("Selected {n} images: {locked_n} locked, {} unlocked.{note}", n - locked_n),
+        }));
+    };
+    for t in targets {
+        check_lock_change(s, &t.store, t.handle)?;
+    }
+    let mut changed_count = 0usize;
+    for (t, was) in targets.iter().zip(states.iter()) {
+        if *was != want && apply_lock(s, &t.store, t.handle, want)? {
+            changed_count += 1;
+        }
+    }
+    let note = skipped_note(skipped);
+    let message = if n == 1 {
+        match (changed_count > 0, want) {
+            (true, true) => format!("Image position locked.{note}"),
+            (true, false) => format!("Image position unlocked.{note}"),
+            (false, true) => format!("Image position is already locked.{note}"),
+            (false, false) => format!("Image position is already unlocked.{note}"),
+        }
+    } else {
+        let already = n - changed_count;
+        let core = match (want, changed_count) {
+            (true, 0) => format!("{n} images are already locked."),
+            (true, c) if c == n => format!("Locked {n} images."),
+            (true, c) => format!("Locked {c} of {n} images; {already} already locked."),
+            (false, 0) => format!("{n} images are already unlocked."),
+            (false, c) if c == n => format!("Unlocked {n} images."),
+            (false, c) => format!("Unlocked {c} of {n} images; {already} already unlocked."),
+        };
+        format!("{core}{note}")
+    };
+    let mut out = json!({
+        "handles": handles,
+        "count": n,
+        "skipped": skipped,
+        "locked": want,
+        "changed": changed_count > 0,
+        "changedCount": changed_count,
+        "message": message,
+    });
+    if n == 1 {
+        out["handle"] = json!(targets[0].handle.hex());
+        out = with_store(out, &targets[0].store);
+    }
+    Ok(out)
+}
+
 /// IMAGEPOSITIONLOCK `{handle?, block?, locked?}`: report an image's position lock, or set it.
-/// The lock belongs to the image entity, so a nested image is named by its handle and the block
-/// definition that holds it, and every reference of that block shares the state. A report or a
-/// request that changes nothing returns the same drawing, so it records no undo step; a change is
-/// one undoable action.
+/// Without `handle`, acts on every directly selected IMAGE and ignores other selected objects,
+/// stating how many were skipped. A selection with no image is refused. A report or a request
+/// that changes nothing records no undo step; changes across selected images are one command.
 fn run_imagepositionlock(s: &mut Session, p: &Value) -> Result<Value> {
     let block = str_param(p, "block").map(str::trim).filter(|b| !b.is_empty()).map(str::to_string);
-    let (store, h) = match p.get("handle") {
+    let selection = match p.get("handle") {
         Some(v) => {
             let h = super::curves::handle_value(v).ok_or_else(|| bad(LOCK_ID, "`handle` must be a hex handle or a handle number"))?;
             let d = s.doc()?;
-            if let Some(name) = block.as_deref()
+            let store = if let Some(name) = block.as_deref()
                 && s.state()?.block_editor().is_some_and(|active| match (d.block(name), d.block(active)) {
                     (Some(requested), Some(edited)) => Arc::ptr_eq(requested, edited),
                     (None, None) => active.eq_ignore_ascii_case(name),
                     _ => false,
-                })
-            {
-                (ImageStore::Model, h)
+                }) {
+                ImageStore::Model
             } else {
-                resolve_image(d, h, block.as_deref())?
-            }
+                resolve_image(d, h, block.as_deref())?.0
+            };
+            LockSelection { targets: vec![LockTarget { store, handle: h }], skipped: 0 }
         }
-        None => selected_image(s)?,
+        None => selected_targets(s)?,
     };
-    let current = lock_state(s.doc()?, &store, h)?;
-    let mut out = with_store(json!({ "handle": h.hex(), "locked": current, "changed": false }), &store);
-    let Some(locked) = p.get("locked") else {
-        out["message"] = json!(if current { "Image position is locked." } else { "Image position is not locked." });
-        return Ok(out);
-    };
-    let want = locked.as_bool().ok_or_else(|| bad(LOCK_ID, "`locked` must be true or false"))?;
-    let changed = apply_lock(s, &store, h, want)?;
-    out["changed"] = json!(changed);
-    out["locked"] = json!(want);
-    out["message"] = json!(match (changed, want) {
-        (true, true) => "Image position locked.",
-        (true, false) => "Image position unlocked.",
-        (false, true) => "Image position is already locked.",
-        (false, false) => "Image position is already unlocked.",
-    });
-    Ok(out)
+    let want = p.get("locked").map(|v| v.as_bool().ok_or_else(|| bad(LOCK_ID, "`locked` must be true or false"))).transpose()?;
+    execute_lock_targets(s, &selection.targets, selection.skipped, want)
 }
 
-/// IMAGEPOSITIONLOCK at the command line: pick an image, then Lock/Unlock.
+/// IMAGEPOSITIONLOCK at the command line: pick directly selected images, then Lock/Unlock up to the
+/// selected images. Non-image objects are skipped and reported. With several images or skipped
+/// objects the default option is Lock, so Enter never silently unlocks a multi-object selection.
 #[derive(Default)]
 struct ImagePositionLockM {
-    target: Option<(ImageStore, Handle)>,
-    locked: bool,
+    targets: Vec<LockTarget>,
+    skipped: usize,
+    default_lock: bool,
+}
+
+impl ImagePositionLockM {
+    fn set_targets(&mut self, s: &mut Session, selection: LockSelection) -> Result<()> {
+        let n = selection.targets.len();
+        let states: Vec<bool> = selection.targets.iter().map(|t| lock_state(s.doc()?, &t.store, t.handle)).collect::<Result<_>>()?;
+        let locked_n = states.iter().filter(|s| **s).count();
+        self.default_lock = n > 1 || selection.skipped > 0 || locked_n == 0;
+        let summary = if n == 1 {
+            format!("1 image selected ({}).", if locked_n == 1 { "locked" } else { "unlocked" })
+        } else {
+            format!("{n} images selected ({locked_n} locked, {} unlocked).", n - locked_n)
+        };
+        let suffix = skipped_note(selection.skipped);
+        let default = if self.default_lock { "Lock" } else { "Unlock" };
+        s.echo(format!("IMLOCK: {summary}{suffix} Enter defaults to {default}."));
+        self.targets = selection.targets;
+        self.skipped = selection.skipped;
+        Ok(())
+    }
+
+    fn finish(&self, s: &mut Session, want: bool) -> Result<Step> {
+        let out = execute_lock_targets(s, &self.targets, self.skipped, Some(want))?;
+        if let Some(message) = out["message"].as_str() {
+            s.echo(message.to_string());
+        }
+        Ok(Step::Done)
+    }
 }
 
 impl Interactive for ImagePositionLockM {
@@ -853,45 +997,48 @@ impl Interactive for ImagePositionLockM {
         "IMAGEPOSITIONLOCK"
     }
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
-        if let Ok((store, h)) = selected_image(s)
-            && let Some(locked) = s.doc().ok().and_then(|d| image_lock::entity_in(d, &store, h)).map(|e| e.common.image_position_locked())
-        {
-            self.locked = locked;
-            self.target = Some((store, h));
+        if !s.selection().is_empty() {
+            let selection = selected_targets(s)?;
+            self.set_targets(s, selection)?;
         }
         Ok(Step::Continue)
     }
     fn prompt(&self, _s: &Session) -> Prompt {
-        match &self.target {
-            None => Prompt::new("Select an image directly", Accept { select: true, ..Accept::TEXT }),
-            Some(_) => {
-                Prompt::new("Enter image lock option", Accept::TEXT).kw(&["Lock", "Unlock"]).default(if self.locked { "Unlock" } else { "Lock" })
-            }
+        if self.targets.is_empty() {
+            Prompt::new("Select an image directly", Accept { select: true, ..Accept::TEXT })
+        } else {
+            Prompt::new("Enter image lock option", Accept::TEXT).kw(&["Lock", "Unlock"]).default(if self.default_lock { "Lock" } else { "Unlock" })
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         match i {
             Input::Cancel => Ok(Step::Cancel),
             Input::Enter => {
-                let Some((store, h)) = self.target.clone() else { return Ok(Step::Done) };
-                apply_lock(s, &store, h, !self.locked)?;
-                Ok(Step::Done)
+                if self.targets.is_empty() {
+                    return Ok(Step::Done);
+                }
+                self.finish(s, self.default_lock)
             }
             Input::Pick(hs) => {
                 let resolved = {
                     let d = s.doc()?;
-                    hs.first().copied().and_then(|h| image_target_in(d, h))
+                    direct_image_targets(d, &hs)
                 };
-                let Some((store, target)) = resolved else {
-                    s.echo("Select an image directly (use its handle and block for a nested image).".to_string());
-                    return Ok(Step::Continue);
-                };
-                self.locked = lock_state(s.doc()?, &store, target)?;
-                self.target = Some((store, target));
-                Ok(Step::Continue)
+                match resolved {
+                    Ok(selection) => {
+                        self.set_targets(s, selection)?;
+                        Ok(Step::Continue)
+                    }
+                    Err(e) => {
+                        s.echo(e.to_string());
+                        Ok(Step::Continue)
+                    }
+                }
             }
             Input::Keyword(k) | Input::Text(k) => {
-                let Some((store, h)) = self.target.clone() else { return Ok(Step::Continue) };
+                if self.targets.is_empty() {
+                    return Ok(Step::Continue);
+                }
                 let want = if k.trim().eq_ignore_ascii_case("lock") {
                     true
                 } else if k.trim().eq_ignore_ascii_case("unlock") {
@@ -900,8 +1047,7 @@ impl Interactive for ImagePositionLockM {
                     s.echo("Enter Lock or Unlock.".to_string());
                     return Ok(Step::Continue);
                 };
-                apply_lock(s, &store, h, want)?;
-                Ok(Step::Done)
+                self.finish(s, want)
             }
             _ => Ok(Step::Continue),
         }
