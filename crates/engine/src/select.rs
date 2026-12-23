@@ -199,32 +199,40 @@ fn insert_geometry(d: &Drawing, e: &Entity, tol: f64, frozen: &[String]) -> std:
 
 /// The polylines a block reference is hit along, from what it draws (`list`).
 fn insert_polylines(list: &cadcraft_render::DisplayList) -> hit_geom_cache::Polylines {
-    list.prims
-        .iter()
-        .flat_map(|p| match p.kind {
+    let mut out = hit_geom_cache::Polylines::default();
+    for p in &list.prims {
+        let (polys, infinite) = match p.kind {
             // A fill is drawn without an outline: it is hit on the closed boundary of what it
             // covers, not on each triangle (a SOLID's diagonal is no edge of it).
-            cadcraft_render::Kind::Tris | cadcraft_render::Kind::Mask => list.fill_outlines(p),
+            cadcraft_render::Kind::Tris | cadcraft_render::Kind::Mask => (list.fill_outlines(p), false),
             cadcraft_render::Kind::Infinite { ray } => match list.points(p) {
                 [base, dir] => {
                     let far = 1e9;
-                    vec![vec![if ray { *base } else { *base - *dir * far }, *base + *dir * far]]
+                    (vec![vec![if ray { *base } else { *base - *dir * far }, *base + *dir * far]], true)
                 }
-                _ => Vec::new(),
+                _ => (Vec::new(), true),
             },
             // An image's points are its unclipped corners: it is hit on the outline of what
             // it shows, so a clipped-away part doesn't pick the reference.
-            cadcraft_render::Kind::Image { index } => match list.images.get(index as usize) {
-                Some(img) if img.clips.is_empty() => {
-                    let [a, b, c, d] = img.corners();
-                    vec![vec![a, b, c, d, a]]
-                }
-                Some(img) => shown_image_tris(img).as_chunks::<3>().0.iter().map(|t| vec![t[0], t[1], t[2], t[0]]).collect(),
-                None => Vec::new(),
-            },
-            _ => vec![list.points(p).to_vec()],
-        })
-        .collect()
+            cadcraft_render::Kind::Image { index } => (
+                match list.images.get(index as usize) {
+                    Some(img) if img.clips.is_empty() => {
+                        let [a, b, c, d] = img.corners();
+                        vec![vec![a, b, c, d, a]]
+                    }
+                    Some(img) => shown_image_tris(img).as_chunks::<3>().0.iter().map(|t| vec![t[0], t[1], t[2], t[0]]).collect(),
+                    None => Vec::new(),
+                },
+                false,
+            ),
+            _ => (vec![list.points(p).to_vec()], false),
+        };
+        for pl in polys {
+            out.push(pl, infinite);
+        }
+    }
+    out.shrink_to_fit();
+    out
 }
 
 /// Hit geometry of the objects that are slow to draw (block references, dimensions, multileaders):
@@ -282,9 +290,33 @@ mod hit_geom_cache {
     pub(super) struct Polylines {
         pts: Vec<Vec2>,
         ends: Vec<usize>,
+        /// The numbers of the polylines that stand for a ray or an infinite line, drawn as a
+        /// segment about 1e9 long (none for most blocks).
+        infinite: Vec<usize>,
     }
 
     impl Polylines {
+        /// Adds a polyline; `infinite` when it is the segment standing for a ray or an infinite line.
+        pub fn push(&mut self, pl: Vec<Vec2>, infinite: bool) {
+            self.pts.extend(pl);
+            if infinite {
+                self.infinite.push(self.ends.len());
+            }
+            self.ends.push(self.pts.len());
+        }
+
+        pub fn shrink_to_fit(&mut self) {
+            self.pts.shrink_to_fit();
+            self.ends.shrink_to_fit();
+            self.infinite.shrink_to_fit();
+        }
+
+        /// The polylines but those standing for a ray or an infinite line, which have no end to
+        /// hold in a window.
+        pub fn finite_vecs(&self) -> Vec<Vec<Vec2>> {
+            self.iter().enumerate().filter(|(i, _)| !self.infinite.contains(i)).map(|(_, pl)| pl.to_vec()).collect()
+        }
+
         pub fn iter(&self) -> impl Iterator<Item = &[Vec2]> + '_ {
             let mut start = 0;
             self.ends.iter().map(move |&end| {
@@ -303,11 +335,9 @@ mod hit_geom_cache {
         fn from_iter<I: IntoIterator<Item = Vec<Vec2>>>(iter: I) -> Self {
             let mut out = Polylines::default();
             for pl in iter {
-                out.pts.extend(pl);
-                out.ends.push(out.pts.len());
+                out.push(pl, false);
             }
-            out.pts.shrink_to_fit();
-            out.ends.shrink_to_fit();
+            out.shrink_to_fit();
             out
         }
     }
@@ -364,7 +394,7 @@ mod hit_geom_cache {
             + size_of_val(&*l.prim_layers)
             + size_of_val(&*l.texts)
             + size_of_val(&*l.pens);
-        let polys = size_of_val(&*h.polys.pts) + size_of_val(&*h.polys.ends) + size_of_val(&*h.image_tris);
+        let polys = size_of_val(&*h.polys.pts) + size_of_val(&*h.polys.ends) + size_of_val(&*h.polys.infinite) + size_of_val(&*h.image_tris);
         let text = h.text.iter().map(|p| size_of::<Vec<Vec2>>() + size_of_val(&**p)).sum::<usize>();
         entity + list + polys + text
     }
@@ -969,7 +999,18 @@ fn closed(c: [Vec2; 4]) -> Vec<Vec2> {
 /// dimension, multileader or block reference, the boxes around its text (so a fence across a
 /// block's text selects it although the block also draws lines elsewhere).
 fn selection_polylines<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>, tol: f64) -> Vec<Vec<Vec2>> {
-    let mut polys = hit_polylines_in(d, e, view, tol);
+    selection_polylines_of(d, e, view, tol, false)
+}
+
+/// [`selection_polylines`], for a window that must hold them (`finite` true) leaving out a block
+/// reference's rays and infinite lines, as the box of [`in_window_in`] does: the bounds of a block
+/// do not reach along them, so nothing of them has to lie inside the window.
+fn selection_polylines_of<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>, tol: f64, finite: bool) -> Vec<Vec<Vec2>> {
+    let mut polys = if finite && matches!(e.kind, EntityKind::Insert(_)) {
+        insert_geometry(d, e, tol, view.frozen()).polys.finite_vecs()
+    } else {
+        hit_polylines_in(d, e, view, tol)
+    };
     if matches!(e.kind, EntityKind::Dimension(_) | EntityKind::Insert(_) | EntityKind::MLeader(_)) {
         polys.extend(text_outlines(d, e, view, tol).iter().flat_map(|hit| hit.text.iter().cloned()));
     }
@@ -1840,7 +1881,8 @@ fn polygon_hits(d: &Drawing, space: &Space, frozen: &[String], poly: &[Vec2], cr
             }
         };
         let mut hit = boxed
-            && (test(&selection_polylines(d, e, &mut view, tol)) || (crossing && eb.contains_box(&pb) && wholly_inside(d, e, &mut view, tol, poly)));
+            && (test(&selection_polylines_of(d, e, &mut view, tol, turned_window && !crossing))
+                || (crossing && eb.contains_box(&pb) && wholly_inside(d, e, &mut view, tol, poly)));
         // A window polygon also holds a text whose box it doesn't hold when it holds what the text
         // draws ([`drawn_text`], #3731).
         if !hit && !crossing && eb.intersects(&pb) {

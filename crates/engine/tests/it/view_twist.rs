@@ -260,6 +260,67 @@ fn a_drag_window_at_a_quarter_turn_takes_what_the_box_takes() {
     assert_eq!(drag(270, Vec2::new(-1.0, -1.0), Vec2::new(11.0, 11.0)), 1);
 }
 
+/// At a slanted twist a drag window is a turned rectangle in the drawing. A window round a block
+/// holding an XLINE takes it (the infinite line has no end to hold), a block of nothing but an
+/// XLINE stays out of a window, and a crossing window inside a SOLID, or inside what a block
+/// reference fills, takes the object.
+#[test]
+fn a_drag_window_at_a_slanted_twist_keeps_the_rules_of_a_box() {
+    use cadcraft_doc::{Block, Common, Entity, EntityKind, Handle, Insert, RayLine, Solid, Space};
+    use cadcraft_engine::geom::Vec3;
+    const TWIST: f64 = 30.0;
+    let xline = || Entity::new(Handle(10), EntityKind::XLine(RayLine { base: Vec3::new(5.0, 5.0, 0.0), dir: Vec3::new(1.0, 0.0, 0.0) }));
+    let side = |n: u64, a: (f64, f64), b: (f64, f64)| {
+        Entity::new(Handle(n), EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(a.0, a.1, 0.0), b: Vec3::new(b.0, b.1, 0.0) }))
+    };
+    let corners = [Vec3::new(0.0, 0.0, 0.0), Vec3::new(20.0, 0.0, 0.0), Vec3::new(0.0, 20.0, 0.0), Vec3::new(0.0, 20.0, 0.0)];
+    let solid = move || Entity::new(Handle(20), EntityKind::Solid(Solid { corners }));
+    // A drag round `centre`, `half` out to each side on screen: left to right for a window,
+    // right to left for a crossing window.
+    let drag = |block: Vec<Entity>, direct: Option<EntityKind>, centre: Vec2, half: f64, crossing: bool| {
+        let mut s = Session::new();
+        s.viewport_px = (1200.0, 800.0);
+        let d = s.doc_mut().unwrap();
+        if !block.is_empty() {
+            let mut b = Block::new("held");
+            for e in block {
+                b.entities.push(e);
+            }
+            d.blocks.insert(b.name.clone(), std::sync::Arc::new(b));
+            d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "held".into(), ..Default::default() })).unwrap();
+        }
+        if let Some(kind) = direct {
+            d.add(&Space::Model, Common::default(), kind).unwrap();
+        }
+        s.execute("view.set", &json!({ "center": [5, 5], "height": 20 })).unwrap();
+        s.execute("dview", &json!({ "twist": TWIST })).unwrap();
+        let turn = -TWIST.to_radians();
+        let (left, right) = (centre + Vec2::new(-half, half).rotate(turn), centre + Vec2::new(half, -half).rotate(turn));
+        let (from, to) = if crossing { (right, left) } else { (left, right) };
+        assert!(s.begin_window(from));
+        s.idle_click(to, false).unwrap();
+        s.selection().len()
+    };
+    let framed = || {
+        vec![
+            xline(),
+            side(11, (0.0, 0.0), (10.0, 0.0)),
+            side(12, (10.0, 0.0), (10.0, 10.0)),
+            side(13, (10.0, 10.0), (0.0, 10.0)),
+            side(14, (0.0, 10.0), (0.0, 0.0)),
+        ]
+    };
+    let centre = Vec2::new(5.0, 5.0);
+    assert_eq!(drag(framed(), None, centre, 9.0, false), 1);
+    assert_eq!(drag(vec![xline()], None, centre, 9.0, false), 0);
+    // Inside the SOLID's fill, away from its outline, and inside a block's SOLID.
+    let inside = Vec2::new(4.0, 4.0);
+    assert_eq!(drag(Vec::new(), Some(solid().kind), inside, 0.5, true), 1);
+    assert_eq!(drag(vec![solid()], None, inside, 0.5, true), 1);
+    // The same window in the empty corner of the triangle's box selects nothing.
+    assert_eq!(drag(vec![solid()], None, Vec2::new(16.0, 16.0), 0.5, true), 0);
+}
+
 /// The preview uses the Model tab's live view, as PLOT does: on a tiled Model tab that is the
 /// active tile's twist, not the drawing's saved first `*Active` tile.
 #[test]
