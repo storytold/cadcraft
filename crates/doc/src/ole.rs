@@ -1,10 +1,9 @@
 //! The picture inside an OLE2FRAME's data: a compound file whose `CONTENTS` stream holds a device
-//! independent bitmap (what AutoCAD stores for a picture pasted with Ctrl+V); a bitmap that a program keeps in the
-//! presentation or in its native data (Paint) is read too. The data is
+//! independent bitmap (what AutoCAD stores for a picture pasted with Ctrl+V). The data is
 //! hostile input; the compound file is read by `craft-cfb`, which bounds every chain and count.
 
 use craft_cfb::{CompoundFile, Limits, SIGNATURE};
-use craft_image_codecs::bmp_probe;
+use craft_image_codecs::{ChannelLayout, EncodeOptions, Format, Image, bmp_probe, encode};
 
 /// Where the compound file may start: the OLE data has a short header of its own before it.
 const SEARCH: usize = 512;
@@ -12,6 +11,10 @@ const SEARCH: usize = 512;
 const MAX_STREAM: u64 = 128 << 20;
 /// The most directory entries a picture's compound file may have (it holds one stream or so).
 const MAX_ENTRIES: usize = 4096;
+
+fn u32_at(b: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(b.get(at..at.checked_add(4)?)?.try_into().ok()?))
+}
 
 /// The stream `name` of the compound file in `data` (found within the first bytes: the OLE data
 /// has a header of its own before it).
@@ -24,6 +27,19 @@ fn stream(data: &[u8], name: &str) -> Option<Vec<u8>> {
         .find_map(|start| CompoundFile::open_with(data.get(start..)?, limits).ok()?.read_path_capped(name, MAX_STREAM).ok())
 }
 
+/// The metafile of an OLE object whose data is `data`, when it holds one: an Enhanced Metafile in the `CONTENTS` stream
+/// (what office programs store for a pasted cell range or text), or the presentation stream (`\u{2}OlePres000`) that
+/// AutoCAD keeps for most objects, whose picture is an Enhanced or a Windows Metafile; `None` for any other content.
+pub fn emf_bytes(data: &[u8]) -> Option<Vec<u8>> {
+    contents_emf(data).or_else(|| {
+        PRESENTATIONS.iter().find_map(|name| {
+            let s = stream(data, name)?;
+            let (format, picture) = presentation(&s)?;
+            metafile_picture(format, picture).then(|| picture.to_vec())
+        })
+    })
+}
+
 /// The presentation streams of an object: the picture a program keeps for showing it, in either of the two names writers
 /// give it.
 const PRESENTATIONS: [&str; 2] = ["\u{2}OlePres000", "\u{1}OlePres000"];
@@ -31,10 +47,6 @@ const PRESENTATIONS: [&str; 2] = ["\u{2}OlePres000", "\u{1}OlePres000"];
 const NATIVE: &str = "\u{1}Ole10Native";
 /// The clipboard format of a device independent bitmap.
 const CF_DIB: u32 = 8;
-
-fn u32_at(b: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(b.get(at..at.checked_add(4)?)?.try_into().ok()?))
-}
 
 /// The picture in a presentation stream and its clipboard format: the format (a marker word first), the target device (a
 /// size, 4 for none), the aspect, index, flags, reserved word, width and height, then the size of the picture and the
@@ -48,6 +60,40 @@ fn presentation(s: &[u8]) -> Option<(u32, &[u8])> {
     let size_at = 8usize.checked_add(device)?.checked_add(24)?;
     let size = usize::try_from(u32_at(s, size_at)?).ok()?;
     Some((format, s.get(size_at.checked_add(4)?..size_at.checked_add(4)?.checked_add(size)?)?))
+}
+
+fn contents_emf(data: &[u8]) -> Option<Vec<u8>> {
+    let contents = stream(data, "CONTENTS")?;
+    // The metafile starts with its header record (type 1) and has " EMF" at offset 40; some
+    // writers put a size field in front of it.
+    let at = (0..contents.len().min(16))
+        .find(|&i| contents.get(i..i + 4) == Some(&[1, 0, 0, 0][..]) && contents.get(i + 40..i + 44) == Some(&b" EMF"[..]))?;
+    let emf = contents.get(at..)?;
+    is_metafile(emf).then(|| emf.to_vec())
+}
+
+/// Whether `picture`, of clipboard format `format`, is a metafile: an Enhanced Metafile (14), or a Windows Metafile (3)
+/// with its placeable key or a plain header (type, header size of 9 words, version).
+fn metafile_picture(format: u32, picture: &[u8]) -> bool {
+    match format {
+        14 => is_metafile(picture),
+        3 => {
+            u32_at(picture, 0) == Some(0x9AC6_CDD7)
+                || (matches!(u16_at(picture, 0), Some(1 | 2)) && u16_at(picture, 2) == Some(9) && matches!(u16_at(picture, 4), Some(0x0100 | 0x0300)))
+        }
+        _ => false,
+    }
+}
+
+fn u16_at(b: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(b.get(at..at.checked_add(2)?)?.try_into().ok()?))
+}
+
+/// Whether `emf` is an Enhanced Metafile: its header record (type 1) is there whole, with the signature and the version
+/// every metafile carries. A stream that only has the type and the signature in the right places is not one.
+pub fn is_metafile(emf: &[u8]) -> bool {
+    let header = u32_at(emf, 4).and_then(|h| usize::try_from(h).ok()).is_some_and(|h| h >= 88 && h <= emf.len());
+    u32_at(emf, 0) == Some(1) && emf.get(40..44) == Some(&b" EMF"[..]) && header && u32_at(emf, 44) == Some(0x0001_0000)
 }
 
 /// A BMP file from the bytes of a bitmap: a file as it is, or a DIB (no file header) with one put on it.
@@ -86,6 +132,66 @@ pub fn bitmap_file(data: &[u8]) -> Option<Vec<u8>> {
         })
 }
 
+/// A compound file holding `contents` as its `CONTENTS` stream.
+pub fn compound_file(contents: &[u8]) -> Option<Vec<u8>> {
+    craft_cfb::write_streams(craft_cfb::Version::V3, &[("CONTENTS", contents)]).ok()
+}
+
+/// The data of an OLE2FRAME holding `picture`, a bitmap as a DIB, in the frame whose corners are `ul`,
+/// `ur`, `lr` and `ll`: the frame header the corners are kept in, then the compound file with its size.
+///
+/// `None` when the picture cannot be written, or could not be read back: a bitmap of [`MAX_STREAM`] bytes or more would be
+/// stored but never shown, so the caller makes the picture smaller.
+pub fn frame_data(corners: [(f64, f64); 4], dib: &[u8]) -> Option<Vec<u8>> {
+    if u64::try_from(dib.len()).ok()? >= MAX_STREAM {
+        return None;
+    }
+    let object = compound_file(dib)?;
+    let mut data = 0x5580u16.to_le_bytes().to_vec();
+    for (x, y) in corners {
+        for v in [x, y, 0.0] {
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    let mut extension = [0u8; 26];
+    // An embedded object.
+    extension[16..20].copy_from_slice(&1u32.to_le_bytes());
+    data.extend_from_slice(&extension);
+    data.extend_from_slice(&u32::try_from(object.len()).ok()?.to_le_bytes());
+    data.extend_from_slice(&object);
+    Some(data)
+}
+
+/// Whether the DIB of a `width` by `height` picture (24 bits a pixel, rows padded to four bytes, a 40-byte header) is
+/// under [`MAX_STREAM`], the most the reader takes: known from the size alone, before any pixel is copied.
+pub fn dib_fits(width: u32, height: u32) -> bool {
+    let row = (u64::from(width) * 3).div_ceil(4) * 4;
+    width > 0 && height > 0 && row.checked_mul(u64::from(height)).and_then(|n| n.checked_add(40)).is_some_and(|n| n < MAX_STREAM)
+}
+
+/// A bottom-up 24-bit DIB (no file header) of RGBA pixels, laid over white where they are not opaque.
+pub fn dib_of_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+    // Before the pixels are copied: a picture whose DIB the reader would refuse is not built at all.
+    if !dib_fits(width, height) {
+        return None;
+    }
+    let n = usize::try_from(width).ok()?.checked_mul(usize::try_from(height).ok()?)?;
+    if n == 0 || rgba.len() != n.checked_mul(4)? {
+        return None;
+    }
+    // A picture with see-through pixels is laid on white, as an OLE bitmap has no alpha.
+    let mut rgb = Vec::with_capacity(n * 3);
+    for px in rgba.as_chunks::<4>().0 {
+        let a = u32::from(px[3]);
+        let over = |c: u8| ((u32::from(c) * a + 255 * (255 - a) + 127) / 255) as u8;
+        rgb.extend_from_slice(&[over(px[0]), over(px[1]), over(px[2])]);
+    }
+    let image = Image::from_u8(width, height, ChannelLayout::Rgb, rgb).ok()?;
+    // A BMP file is a DIB behind a 14-byte file header.
+    let bmp = encode(&image, Format::Bmp, &EncodeOptions::default()).ok()?;
+    bmp.get(14..).map(<[u8]>::to_vec)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,10 +199,24 @@ mod tests {
 
     /// OLE object data: a header of its own, then a compound file with `contents` as its `CONTENTS`.
     fn ole(contents: &[u8]) -> Vec<u8> {
+        ole_streams(&[("CONTENTS", contents)])
+    }
+
+    fn ole_streams(streams: &[(&str, &[u8])]) -> Vec<u8> {
         let mut data = vec![0x80, 0x55];
         data.resize(100, 0);
-        data.extend(write_streams(Version::V3, &[("CONTENTS", contents)]).expect("a compound file"));
+        data.extend(write_streams(Version::V3, streams).expect("a compound file"));
         data
+    }
+
+    /// A presentation stream of `format` holding `picture`, as AutoCAD writes it (no target device).
+    fn presentation(format: u32, picture: &[u8]) -> Vec<u8> {
+        let mut s = Vec::new();
+        for w in [u32::MAX, format, 4, 1, u32::MAX, 0, 0, 100, 100, u32::try_from(picture.len()).unwrap()] {
+            s.extend_from_slice(&w.to_le_bytes());
+        }
+        s.extend_from_slice(picture);
+        s
     }
 
     fn dib(w: u32, h: u32) -> Vec<u8> {
@@ -166,33 +286,15 @@ mod tests {
         }
         assert_eq!(bitmap_file(&full[..full.len() - 600]), None);
     }
-    /// OLE object data with the given streams.
-    fn ole_streams(streams: &[(&str, &[u8])]) -> Vec<u8> {
-        let mut data = vec![0x80, 0x55];
-        data.resize(100, 0);
-        data.extend(write_streams(Version::V3, streams).expect("a compound file"));
-        data
-    }
-
-    /// A presentation stream of `format` holding `picture`, as AutoCAD writes it (no target device).
-    fn presentation_of(format: u32, picture: &[u8]) -> Vec<u8> {
-        let mut s = Vec::new();
-        for w in [u32::MAX, format, 4, 1, u32::MAX, 0, 0, 100, 100, u32::try_from(picture.len()).unwrap()] {
-            s.extend_from_slice(&w.to_le_bytes());
-        }
-        s.extend_from_slice(picture);
-        s
-    }
-
     #[test]
     fn a_bitmap_kept_only_in_the_presentation_is_found_under_either_name() {
         let expected = bitmap_file(&ole(&dib(4, 3))).expect("a bitmap");
-        let s = presentation_of(8, &dib(4, 3));
+        let s = presentation(8, &dib(4, 3));
         for name in ["\u{2}OlePres000", "\u{1}OlePres000"] {
             assert_eq!(bitmap_file(&ole_streams(&[(name, &s)])).as_ref(), Some(&expected), "{name:?}");
         }
         // A picture of another format is not a bitmap, and a contents stream that is none does not hide the presentation.
-        assert_eq!(bitmap_file(&ole_streams(&[("\u{2}OlePres000", &presentation_of(3, &dib(4, 3)))])), None);
+        assert_eq!(bitmap_file(&ole_streams(&[("\u{2}OlePres000", &presentation(3, &dib(4, 3)))])), None);
         assert_eq!(bitmap_file(&ole_streams(&[("CONTENTS", &[7u8; 100]), ("\u{2}OlePres000", &s)])), Some(expected));
     }
 
@@ -206,5 +308,100 @@ mod tests {
         let wrong = native(u32::MAX, &file);
         assert_eq!(bitmap_file(&ole_streams(&[("\u{1}Ole10Native", &wrong)])), Some(file));
         assert_eq!(bitmap_file(&ole_streams(&[("\u{1}Ole10Native", &native(10, &[7u8; 10]))])), None);
+    }
+
+    #[test]
+    fn a_metafile_in_the_older_presentation_stream_is_found_too() {
+        let emf = emf_header();
+        assert_eq!(emf_bytes(&ole_streams(&[("\u{1}OlePres000", &presentation(14, &emf))])), Some(emf));
+    }
+
+    /// A metafile header record of 88 bytes with the signature and version every metafile carries.
+    fn emf_header() -> Vec<u8> {
+        let mut h = vec![0u8; 88];
+        h[0..4].copy_from_slice(&1u32.to_le_bytes());
+        h[4..8].copy_from_slice(&88u32.to_le_bytes());
+        h[40..44].copy_from_slice(&0x464D_4520u32.to_le_bytes());
+        h[44..48].copy_from_slice(&0x0001_0000u32.to_le_bytes());
+        h
+    }
+
+    #[test]
+    fn a_metafile_in_the_presentation_stream_is_found_when_contents_has_none() {
+        let emf = emf_header();
+        let data = ole_streams(&[("\u{2}OlePres000", &presentation(14, &emf)), ("\u{1}Ole10Native", b"not a picture")]);
+        assert_eq!(emf_bytes(&data), Some(emf.clone()));
+        // A Windows Metafile with the placeable key.
+        let mut wmf = vec![0u8; 40];
+        wmf[0..4].copy_from_slice(&0x9AC6_CDD7u32.to_le_bytes());
+        assert_eq!(emf_bytes(&ole_streams(&[("\u{2}OlePres000", &presentation(3, &wmf))])), Some(wmf));
+        // The contents win when they hold a metafile too.
+        let mut other = emf.clone();
+        other.push(0);
+        let both = ole_streams(&[("CONTENTS", &emf), ("\u{2}OlePres000", &presentation(14, &other))]);
+        assert_eq!(emf_bytes(&both), Some(emf));
+    }
+
+    #[test]
+    fn a_presentation_stream_that_is_not_a_metafile_or_is_cut_short_gives_none() {
+        let emf = emf_header();
+        let pres = |s: &[u8]| ole_streams(&[("\u{2}OlePres000", s)]);
+        assert_eq!(emf_bytes(&pres(&presentation(2, &emf))), None, "a bitmap format is not a metafile");
+        assert_eq!(emf_bytes(&pres(&presentation(14, &[0u8; 88]))), None, "no header record");
+        let whole = presentation(14, &emf);
+        for cut in 0..whole.len() {
+            assert_eq!(emf_bytes(&pres(&whole[..cut])), None, "cut at {cut}");
+        }
+        // A size that runs past the stream, or a device size that does.
+        let mut huge = whole.clone();
+        huge[36..40].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(emf_bytes(&pres(&huge)), None);
+        let mut device = whole;
+        device[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(emf_bytes(&pres(&device)), None);
+    }
+
+    #[test]
+    fn a_metafile_is_found_with_or_without_the_size_field_some_writers_put_in_front() {
+        let emf = emf_header();
+        assert_eq!(emf_bytes(&ole(&emf)), Some(emf.clone()));
+        let mut sized = (emf.len() as u32).to_le_bytes().to_vec();
+        sized.extend_from_slice(&emf);
+        assert_eq!(emf_bytes(&ole(&sized)), Some(emf));
+    }
+
+    #[test]
+    fn a_stream_that_only_looks_like_a_metafile_is_not_one() {
+        assert_eq!(emf_bytes(&ole(&dib(4, 3))), None);
+        let mut no_version = emf_header();
+        no_version[46] = 0;
+        assert_eq!(emf_bytes(&ole(&no_version)), None);
+        assert_eq!(emf_bytes(&ole(&emf_header()[..60])), None, "the header record is cut short");
+    }
+
+    #[test]
+    fn the_compound_file_made_here_reads_back_and_a_pasted_frame_carries_it() {
+        let d = dib_of_rgba(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255]).expect("a bitmap");
+        let file = compound_file(&d).expect("a compound file");
+        assert_eq!(stream(&file, "CONTENTS"), Some(d.clone()));
+        let data = frame_data([(0.0, 1.0), (2.0, 1.0), (2.0, 0.0), (0.0, 0.0)], &d).expect("frame data");
+        assert!(bitmap_file(&data).is_some(), "the picture is found in the frame's data");
+    }
+
+    #[test]
+    fn a_bitmap_the_reader_would_refuse_is_not_made_into_a_frame() {
+        // The reader takes no stream of this size, so a frame holding it would be stored and never shown.
+        let over = vec![0u8; usize::try_from(MAX_STREAM).unwrap()];
+        assert_eq!(frame_data([(0.0, 1.0), (2.0, 1.0), (2.0, 0.0), (0.0, 0.0)], &over), None);
+    }
+
+    /// The DIB limit is known from the size: a picture of 44.7 to 67 million pixels is under the clipboard's 256 MB of
+    /// RGBA but over the 128 MB of DIB, and is turned down before any DIB is built.
+    #[test]
+    fn the_dib_limit_is_checked_from_the_size_alone() {
+        assert!(dib_fits(4000, 4000), "a picture well under the limit");
+        assert!(!dib_fits(6800, 6800), "46 million pixels are over it, though under 256 MB as RGBA");
+        assert!(!dib_fits(u32::MAX, u32::MAX), "a size that overflows is over it");
+        assert!(!dib_fits(0, 5), "no pixels");
     }
 }

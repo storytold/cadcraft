@@ -11,6 +11,8 @@ use cadcraft_doc::{Drawing, EntityKind, Image, Raster};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
+mod paste;
+
 use super::file::base64_decode;
 use super::{CommandSpec, bad, point_value, str_param};
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
@@ -43,6 +45,7 @@ pub fn specs() -> Vec<CommandSpec> {
              wide), width?: width in drawing units (instead of `scale`), rotation? (degrees), name? (default: the file name)} → {name, handle, \
              path, pixels: [w, h], size: [w, h]}",
         ),
+        paste::spec(),
         CommandSpec::new("image", "Raster Images", run_image)
             .alias(&["im"])
             .params("{} → {images: [{name, path, foundAt, status: Loaded|Not Found|Not loaded, references, pixels?: [w, h]}]}")
@@ -130,18 +133,50 @@ fn bytes_of(r: &Raster) -> u64 {
     u64::try_from(r.rgba().len()).unwrap_or(u64::MAX)
 }
 
+/// Whether one more OLE picture, `key` of `bytes` pixel bytes, can be added to `d` within the limits a drawing opens
+/// under ([`MAX_LOADED_BYTES`] of pixels, [`MAX_IMAGE_FILES`] objects): a picture that opening would leave out is refused
+/// where it is pasted, not lost when the drawing is saved and reopened. A picture the drawing already holds costs nothing.
+fn ole_room(d: &Drawing, key: cadcraft_doc::OleKey, bytes: u64, max_bytes: u64, max_objects: usize) -> std::result::Result<(), String> {
+    if d.rasters.get_ole(key).is_some() {
+        return Ok(());
+    }
+    let layouts = d.layouts.iter().map(|l| &l.entities);
+    let blocks = d.blocks.values().map(|b| &b.entities);
+    let keys: std::collections::HashSet<_> = std::iter::once(&d.model)
+        .chain(layouts)
+        .chain(blocks)
+        .flat_map(|store| store.iter())
+        .filter_map(|e| match &e.kind {
+            EntityKind::Unknown(u) if u.is_ole_frame() => cadcraft_doc::ole_key(&u.tags),
+            _ => None,
+        })
+        .collect();
+    if keys.len() >= max_objects {
+        return Err(format!("the drawing already has {max_objects} OLE pictures, the most that are shown when it is opened"));
+    }
+    if d.rasters.bytes().saturating_add(bytes) > max_bytes {
+        return Err(format!("the pictures of the drawing would take more than {} MB, the most that are shown when it is opened", max_bytes >> 20));
+    }
+    Ok(())
+}
+
+/// [`ole_room`] under the limits of opening.
+pub(crate) fn check_ole_room(d: &Drawing, key: cadcraft_doc::OleKey, r: &Raster) -> std::result::Result<(), String> {
+    ole_room(d, key, bytes_of(r), MAX_LOADED_BYTES, MAX_IMAGE_FILES)
+}
+
 /// Load the images of drawing `i`, just opened. Those that can't be loaded are reported and
 /// stay crossed-out frames; opening never fails over an image.
 pub(crate) fn after_open(s: &mut Session, i: usize) {
     let Some(st) = s.docs.get_mut(i) else { return };
     let paths = paths(&st.doc);
     let mut rasters = st.doc.rasters.clone();
-    let (ole, ole_bytes) = load_ole_pictures(&st.doc, &mut rasters);
-    if paths.is_empty() && !ole {
+    let (ole, ole_bytes, mut notes) = load_ole_pictures(&st.doc, &mut rasters);
+    if paths.is_empty() && !ole && notes.is_empty() {
         return;
     }
     // The pictures of the OLE objects count against the same memory limit as the image files.
-    let notes = load_missing(&paths, st.path.as_deref(), &mut rasters, ole_bytes);
+    notes.extend(load_missing(&paths, st.path.as_deref(), &mut rasters, ole_bytes));
     if !rasters.is_empty() {
         // Loading pixels is not a change to the drawing. A drawing counts as unchanged while
         // it is the very one that was saved, so the saved one follows.
@@ -160,10 +195,22 @@ pub(crate) fn after_open(s: &mut Session, i: usize) {
     }
 }
 
+/// The bytes of pixels a BMP file will decode to, from its header (width and height at bytes 18 and 22, or 16 bits each
+/// at 18 and 20 in the 12-byte header of the oldest bitmaps); 0 when it has none, which leaves the decision to the decoder.
+fn bmp_bytes(file: &[u8]) -> u64 {
+    let field =
+        |at: usize| file.get(at..at + 4).and_then(|b| b.try_into().ok()).map_or(0, |b: [u8; 4]| u64::from(i32::from_le_bytes(b).unsigned_abs()));
+    let short = |at: usize| file.get(at..at + 2).and_then(|b| b.try_into().ok()).map_or(0, |b: [u8; 2]| u64::from(u16::from_le_bytes(b)));
+    if field(14) == 12 {
+        return short(18).saturating_mul(short(20)).saturating_mul(4);
+    }
+    field(18).saturating_mul(field(22)).saturating_mul(4)
+}
+
 /// Decode the picture of each OLE object of `d` that holds a bitmap into `rasters`, under
 /// [`cadcraft_doc::ole_key`]. The object itself is not changed. Whether any was added, and how many bytes of
-/// pixels were kept.
-fn load_ole_pictures(d: &Drawing, rasters: &mut cadcraft_doc::Rasters) -> (bool, u64) {
+/// pixels were kept, and one message for the pictures left out for the memory limit.
+fn load_ole_pictures(d: &Drawing, rasters: &mut cadcraft_doc::Rasters) -> (bool, u64, Vec<String>) {
     let model = std::iter::once(&d.model);
     let layouts = d.layouts.iter().map(|l| &l.entities);
     let blocks = d.blocks.values().map(|b| &b.entities);
@@ -172,6 +219,8 @@ fn load_ole_pictures(d: &Drawing, rasters: &mut cadcraft_doc::Rasters) -> (bool,
     let mut added = false;
     // Keys tried in this pass: a later copy of an object whose picture did not load or did not fit is not decoded again.
     let mut tried = std::collections::HashSet::new();
+    let mut left_out = 0usize;
+    let mut in_part = 0usize;
     for e in model.chain(layouts).chain(blocks).flat_map(|store| store.iter()) {
         let EntityKind::Unknown(u) = &e.kind else { continue };
         if !u.is_ole_frame() {
@@ -181,22 +230,74 @@ fn load_ole_pictures(d: &Drawing, rasters: &mut cadcraft_doc::Rasters) -> (bool,
         if rasters.get_ole(key).is_some() || !tried.insert(key) {
             continue;
         }
-        let Some(file) = cadcraft_doc::ole_bitmap_file(&cadcraft_doc::ole_data(&u.tags, usize::try_from(MAX_IMAGE_BYTES).unwrap_or(usize::MAX)))
-        else {
+        // Opening a drawing does not decode without end: with the memory limit used up, or after as many objects as
+        // image files are read, the rest are left out unread.
+        if kept_bytes >= MAX_LOADED_BYTES || tried.len() > MAX_IMAGE_FILES {
+            left_out += 1;
             continue;
-        };
-        // Through `decode`, which holds a decoder that panics on a damaged bitmap to this one picture.
-        let Ok(r) = decode(&file) else { continue };
+        }
+        let data = cadcraft_doc::ole_data(&u.tags, usize::try_from(MAX_IMAGE_BYTES).unwrap_or(usize::MAX));
+        // A metafile (cells or text pasted from an office program) is played onto a bitmap, and a bitmap is
+        // decoded. The metafile is tried first, but one that does not play is not the end: a bitmap can look like
+        // one (its width and a later pixel can spell the signature), so the bitmap decoder gets its turn. It goes
+        // through `decode`, which holds a decoder that panics on a damaged bitmap to this one picture.
+        let played = cadcraft_doc::ole_emf_bytes(&data).and_then(|emf| cadcraft_render::emf::rasterize_checked(&emf));
+        let partial = played.as_ref().is_some_and(|(_, partial)| *partial);
+        let picture = played.map(|(r, _)| r).or_else(|| {
+            let file = cadcraft_doc::ole_bitmap_file(&data)?;
+            // The size the bitmap will have is in its header: one that cannot fit is not decoded to find that out.
+            if kept_bytes.saturating_add(bmp_bytes(&file)) > MAX_LOADED_BYTES {
+                left_out += 1;
+                return None;
+            }
+            decode(&file).ok()
+        });
+        let Some(r) = picture else { continue };
         // One that does not fit is left out, and counts for nothing; a smaller one after it may still fit.
         let bytes = bytes_of(&r);
         if kept_bytes.saturating_add(bytes) > MAX_LOADED_BYTES {
+            left_out += 1;
             continue;
         }
         kept_bytes += bytes;
+        in_part += usize::from(partial);
         rasters.insert_ole(key, Arc::new(r));
         added = true;
     }
-    (added, kept_bytes)
+    let mut notes = Vec::new();
+    if left_out > 0 {
+        notes.push(format!(
+            "{left_out} OLE picture(s) not shown (more than {} MB of images, or more than {MAX_IMAGE_FILES} objects)",
+            MAX_LOADED_BYTES >> 20
+        ));
+    }
+    if in_part > 0 {
+        notes.push(format!("{in_part} OLE picture(s) shown in part: the metafile has more to draw than one picture is given time for"));
+    }
+    (added, kept_bytes, notes)
+}
+
+/// Drop the pictures of OLE objects that `d` no longer holds (an xref was detached).
+pub(crate) fn prune_pictures(d: &mut Drawing) {
+    let model = std::iter::once(&d.model);
+    let layouts = d.layouts.iter().map(|l| &l.entities);
+    let blocks = d.blocks.values().map(|b| &b.entities);
+    let used: std::collections::HashSet<cadcraft_doc::OleKey> = model
+        .chain(layouts)
+        .chain(blocks)
+        .flat_map(|store| store.iter())
+        .filter_map(|e| if let EntityKind::Unknown(u) = &e.kind { cadcraft_doc::ole_key(&u.tags) } else { None })
+        .collect();
+    d.rasters.retain_ole(|k| used.contains(&k));
+}
+
+/// Decode the pictures of the OLE objects that `d` holds now, after objects came in from another drawing (an xref loaded,
+/// reloaded or saved back): the entities are copied but their pixels are not.
+pub(crate) fn load_pictures_of(d: &mut Drawing) {
+    let mut rasters = d.rasters.clone();
+    if load_ole_pictures(d, &mut rasters).0 {
+        d.rasters = rasters;
+    }
 }
 
 /// Read and decode into `rasters` the files of `paths` that are not in it yet, for a drawing at
@@ -621,6 +722,27 @@ mod tests {
         assert!(results.iter().all(std::result::Result::is_err), "none of these files exists");
     }
 
+    #[test]
+    fn a_bitmaps_pixel_bytes_come_from_its_header() {
+        let mut file = vec![0u8; 54];
+        file[18..22].copy_from_slice(&1000i32.to_le_bytes());
+        file[22..26].copy_from_slice(&(-2000i32).to_le_bytes());
+        assert_eq!(bmp_bytes(&file), 1000 * 2000 * 4, "a top-down bitmap has a negative height");
+        assert_eq!(bmp_bytes(&[0u8; 10]), 0);
+    }
+
+    #[test]
+    fn the_oldest_bitmap_header_has_sixteen_bit_sizes() {
+        // 1 x 1: the 32-bit fields read over a 12-byte header would give a size of billions.
+        let mut file = vec![0u8; 14 + 12 + 4];
+        file[14..18].copy_from_slice(&12u32.to_le_bytes());
+        file[18..20].copy_from_slice(&1u16.to_le_bytes());
+        file[20..22].copy_from_slice(&1u16.to_le_bytes());
+        file[22..24].copy_from_slice(&1u16.to_le_bytes());
+        file[24..26].copy_from_slice(&24u16.to_le_bytes());
+        assert_eq!(bmp_bytes(&file), 4);
+    }
+
     /// The pictures of OLE objects count against the limit the image files share: with it already used up, no file is
     /// started, and the refusal says why (not that the file is missing).
     #[test]
@@ -631,5 +753,21 @@ mod tests {
         let results = decode_files(&["a.png"], None, 0);
         let reason = results.into_iter().next().and_then(std::result::Result::err).unwrap_or_default();
         assert!(!reason.contains("more than"), "{reason}");
+    }
+
+    /// A picture that opening would leave out (past the pixel memory limit, or past the number of objects) is refused,
+    /// and one the drawing already holds is not counted again.
+    #[test]
+    fn an_ole_picture_is_added_only_where_opening_would_show_it() {
+        let tag = |value: &str| cadcraft_doc::RawTag { code: 310, value: value.into() };
+        let key = cadcraft_doc::ole_key(&[tag(&"AB".repeat(300))]).unwrap();
+        let mut d = Drawing::new_imperial();
+        assert!(ole_room(&d, key, 16, 16, 1).is_ok(), "room for exactly this one");
+        assert!(ole_room(&d, key, 17, 16, 1).is_err(), "one byte past the memory limit");
+        assert!(ole_room(&d, key, 16, 16, 0).is_err(), "no object may be added");
+        d.rasters.insert_ole(key, Arc::new(Raster::new(2, 2, vec![0; 16]).unwrap()));
+        assert!(ole_room(&d, key, 16, 16, 0).is_ok(), "a picture already held costs nothing");
+        let other = cadcraft_doc::ole_key(&[tag(&"CD".repeat(300))]).unwrap();
+        assert!(ole_room(&d, other, 1, 16, 5).is_err(), "the held picture's bytes count against the limit");
     }
 }
