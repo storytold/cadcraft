@@ -219,8 +219,8 @@ most 65,536 such names at once; at the limit `entnext` gives no new one (nil) un
 and make room.
 
 Non-graphic objects (the named object dictionary and its dictionaries, layouts, table records)
-are listed as a DXF file of the drawing holds them, pointers as entity names and group 5 (105 for a DIMSTYLE) as the
-object's own name. An object read from a file keeps that file's handle as its name, so
+are listed as a DXF file of the drawing holds them, pointers as entity names, group 5 (105 for a DIMSTYLE) as the
+object's own name, and the angles of a text style, view or viewport in radians, as `entmake` reads them. An object read from a file keeps that file's handle as its name, so
 `(handent "112C")` with a layer's handle from the file finds it; one the file didn't have gets a
 name of its own (from `7F00000000000000` up). The names of table records, blocks, the named
 object dictionary and its dictionaries' entries stay the same while the drawing is open, also

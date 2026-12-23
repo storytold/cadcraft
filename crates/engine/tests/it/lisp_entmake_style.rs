@@ -1,10 +1,11 @@
 //! `entmake` of a STYLE list adds a text style, as AutoCAD does (#3130).
 
 use cadcraft_engine::Session;
-use cadcraft_engine::cmd::file::{EntityCodec, set_entity_codec};
+use cadcraft_engine::cmd::file::{EntityCodec, set_entity_codec, set_object_records};
 
 fn session() -> Session {
     set_entity_codec(EntityCodec { groups: cadcraft_io::entity_groups, entity: cadcraft_io::entity_from_groups });
+    set_object_records(cadcraft_io::object_records);
     Session::new()
 }
 
@@ -149,4 +150,28 @@ fn entmake_style_duplicate_leaves_clean_drawing_unmodified() {
     assert!(s.lisp_var("R").is_nil());
     assert_eq!(s.lisp_var("M").as_number(), Some(0.0));
     assert!(!s.state().unwrap().is_dirty());
+}
+
+/// A style copied from its own list leans as the first: both sides give the angle in radians (#4473).
+#[test]
+fn a_style_copied_from_its_entget_list_leans_the_same() {
+    let mut s = session();
+    s.cmdline(MAKE).unwrap();
+    s.cmdline("(setq e (entget (tblobjname \"STYLE\" \"MyStyle\")))").unwrap();
+    s.cmdline("(setq r (entmake (subst (cons 2 \"Copy\") (assoc 2 e) e)))").unwrap();
+    let d = s.doc().unwrap();
+    let (a, b) = (d.text_style("MyStyle").unwrap().oblique, d.text_style("Copy").expect("the copy").oblique);
+    assert!(a > 0.0 && (a - b).abs() < 1e-9, "{a} {b}");
+}
+
+/// The twist of a named view is in radians too.
+#[test]
+fn a_views_entget_list_gives_its_twist_in_radians() {
+    let mut s = session();
+    let twist = std::f64::consts::FRAC_PI_6;
+    let mut v = cadcraft_doc::NamedView { name: "Turned".into(), ..Default::default() };
+    (v.height, v.width, v.twist) = (10.0, 10.0, twist);
+    s.doc_mut().unwrap().views.push(v);
+    s.cmdline("(setq a (cdr (assoc 50 (entget (tblobjname \"VIEW\" \"Turned\")))))").unwrap();
+    assert!((s.lisp_var("A").as_number().unwrap() - twist).abs() < 1e-9);
 }
