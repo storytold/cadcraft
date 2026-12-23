@@ -1503,7 +1503,7 @@
 	Number of copies	Кількість копій
 	Where	Куди
 	Plot to file	Друк у файл
-	Also save the printed PDF in a file you choose after OK	Також зберегти надрукований PDF у файл, вибраний після «Гаразд»
+	Save the plot as a PDF file you choose after OK, instead of printing it	Зберегти друк у PDF-файл, який ви виберете після OK, замість друку
 	This device writes a file: OK asks where	Цей пристрій записує файл: «Гаразд» запитає, куди
 	Looking for printers…	Пошук принтерів…
 	Refresh printers	Оновити принтери
@@ -1532,7 +1532,7 @@
 	Remember this plot style table for Model	Запам'ятати цю таблицю стилів друку для «Моделі»
 	{n} sheets	{n} аркушів
 	{n} layouts selected: a change applies to all of them	Вибрано аркушів: {n}; зміна застосується до всіх
-	Sent {what} to {printer} (job {job}) and saved it to {path}	{what} надіслано на {printer} (завдання {job}) і збережено в {path}
+	There is no file dialog here: untick Plot to file to print.	Тут немає діалогу вибору файлу: зніміть позначку «Друк у файл», щоб надрукувати.
 	Sent {what} to {printer} (job {job})	{what} надіслано на {printer} (завдання {job})
 	Plotted {what} to {path}	{what} надруковано в {path}
 	Plotted {what} ({bytes} bytes; there is no file dialog here)	{what} надруковано ({bytes} байт; тут немає вікна вибору файлу)
@@ -1743,3 +1743,4 @@
 	Drawing list	Список креслень
 	Scroll tabs left	Прокрутити вкладки ліворуч
 	Scroll tabs right	Прокрутити вкладки праворуч
+	This device has no {own}: the sheet is on {paper}. Tick Fit to paper or choose another paper.	Цей пристрій не має {own}: аркуш на {paper}. Позначте «Вписати в папір» або виберіть інший папір.

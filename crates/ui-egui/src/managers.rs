@@ -989,6 +989,11 @@ fn page_rows(
                     }
                 }
             });
+            // Keyboard focus stays on the device list after choosing from it: rows added for the new
+            // device (a printer's copies) would otherwise move it to another control.
+            if matches!(change, Some(("device", _))) {
+                combo.response.request_focus();
+            }
             combo.response.labelled_by(caption.id);
         });
         ui.end_row();
@@ -1447,6 +1452,14 @@ fn sheets_params(sheets: &[String]) -> Value {
     json!({ "layouts": sheets, "device": "None" })
 }
 
+/// The sheet's own paper when `device` lists papers but not that one, so the plot is on
+/// `current` instead; `None` when the device has it, lists none, or the paper was chosen.
+fn paper_missing<'a>(device: Option<&cadcraft_doc::PlotterConfig>, own: &'a str, current: &str) -> Option<&'a str> {
+    let dev = device.filter(|dv| !dv.papers.is_empty())?;
+    let has = |name: &str| dev.papers.iter().any(|p| p.name.eq_ignore_ascii_case(name));
+    (!own.is_empty() && !own.eq_ignore_ascii_case(current) && !has(own) && has(current)).then_some(own)
+}
+
 /// One line about a sheet's page setup for the summary shown with several sheets ticked.
 fn sheet_summary(d: &cadcraft_doc::Drawing, name: &str) -> String {
     let page = plot_page(d, name);
@@ -1793,6 +1806,23 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                                             ui.add(egui::DragValue::new(&mut st.copies).range(1..=999)).labelled_by(label.id);
                                             ui.end_row();
                                         }
+                                        // A device without the sheet's own paper puts it on another one: say so, as
+                                        // the plot would otherwise lose part of the sheet without a word.
+                                        if let Some(own) = paper_missing(device.as_ref(), &plot_page(d, &st.target).paper, &st.page.paper) {
+                                            ui.label("");
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(crate::tf!(
+                                                        "This device has no {own}: the sheet is on {paper}. Tick Fit to paper or choose another paper.",
+                                                        own = own,
+                                                        paper = st.page.paper.as_str()
+                                                    ))
+                                                    .color(t.text_dim),
+                                                )
+                                                .wrap(),
+                                            );
+                                            ui.end_row();
+                                        }
                                         ui.label(crate::tl!("Where"));
                                         ui.label(device_where(device.as_ref()));
                                         ui.end_row();
@@ -1808,7 +1838,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                                     ui.horizontal(|ui| {
                                         if printer {
                                             ui.checkbox(&mut st.to_file, crate::tl!("Plot to file"))
-                                                .on_hover_text(crate::tl!("Also save the printed PDF in a file you choose after OK"));
+                                                .on_hover_text(crate::tl!("Save the plot as a PDF file you choose after OK, instead of printing it"));
                                         } else {
                                             let mut to_file = true;
                                             ui.add_enabled(false, egui::Checkbox::new(&mut to_file, crate::tl!("Plot to file")))
@@ -2044,18 +2074,21 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         let found = cadcraft_engine::cmd::plotters::find_device(&st.page.device);
         let printer = !several && found.as_ref().is_some_and(|d| d.system);
         let ext = if several { "pdf" } else { found.as_ref().filter(|d| !d.system).map_or("pdf", |d| d.output.as_str()) };
-        if printer && let Some(o) = params.as_object_mut() {
+        // "Plot to file" on a printer writes its PDF instead of printing, as a plot with a `path`
+        // does: no job is sent.
+        let printing = printer && !st.to_file;
+        if printing && let Some(o) = params.as_object_mut() {
             o.insert("copies".into(), json!(st.copies.max(1)));
         }
         let job = PlotRun {
             what,
-            printer: printer.then(|| st.page.device.clone()),
+            printer: printing.then(|| st.page.device.clone()),
             // "Save changes to layout": the settings go into the page setup first (an undoable
             // step of its own); a refusal is echoed and the plot still runs with them.
             layout_setup: (st.save_to_layout && !model && !several).then(|| apply_params(&st)),
         };
         // A file to write: a file device's plot, or a printer's PDF with "Plot to file".
-        if (!printer || st.to_file) && app.services.pick_save.is_some() {
+        if !printing && app.services.pick_save.is_some() {
             let title = app.session.state().map(|s| s.title.clone()).unwrap_or_default();
             let stem = std::path::Path::new(&title).file_stem().map(|s| s.to_string_lossy().to_string()).filter(|s| !s.is_empty());
             let suggested = format!("{}-{}.{ext}", stem.unwrap_or_else(|| "Drawing".into()), if several { "sheets" } else { st.target.as_str() });
@@ -2068,6 +2101,9 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                 run_plot(app, params, job);
                 Ok(Value::Null)
             });
+        } else if printer && !printing {
+            // Without a file dialog a printer's plot has nowhere to go but the printer.
+            app.session.echo(crate::tl!("There is no file dialog here: untick Plot to file to print."));
         } else {
             run_plot(app, params, job);
         }
@@ -2092,35 +2128,11 @@ fn run_plot(app: &mut CadApp, params: Value, job: PlotRun) {
         let _ = app.run("pagesetup", setup);
     }
     let what = job.what;
-    // "Plot to file" on a printer: a plot with a path only writes the PDF, so it is written first
-    // and then printed (a file that can't be written stops it before anything is printed).
-    let result = match (job.printer.is_some(), params.get("path").cloned()) {
-        (true, Some(path)) => {
-            let mut print = params.clone();
-            if let Some(o) = print.as_object_mut() {
-                o.remove("path");
-            }
-            app.run("plot", params).and_then(|_| app.run("plot", print)).map(|mut r| {
-                if let Some(o) = r.as_object_mut() {
-                    o.insert("path".into(), path);
-                }
-                r
-            })
-        }
-        _ => app.run("plot", params),
-    };
-    match result {
+    match app.run("plot", params) {
         Ok(r) => {
             let job_id = r.get("job").and_then(Value::as_str).unwrap_or("?");
             let msg = match (r.get("path").and_then(Value::as_str), job.printer.as_deref()) {
-                (Some(path), Some(printer)) => crate::tf!(
-                    "Sent {what} to {printer} (job {job}) and saved it to {path}",
-                    what = what,
-                    printer = printer,
-                    job = job_id,
-                    path = path
-                ),
-                (None, Some(printer)) => crate::tf!("Sent {what} to {printer} (job {job})", what = what, printer = printer, job = job_id),
+                (_, Some(printer)) => crate::tf!("Sent {what} to {printer} (job {job})", what = what, printer = printer, job = job_id),
                 (Some(path), None) => crate::tf!("Plotted {what} to {path}", what = what, path = path),
                 (None, None) => crate::tf!("Plotted {what} ({bytes} bytes; there is no file dialog here)", what = what, bytes = r["bytes"]),
             };
@@ -2461,6 +2473,20 @@ mod plot_dialog_tests {
         let paper = st.page.paper.clone();
         assert!(stamp.starts_with("{drawing}, {layout}, ") && stamp.ends_with(&format!(" UTC, CADCraft PDF, {paper}, {{scale}}")), "{stamp}");
         assert!(plot_params(&st, Some(150.0)).get("stamp").is_some(), "the preview shows the stamp too");
+    }
+
+    /// #2171 review (macOS): a device without the layout's paper is said to put the sheet on
+    /// another; not when it has the paper, lists none, or the other paper was chosen.
+    #[test]
+    fn a_device_without_the_sheets_paper_is_named() {
+        let paper = |name: &str| cadcraft_doc::DevicePaper { name: name.into(), ..Default::default() };
+        let printer =
+            cadcraft_doc::PlotterConfig { name: "Office".into(), system: true, papers: vec![paper("A4"), paper("Letter")], ..Default::default() };
+        assert_eq!(paper_missing(Some(&printer), "A3", "A4"), Some("A3"));
+        assert_eq!(paper_missing(Some(&printer), "a4", "A4"), None, "the same paper");
+        let with_a3 = cadcraft_doc::PlotterConfig { papers: vec![paper("A3"), paper("A4")], ..printer.clone() };
+        assert_eq!(paper_missing(Some(&with_a3), "A3", "A4"), None, "A4 was chosen over the sheet's A3");
+        assert_eq!(paper_missing(None, "A3", "A4"), None, "no device lists no papers");
     }
 
     /// Where a plot goes: a system printer prints, a file device writes its kind of file.

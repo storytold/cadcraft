@@ -1479,7 +1479,7 @@ menu	Modify	Edita
 	Number of copies	Numero di copie
 	Where	Destinazione
 	Plot to file	Stampa su file
-	Also save the printed PDF in a file you choose after OK	Salva anche il PDF stampato in un file scelto dopo OK
+	Save the plot as a PDF file you choose after OK, instead of printing it	Salva la stampa in un file PDF scelto dopo OK, invece di stamparla
 	This device writes a file: OK asks where	Questo dispositivo scrive un file: OK chiede dove
 	Looking for printers…	Ricerca delle stampanti…
 	Refresh printers	Aggiorna stampanti
@@ -1506,7 +1506,7 @@ menu	Modify	Edita
 	Apply to Layout	Applica al layout
 	Save these settings in the layout's page setup	Salva queste impostazioni nell'impostazione pagina del layout
 	Remember this plot style table for Model	Ricorda questa tabella stili di stampa per il Modello
-	Sent {what} to {printer} (job {job}) and saved it to {path}	{what} inviato a {printer} (lavoro {job}) e salvato in {path}
+	There is no file dialog here: untick Plot to file to print.	Qui non c'è una finestra di scelta file: togli la spunta da Stampa su file per stampare.
 	Sent {what} to {printer} (job {job})	{what} inviato a {printer} (lavoro {job})
 	Plotted {what} to {path}	{what} stampato in {path}
 	Plotted {what} ({bytes} bytes; there is no file dialog here)	{what} stampato ({bytes} byte; qui non c'è una finestra per i file)
@@ -1529,3 +1529,4 @@ menu	Modify	Edita
 	Drawing list	Elenco disegni
 	Scroll tabs left	Scorri le schede a sinistra
 	Scroll tabs right	Scorri le schede a destra
+	This device has no {own}: the sheet is on {paper}. Tick Fit to paper or choose another paper.	Questo dispositivo non ha {own}: il foglio è su {paper}. Spunta Adatta al foglio o scegli un altro formato.
