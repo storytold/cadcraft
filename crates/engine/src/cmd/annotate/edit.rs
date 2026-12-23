@@ -302,7 +302,7 @@ fn spaced_places(free: &[f64], held: &[f64], spacing: f64) -> Vec<f64> {
             while let Some(&h) = held.get(next) {
                 if h > line {
                     // Half a spacing or more beyond the next place, it leaves that place free.
-                    if h > now && h >= line + 1.5 * spacing {
+                    if h > now && h >= line + 1.5 * spacing - cadcraft_geom::EPS {
                         break;
                     }
                     line = h;
