@@ -1084,4 +1084,34 @@ mod tests {
             prev = inc;
         }
     }
+
+    /// A query waits only for a background build it can use: one in another context (block
+    /// definitions replaced by loading XREFs, say) is no reason to wait. The build is held under
+    /// way by hand here, so the query is made while it surely is.
+    #[test]
+    fn a_query_does_not_wait_for_a_build_in_another_context() {
+        let bare = drawing(5, 20);
+        let mut loaded = bare.clone();
+        loaded.blocks.insert("XREF".into(), Arc::new(Block::new("XREF")));
+        assert!(Context::of(&bare).is_of(&bare) && !Context::of(&bare).is_of(&loaded));
+        let ended = Arc::new(Ended::default());
+        BUILDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(Building {
+            store: bare.model.clone(),
+            context: Context::of(&bare),
+            ended: ended.clone(),
+        });
+        let (done, returned) = std::sync::mpsc::channel();
+        let query = std::thread::spawn(move || {
+            wait_for_build(&loaded, &loaded.model);
+            let _ = done.send(());
+        });
+        let waited_for_it = returned.recv_timeout(std::time::Duration::from_secs(10)).is_err();
+        // Release the held build either way, so a query that did wait ends and the test fails
+        // instead of hanging.
+        BUILDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|b| !Arc::ptr_eq(&b.ended, &ended));
+        *ended.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+        ended.1.notify_all();
+        query.join().unwrap();
+        assert!(!waited_for_it, "the query waited for a build whose index it couldn't use");
+    }
 }
