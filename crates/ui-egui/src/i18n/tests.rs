@@ -101,8 +101,8 @@ fn translation_gaps() {
 }
 
 /// The labels the engine gives the Properties palette (`properties.describe`) for text, fit
-/// text, mtext and dimensions: group names, row labels and the labels of choices. Part of the
-/// report above.
+/// text, mtext, dimensions and layout viewports: group names, row labels and the labels of
+/// choices. Part of the report above.
 fn missing_property_labels(language: &str) -> Vec<String> {
     use cadcraft_engine::properties::{Kind, describe};
     let catalog = catalog(language).unwrap();
@@ -115,10 +115,14 @@ fn missing_property_labels(language: &str) -> Vec<String> {
     ] {
         s.execute(cmd, &p).unwrap();
     }
+    // A layout viewport is in its layout, not in model space.
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let viewport = s.execute("mview", &json!({ "p1": [0, 0], "p2": [200, 100] })).unwrap();
+    let viewport = viewport["viewports"][0].as_str().and_then(cadcraft_engine::doc::Handle::parse_hex);
     let d = s.doc().unwrap();
     let mut labels = BTreeSet::new();
-    for e in d.model.iter() {
-        for g in describe(d, &[e.handle], None).groups {
+    for handle in d.model.iter().map(|e| e.handle).chain(viewport) {
+        for g in describe(d, &[handle], None).groups {
             labels.insert(g.name.to_string());
             for r in g.rows {
                 labels.insert(r.label.to_string());
@@ -183,6 +187,7 @@ fn missing_marked_ui_literals(language: &str) -> BTreeSet<String> {
         "keys",
         "mtext_editor",
         "layers",
+        "managers",
         "bedit",
         "palettes",
         "managers/textstyle",
@@ -328,6 +333,7 @@ fn assert_portuguese_and_spanish_aliases() {
 fn assert_additional_locale_aliases() {
     for (code, tags) in [
         ("cs", &["cs", "cs-CZ", "cs_CZ.UTF-8", "CS-cz", " cs-CZ ", "cs_CZ@euro"][..]),
+        ("sk", &["sk", "sk-SK", "sk_SK.UTF-8", "SK-sk"][..]),
         ("it", &["it", "it-IT", "it_IT.UTF-8", "IT-ch", " it-CH ", "it_IT@euro"]),
         ("ko", &["ko", "ko-KR", "ko_KR.UTF-8", "KO-kr", " ko-KR ", "ko_KR@euro"]),
         ("sv", &["sv", "sv-SE", "sv_SE.UTF-8", "SV-se", " sv-SE ", "sv-FI"]),
@@ -621,6 +627,44 @@ fn dialogs_render_in_every_language_and_keep_their_source_ids() {
     }
 }
 
+/// The Plot dialog's title, labels, choices and buttons follow the interface language (#3080). The
+/// catalogs had them, but the dialog drew English literals.
+#[test]
+fn plot_dialog_follows_the_interface_language() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.ui.interface_language = Preference::parse("pt-BR").unwrap();
+    app.ui.dialog = Some("plot".into());
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    app.logic(&ctx);
+    let text = render(&mut app, &ctx);
+    for source in [
+        "Plot",
+        "Printer/plotter",
+        "Paper size",
+        "Orientation",
+        "Portrait",
+        "Landscape",
+        "Plot area",
+        "Fit to paper",
+        "Plot offset",
+        "Center the plot",
+        "X offset (mm)",
+        "Y offset (mm)",
+        "Scale",
+        "Plot object lineweights",
+        "Plot transparency",
+        "Preview",
+        "Apply to Layout",
+    ] {
+        let shown = tr("pt-BR", source);
+        assert_ne!(shown, source, "pt-BR translates {source:?}");
+        // A whole painted line, so "Plotar" isn't matched inside "Plotar transparência".
+        assert!(text.lines().any(|line| line == shown), "{source:?} as {shown:?} in {text}");
+    }
+    assert_eq!(app.ui.dialog.as_deref(), Some("plot"));
+}
+
 /// The letters of every catalog have glyphs in both UI families. Latin, Cyrillic and Greek come
 /// from egui's bundled fonts alone, as in the web build; the scripts they lack (and Vietnamese's
 /// tone-marked letters) need a font that `install_fonts` finds, and are checked only where one is
@@ -628,7 +672,7 @@ fn dialogs_render_in_every_language_and_keep_their_source_ids() {
 #[test]
 fn interface_fonts_cover_every_letter_in_each_catalog() {
     for language in translated() {
-        let extra_font = ["ko", "zh", "ar", "he", "vi", "ka", "ta", "bn"].contains(&language.code);
+        let extra_font = ["ko", "zh", "zh-TW", "ar", "he", "vi", "ka", "ta", "bn"].contains(&language.code);
         if extra_font && !crate::theme::can_show(language.code) {
             continue;
         }
@@ -987,6 +1031,30 @@ fn arabic_tells_stretch_trim_and_point_from_their_neighbours() {
     ] {
         assert!(tr("ar", prompt).contains(verb), "{prompt}");
     }
+}
+
+#[test]
+fn traditional_chinese_hidden_until_catalog_wired_and_locale_distinguishes_from_simplified() {
+    assert!(!Preference::for_picker().contains(&Preference::TraditionalChinese));
+    assert_eq!(Preference::parse("zh-TW"), Some(Preference::TraditionalChinese));
+    assert_eq!(Preference::TraditionalChinese.resolve(&[]), "zh-TW");
+    assert_eq!(Preference::Chinese.resolve(&[]), "zh");
+
+    assert_eq!(locale_language("zh-Hant"), Some("zh-TW"));
+    assert_eq!(locale_language("zh-TW"), Some("zh-TW"));
+    assert_eq!(locale_language("zh_TW.UTF-8"), Some("zh-TW"));
+    assert_eq!(locale_language("zh-HK"), Some("zh-TW"));
+    assert_eq!(locale_language("zh-MO"), Some("zh-TW"));
+    assert_eq!(locale_language("zh-TW-u-nu-hanidec"), Some("zh-TW"));
+
+    assert_eq!(locale_language("zh-Hans"), Some("zh"));
+    assert_eq!(locale_language("zh-Hans-TW"), Some("zh"));
+    assert_eq!(locale_language("zh-CN"), Some("zh"));
+    assert_eq!(locale_language("zh"), Some("zh"));
+
+    // Before zh-TW's catalog is embedded, Auto keeps the existing Simplified Chinese fallback.
+    assert_eq!(Preference::Auto.resolve(&["zh-TW".into()]), "zh");
+    assert_eq!(Preference::Auto.resolve(&["zh-Hant".into()]), "zh");
 }
 
 #[test]

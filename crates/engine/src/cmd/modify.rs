@@ -22,6 +22,7 @@ mod extrim;
 mod fillet;
 mod offset;
 mod oops;
+mod scale_xy;
 mod select_then;
 mod stretch;
 mod transform;
@@ -29,7 +30,7 @@ mod trim;
 
 use break_join::{BreakAtPointM, BreakM, run_break, run_breakat, run_join};
 use explode::run_explode;
-pub(crate) use explode::{explode_kind, explode_with};
+pub(crate) use explode::{ProxyAs, explode_kind, explode_proxies, explode_with};
 use fillet::{FilletM, run_chamfer, run_fillet};
 use offset::{OffsetM, run_offset};
 use oops::run_oops;
@@ -39,8 +40,8 @@ use select_then::{DisplaceM, Op, SelectThen};
 pub(crate) use select_then::{extents_size, scale_drag_factor, scale_point_unit, scale_preview_factor, selection_extents};
 use stretch::{StretchM, run_stretch};
 pub(crate) use transform::{
-    at_elevation, holds_ole_frame, ole_refusal, refuse_ole_frames, say_skipped, scale_entities, skipped_json, transform_entities,
-    transform_entities_quiet,
+    at_elevation, clip_pairs, coupled_count, holds_ole_frame, keep_read_records, ole_refusal, read_records, refuse_ole_frames, say_skipped,
+    scale_entities, skipped_json, transform_entities, transform_entities_paired, transform_entities_quiet,
 };
 use transform::{mirror_entities, mirror_kind, run_copy, run_erase, run_mirror, run_move, run_rotate, run_scale};
 pub(crate) use trim::{
@@ -74,7 +75,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("scale", "Scale", run_scale)
             .menu(&["Modify", "Scale"])
             .alias(&["sc"])
-            .params("{handles?, base: [x,y] or [x,y,z] (default Z: ELEVATION), factor, copy?: bool}")
+            .params("{handles?, base: [x,y] or [x,y,z] (default Z: ELEVATION), factor or (x, y) in planar UCS axes, copy?: bool}")
             .interactive(|_| Ok(Box::new(SelectThen::new(Op::Scale)))),
         CommandSpec::new("mirror", "Mirror", run_mirror)
             .menu(&["Modify", "Mirror"])
@@ -126,7 +127,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("explode", "Explode", run_explode)
             .menu(&["Modify", "Explode"])
             .alias(&["x", "xp", "xplode"])
-            .params("{handles?}")
+            .params("{handles?} | {proxies: true} → {exploded: every proxy of the drawing, as ordinary objects}")
             .interactive(|_| Ok(Box::new(SelectThen::new(Op::Explode)))),
         CommandSpec::new("break", "Break", run_break)
             .menu(&["Modify", "Break"])

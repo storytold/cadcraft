@@ -559,7 +559,7 @@ fn hex_list(hs: impl Iterator<Item = Handle>, n: usize) -> String {
 /// 1005). A file's objects can be renumbered on save (gap FF7), so a handle compares equal to
 /// any other handle; only a reference that became null (or stopped being null) counts.
 fn is_handle_code(code: i32) -> bool {
-    matches!(code, 5 | 105 | 320..=369 | 390..=399 | 480 | 481 | 1005)
+    matches!(code, 5 | 105) || cadcraft_doc::foreign::is_handle_group(code)
 }
 
 fn null_handle(v: &str) -> bool {

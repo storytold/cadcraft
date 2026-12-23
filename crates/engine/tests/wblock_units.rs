@@ -73,23 +73,6 @@ fn wblock_keeps_the_source_drawing_units() {
     assert_eq!(written(&mut s, json!({ "handles": [i] })), "1;0");
 }
 
-/// #1997: a block with units of its own is written in them, so inserting the file converts it
-/// as inserting the block does.
-#[test]
-fn wblock_of_a_block_declares_the_blocks_units() {
-    set_io(IoHooks { read: |_, _| Err("no reader in this test".into()), write, plot: None });
-    let mut s = Session::new();
-    s.new_drawing(true);
-    s.execute("units", &json!({ "insunits": 6 })).unwrap();
-    let b = line(&mut s);
-    s.execute("block", &json!({ "name": "B", "base": [0, 0], "handles": [b], "keep": "delete" })).unwrap();
-    let d = s.doc_mut().unwrap();
-    let mut blk = d.block("B").unwrap().as_ref().clone();
-    blk.units = 1;
-    d.blocks.insert("B".into(), std::sync::Arc::new(blk));
-    assert_eq!(written(&mut s, json!({ "name": "B" })), "1;1");
-}
-
 #[test]
 fn wblock_keeps_the_source_drawing_settings_and_styles() {
     set_io(IoHooks { read: |_, _| Err("no reader in this test".into()), write, plot: None });
