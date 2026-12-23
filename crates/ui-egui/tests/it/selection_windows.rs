@@ -180,3 +180,25 @@ fn with_pickdrag_1_the_release_always_closes_the_window() {
     input(&mut h, Input::Enter);
     assert_eq!(lines(&h.state().session), trimmed_by_typed_crossing());
 }
+
+#[test]
+fn a_typed_window_closed_by_a_drag_takes_object_snaps() {
+    for word in ["W", "C"] {
+        let mut h = harness();
+        // A marker whose end lies just right of the horizontal line's right end.
+        h.state_mut().session.execute("line", &json!({"points": [[60.5, 25], [75, 40]]})).unwrap();
+        h.state_mut().session.settings.osmode = 1; // Endpoint
+        start(&mut h, "stretch");
+        input(&mut h, Input::Text(word.into()));
+        // Let go just short of the line's end, within reach of the marker's end: only the snapped
+        // corner takes the whole line in.
+        sweep(&mut h, Vec2::new(10.0, 15.0), Vec2::new(59.6, 25.0), 30);
+        assert!(h.state().session.selection_window().is_none(), "{word}: the drag closed the window");
+        input(&mut h, Input::Enter);
+        input(&mut h, Input::Point(Vec2::new(0.0, 0.0)));
+        input(&mut h, Input::Point(Vec2::new(0.0, -5.0)));
+        let got = lines(&h.state().session);
+        let horizontal = got.iter().find(|(a, b)| a.x.min(b.x) < 30.0).unwrap();
+        assert!(horizontal.0.y < 20.0 && horizontal.1.y < 20.0, "{word}: both ends are inside the snapped window: {got:?}");
+    }
+}
