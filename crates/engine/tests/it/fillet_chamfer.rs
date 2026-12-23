@@ -210,16 +210,23 @@ fn fillet_polyline_replaces_the_arcs_at_its_corners() {
     }
 }
 
-/// A fillet too large to take an arc's place leaves the arc, and not the sharp corner beside it.
+/// A fillet too large to take an arc's place leaves the arc, and not the sharp corner beside it,
+/// nor the one after a corner that does not fit beside the arc.
 #[test]
-fn fillet_polyline_fillets_a_corner_beside_an_arc_that_stays() {
-    for (script, radius) in [("PLINE 0,0 10,0 10,5 A 9,6 L 0,6 \n", 3.5), ("PLINE 0,0 10,0 10,9 A 9,10 L 7,10 \n", 6.0)] {
+fn fillet_polyline_fillets_the_corners_beside_an_arc_that_stays() {
+    for (script, radius, after) in [
+        ("PLINE 0,0 10,0 10,5 A 9,6 L 0,6 \n", 3.5, vec![3.5, 1.0]),
+        ("PLINE 0,0 10,0 10,9 A 9,10 L 7,10 \n", 6.0, vec![6.0, 1.0]),
+        ("PLINE 0,0 15,0 A 20,5 L 20,10 10,10 10,30 \n", 6.0, vec![5.0, 6.0]),
+        // It is the closing segment, tested last, that leaves the arc no room.
+        ("PLINE 12,0 A 20,8 L 20,10 14,10 14,60 60,60 60,-40 30,-40 11.5,0 C\n", 4.0, vec![8.0, 4.0, 4.0, 4.0, 4.0, 4.0]),
+    ] {
         let mut s = Session::new();
         s.script(script).unwrap();
         let h = s.doc().unwrap().model.iter().next().unwrap().handle.hex();
         let made = s.execute("fillet", &json!({"handle": h, "polyline": true, "radius": radius})).unwrap();
-        assert_eq!(made["filleted"], 1, "{script}");
-        assert_eq!(radii(&only_polyline(&s)), vec![radius, 1.0], "{script}");
+        assert_eq!(made["filleted"], after.len() - 1, "{script}");
+        assert_eq!(radii(&only_polyline(&s)), after, "{script}");
     }
 }
 

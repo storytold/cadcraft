@@ -210,27 +210,36 @@ pub(crate) fn fillet_polyline(s: &mut Session, h: Handle, r: f64) -> Result<usiz
         c.turn = Some((-u1).cross(u2).atan2((-u1).dot(u2)));
         c.cut = (d, d);
     }
-    // Drop fillets that do not fit their segments: the one that would take an arc's place first,
-    // since the corner next to it may fit beside the arc. An arc that stays may also leave its
-    // neighbours less room than its fillet would have, so until none is dropped.
+    // Drop fillets that do not fit their segments. First those that would take an arc's place, which
+    // spares the corner beside them; an arc that stays may leave its other neighbour less room than
+    // its fillet would have, so until none is dropped. Then the corners left, beside the arcs that stay.
+    let segments = if pl.closed { m } else { m - 1 };
+    let fits = |corners: &[PlineCorner], i: usize| {
+        let (after, before) = (corners.get(i).map_or(0.0, |c| c.cut.1), corners.get((i + 1) % m).map_or(0.0, |c| c.cut.0));
+        after + before <= point(i).dist(point(i + 1)) + 1e-9
+    };
     let mut dropped = true;
     while dropped {
         dropped = false;
-        for i in 0..if pl.closed { m } else { m - 1 } {
-            let j = (i + 1) % m;
-            let (after, before) = (corners.get(i).map_or(0.0, |c| c.cut.1), corners.get(j).map_or(0.0, |c| c.cut.0));
-            if after + before > point(i).dist(point(j)) + 1e-9 {
-                let takes_arc = |k: usize| corners.get(k).is_some_and(|c| c.turn.is_some() && c.arc_end.is_some());
-                let (arc_i, arc_j) = (takes_arc(i), takes_arc(j));
-                for (k, spared) in [(i, arc_j && !arc_i), (j, arc_i && !arc_j)] {
-                    if spared {
-                        continue;
-                    }
-                    if let Some(c) = corners.get_mut(k).filter(|c| c.turn.is_some()) {
-                        c.keep();
-                        dropped = true;
-                    }
+        for i in 0..segments {
+            if fits(&corners, i) {
+                continue;
+            }
+            for k in [i, (i + 1) % m] {
+                if let Some(c) = corners.get_mut(k).filter(|c| c.turn.is_some() && c.arc_end.is_some()) {
+                    c.keep();
+                    dropped = true;
                 }
+            }
+        }
+    }
+    for i in 0..segments {
+        if fits(&corners, i) {
+            continue;
+        }
+        for k in [i, (i + 1) % m] {
+            if let Some(c) = corners.get_mut(k) {
+                c.keep();
             }
         }
     }
