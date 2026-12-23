@@ -158,7 +158,9 @@ which replaces the data of the applications it names and removes one listed with
 in a file (`entmod` and `entmake` answer nil to a bad `-3`). Data the drawing writes from its
 own model is refused the same way: `ACAD` on a dimension, and on a leader an `ACAD` run with a
 `DSTYLE` list (`(1000 . "DSTYLE") (1002 . "{") …`), which holds the dimension-style overrides;
-the rest of a leader's `ACAD` data can be set and is kept. `(regapp "APP")` returns the name
+the rest of a leader's `ACAD` data can be set and is kept. On a hatch, `entmod` answers nil
+to a `-3` group that would add, change or remove `CADCRAFT_HATCH_FROZEN` (the frozen layers it
+is traced without). `(regapp "APP")` returns the name
 when it is new and nil when the drawing already has that application's xdata (or `regapp`
 registered it); saving writes an APPID record for every application with xdata anyway, and
 `tblsearch "APPID"` lists them.

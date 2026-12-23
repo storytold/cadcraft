@@ -452,6 +452,12 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
             }
             let mut after = e.common.xdata.clone();
             super::xdata::apply(&mut after, changes);
+            if crate::cmd::hatch::changes_record(e, &after) {
+                return Err(bad(
+                    "properties.set",
+                    format!("{}: the frozen layers a hatch is traced without are kept by CADCraft and can't be set as raw data", h.hex()),
+                ));
+            }
             if after.len() > cadcraft_doc::MAX_XDATA_GROUPS {
                 return Err(bad("properties.set", format!("{}: xdata would exceed {} groups", h.hex(), cadcraft_doc::MAX_XDATA_GROUPS)));
             }

@@ -2,6 +2,7 @@
 //! wherever its block is edited from (#4636).
 
 use cadcraft_engine::Session;
+use cadcraft_engine::cmd::file::{EntityCodec, set_entity_codec};
 use cadcraft_engine::doc::{EntityKind, Handle, Hatch};
 use cadcraft_engine::geom::Bounds2;
 use serde_json::{Value, json};
@@ -274,4 +275,35 @@ fn a_rename_that_takes_all_the_xdata_past_the_entity_limit_unlinks_the_hatch() {
     let h = only_hatch(&s);
     let b = Bounds2::from_points(h.loops.iter().flat_map(|l| l.vertices.iter().map(|v| v.p)));
     assert_eq!((h.associative, b.min.x.round(), b.width().round()), (false, 0.0, 20.0));
+}
+
+/// The record says what the hatch is traced without, so raw xdata writes leave it as it is: a
+/// changed or removed one would let a later move change the fill.
+#[test]
+fn raw_xdata_writes_cannot_change_the_record() {
+    set_entity_codec(EntityCodec { groups: cadcraft_io::entity_groups, entity: cadcraft_io::entity_from_groups });
+    let mut d = drawn();
+    let hatch = d.hatch.hex();
+    let xdata = |d: &mut Drawn| d.s.execute("entities", &json!({ "xdata": "CADCRAFT_HATCH_FROZEN" })).unwrap()["entities"][0]["xdata"].clone();
+    let kept = xdata(&mut d);
+    for other in [Value::Null, json!([]), json!([[1000, "0"]])] {
+        let set = json!({ "handles": [hatch], "xdata": { "cadcraft_hatch_frozen": other } });
+        assert!(d.s.execute("properties.set", &set).is_err(), "{set}");
+    }
+    // `entmod` takes a hatch's list without boundaries, so only the `-3` group decides here.
+    let entmod = |d: &mut Drawn, app: &str| {
+        let code = format!(r#"(entmod (list (cons -1 (handent "{hatch}")) '(0 . "HATCH") '(91 . 0) '(-3 {app})))"#);
+        d.s.execute("lisp", &json!({ "code": code })).unwrap()["value"].clone()
+    };
+    for app in [r#"("CADCRAFT_HATCH_FROZEN")"#, r#"("CADCRAFT_HATCH_FROZEN" (1000 . "0"))"#] {
+        assert_eq!(entmod(&mut d, app), "nil", "{app}");
+    }
+    assert_eq!(xdata(&mut d), kept);
+    // Given back as it is, beside another application's data, it is accepted.
+    d.run("properties.set", json!({ "handles": [hatch], "xdata": kept }));
+    d.run("properties.set", json!({ "handles": [hatch], "xdata": { "ACME": [[1000, "x"]] } }));
+    d.move_block(100.0);
+    assert_eq!(d.fill(), (100.0, 20.0));
+    // The same list with another application's data is taken.
+    assert_ne!(entmod(&mut d, r#"("ACME" (1000 . "y"))"#), "nil");
 }

@@ -15,7 +15,8 @@
 //!
 //! A hatch made in a viewport that hides parts of a block is traced without those parts. The layers
 //! they are on stay with the hatch as xdata ([`FROZEN_APP`]), so it is traced again without them
-//! wherever the edit is made, UNDO included.
+//! wherever the edit is made, UNDO included. `properties.set` and `entmod` can't change that record
+//! ([`changes_record`]), since it has to agree with the fill.
 //!
 //! Only hatches whose own objects changed are traced again, so a command costs a scan of the
 //! hatches plus the work on the ones it touched.
@@ -23,7 +24,9 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, Hatch, HatchLoop, RawTag, ViewportBounds, check_xdata_groups, set_xdata_app, xdata_of};
+use cadcraft_doc::{
+    Drawing, Entity, EntityKind, Handle, Hatch, HatchLoop, RawTag, ViewportBounds, check_xdata_groups, set_xdata_app, xdata_apps, xdata_of,
+};
 use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Vec2, region, shoelace};
 
 use super::{closed_loop, gap_tolerance, object_polys};
@@ -57,6 +60,15 @@ fn record_groups(layers: &[String]) -> Vec<RawTag> {
 
 fn set_traced_without(e: &mut Entity, layers: &[String]) {
     set_xdata_app(&mut e.common.xdata, FROZEN_APP, Some(&record_groups(layers)));
+}
+
+/// Whether giving `e` the xdata `after` would change the record of a hatch. The hatch is traced by
+/// it, so a command that sets raw xdata may give a hatch its record back as it is, and no more.
+pub(crate) fn changes_record(e: &Entity, after: &[RawTag]) -> bool {
+    fn record(xdata: &[RawTag]) -> Vec<&RawTag> {
+        xdata_apps(xdata).into_iter().filter(|(app, _)| app.eq_ignore_ascii_case(FROZEN_APP)).flat_map(|(_, groups)| groups).collect()
+    }
+    matches!(e.kind, EntityKind::Hatch(_)) && record(&e.common.xdata) != record(after)
 }
 
 /// What the xdata of `e` takes besides the record, in bytes: other applications' data, which the
