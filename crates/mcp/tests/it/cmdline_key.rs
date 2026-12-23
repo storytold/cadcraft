@@ -75,3 +75,22 @@ fn an_accepted_line_does_not_report_another_refusal() {
         assert!(r["running"].is_null(), "{line}: {r}");
     }
 }
+
+/// Escape succeeds whatever the `*error*` of the routine it ends goes on to do.
+#[test]
+fn escape_does_not_report_what_an_error_handler_was_refused() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-escape-refusal-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("cleanup.scr");
+    std::fs::write(&script, "circle 0,0 0 5\n").unwrap();
+    let path = script.to_string_lossy().replace('\\', "/");
+
+    let mut b = Headless::default();
+    let routine = format!("(progn (defun *error* (m) (command \"_.script\" \"{path}\")) (getpoint \"Point: \"))");
+    let r = b.call("cmdline.input", json!({ "text": routine })).unwrap();
+    assert!(r["prompt"].to_string().contains("Point"), "{r}");
+    let r = b.call("cmdline.key", json!({"key": "escape"})).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(r["output"].to_string().contains("CIRCLE"), "the handler ran the script: {r}");
+    assert!(r.get("error").is_none(), "{r}");
+}

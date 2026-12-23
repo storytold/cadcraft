@@ -657,11 +657,13 @@ impl Headless {
             }
             "cmdline.key" => {
                 let before = s.log_mark();
-                s.take_refusal();
                 let r = if str_p("key").is_some_and(|k| k.eq_ignore_ascii_case("escape") || k.eq_ignore_ascii_case("esc")) {
                     s.cancel();
+                    // Escape is never refused: this is about a script a LISP `*error*` ran.
+                    s.take_refusal();
                     Ok(())
                 } else {
+                    s.take_refusal();
                     let r = s.input(cadcraft_engine::Input::Enter);
                     // Enter can repeat a LISP command or answer a routine's prompt.
                     s.lisp_run_until_input();

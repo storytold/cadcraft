@@ -380,11 +380,12 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
         }
         "cmdline.key" => {
             let before = app.session.log_mark();
-            app.session.take_refusal();
             let error = match s("key").unwrap_or("enter").to_ascii_lowercase().as_str() {
                 "escape" | "esc" => {
                     app.paste.cancel();
                     app.session.cancel();
+                    // Escape is never refused: this is about a script a LISP `*error*` ran.
+                    app.session.take_refusal();
                     None
                 }
                 // As pressing Enter in the command line: a refused Enter is echoed to the history.
