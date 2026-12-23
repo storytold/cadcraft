@@ -540,7 +540,8 @@ fn max_stretch(m: &Mat3) -> f64 {
     if big == 0.0 || !big.is_finite() {
         return big;
     }
-    let (ex, ey) = (ex * (1.0 / big), ey * (1.0 / big));
+    // Divide rather than multiply by `1.0 / big`: the reciprocal of a subnormal `big` overflows.
+    let (ex, ey) = (Vec2::new(ex.x / big, ex.y / big), Vec2::new(ey.x / big, ey.y / big));
     let (a, b, c) = (ex.x * ex.x + ex.y * ex.y, ey.x * ey.x + ey.y * ey.y, ex.x * ey.x + ex.y * ey.y);
     ((a + b) / 2.0 + ((a - b) / 2.0).hypot(c)).sqrt() * big
 }
@@ -603,6 +604,16 @@ fn parse_path(d: &str) -> Result<Vec<Subpath>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn max_stretch_survives_a_subnormal_scale() {
+        // 1.0 / 5e-309 overflows to infinity, which turned the zero columns into NaN.
+        for s in [5e-309, 1e-170, 1.0, 1e300] {
+            let got = max_stretch(&Mat3::scale(s, s));
+            assert!(got.is_finite() && (got - s).abs() <= s * 1e-12, "scale {s} gave {got}");
+        }
+        assert_eq!(max_stretch(&Mat3::scale(0.0, 0.0)), 0.0);
+    }
 
     fn arc_of(d: &str) -> (bool, bool, Vec2) {
         let subs = parse_path(d).unwrap_or_else(|e| panic!("{d}: {e:?}"));
