@@ -1307,7 +1307,7 @@ mod tests {
 
     /// Stroke-font geometry that isn't a missing-glyph box (Latin letters here).
     fn latin_points(l: &MTextLayout) -> Vec<Vec2> {
-        l.pieces.iter().flat_map(|p| p.shaped.strokes.iter()).filter(|s| !(s.len() == 5 && s.first() == s.last())).flatten().copied().collect()
+        l.pieces.iter().flat_map(|p| p.shaped.strokes.iter()).filter(|s| !crate::is_missing_glyph_box(s)).flatten().copied().collect()
     }
 
     #[test]

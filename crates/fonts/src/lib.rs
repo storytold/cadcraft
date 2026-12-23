@@ -334,6 +334,14 @@ fn missing_glyph_box(out: &mut Shaped, x: f64, h: f64, k: f64) {
     out.strokes.push(vec![Vec2::new(x, 0.0), Vec2::new(x + w, 0.0), Vec2::new(x + w, h), Vec2::new(x, h), Vec2::new(x, 0.0)]);
 }
 
+/// Whether `stroke` is a [`missing_glyph_box`]: closed, with level and upright sides only (a dot
+/// of the stroke font is a closed stroke of as many points, with slanted sides).
+#[cfg(test)]
+pub(crate) fn is_missing_glyph_box(stroke: &[Vec2]) -> bool {
+    let straight = |w: &[Vec2]| (w[0].x - w[1].x).abs() < 1e-9 || (w[0].y - w[1].y).abs() < 1e-9;
+    stroke.len() == 5 && stroke.first() == stroke.last() && stroke.windows(2).all(straight)
+}
+
 /// Lay out a single line at `height`, with `width_factor` and `oblique` (radians), in the
 /// stroke font (fallback glyphs become closed outlines).
 pub fn layout_line(s: &str, height: f64, width_factor: f64, oblique: f64) -> Run {
@@ -1100,7 +1108,7 @@ mod ttf_tests {
         let sh = crate::shape_stroke("A\u{E000}", 1.0, 1.0, 0.0);
         let sh2 = crate::shape_stroke("A\u{E000}B", 1.0, 1.0, 0.0);
         assert!(sh.glyphs.is_empty() && sh2.glyphs.is_empty());
-        let boxed = sh.strokes.iter().any(|s| s.len() == 5 && s.first() == s.last() && s.iter().any(|p| (p.y - 1.0).abs() < 1e-9));
+        let boxed = sh.strokes.iter().any(|s| crate::is_missing_glyph_box(s) && s.iter().any(|p| (p.y - 1.0).abs() < 1e-9));
         assert!(boxed, "missing-glyph box");
         assert!((crate::line_width("A\u{E000}B", 1.0, 1.0) - sh2.width).abs() < 1e-9);
     }
@@ -1142,7 +1150,7 @@ mod ttf_tests {
         }
         let sh = crate::shape_stroke("AB\u{4E2D}\u{6587}", 1.0, 1.0, 0.0);
         assert_eq!(sh.glyphs.len(), 2, "two fallback glyphs");
-        assert!(!sh.strokes.iter().any(|s| s.len() == 5 && s.first() == s.last()), "no missing-glyph boxes");
+        assert!(!sh.strokes.iter().any(|s| crate::is_missing_glyph_box(s)), "no missing-glyph boxes");
         assert!((crate::line_width("AB\u{4E2D}\u{6587}", 1.0, 1.0) - sh.width).abs() < 1e-9);
     }
 
