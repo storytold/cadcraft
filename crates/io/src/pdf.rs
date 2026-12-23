@@ -98,6 +98,9 @@ pub struct PdfOptions {
     /// Model space only: plot this rectangle (drawing units), fitted to the printable area,
     /// instead of the extents. Ignored for layouts.
     pub window: Option<Bounds2>,
+    /// The PLOT Display rectangle is already in the turned view's coordinates.
+    /// Other windows are in world coordinates and turn with the drawing.
+    pub window_in_view: bool,
     /// Drawing layers become PDF layers (optional content groups). Default on.
     pub layers: bool,
     /// With `layers`: objects on layers that are off are plotted on PDF layers that start
@@ -144,6 +147,7 @@ impl Default for PdfOptions {
             compress: false,
             title: String::new(),
             window: None,
+            window_in_view: false,
             layers: true,
             include_off_layers: false,
             links: Vec::new(),
@@ -160,7 +164,8 @@ impl Default for PdfOptions {
 impl PdfOptions {
     /// Parse `{paper?, width?, height?, landscape?, fit?, scale?, center?, offset?: [x,y] mm,
     /// lineweights?, compress?, title?, window?: [[x1, y1], [x2, y2]], margins?: [l, b, r, t] (mm),
-    /// hyperlinks?: bool, plotTransparency?: bool, modelView?: {twist: radians, center: [x, y]}}`.
+    /// plotArea?: display (window already in view coordinates), hyperlinks?: bool,
+    /// plotTransparency?: bool, modelView?: {twist: radians, center: [x, y]}}`.
     pub fn from_json(v: &Value) -> PdfOptions {
         let num = |k: &str| v.get(k).and_then(Value::as_f64).filter(|x| x.is_finite());
         let paper_mm = match (num("width"), num("height")) {
@@ -186,12 +191,17 @@ impl PdfOptions {
             compress: v.get("compress").and_then(Value::as_bool).unwrap_or(true),
             title: v.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
             window: window(v.get("window")),
+            window_in_view: v.get("plotArea").and_then(Value::as_str).is_some_and(|area| area.eq_ignore_ascii_case("display")),
             margins: margins(v.get("margins")),
             hyperlinks: v.get("hyperlinks").and_then(Value::as_bool).unwrap_or(true),
             portrait_media: v.get("portraitMedia").and_then(Value::as_bool).unwrap_or(false),
             plot_transparency: v.get("plotTransparency").and_then(Value::as_bool),
             model_view: model_view(v.get("modelView")),
         }
+    }
+
+    pub(crate) fn window_twist(&self, view_twist: Option<(f64, Vec2)>) -> Option<(f64, Vec2)> {
+        if self.window_in_view { None } else { view_twist }
     }
 }
 
@@ -614,6 +624,8 @@ impl Groups {
 struct SheetPage {
     /// Page size in points.
     media: Vec2,
+    /// The saved rotation is opposite the ordinary orientation for this sheet size.
+    half_turn: bool,
     /// What it draws, the mapping to points and the plot area (points).
     list: cadcraft_render::DisplayList,
     map: Map,
@@ -685,6 +697,15 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
     let saved = with_saved_setup(d, space, o);
     let o = &saved;
     let page = page_for(d, space, o)?;
+    // The landscape flag accounts for the quarter-turn parity, but loses which of the two
+    // opposite directions the file requested. Use the saved direction only while its paper
+    // size and orientation still describe the effective setup (as the DXF writer does).
+    let half_turn = page.file_paper.is_some_and(|(w, h, rotation)| {
+        matches!(rotation, 2 | 3)
+            && (w.min(h) - page.width_mm).abs() < 1e-6
+            && (w.max(h) - page.height_mm).abs() < 1e-6
+            && (matches!(rotation, 1 | 3) != (w > h)) == page.landscape
+    });
     let unit_mm = paper::page_unit_mm(d, &page);
     let sheet = Sheet::from_page(&page, unit_mm);
     let lineweights = o.lineweights.unwrap_or(if space.is_paper() { page.lineweights } else { true });
@@ -695,17 +716,22 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
     let fit = o.fit.unwrap_or(matches!(space, Space::Model));
     // A model plot shows the saved view, twist included, as AutoCAD plots it.
     let twist = if matches!(space, Space::Model) { plot_view_twist(d, o) } else { None };
+    let window_twist = o.window_twist(twist);
+    let window_bounds = window.map(|w| turned_bounds(w, window_twist));
     // Why: a window plot shows only the window, so hatches are generated there instead of
     // over the whole space (a dense hatch fills gigabytes of PDF paths outside it, #4293).
     // The view is wider than the window by the furthest a stroke this plot can have reaches
     // into it, so thick hatch lines just outside the window are still generated for the clip.
     let max_lineweight_mm = if windowed { max_plotted_lineweight_mm(d, lineweights, plot_style_table.as_deref()) } else { 0.0 };
     let gen_view = window.map(|w| {
+        // The builder's `view` is in drawing coordinates, before `view_twist` turns the list:
+        // a PLOT Display window is already in the turned view's coordinates, so turn it back.
+        let gen_window = if o.window_in_view { turned_bounds(w, twist.map(|(t, c)| (-t, c))) } else { w };
         // A twisted window is fitted by its turned bounds, so divide the stroke reach by the
         // scale the sheet actually uses for that turned window.
-        let pt_per_unit = plot_scale(&turned_bounds(w, twist), &sheet, fit, o.scale) * k;
+        let pt_per_unit = plot_scale(&window_bounds.unwrap_or(w), &sheet, fit, o.scale) * k;
         if !(pt_per_unit.is_finite() && pt_per_unit > 0.0) {
-            return w;
+            return gen_window;
         }
         // PDF strokes keep their paper-point width independent of the plot mapping; ordinary
         // strokes therefore reach `max_lineweight_mm * PT_PER_MM / pt_per_unit` into the
@@ -721,7 +747,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
         } else {
             stroke_reach + STROKE_MARGIN_PT / pt_per_unit
         };
-        w.expand(reach)
+        gen_window.expand(reach)
     });
     let mut ropts = cadcraft_render::Options {
         transparency: o.plot_transparency.unwrap_or(page.plot_transparency),
@@ -746,19 +772,14 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
     }
     // Chord tolerance: about 0.05 mm on paper.
     // The scale is fitted to the turned bounds, so the estimate is too.
-    let est = plot_scale(&turned_bounds(window.unwrap_or_else(|| d.extents(space)), twist), &sheet, fit, o.scale);
+    let estimate_bounds = window_bounds.unwrap_or_else(|| turned_bounds(d.extents(space), twist));
+    let est = plot_scale(&estimate_bounds, &sheet, fit, o.scale);
     let tol = 0.05 / unit_mm / est.max(1e-300);
     let tolerance = if tol.is_finite() && tol > 0.0 { tol } else { ropts.tolerance };
     // Relative point sizes follow the plotted window (else the extents).
     let view_height = window.map(|w| w.height()).unwrap_or(0.0);
     let list = cadcraft_render::build_plot(d, space, &cadcraft_render::Options { tolerance, view_height, ..ropts });
-    // With a view twist the fitted bounds are the rotated view's, not the window's —
-    // unless the caller gave an explicit window, which rotates with the view (as PNG).
-    let b = match (twist, window) {
-        (Some((t, c)), Some(w)) => Bounds2::from_points(w.corners().map(|p| c + (p - c).rotate(t))),
-        (_, Some(w)) => w,
-        _ => list.bounds,
-    };
+    let b = window_bounds.unwrap_or(list.bounds);
     let s = plot_scale(&b, &sheet, fit, o.scale);
     // A layout plotted over a window is placed like model space: the window on the printable area.
     let placed = fit || window.is_some() || matches!(space, Space::Model);
@@ -773,20 +794,10 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
     let mut list = list;
     cadcraft_render::pen::apply(&mut list, map.s * unit_mm);
     let media = sheet.size * k;
-    let clip_pt = match window {
-        // A window plot shows only what lies inside the window (#3087), not the rest of the sheet.
-        // Under a twist the placed bounds are the rotated window's, so the bounding clip rect is
-        // taken from those and `clip_poly` below intersects it with the slanted window polygon.
+    let clip_pt = match window_bounds {
+        // Clip to the placed window (#3087). A turned world window also gets a polygon clip below.
         Some(w) => {
-            let rotated;
-            let placed_w = match twist {
-                Some((t, c)) => {
-                    rotated = Bounds2::from_points(w.corners().map(|p| c + (p - c).rotate(t)));
-                    &rotated
-                }
-                None => &w,
-            };
-            let c = paper::plot_area(&sheet.printable, Some((placed_w, map.from, map.s, map.to)));
+            let c = paper::plot_area(&sheet.printable, Some((&w, map.from, map.s, map.to)));
             Bounds2::new(c.min * k, c.max * k)
         }
         None if placed => Bounds2::new(sheet.printable.min * k, sheet.printable.max * k),
@@ -794,7 +805,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
     };
     // Under a twist the window on the sheet is a parallelogram: clip to it
     // (intersected with the printable area), as PNG blanks to it.
-    let clip_poly = match (twist, window) {
+    let clip_poly = match (window_twist, window) {
         (Some((t, c)), Some(w)) => {
             let poly: Vec<Vec2> = w.corners().iter().map(|p| (c + (*p - c).rotate(t) - map.from) * map.s + map.to).collect();
             let clipped = clip_polygon_rect(poly, &sheet.printable);
@@ -804,6 +815,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
     };
     Ok(SheetPage {
         media,
+        half_turn,
         list,
         map,
         clip_pt,
@@ -1141,14 +1153,26 @@ fn write_page(
     for (r, url) in p.links.iter().filter(|_| !turned) {
         let Some(uri) = uri(url) else { continue };
         // Annotation rectangles are given top-down, like the writer's page surface.
-        let Some(rect) = Rect::from_ltrb(r.min.x as f32, h - r.max.y as f32, r.max.x as f32, h - r.min.y as f32) else { continue };
+        let (left, top, right, bottom) = if p.half_turn {
+            (w - r.max.x as f32, r.min.y as f32, w - r.min.x as f32, r.max.y as f32)
+        } else {
+            (r.min.x as f32, h - r.max.y as f32, r.max.x as f32, h - r.min.y as f32)
+        };
+        let Some(rect) = Rect::from_ltrb(left, top, right, bottom) else { continue };
         let link = LinkAnnotation::new(rect, Target::Action(LinkAction::new(uri).into()));
         page.add_annotation(Annotation::new_link(link, None));
     }
     let mut surface = page.surface();
     // The surface's y axis points down; flip it so we draw in PDF points (y up). Turned: the
     // sheet's (x, y) lands at (h - y, x) on the page, y up.
-    let to_page = if turned { Transform::from_row(0.0, -1.0, -1.0, 0.0, h, w) } else { Transform::from_row(1.0, 0.0, 0.0, -1.0, 0.0, h) };
+    // The saved half-turn moves both the marks and their clip around the sheet's centre,
+    // without changing the media box. On portrait printer media combine it with the quarter turn.
+    let to_page = match (turned, p.half_turn) {
+        (false, false) => Transform::from_row(1.0, 0.0, 0.0, -1.0, 0.0, h),
+        (false, true) => Transform::from_row(-1.0, 0.0, 0.0, 1.0, w, 0.0),
+        (true, false) => Transform::from_row(0.0, -1.0, -1.0, 0.0, h, w),
+        (true, true) => Transform::from_row(0.0, 1.0, 1.0, 0.0, 0.0, 0.0),
+    };
     surface.push_transform(&to_page);
     // Clip to the plot area.
     let mut drawn = Ok(());
@@ -2003,6 +2027,22 @@ mod saved_setup_tests {
         assert!(!cadcraft_geom::point_in_polygon(poly, past_edge), "past the window edge is outside the polygon clip");
     }
 
+    #[test]
+    fn display_in_a_twisted_view_fits_and_clips_to_the_pdf_rectangle() {
+        let d = Drawing::new_metric();
+        let opts = json!({
+            "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10],
+            "modelView": {"twist": std::f64::consts::FRAC_PI_4, "center": [10, 20]},
+            "plotArea": "display", "window": [[-40, -5], [60, 45]],
+        });
+        let p = sheet(&d, &Space::Model, &PdfOptions::from_json(&opts)).unwrap();
+        // 100 x 50 in view coordinates fits the 277 mm printable width without any extra turn.
+        assert!((p.map.s - 2.77).abs() < 1e-9, "scale {}", p.map.s);
+        assert!((p.clip_pt.width() / p.map.k - 277.0).abs() < 1e-9, "{:?}", p.clip_pt);
+        assert!((p.clip_pt.height() / p.map.k - 138.5).abs() < 1e-9, "{:?}", p.clip_pt);
+        assert!(p.clip_poly.is_none(), "the Display rectangle needs no slanted clip");
+    }
+
     /// A window clip polygon that cannot be built (a non-finite point, too few
     /// points or an out-of-range coordinate) fails the page instead of silently
     /// falling back to the rectangle clip alone.
@@ -2012,6 +2052,7 @@ mod saved_setup_tests {
         let mut writer = Writer::new(kr::SerializeSettings::default(), metadata);
         let page = SheetPage {
             media: Vec2::new(595.0, 842.0),
+            half_turn: false,
             list: cadcraft_render::DisplayList::default(),
             map: Map { from: Vec2::ZERO, s: 1.0, to: Vec2::ZERO, k: 1.0 },
             clip_pt: Bounds2::new(Vec2::new(10.0, 10.0), Vec2::new(500.0, 500.0)),
@@ -2330,6 +2371,54 @@ mod saved_setup_tests {
             "the turned fit scale widens the hatch generation margin to the boundary ({} primitives)",
             p.list.prims.len()
         );
+    }
+
+    /// A PLOT Display window is already in the turned view's coordinates; hatch generation must
+    /// use the window turned back into drawing coordinates and the scale of the displayed window.
+    #[test]
+    fn a_display_window_generates_hatch_for_the_turned_back_window() {
+        let mut d = Drawing::new_metric();
+        d.layers[0].lineweight = Lineweight::Mm100(100);
+        let hatch = |y0: f64, y1: f64, line_y: f64| cadcraft_doc::Hatch {
+            pattern: "_USER".into(),
+            solid: false,
+            loops: vec![cadcraft_doc::HatchLoop {
+                vertices: [(110.0, y0), (140.0, y0), (140.0, y1), (110.0, y1)]
+                    .iter()
+                    .map(|&(x, y)| cadcraft_geom::PolyVertex::new(Vec2::new(x, y)))
+                    .collect(),
+                outer: true,
+                boundary_flags: None,
+                sources: Vec::new(),
+            }],
+            scale: 1.0,
+            angle: 0.0,
+            associative: false,
+            style: 0,
+            elevation: 0.0,
+            gradient: None,
+            origin: Vec2::ZERO,
+            background: None,
+            pattern_lines: vec![cadcraft_doc::library::PatternLine { angle: 0.0, origin: (0.0, line_y), delta: (0.0, 1000.0), dashes: Vec::new() }],
+            pixel_size: None,
+        };
+        // Twist +90° maps drawing (x, y) to display (-y, x). The Display window
+        // [-50, 100]..[0, 200] is drawing [100, 200] x [0, 50]; the second hatch sits 0.6
+        // units outside the turned-back edge, within the 1 mm stroke's generation margin at
+        // the displayed fit scale (1.9 mm/unit, not the extra-turned 2.77).
+        d.add(&Space::Model, Common::default(), EntityKind::Hatch(hatch(10.0, 20.0, 15.0))).unwrap();
+        d.add(&Space::Model, Common::default(), EntityKind::Hatch(hatch(50.6, 50.8, 50.7))).unwrap();
+        let opts = PdfOptions::from_json(&json!({
+            "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10],
+            "modelView": {"twist": std::f64::consts::FRAC_PI_2, "center": [0.0, 0.0]},
+            "plotArea": "display", "window": [[-50, 100], [0, 200]],
+        }));
+        let mut p = sheet(&d, &Space::Model, &opts).unwrap();
+        let lines = p.list.prims.iter().filter(|prim| prim.kind == Kind::Polyline).count();
+        assert_eq!(lines, 2, "both the inside hatch and the edge hatch are generated ({lines})");
+        p.plan(&d, &opts, &fonts::Fonts::new(true), &std::collections::HashSet::new());
+        let visible = p.list.prims.iter().zip(&p.visible).filter(|(prim, visible)| **visible && prim.kind == Kind::Polyline).count();
+        assert_eq!(visible, 1, "the inside hatch is visible; the outside-edge hatch is culled");
     }
 
     #[test]

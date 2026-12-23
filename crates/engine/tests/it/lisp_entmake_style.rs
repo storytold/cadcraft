@@ -150,3 +150,56 @@ fn entmake_style_duplicate_leaves_clean_drawing_unmodified() {
     assert_eq!(s.lisp_var("M").as_number(), Some(0.0));
     assert!(!s.state().unwrap().is_dirty());
 }
+
+/// The record `tblsearch` and `tblnext` give of a style holds what `entmake` reads, so a renamed
+/// copy of it makes the same style (#4474).
+#[test]
+fn a_style_record_with_a_new_name_makes_the_same_style() {
+    use cadcraft_engine::doc::TextStyle;
+    let base = TextStyle { font: "romans.shx".into(), height: 2.5, width_factor: 0.8, ..TextStyle::default() };
+    let styles = [
+        TextStyle { name: "Plain".into(), ..base.clone() },
+        TextStyle { name: "Tall".into(), vertical: true, big_font: "gbcbig.shx".into(), ..base.clone() },
+        TextStyle { name: "Back".into(), backwards: true, oblique: 15f64.to_radians(), ..base.clone() },
+        TextStyle { name: "Over".into(), upside_down: true, oblique: (-20f64).to_radians(), ..base.clone() },
+        TextStyle { name: "Every".into(), vertical: true, backwards: true, upside_down: true, big_font: "bigfont.shx".into(), oblique: 0.3, ..base },
+    ];
+    let mut s = session();
+    s.doc_mut().unwrap().text_styles.extend(styles.iter().cloned());
+    // Every record of the table by name, as a routine that walks it with tblnext finds them.
+    s.cmdline(r#"(setq walked nil r (tblnext "STYLE" T))"#).unwrap();
+    s.cmdline(r#"(while r (setq walked (cons (cons (cdr (assoc 2 r)) r) walked) r (tblnext "STYLE")))"#).unwrap();
+    for style in styles {
+        let name = &style.name;
+        for (record, copy) in [
+            (format!(r#"(tblsearch "STYLE" "{name}")"#), format!("{name}Found")),
+            (format!(r#"(cdr (assoc "{name}" walked))"#), format!("{name}Walked")),
+        ] {
+            s.cmdline(&format!(r#"(setq r {record})"#)).unwrap();
+            s.cmdline(&format!(r#"(entmake (subst (cons 2 "{copy}") (assoc 2 r) r))"#)).unwrap();
+            let made = s.doc().unwrap().text_style(&copy).cloned();
+            assert_eq!(made, Some(TextStyle { name: copy, ..style.clone() }), "from {record}");
+        }
+    }
+}
+
+/// A style read from a file keeps its oblique angle as written; 345° is the slant of -15°, and
+/// its record gives that slant within ±180° so `entmake` takes it. So does one that rounding puts
+/// a hair past the ±85° limit (1885°).
+#[test]
+fn a_style_record_of_an_angle_past_a_half_turn_makes_the_same_slant() {
+    use cadcraft_engine::doc::TextStyle;
+    for (written, slant) in [(345.0_f64, -15.0_f64), (1885.0, 85.0), (-1885.0, -85.0)] {
+        let mut s = session();
+        s.doc_mut().unwrap().text_styles.push(TextStyle {
+            name: "Slant".into(),
+            font: "romans.shx".into(),
+            oblique: written.to_radians(),
+            ..TextStyle::default()
+        });
+        s.cmdline(r#"(setq r (tblsearch "STYLE" "Slant"))"#).unwrap();
+        s.cmdline(r#"(entmake (subst (cons 2 "SlantCopy") (assoc 2 r) r))"#).unwrap();
+        let made = s.doc().unwrap().text_style("SlantCopy").cloned().expect("the record makes a style");
+        assert!((made.oblique - slant.to_radians()).abs() < 1e-12, "{written}: {}", made.oblique);
+    }
+}
