@@ -1259,6 +1259,20 @@ fn sheets_params(sheets: &[String]) -> Value {
     json!({ "layouts": sheets, "device": "None" })
 }
 
+/// The `plot` parameters of the preview's image: with several sheets ticked those the shown sheet
+/// plots with, else the dialog's settings.
+fn preview_params(st: &PlotState, dpi: f64) -> Value {
+    if st.sheets.len() < 2 {
+        return plot_params(st, Some(dpi));
+    }
+    let mut p = sheets_params(std::slice::from_ref(&st.target));
+    if let Some(o) = p.as_object_mut() {
+        o.insert("output".into(), json!("png"));
+        o.insert("resolution".into(), json!(dpi));
+    }
+    p
+}
+
 /// One line about a sheet's page setup for the summary shown with several sheets ticked.
 fn sheet_summary(d: &cadcraft_doc::Drawing, name: &str) -> String {
     let page = plot_page(d, name);
@@ -1605,7 +1619,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         if st.sheets.len() > 1
             && let Ok(d) = app.session.doc()
         {
-            // As it plots with several ticked: with its own page setup.
+            // Its own page setup sizes and labels the image, as it plots with several ticked.
             st.page = plot_page(d, &st.target);
         }
         // A sheet about 1600 pixels on its long side.
@@ -1617,7 +1631,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         if st.sheets.len() > 1 {
             info = crate::tf!("{sheet} (prints only this sheet)", sheet = info);
         }
-        crate::exchange::preview_plot(app, ctx, plot_params(&st, Some((1600.0 / long_in).clamp(50.0, 300.0))), info);
+        crate::exchange::preview_plot(app, ctx, preview_params(&st, (1600.0 / long_in).clamp(50.0, 300.0)), info);
         return action;
     }
     if ok {
@@ -2006,13 +2020,25 @@ mod plot_dialog_tests {
         };
         let services = crate::Services { pick_save: Some(Box::new(pick)), ..Default::default() };
         let mut app = CadApp::new(Session::new(), services);
-        plot_frame(&mut app, &ctx);
-        let mut st = temp::<PlotState>(&ctx, "plot_state").unwrap();
-        (st.sheets, st.target) = (vec!["Model".into(), "Layout1".into()], "Layout1".into());
-        st.page = app.session.doc().unwrap().layout("Layout1").unwrap().page.clone();
-        set_temp(&ctx, "plot_state", st);
-        set_flag(&ctx, PLOT_NOW, true);
-        plot_frame(&mut app, &ctx);
+        // Again if a test running beside this one opened a Plot dialog meanwhile: that opens this
+        // one afresh, which drops the Print....
+        loop {
+            let opened = PLOT_GEN.load(Ordering::Relaxed);
+            plot_frame(&mut app, &ctx);
+            let mut st = temp::<PlotState>(&ctx, "plot_state").unwrap();
+            (st.sheets, st.target) = (vec!["Model".into(), "Layout1".into()], "Layout1".into());
+            st.page = app.session.doc().unwrap().layout("Layout1").unwrap().page.clone();
+            // The image takes the sheet's saved setup too, its scale and margins among it.
+            let mut shown = preview_params(&st, 100.0);
+            shown.as_object_mut().unwrap().retain(|k, _| k != "output" && k != "resolution");
+            assert_eq!(shown, sheets_params(&["Layout1".into()]));
+            set_temp(&ctx, "plot_state", st);
+            set_flag(&ctx, PLOT_NOW, true);
+            plot_frame(&mut app, &ctx);
+            if PLOT_GEN.load(Ordering::Relaxed) == opened {
+                break;
+            }
+        }
         assert!(asked.borrow().contains("Layout1"), "{asked:?}");
     }
 
