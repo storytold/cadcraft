@@ -121,7 +121,8 @@ pub(crate) fn dimension(
 /// what is drawn before it, in the drawing's background color (1) or DIMTFILLCLR (2).
 pub(crate) fn dim_text_fill(b: &mut Builder, ctx: &Ctx, e: &Entity, style: &cadcraft_doc::DimStyle, corners: &[Vec2]) {
     let [p0, p1, p2, p3] = corners else { return };
-    if !b.opts.fill || style.text_fill == 0 {
+    // The blueprint has one colour: a colour of its own beneath the text would hide it.
+    if !b.opts.fill || style.text_fill == 0 || (b.ghost.is_some() && style.text_fill != 1) {
         return;
     }
     // DIMTFILLCLR ByBlock = the dimension's own color, as DIMCLRT.

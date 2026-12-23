@@ -452,10 +452,11 @@ impl Session {
                 let frozen = self.viewport_frozen();
                 let picked = match tl.as_str() {
                     "all" => store.map(|s| s.iter().filter(|e| select::selectable(d, &space, e, frozen)).map(|e| e.handle).collect()),
-                    "l" | "last" => store.and_then(|s| select::last_in(s, &space, frozen)).map(|h| vec![h]),
+                    "l" | "last" => store.and_then(|s| select::last_in(d, s, &space, frozen)).map(|h| vec![h]),
                     "p" | "previous" => {
                         let st = self.state()?;
-                        Some(st.drawn_in_viewport(&st.previous_selection))
+                        // Without objects of storeys other than the current one (it may have changed since).
+                        Some(st.drawn_in_viewport(&st.previous_selection).into_iter().filter(|h| cmd::storey::editable(d, *h)).collect())
                     }
                     _ => None,
                 };
@@ -555,6 +556,7 @@ impl Session {
                 run.machine.begin(self)
             }
         };
+        self.follow_restored(&mut run.before);
         // Redraw what the command has added so far (LINE adds a segment per point), not only when it ends.
         if let Ok(st) = self.state_mut()
             && !Arc::ptr_eq(&run.before, &st.doc)
@@ -619,7 +621,7 @@ impl Session {
         }
     }
 
-    fn finish_guarded(&mut self, run: Running, cancelled: bool) {
+    fn finish_guarded(&mut self, mut run: Running, cancelled: bool) {
         // A typed selection mode or SIngle never outlives its command.
         self.select_mode = None;
         self.select_single = false;
@@ -637,13 +639,13 @@ impl Session {
         // asking. A pickfirst selection the command started with is kept. A cancel keeps what the
         // command already changed, so objects it removed are left out. A layout switch or
         // MSPACE/PSPACE run during the command (a program can run one) cleared the selection and
-        // changed the space, so only objects in the space the drawing is in now come back; the
+        // changed the space, so only objects in the space (and on the storey) the drawing is in now come back; the
         // next command would otherwise take objects from another space as its selection.
         if cancelled {
             let space = self.space();
             if let Ok(st) = self.state_mut() {
                 let mut kept = run.selection_before.clone();
-                kept.retain(|h| st.doc.space_of(*h).as_ref() == Some(&space));
+                kept.retain(|h| st.doc.space_of(*h).as_ref() == Some(&space) && cmd::storey::editable(&st.doc, *h));
                 st.selection = kept;
             }
         }
@@ -660,6 +662,11 @@ impl Session {
             self.echo(m);
         }
         self.after_command(Some(&run.before), None, true);
+        // Storeys: checked last, over everything the command and the passes after it did.
+        if let Some(m) = cmd::storey::guard(self, &run.before, &run.selection_before, None, &run.id) {
+            self.echo(m);
+        }
+        self.follow_restored(&mut run.before);
         // A transparent command's changes belong to the command it ran inside, and a command a
         // LISP routine ran belongs to the routine's single undo step (the routine keeps it for U
         // inside it).
@@ -701,6 +708,7 @@ impl Session {
         cmd::groups::after_command(self, before);
         cmd::constraints::after_command(self, before, ok);
         assoc::after_command_with_scale(self, before, uid, scale_xy.as_ref());
+        cmd::storey::after_command(self, before);
     }
 
     fn resume_suspended(&mut self) {

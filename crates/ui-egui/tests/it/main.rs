@@ -76,6 +76,8 @@ mod snap_tab_cycling;
 mod software_gpu;
 mod space_at_options;
 mod status_bar_toggles;
+mod storey_setup_prefs;
+mod storeys_on_request;
 mod style_dialogs;
 mod system_cursor;
 #[path = "../support/temp_dir.rs"]

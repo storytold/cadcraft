@@ -604,7 +604,8 @@ fn run_inspect(s: &mut Session, p: &Value) -> Result<Value> {
     let ext = d.extents(&space);
     let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
     if let Some(store) = d.space(&space) {
-        for e in store.iter() {
+        // As in the lists of objects below, those of the current storey (the ones commands take).
+        for e in store.iter().filter(|e| d.on_current_storey(e)) {
             *counts.entry(e.kind.type_name()).or_default() += 1;
         }
     }
@@ -635,7 +636,7 @@ fn run_inspect(s: &mut Session, p: &Value) -> Result<Value> {
     if bool_or(p, "entities", true)
         && let (Some(o), Some(store)) = (out.as_object_mut(), d.space(&space))
     {
-        o.insert("entities".into(), Value::Array(store.iter().take(limit).map(|e| entity_summary(e)).collect()));
+        o.insert("entities".into(), Value::Array(store.iter().filter(|e| d.on_current_storey(e)).take(limit).map(|e| entity_summary(e)).collect()));
     }
     Ok(out)
 }
@@ -674,6 +675,8 @@ fn run_entities(s: &mut Session, p: &Value) -> Result<Value> {
     let selection: std::collections::HashSet<Handle> = if selected { st.selection.iter().copied().collect() } else { Default::default() };
     let matches: Vec<&std::sync::Arc<cadcraft_doc::Entity>> = store
         .iter()
+        // Handles for other commands: those refuse objects of other storeys.
+        .filter(|e| d.on_current_storey(e))
         .filter(|e| !selected || selection.contains(&e.handle))
         .filter(|e| ty.as_ref().is_none_or(|t| e.kind.type_name().to_ascii_lowercase() == *t || e.kind.dxf_name().to_ascii_lowercase() == *t))
         .filter(|e| layer.as_ref().is_none_or(|l| e.common.layer.to_ascii_lowercase() == *l))
@@ -731,7 +734,7 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.state()?;
     let Some(store) = st.doc.space(&st.space) else { return Ok(json!({ "count": 0, "returned": 0, "offset": offset, "texts": [] })) };
     let mut found: Vec<Value> = Vec::new();
-    for e in store.iter() {
+    for e in store.iter().filter(|e| st.doc.on_current_storey(e)) {
         if layer.as_ref().is_some_and(|l| e.common.layer.to_lowercase() != *l) {
             continue;
         }

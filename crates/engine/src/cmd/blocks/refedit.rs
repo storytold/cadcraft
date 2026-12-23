@@ -86,6 +86,8 @@ fn to_host(to_world: &Mat3, e: &Entity, h: Handle) -> Entity {
     let mut c = e.clone();
     c.handle = h;
     c.kind.transform(to_world);
+    // On the current storey, whatever storey it was on when the block was made of it.
+    c.common.set_storey(None);
     c
 }
 
@@ -366,7 +368,7 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
             .model
             .iter()
             .chain(d.layouts.iter().flat_map(|l| l.entities.iter()))
-            .find(|e| matches!(&e.kind, EntityKind::Insert(i) if i.block.eq_ignore_ascii_case(n)))
+            .find(|e| d.on_current_storey(e) && matches!(&e.kind, EntityKind::Insert(i) if i.block.eq_ignore_ascii_case(n)))
             .map(|e| e.handle),
         None => targets(s, p)?.into_iter().find(|h| d.entity(*h).is_some_and(|e| matches!(e.kind, EntityKind::Insert(_)))),
     };
@@ -532,6 +534,10 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
         if d.entity(*h).is_none() {
             return Err(bad("refset", format!("no object {}", h.hex())));
         }
+    }
+    // The working set goes into the block and leaves the drawing: no object of another storey does.
+    if let Some(h) = add.iter().find(|h| !crate::cmd::storey::editable(d, **h)) {
+        return Err(bad("refset", format!("object {} is on another storey than the current one", h.hex())));
     }
     if let Some(h) = remove.iter().find(|h| !r.is_working(**h)) {
         return Err(bad("refset", format!("object {} is not in the working set", h.hex())));
@@ -799,6 +805,10 @@ fn put_edit(nd: &Drawing, r: &RefEdit, x: &XrefSource, src: &mut Drawing) -> Res
         None => Some(&src.model),
         Some(n) => src.block(n).map(|b| &b.entities),
     };
+    // The file's storeys are its own: its objects stay on theirs, whatever storey of the host the
+    // working copies were on, and new ones have none (they join the storey the file is saved on).
+    let storeys: HashMap<Handle, u32> =
+        replaced.map(|st| st.iter().filter_map(|e| Some((e.handle, e.common.storey()?))).collect()).unwrap_or_default();
     let associative: HashSet<Handle> = replaced
         .map(|st| st.iter().filter(|e| matches!(&e.kind, EntityKind::Dimension(dm) if !dm.assoc.is_empty())).map(|e| e.handle).collect())
         .unwrap_or_default();
@@ -807,6 +817,7 @@ fn put_edit(nd: &Drawing, r: &RefEdit, x: &XrefSource, src: &mut Drawing) -> Res
         let mut e = (**e).clone();
         let source = map.get(&e.handle).copied();
         e.handle = source.unwrap_or_else(|| src.new_handle());
+        e.common.set_storey(source.and_then(|h| storeys.get(&h).copied()));
         rename_into_source(&mut e, &prefix, &mut wanted);
         let host_assoc = match &mut e.kind {
             EntityKind::Dimension(dm) if !dm.assoc.is_empty() => {
@@ -1087,7 +1098,9 @@ pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) ->
     }
     let seed = before.handseed;
     let mut new: Vec<Handle> = Vec::new();
-    for store in stores(&st.doc) {
+    // What is drawn while another storey is current belongs to that storey, not to the block.
+    let elsewhere = st.doc.model.get(ra.insert).is_some_and(|e| !st.doc.on_current_storey(e));
+    for store in stores(&st.doc).into_iter().skip(usize::from(elsewhere)) {
         new.extend(store.iter().map(|e| e.handle).filter(|h| h.0 >= seed && !ra.owns(*h)));
     }
     if !new.is_empty()

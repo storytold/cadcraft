@@ -76,7 +76,8 @@ pub(crate) fn export_noted(d: &Drawing, space: &Space, window: Option<Bounds2>, 
 
 /// [`export_noted`] with `background`.
 pub fn export_noted_with(d: &Drawing, space: &Space, window: Option<Bounds2>, transparency: bool, background: SvgBackground) -> (String, usize) {
-    let list = cadcraft_render::build(d, space, &cadcraft_render::Options { transparency, ..cadcraft_render::Options::default() });
+    let d = d.without_ghost();
+    let list = cadcraft_render::build(&d, space, &cadcraft_render::Options { transparency, ..cadcraft_render::Options::default() });
     (export_list_with(&list, window, None, background), list.undashed)
 }
 

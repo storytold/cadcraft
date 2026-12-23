@@ -1111,3 +1111,19 @@ fn a_keep_failure_whose_path_names_a_panic_is_not_a_panic() {
     let (reg, _) = verdict(&Baseline::from_report(&report), &report);
     assert!(reg.is_empty(), "{reg:?}");
 }
+
+#[test]
+fn storeys_lost_or_changed_are_told() {
+    let mut a = drawing();
+    a.apply_storey_template(&StoreyTemplate::blueprints());
+    let told = |b: &Drawing| compare(&a, b, &Options::default()).differences.iter().any(|d| d.place == "STOREYS");
+    assert!(!told(&a.clone()));
+    let mut b = a.clone();
+    b.storeys.list[0].name = "Other".into();
+    assert!(told(&b), "a name");
+    b = a.clone();
+    b.storeys.home = b.storeys.list[0].id;
+    assert!(told(&b), "the start storey");
+    b.clear_storeys();
+    assert!(told(&b), "all of them");
+}

@@ -221,7 +221,8 @@ fn overkill(s: &mut Session, hs: Option<Vec<Handle>>, o: &Opts) -> Result<Report
     let mut props: HashMap<String, u32> = HashMap::new();
     let mut cands: Vec<Cand> = Vec::new();
     for e in d.space(&space).map(|st| st.iter()).into_iter().flatten() {
-        if only.as_ref().is_some_and(|set| !set.contains(&e.handle)) || d.layer(&e.common.layer).is_some_and(|l| l.locked) {
+        if only.as_ref().is_some_and(|set| !set.contains(&e.handle)) || !d.on_current_storey(e) || d.layer(&e.common.layer).is_some_and(|l| l.locked)
+        {
             continue;
         }
         let key = o.prop_key(&e.common);

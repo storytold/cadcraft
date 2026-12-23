@@ -202,8 +202,14 @@ fn object_size(kind: &EntityKind) -> f64 {
     .abs()
 }
 
+/// Refuses an object of another storey: the solver would move it, or be held up by it.
+fn on_current_storey(d: &Drawing, h: Handle) -> std::result::Result<(), String> {
+    if super::storey::editable(d, h) { Ok(()) } else { Err(format!("object {} is on another storey than the current one", h.hex())) }
+}
+
 fn resolve(d: &Drawing, h: Handle, hint: Hint, want: Want, aperture: f64) -> std::result::Result<GeomRef, String> {
     let e = d.entity(h).ok_or_else(|| format!("no such object {}", h.hex()))?;
+    on_current_storey(d, h)?;
     if !cs::supported(&e.kind) {
         return Err(format!("{} objects cannot be constrained", e.kind.type_name()));
     }
@@ -313,6 +319,8 @@ fn build_refs(s: &Session, kind: K, picks: &[(Handle, Hint)]) -> std::result::Re
     if kind == K::Coincident
         && let [(a, Hint::None), (b, Hint::None)] = picks
     {
+        on_current_storey(d, *a)?;
+        on_current_storey(d, *b)?;
         return closest_points(d, *a, *b).map(|(x, y)| vec![x, y]).ok_or_else(|| "Select two points".into());
     }
     let ap = aperture(s);
@@ -828,6 +836,21 @@ fn run_autoconstrain(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "added": ids.len(), "ids": ids, "message": format!("{} constraint(s) applied to {} object(s)", ids.len(), hs.len()) }))
 }
 
+/// Why the constraints `after` no longer has can't be removed from `before`: a surviving expression
+/// would lose a dimension it refers to (same guard as `parameters delete`).
+pub(super) fn name_still_used(before: &Drawing, after: &Drawing) -> Option<EngineError> {
+    let broken_before: Vec<String> = cs::parameter_table(before).into_iter().filter(|r| r.error.is_some()).map(|r| r.name).collect();
+    let row = cs::parameter_table(after).into_iter().find(|r| r.error.is_some() && !broken_before.contains(&r.name))?;
+    let kept: std::collections::HashSet<u32> = after.constraints.iter().map(|c| c.id).collect();
+    let removed: Vec<&String> = before.constraints.iter().filter(|c| !kept.contains(&c.id)).map(|c| &c.name).collect();
+    let mut refs = Vec::new();
+    if let Ok(e) = cs::expr::parse(&row.expr) {
+        cs::expr::names(&e, &mut refs);
+    }
+    let used = removed.iter().find(|n| refs.contains(**n)).or(removed.first()).map(|n| n.to_string()).unwrap_or_default();
+    Some(EngineError::Other(format!("`{used}` is used by `{}`", row.name)))
+}
+
 fn run_delconstraint(s: &mut Session, p: &Value) -> Result<Value> {
     let ids: Option<Vec<u32>> =
         p.get("ids").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).filter_map(|v| u32::try_from(v).ok()).collect());
@@ -842,17 +865,9 @@ fn run_delconstraint(s: &mut Session, p: &Value) -> Result<Value> {
     let n = s.doc()?.constraints.iter().filter(|c| doomed(c)).count();
     if n > 0 {
         let mut d = s.doc()?.clone();
-        let broken_before: Vec<String> = cs::parameter_table(&d).into_iter().filter(|r| r.error.is_some()).map(|r| r.name).collect();
-        let removed: Vec<String> = d.constraints.iter().filter(|c| doomed(c)).map(|c| c.name.clone()).collect();
         d.constraints.retain(|c| !doomed(c));
-        // Reject when a surviving expression would lose a dimension it refers to (same guard as `parameters delete`).
-        if let Some(row) = cs::parameter_table(&d).into_iter().find(|r| r.error.is_some() && !broken_before.contains(&r.name)) {
-            let mut refs = Vec::new();
-            if let Ok(e) = cs::expr::parse(&row.expr) {
-                cs::expr::names(&e, &mut refs);
-            }
-            let used = removed.iter().find(|n| refs.contains(*n)).or(removed.first()).cloned().unwrap_or_default();
-            return Err(EngineError::Other(format!("`{used}` is used by `{}`", row.name)));
+        if let Some(e) = name_still_used(s.doc()?, &d) {
+            return Err(e);
         }
         *s.doc_mut()? = d;
     }
@@ -885,7 +900,9 @@ fn run_parameters(s: &mut Session, p: &Value) -> Result<Value> {
             _ => return Err(bad("parameters", "`expr` or `value` is required")),
         };
         let mut d = s.doc()?.clone();
-        cs::set_parameter(&mut d, name.trim(), &expr, &cs::SolveOptions::default()).map_err(err)?;
+        // On another storey only what the parameter drives is solved; the rest waits (see `after_command`).
+        let skip = cs::apart_from_parameter(&d, name.trim(), |h| !super::storey::editable(&d, h));
+        cs::set_parameter(&mut d, name.trim(), &expr, &cs::SolveOptions { skip, ..Default::default() }).map_err(err)?;
         if let Some(desc) = str_param(p, "description")
             && let Some(q) = d.parametric.parameters.iter_mut().find(|q| q.name == name.trim())
         {
@@ -1115,7 +1132,10 @@ fn infer_after(s: &mut Session, before: &Drawing) {
     }
     others.extend(parallel.map(|p| p.1));
     let o = cs::InferOptions { distance_tolerance: tol, angle_tolerance: 1e-7, types };
-    let cands = cs::infer_placed(d, &placed, &others, &o);
+    let mut cands = cs::infer_placed(d, &placed, &others, &o);
+    // None between two storeys (STOREYCOPY puts the copies right on their originals).
+    let storey = |h: Handle| d.entity(h).and_then(|e| d.storey_of(e));
+    cands.retain(|c| c.refs.windows(2).all(|r| storey(r[0].handle) == storey(r[1].handle)));
     if cands.is_empty() {
         return;
     }
@@ -1150,7 +1170,12 @@ pub fn after_command(s: &mut Session, before: Option<&Arc<Drawing>>, ok: bool) {
     let purged = cs::purge_invalid(&mut d);
     let restored = cs::restore_fixed(&mut d, before);
     let anchors = cs::moved_anchors(&d, before);
-    let satisfied = anchors.is_empty() && cs::all_satisfied(&d);
+    // One that holds an object of another storey waits until that storey is current, unless the
+    // command (a drawing-wide one) changed the object: solving it now would move what can't be
+    // changed from here.
+    let waits = |h: Handle| !super::storey::editable(&d, h) && matches!((before.entity(h), d.entity(h)), (Some(a), Some(b)) if Arc::ptr_eq(a, b));
+    let skip: std::collections::HashSet<u32> = d.constraints.iter().filter(|c| c.refs.iter().any(|r| waits(r.handle))).map(|c| c.id).collect();
+    let satisfied = anchors.is_empty() && cs::all_satisfied_but(&d, &skip);
     if purged.is_empty() && !restored && satisfied {
         return;
     }
@@ -1176,14 +1201,14 @@ pub fn after_command(s: &mut Session, before: Option<&Arc<Drawing>>, ok: bool) {
         let mut solved = None;
         if !hold.is_empty() {
             let mut trial = d.clone();
-            let opts = cs::SolveOptions { keep: keep.clone(), prefer_move: Vec::new(), hold, anchors: anchors.clone() };
+            let opts = cs::SolveOptions { keep: keep.clone(), prefer_move: Vec::new(), hold, anchors: anchors.clone(), skip: skip.clone() };
             solved = cs::solve(&mut trial, &opts).ok().map(|_| trial);
         }
         let solved = match solved {
             Some(t) => Ok(t),
             None => {
                 let mut trial = d.clone();
-                cs::solve(&mut trial, &cs::SolveOptions { keep, anchors, ..Default::default() }).map(|_| trial)
+                cs::solve(&mut trial, &cs::SolveOptions { keep, anchors, skip, ..Default::default() }).map(|_| trial)
             }
         };
         match solved {

@@ -1988,6 +1988,22 @@ mod proxy_objects_import_on_open_tests {
     }
 
     #[test]
+    fn a_proxy_opened_as_objects_or_a_block_keeps_its_storey() {
+        let mut d = with_proxy();
+        let storey = |id: u32, name: &str| cadcraft_doc::Storey { id, name: name.into() };
+        d.storeys = cadcraft_doc::Storeys { list: vec![storey(1, "EG"), storey(2, "OG")], current: 1, home: 1, ..Default::default() };
+        let h = d.model.handles()[0];
+        d.model.modify(h, |e| e.common.set_storey(Some(2)));
+        let mut s = Session::new();
+        for how in [1, 2] {
+            crate::sysvars::set(&mut s, "PROXYOBJECTSIMPORT", &json!(how)).unwrap();
+            let i = add_read(&mut s, d.clone(), false, "a.dxf", None, None);
+            assert_eq!(proxies(&s, i), 0);
+            assert_eq!(s.docs[i].doc.model.iter().map(|e| e.common.storey()).collect::<Vec<_>>(), [Some(2)], "PROXYOBJECTSIMPORT {how}");
+        }
+    }
+
+    #[test]
     fn exploding_the_block_a_proxy_became_keeps_the_proxys_linetype_and_lineweight() {
         use cadcraft_doc::Lineweight;
         let mut d = Drawing::new_metric();

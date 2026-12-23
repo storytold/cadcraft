@@ -869,6 +869,7 @@ fn aids_ignore_the_sheet_only_while_the_comparison_dims_the_view() {
     let cmp = |uid, space| cadcraft_engine::cmd::file::compare::Comparison {
         uid,
         space,
+        storey: None,
         other_name: String::new(),
         other: std::sync::Arc::new(cadcraft_doc::Drawing::default()),
         other_path: None,
@@ -887,6 +888,25 @@ fn aids_ignore_the_sheet_only_while_the_comparison_dims_the_view() {
     assert_eq!(aid_paper(&app, Some(paper)), Some(paper), "a comparison made for another drawing is not drawn");
     app.session.compare = Some(cmp(uid, cadcraft_doc::Space::Paper("Layout1".into())));
     assert_eq!(aid_paper(&app, Some(paper)), Some(paper), "a comparison made for another tab is not drawn");
+}
+
+#[test]
+fn a_comparison_is_shown_on_the_storey_it_was_made_for() {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    let run = |app: &mut CadApp, id: &str, p: serde_json::Value| app.run(id, p).unwrap();
+    run(&mut app, "new", serde_json::json!({}));
+    run(&mut app, "new", serde_json::json!({}));
+    run(&mut app, "storey.new", serde_json::json!({ "name": "EG" }));
+    run(&mut app, "storey.new", serde_json::json!({ "name": "OG" }));
+    run(&mut app, "line", serde_json::json!({ "points": [[0, 0], [9, 0]] }));
+    let other = app.session.docs.len() - 2;
+    run(&mut app, "compare", serde_json::json!({ "document": other }));
+    assert!(compare::shown(&app).is_some());
+    run(&mut app, "storey.down", serde_json::json!({}));
+    assert!(compare::shown(&app).is_none());
+    assert!(app.run("compare.next", serde_json::json!({})).is_err(), "no area of another storey is gone to");
+    run(&mut app, "storey.up", serde_json::json!({}));
+    assert!(compare::shown(&app).is_some());
 }
 
 /// The crosshair takes its ink from the surface under where it is drawn: held on a grid point on

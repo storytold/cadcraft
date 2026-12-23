@@ -178,7 +178,9 @@ impl TextM {
     /// justification, as Enter at AutoCAD's start point does. False when there is none.
     fn continue_below(&mut self, s: &Session) -> bool {
         let Ok(d) = s.doc() else { return false };
-        let last = d.space(&s.space()).and_then(|st| st.iter().filter_map(|e| if let EntityKind::Text(t) = &e.kind { Some(t) } else { None }).last());
+        let last = d.space(&s.space()).and_then(|st| {
+            st.iter().filter(|e| d.on_current_storey(e)).filter_map(|e| if let EntityKind::Text(t) = &e.kind { Some(t) } else { None }).last()
+        });
         let Some(t) = last else { return false };
         // A DXF height of 0 is read as 1e-9, which draws at the style's height or TEXTSIZE: space by that
         let usable = |h: f64| h.is_finite() && h > 1e-9;

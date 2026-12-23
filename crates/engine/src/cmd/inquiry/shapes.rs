@@ -91,6 +91,7 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let mut shapes: Vec<(&Entity, Facts)> = Vec::new();
     for e in store
         .iter()
+        .filter(|e| d.on_current_storey(e))
         .filter(|e| ty.as_ref().is_none_or(|t| e.kind.type_name().to_ascii_lowercase() == *t || e.kind.dxf_name().to_ascii_lowercase() == *t))
         .filter(|e| layer.as_ref().is_none_or(|l| e.common.layer.to_ascii_lowercase() == *l))
         .filter(|e| window.as_ref().is_none_or(|w| crate::select::in_window(d, e, None, w, crossing, wtol)))

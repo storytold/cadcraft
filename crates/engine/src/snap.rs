@@ -637,7 +637,8 @@ pub(crate) fn gather_in(
     let mut count = 0usize;
     let mut budget = MAX_BLOCK_LEAVES;
     for (e, known) in crate::select::candidates(d, space, ix, &probe.expand(aperture), true, false)? {
-        if !d.is_visible(e)
+        // The ghost storey can be snapped to (and nothing else; it is not visible for selection).
+        if !(d.is_visible(e) || d.is_ghost(e))
             || crate::select::is_sheet_viewport(space, e)
             || frozen.iter().any(|l| l.eq_ignore_ascii_case(&e.common.layer))
             || Some(e.handle) == skip
@@ -678,7 +679,9 @@ pub(crate) fn gather_in(
             }
         }
         let own = Some(SnapSource { handle: e.handle, leaf: None });
-        let mut sink = Sink { osmode, aperture, probe, cands: &mut cands, near: &mut near_prims };
+        // A blueprint without hatches: not the hatches inside its blocks (or its dimensions' blocks) either.
+        let no_hatches = !d.ghost_hatches && d.is_ghost(e);
+        let mut sink = Sink { osmode, aperture, probe, cands: &mut cands, near: &mut near_prims, no_hatches };
         // A record kept as read snaps to its graphics one by one, below.
         if !matches!(e.kind, EntityKind::Unknown(_)) {
             sink.object(&e.kind, None);
@@ -1028,6 +1031,8 @@ struct Sink<'a> {
     probe: Bounds2,
     cands: &'a mut Vec<(u32, Vec2)>,
     near: &'a mut Vec<Prim>,
+    /// Leave hatches out (a blueprint storey shown without them).
+    no_hatches: bool,
 }
 
 impl Sink<'_> {
@@ -1035,8 +1040,9 @@ impl Sink<'_> {
     /// (whose primitives far from the cursor are skipped).
     fn object(&mut self, kind: &EntityKind, xf: Option<&Mat3>) {
         let osmode = self.osmode;
-        // OSNAPHATCH = 0: hatches are left out.
-        if osmode & mode::HATCH == 0 && matches!(kind, EntityKind::Hatch(_)) {
+        // OSNAPHATCH = 0: hatches are left out. A blueprint without hatches leaves them out too,
+        // those inside its blocks included.
+        if (osmode & mode::HATCH == 0 || self.no_hatches) && matches!(kind, EntityKind::Hatch(_)) {
             return;
         }
         let at = |p: Vec2| xf.map_or(p, |m| m.apply(p));

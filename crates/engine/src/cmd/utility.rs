@@ -287,10 +287,12 @@ fn run_find(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.doc()?;
     // The whole current space by default; the Find window narrows it to the objects its result
     // list already holds, so Replace All touches exactly what the user can see.
-    let hs: Vec<Handle> = match p.get("handles").and_then(Value::as_array) {
+    let mut hs: Vec<Handle> = match p.get("handles").and_then(Value::as_array) {
         Some(a) => super::distinct(a.iter().filter_map(|v| v.as_str().and_then(Handle::parse_hex))),
         None => d.space(&space).map(|st| st.handles()).unwrap_or_default(),
     };
+    // Text of other storeys is out of reach.
+    hs.retain(|h| super::storey::editable(d, *h));
     let mut found: Vec<Value> = Vec::new();
     let mut total = 0;
     let mut edits: Vec<(Handle, EntityKind)> = Vec::new();

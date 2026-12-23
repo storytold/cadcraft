@@ -4,7 +4,11 @@ impl Session {
     /// Append a new untitled drawing (`DrawingN`, metric or imperial default view), end a running command, make it active, bump the document epoch and return its index.
     pub fn new_drawing(&mut self, metric: bool) -> usize {
         self.untitled_counter += 1;
-        let d = if metric { Drawing::new_metric() } else { Drawing::new_imperial() };
+        let mut d = if metric { Drawing::new_metric() } else { Drawing::new_imperial() };
+        // A new drawing starts with the user's storey setup, on its start storey.
+        if let Some(t) = &self.storey_template {
+            d.apply_storey_template(t);
+        }
         let mut st = DocState::new(d, &format!("Drawing{}", self.untitled_counter), None);
         st.set_view_quiet(crate::view::start_view(metric));
         self.end_running();
@@ -29,7 +33,18 @@ impl Session {
 
     /// [`Self::open_drawing`] without the command line's `OPEN_TOO_LARGE`, for a caller that
     /// changes the drawing next (RECOVER) and says it, if still true, afterwards.
-    pub(crate) fn open_drawing_unsaid(&mut self, d: Drawing, title: &str, path: Option<String>) -> usize {
+    pub(crate) fn open_drawing_unsaid(&mut self, mut d: Drawing, title: &str, path: Option<String>) -> usize {
+        // Objects another program added have no storey: they belong to the storey the drawing was
+        // saved on, from the start (so no undo step ever shows them on another storey).
+        d.assign_storeys();
+        d.cut_all_storey_links();
+        // A drawing with storeys opens on its start storey; one without (another office's, an old
+        // one) gets the user's storey setup, everything on the start storey.
+        if d.storeys.active() {
+            d.go_home();
+        } else if let Some(t) = &self.storey_template {
+            d.apply_storey_template(t);
+        }
         let mut st = DocState::new(d, title, path);
         // The first pick or snap in a large drawing found no spatial index and built it then,
         // freezing the window for a second or more: start it now, beside the rest of opening
@@ -41,7 +56,7 @@ impl Session {
         // view hundreds of times its content, with the drawing sub-pixel and no way to zoom in
         // (#1602). The extents remain the fallback for a drawing that stores no view.
         let saved = crate::view::saved_view(&st.doc);
-        let ext = st.doc.extents(&Space::Model);
+        let ext = st.doc.view_extents(&Space::Model);
         // The current tile (the first), or the lone untiled view, keeps its saved twist.
         let twist = cadcraft_geom::norm_angle(st.doc.vports.iter().find(|c| c.is_active()).and_then(|c| c.tiles.first()).map_or(0.0, |t| t.twist));
         let mut too_large = false;
@@ -85,7 +100,7 @@ impl Session {
         if crate::view::saved_view(&st.doc).is_some() {
             return;
         }
-        let ext = st.doc.extents(&Space::Model);
+        let ext = st.doc.view_extents(&Space::Model);
         if ext.is_empty() {
             return;
         }

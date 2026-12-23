@@ -1557,3 +1557,48 @@ menu	View	视图
 	Drawing list	图形列表
 	Scroll tabs left	向左滚动标签页
 	Scroll tabs right	向右滚动标签页
+
+# Storeys and blueprints: menus and commands.
+	Blueprint	底图
+	Blueprint On/Off	底图开/关
+	Blueprint Storey Above	上一层底图
+	Blueprint Storey Below	下一层底图
+	Choose Blueprint...	选择底图...
+	Copy to Storey	复制到楼层
+	Copy to Storey...	复制到楼层...
+	Delete Storey	删除楼层
+	Go to Storey	转到楼层
+	Go to Storey...	转到楼层...
+	Import Plan as Storey	将图纸导入为楼层
+	Move to Storey	移动到楼层
+	Move to Storey...	移动到楼层...
+	New Storey	新建楼层
+	Rename Storey	重命名楼层
+	Reorder Storey	调整楼层顺序
+	Start Storey	起始楼层
+	Storey Above	上一层
+	Storey Below	下一层
+	Storey Settings...	楼层设置...
+	Storeys	楼层
+	Storeys Palette	楼层面板
+	Storeys from Setup	按设置创建楼层
+	Blueprints	底图
+	Blueprints Palette	底图面板
+	Blueprint Settings...	底图设置...
+	Blueprint Level Above	上一层底图
+	Blueprint Level Below	下一层底图
+	Copy to Level	复制到层级
+	Copy to Level...	复制到层级...
+	Delete Level	删除层级
+	Go to Level	转到层级
+	Go to Level...	转到层级...
+	Import Drawing as Blueprint	将图纸导入为底图
+	Level Above	上一层
+	Level Below	下一层
+	Levels from Setup	按设置创建层级
+	Move to Level	移动到层级
+	Move to Level...	移动到层级...
+	New Level	新建层级
+	Rename Level	重命名层级
+	Reorder Level	调整层级顺序
+	Start Level	起始层级

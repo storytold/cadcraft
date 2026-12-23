@@ -115,7 +115,7 @@ fn link(d: &Drawing, handle: Handle, h: &mut Hatch, boundary: Option<&[Handle]>,
         };
         let found = match boundary {
             Some(hs) => hs.iter().filter_map(|h| d.entity(*h)).find(|e| fits(e)).map(|e| e.handle),
-            None => store.and_then(|st| st.iter().find(|e| fits(e)).map(|e| e.handle)),
+            None => store.and_then(|st| st.iter().find(|e| d.on_current_storey(e) && fits(e)).map(|e| e.handle)),
         };
         match found {
             Some(src) => l.sources = vec![src],

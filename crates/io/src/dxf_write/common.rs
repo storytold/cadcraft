@@ -156,6 +156,7 @@ pub(super) fn dstyle_xdata(w: &mut W, overrides: &serde_json::Map<String, serde_
         vport_ucs: Vec::new(),
         reactors: HashMap::new(),
         xdicts: HashMap::new(),
+        parts: Vec::new(),
     };
     let mut sah = false;
     for (k, v) in overrides {

@@ -527,7 +527,7 @@ fn run_dimbreak(s: &mut Session, p: &Value) -> Result<Value> {
             Ok(json!({ "changed": n }))
         }
         "auto" => {
-            // The breaking objects: those given, else every object (not a dimension or text).
+            // The breaking objects: those given, else every object of the storey (not a dimension or text).
             let given: Option<Vec<Handle>> = match p.get("objects") {
                 None | Some(Value::Null) => None,
                 Some(_) => Some(targets(s, &json!({ "handles": p.get("objects") }))?),
@@ -538,7 +538,7 @@ fn run_dimbreak(s: &mut Session, p: &Value) -> Result<Value> {
                 .iter()
                 .filter(|e| match &given {
                     Some(g) => g.contains(&e.handle),
-                    None => !matches!(e.kind, EntityKind::Dimension(_) | EntityKind::Text(_) | EntityKind::MText(_)),
+                    None => d.on_current_storey(e) && !matches!(e.kind, EntityKind::Dimension(_) | EntityKind::Text(_) | EntityKind::MText(_)),
                 })
                 .take(MAX_BREAK_OBJECTS)
                 .map(|e| (e.handle, e.kind.prims()))

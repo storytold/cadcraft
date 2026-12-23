@@ -21,6 +21,7 @@ mod plotter;
 mod raster;
 mod refedit;
 mod store;
+mod storey;
 mod tables;
 mod xclip;
 
@@ -48,6 +49,7 @@ pub use plotter::*;
 pub use raster::{OleKey, Raster, Rasters, RastersRef};
 pub use refedit::{RefEdit, WorkItem, XrefSource};
 pub use store::EntityStore;
+pub use storey::*;
 pub use tables::*;
 pub use xclip::{ClipBoundary, MAX_CLIP_VERTICES};
 
@@ -185,6 +187,26 @@ pub struct Drawing {
     pub vports: Vec<VportConfig>,
     pub ucss: Vec<Ucs>,
     pub layer_states: Vec<LayerState>,
+    /// The building's storeys and the current one (see [`Storeys`]); empty when unused.
+    pub storeys: Storeys,
+    /// The storey shown as a ghost beneath the current one, for this session only. Never written
+    /// to a file.
+    pub ghost_storey: Option<u32>,
+    /// The colour the ghost storey is drawn in, for this session only.
+    pub ghost_color: cadcraft_color::Rgb,
+    /// The ghost colour was chosen for this drawing (STOREY.GHOST) and is not the user's setting
+    /// (session only).
+    pub ghost_color_chosen: bool,
+    /// Hatches of the ghost storey are drawn (and snapped to); off, only the current storey's
+    /// hatches show (session only, from the user's settings).
+    pub ghost_hatches: bool,
+    /// Each storey keeps the blueprint it was last shown with (session only, from the user's
+    /// settings): going back to a storey brings its blueprint back.
+    pub ghost_per_storey: bool,
+    /// The blueprint each storey was left with: (storey, its blueprint or none), session only.
+    pub ghost_memory: Vec<(u32, Option<u32>)>,
+    /// The ghost storey before it was turned off, for turning it on again (session only).
+    pub ghost_last: Option<u32>,
     pub groups: Vec<Group>,
     /// Plot style tables kept with the drawing (STYLESMANAGER); they shadow built-in tables of
     /// the same name.
@@ -298,6 +320,14 @@ impl Drawing {
             vports: Vec::new(),
             ucss: Vec::new(),
             layer_states: Vec::new(),
+            storeys: Storeys::default(),
+            ghost_storey: None,
+            ghost_color: DEFAULT_GHOST_COLOR,
+            ghost_color_chosen: false,
+            ghost_hatches: true,
+            ghost_per_storey: true,
+            ghost_memory: Vec::new(),
+            ghost_last: None,
             groups: Vec::new(),
             plot_style_tables: Vec::new(),
             page_setups: Vec::new(),
@@ -611,9 +641,13 @@ impl Drawing {
     }
 
     /// Effective visibility of an entity (its own flag, its layer on/thawed, not hidden by object
-    /// isolation).
+    /// isolation, on the current storey). Ghost-storey objects are not visible here: they are only
+    /// drawn and snapped to, see [`Drawing::is_ghost`].
     pub fn is_visible(&self, e: &Entity) -> bool {
-        e.common.visible && self.layer(&e.common.layer).is_none_or(Layer::visible) && !self.is_hidden_object(e.handle)
+        e.common.visible
+            && self.layer(&e.common.layer).is_none_or(Layer::visible)
+            && !self.is_hidden_object(e.handle)
+            && self.storey_view(e) == StoreyView::Current
     }
 
     /// Whether ISOLATEOBJECTS / HIDEOBJECTS hid `h` for this session.
@@ -623,7 +657,13 @@ impl Drawing {
 
     /// Whether an entity counts in the extents: as AutoCAD 2024 counts it for ZOOM Extents and
     /// EXTMIN/EXTMAX, on a layer that is off too, but not on a frozen one.
+    /// Only the current storey's objects count.
     pub fn in_extents(&self, e: &Entity) -> bool {
+        self.in_storey_extents(e) && self.storey_view(e) == StoreyView::Current
+    }
+
+    /// [`Drawing::in_extents`] whatever the object's storey.
+    fn in_storey_extents(&self, e: &Entity) -> bool {
         e.common.visible && self.layer(&e.common.layer).is_none_or(|l| !l.frozen) && !self.is_hidden_object(e.handle)
     }
 
@@ -636,13 +676,28 @@ impl Drawing {
     /// Bounds of the entities in a space that count in its extents ([`Drawing::in_extents`]); a
     /// layout's own viewport (id 1) is not one of them.
     pub fn extents(&self, space: &Space) -> cadcraft_geom::Bounds2 {
+        self.extents_where(space, |e| self.in_extents(e))
+    }
+
+    /// [`Drawing::extents`] with the blueprint: what a view fitted to the drawing shows.
+    pub fn view_extents(&self, space: &Space) -> cadcraft_geom::Bounds2 {
+        self.extents_where(space, |e| self.in_storey_extents(e) && self.storey_view(e) != StoreyView::Hidden)
+    }
+
+    /// [`Drawing::extents`] over every storey: what a file's `$EXTMIN` and `$EXTMAX` say, for
+    /// programs that show all of them.
+    pub fn file_extents(&self, space: &Space) -> cadcraft_geom::Bounds2 {
+        self.extents_where(space, |e| self.in_storey_extents(e))
+    }
+
+    fn extents_where(&self, space: &Space, counts: impl Fn(&Entity) -> bool) -> cadcraft_geom::Bounds2 {
         let mut b = cadcraft_geom::Bounds2::EMPTY;
         // One block-bounds cache for the whole space: every reference to a block reuses its
         // measured contents instead of measuring the definition again.
         let mut cache = BlockBoundsCache::default();
         if let Some(store) = self.space(space) {
             for e in store.iter() {
-                if self.in_extents(e) && !Self::is_sheet_viewport(space, e) {
+                if counts(e) && !Self::is_sheet_viewport(space, e) {
                     b = b.union(&extent_bounds_cached(self, e, &mut cache));
                 }
             }

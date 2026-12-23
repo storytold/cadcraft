@@ -308,7 +308,7 @@ pub const MODELING: &[(&str, &[Tool], &[Tool])] = &[
     ("View", &[(Icon::Orbit, "3dorbit", "Orbit"), (Icon::ZoomExtents, "zoom.extents", "Zoom Extents")], &[]),
 ];
 
-fn section_header(ui: &mut egui::Ui, title: &str) -> Rect {
+pub(crate) fn section_header(ui: &mut egui::Ui, title: &str) -> Rect {
     let t = Tokens::get();
     let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
     ui.painter().text(

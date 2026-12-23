@@ -66,6 +66,11 @@ pub struct DocState {
     /// The Model fit could not fit the drawing in a view (#3812), at open, after the xref pass or
     /// after RECOVER's repair. What OPEN and RECOVER report and say is [`Self::view_refused`].
     pub(crate) open_fit_refused: bool,
+    /// The drawing a save under way writes ([`DocState::save_started`]), and the same drawing in the
+    /// view it has now ([`DocState::view_change`]).
+    viewed: Option<(Arc<Drawing>, Arc<Drawing>)>,
+    /// The drawing [`DocState::restore_step`] last put back, and what it became as the view stayed.
+    pub(crate) restored: Option<(Arc<Drawing>, Arc<Drawing>)>,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -102,6 +107,8 @@ impl DocState {
             fonts_noted: String::new(),
             chosen_links: Default::default(),
             open_fit_refused: false,
+            viewed: None,
+            restored: None,
         }
     }
     /// The drawing has changes not saved to its file, or the Block Editor has changes not yet
@@ -109,15 +116,83 @@ impl DocState {
     pub fn is_dirty(&self) -> bool {
         !Arc::ptr_eq(self.drawing(), &self.saved) || self.block_unsaved()
     }
+    /// Change what is shown (storey, blueprint, its colour): no edit, so a drawing without changes
+    /// stays without changes. Returns the drawing before and after.
+    pub(crate) fn view_change(&mut self, f: impl FnOnce(&mut Drawing)) -> (Arc<Drawing>, Arc<Drawing>) {
+        let old = self.doc.clone();
+        f(Arc::make_mut(&mut self.doc));
+        let new = self.doc.clone();
+        if let Some(be) = &mut self.block_edit {
+            if Arc::ptr_eq(&old, &be.saved) {
+                be.saved = new.clone();
+            }
+        } else {
+            if Arc::ptr_eq(&old, &self.saved) {
+                self.saved = new.clone();
+            }
+            if let Some((_, tip)) = self.viewed.as_mut().filter(|(_, tip)| Arc::ptr_eq(tip, &old)) {
+                *tip = new.clone();
+            }
+        }
+        (old, new)
+    }
+    /// A save that is confirmed later starts from the drawing as it is now.
+    pub fn save_started(&mut self) {
+        self.viewed = Some((self.drawing().clone(), self.drawing().clone()));
+    }
+    /// That save is confirmed: it wrote `written`. Going to another storey since is no change.
+    pub fn save_confirmed(&mut self, written: &Arc<Drawing>) {
+        self.saved = match self.viewed.take() {
+            Some((base, tip)) if Arc::ptr_eq(&base, written) => tip,
+            _ => written.clone(),
+        };
+    }
     /// Show the drawing an undo or redo step holds, with nothing selected; returns the drawing as
     /// it was, as the step back.
     pub(crate) fn swap_in(&mut self, snap: Snapshot) -> Snapshot {
         let cur = Snapshot { label: snap.label, doc: std::mem::replace(&mut self.doc, snap.doc), selection: std::mem::take(&mut self.selection) };
         self.follow_layout(&cur.doc);
+        self.follow_storeys(&cur.doc);
         self.reconcile_untiled_twist();
         self.revision += 1;
         self.expire_names();
         cur
+    }
+    /// After undo or redo: stay on the storey being looked at, with the same ghost and the same
+    /// memory of ghosts. Which storey is shown is a view, not an edit; undo takes back edits only.
+    fn follow_storeys(&mut self, before: &Drawing) {
+        let d = &self.doc;
+        // A drawing that had no storeys had none to stay on, and one without them shows none.
+        let from = if before.storeys.active() && d.storeys.active() { before } else { d };
+        let current = Some(from.storeys.current).filter(|c| d.storeys.contains(*c)).unwrap_or(d.storeys.current);
+        // A blueprint whose storey the step takes away gives way to the one shown before it came, and
+        // one the step brings (an imported plan) shows.
+        let ghost = match from.ghost_storey {
+            _ if d.ghost_storey.is_some_and(|g| !from.storeys.contains(g)) => d.ghost_storey,
+            Some(g) if !d.storeys.contains(g) => d.ghost_storey,
+            shown => shown,
+        };
+        // What is remembered of a storey the step takes away goes with it: its id is given out again.
+        let last = from.ghost_last.filter(|g| d.storeys.contains(*g));
+        let mut memory = from.ghost_memory.clone();
+        memory.retain(|(s, g)| d.storeys.contains(*s) && g.is_none_or(|g| d.storeys.contains(g)));
+        if d.storeys.current != current
+            || d.ghost_storey != ghost
+            || d.ghost_last != last
+            || d.ghost_memory != memory
+            || d.ghost_color != before.ghost_color
+            || d.ghost_color_chosen != before.ghost_color_chosen
+        {
+            self.view_change(|d| {
+                d.storeys.current = current;
+                d.ghost_storey = ghost;
+                d.ghost_last = last;
+                d.ghost_memory = memory;
+                d.ghost_color = before.ghost_color;
+                d.ghost_color_chosen = before.ghost_color_chosen;
+                d.fix_ghost();
+            });
+        }
     }
     /// Names given to records without handles (an INSERT's ATTRIBs and SEQEND) stop holding: the
     /// records of the drawing they were given for may be gone or replaced. They are never given
@@ -137,6 +212,14 @@ impl DocState {
         }
         self.doc = doc;
         self.expire_names();
+    }
+    /// [`Self::restore_drawing`] for a step a running command takes back: the storey and the blueprint
+    /// looked at stay, as with Undo ([`Self::follow_storeys`]).
+    pub(crate) fn restore_step(&mut self, doc: Arc<Drawing>) {
+        let before = self.doc.clone();
+        self.restore_drawing(doc.clone());
+        self.follow_storeys(&before);
+        self.restored = (!Arc::ptr_eq(&doc, &self.doc)).then(|| (doc, self.doc.clone()));
     }
     /// After undo/redo replaced the drawing (`before` is the one shown until then): if the current
     /// layout no longer exists, follow it to its other name when it was renamed (same tab order,

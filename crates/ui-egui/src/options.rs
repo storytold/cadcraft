@@ -470,10 +470,12 @@ fn reset_ui(app: &mut CadApp) {
     // no other way to reach the toggles (#1240). The interface language stays; the open dialog,
     // the start tab, the recent files and the remembered folders are state, not preferences, and
     // stay too. The user's keyboard shortcuts are their own customisation, which Window > Reset
-    // Palettes keeps as well: a reset meant to bring a bar back must not lose them.
+    // Palettes keeps as well: a reset meant to bring a bar back must not lose them. Nor the storey
+    // setup, whose names they typed.
     let (language, dialog, start_tab) = (app.ui.interface_language, app.ui.dialog.take(), app.ui.start_tab);
     let recent_files = std::mem::take(&mut app.ui.recent_files);
     let shortcuts = std::mem::take(&mut app.ui.shortcuts);
+    let storey_setup = std::mem::take(&mut app.ui.storey_setup);
     let (last_lisp_dir, last_pgp_dir) = (app.ui.last_lisp_dir.take(), app.ui.last_pgp_dir.take());
     app.ui = crate::UiState {
         interface_language: language,
@@ -481,6 +483,7 @@ fn reset_ui(app: &mut CadApp) {
         start_tab,
         recent_files,
         shortcuts,
+        storey_setup,
         last_lisp_dir,
         last_pgp_dir,
         ..Default::default()

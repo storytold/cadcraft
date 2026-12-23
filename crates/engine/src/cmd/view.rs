@@ -120,7 +120,7 @@ pub fn specs() -> Vec<CommandSpec> {
 
 fn ext_bounds(s: &Session) -> Result<Bounds2> {
     let space = s.space();
-    Ok(s.doc()?.extents(&space))
+    Ok(s.doc()?.view_extents(&space))
 }
 
 /// Fit the view to `b`. A refused fit keeps the view, says why on the command line and returns

@@ -92,6 +92,8 @@ pub struct SolveOptions {
     /// Where a Fix on a derived point (by constraint id) holds it, instead of where the point is
     /// now: see [`moved_anchors`].
     pub anchors: Vec<(u32, Vec2)>,
+    /// Constraints (by id) left out of this solve: their objects stay as they are.
+    pub skip: HashSet<u32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -506,7 +508,7 @@ pub(crate) fn build_with(
 /// Solve all of the drawing's constraints and write the geometry back. On failure nothing is
 /// changed.
 pub fn solve(d: &mut Drawing, opts: &SolveOptions) -> Result<SolveReport, SolveError> {
-    let cons: Vec<&Constraint> = d.constraints.iter().take(MAX_CONSTRAINTS).collect();
+    let cons: Vec<&Constraint> = d.constraints.iter().take(MAX_CONSTRAINTS).filter(|c| !opts.skip.contains(&c.id)).collect();
     let (comps, skipped) = build(d, &cons, opts)?;
     let mut solutions = Vec::new();
     for c in comps {
@@ -686,9 +688,14 @@ pub fn moved_anchors(d: &Drawing, before: &Drawing) -> Vec<(u32, Vec2)> {
 
 /// True when every interpretable constraint holds at the current geometry.
 pub fn all_satisfied(d: &Drawing) -> bool {
+    all_satisfied_but(d, &HashSet::new())
+}
+
+/// [`all_satisfied`], whatever the constraints `skip` (by id) say.
+pub fn all_satisfied_but(d: &Drawing, skip: &HashSet<u32>) -> bool {
     let model = residual_model(d);
     let tol = scale_tol(&model.x0) * 10.0;
-    residuals_with_model(d, model).all(|(_, r)| r.is_none_or(|v| v <= tol))
+    residuals_with_model(d, model).all(|(id, r)| skip.contains(&id) || r.is_none_or(|v| v <= tol))
 }
 
 /// Check that a constraint's references make sense for its type.
@@ -926,6 +933,44 @@ pub fn set_parameter(d: &mut Drawing, name: &str, expr_text: &str, opts: &SolveO
     }
     *d = trial;
     Ok(report)
+}
+
+/// The constraints (by id) that setting parameter `name` can leave alone: those connected to an
+/// object `apart` holds for, unless an expression among them goes back to `name`.
+pub fn apart_from_parameter(d: &Drawing, name: &str, apart: impl Fn(Handle) -> bool) -> HashSet<u32> {
+    let cons: Vec<&Constraint> = d.constraints.iter().take(MAX_CONSTRAINTS).collect();
+    let groups: Vec<_> = components(&cons).into_iter().filter(|g| g.iter().any(|c| c.refs.iter().any(|r| apart(r.handle)))).collect();
+    if groups.is_empty() {
+        return HashSet::new();
+    }
+    // Which names use a name directly, and from there every name that goes back to `name`.
+    let mut users: HashMap<String, Vec<&str>> = HashMap::new();
+    let dims = d.constraints.iter().filter(|c| c.kind.is_dimensional());
+    let named = d.parametric.parameters.iter().map(|p| (p.name.as_str(), p.expr.as_str())).chain(dims.map(|c| (c.name.as_str(), c.expr.as_str())));
+    let uses = |text: &str| {
+        let mut out = Vec::new();
+        if let Ok(e) = expr::parse(text) {
+            expr::names(&e, &mut out);
+        }
+        out
+    };
+    for (user, text) in named {
+        for used in uses(text) {
+            users.entry(used).or_default().push(user);
+        }
+    }
+    let mut driven: HashSet<&str> = HashSet::from([name]);
+    let mut open = vec![name];
+    while let Some(n) = open.pop() {
+        for user in users.get(n).into_iter().flatten() {
+            if driven.insert(user) {
+                open.push(user);
+            }
+        }
+    }
+    let reached =
+        |c: &Constraint| c.kind.is_dimensional() && (driven.contains(c.name.as_str()) || uses(&c.expr).iter().any(|n| driven.contains(n.as_str())));
+    groups.into_iter().filter(|g| !g.iter().any(|c| reached(c))).flatten().map(|c| c.id).collect()
 }
 
 /// Rename a parameter (dimensional constraint name or user parameter) and every expression that

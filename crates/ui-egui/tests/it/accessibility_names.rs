@@ -62,7 +62,7 @@ fn options_autosave_path_has_a_semantic_label() {
 /// tab-by-tab coverage explicit and reports the offending tab in its own assertion.
 #[test]
 fn every_options_tab_names_its_controls() {
-    for tab in ["display", "files", "drafting", "selection", "preferences", "profiles"] {
+    for tab in ["display", "files", "drafting", "selection", "preferences", "storeys", "profiles"] {
         let mut app = CadApp::new(Session::new(), Services::default());
         menus::activate(&mut app, "options");
         app.ui.dialog = Some(format!("options:{tab}"));

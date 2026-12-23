@@ -33,7 +33,8 @@ pub(super) fn run_ordinate(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// The last linear/aligned dimension (for CONTINUE/BASELINE).
 fn last_linear(s: &Session) -> Option<Dimension> {
-    let h = s.last_dim?;
+    // One on another storey is out of reach, as for LAST.
+    let h = s.last_dim.filter(|h| s.doc().is_ok_and(|d| crate::cmd::storey::editable(d, *h)))?;
     match &s.doc().ok()?.entity(h)?.kind {
         EntityKind::Dimension(d) if matches!(d.kind, DimKind::Linear { .. } | DimKind::Aligned) => Some(d.clone()),
         _ => None,

@@ -77,6 +77,7 @@ impl Scope {
         }
     }
     /// The top-level objects in scope, each with the name of its space.
+    /// (A space counts what is on the current storey; all spaces, the whole drawing.)
     fn objects<'a>(&self, d: &'a Drawing) -> Vec<(String, &'a std::sync::Arc<Entity>)> {
         let name = |sp: &Space| sp.tab_name().to_string();
         let mut out = Vec::new();
@@ -86,7 +87,10 @@ impl Scope {
             }
         };
         match self {
-            Scope::Space(sp) => add(sp),
+            Scope::Space(sp) => {
+                add(sp);
+                out.retain(|(_, e)| d.on_current_storey(e));
+            }
             Scope::All => {
                 add(&Space::Model);
                 for l in &d.layouts {

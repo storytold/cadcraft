@@ -6,6 +6,7 @@ use std::str::FromStr;
 use std::sync::{Arc, mpsc};
 
 use cadcraft_ui_egui::menus::{self, Entry};
+use cadcraft_ui_egui::storeys::{self, term};
 use cadcraft_ui_egui::{CadApp, i18n};
 use muda::accelerator::Accelerator;
 use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
@@ -19,6 +20,8 @@ pub struct NativeMenu {
     /// muda's predefined Quit ends the process through `terminate:` without asking.
     quit: MenuItem,
     language: &'static str,
+    /// What the storeys were called when the menu got its words.
+    naming: storeys::Naming,
     /// Monotonic time of the last enablement refresh. `NEG_INFINITY` makes the first poll refresh
     /// immediately: `now_ms` starts near zero, so the old `0.0` sentinel suppressed the first
     /// ~300 ms of menu enablement.
@@ -78,7 +81,7 @@ impl NativeMenu {
         items.insert("cc-settings".into(), ("options".into(), "Settings...".into(), settings));
         let _ = menu.append(&app_menu);
         for (title, entries) in menus::tree(app) {
-            let sub = Submenu::new(i18n::tr_menu(language, &title), true);
+            let sub = Submenu::new(i18n::tr_menu(language, term(&title)), true);
             build(&sub, &entries, &mut items, &mut submenus, &mut counter, language);
             let _ = menu.append(&sub);
             submenus.push((title, sub));
@@ -91,6 +94,7 @@ impl NativeMenu {
             predefined,
             quit,
             language,
+            naming: storeys::naming(),
             last_refresh: f64::NEG_INFINITY,
             recent: app.ui.recent_files.clone(),
             counter,
@@ -132,17 +136,19 @@ impl NativeMenu {
         }
         self.refresh_recent(app);
         let language = app.language();
-        if self.language != language {
+        let naming = storeys::naming();
+        if self.language != language || self.naming != naming {
             self.language = language;
+            self.naming = naming;
             for (_, label, item) in self.items.values() {
-                item.set_text(i18n::tr(language, label));
+                item.set_text(i18n::tr(language, term(label)));
             }
             for (label, item) in &self.predefined {
                 item.set_text(i18n::tr(language, label));
             }
             self.quit.set_text(i18n::tr(language, "Quit CADCraft"));
             for (label, submenu) in &self.submenus {
-                submenu.set_text(i18n::tr_menu(language, label));
+                submenu.set_text(i18n::tr_menu(language, term(label)));
             }
         }
         let now = cadcraft_ui_egui::now_ms();
@@ -181,7 +187,7 @@ fn build(
     for e in entries {
         match e {
             Entry::Sub { label, children } => {
-                let sub = Submenu::new(i18n::tr_menu(language, label), true);
+                let sub = Submenu::new(i18n::tr_menu(language, term(label)), true);
                 build(&sub, children, items, submenus, counter, language);
                 let _ = parent.append(&sub);
                 submenus.push((label.clone(), sub));
@@ -189,7 +195,7 @@ fn build(
             Entry::Item { label, id, shortcut, enabled } => {
                 *counter += 1;
                 let mid = format!("cc{counter}");
-                let i = MenuItem::with_id(mid.clone(), i18n::tr(language, label), *enabled, shortcut.as_deref().and_then(accel));
+                let i = MenuItem::with_id(mid.clone(), i18n::tr(language, term(label)), *enabled, shortcut.as_deref().and_then(accel));
                 let _ = parent.append(&i);
                 items.insert(mid, (id.clone(), label.clone(), i));
             }

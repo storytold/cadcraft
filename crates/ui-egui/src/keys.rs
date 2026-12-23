@@ -11,6 +11,7 @@ use egui::{Key, KeyboardShortcut, Modifiers, RichText, vec2};
 use serde_json::{Value, json};
 
 use crate::CadApp;
+use crate::storeys::term;
 use crate::theme::Tokens;
 
 /// The user's shortcuts: command id → registry shortcut ("Cmd+Shift+K"). Empty: the command has
@@ -369,13 +370,13 @@ fn rows() -> Vec<(&'static str, String, String)> {
     let mut v: Vec<(&'static str, String, String)> = Vec::new();
     for c in cadcraft_engine::command_specs() {
         if !c.label.is_empty() && !v.iter().any(|(id, ..)| *id == c.id) {
-            v.push((c.id, crate::i18n::t(c.label).to_string(), c.id.to_ascii_uppercase()));
+            v.push((c.id, crate::i18n::t(term(c.label)).to_string(), c.id.to_ascii_uppercase()));
         }
     }
     for (id, label, menu, _) in crate::menus::UI_COMMANDS {
         if !label.is_empty() && !menu.is_empty() && owner(id) == *id && !v.iter().any(|(i, ..)| i == id) {
-            let path: Vec<&str> = menu.iter().take(menu.len().saturating_sub(1)).map(|m| crate::i18n::menu(m)).collect();
-            v.push((id, crate::i18n::t(label).to_string(), path.join(" ▸ ")));
+            let path: Vec<&str> = menu.iter().take(menu.len().saturating_sub(1)).map(|m| crate::i18n::menu(term(m))).collect();
+            v.push((id, crate::i18n::t(term(label)).to_string(), path.join(" ▸ ")));
         }
     }
     v.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()).then(a.0.cmp(b.0)));
@@ -384,8 +385,8 @@ fn rows() -> Vec<(&'static str, String, String)> {
 
 fn label_of(id: &str) -> String {
     cadcraft_engine::find_command(id)
-        .map(|c| crate::i18n::t(c.label).to_string())
-        .or_else(|| crate::menus::UI_COMMANDS.iter().find(|c| c.0 == id).map(|c| crate::i18n::t(c.1).to_string()))
+        .map(|c| crate::i18n::t(term(c.label)).to_string())
+        .or_else(|| crate::menus::UI_COMMANDS.iter().find(|c| c.0 == id).map(|c| crate::i18n::t(term(c.1)).to_string()))
         .unwrap_or_else(|| id.to_string())
 }
 
@@ -540,6 +541,15 @@ mod tests {
 
     fn runs(user: &UserKeys, s: &str) -> Option<String> {
         effective(user).into_iter().find(|(o, _)| same(o, &key(s))).map(|(_, id)| id)
+    }
+
+    /// The dialog calls the storeys what the menus call them.
+    #[test]
+    fn storey_commands_go_by_the_words_the_user_chose() {
+        crate::i18n::with_language("en", || {
+            assert!(rows().iter().any(|(id, label, _)| *id == "storey.up" && label == "Level Above"));
+            assert_eq!(label_of("storey.up"), "Level Above");
+        });
     }
 
     #[test]

@@ -656,7 +656,7 @@ fn entmod_attrib(ctx: &mut Ctx<'_>, list: &Value, name: RecordName) -> Value {
         return Value::Nil;
     }
     let Ok(d) = ctx.s.doc() else { return Value::Nil };
-    if crate::cmd::blocks::refedit::locked(d, owner) {
+    if crate::cmd::blocks::refedit::locked(d, owner) || !crate::cmd::storey::editable(d, owner) {
         return Value::Nil;
     }
     let Some((expected, now)) = record_list(d, name, owner, slot) else { return Value::Nil };
@@ -996,7 +996,7 @@ pub fn entmake(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         Ok((k, tags)) if k == "STYLE" => return Ok(Flow::Value(make_style(ctx, list, &tags))),
         _ => {}
     }
-    let (_, common, kind, _) = match entity_from_list(ctx, list) {
+    let (_, mut common, kind, _) = match entity_from_list(ctx, list) {
         Ok(x) => x,
         Err(_) => return Ok(Flow::Value(Value::Nil)),
     };
@@ -1011,10 +1011,18 @@ pub fn entmake(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     }
     let space = ctx.s.space();
     let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
+    // A new object lands on the current storey, whatever storey its list names.
+    common.set_storey(d.storeys.active().then_some(d.storeys.current).filter(|_| space == cadcraft_doc::Space::Model));
     // A layer entmake names that doesn't exist yet is created.
     d.ensure_layer(&common.layer);
     match d.add(&space, common, kind) {
-        Ok(_) => {
+        Ok(h) => {
+            // No links to other storeys (an associative hatch's boundary, say).
+            if let Some(mut e) = d.model.get(h).map(|e| (**e).clone())
+                && d.cut_storey_links(&mut e)
+            {
+                d.model.replace(e);
+            }
             ctx.s.touch();
             Ok(Flow::Value(list.clone()))
         }
@@ -1221,11 +1229,15 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         return Err(LispError::bad_arg("lentityp", &Value::Nil));
     };
     let Some(old) = ctx.s.doc().ok().and_then(|d| d.entity(h)).cloned() else { return Ok(Flow::Value(Value::Nil)) };
+    // An object of another storey than the current one can't be changed.
+    if ctx.s.doc().is_ok_and(|d| !crate::cmd::storey::editable(d, h)) {
+        return Ok(Flow::Value(Value::Nil));
+    }
     let (kind_name, mut common, mut kind, xdata) = match entity_from_list(ctx, list) {
         Ok(x) => x,
         Err(_) => return Ok(Flow::Value(Value::Nil)),
     };
-    // entmod changes an entity, never its type.
+    // entmod changes an entity, never its type, and never its storey (that is STOREYMOVE's).
     if !kind_name.eq_ignore_ascii_case(old.kind.dxf_name()) {
         return Ok(Flow::Value(Value::Nil));
     }
@@ -1253,6 +1265,7 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     if let (cadcraft_doc::EntityKind::Leader(new), cadcraft_doc::EntityKind::Leader(was)) = (&mut kind, &old.kind) {
         new.overrides.clone_from(&was.overrides);
     }
+    common.set_storey(old.common.storey());
     let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
     d.ensure_layer(&common.layer);
     let ok = d
@@ -1289,6 +1302,10 @@ pub fn entdel(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         return Ok(Flow::Value(Value::Nil));
     }
     let h = ename(&a[0])?;
+    // An object of another storey than the current one can't be deleted.
+    if ctx.s.doc().is_ok_and(|d| !crate::cmd::storey::editable(d, h)) {
+        return Ok(Flow::Value(Value::Nil));
+    }
     let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
     if let Some(space) = d.space_of(h) {
         if let Some(e) = d.remove_entity(h) {
@@ -1302,9 +1319,26 @@ pub fn entdel(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         }
         return Ok(Flow::Value(Value::Nil));
     }
+    // An object deleted on another storey than the current one comes back only there.
+    if ctx
+        .env
+        .deleted
+        .get(&h)
+        // Its own storey id, not the fallback: an object of a deleted storey has none to return to.
+        .is_some_and(|(space, e)| {
+            *space == cadcraft_doc::Space::Model && d.storeys.active() && e.common.storey().is_some_and(|id| id != d.storeys.current)
+        })
+    {
+        return Ok(Flow::Value(Value::Nil));
+    }
     match ctx.env.deleted.remove(&h) {
         Some((space, e)) => {
-            let restored = d.space_mut(&space).map(|store| store.push(Entity::clone(&e))).is_some();
+            let mut e = Entity::clone(&e);
+            // Deleted before the drawing had storeys: it comes back on the current one.
+            if space == cadcraft_doc::Space::Model && d.storeys.active() && e.common.storey().is_none() {
+                e.common.set_storey(Some(d.storeys.current));
+            }
+            let restored = d.space_mut(&space).map(|store| store.push(e)).is_some();
             ctx.s.touch();
             Ok(Flow::Value(if restored { Value::Ename(h) } else { Value::Nil }))
         }
@@ -1493,9 +1527,12 @@ pub fn ssget(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         Some("X") => all(s, true),
         Some("L") => {
             let order = handles_in_order(ctx);
-            // Inside an MSPACE viewport, the objects that viewport does not draw are passed over.
+            // Inside an MSPACE viewport, the objects that viewport does not draw are passed over; so
+            // are the objects of storeys other than the current one.
             let st = ctx.s.state().ok();
-            let drawn = |h: &Handle| st.is_none_or(|st| st.doc.entity(*h).is_none_or(|e| !st.hidden_in_viewport(e)));
+            let drawn = |h: &Handle| {
+                st.is_none_or(|st| crate::cmd::storey::editable(&st.doc, *h) && st.doc.entity(*h).is_none_or(|e| !st.hidden_in_viewport(e)))
+            };
             order.iter().rev().copied().find(drawn).into_iter().collect()
         }
         Some("P") => ctx.s.state().map(|st| st.drawn_in_viewport(&st.previous_selection)).unwrap_or_default(),
@@ -1537,6 +1574,10 @@ pub fn ssget(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         }
         Some(m) => return Err(LispError::new(format!("bad argument value: ssget mode {m}"))),
     };
+    // Objects of storeys other than the current one are not there for a routine either.
+    if let Ok(d) = ctx.s.doc() {
+        found.retain(|h| crate::cmd::storey::editable(d, *h));
+    }
     if let Some(f) = &filter {
         let d = ctx.s.doc().map_err(|e| LispError::new(e.to_string()))?;
         let f = parse_filter(f)?;

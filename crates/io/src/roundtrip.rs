@@ -991,9 +991,11 @@ fn compare_tables(a: &Drawing, b: &Drawing, out: &mut Out) {
         }
     }
     compare_named(out, Layout, "LAYOUT", &refs(&a.layouts), &refs(&b.layouts), |x| &x.name);
-    for (place, p) in
-        [("CONSTRAINTS", diff_ser(&a.constraints, &b.constraints, &out.norm())), ("PARAMETERS", diff_ser(&a.parametric, &b.parametric, &out.norm()))]
-    {
+    for (place, p) in [
+        ("CONSTRAINTS", diff_ser(&a.constraints, &b.constraints, &out.norm())),
+        ("PARAMETERS", diff_ser(&a.parametric, &b.parametric, &out.norm())),
+        ("STOREYS", diff_ser(&a.storeys, &b.storeys, &out.norm())),
+    ] {
         if !p.is_empty() {
             out.push(Category::Object, Change::Changed, place, p.text());
         }

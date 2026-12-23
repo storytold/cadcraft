@@ -341,10 +341,10 @@ impl StretchM {
                             .map(|st| st.iter().filter(|e| crate::select::selectable(d, &space, e, frozen)).map(|e| e.handle).collect())
                             .unwrap_or_default(),
                     ),
-                    "l" | "last" => Some(store.and_then(|st| crate::select::last_in(st, &space, frozen)).map(|h| vec![h]).unwrap_or_default()),
+                    "l" | "last" => Some(store.and_then(|st| crate::select::last_in(d, st, &space, frozen)).map(|h| vec![h]).unwrap_or_default()),
                     "p" | "previous" => {
                         let st = s.state()?;
-                        Some(st.drawn_in_viewport(&st.previous_selection))
+                        Some(st.drawn_in_viewport(&st.previous_selection).into_iter().filter(|h| crate::cmd::storey::editable(d, *h)).collect())
                     }
                     _ => {
                         s.echo("*Invalid selection*");

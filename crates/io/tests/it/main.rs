@@ -139,6 +139,7 @@ mod skipped_records;
 mod sortents;
 mod spline_fit_data;
 mod split_entities_section;
+mod storeys_roundtrip;
 mod style_typeface;
 mod svg_arc_budget;
 mod svg_ellipse_transform_axis;

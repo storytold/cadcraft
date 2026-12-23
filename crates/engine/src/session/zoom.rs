@@ -22,7 +22,7 @@ impl Session {
     /// message.
     pub fn zoom_extents(&mut self) -> Result<Option<&'static str>> {
         let space = self.space();
-        let ext = self.doc()?.extents(&space);
+        let ext = self.doc()?.view_extents(&space);
         let (w, h) = self.viewport_px;
         let ext = if ext.is_empty() { self.zoom_limits()? } else { ext };
         let st = self.state_mut()?;

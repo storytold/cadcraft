@@ -131,6 +131,10 @@ pub struct Prompt {
     /// block's name is that block, not a keyword read from its Latin keys.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub takes_block: bool,
+    /// The prompt takes a storey's name as well as its keywords: an existing storey named `G` is
+    /// that storey, not Ghost (which `_G` still is).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub takes_storey: bool,
     /// The point asked for is a displacement: a vector along the current UCS's axes, not a place
     /// (the Displacement option of MOVE, COPY and STRETCH). A typed point is read as that vector
     /// ([`crate::Session::parse_typed_displacement`]); a picked one is the world point it is.
@@ -208,6 +212,11 @@ impl Prompt {
     /// Takes a block's name besides its keywords (the `takes_block` field).
     pub fn takes_block(mut self) -> Self {
         self.takes_block = true;
+        self
+    }
+    /// Takes a storey's name besides its keywords (the `takes_storey` field).
+    pub fn takes_storey(mut self) -> Self {
+        self.takes_storey = true;
         self
     }
     /// The point is a displacement vector (the `displacement` field).

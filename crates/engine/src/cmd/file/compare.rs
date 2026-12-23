@@ -35,6 +35,8 @@ pub struct Comparison {
     pub uid: u64,
     /// The space compared (the tab shown when COMPARE ran).
     pub space: Space,
+    /// The storey compared (the current one when COMPARE ran; `None`: the drawing had none).
+    pub storey: Option<u32>,
     /// The other drawing's name.
     pub other_name: String,
     /// The other drawing (its objects are drawn where they differ).
@@ -59,6 +61,10 @@ pub struct Comparison {
 }
 
 impl Comparison {
+    /// Whether it was made for the storey of `d` that is current.
+    pub fn on_storey_of(&self, d: &Drawing) -> bool {
+        self.storey.is_none_or(|id| id == d.storeys.current)
+    }
     pub fn differences(&self) -> usize {
         self.added.len() + self.removed.len() + self.changed.len()
     }
@@ -255,7 +261,8 @@ struct Obj<'a> {
     props: u64,
 }
 
-fn objects<'a>(d: &'a Drawing, space: &Space, truncated: &mut bool) -> Vec<Obj<'a>> {
+/// The objects of `space`; with `by_storey` the storey an object is on is one of its properties.
+fn objects<'a>(d: &'a Drawing, space: &Space, by_storey: bool, truncated: &mut bool) -> Vec<Obj<'a>> {
     let mut sg = Signer::new(d);
     let Some(store) = d.space(space) else { return Vec::new() };
     let mut out = Vec::new();
@@ -264,7 +271,9 @@ fn objects<'a>(d: &'a Drawing, space: &Space, truncated: &mut bool) -> Vec<Obj<'
             *truncated = true;
             break;
         }
-        out.push(Obj { e, geom: sg.geometry(&e.kind, 0), props: properties(e) });
+        let storey = e.common.storey().filter(|_| by_storey);
+        let props = storey.map_or_else(|| properties(e), |id| properties(e).rotate_left(1) ^ u64::from(id));
+        out.push(Obj { e, geom: sg.geometry(&e.kind, 0), props });
     }
     out
 }
@@ -279,11 +288,14 @@ struct Diff {
     truncated: bool,
 }
 
-/// Compare `cur`'s `space` with the same space of `other`.
+/// Compare `cur`'s `space` with the same space of `other`. Of a drawing with storeys, what differs
+/// on the current one: the others are not shown.
 fn diff(cur: &Drawing, other: &Drawing, space: &Space) -> Diff {
     let mut truncated = false;
-    let a = objects(cur, space, &mut truncated);
-    let b = objects(other, space, &mut truncated);
+    // Two versions of a drawing with storeys name them by the same ids.
+    let by_storey = *space == Space::Model && cur.storeys.active() && other.storeys.active();
+    let a = objects(cur, space, by_storey, &mut truncated);
+    let b = objects(other, space, by_storey, &mut truncated);
     let mut b_left: Vec<bool> = vec![true; b.len()];
     let mut a_left: Vec<bool> = vec![true; a.len()];
     let by_handle: HashMap<Handle, usize> = b.iter().enumerate().map(|(i, o)| (o.e.handle, i)).collect();
@@ -334,8 +346,11 @@ fn diff(cur: &Drawing, other: &Drawing, space: &Space) -> Diff {
             changed.push((o.e.handle, q.e.handle, o.geom != q.geom, o.props != q.props));
         }
     }
-    let added = a.iter().zip(&a_left).filter(|(_, l)| **l).map(|(o, _)| o.e.handle).collect();
-    let removed = b.iter().zip(&b_left).filter(|(_, l)| **l).map(|(o, _)| o.e.handle).collect();
+    let here = |e: &Entity| cur.on_current_storey(e);
+    let there = |e: &Entity| !by_storey || e.common.storey().is_none_or(|id| id == cur.storeys.current);
+    changed.retain(|(x, y, _, _)| cur.entity(*x).is_some_and(|e| here(e)) || (by_storey && other.entity(*y).is_some_and(|e| there(e))));
+    let added = a.iter().zip(&a_left).filter(|(o, l)| **l && here(o.e)).map(|(o, _)| o.e.handle).collect();
+    let removed = b.iter().zip(&b_left).filter(|(o, l)| **l && there(o.e)).map(|(o, _)| o.e.handle).collect();
     Diff { added, removed, changed, common, truncated }
 }
 
@@ -424,15 +439,21 @@ fn run_compare(s: &mut Session, p: &Value) -> Result<Value> {
         "message": message,
     });
     let changed = changed.into_iter().map(|(a, b, _, _)| (a, b)).collect();
-    s.compare = Some(Comparison { uid, space, other_name: name, other, other_path, added, removed, changed, common, truncated, regions, at: None });
+    let storey = cur.storeys.active().then_some(cur.storeys.current);
+    s.compare =
+        Some(Comparison { uid, space, storey, other_name: name, other, other_path, added, removed, changed, common, truncated, regions, at: None });
     s.touch();
     Ok(out)
 }
 
 /// Zoom to the next (`dir` 1) or previous (-1) area with changes.
 fn step(s: &mut Session, dir: i64) -> Result<Value> {
-    let uid = s.state()?.uid;
+    let st = s.state()?;
+    let (uid, here) = (st.uid, s.compare.as_ref().is_none_or(|c| c.on_storey_of(&st.doc)));
     let c = s.compare.as_mut().filter(|c| c.uid == uid).ok_or_else(|| bad("compare", "no comparison: run COMPARE first"))?;
+    if !here {
+        return Err(bad("compare", "the comparison is of another storey: run COMPARE again"));
+    }
     let n = c.regions.len();
     if n == 0 {
         return Ok(json!({ "region": Value::Null, "of": 0, "message": "No differences." }));

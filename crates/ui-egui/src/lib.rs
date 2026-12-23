@@ -79,6 +79,7 @@ pub mod quick;
 pub mod save_changed;
 pub mod save_loss;
 pub mod shortcut_menus;
+pub mod storeys;
 pub mod theme;
 pub mod title_bar;
 #[cfg(not(target_arch = "wasm32"))]
@@ -139,6 +140,8 @@ pub struct UiState {
     pub start_tab: bool,
     pub dialog: Option<String>,
     pub history_lines: usize,
+    /// The storeys new drawings, and opened drawings without storeys, get.
+    pub storey_setup: storeys::StoreySetup,
     /// The user's keyboard shortcuts ([`keys`]).
     pub shortcuts: keys::UserKeys,
     /// Interface theme: "system" (follow the OS light/dark appearance), "light" or "dark".
@@ -233,6 +236,7 @@ impl Default for UiState {
             start_tab: false,
             dialog: None,
             history_lines: 3,
+            storey_setup: storeys::StoreySetup::default(),
             shortcuts: keys::UserKeys::new(),
             theme: theme::ThemePref::default(),
             animations: animation::AnimationPref::default(),
@@ -665,15 +669,22 @@ impl CadApp {
         why
     }
 
+    /// Why `id`, which ends the command under way, doesn't run with a dialog's answer: that command
+    /// started while the dialog was open ([`Self::start_after_pick`]).
+    pub(crate) fn refuse_after_pick(&self, id: &str, was_prompting: bool) -> Result<(), String> {
+        if !was_prompting && self.session.prompting() {
+            return Err(format!("{}: another command started while the file dialog was open; run it again.", id.to_ascii_uppercase()));
+        }
+        Ok(())
+    }
+
     /// Start the interactive command `id` with a dialog's answer. `was_prompting`: whether a
     /// command was running when the dialog was asked for. Starting cancels the running command,
     /// so a command started while the dialog was open (a control request, say) is kept and this
     /// one refused instead; one that was already running is cancelled as when the dialog answers
     /// at once.
     pub fn start_after_pick(&mut self, id: &str, was_prompting: bool) -> Result<(), String> {
-        if !was_prompting && self.session.prompting() {
-            return Err(format!("{}: another command started while the file dialog was open; run it again.", id.to_ascii_uppercase()));
-        }
+        self.refuse_after_pick(id, was_prompting)?;
         self.session.start(id).map_err(|e| e.to_string())
     }
 
@@ -835,6 +846,13 @@ impl CadApp {
             } else {
                 name
             };
+            if !alone
+                && !json_form
+                && let Some(r) = storeys::typed(self, &name, text.trim_start().get(first.len()..).unwrap_or_default())
+            {
+                // `run` has said it in the history.
+                return r.err();
+            }
             let rename_with_inputs = !alone && matches!(name.as_str(), "rename" | "ren");
             if !first.is_empty() && !json_form && !rename_with_inputs && menus::run_ui_command(self, &name, &Value::Null).is_some() {
                 // With no file system (the web) a typed `OPEN plan.dxf` can only show the picker:
@@ -915,6 +933,9 @@ impl CadApp {
         if !self.ui.shortcuts.is_empty() {
             prefs["shortcuts"] = json!(self.ui.shortcuts);
         }
+        if self.ui.storey_setup != storeys::StoreySetup::default() {
+            prefs["storeySetup"] = json!(self.ui.storey_setup);
+        }
         prefs.to_string()
     }
 
@@ -966,6 +987,10 @@ impl CadApp {
         }
         if let Some(keys) = v.get("shortcuts").filter(|k| k.is_object()) {
             self.ui.shortcuts = keys::from_prefs(keys);
+        }
+        if let Some(setup) = v.get("storeySetup").and_then(|s| storeys::StoreySetup::deserialize(s).ok()) {
+            self.ui.storey_setup = setup;
+            storeys::hand_over_at_start(self);
         }
     }
 

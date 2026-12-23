@@ -45,6 +45,10 @@ fn polyface(w: &mut W, d: &Drawing, e: &Entity, m: &cadcraft_doc::PolyfaceMesh, 
     if m.vertices.len() > max || faces.len() > max {
         for (i, f) in m.faces3d().into_iter().enumerate() {
             let handle = if i == 0 { e.handle } else { Handle(w.next_handle()) };
+            // The first face has the mesh's own handle, and with it the storey and all other data kept for it.
+            if i > 0 {
+                w.on_storey_of(handle, e);
+            }
             let face = Entity { handle, common: e.common.clone(), kind: EntityKind::Face3d(f) };
             entity(w, d, &face, owner, paper, cx);
         }
@@ -341,6 +345,7 @@ fn write_text_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: boo
                 } else {
                     // The other loops get handles of their own (only the handle and properties are written).
                     let h = Handle::parse_hex(&w.h()).unwrap_or(e.handle);
+                    w.on_storey_of(h, e);
                     let part = Entity { handle: h, common: e.common.clone(), kind: EntityKind::Point(Point { p: Vec3::ZERO, angle: 0.0 }) };
                     common(w, &part, owner, paper, "AcDbPolyline");
                 }
@@ -954,7 +959,11 @@ fn write_other_entity(w: &mut W, _d: &Drawing, e: &Entity, owner: &str, paper: b
 /// along the landing, plus its MTEXT or its block's INSERT, with the multileader's properties. The
 /// leaders carry the multileader's own arrowhead, not the current dimension style's.
 fn mleader_fallback(w: &mut W, d: &Drawing, e: &Entity, m: &MLeader, owner: &str, paper: bool, cx: &Ctx) {
-    let part = |w: &mut W, kind: EntityKind| Entity { handle: Handle::parse_hex(&w.h()).unwrap_or(Handle(0)), common: e.common.clone(), kind };
+    let part = |w: &mut W, kind: EntityKind| {
+        let handle = Handle::parse_hex(&w.h()).unwrap_or(Handle(0));
+        w.on_storey_of(handle, e);
+        Entity { handle, common: e.common.clone(), kind }
+    };
     let style = d.header.str("DIMSTYLE", "Standard");
     let overrides: serde_json::Map<String, serde_json::Value> =
         [("arrowSize", m.arrow_size.into()), ("scale", 1.0.into()), ("leaderArrowBlock", "".into())]

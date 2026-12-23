@@ -127,7 +127,7 @@ impl PeditM {
                     "undo" | "u" => match self.mundo.pop() {
                         Some((d, multi, morig)) => {
                             // The saved drawing includes its handle seed.
-                            s.state_mut()?.restore_drawing(std::sync::Arc::new(d));
+                            s.state_mut()?.restore_step(std::sync::Arc::new(d));
                             self.multi = multi;
                             self.morig = morig;
                             s.set_selection(self.multi.clone());

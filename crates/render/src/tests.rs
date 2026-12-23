@@ -1310,6 +1310,8 @@ fn insert_built_within(
         loops: &loops,
         fade: None,
         ole_keys: Default::default(),
+        ghost: None,
+        storeys: false,
     };
     let window = Bounds2::from_points([Vec2::new(0.0, 0.0), Vec2::new(10.0, 10.0)]);
     let mut cull = Cull::new(d, window, &Mat3::IDENTITY);
@@ -4316,4 +4318,31 @@ fn mtext_background_mask_takes_the_text_transparency() {
     let mask = |o: &Options| build(&d, &Space::Model, o).prims.iter().find(|p| p.kind == Kind::Mask).expect("background mask").transparency;
     assert_eq!(mask(&with_transparency()), 50);
     assert_eq!(mask(&Options::default()), 0);
+}
+
+#[test]
+fn a_huge_blueprint_leaves_the_current_storey_whole() {
+    use cadcraft_doc::{Handle, Line, Storey};
+    // Built on one thread, and on all cores.
+    for below in [300u32, 2000] {
+        let mut d = Drawing::new_metric();
+        let line = |y: f64| EntityKind::Line(Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(9.0, y, 0.0) });
+        for i in 0..below {
+            d.add(&Space::Model, Common::default(), line(f64::from(i))).unwrap();
+        }
+        let own: Vec<Handle> = (0..5).map(|i| d.add(&Space::Model, Common::default(), line(-1.0 - f64::from(i))).unwrap()).collect();
+        d.storeys.list = vec![Storey { id: 1, name: "Below".into() }, Storey { id: 2, name: "Above".into() }];
+        d.storeys.current = 2;
+        for h in d.model.handles() {
+            let id = if own.contains(&h) { 2 } else { 1 };
+            d.model.modify(h, |e| e.common.set_storey(Some(id)));
+        }
+        d.ghost_storey = Some(1);
+        let l = crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, 100, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS);
+        assert!(own.iter().all(|h| l.prims.iter().any(|p| p.handle == *h)), "{below}: the current storey is drawn");
+        assert!(l.truncated && l.prims.len() > own.len(), "{below}: the blueprint as far as the budget goes");
+        let last_ghost = l.prims.iter().rposition(|p| !own.contains(&p.handle));
+        let first_own = l.prims.iter().position(|p| own.contains(&p.handle));
+        assert!(last_ghost < first_own, "{below}: beneath it");
+    }
 }

@@ -27,6 +27,8 @@ pub enum Panel {
     QuickCalc,
     PlotStyles,
     Layers,
+    /// The storey navigator: a palette of its own, so a long layer list doesn't push it away.
+    Storeys,
     Properties,
     #[serde(rename = "externalReferences")]
     ExternalRefs,
@@ -36,8 +38,17 @@ pub enum Panel {
 impl Panel {
     pub const ALL: &[Self] = &[Self::Canvas, Self::ToolSets, Self::Layers, Self::Properties, Self::ExternalRefs];
     /// Every panel, the ones opened on request included.
-    const EVERY: [Self; 8] =
-        [Self::Canvas, Self::ToolSets, Self::QuickCalc, Self::Layers, Self::Properties, Self::ExternalRefs, Self::Blocks, Self::PlotStyles];
+    const EVERY: [Self; 9] = [
+        Self::Canvas,
+        Self::ToolSets,
+        Self::QuickCalc,
+        Self::Layers,
+        Self::Properties,
+        Self::ExternalRefs,
+        Self::Blocks,
+        Self::PlotStyles,
+        Self::Storeys,
+    ];
     pub fn id(self) -> &'static str {
         match self {
             Self::Canvas => "canvas",
@@ -45,6 +56,7 @@ impl Panel {
             Self::QuickCalc => "quickCalc",
             Self::PlotStyles => "plotStyles",
             Self::Layers => "layers",
+            Self::Storeys => "storeys",
             Self::Properties => "properties",
             Self::ExternalRefs => "externalReferences",
             Self::Blocks => "blocks",
@@ -57,6 +69,7 @@ impl Panel {
             Self::QuickCalc => "QuickCalc",
             Self::PlotStyles => "Plot Style Manager",
             Self::Layers => "Layers",
+            Self::Storeys => crate::storeys::term("Storeys"),
             Self::Properties => "Properties",
             Self::ExternalRefs => "External References",
             Self::Blocks => "Blocks",
@@ -71,13 +84,15 @@ impl Panel {
             Self::QuickCalc => Some(Icon::Table),
             Self::PlotStyles => Some(Icon::Table),
             Self::Layers => Some(Icon::Layers),
+            // No storey icon of its own yet: the layer stack reads closest.
+            Self::Storeys => Some(Icon::Layers),
             Self::Properties => Some(Icon::Properties),
             Self::ExternalRefs => Some(Icon::Attach),
             Self::Blocks => Some(Icon::Blocks),
         }
     }
     /// Palettes outside the default arrangement, opened on request (QUICKCALC).
-    pub const ON_DEMAND: &[Self] = &[Self::QuickCalc, Self::Blocks, Self::PlotStyles];
+    pub const ON_DEMAND: &[Self] = &[Self::QuickCalc, Self::Blocks, Self::PlotStyles, Self::Storeys];
 }
 
 /// The drawing view never moves, floats, closes or takes tabs; palettes dock beside it.
@@ -102,6 +117,9 @@ pub const TOOL_SETS_WIDTH: f32 = 220.0;
 pub const PALETTES_WIDTH: f32 = 300.0;
 /// Layers' body height above Properties in a dock column.
 const LAYERS_HEIGHT: f32 = 280.0;
+/// The Storeys palette's body height when it is opened between Layers and Properties: small enough
+/// that Layers keeps its own height in a short window (more storeys scroll).
+const STOREYS_HEIGHT: f32 = 150.0;
 
 fn dock(side: DockEdge, width: f32, groups: &[Panel]) -> Node<Panel> {
     let groups = groups.iter().map(|panel| Group::new(vec![*panel], 0)).collect();
@@ -167,6 +185,8 @@ fn home_anchor(layout: &Layout<Panel>, panel: Panel) -> Option<(Panel, bool)> {
         Panel::ExternalRefs => &[(Panel::Properties, true), (Panel::Layers, true)],
         Panel::QuickCalc => &[(Panel::ExternalRefs, true), (Panel::Properties, true), (Panel::Layers, true)],
         Panel::Blocks => &[(Panel::QuickCalc, true), (Panel::ExternalRefs, true), (Panel::Properties, true), (Panel::Layers, true)],
+        // Storeys below Layers, above Properties.
+        Panel::Storeys => &[(Panel::Layers, true), (Panel::Properties, false), (Panel::ExternalRefs, false)],
         Panel::PlotStyles => &[(Panel::ExternalRefs, true), (Panel::Properties, true), (Panel::Layers, true)],
     };
     if let Some(found) = neighbours.iter().copied().find(|(neighbour, _)| docked(layout, *neighbour)) {
@@ -516,6 +536,7 @@ impl PanelSpecs<Panel> for DockSpecs {
             Panel::Canvas => spec.canvas(),
             // Layers keeps its list's height above Properties, which takes the rest of the column.
             Panel::Layers => spec.heights(DockHeights::new(LAYERS_HEIGHT)),
+            Panel::Storeys => spec.heights(DockHeights::new(STOREYS_HEIGHT)),
             _ => spec,
         }
     }
@@ -543,6 +564,7 @@ impl PanelGlyph {
         static TOOL_SETS: PanelGlyph = PanelGlyph(Icon::Switcher);
         static QUICK_CALC: PanelGlyph = PanelGlyph(Icon::Table);
         static LAYERS: PanelGlyph = PanelGlyph(Icon::Layers);
+        static STOREYS: PanelGlyph = PanelGlyph(Icon::Layers);
         static PROPERTIES: PanelGlyph = PanelGlyph(Icon::Properties);
         static EXTERNAL_REFS: PanelGlyph = PanelGlyph(Icon::Attach);
         static BLOCKS: PanelGlyph = PanelGlyph(Icon::Blocks);
@@ -551,6 +573,7 @@ impl PanelGlyph {
             Panel::ToolSets => Some(&TOOL_SETS),
             Panel::QuickCalc | Panel::PlotStyles => Some(&QUICK_CALC),
             Panel::Layers => Some(&LAYERS),
+            Panel::Storeys => Some(&STOREYS),
             Panel::Properties => Some(&PROPERTIES),
             Panel::ExternalRefs => Some(&EXTERNAL_REFS),
             Panel::Blocks => Some(&BLOCKS),
@@ -688,6 +711,12 @@ impl DockPanels<Panel> for Panels<'_> {
                     .auto_shrink([false, false])
                     .show(ui, |ui| crate::palettes::layers_section(app, ui));
             }
+            Panel::Storeys => {
+                egui::ScrollArea::vertical()
+                    .id_salt("dock-storeys")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| crate::storeys::storeys_section(app, ui));
+            }
             Panel::Properties => {
                 egui::ScrollArea::vertical().id_salt("dock-properties").auto_shrink([false, false]).show(ui, |ui| {
                     crate::shortcut_menus::palette(app, ui, crate::palettes::properties_section, crate::shortcut_menus::properties_entries)
@@ -735,7 +764,7 @@ fn panel_limits(panel: &Panel) -> SizeLimits {
         Panel::Canvas => (vec2(300.0, 180.0), SizeLimits::BOUND),
         Panel::QuickCalc => (vec2(240.0, 160.0), 600.0),
         Panel::ToolSets => (vec2(220.0, 150.0), 480.0),
-        Panel::Layers | Panel::Properties | Panel::ExternalRefs => (vec2(220.0, 100.0), 720.0),
+        Panel::Layers | Panel::Storeys | Panel::Properties | Panel::ExternalRefs => (vec2(220.0, 100.0), 720.0),
         Panel::Blocks => (vec2(240.0, 260.0), 720.0),
         Panel::PlotStyles => (vec2(300.0, 220.0), SizeLimits::BOUND),
     };

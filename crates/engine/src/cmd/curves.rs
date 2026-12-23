@@ -150,6 +150,10 @@ pub fn last_curve_end(s: &Session) -> Option<(Vec2, Vec2)> {
     let space = s.space();
     let store = d.space(&space)?;
     for e in store.iter().collect::<Vec<_>>().into_iter().rev() {
+        // Never from an object of another storey, the ghost included.
+        if !d.on_current_storey(e) {
+            continue;
+        }
         match &e.kind {
             EntityKind::Line(l) => {
                 let dir = (l.b.xy() - l.a.xy()).normalized();

@@ -465,7 +465,11 @@ fn update_hatches(after: &mut Arc<Drawing>, before: &Drawing, erased: Option<&dy
         for store in std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)) {
             for e in store.iter() {
                 let EntityKind::Hatch(h) = &e.kind else { continue };
-                if !h.associative || h.loops.iter().all(|l| l.sources.is_empty()) {
+                // A hatch does not follow a boundary on another storey (see `storey`).
+                if !h.associative
+                    || h.loops.iter().all(|l| l.sources.is_empty())
+                    || !d.all_on_same_storey(e, h.loops.iter().flat_map(|l| &l.sources).copied())
+                {
                     continue;
                 }
                 let erased_source = erased.is_some_and(|erased| {

@@ -123,7 +123,10 @@ impl Interactive for BreakM {
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         let table_at = |s: &Session, p| {
             let d = s.doc().ok()?;
-            d.space(&s.space())?.iter().find(|e| matches!(&e.kind, EntityKind::Table(t) if cell_of(t, p).is_some())).map(|e| e.handle)
+            d.space(&s.space())?
+                .iter()
+                .find(|e| d.on_current_storey(e) && matches!(&e.kind, EntityKind::Table(t) if cell_of(t, p).is_some()))
+                .map(|e| e.handle)
         };
         match (self.table, i) {
             (_, Input::Cancel) => Ok(Step::Cancel),
@@ -381,7 +384,11 @@ fn run_update(s: &mut Session, p: &Value) -> Result<Value> {
         let d = s.doc()?;
         match given {
             Some(hs) => {
-                hs.into_iter().filter(|h| matches!(d.entity(*h).map(|e| &e.kind), Some(EntityKind::Table(t)) if t.data_link.is_some())).collect()
+                hs.into_iter()
+                    .filter(|h| matches!(d.entity(*h).map(|e| &e.kind), Some(EntityKind::Table(t)) if t.data_link.is_some()))
+                    // Named here, a table is on the current storey; by default every link of the drawing follows.
+                    .filter(|h| crate::cmd::storey::editable(d, *h))
+                    .collect()
             }
             None => std::iter::once(&d.model)
                 .chain(d.layouts.iter().map(|l| &l.entities))

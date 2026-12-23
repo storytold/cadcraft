@@ -167,6 +167,7 @@ impl BlockEdit {
         d.constraints = host.constraints.clone();
         d.vports = host.vports.clone();
         d.hidden_objects = host.hidden_objects.clone();
+        d.storeys_from(host);
         let entities = self.block_objects(editor);
         // The edited block's properties (the editor's definition, else the drawing's): the objects
         // are placed for its base point, also when saved under another name (BSAVEAS).
@@ -267,6 +268,8 @@ impl DocState {
         d.groups.clear();
         d.constraints.clear();
         d.hidden_objects.clear();
+        // So do its storeys: a block's objects show whole, whatever storey they were drawn on.
+        d.clear_storeys();
         let host = Box::new(self.clone());
         let editor = Arc::new(d);
         self.doc = editor.clone();

@@ -196,12 +196,13 @@ impl Annot {
     }
 }
 
-/// Reorder objects across all spaces (model space and all paper space layouts).
+/// Reorder objects across all spaces (model space and all paper space layouts); in model space
+/// those of the current storey.
 fn reorder_all_spaces(s: &mut Session, order: Order, keep: impl Fn(&EntityKind) -> bool) -> Result<usize> {
     let d = s.doc_mut()?;
     let mut total = 0;
     // Model space
-    let hs: Vec<Handle> = d.model.iter().filter(|e| keep(&e.kind)).map(|e| e.handle).collect();
+    let hs: Vec<Handle> = d.model.iter().filter(|e| keep(&e.kind) && d.on_current_storey(e)).map(|e| e.handle).collect();
     total += reorder_store(&mut d.model, &hs, order);
     // All paper space layouts
     for layout in &mut d.layouts {

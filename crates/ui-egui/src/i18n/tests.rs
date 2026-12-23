@@ -167,6 +167,9 @@ fn missing_commands_menus_tools_and_snap_labels(language: &str) -> Vec<String> {
         }
     }
     sources.extend(cadcraft_engine::snap::mode::ALL.iter().map(|(_, name)| *name));
+    // Storeys have two sets of words, and the interface shows the one the user chose.
+    let other_words: Vec<&str> = crate::storeys::TERMS.iter().filter(|(a, _)| sources.contains(a)).map(|(_, b)| *b).collect();
+    sources.extend(other_words);
     sources.into_iter().filter(|s| !s.is_empty() && !catalog.contains_key(&("", *s))).map(str::to_string).collect()
 }
 
@@ -1142,4 +1145,13 @@ fn default_fonts_cover_finnish_letters_and_quotes() {
             }
         }
     });
+}
+
+/// Menus, the shortcut dialog and the palette show a storey command in the words the user chose.
+#[test]
+fn every_storey_command_has_a_name_in_both_sets_of_words() {
+    let ui = crate::menus::UI_COMMANDS.iter().map(|(_, label, ..)| *label);
+    for label in cadcraft_engine::command_specs().iter().map(|c| c.label).chain(ui).filter(|l| l.contains("Storey")) {
+        assert!(crate::storeys::TERMS.iter().any(|(a, _)| *a == label), "{label}");
+    }
 }

@@ -6,7 +6,7 @@
 //! (names this drawing already has keep this drawing's definitions). The file is read through the
 //! host's io hooks like OPEN, so the engine stays I/O-agnostic.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, Handle};
@@ -103,6 +103,105 @@ fn read_file(_path: &str) -> Result<Vec<u8>> {
     Err(bad("insert", "paths are not available on the web"))
 }
 
+/// STOREY.IMPORT: a block from the drawing file at `path`, like a file INSERT, except that every
+/// block of the file whose name this drawing already uses comes along under a name of its own
+/// (`DOOR$IMPORT1`): another office's DOOR neither replaces this drawing's nor is drawn with it.
+/// Its images and xrefs are looked for beside the file, not beside this drawing. Returns the
+/// block, of a name neither drawing uses, the file's drawing, and how many links of the copied
+/// blocks' extension dictionaries were removed (the caller says so: the block is gone by then).
+pub(crate) fn define_foreign(s: &mut Session, path: &str) -> Result<(String, Drawing, usize)> {
+    let mut src = read_drawing(path)?;
+    let d = s.doc()?;
+    let name = (1..=10_000u32)
+        .map(|n| format!("STOREYIMPORT${n}"))
+        .find(|b| d.block(b).is_none() && src.block(b).is_none())
+        .ok_or_else(|| bad("storey.import", "no free block name"))?;
+    rename_taken_blocks(d, &mut src)?;
+    crate::cmd::image::anchor_paths(&mut src, path);
+    super::xref::anchor_paths(&mut src, path);
+    let (block, cleared) = define_quietly(s, &src, &name, false, None)?;
+    Ok((block, src, cleared))
+}
+
+/// Rename `src`'s named blocks that `d` has too, and every reference to them in `src`.
+fn rename_taken_blocks(d: &Drawing, src: &mut Drawing) -> Result<()> {
+    const MOST: u32 = 1_000_000;
+    // As block names compare: `TÜR` and `Tür` are two blocks.
+    let up = |n: &str| n.to_ascii_uppercase();
+    let mut taken: BTreeSet<String> = d.blocks.keys().chain(src.blocks.keys()).map(|k| up(k)).collect();
+    let mut renames: BTreeMap<String, String> = BTreeMap::new();
+    // The next number to try per start of a name: long names cut to the same start share their
+    // numbers, and trying them all again for each would be quadratic.
+    let shortest = 255 - format!("$IMPORT{MOST}").len();
+    let mut next: HashMap<String, u32> = HashMap::new();
+    for name in src.blocks.keys().filter(|k| !k.starts_with('*') && d.block(k).is_some()) {
+        // Within the 255 bytes a block name can have.
+        let numbered = |n: u32| {
+            let suffix = format!("$IMPORT{n}");
+            format!("{}{suffix}", &name[..name.floor_char_boundary(255 - suffix.len())])
+        };
+        let cursor = next.entry(up(&name[..name.floor_char_boundary(shortest)])).or_insert(1);
+        let free = (*cursor..=MOST).map(|n| (n, numbered(n))).find(|(_, to)| !taken.contains(&up(to)));
+        let (n, to) = free.ok_or_else(|| bad("storey.import", format!("no free name for block \"{name}\"")))?;
+        *cursor = n + 1;
+        taken.insert(up(&to));
+        renames.insert(up(name), to);
+    }
+    if renames.is_empty() {
+        return Ok(());
+    }
+    // Arrowheads go by block name too; one CADCraft draws itself (`_ArchTick`) keeps that name.
+    let built_in = |n: &str| cadcraft_render::Arrowhead::parse(n) != cadcraft_render::Arrowhead::ClosedFilled;
+    let arrows = Renames::new(renames.iter().filter(|(from, _)| !built_in(from)).map(|(a, b)| (a.clone(), b.clone())).collect());
+    rename_style_arrows(src, &BTreeSet::new(), &arrows);
+    let sources = Renames::new(renames.clone());
+    // Block references: inserts, and the block a multileader shows in place of its text.
+    let rename = |e: &mut Entity| {
+        match &mut e.kind {
+            EntityKind::Dimension(dm) => rename_override_arrows(&mut dm.overrides, &arrows),
+            EntityKind::Leader(l) => rename_override_arrows(&mut l.overrides, &arrows),
+            _ => {}
+        }
+        let block = match &mut e.kind {
+            EntityKind::Insert(i) => Some(&mut i.block),
+            EntityKind::MLeader(m) => m.block.as_mut().map(|i| &mut i.block),
+            _ => None,
+        };
+        if let Some(b) = block
+            && let Some(to) = renames.get(&up(b))
+        {
+            *b = to.clone();
+        }
+    };
+    for h in src.model.handles() {
+        src.model.modify(h, rename);
+    }
+    // What the file keeps for the blocks' records (extension dictionaries) goes by name too.
+    let renamed = |(kind, name): &(String, String)| {
+        let to = renames.get(&up(name)).filter(|_| crate::cmd::merge::BLOCK_ROLES.contains(&kind.as_str()))?;
+        Some((kind.clone(), to.to_ascii_uppercase()))
+    };
+    let foreign = Arc::make_mut(&mut src.foreign);
+    foreign.records = std::mem::take(&mut foreign.records).into_iter().map(|(k, x)| (renamed(&k).unwrap_or(k), x)).collect();
+    for k in foreign.targets.values_mut() {
+        if let Some(to) = renamed(k) {
+            *k = to;
+        }
+    }
+    let blocks = std::mem::take(&mut src.blocks);
+    for (k, b) in blocks {
+        let mut b = Arc::unwrap_or_clone(b);
+        for h in b.entities.handles() {
+            b.entities.modify(h, rename);
+        }
+        crate::cmd::merge::remap_array_refs(&mut b, &sources);
+        let key = renames.get(&up(&k)).cloned().unwrap_or(k);
+        b.name = key.clone();
+        src.blocks.insert(key, Arc::new(b));
+    }
+    Ok(())
+}
+
 /// (Re)define block `name` from `src`'s model space with base point `$INSBASE`, adding the
 /// layers, linetypes, styles and blocks of `src` this drawing doesn't have (each block with its
 /// record's extension dictionary, [`crate::cmd::merge::adopt_record_xdicts`]). With `only_needed`
@@ -114,6 +213,15 @@ fn read_file(_path: &str) -> Result<Vec<u8>> {
 /// links in the copied blocks' extension dictionaries were removed (also told on the command
 /// line), which a command's result reports as `clearedReferences`.
 pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_needed: bool, picked: Option<&str>) -> Result<(String, usize)> {
+    let (name, cleared) = define_quietly(s, src, name, only_needed, picked)?;
+    if cleared > 0 {
+        s.echo(format!("Block \"{name}\" defined{}.", crate::cmd::exchange::cleared_note(cleared)));
+    }
+    Ok((name, cleared))
+}
+
+/// [`define_from`] without its message about removed links.
+fn define_quietly(s: &mut Session, src: &Drawing, name: &str, only_needed: bool, picked: Option<&str>) -> Result<(String, usize)> {
     if !valid_block_name(name) {
         return Err(bad("insert", format!("\"{name}\" is not a valid block name")));
     }
@@ -224,9 +332,6 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
     }
     let cleared = crate::cmd::merge::adopt_record_xdicts(&mut d, src, &copied, &others);
     *s.doc_mut()? = d;
-    if cleared > 0 {
-        s.echo(format!("Block \"{name}\" defined{}.", crate::cmd::exchange::cleared_note(cleared)));
-    }
     Ok((name, cleared))
 }
 

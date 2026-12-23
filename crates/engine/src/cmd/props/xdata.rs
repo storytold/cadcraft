@@ -129,6 +129,10 @@ pub(crate) fn xdata_from_json(v: &Value) -> Result<Vec<(String, Option<Vec<RawTa
         if is_reserved_xdata_app(app) {
             return Err(format!("xdata application `{app}` is reserved: CADCraft writes its data itself"));
         }
+        // Not on the reserved list: files are read by that one, and theirs keep their storeys.
+        if app.trim().eq_ignore_ascii_case(cadcraft_doc::STOREY_APP) {
+            return Err(format!("xdata application `{app}` is the object's storey: STOREYMOVE changes it"));
+        }
         let groups = match groups {
             Value::Null => None,
             Value::Array(a) => Some(groups_from_json(app, a)?),

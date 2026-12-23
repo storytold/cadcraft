@@ -61,6 +61,9 @@ struct W {
     /// Extension dictionaries of annotative objects (their annotation scale contexts, see
     /// [`crate::dxf_anno`]), by object; a dimension's DIMASSOC dictionary is written by its own.
     xdicts: HashMap<Handle, String>,
+    /// Records written under handles of their own for (part of) an object on a storey, with that
+    /// storey: the file's version has no single record for the object.
+    parts: Vec<(Handle, u32)>,
 }
 
 /// Where the writer's own records (tables, objects, dictionaries) start numbering: above every
@@ -79,6 +82,12 @@ fn entity_handles(d: &Drawing) -> impl Iterator<Item = u64> + '_ {
 }
 
 impl W {
+    /// Record `h`, of a handle of its own, is written for (part of) object `e`: it gets the object's storey.
+    fn on_storey_of(&mut self, h: cadcraft_doc::Handle, e: &cadcraft_doc::Entity) {
+        if let Some(storey) = e.common.storey() {
+            self.parts.push((h, storey));
+        }
+    }
     fn s(&mut self, c: i32, v: impl Into<String>) {
         self.t.push(Tag::s(c, v));
     }
@@ -203,6 +212,7 @@ pub fn entity_sub_record(d: &Drawing, e: &Entity, index: usize) -> Option<(Strin
         vport_ucs: Vec::new(),
         reactors: HashMap::new(),
         xdicts: HashMap::new(),
+        parts: Vec::new(),
     };
     let cx = Ctx { target: Version::R2018, legacy_columns: true, ..Ctx::default() };
     match i.attribs.get(index) {
@@ -326,6 +336,7 @@ pub fn entity_groups(d: &Drawing, e: &Entity) -> (String, Vec<Tag>) {
         vport_ucs: Vec::new(),
         reactors: HashMap::new(),
         xdicts: HashMap::new(),
+        parts: Vec::new(),
     };
     let cx = Ctx { target: Version::R2018, legacy_columns: true, ..Ctx::default() };
     let paper = d.space_of(e.handle).is_some_and(|s| !matches!(s, cadcraft_doc::Space::Model));

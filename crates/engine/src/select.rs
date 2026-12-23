@@ -990,8 +990,10 @@ pub(crate) fn on_frozen_layer(frozen: &[String], e: &Entity) -> bool {
 /// layers frozen in the layout viewport the selection is made through: what the Last option
 /// takes there. With no such layers it is the last object, whether the drawing shows it or not.
 /// A proxy is passed over: no selection takes one in ([`kept_as_read`]); nor a layout's own viewport ([`is_sheet_viewport`]).
-pub(crate) fn last_in(store: &cadcraft_doc::EntityStore, space: &Space, frozen: &[String]) -> Option<Handle> {
-    store.iter_rev().find(|e| !kept_as_read(&e.kind) && !is_sheet_viewport(space, e) && !on_frozen_layer(frozen, e)).map(|e| e.handle)
+/// So are the objects of storeys other than the current one.
+pub(crate) fn last_in(d: &Drawing, store: &cadcraft_doc::EntityStore, space: &Space, frozen: &[String]) -> Option<Handle> {
+    let current = |e: &Entity| d.storey_view(e) == cadcraft_doc::StoreyView::Current;
+    store.iter_rev().find(|e| !kept_as_read(&e.kind) && !is_sheet_viewport(space, e) && !on_frozen_layer(frozen, e) && current(e)).map(|e| e.handle)
 }
 
 /// Whether a selection can take `e`: the drawing shows it ([`Drawing::is_visible`]), it is not

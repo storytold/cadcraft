@@ -163,8 +163,10 @@ struct RoutineSteps {
     uid: u64,
     undo: std::collections::VecDeque<crate::Snapshot>,
     redo: std::collections::VecDeque<crate::Snapshot>,
-    /// Where the routine's undo step starts, when U or REDO inside it went on to the drawing's
-    /// own steps; else where the routine started.
+    /// The drawing and selection the routine's undo step (one for the whole run) starts from: where
+    /// the routine started, or where U or REDO inside it left the drawing when they went on to the
+    /// drawing's own steps. It follows a change of view while nothing was changed yet
+    /// ([`Session::lisp_view_changed`]).
     base: Option<(Arc<Drawing>, Vec<Handle>)>,
     /// The commands the routine was started in that still run: the one an expression was typed
     /// at the prompt of, and the one that command interrupted when it is transparent. What they
@@ -206,8 +208,6 @@ struct Run {
     print: bool,
     /// Undo label: the command (`c:` function) or "LISP".
     label: String,
-    /// The drawing and selection before the run (one undo step for the whole run).
-    before: Option<(Arc<Drawing>, Vec<Handle>)>,
     /// Inputs given up front (`lisp {code, inputs}`): what `get…` calls answer.
     inputs: std::collections::VecDeque<Value>,
     /// Run to the end without waiting (programmatic calls): `get…` without an input gets nil.
@@ -339,10 +339,10 @@ impl Session {
         }
         self.lisp.active = true;
         let st = self.state()?;
-        let before = Some((st.doc.clone(), st.selection.clone()));
+        let base = Some((st.doc.clone(), st.selection.clone()));
         let uid = st.uid;
         let hosts = u8::from(self.running.is_some()) + u8::from(self.suspended.is_some());
-        self.lisp.steps = RoutineSteps { uid, hosts, ..RoutineSteps::default() };
+        self.lisp.steps = RoutineSteps { uid, hosts, base, ..RoutineSteps::default() };
         // What an earlier routine left when it ended in a later frame or at a later input, where
         // no call was waiting for it, is not this one's.
         self.lisp_last = None;
@@ -352,7 +352,6 @@ impl Session {
             waiting: None,
             print,
             label,
-            before,
             inputs: inputs.into(),
             blocking,
             answer,
@@ -473,7 +472,7 @@ impl Session {
                 Ok(o) => o,
                 Err(p) => {
                     // A panic inside a built-in: put the drawing back as the routine found it.
-                    if let Some((doc, sel)) = self.lisp.steps.base.as_ref().or(run.before.as_ref())
+                    if let Some((doc, sel)) = &self.lisp.steps.base
                         && let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.uid)
                     {
                         st.restore_drawing(doc.clone());
@@ -627,7 +626,7 @@ impl Session {
             }
         }
         let mut hatch_messages = Vec::new();
-        if let Some((doc, sel)) = steps.base.or(run.before)
+        if let Some((doc, sel)) = steps.base
             && let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.uid)
             && !Arc::ptr_eq(&doc, &st.doc)
         {
@@ -642,6 +641,13 @@ impl Session {
                 if !Arc::ptr_eq(&st.doc, &st.saved) {
                     st.doc = doc;
                 }
+            } else if doc.model.content_token() == st.doc.model.content_token() && doc != st.doc && doc.differs_only_in_view(&st.doc) {
+                // Going to another storey or blueprint is no edit: no step, Redo stays, and a drawing
+                // without changes stays one.
+                if Arc::ptr_eq(&doc, &st.saved) {
+                    st.saved = st.doc.clone();
+                }
+                st.revision += 1;
             } else {
                 st.push_undo(crate::Snapshot { label: run.label.clone(), doc, selection: sel });
                 st.revision += 1;
@@ -904,6 +910,16 @@ impl Session {
         if let Ok(st) = self.state() {
             self.lisp.steps.base = Some((st.doc.clone(), st.selection.clone()));
             self.lisp.steps.redo.clear();
+        }
+    }
+
+    /// A change of view turned drawing `old` into `new`: a routine that had changed nothing still
+    /// has not.
+    pub(crate) fn lisp_view_changed(&mut self, old: &Arc<Drawing>, new: &Arc<Drawing>) {
+        if let Some((base, _)) = &mut self.lisp.steps.base
+            && Arc::ptr_eq(base, old)
+        {
+            *base = new.clone();
         }
     }
 

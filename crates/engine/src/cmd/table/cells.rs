@@ -390,8 +390,14 @@ pub(crate) fn recalc(s: &mut Session, hs: Option<Vec<Handle>>) -> Result<usize> 
 }
 
 fn run_recalc(s: &mut Session, p: &Value) -> Result<Value> {
-    let hs = p.get("handle").and_then(|v| v.as_str().and_then(Handle::parse_hex)).map(|h| vec![h]);
-    let n = recalc(s, hs)?;
+    // A table named here is on the current storey; every table of the drawing follows by default.
+    let named = p.get("handle").and_then(|v| v.as_str().and_then(Handle::parse_hex));
+    if let Some(h) = named
+        && !crate::cmd::storey::editable(s.doc()?, h)
+    {
+        return Err(bad("table.recalc", "the table is on another storey"));
+    }
+    let n = recalc(s, named.map(|h| vec![h]))?;
     Ok(json!({ "changed": n }))
 }
 
@@ -401,7 +407,7 @@ fn run_recalc(s: &mut Session, p: &Value) -> Result<Value> {
 fn cell_under(s: &Session, p: Vec2) -> Option<(Handle, usize, usize)> {
     let d = s.doc().ok()?;
     let space = d.space(&s.space())?;
-    for e in space.iter() {
+    for e in space.iter().filter(|e| d.on_current_storey(e)) {
         let EntityKind::Table(t) = &e.kind else { continue };
         if let Some((r, c)) = cell_of(t, p) {
             return Some((e.handle, r, c));

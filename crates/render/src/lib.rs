@@ -170,6 +170,10 @@ struct Builder<'a> {
     /// The picture key of each OLE object met so far by this builder, by the address of its tags: a key hashes the whole
     /// object, and the entities of a block are the same ones in every copy of it.
     ole_keys: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<(usize, usize, usize), Option<cadcraft_doc::OleKey>>>>,
+    /// The ghost colour while a ghost-storey object is drawn: everything it draws takes it.
+    ghost: Option<Rgb>,
+    /// Draw model space by storeys (spaces and viewports); off for loose objects.
+    storeys: bool,
 }
 
 /// While a reference is edited in place (REFEDIT), everything outside the working set is drawn
@@ -408,6 +412,9 @@ pub const MAX_DASH_ELEMENTS: usize = 64_000_000;
 impl<'a> Builder<'a> {
     /// `color` and `lw` as the plot style table prints them.
     fn styled(&self, color: Ink, lw: f32) -> (Ink, f32) {
+        if let Some(g) = self.ghost {
+            return (Ink { rgb: g, aci7: false, aci: 0 }, lw);
+        }
         match self.styles {
             Some(s) => s.apply(color, self.named, lw, self.opts.lineweights),
             None => (color, lw),
@@ -476,6 +483,7 @@ impl<'a> Builder<'a> {
             down: down * (i.size.y / f64::from(raster.height())),
             clips: clip.into_iter().collect(),
             fade: i.fade.min(100),
+            tint: self.ghost,
         };
         let corners = img.corners();
         if !corners.iter().all(|q| q.x.is_finite() && q.y.is_finite()) {
@@ -663,6 +671,8 @@ impl<'a> Builder<'a> {
             loops: self.loops,
             fade: self.fade,
             ole_keys: self.ole_keys.clone(),
+            ghost: self.ghost,
+            storeys: self.storeys,
         }
     }
     /// Whether block `to` leads back to block `from` in `d`, the drawing being built (see

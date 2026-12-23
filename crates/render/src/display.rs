@@ -41,6 +41,9 @@ pub struct DImage {
     pub clips: Vec<Vec<Vec2>>,
     /// Fade towards the background, percent (0..=100).
     pub fade: u8,
+    /// A colour multiplied into every pixel (the ghost storey's colour, so a scanned blueprint
+    /// shows in it like the lines do); `None`: the pixels as they are.
+    pub tint: Option<Rgb>,
 }
 
 impl DImage {
@@ -189,7 +192,6 @@ impl DisplayList {
 }
 
 /// Append `src` to `dst`: its primitives index into `dst`'s vertex and triangle arrays.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn append(dst: &mut DisplayList, src: DisplayList) {
     let (verts, tris, prims) = (dst.verts.len() as u32, dst.tris.len() as u32, dst.prims.len() as u32);
     let images = dst.images.len() as u32;
