@@ -469,10 +469,35 @@ fn definitions_that_differ_only_in_case_are_each_reached() {
     assert!(definition_lines(&s, "b").iter().all(is_by_layer));
 }
 
-/// More block definitions than one run walks (100,000). The model is generated: block `TOP` holds
-/// references to that many copies of a block with one red line, and the model holds one
-/// reference to `TOP`.
-const MORE_BLOCKS_THAN_THE_WALK_TAKES: usize = 100_001;
+/// A generated model for the walk's block limit (100,000): block `TOP` holds references to `count`
+/// copies of a block with one red line, and the model holds one reference to `TOP`.
+/// Returns the reference to `TOP` and the copies' names.
+fn wide_scene(s: &mut Session, count: usize) -> (Handle, Vec<String>) {
+    let leaf_line = line(s, 0);
+    override_all(s, leaf_line);
+    s.execute("block", &json!({ "name": "LEAF", "base": [0, 0], "handles": hex(&[leaf_line]), "keep": "delete" })).unwrap();
+    let leaf_ref = h(&s.execute("insert", &json!({ "name": "LEAF", "at": [0, 0] })).unwrap()["handle"]);
+    s.execute("block", &json!({ "name": "TOP", "base": [0, 0], "handles": hex(&[leaf_ref]), "keep": "delete" })).unwrap();
+    let top = h(&s.execute("insert", &json!({ "name": "TOP", "at": [0, 0] })).unwrap()["handle"]);
+    s.set_selection(Vec::new());
+    let names: Vec<String> = (0..count).map(|i| format!("L{i:06}")).collect();
+    let d = s.doc_mut().unwrap();
+    let leaf = d.blocks.get("LEAF").unwrap().clone();
+    let mut top_def = (**d.blocks.get("TOP").unwrap()).clone();
+    let template = (**top_def.entities.iter().next().unwrap()).clone();
+    for name in &names {
+        let mut b = (*leaf).clone();
+        b.name = name.clone();
+        d.blocks.insert(name.clone(), std::sync::Arc::new(b));
+        let mut r = template.clone();
+        r.handle = d.new_handle();
+        let EntityKind::Insert(i) = &mut r.kind else { panic!("not an insert") };
+        i.block = name.clone();
+        top_def.entities.push(r);
+    }
+    d.blocks.insert("TOP".into(), std::sync::Arc::new(top_def));
+    (top, names)
+}
 
 /// A walk that stops at the block limit leaves the definitions past it unchanged. The result says
 /// so (`truncated` and the message) instead of reading as a full success, and the REFEDIT count
@@ -480,31 +505,8 @@ const MORE_BLOCKS_THAN_THE_WALK_TAKES: usize = 100_001;
 #[test]
 fn a_walk_stopped_by_the_block_limit_is_reported_as_partial() {
     let mut s = Session::new();
-    let leaf_line = line(&mut s, 0);
-    override_all(&mut s, leaf_line);
-    s.execute("block", &json!({ "name": "LEAF", "base": [0, 0], "handles": hex(&[leaf_line]), "keep": "delete" })).unwrap();
-    let leaf_ref = h(&s.execute("insert", &json!({ "name": "LEAF", "at": [0, 0] })).unwrap()["handle"]);
-    s.execute("block", &json!({ "name": "TOP", "base": [0, 0], "handles": hex(&[leaf_ref]), "keep": "delete" })).unwrap();
-    let top = h(&s.execute("insert", &json!({ "name": "TOP", "at": [0, 0] })).unwrap()["handle"]);
-    s.set_selection(Vec::new());
-    let names: Vec<String> = (0..MORE_BLOCKS_THAN_THE_WALK_TAKES).map(|i| format!("L{i:06}")).collect();
-    {
-        let d = s.doc_mut().unwrap();
-        let leaf = d.blocks.get("LEAF").unwrap().clone();
-        let mut top_def = (**d.blocks.get("TOP").unwrap()).clone();
-        let template = (**top_def.entities.iter().next().unwrap()).clone();
-        for name in &names {
-            let mut b = (*leaf).clone();
-            b.name = name.clone();
-            d.blocks.insert(name.clone(), std::sync::Arc::new(b));
-            let mut r = template.clone();
-            r.handle = d.new_handle();
-            let EntityKind::Insert(i) = &mut r.kind else { panic!("not an insert") };
-            i.block = name.clone();
-            top_def.entities.push(r);
-        }
-        d.blocks.insert("TOP".into(), std::sync::Arc::new(top_def));
-    }
+    // `TOP` and the copies are more definitions than the walk takes.
+    let (top, names) = wide_scene(&mut s, 100_001);
 
     let r = s.execute("setbylayer", &json!({ "handles": hex(&[top]) })).unwrap();
     assert_eq!(r["truncated"], true, "{r}");
@@ -513,4 +515,56 @@ fn a_walk_stopped_by_the_block_limit_is_reported_as_partial() {
     assert!(definition_lines(&s, &names[0]).iter().all(is_by_layer), "the blocks walked are changed");
     let last = names.last().unwrap();
     assert!(definition_lines(&s, last).iter().all(|c| c.color == Color::Index(1)), "the blocks past the limit are not");
+}
+
+/// The limit is reached with only an xref definition still queued: the walk never changes an xref's
+/// objects, so nothing is left undone and the run is not partial.
+#[test]
+fn a_queue_of_only_xref_definitions_at_the_block_limit_is_not_partial() {
+    let mut s = Session::new();
+    // `TOP`, `LEAF` (the reference `TOP` starts with) and the first 99,998 copies fill the walk; the
+    // last copy is the only one queued past it, and it is an xref.
+    let (top, names) = wide_scene(&mut s, 99_999);
+    let last = names.last().unwrap().clone();
+    {
+        let d = s.doc_mut().unwrap();
+        let mut b = (**d.blocks.get(&last).unwrap()).clone();
+        b.xref_path = Some("other.dwg".into());
+        d.blocks.insert(last, std::sync::Arc::new(b));
+    }
+
+    let r = s.execute("setbylayer", &json!({ "handles": hex(&[top]) })).unwrap();
+    assert_eq!(r["truncated"], false, "only an xref is left in the queue: {r}");
+    assert!(!r["message"].as_str().unwrap().contains("partly"), "{r}");
+    assert!(definition_lines(&s, &names[0]).iter().all(is_by_layer), "the blocks walked are changed");
+}
+
+/// A JSON REFSET Add that the session acknowledged while the typed command waits for its options
+/// stays in force when the command then resets that object: the working-set guard at the end of the
+/// typed command must not take the Add back with the reset.
+#[test]
+fn a_refset_add_made_while_the_typed_command_waits_survives_its_reset() {
+    let mut s = Session::new();
+    let (ins, ..) = block_scene(&mut s);
+    let host = line(&mut s, 40);
+    override_all(&mut s, host);
+    s.execute("refedit", &json!({ "handle": ins.hex() })).unwrap();
+    assert!(!s.execute("refset", &json!({})).unwrap()["working"].as_array().unwrap().contains(&json!(host.hex())));
+
+    // The host line is outside the working set, so SETBYLAYER takes it as the selection made first
+    // and asks for its options.
+    s.set_selection(vec![host]);
+    s.start("setbylayer").unwrap();
+    assert!(s.prompt_text().contains("Change ByBlock to ByLayer?"), "{}", s.prompt_text());
+    let r = s.execute("refset", &json!({ "add": [host.hex()] })).unwrap();
+    assert_eq!(r["added"], 1, "{r}");
+
+    s.log.clear();
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert!(!s.log.iter().any(|l| l.contains("Only the working set")), "the Add was acknowledged: {:?}", s.log);
+    assert!(is_by_layer(&common(&s, host)), "the object is reset: {:?}", s.log);
+    let working = s.execute("refset", &json!({})).unwrap();
+    assert!(working["working"].as_array().unwrap().contains(&json!(host.hex())), "the Add is still in force: {working}");
 }

@@ -1119,11 +1119,18 @@ fn run_ptype(s: &mut Session, p: &Value) -> Result<Value> {
             v.as_i64().filter(|m| (0..=100).contains(m) && m & !96 <= 4).ok_or_else(|| bad("ddptype", "`pdmode` must be 0..4, plus 32 and/or 64"))?,
         ),
     };
+    // Taking write access alone records an Undo step, even if the values are unchanged.
+    let header = &s.doc()?.header;
+    let mode = mode.filter(|&m| m != header.i64("PDMODE", 0));
+    let size = p.get("pdsize").and_then(Value::as_f64).filter(|&z| z != header.f64("PDSIZE", 0.0));
+    if mode.is_none() && size.is_none() {
+        return ok();
+    }
     let d = s.doc_mut()?;
     if let Some(m) = mode {
         d.header.set_i64("PDMODE", m);
     }
-    if let Some(z) = p.get("pdsize").and_then(Value::as_f64) {
+    if let Some(z) = size {
         d.header.set_f64("PDSIZE", z);
     }
     ok()
