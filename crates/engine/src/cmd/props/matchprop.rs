@@ -168,6 +168,9 @@ fn copy_props(src: &Entity, dst: &mut Entity, m: &MatchProps) {
         (EntityKind::Dimension(a), EntityKind::Dimension(b)) if m.dimension => {
             b.style.clone_from(&a.style);
             b.overrides.clone_from(&a.overrides);
+            // The saved DIMTIX belongs to the source's DIMTEDIT Left/Center/Right, not to the
+            // target: Home on the target must leave the copied override alone.
+            crate::cmd::annotate::forget_text_inside(b);
             b.block = None;
         }
         (EntityKind::Leader(a), EntityKind::Leader(b)) if m.dimension => {

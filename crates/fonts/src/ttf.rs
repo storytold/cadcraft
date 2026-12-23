@@ -921,6 +921,15 @@ fn lookup_generation() -> u64 {
     LOOKUP_GENERATION.load(Ordering::Acquire)
 }
 
+/// Changes whenever text may come out in other fonts than before: the outline font set changed
+/// ([`generation`]: folders, rescans), an outline font lookup can answer differently (a font
+/// registered, FONTALT or FONTFALLBACK changed), or the SHX font table did
+/// ([`crate::shx::generation`]). Callers that keep drawn text compare it to know when to draw it
+/// again.
+pub fn revision() -> [u64; 3] {
+    [generation(), lookup_generation(), crate::shx::generation()]
+}
+
 /// `f` on this thread's cache, only when lookups haven't changed since `seen` ([`lookup_generation`]
 /// before the lookup): an answer found while a font was being registered may be the old one, and
 /// is used once but not kept.
@@ -1421,6 +1430,47 @@ impl Local {
     }
 }
 
+/// Most faces whose hint-reliance is remembered; the memory is emptied when it would pass this.
+const MAX_TRICKY_FACES: usize = 64;
+
+/// A face's hinting instance, when its outlines are only right hinted, remembered by face.
+type TrickyEntry = (std::sync::Weak<Vec<u8>>, u32, Option<Arc<skrifa::outline::HintingInstance>>);
+
+/// The hinting instance for `face` at [`UPEM`] when the face is hint-reliant (FreeType calls
+/// these "tricky": DFKai-SB, MingLiU and other older CJK fonts build characters from parts that
+/// only their hinting program puts in place), run through the TrueType interpreter as the font
+/// expects. `None` for every other face, which is drawn unhinted as before. Finding out reads the
+/// name table and may checksum tables, so the answer is kept per face.
+fn tricky_hinting(face: &Face, outlines: &skrifa::outline::OutlineGlyphCollection) -> Option<Arc<skrifa::outline::HintingInstance>> {
+    use skrifa::outline::{Engine, HintingInstance, HintingOptions, Target};
+    static SEEN: OnceLock<Mutex<Vec<TrickyEntry>>> = OnceLock::new();
+    let seen = SEEN.get_or_init(Mutex::default);
+    let same = |(bytes, index, _): &TrickyEntry| *index == face.index && bytes.upgrade().is_some_and(|b| Arc::ptr_eq(&b, &face.bytes));
+    if let Some((_, _, h)) = seen.lock().unwrap_or_else(PoisonError::into_inner).iter().find(|e| same(e)) {
+        return h.clone();
+    }
+    let hinting = outlines
+        .require_interpreter()
+        .then(|| {
+            HintingInstance::new(
+                outlines,
+                Size::new(UPEM),
+                LocationRef::default(),
+                HintingOptions { engine: Engine::Interpreter, target: Target::Mono },
+            )
+            .ok()
+        })
+        .flatten()
+        .map(Arc::new);
+    let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+    seen.retain(|(bytes, _, _)| bytes.strong_count() > 0);
+    if seen.len() >= MAX_TRICKY_FACES {
+        seen.clear();
+    }
+    seen.push((Arc::downgrade(&face.bytes), face.index, hinting.clone()));
+    hinting
+}
+
 /// [`outline`] through the shared cache.
 fn outline_shared(face: &Face, key: GlyphCacheKey) -> Arc<GlyphOutline> {
     let k = key.3;
@@ -1434,8 +1484,15 @@ fn outline_shared(face: &Face, key: GlyphCacheKey) -> Arc<GlyphOutline> {
     };
     let gid = mapped.unwrap_or_default();
     let mut pen = Pen::default();
-    if let Some(g) = f.outline_glyphs().get(gid) {
-        let _ = g.draw(DrawSettings::unhinted(Size::new(UPEM), LocationRef::default()), &mut pen);
+    let outlines = f.outline_glyphs();
+    if let Some(g) = outlines.get(gid) {
+        // Hint-reliant ("tricky") faces such as DFKai-SB and MingLiU place a glyph's strokes with
+        // their hinting program: drawn unhinted, the parts of a character land in the wrong place.
+        let drawn = tricky_hinting(face, &outlines).is_some_and(|h| g.draw(DrawSettings::hinted(&h, true), &mut pen).is_ok());
+        if !drawn {
+            pen = Pen::default();
+            let _ = g.draw(DrawSettings::unhinted(Size::new(UPEM), LocationRef::default()), &mut pen);
+        }
         pen.flush();
     }
     let advance = f64::from(f.glyph_metrics(Size::new(UPEM), LocationRef::default()).advance_width(gid).unwrap_or(UPEM * 0.5));
@@ -1464,7 +1521,7 @@ pub(crate) fn fallback_glyph(c: char) -> Option<Arc<GlyphOutline>> {
 /// The glyph of `c` in `face`, or from a fallback font when `face` lacks it, and the character
 /// it shows: a character the face lacks is one of its [`crate::substitutes`] in the face when it
 /// has one, before a fallback font is tried.
-fn glyph_or_fallback(face: &Face, c: char) -> (Arc<GlyphOutline>, char) {
+fn glyph_or_fallback(face: &Face, c: char, fallback: &dyn Fn(char) -> Option<Face>) -> (Arc<GlyphOutline>, char) {
     let g = glyph(face, c);
     if g.mapped || c.is_whitespace() {
         return (g, c);
@@ -1472,21 +1529,13 @@ fn glyph_or_fallback(face: &Face, c: char) -> (Arc<GlyphOutline>, char) {
     if let Some(s) = crate::substitutes(c).iter().copied().find(|&s| face.has_glyph(s)) {
         return (glyph(face, s), s);
     }
-    (fallback_glyph(c).unwrap_or(g), c)
-}
-
-/// The stroke font's glyph of `c`, when no font has it (`g` is a missing-glyph shape): drawn in
-/// place of the face's box.
-fn stroke_glyph(g: &GlyphOutline, c: char) -> Option<&'static str> {
-    if g.mapped || c.is_whitespace() {
-        return None;
-    }
-    crate::stroke::glyph(c).map(|(_, spec)| spec)
+    (fallback(c).map(|f| glyph(&f, c)).filter(|fg| fg.mapped).unwrap_or(g), c)
 }
 
 /// Advance of `c` drawn as `g`, or by the stroke font when no font has it.
 fn advance(g: &GlyphOutline, c: char, h: f64, wf: f64) -> f64 {
-    if stroke_glyph(g, c).is_some() { crate::char_advance(c) * h * wf } else { g.advance * h / g.cap * wf }
+    let stand_in = if g.mapped { None } else { crate::stroke_stand_in_advance(c, h, wf) };
+    stand_in.unwrap_or(g.advance * h / g.cap * wf)
 }
 
 /// The [`crate::TextGlyph`] of a glyph placed like [`place_glyph`] does (its outline index is
@@ -1543,18 +1592,31 @@ pub(crate) fn place_glyph_at(g: &GlyphOutline, origin: Vec2, scale: f64, wf: f64
 /// Shape one line with a TrueType face: closed glyph contours grouped per glyph (baseline at
 /// y = 0, x from 0) plus `%%u`/`%%o` decorations as strokes. Text height = cap height.
 /// Characters the face lacks come from a fallback font, scaled to its own cap height; those no
-/// font has are drawn by the stroke font when it has them (as strokes), else as the face's
-/// missing-glyph shape.
+/// font has are drawn by the stroke font when it has them, at its advance and in
+/// [`Shaped::strokes`] rather than [`Shaped::glyphs`], else as the face's missing-glyph shape.
 pub fn shape(face: &Face, s: &str, height: f64, width_factor: f64, oblique: f64) -> Option<Shaped> {
     shape_dir(face, s, height, width_factor, oblique, None)
 }
 
 /// [`shape`] in the direction `base_rtl` (`None`: that of the line's first strong character).
 pub fn shape_dir(face: &Face, s: &str, height: f64, width_factor: f64, oblique: f64, base_rtl: Option<bool>) -> Option<Shaped> {
+    shape_dir_with(face, s, height, width_factor, oblique, base_rtl, &fallback_for)
+}
+
+/// [`shape_dir`] using a caller-supplied fallback lookup (for isolated tests).
+pub(crate) fn shape_dir_with(
+    face: &Face,
+    s: &str,
+    height: f64,
+    width_factor: f64,
+    oblique: f64,
+    base_rtl: Option<bool>,
+    fallback: &dyn Fn(char) -> Option<Face>,
+) -> Option<Shaped> {
     face.font()?;
     // As in [`crate::shape_stroke_dir`]: a line asked to run right to left takes the bidi path.
     if (crate::complex::needed(s) || base_rtl == Some(true))
-        && let Some(sh) = crate::complex::shape(Some(face), s, height, width_factor, oblique, base_rtl)
+        && let Some(sh) = crate::complex::shape_with(Some(face), s, height, width_factor, oblique, base_rtl, fallback)
     {
         return Some(sh);
     }
@@ -1572,10 +1634,15 @@ pub fn shape_dir(face: &Face, s: &str, height: f64, width_factor: f64, oblique: 
         if crate::bidi::is_format_control(c) {
             continue;
         }
-        let (g, shown) = glyph_or_fallback(face, c);
-        if let Some(spec) = stroke_glyph(&g, c) {
-            crate::draw_stroke_glyph(&mut out, spec, x, h / crate::stroke::CAP, wf, shear);
-        } else if !c.is_whitespace()
+        let (g, shown) = glyph_or_fallback(face, c, fallback);
+        if !g.mapped
+            && let Some(adv) = crate::draw_stroke_stand_in(&mut out, c, x, h, wf, shear, &mut points_left)
+        {
+            spans.push((x, x + adv, under, over));
+            x += adv;
+            continue;
+        }
+        if !c.is_whitespace()
             && let Some(contours) = place_glyph_budgeted(&g, x, h, wf, shear, &mut points_left)
         {
             // Even an empty mapped glyph needs a valid outline slot for text export.
@@ -1592,9 +1659,14 @@ pub fn shape_dir(face: &Face, s: &str, height: f64, width_factor: f64, oblique: 
 
 /// Width of one line set in a TrueType face.
 pub fn width(face: &Face, s: &str, height: f64, width_factor: f64) -> Option<f64> {
+    width_with(face, s, height, width_factor, &fallback_for)
+}
+
+/// [`width`] using a caller-supplied fallback lookup (for isolated tests).
+pub(crate) fn width_with(face: &Face, s: &str, height: f64, width_factor: f64, fallback: &dyn Fn(char) -> Option<Face>) -> Option<f64> {
     face.font()?;
     if crate::complex::needed(s)
-        && let Some(sh) = crate::complex::shape(Some(face), s, height, width_factor, 0.0, None)
+        && let Some(sh) = crate::complex::shape_with(Some(face), s, height, width_factor, 0.0, None, fallback)
     {
         return Some(sh.width);
     }
@@ -1603,7 +1675,7 @@ pub fn width(face: &Face, s: &str, height: f64, width_factor: f64) -> Option<f64
         crate::decode_controls(s)
             .iter()
             .filter(|(c, _, _)| !crate::bidi::is_format_control(*c))
-            .map(|(c, _, _)| advance(&glyph_or_fallback(face, *c).0, *c, height, wf))
+            .map(|(c, _, _)| advance(&glyph_or_fallback(face, *c, fallback).0, *c, height, wf))
             .sum(),
     )
 }
@@ -1625,12 +1697,11 @@ mod missing_glyph_tests {
     #[test]
     fn stroke_font_draws_what_no_font_has() {
         let missing = GlyphOutline { advance: 500.0, cap: 700.0, ..Default::default() };
-        assert!(stroke_glyph(&missing, '\u{2300}').is_some());
+        let own = |c: char, g: &GlyphOutline| (advance(g, c, 2.0, 0.5) - g.advance * 2.0 / g.cap * 0.5).abs() < 1e-9;
         assert!((advance(&missing, '\u{2300}', 2.0, 0.5) - crate::char_advance('\u{2300}')).abs() < 1e-9);
-        assert!(stroke_glyph(&missing, '\u{E000}').is_none() && stroke_glyph(&missing, ' ').is_none());
-        assert!((advance(&missing, '\u{E000}', 2.0, 0.5) - 500.0 * 2.0 / 700.0 * 0.5).abs() < 1e-9);
+        assert!(own('\u{E000}', &missing) && own(' ', &missing));
         let mapped = GlyphOutline { mapped: true, ..missing };
-        assert!(stroke_glyph(&mapped, '\u{2300}').is_none());
+        assert!(own('\u{2300}', &mapped));
     }
 }
 
@@ -1966,6 +2037,192 @@ mod geometry_budget_tests {
         assert_eq!(shaped.glyphs, vec![contours]);
         assert!(shaped.text.is_empty());
     }
+
+    #[test]
+    fn diameter_stand_in_no_fallback_unconditional() {
+        let face = synthetic_face(&[('A', 500)]);
+        let no_fb = |_: char| None;
+        let expected_w = crate::char_advance('\u{2300}') * 10.0;
+        let stroke = crate::shape_stroke("\u{2300}", 10.0, 1.0, 0.0);
+
+        let ltr = shape_dir_with(&face, "%%c", 10.0, 1.0, 0.0, None, &no_fb).expect("LTR shapes");
+        assert_eq!(ltr.strokes, stroke.strokes);
+        assert!(ltr.glyphs.is_empty());
+        assert!((ltr.width - expected_w).abs() < 1e-9);
+
+        let w = width_with(&face, "%%c", 10.0, 1.0, &no_fb).expect("measures");
+        assert!((w - expected_w).abs() < 1e-9);
+
+        let rtl = shape_dir_with(&face, "%%c", 10.0, 1.0, 0.0, Some(true), &no_fb).expect("RTL shapes");
+        assert!((rtl.width - expected_w).abs() < 1e-9);
+
+        let neg = shape_dir_with(&face, "%%c", 10.0, -1.0, 0.0, Some(true), &no_fb).expect("negative wf shapes");
+        assert!((neg.width + expected_w).abs() < 1e-9);
+
+        // After a letter on a right-to-left line: the sign is the stroke font's strokes, the
+        // letter the only outline, and that outline is not the face's missing-glyph box.
+        let mixed = shape_dir_with(&face, "A%%c", 10.0, 1.0, 0.0, Some(true), &no_fb).expect("RTL shapes");
+        assert_eq!(mixed.strokes.len(), stroke.strokes.len(), "the stroke font's diameter sign");
+        assert_eq!(mixed.glyphs.len(), 1, "only the letter is an outline");
+        let notdef = shape_dir_with(&face, "\u{E000}", 10.0, 1.0, 0.0, None, &no_fb).expect("shapes");
+        assert!(notdef.glyphs.first().is_some_and(|box_| !mixed.glyphs.contains(box_)), "no missing-glyph box");
+        // Right-to-left puts the sign, the later character, to the left of the letter: all of
+        // its strokes end before the letter's outline starts.
+        let sign_right = mixed.strokes.iter().flatten().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+        let letter_left = mixed.glyphs.iter().flatten().flatten().map(|p| p.x).fold(f64::INFINITY, f64::min);
+        assert!(sign_right.is_finite() && letter_left.is_finite(), "both the sign and the letter have points");
+        assert!(sign_right <= letter_left + 1e-9, "the sign ({sign_right}) is drawn left of the letter ({letter_left})");
+        // The same text left to right is the other way round, so the check can tell the two apart.
+        let ltr_mixed = shape_dir_with(&face, "A%%c", 10.0, 1.0, 0.0, Some(false), &no_fb).expect("LTR shapes");
+        let ltr_sign_left = ltr_mixed.strokes.iter().flatten().map(|p| p.x).fold(f64::INFINITY, f64::min);
+        let ltr_letter_right = ltr_mixed.glyphs.iter().flatten().flatten().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+        assert!(ltr_sign_left.is_finite() && ltr_letter_right.is_finite(), "both the sign and the letter have points");
+        assert!(ltr_sign_left >= ltr_letter_right - 1e-9, "left to right, the sign is right of the letter");
+    }
+
+    #[test]
+    fn diameter_mapped_fallback_precedence() {
+        let primary = synthetic_face(&[('A', 500)]);
+        let fallback_face = synthetic_face(&[('\u{2300}', 700)]);
+        let fb = |c: char| (c == '\u{2300}').then(|| fallback_face.clone());
+
+        let shaped = shape_dir_with(&primary, "%%c", 10.0, 1.0, 0.0, None, &fb).expect("shapes");
+        assert!(shaped.strokes.is_empty(), "mapped fallback avoids stroke stand-in");
+        assert_eq!(shaped.glyphs.len(), 1);
+        // The fallback face's own width for the sign.
+        let expected_w = width_with(&fallback_face, "\u{2300}", 10.0, 1.0, &|_| None).expect("measures");
+        assert!((shaped.width - expected_w).abs() < 1e-9);
+        assert!((width_with(&primary, "%%c", 10.0, 1.0, &fb).expect("measures") - expected_w).abs() < 1e-9);
+    }
+
+    #[test]
+    fn stroke_stand_in_respects_point_budget() {
+        let face = synthetic_face(&[('A', 500)]);
+        let count: u32 = 727_273;
+        let s = "\u{2300}".repeat(count as usize);
+        let shaped = shape_dir_with(&face, &s, 10.0, 1.0, 0.0, None, &|_| None).expect("shapes");
+        let total_points: usize = shaped.strokes.iter().map(Vec::len).sum();
+        assert!(total_points <= MAX_SHAPED_POINTS, "retained {total_points} points, budget {MAX_SHAPED_POINTS}");
+        let expected_w = f64::from(count) * crate::char_advance('\u{2300}') * 10.0;
+        assert!((shaped.width - expected_w).abs() < 1e-3);
+    }
+}
+
+/// Build a minimal TrueType face mapping each `(char, advance)` pair (plus `.notdef` at gid 0).
+#[cfg(test)]
+pub(crate) fn synthetic_face(entries: &[(char, u16)]) -> Face {
+    fn push_u16(v: &mut Vec<u8>, x: u16) {
+        v.extend_from_slice(&x.to_be_bytes());
+    }
+    fn push_i16(v: &mut Vec<u8>, x: i16) {
+        v.extend_from_slice(&x.to_be_bytes());
+    }
+    fn glyph_rect(points: &[(i16, i16)]) -> Vec<u8> {
+        let (x_min, x_max) = points.iter().fold((0, 0), |(lo, hi), p| (lo.min(p.0), hi.max(p.0)));
+        let (y_min, y_max) = points.iter().fold((0, 0), |(lo, hi), p| (lo.min(p.1), hi.max(p.1)));
+        let mut v = Vec::new();
+        push_i16(&mut v, 1);
+        for x in [x_min, y_min, x_max, y_max] {
+            push_i16(&mut v, x);
+        }
+        push_u16(&mut v, u16::try_from(points.len().saturating_sub(1)).unwrap_or(0));
+        push_u16(&mut v, 0);
+        v.extend(std::iter::repeat_n(0x01, points.len()));
+        let mut last = 0;
+        for (x, _) in points {
+            push_i16(&mut v, x - last);
+            last = *x;
+        }
+        last = 0;
+        for (_, y) in points {
+            push_i16(&mut v, y - last);
+            last = *y;
+        }
+        if !v.len().is_multiple_of(2) {
+            v.push(0);
+        }
+        v
+    }
+
+    let num_glyphs = u16::try_from(1 + entries.len()).unwrap_or(1);
+    let notdef = glyph_rect(&[(0, 0), (500, 0), (500, 800), (0, 800)]);
+    let tri = glyph_rect(&[(0, 0), (250, 800), (500, 0)]);
+    let mut glyf = Vec::new();
+    let mut loca = Vec::new();
+    push_u16(&mut loca, 0);
+    glyf.extend_from_slice(&notdef);
+    push_u16(&mut loca, u16::try_from(glyf.len() / 2).unwrap_or(0));
+    for _ in entries {
+        glyf.extend_from_slice(&tri);
+        push_u16(&mut loca, u16::try_from(glyf.len() / 2).unwrap_or(0));
+    }
+
+    let mut head = vec![0_u8; 54];
+    head[..4].copy_from_slice(&0x0001_0000_u32.to_be_bytes());
+    head[12..16].copy_from_slice(&0x5F0F_3CF5_u32.to_be_bytes());
+    head[18..20].copy_from_slice(&1000_u16.to_be_bytes());
+    head[38..40].copy_from_slice(&(-200_i16).to_be_bytes());
+    head[40..42].copy_from_slice(&500_i16.to_be_bytes());
+    head[42..44].copy_from_slice(&800_i16.to_be_bytes());
+
+    let mut hhea = vec![0_u8; 36];
+    hhea[..4].copy_from_slice(&0x0001_0000_u32.to_be_bytes());
+    hhea[4..6].copy_from_slice(&800_i16.to_be_bytes());
+    hhea[6..8].copy_from_slice(&(-200_i16).to_be_bytes());
+    hhea[34..36].copy_from_slice(&num_glyphs.to_be_bytes());
+
+    let mut maxp = vec![0_u8; 32];
+    maxp[..4].copy_from_slice(&0x0001_0000_u32.to_be_bytes());
+    maxp[4..6].copy_from_slice(&num_glyphs.to_be_bytes());
+
+    let mut hmtx = Vec::new();
+    push_u16(&mut hmtx, 500);
+    push_i16(&mut hmtx, 0);
+    for (_, adv) in entries {
+        push_u16(&mut hmtx, *adv);
+        push_i16(&mut hmtx, 0);
+    }
+
+    let mut sorted: Vec<(u32, u32)> = entries.iter().enumerate().map(|(i, (c, _))| (u32::from(*c), u32::try_from(i + 1).unwrap_or(1))).collect();
+    sorted.sort_by_key(|(cp, _)| *cp);
+    let mut cmap = Vec::new();
+    push_u16(&mut cmap, 0);
+    push_u16(&mut cmap, 1);
+    push_u16(&mut cmap, 3);
+    push_u16(&mut cmap, 10);
+    cmap.extend_from_slice(&12_u32.to_be_bytes());
+    let sub_len = u32::try_from(16 + sorted.len() * 12).unwrap_or(16);
+    push_u16(&mut cmap, 12);
+    push_u16(&mut cmap, 0);
+    cmap.extend_from_slice(&sub_len.to_be_bytes());
+    cmap.extend_from_slice(&0_u32.to_be_bytes());
+    cmap.extend_from_slice(&u32::try_from(sorted.len()).unwrap_or(0).to_be_bytes());
+    for (cp, gid) in sorted {
+        cmap.extend_from_slice(&cp.to_be_bytes());
+        cmap.extend_from_slice(&cp.to_be_bytes());
+        cmap.extend_from_slice(&gid.to_be_bytes());
+    }
+
+    let tables: [(&[u8; 4], Vec<u8>); 7] =
+        [(b"cmap", cmap), (b"glyf", glyf), (b"head", head), (b"hhea", hhea), (b"hmtx", hmtx), (b"loca", loca), (b"maxp", maxp)];
+    let mut bytes = vec![0_u8; 12 + tables.len() * 16];
+    bytes[..4].copy_from_slice(&0x0001_0000_u32.to_be_bytes());
+    bytes[4..6].copy_from_slice(&u16::try_from(tables.len()).unwrap_or(0).to_be_bytes());
+    bytes[6..8].copy_from_slice(&64_u16.to_be_bytes());
+    bytes[8..10].copy_from_slice(&2_u16.to_be_bytes());
+    for (i, (tag, data)) in tables.iter().enumerate() {
+        while !bytes.len().is_multiple_of(4) {
+            bytes.push(0);
+        }
+        let record = 12 + i * 16;
+        let offset = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+        let len = u32::try_from(data.len()).unwrap_or(u32::MAX);
+        bytes[record..record + 4].copy_from_slice(*tag);
+        bytes[record + 8..record + 12].copy_from_slice(&offset.to_be_bytes());
+        bytes[record + 12..record + 16].copy_from_slice(&len.to_be_bytes());
+        bytes.extend_from_slice(data);
+    }
+    Face::new(Arc::new(bytes), 0).expect("synthetic face parses")
 }
 
 #[cfg(test)]
@@ -2110,5 +2367,89 @@ mod scan_tests {
         let found = scan_dirs(&[other.clone(), looped.clone()], false);
         std::fs::remove_dir_all(&root).unwrap();
         assert!(found.contains_key("a") && found.contains_key("b"), "{found:?}");
+    }
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../tests/support/sfnt.rs"]
+mod sfnt_support;
+
+#[cfg(test)]
+mod tricky_tests {
+    use super::*;
+
+    use super::sfnt_support as sfnt;
+
+    fn synthetic(program: &[u8]) -> Face {
+        let glyphs = [sfnt::notdef(), sfnt::glyph_with_program(&[vec![(0, 0), (100, 0), (100, 100), (0, 100)]], program)];
+        let bytes = sfnt::bytes(&sfnt::Sfnt {
+            glyphs: &glyphs,
+            cmap: &[(0x41, 0x41, 1 - 0x41)],
+            advance: 1000,
+            lsb: 0,
+            metrics: 2,
+            fs_type: 0,
+            ink_box: [0, 0, 100, 100],
+            family: Some("DFKai-SB"),
+        });
+        Face::new(Arc::new(bytes), 0).expect("synthetic font parses")
+    }
+
+    fn unhinted_bounds(face: &Face) -> Bounds2 {
+        let f = face.font().expect("synthetic font parses");
+        let gid = f.charmap().map('A').expect("synthetic font maps A");
+        let mut pen = Pen::default();
+        if let Some(g) = f.outline_glyphs().get(gid) {
+            let _ = g.draw(DrawSettings::unhinted(Size::new(UPEM), LocationRef::default()), &mut pen);
+        }
+        pen.flush();
+        Bounds2::from_points(pen.contours.iter().flatten().copied())
+    }
+
+    #[test]
+    fn synthetic_hint_reliant_glyph_program_moves_points_and_failure_falls_back() {
+        let shift_right = [0xB0, 1, 0xB8, 0x64, 0x00, 0x38, 0xB0, 2, 0xB8, 0x64, 0x00, 0x38];
+        let moved = synthetic(&shift_right);
+        let mut failing_program = shift_right.to_vec();
+        failing_program.push(0x21);
+        let failing = synthetic(&failing_program);
+        for face in [&moved, &failing] {
+            assert!(face.font().expect("synthetic font parses").outline_glyphs().require_interpreter());
+        }
+        let unhinted = unhinted_bounds(&moved);
+        assert!(glyph(&moved, 'A').bounds.width() > unhinted.width() * 4.0, "hinted {:?}, unhinted {unhinted:?}", glyph(&moved, 'A').bounds);
+        let fallen_back = glyph(&failing, 'A').bounds;
+        assert!(
+            (fallen_back.width() - unhinted.width()).abs() < 1.0 && (fallen_back.height() - unhinted.height()).abs() < 1.0,
+            "failed hinting {fallen_back:?}, unhinted {unhinted:?}"
+        );
+    }
+
+    /// A hint-reliant face (DFKai-SB, installed as `kaiu` on Windows) builds its characters from
+    /// parts that only its hinting program puts in place: drawn unhinted they huddle in a corner
+    /// of the character cell. Our outlines spread over the cell and stay inside it. Skips when the
+    /// font is not installed.
+    #[test]
+    fn hint_reliant_cjk_glyphs_fill_their_cell() {
+        let Some(face) = find("kaiu") else { return };
+        let Some(f) = face.font() else { return };
+        let outlines = f.outline_glyphs();
+        if !outlines.require_interpreter() {
+            return;
+        }
+        for c in "大中方戶地".chars() {
+            let Some(gid) = f.charmap().map(c) else { continue };
+            let mut pen = Pen::default();
+            if let Some(g) = outlines.get(gid) {
+                let _ = g.draw(DrawSettings::unhinted(Size::new(UPEM), LocationRef::default()), &mut pen);
+            }
+            pen.flush();
+            let unhinted = Bounds2::from_points(pen.contours.iter().flatten().copied());
+            let g = glyph(&face, c);
+            let area = |b: &Bounds2| b.width() * b.height();
+            assert!(area(&g.bounds) > area(&unhinted) * 1.4, "{c}: hinted {:?}, unhinted {unhinted:?}", g.bounds);
+            assert!(g.bounds.min.x > -0.05 * g.advance && g.bounds.max.x < 1.05 * g.advance, "{c}: {:?} out of a cell {} wide", g.bounds, g.advance);
+        }
     }
 }

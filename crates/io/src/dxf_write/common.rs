@@ -191,6 +191,7 @@ pub(super) fn dim_xdata(w: &mut W, dm: &Dimension, cx: &Ctx) {
         ours.extend(dxf_ext::assoc_xdata(&dm.assoc));
     }
     ours.extend(dxf_ext::marks_xdata(&dm.marks));
+    ours.extend(dxf_ext::text_inside_before_xdata(&dm.overrides));
     if !ours.is_empty() {
         w.s(1001, dxf_ext::APP);
         w.xdata(ours);
@@ -436,8 +437,9 @@ fn computed_text_insert(d: &Drawing, t: &Text, rotation: f64) -> Vec3 {
 /// read from a file and has changed since in what places its baseline start relative to its
 /// alignment point: its string, style, justification, size, width factor, obliquing or flags.
 /// Moving, rotating or scaling it as a whole moves the stored point with it and is no change.
-/// `None` for a text of an entity with no read-time record (made here, or copied): nothing is
-/// known of it.
+/// `None` for a text of an entity with no read-time record: one made here, or a copy that was
+/// not given its original's (COPY, the other copying transforms and the clipboard give it).
+/// Nothing is known of it.
 ///
 /// An attribute is looked for among the records [`records_near`] gives: it is unchanged when it
 /// is as one of them was read. That is sound whichever record it is: a record that agrees in all
