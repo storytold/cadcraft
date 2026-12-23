@@ -23,6 +23,24 @@ Put routines you want in every session in the support folder (`support` in the s
 paths in [autolisp.md](autolisp.md#at-startup)) and load them from `acad.lsp` or `acaddoc.lsp`, or
 with `(autoload "file" '("CMD"))` so they load the first time their command is typed.
 
+## Command buttons
+
+Tools > Customize > Command Buttons... adds labelled buttons above the drawing. Enter a label
+and a single command name; Move up, Move down and Remove change their order and contents.
+OK saves the buttons with the user preferences; Cancel leaves them unchanged. They are separate
+from the standard toolbar and are hidden with it.
+
+A button may name a built-in command or a `c:` command from a loaded LISP routine. The saved
+button remains when its routine is not loaded, but is disabled until that command is available
+in the current drawing. It never loads files or runs code just because preferences were restored.
+Load the routine with APPLOAD or from `acaddoc.lsp` to use it in each drawing.
+
+Over the control channel, `engine.execute` with command `ui.commandbuttons` and parameters
+`{"buttons":[{"label":"Mark point","command":"MARKPOINT"}]}` replaces the list atomically.
+Empty parameters report the list without opening a dialog; `ui.commandbuttons.invoke` with
+`{"index":0}` starts a button interactively, including a routine's point or text prompts.
+This does not import CUI/CUIX files or interpret command macros.
+
 ## Scripts
 
 A `.scr` file is what you would type at the command line, one line at a time. Run it with SCRIPT
