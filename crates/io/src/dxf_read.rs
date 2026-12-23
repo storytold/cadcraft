@@ -37,6 +37,7 @@ use entities::acad_table;
 use entities::{entity, plot_style_names};
 use objects::Objects;
 use tables::{header, tables};
+pub(crate) use text::{drop_single_lines, has_single_lines};
 
 pub(crate) mod mtext_dxf;
 
@@ -535,7 +536,9 @@ pub fn entity_from_groups(kind: &str, tags: &[Tag]) -> Option<(Common, EntityKin
     // AutoLISP's strings are plain: escape them as the file has them (see `entity_groups`).
     let mut tags = tags.to_vec();
     mtext_dxf::map_text_groups(kind, &mut tags, mtext_dxf::encode_line);
-    entity(&kind.to_ascii_uppercase(), &tags)
+    let (c, mut k) = entity(&kind.to_ascii_uppercase(), &tags)?;
+    drop_single_lines(&mut k);
+    Some((c, k))
 }
 
 #[cfg(test)]

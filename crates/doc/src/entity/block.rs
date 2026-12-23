@@ -61,17 +61,24 @@ impl AttribModes {
 }
 
 /// The multiline text of a multiline attribute.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MultilineAttrib {
     pub mtext: MText,
     /// The plain text `mtext`'s contents read as: an attribute whose value differs was edited
     /// since, and its value replaces the contents.
     pub read_as: String,
-    /// The attribute's single-line fields as read from a file, kept to be written back while it
-    /// is unchanged (#4174).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The attribute's single-line fields as read from a DXF file, kept to be written back while
+    /// it is unchanged (#4174). Not part of the entity's JSON nor of its equality: they are how it
+    /// was read, not what it is.
+    #[serde(skip)]
     pub single_line: Option<Box<SingleLineAsRead>>,
+}
+
+impl PartialEq for MultilineAttrib {
+    fn eq(&self, other: &Self) -> bool {
+        self.mtext == other.mtext && self.read_as == other.read_as
+    }
 }
 
 /// A multiline attribute's single-line fields as read: its string (group 1), which AutoCAD fills

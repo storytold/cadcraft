@@ -208,6 +208,15 @@ pub fn entity_sub_record(d: &Drawing, e: &Entity, index: usize) -> Option<(Strin
     match i.attribs.get(index) {
         Some(a) => {
             let base = d.block(&i.block).and_then(|b| common::attdef_base(b, &a.tag));
+            // AutoLISP sees the whole value as group 1, which `entmod` sets (#4174).
+            let mut plain;
+            let a = if a.multiline.as_ref().is_some_and(|m| m.single_line.is_some()) {
+                plain = a.clone();
+                plain.multiline.iter_mut().for_each(|m| m.single_line = None);
+                &plain
+            } else {
+                a
+            };
             entity::attrib_record(&mut w, d, e, index, a, base, &cx);
         }
         None if index == i.attribs.len() => entity::seqend_record(&mut w, e),
@@ -337,6 +346,15 @@ pub fn entity_groups(d: &Drawing, e: &Entity) -> (String, Vec<Tag>) {
     };
     let cx = Ctx { target: Version::R2018, legacy_columns: true, ..Ctx::default() };
     let paper = d.space_of(e.handle).is_some_and(|s| !matches!(s, cadcraft_doc::Space::Model));
+    // AutoLISP sees an attribute's whole value as group 1, which `entmod` sets (#4174).
+    let mut plain;
+    let e = if crate::dxf_read::has_single_lines(&e.kind) {
+        plain = e.clone();
+        crate::dxf_read::drop_single_lines(&mut plain.kind);
+        &plain
+    } else {
+        e
+    };
     entity(&mut w, d, e, "0", paper, &cx);
     let mut tags = w.t.into_iter();
     let kind = tags.next().filter(|t| t.code == 0).map(|t| t.value.as_str()).unwrap_or_default();
