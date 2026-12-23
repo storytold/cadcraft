@@ -12,6 +12,43 @@ fn session() -> Session {
 const MAKE: &str = r#"(setq r (entmake '((0 . "STYLE") (100 . "AcDbSymbolTableRecord") (100 . "AcDbTextStyleTableRecord")
     (2 . "MyStyle") (70 . 0) (40 . 2.5) (41 . 0.8) (50 . 0.2617993877991494) (71 . 2) (42 . 2.5) (3 . "arial.ttf") (4 . ""))))"#;
 
+/// A style copied from its own list leans as the first: both sides give the angle in radians (#4473).
+#[test]
+fn a_style_copied_from_its_entget_list_leans_the_same() {
+    let mut s = session();
+    s.cmdline(MAKE).unwrap();
+    s.cmdline("(setq e (entget (tblobjname \"STYLE\" \"MyStyle\")))").unwrap();
+    s.cmdline("(setq r (entmake (subst (cons 2 \"Copy\") (assoc 2 e) e)))").unwrap();
+    let d = s.doc().unwrap();
+    let (a, b) = (d.text_style("MyStyle").unwrap().oblique, d.text_style("Copy").expect("the copy").oblique);
+    assert!(a > 0.0 && (a - b).abs() < 1e-9, "{a} {b}");
+}
+
+/// A file may give a slant to the left as 345° (#4557): the copy leans as the style does.
+#[test]
+fn a_style_leaning_left_by_a_positive_angle_can_be_copied() {
+    let mut s = session();
+    s.cmdline(MAKE).unwrap();
+    let angle = 345f64.to_radians();
+    s.doc_mut().unwrap().text_styles.iter_mut().find(|st| st.name == "MyStyle").unwrap().oblique = angle;
+    s.cmdline("(setq e (entget (tblobjname \"STYLE\" \"MyStyle\")))").unwrap();
+    s.cmdline("(setq r (entmake (subst (cons 2 \"Copy\") (assoc 2 e) e)))").unwrap();
+    let copy = s.doc().unwrap().text_style("Copy").expect("the copy").oblique;
+    assert!((copy.tan() - angle.tan()).abs() < 1e-9, "{copy}");
+}
+
+/// The twist of a named view is in radians too.
+#[test]
+fn a_views_entget_list_gives_its_twist_in_radians() {
+    let mut s = session();
+    let twist = std::f64::consts::FRAC_PI_6;
+    let mut v = cadcraft_doc::NamedView { name: "Turned".into(), ..Default::default() };
+    (v.height, v.width, v.twist) = (10.0, 10.0, twist);
+    s.doc_mut().unwrap().views.push(v);
+    s.cmdline("(setq a (cdr (assoc 50 (entget (tblobjname \"VIEW\" \"Turned\")))))").unwrap();
+    assert!((s.lisp_var("A").as_number().unwrap() - twist).abs() < 1e-9);
+}
+
 #[test]
 fn entmake_style_creates_the_text_style() {
     let mut s = session();
@@ -150,41 +187,4 @@ fn entmake_style_duplicate_leaves_clean_drawing_unmodified() {
     assert!(s.lisp_var("R").is_nil());
     assert_eq!(s.lisp_var("M").as_number(), Some(0.0));
     assert!(!s.state().unwrap().is_dirty());
-}
-
-/// A style copied from its own list leans as the first: both sides give the angle in radians (#4473).
-#[test]
-fn a_style_copied_from_its_entget_list_leans_the_same() {
-    let mut s = session();
-    s.cmdline(MAKE).unwrap();
-    s.cmdline("(setq e (entget (tblobjname \"STYLE\" \"MyStyle\")))").unwrap();
-    s.cmdline("(setq r (entmake (subst (cons 2 \"Copy\") (assoc 2 e) e)))").unwrap();
-    let d = s.doc().unwrap();
-    let (a, b) = (d.text_style("MyStyle").unwrap().oblique, d.text_style("Copy").expect("the copy").oblique);
-    assert!(a > 0.0 && (a - b).abs() < 1e-9, "{a} {b}");
-}
-
-/// A file may give a slant to the left as 345° (#4557): the copy leans as the style does.
-#[test]
-fn a_style_leaning_left_by_a_positive_angle_can_be_copied() {
-    let mut s = session();
-    s.cmdline(MAKE).unwrap();
-    let angle = 345f64.to_radians();
-    s.doc_mut().unwrap().text_styles.iter_mut().find(|st| st.name == "MyStyle").unwrap().oblique = angle;
-    s.cmdline("(setq e (entget (tblobjname \"STYLE\" \"MyStyle\")))").unwrap();
-    s.cmdline("(setq r (entmake (subst (cons 2 \"Copy\") (assoc 2 e) e)))").unwrap();
-    let copy = s.doc().unwrap().text_style("Copy").expect("the copy").oblique;
-    assert!((copy.tan() - angle.tan()).abs() < 1e-9, "{copy}");
-}
-
-/// The twist of a named view is in radians too.
-#[test]
-fn a_views_entget_list_gives_its_twist_in_radians() {
-    let mut s = session();
-    let twist = std::f64::consts::FRAC_PI_6;
-    let mut v = cadcraft_doc::NamedView { name: "Turned".into(), ..Default::default() };
-    (v.height, v.width, v.twist) = (10.0, 10.0, twist);
-    s.doc_mut().unwrap().views.push(v);
-    s.cmdline("(setq a (cdr (assoc 50 (entget (tblobjname \"VIEW\" \"Turned\")))))").unwrap();
-    assert!((s.lisp_var("A").as_number().unwrap() - twist).abs() < 1e-9);
 }
