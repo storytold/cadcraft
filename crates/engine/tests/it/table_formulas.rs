@@ -120,6 +120,34 @@ fn regen_recalculates() {
 }
 
 #[test]
+fn find_and_replace_recalculates_formulas() {
+    let (mut s, h) = session();
+    set(&mut s, &h, 3, 0, "=A1+A2");
+    let r = s.execute("find", &json!({ "find": "2", "replace": "5" })).unwrap();
+    assert_eq!(r["total"], 1);
+    assert_eq!(text(&s, &h, 1, 0), "5");
+    assert_eq!(text(&s, &h, 3, 0), "6");
+    s.execute("undo", &json!({})).unwrap();
+    assert_eq!(text(&s, &h, 1, 0), "2");
+    assert_eq!(text(&s, &h, 3, 0), "3");
+}
+
+#[test]
+fn replace_skips_formula_cells() {
+    let (mut s, h) = session();
+    set(&mut s, &h, 0, 1, "=A1*7");
+    // A search still lists the computed result.
+    let r = s.execute("find", &json!({ "find": "7" })).unwrap();
+    assert_eq!(r["total"], 1);
+    let r = s.execute("find", &json!({ "find": "7", "replace": "8" })).unwrap();
+    assert_eq!(r["total"], 0);
+    assert_eq!(text(&s, &h, 0, 1), "7");
+    // No empty undo step was recorded: one Undo takes back the formula itself.
+    s.execute("undo", &json!({})).unwrap();
+    assert_eq!(table(&s, &h).cells[0][1].formula, None);
+}
+
+#[test]
 fn tabledit_at_the_command_line() {
     let (mut s, h) = session();
     // Cell A4 spans y -3..-4.

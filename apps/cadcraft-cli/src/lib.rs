@@ -556,10 +556,16 @@ mod tests {
         check(&write("utf16-odd.json", &[0xff, 0xfe, b'[', 0, b']']), &["UTF-16"]);
         check(&write("utf16-surrogate.json", &[0xff, 0xfe, 0x00, 0xd8]), &["UTF-16"]);
         let missing = dir.join("missing-file.json");
+        let missing_out = dir.join("should-not-exist-missing.dxf");
         let mut err = Vec::new();
-        assert_eq!(run(["run", "--commands", missing.to_str().unwrap()], &mut Vec::new(), &mut err), 2);
+        assert_eq!(run(["run", "--commands", missing.to_str().unwrap(), "--save", missing_out.to_str().unwrap()], &mut Vec::new(), &mut err), 1);
         let msg = String::from_utf8_lossy(&err);
         assert!(msg.contains("--commands") && msg.contains("missing-file.json"), "{msg}");
+        assert!(!missing_out.exists(), "nothing is saved when the --commands file cannot be read");
+        // A path that is not a regular file is the same kind of I/O failure.
+        let mut err = Vec::new();
+        assert_eq!(run(["run", "--commands", dir.to_str().unwrap()], &mut Vec::new(), &mut err), 1);
+        assert!(String::from_utf8_lossy(&err).contains("--commands"), "{}", String::from_utf8_lossy(&err));
         // The file is validated before any drawing is opened or written.
         let saved = dir.join("should-not-exist.dxf");
         let bad = dir.join("early.json");
