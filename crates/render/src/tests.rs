@@ -604,7 +604,6 @@ fn viewport_points(l: &DisplayList) -> Vec<Vec<Vec2>> {
     l.prims.iter().filter(|p| p.handle == VIEWPORT_CONTENT).map(|p| l.points(p).to_vec()).collect()
 }
 
-<<<<<<< HEAD
 /// Width on paper of a POINT drawn directly in the layout, not inside a viewport.
 fn plotted_paper_space_point_width(pdsize: f64, upper_y: f64) -> f64 {
     let mut d = Drawing::new_metric();
@@ -632,7 +631,17 @@ fn plotted_paper_space_point_relative_size_does_not_follow_viewport_movement() {
         let second = plotted_paper_space_point_width(pdsize, 225.0);
         assert!(first > 0.0 && second > 0.0);
         assert!((first - second).abs() < 1e-9, "moving a viewport changed paper-space PDSIZE={pdsize} from {first} to {second}");
-=======
+    }
+}
+
+#[test]
+fn plotted_paper_space_point_fixed_size_is_unchanged() {
+    for upper_y in [145.0, 225.0] {
+        let width = plotted_paper_space_point_width(10.0, upper_y);
+        assert!((width - 10.0).abs() < 1e-9, "fixed paper-space PDSIZE width: {width}");
+    }
+}
+
 /// Diameter on paper of a model POINT's circle in the lower layout viewport.
 fn plotted_lower_viewport_point_diameter(pdsize: f64, upper_y: f64, lower_view_height: f64) -> f64 {
     let mut d = Drawing::new_metric();
@@ -660,17 +669,10 @@ fn plotted_viewport_point_relative_size_does_not_follow_layout_extents() {
         let after = plotted_lower_viewport_point_diameter(pdsize, 225.0, 60.0);
         assert!((before - after).abs() < 0.01, "moving only the upper viewport changed PDSIZE={pdsize} diameter from {before} to {after}");
         assert!((before - expected).abs() < 0.01, "PDSIZE={pdsize}: diameter {before}, expected {expected}");
->>>>>>> upstream/main
     }
 }
 
 #[test]
-<<<<<<< HEAD
-fn plotted_paper_space_point_fixed_size_is_unchanged() {
-    for upper_y in [145.0, 225.0] {
-        let width = plotted_paper_space_point_width(10.0, upper_y);
-        assert!((width - 10.0).abs() < 1e-9, "fixed paper-space PDSIZE width: {width}");
-=======
 fn plotted_viewport_point_fixed_size_is_unchanged() {
     for upper_y in [145.0, 225.0] {
         let diameter = plotted_lower_viewport_point_diameter(10.0, upper_y, 60.0);
@@ -685,7 +687,6 @@ fn plotted_viewport_point_relative_size_is_in_paper_units() {
     for (pdsize, expected) in [(-10.0, 3.0), (0.0, 1.5), (10.0, 5.0)] {
         let diameter = plotted_lower_viewport_point_diameter(pdsize, 145.0, 120.0);
         assert!((diameter - expected).abs() < 0.01, "PDSIZE={pdsize} at 1:2: diameter {diameter}, expected {expected}");
->>>>>>> upstream/main
     }
 }
 
