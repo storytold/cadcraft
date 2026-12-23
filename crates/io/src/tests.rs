@@ -446,6 +446,25 @@ fn entity_groups_do_not_reach_into_the_next_record() {
     }
 }
 
+/// An application-defined group (`102 {` to `102 }`) holds the application's own codes. They are
+/// not the entity's colour or plot style, and a 100 among them does not end its common groups.
+#[test]
+fn application_group_codes_are_not_common_groups() {
+    let line = |prefix: &str, late: &str| format!("0\nLINE\n100\nAcDbEntity\n{prefix}8\nOwn\n100\nAcDbLine\n10\n0\n20\n0\n11\n1\n21\n1\n{late}");
+    let app = |groups: &str| format!("102\n{{APP\n{groups}102\n}}\n");
+    let records = [
+        line(&app("62\n1\n"), "62\n3\n"),
+        line(&format!("{}62\n3\n", app("62\n1\n")), ""),
+        line(&format!("{}62\n3\n380\n1\n", app("100\nOther\n")), ""),
+        line(&format!("62\n3\n{}", app("380\n1\n")), ""),
+    ];
+    let text = format!("0\nSECTION\n2\nENTITIES\n{}0\nENDSEC\n0\nEOF\n", records.concat());
+    let d = read(text.as_bytes(), "a.dxf").unwrap();
+    let read: Vec<_> = d.model.iter().map(|e| (e.common.color, e.common.plot_style.as_str())).collect();
+    let (own_colour, none) = (Color::from_aci(3), Common::default().plot_style);
+    assert_eq!(read, [(own_colour, none.as_str()), (own_colour, none.as_str()), (own_colour, "ByBlock"), (own_colour, none.as_str())]);
+}
+
 /// Several SORTENTSTABLEs for one space sort it once, in the last table's order.
 #[test]
 fn repeated_sortents_tables_use_the_last() {

@@ -100,6 +100,8 @@ const PLAIN_SUBCLASSES: [&str; 14] = [
 /// wins over a later one. Any other record may reuse the codes, so only one whose AcDbEntity
 /// subclass has no layer is read further, and only the run of [`ENTITY_CODES`] right after the
 /// marker, without its plot style (380, 390). Only a record with such groups pays for the copy.
+///
+/// The result may still hold application-defined groups: read it through [`outside_app`].
 pub(super) fn entity_groups(tags: &[Tag]) -> Cow<'_, [Tag]> {
     let outside_app = || outside_app(tags);
     let marked = outside_app().any(|(_, t)| t.code == 100 && t.str() == "AcDbEntity");
@@ -131,28 +133,32 @@ pub(super) fn entity_groups(tags: &[Tag]) -> Cow<'_, [Tag]> {
 
 pub(super) fn common(t: &T) -> Common {
     let groups = entity_groups(t.0);
-    let e = T(&groups);
-    let mut c = Common { layer: e.s(8).unwrap_or_else(|| "0".into()), linetype: e.s(6).unwrap_or_else(|| "ByLayer".into()), ..Common::default() };
-    if let Some(v) = e.i(62) {
+    let own = |code| outside_app(&groups).find(|(_, g)| g.code == code).map(|(_, g)| g);
+    let mut c = Common {
+        layer: own(8).map_or_else(|| "0".into(), Tag::str),
+        linetype: own(6).map_or_else(|| "ByLayer".into(), Tag::str),
+        ..Common::default()
+    };
+    if let Some(v) = own(62).map(Tag::i64) {
         c.color = Color::from_aci(v as i16);
         if v < 0 {
             c.color = Color::ByLayer;
             c.visible = true;
         }
     }
-    if let Some(tc) = e.i(420) {
+    if let Some(tc) = own(420).map(Tag::i64) {
         c.color = Color::True(Rgb::from_u32(tc as u32));
     }
-    if let Some(lw) = e.i(370) {
+    if let Some(lw) = own(370).map(Tag::i64) {
         c.lineweight = Lineweight::from_dxf(lw as i16);
     }
-    if let Some(s) = e.f(48) {
+    if let Some(s) = own(48).map(Tag::f64) {
         c.ltscale = if s > 0.0 { s } else { 1.0 };
     }
-    if e.i(60) == Some(1) {
+    if own(60).map(Tag::i64) == Some(1) {
         c.visible = false;
     }
-    if let Some(v) = e.i(440) {
+    if let Some(v) = own(440).map(Tag::i64) {
         c.transparency = transparency_440(v);
     }
     c.thickness = t.fd(39, 0.0);
