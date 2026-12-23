@@ -1364,7 +1364,7 @@ fn insert_built_within(
     cull.reach_hook = on_reach;
     let ctx = Ctx { cull: Some(&cull), ..crate::pipeline::top_ctx(d, Mat3::IDENTITY, cadcraft_doc::Handle(99), &[], &[]) };
     let ink = Ink { rgb: cadcraft_color::Rgb(255, 255, 255), aci7: true, aci: 7 };
-    crate::blocks::insert(&mut b, &ctx, e, ins, ink, 0);
+    crate::blocks::insert(&mut b, &ctx, e, ins, ink, 0, true);
     (b.list.expanded, b.list.prims.len() + b.list.verts.len() + b.list.texts.len(), b.list.truncated)
 }
 
