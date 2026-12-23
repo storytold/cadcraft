@@ -1015,6 +1015,55 @@ fn an_arbitrary_handle_saved_as_read_names_no_record_of_the_file() {
     check(&write_dxf(&d), &kept, "saved again with one more line");
 }
 
+/// The same in a DWG, whose encoder adds records of its own (the dictionaries a drawing doesn't have):
+/// none of them takes a number an application stored.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_arbitrary_handle_saved_as_read_names_no_record_of_a_dwg() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    // Past every number the save gives a record, the encoder's too.
+    let held: Vec<String> = (0x1000..0x1800).map(|h| format!("{h:X}")).collect();
+    let values: String = held.iter().map(|h| format!("320 {h}\n")).collect();
+    let src = dxf(&format!(
+        "
+        0 SECTION
+        2 HEADER
+        9 $ACADVER
+        1 AC1027
+        9 $HANDSEED
+        5 100
+        0 ENDSEC
+        0 SECTION
+        2 OBJECTS
+        0 DICTIONARY
+        5 10
+        330 0
+        100 AcDbDictionary
+        281 1
+        3 DEMO
+        350 11
+        0 XRECORD
+        5 11
+        330 10
+        100 AcDbXrecord
+        280 1
+        {values}
+        0 ENDSEC
+        0 EOF
+    "
+    ));
+    let d = read_dxf(src.as_bytes()).expect("read");
+    let dwg = cadcraft_io::write(&d, "x.dwg").expect("save DWG");
+    let saved = String::from_utf8(craft_dwg::dwg_to_dxf(&dwg).expect("decode DWG")).expect("text");
+    let o = Out::new(&saved);
+    let records = o.of("XRECORD");
+    let record = records.iter().find(|r| r.iter().any(|t| t.code == 320)).expect("the XRECORD");
+    let kept: Vec<String> = record.iter().filter(|t| t.code == 320).map(|t| t.str()).filter(|v| v != "0").collect();
+    assert!(!kept.is_empty(), "the values stay");
+    let named: Vec<_> = kept.iter().filter_map(|v| o.handle(v).map(|(kind, _)| (v, kind))).collect();
+    assert!(named.is_empty(), "stored numbers that are records now: {named:?}");
+}
+
 /// An xdata handle saved as read is one the reopened drawing never gives out: reopening a file
 /// CADCraft wrote starts numbering at its own seed, below the records it numbered above it, so a
 /// handle kept between the two would go to the next new object (#4177).
