@@ -565,11 +565,8 @@ impl Breaker<'_> {
         let tail = ends.len() - ends.windows(2).rev().take_while(|w| matches!(w, [(a, ..), (b, ..)] if t.get(*a..*b).is_some_and(zero))).count();
         let (mut done, mut start, mut under, mut over) = (0usize, 0usize, false, false);
         while let Some(rest) = ends.get(done..).filter(|rest| !rest.is_empty()) {
-            let measure = |k: usize| {
-                rest.get(k.saturating_sub(1))
-                    .and_then(|&(end, ..)| t.get(start..end))
-                    .map_or(f64::INFINITY, |s| crate::text_width(&f.font, s, f.height, f.wf))
-            };
+            let measure =
+                |k: usize| rest.get(k.saturating_sub(1)).and_then(|&(end, ..)| t.get(start..end)).map_or(f64::INFINITY, |s| text_width_in(f, s));
             let (fit, width) = if *self.budget == 0 {
                 (rest.len(), measure(rest.len()))
             } else {
@@ -1651,6 +1648,20 @@ mod tests {
             let on = layout_mtext_with(&contents, &MTextParams { width: 5.0, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) });
             assert!(on.lines.len() > 1, "{contents}: {:?}", on.lines);
         }
+    }
+
+    #[test]
+    fn tracked_long_words_fit_the_column() {
+        let width = crate::text_width(&TextFont::Stroke, "WWW", 1.0, 1.0) * 1.05;
+        let mut overflow = Vec::new();
+        for contents in [r"\T2;WWWWWWWWWW", r"\pxql;\T2;WWWWWWWWWW"] {
+            let layout = layout_mtext_with(contents, &MTextParams { width, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) });
+            assert!(layout.lines.len() > 1, "{contents}: {:?}", layout.lines);
+            if layout.strokes.iter().flatten().any(|p| p.x > width + 1e-6) {
+                overflow.push((contents, layout.lines));
+            }
+        }
+        assert!(overflow.is_empty(), "lines wider than column {width}: {overflow:?}");
     }
 
     /// A broken word keeps every character, its format runs and stacked fraction, never starts a
