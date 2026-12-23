@@ -488,7 +488,17 @@ fn break_wide(
     budget: &mut usize,
 ) -> (Vec<Vec<(Seg, usize)>>, Vec<usize>) {
     let fmt = |index: usize| fmts.get(index).unwrap_or(base);
-    let mut b = Breaker { out: Vec::with_capacity(pieces.len()), cuts: Vec::new(), piece: Vec::new(), used: 0.0, trail: 0.0, room, rest, budget };
+    let mut b = Breaker {
+        out: Vec::with_capacity(pieces.len()),
+        cuts: Vec::new(),
+        piece: Vec::new(),
+        zero_tail: None,
+        used: 0.0,
+        trail: 0.0,
+        room,
+        rest,
+        budget,
+    };
     for word in pieces {
         if run_width(&word, fmt) <= b.room + 1e-9 {
             b.out.push(word);
@@ -542,13 +552,13 @@ fn break_wide(
                     if b.used + b.trail + w > b.room + 1e-9 {
                         b.flush(w);
                     }
-                    b.push(stack, format, w, f);
+                    b.push(stack, format, w, f, false);
                 }
             }
         }
         if !b.piece.is_empty() {
             b.out.push(std::mem::take(&mut b.piece));
-            (b.used, b.trail, b.room) = (0.0, 0.0, rest);
+            (b.used, b.trail, b.room, b.zero_tail) = (0.0, 0.0, rest, None);
         }
     }
     (b.out, b.cuts)
@@ -560,6 +570,7 @@ struct Breaker<'a> {
     /// Indices in `out` of the pieces that start after a cut.
     cuts: Vec<usize>,
     piece: Vec<(Seg, usize)>,
+    zero_tail: Option<usize>,
     /// Width of `piece`.
     used: f64,
     /// Tracking after the last segment of `piece`, which counts once another segment follows.
@@ -581,16 +592,27 @@ impl Breaker<'_> {
         }
         *self.budget -= 1;
         if self.used > 0.0 {
-            self.out.push(std::mem::take(&mut self.piece));
+            // The trailing runs have no advance on their own. Leaving them on this line would
+            // count tracking after its last visible character.
+            let tail = self.zero_tail.take().map_or_else(Vec::new, |at| self.piece.split_off(at));
+            self.out.push(std::mem::replace(&mut self.piece, tail));
         }
         self.cuts.push(self.out.len());
         (self.used, self.trail, self.room) = (0.0, 0.0, self.rest);
         true
     }
 
-    fn push(&mut self, segment: Seg, format: usize, width: f64, f: &Fmt) {
+    fn push(&mut self, segment: Seg, format: usize, width: f64, f: &Fmt, can_carry: bool) {
+        let trail = seg_trail(&segment, f);
+        if can_carry && width == 0.0 && trail == 0.0 && self.used > 0.0 {
+            if self.trail != 0.0 || matches!(&segment, Seg::Text(t) if tracked(f, t)) {
+                self.zero_tail.get_or_insert(self.piece.len());
+            }
+        } else {
+            self.zero_tail = None;
+        }
         self.used += self.trail + width;
-        self.trail = seg_trail(&segment, f);
+        self.trail = trail;
         self.piece.push((segment, format));
     }
 
@@ -632,15 +654,6 @@ impl Breaker<'_> {
                     _ => width,
                 }
             };
-            // Positive-width slices already flush when none fits. A zero-width start can fit the
-            // clamped room, even when settling the pending tracking would overfill this line.
-            // Keep an entirely zero-width tail with the preceding text.
-            if can_flush && self.used > 0.0 && self.trail > 0.0 && self.used + self.trail > self.room + 1e-9 && done + 1 < tail {
-                let first = rest.first().and_then(|&(end, ..)| t.get(start..end)).unwrap_or_default();
-                if !crate::decode_controls(first).first().is_some_and(|&(c, ..)| crate::bidi::is_mark(c)) {
-                    self.flush(0.0);
-                }
-            }
             let (fit, width) = if *self.budget == 0 {
                 (rest.len(), measure(rest.len()))
             } else {
@@ -651,6 +664,14 @@ impl Breaker<'_> {
                 }
             };
             let (fit, width) = if fit < rest.len() && done + fit >= tail { (rest.len(), measure(rest.len())) } else { (fit, width) };
+            // Keeping a zero-width prefix on this line would count a tracking step after its
+            // last visible character. Retry on the next line with the text that follows it.
+            if fit < rest.len() && width == 0.0 && can_flush && self.used > 0.0 && (self.trail != 0.0 || self.zero_tail.is_some()) {
+                let first = rest.first().and_then(|&(end, ..)| t.get(start..end)).unwrap_or_default();
+                if !crate::decode_controls(first).first().is_some_and(|&(c, ..)| crate::bidi::is_mark(c)) && self.flush(0.0) {
+                    continue;
+                }
+            }
             let Some(&(end, end_under, end_over)) = rest.get(fit.saturating_sub(1)) else { break };
             done += fit;
             // A piece with no width yet can't end a line: it goes on with the next slice, in one segment.
@@ -658,8 +679,11 @@ impl Breaker<'_> {
                 continue;
             }
             let slice = t.get(start..end).unwrap_or_default();
+            // A mark can extend a carried run, but starting at one would detach it from its base.
+            let joins = joined_before || breaks.first.is_some_and(crate::bidi::is_mark);
+            let can_carry = start == 0 && width == 0.0 && if joins { self.zero_tail.is_some() } else { done == ends.len() };
             let width = if done == ends.len() && joined_after.is_some() { measure_slice(slice) } else { width };
-            self.push(Seg::Text(format!("{}{slice}", open(slice))), format, width, f);
+            self.push(Seg::Text(format!("{}{slice}", open(slice))), format, width, f, can_carry);
             (start, under, over) = (end, end_under, end_over);
             if done < ends.len() {
                 self.flush(0.0);
@@ -1753,6 +1777,25 @@ mod tests {
             (r"\T2;W{\C1;WW}", 2.0, 1),
             (r"\pxi-4,l4;\T2;W WWW", 7.5, 1),
             ("\\T2;W{\\C1;\u{200B}W}", 1.0, 3),
+            ("\\T2;W{\\C1;\u{200B}}W", 1.0, 3),
+            ("\\T2;W{\\C1;\u{200B}}W", 1.0, 1),
+            ("\\pxql;\\T2;W{\\C1;\u{200B}}W", 1.0, 3),
+            ("\\pxql;\\T2;W{\\C1;\u{200B}}W", 1.0, 1),
+            ("\\pxqr;\\T2;W{\\C1;\u{200B}}W", 1.0, 3),
+            ("\\T2;W{\\C1;\u{200B}}{\\C2;\u{200B}}W", 1.0, 3),
+            ("\\T0.75;W{\\C1;\u{200B}}W", 1.0, 3),
+            ("\\T0.75;W{\\C1;\u{200B}}W", 1.0, 1),
+            ("\\pxqr;\\T0.75;W{\\C1;\u{200B}}W", 1.0, 3),
+            ("\\pxql;\\T0.75;W{\\C1;\u{200B}}W", 1.0, 1),
+            ("\\T0.75;W{\\C1;\u{200B}}{\\C2;\u{200B}}W", 1.0, 3),
+            ("\\T0.75;W{\\C1;\u{200B}}\\S1/2;", 1.0, 3),
+            ("\\T0.75;W{\\C1;\u{200B}W}", 1.0, 3),
+            ("\\T0.75;W{\\C1;\u{200B}W}", 1.0, 1),
+            ("\\pxqr;\\T0.75;W{\\C1;\u{200B}W}", 1.0, 3),
+            ("\\T0.75;W{\\C1;\u{200B}\u{200B}W}", 1.0, 3),
+            ("\\T0.75;W{\\C1;\u{200B}}\u{200B}W", 1.0, 3),
+            ("\\T1.5;W{\\C1;\u{200B}}\u{200B}W", 1.0, 3),
+            ("\\pxqc;\\T1.5;W{\\C1;\u{200B}}\u{200B}W", 1.0, 2),
             (r"\T2;%%uWWWW", 7.5, 1),
             (r"\T2;W\\U+200B", 13.0, 1),
         ] {
@@ -1764,12 +1807,120 @@ mod tests {
             let xs = || layout.strokes.iter().flatten().map(|p| p.x);
             let min_x = xs().reduce(f64::min).expect("word draws strokes");
             let max_x = xs().reduce(f64::max).expect("word draws strokes");
-            let (left, right) = if attach == 3 { (-width, 0.0) } else { (0.0, width) };
-            if layout.lines.len() <= 1 || min_x < left - 1e-6 || max_x > right + 1e-6 {
+            let (left, right) = match attach {
+                2 => (-width / 2.0, width / 2.0),
+                3 => (-width, 0.0),
+                _ => (0.0, width),
+            };
+            let separates_zero_width = contents.contains('\u{200B}')
+                && layout.lines.iter().any(|line| line.ends_with('\u{200B}') || !(line.contains('W') || line.contains("1/2")));
+            if separates_zero_width || layout.lines.len() <= 1 || min_x < left - 1e-6 || max_x > right + 1e-6 {
                 overflow.push((contents, width, min_x, max_x, layout.lines));
             }
         }
         assert!(overflow.is_empty(), "words did not wrap within their columns: {overflow:?}");
+    }
+
+    #[test]
+    fn tracked_zero_width_prefixes_wrap_in_each_alignment() {
+        let z = '\u{200B}';
+        let words = [
+            format!("W{{\\C1;{z}}}W"),
+            format!("W{{\\C1;{z}W}}"),
+            format!("W{{\\C1;{z}}}{z}W"),
+            format!("W{{\\C1;{z}}}{{\\C2;{z}}}W"),
+            format!("W{{\\C1;{z}}}\\S1/2;"),
+        ];
+        let width = 1.0;
+        for word in &words {
+            for tracking in [0.75, 1.5, 2.0] {
+                for alignment in ["", r"\pxql;", r"\pxqc;", r"\pxqr;"] {
+                    let contents = format!("{alignment}\\T{tracking};{word}");
+                    for (attach, left) in [(1, 0.0), (2, -width / 2.0), (3, -width)] {
+                        let params = MTextParams { width, attach, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) };
+                        let layout = layout_mtext_with(&contents, &params);
+                        assert!(layout.lines.len() > 1, "{contents}, attach {attach}: {:?}", layout.lines);
+                        assert_eq!(layout.lines.concat().matches('W').count(), word.matches('W').count(), "{contents}, attach {attach}");
+                        assert_eq!(layout.lines.concat(), lay(&contents, 0.0).lines.concat(), "{contents}, attach {attach}");
+                        assert!(layout.lines.iter().all(|line| !line.ends_with(z)), "{contents}, attach {attach}: {:?}", layout.lines);
+                        assert!(
+                            layout.lines.iter().all(|line| line.contains('W') || line.contains("1/2")),
+                            "{contents}, attach {attach}: {:?}",
+                            layout.lines
+                        );
+                        assert!(
+                            layout.strokes.iter().flatten().all(|p| p.x >= left - 1e-6 && p.x <= left + width + 1e-6),
+                            "{contents}, attach {attach}: {:?}",
+                            layout.lines
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tracked_zero_width_runs_keep_joined_marks_when_wrapping() {
+        let z = '\u{200B}';
+        let m = '\u{301}';
+        let cluster = format!("{z}{z}{m}");
+        let font = TextFont::Outline(crate::ttf::synthetic_face(&[('W', 800), (m, 0)]));
+        let width = 1.5 * crate::text_width(&font, "W", 1.0, 1.0);
+        let params = MTextParams { width, font, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) };
+        let mut failures = Vec::new();
+        for tracking in [2.0, 0.75] {
+            let contents = format!("\\T{tracking};W{{\\C1;{z}{z}}}{{\\C2;{m}}}W");
+            let whole = layout_mtext_with(&contents, &MTextParams { width: 0.0, ..params.clone() }).lines.concat();
+            for attach in [3, 1] {
+                let layout = layout_mtext_with(&contents, &MTextParams { attach, ..params.clone() });
+                assert_eq!(layout.lines.concat(), whole, "{contents}, attach {attach}");
+                assert!(layout.lines.iter().any(|line| line.contains(&cluster)), "{contents}, attach {attach}: {:?}", layout.lines);
+                let cut_before_cluster =
+                    layout.lines.len() > 1 && layout.lines.iter().take(layout.lines.len() - 1).all(|line| !line.ends_with([z, m]));
+                let left = if attach == 3 { -width } else { 0.0 };
+                let in_bounds = layout.strokes.iter().flatten().all(|p| p.x >= left - 1e-6 && p.x <= left + width + 1e-6);
+                if !cut_before_cluster || !in_bounds {
+                    failures.push((tracking, attach, layout.lines));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "joined clusters did not wrap within their columns: {failures:?}");
+    }
+
+    #[test]
+    fn tracked_joined_zero_width_runs_do_not_add_lines() {
+        let z = '\u{200B}';
+        let m = '\u{301}';
+        let font = TextFont::Outline(crate::ttf::synthetic_face(&[('W', 800), (m, 0)]));
+        let advance = crate::text_width(&font, "W", 1.0, 1.0);
+        let mut extra_lines = Vec::new();
+        for (tracking, wrap_width) in [(2.0, 3.0 * advance), (0.75, 1.75 * advance)] {
+            let cluster = format!("{{\\C1;{z}}}{{\\C2;{m}}}");
+            for (suffix, width) in [("WWW", wrap_width), ("", advance)] {
+                let params = MTextParams { width, attach: 3, font: font.clone(), break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) };
+                let plain = layout_mtext_with(&format!("\\T{tracking};W{suffix}"), &params);
+                let contents = format!("\\T{tracking};W{cluster}{suffix}");
+                let layout = layout_mtext_with(&contents, &params);
+                assert_eq!(
+                    layout.lines.concat(),
+                    layout_mtext_with(&contents, &MTextParams { width: 0.0, ..params.clone() }).lines.concat(),
+                    "{contents}"
+                );
+                if layout.lines.len() != plain.lines.len() {
+                    extra_lines.push((contents, layout.lines, plain.lines));
+                }
+            }
+        }
+        assert!(extra_lines.is_empty(), "joined zero-width runs added lines: {extra_lines:?}");
+    }
+
+    #[test]
+    fn compressed_word_with_zero_width_run_stays_whole_when_it_fits() {
+        for contents in ["\\T0.75;W{\\C1;\u{200B}}W", "\\pxqr;\\T0.75;W{\\C1;\u{200B}}W"] {
+            let params = MTextParams { width: 1.5, attach: 3, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) };
+            let layout = layout_mtext_with(contents, &params);
+            assert_eq!(layout.lines, lay(contents, 0.0).lines, "{contents}");
+        }
     }
 
     #[test]
