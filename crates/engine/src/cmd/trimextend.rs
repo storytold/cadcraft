@@ -73,7 +73,7 @@ fn fence(s: &mut Session, pts: &[Vec2], extending: bool, edges: Edges, quick: bo
 /// fence order, and the tolerance they were found to.
 fn fence_work(s: &Session, pts: &[Vec2]) -> Result<(Vec<(Handle, Vec<Vec2>)>, f64)> {
     let space = s.space();
-    let d = s.doc()?;
+    let d = &*s.pick_doc()?;
     let fb = Bounds2::from_points(pts.iter().copied());
     let tol = crate::select::window_tol(&fb);
     let mut work: Vec<(Handle, Vec<Vec2>)> = Vec::new();
@@ -115,7 +115,7 @@ fn crossing(s: &mut Session, a: Vec2, b: Vec2, extending: bool, edges: Edges, qu
 /// point, and the tolerance they were found to.
 fn crossing_work(s: &Session, a: Vec2, b: Vec2) -> Result<(Vec<(Handle, Vec<Vec2>)>, f64)> {
     let space = s.space();
-    let d = s.doc()?;
+    let d = &*s.pick_doc()?;
     let bx = Bounds2::new(a, b);
     let tol = crate::select::window_tol(&bx);
     let sides = [

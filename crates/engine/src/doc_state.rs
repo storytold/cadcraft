@@ -71,6 +71,28 @@ pub struct DocState {
     /// match the layers, the Layers palette names this one. Kept with the open drawing only, never
     /// saved.
     pub restored_layer_state: Option<String>,
+    /// What [`Self::pick_doc`] last made for the active viewport.
+    viewport_doc: ViewportDoc,
+}
+
+/// The drawing as one viewport shows it ([`DocState::pick_doc`]), kept while the drawing and the
+/// viewport's scale are the same. The weak reference makes an edit move the drawing elsewhere
+/// (`Arc::make_mut`), so an edited drawing is never taken for the one this was made from.
+#[derive(Debug, Default)]
+struct ViewportDoc(std::sync::Mutex<Option<ShownAt>>);
+
+#[derive(Debug)]
+struct ShownAt {
+    of: std::sync::Weak<Drawing>,
+    scale: u64,
+    /// `None`: nothing in model space depends on the scale.
+    shown: Option<Arc<Drawing>>,
+}
+
+impl Clone for ViewportDoc {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -108,6 +130,7 @@ impl DocState {
             chosen_links: Default::default(),
             open_fit_refused: false,
             restored_layer_state: None,
+            viewport_doc: ViewportDoc::default(),
         }
     }
     /// The drawing has changes not saved to its file, or the Block Editor has changes not yet
@@ -195,6 +218,31 @@ impl DocState {
     /// outside one (the current annotation scale applies).
     pub fn anno_view(&self) -> Option<f64> {
         self.active_viewport().map(|(_, v)| v.view_height / v.height).filter(|f| f.is_finite() && *f > 0.0)
+    }
+    /// The drawing to pick and select in ([`crate::select`]): the drawing itself, or, inside an
+    /// MSPACE viewport at another scale than the current annotation scale, a copy whose current
+    /// annotation scale is the viewport's, so annotative objects are hit where the viewport draws
+    /// them. For hit testing only: the copy's scale list holds that one scale.
+    pub fn pick_doc(&self) -> Arc<Drawing> {
+        let Some(scale) = self.anno_view().filter(|f| !cadcraft_doc::same_factor(*f, self.doc.current_anno_scale().factor())) else {
+            return self.doc.clone();
+        };
+        let mut kept = self.viewport_doc.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let same = |k: &&ShownAt| k.scale == scale.to_bits() && std::ptr::eq(k.of.as_ptr(), Arc::as_ptr(&self.doc));
+        let shown = if let Some(k) = kept.as_ref().filter(same) {
+            k.shown.clone()
+        } else {
+            let shown = self.doc.model.iter().any(|e| cadcraft_doc::is_annotative(e)).then(|| {
+                let mut d = (*self.doc).clone();
+                let view = cadcraft_doc::AnnoScale::new("Viewport", 1.0, scale);
+                d.header.set_str("CANNOSCALE", &view.name);
+                d.scales = vec![view];
+                Arc::new(d)
+            });
+            *kept = Some(ShownAt { of: Arc::downgrade(&self.doc), scale: scale.to_bits(), shown: shown.clone() });
+            shown
+        };
+        shown.unwrap_or_else(|| self.doc.clone())
     }
     /// The layers frozen in the active MSPACE viewport (VPLAYER, "VP Freeze"): that viewport does
     /// not draw their objects, so picks, selections and grips made through it leave them out.

@@ -136,7 +136,9 @@ impl Interactive for LeaderM {
             Ask::Copy => {
                 let picked = match &i {
                     Input::Pick(hs) => hs.first().copied(),
-                    Input::Point(p) => crate::select::pick(s.doc()?, &s.state()?.edit_space(), *p, s.settings.pickbox.max(1.0) * s.pixel_size()),
+                    Input::Point(p) => {
+                        crate::select::pick(&*s.pick_doc()?, &s.state()?.edit_space(), *p, s.settings.pickbox.max(1.0) * s.pixel_size())
+                    }
                     _ => None,
                 };
                 let text = picked.and_then(|h| s.doc().ok()?.entity(h).cloned()).and_then(|e| match &e.kind {
