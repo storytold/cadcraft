@@ -30,7 +30,7 @@ mod text;
 
 use document::{
     HandlePolicy, append, apply_sortents, check_sections, count_skipped, drop_followed_attrib_layers, dropped_paper_views, out_of_memory,
-    parse_entities, place_blocks, place_entities, read_blocks, read_objects, setup_layouts,
+    parse_entities, place_blocks, place_entities, read_blocks, read_objects, remap_blank_inserts, setup_layouts,
 };
 #[cfg(test)]
 use entities::acad_table;
@@ -57,6 +57,10 @@ struct Rx {
     styles: HashMap<String, String>,
     /// BLOCK_RECORD handle (upper case) → block name.
     brs: HashMap<String, String>,
+    /// Upper-case names BLOCK markers carry explicitly: generated blank-block
+    /// names must avoid them (in the record index, block resolution and layout
+    /// setup alike) or an explicit block is replaced by a blank one's geometry.
+    explicit_block_names: HashSet<String>,
     /// LTYPE record handle (upper case) → linetype name (DIMLTYPE, DIMLTEX1, DIMLTEX2).
     ltypes: HashMap<String, String>,
     /// Upper-case block name → its BLOCK_RECORD's properties: units (70), explodable (280),
@@ -100,11 +104,13 @@ struct Rx {
     ucss: HashMap<String, String>,
     /// Upper-case UCS name → UCS name, for a viewport that names its UCS in CADCraft's xdata.
     ucs_names: HashMap<String, String>,
-    /// Owner handle, paper flag and enclosing block (upper case) of each generated sheet viewport
-    /// (PAPERVIEW) the reader dropped.
-    paper_views_dropped: Vec<(Option<String>, bool, Option<String>)>,
+    /// Enclosing BLOCK's owner handle, the viewport's owner handle, paper flag and enclosing
+    /// block (upper case) of each generated sheet viewport (PAPERVIEW) the reader dropped.
+    paper_views_dropped: Vec<(Option<String>, Option<String>, bool, Option<String>)>,
     /// Upper-case name of the BLOCK whose entities are being read, if any.
     block: Option<String>,
+    /// Owner handle (upper case) of that BLOCK, if any.
+    block_owner: Option<String>,
     /// The points HATCH boundary curves may still be sampled into.
     curves: hatch::CurvePoints,
     /// LTYPE records read with only their first `MAX_LINETYPE_ELEMENTS` dash elements.
@@ -248,7 +254,7 @@ pub(super) fn read_with_origin(bytes: &[u8], from_dwg: bool, control: &ReadContr
 
 /// A block definition read from BLOCKS: name, base point, description, entities (owner, paper
 /// flag, entity) and block flags.
-type BlockDef = (String, Vec3, String, Vec<(Option<String>, bool, Entity)>, i64);
+type BlockDef = (String, Vec3, String, Vec<(Option<String>, bool, Entity)>, i64, String);
 
 /// A layout read from OBJECTS: name, tab order, paper block handle and page setup.
 /// A LAYOUT object: name, tab order, block record, page setup, its limits (groups 10/11) and
@@ -312,6 +318,15 @@ fn read_budgeted(
         ..Rx::default()
     };
     control.report(ReadStage::ReadingRecords, 0, rx.records_total as u64);
+    rx.explicit_block_names = secs
+        .iter()
+        .filter(|s| s.name == "BLOCKS")
+        .flat_map(|s| record_slices(s.tags))
+        .filter(|(k, _)| k == "BLOCK")
+        .filter_map(|(_, tags)| tags.iter().find(|t| t.code == 2).and_then(Tag::str_ref))
+        .filter(|n| !n.is_empty())
+        .map(|n| n.to_ascii_uppercase())
+        .collect();
     let mut blocks: Vec<BlockDef> = Vec::new();
     let mut layout_objs: Vec<LayoutDef> = Vec::new();
     let mut entities = Vec::new();
@@ -417,6 +432,9 @@ fn read_budgeted(
     rx.check()?;
     control.stage(ReadStage::Finishing);
     let (paper_block_for, first_layout) = setup_layouts(&mut d, &mut layout_objs, &rx);
+    // Resolve blank INSERT targets before attribute normalization, which
+    // looks definitions up by the INSERT's block name.
+    remap_blank_inserts(&mut blocks, &mut entities, &paper_block_for, &rx.brs, &rx.explicit_block_names);
     drop_followed_attrib_layers(&mut blocks, &mut entities);
     place_blocks(&mut d, blocks, &mut rx, &paper_block_for, &first_layout)?;
     rx.check()?;
@@ -471,6 +489,10 @@ fn read_budgeted(
         d.read_notes.push(format!(
             "DXF: {n} {which} more boundary curve points than CADCraft reads from one file; past that, elliptic and spline edges were read coarsely."
         ));
+    }
+    // Defpoints never plots, in the layer table or in a saved layer state (a restore copies it).
+    for l in d.layers.iter_mut().chain(d.layer_states.iter_mut().flat_map(|s| s.layers.iter_mut())) {
+        l.plot &= !Layer::never_plots(&l.name);
     }
     d.skipped_records = skipped;
     // Every record is placed now, and an object holding a reserved handle keeps it from new
@@ -549,8 +571,43 @@ fn remember_text_fits(d: &mut Drawing) {
 pub fn entity_from_groups(kind: &str, tags: &[Tag]) -> Option<(Common, EntityKind)> {
     // AutoLISP's strings are plain: escape them as the file has them (see `entity_groups`).
     let mut tags = tags.to_vec();
+    place_list_common_groups(&mut tags);
     mtext_dxf::map_text_groups(kind, &mut tags, mtext_dxf::encode_line);
     entity(&kind.to_ascii_uppercase(), &tags)
+}
+
+/// LISP can append or replace common properties in an entget list (#3964). Place the colour,
+/// linetype, lineweight and transparency groups back in AcDbEntity before using the file reader,
+/// replacing any earlier value of the same property. Keep their order, and leave codes reused by
+/// entity data (such as MTEXT's 48) where they are.
+fn place_list_common_groups(tags: &mut Vec<Tag>) {
+    let mut groups = common::outside_app(tags).take_while(|(_, t)| t.code != 101);
+    if !groups.any(|(_, t)| t.code == 100 && t.str_ref() == Some("AcDbEntity")) {
+        return;
+    }
+    let Some((subclass, _)) = groups.find(|(_, t)| t.code == 100 && t.str_ref() != Some("AcDbEntity")) else { return };
+    let late: Vec<_> = groups.filter(|(_, t)| matches!(t.code, 6 | 62 | 370 | 420 | 440)).map(|(i, _)| i).collect();
+    if late.is_empty() {
+        return;
+    }
+    let late_codes: Vec<i32> = late.iter().map(|&i| tags[i].code).collect();
+    // Colour has an indexed (62) and a true (420) form; either replaces the other.
+    let replaces = |old: i32, new: i32| old == new || (matches!(old, 62 | 420) && matches!(new, 62 | 420));
+    let replaced: Vec<usize> =
+        common::outside_app(tags).filter(|(i, t)| *i < subclass && late_codes.iter().any(|&new| replaces(t.code, new))).map(|(i, _)| i).collect();
+    let mut late = late.into_iter().peekable();
+    let mut index = subclass;
+    let common: Vec<_> = tags
+        .extract_if(subclass.., |_| {
+            let take = late.next_if_eq(&index).is_some();
+            index += 1;
+            take
+        })
+        .collect();
+    tags.splice(subclass..subclass, common);
+    for i in replaced.into_iter().rev() {
+        tags.remove(i);
+    }
 }
 
 #[cfg(test)]

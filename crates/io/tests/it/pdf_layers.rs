@@ -293,6 +293,44 @@ fn portrait_media_turns_landscape_sheets_for_printers() {
     assert!(cms(&portrait).is_empty());
 }
 
+#[test]
+fn opposite_dxf_plot_rotations_turn_the_pdf_marks() {
+    let mut d = Drawing::new_metric();
+    let space = Space::Paper("Layout1".into());
+    add_line(&mut d, &space, "0", (20.0, 20.0), (120.0, 20.0));
+    add_line(&mut d, &space, "0", (120.0, 20.0), (120.0, 60.0));
+
+    let mut render = |rotation| {
+        let page = &mut d.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+        page.paper = "A4".into();
+        page.width_mm = 210.0;
+        page.height_mm = 297.0;
+        page.landscape = matches!(rotation, 1 | 3);
+        page.file_paper = Some((210.0, 297.0, rotation));
+        let dxf = cadcraft_io::write(&d, "rotation.dxf").unwrap();
+        let reopened = cadcraft_io::read(&dxf, "rotation.dxf").unwrap();
+        assert_eq!(reopened.layout("Layout1").unwrap().page.file_paper, Some((210.0, 297.0, rotation)));
+        read(&plot(&reopened, &space, &raw(json!({}))).unwrap()).pages.into_iter().next().unwrap()
+    };
+    let points = |page: &pdf_read::Page| -> Vec<Vec<f64>> {
+        pdf_read::drawn(&page.content).into_iter().filter(|o| matches!(o.op.as_str(), "m" | "l")).map(|o| o.nums).collect()
+    };
+    for (a, b) in [(0, 2), (1, 3)] {
+        let (normal, opposite) = (render(a), render(b));
+        assert_eq!(normal.media, opposite.media, "group 73 values {a} and {b} must keep the same page size");
+        let (first, second) = (points(&normal), points(&opposite));
+        assert!(!first.is_empty(), "the asymmetric mark must be plotted");
+        assert_ne!(first, second, "opposite group 73 rotations {a} and {b} must not plot identical marks");
+        assert_eq!(first.len(), second.len());
+        for (p, q) in first.iter().zip(&second) {
+            assert!(
+                (p[0] + q[0] - normal.media[2]).abs() < 0.02 && (p[1] + q[1] - normal.media[3]).abs() < 0.02,
+                "group 73 values {a} and {b}: {p:?} and {q:?} must differ by a half-turn about the page centre"
+            );
+        }
+    }
+}
+
 /// The page-space centre and bounds of each image drawn (`Do`): the image's unit square mapped
 /// through the transformation matrix it is drawn under.
 fn image_boxes(content: &str) -> Vec<((f64, f64), [f64; 4])> {

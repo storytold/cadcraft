@@ -222,14 +222,18 @@ pub struct Session {
     pub last_used: LastUsed,
     /// Where `clipboard` came from and the layers, styles and blocks its objects need.
     pub clipboard_source: Option<cmd::clipboard::ClipSource>,
-    /// The window last picked with PLOTWINDOW (the Plot dialog's "Window <").
-    pub plot_window: Option<cadcraft_geom::Bounds2>,
+    /// The window last picked with PLOTWINDOW (the Plot dialog's "Window <"): its lower-left and
+    /// upper-right corners as the view showed them, in drawing coordinates, and that view's twist
+    /// in radians (in a turned view the corners are not the world box's, #3401).
+    pub plot_window: Option<([cadcraft_geom::Vec2; 2], f64)>,
     /// AutoLISP: each drawing's symbols and the routine running ([`lisp`]).
     lisp: lisp::LispState,
     /// How the last LISP run ended (its value or error message).
     lisp_last: Option<std::result::Result<lisp::value::Value, String>>,
     /// What the last HATCHPICK kept (the Hatch and Gradient dialog's picks).
     pub hatch_picks: Option<cmd::hatch::HatchPicks>,
+    /// Exact SCALE XY source geometry, consumed by the post-command pass.
+    pub(crate) hatch_scale_xy: Option<assoc::HatchScaleXY>,
     /// What the last WBLOCKPICK kept (the Write Block dialog's picks).
     pub wblock_picks: Option<cmd::blocks::WblockPicks>,
     /// The window's menu bar and tool bar as the UI shows them (it reports them every frame).
@@ -310,6 +314,7 @@ impl Session {
             lisp: lisp::LispState::default(),
             lisp_last: None,
             hatch_picks: None,
+            hatch_scale_xy: None,
             wblock_picks: None,
             bars_shown: Default::default(),
             bars_request: Default::default(),
