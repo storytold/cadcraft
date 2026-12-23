@@ -160,10 +160,18 @@ In the file name, characters other than letters, digits, spaces and `-_()+,` bec
     an active offset is rejected rather than ignored. A layout's saved plot window or extents sit by its
     page setup's centring and plot offset, or by the call's `center` and `offset` (an `offset` without
     `center` places the plot there); its whole-sheet and SVG plots take neither.
+  - For Model plots, `plotArea: "window"` with `window: [[x1, y1], [x2, y2]]` plots that rectangle.
+    `twist` (degrees) is the twist of the view the window was picked in: the window is square to
+    that view, where it must have a width and a height, and the plot is turned with it alone,
+    whatever view is current. Without `twist` the corners are taken as given and turned with the
+    current view. A `window` sent with its `twist` needs no `plotArea`.
   - `exportpdf` takes the same options and always writes PDF.
+- `plotwindow {p1, p2}` takes two corners (drawing coordinates) picked in the current view and
+  returns `{window, twist}`. Pass both to `plot`: in a turned view the corners alone are another
+  rectangle.
 
 Model-space PDF plots apply the device paper's margins as the printable area (#633; `io/src/pdf.rs`),
-as PNG plots do. SVG plots show a layout's whole sheet, or the model-space extents.
+as PNG plots do. SVG plots show a layout's whole sheet, or the model-space extents or window.
 
 ## At the command line: -PLOT and -PAGESETUP
 

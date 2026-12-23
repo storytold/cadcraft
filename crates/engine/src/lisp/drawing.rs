@@ -12,6 +12,7 @@
 //! registers an application name.
 
 use std::collections::HashMap;
+use std::f64::consts::{PI, TAU};
 
 use std::sync::{Arc, Mutex};
 
@@ -280,7 +281,7 @@ fn point_group(code: i32) -> bool {
 /// Groups 50–58 are angles: degrees in a DXF file, radians in entity lists (DXF Reference,
 /// group code value types). `f` converts each one; an MTEXT's 50 after its column type (75) is
 /// a column height.
-fn convert_angles(kind: &str, tags: &mut [Tag], f: fn(f64) -> f64) {
+pub(super) fn convert_angles(kind: &str, tags: &mut [Tag], f: fn(f64) -> f64) {
     let mtext = kind.eq_ignore_ascii_case("MTEXT");
     for t in tags {
         if mtext && t.code == 75 {
@@ -1055,7 +1056,8 @@ fn style_annotative(groups: &[RawTag]) -> bool {
 /// - a name that is empty, invalid or already in use (any case);
 /// - a missing group 70, and a shape-file record (70 bit 1), which STYLE can't make;
 /// - a number that isn't one, or isn't usable: a height below 0, a width factor that isn't in
-///   (0, 100], an oblique angle beyond ±85°, a value that isn't finite;
+///   (0, 100], an oblique angle that, wrapped to the range -180° to 180° (345° is -15°, and any
+///   number of turns is taken), is beyond ±85°, a value that isn't finite;
 /// - text that isn't text (a number in group 2, 3 or 4);
 /// - a `-3` group that is malformed, or names an application other than `ACAD` and
 ///   `AcadAnnotative` (there is nowhere to keep its data);
@@ -1093,19 +1095,32 @@ fn make_style(ctx: &mut Ctx<'_>, list: &Value, tags: &[Tag]) -> Value {
         Some(craft_dxf::Value::Real(r)) if r.is_finite() => Some(*r as i64),
         Some(_) => None,
     };
-    let (Some(flags), Some(gen_flags), Some(height), Some(width_factor), Some(oblique)) =
-        (integer(70), integer(71), real(40, 0.0), real(41, 1.0), real(50, 0.0))
+    let last_height = real(42, cadcraft_doc::TextStyle::default().last_height);
+    let (Some(flags), Some(gen_flags), Some(height), Some(last_height), Some(width_factor), Some(oblique)) =
+        (integer(70), integer(71), real(40, 0.0), last_height, real(41, 1.0), real(50, 0.0))
     else {
         return Value::Nil;
     };
+    // A file may hold a slant to the left as 345° instead of -15°, and `entget` lists it so. The
+    // list's angle is wrapped to -180°..180° before the limit is checked, and the style keeps the
+    // wrapped angle; the list returned is the one given.
+    let limit = 85f64.to_radians();
+    let oblique = if oblique.abs() > PI {
+        let wrapped = (oblique + PI).rem_euclid(TAU) - PI;
+        // The turns taken off round the result: an angle within that rounding of ±85° is the limit.
+        if (wrapped.abs() - limit).abs() < 1e-9 { limit.copysign(wrapped) } else { wrapped }
+    } else {
+        oblique
+    };
     // A shape-file record (70 bit 1) can't be made this way; STYLE's oblique limit is ±85°.
-    if flags & 1 != 0 || oblique.abs() > 85f64.to_radians() {
+    if flags & 1 != 0 || oblique.abs() > limit {
         return Value::Nil;
     }
     let style = cadcraft_doc::TextStyle {
         font: font.unwrap_or_else(|| cadcraft_doc::TextStyle::default().font),
         big_font,
         height,
+        last_height,
         width_factor,
         oblique,
         backwards: gen_flags & 2 != 0,
@@ -1116,6 +1131,7 @@ fn make_style(ctx: &mut Ctx<'_>, list: &Value, tags: &[Tag]) -> Value {
     };
     if !(style.height.is_finite()
         && style.height >= 0.0
+        && style.last_height.is_finite()
         && style.width_factor.is_finite()
         && style.width_factor > 0.0
         && style.width_factor <= 100.0
@@ -1642,7 +1658,16 @@ fn matches_filter(d: &cadcraft_doc::Drawing, e: &Entity, f: &Filter) -> bool {
         }
         None => vec![Value::cons(Value::Int(0), Value::str(e.kind.dxf_name())), Value::cons(Value::Int(8), Value::str(&e.common.layer))],
     };
-    let groups = groups();
+    let mut groups = groups();
+    // The layout tab (410) as `entget` lists it, and the space: 67 is 0 in model space too, where
+    // the record has no such group.
+    let (paper, tab) = match space_of(d, e.handle) {
+        Some(Space::Paper(name)) => (1, name),
+        _ => (0, "Model".into()),
+    };
+    groups.retain(|g| g.car().as_number() != Some(67.0));
+    groups.push(Value::cons(Value::Int(67), Value::Int(paper)));
+    groups.push(Value::cons(Value::Int(410), Value::str(&tab)));
     eval_filter(&groups, f)
 }
 

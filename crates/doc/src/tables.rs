@@ -122,6 +122,9 @@ pub struct TextStyle {
     pub big_font: String,
     /// 0 = not fixed.
     pub height: f64,
+    /// The height last used with the style (group 42), which AutoCAD offers for the next text; kept for
+    /// saving, CADCraft does not use it.
+    pub last_height: f64,
     pub width_factor: f64,
     pub oblique: f64,
     pub backwards: bool,
@@ -137,6 +140,7 @@ impl Default for TextStyle {
             font: "CADCraft Stroke".into(),
             big_font: String::new(),
             height: 0.0,
+            last_height: 0.2,
             width_factor: 1.0,
             oblique: 0.0,
             backwards: false,
