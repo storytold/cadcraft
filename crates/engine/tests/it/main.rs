@@ -302,6 +302,7 @@ mod viewport_frozen_selection;
 mod viewport_ucs_copy;
 mod vplayer_prompts;
 mod vports;
+mod wblock_block_elevation;
 mod wblock_block_units;
 mod wblock_pick;
 mod window_rotated_text;
