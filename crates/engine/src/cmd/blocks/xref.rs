@@ -9,10 +9,10 @@
 mod bind;
 pub(crate) mod load;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, XrefStatus};
+use cadcraft_doc::{Block, Drawing, EntityKind, EntityStore, Space, XrefStatus};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
@@ -160,50 +160,18 @@ fn is_missing(b: &Block) -> bool {
     }
 }
 
-/// The blocks (upper-case names) the objects of `store` draw, directly or through other blocks,
-/// where the layers `frozen` are frozen besides the drawing's own frozen ones.
-fn blocks_shown(d: &Drawing, store: &EntityStore, frozen: &[String]) -> BTreeSet<String> {
-    let shown = |e: &Entity| d.in_extents(e) && !frozen.iter().any(|l| l.eq_ignore_ascii_case(&e.common.layer));
-    let roots = store.iter().filter(|e| shown(e)).filter_map(|e| super::referenced_block(e)).collect();
-    // Inside a block, layer 0 stands for the layer of the reference, which is shown.
-    let on_reference_layer = |e: &Entity| e.common.layer == "0" && e.common.visible && !d.is_hidden_object(e.handle);
-    super::insert_file::reachable_through(d, roots, |e| on_reference_layer(e) || shown(e))
-}
-
-/// The blocks drawn on `sheet` ("Model" or a layout), the model space its viewports show included
-/// ([`blocks_shown`]). An object on a layer frozen for that sheet or viewport doesn't count, inside
-/// a block or xref too; where a viewport looks doesn't matter, as the extents of a missing xref
-/// aren't known.
-fn sheet_blocks(d: &Drawing, sheet: &str) -> BTreeSet<String> {
-    if sheet == "Model" {
-        return blocks_shown(d, &d.model, &[]);
-    }
-    let Some(l) = d.layout(sheet) else { return BTreeSet::new() };
-    let mut out = BTreeSet::new();
-    let mut frozen: &[String] = &[];
-    for e in l.entities.iter() {
-        let EntityKind::Viewport(v) = &e.kind else { continue };
-        if v.is_sheet() {
-            frozen = &v.frozen_layers;
-        } else if v.on && d.in_extents(e) {
-            out.extend(blocks_shown(d, &d.model, &v.frozen_layers));
-        }
-    }
-    out.extend(blocks_shown(d, &l.entities, frozen));
-    out
-}
-
-/// The missing xrefs ([`is_missing`]) that `sheets` ("Model" or layout names) refer to, directly
-/// or through other blocks and xrefs, each with the sheets it is missing from. A circular reference
-/// is not missing. Once its parent is bound, a nested xref is an ordinary block and is not listed.
+/// The missing xrefs ([`is_missing`]) that `sheets` ("Model" or layout names) draw, directly or
+/// through other blocks and xrefs ([`cadcraft_render::plotted_blocks`]), each with the sheets it is
+/// missing from. A circular reference is not missing. Once its parent is bound, a nested xref is an
+/// ordinary block and is not listed.
 pub(crate) fn missing_on(d: &Drawing, sheets: &[String]) -> Vec<Value> {
     if !d.blocks.values().any(|b| is_missing(b)) {
         return Vec::new();
     }
-    let mut found: BTreeMap<&str, (&Arc<Block>, Vec<&str>)> = BTreeMap::new();
+    let mut found: BTreeMap<&str, (&Block, Vec<&str>)> = BTreeMap::new();
     for sheet in sheets {
-        for name in sheet_blocks(d, sheet) {
-            let Some(b) = d.block(&name).filter(|b| is_missing(b)) else { continue };
+        let space = if sheet == "Model" { Space::Model } else { Space::Paper(sheet.clone()) };
+        for b in cadcraft_render::plotted_blocks(d, &space).into_iter().filter(|b| is_missing(b)) {
             let on = &mut found.entry(&b.name).or_insert_with(|| (b, Vec::new())).1;
             if !on.contains(&sheet.as_str()) {
                 on.push(sheet);

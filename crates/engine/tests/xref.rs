@@ -10,7 +10,8 @@ use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use cadcraft_engine::doc::color::Color;
 use cadcraft_engine::doc::geom::{Bounds2, Vec3};
 use cadcraft_engine::doc::{
-    Block, Circle, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line, Linetype, MAX_BLOCK_DEPTH, Space, Viewport, XrefStatus,
+    Block, Circle, Common, Drawing, Entity, EntityKind, Handle, Insert, Layer, Leader, Line, Linetype, MAX_BLOCK_DEPTH, MLeader, Space, Viewport,
+    XrefStatus,
 };
 use serde_json::json;
 
@@ -880,4 +881,105 @@ fn strict_publish_writes_nothing_when_an_xref_is_missing() {
     let r = s.execute("publish", &json!({ "path": dir.path_str("set.pdf"), "layouts": ["Model"], "strict": true })).unwrap();
     assert_eq!(r["missingXrefs"], json!([]));
     assert!(dir.join("set-Model.pdf").is_file());
+}
+
+/// The names PUBLISH lists as missing from `sheet` of a new drawing that `draw` fills, where the
+/// xref `gone` has no file.
+fn missing_from(sheet: &str, draw: impl FnOnce(&mut Drawing)) -> Vec<String> {
+    hooks();
+    let mut s = Session::new();
+    let d = s.doc_mut().unwrap();
+    let mut gone = Block::new("gone");
+    gone.xref_path = Some("gone.dxf".into());
+    gone.xref_status = XrefStatus::NotFound;
+    d.blocks.insert("gone".into(), Arc::new(gone));
+    draw(d);
+    let r = s.execute("publish", &json!({ "layouts": [sheet] })).unwrap();
+    r["missingXrefs"].as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap().to_string()).collect()
+}
+
+/// Define block `name` with the single object `kind`.
+fn define(d: &mut Drawing, name: &str, kind: EntityKind) {
+    let mut b = Block::new(name);
+    b.entities.push(Entity::new(d.new_handle(), kind));
+    d.blocks.insert(name.into(), Arc::new(b));
+}
+
+/// A leader draws a built-in arrowhead whatever block its style override names, so an xref named
+/// only there is not on the sheet (#4486).
+#[test]
+fn publish_leaves_out_a_missing_xref_only_an_arrowhead_override_names() {
+    let missing = missing_from("Model", |d| {
+        let leader = Leader {
+            vertices: vec![Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0)],
+            arrow: true,
+            spline: false,
+            style: "Standard".into(),
+            overrides: json!({ "leaderArrowBlock": "gone" }).as_object().cloned().unwrap(),
+        };
+        define(d, "Note", EntityKind::Leader(leader));
+        d.add(&Space::Model, Common::default(), insert("Note", 0.0)).unwrap();
+    });
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
+/// A viewport too degenerate to draw model space shows no xref of it (#4486).
+#[test]
+fn publish_leaves_out_what_only_an_unusable_viewport_would_show() {
+    for (width, view_height, expected) in [(100.0, 100.0, 1), (0.0, 100.0, 0), (100.0, 0.0, 0)] {
+        let missing = missing_from("Layout1", |d| {
+            d.add(&Space::Model, Common::default(), insert("gone", 0.0)).unwrap();
+            let view = Viewport { width, height: 100.0, view_height, id: 2, ..Viewport::default() };
+            d.add(&Space::Paper("Layout1".into()), Common::default(), EntityKind::Viewport(view)).unwrap();
+        });
+        assert_eq!(missing.len(), expected, "width {width}, view height {view_height}");
+    }
+}
+
+/// An xref nested deeper than blocks are drawn is not on the sheet, unless a shorter path leads to
+/// it as well (#4486).
+#[test]
+fn publish_leaves_out_a_missing_xref_past_the_nesting_limit() {
+    // `gone` inside `levels` nested blocks; `shortcut` inserts the innermost one directly too.
+    let nested = |levels: usize, shortcut: bool| {
+        missing_from("Model", |d| {
+            define(d, "N0", insert("gone", 0.0));
+            for i in 1..levels {
+                define(d, &format!("N{i}"), insert(&format!("N{}", i - 1), 0.0));
+            }
+            d.add(&Space::Model, Common::default(), insert(&format!("N{}", levels - 1), 0.0)).unwrap();
+            if shortcut {
+                d.add(&Space::Model, Common::default(), insert("N0", 0.0)).unwrap();
+            }
+        })
+    };
+    assert_eq!(nested(MAX_BLOCK_DEPTH - 1, false), ["gone"]);
+    assert!(nested(MAX_BLOCK_DEPTH, false).is_empty());
+    assert_eq!(nested(MAX_BLOCK_DEPTH, true), ["gone"]);
+}
+
+/// On a layer that is not plotted, a multileader is left out whole, block content included. A block
+/// reference there still plots what its block has on other layers, so its xref is missing (#4486).
+#[test]
+fn publish_follows_the_plot_flag_of_layers_as_the_plot_does() {
+    let content = Insert { block: "gone".into(), scale: Vec3::new(1.0, 1.0, 1.0), ..Insert::default() };
+    let note = MLeader {
+        leaders: Vec::new(),
+        landing: Vec3::ZERO,
+        dogleg: 0.0,
+        text: None,
+        style: "Standard".into(),
+        arrow_size: 1.0,
+        spline: false,
+        block: Some(content.clone()),
+    };
+    let on_notes = |plot: bool, kind: EntityKind| {
+        missing_from("Model", |d| {
+            d.layers.push(Layer { name: "Notes".into(), plot, ..Layer::default() });
+            d.add(&Space::Model, Common { layer: "Notes".into(), ..Common::default() }, kind).unwrap();
+        })
+    };
+    assert_eq!(on_notes(true, EntityKind::MLeader(note.clone())), ["gone"]);
+    assert!(on_notes(false, EntityKind::MLeader(note)).is_empty());
+    assert_eq!(on_notes(false, EntityKind::Insert(content)), ["gone"]);
 }
