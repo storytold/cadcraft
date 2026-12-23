@@ -106,6 +106,9 @@ struct Ctx<'a> {
     /// Extra linetype scale for model space seen through a viewport: 1 / viewport scale when
     /// `PSLTSCALE` is on (dashes keep their paper-space length at any viewport scale), else 1.
     lt_factor: f64,
+    /// Viewport compensation for decorated linetype content; drawing/model linetype scaling
+    /// changes the pattern repeat, not the text height or offsets.
+    lt_text_factor: f64,
     /// The window block contents are culled to (model space seen through a layout viewport): an
     /// object of a block that cannot reach it is not built (#1719). `None`: nothing is culled.
     cull: Option<&'a Cull<'a>>,

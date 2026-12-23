@@ -39,8 +39,7 @@ fn fenceline_draws_a_circle_in_every_gap() {
     for (i, m) in marks.iter().enumerate() {
         let gap = i as f64 * 0.95 + 0.25 - 0.125;
         assert!(m.min.x > gap && m.max.x < gap + 0.2, "mark {i} at {m:?} outside its gap");
-        // Centred on the line.
-        assert!((m.min.y + m.max.y).abs() < 0.01 && m.max.y > 0.02, "{m:?}");
+        assert!(m.height() > 0.0 && m.min.y < 0.0 && m.max.y < 0.0, "{m:?}");
     }
     // No text at all when text is off (coarse previews).
     assert!(off_line(&d, &Options { text: false, ..Options::default() }, a, b).is_empty());
@@ -78,11 +77,12 @@ fn text_follows_the_line_or_keeps_an_absolute_rotation() {
         // (0.05, 0.375). In the Hershey table the first glyph 'G' inks one grid unit right
         // of its origin (1/60 at this text height), which moves the relative text's first
         // ink up the line and the absolute text's first ink right by that much.
-        let expect_y = if absolute { 0.375 } else { 0.375 + 1.0 / 60.0 };
+        let bearing = 0.02 / 6.0;
+        let expect_y = if absolute { 0.375 } else { 0.375 + bearing };
         assert!((all.min.y - expect_y).abs() < 0.01, "absolute {absolute}: {all:?}");
         if absolute {
             assert!(all.width() > all.height(), "{all:?}");
-            assert!((all.min.x - (0.05 + 1.0 / 60.0)).abs() < 0.01, "{all:?}");
+            assert!((all.min.x - (0.05 + bearing)).abs() < 0.01, "{all:?}");
         } else {
             assert!(all.height() > all.width(), "{all:?}");
             assert!((all.max.x - 0.05).abs() < 0.01, "{all:?}");
@@ -91,7 +91,7 @@ fn text_follows_the_line_or_keeps_an_absolute_rotation() {
 }
 
 #[test]
-fn text_height_follows_the_linetype_scale() {
+fn text_height_does_not_follow_the_linetype_scale() {
     let (a, b) = (Vec2::ZERO, Vec2::new(10.0, 0.0));
     let height = |ltscale: f64| {
         let mut d = drawing(gas(false), a, b);
@@ -100,6 +100,6 @@ fn text_height_follows_the_linetype_scale() {
         marks.iter().map(|m| m.max.y).fold(f64::MIN, f64::max) - marks.iter().map(|m| m.min.y).fold(f64::MAX, f64::min)
     };
     let (h1, h2) = (height(1.0), height(2.0));
-    assert!(h1 > 0.05 && h1 < 0.2, "{h1}");
-    assert!((h2 / h1 - 2.0).abs() < 1e-6, "{h1} {h2}");
+    assert!(h1 > 0.01 && h1 < 0.1, "{h1}");
+    assert!((h2 - h1).abs() < 1e-6, "{h1} {h2}");
 }

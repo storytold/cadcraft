@@ -107,12 +107,18 @@ pub(crate) fn top_ctx<'a>(d: &'a Drawing, xf: Mat3, top: Handle, frozen: &'a [St
         selecting: false,
         vp_colors,
         lt_factor: 1.0,
+        lt_text_factor: 1.0,
         cull: None,
         block_pstyle: None,
         block_transparency: 0,
         block: None,
         dim_block: false,
     }
+}
+
+fn model_ctx<'a>(d: &'a Drawing, xf: Mat3, top: Handle, frozen: &'a [String], vp_colors: &'a [(String, Color)]) -> Ctx<'a> {
+    let lt_factor = if d.header.i64("MSLTSCALE", 0) != 0 { d.current_anno_scale().factor() } else { 1.0 };
+    Ctx { lt_factor, ..top_ctx(d, xf, top, frozen, vp_colors) }
 }
 
 fn build_space(d: &Drawing, space: &Space, opts: &Options, plotting: bool) -> DisplayList {
@@ -193,7 +199,8 @@ pub(crate) fn build_space_within(
                 }
                 continue;
             }
-            entity(&mut b, &top_ctx(d, Mat3::IDENTITY, e.handle, &paper_frozen, &[]), e);
+            let ctx = if paper { top_ctx(d, Mat3::IDENTITY, e.handle, &paper_frozen, &[]) } else { model_ctx(d, Mat3::IDENTITY, e.handle, &[], &[]) };
+            entity(&mut b, &ctx, e);
         }
     }
     // A layout is drawn in paper units, so its pens become geometry now.
@@ -306,7 +313,7 @@ fn build_parallel(b: &mut Builder, d: &Drawing, store: &cadcraft_doc::EntityStor
                 ole_keys: Default::default(),
             };
             for e in chunk {
-                entity(&mut part, &top_ctx(d, Mat3::IDENTITY, e.handle, &[], &[]), e);
+                entity(&mut part, &model_ctx(d, Mat3::IDENTITY, e.handle, &[], &[]), e);
             }
             part.list
         })
@@ -345,7 +352,7 @@ pub(crate) fn with_point_view(d: &Drawing, space: &Space, opts: &Options) -> Opt
 
 /// Build the display list for a set of loose entities (previews, rubber bands).
 pub fn build_entities<'a, I: IntoIterator<Item = &'a Entity>>(d: &Drawing, ents: I, opts: &Options) -> DisplayList {
-    build_entities_in_viewport(d, ents, opts, &[])
+    build_entities_with(d, ents, opts, &[], false, true)
 }
 
 /// [`build_entities`] as a selection through a layout viewport that freezes the layers in
@@ -356,7 +363,7 @@ pub fn build_entities<'a, I: IntoIterator<Item = &'a Entity>>(d: &Drawing, ents:
 /// viewport tests objects against this, so a part the viewport does not draw is not hit, and the
 /// highlight of an object seen through the viewport is built from it.
 pub fn build_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity>>(d: &Drawing, ents: I, opts: &Options, frozen: &[String]) -> DisplayList {
-    build_entities_with(d, ents, opts, frozen, false)
+    build_entities_with(d, ents, opts, frozen, false, false)
 }
 
 /// [`build_entities_in_viewport`] for a selection that asks which objects draw straight pieces
@@ -372,7 +379,7 @@ pub fn build_straight_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity
     frozen: &[String],
 ) -> DisplayList {
     let opts = Options { text: false, linetypes: false, ..opts.clone() };
-    build_entities_with(d, ents, &opts, frozen, true)
+    build_entities_with(d, ents, &opts, frozen, true, false)
 }
 
 fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
@@ -381,6 +388,7 @@ fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
     opts: &Options,
     frozen: &[String],
     straight: bool,
+    model: bool,
 ) -> DisplayList {
     let ents: Vec<&Entity> = ents.into_iter().collect();
     // Only previews holding points need the model extents for relative point sizes.
@@ -416,7 +424,8 @@ fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
         ole_keys: Default::default(),
     };
     for e in ents {
-        entity(&mut b, &Ctx { selecting: true, ..top_ctx(d, Mat3::IDENTITY, e.handle, frozen, &[]) }, e);
+        let ctx = if model { model_ctx(d, Mat3::IDENTITY, e.handle, frozen, &[]) } else { top_ctx(d, Mat3::IDENTITY, e.handle, frozen, &[]) };
+        entity(&mut b, &Ctx { selecting: true, ..ctx }, e);
     }
     b.list
 }

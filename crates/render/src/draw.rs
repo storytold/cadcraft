@@ -124,7 +124,7 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             // Text and shapes embedded in the linetype (shapes when their SHX file is found), on
             // a run whose dashes were laid out.
             if b.opts.text && laid {
-                for sh in linetype_text::texts(ctx.d, pts, lt, ltscale, min, how) {
+                for sh in linetype_text::texts(ctx.d, pts, lt, ltscale, ctx.lt_text_factor, min, how) {
                     b.shaped(ctx, col, lw, &sh);
                 }
             }

@@ -774,7 +774,7 @@ fn with_current_scale() -> String {
         .replace("3\nACAD_SCALELIST\n350\n10\n", "3\nACAD_SCALELIST\n350\n10\n3\nAcDbVariableDictionary\n350\n60\n")
         .replace(
             "0\nENDSEC\n0\nEOF\n",
-            "0\nDICTIONARY\n5\n60\n330\nC\n100\nAcDbDictionary\n281\n1\n3\nCANNOSCALE\n350\n61\n0\nDICTIONARYVAR\n5\n61\n330\n60\n100\nDictionaryVariables\n280\n0\n1\n1:10\n0\nENDSEC\n0\nEOF\n",
+            "0\nDICTIONARY\n5\n60\n330\nC\n100\nAcDbDictionary\n281\n1\n3\nCANNOSCALE\n350\n61\n3\nMSLTSCALE\n350\n62\n0\nDICTIONARYVAR\n5\n61\n330\n60\n100\nDictionaryVariables\n280\n0\n1\n1:10\n0\nDICTIONARYVAR\n5\n62\n330\n60\n100\nDictionaryVariables\n280\n0\n1\n1\n0\nENDSEC\n0\nEOF\n",
         )
 }
 
@@ -782,6 +782,7 @@ fn with_current_scale() -> String {
 fn the_current_scale_is_autocad_s_and_saving_keeps_it_current() {
     let mut d = cadcraft_io::read_dxf(with_current_scale().as_bytes()).unwrap();
     assert_eq!(d.header.str("CANNOSCALE", ""), "1:10");
+    assert_eq!(d.header.i64("MSLTSCALE", 0), 1);
     // Written at the current scale: the 1:10 context is the default one.
     let text = save(&d);
     let got: Vec<(String, bool)> = contexts_of(&text, "30").into_iter().map(|c| (c.scale, c.default)).collect();
@@ -791,12 +792,25 @@ fn the_current_scale_is_autocad_s_and_saving_keeps_it_current() {
     let recs = records(&save(&d));
     let var = recs.iter().find(|(k, _)| k == "DICTIONARYVAR").unwrap();
     assert_eq!(get(&var.1, 1), Some("1:2"));
-    assert_eq!(recs.iter().filter(|(k, _)| k == "DICTIONARYVAR").count(), 1);
+    assert_eq!(recs.iter().filter(|(k, _)| k == "DICTIONARYVAR").count(), 2);
+    d.header.set_i64("MSLTSCALE", 0);
+    let recs = records(&save(&d));
+    assert!(recs.iter().filter(|(k, _)| k == "DICTIONARYVAR").any(|(_, tags)| get(tags, 1) == Some("0")));
+    assert_eq!(cadcraft_io::read_dxf(save(&d).as_bytes()).unwrap().header.i64("MSLTSCALE", 1), 0);
     // Naming no scale of the drawing's, it is the 1:1 the contexts are written at.
     d.header.set_str("CANNOSCALE", "1:999");
     let recs = records(&save(&d));
     let var = recs.iter().find(|(k, _)| k == "DICTIONARYVAR").unwrap();
     assert_eq!(get(&var.1, 1), Some("1:1"));
+
+    let without_msl = with_current_scale()
+        .replace("3\nMSLTSCALE\n350\n62\n", "")
+        .replace("0\nDICTIONARYVAR\n5\n62\n330\n60\n100\nDictionaryVariables\n280\n0\n1\n1\n", "");
+    let mut missing = cadcraft_io::read_dxf(without_msl.as_bytes()).unwrap();
+    assert_eq!(missing.header.i64("MSLTSCALE", 0), 0);
+    missing.header.set_i64("MSLTSCALE", 1);
+    let saved = records(&save(&missing));
+    assert!(saved.iter().filter(|(k, _)| k == "DICTIONARYVAR").any(|(_, tags)| get(tags, 1) == Some("1")));
 }
 
 #[test]

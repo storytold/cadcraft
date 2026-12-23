@@ -1468,6 +1468,48 @@ fn current_scale(f: &Foreign, d: &Drawing) -> Option<(String, ForeignObject)> {
     Some((o.handle.hex(), o))
 }
 
+/// The model-space linetype-scale switch, kept beside `CANNOSCALE` in AutoCAD's variable
+/// dictionary. Existing records are refreshed from the model; a missing record is created from
+/// the `CANNOSCALE` record's `DICTIONARYVAR` shape.
+fn model_ltscale(
+    f: &Foreign,
+    d: &Drawing,
+    contexts: &mut HashMap<String, ForeignObject>,
+    owners: &mut HashMap<String, String>,
+    above: u64,
+) -> Vec<ForeignObject> {
+    let Some(vars) = f.dictionary.iter().find(|(k, _)| k.trim().eq_ignore_ascii_case("AcDbVariableDictionary")).map(|(_, h)| h) else {
+        return Vec::new();
+    };
+    let object = |h: &str| f.objects.iter().find(|o| o.handle.hex() == norm(h));
+    let Some(dict) = object(&vars.hex()) else { return Vec::new() };
+    let entry = dict.tags.windows(2).find(|w| w[0].code == 3 && w[0].value.trim().eq_ignore_ascii_case("MSLTSCALE"));
+    let value = if d.header.i64("MSLTSCALE", 0) == 0 { "0" } else { "1" };
+    if let Some(w) = entry
+        && let Some(mut o) = object(&w[1].value).cloned()
+    {
+        if let Some(v) = o.tags.iter_mut().find(|t| t.code == 1) {
+            v.value = value.into();
+            contexts.insert(o.handle.hex(), o);
+        }
+        return Vec::new();
+    }
+
+    let cann = dict.tags.windows(2).find(|w| w[0].code == 3 && w[0].value.trim().eq_ignore_ascii_case("CANNOSCALE"));
+    let Some(mut o) = cann.and_then(|w| object(&w[1].value)).cloned() else { return Vec::new() };
+    let next = f.objects.iter().map(|o| o.handle.0).chain(f.targets.keys().map(|h| h.0)).fold(above, u64::max).saturating_add(1);
+    o.handle = Handle(next);
+    let Some(v) = o.tags.iter_mut().find(|t| t.code == 1) else { return Vec::new() };
+    v.value = value.into();
+    let mut updated = dict.clone();
+    let at = updated.tags.iter().position(|t| t.code >= 1000).unwrap_or(updated.tags.len());
+    updated.tags.splice(at..at, [RawTag { code: 3, value: "MSLTSCALE".into() }, RawTag { code: 350, value: o.handle.hex() }]);
+    contexts.insert(updated.handle.hex(), updated);
+    contexts.insert(o.handle.hex(), o.clone());
+    owners.insert(o.handle.hex(), vars.hex());
+    vec![o]
+}
+
 /// The kept annotation scale context objects (each `AcDbContextDataManager` an extension
 /// dictionary lists, and everything owned below it), by handle: what a DWG save leaves out. The
 /// dictionaries that list them drop the entry when the manager isn't written.
@@ -1597,7 +1639,10 @@ fn refreshed_contexts(
     let attribute = attribute_contexts(f, d, owners, &contexts);
     contexts.extend(attribute);
     contexts.extend(current_scale(f, d));
-    let rec = reconcile(f, d, owners, roles, &mut contexts, seed(tags).max(max_handle(tags)));
+    let above = seed(tags).max(max_handle(tags));
+    let added_variables = model_ltscale(f, d, &mut contexts, owners, above);
+    let mut rec = reconcile(f, d, owners, roles, &mut contexts, above + added_variables.len() as u64);
+    rec.added.extend(added_variables);
     for o in &rec.added {
         if let Some(parent) = o.tags.iter().find(|t| t.code == 330) {
             owners.insert(o.handle.hex(), norm(&parent.value));

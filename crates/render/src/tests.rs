@@ -936,8 +936,48 @@ fn a_reference_without_a_box_is_drawn_through_a_viewport() {
 /// A linetype whose text, "GAS" five units high, stands above the line it decorates.
 fn gas_text_linetype() -> cadcraft_doc::Linetype {
     use cadcraft_doc::DashElement;
-    let text = DashElement { text: Some("GAS".into()), style: Some("Standard".into()), scale: 5.0, ..DashElement::dash(-12.0) };
+    let text = DashElement { text: Some("GAS".into()), style: Some("Standard".into()), scale: 2.0, ..DashElement::dash(-12.0) };
     cadcraft_doc::Linetype { name: "GAS".into(), description: String::new(), pattern: vec![DashElement::dash(5.0), text, DashElement::dash(-2.0)] }
+}
+
+#[test]
+fn msltscale_scales_model_linetype_patterns_by_current_annotation_scale() {
+    let mut d = Drawing::new_metric();
+    d.header.set_f64("LTSCALE", 8.0);
+    d.header.set_str("CANNOSCALE", "1:250");
+    d.header.set_i64("MSLTSCALE", 1);
+    d.scales = vec![cadcraft_doc::AnnoScale::new("1:250", 4.0, 1.0), cadcraft_doc::AnnoScale::new("1:1", 1.0, 1.0)];
+    d.linetypes.push(gas_text_linetype());
+    let h = d
+        .add(
+            &Space::Model,
+            Common { linetype: "GAS".into(), ..Default::default() },
+            EntityKind::Line(cadcraft_doc::Line { a: Vec3::ZERO, b: Vec3::new(100.0, 0.0, 0.0) }),
+        )
+        .unwrap();
+    let count =
+        |d: &Drawing| build(d, &Space::Model, &Options::default()).prims.iter().filter(|p| matches!(p.kind, Kind::Polyline) && p.handle == h).count();
+    let scaled = count(&d);
+    let mut preview = d.entity(h).unwrap().as_ref().clone();
+    preview.handle = Handle(0);
+    let preview_count = build_entities(&d, [&preview], &Options::default())
+        .prims
+        .iter()
+        .filter(|p| matches!(p.kind, Kind::Polyline) && p.handle == Handle(0))
+        .count();
+    let viewport_count = build_entities_in_viewport(&d, [&preview], &Options::default(), &[])
+        .prims
+        .iter()
+        .filter(|p| matches!(p.kind, Kind::Polyline) && p.handle == Handle(0))
+        .count();
+    assert_eq!(scaled, preview_count, "temporary model previews use MSLTSCALE");
+    d.header.set_i64("MSLTSCALE", 0);
+    let plain = count(&d);
+    assert_eq!(viewport_count, plain, "viewport selection builds use viewport compensation, not MSLTSCALE");
+    d.header.set_f64("LTSCALE", 2.0);
+    let explicit = count(&d);
+    assert_eq!(scaled, explicit, "8 times MSLTSCALE 0.25 must match an explicit scale 2");
+    assert!(scaled > plain, "effective pattern scale 2 draws more repeats than scale 8: {scaled} > {plain}");
 }
 
 /// A linetype whose shape element, a 2 x 2 box scaled to 10 units, stands above the line it decorates.

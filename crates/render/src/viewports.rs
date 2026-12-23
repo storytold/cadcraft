@@ -240,7 +240,7 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
 /// The context model space is drawn with through `vp`: transform `xf` onto the sheet, the
 /// viewport's layer overrides, linetype factor `lt_factor`, block contents culled by `cull`.
 fn content_ctx<'a>(d: &'a Drawing, vp: &'a cadcraft_doc::Viewport, xf: Mat3, lt_factor: f64, cull: &'a Cull<'a>) -> Ctx<'a> {
-    Ctx { lt_factor, cull: Some(cull), ..top_ctx(d, xf, VIEWPORT_CONTENT, &vp.frozen_layers, &vp.layer_colors) }
+    Ctx { lt_factor, lt_text_factor: lt_factor, cull: Some(cull), ..top_ctx(d, xf, VIEWPORT_CONTENT, &vp.frozen_layers, &vp.layer_colors) }
 }
 
 /// Whether model-space object `me` may show in model window `win` (`cull` measures it): never
