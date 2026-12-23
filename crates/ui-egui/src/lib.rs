@@ -1015,6 +1015,23 @@ impl CadApp {
         capture::cancel_all(self);
     }
 
+    /// A file dropped on the window. A PDF dropped while a drawing is shown is meant for that
+    /// drawing: the Import PDF window opens for it, as after PDFIMPORT's file picker. On the Start
+    /// page, and for every other file, it opens as [`Self::open_path`] opens it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_dropped(&mut self, path: &Path) {
+        let pdf = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+        if !pdf || self.session.docs.is_empty() || self.ui.start_tab {
+            return self.open_path(path);
+        }
+        // One window at a time: another dialog, or the options of a PDF dropped just before, stays.
+        if self.ui.dialog.is_some() {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            return self.set_status(tf!("{name} was not imported: close the open window first.", name = name));
+        }
+        exchange::import_pdf_window(self, path.to_string_lossy().into_owned());
+    }
+
     /// Open the drawing at `path`. Natively the file is read on a worker thread while an
     /// "Opening ..." card shows ([`opening`]); [`Self::finish_opening`] adds it when ready. On the
     /// web it opens at once. An already open drawing is selected without re-reading it, retaining
@@ -1489,7 +1506,7 @@ impl CadApp {
             for file in dropped {
                 let path = file.path();
                 if !path.as_os_str().is_empty() {
-                    self.open_path(path);
+                    self.open_dropped(path);
                 }
             }
         }

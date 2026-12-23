@@ -117,3 +117,79 @@ fn the_page_goes_to_the_drawing_the_window_was_opened_for() {
     assert!(docs[1].doc.model.is_empty(), "the drawing shown meanwhile is unchanged");
     std::fs::remove_file(path).unwrap();
 }
+
+/// A file as the window system hands it over when it is dropped on the window.
+#[derive(Debug)]
+struct Dropped(std::path::PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+/// An app showing an empty drawing, with no file picker.
+fn drop_harness(start_page: bool) -> Harness<'static, CadApp> {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.ui.start_tab = start_page;
+    Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(900.0, 700.0)).build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(&ui.ctx().clone());
+            app.ui(ui);
+        },
+        app,
+    )
+}
+
+fn drop_files(h: &mut Harness<'_, CadApp>, paths: &[&std::path::Path]) {
+    for path in paths {
+        h.input_mut().dropped_files.push(std::sync::Arc::new(Dropped(path.to_path_buf())));
+    }
+    h.run_steps(3);
+}
+
+#[test]
+fn a_pdf_dropped_on_a_drawing_is_imported_into_it() {
+    set_pdf_import(read_pdf);
+    let (path, _) = pdf_path();
+    let mut h = drop_harness(false);
+    h.run_steps(3);
+    drop_files(&mut h, &[&path]);
+    set_number(&mut h, "Page number", 2.0);
+    h.get_by_role_and_label(Role::Button, "Import Page").click();
+    h.run_steps(3);
+    let docs = &h.state().session.docs;
+    assert_eq!(docs.len(), 1, "no second drawing is opened");
+    assert!(!docs[0].doc.model.is_empty(), "the page is in the drawing it was dropped on");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_dropped_pdf_does_not_replace_an_open_window() {
+    set_pdf_import(read_pdf);
+    let ((first, first_name), (second, second_name)) = (pdf_path(), pdf_path());
+    let base = |p: &str| std::path::Path::new(p).file_name().unwrap().to_string_lossy().into_owned();
+    let mut h = drop_harness(false);
+    h.run_steps(3);
+    drop_files(&mut h, &[&first, &second]);
+    assert!(h.query_by_label(&base(&first_name)).is_some(), "the first file keeps its window");
+    let (status, _) = h.state().status.clone().unwrap_or_default();
+    assert!(status.contains(&base(&second_name)), "the file left out is named: {status}");
+    for path in [first, second] {
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn a_pdf_dropped_on_the_start_page_opens_as_a_drawing() {
+    set_pdf_import(read_pdf);
+    let (path, _) = pdf_path();
+    let mut h = drop_harness(true);
+    h.run_steps(3);
+    drop_files(&mut h, &[&path]);
+    assert!(h.state().ui.dialog.is_none(), "there is no drawing to import it into");
+    std::fs::remove_file(path).unwrap();
+}
