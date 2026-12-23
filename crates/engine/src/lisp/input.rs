@@ -232,10 +232,12 @@ impl GetRequest {
                 Ok(Value::Nil)
             }
             Input::Keyword(k) => Ok(Value::str(&k)),
-            // Points come back in the current UCS, on its XY plane.
+            // Points come back in the current UCS: `getpoint`'s with the Z typed or snapped to,
+            // the others on its XY plane.
             Input::Point(p) => {
                 let u = s.ucs_point(p);
-                self.point(s, [u.x, u.y, 0.0])
+                let z = if self.kind == GetKind::Point { s.lisp_point_z(p) } else { 0.0 };
+                self.point(s, [u.x, u.y, z])
             }
             // A deferred tangent/perpendicular snap is the point it was picked at here.
             Input::Deferred(d) => {

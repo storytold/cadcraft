@@ -205,18 +205,19 @@ impl Session {
             {
                 let at = self.parse_typed_point3(tt, self.last_point3());
                 self.point_typed = Some((v, at.map_or(v, Vec3::xy)));
-                self.point_z = at.map_or(0.0, |p| p.z);
+                self.point_z = at.map(|p| p.z);
                 let r = self.input(Input::Point(v));
-                self.point_z = 0.0;
+                self.point_z = None;
                 self.point_typed = None;
                 return r;
             }
             if let Some(p) = self.parse_typed_point3(tt, self.last_point3()) {
                 self.last_polar = prompt::parse_polar_text(tt, &self.angle_settings());
-                self.point_z = p.z;
+                // `x,y` names no Z; `@x,y` from a point off z = 0 keeps that point's.
+                self.point_z = (p.z != 0.0 || tt.split(',').count() == 3).then_some(p.z);
                 self.point_typed = self.parse_typed_displacement(tt).map(|v| (v, p.xy()));
                 let r = self.input(Input::Point(p.xy()));
-                self.point_z = 0.0;
+                self.point_z = None;
                 self.point_typed = None;
                 return r;
             }
@@ -251,22 +252,23 @@ impl Session {
             lisp::value::Value::Real(r) => self.typed_token(&format!("{r}"), false),
             lisp::value::Value::Str(s) => self.typed_token(&s, false),
             other => match other.as_point() {
-                // A point from LISP is in the current UCS, as typed coordinates are, and a 3D
-                // point keeps its Z, as a typed `x,y,z` does.
-                Some(p) => {
-                    let ucs = self.input_ucs();
-                    let xy = ucs.to_wcs(Vec2::new(p[0], p[1]));
-                    self.point_z = p.get(2).copied().filter(|z| z.is_finite()).map_or(0.0, |z| ucs.to_wcs3(Vec3::new(p[0], p[1], z)).z);
-                    let r = self.input(Input::Point(xy));
-                    self.point_z = 0.0;
-                    r
-                }
+                Some(p) => self.input_lisp_point(p),
                 None => {
                     self.echo(format!("Invalid input: {}", lisp::value::to_text(&other, true)));
                     Ok(())
                 }
             },
         }
+    }
+
+    /// Give the running command a point from LISP. It is in the current UCS, as typed coordinates
+    /// are, and keeps its Z, as a typed `x,y,z` does.
+    pub(crate) fn input_lisp_point(&mut self, [x, y, z]: [f64; 3]) -> Result<()> {
+        let ucs = self.input_ucs();
+        self.point_z = Some(ucs.to_wcs3(Vec3::new(x, y, z)).z).filter(|z| z.is_finite());
+        let r = self.input(Input::Point(ucs.to_wcs(Vec2::new(x, y))));
+        self.point_z = None;
+        r
     }
 
     /// Run a script, as AutoCAD reads one: a space or a line end ends an input, and an empty

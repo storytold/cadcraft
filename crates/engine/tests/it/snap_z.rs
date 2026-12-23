@@ -116,6 +116,68 @@ fn a_lisp_point_keeps_its_z() {
     assert!(lines(&s).contains(&(Vec3::new(1.0, 2.0, 7.0), Vec3::new(5.0, 2.0, 0.0))), "{:?}", lines(&s));
 }
 
+/// The Z typed or snapped to for a point a LISP routine asked for goes to that point alone: the
+/// points the routine then gives in `command` have the Z of their own list (#3787).
+#[test]
+fn a_z_answered_to_a_routine_does_not_reach_its_next_command() {
+    for code in [r#"(progn (getpoint) (command "_.POINT" '(10 20 0)))"#, r#"(progn (command "_.POINT" pause) (command "_.POINT" '(10 20 0)))"#] {
+        let mut s = Session::new();
+        s.cmdline(code).unwrap();
+        s.cmdline("1,2,7").unwrap();
+        assert_eq!(points(&s).last(), Some(&Vec3::new(10.0, 20.0, 0.0)), "typed, {code}");
+
+        let mut s = Session::new();
+        survey(&mut s);
+        s.cmdline(code).unwrap();
+        click(&mut s, Vec2::new(0.01, 0.0), mode::NOD);
+        assert_eq!(points(&s).last(), Some(&Vec3::new(10.0, 20.0, 0.0)), "snapped, {code}");
+    }
+}
+
+/// `getpoint` returns the Z typed or snapped to, and `command` gives a point list's Z to the
+/// command, so a point asked for and drawn keeps its Z, even after another command (#3787).
+#[test]
+fn getpoint_and_command_carry_a_points_z() {
+    let code = r#"(progn (setq p (getpoint)) (command "_.POINT" '(10 20 3)) (command "_.POINT" p))"#;
+    let mut s = Session::new();
+    s.cmdline(code).unwrap();
+    s.cmdline("1,2,7").unwrap();
+    assert_eq!(points(&s), vec![Vec3::new(10.0, 20.0, 3.0), Vec3::new(1.0, 2.0, 7.0)]);
+
+    let mut s = Session::new();
+    survey(&mut s);
+    s.cmdline(code).unwrap();
+    click(&mut s, Vec2::new(0.01, 0.0), mode::NOD);
+    assert_eq!(points(&s).last(), Some(&Vec3::new(0.0, 0.0, 1880.0)));
+}
+
+/// In a UCS raised to z = 5, a routine sees a point's Z from the UCS plane and the drawing keeps
+/// it in the world; a point given without a Z is on that plane.
+#[test]
+fn a_routines_points_keep_their_z_in_a_raised_ucs() {
+    let z = |s: &mut Session| match s.lisp_eval("(caddr p)", false, true, Vec::new()) {
+        Ok(Some(Ok(v))) => v.as_number().unwrap(),
+        other => panic!("{other:?}"),
+    };
+    for (typed, ucs_z) in [("1,2,7", 7.0), ("1,2,-5", -5.0), ("1,2", 0.0), ("*1,2,7", 2.0)] {
+        let mut s = Session::new();
+        s.execute("ucs", &serde_json::json!({ "option": "origin", "origin": [0, 0, 5] })).unwrap();
+        s.cmdline(r#"(progn (setq p (getpoint)) (command "_.POINT" p))"#).unwrap();
+        s.cmdline(typed).unwrap();
+        assert_eq!(z(&mut s), ucs_z, "{typed}");
+        assert_eq!(points(&s), vec![Vec3::new(1.0, 2.0, 5.0 + ucs_z)], "{typed}");
+    }
+    let mut s = Session::new();
+    survey(&mut s);
+    s.execute("ucs", &serde_json::json!({ "option": "origin", "origin": [0, 0, 5] })).unwrap();
+    s.cmdline("(setq p (getpoint))").unwrap();
+    click(&mut s, Vec2::new(0.01, 0.0), mode::NOD);
+    assert_eq!(z(&mut s), 1875.0);
+    s.cmdline("(setq p (getpoint))").unwrap();
+    s.input(cadcraft_engine::Input::Point(Vec2::new(20.0, 20.0))).unwrap();
+    assert_eq!(z(&mut s), 0.0, "a plain pick");
+}
+
 /// A LINE started with a deferred tangent keeps the Z typed for its next point, and the
 /// segment after it starts there.
 #[test]
