@@ -1,7 +1,7 @@
 //! REFEDIT, REFSET and REFCLOSE: editing a block reference in place (#813).
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Common, Drawing, EntityKind, Handle, Insert, Space};
+use cadcraft_engine::doc::{Common, Drawing, Entity, EntityKind, Handle, Insert, Line, Space};
 use cadcraft_engine::geom::Vec3;
 use serde_json::{Value, json};
 
@@ -318,11 +318,11 @@ fn working_line(s: &Session, work: &[String]) -> String {
     work.iter().find(|w| matches!(d.entity(Handle::parse_hex(w).unwrap()).unwrap().kind, EntityKind::Line(_))).unwrap().clone()
 }
 
-fn entity(s: &Session, h: &str) -> cadcraft_engine::doc::Entity {
+fn entity(s: &Session, h: &str) -> Entity {
     (**s.doc().unwrap().entity(Handle::parse_hex(h).unwrap()).unwrap_or_else(|| panic!("object {h} is gone"))).clone()
 }
 
-fn block_objects(s: &Session) -> Vec<cadcraft_engine::doc::Entity> {
+fn block_objects(s: &Session) -> Vec<Entity> {
     s.doc().unwrap().block("B").unwrap().entities.iter().map(|e| (**e).clone()).collect()
 }
 
@@ -636,23 +636,26 @@ fn discard_keeps_a_new_line_that_overkill_left_covering_an_added_one() {
     assert_eq!(placed(&s), expected);
 }
 
+/// A square region with its corner at (x, y).
+fn square(s: &mut Session, x: f64, y: f64, side: f64) -> String {
+    let vertices = json!([[x, y], [x + side, y], [x + side, y + side], [x, y + side]]);
+    let p = h(&s.execute("pline", &json!({ "vertices": vertices, "closed": true })).unwrap());
+    let before = placed(s);
+    s.execute("region", &json!({ "handles": [p] })).unwrap();
+    // REGION may give the region a new handle or keep the outline's.
+    let region = placed(s).difference(&before).next().cloned().unwrap_or(p);
+    assert!(matches!(entity(s, &region).kind, EntityKind::Region(_)), "no region");
+    region
+}
+
 #[test]
 fn discard_keeps_a_new_region_that_an_intersection_with_an_added_one_reshaped() {
     let (mut s, a, _) = setup();
-    let square = |s: &mut Session, x: f64| {
-        let p = h(&s.execute("pline", &json!({ "vertices": [[x, 0], [x + 10.0, 0], [x + 10.0, 10], [x, 10]], "closed": true })).unwrap());
-        let before = placed(s);
-        s.execute("region", &json!({ "handles": [p] })).unwrap();
-        // REGION may give the region a new handle or keep the outline's.
-        let region = placed(s).difference(&before).next().cloned().unwrap_or(p);
-        assert!(matches!(entity(s, &region).kind, EntityKind::Region(_)), "no region");
-        region
-    };
-    let host = square(&mut s, 300.0);
+    let host = square(&mut s, 300.0, 0.0, 10.0);
     let before = placed(&s);
     s.execute("refedit", &json!({ "handle": a })).unwrap();
     s.execute("refset", &json!({ "add": [host] })).unwrap();
-    let drawn = square(&mut s, 305.0);
+    let drawn = square(&mut s, 305.0, 0.0, 10.0);
     let whole = entity(&s, &drawn);
     // What is left is smaller than the added region was: it holds only part of it.
     s.execute("intersect", &json!({ "handles": [drawn, host] })).unwrap();
@@ -703,5 +706,92 @@ fn a_new_object_refset_removed_while_a_command_waited_stays_out() {
     discard(&mut s);
     let mut expected = before;
     expected.extend(circle);
+    assert_eq!(placed(&s), expected);
+}
+
+/// A line a file brought in with a handle in the reserved range, which the handle seed does not
+/// follow (#913).
+fn reserved_line(s: &mut Session) -> String {
+    let band = Handle(cadcraft_engine::doc::HANDLE_LIMIT);
+    let kind = EntityKind::Line(Line { a: Vec3::new(300.0, 0.0, 0.0), b: Vec3::new(310.0, 0.0, 0.0) });
+    s.doc_mut().unwrap().space_mut(&Space::Model).unwrap().push(Entity { handle: band, common: Common::default(), kind });
+    band.hex()
+}
+
+#[test]
+fn discard_keeps_an_object_whose_handle_is_in_the_reserved_range() {
+    let (mut s, a, _) = setup();
+    let old = reserved_line(&mut s);
+    let before = placed(&s);
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    made(&mut s, "circle", json!({ "center": [105, 5], "radius": 2 }));
+    discard(&mut s);
+    assert!(placed(&s).contains(&old), "it was in the drawing before the edit");
+    assert_eq!(placed(&s), before);
+}
+
+#[test]
+fn refclose_save_leaves_an_object_with_a_reserved_handle_in_the_drawing() {
+    let (mut s, a, _) = setup();
+    let old = reserved_line(&mut s);
+    let kept = entity(&s, &old);
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    made(&mut s, "circle", json!({ "center": [105, 5], "radius": 2 }));
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    assert!(placed(&s).contains(&old), "it was never part of the working set");
+    assert_eq!(entity(&s, &old), kept);
+    assert_eq!(block_objects(&s).len(), 3, "the line, the circle and the circle drawn during the edit");
+}
+
+#[test]
+fn discard_keeps_the_line_overkill_put_in_place_of_an_added_one_at_a_larger_tolerance() {
+    let (mut s, a, _) = setup();
+    let host = h(&s.execute("line", &json!({ "points": [[300, 0], [310, 0]] })).unwrap());
+    let before = placed(&s);
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.execute("refset", &json!({ "add": [host] })).unwrap();
+    // Farther from the added line than the test for "lies over its place" allows.
+    let drawn = made(&mut s, "line", json!({ "points": [[290, 0.005], [320, 0.005]] }));
+    s.execute("overkill", &json!({ "handles": [drawn[0], host], "tolerance": 0.01 })).unwrap();
+    assert!(!placed(&s).contains(&host) && placed(&s).contains(&drawn[0]), "the added line was deleted as covered");
+    discard(&mut s);
+    let mut expected = before;
+    expected.remove(&host);
+    expected.insert(drawn[0].clone());
+    assert_eq!(placed(&s), expected);
+}
+
+#[test]
+fn discard_keeps_a_new_region_an_intersection_wrote_its_result_into() {
+    let (mut s, a, _) = setup();
+    let host = square(&mut s, 300.0, 0.0, 10.0);
+    let before = placed(&s);
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.execute("refset", &json!({ "add": [host] })).unwrap();
+    // Wholly inside the added region: the result has the new region's own outline.
+    let drawn = square(&mut s, 303.0, 3.0, 4.0);
+    s.execute("intersect", &json!({ "handles": [drawn, host] })).unwrap();
+    assert!(!placed(&s).contains(&host) && placed(&s).contains(&drawn));
+    discard(&mut s);
+    let mut expected = before;
+    expected.remove(&host);
+    expected.insert(drawn);
+    assert_eq!(placed(&s), expected);
+}
+
+#[test]
+fn discard_keeps_a_new_line_lying_over_an_added_one_that_was_erased() {
+    let (mut s, a, _) = setup();
+    let host = h(&s.execute("line", &json!({ "points": [[300, 0], [310, 0]] })).unwrap());
+    let before = placed(&s);
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.execute("refset", &json!({ "add": [host] })).unwrap();
+    // Off by less than the test for "lies over its place" allows.
+    let drawn = made(&mut s, "line", json!({ "points": [[290, 0.0000005], [320, 0.0000005]] }));
+    s.execute("erase", &json!({ "handles": [host] })).unwrap();
+    discard(&mut s);
+    let mut expected = before;
+    expected.remove(&host);
+    expected.extend(drawn);
     assert_eq!(placed(&s), expected);
 }

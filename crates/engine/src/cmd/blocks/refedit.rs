@@ -1084,18 +1084,23 @@ pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) ->
     let seed = before.handseed;
     let mut new: Vec<Handle> = Vec::new();
     for store in stores(&st.doc) {
-        // A new object REFSET removed while the command waited is not the command's to add again.
-        new.extend(store.iter().map(|e| e.handle).filter(|h| h.0 >= seed && !ra.owns(*h) && !ra.created.contains(h)));
+        // New: above the seed and not there before (a file's object with a handle in the reserved
+        // range is above the seed too). One REFSET removed while the command waited is not the
+        // command's to add again.
+        new.extend(store.iter().map(|e| e.handle).filter(|h| h.0 >= seed && before.entity(*h).is_none() && !ra.owns(*h) && !ra.created.contains(h)));
     }
     // Which of the new objects does REFCLOSE Discard remove? Nothing that may hold the user's own
     // work. A drawing object of the set that is not new was added with REFSET, or made out of one.
     // REFSET can run while a command waits, so look at the set as it began and as it is now.
     let own: Vec<Handle> = rb.items.iter().chain(&ra.items).filter(|i| i.source.is_none() && !ra.created.contains(&i.copy)).map(|i| i.copy).collect();
-    let changed = |h: Handle| before.entity(h).is_some_and(|b| st.doc.entity(h) != Some(b));
+    // Written or removed by the command: the store makes a new object on every write, so one that
+    // came out equal (INTERSECT of a region lying inside another) counts too.
+    let rewritten = |h: Handle| before.entity(h).is_some_and(|b| !st.doc.entity(h).is_some_and(|a| Arc::ptr_eq(a, b)));
     // The command reshaped or removed one (BREAK, EXPLODE): what it made may be made out of it.
-    let from_drawing = own.iter().any(|h| changed(*h));
+    let from_drawing = own.iter().any(|h| rewritten(*h));
     // Where one is gone, a new object may have taken it in (JOIN, OVERKILL): one the command
-    // reshaped, or one lying over the place it had. That one is no longer Discard's to remove.
+    // rewrote, or one lying over the place it had. That one is no longer Discard's to remove.
+    // OVERKILL's tolerance decides what replaced what, so there every new object stays.
     let gone = own.iter().filter(|h| st.doc.entity(**h).is_none()).filter_map(|h| before.entity(*h));
     let places: Vec<Bounds2> = gone.map(|e| entity_bounds(before, e, 0)).collect();
     let covers = |h: Handle| {
@@ -1104,7 +1109,7 @@ pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) ->
         places.iter().any(|p| b.contains_box(p))
     };
     let took_in: Vec<Handle> =
-        if places.is_empty() { Vec::new() } else { ra.created.iter().copied().filter(|h| changed(*h) || covers(*h)).collect() };
+        if places.is_empty() { Vec::new() } else { ra.created.iter().copied().filter(|h| id == "overkill" || rewritten(*h) || covers(*h)).collect() };
     // A layout made by the command keeps its own objects (LAYOUT New and Copy): the layout stays.
     let on_new_layout = |h: Handle| st.doc.layouts.iter().any(|l| before.layout(&l.name).is_none() && l.entities.contains(h));
     // A command still running when REFCLOSE ended its edit is not part of the edit that replaced it.

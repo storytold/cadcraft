@@ -98,10 +98,10 @@ impl RefEdit {
 
 impl Drawing {
     /// The drawing as files are written while an edit is open: the working copies and ghosts
-    /// gone, the reference shown, the block untouched, so a saved or autosaved drawing never
+    /// gone, the reference shown, the block untouched, so an autosaved or exported file never
     /// holds a second copy of the block. Drawing objects stay, the ones made during the edit too
-    /// (unlike REFCLOSE Discard): a save in the middle of an edit must not lose new work.
-    /// Borrowed when no edit is active.
+    /// (unlike REFCLOSE Discard): an autosave in the middle of an edit must not lose new work.
+    /// SAVE and SAVEAS are refused until REFCLOSE. Borrowed when no edit is active.
     pub fn committed(&self) -> Cow<'_, Drawing> {
         let Some(r) = &self.refedit else { return Cow::Borrowed(self) };
         let mut d = self.clone();
