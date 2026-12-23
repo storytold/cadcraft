@@ -121,6 +121,7 @@ mod plot_model_png_scale;
 mod plot_styles;
 mod plot_window_cull;
 mod plot_window_wide_infinite;
+mod point_tick_angle;
 mod polyface_roundtrip;
 mod portable_fonts;
 mod proxy_graphics;

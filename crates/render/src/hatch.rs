@@ -5,9 +5,11 @@
 //! On-screen builds get a level of detail (`Options::min_dash` > 0 is two pixels, `Options::view`
 //! the area being looked at): a pattern whose lines run together on screen is drawn as a solid
 //! fill of its boundary ([`reads_solid`]), a dash or dot repeat under two pixels as a continuous
-//! line (as linetypes already are), and nothing is generated outside the view. Plots, exports and
-//! picks pass `min_dash = 0` and get every line; a PDF window plot passes the window, so only its
-//! area's hatch is generated.
+//! line (as linetypes already are), and nothing is generated outside the view. Plots and exports
+//! pass `min_dash = 0` and `view = None` and get every line, except that a PDF window plot passes
+//! the window, so only its area's hatch is generated; a pick of an object that fits the
+//! hit-geometry cache gets every line too, while a pick on a block reference too large to keep
+//! passes a `view` of its aperture (`build_entities_near`) and `min_dash = 0`.
 
 use super::{Builder, Ctx, Ink, ink, max_scale};
 use cadcraft_color::{Color, Rgb};
@@ -819,6 +821,11 @@ impl Family<'_> {
                     None => (*x0, *x1),
                 };
                 if span_cut.is_some() && x1 <= x0 {
+                    // A view with no width (a pick with no aperture) keeps the strokes that reach
+                    // its line, as dots there: a span cut to it is a point, not nothing.
+                    if x1 == x0 && span_cut.is_some_and(|(a, b)| a == b) && (solid_line || self.inks(x0, offset, pat_len)) {
+                        out.push(vec![self.to_world(Vec2::new(x0, y))]);
+                    }
                     continue;
                 }
                 if solid_line {
@@ -828,6 +835,19 @@ impl Family<'_> {
                 }
             }
         }
+    }
+
+    /// Whether the line draws at `x` (on a dash, or at a dot), its phase anchored at x = `offset`.
+    fn inks(&self, x: f64, offset: f64, pat_len: f64) -> bool {
+        let phase = (x - offset).rem_euclid(pat_len);
+        let mut at = 0.0;
+        let mut ink = false;
+        for d in self.dashes {
+            let len = d.abs();
+            ink |= (*d > 0.0 && phase >= at && phase <= at + len) || (*d == 0.0 && phase == at);
+            at += len;
+        }
+        ink
     }
 
     /// The dashes and dots of the span `x0..x1` of the line at `y`, phase anchored at x = `offset`.
