@@ -141,7 +141,7 @@ fn drawn_geometry<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>,
             .collect();
         let text = text_outlines_of(d, e, view);
         let (list, image_tris) = hit_geom_cache::fills_only(list);
-        hit_geom_cache::Hit { list, image_tris, polys, bounds, text, partial: false, boxes: Default::default() }
+        hit_geom_cache::Hit { list, image_tris, polys, bounds, text, partial: false }
     })
 }
 
@@ -201,7 +201,6 @@ fn insert_hit_for_pick(d: &Drawing, e: &Entity, tol: f64, frozen: &[String]) -> 
             bounds: Bounds2::EMPTY,
             text: text_outlines_of(d, e, &ViewportBounds::new(frozen)),
             partial: true,
-            boxes: Default::default(),
         },
         _ => whole_insert_geometry(d, e, tol, frozen),
     })
@@ -292,14 +291,16 @@ fn heavy(d: &Drawing, ins: &cadcraft_doc::Insert) -> bool {
 /// only in part ([`insert_hit_for_pick`]) only what can come within `reach` of `p` is drawn
 /// ([`cadcraft_render::build_entities_near`], hatch patterns and glyphs only there, as on screen):
 /// the objects of its block whose box is farther away are not, so a pick on a block of a million
-/// points reads the few near the cursor.
+/// points reads the few near the cursor. With no limit (`reach` infinite, for the distance itself)
+/// nothing is left out, and all of it is drawn.
 fn insert_distance(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], p: Vec2, reach: f64) -> f64 {
-    let hit = insert_hit_for_pick(d, e, tol, frozen);
+    let hit = if reach.is_finite() { insert_hit_for_pick(d, e, tol, frozen) } else { insert_geometry(d, e, tol, frozen) };
     if !hit.partial {
         return hit.polys.iter().map(|pl| dist_to_polyline(pl, p)).fold(f64::INFINITY, f64::min);
     }
     let win = Bounds2::new(p, p).expand(reach);
-    let mut boxes = hit.boxes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (generation, kept) = hit_geom_cache::block_boxes(d, frozen);
+    let mut boxes = kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let near = cadcraft_render::build_entities_near(
         d,
         std::iter::once(e),
@@ -308,7 +309,9 @@ fn insert_distance(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], p: Vec2
         win,
         &mut boxes,
     );
+    let size = boxes.bytes();
     drop(boxes);
+    hit_geom_cache::boxes_grown(generation, size);
     insert_polylines_near(&near, Some(win)).iter().map(|pl| dist_to_polyline(pl, p)).fold(f64::INFINITY, f64::min)
 }
 
@@ -326,7 +329,7 @@ fn whole_insert_geometry(d: &Drawing, e: &Entity, tol: f64, frozen: &[String]) -
     let text = text_outlines_of(d, e, &ViewportBounds::new(frozen));
     let polys = insert_polylines(&list);
     let (list, image_tris) = hit_geom_cache::fills_only(list);
-    hit_geom_cache::Hit { list, image_tris, polys, bounds: Bounds2::EMPTY, text, partial: false, boxes: Default::default() }
+    hit_geom_cache::Hit { list, image_tris, polys, bounds: Bounds2::EMPTY, text, partial: false }
 }
 
 /// The polylines a block reference is hit along, from what it draws (`list`).
@@ -404,7 +407,7 @@ mod hit_geom_cache {
         TableStyle, TextStyle,
     };
     use cadcraft_geom::{Bounds2, Vec2};
-    use cadcraft_render::DisplayList;
+    use cadcraft_render::{BlockBoxes, DisplayList};
 
     /// An object's hit geometry: the fills drawn of it ([`fills_only`]), the part of each image it
     /// shows, the polylines it is hit along (worked out from what is drawn, fills by their
@@ -424,10 +427,6 @@ mod hit_geom_cache {
         /// ([`MAX_ENTRY_BYTES`]), whose other geometry a pick builds around the point it tests
         /// (`super::insert_distance`). Its fills, images and polylines are empty.
         pub partial: bool,
-        /// Of a [`Hit::partial`] entry, the boxes of its blocks' objects measured by the picks so
-        /// far, for the next ([`cadcraft_render::BlockBoxes`]): kept with the entry, which is
-        /// used only while those block definitions are unchanged.
-        pub boxes: std::sync::Mutex<cadcraft_render::BlockBoxes>,
     }
 
     /// Polylines kept flat: their points in one allocation rather than one each. A block
@@ -504,6 +503,10 @@ mod hit_geom_cache {
     /// An entry larger than this is not kept: the object is drawn again each time, as without the
     /// cache, rather than pushing out everything else.
     const MAX_ENTRY_BYTES: usize = MAX_BYTES / 8;
+
+    /// The most the boxes of block objects ([`Cache::boxes`]) may take beside the entries: those of
+    /// some 500,000 objects. Past it they are measured again as they are needed.
+    pub(super) const MAX_BOX_BYTES: usize = MAX_BYTES;
 
     /// About how many bytes an entry holds: the copy of the object it is checked against (by its
     /// serialised size, so a proxy object's tags and graphics, which can run to megabytes, count)
@@ -594,6 +597,11 @@ mod hit_geom_cache {
         generation: u64,
         entries: HashMap<(Handle, u64), Entry>,
         bytes: usize,
+        /// The boxes of block objects measured by picks on references kept in part
+        /// ([`Hit::partial`]), for the next: they depend on the context alone, so one set serves
+        /// every reference and every tolerance (each zoom level has its own). Counted apart from
+        /// `bytes`, up to [`MAX_BOX_BYTES`] ([`boxes_grown`]).
+        boxes: Arc<Mutex<BlockBoxes>>,
     }
 
     /// One object's geometry and what it was built from besides the context: the object, how it
@@ -661,7 +669,7 @@ mod hit_geom_cache {
             return c.generation;
         }
         let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
-        *cache = Some(Cache { context: Context::new(d, frozen), generation, entries: HashMap::new(), bytes: 0 });
+        *cache = Some(Cache { context: Context::new(d, frozen), generation, entries: HashMap::new(), bytes: 0, boxes: Default::default() });
         generation
     }
 
@@ -689,6 +697,20 @@ mod hit_geom_cache {
         }
     }
 
+    /// [`generation_for`], comparing the context only once in the open [`scope`].
+    fn generation_in_scope(d: &Drawing, frozen: &[String]) -> u64 {
+        let here = (std::ptr::from_ref(d) as usize, frozen.as_ptr() as usize, frozen.len());
+        match CURRENT.get() {
+            Some((d_at, f_at, f_len, Some(generation))) if (d_at, f_at, f_len) == here => generation,
+            Some((d_at, f_at, f_len, None)) if (d_at, f_at, f_len) == here => {
+                let generation = generation_for(d, frozen);
+                CURRENT.set(Some((d_at, f_at, f_len, Some(generation))));
+                generation
+            }
+            _ => generation_for(d, frozen),
+        }
+    }
+
     /// `e`'s geometry at `tol` through `frozen`, from the cache or else from `build`.
     pub(super) fn get(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], build: impl FnOnce() -> Hit) -> Arc<Hit> {
         get_with(d, e, tol, frozen, true, build)
@@ -698,15 +720,7 @@ mod hit_geom_cache {
     /// one asked for is built (and kept when it fits, in place of the partial one).
     pub(super) fn get_with(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], whole: bool, build: impl FnOnce() -> Hit) -> Arc<Hit> {
         let here = (std::ptr::from_ref(d) as usize, frozen.as_ptr() as usize, frozen.len());
-        let generation = match CURRENT.get() {
-            Some((d_at, f_at, f_len, Some(generation))) if (d_at, f_at, f_len) == here => generation,
-            Some((d_at, f_at, f_len, None)) if (d_at, f_at, f_len) == here => {
-                let generation = generation_for(d, frozen);
-                CURRENT.set(Some((d_at, f_at, f_len, Some(generation))));
-                generation
-            }
-            _ => generation_for(d, frozen),
-        };
+        let generation = generation_in_scope(d, frozen);
         let key = (e.handle, tol.to_bits());
         let anno = d.anno_draw(e);
         let paper = d.space_of(e.handle).is_some_and(|s| s.is_paper());
@@ -744,7 +758,6 @@ mod hit_geom_cache {
                     bounds: Bounds2::EMPTY,
                     text: hit.text.clone(),
                     partial: true,
-                    boxes: Default::default(),
                 });
                 let size = bytes(e, &partial);
                 if size <= MAX_ENTRY_BYTES {
@@ -772,6 +785,26 @@ mod hit_geom_cache {
                 c.bytes -= old.bytes;
             }
             c.bytes += size;
+        }
+    }
+
+    /// The boxes of block objects measured so far for `d` seen through `frozen`
+    /// ([`Cache::boxes`]), with the generation they belong to: used only while the block
+    /// definitions they were measured of are unchanged, as [`BlockBoxes`] asks.
+    pub(super) fn block_boxes(d: &Drawing, frozen: &[String]) -> (u64, Arc<Mutex<BlockBoxes>>) {
+        let generation = generation_in_scope(d, frozen);
+        let kept = lock().as_ref().filter(|c| c.generation == generation).map(|c| c.boxes.clone());
+        (generation, kept.unwrap_or_default())
+    }
+
+    /// Says that the boxes of `generation` now take `size` bytes: past [`MAX_BOX_BYTES`] they are
+    /// not kept for the next pick.
+    pub(super) fn boxes_grown(generation: u64, size: usize) {
+        if size > MAX_BOX_BYTES
+            && let Some(c) = lock().as_mut()
+            && c.generation == generation
+        {
+            c.boxes = Default::default();
         }
     }
 }
@@ -3677,7 +3710,6 @@ mod hit_geom_cache_tests {
                 bounds: Bounds2::EMPTY,
                 text: Vec::new(),
                 partial: false,
-                boxes: Default::default(),
             }
         };
         let _ = hit_geom_cache::get(&d, &e, 0.1, &[], build);
@@ -3686,9 +3718,6 @@ mod hit_geom_cache_tests {
         assert_eq!(builds.get(), 2, "drawn again after the fonts changed");
     }
 
-    /// An object too large to keep (a proxy object carrying megabytes of data) is drawn again each
-    /// time rather than kept: the cache's size counts the copy of the object it keeps, not only
-    /// the points drawn.
     /// An ordinary block isn't heavy; a block of a polyline of 300,000 vertices is, and so is a
     /// small block placed 900 times by a MINSERT.
     #[test]
@@ -3820,6 +3849,90 @@ mod hit_geom_cache_tests {
         assert!(insert_hit_for_pick(&d, &e, ap / 4.0, &[]).partial, "only the text boxes are kept");
     }
 
+    /// A block too large to keep (a polyline of 600,000 vertices) with a pattern hatch away from it,
+    /// and a reference to it.
+    fn huge_block_with_a_hatch() -> (Drawing, Entity) {
+        use cadcraft_geom::PolyVertex;
+        let mut d = Drawing::new_metric();
+        let mut big = Block::new("BIG");
+        let vertices = (0..600_000).map(|i| PolyVertex { p: Vec2::new(i as f64 * 0.01, (i % 7) as f64), ..Default::default() }).collect();
+        big.entities.push(Entity::new(
+            Handle(1_000_000),
+            EntityKind::LwPolyline(cadcraft_doc::LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 0.0, plinegen: false }),
+        ));
+        let square = [(0.0, 100.0), (60.0, 100.0), (60.0, 160.0), (0.0, 160.0)].map(|(x, y)| PolyVertex { p: Vec2::new(x, y), ..Default::default() });
+        big.entities.push(Entity::new(
+            Handle(1_000_001),
+            EntityKind::Hatch(cadcraft_doc::Hatch {
+                pattern: "ANSI31".into(),
+                solid: false,
+                scale: 4.0,
+                loops: vec![cadcraft_doc::HatchLoop { vertices: square.to_vec(), outer: true, boundary_flags: None, sources: Vec::new() }],
+                angle: 0.0,
+                associative: false,
+                style: 0,
+                elevation: 0.0,
+                gradient: None,
+                origin: Vec2::ZERO,
+                background: None,
+                pattern_lines: Vec::new(),
+                pixel_size: None,
+            }),
+        ));
+        d.blocks.insert("BIG".into(), Arc::new(big));
+        let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "BIG".into(), ..Default::default() })).unwrap();
+        let e = d.entity(h).unwrap().as_ref().clone();
+        (d, e)
+    }
+
+    /// The distance itself, with no reach, to a huge block is to all it draws, its pattern lines
+    /// included, before and after a pick has kept it in part.
+    #[test]
+    fn the_distance_to_a_huge_block_counts_its_pattern_lines() {
+        let (d, e) = huge_block_with_a_hatch();
+        let tol = 0.1;
+        let whole = whole_insert_geometry(&d, &e, tol, &[]);
+        let to_all = |p: Vec2| whole.polys.iter().map(|pl| dist_to_polyline(pl, p)).fold(f64::INFINITY, f64::min);
+        let inside = [Vec2::new(23.0, 131.0), Vec2::new(30.0, 128.0), Vec2::new(41.0, 137.0)];
+        assert!(inside.iter().all(|p| to_all(*p) < 15.0), "pattern lines are nearer than the hatch's sides");
+        for _ in 0..2 {
+            for p in inside {
+                assert!((entity_distance(&d, &e, p, tol) - to_all(p)).abs() < 1e-9, "at {p:?}");
+            }
+            assert!(entity_distance(&d, &e, Vec2::new(30.0, 500.0), tol) > 300.0, "far from it all");
+            let _ = insert_distance(&d, &e, tol, &[], inside[0], 0.5);
+            assert!(insert_hit_for_pick(&d, &e, tol, &[]).partial, "kept in part");
+        }
+    }
+
+    /// The boxes a pick measures of a huge block's objects serve picks at every zoom level and on
+    /// every reference to it, and past their limit are not kept.
+    #[test]
+    fn the_boxes_of_a_huge_block_are_kept_once_and_within_a_limit() {
+        let (mut d, e) = huge_block_with_a_hatch();
+        let EntityKind::Insert(mut ins) = e.kind.clone() else { panic!("a reference") };
+        ins.insert = Vec3::new(0.0, 5_000.0, 0.0);
+        let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+        let other = d.entity(h).unwrap().as_ref().clone();
+        let (generation, boxes) = hit_geom_cache::block_boxes(&d, &[]);
+        let size = || boxes.lock().unwrap().bytes();
+        assert_eq!(size(), 0);
+        let _ = insert_distance(&d, &e, 0.1, &[], Vec2::new(5.0, 3.0), 0.5);
+        let measured = size();
+        assert!(measured > 0, "the first pick measures the block");
+        let _ = insert_distance(&d, &e, 0.2, &[], Vec2::new(5.0, 3.0), 1.0);
+        let _ = insert_distance(&d, &other, 0.1, &[], Vec2::new(5.0, 5_003.0), 0.5);
+        assert_eq!(size(), measured, "another zoom level or reference measures nothing more");
+        let still_kept = || Arc::ptr_eq(&boxes, &hit_geom_cache::block_boxes(&d, &[]).1);
+        hit_geom_cache::boxes_grown(generation, hit_geom_cache::MAX_BOX_BYTES);
+        assert!(still_kept(), "boxes within the limit are kept");
+        hit_geom_cache::boxes_grown(generation, hit_geom_cache::MAX_BOX_BYTES + 1);
+        assert!(!still_kept(), "boxes past it are not");
+    }
+
+    /// An object too large to keep (a proxy object carrying megabytes of data) is drawn again each
+    /// time rather than kept: the cache's size counts the copy of the object it keeps, not only
+    /// the points drawn.
     #[test]
     fn large_objects_are_not_kept() {
         let d = Drawing::new_metric();
@@ -3838,7 +3951,6 @@ mod hit_geom_cache_tests {
                 bounds: Bounds2::EMPTY,
                 text: Vec::new(),
                 partial: false,
-                boxes: Default::default(),
             }
         };
         let frozen: Vec<String> = Vec::new();
@@ -3876,7 +3988,6 @@ mod hit_geom_cache_tests {
                 bounds: Bounds2::EMPTY,
                 text: Vec::new(),
                 partial: false,
-                boxes: Default::default(),
             }
         };
         let e = d.entity(h).unwrap().clone();
