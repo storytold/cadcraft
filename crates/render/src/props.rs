@@ -17,17 +17,34 @@ pub(crate) fn resolve(ctx: &Ctx, e: &Entity, plotting: bool) -> Resolved {
 /// without working out the rest of its properties.
 pub(crate) fn is_shown(ctx: &Ctx, e: &Entity, plotting: bool) -> bool {
     let kept = ctx.selecting && ctx.depth > 0 && cadcraft_doc::point_on_defpoints(e);
-    let name = layer_of(ctx, &e.common);
+    let name = effective_layer(ctx, &e.common);
     shown_in(&e.common, ctx.d.layer(name), name, plotting, if kept { &[] } else { ctx.frozen })
-}
-
-/// The layer `c` is drawn on: layer "0" inside a block takes the insert's layer.
-fn layer_of<'a>(ctx: &'a Ctx, c: &'a cadcraft_doc::Common) -> &'a str {
-    if c.layer == "0" { ctx.block_layer.as_deref().unwrap_or("0") } else { c.layer.as_str() }
 }
 
 fn shown_in(c: &cadcraft_doc::Common, layer: Option<&cadcraft_doc::Layer>, layer_name: &str, plotting: bool, frozen: &[String]) -> bool {
     c.visible && layer.is_none_or(|l| l.visible() && (!plotting || l.plot)) && !frozen.iter().any(|f| f.eq_ignore_ascii_case(layer_name))
+}
+
+/// The layer an object with properties `c` is drawn on: layer "0" inside a block takes the block
+/// reference's layer.
+fn effective_layer<'a>(ctx: &'a Ctx, c: &'a cadcraft_doc::Common) -> &'a str {
+    layer_drawn_on(ctx, &c.layer)
+}
+
+/// [`effective_layer`] for an object on layer `layer`.
+pub(crate) fn layer_drawn_on<'a>(ctx: &'a Ctx, layer: &'a str) -> &'a str {
+    if layer == "0" { ctx.block_layer.as_deref().unwrap_or("0") } else { layer }
+}
+
+/// Whether a block reference that [`resolve`] finds hidden still shows the objects of its block
+/// that are on layers of their own: it is hidden only because its layer is off (or not plotted,
+/// when plotting). As in AutoCAD, the objects on layer 0 take the reference's layer and stay
+/// hidden, the others (attributes too) are drawn when their own layer is on. A frozen layer (also
+/// frozen in the viewport) or an invisible reference hides everything.
+pub(crate) fn contents_outlive_layer(ctx: &Ctx, e: &Entity) -> bool {
+    let c = &e.common;
+    let layer_name = effective_layer(ctx, c);
+    c.visible && !ctx.d.layer(layer_name).is_some_and(|l| l.frozen) && !ctx.frozen.iter().any(|f| f.eq_ignore_ascii_case(layer_name))
 }
 
 /// [`resolve`] for an object's properties `c`.
@@ -38,7 +55,7 @@ pub(crate) fn resolve_common(ctx: &Ctx, c: &cadcraft_doc::Common, plotting: bool
 /// [`resolve_common`] with `frozen` as the layers the viewport leaves out.
 fn resolve_in(ctx: &Ctx, c: &cadcraft_doc::Common, plotting: bool, frozen: &[String]) -> Resolved {
     let d = ctx.d;
-    let layer_name = layer_of(ctx, c);
+    let layer_name = effective_layer(ctx, c);
     let layer = d.layer(layer_name);
     let visible = shown_in(c, layer, layer_name, plotting, frozen);
     let layer_color = ctx.layer_color(layer_name).unwrap_or(Color::Index(7));

@@ -296,3 +296,21 @@ fn zoomwheel_reverses_the_wheel_direction_only() {
     next.execute("options", &json!({ "reset": true })).unwrap();
     assert!(close(next.wheel_zoom_factor(50.0), fwd), "a reset puts it back");
 }
+
+/// The current layer is never frozen, whatever the view's layer snapshot says: what is drawn next
+/// would not show.
+#[test]
+fn restoring_a_views_layer_snapshot_keeps_the_current_layer_thawed() {
+    let mut s = session();
+    for name in ["GUIDE", "OTHER"] {
+        s.execute("layer.new", &json!({ "name": name })).unwrap();
+        s.execute("layer.set", &json!({ "name": name, "frozen": true })).unwrap();
+    }
+    s.execute("view", &json!({ "option": "save", "name": "V" })).unwrap();
+    s.execute("layer.current", &json!({ "name": "GUIDE" })).unwrap();
+    s.execute("layer.set", &json!({ "name": "OTHER", "frozen": false })).unwrap();
+    s.execute("view", &json!({ "option": "restore", "name": "V" })).unwrap();
+    let frozen = |name: &str| s.doc().unwrap().layer(name).unwrap().frozen;
+    assert!(!frozen("GUIDE"), "the current layer");
+    assert!(frozen("OTHER"), "the snapshot is restored on the other layers");
+}
