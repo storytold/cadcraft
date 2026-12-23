@@ -397,4 +397,14 @@ fn dimspace_puts_no_dimension_close_in_front_of_one_it_may_not_move() {
     s.execute("dimspace", &json!({ "base": base, "handles": [held, free], "spacing": 0.1 })).unwrap();
     let beyond = height(&s, free) - height(&s, base);
     assert!((beyond - 0.1).abs() < 1e-9, "locked half a spacing beyond the place: the free one is {beyond} beyond the base");
+
+    // A spacing so small that the tolerance is more than half of it: the locked one lies on the
+    // place, and the free one still goes one spacing beyond it, not on it.
+    let spacing = 1.5e-9;
+    let (mut s, hs) = stack(&[1.0, 1.0 + spacing, 1.0 + spacing / 3.0]);
+    let [base, held, free] = &hs[..] else { panic!("three dimensions") };
+    lock(&mut s, held);
+    s.execute("dimspace", &json!({ "base": base, "handles": [held, free], "spacing": spacing })).unwrap();
+    let beyond = height(&s, free) - height(&s, held);
+    assert!((beyond - spacing).abs() < spacing / 100.0, "a spacing of {spacing}: the free one is {beyond} beyond the locked one");
 }
