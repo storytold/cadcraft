@@ -24,6 +24,14 @@ fn ends(s: &Session, h: &str) -> (Vec2, Vec2) {
     }
 }
 
+/// Both full 3D ends of line `h`, for checks that a refused command left the line as it was.
+fn full(s: &Session, h: &str) -> (Vec3, Vec3) {
+    match &s.doc().unwrap().entity(Handle::parse_hex(h).unwrap()).unwrap().kind {
+        EntityKind::Line(l) => (l.a, l.b),
+        k => panic!("not a line: {k:?}"),
+    }
+}
+
 /// The arcs in the drawing as (centre, radius, start point, end point, middle point), CCW.
 fn arcs(s: &Session) -> Vec<(Vec2, f64, Vec2, Vec2, Vec2)> {
     s.doc()
@@ -214,9 +222,9 @@ fn fillet_rounds_raised_parallel_lines_at_their_elevation() {
     let mut s = Session::new();
     let (first, second) = (line(&mut s, [0.0, 0.0], [10.0, 0.0]), line(&mut s, [0.0, 4.0], [8.0, 4.0]));
     lift(&mut s, &second, 5.0);
-    let before = (ends(&s, &first), ends(&s, &second));
+    let before = (full(&s, &first), full(&s, &second));
     assert!(s.execute("fillet", &json!({ "h1": first, "p1": [9, 0], "h2": second, "p2": [7, 4] })).is_err());
-    assert_eq!((ends(&s, &first), ends(&s, &second)), before);
+    assert_eq!((full(&s, &first), full(&s, &second)), before);
     assert!(arcs(&s).is_empty());
 }
 
@@ -245,10 +253,10 @@ fn fillet_puts_the_arc_in_the_space_of_the_lines() {
     let mut s = Session::new();
     let first = line(&mut s, [0.0, 0.0], [10.0, 0.0]);
     let second = line_in(&mut s, &paper, [0.0, 4.0], [8.0, 4.0]);
-    let before = (ends(&s, &first), ends(&s, &second));
+    let before = (full(&s, &first), full(&s, &second));
     let err = s.execute("fillet", &json!({ "h1": first, "p1": [9, 0], "h2": second, "p2": [7, 4] })).unwrap_err().to_string();
     assert!(err.contains("same space"), "{err}");
-    assert_eq!((ends(&s, &first), ends(&s, &second)), before);
+    assert_eq!((full(&s, &first), full(&s, &second)), before);
     assert_eq!(arcs_in(&s, &paper) + arcs_in(&s, &Space::Model), 0);
 }
 
@@ -256,32 +264,34 @@ fn fillet_puts_the_arc_in_the_space_of_the_lines() {
 fn fillet_refuses_collinear_lines_and_parallel_rays() {
     let mut s = Session::new();
     let (a, b) = (line(&mut s, [0.0, 0.0], [10.0, 0.0]), line(&mut s, [12.0, 0.0], [20.0, 0.0]));
-    let before = (ends(&s, &a), ends(&s, &b));
+    let before = (full(&s, &a), full(&s, &b));
     let q = json!({ "h1": a, "p1": [9, 0], "h2": b, "p2": [13, 0], "radius": 1 });
     assert!(s.execute("fillet", &q).is_err());
-    assert_eq!((ends(&s, &a), ends(&s, &b)), before);
+    assert_eq!((full(&s, &a), full(&s, &b)), before);
     assert!(arcs(&s).is_empty());
 
     s.script("RAY 0,4 5,4\n\n").unwrap();
     let ray = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Ray(_))).unwrap().handle.hex();
     let q = json!({ "h1": a, "p1": [9, 0], "h2": ray, "p2": [3, 4], "radius": 1 });
+    let line_before = full(&s, &a);
     let err = s.execute("fillet", &q).unwrap_err().to_string();
     assert!(err.contains("not supported"), "{err}");
+    assert_eq!(full(&s, &a), line_before, "the line is unchanged by the refused ray pair");
     assert!(arcs(&s).is_empty());
 
     // The second line's kept end would be the arc's end, leaving it no length.
     let short = line(&mut s, [5.0, 4.0], [10.0, 4.0]);
-    let before = (ends(&s, &a), ends(&s, &short));
+    let before = (full(&s, &a), full(&s, &short));
     let q = json!({ "h1": a, "p1": [9, 0], "h2": short, "p2": [12, 4] });
     assert!(s.execute("fillet", &q).is_err());
-    assert_eq!((ends(&s, &a), ends(&s, &short)), before);
+    assert_eq!((full(&s, &a), full(&s, &short)), before);
     assert!(arcs(&s).is_empty());
 
     // CHAMFER still has no corner to cut between parallel lines.
     let c = line(&mut s, [0.0, 4.0], [8.0, 4.0]);
-    let before = (ends(&s, &a), ends(&s, &c));
+    let before = (full(&s, &a), full(&s, &c));
     assert!(s.execute("chamfer", &json!({ "h1": a, "p1": [9, 0], "h2": c, "p2": [7, 4], "d1": 1 })).is_err());
-    assert_eq!((ends(&s, &a), ends(&s, &c)), before);
+    assert_eq!((full(&s, &a), full(&s, &c)), before);
 }
 
 /// The first line ends at (10,0), so the arc ends at (10,4). The second line already ends there and
@@ -300,7 +310,7 @@ fn no_trim_makes_the_arc_where_trim_would_leave_the_line_no_length() {
             // Trim: refused, the drawing is not modified and no undo step is added.
             let mut s = Session::new();
             let (first, second) = (line(&mut s, [0.0, 0.0], [10.0, 0.0]), line(&mut s, [a.x, a.y], [b.x, b.y]));
-            let (l1, l2) = (ends(&s, &first), ends(&s, &second));
+            let (l1, l2) = (full(&s, &first), full(&s, &second));
             let (objects, undo) = (s.doc().unwrap().model.iter().count(), s.state().unwrap().undo.len());
             if command_line {
                 s.log.clear();
@@ -316,7 +326,7 @@ fn no_trim_makes_the_arc_where_trim_would_leave_the_line_no_length() {
                 let err = s.execute("fillet", &q).unwrap_err().to_string();
                 assert!(err.contains("no length left"), "{err}");
             }
-            assert_eq!((ends(&s, &first), ends(&s, &second)), (l1, l2), "Trim leaves both lines as they were");
+            assert_eq!((full(&s, &first), full(&s, &second)), (l1, l2), "Trim leaves both lines as they were");
             assert_eq!(s.doc().unwrap().model.iter().count(), objects, "no object was added");
             assert_eq!(s.state().unwrap().undo.len(), undo, "no undo step was added");
 
@@ -353,22 +363,26 @@ fn no_trim_still_refuses_lines_that_cannot_be_rounded() {
     let q = |first: &str, second: &str| json!({ "h1": first, "p1": [9, 0], "h2": second, "p2": [7, 4], "trim": false });
     let mut s = Session::new();
     let (first, second) = (line(&mut s, [0.0, 0.0], [10.0, 0.0]), line(&mut s, [0.0, 4.0], [8.0, 4.0]));
-    let before = (ends(&s, &first), ends(&s, &second));
-    // Another elevation.
+    // Another elevation: compare both full 3D lines right after the refusal.
     lift(&mut s, &second, 3.0);
+    let before = (full(&s, &first), full(&s, &second));
     let err = s.execute("fillet", &q(&first, &second)).unwrap_err().to_string();
     assert!(err.contains("not in the same plane"), "{err}");
+    assert_eq!((full(&s, &first), full(&s, &second)), before, "the elevated pair is unchanged");
     lift(&mut s, &second, 0.0);
     // In line: no gap to round.
     let inline = line(&mut s, [12.0, 0.0], [20.0, 0.0]);
+    let before = (full(&s, &first), full(&s, &inline));
     let err = s.execute("fillet", &json!({ "h1": first, "p1": [9, 0], "h2": inline, "p2": [13, 0], "trim": false })).unwrap_err().to_string();
     assert!(err.contains("no gap"), "{err}");
+    assert_eq!((full(&s, &first), full(&s, &inline)), before, "the in-line pair is unchanged");
     // A locked layer.
     s.execute("layer.new", &json!({ "name": "L" })).unwrap();
     s.doc_mut().unwrap().modify_entity(Handle::parse_hex(&second).unwrap(), |e| e.common.layer = "L".into()).unwrap();
     s.execute("layer.set", &json!({ "name": "L", "locked": true })).unwrap();
+    let before = (full(&s, &first), full(&s, &second));
     let err = s.execute("fillet", &q(&first, &second)).unwrap_err().to_string();
     assert!(err.contains("locked"), "{err}");
-    assert_eq!((ends(&s, &first), ends(&s, &second)), before);
+    assert_eq!((full(&s, &first), full(&s, &second)), before, "the locked pair is unchanged");
     assert!(arcs(&s).is_empty(), "nothing was added");
 }
