@@ -356,3 +356,75 @@ fn lines_with_different_data_of_their_own_are_both_kept() {
         assert_eq!(left([None, None], end), 1);
     }
 }
+
+/// Two coincident lines whose extension dictionaries are built by `make(line, dict, record_base)`:
+/// how many are left.
+fn lines_left_with(make: impl Fn(Handle, Handle, u64) -> Vec<cadcraft_engine::doc::foreign::ForeignObject>) -> usize {
+    use cadcraft_engine::doc::foreign::ForeignExtra;
+    let mut s = Session::new();
+    let lines = [line(&mut s, [0.0, 0.0], [10.0, 0.0]), line(&mut s, [0.0, 0.0], [10.0, 0.0])];
+    let f = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().foreign);
+    for (i, h) in lines.into_iter().enumerate() {
+        let dict = Handle(0x9000 + 0x10 * i as u64);
+        f.objects.extend(make(h, dict, dict.0 + 1));
+        f.entities.insert(h, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
+    }
+    ok(&mut s, json!({}));
+    count(&s)
+}
+
+#[test]
+fn dictionary_entries_compare_in_any_order_and_raw_text_stays_text() {
+    use cadcraft_engine::doc::RawTag;
+    use cadcraft_engine::doc::foreign::ForeignObject;
+    let raw = |code: i32, value: String| RawTag { code, value };
+    let obj = |h: Handle, kind: &str, tags: Vec<RawTag>| ForeignObject { handle: h, kind: kind.into(), tags };
+    // The same two entries, listed in opposite orders: still equal.
+    let entries = |reverse: bool| {
+        move |line: Handle, dict: Handle, base: u64| {
+            let (a, b) = (Handle(base), Handle(base + 1));
+            let mut pairs = vec![(String::from("NOTE"), a, "A"), (String::from("META"), b, "B")];
+            if reverse {
+                pairs.reverse();
+            }
+            let mut tags = vec![raw(5, dict.hex()), raw(330, line.hex())];
+            for (name, h, _) in &pairs {
+                tags.extend([raw(3, name.clone()), raw(360, h.hex())]);
+            }
+            let rec = |h: Handle, v: &str| obj(h, "XRECORD", vec![raw(5, h.hex()), raw(330, dict.hex()), raw(1, v.into())]);
+            vec![obj(dict, "DICTIONARY", tags), rec(a, "A"), rec(b, "B")]
+        }
+    };
+    let (fwd, rev) = (entries(false), entries(true));
+    assert_eq!(lines_left_with(|l, d, b| if d.0 == 0x9000 { fwd(l, d, b) } else { rev(l, d, b) }), 1);
+    // Raw handle-group text equal to the mark of a reference is not that reference.
+    let held = |value: fn(Handle, Handle) -> String| {
+        move |line: Handle, dict: Handle, base: u64| {
+            let rec = Handle(base);
+            vec![
+                obj(dict, "DICTIONARY", vec![raw(5, dict.hex()), raw(330, line.hex()), raw(3, "N".into()), raw(360, rec.hex())]),
+                obj(rec, "XRECORD", vec![raw(5, rec.hex()), raw(330, dict.hex()), raw(340, value(line, dict))]),
+            ]
+        }
+    };
+    let by_line = held(|line, _| line.hex());
+    let by_text = held(|_, _| "@".into());
+    assert_eq!(lines_left_with(|l, d, b| if d.0 == 0x9000 { by_line(l, d, b) } else { by_text(l, d, b) }), 2);
+    assert_eq!(lines_left_with(by_line), 1);
+    let by_dict = held(|_, dict| dict.hex());
+    let by_place = held(|_, _| "#0".into());
+    assert_eq!(lines_left_with(|l, d, b| if d.0 == 0x9000 { by_dict(l, d, b) } else { by_place(l, d, b) }), 2);
+    // A record only its owner handle ties to the dictionary is data of the line too.
+    let orphan = |value: &'static str| {
+        move |line: Handle, dict: Handle, base: u64| {
+            let rec = Handle(base);
+            vec![
+                obj(dict, "DICTIONARY", vec![raw(5, dict.hex()), raw(330, line.hex())]),
+                obj(rec, "XRECORD", vec![raw(5, rec.hex()), raw(330, dict.hex()), raw(1, value.into())]),
+            ]
+        }
+    };
+    let (a, b) = (orphan("A"), orphan("B"));
+    assert_eq!(lines_left_with(|l, d, base| if d.0 == 0x9000 { a(l, d, base) } else { b(l, d, base) }), 2);
+    assert_eq!(lines_left_with(a), 1);
+}

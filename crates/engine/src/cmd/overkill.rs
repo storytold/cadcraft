@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use cadcraft_doc::foreign::{Foreign, ForeignObject, is_handle_group};
-use cadcraft_doc::{Circle, Common, Entity, EntityKind, Handle};
+use cadcraft_doc::{Circle, Common, Entity, EntityKind, Handle, RawTag};
 use cadcraft_geom::{TAU, Vec2, Vec3, ccw_sweep, norm_angle};
 use serde_json::{Value, json};
 
@@ -204,32 +204,125 @@ struct Cand {
     protected: bool,
 }
 
-/// What an object's extension dictionary holds, as a key: two objects with equal keys carry the
-/// same data, each in its own copy. `None` for an object without one, or with an empty one.
-///
-/// The records are written out in the order they are reached, with the handles inside the
-/// dictionary replaced by their places in that order and the object's own by a mark.
-fn own_data(f: &Foreign, objects: &BTreeMap<Handle, &ForeignObject>, h: Handle) -> Option<String> {
-    let root = f.entities.get(&h)?.xdict?;
-    if !objects.get(&root)?.tags.iter().any(|t| matches!(t.code, 350 | 360)) {
-        return None;
-    }
-    let tree = Foreign::tree_in(objects, root);
-    let place: HashMap<Handle, usize> = tree.iter().enumerate().map(|(i, h)| (*h, i)).collect();
-    let mut key: Vec<(i32, String)> = Vec::new();
-    for o in tree.iter().filter_map(|h| objects.get(h)) {
-        key.push((0, o.kind.clone()));
-        for t in o.tags.iter().filter(|t| t.code != 5) {
-            let target = is_handle_group(t.code).then(|| Handle::parse_hex(t.value.trim())).flatten();
-            let value = match target {
-                Some(to) if to == h => "@".into(),
-                Some(to) => place.get(&to).map_or_else(|| t.value.clone(), |i| format!("#{i}")),
-                None => t.value.clone(),
-            };
-            key.push((t.code, value));
+/// Most objects of one extension dictionary's tree that are compared.
+const MAX_TREE: usize = 4096;
+
+/// The kept objects, indexed on first use: a drawing whose candidates have no extension
+/// dictionary never pays for it.
+struct KeptData<'a> {
+    f: &'a Foreign,
+    index: Option<(BTreeMap<Handle, &'a ForeignObject>, HashMap<Handle, Vec<Handle>>)>,
+}
+
+/// An object's owner: its first group 330 outside the groups of reactors and the like.
+fn owner_of(o: &ForeignObject) -> Option<Handle> {
+    let mut in_group = false;
+    for t in &o.tags {
+        match t.code {
+            102 => in_group = t.value.trim().starts_with('{'),
+            330 if !in_group => return Handle::parse_hex(t.value.trim()),
+            _ => {}
         }
     }
-    serde_json::to_string(&key).ok()
+    None
+}
+
+/// An object's groups with the entries of a dictionary (a name and the handles that follow it)
+/// in the order of their names, so that dictionaries holding the same entries compare equal
+/// whatever order they list them in. The groups of anything else, and the order within a
+/// record's data, stay as they are.
+fn canonical_tags(o: &ForeignObject) -> Vec<&RawTag> {
+    let kind = o.kind.trim();
+    if !(kind.eq_ignore_ascii_case("DICTIONARY") || kind.eq_ignore_ascii_case("ACDBDICTIONARYWDFLT")) {
+        return o.tags.iter().collect();
+    }
+    let mut rest: Vec<&RawTag> = Vec::new();
+    let mut entries: Vec<Vec<&RawTag>> = Vec::new();
+    let mut cur: Option<Vec<&RawTag>> = None;
+    for t in &o.tags {
+        match t.code {
+            3 => {
+                entries.extend(cur.take());
+                cur = Some(vec![t]);
+            }
+            350 | 360 if cur.is_some() => cur.get_or_insert_default().push(t),
+            _ => {
+                entries.extend(cur.take());
+                rest.push(t);
+            }
+        }
+    }
+    entries.extend(cur);
+    entries.sort_by(|a, b| a.first().map(|t| &t.value).cmp(&b.first().map(|t| &t.value)));
+    rest.into_iter().chain(entries.into_iter().flatten()).collect()
+}
+
+impl<'a> KeptData<'a> {
+    fn new(f: &'a Foreign) -> Self {
+        Self { f, index: None }
+    }
+
+    /// What an object's extension dictionary holds, as a key: two objects with equal keys carry
+    /// the same data, each in its own copy. `None` for an object without one, or with an empty
+    /// one.
+    ///
+    /// The data is the dictionary and what it owns: the objects its entries point to and the ones
+    /// that name an object of the tree as their owner (a file keeps those on save too, even where
+    /// no entry lists them). They are written out in the order they are reached, with the handles
+    /// inside the tree replaced by their places in that order and the object's own by a mark. A
+    /// tree too large to compare gets a key of its own object's: it is kept.
+    fn of(&mut self, h: Handle) -> Option<String> {
+        let f = self.f;
+        let root = f.entities.get(&h)?.xdict?;
+        let (objects, owned) = self.index.get_or_insert_with(|| {
+            let objects = f.object_index();
+            let mut owned: HashMap<Handle, Vec<Handle>> = HashMap::new();
+            for o in objects.values() {
+                if let Some(p) = owner_of(o) {
+                    owned.entry(p).or_default().push(o.handle);
+                }
+            }
+            (objects, owned)
+        });
+        let first = objects.get(&root)?;
+        if !first.tags.iter().any(|t| matches!(t.code, 350 | 360)) && !owned.contains_key(&root) {
+            return None;
+        }
+        let mut tree = vec![root];
+        let mut place: HashMap<Handle, usize> = HashMap::from([(root, 0)]);
+        let mut i = 0;
+        while let Some(&at) = tree.get(i) {
+            i += 1;
+            let Some(o) = objects.get(&at) else { continue };
+            let listed = canonical_tags(o).into_iter().filter(|t| matches!(t.code, 350 | 360)).filter_map(|t| Handle::parse_hex(t.value.trim()));
+            for c in listed.chain(owned.get(&at).into_iter().flatten().copied()) {
+                if !objects.contains_key(&c) || place.contains_key(&c) {
+                    continue;
+                }
+                if tree.len() >= MAX_TREE {
+                    return Some(format!("unbounded:{}", h.hex()));
+                }
+                place.insert(c, tree.len());
+                tree.push(c);
+            }
+        }
+        let mut key: Vec<(i32, String)> = Vec::new();
+        for o in tree.iter().filter_map(|h| objects.get(h)) {
+            key.push((0, o.kind.clone()));
+            for t in canonical_tags(o).into_iter().filter(|t| t.code != 5) {
+                let target = is_handle_group(t.code).then(|| Handle::parse_hex(t.value.trim())).flatten();
+                let value = match target {
+                    Some(to) if to == h => "@".into(),
+                    Some(to) => place.get(&to).map_or_else(|| t.value.clone(), |i| format!("#{i}")),
+                    // Text that is no handle stays text: never equal to a mark or a place.
+                    None if is_handle_group(t.code) => format!("={}", t.value),
+                    None => t.value.clone(),
+                };
+                key.push((t.code, value));
+            }
+        }
+        serde_json::to_string(&key).ok()
+    }
 }
 
 /// Run OVERKILL on `hs` (or the whole current space). Objects on locked layers are left alone.
@@ -249,14 +342,14 @@ fn overkill(s: &mut Session, hs: Option<Vec<Handle>>, o: &Opts) -> Result<Report
     }
     // Data other programs keep on an object is compared like a property: deleting the object
     // would delete it.
-    let objects = d.foreign.object_index();
+    let mut kept = KeptData::new(&d.foreign);
     let mut props: HashMap<(String, Option<String>), u32> = HashMap::new();
     let mut cands: Vec<Cand> = Vec::new();
     for e in d.space(&space).map(|st| st.iter()).into_iter().flatten() {
         if only.as_ref().is_some_and(|set| !set.contains(&e.handle)) || d.layer(&e.common.layer).is_some_and(|l| l.locked) {
             continue;
         }
-        let key = (o.prop_key(&e.common), own_data(&d.foreign, &objects, e.handle));
+        let key = (o.prop_key(&e.common), kept.of(e.handle));
         let n = props.len() as u32;
         let prop = *props.entry(key).or_insert(n);
         cands.push(Cand { e: (**e).clone(), prop, protected: followed.contains(&e.handle) });
