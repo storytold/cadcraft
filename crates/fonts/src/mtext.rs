@@ -558,18 +558,36 @@ impl Breaker<'_> {
 
     /// Add text `t` in format `f`, one slice per line, each measured as a whole. Each slice is
     /// decoded on its own, so one that starts inside an underlined or overlined run opens with
-    /// that run's toggles (which have no width).
+    /// that run's toggles. Tracking can give those toggles width, so include them when measuring.
     fn text(&mut self, t: &str, format: usize, f: &Fmt) {
         let ends = line_ends(t);
         // Units before the zero-width run that ends `t` (measured from the back, stopping at the
         // first unit with width), which no slice leaves on a line alone. Each unit is measured on
         // its own, so a long zero-width run costs linear time, not one measure per suffix.
-        let zero = |s: &str| crate::text_width(&f.font, s, f.height, f.wf) <= 0.0;
+        let zero = |s: &str| text_width_in(f, s) <= 0.0;
         let tail = ends.len() - ends.windows(2).rev().take_while(|w| matches!(w, [(a, ..), (b, ..)] if t.get(*a..*b).is_some_and(zero))).count();
         let (mut done, mut start, mut under, mut over) = (0usize, 0usize, false, false);
         while let Some(rest) = ends.get(done..).filter(|rest| !rest.is_empty()) {
-            let measure =
-                |k: usize| rest.get(k.saturating_sub(1)).and_then(|&(end, ..)| t.get(start..end)).map_or(f64::INFINITY, |s| text_width_in(f, s));
+            let open = match (under, over) {
+                (true, true) => "%%u%%o",
+                (true, false) => "%%u",
+                (false, true) => "%%o",
+                (false, false) => "",
+            };
+            let measure = |k: usize| {
+                rest.get(k.saturating_sub(1))
+                    .and_then(|&(end, ..)| t.get(start..end))
+                    .map_or(f64::INFINITY, |s| if open.is_empty() { text_width_in(f, s) } else { text_width_in(f, &format!("{open}{s}")) })
+            };
+            // Positive-width slices already flush when none fits. A zero-width start can fit the
+            // clamped room, even when settling the pending tracking would overfill this line.
+            // Keep an entirely zero-width tail with the preceding text.
+            if self.used > 0.0 && self.trail > 0.0 && self.used + self.trail > self.room + 1e-9 && done + 1 < tail {
+                let first = rest.first().and_then(|&(end, ..)| t.get(start..end)).unwrap_or_default();
+                if !crate::decode_controls(first).first().is_some_and(|&(c, ..)| crate::bidi::is_mark(c)) {
+                    self.flush(0.0);
+                }
+            }
             let (fit, width) = if *self.budget == 0 {
                 (rest.len(), measure(rest.len()))
             } else {
@@ -586,8 +604,8 @@ impl Breaker<'_> {
             if done < ends.len() && self.used + self.trail + width <= 0.0 {
                 continue;
             }
-            let open = format!("{}{}", if under { "%%u" } else { "" }, if over { "%%o" } else { "" });
-            self.push(Seg::Text(open + t.get(start..end).unwrap_or_default()), format, width, f);
+            let slice = t.get(start..end).unwrap_or_default();
+            self.push(Seg::Text(format!("{open}{slice}")), format, width, f);
             (start, under, over) = (end, end_under, end_over);
             if done < ends.len() {
                 self.flush(0.0);
@@ -1658,20 +1676,29 @@ mod tests {
         let w = crate::text_width(&TextFont::Stroke, "W", 1.0, 1.0);
         let width = crate::text_width(&TextFont::Stroke, "WWW", 1.0, 1.0) * 1.05;
         let mut overflow = Vec::new();
-        for (contents, width) in [
-            (r"\T2;WWWWWWWWWW", width),
-            (r"\pxql;\T2;WWWWWWWWWW", width),
-            (r"\T2;W{\C1;W}", 2.0),
-            (r"{\T2;\C1;W}{\T2;\C2;W}", 2.5 * w),
-            (r"\pxql;\T2;W{\C1;W}", 2.0),
-            (r"\T2;W{\C1;WW}", 2.0),
-            (r"\pxi-4,l4;\T2;W WWW", 7.5),
+        for (contents, width, attach) in [
+            (r"\T2;WWWWWWWWWW", width, 1),
+            (r"\pxql;\T2;WWWWWWWWWW", width, 1),
+            (r"\T2;W{\C1;W}", 2.0, 1),
+            (r"{\T2;\C1;W}{\T2;\C2;W}", 2.5 * w, 1),
+            (r"\pxql;\T2;W{\C1;W}", 2.0, 1),
+            (r"\T2;W{\C1;WW}", 2.0, 1),
+            (r"\pxi-4,l4;\T2;W WWW", 7.5, 1),
+            ("\\T2;W{\\C1;\u{200B}W}", 1.0, 3),
+            (r"\T2;%%uWWWW", 7.5, 1),
+            (r"\T2;W\\U+200B", 13.0, 1),
         ] {
-            let layout = layout_mtext_with(contents, &MTextParams { width, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) });
-            assert_eq!(layout.lines.concat().replace(' ', ""), contents.matches('W').collect::<String>(), "{contents}");
-            let max_x = layout.strokes.iter().flatten().map(|p| p.x).reduce(f64::max).expect("word draws strokes");
-            if layout.lines.len() <= 1 || max_x > width + 1e-6 {
-                overflow.push((contents, width, max_x, layout.lines));
+            let layout = layout_mtext_with(contents, &MTextParams { width, attach, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) });
+            let visible = |lines: &[String]| lines.concat().replace(' ', "").replace("%%u", "");
+            let wrapped = visible(&layout.lines);
+            assert_eq!(wrapped.matches('W').count(), contents.matches('W').count(), "{contents}");
+            assert_eq!(wrapped, visible(&lay(contents, 0.0).lines), "{contents}");
+            let xs = || layout.strokes.iter().flatten().map(|p| p.x);
+            let min_x = xs().reduce(f64::min).expect("word draws strokes");
+            let max_x = xs().reduce(f64::max).expect("word draws strokes");
+            let (left, right) = if attach == 3 { (-width, 0.0) } else { (0.0, width) };
+            if layout.lines.len() <= 1 || min_x < left - 1e-6 || max_x > right + 1e-6 {
+                overflow.push((contents, width, min_x, max_x, layout.lines));
             }
         }
         assert!(overflow.is_empty(), "words did not wrap within their columns: {overflow:?}");
