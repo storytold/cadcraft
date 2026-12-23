@@ -320,7 +320,8 @@ fn filled_area(l: &[Vec2]) -> f64 {
 const MAX_PROBE_HEIGHTS: usize = 32;
 
 /// A point inside a loop and away from its edges: the middle of the widest part of the loop on a
-/// horizontal line halfway between two neighbouring vertex heights. Of the largest gaps between
+/// horizontal line halfway between two neighbouring vertex heights (a quarter and three quarters of
+/// the way up when the loop has no width halfway, as where it crosses itself). Of the largest gaps between
 /// heights, the one with the most room both ways is taken: a spike that runs out and back along one
 /// line can be the tallest part of a loop, and has no inside. The loop is given about a point of its
 /// own, so that the middles don't round onto an edge.
@@ -336,19 +337,26 @@ fn interior_point(l: &[Vec2]) -> Option<Vec2> {
         if gap <= room {
             break;
         }
-        let y = lo + gap * 0.5;
-        let mut xs: Vec<f64> = l
-            .iter()
-            .zip(l.iter().cycle().skip(1))
-            .filter(|(a, b)| (a.y > y) != (b.y > y))
-            .map(|(a, b)| a.x + (b.x - a.x) * ((y - a.y) / (b.y - a.y)))
-            .collect();
-        xs.sort_by(f64::total_cmp);
-        let widest = xs.iter().step_by(2).zip(xs.iter().skip(1).step_by(2)).max_by(|(a, b), (c, d)| (*b - *a).total_cmp(&(*d - *c)));
-        let Some((x0, x1)) = widest else { continue };
-        let p = Vec2::new(x0 + (x1 - x0) * 0.5, y);
-        if gap.min(x1 - x0) > room && *x0 < p.x && p.x < *x1 && p.is_finite() {
-            best = Some((gap.min(x1 - x0), p));
+        // Where the loop crosses itself in the middle of the gap its lobes can meet there and have no
+        // width, so a quarter and three quarters of the way up are tried before the next gap.
+        for fraction in [0.5, 0.25, 0.75] {
+            let y = lo + gap * fraction;
+            let mut xs: Vec<f64> = l
+                .iter()
+                .zip(l.iter().cycle().skip(1))
+                .filter(|(a, b)| (a.y > y) != (b.y > y))
+                .map(|(a, b)| a.x + (b.x - a.x) * ((y - a.y) / (b.y - a.y)))
+                .collect();
+            xs.sort_by(f64::total_cmp);
+            let widest = xs.iter().step_by(2).zip(xs.iter().skip(1).step_by(2)).max_by(|(a, b), (c, d)| (*b - *a).total_cmp(&(*d - *c)));
+            let Some((x0, x1)) = widest else { continue };
+            let p = Vec2::new(x0 + (x1 - x0) * 0.5, y);
+            if *x0 < p.x && p.x < *x1 && p.is_finite() {
+                if gap.min(x1 - x0) > room {
+                    best = Some((gap.min(x1 - x0), p));
+                }
+                break;
+            }
         }
     }
     best.map(|(_, p)| p)
@@ -977,6 +985,10 @@ mod role_dedup_tests {
         // A spike out past the outer loop and back makes the island's box the larger one, but fills nothing.
         let long_spike = pts(&[(2.0, 2.0), (8.0, 2.0), (8.0, 8.0), (8.0, 100.0), (8.0, 8.0), (2.0, 8.0)]);
         assert_eq!(nesting_depths(&[&square, &long_spike]), [0, 1], "an island with a spike past the outer loop");
+        // The lobes of an hourglass meet halfway up, where it has no width.
+        let hourglass = pts(&[(0.0, 0.0), (10.0, 10.0), (0.0, 10.0), (10.0, 0.0)]);
+        let frame = pts(&[(-1.0, -1.0), (11.0, -1.0), (11.0, 11.0), (-1.0, 11.0)]);
+        assert_eq!(nesting_depths(&[&hourglass, &frame]), [1, 0], "an hourglass in a square");
         // Far from the origin, loops one representable step high or wide have no world coordinate between their edges.
         let far = 2f64.powi(50);
         let wide = pts(&[(0.0, far - 1.0), (10.0, far - 1.0), (10.0, far + 2.0), (0.0, far + 2.0)]);
