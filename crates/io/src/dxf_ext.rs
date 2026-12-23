@@ -1102,7 +1102,8 @@ pub(crate) fn plot_styles_key(n: usize) -> String {
 /// any later table of the same name as one of those. Each record is no longer than the
 /// [`MAX_PAYLOAD`] the reader accepts, so the tables go on in a further record rather than being
 /// refused together. A table that alone would not fit (none does within the caps of a sanitized
-/// table) is left out.
+/// table) is left out. Only the first [`MAX_PLOT_STYLE_TABLES`] tables are written, as many as
+/// are read back.
 pub(crate) fn plot_style_records(tables: &[PlotStyleTable]) -> Vec<Vec<String>> {
     plot_style_records_within(tables, MAX_PAYLOAD)
 }
@@ -1115,7 +1116,8 @@ fn plot_style_records_within(tables: &[PlotStyleTable], budget: usize) -> Vec<Ve
     // entries stays after it, in a version 2 record. The app makes no such pair; a file can hold it.
     let mut exact = std::collections::HashSet::new();
     let mut ordered: Vec<(u32, &PlotStyleTable)> = Vec::with_capacity(tables.len());
-    for table in tables {
+    // The reader keeps this many, so they are chosen before the order changes.
+    for table in tables.iter().take(MAX_PLOT_STYLE_TABLES) {
         let name = table.name.to_ascii_uppercase();
         if table.has_rgb_entries() || exact.contains(&name) {
             exact.insert(name);
@@ -1135,7 +1137,7 @@ fn plot_style_records_within(tables: &[PlotStyleTable], budget: usize) -> Vec<Ve
             continue;
         }
         match groups.last_mut() {
-            Some((v, group)) if *v == version && group.len() < MAX_PLOT_STYLE_TABLES && size + cost <= room => {
+            Some((v, group)) if *v == version && size + cost <= room => {
                 group.push(table);
                 size += cost;
             }
@@ -1606,6 +1608,19 @@ mod tests {
         // Ours reads them all, the exact ones last, and saves them the same way again.
         let read = read_plot_style_records(text_of(&records)).unwrap();
         assert_eq!(read, [a, b, exact("x.ctb"), exact("y.ctb")]);
+        assert_eq!(plot_style_records(&read), records);
+    }
+
+    #[test]
+    fn the_first_tables_up_to_the_readers_limit_are_the_ones_kept() {
+        let mut tables = vec![exact("x.ctb")];
+        tables.extend((0..MAX_PLOT_STYLE_TABLES).map(|i| named(&format!("t{i}.stb"))));
+        let records = plot_style_records(&tables);
+        let read = read_plot_style_records(text_of(&records)).unwrap();
+        // The exact one is written last, but it is among the first 1,000 of the drawing.
+        assert_eq!(read.len(), MAX_PLOT_STYLE_TABLES);
+        assert_eq!(read.last(), Some(&tables[0]));
+        assert_eq!(read[..MAX_PLOT_STYLE_TABLES - 1], tables[1..MAX_PLOT_STYLE_TABLES]);
         assert_eq!(plot_style_records(&read), records);
     }
 
