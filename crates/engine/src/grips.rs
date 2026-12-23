@@ -573,6 +573,17 @@ impl Session {
 /// the annotation scale it shows at and its position there. `view`: the active viewport's scale
 /// in MSPACE ([`crate::DocState::anno_view`]), else the current annotation scale applies.
 pub fn shown_grips(d: &Drawing, e: &Entity, view: Option<f64>) -> Vec<Vec2> {
+    let mut g = d.anno_shown_in(e, view).grips();
+    // A clipped reference's boundary vertices follow its own grips.
+    g.extend(clip::vertex_grips(d, e));
+    g
+}
+
+/// The grips of [`shown_grips`] without a clipped reference's boundary vertices: the ones another
+/// object's grip drags along when they sit on the same point (connected objects stay connected).
+/// A boundary vertex is only edited when it is itself the grip dragged, never by sharing a point
+/// with another object's grip. The indices are those of [`shown_grips`].
+pub fn shown_own_grips(d: &Drawing, e: &Entity, view: Option<f64>) -> Vec<Vec2> {
     d.anno_shown_in(e, view).grips()
 }
 
@@ -582,10 +593,14 @@ pub fn shown_grips(d: &Drawing, e: &Entity, view: Option<f64>) -> Vec<Vec2> {
 /// back to paper size).
 pub fn stretch_shown(d: &Drawing, e: &Entity, index: usize, to: Vec2, view: Option<f64>) -> Option<Entity> {
     let with = |kind: EntityKind| Some(Entity { kind, ..e.clone() });
+    // A boundary grip of a clipped reference comes after the reference's own grips.
+    if let Some(i) = index.checked_sub(e.kind.grips().len()).filter(|_| matches!(e.kind, EntityKind::Insert(_))) {
+        return clip::stretch(d, e, &[(i, to)]);
+    }
     let (Some(scale), cadcraft_doc::AnnoDraw::Scaled { factor, by }) = (d.anno_shown_scale_in(e, view), d.anno_draw_in(e, view)) else {
         return with(stretch_grip(&e.kind, index, to)?);
     };
-    let shown = cadcraft_doc::anno_placed(e, factor, by).kind;
+    let shown = d.anno_placed(e, factor, by).kind;
     let from = *shown.grips().get(index)?;
     let delta = to - from;
     if !delta.is_finite() {
@@ -612,14 +627,64 @@ pub fn stretch_shown(d: &Drawing, e: &Entity, index: usize, to: Vec2, view: Opti
             }
             EntityKind::Dimension(dm)
         }
-        (k, _) => cadcraft_doc::anno_scaled(&Entity { kind: k, ..e.clone() }, 1.0 / factor).kind,
+        (k, _) => {
+            let mut back = cadcraft_doc::anno_scaled(&Entity { kind: k.clone(), ..e.clone() }, 1.0 / factor).kind;
+            keep_unedited_heights(&mut back, &e.kind, &shown, &k);
+            back
+        }
     };
     with(k)
+}
+
+/// Heights the stretch left as they were take their stored value back when the object goes to
+/// paper size. A multileader's text or a block attribute stored at 0 is drawn at its resolved
+/// height ([`Drawing::text_height`], [`Drawing::mtext_height`]); that height scaled back to paper
+/// would store a real height the user never set. Only a height the edit changed (`edited` differs
+/// from `shown`) is written back from the resolved one. A TEXT or MTEXT has no height grip, so its
+/// stretch never reaches this helper (`cadcraft_doc::is_position_grip`).
+fn keep_unedited_heights(back: &mut EntityKind, stored: &EntityKind, shown: &EntityKind, edited: &EntityKind) {
+    match (back, stored, shown, edited) {
+        (EntityKind::MLeader(b), EntityKind::MLeader(s), EntityKind::MLeader(sh), EntityKind::MLeader(k)) => {
+            if let (Some(bt), Some(st), Some(sht), Some(kt)) = (b.text.as_mut(), s.text.as_ref(), sh.text.as_ref(), k.text.as_ref())
+                && kt.height == sht.height
+            {
+                bt.height = st.height;
+            }
+        }
+        (EntityKind::Insert(b), EntityKind::Insert(s), EntityKind::Insert(sh), EntityKind::Insert(k)) => {
+            for (i, ba) in b.attribs.iter_mut().enumerate() {
+                let (Some(sa), Some(sha), Some(ka)) = (s.attribs.get(i), sh.attribs.get(i), k.attribs.get(i)) else {
+                    continue;
+                };
+                if ka.text.height == sha.text.height {
+                    ba.text.height = sa.text.height;
+                }
+                if let (Some(bm), Some(sm), Some(shm), Some(km)) =
+                    (ba.multiline.as_mut(), sa.multiline.as_ref(), sha.multiline.as_ref(), ka.multiline.as_ref())
+                    && km.mtext.height == shm.mtext.height
+                {
+                    bm.mtext.height = sm.mtext.height;
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Polyline helper kept public for the UI: segment midpoints are grips too.
 pub fn polyline_grip_count(p: &LwPolyline) -> usize {
     p.vertices.len() + Polyline { vertices: p.vertices.clone(), closed: p.closed }.segments().len().min(p.vertices.len())
+}
+
+mod clip;
+pub use clip::{ClipArrow, clip_arrow};
+
+/// `e` (a clipped reference) with several boundary grips moved at once: `moves` are
+/// `(index, to)` with `index` counted from the first boundary grip, `to` in drawing coordinates.
+/// All apply to the boundary as it is now, so two hot corners of one rectangle keep their
+/// meaning. `None` when a move is impossible or the result is not a boundary XCLIP accepts.
+pub fn stretch_boundary_grips(d: &Drawing, e: &Entity, moves: &[(usize, Vec2)]) -> Option<Entity> {
+    clip::stretch(d, e, moves)
 }
 
 #[cfg(test)]
