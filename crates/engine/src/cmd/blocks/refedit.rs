@@ -1064,6 +1064,25 @@ fn replace_file(file: &std::path::Path, real: &std::path::Path, bytes: &[u8]) ->
 
 // ---------------- while editing ----------------
 
+/// A working object can reverse its endpoints or vertex order. Allow only
+/// those snap changes, keeping each link in its original slot on the same object.
+fn only_working_snaps_changed(before: &Entity, after: &Entity, edited: impl Fn(Handle) -> bool) -> bool {
+    use cadcraft_doc::AssocSnap::{End, Start, Vertex};
+    let (EntityKind::Dimension(old), EntityKind::Dimension(new)) = (&before.kind, &after.kind) else { return false };
+    if old.assoc == new.assoc || before.common != after.common {
+        return false;
+    }
+    // Copy only the permitted snaps. Comparing the whole dimension below
+    // also checks link count, order, point names and handles.
+    let mut expected = old.clone();
+    for (a, b) in expected.assoc.iter_mut().zip(&new.assoc) {
+        if a.snap != b.snap && matches!((&a.snap, &b.snap), (Start, End) | (End, Start) | (Vertex { .. }, Vertex { .. })) && edited(a.handle) {
+            a.snap.clone_from(&b.snap);
+        }
+    }
+    expected == *new
+}
+
 /// After a command ran: objects it created join the working set, and a command that changed
 /// anything outside the working set is undone (returns the reason).
 pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) -> Option<String> {
@@ -1080,9 +1099,13 @@ pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) ->
     // a typed command was waiting is the working set's, and the command may change it.
     let owned: HashSet<Handle> = rb.items.iter().chain(&ra.items).map(|i| i.copy).chain(rb.ghosts.iter().map(|g| g.0)).chain([rb.insert]).collect();
     let stores = |d: &Drawing| std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).cloned().collect::<Vec<_>>();
-    let touched = stores(before)
-        .iter()
-        .any(|store| store.iter().any(|e| !owned.contains(&e.handle) && !st.doc.entity(e.handle).is_some_and(|a| Arc::ptr_eq(a, e))));
+    // DIMREASSOCIATE can switch ends on a working object without editing it.
+    let edited = |h| rb.is_working(h) && before.entity(h).zip(st.doc.entity(h)).is_some_and(|(a, b)| !Arc::ptr_eq(a, b));
+    let touched = stores(before).iter().any(|store| {
+        store.iter().any(|e| {
+            !owned.contains(&e.handle) && !st.doc.entity(e.handle).is_some_and(|a| Arc::ptr_eq(a, e) || only_working_snaps_changed(e, a, edited))
+        })
+    });
     if touched {
         st.restore_drawing(before.clone());
         return Some("Only the working set can be edited during REFEDIT (REFSET adds objects, REFCLOSE ends the edit).".into());

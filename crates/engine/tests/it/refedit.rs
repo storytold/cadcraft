@@ -1,7 +1,7 @@
 //! REFEDIT, REFSET and REFCLOSE: editing a block reference in place (#813).
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Common, Drawing, EntityKind, Handle, Insert, Space};
+use cadcraft_engine::doc::{AssocSnap, Common, Drawing, EntityKind, Handle, Insert, Space};
 use cadcraft_engine::geom::Vec3;
 use serde_json::{Value, json};
 
@@ -126,6 +126,168 @@ fn objects_outside_the_working_set_cannot_be_edited() {
     // Starting another edit, or saving, is refused.
     assert!(s.execute("refedit", &json!({ "handle": c })).is_err());
     assert!(s.execute("save", &json!({ "path": "/nonexistent-dir/x.dxf" })).is_err());
+}
+
+fn edit_with_host_dimension() -> (Session, String, Handle) {
+    let (mut s, insert, _) = setup();
+    let arc = h(&s.execute("arc", &json!({"center":[0,0],"radius":10,"start":0,"end":90})).unwrap());
+    let dim = h(&s.execute("dimaligned", &json!({"p1":[10,0],"p2":[30,0],"at":[20,-5]})).unwrap());
+    let d = Handle::parse_hex(&dim).unwrap();
+    s.execute("refedit", &json!({"handle":insert})).unwrap();
+    s.execute("refset", &json!({"add":[arc]})).unwrap();
+    (s, arc, d)
+}
+
+fn check_host_dimension(s: &Session, d: Handle, x: f64, snap: Option<AssocSnap>) {
+    let EntityKind::Dimension(dm) = &s.doc().unwrap().entity(d).unwrap().kind else { panic!() };
+    assert!(dm.p13.xy().near(cadcraft_engine::geom::Vec2::new(x, 0.), 1e-6));
+    assert!((dm.measurement - (30. - x)).abs() < 1e-6);
+    assert_eq!(dm.assoc.len(), usize::from(snap.is_some()));
+    if let Some(snap) = snap {
+        assert_eq!(dm.assoc[0].snap, snap);
+        assert!(dm.p13.xy().near(cadcraft_engine::assoc::snap_point(s.doc().unwrap(), &dm.assoc[0]).unwrap(), 1e-6));
+    }
+}
+
+#[test]
+fn mirror_working_arc_updates_outside_dimension_and_saves() {
+    let (mut s, arc, d) = edit_with_host_dimension();
+    check_host_dimension(&s, d, 10., Some(AssocSnap::Start));
+    s.execute("mirror", &json!({"handles":[arc],"p1":[0,0],"p2":[0,1],"erase":true})).unwrap();
+    check_host_dimension(&s, d, -10., Some(AssocSnap::End));
+    s.undo().unwrap();
+    check_host_dimension(&s, d, 10., Some(AssocSnap::Start));
+    s.redo().unwrap();
+    check_host_dimension(&s, d, -10., Some(AssocSnap::End));
+    s.execute("refclose", &json!({"option":"save"})).unwrap();
+    // Save moves the host arc into the block. Its old handle no longer exists.
+    assert!(s.doc().unwrap().block("B").unwrap().entities.iter().any(|e| matches!(e.kind, EntityKind::Arc(_))));
+    check_host_dimension(&s, d, -10., None);
+}
+
+#[test]
+fn grip_mirror_working_arc_updates_outside_dimension_and_discards() {
+    let (mut s, arc, d) = edit_with_host_dimension();
+    s.execute("grip.mirror", &json!({"handles":[arc],"base":[0,0],"to":[0,1],"copy":false})).unwrap();
+    check_host_dimension(&s, d, -10., Some(AssocSnap::End));
+    s.execute("refclose", &json!({"option":"discard"})).unwrap();
+    // Discard leaves objects added from the host in the host.
+    assert_eq!(s.doc().unwrap().block("B").unwrap().entities.len(), 2);
+    check_host_dimension(&s, d, -10., Some(AssocSnap::End));
+}
+
+#[test]
+fn mirror_cannot_edit_outside_dimension_alongside_its_links() {
+    let (mut s, arc, d) = edit_with_host_dimension();
+    let err = s.execute("mirror", &json!({"handles":[arc,d.hex()],"p1":[0,0],"p2":[0,1],"erase":true})).unwrap_err();
+    assert!(err.to_string().contains("Only the working set"), "{err}");
+    check_host_dimension(&s, d, 10., Some(AssocSnap::Start));
+}
+
+fn refuse_host_link_edit(s: &mut Session, d: Handle, command: &str) {
+    let before = s.doc().unwrap().entity(d).unwrap().clone();
+    let err = s.execute(command, &json!({"handles":[d.hex()]})).unwrap_err();
+    assert!(err.to_string().contains("Only the working set"), "{err}");
+    assert_eq!(s.doc().unwrap().entity(d).unwrap(), &before);
+}
+
+#[test]
+fn dimdisassociate_cannot_remove_outside_link() {
+    let (mut s, _, d) = edit_with_host_dimension();
+    refuse_host_link_edit(&mut s, d, "dimdisassociate");
+    check_host_dimension(&s, d, 10., Some(AssocSnap::Start));
+}
+
+#[test]
+fn dimreassociate_cannot_add_outside_link_at_the_same_point() {
+    let (mut s, _, d) = edit_with_host_dimension();
+    s.execute("refset", &json!({"add":[d.hex()]})).unwrap();
+    s.execute("dimdisassociate", &json!({"handles":[d.hex()]})).unwrap();
+    s.execute("refset", &json!({"remove":[d.hex()]})).unwrap();
+    refuse_host_link_edit(&mut s, d, "dimreassociate");
+    check_host_dimension(&s, d, 10., None);
+}
+
+#[test]
+fn dimreassociate_cannot_switch_only_the_outside_snap() {
+    let (mut s, _, d) = edit_with_host_dimension();
+    // Put the origin on the other end without changing its Start link.
+    s.execute("refset", &json!({"add":[d.hex()]})).unwrap();
+    s.execute("move", &json!({"handles":[d.hex()],"delta":[-10,10]})).unwrap();
+    s.execute("refset", &json!({"remove":[d.hex()]})).unwrap();
+    let doc = s.doc().unwrap();
+    let EntityKind::Dimension(dm) = &doc.entity(d).unwrap().kind else { panic!() };
+    let mut expected = dm.assoc.clone();
+    assert_eq!(expected[0].snap, AssocSnap::Start);
+    expected[0].snap = AssocSnap::End;
+    assert_eq!(cadcraft_engine::assoc::reassociate(doc, &Space::Model, dm), expected);
+    refuse_host_link_edit(&mut s, d, "dimreassociate");
+}
+
+#[test]
+fn dimreassociate_refuses_an_already_attached_outside_dimension() {
+    let (mut s, _, d) = edit_with_host_dimension();
+    refuse_host_link_edit(&mut s, d, "dimreassociate");
+    check_host_dimension(&s, d, 10., Some(AssocSnap::Start));
+}
+
+#[test]
+fn mirror_working_arc_leaves_the_other_outside_link_alone() {
+    let (mut s, arc, d) = edit_with_host_dimension();
+    let line = h(&s.execute("line", &json!({"points":[[30,0],[30,40]]})).unwrap());
+    s.execute("refset", &json!({"add":[d.hex()]})).unwrap();
+    s.execute("dimreassociate", &json!({"handles":[d.hex()]})).unwrap();
+    s.execute("refset", &json!({"remove":[d.hex(),line]})).unwrap();
+    s.execute("mirror", &json!({"handles":[arc],"p1":[0,0],"p2":[0,1],"erase":true})).unwrap();
+    let EntityKind::Dimension(dm) = &s.doc().unwrap().entity(d).unwrap().kind else { panic!() };
+    assert!((dm.measurement - 40.).abs() < 1e-6);
+    assert_eq!(dm.assoc.len(), 2);
+    assert_eq!(dm.assoc[0].snap, AssocSnap::End);
+    assert_eq!(dm.assoc[1].handle.hex(), line);
+    assert_eq!(dm.assoc[1].snap, AssocSnap::Start);
+}
+
+#[test]
+fn working_dimension_can_disassociate_and_reassociate() {
+    let (mut s, _, d) = edit_with_host_dimension();
+    s.execute("refset", &json!({"add":[d.hex()]})).unwrap();
+    s.execute("dimdisassociate", &json!({"handles":[d.hex()]})).unwrap();
+    check_host_dimension(&s, d, 10., None);
+    s.execute("dimreassociate", &json!({"handles":[d.hex()]})).unwrap();
+    check_host_dimension(&s, d, 10., Some(AssocSnap::Start));
+}
+
+#[test]
+fn mirror_cannot_reflect_arc_outside_working_set() {
+    let (mut s, arc, d) = edit_with_host_dimension();
+    s.execute("refset", &json!({"remove":[arc]})).unwrap();
+    let err = s.execute("mirror", &json!({"handles":[arc],"p1":[0,0],"p2":[0,1],"erase":true})).unwrap_err();
+    assert!(err.to_string().contains("Only the working set"), "{err}");
+    check_host_dimension(&s, d, 10., Some(AssocSnap::Start));
+}
+
+#[test]
+fn break_working_polyline_keeps_outside_dimension_on_its_vertex() {
+    let (mut s, insert, _) = setup();
+    let poly = h(&s.execute("pline", &json!({"vertices":[[0,0],[20,0],[20,20],[0,20]],"closed":true})).unwrap());
+    let dim = h(&s.execute("dimlinear", &json!({"p1":[0,20],"p2":[40,20],"at":[20,30]})).unwrap());
+    let d = Handle::parse_hex(&dim).unwrap();
+    s.execute("refedit", &json!({"handle":insert})).unwrap();
+    s.execute("refset", &json!({"add":[poly]})).unwrap();
+    let check = |s: &Session, index, x: f64| {
+        let EntityKind::Dimension(dm) = &s.doc().unwrap().entity(d).unwrap().kind else { panic!() };
+        assert_eq!(dm.assoc.len(), 1);
+        let link = &dm.assoc[0];
+        assert_eq!(link.point, "p13");
+        assert_eq!(link.handle.hex(), poly);
+        assert_eq!(link.snap, AssocSnap::Vertex { index });
+        assert_eq!((dm.p13.x, dm.p13.y), (x, 20.));
+    };
+    check(&s, 3, 0.);
+    s.execute("break", &json!({"handle":poly,"p1":[10,0],"p2":[20,10]})).unwrap();
+    check(&s, 2, 0.);
+    s.execute("move", &json!({"handles":[poly],"delta":[5,0]})).unwrap();
+    check(&s, 2, 5.);
 }
 
 #[test]

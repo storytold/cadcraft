@@ -71,6 +71,8 @@ mod dim_style_menu;
 mod dim_text_frame;
 mod dim_vars;
 mod dimassoc_clearance;
+mod dimassoc_copy;
+mod dimassoc_mirror;
 mod dimassoc_mode;
 mod dimassoc_saved;
 mod dimoverride_locked;

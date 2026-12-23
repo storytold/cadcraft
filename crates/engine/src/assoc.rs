@@ -7,6 +7,21 @@ use std::sync::Arc;
 use cadcraft_doc::{AssocSnap, DimAssoc, DimKind, Dimension, Drawing, EntityKind, Handle, Space};
 use cadcraft_geom::{Vec2, Vec3};
 
+/// Point each reference at its counterpart in this set of copies, including
+/// the second line of an intersection. Leave unselected sources alone.
+pub(crate) fn remap_copied_links(dm: &mut Dimension, map: &std::collections::HashMap<Handle, Handle>) {
+    for a in &mut dm.assoc {
+        if let Some(&new) = map.get(&a.handle) {
+            a.handle = new;
+        }
+        if let AssocSnap::Intersection { other } = &mut a.snap
+            && let Some(&new) = map.get(other)
+        {
+            *other = new;
+        }
+    }
+}
+
 /// Definition point names in the order they are tried.
 const POINTS: [&str; 5] = ["defpt", "p13", "p14", "p15", "p16"];
 
@@ -320,11 +335,22 @@ fn recompute_carrying(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing
     let mut deltas: Vec<Vec2> = Vec::new();
     let mut moved: Vec<String> = Vec::new();
     let was = prev.unwrap_or(dm);
+    let mut previous = was.assoc.iter();
     nd.assoc.retain(|a| {
-        let Some(old) = def_point(was, &a.point) else { return false };
-        // Only follow if the point sat on the object before the change, as attached then (BREAK
-        // and TRIM may have moved the attachment to a piece of the object since).
-        let held = was.assoc.iter().find(|o| o.point == a.point).unwrap_or(a);
+        // A mirror exchanges DIMARC slots in place and edits the source even
+        // when reflection across y=x leaves the endpoints at the same coordinates.
+        // DIMREASSOCIATE can replace one slot with the other on an untouched source.
+        let held = previous
+            .next()
+            .filter(|old| {
+                old.handle == a.handle
+                    && exchanged_endpoint(was, old, a)
+                    && before.entity(a.handle).zip(after.entity(a.handle)).is_some_and(|(x, y)| !Arc::ptr_eq(x, y))
+            })
+            // BREAK and TRIM can change the source while keeping the slot.
+            .or_else(|| was.assoc.iter().find(|o| o.point == a.point))
+            .unwrap_or(a);
+        let Some(old) = def_point(was, &held.point) else { return false };
         if let Some(prev) = snap_point(before, held)
             && !close(prev, old.xy())
         {
@@ -413,6 +439,16 @@ pub(crate) fn remeasure(dm: &mut Dimension, d: &Drawing) {
     }
 }
 
+fn exchanged_endpoint(prev: &Dimension, old: &DimAssoc, a: &DimAssoc) -> bool {
+    matches!(prev.kind, DimKind::ArcLength) && matches!((old.point.as_str(), a.point.as_str()), ("p13", "p14") | ("p14", "p13"))
+}
+
+// Mirroring DIMARC alone exchanges its endpoint slots. That isn't a new
+// attachment: leave the reflected points in place until a source moves.
+fn had_attachment(prev: &Dimension, a: &DimAssoc) -> bool {
+    prev.assoc.iter().any(|old| (old.point == a.point || exchanged_endpoint(prev, old, a)) && old.handle == a.handle && old.snap == a.snap)
+}
+
 /// After a change: update every associative dimension whose objects changed.
 /// Returns the number of dimensions updated.
 pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
@@ -435,7 +471,7 @@ pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
                 let touched = dm.assoc.iter().any(|a| {
                     src_changed(before, d, a.handle)
                         || matches!(a.snap, AssocSnap::Intersection { other } if src_changed(before, d, other))
-                        || prev.is_some_and(|p| !p.assoc.contains(a))
+                        || prev.is_some_and(|p| !had_attachment(p, a))
                 });
                 if !touched {
                     continue;

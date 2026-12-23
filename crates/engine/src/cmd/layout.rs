@@ -503,11 +503,15 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.doc_mut()?;
     let Some(src) = d.layouts.iter().find(|l| l.name == from).cloned() else { return Err(bad("layout.copy", "no such layout")) };
     let order = d.layouts.iter().map(|l| l.tab_order).max().unwrap_or(0).saturating_add(1);
+    // Allocate all handles first: a dimension can precede its sources on the sheet.
     let copies: std::collections::HashMap<Handle, Handle> = src.entities.iter().map(|e| (e.handle, d.new_handle())).collect();
     let mut store = EntityStore::new();
     for e in src.entities.iter() {
         let Some(&handle) = copies.get(&e.handle) else { continue };
         let mut copy = Entity { handle, ..Entity::clone(e) };
+        if let EntityKind::Dimension(dm) = &mut copy.kind {
+            crate::assoc::remap_copied_links(dm, &copies);
+        }
         // A clipped viewport takes the copy of its boundary, not the one left on the source layout.
         if let EntityKind::Viewport(v) = &mut copy.kind {
             v.clip = v.clip.map(|c| copies.get(&c).copied().unwrap_or(c));
