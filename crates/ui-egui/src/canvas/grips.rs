@@ -62,7 +62,7 @@ pub(super) fn draw_selection_grips(app: &mut CadApp, painter: &egui::Painter, xf
         if let Some(e) = st.doc.entity(*h)
             && st.shows(e)
         {
-            let grips = e.kind.grips();
+            let grips = cadcraft_engine::grips::shown_grips(&st.doc, e, st.anno_view());
             let count = grips.len();
             for (gi, g) in grips.into_iter().enumerate() {
                 let sp = xf.to_screen(g);
@@ -87,6 +87,7 @@ pub(super) fn draw_selection_grips(app: &mut CadApp, painter: &egui::Painter, xf
         }
     }
     crate::dyngrips::draw(app, painter, xf, rect, hover_pos);
+    crate::clipgrips::draw(app, painter, xf, rect, hover_pos);
 }
 
 /// A click on grip `g` (idle): Shift+click makes it hot or cold again; a plain click starts
@@ -182,7 +183,7 @@ pub(super) fn grip_at(app: &CadApp, xf: &Xf, hover: Option<Pos2>) -> Option<(Han
         if !st.shows(e) || st.doc.layer(&e.common.layer).is_some_and(|l| l.locked) {
             continue;
         }
-        let grips = e.kind.grips();
+        let grips = cadcraft_engine::grips::shown_grips(&st.doc, e, st.anno_view());
         let count = grips.len();
         for (i, g) in grips.into_iter().enumerate() {
             let sp = xf.to_screen(g);

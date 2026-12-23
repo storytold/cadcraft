@@ -53,7 +53,8 @@ with a downloaded drawing does not run.
 Each drawing has its own variables and functions. A routine is one undo step, whatever commands
 it runs. A routine that waits for input (`getpoint`, `pause`) lets the window work meanwhile;
 Esc stops it with "Function cancelled", which `*error*` receives. A long loop runs a slice per
-frame, so the window stays live and Esc stops it too.
+frame, so the window stays live and Esc stops it too, also inside a function that `vl-sort`,
+`vl-remove-if`, `vl-remove-if-not`, `vl-member-if`, `vl-every` or `vl-some` calls.
 
 A script (SCRIPT, `cadcraft-cli run --script`, the control channel's and MCP's `script`) lets a
 routine it starts or answers run on to its end, or to the input it waits for, before it gives its
@@ -87,9 +88,38 @@ reached", malformed source is a reader error, and every built-in checks its argu
   `vl-string-search vl-string-subst vl-string-trim vl-string-left-trim vl-string-right-trim
   vl-string-translate vl-string->list vl-list->string vl-prin1-to-string vl-princ-to-string
   vl-symbol-name vl-symbol-value vl-filename-base vl-filename-extension vl-filename-directory`
+- **Strings, more:** `vl-string-position vl-string-elt vl-string-mismatch`
+- **Numbers, more:** `boole`
 - **Geometry:** `polar distance angle inters trans` (`trans` between the WCS (0), the current UCS (1), display coordinates (2, 3: the WCS in a plan view) and an object's OCS (an entity name or an extrusion direction); `getpoint` and friends answer in the current UCS and `command` takes UCS points, while entity lists stay in world coordinates)
+- **Curves:** `vlax-curve-getStartParam vlax-curve-getEndParam vlax-curve-getStartPoint
+  vlax-curve-getEndPoint vlax-curve-getDistAtParam vlax-curve-getParamAtDist
+  vlax-curve-getPointAtParam vlax-curve-getPointAtDist vlax-curve-getParamAtPoint
+  vlax-curve-getDistAtPoint vlax-curve-getClosestPointTo vlax-curve-getClosestPointToProjection
+  vlax-curve-getFirstDeriv vlax-curve-getSecondDeriv vlax-curve-getArea vlax-curve-isClosed
+  vlax-curve-isPeriodic vlax-curve-isPlanar`, on lines, arcs, circles, polylines (2D and 3D),
+  ellipses and splines, given by entity name. Parameters are AutoLISP's: a line's is the
+  distance along it, an arc's or a circle's the angle, a polyline's the vertex index (plus the
+  fraction of the segment after it), an ellipse's or a spline's its own. Ellipses and splines
+  are exact too: lengths and areas are integrated along the curve itself, the same lengths
+  LENGTHEN measures.
 - **Output and files:** `princ prin1 print prompt terpri alert open close read-line write-line
-  findfile`
+  read-char write-char findfile`
+- **Menus and status line:** `grtext` shows nothing (there is no status line or screen-menu box)
+  and returns its text. `menucmd` returns nil for menu actions, which have no menu to act on;
+  `"M=text"` returns the text, but a DIESEL expression (`$(...)`) is not evaluated yet: it returns
+  nil and says so on the command line.
+- **Files and folders:** `vl-file-copy` (never over an existing file; appends with its third
+  argument) `vl-file-delete vl-file-rename vl-file-size vl-file-systime` (local time: 7 elements on Windows,
+  8 with milliseconds elsewhere) `vl-file-directory-p vl-directory-files` (sorted) `vl-mkdir`. On the web, where there is no
+  file system, they answer nil.
+- **Environment:** `getenv setenv`. What `setenv` sets lasts while CADCraft runs; `getenv` falls
+  back to the operating system's variables. Under [automation roots](mcp.md#confining-file-access)
+  `getenv` never reads the system: it answers only what `setenv` set under them in the same
+  session, else nil. Those values are kept apart from the ones set without roots and last as long as
+  that session.
+- **Object snaps:** `osnap` (`"_end,_mid"`, the same names as at a prompt), within the aperture.
+- **Names:** `getcname` (`"line"` gives `"_LINE"`, `"_line"` gives `"LINE"`), `snvalid`,
+  `atoms-family`
 - **Errors:** `*error*`, `vl-catch-all-apply vl-catch-all-error-p vl-catch-all-error-message`
 - **Drawing:** `command` (also `command-s`, `vl-cmdf`) with `pause`, entity names and `entsel`
   lists at prompts picking one object (a bare name picks at its DXF group 10 point, as in AutoCAD),
@@ -100,11 +130,15 @@ reached", malformed source is a reader error, and every built-in checks its argu
   `namedobjdict dictsearch dictnext tblobjname`, with `entget` and `handent` of the non-graphic
   objects they reach (table records, dictionaries, layouts and their plot settings); `textbox`
 - **Input:** `initget getpoint getcorner getdist getangle getorient getreal getint getstring
-  getkword entsel nentsel`
+  getkword entsel nentsel getfiled`. `getfiled` asks for the name at the command line, as with
+  FILEDIA 0 (no dialog opens from LISP): a bare name gets the extension, Enter takes the default
+  (nil without one), and unless flag 1 asks for a new file the file must exist. A new-file request
+  asks “Replace it? [Yes/No]” before accepting an existing file unless flag 32 is set.
 - **Units:** `rtos angtos distof angtof`
 - **Angle variables:** `getvar` and `setvar` give and take ANGBASE, SNAPANG, POLARANG, HPANG,
   CHAMFERD and DIMJOGANG in radians, as in AutoCAD; the SETVAR command shows them in degrees.
-- **No-ops:** `vl-load-com gc redraw`; `ver`
+- **No-ops:** `vl-load-com gc redraw textscr graphscr textpage acad-push-dbmod acad-pop-dbmod`;
+  `ver`
 
 Entity lists use the DXF group codes of CADCraft's DXF files: what `entget` returns is what a
 DXF file holds for the object, plus `-1` (its name) and `410` (its layout). Angles (groups 50–58)
@@ -149,6 +183,18 @@ xref (flag 4), an invalid name, a block that inserts itself and a block being ed
 (REFEDIT) return nil. A definition stays open across routines until ENDBLK, but a routine that
 fails drops the one it began.
 
+`entmake` of a STYLE list adds a text style and returns the list: 2 name, 70 flags (4 vertical),
+40 height, 41 width factor, 50 oblique angle (radians, like every angle in a list), 71 generation
+flags (2 backwards, 4 upside down), 3 font file and 4 big font. Without a font file it takes the
+typeface of the `ACAD` xdata of a `-3` group (as AutoCAD stores a TrueType style), else the
+default font; `AcadAnnotative` xdata in the `-3` group sets the annotative flag. Dimensions that
+use the style's name are redrawn, as when STYLE makes it. It returns nil and changes nothing for
+a missing group 70 or a name that is empty, invalid or already in use (any case); a shape-file
+record (70 bit 1); a height below 0, a width factor not above 0 or above 100, or an oblique
+angle beyond ±85° (STYLE's limits), or a value that isn't finite; a number in group 2, 3 or 4 or
+text in a numeric group; a `-3` group that is bad or names an application other than `ACAD` and
+`AcadAnnotative`; and a drawing that holds 100,000 text styles.
+
 An INSERT in the drawing (not one inside a block definition) has its attributes as records
 after it, and `entnext` reaches them: from the block reference to its first ATTRIB, from an
 ATTRIB to the next, and from the last one to the SEQEND (group `-2`, its reference's name), then
@@ -182,7 +228,7 @@ object's own name. An object read from a file keeps that file's handle as its na
 name of its own (from `7F00000000000000` up). The names of table records, blocks, the named
 object dictionary and its dictionaries' entries stay the same while the drawing is open, also
 when it changes; an object deeper down (an entry of a dictionary inside those) keeps its name
-only until the drawing changes, after which the old name finds nothing. These lists are read-only for now: `entmod` and `entmake` don't take them.
+only until the drawing changes, after which the old name finds nothing. These lists are read-only for now: `entmod` doesn't take them, and `entmake` takes only a STYLE list (above), not another table record.
 
 ## Testing against the corpus
 

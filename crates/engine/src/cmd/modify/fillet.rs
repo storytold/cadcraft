@@ -210,7 +210,7 @@ impl FilletM {
 
 /// TRIMMODE: FILLET and CHAMFER trim or extend the selected objects to the new corner (default).
 fn trim_mode(s: &Session) -> bool {
-    s.doc().map(|d| d.header.i64("TRIMMODE", 1) != 0).unwrap_or(true)
+    s.try_doc().map(|d| d.header.i64("TRIMMODE", 1) != 0).unwrap_or(true)
 }
 
 /// The chamfer CHAMFER uses now: two distances, or length and angle when CHAMMODE = 1.
@@ -250,7 +250,7 @@ impl Interactive for FilletM {
         // The radius and distances are remembered in the drawing (FILLETRAD, CHAMFERA/B) and
         // offered as defaults; the second chamfer distance defaults to the first.
         if self.asking > 0 {
-            let hdr = |k: &str| s.doc().map(|d| d.header.f64(k, 0.0)).unwrap_or(0.0);
+            let hdr = |k: &str| s.try_doc().map(|d| d.header.f64(k, 0.0)).unwrap_or(0.0);
             let (msg, v) = match (self.chamfer, self.asking) {
                 (false, _) => ("Specify fillet radius", hdr("FILLETRAD")),
                 (true, 1) => ("Specify first chamfer distance", hdr("CHAMFERA")),
@@ -258,7 +258,7 @@ impl Interactive for FilletM {
             };
             return Prompt::new(msg, Accept::NUMBER).default(format!("{v:.4}"));
         }
-        let hdr_i = |k: &str, dflt: i64| s.doc().map(|d| d.header.i64(k, dflt)).unwrap_or(dflt);
+        let hdr_i = |k: &str, dflt: i64| s.try_doc().map(|d| d.header.i64(k, dflt)).unwrap_or(dflt);
         match self.ask {
             Some(FilletAsk::Trim) => {
                 let cur = if trim_mode(s) { "Trim" } else { "No trim" };
@@ -269,12 +269,12 @@ impl Interactive for FilletM {
                 return Prompt::new("Enter trim method", Accept::TEXT).kw(&["Distance", "Angle"]).default(cur);
             }
             Some(FilletAsk::Length) => {
-                let v = s.doc().map(|d| d.header.f64("CHAMFERC", 0.0)).unwrap_or(0.0);
+                let v = s.try_doc().map(|d| d.header.f64("CHAMFERC", 0.0)).unwrap_or(0.0);
                 return Prompt::new("Specify chamfer length on the first line", Accept::NUMBER).default(format!("{v:.4}"));
             }
             Some(FilletAsk::Angle) => {
                 let (a, au, ap) =
-                    s.doc().map(|d| (d.header.f64("CHAMFERD", 0.0), d.header.i64("AUNITS", 0), d.header.i64("AUPREC", 0))).unwrap_or((0.0, 0, 0));
+                    s.try_doc().map(|d| (d.header.f64("CHAMFERD", 0.0), d.header.i64("AUNITS", 0), d.header.i64("AUPREC", 0))).unwrap_or((0.0, 0, 0));
                 return Prompt::new("Specify chamfer angle from the first line", Accept::NUMBER).default(crate::units::format_angle(a, au, ap));
             }
             None => {}

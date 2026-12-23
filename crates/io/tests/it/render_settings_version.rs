@@ -1,10 +1,5 @@
-//! Render settings store their `AcDbRenderSettings` class version in the form of the file's
-//! version: a 2013+ file stores it one higher (a 2013 file stores a rapid RT one one lower), as
-//! acadrust reads and writes them. A kept object carries the form of the file it came from; written
-//! into a file declaring another version, it takes that version's form. The DWG bridge is an R2000
-//! DXF for a 2018 DWG: without this, a 2018 drawing's MENTALRAYRENDERSETTINGS went in with the 2018
-//! form, the DWG writer raised it once more, and BricsCAD refused the DWG ("Object improperly
-//! read", #907).
+//! Plain render settings use a version-specific base class version. Mental ray and rapid RT
+//! settings keep their stored value across both DXF and DWG versions (#907, #2471).
 
 use cadcraft_io::{SaveOptions, Version};
 
@@ -50,7 +45,7 @@ fn written(d: &cadcraft_doc::Drawing, version: Version) -> String {
 
 #[test]
 fn render_settings_class_version_takes_the_declared_versions_form() {
-    let kind = "MENTALRAYRENDERSETTINGS";
+    let kind = "RENDERSETTINGS";
     // From a 2018 file (stored 2 = class version 1 in the 2013+ form).
     let d = cadcraft_io::read_dxf(dxf("AC1032", kind, 2).as_bytes()).unwrap();
     assert_eq!(class_version(&written(&d, Version::R2018), kind), Some(2), "same version: as read");
@@ -61,19 +56,19 @@ fn render_settings_class_version_takes_the_declared_versions_form() {
     let d = cadcraft_io::read_dxf(dxf("AC1015", kind, 1).as_bytes()).unwrap();
     assert_eq!(class_version(&written(&d, Version::R2000), kind), Some(1));
     assert_eq!(class_version(&written(&d, Version::R2018), kind), Some(2));
-    // Rapid RT settings: the 2013 file alone stores one lower.
+    // Rapid RT keeps the stored base class version across file versions.
     let kind = "RAPIDRTRENDERSETTINGS";
     let d = cadcraft_io::read_dxf(dxf("AC1027", kind, 1).as_bytes()).unwrap();
     assert_eq!(class_version(&written(&d, Version::R2013), kind), Some(1));
-    assert_eq!(class_version(&written(&d, Version::R2018), kind), Some(2));
-    assert_eq!(class_version(&written(&d, Version::R2000), kind), Some(2));
+    assert_eq!(class_version(&written(&d, Version::R2018), kind), Some(1));
+    assert_eq!(class_version(&written(&d, Version::R2000), kind), Some(1));
 }
 
 /// A file that declares no `$ACADVER` gives no source form: its kept objects are written as read,
 /// not as if the new drawing's 2018 were their form.
 #[test]
 fn render_settings_without_a_declared_version_are_written_as_read() {
-    let kind = "MENTALRAYRENDERSETTINGS";
+    let kind = "RENDERSETTINGS";
     let text = dxf("AC1032", kind, 1).replace("9\n$ACADVER\n1\nAC1032\n", "");
     assert!(!text.contains("$ACADVER"));
     let d = cadcraft_io::read_dxf(text.as_bytes()).unwrap();
@@ -110,8 +105,7 @@ fn render_settings_class_version_matches_what_acadrust_writes() {
         (DxfVersion::AC1027, Version::R2013),
         (DxfVersion::AC1032, Version::R2018),
     ];
-    // As a 2018 file stores them: mental ray one higher than its class version, rapid RT as is.
-    for (kind, stored) in [("MENTALRAYRENDERSETTINGS", 2), ("RAPIDRTRENDERSETTINGS", 2)] {
+    for (kind, stored) in [("RENDERSETTINGS", 2), ("MENTALRAYRENDERSETTINGS", 2), ("RAPIDRTRENDERSETTINGS", 2)] {
         let source = std::io::Cursor::new(dxf("AC1032", kind, stored).into_bytes());
         let mut doc = acadrust::DxfReader::from_reader(source).unwrap().read().unwrap();
         let by_acadrust: Vec<(Version, String)> = versions
@@ -122,7 +116,7 @@ fn render_settings_class_version_matches_what_acadrust_writes() {
             })
             .collect();
         let forms: Vec<Option<i64>> = by_acadrust.iter().map(|(_, text)| class_version(text, kind)).collect();
-        let expected = if kind == "RAPIDRTRENDERSETTINGS" { [2, 2, 1, 2] } else { [1, 1, 2, 2] };
+        let expected = if kind == "RENDERSETTINGS" { [1, 1, 2, 2] } else { [2, 2, 2, 2] };
         assert_eq!(forms, expected.map(Some), "{kind}: acadrust's own forms for 2000, 2010, 2013, 2018");
         for (read_from, text) in &by_acadrust {
             let d = cadcraft_io::read_dxf(text.as_bytes()).unwrap();
