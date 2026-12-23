@@ -86,14 +86,17 @@ fn to_host(to_world: &Mat3, e: &Entity, h: Handle) -> Entity {
     let mut c = e.clone();
     c.handle = h;
     c.kind.transform(to_world);
+    cadcraft_doc::transform_xdata(&mut c.common.xdata, to_world);
     c
 }
 
-/// A drawing object as it belongs in the block, with the block object's handle `h`.
-fn to_block(inv: &Mat3, e: &Entity, h: Handle) -> Entity {
+/// A drawing object as it belongs in the block, with the block object's handle `h`. `source` is
+/// the block object it was copied from, if any.
+fn to_block(r: &RefEdit, inv: &Mat3, source: Option<&Entity>, e: &Entity, h: Handle) -> Entity {
     let mut c = e.clone();
     c.handle = h;
     c.kind.transform(inv);
+    crate::blockedit::xdata_back(&mut c, source, &r.to_world, inv);
     c
 }
 
@@ -572,7 +575,7 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
             && let Some(e) = doc.entity(*h).map(|e| (**e).clone())
         {
             // Back to the block, edits kept, shown faded.
-            let kept = to_block(&inv, &e, src);
+            let kept = to_block(&r, &inv, blk.entities.get(src).map(|o| &**o), &e, src);
             doc.remove_entity(*h);
             let g = doc.new_handle();
             put(doc, &r, to_host(&r.to_world, &kept, g))?;
@@ -683,7 +686,7 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<usize> {
             // A working object the user erased leaves the block.
             Some(i) => {
                 if let Some(c) = nd.entity(i.copy) {
-                    ents.push(to_block(&inv, c, e.handle));
+                    ents.push(to_block(r, &inv, Some(&**e), c, e.handle));
                 }
             }
             None => match r.released.iter().find(|x| x.handle == e.handle) {
@@ -696,7 +699,7 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<usize> {
     for i in r.items.iter().filter(|i| i.source.is_none()) {
         if let Some(c) = nd.entity(i.copy).map(|c| (**c).clone()) {
             let h = nd.new_handle();
-            ents.push(to_block(&inv, &c, h));
+            ents.push(to_block(r, &inv, None, &c, h));
             moved.push(i.copy);
         }
     }

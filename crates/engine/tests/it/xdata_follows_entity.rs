@@ -164,3 +164,70 @@ fn world_space_xdata_follows_its_object() {
         near(1042, &[size]);
     }
 }
+
+/// Block B, a line with a world-space position at (`x`,0), base point (`base`,0), and the
+/// reference to it `insert` places.
+fn world_block(x: f64, base: f64, insert: serde_json::Value) -> (Session, String) {
+    let mut s = Session::new();
+    let l = s.execute("line", &json!({ "points": [[10, 0], [20, 0]] })).unwrap()["handles"][0].clone();
+    s.execute("properties.set", &json!({ "handles": [l], "xdata": { "DEMOAPP": [[1011, [x, 0, 0]]] } })).unwrap();
+    s.execute("block", &json!({ "name": "B", "base": [base, 0], "handles": [l], "keep": "delete" })).unwrap();
+    let r = s.execute("insert", &insert).unwrap()["handle"].as_str().unwrap().to_string();
+    (s, r)
+}
+
+/// The xdata of block B's line.
+fn block_xdata(s: &Session) -> Vec<(i32, String)> {
+    let b = s.doc().unwrap().block("B").unwrap();
+    tags(&b.entities.iter().next().unwrap().common.xdata)
+}
+
+fn assert_position(s: &Session, want: [f64; 2], what: &str) {
+    let x = block_xdata(s);
+    let at = |c: i32| x.iter().find(|(k, _)| *k == c).unwrap().1.parse::<f64>().unwrap();
+    assert!((at(1011) - want[0]).abs() < 1e-9 && (at(1021) - want[1]).abs() < 1e-9, "{what}: {x:?}, not {want:?}");
+}
+
+/// The Block Editor shows a block with its base point at the origin: its xdata goes there and back
+/// with it.
+#[test]
+fn block_editor_keeps_world_space_xdata_in_block_coordinates() {
+    let at_origin = json!({ "name": "B", "at": [0, 0] });
+    for (cmd, params, want) in [("rotate", json!({ "angle": 90 }), [10.0, 1.0]), ("scale", json!({ "factor": 2 }), [12.0, 0.0])] {
+        let (mut s, _) = world_block(11.0, 10.0, at_origin.clone());
+        s.execute("bedit", &json!({ "name": "B" })).unwrap();
+        let mut params = params;
+        params["base"] = json!([0, 0]);
+        params["handles"] = json!([model_handles(&s)[0].hex()]);
+        s.execute(cmd, &params).unwrap();
+        s.execute("bclose", &json!({})).unwrap();
+        assert_position(&s, want, cmd);
+    }
+    // Saved with another object added, or with only its colour changed, its numbers are not rounded.
+    let (mut s, _) = world_block(0.1, 0.3, at_origin);
+    let before = block_xdata(&s);
+    s.execute("bedit", &json!({ "name": "B" })).unwrap();
+    let l = model_handles(&s)[0].hex();
+    s.execute("line", &json!({ "points": [[0, 0], [0, 5]] })).unwrap();
+    s.execute("bsave", &json!({})).unwrap();
+    assert_eq!(block_xdata(&s), before);
+    s.execute("properties.set", &json!({ "handles": [l], "color": "red" })).unwrap();
+    s.execute("bclose", &json!({})).unwrap();
+    assert_eq!(block_xdata(&s), before);
+}
+
+/// REFEDIT shows a block where its reference stands: its xdata goes there and back with it.
+#[test]
+fn refedit_keeps_world_space_xdata_in_block_coordinates() {
+    let (mut s, r) = world_block(1.0, 0.0, json!({ "name": "B", "at": [100, 0] }));
+    let w = s.execute("refedit", &json!({ "handle": r })).unwrap()["working"][0].clone();
+    s.execute("rotate", &json!({ "handles": [w], "base": [100, 0], "angle": 90 })).unwrap();
+    s.execute("refclose", &json!({})).unwrap();
+    assert_position(&s, [0.0, 1.0], "rotate");
+    // Through a turned and scaled reference, saved without an edit, its numbers are not rounded.
+    let (mut s, r) = world_block(0.1, 0.0, json!({ "name": "B", "at": [0.3, 7], "scale": 3, "rotation": 30 }));
+    let before = block_xdata(&s);
+    s.execute("refedit", &json!({ "handle": r })).unwrap();
+    s.execute("refclose", &json!({})).unwrap();
+    assert_eq!(block_xdata(&s), before);
+}

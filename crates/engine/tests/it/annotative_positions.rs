@@ -101,6 +101,15 @@ fn move_and_rotate_carry_every_scale() {
 }
 
 #[test]
+fn mirror_reflects_the_offset_of_a_scale() {
+    let (mut s, h) = two_scales();
+    s.execute("grip.move", &json!({ "handle": h.hex(), "index": 0, "to": [5, 5] })).unwrap();
+    s.execute("mirror", &json!({ "handles": [h.hex()], "p1": [0, 0], "p2": [0, 1], "erase": true })).unwrap();
+    let offset = shown_at(&mut s, h, "1:50") - shown_at(&mut s, h, "1:1");
+    assert!(near(offset, Vec2::new(-5.0, 5.0)), "{offset:?}");
+}
+
+#[test]
 fn annoreset_puts_every_scale_at_the_current_one() {
     let (mut s, h) = two_scales();
     s.execute("grip.move", &json!({ "handle": h.hex(), "index": 0, "to": [5, 5] })).unwrap();

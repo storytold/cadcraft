@@ -118,7 +118,7 @@ pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bo
     let pairs = clip_pairs(s, hs);
     edit_entities(s, hs, copy, &pairs, |e| {
         mirror_kind(&mut e.kind, m);
-        cadcraft_doc::transform_xdata(&mut e.common.xdata, m);
+        e.common.transform(m);
     })
 }
 
