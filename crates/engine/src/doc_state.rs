@@ -63,17 +63,18 @@ pub struct DocState {
     /// DATALINKUPDATE reads these also outside the drawing's folder ([`crate::doc_path`]). Kept
     /// with the open drawing only, never saved.
     pub(crate) chosen_links: std::collections::HashMap<std::path::PathBuf, u64>,
-    /// Opening the drawing could not fit it in a view (#3812), and the command line says so:
-    /// OPEN, for its own extents (the xref pass after it then does not say it again), or the xref
-    /// pass, for the drawing with its xrefs; RECOVER says it after its repair, if still true.
-    /// The replies of OPEN and RECOVER report it.
+    /// The Model fit could not fit the drawing in a view (#3812), at open, after the xref pass or
+    /// after RECOVER's repair. What OPEN and RECOVER report and say is [`Self::view_refused`].
     pub(crate) open_fit_refused: bool,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl DocState {
-    pub fn new(doc: Drawing, title: &str, path: Option<String>) -> Self {
+    pub fn new(mut doc: Drawing, title: &str, path: Option<String>) -> Self {
+        // A document opened from a copy of another (a comparison, a recovered copy) is a drawing
+        // of its own: new handles in one don't move the other's.
+        doc.detach_floor();
         let doc = Arc::new(doc);
         DocState {
             saved: doc.clone(),
@@ -125,9 +126,11 @@ impl DocState {
     pub(crate) fn expire_names(&mut self) {
         self.names_epoch = self.names_epoch.wrapping_add(1);
     }
-    /// Show `doc` again. It is a drawing this document already showed, so its handle seed can
-    /// give the next object a handle a removed one had. Names of INSERT records end, as they do
-    /// for Undo. The same drawing already on show is left as it is: nothing was given out again.
+    /// Show `doc` again. It is a drawing this document already showed; its handle seed may be an
+    /// older one, but new handles still start above the drawing's floor
+    /// ([`cadcraft_doc::Drawing::handle_floor`]), so no removed object's handle is given out
+    /// again. Names of INSERT records end, as they do for Undo. The same drawing already on show
+    /// is left as it is.
     pub(crate) fn restore_drawing(&mut self, doc: Arc<Drawing>) {
         if Arc::ptr_eq(&self.doc, &doc) {
             return;
@@ -237,6 +240,11 @@ impl DocState {
     }
     pub fn paper_view(&self) -> View {
         self.views.iter().find(|(s, _)| *s == self.space).map(|(_, v)| *v).unwrap_or_default()
+    }
+    /// The Model tab's live view (centre, height and twist), if this session has shown it. On a
+    /// tiled Model tab the current tile's view lives here, not in the drawing's saved tiles.
+    pub fn live_model_view(&self) -> Option<View> {
+        self.views.iter().find(|(s, _)| *s == Space::Model).map(|(_, v)| *v)
     }
     /// The screen view. Inside an MSPACE viewport this is the model-space view that maps the
     /// screen consistently with the paper view, so picks, snaps and previews work in model units.
@@ -383,6 +391,26 @@ impl DocState {
             None => f,
         };
         self.try_set_view(v)
+    }
+    /// Whether OPEN and RECOVER say the drawing is too large for a view, and their replies report
+    /// it: `open_fit_refused`, except on a layout with no sheet view of its own, which shows a fit
+    /// of its own (its first frame makes it at the canvas's size) and is not refused.
+    pub(crate) fn view_refused(&self) -> bool {
+        let sheetless = matches!(&self.space, Space::Paper(n) if self.doc.layout(n).is_some_and(|l| crate::view::sheet_view(l).is_none()));
+        self.open_fit_refused && !sheetless
+    }
+    /// The Model tab's own view, whichever tab is shown (the default view before one is set).
+    pub(crate) fn model_view(&self) -> View {
+        self.views.iter().find(|(s, _)| *s == Space::Model).map(|(_, v)| *v).unwrap_or_default()
+    }
+    /// [`Self::set_view_quiet`] for the Model tab, whichever tab is shown: a drawing that opened
+    /// on a layout fits its model space (xrefs loaded after the open) without touching the sheet's view.
+    pub(crate) fn set_model_view_quiet(&mut self, v: View) {
+        let shown = std::mem::replace(&mut self.space, Space::Model);
+        let mspace = self.mspace.take();
+        self.set_view_quiet(v);
+        self.space = shown;
+        self.mspace = mspace;
     }
     /// Set without recording view history (realtime pan/zoom frames).
     pub fn set_view_quiet(&mut self, v: View) {

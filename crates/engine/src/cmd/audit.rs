@@ -18,7 +18,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(Audit))),
         CommandSpec::new("recover", "Recover...", run_recover)
             .menu(&["File", "Drawing Utilities", "Recover..."])
-            .params("{path, copy?: bool (an unsaved copy without a file name), title?} | {data: base64, name} → {index, uid, errors, fixed, issues, message, warnings?: file read notes, view_refused: too large to fit in a view}")
+            .params("{path, copy?: bool (an unsaved copy without a file name), title?} | {data: base64, name} → {index, uid, errors, fixed, issues, message, warnings?: file read notes, view_refused: too large to fit in a view, saved_view: opened on a view that was set for it}")
             .enabled(always)
             .noundo()
             .interactive(|_| Ok(Box::new(Recover))),
@@ -81,6 +81,11 @@ fn discard_file(_: &str) {}
 fn run_audit(s: &mut Session, p: &Value) -> Result<Value> {
     let fix = bool_or(p, "fix", false);
     let mut copy = (*s.doc()?).clone();
+    if !fix {
+        // A report only: the copy is thrown away, so the handles its repair takes must not move
+        // the drawing's floor. A fixed copy replaces the drawing and keeps sharing it.
+        copy.detach_floor();
+    }
     let issues = crate::audit::repair(&mut copy);
     // A drawing without errors stays the same object: no undo step, no unsaved changes.
     if fix && !issues.is_empty() {
@@ -117,15 +122,22 @@ fn run_recover(s: &mut Session, p: &Value) -> Result<Value> {
     // point in the extents). Too large then, but not after the repair: fit it again (#3812).
     if st.open_fit_refused && !report.issues.is_empty() {
         let ext = st.doc.extents(&cadcraft_doc::Space::Model);
-        let twist = st.view().twist;
+        let twist = st.model_view().twist;
         match crate::view::open_fit(ext, twist, px) {
             Some(v) => {
-                st.set_view_quiet(v);
+                st.set_model_view_quiet(v);
                 st.open_fit_refused = false;
             }
             // Nothing left to fit (the junk was all there was) is not too large.
             None => st.open_fit_refused = !ext.is_empty(),
         }
+    }
+    // The same for a layout shown with no sheet view of its own: its open-time fit counted the junk.
+    if !report.issues.is_empty()
+        && let cadcraft_doc::Space::Paper(name) = st.space.clone()
+        && st.doc.layout(&name).is_some_and(|l| crate::view::sheet_view(l).is_none())
+    {
+        super::view::fit_paper_view(st, px);
     }
     if report.issues.is_empty() {
         // Nothing to fix: the drawing opens unchanged, like OPEN. `fix` may already
@@ -137,7 +149,7 @@ fn run_recover(s: &mut Session, p: &Value) -> Result<Value> {
         // An unsaved copy (Drawing Recovery): closing it asks to save it under a name.
         st.saved = Arc::new((*st.doc).clone());
     }
-    let (uid, view_refused) = (st.uid, st.open_fit_refused);
+    let (uid, view_refused, saved_view) = (st.uid, st.view_refused(), file::opened_on_a_view(st));
     if view_refused {
         s.echo(crate::view::OPEN_TOO_LARGE);
     }
@@ -145,6 +157,7 @@ fn run_recover(s: &mut Session, p: &Value) -> Result<Value> {
     r["index"] = json!(i);
     r["uid"] = json!(uid);
     r["view_refused"] = json!(view_refused);
+    r["saved_view"] = json!(saved_view);
     Ok(r)
 }
 

@@ -112,6 +112,18 @@ fn linear_gradient_blends_from_the_layer_colour_to_colour_2() {
     assert!(a.y < 1.0 && b.y > 9.0, "{a:?} {b:?}");
 }
 
+#[test]
+fn one_colour_gradient_is_one_plain_fill() {
+    // Both ends green: one fill, not a base fill plus up to 64 steps of small triangles (a drawing
+    // with thousands of such hatches spent the plot's point budget and lost the objects after them).
+    let l = draw(gradient("LINEAR", 0.0, Color::Index(3)), "0");
+    let fills: Vec<_> = l.prims.iter().filter(|p| p.kind == Kind::Tris).collect();
+    assert_eq!(fills.len(), 1, "one fill primitive");
+    assert!(fills.iter().all(|p| p.color == aci_rgb(3)));
+    assert!((tri_area(&l, None) - 100.0).abs() < 1e-6);
+    assert!(l.tris.len() <= 6, "the square's own two triangles: {}", l.tris.len());
+}
+
 /// Mean position of the gradient step closest in colour to `c` (the first fill is the base).
 fn nearest_step(l: &DisplayList, c: Rgb) -> Vec2 {
     let d = |x: Rgb| (i32::from(x.0) - i32::from(c.0)).abs() + (i32::from(x.1) - i32::from(c.1)).abs() + (i32::from(x.2) - i32::from(c.2)).abs();

@@ -1,8 +1,8 @@
-use crate::cmd::helpers::v3;
+use crate::cmd::helpers::{arc_at, v3};
 
 use super::{
-    Accept, Arc, EngineError, Entity, EntityKind, Handle, Input, Interactive, Line, PolyVertex, Prompt, Result, Session, Step, Value, Vec2, arc, bad,
-    bool_or, ccw_sweep, f64_or, json, line, line_line_infinite, number, point_param,
+    Accept, Arc, EngineError, Entity, EntityKind, Handle, Input, Interactive, Line, PolyVertex, Prompt, Result, Session, Step, Value, Vec2, bad,
+    bool_or, ccw_sweep, f64_or, inherit, json, line, line_line_infinite, number, point_param,
 };
 
 // ---------------- fillet / chamfer ----------------
@@ -101,14 +101,18 @@ pub(crate) fn fillet_lines(
         (t1, t2)
     };
     let common = e1.common.clone();
+    // The corner is worked out in plan; what is left of each object keeps its Z.
+    let (new1, new2) = (inherit(&e1.kind, line(k1, t1)), inherit(&e2.kind, line(k2, t2)));
+    let end_z = |k: &EntityKind| if let EntityKind::Line(l) = k { l.b.z } else { 0.0 };
+    let (z1, z2) = (end_z(&new1), end_z(&new2));
     let doc = s.doc_mut()?;
-    doc.modify_entity(h1, |e| e.kind = line(k1, t1))?;
-    doc.modify_entity(h2, |e| e.kind = line(k2, t2))?;
+    doc.modify_entity(h1, |e| e.kind = new1)?;
+    doc.modify_entity(h2, |e| e.kind = new2)?;
     let space = s.space();
     let doc = s.doc_mut()?;
     let extra = match (chamfer, new_arc) {
-        (Some(_), _) if !t1.near(t2, 1e-12) => Some(line(t1, t2)),
-        (None, Some(a)) => Some(arc(&a)),
+        (Some(_), _) if !t1.near(t2, 1e-12) => Some(EntityKind::Line(cadcraft_doc::Line { a: t1.to3(z1), b: t2.to3(z2) })),
+        (None, Some(a)) => Some(arc_at(&a, z1)),
         _ => None,
     };
     if let Some(k) = extra {
@@ -561,7 +565,7 @@ fn unbounded_after_fillet(s: &mut Session, h: Handle, was: &EntityKind) -> Resul
         _ => return Ok(()),
     };
     let ray = cadcraft_doc::RayLine { base: v3(t), dir: v3((kept - t).normalized()) };
-    doc.modify_entity(h, |e| e.kind = EntityKind::Ray(ray))?;
+    doc.modify_entity(h, |e| e.kind = inherit(was, EntityKind::Ray(ray)))?;
     Ok(())
 }
 
