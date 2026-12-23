@@ -167,3 +167,38 @@ fn pdfbook_pages_ignore_the_model_view_twist() {
     assert!(book(90) == plan, "a 90 degree view twist changes the book");
     assert!(book(45) == plan, "a 45 degree view twist changes the book");
 }
+
+/// A turned display is a rectangle in view coordinates, not a world-space window.
+#[test]
+fn plot_display_uses_the_visible_rectangle_in_a_turned_view() {
+    use cadcraft_color::Color;
+    use cadcraft_doc::{Common, EntityKind, Line, Lineweight, Space};
+    use cadcraft_engine::View;
+    use cadcraft_geom::{Vec2, Vec3};
+    use serde_json::Value;
+
+    let mut s = session();
+    s.viewport_px = (400.0, 400.0);
+    let view = View { center: Vec2::new(10.0, 20.0), height: 100.0, twist: std::f64::consts::FRAC_PI_4 };
+    assert!(s.state_mut().unwrap().set_view(view));
+    // Relative to the view centre, red at (55, 0) is visible after the turn but
+    // lies outside the equivalent world window. Blue at (45, 45) does the reverse.
+    for (x, y, color) in [(65.0, 20.0, 1), (55.0, 65.0, 5)] {
+        let line = Line { a: Vec3::new(x, y - 2.0, 0.0), b: Vec3::new(x, y + 2.0, 0.0) };
+        let common = Common { color: Color::Index(color), lineweight: Lineweight::Mm100(100), ..Default::default() };
+        s.doc_mut().unwrap().add(&Space::Model, common, EntityKind::Line(line)).unwrap();
+    }
+    let mut colors = |area: &str, window: Value| {
+        let opts = json!({ "layout": "Model", "device": "CADCraft PNG", "plotArea": area, "window": window,
+            "width": 140, "height": 140, "margins": [5, 5, 5, 5], "resolution": 100, "lineweights": true });
+        let result = s.execute("plot", &opts).unwrap();
+        let png = base64_decode(result["data"].as_str().unwrap()).unwrap();
+        let raster = cadcraft_io::raster::decode(&png).unwrap();
+        let pixels = raster.rgba().as_chunks::<4>().0;
+        let red = pixels.iter().any(|&[r, g, b, _]| r > 200 && g < 100 && b < 100);
+        let blue = pixels.iter().any(|&[r, g, b, _]| b > 200 && r < 100 && g < 100);
+        (red, blue)
+    };
+    assert_eq!(colors("window", json!([[-40, -30], [60, 70]])), (false, true), "an explicit window still uses world coordinates");
+    assert_eq!(colors("display", Value::Null), (true, false), "Display must plot the red mark visible in the turned view, not the blue mark");
+}
