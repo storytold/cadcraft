@@ -343,13 +343,15 @@ fn run_dash_xref(s: &mut Session, p: &Value) -> Result<Value> {
             let names = named(s, "-xref", p)?;
             let insert = bool_or(p, "insert", false);
             let mut d = s.doc()?.clone();
+            let mut notes = Vec::new();
             for n in &names {
-                bind::bind(&mut d, n, insert).map_err(|e| bad("-xref", e))?;
+                notes.extend(bind::bind(&mut d, n, insert).map_err(|e| bad("-xref", e))?);
             }
             *s.doc_mut()? = d;
             for n in &names {
                 s.echo(format!("Xref \"{n}\" bound."));
             }
+            notes.into_iter().for_each(|n| s.echo(n));
             Ok(json!({ "bound": names }))
         }
         "path" | "p" => {

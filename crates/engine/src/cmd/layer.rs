@@ -286,6 +286,7 @@ fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
         return ok();
     }
     let stops_plotting = new_name.as_deref().is_some_and(Layer::never_plots) && d.layer(&old).is_some_and(|l| l.plot);
+    let mut notes = Vec::new();
     let d = s.doc_mut()?;
     let l = d.layer_mut(&old).ok_or_else(|| bad("layer.set", format!("no layer `{name}`")))?;
     *l = updated;
@@ -303,12 +304,15 @@ fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         merge::rename_in_viewports(d, &old, &nn);
-        rename_in_states(d, &std::collections::HashMap::from([(old.to_ascii_lowercase(), nn.clone())]));
+        let renames = std::collections::HashMap::from([(old.to_ascii_lowercase(), nn.clone())]);
+        rename_in_states(d, &renames);
+        notes = super::hatch::rename_traced_layers(d, &renames);
         d.rename_proxy_layer(&old, &nn);
         if cur.eq_ignore_ascii_case(&old) {
             d.header.set_str("CLAYER", &nn);
         }
     }
+    notes.into_iter().for_each(|n| s.echo(n));
     if stops_plotting {
         s.echo("Layer Defpoints cannot be plotted: plotting is now off.");
     }

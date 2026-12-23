@@ -179,7 +179,9 @@ run holds its dimension-style overrides (set those through `textHeight`, `arrowS
 other dimension properties). On a leader the `DSTYLE` list of its `ACAD` run (a `1000 DSTYLE`
 group followed by `1002 {`) holds its dimension-style overrides in the same way: `ACAD` data
 with such a list is refused and nothing changes, while the rest of a leader's `ACAD` data can
-be set and is kept beside the overrides. `ACAD` data on any other object is kept as it is. The change is
+be set and is kept beside the overrides. `ACAD` data on any other object is kept as it is. On a
+hatch, `CADCRAFT_HATCH_FROZEN` (the frozen layers it is traced without) may only be given back as
+it is: a call that would add, change or remove it is refused. The change is
 one undo step, like any other property edit. In AutoLISP the same data is the `-3` group of `entget`, `entmod` and `entmake`
 (see [autolisp.md](autolisp.md)).
 
