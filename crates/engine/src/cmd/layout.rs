@@ -1283,8 +1283,9 @@ fn plot_window(s: &Session, p: &Value, cmd: &str, space: &Space) -> Result<Optio
         (_, None) | (Space::Model, Some("extents")) | (Space::Paper(_), Some("layout")) => return Ok(None),
         (Space::Paper(_), Some(_)) => return Err(bad(cmd, "a layout plots its whole sheet: `plotArea` must be layout")),
         (Space::Model, Some("display")) => {
-            let st = s.state()?;
-            let v = st.views.iter().find(|(sp, _)| *sp == Space::Model).map(|(_, v)| *v).unwrap_or_default();
+            // Display is the rectangle in the live view's frame. Keep `plotArea` in
+            // the plotter options so it does not rotate these bounds like a world window.
+            let v = s.state()?.live_model_view().unwrap_or_default();
             let (px, py) = s.viewport_px;
             let aspect = if px.is_finite() && py.is_finite() && px > 0.0 && py > 0.0 { px / py } else { 1.0 };
             let half = Vec2::new(v.height * aspect / 2.0, v.height / 2.0);

@@ -85,6 +85,9 @@ pub struct PdfOptions {
     /// Model space only: plot this rectangle (drawing units), fitted to the printable area,
     /// instead of the extents. Ignored for layouts.
     pub window: Option<Bounds2>,
+    /// The PLOT Display rectangle is already in the turned view's coordinates.
+    /// Other windows are in world coordinates and turn with the drawing.
+    pub window_in_view: bool,
     /// Drawing layers become PDF layers (optional content groups). Default on.
     pub layers: bool,
     /// With `layers`: objects on layers that are off are plotted on PDF layers that start
@@ -131,6 +134,7 @@ impl Default for PdfOptions {
             compress: false,
             title: String::new(),
             window: None,
+            window_in_view: false,
             layers: true,
             include_off_layers: false,
             links: Vec::new(),
@@ -147,7 +151,8 @@ impl Default for PdfOptions {
 impl PdfOptions {
     /// Parse `{paper?, width?, height?, landscape?, fit?, scale?, center?, offset?: [x,y] mm,
     /// lineweights?, compress?, title?, window?: [[x1, y1], [x2, y2]], margins?: [l, b, r, t] (mm),
-    /// hyperlinks?: bool, plotTransparency?: bool, modelView?: {twist: radians, center: [x, y]}}`.
+    /// plotArea?: display (window already in view coordinates), hyperlinks?: bool,
+    /// plotTransparency?: bool, modelView?: {twist: radians, center: [x, y]}}`.
     pub fn from_json(v: &Value) -> PdfOptions {
         let num = |k: &str| v.get(k).and_then(Value::as_f64).filter(|x| x.is_finite());
         let paper_mm = match (num("width"), num("height")) {
@@ -173,12 +178,17 @@ impl PdfOptions {
             compress: v.get("compress").and_then(Value::as_bool).unwrap_or(true),
             title: v.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
             window: window(v.get("window")),
+            window_in_view: v.get("plotArea").and_then(Value::as_str).is_some_and(|area| area.eq_ignore_ascii_case("display")),
             margins: margins(v.get("margins")),
             hyperlinks: v.get("hyperlinks").and_then(Value::as_bool).unwrap_or(true),
             portrait_media: v.get("portraitMedia").and_then(Value::as_bool).unwrap_or(false),
             plot_transparency: v.get("plotTransparency").and_then(Value::as_bool),
             model_view: model_view(v.get("modelView")),
         }
+    }
+
+    pub(crate) fn window_twist(&self, view_twist: Option<(f64, Vec2)>) -> Option<(f64, Vec2)> {
+        if self.window_in_view { None } else { view_twist }
     }
 }
 
@@ -662,22 +672,19 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     }
     let k = unit_mm * PT_PER_MM;
     let window = o.window.filter(|w| !w.is_empty());
+    let window_twist = o.window_twist(twist);
+    let window_bounds = window.map(|w| turned_bounds(w, window_twist));
     let fit = o.fit.unwrap_or(matches!(space, Space::Model));
     // Chord tolerance: about 0.05 mm on paper.
     // The scale is fitted to the turned bounds, so the estimate is too.
-    let est = plot_scale(&turned_bounds(window.unwrap_or_else(|| d.extents(space)), twist), &sheet, fit, o.scale);
+    let estimate_bounds = window_bounds.unwrap_or_else(|| turned_bounds(d.extents(space), twist));
+    let est = plot_scale(&estimate_bounds, &sheet, fit, o.scale);
     let tol = 0.05 / unit_mm / est.max(1e-300);
     let tolerance = if tol.is_finite() && tol > 0.0 { tol } else { ropts.tolerance };
     // Relative point sizes follow the plotted window (else the extents).
     let view_height = window.map(|w| w.height()).unwrap_or(0.0);
     let list = cadcraft_render::build_plot(d, space, &cadcraft_render::Options { tolerance, view_height, ..ropts });
-    // With a view twist the fitted bounds are the rotated view's, not the window's —
-    // unless the caller gave an explicit window, which rotates with the view (as PNG).
-    let b = match (twist, window) {
-        (Some((t, c)), Some(w)) => Bounds2::from_points(w.corners().map(|p| c + (p - c).rotate(t))),
-        (_, Some(w)) => w,
-        _ => list.bounds,
-    };
+    let b = window_bounds.unwrap_or(list.bounds);
     let s = plot_scale(&b, &sheet, fit, o.scale);
     // A layout plotted over a window is placed like model space: the window on the printable area.
     let placed = fit || window.is_some() || matches!(space, Space::Model);
@@ -692,20 +699,10 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     let mut list = list;
     cadcraft_render::pen::apply(&mut list, map.s * unit_mm);
     let media = sheet.size * k;
-    let clip_pt = match window {
-        // A window plot shows only what lies inside the window (#3087), not the rest of the sheet.
-        // Under a twist the placed bounds are the rotated window's, so the bounding clip rect is
-        // taken from those and `clip_poly` below intersects it with the slanted window polygon.
+    let clip_pt = match window_bounds {
+        // Clip to the placed window (#3087). A turned world window also gets a polygon clip below.
         Some(w) => {
-            let rotated;
-            let placed_w = match twist {
-                Some((t, c)) => {
-                    rotated = Bounds2::from_points(w.corners().map(|p| c + (p - c).rotate(t)));
-                    &rotated
-                }
-                None => &w,
-            };
-            let c = paper::plot_area(&sheet.printable, Some((placed_w, map.from, map.s, map.to)));
+            let c = paper::plot_area(&sheet.printable, Some((&w, map.from, map.s, map.to)));
             Bounds2::new(c.min * k, c.max * k)
         }
         None if placed => Bounds2::new(sheet.printable.min * k, sheet.printable.max * k),
@@ -721,10 +718,10 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
             }
         }
     }
-    // Under a twist the window on the sheet is a parallelogram: clip to it
+    // Under a twist a world window on the sheet is a parallelogram: clip to it
     // (intersected with the printable area), as PNG blanks to it. Computed
     // before links so annotations outside it are dropped too.
-    let clip_poly = match (twist, window) {
+    let clip_poly = match (window_twist, window) {
         (Some((t, c)), Some(w)) => {
             let poly: Vec<Vec2> = w.corners().iter().map(|p| (c + (*p - c).rotate(t) - map.from) * map.s + map.to).collect();
             let clipped = clip_polygon_rect(poly, &sheet.printable);
@@ -1573,6 +1570,22 @@ mod saved_setup_tests {
         assert!(cadcraft_geom::point_in_polygon(poly, centre), "window centre inside the polygon clip");
         let past_edge = to_pt(cadcraft_geom::Vec2::new(110.0, 50.0).rotate(std::f64::consts::FRAC_PI_4));
         assert!(!cadcraft_geom::point_in_polygon(poly, past_edge), "past the window edge is outside the polygon clip");
+    }
+
+    #[test]
+    fn display_in_a_twisted_view_fits_and_clips_to_the_pdf_rectangle() {
+        let d = Drawing::new_metric();
+        let opts = json!({
+            "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10],
+            "modelView": {"twist": std::f64::consts::FRAC_PI_4, "center": [10, 20]},
+            "plotArea": "display", "window": [[-40, -5], [60, 45]],
+        });
+        let p = sheet(&d, &Space::Model, &PdfOptions::from_json(&opts), &[]).unwrap();
+        // 100 x 50 in view coordinates fits the 277 mm printable width without any extra turn.
+        assert!((p.map.s - 2.77).abs() < 1e-9, "scale {}", p.map.s);
+        assert!((p.clip_pt.width() / p.map.k - 277.0).abs() < 1e-9, "{:?}", p.clip_pt);
+        assert!((p.clip_pt.height() / p.map.k - 138.5).abs() < 1e-9, "{:?}", p.clip_pt);
+        assert!(p.clip_poly.is_none(), "the Display rectangle needs no slanted clip");
     }
 
     /// A window clip polygon that cannot be built (a non-finite point, too few

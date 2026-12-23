@@ -110,9 +110,11 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     let placed = fit || window.is_some();
     // A model plot shows the saved view, twist included, as AutoCAD plots it.
     let twist = if matches!(space, Space::Model) { pdf::plot_view_twist(d, &o) } else { None };
+    let window_twist = o.window_twist(twist);
+    let window_bounds = window.map(|w| pdf::turned_bounds(w, window_twist));
     let est = if fit {
         // The scale is fitted to the turned bounds, so the estimate is too.
-        fit_scale(&pdf::turned_bounds(window.unwrap_or_else(|| d.extents(space)), twist), &sheet, &o)
+        fit_scale(&window_bounds.unwrap_or_else(|| pdf::turned_bounds(d.extents(space), twist)), &sheet, &o)
     } else {
         pdf::plot_scale(&Bounds2::EMPTY, &sheet, false, o.scale)
     };
@@ -126,13 +128,7 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     }
     let mut list = cadcraft_render::build_plot(d, space, &ropts);
     let half = Vec2::new(f64::from(width), f64::from(height)) / (2.0 * k);
-    // With a view twist the fitted bounds are the rotated view's, not the window's —
-    // unless the caller gave an explicit window, which rotates with the view.
-    let b = match (twist, window) {
-        (Some((t, c)), Some(w)) => Bounds2::from_points(w.corners().map(|p| c + (p - c).rotate(t))),
-        (_, Some(w)) => w,
-        _ => list.bounds,
-    };
+    let b = window_bounds.unwrap_or(list.bounds);
     let s = if fit { fit_scale(&b, &sheet, &o) } else { est };
     // Plot style ends, joins and fill patterns at the plot scale, as PDF draws them (a layout's
     // are already drawn).
@@ -159,13 +155,12 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     let mut pm = raster::render(&list, &view, &ro).ok_or_else(|| IoError::Format("render failed".into()))?;
     if placed {
         // PDF clips a placed plot to the printable area, and a window plot to the window (#3087):
-        // blank the rest of the sheet at the supersampled resolution. The bounds placed are
-        // `b` (the window rotated under a twist, else the window itself).
-        let area = paper::plot_area(&sheet.printable, window.as_ref().map(|_| (&b, from, s, to)));
+        // blank the rest of the sheet at the supersampled resolution.
+        let area = paper::plot_area(&sheet.printable, window_bounds.as_ref().map(|w| (w, from, s, to)));
         raster::blank_outside_printable(&mut pm, &area, k * f64::from(ss));
-        // Under a twist the window on the sheet is a parallelogram, not its bounding box:
+        // Under a twist a world window is a parallelogram, not its bounding box:
         // blank past its slanted edges too, in device pixels at the supersampled scale.
-        if let (Some((t, c)), Some(w)) = (twist, window) {
+        if let (Some((t, c)), Some(w)) = (window_twist, window) {
             // Corners go around the rectangle in order, as the polygon blanking requires.
             let kss = k * f64::from(ss);
             let ph = f64::from(pm.height());
@@ -212,8 +207,10 @@ fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBack
     let lineweights = o.lineweights.unwrap_or(true);
     // A model plot shows the saved view, twist included, as in PDF/PNG.
     let twist = pdf::plot_view_twist(d, &o);
+    let window_twist = o.window_twist(twist);
+    let window_bounds = window.map(|w| pdf::turned_bounds(w, window_twist));
     // The scale is fitted to the turned bounds, so the estimate is too.
-    let est = fit_scale(&pdf::turned_bounds(window.unwrap_or_else(|| d.extents(space)), twist), &sheet, &o);
+    let est = fit_scale(&window_bounds.unwrap_or_else(|| pdf::turned_bounds(d.extents(space), twist)), &sheet, &o);
     // Chord tolerance: about 0.05 mm on paper.
     let tolerance = (0.05 / (sheet.unit_mm * est)).max(1e-9);
     let tolerance = if tolerance.is_finite() { tolerance } else { cadcraft_render::Options::default().tolerance };
@@ -224,22 +221,16 @@ fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBack
         ropts.view_center = c;
     }
     let mut list = cadcraft_render::build_plot(d, space, &ropts);
-    // Fitted and clipped to the rotated window under a twist, as in PDF/PNG.
-    let b = match (twist, window) {
-        (Some((t, c)), Some(w)) => Bounds2::from_points(w.corners().map(|p| c + (p - c).rotate(t))),
-        (_, Some(w)) => w,
-        _ => list.bounds,
-    };
+    let b = window_bounds.unwrap_or(list.bounds);
     let s = fit_scale(&b, &sheet, &o);
     cadcraft_render::pen::apply(&mut list, s * sheet.unit_mm);
-    let clip = window.map(|_| b);
-    // Under a twist the window is a parallelogram in list coordinates: clip to
+    // Under a twist a world window is a parallelogram in list coordinates: clip to
     // it with an SVG clipPath, not just the viewBox rectangle.
-    let clip_poly: Option<Vec<Vec2>> = match (twist, window) {
+    let clip_poly: Option<Vec<Vec2>> = match (window_twist, window) {
         (Some((t, c)), Some(w)) => Some(w.corners().iter().map(|p| c + (*p - c).rotate(t)).collect()),
         _ => None,
     };
-    Ok((crate::svg::export_list_with(&list, clip, clip_poly.as_deref(), background).into_bytes(), list.undashed))
+    Ok((crate::svg::export_list_with(&list, window_bounds, clip_poly.as_deref(), background).into_bytes(), list.undashed))
 }
 
 #[cfg(test)]
@@ -358,6 +349,11 @@ mod tests {
         .unwrap();
         let svg = String::from_utf8(svg).unwrap();
         assert!(svg.contains("clipPath") && svg.contains("url(#twist-window)"), "SVG carries the polygon clip: {svg}");
+
+        let display = json!({"output": "svg", "plotArea": "Display", "window": [[-40, -5], [60, 45]]});
+        let svg = String::from_utf8(plot(&d, &Space::Model, &display).unwrap()).unwrap();
+        assert_eq!(view_box(&svg), [0.0, 0.0, 100.0, 50.0], "Display keeps the SVG view rectangle");
+        assert!(!svg.contains("twist-window"), "Display has no slanted clip");
     }
 
     #[test]
