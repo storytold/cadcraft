@@ -93,6 +93,11 @@ impl Opening {
         !self.jobs.is_empty()
     }
 
+    /// The files being read, oldest first.
+    pub(crate) fn paths(&self) -> Vec<PathBuf> {
+        self.jobs.iter().map(|j| j.path.clone()).collect()
+    }
+
     /// Stop every read in progress and forget it: nothing it reads is added, and each reader is
     /// asked to stop at its next check. The paths cancelled, oldest first.
     pub fn cancel_all(&mut self) -> Vec<PathBuf> {

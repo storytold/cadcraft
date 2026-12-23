@@ -140,6 +140,9 @@ pub struct LispState {
     steps: RoutineSteps,
     /// Files loaded by APPLOAD, by name, for `(load name)` where there is no file system.
     files: HashMap<String, String>,
+    /// What `setenv` set under automation roots, by upper-case name: kept apart from the
+    /// program's own table, and all `getenv` answers there.
+    confined_env: HashMap<String, String>,
     /// Where startup files are read from (see `startup.rs`).
     support_dir: Option<std::path::PathBuf>,
     /// Drawings that had their startup files.
@@ -334,10 +337,14 @@ impl Session {
         if self.lisp.active {
             return Err(crate::EngineError::Other("a LISP routine is already running".into()));
         }
-        self.lisp.active = true;
-        let st = self.state()?;
+        // The drawing is asked for before the flag is set: a refusal must not leave a routine
+        // "running" (#4526).
+        let Ok(st) = self.state() else {
+            return Err(crate::EngineError::Other("no drawing is open: open or create one to run AutoLISP".into()));
+        };
         let before = Some((st.doc.clone(), st.selection.clone()));
         let uid = st.uid;
+        self.lisp.active = true;
         let hosts = u8::from(self.running.is_some()) + u8::from(self.suspended.is_some());
         self.lisp.steps = RoutineSteps { uid, hosts, ..RoutineSteps::default() };
         // What an earlier routine left when it ended in a later frame or at a later input, where

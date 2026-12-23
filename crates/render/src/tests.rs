@@ -604,6 +604,54 @@ fn viewport_points(l: &DisplayList) -> Vec<Vec<Vec2>> {
     l.prims.iter().filter(|p| p.handle == VIEWPORT_CONTENT).map(|p| l.points(p).to_vec()).collect()
 }
 
+/// Diameter on paper of a model POINT's circle in the lower layout viewport.
+fn plotted_lower_viewport_point_diameter(pdsize: f64, upper_y: f64, lower_view_height: f64) -> f64 {
+    let mut d = Drawing::new_metric();
+    let paper = Space::Paper("Layout1".into());
+    d.header.set_i64("PDMODE", 32);
+    d.header.set_f64("PDSIZE", pdsize);
+    d.add(&Space::Model, Common::default(), EntityKind::Point(cadcraft_doc::Point { p: Vec3::ZERO, angle: 0.0 })).unwrap();
+    for (id, y) in [(2, 75.0), (3, upper_y)] {
+        let view_height = if id == 2 { lower_view_height } else { 60.0 };
+        let viewport = vp(Vec2::new(100.0, y), 120.0, 60.0, Vec2::ZERO, view_height, id);
+        d.add(&paper, Common::default(), EntityKind::Viewport(viewport)).unwrap();
+    }
+    let list = build_plot(&d, &paper, &Options { tolerance: 0.001, ..Options::default() });
+    // The dot and circle are separate primitives; only the lower viewport's circle is measured.
+    let rings: Vec<_> = viewport_points(&list).into_iter().filter(|pts| pts.len() > 2 && pts.iter().all(|p| p.y < 105.0)).collect();
+    assert_eq!(rings.len(), 1, "one circle in the lower viewport");
+    Bounds2::from_points(rings[0].iter().copied()).width()
+}
+
+#[test]
+fn plotted_viewport_point_relative_size_does_not_follow_layout_extents() {
+    // Reported AutoCAD diameters in a 60 mm viewport: 3 mm at -10, 1.5 mm at 0.
+    for (pdsize, expected) in [(-10.0, 3.0), (0.0, 1.5)] {
+        let before = plotted_lower_viewport_point_diameter(pdsize, 145.0, 60.0);
+        let after = plotted_lower_viewport_point_diameter(pdsize, 225.0, 60.0);
+        assert!((before - after).abs() < 0.01, "moving only the upper viewport changed PDSIZE={pdsize} diameter from {before} to {after}");
+        assert!((before - expected).abs() < 0.01, "PDSIZE={pdsize}: diameter {before}, expected {expected}");
+    }
+}
+
+#[test]
+fn plotted_viewport_point_fixed_size_is_unchanged() {
+    for upper_y in [145.0, 225.0] {
+        let diameter = plotted_lower_viewport_point_diameter(10.0, upper_y, 60.0);
+        assert!((diameter - 10.0).abs() < 0.01, "fixed PDSIZE diameter {diameter}");
+    }
+}
+
+#[test]
+fn plotted_viewport_point_relative_size_is_in_paper_units() {
+    // A 60 mm viewport at 1:2: relative marks keep their paper diameter, while a
+    // fixed 10-unit marker is scaled with the model geometry to 5 mm on paper.
+    for (pdsize, expected) in [(-10.0, 3.0), (0.0, 1.5), (10.0, 5.0)] {
+        let diameter = plotted_lower_viewport_point_diameter(pdsize, 145.0, 120.0);
+        assert!((diameter - expected).abs() < 0.01, "PDSIZE={pdsize} at 1:2: diameter {diameter}, expected {expected}");
+    }
+}
+
 #[test]
 fn viewport_contents_can_be_left_out_and_built_for_any_area() {
     let d = layout_with_viewport(vp(Vec2::new(5.0, 4.0), 4.0, 4.0, Vec2::new(5.0, 5.0), 8.0, 2));

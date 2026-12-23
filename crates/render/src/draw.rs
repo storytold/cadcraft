@@ -265,7 +265,12 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             let size = point::size(ctx.d.header.f64("PDSIZE", 0.0), view);
             // A dimension's definition points are not point objects: always dots.
             let mode = if ctx.dim_block { 0 } else { ctx.d.header.i64("PDMODE", 0) };
-            let fig = point::figure(mode, size, p.p.xy(), p.angle, tol);
+            // Autodesk DXF Release 12 Reference, p. 20 (POINT): group 50 stores the
+            // negative of the UCS X-axis angle in the entity plane. Negate it to
+            // rotate the figure counterclockwise in the drawing XY plane, which
+            // agrees with the entity plane for the default +Z extrusion only.
+            // https://damassets.autodesk.net/content/dam/autodesk/www/developer-network/platform-technologies/autocad-dxf-archive/acad_r12_dxf.pdf#page=20
+            let fig = point::figure(mode, size, p.p.xy(), -p.angle, tol);
             if fig.dot {
                 b.point(ctx, rgb, p.p.xy());
             }
