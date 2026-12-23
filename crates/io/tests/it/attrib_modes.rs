@@ -160,11 +160,15 @@ fn field_length_survives_a_save() {
     assert!(d.model.replace(reference));
     let mut p = pairs(&cadcraft_io::write(&d, "x.dxf").expect("dxf"));
     assert_eq!(field_lengths(&p), [None, None, None, None], "nothing to write before it is set");
-    // Another program's file: every attribute has field length 6.
+    // Another program's file: every attribute has field length 6, after an application-defined
+    // group with a 73 of its own.
     let marks: Vec<usize> = p.iter().enumerate().filter(|(_, (c, v))| *c == 100 && v.starts_with("AcDbAttribute")).map(|(i, _)| i).collect();
     for at in marks.into_iter().rev() {
         let flags = at + p[at..].iter().position(|(c, _)| *c == 70).expect("flags");
         p.insert(flags + 1, (73, "6".into()));
+        for g in [(102, "{ACME_APP"), (73, "19"), (102, "}")].into_iter().rev() {
+            p.insert(at + 1, (g.0, g.1.into()));
+        }
     }
     let read = read_dxf(dxf_text(&p).as_bytes()).expect("read");
     let (defs, refs) = modes(&read);
@@ -190,6 +194,9 @@ fn field_length_survives_a_save() {
     let again = cadcraft_io::read(&saved, "x.dxf").expect("reopen");
     assert_eq!(modes(&again), modes(&read), "reopened");
     assert_eq!(valigns(&again), valigns(&d), "reopened");
+    cadcraft_io::dwg_worker::allow_in_process();
+    let dwg = cadcraft_io::write(&read, "x.dwg").expect("dwg");
+    assert_eq!(modes(&cadcraft_io::read(&dwg, "x.dwg").expect("reopen dwg")), modes(&read), "dwg");
 }
 
 /// The Constant mode (flag 2) of an ATTRIB attached to an INSERT, not only of an ATTDEF (#2246).
