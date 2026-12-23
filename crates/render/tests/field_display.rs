@@ -177,6 +177,7 @@ fn table_cells_draw_the_cached_value_of_a_field() {
             row_styles: Vec::new(),
             breaks: None,
             data_link: None,
+            kept: None,
         };
         d.add(&Space::Model, Common::default(), EntityKind::Table(t)).unwrap();
         d

@@ -203,6 +203,11 @@ impl Background {
 /// Drawings open in the order given, and the last one is current; without any, a new imperial
 /// drawing is used. --script, --script-file and --cmd steps run in the order given, and each
 /// --cmd prints its JSON result on one line (JSON lines); a command with no result prints nothing.
+/// --commands FILE runs a JSON array of {"command": "...", "params": {...}} entries in order like
+/// --cmd steps; it cannot be combined with --script, --script-file or --cmd, and paths inside its
+/// params are relative to the current working directory (not the JSON file's folder). Unlike --cmd,
+/// it trims leading and trailing whitespace from each "command". The file is UTF-8, or UTF-16 with
+/// a byte-order mark (as Windows PowerShell 5.1 writes with `>`).
 /// An image --export (png 2400x1600, svg, pdf) shows model space:
 /// the current view if the steps changed it (zoom, pan, view.set…), otherwise the drawing
 /// extents, unless --window or --view says otherwise.
@@ -233,6 +238,9 @@ pub(crate) struct RunArgs {
     /// An engine command and its JSON parameters (default {}); see "--cmd chaining" in --help
     #[arg(long, value_name = "id {json}", action = ArgAction::Append, value_parser = cmd_step)]
     pub(crate) cmd: Vec<CmdStep>,
+    /// A JSON file with an array of {"command": "...", "params": {...}} entries to run in order
+    #[arg(long, value_name = "F.json", conflicts_with_all = ["script", "script_file", "cmd"])]
+    pub(crate) commands: Option<PathBuf>,
     #[arg(long, value_name = "OUT.dxf", help = save_help())]
     pub(crate) save: Option<PathBuf>,
     #[arg(long, value_name = "OUT.png", help = export_help())]
@@ -475,6 +483,9 @@ enum UsageError {
     /// The output is one of the input files, so writing it would replace the original.
     #[error("{} is an input file, so the result would replace the original: choose another output, or pass --in-place to overwrite it", .0.display())]
     OutIsInput(PathBuf),
+    /// The output is the `--commands` file, which is never a drawing target (even with `--in-place`).
+    #[error("{} is the --commands input file, so the result would overwrite it: choose another output", .0.display())]
+    OutIsCommands(PathBuf),
     /// The automation roots confine the headless server; a running app enforces its own access.
     #[error(
         "--automation-read-root and --automation-write-root confine the headless MCP server; a running app enforces its own file access (not yet available: see issue #1585)"
@@ -490,6 +501,7 @@ impl UsageError {
             | Self::BackgroundNeedsSvg { .. }
             | Self::BackgroundNeedsOutput
             | Self::OutIsInput(_)
+            | Self::OutIsCommands(_)
             | Self::AutomationRootsNeedHeadless => ErrorKind::ArgumentConflict,
         };
         cmd.error(kind, self)
@@ -589,16 +601,29 @@ fn roots_need_headless(cli: &Cli) -> Option<UsageError> {
         .then_some(UsageError::AutomationRootsNeedHeadless)
 }
 
-/// An output that is the same file as an input, without `--in-place`. An output that doesn't exist
-/// can't be an input, and an I/O error in the comparison is left to the open or write that follows.
+/// An output that is the same file as an input (without `--in-place`), or the `--commands` file
+/// (never overwritable, even with `--in-place`). Also resolves missing parent segments such as
+/// `missing/../file` that `create_dir_all` would later turn into an existing input. An I/O
+/// error in the comparison is left to the open or write that follows.
 fn out_is_input(cli: &Cli) -> Option<UsageError> {
-    let same = |input: &Path, out: &Path| out.exists() && same_file::is_same_file(input, out).unwrap_or(false);
+    let same = |input: &Path, out: &Path| {
+        (out.exists() && same_file::is_same_file(input, out).unwrap_or(false))
+            || crate::roundtrip::resolved(out).is_ok_and(|r| r.exists() && same_file::is_same_file(input, &r).unwrap_or(false))
+    };
     match &cli.command {
         Command::Convert(c) if !c.in_place && same(&c.input, &c.output) => Some(UsageError::OutIsInput(c.output.clone())),
-        Command::Run(r) if !r.in_place => {
-            let inputs = r.drawings.iter().filter_map(|d| if let Drawing::File(f) = d { Some(f) } else { None });
-            let inputs: Vec<&PathBuf> = inputs.collect();
-            [&r.save, &r.export].into_iter().flatten().find(|out| inputs.iter().any(|i| same(i, out))).map(|out| UsageError::OutIsInput(out.clone()))
+        Command::Run(r) => {
+            let outs = [&r.save, &r.export];
+            if let Some(cmds) = &r.commands
+                && let Some(out) = outs.into_iter().flatten().find(|out| same(cmds, out))
+            {
+                return Some(UsageError::OutIsCommands(out.clone()));
+            }
+            if !r.in_place {
+                let inputs: Vec<&PathBuf> = r.drawings.iter().filter_map(|d| if let Drawing::File(f) = d { Some(f) } else { None }).collect();
+                return outs.into_iter().flatten().find(|out| inputs.iter().any(|i| same(i, out))).map(|out| UsageError::OutIsInput(out.clone()));
+            }
+            None
         }
         _ => None,
     }
@@ -858,6 +883,21 @@ mod tests {
         let cmd = |id: &str, params| Step::Cmd(CmdStep { id: id.into(), params });
         assert_eq!(r.drawings, [file("a.dxf"), Drawing::Metric, file("b.dxf"), Drawing::Sample]);
         assert_eq!(r.steps, [Step::Script("S1".into()), cmd("c1", json!({})), Step::ScriptFile("f.scr".into()), cmd("c2", json!({"n": 1}))]);
+    }
+
+    #[test]
+    fn commands_file_cannot_be_mixed_with_other_steps() {
+        let Command::Run(r) = parse_args(&["run", "--commands", "cmds.json"]).unwrap().command else { panic!("not run") };
+        assert_eq!(r.commands, Some(PathBuf::from("cmds.json")));
+        assert!(r.steps.is_empty());
+        for extra in [&["--cmd", "line"][..], &["--script", "LINE"][..], &["--script-file", "a.scr"][..]] {
+            let args: Vec<&str> = ["run", "--commands", "cmds.json"].iter().chain(extra).copied().collect();
+            assert_eq!(parse_args(&args).map(|_| ()).unwrap_err().kind(), ErrorKind::ArgumentConflict, "{extra:?}");
+        }
+        assert_eq!(parse_args(&["run", "--commands"]).map(|_| ()).unwrap_err().kind(), ErrorKind::InvalidValue);
+        // Repeating the file flag is a usage error too (exit 2), never an implicit overwrite.
+        let repeated = ["run", "--commands", "a.json", "--commands", "b.json"];
+        assert_eq!(parse_args(&repeated).map(|_| ()).unwrap_err().exit_code(), 2);
     }
 
     #[test]

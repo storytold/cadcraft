@@ -19,6 +19,9 @@ so the site works at a domain root (`https://example.com/`), under a prefix
 (`https://example.com/tools/cadcraft/`) and from a CDN bucket. The asset names carry a content
 hash, so they can be cached forever. Only `index.html` needs revalidation.
 
+On-demand interface fonts are fetched relative to the page under `fonts/ui/`. When embedding
+CADCraft directly in a host page (`data-host="page"`), keep `fonts/ui/` beside that host page.
+
 ## Required server settings
 
 - **MIME type:** serve `.wasm` as `application/wasm`. Browsers refuse to stream-compile it under
