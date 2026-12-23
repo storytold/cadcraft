@@ -146,7 +146,7 @@ pub(crate) fn read_table_style(name: &str, tags: &[Tag]) -> TableStyle {
     // Our own complete cell styles replace what the groups could say.
     if let Some(p) = payload(tags, CELLSTYLES).and_then(|j| serde_json::from_str::<CellStylesPayload>(&j).ok()).filter(|p| p.v == 1) {
         st.cell_styles.clear();
-        for cs in p.styles.into_iter().take(MAX_CELL_STYLES) {
+        for cs in p.styles.into_iter().take(MAX_CELL_STYLES + CELL_TYPES.len()) {
             if !cs.name.trim().is_empty() {
                 st.set_cell_style(cs);
             }

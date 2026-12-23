@@ -10,8 +10,8 @@ use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use cadcraft_engine::doc::color::Color;
 use cadcraft_engine::doc::geom::{Bounds2, Vec2, Vec3};
 use cadcraft_engine::doc::{
-    Block, CellStyle, Circle, DashElement, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line, Linetype, MAX_BLOCK_DEPTH, Table, TableCell,
-    TableStyle, TextStyle, XrefStatus,
+    Block, CellStyle, Circle, DashElement, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line, Linetype, MAX_BLOCK_DEPTH, MAX_CELL_STYLES,
+    Table, TableCell, TableStyle, TextStyle, XrefStatus,
 };
 use serde_json::json;
 
@@ -459,6 +459,36 @@ fn an_xrefs_linetype_and_table_are_drawn_in_its_own_text_style() {
     same(t.doc().unwrap(), "saved and reopened");
     t.execute("-xref", &json!({ "option": "bind" })).unwrap();
     same(t.doc().unwrap(), "bound");
+}
+
+#[test]
+fn an_xrefs_table_style_full_of_cell_styles_keeps_its_own_title_header_and_data() {
+    hooks();
+    let dir = folder("full-table-style");
+    let mut x = Drawing::new_metric();
+    let mut grid = TableStyle { name: "Grid".into(), ..TableStyle::metric() };
+    for i in 0..MAX_CELL_STYLES {
+        grid.set_cell_style(CellStyle { name: format!("Custom {i}"), ..CellStyle::default() });
+    }
+    x.table_styles.push(grid);
+    save(&x, &dir.join("site.dxf"));
+    let host = dir.join("host.dxf");
+    save(&host_with(&[("site.dxf", false)]), &host);
+    let mut s = Session::new();
+    open(&mut s, &host);
+    s.execute("-xref", &json!({ "option": "bind" })).unwrap();
+    s.execute("tablestyle.cellstyle", &json!({ "style": "site$0$Grid", "name": "Data", "textHeight": 9 })).unwrap();
+    assert!(s.execute("tablestyle.cellstyle", &json!({ "style": "site$0$Grid", "name": "One more" })).is_err());
+    s.execute("qsave", &json!({})).unwrap();
+    let saved = cadcraft_io::read(&std::fs::read(&host).unwrap(), "host.dxf").unwrap();
+    for d in [s.doc().unwrap(), &saved] {
+        let grid = d.table_styles.by_name("site$0$Grid").unwrap();
+        for name in [CellStyle::TITLE, CellStyle::HEADER, CellStyle::DATA] {
+            assert_eq!(grid.cell_style(name).text_style, "site$0$Standard", "{name}");
+        }
+        assert!((grid.cell_style(CellStyle::DATA).text_height - 9.0).abs() < 1e-9);
+        assert!((0..MAX_CELL_STYLES).all(|i| grid.has_cell_style(&format!("Custom {i}"))));
+    }
 }
 
 #[test]

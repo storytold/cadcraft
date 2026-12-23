@@ -209,7 +209,8 @@ pub(crate) fn xbind(d: &mut Drawing, sym: Sym, name: &str) -> Result<String, Str
 }
 
 fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize) -> Result<String, String> {
-    if depth > MAX_BLOCK_DEPTH {
+    // Only blocks nest: what the deepest one uses isn't a level more.
+    if sym == Sym::Block && depth > MAX_BLOCK_DEPTH {
         return Err("blocks are nested too deeply".into());
     }
     let (key, rest) = split(name).ok_or_else(|| format!("\"{name}\" is not an xref-dependent name"))?;

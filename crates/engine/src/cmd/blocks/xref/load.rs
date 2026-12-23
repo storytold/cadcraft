@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use cadcraft_doc::{Attrib, CellStyle, Drawing, Entity, EntityKind, EntityStore, MAX_BLOCK_DEPTH, MAX_CELL_STYLES, XrefStatus};
+use cadcraft_doc::{Attrib, CellStyle, Drawing, Entity, EntityKind, EntityStore, MAX_BLOCK_DEPTH, XrefStatus};
 
 use crate::doc_path::{self, Refused};
 
@@ -651,8 +651,7 @@ fn import(d: &mut Drawing, key: &str, x: &Drawing, cx: &mut Ctx) -> Result<(), S
             }
             // The implied Title, Header and Data styles too: their Standard is the xref's. Bind takes them out again.
             for c in [CellStyle::TITLE, CellStyle::HEADER, CellStyle::DATA] {
-                if t.cell_styles.len() < MAX_CELL_STYLES
-                    && !t.cell_styles.iter().any(|cs| cs.name.eq_ignore_ascii_case(c))
+                if !t.cell_styles.iter().any(|cs| cs.name.eq_ignore_ascii_case(c))
                     && let Some(cs) = t.base_cell_style(c)
                     && let Some(text_style) = own(&cs.text_style)
                 {
@@ -1038,6 +1037,28 @@ mod tests {
         let styles: Vec<&str> = d.linetype("SITE$0$HTA").unwrap().pattern.iter().filter_map(|e| e.style.as_deref()).collect();
         assert_eq!(styles, ["SITE$0$Notes", "SITE$0$Standard", "shapes.shx"]);
         assert!(d.text_style("SITE$0$Notes").is_some() && d.text_style("SITE$0$Standard").is_some());
+    }
+
+    #[test]
+    fn xbind_of_the_deepest_block_brings_the_text_style_of_its_linetype() {
+        use cadcraft_doc::{Block, Insert, Line};
+        use cadcraft_geom::Vec3;
+        let mut x = styled();
+        for i in 0..MAX_BLOCK_DEPTH {
+            let last = i + 1 == MAX_BLOCK_DEPTH;
+            let line = EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) });
+            let kind = if last { line } else { EntityKind::Insert(Insert { block: format!("B{}", i + 1), ..Insert::default() }) };
+            let mut e = Entity::new(x.new_handle(), kind);
+            if last {
+                e.common.linetype = "HTA".into();
+            }
+            let mut b = Block::new(&format!("B{i}"));
+            b.entities.push(e);
+            x.blocks.insert(b.name.clone(), Arc::new(b));
+        }
+        let mut d = host_of(&x);
+        super::super::bind::xbind(&mut d, Sym::Block, "SITE|B0").unwrap();
+        assert!(d.linetype("SITE$0$HTA").is_some() && d.text_style("SITE$0$Notes").is_some());
     }
 
     #[test]

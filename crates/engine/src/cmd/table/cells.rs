@@ -220,7 +220,7 @@ pub(crate) fn define_cell_style(d: &mut Drawing, p: &Value) -> Result<Value> {
             }
         }
     } else {
-        if !st.has_cell_style(name) && st.cell_styles.len() >= cadcraft_doc::MAX_CELL_STYLES {
+        if !st.has_cell_style(name) && st.cell_styles_full() {
             return Err(bad(id, "too many cell styles"));
         }
         let mut cs = st.cell_style(name);
