@@ -1,6 +1,7 @@
 //! Layers: LAYER (programmatic sub-ids, -LAYER prompts), layer tools (LAYMCUR, LAYISO, LAYOFF, LAYFRZ…).
 
 mod copy_to_layer;
+mod invert;
 mod matching;
 mod prompts;
 mod setbylayer;
@@ -17,6 +18,8 @@ use crate::{Result, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
+        CommandSpec::new("layer.invertothers", "Invert Other Layer States", invert::run)
+            .params("{name, property: on|frozen|locked} → {changed, currentLayerSkipped}; current layer is not frozen"),
         CommandSpec::new("layer", "Layers", run_list)
             .menu(&["Format", "Layers"])
             .alias(&["la", "layers", "-layer"])

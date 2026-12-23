@@ -120,6 +120,7 @@ mod justify_scale_text;
 mod kept_dimension_snaps;
 mod launch_defaults;
 mod layer_cmdline;
+mod layer_invert_others;
 mod layer_match_prompts;
 mod layer_merge_delete;
 mod layer_name_control_chars;
