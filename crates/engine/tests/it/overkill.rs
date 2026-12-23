@@ -428,3 +428,52 @@ fn dictionary_entries_compare_in_any_order_and_raw_text_stays_text() {
     assert_eq!(lines_left_with(|l, d, base| if d.0 == 0x9000 { a(l, d, base) } else { b(l, d, base) }), 2);
     assert_eq!(lines_left_with(a), 1);
 }
+
+#[test]
+fn application_groups_other_roots_and_unlisted_records_in_any_handle_order() {
+    use cadcraft_engine::doc::RawTag;
+    use cadcraft_engine::doc::foreign::ForeignObject;
+    let raw = |code: i32, value: String| RawTag { code, value };
+    let obj = |h: Handle, kind: &str, tags: Vec<RawTag>| ForeignObject { handle: h, kind: kind.into(), tags };
+    // Groups inside an application's `102` group are payload: their order is not sorted away.
+    let grouped = |reverse: bool| {
+        move |line: Handle, dict: Handle, base: u64| {
+            let rec = Handle(base);
+            let mut payload = [(3, "A"), (1, "one"), (3, "B"), (1, "two")].map(|(c, v)| raw(c, v.into()));
+            if reverse {
+                payload = [(3, "B"), (1, "one"), (3, "A"), (1, "two")].map(|(c, v)| raw(c, v.into()));
+            }
+            let mut tags = vec![raw(5, dict.hex()), raw(330, line.hex()), raw(102, "{APP".into())];
+            tags.extend(payload);
+            tags.extend([raw(102, "}".into()), raw(3, "N".into()), raw(360, rec.hex())]);
+            vec![obj(dict, "DICTIONARY", tags), obj(rec, "XRECORD", vec![raw(5, rec.hex()), raw(330, dict.hex()), raw(1, "x".into())])]
+        }
+    };
+    let (fwd, rev) = (grouped(false), grouped(true));
+    assert_eq!(lines_left_with(|l, d, b| if d.0 == 0x9000 { fwd(l, d, b) } else { rev(l, d, b) }), 2);
+    assert_eq!(lines_left_with(fwd), 1);
+    // A root that is not a dictionary holds data all the same.
+    let root = |value: &'static str| {
+        move |line: Handle, dict: Handle, _: u64| vec![obj(dict, "XRECORD", vec![raw(5, dict.hex()), raw(330, line.hex()), raw(1, value.into())])]
+    };
+    let empty = |line: Handle, dict: Handle, _: u64| vec![obj(dict, "DICTIONARY", vec![raw(5, dict.hex()), raw(330, line.hex())])];
+    let (a, b) = (root("A"), root("B"));
+    assert_eq!(lines_left_with(|l, d, base| if d.0 == 0x9000 { a(l, d, base) } else { empty(l, d, base) }), 2);
+    assert_eq!(lines_left_with(|l, d, base| if d.0 == 0x9000 { a(l, d, base) } else { b(l, d, base) }), 2);
+    assert_eq!(lines_left_with(a), 1);
+    // Records the dictionary does not list, given handles in opposite orders.
+    let unlisted = |reverse: bool| {
+        move |line: Handle, dict: Handle, base: u64| {
+            let rec = |h: u64, v: &str| obj(Handle(h), "XRECORD", vec![raw(5, Handle(h).hex()), raw(330, dict.hex()), raw(1, v.into())]);
+            let (x, y) = if reverse { (("B", base + 1), ("A", base + 2)) } else { (("A", base + 1), ("B", base + 2)) };
+            vec![
+                obj(dict, "DICTIONARY", vec![raw(5, dict.hex()), raw(330, line.hex()), raw(3, "N".into()), raw(360, Handle(base).hex())]),
+                obj(Handle(base), "XRECORD", vec![raw(5, Handle(base).hex()), raw(330, dict.hex()), raw(1, "n".into())]),
+                rec(x.1, x.0),
+                rec(y.1, y.0),
+            ]
+        }
+    };
+    let (fwd, rev) = (unlisted(false), unlisted(true));
+    assert_eq!(lines_left_with(|l, d, b| if d.0 == 0x9000 { fwd(l, d, b) } else { rev(l, d, b) }), 1);
+}

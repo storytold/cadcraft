@@ -227,20 +227,42 @@ fn owner_of(o: &ForeignObject) -> Option<Handle> {
     None
 }
 
+/// Whether an object is a dictionary (plain, or with a default).
+fn is_dictionary(o: &ForeignObject) -> bool {
+    let kind = o.kind.trim();
+    kind.eq_ignore_ascii_case("DICTIONARY") || kind.eq_ignore_ascii_case("ACDBDICTIONARYWDFLT")
+}
+
+/// What an object holds apart from its handles (its own, and the ones it names, which differ
+/// from one copy to the next): its type and its groups with the handle groups left empty. It
+/// orders the records an object owns without listing them, so that the order does not depend on
+/// which handles they were given.
+fn content_key(o: &ForeignObject) -> (&str, Vec<(i32, &str)>) {
+    let tags = o.tags.iter().filter(|t| t.code != 5).map(|t| (t.code, if is_handle_group(t.code) { "" } else { t.value.as_str() }));
+    (o.kind.as_str(), tags.collect())
+}
+
 /// An object's groups with the entries of a dictionary (a name and the handles that follow it)
 /// in the order of their names, so that dictionaries holding the same entries compare equal
-/// whatever order they list them in. The groups of anything else, and the order within a
-/// record's data, stay as they are.
+/// whatever order they list them in. The groups of anything else, those inside an application's
+/// `102` group, and the order within a record's data, stay as they are.
 fn canonical_tags(o: &ForeignObject) -> Vec<&RawTag> {
-    let kind = o.kind.trim();
-    if !(kind.eq_ignore_ascii_case("DICTIONARY") || kind.eq_ignore_ascii_case("ACDBDICTIONARYWDFLT")) {
+    if !is_dictionary(o) {
         return o.tags.iter().collect();
     }
     let mut rest: Vec<&RawTag> = Vec::new();
     let mut entries: Vec<Vec<&RawTag>> = Vec::new();
     let mut cur: Option<Vec<&RawTag>> = None;
+    let mut in_group = false;
     for t in &o.tags {
+        if t.code == 102 {
+            in_group = t.value.trim().starts_with('{');
+        }
         match t.code {
+            _ if in_group || t.code == 102 => {
+                entries.extend(cur.take());
+                rest.push(t);
+            }
             3 => {
                 entries.extend(cur.take());
                 cur = Some(vec![t]);
@@ -264,12 +286,13 @@ impl<'a> KeptData<'a> {
 
     /// What an object's extension dictionary holds, as a key: two objects with equal keys carry
     /// the same data, each in its own copy. `None` for an object without one, or with an empty
-    /// one.
+    /// dictionary (a root of another type is data, whatever it holds).
     ///
     /// The data is the dictionary and what it owns: the objects its entries point to and the ones
     /// that name an object of the tree as their owner (a file keeps those on save too, even where
     /// no entry lists them). They are written out in the order they are reached, with the handles
-    /// inside the tree replaced by their places in that order and the object's own by a mark. A
+    /// inside the tree replaced by their places in that order and the object's own by a mark;
+    /// entries are taken by name and unlisted records by content, never by handle. A
     /// tree too large to compare gets a key of its own object's: it is kept.
     fn of(&mut self, h: Handle) -> Option<String> {
         let f = self.f;
@@ -282,10 +305,17 @@ impl<'a> KeptData<'a> {
                     owned.entry(p).or_default().push(o.handle);
                 }
             }
+            // By what they hold, not by handle (equal ones stay in handle order).
+            for children in owned.values_mut().filter(|c| c.len() > 1) {
+                children.sort_by(|a, b| match (objects.get(a), objects.get(b)) {
+                    (Some(a), Some(b)) => content_key(a).cmp(&content_key(b)),
+                    _ => std::cmp::Ordering::Equal,
+                });
+            }
             (objects, owned)
         });
         let first = objects.get(&root)?;
-        if !first.tags.iter().any(|t| matches!(t.code, 350 | 360)) && !owned.contains_key(&root) {
+        if is_dictionary(first) && !first.tags.iter().any(|t| matches!(t.code, 350 | 360)) && !owned.contains_key(&root) {
             return None;
         }
         let mut tree = vec![root];
