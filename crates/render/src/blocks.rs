@@ -162,9 +162,7 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
             // it are visited, from the kept R-tree of the block, not all of a huge block's: unless
             // one may draw past its box, when each is asked below.
             let near = match sub.cull {
-                Some(c) if !may_draw_past_box(target, &sub) => {
-                    c.near_objects(blk, &sub.xf, sub.depth, || !target.opts.cancelled() && target.expand())
-                }
+                Some(c) if !may_draw_past_box(target, &sub) => c.near_objects(blk, &sub.xf, sub.depth, || target.opts.cancelled()),
                 _ => None,
             };
             let objects: Box<dyn Iterator<Item = (usize, &std::sync::Arc<Entity>)>> = match near {
