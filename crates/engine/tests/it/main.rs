@@ -59,6 +59,7 @@ mod dim_block_text_layer_pick;
 mod dim_chain;
 mod dim_commands;
 mod dim_diameter_sign;
+mod dim_edits_locked;
 mod dim_explode_text;
 mod dim_layer;
 mod dim_nested_circle;
