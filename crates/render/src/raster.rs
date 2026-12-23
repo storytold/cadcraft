@@ -4,7 +4,7 @@ use cadcraft_color::Rgb;
 use cadcraft_geom::{Bounds2, Vec2};
 use tiny_skia::{FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
-use crate::{DisplayList, Kind};
+use crate::{DImage, DisplayList, Kind};
 
 /// A 2D view: world point at the image centre and pixels per drawing unit.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -59,14 +59,23 @@ pub struct RasterOptions {
     pub background: Rgb,
     /// Line width in pixels for zero-lineweight lines.
     pub hairline: f32,
+    /// Scale for point marks (1.5px squares at scale 1): a supersampled plot
+    /// passes its factor here so marks keep their final size after downscale,
+    /// independent of any caller's hairline width.
+    pub point_scale: f32,
     /// Pixels per mm for lineweights (0 = ignore lineweights).
     pub px_per_mm: f32,
     pub antialias: bool,
 }
 
+impl RasterOptions {
+    /// The dark canvas a render draws on by default.
+    pub const DARK_BACKGROUND: Rgb = Rgb(33, 40, 48);
+}
+
 impl Default for RasterOptions {
     fn default() -> Self {
-        RasterOptions { background: Rgb(33, 40, 48), hairline: 1.0, px_per_mm: 0.0, antialias: true }
+        RasterOptions { background: Self::DARK_BACKGROUND, hairline: 1.0, point_scale: 1.0, px_per_mm: 0.0, antialias: true }
     }
 }
 
@@ -119,7 +128,8 @@ pub fn render(list: &DisplayList, view: &View, o: &RasterOptions) -> Option<Pixm
             }
             Kind::Tris | Kind::Mask => {
                 if p.kind == Kind::Mask {
-                    paint.set_color_rgba8(o.background.0, o.background.1, o.background.2, 255);
+                    // The background, faded by the wipeout's transparency (as in AutoCAD).
+                    paint.set_color_rgba8(o.background.0, o.background.1, o.background.2, p.alpha());
                 }
                 let mut pb = PathBuilder::new();
                 for t in pts.chunks(3) {
@@ -140,11 +150,22 @@ pub fn render(list: &DisplayList, view: &View, o: &RasterOptions) -> Option<Pixm
             Kind::Point => {
                 if let Some(q) = pts.first() {
                     let (x, y) = view.to_screen(*q);
+                    // A device-pixel mark: it scales with point_scale (a supersampled
+                    // plot passes its factor, and the mark survives the downscale at
+                    // its intended 1.5 final pixels).
+                    let s = f64::from(o.point_scale.max(1.0));
                     // Filled as a path: tiny-skia's anti-aliased `fill_rect` trips a debug
                     // assertion on rects under two pixels wide whose sides both fall mid-pixel.
-                    if let Some(r) = tiny_skia::Rect::from_xywh(x - 0.5, y - 0.5, 1.5, 1.5) {
+                    if let Some(r) = tiny_skia::Rect::from_xywh(x - 0.5 * s as f32, y - 0.5 * s as f32, 1.5 * s as f32, 1.5 * s as f32) {
                         pm.fill_path(&PathBuilder::from_rect(r), &paint, FillRule::Winding, Transform::identity(), None);
                     }
+                }
+            }
+            Kind::Image { index } => {
+                if let Some(img) = list.images.get(index as usize)
+                    && Bounds2::from_points(pts.iter().copied()).intersects(&vis)
+                {
+                    image(&mut pm, img, view, p.alpha(), o.antialias);
                 }
             }
             Kind::Infinite { ray } => {
@@ -222,7 +243,230 @@ impl Hairlines {
     }
 }
 
+/// Blank (white) everything outside `printable`, a rectangle in paper units with the origin at the
+/// sheet's bottom-left, on a pixmap showing the whole sheet at `px_per_unit` pixels per paper unit.
+/// The PNG plot clips a placed plot this way, to its plot area (`paper::plot_area`: the printable
+/// area, cut to the window of a window plot). The preview's view need not show the whole sheet, so
+/// it uses [`blank_outside_pixels`].
+pub fn blank_outside_printable(pm: &mut Pixmap, printable: &Bounds2, px_per_unit: f64) {
+    let ph = f64::from(pm.height());
+    blank_outside_pixels(
+        pm,
+        (printable.min.x * px_per_unit, ph - printable.max.y * px_per_unit),
+        (printable.max.x * px_per_unit, ph - printable.min.y * px_per_unit),
+    );
+}
+
+/// Blank (white) everything outside the pixel rectangle from `top_left` to `bottom_right` (image
+/// coordinates, y down; rounded and clamped to the image). For a pixmap whose view does not map
+/// the sheet onto the whole image, map the printable corners through `View::to_screen`.
+pub fn blank_outside_pixels(pm: &mut Pixmap, top_left: (f64, f64), bottom_right: (f64, f64)) {
+    let (pw, ph) = (pm.width(), pm.height());
+    let col = |x: f64| x.round().clamp(0.0, f64::from(pw)) as usize;
+    let row = |y: f64| y.round().clamp(0.0, f64::from(ph)) as usize;
+    let (x0, x1) = (col(top_left.0), col(bottom_right.0));
+    let (y0, y1) = (row(top_left.1), row(bottom_right.1));
+    let stride = pw as usize * 4;
+    for (r, line) in pm.data_mut().chunks_exact_mut(stride.max(4)).enumerate() {
+        for (c, px) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            if r < y0 || r >= y1 || c < x0 || c >= x1 {
+                px.copy_from_slice(&[255, 255, 255, 255]);
+            }
+        }
+    }
+}
+
+/// Blank (white) everything outside `poly` (image coordinates, y down, vertices in order
+/// around the polygon; even-odd rule, sampled at pixel centres). A plot window turned by a
+/// view twist becomes a parallelogram on the sheet: blanking to its bounding box would
+/// keep what lies past its slanted edges.
+pub fn blank_outside_polygon(pm: &mut Pixmap, poly: &[Vec2]) {
+    if poly.len() < 3 {
+        return;
+    }
+    let stride = pm.width() as usize * 4;
+    let mut xs: Vec<f64> = Vec::with_capacity(poly.len());
+    for (r, line) in pm.data_mut().chunks_exact_mut(stride.max(4)).enumerate() {
+        let y = r as f64 + 0.5;
+        xs.clear();
+        for i in 0..poly.len() {
+            let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+            if (a.y <= y) != (b.y <= y) && b.y != a.y {
+                xs.push(a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y));
+            }
+        }
+        xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        for (c, px) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let x = c as f64 + 0.5;
+            if !xs.chunks(2).any(|s| s.len() == 2 && x >= s[0] && x < s[1]) {
+                px.copy_from_slice(&[255, 255, 255, 255]);
+            }
+        }
+    }
+}
+
+/// Draw `img` with the object opacity `alpha`, cut to its clip outlines.
+fn image(pm: &mut Pixmap, img: &DImage, view: &View, alpha: u8, antialias: bool) {
+    let r = &img.raster;
+    let Some(to_screen) = grid_to_screen(img, view) else { return };
+    let Ok(mask) = clip_mask(pm, img, view, antialias) else { return };
+    // tiny-skia wants premultiplied pixels; opaque ones already are.
+    let owned;
+    let pixels = if r.opaque() {
+        tiny_skia::PixmapRef::from_bytes(r.rgba(), r.width(), r.height())
+    } else {
+        owned = premultiplied(r);
+        owned.as_ref().map(Pixmap::as_ref)
+    };
+    let Some(pixels) = pixels else { return };
+    let paint = Paint {
+        shader: tiny_skia::Pattern::new(
+            pixels,
+            tiny_skia::SpreadMode::Pad,
+            tiny_skia::FilterQuality::Bilinear,
+            img.opacity(alpha),
+            Transform::identity(),
+        ),
+        anti_alias: antialias,
+        ..Paint::default()
+    };
+    // The picture's own rectangle in its pixel grid, carried to the screen by `to_screen`.
+    // Filled as a path: tiny-skia's anti-aliased `fill_rect` trips a debug assertion on narrow
+    // rects (see the points above), which a one-pixel image drawn at its own size would be.
+    if let Some(rect) = tiny_skia::Rect::from_xywh(0.0, 0.0, r.width() as f32, r.height() as f32) {
+        pm.fill_path(&PathBuilder::from_rect(rect), &paint, FillRule::Winding, to_screen, mask.as_ref());
+    }
+}
+
+/// The transform from `img`'s pixel grid (x right, y down) to screen pixels; `None` when the
+/// image has no area on screen or lies out of number range.
+fn grid_to_screen(img: &DImage, view: &View) -> Option<Transform> {
+    let s = view.scale;
+    let (x, y) = view.to_screen(img.origin);
+    // Screen y runs down, world y up.
+    let ts = Transform::from_row((img.right.x * s) as f32, (-img.right.y * s) as f32, (img.down.x * s) as f32, (-img.down.y * s) as f32, x, y);
+    (ts.is_finite() && ts.invert().is_some()).then_some(ts)
+}
+
+/// The image has a clip outline without area: nothing of it shows.
+struct Hidden;
+
+/// The part of the picture `img`'s clip outlines leave visible: `None` for all of it.
+fn clip_mask(pm: &Pixmap, img: &DImage, view: &View, antialias: bool) -> Result<Option<tiny_skia::Mask>, Hidden> {
+    let mut mask: Option<tiny_skia::Mask> = None;
+    for outline in &img.clips {
+        let path = outline_path(outline, view).ok_or(Hidden)?;
+        match &mut mask {
+            // The first outline starts the mask; each further one narrows it.
+            None => {
+                let mut m = tiny_skia::Mask::new(pm.width(), pm.height()).ok_or(Hidden)?;
+                m.fill_path(&path, FillRule::EvenOdd, antialias, Transform::identity());
+                mask = Some(m);
+            }
+            Some(m) => m.intersect_path(&path, FillRule::EvenOdd, antialias, Transform::identity()),
+        }
+    }
+    Ok(mask)
+}
+
+/// A closed world-space outline as a screen path.
+fn outline_path(outline: &[Vec2], view: &View) -> Option<tiny_skia::Path> {
+    let mut pb = PathBuilder::new();
+    for (i, q) in outline.iter().enumerate() {
+        let (x, y) = view.to_screen(*q);
+        if i == 0 {
+            pb.move_to(x, y);
+        } else {
+            pb.line_to(x, y);
+        }
+    }
+    pb.close();
+    pb.finish()
+}
+
+/// The pixels of `r` with each colour multiplied by its alpha.
+fn premultiplied(r: &cadcraft_doc::Raster) -> Option<Pixmap> {
+    let mut data = Vec::with_capacity(r.rgba().len());
+    for [red, green, blue, a] in r.rgba().as_chunks::<4>().0 {
+        let m = |c: &u8| ((u16::from(*c) * u16::from(*a) + 127) / 255) as u8;
+        data.extend_from_slice(&[m(red), m(green), m(blue), *a]);
+    }
+    Pixmap::from_vec(data, tiny_skia::IntSize::from_wh(r.width(), r.height())?)
+}
+
+/// Write straight-alpha RGBA8 pixels as PNG a row at a time.
+pub fn write_rgba_png(mut output: impl std::io::Write, width: u32, height: u32, pixels: &[u8]) -> Option<()> {
+    use craft_image_codecs::{ChannelLayout, EncodeOptions, Image, PngRows};
+    let stride = usize::try_from(width).ok()?.checked_mul(4).filter(|n| *n > 0)?;
+    let expected = stride.checked_mul(usize::try_from(height).ok()?)?;
+    if height == 0 || pixels.len() != expected {
+        return None;
+    }
+    let mut rows = pixels.chunks_exact(stride);
+    let row = |data: &[u8]| Image::from_u8(width, 1, ChannelLayout::Rgba, data.to_vec()).ok();
+    let first = row(rows.next()?)?;
+    let mut encoder = PngRows::new(&mut output, &first, height, &EncodeOptions::default()).ok()?;
+    encoder.push(&first).ok()?;
+    for data in rows {
+        encoder.push(&row(data)?).ok()?;
+    }
+    encoder.finish().ok()
+}
+
+/// Encode a premultiplied pixmap as PNG without a second full-frame copy.
+pub fn encode_png(pixmap: &Pixmap) -> Option<Vec<u8>> {
+    use craft_image_codecs::{ChannelLayout, EncodeOptions, Image, PngRows};
+    let width = usize::try_from(pixmap.width()).ok()?.max(1);
+    let mut rows = pixmap.pixels().chunks_exact(width);
+    let make_row = |row: &[tiny_skia::PremultipliedColorU8]| {
+        let rgba = row
+            .iter()
+            .flat_map(|p| {
+                let c = p.demultiply();
+                [c.red(), c.green(), c.blue(), c.alpha()]
+            })
+            .collect();
+        Image::from_u8(pixmap.width(), 1, ChannelLayout::Rgba, rgba).ok()
+    };
+    let first = make_row(rows.next()?)?;
+    let mut out = Vec::new();
+    let mut encoder = PngRows::new(&mut out, &first, pixmap.height(), &EncodeOptions::default()).ok()?;
+    encoder.push(&first).ok()?;
+    for row in rows {
+        encoder.push(&make_row(row)?).ok()?;
+    }
+    encoder.finish().ok()?;
+    Some(out)
+}
+
 /// Render and encode as PNG.
 pub fn render_png(list: &DisplayList, view: &View, o: &RasterOptions) -> Option<Vec<u8>> {
-    render(list, view, o)?.encode_png().ok()
+    encode_png(&render(list, view, o)?)
+}
+
+/// Box-downscale `pm` (rendered at `ss` times `w` x `h`) to `w` x `h`, averaging
+/// each `ss` x `ss` block (premultiplied channels). Returns `pm` cloned when the
+/// output pixmap cannot be allocated.
+pub fn downscale_box(pm: &Pixmap, w: u32, h: u32, ss: u32) -> Pixmap {
+    let Some(mut out) = Pixmap::new(w, h) else { return pm.clone() };
+    let (sw, n) = (pm.width(), f64::from(ss * ss));
+    let (src, dst) = (pm.data(), out.data_mut());
+    for y in 0..h {
+        for x in 0..w {
+            let mut acc = [0u32; 4];
+            for dy in 0..ss {
+                for dx in 0..ss {
+                    let i = (((y * ss + dy) * sw + (x * ss + dx)) * 4) as usize;
+                    for (c, a) in acc.iter_mut().enumerate() {
+                        *a += u32::from(src[i + c]);
+                    }
+                }
+            }
+            let o = ((y * w + x) * 4) as usize;
+            for (c, a) in acc.iter().enumerate() {
+                dst[o + c] = ((*a as f64 + n / 2.0) / n) as u8;
+            }
+        }
+    }
+    out
 }

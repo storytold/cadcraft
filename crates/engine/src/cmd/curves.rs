@@ -2,7 +2,7 @@
 //! circles (TTR/TTT), length parametrisation of curves, spline splitting and picking helpers.
 
 use cadcraft_doc::{Entity, EntityKind, Handle, Prim};
-use cadcraft_geom::{Arc, Circle, EPS, Line, PolyVertex, Polyline, Segment, Spline, TAU, Vec2, circle_circle, line_circle, line_line_infinite};
+use cadcraft_geom::{Arc, Circle, EPS, Line, PolyVertex, Polyline, Segment, Spline, TAU, Vec2, Vec3, circle_circle, line_circle, line_line_infinite};
 
 use crate::{EngineError, Result, Session};
 
@@ -18,10 +18,9 @@ pub fn pick_aperture(s: &Session) -> f64 {
     s.pixel_size() * s.settings.pickbox.max(1.0) * 1.5
 }
 
-/// The object under `p` in the current space.
+/// The object under `p` in the current space (or the one named for `p`: [`Session::pick_object`]).
 pub fn pick_at(s: &Session, p: Vec2) -> Option<Handle> {
-    let space = s.space();
-    crate::select::pick(s.doc().ok()?, &space, p, pick_aperture(s))
+    s.pick_object(&s.space(), p, pick_aperture(s)).ok().flatten()
 }
 
 pub fn entity(s: &Session, h: Handle) -> Result<Entity> {
@@ -39,6 +38,37 @@ pub fn handle_param(p: &serde_json::Value, key: &str) -> Option<Handle> {
 /// Is the entity on a locked layer, or outside the working set while a block reference is edited in place (REFEDIT)?
 pub fn is_locked(s: &Session, h: Handle) -> bool {
     s.doc().ok().is_some_and(|d| d.entity(h).and_then(|e| d.layer(&e.common.layer)).is_some_and(|l| l.locked) || super::blocks::refedit::locked(d, h))
+}
+
+// ---------------- JOIN and PEDIT's rule for a connected end ----------------
+
+/// Whether an object faces down: an arc or a polyline whose normal points down Z (a line faces up
+/// whatever its normal does). AutoCAD 2024 joins a line with normal 0,0,-1 to a polyline facing up,
+/// and no line to a polyline facing down (measured).
+pub(crate) fn faces_down(e: &Entity) -> bool {
+    !matches!(e.kind, EntityKind::Line(_)) && e.common.extrusion.z < 0.0
+}
+
+/// An object's two ends' world heights: a line's own Z, an arc's centre Z, a polyline's elevation
+/// (negated for one facing down); `(0, 0)` for anything else.
+pub(crate) fn end_heights(e: &Entity) -> (f64, f64) {
+    match &e.kind {
+        EntityKind::Line(l) => (l.a.z, l.b.z),
+        // An arc's centre is in world coordinates.
+        EntityKind::Arc(a) => (a.center.z, a.center.z),
+        // A polyline's elevation runs along its normal.
+        EntityKind::LwPolyline(p) => {
+            let z = if faces_down(e) { -p.elevation } else { p.elevation };
+            (z, z)
+        }
+        _ => (0.0, 0.0),
+    }
+}
+
+/// Whether two ends meet: in plan within `plan_tol` and, when `height_tol` is given, at the same
+/// height within it.
+pub(crate) fn ends_meet(p: (Vec2, f64), q: (Vec2, f64), plan_tol: f64, height_tol: Option<f64>) -> bool {
+    p.0.near(q.0, plan_tol) && height_tol.is_none_or(|tol| (p.1 - q.1).abs() < tol)
 }
 
 // ---------------- arc constructions ----------------
@@ -147,6 +177,43 @@ pub fn last_curve_end(s: &Session) -> Option<(Vec2, Vec2)> {
         }
     }
     None
+}
+
+/// Why a picked point can't set the length of a vertical line.
+pub(crate) const VERTICAL_LINE: &str = "The line is vertical; give a length instead of a point.";
+
+/// A line from its fixed end to the end that LENGTHEN moves, in 3D: the moved end stays on the
+/// line's slope (#4484).
+#[derive(Clone, Copy)]
+pub(crate) struct LineRun {
+    from: Vec3,
+    along: Vec3,
+    pub(crate) len: f64,
+}
+
+impl LineRun {
+    /// `None` for a zero-length line, which has no direction, and for one whose length is out of
+    /// range.
+    pub(crate) fn new(from: Vec3, to: Vec3) -> Option<Self> {
+        let along = to - from;
+        let len = along.len();
+        (len > EPS && len.is_finite()).then_some(LineRun { from, along, len })
+    }
+
+    /// The moved end when the line is `len` long, `None` when it is out of range.
+    pub(crate) fn end_at(self, len: f64) -> Option<Vec3> {
+        let part = |v: f64| v / self.len * len;
+        let end = self.from + Vec3::new(part(self.along.x), part(self.along.y), part(self.along.z));
+        end.is_finite().then_some(end)
+    }
+
+    /// The length that puts the end above or below `q`'s foot on the line seen from above. `None`
+    /// for a vertical line, which is a point from there.
+    pub(crate) fn len_to(self, q: Vec2) -> Option<f64> {
+        let plan = self.along.xy();
+        let run = plan.len();
+        (run > EPS * self.len.max(1.0)).then(|| (q - self.from.xy()).dot(plan / run) * (self.len / run))
+    }
 }
 
 /// Signed bulge of the arc from `a` through `m` to `b` (0 when collinear).
@@ -344,6 +411,11 @@ fn eq_variants(o: &TanObj) -> Vec<Eq3> {
 
 /// Circle tangent to three objects, nearest the pick points (Newton on all sign combinations).
 pub fn ttt(objs: [(TanObj, Vec2); 3]) -> Option<Circle> {
+    ttt_where(objs, |_| true)
+}
+
+/// [`ttt`] among the circles `ok` accepts.
+pub fn ttt_where(objs: [(TanObj, Vec2); 3], ok: impl Fn(&Circle) -> bool) -> Option<Circle> {
     let [(o1, p1), (o2, p2), (o3, p3)] = objs;
     let mut starts: Vec<[f64; 3]> = Vec::new();
     let cen = (p1 + p2 + p3) / 3.0;
@@ -351,6 +423,20 @@ pub fn ttt(objs: [(TanObj, Vec2); 3]) -> Option<Circle> {
     starts.push([cen.x, cen.y, rad.max(1e-3)]);
     if let Some(c) = Circle::from_3_points(p1, p2, p3) {
         starts.push([c.center.x, c.center.y, c.radius]);
+    } else {
+        // The picks lie in one line. When the circles picked are centred on it too, every Newton
+        // step from a start on that line stays on it: start off it as well, on both sides, from
+        // the circle through the two picks farthest apart and a point beside them.
+        let (a, b) = [(p1, p2), (p1, p3), (p2, p3)].into_iter().max_by(|x, y| x.0.dist(x.1).total_cmp(&y.0.dist(y.1))).unwrap_or((p1, p3));
+        let span = a.dist(b);
+        let n = (b - a).normalized().perp();
+        if span.is_finite() && span > 0.0 && n.is_finite() {
+            for side in [1.0, -1.0] {
+                if let Some(c) = Circle::from_3_points(a, b, (a + b) / 2.0 + n * (span * side)) {
+                    starts.push([c.center.x, c.center.y, c.radius]);
+                }
+            }
+        }
     }
     let mut best: Option<(f64, Circle)> = None;
     let scale = rad.max(p1.dist(p2)).max(1e-6);
@@ -380,6 +466,9 @@ pub fn ttt(objs: [(TanObj, Vec2); 3]) -> Option<Circle> {
                         continue;
                     }
                     let c = Circle::new(Vec2::new(x[0], x[1]), x[2]);
+                    if !ok(&c) {
+                        continue;
+                    }
                     let sc = score(&c, &objs);
                     if best.is_none_or(|(b, _)| sc < b - 1e-12) {
                         best = Some((sc, c));
@@ -454,14 +543,32 @@ impl Chain {
     }
     /// Point and unit tangent at arc length `d` from the start (clamped).
     pub fn at_length(&self, d: f64) -> Option<(Vec2, Vec2)> {
-        let mut acc = 0.0;
-        for s in &self.segs {
-            let l = s.len();
-            if d <= acc + l + 1e-12 && l > 0.0 {
-                let t = ((d - acc) / l).clamp(0.0, 1.0);
-                return Some((s.at(t), s.tangent(t)));
-            }
-            acc += l;
+        self.at_length_in(&self.end_lengths(), d)
+    }
+    /// The arc length from the chain's start to the end of each segment, for [`Self::at_length_in`].
+    pub fn end_lengths(&self) -> Vec<f64> {
+        self.segs
+            .iter()
+            .scan(0.0, |acc, s| {
+                *acc += s.len();
+                Some(*acc)
+            })
+            .collect()
+    }
+    /// [`Self::at_length`] with the segment end lengths computed once (`ends` from
+    /// [`Self::end_lengths`]), so many samples along one chain each cost a binary search.
+    pub fn at_length_in(&self, ends: &[f64], d: f64) -> Option<(Vec2, Vec2)> {
+        let first = ends.partition_point(|e| d > e + 1e-12);
+        // A segment of no length can't hold the point; the next one that has length does.
+        // `ends` never decreases, so the first segment past `first` with length is found by search
+        // (a run of zero-length segments can be long) instead of a scan.
+        let base = first.checked_sub(1).and_then(|p| ends.get(p)).copied().unwrap_or(0.0);
+        let i = first + ends.get(first..).unwrap_or_default().partition_point(|e| *e <= base);
+        let i = (i < self.segs.len()).then_some(i);
+        if let Some(s) = i.and_then(|i| self.segs.get(i)) {
+            let start = i.and_then(|i| i.checked_sub(1)).and_then(|p| ends.get(p)).copied().unwrap_or(0.0);
+            let t = ((d - start) / s.len()).clamp(0.0, 1.0);
+            return Some((s.at(t), s.tangent(t)));
         }
         self.segs.last().map(|s| (s.end(), s.tangent(1.0)))
     }
@@ -476,6 +583,19 @@ impl Chain {
                 best = (dd, acc + seg_param(s, c) * s.len());
             }
             acc += s.len();
+        }
+        best.1
+    }
+    /// The curve parameter of the point on the chain nearest `p`: the index of its segment plus
+    /// the fraction along it (AutoCAD's polyline parameter; 0..1 along a line or an arc).
+    pub fn param_of(&self, p: Vec2) -> f64 {
+        let mut best = (f64::INFINITY, 0.0);
+        for (i, s) in self.segs.iter().enumerate() {
+            let c = s.closest(p);
+            let dd = c.dist(p);
+            if dd < best.0 {
+                best = (dd, i as f64 + seg_param(s, c));
+            }
         }
         best.1
     }
@@ -506,12 +626,45 @@ impl Chain {
     }
 }
 
+/// The polyline parameter of the point nearest `p` on spans `(start, end, bulge)` taken from the
+/// source vertices: the span's index plus the fraction along it. Unlike [`Chain::param_of`] it
+/// counts zero-length spans, which a polyline's parameter range includes (one per vertex) but its
+/// chain drops.
+pub fn vertex_param_of(spans: &[(Vec2, Vec2, f64)], p: Vec2) -> f64 {
+    let mut best = (f64::INFINITY, 0.0);
+    for (i, &(a, b, bulge)) in spans.iter().enumerate() {
+        if a.near(b, EPS) {
+            continue;
+        }
+        let seg = match cadcraft_geom::bulge_to_arc(a, b, bulge) {
+            Some((arc, ccw)) => Segment::Arc { arc, ccw },
+            None => Segment::Line(Line::new(a, b)),
+        };
+        let c = seg.closest(p);
+        let dd = c.dist(p);
+        if dd < best.0 {
+            best = (dd, i as f64 + seg_param(&seg, c));
+        }
+    }
+    best.1
+}
+
 /// Parameter (0..1 along travel) of a point on a segment.
 pub fn seg_param(s: &Segment, p: Vec2) -> f64 {
     match s {
         Segment::Line(l) => l.param_of(p).clamp(0.0, 1.0),
         Segment::Arc { arc, ccw } => {
-            let t = (cadcraft_geom::norm_angle(arc.center.angle_to(p) - arc.start) / arc.sweep().max(1e-15)).clamp(0.0, 1.0);
+            // A point just outside the sweep (on the arc within tolerance of an end) goes to the
+            // nearer end: a hair before the start is the start, not round the circle to the end.
+            let a = cadcraft_geom::norm_angle(arc.center.angle_to(p) - arc.start);
+            let sweep = arc.sweep().max(1e-15);
+            let t = if a <= sweep {
+                a / sweep
+            } else if a - sweep < TAU - a {
+                1.0
+            } else {
+                0.0
+            };
             if *ccw { t } else { 1.0 - t }
         }
     }
@@ -519,24 +672,26 @@ pub fn seg_param(s: &Segment, p: Vec2) -> f64 {
 
 /// Distance from `p` to an entity's geometry (prims; text and blocks by insertion point).
 pub fn kind_distance(k: &EntityKind, p: Vec2) -> f64 {
-    k.prims()
-        .iter()
-        .map(|pr| match pr {
-            Prim::Seg(s) => s.closest(p).dist(p),
-            Prim::Circle(c) => c.closest(p).dist(p),
-            Prim::Ellipse(e) => e.closest(p).dist(p),
-            Prim::Spline(sp) => {
-                let pts = sp.tessellate(1e-3);
-                pts.windows(2).filter_map(|w| Some(Line::new(*w.first()?, *w.get(1)?).closest(p).dist(p))).fold(f64::INFINITY, f64::min)
-            }
-            Prim::Point(q) => q.dist(p),
-            Prim::Infinite { base, dir, .. } => Line::new(*base, *base + *dir).project(p).dist(p),
-            Prim::Fill(f) => {
-                let n = f.len();
-                (0..n).filter_map(|i| Some(Line::new(*f.get(i)?, *f.get((i + 1) % n)?).closest(p).dist(p))).fold(f64::INFINITY, f64::min)
-            }
-        })
-        .fold(f64::INFINITY, f64::min)
+    k.prims().iter().map(|pr| prim_distance(pr, p)).fold(f64::INFINITY, f64::min)
+}
+
+/// Distance from `p` to one primitive.
+pub fn prim_distance(pr: &Prim, p: Vec2) -> f64 {
+    match pr {
+        Prim::Seg(s) => s.closest(p).dist(p),
+        Prim::Circle(c) => c.closest(p).dist(p),
+        Prim::Ellipse(e) => e.closest(p).dist(p),
+        Prim::Spline(sp) => {
+            let pts = sp.tessellate(1e-3);
+            pts.windows(2).filter_map(|w| Some(Line::new(*w.first()?, *w.get(1)?).closest(p).dist(p))).fold(f64::INFINITY, f64::min)
+        }
+        Prim::Point(q) => q.dist(p),
+        Prim::Infinite { base, dir, .. } => Line::new(*base, *base + *dir).project(p).dist(p),
+        Prim::Fill(f) => {
+            let n = f.len();
+            (0..n).filter_map(|i| Some(Line::new(*f.get(i)?, *f.get((i + 1) % n)?).closest(p).dist(p))).fold(f64::INFINITY, f64::min)
+        }
+    }
 }
 
 // ---------------- splines ----------------
@@ -604,6 +759,34 @@ pub fn reverse_vertices(vs: &[PolyVertex], closed: bool) -> Vec<PolyVertex> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The indexed lookup gives the point and tangent a scan from the start gives, also past the
+    /// ends and over a segment of no length.
+    #[test]
+    fn at_length_in_matches_a_scan() {
+        let l = |a: (f64, f64), b: (f64, f64)| Segment::Line(Line::new(Vec2::new(a.0, a.1), Vec2::new(b.0, b.1)));
+        let c = Chain {
+            segs: vec![l((0.0, 0.0), (0.0, 0.0)), l((0.0, 0.0), (4.0, 0.0)), l((4.0, 0.0), (4.0, 0.0)), l((4.0, 0.0), (4.0, 3.0))],
+            closed: false,
+        };
+        let ends = c.end_lengths();
+        for d in [-1.0, 0.0, 1.5, 4.0, 4.0 + 1e-13, 5.0, 7.0, 9.0] {
+            // The scan this replaced.
+            let mut acc = 0.0;
+            let mut want = c.segs.last().map(|s| (s.end(), s.tangent(1.0)));
+            for s in &c.segs {
+                let len = s.len();
+                if d <= acc + len + 1e-12 && len > 0.0 {
+                    let t = ((d - acc) / len).clamp(0.0, 1.0);
+                    want = Some((s.at(t), s.tangent(t)));
+                    break;
+                }
+                acc += len;
+            }
+            assert_eq!(c.at_length_in(&ends, d), want, "d = {d}");
+            assert_eq!(c.at_length(d), want);
+        }
+    }
 
     #[test]
     fn arc_builders() {

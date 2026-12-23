@@ -12,13 +12,19 @@ workspace = true
 cadcraft-geom = { workspace = true }
 cadcraft-color = { workspace = true }
 cadcraft-doc = { workspace = true }
+craft-image-codecs = { workspace = true }
+craft-metafile = { workspace = true }
+kurbo = { workspace = true }
 cadcraft-fonts = { workspace = true }
 tiny-skia = { workspace = true }
 lyon_tessellation = { workspace = true }
+# Picks near the cursor find a huge block's objects by box (`BlockBoxes`), as the engine's spatial index does.
+rstar = { version = "0.14", default-features = false }
 
 # Display lists of large drawings are built on all cores (not on the web, which has no threads).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rayon = { workspace = true }
 
 [dev-dependencies]
+cadcraft-doc = { workspace = true, features = ["tag-probe"] }
 serde_json = { workspace = true }

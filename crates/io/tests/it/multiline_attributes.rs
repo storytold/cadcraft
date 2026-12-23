@@ -5,7 +5,7 @@
 //! The fixture is synthetic, laid out as the DXF Reference describes these attributes: block TAG
 //! with a multiline definition LABEL, and a reference whose LABEL attribute has its own text.
 
-use cadcraft_doc::{Drawing, EntityKind};
+use cadcraft_doc::{Drawing, EntityKind, MTextBackground};
 use cadcraft_io::{SaveOptions, Version, read_dxf};
 
 /// DXF text from lines of `code value` (the value may be empty).
@@ -257,6 +257,8 @@ fn multiline_attributes_are_read_with_their_text() {
     assert_eq!((ad.tag.as_str(), ad.prompt.as_str()), ("LABEL", "Site"));
     assert_eq!(ad.text.value, "SITE\nNAME");
     assert_eq!(ad.multiline.as_ref().map(|m| m.mtext.contents.as_str()), Some("SITE\\PNAME"));
+    // The attribute subclass's 71 is its multiline flag (4, 2), not text generation flags.
+    assert!(!ad.text.upside_down && !ad.text.backwards && !a.text.backwards && !a.text.upside_down);
 }
 
 #[test]
@@ -292,6 +294,32 @@ fn multiline_attributes_survive_a_save() {
     let again = read_dxf(out.as_bytes()).unwrap();
     assert_eq!(reference(&again).attribs[0], reference(&d).attribs[0]);
     assert_eq!(definition(&again), definition(&d));
+    assert!(!definition(&again).text.upside_down && !reference(&again).attribs[0].text.backwards);
+}
+
+/// The background masks of the definition's and the attribute's multiline text.
+fn masks(d: &Drawing) -> [Option<MTextBackground>; 2] {
+    [definition(d), &reference(d).attribs[0]].map(|a| a.multiline.as_ref().and_then(|m| m.mtext.background.clone()))
+}
+
+/// [`FIXTURE`] with a mask in both embedded texts, where AutoCAD writes it: indexed colour, true
+/// colour, and the drawing's background colour, each with a border offset of its own.
+fn masked() -> [Drawing; 3] {
+    ["90 1\n63 2\n45 1.25", "90 1\n63 5\n421 1193046\n45 2", "90 3\n45 1.75"].map(|mask| {
+        let d = read_dxf(dxf(&FIXTURE.replace("73 1\n44 1\n", &format!("73 1\n44 1\n{mask}\n"))).as_bytes()).unwrap();
+        assert!(masks(&d).iter().all(Option::is_some), "the fixture has both masks: {mask:?}");
+        d
+    })
+}
+
+#[test]
+fn a_background_mask_survives_a_dxf_save() {
+    for d in masked() {
+        for version in [Version::R2007, Version::R2018] {
+            let out = cadcraft_io::write_with(&d, "x.dxf", &SaveOptions { version: Some(version), binary: false }).unwrap();
+            assert_eq!(masks(&read_dxf(&out).unwrap()), masks(&d), "{version:?}");
+        }
+    }
 }
 
 #[test]
@@ -334,4 +362,19 @@ fn damaged_embedded_text_does_not_panic() {
         let _ = cadcraft_render::build(&d, &cadcraft_doc::Space::Model, &cadcraft_render::Options::default());
         let _ = read_dxf(save(&d).as_bytes()).unwrap();
     }
+}
+
+#[test]
+fn entmod_leaves_the_embedded_text_alone() {
+    // entget and entmod convert the carets of the attribute's own groups, not the embedded MTEXT's,
+    // which has its own encoding: `^ J` there is a caret and a J, not a line feed.
+    let d = read_dxf(dxf(FIXTURE).replace("SITE\\PNAME", "SITE^ JNAME").as_bytes()).unwrap();
+    let Some(e) = d.block("TAG").and_then(|b| b.entities.iter().find(|e| matches!(e.kind, EntityKind::AttDef(_)))) else {
+        panic!("no definition");
+    };
+    let (kind, groups) = cadcraft_io::entity_groups(&d, e);
+    let embedded: Vec<String> = groups.iter().skip_while(|t| t.code != 101).filter(|t| t.code == 1).map(|t| t.str()).collect();
+    assert_eq!(embedded, ["SITE^ JNAME"]);
+    let Some((_, EntityKind::AttDef(a))) = cadcraft_io::entity_from_groups(&kind, &groups) else { panic!("no ATTDEF") };
+    assert_eq!(a.multiline.map(|m| m.mtext.contents), Some("SITE^JNAME".to_string()));
 }

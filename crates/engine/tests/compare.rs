@@ -57,6 +57,18 @@ fn finds_added_removed_and_changed_objects() {
     assert!(!c.regions.is_empty());
 }
 
+/// COMPAREEXPORT puts its objects in model space, so the drawing it opens shows them: a drawing
+/// that was saved on a layout tab (`$TILEMODE` 0) does not make it open on a blank layout.
+#[test]
+fn the_exported_comparison_opens_on_model_even_from_a_drawing_saved_on_a_layout() {
+    let mut s = base();
+    s.doc_mut().unwrap().header.set_i64("TILEMODE", 0);
+    edited_copy(&mut s);
+    s.execute("compare", &json!({"document": "drawing1"})).unwrap();
+    s.execute("compareexport", &json!({})).unwrap();
+    assert_eq!(s.state().unwrap().space, Space::Model);
+}
+
 #[test]
 fn matches_objects_by_geometry_when_handles_differ() {
     let mut s = base();
@@ -124,6 +136,7 @@ fn hooks() {
                 rows: 1,
                 col_spacing: 0.0,
                 row_spacing: 0.0,
+                clip: None,
             };
             d.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).map_err(|e| e.to_string())?;
             return Ok(d);
@@ -175,6 +188,7 @@ fn hostile_inputs_are_errors() {
         rows: 1,
         col_spacing: 0.0,
         row_spacing: 0.0,
+        clip: None,
     };
     b.entities.push(Entity::new(cadcraft_engine::doc::Handle(0x900), EntityKind::Insert(ins.clone())));
     let d = s.doc_mut().unwrap();
@@ -208,6 +222,7 @@ fn derived_dimension_fields_are_not_differences() {
         overrides: Default::default(),
         assoc: Vec::new(),
         marks: Default::default(),
+        insertion_point: Vec3::ZERO,
     };
     let mut s = Session::new();
     s.doc_mut().unwrap().add(&Space::Model, Common::default(), EntityKind::Dimension(dim(30.0, 7.0))).unwrap();

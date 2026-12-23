@@ -1,33 +1,71 @@
 //! HATCH, GRADIENT, BOUNDARY, REGION: boundaries from pick points or selected closed objects.
+//! HATCHGENERATEBOUNDARY: polylines around existing hatches.
 
+mod capture;
 mod patfile;
-pub use patfile::{PatternChoice, pattern_choices};
-pub(super) use patfile::{lines_for, run_patterns};
+pub(super) use edit::{set_pattern, takes_pattern};
+pub use patfile::{PatternChoice, pattern_choices, pattern_choices_in, register_drawing_patterns};
+pub(super) use patfile::{drawing_lines, run_patterns};
 
 use cadcraft_color::Color;
-use cadcraft_doc::{Drawing, Entity, EntityKind, Gradient, Handle, Hatch, HatchLoop, Space, entity_bounds};
+use cadcraft_doc::library::{MIN_HATCH_PATTERN_SCALE, is_supported_hatch_pattern_scale};
+use cadcraft_doc::{Drawing, Entity, EntityKind, Gradient, Handle, Hatch, HatchLoop, Space, ViewportBounds, entity_bounds};
 use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Vec2, point_in_polygon};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 
 use super::helpers::lwpoly;
+use super::machines::{SelOutcome, SelectPhase, SelectRun};
 use super::{CommandSpec, bad, bool_or, f64_or, point_param, points_param, size_param, str_param, targets};
 
 use crate::{Accept, EngineError, Input, Interactive, Picker, Prompt, Result, Session, Step};
 
+mod arcs;
 mod assoc;
+pub(crate) use assoc::{MAX_NEW_CHECKED, detach, refill_erased_boundaries, refill_scaled, retrace_copy};
 mod edit;
 mod pick;
+mod window;
 use super::has_doc;
 pub(crate) use assoc::update as refill_associative;
 pub use pick::{HatchPicks, PickMode};
 
+/// HATCH's parameters, for its JSON form and its catalog entry (the same for -HATCH).
+const HATCH_PARAMS: &str = "{points?: [[x,y]] (internal points) and/or handles?: [hex] (closed objects), pattern?: \"ANSI31\" (built in, or defined by patternFile | patternText), patternFile?: path to a .pat file | patternText?: its contents (loads the patterns it defines), scale?, angle? (degrees), associative? (HPASSOC), separate? (HPSEPARATE: a hatch per point/object), origin?: [x,y] (HPORIGIN) | originMode?: \"current\"|\"bottomLeft\"|\"bottomRight\"|\"topLeft\"|\"topRight\"|\"center\" (HPORIGINMODE), style?: \"normal\"|\"outer\"|\"ignore\" (HPISLANDDETECTION)} — gaps up to HPGAPTOL close";
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        CommandSpec::new("hatch", "Hatch...", run_hatch).menu(&["Draw", "Hatch..."]).alias(&["h", "bh", "-hatch"]).params("{points?: [[x,y]] (internal points) and/or handles?: [hex] (closed objects), pattern?: \"ANSI31\" (built in, or defined by patternFile | patternText), patternFile?: path to a .pat file | patternText?: its contents (loads the patterns it defines), scale?, angle? (degrees), associative? (HPASSOC), separate? (HPSEPARATE: a hatch per point/object), origin?: [x,y] (HPORIGIN) | originMode?: \"current\"|\"bottomLeft\"|\"bottomRight\"|\"topLeft\"|\"topRight\"|\"center\" (HPORIGINMODE), style?: \"normal\"|\"outer\"|\"ignore\" (HPISLANDDETECTION)} — gaps up to HPGAPTOL close").interactive(|s| Ok(Box::new(HatchM::new(s, false)))),
-        CommandSpec::new("gradient", "Gradient...", run_gradient).menu(&["Draw", "Gradient..."]).alias(&["gd"]).params("{points? and/or handles?, name?: \"LINEAR\"|\"CYLINDER\"|\"CURVED\"|\"SPHERICAL\"|\"HEMISPHERICAL\" or INV… (colours swapped), color1?, color2?, angle? (degrees), centered? (default true)}").interactive(|s| Ok(Box::new(HatchM::new(s, true)))),
-        CommandSpec::new("boundary", "Boundary...", run_boundary).menu(&["Draw", "Boundary..."]).alias(&["bo", "bpoly"]).params("{points: [[x,y]]}").interactive(|_| Ok(Box::new(BoundaryM { region: false }))),
-        CommandSpec::new("region", "Region", run_region).menu(&["Draw", "Region"]).alias(&["reg"]).params("{handles?}"),
+        // An AutoLISP routine's `(command …)` call answers HATCH's published command-line questions
+        // (pattern, how it is drawn, then the boundary). A person, and a script's own HATCH line,
+        // get the interface's dialog, or the prompts of AutoCAD's -HATCH when it is off: a script
+        // keeps picking the boundary first as it always has.
+        CommandSpec::new("hatch", "Hatch...", run_hatch)
+            .menu(&["Draw", "Hatch..."])
+            .alias(&["h", "bh"])
+            .params(HATCH_PARAMS)
+            .interactive(|s| Ok(Box::new(HatchM::new(s, false, s.lisp_program_input())))),
+        // -HATCH: the command-line form, a script's too. Its own id, so a dashed start takes its
+        // prompts and never the HATCH sequence above.
+        CommandSpec::new("-hatch", "Hatch", run_hatch)
+            .alias(&["-h", "-bh"])
+            .params(HATCH_PARAMS)
+            .interactive(|s| Ok(Box::new(HatchM::new(s, false, false)))),
+        CommandSpec::new("gradient", "Gradient...", run_gradient).menu(&["Draw", "Gradient..."]).alias(&["gd"]).params("{points? and/or handles?, name?: \"LINEAR\"|\"CYLINDER\"|\"CURVED\"|\"SPHERICAL\"|\"HEMISPHERICAL\" or INV… (colours swapped), color1?, color2?, angle? (degrees), centered? (default true)}").interactive(|s| Ok(Box::new(HatchM::new(s, true, false)))),
+        CommandSpec::new("boundary", "Boundary...", run_boundary).menu(&["Draw", "Boundary..."]).alias(&["bo", "bpoly", "-boundary"]).params("{points: [[x,y]]}").interactive(|_| Ok(Box::new(BoundaryM::default()))),
+        CommandSpec::new("region", "Region", run_region)
+            .menu(&["Draw", "Region"])
+            .alias(&["reg"])
+            .params("{handles?}")
+            // Typed with nothing selected it asks for objects, as in AutoCAD, rather than converting none.
+            .interactive(|_| Ok(Box::new(SelectRun::new("region", "REGION")))),
         CommandSpec::new("hatchedit", "Hatch Edit", edit::run_hatchedit).menu(&["Modify", "Object", "Hatch..."]).alias(&["he", "-hatchedit"]).params("{handles?, pattern?, scale?, angle?, gradient?: {name?, color1?, color2?, angle? (degrees), centered?} (makes or changes a gradient fill; `pattern` turns it back), associative?: bool (false unlinks; true links each loop to a closed object of the same shape, or to `boundary` objects), boundary?: [hex], addPoints?: [[x,y]], addBoundary?: [hex], removeLoops?: [zero-based index] (geometry edits require one hatch), style?, origin? | originMode?, separate?: true, recreate?: \"polyline\"|\"region\", associate?: bool (link to the recreated boundary)}").interactive(|s| Ok(Box::new(edit::HatchEditM::new(s)))),
+        CommandSpec::new("hatchgenerateboundary", "Generate Boundary", edit::run_hatchgenerateboundary)
+            .params("{handles?} (a closed polyline around each boundary loop of the hatches, which stay as they are) → handles")
+            .interactive(|_| Ok(Box::new(SelectRun::new("hatchgenerateboundary", "HATCHGENERATEBOUNDARY")))),
+        CommandSpec::new("hatch.capture", "Capture hatch tile", capture::run)
+            .params("{first:[x,y], second:[x,y], name?:string} → {pattern, patternText}; capture line segments inside the tile in the active space")
+            .enabled(has_doc)
+            .noundo(),
         CommandSpec::new("hatchpick", "Hatch Pick", pick::run_hatchpick)
             .params("{points?: [[x,y]] (internal points), handles?: [hex] (closed objects)} (typed: Points, Objects, oRigin or Hatch, then the picks): the Hatch and Gradient dialog's picks, kept in the session; changes nothing")
             .enabled(has_doc)
@@ -41,46 +79,98 @@ pub(super) fn outline_tol(ext: Bounds2) -> f64 {
     (ext.width() + ext.height()).max(1e-9) / 20000.0
 }
 
+/// Whether `e` can bound a hatch or be an island in it: it is in the boundary set `only`, if there
+/// is one, and shown, also by the active MSPACE viewport, which does not draw the layers in `frozen`.
+fn candidate(d: &Drawing, frozen: &[String], only: Option<&HashSet<Handle>>, e: &Entity) -> bool {
+    d.is_visible(e) && !crate::select::on_frozen_layer(frozen, e) && only.is_none_or(|hs| hs.contains(&e.handle))
+}
+
 /// Tessellated outlines of every visible curve in the space (hatch boundary candidates), each
-/// with the handle of the object it came from.
-fn outlines(d: &Drawing, space: &Space, near: Option<Bounds2>) -> (Vec<Vec<Vec2>>, Vec<Handle>) {
-    let Some(store) = d.space(space) else { return (Vec::new(), Vec::new()) };
-    let ext = d.extents(space);
-    let tol = outline_tol(ext);
-    let mut out = Vec::new();
-    let mut owners = Vec::new();
+/// with the handle of the object it came from and its exact piece ([`arcs::pieces_of`]), and
+/// the flattening tolerance. `ext` is the candidates' extents ([`candidate_extents`]), which the
+/// caller measured once for its own tolerances too. When `only` is `Some`, only those handles are used.
+/// `frozen`: the layers frozen in the active viewport ([`Session::viewport_frozen`]).
+fn outlines(d: &Drawing, space: &Space, frozen: &[String], only: Option<&HashSet<Handle>>, ext: Bounds2) -> window::Outlines {
+    let ftol = outline_tol(ext);
+    let mut o = window::Outlines { polys: Vec::new(), owners: Vec::new(), pieces: Vec::new(), ftol };
+    let Some(store) = d.space(space) else { return o };
+    let mut view = ViewportBounds::new(frozen);
     for e in store.iter() {
-        if !d.is_visible(e) || matches!(e.kind, EntityKind::Hatch(_) | EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::Dimension(_)) {
-            continue;
-        }
-        if let Some(n) = near
-            && !matches!(e.kind, EntityKind::XLine(_) | EntityKind::Ray(_))
-            && !entity_bounds(d, e, 0).intersects(&n)
+        if !candidate(d, frozen, only, e)
+            || matches!(e.kind, EntityKind::Hatch(_) | EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::Dimension(_))
         {
             continue;
         }
-        let polys = object_polys(d, e, tol, ext);
-        owners.extend(std::iter::repeat_n(e.handle, polys.len()));
-        out.extend(polys);
+        let polys = object_polys(d, e, &mut view, ftol, ext);
+        o.owners.extend(std::iter::repeat_n(e.handle, polys.len()));
+        o.pieces.extend(arcs::pieces_of(e, polys.len()));
+        o.polys.extend(polys);
     }
-    (out, owners)
+    o
 }
 
-/// An object's outline as polylines (tolerance `tol`), infinite lines clipped to a generous
-/// box around the extents `ext`.
-fn object_polys(d: &Drawing, e: &Entity, tol: f64, ext: Bounds2) -> Vec<Vec<Vec2>> {
-    let mut polys = crate::select::hit_polylines(d, e, tol);
-    if matches!(e.kind, EntityKind::XLine(_) | EntityKind::Ray(_)) {
-        let r = (ext.width() + ext.height()).max(1.0) * 4.0;
-        for pl in &mut polys {
-            if let [a, b] = pl.as_slice() {
-                let m = a.mid(*b);
-                let dir = (*b - *a).normalized();
-                *pl = vec![m - dir * r, m + dir * r];
+/// The extents of the boundary candidates: the space, or only the objects that are a [`candidate`]
+/// when there is a boundary set or the active viewport freezes layers, so the objects left out
+/// don't coarsen the tolerances the loops are traced with.
+/// Construction lines and rays have empty `entity_bounds`, so their base points and `pick` are
+/// included when no finite geometry sets the extent or when a boundary set contains them.
+fn candidate_extents(d: &Drawing, space: &Space, frozen: &[String], only: Option<&HashSet<Handle>>, pick: Option<Vec2>) -> Bounds2 {
+    let mut b = if only.is_none() && frozen.is_empty() {
+        d.extents(space)
+    } else {
+        let Some(store) = d.space(space) else { return Bounds2::EMPTY };
+        let mut view = ViewportBounds::new(frozen);
+        store.iter().filter(|e| candidate(d, frozen, only, e)).fold(Bounds2::EMPTY, |b, e| b.union(&view.entity_bounds(d, e)))
+    };
+    if let Some(store) = d.space(space) {
+        let include_infinite = b.is_empty()
+            || only.is_some() && store.iter().any(|e| candidate(d, frozen, only, e) && matches!(e.kind, EntityKind::XLine(_) | EntityKind::Ray(_)));
+        if include_infinite {
+            for e in store.iter() {
+                if candidate(d, frozen, only, e)
+                    && let EntityKind::XLine(x) | EntityKind::Ray(x) = &e.kind
+                {
+                    b.add(x.base.xy());
+                }
+            }
+            if let Some(p) = pick {
+                b.add(p);
             }
         }
     }
-    polys
+    b
+}
+
+/// An object's outline as polylines (tolerance `tol`), infinite lines clipped to a generous
+/// box around the extents `ext`, without the parts of a block that `view` does not draw.
+fn object_polys<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>, tol: f64, ext: Bounds2) -> Vec<Vec<Vec2>> {
+    match &e.kind {
+        EntityKind::XLine(x) => {
+            let v = x.dir.xy();
+            let base = x.base.xy();
+            if !(base.is_finite() && v.is_finite() && v.len2() > 1e-24) {
+                return Vec::new();
+            }
+            let dir = v.normalized();
+            let r = (ext.width() + ext.height()).max(1.0) * 4.0;
+            let center = if ext.is_empty() { base } else { ext.center() };
+            let m = base + dir * (center - base).dot(dir);
+            vec![vec![m - dir * r, m + dir * r]]
+        }
+        EntityKind::Ray(x) => {
+            let v = x.dir.xy();
+            let base = x.base.xy();
+            if !(base.is_finite() && v.is_finite() && v.len2() > 1e-24) {
+                return Vec::new();
+            }
+            let dir = v.normalized();
+            let r = (ext.width() + ext.height()).max(1.0) * 4.0;
+            let center = if ext.is_empty() { base } else { ext.center() };
+            let reach = base.dist(center) + r;
+            vec![vec![base, base + dir * reach]]
+        }
+        _ => crate::select::hit_polylines_in(d, e, view, tol),
+    }
 }
 
 /// The objects behind input polylines (indices into `owners`), without repeats.
@@ -181,7 +271,7 @@ impl OriginMode {
     }
     /// The origin for loops: `current` when the mode keeps it.
     pub(crate) fn origin(self, loops: &[HatchLoop], current: Vec2) -> Vec2 {
-        let b = Bounds2::from_points(loops.iter().flat_map(|l| l.vertices.iter().map(|v| v.p)).filter(|p| p.is_finite()));
+        let b = loops_bounds(loops);
         if b.is_empty() {
             return current;
         }
@@ -196,6 +286,25 @@ impl OriginMode {
     }
 }
 
+/// The extents of hatch loops with their arcs: a bulged edge reaches past its vertices (a circle
+/// kept as two half-circle vertices spans its whole height).
+fn loops_bounds(loops: &[HatchLoop]) -> Bounds2 {
+    let mut b = Bounds2::from_points(loops.iter().flat_map(|l| l.vertices.iter().map(|v| v.p)).filter(|p| p.is_finite()));
+    for l in loops {
+        let vs = &l.vertices;
+        for (i, v) in vs.iter().enumerate() {
+            let Some(next) = vs.get((i + 1) % vs.len()) else { continue };
+            if let Some((arc, _)) = cadcraft_geom::bulge_to_arc(v.p, next.p, v.bulge) {
+                let ab = arc.bounds();
+                if ab.min.is_finite() && ab.max.is_finite() {
+                    b = b.union(&ab);
+                }
+            }
+        }
+    }
+    b
+}
+
 /// Island detection style by name (HPISLANDDETECTION 0 normal, 1 outer, 2 ignore).
 pub(crate) fn island_style(t: &str) -> Option<u8> {
     match t.trim().to_ascii_lowercase().as_str() {
@@ -208,58 +317,520 @@ pub(crate) fn island_style(t: &str) -> Option<u8> {
 
 /// Boundary loops (outer + islands) around an internal point.
 pub(crate) fn loops_at(s: &Session, p: Vec2) -> Result<Vec<HatchLoop>> {
+    loops_at_in(s, p, None, true, false)
+}
+
+/// True when `q` is within `eps` of an edge of the closed outline `poly`.
+fn on_outline(poly: &[Vec2], q: Vec2, eps: f64) -> bool {
+    let n = poly.len();
+    (0..n).any(|i| {
+        let (a, b) = (poly[i], poly[(i + 1) % n]);
+        let ab = b - a;
+        let t = if ab.len2() > 0.0 { ((q - a).dot(ab) / ab.len2()).clamp(0.0, 1.0) } else { 0.0 };
+        q.dist(a + ab * t) <= eps
+    })
+}
+
+/// How close points must be to meet when a boundary is traced, in a space with extents `ext`.
+fn trace_tol(ext: Bounds2) -> f64 {
+    ((ext.width() + ext.height()) * 1e-9).max(1e-9)
+}
+
+enum IslandCurve {
+    None,
+    Circle(cadcraft_geom::Circle),
+    Ellipse(cadcraft_geom::Ellipse),
+    Spline(cadcraft_geom::Spline),
+}
+
+struct IslandCandidate {
+    loop_: HatchLoop,
+    /// The loop's vertices without those that only split a straight edge, joined once for the
+    /// comparisons against the other candidates.
+    joined: Vec<PolyVertex>,
+    curve: IslandCurve,
+    from_region: bool,
+}
+
+impl IslandCandidate {
+    fn new(loop_: HatchLoop, curve: IslandCurve, from_region: bool, tol: f64) -> Self {
+        let joined = join_collinear(&loop_.vertices, tol);
+        IslandCandidate { loop_, joined, curve, from_region }
+    }
+}
+
+fn entity_island_curve(e: &Entity) -> IslandCurve {
+    match &e.kind {
+        EntityKind::Circle(c) => IslandCurve::Circle(cadcraft_geom::Circle::new(c.center.xy(), c.radius)),
+        EntityKind::Ellipse(el) => {
+            let ge = cadcraft_geom::Ellipse { center: el.center.xy(), major: el.major.xy(), ratio: el.ratio, start: el.start, end: el.end };
+            if ge.is_full() { IslandCurve::Ellipse(ge) } else { IslandCurve::None }
+        }
+        EntityKind::Spline(sp) if sp.closed => IslandCurve::Spline(sp.clone()),
+        _ => IslandCurve::None,
+    }
+}
+
+/// If every segment of `vs` is a circular arc on the same circle forming one full turn, returns
+/// that circle.
+fn loop_circle(vs: &[PolyVertex], tol: f64) -> Option<cadcraft_geom::Circle> {
+    if vs.len() < 2 || vs.iter().any(|v| v.bulge == 0.0 || !v.p.is_finite() || !v.bulge.is_finite()) {
+        return None;
+    }
+    let n = vs.len();
+    let mut center = Vec2::ZERO;
+    let mut radius = 0.0;
+    let mut ccw = false;
+    let mut total_sweep = 0.0;
+    for i in 0..n {
+        let a = vs.get(i)?;
+        let b = vs.get((i + 1) % n)?;
+        let (arc, arc_ccw) = cadcraft_geom::bulge_to_arc(a.p, b.p, a.bulge)?;
+        if !arc.center.is_finite() || !arc.radius.is_finite() || arc.radius <= tol {
+            return None;
+        }
+        if i == 0 {
+            center = arc.center;
+            radius = arc.radius;
+            ccw = arc_ccw;
+        } else if arc_ccw != ccw || !arc.center.near(center, tol * 4.0) || (arc.radius - radius).abs() > tol * 4.0 {
+            return None;
+        }
+        total_sweep += arc.sweep();
+    }
+    ((total_sweep - std::f64::consts::TAU).abs() <= 1e-4).then(|| cadcraft_geom::Circle::new(center, radius))
+}
+
+fn same_circle(a: &cadcraft_geom::Circle, b: &cadcraft_geom::Circle, eps: f64) -> bool {
+    a.center.near(b.center, eps) && (a.radius - b.radius).abs() <= eps
+}
+
+/// Shortest Euclidean distance from `q` to the full ellipse `el`.
+fn ellipse_dist(el: &cadcraft_geom::Ellipse, q: Vec2) -> f64 {
+    let ma = el.major.len();
+    let mb = ma * el.ratio;
+    if !q.is_finite() || !el.center.is_finite() || !el.major.is_finite() || !el.ratio.is_finite() || ma <= 1e-12 || mb <= 1e-12 {
+        return f64::INFINITY;
+    }
+    let ux = el.major / ma;
+    let uy = ux.perp();
+    let d = q - el.center;
+    let (px, py) = (d.dot(ux), d.dot(uy));
+    if px == 0.0 && py == 0.0 {
+        return ma.min(mb);
+    }
+    let mut t = (py / mb).atan2(px / ma);
+    let dist2 = |angle: f64| {
+        let (s, c) = angle.sin_cos();
+        let ex = ma * c - px;
+        let ey = mb * s - py;
+        ex * ex + ey * ey
+    };
+    let mut best = dist2(t);
+    for _ in 0..3 {
+        let (s, c) = t.sin_cos();
+        let ex = ma * c - px;
+        let ey = mb * s - py;
+        let g1 = -ma * s * ex + mb * c * ey;
+        let g2 = ma * ma * s * s + mb * mb * c * c - ma * c * ex - mb * s * ey;
+        if g2 <= 1e-24 {
+            break;
+        }
+        let nt = t - g1 / g2;
+        let nd2 = dist2(nt);
+        if nd2 < best {
+            t = nt;
+            best = nd2;
+        } else {
+            break;
+        }
+    }
+    best.sqrt()
+}
+
+fn same_ellipse(a: &cadcraft_geom::Ellipse, b: &cadcraft_geom::Ellipse, eps: f64) -> bool {
+    let ma_a = a.major.len();
+    let mb_a = ma_a * a.ratio;
+    let ma_b = b.major.len();
+    let mb_b = ma_b * b.ratio;
+    if !a.center.near(b.center, eps) || (ma_a - ma_b).abs() > eps || (mb_a - mb_b).abs() > eps {
+        return false;
+    }
+    [0.0, std::f64::consts::FRAC_PI_2, std::f64::consts::PI, 3.0 * std::f64::consts::FRAC_PI_2]
+        .into_iter()
+        .all(|t| ellipse_dist(b, a.at_param(t)) <= eps && ellipse_dist(a, b.at_param(t)) <= eps)
+}
+
+fn wrap_pi(mut a: f64) -> f64 {
+    while a <= -std::f64::consts::PI {
+        a += std::f64::consts::TAU;
+    }
+    while a > std::f64::consts::PI {
+        a -= std::f64::consts::TAU;
+    }
+    a
+}
+
+fn poly_approximates_circle(poly: &[PolyVertex], c: &cadcraft_geom::Circle, vertex_eps: f64, chord_eps: f64) -> bool {
+    if poly.len() < 8
+        || !c.center.is_finite()
+        || !c.radius.is_finite()
+        || c.radius <= vertex_eps
+        || poly.iter().any(|v| v.bulge != 0.0 || !v.p.is_finite())
+    {
+        return false;
+    }
+    let n = poly.len();
+    let mut dir = 0.0_f64;
+    let mut sum = 0.0;
+    let mut edges = 0usize;
+    for i in 0..n {
+        let (Some(va), Some(vb)) = (poly.get(i), poly.get((i + 1) % n)) else { return false };
+        let (a, b) = (va.p, vb.p);
+        if (a.dist(c.center) - c.radius).abs() > vertex_eps {
+            return false;
+        }
+        if a.near(b, vertex_eps) {
+            continue;
+        }
+        if (a.mid(b).dist(c.center) - c.radius).abs() > chord_eps {
+            return false;
+        }
+        let (ra, rb) = (a - c.center, b - c.center);
+        let dt = ra.cross(rb).atan2(ra.dot(rb));
+        if dt.abs() > std::f64::consts::FRAC_PI_4 + 1e-3 || (dir != 0.0 && dt * dir <= 0.0) {
+            return false;
+        }
+        if dir == 0.0 && dt != 0.0 {
+            dir = dt.signum();
+        }
+        sum += dt;
+        edges += 1;
+    }
+    edges >= 8 && (sum.abs() - std::f64::consts::TAU).abs() <= 1e-3
+}
+
+fn poly_approximates_ellipse(poly: &[PolyVertex], el: &cadcraft_geom::Ellipse, vertex_eps: f64, chord_eps: f64) -> bool {
+    let ma = el.major.len();
+    if poly.len() < 8
+        || !el.center.is_finite()
+        || !el.major.is_finite()
+        || !el.ratio.is_finite()
+        || ma <= 1e-12
+        || el.ratio <= 1e-12
+        || poly.iter().any(|v| v.bulge != 0.0 || !v.p.is_finite())
+    {
+        return false;
+    }
+    let n = poly.len();
+    let mut dir = 0.0_f64;
+    let mut sum = 0.0;
+    let mut edges = 0usize;
+    for i in 0..n {
+        let (Some(va), Some(vb)) = (poly.get(i), poly.get((i + 1) % n)) else { return false };
+        let (a, b) = (va.p, vb.p);
+        if ellipse_dist(el, a) > vertex_eps {
+            return false;
+        }
+        if a.near(b, vertex_eps) {
+            continue;
+        }
+        if ellipse_dist(el, a.mid(b)) > chord_eps {
+            return false;
+        }
+        let dt = wrap_pi(el.param_of(b) - el.param_of(a));
+        if dt.abs() > std::f64::consts::FRAC_PI_4 + 1e-3 || (dir != 0.0 && dt * dir <= 0.0) {
+            return false;
+        }
+        if dir == 0.0 && dt != 0.0 {
+            dir = dt.signum();
+        }
+        sum += dt;
+        edges += 1;
+    }
+    edges >= 8 && (sum.abs() - std::f64::consts::TAU).abs() <= 1e-3
+}
+
+fn spline_samples(sp: &cadcraft_geom::Spline) -> Vec<(f64, Vec2)> {
+    let Some(knots) = sp.knots.get(sp.degree..=sp.control.len()) else { return Vec::new() };
+    let spans: Vec<(f64, f64)> = knots.windows(2).filter_map(|w| (w[1] > w[0]).then_some((w[0], w[1]))).collect();
+    if spans.is_empty() {
+        return Vec::new();
+    }
+    let sub = (256 / spans.len().max(1)).clamp(4, 32);
+    let mut out = Vec::with_capacity(spans.len().saturating_mul(sub).min(2048) + 1);
+    for (a, b) in spans {
+        if out.len() + sub > 2048 {
+            break;
+        }
+        for k in 0..sub {
+            let t = a + (b - a) * (k as f64 / sub as f64);
+            out.push((t, sp.eval(t)));
+        }
+    }
+    let (_, hi) = sp.domain();
+    out.push((hi, sp.eval(hi)));
+    out
+}
+
+fn spline_dist(sp: &cadcraft_geom::Spline, samples: &[(f64, Vec2)], q: Vec2) -> f64 {
+    let mut best_i = 0usize;
+    let mut best_d2 = f64::INFINITY;
+    for (i, w) in samples.windows(2).enumerate() {
+        let [(_, a), (_, b)] = w else { continue };
+        let ab = *b - *a;
+        let t = if ab.len2() > 0.0 { ((q - *a).dot(ab) / ab.len2()).clamp(0.0, 1.0) } else { 0.0 };
+        let d2 = (q - (*a + ab * t)).len2();
+        if d2 < best_d2 {
+            best_d2 = d2;
+            best_i = i;
+        }
+    }
+    let (Some(&(mut lo, _)), Some(&(mut hi, _))) = (samples.get(best_i.saturating_sub(1)), samples.get((best_i + 2).min(samples.len() - 1))) else {
+        return best_d2.sqrt();
+    };
+    let phi = 0.5 * (5.0_f64.sqrt() - 1.0);
+    let mut x1 = hi - phi * (hi - lo);
+    let mut x2 = lo + phi * (hi - lo);
+    let mut f1 = (sp.eval(x1) - q).len2();
+    let mut f2 = (sp.eval(x2) - q).len2();
+    let mut min_d2 = best_d2.min(f1).min(f2);
+    for _ in 0..36 {
+        if f1 < f2 {
+            hi = x2;
+            x2 = x1;
+            f2 = f1;
+            x1 = hi - phi * (hi - lo);
+            f1 = (sp.eval(x1) - q).len2();
+            min_d2 = min_d2.min(f1);
+        } else {
+            lo = x1;
+            x1 = x2;
+            f1 = f2;
+            x2 = lo + phi * (hi - lo);
+            f2 = (sp.eval(x2) - q).len2();
+            min_d2 = min_d2.min(f2);
+        }
+    }
+    min_d2.sqrt()
+}
+
+fn poly_approximates_spline(poly: &[PolyVertex], sp: &cadcraft_geom::Spline, vertex_eps: f64, chord_eps: f64) -> bool {
+    if !sp.is_valid() || poly.len() < 3 || poly.iter().any(|v| v.bulge != 0.0 || !v.p.is_finite()) {
+        return false;
+    }
+    let poly_pts: Vec<Vec2> = poly.iter().map(|v| v.p).collect();
+    let pb = Bounds2::from_points(poly_pts.iter().copied());
+    let sb = sp.bounds();
+    if pb.is_empty() || sb.is_empty() || pb.min.dist(sb.min) > chord_eps || pb.max.dist(sb.max) > chord_eps {
+        return false;
+    }
+    let samples = spline_samples(sp);
+    if samples.len() < 2 || poly_pts.len().saturating_mul(samples.len()) > 4_000_000 {
+        return false;
+    }
+    let n = poly_pts.len();
+    for i in 0..n {
+        let (Some(&a), Some(&b)) = (poly_pts.get(i), poly_pts.get((i + 1) % n)) else { return false };
+        if spline_dist(sp, &samples, a) > vertex_eps || spline_dist(sp, &samples, a.mid(b)) > chord_eps {
+            return false;
+        }
+    }
+    samples.iter().all(|&(_, p)| on_outline(&poly_pts, p, chord_eps))
+}
+
+fn same_island(a: &IslandCandidate, b: &IslandCandidate, tol: f64, ftol: f64) -> bool {
+    let (ja, jb) = (&a.joined, &b.joined);
+    if same_vertices_within(ja, jb, tol) {
+        return true;
+    }
+    let vertex_eps = tol * 4.0;
+    match (&a.curve, &b.curve) {
+        (IslandCurve::Circle(ca), IslandCurve::Circle(cb)) => same_circle(ca, cb, vertex_eps),
+        (IslandCurve::Ellipse(ea), IslandCurve::Ellipse(eb)) => same_ellipse(ea, eb, vertex_eps),
+        (IslandCurve::Ellipse(el), IslandCurve::Circle(c)) | (IslandCurve::Circle(c), IslandCurve::Ellipse(el)) => {
+            let ma = el.major.len();
+            let mb = ma * el.ratio;
+            el.center.near(c.center, vertex_eps) && (ma - c.radius).abs() <= vertex_eps && (mb - c.radius).abs() <= vertex_eps
+        }
+        (IslandCurve::Circle(c), IslandCurve::None) => poly_approximates_circle(jb, c, vertex_eps, (c.radius * 1e-3).max(ftol) * 2.0),
+        (IslandCurve::None, IslandCurve::Circle(c)) => poly_approximates_circle(ja, c, vertex_eps, (c.radius * 1e-3).max(ftol) * 2.0),
+        (IslandCurve::Ellipse(el), IslandCurve::None) => poly_approximates_ellipse(jb, el, vertex_eps, (el.major.len() * 1e-3).max(ftol) * 2.0),
+        (IslandCurve::None, IslandCurve::Ellipse(el)) => poly_approximates_ellipse(ja, el, vertex_eps, (el.major.len() * 1e-3).max(ftol) * 2.0),
+        (IslandCurve::Spline(sp), IslandCurve::None) => poly_approximates_spline(jb, sp, vertex_eps, 1e-3_f64.max(ftol) * 2.0),
+        (IslandCurve::None, IslandCurve::Spline(sp)) => poly_approximates_spline(ja, sp, vertex_eps, 1e-3_f64.max(ftol) * 2.0),
+        _ => false,
+    }
+}
+
+fn dedup_islands(candidates: Vec<IslandCandidate>, tol: f64, ftol: f64) -> Vec<HatchLoop> {
+    let mut unique: Vec<IslandCandidate> = Vec::with_capacity(candidates.len());
+    for c in candidates {
+        if let Some(existing) = unique.iter_mut().find(|u| same_island(u, &c, tol, ftol)) {
+            for s in c.loop_.sources {
+                if !existing.loop_.sources.contains(&s) {
+                    existing.loop_.sources.push(s);
+                }
+            }
+            if matches!(existing.curve, IslandCurve::None) && !matches!(c.curve, IslandCurve::None) {
+                existing.curve = c.curve;
+            }
+            if existing.from_region && !c.from_region {
+                existing.loop_.vertices = c.loop_.vertices;
+                existing.joined = c.joined;
+                existing.from_region = false;
+            }
+        } else {
+            unique.push(c);
+        }
+    }
+    unique.into_iter().map(|c| c.loop_).collect()
+}
+
+fn loops_at_in(s: &Session, p: Vec2, only: Option<&HashSet<Handle>>, islands: bool, merge_crossing: bool) -> Result<Vec<HatchLoop>> {
     let d = s.doc()?;
     let space = s.space();
-    let ext = d.extents(&space);
-    let tol = ((ext.width() + ext.height()) * 1e-9).max(1e-9);
-    let (polys, owners) = outlines(d, &space, None);
-    // A line that ends on a flattened curve (an ellipse) can stop short of its chords.
-    let polys = cadcraft_geom::region::snap_ends(&polys, outline_tol(ext), tol);
-    let found = cadcraft_geom::region::boundary_at_gap(&polys, p, tol, gap_tolerance(d))
-        .ok_or_else(|| EngineError::Other("Valid hatch boundary not found.".into()))?;
+    let frozen = s.viewport_frozen();
+    let ext = candidate_extents(d, &space, frozen, only, Some(p));
+    let tol = trace_tol(ext);
+    let outlines = outlines(d, &space, frozen, only, ext);
+    let ftol = outlines.ftol;
+    // Only the curves around the point are searched (#1014).
+    let near = window::boundary_near(&outlines, p, tol, gap_tolerance(d), window::radii(ext.width() + ext.height()))?;
+    let (owners, pieces) = (near.owners(&outlines), near.pieces(&outlines));
+    let found = near.boundary;
     let outer = found.outer;
     let ob = Bounds2::from_points(outer.iter().copied());
     let sources = handles_of(&owners, &found.outer_sources);
-    let mut loops = vec![HatchLoop { vertices: outer.iter().map(|q| PolyVertex::new(*q)).collect(), outer: true, sources }];
+    // The traced outline is flattened: circular runs become arcs again (#1167).
+    let mut loops =
+        vec![HatchLoop { vertices: arcs::with_arcs(&outer, &found.outer_edges, &pieces, ftol), outer: true, boundary_flags: None, sources }];
+    if !islands {
+        return Ok(loops);
+    }
     // Islands: closed objects entirely inside the outer loop that don't contain the pick point.
+    // A region's own loops are candidates too, so a boundary set holding a region keeps its holes
+    // (its outer loop is the traced boundary itself, and is dropped as the same loop).
+    let mut island_candidates: Vec<IslandCandidate> = Vec::new();
     if let Some(store) = d.space(&space) {
         for e in store.iter() {
-            if !d.is_visible(e) {
+            if !candidate(d, frozen, only, e) {
                 continue;
             }
-            let eb = entity_bounds(d, e, 0);
-            if !ob.contains_box(&eb) {
-                continue;
-            }
-            if let Some(vs) = closed_loop(d, e) {
-                let pts = Polyline { vertices: vs.clone(), closed: true }.tessellate(tol.max(eb.width() * 1e-3));
+            let (candidates, mut entity_curve, from_region): (Vec<Vec<PolyVertex>>, Option<IslandCurve>, bool) = match &e.kind {
+                // A region's loops are tested one by one: its own outer loop is the traced
+                // boundary itself, and its other loops can reach past a boundary traced in one
+                // of its faces. The entity-wide box is the shortcut for single-loop objects.
+                EntityKind::Region(r) => (r.loops.iter().map(|l| l.vertices.clone()).collect(), None, true),
+                _ => {
+                    if !ob.contains_box(&entity_bounds(d, e, 0)) {
+                        continue;
+                    }
+                    (closed_loop(d, e).into_iter().collect(), Some(entity_island_curve(e)), false)
+                }
+            };
+            for vs in candidates {
+                let lb = Bounds2::from_points(vs.iter().map(|v| v.p));
+                if !ob.contains_box(&lb) {
+                    continue;
+                }
+                let pts = Polyline { vertices: vs.clone(), closed: true }.tessellate(tol.max(lb.width() * 1e-3));
                 let inside = pts.iter().all(|q| point_in_polygon(&outer, *q) || outer.iter().any(|o| o.near(*q, tol * 10.0)));
-                let same_as_outer = (cadcraft_geom::shoelace(&pts).abs() - cadcraft_geom::shoelace(&outer).abs()).abs() < tol.max(1e-6) * 1000.0;
+                // A copy of the outer loop lies on it: a loop just inside it (a thin strip
+                // between them) has nearly the same area but is still an island. Straight edges
+                // compare at tracing precision; curves also within the flattening of the outer.
+                let eps = if vs.iter().any(|v| v.bulge != 0.0) { (tol * 10.0).max(ftol * 2.0) } else { tol * 10.0 };
+                let same_as_outer = (cadcraft_geom::shoelace(&pts).abs() - cadcraft_geom::shoelace(&outer).abs()).abs() < tol.max(1e-6) * 1000.0
+                    && pts.iter().all(|q| on_outline(&outer, *q, eps));
                 if inside && !same_as_outer && !point_in_polygon(&pts, p) {
-                    loops.push(HatchLoop { vertices: vs, outer: false, sources: vec![e.handle] });
+                    let curve = entity_curve
+                        .take()
+                        .filter(|c| !matches!(c, IslandCurve::None))
+                        .unwrap_or_else(|| loop_circle(&vs, tol).map_or(IslandCurve::None, IslandCurve::Circle));
+                    island_candidates.push(IslandCandidate::new(
+                        HatchLoop { vertices: vs, outer: false, boundary_flags: None, sources: vec![e.handle] },
+                        curve,
+                        from_region,
+                        tol,
+                    ));
                 }
             }
         }
     }
     // Islands made of separate open curves (four LINEs around a square). Groups that include a
     // closed object were handled above, object by object.
-    for island in found.islands {
+    let mut crossing_islands = Vec::new();
+    for island in &found.islands {
         let open_curves = !island.sources.is_empty()
             && island.sources.iter().all(|&i| owners.get(i).and_then(|h| d.entity(*h)).is_some_and(|e| island_curve(d, e)));
         if open_curves {
             let sources = handles_of(&owners, &island.sources);
-            loops.push(HatchLoop { vertices: island.outline.into_iter().map(PolyVertex::new).collect(), outer: false, sources });
+            let vs = arcs::with_arcs(&island.outline, &island.edges, &pieces, ftol);
+            let curve = loop_circle(&vs, tol).map_or(IslandCurve::None, IslandCurve::Circle);
+            island_candidates.push(IslandCandidate::new(HatchLoop { vertices: vs, outer: false, boundary_flags: None, sources }, curve, false, tol));
+        } else if merge_crossing {
+            crossing_islands.push(island);
         }
     }
+    let mut island_loops = dedup_islands(island_candidates, tol, ftol);
+    if merge_crossing && !crossing_islands.is_empty() {
+        let pad = ftol * 4.0 + tol * 10.0;
+        let mut merged = vec![false; island_loops.len()];
+        let mut replacements = Vec::new();
+        for island in crossing_islands {
+            let ih: HashSet<Handle> = handles_of(&owners, &island.sources).into_iter().collect();
+            if ih.is_empty() {
+                continue;
+            }
+            let ib = Bounds2::from_points(island.outline.iter().copied()).expand(pad);
+            let matched: Vec<usize> = island_loops
+                .iter()
+                .enumerate()
+                .filter(|(idx, l)| {
+                    if merged[*idx] || !l.sources.iter().any(|h| ih.contains(h)) {
+                        return false;
+                    }
+                    let poly = Polyline { vertices: l.vertices.clone(), closed: true };
+                    // Part of the island only when it lies on the island's traced outline: a loop
+                    // strictly inside it (the hole of a region) is its own island, nested.
+                    ib.contains_box(&poly.bounds()) && poly.tessellate(ftol).iter().any(|q| on_outline(&island.outline, *q, pad))
+                })
+                .map(|(idx, _)| idx)
+                .collect();
+            if matched.len() >= 2 {
+                for idx in matched {
+                    merged[idx] = true;
+                }
+                replacements.push(HatchLoop {
+                    vertices: arcs::with_arcs(&island.outline, &island.edges, &pieces, ftol),
+                    outer: false,
+                    boundary_flags: None,
+                    sources: handles_of(&owners, &island.sources),
+                });
+            }
+        }
+        if !replacements.is_empty() {
+            let mut idx = 0;
+            island_loops.retain(|_| {
+                let keep = !merged[idx];
+                idx += 1;
+                keep
+            });
+            island_loops.extend(replacements);
+        }
+    }
+    loops.extend(island_loops);
     Ok(loops)
 }
 
 pub(crate) fn loops_from_handles(s: &Session, hs: &[Handle]) -> Result<Vec<HatchLoop>> {
     let d = s.doc()?;
     let mut loops = Vec::new();
-    for h in hs {
+    let mut seen = std::collections::HashSet::new();
+    // An object selected twice is one boundary.
+    for h in hs.iter().filter(|h| seen.insert(**h)) {
         if let Some(vs) = d.entity(*h).and_then(|e| closed_loop(d, e)) {
-            loops.push(HatchLoop { vertices: vs, outer: loops.is_empty(), sources: vec![*h] });
+            loops.push(HatchLoop { vertices: vs, outer: loops.is_empty(), boundary_flags: None, sources: vec![*h] });
         }
     }
     if loops.is_empty() {
@@ -281,9 +852,15 @@ pub(crate) fn gradient_name(t: &str) -> Option<&'static str> {
 
 #[derive(Clone)]
 struct HatchSettings {
+    lines: Vec<cadcraft_doc::library::PatternLine>,
     pattern: String,
     scale: f64,
+    /// HPSPACE for user-defined patterns. The entity stores it as its scale.
+    user_spacing: f64,
     angle: f64,
+    /// A user-defined pattern is doubled ("Double hatch area?", DXF group 77): a second family of
+    /// lines at right angles to the first.
+    double: bool,
     gradient: Option<Gradient>,
     associative: bool,
     /// HPSEPARATE: one hatch per picked point or selected object.
@@ -295,7 +872,7 @@ struct HatchSettings {
 
 impl HatchSettings {
     fn from(s: &Session, p: &Value, gradient: bool) -> Self {
-        let hdr = s.doc().map(|d| (d.header.str("HPNAME", "ANSI31"), d.header.f64("HPSCALE", 1.0), d.header.f64("HPANG", 0.0))).unwrap_or((
+        let hdr = s.try_doc().map(|d| (d.header.str("HPNAME", "ANSI31"), d.header.f64("HPSCALE", 1.0), d.header.f64("HPANG", 0.0))).unwrap_or((
             "ANSI31".into(),
             1.0,
             0.0,
@@ -308,26 +885,31 @@ impl HatchSettings {
             angle: f64_or(p, "angle", 0.0).to_radians(),
             centered: bool_or(p, "centered", true),
         });
+        let lines = s.try_doc().and_then(|d| drawing_lines(d, &pattern)).unwrap_or_else(|| patfile::lines_for(&pattern));
+        let scale = f64_or(p, "scale", hdr.1).max(1e-9);
         HatchSettings {
+            lines,
             pattern,
-            scale: f64_or(p, "scale", hdr.1).max(1e-9),
+            scale,
+            user_spacing: scale,
             angle: p.get("angle").and_then(Value::as_f64).map(f64::to_radians).unwrap_or(hdr.2),
+            double: false,
             gradient: g,
-            associative: bool_or(p, "associative", s.doc().map_or(true, |d| d.header.i64("HPASSOC", 1) != 0)),
+            associative: bool_or(p, "associative", s.try_doc().is_none_or(|d| d.header.i64("HPASSOC", 1) != 0)),
             separate: bool_or(p, "separate", s.doc().is_ok_and(|d| d.header.i64("HPSEPARATE", 0) != 0)),
             origin: point_param(p, "origin").filter(|o| o.is_finite()).unwrap_or_else(|| {
-                s.doc().ok().and_then(|d| d.header.point("HPORIGIN")).map(|o| o.xy()).filter(|o| o.is_finite()).unwrap_or(Vec2::ZERO)
+                s.try_doc().and_then(|d| d.header.point("HPORIGIN")).map(|o| o.xy()).filter(|o| o.is_finite()).unwrap_or(Vec2::ZERO)
             }),
             origin_mode: if point_param(p, "origin").is_some() {
                 OriginMode::Current
             } else {
                 str_param(p, "originMode")
                     .and_then(OriginMode::parse)
-                    .unwrap_or_else(|| OriginMode::from_index(s.doc().map_or(0, |d| d.header.i64("HPORIGINMODE", 0))))
+                    .unwrap_or_else(|| OriginMode::from_index(s.try_doc().map_or(0, |d| d.header.i64("HPORIGINMODE", 0))))
             },
             style: str_param(p, "style")
                 .and_then(island_style)
-                .unwrap_or_else(|| s.doc().map_or(0, |d| d.header.i64("HPISLANDDETECTION", 0).clamp(0, 2) as u8)),
+                .unwrap_or_else(|| s.try_doc().map_or(0, |d| d.header.i64("HPISLANDDETECTION", 0).clamp(0, 2) as u8)),
         }
     }
     fn hatch(&self, mut loops: Vec<HatchLoop>) -> EntityKind {
@@ -335,24 +917,28 @@ impl HatchSettings {
             loops.iter_mut().for_each(|l| l.sources.clear());
         }
         let solid = self.gradient.is_some() || self.pattern == "SOLID";
+        let user_defined = cadcraft_doc::library::is_user_pattern(&self.pattern);
         EntityKind::Hatch(Hatch {
             pattern: if self.gradient.is_some() { "SOLID".into() } else { self.pattern.clone() },
             solid,
             origin: self.origin_mode.origin(&loops, self.origin),
             loops,
-            scale: self.scale,
+            scale: if user_defined { self.user_spacing } else { self.scale },
             angle: self.angle,
             associative: self.associative,
             style: self.style,
             elevation: 0.0,
             gradient: self.gradient.clone(),
             background: None,
-            pattern_lines: patfile::lines_for(&self.pattern),
+            // A user-defined hatch's families come from its angle, spacing and double flag, not
+            // from a pattern definition; any other hatch takes the loaded pattern's, if any.
+            pattern_lines: if user_defined { cadcraft_doc::library::user_defined_lines(self.double) } else { self.lines.clone() },
+            pixel_size: None,
         })
     }
 }
 
-fn make(s: &mut Session, p: &Value, gradient: bool) -> Result<Value> {
+fn make(s: &mut Session, p: &Value, gradient: bool, loaded: &[String]) -> Result<Value> {
     // A zero or negative pattern scale would be clamped to a near-zero spacing.
     size_param(if gradient { "gradient" } else { "hatch" }, p, "scale", false)?;
     let cmd = if gradient { "gradient" } else { "hatch" };
@@ -365,7 +951,10 @@ fn make(s: &mut Session, p: &Value, gradient: bool) -> Result<Value> {
     if gradient && str_param(p, "name").is_some_and(|t| gradient_name(t).is_none()) {
         return Err(bad(cmd, format!("unknown gradient `name`; use one of {}", GRADIENT_NAMES.join(", "))));
     }
-    let st = HatchSettings::from(s, p, gradient);
+    let mut st = HatchSettings::from(s, p, gradient);
+    if loaded.iter().any(|n| n.eq_ignore_ascii_case(&st.pattern)) {
+        st.lines = patfile::lines_for(&st.pattern);
+    }
     // Loops by picked point or selected object: one hatch each when separate.
     let mut groups: Vec<Vec<HatchLoop>> = Vec::new();
     // Internal points and boundary objects can come together (the dialog's Pick points and
@@ -392,55 +981,113 @@ fn make(s: &mut Session, p: &Value, gradient: bool) -> Result<Value> {
     Ok(json!({ "handle": hex.first(), "handles": hex }))
 }
 
-/// True when two loops have the same vertex sequence (ignoring cyclic shift and winding order).
-fn same_loop(a: &HatchLoop, b: &HatchLoop) -> bool {
-    if a.vertices.len() != b.vertices.len() {
+/// How closely two boundary loops must match to be the same loop.
+const LOOP_EPS: f64 = 1e-6;
+
+/// The loop's vertices without those that only split a straight edge: what [`same_joined`]
+/// compares. Join each loop once, then compare the results pair by pair.
+fn joined_vertices(l: &HatchLoop) -> Vec<PolyVertex> {
+    join_collinear(&l.vertices, LOOP_EPS)
+}
+
+/// True when two loops joined by [`joined_vertices`] have the same vertex sequence (ignoring
+/// cyclic shift and winding order). Loops with different vertex counts differ at once.
+fn same_joined(a: &[PolyVertex], b: &[PolyVertex]) -> bool {
+    same_vertices_within(a, b, LOOP_EPS)
+}
+
+/// True when two vertex loops match within `eps` (ignoring cyclic shift and winding order).
+fn same_vertices_within(a: &[PolyVertex], b: &[PolyVertex], eps: f64) -> bool {
+    if a.len() != b.len() {
         return false;
     }
-    let n = a.vertices.len();
+    let n = a.len();
     if n == 0 {
         return true;
     }
-    let near = |v1: &PolyVertex, v2: &PolyVertex| v1.p.near(v2.p, 1e-6) && (v1.bulge - v2.bulge).abs() < 1e-6;
-    (0..n).any(|k| (0..n).all(|i| near(&a.vertices[i], &b.vertices[(i + k) % n])))
+    let near = |v1: &PolyVertex, v2: &PolyVertex| v1.p.near(v2.p, eps) && (v1.bulge - v2.bulge).abs() < 1e-6;
+    (0..n).any(|k| (0..n).all(|i| near(&a[i], &b[(i + k) % n])))
         || (0..n).any(|k| {
             (0..n).all(|i| {
                 let j = (k + n - (i % n)) % n;
                 let prev_j = (j + n - 1) % n;
-                a.vertices[i].p.near(b.vertices[j].p, 1e-6) && (a.vertices[i].bulge + b.vertices[prev_j].bulge).abs() < 1e-6
+                a[i].p.near(b[j].p, eps) && (a[i].bulge + b[prev_j].bulge).abs() < 1e-6
             })
         })
 }
 
-/// Deduplicate boundary loops that describe the same boundary.
+/// Deduplicate boundary loops that describe the same boundary in the same role. A loop that is
+/// one pick's outer loop and another's island (a pick inside a circle and one around it) stays
+/// twice: merged, the island would be gone and the even-odd fill would leave the circle empty.
 fn dedup_loops(loops: &mut Vec<HatchLoop>) {
     let mut unique: Vec<HatchLoop> = Vec::with_capacity(loops.len());
+    let mut joined: Vec<Vec<PolyVertex>> = Vec::with_capacity(loops.len());
     for l in loops.drain(..) {
-        if let Some(existing) = unique.iter_mut().find(|u| same_loop(u, &l)) {
+        let jl = joined_vertices(&l);
+        if let Some(i) = unique.iter().zip(&joined).position(|(u, ju)| u.outer == l.outer && same_joined(ju, &jl)) {
             for s in l.sources {
-                if !existing.sources.contains(&s) {
-                    existing.sources.push(s);
+                if !unique[i].sources.contains(&s) {
+                    unique[i].sources.push(s);
                 }
             }
-            existing.outer = existing.outer || l.outer;
         } else {
             unique.push(l);
+            joined.push(jl);
         }
     }
     *loops = unique;
+}
+
+/// The closed loop `vs` without vertices that only split a straight edge (within `eps` of
+/// the line between their neighbours, and between them). Checks each vertex against its
+/// current neighbours, going back to the one before after a removal, in linear time.
+fn join_collinear(vs: &[PolyVertex], eps: f64) -> Vec<PolyVertex> {
+    let n = vs.len();
+    if n <= 3 {
+        return vs.to_vec();
+    }
+    let mut prev: Vec<usize> = (0..n).map(|i| (i + n - 1) % n).collect();
+    let mut next: Vec<usize> = (0..n).map(|i| (i + 1) % n).collect();
+    let mut gone = vec![false; n];
+    let mut alive = n;
+    let mut i = 0;
+    while i < n && alive > 3 {
+        if gone[i] {
+            i += 1;
+            continue;
+        }
+        let (p, q) = (prev[i], next[i]);
+        let (before, cur, after) = (vs[p], vs[i], vs[q]);
+        let ab = after.p - before.p;
+        let t = if ab.len2() > 0.0 { (cur.p - before.p).dot(ab) / ab.len2() } else { -1.0 };
+        if before.bulge == 0.0 && cur.bulge == 0.0 && (0.0..=1.0).contains(&t) && cur.p.dist(before.p + ab * t) <= eps {
+            gone[i] = true;
+            alive -= 1;
+            next[p] = q;
+            prev[q] = p;
+            // The vertex before it has a new neighbour: look at it again.
+            i = if p < i { p } else { i + 1 };
+        } else {
+            i += 1;
+        }
+    }
+    vs.iter().zip(&gone).filter(|(_, g)| !**g).map(|(v, _)| *v).collect()
 }
 
 /// Add the hatches for groups of loops: one per group when separate, otherwise one for all.
 fn add_hatches(s: &mut Session, st: &HatchSettings, groups: Vec<Vec<HatchLoop>>) -> Result<Vec<Handle>> {
     let groups: Vec<Vec<HatchLoop>> = if st.separate {
         let mut unique_groups: Vec<Vec<HatchLoop>> = Vec::new();
+        let mut unique_joined: Vec<Vec<Vec<PolyVertex>>> = Vec::new();
         for mut g in groups {
             dedup_loops(&mut g);
             if g.is_empty() {
                 continue;
             }
-            if !unique_groups.iter().any(|u| u.len() == g.len() && u.iter().zip(&g).all(|(a, b)| same_loop(a, b))) {
+            let jg: Vec<Vec<PolyVertex>> = g.iter().map(joined_vertices).collect();
+            if !unique_joined.iter().any(|u| u.len() == jg.len() && u.iter().zip(&jg).all(|(a, b)| same_joined(a, b))) {
                 unique_groups.push(g);
+                unique_joined.push(jg);
             }
         }
         unique_groups
@@ -463,22 +1110,49 @@ fn add_hatches(s: &mut Session, st: &HatchSettings, groups: Vec<Vec<HatchLoop>>)
 }
 
 fn run_hatch(s: &mut Session, p: &Value) -> Result<Value> {
-    patfile::load_param(p)?;
+    let loaded = patfile::load_param(p)?;
     // Like the prompt: a name without a definition would be drawn as ANSI31.
     if let Some(up) = str_param(p, "pattern").map(str::to_ascii_uppercase)
         && cadcraft_doc::library::pattern(&up).is_none()
         && patfile::user_pattern(&up).is_none()
+        && drawing_lines(s.doc()?, &up).is_none()
     {
         return Err(bad("hatch", format!("unknown pattern {up}: not built in; load it with patternFile or patternText (a .pat file)")));
     }
-    make(s, p, false)
+    make(s, p, false, &loaded)
 }
 fn run_gradient(s: &mut Session, p: &Value) -> Result<Value> {
-    make(s, p, true)
+    make(s, p, true, &[])
 }
 
 fn boundary_at(s: &mut Session, q: Vec2) -> Result<Vec<Handle>> {
-    let loops = loops_at(s, q)?;
+    boundary_at_with(s, q, None, true, false)
+}
+
+fn boundary_at_with(s: &mut Session, q: Vec2, only: Option<&HashSet<Handle>>, islands: bool, region: bool) -> Result<Vec<Handle>> {
+    let mut loops = loops_at_in(s, q, only, islands, region)?;
+    if region {
+        // The island pass only knows the depth of the loop it traced: a loop inside an island
+        // (a square in a square in a square) is an outer loop again. Nest by depth, and make no
+        // region at all rather than one whose area is wrong.
+        // The same cap UNION and SUBTRACT keep; checked before the nesting work.
+        if loops.len() > cadcraft_doc::MAX_REGION_LOOPS {
+            return Err(EngineError::Other(format!(
+                "The boundary has {} loops; a region has at most {}.",
+                loops.len(),
+                cadcraft_doc::MAX_REGION_LOOPS
+            )));
+        }
+        // The loops remember the objects they were traced from for a hatch; a region's loops
+        // have no sources (as REGION and the DXF reader make them).
+        loops.iter_mut().for_each(|l| l.sources.clear());
+        let mut r = cadcraft_doc::Region { loops };
+        if !r.renest() {
+            return Err(EngineError::Other("The boundary has too many nested loops to make a region.".into()));
+        }
+        let h = s.add_entity(EntityKind::Region(r))?;
+        return Ok(vec![h]);
+    }
     let mut out = Vec::new();
     for l in loops {
         out.push(s.add_entity(lwpoly(l.vertices, true))?);
@@ -503,8 +1177,9 @@ fn run_boundary(s: &mut Session, p: &Value) -> Result<Value> {
     for q in pts {
         out.extend(boundary_at(s, q)?.into_iter().map(|h| h.hex()));
         if out.len() > MAX_BOUNDARY_OUTPUT {
-            // The refused call leaves no partial result behind.
-            s.state_mut()?.doc = before;
+            // The refused call leaves no partial result behind. Handles it gave out can
+            // be given again, so names of INSERT records end.
+            s.state_mut()?.restore_drawing(before);
             return Err(bad("boundary", format!("more than {MAX_BOUNDARY_OUTPUT} boundary polylines in one call; split the work")));
         }
     }
@@ -532,6 +1207,33 @@ fn run_region(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "message": format!("{n} Region(s) created.") }))
 }
 
+/// Whether the upper-case `name` is a pattern: a standard one or a loaded one.
+fn pattern_exists(name: &str) -> bool {
+    cadcraft_doc::library::pattern(name).is_some() || patfile::user_pattern(name).is_some()
+}
+
+/// Whether `t` answers the pattern prompt with the user-defined form (U, User, User defined), as
+/// AutoCAD's HATCH takes it from an AutoLISP routine.
+fn user_pattern_keyword(t: &str) -> bool {
+    matches!(t.trim().to_ascii_lowercase().replace([' ', '-', '_'], "").as_str(), "u" | "user" | "userdefined")
+}
+
+/// The existing pattern `name` means, typed at the pattern prompt: read upper-cased, else a loaded
+/// pattern's own name when only its Greek spelling differs in case or accent (σολιδ for ΣΟΛΙΔ).
+pub(crate) fn pattern_named(name: &str) -> Option<String> {
+    let name = name.trim();
+    let up = name.to_ascii_uppercase();
+    if pattern_exists(&up) { Some(up) } else { patfile::user_pattern_name(name) }
+}
+
+/// The existing pattern a name with the Turkish İ or ı means, typed at the pattern prompt: read
+/// upper-cased, as HATCH looks it up, among the patterns the hatches in `d` carry, the library's
+/// and the loaded ones.
+pub(crate) fn turkish_pattern_named(d: &Drawing, name: &str) -> Option<String> {
+    let up = name.trim().to_ascii_uppercase();
+    (crate::keyboard::has_turkish_i(name) && (drawing_lines(d, &up).is_some() || pattern_exists(&up))).then_some(up)
+}
+
 /// The origin sub-prompt's keywords (a point sets a new origin).
 const ORIGIN_KW: [&str; 6] = ["Bottom left", "bottom Right", "Top left", "top riGht", "Center", "Use current"];
 
@@ -541,32 +1243,53 @@ enum HatchAsk {
     Pattern,
     Scale,
     Angle,
+    /// The user-defined pattern's line angle: the same answer as [`HatchAsk::Angle`], asked as
+    /// AutoCAD's user-defined hatch asks it.
+    UserAngle,
+    /// The user-defined pattern's spacing between its lines (stored as the hatch's scale).
+    Spacing,
+    /// "Double hatch area?": a second family of lines at right angles.
+    Double,
     Origin,
 }
 
 struct HatchM {
     gradient: bool,
+    /// An AutoLISP routine's `(command …)` call started HATCH ([`Session::lisp_program_input`]): the
+    /// published command-line sequence (the pattern or the user-defined form, then its values, then the
+    /// objects) rather than a boundary picked first, as a person and a script's own HATCH line do.
+    legacy: bool,
     settings: HatchSettings,
     /// Loops by pick (one hatch each when separate).
     loops: Vec<Vec<HatchLoop>>,
     asking: Option<HatchAsk>,
-    /// "Select objects" mode instead of "Pick internal point"; the next HATCH starts in it again.
+    /// The pattern was asked by the Pattern option: its scale and angle follow, as at AutoCAD's
+    /// -HATCH Properties.
+    properties: bool,
+    /// "Select objects" mode instead of "Pick internal point". A person's next HATCH starts in it
+    /// again; one a routine or script runs always starts at "Pick internal point" (#4310).
     selecting: bool,
 }
 
 impl HatchM {
-    fn new(s: &Session, gradient: bool) -> Self {
+    fn new(s: &Session, gradient: bool, legacy: bool) -> Self {
         HatchM {
             gradient,
+            legacy: legacy && !gradient,
             settings: HatchSettings::from(s, &Value::Null, gradient),
             loops: Vec::new(),
             asking: None,
-            selecting: s.last_used.hatch_select,
+            properties: false,
+            selecting: s.person_input() && s.last_used.hatch_select,
         }
     }
+    /// Switch the boundary mode. Only a person's choice is remembered: a routine's would change
+    /// where the person's next HATCH starts.
     fn set_mode(&mut self, s: &mut Session, selecting: bool) {
         self.selecting = selecting;
-        s.last_used.hatch_select = selecting;
+        if s.person_input() {
+            s.last_used.hatch_select = selecting;
+        }
     }
     fn finish(&mut self, s: &mut Session) -> Result<Step> {
         add_hatches(s, &self.settings, std::mem::take(&mut self.loops))?;
@@ -582,33 +1305,72 @@ impl HatchM {
         h.set_i64("HPORIGINMODE", mode.index());
         Ok(())
     }
-    fn answer(&mut self, s: &mut Session, a: HatchAsk, t: &str) -> Result<()> {
+    /// Take an answer to sub-prompt `a`; false when it was refused.
+    fn answer(&mut self, s: &mut Session, a: HatchAsk, t: &str) -> Result<bool> {
         match a {
             HatchAsk::Pattern => {
-                let up = match patfile::typed_file(s, t.trim()) {
-                    Some(n) if n.is_empty() => return Ok(()),
+                let t = t.trim();
+                // "?": the patterns there are, as AutoCAD lists them; the pattern is asked again.
+                if t == "?" {
+                    s.echo(format!("Available patterns: {}", patfile::names().join(", ")));
+                    return Ok(false);
+                }
+                // The user-defined form asks for its lines next, not a named pattern's scale and angle.
+                if self.legacy && user_pattern_keyword(t) {
+                    self.settings.pattern = cadcraft_doc::library::USER_PATTERN.to_string();
+                    self.settings.user_spacing = s.last_used.hatch_spacing;
+                    self.settings.double = s.last_used.hatch_double;
+                    return Ok(true);
+                }
+                let file = patfile::typed_file(s, t);
+                let explicit = file.is_some();
+                let up = match file {
+                    // Nothing loaded from it: the pattern is asked again.
+                    Some(n) if n.is_empty() => return Ok(false),
                     Some(n) => n,
-                    None => t.trim().to_ascii_uppercase(),
+                    None => t.to_ascii_uppercase(),
                 };
-                if cadcraft_doc::library::pattern(&up).is_some() || patfile::user_pattern(&up).is_some() {
+                let local = if explicit { None } else { drawing_lines(s.doc()?, &up) };
+                if local.is_some() || pattern_exists(&up) {
+                    self.settings.lines = local.unwrap_or_else(|| patfile::lines_for(&up));
                     self.settings.pattern = up.clone();
+                    // A named pattern, SOLID included, is not the user-defined one.
+                    self.settings.double = false;
                     s.doc_mut()?.header.set_str("HPNAME", &up);
                 } else {
                     s.echo(format!("Unknown pattern {up}. Available: {}", patfile::names().join(", ")));
+                    return Ok(false);
                 }
             }
             HatchAsk::Scale => {
-                if let Some(v) = super::machines::number(t).filter(|v| v.is_finite() && *v > 0.0) {
-                    self.settings.scale = v;
-                    s.doc_mut()?.header.set_f64("HPSCALE", v);
-                }
+                let Some(v) = super::machines::number(t).filter(|v| v.is_finite() && *v > 0.0) else {
+                    s.echo("Value must be positive and nonzero.");
+                    return Ok(false);
+                };
+                s.doc_mut()?.header.set_f64("HPSCALE", v);
+                self.settings.scale = v;
             }
-            HatchAsk::Angle => {
+            HatchAsk::Spacing => {
+                let Some(spacing) = super::machines::number(t).filter(|v| is_supported_hatch_pattern_scale(*v)) else {
+                    s.echo(format!("Hatch spacing must be greater than {MIN_HATCH_PATTERN_SCALE:e} drawing units."));
+                    return Ok(false);
+                };
+                self.settings.user_spacing = spacing;
+                s.last_used.hatch_spacing = spacing;
+            }
+            HatchAsk::Angle | HatchAsk::UserAngle => {
                 // Turns the pattern from the X axis (not from ANGBASE), clockwise when ANGDIR is 1.
-                if let Some(a) = s.angle_settings().rotation(t).filter(|a| a.is_finite()) {
-                    self.settings.angle = a;
-                    s.doc_mut()?.header.set_f64("HPANG", a);
-                }
+                let Some(a) = s.angle_settings().rotation(t).filter(|a| a.is_finite()) else { return Ok(false) };
+                self.settings.angle = a;
+                s.doc_mut()?.header.set_f64("HPANG", a);
+            }
+            HatchAsk::Double => {
+                self.settings.double = match t.trim().to_ascii_lowercase().as_str() {
+                    "y" | "yes" => true,
+                    "n" | "no" => false,
+                    _ => return Ok(false),
+                };
+                s.last_used.hatch_double = self.settings.double;
             }
             HatchAsk::Origin => {
                 let mode = match t {
@@ -622,7 +1384,34 @@ impl HatchM {
                 self.set_origin(s, None, mode)?;
             }
         }
-        Ok(())
+        Ok(true)
+    }
+
+    /// The angle prompt `msg` with the current angle as its default, offered as it would be typed.
+    fn angle_prompt(&self, s: &Session, msg: &str) -> Prompt {
+        let (au, ap) = s.try_doc().map(|d| (d.header.i64("AUNITS", 0), d.header.i64("AUPREC", 0))).unwrap_or((0, 0));
+        // Offered as it would be typed: clockwise is positive when ANGDIR is 1.
+        let a = if s.angle_settings().clockwise { -self.settings.angle } else { self.settings.angle };
+        Prompt::new(msg, Accept::NUMBER).default(crate::units::format_angle(a, au, ap))
+    }
+
+    /// The sub-prompt that follows `a` (`taken`: its answer was taken). The Pattern option goes
+    /// on, as AutoCAD 2024's -HATCH Properties does, from the pattern name to its scale and then
+    /// its angle (a solid fill has neither), and asks again for a pattern or a value it refused.
+    /// The user-defined form goes instead to its lines' angle, their spacing and the double answer.
+    fn after(&self, a: HatchAsk, taken: bool) -> Option<HatchAsk> {
+        if !self.properties {
+            return None;
+        }
+        match a {
+            _ if !taken => Some(a),
+            HatchAsk::Pattern if cadcraft_doc::library::is_user_pattern(&self.settings.pattern) => Some(HatchAsk::UserAngle),
+            HatchAsk::UserAngle => Some(HatchAsk::Spacing),
+            HatchAsk::Spacing => Some(HatchAsk::Double),
+            HatchAsk::Pattern if self.settings.pattern != "SOLID" => Some(HatchAsk::Scale),
+            HatchAsk::Scale => Some(HatchAsk::Angle),
+            _ => None,
+        }
     }
 }
 
@@ -637,25 +1426,42 @@ impl Interactive for HatchM {
             self.settings.scale,
             self.settings.angle.to_degrees()
         ));
+        if self.legacy {
+            // A routine answers the published questions first: the pattern, how it is drawn, then the
+            // boundary objects. A person picks the boundary first, and so does a script's own line.
+            self.asking = Some(HatchAsk::Pattern);
+            self.properties = true;
+            self.selecting = true;
+        }
         Ok(Step::Continue)
     }
     fn prompt(&self, s: &Session) -> Prompt {
         // The sub-prompts offer the current value: Enter keeps it.
         match self.asking {
             Some(HatchAsk::Pattern) => {
-                return Prompt::new("Enter a pattern name", Accept::TEXT)
+                let p = Prompt::new("Enter a pattern name", Accept::TEXT)
                     .default(self.settings.pattern.clone())
                     .picker(Picker::HatchPattern(self.settings.pattern.clone()));
+                return if self.gradient {
+                    p
+                } else if self.legacy {
+                    // The published command-line answers: a pattern, a solid fill, the user-defined
+                    // form, or the pattern list.
+                    p.kw(&["?", "Solid", "User defined"])
+                } else {
+                    p.kw(&["Solid"])
+                };
             }
             Some(HatchAsk::Scale) => {
                 return Prompt::new("Specify a scale for the hatch pattern", Accept::NUMBER).default(format!("{:.4}", self.settings.scale));
             }
-            Some(HatchAsk::Angle) => {
-                let (au, ap) = s.doc().map(|d| (d.header.i64("AUNITS", 0), d.header.i64("AUPREC", 0))).unwrap_or((0, 0));
-                // Offered as it would be typed: clockwise is positive when ANGDIR is 1.
-                let a = if s.angle_settings().clockwise { -self.settings.angle } else { self.settings.angle };
-                let d = crate::units::format_angle(a, au, ap);
-                return Prompt::new("Specify an angle for the hatch pattern", Accept::NUMBER).default(d);
+            Some(HatchAsk::Angle) => return self.angle_prompt(s, "Specify an angle for the hatch pattern"),
+            Some(HatchAsk::UserAngle) => return self.angle_prompt(s, "Specify an angle for the hatch lines"),
+            Some(HatchAsk::Spacing) => {
+                return Prompt::new("Specify a spacing between the lines", Accept::NUMBER).default(self.settings.user_spacing.to_string());
+            }
+            Some(HatchAsk::Double) => {
+                return Prompt::new("Double hatch area?", Accept::TEXT).kw(&["Yes", "No"]).default(if self.settings.double { "Y" } else { "N" });
             }
             Some(HatchAsk::Origin) => return Prompt::new("Specify the pattern origin", Accept::POINT).kw(&ORIGIN_KW).default("Use current"),
             None => {}
@@ -686,11 +1492,19 @@ impl Interactive for HatchM {
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if let Some(a) = self.asking.take() {
-            match &i {
-                Input::Point(p) if a == HatchAsk::Origin => self.set_origin(s, Some(*p), OriginMode::Current)?,
+            let taken = match &i {
+                Input::Point(p) if a == HatchAsk::Origin => {
+                    self.set_origin(s, Some(*p), OriginMode::Current)?;
+                    true
+                }
+                Input::Keyword(k) if a == HatchAsk::Pattern && k == "Solid" => self.answer(s, a, "SOLID")?,
                 Input::Text(t) | Input::Keyword(t) => self.answer(s, a, t)?,
-                _ => {}
-            }
+                // Enter keeps the current value; a point or a pick answers none of these prompts.
+                Input::Enter => true,
+                _ => false,
+            };
+            self.asking = self.after(a, taken);
+            self.properties &= self.asking.is_some();
             return Ok(Step::Continue);
         }
         match i {
@@ -723,8 +1537,14 @@ impl Interactive for HatchM {
                     "Select objects" => self.set_mode(s, true),
                     "picK internal point" => self.set_mode(s, false),
                     "Undo" => self.loops.clear(),
-                    "Pattern" | "seTtings" => self.asking = Some(HatchAsk::Pattern),
-                    "sCale" => self.asking = Some(HatchAsk::Scale),
+                    "Pattern" | "seTtings" => {
+                        self.asking = Some(HatchAsk::Pattern);
+                        self.properties = !self.gradient;
+                    }
+                    "sCale" => {
+                        let ask = if cadcraft_doc::library::is_user_pattern(&self.settings.pattern) { HatchAsk::Spacing } else { HatchAsk::Scale };
+                        self.asking = Some(ask);
+                    }
                     "Angle" => self.asking = Some(HatchAsk::Angle),
                     "Origin" => self.asking = Some(HatchAsk::Origin),
                     "sEparate" => {
@@ -738,7 +1558,7 @@ impl Interactive for HatchM {
             }
             // A pattern chosen in the picker while boundaries are picked.
             Input::Text(t) if !self.gradient => {
-                self.answer(s, HatchAsk::Pattern, &t)?;
+                let _ = self.answer(s, HatchAsk::Pattern, &t)?;
                 Ok(Step::Continue)
             }
             // Enter ends boundary picking in either mode and creates the hatch.
@@ -754,8 +1574,28 @@ impl Interactive for HatchM {
     }
 }
 
+/// What a -BOUNDARY / BOUNDARY Advanced options sub-prompt asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BoundaryAsk {
+    Advanced,
+    BoundarySet,
+    SelectSet,
+    Island,
+    ObjectType,
+}
+
 struct BoundaryM {
     region: bool,
+    islands: bool,
+    boundary_set: Option<HashSet<Handle>>,
+    asking: Option<BoundaryAsk>,
+    sel: SelectPhase,
+}
+
+impl Default for BoundaryM {
+    fn default() -> Self {
+        BoundaryM { region: false, islands: true, boundary_set: None, asking: None, sel: SelectPhase::default() }
+    }
 }
 
 impl Interactive for BoundaryM {
@@ -763,19 +1603,142 @@ impl Interactive for BoundaryM {
         if self.region { "REGION" } else { "BOUNDARY" }
     }
     fn prompt(&self, _s: &Session) -> Prompt {
-        Prompt::new("Pick internal point", Accept::POINT)
+        match self.asking {
+            None => Prompt::new("Pick internal point", Accept::POINT).kw(&["Advanced options"]),
+            Some(BoundaryAsk::Advanced) => Prompt::new("Enter an option", Accept::TEXT).kw(&["Boundary set", "Island detection", "Object type"]),
+            Some(BoundaryAsk::BoundarySet) => {
+                let cur = if self.boundary_set.is_some() { "Current" } else { "Everything" };
+                Prompt::new("Specify candidate set for boundary", Accept::TEXT).kw(&["New", "Everything"]).default(cur)
+            }
+            Some(BoundaryAsk::SelectSet) => self.sel.prompt(),
+            Some(BoundaryAsk::Island) => {
+                Prompt::new("Do you want island detection?", Accept::TEXT).kw(&["Yes", "No"]).default(if self.islands { "Yes" } else { "No" })
+            }
+            Some(BoundaryAsk::ObjectType) => Prompt::new("Enter type of boundary object", Accept::TEXT)
+                .kw(&["Region", "Polyline"])
+                .default(if self.region { "Region" } else { "Polyline" }),
+        }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
-        match i {
-            Input::Point(p) => {
-                match boundary_at(s, p) {
-                    Ok(hs) => s.echo(format!("BOUNDARY created {} polyline(s)", hs.len())),
-                    Err(e) => s.echo(e.to_string()),
+        match self.asking {
+            None => match i {
+                Input::Point(p) => {
+                    match boundary_at_with(s, p, self.boundary_set.as_ref(), self.islands, self.region) {
+                        Ok(hs) => {
+                            let what = if self.region { "region" } else { "polyline" };
+                            s.echo(format!("BOUNDARY created {} {what}(s)", hs.len()));
+                        }
+                        Err(e) => s.echo(e.to_string()),
+                    }
+                    Ok(Step::Continue)
                 }
-                Ok(Step::Continue)
-            }
-            Input::Enter => Ok(Step::Done),
-            _ => Ok(Step::Continue),
+                Input::Keyword(k) if k == "Advanced options" => {
+                    self.asking = Some(BoundaryAsk::Advanced);
+                    Ok(Step::Continue)
+                }
+                Input::Enter => Ok(Step::Done),
+                Input::Text(_) => {
+                    s.echo("Point or option keyword required.");
+                    Ok(Step::Continue)
+                }
+                _ => Ok(Step::Continue),
+            },
+            Some(BoundaryAsk::Advanced) => match i {
+                Input::Keyword(k) => {
+                    match k.as_str() {
+                        "Boundary set" => self.asking = Some(BoundaryAsk::BoundarySet),
+                        "Island detection" => self.asking = Some(BoundaryAsk::Island),
+                        "Object type" => self.asking = Some(BoundaryAsk::ObjectType),
+                        _ => {}
+                    }
+                    Ok(Step::Continue)
+                }
+                Input::Enter => {
+                    self.asking = None;
+                    Ok(Step::Continue)
+                }
+                Input::Text(_) => {
+                    s.echo("Invalid option keyword.");
+                    Ok(Step::Continue)
+                }
+                _ => Ok(Step::Continue),
+            },
+            Some(BoundaryAsk::BoundarySet) => match i {
+                Input::Keyword(k) if k == "New" => {
+                    self.sel = SelectPhase::default();
+                    self.asking = Some(BoundaryAsk::SelectSet);
+                    Ok(Step::Continue)
+                }
+                Input::Keyword(k) if k == "Everything" => {
+                    self.boundary_set = None;
+                    self.asking = Some(BoundaryAsk::Advanced);
+                    Ok(Step::Continue)
+                }
+                Input::Enter => {
+                    self.asking = Some(BoundaryAsk::Advanced);
+                    Ok(Step::Continue)
+                }
+                Input::Text(_) => {
+                    s.echo("Invalid option keyword.");
+                    Ok(Step::Continue)
+                }
+                _ => Ok(Step::Continue),
+            },
+            Some(BoundaryAsk::SelectSet) => match self.sel.feed(s, &i)? {
+                SelOutcome::More => Ok(Step::Continue),
+                SelOutcome::Done(hs) => {
+                    self.boundary_set = Some(hs.into_iter().collect());
+                    s.set_selection(Vec::new());
+                    self.asking = Some(BoundaryAsk::Advanced);
+                    Ok(Step::Continue)
+                }
+                SelOutcome::Empty => {
+                    self.asking = Some(BoundaryAsk::Advanced);
+                    Ok(Step::Continue)
+                }
+            },
+            Some(BoundaryAsk::Island) => match i {
+                Input::Keyword(k) if k == "Yes" => {
+                    self.islands = true;
+                    self.asking = Some(BoundaryAsk::Advanced);
+                    Ok(Step::Continue)
+                }
+                Input::Keyword(k) if k == "No" => {
+                    self.islands = false;
+                    self.asking = Some(BoundaryAsk::Advanced);
+                    Ok(Step::Continue)
+                }
+                Input::Enter => {
+                    self.asking = Some(BoundaryAsk::Advanced);
+                    Ok(Step::Continue)
+                }
+                Input::Text(_) => {
+                    s.echo("Invalid option keyword.");
+                    Ok(Step::Continue)
+                }
+                _ => Ok(Step::Continue),
+            },
+            Some(BoundaryAsk::ObjectType) => match i {
+                Input::Keyword(k) if k == "Region" => {
+                    self.region = true;
+                    self.asking = Some(BoundaryAsk::Advanced);
+                    Ok(Step::Continue)
+                }
+                Input::Keyword(k) if k == "Polyline" => {
+                    self.region = false;
+                    self.asking = Some(BoundaryAsk::Advanced);
+                    Ok(Step::Continue)
+                }
+                Input::Enter => {
+                    self.asking = Some(BoundaryAsk::Advanced);
+                    Ok(Step::Continue)
+                }
+                Input::Text(_) => {
+                    s.echo("Invalid option keyword.");
+                    Ok(Step::Continue)
+                }
+                _ => Ok(Step::Continue),
+            },
         }
     }
 }
@@ -790,6 +1753,16 @@ mod tests {
     fn only_hatch(s: &Session) -> (String, Hatch) {
         let d = s.doc().unwrap();
         d.model.iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some((e.handle.hex(), h.clone())) } else { None }).unwrap()
+    }
+
+    /// How many hatches the drawing has.
+    fn hatch_count(s: &Session) -> usize {
+        s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, EntityKind::Hatch(_))).count()
+    }
+
+    /// The closed 4000 × 2000 polyline the older LISP routines draw before they hatch it.
+    fn lisp_rectangle(s: &mut Session) {
+        s.cmdline("(command \"_.pline\" '(0 0) '(4000 0) '(4000 2000) '(0 2000) \"_c\")").unwrap();
     }
 
     #[test]
@@ -838,6 +1811,9 @@ mod tests {
         s.input(Input::Keyword("Pattern".into())).unwrap();
         assert!(s.current_prompt().unwrap().picker.is_some());
         s.input(Input::Text("BRICK".into())).unwrap();
+        // Its scale and angle follow; Enter keeps them.
+        s.input(Input::Enter).unwrap();
+        s.input(Input::Enter).unwrap();
         s.input(Input::Point(Vec2::new(5.0, 5.0))).unwrap();
         s.input(Input::Enter).unwrap();
         assert_eq!(only_hatch(&s).1.pattern, "BRICK");
@@ -849,6 +1825,374 @@ mod tests {
         s.cancel();
         s.start("gradient").unwrap();
         assert!(s.current_prompt().unwrap().picker.is_none());
+    }
+
+    /// -HATCH's Properties as AutoCAD 2024 takes them from AutoLISP's `command` (accoreconsole, the
+    /// hatch read back with `entget`): a pattern name, then its scale and angle (Enter keeps them);
+    /// Solid (`S`, `_S` or SOLID) asks neither; an unknown name is asked again.
+    #[test]
+    fn hatch_properties_ask_pattern_scale_and_angle_as_autocad() {
+        // (properties given, pattern, solid, scale, angle in degrees)
+        let cases: [(&str, &str, bool, f64, f64); 7] = [
+            ("\"ANSI31\" 2 45 \"_S\" (entlast) \"\"", "ANSI31", false, 2.0, 45.0),
+            ("\"_S\" \"_S\" (entlast) \"\"", "SOLID", true, 1.0, 0.0),
+            ("\"ANSI37\" 0.5 30 '(5.0 5.0)", "ANSI37", false, 0.5, 30.0),
+            ("\"ANSI31\" \"\" \"\" '(5.0 5.0)", "ANSI31", false, 1.0, 0.0),
+            ("\"S\" '(5.0 5.0)", "SOLID", true, 1.0, 0.0),
+            ("\"SOLID\" '(5.0 5.0)", "SOLID", true, 1.0, 0.0),
+            ("\"XYZ\" \"ANSI31\" 1 0 '(5.0 5.0)", "ANSI31", false, 1.0, 0.0),
+        ];
+        for (props, pattern, solid, scale, angle) in cases {
+            let mut s = Session::new();
+            s.execute("circle", &json!({ "center": [20, 15], "radius": 8 })).unwrap();
+            s.execute("rectang", &json!({ "p1": [0, 0], "p2": [40, 30] })).unwrap();
+            s.cmdline("(setvar \"HPNAME\" \"ANSI31\")").unwrap();
+            s.cmdline("(setvar \"HPSCALE\" 1.0)").unwrap();
+            s.cmdline("(setvar \"HPANG\" 0.0)").unwrap();
+            s.cmdline(&format!("(command \"_.-HATCH\" \"_P\" {props} \"\")")).unwrap();
+            assert!(s.running.is_none(), "{props}: {}", s.prompt_text());
+            let h = only_hatch(&s).1;
+            assert!(
+                h.pattern == pattern && h.solid == solid && (h.scale - scale).abs() < 1e-12 && (h.angle - angle.to_radians()).abs() < 1e-12,
+                "{props}: {} {} {} {}",
+                h.pattern,
+                h.solid,
+                h.scale,
+                h.angle.to_degrees()
+            );
+        }
+        // An object (an entity name from LISP) answers none of these prompts: each is asked again.
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [40, 30] })).unwrap();
+        let h = s.doc().unwrap().model.handles()[0];
+        s.cmdline("(command \"_.-HATCH\" \"_P\")").unwrap();
+        s.input(crate::Input::Pick(vec![h])).unwrap();
+        assert!(s.prompt_text().contains("Enter a pattern name"), "{}", s.prompt_text());
+        s.cmdline("ANSI31").unwrap();
+        s.input(crate::Input::Pick(vec![h])).unwrap();
+        assert!(s.prompt_text().contains("Specify a scale for the hatch pattern"), "{}", s.prompt_text());
+        s.cancel();
+    }
+
+    /// HATCH started by a LISP routine takes the published command-line answers in order: the
+    /// pattern name, its scale and angle, then the boundary objects (issue #3498).
+    #[test]
+    fn lisp_hatch_takes_pattern_scale_and_angle_then_the_objects() {
+        let mut s = Session::new();
+        lisp_rectangle(&mut s);
+        s.cmdline("(command \"_.hatch\" \"dots\" 50 0 \"_l\" \"\")").unwrap();
+        assert!(s.running.is_none(), "{}", s.prompt_text());
+        assert_eq!(hatch_count(&s), 1);
+        let h = only_hatch(&s).1;
+        assert_eq!((h.pattern.as_str(), h.loops.len()), ("DOTS", 1));
+        assert!((h.scale - 50.0).abs() < 1e-9, "{}", h.scale);
+        assert!(h.angle.abs() < 1e-12, "{}", h.angle);
+    }
+
+    /// The user-defined answer (U) asks for the lines' angle, their spacing and whether to double
+    /// them, as AutoCAD's HATCH does, and makes one hatch of the selection.
+    #[test]
+    fn lisp_user_defined_hatch_takes_angle_spacing_and_double() {
+        let mut s = Session::new();
+        lisp_rectangle(&mut s);
+        s.cmdline("(command \"_.hatch\" \"_u\" 45 100 \"_n\" \"_l\" \"\")").unwrap();
+        assert!(s.running.is_none(), "{}", s.prompt_text());
+        assert_eq!(hatch_count(&s), 1);
+        let h = only_hatch(&s).1;
+        assert_eq!(h.pattern, cadcraft_doc::library::USER_PATTERN);
+        assert!(!h.solid);
+        assert!((h.angle - 45f64.to_radians()).abs() < 1e-12, "{}", h.angle);
+        assert!((h.scale - 100.0).abs() < 1e-9, "{}", h.scale);
+        assert_eq!(h.pattern_lines.len(), 1, "not doubled");
+        let absolute = h.pattern_lines[0].angle + h.angle.to_degrees();
+        assert!((absolute - 45.0).abs() < 1e-9, "lines at {absolute} degrees");
+    }
+
+    /// A doubled user-defined hatch has a second family of lines at right angles to the first.
+    #[test]
+    fn a_doubled_user_defined_hatch_has_a_second_family_at_right_angles() {
+        let mut s = Session::new();
+        lisp_rectangle(&mut s);
+        s.cmdline("(command \"_.hatch\" \"_u\" 45 100 \"_y\" \"_l\" \"\")").unwrap();
+        let h = only_hatch(&s).1;
+        assert_eq!(h.pattern_lines.len(), 2, "double hatch area: two families");
+        let absolute = |i: usize| h.pattern_lines[i].angle + h.angle.to_degrees();
+        assert!((absolute(1) - absolute(0) - 90.0).abs() < 1e-9, "{} and {}", absolute(0), absolute(1));
+    }
+
+    /// Enter at each question takes its default: the current pattern, scale and angle (the
+    /// user-defined form's angle, spacing and double flag too).
+    #[test]
+    fn lisp_hatch_enter_takes_the_current_values() {
+        let mut s = Session::new();
+        lisp_rectangle(&mut s);
+        s.cmdline("(command \"_.hatch\" \"\" \"\" \"\" \"_l\" \"\")").unwrap();
+        let h = only_hatch(&s).1;
+        assert_eq!((h.pattern.as_str(), h.scale, h.angle), ("ANSI31", 1.0, 0.0));
+
+        // The user-defined questions too: ANSI31 is replaced, the current angle and spacing kept,
+        // and "Double hatch area?" defaults to No.
+        s.cmdline("(command \"_.hatch\" \"_u\" \"\" \"\" \"\" \"_l\" \"\")").unwrap();
+        let h = s
+            .doc()
+            .unwrap()
+            .model
+            .iter()
+            .filter_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h.clone()) } else { None })
+            .find(|h| h.pattern == cadcraft_doc::library::USER_PATTERN)
+            .unwrap();
+        assert_eq!(h.pattern, cadcraft_doc::library::USER_PATTERN);
+        assert!((h.scale - 1.0).abs() < 1e-12 && h.angle.abs() < 1e-12, "{} {}", h.scale, h.angle);
+        assert_eq!(h.pattern_lines.len(), 1, "not doubled");
+    }
+
+    #[test]
+    fn lisp_user_hatch_reads_spacing_and_double_across_drawings() {
+        let mut s = Session::new();
+        s.cmdline("(setvar \"HPSPACE\" 12.5)").unwrap();
+        s.cmdline("(setvar \"HPDOUBLE\" 1.0)").unwrap();
+        s.new_drawing(false);
+        lisp_rectangle(&mut s);
+
+        s.cmdline("(command \"_.hatch\" \"_u\" \"\" \"\")").unwrap();
+        assert!(s.prompt_text().ends_with("<Y>:"), "{}", s.prompt_text());
+        for answer in ["", "_l", ""] {
+            s.cmdline(answer).unwrap();
+        }
+        let h = only_hatch(&s).1;
+        assert_eq!((h.scale, h.pattern_lines.len()), (12.5, 2));
+    }
+
+    #[test]
+    fn lisp_user_hatch_answers_leave_named_scale_unchanged() {
+        let mut s = Session::new();
+        lisp_rectangle(&mut s);
+        s.cmdline("(setvar \"HPSCALE\" 2.0)").unwrap();
+        s.cmdline("(command \"_.hatch\" \"_u\" 45 10 \"_y\" \"_l\" \"\")").unwrap();
+
+        assert_eq!(crate::sysvars::get(&s, "HPSCALE"), Some(json!(2.0)));
+        assert_eq!(crate::sysvars::get(&s, "HPSPACE"), Some(json!(10.0)));
+        assert_eq!(crate::sysvars::get(&s, "HPDOUBLE"), Some(json!(1)));
+    }
+
+    /// Solid asks neither a scale nor an angle, as it never has.
+    #[test]
+    fn lisp_hatch_solid_takes_no_scale_or_angle() {
+        let mut s = Session::new();
+        lisp_rectangle(&mut s);
+        s.cmdline("(command \"_.hatch\" \"_s\" \"_l\" \"\")").unwrap();
+        let h = only_hatch(&s).1;
+        assert!(h.solid);
+        assert_eq!(h.pattern, "SOLID");
+    }
+
+    /// "?" lists the patterns and asks again, as AutoCAD does.
+    #[test]
+    fn lisp_hatch_question_mark_lists_patterns_and_asks_again() {
+        let mut s = Session::new();
+        lisp_rectangle(&mut s);
+        s.cmdline("(command \"_.hatch\" \"?\")").unwrap();
+        assert!(s.log.iter().any(|l| l.contains("Available patterns") && l.contains("ANSI31")), "{:?}", s.log);
+        assert!(s.prompt_text().contains("Enter a pattern name"), "{}", s.prompt_text());
+        for answer in ["ansi31", "", "", "_l", ""] {
+            s.cmdline(answer).unwrap();
+        }
+        assert_eq!(only_hatch(&s).1.pattern, "ANSI31");
+    }
+
+    /// A zero, a negative number, NaN or text answers a scale or spacing question again, changing
+    /// nothing; the answers after it are read as the values they are, and nothing panics.
+    #[test]
+    fn a_refused_hatch_scale_or_spacing_changes_nothing() {
+        let mut s = Session::new();
+        lisp_rectangle(&mut s);
+        s.cmdline("(command \"_.hatch\" \"ansi31\" \"0\" \"-5\" \"nan\" \"x\" 2 30 \"_l\" \"\")").unwrap();
+        assert!(s.running.is_none(), "{}", s.prompt_text());
+        let h = only_hatch(&s).1;
+        assert_eq!(h.pattern, "ANSI31");
+        assert!((h.scale - 2.0).abs() < 1e-9, "{}", h.scale);
+        assert!((h.angle - 30f64.to_radians()).abs() < 1e-12, "{}", h.angle);
+        assert!(s.log.iter().any(|l| l.contains("Value must be positive and nonzero.")), "{:?}", s.log);
+
+        // A spacing refused and then cancelled leaves no hatch behind.
+        let before = hatch_count(&s);
+        s.cmdline("(command \"_.hatch\" \"_u\" 45 \"0\")").unwrap();
+        assert!(s.running.is_some(), "still asking for the spacing");
+        assert!(s.prompt_text().contains("spacing"), "{}", s.prompt_text());
+        s.cancel();
+        assert_eq!(hatch_count(&s), before);
+    }
+
+    #[test]
+    fn user_hatch_spacing_at_the_limit_is_refused_and_just_above_it_draws_and_saves() {
+        let limit = MIN_HATCH_PATTERN_SCALE;
+        let spacing = limit.next_up();
+        let mut s = Session::new();
+        lisp_rectangle(&mut s);
+        s.execute("setvar", &json!({ "name": "HPSPACE", "value": spacing })).unwrap();
+        for value in [limit / 2.0, limit] {
+            let result = s.execute("setvar", &json!({ "name": "HPSPACE", "value": value }));
+            assert!(result.unwrap_err().to_string().contains("greater than"));
+        }
+
+        s.cmdline("(command \"_.hatch\" \"_u\" 0)").unwrap();
+        for value in [limit / 2.0, limit] {
+            s.cmdline(&value.to_string()).unwrap();
+            assert!(s.prompt_text().contains("Specify a spacing"), "{}", s.prompt_text());
+        }
+        assert!(s.log.iter().any(|line| line.contains("Hatch spacing must be greater than")), "{:?}", s.log);
+        let default = s.current_prompt().unwrap().default.unwrap().parse::<f64>().unwrap();
+        assert_eq!(default, spacing);
+        assert_eq!(crate::sysvars::get(&s, "HPSPACE"), Some(json!(spacing)));
+        for answer in ["", "_n", "_l", ""] {
+            s.cmdline(answer).unwrap();
+        }
+
+        // Draw a strip with room for a few lines so the sweep stays within its line budget.
+        let opts = cadcraft_render::Options { view: Some(Bounds2::from_points([Vec2::ZERO, Vec2::new(1.0, spacing * 5.0)])), ..Default::default() };
+        let original = s.doc().unwrap();
+        let reopened = cadcraft_io::read_dxf(cadcraft_io::write_dxf(original).as_bytes()).unwrap();
+        for drawing in [original, &reopened] {
+            let hatch = drawing.model.iter().find(|e| matches!(e.kind, EntityKind::Hatch(_))).unwrap();
+            let display = cadcraft_render::build(drawing, &Space::Model, &opts);
+            let lines: Vec<_> = display
+                .prims
+                .iter()
+                .filter(|p| p.handle == hatch.handle && p.kind == cadcraft_render::Kind::Polyline)
+                .map(|p| display.points(p)[0].y)
+                .collect();
+            assert!(lines.len() >= 2, "expected multiple hatch lines, got {lines:?}");
+            for pair in lines.windows(2) {
+                let measured = (pair[1] - pair[0]).abs();
+                assert!((measured / spacing - 1.0).abs() < 1e-12, "drawn spacing {measured}, requested {spacing}");
+            }
+        }
+    }
+
+    /// A script's own HATCH line is not a routine's call: it keeps the interface's prompts and picks
+    /// the boundary first, as it did before a routine's answers were published.
+    #[test]
+    fn a_script_hatch_keeps_the_interface_prompts() {
+        let mut s = Session::new();
+        s.script("pline 0,0 4000,0 4000,2000 0,2000 c\nhatch\n").unwrap();
+        // The boundary question comes first: no pattern, scale or angle is asked.
+        assert!(s.prompt_text().contains("Pick internal point"), "{}", s.prompt_text());
+        s.cmdline("2000,1000").unwrap();
+        s.cmdline("").unwrap();
+        assert!(s.running.is_none(), "{}", s.prompt_text());
+        let h = only_hatch(&s).1;
+        assert_eq!((h.pattern.as_str(), h.scale), ("ANSI31", 1.0));
+    }
+
+    /// A routine's `(command …)` inside a script is still a routine's call: it takes the published
+    /// order, though the script's own HATCH line above does not.
+    #[test]
+    fn a_lisp_hatch_call_from_a_script_takes_the_published_order() {
+        let mut s = Session::new();
+        s.script("pline 0,0 4000,0 4000,2000 0,2000 c\n(command \"_.hatch\" \"dots\" 50 0 \"_l\" \"\")\n").unwrap();
+        assert!(s.running.is_none(), "{}", s.prompt_text());
+        let h = only_hatch(&s).1;
+        assert_eq!(h.pattern, "DOTS");
+        assert!((h.scale - 50.0).abs() < 1e-9, "{}", h.scale);
+    }
+
+    /// A script that a routine starts with `(command "_.script" …)` runs its lines as a script: its
+    /// HATCH line takes the interface's options (A for the angle), not the routine's order.
+    #[test]
+    fn a_script_a_routine_starts_keeps_the_interface_prompts() {
+        let dir = std::env::temp_dir().join(format!("cadcraft-hatch-script-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("angle.scr");
+        std::fs::write(&file, "hatch A 45\n\n").unwrap();
+        let mut s = Session::new();
+        let path = file.to_string_lossy().replace('\\', "/");
+        s.cmdline(&format!("(command \"_.script\" \"{path}\")")).unwrap();
+        let a = s.doc().unwrap().header.f64("HPANG", 0.0);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!((a - std::f64::consts::FRAC_PI_4).abs() < 1e-9, "HPANG {a}; {}", s.prompt_text());
+        assert!(!s.lisp_program_input(), "the routine's flag is restored after the script");
+    }
+
+    /// -HATCH keeps its own questions, a routine's included: it picks the boundary first, and the
+    /// Properties option takes the pattern, scale and angle as before.
+    #[test]
+    fn dash_hatch_keeps_its_pick_boundary_prompts() {
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [10, 10] })).unwrap();
+        for name in ["-hatch", "-h", "-bh"] {
+            s.cmdline(&format!("(command \"_.{name}\")")).unwrap();
+            assert!(s.prompt_text().starts_with("-HATCH Pick internal point"), "{name}: {}", s.prompt_text());
+            s.cancel();
+        }
+        // Typed by a person (the interface's dialog off) it is the same command line.
+        s.start("hatch").unwrap();
+        assert!(s.prompt_text().contains("Pick internal point"), "{}", s.prompt_text());
+        s.cancel();
+    }
+
+    /// A routine's answers reach the same prompts whatever mode a HATCH before it used (#4310):
+    /// the ring between two circles is hatched at the scale given, not the inner circle.
+    #[test]
+    fn a_routines_hatch_starts_at_the_internal_point_after_select_objects() {
+        let circle = |s: &mut Session, x: f64, r: f64| s.execute("circle", &json!({ "center": [x, 0], "radius": r })).unwrap();
+        // "Select objects" used before by a routine, then by a person.
+        for person in [false, true] {
+            let mut s = Session::new();
+            circle(&mut s, 20.0, 1.0);
+            if person {
+                for answer in ["-hatch", "s"] {
+                    s.cmdline(answer).unwrap();
+                }
+                s.cancel();
+            } else {
+                s.cmdline("(command \"-HATCH\" \"S\" (entlast) \"\" \"\")").unwrap();
+            }
+            let before: Vec<Handle> = s.doc().unwrap().model.iter().map(|e| e.handle).collect();
+            circle(&mut s, 0.0, 3.3);
+            circle(&mut s, 0.0, 3.1);
+            s.cmdline("(command \"-HATCH\" \"P\" \"ANSI31\" 0.02 0.0 '(3.2 0.0) \"\")").unwrap();
+            assert!(s.running.is_none(), "person {person}: {}", s.prompt_text());
+            let d = s.doc().unwrap();
+            let new = d.model.iter().filter(|e| !before.contains(&e.handle));
+            let hatches: Vec<&Hatch> = new.filter_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h) } else { None }).collect();
+            assert_eq!(hatches.len(), 1, "person {person}: {:?}", s.log);
+            assert_eq!((hatches[0].loops.len(), hatches[0].scale), (2, 0.02), "person {person}");
+        }
+    }
+
+    /// A script's -HATCH line starts at "Pick internal point" too. A person's starts in the mode
+    /// they chose last, which a routine's choice doesn't change.
+    #[test]
+    fn only_a_person_is_offered_the_hatch_mode_they_used_last() {
+        let mut s = Session::new();
+        s.execute("circle", &json!({ "center": [20, 0], "radius": 1 })).unwrap();
+        s.cmdline("(command \"-HATCH\" \"S\" (entlast) \"\" \"\")").unwrap();
+        s.cmdline("-hatch").unwrap();
+        assert!(s.prompt_text().starts_with("-HATCH Pick internal point"), "{}", s.prompt_text());
+        s.cmdline("s").unwrap();
+        s.cancel();
+        s.script("-hatch\n").unwrap();
+        assert!(s.prompt_text().starts_with("-HATCH Pick internal point"), "{}", s.prompt_text());
+        s.cancel();
+        s.cmdline("-hatch").unwrap();
+        assert!(s.prompt_text().starts_with("-HATCH Select objects"), "{}", s.prompt_text());
+    }
+
+    /// A user-defined hatch is saved as one (pattern `_USER`, pattern type 0, its double flag) and
+    /// read back with its angle, spacing and families.
+    #[test]
+    fn a_user_defined_hatch_survives_a_dxf_save_and_read() {
+        let mut s = Session::new();
+        lisp_rectangle(&mut s);
+        s.cmdline("(command \"_.hatch\" \"_u\" 45 100 \"_y\" \"_l\" \"\")").unwrap();
+        let text = cadcraft_io::write_dxf(s.doc().unwrap());
+        let d = cadcraft_io::read_dxf(text.as_bytes()).unwrap();
+        let h = d.model.iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h.clone()) } else { None }).unwrap();
+        assert_eq!(h.pattern, cadcraft_doc::library::USER_PATTERN);
+        assert!(!h.solid);
+        assert!((h.scale - 100.0).abs() < 1e-9, "{}", h.scale);
+        assert!((h.angle - 45f64.to_radians()).abs() < 1e-12, "{}", h.angle);
+        assert_eq!(h.pattern_lines.len(), 2, "the doubled families are made again");
     }
 
     #[test]
@@ -936,5 +2280,411 @@ mod tests {
         s.execute("gradient", &json!({ "points": [[2, 2], [8, 8]], "color1": "1", "color2": "3" })).unwrap();
         let (_, hg) = only_hatch(&s);
         assert_eq!(hg.loops.len(), 1, "gradient with repeated picks in same region must deduplicate loops");
+    }
+
+    #[test]
+    fn dash_boundary_advanced_options() {
+        // Repro from #2996: Advanced options -> Boundary set -> New takes selection,
+        // Enter returns to Advanced, Enter returns to point prompt, internal point creates boundary.
+        let mut s = Session::new();
+        s.cmdline("(command \"_.rectang\" (list 0 0) (list 10 10))").unwrap();
+        s.cmdline("(command \"_.rectang\" (list 20 0) (list 30 10))").unwrap();
+        s.cmdline("(command \"_.-boundary\" \"_A\" \"_B\" \"_N\" (ssget \"_L\") \"\" \"\" (list 25 5) \"\")").unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        assert_eq!(s.doc().unwrap().model.len(), 3, "boundary polyline should be created");
+
+        // Boundary set excludes the first rectangle, so picking inside it makes nothing;
+        // switching back to Everything includes it again.
+        let mut s = Session::new();
+        s.cmdline("(command \"_.rectang\" (list 0 0) (list 10 10))").unwrap();
+        s.cmdline("(command \"_.rectang\" (list 20 0) (list 30 10))").unwrap();
+        s.cmdline("(command \"_.-boundary\" \"_A\" \"_B\" \"_N\" (ssget \"_L\") \"\" \"\" (list 5 5) \"_A\" \"_B\" \"_E\" \"\" (list 5 5) \"\")")
+            .unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        assert_eq!(s.doc().unwrap().model.len(), 3, "only the Everything pick should create a boundary");
+
+        // Island detection: No creates only outer loop, Yes creates outer + island.
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+        s.execute("circle", &json!({ "center": [10, 10], "radius": 3 })).unwrap();
+        s.cmdline("(command \"_.-boundary\" \"_A\" \"_I\" \"_N\" \"\" (list 2 2) \"\")").unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        assert_eq!(s.doc().unwrap().model.len(), 3, "island detection No creates 1 outer polyline");
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+        s.execute("circle", &json!({ "center": [10, 10], "radius": 3 })).unwrap();
+        s.cmdline("(command \"_.-boundary\" \"_A\" \"_I\" \"_Y\" \"\" (list 2 2) \"\")").unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        assert_eq!(s.doc().unwrap().model.len(), 4, "island detection Yes creates the outer polyline and the island's");
+
+        // Object type: Region creates an EntityKind::Region.
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [10, 10] })).unwrap();
+        s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 5 5) \"\")").unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        let d = s.doc().unwrap();
+        assert_eq!(d.model.len(), 2);
+        assert!(matches!(d.model.iter().last().map(|e| &e.kind), Some(EntityKind::Region(_))));
+    }
+
+    #[test]
+    fn boundary_region_nests_nested_loops() {
+        // Three nested squares: the innermost is an outer loop again (depth 2), so the region's
+        // area is 400 - 144 + 16 = 272, not 400 - 144 - 16 = 240.
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+        s.execute("rectang", &json!({ "p1": [4, 4], "p2": [16, 16] })).unwrap();
+        s.execute("rectang", &json!({ "p1": [8, 8], "p2": [12, 12] })).unwrap();
+        s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 2 2) \"\")").unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        let d = s.doc().unwrap();
+        let r = d.model.iter().find_map(|e| if let EntityKind::Region(r) = &e.kind { Some(r) } else { None }).unwrap();
+        assert_eq!(r.loops.iter().map(|l| l.outer).collect::<Vec<_>>(), [true, false, true]);
+        assert!((r.area() - 272.0).abs() < 1e-9, "area {}", r.area());
+        assert!(r.loops.iter().all(|l| l.sources.is_empty()), "a region's loops keep no source handles");
+    }
+
+    #[test]
+    fn boundary_prompts_answer_text_that_is_no_option() {
+        let mut s = Session::new();
+        s.cmdline("-boundary").unwrap();
+        s.cmdline("zzz").unwrap();
+        assert_eq!(s.log.last().map(String::as_str), Some("Point or option keyword required."));
+        s.cmdline("_A").unwrap();
+        for (kw, prompt_end) in
+            [("", "[Boundary set/Island detection/Object type]"), ("_B", "[New/Everything]"), ("_I", "[Yes/No]"), ("_O", "[Region/Polyline]")]
+        {
+            if !kw.is_empty() {
+                s.cmdline(kw).unwrap();
+            }
+            s.log.clear();
+            s.cmdline("zzz").unwrap();
+            assert_eq!(s.log.last().map(String::as_str), Some("Invalid option keyword."), "after {kw:?}");
+            assert!(s.prompt_text().contains(prompt_end), "{}", s.prompt_text());
+            if !kw.is_empty() {
+                s.cmdline("").unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn boundary_set_holding_only_a_region_keeps_its_holes() {
+        // A region with a hole: a boundary traced inside it must have the hole loop too.
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+        s.execute("rectang", &json!({ "p1": [8, 8], "p2": [12, 12] })).unwrap();
+        s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 2 2) \"\")").unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        let before = s.doc().unwrap().model.len();
+        let loops = {
+            let d = s.doc().unwrap();
+            let r = d.model.iter().find_map(|e| if let EntityKind::Region(r) = &e.kind { Some(r) } else { None }).unwrap();
+            r.loops.len()
+        };
+        assert_eq!(loops, 2, "the region is a square with a square hole");
+        // Boundary set -> New: only the region (the last object) is a candidate.
+        s.cmdline("(command \"_.-boundary\" \"_A\" \"_B\" \"_N\" (ssget \"_L\") \"\" \"\" (list 2 2) \"\")").unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        assert_eq!(s.doc().unwrap().model.len(), before + 2, "the region's hole is a boundary too");
+    }
+
+    #[test]
+    fn boundary_over_a_region_and_its_objects_makes_one_hole() {
+        // A region with a hole, with the objects it was made from still in the drawing: both
+        // supply the same hole, so a second boundary has one hole loop, not two.
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+        s.execute("rectang", &json!({ "p1": [8, 8], "p2": [12, 12] })).unwrap();
+        s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 2 2) \"\")").unwrap();
+        let before = s.doc().unwrap().model.len();
+        // Polyline output: the outer loop and one hole.
+        s.cmdline("(command \"_.-boundary\" (list 2 2) \"\")").unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        assert_eq!(s.doc().unwrap().model.len(), before + 2, "one outer polyline and one hole polyline");
+        // Region output: the hole is stored once, so the area is 400 - 16.
+        s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 2 2) \"\")").unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        let d = s.doc().unwrap();
+        let r = d.model.iter().filter_map(|e| if let EntityKind::Region(r) = &e.kind { Some(r) } else { None }).last().unwrap();
+        assert_eq!(r.loops.len(), 2, "the outer loop and one hole");
+        assert!((r.area() - 384.0).abs() < 1e-9, "area {}", r.area());
+    }
+
+    #[test]
+    fn boundary_keeps_nearly_coincident_but_distinct_loops() {
+        // Two inner squares 5e-7 apart: tracing keeps them apart, so they are two boundaries.
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+        s.execute("rectang", &json!({ "p1": [4, 4], "p2": [16, 16] })).unwrap();
+        s.execute("rectang", &json!({ "p1": [4.0000005, 4.0000005], "p2": [15.9999995, 15.9999995] })).unwrap();
+        let before = s.doc().unwrap().model.len();
+        s.cmdline("(command \"_.-boundary\" (list 2 2) \"\")").unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        assert_eq!(s.doc().unwrap().model.len(), before + 3, "the outer loop and both inner squares");
+        // As a region, the inner square is filled again: the area is nearly the whole square.
+        s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 2 2) \"\")").unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        let d = s.doc().unwrap();
+        let r = d.model.iter().filter_map(|e| if let EntityKind::Region(r) = &e.kind { Some(r) } else { None }).last().unwrap();
+        assert_eq!(r.loops.iter().map(|l| l.outer).collect::<Vec<_>>(), [true, false, true], "both inner squares stay, nested by depth");
+        assert!(r.area() > 399.0, "area {}", r.area());
+    }
+
+    #[test]
+    fn boundary_inside_a_nested_region_keeps_its_inner_island() {
+        // The three-square region from boundary_region_nests_nested_loops, then a boundary traced
+        // inside its middle loop with only the region as the boundary set. The region's bounds
+        // reach past the traced boundary, but its innermost loop is still an island: 144 - 16.
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+        s.execute("rectang", &json!({ "p1": [4, 4], "p2": [16, 16] })).unwrap();
+        s.execute("rectang", &json!({ "p1": [8, 8], "p2": [12, 12] })).unwrap();
+        s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 2 2) \"\")").unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        s.cmdline("(command \"_.-boundary\" \"_A\" \"_B\" \"_N\" (ssget \"_L\") \"\" \"_O\" \"_R\" \"\" (list 5 5) \"\")").unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        let d = s.doc().unwrap();
+        let r = d.model.iter().filter_map(|e| if let EntityKind::Region(r) = &e.kind { Some(r) } else { None }).last().unwrap();
+        assert_eq!(r.loops.len(), 2, "the traced outer loop and the innermost square as its island");
+        assert!((r.area() - 128.0).abs() < 1e-9, "area {}", r.area());
+    }
+
+    #[test]
+    fn boundary_set_ignores_distant_objects_left_out_of_it() {
+        // A unit square in the boundary set, and a rectangle far away that is not: the far one
+        // must not make the square's edges shorter than the tracing tolerance.
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [1e9, 0], "p2": [1e9 + 1.0, 1] })).unwrap();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [1, 1] })).unwrap();
+        let before = s.doc().unwrap().model.len();
+        s.cmdline("(command \"_.-boundary\" \"_A\" \"_B\" \"_N\" (ssget \"_L\") \"\" \"\" (list 0.5 0.5) \"\")").unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        assert_eq!(s.doc().unwrap().model.len(), before + 1, "the unit square is traced");
+    }
+
+    #[test]
+    fn boundary_keeps_a_loop_just_inside_the_outer_one() {
+        // A square inset by 2^-17: picked in the thin strip, it is an island even though its
+        // area is within the outer loop's area tolerance.
+        let e = 2f64.powi(-17);
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+        s.execute("rectang", &json!({ "p1": [e, e], "p2": [20.0 - e, 20.0 - e] })).unwrap();
+        let before = s.doc().unwrap().model.len();
+        s.execute("boundary", &json!({ "points": [[e / 2.0, 10]] })).unwrap();
+        assert_eq!(s.doc().unwrap().model.len(), before + 2, "the outer loop and the inset hole");
+    }
+
+    #[test]
+    fn boundary_merges_a_hole_whose_edge_has_an_extra_vertex() {
+        // The region's hole has four corners; the polyline now in its place has a midpoint on
+        // one side too. Both are the same hole, so it is made once.
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+        let b = s.execute("rectang", &json!({ "p1": [8, 8], "p2": [12, 12] })).unwrap();
+        s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 2 2) \"\")").unwrap();
+        s.execute("erase", &json!({ "handles": [b["handle"]] })).unwrap();
+        s.cmdline("(command \"_.pline\" (list 8 8) (list 10 8) (list 12 8) (list 12 12) (list 8 12) \"_C\")").unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        let before = s.doc().unwrap().model.len();
+        s.cmdline("(command \"_.-boundary\" (list 2 2) \"\")").unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        assert_eq!(s.doc().unwrap().model.len(), before + 2, "one outer polyline and one hole polyline");
+    }
+
+    #[test]
+    fn hatch_merges_region_hole_and_polyline_with_extra_vertex() {
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+        let inner = s.execute("rectang", &json!({ "p1": [8, 8], "p2": [12, 12] })).unwrap();
+        s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 2 2) \"\")").unwrap();
+        let region_h = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Region(_))).unwrap().handle;
+        s.execute("erase", &json!({ "handles": [inner["handle"]] })).unwrap();
+        s.cmdline("(command \"_.pline\" (list 8 8) (list 10 8) (list 12 8) (list 12 12) (list 8 12) \"_C\")").unwrap();
+        let pline_h = s.doc().unwrap().model.iter().last().unwrap().handle;
+        let hatch_r = s.execute("hatch", &json!({ "points": [[2, 2]] })).unwrap();
+        let hatch_h = Handle::parse_hex(hatch_r["handle"].as_str().unwrap()).unwrap();
+        let EntityKind::Hatch(h) = &s.doc().unwrap().entity(hatch_h).unwrap().kind else { panic!("expected hatch") };
+        assert_eq!(h.loops.len(), 2, "one outer loop and one merged island");
+        let island = h.loops.iter().find(|l| !l.outer).expect("island loop");
+        assert!(island.sources.contains(&region_h) && island.sources.contains(&pline_h), "sources: {:?}", island.sources);
+        assert_eq!(cadcraft_render::hatch_fill_loops(h, 1e-3).len(), 2, "islands must not cancel in even-odd fill");
+    }
+
+    #[test]
+    fn hatch_and_boundary_merge_ellipse_and_its_region() {
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+        let el = s.execute("ellipse", &json!({ "center": [10, 10], "major": [5, 0], "ratio": 0.5 })).unwrap();
+        let ellipse_h = Handle::parse_hex(el["handle"].as_str().unwrap()).unwrap();
+        s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 10 10) \"\")").unwrap();
+        let region_h = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Region(_))).unwrap().handle;
+
+        let hatch_r = s.execute("hatch", &json!({ "points": [[1, 1]] })).unwrap();
+        let hatch_h = Handle::parse_hex(hatch_r["handle"].as_str().unwrap()).unwrap();
+        let EntityKind::Hatch(h) = &s.doc().unwrap().entity(hatch_h).unwrap().kind else { panic!("expected hatch") };
+        assert_eq!(h.loops.len(), 2, "one outer loop and one merged ellipse island");
+        assert!(h.associative, "hatch over ellipse and its region stays associative");
+        let island = h.loops.iter().find(|l| !l.outer).expect("island loop");
+        assert!(island.sources.contains(&ellipse_h) && island.sources.contains(&region_h), "sources: {:?}", island.sources);
+        assert_eq!(cadcraft_render::hatch_fill_loops(h, 1e-3).len(), 2, "ellipse island must not cancel");
+
+        s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 1 1) \"\")").unwrap();
+        let d = s.doc().unwrap();
+        let r = d.model.iter().filter_map(|e| if let EntityKind::Region(r) = &e.kind { Some(r) } else { None }).last().unwrap();
+        assert_eq!(r.loops.iter().map(|l| l.outer).collect::<Vec<_>>(), [true, false]);
+        let expected = 400.0 - std::f64::consts::PI * 12.5;
+        assert!((r.area() - expected).abs() < 1.0, "area {} expected {expected}", r.area());
+    }
+
+    #[test]
+    fn boundary_region_merges_overlapping_islands() {
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+        s.execute("circle", &json!({ "center": [8, 10], "radius": 3 })).unwrap();
+        s.execute("circle", &json!({ "center": [11, 10], "radius": 3 })).unwrap();
+        s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 1 1) \"\")").unwrap();
+        let d = s.doc().unwrap();
+        let r = d.model.iter().filter_map(|e| if let EntityKind::Region(r) = &e.kind { Some(r) } else { None }).last().unwrap();
+        assert_eq!(r.loops.iter().map(|l| l.outer).collect::<Vec<_>>(), [true, false]);
+        // Two radius-3 circles with centres 3 apart: union area is 2*9*pi - (6*pi - 9*sqrt(3)/2) = 12*pi + 4.5*sqrt(3).
+        let expected = 400.0 - (12.0 * std::f64::consts::PI + 4.5 * 3.0_f64.sqrt());
+        assert!((r.area() - expected).abs() < 0.5, "area {} expected {expected}", r.area());
+    }
+
+    #[test]
+    fn boundary_region_keeps_the_hole_of_a_holed_region_inside_the_picked_area() {
+        // A 12 x 12 region with a 4 x 4 hole inside a 20 x 20 rectangle, picked outside the
+        // region: the region's outer loop is an island and its hole is nested in it, so the
+        // area is 400 - 144 + 16, whether or not the rectangles the region came from remain.
+        for keep_sources in [false, true] {
+            let mut s = Session::new();
+            let a = s.execute("rectang", &json!({ "p1": [4, 4], "p2": [16, 16] })).unwrap();
+            let b = s.execute("rectang", &json!({ "p1": [8, 8], "p2": [12, 12] })).unwrap();
+            s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 6 6) \"\")").unwrap();
+            assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+            if !keep_sources {
+                s.execute("erase", &json!({ "handles": [a["handle"], b["handle"]] })).unwrap();
+            }
+            s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+            s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 2 2) \"\")").unwrap();
+            assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+            let d = s.doc().unwrap();
+            let r = d.model.iter().filter_map(|e| if let EntityKind::Region(r) = &e.kind { Some(r) } else { None }).last().unwrap();
+            assert_eq!(r.loops.iter().map(|l| l.outer).collect::<Vec<_>>(), [true, false, true], "keep_sources {keep_sources}");
+            assert!((r.area() - 272.0).abs() < 1e-6, "keep_sources {keep_sources}: area {}", r.area());
+        }
+    }
+
+    #[test]
+    fn join_collinear_drops_split_vertices_and_keeps_corners() {
+        let v = |x: f64, y: f64| PolyVertex::new(Vec2::new(x, y));
+        // A square with midpoints on two sides, and a run of collinear points on the closing side.
+        let sq = [v(0.0, 0.0), v(2.0, 0.0), v(4.0, 0.0), v(4.0, 4.0), v(0.0, 4.0), v(0.0, 3.0), v(0.0, 2.0), v(0.0, 1.0)];
+        let j = join_collinear(&sq, 1e-9);
+        assert_eq!(j.iter().map(|q| (q.p.x, q.p.y)).collect::<Vec<_>>(), [(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)]);
+        // Three vertices are never joined.
+        assert_eq!(join_collinear(&sq[..3], 1e-9).len(), 3);
+    }
+
+    #[test]
+    fn boundary_set_of_only_construction_lines_finds_boundary() {
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [1000, 1000], "p2": [1010, 1010] })).unwrap();
+        let mut xhandles = Vec::new();
+        for p in [
+            json!({ "base": [0, 0], "ver": true }),
+            json!({ "base": [10, 0], "ver": true }),
+            json!({ "base": [0, 0], "hor": true }),
+            json!({ "base": [0, 10], "hor": true }),
+        ] {
+            xhandles.push(s.execute("xline", &p).unwrap()["handle"].as_str().unwrap().to_string());
+        }
+        let ss = format!(
+            "(ssadd (handent \"{}\") (ssadd (handent \"{}\") (ssadd (handent \"{}\") (ssadd (handent \"{}\")))))",
+            xhandles[0], xhandles[1], xhandles[2], xhandles[3]
+        );
+        let before = s.doc().unwrap().model.len();
+        s.cmdline(&format!("(command \"_.-boundary\" \"_A\" \"_B\" \"_N\" {ss} \"\" \"\" (list 5 5) \"\")")).unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        let d = s.doc().unwrap();
+        assert_eq!(d.model.len(), before + 1, "one boundary polyline from construction lines");
+        let EntityKind::LwPolyline(pl) = &d.model.iter().last().unwrap().kind else { panic!("expected polyline") };
+        assert!(pl.closed);
+        let area = Polyline { vertices: pl.vertices.clone(), closed: true }.area().abs();
+        assert!((area - 100.0).abs() < 1e-6, "area {area}");
+    }
+
+    #[test]
+    fn hatch_and_boundary_keep_close_independent_ellipses() {
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+        s.execute("ellipse", &json!({ "center": [10, 10], "major": [5, 0], "ratio": 0.5 })).unwrap();
+        s.execute("ellipse", &json!({ "center": [10, 10], "major": [4.995, 0], "ratio": 0.5 })).unwrap();
+
+        let hatch_r = s.execute("hatch", &json!({ "points": [[1, 1]] })).unwrap();
+        let hatch_h = Handle::parse_hex(hatch_r["handle"].as_str().unwrap()).unwrap();
+        let EntityKind::Hatch(h) = &s.doc().unwrap().entity(hatch_h).unwrap().kind else { panic!("expected hatch") };
+        assert_eq!(h.loops.len(), 3, "outer rectangle and both close ellipses stay distinct");
+        let fill_loops = cadcraft_render::hatch_fill_loops(h, 1e-3);
+        assert_eq!(fill_loops.len(), 3, "both ellipses survive for even-odd fill");
+        assert!(fill_loops.iter().all(|lp| point_in_polygon(lp, Vec2::new(10.0, 10.0))), "centre (10,10) is inside all 3 loops");
+
+        let before = s.doc().unwrap().model.len();
+        s.cmdline("(command \"_.-boundary\" (list 1 1) \"\")").unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        assert_eq!(s.doc().unwrap().model.len(), before + 3, "BOUNDARY polyline keeps outer and both ellipses");
+
+        s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 1 1) \"\")").unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        let d = s.doc().unwrap();
+        let r = d.model.iter().filter_map(|e| if let EntityKind::Region(r) = &e.kind { Some(r) } else { None }).last().unwrap();
+        assert_eq!(r.loops.iter().map(|l| l.outer).collect::<Vec<_>>(), [true, false, true]);
+        assert!(r.area() > 399.0, "area {} should include refilled inner ellipse", r.area());
+
+        // In a clean drawing with both ellipses, a region traced from the inner ellipse merges
+        // with its source ellipse while staying distinct from the outer ellipse.
+        let mut s2 = Session::new();
+        s2.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+        let el_outer = s2.execute("ellipse", &json!({ "center": [10, 10], "major": [5, 0], "ratio": 0.5 })).unwrap();
+        let el_inner = s2.execute("ellipse", &json!({ "center": [10, 10], "major": [4.995, 0], "ratio": 0.5 })).unwrap();
+        let el_outer_h = Handle::parse_hex(el_outer["handle"].as_str().unwrap()).unwrap();
+        let el_inner_h = Handle::parse_hex(el_inner["handle"].as_str().unwrap()).unwrap();
+        s2.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 10 10) \"\")").unwrap();
+        let region_h = s2.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Region(_))).unwrap().handle;
+        let hatch2_r = s2.execute("hatch", &json!({ "points": [[1, 1]] })).unwrap();
+        let hatch2_h = Handle::parse_hex(hatch2_r["handle"].as_str().unwrap()).unwrap();
+        let EntityKind::Hatch(h2) = &s2.doc().unwrap().entity(hatch2_h).unwrap().kind else { panic!("expected hatch") };
+        assert_eq!(h2.loops.len(), 3, "inner ellipse merges with its region while staying distinct from outer ellipse");
+        let islands: Vec<&HatchLoop> = h2.loops.iter().filter(|l| !l.outer).collect();
+        assert_eq!(islands.len(), 2);
+        assert!(islands.iter().any(|l| l.sources.contains(&el_inner_h) && l.sources.contains(&region_h)), "inner ellipse merges with region");
+        assert!(islands.iter().any(|l| l.sources.contains(&el_outer_h) && !l.sources.contains(&region_h)), "outer ellipse stays separate");
+    }
+
+    #[test]
+    fn hatch_and_boundary_keep_close_concentric_circles() {
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [10000, 10000] })).unwrap();
+        s.execute("circle", &json!({ "center": [5000, 5000], "radius": 100 })).unwrap();
+        s.execute("circle", &json!({ "center": [5000, 5000], "radius": 101 })).unwrap();
+
+        let hatch_r = s.execute("hatch", &json!({ "points": [[100, 100]] })).unwrap();
+        let hatch_h = Handle::parse_hex(hatch_r["handle"].as_str().unwrap()).unwrap();
+        let EntityKind::Hatch(h) = &s.doc().unwrap().entity(hatch_h).unwrap().kind else { panic!("expected hatch") };
+        assert_eq!(h.loops.len(), 3, "outer rectangle and both close circles stay distinct");
+
+        let before = s.doc().unwrap().model.len();
+        s.cmdline("(command \"_.-boundary\" (list 100 100) \"\")").unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        assert_eq!(s.doc().unwrap().model.len(), before + 3, "BOUNDARY polyline keeps outer and both circles");
+
+        s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 100 100) \"\")").unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        let d = s.doc().unwrap();
+        let r = d.model.iter().filter_map(|e| if let EntityKind::Region(r) = &e.kind { Some(r) } else { None }).last().unwrap();
+        assert_eq!(r.loops.iter().map(|l| l.outer).collect::<Vec<_>>(), [true, true, false]);
+        let expected = 10000.0 * 10000.0 - std::f64::consts::PI * (101.0 * 101.0 - 100.0 * 100.0);
+        assert!((r.area() - expected).abs() < 1.0, "area {} expected {expected}", r.area());
     }
 }

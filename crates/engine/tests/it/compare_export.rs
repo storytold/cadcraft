@@ -21,6 +21,7 @@ fn insert(block: &str) -> Insert {
         rows: 1,
         col_spacing: 0.0,
         row_spacing: 0.0,
+        clip: None,
     }
 }
 
@@ -314,6 +315,7 @@ fn a_named_block_whose_dimension_draws_another_block_shows_the_other_definition(
         overrides: Default::default(),
         assoc: Vec::new(),
         marks: Default::default(),
+        insertion_point: Vec3::ZERO,
     };
     let blocks = |dim_end: f64, first: u64| {
         let mut part = Block::new("PART");
@@ -400,6 +402,7 @@ fn a_named_block_whose_dimension_block_has_another_generated_name_keeps_this_dra
             overrides: Default::default(),
             assoc: Vec::new(),
             marks: Default::default(),
+            insertion_point: Vec3::ZERO,
         };
         let mut part = Block::new("PART");
         part.entities.push(Entity::new(Handle(first), EntityKind::Dimension(dim)));
@@ -514,6 +517,7 @@ fn a_dimension_block_copy_keeps_its_geometry_when_the_snapshot_is_saved() {
         overrides: Default::default(),
         assoc: Vec::new(),
         marks: Default::default(),
+        insertion_point: Vec3::ZERO,
     };
     let mut s = Session::new();
     let mut drawn = Block::new("*D1");
@@ -713,6 +717,18 @@ fn copies_drop_associations_to_the_source_objects() {
     assert_eq!(assoc(s.doc().unwrap()), Some(0));
 }
 
+/// The exported drawing is a drawing of its own: the handles its copies take leave the compared
+/// drawing's next handle where it was (#4010).
+#[test]
+fn the_export_takes_no_handle_from_the_compared_drawing() {
+    let mut s = compared();
+    let here = s.active;
+    let next = s.doc().unwrap().next_handle();
+    s.execute("compareexport", &json!({})).unwrap();
+    assert_ne!(s.active, here);
+    assert_eq!(s.docs[here].drawing().next_handle(), next);
+}
+
 #[test]
 fn relative_xref_paths_become_paths_from_the_source_folder() {
     let folder = std::env::temp_dir().join("cadcraft-compareexport");
@@ -833,6 +849,7 @@ fn a_dimension_whose_block_is_past_the_nesting_limit_is_drawn_again() {
         overrides: Default::default(),
         assoc: Vec::new(),
         marks: Default::default(),
+        insertion_point: Vec3::ZERO,
     };
     for k in 1..=MAX_BLOCK_DEPTH {
         let mut b = Block::new(&format!("B{k}"));

@@ -18,9 +18,11 @@ pub(crate) enum LenMode {
     To(Vec2),
 }
 
-/// Current length (and included angle for arcs) of a curve.
+/// Current length (and included angle for arcs) of a curve. A line's is its 3D length, `None`
+/// when that is out of range.
 fn measure_len(k: &EntityKind) -> Option<(f64, Option<f64>)> {
     match k {
+        EntityKind::Line(l) => Some(((l.b - l.a).len(), None)).filter(|(len, _)| len.is_finite()),
         EntityKind::Arc(a) => {
             let g = Arc::new(a.center.xy(), a.radius, a.start, a.end);
             Some((g.len(), Some(g.sweep())))
@@ -32,34 +34,30 @@ fn measure_len(k: &EntityKind) -> Option<(f64, Option<f64>)> {
 }
 
 /// Lengthen a line, arc, open polyline, elliptical arc or open spline at the end nearest `pick`.
+/// A pick is in plan, so on a vertical line both ends are equally near and end B moves.
 pub(crate) fn lengthen_kind(k: &EntityKind, pick: Option<Vec2>, mode: LenMode) -> Result<EntityKind> {
     let too_short = || other("Lengthening would make the object zero length or negative.");
     match k {
         EntityKind::Line(l) => {
-            let (a, b) = (l.a.xy(), l.b.xy());
-            let at_b = pick.is_none_or(|p| p.dist(b) <= p.dist(a));
-            let (fixed, end) = if at_b { (a, b) } else { (b, a) };
-            let len = fixed.dist(end);
-            let dir = (end - fixed).normalized();
-            if dir == Vec2::ZERO {
-                return Err(other("Zero-length line."));
-            }
+            let at_b = pick.is_none_or(|p| p.dist(l.b.xy()) <= p.dist(l.a.xy()));
+            let (fixed, end) = if at_b { (l.a, l.b) } else { (l.b, l.a) };
+            let run = curves::LineRun::new(fixed, end).ok_or_else(|| other("The line has no length, or one out of range."))?;
             let nl = match mode {
-                LenMode::Delta(d) => len + d,
-                LenMode::Percent(p) => len * p / 100.0,
+                LenMode::Delta(d) => run.len + d,
+                LenMode::Percent(p) => run.len * p / 100.0,
                 LenMode::Total(t) => t,
-                LenMode::To(q) => (q - fixed).dot(dir),
+                LenMode::To(q) => run.len_to(q).ok_or_else(|| other(curves::VERTICAL_LINE))?,
                 LenMode::DeltaAngle(_) | LenMode::TotalAngle(_) => return Err(other("Angle options apply to arcs.")),
             };
             if !(nl > 1e-12 && nl.is_finite()) {
                 return Err(too_short());
             }
-            let ne = fixed + dir * nl;
+            let ne = run.end_at(nl).ok_or_else(|| other("The new end is out of range."))?;
             let mut out = l.clone();
             if at_b {
-                out.b = ne.to3(l.b.z);
+                out.b = ne;
             } else {
-                out.a = ne.to3(l.a.z);
+                out.a = ne;
             }
             Ok(EntityKind::Line(out))
         }
@@ -123,7 +121,7 @@ pub(crate) fn lengthen_kind(k: &EntityKind, pick: Option<Vec2>, mode: LenMode) -
             }
             Ok(EntityKind::LwPolyline(LwPolyline { vertices: vs, ..p.clone() }))
         }
-        EntityKind::Ellipse(e) => curve_edits::lengthen_ellipse(e, pick, mode),
+        EntityKind::Ellipse(e) => curve_edits::lengthen_ellipse(e, pick, mode).map(|n| crate::cmd::modify::inherit(k, n)),
         EntityKind::Spline(sp) => curve_edits::lengthen_spline(sp, pick, mode),
         _ => Err(other("Select a line, arc, open polyline, elliptical arc or open spline.")),
     }
@@ -146,20 +144,28 @@ fn len_mode(p: &Value) -> Option<LenMode> {
     }
 }
 
+const LOCKED: &str = "The object is on a locked layer.";
+
 pub(super) fn run_lengthen(s: &mut Session, p: &Value) -> Result<Value> {
     let h = targets(s, p)?.first().copied().ok_or_else(|| bad("lengthen", "`handle` is required"))?;
-    let e = curves::entity(s, h)?;
     let Some(mode) = len_mode(p) else {
-        let (l, a) = measure_len(&e.kind).ok_or_else(|| other("Cannot measure that object."))?;
+        let (l, a) = measure_len(&curves::entity(s, h)?.kind).ok_or_else(|| other("Cannot measure that object."))?;
         return Ok(json!({ "length": l, "angle": a.map(f64::to_degrees) }));
     };
-    if curves::is_locked(s, h) {
-        return Err(other("The object is on a locked layer."));
-    }
-    let k = lengthen_kind(&e.kind, point_param(p, "pick"), mode)?;
-    let l = measure_len(&k).map(|x| x.0).unwrap_or(0.0);
-    set_kind(s, h, k)?;
+    lengthen_entity(s, h, point_param(p, "pick"), mode)?;
+    let l = measure_len(&curves::entity(s, h)?.kind).map(|x| x.0).unwrap_or(0.0);
     Ok(json!({ "handle": h.hex(), "length": l }))
+}
+
+/// Lengthen the object `h` in the drawing, unless its layer is locked; what it was before.
+fn lengthen_entity(s: &mut Session, h: Handle, pick: Option<Vec2>, mode: LenMode) -> Result<EntityKind> {
+    if curves::is_locked(s, h) {
+        return Err(other(LOCKED));
+    }
+    let k = curves::entity(s, h)?.kind;
+    let nk = lengthen_kind(&k, pick, mode)?;
+    set_kind(s, h, nk)?;
+    Ok(k)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -194,14 +200,14 @@ impl Interactive for LengthenM {
     fn prompt(&self, _s: &Session) -> Prompt {
         match self.phase {
             LPhase::Main => {
-                Prompt::new("Select an object to measure or", Accept::POINT).kw(&["DElta", "Percent", "Total", "DYnamic"]).default("DYnamic")
+                Prompt::new("Select an object to measure", Accept::POINT).kw(&["DElta", "Percent", "Total", "DYnamic"]).default("DYnamic")
             }
-            LPhase::Delta => Prompt::new("Enter delta length or", Accept::NUMBER).kw(&["Angle"]).default("0.0000"),
+            LPhase::Delta => Prompt::new("Enter delta length", Accept::NUMBER).kw(&["Angle"]).default("0.0000"),
             LPhase::DeltaAngle => Prompt::new("Enter delta angle", Accept::NUMBER).default("0"),
             LPhase::Percent => Prompt::new("Enter percentage length", Accept::NUMBER).default("100.0000"),
-            LPhase::Total => Prompt::new("Specify total length or", Accept::NUMBER).kw(&["Angle"]).default("1.0000"),
+            LPhase::Total => Prompt::new("Specify total length", Accept::NUMBER).kw(&["Angle"]).default("1.0000"),
             LPhase::TotalAngle => Prompt::new("Specify total angle", Accept::NUMBER).default("57"),
-            LPhase::Change => Prompt::new("Select an object to change or", Accept::POINT).kw(&["Undo"]),
+            LPhase::Change => Prompt::new("Select an object to change", Accept::POINT).kw(&["Undo"]),
             LPhase::DynEnd(..) => Prompt::new("Specify new end point", Accept::POINT),
         }
     }
@@ -271,20 +277,19 @@ impl Interactive for LengthenM {
             (LPhase::Change, Input::Point(p)) => {
                 let h = curves::pick_at(s, *p).ok_or_else(|| other("*Invalid selection*"))?;
                 if self.dynamic {
+                    if curves::is_locked(s, h) {
+                        return Err(other(LOCKED));
+                    }
                     self.phase = LPhase::DynEnd(h, *p);
                     return Ok(Step::Continue);
                 }
                 let mode = self.mode.ok_or_else(|| other("No lengthen mode."))?;
-                let k = curves::entity(s, h)?.kind;
-                let nk = lengthen_kind(&k, Some(*p), mode)?;
-                set_kind(s, h, nk)?;
+                let k = lengthen_entity(s, h, Some(*p), mode)?;
                 self.history.push((h, k));
                 Ok(Step::Continue)
             }
             (LPhase::DynEnd(h, pick), Input::Point(p)) => {
-                let k = curves::entity(s, h)?.kind;
-                let nk = lengthen_kind(&k, Some(pick), LenMode::To(*p))?;
-                set_kind(s, h, nk)?;
+                let k = lengthen_entity(s, h, Some(pick), LenMode::To(*p))?;
                 self.history.push((h, k));
                 self.phase = LPhase::Change;
                 Ok(Step::Continue)

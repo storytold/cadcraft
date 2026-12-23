@@ -137,9 +137,9 @@ pub(super) fn lengthen_spline(sp: &Spline, pick: Option<Vec2>, mode: LenMode) ->
     } else if target >= len - 1e-12 {
         sp.clone()
     } else if at_end {
-        sp.sub_between(lo, sp.param_at_length(lo, target)).ok_or_else(fail)?
+        sp.sub_between(lo, sp.param_at_length(lo, target).ok_or_else(fail)?).ok_or_else(fail)?
     } else {
-        sp.sub_between(sp.param_at_length(hi, -target), hi).ok_or_else(fail)?
+        sp.sub_between(sp.param_at_length(hi, -target).ok_or_else(fail)?, hi).ok_or_else(fail)?
     };
     Ok(EntityKind::Spline(out))
 }
@@ -432,15 +432,16 @@ pub(super) fn fillet_curvy(s: &mut Session, h1: Handle, p1: Vec2, h2: Handle, p2
         if ccw { Arc::new(c, r, a1, a2) } else { Arc::new(c, r, a2, a1) }
     });
     if let Some(k) = n1 {
-        set_kind(s, h1, k)?;
+        set_kind(s, h1, crate::cmd::modify::inherit(&e1.kind, k))?;
     }
     if let Some(k) = n2 {
-        set_kind(s, h2, k)?;
+        set_kind(s, h2, crate::cmd::modify::inherit(&e2.kind, k))?;
     }
     match new_arc {
         Some(a) => {
+            let z = super::touch_z(s, (h1, best.p1), (h2, best.p2))?;
             let space = s.doc()?.space_of(h1).unwrap_or_else(|| s.space());
-            Ok(Some(super::push_entity(s, &space, e1.common.clone(), crate::cmd::helpers::arc(&a))?))
+            Ok(Some(super::push_entity(s, &space, e1.common.clone(), crate::cmd::helpers::arc_at(&a, z))?))
         }
         None => Ok(None),
     }

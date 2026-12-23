@@ -9,6 +9,11 @@ use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use cadcraft_engine::doc::Drawing;
 use serde_json::json;
 
+#[path = "support/temp_dir.rs"]
+mod temp_dir;
+
+use temp_dir::TempDir;
+
 static FILES: Mutex<Vec<(String, Drawing)>> = Mutex::new(Vec::new());
 
 fn write(d: &Drawing, name: &str) -> Result<Vec<u8>, String> {
@@ -27,17 +32,11 @@ fn hooks() {
     set_io(IoHooks { read, write, plot: None });
 }
 
-fn path(name: &str) -> String {
-    let dir = std::env::temp_dir().join(format!("cadcraft-templates-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join(name).to_string_lossy().into_owned()
-}
-
 /// A drawing with an office layer and a title block circle, saved as a template.
-fn office_template(s: &mut Session, name: &str) -> String {
+fn office_template(s: &mut Session, dir: &TempDir, name: &str) -> String {
     s.execute("layer.new", &json!({ "name": "A-WALL", "color": 3 })).unwrap();
     s.execute("circle", &json!({ "center": [5, 5], "radius": 2 })).unwrap();
-    let p = path(name);
+    let p = dir.path_str(name);
     s.execute("saveas", &json!({ "path": p })).unwrap();
     p
 }
@@ -46,7 +45,8 @@ fn office_template(s: &mut Session, name: &str) -> String {
 fn saveas_dwt_then_new_from_the_template() {
     hooks();
     let mut s = Session::new();
-    let dwt = office_template(&mut s, "office.dwt");
+    let dir = TempDir::new("templates");
+    let dwt = office_template(&mut s, &dir, "office.dwt");
     // A template is saved like a drawing: the format sees the .dwt name, the drawing is saved.
     assert!(FILES.lock().unwrap().iter().any(|(n, _)| n.ends_with("office.dwt")));
     let st = s.state().unwrap();
@@ -68,7 +68,8 @@ fn saveas_dwt_then_new_from_the_template() {
 fn qnewtemplate_is_the_default_for_new_and_qnew() {
     hooks();
     let mut s = Session::new();
-    let dwt = office_template(&mut s, "default.dwt");
+    let dir = TempDir::new("templates");
+    let dwt = office_template(&mut s, &dir, "default.dwt");
     let docs = s.docs.len();
 
     s.execute("setvar", &json!({ "name": "QNEWTEMPLATE", "value": dwt })).unwrap();
@@ -93,14 +94,78 @@ fn qnewtemplate_is_the_default_for_new_and_qnew() {
 }
 
 #[test]
+fn qnewtemplate_is_kept_in_the_saved_profile() {
+    hooks();
+    let mut a = Session::new();
+    let dir = TempDir::new("templates");
+    let dwt = office_template(&mut a, &dir, "profile.dwt");
+    a.execute("options", &json!({ "QNEWTEMPLATE": dwt })).unwrap();
+    let saved = cadcraft_engine::cmd::options::profile(&a);
+    assert_eq!(saved["QNEWTEMPLATE"], json!(dwt), "the profile the app saves between runs names the template");
+
+    // A later run restores it: NEW starts from the template with no template named.
+    let mut b = Session::new();
+    assert!(b.settings.qnewtemplate.is_empty(), "a fresh session has no template");
+    cadcraft_engine::cmd::options::restore(&mut b, &saved);
+    b.execute("new", &json!({})).unwrap();
+    assert!(b.doc().unwrap().layers.iter().any(|l| l.name == "A-WALL"));
+
+    // It belongs to the session, so another session is not given it.
+    let mut c = Session::new();
+    c.execute("new", &json!({})).unwrap();
+    assert!(c.doc().unwrap().layers.iter().all(|l| l.name != "A-WALL"));
+
+    // OPTIONS reset puts the default back, a blank drawing.
+    b.execute("options", &json!({ "reset": true })).unwrap();
+    assert_eq!(b.settings.qnewtemplate, "");
+    b.execute("new", &json!({})).unwrap();
+    assert!(b.doc().unwrap().layers.iter().all(|l| l.name != "A-WALL"));
+}
+
+/// What `cadcraft --defaults FILE` does at start: the file gives the first drawing its template and
+/// puts the dimensions on its layer, over a profile that names something else.
+#[test]
+fn a_defaults_file_gives_the_first_drawing_its_template_and_the_dimension_layer() {
+    hooks();
+    let mut maker = Session::new();
+    let dir = TempDir::new("templates");
+    let office = office_template(&mut maker, &dir, "office.dwt");
+    let other = {
+        let mut s = Session::new();
+        s.execute("layer.new", &json!({ "name": "B-OTHER" })).unwrap();
+        let p = dir.path_str("other.dwt");
+        s.execute("saveas", &json!({ "path": p })).unwrap();
+        p
+    };
+
+    // The saved profile names another template and layer, as one made by hand would.
+    let mut app = Session::empty();
+    cadcraft_engine::cmd::options::restore(&mut app, &json!({ "QNEWTEMPLATE": other, "DIMLAYER": "MINE" }));
+    assert_eq!(app.settings.dimlayer, "MINE");
+
+    let defaults = dir.file("office.defaults", format!("QNEWTEMPLATE={office}\nDIMLAYER=QUOTE\n"));
+    cadcraft_engine::launch_defaults::load(&mut app, std::path::Path::new(&defaults)).unwrap();
+
+    // The start-up drawing is made by NEW, as the app does when no document is open.
+    app.execute("new", &json!({})).unwrap();
+    let layers: Vec<_> = app.doc().unwrap().layers.iter().map(|l| l.name.clone()).collect();
+    assert!(layers.contains(&"A-WALL".to_string()), "the file's template was used: {layers:?}");
+    assert!(!layers.contains(&"B-OTHER".to_string()), "not the profile's: {layers:?}");
+
+    let dim = app.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [100, 0], "at": [50, 20] })).unwrap();
+    let handle = cadcraft_engine::doc::Handle::parse_hex(dim["handle"].as_str().unwrap()).unwrap();
+    assert_eq!(app.doc().unwrap().entity(handle).unwrap().common.layer, "QUOTE", "the dimension went on the file's layer");
+}
+
+#[test]
 fn a_template_that_cannot_be_read_makes_no_drawing() {
     hooks();
     let mut s = Session::new();
     let docs = s.docs.len();
     let err = s.execute("new", &json!({ "template": "/no/such/folder/office.dwt" })).unwrap_err().to_string();
     assert!(err.contains("office.dwt"), "{err}");
-    let junk = path("junk.dwt");
-    std::fs::write(&junk, b"not a drawing at all").unwrap();
+    let dir = TempDir::new("templates");
+    let junk = dir.file("junk.dwt", b"not a drawing at all");
     assert!(s.execute("new", &json!({ "template": junk })).is_err());
     assert!(s.execute("new", &json!({ "template": 42 })).is_err());
     assert_eq!(s.docs.len(), docs);
@@ -121,6 +186,7 @@ fn layout_names(d: &Drawing) -> Vec<String> {
 fn layout_saveas_writes_the_layout_and_the_named_objects_it_uses() {
     hooks();
     let mut s = Session::new();
+    let dir = TempDir::new("templates");
     for name in ["TITLE", "PARTS-LAYER", "UNUSED", "WALLS", "NOTES"] {
         s.execute("layer.new", &json!({ "name": name })).unwrap();
     }
@@ -138,7 +204,7 @@ fn layout_saveas_writes_the_layout_and_the_named_objects_it_uses() {
     s.execute("layer.current", &json!({ "name": "0" })).unwrap();
     let sheet_objects = s.doc().unwrap().layout("Sheet").unwrap().entities.iter().count();
 
-    let p = path("sheet.dwt");
+    let p = dir.path_str("sheet.dwt");
     let r = s.execute("layout.saveas", &json!({ "path": p })).unwrap();
     assert_eq!(r["name"], json!("Sheet"), "the current layout by default");
     assert_eq!(r["path"], json!(p));
@@ -175,13 +241,14 @@ fn layout_saveas_writes_the_layout_and_the_named_objects_it_uses() {
 fn typed_layout_saveas_asks_for_the_layout_and_the_template_file() {
     hooks();
     let mut s = Session::new();
+    let dir = TempDir::new("templates");
     s.cmdline("LAYOUT").unwrap();
     s.cmdline("sa").unwrap();
     assert_eq!(s.current_prompt().unwrap().display(), "Enter layout to save to template <Layout1>:");
     s.cmdline("Layout2").unwrap();
     assert_eq!(s.current_prompt().unwrap().display(), "Enter template file name <Layout2.dwt>:");
     // No extension: the template is a .dwt.
-    let p = path("typed");
+    let p = dir.path_str("typed");
     s.cmdline(&p).unwrap();
     assert!(s.current_prompt().is_none());
     let saved = format!("{p}.dwt");
@@ -189,11 +256,11 @@ fn typed_layout_saveas_asks_for_the_layout_and_the_template_file() {
     assert_eq!(layout_names(&written("typed.dwt")), ["Layout2"]);
 
     // The JSON form of LAYOUT, other file types, a missing path and an unknown layout.
-    let dxf = path("sheet1.dxf");
+    let dxf = dir.path_str("sheet1.dxf");
     let r = s.execute("layout", &json!({ "option": "saveas", "name": "layout1", "path": dxf })).unwrap();
     assert_eq!(r["name"], json!("Layout1"));
     assert_eq!(layout_names(&written("sheet1.dxf")), ["Layout1"]);
-    assert!(s.execute("layout.saveas", &json!({ "path": path("sheet.png") })).is_err());
+    assert!(s.execute("layout.saveas", &json!({ "path": dir.path_str("sheet.png") })).is_err());
     assert!(s.execute("layout.saveas", &json!({})).is_err());
-    assert!(s.execute("layout.saveas", &json!({ "name": "Nope", "path": path("nope.dwt") })).is_err());
+    assert!(s.execute("layout.saveas", &json!({ "name": "Nope", "path": dir.path_str("nope.dwt") })).is_err());
 }

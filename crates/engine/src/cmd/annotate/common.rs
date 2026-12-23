@@ -22,6 +22,7 @@ pub(super) fn dim(s: &Session, kind: DimKind, defpt: Vec2, p13: Vec2, p14: Vec2,
         overrides: s.doc().map(|d| d.dim_overrides()).unwrap_or_default(),
         assoc: Vec::new(),
         marks: Default::default(),
+        insertion_point: Vec3::ZERO,
     })
 }
 
@@ -34,27 +35,54 @@ fn auto_rotation(p1: Vec2, p2: Vec2, at: Vec2) -> f64 {
     if outside_x && !outside_y { std::f64::consts::FRAC_PI_2 } else { 0.0 }
 }
 
-pub(super) fn linear_kind(p1: Vec2, p2: Vec2, at: Vec2, rotation: Option<f64>, aligned: bool) -> DimKind {
-    if aligned { DimKind::Aligned } else { DimKind::Linear { rotation: rotation.unwrap_or_else(|| auto_rotation(p1, p2, at)) } }
+/// A linear or aligned dimension's kind; without a rotation, horizontal or vertical along axes turned
+/// `ucs` radians (the current UCS's at the command line; the world's for JSON).
+pub(super) fn linear_kind(p1: Vec2, p2: Vec2, at: Vec2, rotation: Option<f64>, aligned: bool, ucs: f64) -> DimKind {
+    if aligned {
+        return DimKind::Aligned;
+    }
+    let ucs = if ucs.is_finite() { ucs } else { 0.0 };
+    let auto = || auto_rotation(p1.rotate(-ucs), p2.rotate(-ucs), at.rotate(-ucs)) + ucs;
+    DimKind::Linear { rotation: rotation.unwrap_or_else(auto) }
 }
 
-/// Add a dimension. With DIMASSOC on, definition points that sit on object endpoints,
+/// Add a dimension. With DIMASSOC 2, definition points that sit on object endpoints,
 /// vertices or centres are attached to them (associative dimensions).
 pub(super) fn add_dim(s: &mut Session, k: EntityKind) -> Result<Handle> {
+    add_dim_with_auto_assoc(s, k, true)
+}
+
+fn add_dim_with_auto_assoc(s: &mut Session, k: EntityKind, auto_assoc: bool) -> Result<Handle> {
     let mut k = k;
-    if let EntityKind::Dimension(dm) = &mut k
+    if auto_assoc
+        && let EntityKind::Dimension(dm) = &mut k
         && dm.assoc.is_empty()
         && assoc_enabled(s)
     {
         dm.assoc = crate::assoc::reassociate(s.doc()?, &s.space(), dm);
     }
-    let h = s.add_entity(k)?;
+    // The measurement is what the DXF/DWG writer computes from the geometry (group 42); filling it
+    // in now means queries show it before the drawing is saved and reopened (#2421).
+    if let EntityKind::Dimension(dm) = &mut k
+        && let Ok(d) = s.doc()
+    {
+        let style = d.dim_style(&dm.style).cloned().unwrap_or_default();
+        let g = cadcraft_render::dimension_geometry(dm, &style, d.header.f64("DIMSCALE", 1.0));
+        dm.measurement = g.measurement;
+        // The text position the writer puts in group 11 when the user has not placed the text.
+        if !dm.user_text_pos {
+            dm.text_mid = g.text_pos.to3(0.0);
+        }
+    }
+    let h = s.add_dimension(k)?;
     s.last_dim = Some(h);
     Ok(h)
 }
 
+/// Only DIMASSOC mode 2 attaches newly created dimensions to their source geometry.
 pub(super) fn assoc_enabled(s: &Session) -> bool {
-    s.doc().map(|d| d.header.i64("DIMASSOC", 2) != 0).unwrap_or(false)
+    // Mode 1 keeps a dimension as one object without linking it to source geometry.
+    s.doc().map(|d| d.header.i64("DIMASSOC", 2) == 2).unwrap_or(false)
 }
 
 pub(super) fn with_assoc(k: EntityKind, assoc: Vec<DimAssoc>) -> EntityKind {
@@ -76,6 +104,45 @@ pub(super) fn circle_of(s: &Session, h: Handle) -> Option<(Vec2, f64)> {
     }
 }
 
+/// A circle with no size (for example, a zero radius read from a file) makes a degenerate dimension.
+fn usable_radial_geometry((c, r): &(Vec2, f64)) -> bool {
+    c.is_finite() && r.is_finite() && *r > 0.0
+}
+
+/// Radial geometry plus whether the source was a polyline arc, rather than a circle or arc entity.
+#[derive(Clone, Copy)]
+pub(super) struct RadialTarget {
+    pub(super) geometry: (Vec2, f64),
+    from_polyline: bool,
+}
+
+impl RadialTarget {
+    pub(super) fn add_dim(self, s: &mut Session, k: EntityKind) -> Result<Handle> {
+        // The radial association cannot represent a polyline segment yet. Do not let its geometry
+        // match an unrelated circle or arc with the same centre and radius (#3744).
+        add_dim_with_auto_assoc(s, k, !self.from_polyline)
+    }
+}
+
+/// Centre and radius of `h` for programmatic radial dimensions: a circle or arc, the polyline arc
+/// segment at `pick`, or a polyline's sole arc segment when `pick` is omitted.
+pub(super) fn radial_of(s: &Session, h: Handle, pick: Option<Vec2>) -> Option<RadialTarget> {
+    if let Some(geometry) = circle_of(s, h) {
+        return Some(RadialTarget { geometry, from_polyline: false });
+    }
+    let EntityKind::LwPolyline(pl) = &s.doc().ok()?.entity(h)?.kind else { return None };
+    if let Some(p) = pick {
+        let Segment::Arc { arc, .. } = segment_at(s, h, p)? else { return None };
+        return Some((arc.center, arc.radius)).filter(usable_radial_geometry).map(|geometry| RadialTarget { geometry, from_polyline: true });
+    }
+    let mut arcs = cadcraft_geom::Polyline { vertices: pl.vertices.clone(), closed: pl.closed }.segments().into_iter().filter_map(|seg| match seg {
+        Segment::Arc { arc, .. } => Some((arc.center, arc.radius)),
+        Segment::Line(_) => None,
+    });
+    let first = arcs.next()?;
+    arcs.next().is_none().then_some(first).filter(usable_radial_geometry).map(|geometry| RadialTarget { geometry, from_polyline: true })
+}
+
 /// The dimension line location of a radius/diameter dimension puts the text there, inside or
 /// outside the circle, as a user-positioned text (DXF flag 70 bit 128), like AutoCAD.
 pub(super) fn text_at(mut k: EntityKind, at: Vec2) -> EntityKind {
@@ -94,7 +161,60 @@ pub(super) fn hex_param(p: &Value, key: &str) -> Option<Handle> {
 
 pub(super) fn pick_at(s: &Session, p: Vec2) -> Option<Handle> {
     let ap = s.pixel_size() * s.settings.pickbox.max(1.0) * 1.5;
-    crate::select::pick(s.doc().ok()?, &s.space(), p, ap)
+    s.pick_object(&s.space(), p, ap).ok().flatten()
+}
+
+/// Most objects of a block reference looked at for one pick (nested references included).
+const MAX_NESTED_PICK: usize = 100_000;
+
+/// The radial geometry picked at `p`, in drawing coordinates: a circle, arc, or polyline arc
+/// segment in the drawing, or a circle or arc inside the picked block reference (including nested
+/// references, #1967). A pick on a block's line is not a circle; a circle scaled unevenly by a
+/// reference is drawn as an ellipse and is not taken either.
+pub(super) fn circle_at(s: &Session, p: Vec2) -> Option<RadialTarget> {
+    let h = pick_at(s, p)?;
+    if let Some(target) = radial_of(s, h, Some(p)) {
+        return usable_radial_geometry(&target.geometry).then_some(target);
+    }
+    let d = s.doc().ok()?;
+    let EntityKind::Insert(ins) = &d.entity(h)?.kind else { return None };
+    let ap = crate::cmd::curves::pick_aperture(s);
+    let mut nearest: Option<(f64, Option<(Vec2, f64)>)> = None;
+    let mut budget = MAX_NESTED_PICK;
+    // Inside a layout viewport, what its frozen layers hold isn't drawn there.
+    let frozen = s.state().ok().and_then(|st| st.active_viewport().map(|(_, vp)| vp.frozen_layers)).unwrap_or_default();
+    let inside = crate::snap::Inside::drawn(&frozen);
+    crate::snap::block_leaves(d, ins, &cadcraft_geom::Mat3::IDENTITY, None, 0, &mut budget, inside, &mut |entity, m, _| {
+        let k = &entity.kind;
+        // Measured on what is drawn, as any pick measures (text inside its box, a SOLID inside
+        // its fill, a ray only ahead of its start), on the object placed by the reference. A curve
+        // the reference scales unevenly is drawn as an ellipse, which placing the object doesn't
+        // make, so it is measured on its exactly placed primitives instead.
+        let dist = match (k, m.similarity_scale()) {
+            (EntityKind::Circle(_) | EntityKind::Arc(_) | EntityKind::Ellipse(_), None) => {
+                k.prims().iter().map(|pr| crate::cmd::curves::prim_distance(&crate::snap::xform_prim(pr, m), p)).fold(f64::INFINITY, f64::min)
+            }
+            _ => {
+                let mut placed = k.clone();
+                placed.transform(m);
+                crate::select::entity_distance(d, &cadcraft_doc::Entity::new(Handle(0), placed), p, ap / 4.0)
+            }
+        };
+        if !dist.is_finite() || dist > ap {
+            return;
+        }
+        let circle = m.similarity_scale().and_then(|scale| match k {
+            EntityKind::Circle(c) => Some((m.apply(c.center.xy()), c.radius * scale)),
+            EntityKind::Arc(a) => Some((m.apply(a.center.xy()), a.radius * scale)),
+            _ => None,
+        });
+        // The nearest wins; at the same distance, a circle or arc over anything else.
+        let better = nearest.is_none_or(|(best, held)| dist < best || (dist <= best && held.is_none() && circle.is_some()));
+        if better {
+            nearest = Some((dist, circle));
+        }
+    });
+    nearest.and_then(|(_, c)| c).filter(usable_radial_geometry).map(|geometry| RadialTarget { geometry, from_polyline: false })
 }
 
 /// The straight or curved piece of `h` picked at `p`: a line, an arc, or the polyline segment nearest `p`.

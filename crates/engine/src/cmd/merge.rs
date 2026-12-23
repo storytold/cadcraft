@@ -1,0 +1,704 @@
+//! Bringing another drawing's symbol tables and blocks into this one (INSERT of a file, IMPORT,
+//! paste, COMPARE export).
+//!
+//! Both drawings are hostile input, so the work is linear in their sizes: names are looked up in a
+//! set built once per table, and a generated block name continues from the last one allocated for
+//! its prefix instead of probing every taken number again (CWE-407).
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
+
+use cadcraft_doc::foreign::{Foreign, ForeignKey, is_handle_group};
+use cadcraft_doc::{Drawing, Handle};
+
+/// Add the entries of `theirs` whose names `ours` lacks (compared without letter case; a name that
+/// exists keeps `ours`' definition). Returns how many were added.
+pub(crate) fn merge_named<T: Clone>(ours: &mut Vec<T>, theirs: &[T], name: fn(&T) -> &str) -> usize {
+    let mut have: HashSet<String> = ours.iter().map(|o| name(o).to_ascii_uppercase()).collect();
+    let mut added = 0;
+    for t in theirs {
+        if have.insert(name(t).to_ascii_uppercase()) {
+            ours.push(t.clone());
+            added += 1;
+        }
+    }
+    added
+}
+
+/// Which blocks of `src` to copy into `d`, and under which name: a new name keeps its own, a
+/// generated (anonymous `*…`) block whose name is taken gets a fresh generated name, and a named
+/// block `d` already has (or `defining`, the block being defined from `src`) keeps `d`'s
+/// definition (not copied).
+pub(crate) fn block_renames(d: &Drawing, src: &Drawing, defining: Option<&str>) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let mut taken: BTreeSet<String> = d.blocks.keys().map(|k| k.to_ascii_uppercase()).collect();
+    taken.extend(defining.map(str::to_ascii_uppercase));
+    // Preserved layout block names are taken too: an incoming block under one of
+    // them would be written twice (the layout's record and the block definition)
+    // and both definitions would route into the layout on reopen.
+    let layout_names: std::collections::HashSet<String> = {
+        // In the writer's layout order, so the reserved set is the one the
+        // writer emits (active layout first, then tab order).
+        let layouts = d.paper_space_layouts();
+        cadcraft_doc::Layout::block_record_names(&layouts).iter().map(|n| n.to_ascii_uppercase()).collect()
+    };
+    taken.extend(layout_names.iter().cloned());
+    // Generated destinations also stay clear of every source name, processed or
+    // not: renaming `B` onto a later source block's own `B1` would then shadow
+    // that block (its INSERTs would draw `B`'s geometry instead of its own).
+    let src_names: std::collections::HashSet<String> = src.blocks.keys().map(|k| k.to_ascii_uppercase()).collect();
+    // The next number to try per generated prefix: numbers below it are taken.
+    let mut next: HashMap<String, usize> = HashMap::new();
+    for (name, b) in &src.blocks {
+        let upper = name.to_ascii_uppercase();
+        if upper.starts_with("*MODEL_SPACE") || upper.starts_with("*PAPER_SPACE") {
+            continue;
+        }
+        let to = if !taken.contains(&upper) {
+            name.clone()
+        } else if b.anonymous || name.starts_with('*') || upper.starts_with("$TD_AUDIT_GENERATED_(") || layout_names.contains(&upper) {
+            let prefix: String = name.chars().take_while(|c| !c.is_ascii_digit()).collect();
+            let cursor = next.entry(prefix.to_ascii_uppercase()).or_insert(1);
+            // The suffix fits the 255-byte block-name limit: the prefix is
+            // truncated on a char boundary to make room for it.
+            let candidate = |i: usize| {
+                let suffix = i.to_string();
+                let room = 255usize.saturating_sub(suffix.len());
+                let mut base = prefix.clone();
+                if base.len() > room {
+                    let mut cut = room;
+                    while cut > 0 && !base.is_char_boundary(cut) {
+                        cut -= 1;
+                    }
+                    base.truncate(cut);
+                }
+                format!("{base}{suffix}")
+            };
+            match (*cursor..=1_000_000)
+                .map(|i| (i, candidate(i)))
+                .find(|(_, n)| !taken.contains(&n.to_ascii_uppercase()) && !src_names.contains(&n.to_ascii_uppercase()))
+            {
+                Some((i, n)) => {
+                    *cursor = i + 1;
+                    n
+                }
+                None => continue,
+            }
+        } else {
+            continue;
+        };
+        taken.insert(to.to_ascii_uppercase());
+        out.insert(name.clone(), to);
+    }
+    out
+}
+
+/// The names the copied source blocks take, found as `Drawing::block` finds a block: a reference
+/// may spell a name differently from its definition. Shared by every import path (insert-file,
+/// exchange, paste) so their references remap identically.
+#[derive(Default)]
+pub(crate) struct Renames {
+    pub(crate) exact: BTreeMap<String, String>,
+    upper: BTreeMap<String, String>,
+}
+
+impl Renames {
+    pub(crate) fn new(exact: BTreeMap<String, String>) -> Self {
+        let mut upper = BTreeMap::new();
+        for (from, to) in &exact {
+            upper.entry(from.to_ascii_uppercase()).or_insert_with(|| to.clone());
+        }
+        Renames { exact, upper }
+    }
+
+    pub(crate) fn get(&self, name: &str) -> Option<&String> {
+        self.exact.get(name).or_else(|| self.upper.get(&name.to_ascii_uppercase()))
+    }
+}
+
+/// Point the dimension styles the source brought at their renamed arrowhead blocks. The styles
+/// this drawing already had (`own`, lower-case names) name this drawing's blocks.
+pub(crate) fn rename_style_arrows(d: &mut Drawing, own: &BTreeSet<String>, renames: &Renames) {
+    for st in d.dim_styles.iter_mut().filter(|t| !own.contains(&t.name.to_ascii_lowercase())) {
+        for arrow in [&mut st.arrow_block, &mut st.arrow_block1, &mut st.arrow_block2, &mut st.leader_arrow_block] {
+            if let Some(n) = renames.get(arrow.trim()) {
+                arrow.clone_from(n);
+            }
+        }
+    }
+}
+
+/// A block copied from another drawing, for [`adopt_record_xdicts`]: its name there, its name
+/// here, and its objects there with the handles of their copies here.
+pub(crate) struct CopiedBlock {
+    pub from: String,
+    pub to: String,
+    pub objects: BTreeMap<Handle, Handle>,
+}
+
+/// The block-name kinds of kept data's record roles: their names follow a block's rename.
+const BLOCK_ROLES: [&str; 3] = ["BLOCK_RECORD", "BLOCK", "ENDBLK"];
+
+/// Give each block copied from `src` its block record's extension dictionary, where a dynamic
+/// block keeps its parameters (#1614): the dictionary and the kept objects under it are copied
+/// under new handles ([`Foreign::adopt_linked_tree`]), the root owned by the copy's record.
+///
+/// Every handle in them ([`cadcraft_doc::foreign::is_handle_group`]) is pointed at this drawing's
+/// counterpart or cleared: an object of any block in `copied`, or of the dictionary of any of
+/// them, or one of `others` (objects of the source's model space that were copied too, with their
+/// copies' handles), at that object's copy; a record (a copied block's, a layer, a style) at the record of the
+/// same role and name here, by [`role_handle`]'s allow-list: a copied block (under its new name),
+/// or a named block, layer, linetype, text style or dimension style this drawing has. Anything
+/// else is cleared, so nothing keeps a handle of `src`, which would name whatever has that number
+/// here. An object two dictionaries own is copied once, and both name that copy.
+/// Returns how many references were cleared. A block whose record has no dictionary gets none, and
+/// loses one kept here under its name for a block that is gone ([`forget_record_xdict`]).
+pub(crate) fn adopt_record_xdicts(d: &mut Drawing, src: &Drawing, copied: &[CopiedBlock], others: &BTreeMap<Handle, Handle>) -> usize {
+    for b in copied {
+        forget_record_xdict(d, &b.to);
+    }
+    let xdict = |b: &CopiedBlock| src.foreign.records.get(&(BLOCK_ROLES[0].to_string(), b.from.to_ascii_uppercase())).and_then(|x| x.xdict);
+    if !copied.iter().any(|b| xdict(b).is_some()) {
+        return 0;
+    }
+    // Built once per drawing: the lookups stay linear in the number of kept objects and records
+    // however many blocks are copied (CWE-407).
+    let index = src.foreign.object_index();
+    let renamed: HashMap<String, String> = copied.iter().map(|b| (b.from.to_ascii_uppercase(), b.to.to_ascii_uppercase())).collect();
+    let mut ours: HashMap<ForeignKey, Handle> = d.foreign.targets.iter().map(|(h, k)| (k.clone(), *h)).collect();
+    let names = OwnNames::of(d);
+    // Every copied object's new handle, the trees' included, before any tree is copied: a link
+    // from one block's dictionary to another copied block's object follows it whichever block
+    // comes first. An object two trees share keeps the handle of its first copy here.
+    let mut links: BTreeMap<Handle, Handle> = others.iter().map(|(k, v)| (*k, *v)).collect();
+    links.extend(copied.iter().flat_map(|b| b.objects.iter().map(|(k, v)| (*k, *v))));
+    // Each record's root first, so that a tree that reaches another block's root (an unusual file)
+    // names the copy that block's record gets instead of making one of its own.
+    let mut roots = Vec::new();
+    for b in copied {
+        let Some(root) = xdict(b).filter(|r| index.contains_key(r)) else { continue };
+        let own = (BLOCK_ROLES[0].to_string(), b.to.to_ascii_uppercase());
+        let Some(owner) = role_handle(d, &names, &mut ours, own.clone(), true) else { continue };
+        // Two records that name one dictionary share its copy.
+        let shared = links.contains_key(&root);
+        let copy = *links.entry(root).or_insert_with(|| d.new_handle());
+        Arc::make_mut(&mut d.foreign).records.entry(own).or_default().xdict = Some(copy);
+        if !shared {
+            roots.push((root, copy, owner));
+        }
+    }
+    let mut trees = Vec::new();
+    for (root, copy, owner) in roots {
+        // The root, then what no earlier tree took: an object two dictionaries own (the format
+        // allows one owner) is copied once, and the later dictionary's entry follows `links` to it.
+        let mut tree = Foreign::tree_in(&index, root);
+        tree.retain(|h| *h == root || !links.contains_key(h));
+        let fresh: Vec<Handle> = std::iter::once(copy).chain((1..tree.len() + 2).map(|_| d.new_handle())).collect();
+        for (h, f) in tree.iter().zip(&fresh) {
+            links.entry(*h).or_insert(*f);
+        }
+        trees.push((owner, tree, fresh));
+    }
+    // Each linked record once, however many links name it.
+    let roles: BTreeMap<Handle, ForeignKey> = trees
+        .iter()
+        .flat_map(|(_, tree, _)| tree.iter())
+        .filter_map(|h| index.get(h))
+        .flat_map(|o| o.tags.iter())
+        .filter(|t| is_handle_group(t.code))
+        .filter_map(|t| Handle::parse_hex(t.value.trim()))
+        .filter(|h| !links.contains_key(h))
+        .filter_map(|h| Some((h, src.foreign.targets.get(&h)?.clone())))
+        .collect();
+    for (h, (kind, name)) in roles {
+        let (name, copy) = match renamed.get(&name) {
+            Some(to) if BLOCK_ROLES.contains(&kind.as_str()) => (to.clone(), true),
+            _ => (name, false),
+        };
+        if let Some(here) = role_handle(d, &names, &mut ours, (kind, name), copy) {
+            links.insert(h, here);
+        }
+    }
+    let mut cleared = 0;
+    for (owner, tree, fresh) in trees {
+        cleared += Arc::make_mut(&mut d.foreign).adopt_linked_tree(&src.foreign, &index, &tree, &fresh, owner, &links);
+    }
+    cleared
+}
+
+/// Take the extension dictionary from the kept record of block `name`, whose definition is new.
+/// PURGE removes a block and leaves its kept record, so without this a later block of that name
+/// would take over the old block's dictionary.
+pub(crate) fn forget_record_xdict(d: &mut Drawing, name: &str) {
+    let key = (BLOCK_ROLES[0].to_string(), name.to_ascii_uppercase());
+    if d.foreign.records.get(&key).is_some_and(|x| x.xdict.is_some())
+        && let Some(x) = Arc::make_mut(&mut d.foreign).records.get_mut(&key)
+    {
+        x.xdict = None;
+    }
+}
+
+/// The names (upper case) [`role_handle`] looks links up in, gathered once so that each link costs
+/// a lookup and not a walk of the table (CWE-407).
+struct OwnNames {
+    blocks: HashSet<String>,
+    layers: HashSet<String>,
+    linetypes: HashSet<String>,
+    text_styles: HashSet<String>,
+    dim_styles: HashSet<String>,
+}
+
+impl OwnNames {
+    fn of(d: &Drawing) -> Self {
+        let upper = |it: &mut dyn Iterator<Item = &String>| it.map(|n| n.to_ascii_uppercase()).collect::<HashSet<String>>();
+        OwnNames {
+            blocks: upper(&mut d.blocks.keys()),
+            layers: upper(&mut d.layers.iter().map(|l| &l.name)),
+            linetypes: upper(&mut d.linetypes.iter().map(|l| &l.name)),
+            text_styles: upper(&mut d.text_styles.iter().map(|t| &t.name)),
+            dim_styles: upper(&mut d.dim_styles.iter().map(|t| &t.name)),
+        }
+    }
+}
+
+/// Point a copied block's array parameters at the renamed blocks: the source
+/// (needed for ARRAYEDIT reset even when every item is a replacement, where no
+/// surviving item names it) and any replaced items' blocks.
+pub(crate) fn remap_array_refs(b: &mut cadcraft_doc::Block, renames: &Renames) {
+    if let Some(array) = &mut b.array {
+        if let Some(n) = renames.get(&array.source) {
+            array.source = n.clone();
+        }
+        for item in &mut array.replaced {
+            if let Some(n) = renames.get(&item.block) {
+                item.block = n.clone();
+            }
+        }
+    }
+}
+
+/// Point the arrowhead blocks a dimension's or a leader's `overrides` name at their renamed
+/// blocks. Only a block that was renamed changes the value: a number naming a block that kept
+/// its name stays as it was given.
+pub(crate) fn rename_override_arrows(overrides: &mut serde_json::Map<String, serde_json::Value>, renames: &Renames) {
+    for (key, value) in overrides.iter_mut() {
+        if crate::cmd::blocks::purge::is_arrow_override(key)
+            && let Some(b) = crate::cmd::blocks::purge::override_name(value)
+            && let Some(n) = renames.get(&b).filter(|n| **n != b)
+        {
+            *value = serde_json::json!(n);
+        }
+    }
+}
+
+/// The handle this drawing's kept data names the record `role` by (the one it has, else a new
+/// one), for the kinds whose name means the same record in both drawings, else `None`, so a link
+/// to it is cleared and counted. `copy`: the role is a block this copy made (it may have a
+/// generated name). The allow-list:
+/// - a block this copy made, or a named block this drawing has (a block name is the block, as for
+///   INSERT); not a generated `*…` block or a space, whose name is no identity across drawings;
+/// - a layer, linetype, text style or dimension style this drawing has (merged by name, the
+///   drawing's own winning).
+///
+/// Everything else is not: a key that holds a handle of the source (an attribute), a group, a
+/// layout, the named-object dictionary's entries, and any kind not listed here.
+fn role_handle(d: &mut Drawing, names: &OwnNames, ours: &mut HashMap<ForeignKey, Handle>, role: ForeignKey, copy: bool) -> Option<Handle> {
+    let upper = role.1.to_ascii_uppercase();
+    let allowed = match role.0.as_str() {
+        k if BLOCK_ROLES.contains(&k) => (copy || !upper.starts_with('*')) && names.blocks.contains(&upper),
+        "LAYER" => names.layers.contains(&upper),
+        "LTYPE" => names.linetypes.contains(&upper),
+        "STYLE" => names.text_styles.contains(&upper),
+        "DIMSTYLE" => names.dim_styles.contains(&upper),
+        _ => false,
+    };
+    if !allowed {
+        return None;
+    }
+    if let Some(h) = ours.get(&role) {
+        return Some(*h);
+    }
+    let h = d.new_handle();
+    Arc::make_mut(&mut d.foreign).targets.insert(h, role.clone());
+    ours.insert(role, h);
+    Some(h)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use cadcraft_doc::{Block, Layer};
+
+    use super::*;
+
+    #[test]
+    fn merge_keeps_ours_and_adds_the_rest_without_regard_to_case() {
+        let mut ours = vec![Layer::new("Walls")];
+        let theirs = vec![Layer::new("WALLS"), Layer::new("Doors"), Layer::new("doors")];
+        assert_eq!(merge_named(&mut ours, &theirs, |l| &l.name), 1);
+        assert_eq!(ours.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Walls", "Doors"]);
+    }
+
+    /// Many colliding anonymous blocks get consecutive names in one pass, not a rescan each.
+    #[test]
+    fn anonymous_collisions_take_consecutive_numbers() {
+        let mut d = Drawing::new_imperial();
+        let mut src = Drawing::new_imperial();
+        for i in 1..=5000 {
+            let mut b = Block::new(&format!("*U{i}"));
+            b.anonymous = true;
+            d.blocks.insert(b.name.clone(), Arc::new(b.clone()));
+            src.blocks.insert(b.name.clone(), Arc::new(b));
+        }
+        let started = std::time::Instant::now();
+        let renames = block_renames(&d, &src, None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(renames.len(), 5000);
+        assert_eq!(renames.get("*U1").map(String::as_str), Some("*U5001"));
+        let distinct: HashSet<&String> = renames.values().collect();
+        assert_eq!(distinct.len(), 5000);
+        // Every new name is the next free number: nothing below 5001 is free, nothing above 10000 is needed.
+        assert!(renames.values().all(|n| n.strip_prefix("*U").and_then(|i| i.parse::<u32>().ok()).is_some_and(|i| (5001..=10000).contains(&i))));
+    }
+
+    /// An ordinary incoming block whose name a destination layout holds is
+    /// renamed like an anonymous one, not kept under the layout's name.
+    #[test]
+    fn blocks_colliding_with_layout_names_are_renamed() {
+        let mut d = Drawing::new_imperial();
+        let mut second = cadcraft_doc::Layout::new("Second", 2);
+        second.block_name = Some("*D1".into());
+        d.layouts.push(second);
+        let mut src = Drawing::new_imperial();
+        src.blocks.insert("*D1".into(), Arc::new(Block::new("*D1")));
+        let renames = block_renames(&d, &src, None);
+        assert_eq!(renames.get("*D1").map(String::as_str), Some("*D2"));
+    }
+
+    /// A renamed ordinary block's destination must not swallow a later source
+    /// block's own name: with `B` layout-held and source blocks `B` and `B1`,
+    /// `B` renames clear of `B1` and the original `B1` keeps its name.
+    #[test]
+    fn generated_destinations_avoid_unprocessed_source_names() {
+        let mut d = Drawing::new_imperial();
+        let mut second = cadcraft_doc::Layout::new("Second", 2);
+        second.block_name = Some("B".into());
+        d.layouts.push(second);
+        let mut src = Drawing::new_imperial();
+        src.blocks.insert("B".into(), Arc::new(Block::new("B")));
+        src.blocks.insert("B1".into(), Arc::new(Block::new("B1")));
+        let renames = block_renames(&d, &src, None);
+        assert_eq!(renames.get("B").map(String::as_str), Some("B2"), "B renames clear of the source's own B1");
+        assert_eq!(renames.get("B1").map(String::as_str), Some("B1"), "the original B1 keeps its name");
+    }
+
+    /// A generated-name block from the other file colliding with ours is renamed
+    /// like an anonymous block, not silently dropped onto our definition.
+    #[test]
+    fn generated_name_collisions_are_renamed_like_anonymous_blocks() {
+        let mut d = Drawing::new_imperial();
+        let mut src = Drawing::new_imperial();
+        d.blocks.insert("$TD_AUDIT_GENERATED_(1F3)".into(), Arc::new(Block::new("$TD_AUDIT_GENERATED_(1F3)")));
+        src.blocks.insert("$TD_AUDIT_GENERATED_(1F3)".into(), Arc::new(Block::new("$TD_AUDIT_GENERATED_(1F3)")));
+        let renames = block_renames(&d, &src, None);
+        let renamed = renames.get("$TD_AUDIT_GENERATED_(1F3)").expect("the colliding generated block is renamed");
+        assert_ne!(renamed, "$TD_AUDIT_GENERATED_(1F3)");
+        assert!(renamed.starts_with("$TD_AUDIT_GENERATED_("), "renamed to {renamed}");
+    }
+
+    /// A generated destination for a name already at the 255-byte block-name
+    /// limit truncates the prefix so the numeric suffix still fits.
+    #[test]
+    fn generated_destinations_fit_the_block_name_limit() {
+        let long = "A".repeat(255);
+        let mut d = Drawing::new_imperial();
+        d.blocks.insert(long.clone(), Arc::new(Block::new(&long)));
+        let mut src = Drawing::new_imperial();
+        let mut b = Block::new(&long);
+        b.anonymous = true;
+        src.blocks.insert(long.clone(), Arc::new(b));
+        let renames = block_renames(&d, &src, None);
+        let to = renames.get(&long).expect("the colliding block is renamed");
+        assert!(to.len() <= 255, "destination fits the limit: {} bytes", to.len());
+        assert_ne!(to, &long);
+    }
+
+    /// Rename lookups resolve a differently-cased reference to the renamed
+    /// definition (DXF names are case-insensitive; spellings survive reading).
+    #[test]
+    fn renames_resolve_case_insensitively() {
+        let mut m = BTreeMap::new();
+        m.insert("B".to_string(), "B1".to_string());
+        let r = Renames::new(m);
+        assert_eq!(r.get("B").map(String::as_str), Some("B1"));
+        assert_eq!(r.get("b").map(String::as_str), Some("B1"));
+        assert_eq!(r.get("C"), None);
+    }
+
+    /// Copied dimension styles follow block renames in their arrow fields;
+    /// styles the destination already had keep naming its own blocks.
+    #[test]
+    fn style_arrows_follow_renames_except_own_styles() {
+        let mut d = Drawing::new_imperial();
+        d.dim_styles.first_mut().unwrap().arrow_block = "B".into();
+        let mut copied = d.dim_styles.first().unwrap().clone();
+        copied.name = "Copied".into();
+        copied.arrow_block = "B".into();
+        copied.arrow_block1 = "b".into();
+        d.dim_styles.push(copied);
+        let own: BTreeSet<String> = d.dim_styles.iter().take(1).map(|s| s.name.to_ascii_lowercase()).collect();
+        let mut m = BTreeMap::new();
+        m.insert("B".to_string(), "B1".to_string());
+        let r = Renames::new(m);
+        rename_style_arrows(&mut d, &own, &r);
+        assert_eq!(d.dim_styles.len(), 2);
+        assert_eq!(d.dim_styles[0].arrow_block, "B", "own style untouched");
+        assert_eq!(d.dim_styles[1].arrow_block, "B1", "copied style follows the rename");
+        assert_eq!(d.dim_styles[1].arrow_block1, "B1", "differently-cased reference follows too");
+    }
+
+    /// Only arrow overrides naming renamed blocks change; other values stay.
+    #[test]
+    fn override_arrows_follow_renames() {
+        use serde_json::json;
+        let mut m = BTreeMap::new();
+        m.insert("B".to_string(), "B1".to_string());
+        let r = Renames::new(m);
+        let mut o = serde_json::Map::new();
+        o.insert("arrowBlock1".to_string(), json!("B"));
+        o.insert("arrowBlock2".to_string(), json!("b"));
+        o.insert("dimtxsty".to_string(), json!("Standard"));
+        rename_override_arrows(&mut o, &r);
+        assert_eq!(o["arrowBlock1"], json!("B1"));
+        assert_eq!(o["arrowBlock2"], json!("B1"));
+        assert_eq!(o["dimtxsty"], json!("Standard"));
+    }
+
+    /// One block's dictionary naming another copied block's entity, and an object naming the
+    /// dictionary of another copied block, follow those copies instead of being cleared.
+    #[test]
+    fn links_between_copied_blocks_follow_the_copies() {
+        use cadcraft_doc::RawTag;
+        use cadcraft_doc::foreign::{ForeignExtra, ForeignObject};
+        let tag = |code: i32, value: &str| RawTag { code, value: value.into() };
+        let obj = |h: u64, kind: &str, tags: Vec<RawTag>| ForeignObject { handle: Handle(h), kind: kind.into(), tags };
+        let mut src = Drawing::new_metric();
+        let mut d = Drawing::new_metric();
+        for name in ["A", "B"] {
+            src.blocks.insert(name.into(), Arc::new(Block::new(name)));
+            d.blocks.insert(name.into(), Arc::new(Block::new(name)));
+        }
+        let f = Arc::make_mut(&mut src.foreign);
+        for (name, root) in [("A", 0x60), ("B", 0x70)] {
+            f.records.insert(("BLOCK_RECORD".into(), name.into()), ForeignExtra { xdict: Some(Handle(root)), ..ForeignExtra::default() });
+        }
+        // A's record names B's entity 0x200; B's names A's dictionary 0x60 and A's entity 0x100.
+        f.objects.push(obj(0x60, "DICTIONARY", vec![tag(5, "60"), tag(3, "X"), tag(360, "61")]));
+        f.objects.push(obj(0x61, "XRECORD", vec![tag(5, "61"), tag(330, "60"), tag(340, "200")]));
+        f.objects.push(obj(0x70, "DICTIONARY", vec![tag(5, "70"), tag(3, "Y"), tag(360, "71")]));
+        f.objects.push(obj(0x71, "XRECORD", vec![tag(5, "71"), tag(330, "70"), tag(340, "60"), tag(1005, "100")]));
+        let copied = [
+            CopiedBlock { from: "A".into(), to: "A".into(), objects: BTreeMap::from([(Handle(0x100), Handle(0x9100))]) },
+            CopiedBlock { from: "B".into(), to: "B".into(), objects: BTreeMap::from([(Handle(0x200), Handle(0x9200))]) },
+        ];
+        assert_eq!(adopt_record_xdicts(&mut d, &src, &copied, &BTreeMap::new()), 0, "nothing is cleared: everything named was copied");
+        let root = |name: &str| d.foreign.records.get(&("BLOCK_RECORD".to_string(), name.to_string())).and_then(|x| x.xdict);
+        let (Some(a), Some(_)) = (root("A"), root("B")) else { panic!("both records get a dictionary") };
+        // The values of group `code` in the record under the copied dictionary entry `entry`.
+        let values = |entry: &str, code: i32| -> Vec<String> {
+            let by = |h: Option<Handle>| d.foreign.objects.iter().find(|o| Some(o.handle) == h);
+            let dict = d.foreign.objects.iter().find(|o| o.tags.iter().any(|t| t.code == 3 && t.value == entry));
+            let child = dict.and_then(|o| o.tags.iter().find(|t| t.code == 360)).and_then(|t| Handle::parse_hex(&t.value));
+            by(child).map(|o| o.tags.iter().filter(|t| t.code == code).map(|t| t.value.clone()).collect()).unwrap_or_default()
+        };
+        assert_eq!(values("X", 340), [Handle(0x9200).hex()], "A's record names the copy of B's entity");
+        assert_eq!(values("Y", 340), [a.hex()], "B's record names the copy of A's dictionary");
+        assert_eq!(values("Y", 1005), [Handle(0x9100).hex()], "and the copy of A's entity");
+    }
+
+    /// An object both dictionaries own is copied once, owned as in the source, and both
+    /// dictionaries name that one copy.
+    #[test]
+    fn an_object_two_dictionaries_own_is_copied_once() {
+        use cadcraft_doc::RawTag;
+        use cadcraft_doc::foreign::{ForeignExtra, ForeignObject};
+        let tag = |code: i32, value: &str| RawTag { code, value: value.into() };
+        let obj = |h: u64, kind: &str, tags: Vec<RawTag>| ForeignObject { handle: Handle(h), kind: kind.into(), tags };
+        let mut src = Drawing::new_metric();
+        let mut d = Drawing::new_metric();
+        for name in ["A", "B"] {
+            src.blocks.insert(name.into(), Arc::new(Block::new(name)));
+            d.blocks.insert(name.into(), Arc::new(Block::new(name)));
+        }
+        let f = Arc::make_mut(&mut src.foreign);
+        for (name, root) in [("A", 0x60), ("B", 0x70)] {
+            f.records.insert(("BLOCK_RECORD".into(), name.into()), ForeignExtra { xdict: Some(Handle(root)), ..ForeignExtra::default() });
+        }
+        f.objects.push(obj(0x60, "DICTIONARY", vec![tag(5, "60"), tag(3, "S"), tag(360, "80")]));
+        f.objects.push(obj(0x70, "DICTIONARY", vec![tag(5, "70"), tag(3, "S"), tag(360, "80")]));
+        f.objects.push(obj(0x80, "XRECORD", vec![tag(5, "80"), tag(330, "60"), tag(1, "shared")]));
+        let copied = [
+            CopiedBlock { from: "A".into(), to: "A".into(), objects: BTreeMap::new() },
+            CopiedBlock { from: "B".into(), to: "B".into(), objects: BTreeMap::new() },
+        ];
+        assert_eq!(adopt_record_xdicts(&mut d, &src, &copied, &BTreeMap::new()), 0);
+        let shared: Vec<&ForeignObject> = d.foreign.objects.iter().filter(|o| o.kind == "XRECORD").collect();
+        assert_eq!(shared.len(), 1, "one copy");
+        let copy = shared[0].handle.hex();
+        let entry = |root: Option<Handle>| {
+            let dict = d.foreign.objects.iter().find(|o| Some(o.handle) == root);
+            dict.and_then(|o| o.tags.iter().find(|t| t.code == 360)).map(|t| t.value.clone())
+        };
+        let root = |name: &str| d.foreign.records.get(&("BLOCK_RECORD".to_string(), name.to_string())).and_then(|x| x.xdict);
+        assert_eq!(entry(root("A")), Some(copy.clone()), "A's dictionary names the copy");
+        assert_eq!(entry(root("B")), Some(copy), "and so does B's");
+        let owner = shared[0].tags.iter().find(|t| t.code == 330).map(|t| t.value.clone());
+        assert_eq!(owner, root("A").map(Handle::hex), "owned by A's dictionary, as in the source");
+    }
+
+    /// A block's dictionary that another block's dictionary also owns is copied once, whichever
+    /// block comes first: the record and the other dictionary's entry name the same copy.
+    #[test]
+    fn a_dictionary_root_another_dictionary_owns_is_copied_once() {
+        use cadcraft_doc::RawTag;
+        use cadcraft_doc::foreign::{ForeignExtra, ForeignObject};
+        let tag = |code: i32, value: &str| RawTag { code, value: value.into() };
+        let obj = |h: u64, kind: &str, tags: Vec<RawTag>| ForeignObject { handle: Handle(h), kind: kind.into(), tags };
+        for order in [["A", "B"], ["B", "A"]] {
+            let mut src = Drawing::new_metric();
+            let mut d = Drawing::new_metric();
+            let f = Arc::make_mut(&mut src.foreign);
+            for (name, root) in [("A", 0x60), ("B", 0x70)] {
+                f.records.insert(("BLOCK_RECORD".into(), name.into()), ForeignExtra { xdict: Some(Handle(root)), ..ForeignExtra::default() });
+                d.blocks.insert(name.into(), Arc::new(Block::new(name)));
+            }
+            f.objects.push(obj(0x60, "DICTIONARY", vec![tag(5, "60"), tag(3, "X"), tag(360, "70")]));
+            f.objects.push(obj(0x70, "DICTIONARY", vec![tag(5, "70"), tag(3, "Y"), tag(360, "71")]));
+            f.objects.push(obj(0x71, "XRECORD", vec![tag(5, "71"), tag(330, "70"), tag(1, "data")]));
+            let copied = order.map(|n| CopiedBlock { from: n.into(), to: n.into(), objects: BTreeMap::new() });
+            assert_eq!(adopt_record_xdicts(&mut d, &src, &copied, &BTreeMap::new()), 0);
+            assert_eq!(d.foreign.objects.len(), 3, "{order:?}: each object once");
+            let root = |name: &str| d.foreign.records.get(&("BLOCK_RECORD".to_string(), name.to_string())).and_then(|x| x.xdict);
+            let value = |h: Option<Handle>, code: i32| {
+                let o = d.foreign.objects.iter().find(|o| Some(o.handle) == h);
+                o.and_then(|o| o.tags.iter().find(|t| t.code == code)).and_then(|t| Handle::parse_hex(&t.value))
+            };
+            let b = root("B");
+            assert!(b.is_some() && value(root("A"), 360) == b, "{order:?}: A's entry and B's record name one copy");
+            assert_eq!(value(value(b, 360), 330), b, "{order:?}: and it owns B's data");
+        }
+    }
+
+    /// What a copied dictionary's link to the source record (`kind`, `name`) becomes here, where
+    /// this drawing's own kept data names the same key at 0x900, and how many links were cleared.
+    fn link_to(d: &mut Drawing, kind: &str, name: &str) -> (String, usize) {
+        use cadcraft_doc::RawTag;
+        use cadcraft_doc::foreign::{ForeignExtra, ForeignObject};
+        let tag = |code: i32, value: &str| RawTag { code, value: value.into() };
+        let mut src = Drawing::new_metric();
+        src.blocks.insert("A".into(), Arc::new(Block::new("A")));
+        d.blocks.insert("A".into(), Arc::new(Block::new("A")));
+        let f = Arc::make_mut(&mut src.foreign);
+        f.records.insert(("BLOCK_RECORD".into(), "A".into()), ForeignExtra { xdict: Some(Handle(0x60)), ..ForeignExtra::default() });
+        f.objects.push(ForeignObject { handle: Handle(0x60), kind: "DICTIONARY".into(), tags: vec![tag(5, "60"), tag(3, "X"), tag(360, "61")] });
+        f.objects.push(ForeignObject { handle: Handle(0x61), kind: "XRECORD".into(), tags: vec![tag(5, "61"), tag(330, "60"), tag(340, "50")] });
+        f.targets.insert(Handle(0x50), (kind.into(), name.into()));
+        Arc::make_mut(&mut d.foreign).targets.insert(Handle(0x900), (kind.into(), name.into()));
+        let copied = [CopiedBlock { from: "A".into(), to: "A".into(), objects: BTreeMap::new() }];
+        let cleared = adopt_record_xdicts(d, &src, &copied, &BTreeMap::new());
+        let link = d.foreign.objects.iter().find(|o| o.kind == "XRECORD").and_then(|o| o.tags.iter().find(|t| t.code == 340));
+        (link.map(|t| t.value.clone()).unwrap_or_default(), cleared)
+    }
+
+    fn cleared(kind: &str, name: &str) {
+        let (link, count) = link_to(&mut Drawing::new_metric(), kind, name);
+        assert_eq!((link.as_str(), count), ("0", 1), "{kind} {name}: cleared and counted, not bound to this drawing's own");
+    }
+
+    fn bound(d: &mut Drawing, kind: &str, name: &str) {
+        let (link, count) = link_to(d, kind, name);
+        assert_eq!((link.as_str(), count), ("900", 0), "{kind} {name}: bound to this drawing's own");
+    }
+
+    /// An attribute's key holds its INSERT's handle in the source: here it would name the
+    /// attribute of whatever INSERT has that number.
+    #[test]
+    fn a_link_to_an_attribute_is_cleared() {
+        cleared("ATTRIB", "500/TAG/0");
+    }
+
+    #[test]
+    fn a_link_to_an_anonymous_group_is_cleared() {
+        cleared("NOD/ACAD_GROUP", "*A1");
+    }
+
+    #[test]
+    fn a_link_to_a_paper_space_is_cleared() {
+        cleared("BLOCK_RECORD", "*PAPER_SPACE0");
+    }
+
+    #[test]
+    fn a_link_to_a_layout_is_cleared() {
+        cleared("NOD/ACAD_LAYOUT", "LAYOUT1");
+    }
+
+    #[test]
+    fn a_link_to_a_kind_not_on_the_allow_list_is_cleared() {
+        cleared("SOMETHING_NEW", "X");
+    }
+
+    /// A generated block this drawing also has a block of that name for is not the source's.
+    #[test]
+    fn a_link_to_a_generated_block_not_copied_is_cleared() {
+        let mut d = Drawing::new_metric();
+        d.blocks.insert("*U1".into(), Arc::new(Block::new("*U1")));
+        let (link, count) = link_to(&mut d, "BLOCK_RECORD", "*U1");
+        assert_eq!((link.as_str(), count), ("0", 1));
+    }
+
+    #[test]
+    fn a_link_to_a_named_block_binds_to_this_drawings_own() {
+        let mut d = Drawing::new_metric();
+        d.blocks.insert("OTHER".into(), Arc::new(Block::new("OTHER")));
+        bound(&mut d, "BLOCK_RECORD", "OTHER");
+    }
+
+    #[test]
+    fn a_link_to_a_layer_binds_to_this_drawings_own() {
+        let mut d = Drawing::new_metric();
+        d.layers.push(Layer::new("WALLS"));
+        bound(&mut d, "LAYER", "WALLS");
+    }
+
+    #[test]
+    fn a_link_to_a_linetype_binds_to_this_drawings_own() {
+        let mut d = Drawing::new_metric();
+        let mut lt = d.linetypes.first().cloned().expect("a new drawing has linetypes");
+        lt.name = "DASHED2".into();
+        d.linetypes.push(lt);
+        bound(&mut d, "LTYPE", "DASHED2");
+    }
+
+    #[test]
+    fn a_link_to_a_text_style_binds_to_this_drawings_own() {
+        let mut d = Drawing::new_metric();
+        d.text_styles.push(cadcraft_doc::TextStyle { name: "TS1".into(), ..Default::default() });
+        bound(&mut d, "STYLE", "TS1");
+    }
+
+    /// Dimension styles merge by name like text styles (the drawing's own wins), so a link names
+    /// the same style either way.
+    #[test]
+    fn a_link_to_a_dimension_style_binds_to_this_drawings_own() {
+        let mut d = Drawing::new_metric();
+        d.dim_styles.push(cadcraft_doc::DimStyle { name: "DS1".into(), ..Default::default() });
+        bound(&mut d, "DIMSTYLE", "DS1");
+    }
+
+    /// An allowed kind this drawing lacks has nothing to bind to.
+    #[test]
+    fn a_link_to_a_layer_this_drawing_lacks_is_cleared() {
+        cleared("LAYER", "NOWHERE");
+    }
+}

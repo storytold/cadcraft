@@ -40,8 +40,12 @@ fn arc_geom(a: &cadcraft_doc::Arc) -> cadcraft_geom::Arc {
 
 /// Where a snap sits on an object now.
 pub fn snap_point(d: &Drawing, a: &DimAssoc) -> Option<Vec2> {
-    let e = d.entity(a.handle)?;
-    match (&e.kind, &a.snap) {
+    snap_on(d, &d.entity(a.handle)?.kind, &a.snap)
+}
+
+/// Where `snap` sits on an object of kind `kind` (an intersection finds its other line in `d`).
+fn snap_on(d: &Drawing, kind: &EntityKind, snap: &AssocSnap) -> Option<Vec2> {
+    match (kind, snap) {
         (EntityKind::Line(l), AssocSnap::Start) => Some(l.a.xy()),
         (EntityKind::Line(l), AssocSnap::End) => Some(l.b.xy()),
         (EntityKind::Line(l), AssocSnap::Mid) => Some(l.a.xy().mid(l.b.xy())),
@@ -54,6 +58,16 @@ pub fn snap_point(d: &Drawing, a: &DimAssoc) -> Option<Vec2> {
         (EntityKind::Arc(ar), AssocSnap::Mid) => Some(arc_geom(ar).mid_point()),
         (EntityKind::Arc(ar), AssocSnap::Center) => Some(ar.center.xy()),
         (EntityKind::Arc(ar), AssocSnap::OnCircle { angle }) => Some(ar.center.xy() + Vec2::from_angle(*angle) * ar.radius),
+        (EntityKind::Ellipse(e), AssocSnap::Center) => Some(e.center.xy()),
+        (EntityKind::Ellipse(e), AssocSnap::Start | AssocSnap::End | AssocSnap::Mid) => {
+            let curve = cadcraft_geom::Ellipse { center: e.center.xy(), major: e.major.xy(), ratio: e.ratio, start: e.start, end: e.end };
+            let t = match snap {
+                AssocSnap::Start => e.start,
+                AssocSnap::End => e.end,
+                _ => e.start + curve.sweep() * 0.5,
+            };
+            Some(curve.at_param(t))
+        }
         (EntityKind::Circle(c), AssocSnap::Center) => Some(c.center.xy()),
         (EntityKind::Circle(c), AssocSnap::OnCircle { angle }) => Some(c.center.xy() + Vec2::from_angle(*angle) * c.radius),
         (EntityKind::LwPolyline(p), AssocSnap::Vertex { index }) => p.vertices.get(*index).map(|v| v.p),
@@ -86,6 +100,61 @@ fn candidates(kind: &EntityKind) -> Vec<(AssocSnap, Vec2)> {
         EntityKind::Point(p) => vec![(AssocSnap::Start, p.p.xy())],
         _ => Vec::new(),
     }
+}
+
+/// Whether two snaps are the same kind of object point: an endpoint or vertex, a centre, or a
+/// midpoint.
+fn same_kind(a: &AssocSnap, b: &AssocSnap) -> bool {
+    matches!(
+        (a, b),
+        (AssocSnap::Start | AssocSnap::End | AssocSnap::Vertex { .. }, AssocSnap::Start | AssocSnap::End | AssocSnap::Vertex { .. })
+            | (AssocSnap::Center, AssocSnap::Center)
+            | (AssocSnap::Mid, AssocSnap::Mid)
+    )
+}
+
+/// BREAK or TRIM reshaped the object `pieces[0]` (which was `old`) and added the other pieces:
+/// move the dimension attachments on it as AutoCAD 2024 does. An attachment whose point is still
+/// a point of the same kind on the object stays there (a closed polyline opened by BREAK numbers
+/// its vertices from the break); one whose point is on a new piece moves to that piece, so a
+/// dimension across a line broken in its middle stays where it was; any other is left as it was,
+/// so the dimension follows the object's new end when that end was cut off. Attachments at an
+/// angle on a circle or arc and at an intersection stay on the object. [`update`] moves the
+/// definition points after the command.
+pub fn follow_pieces(d: &mut Drawing, old: &EntityKind, pieces: &[Handle]) {
+    let Some(&h) = pieces.first() else { return };
+    let mut changes: Vec<(Handle, Vec<DimAssoc>)> = Vec::new();
+    for store in std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)) {
+        for e in store.iter() {
+            let EntityKind::Dimension(dm) = &e.kind else { continue };
+            if !dm.assoc.iter().any(|a| a.handle == h) {
+                continue;
+            }
+            let assoc: Vec<DimAssoc> = dm.assoc.iter().map(|a| on_piece(d, old, pieces, a).unwrap_or_else(|| a.clone())).collect();
+            if assoc != dm.assoc {
+                changes.push((e.handle, assoc));
+            }
+        }
+    }
+    for (dh, assoc) in changes {
+        let _ = d.modify_entity(dh, |e| {
+            if let EntityKind::Dimension(dm) = &mut e.kind {
+                dm.assoc = assoc;
+            }
+        });
+    }
+}
+
+/// The piece attachment `a` moves to when its object became `pieces` (see [`follow_pieces`]).
+fn on_piece(d: &Drawing, old: &EntityKind, pieces: &[Handle], a: &DimAssoc) -> Option<DimAssoc> {
+    if pieces.first() != Some(&a.handle) || matches!(a.snap, AssocSnap::OnCircle { .. } | AssocSnap::Intersection { .. }) {
+        return None;
+    }
+    let p = snap_on(d, old, &a.snap)?;
+    pieces.iter().find_map(|&ph| {
+        let (snap, _) = candidates(&d.entity(ph)?.kind).into_iter().find(|(s, q)| same_kind(&a.snap, s) && close(p, *q))?;
+        Some(DimAssoc { point: a.point.clone(), handle: ph, snap })
+    })
 }
 
 /// An object point exactly at `p` (an endpoint, vertex, centre or midpoint) to attach to.
@@ -238,14 +307,25 @@ fn src_changed(before: &Drawing, after: &Drawing, h: Handle) -> bool {
 /// this change) are dropped.
 /// `prev` is the dimension as it was before the change (when it existed).
 pub fn recompute(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing, after: &Drawing) -> Dimension {
+    recompute_carrying(dm, prev, before, after).0
+}
+
+/// [`recompute`], and how far the shared text anchor slid along the dimension line when the
+/// objects were scaled (zero otherwise). An offset kept for one annotation scale
+/// (`Common::anno_moves`) is measured from that anchor, so it takes the slide off again to keep
+/// the number where it was placed along the line, as a number placed at every scale stays.
+fn recompute_carrying(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing, after: &Drawing) -> (Dimension, Vec2) {
+    let mut carry_axis = None;
     let mut nd = dm.clone();
     let mut deltas: Vec<Vec2> = Vec::new();
     let mut moved: Vec<String> = Vec::new();
     let was = prev.unwrap_or(dm);
     nd.assoc.retain(|a| {
         let Some(old) = def_point(was, &a.point) else { return false };
-        // Only follow if the point sat on the object before the change.
-        if let Some(prev) = snap_point(before, a)
+        // Only follow if the point sat on the object before the change, as attached then (BREAK
+        // and TRIM may have moved the attachment to a piece of the object since).
+        let held = was.assoc.iter().find(|o| o.point == a.point).unwrap_or(a);
+        if let Some(prev) = snap_point(before, held)
             && !close(prev, old.xy())
         {
             return false;
@@ -284,17 +364,59 @@ pub fn recompute(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing, aft
         }
         nd.text_mid.x += first.x;
         nd.text_mid.y += first.y;
+    } else if linear && moved.len() == 2 && moved.iter().any(|p| p == "p13") && moved.iter().any(|p| p == "p14") {
+        // Scaling can spread the origins along the dimension while shifting both equally
+        // across it. Carry only that shared normal displacement, keeping the signed gap.
+        // Compare against dm (already transformed if selected), not the pre-command points.
+        let old_span = dm.p14.xy() - dm.p13.xy();
+        let new_span = nd.p14.xy() - nd.p13.xy();
+        let axis = match dm.kind {
+            DimKind::Linear { rotation } => Vec2::from_angle(rotation),
+            _ => old_span.normalized(),
+        };
+        let normal = axis.perp();
+        let a = (nd.p13.xy() - dm.p13.xy()).dot(normal);
+        let b = (nd.p14.xy() - dm.p14.xy()).dot(normal);
+        // Subtracting nearby survey coordinates can lose precision at either end.
+        // Allow a few rounding steps at the largest coordinate before or after the edit.
+        let magnitude = [dm.p13, dm.p14, nd.p13, nd.p14].iter().map(|p| p.x.abs().max(p.y.abs())).fold(0.0, f64::max);
+        let roundoff = 8.0 * f64::EPSILON * magnitude;
+        if a * b > 0.0
+            && (a - b).abs() <= (1e-9 * (1.0 + a.abs())).max(roundoff)
+            // Either pick order is valid, but it must not reverse along the dimension axis.
+            && old_span.dot(axis) * new_span.dot(axis) > 0.0
+        {
+            let shift = normal * a;
+            nd.defpt.x += shift.x;
+            nd.defpt.y += shift.y;
+            // Per-scale text offsets also use this anchor, even without user_text_pos.
+            nd.text_mid.x += shift.x;
+            nd.text_mid.y += shift.y;
+            carry_axis = Some(axis);
+        }
     }
     if nd != *dm {
         nd.block = None;
+        remeasure(&mut nd, after);
     }
-    nd
+    let carry = carry_axis.map_or(Vec2::ZERO, |axis| axis * (nd.text_mid.xy() - dm.text_mid.xy()).dot(axis));
+    (nd, carry)
+}
+
+/// Keep the cached DXF measurement and automatic label in sync with edited definition points.
+pub(crate) fn remeasure(dm: &mut Dimension, d: &Drawing) {
+    let style = d.dim_style(&dm.style).cloned().unwrap_or_default();
+    let g = cadcraft_render::dimension_geometry(dm, &style, d.header.f64("DIMSCALE", 1.0));
+    dm.measurement = g.measurement;
+    if !dm.user_text_pos {
+        dm.text_mid = g.text_pos.to3(dm.text_mid.z);
+    }
 }
 
 /// After a change: update every associative dimension whose objects changed.
 /// Returns the number of dimensions updated.
 pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
-    let mut changes: Vec<(Handle, Dimension)> = Vec::new();
+    let mut changes: Vec<(Handle, Dimension, Vec2)> = Vec::new();
     {
         let d: &Drawing = after;
         let stores = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities));
@@ -304,19 +426,23 @@ pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
                 if dm.assoc.is_empty() {
                     continue;
                 }
-                let touched = dm.assoc.iter().any(|a| {
-                    src_changed(before, d, a.handle) || matches!(a.snap, AssocSnap::Intersection { other } if src_changed(before, d, other))
-                });
-                if !touched {
-                    continue;
-                }
                 let prev = match before.entity(e.handle).map(|x| &x.kind) {
                     Some(EntityKind::Dimension(p)) => Some(p),
                     _ => None,
                 };
-                let nd = recompute(dm, prev, before, d);
+                // Its objects changed, or the command moved an attachment (BREAK and TRIM move them
+                // to new pieces, which a later pick of the same TRIM may reshape again).
+                let touched = dm.assoc.iter().any(|a| {
+                    src_changed(before, d, a.handle)
+                        || matches!(a.snap, AssocSnap::Intersection { other } if src_changed(before, d, other))
+                        || prev.is_some_and(|p| !p.assoc.contains(a))
+                });
+                if !touched {
+                    continue;
+                }
+                let (nd, carry) = recompute_carrying(dm, prev, before, d);
                 if nd != *dm {
-                    changes.push((e.handle, nd));
+                    changes.push((e.handle, nd, carry));
                 }
             }
         }
@@ -326,8 +452,15 @@ pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
     }
     let d = Arc::make_mut(after);
     let n = changes.len();
-    for (h, nd) in changes {
-        let _ = d.modify_entity(h, |e| e.kind = EntityKind::Dimension(nd));
+    for (h, nd, carry) in changes {
+        let _ = d.modify_entity(h, |e| {
+            e.kind = EntityKind::Dimension(nd);
+            if carry != Vec2::ZERO {
+                for m in &mut e.common.anno_moves {
+                    m.by -= carry;
+                }
+            }
+        });
     }
     n
 }
@@ -335,6 +468,18 @@ pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
 /// The post-command pass: called by `Session::execute` and when an interactive command
 /// finishes. `uid` (when known) is the document the command started in.
 pub fn after_command(s: &mut crate::Session, before: Option<&Arc<Drawing>>, uid: Option<u64>) {
+    let scale = s.hatch_scale_xy.take();
+    after_command_with_scale(s, before, uid, scale.as_ref());
+}
+
+pub(crate) struct HatchScaleXY {
+    pub before: Arc<Drawing>,
+    pub uid: u64,
+    pub matrix: cadcraft_geom::Mat3,
+    pub sources: std::collections::HashMap<Handle, EntityKind>,
+}
+
+pub(crate) fn after_command_with_scale(s: &mut crate::Session, before: Option<&Arc<Drawing>>, uid: Option<u64>, scale: Option<&HatchScaleXY>) {
     let Some(before) = before else { return };
     let mut notes = Vec::new();
     if let Ok(st) = s.state_mut()
@@ -342,7 +487,12 @@ pub fn after_command(s: &mut crate::Session, before: Option<&Arc<Drawing>>, uid:
         && !Arc::ptr_eq(before, &st.doc)
     {
         update(&mut st.doc, before);
-        notes = crate::cmd::hatch::refill_associative(&mut st.doc, before);
+        let frozen = st.viewport_frozen().to_vec();
+        notes = if let Some(scale) = scale.filter(|scale| scale.uid == st.uid) {
+            crate::cmd::hatch::refill_scaled(&mut st.doc, before, scale, &frozen)
+        } else {
+            crate::cmd::hatch::refill_associative(&mut st.doc, before, &frozen)
+        };
     }
     notes.into_iter().for_each(|n| s.echo(n));
 }

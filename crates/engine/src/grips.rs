@@ -4,7 +4,7 @@
 //! The UI calls [`Session::grip_edit`]; every edit runs through a `grip.*` command so it is
 //! undoable and reachable from scripts, the control channel and MCP.
 
-use cadcraft_doc::{DimKind, EntityKind, Handle, LwPolyline};
+use cadcraft_doc::{DimKind, Drawing, Entity, EntityKind, Handle, LwPolyline};
 use cadcraft_geom::{Arc, EPS, Mat3, Polyline, Vec2, Vec3, norm_angle};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -136,7 +136,14 @@ pub fn stretch_grip(kind: &EntityKind, index: usize, to: Vec2) -> Option<EntityK
         EntityKind::Polyline3d(p) => set_xy(p.points.get_mut(index)?, to),
         EntityKind::Spline(sp) => {
             if sp.fit.is_empty() {
-                *sp.control.get_mut(index)? = to;
+                // A closed spline's repeats of the control vertex move with it (#3566).
+                let copies = sp.control_copies(index);
+                if copies.is_empty() {
+                    return None;
+                }
+                for i in copies {
+                    *sp.control.get_mut(i)? = to;
+                }
             } else {
                 let mut fit = sp.fit.clone();
                 *fit.get_mut(index)? = to;
@@ -170,13 +177,16 @@ pub fn stretch_grip(kind: &EntityKind, index: usize, to: Vec2) -> Option<EntityK
             if index == 0 {
                 return Some(translated(kind, delta));
             }
-            let a = i.attribs.get_mut(index - 1)?;
+            let k = i.grip_attribs().nth(index - 1).map(|(k, _)| k)?;
+            let a = i.attribs.get_mut(k)?;
             let ip = a.text.insert.xy() + delta;
             set_xy(&mut a.text.insert, ip);
             if let Some(al) = &mut a.text.align_pt {
                 let q = al.xy() + delta;
                 set_xy(al, q);
             }
+            // A multiline attribute is drawn from its multiline text: it moves too.
+            a.transform_multiline(&Mat3::translate(delta));
         }
         EntityKind::Dimension(d) => {
             match index {
@@ -226,6 +236,7 @@ pub fn stretch_grip(kind: &EntityKind, index: usize, to: Vec2) -> Option<EntityK
         }
         EntityKind::Solid(s) | EntityKind::Trace(s) => set_xy(s.corners.get_mut(index)?, to),
         EntityKind::Face3d(f) => set_xy(f.corners.get_mut(index)?, to),
+        EntityKind::PolyfaceMesh(m) => set_xy(m.vertices.get_mut(index)?, to),
         EntityKind::Region(_) => return Some(translated(kind, delta)),
         EntityKind::Viewport(v) => {
             let opposite = *grips.get((index + 2) % 4)?;
@@ -239,7 +250,7 @@ pub fn stretch_grip(kind: &EntityKind, index: usize, to: Vec2) -> Option<EntityK
             v.width = w;
             v.height = h;
         }
-        EntityKind::Wipeout(w) => *w.boundary.get_mut(index)? = to,
+        EntityKind::Wipeout(w) => w.set_vertex(index, to)?,
         EntityKind::Unknown(_) => return None,
     }
     Some(k)
@@ -412,6 +423,18 @@ pub fn grip_actions(kind: &EntityKind, index: usize) -> Vec<GripAction> {
     }
 }
 
+/// What to do instead when [`grip_action`] refuses, where there is something better to say than
+/// that the option doesn't work: a point given to Lengthen on a vertical line.
+pub(crate) fn grip_action_hint(kind: &EntityKind, index: usize, action: GripAction, to: Option<Vec2>, value: Option<f64>) -> Option<&'static str> {
+    use crate::cmd::curves::{LineRun, VERTICAL_LINE};
+    match (kind, action, to, value) {
+        (EntityKind::Line(l), GripAction::Lengthen, Some(p), None) if p.is_finite() && grip_actions(kind, index).contains(&action) => {
+            LineRun::new(l.a, l.b)?.len_to(p).is_none().then_some(VERTICAL_LINE)
+        }
+        _ => None,
+    }
+}
+
 /// The object after the multifunctional `action` on grip `index`, with the picked point `to`
 /// (Add Vertex: the new vertex; Convert to Arc: a point on the arc; Lengthen: the new end,
 /// projected onto the object; Radius: a point on the new circle) or the typed `value` (Lengthen:
@@ -463,22 +486,17 @@ pub fn grip_action(kind: &EntityKind, index: usize, action: GripAction, to: Opti
             p.vertices.get_mut(i)?.bulge = 0.0;
         }
         (EntityKind::Line(l), GripAction::Lengthen) => {
-            let (fixed, end) = if index == 0 { (l.b.xy(), l.a.xy()) } else { (l.a.xy(), l.b.xy()) };
-            let len = fixed.dist(end);
-            let dir = (end - fixed).normalized();
-            if dir == Vec2::ZERO {
-                return None;
-            }
+            let (fixed, end) = if index == 0 { (l.b, l.a) } else { (l.a, l.b) };
+            let run = crate::cmd::curves::LineRun::new(fixed, end)?;
             let new_len = match (value, to) {
-                (Some(d), _) => len + d,
-                (None, Some(p)) => (p - fixed).dot(dir),
+                (Some(d), _) => run.len + d,
+                (None, Some(p)) => run.len_to(p)?,
                 _ => return None,
             };
             if !(new_len > EPS && new_len.is_finite()) {
                 return None;
             }
-            let q = fixed + dir * new_len;
-            set_xy(if index == 0 { &mut l.a } else { &mut l.b }, q);
+            *(if index == 0 { &mut l.a } else { &mut l.b }) = run.end_at(new_len)?;
         }
         (EntityKind::Arc(a), GripAction::Lengthen) => {
             let c = a.center.xy();
@@ -553,13 +571,127 @@ impl Session {
 
     /// Grip points of an object (the indices `grip_edit` takes).
     pub fn grips_of(&self, handle: Handle) -> Result<Vec<Vec2>> {
-        self.doc()?.entity(handle).map(|e| e.kind.grips()).ok_or_else(|| EngineError::Other("no such object".into()))
+        let d = self.doc()?;
+        d.entity(handle).map(|e| shown_grips(d, e, self.anno_view())).ok_or_else(|| EngineError::Other("no such object".into()))
+    }
+}
+
+/// The grip points of `e` as it shows (the indices `grip_edit` takes): an annotative object's at
+/// the annotation scale it shows at and its position there. `view`: the active viewport's scale
+/// in MSPACE ([`crate::DocState::anno_view`]), else the current annotation scale applies.
+pub fn shown_grips(d: &Drawing, e: &Entity, view: Option<f64>) -> Vec<Vec2> {
+    let mut g = d.anno_shown_in(e, view).grips();
+    // A clipped reference's boundary vertices follow its own grips.
+    g.extend(clip::vertex_grips(d, e));
+    g
+}
+
+/// The grips of [`shown_grips`] without a clipped reference's boundary vertices: the ones another
+/// object's grip drags along when they sit on the same point (connected objects stay connected).
+/// A boundary vertex is only edited when it is itself the grip dragged, never by sharing a point
+/// with another object's grip. The indices are those of [`shown_grips`].
+pub fn shown_own_grips(d: &Drawing, e: &Entity, view: Option<f64>) -> Vec<Vec2> {
+    d.anno_shown_in(e, view).grips()
+}
+
+/// `e` with grip `index` of [`shown_grips`] moved to `to`, or `None` when that grip can't move
+/// there. An annotative object's position grip moves it at the scale it shows at only when it
+/// supports several scales; its other grips change its shape at every scale (the edit is taken
+/// back to paper size).
+pub fn stretch_shown(d: &Drawing, e: &Entity, index: usize, to: Vec2, view: Option<f64>) -> Option<Entity> {
+    let with = |kind: EntityKind| Some(Entity { kind, ..e.clone() });
+    // A boundary grip of a clipped reference comes after the reference's own grips.
+    if let Some(i) = index.checked_sub(e.kind.grips().len()).filter(|_| matches!(e.kind, EntityKind::Insert(_))) {
+        return clip::stretch(d, e, &[(i, to)]);
+    }
+    let (Some(scale), cadcraft_doc::AnnoDraw::Scaled { factor, by }) = (d.anno_shown_scale_in(e, view), d.anno_draw_in(e, view)) else {
+        return with(stretch_grip(&e.kind, index, to)?);
+    };
+    let shown = d.anno_placed(e, factor, by).kind;
+    let from = *shown.grips().get(index)?;
+    let delta = to - from;
+    if !delta.is_finite() {
+        return None;
+    }
+    if cadcraft_doc::is_position_grip(&e.kind, index) {
+        if e.common.anno_scales.len() > 1 {
+            let mut out = e.clone();
+            out.common.move_at(&scale.name, delta);
+            return Some(out);
+        }
+        let stored = *e.kind.grips().get(index)?;
+        return with(stretch_grip(&e.kind, index, stored + delta)?);
+    }
+    // A shape grip: stretch the object as it shows, then take it back to paper size.
+    let mut k = stretch_grip(&shown, index, to)?;
+    cadcraft_doc::shift_position(&mut k, -by);
+    let k = match (k, &e.kind) {
+        (EntityKind::Dimension(mut dm), EntityKind::Dimension(old)) => {
+            // A dimension's geometry isn't scaled: only its style scale was.
+            dm.overrides = old.overrides.clone();
+            if by != Vec2::ZERO {
+                dm.user_text_pos = old.user_text_pos;
+            }
+            EntityKind::Dimension(dm)
+        }
+        (k, _) => {
+            let mut back = cadcraft_doc::anno_scaled(&Entity { kind: k.clone(), ..e.clone() }, 1.0 / factor).kind;
+            keep_unedited_heights(&mut back, &e.kind, &shown, &k);
+            back
+        }
+    };
+    with(k)
+}
+
+/// Heights the stretch left as they were take their stored value back when the object goes to
+/// paper size. A multileader's text or a block attribute stored at 0 is drawn at its resolved
+/// height ([`Drawing::text_height`], [`Drawing::mtext_height`]); that height scaled back to paper
+/// would store a real height the user never set. Only a height the edit changed (`edited` differs
+/// from `shown`) is written back from the resolved one. A TEXT or MTEXT has no height grip, so its
+/// stretch never reaches this helper (`cadcraft_doc::is_position_grip`).
+fn keep_unedited_heights(back: &mut EntityKind, stored: &EntityKind, shown: &EntityKind, edited: &EntityKind) {
+    match (back, stored, shown, edited) {
+        (EntityKind::MLeader(b), EntityKind::MLeader(s), EntityKind::MLeader(sh), EntityKind::MLeader(k)) => {
+            if let (Some(bt), Some(st), Some(sht), Some(kt)) = (b.text.as_mut(), s.text.as_ref(), sh.text.as_ref(), k.text.as_ref())
+                && kt.height == sht.height
+            {
+                bt.height = st.height;
+            }
+        }
+        (EntityKind::Insert(b), EntityKind::Insert(s), EntityKind::Insert(sh), EntityKind::Insert(k)) => {
+            for (i, ba) in b.attribs.iter_mut().enumerate() {
+                let (Some(sa), Some(sha), Some(ka)) = (s.attribs.get(i), sh.attribs.get(i), k.attribs.get(i)) else {
+                    continue;
+                };
+                if ka.text.height == sha.text.height {
+                    ba.text.height = sa.text.height;
+                }
+                if let (Some(bm), Some(sm), Some(shm), Some(km)) =
+                    (ba.multiline.as_mut(), sa.multiline.as_ref(), sha.multiline.as_ref(), ka.multiline.as_ref())
+                    && km.mtext.height == shm.mtext.height
+                {
+                    bm.mtext.height = sm.mtext.height;
+                }
+            }
+        }
+        _ => {}
     }
 }
 
 /// Polyline helper kept public for the UI: segment midpoints are grips too.
 pub fn polyline_grip_count(p: &LwPolyline) -> usize {
     p.vertices.len() + Polyline { vertices: p.vertices.clone(), closed: p.closed }.segments().len().min(p.vertices.len())
+}
+
+mod clip;
+pub use clip::{ClipArrow, clip_arrow};
+
+/// `e` (a clipped reference) with several boundary grips moved at once: `moves` are
+/// `(index, to)` with `index` counted from the first boundary grip, `to` in drawing coordinates.
+/// All apply to the boundary as it is now, so two hot corners of one rectangle keep their
+/// meaning. `None` when a move is impossible or the result is not a boundary XCLIP accepts.
+pub fn stretch_boundary_grips(d: &Drawing, e: &Entity, moves: &[(usize, Vec2)]) -> Option<Entity> {
+    clip::stretch(d, e, moves)
 }
 
 #[cfg(test)]

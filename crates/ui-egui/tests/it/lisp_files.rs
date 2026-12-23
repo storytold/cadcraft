@@ -21,6 +21,7 @@ fn a_long_routine_runs_across_frames() {
     app.open_bytes("loop.lsp", b"(setq i 0) (while (< i 2000000) (setq i (1+ i))) (princ \"done\")");
     assert!(app.session.lisp_busy(), "a slice per frame");
     let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
     let mut frames = 0;
     while app.session.lisp_running() && frames < 1000 {
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -32,7 +33,11 @@ fn a_long_routine_runs_across_frames() {
     }
     assert!(!app.session.lisp_running());
     assert!(frames > 1, "it took more than one frame");
-    assert_eq!(app.session.log.last().map(String::as_str), Some("done"));
+    // The file is loaded when its last form has run: "done" first, then the success line.
+    let log = &app.session.log;
+    assert_eq!(log.last().map(String::as_str), Some("loop.lsp successfully loaded."), "{log:?}");
+    assert_eq!(log.iter().filter(|l| l.as_str() == "loop.lsp successfully loaded.").count(), 1, "{log:?}");
+    assert!(log.iter().any(|l| l == "done"), "{log:?}");
 }
 
 /// A click on the canvas answers a routine's `getpoint`. No command runs while a routine waits,
@@ -43,13 +48,16 @@ fn a_canvas_click_answers_a_routine_waiting_for_a_point() {
     use egui::{Event, Modifiers, PointerButton, vec2};
     let mut app = CadApp::new(Session::new(), Services::default());
     app.canvas.zoom_pending = false;
-    let mut h = egui_kittest::Harness::builder().with_size(vec2(1600.0, 1000.0)).build_ui_state(
-        |ui, app: &mut CadApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(cadcraft_ui_egui::framework::install_headless)
+        .with_size(vec2(1600.0, 1000.0))
+        .build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
     h.run_steps(3);
     h.state_mut().session.cmdline("(setq p (getpoint \"\nPick: \"))").unwrap();
     h.run_steps(2);
@@ -66,4 +74,99 @@ fn a_canvas_click_answers_a_routine_waiting_for_a_point() {
     let p = app.session.lisp_var("P").as_point().expect("a point");
     assert!((p[0] - target.x).abs() < 0.05 && (p[1] - target.y).abs() < 0.05, "{p:?}");
     assert!(app.session.selection().is_empty(), "the click selected nothing");
+}
+
+/// On the Start page a dropped LISP file is refused where the user can see it, and LISP still
+/// works in the next drawing (#4526).
+#[test]
+fn a_lisp_file_dropped_with_no_drawing_is_refused_and_says_why() {
+    let mut app = CadApp::new(Session::empty(), Services::default());
+    app.open_bytes("a.lsp", b"(defun c:a () (princ))");
+    let status = app.status.as_ref().map(|(message, _)| message.clone()).unwrap_or_default();
+    assert!(status.contains("no drawing is open"), "{status:?}");
+    // A page embedding the web app is not told that a file couldn't be opened.
+    assert!(app.take_open_error().is_none());
+
+    app.session.new_drawing(false);
+    app.open_bytes("a.lsp", b"(defun c:a () (princ))");
+    assert!(app.session.log.iter().any(|l| l == "a.lsp successfully loaded."), "{:?}", app.session.log);
+}
+
+/// A LISP file named at launch with a drawing still being read waits for that drawing: a routine
+/// lives in the drawing that is active when it loads, and the one that opens is the one worked in.
+#[test]
+fn a_launch_lisp_file_waits_for_the_drawing_being_read() {
+    use std::time::{Duration, Instant};
+
+    cadcraft_engine::cmd::file::set_io(cadcraft_engine::cmd::file::IoHooks {
+        read: |_, _| Ok(cadcraft_engine::doc::Drawing::new_metric()),
+        write: |_, _| Ok(b"0\nSECTION\n0\nENDSEC\n0\nEOF\n".to_vec()),
+        plot: None,
+    });
+    let dir = crate::temp_dir::TempDir::new("launch-lisp");
+    let plan = dir.file("plan.dxf", b"0\nEOF\n");
+    let tools = dir.file("tools.lsp", b"(defun c:hello () (princ \"hi from lisp\") (princ))");
+    let mut app = CadApp::new(Session::empty(), Services::default());
+    app.open_path(std::path::Path::new(&plan));
+    assert!(app.opening.busy());
+    // The stand-in drawing a launch makes while the file is read.
+    app.session.new_drawing(false);
+    app.open_lisp_files_after_reads([std::path::PathBuf::from(&tools)]);
+    assert!(!app.session.log.iter().any(|l| l.contains("successfully loaded")), "waits for the read: {:?}", app.session.log);
+
+    let t = Instant::now();
+    while app.opening.busy() && t.elapsed() < Duration::from_secs(10) {
+        app.finish_opening();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    app.finish_opening();
+    assert_eq!(app.session.state().unwrap().title, "plan.dxf", "the drawing that opened is active");
+    assert!(app.session.log.iter().any(|l| l.ends_with("tools.lsp successfully loaded.")), "{:?}", app.session.log);
+    app.session.cmdline("HELLO").unwrap();
+    assert_eq!(app.session.log.last().map(String::as_str), Some("hi from lisp"), "known in the drawing that opened");
+}
+
+/// Launch LISP files go one after another: while a routine waits, the rest stay queued (not
+/// refused and dropped), and the drawing's startup files are loaded before the first of them.
+#[test]
+fn launch_lisp_files_keep_their_order_and_wait_for_a_running_routine() {
+    let dir = crate::temp_dir::TempDir::new("launch-lisp-queue");
+    dir.file("acad.lsp", b"(setq base 5)");
+    let first = dir.file("first.lsp", b"(setq a (+ base 1)) (setq p (getpoint \"\nPick: \"))");
+    let second = dir.file("second.lsp", b"(setq b (+ a 1))");
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.session.set_lisp_support_dir(Some(dir.to_path_buf()));
+    app.open_lisp_files_after_reads([std::path::PathBuf::from(&first), std::path::PathBuf::from(&second)]);
+    assert_eq!(app.session.lisp_var("A").as_number(), Some(6.0), "acad.lsp ran before the launch file");
+    assert!(app.session.lisp_running(), "the first file waits for a point");
+    assert!(app.session.lisp_var("B").as_number().is_none(), "the second file is not tried while a routine runs");
+
+    app.session.cancel();
+    app.finish_opening();
+    assert_eq!(app.session.lisp_var("B").as_number(), Some(7.0), "the second file loads once the routine ended");
+}
+
+/// When the drawing a launch named does not open, its LISP files are not run in the stand-in.
+#[test]
+fn a_launch_lisp_file_is_not_loaded_when_its_drawing_does_not_open() {
+    cadcraft_engine::cmd::file::set_io(cadcraft_engine::cmd::file::IoHooks {
+        read: |_, _| Ok(cadcraft_engine::doc::Drawing::new_metric()),
+        write: |_, _| Ok(b"0\nSECTION\n0\nENDSEC\n0\nEOF\n".to_vec()),
+        plot: None,
+    });
+    let dir = crate::temp_dir::TempDir::new("launch-lisp-cancel");
+    let plan = dir.file("plan.dxf", b"0\nEOF\n");
+    let tools = dir.file("tools.lsp", b"(setq loaded 1)");
+    let mut app = CadApp::new(Session::empty(), Services::default());
+    app.open_path(std::path::Path::new(&plan));
+    app.session.new_drawing(false);
+    app.open_lisp_files_after_reads([std::path::PathBuf::from(&tools)]);
+    assert!(app.cancel_opening());
+    app.finish_opening();
+    assert!(app.session.lisp_var("LOADED").as_number().is_none(), "not run in the stand-in");
+    assert!(app.session.log.iter().any(|l| l.contains("tools.lsp: not loaded")), "{:?}", app.session.log);
+    // Nothing is left queued to run in a drawing opened later.
+    app.session.new_drawing(false);
+    app.finish_opening();
+    assert!(app.session.lisp_var("LOADED").as_number().is_none());
 }
