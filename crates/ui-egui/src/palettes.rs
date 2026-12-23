@@ -1553,7 +1553,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                 prop_row(ui, "Delta X", |ui| read_only(ui, &len(dlt.x)));
                 prop_row(ui, "Delta Y", |ui| read_only(ui, &len(dlt.y)));
                 // Length and angle keep the start point and move the end point.
-                num(ui, "Length", "length", len(dlt.len()), &mut set, &mut bad, ids);
+                num(ui, "Length", "length", len((l.b - l.a).len()), &mut set, &mut bad, ids);
                 num(ui, "Angle", "angle", real(dlt.angle().to_degrees()), &mut set, &mut bad, ids);
             }
             EntityKind::Circle(c) => {
@@ -1771,7 +1771,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                 ] {
                     prop_row(ui, label, |ui| read_only(ui, &value));
                 }
-                num(ui, "Length", "length", shared("line.length", &|k| line(k).map(|l| lenx((l.b.xy() - l.a.xy()).len()))), &mut set, &mut bad, ids);
+                num(ui, "Length", "length", shared("line.length", &|k| line(k).map(|l| lenx((l.b - l.a).len()))), &mut set, &mut bad, ids);
                 num(
                     ui,
                     "Angle",
@@ -2152,6 +2152,32 @@ mod tests {
         app.run("properties.set", json!({ "handles": [circles[1].clone()], "radius": 2.000001 })).unwrap();
         let h = palette(app);
         assert!(h.query_all_by_value(VARIES).count() > 0, "radii 2 and 2.000001 vary");
+    }
+
+    /// The palette, for one line and for several, and Quick Properties show a sloped line's 3D
+    /// length, as LIST does (#4505).
+    #[test]
+    fn a_sloped_line_shows_its_3d_length() {
+        use cadcraft_doc::{EntityKind, Line};
+        use cadcraft_geom::Vec3;
+        let mut app = CadApp::new(Session::default(), Services::default());
+        // 5 long each, 3 of it in plan.
+        let handles = [0.0, 9.0]
+            .map(|y| app.session.add_entity(EntityKind::Line(Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(3.0, y, 4.0) })).unwrap().hex());
+        let quick: fn(&mut CadApp, &mut egui::Ui) = |app, ui| {
+            app.session.settings.qpmode = true;
+            crate::quick::quick_properties(app, &ui.ctx().clone());
+        };
+        for (name, section, shown) in [
+            ("one", properties_section as fn(&mut CadApp, &mut egui::Ui), &handles[..1]),
+            ("several", properties_section, &handles[..]),
+            ("quick", quick, &handles[..1]),
+        ] {
+            app.run("select", json!({ "handles": shown })).unwrap();
+            let texts = painted_texts(&mut app, section);
+            let length = texts.iter().position(|t| t == "Length").and_then(|i| texts.get(i + 1));
+            assert_eq!(length.map(String::as_str), Some("5.0000"), "{name}; painted: {texts:?}");
+        }
     }
 
     /// Two objects of each type, selected together: the palette shows the type's properties (not
