@@ -17,6 +17,7 @@ use super::super::{CommandSpec, bad, str_param};
 use super::{base64_decode, io};
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
+mod detail;
 mod export;
 
 /// Objects compared per drawing; more are left out (and the result says so).
@@ -70,7 +71,10 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["Tools", "Compare Drawings..."])
             .params(
                 "{path} | {data: base64, name} | {document: index or title} → {other, added: [{handle, type}], removed, \
-                 changed: [{handle, other, type, what}], counts: {added, removed, changed, common}, regions, truncated, message}",
+                 changed: [{handle, other, type, what, detail}], counts: {added, removed, changed, common}, regions, truncated, message}. \
+                 detail says what changed inside the object; \"old\" is the value in the other drawing (the one compared with), \"new\" the value in this drawing: \
+                 {text: {old, new}} for TEXT and MTEXT, {attribs: [{tag, old, new}]} for a block reference (null when only one has the tag), \
+                 {moved, scaled, rotated, block: {old, new}} for a reference, {properties: [layer, color, linetype, lineweight, ltscale]} for changed properties; {} when only other geometry changed",
             )
             .noundo()
             .interactive(|_| Ok(Box::new(CompareM))),
@@ -403,7 +407,8 @@ fn run_compare(s: &mut Session, p: &Value) -> Result<Value> {
                 (true, false) => "geometry",
                 _ => "properties",
             };
-            Some(json!({ "handle": a.hex(), "other": b.hex(), "type": x.kind.type_name(), "what": what }))
+            let detail = other.entity(*b).map_or_else(|| json!({}), |y| detail::detail(x, y, *props));
+            Some(json!({ "handle": a.hex(), "other": b.hex(), "type": x.kind.type_name(), "what": what, "detail": detail }))
         })
         .collect();
     let message = format!(
