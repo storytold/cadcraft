@@ -112,10 +112,10 @@ pub(super) fn set_twist(s: &mut Session, target: Target, twist: f64) -> Result<(
     Ok(())
 }
 
-/// Record a layout viewport's twist change as one undo step, `before` being the drawing (and
-/// selection) before it. Nothing when the twist did not change, and nothing inside a LISP routine
-/// (its own single step holds it).
-pub(super) fn record_viewport_edit(s: &mut Session, before: (Arc<cadcraft_doc::Drawing>, Vec<Handle>), h: Handle) -> Result<()> {
+/// Record a layout viewport's twist change as one undo step labelled `label`, `before` being the
+/// drawing (and selection) before it. Nothing when the twist did not change, and nothing inside a
+/// LISP routine (its own single step holds it).
+pub(super) fn record_viewport_edit(s: &mut Session, before: (Arc<cadcraft_doc::Drawing>, Vec<Handle>), h: Handle, label: &str) -> Result<()> {
     let old = before.0.entity(h).and_then(|e| match &e.kind {
         EntityKind::Viewport(vp) => Some(vp.view_twist()),
         _ => None,
@@ -125,14 +125,14 @@ pub(super) fn record_viewport_edit(s: &mut Session, before: (Arc<cadcraft_doc::D
     }
     let st = s.state_mut()?;
     if !Arc::ptr_eq(&before.0, &st.doc) {
-        st.push_undo(Snapshot { label: "DView".into(), doc: before.0, selection: before.1 });
+        st.push_undo(Snapshot { label: label.into(), doc: before.0, selection: before.1 });
         st.revision += 1;
     }
     Ok(())
 }
 
 /// The drawing and selection now, for [`record_viewport_edit`].
-fn snapshot(s: &Session) -> Result<(Arc<cadcraft_doc::Drawing>, Vec<Handle>)> {
+pub(super) fn snapshot(s: &Session) -> Result<(Arc<cadcraft_doc::Drawing>, Vec<Handle>)> {
     let st = s.state()?;
     Ok((st.doc.clone(), st.selection.clone()))
 }
@@ -143,7 +143,7 @@ fn run_dview(s: &mut Session, p: &Value) -> Result<Value> {
     let before = snapshot(s)?;
     set_twist(s, t, deg.to_radians())?;
     if let Target::Viewport(h) = t {
-        record_viewport_edit(s, before, h)?;
+        record_viewport_edit(s, before, h, "DView")?;
     }
     let v = s.state()?.view();
     Ok(json!({ "twist": v.twist.to_degrees() }))
@@ -253,7 +253,7 @@ impl DviewM {
     /// regenerated.
     fn end(&mut self, s: &mut Session) -> Result<()> {
         if let (Some(Target::Viewport(h)), Some(before)) = (self.target, self.before.take()) {
-            record_viewport_edit(s, before, h)?;
+            record_viewport_edit(s, before, h, "DView")?;
         }
         s.touch();
         Ok(())

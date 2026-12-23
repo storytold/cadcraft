@@ -1,5 +1,5 @@
 //! View menu: ZOOM (with Realtime and Dynamic), PAN, REGEN, REDRAW, named views (VIEW), the view
-//! twist (DVIEW TWist), layout switching.
+//! twist (DVIEW TWist, PLAN), layout switching.
 
 use cadcraft_doc::{BlockBoundsCache, Drawing, Space, entity_bounds, entity_bounds_cached};
 use cadcraft_geom::{Bounds2, Vec2};
@@ -13,6 +13,7 @@ use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step, View};
 
 mod dview;
 mod named_views;
+mod plan;
 mod vports;
 
 pub(super) use vports::{config_names, config_tiles, model_vports, tile_model};
@@ -113,6 +114,7 @@ pub fn specs() -> Vec<CommandSpec> {
         .noundo(),
         CommandSpec::new("layout.set", "Switch Layout", run_layout_set).params("{name: \"Model\" | layout name}").noundo(),
     ];
+    v.extend(plan::specs());
     v.extend(named_views::specs());
     v.extend(vports::specs());
     v
@@ -375,7 +377,7 @@ fn run_view_set(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("view.set", "the view is too large to show. Nothing was changed"));
     }
     if let Some(dview::Target::Viewport(h)) = target {
-        dview::record_viewport_edit(s, before, h)?;
+        dview::record_viewport_edit(s, before, h, "DView")?;
     }
     ok()
 }
