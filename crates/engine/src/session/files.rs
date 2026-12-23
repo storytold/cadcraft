@@ -1,4 +1,4 @@
-use super::{DocState, Drawing, EngineError, Result, Session, Space, Value, Vec2, View, cmd};
+use super::{DocState, Drawing, EngineError, Result, Session, Space, Value, View, cmd};
 
 impl Session {
     /// Append a new untitled drawing (`DrawingN`, metric or imperial default view), end a running command, make it active, bump the document epoch and return its index.
@@ -6,7 +6,7 @@ impl Session {
         self.untitled_counter += 1;
         let d = if metric { Drawing::new_metric() } else { Drawing::new_imperial() };
         let mut st = DocState::new(d, &format!("Drawing{}", self.untitled_counter), None);
-        st.set_view_quiet(if metric { View { center: Vec2::new(210.0, 148.5), height: 297.0, twist: 0.0 } } else { View::default() });
+        st.set_view_quiet(crate::view::start_view(metric));
         self.end_running();
         self.docs.push(st);
         self.active = self.docs.len() - 1;
@@ -31,6 +31,11 @@ impl Session {
     /// changes the drawing next (RECOVER) and says it, if still true, afterwards.
     pub(crate) fn open_drawing_unsaid(&mut self, d: Drawing, title: &str, path: Option<String>) -> usize {
         let mut st = DocState::new(d, title, path);
+        // The first pick or snap in a large drawing found no spatial index and built it then,
+        // freezing the window for a second or more: start it now, beside the rest of opening
+        // (measuring the extents below) and the first frames (#1087).
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = crate::spatial::warm(&st.doc);
         // The view the file was saved at is the one every other reader opens on. Fitting the
         // extents instead showed a drawing whose extents are dominated by far-off geometry at a
         // view hundreds of times its content, with the drawing sub-pixel and no way to zoom in
@@ -119,6 +124,8 @@ impl Session {
             Err(_) => {
                 self.docs.truncate(n);
                 self.lisp_forget_closed();
+                // The dropped drawing's index may have been built in the background already.
+                crate::spatial::forget_closed(self.docs.iter().flat_map(|doc| [&*doc.doc, &**doc.drawing()]));
                 self.active = self.active.min(self.docs.len().saturating_sub(1));
                 self.bump_doc_epoch();
                 Err(EngineError::Internal("open".into(), "panic".into()))

@@ -20,7 +20,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("xclip", "Clip Xref", run)
             .menu(&["Modify", "Clip", "Xref"])
             .alias(&["xc"])
-            .params("{handles? | handle? (block or xref references, default the selection), option?: new|on|off|delete|polyline|clipdepth|query (default new with a boundary, else query), rectangle?: [[x,y],[x,y]] | points?: [[x,y],…] (3 to 4096, drawing coordinates) | polyline?: handle of a closed polyline, invert?: bool (hide what is inside)} → {handles, option} (query: {clips: [{handle, boundary, enabled, inverted}]}; polyline: {polylines})")
+            .params("{handles? | handle? (block or xref references, default the selection), option?: new|on|off|invert|delete|polyline|clipdepth|query (default new with a boundary, else query), rectangle?: [[x,y],[x,y]] | points?: [[x,y],…] (3 to 4096, drawing coordinates) | polyline?: handle of a closed polyline, invert?: bool (hide what is inside)} → {handles, option} (query: {clips: [{handle, boundary, enabled, inverted}]}; polyline: {polylines})")
             .enabled(has_doc)
             .interactive(|_| Ok(Box::new(XclipM::default()))),
         CommandSpec::new("xclipframe", "Xref Clip Frame", run_frame)
@@ -135,6 +135,25 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
                     .map_err(|e| bad("xclip", e.to_string()))?;
             }
         }
+        // Flips what the clip keeps (the invert arrow grip): every reference changes, or none.
+        "invert" | "i" => {
+            let d = s.doc()?;
+            if !hs.iter().all(|h| matches!(d.entity(*h).map(|e| &e.kind), Some(EntityKind::Insert(i)) if i.clip.is_some())) {
+                return Err(bad("xclip", "no clipping boundary on the selected reference"));
+            }
+            let mut seen = std::collections::HashSet::new();
+            for h in hs.iter().filter(|h| seen.insert(**h)) {
+                s.doc_mut()?
+                    .modify_entity(*h, |e| {
+                        if let EntityKind::Insert(i) = &mut e.kind
+                            && let Some(c) = &mut i.clip
+                        {
+                            c.inverted = !c.inverted;
+                        }
+                    })
+                    .map_err(|e| bad("xclip", e.to_string()))?;
+            }
+        }
         "delete" | "d" => {
             for h in &hs {
                 set_clip(s, *h, None)?;
@@ -170,7 +189,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
                 .collect();
             return Ok(json!({ "clips": clips }));
         }
-        o => return Err(bad("xclip", format!("unknown option \"{o}\" (new, on, off, delete, polyline, clipdepth or query)"))),
+        o => return Err(bad("xclip", format!("unknown option \"{o}\" (new, on, off, invert, delete, polyline, clipdepth or query)"))),
     }
     Ok(json!({ "handles": hexes(&hs), "option": option }))
 }

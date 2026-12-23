@@ -503,10 +503,16 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.doc_mut()?;
     let Some(src) = d.layouts.iter().find(|l| l.name == from).cloned() else { return Err(bad("layout.copy", "no such layout")) };
     let order = d.layouts.iter().map(|l| l.tab_order).max().unwrap_or(0).saturating_add(1);
+    let copies: std::collections::HashMap<Handle, Handle> = src.entities.iter().map(|e| (e.handle, d.new_handle())).collect();
     let mut store = EntityStore::new();
     for e in src.entities.iter() {
-        let h = d.new_handle();
-        store.push(Entity { handle: h, ..Entity::clone(e) });
+        let Some(&handle) = copies.get(&e.handle) else { continue };
+        let mut copy = Entity { handle, ..Entity::clone(e) };
+        // A clipped viewport takes the copy of its boundary, not the one left on the source layout.
+        if let EntityKind::Viewport(v) = &mut copy.kind {
+            v.clip = v.clip.map(|c| copies.get(&c).copied().unwrap_or(c));
+        }
+        store.push(copy);
     }
     d.layouts.push(Layout {
         name: to.clone(),
@@ -518,6 +524,7 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
         ucs_previous: Vec::new(),
         limits: src.limits,
         flags: src.flags,
+        block_name: None,
     });
     Ok(json!({ "name": to }))
 }
@@ -1276,8 +1283,9 @@ fn plot_window(s: &Session, p: &Value, cmd: &str, space: &Space) -> Result<Optio
         (_, None) | (Space::Model, Some("extents")) | (Space::Paper(_), Some("layout")) => return Ok(None),
         (Space::Paper(_), Some(_)) => return Err(bad(cmd, "a layout plots its whole sheet: `plotArea` must be layout")),
         (Space::Model, Some("display")) => {
-            let st = s.state()?;
-            let v = st.views.iter().find(|(sp, _)| *sp == Space::Model).map(|(_, v)| *v).unwrap_or_default();
+            // Display is the rectangle in the live view's frame. Keep `plotArea` in
+            // the plotter options so it does not rotate these bounds like a world window.
+            let v = s.state()?.live_model_view().unwrap_or_default();
             let (px, py) = s.viewport_px;
             let aspect = if px.is_finite() && py.is_finite() && px > 0.0 && py > 0.0 { px / py } else { 1.0 };
             let half = Vec2::new(v.height * aspect / 2.0, v.height / 2.0);

@@ -10,11 +10,12 @@ use cadcraft_geom::Arc;
 /// the multiline's scale, so a small area around a vertex alone would miss them.
 fn add_mline_vertex_hits(s: &Session, area: &crate::select::SelectArea, hs: &mut Vec<Handle>) {
     let Some(d) = s.try_doc() else { return };
-    let Some(store) = d.space(&s.space()) else { return };
+    let space = s.space();
+    let Some(store) = d.space(&space) else { return };
     let frozen = s.viewport_frozen();
     for e in store.iter() {
         if let EntityKind::MLine(m) = &e.kind
-            && crate::select::selectable(d, e, frozen)
+            && crate::select::selectable(d, &space, e, frozen)
             && !hs.contains(&e.handle)
             && m.vertices.iter().any(|v| area.contains(v.p.xy()))
         {

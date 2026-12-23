@@ -166,6 +166,61 @@ fn changed_page_fields_override_only_their_saved_groups() {
 }
 
 #[test]
+fn a_layout_read_without_plot_flags_keeps_its_group_75() {
+    // No group 70, so no standard scale flag: a reader takes group 75 (0 here) as nothing. At 1:1
+    // the generated flags have it on, but with no 70 written the kept 75 still means nothing and
+    // stays as read.
+    let source = source(3, 11952).replace("70\n11952\n", "").replace("143\n3.56\n", "143\n1\n").replace("147\n0.37\n", "147\n1\n");
+    let expected = plots(&source);
+    let drawing = read(source.as_bytes(), "source.dxf").unwrap();
+    assert!(drawing.layouts.iter().all(|layout| layout.page.scale == 1.0 && !layout.page.scale_to_fit));
+    let actual = plots(&String::from_utf8(write(&drawing, "saved.dxf").unwrap()).unwrap());
+    for (layout, tags) in &expected {
+        assert_eq!(tags.get(&75).map(String::as_str), Some("0"));
+        assert_eq!(actual[layout].get(&75), tags.get(&75), "{layout}: {:?}", actual[layout]);
+    }
+}
+
+#[test]
+fn a_layout_read_without_plot_flags_gets_them_when_its_page_changes_them() {
+    // No group 70 and a custom scale. Each edit changes the generated flags, so a 70 is written
+    // and the edit survives a reopen; with fit or 1:1 the group 75 follows it.
+    let source = source(3, 11952).replace("70\n11952\n", "");
+    type Edit = fn(&mut cadcraft_doc::PageSetup);
+    let edits: [(&str, Edit); 3] =
+        [("lineweights", |page| page.lineweights = !page.lineweights), ("fit", |page| page.scale_to_fit = true), ("1:1", |page| page.scale = 1.0)];
+    for (what, edit) in edits {
+        let mut drawing = read(source.as_bytes(), "source.dxf").unwrap();
+        assert!(drawing.layouts.iter().all(|layout| !layout.page.scale_to_fit && layout.page.scale != 1.0));
+        drawing.layouts.iter_mut().for_each(|layout| edit(&mut layout.page));
+        let text = String::from_utf8(write(&drawing, "saved.dxf").unwrap()).unwrap();
+        let reopened = read(text.as_bytes(), "saved.dxf").unwrap();
+        for (layout, before) in reopened.layouts.iter().zip(&drawing.layouts) {
+            let (page, want) = (&layout.page, &before.page);
+            assert_eq!(
+                (page.lineweights, page.scale_to_fit, page.scale),
+                (want.lineweights, want.scale_to_fit, want.scale),
+                "{what}: {}",
+                layout.name
+            );
+            if what == "1:1" {
+                assert_eq!(page.file_standard_scale, Some((16, 1.0)), "{what}: {}", layout.name);
+            }
+        }
+    }
+}
+
+#[test]
+fn turning_on_fit_without_a_kept_group_75_writes_one() {
+    // Flags without 16 and no group 75: fit turns 16 on, and the 75 that goes with it is added.
+    let source = source(3, 11936).replace("75\n0\n", "");
+    let mut drawing = read(source.as_bytes(), "source.dxf").unwrap();
+    drawing.layouts.iter_mut().for_each(|layout| layout.page.scale_to_fit = true);
+    let reopened = read(&write(&drawing, "saved.dxf").unwrap(), "saved.dxf").unwrap();
+    assert!(reopened.layouts.iter().all(|layout| layout.page.scale_to_fit), "{:?}", reopened.layouts.iter().map(|l| &l.page).collect::<Vec<_>>());
+}
+
+#[test]
 fn changing_only_paper_or_device_keeps_other_plot_settings() {
     cadcraft_io::dwg_worker::allow_in_process();
     let source = source(3, 11952);

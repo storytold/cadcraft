@@ -127,6 +127,9 @@ struct Prepared {
     /// The DIMPOST and DIMAPOST templates of each dimension style (by lowercase name), when a
     /// prefix or suffix is edited: a dimension's are worked out after its other edits.
     posts: Option<HashMap<String, (String, String)>>,
+    /// Multileaders with block content: the block's attachment anchor X (its extents centre or
+    /// its insertion point, whichever is nearer a landing end), used to pick the dogleg side.
+    mleader_block_x: HashMap<Handle, f64>,
 }
 
 impl Prepared {
@@ -134,8 +137,9 @@ impl Prepared {
         let mut out = Prepared::default();
         let two_points = str_param(p, "justify").and_then(crate::cmd::draw::justify).is_some_and(|(h, _)| matches!(h, HAlign::Aligned | HAlign::Fit));
         let moves_text = p.get("textPositionX").is_some() || p.get("textPositionY").is_some();
+        let sets_dogleg = p.get("dogleg").and_then(Value::as_f64).is_some_and(|x| x.is_finite() && x >= 0.0);
         let posts = ["prefix", "suffix", "altPrefix", "altSuffix"].iter().any(|k| p.get(*k).is_some());
-        if !(two_points || moves_text || posts) {
+        if !(two_points || moves_text || sets_dogleg || posts) {
             return out;
         }
         for h in hs {
@@ -159,6 +163,11 @@ impl Prepared {
                     // Where Properties shows the text: in paper space a negative DIMLFAC scales it.
                     let paper = d.space_of(*h).is_some_and(|s| s.is_paper());
                     out.text_pos.insert(*h, cadcraft_render::dimension_in_space(d, dm, paper).text_pos);
+                }
+                EntityKind::MLeader(m) if sets_dogleg && !m.leaders.is_empty() => {
+                    if let Some(b) = &m.block {
+                        out.mleader_block_x.insert(*h, mleader_block_anchor_x(d, m, b));
+                    }
                 }
                 _ => {}
             }
@@ -206,6 +215,9 @@ fn shift(t: &mut Text, d: Vec2) {
 /// name read from a file).
 fn set_override(dm: &mut cadcraft_doc::Dimension, field: &'static str, v: Value) {
     dm.overrides.retain(|k, _| DimStyle::field_name(k) != Some(field));
+    if field == "textInside" {
+        crate::cmd::annotate::forget_text_inside(dm);
+    }
     dm.overrides.insert(field.to_string(), v);
 }
 
@@ -414,6 +426,12 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
+    // A multileader's landing length; zero is no landing (#3134).
+    if let Some(v) = p.get("dogleg").filter(|v| !v.is_null())
+        && !v.as_f64().is_some_and(|x| x.is_finite() && x >= 0.0)
+    {
+        return Err(bad("properties.set", "`dogleg` must be zero or a positive number"));
+    }
     // A viewport scale goes to every viewport of the call or to none: a locked one keeps its
     // scale, as `viewport.set` has it, unless the call unlocks it, and one that `mspace` can't
     // enter, or whose view at that scale it can't enter or whose scale would then be none to
@@ -501,7 +519,7 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                     text_position(t, &c, took);
                 }
                 EntityKind::MText(t) => mtext(t, &c, took),
-                EntityKind::MLeader(m) => mleader(m, &c, took),
+                EntityKind::MLeader(m) => mleader(m, &c, h, took),
                 EntityKind::LwPolyline(pl) => {
                     if let Some(x) = c.num("width").filter(|x| *x >= 0.0) {
                         pl.const_width = x;
@@ -549,8 +567,85 @@ fn viewport(v: &mut Viewport, c: &Call<'_>, used: &mut Used<'_>) {
     }
 }
 
-/// A multileader's text: its contents (#1081) and height.
-fn mleader<'c>(m: &mut cadcraft_doc::MLeader, c: &'c Call<'_>, used: &mut Used<'c>) {
+/// Extents centre of a multileader's block reference, preferring its block geometry alone (as
+/// `mleader_content::apply` centres it) and falling back to the full bounds when geometry is empty.
+fn mleader_block_center(d: &Drawing, b: &Insert) -> Option<Vec2> {
+    let center_of = |ins: Insert| {
+        let probe = Entity { handle: Handle(0), common: Default::default(), kind: EntityKind::Insert(ins) };
+        let bounds = cadcraft_doc::entity_bounds(d, &probe, 0);
+        (!bounds.is_empty()).then(|| bounds.center()).filter(|c| c.is_finite())
+    };
+    if !b.attribs.is_empty() { center_of(Insert { attribs: Vec::new(), ..b.clone() }).or_else(|| center_of(b.clone())) } else { center_of(b.clone()) }
+}
+
+/// X coordinate of the block's attachment anchor: its extents centre or its insertion point,
+/// whichever sits closer to a landing end (the attachment mode is not stored on the multileader).
+fn mleader_block_anchor_x(d: &Drawing, m: &cadcraft_doc::MLeader, b: &Insert) -> f64 {
+    let ins = b.insert.xy();
+    let Some(ctr) = mleader_block_center(d, b) else {
+        return ins.x;
+    };
+    let land = m.landing.xy();
+    let pos = land + Vec2::new(m.dogleg, 0.0);
+    let neg = land + Vec2::new(-m.dogleg, 0.0);
+    let end_dist = |pt: Vec2| pt.dist(pos).min(pt.dist(neg));
+    let d_ins = end_dist(ins);
+    let d_ctr = end_dist(ctr);
+    if d_ctr + 1e-9 < d_ins {
+        return ctr.x;
+    }
+    if d_ins + 1e-9 < d_ctr {
+        return ins.x;
+    }
+    // Tie (e.g. a symmetric block, or one whose insertion point and centre land on opposite
+    // dogleg ends): prefer whichever sits closer to the leader-inferred landing end.
+    let leader_end = if m.leaders.first().and_then(|l| l.first()).is_some_and(|a| a.x > land.x) { neg } else { pos };
+    if ctr.dist(leader_end) + 1e-9 < ins.dist(leader_end) { ctr.x } else { ins.x }
+}
+
+/// Side the multileader's landing runs toward (`+1.0` or `-1.0`): the side of the landing that
+/// `content_x` lies on, falling back to the leader direction when it sits on the landing. For text
+/// this is the side `draw_mleader` draws; for a block the caller passes its attachment anchor X,
+/// which can differ from the insertion X `draw_mleader` uses.
+fn dogleg_dir(m: &cadcraft_doc::MLeader, content_x: f64) -> f64 {
+    let dx = content_x - m.landing.x;
+    let left = dx < -1e-12 || (dx <= 1e-12 && m.leaders.first().and_then(|l| l.first()).is_some_and(|a| a.x > m.landing.x));
+    if left { -1.0 } else { 1.0 }
+}
+
+/// A multileader's landing (dogleg) length and arrowhead size (#3134), zero for none, and its
+/// text: its contents (#1081) and height.
+fn mleader<'c>(m: &mut cadcraft_doc::MLeader, c: &'c Call<'_>, h: Handle, used: &mut Used<'c>) {
+    // The attached text and block move with the landing's end. A length whose move would overflow
+    // is not applied, so it is reported as ignored rather than leaving the content behind.
+    // A stored length that is not finite gives no delta to move by: the content stays put.
+    if let Some(x) = c.num("dogleg").filter(|x| *x >= 0.0) {
+        let delta = x - m.dogleg;
+        let moves = delta.is_finite() && delta != 0.0;
+        let text_x = m.text.as_ref().filter(|_| moves).map(|t| t.insert.x + delta * dogleg_dir(m, t.insert.x));
+        let block_shift = m.block.as_ref().filter(|_| moves && !m.leaders.is_empty()).map(|b| {
+            let anchor_x = c.prep.mleader_block_x.get(&h).copied().unwrap_or(b.insert.x);
+            (b.insert.x, delta * dogleg_dir(m, anchor_x))
+        });
+        if text_x.is_none_or(f64::is_finite) && block_shift.is_none_or(|(bx, shift)| (bx + shift).is_finite()) {
+            if let (Some(t), Some(tx)) = (&mut m.text, text_x) {
+                t.insert.x = tx;
+            }
+            if let (Some(b), Some((_, shift))) = (&mut m.block, block_shift) {
+                let mut k = EntityKind::Insert(b.clone());
+                k.transform(&cadcraft_geom::Mat3::translate(Vec2::new(shift, 0.0)));
+                if let EntityKind::Insert(nb) = k {
+                    *b = nb;
+                }
+            }
+            m.dogleg = x;
+            used.insert("dogleg");
+        }
+    }
+    if let Some(x) = c.num("arrowSize").filter(|x| *x >= 0.0) {
+        m.arrow_size = x;
+        used.insert("arrowSize");
+    }
     let Some(t) = &mut m.text else { return };
     if let Some(v) = str_param(c.p, "text") {
         t.contents = v.replace('\n', "\\P");
@@ -621,16 +716,24 @@ fn line(l: &mut Line, c: &Call<'_>, used: &mut Used<'_>) {
     {
         used.insert("end");
     }
-    // Length / angle keep the start point and move the end point.
+    // Length / angle keep the start point and move the end point. The length is the 3D one and
+    // keeps the line's slope (#4505); the angle turns the line in plan.
     let (a, b) = (l.a.xy(), l.b.xy());
-    let length = c.num("length").filter(|x| *x > 0.0 && *x < 1e15);
-    let len = length.unwrap_or_else(|| a.dist(b));
+    let (run, rise, full) = (a.dist(b), l.b.z - l.a.z, (l.b - l.a).len());
+    // A slope can't be scaled when its length is past the largest number, or so small that it is
+    // stored rounded.
+    let length = c.num("length").filter(|x| *x > 0.0 && *x < 1e15 && (rise == 0.0 || full.is_normal()));
+    // `d * x / full`, in the order that neither overflows nor drops a tiny `d` on the way.
+    let scaled = |d: f64, x: f64| if x >= 1.0 && (d * x).is_finite() { d * x / full } else { d / full * x };
+    let (len, z) = match length {
+        Some(x) if rise != 0.0 => (scaled(run, x), l.a.z + scaled(rise, x)),
+        _ => (length.unwrap_or(run), l.b.z),
+    };
     let ang = c.num("angle").map(f64::to_radians).unwrap_or_else(|| a.angle_to(b));
     if length.is_some() || c.num("angle").is_some() {
-        let e = Vec2::polar(a, len, ang);
+        let e = Vec2::polar(a, len, ang).to3(z);
         if e.is_finite() {
-            l.b.x = e.x;
-            l.b.y = e.y;
+            l.b = e;
             if length.is_some() {
                 used.insert("length");
             }
@@ -918,6 +1021,9 @@ fn dimension<'c>(dm: &mut Dimension, c: &'c Call<'_>, h: Handle, used: &mut Used
         };
         for f in names.iter().filter_map(Value::as_str).filter_map(field) {
             dm.overrides.retain(|k, _| DimStyle::field_name(k) != Some(f));
+            if f == "textInside" {
+                crate::cmd::annotate::forget_text_inside(dm);
+            }
         }
         used.insert("clear");
     }
@@ -987,6 +1093,93 @@ mod tests {
             EntityKind::Hatch(ha) => ha.clone(),
             other => panic!("{h:?} is a {}", other.type_name()),
         }
+    }
+
+    #[test]
+    fn a_sloped_lines_length_is_its_3d_length() {
+        // From (1, 2, 3), `d` to the end; the values set; the end and the length after (#4505).
+        let v = |p: [f64; 3]| cadcraft_geom::Vec3::new(p[0], p[1], p[2]);
+        for (d, set, end, length) in [
+            ([3.0, 0.0, 4.0], json!({}), [3.0, 0.0, 4.0], 5.0),
+            ([3.0, 0.0, 4.0], json!({ "length": 10 }), [6.0, 0.0, 8.0], 10.0),
+            ([2.0, 3.0, 6.0], json!({ "length": 3.5 }), [1.0, 1.5, 3.0], 3.5),
+            ([3.0, 0.0, -4.0], json!({ "length": 10 }), [6.0, 0.0, -8.0], 10.0),
+            // The angle turns the line in plan and leaves its length and slope.
+            ([3.0, 0.0, 4.0], json!({ "angle": 90 }), [0.0, 3.0, 4.0], 5.0),
+            ([3.0, 0.0, 4.0], json!({ "length": 10, "angle": 90 }), [0.0, 6.0, 8.0], 10.0),
+            // A vertical line stays vertical.
+            ([0.0, 0.0, 4.0], json!({ "length": 10 }), [0.0, 0.0, 10.0], 10.0),
+            // A level line as before.
+            ([3.0, 4.0, 0.0], json!({ "length": 10 }), [6.0, 8.0, 0.0], 10.0),
+        ] {
+            let mut s = Session::new();
+            let start = v([1.0, 2.0, 3.0]);
+            let h = s.add_entity(EntityKind::Line(Line { a: start, b: start + v(d) })).unwrap();
+            let mut p = set.clone();
+            p["handles"] = json!([h.hex()]);
+            if set != json!({}) {
+                s.execute("properties.set", &p).unwrap();
+            }
+            let got = s.execute("properties", &json!({ "handles": [h.hex()] })).unwrap()["objects"][0]["length"].as_f64().unwrap();
+            assert!((got - length).abs() < 1e-9, "{d:?} {set}: length {got}");
+            let EntityKind::Line(l) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("not a line") };
+            assert_eq!(l.a, start);
+            assert!((l.b - start - v(end)).len() < 1e-9, "{d:?} {set}: {l:?}");
+        }
+    }
+
+    #[test]
+    fn a_slope_too_long_or_too_short_to_scale_keeps_its_ends() {
+        for d in [1.5e308, 5e-324] {
+            let mut s = Session::new();
+            let (a, b) = (cadcraft_geom::Vec3::new(0.0, 0.0, 0.0), cadcraft_geom::Vec3::new(d, 0.0, d));
+            let h = s.add_entity(EntityKind::Line(Line { a, b })).unwrap();
+            let r = s.execute("properties.set", &json!({ "handles": [h.hex()], "length": 10 })).unwrap();
+            assert_eq!((&r["changed"], &r["ignored"]), (&json!(0), &json!(["length"])));
+            let EntityKind::Line(l) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("not a line") };
+            assert_eq!((l.a, l.b), (a, b));
+        }
+    }
+
+    #[test]
+    fn an_extreme_slope_is_kept_when_its_length_is_set() {
+        // The run and rise from the origin, the length set, and the run and rise after.
+        for (d, length, end) in
+            [([1e10, 5e-324], 1e14, [1e14, 4.9407e-320]), ([3e-300, 4e-300], 5e-10, [3e-10, 4e-10]), ([3e300, 4e300], 5e14, [3e14, 4e14])]
+        {
+            let mut s = Session::new();
+            let (a, b) = (cadcraft_geom::Vec3::new(0.0, 0.0, 0.0), cadcraft_geom::Vec3::new(d[0], 0.0, d[1]));
+            let h = s.add_entity(EntityKind::Line(Line { a, b })).unwrap();
+            s.execute("properties.set", &json!({ "handles": [h.hex()], "length": length })).unwrap();
+            let EntityKind::Line(l) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("not a line") };
+            // 5e-324 is stored as 4.9407e-324, and what comes of it to about four digits.
+            let near = |got: f64, want: f64| (got / want - 1.0).abs() < 1e-4;
+            assert!(near(l.b.x, end[0]) && near(l.b.z, end[1]), "{d:?} to {length}: {l:?}");
+        }
+    }
+
+    #[test]
+    fn a_level_lines_length_and_angle_are_set_exactly() {
+        let at = |x: f64, y: f64, z: f64| cadcraft_geom::Vec3::new(x, y, z);
+        let mut s = Session::new();
+        let h = s.add_entity(EntityKind::Line(Line { a: at(0.0, 0.0, 0.9), b: at(11.0, 0.0, 0.9) })).unwrap();
+        s.execute("properties.set", &json!({ "handles": [h.hex()], "length": 15 })).unwrap();
+        let end = |s: &Session| match &s.doc().unwrap().entity(h).unwrap().kind {
+            EntityKind::Line(l) => l.b,
+            k => panic!("not a line: {k:?}"),
+        };
+        assert_eq!(end(&s), at(15.0, 0.0, 0.9));
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                if let EntityKind::Line(l) = &mut e.kind {
+                    l.a.z = 0.2;
+                }
+            })
+            .unwrap();
+        // 0.2 + (0.9 - 0.2) is not 0.9: the angle leaves the end's Z alone.
+        s.execute("properties.set", &json!({ "handles": [h.hex()], "angle": 0 })).unwrap();
+        assert_eq!(end(&s), at(15.0, 0.0, 0.9));
     }
 
     #[test]
