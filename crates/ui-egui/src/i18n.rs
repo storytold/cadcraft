@@ -29,12 +29,16 @@ pub enum Preference {
     Spanish,
     #[serde(rename = "cs")]
     Czech,
+    #[serde(rename = "sk")]
+    Slovak,
     #[serde(rename = "ru")]
     Russian,
     #[serde(rename = "fr")]
     French,
     #[serde(rename = "zh")]
     Chinese,
+    #[serde(rename = "zh-TW")]
+    TraditionalChinese,
     #[serde(rename = "it")]
     Italian,
     #[serde(rename = "ko")]
@@ -67,7 +71,7 @@ pub enum Preference {
     Bangla,
 }
 impl Preference {
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 29] = [
         Self::Auto,
         Self::English,
         Self::Greek,
@@ -77,9 +81,11 @@ impl Preference {
         Self::German,
         Self::Spanish,
         Self::Czech,
+        Self::Slovak,
         Self::Russian,
         Self::French,
         Self::Chinese,
+        Self::TraditionalChinese,
         Self::Italian,
         Self::Korean,
         Self::Swedish,
@@ -134,9 +140,11 @@ impl Preference {
             Self::German => "de",
             Self::Spanish => "es",
             Self::Czech => "cs",
+            Self::Slovak => "sk",
             Self::Russian => "ru",
             Self::French => "fr",
             Self::Chinese => "zh",
+            Self::TraditionalChinese => "zh-TW",
             Self::Italian => "it",
             Self::Korean => "ko",
             Self::Swedish => "sv",
@@ -171,9 +179,11 @@ impl Preference {
             Self::German => "Deutsch",
             Self::Spanish => "Español",
             Self::Czech => "Čeština",
+            Self::Slovak => "Slovenčina",
             Self::Russian => "Русский",
             Self::French => "Français",
             Self::Chinese => "简体中文",
+            Self::TraditionalChinese => "繁體中文",
             Self::Italian => "Italiano",
             Self::Korean => {
                 if crate::theme::shows_hangul(CURRENT.with(Cell::get)) {
@@ -247,9 +257,11 @@ impl Preference {
             Self::German => "de",
             Self::Spanish => "es",
             Self::Czech => "cs",
+            Self::Slovak => "sk",
             Self::Russian => "ru",
             Self::French => "fr",
             Self::Chinese => "zh",
+            Self::TraditionalChinese => "zh-TW",
             Self::Italian => "it",
             Self::Korean => "ko",
             Self::Swedish => "sv",
@@ -281,7 +293,7 @@ pub struct Language {
     catalog: OnceLock<Catalog<'static>>,
 }
 
-pub static LANGUAGES: [Language; 26] = [
+pub static LANGUAGES: [Language; 28] = [
     Language { code: "en", name: "English", source: "", plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
     Language { code: "pl", name: "Polski", source: include_str!("i18n/pl.tsv"), plural: plural_pl, plural_forms: 3, catalog: OnceLock::new() },
     // Greek: one for exactly 1; other for zero and all other integer counts.
@@ -304,6 +316,7 @@ pub static LANGUAGES: [Language; 26] = [
     // Spanish integer plurals follow the English rule too.
     Language { code: "es", name: "Español", source: include_str!("i18n/es.tsv"), plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
     Language { code: "cs", name: "Čeština", source: include_str!("i18n/cs.tsv"), plural: plural_cs, plural_forms: 3, catalog: OnceLock::new() },
+    Language { code: "sk", name: "Slovenčina", source: include_str!("i18n/sk.tsv"), plural: plural_cs, plural_forms: 3, catalog: OnceLock::new() },
     // Russian integer plurals follow the Ukrainian rule: one (1, 21), few (2–4), many.
     Language {
         code: "ru", name: "Русский", source: include_str!("i18n/ru.tsv"), plural: plural_uk, plural_forms: 3, catalog: OnceLock::new()
@@ -313,6 +326,16 @@ pub static LANGUAGES: [Language; 26] = [
     // Chinese has no grammatical plural: both `@plural` forms read the same. Its glyphs come from
     // an installed CJK font (`theme::cjk_font`); without one the interface stays English.
     Language { code: "zh", name: "简体中文", source: include_str!("i18n/zh.tsv"), plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
+    // Traditional Chinese has no grammatical plural: both `@plural` forms read the same. Its
+    // glyphs come from an installed CJK font (`theme::cjk_font`); without one the interface stays English.
+    Language {
+        code: "zh-TW",
+        name: "繁體中文",
+        source: include_str!("i18n/zh_tw.tsv"),
+        plural: plural_en,
+        plural_forms: 2,
+        catalog: OnceLock::new(),
+    },
     // Italian integer plurals (CLDR `it`) follow the English rule: one (1), other.
     Language { code: "it", name: "Italiano", source: include_str!("i18n/it.tsv"), plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
     // Korean has one integer plural form and needs a Hangul-capable interface font.
@@ -388,6 +411,36 @@ fn resolve_locale(tag: &str, eligible: impl Fn(&Language) -> bool) -> Option<&'s
     let primary = parts.next()?;
     // Legacy tag for Hebrew.
     let primary = if primary.eq_ignore_ascii_case("iw") { "he" } else { primary };
+    if primary.eq_ignore_ascii_case("zh") {
+        let mut script = None;
+        let mut region = None;
+        for subtag in parts {
+            if subtag.len() == 1 {
+                break;
+            }
+            if subtag.len() == 4 && subtag.bytes().all(|b| b.is_ascii_alphabetic()) {
+                script = Some(subtag);
+            } else if (subtag.len() == 2 && subtag.bytes().all(|b| b.is_ascii_alphabetic()))
+                || (subtag.len() == 3 && subtag.bytes().all(|b| b.is_ascii_digit()))
+            {
+                region = Some(subtag);
+                break;
+            }
+        }
+        let target = if script.is_some_and(|s| s.eq_ignore_ascii_case("hans")) {
+            "zh"
+        } else if script.is_some_and(|s| s.eq_ignore_ascii_case("hant"))
+            || region.is_some_and(|r| r.eq_ignore_ascii_case("tw") || r.eq_ignore_ascii_case("hk") || r.eq_ignore_ascii_case("mo"))
+        {
+            "zh-TW"
+        } else {
+            "zh"
+        };
+        if let Some(exact) = LANGUAGES.iter().filter(|l| eligible(l)).find(|l| l.code == target) {
+            return Some(exact.code);
+        }
+        return LANGUAGES.iter().filter(|l| eligible(l)).find(|l| l.code == "zh").map(|l| l.code);
+    }
     if let Some(reg) = bcp47_region(parts)
         && let Some(exact) = LANGUAGES
             .iter()
@@ -501,6 +554,17 @@ pub fn menu(source: &str) -> &str {
     CURRENT.with(|l| tr_menu(l.get(), source))
 }
 
+/// Justification names can differ from the same words elsewhere (German "Zentriert" for the
+/// Center justification, "Zentrum" for the Center object snap). Catalogs without a `justify`
+/// entry retain their ordinary translation.
+pub fn tr_justify<'a>(language: &str, source: &'a str) -> &'a str {
+    catalog(language).and_then(|c| c.get(&("justify", source))).copied().unwrap_or_else(|| tr(language, source))
+}
+
+pub fn justify(source: &str) -> &str {
+    CURRENT.with(|l| tr_justify(l.get(), source))
+}
+
 /// Named placeholders allow translations to reorder values. Inserted values are never looked up
 /// or substituted again, so a user's name containing `{n}` is preserved verbatim.
 pub fn format(source: &str, values: &[(&str, String)]) -> String {
@@ -575,7 +639,7 @@ fn plural_en(n: u64) -> usize {
     usize::from(n != 1)
 }
 
-/// Czech integer plurals: one (1), few (2–4), other (0 and 5 or more).
+/// Czech and Slovak integer plurals: one (1), few (2–4), other (0 and 5 or more).
 pub fn plural_cs(n: u64) -> usize {
     match n {
         1 => 0,

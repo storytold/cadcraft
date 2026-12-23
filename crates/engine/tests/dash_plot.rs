@@ -412,6 +412,43 @@ fn typed_answers_plot_as_the_same_json_parameters() {
         json!({ "layout": "Model", "device": "CADCraft PDF", "paper": "A4", "landscape": false, "plotArea": "window",
             "window": [[lo.0, lo.1], [hi.0, hi.1]], "fit": true, "center": true, "plotStyleTable": "None", "lineweights": true }),
     );
+    // In a turned view (#3401) a named view is still its own rectangle, and a window is the
+    // rectangle square to the screen through the two picked corners.
+    s.execute("view.set", &json!({ "center": [0, 0], "height": 100, "twist": 45 })).unwrap();
+    same(
+        &mut s,
+        "view-turned-screen",
+        "-PLOT Y
+Model
+CADCraft PDF
+A4
+M P N V
+Detail
+F C Y
+.
+Y A
+{out}
+N Y
+",
+        json!({ "layout": "Model", "device": "CADCraft PDF", "paper": "A4", "landscape": false, "plotArea": "window",
+            "window": [[lo.0, lo.1], [hi.0, hi.1]], "twist": 0, "fit": true, "center": true, "plotStyleTable": "None", "lineweights": true }),
+    );
+    same(
+        &mut s,
+        "window-turned",
+        "-PLOT Y
+Model
+CADCraft PDF
+A4
+M P N W 0,0 40,-8 F C Y
+.
+Y A
+{out}
+N Y
+",
+        json!({ "layout": "Model", "device": "CADCraft PDF", "paper": "A4", "landscape": false, "plotArea": "window",
+            "window": [[0, 0], [40, -8]], "twist": 45, "fit": true, "center": true, "plotStyleTable": "None", "lineweights": true }),
+    );
 }
 
 /// A user device made from the built-in PDF device, whose paper `paper` has `margins` (mm).

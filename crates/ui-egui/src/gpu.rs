@@ -41,8 +41,9 @@ const POINT_SIZE: f32 = 1.5;
 /// The canvas hides the OS pointer and draws its own crosshair, so every frame the swapchain holds
 /// back is visible as cursor lag. With FIFO (vsync) wgpu asks for one queued frame, but Vulkan
 /// clamps that to the driver's minimum swapchain size, which is three images on X11 (two frames
-/// queued behind the one on screen; Windows DX12 honours one). `low_latency` (the
-/// app passes it on Linux/BSD) prefers a mode that never queues: `AutoNoVsync` picks Immediate,
+/// queued behind the one on screen; Windows DX12 honours one, but the next frame still waits for
+/// the vblank, about 15 ms of input age at 60 Hz). `low_latency` (the app passes it on Windows and
+/// Linux/BSD) prefers a mode that never queues: `AutoNoVsync` picks Immediate,
 /// then Mailbox, then falls back to FIFO, so it is valid on every surface; under a compositor the
 /// compositor still syncs to the display. `vsync` is the `CADCRAFT_VSYNC` override: `1`/`on`
 /// forces FIFO (tear-free without a compositor), `0`/`off` forces the low-latency mode.
@@ -54,8 +55,8 @@ pub fn surface_config(vsync: Switch, low_latency: bool) -> egui_wgpu::SurfaceCon
     }
 }
 
-/// Frame-rate cap for presenting without vsync. Nothing else paces frames then (on X11; Wayland
-/// still throttles to the compositor), so a 1000 Hz mouse made the app render ~900 frames per
+/// Frame-rate cap for presenting without vsync. Nothing else paces frames then (on X11 and on
+/// Windows when the surface gets Immediate; Wayland still throttles to the compositor), so a 1000 Hz mouse made the app render ~900 frames per
 /// second and keep a CPU core busy. Waiting out the rest of a short minimum interval adds at most
 /// that interval of input age, far less than a vsync queue.
 #[cfg(not(target_arch = "wasm32"))]
@@ -421,8 +422,8 @@ pub struct CanvasCallback {
     pub scale: f32,
     /// Canvas rect centre in points.
     pub center: [f32; 2],
-    /// Which buffers to draw: [`LAYER_DRAWING`], [`LAYER_DRAG`], [`LAYER_HIGHLIGHT`] or
-    /// [`LAYER_VIEWPORT`].
+    /// Which buffers to draw: [`LAYER_DRAWING`], [`LAYER_DRAG`], [`LAYER_HIGHLIGHT`],
+    /// [`LAYER_VIEWPORT`], [`LAYER_MASK`] or [`LAYER_HOVER`].
     pub layer: usize,
     /// Affine transform applied to the origin-relative positions before `offset`: the linear
     /// part (a, b, c, d as in `Mat3`) and the translation. [`IDENTITY_XFORM`] for the drawing.
@@ -455,6 +456,8 @@ pub const LAYER_HIGHLIGHT: usize = 2;
 pub const LAYER_VIEWPORT: usize = 3;
 /// The outline of the active viewport when it is clipped (stencil only, see [`Stencil`]).
 pub const LAYER_MASK: usize = 4;
+/// The model-space hover highlight, rebuilt only when the hovered object or the drawing changes.
+pub const LAYER_HOVER: usize = 5;
 
 /// Opacity of filled areas in the selection and hover highlight: see-through, so the lines and
 /// text on (and under) a highlighted hatch stay visible, as the reference app's dot pattern does.
@@ -579,6 +582,10 @@ fn vs_quad(
     o.pos = px_to_clip(along + n * hw * s);
     o.color = out_color(color);
     o.along = start * view.a.z + mix(-hw, len + hw, t);
+    // A point (PDMODE 0) is a quad with a == b: a negative `along` would dash away half of it.
+    if (all(a == b)) {
+        o.along = start * view.a.z;
+    }
     return o;
 }
 
@@ -697,7 +704,7 @@ impl Resources {
                 quad: pipeline("cad_clip_quads", "vs_quad", TriangleList, instance_layout(), Stencil::Inside),
             }),
             linear_out: target.format.is_srgb(),
-            layers: (0..=LAYER_MASK).map(|_| layer()).collect(),
+            layers: (0..=LAYER_HOVER).map(|_| layer()).collect(),
         }
     }
 }

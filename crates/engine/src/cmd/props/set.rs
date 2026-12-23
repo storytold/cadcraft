@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use cadcraft_color::Color;
 use cadcraft_doc::{
-    AnnoScale, Arc, Circle, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Hatch, Insert, Line, Lineweight, MText, Text,
+    AnnoScale, Arc, Attrib, Circle, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Hatch, Insert, Line, Lineweight, MText, Text,
     Transparency, VAlign, Viewport,
 };
 use cadcraft_geom::{Vec2, Vec3};
@@ -127,6 +127,9 @@ struct Prepared {
     /// The DIMPOST and DIMAPOST templates of each dimension style (by lowercase name), when a
     /// prefix or suffix is edited: a dimension's are worked out after its other edits.
     posts: Option<HashMap<String, (String, String)>>,
+    /// Multileaders with block content: the block's attachment anchor X (its extents centre or
+    /// its insertion point, whichever is nearer a landing end), used to pick the dogleg side.
+    mleader_block_x: HashMap<Handle, f64>,
 }
 
 impl Prepared {
@@ -134,24 +137,30 @@ impl Prepared {
         let mut out = Prepared::default();
         let two_points = str_param(p, "justify").and_then(crate::cmd::draw::justify).is_some_and(|(h, _)| matches!(h, HAlign::Aligned | HAlign::Fit));
         let moves_text = p.get("textPositionX").is_some() || p.get("textPositionY").is_some();
+        let sets_dogleg = p.get("dogleg").and_then(Value::as_f64).is_some_and(|x| x.is_finite() && x >= 0.0);
         let posts = ["prefix", "suffix", "altPrefix", "altSuffix"].iter().any(|k| p.get(*k).is_some());
-        if !(two_points || moves_text || posts) {
+        if !(two_points || moves_text || sets_dogleg || posts) {
             return out;
         }
         for h in hs {
             let Some(e) = d.entity(*h) else { continue };
             match &e.kind {
-                EntityKind::Text(t) if two_points => {
+                EntityKind::Text(_) | EntityKind::AttDef(_) if two_points => {
+                    // What is drawn: a text's contents, an attribute definition's tag as it is stored
+                    // (trimmed and upper-cased, below).
+                    let (t, value) = match &e.kind {
+                        EntityKind::AttDef(a) => (&a.text, str_param(p, "tag").map_or_else(|| a.tag.clone(), |t| t.trim().to_ascii_uppercase())),
+                        EntityKind::Text(t) => (t, str_param(p, "text").unwrap_or(&t.value).to_string()),
+                        _ => continue,
+                    };
                     // The text as this call leaves it: its contents, style, height, width factor
                     // and rotation, where the call sets them too.
                     let num = |k: &str| p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite());
                     let style = str_param(p, "style").and_then(|n| d.text_style(n)).map_or(t.style.as_str(), |s| s.name.as_str());
-                    let value = str_param(p, "text").unwrap_or(&t.value);
                     let height = num("height").filter(|x| *x > 0.0).unwrap_or(t.height);
                     let width_factor = num("widthFactor").filter(|x| *x > 0.0).unwrap_or(t.width_factor);
                     let rotation = num("rotation").map_or(t.rotation, f64::to_radians);
-                    let font = cadcraft_render::style_font(&d.text_style(style).cloned().unwrap_or_default());
-                    let w = cadcraft_fonts::text_width(&font, value, height, width_factor);
+                    let w = crate::cmd::draw::styled_width(d.text_style(style), &value, height, width_factor);
                     let w = if w.is_finite() && w > 1e-9 { w } else { height.max(1e-9) };
                     out.ends.insert(*h, Vec2::polar(t.justify_point(), w, rotation));
                 }
@@ -159,6 +168,11 @@ impl Prepared {
                     // Where Properties shows the text: in paper space a negative DIMLFAC scales it.
                     let paper = d.space_of(*h).is_some_and(|s| s.is_paper());
                     out.text_pos.insert(*h, cadcraft_render::dimension_in_space(d, dm, paper).text_pos);
+                }
+                EntityKind::MLeader(m) if sets_dogleg && !m.leaders.is_empty() => {
+                    if let Some(b) = &m.block {
+                        out.mleader_block_x.insert(*h, mleader_block_anchor_x(d, m, b));
+                    }
                 }
                 _ => {}
             }
@@ -206,6 +220,9 @@ fn shift(t: &mut Text, d: Vec2) {
 /// name read from a file).
 fn set_override(dm: &mut cadcraft_doc::Dimension, field: &'static str, v: Value) {
     dm.overrides.retain(|k, _| DimStyle::field_name(k) != Some(field));
+    if field == "textInside" {
+        crate::cmd::annotate::forget_text_inside(dm);
+    }
     dm.overrides.insert(field.to_string(), v);
 }
 
@@ -221,6 +238,8 @@ struct Call<'a> {
     linetype: Option<String>,
     dim_style: Option<String>,
     text_style: Option<String>,
+    /// An attribute definition's new tag: a word, in capitals.
+    tag: Option<String>,
     dim_vars: DimVars,
     prep: Prepared,
     anno_scale: AnnoScale,
@@ -239,9 +258,10 @@ impl Call<'_> {
 }
 
 /// The objects `properties.set` leaves alone, as CHPROP, MATCHPROP and MOVE do: those on locked
-/// layers and, while a reference is edited in place, those outside the working set.
+/// layers and, while a reference is edited in place, those outside the working set. DIMOVERRIDE
+/// leaves the same dimensions alone ([`LeftOut::split_dimensions`]).
 #[derive(Default)]
-struct LeftOut {
+pub(in crate::cmd) struct LeftOut {
     locked: usize,
     outside: usize,
 }
@@ -251,8 +271,7 @@ impl LeftOut {
     /// handle that names no object is an error, before anything changes.
     fn split(s: &Session, hs: Vec<Handle>) -> Result<(Vec<Handle>, LeftOut)> {
         let d = s.doc()?;
-        // The working set, once: `RefEdit::is_working` searches a list.
-        let working: Option<std::collections::HashSet<Handle>> = d.refedit.as_ref().map(|r| r.items.iter().map(|i| i.copy).collect());
+        let working = working_set(d);
         let mut seen = std::collections::HashSet::new();
         let mut out = LeftOut::default();
         let mut free = Vec::new();
@@ -263,19 +282,62 @@ impl LeftOut {
             if !seen.insert(h) {
                 continue;
             }
-            if working.as_ref().is_some_and(|w| !w.contains(&h)) {
-                out.outside += 1;
-            } else if d.layer(&e.common.layer).is_some_and(|l| l.locked) {
-                out.locked += 1;
-            } else {
+            if !out.leaves(d, working.as_ref(), h, e) {
                 free.push(h);
             }
         }
         Ok((free, out))
     }
 
+    /// [`LeftOut::split`] for a command that changes dimensions only (DIMOVERRIDE): the dimensions
+    /// of `hs` that can be edited, and how many could not. Whatever else `hs` names is passed over
+    /// and not counted, so an empty answer means the command has nothing to change.
+    pub(in crate::cmd) fn split_dimensions(s: &Session, hs: Vec<Handle>) -> Result<(Vec<Handle>, LeftOut)> {
+        let d = s.doc()?;
+        let working = working_set(d);
+        let mut out = LeftOut::default();
+        let free = hs
+            .into_iter()
+            .filter(|h| d.entity(*h).is_some_and(|e| matches!(e.kind, EntityKind::Dimension(_)) && !out.leaves(d, working.as_ref(), *h, e)))
+            .collect();
+        Ok((free, out))
+    }
+
+    /// For a command that edits the one object `h`: the refusal when it can't be edited, saying
+    /// which of the two reasons holds.
+    pub(in crate::cmd) fn refuse(s: &Session, h: Handle) -> Result<()> {
+        let d = s.doc()?;
+        let mut out = LeftOut::default();
+        if !d.entity(h).is_some_and(|e| out.leaves(d, working_set(d).as_ref(), h, e)) {
+            return Ok(());
+        }
+        let why = if out.outside > 0 { "The object is not in the working set." } else { "The object is on a locked layer." };
+        Err(crate::EngineError::Other(why.into()))
+    }
+
+    /// Counts `e` when it can't be edited; whether it was counted.
+    fn leaves(&mut self, d: &Drawing, working: Option<&std::collections::HashSet<Handle>>, h: Handle, e: &Entity) -> bool {
+        if working.is_some_and(|w| !w.contains(&h)) {
+            self.outside += 1;
+        } else if d.layer(&e.common.layer).is_some_and(|l| l.locked) {
+            self.locked += 1;
+        } else {
+            return false;
+        }
+        true
+    }
+
     /// `{changed, locked, ignored}`, and a message saying how many were left out when any were.
     fn result(&self, changed: usize, ignored: &[&str]) -> Value {
+        let mut r = json!({ "changed": changed, "ignored": ignored });
+        self.add_to(&mut r, changed);
+        r
+    }
+
+    /// Adds `locked` (how many objects were left out) to the result `r` of a command that changed
+    /// `changed` objects, and a `message` saying so when any were: after the command's own
+    /// message, when `r` has one.
+    pub(in crate::cmd) fn add_to(&self, r: &mut Value, changed: usize) {
         let mut notes = Vec::new();
         match self.locked {
             0 => {}
@@ -290,14 +352,19 @@ impl LeftOut {
         if changed == 0 && !notes.is_empty() {
             notes.push("Nothing was changed.".to_string());
         }
-        let mut r = json!({ "changed": changed, "locked": self.locked + self.outside, "ignored": ignored });
-        if !notes.is_empty()
-            && let Some(o) = r.as_object_mut()
-        {
-            o.insert("message".into(), json!(notes.join(" ")));
+        let Some(o) = r.as_object_mut() else { return };
+        o.insert("locked".into(), json!(self.locked + self.outside));
+        if !notes.is_empty() {
+            let said = o.get("message").and_then(Value::as_str).map(str::to_string);
+            o.insert("message".into(), json!(said.into_iter().chain(notes).collect::<Vec<_>>().join(" ")));
         }
-        r
     }
+}
+
+/// The working set while a reference is edited in place, once: `RefEdit::is_working` searches a
+/// list.
+fn working_set(d: &Drawing) -> Option<std::collections::HashSet<Handle>> {
+    d.refedit.as_ref().map(|r| r.items.iter().map(|i| i.copy).collect())
 }
 
 pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
@@ -339,6 +406,16 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     let text_style = str_param(p, "style")
         .map(|n| d.text_style(n).map(|st| st.name.clone()).ok_or_else(|| bad("properties.set", format!("text style `{n}` not found"))))
         .transpose()?;
+    let tag = str_param(p, "tag")
+        .map(|t| {
+            let t = t.trim();
+            if !crate::cmd::blocks::valid_tag(t) {
+                Err(bad("properties.set", "an attribute tag must not be empty or contain spaces (or tabs)"))
+            } else {
+                Ok(t.to_ascii_uppercase())
+            }
+        })
+        .transpose()?;
     let dim_vars = DimVars::new(d, p)?;
     // xdata is checked before anything changes (`ensure_layer` below adds a layer the drawing
     // keeps even when the command then fails): no object may end up with more xdata than a
@@ -375,10 +452,22 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
             }
             let mut after = e.common.xdata.clone();
             super::xdata::apply(&mut after, changes);
+            if crate::cmd::hatch::changes_record(e, &after) {
+                return Err(bad(
+                    "properties.set",
+                    format!("{}: the frozen layers a hatch is traced without are kept by CADCraft and can't be set as raw data", h.hex()),
+                ));
+            }
             if after.len() > cadcraft_doc::MAX_XDATA_GROUPS {
                 return Err(bad("properties.set", format!("{}: xdata would exceed {} groups", h.hex(), cadcraft_doc::MAX_XDATA_GROUPS)));
             }
         }
+    }
+    // A multileader's landing length; zero is no landing (#3134).
+    if let Some(v) = p.get("dogleg").filter(|v| !v.is_null())
+        && !v.as_f64().is_some_and(|x| x.is_finite() && x >= 0.0)
+    {
+        return Err(bad("properties.set", "`dogleg` must be zero or a positive number"));
     }
     // A viewport scale goes to every viewport of the call or to none: a locked one keeps its
     // scale, as `viewport.set` has it, unless the call unlocks it, and one that `mspace` can't
@@ -437,6 +526,7 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
         linetype,
         dim_style,
         text_style,
+        tag,
         dim_vars,
         prep,
         anno_scale,
@@ -466,8 +556,9 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                     text(t, &c, h, took);
                     text_position(t, &c, took);
                 }
+                EntityKind::AttDef(a) => attdef(a, &c, h, took),
                 EntityKind::MText(t) => mtext(t, &c, took),
-                EntityKind::MLeader(m) => mleader(m, &c, took),
+                EntityKind::MLeader(m) => mleader(m, &c, h, took),
                 EntityKind::LwPolyline(pl) => {
                     if let Some(x) = c.num("width").filter(|x| *x >= 0.0) {
                         pl.const_width = x;
@@ -515,8 +606,85 @@ fn viewport(v: &mut Viewport, c: &Call<'_>, used: &mut Used<'_>) {
     }
 }
 
-/// A multileader's text: its contents (#1081) and height.
-fn mleader<'c>(m: &mut cadcraft_doc::MLeader, c: &'c Call<'_>, used: &mut Used<'c>) {
+/// Extents centre of a multileader's block reference, preferring its block geometry alone (as
+/// `mleader_content::apply` centres it) and falling back to the full bounds when geometry is empty.
+fn mleader_block_center(d: &Drawing, b: &Insert) -> Option<Vec2> {
+    let center_of = |ins: Insert| {
+        let probe = Entity { handle: Handle(0), common: Default::default(), kind: EntityKind::Insert(ins) };
+        let bounds = cadcraft_doc::entity_bounds(d, &probe, 0);
+        (!bounds.is_empty()).then(|| bounds.center()).filter(|c| c.is_finite())
+    };
+    if !b.attribs.is_empty() { center_of(Insert { attribs: Vec::new(), ..b.clone() }).or_else(|| center_of(b.clone())) } else { center_of(b.clone()) }
+}
+
+/// X coordinate of the block's attachment anchor: its extents centre or its insertion point,
+/// whichever sits closer to a landing end (the attachment mode is not stored on the multileader).
+fn mleader_block_anchor_x(d: &Drawing, m: &cadcraft_doc::MLeader, b: &Insert) -> f64 {
+    let ins = b.insert.xy();
+    let Some(ctr) = mleader_block_center(d, b) else {
+        return ins.x;
+    };
+    let land = m.landing.xy();
+    let pos = land + Vec2::new(m.dogleg, 0.0);
+    let neg = land + Vec2::new(-m.dogleg, 0.0);
+    let end_dist = |pt: Vec2| pt.dist(pos).min(pt.dist(neg));
+    let d_ins = end_dist(ins);
+    let d_ctr = end_dist(ctr);
+    if d_ctr + 1e-9 < d_ins {
+        return ctr.x;
+    }
+    if d_ins + 1e-9 < d_ctr {
+        return ins.x;
+    }
+    // Tie (e.g. a symmetric block, or one whose insertion point and centre land on opposite
+    // dogleg ends): prefer whichever sits closer to the leader-inferred landing end.
+    let leader_end = if m.leaders.first().and_then(|l| l.first()).is_some_and(|a| a.x > land.x) { neg } else { pos };
+    if ctr.dist(leader_end) + 1e-9 < ins.dist(leader_end) { ctr.x } else { ins.x }
+}
+
+/// Side the multileader's landing runs toward (`+1.0` or `-1.0`): the side of the landing that
+/// `content_x` lies on, falling back to the leader direction when it sits on the landing. For text
+/// this is the side `draw_mleader` draws; for a block the caller passes its attachment anchor X,
+/// which can differ from the insertion X `draw_mleader` uses.
+fn dogleg_dir(m: &cadcraft_doc::MLeader, content_x: f64) -> f64 {
+    let dx = content_x - m.landing.x;
+    let left = dx < -1e-12 || (dx <= 1e-12 && m.leaders.first().and_then(|l| l.first()).is_some_and(|a| a.x > m.landing.x));
+    if left { -1.0 } else { 1.0 }
+}
+
+/// A multileader's landing (dogleg) length and arrowhead size (#3134), zero for none, and its
+/// text: its contents (#1081) and height.
+fn mleader<'c>(m: &mut cadcraft_doc::MLeader, c: &'c Call<'_>, h: Handle, used: &mut Used<'c>) {
+    // The attached text and block move with the landing's end. A length whose move would overflow
+    // is not applied, so it is reported as ignored rather than leaving the content behind.
+    // A stored length that is not finite gives no delta to move by: the content stays put.
+    if let Some(x) = c.num("dogleg").filter(|x| *x >= 0.0) {
+        let delta = x - m.dogleg;
+        let moves = delta.is_finite() && delta != 0.0;
+        let text_x = m.text.as_ref().filter(|_| moves).map(|t| t.insert.x + delta * dogleg_dir(m, t.insert.x));
+        let block_shift = m.block.as_ref().filter(|_| moves && !m.leaders.is_empty()).map(|b| {
+            let anchor_x = c.prep.mleader_block_x.get(&h).copied().unwrap_or(b.insert.x);
+            (b.insert.x, delta * dogleg_dir(m, anchor_x))
+        });
+        if text_x.is_none_or(f64::is_finite) && block_shift.is_none_or(|(bx, shift)| (bx + shift).is_finite()) {
+            if let (Some(t), Some(tx)) = (&mut m.text, text_x) {
+                t.insert.x = tx;
+            }
+            if let (Some(b), Some((_, shift))) = (&mut m.block, block_shift) {
+                let mut k = EntityKind::Insert(b.clone());
+                k.transform(&cadcraft_geom::Mat3::translate(Vec2::new(shift, 0.0)));
+                if let EntityKind::Insert(nb) = k {
+                    *b = nb;
+                }
+            }
+            m.dogleg = x;
+            used.insert("dogleg");
+        }
+    }
+    if let Some(x) = c.num("arrowSize").filter(|x| *x >= 0.0) {
+        m.arrow_size = x;
+        used.insert("arrowSize");
+    }
     let Some(t) = &mut m.text else { return };
     if let Some(v) = str_param(c.p, "text") {
         t.contents = v.replace('\n', "\\P");
@@ -587,16 +755,24 @@ fn line(l: &mut Line, c: &Call<'_>, used: &mut Used<'_>) {
     {
         used.insert("end");
     }
-    // Length / angle keep the start point and move the end point.
+    // Length / angle keep the start point and move the end point. The length is the 3D one and
+    // keeps the line's slope (#4505); the angle turns the line in plan.
     let (a, b) = (l.a.xy(), l.b.xy());
-    let length = c.num("length").filter(|x| *x > 0.0 && *x < 1e15);
-    let len = length.unwrap_or_else(|| a.dist(b));
+    let (run, rise, full) = (a.dist(b), l.b.z - l.a.z, (l.b - l.a).len());
+    // A slope can't be scaled when its length is past the largest number, or so small that it is
+    // stored rounded.
+    let length = c.num("length").filter(|x| *x > 0.0 && *x < 1e15 && (rise == 0.0 || full.is_normal()));
+    // `d * x / full`, in the order that neither overflows nor drops a tiny `d` on the way.
+    let scaled = |d: f64, x: f64| if x >= 1.0 && (d * x).is_finite() { d * x / full } else { d / full * x };
+    let (len, z) = match length {
+        Some(x) if rise != 0.0 => (scaled(run, x), l.a.z + scaled(rise, x)),
+        _ => (length.unwrap_or(run), l.b.z),
+    };
     let ang = c.num("angle").map(f64::to_radians).unwrap_or_else(|| a.angle_to(b));
     if length.is_some() || c.num("angle").is_some() {
-        let e = Vec2::polar(a, len, ang);
+        let e = Vec2::polar(a, len, ang).to3(z);
         if e.is_finite() {
-            l.b.x = e.x;
-            l.b.y = e.y;
+            l.b = e;
             if length.is_some() {
                 used.insert("length");
             }
@@ -715,6 +891,33 @@ fn text(t: &mut Text, c: &Call<'_>, h: Handle, used: &mut Used<'_>) {
         set_justify(t, ha, va, c.prep.ends.get(&h).copied());
         used.insert("justify");
     }
+}
+
+/// An attribute definition: its tag, prompt and modes, and its text as TEXT's (`text` is the
+/// default value; aligned or fit, it spans the tag, which is what is drawn).
+fn attdef(a: &mut Attrib, c: &Call<'_>, h: Handle, used: &mut Used<'_>) {
+    if let Some(t) = &c.tag {
+        a.tag.clone_from(t);
+        used.insert("tag");
+    }
+    if let Some(v) = str_param(c.p, "prompt") {
+        a.prompt = v.to_string();
+        used.insert("prompt");
+    }
+    for (key, flag) in [
+        ("invisible", &mut a.invisible),
+        ("constant", &mut a.constant),
+        ("verify", &mut a.modes.verify),
+        ("preset", &mut a.modes.preset),
+        ("lockPosition", &mut a.modes.lock_position),
+    ] {
+        if let Some(b) = c.p.get(key).and_then(Value::as_bool) {
+            *flag = b;
+            used.insert(key);
+        }
+    }
+    text(&mut a.text, c, h, used);
+    text_position(&mut a.text, c, used);
 }
 
 /// Where TEXT is: its position (the point it's placed by), and an aligned or fit text's second
@@ -884,6 +1087,9 @@ fn dimension<'c>(dm: &mut Dimension, c: &'c Call<'_>, h: Handle, used: &mut Used
         };
         for f in names.iter().filter_map(Value::as_str).filter_map(field) {
             dm.overrides.retain(|k, _| DimStyle::field_name(k) != Some(f));
+            if f == "textInside" {
+                crate::cmd::annotate::forget_text_inside(dm);
+            }
         }
         used.insert("clear");
     }
@@ -953,6 +1159,93 @@ mod tests {
             EntityKind::Hatch(ha) => ha.clone(),
             other => panic!("{h:?} is a {}", other.type_name()),
         }
+    }
+
+    #[test]
+    fn a_sloped_lines_length_is_its_3d_length() {
+        // From (1, 2, 3), `d` to the end; the values set; the end and the length after (#4505).
+        let v = |p: [f64; 3]| cadcraft_geom::Vec3::new(p[0], p[1], p[2]);
+        for (d, set, end, length) in [
+            ([3.0, 0.0, 4.0], json!({}), [3.0, 0.0, 4.0], 5.0),
+            ([3.0, 0.0, 4.0], json!({ "length": 10 }), [6.0, 0.0, 8.0], 10.0),
+            ([2.0, 3.0, 6.0], json!({ "length": 3.5 }), [1.0, 1.5, 3.0], 3.5),
+            ([3.0, 0.0, -4.0], json!({ "length": 10 }), [6.0, 0.0, -8.0], 10.0),
+            // The angle turns the line in plan and leaves its length and slope.
+            ([3.0, 0.0, 4.0], json!({ "angle": 90 }), [0.0, 3.0, 4.0], 5.0),
+            ([3.0, 0.0, 4.0], json!({ "length": 10, "angle": 90 }), [0.0, 6.0, 8.0], 10.0),
+            // A vertical line stays vertical.
+            ([0.0, 0.0, 4.0], json!({ "length": 10 }), [0.0, 0.0, 10.0], 10.0),
+            // A level line as before.
+            ([3.0, 4.0, 0.0], json!({ "length": 10 }), [6.0, 8.0, 0.0], 10.0),
+        ] {
+            let mut s = Session::new();
+            let start = v([1.0, 2.0, 3.0]);
+            let h = s.add_entity(EntityKind::Line(Line { a: start, b: start + v(d) })).unwrap();
+            let mut p = set.clone();
+            p["handles"] = json!([h.hex()]);
+            if set != json!({}) {
+                s.execute("properties.set", &p).unwrap();
+            }
+            let got = s.execute("properties", &json!({ "handles": [h.hex()] })).unwrap()["objects"][0]["length"].as_f64().unwrap();
+            assert!((got - length).abs() < 1e-9, "{d:?} {set}: length {got}");
+            let EntityKind::Line(l) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("not a line") };
+            assert_eq!(l.a, start);
+            assert!((l.b - start - v(end)).len() < 1e-9, "{d:?} {set}: {l:?}");
+        }
+    }
+
+    #[test]
+    fn a_slope_too_long_or_too_short_to_scale_keeps_its_ends() {
+        for d in [1.5e308, 5e-324] {
+            let mut s = Session::new();
+            let (a, b) = (cadcraft_geom::Vec3::new(0.0, 0.0, 0.0), cadcraft_geom::Vec3::new(d, 0.0, d));
+            let h = s.add_entity(EntityKind::Line(Line { a, b })).unwrap();
+            let r = s.execute("properties.set", &json!({ "handles": [h.hex()], "length": 10 })).unwrap();
+            assert_eq!((&r["changed"], &r["ignored"]), (&json!(0), &json!(["length"])));
+            let EntityKind::Line(l) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("not a line") };
+            assert_eq!((l.a, l.b), (a, b));
+        }
+    }
+
+    #[test]
+    fn an_extreme_slope_is_kept_when_its_length_is_set() {
+        // The run and rise from the origin, the length set, and the run and rise after.
+        for (d, length, end) in
+            [([1e10, 5e-324], 1e14, [1e14, 4.9407e-320]), ([3e-300, 4e-300], 5e-10, [3e-10, 4e-10]), ([3e300, 4e300], 5e14, [3e14, 4e14])]
+        {
+            let mut s = Session::new();
+            let (a, b) = (cadcraft_geom::Vec3::new(0.0, 0.0, 0.0), cadcraft_geom::Vec3::new(d[0], 0.0, d[1]));
+            let h = s.add_entity(EntityKind::Line(Line { a, b })).unwrap();
+            s.execute("properties.set", &json!({ "handles": [h.hex()], "length": length })).unwrap();
+            let EntityKind::Line(l) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("not a line") };
+            // 5e-324 is stored as 4.9407e-324, and what comes of it to about four digits.
+            let near = |got: f64, want: f64| (got / want - 1.0).abs() < 1e-4;
+            assert!(near(l.b.x, end[0]) && near(l.b.z, end[1]), "{d:?} to {length}: {l:?}");
+        }
+    }
+
+    #[test]
+    fn a_level_lines_length_and_angle_are_set_exactly() {
+        let at = |x: f64, y: f64, z: f64| cadcraft_geom::Vec3::new(x, y, z);
+        let mut s = Session::new();
+        let h = s.add_entity(EntityKind::Line(Line { a: at(0.0, 0.0, 0.9), b: at(11.0, 0.0, 0.9) })).unwrap();
+        s.execute("properties.set", &json!({ "handles": [h.hex()], "length": 15 })).unwrap();
+        let end = |s: &Session| match &s.doc().unwrap().entity(h).unwrap().kind {
+            EntityKind::Line(l) => l.b,
+            k => panic!("not a line: {k:?}"),
+        };
+        assert_eq!(end(&s), at(15.0, 0.0, 0.9));
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                if let EntityKind::Line(l) = &mut e.kind {
+                    l.a.z = 0.2;
+                }
+            })
+            .unwrap();
+        // 0.2 + (0.9 - 0.2) is not 0.9: the angle leaves the end's Z alone.
+        s.execute("properties.set", &json!({ "handles": [h.hex()], "angle": 0 })).unwrap();
+        assert_eq!(end(&s), at(15.0, 0.0, 0.9));
     }
 
     #[test]

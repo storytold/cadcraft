@@ -105,7 +105,13 @@ pub(super) fn mtext_from(tags: &[Tag], c: &Common) -> MText {
     }
 }
 
-pub(super) fn text_from(t: &T) -> Text {
+/// A TEXT, or (with `attribute`) an ATTRIB or ATTDEF. The vertical alignment is group 73 for
+/// TEXT and group 74 for attributes, whose group 73 is the field length: a writer that emits
+/// the field length (acadrust's DWG bridge always does, AutoCAD may) used to turn every
+/// attribute into baseline text, which put centred and right-aligned ones half a height too
+/// high and top-aligned ones a whole height (their alignment point is then taken for the
+/// baseline); left-aligned ones were saved by their precomputed insertion point.
+pub(super) fn text_from(t: &T, attribute: bool) -> Text {
     let h = match t.i(72).unwrap_or(0) {
         1 => HAlign::Center,
         2 => HAlign::Right,
@@ -114,19 +120,17 @@ pub(super) fn text_from(t: &T) -> Text {
         5 => HAlign::Fit,
         _ => HAlign::Left,
     };
-    // An attribute's own subclass has a 71 and a 73 of its own (multiline flag and field length),
-    // so only the groups before it count for the text generation flags and a 73 alignment.
-    let text_groups =
-        T(t.0.iter().position(|g| g.code == 100 && g.str().trim().starts_with("AcDbAttribute")).and_then(|i| t.0.get(..i)).unwrap_or(t.0));
-    let v = match text_groups.i(73).or_else(|| t.i(74)).unwrap_or(0) {
+    let v = match t.i(if attribute { 74 } else { 73 }).unwrap_or(0) {
         1 => VAlign::Bottom,
         2 => VAlign::Middle,
         3 => VAlign::Top,
         _ => VAlign::Baseline,
     };
     let align = if t.f(11).is_some() { Some(t.p(11)) } else { None };
-    // Text generation flags (AcDbText's 71): 2 backwards, 4 upside down.
-    let generation = text_groups.i(71).unwrap_or(0);
+    // Text generation flags (AcDbText's 71): 2 backwards, 4 upside down. An attribute's own
+    // subclass has a 71 of its own (its multiline flag), so only the groups before it count.
+    let text_groups = t.0.iter().position(|g| g.code == 100 && g.str().trim().starts_with("AcDbAttribute")).and_then(|i| t.0.get(..i));
+    let generation = T(text_groups.unwrap_or(t.0)).i(71).unwrap_or(0);
     let mut text = Text {
         insert: t.p(10),
         align_pt: if h == HAlign::Left && v == VAlign::Baseline { None } else { align },
@@ -215,7 +219,7 @@ pub(super) fn attdef(tags: &[Tag], c: &mut Common) -> Attrib {
     let (own, embedded) = split_embedded(tags);
     let multiline = multiline_attrib(embedded, c);
     let own = T(own);
-    let mut text = text_from(&own);
+    let mut text = text_from(&own, true);
     if flatten_tilted(&mut text, &own) {
         c.extrusion = Vec3::Z;
     }
