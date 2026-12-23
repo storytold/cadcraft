@@ -782,20 +782,158 @@ fn discard_keeps_a_new_region_an_intersection_wrote_its_result_into() {
 }
 
 #[test]
-fn discard_keeps_a_new_line_lying_over_an_added_one_that_was_erased() {
+fn discard_removes_what_is_drawn_once_an_added_object_was_erased() {
     let (mut s, a, _) = setup();
     let host = h(&s.execute("line", &json!({ "points": [[300, 0], [310, 0]] })).unwrap());
     let before = placed(&s);
     s.execute("refedit", &json!({ "handle": a })).unwrap();
     s.execute("refset", &json!({ "add": [host] })).unwrap();
-    // Off by less than the test for "lies over its place" allows.
-    let drawn = made(&mut s, "line", json!({ "points": [[290, 0.0000005], [320, 0.0000005]] }));
     s.execute("erase", &json!({ "handles": [host] })).unwrap();
+    // Around where the erased line was, then moved: neither command takes anything from it.
+    let circle = made(&mut s, "circle", json!({ "center": [305, 0], "radius": 8 }));
+    s.execute("move", &json!({ "handles": circle, "delta": [0, 1] })).unwrap();
     discard(&mut s);
     let mut expected = before;
     expected.remove(&host);
-    expected.extend(drawn);
     assert_eq!(placed(&s), expected);
+}
+
+#[test]
+fn discard_keeps_what_join_was_given_of_an_added_line_cut_in_two_while_it_waited() {
+    use cadcraft_engine::Input;
+    let (mut s, a, _) = setup();
+    let host = h(&s.execute("line", &json!({ "points": [[300, 0], [330, 0]] })).unwrap());
+    let before = placed(&s);
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.execute("refset", &json!({ "add": [host] })).unwrap();
+    let next = made(&mut s, "line", json!({ "points": [[330, 0], [340, 0]] }));
+    s.set_selection(Vec::new());
+    s.start("join").unwrap();
+    let piece = made(&mut s, "break", json!({ "handle": host, "p1": [310, 0], "p2": [320, 0] }));
+    let picks = [next[0].as_str(), piece[0].as_str()].map(|h| Handle::parse_hex(h).unwrap()).to_vec();
+    s.input(Input::Pick(picks)).unwrap();
+    s.input(Input::Enter).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert!(!placed(&s).contains(&piece[0]) && placed(&s).contains(&next[0]), "{:?}", s.log);
+    discard(&mut s);
+    let mut expected = before;
+    expected.extend(next);
+    assert_eq!(placed(&s), expected);
+}
+
+#[test]
+fn discard_keeps_what_join_made_of_an_added_line_and_a_new_one_entdel_brought_back_while_it_waited() {
+    use cadcraft_engine::Input;
+    let (mut s, a, _) = setup();
+    let host = h(&s.execute("line", &json!({ "points": [[300, 0], [310, 0]] })).unwrap());
+    let before = placed(&s);
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.execute("refset", &json!({ "add": [host] })).unwrap();
+    let next = made(&mut s, "line", json!({ "points": [[290, 0], [300, 0]] }));
+    s.cmdline("(setq e (entlast))").unwrap();
+    s.cmdline("(entdel e)").unwrap();
+    s.set_selection(Vec::new());
+    s.start("join").unwrap();
+    // Typed at the prompt: the new line is back, and JOIN can take the added one into it.
+    s.cmdline("(progn (entdel e) nil)").unwrap();
+    let picks = [next[0].as_str(), host.as_str()].map(|h| Handle::parse_hex(h).unwrap()).to_vec();
+    s.input(Input::Pick(picks)).unwrap();
+    s.input(Input::Enter).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert!(!placed(&s).contains(&host) && placed(&s).contains(&next[0]), "{:?}", s.log);
+    discard(&mut s);
+    let mut expected = before;
+    expected.remove(&host);
+    expected.extend(next);
+    assert_eq!(placed(&s), expected);
+}
+
+#[test]
+fn discard_keeps_what_a_join_begun_before_the_edit_made_of_an_added_object() {
+    use cadcraft_engine::Input;
+    let (mut s, a, _) = setup();
+    let host = h(&s.execute("line", &json!({ "points": [[300, 0], [310, 0]] })).unwrap());
+    let before = placed(&s);
+    s.set_selection(Vec::new());
+    s.start("join").unwrap();
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.execute("refset", &json!({ "add": [host] })).unwrap();
+    let next = made(&mut s, "line", json!({ "points": [[290, 0], [300, 0]] }));
+    let picks = [next[0].as_str(), host.as_str()].map(|h| Handle::parse_hex(h).unwrap()).to_vec();
+    s.input(Input::Pick(picks)).unwrap();
+    s.input(Input::Enter).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert!(!placed(&s).contains(&host) && placed(&s).contains(&next[0]), "{:?}", s.log);
+    discard(&mut s);
+    let mut expected = before;
+    expected.remove(&host);
+    expected.extend(next);
+    assert_eq!(placed(&s), expected);
+}
+
+#[test]
+fn discard_keeps_what_a_join_begun_in_an_earlier_edit_made_of_an_added_object() {
+    use cadcraft_engine::Input;
+    let (mut s, a, c) = setup();
+    let host = h(&s.execute("line", &json!({ "points": [[300, 0], [310, 0]] })).unwrap());
+    let before = placed(&s);
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.set_selection(Vec::new());
+    s.start("join").unwrap();
+    s.execute("refclose", &json!({ "option": "discard" })).unwrap();
+    s.execute("refedit", &json!({ "handle": c })).unwrap();
+    s.execute("refset", &json!({ "add": [host] })).unwrap();
+    let next = made(&mut s, "line", json!({ "points": [[290, 0], [300, 0]] }));
+    let picks = [next[0].as_str(), host.as_str()].map(|h| Handle::parse_hex(h).unwrap()).to_vec();
+    s.input(Input::Pick(picks)).unwrap();
+    s.input(Input::Enter).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert!(!placed(&s).contains(&host) && placed(&s).contains(&next[0]), "{:?}", s.log);
+    discard(&mut s);
+    let mut expected = before;
+    expected.remove(&host);
+    expected.extend(next);
+    assert_eq!(placed(&s), expected);
+}
+
+#[test]
+fn discard_removes_what_was_drawn_in_an_edit_a_command_waited_across() {
+    let (mut s, a, _) = setup();
+    let host = h(&s.execute("line", &json!({ "points": [[300, 0], [310, 0]] })).unwrap());
+    let before = placed(&s);
+    s.start("circle").unwrap();
+    let work = s.execute("refedit", &json!({ "handle": a })).unwrap()["working"].clone();
+    s.execute("refset", &json!({ "add": [host] })).unwrap();
+    // A block's copy and a new object are erased; neither is an object added from the drawing.
+    let drawn = made(&mut s, "line", json!({ "points": [[100, 20], [110, 20]] }));
+    s.execute("erase", &json!({ "handles": [work[0], drawn[0]] })).unwrap();
+    made(&mut s, "line", json!({ "points": [[100, 30], [110, 30]] }));
+    s.input(cadcraft_engine::Input::Cancel).unwrap();
+    discard(&mut s);
+    assert_eq!(placed(&s), before);
+}
+
+#[test]
+fn discard_keeps_the_pieces_of_an_object_entdel_brought_back_and_refset_added_while_break_waited() {
+    let (mut s, a, _) = setup();
+    let host = h(&s.execute("line", &json!({ "points": [[300, 0], [330, 0]] })).unwrap());
+    s.cmdline("(setq e (entlast))").unwrap();
+    s.cmdline("(entdel e)").unwrap();
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.set_selection(Vec::new());
+    s.start("break").unwrap();
+    // Typed at the prompt: the line is back, and nil answers nothing.
+    s.cmdline("(progn (entdel e) nil)").unwrap();
+    s.execute("refset", &json!({ "add": [host] })).unwrap();
+    let before = placed(&s);
+    s.input(point(310.0, 0.0)).unwrap();
+    s.input(point(320.0, 0.0)).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    let cut = placed(&s);
+    assert_eq!(cut.len(), before.len() + 1, "{:?}", s.log);
+    discard(&mut s);
+    assert!(placed(&s).is_superset(&cut.difference(&before).cloned().collect()), "the far piece is part of the line");
+    assert!(placed(&s).contains(&host));
 }
 
 #[test]

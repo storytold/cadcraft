@@ -31,8 +31,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, Handle, RefEdit, WorkItem, XrefSource, XrefStatus, entity_bounds};
-use cadcraft_geom::{Bounds2, Mat3};
+use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, Handle, RefEdit, WorkItem, XrefSource, XrefStatus};
+use cadcraft_geom::Mat3;
 use serde_json::{Value, json};
 
 use super::super::curves::handle_value;
@@ -113,6 +113,8 @@ fn hexes(hs: impl IntoIterator<Item = Handle>) -> Vec<String> {
 /// One level of a picked reference: a block, how its objects show in the drawing, and the
 /// reference inside it that leads to the next level (none at the last).
 struct Level {
+    /// The block's table key: its own name can be another spelling's.
+    key: String,
     block: Arc<Block>,
     to_world: Mat3,
     next: Option<Handle>,
@@ -146,7 +148,8 @@ fn unequal_scale() -> crate::EngineError {
 
 /// The levels from top reference `ins` down `path` (references inside the block definitions).
 fn levels(d: &Drawing, ins: &cadcraft_doc::Insert, path: &[Handle]) -> Result<Vec<Level>> {
-    let mut block = d.block(&ins.block).cloned().ok_or_else(|| bad("refedit", format!("block \"{}\" not found", ins.block)))?;
+    let entry = |name: &str| super::block_entry(d, name).map(|(key, block)| (key.clone(), block.clone()));
+    let (mut key, mut block) = entry(&ins.block).ok_or_else(|| bad("refedit", format!("block \"{}\" not found", ins.block)))?;
     if several(ins) {
         return Err(several_refused(&ins.block));
     }
@@ -161,7 +164,7 @@ fn levels(d: &Drawing, ins: &cadcraft_doc::Insert, path: &[Handle]) -> Result<Ve
     for h in path {
         let e = block.entities.get(*h).ok_or_else(|| bad("refedit", format!("object {} is not a reference in block \"{}\"", h.hex(), block.name)))?;
         let EntityKind::Insert(child) = &e.kind else { return Err(bad("refedit", format!("object {} is not a block reference", h.hex()))) };
-        let cb = d.block(&child.block).cloned().ok_or_else(|| bad("refedit", format!("block \"{}\" not found", child.block)))?;
+        let (child_key, cb) = entry(&child.block).ok_or_else(|| bad("refedit", format!("block \"{}\" not found", child.block)))?;
         if several(child) {
             return Err(several_refused(&cb.name));
         }
@@ -169,11 +172,11 @@ fn levels(d: &Drawing, ins: &cadcraft_doc::Insert, path: &[Handle]) -> Result<Ve
         if !editable_transform(&cm, child.scale.x, child.scale.y) {
             return Err(bad("refedit", format!("the nested reference to \"{}\" must be scaled equally in X and Y", cb.name)));
         }
-        out.push(Level { block, to_world: m, next: Some(*h) });
-        block = cb;
+        out.push(Level { key, block, to_world: m, next: Some(*h) });
+        (key, block) = (child_key, cb);
         m = cm;
     }
-    out.push(Level { block, to_world: m, next: None });
+    out.push(Level { key, block, to_world: m, next: None });
     Ok(out)
 }
 
@@ -387,9 +390,11 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
         (Some(Value::Array(a)), _) => {
             a.iter().map(|v| handle_value(v).ok_or_else(|| bad("refedit", format!("`path`: {v} is not an object handle")))).collect::<Result<_>>()?
         }
+        // The exact spelling first.
         (Some(Value::Null) | None, Some(n)) => level_list(d, ih)?
             .into_iter()
-            .find(|(path, name)| !path.is_empty() && name.eq_ignore_ascii_case(n))
+            .filter(|(path, name)| !path.is_empty() && name.eq_ignore_ascii_case(n))
+            .min_by_key(|(_, name)| name != n)
             .map(|(path, _)| path)
             .ok_or_else(|| bad("refedit", format!("no reference to \"{n}\" is nested in this one")))?,
         (Some(Value::Null) | None, None) => Vec::new(),
@@ -403,7 +408,7 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("refedit", format!("\"{}\" is generated geometry and can't be edited in place", blk.name)));
     }
     // An xref's block: where it is written back.
-    let xref = match xref_of(d, &blk.name) {
+    let xref = match xref_of(d, &edit.key) {
         Some((x, inner)) => {
             let (file, baseline) = xref_file(s, &x)?;
             let (src, read_as, head) = load::read_file(&file).map_err(|e| bad("refedit", format!("{}: {e}", file.display())))?;
@@ -452,7 +457,7 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
     s.refedit_instances += 1;
     let mut r = RefEdit {
         instance: s.refedit_instances,
-        block: blk.name.clone(),
+        block: edit.key.clone(),
         insert: ih,
         insert_was_visible: was_visible,
         space,
@@ -667,7 +672,12 @@ struct Written {
 /// Replace the block's objects by the working set (and move the drawing objects added to it
 /// into the block). Returns the number of objects the block has now.
 fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<usize> {
-    let blk = nd.block(&r.block).cloned().ok_or_else(|| bad("refclose", format!("block \"{}\" is gone; use REFCLOSE Discard", r.block)))?;
+    // The exact key: a block gone since must not send the edit to another spelling of its name.
+    let (key, blk) = nd
+        .blocks
+        .get_key_value(&r.block)
+        .map(|(key, blk)| (key.clone(), blk.clone()))
+        .ok_or_else(|| bad("refclose", format!("block \"{}\" is gone; use REFCLOSE Discard", r.block)))?;
     let inv = r.to_world.inverse().ok_or_else(|| bad("refclose", "the reference can't be inverted; use REFCLOSE Discard"))?;
     let mut ents: Vec<Entity> = Vec::new();
     for e in blk.entities.iter() {
@@ -700,7 +710,6 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<usize> {
     for e in ents {
         store.push(e);
     }
-    let key = nd.blocks.keys().find(|k| k.eq_ignore_ascii_case(&r.block)).cloned().unwrap_or_else(|| r.block.clone());
     let mut nb = (*blk).clone();
     nb.entities = store;
     nd.blocks.insert(key, Arc::new(nb));
@@ -817,11 +826,8 @@ fn put_edit(nd: &Drawing, r: &RefEdit, x: &XrefSource, src: &mut Drawing) -> Res
     match &x.block {
         None => src.model = store,
         Some(name) => {
-            let key = src
-                .blocks
-                .keys()
-                .find(|k| k.eq_ignore_ascii_case(name))
-                .cloned()
+            let key = super::block_entry(src, name)
+                .map(|(key, _)| key.clone())
                 .ok_or_else(|| bad("refclose", format!("block \"{name}\" is gone from {}", file.display())))?;
             if let Some(b) = src.blocks.get_mut(&key) {
                 Arc::make_mut(b).entities = store;
@@ -1066,11 +1072,20 @@ pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) ->
     if matches!(id, "refedit" | "refset" | "refclose") || !crate::cmd::find_command(id).is_some_and(|c| c.undoable) {
         return None;
     }
-    let rb = before.refedit.as_ref()?;
     let st = s.state_mut().ok()?;
     if Arc::ptr_eq(before, &st.doc) {
         return None;
     }
+    // A command that began before the open edit (outside one, or in an earlier one) can't tell what
+    // it wrote an added object into. If one is gone, no new object of this edit is Discard's.
+    let lost_from_outside = st.doc.refedit.as_ref().is_some_and(|ra| {
+        before.refedit.as_ref().is_none_or(|rb| rb.instance != ra.instance)
+            && ra.items.iter().any(|i| i.source.is_none() && !ra.created.contains(&i.copy) && st.doc.entity(i.copy).is_none())
+    });
+    if lost_from_outside && let Some(r) = Arc::make_mut(&mut st.doc).refedit.as_mut() {
+        r.created.clear();
+    }
+    let rb = before.refedit.as_ref()?;
     let ra = st.doc.refedit.as_ref().filter(|ra| ra.insert == rb.insert)?;
     let owned: HashSet<Handle> = rb.items.iter().map(|i| i.copy).chain(rb.ghosts.iter().map(|g| g.0)).chain([rb.insert]).collect();
     let stores = |d: &Drawing| std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).cloned().collect::<Vec<_>>();
@@ -1094,26 +1109,25 @@ pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) ->
     // work. A drawing object of the set that is not new was added with REFSET, or made out of one.
     // REFSET can run while a command waits, so look at the set as it began and as it is now.
     let own: Vec<Handle> = rb.items.iter().chain(&ra.items).filter(|i| i.source.is_none() && !ra.created.contains(&i.copy)).map(|i| i.copy).collect();
-    // Written or removed by the command: the store makes a new object on every write, so one that
-    // came out equal (INTERSECT of a region lying inside another) counts too.
-    let rewritten = |h: Handle| before.entity(h).is_some_and(|b| !st.doc.entity(h).is_some_and(|a| Arc::ptr_eq(a, b)));
-    // The command reshaped or removed one (BREAK, EXPLODE): what it made may be made out of it.
-    let from_drawing = own.iter().any(|h| rewritten(*h));
-    // Where one is gone, a new object may have taken it in (JOIN, OVERKILL): one the command
-    // rewrote, or one lying over the place it had. That one is no longer Discard's to remove.
-    // One made while the command waited isn't in `before`, so whether the command wrote to it
-    // can't be told; and OVERKILL's tolerance decides what replaced what. Those all stay.
-    let gone = own.iter().filter(|h| st.doc.entity(**h).is_none()).filter_map(|h| before.entity(*h));
-    let places: Vec<Bounds2> = gone.map(|e| entity_bounds(before, e, 0)).collect();
-    let covers = |h: Handle| {
-        let Some(e) = st.doc.entity(h) else { return false };
-        let b = entity_bounds(&st.doc, e, 0).expand(1e-6);
-        places.iter().any(|p| b.contains_box(p))
+    // Written or removed by the command, or by one that ran while it waited: the store makes a new
+    // object on every write, so one that came out equal (INTERSECT of a region lying inside
+    // another) counts too. One not in `before` was either gone before the command began, and is
+    // in the set it began with, or came into the set while it waited (a piece BREAK cut off).
+    let changed = |h: Handle| match before.entity(h) {
+        Some(b) => !st.doc.entity(h).is_some_and(|a| Arc::ptr_eq(a, b)),
+        None => !rb.is_working(h),
     };
-    let took_in: Vec<Handle> = if places.is_empty() {
-        Vec::new()
+    // The command reshaped or removed one (BREAK, EXPLODE): what it made may be made out of it.
+    let from_drawing = own.iter().any(|h| changed(*h));
+    // Where one is gone, a new object may have taken it in (JOIN, OVERKILL): one the command
+    // wrote to. That one is no longer Discard's to remove. One made while the command waited
+    // isn't in `before`, so whether the command wrote to it can't be told; and OVERKILL's
+    // tolerance decides what replaced what. Those all stay.
+    let lost = own.iter().any(|h| st.doc.entity(*h).is_none() && changed(*h));
+    let took_in: HashSet<Handle> = if lost {
+        ra.created.iter().copied().filter(|h| id == "overkill" || before.entity(*h).is_none() || changed(*h)).collect()
     } else {
-        ra.created.iter().copied().filter(|h| id == "overkill" || before.entity(*h).is_none() || rewritten(*h) || covers(*h)).collect()
+        HashSet::new()
     };
     // A layout made by the command keeps its own objects (LAYOUT New and Copy): the layout stays.
     let on_new_layout = |h: Handle| st.doc.layouts.iter().any(|l| before.layout(&l.name).is_none() && l.entities.contains(h));
