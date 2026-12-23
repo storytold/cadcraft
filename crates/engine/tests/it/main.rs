@@ -140,6 +140,7 @@ mod lisp_corpus;
 mod lisp_entmake_style;
 mod lisp_findfile;
 mod lisp_getangle_inputs;
+mod lisp_getenv_roots;
 mod lisp_textbox;
 mod lisp_undo_in_routine;
 mod locked_move_undo;
