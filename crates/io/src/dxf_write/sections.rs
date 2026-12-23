@@ -541,6 +541,9 @@ fn write_plot_settings(w: &mut W, d: &Drawing, page: &PageSetup, model: bool) {
         let baseline = w.t.split_off(start);
         let changed = |code| {
             (matches!(code, 142 | 143 | 147) && page.scale != kept.page.scale)
+                // The offset is read as a pair: a bad pair reads as 0,0, so a changed value that
+                // equals a zero it was read as would otherwise count as unchanged.
+                || (matches!(code, 46 | 47) && page.plot_offset != kept.page.plot_offset)
                 || (code == 72
                     && (page.paper_mm != kept.page.paper_mm
                         || (page.paper_mm.is_none()

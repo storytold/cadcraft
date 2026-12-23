@@ -49,7 +49,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("preview", "Plot Preview", run_preview)
             .menu(&["File", "Plot Preview"])
             .alias(&["pre"])
-            .params("{layout?: current|\"Model\", paper?, landscape?, fit?, scale?, lineweights?, plotTransparency?, width?: pixels (default 1200)} → {data: base64 PNG, width, height, layout, paper}")
+            .params("{layout?: current|\"Model\", paper?, landscape?, fit?, scale?, center?: bool, offset?: [x,y] mm (a layout's saved window or extents), lineweights?, plotTransparency?, width?: pixels (default 1200)} → {data: base64 PNG, width, height, layout, paper}")
             .noundo(),
         CommandSpec::new("publish", "Batch Publish...", run_publish)
             .menu(&["File", "Batch Publish..."])
@@ -554,7 +554,8 @@ fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
         // A saved window or the layout's extents, fitted or at a saved scale: the centre (or the
         // corner, moved by the saved plot offset) on the printable area's (#3821).
         // The call's `center` and `offset` win over the saved ones, as in the PDF and PNG plots.
-        let c = p.get("center").and_then(Value::as_bool).unwrap_or(saved.center);
+        // An offset without a `center` is placed there, over the saved centring.
+        let c = p.get("center").and_then(Value::as_bool).unwrap_or(saved.center && explicit_offset.is_none());
         // A saved offset the PDF and PNG plots would refuse (either value not finite or past the
         // limit) counts as none, the pair as a whole.
         let saved_offset = if valid_offset(page.plot_offset) { page.plot_offset } else { [0.0; 2] };
@@ -1503,6 +1504,10 @@ mod tests {
         setup(&mut s, false, [20.0, 15.0]);
         assert_eq!(png(&mut s, json!({ "layout": "Layout1", "width": 300, "center": true })), centred, "the call's centring");
         assert!(centred != saved && centred != corner, "centring moves the extents");
+        // An offset alone beats the saved centring; `center: true` keeps it.
+        setup(&mut s, true, [0.0; 2]);
+        assert_eq!(png(&mut s, json!({ "layout": "Layout1", "width": 300, "offset": [20, 15] })), saved, "an offset without center");
+        assert_eq!(png(&mut s, json!({ "layout": "Layout1", "width": 300, "center": true, "offset": [20, 15] })), centred, "center: true");
         // A malformed offset is refused as a plot refuses it.
         for bad in [json!([1]), json!([1, 2, 3]), json!([null, 0]), json!([100_001, 0]), json!(null), json!("1,2")] {
             let r = s.execute("preview", &json!({ "layout": "Layout1", "width": 300, "offset": bad }));

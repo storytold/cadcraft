@@ -73,9 +73,10 @@ pub struct PdfOptions {
     pub fit: Option<bool>,
     /// Plot scale in paper units per drawing unit (when not fitting).
     pub scale: Option<f64>,
-    /// Model-space plot placement. `None` keeps the legacy centered behavior.
+    /// Plot placement, for model space and for a layout's saved window or extents. `None` keeps the
+    /// legacy centered behavior (a layout: its saved centring, or the offset when one is given).
     pub center: Option<bool>,
-    /// Model-space X/Y plot offset in millimetres from the printable area's lower-left corner.
+    /// X/Y plot offset in millimetres from the printable area's lower-left corner, used when not centred.
     pub offset: Option<[f64; 2]>,
     /// Plot object lineweights. Default: the layout's setting; on for model space.
     pub lineweights: Option<bool>,
@@ -207,7 +208,7 @@ fn offset(v: Option<&Value>) -> Option<[f64; 2]> {
     valid_plot_offset([x, y]).then_some([x, y])
 }
 
-fn valid_plot_offset(offset: [f64; 2]) -> bool {
+pub(crate) fn valid_plot_offset(offset: [f64; 2]) -> bool {
     offset.iter().all(|v| v.is_finite() && v.abs() <= paper::MAX_PLOT_OFFSET_MM)
 }
 
@@ -602,8 +603,9 @@ pub(crate) fn with_saved_setup(d: &Drawing, space: &Space, o: &PdfOptions) -> Pd
     }
     o.extents = saved.extents;
     if saved.window.is_some() || saved.extents {
+        // An explicit offset without a `center` is placed there: it wins over the saved centring.
         if o.center.is_none() {
-            o.center = Some(saved.center);
+            o.center = Some(saved.center && o.offset.is_none());
         }
         // The saved plot offset is in millimetres, as the options' offset is.
         if o.offset.is_none() && o.center == Some(false) {
@@ -1749,6 +1751,28 @@ mod extents_placement_tests {
         let d = drawing(|p| p.center = false);
         let m = map(&d, json!({"center": true}));
         assert!(rect_min_on_sheet(&m).dist(printable_centre() - Vec2::new(100.0, 55.0)) < 1e-9);
+    }
+
+    /// An explicit offset with no `center` is placed at that offset whatever the saved centring is;
+    /// `center: true` keeps the sheet centred, and a saved offset gives way to the call's.
+    #[test]
+    fn an_offset_without_center_wins_over_the_saved_centring() {
+        let want = printable_min() + Vec2::new(10.0, 20.0);
+        let d = drawing(|p| p.center = true);
+        let m = map(&d, json!({"offset": [10.0, 20.0]}));
+        assert!(rect_min_on_sheet(&m).dist(want) < 1e-9, "corner at {:?}, want {want:?}", rect_min_on_sheet(&m));
+        let m = map(&d, json!({"center": true, "offset": [10.0, 20.0]}));
+        let centred = printable_centre() - Vec2::new(100.0, 55.0);
+        assert!(rect_min_on_sheet(&m).dist(centred) < 1e-9, "center: true stays centred, got {:?}", rect_min_on_sheet(&m));
+        let d = drawing(|p| {
+            p.center = false;
+            p.plot_offset = [12.0, 7.0];
+        });
+        let m = map(&d, json!({"offset": [10.0, 20.0]}));
+        assert!(rect_min_on_sheet(&m).dist(want) < 1e-9, "the call's offset beats the saved one");
+        let d = drawing(|p| p.center = true);
+        let m = map(&d, json!({}));
+        assert!(rect_min_on_sheet(&m).dist(centred) < 1e-9, "no option keeps the saved centring");
     }
 
     /// The plain 1:1 plot of the sheet, and the plot areas that are not placed, keep the layout's

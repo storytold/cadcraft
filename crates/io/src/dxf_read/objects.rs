@@ -490,9 +490,14 @@ pub(super) fn page_setup(t: &T, tags: &[Tag]) -> PageSetup {
         _ => "layout",
     }
     .into();
-    // Plot origin offset (groups 46, 47), in millimetres; a value that is not a sane length reads as none.
-    p.plot_offset =
-        [t.fd(46, 0.0), t.fd(47, 0.0)].map(|v| if v.is_finite() && v.abs() <= cadcraft_render::paper::MAX_PLOT_OFFSET_MM { v } else { 0.0 });
+    // Plot origin offset (groups 46, 47), in millimetres. The pair is kept when both values are
+    // sane lengths, as a plot takes it, else it reads as none: a group that is there but is not a
+    // finite number counts as bad, one that is missing as 0.
+    let group = |code: i32| t.0.iter().find(|tag| tag.code == code).map_or(Some(0.0), |tag| tag.checked_f64());
+    p.plot_offset = match (group(46), group(47)) {
+        (Some(x), Some(y)) if crate::pdf::valid_plot_offset([x, y]) => [x, y],
+        _ => [0.0; 2],
+    };
     p.plot_window = [t.fd(48, 0.0), t.fd(49, 0.0), t.fd(140, 0.0), t.fd(141, 0.0)].map(|v| if v.is_finite() { v } else { 0.0 });
     p.plot_style_table = t.s(7).unwrap_or_default();
     // Paper image origin: kept as the file has it, so a save puts the sheet back where it was (#2109).
