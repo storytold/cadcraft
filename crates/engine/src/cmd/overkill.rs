@@ -315,7 +315,9 @@ impl<'a> KeptData<'a> {
             (objects, owned)
         });
         let first = objects.get(&root)?;
-        if is_dictionary(first) && !first.tags.iter().any(|t| matches!(t.code, 350 | 360)) && !owned.contains_key(&root) {
+        // Nothing but the groups every dictionary has: handle, owner, reactors, class and flags.
+        let bare = is_dictionary(first) && first.tags.iter().all(|t| matches!(t.code, 5 | 100 | 102 | 280 | 281 | 330));
+        if bare && !owned.contains_key(&root) {
             return None;
         }
         let mut tree = vec![root];

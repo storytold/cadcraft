@@ -461,6 +461,12 @@ fn application_groups_other_roots_and_unlisted_records_in_any_handle_order() {
     assert_eq!(lines_left_with(|l, d, base| if d.0 == 0x9000 { a(l, d, base) } else { empty(l, d, base) }), 2);
     assert_eq!(lines_left_with(|l, d, base| if d.0 == 0x9000 { a(l, d, base) } else { b(l, d, base) }), 2);
     assert_eq!(lines_left_with(a), 1);
+    // So does a dictionary without entries that an application keeps data in.
+    let noted = |line: Handle, dict: Handle, _: u64| {
+        let tags = vec![raw(5, dict.hex()), raw(102, "{APP".into()), raw(1, "x".into()), raw(102, "}".into()), raw(330, line.hex())];
+        vec![obj(dict, "DICTIONARY", tags)]
+    };
+    assert_eq!(lines_left_with(|l, d, base| if d.0 == 0x9000 { noted(l, d, base) } else { empty(l, d, base) }), 2);
     // Records the dictionary does not list, given handles in opposite orders.
     let unlisted = |reverse: bool| {
         move |line: Handle, dict: Handle, base: u64| {
