@@ -133,3 +133,46 @@ fn solid_fills_can_still_use_the_gpu_preview() {
     assert!(drag.handles.contains(&h));
     assert!(!drag.extra.iter().any(|k| matches!(k, EntityKind::Hatch(_))));
 }
+
+/// MIRROR, its mirrored copy and the grip mirrors leave the pattern's base point where it was, as
+/// they do its angle: only the boundary is reflected.
+#[test]
+fn every_mirror_keeps_the_pattern_base_point() {
+    for angle in [0, 30] {
+        for way in ["mirror", "copy", "grip.mirror", "grip"] {
+            let (mut s, h) = fixture_with(json!({"pattern": "ANSI31", "angle": angle, "origin": [3, 2]}));
+            let before = hatch(&s, h);
+            assert_eq!(before.origin, Vec2::new(3., 2.));
+            match way {
+                "mirror" => drop(s.execute("mirror", &json!({"handles": [h.hex()], "p1": [0, 0], "p2": [10, 10], "erase": true})).unwrap()),
+                "copy" => drop(s.execute("mirror", &json!({"handles": [h.hex()], "p1": [0, 0], "p2": [10, 10]})).unwrap()),
+                "grip.mirror" => drop(s.execute("grip.mirror", &json!({"handles": [h.hex()], "base": [0, 0], "to": [10, 10]})).unwrap()),
+                _ => {
+                    s.set_selection(vec![h]);
+                    let grip = s.grips_of(h).unwrap()[0];
+                    s.start_grip_edit(&[(h, 0)]).unwrap();
+                    for _ in 0..4 {
+                        s.cmdline("").unwrap();
+                    }
+                    assert!(s.prompt_text().contains("** MIRROR **"), "{}", s.prompt_text());
+                    let to = grip + Vec2::new(10., 10.);
+                    let preview = s.preview(to);
+                    let EntityKind::Hatch(shown) = &preview[0].kind else { panic!("{preview:?}") };
+                    assert_eq!((shown.angle, shown.origin), (before.angle, before.origin), "preview");
+                    s.cmdline(&format!("{},{}", to.x, to.y)).unwrap();
+                }
+            }
+            let mirrored: Vec<Hatch> = s
+                .doc()
+                .unwrap()
+                .model
+                .iter()
+                .filter_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h.clone()) } else { None })
+                .filter(|h| h.loops != before.loops)
+                .collect();
+            assert_eq!(mirrored.len(), 1, "{way}");
+            assert_eq!(mirrored[0].origin, before.origin, "{way} {angle}");
+            assert_eq!(mirrored[0].angle, before.angle, "{way} {angle}");
+        }
+    }
+}

@@ -95,20 +95,37 @@ pub(crate) fn coupled_count(s: &Session, hs: &[Handle]) -> usize {
 /// MIRROR's default hatch policy retains the fill direction while reflecting its boundary.
 /// Keep this in the command layer: a reflection of an entire inserted block still transforms
 /// all of its contents, rather than applying the policy for individually selected hatches.
-pub(super) fn mirror_kind(k: &mut EntityKind, m: &Mat3) {
-    // The file-defined line families are part of the hatch's fill direction too, so keep them.
+pub(crate) fn mirror_kind(k: &mut EntityKind, m: &Mat3) {
+    // The file-defined line families are part of the hatch's fill direction too, so keep them,
+    // and a pattern's base point with them.
     let retained = match k {
-        EntityKind::Hatch(h) => Some((h.angle, h.gradient.as_ref().map(|g| g.angle), std::mem::take(&mut h.pattern_lines))),
+        EntityKind::Hatch(h) => {
+            let origin = (!h.solid && h.gradient.is_none()).then_some(h.origin);
+            Some((h.angle, h.gradient.as_ref().map(|g| g.angle), std::mem::take(&mut h.pattern_lines), origin))
+        }
         _ => None,
     };
     k.transform(m);
-    if let (EntityKind::Hatch(h), Some((angle, gradient_angle, pattern_lines))) = (k, retained) {
+    if let (EntityKind::Hatch(h), Some((angle, gradient_angle, pattern_lines, origin))) = (k, retained) {
         h.angle = angle;
+        h.origin = origin.unwrap_or(h.origin);
         h.pattern_lines = pattern_lines;
         if let (Some(g), Some(angle)) = (&mut h.gradient, gradient_angle) {
             g.angle = angle;
         }
     }
+}
+
+/// The grip edit's MIRROR: [`transform_entities`], with hatch fills as MIRROR leaves them.
+pub(crate) fn mirror_grips(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
+    refuse_ole_frames(s, hs, m, copy)?;
+    let pairs = clip_pairs(s, hs);
+    let done = edit_entities(s, hs, copy, &pairs, |e| {
+        mirror_kind(&mut e.kind, m);
+        e.common.transform_moves(m);
+    })?;
+    say_skipped(s, hs);
+    Ok(done)
 }
 
 /// Reflect selected entities with the command policy that retains individual hatch fill directions.

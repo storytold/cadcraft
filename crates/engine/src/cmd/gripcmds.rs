@@ -390,5 +390,6 @@ fn run_grip_mirror(s: &mut Session, p: &Value) -> Result<Value> {
     let base = base_point(s, "grip.mirror", p, &hs)?;
     let to = point_req("grip.mirror", p, "to")?;
     let m = mode_matrix(GripMode::Mirror, base, to).ok_or_else(|| bad("grip.mirror", "the mirror line needs two distinct points"))?;
-    apply(s, &hs, &m, bool_or(p, "copy", false))
+    let r = super::modify::mirror_grips(s, &hs, &m, bool_or(p, "copy", false))?;
+    Ok(json!({ "handles": r.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
 }

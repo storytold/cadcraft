@@ -15,7 +15,8 @@ use super::gripcmds::stretch_grips;
 use super::helpers::line;
 use super::machines::number;
 use super::modify::{
-    at_elevation, extents_size, scale_drag_factor, scale_entities, scale_point_unit, scale_preview_factor, selection_extents, transform_entities,
+    at_elevation, extents_size, mirror_grips, mirror_kind, scale_drag_factor, scale_entities, scale_point_unit, scale_preview_factor,
+    selection_extents, transform_entities,
 };
 use crate::grips::{GripAction, GripMode, grip_action, grip_action_hint, grip_actions, mode_matrix};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Running, Session, Step};
@@ -280,6 +281,7 @@ impl GripEdit {
         let before = s.state()?.doc.clone();
         let changed = match (self.mode, m) {
             (GripMode::Stretch, _) => !stretch_grips(s, &self.hot, &self.targets, to - self.base, self.copy)?.is_empty(),
+            (GripMode::Mirror, Some(m)) => !mirror_grips(s, &self.targets, &m, self.copy)?.is_empty(),
             (_, Some(m)) => !transform_entities(s, &self.targets, &m, self.copy)?.is_empty(),
             (_, None) => return Err(other("Invalid point.")),
         };
@@ -561,7 +563,11 @@ impl Interactive for GripEdit {
                     .filter_map(|h| d.entity(*h))
                     .map(|e| {
                         let mut k = e.kind.clone();
-                        k.transform(&m);
+                        if self.mode == GripMode::Mirror {
+                            mirror_kind(&mut k, &m);
+                        } else {
+                            k.transform(&m);
+                        }
                         k
                     })
                     .collect(),
