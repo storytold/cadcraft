@@ -249,7 +249,7 @@ pub fn write(t: &PlotStyleTable) -> std::result::Result<(), String> {
     }
     let st = store();
     let file = file_name(&t.name);
-    let text = t.to_file_text();
+    let text = t.to_readable_file_text()?;
     let old = held_by(&st, &t.name).filter(|f| *f != file);
     (st.write)(&file, &text)?;
     let result = match old {
