@@ -88,8 +88,11 @@ fn viewport_plot_keeps_scale_and_lineweight_through_dwg() {
     for denominator in [1.0, 3.0, 10.0] {
         let source = roundtrip(&fixture(&layout, denominator), "source.dxf");
         assert_plot(&source, &layout, denominator, "DXF source");
-        let dwg = roundtrip(&source, "bridge.dwg");
-        let reopened = roundtrip(&dwg, "reopened.dxf");
-        assert_plot(&reopened, &layout, denominator, "DXF → DWG → DXF");
+        // The DWG bridge is unavailable on wasm and FreeBSD ARM64 (#2526); DXF still works.
+        if cfg!(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))) {
+            let dwg = roundtrip(&source, "bridge.dwg");
+            let reopened = roundtrip(&dwg, "reopened.dxf");
+            assert_plot(&reopened, &layout, denominator, "DXF → DWG → DXF");
+        }
     }
 }
