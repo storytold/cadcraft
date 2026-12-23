@@ -322,6 +322,7 @@ mod tests {
         let mut before = (*s.doc().unwrap()).clone();
         before.blocks.insert("site".into(), Arc::new(blk.clone()));
         before.refedit = Some(cadcraft_doc::RefEdit {
+            instance: 1,
             block: "site".into(),
             insert: cadcraft_doc::Handle(1),
             insert_was_visible: true,
@@ -824,6 +825,58 @@ mod tests {
 
         let err = s.undo().unwrap_err().to_string();
         assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+    }
+
+    #[test]
+    fn start_u_and_undo_refused_by_refclose_barrier_keep_waiting_command_alive() {
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        push_refclose_save_barrier(&mut s);
+        start_copy_at_base_point(&mut s);
+
+        for cmd in ["u", "undo"] {
+            let err = s.start(cmd).unwrap_err().to_string();
+            assert!(err.contains("saved to") && err.contains("site.dxf"), "{cmd}: {err}");
+            assert!(s.running.is_some(), "refused start({cmd:?}) must leave COPY waiting");
+        }
+
+        // The waiting COPY command can still complete normally.
+        s.cmdline("0,0 5,0 ").unwrap();
+        assert!(s.running.is_none(), "COPY completed: {}", s.prompt_text());
+        assert_eq!(s.doc().unwrap().model.len(), 2);
+    }
+
+    #[test]
+    fn start_u_keeps_undo_keyword_route_with_refclose_barrier() {
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        push_refclose_save_barrier(&mut s);
+        s.cmdline("line 0,10 10,10").unwrap();
+        assert!(s.running.is_some());
+        assert_eq!(s.doc().unwrap().model.len(), 2);
+
+        s.start("u").unwrap();
+        assert!(s.running.is_some(), "U keyword route keeps LINE running");
+        assert_eq!(s.doc().unwrap().model.len(), 1, "U keyword route takes back LINE's segment");
+    }
+
+    #[test]
+    fn start_u_and_undo_refused_by_refclose_barrier_keep_paused_lisp_routine_alive() {
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.lisp_eval(r#"(defun *error* (msg) (command "LINE" "0,5" "10,5" ""))"#, false, true, Vec::new()).unwrap();
+        push_refclose_save_barrier(&mut s);
+        let entities_before = s.doc().unwrap().model.len();
+        s.lisp_eval(r#"(command "COPY" "L" "" pause)"#, false, false, Vec::new()).unwrap();
+        assert!(s.running.is_some() && s.lisp_running());
+
+        for cmd in ["u", "undo"] {
+            let err = s.start(cmd).unwrap_err().to_string();
+            assert!(err.contains("saved to") && err.contains("site.dxf"), "{cmd}: {err}");
+            assert!(s.running.is_some(), "refused start({cmd:?}) must keep COPY waiting");
+            assert!(s.lisp_running(), "refused start({cmd:?}) must not abort the paused LISP routine");
+            assert_eq!(s.doc().unwrap().model.len(), entities_before, "refused start({cmd:?}) must not run *error*");
+        }
     }
 
     #[test]

@@ -205,6 +205,16 @@ impl Session {
             self.echo(format!("Command: {}", spec.id.to_ascii_uppercase()));
             return self.input(Input::Keyword("Undo".into()));
         }
+        // Check REFCLOSE Save barriers before cancelling the waiting command, so a refused U or
+        // UNDO leaves it (and any paused LISP routine) intact rather than refusing after cancel.
+        if !nested
+            && matches!(spec.id, "u" | "undo")
+            && self.running.is_some()
+            && self.try_state().is_some_and(|st| st.undo_ctl.control != crate::undoctl::Control::None)
+            && let Some(why) = self.undo_barrier_before_cancel()?
+        {
+            return Err(EngineError::Other(why));
+        }
         if !nested {
             // The command this one replaces is cancelled first: its cancellation can run a paused
             // LISP routine's `*error*` handler, and a handler that starts a command records that
