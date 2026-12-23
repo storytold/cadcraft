@@ -642,7 +642,8 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
             // The current layer is made when an object is drawn on it, so a new name loses its
             // edge spaces here, as LAYER's does, and a blank one is refused.
             let value = match value {
-                HVal::Str(name) if n == "CLAYER" => {
+                // Under any number of `$`, which the header drops when it stores the value.
+                HVal::Str(name) if n.trim_start_matches('$') == "CLAYER" => {
                     let d = s.doc()?;
                     // A blank name is only good for a layer a file already holds.
                     if name.trim().is_empty() && d.layer(&name).is_none() {

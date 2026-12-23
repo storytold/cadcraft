@@ -336,3 +336,69 @@ fn a_dwg_with_a_spaced_layer_name_warns_too() {
     let back = cadcraft_io::read(&dwg, "a.dwg").unwrap();
     assert!(back.read_notes.iter().any(|n| n.contains("with a space")), "{:?}", back.read_notes);
 }
+
+#[test]
+fn the_current_layer_variable_named_with_a_dollar_follows_the_same_rule() {
+    for name in ["$CLAYER", "$$clayer"] {
+        let mut s = Session::new();
+        assert!(s.execute("setvar", &json!({ "name": name, "value": "  " })).is_err(), "{name}");
+        s.execute("setvar", &json!({ "name": name, "value": "DEMO " })).unwrap();
+        line(&mut s);
+        assert_demo(&s, name);
+    }
+}
+
+/// A member of a block `entmake` is defining was put on a file's "DEMO ", which is renamed before
+/// the ENDBLK: ending the definition doesn't bring the spaced layer back.
+#[test]
+fn ending_a_block_definition_does_not_bring_a_spaced_layer_back() {
+    codec();
+    let mut s = Session::new();
+    *s.doc_mut().unwrap() = cadcraft_io::read(&spaced_file(), "a.dxf").unwrap();
+    s.execute("layer.current", &json!({ "name": "0" })).unwrap();
+    let begin = r#"(entmake '((0 . "BLOCK") (2 . "BL") (70 . 0) (10 0 0 0)))
+        (entmake '((0 . "LINE") (8 . "DEMO ") (10 0 0 0) (11 5 0 0)))"#;
+    s.execute("lisp", &json!({ "code": begin })).unwrap();
+    s.execute("rename", &json!({ "table": "layer", "from": "DEMO ", "to": "B" })).unwrap();
+    s.execute("lisp", &json!({ "code": r#"(entmake '((0 . "ENDBLK")))"# })).unwrap();
+    assert!(!layers(&s).iter().any(|n| n == "DEMO "), "{:?}", layers(&s));
+    let members: Vec<String> = s.doc().unwrap().block("BL").unwrap().entities.iter().map(|e| e.common.layer.clone()).collect();
+    assert_eq!(members, ["DEMO"]);
+}
+
+/// LAYDEL and LAYMRG take the exact name first, then the one without the spaces: a script that
+/// made "DEMO " and got "DEMO" goes on using "DEMO ".
+#[test]
+fn merging_and_deleting_find_the_layer_a_spaced_name_made() {
+    for (cmd, params) in [("laydel", json!({ "names": ["DEMO "] })), ("laymrg", json!({ "from": ["DEMO "], "to": "0" }))] {
+        let mut s = Session::new();
+        s.execute("layer.new", &json!({ "name": "DEMO " })).unwrap();
+        s.execute(cmd, &params).unwrap();
+        assert!(s.doc().unwrap().layer("DEMO").is_none(), "{cmd}: {:?}", layers(&s));
+    }
+}
+
+#[test]
+fn inverting_the_other_layers_finds_the_layer_a_spaced_name_made() {
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({ "name": "DEMO " })).unwrap();
+    s.execute("layer.invertothers", &json!({ "name": "DEMO ", "property": "on" })).unwrap();
+    let d = s.doc().unwrap();
+    assert!(d.layer("DEMO").unwrap().on);
+    assert!(!d.layer("0").unwrap().on);
+}
+
+/// The Name option of LAYDEL takes a name as typed when a file's layer has it, not its twin.
+#[test]
+fn a_spaced_name_typed_at_the_name_prompt_takes_the_spaced_layer() {
+    let mut s = Session::new();
+    *s.doc_mut().unwrap() = cadcraft_io::read(&spaced_file(), "a.dxf").unwrap();
+    s.execute("layer.current", &json!({ "name": "0" })).unwrap();
+    s.start("laydel").unwrap();
+    s.input(Input::Keyword("Name".into())).unwrap();
+    s.input(Input::Text("DEMO ".into())).unwrap();
+    s.input(Input::Enter).unwrap();
+    s.cmdline("y").unwrap();
+    assert_eq!(object_layers(&s), ["DEMO"]);
+    assert!(!layers(&s).iter().any(|n| n == "DEMO "), "{:?}", layers(&s));
+}

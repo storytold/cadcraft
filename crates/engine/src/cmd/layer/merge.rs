@@ -394,8 +394,9 @@ impl Interactive for LayerRemove {
                 }
             }
             (Stage::SourceName, Input::Text(t) | Input::Keyword(t)) => {
-                // Layer names never contain commas: a list adds each one.
-                for n in t.split(',').map(str::trim).filter(|n| !n.is_empty()).take(1000) {
+                // Layer names never contain commas: a list adds each one. Each goes as typed, so a
+                // file's spaced name finds its own layer first.
+                for n in t.split(',').filter(|n| !n.trim().is_empty()).take(1000) {
                     self.add_source(s, n);
                 }
                 self.stage = Stage::Source;

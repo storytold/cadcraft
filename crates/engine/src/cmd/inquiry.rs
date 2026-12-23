@@ -545,11 +545,10 @@ pub(super) fn object_area(s: &Session, h: Handle) -> Result<(f64, f64)> {
             let geoms: Vec<Polyline> =
                 kept.iter().filter_map(|(i, _)| hh.loops.get(*i)).map(|l| Polyline { vertices: l.vertices.clone(), closed: true }).collect();
             let polys: Vec<Vec<Vec2>> = kept.into_iter().map(|(_, p)| p).collect();
+            // Nested as the fill nests them: loops may share an edge.
+            let depths = cadcraft_render::hatch_nesting_depths(&polys.iter().map(Vec::as_slice).collect::<Vec<_>>());
             let mut total = (0.0, 0.0);
-            for (i, g) in geoms.iter().enumerate() {
-                // As the fill tests nesting: an edge's middle (a vertex may touch the loop around).
-                let probe = polys.get(i).and_then(|p| cadcraft_render::hatch_loop_probe(p));
-                let depth = probe.map_or(0, |pt| polys.iter().enumerate().filter(|(j, q)| *j != i && cadcraft_geom::point_in_polygon(q, pt)).count());
+            for (g, depth) in geoms.iter().zip(depths) {
                 total.0 += if depth % 2 == 0 { g.area().abs() } else { -g.area().abs() };
                 total.1 += g.len();
             }

@@ -205,13 +205,16 @@ fn two_clicks_on_empty_ground_add_a_layout_showing_that_area() {
     assert_eq!(layouts(&h), n + 1);
     let new = areas(&mut h).into_iter().find(|a| a["layout"] != "A").unwrap();
     let w = win(&new);
-    let tol = 1e-6;
+    // The pointer's position is an `f32`, so the corners are exact only to a small part of a pixel.
+    let tol = 0.01 * pixel(&h);
     assert!(
         (w[0] - 60.0).abs() < tol && (w[1] - 30.0).abs() < tol && (w[2] - 90.0).abs() < tol && (w[3] - 50.0).abs() < tol,
         "exactly the window: {w:?}"
     );
     let v = viewport_size(&h, "Layout3");
-    assert!((v.0 / v.1 - 30.0 / 20.0).abs() < 1e-9, "the viewport has the window's proportion: {v:?}");
+    // Each corner may be off by `tol`, so each side of the 30 x 20 window by twice that.
+    let off = 2.0 * tol * (1.0 + 30.0 / 20.0) / (20.0 - 2.0 * tol);
+    assert!((v.0 / v.1 - 30.0 / 20.0).abs() < off, "the viewport has the window's proportion: {v:?}");
     h.state_mut().session.undo().unwrap();
     assert_eq!(layouts(&h), n, "one undo removes the layout");
 }
