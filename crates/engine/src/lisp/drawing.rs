@@ -1252,7 +1252,7 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         for (app, groups) in apps {
             cadcraft_doc::set_xdata_app(&mut common.xdata, app, Some(groups));
         }
-        if common.xdata.len() > cadcraft_doc::MAX_XDATA_GROUPS {
+        if common.xdata.len() > cadcraft_doc::MAX_XDATA_GROUPS || crate::cmd::hatch::changes_record(&old, &common.xdata) {
             return Ok(Flow::Value(Value::Nil));
         }
     }

@@ -105,6 +105,7 @@ mod hatch_arcs;
 mod hatch_assoc;
 mod hatch_dialog_helpers;
 mod hatch_generate_boundary;
+mod hatch_keeps_frozen_layers;
 mod hatch_numeric_validation;
 mod hatch_options;
 mod hatch_viewport_frozen;
