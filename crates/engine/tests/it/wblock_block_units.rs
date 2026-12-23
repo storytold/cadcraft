@@ -76,6 +76,15 @@ fn a_unitless_block_is_written_in_the_source_drawing_units() {
 }
 
 #[test]
+fn a_block_with_an_unknown_unit_code_is_written_in_the_source_drawing_units() {
+    for code in [25, 255] {
+        for u in written_units(code) {
+            assert_eq!(u, MILLIMETRES);
+        }
+    }
+}
+
+#[test]
 fn objects_and_the_whole_drawing_keep_the_source_units() {
     let dir = TempDir::new("wblock-block-units");
     let mut s = drawing(METRES);
