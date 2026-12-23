@@ -990,10 +990,13 @@ fn insert_bounds<'a>(
         // XCLIP: an active boundary is itself selectable (even when every block part is
         // hidden) and its box is part of the reference's bounds (for an inverted clip,
         // unioned with the block's). The drawing's extents count only what is drawn: with
-        // XCLIPFRAME 0 the frame is not, so there the box only replaces drawn contents.
+        // XCLIPFRAME 0 the frame is not. Nor is the frame of a reference whose layer "0" is
+        // hidden (a nested one that takes a layer that is off), and it is not picked either.
+        // Where the frame does not count, the box only replaces drawn contents.
         if let Some(c) = ins.clip.as_ref().filter(|c| c.active()) {
             let cb = Bounds2::from_points(c.polygon().into_iter().map(|p| m.apply(p)));
-            if !count.off_counts || d.header.i64("XCLIPFRAME", 2) != 0 {
+            let frame_counts = if count.off_counts { d.header.i64("XCLIPFRAME", 2) != 0 } else { !inside.zero_hidden };
+            if frame_counts {
                 b = if c.inverted { b.union(&cb) } else { cb };
             } else if !c.inverted && !b.is_empty() {
                 b = cb;

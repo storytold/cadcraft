@@ -306,7 +306,8 @@ fn insert_distance(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], p: Vec2
     let near = cadcraft_render::build_entities_near(
         d,
         std::iter::once(e),
-        &cadcraft_render::Options { tolerance: tol, linetypes: false, view: Some(win), ..Default::default() },
+        // As in the whole build: a hidden XCLIP frame is still picked.
+        &cadcraft_render::Options { tolerance: tol, linetypes: false, view: Some(win), clip_frames: true, ..Default::default() },
         frozen,
         win,
         &mut boxes,
@@ -3789,6 +3790,55 @@ mod xclip_selection_tests {
             assert_eq!(select_fence(&d, &Space::Model, &[Vec2::new(9.0, 9.0), Vec2::new(11.0, 11.0)]), vec![h], "drawn boundary frame={frame}");
             assert!(select_fence(&d, &Space::Model, &[Vec2::new(4.0, 4.0), Vec2::new(6.0, 6.0)]).is_empty(), "stored boundary frame={frame}");
         }
+    }
+
+    #[test]
+    fn a_heavy_clipped_reference_is_picked_on_its_hidden_boundary() {
+        // A polyline of 300,000 vertices makes the reference too heavy to keep whole: a pick
+        // builds only what is near the cursor, and that must include the boundary.
+        let ring: Vec<cadcraft_geom::PolyVertex> = (0..300_000)
+            .map(|i| cadcraft_geom::PolyVertex { p: Vec2::new(5.0, 5.0) + Vec2::from_angle(i as f64 * 1e-3) * 3.0, ..Default::default() })
+            .collect();
+        let poly = cadcraft_doc::LwPolyline { vertices: ring, closed: true, const_width: 0.0, elevation: 0.0, plinegen: false };
+        let clip = ClipBoundary::new(vec![Vec2::new(-20.0, -20.0), Vec2::new(30.0, 30.0)]);
+        let (mut d, h) = insert_with_line("BCH", (0.0, 0.0), (1.0, 0.0), "0", clip);
+        let mut blk = (**d.block("BCH").unwrap()).clone();
+        blk.entities.push(Entity::new(Handle(11), EntityKind::LwPolyline(poly)));
+        d.blocks.insert("BCH".into(), std::sync::Arc::new(blk));
+        assert!(matches!(&d.entity(h).unwrap().kind, EntityKind::Insert(ins) if heavy(&d, ins)), "the reference is heavy");
+        for frame in [0, 2] {
+            d.header.set_i64("XCLIPFRAME", frame);
+            assert_eq!(pick(&d, &Space::Model, Vec2::new(30.0, 5.0), 0.5), Some(h), "on the boundary frame={frame}");
+            assert_eq!(pick(&d, &Space::Model, Vec2::new(20.0, 5.0), 0.5), None, "inside, away from all of it frame={frame}");
+        }
+    }
+
+    #[test]
+    fn an_undrawn_nested_boundary_does_not_widen_its_outer_reference() {
+        // The nested reference is on a layer that is off: it still draws its line (on a layer of
+        // its own), but not the frame of its inverted clip, which takes the reference's layer.
+        // A window around the line selects the outer reference.
+        let mut d = Drawing::new_metric();
+        let mut off = Layer::new("Off");
+        off.on = false;
+        d.layers.push(off);
+        d.layers.push(Layer::new("Vis"));
+        let mut bc = Block::new("BC");
+        let line = DocLine { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(10.0, 0.0, 0.0) };
+        bc.entities.push(Entity { handle: Handle(10), common: Common { layer: "Vis".into(), ..Default::default() }, kind: EntityKind::Line(line) });
+        d.blocks.insert("BC".into(), std::sync::Arc::new(bc));
+        let mut clip = ClipBoundary::new(vec![Vec2::new(3.0, -20.0), Vec2::new(7.0, 20.0)]);
+        clip.inverted = true;
+        let mut out = Block::new("OUT");
+        out.entities.push(Entity {
+            handle: Handle(11),
+            common: Common { layer: "Off".into(), ..Default::default() },
+            kind: EntityKind::Insert(Insert { block: "BC".into(), clip: Some(clip), ..Default::default() }),
+        });
+        d.blocks.insert("OUT".into(), std::sync::Arc::new(out));
+        let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "OUT".into(), ..Default::default() })).unwrap();
+        let win = Bounds2::new(Vec2::new(-1.0, -2.0), Vec2::new(11.0, 2.0));
+        assert_eq!(select_window(&d, &Space::Model, win, false), vec![h]);
     }
 }
 
