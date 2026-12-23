@@ -27,7 +27,7 @@ pub mod mode {
     pub const APP: u32 = 2048;
     pub const EXT: u32 = 4096;
     pub const PAR: u32 = 8192;
-    /// Running snaps temporarily off.
+    /// Running snaps temporarily off (F3).
     pub const OFF: u32 = 16384;
     /// Not an OSMODE bit: snaps also find hatch objects (OSNAPHATCH = 1).
     pub const HATCH: u32 = 1 << 16;
@@ -636,19 +636,7 @@ pub(crate) fn gather_in(
     let mut src = Sources::default();
     let mut count = 0usize;
     let mut budget = MAX_BLOCK_LEAVES;
-    let query = probe.expand(aperture);
-    // Snap uses the index's stored geometry at the drawing's annotation scale. The displayed
-    // text and image edge envelopes belong to selection and must not use up the snap budget.
-    let candidates: crate::select::Cands<'_> = if let Some(ix) = ix
-        && let Some(mut indices) = ix.query(&query, true)
-    {
-        indices.sort_unstable();
-        indices.dedup();
-        Box::new(indices.into_iter().filter_map(|i| ix.entity(i).map(|e| (e.as_ref(), Some(ix.bounds(i))))))
-    } else {
-        Box::new(d.space(space)?.iter().map(|e| (e.as_ref(), None)))
-    };
-    for (e, known) in candidates {
+    for (e, known) in crate::select::candidates(d, space, ix, &probe.expand(aperture), true, false)? {
         if !d.is_visible(e)
             || crate::select::is_sheet_viewport(space, e)
             || frozen.iter().any(|l| l.eq_ignore_ascii_case(&e.common.layer))

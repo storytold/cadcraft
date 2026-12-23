@@ -47,7 +47,7 @@ use viewport::{HoverPart, VpContent, VpHighlight, draw_vp_content, ensure_vp_con
 use widgets::{draw_tiles, draw_ucs_icon, draw_viewcube, tile_rects, tile_xf, viewport_label};
 
 /// World ↔ screen transform for the canvas rect.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub struct Xf {
     pub rect: Rect,
     pub center: Vec2,
@@ -160,17 +160,6 @@ pub struct CanvasState {
     pub rect: Option<Rect>,
     pub xf: Option<Xf>,
     pub hover: Option<Handle>,
-    /// The image edge the cursor reached ([`cadcraft_engine::select::ImageTarget`]): the leaf
-    /// image the context menu's Lock/Unlock Position acts on. Kept apart from `hover`, which is
-    /// the top-level object — a reference that shows a nested image — so the definition the lock
-    /// belongs to is never confused with the reference that selects it.
-    pub image_target: Option<cadcraft_engine::select::ImageTarget>,
-    /// The selected parent used by the last hover query. Cycling can change it without moving
-    /// the pointer, so that change invalidates the cached image edge too.
-    image_target_selection: Option<Option<Handle>>,
-    /// The document epoch and optional image edge for the open context menu. Moving into the
-    /// menu keeps its leaf. A tab switch invalidates the menu's image action even if handles match.
-    pub(crate) menu_image_target: Option<(u64, u64, Option<cadcraft_engine::select::ImageTarget>)>,
     pub snap: Option<SnapHit>,
     /// Effective cursor point after snaps/ortho/polar.
     pub cursor: Option<Vec2>,
@@ -208,11 +197,17 @@ pub struct CanvasState {
     pub build_ms: f64,
     pub draw_ms: f64,
     hover_at: Option<Pos2>,
-    /// The drawing and view the cached hover and image edge were found in ([`HoverKey`]).
-    hover_key: Option<HoverKey>,
+    /// The drawing point under the cursor and the view scale when `hover` was picked: a pan under
+    /// a resting pointer (trackpad scroll) moves the point, and a zoom about the pointer keeps the
+    /// point but changes the pick aperture; either repicks.
+    hover_world: Option<(Vec2, f64)>,
     /// The layers frozen in the active viewport when the object and the cycling badge under the
     /// cursor were last worked out ([`cadcraft_engine::DocState::viewport_frozen`]).
     hover_frozen: Vec<String>,
+    /// The drawing (`DocState::uid`) and its revision `hover` was picked in: another drawing made
+    /// active (a keyboard switch) or an edit (undo, a typed MOVE) while the pointer rests repicks,
+    /// so `hover` never names another drawing's object or one that is no longer under it.
+    hover_doc: (u64, u64),
     /// Constraint glyphs for the parametric overlay (cached per drawing revision).
     pub param: crate::parametric::Cache,
     /// The primary-button press being held, when it was acted on (see [`press`]).
@@ -248,47 +243,6 @@ pub struct CanvasState {
 /// The command, prompt, drawing (and its revision) and view that the objects under the cursor
 /// were listed for: when any of them changes, the list and the Shift+Space highlight are stale.
 type CycleKey = (Option<String>, Option<String>, u64, u64, Vec2, f64);
-
-/// The drawing, the space it is picked in, the whole screen-to-world transform and the pick
-/// settings the cached hover and image edge were found with. An edit bumps the revision, and a
-/// view change moves what a resting pointer points at without moving the pointer: `Xf::to_world`
-/// uses the canvas rectangle as well as its centre, scale and twist, so a window resize and a
-/// DVIEW angle change the answer too. A space change (MSPACE), another pick box and another
-/// selection-preview filter change it as well.
-#[derive(Clone, Debug, PartialEq)]
-struct HoverKey {
-    uid: u64,
-    revision: u64,
-    /// The canvas transform, or `None` before the canvas has one (then `scale` is all it has).
-    xf: Option<Xf>,
-    /// The pixels per drawing unit `update_hover` was called with: the pick aperture divides by it.
-    scale: f64,
-    /// The space the pick is made in (model, a layout, or model through the `mspace` viewport).
-    space: cadcraft_engine::doc::Space,
-    mspace: Option<Handle>,
-    /// The pick box in device pixels, and which objects SELECTIONPREVIEW hides.
-    pickbox: f64,
-    preview: u8,
-}
-
-/// The key the cached hover and image edge are compared by (see [`HoverKey`]).
-fn hover_key(app: &CadApp, scale: f64) -> HoverKey {
-    let (uid, revision, space, mspace) = match app.session.state() {
-        Ok(st) => (st.uid, st.revision, st.edit_space(), st.mspace),
-        // No drawing: a key nothing was cached for.
-        Err(_) => (0, 0, cadcraft_engine::doc::Space::Model, None),
-    };
-    HoverKey {
-        uid,
-        revision,
-        xf: app.canvas.xf,
-        scale,
-        space,
-        mspace,
-        pickbox: app.session.settings.pickbox,
-        preview: app.session.settings.previewfilter,
-    }
-}
 
 impl CanvasState {
     /// The active MSPACE viewport's contents when they are drawn apart from the layout's list
@@ -977,26 +931,6 @@ fn update_canvas_cursor(
     (raw_world, dyn_frame)
 }
 
-/// The image edge a right-click that opens the object menu captured at the pointer: the menu
-/// keeps it while the pointer moves into the menu, and it becomes the live target too, so an edge
-/// cached before a view change or an edit can never supply the lock action.
-pub(crate) fn capture_menu_image_target(
-    app: &mut CadApp,
-    inside: bool,
-    raw_world: Option<Vec2>,
-    scale: f64,
-) -> Option<cadcraft_engine::select::ImageTarget> {
-    let ap = app.session.settings.pickbox.max(1.0) * 1.5 / scale;
-    let filter = app.session.settings.previewfilter;
-    let fresh = raw_world.filter(|_| inside).and_then(|w| app.session.image_control_at_with(w, ap));
-    // The live answer is filtered as the hover's is: SELECTIONPREVIEW may hide the object.
-    app.canvas.image_target = fresh
-        .clone()
-        .filter(|t| app.session.doc().is_ok_and(|d| d.entity(t.top).is_none_or(|e| !cadcraft_engine::select::preview_filtered(d, e, filter))));
-    app.canvas.menu_image_target = app.session.state().ok().map(|st| (app.session.doc_epoch, st.revision, fresh.clone()));
-    fresh
-}
-
 fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option<Pos2>, raw_world: Option<Vec2>, scale: f64) {
     // The cursor picks objects (pick box, rollover highlight): "Select objects" and single-object
     // prompts, or no command with PICKFIRST on; SELECTIONPREVIEW says in which of those it shows.
@@ -1010,35 +944,30 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
         }
         _ => false,
     };
-    let image_selection = app.session.image_control_parent();
-    // The cached answers also depend on the drawing and its view: a command, control or MCP edit
-    // changes the revision, and a pan or zoom moves the centre or scale while the pointer rests.
-    let hover_key = hover_key(app, scale);
-    let stale = app.canvas.hover_key.as_ref() != Some(&hover_key);
+    // So do which drawing is active and what is in it, which can change while the pointer rests too.
+    let switched = match app.session.state() {
+        Ok(st) if (st.uid, st.revision) != app.canvas.hover_doc => {
+            app.canvas.hover_doc = (st.uid, st.revision);
+            true
+        }
+        _ => false,
+    };
     if inside && selecting && app.session.pending_window.is_none() {
-        if (hover_pos != app.canvas.hover_at || refrozen || image_selection != app.canvas.image_target_selection || stale)
+        let view = raw_world.map(|w| (w, scale));
+        if (hover_pos != app.canvas.hover_at || view != app.canvas.hover_world || refrozen || switched)
             && let (Some(w), Ok(st)) = (raw_world, app.session.state())
         {
             let filter = app.session.settings.previewfilter;
             let ap = app.session.settings.pickbox.max(1.0) * 1.5 / scale;
-            app.canvas.hover = cadcraft_engine::select::pick_in(&st.doc, &st.edit_space(), st.pick_view(), w, ap)
+            app.canvas.hover = cadcraft_engine::select::pick_in(&st.doc, &st.edit_space(), st.viewport_frozen(), w, ap)
                 .filter(|h| st.doc.entity(*h).is_none_or(|e| !cadcraft_engine::select::preview_filtered(&st.doc, e, filter)));
-            // Which image edge the cursor is on, whether or not its frame shows: the top-level
-            // object stays the hover/selection target, and the leaf is the lock control's. The
-            // aperture is the engine's device-sized pick box, as an idle click uses.
-            app.canvas.image_target = app
-                .session
-                .image_control_at_with(w, ap)
-                .filter(|t| st.doc.entity(t.top).is_none_or(|e| !cadcraft_engine::select::preview_filtered(&st.doc, e, filter)));
-            app.canvas.image_target_selection = image_selection;
             app.canvas.hover_at = hover_pos;
-            app.canvas.hover_key = Some(hover_key);
+            app.canvas.hover_world = view;
         }
     } else {
         app.canvas.hover = None;
-        app.canvas.image_target = None;
-        app.canvas.image_target_selection = None;
         app.canvas.hover_at = None;
+        app.canvas.hover_world = None;
     }
     // An Esc while a shortcut is being recorded is the recorder's.
     if app.canvas.cycle.is_some() && !crate::keys::recording(ui.ctx()) && crate::framework::escape_pressed(ui.ctx()) {
@@ -1049,6 +978,7 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
     if let Some(c) = &app.canvas.cycle {
         app.canvas.hover = hover_pos.and_then(|hp| c.row_at(hp));
         app.canvas.hover_at = None;
+        app.canvas.hover_world = None;
     }
     shift_space_cycle(app, ui, hover_pos.filter(|_| inside), raw_world);
     if inside && (hover_pos != app.canvas.cycle_badge_at || refrozen) {
@@ -1357,10 +1287,6 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     // Right-click on a grip with options (polyline vertex, line end…) opens the grip menu.
     if inside && pressed_secondary && idle && !app.canvas.snap_menu {
         app.canvas.grip_menu = grip_at(app, &xf, hover_pos).filter(|g| !grip_options(app, *g).is_empty());
-        // Keep the image edge this menu is opened on, with the canvas's own aperture: the pointer
-        // moves into the menu next, so a later live hover is not the target any more. The fresh
-        // answer is the live target too, so no stale cached edge can supply the lock action.
-        capture_menu_image_target(app, inside, raw_world, scale);
     }
     let enter = crate::context_menu::in_command(app, ui, inside, pressed_secondary);
     if enter {

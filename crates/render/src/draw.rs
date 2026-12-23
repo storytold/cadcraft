@@ -6,7 +6,7 @@ use super::dim_draw::{
 use super::display::{NO_LAYER, VIEWPORT_CONTENT};
 use super::linetype::Layout;
 use super::props::{resolve, transparency};
-use super::text_entity::{mtext, place_text_entity, text_place_work};
+use super::text_entity::{mtext, place_text_entity};
 use super::{
     Builder, Ctx, DimGeometry, Drawing, Entity, EntityKind, Handle, Ink, Mat3, Polyline, Prim, Vec2, dim, fill, hatch, linetype, linetype_text,
     mline, point, table, tolerance, wide,
@@ -34,7 +34,6 @@ pub(crate) fn entity(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     }
     // The entity's named plot style and transparency (set by `entity_parts`), for everything it
     // draws (block contents set their own).
-    b.list.may_use_fonts |= !matches!(e.kind, EntityKind::Line(_));
     let (saved, saved_transparency) = (b.named, (b.transparency, b.own_transparency));
     b.named = b.styles.and_then(|s| s.named_index(ctx, &e.common));
     entity_parts(b, ctx, e);
@@ -75,57 +74,18 @@ fn refedit_fade(b: &Builder, ctx: &Ctx, e: &Entity) -> u8 {
     }
 }
 
-fn draw_plain_text(b: &mut Builder, ctx: &Ctx, e: &Entity, t: &cadcraft_doc::Text, rgb: Ink, lw: f32) {
-    if !b.opts.text || !b.text_place(ctx.d, Some(&t.style), || text_place_work(&t.style, &t.value)) {
-        return;
-    }
-    let upright;
-    let t = if e.common.matches_layout_orientation() && t.rotation != 0.0 {
-        upright = cadcraft_doc::Text { rotation: 0.0, ..t.clone() };
-        &upright
-    } else {
-        t
-    };
-    let (sh, _) = place_text_entity(ctx.d, t, &t.value);
-    b.shaped(ctx, rgb, lw, &sh);
-}
-
 fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     // A top-level annotative object draws at the view's annotation scale: a viewport's scale for
     // model space seen through it, else the drawing's (CANNOSCALE in model space, 1:1 on paper).
     if ctx.depth == 0 && cadcraft_doc::is_annotative(e) {
-        let view = if ctx.top == VIEWPORT_CONTENT {
-            cadcraft_doc::AnnoView::Viewport(1.0 / ctx.xf.scale_factor().max(1e-12))
+        let mode = if ctx.top == VIEWPORT_CONTENT {
+            cadcraft_doc::anno_draw(e, 1.0 / ctx.xf.scale_factor().max(1e-12), ctx.d.anno_all_visible())
         } else {
-            cadcraft_doc::AnnoView::Drawing
-        };
-        // The lookup scans the object's stored scale list (and, in the drawing's own view, the
-        // drawing's scale table) before it can answer Hidden; an exact build charges it on that
-        // path too, not only when a copy is made. Only a Scaled answer pays for the copy.
-        let mode = if b.work.is_some() {
-            if !b.spend_work(cadcraft_doc::anno_lookup_work(e)) {
-                return;
-            }
-            let Some(mode) = ctx.d.anno_draw_for_within(e, view, |n| b.spend_work(n)) else {
-                return;
-            };
-            mode
-        } else {
-            ctx.d.anno_draw_for(e, view)
+            ctx.d.anno_draw(e)
         };
         match mode {
             cadcraft_doc::AnnoDraw::Hidden => return,
             cadcraft_doc::AnnoDraw::Scaled { factor, by } => {
-                if b.work.is_some() {
-                    let bytes = cadcraft_doc::anno_work(e);
-                    if bytes > cadcraft_doc::MAX_ANNO_WORK {
-                        b.list.truncated = true;
-                        return;
-                    }
-                    if !b.spend_work(bytes) {
-                        return;
-                    }
-                }
                 let mut scaled = ctx.d.anno_placed(e, factor, by);
                 scaled.common.anno_scales.clear();
                 return entity_parts(b, ctx, &scaled);
@@ -133,7 +93,7 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             cadcraft_doc::AnnoDraw::Plain => {}
         }
     }
-    let (rgb, lw, lt, ltscale, visible, layer_transparency, fade) = resolve(ctx, e, b.plotting, b.opts.linetypes);
+    let (rgb, lw, lt, ltscale, visible, layer_transparency, fade) = resolve(ctx, e, b.plotting);
     if !visible {
         return;
     }
@@ -144,7 +104,6 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
         Some(over) => over,
         None => lt,
     };
-    b.list.may_use_fonts |= b.opts.linetypes && lt.is_some();
     let tol = b.opts.tolerance / ctx.xf.scale_factor().max(1e-12);
     let lw = if b.opts.lineweights { lw } else { 0.0 };
     // Stroke a run with the entity's linetype in colour `col`, laid out as `how` says.
@@ -165,12 +124,7 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             // Text and shapes embedded in the linetype (shapes when their SHX file is found), on
             // a run whose dashes were laid out.
             if b.opts.text && laid {
-                let Some(decorations) =
-                    linetype_text::texts_within(ctx.d, pts, lt, ltscale, min, how, |style, units| b.text_place(ctx.d, style, || units))
-                else {
-                    return;
-                };
-                for sh in decorations {
+                for sh in linetype_text::texts(ctx.d, pts, lt, ltscale, min, how) {
                     b.shaped(ctx, col, lw, &sh);
                 }
             }
@@ -202,11 +156,21 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     match &e.kind {
         // Attribute glyphs and view-dependent point markers are not geometric edges.
         EntityKind::AttDef(_) | EntityKind::Point(_) if b.straight => {}
-        EntityKind::Text(t) => draw_plain_text(b, ctx, e, t, rgb, lw),
-        EntityKind::AttDef(a) => {
-            if !b.text_place(ctx.d, Some(&a.text.style), || text_place_work(&a.text.style, &a.tag)) {
+        EntityKind::Text(t) => {
+            if !b.opts.text {
                 return;
             }
+            let upright;
+            let t = if e.common.matches_layout_orientation() && t.rotation != 0.0 {
+                upright = cadcraft_doc::Text { rotation: 0.0, ..t.clone() };
+                &upright
+            } else {
+                t
+            };
+            let (sh, _) = place_text_entity(ctx.d, t, &t.value);
+            b.shaped(ctx, rgb, lw, &sh);
+        }
+        EntityKind::AttDef(a) => {
             let (sh, _) = place_text_entity(ctx.d, &a.text, &a.tag);
             b.shaped(ctx, rgb, lw, &sh);
         }
@@ -214,8 +178,11 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             if !b.opts.text {
                 return;
             }
-            let upright = e.common.matches_layout_orientation() && t.rotation != 0.0;
-            mtext(b, ctx, &e.common.layer, t, rgb, lw, upright);
+            if e.common.matches_layout_orientation() && t.rotation != 0.0 {
+                mtext(b, ctx, &e.common.layer, &cadcraft_doc::MText { rotation: 0.0, ..t.clone() }, rgb, lw);
+            } else {
+                mtext(b, ctx, &e.common.layer, t, rgb, lw);
+            }
         }
         EntityKind::Insert(ins) => insert(b, ctx, e, ins, rgb, own),
         EntityKind::Dimension(dm) => draw_dimension(b, ctx, e, dm, lw, (lt.as_ref(), ltscale), own),
@@ -280,8 +247,8 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             }
         }
         EntityKind::Wipeout(w) => draw_wipeout(b, ctx, w, rgb, lw),
-        EntityKind::Image(i) => draw_image(b, ctx, i, rgb, lw, e.common.image_position_locked()),
-        EntityKind::Table(t) => table(b, ctx, e, t, rgb, lw),
+        EntityKind::Image(i) => draw_image(b, ctx, i, rgb, lw),
+        EntityKind::Table(t) => table(b, ctx, t, rgb, lw),
         EntityKind::Tolerance(t) => tolerance::draw(b, ctx, e, t, lw, tol),
         EntityKind::Leader(l) => {
             let pts: Vec<Vec2> = l.vertices.iter().map(|v| v.xy()).collect();
@@ -467,7 +434,7 @@ fn draw_mleader(b: &mut Builder, ctx: &Ctx, e: &Entity, m: &cadcraft_doc::MLeade
         let dir = if t.insert.x >= land.x { 1.0 } else { -1.0 };
         b.polyline(ctx, rgb, lw, &[land, land + Vec2::new(m.dogleg * dir, 0.0)]);
         if b.opts.text {
-            mtext(b, ctx, &e.common.layer, t, rgb, lw, false);
+            mtext(b, ctx, &e.common.layer, t, rgb, lw);
         }
     }
     if let Some(ins) = &m.block {
@@ -537,27 +504,14 @@ fn draw_unknown(b: &mut Builder, ctx: &Ctx, e: &Entity, u: &cadcraft_doc::Unknow
     }
 }
 
-fn draw_image(b: &mut Builder, ctx: &Ctx, i: &cadcraft_doc::Image, rgb: Ink, lw: f32, locked: bool) {
-    // Selection supplies the visible image edges itself. Neither the pixel rectangle nor a
-    // frame/missing-pixel diagonal may reintroduce a clipped-away image-only parent hit.
-    // `image_frames` asks for the drawn frame alone: an unlocked picture keeps those lines as
-    // targets, while a locked one is skipped when the hit build asks for that.
-    let frames = b.opts.images || b.opts.image_frames;
-    if !frames || (locked && b.opts.skip_locked_images) {
-        return;
-    }
+fn draw_image(b: &mut Builder, ctx: &Ctx, i: &cadcraft_doc::Image, rgb: Ink, lw: f32) {
     let o = i.insert.xy();
     let u = i.u.xy() * i.size.x;
     let v = i.v.xy() * i.size.y;
-    // Display flag 1: show the image. Without pixels (file not found, not loaded yet, hidden)
-    // the rectangle is crossed out. The pixels decide that even when this build asks only for the
-    // frame: a loaded picture's diagonals are never stroked, so they must not become hit targets
-    // through the frame-only build.
+    // Display flag 1: show the image.
     let show_image = i.display & 1 != 0;
     let raster = if show_image { ctx.d.rasters.get(&i.path) } else { None };
-    if b.opts.images
-        && let Some(r) = raster
-    {
+    if let Some(r) = raster {
         b.image(ctx, rgb, i, r);
     }
     // The frame per IMAGEFRAME, as WIPEOUTFRAME and XCLIPFRAME: 0 = none, 1 = shown and plotted,
@@ -609,18 +563,13 @@ fn draw_dimension(
     own: u8,
 ) {
     let (lt, ltscale) = stroke;
-    // The entity's own payload, its dimension style, the overrides that replace it and the
-    // generated label are charged before the geometry below copies or lays any of them out. The
-    // ordinary render path takes this branch without evaluating a single estimate.
-    if !b.dimension_work(ctx.d, e, dm) {
-        return;
-    }
     // A dimension inside a block whose own block leads back to that block (it is the block, or
     // they lie on a loop of references, dimensions and multileaders) is drawn from its definition
     // points, as one whose block is missing is (see `loops`, #1923).
-    let block = dm.block.as_ref().and_then(|n| ctx.d.block(n)).filter(|_| ctx.depth < cadcraft_doc::MAX_BLOCK_DEPTH);
-    let Some(back) = ctx.block.zip(block).map_or(Some(false), |(outer, blk)| b.leads_back(ctx.d, outer, blk)) else { return };
-    if let Some(blk) = block.filter(|_| !back) {
+    if let Some(blk) = dm.block.as_ref().and_then(|n| ctx.d.block(n))
+        && ctx.depth < cadcraft_doc::MAX_BLOCK_DEPTH
+        && !ctx.block.is_some_and(|outer| b.leads_back(ctx.d, outer, blk))
+    {
         // DXF group 12: a moved dimension keeps its `*D` block where it was and the offset in
         // the insertion point, so the block draws translated by it (#2634).
         let off = dm.insertion_point.xy();
@@ -631,40 +580,25 @@ fn draw_dimension(
         let style = ctx.d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
         let g = if style.text_fill != 0 { dimension_in_space(ctx.d, dm, in_paper(ctx)) } else { DimGeometry::default() };
         let gap = style.text_gap.abs() * style.effective_scale(ctx.d.header.f64("DIMSCALE", 1.0));
-        let mut boxes: Vec<Vec<Vec2>> = Vec::new();
-        if !g.text_fill.is_empty() {
-            // Each filtered pass can visit the whole definition before finding its first value.
-            if !b.spend_work(blk.entities.len().saturating_mul(2)) {
-                return;
-            }
+        let boxes: Vec<Vec<Vec2>> = if g.text_fill.is_empty() {
+            Vec::new()
+        } else {
             let solids: Vec<&Entity> =
                 blk.entities.iter().map(|be| &**be).filter(|be| matches!(be.kind, EntityKind::Solid(_))).take(MAX_FILL_SOLIDS).collect();
-            let texts =
-                blk.entities.iter().map(|be| &**be).filter(|be| matches!(be.kind, EntityKind::MText(_) | EntityKind::Text(_))).take(MAX_FILL_TEXTS);
-            for be in texts {
-                // A text's own box (no gap), then the box the background uses. Each measurement is
-                // charged before [`block_text_box`] copies the value, resolves its style or shapes
-                // it; a refused measurement stops the whole DIMTFILL path.
-                if !charge_block_text_box(b, ctx.d, be) {
-                    return;
-                }
-                // Four corners can each test the four sides of every candidate solid.
-                if !b.spend_work(solids.len().saturating_mul(16)) {
-                    return;
-                }
-                let covered = block_text_box(ctx.d, be, 0.0).is_some_and(|t| solids.iter().any(|s| t.iter().all(|p| solid_covers(s, *p))));
-                if covered {
-                    continue;
-                }
-                if !charge_block_text_box(b, ctx.d, be) {
-                    return;
-                }
-                if let Some(mut corners) = block_text_box(ctx.d, be, gap) {
+            // A text's own box (no gap): a SOLID holding all its corners is its background.
+            let covered = |be: &Entity| block_text_box(ctx.d, be, 0.0).is_some_and(|t| solids.iter().any(|s| t.iter().all(|p| solid_covers(s, *p))));
+            blk.entities
+                .iter()
+                .filter(|be| matches!(be.kind, EntityKind::MText(_) | EntityKind::Text(_)))
+                .take(MAX_FILL_TEXTS)
+                .filter(|be| !covered(be))
+                .filter_map(|be| block_text_box(ctx.d, be, gap))
+                .map(|mut corners| {
                     corners.iter_mut().for_each(|c| *c += off);
-                    boxes.push(corners);
-                }
-            }
-        }
+                    corners
+                })
+                .collect()
+        };
         let mut fill_pending = !boxes.is_empty();
         for be in blk.entities.iter() {
             if !b.expand() {
@@ -683,32 +617,6 @@ fn draw_dimension(
     }
 }
 
-/// Charge one stored block text's DIMTFILL measurement before [`block_text_box`] resolves its
-/// style, copies its value or shapes it. Exact builds only: an ordinary build draws the same
-/// blocks without an allowance and evaluates no estimate.
-fn charge_block_text_box(b: &mut Builder, d: &Drawing, be: &Entity) -> bool {
-    if b.work.is_none() {
-        return true;
-    }
-    let ok = match &be.kind {
-        EntityKind::Text(t) => b.spend_work(t.value.len()) && b.text_place(d, Some(&t.style), || text_place_work(&t.style, &t.value)),
-        EntityKind::MText(t) => b.spend_work(t.contents.len()) && b.text_place(d, Some(&t.style), || crate::blocks::mtext_work(t)),
-        _ => true,
-    };
-    #[cfg(test)]
-    if ok {
-        BLOCK_TEXT_BOXES.with(|n| n.set(n.get().saturating_add(1)));
-    }
-    ok
-}
-
-#[cfg(test)]
-std::thread_local! {
-    /// How many stored block-text measurements an exact DIMTFILL path started (the test witness
-    /// for a refusal that must precede the measurement).
-    pub(crate) static BLOCK_TEXT_BOXES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 /// Draw a polyline with a linetype (None: continuous).
 pub(crate) fn stroke_with(b: &mut Builder, ctx: &Ctx, rgb: Ink, lw: f32, lt: Option<&cadcraft_doc::Linetype>, ltscale: f64, pts: &[Vec2]) {
     match lt.filter(|_| b.opts.linetypes) {
@@ -725,11 +633,8 @@ pub(crate) fn stroke_with(b: &mut Builder, ctx: &Ctx, rgb: Ink, lw: f32, lt: Opt
     }
 }
 
-fn table(b: &mut Builder, ctx: &Ctx, e: &Entity, t: &cadcraft_doc::Table, rgb: Ink, lw: f32) {
-    // The table's cells, their strings and the layout buffers are copied before the cell text is
-    // laid out: charge the entity's payload first, exactly as the bounded attribute scan does.
-    let Some(payload) = b.entity_layout_payload(e) else { return };
-    table::draw(b, ctx, payload, t, rgb, lw);
+fn table(b: &mut Builder, ctx: &Ctx, t: &cadcraft_doc::Table, rgb: Ink, lw: f32) {
+    table::draw(b, ctx, t, rgb, lw);
 }
 
 /// The arrowhead a leader draws at its first vertex and its size, from the leader's dimension

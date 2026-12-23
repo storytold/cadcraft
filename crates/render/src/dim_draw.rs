@@ -1,14 +1,7 @@
 use super::draw::stroke_with;
 use super::props::default_lineweight;
-use super::text_entity::{layout_mtext_at, place_text_entity, style_font, text_style};
+use super::text_entity::{layout_mtext_entity, place_text_entity, style_font, text_style};
 use super::{Builder, Color, Ctx, DimGeometry, DimText, Drawing, Entity, EntityKind, Ink, LineRole, Lineweight, Vec2, dim, ink};
-
-#[cfg(test)]
-std::thread_local! {
-    /// How many dimension layouts a renderer started (the test witness for a refusal that must
-    /// precede the clone, the resolution and the generated label's shaping).
-    pub(crate) static DIMENSION_LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
 
 /// The font settings of a dimension style's text style.
 pub fn dim_text(d: &Drawing, st: &cadcraft_doc::DimStyle) -> DimText {
@@ -25,8 +18,6 @@ pub fn dimension_in(d: &Drawing, dm: &cadcraft_doc::Dimension) -> DimGeometry {
 /// Geometry of a dimension in a drawing, in paper space (`paper`) or model space: a negative
 /// DIMLFAC scales the measurement in paper space only.
 pub fn dimension_in_space(d: &Drawing, dm: &cadcraft_doc::Dimension, paper: bool) -> DimGeometry {
-    #[cfg(test)]
-    DIMENSION_LAYOUTS.with(|n| n.set(n.get().saturating_add(1)));
     let style = d.dim_style(&dm.style).cloned().unwrap_or_default();
     let st = style.with_overrides(&dm.overrides);
     dim::dimension_geometry_in(dm, &style, d.header.f64("DIMSCALE", 1.0), &dim_text(d, &st), paper)
@@ -172,7 +163,7 @@ pub(crate) fn block_text_box(d: &Drawing, be: &Entity, gap: f64) -> Option<Vec<V
         EntityKind::Text(t) => return text_box(d, t, gap),
         _ => return None,
     };
-    let (bounds, at, rot) = (layout_mtext_at(d, t, 0.0).bounds, t.insert.xy(), t.rotation);
+    let (bounds, at, rot) = (layout_mtext_entity(d, &cadcraft_doc::MText { rotation: 0.0, ..t.clone() }).bounds, t.insert.xy(), t.rotation);
     if !(bounds.width().is_finite() && bounds.height().is_finite()) || bounds.width() <= 0.0 {
         return None;
     }

@@ -128,7 +128,6 @@ pub const NO_FILES: &[&str] = &[
     "xclip",
     "xclipframe",
     "imageframe",
-    "imagepositionlock",
     "zoom",
     "zoom.realtime",
     "zoom.dynamic",

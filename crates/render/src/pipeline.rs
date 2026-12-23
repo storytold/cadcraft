@@ -16,17 +16,6 @@ pub struct Options {
     pub min_dash: f64,
     /// Draw text (off for very coarse previews).
     pub text: bool,
-    /// Draw raster pixels and their frames. Hit geometry uses the image's clipped edges instead
-    /// of the display rectangles, so it leaves these out without changing IMAGEFRAME.
-    pub images: bool,
-    /// Draw only an image's frame and missing-pixel diagonals (the lines the renderer strokes
-    /// around a picture), without its pixel rectangle. `images` implies them. A hit build asks
-    /// for these alone so the drawn frame of an unlocked picture stays a target.
-    pub image_frames: bool,
-    /// Leave out the frame and diagonals of a picture whose position is locked: selection
-    /// supplies that picture's painted boundary itself, and a frame line away from it must not
-    /// become an image-only target.
-    pub skip_locked_images: bool,
     /// Draw lines with their linetypes. Off, every line is drawn whole and continuous, as picking
     /// sees it: a dashed line is hit across its gaps, and a small pattern on a long line makes
     /// millions of dashes.
@@ -77,9 +66,6 @@ impl Default for Options {
             tolerance: 0.001,
             min_dash: 0.0,
             text: true,
-            images: true,
-            image_frames: false,
-            skip_locked_images: false,
             linetypes: true,
             fill: true,
             lineweights: false,
@@ -160,7 +146,7 @@ pub(crate) fn build_space_within(
     let styler = style_table(d, space, opts, plotting).map(|t| plotstyle::Styler::new(d, t));
     let (points, prims, dashes) =
         (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
-    let loops = crate::loops::BlockLoops::new();
+    let loops = std::sync::OnceLock::new();
     let fade = Fade::of(d);
     let mut b = Builder {
         list: DisplayList::default(),
@@ -170,7 +156,6 @@ pub(crate) fn build_space_within(
         styles: styler.as_ref(),
         named: None,
         shared_budget: None,
-        work: None,
         transparency: 0,
         own_transparency: 0,
         points: &points,
@@ -308,7 +293,6 @@ fn build_parallel(b: &mut Builder, d: &Drawing, store: &cadcraft_doc::EntityStor
                 styles: None,
                 named: None,
                 shared_budget: Some(&budget),
-                work: None,
                 transparency: 0,
                 own_transparency: 0,
                 points,
@@ -372,25 +356,7 @@ pub fn build_entities<'a, I: IntoIterator<Item = &'a Entity>>(d: &Drawing, ents:
 /// viewport tests objects against this, so a part the viewport does not draw is not hit, and the
 /// highlight of an object seen through the viewport is built from it.
 pub fn build_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity>>(d: &Drawing, ents: I, opts: &Options, frozen: &[String]) -> DisplayList {
-    build_entities_in_viewport_work(d, ents, opts, frozen, None, false)
-}
-
-/// [`build_entities_in_viewport`] on an exact-selection allowance: the same list, but every object
-/// visit, block copy, primitive point, clipped append, XCLIP region and text placement is charged
-/// to `remaining` before the work it stands for. The list comes back truncated when the allowance
-/// refused any part of it, and `remaining` is updated to what the build left, so a probe's later
-/// work sees the debit. A whole-window or whole-polygon proof must refuse a truncated list.
-pub fn build_entities_in_viewport_within<'a, I: IntoIterator<Item = &'a Entity>>(
-    d: &Drawing,
-    ents: I,
-    opts: &Options,
-    frozen: &[String],
-    remaining: &mut usize,
-) -> DisplayList {
-    let work = crate::work::ExactWork::new(*remaining);
-    let list = build_entities_in_viewport_work(d, ents, opts, frozen, Some(&work), false);
-    *remaining = work.left();
-    list
+    build_entities_with(d, ents, opts, frozen, false)
 }
 
 /// [`build_entities_in_viewport`] for a selection that asks which objects draw straight pieces
@@ -406,137 +372,20 @@ pub fn build_straight_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity
     frozen: &[String],
 ) -> DisplayList {
     let opts = Options { text: false, linetypes: false, ..opts.clone() };
-    build_entities_in_viewport_work(d, ents, &opts, frozen, None, true)
+    build_entities_with(d, ents, &opts, frozen, true)
 }
 
-/// [`build_straight_entities_in_viewport`] on an exact-selection allowance: the same straight
-/// pieces, with every object visit, block visit and primitive charged to `remaining` before it
-/// runs. A refused build is marked truncated and supplies no partial list as a proof.
-pub fn build_straight_entities_in_viewport_within<'a, I: IntoIterator<Item = &'a Entity>>(
+fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
     d: &Drawing,
     ents: I,
     opts: &Options,
     frozen: &[String],
-    remaining: &mut usize,
-) -> DisplayList {
-    let opts = Options { text: false, linetypes: false, ..opts.clone() };
-    let work = crate::work::ExactWork::new(*remaining);
-    let list = build_entities_in_viewport_work(d, ents, &opts, frozen, Some(&work), true);
-    *remaining = work.left();
-    list
-}
-
-/// Whether relative point sizing needs the model's extents (no supplied view height and a
-/// relative `PDSIZE` with a sized point mode).
-fn point_view_needs_extents(d: &Drawing, opts: &Options) -> bool {
-    let relative = d.header.f64("PDSIZE", 0.0) <= 0.0 && point::sized(d.header.i64("PDMODE", 0));
-    relative && !(opts.view_height.is_finite() && opts.view_height > 0.0)
-}
-
-/// The payload an entity can make `Drawing::extents` copy or scan: its vertex, edge, text and
-/// block-record lists. This only reads lengths; the budget is charged before the extents walk
-/// reads or measures an entity.
-fn extents_entity_payload(e: &Entity) -> usize {
-    let mut work = match &e.kind {
-        EntityKind::LwPolyline(p) => p.vertices.len().saturating_mul(8),
-        EntityKind::Polyline3d(p) => p.points.len().saturating_mul(8),
-        EntityKind::Spline(s) => s.control.len().saturating_add(s.knots.len()).saturating_mul(4),
-        EntityKind::Hatch(h) => {
-            h.loops.iter().fold(h.pattern_lines.len().saturating_mul(4), |n, l| n.saturating_add(l.vertices.len().saturating_mul(4)))
-        }
-        EntityKind::Wipeout(w) => w.boundary.len().saturating_mul(4),
-        EntityKind::Text(t) => t.value.len().saturating_mul(2),
-        EntityKind::MText(t) => t.contents.len().saturating_mul(2),
-        EntityKind::AttDef(a) => a.tag.len().saturating_add(a.text.value.len()),
-        EntityKind::Insert(i) => {
-            let attribs =
-                i.attribs.iter().fold(i.attribs.len().saturating_mul(16), |n, a| n.saturating_add(a.text.value.len()).saturating_add(a.tag.len()));
-            attribs.saturating_add(i.block.len())
-        }
-        EntityKind::Dimension(dm) => dm.text.len().saturating_add(dm.overrides.len().saturating_mul(16)),
-        EntityKind::MLeader(m) => {
-            let leaders = m.leaders.iter().fold(0usize, |n, l| n.saturating_add(l.len().saturating_mul(4)));
-            leaders.saturating_add(m.text.as_ref().map_or(0, |t| t.contents.len()))
-        }
-        EntityKind::Table(t) => t.col_widths.len().saturating_add(t.row_heights.len()).saturating_mul(4),
-        EntityKind::Image(i) => i.clip.len().saturating_mul(4).saturating_add(i.path.len()),
-        EntityKind::Unknown(u) => {
-            let tags = u.tags.iter().fold(u.tags.len().saturating_mul(8), |n, t| n.saturating_add(t.value.len()));
-            tags.saturating_add(u.graphics.len().saturating_mul(16))
-        }
-        _ => 0,
-    };
-    work = work.max(1);
-    work
-}
-
-/// Charge the extents measurement of the space and every block definition as it is scanned.
-/// A block definition's entities can be measured at each depth, so their payload is charged at
-/// that bound; a huge polyline or block table is refused before `Drawing::extents` scans it.
-fn point_extents_fits(d: &Drawing, space: &Space, work: &crate::work::ExactWork) -> bool {
-    let depth_bound = cadcraft_doc::MAX_BLOCK_DEPTH.saturating_add(1);
-    let charge = |e: &Entity| -> bool {
-        let payload = extents_entity_payload(e).saturating_mul(depth_bound);
-        work.spend(crate::WORK_PER_OBJECT.saturating_add(payload))
-    };
-    if let Some(store) = d.space(space) {
-        for e in store.iter() {
-            if !work.spend(crate::WORK_PER_OBJECT) || !charge(e) {
-                return false;
-            }
-        }
-    }
-    for b in d.blocks.values() {
-        if !work.spend(crate::WORK_PER_OBJECT) {
-            return false;
-        }
-        for e in b.entities.iter() {
-            if !work.spend(crate::WORK_PER_OBJECT) || !charge(e) {
-                return false;
-            }
-        }
-    }
-    true
-}
-
-fn build_entities_in_viewport_work<'a, I: IntoIterator<Item = &'a Entity>>(
-    d: &Drawing,
-    ents: I,
-    opts: &Options,
-    frozen: &[String],
-    work: Option<&crate::work::ExactWork>,
     straight: bool,
 ) -> DisplayList {
-    // On the bounded route, pay for each candidate before retaining or inspecting it. With no
-    // allowance left the iterator stops immediately instead of collecting and scanning the whole
-    // space first. The unrestricted route keeps its ordinary preparation.
-    let mut retained: Vec<&Entity> = Vec::new();
-    let mut has_point = false;
-    let mut truncated = false;
-    if let Some(work) = work {
-        for e in ents {
-            if !work.spend(crate::WORK_PER_OBJECT) {
-                truncated = true;
-                break;
-            }
-            has_point |= matches!(e.kind, EntityKind::Point(_));
-            retained.push(e);
-        }
-    } else {
-        for e in ents {
-            has_point |= matches!(e.kind, EntityKind::Point(_));
-            retained.push(e);
-        }
-    }
+    let ents: Vec<&Entity> = ents.into_iter().collect();
     // Only previews holding points need the model extents for relative point sizes.
     let with_view;
-    let opts = if has_point {
-        if let Some(work) = work
-            && point_view_needs_extents(d, opts)
-            && !point_extents_fits(d, &Space::Model, work)
-        {
-            return DisplayList { truncated: true, ..Default::default() };
-        }
+    let opts = if ents.iter().any(|e| matches!(e.kind, EntityKind::Point(_))) {
         with_view = with_point_view(d, &Space::Model, opts);
         &with_view
     } else {
@@ -544,7 +393,7 @@ fn build_entities_in_viewport_work<'a, I: IntoIterator<Item = &'a Entity>>(
     };
     let (points, prims, dashes) =
         (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
-    let loops = crate::loops::BlockLoops::new();
+    let loops = std::sync::OnceLock::new();
     let fade = Fade::of(d);
     let mut b = Builder {
         list: DisplayList::default(),
@@ -554,7 +403,6 @@ fn build_entities_in_viewport_work<'a, I: IntoIterator<Item = &'a Entity>>(
         styles: None,
         named: None,
         shared_budget: None,
-        work,
         transparency: 0,
         own_transparency: 0,
         points: &points,
@@ -567,11 +415,8 @@ fn build_entities_in_viewport_work<'a, I: IntoIterator<Item = &'a Entity>>(
         fade: fade.as_ref(),
         ole_keys: Default::default(),
     };
-    for e in retained {
+    for e in ents {
         entity(&mut b, &Ctx { selecting: true, ..top_ctx(d, Mat3::IDENTITY, e.handle, frozen, &[]) }, e);
-    }
-    if truncated {
-        b.list.truncated = true;
     }
     b.list
 }

@@ -61,9 +61,6 @@ pub(super) fn draw_selection_grips(app: &mut CadApp, painter: &egui::Painter, xf
         }
         if let Some(e) = st.doc.entity(*h)
             && st.shows(e)
-            // A locked image has no movement grips: its edge control (the context menu)
-            // unlocks it, so a grip drag can never move it by accident.
-            && !cadcraft_engine::image_lock::is_locked(e)
         {
             let grips = cadcraft_engine::grips::shown_grips(&st.doc, e, st.anno_view());
             let count = grips.len();
@@ -95,10 +92,11 @@ pub(super) fn draw_selection_grips(app: &mut CadApp, painter: &egui::Painter, xf
 /// A click on grip `g` (idle): Shift+click makes it hot or cold again; a plain click starts
 /// editing it, with the other hot grips when it is one of them.
 pub(super) fn click_grip(app: &mut CadApp, g: (Handle, usize), shift: bool) {
-    // A hot grip whose object became hidden or whose image was locked is no longer painted.
-    // Remove it before starting a stretch with the remaining grips.
+    // A hot grip whose object was hidden since (a layer turned off, HIDEOBJECTS, a layer frozen
+    // in the active viewport) is no longer painted, so it must not be stretched along with the
+    // visible ones.
     let Ok(st) = app.session.state() else { return };
-    app.canvas.hot_grips.retain(|(h, _)| st.doc.entity(*h).is_some_and(|e| st.shows(e) && !cadcraft_engine::image_lock::is_locked(e)));
+    app.canvas.hot_grips.retain(|(h, _)| st.doc.entity(*h).is_some_and(|e| st.shows(e)));
     let hot = &mut app.canvas.hot_grips;
     if shift {
         match hot.iter().position(|x| *x == g) {
@@ -181,11 +179,7 @@ pub(super) fn grip_at(app: &CadApp, xf: &Xf, hover: Option<Pos2>) -> Option<(Han
     }
     for h in sel.iter().take(200) {
         let e = st.doc.entity(*h)?;
-        if !st.shows(e)
-            || st.doc.layer(&e.common.layer).is_some_and(|l| l.locked)
-            // A locked image shows no movement grip (the edge control unlocks it).
-            || cadcraft_engine::image_lock::is_locked(e)
-        {
+        if !st.shows(e) || st.doc.layer(&e.common.layer).is_some_and(|l| l.locked) {
             continue;
         }
         let grips = cadcraft_engine::grips::shown_grips(&st.doc, e, st.anno_view());
@@ -198,37 +192,4 @@ pub(super) fn grip_at(app: &CadApp, xf: &Xf, hover: Option<Pos2>) -> Option<(Han
         }
     }
     None
-}
-
-#[cfg(test)]
-mod image_position_lock {
-    #![allow(clippy::unwrap_used, clippy::expect_used)]
-
-    use super::*;
-    use cadcraft_doc::{Common, EntityKind, Image, Space};
-    use cadcraft_engine::Session;
-    use cadcraft_geom::{Vec2, Vec3};
-
-    fn app_with(locked: bool) -> (CadApp, Handle) {
-        let mut app = CadApp::new(Session::new(), crate::Services::default());
-        let mut common = Common::default();
-        common.set_image_position_locked(locked);
-        let kind = EntityKind::Image(Image { insert: Vec3::ZERO, ..Image::default() });
-        let h = app.session.doc_mut().unwrap().add(&Space::Model, common, kind).unwrap();
-        app.session.set_selection(vec![h]);
-        (app, h)
-    }
-
-    /// A locked image keeps its edge control (the context menu) but shows no movement grip, so a
-    /// drag cannot move it by accident; an unlocked image shows its grip.
-    #[test]
-    fn a_locked_image_shows_no_movement_grip() {
-        let rect = Rect::from_min_size(Pos2::ZERO, vec2(200.0, 100.0));
-        let xf = Xf { rect, center: Vec2::ZERO, scale: 10.0, twist: 0.0 };
-        let hover = Some(rect.center());
-        let (app, h) = app_with(false);
-        assert_eq!(grip_at(&app, &xf, hover), Some((h, 0)));
-        let (app, _) = app_with(true);
-        assert_eq!(grip_at(&app, &xf, hover), None, "a locked image's grip is hidden");
-    }
 }

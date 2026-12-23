@@ -51,37 +51,21 @@ struct Element {
 /// The texts and shapes of `lt` along the polyline `pts`, in the coordinates of `pts`. Empty
 /// when the linetype has none or its scaled pattern is drawn continuous (shorter than
 /// `min_pattern`, or, in a display build, repeating too often: see [`crate::linetype::phase`]).
-#[cfg(test)]
-fn texts(d: &Drawing, pts: &[Vec2], lt: &Linetype, scale: f64, min_pattern: f64, how: Layout) -> Vec<Shaped> {
-    texts_within(d, pts, lt, scale, min_pattern, how, |_, _| true).unwrap_or_default()
-}
-
-pub(crate) fn texts_within(
-    d: &Drawing,
-    pts: &[Vec2],
-    lt: &Linetype,
-    scale: f64,
-    min_pattern: f64,
-    how: Layout,
-    mut charge: impl FnMut(Option<&str>, usize) -> bool,
-) -> Option<Vec<Shaped>> {
+pub fn texts(d: &Drawing, pts: &[Vec2], lt: &Linetype, scale: f64, min_pattern: f64, how: Layout) -> Vec<Shaped> {
     let mut out = Vec::new();
-    if !charge(None, pts.len().saturating_add(lt.pattern.len())) {
-        return None;
-    }
-    if pts.len() < 2 || !lt.pattern.iter().any(|e| e.text.is_some() || e.shape.is_some()) {
-        return Some(out);
+    if pts.len() < 2 || !lt.pattern.iter().any(|e| e.text.as_deref().is_some_and(|t| !t.trim().is_empty()) || e.shape.is_some()) {
+        return out;
     }
     let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
     let total = lt.pattern_length() * scale;
     let len: f64 = pts.windows(2).map(|w| w.first().zip(w.get(1)).map(|(a, b)| a.dist(*b)).unwrap_or(0.0)).sum();
     if !(total.is_finite() && total > 1e-12 && len.is_finite()) || total < min_pattern {
-        return Some(out);
+        return out;
     }
-    let elements = elements(d, lt, scale, &mut charge)?;
-    let Some((start, stretch)) = crate::linetype::phase(len, lt, scale, min_pattern, how) else { return Some(out) };
+    let elements = elements(d, lt, scale);
+    let Some((start, stretch)) = crate::linetype::phase(len, lt, scale, min_pattern, how) else { return out };
     if elements.is_empty() {
-        return Some(out);
+        return out;
     }
     let mut walk = Walk { pts, i: 0, start: 0.0 };
     let mut points_left = MAX_TEXT_POINTS;
@@ -103,16 +87,13 @@ pub(crate) fn texts_within(
             let Some((p, dir)) = walk.at(s) else { break 'repeats };
             let origin = p + dir * el.offset.x + dir.perp() * el.offset.y;
             let rot = if el.absolute { el.rotation } else { dir.angle() + el.rotation };
-            if !charge(None, el.points.saturating_add(64)) {
-                return None;
-            }
             let mut sh = el.local.clone();
             sh.map(|q| origin + q.rotate(rot));
             out.push(sh);
         }
         base += total * stretch;
     }
-    Some(out)
+    out
 }
 
 fn point_count(s: &Shaped) -> usize {
@@ -121,7 +102,9 @@ fn point_count(s: &Shaped) -> usize {
 
 /// The shape element `el` at the origin (scaled by the element's and the linetype's scale), if
 /// its shape file is found and has the shape.
-fn shape(d: &Drawing, el: &cadcraft_doc::DashElement, number: u16, style: &str, scale: f64) -> Option<Shaped> {
+fn shape(d: &Drawing, el: &cadcraft_doc::DashElement, scale: f64) -> Option<Shaped> {
+    let number = el.shape.filter(|n| *n != 0)?;
+    let style = el.style.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
     let file = d.text_style(style).map_or_else(|| style.to_string(), |ts| ts.font.clone());
     let font = cadcraft_fonts::shx::find(&file)?;
     let glyph = font.glyph(number, false)?;
@@ -133,42 +116,15 @@ fn shape(d: &Drawing, el: &cadcraft_doc::DashElement, number: u16, style: &str, 
     Some(Shaped { strokes, width: glyph.advance.x * k, ..Shaped::default() })
 }
 
-/// Resolve and charge the same SHX style name after removing its surrounding spaces.
-fn charged_shape(
-    d: &Drawing,
-    el: &cadcraft_doc::DashElement,
-    scale: f64,
-    charge: &mut impl FnMut(Option<&str>, usize) -> bool,
-) -> Option<Option<Shaped>> {
-    let (Some(number), Some(raw_style)) = (el.shape.filter(|n| *n != 0), el.style.as_deref()) else { return Some(None) };
-    if !charge(None, raw_style.len()) {
-        return None;
-    }
-    let style = raw_style.trim();
-    if style.is_empty() {
-        return Some(None);
-    }
-    if !charge(Some(style), 64) {
-        return None;
-    }
-    Some(shape(d, el, number, style, scale))
-}
-
 /// The text and shape elements of `lt`, scaled by `scale`, in pattern order.
-fn elements(d: &Drawing, lt: &Linetype, scale: f64, charge: &mut impl FnMut(Option<&str>, usize) -> bool) -> Option<Vec<Element>> {
+fn elements(d: &Drawing, lt: &Linetype, scale: f64) -> Vec<Element> {
     let mut out = Vec::new();
     let mut at = 0.0;
     let finite = |v: f64| if v.is_finite() { v } else { 0.0 };
     for el in &lt.pattern {
         at += el.length.abs() * scale;
-        let style = el.style.as_deref().unwrap_or("Standard");
-        if let Some(text) = el.text.as_deref()
-            && !charge(Some(style), crate::text_entity::text_place_work(style, text))
-        {
-            return None;
-        }
         if el.text.is_none()
-            && let Some(local) = charged_shape(d, el, scale, charge)?
+            && let Some(local) = shape(d, el, scale)
         {
             out.push(Element {
                 at,
@@ -213,7 +169,7 @@ fn elements(d: &Drawing, lt: &Linetype, scale: f64, charge: &mut impl FnMut(Opti
             offset: Vec2::new(finite(el.offset.x), finite(el.offset.y)) * scale,
         });
     }
-    Some(out)
+    out
 }
 
 /// Points along a polyline at increasing distances.
@@ -285,29 +241,6 @@ mod tests {
         assert!(texts(&d, &[Vec2::ZERO, Vec2::new(2.0, 0.0)], &gas(), 1.0, 5.0, Layout::Open).is_empty());
         let plain = Linetype::simple("DASHED", "", &[0.5, -0.25]);
         assert!(texts(&d, &[Vec2::ZERO, Vec2::new(2.0, 0.0)], &plain, 1.0, 0.0, Layout::Open).is_empty());
-    }
-
-    #[test]
-    fn whitespace_decoration_is_charged_before_it_is_discarded() {
-        let d = Drawing::new_imperial();
-        let mut lt = gas();
-        lt.pattern[1].text = Some("   ".into());
-        let pts = [Vec2::ZERO, Vec2::new(2.0, 0.0)];
-        assert!(texts_within(&d, &pts, &lt, 1.0, 0.0, Layout::Open, |style, _| style.is_none()).is_none());
-        assert!(texts(&d, &pts, &lt, 1.0, 0.0, Layout::Open).is_empty());
-    }
-
-    #[test]
-    fn the_shx_style_lookup_uses_the_name_that_was_charged() {
-        let d = Drawing::new_imperial();
-        let lt = fence(" SHAPES ");
-        let pts = [Vec2::ZERO, Vec2::new(2.0, 0.0)];
-        let mut styles = Vec::new();
-        let _ = texts_within(&d, &pts, &lt, 1.0, 0.0, Layout::Open, |name, _| {
-            styles.extend(name.map(str::to_owned));
-            true
-        });
-        assert_eq!(styles, ["SHAPES"]);
     }
 
     /// A long label repeated along a long run stops at the point allowance, well before MAX_TEXTS.

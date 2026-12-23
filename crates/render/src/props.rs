@@ -5,25 +5,26 @@ use super::{Color, Ctx, Drawing, Entity, Ink, Lineweight, ink};
 /// of the layer it is drawn on (for ByLayer, see [`transparency`]) and its locked-layer fade.
 type Resolved = (Ink, f32, Option<cadcraft_doc::Linetype>, f64, bool, u8, u8);
 
-pub(crate) fn resolve(ctx: &Ctx, e: &Entity, plotting: bool, linetypes: bool) -> Resolved {
+pub(crate) fn resolve(ctx: &Ctx, e: &Entity, plotting: bool) -> Resolved {
     // A selection through a viewport counts a point on Defpoints inside a block whatever the
     // viewport freezes.
     let kept = ctx.selecting && ctx.depth > 0 && cadcraft_doc::point_on_defpoints(e);
-    resolve_in(ctx, &e.common, plotting, linetypes, if kept { &[] } else { ctx.frozen })
+    resolve_in(ctx, &e.common, plotting, if kept { &[] } else { ctx.frozen })
 }
 
 /// [`resolve`] for an object's properties `c`.
-pub(crate) fn resolve_common(ctx: &Ctx, c: &cadcraft_doc::Common, plotting: bool, linetypes: bool) -> Resolved {
-    resolve_in(ctx, c, plotting, linetypes, ctx.frozen)
+pub(crate) fn resolve_common(ctx: &Ctx, c: &cadcraft_doc::Common, plotting: bool) -> Resolved {
+    resolve_in(ctx, c, plotting, ctx.frozen)
 }
 
 /// [`resolve_common`] with `frozen` as the layers the viewport leaves out.
-fn resolve_in(ctx: &Ctx, c: &cadcraft_doc::Common, plotting: bool, linetypes: bool, frozen: &[String]) -> Resolved {
+fn resolve_in(ctx: &Ctx, c: &cadcraft_doc::Common, plotting: bool, frozen: &[String]) -> Resolved {
     let d = ctx.d;
-    let visible = layer_shown(d, frozen, ctx.block_layer.as_deref(), &c.layer, c.visible, plotting);
     // Layer "0" inside a block takes the insert's layer.
-    let layer_name = effective_layer(ctx, &c.layer);
+    let layer_name = if c.layer == "0" { ctx.block_layer.as_deref().unwrap_or("0") } else { c.layer.as_str() };
     let layer = d.layer(layer_name);
+    let visible =
+        c.visible && layer.is_none_or(|l| l.visible() && (!plotting || l.plot)) && !frozen.iter().any(|f| f.eq_ignore_ascii_case(layer_name));
     let layer_color = ctx.layer_color(layer_name).unwrap_or(Color::Index(7));
     let rgb = ink(c.color, layer_color, ctx.block_color);
     let lw = match c.lineweight {
@@ -43,7 +44,7 @@ fn resolve_in(ctx: &Ctx, c: &cadcraft_doc::Common, plotting: bool, linetypes: bo
     } else {
         c.linetype.as_str()
     };
-    let lt = linetypes.then(|| d.linetype(lt_name)).flatten().filter(|l| !l.pattern.is_empty()).cloned();
+    let lt = d.linetype(lt_name).filter(|l| !l.pattern.is_empty()).cloned();
     let scale = d.header.f64("LTSCALE", 1.0) * c.ltscale * ctx.lt_factor;
     (rgb, lw_mm, lt, scale, visible, layer.map_or(0, |l| l.transparency), lock_fade(d, layer, plotting))
 }
@@ -55,21 +56,6 @@ fn lock_fade(d: &Drawing, layer: Option<&cadcraft_doc::Layer>, plotting: bool) -
         return 0;
     }
     d.header.i64("LAYLOCKFADECTL", 50).clamp(0, i64::from(MAX_TRANSPARENCY)) as u8
-}
-
-/// The layer an object with layer `layer` draws on: layer "0" takes the referring block's layer
-/// `block_layer` (none at the top level), as [`resolve_common`] resolves it.
-pub(crate) fn effective_layer<'a>(ctx: &'a Ctx, layer: &'a str) -> &'a str {
-    if layer == "0" { ctx.block_layer.as_deref().unwrap_or("0") } else { layer }
-}
-
-/// Whether an object is drawn, from the two properties that decide visibility: `layer` (with layer "0"
-/// taking `block_layer`, the referring block's effective layer) and the object's own `visible`
-/// flag. Borrows both, so a pick that only needs the Boolean copies nothing.
-pub(crate) fn layer_shown(d: &Drawing, frozen: &[String], block_layer: Option<&str>, layer: &str, visible: bool, plotting: bool) -> bool {
-    let layer_name = if layer == "0" { block_layer.unwrap_or("0") } else { layer };
-    let layer = d.layer(layer_name);
-    visible && layer.is_none_or(|l| l.visible() && (!plotting || l.plot)) && !frozen.iter().any(|f| f.eq_ignore_ascii_case(layer_name))
 }
 
 /// The transparency (percent, 0..=90) of an object whose own setting is `t`: the percentage, its

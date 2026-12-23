@@ -408,7 +408,10 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
             // The position lock is a picture's own xdata; only the lock command changes it.
             // A call that gives the same lock data back is an ordinary rewrite and stays allowed.
             if crate::image_lock::xdata_changes_lock(e, changes.iter().map(|(app, groups)| (app.as_str(), groups.as_deref()))) {
-                return Err(bad("properties.set", format!("{}: the position lock is changed only by IMAGEPOSITIONLOCK, not through xdata", h.hex())));
+                return Err(bad(
+                    "properties.set",
+                    format!("{}: the image position is locked; change it only with IMAGEPOSITIONLOCK, not through xdata", h.hex()),
+                ));
             }
             // On a leader that holds for the DSTYLE list of its `ACAD` run (its overrides); the
             // rest of the run is kept raw and may be set.

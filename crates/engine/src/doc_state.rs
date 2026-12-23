@@ -188,7 +188,7 @@ impl DocState {
     /// viewport's scale (drawing units per paper unit, as the renderer draws it there); `None`
     /// outside one (the current annotation scale applies).
     pub fn anno_view(&self) -> Option<f64> {
-        self.active_viewport_ref().map(|(_, v)| v.view_height / v.height).filter(|f| f.is_finite() && *f > 0.0)
+        self.active_viewport().map(|(_, v)| v.view_height / v.height).filter(|f| f.is_finite() && *f > 0.0)
     }
     /// The layers frozen in the active MSPACE viewport (VPLAYER, "VP Freeze"): that viewport does
     /// not draw their objects, so picks, selections and grips made through it leave them out.
@@ -198,12 +198,6 @@ impl DocState {
             Some((_, v)) => &v.frozen_layers,
             None => &[],
         }
-    }
-    /// The view picks, selections and image edges are made through
-    /// ([`crate::PickView`]).
-    pub fn pick_view(&self) -> crate::PickView<'_> {
-        let anno = self.anno_view().map_or(cadcraft_doc::AnnoView::Drawing, cadcraft_doc::AnnoView::Viewport);
-        crate::PickView::in_viewport(self.viewport_frozen(), anno)
     }
     /// Whether `e` is a model-space object the active MSPACE viewport does not draw: it is on a
     /// layer frozen in that viewport ([`DocState::viewport_frozen`]). Objects on the sheet are not
