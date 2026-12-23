@@ -535,8 +535,14 @@ fn scale_up_radii(p0: Vec2, p1: Vec2, rx: f64, ry: f64, phi: f64) -> (f64, f64) 
 /// The most the transform lengthens any direction (its largest singular value).
 fn max_stretch(m: &Mat3) -> f64 {
     let (ex, ey) = (m.apply_vec(Vec2::new(1.0, 0.0)), m.apply_vec(Vec2::new(0.0, 1.0)));
+    // Work on the matrix divided by its largest entry, so tiny entries don't underflow when squared.
+    let big = ex.x.abs().max(ex.y.abs()).max(ey.x.abs()).max(ey.y.abs());
+    if big == 0.0 || !big.is_finite() {
+        return big;
+    }
+    let (ex, ey) = (ex * (1.0 / big), ey * (1.0 / big));
     let (a, b, c) = (ex.x * ex.x + ex.y * ex.y, ey.x * ey.x + ey.y * ey.y, ex.x * ey.x + ex.y * ey.y);
-    ((a + b) / 2.0 + ((a - b) / 2.0).hypot(c)).sqrt()
+    ((a + b) / 2.0 + ((a - b) / 2.0).hypot(c)).sqrt() * big
 }
 
 /// Flatten a general elliptical arc (any `rx`/`ry`/rotation) from `p0` to `p1` in user

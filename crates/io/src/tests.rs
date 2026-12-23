@@ -4894,6 +4894,17 @@ fn svg_sheared_arc_chords_stay_within_tolerance() {
 }
 
 #[test]
+fn svg_arc_chords_stay_within_tolerance_under_a_tiny_scale() {
+    // Radius 1e171 times 1e-170 is a radius of 10 (before the page's own scale).
+    let svg = format!("{SVG_PAGE}<path transform=\"scale(1e-170)\" d=\"M1e171 0 A1e171 1e171 0 0 1 -1e171 0\"/></svg>");
+    let d = read(svg.as_bytes(), "tiny.svg").unwrap();
+    let p = first(&d, |k| if let EntityKind::LwPolyline(p) = k { Some(p.clone()) } else { None });
+    let r = (p.vertices[0].p - p.vertices[p.vertices.len() - 1].p).len() / 2.0;
+    let chord_error = r * (1.0 - (std::f64::consts::PI / (p.vertices.len() - 1) as f64 / 2.0).cos());
+    assert!(chord_error <= 0.05 + 1e-9, "{} chords of a radius {r} arc", p.vertices.len() - 1);
+}
+
+#[test]
 fn svg_zero_radius_arc_is_a_line_to_its_end() {
     // SVG 1.1 F.6.2: an arc with rx or ry of 0 is a straight line to its end point.
     let line = read(format!("{SVG_PAGE}<path d=\"M0 0 L10 0 L10 10 Z\"/></svg>").as_bytes(), "line.svg").unwrap();
