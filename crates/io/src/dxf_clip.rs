@@ -502,10 +502,13 @@ pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
         }
     }
     f.objects.retain(|o| !gone.contains(&o.handle));
-    // The writer hands out handles of its own from the seed on: start it past these. Where these went
-    // on in the reserved band the seed stays, and the two may share numbers there; the raw-data
-    // writer looks the kept objects up first and gives them other ones, so nothing mixes.
-    out.handseed = out.handseed.max(free.next);
+    // The writer hands out handles of its own from the seed on: start it past these. Reopening keeps
+    // a seed only up to HANDLE_LIMIT and the raw-data writer counts the seed only up to there, so
+    // the seed stops at it: a seed in the reserved band would be dropped on reopening, and a new
+    // entity could then take a number the save kept as a reference to no object. Where these went on
+    // in the reserved band the writer's own handles may share numbers with them; the raw-data writer
+    // looks the kept objects up first and gives them other ones, so nothing mixes.
+    out.handseed = out.handseed.max(free.next.min(HANDLE_LIMIT));
     Some(out)
 }
 
@@ -912,6 +915,23 @@ mod tests {
         assert!(matches!(&insert.kind, EntityKind::Insert(i) if i.clip.is_some()), "the clip is saved");
         let named = insert.common.xdata.iter().find(|t| t.code == 1005).and_then(|t| Handle::parse_hex(&t.value)).unwrap();
         assert_eq!(back.foreign.targets.get(&named), Some(&("LAYER".to_string(), "WALLS".to_string())));
+    }
+
+    /// A seed at the first reserved handle is one reading keeps: the clip's objects go on in the
+    /// band, but the seed the save publishes stays where reopening restores it.
+    #[test]
+    fn a_clip_leaves_a_seed_at_the_reserved_band_where_reading_restores_it() {
+        let mut d = Drawing::new_metric();
+        d.blocks.insert("B".into(), Arc::new(cadcraft_doc::Block::new("B")));
+        let clip = ClipBoundary::new(vec![Vec2::new(-1.0, 0.5), Vec2::new(3.0, 2.5)]);
+        let ins = cadcraft_doc::Insert { block: "B".into(), clip: Some(clip), ..Default::default() };
+        d.add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), EntityKind::Insert(ins)).unwrap();
+        d.handseed = HANDLE_LIMIT;
+        let out = prepare(&d).unwrap();
+        assert_eq!(out.handseed, HANDLE_LIMIT);
+        assert!(out.foreign.objects.iter().all(|o| o.handle.0 >= HANDLE_LIMIT));
+        let back = crate::read_dxf(crate::write_dxf(&d).as_bytes()).unwrap();
+        assert_eq!(back.handseed, HANDLE_LIMIT, "reopening restores the seed");
     }
 
     #[test]
