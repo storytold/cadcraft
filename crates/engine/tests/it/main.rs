@@ -102,6 +102,7 @@ mod hatch_dialog_helpers;
 mod hatch_generate_boundary;
 mod hatch_numeric_validation;
 mod hatch_options;
+mod hatch_viewport_frozen;
 mod helix;
 mod hidden_grip_targets;
 mod import_block_xdict;
