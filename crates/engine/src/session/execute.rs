@@ -880,6 +880,49 @@ mod tests {
     }
 
     #[test]
+    fn start_history_refuses_when_error_handler_switches_drawing_during_cancellation() {
+        for (command, redo) in [("u", false), ("undo", false), ("redo", true), ("mredo", true)] {
+            let (mut s, b) = two_drawings_with_switching_error_handler(redo);
+            let b_doc = s.docs[b].doc.clone();
+            let b_undo = s.docs[b].undo.len();
+            let b_redo = s.docs[b].redo.len();
+            assert!(if redo { b_redo > 0 } else { b_undo > 0 });
+
+            let err = s.start(command).unwrap_err().to_string();
+            assert!(err.contains("drawing changed") && err.contains("refused"), "{command}: {err}");
+            assert_eq!(s.active, b, "{command}: the *error* handler switched the active drawing");
+            assert!(s.running.is_none(), "{command}: refused start must not launch a command in drawing B");
+            assert_eq!(s.docs[b].undo.len(), b_undo, "{command} must leave drawing B's undo stack alone");
+            assert_eq!(s.docs[b].redo.len(), b_redo, "{command} must leave drawing B's redo stack alone");
+            assert_eq!(&*s.docs[b].doc, &*b_doc, "{command} must leave drawing B as it was");
+        }
+    }
+
+    #[test]
+    fn execute_undo_revalidates_control_changed_by_error_handler_during_cancellation() {
+        for (control_kw, expected, params, expected_err) in [
+            ("_N", crate::undoctl::Control::None, json!({ "mode": "mark" }), "needs UNDO Control All"),
+            ("_O", crate::undoctl::Control::One, json!({ "mode": "mark" }), "needs UNDO Control All"),
+            ("_N", crate::undoctl::Control::None, json!({}), "UNDO Control None"),
+        ] {
+            let mut s = Session::new();
+            s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+            let entities_before = s.doc().unwrap().model.len();
+            let handler = format!(r#"(defun *error* (msg) (command "_.UNDO" "_C" "{control_kw}"))"#);
+            s.lisp_eval(&handler, false, true, Vec::new()).unwrap();
+            s.lisp_eval(r#"(command "COPY" "L" "" pause)"#, false, false, Vec::new()).unwrap();
+            assert!(s.running.is_some() && s.lisp_waiting(), "COPY waits: {}", s.prompt_text());
+
+            let err = s.execute("undo", &params).unwrap_err().to_string();
+            assert!(err.contains(expected_err), "{control_kw} / {params}: {err}");
+            let st = s.state().unwrap();
+            assert_eq!(st.undo_ctl.control, expected, "{control_kw} / {params}: *error* changed UNDO Control");
+            assert_eq!(st.undo_marks(), 0, "{control_kw} / {params}: refused UNDO Mark must not record a mark");
+            assert_eq!(st.doc.model.len(), entities_before, "{control_kw} / {params}: refused UNDO must not undo edits");
+        }
+    }
+
+    #[test]
     fn will_record_viewport_edit_tracks_dview_captured_target_handle() {
         let mut s = Session::new();
         s.viewport_px = (1200.0, 800.0);
