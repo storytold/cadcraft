@@ -184,6 +184,39 @@ fn a_dropped_pdf_does_not_replace_an_open_window() {
 }
 
 #[test]
+fn a_dropped_pdf_waits_for_a_prompt_or_a_file_dialog() {
+    set_pdf_import(read_pdf);
+    let (path, name) = pdf_path();
+    let name = std::path::Path::new(&name).file_name().unwrap().to_str().unwrap();
+    let mut asking = CadApp::new(Session::new(), Services::default());
+    asking.run("line", json!({ "points": [[0, 0], [1, 1]] })).unwrap();
+    asking.request_close_all();
+    assert!(asking.close_prompt().is_some(), "the changed drawing is asked about");
+    // The answer is kept: the file dialog stays open.
+    let answer = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let kept = answer.clone();
+    let mut picking = CadApp::new(
+        Session::new(),
+        Services {
+            pick_pdf: Some(Box::new(|| None)),
+            start_pick: Some(Box::new(move |_, done| *kept.borrow_mut() = Some(done))),
+            ..Services::default()
+        },
+    );
+    picking.start("pdfimport");
+    assert!(answer.borrow().is_some(), "PDFIMPORT asks for a file");
+    for (what, app) in [("Save changes?", asking), ("a file dialog", picking)] {
+        let mut h = drop_harness(app);
+        h.run_steps(3);
+        drop_files(&mut h, &[&path]);
+        assert!(h.state().ui.dialog.is_none(), "{what}: no window opens beside it");
+        let (status, _) = h.state().status.clone().unwrap_or_default();
+        assert!(status.contains(name), "{what}: the file left out is named: {status}");
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn a_dropped_pdf_waits_for_the_attributes_of_an_insert() {
     set_pdf_import(read_pdf);
     let (path, name) = pdf_path();

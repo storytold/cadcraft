@@ -1026,9 +1026,10 @@ impl CadApp {
         }
         // PDFIMPORT takes its path as text: a name that is not Unicode is refused as opening it is.
         let Some(text) = path.to_str() else { return self.open_path(path) };
-        // One window at a time: another dialog, INSERT's Edit Attributes, or the options of a PDF
-        // dropped just before, stays.
-        if self.ui.dialog.is_some() || self.session.attribute_entry().is_some() {
+        // One window at a time: another dialog, a prompt such as "Save changes?", a file dialog,
+        // INSERT's Edit Attributes, or the options of a PDF dropped just before, stays.
+        let busy = self.ui.dialog.is_some() || self.shows_modal() || self.pending_pick.is_some();
+        if busy || self.session.attribute_entry().is_some() {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             return self.set_status(tf!("{name} was not imported: close the open window first.", name = name));
         }
