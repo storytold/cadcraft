@@ -379,7 +379,7 @@ pub fn right_palettes(app: &mut CadApp, ui: &mut egui::Ui) {
 /// One of a layer row's On/Off, Freeze/Thaw or Lock/Unlock buttons, named with the layer as well,
 /// so a screen reader tells the rows' buttons apart.
 fn layer_row_icon(ui: &mut egui::Ui, icon: Icon, tip: &str, layer: &str) -> egui::Response {
-    let r = icons::button(ui, icon, 18.0, tip, false);
+    let r = crate::layers::state_button(ui, icon, 18.0, tip, false);
     let enabled = ui.is_enabled();
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, false, format!("{}, {layer}", crate::i18n::t(tip))));
     r
@@ -418,6 +418,27 @@ fn arrow_through_layer_names(ui: &mut egui::Ui, rows: &[(egui::Response, bool)],
 
 /// Tallest a drop-down list of layers (or linetypes) grows before it scrolls.
 const LAYER_MENU_HEIGHT: f32 = 300.0;
+
+/// The saved layer state the state box names: the one last restored in this drawing (`picked`, by
+/// the palette, the Layer Properties Manager or the command line) while the layers still match it;
+/// else, of the states the layers match, the one whose mask covers the most
+/// properties (the first of equals), as a narrow state matches wherever a fuller one does; `None`
+/// when no saved state matches. Returns its index in `d.layer_states`.
+fn shown_layer_state(d: &cadcraft_doc::Drawing, picked: Option<&str>) -> Option<usize> {
+    let applied = |s: &cadcraft_doc::LayerState| cadcraft_engine::cmd::layer_state_is_applied(d, s);
+    if let Some(i) = picked.and_then(|p| d.layer_states.iter().position(|s| s.name == p)).filter(|&i| applied(&d.layer_states[i])) {
+        return Some(i);
+    }
+    let covered = |s: &cadcraft_doc::LayerState| (s.mask & cadcraft_doc::LayerState::ALL & !512).count_ones();
+    let mut best: Option<(usize, u32)> = None;
+    for (i, s) in d.layer_states.iter().enumerate() {
+        let n = covered(s);
+        if best.is_none_or(|(_, b)| n > b) && applied(s) {
+            best = Some((i, n));
+        }
+    }
+    best.map(|(i, _)| i)
+}
 
 pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
@@ -458,6 +479,8 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
     let mut layers: Vec<(String, bool, bool, bool, Color)> = d.layers.iter().map(|l| (l.name.clone(), l.on, l.frozen, l.locked, l.color)).collect();
     layers.sort_by_key(|l| crate::layers::natural_lower(&l.0));
     let cur_info = layers.iter().find(|l| l.0.eq_ignore_ascii_case(&cur)).cloned();
+    let mut restore_state: Option<String> = None;
+    let picked_state = app.session.try_state().and_then(|st| st.restored_layer_state.clone());
     let mut set_current = None;
     let mut toggle: Option<(String, &str, bool)> = None;
     ui.horizontal(|ui| {
@@ -521,16 +544,40 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.add_space(8.0);
         let w = ui.available_width() - 10.0;
-        let (rect, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
+        let (rect, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
         ui.painter().rect_filled(rect, 3.0, t.control);
-        ui.painter().text(
-            pos2(rect.left() + 8.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            crate::tl!("Unsaved Layer State"),
-            crate::theme::body(),
-            t.text,
-        );
+        // A saved state the drawing's layers already match (every layer it names has the properties
+        // its mask covers, as a restore would leave them) is the one shown, and the only row marked
+        // in the list; with none, the layers are an unsaved state.
+        let shown = shown_layer_state(d, picked_state.as_deref());
+        let label: String = shown.map_or_else(|| crate::tl!("Unsaved Layer State").into(), |i| d.layer_states[i].name.clone());
+        let combo_focused = resp.has_focus();
+        // A long name is cut short before the chevron, and shown whole on hover.
+        let mut job = egui::text::LayoutJob::simple_singleline(label.clone(), crate::theme::body(), t.text);
+        job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 30.0).max(0.0));
+        let galley = ui.painter().layout_job(job);
+        let resp = if galley.elided { resp.on_hover_text(&label) } else { resp };
+        ui.painter().galley(pos2(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0), galley, t.text);
         icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.right() - 12.0, rect.center().y), vec2(12.0, 12.0)), Icon::ChevronDown, false);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &label));
+        egui::Popup::from_toggle_button_response(&resp).width(w).show(|ui| {
+            egui::ScrollArea::vertical().id_salt("layer_states_menu").max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
+                let mut rows = Vec::with_capacity(d.layer_states.len());
+                for (i, s) in d.layer_states.iter().enumerate() {
+                    let row = ui.selectable_label(shown == Some(i), &s.name);
+                    if row.clicked() {
+                        restore_state = Some(s.name.clone());
+                        ui.close();
+                    }
+                    let focused = row.has_focus();
+                    rows.push((row, focused));
+                }
+                arrow_through_layer_names(ui, &rows, combo_focused, shown);
+                if d.layer_states.is_empty() {
+                    ui.label(egui::RichText::new(crate::tl!("No saved layer states")).color(t.text_dim));
+                }
+            });
+        });
     });
     ui.add_space(4.0);
     let label = if app.ui.show_layer_list { "Hide Layer List" } else { "Show Layer List" };
@@ -553,13 +600,13 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
         for (name, on, frozen, locked, color) in &layers {
             ui.horizontal(|ui| {
                 ui.add_space(14.0);
-                if icons::button(ui, if *on { Icon::Bulb } else { Icon::BulbOff }, 18.0, "On/Off", false).clicked() {
+                if crate::layers::state_button(ui, if *on { Icon::Bulb } else { Icon::BulbOff }, 18.0, "On/Off", false).clicked() {
                     toggle = Some((name.clone(), "on", !*on));
                 }
-                if icons::button(ui, if *frozen { Icon::Snowflake } else { Icon::Sun }, 18.0, "Freeze/Thaw", false).clicked() {
+                if crate::layers::state_button(ui, if *frozen { Icon::Snowflake } else { Icon::Sun }, 18.0, "Freeze/Thaw", false).clicked() {
                     toggle = Some((name.clone(), "frozen", !*frozen));
                 }
-                if icons::button(ui, if *locked { Icon::Lock } else { Icon::Unlock }, 18.0, "Lock/Unlock", false).clicked() {
+                if crate::layers::state_button(ui, if *locked { Icon::Lock } else { Icon::Unlock }, 18.0, "Lock/Unlock", false).clicked() {
                     toggle = Some((name.clone(), "locked", !*locked));
                 }
                 let (sr, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
@@ -575,8 +622,12 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
     if let Some(n) = set_current {
         let _ = app.run("layer.current", json!({ "name": n }));
     }
+    if let Some(n) = restore_state {
+        let _ = app.run("layerstate.restore", json!({ "name": n }));
+    }
     if let Some((n, k, v)) = toggle {
-        let _ = app.run("layer.set", json!({ "name": n, k: v }));
+        let (command, params) = crate::layers::state_action(ui.input(|i| i.modifiers.shift), &n, k, v);
+        let _ = app.run(command, params);
     }
 }
 
@@ -805,6 +856,24 @@ fn pick_menu(ui: &mut egui::Ui, current: &str, items: impl IntoIterator<Item = S
             for it in items {
                 if ui.button(shown(&it)).clicked() {
                     out = Some(it);
+                    ui.close();
+                }
+            }
+        });
+    });
+    out
+}
+
+/// Like [`pick_menu`], but returns the picked item's position. Two items can carry the same
+/// label — the Deg/Min/Sec precision samples do — so the label alone does not say which of
+/// them was picked (#3691).
+fn pick_menu_index(ui: &mut egui::Ui, current: &str, items: impl IntoIterator<Item = String>) -> Option<usize> {
+    let mut out = None;
+    ui.menu_button(current.to_string(), |ui| {
+        egui::ScrollArea::vertical().max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
+            for (n, it) in items.into_iter().enumerate() {
+                if ui.button(it).clicked() {
+                    out = Some(n);
                     ui.close();
                 }
             }
@@ -1055,6 +1124,29 @@ fn plot_style_table_row(
     manager
 }
 
+/// Compare the precision values before formatting: different DMS precisions can have the same sample.
+fn shared_precision_sample(d: &cadcraft_doc::Drawing, dims: &[&cadcraft_doc::Dimension], angular: bool, labels: &[String]) -> String {
+    let mut precisions = dims.iter().map(|dm| {
+        let st = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
+        usize::from(if angular { st.angular_decimals } else { st.decimals })
+    });
+    let Some(n) = precisions.next().filter(|n| precisions.all(|value| value == *n)) else { return VARIES.into() };
+    labels.get(n).cloned().unwrap_or_else(|| n.to_string())
+}
+
+/// The precision labels of several selected dimensions when every one of them shows its
+/// measurement in the same unit format — DIMLUNIT, or DIMAUNIT for an angular dimension — as
+/// samples in that format (#3691); `None` when their units differ, so callers keep plain numbers.
+pub(crate) fn selected_precision_labels(d: &cadcraft_doc::Drawing, dims: &[&cadcraft_doc::Dimension]) -> Option<Vec<String>> {
+    let mut units = dims.iter().map(|dm| {
+        let st = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
+        let angular = matches!(dm.kind, cadcraft_doc::DimKind::Angular | cadcraft_doc::DimKind::Angular3P);
+        (if angular { st.angular_unit } else { st.linear_unit }, angular)
+    });
+    let (unit, angular) = units.next()?;
+    units.all(|u| u == (unit, angular)).then(|| cadcraft_engine::properties::precision_labels(i64::from(unit), angular))
+}
+
 /// Properties palette: the selection's common properties, or the current defaults when nothing is selected; formats lengths per drawing units and dispatches setter commands.
 pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
     // A field keeps unconfirmed text under its id, and handles repeat across drawings: with the
@@ -1180,7 +1272,8 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
     let mut bad: Option<String> = None;
     if sel.is_empty() {
         // Current properties for new objects; each row runs the command that sets it.
-        let layers: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
+        let mut layers: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
+        layers.sort_by_key(|name| crate::layers::natural_lower(name));
         let linetypes: Vec<String> = d.linetypes.iter().map(|l| l.name.clone()).collect();
         let text_styles: Vec<String> = d.text_styles.iter().map(|l| l.name.clone()).collect();
         let dim_styles: Vec<String> = d.dim_styles.iter().map(|l| l.name.clone()).collect();
@@ -1190,9 +1283,9 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
         let mut act = |c: &'static str, p: Value| action = Some((c, p));
         // In the Block Editor, the edited block's name and description come first.
         let edited = app.session.state().ok().and_then(|st| {
-            let be = st.block_edit.as_ref().filter(|be| !be.current)?;
-            let b = d.block(&be.name).or_else(|| be.host.doc.block(&be.name));
-            Some((be.name.clone(), b.map(|b| b.description.clone()).unwrap_or_default()))
+            let (key, be) = (st.edited_key()?, st.block_edit.as_ref()?);
+            let b = d.blocks.get(key).or_else(|| be.host.doc.blocks.get(&be.name));
+            Some((key.to_string(), b.map(|b| b.description.clone()).unwrap_or_default()))
         });
         if let Some((name, description)) = edited {
             prop_row(ui, "Name", |ui| {
@@ -1360,7 +1453,8 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
     let lts = same("ltscale", &|e| format!("{:.4}", e.common.ltscale));
     let lw = same("lineweight", &|e| e.common.lineweight.name());
     let tr = same("transparency", &|e| e.common.transparency.name());
-    let layers: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
+    let mut layers: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
+    layers.sort_by_key(|name| crate::layers::natural_lower(name));
     let linetypes: Vec<String> = d.linetypes.iter().map(|l| l.name.clone()).collect();
     let ids = &*memo.ids();
     let mut set: Option<Value> = None;
@@ -1509,7 +1603,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                 prop_row(ui, "Delta X", |ui| read_only(ui, &len(dlt.x)));
                 prop_row(ui, "Delta Y", |ui| read_only(ui, &len(dlt.y)));
                 // Length and angle keep the start point and move the end point.
-                num(ui, "Length", "length", len(dlt.len()), &mut set, &mut bad, ids);
+                num(ui, "Length", "length", len((l.b - l.a).len()), &mut set, &mut bad, ids);
                 num(ui, "Angle", "angle", real(dlt.angle().to_degrees()), &mut set, &mut bad, ids);
             }
             EntityKind::Circle(c) => {
@@ -1685,10 +1779,17 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                 }
             });
         }
-        let precision = shared("dim.precision", &|_, st| st.decimals.to_string());
+        // The precisions as samples in the selected dimensions' unit format (#3691). An angular
+        // dimension's text is written with DIMADEC, so its row reads and writes that precision;
+        // a selection that mixes angular and linear dimensions keeps the plain decimal labels.
+        let angular = dims.iter().all(|dm| matches!(dm.kind, cadcraft_doc::DimKind::Angular | cadcraft_doc::DimKind::Angular3P));
+        let labels = selected_precision_labels(d, &dims).unwrap_or_else(|| (0..=8u8).map(|n| n.to_string()).collect());
+        let precision = memo.get("dim.precision", || shared_precision_sample(d, &dims, angular, &labels));
         prop_row(ui, "Precision", |ui| {
-            if let Some(n) = pick_menu(ui, &precision, (0..=8).map(|n: u8| n.to_string())).and_then(|n| n.parse::<u8>().ok()) {
-                set = Some(json!({ "handles": ids, "precision": n }));
+            // The picked position, not the first label that matches it: samples repeat.
+            if let Some(n) = pick_menu_index(ui, &precision, labels.iter().cloned()) {
+                let key = if angular { "angularDecimals" } else { "precision" };
+                set = Some(json!({ "handles": ids, key: n }));
             }
         });
     } else if !drawn && sel.iter().filter_map(|h| d.entity(*h)).all(|x| std::mem::discriminant(&x.kind) == std::mem::discriminant(&e.kind)) {
@@ -1720,7 +1821,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                 ] {
                     prop_row(ui, label, |ui| read_only(ui, &value));
                 }
-                num(ui, "Length", "length", shared("line.length", &|k| line(k).map(|l| lenx((l.b.xy() - l.a.xy()).len()))), &mut set, &mut bad, ids);
+                num(ui, "Length", "length", shared("line.length", &|k| line(k).map(|l| lenx((l.b - l.a).len()))), &mut set, &mut bad, ids);
                 num(
                     ui,
                     "Angle",
@@ -2044,6 +2145,28 @@ mod tests {
         assert!(texts.iter().any(|t| t == "7.0000" || t == "7"), "the common text height is shown; painted: {texts:?}");
     }
 
+    #[test]
+    fn different_dms_precisions_vary_even_when_the_samples_match() {
+        let mut app = CadApp::new(Session::default(), Services::default());
+        app.run("dimstyle", json!({ "name": "Standard", "DIMAUNIT": 1, "DIMADEC": 3 })).unwrap();
+        let handles =
+            [10, 20].map(|x| app.run("dimangular", json!({ "vertex": [0, 0], "p1": [x, 0], "p2": [0, x], "at": [5, 5] })).unwrap()["handle"].clone());
+        let sample = |app: &CadApp| {
+            let d = app.session.doc().unwrap();
+            let dims: Vec<_> = d.model.iter().filter_map(|e| if let EntityKind::Dimension(dm) = &e.kind { Some(dm) } else { None }).collect();
+            assert_eq!(dims.len(), 2);
+            let labels = selected_precision_labels(d, &dims).unwrap();
+            assert_eq!(labels[3], labels[4], "DMS precisions 3 and 4 share a sample");
+            (shared_precision_sample(d, &dims, true, &labels), labels[3].clone())
+        };
+        let (shown, label) = sample(&app);
+        assert_eq!(shown, label, "two dimensions at precision 3 show their common sample");
+
+        app.run("properties.set", json!({ "handles": [&handles[1]], "angularDecimals": 4 })).unwrap();
+        let (shown, _) = sample(&app);
+        assert_eq!(shown, VARIES, "precisions 3 and 4 differ despite the identical samples");
+    }
+
     /// Values the display rounds alike still count as different: two dimensions whose text heights
     /// differ by a millionth show `*VARIES*`, as do two circles whose radii do. Float noise (a
     /// ten-trillionth) is not a difference.
@@ -2079,6 +2202,32 @@ mod tests {
         app.run("properties.set", json!({ "handles": [circles[1].clone()], "radius": 2.000001 })).unwrap();
         let h = palette(app);
         assert!(h.query_all_by_value(VARIES).count() > 0, "radii 2 and 2.000001 vary");
+    }
+
+    /// The palette, for one line and for several, and Quick Properties show a sloped line's 3D
+    /// length, as LIST does (#4505).
+    #[test]
+    fn a_sloped_line_shows_its_3d_length() {
+        use cadcraft_doc::{EntityKind, Line};
+        use cadcraft_geom::Vec3;
+        let mut app = CadApp::new(Session::default(), Services::default());
+        // 5 long each, 3 of it in plan.
+        let handles = [0.0, 9.0]
+            .map(|y| app.session.add_entity(EntityKind::Line(Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(3.0, y, 4.0) })).unwrap().hex());
+        let quick: fn(&mut CadApp, &mut egui::Ui) = |app, ui| {
+            app.session.settings.qpmode = true;
+            crate::quick::quick_properties(app, &ui.ctx().clone());
+        };
+        for (name, section, shown) in [
+            ("one", properties_section as fn(&mut CadApp, &mut egui::Ui), &handles[..1]),
+            ("several", properties_section, &handles[..]),
+            ("quick", quick, &handles[..1]),
+        ] {
+            app.run("select", json!({ "handles": shown })).unwrap();
+            let texts = painted_texts(&mut app, section);
+            let length = texts.iter().position(|t| t == "Length").and_then(|i| texts.get(i + 1));
+            assert_eq!(length.map(String::as_str), Some("5.0000"), "{name}; painted: {texts:?}");
+        }
     }
 
     /// Two objects of each type, selected together: the palette shows the type's properties (not
