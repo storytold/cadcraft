@@ -123,3 +123,44 @@ fn polygon_radius_must_be_positive() {
         assert!(matches!(last(&s), EntityKind::LwPolyline(p) if p.closed), "{input}");
     }
 }
+
+/// The ends of the lines drawn, in order.
+fn drawn_lines(s: &Session) -> Vec<(Vec2, Vec2)> {
+    s.doc().unwrap().model.iter().filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some((l.a.xy(), l.b.xy())) } else { None }).collect()
+}
+
+/// Enter at LINE's first point starts where the last line or arc ended. After an arc the line is
+/// tangent to it and only its length is asked.
+#[test]
+fn line_enter_continues_the_last_line_or_arc() {
+    let at = |x: f64, y: f64| Vec2::new(x, y);
+    let mut s = Session::new();
+    s.script("LINE 0,0 10,0\n\n").unwrap();
+    s.script("LINE\n\n@0,5\n\n").unwrap();
+    assert_eq!(drawn_lines(&s), [(at(0.0, 0.0), at(10.0, 0.0)), (at(10.0, 0.0), at(10.0, 5.0))]);
+
+    // At its height too, which `@` keeps.
+    let mut s = Session::new();
+    s.script("LINE 0,0,5 10,0,5\n\nLINE\n\n@0,5\n\n").unwrap();
+    let level = |e: &EntityKind| matches!(e, EntityKind::Line(l) if l.a.z == 5.0 && l.b.z == 5.0);
+    assert_eq!(s.doc().unwrap().model.iter().filter(|e| level(&e.kind)).count(), 2);
+
+    // A half circle drawn clockwise from 0,0 over 5,5 to 10,0 leaves downwards.
+    let mut s = Session::new();
+    s.script("ARC 0,0 5,5 10,0\n").unwrap();
+    s.script("LINE\n\n").unwrap();
+    let shown = s.preview(at(13.0, 4.0));
+    let Some(EntityKind::Line(l)) = shown.first().map(|e| &e.kind) else { panic!("no rubber band") };
+    assert!(l.b.xy().near(at(10.0, -5.0), 1e-9), "{l:?}");
+    s.script("3\n").unwrap();
+    // Undo asks for the length again; then points as usual.
+    s.script("U\n4\n@1,0\n\n").unwrap();
+    let lines = drawn_lines(&s);
+    let near = |a: Vec2, b: Vec2| a.near(b, 1e-9);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(near(lines[0].0, at(10.0, 0.0)) && near(lines[0].1, at(10.0, -4.0)) && near(lines[1].1, at(11.0, -4.0)), "{lines:?}");
+
+    let mut s = Session::new();
+    s.script("LINE\n\n").unwrap();
+    assert!(s.running.is_none() && logged(&s, "No line or arc to continue."));
+}
