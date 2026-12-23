@@ -95,6 +95,7 @@ impl SpaceMouse {
             && !app.ui.start_tab
             && app.ui.dialog.is_none()
             && app.closing.is_none()
+            && !app.shows_modal()
             && app.canvas.rect.is_some()
             && !egui::Popup::is_any_open(ctx);
         // Pressed edges run their bindings (recalibrating even when navigation is not allowed).
@@ -279,6 +280,44 @@ fn read_device(device: &hidapi::HidDevice, shared: &Mutex<Shared>, stop: &Atomic
 #[cfg(all(test, any(target_os = "windows", target_os = "linux")))]
 mod tests {
     use super::*;
+    use cadcraft_engine::{Session, autosave::Recoverable};
+    use cadcraft_ui_egui::Services;
+
+    /// A connected device whose cap is pushed sideways, seen by one poll while Drawing Recovery is
+    /// up (`question`) or not. Returns whether the view moved, `None` if the test cannot be set up.
+    fn pushing_the_cap_moves_the_view(question: bool) -> Option<bool> {
+        let mut app = CadApp::new(Session::empty(), Services::default());
+        app.session.new_drawing(false);
+        app.session.viewport_px = (800.0, 600.0);
+        app.canvas.rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0)));
+        app.ui.start_tab = false;
+        if question {
+            app.recovery.items = vec![Recoverable { path: "plan.sv$".into(), drawing: "Plan.dxf".into(), modified: 0, bytes: 0 }];
+        }
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput { focused: true, ..Default::default() });
+        let before = app.session.state().ok()?.view().center;
+        // The clock is read last: motion counts only for a moment after its report.
+        let now = Instant::now();
+        let shared =
+            Shared { status: Status::Connected, motion: motion::Motion { pan: [1.0, 0.0], zoom: 0.0 }, last_report: Some(now), ..Shared::default() };
+        let mut mouse = SpaceMouse {
+            shared: Arc::new(Mutex::new(shared)),
+            stop: Arc::default(),
+            last_frame: now.checked_sub(Duration::from_millis(50))?,
+            moving: true,
+        };
+        mouse.poll(&mut app, &ctx);
+        let moved = app.session.state().ok()?.view().center != before;
+        ctx.end_pass().textures_delta.clear(); // no renderer here
+        Some(moved)
+    }
+
+    #[test]
+    fn the_cap_does_not_move_the_drawing_behind_a_question() {
+        assert_eq!(pushing_the_cap_moves_the_view(false), Some(true), "it moves the view otherwise");
+        assert_eq!(pushing_the_cap_moves_the_view(true), Some(false));
+    }
 
     fn connected_with_buttons(held: u32, pressed: u32) -> Mutex<Shared> {
         Mutex::new(Shared { status: Status::Connected, device: Some("SpaceNavigator".into()), held, pressed, ..Shared::default() })
