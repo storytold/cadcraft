@@ -495,11 +495,49 @@ fn break_wide(
             b.room = rest;
             continue;
         }
-        for (segment, format) in word {
+        let mut next = None;
+        let breaks: Vec<_> = word
+            .iter()
+            .rev()
+            .map(|(segment, format)| {
+                let Seg::Text(t) = segment else {
+                    next = None;
+                    return None;
+                };
+                let f = fmt(*format);
+                let mut breaks = line_ends(t);
+                breaks.joined_after = match (breaks.last, next) {
+                    (Some(last), Some((first, width))) if !crate::linebreak::cluster_boundary(last, first) => Some(width),
+                    _ => None,
+                };
+                // Reserve the rest of a cluster before deciding whether its first segment fits.
+                if let Some(first) = breaks.first {
+                    let end = breaks.ends.first().map_or(t.len(), |&(end, ..)| end);
+                    let width = if end == t.len() {
+                        seg_width(segment, f) + breaks.joined_after.map_or(0.0, |width| seg_trail(segment, f) + width)
+                    } else {
+                        text_width_in(f, t.get(..end).unwrap_or_default())
+                    };
+                    next = Some((first, width));
+                } else if let Some((_, width)) = &mut next {
+                    *width += seg_width(segment, f) + seg_trail(segment, f);
+                }
+                Some(breaks)
+            })
+            .collect();
+
+        let mut joined_before = false;
+        for ((segment, format), breaks) in word.into_iter().zip(breaks.into_iter().rev()) {
             let f = fmt(format);
-            match segment {
-                Seg::Text(t) => b.text(&t, format, f),
-                stack => {
+            match (segment, breaks) {
+                (Seg::Text(t), Some(breaks)) => {
+                    b.text(&t, format, f, &breaks, joined_before);
+                    if breaks.first.is_some() {
+                        joined_before = breaks.joined_after.is_some();
+                    }
+                }
+                (stack, _) => {
+                    joined_before = false;
                     let w = seg_width(&stack, f);
                     if b.used + b.trail + w > b.room + 1e-9 {
                         b.flush(w);
@@ -557,32 +595,47 @@ impl Breaker<'_> {
     }
 
     /// Add text `t` in format `f`, one slice per line, each measured as a whole. Each slice is
-    /// decoded on its own, so one that starts inside an underlined or overlined run opens with
-    /// that run's toggles. Tracking can give those toggles width, so include them when measuring.
-    fn text(&mut self, t: &str, format: usize, f: &Fmt) {
-        let ends = line_ends(t);
+    /// decoded on its own, so an untracked slice starting inside an underlined or overlined run
+    /// opens with that run's toggles.
+    fn text(&mut self, t: &str, format: usize, f: &Fmt, breaks: &TextBreaks, joined_before: bool) {
+        let TextBreaks { ends, joined_after, .. } = breaks;
         // Units before the zero-width run that ends `t` (measured from the back, stopping at the
         // first unit with width), which no slice leaves on a line alone. Each unit is measured on
         // its own, so a long zero-width run costs linear time, not one measure per suffix.
         let zero = |s: &str| text_width_in(f, s) <= 0.0;
-        let tail = ends.len() - ends.windows(2).rev().take_while(|w| matches!(w, [(a, ..), (b, ..)] if t.get(*a..*b).is_some_and(zero))).count();
+        let tail = if joined_after.is_some() {
+            ends.len()
+        } else {
+            ends.len() - ends.windows(2).rev().take_while(|w| matches!(w, [(a, ..), (b, ..)] if t.get(*a..*b).is_some_and(zero))).count()
+        };
         let (mut done, mut start, mut under, mut over) = (0usize, 0usize, false, false);
         while let Some(rest) = ends.get(done..).filter(|rest| !rest.is_empty()) {
-            let open = match (under, over) {
+            let can_flush = !joined_before || start != 0;
+            let reopen = match (under, over) {
                 (true, true) => "%%u%%o",
                 (true, false) => "%%u",
                 (false, true) => "%%o",
                 (false, false) => "",
             };
+            // shortcut: tracked continuations skip reopening underline/overline because tracking
+            // draws the codes as letters. Reopen once tracked drawing decodes %% codes.
+            let open = |s| if tracked(f, s) { "" } else { reopen };
+            let measure_slice = |s| {
+                let prefix = open(s);
+                if prefix.is_empty() { text_width_in(f, s) } else { text_width_in(f, &format!("{prefix}{s}")) }
+            };
             let measure = |k: usize| {
-                rest.get(k.saturating_sub(1))
-                    .and_then(|&(end, ..)| t.get(start..end))
-                    .map_or(f64::INFINITY, |s| if open.is_empty() { text_width_in(f, s) } else { text_width_in(f, &format!("{open}{s}")) })
+                let Some(s) = rest.get(k.saturating_sub(1)).and_then(|&(end, ..)| t.get(start..end)) else { return f64::INFINITY };
+                let width = measure_slice(s);
+                match joined_after {
+                    Some(next) if k == rest.len() => width + seg_trail(&Seg::Text(s.to_owned()), f) + next,
+                    _ => width,
+                }
             };
             // Positive-width slices already flush when none fits. A zero-width start can fit the
             // clamped room, even when settling the pending tracking would overfill this line.
             // Keep an entirely zero-width tail with the preceding text.
-            if self.used > 0.0 && self.trail > 0.0 && self.used + self.trail > self.room + 1e-9 && done + 1 < tail {
+            if can_flush && self.used > 0.0 && self.trail > 0.0 && self.used + self.trail > self.room + 1e-9 && done + 1 < tail {
                 let first = rest.first().and_then(|&(end, ..)| t.get(start..end)).unwrap_or_default();
                 if !crate::decode_controls(first).first().is_some_and(|&(c, ..)| crate::bidi::is_mark(c)) {
                     self.flush(0.0);
@@ -592,7 +645,7 @@ impl Breaker<'_> {
                 (rest.len(), measure(rest.len()))
             } else {
                 match longest_fit(rest.len(), self.room - self.used - self.trail, measure) {
-                    (0, _) if self.flush(measure(1)) => continue,
+                    (0, _) if can_flush && self.flush(measure(1)) => continue,
                     (0, _) => (1, measure(1)),
                     found => found,
                 }
@@ -605,13 +658,25 @@ impl Breaker<'_> {
                 continue;
             }
             let slice = t.get(start..end).unwrap_or_default();
-            self.push(Seg::Text(format!("{open}{slice}")), format, width, f);
+            let width = if done == ends.len() && joined_after.is_some() { measure_slice(slice) } else { width };
+            self.push(Seg::Text(format!("{}{slice}", open(slice))), format, width, f);
             (start, under, over) = (end, end_under, end_over);
             if done < ends.len() {
                 self.flush(0.0);
             }
         }
     }
+}
+
+/// Where one text segment of a word may end a line, from [`line_ends`].
+struct TextBreaks {
+    ends: Vec<(usize, bool, bool)>,
+    /// First and last drawn characters, past toggles, with codes decoded.
+    first: Option<char>,
+    last: Option<char>,
+    /// When the last character joins the next segment's first (one cluster across a format
+    /// change), the width the rest of that cluster needs on this line.
+    joined_after: Option<f64>,
 }
 
 /// Byte offsets in `t` where a line may end inside a word: after each character with its marks
@@ -621,7 +686,7 @@ impl Breaker<'_> {
 /// Each offset comes with whether underline and overline are on there, after the `%%u` and `%%o`
 /// toggles before it. A toggle has no width, so it is never a line of its own: no line ends right
 /// after one, nor right before toggles that end `t`.
-fn line_ends(t: &str) -> Vec<(usize, bool, bool)> {
+fn line_ends(t: &str) -> TextBreaks {
     let chars: Vec<char> = t.chars().collect();
     let mut ends: Vec<(usize, bool, bool)> = Vec::new();
     let (mut under, mut over) = (false, false);
@@ -643,10 +708,13 @@ fn line_ends(t: &str) -> Vec<(usize, bool, bool)> {
         let token: String = chars.get(i..i + token_len(i)).unwrap_or_default().iter().collect();
         crate::decode_controls(&token).first().map(|c| c.0)
     };
+    let (mut first, mut last) = (None, None);
     while i < chars.len() {
         let len = token_len(i);
         let toggle = is_toggle(i);
         let c = if toggle { None } else { drawn(i) };
+        first = first.or(c);
+        last = c.or(last);
         if len == 3 {
             match chars.get(i + 2).map(char::to_ascii_lowercase) {
                 Some('u') => under = !under,
@@ -667,7 +735,7 @@ fn line_ends(t: &str) -> Vec<(usize, bool, bool)> {
             _ => {}
         }
     }
-    ends
+    TextBreaks { ends, first, last, joined_after: None }
 }
 
 /// The most of `n` units whose run fits `avail` (`width(k)`: the width of the first `k`), with
@@ -1704,6 +1772,18 @@ mod tests {
         assert!(overflow.is_empty(), "words did not wrap within their columns: {overflow:?}");
     }
 
+    #[test]
+    fn tracked_continuations_do_not_draw_reopened_toggles() {
+        for contents in [r"\T2;%%uWWWW", r"\T2;%%oWWWW"] {
+            let params = MTextParams { width: 7.5, attach: 1, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) };
+            let wrapped = layout_mtext_with(contents, &params);
+            let whole = layout_mtext_with(contents, &MTextParams { width: 0.0, ..params });
+            assert!(wrapped.lines.len() > 1, "{contents}");
+            assert_eq!(wrapped.lines.concat().matches('W').count(), contents.matches('W').count(), "{contents}");
+            assert_eq!(wrapped.strokes.len(), whole.strokes.len(), "{contents}: wrapped and unwrapped strokes");
+        }
+    }
+
     /// A broken word keeps every character, its format runs and stacked fraction, never starts a
     /// line with a combining mark and never cuts a `%%` code; it stays inside the column.
     #[test]
@@ -1767,6 +1847,46 @@ mod tests {
                     assert!(!decode(line).starts_with('\u{301}') && !decode(line).ends_with('\u{e40}'), "{contents}: {:?}", l.lines);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn broken_words_keep_thai_clusters_across_formats() {
+        let width = crate::line_width("\u{0E40}", 1.0, 1.0).max(crate::line_width("\u{0E01}", 1.0, 1.0)) * 1.01;
+        let with_prefix = crate::line_width("W", 1.0, 1.0).max(crate::line_width("\u{0E40}\u{0E01}", 1.0, 1.0)) * 1.01;
+        let three = crate::line_width("W", 1.0, 1.0).max(crate::line_width("\u{0E40}\u{0E01}\u{0E32}", 1.0, 1.0)) * 1.01;
+        for (contents, width) in [
+            ("\u{0E40}{\\C1;\u{0E01}}", width),
+            ("\u{0E40}{\\C1;\u{0E01}\u{0E40}\u{0E01}}", width),
+            ("\u{0E40}{\\C1;%%u}{\\C2;\u{0E01}}", width),
+            ("W\u{0E40}{\\C1;\u{0E01}}", with_prefix),
+            ("W\u{0E40}{\\C1;\u{0E01}}{\\C2;\u{0E32}}", three),
+            ("\\pxql;W\u{0E40}{\\C1;\u{0E01}}{\\C2;\u{0E32}}", three),
+        ] {
+            let l = layout_mtext_with(contents, &MTextParams { width, attach: 1, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) });
+            let decode = |line: &str| crate::decode_controls(line).into_iter().map(|(c, ..)| c).collect::<String>();
+            assert_eq!(l.lines.iter().map(|line| decode(line)).collect::<String>(), decode(&lay(contents, 0.0).lines.concat()));
+            if contents.contains('W') {
+                assert!(l.lines.len() > 1, "{contents}: {:?}", l.lines);
+            }
+            assert!(
+                l.lines
+                    .iter()
+                    .map(|line| decode(line))
+                    .all(|line| { !line.ends_with('\u{0E40}') && !line.starts_with(crate::bidi::is_mark) && !line.starts_with('\u{0E32}') }),
+                "{contents}: {:?}",
+                l.lines
+            );
+        }
+    }
+
+    #[test]
+    fn broken_words_keep_combining_marks_across_formats() {
+        let width = crate::line_width("W", 1.0, 1.0) / 2.0;
+        for contents in ["W{\\C1;\u{0301}}", r"W{\C1;\U+0301}"] {
+            let l = layout_mtext_with(contents, &MTextParams { width, attach: 1, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) });
+            assert_eq!(l.lines.concat(), lay(contents, 0.0).lines.concat(), "{contents}");
+            assert!(l.lines.iter().all(|line| !line.starts_with(crate::bidi::is_mark)), "{contents}: {:?}", l.lines);
         }
     }
 
