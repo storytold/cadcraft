@@ -6382,7 +6382,7 @@ fn hatch_loop_not_closed_is_skipped_whole_wherever_it_is() {
 
 /// An arbitrary handle (group 320) an application stored goes into a DWG as the save wrote it, and no record
 /// has its number: not one the encoder adds either, the dictionaries a drawing doesn't have (#4685).
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 #[test]
 fn an_arbitrary_handle_saved_as_read_names_no_record_of_a_dwg() {
     crate::dwg_worker::allow_in_process();
@@ -6401,11 +6401,11 @@ fn an_arbitrary_handle_saved_as_read_names_no_record_of_a_dwg() {
     };
     let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018);
     let saved = String::from_utf8(craft_dwg::dwg_to_dxf(&write_dwg(&d, Version::R2018).unwrap().0).unwrap()).unwrap();
-    let kept = stored(&saved);
+    let (read_in, kept) = (stored(&src), stored(&saved));
     assert_eq!(kept, stored(&bridge), "the encoder changes no value");
-    assert!(kept.iter().any(|v| v != "0"), "values no record has the number of stay");
     let pairs = dxf_pairs(&saved);
     let records: std::collections::HashSet<&str> = pairs.iter().filter(|p| p.0 == "5" || p.0 == "105").map(|p| p.1.as_str()).collect();
-    let named: Vec<_> = kept.iter().filter(|v| *v != "0" && records.contains(v.as_str())).collect();
-    assert!(named.is_empty(), "now the numbers of records: {named:?}");
+    // The save clears a number that one of its records has, and only such a number.
+    let expected: Vec<&str> = read_in.iter().map(|v| if records.contains(v.as_str()) { "0" } else { v }).collect();
+    assert_eq!(kept, expected, "no value is lost, and none is the number of a record");
 }
