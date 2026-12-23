@@ -2200,7 +2200,8 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     // original name) may also be, for another record (a layout that kept it).
     let written_roles = roles.clone();
     add_source_roles(&mut roles, d, &renames, layout_src);
-    let mut written: HashSet<String> = recs.iter().filter_map(|r| head(body(r)).handle).collect();
+    // Group 5 of the header is `$HANDSEED`, the next free handle, not a record's.
+    let mut written: HashSet<String> = recs.iter().filter(|r| r.sec != "HEADER").filter_map(|r| head(body(r)).handle).collect();
     // The written CLASSES as numbered (500 for the first): the writer's own, then the kept ones it
     // doesn't write (appended below, in this order). A kept proxy's group 91 is renumbered to its
     // class's place here; a proxy whose class isn't written is dropped (#1812).

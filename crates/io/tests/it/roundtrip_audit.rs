@@ -991,24 +991,28 @@ fn an_arbitrary_handle_saved_as_read_names_no_record_of_the_file() {
         0 EOF
     "
     ));
-    let check = |saved: &str, when: &str| {
+    // Every value stays as read, except one that is now the number of a record: that one is cleared.
+    let check = |saved: &str, held: &[String], when: &str| {
         let o = Out::new(saved);
         let records = o.of("XRECORD");
         let record = records.iter().find(|r| r.iter().any(|t| t.code == 320)).expect("the XRECORD");
         let now: Vec<String> = record.iter().filter(|t| t.code == 320).map(|t| t.str()).collect();
         assert_eq!(now.len(), held.len(), "{when}");
-        for (now, read) in now.iter().zip(&held).filter(|(now, _)| *now != "0") {
-            assert_eq!(now, read, "{when}: the value is another number");
-            assert!(o.handle(now).is_none(), "{when}: {now} is the number of a {:?}", o.handle(now).map(|(kind, _)| kind));
+        for (now, read) in now.iter().zip(held) {
+            let record = o.handle(read).map(|(kind, _)| kind);
+            let want = if record.is_some() { "0" } else { read.as_str() };
+            assert_eq!(now, want, "{when}: {read} is the number of {record:?}");
         }
         assert!(now.iter().any(|v| v != "0"), "{when}: values no record has the number of stay");
+        now
     };
     let saved = write_dxf(&read_dxf(src.as_bytes()).expect("read"));
-    check(&saved, "saved");
+    let kept = check(&saved, &held, "saved");
+    assert!(kept.contains(&"0".to_string()), "the save gives a record one of the numbers");
     let mut d = read_dxf(saved.as_bytes()).expect("reopen");
     let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) });
     d.add(&Space::Model, Common::default(), line).expect("add");
-    check(&write_dxf(&d), "saved again with one more line");
+    check(&write_dxf(&d), &kept, "saved again with one more line");
 }
 
 /// An xdata handle saved as read is one the reopened drawing never gives out: reopening a file
