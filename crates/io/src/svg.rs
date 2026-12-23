@@ -108,15 +108,16 @@ pub fn export_list_with(
     export_list_impl(list, window, polygon, background, None)
 }
 
-/// Write a plot whose display-list units represent `mm_per_unit` millimetres on paper.
+/// Write a plot. Pass millimetres per display-list unit when plotting with lineweights,
+/// or `None` to use the legacy SVG hairline for all strokes.
 pub(crate) fn export_plot_list(
     list: &cadcraft_render::DisplayList,
     window: Option<Bounds2>,
     polygon: Option<&[cadcraft_geom::Vec2]>,
     background: SvgBackground,
-    mm_per_unit: f64,
+    mm_per_unit: Option<f64>,
 ) -> String {
-    export_list_impl(list, window, polygon, background, Some(mm_per_unit))
+    export_list_impl(list, window, polygon, background, mm_per_unit)
 }
 
 fn export_list_impl(
@@ -179,8 +180,11 @@ fn export_list_impl(
         let op = opacity(p);
         let pts = list.points(p);
         let stroke_width = || {
-            let width =
-                mm_per_unit.filter(|mm| *mm > 0.0 && mm.is_finite()).map(|mm| f64::from(p.lw) / mm).filter(|width| *width > 0.0 && width.is_finite());
+            // SVG cannot draw a zero-width stroke. Use a thin paper width for 0.00 mm
+            // when lineweights are enabled, independent of the viewBox or paper size.
+            const ZERO_LINEWEIGHT_MM: f64 = 0.01;
+            let paper_width = if p.lw == 0.0 { ZERO_LINEWEIGHT_MM } else { f64::from(p.lw) };
+            let width = mm_per_unit.filter(|mm| *mm > 0.0 && mm.is_finite()).map(|mm| paper_width / mm).filter(|w| *w > 0.0 && w.is_finite());
             let Some(width) = width else { return num(stroke, dp).to_string() };
             // Widths in plot units can be much smaller than the legacy hairline.
             // Give them enough digits of their own, using SVG's exponent notation
