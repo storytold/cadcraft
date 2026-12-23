@@ -1119,6 +1119,64 @@ fn script_line_with_a_prompt_keyword_still_answers_the_open_command() {
 }
 
 #[test]
+fn script_selection_answers_still_reach_a_selection_prompt() {
+    // `C` at ERASE's prompt is Crossing, not CIRCLE: only LINE/PLINE next-point prompts end
+    // early for a following command line.
+    let mut s = Session::new();
+    s.script("line 0,0 10,0\n\nerase\nC\n-1,-1\n11,1\n\n").unwrap();
+    assert_eq!(kinds(&s).len(), 0, "the crossing selection erased the line");
+}
+
+#[test]
+fn script_line_starting_with_a_blank_keeps_its_own_enter() {
+    // The leading blank is the Enter that ends LINE, as before #2711; an Enter from the check
+    // on top of it would repeat LINE and lose the circle.
+    let mut s = Session::new();
+    s.script("line 0,0 10,0\n circle 5,5 2\n").unwrap();
+    assert_eq!(kinds(&s), vec!["Line", "Circle"]);
+}
+
+#[test]
+fn script_prefixed_command_ends_the_open_line() {
+    for first in ["_.CIRCLE", "._CIRCLE"] {
+        let mut s = Session::new();
+        s.script(&format!("line 0,0 10,0\n{first} 5,5 2\n")).unwrap();
+        assert_eq!(kinds(&s), vec!["Line", "Circle"], "{first}");
+    }
+}
+
+#[test]
+fn script_u_at_a_line_prompt_does_not_undo() {
+    // `U` staying an answer to LINE keeps it from undoing the circle: there it is the
+    // abbreviation of LINE's own Undo keyword, which takes back the first point entered
+    // (LINE asks for it again), as it did before #2711. The UNDO command never runs.
+    let mut s = Session::new();
+    s.script("circle 5,5 2\nline 0,0\n").unwrap();
+    s.script("u\n").unwrap();
+    assert_eq!(kinds(&s), vec!["Circle"]);
+    assert!(s.prompt_text().contains("Specify first point"), "{}", s.prompt_text());
+}
+
+#[test]
+fn script_c_at_a_line_prompt_is_not_circle() {
+    // Close is not offered after one segment, but `C` is still its letter, not CIRCLE: it
+    // stays an answer to LINE (an invalid one there, likewise echoed), exactly as `close` does.
+    let mut s = Session::new();
+    s.script("line 0,0 10,0\nc\n").unwrap();
+    assert_eq!(kinds(&s), vec!["Line"]);
+    assert!(s.prompt_text().contains("next point"), "{}", s.prompt_text());
+}
+
+#[test]
+fn script_next_command_waits_for_a_yielding_lisp_routine() {
+    // The routine yields while the LINE it started is mid-argument; the CIRCLE line must not
+    // cancel it: the routine finishes its own line first, then CIRCLE runs.
+    let mut s = Session::new();
+    s.script("(command \"_.LINE\" '(0 0) (progn (repeat 500000 (setq x 1)) '(10 0)) \"\")\ncircle 15,15 6\n").unwrap();
+    assert_eq!(kinds(&s), vec!["Line", "Circle"]);
+}
+
+#[test]
 fn scripts_allow_one_leading_utf8_bom() {
     for text in ["\u{feff}LINE 0,0 10,10\n\n", "\u{feff}; first comment\r\nLINE 0,0 10,10\r\n\r\n"] {
         let mut s = Session::new();

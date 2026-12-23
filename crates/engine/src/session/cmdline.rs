@@ -276,36 +276,50 @@ impl Session {
         Ok(())
     }
 
-    /// A script line whose first word names a command ends the command the line before it left
-    /// waiting (#2711): `LINE` at its next-point prompt would otherwise eat the `circle …` line
-    /// as more points. Only a point or number prompt is answered this way, and only when the
-    /// word cannot answer it — a prompt keyword, a point and a number still go to the running
-    /// command, and text and chooser prompts keep taking the line as theirs. The open command
-    /// ends as Enter would end it; one Enter only repeats or leaves waiting for a required
-    /// answer is cancelled.
+    /// A script line whose first word names a command ends the LINE or PLINE the line before
+    /// it left waiting at its next-point prompt (#2711): the command would otherwise eat the
+    /// `circle …` line as more points. Only those prompts are answered this way — at them Enter
+    /// only finishes geometry already entered, never takes a default or a selection — and only
+    /// when the word cannot answer the prompt: a prompt keyword, a point and a number still go
+    /// to the running command. A LISP routine that owns the input finishes first, as
+    /// `input_line` would run it on before dispatching the line itself.
     fn script_line_starts_new_command(&mut self, line: &str) -> Result<()> {
-        if self.running.is_none() || self.lisp_prompt().is_some() {
+        // A line starting with a blank already carries its own Enter in a script.
+        if line.starts_with([' ', '\t']) {
+            return Ok(());
+        }
+        self.lisp_run_until_input();
+        if self.running.is_none() || self.lisp_prompt().is_some() || self.lisp_waiting() {
+            return Ok(());
+        }
+        let was = self.running.as_ref().map(|r| r.id.clone()).unwrap_or_default();
+        if !matches!(was.as_str(), "line" | "pline") {
             return Ok(());
         }
         let Some(prompt) = self.current_prompt() else { return Ok(()) };
-        if !(prompt.accept.point || prompt.accept.number) || prompt.accept.text || prompt.picker.is_some() || prompt.takes_block {
+        if !prompt.accept.point
+            || prompt.accept.select
+            || prompt.accept.text
+            || prompt.default.is_some()
+            || prompt.picker.is_some()
+            || prompt.takes_block
+        {
             return Ok(());
         }
         let word = line.trim_start().split([' ', '\t']).next().unwrap_or("");
         if word.is_empty() || word.starts_with('\'') || lisp_expression(word) {
             return Ok(());
         }
-        let name = word.strip_prefix(['_', '-']).unwrap_or(word);
-        if prompt.accept.select && matches!(name.to_ascii_lowercase().as_str(), "all" | "l" | "last" | "p" | "previous") {
-            return Ok(());
-        }
+        let name = word.trim_start_matches(['_', '.', '-']);
         if prompt.match_keyword(word).is_some() || prompt.match_keyword(name).is_some() {
             return Ok(());
         }
         // Option words that are also commands (LINE's Close, prompts' Undo) stay answers to the
         // running command even where it does not offer them yet; they must not close the drawing
-        // or undo in the middle of a script.
-        if matches!(name.to_ascii_lowercase().as_str(), "close" | "undo" | "exit" | "quit") {
+        // or undo in the middle of a script. `C` is Close's own letter at these prompts, and
+        // `U` is Undo's command id, not only the word `undo`.
+        let lower = name.to_ascii_lowercase();
+        if lower == "c" || matches!(cmd::resolve_alias(&lower).as_str(), "u" | "undo" | "close" | "exit" | "quit") {
             return Ok(());
         }
         if self.parse_typed_point3(word, self.last_point3()).is_some() || word.parse::<f64>().is_ok() {
@@ -315,7 +329,9 @@ impl Session {
             return Ok(());
         }
         self.input(Input::Enter)?;
-        if self.running.is_some() {
+        // Enter ends LINE/PLINE here; cancel only the command just examined, never a successor
+        // another command (a resumed routine) may have started in its place.
+        if self.running.as_ref().is_some_and(|r| r.id == was) {
             self.cancel();
         }
         Ok(())
