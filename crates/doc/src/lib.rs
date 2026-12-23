@@ -15,6 +15,7 @@ mod gdt;
 mod header;
 pub mod library;
 mod names;
+mod ole;
 mod plotstyle;
 mod plotter;
 mod raster;
@@ -31,16 +32,20 @@ pub use cadcraft_geom as geom;
 pub use constraint::*;
 pub use entity::*;
 pub use extents::{
-    BlockBoundsCache, MAX_BLOCK_DEPTH, ViewportBounds, entity_bounds, entity_bounds_cached, extent_bounds, extent_bounds_cached, ole_frame,
-    ole_frame_accepts, ole_frame_transform, point_on_defpoints,
+    BlockBoundsCache, MAX_BLOCK_DEPTH, STROKE_ADV_MAX, STROKE_ADV_MIN, ViewportBounds, entity_bounds, entity_bounds_cached, extent_bounds,
+    extent_bounds_cached, has_ole_picture, ole_data, ole_frame, ole_frame_accepts, ole_frame_transform, ole_key, point_on_defpoints,
 };
 pub use format::Format;
 pub use gdt::*;
 pub use header::{HVal, Header};
 pub use names::{Named, NamedList, NamedMap};
+pub use ole::{
+    bitmap_file as ole_bitmap_file, compound_file as ole_compound_file, dib_fits, dib_of_rgba, emf_bytes as ole_emf_bytes,
+    frame_data as ole_frame_data, is_metafile as ole_is_metafile,
+};
 pub use plotstyle::*;
 pub use plotter::*;
-pub use raster::{Raster, Rasters};
+pub use raster::{OleKey, Raster, Rasters, RastersRef};
 pub use refedit::{RefEdit, WorkItem, XrefSource};
 pub use store::EntityStore;
 pub use tables::*;
@@ -184,6 +189,13 @@ pub struct Drawing {
     /// Plot style tables kept with the drawing (STYLESMANAGER); they shadow built-in tables of
     /// the same name.
     pub plot_style_tables: Vec<PlotStyleTable>,
+    /// Named page setups (the PLOTSETTINGS objects of the `ACAD_PLOTSETTINGS` dictionary), in
+    /// file order: plot settings saved under a name that a layout or a plot can take.
+    pub page_setups: Vec<NamedPageSetup>,
+    /// The file's `ACAD_PLOTSETTINGS` dictionary and the PLOTSETTINGS objects in it that
+    /// [`Drawing::page_setups`] were read from; `None` when none were read. Saving rewrites or
+    /// leaves out only these: any other object of the dictionary stays as read.
+    pub file_page_setups: Option<FilePageSetups>,
     /// Parametric constraints (GEOMCONSTRAINT / DIMCONSTRAINT).
     pub constraints: Vec<Constraint>,
     /// User parameters and parametric settings.
@@ -288,6 +300,8 @@ impl Drawing {
             layer_states: Vec::new(),
             groups: Vec::new(),
             plot_style_tables: Vec::new(),
+            page_setups: Vec::new(),
+            file_page_setups: None,
             constraints: Vec::new(),
             parametric: Parametric::default(),
             scales: imperial_scales(),

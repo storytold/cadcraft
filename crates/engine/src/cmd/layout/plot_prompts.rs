@@ -13,7 +13,7 @@ use cadcraft_geom::{Bounds2, Vec2};
 use serde_json::{Map, Value, json};
 
 use super::super::plotters::{
-    device_names, device_paper, find_device, landscape_margins, named_device, path_refusal, plot_options, portrait_margins,
+    custom_paper, device_names, device_paper, find_device, landscape_margins, named_device, path_refusal, plot_options, portrait_margins,
 };
 use super::prompts::current_layout;
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
@@ -110,8 +110,9 @@ enum Area {
     Limits,
     /// A layout's sheet.
     Layout,
-    /// A rectangle of model space, by two corners.
-    Window(Vec2, Vec2),
+    /// A rectangle of model space, by two corners, square to a view turned by this twist
+    /// (degrees).
+    Window(Vec2, Vec2, f64),
 }
 
 /// A plot scale as answered.
@@ -328,9 +329,22 @@ impl PlotM {
         find_device(&self.device_name(s))
     }
 
-    /// The paper Enter takes: the page setup's while the device has it, else the device's
-    /// default paper; without a device, the page setup's.
+    /// Whether the layout keeps a sheet of the user's own size on the device answered (#4080): a
+    /// device that writes a file keeps it unless a paper is named, as a page setup does when it
+    /// changes device.
+    fn keeps_custom(&self, s: &Session) -> bool {
+        match (self.page(s), self.device(s)) {
+            (Some(p), Some(d)) => self.a.paper.is_none() && !d.system && custom_paper(find_device(&p.device).as_ref(), &p),
+            _ => false,
+        }
+    }
+
+    /// The paper Enter takes: the page setup's while the device has it (or keeps its own size),
+    /// else the device's default paper; without a device, the page setup's.
     fn default_paper(&self, s: &Session) -> Option<String> {
+        if self.keeps_custom(s) {
+            return self.page(s).map(|p| p.paper);
+        }
         match (self.device(s), self.page(s)) {
             (Some(d), Some(p)) => device_paper(&d, &p.paper).or_else(|| d.default_paper()).map(|pp| pp.name.clone()),
             (Some(d), None) => d.default_paper().map(|pp| pp.name.clone()),
@@ -348,6 +362,9 @@ impl PlotM {
     /// the page has: a page setup that changes device takes the new device's paper of that name,
     /// so a plot must take it too.
     fn device_replaces_paper(&self, s: &Session, page: &PageSetup) -> bool {
+        if self.keeps_custom(s) {
+            return false;
+        }
         let Some(dev) = self.device(s).filter(|d| !page.device.eq_ignore_ascii_case(&d.name)) else { return false };
         let Some(paper) = device_paper(&dev, &page.paper) else { return false };
         // The page's margins are on the sheet as it lies; the paper's on its portrait sheet.
@@ -421,7 +438,7 @@ impl PlotM {
         }
         let of = |d: &PlotterConfig| d.orientation == Orientation::Landscape;
         match (self.page(s), self.device(s)) {
-            (Some(p), Some(d)) if !p.device.eq_ignore_ascii_case(&d.name) => of(&d),
+            (Some(p), Some(d)) if !p.device.eq_ignore_ascii_case(&d.name) && !self.keeps_custom(s) => of(&d),
             (Some(p), _) => p.landscape,
             (None, Some(d)) => of(&d),
             (None, None) => false,
@@ -556,7 +573,8 @@ impl PlotM {
         if !(w.min.is_finite() && w.max.is_finite() && w.width() > 1e-9 && w.height() > 1e-9) {
             return Err(refuse(format!("View \"{}\" has no area.", v.name)));
         }
-        Ok(Area::Window(w.min, w.max))
+        // A named view is its own rectangle, whatever twist the screen has now.
+        Ok(Area::Window(w.min, w.max, 0.0))
     }
 
     /// The question after the one just answered; `None` after the last one.
@@ -667,7 +685,10 @@ impl PlotM {
             let (area, window) = match self.a.area.unwrap_or(Area::Display) {
                 Area::Extents => ("extents", None),
                 Area::Limits => ("limits", None),
-                Area::Window(a, b) => ("window", Some(json!([[a.x, a.y], [b.x, b.y]]))),
+                Area::Window(a, b, twist) => {
+                    o.insert("twist".into(), json!(twist));
+                    ("window", Some(json!([[a.x, a.y], [b.x, b.y]])))
+                }
                 Area::Display | Area::Layout => ("display", None),
             };
             o.insert("plotArea".into(), json!(area));
@@ -960,11 +981,12 @@ impl Interactive for PlotM {
                 return Ok(Step::Continue);
             }
             Ask::WindowSecond(a) => {
-                let w = Bounds2::new(a, point(&i)?);
-                if !(w.width() > 1e-9 && w.height() > 1e-9) {
-                    return Err(refuse("The window needs a width and a height."));
-                }
-                self.a.area = Some(Area::Window(w.min, w.max));
+                // The picked corners and the twist of the view they were picked in, kept as they
+                // are: the window is square to that view, and `plot` rules on its area (#3401).
+                let (b, twist) = (point(&i)?, crate::cmd::plotters::screen_twist(s).to_degrees());
+                let window = json!({ "plotArea": "window", "window": [[a.x, a.y], [b.x, b.y]], "twist": twist });
+                super::plot_window(s, &window, "plot", &Space::Model).map_err(|_| refuse("The window needs a width and a height."))?;
+                self.a.area = Some(Area::Window(a, b, twist));
             }
             Ask::View => {
                 let name = text.ok_or_else(|| refuse("Requires a view name."))?;
