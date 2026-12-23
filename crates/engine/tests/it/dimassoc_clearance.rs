@@ -264,3 +264,21 @@ fn queries_report_the_measurement_right_after_an_edit() {
         verify(&s, expected);
     }
 }
+
+/// A dimension copied by SCALE reports its own length, attached or not; the original keeps its.
+#[test]
+fn a_scaled_copy_reports_its_own_measurement() {
+    for mode in [1, 2] {
+        let mut s = Session::new();
+        s.execute("setvar", &json!({"name":"DIMASSOC", "value":mode})).unwrap();
+        s.execute("line", &json!({"points":[[0,0],[100,0]]})).unwrap();
+        let h = handle(&s.execute("dimlinear", &json!({"p1":[0,0], "p2":[100,0], "at":[50,15]})).unwrap());
+        let r = s.execute("scale", &json!({"handles":[h.hex()], "base":[0,0], "factor":2, "copy":true})).unwrap();
+        let copy = Handle::parse_hex(r["handles"][0].as_str().unwrap()).unwrap();
+        for (h, length) in [(h, 100.0), (copy, 200.0)] {
+            let d = dim(&s, h);
+            assert!((d.measurement - length).abs() < 1e-9, "DIMASSOC {mode}: measurement {}, not {length}", d.measurement);
+            assert!((d.text_mid.x - length / 2.0).abs() < 1e-9, "DIMASSOC {mode}: text {:?}", d.text_mid);
+        }
+    }
+}

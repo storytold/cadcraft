@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use cadcraft_doc::{AssocSnap, DimAssoc, DimKind, Dimension, Drawing, EntityKind, Handle, Space};
+use cadcraft_doc::{AssocSnap, DimAssoc, DimKind, Dimension, Drawing, Entity, EntityKind, Handle, Space};
 use cadcraft_geom::{Vec2, Vec3};
 
 /// Definition point names in the order they are tried.
@@ -434,6 +434,26 @@ fn refresh_stale(prev: &Dimension, dm: &Dimension, d: &Drawing) -> Option<(Dimen
     changed.then_some((now, carry))
 }
 
+/// Store `nd` in `e` after its text anchor moved by `carry` ([`refresh_stale`]).
+fn put_refreshed(e: &mut Entity, nd: Dimension, carry: Vec2) {
+    e.kind = EntityKind::Dimension(nd);
+    if carry != Vec2::ZERO {
+        for m in &mut e.common.anno_moves {
+            m.by -= carry;
+        }
+    }
+}
+
+/// [`refresh_stale`] for `e`, a reshaped copy that still has the handle of its original in `d`:
+/// [`update`] knows no earlier state of a new object.
+pub(crate) fn refresh_copy(e: &mut Entity, d: &Drawing) {
+    let Some(EntityKind::Dimension(original)) = d.entity(e.handle).map(|x| &x.kind) else { return };
+    let EntityKind::Dimension(dm) = &e.kind else { return };
+    if let Some((nd, carry)) = refresh_stale(original, dm, d) {
+        put_refreshed(e, nd, carry);
+    }
+}
+
 /// After a change: update every associative dimension whose objects changed, and the cached
 /// measurement of every dimension the command reshaped directly.
 /// Returns the number of dimensions updated.
@@ -471,14 +491,7 @@ pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
     let d = Arc::make_mut(after);
     let n = changes.len();
     for (h, nd, carry) in changes {
-        let _ = d.modify_entity(h, |e| {
-            e.kind = EntityKind::Dimension(nd);
-            if carry != Vec2::ZERO {
-                for m in &mut e.common.anno_moves {
-                    m.by -= carry;
-                }
-            }
-        });
+        let _ = d.modify_entity(h, |e| put_refreshed(e, nd, carry));
     }
     n
 }
