@@ -230,3 +230,24 @@ fn a_record_too_long_for_a_file_is_not_kept() {
     let text: usize = s.doc().unwrap().model.iter().flat_map(|e| &e.common.xdata).map(|t| t.value.len()).sum();
     assert!(text < 16 * 1024);
 }
+
+/// A rename that makes the record longer than a file may hold: the hatch keeps its shape and says
+/// it isn't associative, rather than keep a record other programs refuse.
+#[test]
+fn a_rename_that_makes_the_record_too_long_unlinks_the_hatch() {
+    // 100 names of 118 bytes: 12,200 bytes of record, 88 under the limit.
+    let layers: Vec<String> = (0..100).map(|i| format!("Services-{i:03}-{}", "x".repeat(105))).collect();
+    let mut squares = vec![(0.0, 20.0, ["0"; 4])];
+    squares.extend(layers.chunks(4).map(|c| (0.0, 10.0, [c[0].as_str(), &c[1], &c[2], &c[3]])));
+    let (mut s, refs, _) = blocks_seen(&squares, &["NEAR"], &layers, &[]);
+    s.execute("hatch", &json!({ "points": [[5, 5]], "pattern": "ANSI31" })).unwrap();
+    assert!(only_hatch(&s).associative && !s.log.iter().any(|l| l.contains("no longer associative")), "{:?}", s.log);
+    s.execute("layer.set", &json!({ "name": layers[0], "newName": "L".repeat(255) })).unwrap();
+    assert!(s.log.iter().any(|l| l.contains("no longer associative")), "{:?}", s.log);
+    s.execute("move", &json!({ "handles": [refs[0].hex()], "from": [0, 0], "to": [50, 0] })).unwrap();
+    let h = only_hatch(&s);
+    let b = Bounds2::from_points(h.loops.iter().flat_map(|l| l.vertices.iter().map(|v| v.p)));
+    assert_eq!((h.associative, b.min.x.round(), b.width().round()), (false, 0.0, 20.0));
+    let text: usize = s.doc().unwrap().model.iter().flat_map(|e| &e.common.xdata).map(|t| t.value.len() + 4).sum();
+    assert!(text < 12 * 1024, "{text}");
+}

@@ -142,7 +142,7 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> Result<Vec<Strin
     }
     let get = |sym: Sym, n: &str| map.get(&(sym, n.to_ascii_uppercase())).cloned();
     crate::cmd::layer::rename_in_states(d, &renamed_layers);
-    crate::cmd::hatch::rename_traced_layers(d, &bound_layers);
+    let mut notes = crate::cmd::hatch::rename_traced_layers(d, &bound_layers);
     for l in d.layers.iter_mut().chain(d.layer_states.iter_mut().flat_map(|st| st.layers.iter_mut())) {
         if let Some(n) = get(Sym::Linetype, &l.linetype) {
             l.linetype = n;
@@ -176,7 +176,8 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> Result<Vec<Strin
         b.xref_overlay = false;
         b.xref_status = XrefStatus::NotLoaded;
     }
-    Ok(crate::cmd::hatch::recheck_traced(d, &merged_layers))
+    notes.extend(crate::cmd::hatch::recheck_traced(d, &merged_layers));
+    Ok(notes)
 }
 
 /// XBIND: copy dependent symbol `name` (`xref|name`, of a loaded xref) into the host as

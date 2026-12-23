@@ -23,7 +23,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, Hatch, HatchLoop, RawTag, ViewportBounds, set_xdata_app, xdata_of};
+use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, Hatch, HatchLoop, RawTag, ViewportBounds, check_xdata_groups, set_xdata_app, xdata_of};
 use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Vec2, region, shoelace};
 
 use super::{closed_loop, gap_tolerance, object_polys};
@@ -39,7 +39,8 @@ pub(crate) const MAX_NEW_CHECKED: usize = 1000;
 /// be purged while the hatch still names it.
 const FROZEN_APP: &str = "CADCRAFT_HATCH_FROZEN";
 /// The most that record may take, in bytes. An entity's xdata is limited to 16K, all applications
-/// together, and Bind makes the names a little longer.
+/// together, and Bind makes the names a little longer. A rename or a Bind that would take the
+/// record past it unlinks the hatch ([`rename_traced_layers`]).
 const MAX_FROZEN_BYTES: usize = 12 * 1024;
 
 /// The layers whose block parts the hatch `e` was traced without.
@@ -47,19 +48,32 @@ pub(crate) fn traced_without(e: &Entity) -> Vec<String> {
     xdata_of(&e.common.xdata, FROZEN_APP).unwrap_or_default().iter().filter(|t| t.code == 1000).map(|t| t.value.clone()).collect()
 }
 
+fn record_groups(layers: &[String]) -> Vec<RawTag> {
+    layers.iter().map(|l| RawTag { code: 1000, value: l.clone() }).collect()
+}
+
 fn set_traced_without(e: &mut Entity, layers: &[String]) {
-    let groups: Vec<RawTag> = layers.iter().map(|l| RawTag { code: 1000, value: l.clone() }).collect();
-    set_xdata_app(&mut e.common.xdata, FROZEN_APP, Some(&groups));
+    set_xdata_app(&mut e.common.xdata, FROZEN_APP, Some(&record_groups(layers)));
+}
+
+/// Whether the record of `layers` can be written: within [`MAX_FROZEN_BYTES`] and made of strings
+/// a file may hold (each group costs its string and 4 bytes).
+fn fits_record(layers: &[String]) -> bool {
+    layers.iter().map(|l| l.len() + 4).sum::<usize>() <= MAX_FROZEN_BYTES && check_xdata_groups(&record_groups(layers)).is_ok()
 }
 
 /// Point every hatch traced without a layer at its new name: `renames` holds the new names by
-/// lower-case old name.
-pub(crate) fn rename_traced_layers(d: &mut Drawing, renames: &HashMap<String, String>) {
+/// lower-case old name. A record the new names make too long to write is not written: the hatch
+/// keeps its shape and loses its link. Returns the messages to show.
+pub(crate) fn rename_traced_layers(d: &mut Drawing, renames: &HashMap<String, String>) -> Vec<String> {
+    let mut notes = Vec::new();
     if renames.is_empty() {
-        return;
+        return notes;
     }
+    // The hatch, the layers it is traced without now, and whether it still had its link.
     let renamed = |e: &Entity| {
-        let mut layers = if matches!(e.kind, EntityKind::Hatch(_)) { traced_without(e) } else { Vec::new() };
+        let EntityKind::Hatch(h) = &e.kind else { return None };
+        let mut layers = traced_without(e);
         let mut any = false;
         for l in &mut layers {
             if let Some(new) = renames.get(&l.to_ascii_lowercase()) {
@@ -67,19 +81,31 @@ pub(crate) fn rename_traced_layers(d: &mut Drawing, renames: &HashMap<String, St
                 any = true;
             }
         }
-        any.then_some((e.handle, layers))
+        any.then_some((e.handle, layers, h.associative))
+    };
+    let write = |e: &mut Entity, layers: &[String]| match &mut e.kind {
+        EntityKind::Hatch(h) if !fits_record(layers) => detach(h),
+        _ => set_traced_without(e, layers),
+    };
+    let mut check = |handle: Handle, layers: &[String], linked: bool| {
+        if linked && !fits_record(layers) {
+            notes.push(unlinked(handle, "has parts on layers whose names are too long to keep"));
+        }
     };
     for store in std::iter::once(&mut d.model).chain(d.layouts.iter_mut().map(|l| &mut l.entities)) {
-        for (h, layers) in store.iter().filter_map(|e| renamed(e)).collect::<Vec<_>>() {
-            store.modify(h, |e| set_traced_without(e, &layers));
+        for (h, layers, linked) in store.iter().filter_map(|e| renamed(e)).collect::<Vec<_>>() {
+            check(h, &layers, linked);
+            store.modify(h, |e| write(e, &layers));
         }
     }
     for block in d.blocks.values_mut() {
         let found: Vec<_> = block.entities.iter().filter_map(|e| renamed(e)).collect();
-        for (h, layers) in found {
-            Arc::make_mut(block).entities.modify(h, |e| set_traced_without(e, &layers));
+        for (h, layers, linked) in found {
+            check(h, &layers, linked);
+            Arc::make_mut(block).entities.modify(h, |e| write(e, &layers));
         }
     }
+    notes
 }
 
 /// After the layers `merged` (lower case) took in others: check that the hatches traced without
@@ -499,7 +525,7 @@ fn follow(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, erased_s
     // The link stays; the layers it is traced without go with the hatch when they are others now.
     let linked = |way: &[String]| {
         let frozen = if way == kept { return None } else { hidden_layers(after, h, way) };
-        if frozen.iter().map(|l| l.len() + 4).sum::<usize>() > MAX_FROZEN_BYTES {
+        if !fits_record(&frozen) {
             let mut alone = h.clone();
             detach(&mut alone);
             return Some(Followed { note: Some(unlinked(handle, "has parts on too many frozen layers")), ..Followed::new(alone) });
