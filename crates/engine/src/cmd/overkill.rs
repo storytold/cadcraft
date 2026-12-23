@@ -238,7 +238,7 @@ fn is_dictionary(o: &ForeignObject) -> bool {
 /// orders the records an object owns without listing them, so that the order does not depend on
 /// which handles they were given.
 fn content_key(o: &ForeignObject) -> (&str, Vec<(i32, &str)>) {
-    let tags = o.tags.iter().filter(|t| t.code != 5).map(|t| (t.code, if is_handle_group(t.code) { "" } else { t.value.as_str() }));
+    let tags = canonical_tags(o).into_iter().filter(|t| t.code != 5).map(|t| (t.code, if is_handle_group(t.code) { "" } else { t.value.as_str() }));
     (o.kind.as_str(), tags.collect())
 }
 
@@ -292,7 +292,9 @@ impl<'a> KeptData<'a> {
     /// that name an object of the tree as their owner (a file keeps those on save too, even where
     /// no entry lists them). They are written out in the order they are reached, with the handles
     /// inside the tree replaced by their places in that order and the object's own by a mark;
-    /// entries are taken by name and unlisted records by content, never by handle. A
+    /// entries are taken by name and unlisted records by content, never by handle. An entry that
+    /// points to a record owned by something else (one other objects share) stays a reference by
+    /// handle: lines pointing to different ones differ. A
     /// tree too large to compare gets a key of its own object's: it is kept.
     fn of(&mut self, h: Handle) -> Option<String> {
         let f = self.f;
@@ -304,13 +306,6 @@ impl<'a> KeptData<'a> {
                 if let Some(p) = owner_of(o) {
                     owned.entry(p).or_default().push(o.handle);
                 }
-            }
-            // By what they hold, not by handle (equal ones stay in handle order).
-            for children in owned.values_mut().filter(|c| c.len() > 1) {
-                children.sort_by(|a, b| match (objects.get(a), objects.get(b)) {
-                    (Some(a), Some(b)) => content_key(a).cmp(&content_key(b)),
-                    _ => std::cmp::Ordering::Equal,
-                });
             }
             (objects, owned)
         });
@@ -331,8 +326,26 @@ impl<'a> KeptData<'a> {
         while let Some(&at) = tree.get(i) {
             i += 1;
             let Some(o) = objects.get(&at) else { continue };
-            let listed = canonical_tags(o).into_iter().filter(|t| matches!(t.code, 350 | 360)).filter_map(|t| Handle::parse_hex(t.value.trim()));
-            for c in listed.chain(owned.get(&at).into_iter().flatten().copied()) {
+            // The objects its entries point to, when it owns them: one owned by something else
+            // (a record other objects share) is not a copy of its own, and stays a reference by
+            // handle in the key, so lines that point to different ones differ.
+            let owns = |c: &Handle| match objects.get(c).and_then(|o| owner_of(o)) {
+                None => true,
+                Some(p) => p == at || p == Handle(0) || place.contains_key(&p),
+            };
+            let listed: Vec<Handle> = canonical_tags(o)
+                .into_iter()
+                .filter(|t| matches!(t.code, 350 | 360))
+                .filter_map(|t| Handle::parse_hex(t.value.trim()))
+                .filter(owns)
+                .collect();
+            // The ones it owns without listing them: by what they hold, not by handle (equal ones
+            // stay in handle order). Sorted here, for the objects of this tree only.
+            let mut unlisted: Vec<Handle> = owned.get(&at).cloned().unwrap_or_default();
+            if unlisted.len() > 1 {
+                unlisted.sort_by_cached_key(|c| objects.get(c).map(|o| content_key(o)));
+            }
+            for c in listed.into_iter().chain(unlisted) {
                 if !objects.contains_key(&c) || place.contains_key(&c) {
                     continue;
                 }

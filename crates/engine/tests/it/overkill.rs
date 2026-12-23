@@ -485,3 +485,31 @@ fn application_groups_other_roots_and_unlisted_records_in_any_handle_order() {
     let (fwd, rev) = (unlisted(false), unlisted(true));
     assert_eq!(lines_left_with(|l, d, b| if d.0 == 0x9000 { fwd(l, d, b) } else { rev(l, d, b) }), 1);
 }
+
+#[test]
+fn entries_pointing_at_records_owned_elsewhere_compare_by_handle() {
+    use cadcraft_engine::doc::RawTag;
+    use cadcraft_engine::doc::foreign::ForeignObject;
+    let raw = |code: i32, value: String| RawTag { code, value };
+    let obj = |h: Handle, kind: &str, tags: Vec<RawTag>| ForeignObject { handle: h, kind: kind.into(), tags };
+    // Two records of the same content, owned by the drawing's own dictionary, not by the lines'.
+    let (shared_a, shared_b, nod) = (Handle(0x8001), Handle(0x8002), Handle(0x8000));
+    let points_at = |target: fn(Handle, Handle) -> Handle| {
+        move |line: Handle, dict: Handle, _: u64| {
+            let mut v = vec![obj(
+                dict,
+                "DICTIONARY",
+                vec![raw(5, dict.hex()), raw(330, line.hex()), raw(3, "S".into()), raw(360, target(shared_a, shared_b).hex())],
+            )];
+            if dict.0 == 0x9000 {
+                for h in [shared_a, shared_b] {
+                    v.push(obj(h, "XRECORD", vec![raw(5, h.hex()), raw(330, nod.hex()), raw(1, "same".into())]));
+                }
+            }
+            v
+        }
+    };
+    let (a, b) = (points_at(|a, _| a), points_at(|_, b| b));
+    assert_eq!(lines_left_with(|l, d, base| if d.0 == 0x9000 { a(l, d, base) } else { b(l, d, base) }), 2);
+    assert_eq!(lines_left_with(a), 1);
+}
