@@ -768,7 +768,8 @@ fn copies_keep_the_selection_draw_order_with_a_hatch_behind_other_objects() {
             let fill = copies.iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h) } else { None }).unwrap();
             assert!(fill.associative);
             let sources: Vec<_> = fill.loops.iter().flat_map(|l| &l.sources).collect();
-            assert!(!sources.is_empty() && sources.iter().all(|src| copies.iter().any(|e| e.handle == **src)), "{sources:?}");
+            let rectangle = copies.iter().find(|e| matches!(e.kind, EntityKind::LwPolyline(_))).unwrap().handle;
+            assert!(!sources.is_empty() && sources.iter().all(|src| **src == rectangle), "{sources:?} vs {rectangle:?}");
         }
     }
 }
