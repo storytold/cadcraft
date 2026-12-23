@@ -2,6 +2,9 @@ use super::{
     Arc, EntityKind, Handle, LwPolyline, PolyVertex, Result, Session, TanObj, Vec2, arc, ccw_sweep, curve_edits, curves, line, line_circle,
     line_line_infinite, other, push_entity, set_kind,
 };
+use crate::cmd::helpers::arc_at;
+use crate::cmd::inquiry::entity_z;
+use crate::cmd::modify::inherit;
 
 // =====================================================================================
 // FILLET extensions (arcs, circles, polylines)
@@ -42,6 +45,14 @@ pub(super) fn trim_for_fillet(k: &EntityKind, pick: Vec2, t: Vec2) -> Option<(Op
         EntityKind::Circle(_) => Some((None, None)),
         _ => None,
     }
+}
+
+/// The Z of a fillet arc between two trimmed objects: the first one's where the arc touches it,
+/// or the second one's when the first has none (a spline).
+pub(super) fn touch_z(s: &Session, (h1, t1): (Handle, Vec2), (h2, t2): (Handle, Vec2)) -> Result<f64> {
+    let d = s.doc()?;
+    let z = |h: Handle, t: Vec2| d.entity(h).and_then(|e| entity_z(e, t));
+    Ok(z(h1, t1).or_else(|| z(h2, t2)).unwrap_or(0.0))
 }
 
 /// Fillet two curves (lines, arcs, circles; elliptical arcs and splines in `curve_edits`) with
@@ -93,15 +104,16 @@ pub(crate) fn fillet_curves(s: &mut Session, h1: Handle, p1: Vec2, h2: Handle, p
         if ccw { Arc::new(c.center, c.radius, a1, a2) } else { Arc::new(c.center, c.radius, a2, a1) }
     });
     if let Some(k) = n1 {
-        set_kind(s, h1, k)?;
+        set_kind(s, h1, inherit(&e1.kind, k))?;
     }
     if let Some(k) = n2 {
-        set_kind(s, h2, k)?;
+        set_kind(s, h2, inherit(&e2.kind, k))?;
     }
     match new_arc {
         Some(a) => {
+            let z = touch_z(s, (h1, t1), (h2, t2))?;
             let space = s.doc()?.space_of(h1).unwrap_or_else(|| s.space());
-            Ok(Some(push_entity(s, &space, e1.common.clone(), arc(&a))?))
+            Ok(Some(push_entity(s, &space, e1.common.clone(), arc_at(&a, z))?))
         }
         None => Ok(None),
     }

@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use cadcraft_engine::geom::{Bounds2, Vec2};
 use cadcraft_io::Format;
 use cadcraft_mcp::args::{blank_env_is_unset, name_env_vars};
+use cadcraft_mcp::live::WhenAppClosed;
 use clap::builder::{OsStringValueParser, PathBufValueParser, TypedValueParser};
 use clap::error::ErrorKind;
 use clap::parser::ValueSource;
@@ -26,12 +27,12 @@ fn with_formats(cell: &'static std::sync::OnceLock<String>, before: &str, list: 
 /// The drawing an input argument names.
 fn read_help() -> &'static str {
     static C: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    with_formats(&C, "The drawing to read ", Format::READ, "")
+    with_formats(&C, "The drawing to read ", Format::READ, ", or a PDF whose first page opens as editable vector content")
 }
 
 fn open_help() -> &'static str {
     static C: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    with_formats(&C, "Drawings to open ", Format::READ, "")
+    with_formats(&C, "Drawings to open ", Format::READ, ", or PDFs (their first page)")
 }
 
 fn write_help() -> &'static str {
@@ -66,7 +67,7 @@ fn convert_long_about() -> &'static str {
 
 /// cadcraft-cli: headless CADCraft
 #[derive(Parser)]
-#[command(name = "cadcraft-cli", version = cadcraft_engine::build_version(), arg_required_else_help = true)]
+#[command(name = "cadcraft-cli", version = cadcraft_engine::build_version(), propagate_version = true, arg_required_else_help = true)]
 pub(crate) struct Cli {
     #[command(subcommand)]
     pub(crate) command: Command,
@@ -104,6 +105,10 @@ pub(crate) struct ConvertArgs {
     pub(crate) output: PathBuf,
     #[command(flatten)]
     pub(crate) framing: FramingArgs,
+    /// SVG page background: white (default) or transparent; only the page background changes,
+    /// so opaque entities such as WIPEOUT still paint as before
+    #[arg(long, value_name = "white|transparent", value_enum, ignore_case = true)]
+    pub(crate) background: Option<Background>,
     /// Allow an output that is an input file, replacing the original
     #[arg(long)]
     pub(crate) in_place: bool,
@@ -174,11 +179,36 @@ pub(crate) enum ViewMode {
     Current,
 }
 
+/// `--background`: the page background of an SVG output (opaque entities such as WIPEOUT still
+/// paint as before).
+#[derive(Clone, Copy, Debug, PartialEq, ValueEnum)]
+pub(crate) enum Background {
+    /// Keep the white page rectangle (default)
+    White,
+    /// Omit the white page rectangle
+    Transparent,
+}
+
+impl Background {
+    pub(crate) fn svg(self) -> cadcraft_io::svg::SvgBackground {
+        match self {
+            Self::White => cadcraft_io::svg::SvgBackground::White,
+            Self::Transparent => cadcraft_io::svg::SvgBackground::Transparent,
+        }
+    }
+}
+
 /// Open drawings (or start a new one), run scripts and commands in order, save or export the result
 ///
 /// Drawings open in the order given, and the last one is current; without any, a new imperial
 /// drawing is used. --script, --script-file and --cmd steps run in the order given, and each
 /// --cmd prints its JSON result on one line (JSON lines); a command with no result prints nothing.
+/// --commands FILE runs a JSON array of {"command": "...", "params": {...}} entries in order like
+/// --cmd steps; it cannot be combined with --script, --script-file or --cmd, and paths inside its
+/// params are relative to the current working directory (not the JSON file's folder). Unlike --cmd,
+/// it trims leading and trailing whitespace from each "command"; an empty or whitespace-only ID is
+/// still a usage error (exit 2). The file is UTF-8, or UTF-16 with a byte-order mark (as Windows
+/// PowerShell 5.1 writes with `>`), and is limited to 16 MiB.
 /// An image --export (png 2400x1600, svg, pdf) shows model space:
 /// the current view if the steps changed it (zoom, pan, view.set…), otherwise the drawing
 /// extents, unless --window or --view says otherwise.
@@ -209,12 +239,19 @@ pub(crate) struct RunArgs {
     /// An engine command and its JSON parameters (default {}); see "--cmd chaining" in --help
     #[arg(long, value_name = "id {json}", action = ArgAction::Append, value_parser = cmd_step)]
     pub(crate) cmd: Vec<CmdStep>,
+    /// A JSON file with an array of {"command": "...", "params": {...}} entries to run in order
+    #[arg(long, value_name = "F.json", conflicts_with_all = ["script", "script_file", "cmd"])]
+    pub(crate) commands: Option<PathBuf>,
     #[arg(long, value_name = "OUT.dxf", help = save_help())]
     pub(crate) save: Option<PathBuf>,
     #[arg(long, value_name = "OUT.png", help = export_help())]
     pub(crate) export: Option<PathBuf>,
     #[command(flatten)]
     pub(crate) framing: FramingArgs,
+    /// SVG page background: white (default) or transparent; only the page background changes,
+    /// so opaque entities such as WIPEOUT still paint as before
+    #[arg(long, value_name = "white|transparent", value_enum, ignore_case = true)]
+    pub(crate) background: Option<Background>,
     /// Allow an output that is an input file, replacing the original
     #[arg(long)]
     pub(crate) in_place: bool,
@@ -262,12 +299,23 @@ pub(crate) struct CommandsArgs {
     pub(crate) compact: bool,
 }
 
-/// Run the MCP server on stdio: a headless drawing session, or a bridge to the running app
+/// Run the MCP server on stdio: the open CADCraft window while ArtCraft Launcher › Settings › AI
+/// agents lets agents use it, otherwise a headless drawing session
 #[derive(Args)]
 pub(crate) struct McpArgs {
-    /// Bridge to the app's control channel (its --control port, e.g. 127.0.0.1:7979)
+    /// Deprecated: plain `mcp` finds the open window by itself while the ArtCraft Launcher lets
+    /// agents use CADCraft. Bridges to the app's --control port (e.g. 127.0.0.1:7979); goes in a
+    /// later release
     #[arg(long, value_name = "HOST:PORT", value_parser = connect_addr)]
     pub(crate) connect: Option<String>,
+    /// Never the open window: a headless drawing session, also while the ArtCraft Launcher lets
+    /// agents use CADCraft
+    #[arg(long, conflicts_with = "connect")]
+    pub(crate) headless: bool,
+    /// While agents may use CADCraft but it is closed: `launch` (open it and wait), `headless`
+    /// (work without a window) or `error`. Default: Options › AI Agents › When CADCraft is closed
+    #[arg(long, value_name = "CHOICE", value_parser = when_closed, conflicts_with_all = ["connect", "headless"])]
+    pub(crate) when_closed: Option<WhenAppClosed>,
     /// Reach the app at the first call instead of at startup, so the server can start before the
     /// app is open
     #[arg(long, requires = "connect")]
@@ -276,6 +324,13 @@ pub(crate) struct McpArgs {
     /// port first (macOS)
     #[arg(long, requires = "connect")]
     pub(crate) launch: bool,
+    /// A folder the agent's commands may read from; repeat the flag for more; reads are also allowed under the write
+    /// roots (headless only)
+    #[arg(long, value_name = "DIR")]
+    pub(crate) automation_read_root: Vec<String>,
+    /// A folder the agent's commands may write to, never the folder itself; repeat the flag for more (headless only)
+    #[arg(long, value_name = "DIR")]
+    pub(crate) automation_write_root: Vec<String>,
     #[command(flatten)]
     pub(crate) settings: Settings,
 }
@@ -313,6 +368,10 @@ fn perf_target(p: PathBuf) -> PerfTarget {
 ///
 /// FOLDER defaults to $CADCRAFT_CORPUS_DIR. With CADCRAFT_CORPUS_STRICT=1 it fails when a file
 /// doesn't open, save or reopen, or loses records on save.
+///
+/// With --baseline FILE (a folder only) it also fails when a file does worse than the baseline
+/// records: stops opening, saving or reopening, panics, or has more lost, added or changed items.
+/// --update-baseline writes the file from the run.
 #[derive(Args)]
 pub(crate) struct RoundtripArgs {
     /// A drawing, or a folder of them
@@ -333,6 +392,15 @@ pub(crate) struct RoundtripArgs {
     /// How far numbers may move and still count as equal
     #[arg(long, value_name = "T", default_value_t = cadcraft_io::roundtrip::Options::default().abs_tol, value_parser = tolerance)]
     pub(crate) tolerance: f64,
+    /// Check the run against this baseline (what each file may lose, add or change) and fail on a regression
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["same_format", "no_census", "tolerance"])]
+    pub(crate) baseline: Option<PathBuf>,
+    /// With --baseline: write the baseline from this run instead of checking it
+    #[arg(long, requires = "baseline")]
+    pub(crate) update_baseline: bool,
+    /// With --baseline: also fail when the run is better than the baseline, so it must be lowered
+    #[arg(long, requires = "baseline", conflicts_with = "update_baseline")]
+    pub(crate) baseline_exact: bool,
 }
 
 /// `--tolerance`: a finite number, 0 or more.
@@ -397,6 +465,8 @@ pub(crate) enum ValueError {
     CmdJson(#[from] serde_json::Error),
     #[error("expected a number of 0 or more, got `{0}`")]
     Tolerance(String),
+    #[error("expected one of launch, headless, error, got `{0}`")]
+    WhenClosed(String),
 }
 
 /// Why `parse` refuses flags clap accepted: clap prints it as a usage error (exit 2).
@@ -405,15 +475,35 @@ enum UsageError {
     /// The framing flags choose what an image shows; a drawing file has nothing to frame.
     #[error("{flag} only applies to image output (png, svg, pdf), not `{}`", .out.display())]
     FramingNeedsImage { flag: &'static str, out: PathBuf },
+    /// `--background` only changes SVG output.
+    #[error("--background only applies to SVG output, not `{}`", .out.display())]
+    BackgroundNeedsSvg { out: PathBuf },
+    /// `--background` needs an output file, and `run` writes SVG with `--export` or `--save`.
+    #[error("--background needs an SVG output file; pass --export OUT.svg")]
+    BackgroundNeedsOutput,
     /// The output is one of the input files, so writing it would replace the original.
     #[error("{} is an input file, so the result would replace the original: choose another output, or pass --in-place to overwrite it", .0.display())]
     OutIsInput(PathBuf),
+    /// The output is the `--commands` file, which is never a drawing target (even with `--in-place`).
+    #[error("{} is the --commands input file, so the result would overwrite it: choose another output", .0.display())]
+    OutIsCommands(PathBuf),
+    /// The automation roots confine the headless server; a running app enforces its own access.
+    #[error(
+        "--automation-read-root and --automation-write-root confine the headless MCP server; a running app enforces its own file access (not yet available: see issue #1585)"
+    )]
+    AutomationRootsNeedHeadless,
 }
 
 impl UsageError {
+    /// This error in clap's form, so it prints with the usual usage text.
     fn into_clap(self, cmd: &mut clap::Command) -> clap::Error {
         let kind = match self {
-            Self::FramingNeedsImage { .. } | Self::OutIsInput(_) => ErrorKind::ArgumentConflict,
+            Self::FramingNeedsImage { .. }
+            | Self::BackgroundNeedsSvg { .. }
+            | Self::BackgroundNeedsOutput
+            | Self::OutIsInput(_)
+            | Self::OutIsCommands(_)
+            | Self::AutomationRootsNeedHeadless => ErrorKind::ArgumentConflict,
         };
         cmd.error(kind, self)
     }
@@ -485,16 +575,56 @@ fn framing_error(cli: &Cli) -> Option<UsageError> {
     (!cadcraft_io::is_image(out)).then(|| UsageError::FramingNeedsImage { flag, out: out.to_path_buf() })
 }
 
-/// An output that is the same file as an input, without `--in-place`. An output that doesn't exist
-/// can't be an input, and an I/O error in the comparison is left to the open or write that follows.
+/// `--background` given where no SVG file is written.
+fn background_error(cli: &Cli) -> Option<UsageError> {
+    match &cli.command {
+        Command::Convert(c) if c.background.is_some() => {
+            (Format::from_path(&c.output) != Some(Format::Svg)).then(|| UsageError::BackgroundNeedsSvg { out: c.output.clone() })
+        }
+        Command::Run(r) if r.background.is_some() => {
+            let outs: Vec<&PathBuf> = r.save.iter().chain(r.export.iter()).collect();
+            if outs.is_empty() {
+                Some(UsageError::BackgroundNeedsOutput)
+            } else if !outs.iter().any(|p| Format::from_path(p) == Some(Format::Svg)) {
+                Some(UsageError::BackgroundNeedsSvg { out: outs[0].to_path_buf() })
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The automation roots confine the headless server only, as the other Craft apps' do.
+fn roots_need_headless(cli: &Cli) -> Option<UsageError> {
+    let Command::Mcp(m) = &cli.command else { return None };
+    (m.connect.is_some() && (!m.automation_read_root.is_empty() || !m.automation_write_root.is_empty()))
+        .then_some(UsageError::AutomationRootsNeedHeadless)
+}
+
+/// An output that is the same file as an input (without `--in-place`), or the `--commands` file
+/// (never overwritable, even with `--in-place`). Also resolves missing parent segments such as
+/// `missing/../file` that `create_dir_all` would later turn into an existing input. An I/O
+/// error in the comparison is left to the open or write that follows.
 fn out_is_input(cli: &Cli) -> Option<UsageError> {
-    let same = |input: &Path, out: &Path| out.exists() && same_file::is_same_file(input, out).unwrap_or(false);
+    let same = |input: &Path, out: &Path| {
+        (out.exists() && same_file::is_same_file(input, out).unwrap_or(false))
+            || crate::roundtrip::resolved(out).is_ok_and(|r| r.exists() && same_file::is_same_file(input, &r).unwrap_or(false))
+    };
     match &cli.command {
         Command::Convert(c) if !c.in_place && same(&c.input, &c.output) => Some(UsageError::OutIsInput(c.output.clone())),
-        Command::Run(r) if !r.in_place => {
-            let inputs = r.drawings.iter().filter_map(|d| if let Drawing::File(f) = d { Some(f) } else { None });
-            let inputs: Vec<&PathBuf> = inputs.collect();
-            [&r.save, &r.export].into_iter().flatten().find(|out| inputs.iter().any(|i| same(i, out))).map(|out| UsageError::OutIsInput(out.clone()))
+        Command::Run(r) => {
+            let outs = [&r.save, &r.export];
+            if let Some(cmds) = &r.commands
+                && let Some(out) = outs.into_iter().flatten().find(|out| same(cmds, out))
+            {
+                return Some(UsageError::OutIsCommands(out.clone()));
+            }
+            if !r.in_place {
+                let inputs: Vec<&PathBuf> = r.drawings.iter().filter_map(|d| if let Drawing::File(f) = d { Some(f) } else { None }).collect();
+                return outs.into_iter().flatten().find(|out| inputs.iter().any(|i| same(i, out))).map(|out| UsageError::OutIsInput(out.clone()));
+            }
+            None
         }
         _ => None,
     }
@@ -503,19 +633,26 @@ fn out_is_input(cli: &Cli) -> Option<UsageError> {
 /// The backend `cadcraft-cli mcp` serves from.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum McpTarget {
-    /// An in-process drawing session (no `--connect`).
-    Headless,
+    /// An in-process drawing session (`--headless`), optionally confined to the folders given.
+    Headless { read_roots: Vec<String>, write_roots: Vec<String> },
+    /// Plain `mcp`: the open window while the ArtCraft Launcher's switch lets agents use CADCraft,
+    /// otherwise a headless session with the folders given (`cadcraft_mcp::Live`); headless
+    /// without the suite's `AI-MCP` flag, as before.
+    Live { read_roots: Vec<String>, write_roots: Vec<String>, when_closed: Option<WhenAppClosed> },
     /// The running app's control channel at `HOST:PORT`; `lazy`: reached at the first call;
     /// `launch`: opened then if it isn't running.
     Connect { addr: String, lazy: bool, launch: bool },
 }
 
 impl McpArgs {
+    /// What these arguments ask the server to talk to.
     pub(crate) fn target(&self) -> McpTarget {
+        let (read_roots, write_roots) = (self.automation_read_root.clone(), self.automation_write_root.clone());
         match &self.connect {
             // `--launch` connects at the first call too (the app opens then).
             Some(addr) => McpTarget::Connect { addr: addr.clone(), lazy: self.lazy || self.launch, launch: self.launch },
-            None => McpTarget::Headless,
+            None if self.headless => McpTarget::Headless { read_roots, write_roots },
+            None => McpTarget::Live { read_roots, write_roots, when_closed: self.when_closed },
         }
     }
 }
@@ -530,6 +667,11 @@ fn connect_addr(s: &str) -> Result<String, ValueError> {
             !host.is_empty() && port.parse::<u16>().is_ok()
         });
     if valid { Ok(s.to_string()) } else { Err(ValueError::Connect) }
+}
+
+/// `mcp --when-closed`: one of [`WhenAppClosed::NAMES`].
+fn when_closed(s: &str) -> Result<WhenAppClosed, ValueError> {
+    WhenAppClosed::parse(s.trim()).ok_or_else(|| ValueError::WhenClosed(s.to_string()))
 }
 
 /// The values of `id` with their command-line indices.
@@ -588,7 +730,7 @@ fn parse_with(mut cmd: clap::Command, args: &[OsString]) -> Result<Cli, clap::Er
     if let (Command::Run(r), Some((_, m))) = (&mut cli.command, matches.subcommand()) {
         (r.drawings, r.steps) = run_order(m);
     }
-    if let Some(e) = framing_error(&cli).or_else(|| out_is_input(&cli)) {
+    if let Some(e) = framing_error(&cli).or_else(|| background_error(&cli)).or_else(|| out_is_input(&cli)).or_else(|| roots_need_headless(&cli)) {
         if let Some(sub) = matches.subcommand_name().and_then(|n| cmd.find_subcommand_mut(n)) {
             return Err(e.into_clap(sub));
         }
@@ -644,9 +786,49 @@ mod tests {
         }
     }
 
+    /// Plain `mcp` looks for the open window (headless while the launcher doesn't let agents in);
+    /// `--headless` never does. Neither confines anything unless asked.
     #[test]
-    fn mcp_without_connect_is_headless() {
-        assert_eq!(mcp(&[]).unwrap(), McpTarget::Headless);
+    fn plain_mcp_looks_for_the_window_and_headless_never_does() {
+        assert_eq!(mcp(&[]).unwrap(), McpTarget::Live { read_roots: vec![], write_roots: vec![], when_closed: None });
+        assert_eq!(mcp(&["--headless"]).unwrap(), McpTarget::Headless { read_roots: vec![], write_roots: vec![] });
+        assert_eq!(
+            mcp(&["--when-closed", "headless"]).unwrap(),
+            McpTarget::Live { read_roots: vec![], write_roots: vec![], when_closed: Some(WhenAppClosed::Headless) }
+        );
+        assert!(mcp(&["--when-closed", "later"]).unwrap_err().to_string().contains("launch, headless, error"));
+        // A closed-app choice means nothing without the window, and --connect names its own app.
+        for conflict in [&["--headless", "--when-closed", "error"][..], &["--headless", "--connect", "127.0.0.1:7979"]] {
+            assert_eq!(mcp(conflict).unwrap_err().kind(), clap::error::ErrorKind::ArgumentConflict, "{conflict:?}");
+        }
+    }
+
+    /// The automation roots confine a headless server; `--connect` is refused with the reason
+    /// (the running app's control channel is not confined yet, #1585).
+    #[test]
+    fn mcp_automation_roots_confine_a_headless_server_only() {
+        assert_eq!(
+            mcp(&["--headless", "--automation-read-root", "/work", "--automation-write-root=/work/out"]).unwrap(),
+            McpTarget::Headless { read_roots: vec!["/work".into()], write_roots: vec!["/work/out".into()] }
+        );
+        assert_eq!(
+            mcp(&["--automation-read-root", "/work"]).unwrap(),
+            McpTarget::Live { read_roots: vec!["/work".into()], write_roots: vec![], when_closed: None }
+        );
+        let e = mcp(&["--connect", "127.0.0.1:7979", "--automation-read-root", "/work"]).unwrap_err().to_string();
+        assert!(e.contains("headless MCP server") && e.contains("#1585"), "{e}");
+        let e = mcp(&["--automation-write-root=/work", "--connect", "127.0.0.1:7979"]).unwrap_err().to_string();
+        assert!(e.contains("headless MCP server"), "{e}");
+    }
+
+    /// Each root flag may be given more than once, for the window lookup and for `--headless`.
+    #[test]
+    fn mcp_root_flags_repeat_in_the_order_given() {
+        let roots = ["--automation-read-root", "/a", "--automation-read-root=/b", "--automation-write-root", "/o", "--automation-write-root", "/p"];
+        let (read_roots, write_roots): (Vec<String>, Vec<String>) = (vec!["/a".into(), "/b".into()], vec!["/o".into(), "/p".into()]);
+        assert_eq!(mcp(&roots).unwrap(), McpTarget::Live { read_roots: read_roots.clone(), write_roots: write_roots.clone(), when_closed: None });
+        let headless: Vec<&str> = std::iter::once("--headless").chain(roots).collect();
+        assert_eq!(mcp(&headless).unwrap(), McpTarget::Headless { read_roots, write_roots });
     }
 
     #[test]
@@ -705,6 +887,21 @@ mod tests {
     }
 
     #[test]
+    fn commands_file_cannot_be_mixed_with_other_steps() {
+        let Command::Run(r) = parse_args(&["run", "--commands", "cmds.json"]).unwrap().command else { panic!("not run") };
+        assert_eq!(r.commands, Some(PathBuf::from("cmds.json")));
+        assert!(r.steps.is_empty());
+        for extra in [&["--cmd", "line"][..], &["--script", "LINE"][..], &["--script-file", "a.scr"][..]] {
+            let args: Vec<&str> = ["run", "--commands", "cmds.json"].iter().chain(extra).copied().collect();
+            assert_eq!(parse_args(&args).map(|_| ()).unwrap_err().kind(), ErrorKind::ArgumentConflict, "{extra:?}");
+        }
+        assert_eq!(parse_args(&["run", "--commands"]).map(|_| ()).unwrap_err().kind(), ErrorKind::InvalidValue);
+        // Repeating the file flag is a usage error too (exit 2), never an implicit overwrite.
+        let repeated = ["run", "--commands", "a.json", "--commands", "b.json"];
+        assert_eq!(parse_args(&repeated).map(|_| ()).unwrap_err().exit_code(), 2);
+    }
+
+    #[test]
     fn cmd_values() {
         assert_eq!(cmd_step("line").unwrap(), CmdStep { id: "line".into(), params: json!({}) });
         assert_eq!(cmd_step("line [1]").unwrap(), CmdStep { id: "line".into(), params: json!([1]) });
@@ -746,6 +943,36 @@ mod tests {
         assert_eq!(kind("b.png", &["--window", "0,0,2,1", "--view", "extents"]), ErrorKind::ArgumentConflict);
         assert_eq!(kind("b.dxf", &["--view", "extents"]), ErrorKind::ArgumentConflict);
         assert_eq!(kind("b.dxf", &["--window", "0,0,2,1"]), ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
+    fn background_option_applies_to_svg_output_only() {
+        let svg_bg = |sub: &str, extra: &[&str]| -> Result<Option<Background>, clap::Error> {
+            let args: Vec<&str> = match sub {
+                "convert" => ["convert", "a.dxf", "b.svg"].into_iter().chain(extra.iter().copied()).collect(),
+                _ => ["run", "--sample"].into_iter().chain(extra.iter().copied()).collect(),
+            };
+            match parse_args(&args)?.command {
+                Command::Convert(c) => Ok(c.background),
+                Command::Run(r) => Ok(r.background),
+                _ => panic!("unexpected subcommand"),
+            }
+        };
+        assert_eq!(svg_bg("convert", &[]).unwrap(), None);
+        assert_eq!(svg_bg("convert", &["--background", "transparent"]).unwrap(), Some(Background::Transparent));
+        assert_eq!(svg_bg("convert", &["--background", "WHITE"]).unwrap(), Some(Background::White));
+        assert_eq!(svg_bg("run", &["--export", "x.svg", "--background", "transparent"]).unwrap(), Some(Background::Transparent));
+        assert_eq!(svg_bg("run", &["--save", "x.svg", "--background", "transparent"]).unwrap(), Some(Background::Transparent));
+
+        let kind = |sub: &str, extra: &[&str]| svg_bg(sub, extra).map(|_| ()).unwrap_err().kind();
+        assert_eq!(kind("convert", &["--background", "none"]), ErrorKind::InvalidValue);
+        let e = parse_args(&["convert", "a.dxf", "b.png", "--background", "transparent"]).map(|_| ()).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::ArgumentConflict, "SVG only");
+        assert!(e.to_string().contains("SVG output") && e.to_string().contains("b.png"), "{e}");
+        assert_eq!(kind("run", &["--background", "transparent"]), ErrorKind::ArgumentConflict, "needs an output");
+        assert_eq!(kind("run", &["--export", "x.png", "--background", "transparent"]), ErrorKind::ArgumentConflict);
+        // A non-SVG output beside an SVG one is allowed: the option applies to the SVG file.
+        assert_eq!(svg_bg("run", &["--save", "x.dxf", "--export", "x.svg", "--background", "transparent"]).unwrap(), Some(Background::Transparent));
     }
 
     #[test]

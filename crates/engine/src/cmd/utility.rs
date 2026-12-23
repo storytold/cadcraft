@@ -44,6 +44,12 @@ pub fn specs() -> Vec<CommandSpec> {
             .params("{vertex, p1, p2} | {h1, h2}")
             .noundo()
             .interactive(|_| Ok(Box::<AngleM>::default())),
+        CommandSpec::new("parallel.check", "Check Parallel", parallel::run)
+            .menu(&["Tools", "Inquiry", "Check Parallel"])
+            .alias(&["parallel"])
+            .params(parallel::PARAMS)
+            .noundo()
+            .interactive(|_| Ok(Box::<parallel::ParallelM>::default())),
         CommandSpec::new("volume.measure", "Volume", super::inquiry::run_volume)
             .menu(&["Tools", "Inquiry", "Volume"])
             .params("{points: [[x,y],...] (3 or more) | handle (a closed 2D object), height} → {volume, area, height}")
@@ -55,6 +61,8 @@ pub fn specs() -> Vec<CommandSpec> {
 // ---------------- CAL ----------------
 
 mod calc;
+mod parallel;
+pub(super) use calc::num_text;
 
 /// What QuickCalc's "get from the drawing" picks put on the command line before the value (the
 /// palette reads it back from there).
@@ -280,7 +288,7 @@ fn run_find(s: &mut Session, p: &Value) -> Result<Value> {
     // The whole current space by default; the Find window narrows it to the objects its result
     // list already holds, so Replace All touches exactly what the user can see.
     let hs: Vec<Handle> = match p.get("handles").and_then(Value::as_array) {
-        Some(a) => a.iter().filter_map(|v| v.as_str().and_then(Handle::parse_hex)).collect(),
+        Some(a) => super::distinct(a.iter().filter_map(|v| v.as_str().and_then(Handle::parse_hex))),
         None => d.space(&space).map(|st| st.handles()).unwrap_or_default(),
     };
     let mut found: Vec<Value> = Vec::new();
@@ -320,7 +328,8 @@ fn run_find(s: &mut Session, p: &Value) -> Result<Value> {
                     apply(&mut t.contents)
                 }
             }
-            EntityKind::Table(t) => t.cells.iter_mut().flatten().for_each(|c| apply(&mut c.text)),
+            // A formula cell's text is computed, so recalculation would discard a replacement in it.
+            EntityKind::Table(t) => t.cells.iter_mut().flatten().filter(|c| rep.is_none() || c.formula.is_none()).for_each(|c| apply(&mut c.text)),
             _ => {}
         }
         if hits > 0 {
@@ -340,7 +349,9 @@ fn run_find(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let n = edits.len();
-    if rep.is_some() {
+    // With nothing to edit, `doc_mut` must not run: it would record an empty undo step.
+    if !edits.is_empty() {
+        let hs: Vec<Handle> = edits.iter().map(|(h, _)| *h).collect();
         let doc = s.doc_mut()?;
         for (h, k) in edits {
             doc.modify_entity(h, |e| {
@@ -350,7 +361,9 @@ fn run_find(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             })?;
         }
-    } else {
+        // Formula cells show a result computed from other cells, which may have just changed.
+        super::table::recalc(s, Some(hs))?;
+    } else if rep.is_none() {
         let sel: Vec<Handle> = found.iter().filter_map(|v| v["handle"].as_str().and_then(Handle::parse_hex)).collect();
         s.set_selection(sel);
     }

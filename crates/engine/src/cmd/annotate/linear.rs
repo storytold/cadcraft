@@ -1,7 +1,7 @@
 use super::common::{DimText, add_dim, assoc_enabled, circle_of, dim, linear_kind, pick_at};
 use super::{
     Accept, DimKind, Dimension, EngineError, EntityKind, Handle, Input, Interactive, Prim, Prompt, Result, Segment, Session, Step, Value, Vec2, bad,
-    json, point_req, points_param, str_param, v3,
+    home_text_inside, json, point_req, points_param, str_param, v3,
 };
 
 pub(super) fn run_linear(s: &mut Session, p: &Value) -> Result<Value> {
@@ -11,7 +11,7 @@ pub(super) fn run_linear(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let at = point_req("dimlinear", p, "at")?;
     let rot = p.get("rotation").and_then(Value::as_f64).map(f64::to_radians);
-    let k = dim(s, linear_kind(a, b, at, rot, false), at, a, b, Vec2::ZERO, str_param(p, "text").unwrap_or(""));
+    let k = dim(s, linear_kind(a, b, at, rot, false, 0.0), at, a, b, Vec2::ZERO, str_param(p, "text").unwrap_or(""));
     Ok(json!({ "handle": add_dim(s, k)?.hex() }))
 }
 
@@ -65,7 +65,7 @@ fn chained(s: &Session, prev: &Dimension, next: Vec2, baseline: bool) -> EntityK
         let side = if (defpt - prev.p13.xy()).dot(n) >= 0.0 { 1.0 } else { -1.0 };
         defpt += n * (spacing * side);
     }
-    EntityKind::Dimension(Dimension {
+    let mut d = Dimension {
         p13: v3(first),
         p14: v3(next),
         defpt: v3(defpt),
@@ -75,7 +75,11 @@ fn chained(s: &Session, prev: &Dimension, next: Vec2, baseline: bool) -> EntityK
         marks: Default::default(),
         user_text_pos: false,
         ..prev.clone()
-    })
+    };
+    // Drop any temporary DIMTIX override and restore marker from DIMTEDIT Left/Center/Right while
+    // keeping a DIMTIX override the source dimension had on its own.
+    home_text_inside(&mut d);
+    EntityKind::Dimension(d)
 }
 
 /// Most dimensions one DIMCONTINUE/DIMBASELINE call adds.
@@ -98,7 +102,7 @@ fn chain_run(s: &mut Session, p: &Value, baseline: bool) -> Result<Value> {
         if let (Some(ix), EntityKind::Dimension(dm)) = (&snaps, &mut k) {
             dm.assoc = ix.auto_assoc(&[("p13", dm.p13.xy()), ("p14", dm.p14.xy())]);
         }
-        let h = s.add_entity(k)?;
+        let h = s.add_dimension(k)?;
         s.last_dim = Some(h);
         out.push(h.hex());
     }
@@ -133,11 +137,26 @@ pub(super) struct LinearM {
     selecting: bool,
     /// Asking for the dimension line angle (Rotated).
     rotating: bool,
+    /// A selected circle (centre, radius): measured across its diameter along the dimension line.
+    circle: Option<(Vec2, f64)>,
 }
 
 impl LinearM {
     pub(super) fn new(aligned: bool) -> Self {
-        LinearM { aligned, pts: Vec::new(), rotation: None, text: DimText::default(), selecting: false, rotating: false }
+        LinearM { aligned, pts: Vec::new(), rotation: None, text: DimText::default(), selecting: false, rotating: false, circle: None }
+    }
+
+    /// The extension line origins and the kind of the dimension placed at `at`. A selected circle
+    /// is measured between the ends of its diameter along the dimension line, whichever way the
+    /// line runs (with a turned UCS, Horizontal is not world horizontal).
+    fn placed(&self, s: &Session, at: Vec2) -> Option<(Vec2, Vec2, DimKind)> {
+        let (&a, &b) = (self.pts.first()?, self.pts.get(1)?);
+        let kind = linear_kind(a, b, at, self.rotation, self.aligned, s.input_ucs().rotation());
+        if let (Some((c, r)), DimKind::Linear { rotation }) = (self.circle, kind) {
+            let d = Vec2::from_angle(rotation) * r;
+            return Some((c - d, c + d, kind));
+        }
+        Some((a, b, kind))
     }
 }
 
@@ -186,8 +205,14 @@ impl Interactive for LinearM {
                     s.echo("*Invalid selection*");
                     return Ok(Step::Continue);
                 };
-                let seg =
-                    s.doc()?.entity(h).and_then(|e| e.kind.prims().into_iter().find_map(|pr| if let Prim::Seg(sg) = pr { Some(sg) } else { None }));
+                // The segment nearest the pick, so a polyline is dimensioned along the segment clicked (#3014).
+                let seg = s.doc()?.entity(h).and_then(|e| {
+                    e.kind
+                        .prims()
+                        .into_iter()
+                        .filter_map(|pr| if let Prim::Seg(sg) = pr { Some(sg) } else { None })
+                        .min_by(|x, y| x.closest(p).dist(p).total_cmp(&y.closest(p).dist(p)))
+                });
                 match seg {
                     Some(sg @ Segment::Line(_)) | Some(sg @ Segment::Arc { .. }) => {
                         self.pts = vec![sg.start(), sg.end()];
@@ -195,7 +220,11 @@ impl Interactive for LinearM {
                     }
                     None => {
                         if let Some((c, r)) = circle_of(s, h) {
-                            self.pts = vec![c - Vec2::X * r, c + Vec2::X * r];
+                            // Across the diameter along the UCS X axis, until the dimension line
+                            // says which way to measure.
+                            let x = Vec2::from_angle(s.input_ucs().rotation());
+                            self.pts = vec![c - x * r, c + x * r];
+                            self.circle = Some((c, r));
                             self.selecting = false;
                         } else {
                             s.echo("Object cannot be dimensioned this way.");
@@ -215,8 +244,8 @@ impl Interactive for LinearM {
                 Ok(Step::Continue)
             }
             (_, Input::Point(at)) => {
-                let (Some(&a), Some(&b)) = (self.pts.first(), self.pts.get(1)) else { return Ok(Step::Continue) };
-                let k = self.text.apply(dim(s, linear_kind(a, b, at, self.rotation, self.aligned), at, a, b, Vec2::ZERO, ""));
+                let Some((a, b, kind)) = self.placed(s, at) else { return Ok(Step::Continue) };
+                let k = self.text.apply(dim(s, kind, at, a, b, Vec2::ZERO, ""));
                 add_dim(s, k)?;
                 if let Some(EntityKind::Dimension(d)) = s.last_dim.and_then(|h| s.doc().ok()?.entity(h).map(|e| e.kind.clone())) {
                     let st = s.doc()?.dim_style(&d.style).cloned().unwrap_or_default();
@@ -227,8 +256,8 @@ impl Interactive for LinearM {
             }
             (_, Input::Keyword(k)) => {
                 match k.as_str() {
-                    "Horizontal" => self.rotation = Some(0.0),
-                    "Vertical" => self.rotation = Some(std::f64::consts::FRAC_PI_2),
+                    "Horizontal" => self.rotation = Some(s.input_ucs().rotation()),
+                    "Vertical" => self.rotation = Some(s.input_ucs().rotation() + std::f64::consts::FRAC_PI_2),
                     "Rotated" => self.rotating = true,
                     other => {
                         self.text.keyword(other);
@@ -243,7 +272,7 @@ impl Interactive for LinearM {
     fn preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
         match self.pts.as_slice() {
             [a] => vec![crate::cmd::helpers::line(*a, c)],
-            [a, b] => vec![self.text.apply(dim(s, linear_kind(*a, *b, c, self.rotation, self.aligned), c, *a, *b, Vec2::ZERO, ""))],
+            [_, _] => self.placed(s, c).map(|(a, b, kind)| self.text.apply(dim(s, kind, c, a, b, Vec2::ZERO, ""))).into_iter().collect(),
             _ => Vec::new(),
         }
     }

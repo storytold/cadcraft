@@ -6,7 +6,7 @@ pub(in crate::cmd) mod purge;
 
 use std::sync::Arc;
 
-use cadcraft_doc::{Attrib, Block, Entity, EntityKind, HAlign, Handle, Insert, Text, VAlign};
+use cadcraft_doc::{Attrib, Block, Drawing, Entity, EntityKind, Handle, Insert};
 use cadcraft_geom::{Vec2, Vec3};
 use serde_json::{Value, json};
 
@@ -15,10 +15,12 @@ use super::machines::{SelOutcome, SelectPhase, number};
 use super::{CommandSpec, bad, bool_or, f64_or, find_command, ok, point_param, point_req, point_value, str_param, targets};
 
 use super::has_doc;
-use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
+use crate::{Accept, AttribAsk, AttribEntry, EngineError, Input, Interactive, Origin, Prompt, Result, Session, Step};
 
 mod attdef;
-mod attedit;
+pub(crate) use attdef::valid_tag;
+pub(crate) mod attedit;
+mod attin;
 mod burst;
 mod description;
 mod dyngrip;
@@ -43,19 +45,32 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["Insert", "Block..."])
             .alias(&["i", "-insert", "ddinsert"])
             .params("{name (\"*NAME\": exploded), file?: DXF/DWG path (defines or redefines block `name`, default the file name, from its model space; base point $INSBASE), at: [x,y], scale?: number | [x, y], rotation? (degrees), basePoint?: [x,y] (block coordinates), attribs?: {TAG: value}, explode?: bool}")
-            .interactive(|_| Ok(Box::new(InsertM::default()))),
+            .interactive(|s| Ok(Box::new(InsertM { person: s.command_origin() == Origin::Person, ..InsertM::default() }))),
+        CommandSpec::new("blockspalette", "Blocks Palette", run_blockspalette)
+            .params("{references?: bool (default true; counting reads every object)} → {blocks: [{name, description, references?}], truncated} (the app opens the Blocks palette instead)")
+            .enabled(has_doc)
+            .noundo(),
         CommandSpec::new("minsert", "Multiple Insert", run_minsert)
             .params("{name, file?: DXF/DWG path (as INSERT), at: [x,y], scale?: number | [x, y], rotation? (degrees), basePoint?: [x,y], attribs?: {TAG: value}, rows?: 1..32767 (default 1), columns?: 1..32767 (default 1), rowSpacing?, columnSpacing? (along the reference's own axes, not scaled with it)}")
-            .interactive(|_| Ok(Box::new(InsertM { minsert: true, ..InsertM::default() }))),
-        CommandSpec::new("attdef", "Define Attributes...", run_attdef)
+            .interactive(|s| Ok(Box::new(InsertM { minsert: true, person: s.command_origin() == Origin::Person, ..InsertM::default() }))),
+        CommandSpec::new("attdef", "Define Attributes...", attdef::run_attdef)
             .menu(&["Draw", "Block", "Define Attributes..."])
             .alias(&["att", "-attdef"])
-            .params("{tag, prompt?, default?, at, height?, invisible?}")
+            .params(
+                "{tag, prompt? (default: the tag), default?, at | below: true (one line under the previous definition, with its text settings), \
+                 height? (default: the style's fixed height, else TEXTSIZE), rotation? (degrees), \
+                 justify?: L|C|R|A|M|F|TL|TC|TR|ML|MC|MR|BL|BC|BR, end? (A and F: the baseline's second endpoint; \
+                 default: the tag's own width along rotation), style? (default: the current style), \
+                 invisible?, constant?, verify?, preset?, lockPosition?}",
+            )
             .interactive(|_| Ok(Box::new(attdef::AttdefM::default()))),
         attedit::attedit_spec(),
         attedit::dash_attedit_spec(),
         wblock::wblock_spec(),
         wblock::dash_wblock_spec(),
+        CommandSpec::new("wblockpick", "Write Block Pick", run_wblockpick)
+            .params("{mode: \"objects\"|\"base\"}")
+            .interactive(|_| Ok(Box::new(WblockPickM::default()))),
         CommandSpec::new("base", "Base", run_base).menu(&["Draw", "Block", "Base"]).params("{at: [x,y]}"),
         CommandSpec::new("blocks.dynamic", "Dynamic Block Data", run_dynamic)
             .params("{name (a block, or \"*Model_Space\" for a drawing that is a dynamic block's own)} → {parameters, actions, other} | null (not a dynamic block)")
@@ -66,14 +81,14 @@ pub fn specs() -> Vec<CommandSpec> {
             .enabled(has_doc)
             .noundo(),
         CommandSpec::new("blocks.reference.set", "Set Dynamic Property", run_reference_set)
-            .params("{handle (a dynamic block reference), name (a custom property as Properties names it: a visibility state, a lookup, a distance or \"Position1 X\"), value (lengths in drawing units)} → {properties}")
+            .params("{handle (a dynamic block reference), name (a custom property as Properties names it: a visibility state, a lookup, a distance, \"Position1 X\", an angle or a flip state), value (lengths in drawing units, angles in degrees; a flip state by name or 0/1)} → {properties}")
             .enabled(has_doc),
         CommandSpec::new("blocks.reference.grips", "Dynamic Block Grips", dyngrip::run_grips)
-            .params("{handle} → [{node, part: base|end|at, shape: linear|point|list, at: [x,y], dir: [x,y], property, choices?}] (empty: not a dynamic block reference)")
+            .params("{handle} → [{node, part: base|end|at|basex-endy|basey-endx, shape: linear|point|list|rotation|flip, at: [x,y], dir: [x,y], property, choices?}] (empty: not a dynamic block reference)")
             .enabled(has_doc)
             .noundo(),
         CommandSpec::new("blocks.reference.grip", "Drag Dynamic Grip", dyngrip::run_grip)
-            .params("{handle, node (the parameter's graph id), part: base|end|at, to: [x,y] (drawing coordinates)} → {properties}: a distance's arrow changes the distance (snapped to its values), a position's square moves it")
+            .params("{handle, node (the parameter's graph id), part: base|end|at|basex-endy|basey-endx, to: [x,y] (drawing coordinates)} → {properties}: a distance's arrow changes the distance (snapped to its values), a position's square moves it, a rotation's circle turns its angle, a polar or XY parameter's squares move its base, end or corners")
             .enabled(has_doc),
         CommandSpec::new("purge", "Purge", purge::run)
             .alias(&["pu", "-purge"])
@@ -87,11 +102,14 @@ pub fn specs() -> Vec<CommandSpec> {
         blockreplace::blockreplace_spec(),
         extract::dataextraction_spec(),
         extract::eattext_spec(),
+        extract::attout_spec(),
+        attin::attin_spec(),
         description::description_spec(),
     ]
     .into_iter()
     .chain(attribs::attdisp_menu_specs())
     .chain(xref::specs())
+    .chain(library::specs())
     .chain(refedit::specs())
     .chain(xclip::specs())
     .chain(bedit::specs())
@@ -104,7 +122,7 @@ pub(crate) fn valid_block_name(n: &str) -> bool {
 
 /// The block an entity draws, if any: a block reference's block, a dimension's block or a
 /// multileader's block content.
-fn referenced_block(e: &Entity) -> Option<String> {
+pub(crate) fn referenced_block(e: &Entity) -> Option<String> {
     match &e.kind {
         EntityKind::Insert(i) => Some(i.block.clone()),
         EntityKind::Dimension(dm) => dm.block.clone(),
@@ -113,18 +131,37 @@ fn referenced_block(e: &Entity) -> Option<String> {
     }
 }
 
+/// The attributes an object carries: a block reference's, or those of a multileader's block content.
+pub(crate) fn object_attribs(e: &Entity) -> &[Attrib] {
+    match &e.kind {
+        EntityKind::Insert(i) => &i.attribs,
+        EntityKind::MLeader(m) => m.block.as_ref().map_or(&[][..], |b| b.attribs.as_slice()),
+        _ => &[],
+    }
+}
+
 /// Whether any of `ents` refers to block `name`, directly or through nested block references,
 /// dimension blocks and multileader block content.
 pub(crate) fn references_block(d: &cadcraft_doc::Drawing, ents: &[Entity], name: &str) -> bool {
-    let mut todo: Vec<String> = ents.iter().filter_map(referenced_block).collect();
+    blocks_reach(d, ents.iter().filter_map(referenced_block).collect(), name)
+}
+
+/// Whether any of the blocks `todo` is block `name` or contains it, at any depth.
+pub(crate) fn blocks_reach(d: &cadcraft_doc::Drawing, mut todo: Vec<String>, name: &str) -> bool {
+    // Definitions are compared by identity: names can differ only by case.
+    let target = d.block(name).map(std::ptr::from_ref);
     let mut seen = std::collections::HashSet::new();
     while let Some(b) = todo.pop() {
-        if b.eq_ignore_ascii_case(name) {
+        let Some(blk) = d.block(&b) else {
+            if b.eq_ignore_ascii_case(name) {
+                return true;
+            }
+            continue;
+        };
+        if target == Some(std::ptr::from_ref(blk)) {
             return true;
         }
-        if seen.insert(b.to_ascii_uppercase())
-            && let Some(blk) = d.block(&b)
-        {
+        if seen.insert(std::ptr::from_ref(blk)) {
             todo.extend(blk.entities.iter().filter_map(|e| referenced_block(e)));
         }
     }
@@ -164,12 +201,22 @@ fn keep_param(cmd: &str, p: &Value, default: Keep) -> Result<Keep> {
     }
 }
 
+/// The table entry selected by the drawing's block lookup, including its write key.
+pub(crate) fn block_entry<'a>(d: &'a Drawing, name: &str) -> Option<(&'a String, &'a Arc<Block>)> {
+    d.blocks.get_key_value(name).or_else(|| {
+        let block = d.block(name)?;
+        d.blocks.iter().find(|(_, candidate)| std::ptr::eq(*candidate, block))
+    })
+}
+
 /// Create a block from entities. Returns the insert handle when converting.
 pub(crate) fn make_block(s: &mut Session, name: &str, base: Vec2, hs: &[Handle], keep: Keep, description: &str) -> Result<Option<Handle>> {
     if !valid_block_name(name) {
         return Err(bad("block", "invalid block name"));
     }
     let d = s.doc()?;
+    let name = block_entry(d, name).map_or(name, |(key, _)| key).to_owned();
+    let name = name.as_str();
     let ents: Vec<Entity> = hs.iter().filter_map(|h| d.entity(*h).map(|e| (**e).clone())).collect();
     if ents.is_empty() {
         return Err(bad("block", "no objects selected"));
@@ -177,12 +224,9 @@ pub(crate) fn make_block(s: &mut Session, name: &str, base: Vec2, hs: &[Handle],
     if references_block(d, &ents, name) {
         return Err(bad("block", format!("Block \"{name}\" references itself.")));
     }
-    if d.refedit.as_ref().is_some_and(|r| r.block.eq_ignore_ascii_case(name)) {
+    if d.refedit.as_ref().is_some_and(|r| r.block == name) {
         return Err(bad("block", format!("Block \"{name}\" is being edited in place; finish with REFCLOSE first.")));
     }
-    // Block names are case-insensitive: redefining keeps the existing definition's name.
-    let name = d.blocks.keys().find(|k| k.eq_ignore_ascii_case(name)).cloned().unwrap_or_else(|| name.to_string());
-    let name = name.as_str();
     let mut b = Block::new(name);
     b.base = v3(base);
     b.description = description.to_string();
@@ -277,11 +321,13 @@ pub(crate) fn insert_with(
     base: Option<Vec2>,
     values: &serde_json::Map<String, Value>,
 ) -> Result<Handle> {
-    insert_scaled(s, name, at, Vec3::new(scale.x, scale.y, scale.x), rotation, base, values, Grid::ONE)
+    insert_scaled(s, name, at, Vec3::new(scale.x, scale.y, scale.x), rotation, base, &|_, ad| attedit::value_for(values, &ad.tag), Grid::ONE)
 }
 
 /// [`insert_with`] with a Z scale factor of its own, and MINSERT's grid. A grid has the one set
-/// of attributes (AutoCAD 2024 asks for their values once).
+/// of attributes (AutoCAD 2024 asks for their values once). `value` gives an attribute's value
+/// from its definition and the definition's place among the block's objects (two definitions
+/// can share a tag); `None` keeps the definition's default.
 #[allow(clippy::too_many_arguments)]
 fn insert_scaled(
     s: &mut Session,
@@ -290,14 +336,27 @@ fn insert_scaled(
     scale: Vec3,
     rotation: f64,
     base: Option<Vec2>,
-    values: &serde_json::Map<String, Value>,
+    value: &dyn Fn(usize, &Attrib) -> Option<String>,
     grid: Grid,
 ) -> Result<Handle> {
     let blk = s.doc()?.block(name).cloned().ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))?;
-    let mut ins = insert_entity(&blk, at, scale, rotation, base);
+    s.add_entity(EntityKind::Insert(new_reference(&blk, at, scale, rotation, base, value, grid)))
+}
+
+/// The reference [`insert_scaled`] adds.
+fn new_reference(
+    blk: &Block,
+    at: Vec2,
+    scale: Vec3,
+    rotation: f64,
+    base: Option<Vec2>,
+    value: &dyn Fn(usize, &Attrib) -> Option<String>,
+    grid: Grid,
+) -> Insert {
+    let mut ins = insert_entity(blk, at, scale, rotation, base);
     grid.apply(&mut ins);
     let m = ins.transform(blk.base.xy());
-    for e in blk.entities.iter() {
+    for (i, e) in blk.entities.iter().enumerate() {
         if let EntityKind::AttDef(ad) = &e.kind {
             if ad.constant {
                 continue;
@@ -308,7 +367,7 @@ fn insert_scaled(
             if let EntityKind::Text(tt) = k {
                 t = tt;
             }
-            t.value = attedit::value_for(values, &ad.tag).unwrap_or_else(|| ad.text.value.clone());
+            t.value = value(i, ad).unwrap_or_else(|| ad.text.value.clone());
             ins.attribs.push(Attrib {
                 tag: ad.tag.clone(),
                 text: t,
@@ -321,7 +380,7 @@ fn insert_scaled(
             });
         }
     }
-    s.add_entity(EntityKind::Insert(ins))
+    ins
 }
 
 fn run_block(s: &mut Session, p: &Value) -> Result<Value> {
@@ -336,7 +395,8 @@ fn run_block(s: &mut Session, p: &Value) -> Result<Value> {
     if bool_or(p, "annotative", false) {
         let d = s.doc_mut()?;
         let cur = d.current_anno_scale();
-        if let Some(b) = d.blocks.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(&name)).map(|(_, b)| b) {
+        let key = block_entry(d, &name).map(|(key, _)| key.clone());
+        if let Some(b) = key.and_then(|key| d.blocks.get_mut(&key)) {
             Arc::make_mut(b).annotative = true;
         }
         if let Some(h) = r {
@@ -346,19 +406,54 @@ fn run_block(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "block": name, "insert": r.map(|h| h.hex()) }))
 }
 
+/// BLOCKSPALETTE as a JSON call: the drawing's own blocks (no anonymous, layout or xref blocks)
+/// with their descriptions and how many objects draw each (block references, dimensions and
+/// multileader block content). The app opens the palette instead.
+fn run_blockspalette(s: &mut Session, p: &Value) -> Result<Value> {
+    let d = s.doc()?;
+    let counting = bool_or(p, "references", true);
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    if counting {
+        let mut count = |store: &cadcraft_doc::EntityStore| {
+            for e in store.iter() {
+                if let Some(block) = referenced_block(e) {
+                    let n = counts.entry(block.to_ascii_lowercase()).or_insert(0);
+                    *n = n.saturating_add(1);
+                }
+            }
+        };
+        count(&d.model);
+        d.layouts.iter().for_each(|l| count(&l.entities));
+        d.blocks.values().for_each(|b| count(&b.entities));
+    }
+    let (blocks, truncated) = library::library_blocks(d);
+    let list: Vec<Value> = blocks
+        .iter()
+        .map(|b| {
+            let mut block = json!({ "name": b.name, "description": b.description });
+            if counting {
+                block["references"] = json!(counts.get(&b.name.to_ascii_lowercase()).copied().unwrap_or(0));
+            }
+            block
+        })
+        .collect();
+    Ok(json!({ "blocks": list, "truncated": truncated }))
+}
+
 fn run_insert(s: &mut Session, p: &Value) -> Result<Value> {
     insert_json(s, p, "insert", Grid::ONE)
 }
 
 /// MINSERT's JSON form: INSERT's parameters and the grid.
 fn run_minsert(s: &mut Session, p: &Value) -> Result<Value> {
+    // A whole number, as the array commands' JSON counts are: 2.0 and 1e2 are refused too.
     let count = |key: &str| -> Result<u32> {
         match p.get(key) {
             None | Some(Value::Null) => Ok(1),
             Some(v) => v
-                .as_f64()
-                .filter(|n| n.fract() == 0.0 && *n >= 1.0 && *n <= f64::from(Grid::MAX))
-                .map(|n| n as u32)
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| (1..=Grid::MAX).contains(n))
                 .ok_or_else(|| bad("minsert", format!("`{key}` must be an integer between 1 and {}", Grid::MAX))),
         }
     };
@@ -375,10 +470,24 @@ fn run_minsert(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// INSERT's and MINSERT's JSON form.
 fn insert_json(s: &mut Session, p: &Value, cmd: &str, grid: Grid) -> Result<Value> {
-    let p = &insert_file::json_params(s, p)?;
+    let (p, cleared) = insert_file::json_params(s, p)?;
+    let p = &p;
     let name = str_param(p, "name").ok_or_else(|| bad(cmd, "`name` is required"))?.to_string();
     let at = point_req(cmd, p, "at")?;
-    // `scale`: one factor, or [x, y] for different X and Y scale factors.
+    let scale = scale_param(cmd, p)?;
+    let rot = f64_or(p, "rotation", 0.0).to_radians();
+    let vals = p.get("attribs").and_then(Value::as_object).cloned().unwrap_or_default();
+    let h = insert_scaled(s, &name, at, scale, rot, point_param(p, "basePoint"), &|_, ad| attedit::value_for(&vals, &ad.tag), grid)?;
+    if cmd == "insert" && bool_or(p, "explode", false) {
+        // The EXPLODE command body, not `execute`: INSERT records the one undo step.
+        let explode = find_command("explode").ok_or_else(|| EngineError::UnknownCommand("explode".into()))?;
+        return (explode.run)(s, &json!({ "handles": [h.hex()] })).map(|r| with_cleared(r, cleared));
+    }
+    Ok(with_cleared(attedit::with_unknown_tags(s, h, &vals, json!({ "handle": h.hex() })), cleared))
+}
+
+/// `scale`: one factor, or [x, y] for different X and Y scale factors.
+fn scale_param(cmd: &str, p: &Value) -> Result<Vec3> {
     let scale = match p.get("scale") {
         Some(v) if v.is_array() => point_value(v).ok_or_else(|| bad(cmd, "`scale` must be a number or [x, y]"))?,
         _ => {
@@ -389,51 +498,53 @@ fn insert_json(s: &mut Session, p: &Value, cmd: &str, grid: Grid) -> Result<Valu
     if scale.x == 0.0 || scale.y == 0.0 {
         return Err(bad(cmd, "scale cannot be 0"));
     }
-    let rot = f64_or(p, "rotation", 0.0).to_radians();
-    let vals = p.get("attribs").and_then(Value::as_object).cloned().unwrap_or_default();
-    let h = insert_scaled(s, &name, at, Vec3::new(scale.x, scale.y, scale.x), rot, point_param(p, "basePoint"), &vals, grid)?;
-    if cmd == "insert" && bool_or(p, "explode", false) {
-        // The EXPLODE command body, not `execute`: INSERT records the one undo step.
-        let explode = find_command("explode").ok_or_else(|| EngineError::UnknownCommand("explode".into()))?;
-        return (explode.run)(s, &json!({ "handles": [h.hex()] }));
-    }
-    Ok(attedit::with_unknown_tags(s, h, &vals, json!({ "handle": h.hex() })))
+    Ok(Vec3::new(scale.x, scale.y, scale.x))
 }
 
-fn attdef_kind(s: &Session, tag: &str, prompt: &str, default: &str, at: Vec2, height: f64, invisible: bool) -> EntityKind {
-    let style = s.doc().map(|d| d.header.str("TEXTSTYLE", "Standard")).unwrap_or_else(|_| "Standard".into());
-    EntityKind::AttDef(Attrib {
-        tag: tag.to_ascii_uppercase(),
-        text: Text {
-            insert: v3(at),
-            align_pt: None,
-            height,
-            value: default.into(),
-            rotation: 0.0,
-            width_factor: 1.0,
-            oblique: 0.0,
-            style,
-            halign: HAlign::Left,
-            valign: VAlign::Baseline,
-        },
-        invisible,
-        constant: false,
-        prompt: prompt.into(),
-        props: Default::default(),
-        multiline: None,
-        modes: Default::default(),
-    })
+/// A result of INSERT of a file with `clearedReferences`, as IMPORT reports it: how many links in
+/// the file's blocks' extension dictionaries pointed at objects that were not copied.
+fn with_cleared(mut r: Value, cleared: Option<usize>) -> Value {
+    if let (Some(n), Some(o)) = (cleared, r.as_object_mut()) {
+        o.insert("clearedReferences".into(), json!(n));
+    }
+    r
 }
 
-fn run_attdef(s: &mut Session, p: &Value) -> Result<Value> {
-    let tag = str_param(p, "tag").ok_or_else(|| bad("attdef", "`tag` is required"))?;
-    if tag.contains(' ') || tag.is_empty() {
-        return Err(bad("attdef", "tag must be non-empty without spaces"));
+/// The current text style (TEXTSTYLE).
+fn current_text_style(s: &Session) -> String {
+    s.doc().map(|d| d.header.str("TEXTSTYLE", "Standard")).unwrap_or_else(|_| "Standard".into())
+}
+
+/// A text style's name as the table spells it, with the width factor, the oblique angle and the
+/// Backwards and Upside down effects an attribute definition takes from it (the renderer uses the
+/// entity's own values).
+type StyleValues = (String, f64, f64, (bool, bool));
+
+/// The [`StyleValues`] of the style named `name`. `None` when the drawing has no such style.
+fn style_values(s: &Session, name: &str) -> Result<Option<StyleValues>> {
+    Ok(s.doc()?.text_style(name).map(|t| (t.name.clone(), t.width_factor, t.oblique, (t.backwards, t.upside_down))))
+}
+
+/// The current text style (TEXTSTYLE) with its width factor and oblique angle.
+fn current_style_values(s: &Session) -> StyleValues {
+    let name = current_text_style(s);
+    style_values(s, &name).ok().flatten().unwrap_or((name, 1.0, 0.0, (false, false)))
+}
+
+/// The named text style with its width factor and oblique angle, or the error both the JSON form
+/// and the typed `Style` option give for a style the drawing doesn't have.
+fn resolve_style(s: &Session, name: &str) -> Result<StyleValues> {
+    style_values(s, name)?.ok_or_else(|| bad("attdef", format!("no text style \"{name}\"")))
+}
+
+/// An optional string parameter: absent or null is `None`, a string is `Some`, anything else is
+/// an error rather than being ignored.
+fn opt_str_param<'a>(cmd: &str, p: &'a Value, key: &str) -> Result<Option<&'a str>> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(v)) => Ok(Some(v)),
+        Some(v) => Err(bad(cmd, format!("`{key}` must be a string, got {v}"))),
     }
-    let at = point_req("attdef", p, "at")?;
-    let h = f64_or(p, "height", s.doc()?.header.f64("TEXTSIZE", 0.2));
-    let k = attdef_kind(s, tag, str_param(p, "prompt").unwrap_or(tag), str_param(p, "default").unwrap_or(""), at, h, bool_or(p, "invisible", false));
-    Ok(json!({ "handle": s.add_entity(k)?.hex() }))
 }
 
 fn run_base(s: &mut Session, p: &Value) -> Result<Value> {
@@ -600,7 +711,90 @@ impl BlockM {
     }
 }
 
+// ── WBLOCKPICK ────────────────────────────────────────────────────────────────
+
+/// The result kept for the Write Block dialog after a WBLOCKPICK session ends.
+pub struct WblockPicks {
+    /// Selected handles (mode "objects") — empty for a "base" pick.
+    pub handles: Vec<Handle>,
+    /// Base point picked (mode "base") — `None` for an "objects" pick.
+    pub base: Option<Vec2>,
+}
+
+fn run_wblockpick(_s: &mut Session, _p: &Value) -> Result<Value> {
+    ok()
+}
+
+/// Which pick session WBLOCKPICK is running.
+#[derive(Default)]
+enum WblockPickMode {
+    /// Waiting for the mode keyword ("objects" or "base").
+    #[default]
+    Waiting,
+    Objects(SelectPhase),
+    Base,
+}
+
+#[derive(Default)]
+struct WblockPickM {
+    mode: WblockPickMode,
+}
+
+impl Interactive for WblockPickM {
+    fn name(&self) -> &'static str {
+        "WBLOCKPICK"
+    }
+    fn prompt(&self, _s: &Session) -> Prompt {
+        match &self.mode {
+            WblockPickMode::Waiting => Prompt::new("Enter pick mode", Accept::TEXT).kw(&["Objects", "Base"]),
+            WblockPickMode::Objects(sel) => sel.prompt(),
+            WblockPickMode::Base => Prompt::new("Specify insertion base point", Accept::POINT),
+        }
+    }
+    fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        match &mut self.mode {
+            WblockPickMode::Waiting => {
+                match &i {
+                    Input::Keyword(k) | Input::Text(k) => {
+                        let k = k.to_ascii_lowercase();
+                        if k.starts_with('o') {
+                            self.mode = WblockPickMode::Objects(SelectPhase::default());
+                        } else {
+                            self.mode = WblockPickMode::Base;
+                        }
+                    }
+                    Input::Cancel | Input::Enter => return Ok(Step::Cancel),
+                    _ => {}
+                }
+                Ok(Step::Continue)
+            }
+            WblockPickMode::Objects(sel) => {
+                if matches!(i, Input::Cancel) {
+                    return Ok(Step::Cancel);
+                }
+                match sel.feed(s, &i)? {
+                    SelOutcome::More => Ok(Step::Continue),
+                    SelOutcome::Empty => Ok(Step::Cancel),
+                    SelOutcome::Done(hs) => {
+                        s.wblock_picks = Some(WblockPicks { handles: hs, base: None });
+                        Ok(Step::Done)
+                    }
+                }
+            }
+            WblockPickMode::Base => match i {
+                Input::Cancel => Ok(Step::Cancel),
+                Input::Point(p) => {
+                    s.wblock_picks = Some(WblockPicks { handles: Vec::new(), base: Some(p) });
+                    Ok(Step::Done)
+                }
+                _ => Ok(Step::Continue),
+            },
+        }
+    }
+}
+
 mod insert_file;
+pub(crate) mod library;
 pub(crate) mod xref;
 
 /// Where the command-line INSERT is in its prompt sequence.
@@ -634,9 +828,77 @@ enum InsStage {
     /// rows).
     Cell(Vec2),
     ColSpacing,
+    /// The second of two points a preset or the column spacing takes after a point (AutoCAD 2024
+    /// asks "Specify second point:"), from the first.
+    Second(TwoPoints, Vec2),
     Attribs,
     /// A Verify attribute asked again.
     Verify,
+}
+
+/// What two points give: a preset scale factor (all axes, or one) or the column spacing by their
+/// distance, the preset rotation by their direction.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TwoPoints {
+    Scale,
+    Axis(usize),
+    Rotation,
+    ColSpacing,
+}
+
+// AutoCAD 2024's messages at INSERT's and MINSERT's scale, rotation and spacing prompts (measured):
+// a scale factor of 0; anything else that isn't a number where two points give a distance or an
+// angle, where a point gives the distance from the insertion point, and where only a number does.
+const NONZERO: &str = "Value must be nonzero.";
+/// Exploded INSERT's scale factor, which must be positive.
+const POSITIVE: &str = "Value must be positive and nonzero.";
+const TWO_POINTS: &str = "Requires numeric distance or two points.";
+const ANGLE_TWO_POINTS: &str = "Requires valid numeric angle or two points.";
+const SECOND_POINT: &str = "Requires numeric distance or second point.";
+const NUMERIC: &str = "Requires numeric value.";
+
+/// An attribute INSERT asks for. The answer stays with its definition, not its tag: two
+/// definitions can share a tag, and each keeps the answer given at its own prompt.
+#[derive(Clone, Default)]
+struct AttAsk {
+    /// The definition's place among the block's objects.
+    def: usize,
+    tag: String,
+    prompt: String,
+    default: String,
+    /// Verify: asked again once every value is in.
+    verify: bool,
+    /// The value given, once asked.
+    value: Option<String>,
+}
+
+impl AttAsk {
+    /// The attributes INSERT asks for in block `b`, in its order: not constant, not Preset.
+    fn of(b: &Block) -> Vec<AttAsk> {
+        b.entities
+            .iter()
+            .enumerate()
+            .filter_map(|(def, e)| {
+                if let EntityKind::AttDef(a) = &e.kind {
+                    (!a.constant && !a.modes.preset).then(|| AttAsk {
+                        def,
+                        tag: a.tag.clone(),
+                        prompt: a.prompt.clone(),
+                        default: a.text.value.clone(),
+                        verify: a.modes.verify,
+                        value: None,
+                    })
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// The same definition, asked for at the same place in the block.
+    fn same_as(&self, other: &AttAsk) -> bool {
+        (self.def, &self.tag, &self.prompt, self.verify) == (other.def, &other.tag, &other.prompt, other.verify)
+    }
 }
 
 #[derive(Default)]
@@ -657,9 +919,17 @@ struct InsertM {
     /// Where the block was dropped to pick a Basepoint on it.
     dropped: Option<Vec2>,
     rotation: Option<f64>,
-    /// The attributes asked for: tag, prompt, default value, and Verify (asked again).
-    attdefs: Vec<(String, String, String, bool)>,
-    values: serde_json::Map<String, Value>,
+    /// The attributes asked for, in the block's order, each with its answer.
+    attdefs: Vec<AttAsk>,
+    /// How many of `attdefs` have their value.
+    asked: usize,
+    /// ATTDIA 1 and a person started the command: the values are asked for in the Edit
+    /// Attributes dialog. A script, LISP routine or JSON call that opened INSERT has nobody to
+    /// answer a dialog, so it asks at the command line, even after the program is done.
+    dialog: bool,
+    /// A person started this command ([`Session::command_origin`]), fixed for its whole life:
+    /// only then may ATTDIA 1 open the dialog.
+    person: bool,
     /// Verify attributes asked again so far.
     verified: usize,
     /// `*name`: insert the block's objects (one uniform scale factor, no attribute values).
@@ -686,11 +956,11 @@ impl InsertM {
         } else {
             InsStage::Attribs
         };
-        if self.stage == InsStage::Attribs && self.values.is_empty() && !self.attdefs.is_empty() {
+        if self.stage == InsStage::Attribs && self.asked == 0 && !self.attdefs.is_empty() {
             s.echo("Enter attribute values");
         }
         // Then the Verify attributes are asked again, with the values typed.
-        if self.stage == InsStage::Attribs && self.values.len() >= self.attdefs.len() && self.verified < self.verifying().len() {
+        if self.stage == InsStage::Attribs && self.asked >= self.attdefs.len() && self.verified < self.verifying().len() {
             if self.verified == 0 {
                 s.echo("Verify attribute values");
             }
@@ -698,13 +968,26 @@ impl InsertM {
             return Ok(Step::Continue);
         }
         if self.stage == InsStage::Attribs
-            && self.values.len() >= self.attdefs.len()
+            && self.asked >= self.attdefs.len()
             && let (Some(n), Some(a), Some(sc), Some(r)) = (self.name.clone(), self.at, self.scale, self.rotation)
         {
-            let h = insert_scaled(s, &n, a, self.scale3(sc), r, self.base, &self.values, self.grid())?;
+            // The answers belong to the definitions they were asked for. A block redefined since
+            // (a JSON `block` call while INSERT asks) may hold others at those places: insert
+            // nothing rather than give its attributes answers meant for other definitions.
+            let now = s.doc()?.block(&n).map(|b| AttAsk::of(b)).unwrap_or_default();
+            if !self.attdefs.is_empty() && !(now.len() == self.attdefs.len() && now.iter().zip(&self.attdefs).all(|(a, b)| a.same_as(b))) {
+                s.echo(format!("Block \"{n}\" was redefined while its attribute values were asked for; nothing was inserted."));
+                return Ok(Step::Cancel);
+            }
+            let asked = &self.attdefs;
+            let by_def = |i: usize, _: &Attrib| asked.iter().find(|a| a.def == i).and_then(|a| a.value.clone());
+            let h = insert_scaled(s, &n, a, self.scale3(sc), r, self.base, &by_def, self.grid())?;
             if self.explode {
                 insert_file::explode_insert(s, h)?;
             }
+            // Written here, not when the name is given: a cancelled INSERT leaves the drawing as
+            // it was, so it takes no undo step that would undo nothing visible.
+            s.doc_mut()?.header.set_str("INSNAME", &n);
             return Ok(Step::Done);
         }
         Ok(Step::Continue)
@@ -729,14 +1012,37 @@ impl InsertM {
         }
     }
 
+    /// The reference of `b` the preview draws with the cursor at `c`.
+    fn reference_at(&self, b: &Block, c: Vec2) -> Insert {
+        // Picking a new base point: the block sits at its definition position.
+        if self.stage == InsStage::BasePoint {
+            return insert_entity(b, self.dropped.unwrap_or(b.base.xy()), Vec3::new(1.0, 1.0, 1.0), 0.0, None);
+        }
+        let at = self.at.unwrap_or(c);
+        let scale = self.scale.unwrap_or_else(|| match (self.stage, self.x_scale) {
+            (InsStage::XScale | InsStage::Corner, _) => Self::corner(at, c).unwrap_or(Vec2::new(1.0, 1.0)),
+            (_, Some(x)) => Vec2::new(x, x),
+            _ => Vec2::new(1.0, 1.0),
+        });
+        let rot = self.rotation.unwrap_or(if self.stage == InsStage::Rotation { at.angle_to(c) } else { 0.0 });
+        let mut ins = insert_entity(b, at, self.scale3(scale), rot, self.base);
+        self.grid().apply(&mut ins);
+        ins
+    }
+
     /// The grid answered so far (one copy for INSERT).
     fn grid(&self) -> Grid {
         Grid::new(self.rows.unwrap_or(1), self.cols.unwrap_or(1), self.row_spacing.unwrap_or(0.0), self.col_spacing.unwrap_or(0.0))
     }
 
     /// The Verify attributes asked for.
-    fn verifying(&self) -> Vec<&(String, String, String, bool)> {
-        self.attdefs.iter().filter(|a| a.3).collect()
+    fn verifying(&self) -> Vec<&AttAsk> {
+        self.attdefs.iter().filter(|a| a.verify).collect()
+    }
+
+    /// The Verify attribute asked again now.
+    fn verifying_now(&mut self) -> Option<&mut AttAsk> {
+        self.attdefs.iter_mut().filter(|a| a.verify).nth(self.verified)
     }
 
     /// Block `name` chosen: collect its attribute prompts and ask for the insertion point. Constant
@@ -746,30 +1052,22 @@ impl InsertM {
             s.echo(format!("Block \"{name}\" not found."));
             return Ok(());
         };
-        self.attdefs = if self.explode || !s.settings.attreq {
-            Vec::new()
-        } else {
-            b.entities
-                .iter()
-                .filter_map(|e| {
-                    if let EntityKind::AttDef(a) = &e.kind {
-                        (!a.constant && !a.modes.preset).then(|| (a.tag.clone(), a.prompt.clone(), a.text.value.clone(), a.modes.verify))
-                    } else {
-                        None
-                    }
-                })
-                .collect()
-        };
-        s.doc_mut()?.header.set_str("INSNAME", &b.name);
+        // A program cannot click the dialog: it asks at the command line, as ATTDIA 0 does.
+        self.dialog = s.settings.attdia && self.person;
+        self.attdefs = if self.explode || !s.settings.attreq { Vec::new() } else { AttAsk::of(&b) };
+        self.asked = 0;
         self.name = Some(b.name.clone());
         self.stage = InsStage::Point;
         Ok(())
     }
 
-    /// Define the block from a file, then choose it; a file that can't be read is reported.
+    /// Define the block from a file, then choose it; a file that can't be read is reported. The
+    /// definition comes before the insertion point and stays when INSERT is then cancelled, as in
+    /// AutoCAD 2027.
     fn choose_file(&mut self, s: &mut Session, f: &insert_file::FileRef) -> Result<()> {
         match f.define(s) {
-            Ok(name) => self.choose(s, &name),
+            // The removed links, if any, are told on the command line.
+            Ok((name, _)) => self.choose(s, &name),
             Err(e) => {
                 s.echo(e.to_string());
                 Ok(())
@@ -802,6 +1100,66 @@ impl InsertM {
         }
         Ok(d)
     }
+
+    /// The Scale preset `f` for every axis.
+    fn preset_scale(&mut self, s: &mut Session, f: f64) -> Result<Step> {
+        self.scale = Some(Vec2::new(f, f));
+        self.z_scale = Some(f.abs());
+        // An axis preset after it changes that axis alone (Scale -3 then X 2: 2/-3/3).
+        self.axes = [Some(f), Some(f), Some(f.abs())];
+        // Exploded insertion asks its one scale factor after the insertion point.
+        if self.at.is_some() {
+            return self.advance(s);
+        }
+        self.stage = InsStage::Point;
+        Ok(Step::Continue)
+    }
+
+    /// One axis preset: the others are 1, and no scale factors are asked after the point.
+    fn preset_axis(&mut self, ax: usize, f: f64) -> Result<Step> {
+        if let Some(a) = self.axes.get_mut(ax) {
+            *a = Some(f);
+        }
+        let [x, y, z] = self.axes.map(|a| a.unwrap_or(1.0));
+        self.scale = Some(Vec2::new(x, y));
+        self.z_scale = Some(z.abs());
+        self.stage = InsStage::Point;
+        Ok(Step::Continue)
+    }
+
+    fn preset_rotation(&mut self, r: f64) -> Result<Step> {
+        self.rotation = Some(r);
+        self.stage = InsStage::Point;
+        Ok(Step::Continue)
+    }
+
+    /// The second of two points (AutoCAD 2024, measured): their distance is a preset scale factor
+    /// (0 refused) or the column spacing (0 taken), their direction the preset rotation. Enter
+    /// keeps a preset's default and is refused for the spacing, as anything else is; a refusal asks
+    /// the first prompt again.
+    fn second_point(&mut self, s: &mut Session, what: TwoPoints, a: Vec2, i: Input) -> Result<Step> {
+        let (first, refused) = match what {
+            TwoPoints::Scale => (InsStage::PresetScale, TWO_POINTS),
+            TwoPoints::Axis(ax) => (InsStage::PresetAxis(ax), TWO_POINTS),
+            TwoPoints::Rotation => (InsStage::PresetRotation, ANGLE_TWO_POINTS),
+            TwoPoints::ColSpacing => (InsStage::ColSpacing, TWO_POINTS),
+        };
+        self.stage = first;
+        match (what, i) {
+            (TwoPoints::ColSpacing, Input::Point(b)) => {
+                self.col_spacing = Some(a.dist(b));
+                self.advance(s)
+            }
+            (TwoPoints::Rotation, Input::Point(b)) => self.preset_rotation(a.angle_to(b)),
+            (TwoPoints::Rotation, Input::Enter) => self.preset_rotation(0.0),
+            (TwoPoints::Scale | TwoPoints::Axis(_), Input::Point(b)) if a.dist(b) == 0.0 => Err(EngineError::Other(NONZERO.into())),
+            (TwoPoints::Scale, Input::Point(b)) => self.preset_scale(s, a.dist(b)),
+            (TwoPoints::Scale, Input::Enter) => self.preset_scale(s, 1.0),
+            (TwoPoints::Axis(ax), Input::Point(b)) => self.preset_axis(ax, a.dist(b)),
+            (TwoPoints::Axis(ax), Input::Enter) => self.preset_axis(ax, 1.0),
+            _ => Err(EngineError::Other(refused.into())),
+        }
+    }
 }
 
 /// A distance typed at MINSERT's grid prompts: any finite number, negative or 0 too.
@@ -809,8 +1167,14 @@ fn distance(t: &str) -> Result<f64> {
     number(t).filter(|v| v.is_finite()).ok_or_else(|| EngineError::Other("Requires a distance.".into()))
 }
 
-fn nonzero(t: &str) -> Result<f64> {
-    number(t).filter(|v| *v != 0.0).ok_or_else(|| EngineError::Other("Requires a non-zero number.".into()))
+/// A scale factor typed at `t`: 0 gets AutoCAD 2024's "Value must be nonzero.", anything that
+/// isn't a number the prompt's own message.
+fn nonzero(t: &str, not_a_number: &str) -> Result<f64> {
+    let v = number(t).ok_or_else(|| EngineError::Other(not_a_number.into()))?;
+    if v == 0.0 {
+        return Err(EngineError::Other(NONZERO.into()));
+    }
+    Ok(v)
 }
 
 impl Interactive for InsertM {
@@ -831,31 +1195,40 @@ impl Interactive for InsertM {
             }
             InsStage::Point => Prompt::new("Specify insertion point", Accept::POINT).kw(&["Basepoint", "Scale", "X", "Y", "Z", "Rotate"]),
             InsStage::BasePoint => Prompt::new("Specify base point", Accept::POINT),
-            InsStage::PresetScale => Prompt::new("Specify scale factor for XYZ axes", Accept::NUMBER).default("1"),
-            InsStage::PresetAxis(i) => Prompt::new(format!("Specify {} scale factor", ["X", "Y", "Z"][i.min(2)]), Accept::NUMBER).default("1"),
+            // Exploded, after the insertion point, it takes a number only.
+            InsStage::PresetScale if self.at.is_some() => Prompt::new("Specify scale factor for XYZ axes", Accept::NUMBER).default("1"),
+            InsStage::PresetScale => Prompt::new("Specify scale factor for XYZ axes", Accept::POINT_OR_NUMBER).default("1"),
+            InsStage::PresetAxis(i) => {
+                Prompt::new(format!("Specify {} scale factor", ["X", "Y", "Z"][i.min(2)]), Accept::POINT_OR_NUMBER).default("1")
+            }
+            // Typed text is read as before (`<<45` the angle, not an override for a point); a point
+            // still comes from a click or LISP.
             InsStage::PresetRotation => Prompt::new("Specify rotation angle", Accept::NUMBER).default("0"),
+            // Text is read here, not taken as a distance along the rubber band: the core console
+            // refuses 5 at this prompt (measured).
+            InsStage::Second(_, a) => Prompt::new("Specify second point", Accept::POINT_OR_NUMBER).base(a),
             InsStage::XScale if self.xyz => Prompt::new("Specify X scale factor", Accept::POINT_OR_NUMBER).kw(&["Corner"]).default("1").base(at),
             InsStage::XScale => {
                 Prompt::new("Enter X scale factor, specify opposite corner", Accept::POINT_OR_NUMBER).kw(&["Corner", "XYZ"]).default("1").base(at)
             }
             InsStage::Corner => Prompt::new("Specify opposite corner", Accept::POINT).base(at),
             InsStage::YScale => Prompt::new("Enter Y scale factor", Accept::NUMBER).default("use X scale factor"),
-            InsStage::ZScale => Prompt::new("Specify Z scale factor or", Accept::NUMBER).default("use X scale factor"),
+            InsStage::ZScale => Prompt::new("Specify Z scale factor or", Accept::POINT_OR_NUMBER).default("use X scale factor").base(at),
             InsStage::Rotation => Prompt::new("Specify rotation angle", Accept::POINT_OR_NUMBER).default("0").base(at),
             InsStage::Rows => Prompt::new("Enter number of rows (---)", Accept::NUMBER).default("1"),
             InsStage::Cols => Prompt::new("Enter number of columns (|||)", Accept::NUMBER).default("1"),
             InsStage::RowSpacing => Prompt::new("Enter distance between rows or specify unit cell (---)", Accept::POINT_OR_NUMBER),
             InsStage::Cell(a) => Prompt::new("Specify opposite corner", Accept::POINT).corner(a),
-            InsStage::ColSpacing => Prompt::new("Specify distance between columns (|||)", Accept::NUMBER),
+            InsStage::ColSpacing => Prompt::new("Specify distance between columns (|||)", Accept::POINT_OR_NUMBER),
             InsStage::Attribs => {
-                let (_, prompt, default, _) = self.attdefs.get(self.values.len()).cloned().unwrap_or_default();
+                let AttAsk { prompt, default, .. } = self.attdefs.get(self.asked).cloned().unwrap_or_default();
                 let p = Prompt::new(if prompt.is_empty() { "Enter attribute value".into() } else { prompt }, Accept::TEXT);
                 // No default shown when there is none ("Value:", AutoCAD 2024), not "<>".
                 if default.is_empty() { p } else { p.default(default) }
             }
             InsStage::Verify => {
-                let (tag, prompt) = self.verifying().get(self.verified).map(|a| (a.0.clone(), a.1.clone())).unwrap_or_default();
-                let typed = self.values.get(&tag).and_then(Value::as_str).unwrap_or_default().to_string();
+                let (prompt, typed) =
+                    self.verifying().get(self.verified).map(|a| (a.prompt.clone(), a.value.clone().unwrap_or_default())).unwrap_or_default();
                 Prompt::new(if prompt.is_empty() { "Enter attribute value".into() } else { prompt }, Accept::TEXT).default(typed)
             }
         }
@@ -922,45 +1295,58 @@ impl Interactive for InsertM {
                     self.stage = InsStage::Point;
                 }
             }
-            InsStage::PresetScale => {
-                let f = match i {
-                    Input::Text(t) => nonzero(&t)?,
-                    Input::Enter => 1.0,
-                    _ => return Ok(Step::Continue),
+            // Exploded, after the insertion point: a positive number only (AutoCAD 2024 refuses a
+            // point and x with "Requires numeric value.", 0 and -2 with "Value must be positive and
+            // nonzero.", measured).
+            InsStage::PresetScale if self.at.is_some() => {
+                return match i {
+                    Input::Text(t) => {
+                        let f = number(&t).ok_or_else(|| EngineError::Other(NUMERIC.into()))?;
+                        let f = Some(f).filter(|f| *f > 0.0).ok_or_else(|| EngineError::Other(POSITIVE.into()))?;
+                        self.preset_scale(s, f)
+                    }
+                    Input::Enter => self.preset_scale(s, 1.0),
+                    _ => Err(EngineError::Other(NUMERIC.into())),
                 };
-                self.scale = Some(Vec2::new(f, f));
-                self.z_scale = Some(f.abs());
-                // An axis preset after it changes that axis alone (Scale -3 then X 2: 2/-3/3).
-                self.axes = [Some(f), Some(f), Some(f.abs())];
-                // Exploded insertion asks its one scale factor after the insertion point.
-                if self.at.is_some() {
-                    return self.advance(s);
-                }
-                self.stage = InsStage::Point;
             }
-            // One axis preset: the others are 1, and no scale factors are asked after the point.
-            InsStage::PresetAxis(ax) => {
-                let f = match i {
-                    Input::Text(t) => nonzero(&t)?,
-                    Input::Enter => 1.0,
-                    _ => return Ok(Step::Continue),
+            // A point at a preset is the first of two (AutoCAD 2024, measured).
+            InsStage::PresetScale => {
+                return match i {
+                    Input::Point(p) => {
+                        self.stage = InsStage::Second(TwoPoints::Scale, p);
+                        Ok(Step::Continue)
+                    }
+                    Input::Text(t) => self.preset_scale(s, nonzero(&t, TWO_POINTS)?),
+                    Input::Enter => self.preset_scale(s, 1.0),
+                    _ => Err(EngineError::Other(TWO_POINTS.into())),
                 };
-                if let Some(a) = self.axes.get_mut(ax) {
-                    *a = Some(f);
-                }
-                let [x, y, z] = self.axes.map(|a| a.unwrap_or(1.0));
-                self.scale = Some(Vec2::new(x, y));
-                self.z_scale = Some(z.abs());
-                self.stage = InsStage::Point;
+            }
+            InsStage::PresetAxis(ax) => {
+                return match i {
+                    Input::Point(p) => {
+                        self.stage = InsStage::Second(TwoPoints::Axis(ax), p);
+                        Ok(Step::Continue)
+                    }
+                    Input::Text(t) => self.preset_axis(ax, nonzero(&t, TWO_POINTS)?),
+                    Input::Enter => self.preset_axis(ax, 1.0),
+                    _ => Err(EngineError::Other(TWO_POINTS.into())),
+                };
             }
             InsStage::PresetRotation => {
-                self.rotation = Some(match i {
-                    Input::Text(t) => s.angle_settings().direction(&t).ok_or_else(|| EngineError::Other("Requires an angle.".into()))?,
-                    Input::Enter => 0.0,
-                    _ => return Ok(Step::Continue),
-                });
-                self.stage = InsStage::Point;
+                return match i {
+                    Input::Point(p) => {
+                        self.stage = InsStage::Second(TwoPoints::Rotation, p);
+                        Ok(Step::Continue)
+                    }
+                    Input::Text(t) => {
+                        let r = s.angle_settings().direction(&t).ok_or_else(|| EngineError::Other(ANGLE_TWO_POINTS.into()))?;
+                        self.preset_rotation(r)
+                    }
+                    Input::Enter => self.preset_rotation(0.0),
+                    _ => Err(EngineError::Other(ANGLE_TWO_POINTS.into())),
+                };
             }
+            InsStage::Second(what, a) => return self.second_point(s, what, a, i),
             InsStage::XScale => match i {
                 Input::Keyword(k) if k == "Corner" => self.stage = InsStage::Corner,
                 Input::Keyword(k) if k == "XYZ" => self.xyz = true,
@@ -969,7 +1355,7 @@ impl Interactive for InsertM {
                     return self.corner_scale(s, sc);
                 }
                 Input::Text(t) => {
-                    self.x_scale = Some(nonzero(&t)?);
+                    self.x_scale = Some(nonzero(&t, "Requires a non-zero number.")?);
                     self.stage = InsStage::YScale;
                 }
                 Input::Enter => {
@@ -986,10 +1372,11 @@ impl Interactive for InsertM {
             }
             InsStage::YScale => {
                 let x = self.x_scale.unwrap_or(1.0);
+                // A number only: AutoCAD 2024 refuses a point here (measured).
                 let y = match i {
-                    Input::Text(t) => nonzero(&t)?,
+                    Input::Text(t) => nonzero(&t, NUMERIC)?,
                     Input::Enter => x,
-                    _ => return Ok(Step::Continue),
+                    _ => return Err(EngineError::Other(NUMERIC.into())),
                 };
                 self.scale = Some(Vec2::new(x, y));
                 if self.xyz {
@@ -998,11 +1385,15 @@ impl Interactive for InsertM {
                 }
                 return self.advance(s);
             }
+            // A point gives its distance from the insertion point (AutoCAD 2024, measured).
             InsStage::ZScale => {
                 self.z_scale = Some(match i {
-                    Input::Text(t) => nonzero(&t)?,
+                    Input::Text(t) => nonzero(&t, SECOND_POINT)?,
                     Input::Enter => self.x_scale.unwrap_or(1.0).abs(),
-                    _ => return Ok(Step::Continue),
+                    Input::Point(p) => {
+                        Some(self.at.unwrap_or_default().dist(p)).filter(|d| *d != 0.0).ok_or_else(|| EngineError::Other(NONZERO.into()))?
+                    }
+                    _ => return Err(EngineError::Other(SECOND_POINT.into())),
                 });
                 return self.advance(s);
             }
@@ -1016,17 +1407,14 @@ impl Interactive for InsertM {
                 return self.advance(s);
             }
             InsStage::Rows | InsStage::Cols => {
+                // A whole number as typed: AutoCAD 2024 takes +3 and 03 here and refuses 5.0, 5.,
+                // 1e1, 8/2, 3', 4.5 and a point (measured at the rows, and 5.0 and +3 at the columns).
                 let n = match i {
-                    Input::Text(t) => t
-                        .trim()
-                        .parse::<f64>()
-                        .ok()
-                        .filter(|v| v.fract() == 0.0 && *v >= 1.0 && *v <= f64::from(Grid::MAX))
-                        .map(|v| v as u32)
-                        .ok_or_else(|| EngineError::Other(format!("Requires an integer between 1 and {}.", Grid::MAX)))?,
-                    Input::Enter => 1,
-                    _ => return Ok(Step::Continue),
-                };
+                    Input::Text(t) => t.trim().parse::<u32>().ok().filter(|v| (1..=Grid::MAX).contains(v)),
+                    Input::Enter => Some(1),
+                    _ => None,
+                }
+                .ok_or_else(|| EngineError::Other(format!("Requires an integer between 1 and {}.", Grid::MAX)))?;
                 if self.stage == InsStage::Rows {
                     self.rows = Some(n);
                 } else {
@@ -1048,27 +1436,42 @@ impl Interactive for InsertM {
                     return self.advance(s);
                 }
             }
+            // A distance, or two points (AutoCAD 2024, measured): Enter is refused too.
             InsStage::ColSpacing => {
-                if let Input::Text(t) = i {
-                    self.col_spacing = Some(distance(&t)?);
-                    return self.advance(s);
-                }
+                return match i {
+                    Input::Text(t) => {
+                        self.col_spacing = Some(number(&t).filter(|v| v.is_finite()).ok_or_else(|| EngineError::Other(TWO_POINTS.into()))?);
+                        self.advance(s)
+                    }
+                    Input::Point(p) => {
+                        self.stage = InsStage::Second(TwoPoints::ColSpacing, p);
+                        Ok(Step::Continue)
+                    }
+                    _ => Err(EngineError::Other(TWO_POINTS.into())),
+                };
             }
             InsStage::Attribs => {
-                let (tag, _, default, _) = self.attdefs.get(self.values.len()).cloned().unwrap_or_default();
+                let Some(ask) = self.attdefs.get_mut(self.asked) else {
+                    return self.advance(s);
+                };
                 let v = match i {
                     Input::Text(t) => t,
-                    _ => default,
+                    // A canvas click is no answer to a text prompt: the dialog stays up and the
+                    // attribute is asked for again, as Verify does. Enter keeps the default.
+                    Input::Point(_) => return Ok(Step::Continue),
+                    _ => ask.default.clone(),
                 };
-                self.values.insert(tag, Value::String(v));
+                ask.value = Some(v);
+                self.asked += 1;
                 return self.advance(s);
             }
             // Enter keeps the value typed.
             InsStage::Verify => {
-                let tag = self.verifying().get(self.verified).map(|a| a.0.clone()).unwrap_or_default();
                 match i {
                     Input::Text(t) => {
-                        self.values.insert(tag, Value::String(t));
+                        if let Some(a) = self.verifying_now() {
+                            a.value = Some(t);
+                        }
                     }
                     Input::Enter => {}
                     // A click or anything else is no answer: the value is asked for again.
@@ -1083,20 +1486,19 @@ impl Interactive for InsertM {
     fn preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
         let (Some(n), Ok(d)) = (&self.name, s.doc()) else { return Vec::new() };
         let Some(b) = d.block(n) else { return Vec::new() };
-        // Picking a new base point: the block sits at its definition position.
-        if self.stage == InsStage::BasePoint {
-            return vec![EntityKind::Insert(insert_entity(b, self.dropped.unwrap_or(b.base.xy()), Vec3::new(1.0, 1.0, 1.0), 0.0, None))];
+        vec![EntityKind::Insert(self.reference_at(b, c))]
+    }
+    fn attribute_entry(&self) -> Option<AttribEntry> {
+        // Only before the first answer: values typed at the command line go on there.
+        if !self.dialog || self.stage != InsStage::Attribs || self.asked > 0 || self.attdefs.is_empty() {
+            return None;
         }
-        let at = self.at.unwrap_or(c);
-        let scale = self.scale.unwrap_or_else(|| match (self.stage, self.x_scale) {
-            (InsStage::XScale | InsStage::Corner, _) => Self::corner(at, c).unwrap_or(Vec2::new(1.0, 1.0)),
-            (_, Some(x)) => Vec2::new(x, x),
-            _ => Vec2::new(1.0, 1.0),
-        });
-        let rot = self.rotation.unwrap_or(if self.stage == InsStage::Rotation { at.angle_to(c) } else { 0.0 });
-        let mut ins = insert_entity(b, at, self.scale3(scale), rot, self.base);
-        self.grid().apply(&mut ins);
-        vec![EntityKind::Insert(ins)]
+        let rows = self
+            .attdefs
+            .iter()
+            .map(|a| AttribAsk { tag: a.tag.clone(), prompt: a.prompt.clone(), default: a.default.clone(), verify: a.verify })
+            .collect();
+        Some(AttribEntry::idle(self.name.clone().unwrap_or_default(), rows))
     }
 }
 

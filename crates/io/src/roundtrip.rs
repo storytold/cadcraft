@@ -15,9 +15,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use cadcraft_doc::foreign::{Foreign, ForeignExtra};
 use cadcraft_doc::{Drawing, Entity, EntityKind, EntityStore, Handle, RawTag};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod baseline;
 mod census;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod corpus;
@@ -25,7 +27,7 @@ pub mod corpus;
 pub use census::{Census, census, census_of, compare_census};
 
 /// What a difference is about.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Category {
     /// Opening the file: what the file holds that the drawing read from it doesn't.
@@ -287,8 +289,19 @@ impl<'o> Out<'o> {
 
 /// Header variables that change on every save (time stamps, the handle seed, GUIDs): not
 /// compared.
-pub const VOLATILE_HEADER: &[&str] =
-    &["HANDSEED", "TDCREATE", "TDUCREATE", "TDUPDATE", "TDUUPDATE", "TDINDWG", "TDUSRTIMER", "VERSIONGUID", "FINGERPRINTGUID"];
+/// `CADCRAFT_DIMASO_MODE` is the engine's memory of the mode DIMASO turned off; no file keeps it.
+pub const VOLATILE_HEADER: &[&str] = &[
+    "HANDSEED",
+    "TDCREATE",
+    "TDUCREATE",
+    "TDUPDATE",
+    "TDUUPDATE",
+    "TDINDWG",
+    "TDUSRTIMER",
+    "VERSIONGUID",
+    "FINGERPRINTGUID",
+    "CADCRAFT_DIMASO_MODE",
+];
 
 /// Compare `before` (the drawing as first opened) with `after` (the same drawing saved and
 /// reopened). Differences are reported as what `after` lost, gained or changed.
@@ -546,7 +559,7 @@ fn hex_list(hs: impl Iterator<Item = Handle>, n: usize) -> String {
 /// 1005). A file's objects can be renumbered on save (gap FF7), so a handle compares equal to
 /// any other handle; only a reference that became null (or stopped being null) counts.
 fn is_handle_code(code: i32) -> bool {
-    matches!(code, 5 | 105 | 320..=369 | 390..=399 | 480 | 481 | 1005)
+    matches!(code, 5 | 105) || cadcraft_doc::foreign::is_handle_group(code)
 }
 
 fn null_handle(v: &str) -> bool {

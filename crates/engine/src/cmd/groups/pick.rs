@@ -1,6 +1,9 @@
-//! PICKSTYLE: with group selection on (bit 1, the default), picking or windowing an object of a
-//! selectable group selects the whole group. Ctrl+Shift+A (the `pickstyle` command without a
-//! value) turns group selection on and off.
+//! PICKSTYLE: with group selection on (bit 1, the default), picking or windowing an object of
+//! a selectable group selects the whole group; with bit 2, picking an associative hatch
+//! selects its boundary objects — the direction Autodesk documents for the Associative Hatch
+//! selection option
+//! (<https://help.autodesk.com/cloudhelp/2022/ENU/AutoCAD-Core/files/GUID-DD2A36B6-1196-4205-9A07-32056292F0B5.htm>).
+//! Ctrl+Shift+A (the `pickstyle` command without a value) turns group selection on and off.
 
 use std::collections::{HashMap, HashSet};
 
@@ -28,36 +31,71 @@ pub fn specs() -> Vec<CommandSpec> {
 const MEMBER_PICKS: &[&str] = &["groupedit", "-group"];
 
 /// `hs` plus the other members of the selectable groups they belong to (in the space being
-/// edited, visible), when PICKSTYLE has group selection on. Order: `hs` first.
+/// edited, visible, and inside an MSPACE viewport not on a layer frozen in it), when PICKSTYLE
+/// has group selection on. Order: `hs` first.
 pub(crate) fn expand(s: &Session, hs: Vec<Handle>) -> Vec<Handle> {
-    if s.settings.pickstyle & 1 == 0 || hs.is_empty() || s.running.as_ref().is_some_and(|r| MEMBER_PICKS.contains(&r.id.as_str())) {
+    if s.settings.pickstyle == 0 || hs.is_empty() || s.running.as_ref().is_some_and(|r| MEMBER_PICKS.contains(&r.id.as_str())) {
         return hs;
     }
     let Ok(d) = s.doc() else { return hs };
-    if !d.groups.iter().any(|g| g.selectable) {
-        return hs;
-    }
     let space = s.space();
     let Some(store) = d.space(&space) else { return hs };
-    // Member → its selectable groups, built once (window selections may hold many objects).
-    let mut of: HashMap<Handle, Vec<usize>> = HashMap::new();
-    for (i, g) in d.groups.iter().enumerate().filter(|(_, g)| g.selectable) {
-        for m in &g.members {
-            of.entry(*m).or_default().push(i);
+    let frozen = s.viewport_frozen();
+    let mut seen: HashSet<Handle> = hs.iter().copied().collect();
+    let mut out = hs.clone();
+    if s.settings.pickstyle & 1 != 0 && d.groups.iter().any(|g| g.selectable) {
+        // Member → its selectable groups, built once (window selections may hold many objects).
+        let mut of: HashMap<Handle, Vec<usize>> = HashMap::new();
+        for (i, g) in d.groups.iter().enumerate().filter(|(_, g)| g.selectable) {
+            for m in &g.members {
+                of.entry(*m).or_default().push(i);
+            }
+        }
+        let mut done: HashSet<usize> = HashSet::new();
+        for h in &hs {
+            for gi in of.get(h).into_iter().flatten() {
+                if !done.insert(*gi) {
+                    continue;
+                }
+                let Some(g) = d.groups.get(*gi) else { continue };
+                for m in &g.members {
+                    if store.get(*m).is_some_and(|e| crate::select::selectable(d, &space, e, frozen)) && seen.insert(*m) {
+                        out.push(*m);
+                    }
+                }
+            }
         }
     }
-    let mut seen: HashSet<Handle> = hs.iter().copied().collect();
-    let mut done: HashSet<usize> = HashSet::new();
-    let mut out = hs.clone();
-    for h in &hs {
-        for gi in of.get(h).into_iter().flatten() {
-            if !done.insert(*gi) {
-                continue;
+    if s.settings.pickstyle & 2 != 0 {
+        // Associative hatches: picking the hatch selects its boundary objects
+        // with it — the direction Autodesk documents for the Associative Hatch
+        // selection option. Picking a boundary object alone does not expand to
+        // its hatch. Sources are read from the picked hatches themselves, so
+        // ordinary picks never walk the space for them.
+        let seeds_hatch: Vec<Handle> = hs
+            .iter()
+            .copied()
+            .filter(|h| store.get(*h).is_some_and(|e| matches!(&e.kind, cadcraft_doc::EntityKind::Hatch(hatch) if hatch.associative)))
+            .collect();
+        for hh in seeds_hatch {
+            // Read this hatch's sources directly, in loop order: no walk of
+            // the whole space is needed to expand a picked hatch.
+            let mut related = vec![hh];
+            if let Some(e) = store.get(hh)
+                && let cadcraft_doc::EntityKind::Hatch(hatch) = &e.kind
+            {
+                let mut seen_src: HashSet<Handle> = HashSet::new();
+                for l in &hatch.loops {
+                    for src in &l.sources {
+                        if seen_src.insert(*src) {
+                            related.push(*src);
+                        }
+                    }
+                }
             }
-            let Some(g) = d.groups.get(*gi) else { continue };
-            for m in &g.members {
-                if store.get(*m).is_some_and(|e| d.is_visible(e)) && seen.insert(*m) {
-                    out.push(*m);
+            for m in related {
+                if store.get(m).is_some_and(|e| crate::select::selectable(d, &space, e, frozen)) && seen.insert(m) {
+                    out.push(m);
                 }
             }
         }
