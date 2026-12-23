@@ -1093,8 +1093,9 @@ fn make_style(ctx: &mut Ctx<'_>, list: &Value, tags: &[Tag]) -> Value {
         Some(craft_dxf::Value::Real(r)) if r.is_finite() => Some(*r as i64),
         Some(_) => None,
     };
-    let (Some(flags), Some(gen_flags), Some(height), Some(width_factor), Some(oblique)) =
-        (integer(70), integer(71), real(40, 0.0), real(41, 1.0), real(50, 0.0))
+    let last_height = real(42, cadcraft_doc::TextStyle::default().last_height);
+    let (Some(flags), Some(gen_flags), Some(height), Some(last_height), Some(width_factor), Some(oblique)) =
+        (integer(70), integer(71), real(40, 0.0), last_height, real(41, 1.0), real(50, 0.0))
     else {
         return Value::Nil;
     };
@@ -1106,6 +1107,7 @@ fn make_style(ctx: &mut Ctx<'_>, list: &Value, tags: &[Tag]) -> Value {
         font: font.unwrap_or_else(|| cadcraft_doc::TextStyle::default().font),
         big_font,
         height,
+        last_height,
         width_factor,
         oblique,
         backwards: gen_flags & 2 != 0,
@@ -1116,6 +1118,7 @@ fn make_style(ctx: &mut Ctx<'_>, list: &Value, tags: &[Tag]) -> Value {
     };
     if !(style.height.is_finite()
         && style.height >= 0.0
+        && style.last_height.is_finite()
         && style.width_factor.is_finite()
         && style.width_factor > 0.0
         && style.width_factor <= 100.0

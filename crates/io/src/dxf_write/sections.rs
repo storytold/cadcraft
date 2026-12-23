@@ -103,7 +103,7 @@ fn write_tables(w: &mut W, plan: TableWritePlan<'_>) -> (HashMap<String, String>
         w.f(41, s.width_factor);
         w.f(50, s.oblique.to_degrees());
         w.i(71, if s.backwards { 2 } else { 0 } | if s.upside_down { 4 } else { 0 });
-        w.f(42, 0.2);
+        w.f(42, s.last_height);
         // The built-in font goes out as `txt`, which every reader has, and a Linux font as its
         // Windows one with portable fonts; CADCraft's own name travels in `CADCRAFT` xdata
         // (`1000 FONT`, name) so the style reopens with it.
