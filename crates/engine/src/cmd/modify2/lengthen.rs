@@ -34,6 +34,7 @@ fn measure_len(k: &EntityKind) -> Option<(f64, Option<f64>)> {
 }
 
 /// Lengthen a line, arc, open polyline, elliptical arc or open spline at the end nearest `pick`.
+/// A pick is in plan, so on a vertical line both ends are equally near and end B moves.
 pub(crate) fn lengthen_kind(k: &EntityKind, pick: Option<Vec2>, mode: LenMode) -> Result<EntityKind> {
     let too_short = || other("Lengthening would make the object zero length or negative.");
     match k {
