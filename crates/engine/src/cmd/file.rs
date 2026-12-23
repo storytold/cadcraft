@@ -578,12 +578,23 @@ fn read_file_in(path: &std::path::Path, given: Option<&ReadControl>) -> std::res
     }
 }
 
+/// Loads what the drawing at `i`, just opened, refers to: its XREFs, then its images. The spatial
+/// index building since it opened measured it without them; where they changed what it measures it
+/// is no longer used, and one is started with them (otherwise this starts nothing).
+fn load_referenced(s: &mut Session, i: usize) {
+    super::blocks::xref::after_open(s, i);
+    super::image::after_open(s, i);
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(st) = s.docs.get(i) {
+        let _ = crate::spatial::warm(&st.doc);
+    }
+}
+
 /// Add a [`read_file`] result to the session as the active drawing: the fast half of OPEN.
 pub fn finish_open(s: &mut Session, f: ReadFile) -> Result<Value> {
     let ReadFile { drawing, binary_dxf, name, path, disk } = f;
     let i = add_read(s, drawing, binary_dxf, &name, path, disk);
-    super::blocks::xref::after_open(s, i);
-    super::image::after_open(s, i);
+    load_referenced(s, i);
     Ok(opened(s, i, true))
 }
 
@@ -658,12 +669,22 @@ fn add_read(
         2 => Some(super::modify::ProxyAs::Blocks),
         _ => None,
     };
+    // The model space the index build started by opening is measuring ([`Session::open_drawing`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    let building = how.and_then(|_| s.docs.get(i)).map(|st| st.doc.model.clone());
     if let Some(how) = how
         && let Ok(n) = super::modify::explode_proxies(s, how)
         && n > 0
     {
         let into = if how == super::modify::ProxyAs::Blocks { "blocks" } else { "ordinary objects" };
         s.echo(format!("{n} proxy objects made into {into} (PROXYOBJECTSIMPORT)."));
+    }
+    // Changed by it, that model space is in no drawing: its build would only fill a cache slot.
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(building) = building
+        && s.docs.get(i).is_none_or(|st| !st.doc.model.same_as(&building))
+    {
+        crate::spatial::forget_builds_of(&building);
     }
     for note in notes {
         s.echo(note);
@@ -714,8 +735,7 @@ fn run_open(s: &mut Session, p: &Value) -> Result<Value> {
             let bytes =
                 crate::capped_read::read_capped(std::path::Path::new(path), MAX_DRAWING_BYTES).map_err(|e| bad("open", format!("{path}: {e}")))?;
             let i = open_bytes(s, &bytes, path, Some(path.to_string()))?;
-            super::blocks::xref::after_open(s, i);
-            super::image::after_open(s, i);
+            load_referenced(s, i);
             return Ok(opened(s, i, true));
         }
         #[cfg(target_arch = "wasm32")]
@@ -725,8 +745,7 @@ fn run_open(s: &mut Session, p: &Value) -> Result<Value> {
     let bytes = base64_decode(data).ok_or_else(|| bad("open", "invalid base64"))?;
     let name = str_param(p, "name").unwrap_or("Drawing.dxf");
     let i = open_bytes(s, &bytes, name, None)?;
-    super::blocks::xref::after_open(s, i);
-    super::image::after_open(s, i);
+    load_referenced(s, i);
     Ok(opened(s, i, false))
 }
 
