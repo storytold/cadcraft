@@ -140,6 +140,9 @@ pub struct LispState {
     steps: RoutineSteps,
     /// Files loaded by APPLOAD, by name, for `(load name)` where there is no file system.
     files: HashMap<String, String>,
+    /// What `setenv` set under automation roots, by upper-case name: kept apart from the
+    /// program's own table, and all `getenv` answers there.
+    confined_env: HashMap<String, String>,
     /// Where startup files are read from (see `startup.rs`).
     support_dir: Option<std::path::PathBuf>,
     /// Drawings that had their startup files.
@@ -148,16 +151,6 @@ pub struct LispState {
     acad_loaded: bool,
     /// Memory caps (lowered by tests).
     pub(crate) limits: Limits,
-    /// Interpreter steps all synchronous callbacks have run, nested ones included. A callback's
-    /// allowance counts what ran since it started, so the callbacks it calls spend its steps.
-    pub(crate) callback_used: u64,
-    /// Work synchronous callbacks did inside the running step, already counted in `callback_used`:
-    /// the step is charged it without charging the enclosing callback a second time.
-    pub(crate) callback_work: u64,
-    /// The `callback_used` value the callback running now (and so every one it calls) must not
-    /// pass: the lowest of its own and its callers' allowances, and of what is left to an
-    /// expression typed at a prompt.
-    pub(crate) callback_ceiling: Option<u64>,
     /// The host draws frames and calls [`Session::lisp_tick`] in each ([`Session::lisp_by_frames`]).
     frames: bool,
 }
@@ -186,16 +179,14 @@ pub(crate) struct Limits {
     pub cells: usize,
     /// Bytes of strings, printed text and files read per run.
     pub string_bytes: u64,
-    /// Maximum interpreter steps per synchronous callback.
-    pub callback_steps: u64,
     /// Steps a routine run on without frames ([`Session::lisp_run_until_input`]) may take in all.
     pub frameless_steps: u64,
 }
 
 impl Default for Limits {
-    /// Provide finite cons-cell, string-byte, synchronous-callback and step limits for a LISP run.
+    /// Provide finite cons-cell, string-byte and step limits for a LISP run.
     fn default() -> Self {
-        Limits { cells: value::MAX_CELLS, string_bytes: value::STRING_BUDGET, callback_steps: 500_000_000, frameless_steps: BLOCKING_CAP }
+        Limits { cells: value::MAX_CELLS, string_bytes: value::STRING_BUDGET, frameless_steps: BLOCKING_CAP }
     }
 }
 
@@ -231,6 +222,14 @@ struct Run {
     steps: u64,
     /// The `*error*` handler is the one running.
     handler: bool,
+    /// A file loaded by [`Session::lisp_load`] that was still waiting when the load call returned:
+    /// the name its "successfully loaded" line shows once the run ends without an error.
+    load: Option<String>,
+    /// The machine the handler replaced, stopped (Esc, a step cap) with its calls' bindings in
+    /// place: `*error*` runs in their scope, and they are given back when the run ends
+    /// ([`Session::lisp_end`]). An error raised inside the machine has none left to give back:
+    /// the machine unwound them before `lisp_error` ran.
+    stopped: Option<Machine>,
     /// Bytes of strings and printed text the run has made ([`value::charge_bytes`]).
     string_bytes: u64,
     /// Cons cells alive when the run started: cells the drawing's variables already hold don't
@@ -245,8 +244,8 @@ const BLOCKING_CAP: u64 = 500_000_000;
 /// Steps an expression typed at a command's prompt may take, the callbacks it runs included. Its
 /// value is the prompt's answer, so every input but Esc waits for it. Without frames it runs
 /// blocking; with them ([`Session::lisp_by_frames`]) it runs a slice per frame, as a routine at
-/// `Command:` does, so Esc stops it. A callback runs inside one step either way, so Esc doesn't
-/// reach it before it ends.
+/// `Command:` does, so Esc stops it. A function that `vl-sort` or a like built-in calls runs as
+/// steps of the expression too, so Esc reaches it there as well.
 const ANSWER_CAP: u64 = 20_000_000;
 
 impl Session {
@@ -341,10 +340,14 @@ impl Session {
         if self.lisp.active {
             return Err(crate::EngineError::Other("a LISP routine is already running".into()));
         }
-        self.lisp.active = true;
-        let st = self.state()?;
+        // The drawing is asked for before the flag is set: a refusal must not leave a routine
+        // "running" (#4526).
+        let Ok(st) = self.state() else {
+            return Err(crate::EngineError::Other("no drawing is open: open or create one to run AutoLISP".into()));
+        };
         let before = Some((st.doc.clone(), st.selection.clone()));
         let uid = st.uid;
+        self.lisp.active = true;
         let hosts = u8::from(self.running.is_some()) + u8::from(self.suspended.is_some());
         self.lisp.steps = RoutineSteps { uid, hosts, ..RoutineSteps::default() };
         // What an earlier routine left when it ended in a later frame or at a later input, where
@@ -363,6 +366,8 @@ impl Session {
             deferred: false,
             steps: 0,
             handler: false,
+            load: None,
+            stopped: None,
             string_bytes: 0,
             cells_at_start: value::live_cells(),
         }));
@@ -465,13 +470,9 @@ impl Session {
             // [`Session::typed`] first, never opens a dialog. Restored after the slice, a panic
             // in it included, so a person's later command keeps its own origin.
             let program_input = std::mem::replace(&mut self.program_input, true);
-            // Set for every slice (callbacks run only inside one). An answer's callbacks
-            // (`vl-sort`'s comparator…) run inside one of its steps: they share what is left of
-            // its allowance instead of each taking a callback's own.
-            self.lisp.callback_ceiling = run.answer.then(|| self.lisp.callback_used.saturating_add(ANSWER_CAP.saturating_sub(run.steps)));
             let outcome = {
                 let machine = &mut run.machine;
-                let mut ctx = Ctx { s: self, env: &mut env, depth: 0 };
+                let mut ctx = Ctx { s: self, env: &mut env };
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| machine.run(&mut ctx, SLICE)))
             };
             self.program_input = program_input;
@@ -496,13 +497,8 @@ impl Session {
             // The work the slice did, which one step can take far past the slice. After a panic
             // `used` is still the previous slice's; the run ends with the error anyway.
             run.steps = run.steps.saturating_add(run.machine.used);
-            // An answer that failed past its cap was stopped by the cap too: a callback that ran
-            // out of what was left ends here past the cap, since the step that called it counts.
-            let past_cap = if run.answer {
-                run.steps > ANSWER_CAP && matches!(outcome, Outcome::Wait(_) | Outcome::Error(_))
-            } else {
-                run.steps > BLOCKING_CAP && matches!(outcome, Outcome::Wait(_))
-            };
+            let cap = if run.answer { ANSWER_CAP } else { BLOCKING_CAP };
+            let past_cap = run.steps > cap && matches!(outcome, Outcome::Wait(_));
             if run.blocking && past_cap {
                 let msg = if run.answer {
                     format!("expression at a prompt stopped after {ANSWER_CAP} steps; run long routines at Command:, where Esc stops them")
@@ -619,11 +615,19 @@ impl Session {
 
     /// The routine finished: print its value (command-line expressions), record its undo step.
     fn lisp_end(&mut self, result: std::result::Result<Value, String>) {
-        let Some(run) = self.lisp.run.take() else { return };
+        let Some(mut run) = self.lisp.run.take() else { return };
         let (deferred, handler) = (run.deferred, run.handler);
+        let loaded = run.load.take();
         self.lisp.active = false;
         let steps = std::mem::take(&mut self.lisp.steps);
         let mut env = self.lisp.envs.remove(&run.uid).unwrap_or_default();
+        // A routine stopped from outside (Esc, a step cap, a panic) leaves its calls on the machine's
+        // stack: they give back the values they hid, the handler's calls first, and the stopped
+        // routine's after. A routine that finished, or failed inside the machine, has none left.
+        run.machine.unbind_all(&mut env);
+        if let Some(mut stopped) = run.stopped.take() {
+            stopped.unbind_all(&mut env);
+        }
         self.lisp_flush(&mut env, true);
         if let (Ok(v), true) = (&result, run.print) {
             let text = value::to_text(v, true);
@@ -656,6 +660,11 @@ impl Session {
         for message in hatch_messages {
             self.echo(message);
         }
+        // A file whose load waited for input is loaded when its last form has run, not before: an
+        // error, Esc or a stop ends it without the line, and so does a run an `*error*` handler ended.
+        if let (Some(shown), Ok(_), false) = (loaded, &result, handler) {
+            self.echo(format!("{shown} successfully loaded."));
+        }
         self.lisp_last = Some(result);
         // The call that started an answer the frames carried on has returned: nothing reads how
         // it ended, and its value answers the prompt here. A failed answer's `*error*` handler
@@ -687,7 +696,9 @@ impl Session {
             run.handler = true;
             run.waiting = None;
             run.print = false;
-            run.machine = Machine::calling(handler, vec![Value::str(&e.msg)]);
+            let mut stopped = std::mem::replace(&mut run.machine, Machine::calling(handler, vec![Value::str(&e.msg)]));
+            stopped.keep_bindings();
+            run.stopped = Some(stopped);
             self.lisp.run = Some(run);
             self.lisp_drive();
             // The routine failed whatever its handler returned.
@@ -730,6 +741,22 @@ impl Session {
         if self.lisp.run.is_some() {
             self.lisp_error(LispError::quit(msg));
         }
+    }
+
+    /// Whether the routine waits for text that takes the whole line a script gives it, spaces
+    /// included: `getstring` with its first argument non-nil, or `getfiled` (a file name may have
+    /// spaces) except while it asks whether to replace a file (Yes/No). The same holds for a CAD
+    /// prompt that takes free text. `getstring` without that argument stops at the first space, so
+    /// a script splits its line there as before, and a prompt with keywords still reads a word at
+    /// a time.
+    pub(crate) fn lisp_takes_line(&self) -> bool {
+        let Some(Need::Get(req)) = self.lisp.run.as_ref().and_then(|r| r.waiting.as_ref()) else { return false };
+        req.initget.keywords.is_empty()
+            && match req.kind {
+                input::GetKind::String { spaces } => spaces,
+                input::GetKind::File { .. } => req.file.replace.is_none(),
+                _ => false,
+            }
     }
 
     /// A routine waits for the user's answer to a `get…` function: its prompt.
@@ -931,7 +958,7 @@ impl Session {
 }
 
 pub(crate) use drawing::from_json as drawing_from_json;
-pub(crate) use drawing::load_source;
+pub(crate) use drawing::{load_source, support_file};
 
 impl Session {
     /// A file APPLOAD loaded, by its name (with or without `.lsp`, any case).
@@ -944,10 +971,27 @@ impl Session {
     /// and `(load name)` finds it later even where there is no file system. `blocking`: run to
     /// the end (programmatic calls).
     pub fn lisp_load(&mut self, name: &str, text: &str, blocking: bool) -> crate::Result<Option<std::result::Result<Value, String>>> {
-        self.lisp.files.insert(file_key(name), text.to_string());
-        let r = self.lisp_eval(text, false, blocking, Vec::new())?;
-        if !matches!(r, Some(Err(_))) {
-            let shown = std::path::Path::new(name).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(name).to_string();
+        let key = file_key(name);
+        let before = self.lisp.files.insert(key.clone(), text.to_string());
+        // A load the start refuses (a routine is running, the text does not read) leaves what was
+        // registered under the name as it was; the file's own forms still find their source by name.
+        let r = match self.lisp_eval(text, false, blocking, Vec::new()) {
+            Ok(r) => r,
+            Err(e) => {
+                match before {
+                    Some(old) => self.lisp.files.insert(key, old),
+                    None => self.lisp.files.remove(&key),
+                };
+                return Err(e);
+            }
+        };
+        let shown = std::path::Path::new(name).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(name).to_string();
+        // A file still waiting for input has not loaded: `lisp_end` says so when it has.
+        if r.is_none()
+            && let Some(run) = self.lisp.run.as_mut()
+        {
+            run.load = Some(shown);
+        } else if !matches!(r, Some(Err(_))) {
             self.echo(format!("{shown} successfully loaded."));
         }
         Ok(r)
