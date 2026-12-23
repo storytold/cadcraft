@@ -90,6 +90,7 @@ mod extend_polyline_arc_end;
 mod extend_polyline_end_choice;
 mod extrim;
 mod fillet_chamfer;
+mod fillet_parallel_lines;
 mod fix_holds_grips;
 mod followups_626;
 mod greek_keyboard;
