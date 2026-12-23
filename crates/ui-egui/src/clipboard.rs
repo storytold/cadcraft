@@ -107,6 +107,7 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
     let local_copy = ctx.data(|d| d.get_temp::<LocalCopy>(local_copy_id()));
     let mut kept = Vec::with_capacity(own.len());
     let mut out = Vec::new();
+    let mut typed_earlier = false;
     let events = fired.into_iter().map(|e| (e, false, false)).chain(own.into_iter().map(|e| (e, shift, true)));
     for (e, shift, own) in events {
         let paste_cmd = || if shift { "pasteblock" } else { "pasteclip" };
@@ -162,7 +163,8 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                 }
                 // While the user is typing or a command asks for input, a TSV clipboard paste is
                 // command-line text rather than a new table.
-                let command_line_owns = own && held.is_none() && (!app.cmd.buffer.is_empty() || app.session.prompting());
+                // Text typed or pasted earlier in this frame is still in `kept`, not yet in the buffer.
+                let command_line_owns = own && held.is_none() && (typed_earlier || !app.cmd.buffer.is_empty() || app.session.prompting());
                 if !drawing_payload
                     && !shift
                     && !command_line_owns
@@ -206,6 +208,7 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                     // The text did not answer a held paste; cancel any request still waiting so its
                     // later fallback cannot replace the command-line text with a paste.
                     app.paste.cancel();
+                    typed_earlier = true;
                     kept.push(egui::Event::Paste(text));
                 } else {
                     out.push(ShortcutAction::Command(paste_cmd()));
@@ -240,6 +243,11 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
             }
             other => {
                 if own {
+                    if matches!(&other, egui::Event::Text(t) if !t.is_empty())
+                        || matches!(&other, egui::Event::Ime(egui::ImeEvent::Commit(t)) if !t.is_empty())
+                    {
+                        typed_earlier = true;
+                    }
                     kept.push(other);
                 }
             }

@@ -444,13 +444,14 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
     }
     // Bound clipboard-driven growth before cloning or normalising a hostile text payload.
     const MAX_PASTED_BUFFER_BYTES: usize = 64 * 1024;
-    let available = MAX_PASTED_BUFFER_BYTES.saturating_sub(app.cmd.buffer.len());
+    // Only a payload that can never fit is dropped here; whether the rest fits depends on the
+    // buffer after the events before it in this batch, so the event loop checks that.
     let mut rejected_paste = false;
     let mut events = ctx.input(|i| {
         i.events
             .iter()
             .filter(|e| {
-                if matches!(e, egui::Event::Paste(t) if t.len() > available) {
+                if matches!(e, egui::Event::Paste(t) if t.len() > MAX_PASTED_BUFFER_BYTES) {
                     rejected_paste = true;
                     false
                 } else {

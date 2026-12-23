@@ -211,6 +211,35 @@ fn oversized_paste_leaves_the_command_and_buffer_unchanged() {
 }
 
 #[test]
+fn paste_capacity_follows_earlier_events_in_the_same_frame() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let ctx = egui::Context::default();
+    frame(&mut app, &ctx, Vec::new());
+    app.cmdline("line 0,0");
+    app.cmd.buffer = "x".repeat(64 * 1024);
+    let backspace = Event::Key { key: Key::Backspace, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    frame(&mut app, &ctx, vec![backspace, Event::Paste("y".into())]);
+    assert_eq!(app.cmd.buffer.len(), 64 * 1024, "the byte freed by Backspace takes the paste");
+    assert!(app.cmd.buffer.ends_with('y'));
+
+    // Still full: the paste is refused, however it is batched.
+    frame(&mut app, &ctx, vec![Event::Paste("z".into())]);
+    assert!(app.cmd.buffer.ends_with('y'));
+    assert!(app.session.log.iter().any(|line| line.contains("Clipboard text is too long")));
+}
+
+#[test]
+fn table_paste_after_typing_in_the_same_frame_stays_command_line_text() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let ctx = egui::Context::default();
+    frame(&mut app, &ctx, Vec::new());
+    assert!(app.cmd.buffer.is_empty());
+    frame(&mut app, &ctx, vec![Event::Text("x".into()), Event::Paste("a\tb\nc\td".into())]);
+    assert_eq!(app.cmd.buffer, "xa b c d");
+    assert!(app.session.running.is_none(), "typed text owns the paste: no table placement starts");
+}
+
+#[test]
 fn focused_text_edit_keeps_its_paste_event() {
     let mut app = CadApp::new(Session::new(), Services::default());
     let ctx = egui::Context::default();
