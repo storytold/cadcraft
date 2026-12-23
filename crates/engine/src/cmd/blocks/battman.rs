@@ -16,7 +16,7 @@ pub(super) fn battman_spec() -> CommandSpec {
     CommandSpec::new("battman", "Block Attribute Manager...", run)
         .menu(&["Modify", "Object", "Attribute", "Block Attribute Manager..."])
         .params(
-            "{name, action?: \"list\" (default) | \"edit\" | \"remove\" | \"up\" | \"down\" | \"order\" | \"sync\", tag? (the definition to edit, remove or move; any case), newTag?, prompt?, default?, invisible?, constant?, height?, layer?, order?: [every tag, in the new order], sync?: bool (default true: existing references follow, as with ATTSYNC), check?: bool (with \"sync\": change nothing, only report the conflicts; refused with the actions that change definitions)} → {block, attributes: [{tag, prompt, default, invisible, constant, height, layer}], references, synced?, checked?, conflicts?: [{handle, tags}] (as for ATTSYNC: references where different values of a repeated tag are dropped)}",
+            "{name, action?: \"list\" (default) | \"edit\" | \"remove\" | \"up\" | \"down\" | \"order\" | \"sync\", tag? (the definition to edit, remove or move; any case), newTag?, prompt?, default?, invisible?, constant?, height?, layer?, order?: [every tag, in the new order], sync?: bool (default true: existing references follow, as with ATTSYNC), check?: bool (with \"sync\": change nothing, only report the conflicts with the current definitions; refused with the actions that change them)} → {block, attributes: [{tag, prompt, default, invisible, constant, height, layer}], references, synced?, checked?, conflicts?: [{reference, tags}] (as for ATTSYNC: references where different values of a repeated tag are dropped)}",
         )
         .interactive(|s| Ok(Box::new(BattmanM::new(s))))
 }
@@ -209,7 +209,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let tag = || str_param(p, "tag").map(str::to_string).ok_or_else(|| bad("battman", format!("`tag` is required for \"{action}\"")));
     let (follow, check) = (flag("battman", p, "sync", true)?, flag("battman", p, "check", false)?);
     if check && matches!(action.as_str(), "edit" | "remove" | "up" | "down" | "order") {
-        return Err(bad("battman", format!("`check` works with \"sync\", not \"{action}\"; ATTSYNC with `check` reports the conflicts beforehand")));
+        return Err(bad("battman", format!("`check` works only with \"sync\"; it can't report what \"{action}\" would drop")));
     }
     let mut renamed = None;
     match action.as_str() {

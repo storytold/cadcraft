@@ -326,9 +326,9 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Handles for the command line, the first [`SHOWN`] of them, each with the tags it is listed
-/// for: "1A (PART, QTY)".
+/// for (`{handle, tags}` or `{reference, tags}`): "1A (PART, QTY)".
 pub(super) fn listed(list: &[Value], between: &str) -> String {
-    let entry = |v: &Value| match (v["handle"].as_str(), v["tags"].as_array()) {
+    let entry = |v: &Value| match (v["handle"].as_str().or(v["reference"].as_str()), v["tags"].as_array()) {
         (Some(h), Some(tags)) => format!("{h} ({})", tags.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")),
         _ => v.as_str().unwrap_or("").to_string(),
     };

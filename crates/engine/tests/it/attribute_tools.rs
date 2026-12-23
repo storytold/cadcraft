@@ -226,7 +226,7 @@ fn attsync_reports_the_differing_values_of_a_repeated_tag() {
     carry(&mut s, nested, "C", "other");
     s.execute("block", &json!({"name": "N", "base": [0, 0], "handles": [nested.hex()], "keep": "delete"})).unwrap();
     let nested = s.doc().unwrap().block("N").unwrap().entities.iter().next().unwrap().handle;
-    let conflicts = json!([{"handle": r1.hex(), "tags": ["A"]}, {"handle": nested.hex(), "tags": ["C"]}]);
+    let conflicts = json!([{"reference": r1.hex(), "tags": ["A"]}, {"reference": nested.hex(), "tags": ["C"]}]);
 
     // The check names them and changes nothing.
     let (before, undo) = (attribs(&s, r1), s.state().unwrap().undo.len());
@@ -257,11 +257,11 @@ fn battman_reports_the_values_its_sync_drops() {
     // The check reports the conflict; it, and flags that are refused, change nothing.
     let before = s.state().unwrap().doc.clone();
     let r = battman(&mut s, json!({"name": "B", "action": "sync", "check": true}));
-    assert_eq!((&r["checked"], &r["conflicts"]), (&json!(true), &json!([{"handle": r1.hex(), "tags": ["A"]}])));
+    assert_eq!((&r["checked"], &r["conflicts"]), (&json!(true), &json!([{"reference": r1.hex(), "tags": ["A"]}])));
     assert!(r.get("synced").is_none());
     for (p, key) in [
         (json!({"name": "B", "action": "sync", "check": "true"}), "`check`"),
-        (json!({"name": "B", "action": "edit", "tag": "D", "newTag": "CODE", "check": true}), "ATTSYNC"),
+        (json!({"name": "B", "action": "edit", "tag": "D", "newTag": "CODE", "check": true}), "works only with"),
         (json!({"name": "B", "action": "edit", "tag": "D", "newTag": "CODE", "sync": "false"}), "`sync`"),
     ] {
         let e = s.execute("battman", &p).unwrap_err().to_string();
@@ -269,10 +269,10 @@ fn battman_reports_the_values_its_sync_drops() {
     }
     assert!(std::sync::Arc::ptr_eq(&before, &s.state().unwrap().doc));
     let r = battman(&mut s, json!({"name": "B", "action": "edit", "tag": "D", "newTag": "CODE"}));
-    assert_eq!(r["conflicts"], json!([{"handle": r1.hex(), "tags": ["A"]}]));
+    assert_eq!(r["conflicts"], json!([{"reference": r1.hex(), "tags": ["A"]}]));
     // A new tag the reference already carries, though the block didn't define it.
     carry(&mut s, r1, "PART", "stray");
     let r = battman(&mut s, json!({"name": "B", "action": "edit", "tag": "A", "newTag": "PART"}));
-    assert_eq!(r["conflicts"], json!([{"handle": r1.hex(), "tags": ["PART"]}]));
+    assert_eq!(r["conflicts"], json!([{"reference": r1.hex(), "tags": ["PART"]}]));
     assert_eq!(attribs(&s, r1)[0].1, "one");
 }

@@ -39,7 +39,7 @@ pub(super) fn attsync_spec() -> CommandSpec {
     CommandSpec::new("attsync", "Synchronize Attributes", run_attsync)
         .menu(&["Modify", "Object", "Attribute", "Synchronize Attributes"])
         .params(
-            "{name} or {handle} (a reference of the block), check?: bool (change nothing: only report the conflicts) → {block, references, checked?, conflicts?: [{handle, tags}] (references that carry a tag more than once with different values: the first value is kept, the others are dropped)}",
+            "{name} or {handle} (a reference of the block), check?: bool (change nothing: only report the conflicts) → {block, references, checked?, conflicts?: [{reference, tags}] (references, by handle, that carry a tag the block defines more than once with different values: the first value is kept, the others are dropped; attributes whose tag the block doesn't define, or defines as constant, are removed and not listed)}",
         )
         .interactive(|_| Ok(Box::new(AttsyncM::default())))
 }
@@ -232,7 +232,8 @@ fn conflicting_tags(defs: &[&Attrib], ins: &Insert) -> Vec<String> {
 }
 
 /// The references of block `name` (in model space, layouts and other blocks) that lose values in
-/// a sync with `defs`, as `{handle, tags}`: see [`conflicting_tags`].
+/// a sync with `defs`, as `{reference, tags}`: see [`conflicting_tags`]. The key isn't `handle`, which
+/// marks what a command returns to act on next (`{last}` in `cadcraft-cli run`).
 fn conflicts(d: &cadcraft_doc::Drawing, name: &str, defs: &[&Attrib]) -> Vec<Value> {
     let spaces = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities));
     spaces
@@ -241,7 +242,7 @@ fn conflicts(d: &cadcraft_doc::Drawing, name: &str, defs: &[&Attrib]) -> Vec<Val
         .filter_map(|e| {
             let EntityKind::Insert(ins) = &e.kind else { return None };
             let tags = conflicting_tags(defs, ins);
-            (!tags.is_empty()).then(|| json!({ "handle": e.handle.hex(), "tags": tags }))
+            (!tags.is_empty()).then(|| json!({ "reference": e.handle.hex(), "tags": tags }))
         })
         .collect()
 }
