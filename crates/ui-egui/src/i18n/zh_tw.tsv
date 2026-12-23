@@ -258,6 +258,7 @@
 	Change	變更
 	Change Properties	修改性質
 	Change Space	變更空間
+	Change to ByLayer	改為依圖層
 	Change to Current Layer	改為目前圖層
 	Changed: {n}	已變更：{n}
 	Changes apply at once and are kept for next time.	變更立即生效，並保留至下次使用。
@@ -357,6 +358,7 @@
 	Copy History	複製歷程
 	Copy Layout	複製配置
 	Copy Nested Objects	複製巢狀物件
+	Copy Objects to New Layer	將物件複製到新圖層
 	Copy Selection	複製選取項目
 	Copy as JSON	複製為 JSON
 	Copy with Base Point	以基準點複製
@@ -516,6 +518,7 @@
 	Drawing Units	圖面單位
 	Drawing Utilities	圖面公用程式
 	Drawing as bytes	圖面位元組
+	Drawing list	圖面清單
 	Drawings (DWG, DXF)	圖面（DWG、DXF）
 	Drawings with no file yet are saved in the default version. 0 minutes turns automatic save off.	尚無檔案的圖面會以預設版本儲存。設為 0 分鐘會關閉自動儲存。
 	Dynamic	動態
@@ -1610,6 +1613,8 @@
 	Scientific	科學
 	Screen magnifiers, screen readers and recorders follow the system cursor.	螢幕放大工具、螢幕閱讀器與錄影工具會追蹤系統游標。
 	Screening	篩選強度
+	Scroll tabs left	向左捲動索引標籤
+	Scroll tabs right	向右捲動索引標籤
 	Search fonts	搜尋字型
 	Search for layer	搜尋圖層
 	Search for parameter	搜尋參數

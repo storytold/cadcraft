@@ -4,7 +4,8 @@
 //! It is kept as the file's own DXF groups, with the file's handles. The file reader fills it and
 //! the writer puts it back, pointing references at whatever now has the referenced role (the
 //! named object dictionary, a table record, a block, an entity); references to objects that are
-//! gone are dropped. Commands don't edit it.
+//! gone are dropped. Commands don't edit it, apart from RENAME re-keying what a renamed record
+//! carries ([`Foreign::rename`]) and renaming a kept material ([`Foreign::rename_material`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -211,6 +212,58 @@ impl Foreign {
         self.records.keys().any(hit) || self.targets.values().any(hit)
     }
 
+    /// The materials a file holds, which CADCraft keeps without modelling them: the entries of
+    /// the named object dictionary's `ACAD_MATERIAL` dictionary, as (name as kept, handle of the
+    /// MATERIAL object), in the dictionary's order. Objects and layers name a material by its
+    /// handle (group 347), so a material's name is only in the dictionary key and the MATERIAL's
+    /// group 1.
+    pub fn materials(&self) -> Vec<(String, Handle)> {
+        let Some(dict) = self.material_dictionary() else { return Vec::new() };
+        let tags = &self.objects[dict].tags;
+        material_entries(tags).into_iter().map(|(i, h)| (tags[i].value.clone(), h)).collect()
+    }
+
+    /// Rename the kept material `from` (any case) to `to`: its `ACAD_MATERIAL` dictionary key and
+    /// its MATERIAL object's name (group 1 of `AcDbMaterial`). Returns whether it was renamed:
+    /// only when [`Foreign::can_rename_material`] holds, and otherwise nothing changes. The caller
+    /// checks the new name. A dictionary that holds the name twice (a malformed file) has its
+    /// first entry renamed.
+    pub fn rename_material(&mut self, from: &str, to: &str) -> bool {
+        let Some(at) = self.material_name_places(from) else { return false };
+        self.objects[at.dictionary].tags[at.key].value = to.to_string();
+        self.objects[at.material].tags[at.name].value = to.to_string();
+        true
+    }
+
+    /// Whether [`Foreign::rename_material`] can rename the kept material `from` (any case): the
+    /// `ACAD_MATERIAL` dictionary has an entry of that name, its handle names one kept object, a
+    /// MATERIAL, and that object has one `AcDbMaterial` subclass holding one name (group 1). A
+    /// group 1 before that subclass or in a later one is not the material's name.
+    pub fn can_rename_material(&self, from: &str) -> bool {
+        self.material_name_places(from).is_some()
+    }
+
+    /// Where the kept material `from` (any case) has its names, when
+    /// [`Foreign::can_rename_material`] holds.
+    fn material_name_places(&self, from: &str) -> Option<MaterialNamePlaces> {
+        let dictionary = self.material_dictionary()?;
+        let tags = &self.objects[dictionary].tags;
+        let (key, handle) = material_entries(tags).into_iter().find(|(i, _)| tags[*i].value.trim().eq_ignore_ascii_case(from.trim()))?;
+        let mut objects = self.objects.iter().enumerate().filter(|(_, o)| o.handle == handle);
+        let (material, object) = objects.next().filter(|(_, o)| o.kind.trim().eq_ignore_ascii_case("MATERIAL"))?;
+        if objects.next().is_some() {
+            return None;
+        }
+        let name = material_name_group(&object.tags)?;
+        Some(MaterialNamePlaces { dictionary, key, material, name })
+    }
+
+    /// The place in [`Foreign::objects`] of the `ACAD_MATERIAL` dictionary.
+    fn material_dictionary(&self) -> Option<usize> {
+        let h = self.dictionary.iter().find(|(k, _)| k.trim().eq_ignore_ascii_case("ACAD_MATERIAL"))?.1;
+        self.objects.iter().position(|o| o.handle == h && o.kind.trim().eq_ignore_ascii_case("DICTIONARY"))
+    }
+
     /// [`Foreign::rename`] on a drawing's shared copy, which is cloned only when it keeps
     /// something for the renamed record and the name really changes (not only its case).
     pub fn rename_shared(this: &mut std::sync::Arc<Foreign>, kinds: &[&str], from: &str, to: &str) {
@@ -324,6 +377,50 @@ pub fn proxies_dropped_before_2007(d: &crate::Drawing) -> BTreeMap<String, usize
         count(&mut out, &o.kind);
     }
     out
+}
+
+/// The entries of a kept dictionary's groups: the place of each key (group 3) that a handle
+/// (group 350 or 360 that reads as one) follows, with that handle. [`Foreign::materials`] lists
+/// them and [`Foreign::rename_material`] renames one of them, so the two agree on what is a
+/// material.
+fn material_entries(tags: &[RawTag]) -> Vec<(usize, Handle)> {
+    let mut out = Vec::new();
+    for (i, t) in tags.iter().enumerate() {
+        if t.code == 3
+            && let Some(next) = tags.get(i + 1)
+            && matches!(next.code, 350 | 360)
+            && let Some(h) = Handle::parse_hex(next.value.trim())
+        {
+            out.push((i, h));
+        }
+    }
+    out
+}
+
+/// The places in [`Foreign::objects`] of a material's names: the `ACAD_MATERIAL` dictionary and
+/// its key (group 3), and the MATERIAL object and its name (group 1).
+struct MaterialNamePlaces {
+    dictionary: usize,
+    key: usize,
+    material: usize,
+    name: usize,
+}
+
+/// The place of a MATERIAL object's name among its groups: the one group 1 of its one
+/// `AcDbMaterial` subclass, which runs from that marker (group 100) to the next marker. `None`
+/// when there is no such subclass, more than one, or not exactly one group 1 in it.
+fn material_name_group(tags: &[RawTag]) -> Option<usize> {
+    let is_marker = |t: &RawTag| t.code == 100 && t.value.trim().eq_ignore_ascii_case("AcDbMaterial");
+    let mut markers = tags.iter().enumerate().filter(|(_, t)| is_marker(t));
+    let (marker, _) = markers.next()?;
+    if markers.next().is_some() {
+        return None;
+    }
+    let start = marker + 1;
+    let end = tags.iter().skip(start).position(|t| t.code == 100).map_or(tags.len(), |k| start + k);
+    let mut names = (start..end).filter(|&i| tags[i].code == 1);
+    let name = names.next()?;
+    names.next().is_none().then_some(name)
 }
 
 /// Whether a symbol name belongs to an attached xref (`xref|name`): the DXF writer leaves such
@@ -589,6 +686,120 @@ mod tests {
         assert_eq!(f.targets.get(&Handle(0x10)), Some(&key("BLOCK_RECORD", "GATE")));
         assert_eq!(f.targets.get(&Handle(0x11)), Some(&key("BLOCK", "GATE")));
         assert_eq!(f.targets.get(&Handle(0x12)), Some(&key("LAYER", "DOOR")));
+    }
+
+    fn tag(code: i32, value: &str) -> RawTag {
+        RawTag { code, value: value.to_string() }
+    }
+
+    /// An `ACAD_MATERIAL` dictionary (handle 0x20) with Global (0x21) and Steel (0x22), and an
+    /// unrelated MATERIAL object (0x23) the dictionary doesn't name.
+    fn with_materials() -> Foreign {
+        let material = |h: u64, name: &str| ForeignObject {
+            handle: Handle(h),
+            kind: "MATERIAL".into(),
+            tags: vec![tag(5, &format!("{h:X}")), tag(330, "20"), tag(100, "AcDbMaterial"), tag(1, name), tag(2, "desc 1")],
+        };
+        let dict = ForeignObject {
+            handle: Handle(0x20),
+            kind: "DICTIONARY".into(),
+            tags: vec![tag(5, "20"), tag(100, "AcDbDictionary"), tag(281, "1"), tag(3, "Global"), tag(350, "21"), tag(3, "Steel"), tag(350, "22")],
+        };
+        Foreign {
+            objects: vec![dict, material(0x21, "Global"), material(0x22, "Steel"), material(0x23, "Steel")],
+            dictionary: vec![("ACAD_MATERIAL".into(), Handle(0x20))],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn materials_are_the_acad_material_entries() {
+        let f = with_materials();
+        assert_eq!(f.materials(), [("Global".to_string(), Handle(0x21)), ("Steel".to_string(), Handle(0x22))]);
+        assert!(Foreign::default().materials().is_empty());
+        // A 3 not followed by a handle group is not an entry.
+        let mut odd = with_materials();
+        odd.objects[0].tags.extend([tag(3, "Loose"), tag(281, "1"), tag(3, "End")]);
+        // Only a key (group 3) names an entry, not another group before a handle.
+        odd.objects[0].tags.extend([tag(2, "NotAKey"), tag(350, "21")]);
+        assert_eq!(odd.materials().len(), 2);
+        // Another named object dictionary entry before it is not the material dictionary.
+        let mut other = with_materials();
+        other.objects.insert(0, ForeignObject { handle: Handle(0x30), kind: "DICTIONARY".into(), tags: vec![tag(3, "Thing"), tag(350, "31")] });
+        other.dictionary.insert(0, ("ACME_THINGS".into(), Handle(0x30)));
+        assert_eq!(other.materials().len(), 2);
+        assert!(!other.rename_material("Thing", "X"));
+        // A key whose handle doesn't read as one is not an entry: neither listed nor renamed.
+        let mut bad = with_materials();
+        bad.objects[0].tags.splice(3..3, [tag(3, "Steel"), tag(350, "ZZ")]);
+        assert_eq!(bad.materials().len(), 2);
+        assert!(bad.rename_material("Steel", "Iron"));
+        assert_eq!(bad.objects[0].tags[3].value, "Steel", "the unreadable entry stays");
+        assert_eq!(bad.materials()[1].0, "Iron");
+    }
+
+    #[test]
+    fn rename_material_changes_the_key_and_the_material_name_only() {
+        let mut f = with_materials();
+        assert!(f.rename_material("steel", "Iron"));
+        assert_eq!(f.materials(), [("Global".to_string(), Handle(0x21)), ("Iron".to_string(), Handle(0x22))]);
+        let name = |f: &Foreign, i: usize| f.objects[i].tags.iter().find(|t| t.code == 1).unwrap().value.clone();
+        assert_eq!(name(&f, 2), "Iron");
+        assert_eq!(name(&f, 1), "Global");
+        assert_eq!(name(&f, 3), "Steel", "a MATERIAL the dictionary doesn't name for it stays");
+        assert_eq!(f.objects[2].tags.last().unwrap().value, "desc 1");
+        assert!(!f.rename_material("Nope", "X"));
+        assert!(!Foreign::default().rename_material("Iron", "X"));
+        // The name is group 1 after the AcDbMaterial marker, not an earlier group 1.
+        let mut g = with_materials();
+        g.objects[2].tags.insert(1, tag(1, "not the name"));
+        assert!(g.rename_material("Steel", "Iron"));
+        assert_eq!(g.objects[2].tags[1].value, "not the name");
+        assert_eq!(g.objects[2].tags[4].value, "Iron");
+    }
+
+    #[test]
+    fn a_material_without_one_name_of_its_own_is_not_renamed() {
+        let unchanged = |f: &mut Foreign, why: &str| {
+            let before = f.clone();
+            assert!(!f.can_rename_material("Steel"), "{why}");
+            assert!(!f.rename_material("Steel", "Iron"), "{why}");
+            assert_eq!(*f, before, "{why}: neither the dictionary key nor any group 1 changes");
+        };
+        let steel = |f: &mut Foreign, tags: Vec<RawTag>| f.objects[2].tags = tags;
+        let mut f = with_materials();
+        assert!(f.can_rename_material("STEEL"));
+        // The dictionary names a handle no kept object has.
+        f.objects.remove(2);
+        unchanged(&mut f, "an unresolved material reference");
+        let mut f = with_materials();
+        f.objects[2].kind = "XRECORD".into();
+        unchanged(&mut f, "the handle names another kind of object");
+        let mut f = with_materials();
+        f.objects.push(ForeignObject { handle: Handle(0x22), kind: "XRECORD".into(), tags: vec![tag(1, "Other")] });
+        unchanged(&mut f, "two objects with the material's handle");
+        let mut f = with_materials();
+        steel(&mut f, vec![tag(5, "22"), tag(1, "Steel"), tag(2, "desc")]);
+        unchanged(&mut f, "no AcDbMaterial subclass: a group 1 before it is not the name");
+        let mut f = with_materials();
+        steel(&mut f, vec![tag(5, "22"), tag(1, "Steel"), tag(100, "AcDbMaterial"), tag(2, "desc")]);
+        unchanged(&mut f, "the subclass has no group 1");
+        let mut f = with_materials();
+        steel(&mut f, vec![tag(100, "AcDbMaterial"), tag(2, "desc"), tag(100, "AcDbLater"), tag(1, "Steel")]);
+        unchanged(&mut f, "a group 1 in a later subclass is not the name");
+        let mut f = with_materials();
+        steel(&mut f, vec![tag(100, "AcDbMaterial"), tag(1, "Steel"), tag(1, "Steel")]);
+        unchanged(&mut f, "two names in the subclass");
+        let mut f = with_materials();
+        steel(&mut f, vec![tag(100, "AcDbMaterial"), tag(1, "Steel"), tag(100, "AcDbMaterial"), tag(1, "Steel")]);
+        unchanged(&mut f, "two AcDbMaterial subclasses");
+        // With a later subclass that holds a group 1 too, the subclass's own name is the one renamed.
+        let mut f = with_materials();
+        steel(&mut f, vec![tag(1, "Before"), tag(100, "AcDbMaterial"), tag(1, "Steel"), tag(100, "AcDbLater"), tag(1, "After")]);
+        assert!(f.rename_material("Steel", "Iron"));
+        let values: Vec<&str> = f.objects[2].tags.iter().map(|t| t.value.as_str()).collect();
+        assert_eq!(values, ["Before", "AcDbMaterial", "Iron", "AcDbLater", "After"]);
+        assert_eq!(f.materials()[1].0, "Iron");
     }
 
     fn kept(handle: u64, kind: &str, tags: &[(i32, &str)]) -> ForeignObject {
