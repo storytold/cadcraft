@@ -1173,6 +1173,7 @@ fn run_rename(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             };
             d.layers.iter_mut().for_each(|l| fix(&mut l.linetype));
+            d.layer_states.iter_mut().flat_map(|s| s.layers.iter_mut()).for_each(|l| fix(&mut l.linetype));
             if d.header.str("CELTYPE", "ByLayer").eq_ignore_ascii_case(&from) {
                 d.header.set_str("CELTYPE", &to);
             }
@@ -1221,6 +1222,25 @@ mod tests {
         assert_eq!(col(&s), Color::ByLayer);
         s.execute("properties.set", &json!({ "handles": [h], "color": 0 })).unwrap();
         assert_eq!(col(&s), Color::ByBlock);
+    }
+
+    /// A saved layer state follows a renamed linetype: restoring it gave the layer the old name,
+    /// which the drawing no longer had.
+    #[test]
+    fn a_layer_state_follows_a_renamed_linetype() {
+        let mut s = Session::new();
+        s.execute("linetype", &json!({ "load": "DASHED" })).unwrap();
+        s.execute("layer.new", &json!({ "name": "GUIDE", "linetype": "DASHED" })).unwrap();
+        s.execute("layerstate.save", &json!({ "name": "S" })).unwrap();
+        s.execute("layer.set", &json!({ "name": "GUIDE", "linetype": "Continuous" })).unwrap();
+        s.execute("rename", &json!({ "table": "linetype", "from": "dashed", "to": "TIRETS" })).unwrap();
+        s.execute("layerstate.restore", &json!({ "name": "S" })).unwrap();
+        assert_eq!(s.doc().unwrap().layer("GUIDE").unwrap().linetype, "TIRETS");
+        for _ in 0..2 {
+            s.execute("undo", &json!({})).unwrap();
+        }
+        s.execute("layerstate.restore", &json!({ "name": "S" })).unwrap();
+        assert_eq!(s.doc().unwrap().layer("GUIDE").unwrap().linetype, "DASHED", "undo takes the state back too");
     }
 
     #[test]
