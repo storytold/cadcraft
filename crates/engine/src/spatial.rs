@@ -99,6 +99,9 @@ struct Context {
     /// TEXTSIZE and the text styles' fixed heights: a text stored without a height measures at
     /// them ([`Drawing::text_height`]).
     text_heights: Vec<u64>,
+    /// The text styles' fonts: a dimension that moves its text off the line measures as drawn
+    /// ([`crate::select::pick_bounds`]).
+    fonts: Vec<(String, u64)>,
     /// The OLE objects whose pictures were loaded ([`cadcraft_doc::Rasters::ole_keys`]): an OLE
     /// frame is measured by its frame once its picture is loaded, by its proxy graphics before.
     /// A drawing's pictures load just after it opens, while its index may be building ([`warm`]).
@@ -115,6 +118,7 @@ impl Context {
             anno: anno_key(d),
             hidden_layers: hidden_layers(d).map(str::to_owned).collect(),
             text_heights: text_heights(d).collect(),
+            fonts: fonts(d).map(|(font, width)| (font.to_owned(), width)).collect(),
             ole: d.rasters.ole_keys().collect(),
         }
     }
@@ -129,6 +133,7 @@ impl Context {
             && self.anno == anno_key(d)
             && self.hidden_layers.iter().map(String::as_str).eq(hidden_layers(d))
             && self.text_heights.iter().copied().eq(text_heights(d))
+            && self.fonts.iter().map(|(font, width)| (font.as_str(), *width)).eq(fonts(d))
             && self.ole.iter().copied().eq(d.rasters.ole_keys())
     }
 }
@@ -152,6 +157,11 @@ pub struct SpatialIndex {
 /// fixed height.
 fn text_heights(d: &Drawing) -> impl Iterator<Item = u64> + '_ {
     std::iter::once(d.header.f64("TEXTSIZE", 2.5).to_bits()).chain(d.text_styles.iter().map(|s| s.height.to_bits()))
+}
+
+/// Each text style's font and width factor.
+fn fonts(d: &Drawing) -> impl Iterator<Item = (&str, u64)> {
+    d.text_styles.iter().map(|s| (s.font.as_str(), s.width_factor.to_bits()))
 }
 
 /// What annotative objects' bounds depend on besides the objects themselves.
@@ -192,7 +202,7 @@ impl SpatialIndex {
     }
 
     /// Build, reusing `prev` for chunks the two stores share (only when the bounds context —
-    /// blocks, dimension styles, DIMSCALE, ATTMODE, hidden layers, text heights — is the same).
+    /// blocks, dimension styles, DIMSCALE, ATTMODE, hidden layers, text heights, fonts — is the same).
     fn build_from(d: &Drawing, store: &EntityStore, prev: Option<&SpatialIndex>) -> SpatialIndex {
         let prev = prev.filter(|p| p.context.is_of(d));
         let old: std::collections::HashMap<usize, Arc<ChunkIx>> =

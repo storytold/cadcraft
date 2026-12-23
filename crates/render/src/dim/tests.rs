@@ -812,6 +812,35 @@ fn dimtmove_1_leader_lands_along_the_text() {
 }
 
 #[test]
+fn dimtmove_1_leader_lands_only_where_it_was_measured() {
+    // #2513: with ticks on AutoCAD draws no such landing, and it was not measured for framed or
+    // turned text. Their leader stays one piece.
+    let plain = lin((0.0, 0.0), (0.5, 0.0), (0.0, 5.0), 0.0);
+    let turned = Dimension { text_rotation: 0.6, ..plain.clone() };
+    let mut inspected = plain.clone();
+    inspected.marks.inspect = Some(Default::default());
+    let style = |change: &dyn Fn(&mut DimStyle)| {
+        st_with(|s| {
+            s.text_move = 1;
+            s.text_above = 1;
+            change(s);
+        })
+    };
+    let in_one_piece = |d: &Dimension, st: DimStyle| {
+        let g = dimension_geometry(d, &st, 1.0);
+        let from_line = |l: &&Vec<Vec2>| l.iter().any(|p| (p.y - 5.0).abs() > 1e-9) && g.text_leader.is_some_and(|(a, _)| l[0].dist(a) < 1e-9);
+        let out: Vec<_> = g.lines_of(LineRole::Dim).filter(from_line).collect();
+        assert_eq!(out.len(), 1, "one leader: {out:?}");
+        g.text_leader.is_some_and(|(_, end)| out[0][1].dist(end) < 1e-9)
+    };
+    assert!(!in_one_piece(&plain, style(&|_| {})), "plain text has a landing after the leader's corner");
+    assert!(in_one_piece(&plain, style(&|s| s.tick_size = 0.1)), "DIMTSZ");
+    assert!(in_one_piece(&plain, style(&|s| s.text_gap = -s.text_gap)), "framed by DIMGAP");
+    assert!(in_one_piece(&inspected, style(&|_| {})), "framed by DIMINSPECT");
+    assert!(in_one_piece(&turned, style(&|_| {})), "turned text");
+}
+
+#[test]
 fn tolerance_and_limits() {
     let d = lin((0.0, 0.0), (10.0, 0.0), (0.0, 5.0), 0.0);
     let sym = dimension_geometry(

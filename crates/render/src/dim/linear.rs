@@ -246,12 +246,14 @@ fn moved_text_distance(config: &DimConfig<'_>, state: &LinearDimState) -> f64 {
 /// reads, then lands along the text: under all of it, or with DIMTAD 0 up to it.
 ///
 /// Observed by the reporter of #2513 on dimensions AutoCAD 2026 drew, not from a published source,
-/// with the settings [`moved_text_distance`] lists plus DIMTAD 0. DIMTAD 2 to 4 follow DIMTAD 1
-/// unmeasured. None for what is known to differ (DIMTSZ on) or was not measured and has a place
-/// of its own already: text not along the dimension line and `\X` text.
+/// with the settings [`moved_text_distance`] lists, and once with DIMTAD 0. DIMTAD 2 to 4 follow
+/// DIMTAD 1 and DIMTVP follows DIMTAD 0, all unmeasured. None for what is known to differ (DIMTSZ
+/// on) or was not measured and has a place of its own already: text not along the dimension line,
+/// framed text and `\X` text.
 fn landed_text(config: &DimConfig<'_>, state: &LinearDimState) -> Option<([Vec2; 3], Vec2)> {
     let reading = state.text_axis;
-    if config.style.text_move != 1 || config.tick_size > 0.0 || state.split || reading.cross(state.u).abs() > 1e-6 {
+    let framed = config.style.text_gap < 0.0 || config.dimension.marks.inspect.is_some();
+    if config.style.text_move != 1 || config.tick_size > 0.0 || state.split || framed || reading.cross(state.u).abs() > 1e-6 {
         return None;
     }
     let distance = moved_text_distance(config, state);
