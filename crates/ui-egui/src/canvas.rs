@@ -1069,7 +1069,7 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                 }
                 if press_takes(app, &xf, pos) {
                     let opened = press_at(app, &xf, ui.ctx(), pos, m);
-                    app.canvas.press = Some(press::Press::new(pos, opened));
+                    app.canvas.press = Some(press::Press::new(pos, opened).with_shift(m.shift));
                 } else if !app.session.realtime_zoom_active() && !app.session.realtime_pan_active() {
                     // A grip with no command running: clicked when the button comes up. egui
                     // calls a press held longer than 0.8 s a drag, and a slow drawing's frames
@@ -1104,6 +1104,8 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                     if let Err(e) = done {
                         app.session.echo(e.to_string());
                     }
+                } else if p.may_clear(pos) {
+                    app.session.idle_release();
                 }
             }
         }
@@ -1497,7 +1499,7 @@ fn press_at(app: &mut CadApp, xf: &Xf, ctx: &egui::Context, pos: Pos2, mods: egu
         if let Err(e) = result {
             app.session.echo(e.to_string());
         }
-    } else if let Err(e) = app.session.idle_click(raw, mods.shift) {
+    } else if let Err(e) = app.session.idle_press(raw, mods.shift) {
         app.session.echo(e.to_string());
     }
     !had_window && app.session.pending_window.is_some()

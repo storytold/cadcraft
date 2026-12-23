@@ -31,6 +31,9 @@ pub(crate) const DRAG_DELAY: f64 = 0.25;
 /// a click made while the mouse moves drifts less (the moving clicks the tests make that open or
 /// close a window end 15 to 45 points from the press), so a release this far away was a drag.
 pub(crate) const SWEEP_DISTANCE: f32 = 150.0;
+/// How far (points) from the press a click may end and still clear the selection (PICKDESELECT):
+/// more than a click made while the mouse moves drifts, less than a window drawn in a hurry.
+const CLEAR_DISTANCE: f32 = 50.0;
 
 /// A primary-button press being held.
 #[derive(Clone, Copy, Debug)]
@@ -40,6 +43,8 @@ pub(crate) struct Press {
     left_at: Option<f64>,
     /// The press opened a selection window (set its first corner).
     pub(crate) opened_window: bool,
+    /// Shift was held at a press that opened a window.
+    shift: bool,
     /// The press went down on a grip with no command running, with these modifiers: it is a click
     /// on the grip if the button comes up near it ([`Self::grip_click`]).
     on_grip: Option<Modifiers>,
@@ -47,12 +52,23 @@ pub(crate) struct Press {
 
 impl Press {
     pub(crate) fn new(origin: Pos2, opened_window: bool) -> Self {
-        Self { origin, left_at: None, opened_window, on_grip: None }
+        Self { origin, left_at: None, opened_window, shift: false, on_grip: None }
+    }
+
+    /// The same press with Shift held or not.
+    pub(crate) fn with_shift(self, shift: bool) -> Self {
+        Self { shift, ..self }
+    }
+
+    /// For a press that opened a window and came up at `pos` as a click: whether that is a plain
+    /// click on the spot, which may clear the selection (PICKDESELECT).
+    pub(crate) fn may_clear(&self, pos: Pos2) -> bool {
+        self.opened_window && !self.shift && pos.distance(self.origin) <= CLEAR_DISTANCE
     }
 
     /// A press on a grip with no command running, acted on when the button comes up.
     pub(crate) fn on_grip(origin: Pos2, modifiers: Modifiers) -> Self {
-        Self { origin, left_at: None, opened_window: false, on_grip: Some(modifiers) }
+        Self { origin, left_at: None, opened_window: false, shift: false, on_grip: Some(modifiers) }
     }
 
     /// For a press on a grip ([`Self::on_grip`]) whose button came up at `pos`: `Some` (where it

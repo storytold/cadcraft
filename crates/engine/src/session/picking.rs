@@ -50,11 +50,35 @@ impl Session {
         })
     }
 
-    /// A click with no command running: pick/toggle objects or start a selection window.
+    /// A click with no command running: [`Self::idle_press`], then [`Self::idle_release`].
+    pub fn idle_click(&mut self, p: Vec2, shift: bool) -> Result<()> {
+        let had_window = self.pending_window.is_some();
+        self.idle_press(p, shift)?;
+        if !had_window && !shift {
+            self.idle_release();
+        }
+        Ok(())
+    }
+
+    /// The press that opened a selection window with no command running came up as a click, without
+    /// Shift and not as a drag. The window waits for its other corner; with PICKDESELECT on and
+    /// objects selected, the click clears the selection instead.
+    pub fn idle_release(&mut self) {
+        if self.settings.pickdeselect
+            && self.running.is_none()
+            && self.pending_window.as_ref().is_some_and(|w| !w.during_command)
+            && !self.selection().is_empty()
+        {
+            self.pending_window = None;
+            self.set_selection(Vec::new());
+        }
+    }
+
+    /// A press with no command running: pick/toggle objects or start a selection window.
     ///
     /// PICKADD on (the default): picks add to the selection and Shift removes. PICKADD off: each pick
     /// replaces the selection and Shift adds (Shift+pick on a selected object removes it).
-    pub fn idle_click(&mut self, p: Vec2, shift: bool) -> Result<()> {
+    pub fn idle_press(&mut self, p: Vec2, shift: bool) -> Result<()> {
         // A click comes after the value the frames are working out, as every input does.
         self.lisp_settle_answer();
         let space = self.space();
@@ -79,7 +103,7 @@ impl Session {
         Ok(())
     }
 
-    /// An idle click that picked `h`, with [`Self::idle_click`]'s PICKADD and Shift rules.
+    /// An idle click that picked `h`, with [`Self::idle_press`]'s PICKADD and Shift rules.
     fn idle_pick(&mut self, h: Handle, shift: bool) {
         let pickadd = self.settings.pickadd;
         // With group selection the object's selectable groups come (or go) with it.
@@ -140,7 +164,7 @@ impl Session {
     }
 
     /// Pick `h` from the selection cycling list, as a click on it alone would have: into the
-    /// command at "Select objects", else into the selection (Shift as for [`Self::idle_click`]).
+    /// command at "Select objects", else into the selection (Shift as for [`Self::idle_press`]).
     pub fn pick_cycled(&mut self, h: Handle, shift: bool) -> Result<()> {
         // Whether a command takes the pick is known once the value the frames are working out
         // has answered its prompt: that value can end the command.

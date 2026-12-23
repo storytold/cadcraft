@@ -95,6 +95,9 @@ pub struct Settings {
     /// PICKDRAG: false = two-click windows (0), true = clicks or dragging (2).
     /// Drag-only mode (1) is not supported yet.
     pub pickdrag: bool,
+    /// PICKDESELECT: with no command running and objects selected, a click on empty space clears
+    /// the selection (true, 1) instead of starting a selection window (false, 0). CADCraft only.
+    pub pickdeselect: bool,
     /// PICKSTYLE: bit 1 picks whole selectable groups ([`cmd::groups`]), bit 2 picks an
     /// associative hatch's boundary objects with it.
     pub pickstyle: u8,
@@ -212,6 +215,7 @@ impl Default for Settings {
             copymode: false,
             proxy_objects_import: 0,
             pickdrag: true,
+            pickdeselect: false,
             pickstyle: 1,
             groupdisplaymode: 2,
             gripsize: 5.0,

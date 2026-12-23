@@ -41,3 +41,28 @@ fn two_click_selection_works_with_drag_disabled() {
     s.execute("setvar", &json!({"name":"PICKDRAG","value":2})).unwrap();
     assert!(s.begin_window(Vec2::new(-5.0, -5.0)));
 }
+
+#[test]
+fn pickdeselect_clears_on_an_empty_click_without_shift() {
+    let (empty, on_line) = (Vec2::new(-5.0, -5.0), Vec2::new(5.0, 0.0));
+    let drawn = || {
+        let mut s = Session::new();
+        s.execute("line", &json!({"points":[[0,0],[10,0]]})).unwrap();
+        s
+    };
+    let mut s = drawn();
+    s.idle_click(on_line, false).unwrap();
+    s.idle_click(empty, false).unwrap();
+    assert!(s.pending_window.is_some() && s.selection().len() == 1, "off by default");
+
+    s.cancel();
+    s.cmdline("PICKDESELECT 1").unwrap();
+    let saved = options::profile(&s);
+    let mut s = drawn();
+    options::restore(&mut s, &saved);
+    s.idle_click(on_line, false).unwrap();
+    s.idle_click(empty, true).unwrap();
+    assert!(s.pending_window.take().is_some() && s.selection().len() == 1, "Shift+click starts a window");
+    s.idle_click(empty, false).unwrap();
+    assert!(s.pending_window.is_none() && s.selection().is_empty());
+}

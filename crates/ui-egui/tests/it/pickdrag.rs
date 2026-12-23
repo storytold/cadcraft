@@ -23,8 +23,12 @@ fn harness() -> Harness<'static, CadApp> {
 }
 
 fn button(h: &mut Harness<'_, CadApp>, p: Pos2, pressed: bool) {
+    button_with(h, p, pressed, Modifiers::NONE);
+}
+
+fn button_with(h: &mut Harness<'_, CadApp>, p: Pos2, pressed: bool, modifiers: Modifiers) {
     h.event(Event::PointerMoved(p));
-    h.event(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+    h.event(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed, modifiers });
     h.run_steps(1);
 }
 
@@ -90,6 +94,65 @@ fn drag_is_disabled_but_two_clicks_still_complete_the_window() {
         drag(&mut h, b, away);
         assert!(h.state().session.pending_window.is_none());
         assert_eq!(h.state().session.selection().len(), 1);
+    }
+}
+
+#[test]
+fn with_pickdeselect_a_click_on_empty_space_clears_the_selection_and_a_drag_still_adds() {
+    let mut h = harness();
+    h.state_mut().session.execute("line", &json!({"points":[[0,5],[10,5]]})).unwrap();
+    h.state_mut().run("options", json!({"PICKDESELECT":1})).unwrap();
+    h.state_mut().session.idle_click(Vec2::new(5.0, 0.0), false).unwrap();
+    assert_eq!(h.state().session.selection().len(), 1);
+    h.run_steps(2);
+    let xf = h.state().canvas.xf.unwrap();
+    let at = |x, y| xf.to_screen(Vec2::new(x, y));
+
+    drag(&mut h, at(-2.0, 4.0), at(12.0, 6.0));
+    assert_eq!(h.state().session.selection().len(), 2, "the window adds to the selection");
+    h.run_steps(30);
+    for window in [false, true] {
+        button(&mut h, at(-2.0, -4.0), true);
+        button(&mut h, at(-2.0, -4.0), false);
+        assert!(h.state().session.selection().is_empty());
+        assert_eq!(h.state().session.pending_window.is_some(), window, "only the second click starts a window");
+        h.run_steps(30);
+    }
+}
+
+#[test]
+fn with_pickdeselect_only_a_plain_idle_click_on_the_spot_clears_the_selection() {
+    // Shift let go before the button; a window drawn too fast to count as a drag; a command's own
+    // selection. The window waits for its other corner and nothing is lost.
+    for case in ["shift", "quick", "command"] {
+        let mut h = harness();
+        h.state_mut().ui.dialog = Some("options:selection".into());
+        h.run_steps(3);
+        h.get_by_label("Click empty space to clear the selection").click();
+        h.run_steps(2);
+        h.state_mut().ui.dialog = None;
+        let xf = h.state().canvas.xf.unwrap();
+        let (line, empty) = (xf.to_screen(Vec2::new(5.0, 0.0)), xf.to_screen(Vec2::new(-2.0, -4.0)));
+        if case == "command" {
+            h.state_mut().session.start("select").unwrap();
+        }
+        h.run_steps(2);
+        button(&mut h, line, true);
+        button(&mut h, line, false);
+        h.run_steps(30);
+        button_with(&mut h, empty, true, if case == "shift" { Modifiers::SHIFT } else { Modifiers::NONE });
+        let end = if case == "quick" { empty + vec2(100.0, 0.0) } else { empty };
+        // Both in one frame: the harness gives each queued event a frame of its own.
+        let up = Event::PointerButton { pos: end, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE };
+        h.input_mut().events.extend([Event::PointerMoved(end), up]);
+        h.run_steps(1);
+        let s = &mut h.state_mut().session;
+        assert!(s.pending_window.is_some(), "{case}");
+        if case == "command" {
+            s.pending_window = None;
+            s.cmdline("").unwrap();
+        }
+        assert_eq!(s.selection().len(), 1, "{case}");
     }
 }
 
