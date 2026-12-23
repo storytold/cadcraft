@@ -2822,6 +2822,170 @@ fn wide_polyline_centre_line_is_drawn_on_screen_only() {
     }
 }
 
+/// #4280: a segment of width 0 after a wide one has no band; plots and exports still draw it as the
+/// centre line of a polyline without width (it was dropped in v0.22.1).
+#[test]
+fn wide_polyline_zero_width_segment_is_plotted() {
+    let mut d = Drawing::new_imperial();
+    let mut wide = PolyVertex::new(Vec2::new(0.0, 0.0));
+    wide.start_width = 0.5;
+    wide.end_width = 0.5;
+    let vertices = vec![wide, PolyVertex::new(Vec2::new(3.0, 0.0)), PolyVertex::new(Vec2::new(3.0, 3.0))];
+    let p = cadcraft_doc::LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 0.0, plinegen: false };
+    d.add(&Space::Model, Common::default(), EntityKind::LwPolyline(p)).unwrap();
+    let opts = Options { lineweights: true, ..screen(0.01, None) };
+    for l in [build_plot(&d, &Space::Model, &opts), build(&d, &Space::Model, &Options { min_dash: 0.0, ..opts.clone() })] {
+        assert!(l.prims.iter().any(|p| p.kind == Kind::Tris), "the band of the wide segment");
+        let lines: Vec<&DPrim> = l.prims.iter().filter(|p| p.kind == Kind::Polyline).collect();
+        assert_eq!(lines.len(), 1, "one centre line, for the segment without width");
+        let pts = l.points(lines[0]);
+        assert!(pts.iter().all(|q| (q.x - 3.0).abs() < 1e-9), "along the segment from (3, 0) to (3, 3)");
+        assert!(pts.iter().any(|q| q.y.abs() < 1e-9) && pts.iter().any(|q| (q.y - 3.0).abs() < 1e-9), "both ends of the segment");
+    }
+}
+
+/// `d` plotted and exported, with FILLMODE on and then off.
+fn plot_and_export_filled_and_outlined(d: &mut Drawing, opts: &Options) -> Vec<DisplayList> {
+    let mut lists = Vec::new();
+    for fill in [1, 0] {
+        d.header.set_i64("FILLMODE", fill);
+        lists.push(build_plot(d, &Space::Model, opts));
+        lists.push(build(d, &Space::Model, &Options { min_dash: 0.0, ..opts.clone() }));
+    }
+    lists
+}
+
+/// #4280: the dots of a dotted linetype on the segment without width are drawn once, not once by the
+/// band's pass and once more by the centre line.
+#[test]
+fn wide_polyline_zero_width_segment_dots_are_drawn_once() {
+    let mut d = Drawing::new_imperial();
+    d.linetypes.extend(cadcraft_doc::library::standard_linetypes().into_iter().filter(|l| l.name == "DOT"));
+    let mut wide = PolyVertex::new(Vec2::new(0.0, 0.0));
+    wide.start_width = 0.5;
+    wide.end_width = 0.5;
+    let vertices = vec![wide, PolyVertex::new(Vec2::new(3.0, 0.0)), PolyVertex::new(Vec2::new(3.0, 3.0))];
+    let p = cadcraft_doc::LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 0.0, plinegen: false };
+    let common = Common { linetype: "DOT".into(), ..Default::default() };
+    d.add(&Space::Model, common, EntityKind::LwPolyline(p)).unwrap();
+    let opts = Options { lineweights: true, ..screen(0.01, None) };
+    for l in plot_and_export_filled_and_outlined(&mut d, &opts) {
+        let dots: Vec<Vec2> = l.prims.iter().filter(|p| p.kind == Kind::Point).flat_map(|p| l.points(p).iter().copied()).collect();
+        assert!(!dots.is_empty(), "the dots along the segment without width");
+        for (i, a) in dots.iter().enumerate() {
+            assert!(dots.iter().skip(i + 1).all(|b| (a.x - b.x).abs() > 1e-9 || (a.y - b.y).abs() > 1e-9), "no dot twice");
+        }
+    }
+}
+
+/// #4280: with PLINEGEN the dashes of the segment without width follow the pattern laid along the
+/// whole polyline, as the band's do, not a pattern restarted at that segment.
+#[test]
+fn wide_polyline_zero_width_segment_follows_plinegen_pattern() {
+    let mut d = Drawing::new_imperial();
+    d.linetypes.extend(cadcraft_doc::library::standard_linetypes().into_iter().filter(|l| l.name == "DASHDOT"));
+    let mut wide = PolyVertex::new(Vec2::new(0.0, 0.0));
+    wide.start_width = 0.5;
+    wide.end_width = 0.5;
+    let vertices = vec![wide, PolyVertex::new(Vec2::new(10.5, 0.0)), PolyVertex::new(Vec2::new(10.5, 10.0))];
+    let p = cadcraft_doc::LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 0.0, plinegen: true };
+    let common = Common { linetype: "DASHDOT".into(), ..Default::default() };
+    d.add(&Space::Model, common, EntityKind::LwPolyline(p)).unwrap();
+    let opts = Options { lineweights: true, ..screen(0.01, None) };
+    for l in plot_and_export_filled_and_outlined(&mut d, &opts) {
+        // The pattern is 1 long and starts at 0.5 on the segment (the polyline is 20.5 long, so its
+        // dashes start at whole numbers): each dash of the segment starts at y = 0.5 + k.
+        let on_segment = |p: &&DPrim| p.kind == Kind::Polyline && l.points(p).iter().all(|q| (q.x - 10.5).abs() < 1e-9);
+        let dashes: Vec<&DPrim> = l.prims.iter().filter(on_segment).collect();
+        assert!(dashes.len() >= 5, "the dashes of the segment without width");
+        for dash in dashes {
+            let y = l.points(dash).iter().map(|q| q.y).fold(f64::MAX, f64::min);
+            assert!(((y - 0.5) - (y - 0.5).round()).abs() < 1e-6, "a dash starts at {y}");
+        }
+        let dots: Vec<Vec2> = l.prims.iter().filter(|p| p.kind == Kind::Point).flat_map(|p| l.points(p).iter().copied()).collect();
+        for (i, a) in dots.iter().enumerate() {
+            assert!(dots.iter().skip(i + 1).all(|b| (a.x - b.x).abs() > 1e-9 || (a.y - b.y).abs() > 1e-9), "no dot twice");
+        }
+    }
+}
+
+/// #4280: with PLINEGEN the text of a linetype on the segment without width stays in the gaps of the
+/// pattern laid along the whole polyline: that segment draws as it does on a polyline without width.
+#[test]
+fn wide_polyline_zero_width_segment_keeps_plinegen_linetype_text() {
+    let drawing = |width: f64| {
+        let mut d = Drawing::new_imperial();
+        d.linetypes.push(gas_text_linetype());
+        let mut first = PolyVertex::new(Vec2::new(0.0, 0.0));
+        first.start_width = width;
+        first.end_width = width;
+        let vertices = vec![first, PolyVertex::new(Vec2::new(40.0, 0.0)), PolyVertex::new(Vec2::new(40.0, 100.0))];
+        let p = cadcraft_doc::LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 0.0, plinegen: true };
+        let common = Common { linetype: "GAS".into(), ..Default::default() };
+        d.add(&Space::Model, common, EntityKind::LwPolyline(p)).unwrap();
+        d
+    };
+    let opts = Options { lineweights: true, ..screen(0.01, None) };
+    // What is drawn along the second segment, clear of the first one and its text.
+    let above = |l: &DisplayList| l.prims.iter().flat_map(|p| l.points(p).iter().copied()).filter(|q| q.y > 20.0).collect::<Vec<Vec2>>();
+    let want = above(&build_plot(&drawing(0.0), &Space::Model, &opts));
+    assert!(want.iter().any(|q| (q.x - 40.0).abs() > 1.0), "the text stands beside the segment");
+    for l in plot_and_export_filled_and_outlined(&mut drawing(0.5), &opts) {
+        let got = above(&l);
+        assert_eq!(got.len(), want.len());
+        assert!(got.iter().zip(&want).all(|(a, b)| a.dist(*b) < 1e-6), "the dashes and text of the whole pattern");
+    }
+}
+
+/// #4280: with PLINEGEN a dash that ends where a segment without width meets a wide one is drawn
+/// along the whole of that segment.
+#[test]
+fn wide_polyline_zero_width_segment_keeps_a_dash_ending_at_the_wide_one() {
+    let mut d = Drawing::new_imperial();
+    d.linetypes.push(cadcraft_doc::Linetype::simple("LONGDASH", "", &[2.0, -1.0]));
+    let mut wide = PolyVertex::new(Vec2::new(0.0, 1.0));
+    wide.start_width = 0.5;
+    wide.end_width = 0.5;
+    // 6 long, so the pattern's first dash is the piece from 0 to 1: the segment without width.
+    let vertices = vec![PolyVertex::new(Vec2::new(0.0, 0.0)), wide, PolyVertex::new(Vec2::new(5.0, 1.0))];
+    let p = cadcraft_doc::LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 0.0, plinegen: true };
+    let common = Common { linetype: "LONGDASH".into(), ..Default::default() };
+    d.add(&Space::Model, common, EntityKind::LwPolyline(p)).unwrap();
+    let opts = Options { lineweights: true, ..screen(0.01, None) };
+    for l in plot_and_export_filled_and_outlined(&mut d, &opts) {
+        let whole = |p: &DPrim| {
+            let pts = l.points(p);
+            p.kind == Kind::Polyline
+                && pts.iter().all(|q| q.x.abs() < 1e-9)
+                && pts.iter().any(|q| q.y.abs() < 1e-9)
+                && pts.iter().any(|q| (q.y - 1.0).abs() < 1e-9)
+        };
+        assert!(l.prims.iter().any(whole), "the dash along the segment without width");
+    }
+}
+
+/// #4280: a repeated vertex does not shift the widths of the segments after it: the last one, without
+/// width, still draws as a line, and only the wide ones have a band.
+#[test]
+fn wide_polyline_zero_width_segment_after_a_repeated_vertex_is_drawn() {
+    for lt in ["Continuous", "SHORTDASH"] {
+        let mut d = Drawing::new_imperial();
+        d.linetypes.push(cadcraft_doc::Linetype::simple("SHORTDASH", "", &[0.2, -0.1]));
+        let vertex = |(x, width): (f64, f64)| PolyVertex { start_width: width, end_width: width, ..PolyVertex::new(Vec2::new(x, 0.0)) };
+        let vertices = [(0.0, 0.5), (1.0, 0.0), (1.0, 0.5), (2.0, 0.0), (3.0, 0.0)].map(vertex).to_vec();
+        let p = cadcraft_doc::LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 0.0, plinegen: true };
+        let common = Common { linetype: lt.into(), ..Default::default() };
+        d.add(&Space::Model, common, EntityKind::LwPolyline(p)).unwrap();
+        let opts = Options { lineweights: true, ..screen(0.01, None) };
+        for l in plot_and_export_filled_and_outlined(&mut d, &opts) {
+            let thin = |p: &DPrim| p.kind == Kind::Polyline && l.points(p).iter().all(|q| q.x > 2.0 - 1e-9 && q.y.abs() < 1e-9);
+            assert!(l.prims.iter().any(thin), "{lt}: the segment without width");
+            let off_line = l.prims.iter().flat_map(|p| l.points(p)).filter(|q| q.y.abs() > 1e-9);
+            assert!(off_line.map(|q| q.x).fold(0.0, f64::max) < 2.0 + 1e-9, "{lt}: no band along it");
+        }
+    }
+}
+
 /// Each primitive stroked or filled on its own, as `render` did before it batched hairlines.
 fn render_one_by_one(list: &DisplayList, view: &View, o: &RasterOptions) -> tiny_skia::Pixmap {
     use tiny_skia::{FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
