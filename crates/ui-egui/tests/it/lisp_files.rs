@@ -146,6 +146,33 @@ fn launch_lisp_files_keep_their_order_and_wait_for_a_running_routine() {
     assert_eq!(app.session.lisp_var("B").as_number(), Some(7.0), "the second file loads once the routine ended");
 }
 
+/// Files queued behind a waiting routine stay with the drawing the first one was loaded in.
+#[test]
+fn queued_launch_lisp_files_stay_with_the_drawing_the_first_one_ran_in() {
+    let dir = crate::temp_dir::TempDir::new("launch-lisp-target");
+    let first = dir.file("first.lsp", b"(setq p (getpoint \"\nPick: \"))");
+    let second = dir.file("second.lsp", b"(setq b 1)");
+    for close_it in [false, true] {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let started = app.session.state().unwrap().uid;
+        app.open_lisp_files_after_reads([std::path::PathBuf::from(&first), std::path::PathBuf::from(&second)]);
+        app.session.cancel();
+        app.session.new_drawing(false);
+        assert_ne!(app.session.state().unwrap().uid, started);
+        if close_it {
+            app.session.execute("close", &serde_json::json!({ "index": 0 })).unwrap();
+        }
+        app.finish_opening();
+        if close_it {
+            assert!(app.session.lisp_var("B").as_number().is_none(), "not run in the survivor");
+            assert!(app.session.log.iter().any(|l| l.contains("second.lsp: not loaded")), "{:?}", app.session.log);
+        } else {
+            assert_eq!(app.session.state().unwrap().uid, started, "back in the drawing of the first file");
+            assert_eq!(app.session.lisp_var("B").as_number(), Some(1.0));
+        }
+    }
+}
+
 /// When the drawing a launch named does not open, its LISP files are not run in the stand-in.
 #[test]
 fn a_launch_lisp_file_is_not_loaded_when_its_drawing_does_not_open() {
