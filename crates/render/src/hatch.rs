@@ -5,8 +5,10 @@
 //! On-screen builds get a level of detail (`Options::min_dash` > 0 is two pixels, `Options::view`
 //! the area being looked at): a pattern whose lines run together on screen is drawn as a solid
 //! fill of its boundary ([`reads_solid`]), a dash or dot repeat under two pixels as a continuous
-//! line (as linetypes already are), and nothing is generated outside the view. Plots, exports and
-//! picks pass `min_dash = 0` and `view = None` and get every line.
+//! line (as linetypes already are), and nothing is generated outside the view. Plots and exports
+//! pass `min_dash = 0` and `view = None` and get every line, as does a pick of an object that fits
+//! the hit-geometry cache; a pick on a block reference too large to keep passes a `view` of its
+//! aperture (`build_entities_near`) and `min_dash = 0`.
 
 use super::{Builder, Ctx, Ink, ink, max_scale};
 use cadcraft_color::{Color, Rgb};
