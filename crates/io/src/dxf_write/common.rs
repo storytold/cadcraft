@@ -428,7 +428,8 @@ fn computed_text_insert(d: &Drawing, t: &Text, rotation: f64) -> Vec3 {
         backwards: t.backwards,
         upside_down: t.upside_down,
     };
-    let q = cadcraft_fonts::baseline_start(&cadcraft_render::style_font(&ts), &t.value, &p);
+    let font = cadcraft_fonts::TextFont::resolve_style_raw(&ts.font, &ts.big_font, ts.vertical);
+    let q = cadcraft_fonts::baseline_start(&font, &t.value, &p);
     // Justification recalculates the baseline in XY; group 10 keeps its own elevation.
     if q.is_finite() { Vec3::new(q.x, q.y, t.insert.z) } else { t.insert }
 }

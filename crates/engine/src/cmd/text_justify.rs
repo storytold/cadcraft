@@ -85,6 +85,7 @@ struct Frame {
     wf: f64,
     width: f64,
     font: TextFont,
+    text: String,
     backwards: bool,
     upside_down: bool,
 }
@@ -92,6 +93,7 @@ struct Frame {
 fn frame(d: &Drawing, t: &Text) -> Frame {
     let ts = d.text_style(&t.style).cloned().unwrap_or_default();
     let font = cadcraft_render::style_font(&ts);
+    let text = cadcraft_render::display_text(&ts, &t.value).into_owned();
     let (h, v) = cadcraft_render::text_align(t.halign, t.valign);
     let p = TextParams {
         insert: t.insert.xy(),
@@ -105,22 +107,15 @@ fn frame(d: &Drawing, t: &Text) -> Frame {
         backwards: t.backwards,
         upside_down: t.upside_down,
     };
-    let start = baseline_start(&font, &t.value, &p);
-    let mut f = Frame {
-        start,
-        rot: t.rotation,
-        height: t.height,
-        wf: t.width_factor,
-        width: place(&font, &t.value, &p).0.width,
-        font,
-        backwards: t.backwards,
-        upside_down: t.upside_down,
-    };
+    let start = baseline_start(&font, &text, &p);
+    let width = place(&font, &text, &p).0.width;
+    let mut f =
+        Frame { start, rot: t.rotation, height: t.height, wf: t.width_factor, width, font, text, backwards: t.backwards, upside_down: t.upside_down };
     if let (true, Some(end)) = (two_points(t.halign), t.align_pt) {
         // As the renderer fits it between its points.
         let len = t.insert.xy().dist(end.xy());
         let plain = TextParams { h: cadcraft_fonts::Align::Left, v: cadcraft_fonts::VAlign::Baseline, align_pt: None, ..p };
-        let w = place(&f.font, &t.value, &plain).0.width;
+        let w = place(&f.font, &f.text, &plain).0.width;
         if w > 1e-12 && len > 1e-12 {
             let k = len / w;
             if t.halign == HAlign::Aligned {
@@ -151,7 +146,7 @@ fn text_anchor(t: &Text, f: &Frame, to: (HAlign, VAlign)) -> Vec2 {
         backwards: f.backwards,
         upside_down: f.upside_down,
     };
-    f.start - baseline_start(&f.font, &t.value, &p)
+    f.start - baseline_start(&f.font, &f.text, &p)
 }
 
 /// The point a base-point option stands for on `t`: its alignment point for Existing.

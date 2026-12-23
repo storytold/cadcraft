@@ -414,3 +414,21 @@ fn scaletext_at_the_command_line_asks_base_then_height() {
     assert!(s.running.is_none(), "{}", s.prompt_text());
     assert_eq!(text_of(&s, h).height, 6.0);
 }
+
+#[test]
+fn justifytext_keeps_vni_legacy_text_stationary() {
+    // Why: Both frame() and text_anchor() in text_justify.rs must measure the transcoded VNI string so JUSTIFYTEXT does not shift drawn glyphs.
+    let mut s = Session::new();
+    s.execute("style", &json!({ "name": "Vni", "font": "VNI-Times", "current": true })).unwrap();
+    let h = handle(&s.execute("text", &json!({ "at": [10, 5], "text": "Baûn veõ", "height": 2.5 })).unwrap());
+    let drawn_pts = |doc: &Drawing, t: &Text| -> Vec<Vec2> {
+        let (sh, _) = cadcraft_render::place_text_entity(doc, t, &t.value);
+        sh.strokes.into_iter().chain(sh.glyphs.into_iter().flatten()).flatten().collect()
+    };
+    let before = drawn_pts(s.doc().unwrap(), &text_of(&s, h));
+
+    for name in ["Right", "MC", "Center", "Fit", "Left"] {
+        s.execute("justifytext", &json!({"handles": [h.hex()], "justify": name})).unwrap();
+        same(&before, &drawn_pts(s.doc().unwrap(), &text_of(&s, h)), name);
+    }
+}

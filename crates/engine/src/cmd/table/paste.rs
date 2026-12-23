@@ -100,10 +100,13 @@ fn build_table(doc: &cadcraft_doc::Drawing, st: &TableStyle, at: Vec2, data: &[V
     let mut col_chars = vec![1usize; cols];
     let mut cells = Vec::with_capacity(data.len());
 
+    let data_ts = doc.text_style(&data_cs.text_style).cloned().unwrap_or_default();
+
     for row in data {
         let mut table_row = Vec::with_capacity(cols);
         for (c, raw) in row.iter().enumerate() {
-            let max_chars = raw.split('\n').map(|line| line.chars().count()).max().unwrap_or(0).clamp(1, 60);
+            let shown = cadcraft_render::display_text(&data_ts, raw);
+            let max_chars = shown.split('\n').map(|line| line.chars().count()).max().unwrap_or(0).clamp(1, 60);
             if let Some(slot) = col_chars.get_mut(c) {
                 *slot = (*slot).max(max_chars);
             }
@@ -128,7 +131,8 @@ fn build_table(doc: &cadcraft_doc::Drawing, st: &TableStyle, at: Vec2, data: &[V
             let inner_w = col_widths.get(c).copied().unwrap_or(0.0) - 2.0 * margin_h;
             let wrap_w = if inner_w.is_finite() && inner_w > 0.0 { inner_w } else { 0.0 };
             let mp = cadcraft_render::table_text_mtext_params(doc, &data_cs.text_style, Vec2::ZERO, cell_th, data_cs.align.clamp(1, 9), wrap_w);
-            let line_count = cadcraft_fonts::layout_mtext_with(&cell.text, &mp).lines.len().max(1);
+            let display = cadcraft_render::display_mtext(doc, &data_cs.text_style, &cell.text);
+            let line_count = cadcraft_fonts::layout_mtext_with(&display, &mp).lines.len().max(1);
             max_lines = max_lines.max(line_count);
         }
         row_heights.push(cell_th * (max_lines as f64 * 5.0 / 3.0) + 2.0 * margin_v);
@@ -474,5 +478,38 @@ mod tests {
         assert!(s.running.is_none());
         s.input(Input::Enter).unwrap();
         assert_eq!(s.running.as_ref().map(|r| r.id.as_str()), Some("line"));
+    }
+
+    #[test]
+    fn pastetable_sizes_vni_cells_using_transcoded_text() {
+        // Why: Pasting 2-byte VNI "Baûn veõ" under a VNI-Times cell style must size col_widths and row_heights identically to "Bản vẽ".
+        let mut s = Session::new();
+        s.execute("style", &json!({ "name": "VniCell", "font": "VNI-Times", "current": false })).unwrap();
+        {
+            let doc = s.doc_mut().unwrap();
+            doc.table_styles.iter_mut().find(|ts| ts.name.eq_ignore_ascii_case("Standard")).unwrap().set_cell_style(CellStyle {
+                name: CellStyle::DATA.into(),
+                text_style: "VniCell".into(),
+                ..CellStyle::default()
+            });
+        }
+        let vni_cell = "Baûn veõ ".repeat(5);
+        let uni_cell = "Bản vẽ ".repeat(5);
+        s.execute("pastetable", &json!({ "tsv": format!("{vni_cell}\tX\n1\t2\n"), "at": [0, 0] })).unwrap();
+        s.execute("pastetable", &json!({ "tsv": format!("{uni_cell}\tX\n1\t2\n"), "at": [100, 0] })).unwrap();
+
+        let tables: Vec<_> = s
+            .doc()
+            .unwrap()
+            .model
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntityKind::Table(t) => Some(t),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tables.len(), 2);
+        assert_eq!(tables[0].col_widths, tables[1].col_widths);
+        assert_eq!(tables[0].row_heights, tables[1].row_heights);
     }
 }
