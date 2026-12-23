@@ -160,7 +160,7 @@ pub fn tags(d: &Drawing, version: Version) -> Vec<Tag> {
 
 /// [`tags`], with the foreign objects the file keeps, by their handles in the drawing.
 fn tags_kept(d: &Drawing, version: Version) -> (Vec<Tag>, std::collections::HashSet<cadcraft_doc::Handle>) {
-    let (mut tags, kept, _) = sections::tags_kept_for(d, version, version, version < Version::R2004, false);
+    let (mut tags, kept, _) = sections::tags_kept_for(d, version, version, version, version < Version::R2004, false);
     // Kept proxies in this version's layout (#3229). Not for the DWG bridge, whose writer reads
     // them in the layout of the DWG they came from.
     proxy::proxy_layout(&mut tags, version);
@@ -224,11 +224,17 @@ pub fn entity_sub_record(d: &Drawing, e: &Entity, index: usize) -> Option<(Strin
 /// and a DWG save keeps the first 255 instead ([`dwg_notes`] says so).
 pub const DWG_MAX_LINETYPE_ELEMENTS: usize = 255;
 
+/// The bridge reads retained objects as their source version when it is newer than R2000.
+fn bridge_read_as(version: Option<&str>) -> Version {
+    version.and_then(Version::for_acadver).unwrap_or(Version::R2000).max(Version::R2000)
+}
+
 /// The R2000 DXF the DWG bridge converts to a `dwg` version DWG: its entity types are the DWG
 /// version's (MULTILEADER from 2007), and its linetypes have at most
 /// [`DWG_MAX_LINETYPE_ELEMENTS`] elements.
-pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwritten) {
-    let (mut tags, _, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true);
+pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version, read_as: Option<&str>) -> (String, craft_dwg::Unwritten) {
+    let read_as = bridge_read_as(read_as);
+    let (mut tags, _, _) = sections::tags_kept_for(d, Version::R2000, dwg, read_as, false, true);
     bridge_markers(&mut tags);
     (craft_dxf::write_ascii(&tags), craft_dwg::Unwritten::new())
 }
@@ -238,7 +244,8 @@ pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwri
 pub fn dwg_compat_lost(d: &Drawing, version: Version) -> craft_dwg::Unwritten {
     let mut lost = craft_dwg::Unwritten::new();
     if version == Version::R2007 && d.foreign.objects.iter().any(legacy_visual_style) {
-        let (_, kept, _) = sections::tags_kept_for(d, Version::R2000, version, false, true);
+        let read_as = bridge_read_as(crate::dxf_field::bridge_version(d, version));
+        let (_, kept, _) = sections::tags_kept_for(d, Version::R2000, version, read_as, false, true);
         let omitted = legacy_visualstyles_kept(d, &kept);
         if omitted != 0 {
             lost.insert("VISUALSTYLE".into(), omitted);
@@ -281,7 +288,8 @@ pub fn dwg_notes(d: &Drawing) -> Vec<String> {
     }
     // The writer decides which linetypes the file holds (an xref's own only when a layer uses
     // them), so it does the counting; the LTYPE table is the same in every DWG version.
-    let (_, _, cut) = sections::tags_kept_for(d, Version::R2000, Version::R2004, false, true);
+    let read_as = bridge_read_as(crate::dxf_field::bridge_version(d, Version::R2004));
+    let (_, _, cut) = sections::tags_kept_for(d, Version::R2000, Version::R2004, read_as, false, true);
     match cut {
         0 => Vec::new(),
         1 => vec![format!("DWG: 1 linetype has more than {max} dash elements; only its first {max} were saved.")],

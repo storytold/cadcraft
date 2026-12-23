@@ -2148,10 +2148,9 @@ pub(crate) struct FinishOpts<'a> {
 /// `strings`: whether the file has a form for a proxy's separate string stream (a DXF of 2007 or
 /// later, or the DWG bridge); without one such a proxy is left out (#3229). Returns the foreign
 /// objects written, by their handles in the drawing (the file gives them new ones).
-pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle, Vec<String>>, opts: FinishOpts) -> HashSet<Handle> {
+pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, f: &Foreign, reactors: &HashMap<Handle, Vec<String>>, opts: FinishOpts) -> HashSet<Handle> {
     let FinishOpts { modern, target_modern, strings, bridge, renames } = opts;
     let layout_src = renames.layout;
-    let f = d.foreign.as_ref();
     let unknown = unknown_handles(d);
     let xd = own_data(d);
     if f.is_empty() && unknown.is_empty() && xd.is_empty() {
@@ -2422,8 +2421,9 @@ fn add_source_roles(roles: &mut HashMap<ForeignKey, String>, d: &Drawing, rename
 }
 
 /// Kept extension dictionaries of written records: those that go on a record without its own,
-/// and those whose entries join the one the writer gave a table (the LAYER table's, holding the
-/// layer states) as kept dictionary → the written one.
+/// and those whose entries join the one the writer gave the record as kept dictionary → the written
+/// one: a table's (the LAYER table's, holding the layer states), and an MTEXT's with field objects
+/// (an annotative one's, holding its annotation scale contexts).
 fn kept_dictionaries(
     f: &Foreign,
     xd: &XdataOf,
@@ -2436,6 +2436,9 @@ fn kept_dictionaries(
     let mut block = String::new();
     let mut attached: HashSet<String> = HashSet::new();
     let mut merged: HashMap<String, String> = HashMap::new();
+    // The dictionaries that hold a text's field objects.
+    let holds_fields = |o: &&ForeignObject| is_dictionary(&o.kind) && o.tags.iter().any(|t| t.code == 3 && up(&t.value) == "ACAD_FIELD");
+    let with_fields: HashSet<Handle> = f.objects.iter().filter(holds_fields).map(|o| o.handle).collect();
     for r in recs {
         if r.kind == "BLOCK" {
             block = up(&val(body(r), 2).unwrap_or_default());
@@ -2450,7 +2453,7 @@ fn kept_dictionaries(
             None => {
                 attached.insert(kept.hex());
             }
-            Some(own) if r.sec == "TABLES" => {
+            Some(own) if r.sec == "TABLES" || (r.kind == "MTEXT" && with_fields.contains(&kept)) => {
                 merged.insert(kept.hex(), own);
             }
             Some(_) => {}

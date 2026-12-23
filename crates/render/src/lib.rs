@@ -514,6 +514,13 @@ impl<'a> Builder<'a> {
     fn tris(&mut self, ctx: &Ctx, color: Ink, tris: &[Vec2]) {
         self.tris_at(ctx, color, tris, ctx.xf);
     }
+    /// [`Self::tris`] in `color` as it is, not as the plot style table prints it: for a drawing
+    /// aid that is only on screen.
+    fn tris_unstyled(&mut self, ctx: &Ctx, color: Ink, tris: &[Vec2]) {
+        let styles = self.styles.take();
+        self.tris(ctx, color, tris);
+        self.styles = styles;
+    }
     fn tris_at(&mut self, ctx: &Ctx, color: Ink, tris: &[Vec2], xf: Mat3) {
         if tris.len() < 3 {
             return;

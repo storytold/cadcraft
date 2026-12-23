@@ -54,6 +54,7 @@ pub const PROFILE_VARS: &[&str] = &[
     "COPYMODE",
     "PICKDRAG",
     "MAXARRAY",
+    "SPELLDICTIONARY",
     "ZOOMWHEEL",
     "MEASUREINIT",
     "PROXYOBJECTSIMPORT",
@@ -183,6 +184,7 @@ pub fn reset(s: &mut Session) {
     st.copymode = d.copymode;
     st.pickdrag = d.pickdrag;
     st.maxarray = d.maxarray;
+    st.spelldictionary = d.spelldictionary;
     st.zoomwheel = d.zoomwheel;
     st.dynprompt = d.dynprompt;
     st.dyndigrip = d.dyndigrip;

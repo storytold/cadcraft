@@ -912,7 +912,7 @@ fn mtext_box(d: &Drawing, t: &cadcraft_doc::MText) -> Option<Vec<Vec2>> {
 /// The box around the strokes a single-line text draws, turned with it: a turned text's box
 /// along its baseline, not the upright box around it, whose empty corners hold nothing drawn.
 fn plain_text_box(d: &Drawing, t: &cadcraft_doc::Text) -> Option<Vec<Vec2>> {
-    let (shaped, _) = cadcraft_render::place_text_entity(d, t, &t.value);
+    let (shaped, _) = cadcraft_render::place_text_entity(d, t, &cadcraft_doc::fields::display(&t.value));
     text_box(shaped.strokes.into_iter().flatten().chain(shaped.glyphs.into_iter().flatten().flatten()), t.rotation)
 }
 
@@ -1256,8 +1256,10 @@ fn drawn_text_placed(d: &Drawing, e: &Entity) -> Option<(Vec<Vec<Vec2>>, f64, Op
         (strokes, if angle.is_finite() { angle } else { 0.0 }, Some(t.justify_point()).filter(|p| p.is_finite()))
     };
     let (strokes, angle, origin) = match &e.kind {
-        EntityKind::Text(t) if e.common.matches_layout_orientation() => line(&cadcraft_doc::Text { rotation: 0.0, ..t.clone() }, &t.value),
-        EntityKind::Text(t) => line(t, &t.value),
+        EntityKind::Text(t) if e.common.matches_layout_orientation() => {
+            line(&cadcraft_doc::Text { rotation: 0.0, ..t.clone() }, &cadcraft_doc::fields::display(&t.value))
+        }
+        EntityKind::Text(t) => line(t, &cadcraft_doc::fields::display(&t.value)),
         EntityKind::AttDef(a) => line(&a.text, &a.tag),
         EntityKind::MText(t) => {
             let upright;

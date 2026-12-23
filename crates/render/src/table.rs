@@ -412,7 +412,7 @@ pub fn table_text_mtext_params(d: &Drawing, style: &str, at: Vec2, height: f64, 
 /// angle used when drawing the table.
 pub fn layout_table_text(d: &Drawing, tx: &TableText) -> cadcraft_fonts::MTextLayout {
     let mp = table_text_mtext_params(d, &tx.style, tx.at, tx.height, tx.attach, tx.wrap_width);
-    cadcraft_fonts::layout_mtext_with(&tx.text, &mp)
+    cadcraft_fonts::layout_mtext_with(&cadcraft_doc::fields::display_mtext(&tx.text), &mp)
 }
 
 /// Draw a table into the display list.

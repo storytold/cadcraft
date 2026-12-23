@@ -10,7 +10,7 @@
 //! The clipboard can also travel as DXF text ([`system_text`], [`load_system_text`]), so a front
 //! end can put it on the system clipboard and paste it into another CADCraft window.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, HVal, Handle};
@@ -85,14 +85,13 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     let ents = s.clipboard.clone();
     let defs = s.clipboard_source.as_ref().map(|c| c.defs.clone());
     let space = s.space();
+    let same = from_active(s);
     let d = s.doc_mut()?;
-    let renames = defs.as_ref().map(|x| merge(d, x)).unwrap_or_default();
+    let renames = defs.as_ref().map(|x| merge(d, x, same)).unwrap_or_default();
     adopt_pictures(d, &ents, defs.as_deref());
     let mut out = Vec::new();
     let mut copies = Vec::new();
-    for e in &ents {
-        let old_h = e.handle;
-        let mut e = adopt(d, e, &renames);
+    for (old_h, mut e) in adopt_all(d, &ents, &renames, same) {
         e.kind.transform(m);
         e.common.transform_moves(m);
         d.ensure_layer(&e.common.layer);
@@ -126,9 +125,10 @@ pub(crate) fn paste_block(s: &mut Session, at: Vec2) -> Result<Handle> {
     }
     let defs = s.clipboard_source.as_ref().map(|c| c.defs.clone());
     let base = s.clipboard_base;
+    let same = from_active(s);
     let d = s.doc_mut()?;
     adopt_pictures(d, &ents, defs.as_deref());
-    let renames = defs.map(|x| merge(d, &x)).unwrap_or_default();
+    let renames = defs.map(|x| merge(d, &x, same)).unwrap_or_default();
     let seed = d.handseed;
     let name = (0..1_000_000u64)
         .map(|i| format!("A$C{:08X}", seed.wrapping_add(i) & 0xFFFF_FFFF))
@@ -136,8 +136,7 @@ pub(crate) fn paste_block(s: &mut Session, at: Vec2) -> Result<Handle> {
         .ok_or_else(|| bad("pasteblock", "no free block name"))?;
     let mut b = Block::new(&name);
     b.base = base.to3(0.0);
-    for e in &ents {
-        let e = adopt(d, e, &renames);
+    for (_, e) in adopt_all(d, &ents, &renames, same) {
         d.ensure_layer(&e.common.layer);
         b.entities.push(e);
     }
@@ -158,7 +157,7 @@ pub fn system_text(s: &Session) -> Option<String> {
     let renames = match &s.clipboard_source {
         Some(c) => {
             d.header = c.defs.header.clone();
-            merge(&mut d, &c.defs)
+            merge(&mut d, &c.defs, false)
         }
         None => crate::cmd::merge::Renames::default(),
     };
@@ -168,8 +167,7 @@ pub fn system_text(s: &Session) -> Option<String> {
     // letter ("ÁRVORE") made the bytes invalid UTF-8, so nothing reached the system clipboard
     // and another window had nothing to paste. 2018 writes UTF-8.
     d.header.set("ACADVER", HVal::Str("AC1032".into()));
-    for e in &s.clipboard {
-        let e = adopt(&mut d, e, &renames);
+    for (_, e) in adopt_all(&mut d, &s.clipboard, &renames, false) {
         d.ensure_layer(&e.common.layer);
         d.model.push(e);
     }
@@ -350,8 +348,8 @@ fn adopt_pictures(d: &mut Drawing, ents: &[Entity], defs: Option<&Drawing>) {
 }
 
 /// Add `defs`' table records and blocks that `d` doesn't have. Returns the blocks copied, from
-/// their name in `defs` to their name in `d`.
-fn merge(d: &mut Drawing, defs: &Drawing) -> crate::cmd::merge::Renames {
+/// their name in `defs` to their name in `d`. `same`: `defs` was taken from `d` itself.
+fn merge(d: &mut Drawing, defs: &Drawing, same: bool) -> crate::cmd::merge::Renames {
     use crate::cmd::merge::merge_named as add;
     let own_dim_styles: BTreeSet<String> = d.dim_styles.iter().map(|t| t.name.to_ascii_lowercase()).collect();
     add(&mut d.layers, &defs.layers, |l| &l.name);
@@ -371,9 +369,7 @@ fn merge(d: &mut Drawing, defs: &Drawing) -> crate::cmd::merge::Renames {
         nb.name = to.clone();
         crate::cmd::merge::remap_array_refs(&mut nb, &renames);
         nb.entities = Default::default();
-        for e in b.entities.iter() {
-            let old_h = e.handle;
-            let e = adopt(d, e, &renames);
+        for (old_h, e) in adopt_all(d, b.entities.iter().map(|e| &**e), &renames, same) {
             copies.push((old_h, e.handle));
             d.ensure_layer(&e.common.layer);
             nb.entities.push(e);
@@ -383,6 +379,37 @@ fn merge(d: &mut Drawing, defs: &Drawing) -> crate::cmd::merge::Renames {
     // The texts in the copied blocks keep the records the clipboard took for them ([`copy`]).
     super::modify::keep_read_records(d, super::modify::read_records(&defs.foreign, &copies));
     renames
+}
+
+/// Copies of clipboard objects for `d` ([`adopt`]), each with the handle it was copied from. The
+/// object fields in their texts keep their object in the drawing they were copied from (`same`), or
+/// refer to its copy when it is gone (cut). In another drawing they refer to the copy, or to no
+/// object when it stayed behind: its handle may be that of any object there.
+fn adopt_all<'a>(
+    d: &mut Drawing,
+    ents: impl IntoIterator<Item = &'a Entity>,
+    renames: &crate::cmd::merge::Renames,
+    same: bool,
+) -> Vec<(Handle, Entity)> {
+    let mut out: Vec<(Handle, Entity)> = ents.into_iter().map(|e| (e.handle, adopt(d, e, renames))).collect();
+    if !out.iter().any(|(_, e)| super::utility::fields::has_field_code(&e.kind)) {
+        return out;
+    }
+    let new: HashMap<Handle, Handle> = out.iter().map(|(old, e)| (*old, e.handle)).collect();
+    for (_, e) in &mut out {
+        super::utility::fields::each_text(&mut e.kind, &mut |t: &mut String| {
+            let linked = cadcraft_doc::fields::relink(t, |h| match new.get(&h).copied() {
+                _ if same && d.entity(h).is_some() => Some(h),
+                None if same => Some(h),
+                copy => copy,
+            });
+            if let Some(linked) = linked {
+                *t = linked;
+            }
+            0
+        });
+    }
+    out
 }
 
 /// A copy of a clipboard object for `d`: a fresh handle, block references renamed, and links to
