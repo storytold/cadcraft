@@ -126,7 +126,7 @@ impl BlockEdit {
                     // the last saved editor object too: another BSAVE must not accumulate drift.
                     if let Some(original) = self.original.get(e.handle).filter(|o| crate::image_lock::is_locked(o) || crate::image_lock::is_locked(e))
                         && let Some(shown) = self.saved.model.get(e.handle)
-                        && let (EntityKind::Image(was), EntityKind::Image(now)) = (&shown.kind, &e.kind)
+                        && let (cadcraft_doc::EntityKind::Image(was), cadcraft_doc::EntityKind::Image(now)) = (&shown.kind, &e.kind)
                         && crate::image_lock::same_placement_exactly(was, now)
                     {
                         crate::image_lock::restore_placement(original, &mut saved);
