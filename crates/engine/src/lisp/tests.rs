@@ -1371,6 +1371,24 @@ fn selection_sets_and_filters() {
     assert_eq!(ok(&mut s, "(ssname (ssget \"X\") 99)"), "nil");
 }
 
+/// The layout tab (410) and the space (67) filter a selection, though a model space object has no
+/// group 67 of its own (#4495).
+#[test]
+fn selection_filters_by_layout_and_space() {
+    let mut s = session();
+    ok(&mut s, "(command \"_.LINE\" '(0 0) '(1 0) \"\") (command \"_.LINE\" '(0 1) '(1 1) \"\")");
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    ok(&mut s, "(command \"_.LINE\" '(0 2) '(1 2) \"\")");
+    let mut count = |filter: &str| ok(&mut s, &format!("(setq ss (ssget \"_X\" (list '(0 . \"LINE\") {filter}))) (if ss (sslength ss) 0)"));
+    assert_eq!(count("'(410 . \"Model\")"), "2");
+    assert_eq!(count("(cons 410 (getvar \"CTAB\"))"), "1");
+    assert_eq!(count("'(410 . \"layout*\")"), "1", "a pattern, in any case");
+    assert_eq!(count("'(410 . \"Layout2\")"), "0");
+    assert_eq!(count("'(67 . 0)"), "2");
+    assert_eq!(count("'(67 . 1)"), "1");
+    assert_eq!(count("'(-4 . \"<NOT\") '(67 . 1) '(-4 . \"NOT>\")"), "2");
+}
+
 #[test]
 fn tables_and_variables() {
     let mut s = session();

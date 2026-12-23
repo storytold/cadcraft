@@ -804,7 +804,7 @@ pub(crate) fn retained_expr_commit(
     let mut buf = buffer.take().unwrap_or_else(|| value.to_string());
     let resp = expr_editor(ui, id, &mut buf, label);
     if ui.memory(|m| m.has_focus(id.with("te"))) {
-        *buffer = (buf.trim() != value).then_some(buf);
+        *buffer = (buf != value).then_some(buf);
         None
     } else {
         // A field may have lost its focus during passes in which its panel was hidden.
