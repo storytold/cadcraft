@@ -722,6 +722,15 @@ fn preferences(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>
     if right_click {
         right_click_window(&app.options, ui.ctx(), &mut right_click, changes);
     }
+    // Only macOS tells a finger scroll from a wheel.
+    if cfg!(target_os = "macos") {
+        ui.add_space(6.0);
+        let mut zooms = app.options.trackpad_zooms;
+        if ui.checkbox(&mut zooms, crate::tl!("Scrolling on a trackpad or touch mouse zooms")).changed() {
+            changes.insert("trackpadZooms".into(), json!(zooms));
+        }
+        hint(ui, crate::tl!("Turned off, it pans the drawing. Turned on, hold Shift to pan. A mouse wheel always zooms."));
+    }
     // The web build is always the latest: there is nothing to check for there.
     if !cfg!(target_arch = "wasm32") {
         ui.add_space(6.0);

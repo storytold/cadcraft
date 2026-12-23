@@ -1,0 +1,80 @@
+//! What a scroll over the drawing does: a mouse wheel zooms, also one its driver smooths, and
+//! fingers on a trackpad pan, or zoom with ⇧ for panning when Options say so.
+
+use cadcraft_engine::{Session, View};
+use cadcraft_ui_egui::{CadApp, Services};
+use egui::{Modifiers, MouseWheelSource as Source, TouchPhase as Phase, Vec2, vec2};
+use egui_kittest::Harness;
+use serde_json::json;
+
+fn harness() -> Harness<'static, CadApp> {
+    let mut app = CadApp::new(Session::default(), Services::default());
+    app.ui.start_tab = false;
+    let mut h = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(vec2(1280.0, 800.0)).build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(&ui.ctx().clone());
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(5);
+    let over = h.state().canvas.rect.unwrap().center();
+    h.hover_at(over);
+    h.run_steps(3);
+    h
+}
+
+/// One scroll event by points; how the view changed: the zoom (above 1 is in) and the pan.
+fn scroll(h: &mut Harness<'_, CadApp>, source: Source, phase: Phase, delta: Vec2, modifiers: Modifiers) -> (f64, (f64, f64)) {
+    let view = |h: &Harness<'_, CadApp>| -> View { h.state().session.state().unwrap().view() };
+    let before = view(h);
+    h.input_mut().events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, phase, source, modifiers });
+    h.step();
+    let after = view(h);
+    (before.height / after.height, (after.center.x - before.center.x, after.center.y - before.center.y))
+}
+
+const STILL: (f64, f64) = (0.0, 0.0);
+
+#[test]
+fn a_wheel_that_scrolls_by_points_zooms_and_fingers_pan() {
+    let mut h = harness();
+    assert!(scroll(&mut h, Source::Wheel, Phase::Move, vec2(0.0, 20.0), Modifiers::NONE).0 > 1.0);
+    scroll(&mut h, Source::Trackpad, Phase::Start, Vec2::ZERO, Modifiers::NONE);
+    let (zoom, pan) = scroll(&mut h, Source::Trackpad, Phase::Move, vec2(20.0, 20.0), Modifiers::NONE);
+    assert_eq!(zoom, 1.0);
+    assert!(pan.0 < 0.0 && pan.1 > 0.0, "the drawing follows the fingers: {pan:?}");
+}
+
+#[test]
+fn fingers_zoom_when_options_say_so_and_pan_with_shift() {
+    let mut h = harness();
+    h.state_mut().run("options", json!({ "trackpadZooms": true })).unwrap();
+    let saved = h.state().profile_json();
+    h = harness();
+    h.state_mut().load_profile(&saved);
+
+    scroll(&mut h, Source::Trackpad, Phase::Start, Vec2::ZERO, Modifiers::NONE);
+    assert!(scroll(&mut h, Source::Trackpad, Phase::Move, vec2(0.0, 20.0), Modifiers::NONE).0 > 1.0);
+    scroll(&mut h, Source::Trackpad, Phase::End, Vec2::ZERO, Modifiers::NONE);
+    let after = scroll(&mut h, Source::Momentum, Phase::Move, vec2(0.0, 20.0), Modifiers::NONE);
+    assert_eq!(after, (1.0, STILL), "the zoom stops with the fingers");
+
+    // Shift pans both ways, also after it is let go, until the fingers scroll again.
+    scroll(&mut h, Source::Trackpad, Phase::Start, Vec2::ZERO, Modifiers::SHIFT);
+    for (source, modifiers) in [(Source::Trackpad, Modifiers::SHIFT), (Source::Trackpad, Modifiers::NONE), (Source::Momentum, Modifiers::NONE)] {
+        let (zoom, pan) = scroll(&mut h, source, Phase::Move, vec2(20.0, 20.0), modifiers);
+        assert_eq!(zoom, 1.0, "{source:?}");
+        assert!(pan.0 < 0.0 && pan.1 > 0.0, "{source:?}: {pan:?}");
+    }
+    scroll(&mut h, Source::Trackpad, Phase::Start, Vec2::ZERO, Modifiers::NONE);
+    assert!(scroll(&mut h, Source::Trackpad, Phase::Move, vec2(0.0, 20.0), Modifiers::NONE).0 > 1.0);
+
+    // Ctrl zooms like a pinch until the fingers lift: no pan with it, also after Ctrl is let go.
+    let both = Modifiers::CTRL | Modifiers::SHIFT;
+    scroll(&mut h, Source::Trackpad, Phase::Start, Vec2::ZERO, both);
+    for modifiers in [both, Modifiers::SHIFT] {
+        let (_, pan) = scroll(&mut h, Source::Trackpad, Phase::Move, vec2(20.0, 20.0), modifiers);
+        assert!(pan.0.abs() < 1e-3 && pan.1.abs() < 1e-3, "{modifiers:?}: {pan:?}");
+    }
+}

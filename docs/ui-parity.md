@@ -186,7 +186,7 @@ dimensions are edited).
 | Wheel zoom about cursor, ZOOMFACTOR, ZOOMWHEEL | yes | ZOOMFACTOR is a setting (`Session::zoomfactor`, 3–100, default 60); ZOOMWHEEL not checked |
 | Crosshair size (CURSORSIZE 1–100, Options) | yes; 100 spans the whole drawing area | yes (#951): a share of the drawing area's height; at 100 the arms run out to every edge wherever the cursor is |
 | Middle-drag pan, double-middle-click extents | yes | yes (`canvas.rs:538-583`) |
-| Trackpad two-finger pan, pinch zoom (macOS) | yes | yes (#58) |
+| Trackpad two-finger pan, pinch zoom (macOS) | yes | yes (#58); two fingers can zoom instead, ⇧ pans (`trackpadZooms`) |
 | Named views (VIEW) | yes | yes (`cmd/view/named_views.rs`; the VIEW table is read and written); Orthographic views print "not available yet" |
 | Tiled model-space viewports (VPORTS) | yes | yes, with saved configurations and the DXF VPORT table (#504); MVIEW Restore puts one into a layout (#633) |
 | 3D orbit, ViewCube drag, SteeringWheels | yes | no (M11) |
