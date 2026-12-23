@@ -4418,6 +4418,32 @@ fn objects_that_are_not_drawn_anyway_are_not_left_out_by_a_spent_build() {
     assert!(!hidden.left_out, "a hidden second line is not");
 }
 
+/// A block reference on a layer that is off still shows what its block has on other layers, so a
+/// spent build that skips it left something out (#4110). One on a frozen layer shows nothing.
+#[test]
+fn a_skipped_reference_on_an_off_layer_counts_as_left_out() {
+    let built = |frozen: bool| {
+        let mut d = Drawing::new_imperial();
+        for name in ["Off", "Tags"] {
+            d.layers.push(cadcraft_doc::Layer { name: name.into(), ..Default::default() });
+        }
+        let off = d.layer_mut("Off").unwrap();
+        (off.on, off.frozen) = (false, frozen);
+        let line = |y: f64| EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(1.0, y, 0.0) });
+        let mut block = cadcraft_doc::Block::new("B");
+        let mut tagged = cadcraft_doc::Entity::new(cadcraft_doc::Handle(1), line(1.0));
+        tagged.common.layer = "Tags".into();
+        block.entities.push(tagged);
+        d.blocks.insert("B".into(), std::sync::Arc::new(block));
+        d.add(&Space::Model, Common::default(), line(0.0)).unwrap();
+        d.add(&Space::Model, Common { layer: "Off".into(), ..Default::default() }, insert_of("B")).unwrap();
+        crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, 2, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS)
+    };
+    let (off, frozen) = (built(false), built(true));
+    assert!(off.truncated && off.left_out, "its line on the layer that is on is not drawn");
+    assert!(!frozen.left_out, "a frozen reference shows nothing");
+}
+
 /// A block reference cut by an XCLIP boundary is drawn apart and then joined: a run in it drawn
 /// continuous is still counted.
 #[test]

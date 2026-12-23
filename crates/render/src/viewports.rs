@@ -145,7 +145,7 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
         }
         let cull = Cull::with(d, cull_win, &xf, decorated);
         let c = content_ctx(d, vp, xf, 1.0, &cull);
-        if d.model.iter().any(|me| seen(&cull, me, &win) && !d.is_hidden_object(me.handle) && crate::props::is_shown(&c, me, b.plotting)) {
+        if d.model.iter().any(|me| seen(&cull, me, &win) && !d.is_hidden_object(me.handle) && crate::draw::would_draw(&c, me, b.plotting)) {
             b.list.truncated = true;
             b.list.left_out = true;
         }

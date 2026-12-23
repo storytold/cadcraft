@@ -327,7 +327,7 @@ pub fn left_out_note(left_out: bool) -> Option<String> {
 fn limits_text(points: usize, prims: usize, blocks: usize) -> String {
     let prims = if prims < points { format!(", {prims} primitives") } else { String::new() };
     format!(
-        "the drawing is past a render limit ({points} points{prims}, {blocks} block contents or the fill and clip caps): objects drawn after the limit was reached, or plot style details, are missing from the output"
+        "the drawing is past a render limit ({points} points{prims}, {blocks} block contents or the fill and clip caps): objects drawn after the limit was reached, or plot style details, were left out (the limit counts everything built for the output, also what lies outside a window of it)"
     )
 }
 
