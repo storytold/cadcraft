@@ -120,7 +120,10 @@ fn inspect_defaults_to_a_summary_and_lists_are_opt_in() {
     assert!(sum["blockCount"].as_u64().is_some(), "{sum}");
     assert!(sum["layoutCount"].as_u64().is_some(), "{sum}");
     let full = s
-        .execute("drawing.inspect", &json!({"entities": true, "layers": true, "linetypes": true, "textStyles": true, "dimStyles": true, "blocks": true, "layouts": true}))
+        .execute(
+            "drawing.inspect",
+            &json!({"entities": true, "layers": true, "linetypes": true, "textStyles": true, "dimStyles": true, "blocks": true, "layouts": true}),
+        )
         .unwrap();
     assert_eq!(sum["layerCount"].as_u64().unwrap() as usize, full["layers"].as_array().unwrap().len());
     assert_eq!(sum["linetypeCount"].as_u64().unwrap() as usize, full["linetypes"].as_array().unwrap().len());
@@ -161,4 +164,10 @@ fn brief_form_compacts_block_references_and_keeps_the_full_default() {
     let lines = s.execute("entities", &json!({"type": "line", "brief": true})).unwrap();
     let g = &lines["entities"][0]["geometry"];
     assert!(g.get("a").is_some() && g.get("b").is_some(), "{g}");
+    // A polyline with an arc segment keeps its full geometry in brief: the bulge must not read
+    // as a straight segment (#4603 review).
+    s.execute("pline", &json!({"vertices": [{"p": [0, 0], "bulge": 1}, [10, 0]]})).unwrap();
+    let pl = s.execute("entities", &json!({"type": "lwpolyline", "brief": true})).unwrap();
+    let g = &pl["entities"][0]["geometry"];
+    assert_eq!(g["vertices"][0]["bulge"], 1.0, "{g}");
 }

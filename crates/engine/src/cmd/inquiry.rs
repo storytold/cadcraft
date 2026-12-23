@@ -50,7 +50,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("status", "Status", run_status).menu(&["Tools", "Inquiry", "Status"]).noundo(),
         CommandSpec::new("drawing.inspect", "Inspect Drawing", run_inspect).params("{entities?: bool (default false; true adds up to limit entities with handles and geometry), layers?, linetypes?, textStyles?, dimStyles?, blocks?, layouts?: bool (each adds that full list), limit?: n (default 200)} → a summary: counts by type, extents, numbers of layers/styles/blocks/layouts, current layer, selection, view, undo labels, skipped records and readNotes").noundo(),
         CommandSpec::new("entities", "Query Entities", run_entities)
-            .params("{type?, layer?, selected?: bool (default false; true = current selection in active space), brief?: bool (default false; true = handle, type, layer and a minimal geometry: references as block/insert/rotation/scale/{TAG: value}, lines as endpoints, TEXT/MTEXT as insertion point and plain string; other kinds keep full geometry), window?: [[x,y],[x,y]], crossing?: bool (default true; false = entirely inside), xdata?: true | \"APP\" | [\"APP\", …] (add each entity's extended data {\"APP\": [[code, value], …]}; a name also keeps only entities carrying that application's data), limit?, offset?} → {count (all matches), returned, offset, entities}")
+            .params("{type?, layer?, selected?: bool (default false; true = current selection in active space), brief?: bool (default false; true = handle, type, layer and a minimal geometry: references as block/insert/rotation/scale/{TAG: value} — a map by tag, repeated tags keep the last value, a MINSERT adds cols/rows and spacings — lines as endpoints, TEXT/MTEXT as insertion point and plain string; other kinds, polylines included, keep full geometry), window?: [[x,y],[x,y]], crossing?: bool (default true; false = entirely inside), xdata?: true | \"APP\" | [\"APP\", …] (add each entity's extended data {\"APP\": [[code, value], …]}; a name also keeps only entities carrying that application's data), limit?, offset?} → {count (all matches), returned, offset, entities}")
             .noundo(),
         CommandSpec::new("shapes", "Analyze Shapes", shapes::run).params(shapes::PARAMS).noundo(),
         CommandSpec::new("usage", "Analyze Usage", usage::run).params(usage::PARAMS).noundo(),
@@ -599,21 +599,30 @@ fn entity_summary(e: &cadcraft_doc::Entity) -> Value {
 /// The brief form of an entity (#4581): handle, type, layer and a minimal geometry — a block
 /// reference as its block, placement and {TAG: value} attributes, not their full text objects;
 /// a line as its endpoints; TEXT and MTEXT as the insertion point and the plain string. Kinds
-/// without a compact form keep their full geometry.
+/// without a compact form keep their full geometry — polylines among them, so a bulge, width or
+/// elevation is never silently dropped. Attributes map by tag: repeated tags keep the last value.
 fn entity_brief(e: &cadcraft_doc::Entity) -> Value {
     use cadcraft_doc::EntityKind as K;
     let geometry = match &e.kind {
         K::Line(l) => json!({ "a": l.a, "b": l.b }),
-        K::Point(p) => json!({ "p": p.p }),
         K::Circle(c) => json!({ "center": c.center, "radius": c.radius }),
         K::Arc(a) => json!({ "center": a.center, "radius": a.radius, "start": a.start, "end": a.end }),
         K::Text(t) => json!({ "insert": t.insert, "text": t.value }),
         K::MText(t) => json!({ "insert": t.insert, "text": cadcraft_fonts::plain_mtext(&t.contents) }),
-        K::LwPolyline(p) => json!({ "points": p.vertices.iter().map(|v| v.p).collect::<Vec<_>>(), "closed": p.closed }),
-        K::Insert(i) => json!({
-            "block": i.block, "insert": i.insert, "rotation": i.rotation, "scale": i.scale,
-            "attribs": i.attribs.iter().map(|a| (a.tag.clone(), a.text.value.clone())).collect::<std::collections::BTreeMap<_, _>>(),
-        }),
+        K::Insert(i) => {
+            let mut g = json!({
+                "block": i.block, "insert": i.insert, "rotation": i.rotation, "scale": i.scale,
+                "attribs": i.attribs.iter().map(|a| (a.tag.clone(), a.text.value.clone())).collect::<std::collections::BTreeMap<_, _>>(),
+            });
+            // A MINSERT reads as more than one reference.
+            if i.cols > 1 || i.rows > 1 {
+                g["cols"] = json!(i.cols);
+                g["rows"] = json!(i.rows);
+                g["colSpacing"] = json!(i.col_spacing);
+                g["rowSpacing"] = json!(i.row_spacing);
+            }
+            g
+        }
         _ => json!(e.kind),
     };
     json!({ "handle": e.handle.hex(), "type": e.kind.type_name(), "layer": e.common.layer, "geometry": geometry })
