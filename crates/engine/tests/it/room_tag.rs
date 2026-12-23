@@ -5731,6 +5731,46 @@ fn a_whole_xref_edit_writes_back_only_model_space_labels() {
     );
 }
 
+/// A whole xref edited in place rewrites only the labels of objects the edit worked on: a label and
+/// outline left out of the working set keep what the file says, even out of date.
+#[test]
+fn a_whole_xref_edit_leaves_the_labels_it_did_not_work_on_as_they_are() {
+    for leave in [true, false] {
+        let temp = TempDir::new("roomtag-xref-left-out");
+        let mut d = plain();
+        let first = room(&mut d, 0.0, 0.0);
+        let second = room(&mut d, 10_000.0, 0.0);
+        let mut src = open(d);
+        let (t1, t2) = (tag(&mut src, first), tag(&mut src, second));
+        let path = file_of(&mut src, &temp, "plan.dxf");
+        // Another program left both labels out of date.
+        let mut d = written(&path);
+        for t in [t1, t2] {
+            d.modify_entity(t, |e| show_area(e, "1.00 m²")).unwrap();
+        }
+        std::fs::write(&path, cadcraft_io::write(&d, "plan.dxf").unwrap()).unwrap();
+
+        let host = file_of(&mut open(plain()), &temp, "host.dxf");
+        let mut s = reopen(&host);
+        let x = handle(&run(&mut s, "xattach", json!({"path":"plan.dxf","at":[0,0]})));
+        run(&mut s, "refedit", json!({"handle":x.hex()}));
+        if leave {
+            let r = s.doc().unwrap().refedit.clone().unwrap();
+            let sources = r.xref.as_ref().unwrap().sources.clone();
+            let out = |h: Handle| sources.iter().any(|(block, file)| *block == h && [t2, second].contains(file));
+            let hexes: Vec<String> = r.items.iter().filter(|i| i.source.is_some_and(out)).map(|i| i.copy.hex()).collect();
+            assert_eq!(hexes.len(), 2, "{sources:?}");
+            run(&mut s, "refset", json!({"remove":hexes}));
+        }
+        widen(&mut s, 0.0, 0.0);
+        run(&mut s, "refclose", json!({}));
+        let file = written(&path);
+        let second_label = if leave { "1.00 m²" } else { "20.00 m²" };
+        let shown = [shown_in(&file, None, t1), shown_in(&file, None, t2)];
+        assert_eq!(shown, ["24.00 m²", second_label].map(String::from), "leave: {leave} {:?}", s.log);
+    }
+}
+
 fn show_area(e: &mut Entity, value: &str) {
     if let EntityKind::Insert(i) = &mut e.kind {
         i.attribs.iter_mut().filter(|a| a.tag == "AREA").for_each(|a| a.text.value = value.into());
@@ -6004,6 +6044,49 @@ fn a_whole_xref_edit_does_not_change_a_starter_unit_a_layout_also_shows() {
     let err = s.execute("refclose", &json!({})).map(|_| written(&path));
     assert!(err.is_err(), "written: {:?}", err.as_ref().map(|f| (shown_in(f, None, model), shown_in(f, None, paper), starter_units(f))).ok());
     let err = err.unwrap_err().to_string();
+    assert!(err.contains("Starter"), "{err}");
+    assert_eq!(std::fs::read(&path).unwrap(), before, "the file is not written");
+    run(&mut s, "refclose", json!({"save":false}));
+}
+
+/// The same for a Starter block that a model space label left out of the working set draws too.
+#[test]
+fn a_whole_xref_edit_does_not_change_a_starter_unit_a_label_left_out_also_shows() {
+    let temp = TempDir::new("roomtag-xref-left-out-starter");
+    let mut d = plain();
+    let first = room(&mut d, 0.0, 0.0);
+    let second = room(&mut d, 10_000.0, 0.0);
+    let mut src = open(d);
+    let t1 = handle(&run(&mut src, "roomtag", json!({"block":"Starter","height":200,"outline":first.hex()})));
+    let t2 = handle(&run(&mut src, "roomtag", json!({"block":"Starter","height":200,"outline":second.hex()})));
+    let path = file_of(&mut src, &temp, "plan.dxf");
+    let mut d = written(&path);
+    for h in [t1, t2] {
+        d.modify_entity(h, |e| show_area(e, "215.28")).unwrap();
+    }
+    Arc::make_mut(d.blocks.get_mut("Starter").unwrap()).entities.modify_each(
+        |e| matches!(&e.kind, EntityKind::Text(t) if t.value == "m²").then_some(()),
+        |e, ()| {
+            if let EntityKind::Text(t) = &mut e.kind {
+                t.value = "ft²".into();
+            }
+        },
+    );
+    std::fs::write(&path, cadcraft_io::write(&d, "plan.dxf").unwrap()).unwrap();
+    let before = std::fs::read(&path).unwrap();
+
+    let host = file_of(&mut open(plain()), &temp, "host.dxf");
+    let mut s = reopen(&host);
+    let x = handle(&run(&mut s, "xattach", json!({"path":"plan.dxf","at":[0,0]})));
+    run(&mut s, "refedit", json!({"handle":x.hex()}));
+    let r = s.doc().unwrap().refedit.clone().unwrap();
+    let sources = r.xref.as_ref().unwrap().sources.clone();
+    let out = |h: Handle| sources.iter().any(|(block, file)| *block == h && [t2, second].contains(file));
+    let left: Vec<String> = r.items.iter().filter(|i| i.source.is_some_and(out)).map(|i| i.copy.hex()).collect();
+    assert_eq!(left.len(), 2, "{sources:?}");
+    run(&mut s, "refset", json!({"remove":left}));
+    widen(&mut s, 0.0, 0.0);
+    let err = s.execute("refclose", &json!({})).expect_err("the unit would no longer match the label left out").to_string();
     assert!(err.contains("Starter"), "{err}");
     assert_eq!(std::fs::read(&path).unwrap(), before, "the file is not written");
     run(&mut s, "refclose", json!({"save":false}));

@@ -1115,18 +1115,31 @@ struct Edit {
 enum Scope {
     All,
     /// Those of model space: the part of an xref source an edit in place of the whole xref replaces.
-    Model,
-    /// Those a block holds or draws.
-    Block(Arc<Block>),
+    /// Of those, only the labels whose own object or outline is among the handles of the edit's
+    /// working set.
+    Model(HashSet<Handle>),
+    /// Those a block holds or draws. Of those it holds, only the labels whose own object or outline
+    /// is among the handles of the edit's working set.
+    Block(Arc<Block>, HashSet<Handle>),
 }
 
 impl Scope {
     /// The part of an xref source an edit in place replaced: nested block `block`, else model
-    /// space. `None`: that block is gone.
-    fn of_source(d: &Drawing, block: Option<&str>) -> Option<Scope> {
+    /// space. `worked` holds the handles (in the source) of the objects the edit worked on: the
+    /// others stay as they were. `None`: that block is gone.
+    fn of_source(d: &Drawing, block: Option<&str>, worked: &HashSet<Handle>) -> Option<Scope> {
         match block {
-            None => Some(Scope::Model),
-            Some(name) => d.block(name).cloned().map(Scope::Block),
+            None => Some(Scope::Model(worked.clone())),
+            Some(name) => d.block(name).cloned().map(|b| Scope::Block(b, worked.clone())),
+        }
+    }
+
+    /// The handles of the objects an edit in place worked on, which the labels of the replaced
+    /// part are limited to.
+    fn worked(&self) -> Option<&HashSet<Handle>> {
+        match self {
+            Scope::All => None,
+            Scope::Model(worked) | Scope::Block(_, worked) => Some(worked),
         }
     }
 }
@@ -1168,19 +1181,23 @@ pub(crate) fn hold(doc: &mut Arc<Drawing>) {
 }
 
 /// [`refresh`] of an xref source that took an edit, its labels [`receive_source`]d as read: only
-/// those of the part the edit replaced ([`Scope::of_source`]), the rest stays as it was. An error
-/// when that would change the unit a Starter block prints beside labels the rest keeps as they are.
-pub(crate) fn refresh_source(doc: &mut Arc<Drawing>, block: Option<&str>) -> std::result::Result<(), String> {
-    let Some(scope) = Scope::of_source(doc, block) else { return Ok(()) };
-    if matches!(scope, Scope::Model) {
+/// those of the part the edit replaced ([`Scope::of_source`]) that it worked on (`worked`), the rest
+/// stays as it was. An error when that would change the unit a Starter block prints beside labels
+/// the rest keeps as they are.
+pub(crate) fn refresh_source(doc: &mut Arc<Drawing>, block: Option<&str>, worked: &HashSet<Handle>) -> std::result::Result<(), String> {
+    let Some(scope) = Scope::of_source(doc, block, worked) else { return Ok(()) };
+    if matches!(scope, Scope::Model(_)) {
         let local = doc.blocks.iter().filter(|(name, b)| !name.contains('|') && b.xref_path.is_none()).map(|(_, b)| &b.entities);
-        let elsewhere = drawn(doc, doc.layouts.iter().map(|l| &l.entities).chain(local));
+        let mut elsewhere = drawn(doc, doc.layouts.iter().map(|l| &l.entities).chain(local));
+        // The labels of model space the edit left out keep their areas, and their units with them.
+        let left = doc.model.iter().filter(|e| Link::of(e).is_some_and(|l| !worked.contains(&e.handle) && !worked.contains(&l.outline)));
+        elsewhere.extend(drawn_by(doc, left));
         let unit = drawing_units(doc).1.map_or(DRAWING_UNIT, Unit::label);
         let shared =
             stale_units(doc, &scope, unit).into_iter().find(|(name, _)| doc.blocks.get(name).is_some_and(|b| elsewhere.contains(&Arc::as_ptr(b))));
         if let Some((name, _)) = shared {
             return Err(format!(
-                "room label block \"{name}\" prints its unit beside labels outside model space too, which an edit of the whole xref leaves as they are: its unit text would no longer match them (open and save that drawing to bring them all up to date)"
+                "room label block \"{name}\" prints its unit beside labels the edit did not work on, in model space or outside it, which an edit of the whole xref leaves as they are: its unit text would no longer match them (open and save that drawing to bring them all up to date)"
             ));
         }
     }
@@ -1190,7 +1207,12 @@ pub(crate) fn refresh_source(doc: &mut Arc<Drawing>, block: Option<&str>) -> std
 
 /// The blocks the references in `stores` draw.
 fn drawn<'a>(d: &Drawing, stores: impl Iterator<Item = &'a EntityStore>) -> HashSet<*const Block> {
-    let inserts = stores.flat_map(|store| store.iter()).filter_map(|e| match &e.kind {
+    drawn_by(d, stores.flat_map(|store| store.iter()))
+}
+
+/// The blocks the references among `entities` draw.
+fn drawn_by<'a>(d: &Drawing, entities: impl Iterator<Item = &'a Arc<Entity>>) -> HashSet<*const Block> {
+    let inserts = entities.filter_map(|e| match &e.kind {
         EntityKind::Insert(i) => d.block(&i.block).map(Arc::as_ptr),
         _ => None,
     });
@@ -1202,13 +1224,13 @@ fn drawn<'a>(d: &Drawing, stores: impl Iterator<Item = &'a EntityStore>) -> Hash
 fn stale_units(doc: &Drawing, scope: &Scope, unit: &str) -> Vec<(String, Handle)> {
     // Model space: the blocks its labels draw, which can come from another drawing with the edit.
     let model = match scope {
-        Scope::Model => drawn(doc, std::iter::once(&doc.model)),
+        Scope::Model(_) => drawn(doc, std::iter::once(&doc.model)),
         _ => HashSet::new(),
     };
     let in_scope = |b: &Arc<Block>| match scope {
         Scope::All => true,
-        Scope::Model => model.contains(&Arc::as_ptr(b)),
-        Scope::Block(s) => Arc::ptr_eq(s, b),
+        Scope::Model(_) => model.contains(&Arc::as_ptr(b)),
+        Scope::Block(s, _) => Arc::ptr_eq(s, b),
     };
     doc.blocks
         .iter()
@@ -1227,9 +1249,9 @@ pub(crate) fn receive(d: &mut Drawing) -> Refreshed {
 }
 
 /// [`receive`] for an xref source an edit in place writes back: only the labels of the part it
-/// replaces ([`Scope::of_source`]).
-pub(crate) fn receive_source(d: &mut Drawing, block: Option<&str>) -> Refreshed {
-    Scope::of_source(d, block).map(|scope| receive_in(d, &scope)).unwrap_or_default()
+/// replaces ([`Scope::of_source`]) that it worked on (`worked`).
+pub(crate) fn receive_source(d: &mut Drawing, block: Option<&str>, worked: &HashSet<Handle>) -> Refreshed {
+    Scope::of_source(d, block, worked).map(|scope| receive_in(d, &scope)).unwrap_or_default()
 }
 
 fn receive_in(d: &mut Drawing, scope: &Scope) -> Refreshed {
@@ -1328,6 +1350,12 @@ fn same_context(now: &Drawing, was: &Drawing) -> bool {
         && now.blocks.iter().zip(was.blocks.iter()).all(|((a, x), (b, y))| a == b && Arc::ptr_eq(x, y))
 }
 
+/// Whether an edit in place of part of an xref source left the label `label` of the part alone: it
+/// did not work on the label or on its `outline`.
+fn left_out(scope: &Scope, whole_store: bool, label: Handle, outline: Handle) -> bool {
+    whole_store && scope.worked().is_some_and(|w| !w.contains(&label) && !w.contains(&outline))
+}
+
 /// The labels of `d` to change. `before` was up to date: a label is worked out again only when it,
 /// its outline or their [`same_context`] changed since. With `received`, only those of a file just read that keep what they show.
 fn out_of_date(d: &Drawing, before: Option<&Drawing>, scope: &Scope, received: bool) -> (Vec<Edit>, Refreshed) {
@@ -1340,15 +1368,15 @@ fn out_of_date(d: &Drawing, before: Option<&Drawing>, scope: &Scope, received: b
     // An attached drawing shows what its own file says.
     let blocks = d.blocks.iter().filter(|(name, b)| b.xref_path.is_none() && !name.contains('|'));
     let blocks = blocks.map(|(name, b)| (Place::Block(name.clone()), &b.entities));
-    let scoped = |b: Option<&Arc<Block>>| matches!(scope, Scope::Block(s) if b.is_some_and(|b| Arc::ptr_eq(s, b)));
+    let scoped = |b: Option<&Arc<Block>>| matches!(scope, Scope::Block(s, _) if b.is_some_and(|b| Arc::ptr_eq(s, b)));
     for (place, store) in model.chain(layouts).chain(blocks) {
         let was = if let Place::Space(space) = &place { before.and_then(|b| b.space(space)) } else { None };
         let whole_store = match scope {
             Scope::All => true,
-            Scope::Model => matches!(place, Place::Space(Space::Model)),
-            Scope::Block(_) => matches!(&place, Place::Block(name) if scoped(d.blocks.get(name))),
+            Scope::Model(_) => matches!(place, Place::Space(Space::Model)),
+            Scope::Block(..) => matches!(&place, Place::Block(name) if scoped(d.blocks.get(name))),
         };
-        if matches!(scope, Scope::Model) && !whole_store {
+        if matches!(scope, Scope::Model(_)) && !whole_store {
             continue;
         }
         // The same blocks, or a space nothing was done in.
@@ -1357,7 +1385,8 @@ fn out_of_date(d: &Drawing, before: Option<&Drawing>, scope: &Scope, received: b
         }
         for e in store.iter() {
             let EntityKind::Insert(ins) = &e.kind else { continue };
-            let Some(mut link) = Link::of(e) else { continue };
+            // An edit in place leaves alone the labels of the part it replaced that it did not work on.
+            let Some(mut link) = Link::of(e).filter(|l| !left_out(scope, whole_store, e.handle, l.outline)) else { continue };
             if steady && was.is_some_and(|w| same_entity(w.get(e.handle), Some(e)) && same_entity(w.get(link.outline), store.get(link.outline))) {
                 continue;
             }
