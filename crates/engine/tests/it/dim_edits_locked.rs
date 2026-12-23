@@ -308,6 +308,18 @@ fn dimspace_puts_no_dimension_on_one_it_may_not_move() {
     let lines = [base, first, held, last].map(|h| height(&s, h));
     assert!(lines.windows(2).all(|w| near(w[1] - w[0], spacing)), "{lines:?}");
 
+    // Two locked dimensions among three free ones: each free one is one spacing beyond the line
+    // before it, which is the base, a free one or a locked one.
+    let (mut s, hs) = stack(&[base_at, 15.0, 30.0, 32.0, 60.0, 100.0]);
+    let [base, free1, held1, free2, held2, free3] = &hs[..] else { panic!("six dimensions") };
+    lock(&mut s, held1);
+    lock(&mut s, held2);
+    s.execute("dimspace", &json!({ "base": base, "handles": hs[1..], "spacing": spacing })).unwrap();
+    for (free, before) in [(free1, base), (free2, held1), (free3, held2)] {
+        let beyond = height(&s, free) - height(&s, before);
+        assert!(near(beyond, spacing), "two locked: {beyond} beyond the line before it");
+    }
+
     // A locked dimension further out than the place is not in the way, and with a spacing of 0
     // the free one goes on the base line whatever is locked.
     for (spacing, held_at) in [(spacing, 50.0), (0.0, 20.0)] {

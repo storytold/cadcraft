@@ -293,14 +293,20 @@ fn spaced_places(free: &[f64], held: &[f64], spacing: f64) -> Vec<f64> {
     }
     let mut held = held.to_vec();
     held.sort_by(f64::total_cmp);
-    let mut line = 0.0;
+    let (mut line, mut next) = (0.0, 0);
     free.iter()
         .map(|&now| {
-            // `held` is nearest first, so the ones behind a line taken here are tried against the new reach.
-            for &h in &held {
-                if h > line && (h <= now || h <= line + spacing + cadcraft_geom::EPS) {
+            // One pass over `held` serves all of `free`: it is nearest first and `line` only moves
+            // out, so a line at or before `line` is behind for good, and past the first one that is
+            // out of reach they all are.
+            while let Some(&h) = held.get(next) {
+                if h > line {
+                    if h > now && h > line + spacing + cadcraft_geom::EPS {
+                        break;
+                    }
                     line = h;
                 }
+                next += 1;
             }
             line += spacing;
             line
