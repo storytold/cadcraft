@@ -1182,7 +1182,7 @@ pub(crate) fn set_flag(ctx: &egui::Context, id: &str, on: bool) {
 const MODEL_AREAS: &[&str] = &["extents", "display", "limits", "window"];
 
 /// The Plot dialog's settings until OK.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct PlotState {
     generation: u32,
     /// The drawing it was opened on: another drawing opens the dialog afresh.
@@ -1439,8 +1439,10 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     let mut ok = temp::<bool>(ctx, PLOT_NOW) == Some(true);
     set_temp(ctx, PLOT_NOW, ok && unresolved);
     ok &= !unresolved;
-    // It plots the one sheet the preview showed, also with several ticked.
+    // It plots the one sheet the preview showed, also with several ticked, and waits for the
+    // printers only while the dialog still holds what was shown.
     let from_preview = ok;
+    let shown = st.clone();
     let (mut cancel, mut action, mut pick, mut preview) = (false, None, false, false);
     let mut menu = None;
     let center = ctx.content_rect().center();
@@ -1574,6 +1576,9 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         }
     });
     set_temp(ctx, "plot_state", st.clone());
+    if st != shown {
+        set_temp(ctx, PLOT_NOW, false);
+    }
     // The manager takes the dialog's place and brings it back, with these settings, when it closes.
     if let Some(change) = menu
         && plot_style_menu(app, ctx, &change, crate::plotstyles::Assign::PlotDialog, "plot")
@@ -1597,6 +1602,12 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         return action;
     }
     if preview {
+        if st.sheets.len() > 1
+            && let Ok(d) = app.session.doc()
+        {
+            // As it plots with several ticked: with its own page setup.
+            st.page = plot_page(d, &st.target);
+        }
         // A sheet about 1600 pixels on its long side.
         let long_in = st.page.width_mm.max(st.page.height_mm).max(1.0) / 25.4;
         let mut info = format!("{} · {}", st.target, st.page.paper);
@@ -1610,9 +1621,11 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         return action;
     }
     if ok {
-        let several = st.sheets.len() > 1 && !from_preview;
-        let mut params = if several { sheets_params(&st.sheets) } else { plot_params(&st, None) };
-        let what = if several { crate::tf!("{n} sheets", n = st.sheets.len()) } else { st.target.clone() };
+        // With several ticked, each sheet plots with its own page setup, also the one of a preview.
+        let several = st.sheets.len() > 1;
+        let sheets = if from_preview { std::slice::from_ref(&st.target) } else { st.sheets.as_slice() };
+        let mut params = if several { sheets_params(sheets) } else { plot_params(&st, None) };
+        let what = if sheets.len() > 1 { crate::tf!("{n} sheets", n = sheets.len()) } else { st.target.clone() };
         // The device as it is now, not as the dialog's device list (kept a while) last saw it: a
         // printer listed since prints rather than asking for a file, and one gone since (a user
         // plotter of that name, say) asks for one. The file type follows that device too.
@@ -1628,7 +1641,8 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         } else if app.services.pick_save.is_some() {
             let title = app.session.state().map(|s| s.title.clone()).unwrap_or_default();
             let stem = std::path::Path::new(&title).file_stem().map(|s| s.to_string_lossy().to_string()).filter(|s| !s.is_empty());
-            let suggested = format!("{}-{}.{ext}", stem.unwrap_or_else(|| "Drawing".into()), if several { "sheets" } else { st.target.as_str() });
+            let suggested =
+                format!("{}-{}.{ext}", stem.unwrap_or_else(|| "Drawing".into()), if sheets.len() > 1 { "sheets" } else { st.target.as_str() });
             // Cancelling the file dialog keeps the Plot dialog open with its settings.
             let _ = app.pick_then(Pick::Save(suggested), move |app, path| {
                 let mut params = params;
