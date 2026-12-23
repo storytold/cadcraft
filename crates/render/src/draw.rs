@@ -136,18 +136,19 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     // around a closed one from its second vertex, as AutoCAD lays it); otherwise it restarts at
     // every vertex.
     // `dots`: whether its dots are drawn (the band's own pass already draws those of its segments).
-    let centre_line = |b: &mut Builder, p: &cadcraft_doc::LwPolyline, dots: bool| {
+    // `budget`: the points it may still sample before arcs become chords (shared by the runs of one polyline).
+    let centre_line = |b: &mut Builder, p: &cadcraft_doc::LwPolyline, dots: bool, budget: &mut usize| {
         let pl = Polyline { vertices: p.vertices.clone(), closed: p.closed };
         if b.straight {
             straight_sides(b, ctx, rgb, lw, &pl);
         } else if p.plinegen && p.closed {
-            stroke_in(b, rgb, &pl.tessellate(tol), Layout::Closed { anchor: wide::second_vertex_at(p, tol) }, dots);
+            stroke_in(b, rgb, &pl.tessellate_within(tol, budget), Layout::Closed { anchor: wide::second_vertex_at(p, tol) }, dots);
         } else if !b.opts.linetypes || p.plinegen || lt.is_none() {
-            stroke_in(b, rgb, &pl.tessellate(tol), Layout::Open, dots);
+            stroke_in(b, rgb, &pl.tessellate_within(tol, budget), Layout::Open, dots);
         } else {
             for s in pl.segments() {
                 let mut pts = Vec::new();
-                s.tessellate(tol, &mut pts);
+                fill::sample_within(&s, tol, budget, &mut pts);
                 stroke_in(b, rgb, &pts, Layout::Open, dots);
             }
         }
@@ -228,20 +229,24 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
                 // centre line, as a polyline without width draws, with the object's lineweight (#4280).
                 // With PLINEGEN `plinegen_thin` drew their dashes, in step with the band's.
                 let drawn = hairline || (p.plinegen && b.opts.linetypes && lt.is_some());
-                draw_thin_runs(b, &thin_runs_without_hairline(p, drawn), |b, run| centre_line(b, run, false));
+                draw_thin_runs(b, &thin_runs_without_hairline(p, drawn), |b, run, budget| centre_line(b, run, false, budget));
             } else if b.opts.fill
                 && let Some(thin) = wide_outline(b, ctx, p, (lt.as_ref().filter(|_| b.opts.linetypes), ltscale), tol, rgb, lw)
             {
                 // Its segments without width have no band: their centre line (the outline's pass
                 // drew their dots).
-                draw_thin_runs(b, &thin, |b, run| centre_line(b, run, false));
+                draw_thin_runs(b, &thin, |b, run, budget| centre_line(b, run, false, budget));
             } else {
                 // Built without fills (picking), or a band with no outline: the centre line,
                 // dashed as a polyline without width is.
-                centre_line(b, p, true);
+                let mut budget = cadcraft_geom::MAX_TESSELLATED_POINTS;
+                centre_line(b, p, true, &mut budget);
             }
         }
-        EntityKind::LwPolyline(p) => centre_line(b, p, true),
+        EntityKind::LwPolyline(p) => {
+            let mut budget = cadcraft_geom::MAX_TESSELLATED_POINTS;
+            centre_line(b, p, true, &mut budget);
+        }
         EntityKind::Solid(s) | EntityKind::Trace(s) => {
             let c = &s.corners;
             let q = [c[0].xy(), c[1].xy(), c[3].xy(), c[2].xy()];
@@ -417,10 +422,11 @@ fn plinegen_thin(b: &mut Builder, ctx: &Ctx, ink: (Ink, f32), dashed: &wide::Das
     }
 }
 
-/// Draw each of `runs` with `draw`, none once the build is spent or cancelled (each run is
-/// tessellated on its own, so a polyline with many of them would otherwise be worked out only to be
-/// refused).
-fn draw_thin_runs(b: &mut Builder, runs: &[cadcraft_doc::LwPolyline], mut draw: impl FnMut(&mut Builder, &cadcraft_doc::LwPolyline)) {
+/// Draw each of `runs` with `draw`, none once the build is spent or cancelled. The runs of one
+/// polyline share one tessellation budget ([`cadcraft_geom::MAX_TESSELLATED_POINTS`], as its band
+/// has), which `draw` spends: past it their arcs are chords.
+fn draw_thin_runs(b: &mut Builder, runs: &[cadcraft_doc::LwPolyline], mut draw: impl FnMut(&mut Builder, &cadcraft_doc::LwPolyline, &mut usize)) {
+    let mut budget = cadcraft_geom::MAX_TESSELLATED_POINTS;
     for run in runs {
         if b.spent() {
             b.list.truncated = true;
@@ -428,7 +434,7 @@ fn draw_thin_runs(b: &mut Builder, runs: &[cadcraft_doc::LwPolyline], mut draw: 
         if b.spent() || b.opts.cancelled() {
             break;
         }
-        draw(b, run);
+        draw(b, run, &mut budget);
     }
 }
 
