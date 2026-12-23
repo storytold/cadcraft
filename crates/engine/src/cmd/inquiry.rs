@@ -540,11 +540,10 @@ pub(super) fn object_area(s: &Session, h: Handle) -> Result<(f64, f64)> {
         EntityKind::Hatch(hh) => {
             // Odd parity, as drawn: a loop nested inside an odd number of other loops is an unfilled
             // island. The loops the fill keeps (a repeated loop once; an outer loop and an island
-            // that are the same boundary cancel), each measured exactly with its arcs.
-            let kept = cadcraft_render::hatch_fill_loop_indices(hh, 1e-3);
-            let geoms: Vec<Polyline> =
-                kept.iter().filter_map(|(i, _)| hh.loops.get(*i)).map(|l| Polyline { vertices: l.vertices.clone(), closed: true }).collect();
-            let polys: Vec<Vec<Vec2>> = kept.into_iter().map(|(_, p)| p).collect();
+            // that are the same boundary cancel; text boxes cut to the fill), each measured
+            // exactly with its arcs.
+            let (geoms, polys): (Vec<Polyline>, Vec<Vec<Vec2>>) =
+                cadcraft_render::hatch_fill_loop_shapes(hh, 1e-3).into_iter().map(|(_, g, p)| (g, p)).unzip();
             let mut total = (0.0, 0.0);
             for (i, g) in geoms.iter().enumerate() {
                 // As the fill tests nesting: an edge's middle (a vertex may touch the loop around).
