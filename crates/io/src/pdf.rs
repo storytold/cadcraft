@@ -652,10 +652,10 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     let k = unit_mm * PT_PER_MM;
     let window = o.window.filter(|w| !w.is_empty());
     let fit = o.fit.unwrap_or(matches!(space, Space::Model));
-    // Chord tolerance: about 0.05 mm on paper.
+    // Chord tolerance on paper, finer than a dot of a 2400 dpi plotter, so a small arc shows no flats.
     // The scale is fitted to the turned bounds, so the estimate is too.
     let est = plot_scale(&turned_bounds(window.unwrap_or_else(|| d.extents(space)), twist), &sheet, fit, o.scale);
-    let tol = 0.05 / unit_mm / est.max(1e-300);
+    let tol = 0.005 / unit_mm / est.max(1e-300);
     let tolerance = if tol.is_finite() && tol > 0.0 { tol } else { ropts.tolerance };
     // Relative point sizes follow the plotted window (else the extents).
     let view_height = window.map(|w| w.height()).unwrap_or(0.0);
