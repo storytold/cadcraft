@@ -250,6 +250,10 @@ impl Default for UiState {
 #[derive(Default)]
 pub struct Services {
     pub pick_open: Option<Box<dyn Fn() -> Option<String>>>,
+    /// Select a native CADCraft plot-style JSON file.
+    pub pick_plot_style_open: Option<Box<dyn Fn() -> Option<String>>>,
+    /// Save a native CADCraft plot-style JSON file.
+    pub pick_plot_style_save: Option<Box<dyn Fn(&str) -> Option<String>>>,
     pub pick_save: Option<Box<dyn Fn(&str) -> Option<String>>>,
     /// Pick a PDF for PDFIMPORT, listing PDF files first. Where `None`, `pick_open` is used.
     pub pick_pdf: Option<Box<dyn Fn() -> Option<String>>>,
@@ -288,6 +292,8 @@ pub enum Pick {
     Open,
     Pdf,
     Save(String),
+    PlotStyleOpen,
+    PlotStyleSave(String),
     Lisp(String),
     Pgp(String),
 }
@@ -603,6 +609,8 @@ impl CadApp {
     fn pick_for(&mut self, pick: Pick, bound: bool, then: PickDone) -> Option<Result<Value, String>> {
         let available = match pick {
             Pick::Open => self.services.pick_open.is_some(),
+            Pick::PlotStyleOpen => self.services.pick_plot_style_open.is_some(),
+            Pick::PlotStyleSave(_) => self.services.pick_plot_style_save.is_some(),
             Pick::Pdf => self.services.pick_pdf.is_some() || self.services.pick_open.is_some(),
             Pick::Save(_) => self.services.pick_save.is_some(),
             Pick::Lisp(_) => self.services.pick_lisp.is_some(),
@@ -636,6 +644,8 @@ impl CadApp {
         }
         let path = match &pick {
             Pick::Open => self.services.pick_open.as_ref().and_then(|f| f()),
+            Pick::PlotStyleOpen => self.services.pick_plot_style_open.as_ref().and_then(|f| f()),
+            Pick::PlotStyleSave(name) => self.services.pick_plot_style_save.as_ref().and_then(|f| f(name)),
             Pick::Pdf => self.services.pick_pdf.as_ref().or(self.services.pick_open.as_ref()).and_then(|f| f()),
             Pick::Save(name) => self.services.pick_save.as_ref().and_then(|f| f(name)),
             Pick::Lisp(dir) => self.services.pick_lisp.as_ref().and_then(|f| f(dir)),
@@ -826,6 +836,15 @@ impl CadApp {
             };
             let rename_with_inputs = !alone && matches!(name.as_str(), "rename" | "ren");
             if !first.is_empty() && !json_form && !rename_with_inputs && menus::run_ui_command(self, &name, &Value::Null).is_some() {
+                // With no file system (the web) a typed `OPEN plan.dxf` can only show the picker:
+                // say the name was not used rather than drop it unseen. `name` is the command as it
+                // dispatched, so `ΟΠΕΝ plan.dxf` (the Greek layout) is reported too.
+                if self.services.no_file_system
+                    && name.trim_start_matches(['_', '.']) == "open"
+                    && let Some(file) = text.trim_start().get(first.len()..).and_then(open_arg)
+                {
+                    self.session.echo(crate::tf!("There is no file system here to open {file} from; choose the file instead.", file = file));
+                }
                 return None;
             }
             // A bare PASTECLIP, PASTEBLOCK or PASTEORIG reads the system clipboard first.
@@ -918,7 +937,7 @@ impl CadApp {
             self.quickcalc.load_prefs(calculator);
         }
         if let Some(prefs) = v.get("spacemouse") {
-            let _ = self.spacemouse.load_settings(prefs);
+            self.spacemouse.load_prefs(prefs);
         }
         if let Some(t) = v.get("theme").and_then(Value::as_str).and_then(theme::ThemePref::parse) {
             self.ui.theme = t;
@@ -1545,10 +1564,20 @@ fn typed_open_path(line: &str) -> Option<String> {
     if cfg!(target_arch = "wasm32") {
         return None;
     }
+    open_line_path(line)
+}
+
+/// The file an `OPEN <path>` or `open {"path": "…"}` line names, on every target.
+fn open_line_path(line: &str) -> Option<String> {
     let (name, rest) = line.trim().split_once(char::is_whitespace)?;
     if !name.trim_start_matches(['_', '.']).eq_ignore_ascii_case("open") {
         return None;
     }
+    open_arg(rest)
+}
+
+/// The file the rest of an OPEN line (`<path>` or `{"path": "…"}`) names.
+fn open_arg(rest: &str) -> Option<String> {
     let rest = rest.trim();
     let path = if rest.starts_with('{') {
         let v: Value = serde_json::from_str(rest).ok()?;
