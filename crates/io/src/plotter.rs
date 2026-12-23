@@ -221,7 +221,16 @@ fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBack
     // Chord tolerance: about 0.05 mm on paper.
     let tolerance = (0.05 / (sheet.unit_mm * est)).max(1e-9);
     let tolerance = if tolerance.is_finite() { tolerance } else { cadcraft_render::Options::default().tolerance };
-    let mut ropts = cadcraft_render::Options { tolerance, lineweights, plot_style_table: table, transparency, ..cadcraft_render::Options::default() };
+    // Relative point sizes follow the plotted window (else the extents), as in PDF.
+    let view_height = window.map_or(0.0, |w| w.height());
+    let mut ropts = cadcraft_render::Options {
+        tolerance,
+        view_height,
+        lineweights,
+        plot_style_table: table,
+        transparency,
+        ..cadcraft_render::Options::default()
+    };
     if let Some((t, c)) = twist {
         ropts.view_twist = t;
         ropts.view_center = c;
@@ -659,6 +668,30 @@ mod tests {
         assert_eq!(view_box(&svg), [0.0, 0.0, 297.0, 210.0]);
         assert!(svg.contains(r#"width="100%" height="100%" fill="white""#));
         assert!(!svg.contains("<polyline"), "an empty clip draws no lines: {svg}");
+    }
+
+    /// Relative point sizes follow the plotted window, as in PDF, not the drawing outside it.
+    #[test]
+    fn svg_sizes_relative_points_by_the_window() {
+        let sp = Space::Paper("L1".into());
+        let mut d = saved_drawing([0.0, 0.0, 100.0, 60.0], 1.0, false);
+        d.header.set_i64("PDMODE", 2);
+        let point = EntityKind::Point(cadcraft_doc::Point { p: Vec3::new(50.0, 45.0, 0.0), angle: 0.0 });
+        d.add(&sp, Common::default(), point).unwrap();
+        // Far outside the window: it makes the extents 1000 high.
+        d.add(&sp, Common::default(), EntityKind::Line(Line { a: Vec3::new(300.0, 0.0, 0.0), b: Vec3::new(300.0, 1000.0, 0.0) })).unwrap();
+        let svg = String::from_utf8(plot(&d, &sp, &json!({"output": "svg"})).unwrap()).unwrap();
+        let widths: Vec<f64> = svg
+            .split("<polyline")
+            .skip(1)
+            .map(|tag| {
+                let points = tag.split("points=\"").nth(1).unwrap().split('"').next().unwrap();
+                let xs = points.split_whitespace().map(|p| p.split_once(',').unwrap().0.parse::<f64>().unwrap());
+                let (lo, hi) = xs.fold((f64::MAX, f64::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
+                hi - lo
+            })
+            .collect();
+        assert!(widths.iter().any(|w| (w - 3.0).abs() < 1e-3), "the cross is 5 % of the 60 high window: {widths:?}");
     }
 
     /// Uneven margins, an offset from the printable corner, millimetre and inch sheets, and a turned
