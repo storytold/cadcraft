@@ -110,6 +110,8 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> Result<(), Strin
     let mut map: HashMap<(Sym, String), String> = HashMap::new();
     let mut bound_blocks = vec![key.clone()];
     let mut renamed_layers: HashMap<String, String> = HashMap::new();
+    // Every bound layer, those merged into a layer of the host too.
+    let mut bound_layers: HashMap<String, String> = HashMap::new();
     for sym in TABLES {
         let mut blocks: Option<HashSet<String>> = (sym == Sym::Block).then(|| d.blocks.keys().map(|k| k.to_ascii_uppercase()).collect());
         for old in names(d, sym).into_iter().filter(|n| has_prefix(n, &prefix)) {
@@ -125,6 +127,9 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> Result<(), Strin
             if sym == Sym::Block && !merged {
                 bound_blocks.push(new.clone());
             }
+            if sym == Sym::Layer {
+                bound_layers.insert(old.to_ascii_lowercase(), new.clone());
+            }
             if sym == Sym::Layer && !merged {
                 renamed_layers.insert(old.to_ascii_lowercase(), new.clone());
             }
@@ -133,7 +138,7 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> Result<(), Strin
     }
     let get = |sym: Sym, n: &str| map.get(&(sym, n.to_ascii_uppercase())).cloned();
     crate::cmd::layer::rename_in_states(d, &renamed_layers);
-    crate::cmd::hatch::rename_traced_layers(d, &renamed_layers);
+    crate::cmd::hatch::rename_traced_layers(d, &bound_layers);
     for l in d.layers.iter_mut().chain(d.layer_states.iter_mut().flat_map(|st| st.layers.iter_mut())) {
         if let Some(n) = get(Sym::Linetype, &l.linetype) {
             l.linetype = n;

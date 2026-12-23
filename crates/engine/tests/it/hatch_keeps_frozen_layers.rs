@@ -134,3 +134,26 @@ fn a_hatch_of_the_whole_block_follows_the_whole_block() {
     d.move_block(100.0);
     assert_eq!((d.fill_of(whole), d.fill()), ((105.0, 10.0), (100.0, 20.0)));
 }
+
+/// HATCHEDIT in the viewport that hides a part adds an area only that view gives, to a hatch made
+/// from the whole block. No one way of tracing gives both areas, so the hatch lets go of its
+/// objects rather than change its first area at the next move.
+#[test]
+fn an_area_added_in_another_view_does_not_change_the_first_one_later() {
+    let mut d = drawn();
+    let second = handle(&d.s.execute("insert", &json!({ "name": "PART", "at": [200, 0] })).unwrap()["handle"]);
+    let (shows, freezes) = (d.shows.clone(), d.freezes.clone());
+    d.enter(&shows);
+    let whole = d.s.execute("hatch", &json!({ "points": [[10, 10]], "pattern": "ANSI31" })).unwrap()["handle"].clone();
+    d.enter(&freezes);
+    d.run("hatchedit", json!({ "handles": [whole], "addPoints": [[210, 10]] }));
+    let loops = |d: &Drawn| {
+        let (_, h) = d.hatches().into_iter().find(|(h, _)| *h == handle(&whole)).unwrap();
+        let mut b: Vec<Bounds2> = h.loops.iter().map(|l| Bounds2::from_points(l.vertices.iter().map(|v| v.p))).collect();
+        b.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+        b.iter().map(|b| (b.min.x.round(), b.width().round())).collect::<Vec<_>>()
+    };
+    assert_eq!(loops(&d), [(5.0, 10.0), (200.0, 20.0)]);
+    d.run("move", json!({ "handles": [second.hex()], "from": [0, 0], "to": [0, 50] }));
+    assert_eq!(loops(&d), [(5.0, 10.0), (200.0, 20.0)]);
+}

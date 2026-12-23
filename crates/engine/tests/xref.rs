@@ -448,6 +448,42 @@ fn bind_makes_the_xref_part_of_the_drawing() {
     assert!(u.execute("-xref", &json!({ "option": "bind" })).is_err());
 }
 
+/// A hatch made in a viewport that hides a layer of the xref is still traced without that layer
+/// when Bind merges it into the host's layer of the same name.
+#[test]
+fn bind_into_a_layer_of_the_host_keeps_a_hatch_made_without_it() {
+    hooks();
+    let dir = folder("bind-hatch");
+    let mut part = Drawing::new_metric();
+    for (layer, a, b) in [("0", 0.0, 20.0), ("Hidden", 5.0, 15.0)] {
+        for (p, q) in [((a, a), (b, a)), ((b, a), (b, b)), ((b, b), (a, b)), ((a, b), (a, a))] {
+            line(&mut part, layer, p, q);
+        }
+    }
+    part.layers.push(Layer { name: "Hidden".into(), ..Layer::default() });
+    save(&part, &dir.join("part.dxf"));
+    let host = dir.join("host.dxf");
+    let mut d = Drawing::new_metric();
+    d.layers.push(Layer { name: "Hidden".into(), ..Layer::default() });
+    save(&d, &host);
+    let mut s = Session::new();
+    open(&mut s, &host);
+    s.execute("xattach", &json!({ "path": "part.dxf", "at": [0, 0] })).unwrap();
+    let xref = s.doc().unwrap().model.iter().next().unwrap().handle.hex();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let v = s.execute("mview", &json!({ "p1": [20, 20], "p2": [220, 120] })).unwrap()["viewports"][0].clone();
+    s.execute("vplayer", &json!({ "handles": [v], "freeze": ["part|Hidden"] })).unwrap();
+    s.execute("mspace", &json!({ "handle": v })).unwrap();
+    s.execute("hatch", &json!({ "points": [[10, 10]], "pattern": "ANSI31" })).unwrap();
+    s.execute("-xref", &json!({ "option": "bind", "insert": true })).unwrap();
+    s.execute("move", &json!({ "handles": [xref], "from": [0, 0], "to": [100, 0] })).unwrap();
+    let d = s.doc().unwrap();
+    let h = d.model.iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h) } else { None }).unwrap();
+    let xs = || h.loops.iter().flat_map(|l| l.vertices.iter().map(|v| v.p.x.round()));
+    assert!(h.associative);
+    assert_eq!((xs().fold(f64::MAX, f64::min), xs().fold(f64::MIN, f64::max)), (100.0, 120.0));
+}
+
 #[test]
 fn command_line_xref_and_xattach() {
     hooks();

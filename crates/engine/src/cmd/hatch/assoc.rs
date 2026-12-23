@@ -388,7 +388,7 @@ fn reshaped(prev: &Hatch, h: &Hatch) -> bool {
 /// The layers whose block parts the new loops `loops` (outer ones first) were traced without, or
 /// `None` when a loop isn't where its objects are. The layers `kept` with the hatch come first, then
 /// the whole objects, then the objects as the active viewport draws them, without `frozen` (HATCH
-/// traced them so). Loops that need more than one of these take `frozen`.
+/// traced them so). One of these has to do for all the loops.
 fn traced_layers<'a>(after: &Drawing, loops: &[&HatchLoop], kept: &'a [String], frozen: &'a [String]) -> Option<&'a [String]> {
     let fits = |l: &HatchLoop, frozen: &[String], used: &mut HashSet<(Handle, usize)>| matches!(refill(after, after, l, None, true, used, Trace { transform: None, frozen }), Refill::Loop(vs) if same_shape(&vs, &l.vertices));
     let mut ways = vec![kept];
@@ -397,14 +397,10 @@ fn traced_layers<'a>(after: &Drawing, loops: &[&HatchLoop], kept: &'a [String], 
             ways.push(way);
         }
     }
-    if let Some(way) = ways.iter().find(|way| {
+    ways.into_iter().find(|way| {
         let mut used = HashSet::new();
         loops.iter().all(|l| fits(l, way, &mut used))
-    }) {
-        return Some(way);
-    }
-    let mut used = HashSet::new();
-    (ways.len() > 1 && loops.iter().all(|l| ways.iter().any(|way| fits(l, way, &mut used)))).then_some(frozen)
+    })
 }
 
 /// HATCHEDIT may add or remove whole loops without moving the ones it kept. New associative
@@ -418,7 +414,13 @@ fn valid_loop_edit<'a>(prev: &Hatch, h: &Hatch, after: &Drawing, kept: &'a [Stri
     if new.iter().any(|l| l.sources.is_empty()) {
         return None;
     }
-    traced_layers(after, &new, kept, frozen)
+    let way = traced_layers(after, &new, kept, frozen)?;
+    if way == kept {
+        return Some(kept);
+    }
+    // The loops it kept are traced the new way from now on, so they have to come out as they are.
+    let sourced: Vec<&HatchLoop> = outer_first(h).into_iter().filter(|l| !l.sources.is_empty()).collect();
+    traced_layers(after, &sourced, way, way)
 }
 
 fn outer_first(h: &Hatch) -> Vec<&HatchLoop> {
