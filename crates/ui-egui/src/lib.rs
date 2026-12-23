@@ -122,10 +122,6 @@ pub struct UiState {
     pub show_command_line: bool,
     pub show_viewcube: bool,
     pub show_layer_list: bool,
-    /// The saved layer state last picked in the Layers palette's state box: shown as the one in
-    /// force while the layers still match it, when several saved states match. Not persisted.
-    #[serde(skip)]
-    pub layer_state_picked: Option<String>,
     /// Keep the system cursor visible over the drawing area (a small crosshair at the centre of the
     /// drawn one) instead of hiding it. Screen magnifiers (Windows Magnifier "follow the mouse
     /// pointer"), screen readers, recorders and remote desktops track the system cursor and lose it
@@ -228,7 +224,6 @@ impl Default for UiState {
             show_command_line: true,
             show_viewcube: true,
             show_layer_list: false,
-            layer_state_picked: None,
             system_cursor: false,
             toolset_tab: "Drafting".into(),
             collapsed_groups: Vec::new(),

@@ -142,10 +142,13 @@ fn the_box_names_the_state_just_picked_when_several_match() {
     h.get_by_role_and_label(Role::Button, "On only").click();
     h.run_steps(3);
     assert!(h.query_by_role_and_label(Role::ComboBox, "On only").is_some(), "the box names the picked state");
-    // After the layers change so that the pick no longer matches, the state covering more
-    // properties of those that still match is named.
+}
+
+/// An app with layer Walls and two saved states that match it together: "On only" (mask 1), saved
+/// first, and the fuller "Plan".
+fn two_matching_states() -> Harness<'static, CadApp> {
     let mut app = CadApp::new(Session::default(), Services::default());
-    app.run("layer.new", json!({ "name": "Walls" })).unwrap();
+    app.run("layer.new", json!({ "name": "Walls", "color": 1 })).unwrap();
     app.run("layerstate.save", json!({ "name": "On only", "mask": 1 })).unwrap();
     app.run("layerstate.save", json!({ "name": "Plan" })).unwrap();
     let mut h = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(SCREEN).build_ui_state(
@@ -156,7 +159,44 @@ fn the_box_names_the_state_just_picked_when_several_match() {
         app,
     );
     h.run_steps(5);
-    assert!(h.query_by_role_and_label(Role::ComboBox, "Plan").is_some(), "the fuller of two matching states is named");
+    h
+}
+
+/// With no state restored, the fuller of the matching states is named.
+#[test]
+fn the_fuller_of_two_matching_states_is_named_when_none_was_picked() {
+    let h = two_matching_states();
+    assert!(h.query_by_role_and_label(Role::ComboBox, "Plan").is_some());
+}
+
+/// After the pick, a layer changes so that the picked state no longer matches: the state that still
+/// matches (On only, which covers the On flag alone) is named, not the stale pick.
+#[test]
+fn a_picked_state_the_layers_no_longer_match_is_not_named() {
+    let mut h = two_matching_states();
+    h.state_mut().run("layerstate.restore", json!({ "name": "Plan" })).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::ComboBox, "Plan").is_some());
+    h.state_mut().run("layer.set", json!({ "name": "Walls", "color": 3 })).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::ComboBox, "On only").is_some(), "only On only still matches");
+}
+
+/// A restore made outside the palette (the Layer Properties Manager's button, the command line)
+/// and a rename of the restored state are followed too.
+#[test]
+fn the_box_follows_a_restore_made_elsewhere_and_a_rename() {
+    let mut h = two_matching_states();
+    h.state_mut().run("layerstate.restore", json!({ "name": "On only" })).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::ComboBox, "On only").is_some());
+    h.state_mut().run("layerstate.restore", json!({ "name": "Plan" })).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::ComboBox, "Plan").is_some(), "the state restored last is named");
+    h.state_mut().run("layerstate.restore", json!({ "name": "On only" })).unwrap();
+    h.state_mut().run("layerstate.rename", json!({ "from": "On only", "to": "Visibility" })).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::ComboBox, "Visibility").is_some(), "the rename keeps the pick");
 }
 
 /// Runs `n` frames as the desktop app does, each through its raw input hook.

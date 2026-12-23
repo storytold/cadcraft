@@ -493,6 +493,7 @@ fn run_state_restore(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.doc_mut()?;
     let st = state_index(d, name).and_then(|i| d.layer_states.get(i)).cloned().ok_or_else(|| bad("layerstate.restore", "no such layer state"))?;
     restore_state(d, &st);
+    s.state_mut()?.restored_layer_state = Some(st.name);
     ok()
 }
 
@@ -663,7 +664,11 @@ fn run_state_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("layerstate.delete", "`name` is required"))?;
     let d = s.doc_mut()?;
     let i = state_index(d, name).ok_or_else(|| bad("layerstate.delete", "no such layer state"))?;
-    d.layer_states.remove(i);
+    let removed = d.layer_states.remove(i).name;
+    let st = s.state_mut()?;
+    if st.restored_layer_state.as_deref() == Some(removed.as_str()) {
+        st.restored_layer_state = None;
+    }
     ok()
 }
 
@@ -680,7 +685,11 @@ fn run_state_rename(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("layerstate.rename", format!("layer state `{to}` already exists")));
     }
     let st = state_index(d, from).and_then(|i| d.layer_states.get_mut(i)).ok_or_else(|| bad("layerstate.rename", "no such layer state"))?;
-    st.name = to;
+    let old = std::mem::replace(&mut st.name, to.clone());
+    let doc = s.state_mut()?;
+    if doc.restored_layer_state.as_deref() == Some(old.as_str()) {
+        doc.restored_layer_state = Some(to);
+    }
     ok()
 }
 
@@ -730,6 +739,29 @@ mod tests {
         let v = s.execute("layer", &json!({})).unwrap();
         let used: Vec<bool> = v["layers"].as_array().unwrap().iter().map(|l| l["used"].as_bool().unwrap()).collect();
         assert!(used.contains(&true) && used.contains(&false));
+    }
+
+    /// The state last restored is remembered with the drawing, follows a rename of it and goes
+    /// with a delete of it; a failed restore leaves it as it was.
+    #[test]
+    fn the_last_restored_layer_state_follows_rename_and_delete() {
+        let mut s = Session::new();
+        s.execute("layerstate.save", &json!({ "name": "one" })).unwrap();
+        s.execute("layerstate.save", &json!({ "name": "two" })).unwrap();
+        let restored = |s: &Session| s.state().unwrap().restored_layer_state.clone();
+        assert_eq!(restored(&s), None);
+        s.execute("layerstate.restore", &json!({ "name": "TWO" })).unwrap();
+        assert_eq!(restored(&s).as_deref(), Some("two"), "the state's own spelling");
+        assert!(s.execute("layerstate.restore", &json!({ "name": "none" })).is_err());
+        assert_eq!(restored(&s).as_deref(), Some("two"));
+        s.execute("layerstate.rename", &json!({ "from": "one", "to": "uno" })).unwrap();
+        assert_eq!(restored(&s).as_deref(), Some("two"), "another state's rename leaves it");
+        s.execute("layerstate.rename", &json!({ "from": "two", "to": "dos" })).unwrap();
+        assert_eq!(restored(&s).as_deref(), Some("dos"));
+        s.execute("layerstate.delete", &json!({ "name": "uno" })).unwrap();
+        assert_eq!(restored(&s).as_deref(), Some("dos"));
+        s.execute("layerstate.delete", &json!({ "name": "dos" })).unwrap();
+        assert_eq!(restored(&s), None);
     }
 
     /// `state_is_applied` agrees with what a restore would leave (#4361): a state with no property

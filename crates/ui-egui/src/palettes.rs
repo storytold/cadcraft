@@ -419,8 +419,9 @@ fn arrow_through_layer_names(ui: &mut egui::Ui, rows: &[(egui::Response, bool)],
 /// Tallest a drop-down list of layers (or linetypes) grows before it scrolls.
 const LAYER_MENU_HEIGHT: f32 = 300.0;
 
-/// The saved layer state the state box names: the one last picked in the palette while the layers
-/// still match it; else, of the states the layers match, the one whose mask covers the most
+/// The saved layer state the state box names: the one last restored in this drawing (`picked`, by
+/// the palette, the Layer Properties Manager or the command line) while the layers still match it;
+/// else, of the states the layers match, the one whose mask covers the most
 /// properties (the first of equals), as a narrow state matches wherever a fuller one does; `None`
 /// when no saved state matches. Returns its index in `d.layer_states`.
 fn shown_layer_state(d: &cadcraft_doc::Drawing, picked: Option<&str>) -> Option<usize> {
@@ -479,7 +480,7 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
     layers.sort_by_key(|l| crate::layers::natural_lower(&l.0));
     let cur_info = layers.iter().find(|l| l.0.eq_ignore_ascii_case(&cur)).cloned();
     let mut restore_state: Option<String> = None;
-    let picked_state = app.ui.layer_state_picked.clone();
+    let picked_state = app.session.try_state().and_then(|st| st.restored_layer_state.clone());
     let mut set_current = None;
     let mut toggle: Option<(String, &str, bool)> = None;
     ui.horizontal(|ui| {
@@ -621,10 +622,8 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
     if let Some(n) = set_current {
         let _ = app.run("layer.current", json!({ "name": n }));
     }
-    if let Some(n) = restore_state
-        && app.run("layerstate.restore", json!({ "name": n })).is_ok()
-    {
-        app.ui.layer_state_picked = Some(n);
+    if let Some(n) = restore_state {
+        let _ = app.run("layerstate.restore", json!({ "name": n }));
     }
     if let Some((n, k, v)) = toggle {
         let (command, params) = crate::layers::state_action(ui.input(|i| i.modifiers.shift), &n, k, v);
