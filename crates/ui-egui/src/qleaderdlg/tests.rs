@@ -331,3 +331,49 @@ fn the_drawing_takes_no_click_while_the_dialog_is_up() {
         assert!(!app.session.last_used.qleader.underline, "{button:?}");
     }
 }
+
+/// The whole app in a test window, with `app` in it.
+fn app_harness(app: CadApp) -> egui_kittest::Harness<'static, CadApp> {
+    egui_kittest::Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    )
+}
+
+/// Tab leaves keyboard focus on OK or Cancel, and egui turns Enter on a focused button into
+/// a click. "Save changes?" opens over the dialog in the frame the Enter arrives in, where egui's own
+/// modal layer (last frame's) does not yet block the buttons: that click is not the dialog's answer.
+fn enter_on_a_focused_button_leaves_the_dialog_to_the_prompt(label: &str) {
+    use egui_kittest::kittest::Queryable;
+    let mut app = app();
+    app.session.execute("circle", &json!({ "center": [0, 0], "radius": 1 })).unwrap();
+    app.cmdline("qleader");
+    app.cmdline("s");
+    let mut h = app_harness(app);
+    h.run_steps(2);
+    h.state_mut().qleader_dlg.as_mut().expect("the dialog is up").draft.underline = true;
+    h.get_by_role_and_label(egui::accesskit::Role::Button, label).focus();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::Button, label).is_focused(), "{label}: the button has the keyboard");
+    assert!(h.state_mut().request_quit());
+    h.key_press(egui::Key::Enter);
+    h.run_steps(1);
+    let app = h.state();
+    assert!(app.qleader_dlg.as_ref().is_some_and(|st| st.draft.underline), "{label}: the dialog and its draft are still there");
+    assert!(!app.session.last_used.qleader.underline, "{label}: nothing was applied");
+    assert_eq!(app.session.settings_dialog(), Some("qleader"), "{label}");
+    assert!(app.close_prompt().is_some(), "{label}: the save prompt is still up");
+}
+
+#[test]
+fn enter_on_focused_ok_in_the_frame_a_prompt_opens_leaves_the_dialog_to_the_prompt() {
+    enter_on_a_focused_button_leaves_the_dialog_to_the_prompt(crate::tl!("OK"));
+}
+
+#[test]
+fn enter_on_focused_cancel_in_the_frame_a_prompt_opens_leaves_the_dialog_to_the_prompt() {
+    enter_on_a_focused_button_leaves_the_dialog_to_the_prompt(crate::tl!("Cancel"));
+}

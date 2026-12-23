@@ -178,10 +178,11 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
             }
             ui.separator();
             ui.horizontal(|ui| {
-                if ui.button(crate::tl!("OK")).clicked() {
+                // A button focused by Tab is clicked by Enter, which a modal over the dialog takes.
+                if ui.button(crate::tl!("OK")).clicked() && !modal {
                     done = Done::Ok;
                 }
-                if ui.button(crate::tl!("Cancel")).clicked() {
+                if ui.button(crate::tl!("Cancel")).clicked() && !modal {
                     done = Done::Cancel;
                 }
             });
