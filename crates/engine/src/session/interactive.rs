@@ -642,13 +642,11 @@ impl Session {
         // MSPACE/PSPACE run during the command (a program can run one) cleared the selection and
         // changed the space, so only objects in the space the drawing is in now come back; the
         // next command would otherwise take objects from another space as its selection.
-        if cancelled {
-            if let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.doc_uid) {
-                let space = st.edit_space();
-                let mut kept = run.selection_before.clone();
-                kept.retain(|h| st.doc.space_of(*h).as_ref() == Some(&space));
-                st.selection = kept;
-            }
+        if cancelled && let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.doc_uid) {
+            let space = st.edit_space();
+            let mut kept = run.selection_before.clone();
+            kept.retain(|h| st.doc.space_of(*h).as_ref() == Some(&space));
+            st.selection = kept;
         }
         // A command outside undo that changed the drawing (UNDO, which swapped it for an earlier
         // one) records no undo step, as in `execute`.
