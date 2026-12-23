@@ -221,6 +221,7 @@ fn a_layouts_lines_widen_with_the_zoom_and_end_round() {
     let near = render(&rs, &[at(10.0)]);
     let middle = render(&rs, &[at(5.0)]);
     let far = render(&rs, &[at(0.001)]);
+    assert!(height(&near).abs_diff(20) <= 1, "two millimetres at ten points each: {}", height(&near));
     assert_eq!(height(&near), 2 * height(&middle), "twice as wide at twice the zoom");
     assert_eq!(height(&far), 1, "a hairline once it is narrower than a pixel");
     // Ten pixels past the end is the tip of the round end; the corner of a square one is outside.

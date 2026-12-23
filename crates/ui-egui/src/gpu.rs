@@ -181,14 +181,13 @@ pub enum Weights {
 }
 
 impl Weights {
-    /// The width in screen points of a line `lw` millimetres wide, or `None` for a hairline.
-    pub fn points(self, lw: f32) -> Option<f32> {
-        let w = match self {
-            Weights::Screen if lw > 0.0 => (lw * 3.78).clamp(1.0, 12.0),
-            Weights::Paper(per_mm) if lw > 0.0 => lw * per_mm,
-            _ => return None,
-        };
-        (w > 1.0).then_some(w)
+    /// The width in screen points of a line `lw` millimetres wide, at `ppp` pixels per point. On a
+    /// layout it is whole pixels and never under one, as the shader draws it.
+    pub fn points(self, lw: f32, ppp: f32) -> f32 {
+        match self {
+            Weights::Paper(per_mm) if lw > 0.0 => (lw * per_mm * ppp).round().max(1.0) / ppp,
+            _ => self.stored(lw).unwrap_or(1.0),
+        }
     }
 
     /// The width vertex data stores for a line `lw` millimetres wide, or `None` for a hairline:
@@ -196,8 +195,9 @@ impl Weights {
     /// to the view, so zooming uploads nothing.
     fn stored(self, lw: f32) -> Option<f32> {
         match self {
-            Weights::Paper(_) => (lw > 0.0).then_some(-lw),
-            _ => self.points(lw),
+            Weights::Screen if lw > 0.0 => Some((lw * 3.78).min(12.0)).filter(|w| *w > 1.0),
+            Weights::Paper(_) if lw > 0.0 => Some(-lw),
+            _ => None,
         }
     }
 
@@ -1139,8 +1139,8 @@ mod tests {
         let m = build_mesh(&l, Vec2::ZERO, Rgb(0, 0, 0), Weights::Screen);
         assert_eq!(m.line_vertices(), 0);
         assert_eq!(m.quad_instances(), 3);
-        assert_eq!(Weights::Screen.points(0.25), None, "thin lineweights stay hairlines");
-        assert_eq!(Weights::Off.points(0.7), None);
+        assert_eq!(Weights::Screen.stored(0.25), None, "thin lineweights stay hairlines");
+        assert_eq!(Weights::Off.stored(0.7), None);
     }
 
     #[test]
@@ -1153,12 +1153,11 @@ mod tests {
         let near = build_mesh(&l, Vec2::ZERO, Rgb(0, 0, 0), Weights::Paper(50.0));
         assert_eq!(far.line_vertices(), 0, "a thin line can be wide once zoomed in");
         assert_eq!(far.quads, near.quads);
-        // The width a line shows at is the paper's: in proportion to the lineweight and the zoom.
-        assert_eq!(Weights::Paper(0.5).points(0.25), None, "a hairline when zoomed out");
-        let (thin, wide) = (Weights::Paper(50.0).points(0.25), Weights::Paper(50.0).points(0.5));
-        assert_eq!(thin.map(|w| w * 2.0), wide);
-        assert_eq!(Weights::Paper(100.0).points(0.25), wide);
-        assert_eq!(Weights::Paper(50.0).points(0.0), None, "lineweight 0 stays a hairline");
+        assert_eq!(Weights::Paper(50.0).stored(0.0), None, "lineweight 0 stays a hairline");
+        // Without a GPU the width is worked out as in the shader: whole pixels, also between points.
+        assert_eq!(Weights::Paper(0.5).points(0.25, 2.0) * 2.0, 1.0, "one pixel when zoomed out");
+        let pixels = Weights::Paper(10.0).points(0.33, 2.0) * 2.0;
+        assert!(pixels.fract() == 0.0 && (pixels - 6.6).abs() < 1.0, "{pixels}");
     }
 
     #[test]

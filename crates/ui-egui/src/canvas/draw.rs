@@ -125,19 +125,21 @@ pub(crate) fn draw_list(p: &egui::Painter, xf: &Xf, list: &DisplayList, bg: Rgb,
     super::images::draw(p, xf, list);
     let mut shapes: Vec<Shape> = Vec::with_capacity(list.prims.len());
     let px = 1.0 / xf.scale;
+    let ppp = p.ctx().pixels_per_point();
     for prim in &list.prims {
         let col = prim_color32(prim, bg);
         let pts = list.points(prim);
         match prim.kind {
             Kind::Polyline => {
                 let bb = Bounds2::from_points(pts.iter().copied());
-                if !bb.intersects(&vis) {
+                let w = weights.points(prim.lw, ppp);
+                if !bb.expand(0.5 * f64::from(w) * px).intersects(&vis) {
                     continue;
                 }
-                let w = weights.points(prim.lw).unwrap_or(1.0);
-                // Skip sub-pixel objects except as a dot.
+                // Skip sub-pixel objects except as a dot, on a layout as wide as the line.
                 if bb.width() < px && bb.height() < px {
-                    shapes.push(Shape::rect_filled(Rect::from_center_size(xf.to_screen(bb.center()), vec2(w, w)), 0.0, col));
+                    let dot = if matches!(weights, Weights::Paper(_)) { w } else { 1.0 };
+                    shapes.push(Shape::rect_filled(Rect::from_center_size(xf.to_screen(bb.center()), vec2(dot, dot)), 0.0, col));
                     continue;
                 }
                 let screen: Vec<Pos2> = pts.iter().map(|q| xf.to_screen(*q)).collect();

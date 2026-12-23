@@ -96,8 +96,9 @@ const BLUE: Color32 = Color32::from_rgb(0, 0, 255);
 const GREEN: Color32 = Color32::from_rgb(0, 255, 0);
 const MAGENTA: Color32 = Color32::from_rgb(255, 0, 255);
 
+/// Whether a stroke is the nearest whole number of pixels to `b` wide.
 fn near(a: f32, b: f32) -> bool {
-    a > 1.0 && (a - b).abs() < 0.01 * b
+    a > 1.0 && (a - b).abs() <= 0.51
 }
 
 #[test]
@@ -112,18 +113,23 @@ fn a_layout_shows_lineweights_as_they_plot() {
         let zoom = h.state().canvas.rect.unwrap().height() / height as f32;
         ([RED, BLUE, GREEN, MAGENTA].map(|c| width(&h, c)), zoom)
     };
-    let (far, zoom) = view("Layout1", [100.0, 102.0], 60.0);
-    let [thin, wide, thin_paper, wide_paper] = far;
-    assert!(near(thin_paper, 0.25 * zoom) && near(wide_paper, 0.5 * zoom), "true to the sheet: {far:?} at {zoom}");
-    assert!(near(thin, thin_paper) && near(wide, wide_paper), "a viewport's scale does not change them: {far:?}");
-    let (close, _) = view("Layout1", [100.0, 102.0], 30.0);
-    assert!(close.iter().zip(far).all(|(c, f)| near(*c, 2.0 * f)), "twice as wide at twice the zoom: {far:?}, {close:?}");
+    let mut close = [0.0; 4];
+    for height in [60.0, 30.0] {
+        let (widths, zoom) = view("Layout1", [100.0, 102.0], height);
+        let [thin, wide, thin_paper, wide_paper] = widths;
+        assert!(near(thin_paper, 0.25 * zoom) && near(wide_paper, 0.5 * zoom), "true to the sheet: {widths:?} at {zoom}");
+        assert_eq!([thin, wide], [thin_paper, wide_paper], "a viewport's scale does not change them");
+        close = widths;
+    }
+    // A line whose middle is just outside the view still shows the half of its width inside it.
+    let (edge, _) = view("Layout1", [100.0, 105.6], 1.0);
+    assert!(edge[3] > 0.0, "{edge:?}");
+    view("Layout1", [100.0, 102.0], 30.0);
 
     // Working in the viewport, whose contents are then drawn apart, changes nothing.
     h.state_mut().session.execute("mspace", &json!({})).unwrap();
     h.run_steps(4);
-    let inside = [RED, BLUE, GREEN, MAGENTA].map(|c| width(&h, c));
-    assert!(inside.iter().zip(close).all(|(i, c)| near(*i, c)), "{close:?}, {inside:?}");
+    assert_eq!([RED, BLUE, GREEN, MAGENTA].map(|c| width(&h, c)), close);
 }
 
 #[test]
@@ -205,6 +211,7 @@ fn a_transparent_line_on_a_layout_has_one_colour() {
         };
         let line = row(Vec2::new(90.0, 98.0), Vec2::new(99.0, 98.0));
         assert_eq!(line.len(), 1, "view {height} high: {line:?}");
+        assert!(!line.contains(&[255, 255, 0, 255]), "the sheet shows through it");
         assert_ne!(line, row(Vec2::new(90.0, 92.0), Vec2::new(99.0, 92.0)), "the line is there");
     }
 }
@@ -229,11 +236,12 @@ fn lineweights_allow_for_the_paper_units_and_the_saved_plot_scale() {
         h.run_steps(4);
         width(&h, MAGENTA) / (h.state().canvas.rect.unwrap().height() / height as f32)
     };
-    let full = wide_line(json!({"scale": 1}), false, 30.0);
-    let double = wide_line(json!({"scale": 2}), false, 30.0);
-    let fitted = wide_line(json!({"scale": 1}), true, 30.0);
-    assert!((full / double - 2.0).abs() < 0.01 && (full / fitted - 2.0).abs() < 0.01, "{full}, {double}, {fitted}");
+    // Zoomed in so far that rounding a width to whole pixels does not matter.
+    let full = wide_line(json!({"scale": 1}), false, 1.0);
+    let double = wide_line(json!({"scale": 2}), false, 1.0);
+    let fitted = wide_line(json!({"scale": 1}), true, 1.0);
+    assert!((full / double - 2.0).abs() < 0.02 && (full / fitted - 2.0).abs() < 0.02, "{full}, {double}, {fitted}");
     // In inches a unit is 25.4 times as long, and the line that much narrower against it.
-    let inches = wide_line(json!({"scale": 1, "scaleToFit": false, "paperUnits": "inches"}), false, 1.0);
-    assert!((full / inches - 25.4).abs() < 0.1, "{full}, {inches}");
+    let inches = wide_line(json!({"scale": 1, "scaleToFit": false, "paperUnits": "inches"}), false, 1.0 / 25.4);
+    assert!((full / inches - 25.4).abs() < 0.2, "{full}, {inches}");
 }
