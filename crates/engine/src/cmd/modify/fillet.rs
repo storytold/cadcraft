@@ -1,4 +1,4 @@
-use crate::cmd::helpers::{arc, arc_at, v3};
+use crate::cmd::helpers::{arc_at, v3};
 
 use super::{
     Accept, Arc, EngineError, Entity, EntityKind, Handle, Input, Interactive, Line, PolyVertex, Prompt, Result, Session, Step, Value, Vec2, bad,
@@ -209,10 +209,7 @@ fn round_parallel(
             }
         })?;
     }
-    let mut kind = arc(&ar);
-    if let EntityKind::Arc(a) = &mut kind {
-        a.center.z = z;
-    }
+    let kind = arc_at(&ar, z);
     let nh = doc.new_handle();
     if let Some(st) = doc.space_mut(&space) {
         st.push(Entity { handle: nh, common, kind });
