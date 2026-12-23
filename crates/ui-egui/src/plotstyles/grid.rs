@@ -551,7 +551,11 @@ pub(super) fn show(
                         cell(ui, widths[3], |ui| {
                             let mut screen = st.screening.min(100);
                             ui.push_id(("pstyle_screening", &table.name, &st.name), |ui| {
-                                if ui.add(egui::DragValue::new(&mut screen).range(0..=100).suffix(" %")).accessible_name(label(3)).changed() {
+                                if ui
+                                    .add(egui::DragValue::new(&mut screen).range(0..=100).clamp_existing_to_range(ui.is_enabled()).suffix(" %"))
+                                    .accessible_name(label(3))
+                                    .changed()
+                                {
                                     edit("screening", json!(screen));
                                 }
                             });

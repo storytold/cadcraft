@@ -65,10 +65,13 @@ impl Session {
         machine: Box<dyn crate::Interactive>,
     ) -> Result<()> {
         self.lisp_settle_answer();
+        self.require_dialog_closed(id)?;
         self.last_polar = None;
         self.pick_hint = None;
         if self.running.is_some() {
             self.cancel();
+            // The cancelled routine's `*error*` handler can open a form, which then owns the input.
+            self.require_dialog_closed(id)?;
         }
         self.commands_started = self.commands_started.wrapping_add(1);
         self.command_origin = if self.in_script || self.program_input { Origin::Program } else { Origin::Person };
@@ -119,16 +122,24 @@ impl Session {
     }
 
     /// Start a command as a program does: an AutoLISP `(command …)` cannot answer a dialog, so
-    /// none opens for what it starts, even after the routine ends.
+    /// none opens for what it starts, even after the routine ends. While a DCL form is open,
+    /// every command but New is refused with an error.
     pub fn start_programmatic(&mut self, name: &str) -> Result<()> {
         self.start_from(name, Origin::Program)
+    }
+
+    /// A command start while a DCL form is open: a person's is ignored. A program has to hear that
+    /// its command did not start.
+    fn start_behind_dialog(&self, id: &str, origin: Origin) -> Result<()> {
+        match origin {
+            Origin::Person => Ok(()),
+            Origin::Program => self.require_dialog_closed(id),
+        }
     }
 
     /// [`Session::start`] with the command's origin recorded for its whole life.
     fn start_from(&mut self, name: &str, origin: Origin) -> Result<()> {
         self.lisp_settle_answer();
-        self.last_polar = None;
-        self.pick_hint = None;
         let name = name.trim();
         let (transparent, name) = match name.strip_prefix('\'') {
             Some(n) => (true, n),
@@ -144,6 +155,12 @@ impl Session {
         // A command-line form with an id of its own (-ATTEDIT) is not the command it prefixes.
         let dashed = cmd::resolve_alias(&name.trim_start_matches(['_', '.']).to_ascii_lowercase());
         let id = if find_command(&dashed).is_some() { dashed } else { cmd::resolve_alias(&lower) };
+        // New from a file tab cancels the dialog before it changes the active drawing.
+        if self.dialog_active() && id != "new" {
+            return self.start_behind_dialog(&id, origin);
+        }
+        self.last_polar = None;
+        self.pick_hint = None;
         let Some(spec) = find_command(&id) else {
             // A command defined in LISP: (defun c:NAME …).
             if !transparent && let Some(f) = self.lisp_command(&lower) {
@@ -190,7 +207,17 @@ impl Session {
             // command's Program origin. Origin and number go in after it, so they describe this
             // start and the factory below still sees the origin this command was started with.
             if self.running.is_some() {
-                self.cancel();
+                if spec.id == "new" {
+                    // The handler must finish in its Lisp undo group before New switches drawings.
+                    self.cancel_for_drawing_change();
+                } else {
+                    self.cancel();
+                    // The cancelled routine's `*error*` handler can open a form, which then owns
+                    // the input: the command does not start behind it.
+                    if self.dialog_active() {
+                        return self.start_behind_dialog(spec.id, origin);
+                    }
+                }
             }
             self.commands_started = self.commands_started.wrapping_add(1);
             self.command_origin = origin;
@@ -303,8 +330,16 @@ impl Session {
     pub fn input(&mut self, input: Input) -> Result<()> {
         let typed = self.point_typed.take();
         self.lisp_settle_answer();
+        // A callback prompt takes the answer before the dialog's drawing guard.
         self.inputs = self.inputs.wrapping_add(1);
         if self.lisp_input(input.clone()) {
+            return Ok(());
+        }
+        if self.dialog_active() {
+            // Escape ends the dialog. Enter and points must not repeat a command or edit the drawing.
+            if input == Input::Cancel {
+                self.cancel();
+            }
             return Ok(());
         }
         // A routine that gave the interface a frame in the middle of `command` (a slow argument)

@@ -419,6 +419,13 @@ fn keypad_types_point(app: &CadApp) -> bool {
 /// Handle keyboard input destined for the command line (with nothing or the drawing focused).
 /// While Tools ▸ Shortcuts records a key, every key is the recorder's, drawn later in the pass.
 pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
+    // A form waiting for a tile owns Enter and Escape. Leave both for it, including the window's
+    // cancel intent, so the form handles them once.
+    if app.session.dialog_waiting_for_tile() {
+        app.cmd.preedit.clear();
+        app.cmd.ime_on = false;
+        return;
+    }
     if crate::framework::widget_has_keyboard(ctx) || crate::keys::recording(ctx) {
         app.cmd.preedit.clear();
         app.cmd.ime_on = false;
@@ -444,6 +451,11 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
     // Numbers and points: the keypad's decimal key is a decimal point, a prompt taking text keeps its comma.
     let mut keypad = crate::NumpadDecimal::default();
     for mut ev in events {
+        // A previous event in this batch can hand input back to the form, including through the
+        // options menu's `continue` paths. Do not pass later events to the command line.
+        if app.session.dialog_waiting_for_tile() {
+            break;
+        }
         app.cmd.forget_stale_first(dyn_frame(app).is_some());
         // Asked per event: an Enter earlier in the same batch can move on to a text prompt.
         let numeric = keypad_types_point(app);

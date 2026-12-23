@@ -94,6 +94,8 @@ pub enum Frame {
         f: Value,
         args: Vec<Value>,
     },
+    /// A dialog callback finished: close `start_dialog`, or wait for the next tile.
+    DialogAction,
     /// A call of `f` that `walk` asked for (`vl-sort`'s comparator…) is under way.
     Walk {
         f: Value,
@@ -158,6 +160,9 @@ pub enum Need {
     Pause,
     /// The step budget ran out: let the interface draw a frame, then carry on.
     Yield,
+    /// `start_dialog` waits for a tile event. The session activates the dialog only after it
+    /// accepts the wait, so a blocking call never opens one.
+    Dialog,
 }
 
 /// How a run ended.
@@ -215,6 +220,22 @@ impl Machine {
     /// Give the value a [`Need`] waited for, and carry on.
     pub fn resume(&mut self, v: Value) {
         self.state = State::Ret(v);
+    }
+
+    /// Raise `error` through the same unwind a failed form uses.
+    pub(crate) fn raise(&mut self, ctx: &mut Ctx<'_>, error: LispError) -> Option<Outcome> {
+        self.need = None;
+        self.unwind(ctx, error)
+    }
+
+    /// Evaluate `forms` as the active dialog's callback, then decide whether `start_dialog` ends.
+    /// `saved` is restored before that decision, including when the callback fails.
+    pub fn run_dialog_action(&mut self, forms: Vec<Value>, saved: Vec<(Sym, Option<Value>)>) {
+        self.stack.push(Frame::DialogAction);
+        self.stack.push(Frame::Unbind { saved });
+        self.stack.push(Frame::Forms { rest: forms.into_iter().rev().collect() });
+        self.state = State::Ret(Value::Nil);
+        self.need = None;
     }
 
     /// Run until done, waiting, or `budget` steps. A step that walks a long list (`length`)
@@ -300,6 +321,7 @@ impl Machine {
             match frame {
                 Frame::Unbind { saved } => restore(ctx.env, saved),
                 Frame::Foreach { var, saved, .. } => restore(ctx.env, vec![(var, saved)]),
+                Frame::DialogAction => ctx.env.dialog.deactivate(),
                 Frame::Walk { .. } => self.walks = self.walks.saturating_sub(1),
                 Frame::Catch if !e.quit => {
                     self.state = State::Ret(super::builtins::catch_all_error(&e.msg));
@@ -458,6 +480,14 @@ impl Machine {
             },
             Frame::Catch => self.state = State::Ret(v),
             Frame::Resume { f, args } => self.state = State::Call(f, args),
+            Frame::DialogAction => match ctx.env.dialog.finish_action() {
+                Some(status) => self.state = State::Ret(Value::Int(status)),
+                None if ctx.env.dialog.active() => {
+                    self.state = State::Ret(Value::Nil);
+                    self.need = Some(Need::Dialog);
+                }
+                None => self.state = State::Ret(Value::Nil),
+            },
             Frame::Walk { f, walk } => {
                 self.walks = self.walks.saturating_sub(1);
                 return self.walk_on(f, walk, Some(v));
@@ -469,7 +499,7 @@ impl Machine {
                     if !rest.is_nil() {
                         self.stack.push(Frame::CommandRest { rest });
                     }
-                    self.flow(flow)?;
+                    self.flow(ctx, flow)?;
                 }
             },
             Frame::CommandRest { rest } => self.command_next(rest),
@@ -671,7 +701,7 @@ impl Machine {
                     if let Flow::Value(v) = &flow {
                         super::value::charge_result(v)?;
                     }
-                    self.flow(flow)?;
+                    self.flow(ctx, flow)?;
                 }
                 BuiltinKind::Special(_) => return Err(LispError::new(format!("bad function: {}", b.name))),
             },
@@ -699,7 +729,7 @@ impl Machine {
         Ok(())
     }
 
-    fn flow(&mut self, flow: Flow) -> Result<(), LispError> {
+    fn flow(&mut self, ctx: &mut Ctx<'_>, flow: Flow) -> Result<(), LispError> {
         match flow {
             Flow::Value(v) => self.state = State::Ret(v),
             Flow::Call(f, args) => self.state = State::Call(f, args),
@@ -727,6 +757,15 @@ impl Machine {
                 self.need = Some(need);
             }
             Flow::Wait(need) => {
+                // A forbidden dialog fails here, so a caught rejection stays in this step budget.
+                if matches!(need, Need::Dialog) {
+                    if let Some(message) = ctx.s.lisp.dialog_refusal {
+                        return Err(LispError::new(message));
+                    }
+                    if let Some(kind) = ctx.env.prepared.as_ref().and_then(|dialog| dialog.unsupported_control()) {
+                        return Err(LispError::new(format!("unsupported dialog control: {kind}")));
+                    }
+                }
                 // The value the session supplies replaces this call's.
                 self.state = State::Ret(Value::Nil);
                 self.need = Some(need);

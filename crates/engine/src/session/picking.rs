@@ -11,6 +11,9 @@ impl Session {
         // The drag comes after the value the frames are working out: that value answers its
         // prompt first, and may be the corner of a window of its own or end the command.
         self.lisp_settle_answer();
+        if self.dialog_active() {
+            return false;
+        }
         let during_command = self.running.is_some();
         if !self.settings.pickdrag || !corner.is_finite() || (during_command && !self.current_prompt().is_some_and(|p| p.accept.select)) {
             return false;
@@ -33,6 +36,9 @@ impl Session {
     pub fn idle_click(&mut self, p: Vec2, shift: bool) -> Result<()> {
         // A click comes after the value the frames are working out, as every input does.
         self.lisp_settle_answer();
+        if self.dialog_active() {
+            return Ok(());
+        }
         let space = self.space();
         let pickadd = self.settings.pickadd;
         if let Some(pw) = self.pending_window.take() {
@@ -74,6 +80,9 @@ impl Session {
     /// Whether a click at `p` selects objects by picking: no command running, or a command at
     /// "Select objects" with no selection window or typed mode under way.
     pub fn click_picks(&self) -> bool {
+        if self.dialog_active() {
+            return false;
+        }
         self.pending_window.is_none()
             && match self.running.as_ref() {
                 None => self.lisp_prompt().is_none(),
@@ -122,6 +131,9 @@ impl Session {
         // Whether a command takes the pick is known once the value the frames are working out
         // has answered its prompt: that value can end the command.
         self.lisp_settle_answer();
+        if self.dialog_active() {
+            return Ok(());
+        }
         // The list may be older than an undo or an erase.
         if self.doc()?.entity(h).is_none() {
             return Ok(());

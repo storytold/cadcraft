@@ -320,10 +320,11 @@ fn face_of<'a>(font: &str, fonts: &'a [FontEntry]) -> Option<&'a FontEntry> {
 }
 
 pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> super::Action {
+    let modal = app.session.dialog_active();
     let used = in_use(ctx, app);
     let fonts = fonts(ctx);
     let Ok(doc_state) = app.session.state() else {
-        super::no_drawing(ctx, crate::tl!("Text Style"), open);
+        super::no_drawing(app, ctx, crate::tl!("Text Style"), open);
         return None;
     };
     let d = &*doc_state.doc;
@@ -337,10 +338,14 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
     // Read before the dialog draws: a popup closes itself on an Escape while it is drawn.
     let popup_open = st.popup_was || egui::Popup::is_any_open(ctx);
     track_keys(ctx, &mut st, popup_open, pass);
-    if opening {
+    if opening && !modal {
         st.focus_before = ctx.memory(|memory| memory.focused());
         st.has_keys = true;
         st.bad_input = None;
+    }
+    if modal {
+        st.has_keys = false;
+        st.take_focus = false;
     }
     // The focus a closed list or menu owes back: only to a control that is still there and
     // enabled (the choice may have turned a button off, hidden a row or deleted a style); else the
@@ -388,6 +393,7 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
     let page_before = page(&st);
     let shown = egui::Window::new(crate::tl!("Text Style"))
         .id(egui::Id::unique(STATE))
+        .enabled(!modal)
         .open(&mut keep)
         .default_size(vec2(720.0, 400.0))
         .resizable(true)

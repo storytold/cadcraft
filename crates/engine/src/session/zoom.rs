@@ -21,6 +21,7 @@ impl Session {
     /// to spare (none when that alone would overflow the height). A refused fit keeps the view, says why on the command line and returns that
     /// message.
     pub fn zoom_extents(&mut self) -> Result<Option<&'static str>> {
+        self.require_dialog_closed("zoom.extents")?;
         let space = self.space();
         let ext = self.doc()?.extents(&space);
         let (w, h) = self.viewport_px;
@@ -52,6 +53,7 @@ impl Session {
         if !(factor.is_finite() && factor > 0.0) {
             return Ok(());
         }
+        self.require_dialog_closed("zoom")?;
         let st = self.state_mut()?;
         let v = st.view();
         let h = (v.height / factor).clamp(1e-9, Self::MAX_ZOOM_HEIGHT);

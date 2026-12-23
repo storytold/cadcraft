@@ -30,6 +30,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
     let t = Tokens::get();
     let Ok(d) = app.session.doc() else {
         egui::Window::new("Named Viewports").open(open).collapsible(false).resizable(false).show(ctx, |ui| {
+            crate::dialogs::disable_while_dialog(app, ui);
             ui.label("Open a drawing first.");
         });
         return None;
@@ -45,6 +46,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
     let mut restore = false;
     let mut close = false;
     egui::Window::new("Named Viewports").open(open).default_width(400.0).resizable(false).show(ctx, |ui| {
+        crate::dialogs::disable_while_dialog(app, ui);
         if model {
             ui.label(format!("Current name: {}", current.as_deref().unwrap_or(VportConfig::ACTIVE)));
         } else {

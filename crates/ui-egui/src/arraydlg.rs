@@ -133,7 +133,7 @@ enum Action {
 
 /// A clamped 1..=1_000_000 DragValue; returns the widget response so the caller can label it.
 fn count_field(ui: &mut egui::Ui, v: &mut u32) -> egui::Response {
-    ui.add(egui::DragValue::new(v).range(1..=1_000_000))
+    ui.add(egui::DragValue::new(v).range(1..=1_000_000).clamp_existing_to_range(ui.is_enabled()))
 }
 
 /// The fields both kinds have; the counts come back through the caller's locals.
@@ -325,6 +325,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         .resizable(true)
         .max_size(ctx.input(|i| i.viewport_rect()).size() - egui::vec2(16.0, 16.0))
         .show(ctx, |ui| {
+            crate::dialogs::disable_while_dialog(app, ui);
             // The parameter fields scroll; the error, hint and buttons stay outside.
             egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
                 let fields = ui.add_enabled_ui(!selecting, |ui| {
@@ -418,9 +419,14 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         }
         // The window's X: in edit mode X ends the command like Esc and keeps the changes;
         // UNDO takes them back. Create cancels as before.
+        // While a DCL dialog owns input, the array window stays open.
         Action::None if !*open => {
-            app.session.cancel();
-            app.array_dlg = None;
+            if app.session.dialog_active() {
+                *open = true;
+            } else {
+                app.session.cancel();
+                app.array_dlg = None;
+            }
         }
         Action::None => {}
     }
