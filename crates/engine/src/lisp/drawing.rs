@@ -12,6 +12,7 @@
 //! registers an application name.
 
 use std::collections::HashMap;
+use std::f64::consts::{PI, TAU};
 
 use std::sync::{Arc, Mutex};
 
@@ -1098,6 +1099,8 @@ fn make_style(ctx: &mut Ctx<'_>, list: &Value, tags: &[Tag]) -> Value {
     else {
         return Value::Nil;
     };
+    // A file may hold a slant to the left as 345° instead of -15°, and `entget` lists it so.
+    let oblique = if oblique.abs() > PI { (oblique + PI).rem_euclid(TAU) - PI } else { oblique };
     // A shape-file record (70 bit 1) can't be made this way; STYLE's oblique limit is ±85°.
     if flags & 1 != 0 || oblique.abs() > 85f64.to_radians() {
         return Value::Nil;

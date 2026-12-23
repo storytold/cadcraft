@@ -164,6 +164,19 @@ fn a_style_copied_from_its_entget_list_leans_the_same() {
     assert!(a > 0.0 && (a - b).abs() < 1e-9, "{a} {b}");
 }
 
+/// A file may give a slant to the left as 345° (#4557): the copy leans as the style does.
+#[test]
+fn a_style_leaning_left_by_a_positive_angle_can_be_copied() {
+    let mut s = session();
+    s.cmdline(MAKE).unwrap();
+    let angle = 345f64.to_radians();
+    s.doc_mut().unwrap().text_styles.iter_mut().find(|st| st.name == "MyStyle").unwrap().oblique = angle;
+    s.cmdline("(setq e (entget (tblobjname \"STYLE\" \"MyStyle\")))").unwrap();
+    s.cmdline("(setq r (entmake (subst (cons 2 \"Copy\") (assoc 2 e) e)))").unwrap();
+    let copy = s.doc().unwrap().text_style("Copy").expect("the copy").oblique;
+    assert!((copy.tan() - angle.tan()).abs() < 1e-9, "{copy}");
+}
+
 /// The twist of a named view is in radians too.
 #[test]
 fn a_views_entget_list_gives_its_twist_in_radians() {
