@@ -414,14 +414,16 @@ impl<'a> Cull<'a> {
     /// those with no box. An object drawn inside the window meets it there, so none is left out
     /// that draws there; [`Cull::reaches_in`] still tests each as before. `None` without kept
     /// boxes or a window, or through a transform that can't be undone: then each is tested. So too
-    /// when `visit`, asked before each object read to make the tree (the only time all of them
-    /// are), answers false: the build is cancelled or its budget spent, and no tree is kept.
+    /// when `cancelled`, asked before each object read to make the tree: then no tree is kept.
+    /// Making it is the only time all the objects are read, and happens once for a block however
+    /// many references and copies draw it, so it isn't charged to [`MAX_BLOCK_EXPANSION`]: charged,
+    /// a block of about that many objects would leave nothing to draw what is near with.
     fn near_objects<'b>(
         &self,
         blk: &'b cadcraft_doc::Block,
         xf: &Mat3,
         depth: usize,
-        mut visit: impl FnMut() -> bool,
+        cancelled: impl Fn() -> bool,
     ) -> Option<Vec<(usize, &'b std::sync::Arc<Entity>)>> {
         let kept = self.kept.as_ref()?;
         let win = self.win?;
@@ -432,7 +434,7 @@ impl<'a> Cull<'a> {
         if kept.0.get(&key).is_none_or(|ix| ix.token != token) {
             let mut boxes: Vec<Option<Bounds2>> = Vec::with_capacity(blk.entities.len());
             for e in blk.entities.iter() {
-                if !visit() {
+                if cancelled() {
                     return None;
                 }
                 boxes.push(
