@@ -318,7 +318,13 @@ fn leaving_edits_asks_first() {
     assert_eq!(style(&h, "Standard").oblique, 0.0, "the edits were dropped");
     // Now Notes is chosen: an edit, then Close, then Yes saves it.
     check(&mut h, "Backwards");
-    // Cmd+W asks too, whatever it finds open.
+    // Cmd+W asks too, and about a value still being typed.
+    field(&h, "0.0000").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    field(&h, "0.0000").type_text("5");
+    h.run_steps(2);
     let ctx = h.ctx.clone();
     menus::activate_native(h.state_mut(), &ctx, "close");
     h.run_steps(3);
@@ -327,6 +333,7 @@ fn leaving_edits_asks_first() {
     click(&mut h, "Close");
     click(&mut h, "Yes");
     assert!(style(&h, "Notes").backwards);
+    assert_eq!(style(&h, "Notes").height, 5.0);
     assert!(h.state().ui.dialog.is_none(), "closed");
 }
 

@@ -954,7 +954,10 @@ pub fn activate(app: &mut CadApp, id: &str) {
 /// other Mac apps: an open dialog, and the drawing when there is none.
 pub fn activate_native(app: &mut CadApp, ctx: &egui::Context, id: &str) {
     if id == "close" && app.ui.dialog.is_some() && !app.shows_modal() {
-        app.close_dialog = true;
+        // A question in front of the dialog waits for its answer.
+        if !crate::docking::native_input_blocked(app, ctx) {
+            app.close_dialog = crate::dialogs::Close::Asked;
+        }
         return;
     }
     let (Some(window), Some(text)) = (text_field_window(ctx), text_command(id, ctx.os().is_mac())) else {

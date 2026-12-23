@@ -76,3 +76,27 @@ fn close_closes_an_open_dialog_before_the_drawing() {
     menu(&mut h, "close");
     assert!(h.state().close_prompt().is_some(), "with no dialog it closes the drawing, which has unsaved changes");
 }
+
+#[test]
+fn close_closes_the_window_in_front_first() {
+    let mut h = harness();
+    h.state_mut().ui.dialog = Some("options:preferences".into());
+    h.run_steps(3);
+    h.get_by_label("Right-Click Customization...").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Turn on time-sensitive right-click").is_some());
+    menu(&mut h, "close");
+    assert!(h.query_by_label("Turn on time-sensitive right-click").is_none());
+    assert!(h.state().ui.dialog.is_some(), "Options stays");
+    menu(&mut h, "close");
+    assert!(h.state().ui.dialog.is_none());
+
+    // The Plot Style Manager's own question waits for its answer.
+    h.state_mut().ui.dialog = Some("stylesmanager".into());
+    h.run_steps(3);
+    h.get_by_label("New...").click();
+    h.run_steps(3);
+    menu(&mut h, "close");
+    assert!(h.query_by_label("New plot style table").is_some());
+    assert!(h.state().ui.dialog.is_some());
+}

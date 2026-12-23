@@ -32,6 +32,15 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
     let mut next_tab = None;
     let mut start = None;
     let mut close = false;
+    // Asked to close from outside (⌘W): the tab's own window, in front, goes first.
+    let front = match tab {
+        "selection" => Some(VISUAL_EFFECTS),
+        "preferences" => Some(RIGHT_CLICK),
+        _ => None,
+    };
+    if !*open && front.and_then(|id| ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(id)))) == Some(true) {
+        *open = true;
+    }
     let center = ctx.content_rect().center();
     egui::Window::new(crate::tl!("Options"))
         .id(egui::Id::unique("cc_options"))
