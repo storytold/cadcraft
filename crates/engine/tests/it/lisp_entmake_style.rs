@@ -37,6 +37,16 @@ fn a_style_leaning_left_by_a_positive_angle_can_be_copied() {
     assert!((copy.tan() - angle.tan()).abs() < 1e-9, "{copy}");
 }
 
+/// A slant of 85° and some turns is still within the limit after the turns are taken off.
+#[test]
+fn a_slant_at_the_limit_plus_turns_can_be_made() {
+    let mut s = session();
+    let angle = 85f64.to_radians() + 5.0 * std::f64::consts::TAU;
+    s.cmdline(&format!("(setq r (entmake '((0 . \"STYLE\") (2 . \"Edge\") (70 . 0) (40 . 2.5) (41 . 0.8) (50 . {angle:?}))))")).unwrap();
+    let made = s.doc().unwrap().text_style("Edge").expect("the style").oblique;
+    assert!((made - 85f64.to_radians()).abs() < 1e-9, "{made}");
+}
+
 /// The twist of a named view is in radians too.
 #[test]
 fn a_views_entget_list_gives_its_twist_in_radians() {

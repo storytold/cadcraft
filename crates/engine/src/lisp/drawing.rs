@@ -1103,9 +1103,16 @@ fn make_style(ctx: &mut Ctx<'_>, list: &Value, tags: &[Tag]) -> Value {
     // A file may hold a slant to the left as 345° instead of -15°, and `entget` lists it so. The
     // list's angle is wrapped to -180°..180° before the limit is checked, and the style keeps the
     // wrapped angle; the list returned is the one given.
-    let oblique = if oblique.abs() > PI { (oblique + PI).rem_euclid(TAU) - PI } else { oblique };
+    let limit = 85f64.to_radians();
+    let oblique = if oblique.abs() > PI {
+        let wrapped = (oblique + PI).rem_euclid(TAU) - PI;
+        // The turns taken off round the result: an angle within that rounding of ±85° is the limit.
+        if (wrapped.abs() - limit).abs() < 1e-9 { limit.copysign(wrapped) } else { wrapped }
+    } else {
+        oblique
+    };
     // A shape-file record (70 bit 1) can't be made this way; STYLE's oblique limit is ±85°.
-    if flags & 1 != 0 || oblique.abs() > 85f64.to_radians() {
+    if flags & 1 != 0 || oblique.abs() > limit {
         return Value::Nil;
     }
     let style = cadcraft_doc::TextStyle {
