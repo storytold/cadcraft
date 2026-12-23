@@ -735,29 +735,17 @@ impl Interactive for HatchEditM {
             }
             (Ask::AddPoint, Input::Point(p)) => self.apply(s, json!({ "addPoints": [[p.x, p.y]] })),
             (Ask::AddObject, Input::Pick(hs)) => {
-                let (used, left_out, over) = {
+                let (used, left_out, over, full) = {
                     let d = s.doc()?;
                     let mut have: HashSet<Handle> = self.added.iter().copied().collect();
                     let mut open = self.added.iter().filter(|h| d.entity(**h).is_some_and(|e| counts_as_open(d, e))).count();
                     let (mut left_out, mut over) = (0, 0);
-                    // Room for new loops in the fullest hatch selected: `addBoundary` and the
-                    // hatch both take at most MAX_LOOPS.
-                    let loops_now = self
-                        .hatches
-                        .iter()
-                        .filter_map(|h| match &d.entity(*h)?.kind {
-                            EntityKind::Hatch(x) => Some(x.loops.len()),
-                            _ => None,
-                        })
-                        .max()
-                        .unwrap_or(0);
-                    let room = MAX_LOOPS.saturating_sub(loops_now);
+                    let before = self.added.len();
                     for h in hs {
                         let Some(e) = d.entity(h).filter(|e| !have.contains(&h) && boundary_object(d, e)) else { continue };
                         let is_open = counts_as_open(d, e);
-                        // Beyond the room, objects are left out here, while the selection is
-                        // kept, rather than the whole pick refused when it is applied.
-                        if self.added.len() >= room {
+                        // `addBoundary` takes at most MAX_LOOPS objects at once.
+                        if self.added.len() >= MAX_LOOPS {
                             over += 1;
                         } else if !is_open || open < MAX_ADDED_OPEN {
                             open += usize::from(is_open);
@@ -767,13 +755,44 @@ impl Interactive for HatchEditM {
                             left_out += 1;
                         }
                     }
-                    (boundary_loops(d, &self.added)?.1, left_out, over)
+                    let (loops, used) = boundary_loops(d, &self.added)?;
+                    // A hatch has at most MAX_LOOPS loops: the loops these objects close that the
+                    // fullest hatch selected doesn't have yet must fit. Otherwise this pick is
+                    // taken back, the earlier ones kept, so the objects that fit can still be added.
+                    let fullest = self
+                        .hatches
+                        .iter()
+                        .filter_map(|h| match &d.entity(*h)?.kind {
+                            EntityKind::Hatch(x) => Some(x.loops.iter().map(joined_vertices).collect::<Vec<_>>()),
+                            _ => None,
+                        })
+                        .max_by_key(Vec::len)
+                        .unwrap_or_default();
+                    let room = MAX_LOOPS.saturating_sub(fullest.len());
+                    let new = loops
+                        .iter()
+                        .filter(|l| {
+                            let j = joined_vertices(l);
+                            !fullest.iter().any(|f| same_joined(f, &j))
+                        })
+                        .count();
+                    let full = (new > room).then(|| {
+                        self.added.truncate(before);
+                        (new, room)
+                    });
+                    (used, left_out, over, full)
                 };
                 if left_out > 0 {
                     s.echo(format!("At most {MAX_ADDED_OPEN} open curves trace boundaries together; {left_out} more are left out."));
                 }
                 if over > 0 {
-                    s.echo(format!("A hatch has at most {MAX_LOOPS} loops; {over} more selected objects are left out."));
+                    s.echo(format!("At most {MAX_LOOPS} objects are added at once; {over} more are left out."));
+                }
+                if let Some((new, room)) = full {
+                    s.echo(format!(
+                        "A hatch has at most {MAX_LOOPS} loops: these objects close {new} new ones and there is room for {room}. Select fewer."
+                    ));
+                    return Ok(Step::Continue);
                 }
                 // Added once every object picked so far is part of a boundary.
                 if !self.added.is_empty() && self.added.iter().all(|h| used.contains(h)) {

@@ -234,24 +234,32 @@ fn dash_hatchedit_options_at_the_command_line() {
     assert_eq!(hatch(&s, &h).loops[0].sources, vec![Handle::parse_hex(&r).unwrap()]);
 }
 
-/// Review of #3916: HATCHEDIT's add Object takes objects up to the loops a hatch may have and
-/// says how many are left out, instead of refusing the whole pick when it is applied.
+/// Review of #3916: HATCHEDIT's add Object counts the loops a pick closes, not its objects,
+/// against the room a hatch has. On a hatch of 1999 loops, two squares of LINEs would make 2001:
+/// that pick is taken back with the reason, and one square, the 2000th loop, still goes in.
 #[test]
-fn hatchedit_add_object_leaves_out_what_a_hatch_has_no_room_for() {
+fn hatchedit_add_object_counts_the_loops_a_pick_closes() {
     let mut s = Session::new();
-    let outer = rect(&mut s, [0.0, 0.0], [10.0, 10.0]);
-    let h = handle(&s.execute("hatch", &json!({ "handles": [outer] })).unwrap());
-    let before = s.doc().unwrap().model.handles();
-    for i in 0..2001 {
-        s.execute("circle", &json!({ "center": [20.0 + 3.0 * f64::from(i), 0], "radius": 1 })).unwrap();
+    for i in 0..1999 {
+        s.execute("circle", &json!({ "center": [3.0 * f64::from(i), 0], "radius": 1 })).unwrap();
     }
-    let circles: Vec<Handle> = s.doc().unwrap().model.handles().into_iter().filter(|c| !before.contains(c)).collect();
+    let circles: Vec<String> = s.doc().unwrap().model.handles().iter().map(|h| h.hex()).collect();
+    let h = handle(&s.execute("hatch", &json!({ "handles": circles })).unwrap());
+    assert_eq!(hatch(&s, &h).loops.len(), 1999);
+    let square = |s: &mut Session, x: f64| {
+        let before = s.doc().unwrap().model.handles();
+        s.execute("line", &json!({ "points": [[x, 10], [x + 10.0, 10], [x + 10.0, 20], [x, 20], [x, 10]] })).unwrap();
+        s.doc().unwrap().model.handles().into_iter().filter(|l| !before.contains(l)).collect::<Vec<Handle>>()
+    };
+    let (one, two) = (square(&mut s, 0.0), square(&mut s, 20.0));
     s.set_selection(vec![Handle::parse_hex(&h).unwrap()]);
     s.start("hatchedit").unwrap();
     s.input(Input::Keyword("add Object".into())).unwrap();
-    s.input(Input::Pick(circles)).unwrap();
-    assert!(s.log.iter().any(|l| l.contains("more selected objects are left out")), "{:?}", s.log);
-    assert!(hatch(&s, &h).loops.len() > 1, "the objects there was room for are added: {:?}", s.log.last());
+    s.input(Input::Pick(one.iter().chain(&two).copied().collect())).unwrap();
+    assert!(s.log.iter().any(|l| l.contains("room for 1")), "{:?}", s.log);
+    assert_eq!(hatch(&s, &h).loops.len(), 1999, "nothing is added");
+    s.input(Input::Pick(one)).unwrap();
+    assert_eq!(hatch(&s, &h).loops.len(), 2000, "{:?}", s.log.last());
 }
 
 #[test]

@@ -228,10 +228,20 @@ fn island_curve(d: &Drawing, e: &Entity) -> bool {
     ) && closed_loop(d, e).is_none()
 }
 
-/// An open curve as the limit on tracing counts it: a closed 3D polyline is traced with the open
-/// curves but closes a boundary on its own, so it doesn't count.
+/// A closed 3D polyline's loop as seen from above, for a selection: it closes a boundary on its
+/// own, so it is not traced with the open curves. (`closed_loop` leaves it out: REGION and point
+/// picks don't take 3D polylines.)
+fn closed_3d_loop(e: &Entity) -> Option<Vec<PolyVertex>> {
+    match &e.kind {
+        EntityKind::Polyline3d(p) if p.closed && p.points.len() >= 3 => Some(p.points.iter().map(|q| PolyVertex::new(q.xy())).collect()),
+        _ => None,
+    }
+}
+
+/// An open curve as the limit on tracing counts it: a closed 3D polyline closes a boundary on its
+/// own ([`closed_3d_loop`]), so it doesn't count.
 pub(crate) fn counts_as_open(d: &Drawing, e: &Entity) -> bool {
-    closed_loop(d, e).is_none() && !matches!(&e.kind, EntityKind::Polyline3d(p) if p.closed)
+    closed_loop(d, e).is_none() && closed_3d_loop(e).is_none()
 }
 
 /// HPGAPTOL: the widest gap between curve ends that still closes a boundary (0–5000).
@@ -856,7 +866,7 @@ pub(crate) fn boundary_loops(d: &Drawing, hs: &[Handle]) -> Result<(Vec<HatchLoo
     let mut seen = HashSet::new();
     // An object selected twice is one boundary.
     for (h, e) in hs.iter().filter(|h| seen.insert(**h)).filter_map(|h| Some((*h, d.entity(*h)?))) {
-        if let Some(vs) = closed_loop(d, e) {
+        if let Some(vs) = closed_loop(d, e).or_else(|| closed_3d_loop(e)) {
             loops.push(HatchLoop { vertices: vs, outer: true, boundary_flags: None, sources: vec![h] });
             used.insert(h);
         } else if island_curve(d, e) {
@@ -922,18 +932,38 @@ pub(crate) fn boundary_loops(d: &Drawing, hs: &[Handle]) -> Result<(Vec<HatchLoo
 }
 
 /// Mark each loop outer or island by how many of the others it lies inside (even: outer), as
-/// HATCHEDIT's separate does. A loop counts as inside another only when that one is larger and
-/// its extents hold it, so loops that share an edge or a corner stay side by side.
+/// HATCHEDIT's separate does. A loop counts as inside another only when that one is larger, its
+/// extents hold it, a vertex lies inside it and no edges of the two cross: loops that share an
+/// edge or a corner stay side by side, and one that crosses a notch isn't taken for an island.
 fn nest_roles(loops: &mut [HatchLoop]) {
     let polys: Vec<Vec<Vec2>> = loops.iter().map(|l| Polyline { vertices: l.vertices.clone(), closed: true }.tessellate(1e-3)).collect();
     let bounds: Vec<Bounds2> = polys.iter().map(|p| Bounds2::from_points(p.iter().copied())).collect();
     let area: Vec<f64> = polys.iter().map(|p| cadcraft_geom::shoelace(p).abs()).collect();
     for (i, l) in loops.iter_mut().enumerate() {
         let Some(q) = l.vertices.first().map(|v| v.p) else { continue };
-        let depth =
-            (0..polys.len()).filter(|&j| j != i && area[j] > area[i] && bounds[j].contains_box(&bounds[i]) && point_in_polygon(&polys[j], q)).count();
+        let depth = (0..polys.len())
+            .filter(|&j| {
+                j != i
+                    && area[j] > area[i]
+                    && bounds[j].contains_box(&bounds[i])
+                    && point_in_polygon(&polys[j], q)
+                    && !edges_cross(&polys[i], &polys[j])
+            })
+            .count();
         l.outer = depth % 2 == 0;
     }
+}
+
+/// Whether an edge of closed polygon `a` properly crosses one of `b` (touching doesn't count).
+/// Polygons too long to compare edge by edge are taken as not crossing.
+fn edges_cross(a: &[Vec2], b: &[Vec2]) -> bool {
+    if a.len().saturating_mul(b.len()) > 4_000_000 {
+        return false;
+    }
+    let side = |p: Vec2, q: Vec2, r: Vec2| (q - p).cross(r - p);
+    let edges = |poly: &[Vec2]| -> Vec<(Vec2, Vec2)> { poly.iter().zip(poly.iter().cycle().skip(1)).map(|(p, q)| (*p, *q)).collect() };
+    let eb = edges(b);
+    edges(a).iter().any(|&(p, q)| eb.iter().any(|&(r, t)| side(p, q, r) * side(p, q, t) < 0.0 && side(r, t, p) * side(r, t, q) < 0.0))
 }
 
 /// The selected objects to keep for a later HATCH: those part of a loop, so a stray line is left
@@ -2651,6 +2681,34 @@ mod tests {
         let made = made.expect("a hatch");
         assert!(made.loops.iter().all(|l| l.outer), "{:?}", made.loops);
         assert_eq!(made.loops.len(), 2, "the square picked twice is one loop: {:?}", made.loops);
+    }
+
+    /// Review of #3916: closed 3D polylines are loops of their own, not traced with the open
+    /// curves, so more of them than tracing keeps all bound the hatch.
+    #[test]
+    fn closed_3d_polylines_are_loops_of_their_own() {
+        let mut s = Session::new();
+        let n = cadcraft_geom::region::MAX_OUTLINES + 1;
+        for i in 0..n {
+            let x = 3.0 * i as f64;
+            s.execute("3dpoly", &json!({ "points": [[x, 0, 0], [x + 1.0, 0, 0], [x + 1.0, 1, 0]], "closed": true })).unwrap();
+        }
+        let hs = s.doc().unwrap().model.handles();
+        let (loops, used) = boundary_loops(s.doc().unwrap(), &hs).unwrap();
+        assert_eq!((loops.len(), used.len()), (n, n));
+    }
+
+    /// Review of #3916: a loop that crosses another's notch is not its island, though that one is
+    /// larger, holds its extents and one of its vertices.
+    #[test]
+    fn a_loop_crossing_a_notch_is_not_an_island() {
+        let mut s = Session::new();
+        let notched = [[0, 0], [10, 0], [10, 10], [7, 10], [7, 3], [3, 3], [3, 10], [0, 10]];
+        s.execute("pline", &json!({ "vertices": notched, "closed": true })).unwrap();
+        s.execute("pline", &json!({ "vertices": [[1, 5], [9, 5], [9, 6], [1, 6]], "closed": true })).unwrap();
+        let hs = s.doc().unwrap().model.handles();
+        let (loops, _) = boundary_loops(s.doc().unwrap(), &hs).unwrap();
+        assert!(loops.len() == 2 && loops.iter().all(|l| l.outer), "{loops:?}");
     }
 
     /// Review of #3916: internal points sent with an empty `handles` are kept, as before open
