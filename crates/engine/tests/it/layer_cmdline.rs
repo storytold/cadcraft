@@ -149,18 +149,15 @@ fn a_quoted_layer_name_keeps_its_spaces_on_a_line_and_in_a_script() {
     s.cmdline("").unwrap();
     assert_eq!(s.doc().unwrap().model.iter().filter(|e| e.common.layer == "Wall Exit").count(), 2, "{:?}", s.log);
 
-    // Quotes round nothing are no name, and not Enter either: PURGE's default is every layer.
-    let mut s = session();
-    s.cmdline("-PURGE LA \"\" N").unwrap();
-    s.cancel();
-    assert_eq!(s.doc().unwrap().layers.len(), session().doc().unwrap().layers.len(), "{:?}", s.log);
-
-    // One bad name refuses the list: an empty one, or one with a comma, which is not two names.
-    for typed in ["\"\",Door", "\"Wall,Door\""] {
-        let mut s = session();
-        s.cmdline(&format!("-LAYER F {typed}")).unwrap();
-        assert!(frozen(&s).is_empty(), "{typed}: {:?}", s.log);
-        s.cmdline("Door").unwrap();
-        assert_eq!(frozen(&s), ["Door"], "the names are asked for again: {:?}", s.log);
+    // Quotes that hold no name are read as typed. They match nothing and use the prompt up, so the
+    // blank after them does not take its default (every layer at PURGE, the current one at Color).
+    for name in ["\"\"", "\"Wall,Door\"", "\"Wall"] {
+        for line in [format!("-PURGE LA {name}  N"), format!("-LAYER C 1 {name} "), format!("SETVAR CLAYER {name} ")] {
+            let mut s = session();
+            let before = s.doc().unwrap().layers.clone();
+            s.cmdline(&line).unwrap();
+            s.cancel();
+            assert!(s.doc().unwrap().layers == before && current(&s) == "0", "{line}: {:?}", s.log);
+        }
     }
 }

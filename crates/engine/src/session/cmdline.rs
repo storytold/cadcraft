@@ -174,22 +174,13 @@ impl Session {
         {
             return self.input(Input::Keyword(k));
         }
-        // A name in quotes is that name, never a keyword or a point.
-        if prompt.quoted_names {
-            let names = typed_names(tt, false);
-            if names.quoted {
-                // Not Enter, which would take the default: every name, at PURGE.
-                if names.empty {
-                    self.echo("Requires a name between the quotes.");
-                    return Ok(());
-                }
-                // The commands split a list at its commas, so this would name other objects.
-                if names.comma {
-                    self.echo("A name in quotes cannot contain a comma.");
-                    return Ok(());
-                }
-                return self.input(Input::Text(names.text));
-            }
+        // A name in quotes is that name, never a keyword or a point. Quotes that don't hold one are
+        // read as typed, as without this: that uses the prompt up, so what follows on the line does
+        // not answer it (a blank would take the default, which is every name at PURGE).
+        if prompt.quoted_names
+            && let Some(names) = quoted_names(tt)
+        {
+            return self.input(Input::Text(names));
         }
         if prompt.accept.point {
             self.note_tilted_ucs();
@@ -327,7 +318,7 @@ fn next_token(rest: &str) -> (&str, Option<&str>) {
 }
 
 /// A list of names as typed at a prompt that asks for names ([`crate::Prompt::quoted_names`]).
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Default)]
 struct TypedNames {
     /// The names without the quotes around them.
     text: String,
@@ -335,10 +326,9 @@ struct TypedNames {
     quoted: bool,
     /// Whether the last quote is still open.
     open: bool,
-    /// Whether nothing was between some pair of quotes.
-    empty: bool,
-    /// Whether a comma was inside quotes.
-    comma: bool,
+    /// Whether some pair of quotes holds nothing, or a comma, which no name has: the commands
+    /// split a list at its commas, so it would name other objects.
+    bad: bool,
     /// Where the input ended: the first space outside quotes.
     end: Option<usize>,
 }
@@ -354,11 +344,11 @@ fn typed_names(typed: &str, to_space: bool) -> TypedNames {
         match c {
             '"' if out.open => {
                 out.open = false;
-                out.empty |= blank;
+                out.bad |= blank;
             }
             _ if out.open => {
                 blank &= c.is_whitespace();
-                out.comma |= c == ',';
+                out.bad |= c == ',';
                 out.text.push(c);
             }
             '"' if name_starts => (out.open, out.quoted, name_starts, blank) = (true, true, false, true),
@@ -372,16 +362,22 @@ fn typed_names(typed: &str, to_space: bool) -> TypedNames {
             }
         }
     }
-    out.empty |= out.open && blank;
     out
 }
 
+/// The names in `typed` without their quotes; `None` when none is in quotes, a quote is not
+/// closed, or some quotes hold no name.
+fn quoted_names(typed: &str) -> Option<String> {
+    let names = typed_names(typed, false);
+    (names.quoted && !names.open && !names.bad).then_some(names.text)
+}
+
 /// [`next_token`] where names are asked for: a space inside quotes belongs to the name. A quote
-/// that is never closed takes the rest of the line.
+/// that is never closed is an ordinary character.
 fn next_name(rest: &str) -> (&str, Option<&str>) {
     let names = typed_names(rest, true);
     match names.end {
-        _ if !names.quoted => next_token(rest),
+        _ if !names.quoted || names.open => next_token(rest),
         Some(i) => (&rest[..i], rest.get(i + 1..)),
         None => (rest, None),
     }

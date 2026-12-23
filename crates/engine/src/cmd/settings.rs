@@ -244,6 +244,12 @@ impl Interactive for SetvarM {
                     }
                 }
             }
+            // Quotes that hold no name (`""`) arrive as typed. The variable would take them as the
+            // current layer's name.
+            (Some(n), Input::Text(t)) if n == "CLAYER" && t.contains('"') => {
+                s.echo("A layer name cannot contain a quotation mark.");
+                Ok(Step::Continue)
+            }
             (Some(n), Input::Text(t)) => match crate::sysvars::set(s, &n, &crate::sysvars::typed_value(&n, t)) {
                 Ok(()) => {
                     s.touch();
