@@ -792,7 +792,9 @@ impl CadApp {
         // A LISP `c:` command beats the alias a dialog or clipboard route would take (also for a
         // repeated command: `last_command` can now be such an alias).
         // The app's own commands (ui.quit…) are not aliases: a routine of that name does not take them.
-        let lisp_wins = !app_owns_name(&name.to_ascii_lowercase()) && self.session.lisp_command_beats_alias(name);
+        let lower = name.to_ascii_lowercase();
+        let own = app_owns_name(&lower);
+        let lisp_wins = !own && self.session.lisp_command_beats_alias(name);
         if !lisp_wins && clipboard::defer(self, name, None) {
             return;
         }
@@ -800,8 +802,26 @@ impl CadApp {
         if !self.paste.running {
             self.paste.cancel();
         }
-        if !lisp_wins && menus::run_ui_command(self, name, &Value::Null).is_some() {
+        // The app's own names answer in any case here, as they do typed.
+        let ui_name = if own { lower.as_str() } else { name };
+        if !lisp_wins && menus::run_ui_command(self, ui_name, &Value::Null).is_some() {
             return;
+        }
+        self.sync_bars();
+        if let Err(e) = self.session.start(name) {
+            self.session.echo(e.to_string());
+        }
+    }
+
+    /// Run again what Repeat offers. A routine of the drawing goes to the engine as it is: one
+    /// named like an app command (`c:ui.quit`, run as `_ui.quit`) must not reach the app's handler.
+    pub(crate) fn repeat(&mut self, name: &str) {
+        let routine = cadcraft_engine::cmd::find_command(name).is_none() && self.session.lisp_commands().iter().any(|c| c.eq_ignore_ascii_case(name));
+        if !routine {
+            return self.start(name);
+        }
+        if !self.paste.running {
+            self.paste.cancel();
         }
         self.sync_bars();
         if let Err(e) = self.session.start(name) {

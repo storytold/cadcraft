@@ -190,6 +190,12 @@ impl Session {
         self.start_from(name, Origin::Program)
     }
 
+    /// A command a person started: a routine that waits leaves Repeat on it.
+    fn count_person_start(&mut self, id: &str) {
+        self.person_starts = self.person_starts.wrapping_add(1);
+        self.person_last = Some(id.to_string());
+    }
+
     /// [`Session::start`] with the command's origin recorded for its whole life.
     fn start_from(&mut self, name: &str, origin: Origin) -> Result<()> {
         self.lisp_settle_answer();
@@ -265,23 +271,23 @@ impl Session {
         if let Some(why) = cmd::blocks::bedit::refused_in_editor(self, spec.id) {
             return Err(EngineError::Disabled(spec.id.into(), why));
         }
+        // Only a start that goes ahead counts, and not a transparent command (a toolbar's Zoom
+        // Extents, 'ZOOM at a routine's prompt): that is the routine's own interlude.
+        let counts = !nested && origin == Origin::Person && !spec.transparent;
         if nested {
             // The outer command stays the one Enter repeats.
             self.echo(format!(">>{}", spec.id.to_ascii_uppercase()));
         } else {
             self.last_command = Some(spec.id.to_string());
-            // Only a start that passed the checks counts, and not a transparent command (a
-            // toolbar's Zoom Extents, 'ZOOM at a routine's prompt): that is the routine's own
-            // interlude.
-            if origin == Origin::Person && !spec.transparent {
-                self.person_starts = self.person_starts.wrapping_add(1);
-                self.person_last = Some(spec.id.to_string());
-            }
             self.echo(format!("Command: {}", spec.id.to_ascii_uppercase()));
         }
         match spec.interactive {
             Some(factory) => {
+                // A command can refuse here too (VERTEXEDIT with nothing selected).
                 let machine = guard::Guarded::create(spec.id, factory, self)?;
+                if counts {
+                    self.count_person_start(spec.id);
+                }
                 let st = self.state()?;
                 let before = st.doc.clone();
                 let selection_before = st.selection.clone();
@@ -296,6 +302,9 @@ impl Session {
             }
             None => {
                 let r = self.execute(spec.id, &Value::Null)?;
+                if counts {
+                    self.count_person_start(spec.id);
+                }
                 if let Some(s) = r.as_str() {
                     self.echo(s.to_string());
                 } else if !r.is_null()

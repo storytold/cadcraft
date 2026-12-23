@@ -121,3 +121,31 @@ fn typed_textscr_is_not_ceded_to_a_routine_either() {
     app.cmdline("textscr");
     assert_eq!(circles(&app), 0, "the routine did not run");
 }
+
+#[test]
+fn textscr_in_capitals_is_not_ceded_to_a_routine() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.session.cmdline("(defun c:textscr () (command \"_.CIRCLE\" '(0 0) 5) (princ))").unwrap();
+    app.start("TEXTSCR");
+    assert_eq!(circles(&app), 0, "the routine did not run");
+}
+
+#[test]
+fn the_repeat_row_of_a_routine_named_like_an_app_command_runs_the_routine() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.session.cmdline("(defun c:ui.quit () (command \"_.CIRCLE\" '(0 0) 5) (princ))").unwrap();
+    // The underscore spelling runs the routine; the app's own `ui.quit` is the name without it.
+    app.cmdline("_ui.quit");
+    assert_eq!(circles(&app), 1);
+    let id = context_menu::entries(&app)
+        .into_iter()
+        .flatten()
+        .find_map(|e| match e {
+            Entry::Item { label, id, .. } if label.starts_with("Repeat") => Some(id),
+            _ => None,
+        })
+        .expect("a Repeat row");
+    context_menu::choose(&mut app, &id);
+    assert_eq!(circles(&app), 2, "the routine again");
+    assert!(!app.quit_requested, "the app did not quit");
+}

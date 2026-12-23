@@ -319,7 +319,7 @@ pub fn choose(app: &mut CadApp, id: &str) {
         crate::cmdline::escape(app);
     } else if let Some(name) = id.strip_prefix(REPEAT_LISP) {
         app.cmd.buffer.clear();
-        app.start(name);
+        app.repeat(name);
     } else if let Some(text) = id.strip_prefix(TYPE) {
         app.cmd.buffer.clear();
         app.cmdline(text);
@@ -440,7 +440,7 @@ pub fn show(app: &mut CadApp, resp: &egui::Response) {
         && let Some(last) = app.session.repeat_command().map(str::to_string)
     {
         if resp.secondary_clicked() {
-            app.start(&last);
+            app.repeat(&last);
         }
         return;
     }

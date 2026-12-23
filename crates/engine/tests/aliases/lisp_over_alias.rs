@@ -237,3 +237,16 @@ fn repeat_after_the_routine_is_undefined_does_not_run_the_alias() {
     s.cmdline("(setq c:ls nil)").unwrap();
     assert_eq!(s.repeat_command(), None, "ls is the alias of LIST again, not what was repeated");
 }
+
+#[test]
+fn a_command_that_refuses_to_start_does_not_take_repeat_from_a_waiting_routine() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = Session::new();
+    s.cmdline(&defun_wait_then_circle("ls")).unwrap();
+    s.cmdline("ls").unwrap();
+    // Nothing is selected, so VERTEXEDIT does not start.
+    assert!(s.start("vertexedit").is_err());
+    s.input(cadcraft_engine::Input::Point(cadcraft_engine::geom::Vec2::new(1.0, 1.0))).unwrap();
+    assert_eq!(circles(&s), 1, "the routine ran its own CIRCLE");
+    assert_eq!(s.last_command.as_deref(), Some("ls"));
+}
