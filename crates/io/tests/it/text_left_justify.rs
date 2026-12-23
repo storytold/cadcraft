@@ -31,6 +31,7 @@ fn left_justified_text_is_placed_by_its_alignment_point() {
     let (r, e) = boxes(&dxf(3, (0.0, -1.0), (0.0, 0.0), ""));
     // Drawn where the same text starting at (0,-1) on its baseline is.
     let (start, _) = boxes(&dxf(0, (0.0, -1.0), (0.0, 0.0), ""));
+    assert!((-1e-9..0.05).contains(&r[0]), "TL starts at its alignment point: {r:?}");
     assert!(near(r[3], 0.0) && (0..4).all(|i| near(r[i], start[i])), "TL drawn at {r:?}, want {start:?}");
     assert!(near(e[0], 0.0) && near(e[3], 0.0) && near(e[1], -1.0), "TL extents {e:?}");
     // ML: the middle of the text height at the alignment point.
@@ -46,6 +47,7 @@ fn left_justified_text_is_placed_by_its_alignment_point() {
     // that is where the same text is drawn when it is right-justified there (group 72 = 2).
     let (r, _) = boxes(&dxf(3, (-10.0, 4.0), (-10.0, 5.0), "210\n0\n220\n0\n230\n-1\n"));
     let (right, _) = boxes(&dxf(3, (0.0, 0.0), (10.0, 5.0), "").replacen("\n72\n0\n", "\n72\n2\n", 1));
-    assert!(r[2] <= 10.0 + 1e-9 && near(r[3], 5.0), "mirrored TL drawn at {r:?}");
+    // 'B' ends a tenth short of its advance at this height.
+    assert!(r[2] <= 10.0 + 1e-9 && r[2] > 9.9 - 1e-9 && near(r[3], 5.0), "mirrored TL drawn at {r:?}");
     assert!((0..4).all(|i| near(r[i], right[i])), "mirrored TL drawn at {r:?}, want {right:?}");
 }

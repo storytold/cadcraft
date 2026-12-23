@@ -4486,7 +4486,9 @@ fn mirrored_text_extrusion_keeps_its_footprint() {
     let a = t.align_pt.expect("right-justified text has an alignment point");
     assert!((a.x - 10.0).abs() < 1e-9 && (a.y - 5.0).abs() < 1e-9, "{a:?}");
     let list = cadcraft_render::build(&d, &Space::Model, &cadcraft_render::Options::default());
-    assert!(list.bounds.max.x <= 10.0 + 1e-9 && list.bounds.min.x < 9.5, "drawn left of (10,5): {:?}", list.bounds);
+    // ('B' ends a tenth short of its advance at this height.)
+    let right = list.bounds.max.x;
+    assert!(right <= 10.0 + 1e-9 && right > 9.9 - 1e-9 && list.bounds.min.x < 9.5, "drawn left of (10,5): {:?}", list.bounds);
     // The same footprint as the text written right-justified at (10,5) in the first place.
     let plain = "0\nSECTION\n2\nENTITIES\n0\nTEXT\n8\n0\n10\n0\n20\n5\n40\n1\n1\nAB\n72\n2\n11\n10\n21\n5\n0\nENDSEC\n0\nEOF\n";
     let plain = cadcraft_render::build(&read(plain.as_bytes(), "p.dxf").unwrap(), &Space::Model, &cadcraft_render::Options::default());
