@@ -683,8 +683,8 @@ fn put(ctx: &mut Ctx<'_>, o: &Vla, prop: &str, v: &Value) -> Result<(), LispErro
         return Err(LispError::new(format!("property {prop} is not available for this object")));
     }
     // Replace the group in place. A colour or linetype the entity does not carry yet (its default) is
-    // inserted right after its layer group, inside the entity's common part, because a group placed
-    // after the subclass marker is not read back (storytold/cadcraft#3964).
+    // inserted right after its layer group, inside the entity's common part: appended at the end it
+    // could fall after a `101` embedded object (a multiline attribute), where the reader does not look.
     let mut items: Vec<Value> = list.iter().collect();
     if prop == "COLOR" {
         // A true colour (group 420) wins over the colour index when read, so a new index drops it.

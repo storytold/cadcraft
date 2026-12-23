@@ -267,8 +267,7 @@ and [`vlax-safearray-fill`](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD
   `Color` index replaces a true colour the entity had. Layer and linetype names compare without
   regard to case. A linetype the drawing has not loaded (the built-in BYLAYER, BYBLOCK and
   CONTINUOUS aside) and an empty layer name are refused before the entity is touched. A colour or linetype the entity's list does not carry yet is inserted right after
-  its layer group, inside the entity's common part, because a group placed after the subclass
-  marker is not read back (storytold/cadcraft#3964); the read-back after a put checks that the
+  its layer group, inside the entity's common part; the read-back after a put checks that the
   drawing kept the value. A value the drawing would turn into another one is refused before the
   entity is touched: a number that is not finite, a `Radius` or `Height` of zero or less, a
   `Height` below 1e-9 (the smallest the reader keeps), a `Color` outside 0 to 256, a layer name the

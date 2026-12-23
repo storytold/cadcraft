@@ -14,8 +14,9 @@ and what is not there yet.
 
 ## LISP routines
 
-Most routines that only draw, edit and query objects run as they are. Not yet supported: Visual
-LISP ActiveX functions (`vlax-…`, `vla-…`), DCL dialogs and reactors ([gaps.md](gaps.md) E1). A
+Most routines that only draw, edit and query objects run as they are. Of Visual LISP
+ActiveX (`vlax-…`, `vla-…`) only a subset works ([autolisp.md](autolisp.md)). Not yet supported:
+the rest of it, DCL dialogs and reactors ([gaps.md](gaps.md) E1). A
 routine that uses them needs those parts rewritten, for example with `command` calls and `get…`
 prompts instead of a dialog.
 
