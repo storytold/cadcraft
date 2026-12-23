@@ -994,6 +994,25 @@ fn image_export_frames_window() {
     assert_eq!(write_framed(&d, "a.dxf", Some(win)).unwrap(), write(&d, "a.dxf").unwrap());
 }
 
+/// EXPORT is not a plot of the Model tab: a saved `*Active` tile twist does not turn it, in any
+/// format (the PDF export once turned while SVG and PNG stayed unturned).
+#[test]
+fn exports_do_not_follow_the_model_view_twist() {
+    let plain = sample();
+    let mut twisted = plain.clone();
+    twisted.vports.push(VportConfig {
+        name: VportConfig::ACTIVE.to_string(),
+        tiles: vec![VportTile { twist: std::f64::consts::FRAC_PI_2, center: Vec2::ZERO, ..VportTile::default() }],
+    });
+    for name in ["a.pdf", "a.png", "a.svg"] {
+        assert_eq!(
+            write_framed(&twisted, name, None).unwrap(),
+            write_framed(&plain, name, None).unwrap(),
+            "{name} ignores the saved Model view twist"
+        );
+    }
+}
+
 #[test]
 fn hostile_export_window_is_an_error() {
     use cadcraft_geom::Bounds2;
@@ -2040,6 +2059,61 @@ fn dimension_overrides_roundtrip_as_dstyle_xdata() {
     assert_eq!(again.overrides, got.overrides);
 }
 
+#[test]
+fn dimension_text_inside_before_roundtrips_as_cadcraft_xdata() {
+    use serde_json::json;
+
+    let roundtrip_with = |overrides: serde_json::Value| {
+        let mut d = Drawing::new_imperial();
+        let mut dm = dim(DimKind::Linear { rotation: 0.0 }, Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0));
+        dm.overrides = overrides.as_object().unwrap().clone();
+        d.add(&Space::Model, Common::default(), EntityKind::Dimension(dm)).unwrap();
+        let text = write_dxf(&d);
+        let back = read_dxf(text.as_bytes()).unwrap();
+        let got = first(&back, |k| if let EntityKind::Dimension(x) = k { Some(x.clone()) } else { None });
+        (text, back, got)
+    };
+
+    for (raw, want) in [
+        (json!({ "textJust": 1, "textInside": true, Dimension::TEXT_INSIDE_BEFORE: null }), json!(null)),
+        (json!({ "textJust": 1, "textInside": true, Dimension::TEXT_INSIDE_BEFORE: false }), json!(false)),
+        (json!({ "textJust": 1, "textInside": true, Dimension::TEXT_INSIDE_BEFORE: true }), json!(true)),
+        (json!({ "textJust": 1, "textInside": true, Dimension::TEXT_INSIDE_BEFORE: 0 }), json!(false)),
+    ] {
+        let (text, back, got) = roundtrip_with(raw);
+        assert!(text.contains("TIXBEFORE"), "saved under CADCRAFT xdata");
+        assert!(!text.contains(Dimension::TEXT_INSIDE_BEFORE), "must not be written as a DXF dimension variable");
+        assert_eq!(got.overrides.get("textInside"), Some(&json!(true)));
+        assert_eq!(got.overrides.get(Dimension::TEXT_INSIDE_BEFORE), Some(&want));
+        let again = first(&roundtrip(&back), |k| if let EntityKind::Dimension(x) = k { Some(x.clone()) } else { None });
+        assert_eq!(again.overrides, got.overrides);
+    }
+
+    // Stale saved state when textInside is false or absent is neither written nor restored.
+    for raw in [
+        json!({ "textJust": 1, "textInside": false, Dimension::TEXT_INSIDE_BEFORE: false }),
+        json!({ "textJust": 1, Dimension::TEXT_INSIDE_BEFORE: false }),
+    ] {
+        let (text, _, got) = roundtrip_with(raw);
+        assert!(!text.contains("TIXBEFORE"), "{text}");
+        assert!(!got.overrides.contains_key(Dimension::TEXT_INSIDE_BEFORE), "{:?}", got.overrides);
+    }
+
+    // Damaged TIXBEFORE xdata is ignored on read.
+    let (text, _, _) = roundtrip_with(json!({ "textJust": 1, "textInside": true, Dimension::TEXT_INSIDE_BEFORE: false }));
+    for bad in [
+        text.replacen("1000\r\nfalse\r\n", "1000\r\nbogus\r\n", 1),
+        text.replacen("1000\r\nfalse\r\n", "1070\r\n0\r\n", 1),
+        text.replacen("1000\r\nTIXBEFORE\r\n1002\r\n{\r\n1000\r\nfalse\r\n1002\r\n}\r\n", "1000\r\nTIXBEFORE\r\n1002\r\n{\r\n1000\r\nnone\r\n", 1),
+    ] {
+        assert_ne!(bad, text);
+        let back = read_dxf(bad.as_bytes()).unwrap();
+        let got = first(&back, |k| if let EntityKind::Dimension(x) = k { Some(x.clone()) } else { None });
+        assert_eq!(got.overrides.get("textInside"), Some(&json!(true)));
+        assert!(!got.overrides.contains_key(Dimension::TEXT_INSIDE_BEFORE), "{:?}", got.overrides);
+    }
+}
+
 /// A drawing with `n` lines, circles and polylines on a grid (issue #57's tests).
 fn many_entities(n: usize) -> Drawing {
     let mut d = Drawing::new_imperial();
@@ -2693,6 +2767,7 @@ fn text_style_flags_roundtrip() {
         font: "romans.shx".into(),
         big_font: "bigfont.shx".into(),
         height: 0.0,
+        last_height: 3.7,
         width_factor: 0.8,
         oblique: 15f64.to_radians(),
         backwards: true,
@@ -4357,6 +4432,24 @@ fn hatch_edges_keep_full_circles_splines_and_clockwise_ellipses() {
     near(hatch_edge_extents(&ellipse(1)), [-5.0, 0.0, 5.0, 2.5]);
 }
 
+/// A solid HATCH loop flagged as not closed (92 bit 32), here three lines that don't meet, isn't
+/// filled: joined into one polygon it filled a wedge between the lines. The closed loop stays.
+#[test]
+fn hatch_loop_flagged_not_closed_is_not_filled() {
+    let line = |x0: f64, y0: f64, x1: f64, y1: f64| format!("72\n1\n10\n{x0}\n20\n{y0}\n11\n{x1}\n21\n{y1}\n");
+    let square = [line(0.0, 0.0, 1.0, 0.0), line(1.0, 0.0, 1.0, 1.0), line(1.0, 1.0, 0.0, 1.0), line(0.0, 1.0, 0.0, 0.0)].concat();
+    let open = [line(10.0, 0.0, 10.0, 50.0), line(40.0, 30.0, 40.0, 20.0), line(30.0, 40.0, 30.0, 10.0)].concat();
+    let text = format!(
+        "0\nSECTION\n2\nENTITIES\n0\nHATCH\n8\n0\n10\n0\n20\n0\n30\n0\n210\n0\n220\n0\n230\n1\n2\nSOLID\n70\n1\n71\n0\n\
+         91\n2\n92\n1\n93\n4\n{square}97\n0\n92\n33\n93\n3\n{open}97\n0\n75\n0\n76\n1\n98\n0\n0\nENDSEC\n0\nEOF\n"
+    );
+    let d = read(text.as_bytes(), "h.dxf").unwrap();
+    let h = hatches(&d);
+    assert_eq!(h[0].loops.len(), 1, "only the closed loop is kept");
+    let b = d.extents(&Space::Model);
+    assert!(b.max.x <= 1.0 + 1e-9 && b.max.y <= 1.0 + 1e-9, "extents {b:?}");
+}
+
 /// Issue #923: a HATCH spline edge caps its degree at 10 like the SPLINE reader does, both when the
 /// knots are valid for the stated degree and when the reader falls back to the control polygon.
 #[test]
@@ -4730,6 +4823,86 @@ fn svg_path_lines_curves_and_arcs() {
     assert!(arc.closed && arc.vertices.len() == 2, "{arc:?}");
     let bulge = arc.vertices[0].bulge;
     assert!((bulge.abs() - 1.0).abs() < 1e-6, "semicircle bulge is ±1, got {bulge}");
+}
+
+#[test]
+fn svg_elliptical_arc_is_flattened_and_reaches_its_end() {
+    // Unequal radii must not collapse into a circular bulge: the end must still be reached.
+    let svg = format!("{SVG_PAGE}<path d=\"M2 5 A4 2 0 0 1 10 5\"/></svg>");
+    let d = read(svg.as_bytes(), "a.svg").unwrap();
+    let p = first(&d, |k| if let EntityKind::LwPolyline(p) = k { Some(p.clone()) } else { None });
+    assert!(p.vertices.len() > 2 && p.vertices.iter().all(|v| v.bulge == 0.0), "{p:?}");
+    let top = p.vertices.iter().map(|v| v.p.y).fold(f64::MIN, f64::max);
+    assert!((top - 7.0).abs() < 0.1, "half ellipse rises by ry, got {top}");
+
+    // Radii too small for the chord are scaled up, so the flattened arc still ends at the endpoint.
+    let svg = format!("{SVG_PAGE}<path d=\"M2 5 A1 1 0 0 1 10 5\"/><path d=\"M2 5 A1 0.5 0 0 1 10 5\"/></svg>");
+    let d = read(svg.as_bytes(), "s.svg").unwrap();
+    let end = Vec2::new(10.0, 5.0);
+    let mut seen = 0;
+    for e in d.model.iter() {
+        if let EntityKind::LwPolyline(p) = &e.kind
+            && p.vertices.len() > 2
+        {
+            seen += 1;
+            let last = p.vertices[p.vertices.len() - 1].p;
+            assert!((last - end).len() < 1e-6, "arc ends at {last:?}");
+        }
+    }
+    assert_eq!(seen, 1, "only the elliptical arc is flattened");
+}
+
+#[test]
+fn svg_closed_path_with_elliptical_arcs_stays_one_polyline() {
+    for path in ["M0 0 L4 0 L4 3 A3 2 0 0 1 0 0 Z", "M0 0 A2 1 0 0 1 4 0 A2 1 0 0 1 0 0 Z"] {
+        let svg = format!("{SVG_PAGE}<path d=\"{path}\"/></svg>");
+        let d = read(svg.as_bytes(), "c.svg").unwrap();
+        assert_eq!(kinds(&d), ["Polyline"], "{path}");
+        let p = first(&d, |k| if let EntityKind::LwPolyline(p) = k { Some(p.clone()) } else { None });
+        assert!(p.closed, "{path}");
+        let last = p.vertices[p.vertices.len() - 1].p;
+        assert!((last - Vec2::new(0.0, 10.0)).len() < 1e-6, "{path} ends at {last:?}");
+    }
+}
+
+#[test]
+fn svg_long_closed_path_with_elliptical_arcs_reads_as_one_polyline() {
+    // 2,002 half ellipses flatten to more vertices than a spline may have control points.
+    let arcs = "A100 50 0 0 1 200 0 A100 50 0 0 1 0 0 ".repeat(1001);
+    let svg = format!("{SVG_PAGE}<path d=\"M0 0 {arcs}L0 5 Z\"/></svg>");
+    let d = read(svg.as_bytes(), "long.svg").unwrap();
+    assert_eq!(kinds(&d), ["Polyline"]);
+    let p = first(&d, |k| if let EntityKind::LwPolyline(p) = k { Some(p.clone()) } else { None });
+    assert!(p.closed && p.vertices.len() > 100_001, "{} vertices", p.vertices.len());
+    let start = Vec2::new(0.0, 10.0);
+    assert!((p.vertices[0].p - start).len() < 1e-6);
+    let back = p.vertices[p.vertices.len() - 2].p;
+    assert!((back - start).len() < 1e-6, "the arcs end at {back:?}");
+}
+
+#[test]
+fn svg_sheared_arc_chords_stay_within_tolerance() {
+    let svg = format!("{SVG_PAGE}<path transform=\"matrix(1 0 1 1 0 0)\" d=\"M100 0 A100 100 0 0 1 -100 0\"/></svg>");
+    let d = read(svg.as_bytes(), "h.svg").unwrap();
+    let p = first(&d, |k| if let EntityKind::LwPolyline(p) = k { Some(p.clone()) } else { None });
+    let chords = p.vertices.len() - 1;
+    for (k, pair) in p.vertices.windows(2).enumerate() {
+        let t = std::f64::consts::PI * (k as f64 + 0.5) / chords as f64;
+        let on_curve = Vec2::new(100.0 * (t.cos() + t.sin()), 10.0 - 100.0 * t.sin());
+        let chord_mid = Vec2::new((pair[0].p.x + pair[1].p.x) / 2.0, (pair[0].p.y + pair[1].p.y) / 2.0);
+        assert!((chord_mid - on_curve).len() <= 0.05 + 1e-9, "chord {k} strays from the arc");
+    }
+}
+
+#[test]
+fn svg_arc_chords_stay_within_tolerance_under_a_tiny_scale() {
+    // Radius 1e171 times 1e-170 is a radius of 10 (before the page's own scale).
+    let svg = format!("{SVG_PAGE}<path transform=\"scale(1e-170)\" d=\"M1e171 0 A1e171 1e171 0 0 1 -1e171 0\"/></svg>");
+    let d = read(svg.as_bytes(), "tiny.svg").unwrap();
+    let p = first(&d, |k| if let EntityKind::LwPolyline(p) = k { Some(p.clone()) } else { None });
+    let r = (p.vertices[0].p - p.vertices[p.vertices.len() - 1].p).len() / 2.0;
+    let chord_error = r * (1.0 - (std::f64::consts::PI / (p.vertices.len() - 1) as f64 / 2.0).cos());
+    assert!(chord_error <= 0.05 + 1e-9, "{} chords of a radius {r} arc", p.vertices.len() - 1);
 }
 
 #[test]
@@ -5373,6 +5546,23 @@ fn dxf_records<'a>(pairs: &'a [(String, String)], kind: &str) -> Vec<&'a [(Strin
 
 fn group<'a>(rec: &'a [(String, String)], code: &str) -> Option<&'a str> {
     rec.iter().find(|p| p.0 == code).map(|p| p.1.as_str())
+}
+
+#[test]
+fn raster_class_applications_in_dxf_and_dwg_bridge() {
+    let mut d = Drawing::new_imperial();
+    let image = Image { path: "logo.png".into(), ..Image::default() };
+    d.add(&Space::Model, Common::default(), EntityKind::Image(image)).unwrap();
+
+    let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018);
+    for (text, expected) in [(write_dxf(&d), "ISM"), (bridge, "ObjectDBX Classes")] {
+        let pairs = dxf_pairs(&text);
+        let classes = dxf_records(&pairs, "CLASS");
+        for name in ["IMAGE", "IMAGEDEF", "IMAGEDEF_REACTOR", "RASTERVARIABLES"] {
+            let class = classes.iter().find(|r| group(r, "1") == Some(name)).unwrap();
+            assert_eq!(group(class, "3"), Some(expected), "CLASS {name}");
+        }
+    }
 }
 
 /// #1812: a file whose CLASSES start with VISUALSTYLE (500) and WIDGETX (501), with proxy objects
@@ -6158,4 +6348,114 @@ fn duplicate_handles_keep_the_first_non_empty_xdata() {
     }
     // Both cases come up, many times over.
     assert!(own > 100 && given > 100, "{own} {given}");
+}
+
+/// #4175: other applications' xdata on an ATTRIB is written back with the attribute: its
+/// application, strings, integers and reals, and a handle group, in the file's order.
+#[test]
+fn attribute_keeps_its_xdata_on_save() {
+    let xdata = "1001\nAPP\n1000\npin 3\n1070\n7\n1040\n2.5\n1005\n7FFF1\n";
+    let text = format!(
+        "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nB\n70\n2\n10\n0\n20\n0\n30\n0\n3\nB\n\
+0\nATTDEF\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nx\n3\n\n2\nT\n70\n0\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n0\nINSERT\n5\n40\n8\n0\n66\n1\n2\nB\n10\n0\n20\n0\n30\n0\n\
+0\nATTRIB\n5\n2B0\n330\n40\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nv\n2\nT\n70\n0\n{xdata}0\nSEQEND\n5\n2B1\n330\n40\n8\n0\n0\nENDSEC\n0\nEOF\n"
+    );
+    let d = read_dxf(text.as_bytes()).unwrap();
+    let saved = String::from_utf8(crate::write_with(&d, "x.dxf", &crate::SaveOptions::default()).unwrap()).unwrap();
+    let lines: Vec<&str> = saved.lines().map(str::trim).collect();
+    let pairs: Vec<(&str, &str)> = lines.chunks(2).filter_map(|c| Some((*c.first()?, *c.get(1)?))).collect();
+    let at = pairs.iter().position(|p| *p == ("0", "ATTRIB")).expect("ATTRIB written");
+    let record: Vec<(&str, &str)> = pairs[at + 1..].iter().take_while(|(c, _)| *c != "0").copied().collect();
+    let app = record.iter().position(|p| *p == ("1001", "APP")).expect("the attribute's xdata");
+    let kept: Vec<&str> = record[app..].iter().map(|(c, _)| *c).collect();
+    let read: Vec<&str> = xdata.lines().step_by(2).collect();
+    assert_eq!(kept, read, "its groups: {:?}", &record[app..]);
+    assert!(record[app..].contains(&("1000", "pin 3")) && record[app..].contains(&("1070", "7")), "{record:?}");
+}
+
+/// An ATTRIB without an owner group (`330`) keeps its xdata on save too: it belongs to the
+/// INSERT before it, which is the owner the attribute is written with.
+#[test]
+fn attribute_without_an_owner_keeps_its_xdata_on_save() {
+    let text = "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nB\n70\n2\n10\n0\n20\n0\n30\n0\n3\nB\n\
+0\nATTDEF\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nx\n3\n\n2\nT\n70\n0\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n0\nINSERT\n5\n40\n8\n0\n66\n1\n2\nB\n10\n0\n20\n0\n30\n0\n\
+0\nATTRIB\n5\n2B0\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nv\n2\nT\n70\n0\n1001\nAPP\n1000\npin 3\n0\nSEQEND\n5\n2B1\n8\n0\n0\nENDSEC\n0\nEOF\n";
+    let d = read_dxf(text.as_bytes()).unwrap();
+    let saved = String::from_utf8(crate::write_with(&d, "x.dxf", &crate::SaveOptions::default()).unwrap()).unwrap();
+    let lines: Vec<&str> = saved.lines().map(str::trim).collect();
+    let pairs: Vec<(&str, &str)> = lines.chunks(2).filter_map(|c| Some((*c.first()?, *c.get(1)?))).collect();
+    let at = pairs.iter().position(|p| *p == ("0", "ATTRIB")).expect("ATTRIB written");
+    let record: Vec<(&str, &str)> = pairs[at + 1..].iter().take_while(|(c, _)| *c != "0").copied().collect();
+    assert!(record.contains(&("1001", "APP")) && record.contains(&("1000", "pin 3")), "{record:?}");
+}
+
+/// An ATTRIB belongs to the INSERT it follows, whatever its own owner group (`330`) says, so its
+/// xdata stays with it rather than moving to the attribute of the reference the `330` names.
+#[test]
+fn attribute_keeps_its_xdata_when_its_owner_group_names_another_reference() {
+    let text = "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nB\n70\n2\n10\n0\n20\n0\n30\n0\n3\nB\n\
+0\nATTDEF\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nx\n3\n\n2\nT\n70\n0\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n0\nINSERT\n5\n40\n8\n0\n66\n1\n2\nB\n10\n0\n20\n0\n30\n0\n\
+0\nATTRIB\n5\n2B0\n330\n41\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nfirst\n2\nT\n70\n0\n1001\nAPP\n1000\npin 3\n0\nSEQEND\n5\n2B1\n8\n0\n\
+0\nINSERT\n5\n41\n8\n0\n66\n1\n2\nB\n10\n5\n20\n0\n30\n0\n\
+0\nATTRIB\n5\n2B2\n330\n41\n8\n0\n10\n5\n20\n0\n30\n0\n40\n1\n1\nsecond\n2\nT\n70\n0\n0\nSEQEND\n5\n2B3\n8\n0\n0\nENDSEC\n0\nEOF\n";
+    let d = read_dxf(text.as_bytes()).unwrap();
+    let saved = String::from_utf8(crate::write_with(&d, "x.dxf", &crate::SaveOptions::default()).unwrap()).unwrap();
+    let lines: Vec<&str> = saved.lines().map(str::trim).collect();
+    let pairs: Vec<(&str, &str)> = lines.chunks(2).filter_map(|c| Some((*c.first()?, *c.get(1)?))).collect();
+    let attribs: Vec<Vec<(&str, &str)>> = pairs
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| **p == ("0", "ATTRIB"))
+        .map(|(at, _)| pairs[at + 1..].iter().take_while(|(c, _)| *c != "0").copied().collect())
+        .collect();
+    let with_value = |v: &str| attribs.iter().find(|r| r.contains(&("1", v))).unwrap_or_else(|| panic!("ATTRIB {v} written"));
+    assert!(with_value("first").contains(&("1001", "APP")), "first lost its xdata: {attribs:?}");
+    assert!(!with_value("second").contains(&("1001", "APP")), "second took first's xdata: {attribs:?}");
+}
+
+/// A loop flagged as not closed may come first and carry source objects: skipping it consumes
+/// its edges and its 97/330 groups, so the closed loop after it is read whole, with its own
+/// source. Only bit 32 drops a loop: 32 alone too; other flags (outermost 16, none) keep it.
+#[test]
+fn hatch_loop_not_closed_is_skipped_whole_wherever_it_is() {
+    let line = |x0: f64, y0: f64, x1: f64, y1: f64| format!("72\n1\n10\n{x0}\n20\n{y0}\n11\n{x1}\n21\n{y1}\n");
+    let square = |lo: f64, hi: f64| [line(lo, lo, hi, lo), line(hi, lo, hi, hi), line(hi, hi, lo, hi), line(lo, hi, lo, lo)].concat();
+    let open = [line(10.0, 0.0, 10.0, 50.0), line(40.0, 30.0, 40.0, 20.0), line(30.0, 40.0, 30.0, 10.0)].concat();
+    let hatch = |loops: &[(i32, String, &str)]| {
+        let body: String =
+            loops.iter().map(|(flags, edges, sources)| format!("92\n{flags}\n93\n{}\n{edges}{sources}", edges.matches("72\n").count())).collect();
+        format!(
+            "0\nHATCH\n8\n0\n10\n0\n20\n0\n30\n0\n210\n0\n220\n0\n230\n1\n2\nSOLID\n70\n1\n71\n1\n91\n{}\n{body}75\n0\n76\n1\n98\n0\n",
+            loops.len()
+        )
+    };
+    let read_hatches = |records: &[String]| {
+        let text = format!("0\nSECTION\n2\nENTITIES\n{}0\nENDSEC\n0\nEOF\n", records.concat());
+        let d = read(text.as_bytes(), "h.dxf").unwrap();
+        // Extents and a display list of whatever was read never panic.
+        let _ = d.extents(&Space::Model);
+        let _ = cadcraft_render::build(&d, &Space::Model, &cadcraft_render::Options::default());
+        hatches(&d)
+    };
+
+    // The open loop first, with two source objects; then the closed one with its own.
+    let h = read_hatches(&[hatch(&[(33, open.clone(), "97\n2\n330\n1A\n330\n1B\n"), (1, square(0.0, 1.0), "97\n1\n330\n2C\n")])]);
+    assert_eq!(h[0].loops.len(), 1);
+    let kept = &h[0].loops[0];
+    let xy: Vec<(f64, f64)> = kept.vertices.iter().map(|v| (v.p.x, v.p.y)).collect();
+    assert_eq!(xy, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)], "the closed loop, read whole");
+    assert!(kept.outer);
+    assert_eq!(kept.sources, [Handle(0x2C)], "its own source, none of the skipped loop's");
+
+    // Nothing but open loops: no loops, and nothing panics.
+    let h = read_hatches(&[hatch(&[(33, open.clone(), "97\n0\n")]), hatch(&[(32, open.clone(), "97\n0\n"), (32, open.clone(), "97\n0\n")])]);
+    assert!(h.iter().all(|h| h.loops.is_empty()), "{h:?}");
+
+    // Bit 32 alone drops a loop; 16 (outermost) and 0 keep theirs.
+    let h = read_hatches(&[hatch(&[(32, square(0.0, 1.0), "97\n0\n"), (16, square(2.0, 3.0), "97\n0\n"), (0, square(4.0, 5.0), "97\n0\n")])]);
+    let firsts: Vec<f64> = h[0].loops.iter().map(|l| l.vertices[0].p.x).collect();
+    assert_eq!(firsts, [2.0, 4.0]);
 }
