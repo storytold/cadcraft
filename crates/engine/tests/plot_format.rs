@@ -4,6 +4,7 @@
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{IoHooks, base64_decode, set_io};
 use cadcraft_engine::cmd::plotters::{PlotterStore, set_plotter_store};
+use cadcraft_geom::Vec2;
 use serde_json::json;
 
 fn session() -> Session {
@@ -166,6 +167,47 @@ fn pdfbook_pages_ignore_the_model_view_twist() {
     assert!(plan.starts_with(b"%PDF-"));
     assert!(book(90) == plan, "a 90 degree view twist changes the book");
     assert!(book(45) == plan, "a 45 degree view twist changes the book");
+}
+
+/// #3401: a window picked in a turned view turns the plot once, by the view it was picked in,
+/// whether that view is still current (and saved in the drawing), has turned back, or was plan
+/// when picked: the sheet is that of the same drawing and window lying level in plan.
+#[test]
+fn a_picked_window_turns_the_plot_once_whatever_view_is_current() {
+    let formats = ["svg", "png", "pdf"];
+    // A line and a text along the X axis of a view turned by `turn`; the window is picked in a view
+    // turned by `turn` and plotted in one turned by `then`, both centred off the origin.
+    let plots = |turn: f64, then: f64| -> Vec<Vec<u8>> {
+        session();
+        let mut s = Session::new();
+        let at = |x: f64, y: f64| Vec2::new(x, y).rotate(-turn.to_radians());
+        let (a, b, c) = (at(10.0, 20.0), at(90.0, 20.0), at(20.0, 30.0));
+        s.cmdline(&format!("line {},{} {},{}", a.x, a.y, b.x, b.y)).unwrap();
+        s.cmdline("").unwrap();
+        s.execute("text", &json!({ "at": [c.x, c.y], "height": 5, "rotation": -turn, "text": "LEVEL" })).unwrap();
+        s.execute("view.set", &json!({ "center": [60, -20], "height": 200, "twist": turn })).unwrap();
+        let (p1, p2) = (at(0.0, 0.0), at(100.0, 60.0));
+        let picked = s.execute("plotwindow", &json!({ "p1": [p1.x, p1.y], "p2": [p2.x, p2.y] })).unwrap();
+        s.execute("view.set", &json!({ "center": [60, -20], "height": 200, "twist": then })).unwrap();
+        let plot = |f: &&str| {
+            let o = json!({ "layout": "Model", "output": f, "resolution": 60, "compress": false, "plotArea": "window", "window": picked["window"], "twist": picked["twist"] });
+            base64_decode(s.execute("plot", &o).unwrap()["data"].as_str().unwrap()).unwrap()
+        };
+        formats.iter().map(plot).collect()
+    };
+    let plan = plots(0.0, 0.0);
+    let svg_numbers = |svg: &[u8]| -> Vec<f64> {
+        let svg = String::from_utf8_lossy(svg).into_owned();
+        svg.split(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | 'e'))).filter_map(|n| n.parse().ok()).collect()
+    };
+    let turned = plots(30.0, 30.0);
+    let (got, want) = (svg_numbers(&turned[0]), svg_numbers(&plan[0]));
+    assert!(got.len() == want.len() && got.iter().zip(&want).all(|(g, w)| (g - w).abs() < 1e-2), "level, as in plan:\n{got:?}\n{want:?}");
+    let (turned_back, picked_in_plan) = (plots(30.0, 0.0), plots(0.0, 30.0));
+    for (i, f) in formats.iter().enumerate() {
+        assert!(turned_back[i] == turned[i], "{f}: the view turning back changes nothing");
+        assert!(picked_in_plan[i] == plan[i], "{f}: a window picked in plan plots in plan");
+    }
 }
 
 /// A turned display is a rectangle in view coordinates, not a world-space window.
