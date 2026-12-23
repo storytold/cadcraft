@@ -1645,7 +1645,16 @@ fn matches_filter(d: &cadcraft_doc::Drawing, e: &Entity, f: &Filter) -> bool {
         }
         None => vec![Value::cons(Value::Int(0), Value::str(e.kind.dxf_name())), Value::cons(Value::Int(8), Value::str(&e.common.layer))],
     };
-    let groups = groups();
+    let mut groups = groups();
+    // The layout tab (410) as `entget` lists it, and the space: 67 is 0 in model space too, where
+    // the record has no such group.
+    let (paper, tab) = match space_of(d, e.handle) {
+        Some(Space::Paper(name)) => (1, name),
+        _ => (0, "Model".into()),
+    };
+    groups.retain(|g| g.car().as_number() != Some(67.0));
+    groups.push(Value::cons(Value::Int(67), Value::Int(paper)));
+    groups.push(Value::cons(Value::Int(410), Value::str(&tab)));
     eval_filter(&groups, f)
 }
 
