@@ -625,7 +625,7 @@ fn follow(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, erased_s
         match refill(from, after, l, prev_l, hatch_changed, &mut used, Trace { transform: matrix_for(l), frozen: &kept }) {
             Refill::Loop(vertices) => {
                 let sources = l.sources.iter().copied().filter(|s| exists(after, *s)).take(MAX_SOURCES).collect();
-                out[i] = Some(HatchLoop { vertices, outer: l.outer, boundary_flags: l.boundary_flags, sources });
+                out[i] = Some(HatchLoop { vertices, outer: l.outer, boundary_flags: l.boundary_flags, open: l.open, sources });
             }
             // An erased island: the hatch fills its area.
             Refill::Erased if !l.outer => {}

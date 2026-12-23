@@ -897,6 +897,7 @@ mod tests {
             ],
             outer: true,
             boundary_flags: None,
+            open: false,
             sources: vec![],
         };
         let loop2 = loop1.clone();
@@ -935,6 +936,7 @@ mod role_dedup_tests {
             vertices: [(x0, x0), (x1, x0), (x1, x1), (x0, x1)].iter().map(|&(x, y)| PolyVertex::new(Vec2::new(x, y))).collect(),
             outer,
             boundary_flags: None,
+            open: false,
             sources: vec![],
         }
     }

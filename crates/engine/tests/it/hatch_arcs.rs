@@ -275,6 +275,7 @@ fn area_subtracts_an_island_touching_the_outer_loop() {
         vertices: pts.iter().map(|&(x, y)| PolyVertex::new(Vec2::new(x, y))).collect(),
         outer,
         boundary_flags: None,
+        open: false,
         sources: vec![],
     };
     let mut s = Session::new();

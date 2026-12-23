@@ -3325,7 +3325,7 @@ mod tests {
         let hatch = Hatch {
             pattern: "ANSI31".into(),
             solid: false,
-            loops: vec![HatchLoop { vertices, outer: true, boundary_flags: None, sources: Vec::new() }],
+            loops: vec![HatchLoop { vertices, outer: true, boundary_flags: None, open: false, sources: Vec::new() }],
             scale: 1.0,
             angle: 0.0,
             associative: false,
@@ -3450,7 +3450,7 @@ mod hatch_pattern_pick_tests {
 
     fn square(lo: f64, hi: f64, outer: bool) -> HatchLoop {
         let vertices = [(lo, lo), (hi, lo), (hi, hi), (lo, hi)].iter().map(|&(x, y)| PolyVertex::new(Vec2::new(x, y))).collect();
-        HatchLoop { vertices, outer, boundary_flags: None, sources: Vec::new() }
+        HatchLoop { vertices, outer, boundary_flags: None, open: false, sources: Vec::new() }
     }
 
     fn ansi31_hatch(loops: Vec<HatchLoop>) -> Drawing {
@@ -3521,6 +3521,7 @@ mod hatch_pattern_pick_tests {
             vertices: [(0.0, 0.0), (10.0, 0.0), (0.0, 10.0)].iter().map(|&(x, y)| PolyVertex::new(Vec2::new(x, y))).collect(),
             outer: true,
             boundary_flags: None,
+            open: false,
             sources: Vec::new(),
         };
         let d = solid_hatch(vec![tri], 0);
@@ -3976,7 +3977,13 @@ mod hit_geom_cache_tests {
                 pattern: "ANSI31".into(),
                 solid: false,
                 scale: 4.0,
-                loops: vec![cadcraft_doc::HatchLoop { vertices: square.to_vec(), outer: true, boundary_flags: None, sources: Vec::new() }],
+                loops: vec![cadcraft_doc::HatchLoop {
+                    vertices: square.to_vec(),
+                    outer: true,
+                    boundary_flags: None,
+                    open: false,
+                    sources: Vec::new(),
+                }],
                 angle: 0.0,
                 associative: false,
                 style: 0,

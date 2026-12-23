@@ -141,7 +141,7 @@ pub fn bracket() -> Drawing {
         EntityKind::Hatch(Hatch {
             pattern: "ANSI31".into(),
             solid: false,
-            loops: vec![HatchLoop { vertices: rect_vertices(a, bb), outer: true, boundary_flags: None, sources: Vec::new() }],
+            loops: vec![HatchLoop { vertices: rect_vertices(a, bb), outer: true, boundary_flags: None, open: false, sources: Vec::new() }],
             scale: 1.0,
             angle: 0.0,
             associative: false,

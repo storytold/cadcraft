@@ -307,8 +307,8 @@ fn hostile_sources_never_panic() {
         pattern: "ANSI31".into(),
         solid: false,
         loops: vec![
-            HatchLoop { vertices: sq, outer: true, boundary_flags: None, sources: sources.clone() },
-            HatchLoop { vertices: nan, outer: false, boundary_flags: None, sources },
+            HatchLoop { vertices: sq, outer: true, boundary_flags: None, open: false, sources: sources.clone() },
+            HatchLoop { vertices: nan, outer: false, boundary_flags: None, open: false, sources },
         ],
         scale: 1.0,
         angle: 0.0,

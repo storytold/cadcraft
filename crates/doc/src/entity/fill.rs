@@ -14,6 +14,10 @@ pub struct HatchLoop {
     /// None uses the flags of a locally created loop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boundary_flags: Option<i64>,
+    /// The file stored the loop as a polyline that isn't closed (group 73 = 0). It is drawn like
+    /// any other here, but some programs don't fill it, so a save must not close it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
     /// The objects the loop was made from (DXF group 97 count, 330 handles): an associative
     /// hatch re-fills the loop from them when they change.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

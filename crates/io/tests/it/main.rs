@@ -62,6 +62,7 @@ mod groups_roundtrip;
 mod handle_exhaustion;
 mod hard_owned_objects_kept;
 mod hatch_assoc_roundtrip;
+mod hatch_closed_flag;
 mod hatch_edge_chain;
 mod hatch_elliptic_edge_dedup;
 mod hatch_loop_flags;

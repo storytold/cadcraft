@@ -1562,7 +1562,8 @@ mod tests {
         let d = Drawing::new_metric();
         assert!(too_much(&d, EntityKind::Wipeout(Wipeout { boundary: points.clone() })));
         assert!(too_much(&d, EntityKind::MLine(MLine::new(&MLineStyle::default(), &points, false, MLineJust::default(), 1.0))));
-        let region = Region { loops: vec![HatchLoop { vertices: vertices.clone(), outer: true, boundary_flags: None, sources: Vec::new() }] };
+        let outline = HatchLoop { vertices: vertices.clone(), outer: true, boundary_flags: None, open: false, sources: Vec::new() };
+        let region = Region { loops: vec![outline] };
         assert!(too_much(&d, EntityKind::Region(region)));
         // An object with nothing in it still takes a visit, for each cell of an array.
         let mut empty = Block::new("EMPTY");

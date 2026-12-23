@@ -706,8 +706,8 @@ fn loops_at_in(s: &Session, p: Vec2, only: Option<&HashSet<Handle>>, islands: bo
     let ob = Bounds2::from_points(outer.iter().copied());
     let sources = handles_of(&owners, &found.outer_sources);
     // The traced outline is flattened: circular runs become arcs again (#1167).
-    let mut loops =
-        vec![HatchLoop { vertices: arcs::with_arcs(&outer, &found.outer_edges, &pieces, ftol), outer: true, boundary_flags: None, sources }];
+    let vertices = arcs::with_arcs(&outer, &found.outer_edges, &pieces, ftol);
+    let mut loops = vec![HatchLoop { vertices, outer: true, boundary_flags: None, open: false, sources }];
     if !islands {
         return Ok(loops);
     }
@@ -751,7 +751,7 @@ fn loops_at_in(s: &Session, p: Vec2, only: Option<&HashSet<Handle>>, islands: bo
                         .filter(|c| !matches!(c, IslandCurve::None))
                         .unwrap_or_else(|| loop_circle(&vs, tol).map_or(IslandCurve::None, IslandCurve::Circle));
                     island_candidates.push(IslandCandidate::new(
-                        HatchLoop { vertices: vs, outer: false, boundary_flags: None, sources: vec![e.handle] },
+                        HatchLoop { vertices: vs, outer: false, boundary_flags: None, open: false, sources: vec![e.handle] },
                         curve,
                         from_region,
                         tol,
@@ -770,7 +770,8 @@ fn loops_at_in(s: &Session, p: Vec2, only: Option<&HashSet<Handle>>, islands: bo
             let sources = handles_of(&owners, &island.sources);
             let vs = arcs::with_arcs(&island.outline, &island.edges, &pieces, ftol);
             let curve = loop_circle(&vs, tol).map_or(IslandCurve::None, IslandCurve::Circle);
-            island_candidates.push(IslandCandidate::new(HatchLoop { vertices: vs, outer: false, boundary_flags: None, sources }, curve, false, tol));
+            let island = HatchLoop { vertices: vs, outer: false, boundary_flags: None, open: false, sources };
+            island_candidates.push(IslandCandidate::new(island, curve, false, tol));
         } else if merge_crossing {
             crossing_islands.push(island);
         }
@@ -808,6 +809,7 @@ fn loops_at_in(s: &Session, p: Vec2, only: Option<&HashSet<Handle>>, islands: bo
                     vertices: arcs::with_arcs(&island.outline, &island.edges, &pieces, ftol),
                     outer: false,
                     boundary_flags: None,
+                    open: false,
                     sources: handles_of(&owners, &island.sources),
                 });
             }
@@ -833,7 +835,7 @@ pub(crate) fn loops_from_handles(s: &Session, hs: &[Handle]) -> Result<Vec<Hatch
     // An object selected twice is one boundary.
     for h in hs.iter().filter(|h| seen.insert(**h)) {
         if let Some(vs) = d.entity(*h).and_then(|e| closed_loop(d, e)) {
-            loops.push(HatchLoop { vertices: vs, outer: loops.is_empty(), boundary_flags: None, sources: vec![*h] });
+            loops.push(HatchLoop { vertices: vs, outer: loops.is_empty(), boundary_flags: None, open: false, sources: vec![*h] });
         }
     }
     if loops.is_empty() {

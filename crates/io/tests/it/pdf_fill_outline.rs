@@ -14,7 +14,8 @@ const R: f64 = 100.0;
 const HALF: f64 = 20.0;
 
 fn ring(points: impl Iterator<Item = (f64, f64)>, outer: bool) -> HatchLoop {
-    HatchLoop { vertices: points.map(|(x, y)| PolyVertex::new(Vec2::new(x, y))).collect(), outer, boundary_flags: None, sources: Vec::new() }
+    let vertices = points.map(|(x, y)| PolyVertex::new(Vec2::new(x, y))).collect();
+    HatchLoop { vertices, outer, boundary_flags: None, open: false, sources: Vec::new() }
 }
 
 /// A solid hatch: a many-sided outer loop around a square island.

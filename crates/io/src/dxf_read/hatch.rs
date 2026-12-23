@@ -108,7 +108,7 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
         if verts.len() > 1 && verts.first().map(|f| f.p).zip(verts.last().map(|l| l.p)).is_some_and(|(a, b)| a.near(b, 1e-9)) {
             verts.pop();
         }
-        loops.push(HatchLoop { vertices: verts, outer, boundary_flags: Some(stored), sources });
+        loops.push(HatchLoop { vertices: verts, outer, boundary_flags: Some(stored), open: !closed, sources });
     }
     curves.left = curves.left.saturating_sub(start_left.saturating_sub(budget.left));
     if budget.cut {

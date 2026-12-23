@@ -77,7 +77,7 @@ fn combine(a: &Region, b: &Region, op: Op) -> Result<Region> {
     let loops: Vec<HatchLoop> = polys
         .into_iter()
         .filter(|p| p.vertices.len() >= 2)
-        .map(|p| HatchLoop { vertices: p.vertices, outer: true, boundary_flags: None, sources: Vec::new() })
+        .map(|p| HatchLoop { vertices: p.vertices, outer: true, boundary_flags: None, open: false, sources: Vec::new() })
         .collect();
     let mut r = Region { loops };
     if !r.renest() {

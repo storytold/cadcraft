@@ -670,6 +670,7 @@ fn tiny_sub_tolerance_arc_does_not_strip_open_u() {
             vertices: l.vertices.iter().map(|v| PolyVertex::new(v.p)).collect(),
             outer: l.outer,
             boundary_flags: l.boundary_flags,
+            open: l.open,
             sources: l.sources.clone(),
         })
         .collect();
@@ -728,7 +729,7 @@ fn filled_curved(loops: &[HatchLoop], p: Vec2) -> bool {
                     }
                 }
             }
-            HatchLoop { vertices, outer: l.outer, boundary_flags: l.boundary_flags, sources: l.sources.clone() }
+            HatchLoop { vertices, outer: l.outer, boundary_flags: l.boundary_flags, open: l.open, sources: l.sources.clone() }
         })
         .collect();
     filled(&flat, p)
