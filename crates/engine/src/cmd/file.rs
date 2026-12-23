@@ -669,12 +669,22 @@ fn add_read(
         2 => Some(super::modify::ProxyAs::Blocks),
         _ => None,
     };
+    // The model space the index build started by opening is measuring ([`Session::open_drawing`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    let building = how.and_then(|_| s.docs.get(i)).map(|st| st.doc.model.clone());
     if let Some(how) = how
         && let Ok(n) = super::modify::explode_proxies(s, how)
         && n > 0
     {
         let into = if how == super::modify::ProxyAs::Blocks { "blocks" } else { "ordinary objects" };
         s.echo(format!("{n} proxy objects made into {into} (PROXYOBJECTSIMPORT)."));
+    }
+    // Changed by it, that model space is in no drawing: its build would only fill a cache slot.
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(building) = building
+        && s.docs.get(i).is_none_or(|st| !st.doc.model.same_as(&building))
+    {
+        crate::spatial::forget_builds_of(&building);
     }
     for note in notes {
         s.echo(note);

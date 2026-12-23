@@ -46,7 +46,16 @@ fn opening_a_drawing_builds_its_spatial_index_in_the_background() {
     let running = spatial::warm(&bare).expect("a build starts");
     let other = spatial::warm(&loaded).expect("another context starts its own build").join().unwrap().upgrade().expect("an index");
     assert!(Arc::ptr_eq(&other, &spatial::index(&loaded, &Space::Model).unwrap()));
-    running.join().unwrap();
+    // The build it superseded measured the drawing as it was: its index isn't kept, no cache slot
+    // goes to an index no drawing can use.
+    assert!(running.join().unwrap().upgrade().is_none(), "an out-of-date build's index isn't kept");
+
+    // The same where opening replaced the model space itself (PROXYOBJECTSIMPORT does): the build
+    // of the space the drawing no longer has is forgotten.
+    let replaced = Arc::new(lines(300_000));
+    let running = spatial::warm(&replaced).expect("a build starts");
+    spatial::forget_builds_of(&replaced.model);
+    assert!(running.join().unwrap().upgrade().is_none(), "the index of a replaced model space isn't kept");
 
     // The drawing itself may be copied meanwhile (loading its image files does): the build is
     // still of its objects, and its index is kept.

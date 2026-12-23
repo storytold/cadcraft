@@ -476,8 +476,9 @@ fn wait_for_build(d: &Drawing, store: &EntityStore) {
 /// A query that comes before the build ends waits for it rather than building another
 /// ([`index_store`]); one that comes after finds it in the cache. Nothing is started for a space
 /// too small to index ([`MIN_INDEXED`]), or one already indexed or being indexed. Closing the
-/// drawing meanwhile ([`forget_closed`]) forgets the build, and its index isn't kept. Returns the
-/// thread, which gives the index it kept (tests wait for it).
+/// drawing meanwhile ([`forget_closed`]) forgets the build, and its index isn't kept; so does a
+/// build of the same store in another context (the drawing changed since it started), which this
+/// one supersedes. Returns the thread, which gives the index it kept (tests wait for it).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn warm(d: &Arc<Drawing>) -> Option<std::thread::JoinHandle<std::sync::Weak<SpatialIndex>>> {
     /// Ends the build however its thread does (a panic included): forgets it, then wakes whoever
@@ -501,6 +502,10 @@ pub fn warm(d: &Arc<Drawing>) -> Option<std::thread::JoinHandle<std::sync::Weak<
         if cache.iter().any(|ix| ix.matches(d, store)) || building.iter().any(|b| b.store.same_as(store) && b.context.is_of(d)) {
             return None;
         }
+        // A build of this store in another context is out of date: the drawing changed since it
+        // started (XREFs or pictures loaded), so no drawing can use its index. Forgotten, its
+        // thread drops the index instead of keeping it in a cache slot.
+        building.retain(|b| !b.store.same_as(store));
         building.push(Building { store: store.clone(), context: Context::of(d), ended: ended.clone() });
     }
     // Dropped with the closure when no thread starts: the first query then builds, as before.
@@ -524,6 +529,13 @@ pub fn warm(d: &Arc<Drawing>) -> Option<std::thread::JoinHandle<std::sync::Weak<
         kept
     };
     std::thread::Builder::new().name("spatial index".into()).spawn(run).ok()
+}
+
+/// Forgets the builds under way of the index of `store`, a model space the drawing no longer has
+/// (opening changed it): their indexes aren't kept ([`warm`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn forget_builds_of(store: &EntityStore) {
+    BUILDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|b| !b.store.same_as(store));
 }
 
 /// Drop the cached indexes that none of the `open` drawings' spaces can use: those of a drawing
