@@ -976,7 +976,8 @@ fn entmake_and_entmod_refuse_a_linetype_without_a_record() {
     assert_eq!(ok(&mut s, "(entmake '((0 . \"LINE\") (6 . \"NOSUCH\") (10 0 0 0) (11 5 0 0)))"), "nil");
     assert_eq!(s.doc().unwrap().model.iter().count(), 0);
     ok(&mut s, "(entmake '((0 . \"LINE\") (10 0 0 0) (11 5 0 0)))");
-    // Group 6 goes first, among the common groups: after the line's own subclass marker it isn't read (#3964).
+    // A group 6 is checked both among the common groups and appended after the line's own groups.
+    assert_eq!(ok(&mut s, "(entmod (append (entget (entlast)) '((6 . \"NOSUCH\"))))"), "nil");
     assert_eq!(ok(&mut s, "(entmod (cons '(6 . \"NOSUCH\") (entget (entlast))))"), "nil");
     assert_eq!(ok(&mut s, "(assoc 6 (entget (entlast)))"), "nil");
     for name in ["ByBlock", "Continuous"] {

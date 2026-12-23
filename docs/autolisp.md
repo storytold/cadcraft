@@ -148,6 +148,11 @@ it keeps them and their values. `entlast` and `entnext` see every change a routi
 own `entmake`, `entmod` and `entdel` included. `(getvar "HANDSEED")` is the next handle the
 drawing gives out, in hex.
 
+`entmake` and `entmod` take a group 6 linetype only when it is ByLayer, ByBlock or a linetype
+the drawing has, and answer nil otherwise: load a linetype before naming it. This includes
+`(entmake (entget e))` of an entity whose linetype the drawing has no record of. `entmod` still
+takes a list that keeps the entity's current linetype.
+
 Extended data (xdata) is the `-3` group, as in AutoCAD. `(entget ename '("APP" "PE_*"))` adds
 `(-3 ("APP" (1000 . "text") (1070 . 3) (1040 . 2.5) (1010 x y z) (1005 . "2A") …) …)` for the
 applications whose names match (any case, `wcmatch` wildcards; `'("*")` lists every
