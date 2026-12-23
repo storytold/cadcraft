@@ -117,6 +117,7 @@ mod inquiry_z;
 mod insert_attrib_entry;
 mod insert_attribute_prompts;
 mod insert_enter;
+mod insert_file_field;
 mod insert_prompts;
 mod isometric;
 mod join_close;

@@ -885,4 +885,25 @@ mod tests {
         assert!(!d.dim_styles.iter().any(|st| st.name == "Spare"));
         assert!(!d.linetypes.iter().any(|l| l.name == "Left"));
     }
+
+    /// The source's field baseline comes along as it is: a definition edited since its file was
+    /// loaded stays edited. No file read makes such a source, so this calls [`adopt`].
+    #[test]
+    fn an_adopted_definition_keeps_the_baseline_of_an_edited_one() {
+        use cadcraft_doc::{Common, Space};
+        let mut src = Drawing::new_imperial();
+        let def: cadcraft_doc::Attrib = serde_json::from_value(json!({
+            "tag": "NUMBER",
+            "text": { "insert": [0, 0, 0], "height": 2.0, "value": "TEMPLATE", "style": "Standard" },
+        }))
+        .unwrap();
+        let old = src.add(&Space::Model, Common::default(), EntityKind::AttDef(def)).unwrap();
+        let root = src.new_handle();
+        Arc::make_mut(&mut src.foreign).entities.entry(old).or_default().xdict = Some(root);
+        Arc::make_mut(&mut src.foreign).text_values.insert(old, "MODEL".into());
+        let e = src.entity(old).unwrap().clone();
+        let mut d = Drawing::new_imperial();
+        let copy = adopt(&mut d, &src, &e, &Renames::default());
+        assert_eq!(d.foreign.text_values.get(&copy.handle).map(String::as_str), Some("MODEL"));
+    }
 }
