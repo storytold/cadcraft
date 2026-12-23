@@ -858,7 +858,27 @@ impl Session {
             common.color = cadcraft_doc::color::Color::True(cadcraft_doc::color::Rgb(0x2f, 0x6b, 0xff));
         }
         out.extend(kinds.into_iter().map(|k| Entity { handle: Handle(0), common: common.clone(), kind: k }));
+        self.preview_paper_lfac(&mut out);
         out
+    }
+
+    /// A preview has no stored handle, so the renderer measures it as in model space. In paper
+    /// space, give a previewed dimension the factor a negative DIMLFAC applies there, as an
+    /// override on the preview copy.
+    fn preview_paper_lfac(&self, ents: &mut [Entity]) {
+        let Ok(d) = self.doc() else { return };
+        if !self.space().is_paper() {
+            return;
+        }
+        for e in ents {
+            let cadcraft_doc::EntityKind::Dimension(dm) = &mut e.kind else { continue };
+            let st = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
+            if st.linear_factor < 0.0 {
+                // Drop other spellings of DIMLFAC, so this one is the value applied.
+                dm.overrides.retain(|k, _| cadcraft_doc::DimStyle::field_name(k) != Some("linearFactor"));
+                dm.overrides.insert("linearFactor".into(), st.linear_factor_in(true).into());
+            }
+        }
     }
 
     /// The value the cursor would give at the active command's prompt (see

@@ -248,8 +248,8 @@ impl Interactive for LinearM {
                 let k = self.text.apply(dim(s, kind, at, a, b, Vec2::ZERO, ""));
                 add_dim(s, k)?;
                 if let Some(EntityKind::Dimension(d)) = s.last_dim.and_then(|h| s.doc().ok()?.entity(h).map(|e| e.kind.clone())) {
-                    let st = s.doc()?.dim_style(&d.style).cloned().unwrap_or_default();
-                    let g = cadcraft_render::dimension_geometry(&d, &st, 1.0);
+                    // Measured in the space it was drawn in: a negative DIMLFAC applies in paper space.
+                    let g = cadcraft_render::dimension_in_space(s.doc()?, &d, s.space().is_paper());
                     s.echo(format!("Dimension text = {}", g.value));
                 }
                 Ok(Step::Done)
