@@ -1,7 +1,9 @@
-//! Shift+left over the drawing area: a click (press and release without a Shift+drag Zoom
-//! Window) still reaches a running command that uses Shift+click (TRIM/EXTEND, VERTEXEDIT's
-//! Toggle) as a Shift click at the press point, while a Shift drag is the zoom gesture and feeds
-//! the command nothing. A plain point command such as LINE gets nothing from Shift.
+//! Shift+left over the drawing area is a zoom modifier, but a plain Shift+click (press and
+//! release without a Shift+drag Zoom Window) still counts as a click where the button went down,
+//! with the Shift of its press: LINE takes its point (and Shift's ortho override), a prompt that
+//! selects objects picks the line under the pointer, and TRIM/EXTEND or VERTEXEDIT's Toggle get
+//! their Shift click. Only a Shift drag (Zoom Window) and the second click of a Shift+double-click
+//! (Zoom Previous) feed the running command nothing.
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::EntityKind;
@@ -97,8 +99,22 @@ fn line_count(app: &CadApp) -> usize {
     app.session.doc().unwrap().model.iter().filter(|e| matches!(e.kind, EntityKind::Line(_))).count()
 }
 
+/// The document's line endpoints (world coordinates).
+fn doc_lines(app: &CadApp) -> Vec<(WVec2, WVec2)> {
+    app.session
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Line(l) => Some((WVec2::new(l.a.x, l.a.y), WVec2::new(l.b.x, l.b.y))),
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
-fn shift_click_places_no_point_in_line() {
+fn shift_click_places_the_first_point_in_line() {
     let ctx = egui::Context::default();
     cadcraft_ui_egui::framework::install_headless(&ctx);
     let mut app = CadApp::new(Session::new(), Services::default());
@@ -113,14 +129,69 @@ fn shift_click_places_no_point_in_line() {
     pump(&mut app, &ctx);
     let after_shift = call(&mut app, &ctx, "cmdline.state", json!({}));
     assert_eq!(after_shift["running"], "line", "Shift+click must not cancel the running command");
-    assert_eq!(after_shift["prompt"], started["prompt"], "Shift+click is the zoom gesture, not a point for LINE");
-    assert_eq!(line_count(&app), 0, "no line was drawn from the Shift click");
+    assert_ne!(after_shift["prompt"], started["prompt"], "Shift+click places LINE's first point, as a plain click on main");
+    assert_eq!(line_count(&app), 0, "the line is drawn only once its second point is in");
 
-    // LINE is still waiting for its first point: a plain click gives it one.
-    call(&mut app, &ctx, "ui.click", json!({"x": center.x, "y": center.y}));
+    // LINE still takes the next plain click as its second point, and the line is drawn.
+    let other = center + Vec2::new(80.0, 40.0);
+    call(&mut app, &ctx, "ui.click", json!({"x": other.x, "y": other.y}));
     pump(&mut app, &ctx);
-    let after_click = call(&mut app, &ctx, "cmdline.state", json!({}));
-    assert_ne!(after_click["prompt"], started["prompt"], "LINE still takes the next plain click");
+    assert_eq!(line_count(&app), 1, "the next plain click is LINE's second point");
+}
+
+/// On main, Shift held on LINE's second point with ORTHOMODE off turns ortho on for that point
+/// (the Shift ortho override): the line is horizontal, not towards the pointer.
+#[test]
+fn shift_click_second_point_in_line_turns_ortho_on() {
+    let (ctx, mut app) = new_app();
+    call(&mut app, &ctx, "engine.execute", json!({"command": "view.set", "params": {"center": [5.0, 0.0], "height": 20.0}}));
+    app.session.settings.osmode = 0;
+    app.session.settings.snapmode = false;
+    app.session.settings.orthomode = false;
+    pump(&mut app, &ctx);
+    call(&mut app, &ctx, "cmdline.input", json!({"text": "LINE"}));
+    let started = call(&mut app, &ctx, "cmdline.state", json!({}));
+    assert_eq!(started["running"], "line");
+    let xf = app.canvas.xf.unwrap();
+    let first = xf.to_screen(WVec2::new(0.0, 0.0));
+    let second = xf.to_screen(WVec2::new(10.0, 3.0));
+
+    call(&mut app, &ctx, "ui.click", json!({"x": first.x, "y": first.y}));
+    pump(&mut app, &ctx);
+    shift_click(&mut app, &ctx, second, 2.0);
+    pump(&mut app, &ctx);
+
+    let lines = doc_lines(&app);
+    assert_eq!(lines.len(), 1, "the Shift+click placed LINE's second point");
+    let (a, b) = lines[0];
+    assert!(a.y.abs() < 1e-6 && b.y.abs() < 1e-6, "Shift turned ortho on at the second point: horizontal from (0, 0), got ({}, {})", b.x, b.y);
+    assert!((b.x - 10.0).abs() < 1e-3, "ortho keeps the pointer's X: {}", b.x);
+}
+
+/// On main, Shift+click on a line at MOVE's "Select objects" prompt selects the line; it still does.
+#[test]
+fn shift_click_selects_a_line_at_move_select_objects() {
+    let (ctx, mut app) = new_app();
+    call(&mut app, &ctx, "engine.execute", json!({"command": "line", "params": {"points": [[20.0, 20.0], [60.0, 20.0]]}}));
+    call(&mut app, &ctx, "engine.execute", json!({"command": "view.set", "params": {"center": [50.0, 50.0], "height": 100.0}}));
+    app.session.settings.osmode = 0;
+    app.session.settings.snapmode = false;
+    app.session.settings.orthomode = false;
+    pump(&mut app, &ctx);
+    call(&mut app, &ctx, "cmdline.input", json!({"text": "MOVE"}));
+    pump(&mut app, &ctx);
+    let started = call(&mut app, &ctx, "cmdline.state", json!({}));
+    assert_eq!(started["running"], "move");
+    let line = app.session.doc().unwrap().model.last().unwrap().handle;
+    let at = app.canvas.xf.unwrap().to_screen(WVec2::new(40.0, 20.0));
+
+    shift_click(&mut app, &ctx, at, 2.0);
+    pump(&mut app, &ctx);
+
+    let after = call(&mut app, &ctx, "cmdline.state", json!({}));
+    assert_eq!(after["running"], "move", "the Shift+click must not cancel MOVE");
+    assert_eq!(app.session.selection(), vec![line], "Shift+click at Select objects picks the line under the pointer");
+    assert!(app.session.pending_window.is_none(), "the Shift click opened no selection window");
 }
 
 #[test]

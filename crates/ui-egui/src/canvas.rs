@@ -395,9 +395,9 @@ fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) ->
     handle_button_navigation(app, nav, inside);
     // Shift+left over the drawing area is a zoom modifier, with or without a command running: a
     // drag sets a region (Zoom Window) and a double-click goes back (Zoom Previous). A plain
-    // Shift+click while a command runs is held and delivered on release only to a command that
-    // uses Shift+click (TRIM/EXTEND, VERTEXEDIT's Toggle: see `shift_click_takes_command`); with
-    // no command running it keeps its usual idle meaning (deselect, or a grip click).
+    // Shift+click while a command runs is held and delivered on release as a Shift click (see
+    // `handle_presses`), except the second click of a Shift+double-click; with no command running
+    // it keeps its usual idle meaning (deselect, or a grip click).
     let shift_zoom = inside && p.mods.shift && !p.mods.ctrl && !p.mods.alt;
     if !shift_zoom && nav.response.dragged_by(egui::PointerButton::Primary) && app.session.realtime_zoom_active() {
         let _ = app.session.realtime_zoom(f64::from(nav.response.drag_delta().y));
@@ -1011,7 +1011,8 @@ fn update_canvas_cursor(
     // A point typed into the Dynamic Input boxes holds the cursor, and a click uses it up; at a
     // scale factor prompt too, which shows one box but reads a typed point the same way.
     let dyn_frame = crate::cmdline::entry_frame(app);
-    track_cursor(app, raw_world, xf, ui.ctx(), dyn_frame);
+    let shift = ui.ctx().input(|i| i.modifiers.shift);
+    track_cursor(app, raw_world, xf, ui.ctx(), dyn_frame, shift);
 
     (raw_world, dyn_frame)
 }
@@ -1114,6 +1115,9 @@ struct PressContext {
 fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bool {
     let PressContext { rect, xf, inside, middle_down, mods, grip_clicks, layout_mode } = *context;
     let (steps, now, primary_down) = ui.input(|i| (press::steps(&i.events), i.time, i.pointer.primary_down()));
+    // A double-click is reported per frame, so only the last release of the frame can be its
+    // second click: a slow frame can hold both clicks.
+    let mut releases_left = steps.iter().filter(|s| matches!(s, press::Step::Up(_))).count();
     let mut click_used = false;
     for step in steps {
         match step {
@@ -1137,10 +1141,9 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                 // Shift+left is the zoom gesture: the press never opens a selection window or
                 // picks. While a command prompts it is held until the button comes up: a Shift+drag
                 // Zoom Window drops it, and anything else is a Shift click placed where the button
-                // went down with the modifiers of this press — but only for a command that uses
-                // Shift+click (see the Up step below), so LINE and other plain point prompts never
-                // get a point from Shift (a Shift+double-click Zoom Previous would draw a line). A
-                // Shift press on a grip with no command running keeps its grip click on release.
+                // went down with the modifiers of this press (see the Up step below); the second
+                // click of a Shift+double-click Zoom Previous is dropped there. A Shift press on a
+                // grip with no command running keeps its grip click on release.
                 if app.canvas.shift_press {
                     if app.session.prompting() {
                         app.canvas.press = Some(press::Press::shift_click(pos, m));
@@ -1172,16 +1175,18 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                 }
             }
             press::Step::Up(pos) => {
+                releases_left -= 1;
+                let last_release = releases_left == 0;
                 let Some(mut p) = app.canvas.press.take() else { continue };
                 // A Shift+left press held for a running command: a Shift+drag Zoom Window drops
-                // it, and so does a command that does not use Shift+click (LINE and other plain
-                // point prompts), so the zoom gesture never feeds it a point. For TRIM/EXTEND and
-                // VERTEXEDIT's Toggle the release is a Shift click the command gets where the
-                // button went down with the modifiers of the press (Shift may have been let go
-                // before the button).
+                // it, and so does the second click of a Shift+double-click Zoom Previous (the
+                // first click still places its point, as on main). Any other release is a Shift
+                // click the command gets where the button went down with the modifiers of the
+                // press (Shift may have been let go before the button).
                 if let Some(modifiers) = p.shift_modifiers() {
                     click_used = true;
-                    if !app.canvas.zoom_drag_stopped && app.session.prompting() && shift_click_takes_command(app) {
+                    let second_click = last_release && ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary));
+                    if !app.canvas.zoom_drag_stopped && app.session.prompting() && !second_click {
                         // The command reads Shift from the session (TRIM/EXTEND pick the opposite
                         // edit with it) as well as from the modifiers passed to `press_at`.
                         app.session.shift_down = modifiers.shift;
@@ -1481,9 +1486,9 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
 
 /// Put the cursor at `raw` (world, `None` off the canvas): snaps, ortho and polar, a locked
 /// Dynamic Input value and typed grip dimensions applied (`app.canvas.cursor`, `.snap`, `.track`).
-fn track_cursor(app: &mut CadApp, raw: Option<Vec2>, xf: &Xf, ctx: &egui::Context, dyn_frame: Option<crate::dyninput::Frame>) {
+fn track_cursor(app: &mut CadApp, raw: Option<Vec2>, xf: &Xf, ctx: &egui::Context, dyn_frame: Option<crate::dyninput::Frame>, shift: bool) {
     if let Some(w) = raw {
-        let mut eff = effective_point(app, w, xf, ctx);
+        let mut eff = effective_point(app, w, xf, ctx, shift);
         // A locked Dynamic Input value (`40,` or `40<` typed, or a Tab-locked second value) holds the
         // cursor and overrides snaps.
         if let Some(f) = dyn_frame
@@ -1561,14 +1566,6 @@ fn vertex_toggle_offered(app: &CadApp) -> bool {
     app.session.active_command_id() == Some("vertexedit") && app.session.current_prompt().is_some_and(|p| p.keywords.iter().any(|k| k == "Toggle"))
 }
 
-/// Whether the running command uses Shift+click: TRIM and EXTEND pick the opposite edit with
-/// Shift, and VERTEXEDIT's Toggle adds or removes the vertex under the pointer. Any other
-/// command only knows Shift+left as the zoom gesture, so a held Shift press is dropped on release
-/// there and places no point (including the two clicks of a Shift+double-click Zoom Previous).
-fn shift_click_takes_command(app: &CadApp) -> bool {
-    matches!(app.session.active_command_id(), Some("trim" | "extend")) || vertex_toggle_offered(app)
-}
-
 /// Toggle the unsnapped vertex under the pointer, or submit the normal snapped point.
 fn pick_command_point(app: &mut CadApp, p: Vec2, raw: Vec2, shift: bool, frame: Option<crate::dyninput::Frame>) -> cadcraft_engine::Result<()> {
     let mut vertex = raw;
@@ -1618,7 +1615,9 @@ fn press_at(app: &mut CadApp, xf: &Xf, ctx: &egui::Context, pos: Pos2, mods: egu
     // A point typed into the Dynamic Input boxes holds the cursor, and a click uses it up; at a
     // scale factor prompt too, which shows one box but reads a typed point the same way.
     let dyn_frame = crate::cmdline::entry_frame(app);
-    track_cursor(app, Some(raw), xf, ctx, dyn_frame);
+    // A Shift click is placed with the Shift of the press, not of this moment: Shift may have
+    // been let go before the button came up, and the point still takes its ortho override.
+    track_cursor(app, Some(raw), xf, ctx, dyn_frame, mods.shift);
     let Some(p) = app.canvas.cursor else { return false };
     if app.session.prompting() {
         // Ctrl held while picking the point of a grip edit makes copies (the Copy option).
