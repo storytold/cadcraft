@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::curves;
 use super::{CommandSpec, bad, bool_or, point_param, point_req, str_param, targets};
 
-use crate::grips::{GripAction, GripMode, grip_action, mode_matrix, shown_grips, shown_own_grips, stretch_shown};
+use crate::grips::{GripAction, GripMode, grip_action, grip_action_hint, mode_matrix, shown_grips, shown_own_grips, stretch_shown};
 use crate::{EngineError, Result, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -246,8 +246,11 @@ fn run_grip_option(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let e = curves::entity(s, h)?;
     let value = p.get("value").and_then(Value::as_f64);
-    let k = grip_action(&e.kind, i, action, point_param(p, "to"), value)
-        .ok_or_else(|| bad(cmd, "that option doesn't apply to this grip, or the result would be degenerate"))?;
+    let to = point_param(p, "to");
+    let k = grip_action(&e.kind, i, action, to, value).ok_or_else(|| {
+        let hint = grip_action_hint(&e.kind, i, action, to, value);
+        bad(cmd, hint.unwrap_or("that option doesn't apply to this grip, or the result would be degenerate"))
+    })?;
     s.doc_mut()?.modify_entity(h, |e| e.kind = k)?;
     Ok(json!({ "handle": h.hex() }))
 }
