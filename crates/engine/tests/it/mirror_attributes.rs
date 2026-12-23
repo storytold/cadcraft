@@ -110,7 +110,8 @@ fn a_mirror_at_45_degrees_to_the_text_takes_it_back_too() {
             assert_eq!((a.text.halign, a.text.valign), (b.text.halign, b.text.valign), "{case}");
             assert!(near((a.text.rotation - b.text.rotation).cos(), 1.0, 1e-9), "{case}: {} to {}", a.text.rotation, b.text.rotation);
             assert!(a.text.justify_point().dist(b.text.justify_point()) < 1e-3, "{case}");
-            if let (Some(a), Some(b)) = (a.multiline_text(), b.multiline_text()) {
+            if multiline {
+                let (a, b) = (a.multiline_text().expect("multiline"), b.multiline_text().expect("still multiline"));
                 assert_eq!(a.attach, b.attach, "{case}");
                 assert!(near((a.rotation - b.rotation).cos(), 1.0, 1e-9), "{case}: {} to {}", a.rotation, b.rotation);
             }
