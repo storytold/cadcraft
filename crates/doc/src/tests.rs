@@ -618,6 +618,40 @@ fn block_entity_on_layer_zero_counts_even_if_layer_zero_is_off_or_missing() {
 }
 
 #[test]
+fn a_nested_reference_on_a_layer_that_is_off_leaves_out_what_it_has_on_layer_zero() {
+    // Each outer block holds a near line and a reference to INNER; INNER has a far line on layer 0 (which takes
+    // the reference's layer) and one on its own layer. The reference sits on a layer that is off or on.
+    let mut d = Drawing::new_imperial();
+    let mut off = Layer::new("Off");
+    off.on = false;
+    d.layers.push(off);
+    d.layers.push(Layer::new("On"));
+    d.layers.push(Layer::new("Own"));
+    let mut inner = Block::new("INNER");
+    inner.entities.push(far_line("0"));
+    inner.entities.push(on_layer("Own", line((-300.0, -300.0), (-200.0, -200.0)), 3));
+    d.blocks.insert("INNER".into(), std::sync::Arc::new(inner));
+    for (name, layer) in [("OUT_OFF", "Off"), ("OUT_ON", "On")] {
+        let mut outer = Block::new(name);
+        outer.entities.push(Entity::new(Handle(1), line((0.0, 0.0), (1.0, 1.0))));
+        outer.entities.push(on_layer(layer, plain_insert("INNER"), 4));
+        d.blocks.insert(name.into(), std::sync::Arc::new(outer));
+    }
+    let reference = |name: &str| Entity::new(Handle(9), plain_insert(name));
+    // One cache for both, the one that is off asked first: its measure of INNER must not answer
+    // for the reference on a layer that is on.
+    let mut cache = BlockBoundsCache::default();
+    let (off, on) = (reference("OUT_OFF"), reference("OUT_ON"));
+    let hidden = entity_bounds_cached(&d, &off, 0, &mut cache);
+    let shown = entity_bounds_cached(&d, &on, 0, &mut cache);
+    // The part on its own layer counts either way, the one on layer 0 only where its layer is on.
+    assert_eq!((hidden.min, hidden.max), (Vec2::new(-300.0, -300.0), Vec2::new(1.0, 1.0)));
+    assert_eq!((shown.min, shown.max), (Vec2::new(-300.0, -300.0), Vec2::new(6000.0, 6000.0)));
+    // The drawing's extents count a layer that is off, layer 0 parts included.
+    assert_eq!(extent_bounds(&d, &off).max, Vec2::new(6000.0, 6000.0));
+}
+
+#[test]
 fn block_entity_on_undefined_layer_counts() {
     // An unknown layer name is not hidden (is_none_or).
     let d = drawing_with_block(far_line("Nowhere"));
