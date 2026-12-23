@@ -18,6 +18,7 @@ pub mod read;
 mod startup;
 mod system;
 pub mod value;
+pub mod vla;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -151,6 +152,8 @@ pub struct LispState {
     acad_loaded: bool,
     /// Memory caps (lowered by tests).
     pub(crate) limits: Limits,
+    /// Visual LISP ActiveX's ObjectIDs and released objects (#2997).
+    pub(crate) vla: vla::Ids,
     /// The host draws frames and calls [`Session::lisp_tick`] in each ([`Session::lisp_by_frames`]).
     frames: bool,
 }

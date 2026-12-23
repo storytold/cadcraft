@@ -137,32 +137,44 @@ impl Drop for Cons {
             LIVE_CELLS.fetch_add(1, Ordering::Relaxed);
         }
         // Unlink everything this cell alone holds (the rest of the list, nested lists in its
-        // car, function bodies) one cell at a time, so nothing recurses on the stack.
+        // car, function bodies, variants) one level at a time, so nothing recurses on the stack.
         let mut work = Vec::new();
         keep_for_drop(&mut work, std::mem::take(&mut self.car));
         keep_for_drop(&mut work, std::mem::take(&mut self.cdr));
-        while let Some(v) = work.pop() {
-            match v {
-                Value::Cons(c) => {
-                    if let Ok(mut cell) = Arc::try_unwrap(c) {
-                        keep_for_drop(&mut work, std::mem::take(&mut cell.car));
-                        keep_for_drop(&mut work, std::mem::take(&mut cell.cdr));
-                    }
+        drain_for_drop(work);
+    }
+}
+
+/// Unlink the values on the work list one level at a time. Each cell, function body, variant or
+/// safearray element that nothing else holds goes onto the list rather than being dropped inside
+/// its parent's drop, so a chain any depth long is freed without recursion (#2997).
+pub(super) fn drain_for_drop(mut work: Vec<Value>) {
+    while let Some(v) = work.pop() {
+        match v {
+            Value::Cons(c) => {
+                if let Ok(mut cell) = Arc::try_unwrap(c) {
+                    keep_for_drop(&mut work, std::mem::take(&mut cell.car));
+                    keep_for_drop(&mut work, std::mem::take(&mut cell.cdr));
                 }
-                Value::Func(f) => {
-                    if let Ok(mut func) = Arc::try_unwrap(f) {
-                        keep_for_drop(&mut work, std::mem::take(&mut func.body));
-                    }
-                }
-                _ => {}
             }
+            Value::Func(f) => {
+                if let Ok(mut func) = Arc::try_unwrap(f) {
+                    keep_for_drop(&mut work, std::mem::take(&mut func.body));
+                }
+            }
+            Value::Vla(o) => {
+                if let Ok(mut vla) = Arc::try_unwrap(o) {
+                    vla.take_children(&mut work);
+                }
+            }
+            _ => {}
         }
     }
 }
 
 /// Values that can hold others go on the work list; atoms are dropped here.
-fn keep_for_drop(work: &mut Vec<Value>, v: Value) {
-    if matches!(v, Value::Cons(_) | Value::Func(_)) {
+pub(super) fn keep_for_drop(work: &mut Vec<Value>, v: Value) {
+    if matches!(v, Value::Cons(_) | Value::Func(_) | Value::Vla(_)) {
         work.push(v);
     }
 }
@@ -243,6 +255,10 @@ pub enum Value {
     File(u32),
     Subr(&'static Builtin),
     Func(Arc<Func>),
+    /// A VLA-OBJECT, VARIANT or SAFEARRAY (`vla-`, `vlax-`, #2997).
+    Vla(Arc<super::vla::Vla>),
+    /// A `vla-` function name resolved to a property or method.
+    VlaFn(Arc<super::vla::Dispatch>),
 }
 
 impl Value {
@@ -337,6 +353,8 @@ impl Value {
             Value::File(_) => "FILE",
             Value::Subr(_) => "SUBR",
             Value::Func(_) => "USUBR",
+            Value::Vla(v) => v.type_name(),
+            Value::VlaFn(_) => "SUBR",
         })
     }
     /// A 2D or 3D point given as a list of two or three numbers.
@@ -381,6 +399,8 @@ pub fn eq(a: &Value, b: &Value) -> bool {
         (Value::PickSet(x), Value::PickSet(y)) => x.id == y.id,
         (Value::Func(x), Value::Func(y)) => Arc::ptr_eq(x, y),
         (Value::Subr(x), Value::Subr(y)) => std::ptr::eq(*x, *y),
+        (Value::Vla(x), Value::Vla(y)) => Arc::ptr_eq(x, y) || super::vla::same(x, y),
+        (Value::VlaFn(x), Value::VlaFn(y)) => x.name == y.name,
         _ => atom_equal(a, b, 0.0),
     }
 }
@@ -450,6 +470,8 @@ fn atom_equal(a: &Value, b: &Value, fuzz: f64) -> bool {
         (Value::PickSet(x), Value::PickSet(y)) => x.id == y.id,
         (Value::Subr(x), Value::Subr(y)) => std::ptr::eq(*x, *y),
         (Value::Func(x), Value::Func(y)) => Arc::ptr_eq(x, y),
+        (Value::Vla(x), Value::Vla(y)) => Arc::ptr_eq(x, y) || super::vla::same(x, y),
+        (Value::VlaFn(x), Value::VlaFn(y)) => x.name == y.name,
         (x, y) => match (x.as_number(), y.as_number()) {
             (Some(p), Some(q)) if matches!(x, Value::Real(_)) || matches!(y, Value::Real(_)) || fuzz > 0.0 => (p - q).abs() <= fuzz,
             _ => false,
@@ -596,6 +618,16 @@ fn write_value(out: &mut String, v: &Value, escape: bool, depth: usize) {
         Value::File(f) => out.push_str(&format!("#<FILE {f:x}>")),
         Value::Subr(b) => out.push_str(&format!("#<SUBR @{} {}>", "0", b.name)),
         Value::Func(f) => out.push_str(&format!("#<USUBR {}>", f.name.as_ref().map_or("-lambda-", |s| s.name()))),
+        // A variant's value prints one level deeper, so the depth limit holds through variants too.
+        Value::Vla(v) => match &**v {
+            super::vla::Vla::Variant { vt, value } => {
+                out.push_str(&format!("#<VARIANT {vt} "));
+                write_value(out, value, escape, depth + 1);
+                out.push('>');
+            }
+            _ => out.push_str(&v.print()),
+        },
+        Value::VlaFn(d) => out.push_str(&format!("#<SUBR: {}>", d.name)),
     }
 }
 

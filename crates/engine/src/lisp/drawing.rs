@@ -364,7 +364,11 @@ fn list_to_groups(list: &Value) -> Result<(String, Vec<Tag>), LispError> {
                 let p = v.as_point().ok_or_else(|| LispError::bad_arg("2D/3D point", &v))?;
                 tags.push(Tag::f(code, p[0]));
                 tags.push(Tag::f(code + 10, p[1]));
-                tags.push(Tag::f(code + 20, p[2]));
+                // A hatch's boundary vertex is two numbers: a third tag would end the boundary.
+                let flat = kind.as_deref() == Some("HATCH") && code == 10 && v.iter().count() == 2;
+                if !flat {
+                    tags.push(Tag::f(code + 20, p[2]));
+                }
             }
             _ => tags.push(match &v {
                 Value::Int(i) => Tag::i(code, i64::from(*i)),
@@ -1212,6 +1216,153 @@ fn end_block(ctx: &mut Ctx<'_>) -> Value {
     Value::str(&name)
 }
 
+/// What an entity list cannot say stays with the entity on entmod: a block reference's attributes
+/// (entities of their own in AutoCAD, which entmod of the INSERT leaves alone), a leader's style
+/// overrides (read from its `ACAD` DSTYLE xdata with the file's handle tables, which a list has
+/// not; a list that gives a DSTYLE list as raw xdata was refused in `entity_from_list`), and an
+/// annotative object's scales with the positions kept for them.
+fn keep_from_old(d: &cadcraft_doc::Drawing, common: &mut cadcraft_doc::Common, kind: &mut cadcraft_doc::EntityKind, old: &cadcraft_doc::Entity) {
+    if let (cadcraft_doc::EntityKind::Insert(new), cadcraft_doc::EntityKind::Insert(was)) = (&mut *kind, &old.kind)
+        && new.attribs.is_empty()
+    {
+        new.attribs = was.attribs.clone();
+    }
+    if let (cadcraft_doc::EntityKind::Leader(new), cadcraft_doc::EntityKind::Leader(was)) = (&mut *kind, &old.kind) {
+        new.overrides.clone_from(&was.overrides);
+    }
+    // A hatch's list has neither the links to the objects its loops were made from nor the loop
+    // flags a file gave, and it spells a library pattern out as lines: a loop the edit left as it
+    // was keeps its links and flags, and a pattern left as it was keeps its own lines (none).
+    if let (cadcraft_doc::EntityKind::Hatch(new), cadcraft_doc::EntityKind::Hatch(was)) = (&mut *kind, &old.kind) {
+        // `derived_listed` is true when either hatch holds a pixel size. entget lists group 47 and
+        // bit 4 together, only for a finite size above 0 with a Derived loop; with a size on
+        // either side the list is taken to say both, so bit 4 is the list's to set. Where the old
+        // hatch has a size and no Derived loop, the list shows neither, and an entmod that sets
+        // bit 4 without adding group 47 gets a loop without it: the reader clears bit 4 where the
+        // list has no size, as the writer never writes one.
+        let derived_listed = new.pixel_size.is_some() || was.pixel_size.is_some();
+        if new.loops.len() == was.loops.len() {
+            for (n, w) in new.loops.iter_mut().zip(&was.loops) {
+                if n.vertices == w.vertices {
+                    if n.sources.is_empty() {
+                        n.sources.clone_from(&w.sources);
+                    }
+                    n.boundary_flags = kept_loop_flags(n, w, derived_listed);
+                }
+            }
+        }
+        // A size a file gave to a hatch with no Derived loop is not in its list (no group 47):
+        // a list without one leaves it as it was. Where the old hatch had a Derived loop, the
+        // list did show the size, so a list without it has removed it.
+        if new.pixel_size.is_none() && !was.loops.iter().any(|l| l.boundary_flags.is_some_and(|f| f & DERIVED != 0)) {
+            new.pixel_size = was.pixel_size;
+        }
+        // A solid or gradient fill has no angle, scale or pattern lines in its list: the writer
+        // leaves out groups 52, 41, 77, 78 and the lines for it, and the reader gives such a hatch
+        // angle 0, scale 1 and no lines whatever the list says. A fill that was solid and still
+        // is keeps the three it had (the scale a leftover HPSCALE gave it, say).
+        if solid_fill(new) && solid_fill(was) {
+            new.scale = was.scale;
+            new.angle = was.angle;
+            new.pattern_lines.clone_from(&was.pattern_lines);
+        }
+        // A pattern left as it was keeps its own lines (none) unless the list gave other ones than the library's.
+        if new.pattern == was.pattern
+            && was.pattern_lines.is_empty()
+            && cadcraft_doc::library::pattern_for(d, &new.pattern).is_some_and(|p| lines_close(&new.pattern_lines, &p.lines, new.origin, new.scale))
+        {
+            new.pattern_lines.clear();
+        }
+    }
+    common.anno_scales.clone_from(&old.common.anno_scales);
+    common.anno_moves.clone_from(&old.common.anno_moves);
+}
+
+/// Whether the reader and the writer treat a hatch as a solid or gradient fill: the solid flag,
+/// or the pattern name SOLID (the reader sets the flag for it, whatever group 70 says).
+fn solid_fill(h: &cadcraft_doc::Hatch) -> bool {
+    h.solid || h.pattern.eq_ignore_ascii_case("SOLID")
+}
+
+/// The Derived bit of a hatch loop's flags (group 92).
+const DERIVED: i64 = 4;
+
+/// The flags of a loop the edit left as it was (same vertices). The list carries the Textbox (8)
+/// and Outermost (16) bits as the writer gives them, and the Derived bit (4) where a pixel size
+/// goes with it (`derived_listed`): those are the list's, so an edit of group 92 that sets or
+/// clears one is kept. Every other bit (others a file gave) is the old loop's; a loop that had no
+/// flags stays without while the list adds none.
+fn kept_loop_flags(new: &cadcraft_doc::HatchLoop, was: &cadcraft_doc::HatchLoop, derived_listed: bool) -> Option<i64> {
+    let listed_bits: i64 = 8 | 16 | if derived_listed { DERIVED } else { 0 };
+    let listed = new.boundary_flags.unwrap_or(0) & listed_bits;
+    match was.boundary_flags {
+        Some(o) => Some((o & !listed_bits) | listed),
+        None if listed == 0 => None,
+        None => Some(2 | i64::from(was.outer) | listed),
+    }
+}
+/// Two lists of pattern lines are the same, numbers to a part in 1e9 (they go through degrees and
+/// the hatch's angle and back). Only a line's base point has the hatch origin added in and taken
+/// out again (the writer adds it to groups 43/44, the reader subtracts it; the angle, the offset and
+/// the dashes never meet it), so only the base point gets more room: each step rounds to the float
+/// spacing at the origin's size (about `EPSILON * |origin|`), and dividing by the scale the writer
+/// used gives the error in the unit lines compared here. It is 4 spacings, a few times what a round
+/// trip can cost and far below any change a list would make on purpose.
+fn lines_close(a: &[cadcraft_doc::library::PatternLine], b: &[cadcraft_doc::library::PatternLine], origin: Vec2, scale: f64) -> bool {
+    let k = cadcraft_doc::library::effective_hatch_pattern_scale(scale);
+    let slack = 4.0 * f64::EPSILON * (origin.x.abs() + origin.y.abs()) / k;
+    let close = |x: f64, y: f64| (x - y).abs() <= 1e-9 * (1.0 + y.abs());
+    let close_base = |x: f64, y: f64| (x - y).abs() <= 1e-9 * (1.0 + y.abs()) + slack;
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(p, q)| {
+            close(p.angle, q.angle)
+                && close_base(p.origin.0, q.origin.0)
+                && close_base(p.origin.1, q.origin.1)
+                && close(p.delta.0, q.delta.0)
+                && close(p.delta.1, q.delta.1)
+                && p.dashes.len() == q.dashes.len()
+                && p.dashes.iter().zip(&q.dashes).all(|(x, y)| close(*x, *y))
+        })
+}
+
+/// Two JSON values are equal, numbers to a part in 1e9 (angles go through degrees and back).
+fn json_close(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    use serde_json::Value as J;
+    match (a, b) {
+        (J::Number(x), J::Number(y)) => match (x.as_f64(), y.as_f64()) {
+            (Some(x), Some(y)) => (x - y).abs() <= 1e-9 * (1.0 + y.abs()),
+            _ => x == y,
+        },
+        (J::Array(x), J::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| json_close(p, q)),
+        (J::Object(x), J::Object(y)) => x.len() == y.len() && x.iter().all(|(k, p)| y.get(k).is_some_and(|q| json_close(p, q))),
+        _ => a == b,
+    }
+}
+
+/// Would an entmod of the entity's own list give back the same entity? It does not for one that
+/// holds data the list cannot (a dimension's overrides, an image's file, a named plot style): a
+/// change made by entmod to it would lose that data.
+pub(crate) fn entmod_keeps_all(ctx: &mut Ctx<'_>, h: cadcraft_doc::Handle) -> bool {
+    let Some(old) = ctx.s.doc().ok().and_then(|d| d.entity(h)).cloned() else { return false };
+    let Ok(Flow::Value(list)) = entget(ctx, vec![Value::Ename(h)]) else { return false };
+    let Ok((name, mut common, mut kind, _)) = entity_from_list(ctx, &list) else { return false };
+    // entmod changes an entity, never its type: a region's list is its outline's, so it is refused.
+    if !name.eq_ignore_ascii_case(old.kind.dxf_name()) {
+        return false;
+    }
+    let Ok(doc) = ctx.s.doc() else { return false };
+    keep_from_old(doc, &mut common, &mut kind, &old);
+    // The kind as the list rebuilds it is the kind it has (to rounding): data the list lacks (a
+    // dimension's overrides, an image's file, a hatch's links to its boundary) would be lost.
+    let list_holds_it = match (serde_json::to_value(&kind), serde_json::to_value(&old.kind)) {
+        (Ok(a), Ok(b)) => json_close(&a, &b),
+        _ => false,
+    };
+    // A plot style the entity was given (anything but what a new entity has) is not in its list.
+    let style_kept = common.plot_style == old.common.plot_style || old.common.plot_style == cadcraft_doc::Common::default().plot_style;
+    style_kept && list_holds_it
+}
+
 pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     arity(&a, 1, 1)?;
     let list = &a[0];
@@ -1243,19 +1394,8 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
             return Ok(Flow::Value(Value::Nil));
         }
     }
-    // A block reference's attributes are entities of their own in AutoCAD, which entmod of the
-    // INSERT leaves alone; its list doesn't hold them, so they are kept from the reference.
-    if let (cadcraft_doc::EntityKind::Insert(new), cadcraft_doc::EntityKind::Insert(was)) = (&mut kind, &old.kind)
-        && new.attribs.is_empty()
-    {
-        new.attribs = was.attribs.clone();
-    }
-    // A leader's style overrides are read from its `ACAD` DSTYLE xdata with the file's handle
-    // tables, which a list has not: they are kept from the leader, and a list that gives a
-    // DSTYLE list as raw xdata was refused above (`entity_from_list`).
-    if let (cadcraft_doc::EntityKind::Leader(new), cadcraft_doc::EntityKind::Leader(was)) = (&mut kind, &old.kind) {
-        new.overrides.clone_from(&was.overrides);
-    }
+    let Ok(doc) = ctx.s.doc() else { return Ok(Flow::Value(Value::Nil)) };
+    keep_from_old(doc, &mut common, &mut kind, &old);
     let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
     d.ensure_layer(&common.layer);
     let ok = d
