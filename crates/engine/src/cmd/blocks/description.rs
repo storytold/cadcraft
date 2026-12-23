@@ -154,7 +154,10 @@ impl Interactive for DescriptionM {
     fn prompt(&self, s: &Session) -> Prompt {
         match &self.block {
             Some(name) => {
-                let cur = current(s, name);
+                // A script can rename the block while the prompt waits: offer its description under
+                // the spelling it has now, never another block's.
+                let now = check_block(s, name).ok().filter(|k| !self.others.contains(k));
+                let cur = current(s, now.as_deref().unwrap_or(name));
                 let p = Prompt::new(format!("Enter description for block \"{name}\""), Accept::TEXT);
                 if cur.is_empty() { p } else { p.default(cur) }
             }

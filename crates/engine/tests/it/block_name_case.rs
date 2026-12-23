@@ -311,6 +311,19 @@ fn a_description_follows_a_change_of_case_while_its_prompt_waits() {
 }
 
 #[test]
+fn a_description_prompt_offers_the_description_after_a_change_of_case() {
+    let mut s = Session::new();
+    let mut b = Block::new("tag");
+    b.description = "kept".into();
+    s.doc_mut().unwrap().blocks.insert("tag".into(), Arc::new(b));
+    for answer in ["blocks.description", "tag"] {
+        s.cmdline(answer).unwrap();
+    }
+    s.execute("rename", &json!({"table":"block","from":"tag","to":"TAG"})).unwrap();
+    assert_eq!(s.current_prompt().and_then(|p| p.default).as_deref(), Some("kept"));
+}
+
+#[test]
 fn a_description_never_goes_to_the_other_spelling_when_its_block_is_renamed() {
     let mut s = siblings();
     for answer in ["blocks.description", "tag"] {
