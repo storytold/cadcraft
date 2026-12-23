@@ -164,6 +164,21 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> Result<Vec<Strin
             t.text_style = n;
         }
     }
+    for t in &mut d.table_styles {
+        let mut cells = std::mem::take(&mut t.cell_styles);
+        cells.retain_mut(|cs| {
+            let Some(n) = get(Sym::Style, &cs.text_style) else { return true };
+            cs.text_style = n;
+            // Loading stored the implied styles to name the xref's Standard: those as implied again go.
+            t.base_cell_style(&cs.name).as_ref() != Some(&*cs)
+        });
+        t.cell_styles = cells;
+    }
+    for s in d.linetypes.iter_mut().flat_map(|t| t.pattern.iter_mut()).filter_map(|el| el.style.as_mut()) {
+        if let Some(n) = get(Sym::Style, s) {
+            *s = n;
+        }
+    }
     for name in bound_blocks {
         if let Some(b) = d.blocks.get_mut(&name) {
             let b = Arc::make_mut(b);
@@ -187,14 +202,15 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> Result<Vec<Strin
 }
 
 /// XBIND: copy dependent symbol `name` (`xref|name`, of a loaded xref) into the host as
-/// `xref$0$name`, with the dependent symbols it uses (a layer's linetype, a style's text style, a
-/// block's contents). A symbol bound before is used again. Returns the bound name.
+/// `xref$0$name`, with the dependent symbols it uses (a layer's linetype, the text style of a
+/// style or linetype, a block's contents). A symbol bound before is used again. Returns the bound name.
 pub(crate) fn xbind(d: &mut Drawing, sym: Sym, name: &str) -> Result<String, String> {
     xbind_in(d, sym, name, 0)
 }
 
 fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize) -> Result<String, String> {
-    if depth > MAX_BLOCK_DEPTH {
+    // Only blocks nest: what the deepest one uses isn't a level more.
+    if sym == Sym::Block && depth > MAX_BLOCK_DEPTH {
         return Err("blocks are nested too deeply".into());
     }
     let (key, rest) = split(name).ok_or_else(|| format!("\"{name}\" is not an xref-dependent name"))?;
@@ -221,6 +237,9 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize) -> Result<Strin
         }
         Sym::Linetype => {
             let Some(mut t) = d.linetype(name).cloned() else { return Err(format!("no linetype \"{name}\"")) };
+            for s in t.pattern.iter_mut().filter_map(|el| el.style.as_mut()).filter(|s| dep(s)) {
+                *s = xbind_in(d, Sym::Style, s, depth + 1)?;
+            }
             t.name = new.clone();
             d.linetypes.push(t);
         }
@@ -231,7 +250,7 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize) -> Result<Strin
         }
         Sym::DimStyle => {
             let Some(mut t) = d.dim_style(name).cloned() else { return Err(format!("no dimension style \"{name}\"")) };
-            if dep(&t.text_style) {
+            if dep(&t.text_style) && taken(d, Sym::Style, &t.text_style) {
                 t.text_style = xbind_in(d, Sym::Style, &t.text_style, depth + 1)?;
             }
             t.name = new.clone();
@@ -239,7 +258,7 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize) -> Result<Strin
         }
         Sym::Block => {
             let Some(b) = d.block(name).cloned() else { return Err(format!("no block \"{name}\"")) };
-            // The dependent symbols its objects use are bound first.
+            // The dependent symbols its objects use are bound first (its file can lack one it names).
             let used: RefCell<BTreeSet<(Sym, String)>> = RefCell::default();
             for e in b.entities.iter() {
                 let mut e = (**e).clone();
@@ -252,6 +271,9 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize) -> Result<Strin
             }
             let mut map: HashMap<(Sym, String), String> = HashMap::new();
             for (s, n) in used.into_inner() {
+                if !taken(d, s, &n) {
+                    continue;
+                }
                 let to = xbind_in(d, s, &n, depth + 1)?;
                 map.insert((s, n.to_ascii_uppercase()), to);
             }

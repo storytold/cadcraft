@@ -959,9 +959,26 @@ fn bring_symbol(host: &Drawing, src: &mut Drawing, prefix: &str, sym: Sym, name:
                     && src.linetype(&name).is_none()
                     && let Some(t) = host.linetype(&name)
                 {
-                    // The text styles its text elements are drawn in.
-                    wanted.extend(t.pattern.iter().filter_map(|e| e.style.clone()).map(|s| (Sym::Style, s)));
-                    src.linetypes.push(t.clone());
+                    // The text styles its text elements are drawn in. A file keeps none named
+                    // `xref|name`: one of its own goes by its bare name, another xref's as bound.
+                    let mut t = t.clone();
+                    for s in t.pattern.iter_mut().filter_map(|e| e.style.as_mut()) {
+                        let own = s.get(prefix.len()..).filter(|n| load::has_prefix(s, prefix) && src.text_style(n).is_some()).map(str::to_string);
+                        if let Some(own) = own {
+                            *s = own;
+                        } else if s.contains('|')
+                            && let Some(ts) = host.text_style(s)
+                        {
+                            let bound = s.replace('|', "$0$");
+                            if src.text_style(&bound).is_none() {
+                                src.text_styles.push(cadcraft_doc::TextStyle { name: bound.clone(), ..ts.clone() });
+                            }
+                            *s = bound;
+                        } else {
+                            wanted.push((Sym::Style, s.clone()));
+                        }
+                    }
+                    src.linetypes.push(t);
                 }
             }
             Sym::Style => {

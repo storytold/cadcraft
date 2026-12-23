@@ -10,11 +10,11 @@
 //! loaded further up (a circular reference) is not loaded again. Every failure leaves the xref's
 //! block empty with a status saying why; nothing here stops the host drawing from opening.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use cadcraft_doc::{Attrib, Drawing, Entity, EntityKind, EntityStore, MAX_BLOCK_DEPTH, XrefStatus};
+use cadcraft_doc::{Attrib, CellStyle, Drawing, Entity, EntityKind, EntityStore, MAX_BLOCK_DEPTH, XrefStatus};
 
 use crate::doc_path::{self, Refused};
 
@@ -67,6 +67,9 @@ pub(crate) fn rename_refs(e: &mut Entity, f: &dyn Fn(Sym, &str) -> Option<String
     fix(Sym::Linetype, &mut e.common.linetype);
     let attrib = |a: &mut Attrib| {
         fix(Sym::Style, &mut a.text.style);
+        if let Some(m) = &mut a.multiline {
+            fix(Sym::Style, &mut m.mtext.style);
+        }
         if let Some(l) = &mut a.props.layer {
             fix(Sym::Layer, l);
         }
@@ -89,6 +92,7 @@ pub(crate) fn rename_refs(e: &mut Entity, f: &dyn Fn(Sym, &str) -> Option<String
             }
         }
         EntityKind::Leader(l) => fix(Sym::DimStyle, &mut l.style),
+        EntityKind::Tolerance(t) => fix(Sym::DimStyle, &mut t.style),
         EntityKind::MLeader(m) => {
             fix(Sym::MLeaderStyle, &mut m.style);
             if let Some(t) = &mut m.text {
@@ -96,6 +100,7 @@ pub(crate) fn rename_refs(e: &mut Entity, f: &dyn Fn(Sym, &str) -> Option<String
             }
             if let Some(b) = &mut m.block {
                 fix(Sym::Block, &mut b.block);
+                b.attribs.iter_mut().for_each(attrib);
             }
         }
         EntityKind::Table(t) => fix(Sym::TableStyle, &mut t.style),
@@ -555,7 +560,7 @@ pub(crate) fn object_count(x: &Drawing) -> usize {
 
 /// Bring referenced drawing `x` into xref `key`: its model space becomes the block's objects, its
 /// symbols and blocks are added as `key|name` (dependent symbols the host already has keep the
-/// host's settings, so layer changes survive a reload).
+/// host's settings, so layer changes survive a reload; a linetype's pattern is always the xref's).
 fn import(d: &mut Drawing, key: &str, x: &Drawing, cx: &mut Ctx) -> Result<(), String> {
     cx.objects = cx.objects.saturating_add(object_count(x));
     if cx.objects > MAX_XREF_OBJECTS {
@@ -578,12 +583,31 @@ fn import(d: &mut Drawing, key: &str, x: &Drawing, cx: &mut Ctx) -> Result<(), S
             d.layers.push(l);
         }
     }
+    // The host already has the linetypes of the xref's layers, which are saved with them but
+    // without the text styles they use: those take their pattern from the xref again.
     let mut have = names(&d.linetypes, |t| &t.name);
+    let mut kept: HashMap<String, usize> = d.linetypes.iter().enumerate().rev().map(|(i, t)| (t.name.to_ascii_uppercase(), i)).collect();
     for t in &x.linetypes {
-        if let Some(n) = dep(Sym::Linetype, &t.name)
-            && have.insert(n.to_ascii_uppercase())
-        {
-            d.linetypes.push(cadcraft_doc::Linetype { name: n, ..t.clone() });
+        let Some(n) = dep(Sym::Linetype, &t.name) else { continue };
+        let mut pattern = t.pattern.clone();
+        for el in &mut pattern {
+            if el.text.is_some() && el.style.is_none() {
+                // What a text without a style is drawn in.
+                el.style = Some("Standard".into());
+            }
+            // A shape can name its shape file instead of a text style: that stays.
+            if let Some(s) = &mut el.style
+                && x.text_style(s).is_some()
+                && let Some(to) = dep(Sym::Style, s)
+            {
+                *s = to;
+            }
+        }
+        let up = n.to_ascii_uppercase();
+        if let Some(old) = kept.remove(&up).and_then(|i| d.linetypes.get_mut(i)) {
+            old.pattern = pattern;
+        } else if have.insert(up) {
+            d.linetypes.push(cadcraft_doc::Linetype { name: n, description: t.description.clone(), pattern });
         }
     }
     let mut have = names(&d.text_styles, |t| &t.name);
@@ -617,7 +641,24 @@ fn import(d: &mut Drawing, key: &str, x: &Drawing, cx: &mut Ctx) -> Result<(), S
         if let Some(n) = dep(Sym::TableStyle, &t.name)
             && have.insert(n.to_ascii_uppercase())
         {
-            d.table_styles.push(cadcraft_doc::TableStyle { name: n, ..t.clone() });
+            let mut t = cadcraft_doc::TableStyle { name: n, ..t.clone() };
+            let own = |s: &str| x.text_style(s).and_then(|_| dep(Sym::Style, s));
+            // In place: a table is saved as its file had it only while its style, order included, is the same.
+            for cs in &mut t.cell_styles {
+                if let Some(to) = own(&cs.text_style) {
+                    cs.text_style = to;
+                }
+            }
+            // The implied Title, Header and Data styles too: their Standard is the xref's. Bind takes them out again.
+            for c in [CellStyle::TITLE, CellStyle::HEADER, CellStyle::DATA] {
+                if !t.cell_styles.iter().any(|cs| cs.name.eq_ignore_ascii_case(c))
+                    && let Some(cs) = t.base_cell_style(c)
+                    && let Some(text_style) = own(&cs.text_style)
+                {
+                    t.cell_styles.push(CellStyle { text_style, ..cs });
+                }
+            }
+            d.table_styles.push(t);
         }
     }
     let adopt = |d: &mut Drawing, e: &Entity| {
@@ -865,5 +906,189 @@ mod tests {
         assert!(got.editing.is_none());
         let ArrayKind::Rect(r) = got.kind else { panic!("not a rectangular array") };
         assert_eq!((r.cols, r.rows), (3, 2));
+    }
+
+    /// A drawing whose text style Notes and dimension style Arch are used by a linetype, a table
+    /// style, a multiline attribute definition, a multileader's block attribute and a tolerance.
+    fn styled() -> Drawing {
+        use cadcraft_doc::{DashElement, DimStyle, Insert, Linetype, MLeader, MText, MultilineAttrib, TableStyle, Text, TextStyle, Tolerance};
+        use cadcraft_geom::Vec3;
+        let mut x = Drawing::new_imperial();
+        x.text_styles.push(TextStyle { name: "Notes".into(), ..TextStyle::default() });
+        x.dim_styles.push(DimStyle { name: "Arch".into(), ..DimStyle::default() });
+        let el = |text: Option<&str>, shape: Option<u16>, style: Option<&str>| DashElement {
+            text: text.map(str::to_string),
+            shape,
+            style: style.map(str::to_string),
+            ..DashElement::dash(-1.0)
+        };
+        let pattern =
+            vec![el(Some("HTA"), None, Some("Notes")), el(Some("B"), None, None), el(None, Some(132), Some("shapes.shx")), el(None, None, None)];
+        x.linetypes.push(Linetype { name: "HTA".into(), description: String::new(), pattern });
+        let mut grid = TableStyle { name: "Grid".into(), ..TableStyle::default() };
+        grid.set_cell_style(CellStyle { name: "Note".into(), text_style: "Notes".into(), ..CellStyle::default() });
+        x.table_styles.push(grid);
+        let mtext = MText {
+            insert: Vec3::ZERO,
+            height: 1.0,
+            width: 0.0,
+            attach: 1,
+            rotation: 0.0,
+            style: "Notes".into(),
+            contents: "A".into(),
+            line_spacing: 1.0,
+            line_spacing_exact: false,
+            columns: None,
+            background: None,
+        };
+        let text = Text {
+            insert: Vec3::ZERO,
+            align_pt: None,
+            height: 1.0,
+            value: "A".into(),
+            rotation: 0.0,
+            width_factor: 1.0,
+            oblique: 0.0,
+            style: "Notes".into(),
+            halign: Default::default(),
+            valign: Default::default(),
+            backwards: false,
+            upside_down: false,
+        };
+        let attrib = Attrib {
+            tag: "T".into(),
+            text,
+            invisible: false,
+            constant: false,
+            prompt: String::new(),
+            props: Default::default(),
+            multiline: Some(MultilineAttrib { mtext, read_as: "A".into() }),
+            modes: Default::default(),
+        };
+        let leader = MLeader {
+            leaders: Vec::new(),
+            landing: Vec3::ZERO,
+            dogleg: 0.0,
+            text: None,
+            style: "Standard".into(),
+            arrow_size: 1.0,
+            spline: false,
+            block: Some(Insert { block: "Tag".into(), attribs: vec![attrib.clone()], ..Insert::default() }),
+        };
+        let tolerance = Tolerance { insert: Vec3::ZERO, dir: Vec3::new(1.0, 0.0, 0.0), style: "Arch".into(), text: "A".into() };
+        for kind in [EntityKind::AttDef(attrib), EntityKind::MLeader(leader), EntityKind::Tolerance(tolerance)] {
+            let h = x.new_handle();
+            x.model.push(Entity::new(h, kind));
+        }
+        x
+    }
+
+    /// `x` loaded as xref SITE of a drawing with a text style Notes of its own.
+    fn host_of(x: &Drawing) -> Drawing {
+        let mut d = Drawing::new_imperial();
+        d.text_styles.push(cadcraft_doc::TextStyle { name: "Notes".into(), ..Default::default() });
+        let mut b = cadcraft_doc::Block::new("SITE");
+        b.xref_path = Some("site.dxf".into());
+        b.xref_status = XrefStatus::Loaded;
+        d.blocks.insert("SITE".into(), Arc::new(b));
+        assert!(import(&mut d, "SITE", x, &mut Ctx::default()).is_ok());
+        d
+    }
+
+    /// Every use of the styles of `styled` in `d` names them `prefix` + their name.
+    fn assert_styles(d: &Drawing, prefix: &str) {
+        let n = |s: &str| format!("{prefix}{s}");
+        let elements: Vec<Option<String>> = d.linetype(&n("HTA")).unwrap().pattern.iter().map(|e| e.style.clone()).collect();
+        assert_eq!(elements, [Some(n("Notes")), Some(n("Standard")), Some("shapes.shx".into()), None]);
+        let grid = d.table_styles.by_name(&n("Grid")).unwrap();
+        for (cell, style) in [("Note", "Notes"), ("Title", "Standard"), ("Header", "Standard"), ("Data", "Standard")] {
+            assert_eq!(grid.cell_style(cell).text_style, n(style), "{cell}");
+        }
+        let attrib = |a: &Attrib| assert_eq!([&a.text.style, &a.multiline.as_ref().unwrap().mtext.style], [&n("Notes"), &n("Notes")]);
+        let site = d.block("SITE").unwrap();
+        assert_eq!(site.entities.len(), 3);
+        for e in site.entities.iter() {
+            match &e.kind {
+                EntityKind::AttDef(a) => attrib(a),
+                EntityKind::MLeader(m) => attrib(&m.block.as_ref().unwrap().attribs[0]),
+                EntityKind::Tolerance(t) => assert_eq!(t.style, n("Arch")),
+                k => panic!("{k:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn every_use_of_an_xrefs_style_follows_its_name_through_load_and_bind() {
+        use super::super::bind::bind;
+        let host = host_of(&styled());
+        assert_styles(&host, "SITE|");
+        let mut bound = host.clone();
+        bind(&mut bound, "SITE", false).unwrap();
+        assert_styles(&bound, "SITE$0$");
+        let mut inserted = host;
+        bind(&mut inserted, "SITE", true).unwrap();
+        assert_styles(&inserted, "");
+    }
+
+    #[test]
+    fn xbind_of_a_linetype_brings_the_text_styles_it_uses() {
+        let mut d = host_of(&styled());
+        super::super::bind::xbind(&mut d, Sym::Linetype, "SITE|HTA").unwrap();
+        let styles: Vec<&str> = d.linetype("SITE$0$HTA").unwrap().pattern.iter().filter_map(|e| e.style.as_deref()).collect();
+        assert_eq!(styles, ["SITE$0$Notes", "SITE$0$Standard", "shapes.shx"]);
+        assert!(d.text_style("SITE$0$Notes").is_some() && d.text_style("SITE$0$Standard").is_some());
+    }
+
+    #[test]
+    fn xbind_of_the_deepest_block_brings_the_text_style_of_its_linetype() {
+        use cadcraft_doc::{Block, Insert, Line};
+        use cadcraft_geom::Vec3;
+        let mut x = styled();
+        for i in 0..MAX_BLOCK_DEPTH {
+            let last = i + 1 == MAX_BLOCK_DEPTH;
+            let line = EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) });
+            let kind = if last { line } else { EntityKind::Insert(Insert { block: format!("B{}", i + 1), ..Insert::default() }) };
+            let mut e = Entity::new(x.new_handle(), kind);
+            if last {
+                e.common.linetype = "HTA".into();
+            }
+            let mut b = Block::new(&format!("B{i}"));
+            b.entities.push(e);
+            x.blocks.insert(b.name.clone(), Arc::new(b));
+        }
+        let mut d = host_of(&x);
+        super::super::bind::xbind(&mut d, Sym::Block, "SITE|B0").unwrap();
+        assert!(d.linetype("SITE$0$HTA").is_some() && d.text_style("SITE$0$Notes").is_some());
+    }
+
+    #[test]
+    fn a_table_style_bound_as_insert_is_the_one_of_its_file() {
+        // As the DXF reader stores them: Data before Header, no Title since it is as implied.
+        let mut x = styled();
+        let grid = x.table_styles.by_name_mut("Grid").unwrap();
+        let data = CellStyle { text_style: "Notes".into(), ..grid.base_cell_style(CellStyle::DATA).unwrap() };
+        let header = CellStyle { align: 1, ..grid.base_cell_style(CellStyle::HEADER).unwrap() };
+        grid.cell_styles.splice(0..0, [data, header]);
+        let mut d = host_of(&x);
+        super::super::bind::bind(&mut d, "SITE", true).unwrap();
+        assert_eq!(d.table_styles.by_name("Grid"), x.table_styles.by_name("Grid"));
+    }
+
+    #[test]
+    fn xbind_of_a_block_passes_over_styles_its_file_lacks() {
+        use cadcraft_doc::{DimStyle, Tolerance};
+        use cadcraft_geom::Vec3;
+        let mut x = styled();
+        x.dim_styles.push(DimStyle { name: "Loose".into(), text_style: "Gone".into(), ..DimStyle::default() });
+        let mut b = cadcraft_doc::Block::new("Flag");
+        for style in ["Gone", "Loose"] {
+            let t = Tolerance { insert: Vec3::ZERO, dir: Vec3::new(1.0, 0.0, 0.0), style: style.into(), text: "A".into() };
+            b.entities.push(Entity::new(x.new_handle(), EntityKind::Tolerance(t)));
+        }
+        x.blocks.insert("Flag".into(), Arc::new(b));
+        let mut d = host_of(&x);
+        let bound = super::super::bind::xbind(&mut d, Sym::Block, "SITE|Flag").unwrap();
+        assert_eq!(d.block(&bound).unwrap().entities.len(), 2);
+        assert!(d.dim_style("SITE$0$Loose").is_some());
     }
 }

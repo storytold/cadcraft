@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Lineweight, Table, TableStyle};
 
-/// The most cell styles a table style keeps (hostile input).
+/// The most custom cell styles a table style keeps (hostile input), besides Title, Header and Data.
 pub const MAX_CELL_STYLES: usize = 64;
 
 /// One border of a cell style.
@@ -195,6 +195,11 @@ impl TableStyle {
         out
     }
 
+    /// Whether it has all the custom cell styles it can keep ([`MAX_CELL_STYLES`]).
+    pub fn cell_styles_full(&self) -> bool {
+        self.cell_styles.iter().filter(|c| !CellStyle::is_builtin(&c.name)).count() >= MAX_CELL_STYLES
+    }
+
     /// Store `cs` (replacing a cell style of the same name). A built-in style equal to its implied
     /// form is not stored, so plain styles stay plain.
     pub fn set_cell_style(&mut self, cs: CellStyle) {
@@ -203,7 +208,7 @@ impl TableStyle {
         if self.base_cell_style(&cs.name).is_some_and(|b| b == CellStyle { name: b.name.clone(), ..cs.clone() }) {
             return;
         }
-        if self.cell_styles.len() < MAX_CELL_STYLES {
+        if CellStyle::is_builtin(&cs.name) || !self.cell_styles_full() {
             self.cell_styles.push(cs);
         }
     }
