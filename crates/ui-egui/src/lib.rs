@@ -668,15 +668,22 @@ impl CadApp {
         why
     }
 
+    /// Why `id`, which ends the command under way, doesn't run with a dialog's answer: that command
+    /// started while the dialog was open ([`Self::start_after_pick`]).
+    pub(crate) fn refuse_after_pick(&self, id: &str, was_prompting: bool) -> Result<(), String> {
+        if !was_prompting && self.session.prompting() {
+            return Err(format!("{}: another command started while the file dialog was open; run it again.", id.to_ascii_uppercase()));
+        }
+        Ok(())
+    }
+
     /// Start the interactive command `id` with a dialog's answer. `was_prompting`: whether a
     /// command was running when the dialog was asked for. Starting cancels the running command,
     /// so a command started while the dialog was open (a control request, say) is kept and this
     /// one refused instead; one that was already running is cancelled as when the dialog answers
     /// at once.
     pub fn start_after_pick(&mut self, id: &str, was_prompting: bool) -> Result<(), String> {
-        if !was_prompting && self.session.prompting() {
-            return Err(format!("{}: another command started while the file dialog was open; run it again.", id.to_ascii_uppercase()));
-        }
+        self.refuse_after_pick(id, was_prompting)?;
         self.session.start(id).map_err(|e| e.to_string())
     }
 
@@ -842,9 +849,8 @@ impl CadApp {
                 && !json_form
                 && let Some(r) = storeys::typed(self, &name, text.trim_start().get(first.len()..).unwrap_or_default())
             {
-                let e = r.err()?;
-                self.session.echo(e.clone());
-                return Some(e);
+                // `run` has said it in the history.
+                return r.err();
             }
             let rename_with_inputs = !alone && matches!(name.as_str(), "rename" | "ren");
             if !first.is_empty() && !json_form && !rename_with_inputs && menus::run_ui_command(self, &name, &Value::Null).is_some() {

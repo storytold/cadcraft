@@ -1619,6 +1619,8 @@ fn a_comparison_exports_onto_the_storey_compared() {
     let theirs = d.model.iter().find(|e| matches!(&e.kind, EntityKind::Line(l) if l.a.x == 78.0)).expect("the other drawing's line");
     assert!(d.on_current_storey(theirs), "{r}");
     assert_eq!(d.storeys.current_storey().unwrap().name, "OG1");
+    // Not compared, so not shown as the same in both.
+    assert!(d.model.iter().all(|e| d.on_current_storey(e)), "{r}");
 }
 
 #[test]
@@ -1785,4 +1787,110 @@ fn constraints_refuse_objects_of_other_storeys() {
         assert!(e.contains("another storey"), "{id} {p}: {e}");
     }
     assert!(s.doc().unwrap().constraints.is_empty());
+}
+
+#[test]
+fn the_storey_stays_while_a_lisp_routine_asks_for_input() {
+    let (mut s, _, _) = building();
+    s.lisp_eval("(setq p (getpoint \"Point: \"))", false, false, Vec::new()).unwrap();
+    assert!(s.prompting() && !s.lisp_busy());
+    for id in ["storey.down", "storeycopy"] {
+        let e = s.execute(id, &json!({})).unwrap_err().to_string();
+        assert!(e.contains("LISP"), "{id}: {e}");
+    }
+    assert_eq!(s.doc().unwrap().storeys.current, id_of(&s, "OG1"));
+    s.cancel();
+    s.execute("storey.down", &json!({})).unwrap();
+}
+
+#[test]
+fn a_command_taken_back_after_a_blueprint_switch_is_no_step() {
+    let (mut s, _, og) = building();
+    line(&mut s, [0.0, 9.0], [1.0, 9.0]);
+    s.undo().unwrap();
+    let steps = |s: &Session| (s.state().unwrap().undo.len(), s.state().unwrap().redo.len());
+    let before = steps(&s);
+    assert_eq!(before.1, 1);
+    let place = dump(&s);
+    s.set_selection(vec![og]);
+    for (i, input) in ["mocoro", "0,5", "move", "0,6", "undo", "exit"].into_iter().enumerate() {
+        if i == 4 {
+            assert_ne!(dump(&s), place, "moved");
+            s.execute("storey.ghost.toggle", &json!({})).unwrap();
+        }
+        s.cmdline(input).unwrap();
+    }
+    assert!(s.running.is_none());
+    assert_eq!(dump(&s), place);
+    assert!(s.doc().unwrap().ghost_storey.is_some());
+    assert_eq!(steps(&s), before, "nothing to undo, and Redo is still there");
+}
+
+#[test]
+fn a_block_edit_leaves_what_was_drawn_on_another_storey_there() {
+    let (mut s, _, _) = doors();
+    s.execute("refedit", &json!({ "name": "DOOR" })).unwrap();
+    s.execute("storey.down", &json!({})).unwrap();
+    let below = line(&mut s, [50.0, 0.0], [60.0, 0.0]);
+    s.execute("storey.up", &json!({})).unwrap();
+    let here = line(&mut s, [0.0, 8.0], [1.0, 8.0]);
+    s.execute("refclose", &json!({ "save": true })).unwrap();
+    assert_eq!(storey_of(&s, below), Some(id_of(&s, "EG")));
+    let d = s.doc().unwrap();
+    assert!(d.model.get(here).is_none(), "drawn on the storey of the reference: part of the block");
+    assert_eq!(d.block("DOOR").unwrap().entities.len(), 2);
+}
+
+#[test]
+fn a_save_confirmed_after_a_view_change_and_an_edit_holds_once_the_edit_is_undone() {
+    let (mut s, _, _) = building();
+    s.state_mut().unwrap().save_started();
+    let written = s.state().unwrap().drawing().clone();
+    s.execute("storey.down", &json!({})).unwrap();
+    line(&mut s, [0.0, 9.0], [1.0, 9.0]);
+    s.execute("storey.up", &json!({})).unwrap();
+    s.state_mut().unwrap().save_confirmed(&written);
+    assert!(s.state().unwrap().is_dirty(), "the line is not in the file");
+    s.undo().unwrap();
+    assert!(!s.state().unwrap().is_dirty(), "as the file has it");
+}
+
+#[test]
+fn a_storey_made_after_one_was_undone_shows_the_blueprint_shown_now() {
+    let (mut s, _, _) = building();
+    s.execute("storey.ghost", &json!({ "name": "EG" })).unwrap();
+    s.execute("storey.new", &json!({ "name": "OG2" })).unwrap();
+    let gone = id_of(&s, "OG2");
+    s.execute("storey.ghost.toggle", &json!({})).unwrap();
+    s.execute("storey.down", &json!({})).unwrap();
+    s.undo().unwrap();
+    assert!(s.doc().unwrap().storeys.by_name("OG2").is_none());
+    s.execute("storey.new", &json!({ "name": "Roof" })).unwrap();
+    assert_eq!(id_of(&s, "Roof"), gone, "the id is given out again");
+    assert_eq!(s.doc().unwrap().ghost_storey, Some(id_of(&s, "EG")));
+}
+
+#[test]
+fn a_view_change_in_a_lisp_routine_leaves_the_saved_drawing_known() {
+    let draw = "(command \"LINE\" \"0,9\" \"1,9\" \"\")";
+    for wait in [true, false] {
+        let (mut s, _, _) = building();
+        let st = s.state_mut().unwrap();
+        st.saved = st.doc.clone();
+        if wait {
+            s.lisp_eval(&format!("(getpoint \"Point: \") {draw}"), false, false, Vec::new()).unwrap();
+            s.execute("storey.ghost.toggle", &json!({})).unwrap();
+            s.input(crate::Input::Point(cadcraft_geom::Vec2::new(1.0, 1.0))).unwrap();
+        } else {
+            s.lisp_eval(&format!("(command \"STOREY\" \"EG\" \"\") {draw}"), false, false, Vec::new()).unwrap();
+        }
+        while s.lisp_busy() {
+            s.lisp_tick();
+        }
+        assert_eq!(s.doc().unwrap().model.len(), 3, "wait {wait}: {:?}", s.log);
+        assert!(s.state().unwrap().is_dirty(), "wait {wait}");
+        s.undo().unwrap();
+        assert_eq!(s.doc().unwrap().model.len(), 2, "wait {wait}");
+        assert!(!s.state().unwrap().is_dirty(), "wait {wait}: as it was saved");
+    }
 }

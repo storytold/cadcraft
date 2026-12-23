@@ -448,7 +448,18 @@ pub(crate) fn load(d: &mut Drawing, name: &str, host: Option<&str>, chosen: bool
 
 /// [`load`] the xrefs `names` within one set of limits.
 pub(crate) fn load_each(d: &mut Drawing, names: &[String], host: Option<&str>, chosen: bool) -> Vec<Outcome> {
-    let mut cx = Ctx::new(host);
+    load_names(d, names, host, chosen, Ctx::new(host))
+}
+
+/// Load the xrefs `names` of `d` that came with the drawing file `from`, as if `from` were open;
+/// `own` is the path of `d` itself: a reference to it is circular too.
+pub(crate) fn load_brought(d: &mut Drawing, names: &[String], from: &str, own: Option<&str>) -> Vec<Outcome> {
+    let mut cx = Ctx::new(Some(from));
+    cx.chain.extend(own.map(Path::new).filter(|p| p.file_name().is_some()).map(canonical));
+    load_names(d, names, Some(from), false, cx)
+}
+
+fn load_names(d: &mut Drawing, names: &[String], host: Option<&str>, chosen: bool, mut cx: Ctx) -> Vec<Outcome> {
     // Names are case-insensitive, so a name that differs only by case from an earlier one is the same xref.
     let mut seen = std::collections::HashMap::new();
     names

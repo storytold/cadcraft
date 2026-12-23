@@ -371,3 +371,70 @@ fn the_names_in_the_options_are_those_of_the_setup() {
     let shown = h.query_all_by_role(egui::accesskit::Role::MultilineTextInput).filter_map(|n| n.accesskit_node().value()).collect::<Vec<_>>();
     assert_eq!(shown, ["Alpha\nBeta"]);
 }
+
+#[test]
+fn a_typed_storey_command_that_fails_says_so_once() {
+    let mut app = two_storeys();
+    app.cmdline("storey.new Above");
+    let said = app.session.log.iter().filter(|m| m.contains("already exists")).count();
+    assert_eq!(said, 1, "{:?}", app.session.log);
+}
+
+#[test]
+fn a_plan_chosen_late_ends_no_command_started_meanwhile() {
+    type Done = Box<dyn FnOnce(Option<String>) + Send>;
+    for started_before in [false, true] {
+        let answer: Rc<std::cell::RefCell<Option<Done>>> = Rc::default();
+        let slot = answer.clone();
+        let services = Services {
+            pick_open: Some(Box::new(|| panic!("the blocking dialog"))),
+            start_pick: Some(Box::new(move |_, done| *slot.borrow_mut() = Some(done))),
+            ..Services::default()
+        };
+        let mut app = CadApp::new(Session::new(), services);
+        app.run("new", json!({ "metric": true })).unwrap();
+        let mut h = harness(app);
+        let draw = |h: &mut Harness<'static, CadApp>| {
+            h.state_mut().session.cmdline("pline").unwrap();
+            h.state_mut().session.cmdline("0,0").unwrap();
+        };
+        if started_before {
+            draw(&mut h);
+        }
+        h.state_mut().run("storey.import", Value::Null).unwrap();
+        if !started_before {
+            draw(&mut h);
+        }
+        answer.borrow_mut().take().unwrap()(Some("missing.dxf".into()));
+        h.run_steps(2);
+        let running = h.state().session.active_command_id();
+        assert_eq!(running, (!started_before).then_some("pline"), "started before: {started_before}");
+    }
+}
+
+#[test]
+fn the_block_editor_on_the_drawing_itself_keeps_the_storeys() {
+    let mut app = two_storeys();
+    app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    app.run("ui.panel.storeys", json!({})).unwrap();
+    app.run("bedit", json!({ "name": "<Current Drawing>" })).unwrap();
+    let mut h = harness(app);
+    assert!(h.query_by_label_contains("A block has no").is_none());
+    assert!(h.query_by_label_contains("New Level").is_some());
+    h.state_mut().run("ui.dialog.storeygoto", json!({})).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("storeygoto"), "the chooser stays open");
+}
+
+#[test]
+fn a_storey_above_a_block_is_refused_with_the_reason() {
+    let mut app = two_storeys();
+    app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let line = app.session.doc().unwrap().model.last().unwrap().handle.hex();
+    app.run("block", json!({ "name": "K", "base": [0, 0], "handles": [line] })).unwrap();
+    cadcraft_ui_egui::menus::activate(&mut app, "storey.up");
+    assert!(app.session.log.iter().any(|m| m == "already on the top level"), "{:?}", app.session.log);
+    app.run("bedit", json!({ "name": "K" })).unwrap();
+    cadcraft_ui_egui::menus::activate(&mut app, "storey.up");
+    assert!(app.session.log.iter().any(|m| m.contains("A block has no levels")), "{:?}", app.session.log);
+}

@@ -81,7 +81,7 @@ fn entity_handles(d: &Drawing) -> impl Iterator<Item = u64> + '_ {
 }
 
 impl W {
-    /// Record `h` is written for (part of) object `e`: it gets the object's storey.
+    /// Record `h`, of a handle of its own, is written for (part of) object `e`: it gets the object's storey.
     fn on_storey_of(&mut self, h: cadcraft_doc::Handle, e: &cadcraft_doc::Entity) {
         if let Some(storey) = e.common.storey() {
             self.parts.push((h, storey));

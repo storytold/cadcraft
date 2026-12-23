@@ -104,7 +104,7 @@ drew stays on the storey it was drawn on.
 
 Undo takes back edits, never the storey you are looking at. That holds for the Undo option inside a
 command too, and a LISP routine that only goes to another storey leaves no undo step. While a
-routine runs, the storey stays the one it works on.
+routine runs or asks for input, the storey stays the one it works on.
 
 ## What lands where
 
@@ -121,8 +121,8 @@ routine runs, the storey stays the one it works on.
   PDFBOOK (its sheet frames), EXPLODE Proxies, HATCHTOBACK, TEXTTOFRONT and the like take the current storey's objects, and
   so do the lists scripts read (`entities`, `texts`, `drawing.inspect`) and DATAEXTRACTION. Any other command that would change an
   object of another storey is taken back with a message.
-- COMPARE shows what differs on the current storey. An object moved to another storey counts as
-  changed.
+- COMPARE shows what differs on the current storey, while that storey is current; COMPAREEXPORT
+  writes that storey only. An object moved to another storey counts as changed.
 - A constraint on another storey that no longer holds (another program moved its objects) waits
   until that storey is current.
 - **No links between storeys.** A dimension measured from the ghost is not associative to it;
@@ -139,13 +139,15 @@ join the current storey when the drawing is opened in CADCraft again.
 
 `storey.import` brings the plan's blocks along; a block whose name the drawing already uses comes
 under a name of its own (`DOOR$IMPORT1`), so the other office's DOOR and yours stay apart. The plan's
-images and xrefs are loaded from beside the plan's file; what is missing is reported. A file that has
+images (those in its xrefs too) and xrefs are loaded from beside the plan's file; what is missing is reported,
+never replaced by a file of the same name beside your drawing. A file that has
 storeys of its own comes in whole, all of them on the one new storey; the command says so.
 
 A layout saved as a template (LAYOUT SAveas) takes no storeys along: they belong to model space.
 
 An xref edited in place (REFEDIT) keeps its own storeys: REFCLOSE leaves the file's objects on the
-storeys they had there. While a reference is edited, `storey.import` and STOREYCOPY are refused.
+storeys they had there. While a reference is edited, `storey.import` and STOREYCOPY are refused,
+and what is drawn on another storey meanwhile stays there instead of going into the block.
 
 ## Not yet
 

@@ -617,7 +617,7 @@ fn import_into(s: &mut Session, file: &str, name: &str, ghost: bool, before: &Dr
     if src.model.is_empty() {
         return Err(bad("storey.import", format!("{file}: model space is empty (what the file shows may be in its layouts only)")));
     }
-    let host = s.state()?.path.clone();
+    let own = s.state()?.path.clone();
     let d = s.doc_mut()?;
     let plan: Vec<Arc<Entity>> = d.block(&block).map(|b| b.entities.iter().cloned().collect()).unwrap_or_default();
     d.blocks.retain(|k, _| !k.eq_ignore_ascii_case(&block));
@@ -627,12 +627,10 @@ fn import_into(s: &mut Session, file: &str, name: &str, ghost: bool, before: &Dr
     // the file's order, with links by the file's handles.
     let copies: Vec<(Handle, Handle)> = src.model.iter().map(|e| (e.handle, d.new_handle())).collect();
     let map: std::collections::HashMap<Handle, Handle> = copies.iter().copied().collect();
-    let mut kept: Vec<(Handle, Handle)> = Vec::new();
+    let mut placed = std::collections::HashMap::new();
     for ((e, was), (_, h)) in plan.iter().zip(src.model.iter()).zip(&copies) {
         let mut e = (**e).clone();
-        if d.foreign.entities.contains_key(&e.handle) {
-            kept.push((e.handle, *h));
-        }
+        placed.insert(e.handle, *h);
         e.handle = *h;
         e.common.set_storey(Some(id));
         if let (cadcraft_doc::EntityKind::Dimension(dm), cadcraft_doc::EntityKind::Dimension(old)) = (&mut e.kind, &was.kind) {
@@ -642,7 +640,7 @@ fn import_into(s: &mut Session, file: &str, name: &str, ghost: bool, before: &Dr
         d.model.push(e);
     }
     super::modify::keep_read_records(d, super::modify::read_records(&src.foreign, &copies));
-    move_extras(d, &kept);
+    move_extras(d, &placed);
     // What the plan refers to, as OPEN loads it. A file that can't be loaded is told, not fatal.
     let mut notes = src.read_notes.clone();
     if cleared > 0 {
@@ -651,8 +649,9 @@ fn import_into(s: &mut Session, file: &str, name: &str, ghost: bool, before: &Dr
     if src.storeys.list.len() > 1 {
         notes.push(format!("The file has {} storeys of its own; all their objects are on `{name}` now.", src.storeys.list.len()));
     }
-    notes.extend(super::blocks::xref::load_added(d, before, host.as_deref()));
-    notes.extend(super::image::load_added(d, before));
+    notes.extend(super::blocks::xref::load_added(d, before, file, own.as_deref()));
+    super::image::anchor_added(d, before, file);
+    notes.extend(super::image::load_added(d, before, file));
     d.storeys.current = previous;
     if ghost {
         d.ghost_storey = Some(id);
@@ -664,25 +663,26 @@ fn import_into(s: &mut Session, file: &str, name: &str, ghost: bool, before: &Dr
     Ok(r)
 }
 
-/// What is kept for the objects `from` (an attribute definition's field, in its extension dictionary)
-/// goes to the objects `to` that take their place.
-fn move_extras(d: &mut Drawing, moved: &[(Handle, Handle)]) {
-    if moved.is_empty() {
+/// The objects `moved` names (old handle to new) take the place of the import block's: what is kept
+/// for those (an attribute definition's field, in its extension dictionary) goes to them, and so do
+/// the links to those in what came along with the plan's blocks.
+fn move_extras(d: &mut Drawing, moved: &std::collections::HashMap<Handle, Handle>) {
+    let target = |t: &cadcraft_doc::RawTag| {
+        let h = cadcraft_doc::foreign::is_handle_group(t.code).then(|| Handle::parse_hex(t.value.trim())).flatten()?;
+        moved.get(&h)
+    };
+    let kept: Vec<(Handle, Handle)> = moved.iter().filter(|(from, _)| d.foreign.entities.contains_key(from)).map(|(a, b)| (*a, *b)).collect();
+    if kept.is_empty() && !d.foreign.objects.iter().any(|o| o.tags.iter().any(|t| target(t).is_some())) {
         return;
     }
     let f = Arc::make_mut(&mut d.foreign);
-    // Each dictionary's owner: its group 330.
-    let mut owners = std::collections::HashMap::new();
-    for (from, to) in moved {
-        let Some(x) = f.entities.remove(from) else { continue };
-        if let Some(root) = x.xdict {
-            owners.insert(root, (*from, *to));
+    for (from, to) in kept {
+        if let Some(x) = f.entities.remove(&from) {
+            f.entities.insert(to, x);
         }
-        f.entities.insert(*to, x);
     }
-    for o in &mut f.objects {
-        let Some((from, to)) = owners.get(&o.handle) else { continue };
-        for t in o.tags.iter_mut().filter(|t| t.code == 330 && Handle::parse_hex(t.value.trim()) == Some(*from)) {
+    for t in f.objects.iter_mut().flat_map(|o| &mut o.tags) {
+        if let Some(to) = target(t) {
             t.value = to.hex();
         }
     }

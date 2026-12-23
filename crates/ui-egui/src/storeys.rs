@@ -51,6 +51,9 @@ pub(crate) const TERMS: &[(&str, &str)] = &[
     ("Move to Storey", "Move to Level"),
     ("Copy to Storey...", "Copy to Level..."),
     ("Move to Storey...", "Move to Level..."),
+    ("Rename Storey", "Rename Level"),
+    ("Reorder Storey", "Reorder Level"),
+    ("Start Storey", "Start Level"),
     ("Delete Storey", "Delete Level"),
     ("Set as Start Storey", "Set as Start Level"),
     ("Import Plan as Storey", "Import Drawing as Blueprint"),
@@ -76,6 +79,12 @@ pub(crate) const TERMS: &[(&str, &str)] = &[
     ("Everything drawn so far goes on the start storey", "Everything drawn so far goes on the start level"),
     ("Only an empty storey can be deleted", "Only an empty level can be deleted"),
     ("Above the current storey", "Above the current level"),
+    ("already on the top storey", "already on the top level"),
+    ("already on the bottom storey", "already on the bottom level"),
+    (
+        "A block has no storeys: they are back once the Block Editor is closed.",
+        "A block has no levels: they are back once the Block Editor is closed.",
+    ),
 ];
 
 /// `source` in the words the user chose (English; translate after).
@@ -350,12 +359,20 @@ struct Row {
     objects: u64,
 }
 
+const IN_BLOCK: &str = "A block has no storeys: they are back once the Block Editor is closed.";
+
+/// Whether the Block Editor shows a block, which has no storeys; opened on the drawing itself it
+/// shows the drawing's.
+fn in_block(st: &cadcraft_engine::DocState) -> bool {
+    st.block_edit.as_ref().is_some_and(|b| !b.current)
+}
+
 pub(crate) fn storeys_section(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
     crate::palettes::section_header(ui, term("Storeys"));
     let Ok(st) = app.session.state() else { return };
-    if st.block_edit.is_some() {
-        ui.label(RichText::new(w("A block has no storeys: they are back once the Block Editor is closed.")).color(t.text_dim).small());
+    if in_block(st) {
+        ui.label(RichText::new(w(IN_BLOCK)).color(t.text_dim).small());
         return;
     }
     let d = &st.doc;
@@ -614,14 +631,18 @@ fn fresh_name(names: &[String]) -> String {
 
 /// Why there is no storey above (`up`) or below the current one to go to; `None`: there is one.
 pub(crate) fn no_step(app: &CadApp, up: bool) -> Option<&'static str> {
-    let st = &app.session.doc().ok()?.storeys;
+    let st = app.session.state().ok()?;
+    if in_block(st) {
+        return Some(w(IN_BLOCK));
+    }
+    let st = &st.doc.storeys;
     if !st.active() {
         return Some(w("No storeys yet: the first one takes everything drawn so far."));
     }
     let i = st.index(st.current)?;
     match up {
-        true if i + 1 >= st.list.len() => Some("already on the top storey"),
-        false if i == 0 => Some("already on the bottom storey"),
+        true if i + 1 >= st.list.len() => Some(w("already on the top storey")),
+        false if i == 0 => Some(w("already on the bottom storey")),
         _ => None,
     }
 }
@@ -646,7 +667,13 @@ pub(crate) fn route(app: &mut CadApp, id: &str) -> Option<Result<Value, String>>
             app.set_status(hint);
             Some(Ok(Value::Null))
         }
-        "storey.import" => app.pick_then(crate::Pick::Open, |app, path| app.run("storey.import", json!({ "file": path }))),
+        "storey.import" => {
+            let was_prompting = app.session.prompting();
+            app.pick_then(crate::Pick::Open, move |app, path| {
+                app.refuse_after_pick("storey.import", was_prompting)?;
+                app.run("storey.import", json!({ "file": path }))
+            })
+        }
         _ => None,
     }
 }
@@ -706,8 +733,8 @@ pub(crate) fn chooser(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, pi
         *open = false;
         return;
     };
-    if st.block_edit.is_some() {
-        app.session.echo(w("A block has no storeys: they are back once the Block Editor is closed."));
+    if in_block(st) {
+        app.session.echo(w(IN_BLOCK));
         *open = false;
         return;
     }

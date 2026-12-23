@@ -66,9 +66,11 @@ pub struct DocState {
     /// The Model fit could not fit the drawing in a view (#3812), at open, after the xref pass or
     /// after RECOVER's repair. What OPEN and RECOVER report and say is [`Self::view_refused`].
     pub(crate) open_fit_refused: bool,
-    /// The drawing before the last run of view changes and after it ([`DocState::view_change`]),
-    /// since a save of it last started ([`DocState::save_started`]).
+    /// The drawing a save under way writes ([`DocState::save_started`]), and the same drawing in the
+    /// view it has now ([`DocState::view_change`]).
     viewed: Option<(Arc<Drawing>, Arc<Drawing>)>,
+    /// The drawing [`DocState::restore_step`] last put back, and what it became as the view stayed.
+    pub(crate) restored: Option<(Arc<Drawing>, Arc<Drawing>)>,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -106,6 +108,7 @@ impl DocState {
             chosen_links: Default::default(),
             open_fit_refused: false,
             viewed: None,
+            restored: None,
         }
     }
     /// The drawing has changes not saved to its file, or the Block Editor has changes not yet
@@ -127,19 +130,20 @@ impl DocState {
             if Arc::ptr_eq(&old, &self.saved) {
                 self.saved = new.clone();
             }
-            let base = self.viewed.take().filter(|(_, tip)| Arc::ptr_eq(tip, &old)).map_or_else(|| old.clone(), |(base, _)| base);
-            self.viewed = Some((base, new.clone()));
+            if let Some((_, tip)) = self.viewed.as_mut().filter(|(_, tip)| Arc::ptr_eq(tip, &old)) {
+                *tip = new.clone();
+            }
         }
         (old, new)
     }
     /// A save that is confirmed later starts from the drawing as it is now.
     pub fn save_started(&mut self) {
-        self.viewed = None;
+        self.viewed = Some((self.drawing().clone(), self.drawing().clone()));
     }
     /// That save is confirmed: it wrote `written`. Going to another storey since is no change.
     pub fn save_confirmed(&mut self, written: &Arc<Drawing>) {
-        self.saved = match &self.viewed {
-            Some((base, tip)) if Arc::ptr_eq(base, written) && Arc::ptr_eq(tip, self.drawing()) => tip.clone(),
+        self.saved = match self.viewed.take() {
+            Some((base, tip)) if Arc::ptr_eq(&base, written) => tip,
             _ => written.clone(),
         };
     }
@@ -168,15 +172,17 @@ impl DocState {
             Some(g) if !d.storeys.contains(g) => d.ghost_storey,
             shown => shown,
         };
-        let last = from.ghost_last;
+        // What is remembered of a storey the step takes away goes with it: its id is given out again.
+        let last = from.ghost_last.filter(|g| d.storeys.contains(*g));
+        let mut memory = from.ghost_memory.clone();
+        memory.retain(|(s, g)| d.storeys.contains(*s) && g.is_none_or(|g| d.storeys.contains(g)));
         if d.storeys.current != current
             || d.ghost_storey != ghost
             || d.ghost_last != last
-            || d.ghost_memory != from.ghost_memory
+            || d.ghost_memory != memory
             || d.ghost_color != before.ghost_color
             || d.ghost_color_chosen != before.ghost_color_chosen
         {
-            let memory = from.ghost_memory.clone();
             self.view_change(|d| {
                 d.storeys.current = current;
                 d.ghost_storey = ghost;
@@ -211,8 +217,9 @@ impl DocState {
     /// looked at stay, as with Undo ([`Self::follow_storeys`]).
     pub(crate) fn restore_step(&mut self, doc: Arc<Drawing>) {
         let before = self.doc.clone();
-        self.restore_drawing(doc);
+        self.restore_drawing(doc.clone());
         self.follow_storeys(&before);
+        self.restored = (!Arc::ptr_eq(&doc, &self.doc)).then(|| (doc, self.doc.clone()));
     }
     /// After undo/redo replaced the drawing (`before` is the one shown until then): if the current
     /// layout no longer exists, follow it to its other name when it was renamed (same tab order,

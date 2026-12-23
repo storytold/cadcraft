@@ -45,7 +45,10 @@ fn polyface(w: &mut W, d: &Drawing, e: &Entity, m: &cadcraft_doc::PolyfaceMesh, 
     if m.vertices.len() > max || faces.len() > max {
         for (i, f) in m.faces3d().into_iter().enumerate() {
             let handle = if i == 0 { e.handle } else { Handle(w.next_handle()) };
-            w.on_storey_of(handle, e);
+            // The first face has the mesh's own handle, and with it the storey and all other data kept for it.
+            if i > 0 {
+                w.on_storey_of(handle, e);
+            }
             let face = Entity { handle, common: e.common.clone(), kind: EntityKind::Face3d(f) };
             entity(w, d, &face, owner, paper, cx);
         }

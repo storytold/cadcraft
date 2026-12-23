@@ -47,12 +47,12 @@ fn cache_for(ctx: &egui::Context, key: (u64, u64, usize, usize, i64), doc: &Draw
     cache
 }
 
-/// The comparison, when it was made for the drawing and tab shown (and no model space is open in
+/// The comparison, when it was made for the drawing, tab and storey shown (and no model space is open in
 /// a viewport): the one [`paint`] draws. While it is drawn the whole view is dimmed, the sheet
 /// and the grey around it included.
 pub(super) fn shown(app: &CadApp) -> Option<&Comparison> {
     let st = app.session.state().ok()?;
-    app.session.compare.as_ref().filter(|c| c.uid == st.uid && c.space == st.space && st.mspace.is_none())
+    app.session.compare.as_ref().filter(|c| c.uid == st.uid && c.space == st.space && st.mspace.is_none() && c.on_storey_of(&st.doc))
 }
 
 /// Draw the comparison over the canvas when it was made for the drawing and tab shown.

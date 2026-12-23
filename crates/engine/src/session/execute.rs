@@ -34,15 +34,16 @@ impl Session {
         if let Some(why) = cmd::blocks::bedit::refused_in_editor(self, spec.id) {
             return Err(EngineError::Disabled(spec.id.into(), why));
         }
-        // Between two slices of a LISP routine the storey stays: the rest of it would land on the other.
-        if self.lisp_busy() && cmd::storey::ENDS_RUNNING.contains(&spec.id) {
+        // Between two slices of a LISP routine, and while one asks for input, the storey stays: the rest
+        // of it would land on the other.
+        if (self.lisp_busy() || self.lisp_prompt().is_some()) && cmd::storey::ENDS_RUNNING.contains(&spec.id) {
             return Err(EngineError::Disabled(spec.id.into(), "a LISP routine is running; wait for it or stop it with Esc".into()));
         }
         // A command under way ends first: what it drew belongs to the storey it was drawn on.
         if self.running.is_some() && cmd::storey::ENDS_RUNNING.contains(&spec.id) {
             self.cancel();
         }
-        let before = self.state().ok().map(|s| (s.doc.clone(), s.selection.clone(), s.uid));
+        let mut before = self.state().ok().map(|s| (s.doc.clone(), s.selection.clone(), s.uid));
         let editing = self.state().is_ok_and(|s| s.block_edit.is_some());
         let run = spec.run;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(self, params)));
@@ -76,6 +77,9 @@ impl Session {
         }
         // Storeys: checked last, over everything the command and the passes after it did.
         let violation = before.as_ref().and_then(|b| cmd::storey::guard(self, &b.0, &b.1, Some(b.2), spec.id));
+        if let Some(b) = &mut before {
+            self.follow_restored(&mut b.0);
+        }
         let result = match (violation, result) {
             (Some(m), Ok(_)) => Err(EngineError::Other(m)),
             (_, r) => r,
@@ -118,6 +122,17 @@ impl Session {
         }
         self.lisp_view_changed(&old, &new);
         Ok(())
+    }
+
+    /// A step taken back may have left the drawing a command or routine started from in another view
+    /// ([`crate::doc_state::DocState::restore_step`]): it still has changed nothing. `before` is the
+    /// drawing the command started from.
+    pub(super) fn follow_restored(&mut self, before: &mut Arc<cadcraft_doc::Drawing>) {
+        let Some((old, new)) = self.state_mut().ok().and_then(|st| st.restored.take()) else { return };
+        if Arc::ptr_eq(before, &old) {
+            *before = new.clone();
+        }
+        self.lisp_view_changed(&old, &new);
     }
 
     /// Bump the revision without an undo step (view-only or settings changes that redraw).

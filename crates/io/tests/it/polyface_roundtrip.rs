@@ -63,13 +63,17 @@ fn polyface_mesh_round_trips_through_dxf_and_dwg() {
 
 #[test]
 fn a_polyface_mesh_too_large_for_its_record_is_saved_as_3d_faces() {
-    use cadcraft_doc::{Common, Space};
+    use cadcraft_doc::{Common, RawTag, Space, Storey, Storeys};
     use cadcraft_io::{SaveOptions, read, write_with};
     // 40,000 vertices: counts and indices past 32,767 don't fit the 16-bit groups 71–74.
     let vertices: Vec<Vec3> = (0..40_000).map(|i| Vec3::new(f64::from(i), 0.0, f64::from(i % 7))).collect();
     let mesh = PolyfaceMesh { vertices, faces: vec![[1, 2, 39_999, 0], [39_998, -39_999, 40_000, 3]] };
     let mut d = Drawing::new_metric();
-    let common = Common { layer: "0".into(), ..Common::default() };
+    let mut common = Common { layer: "0".into(), ..Common::default() };
+    // The mesh is on a storey and has data of another program.
+    d.storeys = Storeys { list: vec![Storey { id: 1, name: "EG".into() }], current: 1, next: 2, home: 1 };
+    common.xdata = vec![RawTag { code: 1001, value: "ACME".into() }, RawTag { code: 1000, value: "mine".into() }];
+    common.set_storey(Some(1));
     d.add(&Space::Model, common, EntityKind::PolyfaceMesh(mesh.clone())).unwrap();
     let want = mesh.faces3d();
     for binary in [false, true] {
@@ -90,6 +94,9 @@ fn a_polyface_mesh_too_large_for_its_record_is_saved_as_3d_faces() {
         handles.sort();
         handles.dedup();
         assert_eq!(handles.len(), back.model.iter().count(), "each face has its own handle");
+        assert!(back.model.iter().all(|e| e.common.storey() == Some(1)), "binary: {binary}");
+        let kept = back.model.iter().filter(|e| e.common.xdata.iter().any(|t| t.value == "ACME")).count();
+        assert_eq!(kept, 1, "the first face has the mesh's data, binary: {binary}");
     }
 }
 

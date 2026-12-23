@@ -35,6 +35,8 @@ pub struct Comparison {
     pub uid: u64,
     /// The space compared (the tab shown when COMPARE ran).
     pub space: Space,
+    /// The storey compared (the current one when COMPARE ran; `None`: the drawing had none).
+    pub storey: Option<u32>,
     /// The other drawing's name.
     pub other_name: String,
     /// The other drawing (its objects are drawn where they differ).
@@ -59,6 +61,10 @@ pub struct Comparison {
 }
 
 impl Comparison {
+    /// Whether it was made for the storey of `d` that is current.
+    pub fn on_storey_of(&self, d: &Drawing) -> bool {
+        self.storey.is_none_or(|id| id == d.storeys.current)
+    }
     pub fn differences(&self) -> usize {
         self.added.len() + self.removed.len() + self.changed.len()
     }
@@ -433,15 +439,21 @@ fn run_compare(s: &mut Session, p: &Value) -> Result<Value> {
         "message": message,
     });
     let changed = changed.into_iter().map(|(a, b, _, _)| (a, b)).collect();
-    s.compare = Some(Comparison { uid, space, other_name: name, other, other_path, added, removed, changed, common, truncated, regions, at: None });
+    let storey = cur.storeys.active().then_some(cur.storeys.current);
+    s.compare =
+        Some(Comparison { uid, space, storey, other_name: name, other, other_path, added, removed, changed, common, truncated, regions, at: None });
     s.touch();
     Ok(out)
 }
 
 /// Zoom to the next (`dir` 1) or previous (-1) area with changes.
 fn step(s: &mut Session, dir: i64) -> Result<Value> {
-    let uid = s.state()?.uid;
+    let st = s.state()?;
+    let (uid, here) = (st.uid, s.compare.as_ref().is_none_or(|c| c.on_storey_of(&st.doc)));
     let c = s.compare.as_mut().filter(|c| c.uid == uid).ok_or_else(|| bad("compare", "no comparison: run COMPARE first"))?;
+    if !here {
+        return Err(bad("compare", "the comparison is of another storey: run COMPARE again"));
+    }
     let n = c.regions.len();
     if n == 0 {
         return Ok(json!({ "region": Value::Null, "of": 0, "message": "No differences." }));

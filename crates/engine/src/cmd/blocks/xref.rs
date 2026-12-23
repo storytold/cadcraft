@@ -101,28 +101,58 @@ pub(crate) fn find_file(path: &str, host: Option<&str>) -> Option<std::path::Pat
 /// The full path of the file a drawing at `from` stores as `path`: where it is, else where it is
 /// expected. `None` for a path that is not followed.
 pub(crate) fn anchored(path: &str, from: &str) -> Option<String> {
-    let file = find_file(path, Some(from)).or_else(|| crate::doc_path::resolve(path, Some(std::path::Path::new(from))).ok())?;
-    file.to_str().map(str::to_string)
+    find_file(path, Some(from)).and_then(|f| f.to_str().map(str::to_string)).or_else(|| expected(path, from))
+}
+
+/// Where a drawing at `from` expects the file it stores as `path`.
+fn expected(path: &str, from: &str) -> Option<String> {
+    crate::doc_path::resolve(path, Some(std::path::Path::new(from))).ok()?.to_str().map(str::to_string)
+}
+
+/// [`anchored`] for the paths of one drawing: each path is looked for once, and once as many were
+/// looked for as are loaded at most, the others get the place they are expected at.
+pub(crate) struct Anchors<'a> {
+    from: &'a str,
+    known: std::collections::HashMap<String, Option<String>>,
+}
+
+impl<'a> Anchors<'a> {
+    const MAX_LOOKUPS: usize = 1000;
+
+    pub(crate) fn new(from: &'a str) -> Self {
+        Anchors { from, known: std::collections::HashMap::new() }
+    }
+
+    pub(crate) fn full(&mut self, path: &str) -> Option<String> {
+        if let Some(p) = self.known.get(path) {
+            return p.clone();
+        }
+        let p = if self.known.len() < Self::MAX_LOOKUPS { anchored(path, self.from) } else { expected(path, self.from) };
+        self.known.insert(path.to_string(), p.clone());
+        p
+    }
 }
 
 /// Give the xrefs of `d`, a drawing read from the file `from`, full paths ([`anchored`]).
 pub(crate) fn anchor_paths(d: &mut Drawing, from: &str) {
+    let mut anchors = Anchors::new(from);
     for b in d.blocks.values_mut() {
-        if let Some(p) = b.xref_path.as_deref().and_then(|p| anchored(p, from)) {
+        if let Some(p) = b.xref_path.as_deref().and_then(|p| anchors.full(p)) {
             Arc::make_mut(b).xref_path = Some(p);
         }
     }
 }
 
-/// Load the xrefs `d` has and `before` had not, for the drawing at `host`; returns a message for
-/// each that could not be loaded.
-pub(crate) fn load_added(d: &mut Drawing, before: &Drawing, host: Option<&str>) -> Vec<String> {
+/// Load the xrefs `d` has and `before` had not: they came with the drawing file `from`, and are
+/// looked for where that file has them. `own` is the path of `d` itself, which none of them may
+/// lead back to. Returns a message for each that could not be loaded.
+pub(crate) fn load_added(d: &mut Drawing, before: &Drawing, from: &str, own: Option<&str>) -> Vec<String> {
     let names: Vec<String> =
         xrefs(d).filter(|b| b.xref_status != XrefStatus::Unloaded && before.block(&b.name).is_none()).map(|b| b.name.clone()).collect();
     if names.is_empty() {
         return Vec::new();
     }
-    load::load_each(d, &names, host, false).iter().filter(|o| o.status != XrefStatus::Loaded).map(load::Outcome::message).collect()
+    load::load_brought(d, &names, from, own).iter().filter(|o| o.status != XrefStatus::Loaded).map(load::Outcome::message).collect()
 }
 
 /// The open drawing's path (xref paths are relative to its folder).
@@ -706,5 +736,23 @@ impl Interactive for XbindM {
                 Ok(Step::Done)
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod tests {
+    #[test]
+    fn the_files_of_a_drawing_are_looked_for_once_each() {
+        let dir = std::env::temp_dir().join(format!("cadcraft-anchors-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let from = dir.join("plan.dxf").to_string_lossy().into_owned();
+        let mut anchors = super::Anchors::new(&from);
+        let expected = dir.join("a.png").to_string_lossy().into_owned();
+        assert_eq!(anchors.full("a.png").as_deref(), Some(expected.as_str()), "missing: where it is expected");
+        // Looked for again, this file would be found by its name in other letters.
+        std::fs::write(dir.join("A.PNG"), b"").unwrap();
+        assert_eq!(anchors.full("a.png").as_deref(), Some(expected.as_str()));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

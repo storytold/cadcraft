@@ -1092,7 +1092,9 @@ pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) ->
     }
     let seed = before.handseed;
     let mut new: Vec<Handle> = Vec::new();
-    for store in stores(&st.doc) {
+    // What is drawn while another storey is current belongs to that storey, not to the block.
+    let elsewhere = st.doc.model.get(ra.insert).is_some_and(|e| !st.doc.on_current_storey(e));
+    for store in stores(&st.doc).into_iter().skip(usize::from(elsewhere)) {
         new.extend(store.iter().map(|e| e.handle).filter(|h| h.0 >= seed && !ra.owns(*h)));
     }
     if !new.is_empty()

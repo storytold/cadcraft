@@ -1581,3 +1581,23 @@ menu	View	视图
 	Storeys	楼层
 	Storeys Palette	楼层面板
 	Storeys from Setup	按设置创建楼层
+	Blueprints	底图
+	Blueprints Palette	底图面板
+	Blueprint Settings...	底图设置...
+	Blueprint Level Above	上一层底图
+	Blueprint Level Below	下一层底图
+	Copy to Level	复制到层级
+	Copy to Level...	复制到层级...
+	Delete Level	删除层级
+	Go to Level	转到层级
+	Go to Level...	转到层级...
+	Import Drawing as Blueprint	将图纸导入为底图
+	Level Above	上一层
+	Level Below	下一层
+	Levels from Setup	按设置创建层级
+	Move to Level	移动到层级
+	Move to Level...	移动到层级...
+	New Level	新建层级
+	Rename Level	重命名层级
+	Reorder Level	调整层级顺序
+	Start Level	起始层级

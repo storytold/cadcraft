@@ -85,41 +85,64 @@ fn paths(d: &Drawing) -> Vec<String> {
     paths
 }
 
-/// Give the images of `d`, a drawing read from the file `from`, full paths: they are looked for
-/// where that file has them once their objects are in another drawing.
+/// Give the images and the tables' data links of `d`, a drawing read from the file `from`, full
+/// paths: they are looked for where that file has them once their objects are in another drawing.
 pub(crate) fn anchor_paths(d: &mut Drawing, from: &str) {
-    let fix = |e: &mut cadcraft_doc::Entity| {
-        if let EntityKind::Image(i) = &mut e.kind
-            && let Some(p) = super::blocks::xref::anchored(&i.path, from)
-        {
-            i.path = p;
-        }
-    };
-    let images = |st: &cadcraft_doc::EntityStore| -> Vec<cadcraft_doc::Handle> {
-        st.iter().filter(|e| matches!(e.kind, EntityKind::Image(_))).map(|e| e.handle).collect()
-    };
-    for h in images(&d.model) {
-        d.model.modify(h, fix);
-    }
+    let mut anchors = super::blocks::xref::Anchors::new(from);
+    anchor_store(&mut d.model, &mut anchors);
     for b in d.blocks.values_mut() {
-        let hs = images(&b.entities);
-        if !hs.is_empty() {
-            let b = Arc::make_mut(b);
-            for h in hs {
-                b.entities.modify(h, fix);
-            }
-        }
+        anchor_block(b, &mut anchors);
     }
 }
 
-/// Load the pictures of the images and OLE objects `d` has and `before` had not. Returns one
-/// message per file that could not be loaded; its image stays a crossed-out frame.
-pub(crate) fn load_added(d: &mut Drawing, before: &Drawing) -> Vec<String> {
+/// [`anchor_paths`] for the blocks `d` has and `before` had not: what the xrefs of the file `from`
+/// brought, looked for as if that file were open.
+pub(crate) fn anchor_added(d: &mut Drawing, before: &Drawing, from: &str) {
+    let mut anchors = super::blocks::xref::Anchors::new(from);
+    for b in d.blocks.values_mut().filter(|b| before.block(&b.name).is_none()) {
+        anchor_block(b, &mut anchors);
+    }
+}
+
+fn anchor_block(b: &mut Arc<cadcraft_doc::Block>, anchors: &mut super::blocks::xref::Anchors) {
+    if b.entities.iter().any(|e| file_of(&e.kind).is_some()) {
+        anchor_store(&mut Arc::make_mut(b).entities, anchors);
+    }
+}
+
+fn anchor_store(st: &mut cadcraft_doc::EntityStore, anchors: &mut super::blocks::xref::Anchors) {
+    let paths: Vec<(cadcraft_doc::Handle, String)> = st.iter().filter_map(|e| Some((e.handle, anchors.full(file_of(&e.kind)?)?))).collect();
+    for (h, path) in paths {
+        st.modify(h, |e| match &mut e.kind {
+            EntityKind::Image(i) => i.path = path,
+            EntityKind::Table(t) => {
+                if let Some(l) = &mut t.data_link {
+                    l.path = path;
+                }
+            }
+            _ => {}
+        });
+    }
+}
+
+/// The file an object shows or is filled from: an image's, a table's data link.
+fn file_of(k: &EntityKind) -> Option<&str> {
+    match k {
+        EntityKind::Image(i) => Some(&i.path),
+        EntityKind::Table(t) => t.data_link.as_ref().map(|l| l.path.as_str()),
+        _ => None,
+    }
+}
+
+/// Load the pictures of the images and OLE objects `d` has and `before` had not: they came with the
+/// drawing file `from`. Returns one message per file that could not be loaded; its image stays a
+/// crossed-out frame.
+pub(crate) fn load_added(d: &mut Drawing, before: &Drawing, from: &str) -> Vec<String> {
     let had: BTreeSet<String> = paths(before).into_iter().collect();
     let added: Vec<String> = paths(d).into_iter().filter(|p| !had.contains(p)).collect();
     let mut rasters = d.rasters.clone();
     let (_, bytes, mut notes) = load_ole_pictures(d, &mut rasters);
-    notes.extend(load_missing(&added, None, &mut rasters, bytes));
+    notes.extend(load_missing(&added, Some(from), &mut rasters, bytes));
     d.rasters = rasters;
     notes
 }

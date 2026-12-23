@@ -188,7 +188,9 @@ fn a_block_renamed_on_import_keeps_its_records_links_and_a_name_that_fits() {
         insert(&mut plan, name);
     }
     plan.handseed = 0x9000;
-    // DOOR's record has a dictionary with an XRECORD that names the end of the block.
+    // DOOR's record has a dictionary with an XRECORD that names the end of the block, and a line of
+    // the plan.
+    let wall = line(&mut plan, 4.0, None).hex();
     let obj = |h: u64, kind: &str, tags: &[(i32, &str)]| ForeignObject {
         handle: Handle(h),
         kind: kind.into(),
@@ -199,7 +201,7 @@ fn a_block_renamed_on_import_keeps_its_records_links_and_a_name_that_fits() {
     f.targets.insert(Handle(0x7E01), ("ENDBLK".into(), "DOOR".into()));
     f.records.insert(("BLOCK_RECORD".into(), "DOOR".into()), ForeignExtra { xdict: Some(Handle(0x7F00)), ..Default::default() });
     f.objects.push(obj(0x7F00, "DICTIONARY", &[(5, "7F00"), (330, "7E00"), (100, "AcDbDictionary"), (3, "ENDS"), (360, "7F01")]));
-    f.objects.push(obj(0x7F01, "XRECORD", &[(5, "7F01"), (330, "7F00"), (100, "AcDbXrecord"), (280, "1"), (340, "7E01")]));
+    f.objects.push(obj(0x7F01, "XRECORD", &[(5, "7F01"), (330, "7F00"), (100, "AcDbXrecord"), (280, "1"), (340, "7E01"), (330, &wall)]));
     let file = save(&plan, &dir.0.join("plan.dxf"));
     let mut own = Drawing::new_metric();
     for name in ["DOOR", &long] {
@@ -214,6 +216,8 @@ fn a_block_renamed_on_import_keeps_its_records_links_and_a_name_that_fits() {
     let record = d.foreign.objects.iter().find(|o| o.kind == "XRECORD").expect("the dictionary came along");
     let link = record.tags.iter().find(|t| t.code == 340).and_then(|t| Handle::parse_hex(&t.value)).unwrap();
     assert_eq!(d.foreign.targets.get(&link), Some(&("ENDBLK".to_string(), "DOOR$IMPORT1".to_string())), "the plan's DOOR, not this drawing's");
+    let link = record.tags.iter().rev().find(|t| t.code == 330).and_then(|t| Handle::parse_hex(&t.value)).unwrap();
+    assert!(d.model.get(link).is_some_and(|e| matches!(e.kind, EntityKind::Line(_))), "the plan's line in this drawing");
 }
 
 /// The objects each dimension of model space is tied to.
@@ -222,4 +226,100 @@ fn assoc(d: &Drawing) -> Vec<Vec<Handle>> {
         .iter()
         .filter_map(|e| if let EntityKind::Dimension(dm) = &e.kind { Some(dm.assoc.iter().map(|a| a.handle).collect()) } else { None })
         .collect()
+}
+
+#[test]
+fn what_an_imported_plan_lacks_is_not_taken_from_beside_this_drawing() {
+    let dir = folder("beside");
+    let own_path = dir.0.join("own.dxf");
+    let mut own = Drawing::new_metric();
+    line(&mut own, 1.0, None);
+    save(&own, &own_path);
+    save(&own, &dir.0.join("lost.dxf"));
+    let pixels = cadcraft_engine::doc::Raster::new(2, 1, vec![255; 8]).unwrap();
+    std::fs::write(dir.0.join("gone.png"), cadcraft_io::raster::encode_png(&pixels).unwrap()).unwrap();
+    let plan = plan(&dir.0);
+    let mut s = Session::new();
+    s.open_drawing(own, "own", Some(own_path.to_string_lossy().into_owned()));
+    let r = s.execute("storey.import", &json!({ "file": plan })).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(d.block("site").unwrap().xref_status, XrefStatus::Loaded);
+    let lost = d.block("lost").unwrap();
+    assert_ne!(lost.xref_status, XrefStatus::Loaded);
+    assert!(lost.entities.is_empty(), "another file of that name is not the plan's");
+    let said = warnings(&r);
+    assert!(said.iter().any(|m| m.contains("gone.png")) && said.iter().any(|m| m.contains("lost")), "{said:?}");
+}
+
+#[test]
+fn an_imported_plan_that_refers_to_this_drawing_is_circular() {
+    let dir = folder("circular");
+    let own_path = dir.0.join("own.dxf");
+    let mut own = Drawing::new_metric();
+    line(&mut own, 1.0, None);
+    save(&own, &own_path);
+    let mut plan = Drawing::new_metric();
+    let mut b = Block::new("own");
+    b.xref_path = Some("own.dxf".into());
+    plan.blocks.insert("own".into(), Arc::new(b));
+    insert(&mut plan, "own");
+    let file = save(&plan, &dir.0.join("plan.dxf"));
+    let mut s = Session::new();
+    s.open_drawing(own, "own", Some(own_path.to_string_lossy().into_owned()));
+    let r = s.execute("storey.import", &json!({ "file": file })).unwrap();
+    assert!(warnings(&r).iter().any(|m| m.contains("circular")), "{r}");
+}
+
+#[test]
+fn files_an_imported_plan_names_are_the_ones_beside_the_plan() {
+    let dir = folder("named");
+    let png = |at: &Path, w: u32| {
+        let pixels = cadcraft_engine::doc::Raster::new(w, 1, vec![255; 4 * w as usize]).unwrap();
+        std::fs::write(at, cadcraft_io::raster::encode_png(&pixels).unwrap()).unwrap();
+    };
+    let scan = |d: &mut Drawing| {
+        let h = d.new_handle();
+        let image = Image { path: "scan.png".into(), name: "scan".into(), size: Vec2::new(2.0, 1.0), ..Image::default() };
+        d.model.push(Entity::new(h, EntityKind::Image(image)));
+    };
+    // The plan's xref shows an image, and a table of the plan is filled from a file.
+    let there = dir.0.join("plan");
+    std::fs::create_dir_all(&there).unwrap();
+    png(&there.join("scan.png"), 3);
+    let mut site = Drawing::new_metric();
+    scan(&mut site);
+    save(&site, &there.join("site.dxf"));
+    let mut maker = Session::new();
+    maker.execute("table", &json!({ "at": [0, 0], "rows": 2, "cols": 2 })).unwrap();
+    let mut plan = maker.doc().unwrap().clone();
+    let table = plan.model.last().unwrap().handle;
+    plan.model.modify(table, |e| {
+        if let EntityKind::Table(t) = &mut e.kind {
+            t.data_link = Some(cadcraft_engine::doc::DataLink { path: "rooms.csv".into(), start_row: 0 });
+        }
+    });
+    let mut b = Block::new("site");
+    b.xref_path = Some("site.dxf".into());
+    plan.blocks.insert("site".into(), Arc::new(b));
+    insert(&mut plan, "site");
+    let file = save(&plan, &there.join("plan.dxf"));
+    // This drawing has files of the same names.
+    png(&dir.0.join("scan.png"), 7);
+    std::fs::write(dir.0.join("rooms.csv"), "mine,1\n").unwrap();
+    let own_path = dir.0.join("own.dxf");
+    let mut own = Drawing::new_metric();
+    scan(&mut own);
+    save(&own, &own_path);
+    let mut s = Session::new();
+    s.execute("open", &json!({ "path": own_path.to_string_lossy() })).unwrap();
+    let r = s.execute("storey.import", &json!({ "file": file })).unwrap();
+    assert!(warnings(&r).is_empty(), "{r}");
+    let d = s.doc().unwrap();
+    let widths = |d: &Drawing, st: &cadcraft_engine::doc::EntityStore| -> Vec<Option<u32>> {
+        st.iter().filter_map(|e| if let EntityKind::Image(i) = &e.kind { Some(d.rasters.get(&i.path).map(|r| r.width())) } else { None }).collect()
+    };
+    assert_eq!(widths(d, &d.block("site").unwrap().entities), [Some(3)], "the plan's image");
+    assert_eq!(widths(d, &d.model), [Some(7)], "this drawing's image");
+    let r = s.execute("datalinkupdate", &json!({})).unwrap();
+    assert_eq!(r["updated"], 0, "{r}");
 }

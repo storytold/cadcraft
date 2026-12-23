@@ -219,7 +219,8 @@ fn snapshot(cur: &Drawing, c: &Comparison, folders: &Folders) -> Snapshot {
         .space(&c.space)
         .into_iter()
         .flat_map(EntityStore::iter)
-        .filter(|e| !matches!(e.kind, EntityKind::Viewport(_)))
+        // Other storeys were not compared: they are left out rather than shown as the same.
+        .filter(|e| !matches!(e.kind, EntityKind::Viewport(_)) && (cur.on_current_storey(e) || ours.contains(&e.handle)))
         .take(MAX_OBJECTS)
         .map(|e| (e.as_ref(), if ours.contains(&e.handle) { THIS } else { COMMON }))
         .collect();

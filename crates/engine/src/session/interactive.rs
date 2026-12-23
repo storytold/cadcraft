@@ -556,6 +556,7 @@ impl Session {
                 run.machine.begin(self)
             }
         };
+        self.follow_restored(&mut run.before);
         // Redraw what the command has added so far (LINE adds a segment per point), not only when it ends.
         if let Ok(st) = self.state_mut()
             && !Arc::ptr_eq(&run.before, &st.doc)
@@ -620,7 +621,7 @@ impl Session {
         }
     }
 
-    fn finish_guarded(&mut self, run: Running, cancelled: bool) {
+    fn finish_guarded(&mut self, mut run: Running, cancelled: bool) {
         // A typed selection mode or SIngle never outlives its command.
         self.select_mode = None;
         self.select_single = false;
@@ -665,6 +666,7 @@ impl Session {
         if let Some(m) = cmd::storey::guard(self, &run.before, &run.selection_before, None, &run.id) {
             self.echo(m);
         }
+        self.follow_restored(&mut run.before);
         // A transparent command's changes belong to the command it ran inside, and a command a
         // LISP routine ran belongs to the routine's single undo step (the routine keeps it for U
         // inside it).
