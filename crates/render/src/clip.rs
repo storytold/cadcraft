@@ -338,9 +338,16 @@ pub struct PolyClip {
     tris_whole: bool,
 }
 
-/// Most (input triangle, region triangle) pairs one clip examines: a crafted file can hold millions of
-/// each, and pairs that clip to nothing never grow the output (#4268).
-const MAX_CLIP_PAIRS: usize = 64_000_000;
+/// Most (input triangle, region triangle) pairs one clip, or one sweep of an append over many fills
+/// cut to an outline, examines: a crafted file can hold millions of each, and pairs that clip to nothing never grow the
+/// output (#4268).
+pub(crate) const MAX_CLIP_PAIRS: usize = 64_000_000;
+
+#[cfg(test)]
+thread_local! {
+    /// The (input triangle, region triangle) pairs examined on this thread, for tests that count work.
+    pub(crate) static PAIRS_EXAMINED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 impl PolyClip {
     /// A clip region for `poly` (see [`clean_polygon`]); `None` for a degenerate outline.
@@ -499,14 +506,15 @@ impl PolyClip {
     /// [`MAX_OUTLINE_FILL_POINTS`] points or `MAX_CLIP_PAIRS` triangle pairs (for hostile files);
     /// false with the triangles that fit when it stopped at any of them.
     pub fn clip_triangles_within(&self, tris: &[Vec2], max: usize) -> (Vec<Vec2>, bool) {
-        self.clip_triangles_budget(tris, max, MAX_CLIP_PAIRS)
+        let mut pairs = MAX_CLIP_PAIRS;
+        self.clip_triangles_spending(tris, max, &mut pairs)
     }
-    /// [`PolyClip::clip_triangles_within`] that also stops (false) once more than `budget`
-    /// (input triangle, region triangle) pairs were examined, however little each one yields.
-    fn clip_triangles_budget(&self, tris: &[Vec2], max: usize, budget: usize) -> (Vec<Vec2>, bool) {
+    /// [`PolyClip::clip_triangles_within`] spending `pairs`, the (input triangle, region triangle)
+    /// pairs it may still examine, however little each one yields: false once a triangle needs
+    /// more than are left. The fills of one sweep of an append share a budget: together they examine no more than one may.
+    pub(crate) fn clip_triangles_spending(&self, tris: &[Vec2], max: usize, pairs: &mut usize) -> (Vec<Vec2>, bool) {
         let max = max.min(MAX_OUTLINE_FILL_POINTS);
         let mut out = Vec::new();
-        let mut pairs = 0usize;
         for t in tris.as_chunks::<3>().0 {
             let tb = Bounds2::from_points(t.iter().copied());
             if !tb.intersects(&self.bounds) {
@@ -519,10 +527,12 @@ impl PolyClip {
                 }
                 continue;
             }
-            pairs = pairs.saturating_add(self.tris.len());
-            if pairs > budget {
+            let Some(left) = pairs.checked_sub(self.tris.len()) else {
                 return (out, false);
-            }
+            };
+            *pairs = left;
+            #[cfg(test)]
+            PAIRS_EXAMINED.with(|n| n.set(n.get() + self.tris.len()));
             for (c, cb) in &self.tris {
                 if !cb.intersects(&tb) {
                     continue;
@@ -791,10 +801,11 @@ mod tests {
         let c = notched();
         let tri = [Vec2::new(-5.0, 0.0), Vec2::new(5.0, 0.0), Vec2::new(5.0, 10.0)];
         let tris: Vec<Vec2> = tri.iter().copied().cycle().take(3 * 1000).collect();
-        let (_, whole) = c.clip_triangles_budget(&tris, usize::MAX, c.tris.len() * 999);
+        let (_, whole) = c.clip_triangles_spending(&tris, usize::MAX, &mut (c.tris.len() * 999));
         assert!(!whole);
-        let (out, whole) = c.clip_triangles_budget(&tris, usize::MAX, c.tris.len() * 1000);
-        assert!(whole && !out.is_empty());
+        let mut left = c.tris.len() * 1000;
+        let (out, whole) = c.clip_triangles_spending(&tris, usize::MAX, &mut left);
+        assert!(whole && !out.is_empty() && left == 0, "{left} pairs left");
         assert_eq!(c.clip_triangles_within(&tris, usize::MAX), (out, true));
     }
 

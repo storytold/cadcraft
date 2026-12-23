@@ -272,10 +272,29 @@ fn seen(cull: &Cull, me: &Entity, win: &Bounds2) -> bool {
 ///
 /// Both passes share the list's pattern cells ([`pen::MAX_PATTERN_CELLS`]), and a build cancelled
 /// (`opts`) by the end of the first pass doesn't start again: its list is discarded.
+///
+/// Fills cut to an outline examine at most [`clip::MAX_CLIP_PAIRS`] pairs in each sweep over the
+/// contents: the first pass and, starting again, the measure, the plain clips and the outline
+/// clips. A sweep has its own budget, so starting again doesn't lose a fill to what the first
+/// pass spent, nor a plain fill to an outline.
 fn append_styled(dst: &mut DisplayList, src: &mut DisplayList, unit_mm: f64, clip: &Clip, limits: Limits, opts: &Options) -> bool {
+    append_styled_spending(dst, src, unit_mm, clip, limits, opts, clip::MAX_CLIP_PAIRS)
+}
+
+/// [`append_styled`] with `sweep` pairs for each of its sweeps.
+fn append_styled_spending(
+    dst: &mut DisplayList,
+    src: &mut DisplayList,
+    unit_mm: f64,
+    clip: &Clip,
+    limits: Limits,
+    opts: &Options,
+    sweep: usize,
+) -> bool {
     let pens = std::mem::take(&mut src.pens);
     let truncated = src.truncated;
     let mut budget = pen::MAX_PATTERN_CELLS;
+    let mut pairs = sweep;
     let replaced = pen::apply_pens(src, &pens, unit_mm, limits.points.saturating_sub(held(dst)), &mut budget);
     #[cfg(test)]
     tests::WORK.with(|w| w.set(tests::Work { cells: w.get().cells + (pen::MAX_PATTERN_CELLS - budget), ..w.get() }));
@@ -286,7 +305,7 @@ fn append_styled(dst: &mut DisplayList, src: &mut DisplayList, unit_mm: f64, cli
     let fits = src.prims.iter().enumerate().all(|(i, p)| {
         let outline = outlines.next_if_eq(&i).is_some();
         let before = std::mem::replace(&mut dst.truncated, false);
-        let fits = clip_prim(dst, src, p, clip, limits);
+        let fits = clip_prim(dst, src, p, clip, limits, &mut pairs);
         outline_cut |= outline && dst.truncated;
         dst.truncated |= before;
         fits
@@ -320,10 +339,11 @@ fn append_styled(dst: &mut DisplayList, src: &mut DisplayList, unit_mm: f64, cli
     after.push((0, 0));
     let free = Limits { points: limits.points.saturating_sub(held(dst)), prims: limits.prims.saturating_sub(dst.prims.len()) };
     let (mut points_after, mut pieces_after) = (0usize, 0usize);
+    let mut pairs = sweep;
     for (i, p) in src.prims.iter().enumerate().rev() {
         let mut one = DisplayList::default();
         let room = Limits { points: free.points.saturating_sub(points_after), prims: free.prims.saturating_sub(pieces_after) };
-        let fits = clip_prim(&mut one, src, p, clip, room);
+        let fits = clip_prim(&mut one, src, p, clip, room, &mut pairs);
         #[cfg(test)]
         tests::WORK.with(|w| w.set(tests::Work { measured: w.get().measured + 1, pieces: w.get().pieces + one.prims.len(), ..w.get() }));
         if !fits {
@@ -335,6 +355,7 @@ fn append_styled(dst: &mut DisplayList, src: &mut DisplayList, unit_mm: f64, cli
             *a = (points_after, pieces_after);
         }
     }
+    let (mut pairs, mut outline_pairs) = (sweep, sweep);
     for (i, p) in src.prims.iter().enumerate() {
         // The room the plain contents after this primitive leave: its outline must fit in it.
         let (points, pieces) = after.get(i + 1).copied().unwrap_or_default();
@@ -358,7 +379,7 @@ fn append_styled(dst: &mut DisplayList, src: &mut DisplayList, unit_mm: f64, cli
         }) {
             #[cfg(test)]
             tests::WORK.with(|w| w.set(tests::Work { outline: w.get().outline + out.pts.len(), ..w.get() }));
-            match clipped_outline(p, out, clip, room) {
+            match clipped_outline(p, out, clip, room, &mut outline_pairs) {
                 Some(cut) => {
                     if !cut.prims.iter().all(|q| push_raw(dst, q, q.kind, cut.points(q), limits)) {
                         return false;
@@ -368,7 +389,7 @@ fn append_styled(dst: &mut DisplayList, src: &mut DisplayList, unit_mm: f64, cli
                 None => dst.truncated = true,
             }
         }
-        if !clip_prim(dst, src, p, clip, limits) {
+        if !clip_prim(dst, src, p, clip, limits, &mut pairs) {
             return false;
         }
     }
@@ -378,7 +399,7 @@ fn append_styled(dst: &mut DisplayList, src: &mut DisplayList, unit_mm: f64, cli
 /// The pen geometry `out` of primitive `p` (see [`pen::geometry`]) clipped to `clip`, or `None`
 /// when it doesn't fit whole: made only in part, or clipped larger than `room` holds (or cut
 /// short by the clip's own ceiling).
-fn clipped_outline(p: &DPrim, out: pen::Out, clip: &Clip, room: Limits) -> Option<DisplayList> {
+fn clipped_outline(p: &DPrim, out: pen::Out, clip: &Clip, room: Limits, pairs: &mut usize) -> Option<DisplayList> {
     if out.full {
         return None;
     }
@@ -387,7 +408,7 @@ fn clipped_outline(p: &DPrim, out: pen::Out, clip: &Clip, room: Limits) -> Optio
     let q = DPrim { kind: Kind::Tris, start: 0, len, lw: 0.0, ..*p };
     let mut cut = DisplayList::default();
     // A clip that leaves anything out marks `cut`.
-    clip_prim(&mut cut, &outline, &q, clip, room);
+    clip_prim(&mut cut, &outline, &q, clip, room, pairs);
     (!cut.truncated).then_some(cut)
 }
 
@@ -496,20 +517,30 @@ pub(crate) enum Clip<'a> {
 }
 
 /// Append `src` to `dst`, clipped to `clip`, within `limits`; false once a piece did not fit
-/// (`dst` is then marked truncated and nothing after that piece is appended).
+/// (`dst` is then marked truncated and nothing after that piece is appended). Its fills cut to an
+/// outline share one budget of [`clip::MAX_CLIP_PAIRS`] pairs.
 pub(crate) fn append_clipped(dst: &mut DisplayList, src: &DisplayList, clip: &Clip, limits: Limits) -> bool {
-    src.prims.iter().all(|p| clip_prim(dst, src, p, clip, limits))
+    let mut pairs = clip::MAX_CLIP_PAIRS;
+    append_clipped_spending(dst, src, clip, limits, &mut pairs)
+}
+
+/// [`append_clipped`] spending `pairs`, the (triangle, region triangle) pairs its fills cut to an
+/// outline may still examine.
+pub(crate) fn append_clipped_spending(dst: &mut DisplayList, src: &DisplayList, clip: &Clip, limits: Limits, pairs: &mut usize) -> bool {
+    src.prims.iter().all(|p| clip_prim(dst, src, p, clip, limits, pairs))
 }
 
 /// Append `src` to `dst` clipped to `clip` within `limits`, keeping each primitive's plot style
 /// pen and, for a glyph that the clip leaves whole, its plotted text (an XCLIP-clipped block
-/// reference); false once a piece did not fit, as [`append_clipped`].
+/// reference); false once a piece did not fit, and with one budget of outline clip pairs, as
+/// [`append_clipped`].
 pub(crate) fn append_clipped_keep(dst: &mut DisplayList, src: &DisplayList, clip: &Clip, limits: Limits) -> bool {
     let texts: std::collections::HashMap<usize, &PlotText> =
         src.texts.iter().filter(|t| t.prim != PlotText::NONE && t.prim != PlotText::CLIPPED).map(|t| (t.prim as usize, t)).collect();
+    let mut pairs = clip::MAX_CLIP_PAIRS;
     for (i, p) in src.prims.iter().enumerate() {
         let first = dst.prims.len();
-        let fits = clip_prim(dst, src, p, clip, limits);
+        let fits = clip_prim(dst, src, p, clip, limits, &mut pairs);
         // Each piece keeps its source's layer (block contents not on layer 0 keep theirs).
         if let Some(layer) = src.prim_layers.get(i).copied() {
             for k in first..dst.prims.len() {
@@ -539,20 +570,22 @@ pub(crate) fn append_clipped_keep(dst: &mut DisplayList, src: &DisplayList, clip
 }
 
 /// Append primitive `p` of `src` to `dst`, clipped to `clip`, within `limits`; false when a piece
-/// did not fit (the pieces after it are not appended).
+/// did not fit (the pieces after it are not appended). `pairs` is what the append has left of its
+/// budget of (triangle, region triangle) pairs for fills cut to an outline, shared by all its
+/// primitives.
 ///
 /// Lines and fills are clipped within the room `dst` has left, since a clip can make far more
 /// points than `p` has: the pieces, or the triangles, that fit are appended and the rest is left
 /// out, without building it first.
-fn clip_prim(dst: &mut DisplayList, src: &DisplayList, p: &DPrim, clip: &Clip, limits: Limits) -> bool {
+fn clip_prim(dst: &mut DisplayList, src: &DisplayList, p: &DPrim, clip: &Clip, limits: Limits, pairs: &mut usize) -> bool {
     let pts = src.points(p);
     let cap = limits.left(dst);
     let pieces = |dst: &mut DisplayList, (cut, all): (Vec<Vec<Vec2>>, bool)| {
         cut.iter().all(|piece| push_raw(dst, p, Kind::Polyline, piece, limits)) && whole(dst, all)
     };
     // A fill clip stops where the room `dst` has left ends, or with room left at an outline
-    // clip's own ceilings ([`clip::MAX_OUTLINE_FILL_POINTS`] points, or its budget of triangle
-    // pairs). Both mark the list; only the first stops what comes after.
+    // clip's own ceilings ([`clip::MAX_OUTLINE_FILL_POINTS`] points, or the triangle pairs the
+    // append has left). Both mark the list; only the first stops what comes after.
     let fill = |dst: &mut DisplayList, (cut, all): (Vec<Vec2>, bool)| {
         let room = cut.len().saturating_add(3) <= cap.points;
         push_raw(dst, p, p.kind, &cut, limits) && (whole(dst, all) || room)
@@ -565,7 +598,7 @@ fn clip_prim(dst: &mut DisplayList, src: &DisplayList, p: &DPrim, clip: &Clip, l
         (Kind::Tris | Kind::Mask, Clip::Poly(c)) => {
             // Cut against region triangles that stop short: drawn as far as they reach (#3636).
             dst.truncated |= c.may_leave_out(pts);
-            fill(dst, c.clip_triangles_within(pts, cap.points))
+            fill(dst, c.clip_triangles_spending(pts, cap.points, pairs))
         }
         (Kind::Tris | Kind::Mask, Clip::Outside(c)) => fill(dst, c.clip_triangles_outside_within(pts, cap.points)),
         (Kind::Point, _) => {
@@ -722,6 +755,51 @@ mod tests {
         l
     }
 
+    #[test]
+    fn the_fills_of_one_append_share_its_budget_of_clip_pairs() {
+        // A triangle that crosses the outline is cut against every region triangle, each pair one
+        // unit of work. Three such fills in one append share its budget: once it is spent, the
+        // fills left examine no more pairs and are drawn as far as they got, the list says so, and
+        // the point after them is still drawn. A budget for each fill would let every one of them
+        // spend it again.
+        let notched = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (5.0, 4.0), (0.0, 10.0)].map(|(x, y)| Vec2::new(x, y));
+        let c = clip::PolyClip::new(&notched).unwrap();
+        let crossing = [Vec2::new(-5.0, 0.0), Vec2::new(5.0, 0.0), Vec2::new(5.0, 10.0)];
+        let fill: Vec<Vec2> = crossing.into_iter().cycle().take(3 * 100).collect();
+        let prim = |kind, start: usize, len: usize| DPrim {
+            handle: Handle(1),
+            color: cadcraft_color::Rgb(255, 0, 0),
+            aci7: false,
+            lw: 0.0,
+            transparency: 0,
+            kind,
+            start: start as u32,
+            len: len as u32,
+        };
+        let fills = |n: usize| {
+            let mut prims: Vec<DPrim> = (0..n).map(|i| prim(Kind::Tris, i * fill.len(), fill.len())).collect();
+            prims.push(prim(Kind::Point, 0, 1));
+            DisplayList { prims, verts: vec![Vec2::new(5.0, 2.0)], tris: fill.repeat(n), ..DisplayList::default() }
+        };
+        let limits = Limits { points: MAX_DISPLAY_POINTS, prims: MAX_DISPLAY_PRIMS };
+        let appended = |src: &DisplayList, pairs: usize| {
+            clip::PAIRS_EXAMINED.with(|n| n.set(0));
+            let (mut dst, mut pairs) = (DisplayList::default(), pairs);
+            let fits = append_clipped_spending(&mut dst, src, &Clip::Poly(&c), limits, &mut pairs);
+            (fits, dst, clip::PAIRS_EXAMINED.with(std::cell::Cell::get))
+        };
+        // One fill alone, with all the pairs it needs: what it costs and what it draws.
+        let (fits, one, cost) = appended(&fills(1), usize::MAX);
+        assert!(fits && !one.truncated && cost > 0 && !one.tris.is_empty(), "{cost} pairs");
+        // Three fills with pairs for one and a half: the first is drawn whole, the rest as far as
+        // the pairs left reach, and the point after them.
+        let budget = cost + cost / 2;
+        let (fits, three, spent) = appended(&fills(3), budget);
+        assert!(spent > cost && spent <= budget, "{spent} pairs examined for a budget of {budget}");
+        assert!(fits && three.truncated && three.tris.get(..one.tris.len()) == Some(&one.tris[..]));
+        assert_eq!(three.prims.last().map(|p| p.kind), Some(Kind::Point));
+    }
+
     /// `src` appended to an empty list clipped to the square 0..100 within `points` and `prims`.
     fn appended(src: &DisplayList, points: usize, prims: usize) -> (bool, DisplayList) {
         let (mut dst, mut src) = (DisplayList::default(), src.clone());
@@ -810,6 +888,38 @@ mod tests {
         assert!(fits && !all.truncated && kinds(&all) == [&[Kind::Tris][..], &polylines, &[Kind::Point]].concat(), "{:?}", kinds(&all));
         let (fits, l) = appended(&src, usize::MAX, 4);
         assert!(fits && l.truncated && kinds(&l) == [&polylines[..], &[Kind::Point]].concat(), "{:?}", kinds(&l));
+    }
+
+    #[test]
+    fn starting_again_has_the_pairs_for_a_fill_its_first_pass_cut() {
+        // A wide styled line across a notched outline, then a plain fill across it, with pairs for
+        // the fill alone. The first pass spends them on the line's outline, which is cut short, so
+        // the append starts again. The line keeps its plain line, and the fill, clipped with its
+        // own budget, is drawn whole: what the first pass spent is not taken from it, nor what the
+        // outline spends again.
+        let notched = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (5.0, 4.0), (0.0, 10.0)].map(|(x, y)| Vec2::new(x, y));
+        let c = clip::PolyClip::new(&notched).unwrap();
+        let butt = Pen { end: EndStyle::Butt, ..Pen::default() };
+        let across = [Vec2::new(-5.0, 2.0), Vec2::new(15.0, 2.0)];
+        let mut src = contents(&[(&across, 1.0, butt)]);
+        let fill = [Vec2::new(-5.0, 0.0), Vec2::new(5.0, 0.0), Vec2::new(5.0, 10.0)];
+        src.prims.push(DPrim { kind: Kind::Tris, start: src.tris.len() as u32, len: 3, lw: 0.0, ..src.prims[0] });
+        src.tris.extend(fill);
+        src.pens.push(Pen::default());
+        let mut alone = DisplayList::default();
+        clip::PAIRS_EXAMINED.with(|n| n.set(0));
+        assert!(append_clipped(
+            &mut alone,
+            &DisplayList { prims: vec![src.prims[src.prims.len() - 1]], ..src.clone() },
+            &Clip::Poly(&c),
+            Limits::BUILD
+        ));
+        let cost = clip::PAIRS_EXAMINED.with(std::cell::Cell::get);
+        assert!(cost > 0 && !alone.truncated && !alone.tris.is_empty(), "{cost} pairs");
+        let mut dst = DisplayList::default();
+        assert!(append_styled_spending(&mut dst, &mut src, 1.0, &Clip::Poly(&c), Limits::BUILD, &Options::default(), cost));
+        assert!(dst.truncated && kinds(&dst) == [Kind::Polyline, Kind::Tris], "{:?}", kinds(&dst));
+        assert_eq!(dst.tris, alone.tris);
     }
 
     #[test]
