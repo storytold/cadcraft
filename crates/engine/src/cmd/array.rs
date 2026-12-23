@@ -197,6 +197,8 @@ pub(crate) fn explode_array(d: &Drawing, e: &Entity) -> Option<Vec<Entity>> {
     let p = d.array_params(e)?;
     let blk = d.block(&ins.block)?;
     let m = ins.transform(blk.base.xy());
+    // An array reference out of plan leaves every height alone, so its items' own Z isn't added.
+    let in_plan = crate::snap::plan_z(&e.common, ins, (0.0, 1.0)).is_some();
     // Count first: a hostile array must be refused before any entity is cloned.
     let total = blk
         .entities
@@ -211,14 +213,14 @@ pub(crate) fn explode_array(d: &Drawing, e: &Entity) -> Option<Vec<Entity>> {
     }
     let mut out = Vec::with_capacity(total);
     for item in blk.entities.iter() {
-        let item = placed(e, blk, item, &m);
+        let item = placed(e, blk, item, &m, in_plan);
         let source = match &item.kind {
             EntityKind::Insert(i) if i.block.eq_ignore_ascii_case(&p.source) => d.block(&i.block).map(|b| (i.transform(b.base.xy()), b)),
             _ => None,
         };
         match source {
             Some((im, b)) => {
-                out.extend(b.entities.iter().map(|se| placed(&item, b, se, &im)));
+                out.extend(b.entities.iter().map(|se| placed(&item, b, se, &im, in_plan)));
             }
             None => out.push(item),
         }
@@ -227,11 +229,12 @@ pub(crate) fn explode_array(d: &Drawing, e: &Entity) -> Option<Vec<Entity>> {
 }
 
 /// `child` of the block `blk` referenced by `parent`, moved by `m` and to the heights the reference
-/// draws it at, with layer 0 and ByBlock properties taken from the reference (as EXPLODE does).
-fn placed(parent: &Entity, blk: &Block, child: &Entity, m: &Mat3) -> Entity {
+/// draws it at (`heights`; else its own are kept), with layer 0 and ByBlock properties taken from
+/// the reference (as EXPLODE does).
+fn placed(parent: &Entity, blk: &Block, child: &Entity, m: &Mat3, heights: bool) -> Entity {
     let mut ne = child.clone();
     ne.kind.transform(m);
-    if let EntityKind::Insert(ins) = &parent.kind {
+    if heights && let EntityKind::Insert(ins) = &parent.kind {
         place_in_z(&parent.common, ins, blk, &child.kind, &mut ne);
     }
     if ne.common.layer == "0" {

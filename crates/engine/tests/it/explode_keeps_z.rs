@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Block, Circle, Entity, EntityKind, Handle, Helix, Insert, Line};
-use cadcraft_engine::geom::{Mat3, Vec3};
+use cadcraft_engine::doc::{Block, Circle, Entity, EntityKind, Handle, Hatch, Helix, Insert, Line, LwPolyline};
+use cadcraft_engine::geom::{Mat3, PolyVertex, Vec2, Vec3};
 use serde_json::json;
 
 fn block(s: &mut Session, name: &str, base: Vec3, kinds: Vec<EntityKind>) {
@@ -172,4 +172,60 @@ fn a_raised_array_explodes_with_its_levels() {
     let mut z = line_z(&s);
     z.sort_by(|a, b| a.0.total_cmp(&b.0));
     assert_eq!(z, vec![(105.0, 107.0), (105.0, 107.0), (115.0, 117.0), (115.0, 117.0)]);
+}
+
+/// A polyline or hatch facing down has its elevation along -Z: elevation 5 is at Z -5, which the
+/// reference draws at 10 + 3 * (-5 - 2) = -11.
+#[test]
+fn pieces_facing_down_explode_at_their_world_height() {
+    let vertices = vec![PolyVertex::new(Vec2::new(0.0, 0.0)), PolyVertex::with_bulge(Vec2::new(4.0, 0.0), 1.0), PolyVertex::new(Vec2::new(4.0, 2.0))];
+    let hatch: Hatch = serde_json::from_value(json!({
+        "pattern": "SOLID", "solid": true, "loops": [{ "vertices": &vertices, "outer": true }], "elevation": 5.0
+    }))
+    .unwrap();
+    let polyline = LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 5.0, plinegen: false };
+    // With X and Y scales that differ the polyline comes out as lines and elliptical arcs, whose
+    // points are in world coordinates.
+    for (scale, pieces) in [(Vec3::new(2.0, 2.0, 3.0), 2), (Vec3::new(2.0, 0.5, 3.0), 3)] {
+        let mut s = Session::new();
+        let mut b = Block::new("D");
+        b.base = Vec3::new(0.0, 0.0, 2.0);
+        for kind in [EntityKind::LwPolyline(polyline.clone()), EntityKind::Hatch(hatch.clone())] {
+            let mut e = Entity::new(s.doc_mut().unwrap().new_handle(), kind);
+            e.common.extrusion = Vec3::new(0.0, 0.0, -1.0);
+            b.entities.push(e);
+        }
+        s.doc_mut().unwrap().blocks.insert("D".into(), Arc::new(b));
+        let h = s.add_entity(reference("D", Vec3::new(30.0, 40.0, 10.0), scale, 0.0)).unwrap();
+        s.execute("explode", &json!({ "handles": [h.hex()] })).unwrap();
+        let mut z = Vec::new();
+        for e in s.doc().unwrap().model.iter() {
+            match &e.kind {
+                EntityKind::LwPolyline(p) => z.push(p.elevation * e.common.extrusion.z),
+                EntityKind::Hatch(h) => z.push(h.elevation * e.common.extrusion.z),
+                EntityKind::Line(l) => z.extend([l.a.z, l.b.z]),
+                EntityKind::Ellipse(el) => z.push(el.center.z),
+                k => panic!("unexpected piece {k:?}"),
+            }
+        }
+        assert_eq!(s.doc().unwrap().model.iter().count(), pieces);
+        assert!(z.iter().all(|z| (z + 11.0).abs() < 1e-9), "{scale:?}: {z:?}");
+    }
+}
+
+/// An array reference in a mirrored or tilted plane leaves the heights of its source objects
+/// alone, the Z of its rows included.
+#[test]
+fn an_array_out_of_plan_leaves_the_heights_alone() {
+    for normal in [Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.6, 0.0, 0.8)] {
+        let mut s = Session::new();
+        let line = EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 5.0), b: Vec3::new(1.0, 0.0, 7.0) });
+        let h = s.add_entity(line).unwrap();
+        let p = json!({ "handles": [h.hex()], "rows": 2, "cols": 1, "rowSpacing": 4, "rowElevation": 10, "associative": true });
+        let r = s.execute("arrayrect", &p).unwrap();
+        let a = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+        s.doc_mut().unwrap().modify_entity(a, |e| e.common.extrusion = normal).unwrap();
+        s.execute("explode", &json!({ "handles": [a.hex()] })).unwrap();
+        assert_eq!(line_z(&s), vec![(5.0, 7.0); 2], "{normal:?}");
+    }
 }
