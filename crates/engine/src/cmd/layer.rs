@@ -283,6 +283,7 @@ fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         merge::rename_in_viewports(d, &old, &nn);
+        rename_in_states(d, &std::collections::HashMap::from([(old.to_ascii_lowercase(), nn.clone())]));
         d.rename_proxy_layer(&old, &nn);
         if cur.eq_ignore_ascii_case(&old) {
             d.header.set_str("CLAYER", &nn);
@@ -519,6 +520,30 @@ pub(crate) fn restore_state(d: &mut cadcraft_doc::Drawing, st: &cadcraft_doc::La
         }
         if has(S::TRANSPARENCY) {
             l.transparency = saved.transparency;
+        }
+    }
+}
+
+/// Point every saved layer state, view snapshots included, at renamed layers: `renames` holds the
+/// new names by lower-case old name. AutoCAD's states hold layers by handle, so they follow a
+/// rename. An entry that already has a new name is of a layer the drawing no longer has, as a
+/// layer can't be renamed to a name in use: it goes, or it would set the renamed layer.
+pub(crate) fn rename_in_states(d: &mut cadcraft_doc::Drawing, renames: &std::collections::HashMap<String, String>) {
+    let new_names: std::collections::HashSet<String> = renames.values().map(|n| n.to_ascii_lowercase()).collect();
+    for st in &mut d.layer_states {
+        st.layers.retain_mut(|l| {
+            let name = l.name.to_ascii_lowercase();
+            if let Some(new) = renames.get(&name) {
+                l.name.clone_from(new);
+                return true;
+            }
+            !new_names.contains(&name)
+        });
+        let current = st.current.to_ascii_lowercase();
+        if let Some(new) = renames.get(&current) {
+            st.current.clone_from(new);
+        } else if new_names.contains(&current) {
+            st.current.clear();
         }
     }
 }
