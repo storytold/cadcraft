@@ -22,7 +22,7 @@ fn dxf(src: &str) -> String {
 
 /// A session with DOOR (Width's end grip 9 shown in the Open state, the visibility grip 10) and
 /// a reference to it at (100, 0).
-fn session() -> (Session, Handle) {
+pub(crate) fn session() -> (Session, Handle) {
     session_with(|src| src)
 }
 

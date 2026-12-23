@@ -22,10 +22,8 @@ use crate::{Block, Drawing, Entity, EntityKind, HAlign, Handle, RawTag, Text, VA
 
 /// Xdata application naming a copied object's object in the dynamic block (its element tag).
 const ETAG: &str = "AcDbBlockRepETag";
-/// Xdata application naming an anonymous block's dynamic block.
-const BTAG: &str = "AcDbBlockRepBTag";
 
-fn tag(code: i32, value: impl Into<String>) -> RawTag {
+pub(super) fn tag(code: i32, value: impl Into<String>) -> RawTag {
     RawTag { code, value: value.into() }
 }
 
@@ -58,7 +56,7 @@ fn entry(d: &Drawing, dict: Handle, key: &str) -> Option<Handle> {
 }
 
 /// The object entry `key` (any case) of dictionary object `o` names.
-fn dictionary_entry(o: &ForeignObject, key: &str) -> Option<Handle> {
+pub(super) fn dictionary_entry(o: &ForeignObject, key: &str) -> Option<Handle> {
     let mut tags = o.tags.iter();
     while let Some(t) = tags.next() {
         if t.code == 3 && t.value.eq_ignore_ascii_case(key) {
@@ -1491,7 +1489,7 @@ fn apply(
         }
     }
     if let Some(rec) = def_record {
-        let xdata = vec![tag(1001, BTAG), tag(1070, "1"), tag(1005, rec.hex())];
+        let xdata = super::made_from_xdata(rec);
         f.records.insert(("BLOCK_RECORD".into(), name.to_ascii_uppercase()), ForeignExtra { xdata, ..Default::default() });
     }
     // A block-coordinate change of an attribute definition, seen in the drawing (through the
@@ -1815,7 +1813,7 @@ fn templates(d: &Drawing, def_record: Handle) -> HashMap<String, Vec<RawTag>> {
 }
 
 /// A dictionary object `h` owned by `owner` with `entries`.
-fn dictionary(h: Handle, owner: Handle, entries: &[(&str, Handle)]) -> ForeignObject {
+pub(super) fn dictionary(h: Handle, owner: Handle, entries: &[(&str, Handle)]) -> ForeignObject {
     let mut tags = vec![tag(5, h.hex()), tag(330, owner.hex()), tag(100, "AcDbDictionary"), tag(280, "1"), tag(281, "1")];
     for (k, v) in entries {
         tags.push(tag(3, *k));

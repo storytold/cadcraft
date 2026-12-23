@@ -172,12 +172,15 @@ fn block_from(s: &mut Session, h: Handle, hs: &[Handle], base: Vec2) -> Result<S
     let name = d.anonymous_block_name("*U");
     let mut b = Block::new(&name);
     b.base = v3(inv.apply(base));
+    let mut copies = Vec::new();
     for mut e in ents {
-        e.handle = d.new_handle();
+        let from = std::mem::replace(&mut e.handle, d.new_handle());
+        copies.push((from, e.handle));
         e.kind.transform(&inv);
         b.entities.push(e);
     }
     d.blocks.insert(name.clone(), Arc::new(b));
+    super::super::merge::copy_representations(s, &copies)?;
     Ok(name)
 }
 
@@ -281,16 +284,20 @@ fn open_source(s: &mut Session, h: Handle, item: (u32, u32, u32)) -> Result<Vec<
     let space = d.space_of(h).unwrap_or_default();
     let d = s.doc_mut()?;
     let mut out = Vec::new();
+    let mut copies = Vec::new();
     for e in src.entities.iter() {
         let mut ne = (**e).clone();
         ne.handle = d.new_handle();
         ne.kind.transform(&m);
+        copies.push((e.handle, ne.handle));
         out.push(ne.handle);
         d.ensure_layer(&ne.common.layer);
         if let Some(st) = d.space_mut(&space) {
             st.push(ne);
         }
     }
+    super::super::merge::copy_representations(s, &copies)?;
+    let d = s.doc_mut()?;
     let first_new = d.handseed;
     let mut b = (*blk).clone();
     if let Some(a) = &mut b.array {
@@ -359,12 +366,16 @@ fn close_source(s: &mut Session, save: bool) -> Result<Value> {
     let d = s.doc_mut()?;
     let name = d.anonymous_block_name("*U");
     let mut nb = Block::new(&name);
+    let mut copies = Vec::new();
     for mut e in ents {
-        e.handle = d.new_handle();
+        let from = std::mem::replace(&mut e.handle, d.new_handle());
+        copies.push((from, e.handle));
         e.kind.transform(&inv);
         nb.entities.push(e);
     }
     d.blocks.insert(name.clone(), Arc::new(nb));
+    super::super::merge::copy_representations(s, &copies)?;
+    let d = s.doc_mut()?;
     for h in &objs {
         d.remove_entity(*h);
     }

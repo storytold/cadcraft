@@ -231,11 +231,15 @@ pub(crate) fn make_block(s: &mut Session, name: &str, base: Vec2, hs: &[Handle],
     b.base = v3(base);
     b.description = description.to_string();
     let doc = s.doc_mut()?;
+    let mut copies = Vec::new();
     for mut e in ents {
-        e.handle = doc.new_handle();
+        let from = std::mem::replace(&mut e.handle, doc.new_handle());
+        copies.push((from, e.handle));
         b.entities.push(e);
     }
     doc.blocks.insert(name.to_string(), Arc::new(b));
+    super::merge::copy_representations(s, &copies)?;
+    let doc = s.doc_mut()?;
     match keep {
         Keep::Retain => {}
         Keep::Convert => {
