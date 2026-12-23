@@ -1848,7 +1848,7 @@ fn polygon_hits(d: &Drawing, space: &Space, frozen: &[String], poly: &[Vec2], cr
         }
         if !hit && turned_window && crossing {
             hit = turned_window_inside(d, e, &eb, &pb, poly)
-                || (matches!(e.kind, EntityKind::Insert(_)) && insert_fill_hits_polygon(d, e, poly, tol, view.frozen()));
+                || (boxed && matches!(e.kind, EntityKind::Insert(_)) && insert_fill_hits_polygon(d, e, poly, tol, view.frozen()));
         }
         if hit {
             out.push(e.handle);

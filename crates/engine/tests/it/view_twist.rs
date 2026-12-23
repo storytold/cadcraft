@@ -225,6 +225,41 @@ fn a_drag_window_in_a_twisted_view_keeps_the_rules_of_a_box() {
     assert_eq!(drag(json!([[0, 0], [20, 0], [0, 20]]), "solid", Vec2::new(2.0, 6.0), Vec2::new(4.0, 8.0)), 1);
 }
 
+/// At a whole number of quarter turns the window on screen is the box between the two corners,
+/// so it takes a block holding an XLINE as the box does (the infinite line adds nothing to the
+/// block's bounds); at a slanted twist the turned window rules apply.
+#[test]
+fn a_drag_window_at_a_quarter_turn_takes_what_the_box_takes() {
+    use cadcraft_doc::{Block, Common, Entity, EntityKind, Handle, Insert, RayLine, Space};
+    use cadcraft_engine::geom::Vec3;
+    let side = |n: u64, a: (f64, f64), b: (f64, f64)| {
+        Entity::new(Handle(n), EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(a.0, a.1, 0.0), b: Vec3::new(b.0, b.1, 0.0) }))
+    };
+    let drag = |twist: i32, from: Vec2, to: Vec2| {
+        let mut s = Session::new();
+        s.viewport_px = (1200.0, 800.0);
+        let d = s.doc_mut().unwrap();
+        let mut block = Block::new("framed");
+        block.entities.push(Entity::new(Handle(10), EntityKind::XLine(RayLine { base: Vec3::new(5.0, 5.0, 0.0), dir: Vec3::new(1.0, 0.0, 0.0) })));
+        block.entities.push(side(11, (0.0, 0.0), (10.0, 0.0)));
+        block.entities.push(side(12, (10.0, 0.0), (10.0, 10.0)));
+        block.entities.push(side(13, (10.0, 10.0), (0.0, 10.0)));
+        block.entities.push(side(14, (0.0, 10.0), (0.0, 0.0)));
+        d.blocks.insert(block.name.clone(), std::sync::Arc::new(block));
+        d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "framed".into(), ..Default::default() })).unwrap();
+        s.execute("view.set", &json!({ "center": [5, 5], "height": 20 })).unwrap();
+        s.execute("dview", &json!({ "twist": twist })).unwrap();
+        assert!(s.begin_window(from));
+        s.idle_click(to, false).unwrap();
+        s.selection().len()
+    };
+    // Each drag goes left to right on screen (a window), round the whole block.
+    assert_eq!(drag(0, Vec2::new(-1.0, 11.0), Vec2::new(11.0, -1.0)), 1);
+    assert_eq!(drag(90, Vec2::new(-1.0, 11.0), Vec2::new(11.0, -1.0)), 1);
+    assert_eq!(drag(180, Vec2::new(11.0, -1.0), Vec2::new(-1.0, 11.0)), 1);
+    assert_eq!(drag(270, Vec2::new(-1.0, -1.0), Vec2::new(11.0, 11.0)), 1);
+}
+
 /// The preview uses the Model tab's live view, as PLOT does: on a tiled Model tab that is the
 /// active tile's twist, not the drawing's saved first `*Active` tile.
 #[test]
