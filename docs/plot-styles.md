@@ -202,3 +202,5 @@ Binary `.ctb`/`.stb` files are not read. We haven't found a public specification
   records of their own, as version `2`. A CADCraft that only reads version `1` reads the first
   record alone, and only when that is version `1`: it keeps the tables there, and when it saves
   the drawing the others are gone.
+- If a file holds two tables of one name (in any letter case), the first is used. So a table that
+  comes after one of the same name with exact RGB entries stays after it, also as version `2`.

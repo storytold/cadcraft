@@ -1072,8 +1072,9 @@ pub(crate) fn parse_layer_states(text: &str) -> Option<Vec<LayerState>> {
 /// Version 2 marks a record whose tables hold exact `#RRGGBB` entries, which a build that reads
 /// version 1 only would drop. Such a build reads the first record alone, and what it doesn't read
 /// is gone once it saves the drawing. So the tables without those entries come first, as version
-/// 1, and the others go in records of their own after them. (A version 2 record can hold both
-/// kinds: they were once written together.)
+/// 1, and the others go in records of their own after them. (A version 2 record can also hold
+/// tables without exact entries: every record was once marked so when one table had them or there
+/// were several records, and a table named like an earlier one with them still follows it there.)
 #[derive(Deserialize)]
 struct PlotStylesPayload {
     version: u32,
@@ -1097,10 +1098,11 @@ pub(crate) fn plot_styles_key(n: usize) -> String {
 }
 
 /// The text chunks of each XRECORD that holds the drawing's plot style tables, in order (none
-/// when the drawing keeps none): the tables without exact RGB entries, then those with them. Each
-/// record is no longer than the [`MAX_PAYLOAD`] the reader accepts, so the tables go on in a
-/// further record rather than being refused together. A table that alone would not fit (none does
-/// within the caps of a sanitized table) is left out.
+/// when the drawing keeps none): the tables without exact RGB entries, then those with them and
+/// any later table of the same name as one of those. Each record is no longer than the
+/// [`MAX_PAYLOAD`] the reader accepts, so the tables go on in a further record rather than being
+/// refused together. A table that alone would not fit (none does within the caps of a sanitized
+/// table) is left out.
 pub(crate) fn plot_style_records(tables: &[PlotStyleTable]) -> Vec<Vec<String>> {
     plot_style_records_within(tables, MAX_PAYLOAD)
 }
@@ -1109,12 +1111,23 @@ fn plot_style_records_within(tables: &[PlotStyleTable], budget: usize) -> Vec<Ve
     // `{"version":2,"tables":[` and `]}`, with room to spare.
     const FRAME: usize = 40;
     let room = budget.saturating_sub(FRAME);
-    let mut ordered: Vec<&PlotStyleTable> = tables.iter().collect();
-    ordered.sort_by_key(|t| t.has_rgb_entries());
+    // Of two tables with one name the first is used, so one named like an earlier table with exact
+    // entries stays after it, in a version 2 record. The app makes no such pair; a file can hold it.
+    let mut exact = std::collections::HashSet::new();
+    let mut ordered: Vec<(u32, &PlotStyleTable)> = Vec::with_capacity(tables.len());
+    for table in tables {
+        let name = table.name.to_ascii_uppercase();
+        if table.has_rgb_entries() || exact.contains(&name) {
+            exact.insert(name);
+            ordered.push((PLOT_STYLES_VERSION_RGB, table));
+        } else {
+            ordered.push((1, table));
+        }
+    }
+    ordered.sort_by_key(|(version, _)| *version);
     let mut groups: Vec<(u32, Vec<&PlotStyleTable>)> = Vec::new();
     let mut size = 0usize;
-    for table in ordered {
-        let version = if table.has_rgb_entries() { PLOT_STYLES_VERSION_RGB } else { 1 };
+    for (version, table) in ordered {
         let Ok(json) = serde_json::to_string(table) else { continue };
         // As the reader sees it, with its separating comma.
         let cost = json_chunks(&json).iter().map(String::len).sum::<usize>() + 1;
