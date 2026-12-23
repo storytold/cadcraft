@@ -449,16 +449,16 @@ struct LayoutWriteData<'a> {
 }
 
 /// The plot layout flags (AcDbPlotSettings group 70) for `page`. The bits CADCraft models come
-/// from the page: 2 display plot styles, 4 centred, 128 lineweights, and 16 standard scale where
-/// the scale decides it (scaled to fit: set; a custom scale: clear). The rest are kept as the file
-/// had them (#3227); a page CADCraft made gets 512 (plot paper space last) and 32 (plot with plot
-/// styles), and 16 when its scale is standard. 1024 ("ModelType", DXF Reference, PLOTSETTINGS
-/// group 70) follows the layout: set for the Model layout, cleared for a paper-space layout even
-/// when the file had it, since it would mark that layout as model space. A standard scale the
-/// page keeps (`file_standard`: group 75 written with its code) sets 16 too, so the code reads
-/// back: a named setup can keep another object's standard scale over its own flags.
+/// from the page: 2 display plot styles, 4 centred, 64 scaled lineweights, 128 lineweights, and 16
+/// standard scale where the scale decides it (scaled to fit: set; a custom scale: clear). The rest
+/// are kept as the file had them (#3227); a page CADCraft made gets 512 (plot paper space last) and
+/// 32 (plot with plot styles), and 16 when its scale is standard. 1024 ("ModelType", DXF
+/// Reference, PLOTSETTINGS group 70) follows the layout: set for the Model layout, cleared for a
+/// paper-space layout even when the file had it, since it would mark that layout as model space.
+/// A standard scale the page keeps (`file_standard`: group 75 written with its code) sets 16 too,
+/// so the code reads back: a named setup can keep another object's standard scale over its own flags.
 fn plot_layout_flags(page: &PageSetup, standard: bool, file_standard: bool, model: bool) -> i64 {
-    const MODELED: i64 = 2 | 4 | 128;
+    const MODELED: i64 = 2 | 4 | 64 | 128;
     const STANDARD_SCALE: i64 = 16;
     const MODEL_TYPE: i64 = 1024;
     let kept = match page.file_plot_flags {
@@ -468,7 +468,10 @@ fn plot_layout_flags(page: &PageSetup, standard: bool, file_standard: bool, mode
         None => 512 | 32 | if standard { STANDARD_SCALE } else { 0 },
     };
     let kept = if model { kept | MODEL_TYPE } else { kept & !MODEL_TYPE };
-    kept | if page.lineweights { 128 } else { 0 } | if page.center { 4 } else { 0 } | if page.show_plot_styles { 2 } else { 0 }
+    kept | if page.lineweights { 128 } else { 0 }
+        | if page.scale_lineweights { 64 } else { 0 }
+        | if page.center { 4 } else { 0 }
+        | if page.show_plot_styles { 2 } else { 0 }
 }
 
 /// A LAYOUT object's own flags (group 70 after AcDbLayout; DXF Reference, LAYOUT: 1 is the

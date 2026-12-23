@@ -49,7 +49,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("preview", "Plot Preview", run_preview)
             .menu(&["File", "Plot Preview"])
             .alias(&["pre"])
-            .params("{layout?: current|\"Model\", paper?, landscape?, fit?, scale?, lineweights?, plotTransparency?, width?: pixels (default 1200)} → {data: base64 PNG, width, height, layout, paper}")
+            .params("{layout?: current|\"Model\", paper?, landscape?, fit?, scale?, lineweights?, scaleLineweights?, plotTransparency?, width?: pixels (default 1200)} → {data: base64 PNG, width, height, layout, paper}")
             .noundo(),
         CommandSpec::new("publish", "Batch Publish...", run_publish)
             .menu(&["File", "Batch Publish..."])
@@ -511,6 +511,7 @@ fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
     let saved = if space.is_paper() && !plain { cadcraft_render::paper::saved_plot(&page) } else { Default::default() };
     let sheet = Sheet::from_page(&page, paper::page_unit_mm(d, &page));
     let lineweights = p.get("lineweights").and_then(Value::as_bool).unwrap_or(if space.is_paper() { page.lineweights } else { true });
+    let scale_lineweights = p.get("scaleLineweights").and_then(Value::as_bool).unwrap_or(space.is_paper() && page.scale_lineweights);
     let transparency = super::plotters::plot_transparency(s, p).unwrap_or(page.plot_transparency);
     let given_scale = p.get("scale").and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0);
     // A saved scale to fit applies only when the call gives neither `fit` nor `scale`, as in the PDF.
@@ -546,7 +547,7 @@ fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
         ropts.view_twist = t;
         ropts.view_center = c;
     }
-    let list = cadcraft_render::build_plot(d, &space, &ropts);
+    let mut list = cadcraft_render::build_plot(d, &space, &ropts);
     let b = saved.window.unwrap_or(list.bounds);
     // Paper point q shows drawing point (q - to) / k + from.
     let (from, k, to) = if saved.window.is_some() {
@@ -558,6 +559,9 @@ fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         (Vec2::ZERO, plot_scale(&b, &sheet, fit, scale), Vec2::ZERO)
     };
+    if scale_lineweights {
+        list.scale_lineweights(k);
+    }
     let world = Bounds2::new((Vec2::ZERO - to) / k + from, (sheet.size - to) / k + from);
     if ![world.min.x, world.min.y, world.max.x, world.max.y].iter().all(|v| v.is_finite()) {
         return Err(bad("preview", "the drawing is too large to preview at this scale"));

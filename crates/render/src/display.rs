@@ -168,6 +168,16 @@ pub fn alpha(transparency: u8) -> u8 {
 pub const MAX_TRANSPARENCY: u8 = 90;
 
 impl DisplayList {
+    /// Multiply every lineweight by `factor` (a plot scale), for a plot whose lines are to be as
+    /// much narrower or wider as the drawing itself. A factor that is not a positive number
+    /// changes nothing.
+    pub fn scale_lineweights(&mut self, factor: f64) {
+        let factor = factor as f32;
+        if factor.is_finite() && factor > 0.0 {
+            self.prims.iter_mut().for_each(|p| p.lw *= factor);
+        }
+    }
+
     pub fn segment_count(&self) -> usize {
         self.prims.iter().filter(|p| p.kind == Kind::Polyline).map(|p| p.len.saturating_sub(1) as usize).sum()
     }

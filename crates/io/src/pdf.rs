@@ -81,6 +81,9 @@ pub struct PdfOptions {
     pub offset: Option<[f64; 2]>,
     /// Plot object lineweights. Default: the layout's setting; on for model space.
     pub lineweights: Option<bool>,
+    /// Plot lineweights in proportion to the plot scale. Default: the layout's setting; off for
+    /// model space.
+    pub scale_lineweights: Option<bool>,
     /// Flate-compress the content stream.
     pub compress: bool,
     pub title: String,
@@ -138,6 +141,7 @@ impl Default for PdfOptions {
             center: None,
             offset: None,
             lineweights: None,
+            scale_lineweights: None,
             compress: false,
             title: String::new(),
             window: None,
@@ -158,8 +162,8 @@ impl Default for PdfOptions {
 
 impl PdfOptions {
     /// Parse `{paper?, width?, height?, landscape?, fit?, scale?, center?, offset?: [x,y] mm,
-    /// lineweights?, compress?, title?, window?: [[x1, y1], [x2, y2]], twist?: degrees (with a
-    /// window, the view it is square to), margins?: [l, b, r, t] (mm),
+    /// lineweights?, scaleLineweights?, compress?, title?, window?: [[x1, y1], [x2, y2]],
+    /// twist?: degrees (with a window, the view it is square to), margins?: [l, b, r, t] (mm),
     /// plotArea?: display (window already in view coordinates), hyperlinks?: bool,
     /// plotTransparency?: bool, modelView?: {twist: radians, center: [x, y]}}`.
     pub fn from_json(v: &Value) -> PdfOptions {
@@ -184,6 +188,7 @@ impl PdfOptions {
             center: v.get("center").and_then(Value::as_bool),
             offset: offset(v.get("offset")),
             lineweights: v.get("lineweights").and_then(Value::as_bool),
+            scale_lineweights: v.get("scaleLineweights").and_then(Value::as_bool),
             compress: v.get("compress").and_then(Value::as_bool).unwrap_or(true),
             title: v.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
             window: window(v.get("window")),
@@ -283,7 +288,7 @@ pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, 
                 let mut po = PdfOptions::from_json(&serde_json::json!({
                     "paper": pg.get("paper"), "landscape": pg.get("landscape"), "scale": pg.get("scale"),
                     "plotStyleTable": opts.get("plotStyleTable"), "lineweights": opts.get("lineweights"),
-                    "margins": opts.get("margins"), "text": opts.get("text"),
+                    "scaleLineweights": opts.get("scaleLineweights"), "margins": opts.get("margins"), "text": opts.get("text"),
                 }));
                 po.window = Some(w);
                 po.fit = Some(true);
@@ -618,6 +623,11 @@ pub(crate) fn with_saved_setup(d: &Drawing, space: &Space, o: &PdfOptions) -> Pd
     o
 }
 
+/// Whether a plot's lineweights follow its scale: the options' choice, else a layout's page setup.
+pub(crate) fn scales_lineweights(space: &Space, page: &PageSetup, o: &PdfOptions) -> bool {
+    o.scale_lineweights.unwrap_or(space.is_paper() && page.scale_lineweights)
+}
+
 /// The one twist (and its centre) a model-space plot turns by: that of the view its window was
 /// picked in ([`PdfOptions::twist`]), else the live Model tab view [`PdfOptions::model_view`] when
 /// the engine supplied one, else the drawing's saved `*Active` viewport tile.
@@ -710,8 +720,11 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     } else {
         Map { from: Vec2::ZERO, s, to: Vec2::ZERO, k }
     };
-    // Plot style ends, joins and fill patterns at the plot scale (a layout's are already drawn).
     let mut list = list;
+    if scales_lineweights(space, &page, o) {
+        list.scale_lineweights(map.s);
+    }
+    // Plot style ends, joins and fill patterns at the plot scale (a layout's are already drawn).
     cadcraft_render::pen::apply(&mut list, map.s * unit_mm);
     let media = sheet.size * k;
     let clip_pt = match window_bounds {

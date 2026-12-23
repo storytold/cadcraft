@@ -159,6 +159,8 @@ struct Answers {
     table: Option<String>,
     /// Whether lineweights are plotted.
     lineweights: Option<bool>,
+    /// Whether they follow the plot scale (a layout only).
+    scale_lineweights: Option<bool>,
     /// The output file.
     path: Option<String>,
     /// Store the answers as the layout's page setup.
@@ -490,6 +492,11 @@ impl PlotM {
         self.a.lineweights.unwrap_or_else(|| self.page(s).is_none_or(|p| p.lineweights))
     }
 
+    /// Whether a layout's lineweights follow the plot scale: answered, else the page setup's.
+    fn scale_lineweights(&self, s: &Session) -> bool {
+        self.a.scale_lineweights.unwrap_or_else(|| self.page(s).is_some_and(|p| p.scale_lineweights))
+    }
+
     /// The file extension of what the device writes.
     fn extension(&self, s: &Session) -> &'static str {
         self.device(s).map_or("pdf", |d| d.output.as_str())
@@ -657,6 +664,9 @@ impl PlotM {
         if let Some(l) = self.a.lineweights {
             o.insert("lineweights".into(), json!(l));
         }
+        if let Some(l) = self.a.scale_lineweights {
+            o.insert("scaleLineweights".into(), json!(l));
+        }
         Value::Object(o)
     }
 
@@ -712,6 +722,9 @@ impl PlotM {
             o.insert("plotStyleTable".into(), json!(t));
         }
         o.insert("lineweights".into(), json!(self.lineweights(s)));
+        if self.on_layout(s) {
+            o.insert("scaleLineweights".into(), json!(self.scale_lineweights(s)));
+        }
         Value::Object(o)
     }
 
@@ -848,7 +861,7 @@ impl Interactive for PlotM {
                 Prompt::new("Enter plot style table or [?] (. for none)", Accept::TEXT).default(stored)
             }
             Ask::Lineweights => yes_no_q("Plot with lineweights?", self.lineweights(s)),
-            Ask::ScaleLineweights => yes_no_q("Scale the lineweights with the plot scale?", false),
+            Ask::ScaleLineweights => yes_no_q("Scale the lineweights with the plot scale?", self.scale_lineweights(s)),
             Ask::Shade => Prompt::new("Which shade plot setting?", KW)
                 .kw(&["Asdisplayed", "Wireframe", "Hidden", "Visualstyles", "Rendered"])
                 .default("Asdisplayed"),
@@ -1040,11 +1053,7 @@ impl Interactive for PlotM {
                 None => {}
             },
             Ask::Lineweights => self.a.lineweights = Some(yes_no(&i, self.lineweights(s))?),
-            Ask::ScaleLineweights => {
-                if yes_no(&i, false)? {
-                    return Err(refuse("Scaling lineweights with the plot scale is not available yet."));
-                }
-            }
+            Ask::ScaleLineweights => self.a.scale_lineweights = Some(yes_no(&i, self.scale_lineweights(s))?),
             Ask::Shade => {
                 if !matches!(keyword(&i)?, None | Some("Asdisplayed" | "Wireframe")) {
                     return Err(refuse("Hidden, shaded and rendered plots are not available yet: the plot is drawn as displayed."));

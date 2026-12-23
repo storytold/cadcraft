@@ -5,13 +5,14 @@
 use cadcraft_doc::{Drawing, Layout, PageSetup};
 use cadcraft_io::{read, write};
 
-/// A drawing with layout SHEET read with plot layout `flags` (lineweights, centring and display
-/// plot styles follow them, as the reader sets them).
+/// A drawing with layout SHEET read with plot layout `flags` (lineweights, their scaling, centring
+/// and display plot styles follow them, as the reader sets them).
 fn drawing(flags: i64) -> Drawing {
     let mut d = Drawing::new_imperial();
     let mut l = Layout::new("SHEET", 1);
     l.page = PageSetup {
         lineweights: flags & 128 != 0,
+        scale_lineweights: flags & 64 != 0,
         center: flags & 4 != 0,
         show_plot_styles: flags & 2 != 0,
         file_plot_flags: Some(flags),
@@ -32,7 +33,7 @@ fn flags_after_save(d: &Drawing, name: &str) -> Option<i64> {
 fn plot_layout_flags_are_saved_as_read() {
     cadcraft_io::dwg_worker::allow_in_process();
     for name in ["sheet.dxf", "sheet.dwg"] {
-        for flags in [0, 176, 560, 688] {
+        for flags in [0, 176, 560, 688, 752] {
             assert_eq!(flags_after_save(&drawing(flags), name), Some(flags), "{name}: flags {flags}");
         }
     }
@@ -55,6 +56,24 @@ fn an_unchanged_standard_scale_keeps_its_flag_and_choice() {
     // A scale changed after reading is a custom one: 16 is cleared and the choice dropped.
     d.layouts.last_mut().unwrap().page.scale = 0.05;
     assert_eq!(flags_after_save(&d, "sheet.dxf"), Some(160));
+}
+
+/// "Scale lineweights" is flag 64 (DXF Reference, PLOTSETTINGS group 70): it is read into the page
+/// setup, and turning it off there clears the flag the file had.
+#[test]
+fn the_scaled_lineweights_flag_is_read_and_saved() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    for name in ["sheet.dxf", "sheet.dwg"] {
+        let mut d = drawing(688);
+        for on in [true, false] {
+            // Reading sorts the layouts by tab, so SHEET need not be the last one.
+            d.layouts.iter_mut().find(|l| l.name == "SHEET").unwrap().page.scale_lineweights = on;
+            d = read(&write(&d, name).unwrap(), name).unwrap();
+            let page = &d.layouts.iter().find(|l| l.name == "SHEET").unwrap().page;
+            assert_eq!(page.scale_lineweights, on, "{name}");
+            assert_eq!(page.file_plot_flags.map(|f| f & 64 != 0), Some(on), "{name}");
+        }
+    }
 }
 
 #[test]

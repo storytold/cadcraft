@@ -219,7 +219,7 @@ another one than the sheet; Enter keeps it and `Layout` sets it back to the shee
   hidden, shaded or rendered plot, a plot area other than the one a plot of the layout covers
   or an offset other than `0,0` on a layout, an offset for an SVG plot of model space, drawing
   limits without an area, a twisted view, a file name whose type is not the one the device
-  writes, scaling lineweights, plotting paper space first, hiding paper space objects, and
+  writes, plotting paper space first, hiding paper space objects, and
   saving a page setup on the Model tab (model space stores none).
 - The plot and the saved page setup use the same sheet: Enter at the paper question keeps the
   layout's paper with its margins, unless the device was changed and has other margins for that
@@ -246,6 +246,19 @@ N Y
 (command "_-PAGESETUP" "Layout1" "CADCraft PDF" "A3" "_M" "_L" "_N" "_L" "1=1" "0,0"
          "_Y" "monochrome.ctb" "_Y" "_N" "_N" "_N")
 ```
+
+## Lineweights and the plot scale
+
+Lineweights are widths on paper: a layout plotted at another scale keeps them. A sheet plotted at
+half size can have its lines half as wide too, so it looks like the full-size one:
+
+- `pagesetup {layout, scaleLineweights: bool}` stores the layout's choice (off by default). The
+  Page Setup Manager and the Plot dialog have the checkbox **Scale lineweights with the plot**, and
+  drawing files keep it.
+- `plot {scaleLineweights?: bool}` (and `exportpdf`, `preview`) overrides it for one plot.
+  Model-space plots have it off unless asked.
+
+An SVG plot of a layout is always the sheet at 1:1, so there the setting changes nothing.
 
 ## Plot transparency
 
