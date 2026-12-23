@@ -31,7 +31,8 @@ fn stretched_pieces(be: &Entity, m: &Mat3) -> Option<Vec<Entity>> {
                 && p.const_width == 0.0
                 && p.vertices.iter().all(|v| v.start_width == 0.0 && v.end_width == 0.0) =>
         {
-            let z = p.elevation;
+            // The pieces hold world heights; a polyline facing down has its elevation along -Z.
+            let z = if crate::cmd::curves::faces_down(be) { -p.elevation } else { p.elevation };
             let pl = Polyline { vertices: p.vertices.clone(), closed: p.closed };
             pl.segments()
                 .into_iter()
@@ -71,7 +72,11 @@ pub(crate) fn place_in_z(
 /// [`place_in_z`] with the reference's height already worked out: `base_z`, the Z of the block's
 /// base point, lands at `at`, and heights from there are times `f`.
 pub(crate) fn place_at((at, f): (f64, f64), base_z: f64, from: &EntityKind, piece: &mut Entity) {
-    piece.kind.place_heights(base_z, f, at);
+    // The elevation of a polyline or hatch runs along its normal: for one facing down it is the
+    // height's negative, so the heights it is placed by are negated too.
+    let down = piece.common.extrusion.z < 0.0 && matches!(piece.kind, EntityKind::LwPolyline(_) | EntityKind::Hatch(_));
+    let up = if down { -1.0 } else { 1.0 };
+    piece.kind.place_heights(up * base_z, f, up * at);
     piece.common.thickness *= f;
     // Sizes along Z, which the plan transform scaled by the X and Y scale.
     match (from, &mut piece.kind) {

@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Block, Circle, Entity, EntityKind, Handle, Helix, Insert, Line};
-use cadcraft_engine::geom::Vec3;
+use cadcraft_engine::doc::{Block, Circle, Entity, EntityKind, Handle, Helix, Insert, Line, LwPolyline};
+use cadcraft_engine::geom::{PolyVertex, Vec2, Vec3};
 use serde_json::{Value, json};
 
 fn block(s: &mut Session, name: &str, base: Vec3, kinds: Vec<EntityKind>) {
@@ -90,4 +90,27 @@ fn nested_references_and_z_scales_add_up() {
     assert_eq!(got.iter().map(heights).collect::<Vec<_>>(), vec![vec![58.0, 70.0], vec![4.0], vec![37.0, 15.0]]);
     // A thickness is a size along Z too: 1.5 times 2 and 3, and 1.5 times 3.
     assert_eq!(got.iter().map(|e| e.common.thickness).collect::<Vec<_>>(), vec![9.0, 9.0, 4.5]);
+}
+
+/// A polyline facing down has its elevation along -Z: elevation 5 is at Z -5, copied to
+/// 10 + 3 * (-5 - 2) = -11.
+#[test]
+fn a_polyline_facing_down_is_copied_at_its_world_height() {
+    let mut s = Session::new();
+    let vertices = vec![PolyVertex::new(Vec2::new(0.0, 0.0)), PolyVertex::new(Vec2::new(4.0, 0.0))];
+    let mut e = Entity::new(
+        s.doc_mut().unwrap().new_handle(),
+        EntityKind::LwPolyline(LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 5.0, plinegen: false }),
+    );
+    e.common.extrusion = Vec3::new(0.0, 0.0, -1.0);
+    let mut b = Block::new("D");
+    b.base = Vec3::new(0.0, 0.0, 2.0);
+    b.entities.push(e);
+    s.doc_mut().unwrap().blocks.insert("D".into(), Arc::new(b));
+    let h = s.add_entity(reference("D", Vec3::new(30.0, 40.0, 10.0), 3.0)).unwrap();
+    let r = s.execute("ncopy", &json!({ "handle": h.hex() })).unwrap();
+    let got = copies(&s, &r);
+    let [copy] = got.as_slice() else { panic!("{got:?}") };
+    assert!(copy.common.extrusion.z < 0.0);
+    assert!(matches!(&copy.kind, EntityKind::LwPolyline(p) if (p.elevation - 11.0).abs() < 1e-9), "{copy:?}");
 }
