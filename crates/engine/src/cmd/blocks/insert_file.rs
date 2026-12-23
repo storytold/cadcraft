@@ -14,8 +14,9 @@ use serde_json::{Value, json};
 
 use super::super::file::io;
 use super::super::modify::explode_kind;
-use super::purge::{Kind, candidates, is_arrow_override, leader_override_arrows, override_arrows, override_name, scan_reads_everything};
+use super::purge::{Kind, candidates, leader_override_arrows, override_arrows, scan_reads_everything};
 use super::{referenced_block, references_block, valid_block_name};
+use crate::cmd::merge::{Renames, rename_override_arrows, rename_style_arrows};
 use crate::cmd::{bad, str_param};
 use crate::{EngineError, Result, Session};
 
@@ -119,7 +120,52 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
     let mut d = s.doc()?.clone();
     let before = TableNames::of(&d);
     // Redefining keeps the existing definition's name (block names are case-insensitive).
-    let name = d.blocks.keys().find(|k| k.eq_ignore_ascii_case(name)).cloned().unwrap_or_else(|| name.to_string());
+    // A fresh name a layout holds would be written twice (the layout's record and
+    // this definition, which then routes into the layout on reopen): allocate
+    // the next free name instead and return it to the caller.
+    let name = match super::block_entry(&d, name).map(|(key, _)| key.clone()) {
+        Some(existing) => existing,
+        None => {
+            let layouts = d.paper_space_layouts();
+            let layout_names: std::collections::HashSet<String> =
+                cadcraft_doc::Layout::block_record_names(&layouts).iter().map(|n| n.to_ascii_uppercase()).collect();
+            if layout_names.contains(&name.to_ascii_uppercase()) {
+                // The candidate also stays clear of the source's own block names:
+                // taking one (say `B1`) for the outer block would shadow that
+                // source block in `block_renames` (the defining name is reserved).
+                let src_names: std::collections::HashSet<String> = src.blocks.keys().map(|k| k.to_ascii_uppercase()).collect();
+                let mut i = 1u32;
+                loop {
+                    let suffix = i.to_string();
+                    // Reserve room for the suffix within the block-name limit,
+                    // truncating the requested name on a char boundary.
+                    let room = 255usize.saturating_sub(suffix.len());
+                    let mut base = name.to_string();
+                    if base.len() > room {
+                        let mut cut = room;
+                        while cut > 0 && !base.is_char_boundary(cut) {
+                            cut -= 1;
+                        }
+                        base.truncate(cut);
+                    }
+                    let cand = format!("{base}{suffix}");
+                    if valid_block_name(&cand)
+                        && d.block(&cand).is_none()
+                        && !layout_names.contains(&cand.to_ascii_uppercase())
+                        && !src_names.contains(&cand.to_ascii_uppercase())
+                    {
+                        break cand;
+                    }
+                    i += 1;
+                }
+            } else {
+                name.to_string()
+            }
+        }
+    };
+    if d.refedit.as_ref().is_some_and(|r| r.block == name) {
+        return Err(bad("insert", format!("Block \"{name}\" is being edited in place; finish with REFCLOSE first.")));
+    }
     let own_dim_styles = names_of(&d, Kind::Dimstyles);
     merge_tables(&mut d, src);
     let mut renames = crate::cmd::merge::block_renames(&d, src, Some(&name));
@@ -135,6 +181,7 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
         let Some(b) = src.blocks.get(from) else { continue };
         let mut nb = (**b).clone();
         nb.name = to.clone();
+        crate::cmd::merge::remap_array_refs(&mut nb, &renames);
         nb.entities = Default::default();
         let mut objects = BTreeMap::new();
         for e in b.entities.iter() {
@@ -314,53 +361,6 @@ fn merge_tables(d: &mut Drawing, src: &Drawing) {
     merge(&mut d.mleader_styles, &src.mleader_styles, |t| &t.name);
     merge(&mut d.table_styles, &src.table_styles, |t| &t.name);
     merge(&mut d.mline_styles, &src.mline_styles, |t| &t.name);
-}
-
-/// The names the copied source blocks take, found as `Drawing::block` finds a block: a reference
-/// may spell a name differently from its definition.
-struct Renames {
-    exact: BTreeMap<String, String>,
-    upper: BTreeMap<String, String>,
-}
-
-impl Renames {
-    fn new(exact: BTreeMap<String, String>) -> Self {
-        let mut upper = BTreeMap::new();
-        for (from, to) in &exact {
-            upper.entry(from.to_ascii_uppercase()).or_insert_with(|| to.clone());
-        }
-        Renames { exact, upper }
-    }
-
-    fn get(&self, name: &str) -> Option<&String> {
-        self.exact.get(name).or_else(|| self.upper.get(&name.to_ascii_uppercase()))
-    }
-}
-
-/// Point the dimension styles the source brought at their renamed arrowhead blocks. The styles
-/// this drawing already had (`own`) name this drawing's blocks.
-fn rename_style_arrows(d: &mut Drawing, own: &BTreeSet<String>, renames: &Renames) {
-    for st in d.dim_styles.iter_mut().filter(|t| !own.contains(&t.name.to_ascii_lowercase())) {
-        for arrow in [&mut st.arrow_block, &mut st.arrow_block1, &mut st.arrow_block2, &mut st.leader_arrow_block] {
-            if let Some(n) = renames.get(arrow.trim()) {
-                arrow.clone_from(n);
-            }
-        }
-    }
-}
-
-/// Point the arrowhead blocks a dimension's or a leader's `overrides` name at their renamed
-/// blocks. Only a block that was renamed changes the value: a number naming a block that kept
-/// its name stays as it was given.
-fn rename_override_arrows(overrides: &mut serde_json::Map<String, Value>, renames: &Renames) {
-    for (key, value) in overrides.iter_mut() {
-        if is_arrow_override(key)
-            && let Some(b) = override_name(value)
-            && let Some(n) = renames.get(&b).filter(|n| **n != b)
-        {
-            *value = json!(n);
-        }
-    }
 }
 
 /// A copy of a source entity for this drawing: a fresh handle, block references renamed, and
@@ -546,6 +546,73 @@ mod tests {
         let before = d.mline_styles.len();
         merge_tables(&mut d, &src);
         assert_eq!(d.mline_styles.len(), before);
+    }
+
+    /// The allocated outer name also stays clear of the source's own block
+    /// names: taking `B1` for the outer block would shadow the source's `B1`
+    /// (its INSERTs would reference the outer block, or define_from would
+    /// refuse it as self-referencing).
+    #[test]
+    fn defining_under_a_layout_name_avoids_source_block_names() {
+        let mut src = Drawing::new_metric();
+        let mut inner = Block::new("B1");
+        inner.description = "the source B1".into();
+        src.blocks.insert("B1".into(), Arc::new(inner));
+        src.model.push(Entity::new(Handle(0x901), EntityKind::Insert(cadcraft_doc::Insert { block: "B1".into(), ..Default::default() })));
+        let mut s = Session::new();
+        let mut second = cadcraft_doc::Layout::new("Second", 2);
+        second.block_name = Some("B".into());
+        s.doc_mut().unwrap().layouts.push(second);
+        let (defined, _) = define_from(&mut s, &src, "B", false, None).unwrap();
+        assert_eq!(defined, "B2", "B1 is the source's own block");
+        let d = s.doc().unwrap();
+        assert_eq!(d.block("B1").unwrap().description, "the source B1");
+        let outer = d.block("B2").unwrap();
+        assert!(
+            outer.entities.iter().any(|e| matches!(&e.kind, EntityKind::Insert(i) if i.block == "B1")),
+            "the outer block's INSERT still names B1"
+        );
+    }
+
+    /// A layout-held name at the block-name length limit allocates a truncated
+    /// candidate that itself passes validation (the suffix fits within 255).
+    #[test]
+    fn defining_under_a_long_layout_name_stays_within_the_name_limit() {
+        let long = "B".repeat(255);
+        let mut src = Drawing::new_metric();
+        src.model.push(Entity::new(
+            Handle(0x902),
+            EntityKind::Line(cadcraft_doc::Line { a: cadcraft_doc::geom::Vec3::ZERO, b: cadcraft_doc::geom::Vec3::new(1.0, 0.0, 0.0) }),
+        ));
+        let mut s = Session::new();
+        let mut second = cadcraft_doc::Layout::new("Second", 2);
+        second.block_name = Some(long.clone());
+        s.doc_mut().unwrap().layouts.push(second);
+        let (defined, _) = define_from(&mut s, &src, &long, false, None).unwrap();
+        assert!(super::super::valid_block_name(&defined), "allocated name {defined:?} is valid");
+        assert!(defined.len() <= 255 && defined != long, "allocated name fits and differs: {} bytes", defined.len());
+        assert!(s.doc().unwrap().block(&defined).is_some());
+    }
+
+    /// Defining a block under a name a layout holds would write two definitions
+    /// under it: the outer block takes a free name instead (and returns it).
+    #[test]
+    fn defining_under_a_layout_name_allocates_a_free_name() {
+        let mut src = Drawing::new_metric();
+        src.model.push(Entity::new(
+            Handle(0x900),
+            EntityKind::Line(cadcraft_doc::Line { a: cadcraft_doc::geom::Vec3::ZERO, b: cadcraft_doc::geom::Vec3::new(1.0, 0.0, 0.0) }),
+        ));
+        let mut s = Session::new();
+        let mut second = cadcraft_doc::Layout::new("Second", 2);
+        second.block_name = Some("B".into());
+        s.doc_mut().unwrap().layouts.push(second);
+        let (defined, _) = define_from(&mut s, &src, "B", false, None).unwrap();
+        assert_ne!(defined, "B", "the outer block does not take the layout's name");
+        let d = s.doc().unwrap();
+        assert!(d.block(&defined).is_some(), "the block is defined under {defined}");
+        assert!(d.block("B").is_none(), "no user block under the layout's name");
+        assert_eq!(d.layouts.iter().find(|l| l.name == "Second").unwrap().block_name.as_deref(), Some("B"));
     }
 
     /// A block reference, for the fixtures below.

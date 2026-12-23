@@ -115,7 +115,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("rename", "Rename...", run_rename)
             .menu(&["Format", "Rename..."])
             .alias(&["ren", "-rename"])
-            .params("{table: layer|linetype|style|dimstyle|block|mleaderstyle|tablestyle|view|ucs|vport, from, to}")
+            .params("{table: layer|linetype|style|dimstyle|block|mleaderstyle|tablestyle|view|ucs|vport|material|plotstyle, from, to} (not renamed: materials Global, ByLayer and ByBlock, plot style Normal, and plot styles of a drawing of colour-dependent ones, PSTYLEMODE 1)")
             .interactive(|_| Ok(Box::new(rename::RenameM::default()))),
     ]
 }
@@ -151,7 +151,7 @@ pub(super) fn entity_props(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity) 
         }
         match &e.kind {
             EntityKind::Line(l) => {
-                o.insert("length".into(), json!(l.a.xy().dist(l.b.xy())));
+                o.insert("length".into(), json!((l.b - l.a).len()));
                 o.insert("angle".into(), json!(l.a.xy().angle_to(l.b.xy()).to_degrees()));
             }
             EntityKind::Circle(c) => {
@@ -1140,6 +1140,8 @@ fn run_rename(s: &mut Session, p: &Value) -> Result<Value> {
             (set.run)(s, &json!({ "name": from, "newName": to }))?;
         }
         "block" => rename::block(s, &from, &to)?,
+        "material" | "materials" => rename::material(s, &from, &to)?,
+        "plotstyle" | "plotstyles" => rename::plotstyle(s, &from, &to)?,
         "mleaderstyle" | "multileaderstyle" => rename::simple(s, "mleaderstyle", &from, &to)?,
         "tablestyle" | "view" | "ucs" | "vport" => rename::simple(s, &table, &from, &to)?,
         "style" | "textstyle" => {
@@ -1171,6 +1173,7 @@ fn run_rename(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             };
             d.layers.iter_mut().for_each(|l| fix(&mut l.linetype));
+            d.layer_states.iter_mut().flat_map(|s| s.layers.iter_mut()).for_each(|l| fix(&mut l.linetype));
             if d.header.str("CELTYPE", "ByLayer").eq_ignore_ascii_case(&from) {
                 d.header.set_str("CELTYPE", &to);
             }
@@ -1219,6 +1222,25 @@ mod tests {
         assert_eq!(col(&s), Color::ByLayer);
         s.execute("properties.set", &json!({ "handles": [h], "color": 0 })).unwrap();
         assert_eq!(col(&s), Color::ByBlock);
+    }
+
+    /// A saved layer state follows a renamed linetype: restoring it gave the layer the old name,
+    /// which the drawing no longer had.
+    #[test]
+    fn a_layer_state_follows_a_renamed_linetype() {
+        let mut s = Session::new();
+        s.execute("linetype", &json!({ "load": "DASHED" })).unwrap();
+        s.execute("layer.new", &json!({ "name": "GUIDE", "linetype": "DASHED" })).unwrap();
+        s.execute("layerstate.save", &json!({ "name": "S" })).unwrap();
+        s.execute("layer.set", &json!({ "name": "GUIDE", "linetype": "Continuous" })).unwrap();
+        s.execute("rename", &json!({ "table": "linetype", "from": "dashed", "to": "TIRETS" })).unwrap();
+        s.execute("layerstate.restore", &json!({ "name": "S" })).unwrap();
+        assert_eq!(s.doc().unwrap().layer("GUIDE").unwrap().linetype, "TIRETS");
+        for _ in 0..2 {
+            s.execute("undo", &json!({})).unwrap();
+        }
+        s.execute("layerstate.restore", &json!({ "name": "S" })).unwrap();
+        assert_eq!(s.doc().unwrap().layer("GUIDE").unwrap().linetype, "DASHED", "undo takes the state back too");
     }
 
     #[test]

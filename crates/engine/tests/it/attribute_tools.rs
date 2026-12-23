@@ -178,3 +178,21 @@ fn battman_starts_from_a_selected_reference() {
     s.cmdline("x").unwrap();
     assert!(s.running.is_none());
 }
+
+#[test]
+fn a_picked_reference_with_different_case_keeps_its_value_on_rename() {
+    let (mut s, h, _) = drawing();
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            if let EntityKind::Insert(i) = &mut e.kind {
+                i.block = "b".into();
+            }
+        })
+        .unwrap();
+    s.set_selection(vec![h]);
+    for answer in ["battman", "e", "a", "t", "ITEM", "x"] {
+        s.cmdline(answer).unwrap();
+    }
+    assert_eq!(attribs(&s, h)[0], ("ITEM".into(), "one".into(), false));
+}

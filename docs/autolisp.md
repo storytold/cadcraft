@@ -113,7 +113,10 @@ reached", malformed source is a reader error, and every built-in checks its argu
   8 with milliseconds elsewhere) `vl-file-directory-p vl-directory-files` (sorted) `vl-mkdir`. On the web, where there is no
   file system, they answer nil.
 - **Environment:** `getenv setenv`. What `setenv` sets lasts while CADCraft runs; `getenv` falls
-  back to the operating system's variables.
+  back to the operating system's variables. Under [automation roots](mcp.md#confining-file-access)
+  `getenv` never reads the system: it answers only what `setenv` set under them in the same
+  session, else nil. Those values are kept apart from the ones set without roots and last as long as
+  that session.
 - **Object snaps:** `osnap` (`"_end,_mid"`, the same names as at a prompt), within the aperture.
 - **Names:** `getcname` (`"line"` gives `"_LINE"`, `"_line"` gives `"LINE"`), `snvalid`,
   `atoms-family`

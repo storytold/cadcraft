@@ -9,7 +9,7 @@ pub(super) use patfile::{drawing_lines, run_patterns};
 
 use cadcraft_color::Color;
 use cadcraft_doc::library::{MIN_HATCH_PATTERN_SCALE, is_supported_hatch_pattern_scale};
-use cadcraft_doc::{Drawing, Entity, EntityKind, Gradient, Handle, Hatch, HatchLoop, Space, entity_bounds};
+use cadcraft_doc::{Drawing, Entity, EntityKind, Gradient, Handle, Hatch, HatchLoop, Space, ViewportBounds, entity_bounds};
 use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Vec2, point_in_polygon};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -22,7 +22,7 @@ use crate::{Accept, EngineError, Input, Interactive, Picker, Prompt, Result, Ses
 
 mod arcs;
 mod assoc;
-pub(crate) use assoc::{detach, refill_erased_boundaries};
+pub(crate) use assoc::{MAX_NEW_CHECKED, detach, refill_erased_boundaries, refill_scaled, retrace_copy};
 mod edit;
 mod pick;
 mod window;
@@ -79,22 +79,29 @@ pub(super) fn outline_tol(ext: Bounds2) -> f64 {
     (ext.width() + ext.height()).max(1e-9) / 20000.0
 }
 
+/// Whether `e` can bound a hatch or be an island in it: it is in the boundary set `only`, if there
+/// is one, and shown, also by the active MSPACE viewport, which does not draw the layers in `frozen`.
+fn candidate(d: &Drawing, frozen: &[String], only: Option<&HashSet<Handle>>, e: &Entity) -> bool {
+    d.is_visible(e) && !crate::select::on_frozen_layer(frozen, e) && only.is_none_or(|hs| hs.contains(&e.handle))
+}
+
 /// Tessellated outlines of every visible curve in the space (hatch boundary candidates), each
 /// with the handle of the object it came from and its exact piece ([`arcs::pieces_of`]), and
 /// the flattening tolerance. `ext` is the candidates' extents ([`candidate_extents`]), which the
 /// caller measured once for its own tolerances too. When `only` is `Some`, only those handles are used.
-fn outlines(d: &Drawing, space: &Space, only: Option<&HashSet<Handle>>, ext: Bounds2) -> window::Outlines {
+/// `frozen`: the layers frozen in the active viewport ([`Session::viewport_frozen`]).
+fn outlines(d: &Drawing, space: &Space, frozen: &[String], only: Option<&HashSet<Handle>>, ext: Bounds2) -> window::Outlines {
     let ftol = outline_tol(ext);
     let mut o = window::Outlines { polys: Vec::new(), owners: Vec::new(), pieces: Vec::new(), ftol };
     let Some(store) = d.space(space) else { return o };
+    let mut view = ViewportBounds::new(frozen);
     for e in store.iter() {
-        if !d.is_visible(e)
-            || only.is_some_and(|hs| !hs.contains(&e.handle))
+        if !candidate(d, frozen, only, e)
             || matches!(e.kind, EntityKind::Hatch(_) | EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::Dimension(_))
         {
             continue;
         }
-        let polys = object_polys(d, e, ftol, ext);
+        let polys = object_polys(d, e, &mut view, ftol, ext);
         o.owners.extend(std::iter::repeat_n(e.handle, polys.len()));
         o.pieces.extend(arcs::pieces_of(e, polys.len()));
         o.polys.extend(polys);
@@ -102,27 +109,25 @@ fn outlines(d: &Drawing, space: &Space, only: Option<&HashSet<Handle>>, ext: Bou
     o
 }
 
-/// The extents of the boundary candidates: the space, or the objects in `only`, so objects
-/// left out of a boundary set don't coarsen the tolerances its loops are traced with.
+/// The extents of the boundary candidates: the space, or only the objects that are a [`candidate`]
+/// when there is a boundary set or the active viewport freezes layers, so the objects left out
+/// don't coarsen the tolerances the loops are traced with.
 /// Construction lines and rays have empty `entity_bounds`, so their base points and `pick` are
 /// included when no finite geometry sets the extent or when a boundary set contains them.
-fn candidate_extents(d: &Drawing, space: &Space, only: Option<&HashSet<Handle>>, pick: Option<Vec2>) -> Bounds2 {
-    let mut b = match only {
-        None => d.extents(space),
-        Some(hs) => {
-            let Some(store) = d.space(space) else { return Bounds2::EMPTY };
-            store.iter().filter(|e| hs.contains(&e.handle) && d.is_visible(e)).fold(Bounds2::EMPTY, |b, e| b.union(&entity_bounds(d, e, 0)))
-        }
+fn candidate_extents(d: &Drawing, space: &Space, frozen: &[String], only: Option<&HashSet<Handle>>, pick: Option<Vec2>) -> Bounds2 {
+    let mut b = if only.is_none() && frozen.is_empty() {
+        d.extents(space)
+    } else {
+        let Some(store) = d.space(space) else { return Bounds2::EMPTY };
+        let mut view = ViewportBounds::new(frozen);
+        store.iter().filter(|e| candidate(d, frozen, only, e)).fold(Bounds2::EMPTY, |b, e| b.union(&view.entity_bounds(d, e)))
     };
     if let Some(store) = d.space(space) {
         let include_infinite = b.is_empty()
-            || only.is_some_and(|hs| {
-                store.iter().any(|e| hs.contains(&e.handle) && d.is_visible(e) && matches!(e.kind, EntityKind::XLine(_) | EntityKind::Ray(_)))
-            });
+            || only.is_some() && store.iter().any(|e| candidate(d, frozen, only, e) && matches!(e.kind, EntityKind::XLine(_) | EntityKind::Ray(_)));
         if include_infinite {
             for e in store.iter() {
-                if d.is_visible(e)
-                    && only.is_none_or(|hs| hs.contains(&e.handle))
+                if candidate(d, frozen, only, e)
                     && let EntityKind::XLine(x) | EntityKind::Ray(x) = &e.kind
                 {
                     b.add(x.base.xy());
@@ -137,8 +142,8 @@ fn candidate_extents(d: &Drawing, space: &Space, only: Option<&HashSet<Handle>>,
 }
 
 /// An object's outline as polylines (tolerance `tol`), infinite lines clipped to a generous
-/// box around the extents `ext`.
-fn object_polys(d: &Drawing, e: &Entity, tol: f64, ext: Bounds2) -> Vec<Vec<Vec2>> {
+/// box around the extents `ext`, without the parts of a block that `view` does not draw.
+fn object_polys<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>, tol: f64, ext: Bounds2) -> Vec<Vec<Vec2>> {
     match &e.kind {
         EntityKind::XLine(x) => {
             let v = x.dir.xy();
@@ -164,7 +169,7 @@ fn object_polys(d: &Drawing, e: &Entity, tol: f64, ext: Bounds2) -> Vec<Vec<Vec2
             let reach = base.dist(center) + r;
             vec![vec![base, base + dir * reach]]
         }
-        _ => crate::select::hit_polylines(d, e, tol),
+        _ => crate::select::hit_polylines_in(d, e, view, tol),
     }
 }
 
@@ -685,9 +690,10 @@ fn dedup_islands(candidates: Vec<IslandCandidate>, tol: f64, ftol: f64) -> Vec<H
 fn loops_at_in(s: &Session, p: Vec2, only: Option<&HashSet<Handle>>, islands: bool, merge_crossing: bool) -> Result<Vec<HatchLoop>> {
     let d = s.doc()?;
     let space = s.space();
-    let ext = candidate_extents(d, &space, only, Some(p));
+    let frozen = s.viewport_frozen();
+    let ext = candidate_extents(d, &space, frozen, only, Some(p));
     let tol = trace_tol(ext);
-    let outlines = outlines(d, &space, only, ext);
+    let outlines = outlines(d, &space, frozen, only, ext);
     let ftol = outlines.ftol;
     // Only the curves around the point are searched (#1014).
     let near = window::boundary_near(&outlines, p, tol, gap_tolerance(d), window::radii(ext.width() + ext.height()))?;
@@ -708,7 +714,7 @@ fn loops_at_in(s: &Session, p: Vec2, only: Option<&HashSet<Handle>>, islands: bo
     let mut island_candidates: Vec<IslandCandidate> = Vec::new();
     if let Some(store) = d.space(&space) {
         for e in store.iter() {
-            if !d.is_visible(e) || only.is_some_and(|hs| !hs.contains(&e.handle)) {
+            if !candidate(d, frozen, only, e) {
                 continue;
             }
             let (candidates, mut entity_curve, from_region): (Vec<Vec<PolyVertex>>, Option<IslandCurve>, bool) = match &e.kind {
