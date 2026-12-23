@@ -92,6 +92,7 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
             let mut open = EdgeBudget { left: curves.open_left, cut: false };
             let (points, edges) = edge_boundary(tags, &mut i, if not_closed { &mut open } else { &mut budget })?;
             curves.open_left = open.left;
+            budget.cut |= open.cut;
             (points, edges, true)
         };
         let sources = boundary_sources(tags, &mut i);

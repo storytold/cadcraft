@@ -144,3 +144,25 @@ fn every_edge_of_an_open_path_survives_a_dwg_save() {
         assert_same(&boundary(&write_dxf(&d)), &boundary(&text), &format!("DWG save {save}"));
     }
 }
+
+/// A path nothing is left of isn't written, nor counted: a path of no edges is not a boundary.
+#[test]
+fn an_open_path_with_no_edges_is_left_out() {
+    let mut d = read_dxf(drawing(1, &[path(33, &open_edges(), &[])]).as_bytes()).unwrap();
+    let h = d.model.iter().find(|e| matches!(e.kind, EntityKind::Hatch(_))).map(|e| e.handle).unwrap();
+    let want = boundary(&write_dxf(&d));
+    d.space_mut(&Space::Model).unwrap().modify(h, |e| {
+        let EntityKind::Hatch(h) = &mut e.kind else { return };
+        let path = |edges: Vec<Vec<cadcraft_geom::PolyVertex>>, polyline| cadcraft_doc::HatchOpenLoop {
+            edges,
+            polyline,
+            boundary_flags: 33,
+            sources: Vec::new(),
+        };
+        let point = cadcraft_geom::PolyVertex::new(cadcraft_geom::Vec2::new(3.0, 4.0));
+        h.open_loops.insert(0, path(vec![vec![point]], None));
+        h.open_loops.push(path(Vec::new(), None));
+        h.open_loops.push(path(Vec::new(), Some(false)));
+    });
+    assert_same(&boundary(&write_dxf(&d)), &want, "only the path with edges");
+}

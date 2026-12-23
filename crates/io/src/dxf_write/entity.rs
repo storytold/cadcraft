@@ -803,12 +803,19 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         w.s(2, &h.pattern);
         w.i(70, i64::from(h.solid));
         w.i(71, i64::from(h.associative));
-        w.i(91, h.loops.len().saturating_add(h.open_loops.len()) as i64);
+        // A path with no edges left is no boundary: it is neither written nor counted.
+        let open_loops: Vec<(&cadcraft_doc::HatchOpenLoop, Vec<HatchEdge>)> = h
+            .open_loops
+            .iter()
+            .map(|l| (l, if l.polyline.is_some() { Vec::new() } else { l.edges.iter().flat_map(|e| hatch_edges(e)).collect() }))
+            .filter(|(l, edges)| if l.polyline.is_some() { l.edges.iter().any(|e| !e.is_empty()) } else { !edges.is_empty() })
+            .collect();
+        w.i(91, h.loops.len().saturating_add(open_loops.len()) as i64);
         // Derived (4) is written only with the pixel size the file gave this hatch. AutoCAD
         // refuses the bit with no group 47, and a stand-in size draws a pattern fill solid
         // (#3664). A size that was read is written back with the bit (#3972).
         let pixel_size = h.pixel_size.filter(|size| size.is_finite() && *size > 0.0);
-        let flags_read = h.loops.iter().map(|l| l.boundary_flags.unwrap_or(0)).chain(h.open_loops.iter().map(|l| l.boundary_flags));
+        let flags_read = h.loops.iter().map(|l| l.boundary_flags.unwrap_or(0)).chain(open_loops.iter().map(|(l, _)| l.boundary_flags));
         let keep_derived = pixel_size.is_some() && flags_read.into_iter().any(|flags| flags & 4 != 0);
         for l in &h.loops {
             // Polyline (2), External (1) from `outer`, and Textbox (8) and Outermost (16) as read.
@@ -826,7 +833,7 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
             }
             hatch_sources(w, e, h, &l.sources);
         }
-        for l in &h.open_loops {
+        for (l, edges) in &open_loops {
             // As read, but for undocumented bits; bit 32 says that the path isn't closed.
             let kept = if keep_derived { 1 | 4 | 8 | 16 } else { 1 | 8 | 16 };
             w.i(92, 32 | (l.boundary_flags & kept) | if l.polyline.is_some() { 2 } else { 0 });
@@ -843,9 +850,8 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
                     }
                 }
             } else {
-                let edges: Vec<HatchEdge> = l.edges.iter().flat_map(|e| hatch_edges(e)).collect();
                 w.i(93, edges.len() as i64);
-                for edge in &edges {
+                for edge in edges {
                     edge.write(w);
                 }
             }
