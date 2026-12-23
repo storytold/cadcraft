@@ -9,6 +9,12 @@ use crate::{Drawing, Entity, EntityKind, LwPolyline, Prim, TagKey};
 /// Nested block references deeper than this are ignored (cyclic or hostile files).
 pub const MAX_BLOCK_DEPTH: usize = 16;
 
+/// The stroke font table's smallest and largest glyph advances, in stroke units (cap
+/// height 6): the bounds a line of stroke glyphs can be measured between. Pinned
+/// against the table by `stroke_bounds` in cadcraft-fonts' tests.
+pub const STROKE_ADV_MIN: f64 = 1.4;
+pub const STROKE_ADV_MAX: f64 = 6.0;
+
 /// Positions in `tags` of the groups outside application-defined `102 {` .. `102 }` groups, whose
 /// codes are the application's own and not the entity's.
 fn outside_app(tags: &[crate::RawTag]) -> impl Iterator<Item = usize> + '_ {
@@ -53,6 +59,140 @@ pub fn ole_frame(tags: &[crate::RawTag]) -> Option<[Vec2; 5]> {
     let [(_, x1), (_, y1), (_, x2), (_, y2)] = ole_corner_groups(tags)?;
     let (a, b) = (Vec2::new(x1, y1), Vec2::new(x2, y2));
     Some([a, Vec2::new(b.x, a.y), b, Vec2::new(a.x, b.y), a])
+}
+
+/// The groups 310 that hold an OLE object's data: those after the `AcDbOle2Frame` marker when the entity has one (a DXF
+/// file also keeps the 310 groups of the entity's own section, which are not the object), else all outside
+/// application groups.
+fn data_groups(tags: &[crate::RawTag]) -> impl Iterator<Item = &crate::RawTag> {
+    // The marker counts where the entity has it, not inside an application group (`102 {` .. `102 }`).
+    let from = outside_app(tags).find(|&i| tags.get(i).is_some_and(|t| t.code == 100 && t.value.trim() == "AcDbOle2Frame")).map_or(0, |p| p + 1);
+    outside_app(tags).filter(move |&i| i >= from).filter_map(|i| tags.get(i)).filter(|t| t.code == 310)
+}
+
+/// The value of a hexadecimal digit.
+fn hex_digit(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// The OLE data of an OLE2FRAME: its 310 groups' hex, as bytes. Empty when there is none or a group is not
+/// valid hex; at most `limit` bytes are read.
+pub fn ole_data(tags: &[crate::RawTag], limit: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    for t in data_groups(tags) {
+        let s = t.value.trim();
+        if s.len() % 2 != 0 || !s.is_ascii() || out.len() + s.len() / 2 > limit {
+            return Vec::new();
+        }
+        for pair in s.as_bytes().as_chunks::<2>().0 {
+            let (Some(hi), Some(lo)) = (hex_digit(pair[0]), hex_digit(pair[1])) else { return Vec::new() };
+            out.push(hi << 4 | lo);
+        }
+    }
+    out
+}
+
+/// Whether the drawing holds a picture for the OLE object `u`, which is then drawn in place of its proxy graphics
+/// (extents, snap and TRIM take the frame only). A drawing with no OLE picture hashes nothing.
+pub fn has_ole_picture(d: &Drawing, u: &crate::Unknown) -> bool {
+    d.rasters.has_ole() && ole_key(&u.tags).is_some_and(|k| d.rasters.get_ole(k).is_some())
+}
+
+/// The key under which the picture of an OLE2FRAME is kept in [`crate::Drawing::rasters`]: a hash of its object data
+/// after the frame corners, so a copy of the frame (another handle) and a moved or resized one (other corners) find
+/// the same picture. The corners are left out only where the data has the layout that holds them (a 2-byte marker and
+/// twelve doubles); data that starts with a compound file has no corners, and all of it counts. `None` for an object
+/// whose data is damaged (a group that is not hex): it has no picture to share with an intact one.
+pub fn ole_key(tags: &[crate::RawTag]) -> Option<crate::OleKey> {
+    // Of the decoded bytes (the same data written in capitals or in small letters is one object), in one pass that keeps
+    // no copy of the data: a drawing with a large picture asks for this key often.
+    let mut key = KeyBytes::default();
+    for t in data_groups(tags) {
+        let s = t.value.trim().as_bytes();
+        if s.len() % 2 != 0 {
+            return None;
+        }
+        for pair in s.as_chunks::<2>().0 {
+            key.push(hex_digit(pair[0])? << 4 | hex_digit(pair[1])?);
+        }
+    }
+    key.finish()
+}
+
+/// The bytes of an OLE object's data on their way into its key: the first ones are held until it is known where the
+/// corners end, then every byte after them is hashed.
+#[derive(Default)]
+struct KeyBytes {
+    head: Vec<u8>,
+    /// How many bytes of the data come before what is hashed; known once the head is full.
+    skip: Option<usize>,
+    hasher: std::hash::DefaultHasher,
+    /// Bytes waiting to be hashed: the hasher takes them a block at a time.
+    pending: Vec<u8>,
+    length: usize,
+    total: usize,
+}
+
+impl KeyBytes {
+    /// The corners, and room after them for the compound file header's sector size.
+    const HEAD: usize = OLE_HEADER + OLE_CORNERS * 8 + 32;
+
+    fn push(&mut self, b: u8) {
+        self.total += 1;
+        if self.skip.is_none() {
+            self.head.push(b);
+            if self.head.len() == Self::HEAD {
+                self.decide();
+            }
+        } else {
+            self.emit(b);
+        }
+    }
+
+    fn emit(&mut self, b: u8) {
+        use std::hash::Hasher;
+        self.pending.push(b);
+        self.length += 1;
+        if self.pending.len() == 4096 {
+            self.hasher.write(&self.pending);
+            self.pending.clear();
+        }
+    }
+
+    /// The reader finds the compound file wherever its signature is in the first bytes. One that starts inside what
+    /// would be the corners has none, and every byte of the data counts. A signature counts only where the header after
+    /// it reads as one (the sector size, 512 or 4096, at byte 30), as the reader requires: corner doubles that merely
+    /// spell the signature do not move the corners out of the key.
+    fn decide(&mut self) {
+        let header = OLE_HEADER + OLE_CORNERS * 8;
+        let head = std::mem::take(&mut self.head);
+        let starts_with_file = (0..header.min(head.len())).any(|i| {
+            head.get(i..i + 8) == Some(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1][..])
+                && matches!(head.get(i + 30..i + 32), Some([0x09 | 0x0C, 0]))
+        });
+        let skip = if starts_with_file { 0 } else { header };
+        self.skip = Some(skip);
+        for b in head.into_iter().skip(skip) {
+            self.emit(b);
+        }
+    }
+
+    fn finish(mut self) -> Option<crate::OleKey> {
+        use std::hash::Hasher;
+        if self.total == 0 {
+            return None;
+        }
+        if self.skip.is_none() {
+            self.decide();
+        }
+        self.hasher.write(&self.pending);
+        Some(crate::OleKey { hash: self.hasher.finish(), length: self.length })
+    }
 }
 
 /// The bytes of the OLE data before its corners: a 2-byte marker.
@@ -250,6 +390,9 @@ struct Drawn {
     /// Whether any of them is underlined, and whether any is overlined.
     underlined: bool,
     overlined: bool,
+    /// How far past its advance the last drawn character's ink runs, in stroke units
+    /// (0 for every glyph but '\\', which runs 0.2 past).
+    last_over: f64,
 }
 
 /// What a single-line text value draws, as the fonts read it: a `%%` code is the one character
@@ -262,6 +405,15 @@ fn drawn_text(value: &str) -> Drawn {
     let (mut i, mut drawn) = (0usize, 0usize);
     // The toggles as they stand, and what the characters drawn so far have had.
     let (mut under, mut over) = (false, false);
+    let mut last_over = 0.0f64;
+    let mut note = |ch: char| {
+        // Ink past the advance, per glyph; pinned against the stroke table by
+        // `only_the_documented_glyphs_ink_past_their_advance` in cadcraft-fonts.
+        last_over = match ch {
+            '\\' => 0.2,
+            _ => 0.0,
+        };
+    };
     let mut out = Drawn::default();
     while let Some(&c) = chars.get(i) {
         let before = drawn;
@@ -272,21 +424,36 @@ fn drawn_text(value: &str) -> Drawn {
             .and_then(|hex| u32::from_str_radix(&hex.iter().collect::<String>(), 16).ok())
             .and_then(char::from_u32);
         if let Some(u) = escaped {
+            if !invisible(u) {
+                note(u);
+            }
             drawn += usize::from(!invisible(u));
             i += 7;
         } else if c == '%' && chars.get(i + 1) == Some(&'%') {
             match chars.get(i + 2).map_or(' ', char::to_ascii_lowercase) {
                 'u' => (under, i) = (!under, i + 3),
                 'o' => (over, i) = (!over, i + 3),
-                'd' | 'p' | 'c' | '%' => (drawn, i) = (drawn + 1, i + 3),
+                'd' | 'p' | 'c' | '%' => {
+                    note('\0');
+                    (drawn, i) = (drawn + 1, i + 3)
+                }
                 digit if digit.is_ascii_digit() => {
                     let digits = chars.iter().skip(i + 2).take(3).take_while(|d| d.is_ascii_digit()).count();
+                    // Decimal, as the fonts read the code (`%%086` is `V` there too).
+                    let ch = chars[i + 2..i + 2 + digits].iter().collect::<String>().parse::<u32>().ok().and_then(char::from_u32).unwrap_or('\0');
+                    note(ch);
                     (drawn, i) = (drawn + 1, i + 2 + digits);
                 }
                 // Not a code: the percent sign is drawn, and the next one is read again.
-                _ => (drawn, i) = (drawn + 1, i + 1),
+                _ => {
+                    note(c);
+                    (drawn, i) = (drawn + 1, i + 1)
+                }
             }
         } else {
+            if !invisible(c) {
+                note(c);
+            }
             drawn += usize::from(!invisible(c));
             i += 1;
         }
@@ -294,7 +461,7 @@ fn drawn_text(value: &str) -> Drawn {
             (out.underlined, out.overlined) = (out.underlined || under, out.overlined || over);
         }
     }
-    Drawn { chars: drawn, ..out }
+    Drawn { chars: drawn, last_over, ..out }
 }
 
 /// Bounds of a single-line TEXT / ATTDEF / ATTRIB that draws `drawn`, following its
@@ -346,22 +513,53 @@ fn text_box(d: &Drawing, t: &crate::Text, drawn: Drawn) -> Bounds2 {
     // cutoff as theirs, with no margin, since a box scaled for text that is left alone is
     // enormous.
     let no_width = shaped <= 1e-12;
+    // The line's advance in stroke units (cap height 6, 1.6 between characters): between
+    // the stroke table's smallest and largest advances a character ([`STROKE_ADV_MIN`],
+    // [`STROKE_ADV_MAX`], pinned against the table in cadcraft-fonts).
+    let len_u = drawn.chars as f64;
+    let adv_hi = STROKE_ADV_MAX * len_u + 1.6 * (len_u - 1.0).max(0.0);
+    let adv_lo = STROKE_ADV_MIN * len_u + 1.6 * (len_u - 1.0).max(0.0);
     // Aligned text is scaled by span / shaped width, so the narrower the line, the taller it is
-    // drawn. The least width the stroke font gives a line: its narrowest characters are 1 unit
-    // wide on a cap height of 6, with 1.6 units between characters. The height from that width
-    // holds whatever the line is made of, also shrunk into a span shorter than its width.
-    let narrowest = height * wf * (2.6 * len as f64 - 1.6) / 6.0;
-    // The most width it gives one (its widest characters are 4 units wide), for the least height
-    // the line can be drawn at.
-    let widest = height * wf * (5.6 * len as f64 - 1.6) / 6.0;
-    // Width, the most and the least height the line is drawn at, and its direction.
-    let (w, h, low, rotation) = match (span, second) {
-        (Some(_), Some(p)) if no_width => (shaped, height, height, origin.angle_to(p)),
+    // drawn. The least and most width the stroke font gives this line (the table's extreme
+    // advances): the heights from those hold whatever the line is made of, also shrunk into a
+    // span shorter than its width.
+    let narrowest = height * wf * adv_lo / 6.0;
+    let widest = height * wf * adv_hi / 6.0;
+    // Justification places by the advance; the box must reach the ink, which can run past
+    // it (a backslash's stroke ends 0.2 past its advance), so the placement width and the
+    // box's right edge are kept apart.
+    let ink_hi = adv_hi + drawn.last_over;
+    // past the span: the last glyph's ink over its advance, at the span's scale (the least
+    // advance gives the largest scale).
+    let past_span = |d: f64| d * (1.0 + drawn.last_over / adv_lo.max(1e-12));
+    // Width (placement), the ink's right edge from the line's start, the most and least
+    // height the line is drawn at, and its direction.
+    let (w, right, h, low, rotation) = match (span, second) {
+        (Some(_), Some(p)) if no_width => (shaped, shaped.max(height * wf * ink_hi / 6.0), height, height, origin.angle_to(p)),
         // Unstretched is the larger outcome: a span this near the cutoff is far shorter than the text.
-        (Some(d), Some(p)) if t.halign == HAlign::Fit && !fits(d) => (unstretched, height, height, origin.angle_to(p)),
-        (Some(d), Some(p)) if t.halign == HAlign::Fit => (d, height, height, origin.angle_to(p)),
-        (Some(d), Some(p)) => (d, height * d / narrowest, height * d / widest, origin.angle_to(p)),
-        _ => (natural, t.height, t.height, t.rotation),
+        (Some(d), Some(p)) if t.halign == HAlign::Fit && !fits(d) => {
+            (unstretched, unstretched.max(height * ink_hi / 6.0), height, height, origin.angle_to(p))
+        }
+        (Some(d), Some(p)) if t.halign == HAlign::Fit => (d, past_span(d), height, height, origin.angle_to(p)),
+        (Some(d), Some(p)) => (d, past_span(d), height * d / narrowest, height * d / widest, origin.angle_to(p)),
+        // Unspanned: placement by the larger of the 0.9-per-character estimate and the
+        // advance bound; the box reaches the ink's right edge. The renderer justifies by
+        // the actual advance, which the placement estimate can overshoot, so the ink's
+        // right edge sits further past the alignment point by that overshoot.
+        _ => {
+            let hi = height * wf * adv_hi / 6.0;
+            let place = natural.max(hi);
+            let ink = height * wf * ink_hi / 6.0;
+            // Past the alignment point the ink can reach its last glyph's overhang past
+            // its advance; the placement overshoot over the advance bound is added back
+            // so the box ends there, not at the alignment point.
+            let right = match t.halign {
+                HAlign::Left | HAlign::Aligned | HAlign::Fit => place.max(ink),
+                HAlign::Center | HAlign::Middle => place.max(ink + (place - hi) / 2.0),
+                HAlign::Right => place.max(ink + (place - hi)),
+            };
+            (place, right, t.height, t.height, t.rotation)
+        }
     };
     let dx = match t.halign {
         HAlign::Left | HAlign::Aligned | HAlign::Fit => 0.0,
@@ -384,7 +582,7 @@ fn text_box(d: &Drawing, t: &crate::Text, drawn: Drawn) -> Bounds2 {
     // tallest possible line would and ends where the highest of the two would.
     let [(b0, t0), (b1, t1)] = [low, h].map(|drawn_h| (baseline(drawn_h) - below * drawn_h, baseline(drawn_h) + above * drawn_h));
     let (y0, y1) = (b0.min(b1), t0.max(t1));
-    let local = [Vec2::new(dx, y0), Vec2::new(dx + w, y0), Vec2::new(dx + w, y1), Vec2::new(dx, y1)];
+    let local = [Vec2::new(dx, y0), Vec2::new(dx + right, y0), Vec2::new(dx + right, y1), Vec2::new(dx, y1)];
     // Backwards and upside-down text is mirrored about the point it is placed by.
     let (mx, my) = (if t.backwards { -1.0 } else { 1.0 }, if t.upside_down { -1.0 } else { 1.0 });
     Bounds2::from_points(local.map(|p| origin + Vec2::new(p.x * mx, p.y * my).rotate(rotation)))
@@ -542,7 +740,13 @@ fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
     };
     let lines = t.contents.split("\\P").count().max(1);
     let longest = t.contents.split("\\P").map(|l| l.chars().count()).max().unwrap_or(1);
-    let estimate = t.height * 0.8 * longest as f64;
+    // The widest glyph's footprint per character — its advance plus the 1.6 gap, in cap
+    // heights ([`STROKE_ADV_MAX`] + 1.6, over the 6.0 cap height) — covers every glyph's
+    // ink: the widest stroke glyph ('m') plus its gap is over one cap-height, so the
+    // per-character estimate takes that footprint from the table's largest advance.
+    // Anything less cuts the widest glyphs out of the box, and spatial picking then
+    // rejects points on those strokes before testing glyph geometry.
+    let estimate = t.height * longest as f64 * ((STROKE_ADV_MAX + 1.6) / 6.0);
     // The wrap width only narrows the box: a garbage width must not stretch the drawing extents (#2465).
     let mut w = if t.width > 0.0 { t.width.min(estimate) } else { estimate };
     let mut h = t.height * 1.66 * lines as f64;
@@ -685,8 +889,14 @@ fn unknown_bounds<'a>(
     off_counts: bool,
     frozen: &[String],
 ) -> Bounds2 {
-    if u.graphics.is_empty() {
-        return ole_frame(&u.tags).map_or(Bounds2::EMPTY, Bounds2::from_points);
+    // An OLE object whose picture the drawing holds is drawn as that picture, over its frame, and not as its proxy
+    // graphics (the render crate draws it so).
+    // The frame has to be a valid one (corners), as in the drawing, and the proxy has to exist: with none of it there is
+    // nothing to hash.
+    let frame = ole_frame(&u.tags).filter(|_| u.is_ole_frame());
+    let pictured = frame.is_some() && !u.graphics.is_empty() && has_ole_picture(d, u);
+    if u.graphics.is_empty() || pictured {
+        return frame.map_or(Bounds2::EMPTY, Bounds2::from_points);
     }
     if depth >= MAX_BLOCK_DEPTH {
         return Bounds2::EMPTY;
@@ -762,11 +972,11 @@ fn bounds_in<'a>(
                 if ins.cols > 1 || ins.rows > 1 {
                     // The grid's four corner copies (as many as are drawn): turned, the far corner
                     // alone misses the side ones.
-                    let (cols, rows) =
-                        (f64::from(ins.cols.clamp(1, 10_000).saturating_sub(1)), f64::from(ins.rows.clamp(1, 10_000).saturating_sub(1)));
+                    let (rows, cols) = ins.array_size();
+                    let (last_row, last_col) = (rows.saturating_sub(1), cols.saturating_sub(1));
                     let one = b;
-                    for (c, r) in [(cols, 0.0), (0.0, rows), (cols, rows)] {
-                        let off = Vec2::new(ins.col_spacing * c, ins.row_spacing * r).rotate(ins.rotation);
+                    for (r, c) in [(0, last_col), (last_row, 0), (last_row, last_col)] {
+                        let off = ins.copy_offset(r, c);
                         b = b.union(&Bounds2::from_points(one.corners().map(|p| p + off)));
                     }
                 }
@@ -970,8 +1180,9 @@ mod tests {
     #[test]
     fn a_huge_mtext_wrap_width_does_not_inflate_the_extents() {
         let b = bounds(EntityKind::MText(mtext("AB", 300_000_009_519_104.0)));
-        // "AB" at height 2.5 is 2 chars * 0.8 * 2.5 = 4 wide.
-        assert!(b.max.x <= 10.0 + 4.0 + 1e-9, "box ends at x = {}", b.max.x);
+        // "AB" at height 2.5 is 2 chars at the widest glyph's footprint
+        // ((STROKE_ADV_MAX + 1.6) / 6 heights each) wide.
+        assert!(b.max.x <= 10.0 + 2.0 * 2.5 * ((STROKE_ADV_MAX + 1.6) / 6.0) + 1e-9, "box ends at x = {}", b.max.x);
         assert!(b.min.x >= 10.0 - 1e-9);
     }
 
@@ -1071,6 +1282,30 @@ mod tests {
             bounds(EntityKind::Unknown(crate::Unknown { dxf_type: "OTHER".into(), tags: vec![tag(10, "5"), tag(20, "5")], graphics: Vec::new() }))
                 .is_empty()
         );
+    }
+
+    /// An OLE object that has proxy graphics and a loaded picture is measured as its frame, as it is drawn.
+    #[test]
+    fn a_pictured_ole_frame_with_proxy_graphics_is_measured_as_its_frame() {
+        let tag = |code: i32, value: &str| crate::RawTag { code, value: value.into() };
+        let line = Entity::new(crate::Handle(0), EntityKind::Line(crate::Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(5.0, 5.0, 0.0) }));
+        let u = crate::Unknown {
+            dxf_type: "OLE2FRAME".into(),
+            tags: vec![tag(10, "0"), tag(20, "10"), tag(11, "20"), tag(21, "0"), tag(310, &format!("{}AABB", "00".repeat(98)))],
+            graphics: vec![line],
+        };
+        let mut d = crate::Drawing::new_imperial();
+        let measure = |d: &Drawing, u: crate::Unknown| entity_bounds(d, &Entity::new(crate::Handle(1), EntityKind::Unknown(u)), 0);
+        let with_proxy = measure(&d, u.clone());
+        assert_eq!(with_proxy.max, Vec2::new(5.0, 5.0), "no picture: the proxy graphics");
+        d.rasters.insert_ole(ole_key(&u.tags).unwrap(), std::sync::Arc::new(crate::Raster::new(1, 1, vec![0; 4]).unwrap()));
+        let u2 = u.clone();
+        let pictured = measure(&d, u);
+        assert_eq!(pictured.max, Vec2::new(20.0, 10.0), "a picture: the frame");
+        // Without valid corners the drawing draws the proxy, so the bounds are the proxy's.
+        let mut cut = u2.clone();
+        cut.tags.truncate(3);
+        assert_eq!(measure(&d, cut).max, Vec2::new(5.0, 5.0), "no frame: the proxy graphics");
     }
 
     /// Groups 10/20 inside an application-defined `102 {...}` group belong to the application, not
@@ -1702,5 +1937,107 @@ mod tests {
         ole_frame_transform(&mut tags, &m.inverse().unwrap());
         let (w, h, c) = size(&tags);
         assert!(close(w, 5.0) && close(h, 6.0) && close(c.x, 4.5) && close(c.y, 6.0), "{w} x {h} at {c:?}");
+    }
+
+    /// A backslash (advance 2.8, ink to 3) places by its advance and reaches its ink:
+    /// right-justified it overhangs past the alignment point, fitted to a span it runs
+    /// past the span's end, and `%%092` is the same backslash the fonts draw.
+    #[test]
+    fn wide_glyph_boxes_cover_the_ink_past_the_advance() {
+        // In the Hershey Simplex stroke table only '\' inks past its advance
+        // (grid ink to 3 against an advance of 2.8); the box must cover it.
+        let mut right = text(HAlign::Right, VAlign::Baseline);
+        right.value = "\\".into();
+        let rb = text_box(&Drawing::default(), &right, drawn_text(&right.value));
+        assert!(rb.min.x < -0.4 && rb.max.x > 0.0, "right-justified backslash: {rb:?}");
+        let mut centre = text(HAlign::Center, VAlign::Baseline);
+        centre.value = "\\".into();
+        let b = text_box(&Drawing::default(), &centre, drawn_text(&centre.value));
+        assert!(b.max.x > 0.26 && b.min.x < -0.23, "centred backslash box covers ink past centre + advance/2: {b:?}");
+        let coded = text_box(&Drawing::default(), &right, drawn_text("%%092"));
+        assert!((coded.min.x - rb.min.x).abs() < 1e-9 && (coded.max.x - rb.max.x).abs() < 1e-9, "%%092 is backslash: {coded:?} vs {rb:?}");
+        // Fitted from (0,0) to (10,0): the ink ends past 10 by the 3/2.8 overhang.
+        let mut fit = text(HAlign::Fit, VAlign::Baseline);
+        fit.value = "\\".into();
+        fit.align_pt = Some(Vec3::new(10.0, 0.0, 0.0));
+        let b = text_box(&Drawing::default(), &fit, drawn_text(&fit.value));
+        assert!(b.max.x > 10.0, "fitted backslash box covers ink past the span (ink ends near 10.7): {b:?}");
+    }
+
+    /// Left-aligned boxes end past the ink of the stroke table's widest glyphs at
+    /// height 1: 'H' inks to 7.67, 'm' (the table maximum) to 9.70, '@' to 9.00.
+    #[test]
+    fn left_aligned_boxes_cover_the_widest_glyphs_ink() {
+        for (value, ink_end) in [("HHHHHHHH", 7.6), ("mmmmmmmm", 9.6), ("@@@@@@@@", 8.9)] {
+            let mut t = text(HAlign::Left, VAlign::Baseline);
+            t.value = value.into();
+            let b = text_box(&Drawing::default(), &t, drawn_text(value));
+            assert!(b.max.x > ink_end, "{value:?}: box ends at {} before ink at {ink_end}", b.max.x);
+            assert!(b.min.x <= 1e-9, "{value:?}: box starts at {}", b.min.x);
+        }
+    }
+}
+
+#[cfg(test)]
+mod ole_key_tests {
+    use super::ole_key as ole_picture_key;
+    use crate::RawTag;
+
+    fn tags(hex: &str) -> Vec<RawTag> {
+        hex.as_bytes().chunks(254).map(|c| RawTag { code: 310, value: String::from_utf8_lossy(c).into_owned() }).collect()
+    }
+
+    /// The data of a frame: marker, the twelve doubles of the corners (`c` fills them), then `rest`.
+    fn framed(c: u8, rest: &str) -> String {
+        format!("8055{}{rest}", format!("{c:02X}").repeat(96))
+    }
+
+    #[test]
+    fn frames_of_one_object_share_a_key_wherever_their_corners_are_and_other_objects_do_not() {
+        let a = ole_picture_key(&tags(&framed(0x00, "AABBCCDD")));
+        assert_eq!(a, ole_picture_key(&tags(&framed(0x11, "AABBCCDD"))), "moved or copied: the same picture");
+        assert_ne!(a, ole_picture_key(&tags(&framed(0x00, "AABBCCDE"))), "another object");
+        assert!(a.is_some());
+    }
+
+    #[test]
+    fn corner_bytes_that_spell_the_signature_do_not_change_the_key() {
+        // The first corner starts with the eight bytes of the signature, and no header follows: the corners are left
+        // out of the key as with any other value.
+        let spelled = format!("8055D0CF11E0A1B11AE1{}AABBCCDD", "00".repeat(88));
+        assert_eq!(ole_picture_key(&tags(&spelled)), ole_picture_key(&tags(&framed(0x00, "AABBCCDD"))));
+    }
+
+    #[test]
+    fn the_case_of_the_hex_digits_does_not_change_the_key() {
+        let upper = tags(&framed(0x00, "AABBCCDD"));
+        let lower = tags(&framed(0x00, "aabbccdd"));
+        assert_eq!(ole_picture_key(&upper), ole_picture_key(&lower));
+    }
+
+    #[test]
+    fn a_marker_inside_an_application_group_does_not_start_the_data() {
+        let mut t = vec![RawTag { code: 310, value: "AABB".into() }, RawTag { code: 102, value: "{APP".into() }];
+        t.push(RawTag { code: 100, value: "AcDbOle2Frame".into() });
+        t.push(RawTag { code: 102, value: "}".into() });
+        t.extend(tags(&framed(0x00, "AABBCCDD")));
+        assert_eq!(super::ole_data(&t, usize::MAX).get(..2), Some(&[0xAA, 0xBB][..]));
+    }
+
+    #[test]
+    fn an_object_with_a_damaged_group_has_no_picture_key_to_share() {
+        let mut damaged = tags(&framed(0x00, "AABBCCDD"));
+        damaged.push(RawTag { code: 310, value: "+A".into() });
+        assert_eq!(ole_picture_key(&damaged), None);
+    }
+
+    #[test]
+    fn data_that_starts_with_a_compound_file_is_hashed_whole() {
+        // Also when the signature is a few bytes in (the reader finds it there): the header is hashed too.
+        let late = |dir: &str| format!("8055D0CF11E0A1B11AE1{}0900{}{dir}{}", "00".repeat(22), "00".repeat(16), "11".repeat(200));
+        assert_ne!(ole_picture_key(&tags(&late("01000000"))), ole_picture_key(&tags(&late("02000000"))));
+        // The bytes a frame's corners would take are a compound file's header here (the directory start among them).
+        let file = |dir: &str| format!("D0CF11E0A1B11AE1{}0900{}{dir}{}", "00".repeat(22), "00".repeat(16), "11".repeat(200));
+        assert_ne!(ole_picture_key(&tags(&file("01000000"))), ole_picture_key(&tags(&file("02000000"))));
     }
 }

@@ -80,7 +80,8 @@ fn arithmetic_follows_autolisp() {
 /// `=` answers for the symbols `type` returns, which is how AutoLISP routines test a type:
 /// `(= (type x) 'INT)`. Coercing the symbol to a number failed the whole routine with "bad
 /// argument type" instead, so a routine written for AutoLISP stopped at its first type test
-/// (#1597). The ordering comparisons are still numbers and strings, as AutoLISP has them.
+/// (#1597). The ordering comparisons are still numbers and strings, plus nil against anything,
+/// as AutoLISP has them.
 #[test]
 fn equality_compares_symbols_as_autolisp_does() {
     let mut s = session();
@@ -108,6 +109,48 @@ fn equality_compares_symbols_as_autolisp_does() {
 
     // Ordering still refuses what AutoLISP refuses.
     assert_eq!(eval(&mut s, "(< 'a 'b)"), Err("bad argument type: numberp: A".into()));
+}
+
+/// The ordering comparisons take nil as below anything else, and equal to itself, so `(> var 0)`
+/// guards a variable that was never set (#2984). Each answer was checked in AutoCAD 2026: nil is
+/// not 0 there, since `(< nil -1e300)` and `(< nil 0)` are T.
+#[test]
+fn ordering_takes_nil_as_below_anything_else() {
+    let mut s = session();
+    for (code, want) in [
+        ("(> nil 0)", "nil"),
+        ("(>= nil 0)", "nil"),
+        ("(< nil 1)", "T"),
+        ("(<= nil 0)", "T"),
+        ("(< nil 0)", "T"),
+        ("(< nil 0.0)", "T"),
+        ("(> nil -1)", "nil"),
+        ("(< nil -1e300)", "T"),
+        ("(< 0 nil)", "nil"),
+        ("(> 0 nil)", "T"),
+        ("(>= 0 nil)", "T"),
+        ("(< nil \"a\")", "T"),
+        ("(> \"a\" nil)", "T"),
+        ("(< nil \"\")", "T"),
+        ("(>= nil \"\")", "nil"),
+        ("(< nil 'a)", "T"),
+        ("(>= nil 'a)", "nil"),
+        ("(> 'a nil)", "T"),
+        ("(< nil T)", "T"),
+        ("(> T nil)", "T"),
+        ("(< nil '(1))", "T"),
+        ("(> '(1) nil)", "T"),
+        ("(< nil nil)", "nil"),
+        ("(> nil nil)", "nil"),
+        ("(<= nil nil)", "T"),
+        ("(>= nil nil)", "T"),
+        ("(< 1 2 nil)", "nil"),
+        ("(> 3 nil 1)", "nil"),
+    ] {
+        assert_eq!(ok(&mut s, code), want, "{code}");
+    }
+    // A pair without nil is still refused: `'a` against `1` here, as in AutoCAD 2026.
+    assert_eq!(eval(&mut s, "(< nil 'a 1)"), Err("bad argument type: numberp: A".into()));
 }
 
 #[test]
@@ -853,6 +896,36 @@ fn command_evaluates_the_arguments_after_a_pause_once_it_is_answered() {
     assert_eq!(ok(&mut s, "(cdr (assoc 8 (entget e)))"), "\"L1\"");
 }
 
+/// A routine that gives the interface a frame in the middle of `command` (a slow argument) has
+/// LINE running already, but the routine is the one that feeds it: a click made meanwhile is not
+/// an input of that command. Esc still stops the routine and the command.
+#[test]
+fn a_click_while_a_command_argument_is_still_evaluating_does_not_reach_the_command() {
+    let mut s = session();
+    let lines = |s: &Session| s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Line(_))).count();
+    let slow = "(command \"_.LINE\" '(0 0) (progn (repeat 500000 (setq x 1)) '(10 0)) \"\")";
+    assert!(s.lisp_eval(slow, false, false, Vec::new()).unwrap().is_none(), "the slow argument gave the interface a frame");
+    assert!(s.lisp_busy());
+    assert!(s.running.is_some(), "LINE already started");
+    s.input(crate::Input::Point(cadcraft_geom::Vec2::new(5.0, 5.0))).unwrap();
+    for _ in 0..100 {
+        if !s.lisp_busy() {
+            break;
+        }
+        s.lisp_tick();
+    }
+    assert!(!s.lisp_running(), "{:?}", s.log);
+    assert!(s.running.is_none(), "the routine's own empty string ended LINE: {:?}", s.log);
+    assert_eq!(lines(&s), 1, "only the scripted segment, not one for the click: {:?}", s.log);
+    // Esc during the yield still stops the routine and the command.
+    let mut s = session();
+    assert!(s.lisp_eval(slow, false, false, Vec::new()).unwrap().is_none());
+    s.cancel();
+    assert!(!s.lisp_running());
+    assert!(s.running.is_none());
+    assert_eq!(lines(&s), 0);
+}
+
 /// entlast, entnext and (ssget "L") see what the routine itself just made, changed or deleted:
 /// the order they share isn't kept past an edit, even one that leaves the drawing where it was.
 #[test]
@@ -1312,6 +1385,26 @@ fn tables_and_variables() {
 }
 
 #[test]
+fn tblsearch_block_reports_xref_flags_and_path() {
+    let mut s = session();
+    let d = s.doc_mut().unwrap();
+    d.blocks.insert("plain".to_string(), std::sync::Arc::new(cadcraft_doc::Block::new("plain")));
+    let mut b = cadcraft_doc::Block::new("xr");
+    b.xref_path = Some("c:/x/src.dxf".into());
+    b.xref_overlay = true;
+    b.xref_status = cadcraft_doc::XrefStatus::Loaded;
+    d.blocks.insert("xr".to_string(), std::sync::Arc::new(b));
+    let mut attached = cadcraft_doc::Block::new("xa");
+    attached.xref_path = Some("c:/x/other.dxf".into());
+    d.blocks.insert("xa".to_string(), std::sync::Arc::new(attached));
+    assert_eq!(ok(&mut s, "(cdr (assoc 70 (tblsearch \"BLOCK\" \"xa\")))"), "4");
+    assert_eq!(ok(&mut s, "(cdr (assoc 70 (tblsearch \"BLOCK\" \"xr\")))"), "44");
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (tblsearch \"BLOCK\" \"xr\")))"), "\"c:/x/src.dxf\"");
+    assert_eq!(ok(&mut s, "(cdr (assoc 70 (tblsearch \"BLOCK\" \"plain\")))"), "0");
+    assert_eq!(ok(&mut s, "(assoc 1 (tblsearch \"BLOCK\" \"plain\"))"), "nil");
+}
+
+#[test]
 fn getvar_drawing_and_session_variables() {
     let mut s = session();
     assert_eq!(ok(&mut s, "(list (getvar \"DWGPREFIX\") (getvar \"DWGTITLED\"))"), "(\"\" 0)");
@@ -1614,6 +1707,74 @@ fn a_named_object_holds_for_its_own_input_in_its_own_space() {
     ok(&mut s, &format!("(command \"_.BREAK\" (handent \"{}\"))", p.hex()));
     assert!(s.prompt_text().contains("Select object"), "{}", s.prompt_text());
     s.cancel();
+}
+
+fn var_text(s: &Session, name: &str) -> String {
+    to_text(&s.lisp_var(name), true)
+}
+
+/// A script line that answers `(getstring T)` is the whole line, spaces included, as at a CAD
+/// prompt for free text and as the command line takes it (#4011): at the top level of a routine, in
+/// a `mapcar` lambda, in a function, after an earlier input on the same line, and with the rest of the
+/// script going on after it.
+#[test]
+fn a_script_line_answers_getstring_t_whole() {
+    let cases = [
+        ("(setq r (getstring T \"Name: \"))", "hello big world", "\"hello big world\""),
+        ("(mapcar '(lambda (x) (setq r (getstring T))) '(1))", "hello big world", "\"hello big world\""),
+        ("(defun f () (setq r (getstring T))) (f)", "two  spaces here", "\"two  spaces here\""),
+        ("(progn (setq n (getint)) (setq r (getstring T)))", "7 hello big world", "\"hello big world\""),
+    ];
+    let mut bad = Vec::new();
+    for (code, line, want) in cases {
+        let mut s = session();
+        if let Err(e) = s.script(&format!("{code}\n{line}\n(setq after 1)\n")) {
+            bad.push(format!("{code}: {e}"));
+            continue;
+        }
+        let (r, a, n) = (var_text(&s, "R"), var_text(&s, "AFTER"), var_text(&s, "N"));
+        if r != want || a != "1" || (code.contains("getint") && n != "7") {
+            bad.push(format!("{code}: R = {r}, AFTER = {a}, N = {n}, wanted R = {want}"));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// A file name with spaces typed by a script is one name (`getfiled`, new-file mode).
+#[test]
+fn a_script_line_answers_getfiled_whole() {
+    let path = std::env::temp_dir().join("cadcraft 4011 no such file.txt").to_string_lossy().replace('\\', "/");
+    let mut s = session();
+    s.script(&format!("(setq f (getfiled \"Save\" \"\" \"txt\" 33))\n{path}\n")).unwrap();
+    assert_eq!(var_text(&s, "F"), format!("\"{path}\""));
+}
+
+/// What must not change: `getstring` without T stops at the first space (the rest of the script
+/// line is not its text), a prompt with keywords reads one word, numbers are read one a token, and
+/// the typed command line and a programmatic run's `inputs` still give the whole text.
+#[test]
+fn other_lisp_input_is_read_as_before() {
+    // `getstring` without T: a word is an answer, so two words are two answers.
+    let mut s = session();
+    s.script("(setq r (list (getstring) (getstring)))\nhello big\n").unwrap();
+    assert_eq!(var_text(&s, "R"), "(\"hello\" \"big\")");
+    // A keyword prompt takes the first word of the line, which is the keyword.
+    let mut s = session();
+    let _ = s.script("(initget 1 \"Yes No\")\n(setq r (getstring T))\nyes more words\n");
+    assert_eq!(var_text(&s, "R"), "\"Yes\"");
+    // Two integers on one line are two answers.
+    let mut s = session();
+    s.script("(setq r (list (getint) (getint)))\n5 6\n").unwrap();
+    assert_eq!(var_text(&s, "R"), "(5 6)");
+    // The command line takes the whole line at `(getstring T)`.
+    let mut s = session();
+    s.cmdline("(setq r (getstring T))").unwrap();
+    s.cmdline("hello big world").unwrap();
+    assert_eq!(var_text(&s, "R"), "\"hello big world\"");
+    // A programmatic run gets its `inputs` as they are.
+    let mut s = session();
+    let r = s.lisp_eval("(getstring T)", false, true, vec![Value::str("hello big world")]).unwrap();
+    assert!(matches!(&r, Some(Ok(v)) if to_text(v, true) == "\"hello big world\""), "{r:?}");
 }
 
 #[test]
@@ -2253,6 +2414,23 @@ fn an_empty_block_has_no_first_entity() {
 }
 
 #[test]
+fn close_reports_a_failed_write_and_keeps_the_stream() {
+    let mut s = session();
+    let dir = std::env::temp_dir().join(format!("cadcraft-lisp-close-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.to_string_lossy().replace('\\', "/");
+    // A directory cannot be opened for writing, so the buffered output cannot be saved.
+    ok(&mut s, &format!("(setq f (open \"{path}\" \"w\"))"));
+    ok(&mut s, "(write-line \"data\" f)");
+    let err = eval(&mut s, "(close f)").unwrap_err();
+    assert!(err.contains("cannot write file"), "{err}");
+    // The stream is still open, so closing it again reports the same failure instead of "bad argument".
+    let err = eval(&mut s, "(close f)").unwrap_err();
+    assert!(err.contains("cannot write file"), "{err}");
+    let _ = std::fs::remove_dir(&dir);
+}
+
+#[test]
 fn angtof_reads_the_string_in_the_given_units() {
     let mut s = Session::new();
     assert_eq!(ok(&mut s, "(angtof \"1.5\" 3)"), "1.5");
@@ -2402,6 +2580,30 @@ fn atof_out_of_range_exponent_reads_whole_token() {
     assert_eq!(ok(&mut s, "(> (atof \"1e400\") 1e300)"), "T");
     assert_eq!(ok(&mut s, "(< (atof \"-1e400\") -1e300)"), "T");
     assert_eq!(ok(&mut s, "(= (atof \"1e-400\") 0.0)"), "T");
+}
+
+/// #3002: routines that update menus or the status line called `menucmd` and `grtext`, which were
+/// undefined, so the routine stopped with "no function definition". Headless they show nothing but
+/// return as AutoLISP does: `grtext` its text, `menucmd` nil (or the text of a plain `M=` string).
+#[test]
+fn menucmd_and_grtext_are_defined() {
+    let mut s = session();
+    assert_eq!(ok(&mut s, "(list (type menucmd) (type grtext))"), "(SUBR SUBR)");
+    assert_eq!(ok(&mut s, "(grtext -1 \"Working...\")"), "\"Working...\"");
+    assert_eq!(ok(&mut s, "(grtext -2 \"x\" 1)"), "\"x\"");
+    assert_eq!(ok(&mut s, "(grtext)"), "nil");
+    assert_eq!(eval(&mut s, "(grtext -1)"), Err("too few arguments".into()));
+    assert_eq!(eval(&mut s, "(grtext \"a\" \"b\")"), Err("bad argument type: fixnump: \"a\"".into()));
+    assert_eq!(eval(&mut s, "(grtext -1 2)"), Err("bad argument type: stringp: 2".into()));
+    assert_eq!(ok(&mut s, "(menucmd \"P1=*\")"), "nil");
+    assert_eq!(ok(&mut s, "(menucmd \"M=plain\")"), "\"plain\"");
+    assert_eq!(ok(&mut s, "(menucmd \"m=\")"), "\"\"");
+    assert_eq!(eval(&mut s, "(menucmd 1)"), Err("bad argument type: stringp: 1".into()));
+    assert_eq!(eval(&mut s, "(menucmd)"), Err("too few arguments".into()));
+    // DIESEL is not evaluated: nil, and the command line says why.
+    s.log.clear();
+    assert_eq!(ok(&mut s, "(menucmd \"M=$(getvar,clayer)\")"), "nil");
+    assert!(s.log.iter().any(|l| l.contains("DIESEL")), "{:?}", s.log);
 }
 
 /// #1927: with a support folder, a relative `load` name is found there, never through the
@@ -2594,6 +2796,31 @@ fn entmod_of_an_attrib_changes_only_its_value() {
     assert_eq!(attribute_values(&s), [("T1".into(), "A1".into()), ("T2".into(), "P2".into())]);
 }
 
+/// entmod of a centred ATTRIB returns the record as it now stands: the value
+/// edit spends its baseline, so the returned group 10 is the recomputed start
+/// for the new value, not the submitted list's stored point.
+#[test]
+fn entmod_of_a_centred_attrib_returns_the_refreshed_baseline() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    let h = inserted(&mut s, json!({ "T1": "A" }));
+    // Centre the attribute on its insertion point, as a centred ATTDEF reads.
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            if let cadcraft_doc::EntityKind::Insert(i) = &mut e.kind {
+                let a = &mut i.attribs[0];
+                a.text.halign = cadcraft_doc::HAlign::Center;
+                a.text.align_pt = Some(a.text.insert);
+            }
+        })
+        .unwrap();
+    ok(&mut s, "(setq a (entnext i) d (entget a))");
+    let submitted_x: f64 = ok(&mut s, "(car (cdr (assoc 10 d)))").parse().unwrap();
+    let returned_x: f64 = ok(&mut s, "(car (cdr (assoc 10 (entmod (subst (cons 1 \"WW\") (assoc 1 d) d)))) )").parse().unwrap();
+    assert!(returned_x < submitted_x - 1.0, "returned group 10 {returned_x} is the recomputed baseline, submitted {submitted_x}");
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget a)))"), "\"WW\"");
+}
+
 #[test]
 fn a_subentity_name_expires_when_its_record_is_rebuilt() {
     let mut s = with_attributes(&[("T1", 0, "D1"), ("T2", 8, "P2")]);
@@ -2763,17 +2990,18 @@ fn a_name_given_in_the_block_editor_never_resolves_in_the_host() {
     inserted(&mut s, json!({ "T1": "A1" }));
     s.execute("bedit", &json!({ "name": "K" })).unwrap();
     // A reference made in the editor's drawing, named there. The editor starts from the host's
-    // drawing, so its handle is the one the host gives its next new object.
+    // drawing, so its handle is the one the host would have given its next new object.
     s.execute("insert", &json!({ "name": "K", "at": [40, 40], "attribs": { "T1": "E1" } })).unwrap();
     let editor = *s.doc().unwrap().model.handles().last().unwrap();
     ok(&mut s, &format!("(setq a (entnext (handent \"{}\")))", editor.hex()));
     assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget a)))"), "\"E1\"");
     s.execute("bclose", &json!({ "save": false })).unwrap();
-    // The host's next reference takes the handle the editor's reference had: the name given in
-    // the editor must not reach its ATTRIB, or `entmod` through it would edit the wrong one.
+    // The host's next reference gets a handle of its own, not the one the editor's reference had
+    // (#4010): the name given in the editor must not reach its ATTRIB, or `entmod` through it
+    // would edit the wrong one.
     s.execute("insert", &json!({ "name": "K", "at": [80, 80], "attribs": { "T1": "H1" } })).unwrap();
     let host = *s.doc().unwrap().model.handles().last().unwrap();
-    assert_eq!(host, editor, "the host takes the handle the editor's reference had");
+    assert_ne!(host, editor, "the host does not take the handle the editor's reference had");
     assert_eq!(ok(&mut s, "(entget a)"), "nil");
     assert_eq!(ok(&mut s, "(entdel a)"), "nil");
     assert_eq!(
@@ -2827,15 +3055,15 @@ fn a_block_replace_expires_an_old_attrib_name() {
 }
 
 #[test]
-fn a_reinsert_after_undo_takes_the_handle_and_no_old_name() {
+fn a_reinsert_after_undo_takes_a_new_handle_and_no_old_name() {
     let mut s = with_attributes(&[("T1", 0, "D1")]);
     let h = inserted(&mut s, json!({ "T1": "A1" }));
     ok(&mut s, "(setq a (entnext i))");
-    // U takes the reference back; INSERT then gives a new one the handle it had.
+    // U takes the reference back; INSERT then gives a new one a handle of its own (#4010).
     s.undo().unwrap();
     assert!(s.doc().unwrap().entity(h).is_none());
     let again = inserted(&mut s, json!({ "T1": "B1" }));
-    assert_eq!(again, h, "the same handle");
+    assert_ne!(again, h, "a handle of its own");
     assert_eq!(ok(&mut s, "(list (entget a) (cdr (assoc 1 (entget (entnext i)))))"), "(nil \"B1\")");
 }
 
@@ -3105,14 +3333,14 @@ fn a_drawing_put_back_after_a_refused_change_ends_its_names() {
     s.doc_mut().unwrap().add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), bad).unwrap();
     assert!(s.refuse_non_finite(None, &before, &[], "line").is_err());
     assert!(s.doc().unwrap().entity(h).is_none());
-    // The next reference takes the handle back: the old name names nothing in it.
-    assert_eq!(inserted(&mut s, json!({ "T1": "B1" })), h);
+    // The next reference gets a handle of its own (#4010): the old name names nothing in it.
+    assert_ne!(inserted(&mut s, json!({ "T1": "B1" })), h);
     assert_eq!(ok(&mut s, "(entget a)"), "nil");
     assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget (entnext i))))"), "\"B1\"");
 }
 
 /// MOCORO's own Undo puts the drawing from before the Copy back, handle seed included.
-/// The next Copy is given that handle again. The name of the removed copy's attribute
+/// The next Copy is still given a new handle (#4010). The name of the removed copy's attribute
 /// must not read it, walk from it, or change it.
 #[test]
 fn mocoro_undo_does_not_let_an_old_record_name_reach_the_next_copy() {
@@ -3127,8 +3355,8 @@ fn mocoro_undo_does_not_let_an_old_record_name_reach_the_next_copy() {
         (command "_Undo" "_Copy" '(20 0) "_eXit"))"#,
     );
     // The name was given for a copy with a handle of its own, and it read that copy's attribute.
-    // The copy made after the Undo has the removed copy's handle.
-    assert_eq!(ok(&mut s, "(list (= ch (cdr (assoc 5 (entget i)))) v (= ch (cdr (assoc 5 (entget (entlast))))))"), "(nil \"A1\" T)");
+    // The copy made after the Undo has a handle of its own, not the removed copy's.
+    assert_eq!(ok(&mut s, "(list (= ch (cdr (assoc 5 (entget i)))) v (= ch (cdr (assoc 5 (entget (entlast))))))"), "(nil \"A1\" nil)");
     assert_eq!(
         ok(
             &mut s,
@@ -3141,7 +3369,7 @@ fn mocoro_undo_does_not_let_an_old_record_name_reach_the_next_copy() {
     );
 }
 
-/// A grip Copy's Undo is the same kind of restore: the next copy reuses the handle.
+/// A grip Copy's Undo is the same kind of restore: the next copy still gets a new handle.
 #[test]
 fn grip_copy_undo_does_not_let_an_old_record_name_reach_the_next_copy() {
     let mut s = with_attributes(&[("T1", 0, "D1")]);
@@ -3163,7 +3391,7 @@ fn grip_copy_undo_does_not_let_an_old_record_name_reach_the_next_copy() {
     );
     s.input(crate::Input::Keyword("Undo".into())).unwrap();
     s.input(crate::Input::Point(cadcraft_geom::Vec2::new(30.0, 10.0))).unwrap();
-    assert_eq!(ok(&mut s, "(= ch (cdr (assoc 5 (entget (entlast)))))"), "T", "the next copy takes the removed copy's handle");
+    assert_eq!(ok(&mut s, "(= ch (cdr (assoc 5 (entget (entlast)))))"), "nil", "the next copy does not take the removed copy's handle");
     assert_eq!(
         ok(
             &mut s,
@@ -3173,6 +3401,28 @@ fn grip_copy_undo_does_not_let_an_old_record_name_reach_the_next_copy() {
             (list (null d) (null w) (cdr (assoc 1 (entget (entnext (entlast)))))))"#
         ),
         "(T T \"A1\")"
+    );
+}
+
+/// An undone object's name stays with it: the object made after the undo gets a handle of its
+/// own, so the old name reads nothing (#4010). Both for U after the routine and U inside one.
+#[test]
+fn an_undone_objects_name_does_not_reach_the_next_object() {
+    let mut s = session();
+    ok(&mut s, "(command \"_.LINE\" '(0 0) '(10 0) \"\") (setq a (entlast) ah (cdr (assoc 5 (entget a))))");
+    s.execute("u", &json!({})).unwrap();
+    assert_eq!(ok(&mut s, "(entget a)"), "nil");
+    ok(&mut s, "(command \"_.LINE\" '(0 5) '(10 5) \"\")");
+    assert_eq!(ok(&mut s, "(list (entget a) (= ah (cdr (assoc 5 (entget (entlast))))))"), "(nil nil)");
+    let mut s = session();
+    assert_eq!(
+        ok(
+            &mut s,
+            "(command \"_.LINE\" '(0 0) '(10 0) \"\") (setq a (entlast) ah (cdr (assoc 5 (entget a))))
+             (command \"_.U\") (command \"_.LINE\" '(0 5) '(10 5) \"\")
+             (list (entget a) (= ah (cdr (assoc 5 (entget (entlast))))))"
+        ),
+        "(nil nil)"
     );
 }
 

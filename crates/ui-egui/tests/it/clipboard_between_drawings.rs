@@ -110,7 +110,8 @@ fn copy_in_one_drawing_and_paste_in_another() {
 }
 
 #[test]
-fn paste_image_reports_unsupported_instead_of_pasting_cad_objects() {
+fn paste_image_starts_paste_image_instead_of_pasting_cad_objects() {
+    cadcraft_engine::cmd::file::set_image_decoder(|b| cadcraft_io::raster::decode(b).map_err(|e| e.to_string()));
     let mut app = CadApp::new(Session::new(), Services::default());
     app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
     let all: Vec<_> = app.session.doc().unwrap().model.iter().map(|e| e.handle).collect();
@@ -126,9 +127,9 @@ fn paste_image_reports_unsupported_instead_of_pasting_cad_objects() {
 
     h.event(Event::PasteImage(std::sync::Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::WHITE))));
     h.run_steps(3);
-    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), None);
+    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("pasteimage"));
     assert!(h.state().session.doc().unwrap().model.is_empty());
-    assert!(h.state().session.log.iter().any(|l| l.contains("IMAGEATTACH")), "expected IMAGEATTACH notice in log: {:?}", h.state().session.log);
+    assert!(h.state().session.prompt_text().contains("insertion point"), "expected insertion point prompt: {}", h.state().session.prompt_text());
 }
 
 #[test]
@@ -189,6 +190,7 @@ fn large_copy_mirrors_marker_and_echoes_in_memory_fallback() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn menu_and_cmdline_paste_with_image_clears_pending_request() {
+    cadcraft_engine::cmd::file::set_image_decoder(|b| cadcraft_io::raster::decode(b).map_err(|e| e.to_string()));
     let mut app = CadApp::new(Session::new(), Services::default());
     app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
     let h = app.session.doc().unwrap().model.handles();
@@ -208,19 +210,19 @@ fn menu_and_cmdline_paste_with_image_clears_pending_request() {
     };
     let running = |app: &CadApp| app.session.running.as_ref().map(|r| r.id.clone());
 
-    // 1. Menu PASTECLIP answered by PasteImage: notice emitted, timeout never fires stale paste,
-    // and a subsequent Ctrl+V within ANSWER_SECS is not swallowed as a late answer.
+    // 1. Menu PASTECLIP answered by PasteImage: picture paste starts, timeout never fires stale
+    // paste, and a subsequent Ctrl+V within ANSWER_SECS is not swallowed as a late answer.
     app.start("pasteclip");
     assert_eq!(running(&app), None);
     assert!(frame(&mut app, vec![], 0.01));
     assert_eq!(running(&app), None);
     let img = std::sync::Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::WHITE));
     frame(&mut app, vec![Event::PasteImage(img.clone())], 0.01);
-    assert_eq!(running(&app), None);
+    assert_eq!(running(&app).as_deref(), Some("pasteimage"));
     assert!(app.session.doc().unwrap().model.is_empty());
-    assert!(app.session.log.iter().any(|l| l.contains("IMAGEATTACH")), "expected IMAGEATTACH notice: {:?}", app.session.log);
+    assert!(app.session.prompt_text().contains("insertion point"), "expected insertion point prompt: {}", app.session.prompt_text());
     frame(&mut app, vec![], 1.0);
-    assert_eq!(running(&app), None, "timeout must not run pasteclip after PasteImage answered RequestPaste");
+    assert_eq!(running(&app).as_deref(), Some("pasteimage"), "timeout must not run pasteclip after PasteImage answered RequestPaste");
     frame(&mut app, vec![Event::Paste("plain text".into())], 0.01);
     assert_eq!(running(&app).as_deref(), Some("pasteclip"), "subsequent Ctrl+V within ANSWER_SECS must not be swallowed");
     app.session.cancel();
@@ -229,7 +231,7 @@ fn menu_and_cmdline_paste_with_image_clears_pending_request() {
     assert_eq!(app.cmdline("PASTECLIP"), None);
     assert!(frame(&mut app, vec![], 0.01));
     frame(&mut app, vec![Event::PasteImage(img)], 1.0);
-    assert_eq!(running(&app), None, "pump must not fall back to pasteclip when PasteImage arrives on the deadline frame");
+    assert_eq!(running(&app).as_deref(), Some("pasteimage"), "pump must not fall back to pasteclip when PasteImage arrives on the deadline frame");
     assert!(app.session.doc().unwrap().model.is_empty());
 }
 

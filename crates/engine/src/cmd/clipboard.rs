@@ -10,7 +10,7 @@
 //! The clipboard can also travel as DXF text ([`system_text`], [`load_system_text`]), so a front
 //! end can put it on the system clipboard and paste it into another CADCraft window.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -45,7 +45,14 @@ pub(crate) fn copy(s: &mut Session, ents: Vec<Entity>, base: Vec2) -> Result<()>
     let st = s.state()?;
     let uid = st.uid;
     let source_path = st.path.clone();
-    let defs = defs_for(s.doc()?, &ents);
+    let src = s.doc()?;
+    let mut defs = defs_for(src, &ents);
+    // The read-time text records of the objects, as they are now: where a paste lands their
+    // handles may name other objects (another drawing has handles of its own). Those of the texts in
+    // the blocks they use go along, for a drawing that gets these blocks with the paste.
+    let in_blocks = defs.blocks.values().flat_map(|b| b.entities.iter());
+    let own: Vec<_> = ents.iter().chain(in_blocks.map(|e| &**e)).map(|e| (e.handle, e.handle)).collect();
+    super::modify::keep_read_records(&mut defs, super::modify::read_records(&src.foreign, &own));
     set(s, ents, base, defs, Some(uid), source_path);
     Ok(())
 }
@@ -90,6 +97,7 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     let mut ctx =
         AdoptCtx { defs: defs.as_deref(), src_folder: src_folder.as_deref(), dst_folder: dst_folder.as_deref(), raster_collisions: Vec::new() };
     let renames = defs.as_deref().map(|x| merge(d, x, &mut ctx)).unwrap_or_default();
+    adopt_pictures(d, &ents, defs.as_deref());
     let mut out = Vec::new();
     let mut copies = Vec::new();
     for e in &ents {
@@ -110,6 +118,10 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
         super::groups::replicate_groups_from(d, &c.groups, &copies);
     } else {
         super::groups::replicate_groups_for_copies(d, &copies);
+    }
+    // The records the clipboard took with the objects ([`copy`]); the system clipboard has none.
+    if let Some(c) = &defs {
+        super::modify::keep_read_records(d, super::modify::read_records(&c.foreign, &copies));
     }
     let collisions = ctx.raster_collisions;
     for path in collisions {
@@ -133,6 +145,7 @@ pub(crate) fn paste_block(s: &mut Session, at: Vec2) -> Result<Handle> {
     let d = s.doc_mut()?;
     let mut ctx =
         AdoptCtx { defs: defs.as_deref(), src_folder: src_folder.as_deref(), dst_folder: dst_folder.as_deref(), raster_collisions: Vec::new() };
+    adopt_pictures(d, &ents, defs.as_deref());
     let renames = defs.as_deref().map(|x| merge(d, x, &mut ctx)).unwrap_or_default();
     let seed = d.handseed;
     let name = (0..1_000_000u64)
@@ -172,7 +185,7 @@ pub fn system_text(s: &Session) -> Option<String> {
             d.header = c.defs.header.clone();
             merge(&mut d, &c.defs, &mut ctx)
         }
-        None => Renames::default(),
+        None => crate::cmd::merge::Renames::default(),
     };
     d.header.set("INSBASE", HVal::Point(s.clipboard_base.to3(0.0)));
     // The text travels as UTF-8 whatever version the source drawing has: written in its own (R12
@@ -198,10 +211,12 @@ pub fn load_system_text(s: &mut Session, text: &str) -> bool {
         return false;
     }
     let Some(hooks) = super::file::io() else { return false };
-    let Ok(src) = (hooks.read)(text.as_bytes(), "clipboard.dxf") else { return false };
+    let Ok(mut src) = (hooks.read)(text.as_bytes(), "clipboard.dxf") else { return false };
     if src.model.is_empty() || src.model.len() > MAX_SYSTEM_OBJECTS {
         return false;
     }
+    // The pictures of OLE objects are not in the text: they are read from the objects, as when a file is opened.
+    super::image::load_pictures_of(&mut src);
     let ents: Vec<Entity> = src.model.iter().map(|e| (**e).clone()).collect();
     let base = src.header.point("INSBASE").map(|p| p.xy()).filter(|p| p.is_finite()).unwrap_or(Vec2::ZERO);
     let defs = defs_for(&src, &ents);
@@ -335,13 +350,15 @@ fn defs_for(src: &Drawing, ents: &[Entity]) -> Drawing {
     let ent_handles: HashSet<Handle> = ents.iter().map(|e| e.handle).collect();
     d.groups = src.groups.iter().filter(|g| !g.members.is_empty() && g.members.iter().all(|m| ent_handles.contains(m))).cloned().collect();
     d.layouts.clear();
+    // The pictures of OLE objects, so that a paste into another drawing shows them at once.
+    if !src.rasters.is_empty() {
+        let found: Vec<_> =
+            ents.iter().chain(d.blocks.values().flat_map(|b| b.entities.iter().map(|e| &**e))).filter_map(|e| ole_picture_of(src, e)).collect();
+        for (key, r) in found {
+            d.rasters.insert_ole(key, r);
+        }
+    }
     d
-}
-
-#[derive(Default)]
-struct Renames {
-    exact: BTreeMap<String, String>,
-    lower: HashMap<String, Option<String>>,
 }
 
 struct AdoptCtx<'a> {
@@ -351,10 +368,34 @@ struct AdoptCtx<'a> {
     raster_collisions: Vec<String>,
 }
 
+/// The key and picture of `e` when it is an OLE object whose picture `d` holds.
+fn ole_picture_of(d: &Drawing, e: &Entity) -> Option<(cadcraft_doc::OleKey, Arc<cadcraft_doc::Raster>)> {
+    let EntityKind::Unknown(u) = &e.kind else { return None };
+    if !u.is_ole_frame() {
+        return None;
+    }
+    let key = cadcraft_doc::ole_key(&u.tags)?;
+    let r = d.rasters.get_ole(key)?.clone();
+    Some((key, r))
+}
+
+/// Give `d` the pictures of the OLE objects among `ents` and in the blocks of `defs`, from `defs`.
+fn adopt_pictures(d: &mut Drawing, ents: &[Entity], defs: Option<&Drawing>) {
+    let Some(defs) = defs.filter(|x| !x.rasters.is_empty()) else { return };
+    let found: Vec<_> =
+        ents.iter().chain(defs.blocks.values().flat_map(|b| b.entities.iter().map(|e| &**e))).filter_map(|e| ole_picture_of(defs, e)).collect();
+    for (key, r) in found {
+        if d.rasters.get_ole(key).is_none() {
+            d.rasters.insert_ole(key, r);
+        }
+    }
+}
+
 /// Add `defs`' table records and blocks that `d` doesn't have. Returns the blocks copied, from
-/// their name in `defs` to their name in `d` (plus a case-insensitive lookup index).
-fn merge(d: &mut Drawing, defs: &Drawing, ctx: &mut AdoptCtx<'_>) -> Renames {
+/// their name in `defs` to their name in `d`.
+fn merge(d: &mut Drawing, defs: &Drawing, ctx: &mut AdoptCtx<'_>) -> crate::cmd::merge::Renames {
     use crate::cmd::merge::merge_named as add;
+    let own_dim_styles: BTreeSet<String> = d.dim_styles.iter().map(|t| t.name.to_ascii_lowercase()).collect();
     add(&mut d.layers, &defs.layers, |l| &l.name);
     add(&mut d.linetypes, &defs.linetypes, |l| &l.name);
     add(&mut d.text_styles, &defs.text_styles, |t| &t.name);
@@ -362,29 +403,28 @@ fn merge(d: &mut Drawing, defs: &Drawing, ctx: &mut AdoptCtx<'_>) -> Renames {
     add(&mut d.mleader_styles, &defs.mleader_styles, |t| &t.name);
     add(&mut d.table_styles, &defs.table_styles, |t| &t.name);
     add(&mut d.mline_styles, &defs.mline_styles, |t| &t.name);
-    let exact = crate::cmd::merge::block_renames(d, defs, None);
-    let mut lower = HashMap::new();
-    for k in defs.blocks.keys() {
-        lower.entry(k.to_ascii_lowercase()).or_insert_with(|| exact.get(k).cloned());
-    }
-    let renames = Renames { exact, lower };
-    for (from, to) in &renames.exact {
+    let map = crate::cmd::merge::block_renames(d, defs, None);
+    let renames = crate::cmd::merge::Renames::new(map.clone());
+    crate::cmd::merge::rename_style_arrows(d, &own_dim_styles, &renames);
+    let mut copies = Vec::new();
+    for (from, to) in &map {
         let Some(b) = defs.blocks.get(from) else { continue };
         let mut nb = (**b).clone();
         nb.name = to.clone();
+        crate::cmd::merge::remap_array_refs(&mut nb, &renames);
         nb.entities = Default::default();
         for e in b.entities.iter() {
+            let old_h = e.handle;
             let e = adopt(d, e, &renames, ctx);
+            copies.push((old_h, e.handle));
             d.ensure_layer(&e.common.layer);
             nb.entities.push(e);
         }
         d.blocks.insert(to.clone(), Arc::new(nb));
     }
+    // The texts in the copied blocks keep the records the clipboard took for them ([`copy`]).
+    super::modify::keep_read_records(d, super::modify::read_records(&defs.foreign, &copies));
     renames
-}
-
-fn rename_for<'a>(renames: &'a Renames, name: &str) -> Option<&'a str> {
-    renames.exact.get(name).map(String::as_str).or_else(|| renames.lower.get(&name.to_ascii_lowercase()).and_then(|v| v.as_deref()))
 }
 
 fn folder_of(path: Option<&str>) -> Option<PathBuf> {
@@ -401,26 +441,28 @@ fn rebase_relative(path: &str, src_folder: &Path) -> String {
 /// A copy of a clipboard object for `d`: a fresh handle, block references renamed, rasters carried
 /// into the target drawing, and links to objects of the source drawing (associative dimension
 /// points) dropped.
-fn adopt(d: &mut Drawing, e: &Entity, renames: &Renames, ctx: &mut AdoptCtx<'_>) -> Entity {
+fn adopt(d: &mut Drawing, e: &Entity, renames: &crate::cmd::merge::Renames, ctx: &mut AdoptCtx<'_>) -> Entity {
     let mut e = e.clone();
     e.handle = d.new_handle();
     match &mut e.kind {
         EntityKind::Insert(i) => {
-            if let Some(n) = rename_for(renames, &i.block) {
-                i.block = n.to_string();
+            if let Some(n) = renames.get(&i.block) {
+                i.block = n.clone();
             }
         }
         EntityKind::Dimension(dm) => {
             dm.assoc.clear();
-            if let Some(n) = dm.block.as_deref().and_then(|b| rename_for(renames, b)) {
-                dm.block = Some(n.to_string());
+            if let Some(n) = dm.block.as_ref().and_then(|b| renames.get(b)) {
+                dm.block = Some(n.clone());
             }
+            crate::cmd::merge::rename_override_arrows(&mut dm.overrides, renames);
         }
-        EntityKind::MLeader(ml) => {
-            if let Some(b) = &mut ml.block
-                && let Some(n) = rename_for(renames, &b.block)
+        EntityKind::Leader(l) => crate::cmd::merge::rename_override_arrows(&mut l.overrides, renames),
+        EntityKind::MLeader(m) => {
+            if let Some(b) = &mut m.block
+                && let Some(n) = renames.get(&b.block)
             {
-                b.block = n.to_string();
+                b.block = n.clone();
             }
         }
         EntityKind::Image(img) => {

@@ -79,17 +79,8 @@ pub fn mirror(app: &mut CadApp, ctx: &egui::Context) {
 pub enum ShortcutAction {
     Command(&'static str),
     PasteTable(String),
-    PasteImage,
-}
-
-fn take_answer(app: &mut CadApp) -> (Option<u64>, Option<Pending>) {
-    let answered = app.paste.sent.first().filter(|r| r.frame < app.paste.frame).map(|r| r.id);
-    if answered.is_some() {
-        app.paste.sent.remove(0);
-    }
-    let mine = app.paste.wait.as_ref().is_some_and(|(_, id, _)| answered == Some(*id));
-    let held = if mine { app.paste.wait.take().map(|(p, _, _)| p) } else { None };
-    (answered, held)
+    /// A picture on the system clipboard (a screenshot), as PNG file contents.
+    PasteImage(Vec<u8>),
 }
 
 /// The actions the Cut/Copy/Paste events of this frame ask for. Pasted DXF text that isn't our
@@ -110,16 +101,6 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
         match e {
             egui::Event::Copy => out.push(ShortcutAction::Command(if shift { "copybase" } else { "copyclip" })),
             egui::Event::Cut => out.push(ShortcutAction::Command("cutclip")),
-            egui::Event::PasteImage(_) => {
-                // Consume the oldest pending RequestPaste just like Event::Paste so deferred
-                // menu/cmdline pastes do not time out into pasting stale CAD objects and Wayland
-                // does not swallow the next Ctrl+V text paste.
-                let (answered, held) = take_answer(app);
-                if held.is_none() && answered.is_some() {
-                    continue;
-                }
-                out.push(ShortcutAction::PasteImage);
-            }
             egui::Event::Paste(text) => {
                 // The oldest request sent in an earlier frame and still unanswered gets this
                 // `Paste`. It completes the held command only if the command asked for that
@@ -166,6 +147,20 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                         "The system clipboard holds a large-copy marker from another CADCraft window; using this window's own clipboard instead."
                     ));
                 }
+                // Text that is not ours (cells copied in a spreadsheet come with text and a picture) while there is nothing
+                // to paste from the drawing: the picture on the clipboard, when it has one.
+                if !is_dxf
+                    && !shift
+                    && app.session.clipboard.is_empty()
+                    && held.as_ref().is_none_or(|p| p.id == "pasteclip")
+                    // Cells copied in a spreadsheet are several lines or columns of text; the clipboard is not read for
+                    // a picture beside one word.
+                    && text.contains(['\t', '\n'])
+                    && let Some(png) = system_picture().and_then(|i| png_of(&i))
+                {
+                    out.push(ShortcutAction::PasteImage(png));
+                    continue;
+                }
                 // A paste asked for from a menu or the command line is the command that was held.
                 match held {
                     Some(p) if p.line.is_some() => run_now(app, p),
@@ -173,10 +168,91 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                     None => out.push(ShortcutAction::Command(paste_cmd())),
                 }
             }
+            egui::Event::PasteImage(image) => {
+                // Ctrl+V with a picture on the clipboard: not text, so no `Paste` comes with it. It can also answer a held
+                // paste (a menu Paste asked the window for the clipboard): that request is done, so its timeout does not
+                // run `pasteclip` over the picture's prompt.
+                let (answered, held) = take_answer(app);
+                // An answer to a paste that was given up (escaped, or another command started) pastes nothing.
+                if held.is_none() && answered.is_some() {
+                    continue;
+                }
+                // A paste other than the plain one asked for (Paste as Block, Paste to Original Coordinates, or one typed)
+                // runs as asked, as it does for text; the picture is the plain paste's.
+                match held {
+                    Some(p) if p.id != "pasteclip" && p.line.is_some() => {
+                        run_now(app, p);
+                        continue;
+                    }
+                    Some(p) if p.id != "pasteclip" => {
+                        out.push(ShortcutAction::Command(p.id));
+                        continue;
+                    }
+                    _ => {}
+                }
+                match png_of(&image) {
+                    Some(png) => out.push(ShortcutAction::PasteImage(png)),
+                    None => app.session.echo("The picture on the clipboard can't be pasted.".to_string()),
+                }
+            }
             _ => {}
         }
     }
     out
+}
+
+/// The request a `Paste` or `PasteImage` event answers: the oldest one sent in an earlier frame and still unanswered, and
+/// the held paste command that asked for it, when it did (it is no longer waiting).
+fn take_answer(app: &mut CadApp) -> (Option<u64>, Option<Pending>) {
+    let answered = app.paste.sent.first().filter(|r| r.frame < app.paste.frame).map(|r| r.id);
+    if answered.is_some() {
+        app.paste.sent.remove(0);
+    }
+    let mine = app.paste.wait.as_ref().is_some_and(|(_, id, _)| answered == Some(*id));
+    let held = if mine { app.paste.wait.take().map(|(p, _, _)| p) } else { None };
+    (answered, held)
+}
+
+/// The picture on the system clipboard next to its text, if it has one.
+#[cfg(not(target_arch = "wasm32"))]
+fn system_picture() -> Option<egui::ColorImage> {
+    let image = arboard::Clipboard::new().ok()?.get_image().ok()?;
+    // arboard gives no size before the pixels (they are already in memory here); a picture too large is not copied again into
+    // a second buffer of ours.
+    if !fits([image.width, image.height]) {
+        return None;
+    }
+    Some(egui::ColorImage::from_rgba_unmultiplied([image.width, image.height], &image.bytes))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn system_picture() -> Option<egui::ColorImage> {
+    None
+}
+
+/// The most bytes of pixels (four a pixel) of a clipboard picture that is pasted: the size of the largest picture file the
+/// engine takes.
+const MAX_PICTURE_BYTES: usize = 256 << 20;
+
+/// Whether a picture of `size` pixels has some and is within [`MAX_PICTURE_BYTES`].
+fn fits(size: [usize; 2]) -> bool {
+    size[0] > 0 && size[1] > 0 && size[0].checked_mul(size[1]).and_then(|n| n.checked_mul(4)).is_some_and(|b| b <= MAX_PICTURE_BYTES)
+}
+
+/// The PNG file contents of a clipboard picture, or `None` when it has no pixels or is too large to encode.
+fn png_of(image: &egui::ColorImage) -> Option<Vec<u8>> {
+    use image::ImageEncoder;
+    // Before the pixels are copied and encoded: a picture larger than the command takes is not worth the memory.
+    if !fits(image.size) {
+        return None;
+    }
+    let [w, h] = image.size;
+    let rgba: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(&rgba, u32::try_from(w).ok()?, u32::try_from(h).ok()?, image::ExtendedColorType::Rgba8)
+        .ok()?;
+    Some(png)
 }
 
 /// How long a menu, context menu or typed paste waits for the window to deliver the system
@@ -359,5 +435,19 @@ pub fn pump(app: &mut CadApp, ctx: &egui::Context) {
         run_now(app, p);
     } else if app.paste.wait.is_some() && !late {
         ctx.request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod picture_size_tests {
+    use super::fits;
+
+    #[test]
+    fn a_picture_over_the_size_the_command_takes_is_left_before_it_is_copied() {
+        assert!(fits([4, 2]));
+        assert!(fits([4000, 4000]));
+        assert!(!fits([20_000, 20_000]));
+        assert!(!fits([usize::MAX, 2]), "the size does not overflow");
+        assert!(!fits([0, 5]));
     }
 }
