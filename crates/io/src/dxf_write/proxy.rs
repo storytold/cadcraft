@@ -22,6 +22,8 @@ use cadcraft_doc::foreign::is_proxy;
 use cadcraft_doc::{Drawing, EntityKind, Handle};
 use craft_dxf::{Tag, Version};
 
+use crate::dxf_raw::outside_groups;
+
 /// What a DXF of `version` leaves out of `d` because a file earlier than 2007 has no form for a
 /// proxy's separate string stream, counted by DXF type: those proxies, and the objects that go
 /// with them (their extension dictionary and its records) because nothing written owns them any
@@ -60,7 +62,7 @@ pub fn proxies_lost(d: &Drawing, version: Version) -> BTreeMap<String, usize> {
 
 /// The handles of the records in written `tags` (group 5, and 105 for a DIMSTYLE).
 fn written_handles(tags: &[Tag]) -> HashSet<Handle> {
-    tags.iter().filter(|t| t.code == 5 || t.code == 105).filter_map(|t| Handle::parse_hex(t.str().trim())).collect()
+    outside_groups(tags).filter(|t| t.code == 5 || t.code == 105).filter_map(|t| Handle::parse_hex(t.str().trim())).collect()
 }
 
 /// What a proxy group holds, whatever version's code it was read with.

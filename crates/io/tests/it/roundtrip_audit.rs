@@ -756,6 +756,27 @@ fn unknown_entity_ends_a_102_group_at_a_named_closer() {
     }
 }
 
+/// The DWG bridge's reader skips a group it doesn't know up to a plain `102 }`, so neither a named
+/// closer nor a missing one may hide the entities that follow.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn dwg_keeps_the_entities_after_an_unknown_entity_with_a_102_group() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let widget = "0 ACME_WIDGET\n5 30\n";
+    for closer in ["102 ACME_DATA}\n", ""] {
+        let entities = ENTITIES.replace(widget, &format!("{widget}102 {{ACME_DATA\n300 payload\n{closer}"));
+        assert_ne!(entities, ENTITIES, "fixture edit");
+        let d = read_dxf(dxf(&[HEADER, TABLES, BLOCKS, &entities, OBJECTS].concat()).as_bytes()).expect("read fixture");
+        let back = cadcraft_io::read(&cadcraft_io::write(&d, "x.dwg").expect("write DWG"), "x.dwg").expect("read DWG");
+        assert!(back.model.iter().any(|e| matches!(e.kind, EntityKind::Insert(_))), "the block reference after the widget");
+        if closer.is_empty() {
+            let o = Out::new(&write_dxf(&d));
+            let model = entity_by_text(&o, "ACME_WIDGET", "widget-in-model");
+            assert!(model.iter().rfind(|t| t.code == 102).is_some_and(|t| t.str() == "}"), "a DXF save closes the group");
+        }
+    }
+}
+
 /// The reactors and extension dictionary groups are recognised in any case, so their handles are
 /// kept and written again under the usual names.
 #[test]
