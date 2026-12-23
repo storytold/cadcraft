@@ -742,7 +742,7 @@ fn lock_note(s: &Session, path: &str) -> Option<String> {
     if !is_drawing_file(path) {
         return None;
     }
-    let h = crate::drawlock::holder(std::path::Path::new(path))?;
+    let h = crate::drawlock::holder_seen_by(std::path::Path::new(path), s.lock_instance.as_deref())?;
     if s.lock_instance.as_deref() == Some(h.instance.as_str()) {
         return None;
     }
@@ -811,7 +811,7 @@ fn run_whohas(s: &mut Session, p: &Value) -> Result<Value> {
     {
         // Under the automation roots, the lock beside a file outside them is not looked at.
         crate::file_access::check_read(&path).map_err(|e| bad("whohas", e))?;
-        let holder = crate::drawlock::holder(std::path::Path::new(&path));
+        let holder = crate::drawlock::holder_seen_by(std::path::Path::new(&path), s.lock_instance.as_deref());
         let msg = match &holder {
             Some(h) => format!("{} is open by {}.", file_name(&path), h.describe()),
             None => format!("Nobody has {} open (no current lock).", file_name(&path)),

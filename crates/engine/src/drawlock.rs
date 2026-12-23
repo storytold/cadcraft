@@ -118,12 +118,25 @@ mod native {
 
     /// The fresh lock on the drawing, including locks an older window wrote beside an alias.
     pub fn holder(drawing: &Path) -> Option<Holder> {
-        crate::file_access::check_read(drawing).ok()?;
-        holder_for(&target(drawing), [drawing])
+        holder_seen_by(drawing, None)
     }
 
-    fn holder_for<'a>(resolved: &Path, aliases: impl IntoIterator<Item = &'a Path>) -> Option<Holder> {
-        holder_at(resolved).or_else(|| aliases.into_iter().filter(|p| *p != resolved).find_map(holder_at))
+    /// Another window's lock takes precedence over ours if both spellings have locks.
+    pub(crate) fn holder_seen_by(drawing: &Path, own: Option<&str>) -> Option<Holder> {
+        crate::file_access::check_read(drawing).ok()?;
+        holder_for(&target(drawing), [drawing], own)
+    }
+
+    fn holder_for<'a>(resolved: &'a Path, aliases: impl IntoIterator<Item = &'a Path>, own: Option<&str>) -> Option<Holder> {
+        let paths = std::iter::once(resolved).chain(aliases.into_iter().filter(|p| *p != resolved));
+        let mut ours = None;
+        for h in paths.filter_map(holder_at) {
+            if Some(h.instance.as_str()) != own {
+                return Some(h);
+            }
+            ours = Some(h);
+        }
+        ours
     }
 
     /// Read just this sidecar. It can be a link, so authorizing the drawing alone is insufficient.
@@ -321,7 +334,7 @@ mod native {
                     continue;
                 }
                 let Some(&original) = aliases.first() else { continue };
-                match holder_for(path, aliases.iter().map(Path::new)) {
+                match holder_for(path, aliases.iter().map(Path::new), Some(instance)) {
                     Some(h) if h.instance != instance => {
                         if !self.others.contains_key(path) {
                             self.notes.push(also_open(Path::new(original), original, &h));

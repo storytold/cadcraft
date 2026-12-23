@@ -45,6 +45,16 @@ fn drawing_locks_follow_the_file_through_an_alias_and_release_the_original_lock(
     second.release_all("second");
     let r = s.execute("qsave", &json!({})).unwrap();
     assert!(r.get("warnings").is_none_or(|w| w.as_array().unwrap().is_empty()), "{r}");
+    // An older window can claim the alias even though this window holds the real file.
+    // Skipping our own lock must not hide the other window's.
+    let before = std::fs::read(&real).unwrap();
+    std::fs::write(lock_path(&alias), br#"{"user":"test","host":"test","instance":"legacy","opened":1}"#).unwrap();
+    assert_eq!(s.execute("whohas", &json!({})).unwrap()["holder"]["instance"], "legacy");
+    s.execute("line", &json!({"points": [[0, 0], [1, 1]]})).unwrap();
+    let refusal = s.execute("qsave", &json!({})).unwrap_err();
+    assert!(refusal.to_string().contains("test on test"), "{refusal}");
+    assert_eq!(std::fs::read(&real).unwrap(), before);
+    std::fs::remove_file(lock_path(&alias)).unwrap();
     // The original lock must still be released if the alias is replaced before close.
     std::fs::remove_file(&alias).unwrap();
     std::fs::write(&alias, data).unwrap();
