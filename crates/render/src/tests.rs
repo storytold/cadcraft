@@ -4486,9 +4486,9 @@ fn a_build_near_a_point_allows_for_rounding_far_from_the_origin() {
     }
 }
 
-/// Only the build that measures a block visits all its objects, each charged to the expansion
-/// budget; the next visits those near the point, in every copy of an array. A cancelled build
-/// measures nothing.
+/// A build visits only the objects near the point, in every copy of an array, and only those are
+/// charged to the expansion budget: not the measuring of the block, which would leave too little
+/// of it to draw a block of millions. A cancelled build measures nothing.
 #[test]
 fn a_build_near_a_point_visits_only_the_objects_there() {
     let line = |x: f64| EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(x, 0.0, 0.0), b: Vec3::new(x, 1.0, 0.0) });
@@ -4501,8 +4501,8 @@ fn a_build_near_a_point_visits_only_the_objects_there() {
     let _ = build_entities_near(&d, std::iter::once(&e), &cancelled, &[], win, &mut kept);
     assert_eq!(kept.bytes(), 0, "a cancelled build measures nothing");
     let first = near(&d, &e, win, &mut kept);
-    assert!(first.expanded >= 5_000, "measuring the block is charged ({})", first.expanded);
-    assert!(kept.bytes() > 5_000 * 70, "and what is kept is counted ({})", kept.bytes());
+    assert!(first.expanded <= 40, "measuring the block isn't charged ({})", first.expanded);
+    assert!(kept.bytes() > 5_000 * 70, "what is kept is counted ({})", kept.bytes());
     let next = near(&d, &e, win, &mut kept);
     assert!(next.expanded <= 40, "a copy visits only what is near ({})", next.expanded);
     for list in [first, next] {
