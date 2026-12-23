@@ -609,10 +609,12 @@ pub fn point_on_defpoints(e: &Entity) -> bool {
 /// hidden ([`Counting::zero_hidden`]).
 fn in_block_visible(d: &Drawing, e: &Entity, count: Counting, frozen: &[String]) -> bool {
     let frozen: &[String] = if point_on_defpoints(e) { &[] } else { frozen };
-    let off_counts = count.off_counts || matches!(e.kind, EntityKind::Insert(_));
+    // A reference is walked whatever hides its layer 0 here: on layer "0" it takes the layer that
+    // hides it, but what it has on layers of their own still draws.
+    let count = if matches!(e.kind, EntityKind::Insert(_)) { Counting { off_counts: true, zero_hidden: false } } else { count };
     // Attribute definitions are not drawn in an insert (its attribs are, see below), except
     // constant ones, which the insert's bounds add on their own.
-    !matches!(e.kind, EntityKind::AttDef(_)) && e.common.visible && layer_counts(d, &e.common.layer, Counting { off_counts, ..count }, frozen)
+    !matches!(e.kind, EntityKind::AttDef(_)) && e.common.visible && layer_counts(d, &e.common.layer, count, frozen)
 }
 
 /// Which layers count in a measure.
@@ -1064,7 +1066,9 @@ fn bounds_in<'a>(
                 // Reuse the shared block-bounds cache (as the Insert branch does) so a dimension
                 // block with branching or self-referencing children costs one pass per definition
                 // per depth, not one per reference (which grows exponentially) (CWE-400).
-                let inner = contents(d, blk, depth, blocks, in_drawing, count, frozen).map_or(Bounds2::EMPTY, |c| c.geometry);
+                // Its layer 0 is the dimension's own layer, as the renderer draws it.
+                let inside = count.inside(d, e);
+                let inner = contents(d, blk, depth, blocks, in_drawing, inside, frozen).map_or(Bounds2::EMPTY, |c| c.geometry);
                 // The block draws translated by the insertion point (group 12), so its bounds
                 // move with it (#2634); the cache above keeps the block's own bounds.
                 let off = dm.insertion_point.xy();
@@ -1103,7 +1107,9 @@ fn bounds_in<'a>(
         EntityKind::LwPolyline(p) => lwpolyline_bounds(p),
         // A proxy measures as its proxy graphics draw. An OLE object's content is not drawn, but its
         // frame is, so the frame counts (#2422).
-        EntityKind::Unknown(u) if !u.graphics.is_empty() || u.is_ole_frame() => unknown_bounds(d, u, depth, blocks, in_drawing, count, frozen),
+        EntityKind::Unknown(u) if !u.graphics.is_empty() || u.is_ole_frame() => {
+            unknown_bounds(d, u, depth, blocks, in_drawing, count.inside(d, e), frozen)
+        }
         kind => {
             let mut b = Bounds2::EMPTY;
             for p in kind.prims() {
