@@ -66,10 +66,16 @@ fn drawing_with_field_text(space: &Space) -> (Drawing, Handle) {
     (d, h)
 }
 
-/// The text's box as it reads on `tab`, and a point just inside its right end.
+/// The text's box as it reads on `tab`, and a point just inside the right end of the letters
+/// drawn there (a click picks single-line text by what it draws, not by its document box).
 fn tail_on(d: &Drawing, h: Handle, tab: &str) -> (Bounds2, Vec2) {
-    let b = entity_bounds_cached(d, d.entity(h).unwrap(), 0, &mut BlockBoundsCache::on_tab(tab));
-    (b, Vec2::new(b.max.x - 1.0, (b.min.y + b.max.y) * 0.5))
+    let e = d.entity(h).unwrap();
+    let b = entity_bounds_cached(d, e, 0, &mut BlockBoundsCache::on_tab(tab));
+    let EntityKind::Text(t) = &e.kind else { panic!("not a text") };
+    // The field's `%tc1` format writes the name in capitals.
+    let shaped = cadcraft_engine::render::place_text_entity(d, t, &tab.to_uppercase()).0;
+    let drawn = Bounds2::from_points(shaped.strokes.into_iter().chain(shaped.glyphs.into_iter().flatten()).flatten());
+    (b, Vec2::new(drawn.max.x - 1.0, (drawn.min.y + drawn.max.y) * 0.5))
 }
 
 #[test]
