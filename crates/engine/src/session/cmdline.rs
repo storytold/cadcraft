@@ -179,8 +179,13 @@ impl Session {
             let names = typed_names(tt, false);
             if names.quoted {
                 // Not Enter, which would take the default: every name, at PURGE.
-                if names.text.trim().is_empty() {
+                if names.empty {
                     self.echo("Requires a name between the quotes.");
+                    return Ok(());
+                }
+                // The commands split a list at its commas, so this would name other objects.
+                if names.comma {
+                    self.echo("A name in quotes cannot contain a comma.");
                     return Ok(());
                 }
                 return self.input(Input::Text(names.text));
@@ -330,6 +335,10 @@ struct TypedNames {
     quoted: bool,
     /// Whether the last quote is still open.
     open: bool,
+    /// Whether nothing was between some pair of quotes.
+    empty: bool,
+    /// Whether a comma was inside quotes.
+    comma: bool,
     /// Where the input ended: the first space outside quotes.
     end: Option<usize>,
 }
@@ -339,11 +348,20 @@ struct TypedNames {
 fn typed_names(typed: &str, to_space: bool) -> TypedNames {
     let mut out = TypedNames::default();
     let mut name_starts = true;
+    // Whether the quotes last opened have nothing but spaces after them so far.
+    let mut blank = false;
     for (i, c) in typed.char_indices() {
         match c {
-            '"' if out.open => out.open = false,
-            _ if out.open => out.text.push(c),
-            '"' if name_starts => (out.open, out.quoted, name_starts) = (true, true, false),
+            '"' if out.open => {
+                out.open = false;
+                out.empty |= blank;
+            }
+            _ if out.open => {
+                blank &= c.is_whitespace();
+                out.comma |= c == ',';
+                out.text.push(c);
+            }
+            '"' if name_starts => (out.open, out.quoted, name_starts, blank) = (true, true, false, true),
             ' ' | '\t' if to_space => {
                 out.end = Some(i);
                 break;
@@ -354,6 +372,7 @@ fn typed_names(typed: &str, to_space: bool) -> TypedNames {
             }
         }
     }
+    out.empty |= out.open && blank;
     out
 }
 

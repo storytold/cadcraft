@@ -154,4 +154,13 @@ fn a_quoted_layer_name_keeps_its_spaces_on_a_line_and_in_a_script() {
     s.cmdline("-PURGE LA \"\" N").unwrap();
     s.cancel();
     assert_eq!(s.doc().unwrap().layers.len(), session().doc().unwrap().layers.len(), "{:?}", s.log);
+
+    // One bad name refuses the list: an empty one, or one with a comma, which is not two names.
+    for typed in ["\"\",Door", "\"Wall,Door\""] {
+        let mut s = session();
+        s.cmdline(&format!("-LAYER F {typed}")).unwrap();
+        assert!(frozen(&s).is_empty(), "{typed}: {:?}", s.log);
+        s.cmdline("Door").unwrap();
+        assert_eq!(frozen(&s), ["Door"], "the names are asked for again: {:?}", s.log);
+    }
 }
