@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 pub mod clip;
+mod cull;
 mod dim;
 pub mod emf;
 mod fill;
@@ -149,6 +150,9 @@ struct Builder<'a> {
     shared_budget: Option<&'a std::sync::atomic::AtomicUsize>,
     /// Transparency (percent) of the entity being drawn, with its locked-layer or REFEDIT fade.
     transparency: u8,
+    /// The window this build culls against (world units of the space being built): top-level
+    /// objects and block contents wholly outside it are left out. `None` = build everything.
+    cull: Option<Bounds2>,
     /// Its own transparency, without the fade: what its masks draw with (see [`Builder::mask`]).
     own_transparency: u8,
     /// Points (polyline vertices and triangle corners) the whole build has charged so far, shared
@@ -655,6 +659,7 @@ impl<'a> Builder<'a> {
             named: self.named,
             shared_budget: self.shared_budget,
             transparency: self.transparency,
+            cull: self.cull,
             own_transparency: self.own_transparency,
             points: self.points,
             max_points: self.max_points,

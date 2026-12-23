@@ -716,7 +716,7 @@ fn drawing_contents<'a, 'm>(
 fn constant_box(d: &Drawing, a: &crate::Attrib, upright: bool) -> Bounds2 {
     let turn = |r: f64| if upright { 0.0 } else { r };
     match a.multiline_text() {
-        Some(m) if !blank(&m.contents) => mtext_box(d, &crate::MText { rotation: turn(m.rotation), ..m }),
+        Some(m) if !blank(&m.contents) => mtext_bounds(d, &crate::MText { rotation: turn(m.rotation), ..m }),
         None if !blank(&a.text.value) => text_box(d, &crate::Text { rotation: turn(a.text.rotation), ..a.text.clone() }, drawn_text(&a.text.value)),
         _ => Bounds2::EMPTY,
     }
@@ -727,9 +727,140 @@ fn blank(s: &str) -> bool {
     s.replace("\\~", " ").chars().all(char::is_whitespace)
 }
 
-/// Approximate box of an MTEXT, from its attachment point, width and line count, at the height
-/// it is laid out at ([`Drawing::mtext_height`]).
-fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
+/// Width of one character of MTEXT, in text heights, for measuring without a font: a little
+/// wider than the stroke font's average, so a wrapped text is never given too few lines.
+const MTEXT_CHAR_WIDTH: f64 = 0.9;
+
+/// The widest glyph's footprint over [`MTEXT_CHAR_WIDTH`]: its advance plus the 1.6 gap, over the
+/// 6.0 cap height. The box takes it, so no glyph's ink lies outside and can't be picked.
+const MTEXT_INK: f64 = (STROKE_ADV_MAX + 1.6) / 6.0 / MTEXT_CHAR_WIDTH;
+
+/// One piece of an MTEXT paragraph, measured in multiples of the text height: a word (its width
+/// and its tallest character) or the space before the next word.
+#[derive(Clone, Copy)]
+enum MTextAtom {
+    Word { width: f64, height: f64 },
+    Space(f64),
+}
+
+/// The paragraphs of MTEXT contents as the renderer splits them (`\P`, `\N`, a line break),
+/// each its words and spaces, with formatting codes and braces left out and height changes
+/// (`\H`, absolute or relative) and width factor changes (`\W`, starting from `width_factor`),
+/// both scoped by braces, applied. A stacked fraction counts as its longer part. Each paragraph
+/// also carries the height in effect where it ends (an empty line's height).
+fn mtext_atoms(s: &str, height: f64, width_factor: f64) -> Vec<(Vec<MTextAtom>, f64)> {
+    let chars: Vec<char> = s.chars().collect();
+    let mut paras: Vec<(Vec<MTextAtom>, f64)> = vec![(Vec::new(), 1.0)];
+    // The word being read: (width, tallest character).
+    let mut word: Option<(f64, f64)> = None;
+    let mut f = 1.0f64;
+    // The width factor in effect.
+    let mut wf = width_factor;
+    let mut stack: Vec<(f64, f64)> = Vec::new();
+    let end_word = |paras: &mut Vec<(Vec<MTextAtom>, f64)>, word: &mut Option<(f64, f64)>| {
+        if let (Some((width, height)), Some(p)) = (word.take(), paras.last_mut()) {
+            p.0.push(MTextAtom::Word { width, height });
+        }
+    };
+    let add = |word: &mut Option<(f64, f64)>, n: usize, f: f64, wf: f64| {
+        let (w, h) = word.get_or_insert((0.0, f));
+        *w += n as f64 * f * wf;
+        *h = h.max(f);
+    };
+    // The end of a code's argument, past its `;`.
+    let arg_end = |i: usize| chars.get(i..).and_then(|r| r.iter().position(|c| *c == ';')).map_or(chars.len(), |n| i + n + 1);
+    let mut i = 0;
+    while let Some(&c) = chars.get(i) {
+        match c {
+            '\\' => {
+                let code = chars.get(i + 1).copied().unwrap_or(' ');
+                i += 2;
+                match code {
+                    'P' | 'N' => {
+                        end_word(&mut paras, &mut word);
+                        if let Some(p) = paras.last_mut() {
+                            p.1 = f;
+                        }
+                        paras.push((Vec::new(), f));
+                    }
+                    '~' | '\\' | '{' | '}' => add(&mut word, 1, f, wf),
+                    'L' | 'l' | 'O' | 'o' | 'K' | 'k' => {}
+                    'S' => {
+                        let n = arg_end(i);
+                        let arg: String = chars.get(i..n).unwrap_or_default().iter().filter(|c| **c != ';').collect();
+                        add(&mut word, arg.split(['/', '#', '^']).map(|p| p.chars().count()).max().unwrap_or(0), f, wf);
+                        i = n;
+                    }
+                    'H' => {
+                        let n = arg_end(i);
+                        let arg: String = chars.get(i..n).unwrap_or_default().iter().filter(|c| **c != ';').collect();
+                        let (rel, v) = match arg.trim().strip_suffix(['x', 'X']) {
+                            Some(r) => (true, r.trim().parse::<f64>().ok()),
+                            None => (false, arg.trim().parse::<f64>().ok()),
+                        };
+                        if let Some(v) = v.filter(|v| *v > 0.0 && *v < 1e6) {
+                            f = if rel { f * v } else { v / height };
+                        }
+                        i = n;
+                    }
+                    'W' => {
+                        // Absolute, as the renderer reads it (a trailing `x` is ignored).
+                        let n = arg_end(i);
+                        let arg: String = chars.get(i..n).unwrap_or_default().iter().filter(|c| **c != ';').collect();
+                        if let Some(v) = arg.trim().trim_end_matches(['x', 'X']).trim().parse::<f64>().ok().filter(|v| *v > 0.01 && *v < 100.0) {
+                            wf = v;
+                        }
+                        i = n;
+                    }
+                    _ => i = arg_end(i),
+                }
+            }
+            '\n' => {
+                end_word(&mut paras, &mut word);
+                if let Some(p) = paras.last_mut() {
+                    p.1 = f;
+                }
+                paras.push((Vec::new(), f));
+                i += 1;
+            }
+            ' ' => {
+                end_word(&mut paras, &mut word);
+                if let Some(p) = paras.last_mut() {
+                    p.0.push(MTextAtom::Space(f * wf));
+                }
+                i += 1;
+            }
+            '{' => {
+                if stack.len() < 256 {
+                    stack.push((f, wf));
+                }
+                i += 1;
+            }
+            '}' => {
+                if let Some((g, w)) = stack.pop() {
+                    f = g;
+                    wf = w;
+                }
+                i += 1;
+            }
+            '\r' => i += 1,
+            _ => {
+                add(&mut word, 1, f, wf);
+                i += 1;
+            }
+        }
+    }
+    end_word(&mut paras, &mut word);
+    if let Some(p) = paras.last_mut() {
+        p.1 = f;
+    }
+    paras
+}
+
+/// [`mtext_box`] with the width factor of the MTEXT's text style, at the height it is laid out at
+/// ([`Drawing::mtext_height`]).
+fn mtext_bounds(d: &Drawing, t: &crate::MText) -> Bounds2 {
+    let wf = d.text_style(&t.style).map_or(1.0, |s| s.width_factor);
     let sized;
     let t = match d.mtext_height(t) {
         h if h == t.height => t,
@@ -738,36 +869,98 @@ fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
             &sized
         }
     };
-    let lines = t.contents.split("\\P").count().max(1);
-    let longest = t.contents.split("\\P").map(|l| l.chars().count()).max().unwrap_or(1);
-    // The widest glyph's footprint per character — its advance plus the 1.6 gap, in cap
-    // heights ([`STROKE_ADV_MAX`] + 1.6, over the 6.0 cap height) — covers every glyph's
-    // ink: the widest stroke glyph ('m') plus its gap is over one cap-height, so the
-    // per-character estimate takes that footprint from the table's largest advance.
-    // Anything less cuts the widest glyphs out of the box, and spatial picking then
-    // rejects points on those strokes before testing glyph geometry.
-    let estimate = t.height * longest as f64 * ((STROKE_ADV_MAX + 1.6) / 6.0);
-    // The wrap width only narrows the box: a garbage width must not stretch the drawing extents (#2465).
-    let mut w = if t.width > 0.0 { t.width.min(estimate) } else { estimate };
-    let mut h = t.height * 1.66 * lines as f64;
+    mtext_box(t, if wf.is_finite() && wf > 0.0 { wf } else { 1.0 })
+}
+
+/// Approximate box of an MTEXT: its paragraphs word-wrapped to the column width as the renderer
+/// wraps them (a word wider than the column keeps a line of its own), the lines spaced as the
+/// renderer spaces them, and the block placed by its attachment point, with room below for the
+/// last line's descenders. `width_factor` is its text style's.
+fn mtext_box(t: &crate::MText, width_factor: f64) -> Bounds2 {
+    let h0 = if t.height.is_finite() && t.height > 0.0 { t.height } else { 1.0 };
+    let cw = h0 * MTEXT_CHAR_WIDTH;
+    let wrap = t.width.is_finite() && t.width > 0.0;
+    // Each line's width and tallest character (in text heights).
+    let mut lines: Vec<(f64, f64)> = Vec::new();
+    // The widest paragraph if nothing wrapped.
+    let mut unwrapped = 0.0f64;
+    for (atoms, end_height) in mtext_atoms(&t.contents, h0, width_factor) {
+        let mut run = 0.0f64;
+        let mut gap = 0.0f64;
+        for a in &atoms {
+            match *a {
+                MTextAtom::Space(f) => gap += cw * f,
+                MTextAtom::Word { width, .. } => {
+                    run += if run > 0.0 { gap } else { 0.0 } + cw * width;
+                    gap = 0.0;
+                }
+            }
+        }
+        unwrapped = unwrapped.max(run);
+        let mut line: Option<(f64, f64)> = None;
+        let mut space = None;
+        for a in atoms {
+            match a {
+                MTextAtom::Space(f) => {
+                    if line.is_some() {
+                        space = Some(f);
+                    }
+                }
+                MTextAtom::Word { width, height } => {
+                    let ww = cw * width;
+                    let sw = space.take().map_or(0.0, |f| cw * f);
+                    line = Some(match line {
+                        Some((l, lh)) if !wrap || l + sw + ww <= t.width => (l + sw + ww, lh.max(height)),
+                        Some(done) => {
+                            lines.push(done);
+                            (ww, height)
+                        }
+                        None => (ww, height),
+                    });
+                }
+            }
+        }
+        lines.push(line.unwrap_or((0.0, end_height)));
+    }
+    let longest = lines.iter().map(|l| l.0).fold(0.0, f64::max);
+    // The wrap width only narrows the box: a garbage width must not stretch the drawing extents
+    // past the unwrapped text (#2465); a word wider than the column still widens it.
+    let mut w = if wrap { t.width.min((unwrapped * MTEXT_INK).max(cw)).max(longest) } else { (longest * MTEXT_INK).max(cw) };
+    // The first line is as tall as its tallest character; each further one adds 5/3 of its own
+    // (or, spaced exactly, of the text height) times the spacing.
+    let ls = if t.line_spacing.is_finite() && t.line_spacing > 0.0 { t.line_spacing } else { 1.0 };
+    let mut h = 0.0;
+    for (k, (_, lh)) in lines.iter().enumerate() {
+        h += h0
+            * if k == 0 {
+                *lh
+            } else if t.line_spacing_exact {
+                5.0 / 3.0 * ls
+            } else {
+                lh * 5.0 / 3.0 * ls
+            };
+    }
+    // Descenders of the last line hang below the block; columns keep to their own box.
+    let mut descent = h0 * lines.last().map_or(1.0, |l| l.1) / 3.0;
     if let Some(c) = t.columns.as_ref().filter(|_| t.width > 0.0) {
         // Columns side by side, the text flowing down each in turn.
         w = c.total_width(t.width);
         h = if c.max_height() > 0.0 { c.max_height() } else { h };
+        descent = 0.0;
     }
-    let (dx, dy) = match t.attach {
-        2 | 5 | 8 => (-w / 2.0, 0.0),
-        3 | 6 | 9 => (-w, 0.0),
-        _ => (0.0, 0.0),
+    let dx = match t.attach {
+        2 | 5 | 8 => -w / 2.0,
+        3 | 6 | 9 => -w,
+        _ => 0.0,
     };
     let top = match t.attach {
         4..=6 => h / 2.0,
         7..=9 => h,
         _ => 0.0,
     };
+    let bottom = top - h - descent;
     let o = t.insert.xy();
-    let pts = [Vec2::new(dx, top + dy), Vec2::new(dx + w, top + dy), Vec2::new(dx + w, top - h + dy), Vec2::new(dx, top - h + dy)]
-        .map(|p| o + p.rotate(t.rotation));
+    let pts = [Vec2::new(dx, top), Vec2::new(dx + w, top), Vec2::new(dx + w, bottom), Vec2::new(dx, bottom)].map(|p| o + p.rotate(t.rotation));
     Bounds2::from_points(pts)
 }
 
@@ -934,10 +1127,10 @@ fn bounds_in<'a>(
         EntityKind::Text(t) if e.common.matches_layout_orientation() => {
             text_box(d, &crate::Text { rotation: 0.0, ..t.clone() }, drawn_text(&t.value))
         }
-        EntityKind::MText(t) if e.common.matches_layout_orientation() => mtext_box(d, &crate::MText { rotation: 0.0, ..t.clone() }),
+        EntityKind::MText(t) if e.common.matches_layout_orientation() => mtext_bounds(d, &crate::MText { rotation: 0.0, ..t.clone() }),
         EntityKind::Text(t) => text_box(d, t, drawn_text(&t.value)),
         EntityKind::AttDef(a) => text_box(d, &a.text, drawn_text(&a.tag)),
-        EntityKind::MText(t) => mtext_box(d, t),
+        EntityKind::MText(t) => mtext_bounds(d, t),
         EntityKind::Insert(ins) => {
             if depth >= MAX_BLOCK_DEPTH {
                 return Bounds2::EMPTY;
@@ -984,7 +1177,7 @@ fn bounds_in<'a>(
             for a in &ins.attribs {
                 if !a.invisible && layer_counts(d, attrib_layer(defs, a), off_counts, frozen) {
                     b = b.union(&match a.multiline_text() {
-                        Some(m) => mtext_box(d, &m),
+                        Some(m) => mtext_bounds(d, &m),
                         None => text_box(d, &a.text, drawn_text(&a.text.value)),
                     });
                 }
@@ -1033,7 +1226,7 @@ fn bounds_in<'a>(
             if let Some(t) = &m.text {
                 b.add(t.insert.xy());
                 if !blank(&t.contents) {
-                    b = b.union(&mtext_box(d, t));
+                    b = b.union(&mtext_bounds(d, t));
                 }
             }
             if let Some(ins) = &m.block {
@@ -1189,7 +1382,8 @@ mod tests {
     /// A wrap width narrower than the text still bounds the box to that width.
     #[test]
     fn a_narrow_mtext_wrap_width_still_sets_the_box_width() {
-        let b = bounds(EntityKind::MText(mtext("A LONG LINE OF WRAPPING TEXT", 5.0)));
+        // Two-character words, 4.5 wide each at height 2.5, wrapping one to a 5-wide line.
+        let b = bounds(EntityKind::MText(mtext("AB AB AB AB AB", 5.0)));
         assert!((b.max.x - b.min.x - 5.0).abs() < 1e-9, "width {}", b.max.x - b.min.x);
     }
     #[test]
@@ -1266,6 +1460,72 @@ mod tests {
         let mut empty = ml;
         empty.text = Some(crate::MText { contents: " ".into(), ..mtext });
         assert!(bounds(EntityKind::MLeader(empty)).max.x < 26.0);
+    }
+
+    /// Wrapped MTEXT: the box takes every wrapped line, spaced as drawn, and a middle or bottom
+    /// attachment places the whole wrapped block around its insertion point.
+    #[test]
+    fn wrapped_mtext_box_takes_every_line() {
+        // Twenty 4-character words, two to a 10-unit line at 0.9 per character: ten lines.
+        let words = vec![r"{\H1x;abcd}"; 20].join(" ");
+        let mtext = |attach: u8| crate::MText {
+            insert: Vec3::new(0.0, 0.0, 0.0),
+            height: 1.0,
+            width: 10.0,
+            attach,
+            rotation: 0.0,
+            style: "Standard".into(),
+            contents: words.clone(),
+            line_spacing: 1.0,
+            line_spacing_exact: false,
+            columns: None,
+            background: None,
+        };
+        // First line one height, nine more at 5/3 each, then the descenders.
+        let block = 1.0 + 9.0 * 5.0 / 3.0;
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        let top_left = mtext_box(&mtext(1), 1.0);
+        assert!(near(top_left.max.y, 0.0) && near(top_left.min.y, -block - 1.0 / 3.0), "{top_left:?}");
+        assert!(near(top_left.min.x, 0.0) && near(top_left.max.x, 10.0));
+        let middle = mtext_box(&mtext(5), 1.0);
+        assert!(near(middle.max.y, block / 2.0) && near(middle.min.x, -5.0), "{middle:?}");
+        let bottom_right = mtext_box(&mtext(9), 1.0);
+        assert!(near(bottom_right.max.y, block) && near(bottom_right.max.x, 0.0), "{bottom_right:?}");
+        // Paragraph breaks start new lines; a word wider than the column keeps a line of its own.
+        let paras = mtext_box(&crate::MText { contents: r"a\Pb\Pabcdefghijklmnopqrstuvwxyz c".into(), ..mtext(1) }, 1.0);
+        assert!(near(paras.min.y, -(1.0 + 3.0 * 5.0 / 3.0) - 1.0 / 3.0), "{paras:?}");
+        assert!(near(paras.max.x, 26.0 * 0.9), "{paras:?}");
+    }
+
+    /// `\W` widens the characters after it (inside its braces), and the style's width factor
+    /// widens them all, as the renderer draws them.
+    #[test]
+    fn mtext_box_takes_width_factors() {
+        let mtext = |contents: &str| crate::MText {
+            insert: Vec3::new(0.0, 0.0, 0.0),
+            height: 1.0,
+            width: 0.0,
+            attach: 1,
+            rotation: 0.0,
+            style: "Standard".into(),
+            contents: contents.into(),
+            line_spacing: 1.0,
+            line_spacing_exact: false,
+            columns: None,
+            background: None,
+        };
+        let near = |a: f64, b: f64| (a - b * MTEXT_INK).abs() < 1e-9;
+        assert!(near(mtext_box(&mtext("AA"), 1.0).max.x, 1.8));
+        assert!(near(mtext_box(&mtext(r"\W2;AA"), 1.0).max.x, 3.6));
+        assert!(near(mtext_box(&mtext(r"{\W2;A}A"), 1.0).max.x, 2.7));
+        assert!(near(mtext_box(&mtext(r"\W2;A A"), 1.0).max.x, 5.4), "the space widens too");
+        assert!(near(mtext_box(&mtext("AA"), 1.5).max.x, 2.7));
+        // Through the drawing: the MTEXT's style supplies the starting width factor.
+        let mut d = Drawing::new_imperial();
+        if let Some(s) = d.text_styles.iter_mut().find(|s| s.name.eq_ignore_ascii_case("Standard")) {
+            s.width_factor = 2.0;
+        }
+        assert!(near(mtext_bounds(&d, &mtext("AA")).max.x, 3.6));
     }
 
     /// An OLE2FRAME counts in the extents through its corner tags (#2422); a missing or

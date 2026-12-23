@@ -81,6 +81,7 @@ pub fn viewport_content(d: &Drawing, space: &Space, handle: Handle, area: Bounds
         named: None,
         shared_budget: None,
         transparency: 0,
+        cull: None,
         own_transparency: 0,
         points: &points,
         max_points: MAX_DISPLAY_POINTS,
@@ -147,6 +148,7 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
         named: None,
         shared_budget: Some(&budget),
         transparency: 0,
+        cull: b.cull,
         own_transparency: 0,
         points: b.points,
         max_points: b.max_points,
@@ -168,8 +170,8 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
             // As `build_parallel`: chunks built side by side, joined in drawing order.
             use rayon::prelude::*;
             let ents: Vec<&std::sync::Arc<Entity>> = d.model.iter().collect();
-            let (opts, straight, points, max_points, prims, max_prims, dashes, max_dashes, loops, fade) =
-                (b.opts, b.straight, b.points, b.max_points, b.prims, b.max_prims, b.dashes, b.max_dashes, b.loops, b.fade);
+            let (opts, straight, window, points, max_points, prims, max_prims, dashes, max_dashes, loops, fade) =
+                (b.opts, b.straight, b.cull, b.points, b.max_points, b.prims, b.max_prims, b.dashes, b.max_dashes, b.loops, b.fade);
             let parts: Vec<DisplayList> = ents
                 .par_chunks(PARALLEL_CHUNK)
                 .map(|chunk| {
@@ -182,6 +184,7 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
                         named: None,
                         shared_budget: Some(&budget),
                         transparency: 0,
+                        cull: window,
                         own_transparency: 0,
                         points,
                         max_points,

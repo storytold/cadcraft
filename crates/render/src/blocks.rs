@@ -5,7 +5,7 @@ use cadcraft_doc::TagKey;
 use super::draw::entity;
 use super::props::{resolve, resolve_common, transparency};
 use super::text_entity::{mtext, place_text_entity};
-use super::{Builder, Clip, Color, Ctx, Entity, EntityKind, Ink, Lineweight, Mat3, Vec2, append_clipped_keep, clip, pen};
+use super::{Builder, Clip, Color, Ctx, Entity, EntityKind, Ink, Lineweight, Mat3, Vec2, append_clipped_keep, clip, cull, pen};
 
 pub(crate) fn sub_ctx<'a>(ctx: &Ctx<'a>, e: &Entity, m: Mat3) -> Ctx<'a> {
     let layer = if e.common.layer == "0" { ctx.block_layer.clone() } else { Some(e.common.layer.clone()) };
@@ -135,6 +135,9 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
         let mut carried = None;
         // Picking straight edges places the copies along a quarter turn's exact axes.
         let rotation = if b.straight { exact_quarter_turn(ins.rotation) } else { None };
+        // Measured once for every copy of the reference.
+        let clipped = ins.clip.as_ref().is_some_and(|c| c.active());
+        let reach = b.cull.filter(|_| !clipped).map(|w| (w, cull::block_reach(ctx.d, blk)));
         'copies: for m in ins.copy_transforms_turned(blk.base.xy(), rotation) {
             // Before the copy is set up (its transform, XCLIP region and part): a block with
             // no objects never reaches the check on its objects below.
@@ -148,12 +151,17 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
             if b.straight {
                 sub.xf = ctx.xf.then_before_stable(m);
             }
+            let shown = match reach.as_ref().map(|(w, r)| r.copy(&sub.xf, w)) {
+                Some(cull::CopyReach::Nothing) => continue,
+                Some(cull::CopyReach::Some(s)) => Some(s),
+                Some(cull::CopyReach::All) | None => None,
+            };
             // XCLIP: the copy is drawn on its own, then cut to the boundary.
             let clip = xclip_region(ins, &sub.xf);
             let mut part = clip.as_ref().map(|_| b.part());
             let target = part.as_mut().unwrap_or(&mut *b);
             let mut stop = false;
-            for be in blk.entities.iter() {
+            for (k, be) in blk.entities.iter().enumerate() {
                 // A cancelled build ends the reference here, before the cull reads geometry
                 // (a spline's control points) and without the clip, the frame and the
                 // attributes below, unlike an expansion-budget stop, which finishes them.
@@ -172,6 +180,9 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
                     if let Some(text) = constant_attribute(be, a, ins, attmode, &mut carried) {
                         entity(target, &sub, &text);
                     }
+                    continue;
+                }
+                if shown.as_ref().is_some_and(|s| s.get(k) == Some(&false)) {
                     continue;
                 }
                 // Model space seen through a viewport builds only what can reach its window,

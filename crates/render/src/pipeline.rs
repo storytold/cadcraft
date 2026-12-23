@@ -3,7 +3,7 @@ use super::draw::entity;
 use super::viewports::{MAX_VIEWPORTS, viewport};
 use super::{
     Bounds2, Builder, Color, Ctx, Drawing, Entity, EntityKind, Fade, Handle, Lineweight, MAX_DASH_ELEMENTS, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS,
-    Mat3, Space, Vec2, paper, pen, plotstyle, point,
+    Mat3, Space, Vec2, cull, paper, pen, plotstyle, point,
 };
 
 /// Build options.
@@ -29,8 +29,10 @@ pub struct Options {
     /// Plot style table to draw with. When `None`, [`build`] of a layout whose page setup has
     /// "Display plot styles" on uses the layout's table; [`build_plot`] uses none.
     pub plot_style_table: Option<std::sync::Arc<cadcraft_doc::PlotStyleTable>>,
-    /// The area being looked at (world units of the space being built), for on-screen builds:
-    /// hatch patterns are only generated inside it. `None` = everywhere (plots, exports, picks).
+    /// The area being looked at (world units of the space being built): hatch patterns are only
+    /// generated inside it. A model-space [`build_plot`] also leaves out the top-level objects
+    /// and block contents whose bounds are wholly outside it (with a small margin for
+    /// lineweights); objects without measurable bounds are always built. `None` = everywhere.
     pub view: Option<Bounds2>,
     /// Draw objects with their transparency ([`DPrim::transparency`]). Off by default: the screen
     /// follows TRANSPARENCYDISPLAY, plots the page setup's "Plot transparency".
@@ -144,6 +146,7 @@ pub(crate) fn build_space_within(
 ) -> DisplayList {
     let opts = &with_point_view(d, space, opts);
     let styler = style_table(d, space, opts, plotting).map(|t| plotstyle::Styler::new(d, t));
+    let cull = cull::window(opts, space, plotting);
     let (points, prims, dashes) =
         (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
     let loops = std::sync::OnceLock::new();
@@ -157,6 +160,7 @@ pub(crate) fn build_space_within(
         named: None,
         shared_budget: None,
         transparency: 0,
+        cull,
         own_transparency: 0,
         points: &points,
         max_points,
@@ -183,6 +187,11 @@ pub(crate) fn build_space_within(
         }
         let mut viewports = 0usize;
         for e in store.iter() {
+            if let Some(w) = &b.cull
+                && !cull::entity_reaches(d, e, w)
+            {
+                continue;
+            }
             if paper && let EntityKind::Viewport(vp) = &e.kind {
                 if viewports < MAX_VIEWPORTS {
                     viewports += 1;
@@ -280,8 +289,8 @@ fn build_parallel(b: &mut Builder, d: &Drawing, store: &cadcraft_doc::EntityStor
     use rayon::prelude::*;
     let ents: Vec<&std::sync::Arc<Entity>> = store.iter().collect();
     let budget = std::sync::atomic::AtomicUsize::new(0);
-    let (opts, plotting, straight, points, max_points, prims, max_prims, dashes, max_dashes, loops, fade) =
-        (b.opts, b.plotting, b.straight, b.points, b.max_points, b.prims, b.max_prims, b.dashes, b.max_dashes, b.loops, b.fade);
+    let (opts, plotting, straight, window, points, max_points, prims, max_prims, dashes, max_dashes, loops, fade) =
+        (b.opts, b.plotting, b.straight, b.cull, b.points, b.max_points, b.prims, b.max_prims, b.dashes, b.max_dashes, b.loops, b.fade);
     let parts: Vec<DisplayList> = ents
         .par_chunks(PARALLEL_CHUNK)
         .map(|chunk| {
@@ -294,6 +303,7 @@ fn build_parallel(b: &mut Builder, d: &Drawing, store: &cadcraft_doc::EntityStor
                 named: None,
                 shared_budget: Some(&budget),
                 transparency: 0,
+                cull: window,
                 own_transparency: 0,
                 points,
                 max_points,
@@ -306,6 +316,11 @@ fn build_parallel(b: &mut Builder, d: &Drawing, store: &cadcraft_doc::EntityStor
                 ole_keys: Default::default(),
             };
             for e in chunk {
+                if let Some(w) = &window
+                    && !cull::entity_reaches(d, e, w)
+                {
+                    continue;
+                }
                 entity(&mut part, &top_ctx(d, Mat3::IDENTITY, e.handle, &[], &[]), e);
             }
             part.list
@@ -404,6 +419,7 @@ fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
         named: None,
         shared_budget: None,
         transparency: 0,
+        cull: None,
         own_transparency: 0,
         points: &points,
         max_points: MAX_DISPLAY_POINTS,
