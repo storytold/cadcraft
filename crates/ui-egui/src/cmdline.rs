@@ -434,6 +434,10 @@ fn paste_into_buffer(buffer: &mut String, text: &str) {
     }
 }
 
+/// The most bytes a paste may leave in the command buffer: bounds clipboard-driven growth, checked before a
+/// hostile text payload is cloned or normalised.
+pub(crate) const MAX_PASTED_BUFFER_BYTES: usize = 64 * 1024;
+
 /// Handle keyboard input destined for the command line (with nothing or the drawing focused).
 /// While Tools ▸ Shortcuts records a key, every key is the recorder's, drawn later in the pass.
 pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
@@ -442,8 +446,6 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
         app.cmd.ime_on = false;
         return;
     }
-    // Bound clipboard-driven growth before cloning or normalising a hostile text payload.
-    const MAX_PASTED_BUFFER_BYTES: usize = 64 * 1024;
     // Only a payload that can never fit is dropped here; whether the rest fits depends on the
     // buffer after the events before it in this batch, so the event loop checks that.
     let mut rejected_paste = false;

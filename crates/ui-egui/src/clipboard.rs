@@ -107,7 +107,8 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
     let local_copy = ctx.data(|d| d.get_temp::<LocalCopy>(local_copy_id()));
     let mut kept = Vec::with_capacity(own.len());
     let mut out = Vec::new();
-    let mut typed_earlier = false;
+    // Characters this window's earlier events of the frame will have put in the command buffer (still in `kept`).
+    let mut typed_len = 0usize;
     let events = fired.into_iter().map(|e| (e, false, false)).chain(own.into_iter().map(|e| (e, shift, true)));
     for (e, shift, own) in events {
         let paste_cmd = || if shift { "pasteblock" } else { "pasteclip" };
@@ -164,7 +165,7 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                 // While the user is typing or a command asks for input, a TSV clipboard paste is
                 // command-line text rather than a new table.
                 // Text typed or pasted earlier in this frame is still in `kept`, not yet in the buffer.
-                let command_line_owns = own && held.is_none() && (typed_earlier || !app.cmd.buffer.is_empty() || app.session.prompting());
+                let command_line_owns = own && held.is_none() && (typed_len > 0 || !app.cmd.buffer.is_empty() || app.session.prompting());
                 if !drawing_payload
                     && !shift
                     && !command_line_owns
@@ -208,7 +209,10 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                     // The text did not answer a held paste; cancel any request still waiting so its
                     // later fallback cannot replace the command-line text with a paste.
                     app.paste.cancel();
-                    typed_earlier = true;
+                    // The command line refuses a payload over its limit, so it types nothing.
+                    if text.len() <= crate::cmdline::MAX_PASTED_BUFFER_BYTES {
+                        typed_len = typed_len.saturating_add(text.chars().count());
+                    }
                     kept.push(egui::Event::Paste(text));
                 } else {
                     out.push(ShortcutAction::Command(paste_cmd()));
@@ -243,10 +247,17 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
             }
             other => {
                 if own {
-                    if matches!(&other, egui::Event::Text(t) if !t.is_empty())
-                        || matches!(&other, egui::Event::Ime(egui::ImeEvent::Commit(t)) if !t.is_empty())
-                    {
-                        typed_earlier = true;
+                    match &other {
+                        egui::Event::Text(t) | egui::Event::Ime(egui::ImeEvent::Commit(t)) => typed_len = typed_len.saturating_add(t.chars().count()),
+                        // A plain Backspace takes one typed character back. A word-wise Backspace, Enter (submits)
+                        // and Escape (clears) leave nothing of the earlier typing in the line.
+                        egui::Event::Key { key: egui::Key::Backspace, pressed: true, modifiers, .. }
+                            if !(modifiers.alt || modifiers.ctrl || modifiers.command) =>
+                        {
+                            typed_len = typed_len.saturating_sub(1);
+                        }
+                        egui::Event::Key { key: egui::Key::Backspace | egui::Key::Enter | egui::Key::Escape, pressed: true, .. } => typed_len = 0,
+                        _ => {}
                     }
                     kept.push(other);
                 }
