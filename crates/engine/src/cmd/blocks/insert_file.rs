@@ -378,6 +378,11 @@ fn adopt(d: &mut Drawing, src: &Drawing, e: &Entity, renames: &Renames) -> Entit
         let foreign = Arc::make_mut(&mut d.foreign);
         foreign.adopt_tree(&src.foreign, &tree, &fresh, e.handle);
         foreign.entities.entry(e.handle).or_default().xdict = fresh.first().copied();
+        // The text the field was loaded with, so that an edit made before or after this still
+        // tells it from a field that shows.
+        if let Some(loaded) = src.foreign.text_values.get(&old) {
+            foreign.text_values.insert(e.handle, loaded.clone());
+        }
     }
     match &mut e.kind {
         EntityKind::Insert(i) => {

@@ -4,7 +4,7 @@
 //! cached value (the tab the file was saved on) cannot say for a title block drawn on many sheets.
 //! Everything else keeps showing its cached text.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use craft_dxf::mtext_tokens::{StackMode, Token, Tokens};
 
@@ -76,6 +76,10 @@ impl Foreign {
     /// whose owner group names another object is not owned, a hard link to a child that names no
     /// owner counts as owning it). Otherwise they stay in the drawing, unreferenced and
     /// harmless, and none is removed in part.
+    ///
+    /// An object of that tree which something outside it also links (another dictionary that
+    /// names the same field dictionary, say) stays with everything under it, and a dictionary
+    /// that links it takes over its ownership from this text's.
     pub fn drop_text_field(&mut self, entity: Handle) {
         self.drop_field(&Owner::Entity(entity));
     }
@@ -145,6 +149,7 @@ impl Foreign {
             gone.insert(xdict);
             self.unlink_dictionary(owner);
         }
+        self.keep_shared(&mut gone, xdict);
         self.objects.retain(|o| !gone.contains(&o.handle));
         // The field list of the drawing names fields too: drop the entries that are gone and
         // fix its count.
@@ -157,6 +162,51 @@ impl Foreign {
             o.tags.splice(count + 1..end, kept);
             if let Some(c) = o.tags.get_mut(count) {
                 c.value = n;
+            }
+        }
+    }
+
+    /// Takes out of `gone` the objects something that stays still links (a pointer or owner
+    /// group of an object outside `gone`, an extension dictionary link, a named object
+    /// dictionary entry) and everything they own there. An owner group or reactor naming
+    /// `xdict`, which lets go of them, is moved to the dictionary that links them. A field
+    /// list's 330 entries only index the fields and keep none. One pass over the objects.
+    fn keep_shared(&mut self, gone: &mut HashSet<Handle>, xdict: Handle) {
+        if gone.is_empty() {
+            return;
+        }
+        let mut kept: Vec<Handle> = Vec::new();
+        let mut referrers: HashMap<Handle, Handle> = HashMap::new();
+        for o in self.objects.iter().filter(|o| !gone.contains(&o.handle)) {
+            for t in o.tags.iter().take_while(|t| t.code < 1000).filter(|t| matches!(t.code, 340..=369)) {
+                if let Some(h) = Handle::parse_hex(t.value.trim()).filter(|h| gone.contains(h)) {
+                    kept.push(h);
+                    if o.handle != xdict {
+                        referrers.entry(h).or_insert(o.handle);
+                    }
+                }
+            }
+        }
+        let linked = self.entities.values().chain(self.records.values()).filter_map(|x| x.xdict);
+        kept.extend(linked.chain(self.dictionary.iter().map(|(_, h)| *h)).filter(|h| gone.contains(h)));
+        let mut i = 0;
+        while let Some(h) = kept.get(i).copied() {
+            i += 1;
+            if !gone.remove(&h) {
+                continue;
+            }
+            if let Some(o) = self.object(h) {
+                let children = o.tags.iter().take_while(|t| t.code < 1000).filter(|t| matches!(t.code, 350 | 360));
+                kept.extend(children.filter_map(|t| Handle::parse_hex(t.value.trim())).filter(|c| gone.contains(c)));
+            }
+        }
+        for (h, referrer) in referrers {
+            let Some(at) = self.object_index.position(&self.objects, h) else { continue };
+            let Some(o) = self.objects.get_mut(at) else { continue };
+            for t in o.tags.iter_mut().take_while(|t| t.code < 1000).filter(|t| t.code == 330) {
+                if Handle::parse_hex(t.value.trim()) == Some(xdict) {
+                    t.value = referrer.hex();
+                }
             }
         }
     }

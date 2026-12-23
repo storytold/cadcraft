@@ -66,6 +66,15 @@ fn read(bytes: &[u8], _name: &str) -> Result<Drawing, String> {
     f.objects.push(object(0x63, "FIELD", vec![tag(5, "63"), tag(330, "62"), tag(1, "AcVar")]));
     f.objects.push(object(0x70, "XRECORD", vec![tag(5, "70"), tag(330, "0")]));
     f.classes.push(vec![tag(1, "FIELD"), tag(2, "AcDbField")]);
+    // A CTAB field that cached no text, with the baseline the file reader records for it: the
+    // text the definition was loaded with. "edited" is a definition changed since.
+    if bytes == b"uncached" || bytes == b"edited" {
+        if let Some(o) = f.objects.iter_mut().find(|o| o.handle == Handle(0x62)) {
+            o.tags.push(tag(2, "%<\\AcVar ctab>%"));
+        }
+        let loaded = if bytes == b"edited" { "MODEL" } else { "TEMPLATE" };
+        f.text_values.insert(Handle(0x50), loaded.into());
+    }
     Ok(d)
 }
 
@@ -106,4 +115,28 @@ fn a_definition_without_a_field_gets_none() {
     let d = s.doc().unwrap();
     assert!(d.block("PLAIN").is_some());
     assert!(d.foreign.is_empty(), "nothing is kept for a drawing without fields");
+}
+
+/// What the field of the definition inserted from a file holding `content` reads as on a tab
+/// named SHEET, when the definition's text is `value`.
+fn imported_field(content: &str, value: &str) -> Option<String> {
+    hooks();
+    let dir = TempDir::new(&format!("insert-file-{content}"));
+    let path = dir.file("border.dxf", content);
+    let mut s = Session::new();
+    s.execute("insert", &json!({ "name": "BORDER", "file": path, "at": [0, 0] })).unwrap();
+    let d = s.doc().unwrap();
+    let def = d.block("BORDER").and_then(|b| b.entities.iter().find(|e| matches!(e.kind, EntityKind::AttDef(_)))).expect("the definition");
+    d.foreign.text_field(def.handle).expect("the definition's field").text_for(value, "SHEET")
+}
+
+#[test]
+fn an_edit_to_an_imported_uncached_definition_shows() {
+    assert_eq!(imported_field("uncached", "TEMPLATE").as_deref(), Some("SHEET"), "unedited, it names the tab");
+    assert_eq!(imported_field("uncached", "HELLO"), None, "the edit shows");
+}
+
+#[test]
+fn a_definition_edited_before_the_import_stays_edited() {
+    assert_eq!(imported_field("edited", "TEMPLATE"), None);
 }

@@ -825,6 +825,59 @@ fn dropping_a_shared_field_only_unlinks_that_text() {
     assert_eq!(d.foreign.objects, objects);
 }
 
+/// Gives `other` an extension dictionary of its own whose `ACAD_FIELD` entry names the field
+/// dictionary that `dict` names.
+fn name_the_same_fields(d: &mut Drawing, other: Handle, dict: Handle) -> (Handle, Handle) {
+    let fields = object_mut(d, dict).tags.iter().find(|t| t.code == 350).and_then(|t| Handle::parse_hex(&t.value)).unwrap();
+    let second = d.new_handle();
+    let f = Arc::make_mut(&mut d.foreign);
+    f.objects.push(ForeignObject {
+        handle: second,
+        kind: "DICTIONARY".into(),
+        tags: vec![tag(5, &second.hex()), tag(330, &other.hex()), tag(3, "ACAD_FIELD"), tag(350, &fields.hex())],
+    });
+    f.entities.insert(other, ForeignExtra { xdict: Some(second), ..ForeignExtra::default() });
+    (second, fields)
+}
+
+/// Two extension dictionaries may name one field dictionary, which only one of them owns:
+/// dropping the owning text's field leaves it to the other, which becomes its owner.
+#[test]
+fn a_field_dictionary_another_text_names_is_kept() {
+    let mut second = None;
+    let mut d = dropped_after(|d, _, dict| {
+        let other = d.add(&Space::Paper("S1".into()), Common::default(), EntityKind::Text(text("MODEL", 40.0))).unwrap();
+        second = Some((other, name_the_same_fields(d, other, dict)));
+    });
+    let (other, (own, fields)) = second.unwrap();
+    assert_eq!(d.foreign.text_field(other).map(|f| f.code), Some(format!("%<{CODE}>%")), "the other text keeps its field");
+    assert_eq!(d.foreign.objects.iter().filter(|o| o.kind == "FIELD").count(), 2);
+    assert_eq!(object_mut(&mut d, fields).tags.iter().find(|t| t.code == 330).map(|t| t.value.clone()), Some(own.hex()));
+    let again = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
+    assert!(again.foreign.text_field(other).is_some(), "and after a save and read-back");
+    // Its last user takes it out.
+    Arc::make_mut(&mut d.foreign).drop_text_field(other);
+    assert!(d.foreign.objects.iter().all(|o| o.kind != "FIELD"));
+}
+
+/// A field under the dictionary that something else links stays; the rest goes.
+#[test]
+fn a_child_field_linked_from_elsewhere_is_kept() {
+    let mut child = None;
+    let d = dropped_after(|d, _, _| {
+        let linked = d.foreign.objects.iter().find(|o| o.tags.iter().any(|t| t.code == 1 && t.value == "AcVar")).unwrap().handle;
+        child = Some(linked);
+        let x = d.new_handle();
+        Arc::make_mut(&mut d.foreign).objects.push(ForeignObject {
+            handle: x,
+            kind: "XRECORD".into(),
+            tags: vec![tag(5, &x.hex()), tag(330, "0"), tag(360, &linked.hex())],
+        });
+    });
+    let fields: Vec<Handle> = d.foreign.objects.iter().filter(|o| o.kind == "FIELD").map(|o| o.handle).collect();
+    assert_eq!(fields, vec![child.unwrap()]);
+}
+
 /// `dxf` with the attribute's extension dictionary owned by the attribute, as a file stores it:
 /// an attribute has no handle in the drawing, so only the written file can name it.
 fn owned_by_the_attribute(dxf: &str) -> String {
