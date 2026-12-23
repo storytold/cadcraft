@@ -716,7 +716,8 @@ impl CadApp {
     pub fn start(&mut self, name: &str) {
         // A LISP `c:` command beats the alias a dialog or clipboard route would take (also for a
         // repeated command: `last_command` can now be such an alias).
-        let lisp_wins = self.session.lisp_command_beats_alias(name);
+        // The app's own commands (ui.quit…) are not aliases: a routine of that name does not take them.
+        let lisp_wins = !app_owns_name(&name.to_ascii_lowercase()) && self.session.lisp_command_beats_alias(name);
         if !lisp_wins && clipboard::defer(self, name, None) {
             return;
         }
@@ -749,7 +750,7 @@ impl CadApp {
         // the engine's Enter repeat, so the Paste Table payload restore is untouched.
         if text.trim().is_empty()
             && !self.session.prompting()
-            && let Some(name) = self.session.last_command.clone()
+            && let Some(name) = self.session.repeat_command().map(str::to_string)
             && arraydlg::owns_repeat(&name)
         {
             self.start(&name);
@@ -767,7 +768,7 @@ impl CadApp {
                 .unwrap_or_else(|| first.to_ascii_lowercase());
             // A command the drawing's LISP defines beats an alias of its name, here as in the engine:
             // the interface's dialogs and the clipboard must not take the alias first.
-            let lisp_wins = !first.starts_with('\'') && self.session.lisp_command_beats_alias(&name);
+            let lisp_wins = !first.starts_with('\'') && !app_owns_name(&name.to_ascii_lowercase()) && self.session.lisp_command_beats_alias(&name);
             // A typed command drops a paste still waiting for the clipboard (a typed paste is held anew below).
             if !first.is_empty() && !self.paste.running {
                 self.paste.cancel();
@@ -1474,6 +1475,12 @@ impl CadApp {
         capture::note_identity(self, ctx);
         ctx.request_repaint();
     }
+}
+
+/// A name the app itself handles (`ui.*` commands and the few UI-only names without that prefix):
+/// a routine of that name does not take it, as it does not take a built-in command's own name.
+fn app_owns_name(lower: &str) -> bool {
+    lower.starts_with("ui.") || lower == "textscr"
 }
 
 /// Ask for a painted frame while no frame is being painted. Native eframe honours the viewport

@@ -48,9 +48,9 @@ fn the_idle_menu_repeats_an_alias_named_lisp_command() {
             _ => None,
         })
         .expect("a Repeat row");
-    assert_eq!(repeat, ("Repeat LS".to_string(), "ls".to_string(), true));
+    assert_eq!((repeat.0.as_str(), repeat.2), ("Repeat LS", true));
     // The row starts the routine again.
-    app.start(&repeat.1);
+    context_menu::choose(&mut app, &repeat.1);
     assert_eq!(circles(&app), 2);
 }
 
@@ -63,4 +63,61 @@ fn a_greek_word_in_another_case_runs_the_lisp_command_not_the_dialog() {
     app.cmdline("λτ");
     assert_eq!(circles(&app), 1, "c:ΛΤ ran");
     app.session.execute("aliasedit", &serde_json::json!({ "clear": true })).unwrap();
+}
+
+#[test]
+fn the_repeat_row_of_a_routine_named_like_a_menu_id_runs_that_routine() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.session.cmdline("(defun c:type:line () (command \"_.CIRCLE\" '(0 0) 5) (princ))").unwrap();
+    app.cmdline("type:line");
+    assert_eq!(circles(&app), 1);
+    let id = context_menu::entries(&app)
+        .into_iter()
+        .flatten()
+        .find_map(|e| match e {
+            Entry::Item { label, id, .. } if label.starts_with("Repeat") => Some(id),
+            _ => None,
+        })
+        .expect("a Repeat row");
+    context_menu::choose(&mut app, &id);
+    assert_eq!(circles(&app), 2, "the routine again, not LINE");
+}
+
+#[test]
+fn an_exact_ui_command_name_is_not_ceded_to_a_routine_of_that_name() {
+    // `ui.quit` is the app's own command, not an alias: a loaded c:ui.quit does not take it, so a
+    // typed quit still reaches the desktop handler (and its unsaved-drawing prompt).
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.session.cmdline("(defun c:ui.quit () (command \"_.CIRCLE\" '(0 0) 5) (princ))").unwrap();
+    assert!(app.session.lisp_commands().iter().any(|c| c.eq_ignore_ascii_case("ui.quit")));
+    app.cmdline("ui.quit");
+    assert_eq!(circles(&app), 0, "the routine did not run");
+    assert!(app.quit_requested, "the quit reached its handler");
+}
+
+#[test]
+fn a_ui_command_missing_from_the_command_table_is_not_ceded_either() {
+    // `ui.toggle.palettes` is dispatched by the app (a toolbar button) though the UI command table
+    // does not list it: every `ui.` name is the app's own.
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.session.cmdline("(defun c:ui.toggle.palettes () (command \"_.CIRCLE\" '(0 0) 5) (princ))").unwrap();
+    assert!(app.session.lisp_commands().iter().any(|c| c.eq_ignore_ascii_case("ui.toggle.palettes")));
+    app.start("ui.toggle.palettes");
+    assert_eq!(circles(&app), 0, "the routine did not run");
+}
+
+#[test]
+fn textscr_which_only_the_app_handles_is_not_ceded_to_a_routine() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.session.cmdline("(defun c:textscr () (command \"_.CIRCLE\" '(0 0) 5) (princ))").unwrap();
+    app.start("textscr");
+    assert_eq!(circles(&app), 0, "the routine did not run");
+}
+
+#[test]
+fn typed_textscr_is_not_ceded_to_a_routine_either() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.session.cmdline("(defun c:textscr () (command \"_.CIRCLE\" '(0 0) 5) (princ))").unwrap();
+    app.cmdline("textscr");
+    assert_eq!(circles(&app), 0, "the routine did not run");
 }

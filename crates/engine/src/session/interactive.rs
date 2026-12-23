@@ -77,6 +77,10 @@ impl Session {
             return Err(EngineError::Disabled(id.into(), why));
         }
         self.last_command = Some(id.to_string());
+        if self.command_origin == Origin::Person {
+            self.person_starts = self.person_starts.wrapping_add(1);
+            self.person_last = Some(id.to_string());
+        }
         self.echo(format!("Command: {}", id.to_ascii_uppercase()));
         let guarded = guard::Guarded::wrap(machine);
         let st = self.state()?;
@@ -124,18 +128,43 @@ impl Session {
     /// built-in undefined first), and a leading `.` or `-` names the built-in command or its
     /// command-line form. The interface asks this before it routes a typed alias to a dialog.
     pub fn lisp_command_beats_alias(&self, name: &str) -> bool {
+        self.lisp_command_over_alias(name).is_some()
+    }
+
+    /// The name of the LISP command [`Session::lisp_command_beats_alias`] finds for `name`, the one
+    /// [`Session::start`] runs: the Greek word in another case or accent (λτ for c:ΛΤ) is the
+    /// routine's own spelling, since those lookups fold ASCII only.
+    fn lisp_command_over_alias(&self, name: &str) -> Option<String> {
         if name.trim_start_matches('_').starts_with(['.', '-']) {
-            return false;
+            return None;
         }
         let mut lower = name.trim_start_matches(['_', '.', '-']).to_ascii_lowercase();
-        // The Greek word in another case or accent (λτ for c:ΛΤ) is the command the engine
-        // starts it as: those lookups fold ASCII only.
-        if self.lisp_command(&lower).is_none()
-            && let Some(greek) = self.greek_command_name(name)
-        {
-            lower = greek;
+        if find_command(&lower).is_some() {
+            return None;
         }
-        find_command(&lower).is_none() && self.lisp_command(&lower).is_some()
+        if self.lisp_command(&lower).is_none() {
+            let same = crate::keyboard::same_greek_word_as(name.trim_start_matches(['_', '.', '-']))?;
+            lower = self.lisp_commands().into_iter().find(|c| same(c) && self.lisp_command(c).is_some())?;
+        }
+        Some(lower)
+    }
+
+    /// The command Enter and the Repeat menu run again: `last_command`, unless it names a LISP
+    /// command of another drawing (whose same-named routine here is a different one) or one this
+    /// drawing no longer defines.
+    pub fn repeat_command(&self) -> Option<&str> {
+        let last = self.last_command.as_deref()?;
+        match &self.repeat_lisp {
+            // Another drawing's routine, or one this drawing no longer defines (`(setq c:ls nil)`):
+            // the name would start a built-in alias, not what was repeated.
+            Some((name, uid))
+                if name == last
+                    && (self.state().map(|s| s.uid).ok() != Some(*uid) || !self.lisp_commands().iter().any(|c| c.eq_ignore_ascii_case(name))) =>
+            {
+                None
+            }
+            _ => Some(last),
+        }
     }
 
     /// Run the LISP-defined command `lower` (`f` is its `c:` function) as a command start.
@@ -145,6 +174,7 @@ impl Session {
             self.cancel();
         }
         self.last_command = Some(lower.to_string());
+        self.repeat_lisp = self.state().ok().map(|s| (lower.to_string(), s.uid));
         self.echo(format!("Command: {}", lower.to_ascii_uppercase()));
         // Enter repeats this command, not the last one the routine ran itself.
         self.lisp.repeat_as = Some(lower.to_string());
@@ -180,10 +210,10 @@ impl Session {
         // A command-line form with an id of its own (-ATTEDIT) is not the command it prefixes.
         let dashed = cmd::resolve_alias(&name.trim_start_matches(['_', '.']).to_ascii_lowercase());
         if !transparent
-            && self.lisp_command_beats_alias(name)
-            && let Some(f) = self.lisp_command(&lower)
+            && let Some(routine) = self.lisp_command_over_alias(name)
+            && let Some(f) = self.lisp_command(&routine)
         {
-            return self.start_lisp_command(&lower, f);
+            return self.start_lisp_command(&routine, f);
         }
         let id = if find_command(&dashed).is_some() { dashed } else { cmd::resolve_alias(&lower) };
         let Some(spec) = find_command(&id) else {
@@ -240,6 +270,13 @@ impl Session {
             self.echo(format!(">>{}", spec.id.to_ascii_uppercase()));
         } else {
             self.last_command = Some(spec.id.to_string());
+            // Only a start that passed the checks counts, and not a transparent command (a
+            // toolbar's Zoom Extents, 'ZOOM at a routine's prompt): that is the routine's own
+            // interlude.
+            if origin == Origin::Person && !spec.transparent {
+                self.person_starts = self.person_starts.wrapping_add(1);
+                self.person_last = Some(spec.id.to_string());
+            }
             self.echo(format!("Command: {}", spec.id.to_ascii_uppercase()));
         }
         match spec.interactive {
@@ -349,7 +386,7 @@ impl Session {
     fn input_to_command(&mut self, input: Input) -> Result<()> {
         if self.running.is_none() {
             if input == Input::Enter
-                && let Some(last) = self.last_command.clone()
+                && let Some(last) = self.repeat_command().map(str::to_string)
             {
                 // Why: `pastetable` has no standalone `interactive` factory because its TSV
                 // payload comes from the clipboard; repeat it with the last pasted payload.

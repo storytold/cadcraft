@@ -137,7 +137,8 @@ pub struct LispState {
     /// A routine runs, from its start to its end (also while its machine is out of `run`).
     active: bool,
     /// The name a routine started by typing its `c:` command repeats as: once the routine ends, that
-    /// is the last command again, whatever commands the routine ran (#4193).
+    /// is the last command again, whatever commands the routine ran, unless a person started one
+    /// meanwhile (#4193).
     ///
     /// Only handed to the routine that starts next ([`Session::lisp_start`] moves it into the
     /// [`Run`]), so it lives and dies with that run.
@@ -224,7 +225,7 @@ struct Run {
     /// Steps taken, for the caps on blocking runs and on routines run on without frames.
     steps: u64,
     /// The command name this run repeats as when it ends (a `c:` command typed at the command line).
-    repeat_as: Option<String>,
+    repeat_as: Option<(String, u64)>,
     /// The `*error*` handler is the one running.
     handler: bool,
     /// The machine the handler replaced, stopped (Esc, a step cap) with its calls' bindings in
@@ -363,7 +364,7 @@ impl Session {
             answer,
             deferred: false,
             steps: 0,
-            repeat_as: self.lisp.repeat_as.take(),
+            repeat_as: self.lisp.repeat_as.take().map(|name| (name, self.person_starts)),
             handler: false,
             stopped: None,
             string_bytes: 0,
@@ -614,8 +615,15 @@ impl Session {
     /// The routine finished: print its value (command-line expressions), record its undo step.
     fn lisp_end(&mut self, result: std::result::Result<Value, String>) {
         let Some(mut run) = self.lisp.run.take() else { return };
-        if let Some(name) = run.repeat_as.take() {
-            self.last_command = Some(name);
+        // A command a person started while the routine waited is the newer one: it stays.
+        if let Some((name, starts)) = run.repeat_as.take() {
+            if starts == self.person_starts {
+                self.last_command = Some(name.clone());
+                self.repeat_lisp = Some((name, run.uid));
+            } else if let Some(last) = self.person_last.clone() {
+                // The routine's own commands ran after it: the person's command is the repeat.
+                self.last_command = Some(last);
+            }
         }
         let (deferred, handler) = (run.deferred, run.handler);
         self.lisp.active = false;

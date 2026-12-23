@@ -132,3 +132,108 @@ fn a_later_routine_does_not_bring_an_earlier_command_name_back() {
     s.cmdline("(setq a 1)").unwrap();
     assert_eq!(s.last_command.as_deref(), Some("line"));
 }
+
+#[test]
+fn a_greek_word_with_an_alias_of_its_own_in_each_case_starts_the_routine() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = Session::new();
+    s.execute("aliasedit", &json!({ "set": { "ΛΤ": "line", "λτ": "linetype" } })).unwrap();
+    s.cmdline(&defun_circle("ΛΤ")).unwrap();
+    // The answer the interface is given and the command the engine starts agree.
+    assert!(s.lisp_command_beats_alias("λτ"));
+    s.cmdline("λτ").unwrap();
+    assert_eq!(circles(&s), 1, "c:ΛΤ ran, not an alias of its spelling");
+    assert_eq!(s.last_command.as_deref(), Some("ΛΤ"));
+    s.execute("aliasedit", &json!({ "clear": true })).unwrap();
+}
+
+#[test]
+fn repeat_does_not_run_another_drawings_routine_of_the_same_name() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = Session::new();
+    s.cmdline(&defun_circle("ls")).unwrap();
+    s.cmdline("ls").unwrap();
+    // Another drawing that has its own c:ls: Enter does not run it as a repeat.
+    s.new_drawing(true);
+    s.cmdline(&defun_circle("ls")).unwrap();
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(circles(&s), 0, "the other drawing's c:ls did not run");
+    // Back in the drawing that defined it, Repeat is there again.
+    s.active = 0;
+    s.cmdline("").unwrap();
+    assert_eq!(circles(&s), 2);
+}
+
+#[test]
+fn a_waiting_routine_does_not_take_repeat_from_a_command_started_meanwhile() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = Session::new();
+    s.cmdline("(defun c:ls () (getpoint \"Point: \") (princ))").unwrap();
+    s.cmdline("ls").unwrap();
+    assert!(s.prompting(), "the routine waits for its point");
+    // A person starts LINE while the routine waits.
+    s.start("line").unwrap();
+    assert_eq!(s.last_command.as_deref(), Some("line"));
+    let routine_prompt = s.prompt_text();
+    // The routine takes the next point and ends, leaving LINE's prompt: Repeat stays with the
+    // newer command.
+    s.input(cadcraft_engine::Input::Point(cadcraft_engine::geom::Vec2::new(1.0, 1.0))).unwrap();
+    assert_ne!(s.prompt_text(), routine_prompt, "the routine took the point and ended");
+    assert!(s.prompt_text().contains("LINE"), "{}", s.prompt_text());
+    assert_eq!(s.last_command.as_deref(), Some("line"));
+}
+
+#[test]
+fn a_transparent_command_at_a_routines_prompt_leaves_repeat_with_the_routine() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = Session::new();
+    s.cmdline("(defun c:ls () (getpoint \"Point: \") (princ))").unwrap();
+    s.cmdline("ls").unwrap();
+    s.start("'zoom").unwrap();
+    s.input(cadcraft_engine::Input::Point(cadcraft_engine::geom::Vec2::new(1.0, 1.0))).unwrap();
+    assert_eq!(s.last_command.as_deref(), Some("ls"));
+}
+
+/// A routine that waits for a point and then runs a command of its own.
+fn defun_wait_then_circle(name: &str) -> String {
+    format!("(defun c:{name} () (setq p (getpoint \"Point: \")) (command \"_.CIRCLE\" p 5) (princ))")
+}
+
+#[test]
+fn a_transparent_spec_command_started_while_a_routine_waits_leaves_repeat_with_the_routine() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = Session::new();
+    s.cmdline(&defun_wait_then_circle("ls")).unwrap();
+    s.cmdline("ls").unwrap();
+    // A toolbar's Zoom Extents starts the command without an apostrophe.
+    s.start("zoom.extents").unwrap();
+    assert_eq!(s.last_command.as_deref(), Some("zoom.extents"));
+    s.input(cadcraft_engine::Input::Point(cadcraft_engine::geom::Vec2::new(1.0, 1.0))).unwrap();
+    assert_eq!(circles(&s), 1, "the routine ran its own CIRCLE");
+    assert_eq!(s.last_command.as_deref(), Some("ls"), "not the CIRCLE the routine ran");
+}
+
+#[test]
+fn a_newer_command_stays_the_repeat_after_the_routine_runs_commands_of_its_own() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = Session::new();
+    s.cmdline(&defun_wait_then_circle("ls")).unwrap();
+    s.cmdline("ls").unwrap();
+    // A command with no prompt ends at once: the routine's own CIRCLE then starts and ends after it.
+    s.start("selectall").unwrap();
+    s.input(cadcraft_engine::Input::Point(cadcraft_engine::geom::Vec2::new(1.0, 1.0))).unwrap();
+    assert_eq!(circles(&s), 1, "the routine ran its own CIRCLE");
+    assert_eq!(s.last_command.as_deref(), Some("selectall"), "the command the person started, not the routine's CIRCLE");
+}
+
+#[test]
+fn repeat_after_the_routine_is_undefined_does_not_run_the_alias() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = Session::new();
+    s.cmdline(&defun_circle("ls")).unwrap();
+    s.cmdline("ls").unwrap();
+    assert_eq!(s.repeat_command(), Some("ls"));
+    s.cmdline("(setq c:ls nil)").unwrap();
+    assert_eq!(s.repeat_command(), None, "ls is the alias of LIST again, not what was repeated");
+}
