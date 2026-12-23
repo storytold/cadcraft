@@ -34,6 +34,39 @@ impl Session {
         w.crossing.unwrap_or_else(|| if w.typed { p.x < w.corner.x } else { self.window_is_crossing(w.corner, p) })
     }
 
+    /// The corners, in drawing coordinates, of the selection window dragged from `corner` to `p`:
+    /// a rectangle aligned with the screen, so in a twisted view it is turned in the drawing.
+    pub fn window_corners(&self, corner: Vec2, p: Vec2) -> [Vec2; 4] {
+        let twist = self.state().map_or(0.0, |st| st.view().twist);
+        let d = (p - corner).rotate(twist);
+        [Vec2::new(0.0, 0.0), Vec2::new(d.x, 0.0), d, Vec2::new(0.0, d.y)].map(|v| corner + v.rotate(-twist))
+    }
+
+    /// The area of the selection window dragged from `corner` to `p`. At a twist that is a whole
+    /// number of quarter turns the window on screen is exactly the box between the two corners; at
+    /// any other twist it is a turned rectangle.
+    pub(super) fn drag_window_area(&self, corner: Vec2, p: Vec2) -> select::SelectArea {
+        let twist = self.state().map_or(0.0, |st| st.view().twist);
+        // The rounding a twist set as an angle in degrees carries.
+        let quarter_turns = twist / std::f64::consts::FRAC_PI_2;
+        if !twist.is_finite() || (quarter_turns - quarter_turns.round()).abs() < 1e-9 {
+            select::SelectArea::Box(Bounds2::new(corner, p))
+        } else {
+            select::SelectArea::Polygon(self.window_corners(corner, p).to_vec())
+        }
+    }
+
+    /// The objects a selection window dragged from `corner` to `p` takes: a box takes what the box
+    /// takes, and a turned rectangle follows the same rules.
+    pub(super) fn drag_window_hits(&self, corner: Vec2, p: Vec2) -> Result<Vec<Handle>> {
+        let crossing = self.window_is_crossing(corner, p);
+        let (space, frozen) = (self.space(), self.viewport_frozen());
+        Ok(match self.drag_window_area(corner, p) {
+            select::SelectArea::Box(bx) => select::select_window_in(self.doc()?, &space, frozen, bx, crossing),
+            select::SelectArea::Polygon(_) => select::select_turned_window_in(self.doc()?, &space, frozen, &self.window_corners(corner, p), crossing),
+        })
+    }
+
     /// A click with no command running: pick/toggle objects or start a selection window.
     ///
     /// PICKADD on (the default): picks add to the selection and Shift removes. PICKADD off: each pick
@@ -44,8 +77,7 @@ impl Session {
         let space = self.space();
         let pickadd = self.settings.pickadd;
         if let Some(pw) = self.pending_window.take() {
-            let crossing = self.window_is_crossing(pw.corner, p);
-            let hs = select::select_window_in(self.doc()?, &space, self.viewport_frozen(), Bounds2::new(pw.corner, p), crossing);
+            let hs = self.drag_window_hits(pw.corner, p)?;
             let hs = cmd::groups::expand(self, hs);
             let mut sel = if pickadd || shift { self.stored_selection() } else { Vec::new() };
             if shift && pickadd {

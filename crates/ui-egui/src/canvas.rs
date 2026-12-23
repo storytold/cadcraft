@@ -1661,8 +1661,14 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
     // own or a typed W, C or BOX to the cursor as snaps and the other drawing aids hold it.
     let band_to = if app.session.pending_window.is_some() { raw_world } else { app.canvas.cursor };
     if let (Some(w), Some(c)) = (app.session.selection_window(), band_to) {
-        // The world box it selects (turned in a twisted view).
-        let corners = [w.corner, Vec2::new(c.x, w.corner.y), c, Vec2::new(w.corner.x, c.y)].map(|q| xf.to_screen(q));
+        // What it selects: a drag window is aligned with the screen (turned in the drawing in a twisted
+        // view), a command's own or typed window is the world box.
+        let world = if app.session.pending_window.is_some() {
+            app.session.window_corners(w.corner, c)
+        } else {
+            [w.corner, Vec2::new(c.x, w.corner.y), c, Vec2::new(w.corner.x, c.y)]
+        };
+        let corners = world.map(|q| xf.to_screen(q));
         let crossing = app.session.selection_window_crossing(&w, c);
         if let Some(fill) = selection_area_fill(&app.session.settings, crossing) {
             painter.add(Shape::convex_polygon(corners.to_vec(), fill, Stroke::NONE));
