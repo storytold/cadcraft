@@ -228,3 +228,48 @@ fn a_failed_ok_keeps_aflags() {
     assert_eq!(app.session.doc().unwrap().header.i64("AFLAGS", 0), 16, "nothing made, AFLAGS kept");
     assert!(attdefs(&app).is_empty());
 }
+
+/// OK without touching Height sends TEXTSIZE as it is, not rounded for the field.
+#[test]
+fn ok_keeps_the_full_default_height() {
+    for size in [0.09375, 0.00004] {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.run("setvar", json!({ "name": "TEXTSIZE", "value": size })).unwrap();
+        attdefdlg::open(&mut app);
+        app.attdef.tag = "A".into();
+        app.attdef.on_screen = false;
+        assert!(attdefdlg::confirm(&mut app), "{size}: {:?}", app.attdef.error);
+        assert_eq!(attdefs(&app)[0].text.height, size);
+    }
+}
+
+/// X and Y are typed in the current UCS, as at -ATTDEF's point prompt, like the rotation.
+#[test]
+fn the_dialogs_point_is_in_the_current_ucs() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.run("ucs", json!({ "option": "origin", "origin": [100, 50] })).unwrap();
+    app.run("ucs", json!({ "option": "z", "angle": 90 })).unwrap();
+    attdefdlg::open(&mut app);
+    let st = &mut app.attdef;
+    (st.tag, st.on_screen, st.x, st.y) = ("A".into(), false, "10".into(), "0".into());
+    assert!(attdefdlg::confirm(&mut app), "{:?}", app.attdef.error);
+    let a = &attdefs(&app)[0];
+    let at = a.text.insert;
+    assert!((at.x - 100.0).abs() < 1e-9 && (at.y - 60.0).abs() < 1e-9, "{at:?}: along the UCS X axis from its origin");
+    assert!((a.text.rotation - std::f64::consts::FRAC_PI_2).abs() < 1e-9, "turned with the UCS");
+}
+
+/// The dialog belongs to the drawing it was opened on: another drawing's tab closes it, so OK
+/// can't add the definition there.
+#[test]
+fn the_dialog_closes_in_another_drawing() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    menus::activate(&mut app, "attdef");
+    assert_eq!(app.ui.dialog.as_deref(), Some("attdef"));
+    app.session.new_drawing(false);
+    let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
+    app.logic(&ctx);
+    painted(&mut app, &ctx);
+    assert!(app.ui.dialog.is_none(), "closed");
+}

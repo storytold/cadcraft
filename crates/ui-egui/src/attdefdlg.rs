@@ -6,7 +6,8 @@
 //! -ATTDEF does; beyond that the dialog itself never changes the drawing, and nothing when the
 //! definition can't be made.
 
-use cadcraft_engine::doc::{EntityKind, HAlign, VAlign};
+use cadcraft_engine::doc::EntityKind;
+use cadcraft_engine::geom::Vec2;
 use egui::RichText;
 use serde_json::{Value, json};
 
@@ -31,28 +32,6 @@ pub const JUSTIFICATIONS: [(&str, &str); 15] = [
     ("Bottom center", "BC"),
     ("Bottom right", "BR"),
 ];
-
-/// The name of a text's justification.
-pub fn justification_name(h: HAlign, v: VAlign) -> &'static str {
-    let code = match (h, v) {
-        (HAlign::Left, VAlign::Baseline) => "L",
-        (HAlign::Center, VAlign::Baseline) => "C",
-        (HAlign::Right, VAlign::Baseline) => "R",
-        (HAlign::Aligned, _) => "A",
-        (HAlign::Middle, _) => "M",
-        (HAlign::Fit, _) => "F",
-        (HAlign::Left, VAlign::Top) => "TL",
-        (HAlign::Center, VAlign::Top) => "TC",
-        (HAlign::Right, VAlign::Top) => "TR",
-        (HAlign::Left, VAlign::Middle) => "ML",
-        (HAlign::Center, VAlign::Middle) => "MC",
-        (HAlign::Right, VAlign::Middle) => "MR",
-        (HAlign::Left, VAlign::Bottom) => "BL",
-        (HAlign::Center, VAlign::Bottom) => "BC",
-        (HAlign::Right, VAlign::Bottom) => "BR",
-    };
-    JUSTIFICATIONS.iter().find(|(_, c)| *c == code).map_or("Left", |(n, _)| n)
-}
 
 /// The TEXT code of a justification name.
 pub fn justification_code(name: &str) -> &'static str {
@@ -84,11 +63,14 @@ pub struct State {
     pub align_below: bool,
     /// Why the last OK failed, shown until the next edit.
     pub error: Option<String>,
+    /// The drawing it was opened on (`DocState::uid`): another drawing's tab closes it.
+    pub uid: Option<u64>,
 }
 
+/// A number in full, so that OK without an edit sends it back as it was (TEXTSIZE 0.09375 stays
+/// 0.09375, and a tiny one isn't shown as 0).
 fn number_text(v: f64) -> String {
-    let s = format!("{v:.4}");
-    if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s }
+    v.to_string()
 }
 
 /// ATTDEF typed or from a menu or the Tool Sets opens the dialog; -ATTDEF and JSON calls keep the
@@ -126,6 +108,7 @@ pub fn open(app: &mut CadApp) {
     st.height = number_text(height);
     st.rotation = "0".into();
     st.align_below = false;
+    st.uid = app.session.state().ok().map(|s| s.uid);
     app.ui.dialog = Some("attdef".into());
 }
 
@@ -135,6 +118,17 @@ fn has_previous(app: &CadApp) -> bool {
 }
 
 pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
+    // Opened by name with no state: it belongs to the drawing shown now. Another drawing than the
+    // one it was opened on (a file tab, OPEN, NEW) closes it, as WBLOCK's dialog does.
+    let shown = app.session.state().ok().map(|s| s.uid);
+    if app.attdef.uid.is_none() {
+        app.attdef.uid = shown;
+    }
+    if shown.is_none() || app.attdef.uid != shown {
+        app.attdef.uid = None;
+        *open = false;
+        return;
+    }
     let t = Tokens::get();
     let Ok(d) = app.session.doc() else {
         *open = false;
@@ -295,7 +289,11 @@ pub fn confirm(app: &mut CadApp) -> bool {
         }
         if !on_screen {
             match (cadcraft_engine::units::parse_distance(st.x.trim()), cadcraft_engine::units::parse_distance(st.y.trim())) {
-                (Some(x), Some(y)) => p["at"] = json!([x, y]),
+                // Typed in the current UCS, as -ATTDEF's point prompt takes them; `at` is in world.
+                (Some(x), Some(y)) => {
+                    let w = app.session.input_ucs().to_wcs(Vec2::new(x, y));
+                    p["at"] = json!([w.x, w.y]);
+                }
                 _ => error = error.or_else(|| Some(crate::tf!("Not a point: {text}", text = format!("{}, {}", st.x.trim(), st.y.trim())))),
             }
         }

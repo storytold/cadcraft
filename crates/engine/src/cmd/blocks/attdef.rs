@@ -347,13 +347,17 @@ impl AttdefM {
 
     /// Everything is answered: add the definition.
     fn finish(&mut self, s: &mut Session) -> Result<Step> {
-        let ((style, width_factor, oblique, generation), fixed) = attdef_style(s, Some(&self.style))?;
+        // Under the previous definition its style is kept by name with its shape, as the JSON
+        // form keeps it, so a style the drawing no longer has doesn't stop it.
+        let ((style, width_factor, oblique, generation), fixed) = match self.shape {
+            Some((width_factor, oblique, generation)) => ((self.style.clone(), width_factor, oblique, generation), 0.0),
+            None => attdef_style(s, Some(&self.style))?,
+        };
         let height = match self.height {
             Some(h) => h,
             None if fixed > 0.0 => fixed,
             None => s.doc()?.header.f64("TEXTSIZE", 0.2),
         };
-        let (width_factor, oblique, generation) = self.shape.unwrap_or((width_factor, oblique, generation));
         let mut spec = AttdefSpec {
             tag: self.tag.to_uppercase(),
             prompt: std::mem::take(&mut self.prompt),

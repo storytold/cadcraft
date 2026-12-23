@@ -159,6 +159,25 @@ fn enter_at_the_start_point_aligns_below_the_previous_definition() {
     assert!(empty.prompt_text().contains("start point"), "still asking for the start point: {}", empty.prompt_text());
 }
 
+/// Enter at the start point under a definition whose text style is gone keeps that style's
+/// name, as the JSON form's `below` does, instead of failing on it at every later point.
+#[test]
+fn enter_below_a_definition_whose_style_is_gone() {
+    let mut s = Session::new();
+    s.execute("style", &json!({"name": "Gone", "font": "Arial", "current": false})).unwrap();
+    s.execute("attdef", &json!({"tag": "A", "at": [10, 20], "style": "Gone", "height": 3.0})).unwrap();
+    s.doc_mut().unwrap().text_styles.retain(|t| !t.name.eq_ignore_ascii_case("Gone"));
+    s.start("-attdef").unwrap();
+    for i in [Input::Enter, Input::Text("B".into()), Input::Enter, Input::Enter, Input::Enter] {
+        s.input(i).unwrap();
+    }
+    assert!(s.running.is_none(), "{} / {:?}", s.prompt_text(), s.log.last());
+    let b = &attdefs(&s)[1];
+    assert_eq!((b.tag.as_str(), b.text.style.as_str(), b.text.height), ("B", "Gone", 3.0));
+    let at = b.text.justify_point();
+    assert!(near(at.x, 10.0) && near(at.y, 20.0 - 5.0), "{at:?}: one line below");
+}
+
 #[test]
 fn properties_set_edits_a_definition() {
     let mut s = Session::new();
@@ -170,12 +189,13 @@ fn properties_set_edits_a_definition() {
         p["handles"] = json!([h.hex()]);
         s.execute("properties.set", &p)
     };
-    set(
+    let r = set(
         &mut s,
         json!({"tag": "b", "prompt": "b?", "text": "bee", "justify": "BR", "style": "big", "height": 4.0, "rotation": 45, "widthFactor": 1.5,
             "invisible": true, "constant": true, "verify": true, "preset": true, "lockPosition": true}),
     )
     .unwrap();
+    assert_eq!(r["changed"], 1, "the definition is counted as changed: {r}");
     let a = &attdefs(&s)[0];
     assert_eq!((a.tag.as_str(), a.prompt.as_str(), a.text.value.as_str(), a.text.style.as_str()), ("B", "b?", "bee", "Big"));
     assert_eq!((a.text.halign, a.text.valign), (HAlign::Right, VAlign::Bottom));
@@ -194,6 +214,7 @@ fn properties_set_edits_a_definition() {
     // An unknown justification is left out and reported, as for TEXT.
     let r = set(&mut s, json!({"justify": "XX"})).unwrap();
     assert!(r["ignored"].as_array().is_some_and(|k| k.iter().any(|k| k == "justify")), "{r}");
+    assert_eq!(r["changed"], 0, "{r}");
     let a = &attdefs(&s)[0];
     assert_eq!((a.tag.as_str(), a.text.halign, a.text.valign), ("B", HAlign::Left, VAlign::Baseline), "nothing changed");
 }
