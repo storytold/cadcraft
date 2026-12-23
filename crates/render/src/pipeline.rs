@@ -143,6 +143,16 @@ pub(crate) fn build_space_within(
     max_prims: usize,
     max_dashes: usize,
 ) -> DisplayList {
+    let sheet = match space {
+        Space::Paper(name) => paper::sheet(d, name),
+        Space::Model => None,
+    };
+    // For a sheet plot without a supplied view height, size the layout's own relative
+    // POINTs from the sheet rather than from the extents of its contents. The separate
+    // options leave the model geometry inside floating viewports on its own sizing path.
+    let paper_point_opts = sheet
+        .filter(|_| plotting && !(opts.view_height.is_finite() && opts.view_height > 0.0))
+        .map(|sheet| Options { view_height: sheet.size.y * 0.5, ..opts.clone() });
     let opts = &with_point_view(d, space, opts);
     let styler = style_table(d, space, opts, plotting).map(|t| plotstyle::Styler::new(d, t));
     let (points, prims, dashes) =
@@ -169,9 +179,7 @@ pub(crate) fn build_space_within(
         fade: fade.as_ref(),
         ole_keys: Default::default(),
     };
-    if let Space::Paper(name) = space {
-        b.list.sheet = paper::sheet(d, name);
-    }
+    b.list.sheet = sheet;
     if let Some(store) = d.space(space) {
         let paper = matches!(space, Space::Paper(_));
         // A layout's paper-space viewport (id 1) freezes layers for the layout's own objects, as
@@ -194,7 +202,9 @@ pub(crate) fn build_space_within(
                 }
                 continue;
             }
+            b.opts = paper_point_opts.as_ref().unwrap_or(opts);
             entity(&mut b, &top_ctx(d, Mat3::IDENTITY, e.handle, &paper_frozen, &[]), e);
+            b.opts = opts;
         }
     }
     // A layout is drawn in paper units, so its pens become geometry now.
