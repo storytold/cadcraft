@@ -1,4 +1,4 @@
-use super::common::{T, common, ocs, off_axis, plan_frame, plan_of_tilted, run_points, tilted};
+use super::common::{T, common, entity_groups, ocs, off_axis, plan_frame, plan_of_tilted, run_points, tilted};
 use super::hatch::{CurvePoints, hatch};
 use super::mtext_dxf;
 use super::text::{attdef, attrib_modes, attrib_props, flatten_tilted, mtext_from, multiline_attrib, split_embedded, text_from};
@@ -720,7 +720,7 @@ pub(super) fn plot_style_names(secs: &[craft_dxf::SectionRef<'_>]) -> HashMap<St
 pub(super) fn entity_plot_style(tags: &[Tag], rx: &Rx) -> Option<String> {
     let mut in_entity = false;
     let mut by_block = false;
-    for t in tags {
+    for t in entity_groups(tags).iter() {
         if t.code == 100 {
             if in_entity {
                 break;

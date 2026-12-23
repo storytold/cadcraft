@@ -374,6 +374,78 @@ fn entity_groups_after_the_entitys_own_subclass_marker_are_read() {
     }
 }
 
+/// Common groups written after the entity's geometry, or split between AcDbEntity and the
+/// entity's own subclass, are read for the types whose own data does not use the codes (#2856);
+/// an MTEXT's column width (48) stays its own.
+#[test]
+fn entity_groups_anywhere_in_a_plain_record_are_read() {
+    let common = "62\n3\n370\n50\n6\nDASHED\n48\n2\n380\n1\n";
+    let after = |kind: &str, marker: &str, own: &str| format!("0\n{kind}\n100\nAcDbEntity\n100\n{marker}\n{own}8\nDzialki\n{common}");
+    let split = |kind: &str, marker: &str, own: &str| format!("0\n{kind}\n100\nAcDbEntity\n8\nDzialki\n100\n{marker}\n{common}{own}");
+    let point = "10\n0\n20\n0\n30\n0\n";
+    let line = format!("{point}11\n1\n21\n1\n31\n0\n");
+    let circle = format!("{point}40\n1\n");
+    let mut records = Vec::new();
+    for layout in [&after as &dyn Fn(&str, &str, &str) -> String, &split] {
+        records.push(layout("LINE", "AcDbLine", &line));
+        records.push(layout("CIRCLE", "AcDbCircle", &circle));
+        records.push(layout("ARC", "AcDbCircle", &format!("{circle}100\nAcDbArc\n50\n0\n51\n90\n")));
+        records.push(layout("TEXT", "AcDbText", &format!("{circle}1\nA\n100\nAcDbText\n")));
+        records.push(layout("INSERT", "AcDbBlockReference", &format!("2\nB\n{point}")));
+        records.push(layout("POINT", "AcDbPoint", point));
+        records.push(layout("INSERT", "AcDbMInsertBlock", &format!("2\nB\n{point}70\n2\n71\n3\n44\n5\n45\n5\n")));
+        records.push(layout("LWPOLYLINE", "AcDbPolyline", "90\n2\n70\n0\n10\n0\n20\n0\n10\n1\n20\n1\n"));
+    }
+    let mtext = format!("0\nMTEXT\n100\nAcDbEntity\n8\nDzialki\n100\nAcDbMText\n{circle}1\nA\n75\n1\n76\n1\n48\n5\n49\n1\n62\n3\n");
+    // A colour or plot style set inside AcDbEntity wins over a later one, with the layer inside too or not.
+    let inside = format!(
+        "0\nLINE\n100\nAcDbEntity\n8\nDzialki\n62\n3\n380\n1\n100\nAcDbLine\n{line}420\n255\n380\n0\n0\nLINE\n100\nAcDbEntity\n62\n3\n380\n1\n100\nAcDbLine\n8\nDzialki\n420\n255\n380\n0\n{line}"
+    );
+    let blocks = "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nB\n70\n0\n10\n0\n20\n0\n30\n0\n3\nB\n0\nENDBLK\n8\n0\n0\nENDSEC\n";
+    let text = format!("{blocks}0\nSECTION\n2\nENTITIES\n{}{inside}{mtext}0\nENDSEC\n0\nEOF\n", records.concat());
+    let d = read(text.as_bytes(), "a.dxf").unwrap();
+    let read: Vec<_> = d.model.iter().collect();
+    assert_eq!(read.len(), records.len() + 3);
+    let (last, read) = read.split_last().unwrap();
+    let (plain, inside) = read.split_at(records.len());
+    for (n, e) in plain.iter().enumerate() {
+        let c = &e.common;
+        let got = (c.layer.as_str(), c.color, c.lineweight, c.linetype.as_str(), c.ltscale, c.plot_style.as_str());
+        assert_eq!(got, ("Dzialki", Color::from_aci(3), Lineweight::from_dxf(50), "DASHED", 2.0, "ByBlock"), "{n} {}", e.kind.type_name());
+    }
+    for e in inside {
+        let c = &e.common;
+        assert_eq!((c.layer.as_str(), c.color, c.plot_style.as_str()), ("Dzialki", Color::from_aci(3), "ByBlock"), "inside AcDbEntity");
+    }
+    assert_eq!((last.common.color, last.common.ltscale), (Color::ByLayer, 1.0), "the MTEXT's own groups");
+}
+
+/// A record that owns the ones after it (an INSERT its ATTRIBs, a POLYLINE its VERTEXes) takes
+/// no common group from them.
+#[test]
+fn entity_groups_do_not_reach_into_the_next_record() {
+    let head = |kind: &str, marker: &str| format!("0\n{kind}\n100\nAcDbEntity\n8\nOwn\n100\n{marker}\n10\n0\n20\n0\n30\n0\n");
+    let other = "100\nAcDbEntity\n8\nOther\n62\n3\n370\n50\n48\n2\n380\n1\n";
+    let insert = format!(
+        "{}66\n1\n2\nB\n0\nATTRIB\n{other}100\nAcDbText\n10\n0\n20\n0\n40\n1\n1\nA\n100\nAcDbAttribute\n2\nT\n70\n0\n0\nSEQEND\n{other}",
+        head("INSERT", "AcDbBlockReference")
+    );
+    let polyline = format!(
+        "{}66\n1\n70\n0\n0\nVERTEX\n{other}100\nAcDbVertex\n100\nAcDb2dVertex\n10\n0\n20\n0\n0\nVERTEX\n{other}100\nAcDbVertex\n100\nAcDb2dVertex\n10\n1\n20\n1\n0\nSEQEND\n{other}",
+        head("POLYLINE", "AcDb2dPolyline")
+    );
+    let blocks = "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nB\n70\n0\n10\n0\n20\n0\n30\n0\n3\nB\n0\nENDBLK\n8\n0\n0\nENDSEC\n";
+    let text = format!("{blocks}0\nSECTION\n2\nENTITIES\n{insert}{polyline}0\nENDSEC\n0\nEOF\n");
+    let d = read(text.as_bytes(), "a.dxf").unwrap();
+    assert_eq!(d.model.iter().count(), 2);
+    for e in d.model.iter() {
+        let c = &e.common;
+        let got = (c.layer.as_str(), c.color, c.lineweight, c.ltscale, c.plot_style.as_str());
+        let plain = Common::default();
+        assert_eq!(got, ("Own", Color::ByLayer, plain.lineweight, 1.0, plain.plot_style.as_str()), "{}", e.kind.type_name());
+    }
+}
+
 /// Several SORTENTSTABLEs for one space sort it once, in the last table's order.
 #[test]
 fn repeated_sortents_tables_use_the_last() {
