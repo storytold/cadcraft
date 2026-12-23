@@ -78,39 +78,82 @@ pub(crate) const INSERT_DRAWING: &str = "ui.insert.drawing";
 
 /// Insert ▸ Drawing File... and the palette's "Insert a Drawing File..." button: pick a DWG or DXF
 /// file, then place it as a block named after the file, the insertion point picked on the
-/// drawing (scale 1, rotation 0). `{path}` places that file without the picker.
+/// drawing (scale 1, rotation 0). With parameters it never opens a dialog: `{path}` places that
+/// file.
 pub(crate) fn insert_drawing(app: &mut CadApp, params: &Value) -> Result<Value, String> {
-    if let Some(path) = params.get("path").and_then(Value::as_str) {
-        return place_drawing(app, path);
+    if !params.is_null() {
+        return match params.get("path").and_then(Value::as_str) {
+            Some(path) => place_drawing(app, path),
+            None => Err("`path` is the DWG or DXF file to insert".into()),
+        };
     }
-    match app.pick_then(Pick::Open, |app, path| place_drawing(app, &path)) {
-        Some(r) => r,
-        None => {
-            let why = crate::tl!("There is no file dialog here: type -INSERT and the drawing's path.").to_string();
-            app.set_status(why.clone());
-            Err(why)
+    // On the web a picked file is opened as a drawing of its own, never handed back here.
+    if app.services.no_file_system {
+        return Err(said(app, crate::tl!("There is no file system here: a drawing file can't be inserted. Open it and copy what you need instead.")));
+    }
+    // A command started while an asynchronous file dialog was open is left running.
+    let was_prompting = app.session.prompting();
+    let picked = app.pick_then(Pick::Open, move |app, path| {
+        if !was_prompting && app.session.prompting() {
+            return Err(said(app, crate::tl!("Another command started while the file dialog was open; choose Insert ▸ Drawing File... again.")));
         }
-    }
+        place_drawing(app, &path)
+    });
+    picked.unwrap_or_else(|| Err(said(app, crate::tl!("There is no file dialog here: type -INSERT and the drawing's path."))))
+}
+
+/// Put `why` in the status bar, where a menu user sees it (a UI command's error goes no further),
+/// and give it back as the error.
+fn said(app: &mut CadApp, why: &str) -> String {
+    app.set_status(why.to_string());
+    why.to_string()
 }
 
 /// Place the drawing at `path` as a block named after the file, as a drawing of a library folder
-/// is placed. The insertion point is left to the drawing.
+/// is placed. The insertion point is left to the drawing. A block of that name already here is
+/// placed instead of the file, and that is said.
 fn place_drawing(app: &mut CadApp, path: &str) -> Result<Value, String> {
     let item = drawing_item(path, path.to_string());
-    announce_existing(app, &item);
-    // insert() tells why it failed in the status bar: that is the answer then.
-    app.status = None;
-    if !insert(app, &item, &State::default(), false) {
-        return Err(app.status.take().map_or_else(|| crate::tl!("The drawing could not be inserted.").to_string(), |(why, _)| why));
+    let existing = app.session.doc().ok().is_some_and(|d| d.block(&item.label).is_some());
+    // The file isn't read then: one that isn't there is still an error.
+    if existing && !std::path::Path::new(path).is_file() {
+        return Err(said(app, &crate::tf!("There is no drawing file at {path}.", path = path)));
     }
-    app.set_status(crate::tf!("Pick the insertion point of {name} on the drawing.", name = item.label).to_string());
-    Ok(json!({ "block": item.label }))
+    app.status = None;
+    let Some(name) = insert(app, &item, &State::default(), false) else {
+        // insert() put the reason in the status bar: it stays there and is the answer.
+        let why = app.status.as_ref().map(|(why, _)| why.clone());
+        return Err(why.unwrap_or_else(|| said(app, crate::tl!("The drawing could not be inserted."))));
+    };
+    let message = if existing {
+        crate::tf!(
+            "{name} is already a block in this drawing, so its definition is placed, not the file's (to replace it, type -INSERT and the file's path). Pick the insertion point.",
+            name = name.as_str()
+        )
+    } else {
+        crate::tf!("Pick the insertion point of {name} on the drawing.", name = name.as_str())
+    }
+    .to_string();
+    app.set_status(message.clone());
+    Ok(json!({ "block": name, "existing": existing, "message": message }))
 }
 
-/// A drawing file as a gallery item: placed whole, as a block named after the file.
+/// A drawing file as a gallery item: placed whole, as a block named after the file. A name a
+/// block can't have (`plan, v2`, `a=b`) gets `_` for those characters.
 fn drawing_item(path: &str, id: String) -> Item {
-    let label = std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or(path).to_string();
-    Item { id, label, description: path.to_string(), picture: None, source: Source::LibraryDrawing { path: path.to_string() } }
+    let stem = std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or(path);
+    Item { id, label: block_name_for(stem), description: path.to_string(), picture: None, source: Source::LibraryDrawing { path: path.to_string() } }
+}
+
+/// A block name for a file's stem: trimmed, the characters block names can't hold as `_`, at
+/// most 255 bytes; "Drawing" when nothing is left.
+fn block_name_for(stem: &str) -> String {
+    let mut name: String = stem.trim().trim_start_matches('*').chars().map(|c| if "<>/\\\":;?*|,=`".contains(c) { '_' } else { c }).collect();
+    while name.len() > 255 {
+        name.pop();
+    }
+    let name = name.trim().to_string();
+    if name.is_empty() { "Drawing".to_string() } else { name }
 }
 
 /// Show the palette. The first time it docks below the other palettes; after that it comes back
@@ -537,8 +580,13 @@ fn read_library(path: &str) -> Loaded {
     // blocks, drawn from the file itself.
     let drawing = cadcraft_engine::cmd::read_library_file(path).ok();
     let blocks = listed.get("blocks").and_then(Value::as_array).cloned().unwrap_or_default();
+    // A block of the file's own name would be a second tile of that name, and the two can't both be
+    // in a drawing: the block's tile is listed alone then.
     let whole = drawing_item(path, format!("{path}|"));
-    let items = std::iter::once(whole)
+    let clash = blocks.iter().any(|b| text(b, "name").eq_ignore_ascii_case(&whole.label));
+    let items = (!clash)
+        .then_some(whole)
+        .into_iter()
         .chain(blocks.iter().map(|b| {
             let name = text(b, "name");
             let picture = drawing.as_ref().and_then(|d| d.block(&name).map(|block| Lazy { doc: d.clone(), block: block.clone() }));
@@ -901,7 +949,10 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
     // On its own row, so a narrow palette shows the whole label.
     ui.horizontal(|ui| {
         ui.add_space(8.0);
-        if ui.button(crate::tl!("Insert a Drawing File...")).on_hover_text(crate::tl!("Place a DWG or DXF file in this drawing as a block")).clicked()
+        if ui
+            .button(crate::tl!("Insert a Drawing File..."))
+            .on_hover_text(crate::tl!("Place a DWG or DXF file in this drawing as a block, at scale 1 and rotation 0"))
+            .clicked()
         {
             act = Some(Act::InsertDrawing);
         }
@@ -990,7 +1041,7 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
         Some(Act::Insert { item, explode }) => {
             st.selected = Some(item.id.clone());
             announce_existing(app, &item);
-            if insert(app, &item, &st, explode) && st.repeat {
+            if insert(app, &item, &st, explode).is_some() && st.repeat {
                 st.repeating = Repeating::started_now(app, item, explode);
             }
         }
@@ -1045,7 +1096,7 @@ fn repeat_placement(app: &mut CadApp, ui: &egui::Ui, st: &mut State) {
     if session.commands_started != placing.started || session.last_finished != Some((placing.started, true)) {
         return;
     }
-    if insert(app, &placing.item, st, placing.explode) {
+    if insert(app, &placing.item, st, placing.explode).is_some() {
         st.repeating = Repeating::started_now(app, placing.item, placing.explode);
         ui.ctx().request_repaint();
     }
@@ -1298,8 +1349,9 @@ fn announce_existing(app: &mut CadApp, item: &Item) {
 
 /// Start INSERT for the item and answer the prompts the options settle, leaving the insertion
 /// point to the drawing. A library block or drawing is defined in this drawing first, unless a
-/// block of that name is already here (it is never replaced). `true` when INSERT started.
-fn insert(app: &mut CadApp, item: &Item, st: &State, explode: bool) -> bool {
+/// block of that name is already here (it is never replaced). The block's name once INSERT
+/// started, else `None`.
+fn insert(app: &mut CadApp, item: &Item, st: &State, explode: bool) -> Option<String> {
     let here = app.session.doc().ok().is_some_and(|d| d.block(&item.label).is_some());
     let name = match &item.source {
         // The block (or the whole drawing) comes with only the layers, linetypes and styles it needs.
@@ -1316,7 +1368,7 @@ fn insert(app: &mut CadApp, item: &Item, st: &State, explode: bool) -> bool {
                 Ok(v) => v.get("name").and_then(Value::as_str).unwrap_or(&item.label).to_string(),
                 Err(e) => {
                     app.set_status(e);
-                    return false;
+                    return None;
                 }
             }
         }
@@ -1324,17 +1376,17 @@ fn insert(app: &mut CadApp, item: &Item, st: &State, explode: bool) -> bool {
     };
     if let Err(e) = app.session.start("insert") {
         app.set_status(e.to_string());
-        return false;
+        return None;
     }
     let star = explode || st.explode;
-    if let Err(e) = app.session.input(Input::Text(if star { format!("*{name}") } else { name })) {
+    if let Err(e) = app.session.input(Input::Text(if star { format!("*{name}") } else { name.clone() })) {
         app.set_status(e.to_string());
-        return false;
+        return None;
     }
     // INSERT must have taken the name: the answers below would be read as block names otherwise.
     if !app.session.current_prompt().is_some_and(|p| p.accept.point) {
         let _ = app.session.input(Input::Cancel);
-        return false;
+        return None;
     }
     let mut feed = Vec::new();
     if !st.scale_on_screen {
@@ -1355,12 +1407,12 @@ fn insert(app: &mut CadApp, item: &Item, st: &State, explode: bool) -> bool {
     for i in feed {
         if let Err(e) = app.session.input(i) {
             app.set_status(e.to_string());
-            return false;
+            return None;
         }
     }
     // The canvas reads this: a right-click at the insertion point cancels this placement.
     app.canvas.palette_insert = Some(app.session.commands_started);
-    true
+    Some(name)
 }
 
 /// Whether `label` matches the filter `wanted` (already lowercase), whatever the script.
@@ -1474,7 +1526,7 @@ mod tests {
         app.session.execute("line", &json!({ "points": [[0, 0], [4, 0]] })).unwrap();
         make_block(&mut app.session, "BOLT");
         let st = State { scale_on_screen: true, ..State::default() };
-        assert!(insert(&mut app, &item("BOLT"), &st, false));
+        assert!(insert(&mut app, &item("BOLT"), &st, false).is_some());
         assert!(right_click_cancels_placing(&app));
         app.session.input(cadcraft_engine::Input::Keyword("Scale".into())).unwrap();
         let asked = app.session.current_prompt().map(|p| p.message).unwrap_or_default();
@@ -1482,7 +1534,7 @@ mod tests {
         assert!(!right_click_cancels_placing(&app), "the scale prompt keeps Enter");
         app.session.cancel();
 
-        assert!(insert(&mut app, &item("BOLT"), &State::default(), false));
+        assert!(insert(&mut app, &item("BOLT"), &State::default(), false).is_some());
         assert_eq!(app.session.current_prompt().map(|p| p.message), Some("Specify insertion point".into()));
         assert!(right_click_cancels_placing(&app));
         app.session.cancel();
@@ -1509,7 +1561,7 @@ mod tests {
         header.set_f64("ANGBASE", 1.0);
         let mut app = CadApp::new(s, Services::default());
         let st = State { rotation_on_screen: false, rotation: 90.0, ..State::default() };
-        assert!(insert(&mut app, &item("B"), &st, false));
+        assert!(insert(&mut app, &item("B"), &st, false).is_some());
         app.session.input(cadcraft_engine::Input::Point(cadcraft_engine::geom::Vec2::new(1.0, 1.0))).unwrap();
         assert_eq!(app.session.prompt_text(), "Command:", "the options answered every prompt");
         let d = app.session.doc().unwrap();
@@ -1527,7 +1579,7 @@ mod tests {
             make_block(&mut s, "B");
             let mut app = CadApp::new(s, Services::default());
             let st = State { scale_on_screen: false, scale, ..State::default() };
-            assert!(insert(&mut app, &item("B"), &st, false));
+            assert!(insert(&mut app, &item("B"), &st, false).is_some());
             app.session.input(cadcraft_engine::Input::Point(cadcraft_engine::geom::Vec2::new(1.0, 1.0))).unwrap();
             assert_eq!(app.session.prompt_text(), "Command:", "the options answered every prompt");
             let d = app.session.doc().unwrap();
@@ -1546,7 +1598,7 @@ mod tests {
         make_block(&mut s, "1");
         let mut app = CadApp::new(s, Services::default());
         let st = State { scale_on_screen: false, ..State::default() };
-        assert!(!insert(&mut app, &item("gone"), &st, false));
+        assert!(insert(&mut app, &item("gone"), &st, false).is_none());
         assert_eq!(app.session.prompt_text(), "Command:");
         assert_eq!(app.session.doc().unwrap().model.iter().count(), 0);
     }
