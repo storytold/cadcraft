@@ -28,7 +28,8 @@ fn session() -> Session {
 fn harness() -> Harness<'static, CadApp> {
     let mut app = CadApp::new(session(), Services::default());
     app.canvas.zoom_pending = false;
-    let mut h = Harness::builder().with_size(vec2(1600.0, 1000.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+    let builder = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless);
+    let mut h = builder.with_size(vec2(1600.0, 1000.0)).with_step_dt(1.0 / 60.0).build_ui_state(
         |ui, app: &mut CadApp| {
             app.logic(ui.ctx());
             app.ui(ui);
