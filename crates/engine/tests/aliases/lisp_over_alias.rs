@@ -250,3 +250,16 @@ fn a_command_that_refuses_to_start_does_not_take_repeat_from_a_waiting_routine()
     assert_eq!(circles(&s), 1, "the routine ran its own CIRCLE");
     assert_eq!(s.last_command.as_deref(), Some("ls"));
 }
+
+#[test]
+fn a_command_that_ends_a_waiting_routine_keeps_repeat() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = Session::new();
+    s.execute("new", &json!({})).unwrap();
+    s.cmdline("(defun c:ls () (getpoint \"Point: \") (princ))").unwrap();
+    s.cmdline("ls").unwrap();
+    // Switching drawings ends the routine as the command runs.
+    s.start("document.next").unwrap();
+    assert!(!s.prompting(), "the routine ended");
+    assert_eq!(s.last_command.as_deref(), Some("document.next"));
+}

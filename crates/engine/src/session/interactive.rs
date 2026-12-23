@@ -301,10 +301,13 @@ impl Session {
                 Ok(())
             }
             None => {
-                let r = self.execute(spec.id, &Value::Null)?;
+                // Counted before it runs, as such a command can itself end a waiting routine (a
+                // drawing switch); one that is refused is uncounted again.
+                let counted = (self.person_starts, self.person_last.clone());
                 if counts {
                     self.count_person_start(spec.id);
                 }
+                let r = self.execute(spec.id, &Value::Null).inspect_err(|_| (self.person_starts, self.person_last) = counted)?;
                 if let Some(s) = r.as_str() {
                     self.echo(s.to_string());
                 } else if !r.is_null()

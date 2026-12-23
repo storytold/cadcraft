@@ -57,7 +57,7 @@ pub const CANCEL: &str = "key:cancel";
 /// Types the rest at the prompt (Recent Input, Pan/Zoom).
 pub const TYPE: &str = "type:";
 /// Prefix of the item that repeats a command the drawing's LISP defines: the name after it goes to
-/// [`CadApp::start`] as it is, so a routine named like another prefix (`type:line`) is still itself.
+/// [`CadApp::repeat`] as it is, so a routine named like another prefix (`type:line`) is still itself.
 pub const REPEAT_LISP: &str = "repeatlisp:";
 /// Gives the running command the keyword that follows.
 pub const KEYWORD: &str = "keyword:";
