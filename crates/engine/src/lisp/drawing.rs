@@ -1232,8 +1232,12 @@ fn keep_from_old(d: &cadcraft_doc::Drawing, common: &mut cadcraft_doc::Common, k
     // flags a file gave, and it spells a library pattern out as lines: a loop the edit left as it
     // was keeps its links and flags, and a pattern left as it was keeps its own lines (none).
     if let (cadcraft_doc::EntityKind::Hatch(new), cadcraft_doc::EntityKind::Hatch(was)) = (&mut *kind, &old.kind) {
-        // The writer gives the Derived bit (4) and the pixel size (group 47) together, and only
-        // for a loop that has the bit: with a size on either side, bit 4 is the list's to set.
+        // `derived_listed` is true when either hatch holds a pixel size. entget lists group 47 and
+        // bit 4 together, only for a finite size above 0 with a Derived loop; with a size on
+        // either side the list is taken to say both, so bit 4 is the list's to set. Where the old
+        // hatch has a size and no Derived loop, the list shows neither, and an entmod that sets
+        // bit 4 without adding group 47 gets a loop without it: the reader clears bit 4 where the
+        // list has no size, as the writer never writes one.
         let derived_listed = new.pixel_size.is_some() || was.pixel_size.is_some();
         if new.loops.len() == was.loops.len() {
             for (n, w) in new.loops.iter_mut().zip(&was.loops) {
@@ -1251,6 +1255,15 @@ fn keep_from_old(d: &cadcraft_doc::Drawing, common: &mut cadcraft_doc::Common, k
         if new.pixel_size.is_none() && !was.loops.iter().any(|l| l.boundary_flags.is_some_and(|f| f & DERIVED != 0)) {
             new.pixel_size = was.pixel_size;
         }
+        // A solid or gradient fill has no angle, scale or pattern lines in its list: the writer
+        // leaves out groups 52, 41, 77, 78 and the lines for it, and the reader gives such a hatch
+        // angle 0, scale 1 and no lines whatever the list says. A fill that was solid and still
+        // is keeps the three it had (the scale a leftover HPSCALE gave it, say).
+        if solid_fill(new) && solid_fill(was) {
+            new.scale = was.scale;
+            new.angle = was.angle;
+            new.pattern_lines.clone_from(&was.pattern_lines);
+        }
         // A pattern left as it was keeps its own lines (none) unless the list gave other ones than the library's.
         if new.pattern == was.pattern
             && was.pattern_lines.is_empty()
@@ -1261,6 +1274,12 @@ fn keep_from_old(d: &cadcraft_doc::Drawing, common: &mut cadcraft_doc::Common, k
     }
     common.anno_scales.clone_from(&old.common.anno_scales);
     common.anno_moves.clone_from(&old.common.anno_moves);
+}
+
+/// Whether the reader and the writer treat a hatch as a solid or gradient fill: the solid flag,
+/// or the pattern name SOLID (the reader sets the flag for it, whatever group 70 says).
+fn solid_fill(h: &cadcraft_doc::Hatch) -> bool {
+    h.solid || h.pattern.eq_ignore_ascii_case("SOLID")
 }
 
 /// The Derived bit of a hatch loop's flags (group 92).

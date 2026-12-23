@@ -1131,3 +1131,36 @@ fn an_entmod_of_the_pixel_size_is_kept_where_the_list_shows_it() {
     assert_eq!(after.pixel_size, Some(0.75), "the edited pixel size was not kept");
     assert_eq!(after.loops[0].boundary_flags, Some(7), "the loop flags changed");
 }
+
+/// A solid fill has no angle or scale in its list (the writer leaves them out and the reader gives
+/// it 0 and 1), yet one made with a leftover HPSCALE or HPANG holds both: a put on it is accepted
+/// and leaves them as they were.
+#[test]
+fn a_put_on_a_solid_hatch_with_a_scale_and_an_angle_is_accepted() {
+    let mut s = session();
+    for pts in [[[20, 0], [30, 0]], [[30, 0], [30, 10]], [[30, 10], [20, 10]], [[20, 10], [20, 0]]] {
+        s.execute("line", &json!({ "points": pts })).unwrap();
+    }
+    let h = s.execute("hatch", &json!({ "points": [[25, 5]], "pattern": "SOLID" })).unwrap()["handle"].as_str().unwrap().to_string();
+    let handle = cadcraft_engine::doc::Handle::parse_hex(&h).unwrap();
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(handle, |e| {
+            if let cadcraft_engine::doc::EntityKind::Hatch(x) = &mut e.kind {
+                x.scale = 2.0;
+                x.angle = 0.5;
+            }
+        })
+        .unwrap();
+    assert!(hatch_of(&s, &h).solid, "the hatch is not solid");
+    lisp(&mut s, &format!("(setq ho (vlax-ename->vla-object (handent \"{h}\")))")).unwrap();
+    assert!(is_t(&mut s, "(vlax-property-available-p ho 'Layer T)"), "a put on the solid hatch is refused");
+    lisp(&mut s, "(vla-put-Layer ho \"Fill\")").unwrap();
+    let after = hatch_of(&s, &h);
+    assert_eq!((after.scale, after.angle), (2.0, 0.5), "a put changed the scale or the angle of a solid hatch");
+    lisp(&mut s, &format!("(setq l (entget (handent \"{h}\")))")).unwrap();
+    assert!(!is_t(&mut s, "(assoc 41 l)") && !is_t(&mut s, "(assoc 52 l)"), "the list of a solid hatch carries a scale or an angle");
+    assert!(is_t(&mut s, "(entmod (subst '(8 . \"Fill2\") (assoc 8 l) l))"));
+    let after = hatch_of(&s, &h);
+    assert_eq!((after.scale, after.angle), (2.0, 0.5), "an entmod changed the scale or the angle of a solid hatch");
+}
