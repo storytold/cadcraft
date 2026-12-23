@@ -229,7 +229,8 @@ fn write_layer_table(w: &mut W, d: &Drawing, states: &mut crate::dxf_layer_state
             w.i(420, i64::from(rgb.to_u32()));
         }
         w.s(6, &l.linetype);
-        if !l.plot {
+        // Defpoints too, whatever its flag says: a DXF where it plots doesn't open.
+        if !l.plot || cadcraft_doc::Layer::never_plots(&l.name) {
             w.i(290, 0);
         }
         w.i(370, i64::from(l.lineweight.to_dxf()));

@@ -75,7 +75,13 @@ fn rename_symbol(d: &mut Drawing, sym: Sym, old: &str, new: &str, merge: bool) {
         }};
     }
     match sym {
-        Sym::Layer => table!(d.layers),
+        Sym::Layer => {
+            table!(d.layers);
+            // An Insert bind can name an xref's layer Defpoints, which never plots.
+            if let Some(l) = d.layer_mut(new) {
+                l.plot &= !cadcraft_doc::Layer::never_plots(&l.name);
+            }
+        }
         Sym::Linetype => table!(d.linetypes),
         Sym::Style => table!(d.text_styles),
         Sym::DimStyle => table!(d.dim_styles),
@@ -272,6 +278,15 @@ mod tests {
             assert_eq!(taken_with(&d, Sym::Block, n, Some(&set)), taken(&d, Sym::Block, n), "{n}");
         }
         assert_eq!(bound_name(&d, Sym::Block, "SITE", "plan", false, Some(&set)), "SITE$1$plan");
+    }
+
+    #[test]
+    fn a_layer_bound_as_defpoints_does_not_plot() {
+        let mut d = Drawing::new_imperial();
+        d.layers.retain(|l| !l.name.eq_ignore_ascii_case("Defpoints"));
+        d.ensure_layer("SITE|Defpoints");
+        rename_symbol(&mut d, Sym::Layer, "SITE|Defpoints", "Defpoints", false);
+        assert!(!d.layer("Defpoints").unwrap().plot);
     }
 
     #[test]
