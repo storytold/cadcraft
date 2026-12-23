@@ -405,7 +405,7 @@ pub(crate) fn remeasure(dm: &mut Dimension, d: &Drawing) {
 /// After a change: update every associative dimension whose objects changed.
 /// Returns the number of dimensions updated.
 pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
-    let mut changes: Vec<(Handle, Dimension)> = Vec::new();
+    let mut changes: Vec<(Handle, Dimension, Vec2)> = Vec::new();
     {
         let d: &Drawing = after;
         let stores = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities));
@@ -431,7 +431,12 @@ pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
                 }
                 let nd = recompute(dm, prev, before, d);
                 if nd != *dm {
-                    changes.push((e.handle, nd));
+                    // Per-scale text offsets are stored from the shared text point. When
+                    // associativity recenters that point (the automatic placement) without moving
+                    // the dimension line's anchor by the same amount, compensate the offsets so
+                    // each manually placed text keeps its place relative to the line.
+                    let shift = dm.text_mid.xy() + (nd.defpt.xy() - dm.defpt.xy()) - nd.text_mid.xy();
+                    changes.push((e.handle, nd, if shift.is_finite() { shift } else { Vec2::ZERO }));
                 }
             }
         }
@@ -441,8 +446,17 @@ pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
     }
     let d = Arc::make_mut(after);
     let n = changes.len();
-    for (h, nd) in changes {
-        let _ = d.modify_entity(h, |e| e.kind = EntityKind::Dimension(nd));
+    for (h, nd, shift) in changes {
+        let _ = d.modify_entity(h, |e| {
+            e.kind = EntityKind::Dimension(nd);
+            if shift != Vec2::ZERO {
+                for mv in &mut e.common.anno_moves {
+                    let by = mv.by + shift;
+                    mv.by = if by.is_finite() { by } else { Vec2::ZERO };
+                }
+                e.common.anno_moves.retain(|mv| mv.by != Vec2::ZERO);
+            }
+        });
     }
     n
 }
