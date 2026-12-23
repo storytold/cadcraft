@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 use super::super::helpers::v3;
 use super::super::machines::{SelOutcome, SelectPhase};
 use super::super::{CommandSpec, bad, bool_or, point_param, point_req, size_param, str_param, targets};
-use super::{DimText, add_dim, circle_at, dim, dims_of, home_text_inside, radial_of};
+use super::common::RadialTarget;
+use super::{DimText, circle_at, dim, dims_of, home_text_inside, radial_of};
 
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -297,17 +298,18 @@ fn jogged_kind(s: &Session, c: Vec2, r: f64, center: Vec2, at: Vec2, jog: Option
 
 fn run_jogged(s: &mut Session, p: &Value) -> Result<Value> {
     let h = targets(s, p)?.first().copied().ok_or_else(|| bad("dimjogged", "`handle` of an arc or circle is required"))?;
-    let (c, r) = radial_of(s, h, point_param(p, "point")).ok_or_else(|| bad("dimjogged", "object is not a circle or arc"))?;
+    let target = radial_of(s, h, point_param(p, "point")).ok_or_else(|| bad("dimjogged", "object is not a circle or arc"))?;
+    let (c, r) = target.geometry;
     let center = point_req("dimjogged", p, "centerOverride")?;
     let at = point_req("dimjogged", p, "at")?;
     let k = jogged_kind(s, c, r, center, at, point_param(p, "jog"), str_param(p, "text").unwrap_or(""))
         .ok_or_else(|| bad("dimjogged", "`at` must differ from the centre"))?;
-    Ok(json!({ "handle": add_dim(s, k)?.hex() }))
+    Ok(json!({ "handle": target.add_dim(s, k)?.hex() }))
 }
 
 #[derive(Default)]
 struct JoggedM {
-    circle: Option<(Vec2, f64)>,
+    circle: Option<RadialTarget>,
     center: Option<Vec2>,
     at: Option<Vec2>,
     text: DimText,
@@ -323,7 +325,7 @@ impl Interactive for JoggedM {
         }
         match (self.circle, self.center, self.at) {
             (None, ..) => Prompt::new("Select arc or circle", Accept::POINT),
-            (Some((c, _)), None, _) => Prompt::new("Specify center location override", Accept::POINT).base(c),
+            (Some(target), None, _) => Prompt::new("Specify center location override", Accept::POINT).base(target.geometry.0),
             (Some(_), Some(o), None) => Prompt::new("Specify dimension line location", Accept::POINT).kw(&["Mtext", "Text", "Angle"]).base(o),
             (Some(_), Some(o), Some(_)) => Prompt::new("Specify jog location", Accept::POINT).base(o),
         }
@@ -342,9 +344,10 @@ impl Interactive for JoggedM {
                 self.text.keyword(&k);
             }
             (Some(_), Some(_), None, Input::Point(p)) => self.at = Some(p),
-            (Some((c, r)), Some(o), Some(at), Input::Point(j)) => {
+            (Some(target), Some(o), Some(at), Input::Point(j)) => {
+                let (c, r) = target.geometry;
                 if let Some(k) = jogged_kind(s, c, r, o, at, Some(j), "") {
-                    add_dim(s, self.text.apply(k))?;
+                    target.add_dim(s, self.text.apply(k))?;
                 }
                 return Ok(Step::Done);
             }
@@ -354,7 +357,8 @@ impl Interactive for JoggedM {
         Ok(Step::Continue)
     }
     fn preview(&self, s: &Session, p: Vec2) -> Vec<EntityKind> {
-        let Some((c, r)) = self.circle else { return Vec::new() };
+        let Some(target) = self.circle else { return Vec::new() };
+        let (c, r) = target.geometry;
         let (o, at, jog) = match (self.center, self.at) {
             (Some(o), None) => (o, p, None),
             (Some(o), Some(at)) => (o, at, Some(p)),

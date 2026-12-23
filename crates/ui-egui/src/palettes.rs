@@ -379,7 +379,7 @@ pub fn right_palettes(app: &mut CadApp, ui: &mut egui::Ui) {
 /// One of a layer row's On/Off, Freeze/Thaw or Lock/Unlock buttons, named with the layer as well,
 /// so a screen reader tells the rows' buttons apart.
 fn layer_row_icon(ui: &mut egui::Ui, icon: Icon, tip: &str, layer: &str) -> egui::Response {
-    let r = icons::button(ui, icon, 18.0, tip, false);
+    let r = crate::layers::state_button(ui, icon, 18.0, tip, false);
     let enabled = ui.is_enabled();
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, false, format!("{}, {layer}", crate::i18n::t(tip))));
     r
@@ -553,13 +553,13 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
         for (name, on, frozen, locked, color) in &layers {
             ui.horizontal(|ui| {
                 ui.add_space(14.0);
-                if icons::button(ui, if *on { Icon::Bulb } else { Icon::BulbOff }, 18.0, "On/Off", false).clicked() {
+                if crate::layers::state_button(ui, if *on { Icon::Bulb } else { Icon::BulbOff }, 18.0, "On/Off", false).clicked() {
                     toggle = Some((name.clone(), "on", !*on));
                 }
-                if icons::button(ui, if *frozen { Icon::Snowflake } else { Icon::Sun }, 18.0, "Freeze/Thaw", false).clicked() {
+                if crate::layers::state_button(ui, if *frozen { Icon::Snowflake } else { Icon::Sun }, 18.0, "Freeze/Thaw", false).clicked() {
                     toggle = Some((name.clone(), "frozen", !*frozen));
                 }
-                if icons::button(ui, if *locked { Icon::Lock } else { Icon::Unlock }, 18.0, "Lock/Unlock", false).clicked() {
+                if crate::layers::state_button(ui, if *locked { Icon::Lock } else { Icon::Unlock }, 18.0, "Lock/Unlock", false).clicked() {
                     toggle = Some((name.clone(), "locked", !*locked));
                 }
                 let (sr, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
@@ -576,7 +576,8 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
         let _ = app.run("layer.current", json!({ "name": n }));
     }
     if let Some((n, k, v)) = toggle {
-        let _ = app.run("layer.set", json!({ "name": n, k: v }));
+        let (command, params) = crate::layers::state_action(ui.input(|i| i.modifiers.shift), &n, k, v);
+        let _ = app.run(command, params);
     }
 }
 
@@ -1221,7 +1222,8 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
     let mut bad: Option<String> = None;
     if sel.is_empty() {
         // Current properties for new objects; each row runs the command that sets it.
-        let layers: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
+        let mut layers: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
+        layers.sort_by_key(|name| crate::layers::natural_lower(name));
         let linetypes: Vec<String> = d.linetypes.iter().map(|l| l.name.clone()).collect();
         let text_styles: Vec<String> = d.text_styles.iter().map(|l| l.name.clone()).collect();
         let dim_styles: Vec<String> = d.dim_styles.iter().map(|l| l.name.clone()).collect();
@@ -1231,9 +1233,9 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
         let mut act = |c: &'static str, p: Value| action = Some((c, p));
         // In the Block Editor, the edited block's name and description come first.
         let edited = app.session.state().ok().and_then(|st| {
-            let be = st.block_edit.as_ref().filter(|be| !be.current)?;
-            let b = d.block(&be.name).or_else(|| be.host.doc.block(&be.name));
-            Some((be.name.clone(), b.map(|b| b.description.clone()).unwrap_or_default()))
+            let (key, be) = (st.edited_key()?, st.block_edit.as_ref()?);
+            let b = d.blocks.get(key).or_else(|| be.host.doc.blocks.get(&be.name));
+            Some((key.to_string(), b.map(|b| b.description.clone()).unwrap_or_default()))
         });
         if let Some((name, description)) = edited {
             prop_row(ui, "Name", |ui| {
@@ -1401,7 +1403,8 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
     let lts = same("ltscale", &|e| format!("{:.4}", e.common.ltscale));
     let lw = same("lineweight", &|e| e.common.lineweight.name());
     let tr = same("transparency", &|e| e.common.transparency.name());
-    let layers: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
+    let mut layers: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
+    layers.sort_by_key(|name| crate::layers::natural_lower(name));
     let linetypes: Vec<String> = d.linetypes.iter().map(|l| l.name.clone()).collect();
     let ids = &*memo.ids();
     let mut set: Option<Value> = None;
@@ -1550,7 +1553,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                 prop_row(ui, "Delta X", |ui| read_only(ui, &len(dlt.x)));
                 prop_row(ui, "Delta Y", |ui| read_only(ui, &len(dlt.y)));
                 // Length and angle keep the start point and move the end point.
-                num(ui, "Length", "length", len(dlt.len()), &mut set, &mut bad, ids);
+                num(ui, "Length", "length", len((l.b - l.a).len()), &mut set, &mut bad, ids);
                 num(ui, "Angle", "angle", real(dlt.angle().to_degrees()), &mut set, &mut bad, ids);
             }
             EntityKind::Circle(c) => {
@@ -1768,7 +1771,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                 ] {
                     prop_row(ui, label, |ui| read_only(ui, &value));
                 }
-                num(ui, "Length", "length", shared("line.length", &|k| line(k).map(|l| lenx((l.b.xy() - l.a.xy()).len()))), &mut set, &mut bad, ids);
+                num(ui, "Length", "length", shared("line.length", &|k| line(k).map(|l| lenx((l.b - l.a).len()))), &mut set, &mut bad, ids);
                 num(
                     ui,
                     "Angle",
@@ -2149,6 +2152,32 @@ mod tests {
         app.run("properties.set", json!({ "handles": [circles[1].clone()], "radius": 2.000001 })).unwrap();
         let h = palette(app);
         assert!(h.query_all_by_value(VARIES).count() > 0, "radii 2 and 2.000001 vary");
+    }
+
+    /// The palette, for one line and for several, and Quick Properties show a sloped line's 3D
+    /// length, as LIST does (#4505).
+    #[test]
+    fn a_sloped_line_shows_its_3d_length() {
+        use cadcraft_doc::{EntityKind, Line};
+        use cadcraft_geom::Vec3;
+        let mut app = CadApp::new(Session::default(), Services::default());
+        // 5 long each, 3 of it in plan.
+        let handles = [0.0, 9.0]
+            .map(|y| app.session.add_entity(EntityKind::Line(Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(3.0, y, 4.0) })).unwrap().hex());
+        let quick: fn(&mut CadApp, &mut egui::Ui) = |app, ui| {
+            app.session.settings.qpmode = true;
+            crate::quick::quick_properties(app, &ui.ctx().clone());
+        };
+        for (name, section, shown) in [
+            ("one", properties_section as fn(&mut CadApp, &mut egui::Ui), &handles[..1]),
+            ("several", properties_section, &handles[..]),
+            ("quick", quick, &handles[..1]),
+        ] {
+            app.run("select", json!({ "handles": shown })).unwrap();
+            let texts = painted_texts(&mut app, section);
+            let length = texts.iter().position(|t| t == "Length").and_then(|i| texts.get(i + 1));
+            assert_eq!(length.map(String::as_str), Some("5.0000"), "{name}; painted: {texts:?}");
+        }
     }
 
     /// Two objects of each type, selected together: the palette shows the type's properties (not
