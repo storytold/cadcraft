@@ -14,14 +14,22 @@ pub struct HatchLoop {
     /// None uses the flags of a locally created loop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boundary_flags: Option<i64>,
-    /// The file stored the loop as a polyline that isn't closed (group 73 = 0). It is drawn like
-    /// any other here, but some programs don't fill it, so a save must not close it.
+    /// The file stored the loop as a polyline that isn't closed (group 73 = 0): it has no side
+    /// from its last point back to its first ([`HatchLoop::encloses`]), and a save must not close it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub open: bool,
     /// The objects the loop was made from (DXF group 97 count, 330 handles): an associative
     /// hatch re-fills the loop from them when they change.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<Handle>,
+}
+
+impl HatchLoop {
+    /// Whether the loop bounds an area: a path stored as open does only when its last point
+    /// repeats its first.
+    pub fn encloses(&self) -> bool {
+        !self.open || matches!(self.vertices.as_slice(), [a, .., b] if a.p.near(b.p, 1e-9))
+    }
 }
 
 /// A boundary path stored as not closed (DXF group 92 bit 32): its edges are out of order or

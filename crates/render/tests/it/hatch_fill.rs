@@ -3,7 +3,7 @@
 
 use cadcraft_color::{Color, Rgb, aci_rgb};
 use cadcraft_doc::library::PatternLine;
-use cadcraft_doc::{Common, Drawing, EntityKind, Gradient, Hatch, HatchLoop, Layer, Space};
+use cadcraft_doc::{Common, Drawing, EntityKind, Gradient, Hatch, HatchLoop, HatchOpenLoop, Layer, Space};
 use cadcraft_geom::{PolyVertex, Vec2};
 use cadcraft_render::{DisplayList, Kind, Options, build};
 
@@ -235,4 +235,40 @@ fn compact_patterns_stop_at_the_swatch_limits() {
     let runs = cadcraft_render::pattern_swatch(&lines, 1.0);
     assert!(!runs.is_empty() && runs.len() <= 4000, "{}", runs.len());
     assert!(started.elapsed() < std::time::Duration::from_secs(20));
+}
+
+/// A loop through `at`, stored as open (group 73 = 0) or closed.
+fn path(at: &[(f64, f64)], open: bool) -> HatchLoop {
+    let vertices = at.iter().map(|&(x, y)| PolyVertex::new(Vec2::new(x, y))).collect();
+    HatchLoop { vertices, outer: true, boundary_flags: None, open, sources: Vec::new() }
+}
+
+/// An edge path stored as not closed (group 92 bit 32) of straight `edges`.
+fn edge_path(edges: &[[(f64, f64); 2]]) -> HatchOpenLoop {
+    let edges = edges.iter().map(|e| e.iter().map(|&(x, y)| PolyVertex::new(Vec2::new(x, y))).collect()).collect();
+    HatchOpenLoop { edges, polyline: None, boundary_flags: 33, sources: Vec::new() }
+}
+
+/// A path stored as not closed (group 73 = 0) has no closing side, so solid and gradient fills
+/// leave it out: alone, beside a closed path or as an island. One whose last point repeats its
+/// first is filled as a closed path is; an edge path (group 92 bit 32) never is.
+#[test]
+fn a_path_stored_as_open_is_not_filled() {
+    let gradient = Gradient { name: "LINEAR".into(), color1: Color::Index(1), color2: Color::Index(5), angle: 0.0, centered: false };
+    let corners = [(2.0, 2.0), (8.0, 2.0), (8.0, 8.0), (2.0, 8.0)];
+    let repeated = [&corners[..], &corners[..1]].concat();
+    let chain = edge_path(&[[corners[0], corners[1]], [corners[1], corners[2]], [corners[2], corners[3]], [corners[3], corners[0]]]);
+    for gradient in [None, Some(gradient)] {
+        let area = |loops: Vec<HatchLoop>, open_loops: Vec<HatchOpenLoop>| {
+            tri_area(&draw(Hatch { gradient: gradient.clone(), open_loops, ..hatch("SOLID", loops) }, "0"), None)
+        };
+        let near = |a: f64, b: f64, what: &str| assert!((a - b).abs() < 1e-6, "{what}, gradient {}: {a}, not {b}", gradient.is_some());
+        let closed = |l: HatchLoop| area(vec![l], vec![]);
+        assert!(closed(path(&corners, false)) > 35.0, "a closed path is filled");
+        near(closed(path(&corners, true)), 0.0, "alone");
+        near(area(vec![square(20.0, 22.0), path(&corners, true)], vec![]), closed(square(20.0, 22.0)), "beside a closed path");
+        near(area(vec![square(0.0, 10.0), path(&corners, true)], vec![]), closed(square(0.0, 10.0)), "as an island");
+        near(closed(path(&repeated, true)), closed(path(&corners, false)), "first point repeated");
+        near(area(vec![], vec![chain.clone()]), 0.0, "edge path");
+    }
 }

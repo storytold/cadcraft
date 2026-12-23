@@ -13,8 +13,9 @@
 use super::{Builder, Ctx, Ink, ink, max_scale};
 use cadcraft_color::{Color, Rgb};
 use cadcraft_doc::library::{PatternLine, effective_hatch_pattern_scale, pattern_for};
-use cadcraft_doc::{Drawing, Entity, Gradient, Hatch};
+use cadcraft_doc::{Drawing, Entity, Gradient, Hatch, HatchLoop};
 use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Vec2, point_in_polygon};
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Draw a hatch entity: `rgb` is its resolved colour, `tol` the chord tolerance.
@@ -24,6 +25,15 @@ fn is_set(cancel: Option<&AtomicBool>) -> bool {
 }
 
 pub(super) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, h: &Hatch, rgb: Ink, lw: f32, tol: f64) {
+    // A path stored as not closed has no closing side, so it bounds no area to fill.
+    let filled = h.solid || h.pattern.eq_ignore_ascii_case("SOLID") || h.gradient.is_some();
+    let h = &*if filled && h.loops.iter().any(|l| !l.encloses()) {
+        let mut closed = h.clone();
+        closed.loops.retain(HatchLoop::encloses);
+        Cow::Owned(closed)
+    } else {
+        Cow::Borrowed(h)
+    };
     let loops = fill_loops(h, tol);
     // Gradient and background colours given ByLayer follow the hatch's own layer.
     let layer = if e.common.layer == "0" { ctx.block_layer.as_deref().unwrap_or("0") } else { e.common.layer.as_str() };
@@ -33,7 +43,7 @@ pub(super) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, h: &Hatch, rgb: Ink, 
     let stretch = max_scale(&ctx.xf);
     let px = if stretch > 1e-12 { b.opts.min_dash / 2.0 / stretch } else { 0.0 };
     let dense = b.opts.fill && reads_solid(ctx.d, h, px);
-    if h.solid || h.pattern.eq_ignore_ascii_case("SOLID") || h.gradient.is_some() || dense {
+    if filled || dense {
         if b.opts.fill {
             let tris = b.region_tris(&loops);
             match &h.gradient {
