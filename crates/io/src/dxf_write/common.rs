@@ -551,7 +551,13 @@ fn imported_fit_scale(original: &Text, current: &Text) -> Option<f64> {
 /// it is as `original` was read, with the text style `style` it had then, in what the fitting
 /// depends on: its string, style, justification, obliquing and width factor, and for Fit its
 /// height. The distance between its two points may differ; the height goes with it.
+///
+/// `None` for a Fit text with a width factor of 1, which is also what one stored without a factor
+/// reads as: nothing was measured, so its factor is computed from its two points (#4758).
 fn imported_fit_height(d: &Drawing, t: &Text, original: &Text, style: &cadcraft_doc::TextStyle) -> Option<f64> {
+    if t.halign == HAlign::Fit && (t.width_factor - 1.0).abs() <= 1e-12 {
+        return None;
+    }
     let scale = imported_fit_scale(original, t)?;
     let same = original.value == t.value
         && original.style == t.style

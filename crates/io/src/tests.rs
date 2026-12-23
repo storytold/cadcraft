@@ -3105,6 +3105,21 @@ fn two_point_changed_distance_scales_aligned_and_recomputes_fit() {
 }
 
 #[test]
+fn fit_text_read_without_a_width_factor_is_saved_stretched_between_its_points() {
+    let dxf = "0\nSECTION\n2\nENTITIES\n0\nTEXT\n8\n0\n10\n40.0\n20\n0.0\n40\n2.0\n1\nAjuste\n72\n5\n11\n70.0\n21\n0.0\n0\nENDSEC\n0\nEOF\n";
+    let d = read(dxf.as_bytes(), "fit.dxf").unwrap();
+    let text = |d: &Drawing| first(d, |kind| if let EntityKind::Text(t) = kind { Some(t.clone()) } else { None });
+    let imported = text(&d);
+    let expected = cadcraft_render::fitted_text_entity(&d, &imported, &imported.value).width_factor;
+    assert!((expected - 1.0).abs() > 0.1, "{expected}");
+    crate::dwg_worker::allow_in_process();
+    for name in ["fit.dxf", "fit.dwg"] {
+        let saved = text(&read(&write(&d, name).unwrap(), name).unwrap());
+        assert!((saved.width_factor / expected - 1.0).abs() < 1e-9, "{name}: {}", saved.width_factor);
+    }
+}
+
+#[test]
 fn two_point_authored_text_recomputes_measurements() {
     for name in two_point_formats() {
         check_two_point_save(&two_point_text_sample(), name, true, false);
