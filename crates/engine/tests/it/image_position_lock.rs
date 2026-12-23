@@ -148,7 +148,7 @@ fn lock_command_locks_unlocks_reports_and_is_undoable() {
 }
 
 #[test]
-fn interactive_lock_command_changes_one_step_and_selects_a_block_image() {
+fn interactive_lock_command_changes_one_step_and_uses_imlock_alias() {
     hooks();
     let mut s = Session::new();
     let h = add_image(&mut s, (0.0, 0.0), false);
@@ -163,18 +163,13 @@ fn interactive_lock_command_changes_one_step_and_selects_a_block_image() {
     s.cmdline("imlock").unwrap();
     s.input(Input::Text("lock".into())).unwrap();
     assert!(locked(&s, h), "IMLOCK alias locks the selected image");
-    // Selecting a block reference with one image leaf names that leaf; Enter takes the default.
-    let mut s = Session::new();
-    let (leaf, ins) = block_with_image(&mut s, false);
-    s.set_selection(vec![ins]);
+    // Enter takes the displayed default in both states for a directly selected image.
     s.start("imagepositionlock").unwrap();
     s.input(Input::Enter).unwrap();
-    assert!(locked(&s, leaf), "the selected reference's single image is locked");
-    assert_eq!(stacks(&s), (1, 0));
+    assert!(!locked(&s, h), "Enter takes the displayed Unlock default");
     s.start("imagepositionlock").unwrap();
     s.input(Input::Enter).unwrap();
-    assert!(!locked(&s, leaf), "Enter toggles to the displayed Unlock default");
-    assert_eq!(stacks(&s), (2, 0));
+    assert!(locked(&s, h), "Enter takes the displayed Lock default");
 }
 
 #[test]
@@ -323,6 +318,84 @@ fn viewport_boundary_partner_cannot_move_a_locked_image() {
     set_lock(&mut s, img, false);
     s.execute("move", &json!({ "handles": [vp.hex()], "delta": [5, 0] })).unwrap();
     assert_eq!(image_of(&s, img).insert.x, 25.0, "the unlocked control moves both");
+}
+
+#[test]
+fn mocoro_refuses_before_any_copy_for_a_locked_viewport_partner() {
+    hooks();
+    let mut s = Session::new();
+    let img = add_image(&mut s, (20.0, 0.0), true);
+    let placed = image_of(&s, img);
+    let vp = s
+        .doc_mut()
+        .unwrap()
+        .add(&Space::Model, Common::default(), EntityKind::Viewport(Viewport { clip: Some(img), ..Viewport::default() }))
+        .unwrap();
+    let before = s.doc().unwrap().model.len();
+    let e = refused(&mut s, "mocoro", json!({ "handles": [vp.hex()], "base": [0, 0], "ops": [{"copy": [10, 10]}, {"move": [5, 0]}] }));
+    assert!(e.contains(&img.hex()), "the refusal names the locked image: {e}");
+    assert_eq!(image_of(&s, img), placed, "the locked image stayed in place");
+    assert_eq!(s.doc().unwrap().model.len(), before, "no copy was placed before the refusal");
+    // A copy-only MOCORO still works and copies the viewport with its image partner.
+    let r = s.execute("mocoro", &json!({ "handles": [vp.hex()], "base": [0, 0], "ops": [{"copy": [10, 10]}] })).unwrap();
+    assert!(!r["handles"].as_array().unwrap().is_empty(), "the copy returns the new handles");
+    assert_eq!(image_of(&s, img), placed, "the original image did not move");
+    assert!(s.doc().unwrap().model.len() > before, "the copy was placed");
+}
+
+#[test]
+fn imlock_acts_only_on_directly_selected_images_and_refuses_block_references() {
+    hooks();
+    let mut s = Session::new();
+    let (leaf, ins) = block_with_image(&mut s, false);
+    s.set_selection(vec![ins]);
+    let e = s.execute("imagepositionlock", &json!({ "locked": true })).expect_err("a block reference is not a direct image selection").to_string();
+    assert!(e.to_lowercase().contains("directly"), "the refusal states the direct-image rule: {e}");
+    assert!(!locked(&s, leaf), "no block search locked the nested image");
+    // The interactive prompt applies the same direct-image rule when a block reference is picked.
+    s.set_selection(Vec::new());
+    s.start("imagepositionlock").unwrap();
+    s.input(Input::Pick(vec![ins])).unwrap();
+    assert!(!locked(&s, leaf));
+    assert!(s.current_prompt().is_some(), "the prompt asks again for a direct image");
+    assert!(s.log.iter().any(|l| l.contains("directly")), "the prompt tells the user the rule: {:?}", s.log);
+    s.cancel();
+    // An explicit handle and block still reaches a nested image.
+    s.execute("imagepositionlock", &json!({ "handle": leaf.hex(), "block": "TITLE", "locked": true })).unwrap();
+    assert!(locked(&s, leaf), "explicit handle and block still reaches a nested image");
+}
+
+#[test]
+fn imlock_refuses_shared_block_selection_consistently() {
+    hooks();
+    for extra_line in [false, true] {
+        let mut s = Session::new();
+        let (common, kind) = image((0.0, 0.0), false);
+        let leaf = Handle(0x700);
+        let mut title = Block::new("TITLE");
+        title.entities.push(Entity { handle: leaf, common, kind });
+        let mut parent = Block::new("PARENT");
+        for h in [0x701u64, 0x702] {
+            parent.entities.push(Entity::new(Handle(h), EntityKind::Insert(Insert { block: "TITLE".into(), ..Insert::default() })));
+        }
+        if extra_line {
+            parent.entities.push(Entity::new(Handle(0x703), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) })));
+        }
+        let d = s.doc_mut().unwrap();
+        d.blocks.insert("TITLE".into(), Arc::new(title));
+        d.blocks.insert("PARENT".into(), Arc::new(parent));
+        let top = d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "PARENT".into(), ..Insert::default() })).unwrap();
+        // Selection-first and interactive-pick routes both refuse the same shared block reference.
+        s.set_selection(vec![top]);
+        assert!(s.execute("imagepositionlock", &json!({ "locked": true })).is_err(), "extra_line={extra_line}");
+        assert!(!locked(&s, leaf), "the shared image stays unlocked");
+        s.set_selection(Vec::new());
+        s.start("imagepositionlock").unwrap();
+        s.input(Input::Pick(vec![top])).unwrap();
+        assert!(!locked(&s, leaf), "the prompt cannot lock the same shared image");
+        assert!(s.current_prompt().is_some());
+        s.cancel();
+    }
 }
 
 #[test]

@@ -66,7 +66,7 @@ fn stretch(s: &mut Session, cmd: &str, p: &Value) -> Result<Value> {
         }
     }
     // A grip stretch that would translate a locked image refuses the whole edit, before any
-    // object changes (the image grips are hidden in the UI, and the command path checks too).
+    // object changes.
     crate::image_lock::refuse_entities(s, edits.iter().map(|(h, _)| *h), false)?;
     let d = s.doc_mut()?;
     for (o, ne) in &mut edits {

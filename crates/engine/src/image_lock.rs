@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use cadcraft_doc::{Drawing, Entity, EntityKind, EntityStore, Handle, Image, MAX_BLOCK_DEPTH};
+use cadcraft_doc::{Drawing, Entity, EntityKind, EntityStore, Handle, Image};
 use cadcraft_geom::Vec3;
 
 use crate::{EngineError, Result, Session};
@@ -221,75 +221,4 @@ pub fn lost_lock(edited: &EntityStore, saved: &EntityStore) -> Option<Handle> {
         }
     }
     None
-}
-
-/// The image leaves a selected container shows, with the block holding each leaf, bounded by
-/// `limit`, block depth and cycles. `complete` is false when a limit stopped the walk.
-#[derive(Default)]
-pub struct LeafScan {
-    pub leaves: Vec<(Option<String>, Handle)>,
-    pub complete: bool,
-}
-
-/// Find the image leaves of `e`: the image itself, or the images in the block content of an
-/// INSERT, DIMENSION or multileader. This reads only block definitions; it does not change
-/// selection or rendering.
-pub fn leaf_images(d: &Drawing, e: &Entity, limit: usize) -> LeafScan {
-    if matches!(e.kind, EntityKind::Image(_)) {
-        return LeafScan { leaves: vec![(None, e.handle)], complete: true };
-    }
-    let mut scan = LeafScan { complete: true, ..Default::default() };
-    let mut stack = Vec::new();
-    match &e.kind {
-        EntityKind::Insert(i) => walk_block(d, &i.block, limit, 0, &mut stack, &mut scan),
-        EntityKind::Dimension(dm) => {
-            if let Some(b) = &dm.block {
-                walk_block(d, b, limit, 0, &mut stack, &mut scan);
-            }
-        }
-        EntityKind::MLeader(m) => {
-            if let Some(i) = &m.block {
-                walk_block(d, &i.block, limit, 0, &mut stack, &mut scan);
-            }
-        }
-        _ => {}
-    }
-    scan
-}
-
-fn walk_block(d: &Drawing, name: &str, limit: usize, depth: usize, stack: &mut Vec<String>, scan: &mut LeafScan) {
-    if scan.leaves.len() >= limit || depth >= MAX_BLOCK_DEPTH || stack.iter().any(|n| n.eq_ignore_ascii_case(name)) {
-        scan.complete = false;
-        return;
-    }
-    let Some(block) = d.block(name) else {
-        scan.complete = false;
-        return;
-    };
-    stack.push(name.to_string());
-    for be in block.entities.iter() {
-        if scan.leaves.len() >= limit {
-            scan.complete = false;
-            break;
-        }
-        match &be.kind {
-            EntityKind::Image(_) => scan.leaves.push((Some(block.name.clone()), be.handle)),
-            EntityKind::Insert(i) => walk_block(d, &i.block, limit, depth + 1, stack, scan),
-            EntityKind::Dimension(dm) => {
-                if let Some(b) = &dm.block {
-                    walk_block(d, b, limit, depth + 1, stack, scan);
-                }
-            }
-            EntityKind::MLeader(m) => {
-                if let Some(i) = &m.block {
-                    walk_block(d, &i.block, limit, depth + 1, stack, scan);
-                }
-            }
-            _ => {}
-        }
-        if !scan.complete && scan.leaves.len() >= limit {
-            break;
-        }
-    }
-    stack.pop();
 }

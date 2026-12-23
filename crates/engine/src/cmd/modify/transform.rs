@@ -76,6 +76,57 @@ pub(crate) fn clip_pairs(s: &Session, hs: &[Handle]) -> Vec<(Handle, Handle)> {
         .collect()
 }
 
+/// Every handle an edit of `hs` touches: the unique seeds plus the clipped-viewport/boundary
+/// partners `pairs` couples to them, skipping a partner on a locked layer for an in-place edit.
+fn expanded_handles(s: &Session, hs: &[Handle], copy: bool, pairs: &[(Handle, Handle)]) -> Vec<Handle> {
+    // Each handle once: a repeated target would be edited (or copied) twice, and on a copy
+    // the source-to-copy map could keep only one destination, leaving the other copy
+    // pointing at the original.
+    let mut seen0: std::collections::HashSet<Handle> = std::collections::HashSet::new();
+    let deduped: Vec<Handle> = hs.iter().copied().filter(|h| seen0.insert(*h)).collect();
+    let mut expanded: Vec<Handle> = deduped.clone();
+    {
+        // A partner on a locked layer is not added: an explicit edit of the
+        // unlocked side must not drag a locked partner along.
+        let partner_locked =
+            |p: Handle| -> bool { !copy && s.doc().ok().and_then(|d| d.entity(p).and_then(|e| d.layer(&e.common.layer))).is_some_and(|l| l.locked) };
+        // A seed on a locked layer is skipped below, so its pair is dropped too:
+        // moving only the unlocked partner would misalign the two.
+        let seed_locked =
+            |p: Handle| -> bool { !copy && s.doc().ok().and_then(|d| d.entity(p).and_then(|e| d.layer(&e.common.layer))).is_some_and(|l| l.locked) };
+        let mut seen: std::collections::HashSet<Handle> = expanded.iter().copied().collect();
+        for h in &deduped {
+            if seed_locked(*h) {
+                continue;
+            }
+            for (vp, clip) in pairs {
+                let partner = if *vp == *h {
+                    Some(*clip)
+                } else if *clip == *h {
+                    Some(*vp)
+                } else {
+                    None
+                };
+                if let Some(p) = partner
+                    && !partner_locked(p)
+                    && seen.insert(p)
+                {
+                    expanded.push(p);
+                }
+            }
+        }
+    }
+    expanded
+}
+
+/// Refuse before any write when an edit that would touch `hs` (including their viewport partners)
+/// moves a locked image. A copy-only edit places new objects and is allowed.
+pub(crate) fn refuse_coupled_moved(s: &Session, hs: &[Handle], copy: bool) -> Result<()> {
+    let pairs = clip_pairs(s, hs);
+    let expanded = expanded_handles(s, hs, copy, &pairs);
+    crate::image_lock::refuse_moved(s, &expanded, copy)
+}
+
 /// How many objects one coupled copy of `hs` makes: the deduplicated live handles plus
 /// the clipped-viewport partners they carry with them (the expansion `edit_entities`
 /// performs). Array preflight counts with this, so MAXARRAY cannot be exceeded through
@@ -210,48 +261,11 @@ pub(super) fn edit_entities(
     pairs: &[(Handle, Handle)],
     edit: impl Fn(&mut Entity),
 ) -> Result<Vec<Handle>> {
-    // Each handle once: a repeated target would be edited (or copied) twice, and on a copy
-    // the source-to-copy map could keep only one destination, leaving the other copy
-    // pointing at the original.
-    let mut seen0: std::collections::HashSet<Handle> = std::collections::HashSet::new();
-    let deduped: Vec<Handle> = hs.iter().copied().filter(|h| seen0.insert(*h)).collect();
-    let hs: &[Handle] = &deduped;
     // A clipped viewport and its boundary transform together (F15): transforming either
     // carries the other (`pairs`, gathered by the caller before any edit; on a copy, the
     // copied viewport is repointed at the copied boundary below). Stretch passes no
     // pairs and keeps unselected partners where they are.
-    let mut expanded: Vec<Handle> = hs.to_vec();
-    {
-        // A partner on a locked layer is not added: an explicit edit of the
-        // unlocked side must not drag a locked partner along.
-        let partner_locked =
-            |p: Handle| -> bool { !copy && s.doc().ok().and_then(|d| d.entity(p).and_then(|e| d.layer(&e.common.layer))).is_some_and(|l| l.locked) };
-        // A seed on a locked layer is skipped below, so its pair is dropped too:
-        // moving only the unlocked partner would misalign the two.
-        let seed_locked =
-            |p: Handle| -> bool { !copy && s.doc().ok().and_then(|d| d.entity(p).and_then(|e| d.layer(&e.common.layer))).is_some_and(|l| l.locked) };
-        let mut seen: std::collections::HashSet<Handle> = expanded.iter().copied().collect();
-        for h in hs {
-            if seed_locked(*h) {
-                continue;
-            }
-            for (vp, clip) in pairs {
-                let partner = if *vp == *h {
-                    Some(*clip)
-                } else if *clip == *h {
-                    Some(*vp)
-                } else {
-                    None
-                };
-                if let Some(p) = partner
-                    && !partner_locked(p)
-                    && seen.insert(p)
-                {
-                    expanded.push(p);
-                }
-            }
-        }
-    }
+    let expanded = expanded_handles(s, hs, copy, pairs);
     let hs: &[Handle] = &expanded;
     // Coupling can add a partner the caller did not name (a viewport's boundary entity, whose
     // handle a malformed file may name an IMAGE through). Refuse the whole edit if any object

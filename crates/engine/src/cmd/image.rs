@@ -730,50 +730,28 @@ fn resolve_image(d: &Drawing, h: Handle, block: Option<&str>) -> Result<(ImageSt
     image_lock::image_entry(d, h).map(|(store, _)| (store, h)).ok_or_else(|| bad(LOCK_ID, format!("no image with handle {}", h.hex())))
 }
 
-/// The image one selected handle names: an image itself, or the single image leaf of a selected
-/// block reference or dimension.
+const SELECT_IMAGE: &str = "select one image directly (use handle and block for a nested image)";
+
+/// A directly selected image handle, with the store that holds it. Block references are not
+/// searched: name a nested image by its handle and block instead.
 fn image_target_in(d: &Drawing, h: Handle) -> Option<(ImageStore, Handle)> {
-    if let Some((store, _)) = image_lock::image_entry(d, h) {
-        return Some((store, h));
-    }
-    let e = d.entity(h)?;
-    let scan = image_lock::leaf_images(d, e, 2);
-    if !scan.complete || scan.leaves.len() != 1 {
+    if !matches!(d.entity(h)?.kind, EntityKind::Image(_)) {
         return None;
     }
-    let (owner, leaf) = scan.leaves.into_iter().next()?;
-    Some((owner.map(ImageStore::Block).unwrap_or(ImageStore::Model), leaf))
+    image_lock::image_entry(d, h).map(|(store, _)| (store, h))
 }
 
-/// The image the selection names: a selected image, else the single image leaf of a selected
-/// reference. More than one leaf, or an incomplete walk, is refused.
+/// The single directly selected image; a block reference, several objects or no selection is
+/// refused with the rule the command uses.
 fn selected_image(s: &Session) -> Result<(ImageStore, Handle)> {
-    let d = s.doc()?;
-    let mut found: Option<(ImageStore, Handle)> = None;
-    let mut ambiguous = false;
-    let mut incomplete = false;
-    let mut note = |store: ImageStore, leaf: Handle| match &found {
-        Some((_, h)) if *h != leaf => ambiguous = true,
-        Some(_) => {}
-        None => found = Some((store, leaf)),
-    };
-    for h in s.selection() {
-        if let Some((store, _)) = image_lock::image_entry(d, h) {
-            note(store, h);
-            continue;
-        }
-        if let Some(e) = d.entity(h) {
-            let scan = image_lock::leaf_images(d, e, 2);
-            incomplete |= !scan.complete;
-            for (owner, leaf) in scan.leaves {
-                note(owner.map(ImageStore::Block).unwrap_or(ImageStore::Model), leaf);
-            }
+    let selected = s.selection();
+    if let [h] = selected.as_slice() {
+        let d = s.doc()?;
+        if let Some(target) = image_target_in(d, *h) {
+            return Ok(target);
         }
     }
-    match found {
-        Some(target) if !ambiguous && !incomplete => Ok(target),
-        _ => Err(bad(LOCK_ID, "select one image")),
-    }
+    Err(bad(LOCK_ID, SELECT_IMAGE))
 }
 
 fn lock_state(d: &Drawing, store: &ImageStore, h: Handle) -> Result<bool> {
@@ -885,7 +863,7 @@ impl Interactive for ImagePositionLockM {
     }
     fn prompt(&self, _s: &Session) -> Prompt {
         match &self.target {
-            None => Prompt::new("Select image", Accept { select: true, ..Accept::TEXT }),
+            None => Prompt::new("Select an image directly", Accept { select: true, ..Accept::TEXT }),
             Some(_) => {
                 Prompt::new("Enter image lock option", Accept::TEXT).kw(&["Lock", "Unlock"]).default(if self.locked { "Unlock" } else { "Lock" })
             }
@@ -905,7 +883,7 @@ impl Interactive for ImagePositionLockM {
                     hs.first().copied().and_then(|h| image_target_in(d, h))
                 };
                 let Some((store, target)) = resolved else {
-                    s.echo("Select an image.".to_string());
+                    s.echo("Select an image directly (use its handle and block for a nested image).".to_string());
                     return Ok(Step::Continue);
                 };
                 self.locked = lock_state(s.doc()?, &store, target)?;
