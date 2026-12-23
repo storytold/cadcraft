@@ -73,6 +73,87 @@ fn foreign_paper_view_and_hostile_twist() {
     assert_eq!(again.views, d.views);
 }
 
+/// The groups of a twisted, off-centre 3D view with perspective and front clipping, as another
+/// program writes them.
+const ISO: &[(i32, &str)] = &[
+    (40, "60"),
+    (10, "5"),
+    (20, "6"),
+    (41, "90"),
+    (11, "1"),
+    (21, "-1"),
+    (31, "0.5"),
+    (12, "100"),
+    (22, "200"),
+    (32, "30"),
+    (42, "35"),
+    (43, "12"),
+    (44, "-7"),
+    (50, "30"),
+    (71, "3"),
+];
+
+/// A drawing whose one view has the groups of [`ISO`], with those in `changed` replaced.
+fn iso_view(changed: &[(i32, &str)]) -> Drawing {
+    let mut dxf = String::from("0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nVIEW\n0\nVIEW\n2\nISO\n70\n0\n");
+    for (code, value) in ISO {
+        let value = changed.iter().find(|(c, _)| c == code).map_or(*value, |(_, v)| *v);
+        dxf.push_str(&format!("{code}\n{value}\n"));
+    }
+    dxf.push_str("0\nENDTAB\n0\nENDSEC\n0\nEOF\n");
+    let d = read_dxf(dxf.as_bytes()).expect("read");
+    assert_eq!(d.views.len(), 1, "{changed:?}");
+    d
+}
+
+/// The numbers of the first VIEW record of `d` saved as DXF, for the codes of [`ISO`].
+fn saved_view(d: &Drawing) -> Vec<f64> {
+    let dxf = write_dxf(d);
+    let lines: Vec<&str> = dxf.lines().map(str::trim).collect();
+    let pairs: Vec<(&str, &str)> = lines.as_chunks::<2>().0.iter().map(|p| (p[0], p[1])).collect();
+    let start = pairs.iter().position(|p| *p == ("0", "VIEW")).expect("a VIEW record");
+    let record: Vec<_> = pairs[start + 1..].iter().take_while(|(code, _)| *code != "0").collect();
+    let value = |code: i32| record.iter().find(|(c, _)| *c == code.to_string()).and_then(|(_, v)| v.parse().ok());
+    ISO.iter().map(|(code, _)| value(*code).unwrap_or_else(|| panic!("group {code}"))).collect()
+}
+
+fn assert_iso(d: &Drawing, format: &str) {
+    for ((code, want), got) in ISO.iter().zip(saved_view(d)) {
+        assert!((got - want.parse::<f64>().unwrap()).abs() < 1e-9, "{format}: group {code} is {got}, not {want}");
+    }
+}
+
+#[test]
+fn a_3d_view_is_saved_as_the_file_gave_it() {
+    let d = iso_view(&[]);
+    assert_iso(&d, "DXF");
+    cadcraft_io::dwg_worker::allow_in_process();
+    let dwg = cadcraft_io::write(&d, "x.dwg").unwrap();
+    assert_iso(&cadcraft_io::read(&dwg, "x.dwg").unwrap(), "DWG");
+    // On screen it is still the plan view of the same record.
+    let plan = iso_view(&[(11, "0"), (21, "0"), (31, "1")]);
+    assert_eq!((d.views[0].center, d.views[0].twist), (plan.views[0].center, plan.views[0].twist));
+}
+
+/// A direction that is no 3D view (straight down at any length, zero or not a number), or one
+/// whose target is not a number, is saved as a plan view.
+#[test]
+fn a_view_without_a_usable_3d_direction_is_saved_as_a_plan_view() {
+    let plan = [(11, "0"), (21, "0"), (31, "1")];
+    let want = saved_view(&iso_view(&plan));
+    for direction in [["0", "0", "5"], ["0", "0", "0"], ["nan", "1", "1"], ["1", "1e999", "1"]] {
+        let changed = [(11, direction[0]), (21, direction[1]), (31, direction[2])];
+        assert_eq!(saved_view(&iso_view(&changed)), want, "{direction:?}");
+    }
+    let target = [(32, "inf")];
+    assert_eq!(saved_view(&iso_view(&target)), want);
+    // A perspective without a lens keeps the direction only.
+    let flat = saved_view(&iso_view(&[(42, "0")]));
+    let group = |code: i32| ISO.iter().position(|(c, _)| *c == code).map(|i| flat[i]).unwrap();
+    assert_eq!((group(11), group(71)), (1.0, 0.0));
+    assert!(group(42) > 0.0);
+}
+
 fn tile(min: (f64, f64), max: (f64, f64), center: (f64, f64), height: f64) -> VportTile {
     VportTile { min: Vec2::new(min.0, min.1), max: Vec2::new(max.0, max.1), center: Vec2::new(center.0, center.1), height, aspect: 0.75, twist: 0.0 }
 }
