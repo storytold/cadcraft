@@ -1,6 +1,7 @@
 //! Layers: LAYER (programmatic sub-ids, -LAYER prompts), layer tools (LAYMCUR, LAYISO, LAYOFF, LAYFRZ…).
 
 mod copy_to_layer;
+mod invert;
 mod matching;
 mod prompts;
 mod setbylayer;
@@ -17,6 +18,8 @@ use crate::{Result, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
+        CommandSpec::new("layer.invertothers", "Invert Other Layer States", invert::run)
+            .params("{name, property: on|frozen|locked} → {changed, currentLayerSkipped}; current layer is not frozen"),
         CommandSpec::new("layer", "Layers", run_list)
             .menu(&["Format", "Layers"])
             .alias(&["la", "layers", "-layer"])
@@ -280,6 +283,7 @@ fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         merge::rename_in_viewports(d, &old, &nn);
+        rename_in_states(d, &std::collections::HashMap::from([(old.to_ascii_lowercase(), nn.clone())]));
         d.rename_proxy_layer(&old, &nn);
         if cur.eq_ignore_ascii_case(&old) {
             d.header.set_str("CLAYER", &nn);
@@ -520,13 +524,40 @@ pub(crate) fn restore_state(d: &mut cadcraft_doc::Drawing, st: &cadcraft_doc::La
     }
 }
 
+/// Point every saved layer state, view snapshots included, at renamed layers: `renames` holds the
+/// new names by lower-case old name. AutoCAD's states hold layers by handle, so they follow a
+/// rename. An entry that already has a new name is of a layer the drawing no longer has, as a
+/// layer can't be renamed to a name in use: it goes, or it would set the renamed layer.
+pub(crate) fn rename_in_states(d: &mut cadcraft_doc::Drawing, renames: &std::collections::HashMap<String, String>) {
+    let new_names: std::collections::HashSet<String> = renames.values().map(|n| n.to_ascii_lowercase()).collect();
+    for st in &mut d.layer_states {
+        st.layers.retain_mut(|l| {
+            let name = l.name.to_ascii_lowercase();
+            if let Some(new) = renames.get(&name) {
+                l.name.clone_from(new);
+                return true;
+            }
+            !new_names.contains(&name)
+        });
+        let current = st.current.to_ascii_lowercase();
+        if let Some(new) = renames.get(&current) {
+            st.current.clone_from(new);
+        } else if new_names.contains(&current) {
+            st.current.clear();
+        }
+    }
+}
+
 /// Put the saved layers back over the drawing's layers of the same name (without regard to case);
-/// saved layers the drawing no longer has are skipped. Both lists can come from a file, so the
-/// drawing's layers are looked up in an index rather than scanned per saved layer.
+/// saved layers the drawing no longer has are skipped, and the current layer is never frozen. Both
+/// lists can come from a file, so the drawing's layers are looked up in an index rather than
+/// scanned per saved layer.
 pub(crate) fn restore_layers(d: &mut cadcraft_doc::Drawing, saved: Vec<Layer>) {
+    let current = d.header.str("CLAYER", "0");
     let index = layer_index(d);
-    for layer in saved {
+    for mut layer in saved {
         if let Some(l) = index.get(&layer.name.to_ascii_lowercase()).and_then(|&i| d.layers.get_mut(i)) {
+            layer.frozen &= !l.name.eq_ignore_ascii_case(&current);
             *l = layer;
         }
     }
