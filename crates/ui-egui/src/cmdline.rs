@@ -25,6 +25,8 @@ pub struct CmdLine {
     /// put in: it holds while the command line holds that text. Whatever ends the entry or puts
     /// another in its place forgets it, so the same text coming back has its caret at the end.
     caret: Option<(String, usize)>,
+    /// How far a long entry was shifted left in its field when it was last drawn, in points.
+    shifted: f32,
     /// What was typed at command prompts (not command names), oldest first: the in-command
     /// shortcut menu's Recent Input.
     pub recent_input: Vec<String>,
@@ -43,7 +45,7 @@ pub struct CmdLine {
     pub option_rows: Vec<(Rect, String)>,
     /// Where the Dynamic Input tooltip stays while the options menu is open.
     pub options_anchor: Option<Pos2>,
-    /// The IME's composition (pre-edit) text: shown after the buffer while composing, never saved.
+    /// The IME's composition (pre-edit) text: shown at the caret while composing, never saved.
     pub preedit: String,
     /// The command line's editing rectangle and caret (screen) from the last frame, for the IME's
     /// composition window (see `enable_ime`).
@@ -988,9 +990,12 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect) {
         p.text(pos2(x, entry.center().y), egui::Align2::LEFT_CENTER, crate::tl!("Type a command"), egui::FontId::proportional(12.5), t.text_faint);
     }
     let input_painter = p.with_clip_rect(Rect::from_min_max(pos2(left, entry.top()), pos2(left + width + 2.0, entry.bottom())));
+    // A long entry is shifted left only as far as it takes to keep the caret in the field, and
+    // never past its own end: with the caret at the end, the end shows.
     let in_entry = |chars: usize| input.pos_from_cursor(CCursor::new(chars)).min.x;
     let (composed_in, caret_in) = (in_entry(composed_from), in_entry(caret_at));
-    let x = x - (input_width - width).max(0.0);
+    app.cmd.shifted = app.cmd.shifted.max(caret_in - width).min(caret_in).clamp(0.0, (input_width - width).max(0.0));
+    let x = x - app.cmd.shifted;
     let caret_x = x + caret_in;
     input_painter.galley(pos2(x, entry.center().y - input.size().y / 2.0), input, t.text);
     if composed_in < caret_in {
@@ -1508,6 +1513,32 @@ mod tests {
         assert!(app.session.pending_window.is_none());
         assert_eq!(app.run("ui.cmdline.lines", serde_json::json!({"lines": 99})), Ok(serde_json::json!({"lines": MAX_LINES})));
     }
+    #[test]
+    fn a_long_entry_is_shifted_only_to_keep_its_caret_in_the_field() {
+        use egui_kittest::Harness;
+
+        fn caret_after(h: &mut Harness<'_, CadApp>, key: Key) -> (Rect, Rect) {
+            h.state_mut().cmd.move_caret(key);
+            h.run_steps(3);
+            h.state().cmd.ime_rect.unwrap()
+        }
+        let mut app = CadApp::new(Session::empty(), crate::Services::default());
+        app.cmd.type_text(&"0123456789 ".repeat(20), None);
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(vec2(700.0, 480.0))
+            .build_ui_state(|ui, app: &mut CadApp| show(app, ui, ui.max_rect()), app);
+        let (bar, end) = caret_after(&mut h, Key::End);
+        assert!(bar.contains_rect(end), "the end of a long entry shows");
+        let (_, before_end) = caret_after(&mut h, Key::ArrowLeft);
+        assert!(before_end.left() < end.left(), "Left moves the caret in the field, not the text under it");
+        let (bar, home) = caret_after(&mut h, Key::Home);
+        assert!(bar.contains_rect(home), "Home shows the start of a long entry");
+        assert!(home.left() < before_end.left());
+        let (bar, back) = caret_after(&mut h, Key::End);
+        assert!(bar.contains_rect(back) && back.left() > home.left(), "End shows the end again");
+    }
+
     #[test]
     fn multiline_raw_prompt_keeps_the_input_after_the_text() {
         let mut app = CadApp::new(Session::new(), crate::Services::default());
