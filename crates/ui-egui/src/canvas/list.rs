@@ -72,7 +72,9 @@ pub(super) fn weights(session: &cadcraft_engine::Session, points_per_unit: f64) 
     };
     // The saved plot scale sizes the drawing on the paper but not its lineweights.
     let sheet = paper::Sheet::from_page(page, paper::page_unit_mm(doc, page));
-    Weights::Paper((points_per_unit / (sheet.unit_mm * paper::saved_plot(page).scale_on(&sheet))) as f32)
+    // Limited, or a scale close to zero would give an infinite width; a line is wider than any
+    // screen long before the limit.
+    Weights::Paper((points_per_unit / (sheet.unit_mm * paper::saved_plot(page).scale_on(&sheet))).min(1e6) as f32)
 }
 
 /// Rebuild the display list when needed. `xf`: the current view; `views`: every area on screen
