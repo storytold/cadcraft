@@ -44,7 +44,7 @@ enum Rule {
 }
 
 /// Most edges a region may have to be filled at all (hostile inputs).
-pub(crate) const MAX_FILL_EDGES: usize = 200_000;
+const MAX_FILL_EDGES: usize = 200_000;
 
 /// Points past which a region's triangles stop (hostile inputs), counting those of the
 /// trapezoids still open: the slab that passes it is the last one filled.

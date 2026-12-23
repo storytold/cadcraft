@@ -41,6 +41,11 @@ mod outline;
 
 /// PDF points per millimetre.
 const PT_PER_MM: f64 = 72.0 / 25.4;
+/// Chord tolerance on paper (mm), finer than a dot of a 2400 dpi plotter, so a small arc shows no flats.
+const TOLERANCE_MM: f64 = 0.005;
+/// How much flatter the arcs of a hatch with thousands of round loops may be, so that it is still
+/// filled: at most a dot of a 500 dpi plotter.
+const COARSER_HATCHES: &[f64] = &[3.0, 10.0];
 /// Largest sheet side we accept, in millimetres (PDF viewers cap pages at 200 inches anyway).
 const MAX_SHEET_MM: f64 = 5080.0;
 /// Most sheets (pages) in one file.
@@ -650,6 +655,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     let mut ropts = cadcraft_render::Options {
         transparency: o.plot_transparency.unwrap_or(page.plot_transparency),
         tolerance: 0.001,
+        coarser_hatches: COARSER_HATCHES,
         min_dash: 0.0,
         text: true,
         linetypes: true,
@@ -675,11 +681,10 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     let window_twist = o.window_twist(twist);
     let window_bounds = window.map(|w| turned_bounds(w, window_twist));
     let fit = o.fit.unwrap_or(matches!(space, Space::Model));
-    // Chord tolerance on paper, finer than a dot of a 2400 dpi plotter, so a small arc shows no flats.
     // The scale is fitted to the turned bounds, so the estimate is too.
     let estimate_bounds = window_bounds.unwrap_or_else(|| turned_bounds(d.extents(space), twist));
     let est = plot_scale(&estimate_bounds, &sheet, fit, o.scale);
-    let tol = 0.005 / unit_mm / est.max(1e-300);
+    let tol = TOLERANCE_MM / unit_mm / est.max(1e-300);
     let tolerance = if tol.is_finite() && tol > 0.0 { tol } else { ropts.tolerance };
     // Relative point sizes follow the plotted window (else the extents).
     let view_height = window.map(|w| w.height()).unwrap_or(0.0);

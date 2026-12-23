@@ -2,8 +2,8 @@
 //! plots draw plot style ends, joins and fills as PDF does, and hyperlinks a drawing file gives
 //! its entities (`PE_URL` extended data) become PDF link annotations.
 
-use cadcraft_doc::{Common, Drawing, EndStyle, EntityKind, Line, PlotStyle, PlotStyleTable, Space};
-use cadcraft_geom::Vec3;
+use cadcraft_doc::{Common, Drawing, EndStyle, EntityKind, Hatch, HatchLoop, Line, PlotStyle, PlotStyleTable, Space};
+use cadcraft_geom::{PolyVertex, Vec2, Vec3};
 use cadcraft_io::{plotter, read_dxf, write_dxf};
 use serde_json::{Value, json};
 
@@ -176,4 +176,34 @@ fn a_small_circle_plots_without_flats() {
         let mid = ((w[0].0 + w[1].0) / 2.0 - c.0, (w[0].1 + w[1].1) / 2.0 - c.1);
         assert!(r - mid.0.hypot(mid.1) < dot, "a flat of {} mm", r - mid.0.hypot(mid.1));
     }
+}
+
+/// A solid hatch of thousands of small discs is still filled: at the plot's own tolerance its arcs have
+/// more edges than a fill takes (#4615).
+#[test]
+fn a_hatch_of_thousands_of_discs_is_filled() {
+    let mut d = Drawing::new_metric();
+    let arc = |x: f64, y: f64| PolyVertex { bulge: 1.0, ..PolyVertex::new(Vec2::new(x, y)) };
+    let disc = |i: usize| {
+        let (x, y) = ((i % 80) as f64 * 7.0, (i / 80) as f64 * 7.0);
+        HatchLoop { vertices: vec![arc(x - 3.0, y), arc(x + 3.0, y)], outer: true, boundary_flags: None, sources: vec![] }
+    };
+    let hatch = Hatch {
+        origin: Vec2::ZERO,
+        pattern: "SOLID".into(),
+        solid: true,
+        loops: (0..4000).map(disc).collect(),
+        scale: 1.0,
+        angle: 0.0,
+        associative: false,
+        style: 0,
+        elevation: 0.0,
+        gradient: None,
+        background: None,
+        pattern_lines: vec![],
+        pixel_size: None,
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Hatch(hatch)).unwrap();
+    let doc = pdf_doc(&d, json!({"fit": false, "scale": 1.0, "paper": "A1"}));
+    assert!(crate::pdf_read::drawn(doc.content()).iter().any(|o| o.op.starts_with('f')), "nothing filled");
 }
