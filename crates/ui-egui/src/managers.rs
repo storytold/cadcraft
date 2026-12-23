@@ -1473,7 +1473,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
             ui.end_row();
         });
         // Several sheets in one PDF: tick them here. Each plots with its own page setup.
-        egui::CollapsingHeader::new(crate::tl!("Plot several sheets")).default_open(st.sheets.len() > 1).show(ui, |ui| {
+        egui::CollapsingHeader::new(crate::tl!("Plot several sheets")).id_salt("plot_several").default_open(st.sheets.len() > 1).show(ui, |ui| {
             ui.horizontal(|ui| {
                 if ui.small_button(crate::tl!("All layouts")).on_hover_text(crate::tl!("Every layout, in tab order (not the Model tab)")).clicked() {
                     st.sheets = targets.iter().filter(|n| *n != "Model").cloned().collect();
