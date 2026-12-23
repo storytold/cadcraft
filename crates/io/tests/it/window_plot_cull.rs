@@ -145,3 +145,24 @@ fn a_turned_view_keeps_what_the_window_shows() {
     line(&mut near, (4.0, 9.0), (6.0, 2.0));
     assert_ne!(page(&near), page(&a));
 }
+
+#[test]
+fn a_window_in_turned_view_coordinates_keeps_what_it_shows() {
+    // The window is given in the view, turned an eighth about (500, 0): what it shows lies elsewhere
+    // in the drawing's own coordinates.
+    let (twist, centre) = (std::f64::consts::FRAC_PI_4, Vec2::new(500.0, 0.0));
+    let window = Bounds2::new(Vec2::new(0.0, 0.0), Vec2::new(10.0, 10.0));
+    let options = PdfOptions { window: Some(window), window_in_view: true, model_view: Some((twist, centre)), ..PdfOptions::default() };
+    let page = |d: &Drawing| pdf(d, &Space::Model, &options).unwrap();
+    let world = |x: f64, y: f64| {
+        let p = centre + (Vec2::new(x, y) - centre).rotate(-twist);
+        (p.x, p.y)
+    };
+    let a = drawing();
+    let mut shown = a.clone();
+    line(&mut shown, world(3.0, 4.0), world(7.0, 6.0));
+    assert_ne!(page(&shown), page(&a));
+    let mut far = a.clone();
+    line(&mut far, world(3000.0, 4.0), world(3007.0, 6.0));
+    assert_eq!(page(&far), page(&a));
+}

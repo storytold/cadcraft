@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::curves;
 use super::{CommandSpec, bad, bool_or, point_param, point_req, str_param, targets};
 
-use crate::grips::{GripAction, GripMode, grip_action, mode_matrix, shown_grips, stretch_shown};
+use crate::grips::{GripAction, GripMode, grip_action, grip_action_hint, mode_matrix, shown_grips, shown_own_grips, stretch_shown};
 use crate::{EngineError, Result, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -59,7 +59,7 @@ fn stretch(s: &mut Session, cmd: &str, p: &Value) -> Result<Value> {
             continue;
         }
         let Ok(oe) = curves::entity(s, o) else { continue };
-        if let Some(j) = shown_grips(doc, &oe, view).iter().position(|g| g.near(from, tol))
+        if let Some(j) = shown_own_grips(doc, &oe, view).iter().position(|g| g.near(from, tol))
             && let Some(ne) = stretch_shown(doc, &oe, j, to, view)
         {
             edits.push((o, ne));
@@ -164,7 +164,11 @@ fn base_point(s: &Session, cmd: &str, p: &Value, hs: &[Handle]) -> Result<Vec2> 
 /// The displayed grip's planar point and its Z, when the entity has one.
 pub(super) fn shown_grip_location(d: &Drawing, e: &Entity, index: usize, view: Option<f64>) -> Option<(Vec2, Option<f64>)> {
     let kind = d.anno_shown_in(e, view);
-    let point = kind.grips().get(index).copied()?;
+    let Some(point) = kind.grips().get(index).copied() else {
+        // A clipped reference's boundary vertex: it lies on the reference's plane.
+        let EntityKind::Insert(i) = &e.kind else { return None };
+        return Some((shown_grips(d, e, view).get(index).copied()?, Some(i.insert.z)));
+    };
     Some((point, grip_z(&kind, index)))
 }
 
@@ -242,8 +246,11 @@ fn run_grip_option(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let e = curves::entity(s, h)?;
     let value = p.get("value").and_then(Value::as_f64);
-    let k = grip_action(&e.kind, i, action, point_param(p, "to"), value)
-        .ok_or_else(|| bad(cmd, "that option doesn't apply to this grip, or the result would be degenerate"))?;
+    let to = point_param(p, "to");
+    let k = grip_action(&e.kind, i, action, to, value).ok_or_else(|| {
+        let hint = grip_action_hint(&e.kind, i, action, to, value);
+        bad(cmd, hint.unwrap_or("that option doesn't apply to this grip, or the result would be degenerate"))
+    })?;
     s.doc_mut()?.modify_entity(h, |e| e.kind = k)?;
     Ok(json!({ "handle": h.hex() }))
 }
@@ -279,7 +286,7 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
             if o == h {
                 continue;
             }
-            if let Some(j) = d.entity(o).and_then(|e| shown_grips(d, e, view).iter().position(|g| g.near(from, tol))) {
+            if let Some(j) = d.entity(o).and_then(|e| shown_own_grips(d, e, view).iter().position(|g| g.near(from, tol))) {
                 add(o, j, from + delta);
             }
         }
@@ -292,11 +299,21 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
         let Some(e) = d.entity(h) else { continue };
         let mut ne = (**e).clone();
         let mut changed = false;
+        // A clipped reference's boundary grips come after its own: they move together, against the
+        // boundary as it is. The targets are where the grips end up, so a reference moved in the same edit keeps them.
+        let own = e.kind.grips().len();
+        let (boundary, mv): (Vec<_>, Vec<_>) = mv.into_iter().partition(|(i, _)| *i >= own && matches!(e.kind, cadcraft_doc::EntityKind::Insert(_)));
         for (i, to) in mv {
             if let Some(n) = stretch_shown(d, &ne, i, to, view) {
                 ne = n;
                 changed = true;
             }
+        }
+        if !boundary.is_empty()
+            && let Some(n) = crate::grips::stretch_boundary_grips(d, &ne, &boundary.iter().map(|(i, to)| (i - own, *to)).collect::<Vec<_>>())
+        {
+            ne = n;
+            changed = true;
         }
         if changed {
             out.push((h, ne));

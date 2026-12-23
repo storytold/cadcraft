@@ -734,3 +734,42 @@ fn in_place_xy_refuses_to_unlink_a_hatch_whose_gap_would_open() {
     s.execute("scale", &json!({"handles":lines,"base":[0,0],"x":1.2,"y":1})).unwrap();
     assert!(linked(&s));
 }
+
+#[test]
+fn copies_keep_the_selection_draw_order_with_a_hatch_behind_other_objects() {
+    // A solid associative hatch with a line and a text drawn over it.
+    let plan = || {
+        let mut s = Session::new();
+        let r = s.execute("rectang", &json!({"p1":[0,0],"p2":[10,5]})).unwrap()["handle"].clone();
+        s.execute("hatch", &json!({"handles":[r],"associative":true,"pattern":"SOLID"})).unwrap();
+        s.execute("line", &json!({"points":[[1,1],[9,1]]})).unwrap();
+        s.execute("text", &json!({"at":[2,2],"height":1,"text":"Label"})).unwrap();
+        s
+    };
+    fn order(s: &Session) -> Vec<String> {
+        s.doc().unwrap().model.iter().map(|e| e.kind.dxf_name().to_string()).collect()
+    }
+    let mut plain = plan();
+    let originals = order(&plain);
+    plain.execute("scale", &json!({"handles":all(&plain),"base":[0,0],"factor":2,"copy":true})).unwrap();
+    assert_eq!(order(&plain), [originals.clone(), originals.clone()].concat(), "plain SCALE Copy keeps the order");
+
+    for (x, y) in [(2, 3), (2, 2)] {
+        let mut by_params = plan();
+        by_params.execute("scale", &json!({"handles":all(&by_params),"base":[0,0],"x":x,"y":y,"copy":true})).unwrap();
+        let mut by_prompts = plan();
+        for input in ["SCALE", "ALL", "", "0,0", "Copy", "XY", &x.to_string(), &y.to_string()] {
+            by_prompts.cmdline(input).unwrap();
+        }
+        for s in [&by_params, &by_prompts] {
+            assert_eq!(order(s), order(&plain), "factors {x}, {y}");
+            // The copied hatch still follows the copied boundary, wherever it is in the order.
+            let copies: Vec<_> = s.doc().unwrap().model.iter().skip(originals.len()).collect();
+            let fill = copies.iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h) } else { None }).unwrap();
+            assert!(fill.associative);
+            let sources: Vec<_> = fill.loops.iter().flat_map(|l| &l.sources).collect();
+            let rectangle = copies.iter().find(|e| matches!(e.kind, EntityKind::LwPolyline(_))).unwrap().handle;
+            assert!(!sources.is_empty() && sources.iter().all(|src| **src == rectangle), "{sources:?} vs {rectangle:?}");
+        }
+    }
+}
