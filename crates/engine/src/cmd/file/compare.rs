@@ -257,7 +257,7 @@ fn properties(e: &Entity) -> u64 {
 }
 
 /// An object's xdata by application (upper case), whatever their order, with each value in one
-/// form: numbers to 12 significant digits, layer names in lower case. Handles are kept only when
+/// form: numbers by their exact value, layer names in lower case. Handles are kept only when
 /// `handles` is set; otherwise only whether there is one, as another program numbers them anew.
 fn xdata_groups(e: &Entity, handles: bool) -> BTreeMap<String, Vec<(i32, String)>> {
     let mut out: BTreeMap<String, Vec<(i32, String)>> = BTreeMap::new();
@@ -273,7 +273,7 @@ fn xdata_groups(e: &Entity, handles: bool) -> BTreeMap<String, Vec<(i32, String)
                     Some(_) => "handle".to_string(),
                     None => v.to_string(),
                 },
-                1010..=1059 => v.parse::<f64>().map_or_else(|_| v.to_string(), |f| format!("{:.11e}", if f == 0.0 { 0.0 } else { f })),
+                1010..=1059 => v.parse::<f64>().map_or_else(|_| v.to_string(), |f| format!("{:e}", if f == 0.0 { 0.0 } else { f })),
                 1060..=1071 => v.parse::<i64>().map_or_else(|_| v.to_string(), |n| n.to_string()),
                 _ => t.value.clone(),
             };
