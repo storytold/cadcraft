@@ -81,14 +81,19 @@ fn exact_quarter_turn(angle: f64) -> Option<Mat3> {
     }
 }
 
+/// Whether any object of the drawing may draw past its box ([`draws_past_box`]). Not (the common
+/// case, and the one the cull is for) when no linetype of the drawing is decorated, or none is laid
+/// out (a pick), and no plot style can widen a line or bring its own decorated linetype.
+fn may_draw_past_box(b: &Builder, ctx: &Ctx) -> bool {
+    (ctx.cull.is_some_and(|c| c.decorated_linetypes) && b.opts.linetypes && b.opts.text) || b.styles.is_some_and(|s| s.may_draw_past_box())
+}
+
 /// Whether `e`, drawn in `ctx`, can draw past its box before the viewport clips it, so culling it
 /// by its box would lose what shows: text or shapes of its effective linetype (its own, its
 /// layer's, the block reference's, or a plot style's in its place), or a plot style's line ends
 /// and joins on a line wider than [`pen::WIDE_MM`] (#3898).
 fn draws_past_box(b: &Builder, ctx: &Ctx, e: &Entity) -> bool {
-    // Nothing to resolve (the common case, and the one the cull is for) when no linetype of the
-    // drawing is decorated and no plot style can widen a line or bring its own decorated linetype.
-    if !ctx.cull.is_some_and(|c| c.decorated_linetypes) && !b.styles.is_some_and(|s| s.may_draw_past_box()) {
+    if !may_draw_past_box(b, ctx) {
         return false;
     }
     let (rgb, lw, lt, ..) = resolve(ctx, e, b.plotting);
@@ -153,7 +158,18 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
             let mut part = clip.as_ref().map(|_| b.part());
             let target = part.as_mut().unwrap_or(&mut *b);
             let mut stop = false;
-            for be in blk.entities.iter() {
+            // Near a point ([`crate::build_entities_near`]) only the objects whose box may reach
+            // it are visited, from the kept R-tree of the block, not all of a huge block's: unless
+            // one may draw past its box, when each is asked below.
+            let near = match sub.cull {
+                Some(c) if !may_draw_past_box(target, &sub) => c.near_objects(blk, &sub.xf, sub.depth, || target.opts.cancelled()),
+                _ => None,
+            };
+            let objects: Box<dyn Iterator<Item = (usize, &std::sync::Arc<Entity>)>> = match near {
+                Some(near) => Box::new(near.into_iter()),
+                None => Box::new(blk.entities.iter().enumerate()),
+            };
+            for (at, be) in objects {
                 // A cancelled build ends the reference here, before the cull reads geometry
                 // (a spline's control points) and without the clip, the frame and the
                 // attributes below, unlike an expansion-budget stop, which finishes them.
@@ -186,7 +202,7 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
                         continue;
                     }
                 }
-                if sub.cull.is_some_and(|c| !c.reaches(be, &sub.xf, sub.depth)) && !draws_past_box(target, &sub, be) {
+                if sub.cull.is_some_and(|c| !c.reaches_in(blk, at, be, &sub.xf, sub.depth)) && !draws_past_box(target, &sub, be) {
                     continue;
                 }
                 entity(target, &sub, be);
