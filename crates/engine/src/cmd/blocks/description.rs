@@ -128,6 +128,17 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
 struct DescriptionM {
     /// The block whose description is asked for, once known.
     block: Option<String>,
+    /// The other spellings of its name when it was chosen: other blocks, never described instead.
+    others: Vec<String>,
+}
+
+impl DescriptionM {
+    fn choose(&mut self, s: &Session, name: &str) -> Result<()> {
+        let key = check_block(s, name)?;
+        self.others = s.doc()?.blocks.keys().filter(|k| **k != key && k.eq_ignore_ascii_case(&key)).cloned().collect();
+        self.block = Some(key);
+        Ok(())
+    }
 }
 
 impl Interactive for DescriptionM {
@@ -136,14 +147,17 @@ impl Interactive for DescriptionM {
     }
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
         if let Some(name) = default_block(s) {
-            self.block = Some(check_block(s, &name)?);
+            self.choose(s, &name)?;
         }
         Ok(Step::Continue)
     }
     fn prompt(&self, s: &Session) -> Prompt {
         match &self.block {
             Some(name) => {
-                let cur = current(s, name);
+                // A script can rename the block while the prompt waits: offer its description under
+                // the spelling it has now, never another block's.
+                let now = check_block(s, name).ok().filter(|k| !self.others.contains(k));
+                let cur = current(s, now.as_deref().unwrap_or(name));
                 let p = Prompt::new(format!("Enter description for block \"{name}\""), Accept::TEXT);
                 if cur.is_empty() { p } else { p.default(cur) }
             }
@@ -156,14 +170,21 @@ impl Interactive for DescriptionM {
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if let Some(name) = self.block.clone() {
             return match i {
-                Input::Text(t) => set(s, &name, t.trim()).map(|_| Step::Done),
+                // A script can rename the block while the prompt waits.
+                Input::Text(t) => {
+                    let now = check_block(s, &name)?;
+                    if self.others.contains(&now) {
+                        return Err(bad("blocks.description", format!("Block \"{name}\" not found.")));
+                    }
+                    set(s, &now, t.trim()).map(|_| Step::Done)
+                }
                 Input::Enter => Ok(Step::Done),
                 _ => Ok(Step::Continue),
             };
         }
         match i {
             Input::Text(t) | Input::Keyword(t) => {
-                self.block = Some(check_block(s, &t)?);
+                self.choose(s, &t)?;
                 Ok(Step::Continue)
             }
             Input::Pick(hs) => {
@@ -173,7 +194,7 @@ impl Interactive for DescriptionM {
                 };
                 match picked {
                     Some(n) => {
-                        self.block = Some(check_block(s, &n)?);
+                        self.choose(s, &n)?;
                         Ok(Step::Continue)
                     }
                     None => Err(EngineError::Other("Select a block reference.".into())),

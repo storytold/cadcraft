@@ -171,6 +171,9 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
             }
         }
     };
+    if d.refedit.as_ref().is_some_and(|r| r.block == name) {
+        return Err(bad("insert", format!("Block \"{name}\" is being edited in place; finish with REFCLOSE first.")));
+    }
     let own_dim_styles = names_of(&d, Kind::Dimstyles);
     merge_tables(&mut d, src);
     let mut renames = crate::cmd::merge::block_renames(&d, src, Some(&name));

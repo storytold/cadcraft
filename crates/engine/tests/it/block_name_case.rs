@@ -297,6 +297,47 @@ fn a_block_description_changes_only_the_named_spelling() {
 }
 
 #[test]
+fn a_description_follows_a_change_of_case_while_its_prompt_waits() {
+    let mut s = Session::new();
+    s.doc_mut().unwrap().blocks.insert("tag".into(), Arc::new(Block::new("tag")));
+    for answer in ["blocks.description", "tag"] {
+        s.cmdline(answer).unwrap();
+    }
+    s.execute("rename", &json!({"table":"block","from":"tag","to":"TAG"})).unwrap();
+    assert!(s.running.is_some(), "the prompt still waits");
+    s.cmdline("mine").unwrap();
+    let blocks = &s.doc().unwrap().blocks;
+    assert_eq!((blocks["TAG"].description.as_str(), blocks.contains_key("tag")), ("mine", false));
+}
+
+#[test]
+fn a_description_prompt_offers_the_description_after_a_change_of_case() {
+    let mut s = Session::new();
+    let mut b = Block::new("tag");
+    b.description = "kept".into();
+    s.doc_mut().unwrap().blocks.insert("tag".into(), Arc::new(b));
+    for answer in ["blocks.description", "tag"] {
+        s.cmdline(answer).unwrap();
+    }
+    s.execute("rename", &json!({"table":"block","from":"tag","to":"TAG"})).unwrap();
+    assert_eq!(s.current_prompt().and_then(|p| p.default).as_deref(), Some("kept"));
+}
+
+#[test]
+fn a_description_never_goes_to_the_other_spelling_when_its_block_is_renamed() {
+    let mut s = siblings();
+    for answer in ["blocks.description", "tag"] {
+        s.cmdline(answer).unwrap();
+    }
+    s.execute("rename", &json!({"table":"block","from":"tag","to":"Suite"})).unwrap();
+    assert!(s.running.is_some(), "the prompt still waits");
+    s.cmdline("mine").unwrap();
+    let blocks = &s.doc().unwrap().blocks;
+    assert!(["TAG", "Suite"].iter().all(|n| blocks[*n].description.is_empty()));
+    assert!(!blocks.contains_key("tag"));
+}
+
+#[test]
 fn replacing_one_spelling_can_purge_it_while_the_other_is_used() {
     let mut s = siblings();
     s.doc_mut().unwrap().blocks.insert("Suite".into(), Arc::new(Block::new("Suite")));
