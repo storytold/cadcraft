@@ -970,8 +970,10 @@ fn bounds_in<'a>(
                     b = Bounds2::from_points(c.polygon().into_iter().map(|p| m.apply(p)));
                 }
             }
+            // The attributes are cut by the clip too, so its boundary holds what they show.
+            let clipped = !b.is_empty() && ins.clip.as_ref().is_some_and(|c| c.active() && !c.inverted);
             for a in &ins.attribs {
-                if !a.invisible && layer_counts(d, attrib_layer(defs, a), off_counts, frozen) {
+                if !clipped && !a.invisible && layer_counts(d, attrib_layer(defs, a), off_counts, frozen) {
                     b = b.union(&match a.multiline_text() {
                         Some(m) => mtext_box(d, &m),
                         None => text_box(d, &a.text, drawn_text(&a.text.value)),
@@ -1651,9 +1653,11 @@ mod tests {
         let b = entity_bounds(&d, &array(u32::MAX, 1, 0.0), 0);
         assert!((b.max.x - (10.0 * 9_999.0 + 1.0)).abs() < 1e-6, "{b:?}");
         // Every copy shows the attributes too (#4393): the box holds those of the last copy.
-        let boxed = |cols: u32| {
+        // A clip cuts them as it cuts the block, so its boundary holds what is left.
+        let boxed = |cols: u32, clip: Option<crate::ClipBoundary>| {
             let mut e = array(cols, 1, 0.0);
             if let EntityKind::Insert(i) = &mut e.kind {
+                i.clip = clip;
                 let text = Text { insert: Vec3::new(3.0, 5.0, 0.0), align_pt: None, ..text(HAlign::Left, VAlign::Baseline) };
                 i.attribs.push(crate::Attrib {
                     tag: "T".into(),
@@ -1668,7 +1672,9 @@ mod tests {
             }
             entity_bounds(&d, &e, 0)
         };
-        assert!((boxed(3).max.x - boxed(1).max.x - 20.0).abs() < 1e-9);
+        assert!((boxed(3, None).max.x - boxed(1, None).max.x - 20.0).abs() < 1e-9);
+        let clip = crate::ClipBoundary::new(vec![Vec2::new(0.0, -1.0), Vec2::new(1.0, 1.0)]);
+        assert!(boxed(3, None).max.y > 5.0 && boxed(3, Some(clip)).max.y < 1.0 + 1e-9);
     }
 
     /// An OLE2FRAME at large coordinates, with its OLE data header holding the frame's corners

@@ -799,6 +799,7 @@ fn reference_text_outlines<'a>(
             definitions.entry(cadcraft_doc::TagKey(&definition.tag)).or_insert(&part.common);
         }
     }
+    let mut attributes: Vec<Vec<Vec2>> = Vec::new();
     for a in &ins.attribs {
         if !work.take() {
             return;
@@ -819,7 +820,8 @@ fn reference_text_outlines<'a>(
             && d.layer(layer).is_none_or(cadcraft_doc::Layer::visible)
             && !view.frozen().iter().any(|name| name.eq_ignore_ascii_case(layer));
         if let Some(o) = shown.then(|| attribute_box(d, a)).flatten() {
-            work.out.push(o.into_iter().map(|q| to.apply(q)).collect());
+            work.out.push(o.iter().map(|q| to.apply(*q)).collect());
+            attributes.push(o);
         }
     }
     let Some(blk) = block else { return };
@@ -879,6 +881,19 @@ fn reference_text_outlines<'a>(
                     return;
                 }
                 work.out.push(o.iter().map(|q| m.apply(*q)).collect());
+            }
+        }
+    }
+    // Every further copy of an array shows the attributes too.
+    if !attributes.is_empty() {
+        let (rows, cols) = ins.array_size();
+        for (row, col) in (0..rows).flat_map(|r| (0..cols).map(move |c| (r, c))).skip(1) {
+            let off = ins.copy_offset(row, col);
+            for o in &attributes {
+                if !work.take() {
+                    return;
+                }
+                work.out.push(o.iter().map(|q| to.apply(*q + off)).collect());
             }
         }
     }

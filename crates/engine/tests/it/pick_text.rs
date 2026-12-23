@@ -668,3 +668,27 @@ fn paper_space_dimension_text_is_picked_on_its_scaled_number() {
     let p = at(c, half, angle, (1.0 + unscaled.x / half.x) / 2.0, 0.0);
     assert_eq!(pick(d, &Space::Paper("Layout1".into()), p, half.y * 0.01), Some(h));
 }
+
+/// Every copy of a block array shows the attributes, so each is picked anywhere on its words (#4393).
+#[test]
+fn attributes_are_picked_at_every_copy_of_an_array() {
+    let mut s = Session::new();
+    let l = s.execute("line", &json!({"points": [[0, 0], [0, -10]]})).unwrap()["handles"][0].clone();
+    let a = s.execute("attdef", &json!({"tag": "ID", "default": "IIIIIIIIIIII", "at": [-30, 0], "height": 2})).unwrap()["handle"].clone();
+    s.execute("block", &json!({"name": "Tagged", "base": [0, 0], "handles": [l, a]})).unwrap();
+    let r = s.execute("insert", &json!({"name": "Tagged", "at": [100, 100], "rotation": 30})).unwrap();
+    let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            let EntityKind::Insert(i) = &mut e.kind else { unreachable!() };
+            (i.rows, i.cols, i.row_spacing, i.col_spacing) = (2, 2, 50.0, 80.0);
+        })
+        .unwrap();
+    let d = s.doc().unwrap();
+    let EntityKind::Insert(ins) = &d.entity(h).unwrap().kind else { unreachable!() };
+    let (inside, _) = turned_box(d, &ins.attribs[0].text);
+    for (row, col) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+        assert_eq!(pick(d, &Space::Model, inside + ins.copy_offset(row, col), 0.01), Some(h), "copy {row}, {col}");
+    }
+}
