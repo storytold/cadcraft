@@ -488,9 +488,9 @@ fn break_wide(
     budget: &mut usize,
 ) -> (Vec<Vec<(Seg, usize)>>, Vec<usize>) {
     let fmt = |index: usize| fmts.get(index).unwrap_or(base);
-    let mut b = Breaker { out: Vec::with_capacity(pieces.len()), cuts: Vec::new(), piece: Vec::new(), used: 0.0, room, rest, budget };
+    let mut b = Breaker { out: Vec::with_capacity(pieces.len()), cuts: Vec::new(), piece: Vec::new(), used: 0.0, trail: 0.0, room, rest, budget };
     for word in pieces {
-        if word.iter().map(|(segment, format)| seg_width(segment, fmt(*format))).sum::<f64>() <= b.room + 1e-9 {
+        if run_width(&word, fmt) <= b.room + 1e-9 {
             b.out.push(word);
             b.room = rest;
             continue;
@@ -501,16 +501,16 @@ fn break_wide(
                 Seg::Text(t) => b.text(&t, format, f),
                 stack => {
                     let w = seg_width(&stack, f);
-                    if b.used + w > b.room + 1e-9 {
+                    if b.used + b.trail + w > b.room + 1e-9 {
                         b.flush(w);
                     }
-                    b.push(stack, format, w);
+                    b.push(stack, format, w, f);
                 }
             }
         }
         if !b.piece.is_empty() {
             b.out.push(std::mem::take(&mut b.piece));
-            (b.used, b.room) = (0.0, rest);
+            (b.used, b.trail, b.room) = (0.0, 0.0, rest);
         }
     }
     (b.out, b.cuts)
@@ -524,6 +524,8 @@ struct Breaker<'a> {
     piece: Vec<(Seg, usize)>,
     /// Width of `piece`.
     used: f64,
+    /// Tracking after the last segment of `piece`, which counts once another segment follows.
+    trail: f64,
     /// Room on the current line, then on each line after a cut.
     room: f64,
     rest: f64,
@@ -544,13 +546,14 @@ impl Breaker<'_> {
             self.out.push(std::mem::take(&mut self.piece));
         }
         self.cuts.push(self.out.len());
-        (self.used, self.room) = (0.0, self.rest);
+        (self.used, self.trail, self.room) = (0.0, 0.0, self.rest);
         true
     }
 
-    fn push(&mut self, segment: Seg, format: usize, width: f64) {
+    fn push(&mut self, segment: Seg, format: usize, width: f64, f: &Fmt) {
+        self.used += self.trail + width;
+        self.trail = seg_trail(&segment, f);
         self.piece.push((segment, format));
-        self.used += width;
     }
 
     /// Add text `t` in format `f`, one slice per line, each measured as a whole. Each slice is
@@ -570,7 +573,7 @@ impl Breaker<'_> {
             let (fit, width) = if *self.budget == 0 {
                 (rest.len(), measure(rest.len()))
             } else {
-                match longest_fit(rest.len(), self.room - self.used, measure) {
+                match longest_fit(rest.len(), self.room - self.used - self.trail, measure) {
                     (0, _) if self.flush(measure(1)) => continue,
                     (0, _) => (1, measure(1)),
                     found => found,
@@ -580,11 +583,11 @@ impl Breaker<'_> {
             let Some(&(end, end_under, end_over)) = rest.get(fit.saturating_sub(1)) else { break };
             done += fit;
             // A piece with no width yet can't end a line: it goes on with the next slice, in one segment.
-            if done < ends.len() && self.used + width <= 0.0 {
+            if done < ends.len() && self.used + self.trail + width <= 0.0 {
                 continue;
             }
             let open = format!("{}{}", if under { "%%u" } else { "" }, if over { "%%o" } else { "" });
-            self.push(Seg::Text(open + t.get(start..end).unwrap_or_default()), format, width);
+            self.push(Seg::Text(open + t.get(start..end).unwrap_or_default()), format, width, f);
             (start, under, over) = (end, end_under, end_over);
             if done < ends.len() {
                 self.flush(0.0);
@@ -1652,16 +1655,26 @@ mod tests {
 
     #[test]
     fn tracked_long_words_fit_the_column() {
+        let w = crate::text_width(&TextFont::Stroke, "W", 1.0, 1.0);
         let width = crate::text_width(&TextFont::Stroke, "WWW", 1.0, 1.0) * 1.05;
         let mut overflow = Vec::new();
-        for contents in [r"\T2;WWWWWWWWWW", r"\pxql;\T2;WWWWWWWWWW"] {
+        for (contents, width) in [
+            (r"\T2;WWWWWWWWWW", width),
+            (r"\pxql;\T2;WWWWWWWWWW", width),
+            (r"\T2;W{\C1;W}", 2.0),
+            (r"{\T2;\C1;W}{\T2;\C2;W}", 2.5 * w),
+            (r"\pxql;\T2;W{\C1;W}", 2.0),
+            (r"\T2;W{\C1;WW}", 2.0),
+            (r"\pxi-4,l4;\T2;W WWW", 7.5),
+        ] {
             let layout = layout_mtext_with(contents, &MTextParams { width, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) });
-            assert!(layout.lines.len() > 1, "{contents}: {:?}", layout.lines);
-            if layout.strokes.iter().flatten().any(|p| p.x > width + 1e-6) {
-                overflow.push((contents, layout.lines));
+            assert_eq!(layout.lines.concat().replace(' ', ""), contents.matches('W').collect::<String>(), "{contents}");
+            let max_x = layout.strokes.iter().flatten().map(|p| p.x).reduce(f64::max).expect("word draws strokes");
+            if layout.lines.len() <= 1 || max_x > width + 1e-6 {
+                overflow.push((contents, width, max_x, layout.lines));
             }
         }
-        assert!(overflow.is_empty(), "lines wider than column {width}: {overflow:?}");
+        assert!(overflow.is_empty(), "words did not wrap within their columns: {overflow:?}");
     }
 
     /// A broken word keeps every character, its format runs and stacked fraction, never starts a

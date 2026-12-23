@@ -568,13 +568,10 @@ impl<'a> LineBuilder<'a> {
             let rest = self.available_width(props) - left;
             // A word that still fits after its space on this line (wider than a continuation line
             // under a hanging indent) is placed whole, as `place` would.
-            let space = if index == 0 {
-                self.pending_space
-                    .map_or(0.0, |format| crate::space_width(&self.format(format).font, self.format(format).height, self.format(format).wf))
-            } else {
-                0.0
-            };
-            let fits_here = !self.line.items.is_empty() && self.line.width + space + self.word_width(segments) <= self.available_width(props) + 1e-9;
+            let before = self.line.items.last().map(|item| &item.seg);
+            let space = if index == 0 { self.pending_space.map_or(0.0, |format| space_width_in(self.format(format), before, segments)) } else { 0.0 };
+            let fits_here = !self.line.items.is_empty()
+                && self.line.width + self.line.trail + space + self.word_width(segments) <= self.available_width(props) + 1e-9;
             // No room on a line at the left indent (indents past the column): the word stays whole,
             // as without the switch.
             if self.break_long && rest > 0.0 && rest.is_finite() && !fits_here {
