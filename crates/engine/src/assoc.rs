@@ -419,25 +419,37 @@ pub(crate) fn remeasure(dm: &mut Dimension, d: &Drawing, paper: bool) -> f64 {
 }
 
 /// The dimension with its cached measurement and automatic label brought up to date, when a
-/// command edited its own definition points (STRETCH, SCALE, a grip) and left the cached value
-/// behind; `None` when there is nothing to correct. A value that already differs from `prev` was
-/// set by the command (or brought back by UNDO), and one kept through a move is still right, so
-/// both stay. The second value is how far the shared text anchor moved, which the offsets kept
-/// for one annotation scale take off again, as in [`recompute_carrying`].
-fn refresh_stale(prev: &Dimension, dm: &Dimension, d: &Drawing, paper: bool) -> Option<(Dimension, Vec2)> {
+/// command edited its own definition points (STRETCH, SCALE, a grip) or its DIMLFAC (`refactored`,
+/// [`factor_changed`]) and left the cached value behind; `None` when there is nothing to correct.
+/// A value that already differs from `prev` was set by the command (or brought back by UNDO), and
+/// one kept through a move is still right, so both stay. The second value is how far the shared
+/// text anchor moved, which the offsets kept for one annotation scale take off again, as in
+/// [`recompute_carrying`].
+fn refresh_stale(prev: &Dimension, dm: &Dimension, d: &Drawing, paper: bool, refactored: bool) -> Option<(Dimension, Vec2)> {
     if dm.block.is_some() || dm.measurement != prev.measurement {
         return None;
     }
-    if dm.kind == prev.kind && POINTS.iter().all(|name| def_point(dm, name) == def_point(prev, name)) {
+    // Points that all moved alike, or not at all, measure the same.
+    let shift = dm.defpt - prev.defpt;
+    let shifted = |name: &str| def_point(dm, name).zip(def_point(prev, name)).is_some_and(|(now, was)| now - was == shift);
+    if !refactored && dm.kind == prev.kind && POINTS.iter().all(|name| shifted(name)) {
         return None;
     }
     let (mut was, mut now) = (prev.clone(), dm.clone());
     // Compared before DIMLFAC, which would scale the tolerance too.
     let old = remeasure(&mut was, d, paper);
     let new = remeasure(&mut now, d, paper);
-    let changed = (new - old).abs() > 1e-9 * (1.0 + old.abs());
+    let changed = refactored || (new - old).abs() > 1e-9 * (1.0 + old.abs());
     let carry = now.text_mid.xy() - dm.text_mid.xy();
     changed.then_some((now, carry))
+}
+
+/// Whether the DIMLFAC applied to a dimension differs between `prev` in `before` and `dm` in
+/// `after`. `restyled` is whether that of any dimension style does: without it, only a dimension
+/// given another style or other overrides has to be looked at.
+fn factor_changed((prev, before): (&Dimension, &Drawing), (dm, after): (&Dimension, &Drawing), paper: bool, restyled: bool) -> bool {
+    let applied = |x: &Dimension, d: &Drawing| x.with_factor(1.0, &d.dim_style(&x.style).cloned().unwrap_or_default(), paper);
+    (restyled || dm.style != prev.style || dm.overrides != prev.overrides) && applied(prev, before) != applied(dm, after)
 }
 
 /// Store `nd` in `e` after its text anchor moved by `carry` ([`refresh_stale`]).
@@ -456,18 +468,20 @@ pub(crate) fn refresh_copy(e: &mut Entity, d: &Drawing) {
     let Some(EntityKind::Dimension(original)) = d.entity(e.handle).map(|x| &x.kind) else { return };
     let EntityKind::Dimension(dm) = &e.kind else { return };
     let paper = d.space_of(e.handle).is_some_and(|s| s.is_paper());
-    if let Some((nd, carry)) = refresh_stale(original, dm, d, paper) {
+    if let Some((nd, carry)) = refresh_stale(original, dm, d, paper, false) {
         put_refreshed(e, nd, carry);
     }
 }
 
 /// After a change: update every associative dimension whose objects changed, and the cached
-/// measurement of every dimension the command reshaped directly.
+/// measurement of every dimension the command reshaped directly or gave another DIMLFAC.
 /// Returns the number of dimensions updated.
 pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
     let mut changes: Vec<(Handle, Dimension, Vec2)> = Vec::new();
     {
         let d: &Drawing = after;
+        let factors = before.dim_styles.iter().map(|st| (&st.name, st.linear_factor));
+        let restyled = factors.ne(d.dim_styles.iter().map(|st| (&st.name, st.linear_factor)));
         let stores = std::iter::once((&d.model, false)).chain(d.layouts.iter().map(|l| (&l.entities, true)));
         for (store, paper) in stores {
             for e in store.iter() {
@@ -486,7 +500,10 @@ pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
                 let followed = touched.then(|| recompute_carrying(dm, prev, before, d, paper)).filter(|(nd, _)| nd != dm);
                 // A command that moved the dimension's points along with its objects leaves
                 // nothing to follow, but the cached measurement still has to be refreshed.
-                if let Some((nd, carry)) = followed.or_else(|| refresh_stale(prev?, dm, d, paper)) {
+                if let Some((nd, carry)) = followed.or_else(|| {
+                    let prev = prev?;
+                    refresh_stale(prev, dm, d, paper, factor_changed((prev, before), (dm, d), paper, restyled))
+                }) {
                     changes.push((e.handle, nd, carry));
                 }
             }
