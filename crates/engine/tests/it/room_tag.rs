@@ -5644,6 +5644,36 @@ fn recovered_heading(bsave: bool) {
     assert_eq!(area(&mut r, t), "GIA: 24.00 m²");
 }
 
+/// A heading BSAVE put in the block, with the editor still open and a later edit BSAVE refuses: the
+/// labels the saved heading left out of date are brought up to date in the recovery file, so
+/// RECOVER keeps their links; only the labels the refused edit changes are held.
+#[test]
+fn recovery_keeps_the_link_of_a_label_a_saved_heading_changed_beside_a_refused_edit() {
+    let mut d = studio(4, &[("AREA", "NIA: 0.00 m²"), ("NOTE", "DESC")], Vec::new());
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    let t = handle(&run(&mut s, "roomtag", json!({"block":"TAG","outline":o.hex(),"attribs":{"NOTE":"VIP"}})));
+    run(&mut s, "bedit", json!({"name":"TAG"}));
+    let def_of =
+        |s: &Session, tag: &str| s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::AttDef(a) if a.tag == tag)).unwrap().handle;
+    let heading = def_of(&s, "AREA");
+    run(&mut s, "textedit", json!({"handle":heading.hex(),"text":"GIA: 0.00 m²"}));
+    run(&mut s, "bsave", json!({}));
+    let note = def_of(&s, "NOTE");
+    run(&mut s, "erase", json!({"handles":[note.hex()]}));
+    let err = s.execute("bsave", &json!({})).expect_err("the NOTE value would be lost").to_string();
+    assert!(err.contains("NOTE"), "{err}");
+    let recovered = s.state().unwrap().recovery_drawing().unwrap();
+    let temp = TempDir::new("roomtag-recovery-saved-heading-refused");
+    let path = temp.file("plan.dxf", cadcraft_io::write(&recovered, "plan.dxf").unwrap());
+    let mut r = open(plain());
+    run(&mut r, "recover", json!({"path":path}));
+    assert!(linked(&r, t), "{:?}", r.log);
+    assert_eq!(area(&mut r, t), "GIA: 20.00 m²", "{:?}", r.log);
+    widen(&mut r, 0.0, 0.0);
+    assert_eq!(area(&mut r, t), "GIA: 24.00 m²");
+}
+
 /// A whole xref edited in place replaces only its model space: written back, the labels of its
 /// layouts and blocks keep what the file says, even out of date, and one holding text typed there
 /// keeps its link. A Starter its model draws follows the file's units.

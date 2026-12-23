@@ -228,6 +228,13 @@ impl DocState {
                 // A refused edit can make the displayed area unreliable. Mark affected labels
                 // for recovery before the changed heading can be mistaken for user-entered text.
                 if !be.current && crate::cmd::blocks::roomtag::invalid_host_redefinition(&be.host.doc, &d, None).is_some() {
+                    // Labels the definitions already saved leave out of date (a heading BSAVE changed)
+                    // are brought up to date first: only those the refused edit itself changes are held.
+                    let mut host = be.host.doc.clone();
+                    crate::cmd::blocks::roomtag::refresh(&mut host);
+                    let held = Arc::make_mut(&mut d);
+                    held.model = host.model.clone();
+                    held.layouts = host.layouts.clone();
                     crate::cmd::blocks::roomtag::hold(&mut d);
                     return Ok(d);
                 }
