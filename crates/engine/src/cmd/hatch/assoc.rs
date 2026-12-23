@@ -265,7 +265,7 @@ pub(crate) fn retrace_copy(before: &Drawing, after: &Drawing, l: &mut HatchLoop,
     let Refill::Loop(vertices) = refill(before, after, l, None, false, &mut HashSet::new(), Trace { transform: Some(m), frozen }) else {
         return false;
     };
-    l.vertices = vertices;
+    (l.vertices, l.open) = (vertices, false);
     true
 }
 
@@ -625,7 +625,8 @@ fn follow(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, erased_s
         match refill(from, after, l, prev_l, hatch_changed, &mut used, Trace { transform: matrix_for(l), frozen: &kept }) {
             Refill::Loop(vertices) => {
                 let sources = l.sources.iter().copied().filter(|s| exists(after, *s)).take(MAX_SOURCES).collect();
-                out[i] = Some(HatchLoop { vertices, outer: l.outer, boundary_flags: l.boundary_flags, open: l.open, sources });
+                // Traced from a closed boundary, with no repeated point to close it: stored closed.
+                out[i] = Some(HatchLoop { vertices, outer: l.outer, boundary_flags: l.boundary_flags, open: false, sources });
             }
             // An erased island: the hatch fills its area.
             Refill::Erased if !l.outer => {}

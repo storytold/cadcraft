@@ -105,7 +105,8 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
             continue;
         }
         let mut verts = if polyline { points } else { chain::chain(&points, &edges) };
-        if verts.len() > 1 && verts.first().map(|f| f.p).zip(verts.last().map(|l| l.p)).is_some_and(|(a, b)| a.near(b, 1e-9)) {
+        // A closed path has its last side anyway; an open one only by coming back to its first point.
+        if closed && verts.len() > 1 && verts.first().map(|f| f.p).zip(verts.last().map(|l| l.p)).is_some_and(|(a, b)| a.near(b, 1e-9)) {
             verts.pop();
         }
         loops.push(HatchLoop { vertices: verts, outer, boundary_flags: Some(stored), open: !closed, sources });

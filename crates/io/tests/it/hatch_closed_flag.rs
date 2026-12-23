@@ -61,3 +61,32 @@ fn a_path_with_no_stored_flag_is_written_closed() {
     d.add(&Space::Model, Common::default(), EntityKind::Hatch(h)).unwrap();
     assert_eq!(flags(&write_dxf(&d)), ["1"]);
 }
+
+/// The points of the HATCH paths of a DXF.
+fn points(dxf: &str) -> Vec<(f64, f64)> {
+    let lines: Vec<&str> = dxf.lines().map(str::trim).collect();
+    let pairs = lines.as_chunks::<2>().0.iter();
+    let path: Vec<_> = pairs.skip_while(|p| **p != ["0", "HATCH"]).skip_while(|p| p[0] != "91").take_while(|p| p[0] != "75").collect();
+    let values = |code: &'static str| path.iter().filter(move |p| p[0] == code).map(|p| p[1].parse::<f64>().unwrap());
+    values("10").zip(values("20")).collect()
+}
+
+/// A path stored as open that comes back to its first point has its last side only by that repeated
+/// point; one stored as closed has it anyway.
+#[test]
+fn an_open_path_keeps_the_repeated_point_of_its_last_side() {
+    let triangle = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 0.0)];
+    let vertices: String = triangle.iter().map(|(x, y)| format!("10\n{x}\n20\n{y}\n")).collect();
+    for (closed, want) in [(0, &triangle[..]), (1, &triangle[..3])] {
+        let text = triangles(&[closed]).replace("93\n3\n10\n0\n20\n0\n10\n1\n20\n0\n10\n0\n20\n8\n", &format!("93\n4\n{vertices}"));
+        assert!(text.contains("93\n4\n"));
+        let d = read_dxf(text.as_bytes()).unwrap();
+        let once = write_dxf(&d);
+        assert_eq!(points(&once), want, "73 = {closed}");
+        assert_eq!(points(&write_dxf(&read_dxf(once.as_bytes()).unwrap())), want, "second save, 73 = {closed}");
+        // It fills the same area either way.
+        let area = d.model.iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h.loops[0].vertices.clone()) } else { None });
+        let outline = cadcraft_geom::Polyline { vertices: area.unwrap(), closed: true }.tessellate(1e-3);
+        assert!((cadcraft_geom::shoelace(&outline).abs() - 50.0).abs() < 1e-9, "73 = {closed}");
+    }
+}
