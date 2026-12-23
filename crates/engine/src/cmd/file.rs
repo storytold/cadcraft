@@ -745,7 +745,7 @@ fn lock_note(s: &Session, path: &str) -> Option<String> {
         return None;
     }
     let lock = crate::drawlock::lock_path(std::path::Path::new(path));
-    if crate::file_access::check_read(&lock.to_string_lossy()).is_err() {
+    if crate::file_access::check_read(lock.as_path()).is_err() {
         return None;
     }
     let h = crate::drawlock::holder(std::path::Path::new(path))?;

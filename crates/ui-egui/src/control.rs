@@ -585,7 +585,7 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
             // Save As options need a string path (#4579); a null path counts as none.
             let has_path = p.get("path").and_then(Value::as_str).is_some();
             if !has_path && ["version", "binary", "portableFonts"].iter().any(|k| p.get(k).is_some_and(|v| !v.is_null())) {
-                err("`version`, `binary` and `portableFonts` need a `path` (Save As); without a path the drawing saves as it is".into())
+                err("`version`, `binary` and `portableFonts` need a `path` (Save As); without a path the drawing saves as it is")
             } else {
                 wrap(app.run(if has_path { "saveas" } else { "qsave" }, if p.is_null() { json!({}) } else { p.clone() }))
             }

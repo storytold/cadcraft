@@ -631,9 +631,10 @@ fn save_takes_a_version_with_a_path() {
     assert!(bytes.contains("AC1015"), "R2000 DXF: {}", &bytes[..bytes.len().min(200)]);
     // Without a path the Save As options are refused, not silently dropped.
     let r = call(&mut s, 7, "tools/call", json!({"name": "save", "arguments": {"version": 2000}}));
-    assert_eq!(r["error"]["code"], -32602, "{r}");
+    assert_eq!(r["result"]["isError"], true, "{r}");
+    assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("need a `path`"), "{r}");
     // A null path counts as no path.
     let r = call(&mut s, 8, "tools/call", json!({"name": "save", "arguments": {"path": null, "version": 2000}}));
-    assert_eq!(r["error"]["code"], -32602, "{r}");
+    assert_eq!(r["result"]["isError"], true, "{r}");
     let _ = std::fs::remove_dir_all(&dir);
 }
