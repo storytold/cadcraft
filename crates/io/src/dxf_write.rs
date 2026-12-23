@@ -231,18 +231,32 @@ pub const DWG_MAX_LINETYPE_ELEMENTS: usize = 255;
 pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwritten) {
     let (mut tags, _, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true);
     bridge_markers(&mut tags);
-    (craft_dxf::write_ascii(&tags), craft_dwg::Unwritten::new())
+    // The proxy objects left out of the bridge text because the DWG writer can't write their data,
+    // and the objects that go with them (#4601).
+    let mut omitted = proxy::lost_with_dxf_data(d, dwg);
+    let proxies = d.foreign.objects.iter().filter(|o| proxy::left_out_for_dxf_data(o)).count();
+    if proxies != 0 {
+        let n = omitted.entry("ACAD_PROXY_OBJECT".to_string()).or_default();
+        *n = n.saturating_add(proxies);
+    }
+    (craft_dxf::write_ascii(&tags), omitted)
 }
 
 /// Version-specific DWG compatibility omissions, counted from the actual saved view.
 /// Hosts use this before saving and when reporting saves through their byte-only I/O hooks.
+/// Includes what goes with the proxies left out for their DXF data (#4601), but not the proxies the
+/// engine's `not_saved_as` counts itself: those with DXF data, and before 2013 every proxy.
 pub fn dwg_compat_lost(d: &Drawing, version: Version) -> craft_dwg::Unwritten {
-    let mut lost = craft_dwg::Unwritten::new();
+    let mut lost = proxy::lost_with_dxf_data(d, version);
+    if version < Version::R2013 {
+        lost.remove("ACAD_PROXY_OBJECT");
+    }
     if version == Version::R2007 && d.foreign.objects.iter().any(legacy_visual_style) {
         let (_, kept, _) = sections::tags_kept_for(d, Version::R2000, version, false, true);
         let omitted = legacy_visualstyles_kept(d, &kept);
         if omitted != 0 {
-            lost.insert("VISUALSTYLE".into(), omitted);
+            let n = lost.entry("VISUALSTYLE".into()).or_default();
+            *n = n.saturating_add(omitted);
         }
     }
     lost

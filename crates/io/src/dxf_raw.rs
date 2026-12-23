@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use cadcraft_doc::foreign::{
-    Foreign, ForeignExtra, ForeignKey, ForeignObject, VertexId, class_group, class_index, class_number, proxy_has_string_stream,
+    Foreign, ForeignExtra, ForeignKey, ForeignObject, VertexId, class_group, class_index, class_number, proxy_has_dxf_data, proxy_has_string_stream,
 };
 use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, RawTag, Unknown};
 use craft_dxf::{SectionRef, Tag, Version};
@@ -2277,7 +2277,8 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
         let kept = |h: &str| kept.get(h) == Some(&true);
         let dropped = |o: &ForeignObject| {
             let groups: Vec<(i32, &str)> = o.tags.iter().map(|r| (r.code, r.value.as_str())).collect();
-            no_room(&groups) || renumber(class_number(groups.iter().copied())).is_none()
+            // The DWG writer would lose this proxy's data and leave a file AutoCAD refuses (#4601).
+            (bridge && proxy_has_dxf_data(groups.iter().copied())) || no_room(&groups) || renumber(class_number(groups.iter().copied())).is_none()
         };
         for o in f.objects.iter().filter(|o| is_proxy(&o.kind) && dropped(o)) {
             alive_memo.insert(o.handle.hex(), false);

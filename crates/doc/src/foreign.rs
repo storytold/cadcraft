@@ -360,6 +360,23 @@ pub fn proxy_has_string_stream<S: AsRef<str>>(groups: impl IntoIterator<Item = (
     false
 }
 
+/// Whether a proxy's groups (after its type) hold no binary data although group 70 gives its data
+/// format as DXF: the object's own DXF groups follow the 70 instead, as AutoCAD writes a render
+/// preset read from a DXF without its render module. The DWG writer (acadrust 0.6.9) keeps the
+/// format flag and writes none of those groups, and AutoCAD 2027 refuses the DWG (#4601).
+pub fn proxy_has_dxf_data<S: AsRef<str>>(groups: impl IntoIterator<Item = (i32, S)>) -> bool {
+    let marker = |code: i32, value: &S| code == 100 && value.as_ref().trim().to_ascii_lowercase().starts_with("acdbproxy");
+    let mut own = groups.into_iter().skip_while(|(code, value)| !marker(*code, value));
+    let format = own.find(|(code, _)| *code == 70).and_then(|(_, value)| value.as_ref().trim().parse::<i64>().ok());
+    if format.unwrap_or(0) == 0 {
+        return false;
+    }
+    // A size or a 310 right after the 70 opens the binary layout; the object's own groups start with a 100.
+    let mut data = own.peekable();
+    let binary = matches!(data.peek(), Some((92 | 93 | 96 | 160..=162 | 310, _)));
+    !(binary && data.any(|(code, _)| code == 310))
+}
+
 /// The proxies a DXF earlier than 2007 leaves out because they have a separate string stream
 /// ([`proxy_has_string_stream`]), counted by DXF type.
 pub fn proxies_dropped_before_2007(d: &crate::Drawing) -> BTreeMap<String, usize> {

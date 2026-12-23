@@ -5908,6 +5908,34 @@ fn a_proxy_left_out_of_the_dwg_is_counted_as_unwritten() {
     assert_eq!(unwritten, [("ACAD_PROXY_ENTITY".to_string(), 1), ("ACAD_PROXY_OBJECT".to_string(), 2)].into_iter().collect());
 }
 
+/// #4601: a proxy object whose data format is DXF holds the object's own DXF groups, or nothing,
+/// after its 70. The DWG writer wrote it without them, and AutoCAD 2027 refused the file: the DWG
+/// leaves it out with its dictionary entry and says so, and a DXF keeps its groups.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn a_proxy_object_with_dxf_data_is_left_out_of_the_dwg() {
+    crate::dwg_worker::allow_in_process();
+    let file = String::from_utf8(proxy_2010_file("0")).unwrap();
+    let binary = "\n70\n0\n162\n0\n161\n303\n310\n00FF\n94\n0\n";
+    assert_eq!(file.matches(binary).count(), 1, "the proxy's data");
+    let proxies = |d: &Drawing| d.foreign.objects.iter().filter(|o| o.kind == "ACAD_PROXY_OBJECT").count();
+    let entry = |d: &Drawing| d.foreign.dictionary.iter().any(|(k, _)| k == "WIDGETS");
+    for groups in ["100\nAcDbWidgetX\n90\n2\n1\nMedium\n70\n0\n", ""] {
+        let d = read(file.replacen(binary, &format!("\n70\n1\n{groups}"), 1).as_bytes(), "p.dxf").unwrap();
+        for version in [Version::R2013, Version::R2018] {
+            let opts = SaveOptions { version: Some(version), binary: false };
+            let (dwg, unwritten) = write_noted(&d, "p.dwg", &opts).unwrap();
+            assert_eq!(unwritten, [("ACAD_PROXY_OBJECT".to_string(), 1)].into_iter().collect(), "{version:?} {groups:?}");
+            let back = read(&dwg, "p.dwg").unwrap();
+            assert_eq!((proxies(&back), entry(&back)), (0, false), "{version:?} {groups:?}");
+            let dxf = String::from_utf8(write_with(&d, "p.dxf", &opts).unwrap()).unwrap();
+            let back = read(dxf.as_bytes(), "p.dxf").unwrap();
+            assert_eq!((proxies(&back), entry(&back)), (1, true), "{version:?} {groups:?}: DXF");
+            assert_eq!(dxf_pairs(&dxf).iter().any(|q| q.1 == "Medium"), !groups.is_empty(), "{version:?}: the object's groups");
+        }
+    }
+}
+
 /// A binary DXF given to the DWG conversion directly: its CLASSES aren't read, so the proxies'
 /// numbers can't be mapped to the DWG's classes. Kept as they were, they named other classes
 /// (the ODA refuses such a file), so the DWG leaves them out, as a pre-2013 DWG does, and the

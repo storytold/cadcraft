@@ -1393,9 +1393,11 @@ pub fn not_saved_as(d: &Drawing, version: Version) -> std::collections::BTreeMap
     }
     // Another program's proxy objects (in the OBJECTS section) follow the same rule as its proxy
     // entities: kept with a nameable class from 2013, left out (and counted) when their class
-    // can't be named, and counted before 2013 while the pinned bridge still drops them there.
+    // can't be named, and counted before 2013 while the pinned bridge still drops them there. One
+    // whose data is DXF groups is left out at every version (#4601).
     for o in d.foreign.objects.iter().filter(|o| o.kind.eq_ignore_ascii_case("ACAD_PROXY_OBJECT")) {
-        if version < Version::R2013 || d.foreign.proxy_class(&o.tags).is_none() {
+        let dxf_data = cadcraft_doc::foreign::proxy_has_dxf_data(o.tags.iter().map(|t| (t.code, t.value.as_str())));
+        if version < Version::R2013 || dxf_data || d.foreign.proxy_class(&o.tags).is_none() {
             let n = out.entry("ACAD_PROXY_OBJECT".to_string()).or_insert(0);
             *n = n.saturating_add(1);
         }

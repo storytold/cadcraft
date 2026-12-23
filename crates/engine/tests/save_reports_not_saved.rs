@@ -180,6 +180,30 @@ fn proxy_objects_are_reported_like_proxy_entities() {
     assert_eq!(lost(Version::R2018), 1, "only the one whose class the file doesn't name");
 }
 
+/// A proxy object whose data is DXF groups (70 is 1) is left out of a DWG of any version, so the save
+/// says so; one with binary data is kept from 2013, whatever its 70 (#4601).
+#[test]
+fn proxy_objects_with_dxf_data_are_reported() {
+    use cadcraft_engine::cmd::file::{Version, not_saved_as};
+    use cadcraft_engine::doc::Handle;
+    use cadcraft_engine::doc::foreign::{Foreign, ForeignObject};
+    let lost = |data: &[(i32, &str)]| {
+        let head = [(5, "500"), (100, "AcDbProxyObject"), (90, "499"), (91, "500"), (71, "33"), (97, "0")];
+        let tags = head.iter().chain(data).map(|(code, value)| RawTag { code: *code, value: (*value).into() }).collect();
+        let mut d = Drawing::new_imperial();
+        d.foreign = std::sync::Arc::new(Foreign {
+            class_order: vec!["MYAPP_DATA".into()],
+            objects: vec![ForeignObject { handle: Handle(0x500), kind: "ACAD_PROXY_OBJECT".into(), tags }],
+            ..Foreign::default()
+        });
+        not_saved_as(&d, Version::R2018).get("ACAD_PROXY_OBJECT").copied().unwrap_or(0)
+    };
+    assert_eq!(lost(&[(70, "1"), (100, "AcDbData"), (90, "2"), (70, "0")]), 1, "the object's own groups");
+    assert_eq!(lost(&[(70, "1")]), 1, "no data");
+    assert_eq!(lost(&[(70, "1"), (160, "0"), (161, "16"), (310, "AABB"), (94, "0")]), 0, "binary data");
+    assert_eq!(lost(&[(70, "0"), (160, "0"), (161, "16"), (310, "AABB"), (94, "0")]), 0, "binary data in DWG format");
+}
+
 /// A DXF of 2013 or later can't hold a solid's SAT-text geometry (it lives in the data store
 /// there), so the save leaves it out and says so; 2010 and earlier keep it (#2334).
 #[test]
