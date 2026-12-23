@@ -312,3 +312,27 @@ fn an_arrowhead_pointer_at_a_linetype_is_not_repointed() {
     let g = record(&recs, "MULTILEADER");
     assert_ne!(numbers(g, 174).first(), Some(&(ATTACHMENT as f64)), "written from the model, not the kept groups");
 }
+
+// A record the reader names MLEADER takes the handle it shares with a block's MULTILEADER, which
+// is renumbered: each keeps what its own record holds.
+#[test]
+fn a_block_multileader_and_an_mleader_record_of_its_handle_keep_their_own_groups() {
+    let text = patched_source();
+    let start = text.find("0\nMULTILEADER\n").unwrap();
+    // The record ends at the next group 0, which the writer pads.
+    let end = start + text[start..].find("  0\n").unwrap();
+    let own = &text[start..end];
+    let top = own.replacen("MULTILEADER", "MLEADER", 1).replace("UNDERLINED", "PLAIN");
+    let block = format!("0\nBLOCK\n2\nB1\n70\n0\n10\n0\n20\n0\n30\n0\n{own}0\nENDBLK\n");
+    let at = text.find("SECTION\n  2\nBLOCKS\n").unwrap();
+    let blocks_end = at + text[at..].find("0\nENDSEC\n").unwrap();
+    let patched = format!("{}{block}{}{top}{}", &text[..blocks_end], &text[blocks_end..start], &text[end..]);
+    let d = cadcraft_io::read_dxf(patched.as_bytes()).unwrap();
+    let recs = records(&save(&d));
+    let entities = recs.iter().position(|(k, g)| k == "SECTION" && g.iter().any(|(_, v)| v == "ENTITIES")).unwrap();
+    let outer = record(&recs[entities..], "MULTILEADER");
+    let texts: Vec<&str> = outer.iter().filter(|(c, _)| *c == 304).map(|(_, v)| v.as_str()).collect();
+    assert!(texts.contains(&"PLAIN") && !texts.contains(&"UNDERLINED"), "the top-level leader keeps its text: {texts:?}");
+    let inner = record(&recs[..entities], "MULTILEADER");
+    assert_eq!(numbers(inner, 174).first(), Some(&(ATTACHMENT as f64)), "the renumbered leader keeps its attachment");
+}

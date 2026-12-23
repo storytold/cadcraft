@@ -126,7 +126,8 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
 
 /// The boundary loops of a HATCH record made of edges of which some are elliptic or spline
 /// (edge type 3 or 4): the loop's index and its groups from the edge count (93) on, up to the
-/// source-object count. The record is walked as [`hatch`] walks it, with no curve sampled.
+/// source-object count. The record is walked as [`hatch`] walks it, with no curve sampled; a
+/// walk that cannot finish every loop keeps none.
 pub(crate) fn edge_loops(tags: &[Tag]) -> Vec<(usize, Vec<Tag>)> {
     let mut out = Vec::new();
     let Some(at) = tags.iter().position(|x| x.code == 91) else { return out };
@@ -135,7 +136,7 @@ pub(crate) fn edge_loops(tags: &[Tag]) -> Vec<(usize, Vec<Tag>)> {
     let mut budget = EdgeBudget { left: 0, cut: false };
     for k in 0..count {
         seek_code(tags, &mut i, 92);
-        let Some(flags) = tags.get(i).map(Tag::i64) else { break };
+        let Some(flags) = tags.get(i).map(Tag::i64) else { return Vec::new() };
         i += 1;
         // A loop flagged as not closed (bit 32) may be left out of the model, and the loops are
         // told apart by their place: such a hatch keeps no edges and is written from the model.
@@ -144,12 +145,12 @@ pub(crate) fn edge_loops(tags: &[Tag]) -> Vec<(usize, Vec<Tag>)> {
         }
         if flags & 2 != 0 {
             if polyline_boundary(tags, &mut i).is_none() {
-                break;
+                return Vec::new();
             }
         } else {
             let from = i;
             if edge_boundary(tags, &mut i, &mut budget).is_none() {
-                break;
+                return Vec::new();
             }
             // The last spline edge's tangents (12/22, 13/23) come after its fit points.
             let mut to = i;

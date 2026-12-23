@@ -323,3 +323,23 @@ fn the_defined_height_does_not_go_to_a_version_older_than_the_files() {
     assert!(value(&g, 46).is_none(), "no defined height in the older file: {g:?}");
     assert_eq!(value(&g, 72), Some(DIRECTION as f64), "the direction is written all the same");
 }
+
+// The reader passes over a record outside every BLOCK, so the MTEXT of that handle is the block's.
+#[test]
+fn a_record_outside_every_block_lends_nothing_to_the_blocks_mtext() {
+    let one = source();
+    let from = one.find("0\nMTEXT").unwrap();
+    let to = one.find("0\nENDSEC\n0\nEOF").unwrap();
+    let record = &one[from..to];
+    // The block's text has no direction of its own and no defined height or extents.
+    let plain = record.replace("46\n7.5\n", "").replace("72\n1\n", "").replace("42\n3.25\n43\n1.75\n", "");
+    let saved_with = |outside: &str| {
+        let blocks = format!("0\nSECTION\n2\nBLOCKS\n{outside}0\nBLOCK\n2\nB1\n70\n0\n10\n0\n20\n0\n30\n0\n{plain}0\nENDBLK\n0\nENDSEC\n0\nEOF\n");
+        let header = &one[..one.find("0\nSECTION\n2\nENTITIES").unwrap()];
+        let d = cadcraft_io::read_dxf(format!("{header}{blocks}").as_bytes()).unwrap();
+        mtext_groups(&save(&d))
+    };
+    let alone = saved_with("");
+    assert!(!alone.is_empty(), "the block's text is written");
+    assert_eq!(saved_with(&record.replace("72\n1\n", "72\n3\n")), alone, "the stray record changes nothing");
+}

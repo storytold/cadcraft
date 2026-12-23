@@ -245,7 +245,160 @@ fn an_open_loop_after_a_closed_spline_loop_keeps_no_edges() {
     let closed = format!("92\n1\n93\n2\n72\n1\n10\n0\n20\n0\n11\n10\n21\n0\n{}97\n0\n", spline_edge());
     let open = "92\n34\n72\n0\n73\n0\n93\n2\n10\n20\n20\n20\n10\n25\n20\n20\n97\n0\n";
     let d = cadcraft_io::read_dxf(with_loops(&closed, open).as_bytes()).unwrap();
-    let g = hatch_groups(&save(&d));
+    let text = save(&d);
+    let g = hatch_groups(&text);
     assert!(!g.is_empty(), "the hatch is written");
     assert!(!values(&g, 72).contains(&4.0), "no spline edge is kept: {g:?}");
+    let back = cadcraft_io::read_dxf(text.as_bytes()).unwrap();
+    assert_same_loop(&loops(&d)[0], &loops(&back)[0]);
+}
+
+/// The boundary loops of the drawing's first hatch.
+fn loops(d: &Drawing) -> Vec<cadcraft_doc::HatchLoop> {
+    d.model.iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h.loops.clone()) } else { None }).unwrap()
+}
+
+fn assert_same_loop(a: &cadcraft_doc::HatchLoop, b: &cadcraft_doc::HatchLoop) {
+    assert_eq!(a.vertices.len(), b.vertices.len());
+    for (p, q) in a.vertices.iter().zip(&b.vertices) {
+        assert!(p.p.near(q.p, 1e-9), "{:?} is saved as {:?}", p.p, q.p);
+    }
+}
+
+#[test]
+fn a_record_cut_off_after_a_spline_loop_lends_no_edges_to_the_next_of_its_handle() {
+    let source = source();
+    let (before, record) = source.split_once("0\nHATCH\n").unwrap();
+    let (common, _) = record.split_once("91\n2\n").unwrap();
+    let tail = &record[record.find("75\n0\n").unwrap()..];
+    // The first record counts two loops and ends after one; the second, of the same handle, is a
+    // triangle.
+    let cut = format!("0\nHATCH\n{common}91\n2\n92\n1\n93\n2\n72\n1\n10\n0\n20\n0\n11\n10\n21\n0\n{}97\n0\n", spline_edge());
+    let mut whole = format!("0\nHATCH\n{common}91\n1\n92\n2\n72\n0\n73\n1\n93\n{}\n", OUTLINE.len());
+    for p in OUTLINE {
+        whole.push_str(&format!("10\n{}\n20\n{}\n", p[0], p[1]));
+    }
+    whole.push_str("97\n0\n");
+    let d = cadcraft_io::read_dxf(format!("{before}{cut}{whole}{tail}").as_bytes()).unwrap();
+    assert!(has_outline(&d), "the triangle is read");
+    let text = save(&d);
+    assert!(has_outline(&cadcraft_io::read_dxf(text.as_bytes()).unwrap()), "the triangle is saved: {:?}", hatch_groups(&text));
+}
+
+#[test]
+fn a_mirrored_extrusion_after_the_loops_keeps_no_edges() {
+    let text = source().replace("210\n0\n220\n0\n230\n1\n", "").replace("75\n0\n", "210\n0\n220\n0\n230\n-1\n75\n0\n");
+    let d = cadcraft_io::read_dxf(text.as_bytes()).unwrap();
+    assert!(d.foreign.kept.is_empty(), "nothing kept: {:?}", d.foreign.kept);
+    let saved = save(&d);
+    let back = cadcraft_io::read_dxf(saved.as_bytes()).unwrap();
+    let (a, b) = (loops(&d), loops(&back));
+    assert_eq!(a.len(), b.len());
+    for (x, y) in a.iter().zip(&b) {
+        assert_same_loop(x, y);
+    }
+}
+
+/// A HATCH record of handle 100 whose one loop is `boundary` (from its 92 on).
+fn one_loop_hatch(boundary: &str) -> String {
+    format!(
+        "0\nHATCH\n5\n100\n100\nAcDbEntity\n8\n0\n100\nAcDbHatch\n10\n0\n20\n0\n30\n0\n210\n0\n220\n0\n230\n1\n2\nSOLID\n70\n1\n71\n0\n91\n1\n{boundary}97\n0\n75\n0\n76\n1\n98\n0\n"
+    )
+}
+
+fn spline_loop() -> String {
+    format!("92\n1\n93\n2\n72\n1\n10\n0\n20\n0\n11\n10\n21\n0\n{}", spline_edge())
+}
+
+fn outline_loop() -> String {
+    let mut s = format!("92\n2\n72\n0\n73\n1\n93\n{}\n", OUTLINE.len());
+    for p in OUTLINE {
+        s.push_str(&format!("10\n{}\n20\n{}\n", p[0], p[1]));
+    }
+    s
+}
+
+/// A 2013 DXF with a block B holding `inside`, inserted once; `outside` precedes the block in the
+/// BLOCKS section, in no BLOCK ... ENDBLK pair.
+fn in_block(outside: &str, inside: &str) -> String {
+    format!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n0\nENDSEC\n0\nSECTION\n2\nBLOCKS\n{outside}\
+         0\nBLOCK\n2\nB\n70\n0\n10\n0\n20\n0\n30\n0\n{inside}0\nENDBLK\n0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n0\nINSERT\n5\n200\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockReference\n2\nB\n10\n0\n20\n0\n0\nENDSEC\n0\nEOF\n"
+    )
+}
+
+fn block_has_outline(d: &Drawing) -> bool {
+    d.block("B").unwrap().entities.iter().any(|e| {
+        let EntityKind::Hatch(h) = &e.kind else { return false };
+        h.loops.iter().any(|l| l.vertices.len() == OUTLINE.len() && l.vertices.iter().zip(OUTLINE).all(|(v, p)| v.p.x == p[0] && v.p.y == p[1]))
+    })
+}
+
+#[test]
+fn a_spline_hatch_in_a_block_keeps_its_edges() {
+    let d = cadcraft_io::read_dxf(in_block("", &one_loop_hatch(&spline_loop())).as_bytes()).unwrap();
+    let g = hatch_groups(&save(&d));
+    assert!(values(&g, 72).contains(&4.0), "the spline edge is kept: {g:?}");
+}
+
+// The reader passes over a record outside every BLOCK, so the hatch of that handle is the
+// block's: it must not take the other record's edges.
+#[test]
+fn a_record_outside_every_block_lends_no_edges_to_the_blocks_hatch() {
+    let text = in_block(&one_loop_hatch(&spline_loop()), &one_loop_hatch(&outline_loop()));
+    let d = cadcraft_io::read_dxf(text.as_bytes()).unwrap();
+    assert!(block_has_outline(&d), "the triangle is read");
+    let saved = save(&d);
+    assert!(block_has_outline(&cadcraft_io::read_dxf(saved.as_bytes()).unwrap()), "the triangle is saved: {:?}", hatch_groups(&saved));
+}
+
+// The reader takes a record's first handle, also one inside an application group.
+#[test]
+fn a_handle_inside_an_application_group_lends_no_edges_across_records() {
+    let first = one_loop_hatch(&outline_loop()).replacen("5\n100\n", "102\n{APP\n5\n100\n102\n}\n5\n300\n", 1);
+    let second = one_loop_hatch(&spline_loop());
+    let text = source();
+    let (before, record) = text.split_once("0\nHATCH\n").unwrap();
+    let tail = &record[record.find("0\nENDSEC\n").unwrap()..];
+    let d = cadcraft_io::read_dxf(format!("{before}{first}{second}{tail}").as_bytes()).unwrap();
+    assert!(has_outline(&d), "the triangle is read");
+    let saved = save(&d);
+    assert!(has_outline(&cadcraft_io::read_dxf(saved.as_bytes()).unwrap()), "the triangle is saved");
+}
+
+// The reader brings a tilted hatch into plan, so its loops are not the record's.
+#[test]
+fn a_tilted_hatch_keeps_no_edges_and_reloads_as_read() {
+    let text = source().replace("210\n0\n220\n0\n230\n1\n", "210\n0.6\n220\n0\n230\n0.8\n");
+    let d = cadcraft_io::read_dxf(text.as_bytes()).unwrap();
+    assert!(d.foreign.kept.is_empty(), "nothing kept: {:?}", d.foreign.kept);
+    let back = cadcraft_io::read_dxf(save(&d).as_bytes()).unwrap();
+    let (a, b) = (loops(&d), loops(&back));
+    assert_eq!(a.len(), b.len());
+    for (x, y) in a.iter().zip(&b) {
+        assert_same_loop(x, y);
+    }
+}
+
+// Two blocks' hatches with one handle: the second is renumbered and keeps its own edges.
+#[test]
+fn a_hatch_renumbered_for_its_handle_keeps_its_own_edges() {
+    let first = one_loop_hatch(&spline_loop());
+    let second = first.replace("10\n8\n20\n6\n", "10\n8\n20\n9\n");
+    assert_ne!(first, second, "the second spline differs");
+    let blocks = format!("{first}0\nENDBLK\n0\nBLOCK\n2\nC\n70\n0\n10\n0\n20\n0\n30\n0\n{second}");
+    let d = cadcraft_io::read_dxf(in_block("", &blocks).as_bytes()).unwrap();
+    let saved = save(&d);
+    let back = cadcraft_io::read_dxf(saved.as_bytes()).unwrap();
+    for block in ["B", "C"] {
+        let loops = |d: &Drawing| {
+            let found =
+                d.block(block).unwrap().entities.iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h.loops.clone()) } else { None });
+            found.unwrap()
+        };
+        assert_same_loop(&loops(&d)[0], &loops(&back)[0]);
+    }
+    let edge_hatches = saved.split("\nHATCH").skip(1).filter(|r| values(&hatch_groups(&format!("0\nHATCH{r}")), 72).contains(&4.0)).count();
+    assert_eq!(edge_hatches, 2, "both keep their spline edge");
 }

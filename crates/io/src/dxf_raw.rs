@@ -486,7 +486,7 @@ fn put_xdata(d: &mut Drawing, mut xdata: HashMap<Handle, Vec<RawTag>>) {
 }
 
 /// Keep what `secs` holds that the reader did not model in `d.foreign`.
-pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
+pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing, records_of: &HashMap<Handle, usize>) {
     let get = |name: &str| secs.iter().find(|s| s.name == name).map(|s| split(s.tags)).unwrap_or_default();
     let (classes, tables, blocks, entities, objects) = (get("CLASSES"), get("TABLES"), get("BLOCKS"), get("ENTITIES"), get("OBJECTS"));
     // The drawing's entities by handle: whether each is of a type CADCraft doesn't model.
@@ -557,9 +557,9 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
         }
     }
     keep_placements(&mut f, d);
-    // Every ENTITIES section, then every BLOCKS one, the priority the entity reader gives a repeated handle.
-    let sections: Vec<Recs> = ["ENTITIES", "BLOCKS"].iter().flat_map(|n| secs.iter().filter(move |s| s.name == *n).map(|s| split(s.tags))).collect();
-    keep_groups(&mut f, d, sections.iter().flatten(), secs);
+    // Every ENTITIES and BLOCKS section, as the entity reader takes them.
+    let sections: Vec<Recs> = secs.iter().filter(|s| matches!(s.name, "ENTITIES" | "BLOCKS")).map(|s| split(s.tags)).collect();
+    keep_groups(&mut f, d, records_of, sections.iter().flatten(), secs);
     // The classes of kept objects and of entities of types CADCraft doesn't model.
     let mut types: HashSet<String> = f.objects.iter().map(|o| up(&o.kind)).collect();
     types.extend(all_entities(d).filter_map(|e| match &e.kind {
@@ -693,23 +693,23 @@ fn keep_attrib_dictionaries(f: &mut Foreign, (blocks, entities): (&Recs, &Recs),
     }
 }
 
-/// The groups of multileaders, hatches with elliptic or spline edges and MTEXT that the model does
-/// not hold (`crate::dxf_kept`), by entity handle. The hatch and multileader ones, and an MTEXT's
-/// defined height, are written only to a version not older than the file's, which is
-/// `Foreign::kept_version`; `version`, which the DWG writer reads for every kept object, is left
-/// as it was.
-fn keep_groups<'a>(f: &mut Foreign, d: &Drawing, records: impl Iterator<Item = &'a ReadRec<'a>>, secs: &[SectionRef<'_>]) {
-    // The record the entity reader gave the handle to: the first of ENTITIES, else the first of
-    // BLOCKS (the reader renumbers the others), so `records` has ENTITIES first.
-    let mut by_handle: HashMap<Handle, (&str, &[Tag])> = HashMap::new();
-    for (kind, _, t) in records.filter(|(kind, _, _)| matches!(*kind, "MTEXT" | "HATCH" | "MULTILEADER")) {
-        if let Some(h) = record_handle(t) {
-            by_handle.entry(h).or_insert((*kind, *t));
-        }
-    }
+/// Keep the groups the model does not hold of each HATCH, MTEXT and MULTILEADER, from the record
+/// the reader made the entity from (`records_of`, see the reader's `Rx`). An entity the reader
+/// noted no record for keeps none.
+fn keep_groups<'a>(
+    f: &mut Foreign,
+    d: &Drawing,
+    records_of: &HashMap<Handle, usize>,
+    records: impl Iterator<Item = &'a ReadRec<'a>>,
+    secs: &[SectionRef<'_>],
+) {
+    let at: HashMap<usize, (&str, &[Tag])> = records
+        .filter(|(kind, _, _)| matches!(*kind, "MTEXT" | "HATCH" | "MULTILEADER"))
+        .map(|(kind, _, t)| (t.as_ptr().addr(), (*kind, *t)))
+        .collect();
     let mut versioned = false;
     for e in all_entities(d) {
-        let Some((kind, tags)) = by_handle.get(&e.handle) else { continue };
+        let Some((kind, tags)) = records_of.get(&e.handle).and_then(|record| at.get(record)) else { continue };
         let kept = match (&e.kind, *kind) {
             (EntityKind::MText(t), "MTEXT") => crate::dxf_kept::mtext_groups(tags, t, d.text_styles.by_name(&t.style)),
             (EntityKind::Hatch(h), "HATCH") => crate::dxf_kept::hatch_groups(tags, h),

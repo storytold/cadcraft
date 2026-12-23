@@ -93,8 +93,8 @@ pub(crate) fn mtext_groups(tags: &[Tag], t: &MText, style: Option<&TextStyle>) -
 pub(crate) fn hatch_groups(tags: &[Tag], h: &Hatch) -> Option<KeptGroups> {
     // The edges are in the hatch's own plane; the model has them in the plan, and saving writes
     // the plan's. Only a hatch in the plan (extrusion 0, 0, 1) can have its edges written as read.
-    let head = tags.get(..tags.iter().position(|t| t.code == 91).unwrap_or(tags.len())).unwrap_or(tags);
-    let axis = |code: i32, default: f64| head.iter().find(|t| t.code == code).map_or(default, Tag::f64);
+    // The extrusion is the one the reader takes: the first 210, 220 and 230 anywhere in the record.
+    let axis = |code: i32, default: f64| tags.iter().find(|t| t.code == code).map_or(default, Tag::f64);
     if axis(210, 0.0) != 0.0 || axis(220, 0.0) != 0.0 || axis(230, 1.0) != 1.0 {
         return None;
     }

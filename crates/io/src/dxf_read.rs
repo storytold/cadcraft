@@ -97,6 +97,10 @@ struct Rx {
     linetypes_cut: usize,
     /// IMAGE entity handle, as read (a repeated one reassigned) → its IMAGEDEF handle (upper case).
     image_defs: HashMap<Handle, String>,
+    /// For each HATCH, MTEXT and MULTILEADER entity read, under its final handle, where its
+    /// record's groups are (their address): what is kept beside the model is taken from that
+    /// record and no other. `None` outside a whole-file read.
+    records_of: Option<HashMap<Handle, usize>>,
     /// Tests: refuse room for more than this many entities in one list, to grow it or to move it
     /// into the drawing, as an allocator out of memory refuses, so the error paths run without
     /// exhausting memory. `None` when reading.
@@ -293,6 +297,7 @@ fn read_budgeted(
         curves: hatch::CurvePoints { left: curve_points, cut: 0 },
         entities_refused_past,
         from_dwg,
+        records_of: Some(HashMap::new()),
         control: control.clone(),
         records_total: secs.iter().filter(|s| RECORD_SECTIONS.contains(&s.name)).map(|s| s.tags.iter().filter(|t| t.code == 0).count()).sum(),
         ..Rx::default()
@@ -435,7 +440,7 @@ fn read_budgeted(
         d.layers.insert(0, Layer::default());
     }
     rx.check()?;
-    crate::dxf_raw::read(&secs, &mut d);
+    crate::dxf_raw::read(&secs, &mut d, &rx.records_of.take().unwrap_or_default());
     rx.check()?;
     crate::dxf_clip::read(&mut d);
     #[cfg(test)]
