@@ -6,9 +6,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cadcraft_engine::Session;
+use cadcraft_engine::cmd::file::{EntityCodec, set_entity_codec};
 use cadcraft_engine::doc::foreign::{ForeignExtra, ForeignObject};
 use cadcraft_engine::doc::{Drawing, RawTag};
 use serde_json::{Value, json};
+
+/// What `entmake` and `entmod` need, installed by the app: a test can't count on another one.
+fn codec() {
+    set_entity_codec(EntityCodec { groups: cadcraft_io::entity_groups, entity: cadcraft_io::entity_from_groups });
+}
 
 /// A folder for one test, removed when the test ends.
 struct Folder(PathBuf);
@@ -114,8 +120,8 @@ fn renaming_a_layer_renames_its_xdata_references_and_not_the_text() {
         [("rename", json!({ "table": "layer", "from": "InBlock", "to": "Moved" })), ("layer.set", json!({ "name": "inblock", "newName": "Moved" }))]
     {
         let mut s = scene();
-        // References CADCraft keeps from a file without modelling them: on an attribute, a table
-        // record and an extension object. They are compared without case.
+        // References CADCraft keeps from a file without modelling them: on two table records and an
+        // extension object. They are compared without case.
         let kept = || vec![tag(1001, "DEMOAPP"), tag(1003, "INBLOCK"), tag(1000, "INBLOCK")];
         let d = s.doc_mut().unwrap();
         let f = Arc::make_mut(&mut d.foreign);
@@ -151,6 +157,19 @@ fn only_a_kept_record_naming_a_layer_keeps_it_from_purge() {
     assert!(has_layer(d, "ByRecord") && !has_layer(d, "Itself"));
 }
 
+/// A file can name a layout's block record anything, and the record is written under that name.
+#[test]
+fn the_record_of_a_layout_with_its_own_block_name_keeps_its_layers() {
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({ "name": "ByLayout" })).unwrap();
+    let d = s.doc_mut().unwrap();
+    d.layouts.last_mut().unwrap().block_name = Some("Sheet".into());
+    let xdata = vec![tag(1001, "DEMOAPP"), tag(1003, "ByLayout")];
+    Arc::make_mut(&mut d.foreign).records.insert(("BLOCK_RECORD".into(), "SHEET".into()), ForeignExtra { xdata, ..ForeignExtra::default() });
+    s.execute("purge", &json!({})).unwrap();
+    assert!(has_layer(s.doc().unwrap(), "ByLayout"));
+}
+
 #[test]
 fn what_is_kept_for_an_object_that_is_gone_does_not_keep_a_layer() {
     let mut s = Session::new();
@@ -169,12 +188,15 @@ fn what_is_kept_for_an_object_that_is_gone_does_not_keep_a_layer() {
 
 #[test]
 fn a_name_no_layer_can_have_is_refused_and_changes_nothing() {
+    codec();
     let mut s = Session::new();
     let h = line(&mut s);
     for name in ["a/b", "Edge "] {
         let r = s.execute("properties.set", &json!({ "handles": [h], "xdata": { "DEMOAPP": [[1003, name]] } }));
         assert!(r.is_err(), "{name:?}");
         let code = format!(r#"(entmake '((0 . "LINE") (10 0 0 0) (11 5 0 0) (-3 ("DEMOAPP" (1003 . "{name}")))))"#);
+        s.execute("lisp", &json!({ "code": code })).unwrap();
+        let code = format!(r#"(setq e (entget (entlast))) (entmod (append e '((-3 ("DEMOAPP" (1003 . "{name}"))))))"#);
         s.execute("lisp", &json!({ "code": code })).unwrap();
     }
     let d = s.doc().unwrap();
@@ -248,6 +270,7 @@ fn copied_objects_take_the_layers_their_xdata_names() {
 
 #[test]
 fn writing_a_reference_to_a_missing_layer_makes_the_layer() {
+    codec();
     let mut s = Session::new();
     let h = line(&mut s);
     name_layer(&mut s, &h, "BySet");

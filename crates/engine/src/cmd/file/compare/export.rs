@@ -248,7 +248,9 @@ fn add_group(d: &mut Drawing, name: &str, objs: &[(&Entity, Color)], renames: &R
     // The layers this drawing has, looked up once per object rather than scanned.
     let mut layers: HashSet<String> = d.layers.iter().map(|l| l.name.to_ascii_uppercase()).collect();
     for (e, color) in objs {
-        for layer in std::iter::once(e.common.layer.as_str()).chain(cadcraft_doc::xdata_layer_names(&e.common.xdata)) {
+        // A damaged drawing's XDATA can name a layer no drawing can have: none is made for it.
+        let named = cadcraft_doc::xdata_layer_names(&e.common.xdata).filter(|n| crate::cmd::layer::can_make(n));
+        for layer in std::iter::once(e.common.layer.as_str()).chain(named) {
             if layers.insert(layer.to_ascii_uppercase()) {
                 d.layers.push(Layer::new(layer));
             }

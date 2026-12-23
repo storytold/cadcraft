@@ -140,7 +140,7 @@ pub fn used_layers(d: &cadcraft_doc::Drawing) -> std::collections::HashSet<Strin
 }
 
 /// Whether a layer can be made for the XDATA layer name `name`.
-fn can_make(name: &str) -> bool {
+pub(crate) fn can_make(name: &str) -> bool {
     valid_name(name) && name.trim() == name
 }
 

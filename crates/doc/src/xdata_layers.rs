@@ -26,9 +26,11 @@ pub fn xdata_layer_names_mut(xdata: &mut [RawTag]) -> impl Iterator<Item = &mut 
 
 impl Drawing {
     /// The layers (names in lower case) XDATA names: on the objects of model space, layouts and
-    /// blocks, and on what the file's table records, attributes and other kept objects carry. What
-    /// is kept for an object or a record the drawing no longer has doesn't count (it isn't
-    /// written), nor does a layer record's own XDATA naming itself.
+    /// blocks, and on what the file's table records, attributes and other kept objects carry.
+    /// XDATA on an erased object, on an attribute of an erased block reference, or on a layer,
+    /// linetype, style or block record the drawing no longer has doesn't count (it isn't
+    /// written). Every other kept object counts, even one whose owner was erased, so a layer can
+    /// be kept longer than needed. A layer record's own XDATA naming itself doesn't count.
     pub fn xdata_layers(&self) -> HashSet<String> {
         let mut out = HashSet::new();
         let mut note = |xdata: &[RawTag], own: Option<&str>| {
@@ -70,7 +72,13 @@ impl Drawing {
     fn has_record(&self, kind: &str, name: &str, handles: &HashSet<Handle>) -> bool {
         match kind {
             "ATTRIB" => name.split_once('/').and_then(|(h, _)| Handle::parse_hex(h)).is_none_or(|h| handles.contains(&h)),
-            "BLOCK" | "BLOCK_RECORD" | "ENDBLK" => name.starts_with("*MODEL_SPACE") || name.starts_with("*PAPER_SPACE") || self.block(name).is_some(),
+            "BLOCK" | "BLOCK_RECORD" | "ENDBLK" => {
+                name.starts_with("*MODEL_SPACE")
+                    || name.starts_with("*PAPER_SPACE")
+                    || self.block(name).is_some()
+                    // A layout's block record keeps the name its file gave it.
+                    || self.layouts.iter().any(|l| l.block_name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+            }
             "LAYER" => self.layer(name).is_some(),
             "LTYPE" => self.linetype(name).is_some(),
             "STYLE" => self.text_style(name).is_some(),
