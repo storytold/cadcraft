@@ -4789,6 +4789,19 @@ fn svg_rounded_rect_corners_become_arcs() {
     }
 }
 
+/// A mirrored rectangle's corners still bulge outward.
+#[test]
+fn svg_mirrored_rounded_rect_bulges_outward() {
+    let svg = format!("{SVG_PAGE}<g transform=\"translate(0,10) scale(1,-1)\"><rect x=\"1\" y=\"1\" width=\"6\" height=\"4\" rx=\"1\"/></g></svg>");
+    let (p, mids) = polyline_and_arc_midpoints(&read(svg.as_bytes(), "mirrored.svg").unwrap());
+    assert_eq!((p.closed, p.vertices.len(), mids.len()), (true, 8, 4), "{p:?}");
+    let reach = std::f64::consts::FRAC_1_SQRT_2;
+    for m in &mids {
+        let from_centre = Vec2::new((m.x - 4.0).abs(), (m.y - 3.0).abs());
+        assert!((from_centre - Vec2::new(2.0 + reach, 1.0 + reach)).len() < 1e-9, "{m:?}");
+    }
+}
+
 /// SVG 1.1 §9.2's radius rules: a missing, negative or `auto` radius takes the other's value,
 /// each radius is at most half its side, and a zero radius (or none) keeps the corners square.
 #[test]
@@ -4807,6 +4820,9 @@ fn svg_rounded_rect_radius_rules() {
         let d = read_rect(attrs);
         assert_eq!((vertices(&d), bulges(&d)), (4, 0), "{attrs}");
     }
+    // Radii of half the height leave no straight part on the left and right.
+    let d = read_rect("rx=\"2\"");
+    assert_eq!((vertices(&d), bulges(&d)), (6, 4));
     // rx="10" alone: ry is 10 too, then rx is capped at 3 and ry at 2, an elliptical corner.
     let d = read_rect("rx=\"10\"");
     let (p, mids) = polyline_and_arc_midpoints(&d);
@@ -4817,7 +4833,7 @@ fn svg_rounded_rect_radius_rules() {
 }
 
 /// A percentage radius is of the viewport's width (`rx`) or height (`ry`) in user units; with no
-/// viewport to refer to it reads as absent, so the radius rules apply.
+/// viewport to refer to, the corners stay square and the read note names them.
 #[test]
 fn svg_rounded_rect_percentage_radii() {
     let read_rect = |page: &str, attrs: &str| {
@@ -4839,10 +4855,12 @@ fn svg_rounded_rect_percentage_radii() {
     let mm_page = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="10mm">"#;
     assert_eq!(outline(&read_rect(mm_page, "rx=\"1%\"")), outline(&read_rect(mm_page, &format!("rx=\"{}\"", 0.01 * 20.0 * 96.0 / 25.4))));
     assert_ne!(outline(&read_rect(mm_page, "rx=\"1%\"")), outline(&read_rect(mm_page, "rx=\"0.2\"")));
-    // A root with no size and no viewBox gives no viewport: the percentage is absent.
+    // A root with no size and no viewBox gives no viewport: square corners, whatever `ry` says.
     let sizeless_page = r#"<svg xmlns="http://www.w3.org/2000/svg">"#;
-    assert_eq!(outline(&read_rect(sizeless_page, "rx=\"5%\"")).1, 0);
-    assert_eq!(outline(&read_rect(sizeless_page, "rx=\"5%\"")).0.len(), 4);
+    for attrs in ["rx=\"5%\"", "rx=\"5%\" ry=\"2\""] {
+        let (vertices, bulges) = outline(&read_rect(sizeless_page, attrs));
+        assert_eq!((vertices.len(), bulges), (4, 0), "{attrs}");
+    }
     // Those square corners are named in a read note.
     let notes = read_rect(sizeless_page, "rx=\"5%\"").read_notes;
     assert!(notes.iter().any(|n| n.contains("percentage corner radius")), "{notes:?}");

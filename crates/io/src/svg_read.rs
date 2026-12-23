@@ -165,7 +165,7 @@ impl Parser {
                 Skipped::Style => LeftOut::Style,
                 Skipped::RoundedCorners => LeftOut::RoundedCorners,
             };
-            *self.left_out.entry(kind).or_default() += count;
+            self.left_out.insert(kind, count);
         }
         self.drawing.read_notes.extend(self.notes());
         Ok(())
