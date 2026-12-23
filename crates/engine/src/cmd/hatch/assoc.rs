@@ -19,7 +19,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use cadcraft_doc::{Drawing, EntityKind, Handle, Hatch, HatchLoop, entity_bounds};
+use cadcraft_doc::{Drawing, EntityKind, Handle, Hatch, HatchLoop, ViewportBounds};
 use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Vec2, region, shoelace};
 
 use super::{closed_loop, gap_tolerance, object_polys};
@@ -39,6 +39,24 @@ enum Refill {
     Open,
 }
 
+/// How [`refill`] traces a loop.
+#[derive(Clone, Copy, Default)]
+struct Trace<'a> {
+    /// The command's own transform, which carries the point the loop is found around.
+    transform: Option<&'a cadcraft_geom::Mat3>,
+    /// The layers whose block parts are left out: those frozen in the active viewport. A hatch
+    /// that follows its objects leaves none out, so it follows them the same way in every viewport.
+    frozen: &'a [String],
+}
+
+/// What a pass over the hatches knows about the command besides the drawings.
+#[derive(Clone, Copy, Default)]
+struct Pass<'a> {
+    scale: Option<&'a crate::assoc::HatchScaleXY>,
+    /// The layers frozen in the active viewport ([`crate::Session::viewport_frozen`]).
+    frozen: &'a [String],
+}
+
 fn changed(before: &Drawing, after: &Drawing, h: Handle) -> bool {
     match (before.entity(h), after.entity(h)) {
         (Some(x), Some(y)) => !Arc::ptr_eq(x, y) && x.kind != y.kind,
@@ -52,12 +70,10 @@ fn exists(d: &Drawing, h: Handle) -> bool {
     d.entity(h).is_some_and(|e| !matches!(e.kind, EntityKind::Hatch(_)))
 }
 
-fn bounds_of(d: &Drawing, hs: &[Handle]) -> Bounds2 {
-    let mut b = Bounds2::EMPTY;
-    for e in hs.iter().filter_map(|h| d.entity(*h)) {
-        b = b.union(&entity_bounds(d, e, 0));
-    }
-    b
+/// The box around `hs`, without the parts of blocks on the layers `frozen` in the viewport.
+fn bounds_of(d: &Drawing, hs: &[Handle], frozen: &[String]) -> Bounds2 {
+    let mut view = ViewportBounds::new(frozen);
+    hs.iter().filter_map(|h| d.entity(*h)).fold(Bounds2::EMPTY, |b, e| b.union(&view.entity_bounds(d, e)))
 }
 
 /// `p` moved from where it sat in `from` to the same place in `to` (per axis, so a move, a
@@ -77,7 +93,9 @@ fn outline_of(vs: &[PolyVertex], tol: f64) -> Vec<Vec2> {
 /// Trace a copied loop before remapping the handles. A circular
 /// bulge cannot describe the affine image of a circular arc.
 pub(crate) fn retrace_copy(before: &Drawing, after: &Drawing, l: &mut HatchLoop, m: &cadcraft_geom::Mat3) -> bool {
-    let Refill::Loop(vertices) = refill(before, after, l, None, false, &mut HashSet::new(), Some(m)) else { return false };
+    let Refill::Loop(vertices) = refill(before, after, l, None, false, &mut HashSet::new(), Trace { transform: Some(m), frozen: &[] }) else {
+        return false;
+    };
     l.vertices = vertices;
     true
 }
@@ -91,7 +109,7 @@ fn refill(
     prev_l: Option<&HatchLoop>,
     hatch_changed: bool,
     used: &mut HashSet<(Handle, usize)>,
-    transform: Option<&cadcraft_geom::Mat3>,
+    trace: Trace,
 ) -> Refill {
     let mut live: Vec<Handle> = l.sources.iter().copied().filter(|h| exists(after, *h)).take(MAX_SOURCES).collect();
     if live.is_empty() {
@@ -113,15 +131,16 @@ fn refill(
     {
         return Refill::Loop(vs);
     }
-    let nb = bounds_of(after, &live);
+    let nb = bounds_of(after, &live, trace.frozen);
     if nb.is_empty() {
         return Refill::Open;
     }
     let tol = super::outline_tol(nb);
     let mut polys: Vec<Vec<Vec2>> = Vec::new();
     let mut pieces = Vec::new();
+    let mut view = ViewportBounds::new(trace.frozen);
     for e in live.iter().filter_map(|h| after.entity(*h)) {
-        let ps = object_polys(after, e, tol, nb);
+        let ps = object_polys(after, e, &mut view, tol, nb);
         pieces.extend(super::arcs::pieces_of(e, ps.len()));
         polys.extend(ps);
     }
@@ -130,12 +149,12 @@ fn refill(
     let gap = gap_tolerance(after);
     let found = if l.outer {
         // The face around a point inside the old loop, carried along with the objects.
-        let ob = if hatch_changed && prev_l.is_none() { nb } else { bounds_of(before, &live) };
+        let ob = if hatch_changed && prev_l.is_none() { nb } else { bounds_of(before, &live, trace.frozen) };
         let ob = if ob.is_empty() { nb } else { ob };
         let ref_l = prev_l.unwrap_or(l);
         let old = outline_of(&ref_l.vertices, (ob.width() + ob.height()).max(1e-9) / 20000.0);
         region::interior_point(&old)
-            .and_then(|q| region::enclosing_loop_edges_gap(&polys, transform.map_or_else(|| map_point(q, &ob, &nb), |m| m.apply(q)), snap, gap))
+            .and_then(|q| region::enclosing_loop_edges_gap(&polys, trace.transform.map_or_else(|| map_point(q, &ob, &nb), |m| m.apply(q)), snap, gap))
             .or_else(|| region::outline_edges(&polys, snap, gap))
     } else {
         region::outline_edges(&polys, snap, gap)
@@ -217,8 +236,8 @@ fn region_loop(
         used.insert((h, i));
         return Refill::Loop(rl.vertices.clone());
     }
-    let nb = bounds_of(after, hs);
-    let ob = if hatch_changed && prev_l.is_none() { nb } else { bounds_of(before, hs) };
+    let nb = bounds_of(after, hs, &[]);
+    let ob = if hatch_changed && prev_l.is_none() { nb } else { bounds_of(before, hs, &[]) };
     let ob = if ob.is_empty() { nb } else { ob };
     let tol = super::outline_tol(nb);
     let old = Bounds2::from_points(outline_of(&ref_l.vertices, tol));
@@ -297,9 +316,16 @@ fn reshaped(prev: &Hatch, h: &Hatch) -> bool {
     h.loops.iter().any(|l| !prev.loops.iter().any(|q| q.vertices == l.vertices))
 }
 
+/// Whether the new loop `l` is where its objects are, as the active viewport draws them (HATCH
+/// traced it from those parts) or whole: `frozen` lists the layers it does not draw.
+fn on_its_objects(after: &Drawing, l: &HatchLoop, frozen: &[String], used: &mut HashSet<(Handle, usize)>) -> bool {
+    let mut fits = |frozen| matches!(refill(after, after, l, None, true, used, Trace { transform: None, frozen }), Refill::Loop(vs) if same_shape(&vs, &l.vertices));
+    fits(frozen) || (!frozen.is_empty() && fits(&[]))
+}
+
 /// HATCHEDIT may add or remove whole loops without moving the ones it kept. New associative
 /// loops must still match their source objects; a hatch moved on its own must not keep its link.
-fn valid_loop_edit(prev: &Hatch, h: &Hatch, after: &Drawing) -> bool {
+fn valid_loop_edit(prev: &Hatch, h: &Hatch, after: &Drawing, frozen: &[String]) -> bool {
     if prev.loops.len().saturating_mul(h.loops.len()) > 4_000_000 {
         return false;
     }
@@ -308,9 +334,7 @@ fn valid_loop_edit(prev: &Hatch, h: &Hatch, after: &Drawing) -> bool {
     let mut used = HashSet::new();
     order.into_iter().all(|i| {
         let Some(l) = h.loops.get(i) else { return false };
-        prev.loops.iter().any(|old| old.vertices == l.vertices)
-            || (!l.sources.is_empty()
-                && matches!(refill(after, after, l, None, true, &mut used, None), Refill::Loop(vs) if same_shape(&vs, &l.vertices)))
+        prev.loops.iter().any(|old| old.vertices == l.vertices) || (!l.sources.is_empty() && on_its_objects(after, l, frozen, &mut used))
     })
 }
 
@@ -322,7 +346,7 @@ fn follow(
     h: &Hatch,
     erased_source: bool,
     checked: &mut usize,
-    scale: Option<&crate::assoc::HatchScaleXY>,
+    pass: Pass,
 ) -> Option<(Hatch, Option<String>)> {
     let prev = match before.entity(handle).map(|e| &e.kind) {
         Some(EntityKind::Hatch(p)) => Some(p),
@@ -339,7 +363,7 @@ fn follow(
         }
         match prev {
             // Moved or reshaped on its own: no longer tied to the boundary.
-            Some(p) if reshaped(p, h) && !valid_loop_edit(p, h, after) => {
+            Some(p) if reshaped(p, h) && !valid_loop_edit(p, h, after, pass.frozen) => {
                 detach(&mut nh);
                 return Some((nh, None));
             }
@@ -352,12 +376,9 @@ fn follow(
                 order.sort_by_key(|&i| !h.loops[i].outer);
                 let mut used = HashSet::new();
                 let fits = *checked <= MAX_NEW_CHECKED
-                    && order.into_iter().all(|i| {
-                        h.loops.get(i).is_some_and(|l| {
-                            l.sources.is_empty()
-                                || matches!(refill(after, after, l, None, true, &mut used, None), Refill::Loop(vs) if same_shape(&vs, &l.vertices))
-                        })
-                    });
+                    && order
+                        .into_iter()
+                        .all(|i| h.loops.get(i).is_some_and(|l| l.sources.is_empty() || on_its_objects(after, l, pass.frozen, &mut used)));
                 if fits {
                     return None;
                 }
@@ -368,7 +389,7 @@ fn follow(
     }
     // Use the exact transform only where the constraint pass kept the scaled geometry.
     let matrix_for = |l: &HatchLoop| {
-        scale
+        pass.scale
             .filter(|scale| {
                 prev.is_some()
                     && !l.sources.is_empty()
@@ -389,7 +410,7 @@ fn follow(
         }
         let from = if prev.is_some() { before } else { after };
         let prev_l = prev.filter(|p| p.loops.len() == h.loops.len()).and_then(|p| p.loops.get(i));
-        match refill(from, after, l, prev_l, hatch_changed, &mut used, matrix_for(l)) {
+        match refill(from, after, l, prev_l, hatch_changed, &mut used, Trace { transform: matrix_for(l), frozen: &[] }) {
             Refill::Loop(vertices) => {
                 let sources = l.sources.iter().copied().filter(|s| exists(after, *s)).take(MAX_SOURCES).collect();
                 out[i] = Some(HatchLoop { vertices, outer: l.outer, boundary_flags: l.boundary_flags, sources });
@@ -410,7 +431,7 @@ fn follow(
     }
     if !h.loops.is_empty()
         && h.loops.iter().all(|l| matrix_for(l).is_some())
-        && let Some(scale) = scale
+        && let Some(scale) = pass.scale
     {
         nh.origin = scale.matrix.apply(nh.origin);
     }
@@ -419,27 +440,23 @@ fn follow(
 }
 
 /// After a change: fill every associative hatch whose boundary objects changed again, and
-/// unlink hatches that no longer follow their boundary. Returns the messages to show.
-pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> Vec<String> {
-    update_hatches(after, before, None, None)
+/// unlink hatches that no longer follow their boundary. `frozen`: the layers frozen in the active
+/// viewport, whose block parts a new loop may have been traced without. Returns the messages to show.
+pub fn update(after: &mut Arc<Drawing>, before: &Drawing, frozen: &[String]) -> Vec<String> {
+    update_hatches(after, before, None, Pass { scale: None, frozen })
 }
 
 /// A LISP routine may use `entdel` without starting a command. At the end of the routine, refresh
 /// only hatches that still have an erased source. A source brought back by `entdel` or Undo is live.
 pub fn refill_erased_boundaries(after: &mut Arc<Drawing>, before: &Drawing, erased: impl Fn(Handle) -> bool) -> Vec<String> {
-    update_hatches(after, before, Some(&erased), None)
+    update_hatches(after, before, Some(&erased), Pass::default())
 }
 
-pub(crate) fn refill_scaled(after: &mut Arc<Drawing>, before: &Drawing, scale: &crate::assoc::HatchScaleXY) -> Vec<String> {
-    update_hatches(after, before, None, Some(scale))
+pub(crate) fn refill_scaled(after: &mut Arc<Drawing>, before: &Drawing, scale: &crate::assoc::HatchScaleXY, frozen: &[String]) -> Vec<String> {
+    update_hatches(after, before, None, Pass { scale: Some(scale), frozen })
 }
 
-fn update_hatches(
-    after: &mut Arc<Drawing>,
-    before: &Drawing,
-    erased: Option<&dyn Fn(Handle) -> bool>,
-    scale: Option<&crate::assoc::HatchScaleXY>,
-) -> Vec<String> {
+fn update_hatches(after: &mut Arc<Drawing>, before: &Drawing, erased: Option<&dyn Fn(Handle) -> bool>, pass: Pass) -> Vec<String> {
     let mut changes: Vec<(Handle, Hatch)> = Vec::new();
     let mut notes = Vec::new();
     {
@@ -460,11 +477,11 @@ fn update_hatches(
                 // A hatch on scaled sources compares with the drawing just before the scale, which
                 // an edit made at an earlier prompt does not disturb; any other hatch compares
                 // with the command's start, so a boundary edited at a prompt still refills it.
-                let from: &Drawing = match scale {
+                let from: &Drawing = match pass.scale {
                     Some(sc) if h.loops.iter().flat_map(|l| &l.sources).any(|s| sc.sources.contains_key(s)) => &sc.before,
                     _ => before,
                 };
-                if let Some((nh, note)) = follow(from, d, e.handle, h, erased_source, &mut checked, scale) {
+                if let Some((nh, note)) = follow(from, d, e.handle, h, erased_source, &mut checked, pass) {
                     changes.push((e.handle, nh));
                     notes.extend(note);
                 }

@@ -151,7 +151,7 @@ pub(super) fn entity_props(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity) 
         }
         match &e.kind {
             EntityKind::Line(l) => {
-                o.insert("length".into(), json!(l.a.xy().dist(l.b.xy())));
+                o.insert("length".into(), json!((l.b - l.a).len()));
                 o.insert("angle".into(), json!(l.a.xy().angle_to(l.b.xy()).to_degrees()));
             }
             EntityKind::Circle(c) => {

@@ -120,8 +120,9 @@ fn same_image(want: &Image, got: &Image, what: &str) {
     let close = |a: Vec3, b: Vec3| (a - b).len() < 1e-9;
     assert!(close(want.insert, got.insert) && close(want.u, got.u) && close(want.v, got.v), "{what}: placement {got:?}");
     assert!((want.size - got.size).len() < 1e-9, "{what}: size {:?}", got.size);
-    assert_eq!(want.clip.len(), got.clip.len(), "{what}: clip boundary length");
-    for (a, b) in want.clip.iter().zip(&got.clip) {
+    // The triangle in image() has three corners and one explicit closing point on disk.
+    assert_eq!(want.clip.len() + 1, got.clip.len(), "{what}: clip boundary length");
+    for (a, b) in want.clip.iter().chain(want.clip.first()).zip(&got.clip) {
         assert!((*a - *b).len() < 1e-9, "{what}: clip point {b:?} is not {a:?}");
     }
     assert_eq!(want.clipping, got.clipping, "{what}: clipping on");

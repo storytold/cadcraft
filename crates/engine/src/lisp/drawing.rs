@@ -1184,12 +1184,11 @@ fn end_block(ctx: &mut Ctx<'_>) -> Value {
         let prefix = if prefix.chars().count() == 2 && prefix.starts_with('*') { prefix.as_str() } else { "*U" };
         b.name = d.anonymous_block_name(prefix);
     } else {
-        // Block names are case-insensitive: a redefinition keeps the existing name.
-        if let Some(existing) = d.blocks.keys().find(|k| k.eq_ignore_ascii_case(&b.name)) {
-            b.name = existing.clone();
+        if let Some((key, _)) = crate::cmd::blocks::block_entry(d, &b.name) {
+            b.name.clone_from(key);
         }
         // As BLOCK: a block being edited in place isn't redefined until REFCLOSE.
-        if d.refedit.as_ref().is_some_and(|r| r.block.eq_ignore_ascii_case(&b.name)) {
+        if d.refedit.as_ref().is_some_and(|r| r.block == b.name) {
             return Value::Nil;
         }
     }
@@ -1805,6 +1804,21 @@ fn color_index(c: cadcraft_color::Color) -> i32 {
     }
 }
 
+/// A style's oblique angle for its record: as it is within ±180°, else the same slant brought
+/// into that range (a file may give -15° as 345°). A slant that differs from ±85°, the limit
+/// `make_style` takes, only by rounding (1885° brought into range) is given as that limit. A value
+/// that isn't finite stays as it is.
+fn style_record_angle(a: f64) -> f64 {
+    let a = if a.is_finite() && a.abs() > cadcraft_geom::PI {
+        let n = cadcraft_geom::norm_angle(a);
+        if n > cadcraft_geom::PI { n - cadcraft_geom::TAU } else { n }
+    } else {
+        a
+    };
+    let limit = 85f64.to_radians();
+    if (a.abs() - limit).abs() <= cadcraft_geom::EPS { limit.copysign(a) } else { a }
+}
+
 /// The records of a symbol table, as `tblsearch` lists them.
 fn table_records(d: &cadcraft_doc::Drawing, table: &str) -> Vec<Value> {
     let pair = |c: i32, v: Value| Value::cons(Value::Int(c), v);
@@ -1843,10 +1857,17 @@ fn table_records(d: &cadcraft_doc::Drawing, table: &str) -> Vec<Value> {
                 Value::list(vec![
                     pair(0, Value::str("STYLE")),
                     pair(2, Value::str(&s.name)),
-                    pair(70, Value::Int(0)),
+                    // As `make_style` reads them: 70 bit 4 vertical, 50 the oblique angle in
+                    // radians (a style read from a file keeps the angle as written, so one beyond a
+                    // half turn, like 345° for -15°, is given as the same slant within ±180°, which
+                    // `make_style` can take), 71 bits 2 and 4 backwards and upside down.
+                    pair(70, Value::Int(if s.vertical { 4 } else { 0 })),
                     pair(40, Value::Real(s.height)),
                     pair(41, Value::Real(s.width_factor)),
+                    pair(50, Value::Real(style_record_angle(s.oblique))),
+                    pair(71, Value::Int(if s.backwards { 2 } else { 0 } | if s.upside_down { 4 } else { 0 })),
                     pair(3, Value::str(&s.font)),
+                    pair(4, Value::str(&s.big_font)),
                 ])
             })
             .collect(),
@@ -1911,7 +1932,9 @@ pub fn tblsearch(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     let name = string(&a[1])?;
     let Ok(d) = ctx.s.doc() else { return Ok(Flow::Value(Value::Nil)) };
     let records = table_records_with(ctx, d, &table);
-    let found = records.iter().position(|r| record_name(r).eq_ignore_ascii_case(&name));
+    // The exact spelling first: block names can differ only by case.
+    let found =
+        records.iter().position(|r| record_name(r) == name).or_else(|| records.iter().position(|r| record_name(r).eq_ignore_ascii_case(&name)));
     if let Some(i) = found
         && a.get(2).is_some_and(|v| !v.is_nil())
     {

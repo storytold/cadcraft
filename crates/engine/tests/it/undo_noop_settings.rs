@@ -27,6 +27,25 @@ fn repeating_layer_properties_keeps_the_previous_undo_step() {
 }
 
 #[test]
+fn repeating_the_exact_layer_name_keeps_the_previous_undo_step() {
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({"name": "Guide"})).unwrap();
+    check_undo(&mut s, "layer.set", json!({"name": "Guide", "newName": "Other"}), json!({"name": "Guide", "newName": "Guide"}));
+}
+
+#[test]
+fn changing_only_layer_name_case_is_undoable() {
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({"name": "Guide"})).unwrap();
+    s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+    s.execute("layer.set", &json!({"name": "Guide", "newName": "GUIDE"})).unwrap();
+    assert_eq!(s.doc().unwrap().layer("Guide").unwrap().name, "GUIDE");
+    s.undo().unwrap();
+    assert_eq!(s.doc().unwrap().layer("Guide").unwrap().name, "Guide");
+    assert_eq!(s.doc().unwrap().model.iter().count(), 1);
+}
+
+#[test]
 fn repeating_the_current_layer_keeps_the_previous_undo_step() {
     let mut s = Session::new();
     s.execute("layer.new", &json!({"name": "Other", "current": false})).unwrap();
