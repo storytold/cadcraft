@@ -19,6 +19,9 @@ fn serial_id() -> egui::Id {
 fn text_id() -> egui::Id {
     egui::Id::unique("cc_clipboard_text")
 }
+fn marker_id() -> egui::Id {
+    egui::Id::unique("cc_clipboard_marker")
+}
 
 /// Line endings normalised (pasted text arrives with `\n`), so our own text is recognised.
 fn hash(text: &str) -> u64 {
@@ -27,16 +30,47 @@ fn hash(text: &str) -> u64 {
     h.finish()
 }
 
+const MARKER_PREFIX: &str = "CADCraft clipboard (";
+const MARKER_SUFFIX: &str = " objects)";
+
+fn is_marker(text: &str) -> bool {
+    let t = text.trim();
+    t.strip_prefix(MARKER_PREFIX).and_then(|s| s.strip_suffix(MARKER_SUFFIX)).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Put a new copy (COPYCLIP, CUTCLIP, COPYBASE from anywhere) on the system clipboard, once.
-pub fn mirror(app: &CadApp, ctx: &egui::Context) {
+/// When the selection exceeds `system_text` bounds, a lightweight marker is mirrored so `Ctrl+V`
+/// still arrives cleanly and pastes from the in-memory session clipboard.
+pub fn mirror(app: &mut CadApp, ctx: &egui::Context) {
     let Some(src) = &app.session.clipboard_source else { return };
     if src.uid.is_none() || ctx.data(|d| d.get_temp::<u64>(serial_id())) == Some(src.serial) {
         return;
     }
     ctx.data_mut(|d| d.insert_temp(serial_id(), src.serial));
     if let Some(text) = clipboard::system_text(&app.session) {
-        ctx.data_mut(|d| d.insert_temp(text_id(), hash(&text)));
+        ctx.data_mut(|d| {
+            d.insert_temp(text_id(), hash(&text));
+            d.remove_temp::<u64>(marker_id());
+        });
         ctx.copy_text(text);
+    } else if !app.session.clipboard.is_empty() {
+        let count = app.session.clipboard.len();
+        let marker = format!("{MARKER_PREFIX}{count}{MARKER_SUFFIX}");
+        let h = hash(&marker);
+        ctx.data_mut(|d| {
+            d.insert_temp(text_id(), h);
+            d.insert_temp(marker_id(), h);
+        });
+        ctx.copy_text(marker);
+        if count > clipboard::MAX_SYSTEM_OBJECTS {
+            app.session.echo(crate::tf!(
+                "Copied {count} objects to this window's clipboard only (over the {limit}-object system clipboard limit).",
+                count = count,
+                limit = clipboard::MAX_SYSTEM_OBJECTS
+            ));
+        } else {
+            app.session.echo(crate::tl!("Copied to this window's clipboard only (could not write DXF to the system clipboard)."));
+        }
     }
 }
 
@@ -75,10 +109,14 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                 let (answered, held) = take_answer(app);
                 // The text is the system clipboard's either way, so a stale answer still counts.
                 let h = hash(&text);
+                let from_marker = ctx.data(|d| d.get_temp::<u64>(marker_id())) == Some(h);
                 let is_dxf = if ctx.data(|d| d.get_temp::<u64>(text_id())) == Some(h) {
                     true
                 } else if clipboard::load_system_text(&mut app.session, &text) {
-                    ctx.data_mut(|d| d.insert_temp(text_id(), h));
+                    ctx.data_mut(|d| {
+                        d.insert_temp(text_id(), h);
+                        d.remove_temp::<u64>(marker_id());
+                    });
                     true
                 } else {
                     false
@@ -93,6 +131,21 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                 {
                     out.push(ShortcutAction::PasteTable(text));
                     continue;
+                }
+                if from_marker {
+                    if !app.session.clipboard.is_empty() {
+                        app.session.echo(crate::tl!("Pasting from this window's in-memory clipboard."));
+                    }
+                } else if !is_dxf && is_marker(&text) {
+                    if app.session.clipboard.is_empty() {
+                        app.session.echo(crate::tl!(
+                            "The system clipboard holds a large-copy marker from another CADCraft window, which cannot be pasted across windows."
+                        ));
+                        continue;
+                    }
+                    app.session.echo(crate::tl!(
+                        "The system clipboard holds a large-copy marker from another CADCraft window; using this window's own clipboard instead."
+                    ));
                 }
                 // Text that is not ours (cells copied in a spreadsheet come with text and a picture) while there is nothing
                 // to paste from the drawing: the picture on the clipboard, when it has one.

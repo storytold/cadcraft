@@ -1279,7 +1279,7 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
 
     let mut queue: Vec<QueuedShortcut> = Vec::new();
     let mut seen_cmds: Vec<String> = Vec::new();
-    let mut pasted_table = false;
+    let mut skip_paste_shortcut = false;
     for action in crate::clipboard::shortcut_actions(app, ctx, float_edits) {
         match action {
             crate::clipboard::ShortcutAction::Command(id) => {
@@ -1290,15 +1290,18 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
                 }
             }
             crate::clipboard::ShortcutAction::PasteTable(tsv) => {
-                pasted_table = true;
+                skip_paste_shortcut = true;
                 queue.push(QueuedShortcut::PasteTable(tsv));
             }
-            crate::clipboard::ShortcutAction::PasteImage(png) => queue.push(QueuedShortcut::PasteImage(png)),
+            crate::clipboard::ShortcutAction::PasteImage(png) => {
+                skip_paste_shortcut = true;
+                queue.push(QueuedShortcut::PasteImage(png));
+            }
         }
     }
     ctx.input_mut(|i| {
         for (s, id) in &pairs {
-            if i.consume_shortcut(s) && !(pasted_table && matches!(id.as_str(), "pasteclip" | "pasteblock")) && !seen_cmds.contains(id) {
+            if i.consume_shortcut(s) && !(skip_paste_shortcut && matches!(id.as_str(), "pasteclip" | "pasteblock")) && !seen_cmds.contains(id) {
                 seen_cmds.push(id.clone());
                 queue.push(QueuedShortcut::Command { id: id.clone(), from_clipboard: false });
             }
