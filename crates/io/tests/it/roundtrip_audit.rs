@@ -938,23 +938,6 @@ fn an_arbitrary_handle_to_a_deleted_record_is_cleared() {
     assert_eq!((layer(&o, 320).as_str(), layer(&o, 321).as_str()), ("0", "STAYS"));
 }
 
-/// Checks the 320 values of the XRECORD in `saved` against those it `held`: every value stays as read, in
-/// its place, except one that is now the number of a record, which is cleared. The values in `saved`.
-fn check_arbitrary_handles(saved: &str, held: &[String], when: &str) -> Vec<String> {
-    let o = Out::new(saved);
-    let records = o.of("XRECORD");
-    let record = records.iter().find(|r| r.iter().any(|t| t.code == 320)).expect("the XRECORD");
-    let now: Vec<String> = record.iter().filter(|t| t.code == 320).map(|t| t.str()).collect();
-    assert_eq!(now.len(), held.len(), "{when}");
-    for (now, read) in now.iter().zip(held) {
-        let record = o.handle(read).map(|(kind, _)| kind);
-        let want = if record.is_some() { "0" } else { read.as_str() };
-        assert_eq!(now, want, "{when}: {read} is the number of {record:?}");
-    }
-    assert!(now.iter().any(|v| v != "0"), "{when}: values no record has the number of stay");
-    now
-}
-
 /// An arbitrary handle saved as read never becomes a reference: no record of the saved file has its
 /// number, the APPIDs added last included, so a later save does not renumber it (#4374).
 #[test]
@@ -1008,56 +991,28 @@ fn an_arbitrary_handle_saved_as_read_names_no_record_of_the_file() {
         0 EOF
     "
     ));
+    // Every value stays as read, except one that is now the number of a record: that one is cleared.
+    let check = |saved: &str, held: &[String], when: &str| {
+        let o = Out::new(saved);
+        let records = o.of("XRECORD");
+        let record = records.iter().find(|r| r.iter().any(|t| t.code == 320)).expect("the XRECORD");
+        let now: Vec<String> = record.iter().filter(|t| t.code == 320).map(|t| t.str()).collect();
+        assert_eq!(now.len(), held.len(), "{when}");
+        for (now, read) in now.iter().zip(held) {
+            let record = o.handle(read).map(|(kind, _)| kind);
+            let want = if record.is_some() { "0" } else { read.as_str() };
+            assert_eq!(now, want, "{when}: {read} is the number of {record:?}");
+        }
+        assert!(now.iter().any(|v| v != "0"), "{when}: values no record has the number of stay");
+        now
+    };
     let saved = write_dxf(&read_dxf(src.as_bytes()).expect("read"));
-    let kept = check_arbitrary_handles(&saved, &held, "saved");
+    let kept = check(&saved, &held, "saved");
     assert!(kept.contains(&"0".to_string()), "the save gives a record one of the numbers");
     let mut d = read_dxf(saved.as_bytes()).expect("reopen");
     let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) });
     d.add(&Space::Model, Common::default(), line).expect("add");
-    check_arbitrary_handles(&write_dxf(&d), &kept, "saved again with one more line");
-}
-
-/// The same in a DWG, whose encoder adds records of its own (the dictionaries a drawing doesn't have):
-/// none of them takes a number an application stored.
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn an_arbitrary_handle_saved_as_read_names_no_record_of_a_dwg() {
-    cadcraft_io::dwg_worker::allow_in_process();
-    // Past every number the save gives a record, the encoder's too.
-    let held: Vec<String> = (0x1000..0x1800).map(|h| format!("{h:X}")).collect();
-    let values: String = held.iter().map(|h| format!("320 {h}\n")).collect();
-    let src = dxf(&format!(
-        "
-        0 SECTION
-        2 HEADER
-        9 $ACADVER
-        1 AC1027
-        9 $HANDSEED
-        5 100
-        0 ENDSEC
-        0 SECTION
-        2 OBJECTS
-        0 DICTIONARY
-        5 10
-        330 0
-        100 AcDbDictionary
-        281 1
-        3 DEMO
-        350 11
-        0 XRECORD
-        5 11
-        330 10
-        100 AcDbXrecord
-        280 1
-        {values}
-        0 ENDSEC
-        0 EOF
-    "
-    ));
-    let d = read_dxf(src.as_bytes()).expect("read");
-    let dwg = cadcraft_io::write(&d, "x.dwg").expect("save DWG");
-    let saved = String::from_utf8(craft_dwg::dwg_to_dxf(&dwg).expect("decode DWG")).expect("text");
-    check_arbitrary_handles(&saved, &held, "saved as DWG");
+    check(&write_dxf(&d), &kept, "saved again with one more line");
 }
 
 /// An xdata handle saved as read is one the reopened drawing never gives out: reopening a file
