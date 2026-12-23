@@ -245,6 +245,28 @@ fn layout_copy_keeps_moves_on_their_own_sheet() {
 }
 
 #[test]
+fn layout_copy_remaps_dimension_and_viewport_clip_together() {
+    let (mut s, _, _) = sheet();
+    let v = s.execute("mview", &json!({"option":"polygonal","points":[[20,10],[90,10],[60,70]]})).unwrap();
+    let (line, dim) = copy_sheet(&mut s);
+    s.execute("layout.set", &json!({"name":"Copy"})).unwrap();
+    s.execute("layout.delete", &json!({"name":"Layout1"})).unwrap();
+    shift(&mut s, line);
+    let store = &s.doc().unwrap().layout("Copy").unwrap().entities;
+    let clip = store
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::Viewport(v) => v.clip,
+            _ => None,
+        })
+        .expect("copied viewport clip");
+    assert_ne!(clip, handle(&v["boundary"]));
+    assert!(store.iter().any(|e| e.handle == clip && matches!(e.kind, EntityKind::LwPolyline(_))));
+    check(&s, line, dim);
+    assert_eq!(dimension(&s, dim).p13.xy(), Vec2::new(7., 5.));
+}
+
+#[test]
 fn layout_copy_remaps_both_intersection_sources_across_undo() {
     let (mut s, line, dim) = sheet();
     let v = intersect_start(&mut s, dim);

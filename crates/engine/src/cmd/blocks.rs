@@ -316,7 +316,20 @@ fn insert_scaled(
     grid: Grid,
 ) -> Result<Handle> {
     let blk = s.doc()?.block(name).cloned().ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))?;
-    let mut ins = insert_entity(&blk, at, scale, rotation, base);
+    s.add_entity(EntityKind::Insert(new_reference(&blk, at, scale, rotation, base, value, grid)))
+}
+
+/// The reference [`insert_scaled`] adds.
+fn new_reference(
+    blk: &Block,
+    at: Vec2,
+    scale: Vec3,
+    rotation: f64,
+    base: Option<Vec2>,
+    value: &dyn Fn(usize, &Attrib) -> Option<String>,
+    grid: Grid,
+) -> Insert {
+    let mut ins = insert_entity(blk, at, scale, rotation, base);
     grid.apply(&mut ins);
     let m = ins.transform(blk.base.xy());
     for (i, e) in blk.entities.iter().enumerate() {
@@ -343,7 +356,7 @@ fn insert_scaled(
             });
         }
     }
-    s.add_entity(EntityKind::Insert(ins))
+    ins
 }
 
 fn run_block(s: &mut Session, p: &Value) -> Result<Value> {
@@ -436,7 +449,20 @@ fn insert_json(s: &mut Session, p: &Value, cmd: &str, grid: Grid) -> Result<Valu
     let p = &p;
     let name = str_param(p, "name").ok_or_else(|| bad(cmd, "`name` is required"))?.to_string();
     let at = point_req(cmd, p, "at")?;
-    // `scale`: one factor, or [x, y] for different X and Y scale factors.
+    let scale = scale_param(cmd, p)?;
+    let rot = f64_or(p, "rotation", 0.0).to_radians();
+    let vals = p.get("attribs").and_then(Value::as_object).cloned().unwrap_or_default();
+    let h = insert_scaled(s, &name, at, scale, rot, point_param(p, "basePoint"), &|_, ad| attedit::value_for(&vals, &ad.tag), grid)?;
+    if cmd == "insert" && bool_or(p, "explode", false) {
+        // The EXPLODE command body, not `execute`: INSERT records the one undo step.
+        let explode = find_command("explode").ok_or_else(|| EngineError::UnknownCommand("explode".into()))?;
+        return (explode.run)(s, &json!({ "handles": [h.hex()] })).map(|r| with_cleared(r, cleared));
+    }
+    Ok(with_cleared(attedit::with_unknown_tags(s, h, &vals, json!({ "handle": h.hex() })), cleared))
+}
+
+/// `scale`: one factor, or [x, y] for different X and Y scale factors.
+fn scale_param(cmd: &str, p: &Value) -> Result<Vec3> {
     let scale = match p.get("scale") {
         Some(v) if v.is_array() => point_value(v).ok_or_else(|| bad(cmd, "`scale` must be a number or [x, y]"))?,
         _ => {
@@ -447,16 +473,7 @@ fn insert_json(s: &mut Session, p: &Value, cmd: &str, grid: Grid) -> Result<Valu
     if scale.x == 0.0 || scale.y == 0.0 {
         return Err(bad(cmd, "scale cannot be 0"));
     }
-    let rot = f64_or(p, "rotation", 0.0).to_radians();
-    let vals = p.get("attribs").and_then(Value::as_object).cloned().unwrap_or_default();
-    let by_tag = |_: usize, ad: &Attrib| attedit::value_for(&vals, &ad.tag);
-    let h = insert_scaled(s, &name, at, Vec3::new(scale.x, scale.y, scale.x), rot, point_param(p, "basePoint"), &by_tag, grid)?;
-    if cmd == "insert" && bool_or(p, "explode", false) {
-        // The EXPLODE command body, not `execute`: INSERT records the one undo step.
-        let explode = find_command("explode").ok_or_else(|| EngineError::UnknownCommand("explode".into()))?;
-        return (explode.run)(s, &json!({ "handles": [h.hex()] })).map(|r| with_cleared(r, cleared));
-    }
-    Ok(with_cleared(attedit::with_unknown_tags(s, h, &vals, json!({ "handle": h.hex() })), cleared))
+    Ok(Vec3::new(scale.x, scale.y, scale.x))
 }
 
 /// A result of INSERT of a file with `clearedReferences`, as IMPORT reports it: how many links in
@@ -1039,6 +1056,24 @@ impl InsertM {
         }
     }
 
+    /// The reference of `b` the preview draws with the cursor at `c`.
+    fn reference_at(&self, b: &Block, c: Vec2) -> Insert {
+        // Picking a new base point: the block sits at its definition position.
+        if self.stage == InsStage::BasePoint {
+            return insert_entity(b, self.dropped.unwrap_or(b.base.xy()), Vec3::new(1.0, 1.0, 1.0), 0.0, None);
+        }
+        let at = self.at.unwrap_or(c);
+        let scale = self.scale.unwrap_or_else(|| match (self.stage, self.x_scale) {
+            (InsStage::XScale | InsStage::Corner, _) => Self::corner(at, c).unwrap_or(Vec2::new(1.0, 1.0)),
+            (_, Some(x)) => Vec2::new(x, x),
+            _ => Vec2::new(1.0, 1.0),
+        });
+        let rot = self.rotation.unwrap_or(if self.stage == InsStage::Rotation { at.angle_to(c) } else { 0.0 });
+        let mut ins = insert_entity(b, at, self.scale3(scale), rot, self.base);
+        self.grid().apply(&mut ins);
+        ins
+    }
+
     /// The grid answered so far (one copy for INSERT).
     fn grid(&self) -> Grid {
         Grid::new(self.rows.unwrap_or(1), self.cols.unwrap_or(1), self.row_spacing.unwrap_or(0.0), self.col_spacing.unwrap_or(0.0))
@@ -1495,20 +1530,7 @@ impl Interactive for InsertM {
     fn preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
         let (Some(n), Ok(d)) = (&self.name, s.doc()) else { return Vec::new() };
         let Some(b) = d.block(n) else { return Vec::new() };
-        // Picking a new base point: the block sits at its definition position.
-        if self.stage == InsStage::BasePoint {
-            return vec![EntityKind::Insert(insert_entity(b, self.dropped.unwrap_or(b.base.xy()), Vec3::new(1.0, 1.0, 1.0), 0.0, None))];
-        }
-        let at = self.at.unwrap_or(c);
-        let scale = self.scale.unwrap_or_else(|| match (self.stage, self.x_scale) {
-            (InsStage::XScale | InsStage::Corner, _) => Self::corner(at, c).unwrap_or(Vec2::new(1.0, 1.0)),
-            (_, Some(x)) => Vec2::new(x, x),
-            _ => Vec2::new(1.0, 1.0),
-        });
-        let rot = self.rotation.unwrap_or(if self.stage == InsStage::Rotation { at.angle_to(c) } else { 0.0 });
-        let mut ins = insert_entity(b, at, self.scale3(scale), rot, self.base);
-        self.grid().apply(&mut ins);
-        vec![EntityKind::Insert(ins)]
+        vec![EntityKind::Insert(self.reference_at(b, c))]
     }
     fn attribute_entry(&self) -> Option<AttribEntry> {
         // Only before the first answer: values typed at the command line go on there.
