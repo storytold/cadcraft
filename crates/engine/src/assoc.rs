@@ -413,7 +413,29 @@ pub(crate) fn remeasure(dm: &mut Dimension, d: &Drawing) {
     }
 }
 
-/// After a change: update every associative dimension whose objects changed.
+/// The dimension with its cached measurement and automatic label brought up to date, when a
+/// command edited its own definition points (STRETCH, SCALE, a grip) and left the cached value
+/// behind; `None` when there is nothing to correct. A value that already differs from `prev` was
+/// set by the command (or brought back by UNDO), and one kept through a move is still right, so
+/// both stay. The second value is how far the shared text anchor moved, which the offsets kept
+/// for one annotation scale take off again, as in [`recompute_carrying`].
+fn refresh_stale(prev: &Dimension, dm: &Dimension, d: &Drawing) -> Option<(Dimension, Vec2)> {
+    if dm.block.is_some() || dm.measurement != prev.measurement {
+        return None;
+    }
+    if dm.kind == prev.kind && POINTS.iter().all(|name| def_point(dm, name) == def_point(prev, name)) {
+        return None;
+    }
+    let (mut was, mut now) = (prev.clone(), dm.clone());
+    remeasure(&mut was, d);
+    remeasure(&mut now, d);
+    let changed = (now.measurement - was.measurement).abs() > 1e-9 * (1.0 + was.measurement.abs());
+    let carry = now.text_mid.xy() - dm.text_mid.xy();
+    changed.then_some((now, carry))
+}
+
+/// After a change: update every associative dimension whose objects changed, and the cached
+/// measurement of every dimension the command reshaped directly.
 /// Returns the number of dimensions updated.
 pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
     let mut changes: Vec<(Handle, Dimension, Vec2)> = Vec::new();
@@ -423,9 +445,6 @@ pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
         for store in stores {
             for e in store.iter() {
                 let EntityKind::Dimension(dm) = &e.kind else { continue };
-                if dm.assoc.is_empty() {
-                    continue;
-                }
                 let prev = match before.entity(e.handle).map(|x| &x.kind) {
                     Some(EntityKind::Dimension(p)) => Some(p),
                     _ => None,
@@ -437,11 +456,10 @@ pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
                         || matches!(a.snap, AssocSnap::Intersection { other } if src_changed(before, d, other))
                         || prev.is_some_and(|p| !p.assoc.contains(a))
                 });
-                if !touched {
-                    continue;
-                }
-                let (nd, carry) = recompute_carrying(dm, prev, before, d);
-                if nd != *dm {
+                let followed = touched.then(|| recompute_carrying(dm, prev, before, d)).filter(|(nd, _)| nd != dm);
+                // A command that moved the dimension's points along with its objects leaves
+                // nothing to follow, but the cached measurement still has to be refreshed.
+                if let Some((nd, carry)) = followed.or_else(|| refresh_stale(prev?, dm, d)) {
                     changes.push((e.handle, nd, carry));
                 }
             }

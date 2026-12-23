@@ -221,3 +221,46 @@ fn unequal_shifts_or_a_reversed_span_do_not_carry_the_dimension_line() {
         }
     }
 }
+
+/// The stored measurement and automatic text point, which queries report, follow every edit at
+/// once, not only after a save and reopen (#4379).
+#[test]
+fn queries_report_the_measurement_right_after_an_edit() {
+    let window = json!([[90, -5], [110, 20]]);
+    // Whether the dimension is attached, the edit, and the expected length.
+    // In the first case only the line is edited, and the dimension follows it.
+    for (mode, command, on_dimension, expected) in [
+        (2, "scale", false, 200.0),
+        (2, "scale", true, 200.0),
+        (2, "stretch", true, 140.0),
+        (1, "scale", true, 200.0),
+        (1, "stretch", true, 140.0),
+        (1, "grip.move", true, 140.0),
+    ] {
+        let what = format!("DIMASSOC {mode}, {command}, dimension edited: {on_dimension}");
+        let mut s = Session::new();
+        s.execute("setvar", &json!({"name":"DIMASSOC", "value":mode})).unwrap();
+        let line = s.execute("line", &json!({"points":[[0,0],[100,0]]})).unwrap();
+        let l = Handle::parse_hex(line["handles"][0].as_str().unwrap()).unwrap();
+        let h = handle(&s.execute("dimlinear", &json!({"p1":[0,0], "p2":[100,0], "at":[50,15]})).unwrap());
+        let params = match command {
+            "scale" if on_dimension => json!({"handles":[l.hex(), h.hex()], "base":[0,0], "factor":2}),
+            "scale" => json!({"handles":[l.hex()], "base":[0,0], "factor":2}),
+            "stretch" => json!({"window":window, "delta":[40,0]}),
+            _ => json!({"handle":h.hex(), "index":1, "to":[140,0]}),
+        };
+        let verify = |s: &Session, length: f64| {
+            let d = dim(s, h);
+            assert!((d.p14.x - length).abs() < 1e-9, "{what}: p14 {:?}", d.p14);
+            assert!((d.measurement - length).abs() < 1e-9, "{what}: measurement {}", d.measurement);
+            assert!((d.text_mid.x - length / 2.0).abs() < 1e-9, "{what}: text {:?}", d.text_mid);
+        };
+        verify(&s, 100.0);
+        s.execute(command, &params).unwrap();
+        verify(&s, expected);
+        s.execute("undo", &json!({})).unwrap();
+        verify(&s, 100.0);
+        s.execute("redo", &json!({})).unwrap();
+        verify(&s, expected);
+    }
+}
