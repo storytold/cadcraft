@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use crate::CadApp;
 use crate::icons::{self, Icon};
-use crate::parametric::expr_commit;
+use crate::parametric::retained_expr_commit;
 use crate::theme::Tokens;
 
 const STATE: &str = "textstyle_dialog";
@@ -45,6 +45,8 @@ struct State {
     base: TextStyle,
     /// Why the last entry in a number field was refused, shown until the next one is accepted.
     bad_input: Option<String>,
+    /// In-progress text, even when the numeric editors are not being drawn.
+    numbers: NumberBuffers,
     /// Asking whether to apply the edits before doing this.
     confirm: Option<After>,
     /// The name being typed for New.
@@ -64,6 +66,8 @@ struct State {
     layer: Option<egui::LayerId>,
     /// Docked bodies can share a layer with the drawing and other panels.
     bounds: Option<egui::Rect>,
+    /// Root of the panel's widget subtree in its last pass.
+    panel_root: Option<egui::Id>,
     in_panel: bool,
     /// Whether the keys are the dialog's: the focus is in it, or was and nothing has taken it.
     /// egui drops the focus when an Escape arrives, before this code runs, when a control goes
@@ -88,6 +92,13 @@ struct State {
     sent: Option<Sent>,
     /// A rename sent this pass, until the style command takes it.
     renamed: Option<Renamed>,
+}
+
+#[derive(Clone, Default)]
+struct NumberBuffers {
+    height: Option<String>,
+    width: Option<String>,
+    oblique: Option<String>,
 }
 
 /// A rename on its way to the style command: the action's place in the pass's list, and the names.
@@ -139,6 +150,7 @@ fn switch_surface(st: &mut State, panel: bool) {
         st.last_pass = None;
         st.layer = None;
         st.bounds = None;
+        st.panel_root = None;
         st.has_keys = false;
         st.popup_was = false;
         st.last_focus = None;
@@ -148,15 +160,35 @@ fn switch_surface(st: &mut State, panel: bool) {
     }
 }
 
-fn owns_widget(st: &State, widget: &egui::Response) -> bool {
-    Some(widget.layer_id) == st.layer && st.bounds.is_none_or(|rect| rect.intersects(widget.rect))
+fn owns_widget(ctx: &egui::Context, st: &State, widget: &egui::Response) -> bool {
+    if Some(widget.layer_id) != st.layer {
+        return false;
+    }
+    if !st.in_panel {
+        return true;
+    }
+    let Some(root) = st.panel_root else { return false };
+    let mut id = widget.id;
+    // Follow the actual widget ancestry instead of its visible rectangle: a focused control
+    // may have been scrolled outside the panel, and other docked panels share its layer.
+    for _ in 0..64 {
+        if id == root {
+            return true;
+        }
+        let Some(rect) = ctx.widget_rect_last_pass(id) else { return false };
+        if rect.parent_id == id {
+            break;
+        }
+        id = rect.parent_id;
+    }
+    false
 }
 
 /// Follows who has the keys (see `State::has_keys`) from where the focus and the pointer are.
 fn track_keys(ctx: &egui::Context, st: &mut State, popup_open: bool, pass: u64) {
     let focus = ctx.memory(|memory| memory.focused()).and_then(|id| ctx.read_response(id));
     match focus {
-        Some(ref widget) if owns_widget(st, widget) => st.has_keys = true,
+        Some(ref widget) if owns_widget(ctx, st, widget) => st.has_keys = true,
         // A list or menu: opened from the dialog or from anywhere else, so nothing changes. One that
         // has just closed still shows its item as focused for a pass or two.
         Some(widget) if widget.layer_id.order == egui::Order::Foreground && (popup_open || pass <= st.popup_closed.saturating_add(2)) => {}
@@ -368,9 +400,9 @@ fn restore_popup_focus(ctx: &egui::Context, st: &mut State, pass: u64) {
         // Not when the person has moved the focus to another control of the dialog meanwhile.
         let moved = ctx
             .memory(|memory| memory.focused())
-            .is_some_and(|now| now != id && ctx.read_response(now).is_some_and(|widget| owns_widget(st, &widget)));
+            .is_some_and(|now| now != id && ctx.read_response(now).is_some_and(|widget| owns_widget(ctx, st, &widget)));
         if st.has_keys && !moved {
-            if !st.take_focus && ctx.read_response(id).is_some_and(|widget| widget.enabled() && owns_widget(st, &widget)) {
+            if !st.take_focus && ctx.read_response(id).is_some_and(|widget| widget.enabled() && owns_widget(ctx, st, &widget)) {
                 ctx.memory_mut(|memory| memory.request_focus(id));
             } else {
                 st.take_focus = true;
@@ -402,7 +434,7 @@ fn remember_popup_focus(ctx: &egui::Context, st: &mut State, popup_open: bool, p
         st.popup_closed = pass;
     }
     st.popup_was = popup_now;
-    if let Some(id) = ctx.memory(|memory| memory.focused()).filter(|id| ctx.read_response(*id).is_some_and(|widget| owns_widget(st, &widget))) {
+    if let Some(id) = ctx.memory(|memory| memory.focused()).filter(|id| ctx.read_response(*id).is_some_and(|widget| owns_widget(ctx, st, &widget))) {
         st.last_focus = Some(id);
     }
 }
@@ -418,6 +450,7 @@ fn reset_for_drawing(st: &mut State, uid: u64) {
             last_pass: st.last_pass,
             layer: st.layer,
             bounds: st.bounds,
+            panel_root: st.panel_root,
             in_panel: st.in_panel,
             has_keys: st.has_keys,
             popup_was: st.popup_was,
@@ -468,6 +501,7 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
     if d.text_style(&st.selected).is_none() {
         st.selected = current.clone();
         st.edit = None;
+        st.numbers = NumberBuffers::default();
     }
     let saved = d.text_style(&st.selected).cloned().unwrap_or_default();
     let mut actions: Vec<(&'static str, Value)> = Vec::new();
@@ -548,6 +582,7 @@ pub(crate) fn panel(app: &mut CadApp, ui: &mut egui::Ui, raised: bool) {
     st.bounds = Some(ui.max_rect().intersect(ui.clip_rect()));
     let popup_open = st.popup_was || egui::Popup::is_any_open(&ctx);
     track_keys(&ctx, &mut st, popup_open, pass);
+    st.panel_root = Some(ui.unique_id());
     reset_for_drawing(&mut st, doc_state.uid);
     if raised {
         st.has_keys = true;
@@ -558,6 +593,7 @@ pub(crate) fn panel(app: &mut CadApp, ui: &mut egui::Ui, raised: bool) {
     if d.text_style(&st.selected).is_none() {
         st.selected = current.clone();
         st.edit = None;
+        st.numbers = NumberBuffers::default();
     }
     let saved = d.text_style(&st.selected).cloned().unwrap_or_default();
     let mut actions = Vec::new();
@@ -628,6 +664,7 @@ fn perform(d: &Drawing, st: &mut State, after: After, actions: &mut Vec<(&'stati
         After::Select(name) => {
             st.selected = name;
             st.edit = None;
+            st.numbers = NumberBuffers::default();
             st.bad_input = None;
             st.big_font_on = false;
         }
@@ -644,6 +681,7 @@ fn perform(d: &Drawing, st: &mut State, after: After, actions: &mut Vec<(&'stati
             st.renaming = None;
             // Nor on a refusal from before: the fields show the saved values again.
             st.bad_input = None;
+            st.numbers = NumberBuffers::default();
             *open = false;
         }
     }
@@ -676,6 +714,7 @@ fn confirm_page(
         }
         if ui.button(crate::tl!("No")).clicked() {
             st.edit = None;
+            st.numbers = NumberBuffers::default();
             st.confirm = None;
             perform(d, st, after.clone(), actions, open);
         }
@@ -711,6 +750,7 @@ fn new_page(ui: &mut egui::Ui, d: &Drawing, st: &mut State, saved: &TextStyle, a
             actions.push(("style", apply_params(&trimmed, saved)));
             st.selected = trimmed.clone();
             st.edit = None;
+            st.numbers = NumberBuffers::default();
             st.new_name = None;
         }
         if ui.button(crate::tl!("Cancel")).clicked() {
@@ -781,9 +821,9 @@ fn main_page(
             ui.set_width(330.0);
             font_group(ui, st, &mut v, fonts);
             ui.add_space(6.0);
-            size_group(ui, d, &mut v, st.doc_uid, &mut st.bad_input);
+            size_group(ui, d, &mut v, st);
             ui.add_space(6.0);
-            effects_group(ui, &mut v, st.doc_uid, &mut st.bad_input);
+            effects_group(ui, &mut v, st);
             if let Some(why) = &st.bad_input {
                 // The field went back to its value: say why. Focus stays in the field's row, so
                 // a screen reader is told through a live region.
@@ -820,6 +860,7 @@ fn main_page(
     // another style was chosen or a question is waiting).
     if deleted {
         st.edit = None;
+        st.numbers = NumberBuffers::default();
         st.take_focus = true;
     } else if st.selected == before && st.confirm.is_none() && st.new_name.is_none() && v != shown {
         // What changed this pass goes over the draft, which is measured from the style as the
@@ -1055,18 +1096,25 @@ fn checked_field<T>(
     id: egui::Id,
     shown: &str,
     label: egui::Id,
+    buffer: &mut Option<String>,
     note: &mut Option<String>,
-    accept: impl FnOnce(&str) -> Option<T>,
-    refused: impl FnOnce() -> String,
+    validate: impl FnOnce(&str) -> Result<T, String>,
 ) -> Option<T> {
     // An emptied field is an entry too: refused with the reason, not silently put back.
-    let entered = expr_commit(ui, id, shown, Some(label))?;
-    let value = accept(&entered);
-    *note = if value.is_some() { None } else { Some(refused()) };
-    value
+    let entered = retained_expr_commit(ui, id, shown, Some(label), buffer)?;
+    match validate(&entered) {
+        Ok(value) => {
+            *note = None;
+            Some(value)
+        }
+        Err(why) => {
+            *note = Some(why);
+            None
+        }
+    }
 }
 
-fn size_group(ui: &mut egui::Ui, d: &Drawing, v: &mut TextStyle, doc_uid: u64, note: &mut Option<String>) {
+fn size_group(ui: &mut egui::Ui, d: &Drawing, v: &mut TextStyle, st: &mut State) {
     heading(ui, crate::tl!("Size"));
     ui.checkbox(&mut v.annotative, crate::tl!("Annotative"));
     ui.add_enabled(false, egui::Checkbox::new(&mut false, crate::tl!("Match text orientation to layout")))
@@ -1075,9 +1123,13 @@ fn size_group(ui: &mut egui::Ui, d: &Drawing, v: &mut TextStyle, doc_uid: u64, n
     ui.horizontal(|ui| {
         let label = ui.label(if v.annotative { crate::tl!("Paper Text Height") } else { crate::tl!("Height") });
         let shown = cadcraft_engine::units::format_distance(v.height, lu, lp);
-        let id = egui::Id::unique(("textstyle_height", doc_uid, &v.name));
-        let accept = |t: &str| cadcraft_engine::units::parse_distance(t).filter(|h| h.is_finite() && *h >= 0.0);
-        if let Some(h) = checked_field(ui, id, &shown, label.id, note, accept, || crate::tl!("The height must be a number, 0 or more.").to_string()) {
+        let id = egui::Id::unique(("textstyle_height", st.doc_uid, &v.name));
+        let validate = |t: &str| {
+            cadcraft_engine::units::parse_distance(t)
+                .filter(|h| h.is_finite() && *h >= 0.0)
+                .ok_or_else(|| crate::tl!("The height must be a number, 0 or more.").to_string())
+        };
+        if let Some(h) = checked_field(ui, id, &shown, label.id, &mut st.numbers.height, &mut st.bad_input, validate) {
             v.height = h;
         }
     })
@@ -1092,16 +1144,21 @@ fn trimmed(v: f64) -> String {
     if s == "-0" { "0".into() } else { s.to_string() }
 }
 
-fn effects_group(ui: &mut egui::Ui, v: &mut TextStyle, doc_uid: u64, note: &mut Option<String>) {
+fn effects_group(ui: &mut egui::Ui, v: &mut TextStyle, st: &mut State) {
     heading(ui, crate::tl!("Effects"));
     egui::Grid::new("textstyle_effects").num_columns(2).spacing(vec2(16.0, 6.0)).show(ui, |ui| {
         ui.checkbox(&mut v.upside_down, crate::tl!("Upside down"));
         ui.horizontal(|ui| {
             let label = ui.label(crate::tl!("Width Factor"));
-            let id = egui::Id::unique(("textstyle_width", doc_uid, &v.name));
-            let accept = |t: &str| t.trim().parse::<f64>().ok().filter(|w| w.is_finite() && *w > 0.0 && *w <= 100.0);
-            let why = || crate::tl!("The width factor must be above 0 and at most 100.").to_string();
-            if let Some(w) = checked_field(ui, id, &trimmed(v.width_factor), label.id, note, accept, why) {
+            let id = egui::Id::unique(("textstyle_width", st.doc_uid, &v.name));
+            let validate = |t: &str| {
+                t.trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|w| w.is_finite() && *w > 0.0 && *w <= 100.0)
+                    .ok_or_else(|| crate::tl!("The width factor must be above 0 and at most 100.").to_string())
+            };
+            if let Some(w) = checked_field(ui, id, &trimmed(v.width_factor), label.id, &mut st.numbers.width, &mut st.bad_input, validate) {
                 v.width_factor = w;
             }
         });
@@ -1109,10 +1166,15 @@ fn effects_group(ui: &mut egui::Ui, v: &mut TextStyle, doc_uid: u64, note: &mut 
         ui.checkbox(&mut v.backwards, crate::tl!("Backwards"));
         ui.horizontal(|ui| {
             let label = ui.label(crate::tl!("Oblique Angle"));
-            let id = egui::Id::unique(("textstyle_oblique", doc_uid, &v.name));
-            let accept = |t: &str| t.trim().parse::<f64>().ok().filter(|a| a.is_finite() && a.abs() <= 85.0);
-            let why = || crate::tl!("The oblique angle must be between -85 and 85 degrees.").to_string();
-            if let Some(a) = checked_field(ui, id, &trimmed(v.oblique.to_degrees()), label.id, note, accept, why) {
+            let id = egui::Id::unique(("textstyle_oblique", st.doc_uid, &v.name));
+            let validate = |t: &str| {
+                t.trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|a| a.is_finite() && a.abs() <= 85.0)
+                    .ok_or_else(|| crate::tl!("The oblique angle must be between -85 and 85 degrees.").to_string())
+            };
+            if let Some(a) = checked_field(ui, id, &trimmed(v.oblique.to_degrees()), label.id, &mut st.numbers.oblique, &mut st.bad_input, validate) {
                 v.oblique = a.to_radians();
             }
         });
@@ -1195,6 +1257,33 @@ fn sample(d: &Drawing, style: &TextStyle, w: u32, h: u32, bg: egui::Color32) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn textstyle_panel_owns_a_clipped_control_but_not_a_sibling_panel() {
+        let ctx = egui::Context::default();
+        let mut st = State { in_panel: true, ..State::default() };
+        let mut clipped = None;
+        let mut other = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.vertical(|ui| {
+                st.layer = Some(ui.layer_id());
+                st.panel_root = Some(ui.unique_id());
+                let bounds = egui::Rect::from_min_size(ui.min_rect().min, vec2(150.0, 25.0));
+                st.bounds = Some(bounds);
+                ui.set_clip_rect(bounds);
+                ui.add_space(80.0);
+                clipped = Some(ui.button("Clipped control"));
+            });
+            other = Some(ui.button("Other panel control"));
+        })
+        .drop_without_applying_deltas();
+        let clipped = clipped.unwrap();
+        let other = other.unwrap();
+        assert!(!st.bounds.unwrap().intersects(clipped.rect));
+        assert_eq!(clipped.layer_id, other.layer_id, "shared layer");
+        assert!(owns_widget(&ctx, &st, &clipped), "scrolling cannot take keyboard ownership");
+        assert!(!owns_widget(&ctx, &st, &other), "a different panel must not take ownership");
+    }
 
     #[test]
     fn textstyle_panel_keeps_the_draft_while_hidden_and_applies_through_the_command() {

@@ -46,6 +46,21 @@ fn style_typed_or_from_the_menu_opens_the_same_panel() {
     assert!(app.session.prompt_text().contains("Enter name of text style"), "{}", app.session.prompt_text());
 }
 
+#[test]
+fn textstyle_automation_does_not_open_the_fallback_dialog() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.ui.start_tab = true;
+    assert!(app.run("ui.panel.textstyles", json!({})).is_err());
+    assert!(app.ui.dialog.is_none());
+    menus::activate(&mut app, "ui.panel.textstyles");
+    assert_eq!(app.ui.dialog.as_deref(), Some("textstyle"));
+    app.ui.dialog = None;
+    app.ui.start_tab = false;
+    app.session.docs.clear();
+    assert!(app.run("ui.panel.textstyles", json!({})).is_err());
+    assert!(app.ui.dialog.is_none());
+}
+
 /// The dialog open on a new drawing after `setup`.
 fn dialog(setup: impl FnOnce(&mut CadApp)) -> Harness<'static, CadApp> {
     harness(setup, false)
@@ -289,6 +304,21 @@ fn an_shx_style_font_is_not_shown_as_missing() {
     });
     assert!(h.query_by_label_contains("not installed").is_none());
     assert!(h.query(by().role(Role::ComboBox).value("txt.shx")).is_some(), "the SHX font is shown by its name");
+}
+
+#[test]
+fn an_installed_shx_font_can_be_selected_and_applied() {
+    let name = "cadcraft-textstyle-picker.shx";
+    let bytes = cadcraft_fonts::shx::compile("*0,4,picker test\n6,2,0,0\n*65,4,A\n1,060,020,0\n").unwrap();
+    cadcraft_fonts::shx::register(name, &bytes).unwrap();
+    let mut h = dialog(|_| {});
+    h.get(by().role(Role::ComboBox).value(cadcraft_fonts::BUILTIN_FONT)).click();
+    h.run_steps(3);
+    type_into(&mut h, "", "cadcraft-textstyle-picker");
+    click(&mut h, name);
+    assert_ne!(style(&h, "Standard").font, name, "selection waits for Apply");
+    click(&mut h, "Apply");
+    assert_eq!(style(&h, "Standard").font, name);
 }
 
 #[test]
@@ -683,6 +713,54 @@ fn textstyle_panel_escape_cancels_rename_without_losing_the_draft() {
     assert!(!style(&h, "Spare").upside_down);
     click(&mut h, "Apply");
     assert!(style(&h, "Spare").upside_down);
+}
+
+fn type_uncommitted(h: &mut Harness<'static, CadApp>, label: &str, value: &str) {
+    h.get(by().label(label).role(Role::TextInput)).focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    h.get(by().label(label).role(Role::TextInput)).type_text(value);
+    h.run_steps(2);
+    assert!(h.get(by().label(label).role(Role::TextInput)).is_focused());
+}
+
+fn hide_and_reopen_textstyle_panel(h: &mut Harness<'static, CadApp>) {
+    h.state_mut().run("ui.dock", json!({"operation":"close","panel":"textStyles"})).unwrap();
+    h.run_steps(3);
+    assert!(h.query(by().label("Height").role(Role::TextInput)).is_none());
+    h.state_mut().run("ui.panel.textstyles", json!({})).unwrap();
+    h.run_steps(4);
+}
+
+#[test]
+fn textstyle_panel_preserves_each_uncommitted_number_across_hiding() {
+    let mut h = app_harness();
+    open_full_height_textstyle_panel(&mut h);
+    for (label, value) in [("Height", "2"), ("Width Factor", "0.8"), ("Oblique Angle", "15")] {
+        let before = style(&h, "Standard");
+        type_uncommitted(&mut h, label, value);
+        assert!(!enabled(&h, "Apply"), "the text is still being edited");
+        hide_and_reopen_textstyle_panel(&mut h);
+        assert_eq!(style(&h, "Standard"), before, "hiding does not apply changes");
+        assert!(enabled(&h, "Apply"), "the entry in {label} survives as a draft");
+        click(&mut h, "Apply");
+    }
+    let saved = style(&h, "Standard");
+    assert_eq!(saved.height, 2.0);
+    assert_eq!(saved.width_factor, 0.8);
+    assert!((saved.oblique.to_degrees() - 15.0).abs() < 1e-9);
+}
+
+#[test]
+fn textstyle_panel_validates_uncommitted_text_on_reopening() {
+    let mut h = app_harness();
+    open_full_height_textstyle_panel(&mut h);
+    type_uncommitted(&mut h, "Width Factor", "0");
+    hide_and_reopen_textstyle_panel(&mut h);
+    h.get_by_label("The width factor must be above 0 and at most 100.");
+    assert!(!enabled(&h, "Apply"));
+    assert_eq!(style(&h, "Standard").width_factor, 1.0);
 }
 
 /// Every enabled control of the dialog, as (role, label).

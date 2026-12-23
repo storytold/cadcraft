@@ -34,6 +34,10 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
     // workspace, keep the ordinary dialog available, as STYLESMANAGER does.
     if matches!(id, "style" | "st" | "ui.panel.textstyles") {
         if app.ui.start_tab || app.opening.busy() || app.session.docs.is_empty() {
+            // Automation must not unexpectedly open the fallback dialog.
+            if !params.is_null() {
+                return Some(Err("Text Style Manager requires an active drawing workspace.".into()));
+            }
             app.ui.dialog = Some("textstyle".into());
             return Some(Ok(Value::Null));
         }
