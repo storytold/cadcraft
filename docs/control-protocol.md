@@ -258,7 +258,7 @@ The app and the headless session reply with the same fields.
 `cmdline.input` adds:
 
 - `output`: the history lines the input added. This includes the error message when the line was refused.
-- `error`: the error message, only when the line was refused: an unknown command, or an input the running command refused. A running command asks again and takes the next input of the line, so it may have ended all the same: check `running` before you send the line again. The app works a long LISP routine out over the next frames: a refusal that comes then, of the routine's value or of a script it runs, is only in the `history` and the `output` of a later reply. Many prompts still report a refusal only in `output`, or not at all, so a reply without `error` does not prove that the input was accepted.
+- `error`: the error message, only when the line was refused: an unknown command, or an input the running command refused. A running command asks again and takes the next input of the line, so it may have ended all the same: check `running` before you send the line again. The app works a long LISP routine out over the next frames: a refusal that comes then, of the routine's value or of a script it runs, is only in the `history`. Many prompts still report a refusal only in `output`, or not at all, so a reply without `error` does not prove that the input was accepted.
 
 A refused line still replies `"ok": true`, because the text was typed. Check `error`.
 
