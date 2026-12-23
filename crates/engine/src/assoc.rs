@@ -337,11 +337,16 @@ fn recompute_carrying(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing
     let was = prev.unwrap_or(dm);
     let mut previous = was.assoc.iter();
     nd.assoc.retain(|a| {
-        // DIMARC reflection renames the links in place. Validate each against
-        // its old slot and snap, even if only one endpoint was attached.
+        // A mirror exchanges DIMARC slots in place and edits the source even
+        // when reflection across y=x leaves the endpoints at the same coordinates.
+        // DIMREASSOCIATE can replace one slot with the other on an untouched source.
         let held = previous
             .next()
-            .filter(|old| old.handle == a.handle && exchanged_endpoint(was, old, a))
+            .filter(|old| {
+                old.handle == a.handle
+                    && exchanged_endpoint(was, old, a)
+                    && before.entity(a.handle).zip(after.entity(a.handle)).is_some_and(|(x, y)| !Arc::ptr_eq(x, y))
+            })
             // BREAK and TRIM can change the source while keeping the slot.
             .or_else(|| was.assoc.iter().find(|o| o.point == a.point))
             .unwrap_or(a);
