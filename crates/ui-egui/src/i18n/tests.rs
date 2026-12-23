@@ -192,6 +192,7 @@ fn missing_marked_ui_literals(language: &str) -> BTreeSet<String> {
         "bedit",
         "palettes",
         "managers/textstyle",
+        "managers/linetype",
         "managers/dimstyle",
         "parametric",
         "quick",

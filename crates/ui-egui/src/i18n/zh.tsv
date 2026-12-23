@@ -1557,3 +1557,27 @@ menu	View	视图
 	Drawing list	图形列表
 	Scroll tabs left	向左滚动标签页
 	Scroll tabs right	向右滚动标签页
+	Comma-separated lengths: positive = dash, negative = gap, zero = dot.	用逗号分隔长度：正数为线段，负数为空隙，零为点。
+	Complex pattern: only its description can be edited here.	复杂线型：此处仅可编辑说明。
+	Create	创建
+	Current linetype: {name}	当前线型：{name}
+	Current object scale	新对象线型比例
+	Dash pattern	线段图案
+	Delete linetype	删除线型
+	Edit linetype	编辑线型
+	Edit...	编辑...
+	Every library linetype is loaded.	已加载库中的所有线型。
+	From File...	从文件加载...
+	Global scale factor	全局比例因子
+	Linetype Manager	线型管理器
+	Name (Z–A)	名称（Z–A）
+	New linetype	新建线型
+	New name	新名称
+	New...	新建...
+	No pattern preview available.	无法预览图案。
+	Only unused linetypes can be deleted.	只能删除未使用的线型。
+	Pattern preview (normalized)	图案预览（归一化）
+	Rename linetype	重命名线型
+	Repeat length at these scales: {length}	这些比例下的重复长度：{length}
+	Search linetypes	搜索线型
+	The definition changed. Cancel and reopen the editor.	定义已更改，请取消并重新打开编辑器。

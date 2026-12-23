@@ -355,6 +355,17 @@ fn call(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
     (spec.run)(s, p)
 }
 
+/// The manager deletes exactly one named linetype, never interpreting its name as a wildcard.
+pub(in crate::cmd) fn delete_linetype(s: &mut Session, name: &str) -> Result<Value> {
+    if !candidates(s.doc()?, Kind::Linetypes).iter().any(|n| n.eq_ignore_ascii_case(name)) {
+        return Err(bad("linetype", "the linetype is current, reserved, in use or does not exist"));
+    }
+    if !purge_one(s, Kind::Linetypes, name)? {
+        return Err(bad("linetype", "linetype no longer exists"));
+    }
+    Ok(json!({"name":name}))
+}
+
 /// Purge one named object. `false` when it is in use after all (or gone).
 fn purge_one(s: &mut Session, kind: Kind, name: &str) -> Result<bool> {
     let d = s.doc_mut()?;

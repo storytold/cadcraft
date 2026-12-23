@@ -19,6 +19,8 @@ use crate::{CadApp, Pick};
 mod battman;
 /// The Dimension Style Manager (DIMSTYLE).
 mod dimstyle;
+/// The dockable Linetype Manager (LINETYPE).
+pub(crate) mod linetype;
 /// Named Viewports (View > Viewports > Named Viewports...).
 mod named_vports;
 /// The Text Style dialog (STYLE).
@@ -27,12 +29,14 @@ mod textstyle;
 /// Open the dialog for a typed or menu-invoked command. `None` if `id` has no dialog here or the
 /// call carries parameters.
 pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    if matches!(id, "linetype" | "lt" | "ltype") && params.is_null() {
+        return Some(crate::docking::command(app, false, &json!({"operation":"open","panel":"linetypes"})));
+    }
     if !params.is_null() {
         return None;
     }
     let dialog = match id {
         "battman" => "battman",
-        "linetype" | "lt" | "ltype" => "linetype",
         "ddptype" | "ptype" => "ptype",
         "style" | "st" => "textstyle",
         "dimstyle" | "dimstyle.dimension" | "d" | "dst" | "ddim" => "dimstyle",
@@ -55,7 +59,6 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
 pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool) {
     let action = match name {
         "battman" => battman::dialog(app, ctx, open),
-        "linetype" => linetype(app, ctx, open),
         "ptype" => point_style(app, ctx, open),
         "textstyle" => textstyle::dialog(app, ctx, open),
         "dimstyle" => dimstyle::dialog(app, ctx, open),
@@ -114,125 +117,6 @@ fn no_drawing(ctx: &egui::Context, title: &str, open: &mut bool) {
     egui::Window::new(title).open(open).collapsible(false).resizable(false).show(ctx, |ui| {
         ui.label("Open a drawing first.");
     });
-}
-
-// ---------- Linetype Manager ----------
-
-/// Linetype Manager: current linetype and global scale, loaded linetypes, and load/current actions; returns the command to run after drawing.
-fn linetype(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
-    let t = Tokens::get();
-    let Ok(d) = app.session.doc() else {
-        no_drawing(ctx, "Linetype Manager", open);
-        return None;
-    };
-    let current = d.header.str("CELTYPE", "ByLayer");
-    let ltscale = d.header.f64("LTSCALE", 1.0);
-    let mut rows: Vec<(String, String, Vec<f64>)> =
-        vec![("ByLayer".into(), String::new(), Vec::new()), ("ByBlock".into(), String::new(), Vec::new())];
-    rows.extend(
-        d.linetypes
-            .iter()
-            .filter(|l| !l.name.eq_ignore_ascii_case("ByLayer") && !l.name.eq_ignore_ascii_case("ByBlock"))
-            .map(|l| (l.name.clone(), l.description.clone(), l.pattern.iter().map(|e| e.length).collect())),
-    );
-    let library: Vec<String> = cadcraft_doc::library::standard_linetypes().into_iter().map(|l| l.name).filter(|n| d.linetype(n).is_none()).collect();
-    let mut sel = temp::<String>(ctx, "ltmgr_sel").filter(|s| rows.iter().any(|r| r.0.eq_ignore_ascii_case(s))).unwrap_or_else(|| current.clone());
-    let mut action = None;
-    let mut pick_lin = false;
-    egui::Window::new("Linetype Manager").open(open).default_size(vec2(520.0, 360.0)).resizable(true).show(ctx, |ui| {
-        ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt("ltmgr_load").selected_text("Load...").width(110.0).show_ui(ui, |ui| {
-                if library.is_empty() {
-                    ui.label("Every library linetype is loaded.");
-                } else if ui.selectable_label(false, "All").clicked() {
-                    action = Some(("linetype", json!({ "load": "*" })));
-                }
-                for n in &library {
-                    if ui.selectable_label(false, n).clicked() {
-                        action = Some(("linetype", json!({ "load": n })));
-                    }
-                }
-                // The user's own .lin file (where the host has a file picker).
-                if app.services.pick_open.is_some() {
-                    ui.separator();
-                    if ui.selectable_label(false, "From File...").clicked() {
-                        pick_lin = true;
-                    }
-                }
-            });
-            let is_current = sel.eq_ignore_ascii_case(&current);
-            if ui.add_enabled(!is_current, egui::Button::new("Current")).on_hover_text("Draw new objects with the selected linetype").clicked() {
-                action = Some(("linetype", json!({ "current": sel })));
-            }
-        });
-        ui.label(RichText::new(format!("Current linetype: {current}")).color(t.text_dim));
-        ui.separator();
-        egui::ScrollArea::vertical().max_height(240.0).auto_shrink([false, true]).show(ui, |ui| {
-            egui::Grid::new("ltmgr_grid").striped(true).num_columns(3).spacing(vec2(16.0, 4.0)).show(ui, |ui| {
-                for h in ["Linetype", "Appearance", "Description"] {
-                    ui.label(RichText::new(h).strong());
-                }
-                ui.end_row();
-                for (name, desc, pattern) in &rows {
-                    let mut label = RichText::new(name);
-                    if name.eq_ignore_ascii_case(&current) {
-                        label = label.strong();
-                    }
-                    let r = ui.selectable_label(sel.eq_ignore_ascii_case(name), label);
-                    if r.clicked() {
-                        sel = name.clone();
-                    }
-                    if r.double_clicked() {
-                        action = Some(("linetype", json!({ "current": name })));
-                    }
-                    let (rect, _) = ui.allocate_exact_size(vec2(120.0, 14.0), Sense::hover());
-                    if !matches!(name.as_str(), "ByLayer" | "ByBlock") {
-                        draw_pattern(ui.painter(), rect, pattern, Stroke::new(1.5, t.text));
-                    }
-                    ui.label(RichText::new(desc).color(t.text_dim));
-                    ui.end_row();
-                }
-            });
-        });
-        ui.separator();
-        ui.horizontal(|ui| {
-            let label = ui.label("Global scale factor");
-            if let Some(v) = num_field(ui, "ltmgr_scale", ltscale, Some(label.id)).filter(|v| *v > 0.0) {
-                action = Some(("ltscale", json!({ "scale": v })));
-            }
-        });
-    });
-    set_temp(ctx, "ltmgr_sel", sel);
-    // The user's .lin file, asked for once the window is drawn. Errors are echoed by `run`.
-    if pick_lin {
-        let _ = app.pick_then(Pick::Open, |app, path| app.run("linetype", json!({ "load": "*", "file": path })));
-    }
-    action
-}
-
-/// A linetype sample: dashes (positive lengths), gaps (negative) and dots (zero), two repeats.
-fn draw_pattern(p: &egui::Painter, rect: egui::Rect, pattern: &[f64], stroke: Stroke) {
-    let y = rect.center().y;
-    let total: f64 = pattern.iter().map(|l| l.abs()).sum();
-    if pattern.is_empty() || !total.is_finite() || total <= 0.0 {
-        p.line_segment([egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)], stroke);
-        return;
-    }
-    let k = f64::from(rect.width()) / (total * 2.0);
-    let mut x = f64::from(rect.left());
-    for l in pattern.iter().cycle().take(400) {
-        if x >= f64::from(rect.right()) {
-            break;
-        }
-        let len = l.abs() * k;
-        if *l > 0.0 {
-            let end = (x + len).min(f64::from(rect.right()));
-            p.line_segment([egui::pos2(x as f32, y), egui::pos2(end as f32, y)], stroke);
-        } else if *l == 0.0 {
-            p.circle_filled(egui::pos2(x as f32, y), stroke.width, stroke.color);
-        }
-        x += len.max(1.0);
-    }
 }
 
 // ---------- Point Style ----------

@@ -194,7 +194,9 @@ Shift-Tab to traverse controls and Enter/Space to activate them. The observed re
 the operating system's accessibility tree and does not establish physical input or screen-reader
 acceptance. Unregistered controls still report their actual focus ID, with a null label/role.
 
-The native host restores layout choices from `workspace.json` and saves changes atomically.
+The native host restores layout choices from `workspace-v3.json` and saves changes atomically.
+It imports an earlier `workspace.json` on first use without replacing that file. The browser
+similarly reads its older panel-layout key if the versioned key is absent.
 It stores palette/toolset visibility, selected toolset, collapsed groups, command-line history
 height and related chrome choices. It does not store drawings, command buffers, dialogs or the
 current Start tab. The default directory is `~/Library/Application Support/CADCraft` on macOS,
@@ -208,9 +210,21 @@ file before restarting to resume saving workspace choices.
 
 Tool Sets, Layers, and Properties can be regrouped, split, floated within the app window, closed, and reopened. The drawing canvas stays visible and cannot be closed or turned into a tab. The document/session view is protected. Layouts, active tabs, panel visibility, and floating rectangles are saved with the app's existing UI preferences. These operations do not edit document contents.
 
-Panel IDs: `toolSets`, `layers`, `properties`, `externalReferences`. The protected center is `canvas`.
+Panel IDs: `toolSets`, `layers`, `properties`, `externalReferences`, `linetypes`. The protected center is `canvas`.
 
 `ui.dock` accepts `operation`; basic per-panel operations also require `panel`. The advanced `resizeSplit` operation below uses a split `path` instead of a panel. Basic operations are `open`, `close`, `activate`, `float` (with finite positive `rect: [x, y, width, height]`), or `move` (with `target` and `zone: center|tab|left|right|top|bottom|above|below`, default `center`). Center and tab group with the target; side zones split beside it; above and below add a group in a floating window. `open` and `activate` show a hidden panel at its last place and select it. `ui.dock.reset` restores the default arrangement. Invalid moves return an error without changing the layout.
+
+The Linetype Manager (`linetypes`) opens with typed `LINETYPE`, `LT`, `LTYPE` or **Format > Linetype...**.
+It loads library patterns or user .lin files, previews a selected pattern independently of zoom,
+sets the current type and the global/new-object scale. It creates or edits ordinary dash-gap-dot
+patterns, and lets users rename and purge unused definitions with the existing engine commands.
+Complex patterns may have their descriptions edited but not their shape/text elements.
+JSON `linetype` calls remain engine calls; `{"define":{"name":"CUSTOM","description":"Custom","pattern":[10,-5,0]}}`
+creates a definition in drawing units. Include `replace:true` to update an existing definition;
+omit `pattern` to update just the description. `{"delete":"CUSTOM"}` removes exactly that unused
+linetype, without treating its name as a wildcard. The built-in `SOFT_INSULATION_100` motif is original
+CADCraft geometry, 100 mm high at scale 1 in a millimetre drawing, 140 mm at scale 1.4.
+CADCraft renders it without an external SHX file; other viewers may require a compatible shape file.
 
 The QuickCalc palette (`quickCalc`) is not part of the default arrangement. Typed `QUICKCALC`/`QC`
 and `ui.panel.quickcalc` explicitly open and activate it: it floats the first time and later

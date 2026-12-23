@@ -117,6 +117,9 @@ fn shape(d: &Drawing, el: &cadcraft_doc::DashElement, scale: f64) -> Option<Shap
     let number = el.shape.filter(|n| *n != 0)?;
     let style = el.style.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
     let file = d.text_style(style).map_or_else(|| style.to_string(), |ts| ts.font.clone());
+    if number == 1 && file.eq_ignore_ascii_case(cadcraft_doc::library::INSULATION_SHAPE_FILE) {
+        return insulation_shape(el.scale * scale, el.length.abs() * scale);
+    }
     let font = cadcraft_fonts::shx::find(&file)?;
     let glyph = font.glyph(number, false)?;
     let k = if el.scale.is_finite() && el.scale > 0.0 { el.scale } else { 1.0 } * scale / font.units_per_height();
@@ -125,6 +128,37 @@ fn shape(d: &Drawing, el: &cadcraft_doc::DashElement, scale: f64) -> Option<Shap
     }
     let strokes = glyph.strokes.iter().map(|s| s.iter().map(|p| *p * k).collect()).collect();
     Some(Shaped { strokes, width: glyph.advance.x * k, ..Shaped::default() })
+}
+
+/// Alternating rounded caps on a half-pitch stagger joined by sloping flanks.
+fn insulation_shape(thickness: f64, repeat: f64) -> Option<Shaped> {
+    if !thickness.is_finite() || thickness <= 0.0 || !repeat.is_finite() || repeat <= 0.0 {
+        return None;
+    }
+    // Older drawings store a wider dash period. Fit whole loops into that period
+    // so adjoining shape placements meet without changing the saved linetype.
+    let count = (repeat / (cadcraft_doc::library::INSULATION_PITCH_RATIO * thickness)).round().clamp(1., 32.) as usize;
+    let pitch = repeat / count as f64;
+    let tilt = 15_f64.to_radians();
+    // The centre-to-centre displacement projected on the flank normal is two radii.
+    // Saved dash periods can be arbitrary. Fit the measured profile horizontally
+    // when the period differs, keeping the caps disjoint even for narrow dashes.
+    let profile_pitch = thickness * cadcraft_doc::library::INSULATION_PITCH_RATIO;
+    let horizontal_scale = pitch / profile_pitch;
+    let radius = (0.5 * profile_pitch * tilt.cos() + thickness * tilt.sin()) / (2. * (1. + tilt.sin()));
+    let center_y = thickness * 0.5 - radius;
+    let mut stroke = Vec::new();
+    for i in 0..count {
+        let x = (i as f64 + 0.5) * profile_pitch;
+        for (cx, cy, sign) in [(x, center_y, 1.), (x + 0.5 * profile_pitch, -center_y, -1.)] {
+            for step in 0..=28 {
+                let angle = (7.5 * step as f64).to_radians() - tilt;
+                stroke.push(Vec2::new((cx - radius * angle.cos()) * horizontal_scale, cy + sign * radius * angle.sin()));
+            }
+        }
+    }
+    stroke.push(stroke[0] + Vec2::new(repeat, 0.));
+    Some(Shaped { strokes: vec![stroke], width: repeat, ..Shaped::default() })
 }
 
 /// The text and shape elements of `lt`, scaled by `scale`, in pattern order.
@@ -217,6 +251,61 @@ impl Walk<'_> {
 mod tests {
     use super::*;
     use cadcraft_doc::DashElement;
+
+    #[test]
+    fn linetype_manager_soft_insulation_140_has_staggered_caps_and_backward_flanks() {
+        let drawing = Drawing::new_metric();
+        let standard = cadcraft_doc::library::standard_linetypes_for(&drawing).into_iter().find(|lt| lt.name == "SOFT_INSULATION_100").unwrap();
+        let measured = standard.pattern_length() * 1.4;
+        assert!((measured - 49.4).abs() < 1e-9);
+        for repeat in [measured, 49., 210.] {
+            let shape = insulation_shape(140., repeat).unwrap();
+            let line = &shape.strokes[0];
+            let tops: Vec<_> = line.iter().filter(|p| (p.y - 70.).abs() < 1e-9).collect();
+            let bottoms: Vec<_> = line.iter().filter(|p| (p.y + 70.).abs() < 1e-9).collect();
+            let pitch = repeat / tops.len() as f64;
+            assert!((pitch / 140. - 0.35).abs() < 0.03);
+            assert_eq!(tops.len(), bottoms.len());
+            assert!((bottoms[0].x - tops[0].x - pitch / 2.).abs() < 1e-9);
+            assert!(line.windows(2).any(|v| v[1].x < v[0].x && v[1].y < v[0].y));
+            assert!((line.last().unwrap().x - line[0].x - repeat).abs() < 1e-9);
+            if repeat == measured {
+                let near = |a: f64, b: f64| assert!((a - b).abs() < 0.06, "{a} != {b}");
+                near(tops[0].y - bottoms[0].y, 140.);
+                near((line[28].x - line[0].x).abs(), 46.1);
+                near((line[29] - line[28]).len(), 82.7);
+                let radius = tops[0].y - line[2].y;
+                near(radius, 23.9);
+                near(pitch - 2. * radius, 1.7);
+                let flank = line[29] - line[28];
+                near(2. * flank.x.abs().atan2(flank.y.abs()).to_degrees(), 30.);
+            }
+            let mut joined = line.clone();
+            for offset in [repeat, 2. * repeat] {
+                joined.extend(line.iter().skip(1).map(|p| *p + Vec2::new(offset, 0.)));
+            }
+            let edges: Vec<_> = joined.windows(2).map(|v| cadcraft_geom::Line { a: v[0], b: v[1] }).collect();
+            for (i, edge) in edges.iter().enumerate() {
+                for other in edges.iter().skip(i + 2) {
+                    assert!(cadcraft_geom::line_line(edge, other).is_none(), "insulation flanks intersect");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn linetype_manager_insulation_draws_and_previews_without_a_shape_file() {
+        let d = Drawing::new_metric();
+        let lt = cadcraft_doc::library::standard_linetypes_for(&d).into_iter().find(|lt| lt.name == "SOFT_INSULATION_100").unwrap();
+        let shapes = texts(&d, &[Vec2::ZERO, Vec2::new(500.0, 0.0)], &lt, 1.4, 0.0, Layout::Open);
+        assert!(!shapes.is_empty());
+        let stroke = &shapes[0].strokes[0];
+        let min = stroke.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+        let max = stroke.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max);
+        assert!((max - min - 140.0).abs() < 1e-6);
+        let preview = crate::linetype_preview(&d, &lt);
+        assert!(preview.iter().flatten().any(|p| p.y.abs() > 1.0));
+    }
 
     fn gas() -> Linetype {
         Linetype {

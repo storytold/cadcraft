@@ -1628,3 +1628,26 @@
 	Drawing list	Liste des dessins
 	Scroll tabs left	Faire défiler les onglets vers la gauche
 	Scroll tabs right	Faire défiler les onglets vers la droite
+	Comma-separated lengths: positive = dash, negative = gap, zero = dot.	Longueurs séparées par des virgules : positif = trait, négatif = espace, zéro = point.
+	Complex pattern: only its description can be edited here.	Motif complexe : seule sa description peut être modifiée ici.
+	Create	Créer
+	Current linetype: {name}	Type de ligne courant : {name}
+	Current object scale	Échelle des nouveaux objets
+	Dash pattern	Motif de ligne
+	Delete linetype	Supprimer le type de ligne
+	Edit linetype	Modifier le type de ligne
+	Edit...	Modifier...
+	Every library linetype is loaded.	Tous les types de ligne de la bibliothèque sont chargés.
+	From File...	Depuis un fichier...
+	Global scale factor	Facteur d’échelle global
+	Linetype Manager	Gestionnaire des types de ligne
+	Name (Z–A)	Nom (Z–A)
+	New linetype	Nouveau type de ligne
+	New name	Nouveau nom
+	No pattern preview available.	Aperçu du motif indisponible.
+	Only unused linetypes can be deleted.	Seuls les types de ligne inutilisés peuvent être supprimés.
+	Pattern preview (normalized)	Aperçu du motif (ajusté)
+	Rename linetype	Renommer le type de ligne
+	Repeat length at these scales: {length}	Longueur du motif à ces échelles : {length}
+	Search linetypes	Rechercher un type de ligne
+	The definition changed. Cancel and reopen the editor.	La définition a changé. Annulez puis rouvrez l’éditeur.
