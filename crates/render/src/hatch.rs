@@ -8,6 +8,7 @@
 //! line (as linetypes already are), and nothing is generated outside the view. Plots, exports and
 //! picks pass `min_dash = 0` and `view = None` and get every line.
 
+use super::fill::MAX_FILL_EDGES;
 use super::{Builder, Ctx, Ink, ink, max_scale};
 use cadcraft_color::{Color, Rgb};
 use cadcraft_doc::library::{PatternLine, effective_hatch_pattern_scale, pattern_for};
@@ -186,8 +187,41 @@ pub fn fill_loops(h: &Hatch, tol: f64) -> Vec<Vec<Vec2>> {
     fill_loop_indices(h, tol).into_iter().map(|(_, l)| l).collect()
 }
 
+/// How much coarser than asked the arcs of a hatch may be sampled so that it stays within what can be
+/// filled, in the order tried.
+const COARSER: [f64; 2] = [3.0, 10.0];
+
 /// [`fill_loops`] with the index in `h.loops` of each loop kept (AREA measures those exactly).
 pub fn fill_loop_indices(h: &Hatch, tol: f64) -> Vec<(usize, Vec<Vec2>)> {
+    let max_depth = match h.style {
+        1 => Some(1),
+        2 => Some(0),
+        _ => None,
+    };
+    let island_work = |loops: &[(usize, Vec<Vec2>)]| loops.len().saturating_mul(points(loops));
+    let too_fine = |loops: &[(usize, Vec<Vec2>)]| points(loops) > MAX_FILL_EDGES || (max_depth.is_some() && island_work(loops) > MAX_ISLAND_WORK);
+    let mut loops = tessellated_loops(h, tol);
+    // Thousands of round islands drawn finely can pass what is filled, or tested for islands.
+    // Slightly flatter arcs are better than no fill, or islands the style leaves out.
+    if h.loops.iter().flat_map(|l| &l.vertices).any(|v| v.bulge != 0.0) {
+        for factor in COARSER {
+            if !too_fine(&loops) {
+                break;
+            }
+            loops = tessellated_loops(h, tol * factor);
+        }
+    }
+    let Some(max_depth) = max_depth.filter(|_| island_work(&loops) <= MAX_ISLAND_WORK) else { return loops };
+    let depths = nesting_depths(&loops.iter().map(|(_, l)| l.as_slice()).collect::<Vec<_>>());
+    loops.into_iter().zip(depths).filter(|(_, depth)| *depth <= max_depth).map(|(l, _)| l).collect()
+}
+
+fn points(loops: &[(usize, Vec<Vec2>)]) -> usize {
+    loops.iter().map(|(_, l)| l.len()).sum()
+}
+
+/// The boundary loops of `h` as polygons, with the index of each in `h.loops`, without repeats.
+fn tessellated_loops(h: &Hatch, tol: f64) -> Vec<(usize, Vec<Vec2>)> {
     // One point budget for all the loops: many short arcs across loops must not add up unbounded.
     let mut budget = cadcraft_geom::MAX_TESSELLATED_POINTS;
     // Source loops that are the same boundary up to start vertex and winding are tessellated once and
@@ -207,18 +241,7 @@ pub fn fill_loop_indices(h: &Hatch, tol: f64) -> Vec<(usize, Vec<Vec2>)> {
             (i, l.outer, pts)
         })
         .collect();
-    let loops: Vec<(usize, Vec<Vec2>)> = dedup_roles(roled).into_iter().map(|(i, _, l)| (i, l)).collect();
-    let max_depth = match h.style {
-        1 => 1,
-        2 => 0,
-        _ => return loops,
-    };
-    let verts: usize = loops.iter().map(|(_, l)| l.len()).sum();
-    if loops.len().saturating_mul(verts) > MAX_ISLAND_WORK {
-        return loops;
-    }
-    let depths = nesting_depths(&loops.iter().map(|(_, l)| l.as_slice()).collect::<Vec<_>>());
-    loops.into_iter().zip(depths).filter(|(_, depth)| *depth <= max_depth).map(|(l, _)| l).collect()
+    dedup_roles(roled).into_iter().map(|(i, _, l)| (i, l)).collect()
 }
 
 /// Start index of the least rotation of `s` (two-pointer scan, O(n)).
@@ -864,6 +887,54 @@ mod tests {
     use super::*;
     use cadcraft_doc::{Hatch, HatchLoop};
     use cadcraft_geom::PolyVertex;
+
+    /// A solid hatch of the round loops `(x, y, radius)`, each two half circles.
+    fn discs(loops: &[(f64, f64, f64)], style: u8) -> Hatch {
+        let arc = |x: f64, y: f64| PolyVertex { bulge: 1.0, ..PolyVertex::new(Vec2::new(x, y)) };
+        let disc = |&(x, y, r): &(f64, f64, f64)| HatchLoop {
+            vertices: vec![arc(x - r, y), arc(x + r, y)],
+            outer: true,
+            boundary_flags: None,
+            sources: vec![],
+        };
+        Hatch {
+            origin: Vec2::ZERO,
+            pattern: "SOLID".into(),
+            solid: true,
+            loops: loops.iter().map(disc).collect(),
+            scale: 1.0,
+            angle: 0.0,
+            associative: false,
+            style,
+            elevation: 0.0,
+            gradient: None,
+            background: None,
+            pattern_lines: vec![],
+            pixel_size: None,
+        }
+    }
+
+    fn in_rows(n: usize) -> Vec<(f64, f64, f64)> {
+        (0..n).map(|i| ((i % 80) as f64 * 7.0, (i / 80) as f64 * 7.0, 3.0)).collect()
+    }
+
+    /// Thousands of small discs, drawn finely enough to pass the fill's edge limit, are still filled.
+    #[test]
+    fn many_finely_drawn_discs_are_still_filled() {
+        let loops = fill_loops(&discs(&in_rows(4000), 0), 0.005);
+        let (tris, whole) = crate::fill::triangulate_evenodd_whole(&loops);
+        let area: f64 = tris.chunks(3).map(|t| ((t[1] - t[0]).cross(t[2] - t[0]) / 2.0).abs()).sum();
+        let want = 4000.0 * std::f64::consts::PI * 9.0;
+        assert!(whole && (area / want - 1.0).abs() < 0.02, "filled {area} of {want}");
+    }
+
+    /// The Ignore style still leaves out a disc inside another when the loops are drawn finely.
+    #[test]
+    fn many_finely_drawn_discs_keep_their_island_style() {
+        let mut loops = in_rows(599);
+        loops.push((0.0, 0.0, 2.9));
+        assert_eq!(fill_loops(&discs(&loops, 2), 0.005).len(), 599);
+    }
 
     #[test]
     fn fill_loops_deduplicates_coincident_loops() {
