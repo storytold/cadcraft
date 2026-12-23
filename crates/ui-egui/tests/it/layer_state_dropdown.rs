@@ -78,3 +78,37 @@ fn the_dropdown_says_so_when_there_are_no_saved_states() {
     h.run_steps(3);
     assert!(h.query_by_label("No saved layer states").is_some());
 }
+
+/// Where the text `text` was painted in the last frame.
+fn painted_text_rects(shape: &egui::Shape, text: &str, out: &mut Vec<egui::Rect>) {
+    match shape {
+        egui::Shape::Text(t) if t.galley.text() == text => out.push(shape.visual_bounding_rect()),
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| painted_text_rects(s, text, out)),
+        _ => {}
+    }
+}
+
+#[test]
+fn a_long_state_name_stays_inside_the_dropdown_and_is_shown_whole_on_hover() {
+    let name = "Plan view with the furniture and ceiling grid and every annotation layer switched on for review";
+    let mut app = CadApp::new(Session::default(), Services::default());
+    app.run("layerstate.save", json!({ "name": name })).unwrap();
+    let mut h = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(SCREEN).build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(&ui.ctx().clone());
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(5);
+    // The accessible name stays the whole name.
+    let combo = h.get_by_role_and_label(Role::ComboBox, name).rect();
+    let mut texts = Vec::new();
+    h.output().shapes.iter().for_each(|s| painted_text_rects(&s.shape, name, &mut texts));
+    assert!(!texts.is_empty(), "the dropdown paints the state's name");
+    assert!(texts.iter().all(|r| r.left() >= combo.left() && r.right() <= combo.right() - 18.0), "clear of the chevron: {texts:?} in {combo:?}");
+    assert!(h.query_by_role_and_label(Role::Label, name).is_none(), "no tooltip before the hover");
+    h.get_by_role_and_label(Role::ComboBox, name).hover();
+    h.run_steps(10);
+    assert!(h.query_by_role_and_label(Role::Label, name).is_some(), "the tooltip shows the whole name");
+}
