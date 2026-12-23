@@ -461,8 +461,11 @@ fn an_object_replaced_at_the_same_count_is_found() {
     assert!(d.foreign.text_field(h).is_some());
 }
 
-/// A text with an uncached field and the objects `prepare` added, as read from a file: the field
-/// is dropped from it through the API, as saving an edited text does.
+/// A text with an uncached field and the objects `prepare` added, as read from a file. The drawing
+/// is saved, read, edited and saved again, which must leave the text showing the edit. The drawing
+/// returned is the one before the save with the field dropped from it as the writer drops it: the
+/// reader keeps no emptied or unreferenced dictionary, so what the drop leaves of them shows
+/// only here.
 fn dropped_after(prepare: impl FnOnce(&mut Drawing, Handle, Handle)) -> Drawing {
     let mut d = Drawing::new_metric();
     d.layouts.push(Layout::new("S1", 10));
@@ -470,9 +473,9 @@ fn dropped_after(prepare: impl FnOnce(&mut Drawing, Handle, Handle)) -> Drawing 
     let dict = field_objects(&mut d, h, CODE, "");
     Arc::make_mut(&mut d.foreign).entities.insert(h, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
     prepare(&mut d, h, dict);
+    let (_, again, texts) = saved_after_an_edit(&d);
+    assert!(shows_edit(&again, texts[0]), "the reopened text shows the edit and no field");
     Arc::make_mut(&mut d.foreign).drop_text_field(h);
-    // Saving what is left completes.
-    let _ = cadcraft_io::write_dxf(&d);
     d
 }
 
@@ -481,49 +484,43 @@ fn shows_edit(d: &Drawing, h: Handle) -> bool {
     d.foreign.text_field(h).is_none() && matches!(&d.entity(h).map(|e| &e.kind), Some(EntityKind::Text(t)) if t.value == "HELLO")
 }
 
-/// A field too large to take whole (very many children it owns): the text is still detached and
-/// shows its edit after a save and read-back; its objects are left whole, not removed in part.
+/// A field too large to take whole (very many children it owns) stays on its text, whole: taken
+/// apart from its dictionary it would not be written.
 #[test]
-fn a_field_with_very_many_children_is_detached_and_its_objects_left() {
-    fn many(d: &mut Drawing, _: Handle, _: Handle) {
-        let top = top_of(d);
-        let extra: Vec<Handle> = (0..20_000).map(|_| d.new_handle()).collect();
-        for &c in &extra {
-            Arc::make_mut(&mut d.foreign).objects.push(ForeignObject {
-                handle: c,
-                kind: "XRECORD".into(),
-                tags: vec![tag(5, &c.hex()), tag(330, &top.hex())],
-            });
-        }
-        let o = object_mut(d, top);
-        let at = o.tags.iter().position(|t| t.code == 97).unwrap();
-        o.tags.splice(at..at, extra.iter().map(|c| tag(360, &c.hex())));
+fn a_field_with_very_many_children_is_left_as_it_is() {
+    let (mut d, _, _) = one_field();
+    let top = top_of(&d);
+    let extra: Vec<Handle> = (0..20_000).map(|_| d.new_handle()).collect();
+    for &c in &extra {
+        Arc::make_mut(&mut d.foreign).objects.push(ForeignObject {
+            handle: c,
+            kind: "XRECORD".into(),
+            tags: vec![tag(5, &c.hex()), tag(330, &top.hex())],
+        });
     }
-    let (again, h) = edited_after(many);
-    assert!(shows_edit(&again, h));
-    // The objects are left whole: all the records are still there.
-    let kept = dropped_after(many);
-    assert_eq!(kept.foreign.objects.iter().filter(|o| o.kind == "XRECORD").count(), 20_000);
-    assert_eq!(kept.foreign.objects.iter().filter(|o| o.kind == "FIELD").count(), 2, "both fields stay");
-    let top = top_of(&kept);
-    assert!(
-        kept.foreign.objects.iter().any(|o| o.kind == "FIELD" && o.tags.iter().any(|t| t.code == 330 && t.value == top.hex())),
-        "the child field stays"
-    );
-    assert!(kept.foreign.objects.iter().any(|o| o.kind == "DICTIONARY" && o.tags.iter().any(|t| t.value == "TEXT")), "the field dictionary stays");
+    let o = object_mut(&mut d, top);
+    let at = o.tags.iter().position(|t| t.code == 97).unwrap();
+    o.tags.splice(at..at, extra.iter().map(|c| tag(360, &c.hex())));
+
+    let (saved, again, texts) = saved_after_an_edit(&d);
+    assert!(again.foreign.text_field(texts[0]).is_some(), "the field stays attached");
+    assert_eq!(fields_written(&saved), 2);
+    assert_eq!(again.foreign.objects.iter().filter(|o| o.kind == "XRECORD").count(), 20_000);
 }
 
-/// A field with very many links to nothing is looked at within bounds; the text is still
-/// detached and shows its edit after a save and read-back.
+/// A field with very many links to nothing is looked at within bounds, and stays on its text,
+/// whole.
 #[test]
-fn a_field_with_very_many_dangling_links_is_detached() {
-    let (again, h) = edited_after(|d, _, _| {
-        let top = top_of(d);
-        let o = object_mut(d, top);
-        let at = o.tags.iter().position(|t| t.code == 97).unwrap();
-        o.tags.splice(at..at, (0..100_000u64).map(|n| tag(360, &format!("{:X}", 0x900_000 + n))));
-    });
-    assert!(shows_edit(&again, h));
+fn a_field_with_very_many_dangling_links_is_left_as_it_is() {
+    let (mut d, _, _) = one_field();
+    let top = top_of(&d);
+    let o = object_mut(&mut d, top);
+    let at = o.tags.iter().position(|t| t.code == 97).unwrap();
+    o.tags.splice(at..at, (0..100_000u64).map(|n| tag(360, &format!("{:X}", 0x900_000 + n))));
+
+    let (saved, again, texts) = saved_after_an_edit(&d);
+    assert!(again.foreign.text_field(texts[0]).is_some(), "the field stays attached");
+    assert_eq!(fields_written(&saved), 2);
 }
 
 /// A field dictionary that names no owner is detached from the edited text whether it is
@@ -622,6 +619,12 @@ fn a_field_key_before_the_dictionary_groups_keeps_them() {
             handle: x,
             kind: "DICTIONARY".into(),
             tags: vec![tag(5, &x.hex()), tag(330, &dict.hex())],
+        });
+        // What the other entry names, so that a save keeps the entry.
+        Arc::make_mut(&mut d.foreign).objects.push(ForeignObject {
+            handle: Handle::parse_hex(&other).unwrap(),
+            kind: "XRECORD".into(),
+            tags: vec![tag(5, &other), tag(330, &dict.hex())],
         });
         let o = object_mut(d, dict);
         let at = o.tags.iter().position(|t| t.code == 3).unwrap();
@@ -814,15 +817,16 @@ fn dropping_a_shared_field_only_unlinks_that_text() {
     let space = Space::Paper("S1".into());
     let a = d.add(&space, Common::default(), EntityKind::Text(text("MODEL", 20.0))).unwrap();
     let b = d.add(&space, Common::default(), EntityKind::Text(text("MODEL", 40.0))).unwrap();
-    let dict = field_objects(&mut d, a, CODE, "MODEL");
+    // Uncached, so that an edit of the text is what drops its field on save.
+    let dict = field_objects(&mut d, a, CODE, "");
     for h in [a, b] {
         Arc::make_mut(&mut d.foreign).entities.insert(h, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
     }
-    let objects = d.foreign.objects.clone();
-    Arc::make_mut(&mut d.foreign).drop_text_field(a);
-    assert!(d.foreign.text_field(a).is_none());
-    assert_eq!(d.foreign.text_field(b).map(|f| f.cached), Some("MODEL".to_string()));
-    assert_eq!(d.foreign.objects, objects);
+    let (saved, again, texts) = saved_after_an_edit(&d);
+    assert!(shows_edit(&again, texts[0]));
+    assert!(again.foreign.text_field(texts[1]).is_some(), "the other text keeps its field");
+    assert_eq!(fields_written(&saved), 2);
+    assert_eq!(dangling(&again), []);
 }
 
 /// Gives `other` an extension dictionary of its own whose `ACAD_FIELD` entry names the field
@@ -1217,4 +1221,127 @@ fn viewport_bounds_forget_the_blocks_when_the_tab_changes() {
     let short = measured.entity_bounds(&d, e);
     let long = measured.on_tab(LONG_SHEET).entity_bounds(&d, e);
     assert!(long.width() > 2.0 * short.width(), "{short:?} {long:?}");
+}
+
+/// An edited text's own links to its field, other than the entry that names it, still count: the
+/// field stays rather than leave them naming nothing.
+#[test]
+fn a_field_its_own_text_links_again_is_kept() {
+    let (mut d, _, dict) = one_field();
+    let top = top_of(&d);
+    let o = object_mut(&mut d, dict);
+    o.tags.extend([tag(3, "MYKEY"), tag(350, &top.hex())]);
+    assert_the_field_stays(&d);
+
+    let (mut d, h, _) = one_field();
+    let xdata = vec![tag(1001, "MYAPP"), tag(1005, &top_of(&d).hex())];
+    d.modify_entity(h, |e| e.common.xdata = xdata).unwrap();
+    assert_the_field_stays(&d);
+}
+
+/// A field dictionary that names no owner, hard-linked by the edited text, goes to the text that
+/// still names it, which keeps its field.
+#[test]
+fn an_unowned_hard_linked_field_dictionary_goes_to_the_text_that_stays() {
+    for owner in [Some("0"), None] {
+        let (mut d, _, dict) = one_field();
+        let b = d.add(&Space::Paper("S1".into()), Common::default(), EntityKind::Text(text("MODEL", 40.0))).unwrap();
+        let (second, fields) = name_the_same_fields(&mut d, b, dict);
+        let o = object_mut(&mut d, fields);
+        o.tags.retain(|t| t.code != 330);
+        if let Some(owner) = owner {
+            o.tags.insert(1, tag(330, owner));
+        }
+        object_mut(&mut d, dict).tags.iter_mut().filter(|t| t.code == 350).for_each(|t| t.code = 360);
+
+        let (saved, again, texts) = saved_after_an_edit(&d);
+        assert!(shows_edit(&again, texts[0]), "{owner:?}");
+        assert!(again.foreign.text_field(texts[1]).is_some(), "{owner:?}: the other text keeps its field");
+        assert_eq!(fields_written(&saved), 2, "{owner:?}");
+        assert_eq!(owner_of_the_fields(&again), again.foreign.entities.get(&texts[1]).and_then(|x| x.xdict).unwrap().hex(), "{owner:?}");
+        assert_eq!(dangling(&again), [], "{owner:?}");
+        assert_ne!(second.0, 0);
+    }
+}
+
+/// Many texts whose fields must stay do not keep another edited text from letting go of its own.
+#[test]
+fn a_chain_of_kept_fields_does_not_keep_the_others() {
+    let mut d = Drawing::new_metric();
+    d.layouts.push(Layout::new("S1", 10));
+    let mut tops: Vec<Handle> = Vec::new();
+    for k in 0..11 {
+        let h = d.add(&Space::Paper("S1".into()), Common::default(), EntityKind::Text(text("MODEL", 20.0 * f64::from(k)))).unwrap();
+        let dict = field_objects(&mut d, h, CODE, "");
+        Arc::make_mut(&mut d.foreign).entities.insert(h, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
+        // Each text but the first and the last also links the field of the one before it.
+        if let Some(&before) = tops.last().filter(|_| k < 10) {
+            d.modify_entity(h, |e| e.common.xdata = vec![tag(1001, "MYAPP"), tag(1005, &before.hex())]).unwrap();
+        }
+        let known: Vec<Handle> = tops.clone();
+        let top = d
+            .foreign
+            .objects
+            .iter()
+            .find(|o| o.kind == "FIELD" && !known.contains(&o.handle) && o.tags.iter().any(|t| t.code == 1 && t.value == "_text"));
+        tops.push(top.unwrap().handle);
+    }
+    // Something else holds the last field of the chain.
+    held_by_a_record(&mut d, tops[9]);
+
+    let mut back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
+    let texts = texts_of(&back);
+    for &h in &texts {
+        edit(&mut back, h, "HELLO");
+    }
+    let again = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&back).as_bytes()).unwrap();
+    let texts = texts_of(&again);
+    assert!(shows_edit(&again, texts[10]), "the text nothing links lets go");
+    assert!(texts.iter().take(10).all(|&h| again.foreign.text_field(h).is_some()), "the linked fields stay");
+    assert_eq!(dangling(&again), []);
+}
+
+/// The record a file kept for an attribute that is gone does not take over a shared field: it is
+/// not written, so the field would be lost with it.
+#[test]
+fn the_record_of_a_gone_attribute_does_not_take_a_shared_field() {
+    let (mut d, _, _) = one_field();
+    d.blocks.insert("TB".into(), Arc::new(Block::new("TB")));
+    let insert = Insert {
+        block: "TB".into(),
+        insert: Vec3::new(0.0, 50.0, 0.0),
+        scale: Vec3::new(1.0, 1.0, 1.0),
+        rotation: 0.0,
+        attribs: Vec::new(),
+        cols: 1,
+        rows: 1,
+        col_spacing: 0.0,
+        row_spacing: 0.0,
+        clip: None,
+    };
+    d.add(&Space::Paper("S1".into()), Common::default(), EntityKind::Insert(insert)).unwrap();
+    d.add(&Space::Paper("S1".into()), Common::default(), EntityKind::Text(text("MODEL", 40.0))).unwrap();
+
+    let mut back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
+    let (a, b) = (texts_of(&back)[0], texts_of(&back)[1]);
+    let held = back.foreign.entities.get(&a).and_then(|x| x.xdict).unwrap();
+    let ih = back.layouts.iter().flat_map(|l| l.entities.iter()).find(|e| matches!(e.kind, EntityKind::Insert(_))).unwrap().handle;
+    // The stale record's dictionary comes first by handle.
+    let stale = back.new_handle();
+    let (_, fields) = name_the_same_fields(&mut back, b, held);
+    let f = Arc::make_mut(&mut back.foreign);
+    f.objects.push(ForeignObject {
+        handle: stale,
+        kind: "DICTIONARY".into(),
+        tags: vec![tag(5, &stale.hex()), tag(330, &ih.hex()), tag(3, "ACAD_FIELD"), tag(350, &fields.hex())],
+    });
+    f.records.insert(cadcraft_doc::field::attrib_key(ih, "Gone", 0), ForeignExtra { xdict: Some(stale), ..ForeignExtra::default() });
+    edit(&mut back, a, "HELLO");
+    let saved = cadcraft_io::write_dxf(&back);
+    let again = cadcraft_io::read_dxf(saved.as_bytes()).unwrap();
+    let texts = texts_of(&again);
+    assert!(shows_edit(&again, texts[0]));
+    assert!(again.foreign.text_field(texts[1]).is_some(), "the other text keeps its field");
+    assert_eq!(fields_written(&saved), 2);
+    assert_eq!(dangling(&again), []);
 }

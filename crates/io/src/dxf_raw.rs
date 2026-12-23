@@ -741,20 +741,21 @@ fn without_edited_fields(d: &Drawing, f: &Foreign) -> Option<Foreign> {
         })
         .collect();
     let mut attribs = Vec::new();
-    if !f.attrib_values.is_empty() {
-        for_each_attrib(d, |insert, tag, nth, value| {
-            if f.attrib_values.get(&cadcraft_doc::field::attrib_key(insert, tag, nth)).is_some_and(|v| v != value) {
-                attribs.push((insert, tag.to_string(), nth));
-            }
-        });
-    }
+    let mut written = HashSet::new();
+    for_each_attrib(d, |insert, tag, nth, value| {
+        let key = cadcraft_doc::field::attrib_key(insert, tag, nth);
+        if f.attrib_values.get(&key).is_some_and(|v| v != value) {
+            attribs.push((insert, tag.to_string(), nth));
+        }
+        written.insert(key);
+    });
     if edited.is_empty() && attribs.is_empty() {
         return None;
     }
     let mut owned = f.clone();
     let held = all_entities(d).flat_map(|e| kept_groups(e).map(move |t| (e.handle, t)));
     let live: HashSet<Handle> = all_entities(d).map(|e| e.handle).collect();
-    owned.drop_fields(&edited, &attribs, held, Some(&live));
+    owned.drop_fields(&edited, &attribs, held, Some(cadcraft_doc::field::Written { entities: &live, attribs: &written }));
     Some(owned)
 }
 

@@ -69,9 +69,9 @@ struct Links {
 }
 
 impl Links {
-    /// `held` are the groups the drawing's entities keep (xdata, unmodelled groups), `live` the
-    /// handles of its entities (`None`: every one is written), `edited` the texts edited.
-    fn new<'a>(f: &Foreign, held: impl IntoIterator<Item = (Handle, &'a RawTag)>, live: Option<&HashSet<Handle>>, edited: &[Owner]) -> Self {
+    /// `held` are the groups the drawing's entities keep (xdata, unmodelled groups), `written`
+    /// what is written (`None`: everything), `edited` the texts edited.
+    fn new<'a>(f: &Foreign, held: impl IntoIterator<Item = (Handle, &'a RawTag)>, written: Option<Written>, edited: &[Owner]) -> Self {
         let mut links = Links {
             to: HashMap::new(),
             holders: Vec::new(),
@@ -86,12 +86,9 @@ impl Links {
                 links.add(to, Linker::Object(o.handle));
             }
         }
-        let written = |h: Handle| live.is_none_or(|l| l.contains(&h));
-        let entities = f.entities.iter().map(|(&h, x)| (Owner::Entity(h), written(h), x));
-        let records = f.records.iter().map(|(k, x)| {
-            let insert = (k.0 == "ATTRIB").then(|| k.1.split('/').next().and_then(Handle::parse_hex)).flatten();
-            (Owner::Record(k.clone()), insert.is_none_or(written), x)
-        });
+        let entities = f.entities.iter().map(|(&h, x)| (Owner::Entity(h), written.is_none_or(|w| w.entities.contains(&h)), x));
+        // An attribute's record is written with that attribute only, not just with its insert.
+        let records = f.records.iter().map(|(k, x)| (Owner::Record(k.clone()), k.0 != "ATTRIB" || written.is_none_or(|w| w.attribs.contains(k)), x));
         for (owner, live, x) in entities.chain(records) {
             let at = links.holder(owner, live);
             if let Some(h) = links.holders.get_mut(at) {
@@ -165,6 +162,19 @@ impl Links {
         self.sharers.get(&fields)?.iter().map(|&h| Handle(h)).find(|&h| h != xdict)
     }
 
+    /// The first written entity (by handle) that links the extension dictionary `xdict` and
+    /// stays.
+    fn holding_entity(&self, xdict: Handle) -> Option<Handle> {
+        let stays = |h: &Holder| h.live && !h.edited && h.xdict == Some(xdict);
+        self.places
+            .iter()
+            .filter_map(|(owner, &at)| match owner {
+                Owner::Entity(h) if self.holders.get(at).is_some_and(stays) => Some(*h),
+                _ => None,
+            })
+            .min_by_key(|h| h.0)
+    }
+
     fn add(&mut self, to: Handle, by: Linker) {
         if to.0 != 0 {
             *self.to.entry(to).or_default().entry(by).or_insert(0) += 1;
@@ -182,10 +192,10 @@ impl Links {
     }
 
     /// Whether something that stays links one of the objects of `set`. What does not count: the
-    /// set itself, the edited texts and their extension dictionaries, the entry by which
-    /// another extension dictionary names `fields`, and the links `fields` itself has to its
-    /// owner and reactors (in the set whenever its objects are).
-    fn linked_outside(&mut self, set: &HashSet<Handle>, fields: Handle) -> bool {
+    /// set itself, an edited text's link to its own extension dictionary, the entry by which an
+    /// extension dictionary names `fields`, and, with `back`, the links `fields` itself has to
+    /// its owner and reactors.
+    fn linked_outside(&mut self, set: &HashSet<Handle>, fields: Handle, back: bool) -> bool {
         for &to in set {
             let Some(by) = self.to.get(&to) else { continue };
             for (by, &n) in by {
@@ -194,13 +204,11 @@ impl Links {
                 let outside = n > 0
                     && match *by {
                         Linker::Object(o) => {
-                            let stays = self.staying.get(&o).is_some_and(|&n| n > 0);
-                            let edited = !stays && self.names.contains_key(&o);
                             let entry = to == fields && n == 1 && self.names.get(&o) == Some(&fields);
-                            !(o == fields || set.contains(&o) || edited || entry)
+                            !((back && o == fields) || set.contains(&o) || entry)
                         }
                         Linker::Dictionary => self.staying.get(&to).is_some_and(|&n| n > 0),
-                        Linker::Holder(at) => !self.holders.get(at).is_some_and(|h| h.edited),
+                        Linker::Holder(at) => !self.holders.get(at).is_some_and(|h| h.edited && h.xdict == Some(to)),
                         Linker::Named => true,
                     };
                 if outside {
@@ -221,6 +229,18 @@ struct Target {
     removed: HashSet<Handle>,
     /// Whether the extension dictionary goes too (the field is its only entry).
     empties: bool,
+    /// Whether the entry is a hard-owner link (group 360).
+    hard: bool,
+    /// Whether the dictionary owns the field dictionary, which `removed` does not hold (too
+    /// large to take): removing the dictionary would leave the field without an owner.
+    orphans: bool,
+}
+
+/// What of the drawing is written: its entities, and the records of its attributes.
+#[derive(Clone, Copy)]
+pub struct Written<'a> {
+    pub entities: &'a HashSet<Handle>,
+    pub attribs: &'a HashSet<ForeignKey>,
 }
 
 /// The places of a field list's entries: the groups 330 after its count (group 90), and the
@@ -311,7 +331,10 @@ impl Foreign {
     /// [`Self::drop_text_field`] for each of `texts` and [`Self::drop_attrib_field`] for each of
     /// `attribs` (reference, tag, place), looking over the objects once for all of them. `held`
     /// are the groups the drawing's entities keep (xdata, unmodelled groups), by entity, whose
-    /// handles are links too; `live` the handles of its entities (`None`: all are written).
+    /// handles are links too; `written` what is written (`None`: everything).
+    ///
+    /// When another entity links the same extension dictionary and the unlinked entity owned
+    /// it, that entity becomes its owner.
     ///
     /// Known limit: a text whose field something else links (an entity's groups, a record, a
     /// named dictionary) keeps it unchanged, so its edit shows until the drawing is read again,
@@ -321,37 +344,29 @@ impl Foreign {
         texts: &[Handle],
         attribs: &[(Handle, String, usize)],
         held: impl IntoIterator<Item = (Handle, &'a RawTag)>,
-        live: Option<&HashSet<Handle>>,
+        written: Option<Written>,
     ) {
         let edited: Vec<Owner> = texts
             .iter()
             .map(|&h| Owner::Entity(h))
             .chain(attribs.iter().map(|(insert, tag, nth)| Owner::Record(attrib_key(*insert, tag, *nth))))
             .collect();
-        let mut links = Links::new(self, held, live, &edited);
+        let mut links = Links::new(self, held, written, &edited);
         let mut targets: Vec<Target> = edited.into_iter().filter_map(|owner| self.target(owner)).collect();
-        // A text that must keep its field counts for the others as one not edited, which can
-        // make another keep its own: settled in a few rounds, or else every field stays.
-        let mut rounds = 0;
-        loop {
-            let before = targets.len();
-            targets.retain(|t| {
-                // A dictionary another text keeps: this one only lets go of it.
-                let shared = links.staying.get(&t.xdict).is_some_and(|&n| n > 0);
-                let keeps = !shared && links.linked_outside(&t.removed, t.fields);
-                if keeps {
-                    links.keep(&t.owner);
-                }
-                !keeps
-            });
-            if targets.len() == before {
-                break;
+        // A text that must keep its field counts for the others as one not edited. That only
+        // ever frees them (the field stays with it), so one pass is enough.
+        targets.retain(|t| {
+            // A dictionary another text keeps: this one only lets go of it.
+            let shared = links.staying.get(&t.xdict).is_some_and(|&n| n > 0);
+            // The field dictionary's links back to its owner and reactors go with it, or are
+            // moved to the text that keeps it.
+            let back = !t.orphans || links.sharer(t.fields, t.xdict).is_some();
+            let keeps = !shared && links.linked_outside(&t.removed, t.fields, back);
+            if keeps {
+                links.keep(&t.owner);
             }
-            rounds += 1;
-            if rounds == 8 {
-                return;
-            }
-        }
+            !keeps
+        });
         let mut gone = HashSet::new();
         for t in targets {
             self.drop_field(t, &mut links, &mut gone);
@@ -386,10 +401,11 @@ impl Foreign {
         let mut removed = self.field_objects_under(fields, xdict, hard).unwrap_or_default();
         // The entry is the dictionary's only one: it goes with its last entry.
         let empties = o.tags.iter().filter(|t| t.code == 3).take(2).count() == 1;
+        let orphans = empties && self.owns(xdict, fields, hard) && !removed.contains(&fields);
         if empties {
             removed.insert(xdict);
         }
-        Some(Target { owner, xdict, fields, removed, empties })
+        Some(Target { owner, xdict, fields, removed, empties, hard, orphans })
     }
 
     fn extra(&self, owner: &Owner) -> Option<&ForeignExtra> {
@@ -424,11 +440,18 @@ impl Foreign {
     /// One drop of [`Self::drop_fields`]: the objects to remove are added to `gone` (they are
     /// taken out of `objects` once, afterwards).
     fn drop_field(&mut self, target: Target, links: &mut Links, gone: &mut HashSet<Handle>) {
-        let Target { owner, xdict, fields, mut removed, empties } = target;
+        let Target { owner, xdict, fields, mut removed, empties, hard, .. } = target;
         // Another entity or record links the same extension dictionary: only this one lets go.
         if links.dictionary_links(xdict) > 1 {
             self.unlink_dictionary(&owner);
             links.unlinked(xdict);
+            // A dictionary this entity owned is read back only for an entity it names as owner.
+            if let Owner::Entity(h) = owner
+                && self.object(xdict).and_then(owner_of) == Some(h)
+                && let Some(other) = links.holding_entity(xdict)
+            {
+                self.reown(xdict, h, other, false);
+            }
             return;
         }
         let Some(at) = self.object_index.position(&self.objects, xdict) else { return };
@@ -448,26 +471,33 @@ impl Foreign {
         // Another text still shows the field: it stays, owned by that text's dictionary when
         // this one owned it.
         if let Some(sharer) = links.sharer(fields, xdict) {
-            self.reown(fields, xdict, sharer);
+            self.reown(fields, xdict, sharer, hard);
             removed.retain(|&h| h == xdict);
         }
         gone.extend(removed);
     }
 
-    /// The extension dictionary `from` lets go of the object `h`, which `to` keeps: where
-    /// `from` owned it `to` does, in its owner group and its reactors; else `from` only leaves
-    /// its reactors.
-    fn reown(&mut self, h: Handle, from: Handle, to: Handle) {
+    /// `from` lets go of the object `h`, which `to` keeps: where `from` owned it
+    /// ([`Self::owns`], `hard` for its hard-owner link) `to` does, in its owner group and its
+    /// reactors; else `from` only leaves its reactors.
+    fn reown(&mut self, h: Handle, from: Handle, to: Handle, hard: bool) {
         let Some(at) = self.object_index.position(&self.objects, h) else { return };
-        let owned = self.objects.get(at).and_then(owner_of) == Some(from);
+        let owned = self.owns(from, h, hard);
         let Some(o) = self.objects.get_mut(at) else { return };
+        let unowned = owner_of(o).is_none_or(|x| x.0 == 0);
         let names = |t: &RawTag, h: Handle| t.code == 330 && Handle::parse_hex(t.value.trim()) == Some(h);
         let listed = o.tags.iter().any(|t| names(t, to));
         let mut depth = 0usize;
+        let mut set = false;
         o.tags.retain_mut(|t| {
             match t.code {
                 102 if t.value.trim().starts_with('{') => depth += 1,
                 102 => depth = depth.saturating_sub(1),
+                // A null owner group becomes `to`.
+                330 if owned && unowned && depth == 0 && !set => {
+                    t.value = to.hex();
+                    set = true;
+                }
                 _ if names(t, from) => {
                     // A reactor already there is not listed twice.
                     if depth > 0 && (listed || !owned) {
@@ -481,21 +511,27 @@ impl Foreign {
             }
             true
         });
+        // No owner group at all: one goes after the handle.
+        if owned && unowned && !set {
+            let at = o.tags.iter().position(|t| t.code == 5).map_or(0, |i| i + 1);
+            o.tags.insert(at, RawTag { code: 330, value: to.hex() });
+        }
+    }
+
+    /// Whether `parent` owns `child`: its owner group says so; with none (or a null one) a hard
+    /// link (`hard`) is taken as the ownership.
+    fn owns(&self, parent: Handle, child: Handle, hard: bool) -> bool {
+        self.object(child).is_some_and(|c| match owner_of(c) {
+            Some(o) if o.0 != 0 => o == parent,
+            _ => hard,
+        })
     }
 
     /// The field dictionary `fields` (linked from `xdict`, `hard` for a hard-owner link) and
     /// everything under it that it owns; `None` when the dictionary is not owned by `xdict` or
     /// the whole does not fit the bounds.
     fn field_objects_under(&self, fields: Handle, xdict: Handle, hard: bool) -> Option<HashSet<Handle>> {
-        // A child of `parent` is owned when its owner group says so; with none (or a null one) a
-        // hard link is taken as the ownership.
-        let owned = |child: Handle, parent: Handle, hard: bool| {
-            self.object(child).is_some_and(|c| match owner_of(c) {
-                Some(o) if o.0 != 0 => o == parent,
-                _ => hard,
-            })
-        };
-        if !owned(fields, xdict, hard) {
+        if !self.owns(xdict, fields, hard) {
             return None;
         }
         let mut gone: HashSet<Handle> = HashSet::from([fields]);
@@ -511,7 +547,7 @@ impl Foreign {
                 }
                 if let Some(c) = Handle::parse_hex(t.value.trim())
                     && !gone.contains(&c)
-                    && owned(c, h, t.code == 360)
+                    && self.owns(h, c, t.code == 360)
                 {
                     if gone.len() >= MAX_GONE {
                         return None;
