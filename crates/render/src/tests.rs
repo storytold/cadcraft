@@ -4438,3 +4438,74 @@ fn fill_outlines_near_a_window_are_the_whole_outlines_there() {
         }
     }
 }
+
+/// A line in a block whose linetype has text is drawn near that text, past the box of the line,
+/// when the build lays linetypes out: such a build doesn't leave objects out by their boxes alone.
+#[test]
+fn a_build_near_a_point_keeps_a_line_whose_linetype_text_reaches_it() {
+    let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::ZERO, b: Vec3::new(100.0, 0.0, 0.0) });
+    let (mut d, e) = block_drawing(Vec::new());
+    d.linetypes.push(gas_text_linetype());
+    let mut blk = cadcraft_doc::Block::new("NEAR");
+    blk.entities.push(block_entity(1_000, Common { linetype: "GAS".into(), ..Default::default() }, line));
+    d.blocks.insert("NEAR".into(), std::sync::Arc::new(blk));
+    let opts = Options::default();
+    let whole = build_entities_in_viewport(&d, std::iter::once(&e), &opts, &[]);
+    let top = drawn_points(&whole).into_iter().max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+    assert!(top.y > 0.1, "the linetype's text rises above the line ({top:?})");
+    let win = Bounds2::new(top, top).expand(0.01);
+    let mut kept = BlockBoxes::default();
+    let list = build_entities_near(&d, std::iter::once(&e), &opts, &[], win, &mut kept);
+    assert!(drawn_points(&list).iter().any(|p| win.contains(*p)), "the text is drawn near its top");
+    assert!(near(&d, &e, win, &mut kept).prims.is_empty(), "a build without linetypes leaves the line out");
+}
+
+/// Far from the origin the window mapped back into the block is rounded by more than the window's
+/// size: what a whole build draws in it is still drawn in a build near it.
+#[test]
+fn a_build_near_a_point_allows_for_rounding_far_from_the_origin() {
+    let at = |i: usize| 1e15 + i as f64 * 0.125;
+    let lines = (0..64).map(|i| EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(at(i), 0.0, 0.0), b: Vec3::new(at(i), 1.0, 0.0) })).collect();
+    let (d, mut e) = block_drawing(lines);
+    for (scale, rotation) in [(Vec3::new(0.3, 0.3, 1.0), 0.0), (Vec3::new(0.3, 0.7, 1.0), 0.0), (Vec3::new(0.3, 0.7, 1.0), 0.4)] {
+        let back = Vec2::new(-1e15 * scale.x, 0.0).rotate(rotation);
+        e.kind = EntityKind::Insert(cadcraft_doc::Insert {
+            block: "NEAR".into(),
+            insert: Vec3::new(back.x, back.y, 0.0),
+            scale,
+            rotation,
+            ..Default::default()
+        });
+        let whole = drawn_points(&build_entities_in_viewport(&d, std::iter::once(&e), &Options { linetypes: false, ..Default::default() }, &[]));
+        assert_eq!(whole.len(), 128);
+        let mut kept = BlockBoxes::default();
+        for p in whole {
+            let win = Bounds2::new(p, p).expand(1e-3);
+            assert!(drawn_points(&near(&d, &e, win, &mut kept)).contains(&p), "scale {scale:?}, rotation {rotation}: {p:?} is left out");
+        }
+    }
+}
+
+/// Only the build that measures a block visits all its objects, each charged to the expansion
+/// budget; the next visits those near the point, in every copy of an array. A cancelled build
+/// measures nothing.
+#[test]
+fn a_build_near_a_point_visits_only_the_objects_there() {
+    let line = |x: f64| EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(x, 0.0, 0.0), b: Vec3::new(x, 1.0, 0.0) });
+    let (d, mut e) = block_drawing((0..5_000).map(|i| line(i as f64)).collect());
+    let EntityKind::Insert(ins) = &mut e.kind else { panic!("a reference") };
+    (ins.rows, ins.row_spacing) = (20, 10.0);
+    let win = Bounds2::new(Vec2::new(3_210.0, 50.5), Vec2::new(3_210.0, 50.5)).expand(0.25);
+    let mut kept = BlockBoxes::default();
+    let cancelled = Options { cancel: Some(std::sync::Arc::new(true.into())), ..Default::default() };
+    let _ = build_entities_near(&d, std::iter::once(&e), &cancelled, &[], win, &mut kept);
+    assert_eq!(kept.bytes(), 0, "a cancelled build measures nothing");
+    let first = near(&d, &e, win, &mut kept);
+    assert!(first.expanded >= 5_000, "measuring the block is charged ({})", first.expanded);
+    assert!(kept.bytes() > 5_000 * 70, "and what is kept is counted ({})", kept.bytes());
+    let next = near(&d, &e, win, &mut kept);
+    assert!(next.expanded <= 40, "a copy visits only what is near ({})", next.expanded);
+    for list in [first, next] {
+        assert_eq!(drawn_points(&list), [Vec2::new(3_210.0, 50.0), Vec2::new(3_210.0, 51.0)]);
+    }
+}
