@@ -251,3 +251,27 @@ fn a_rename_that_makes_the_record_too_long_unlinks_the_hatch() {
     let text: usize = s.doc().unwrap().model.iter().flat_map(|e| &e.common.xdata).map(|t| t.value.len() + 4).sum();
     assert!(text < 12 * 1024, "{text}");
 }
+
+/// Another application's xdata on the hatch uses the room the record is written in: a rename that
+/// keeps the record under its own limit but takes the entity's xdata past 16K unlinks the hatch.
+#[test]
+fn a_rename_that_takes_all_the_xdata_past_the_entity_limit_unlinks_the_hatch() {
+    // 60 names of 118 bytes: a record of 7,320 bytes and 25 for its application name.
+    let layers: Vec<String> = (0..60).map(|i| format!("Services-{i:03}-{}", "x".repeat(105))).collect();
+    let mut squares = vec![(0.0, 20.0, ["0"; 4])];
+    squares.extend(layers.chunks(4).map(|c| (0.0, 10.0, [c[0].as_str(), &c[1], &c[2], &c[3]])));
+    let (mut s, refs, _) = blocks_seen(&squares, &["NEAR"], &layers, &[]);
+    let hatch = s.execute("hatch", &json!({ "points": [[5, 5]], "pattern": "ANSI31" })).unwrap()["handle"].clone();
+    // 8 for its name, 34 strings of 255 and one of 133: 8,951 bytes, 16,296 with the record. A
+    // longer name takes 137 more.
+    let mut groups: Vec<Value> = (0..34).map(|_| json!([1000, "y".repeat(255)])).collect();
+    groups.push(json!([1000, "z".repeat(133)]));
+    s.execute("properties.set", &json!({ "handles": [hatch], "xdata": { "ACME": groups } })).unwrap();
+    assert!(only_hatch(&s).associative);
+    s.execute("layer.set", &json!({ "name": layers[0], "newName": "L".repeat(255) })).unwrap();
+    assert!(s.log.iter().any(|l| l.contains("no longer associative")), "{:?}", s.log);
+    s.execute("move", &json!({ "handles": [refs[0].hex()], "from": [0, 0], "to": [50, 0] })).unwrap();
+    let h = only_hatch(&s);
+    let b = Bounds2::from_points(h.loops.iter().flat_map(|l| l.vertices.iter().map(|v| v.p)));
+    assert_eq!((h.associative, b.min.x.round(), b.width().round()), (false, 0.0, 20.0));
+}

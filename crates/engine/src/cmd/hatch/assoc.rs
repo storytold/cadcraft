@@ -42,6 +42,9 @@ const FROZEN_APP: &str = "CADCRAFT_HATCH_FROZEN";
 /// together, and Bind makes the names a little longer. A rename or a Bind that would take the
 /// record past it unlinks the hatch ([`rename_traced_layers`]).
 const MAX_FROZEN_BYTES: usize = 12 * 1024;
+/// What an entity's xdata may take in all, in bytes, the record and other applications' data
+/// together.
+const MAX_ENTITY_XDATA_BYTES: usize = 16 * 1024;
 
 /// The layers whose block parts the hatch `e` was traced without.
 pub(crate) fn traced_without(e: &Entity) -> Vec<String> {
@@ -56,10 +59,26 @@ fn set_traced_without(e: &mut Entity, layers: &[String]) {
     set_xdata_app(&mut e.common.xdata, FROZEN_APP, Some(&record_groups(layers)));
 }
 
-/// Whether the record of `layers` can be written: within [`MAX_FROZEN_BYTES`] and made of strings
-/// a file may hold (each group costs its string and 4 bytes).
-fn fits_record(layers: &[String]) -> bool {
-    layers.iter().map(|l| l.len() + 4).sum::<usize>() <= MAX_FROZEN_BYTES && check_xdata_groups(&record_groups(layers)).is_ok()
+/// What the xdata of `e` takes besides the record, in bytes: other applications' data, which the
+/// record is written beside and which counts against the same limit (each group costs its string
+/// and 4 bytes).
+fn other_xdata_bytes(e: &Entity) -> usize {
+    let mut rest = e.common.xdata.clone();
+    set_xdata_app(&mut rest, FROZEN_APP, None);
+    rest.iter().map(|t| t.value.len() + 4).sum()
+}
+
+/// Whether the record of `layers` can be written to an entity whose other xdata takes `others`
+/// bytes ([`other_xdata_bytes`]): within [`MAX_FROZEN_BYTES`], with the other data within
+/// [`MAX_ENTITY_XDATA_BYTES`] together, and made of strings a file may hold. No layers, no record.
+fn fits_record(layers: &[String], others: usize) -> bool {
+    if layers.is_empty() {
+        return true;
+    }
+    let record: usize = layers.iter().map(|l| l.len() + 4).sum();
+    record <= MAX_FROZEN_BYTES
+        && record.saturating_add(FROZEN_APP.len() + 4).saturating_add(others) <= MAX_ENTITY_XDATA_BYTES
+        && check_xdata_groups(&record_groups(layers)).is_ok()
 }
 
 /// Point every hatch traced without a layer at its new name: `renames` holds the new names by
@@ -70,7 +89,8 @@ pub(crate) fn rename_traced_layers(d: &mut Drawing, renames: &HashMap<String, St
     if renames.is_empty() {
         return notes;
     }
-    // The hatch, the layers it is traced without now, and whether it still had its link.
+    // The hatch, the layers it is traced without now, whether it still had its link and whether the
+    // record with the new names fits beside the entity's other xdata.
     let renamed = |e: &Entity| {
         let EntityKind::Hatch(h) = &e.kind else { return None };
         let mut layers = traced_without(e);
@@ -81,28 +101,31 @@ pub(crate) fn rename_traced_layers(d: &mut Drawing, renames: &HashMap<String, St
                 any = true;
             }
         }
-        any.then_some((e.handle, layers, h.associative))
+        any.then(|| {
+            let fits = fits_record(&layers, other_xdata_bytes(e));
+            (e.handle, layers, h.associative, fits)
+        })
     };
-    let write = |e: &mut Entity, layers: &[String]| match &mut e.kind {
-        EntityKind::Hatch(h) if !fits_record(layers) => detach(h),
+    let write = |e: &mut Entity, layers: &[String], fits: bool| match &mut e.kind {
+        EntityKind::Hatch(h) if !fits => detach(h),
         _ => set_traced_without(e, layers),
     };
-    let mut check = |handle: Handle, layers: &[String], linked: bool| {
-        if linked && !fits_record(layers) {
-            notes.push(unlinked(handle, "has parts on layers whose names are too long to keep"));
+    let mut check = |handle: Handle, linked: bool, fits: bool| {
+        if linked && !fits {
+            notes.push(unlinked(handle, "has parts on layers whose names no longer fit in its saved data"));
         }
     };
     for store in std::iter::once(&mut d.model).chain(d.layouts.iter_mut().map(|l| &mut l.entities)) {
-        for (h, layers, linked) in store.iter().filter_map(|e| renamed(e)).collect::<Vec<_>>() {
-            check(h, &layers, linked);
-            store.modify(h, |e| write(e, &layers));
+        for (h, layers, linked, fits) in store.iter().filter_map(|e| renamed(e)).collect::<Vec<_>>() {
+            check(h, linked, fits);
+            store.modify(h, |e| write(e, &layers, fits));
         }
     }
     for block in d.blocks.values_mut() {
         let found: Vec<_> = block.entities.iter().filter_map(|e| renamed(e)).collect();
-        for (h, layers, linked) in found {
-            check(h, &layers, linked);
-            Arc::make_mut(block).entities.modify(h, |e| write(e, &layers));
+        for (h, layers, linked, fits) in found {
+            check(h, linked, fits);
+            Arc::make_mut(block).entities.modify(h, |e| write(e, &layers, fits));
         }
     }
     notes
@@ -525,7 +548,7 @@ fn follow(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, erased_s
     // The link stays; the layers it is traced without go with the hatch when they are others now.
     let linked = |way: &[String]| {
         let frozen = if way == kept { return None } else { hidden_layers(after, h, way) };
-        if !fits_record(&frozen) {
+        if !fits_record(&frozen, after.entity(handle).map_or(0, |e| other_xdata_bytes(e))) {
             let mut alone = h.clone();
             detach(&mut alone);
             return Some(Followed { note: Some(unlinked(handle, "has parts on too many frozen layers")), ..Followed::new(alone) });
