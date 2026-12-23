@@ -12,7 +12,7 @@ use egui_kittest::kittest::{NodeT, Queryable, by};
 use serde_json::json;
 
 #[path = "../../../fonts/tests/support/names.rs"]
-mod names;
+pub(crate) mod names;
 use names::font_with_names;
 
 #[test]

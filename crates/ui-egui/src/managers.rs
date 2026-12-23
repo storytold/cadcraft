@@ -23,6 +23,7 @@ mod dimstyle;
 mod named_vports;
 /// The Text Style dialog (STYLE).
 mod textstyle;
+pub(crate) use textstyle::fonts as installed_fonts;
 
 /// Open the dialog for a typed or menu-invoked command. `None` if `id` has no dialog here or the
 /// call carries parameters.
