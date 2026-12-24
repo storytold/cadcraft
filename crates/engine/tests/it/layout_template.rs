@@ -385,6 +385,42 @@ fn two_layouts_of_one_name_both_come() {
     assert_eq!(r["layouts"].as_array().unwrap().len(), 2, "{r}");
 }
 
+/// Layouts whose names differ only in letter case are asked for by their own spelling: ticking one brings that one.
+#[test]
+fn layouts_named_in_other_letter_case_come_as_asked() {
+    hooks();
+    let dir = TempDir::new("layout-template-case");
+    let mut two = Session::new();
+    for (name, x) in [("Sheet", 3), ("Other", 7)] {
+        run(&mut two, "layout.new", json!({ "name": name }));
+        run(&mut two, "layout.set", json!({ "name": name }));
+        run(&mut two, "line", json!({ "points": [[0, 0], [x, 0]] }));
+    }
+    let path = save(&mut two, &dir, "case.dxf");
+    let text = String::from_utf8(std::fs::read(&path).unwrap()).unwrap();
+    std::fs::write(&path, text.replace("\nOther\n", "\nSHEET\n").replace("\r\nOther\r\n", "\r\nSHEET\r\n")).unwrap();
+    let listed = run(&mut Session::new(), "layout.template", json!({ "path": path, "list": true }));
+    let listed: Vec<&str> = listed["layouts"].as_array().unwrap().iter().filter_map(|l| l["name"].as_str()).collect();
+    assert_eq!(listed[listed.len() - 2..], ["Sheet", "SHEET"], "the file keeps both: {listed:?}");
+    for (asked, line) in [(json!(["SHEET"]), 7.0), (json!(["Sheet"]), 3.0), (json!("SHEET"), 7.0), (json!("Sheet"), 3.0)] {
+        let mut s = Session::new();
+        let r = run(&mut s, "layout.template", json!({ "path": path, "layouts": asked }));
+        let added = r["layouts"].as_array().unwrap();
+        assert_eq!(added.len(), 1, "{asked}: {r}");
+        let name = added[0]["name"].as_str().unwrap();
+        let ends: Vec<f64> = s
+            .doc()
+            .unwrap()
+            .layout(name)
+            .unwrap()
+            .entities
+            .iter()
+            .filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some(l.b.x) } else { None })
+            .collect();
+        assert_eq!(ends, vec![line], "{asked}: {r}");
+    }
+}
+
 /// A reference whose file is gone from the template's folder shows this drawing's file of the same
 /// name, as any reference does, and the command says so.
 #[test]

@@ -75,8 +75,8 @@ impl Source {
     /// names and wildcards. A part that names none is an error.
     pub(super) fn matching(&self, text: &str) -> Result<Vec<String>> {
         let all = self.names();
-        if let Some(n) = all.iter().find(|n| n.eq_ignore_ascii_case(text.trim())) {
-            return Ok(vec![n.clone()]);
+        if let Some(n) = self.exact_name(text.trim()) {
+            return Ok(vec![n]);
         }
         let mut wanted = BTreeSet::new();
         for part in text.split(',').map(str::trim).filter(|p| !p.is_empty()) {
@@ -91,6 +91,13 @@ impl Source {
             return Err(bad(ID, "name one or more layouts"));
         }
         Ok(all.into_iter().enumerate().filter(|(i, _)| wanted.contains(i)).map(|(_, n)| n).collect())
+    }
+
+    /// The name of the layout called `name`: spelled as it is, else the first that differs only in letter case. A damaged
+    /// file can have layouts whose names differ only in case, and each of them is asked for by its own spelling.
+    fn exact_name(&self, name: &str) -> Option<String> {
+        let all = self.names();
+        all.iter().find(|n| *n == name).or_else(|| all.iter().find(|n| n.eq_ignore_ascii_case(name))).cloned()
     }
 
     fn no_layout(&self, name: &str) -> crate::EngineError {
@@ -635,7 +642,7 @@ pub(super) fn run_template(s: &mut Session, p: &Value) -> Result<Value> {
             let mut names: Vec<String> = Vec::new();
             for v in all {
                 let n = v.as_str().ok_or_else(|| bad(ID, "`layouts` is a list of layout names"))?;
-                let n = source.drawing.layout(n).map(|l| l.name.clone()).ok_or_else(|| source.no_layout(n))?;
+                let n = source.exact_name(n).ok_or_else(|| source.no_layout(n))?;
                 if !names.contains(&n) {
                     names.push(n);
                 }
