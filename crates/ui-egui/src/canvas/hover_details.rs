@@ -12,7 +12,7 @@ const DELAY: f64 = 0.4;
 /// How far (screen points) the cursor may drift and still count as resting.
 const REST_SLOP: f32 = 3.0;
 /// The most a hatch's area may take to work out (its loops × their vertices, about 4,000 square
-/// islands) before its card leaves the area out: the card is worked out while the pointer moves.
+/// islands) before its card leaves the area out: the card is worked out in a frame of the canvas.
 const MAX_HATCH_WORK: usize = 100_000_000;
 
 /// The details card for one hovered object.
@@ -28,6 +28,9 @@ pub struct HoverTip {
     /// wait again, so the card shows only once the cursor rests.
     rest_at: Pos2,
     since: f64,
+    /// The title and rows are worked out: that waits until the cursor has rested for [`DELAY`], so
+    /// that passing over an object (a hatch's area is costly) measures nothing.
+    pub(super) described: bool,
     pub title: String,
     pub rows: Vec<(String, String)>,
 }
@@ -242,9 +245,9 @@ pub(super) fn describe(app: &CadApp, h: Handle, at: Option<Vec2>) -> Option<(Str
     Some((crate::i18n::t(e.kind.type_name()).to_string(), rows, segment))
 }
 
-/// Keep the card in step with the hovered object; work it out again only when the object, its
-/// drawing's revision or (for a polyline) the segment under the cursor changes. `screen` is the
-/// cursor on screen, `at` the same point in the drawing.
+/// Keep the card in step with the hovered object; work it out (only once the cursor has rested for
+/// [`DELAY`]) and again only when the object, its drawing's revision or (for a polyline) the segment
+/// under the cursor changes. `screen` is the cursor on screen, `at` the same point in the drawing.
 pub(super) fn update(app: &mut CadApp, now: f64, screen: Pos2, at: Option<Vec2>) {
     // Only between commands: while a command asks for objects, the card would cover what is picked.
     // And only where the hover highlight shows (SELECTIONPREVIEW): selection cycling can set
@@ -265,14 +268,20 @@ pub(super) fn update(app: &mut CadApp, now: f64, screen: Pos2, at: Option<Vec2>)
     // A card only changes with its drawing's revision, except a polyline's, which follows the
     // segment under the cursor: that is looked up in place, and the card worked out again only
     // when it changes.
-    let fresh = old.is_some_and(|t| t.doc == doc && (t.segment.is_none() || polyline_segment(app, h, at) == Some(t.segment)));
+    let fresh = old.is_some_and(|t| t.described && t.doc == doc && (t.segment.is_none() || polyline_segment(app, h, at) == Some(t.segment)));
     if fresh {
         if let Some(t) = app.canvas.hover_details.as_mut() {
             (t.rest_at, t.since) = (rest_at, since);
         }
         return;
     }
-    app.canvas.hover_details = describe(app, h, at).map(|(title, rows, segment)| HoverTip { doc, handle: h, segment, rest_at, since, title, rows });
+    // Until the cursor has rested the card is not shown, so nothing is measured for it: a card
+    // without rows holds the place, and `draw` asks for a frame when the wait is over.
+    app.canvas.hover_details = if since + DELAY - now > 0.0 {
+        Some(HoverTip { doc, handle: h, segment: None, rest_at, since, described: false, title: String::new(), rows: Vec::new() })
+    } else {
+        describe(app, h, at).map(|(title, rows, segment)| HoverTip { doc, handle: h, segment, rest_at, since, described: true, title, rows })
+    };
 }
 
 /// Drop the card (the cursor left the drawing area, or nothing is under it).
@@ -301,6 +310,9 @@ pub(super) fn draw(app: &CadApp, ui: &egui::Ui, p: &egui::Painter, at: Pos2, now
     let wait = tip.since + DELAY - now;
     if wait > 0.0 {
         p.ctx().request_repaint_after(std::time::Duration::from_secs_f64(wait));
+        return;
+    }
+    if !tip.described {
         return;
     }
     let t = Tokens::get();
@@ -504,7 +516,7 @@ mod tests {
         }
     }
 
-    /// The card is worked out while the pointer moves, so a hatch with too many loops to measure at once
+    /// The card is worked out in a frame of the canvas, so a hatch with too many loops to measure at once
     /// has no area on it, and AREA still measures it.
     #[test]
     fn a_hatch_of_thousands_of_islands_has_a_card_without_an_area() {
@@ -530,6 +542,34 @@ mod tests {
         assert!(close(measured["area"].as_f64().unwrap(), 5000.0 * 100.0), "{measured}");
         let rows = describe(&CadApp::new(s, crate::Services::default()), h, None).unwrap().1;
         assert!(!rows.is_empty() && rows.iter().all(|(name, _)| name != "Area"), "{rows:?}");
+    }
+
+    /// Passing over an object works nothing out: the card's rows are made only once the cursor has
+    /// rested for the delay, and moving on the object starts the wait again without making them again.
+    #[test]
+    fn a_card_is_worked_out_only_once_the_cursor_rests() {
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [10, 10] })).unwrap();
+        s.execute("hatch", &json!({ "points": [[5, 5]], "pattern": "SOLID" })).unwrap();
+        let h = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Hatch(_))).unwrap().handle;
+        let mut app = CadApp::new(s, crate::Services::default());
+        app.canvas.hover = Some(h);
+        let at = Pos2::new(100.0, 100.0);
+        update(&mut app, 0.0, at, None);
+        assert!(app.canvas.hover_details().is_none(), "nothing is worked out on arriving");
+        update(&mut app, DELAY / 2.0, at, None);
+        assert!(app.canvas.hover_details().is_none(), "nor before the delay is over");
+        // Moving restarts the wait.
+        update(&mut app, DELAY, at + vec2(50.0, 0.0), None);
+        update(&mut app, DELAY * 1.5, at + vec2(50.0, 0.0), None);
+        assert!(app.canvas.hover_details().is_none(), "the wait started again where the cursor stopped");
+        update(&mut app, DELAY * 2.0, at + vec2(50.0, 0.0), None);
+        let rows = app.canvas.hover_details().expect("a card once the cursor has rested").1.to_vec();
+        assert!(rows.iter().any(|(l, _)| l == "Area"), "{rows:?}");
+        // Moving along the object keeps the card it has, hidden until the cursor rests again.
+        update(&mut app, DELAY * 2.1, at, None);
+        assert_eq!(app.canvas.hover_details().map(|c| c.1.to_vec()), Some(rows));
+        assert!(app.canvas.hover_details.as_ref().is_some_and(|t| t.since > DELAY * 2.0), "the wait started again");
     }
 
     /// The segment row follows the cursor: on a 100 × 40 rectangle, resting on a short side
