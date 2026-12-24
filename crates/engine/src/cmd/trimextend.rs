@@ -177,6 +177,9 @@ fn picks_preview(
     px: f64,
 ) -> Vec<(Handle, EntityKind)> {
     let Ok(d) = s.doc() else { return Vec::new() };
+    if work.is_empty() {
+        return Vec::new();
+    }
     let mut set = match EdgeSet::gather(s, edges, None) {
         Ok(set) => set,
         Err(e) => {
@@ -245,6 +248,9 @@ fn picks_preview(
 fn run_picks(s: &mut Session, work: Vec<(Handle, Vec<Vec2>)>, extending: bool, edges: Edges, quick: bool, tol: f64) -> Result<usize> {
     let mut n = 0;
     let mut last_err = None;
+    if work.is_empty() {
+        return Err(EngineError::Other("No objects found.".into()));
+    }
     let mut set = EdgeSet::gather(s, edges, None)?;
     for (h, picks) in work {
         // A block reference is refused without looking whether each pick is on it: that draws
@@ -927,5 +933,25 @@ mod tests {
             let b = cadcraft_doc::entity_bounds(s.doc().unwrap(), e, 0);
             assert!(b.max.y < 4.001 || b.min.y > 5.999, "{b:?}");
         }
+    }
+
+    /// Flattening a spline of thousands of spans steps over the one narrow spike the edge crosses;
+    /// the fence must see that edge as a single pick does.
+    #[test]
+    fn a_fence_keeps_an_edge_that_only_a_spike_of_a_long_spline_meets() {
+        let kept = |how: &str| {
+            let mut s = Session::new();
+            let control: Vec<_> = (0..=8192).map(|i| json!([i, if i == 16 { 1000 } else { 0 }])).collect();
+            let h = s.execute("spline", &json!({ "control": control, "degree": 1 })).unwrap()["handle"].clone();
+            s.execute("line", &json!({ "points": [[0, 900], [40, 900]] })).unwrap();
+            let p = match how {
+                "fence" => json!({ "mode": "quick", "fence": [[5000, -1], [5000, 1]] }),
+                _ => json!({ "mode": "quick", "handle": h, "pick": [5000, 0] }),
+            };
+            s.execute("trim", &p).unwrap();
+            s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, EntityKind::Spline(_))).count()
+        };
+        assert_eq!(kept("fence"), 1, "cut at the spike, not erased");
+        assert_eq!(kept("fence"), kept("pick"));
     }
 }

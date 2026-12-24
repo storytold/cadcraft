@@ -132,8 +132,14 @@ impl<'a> EdgeSet<'a> {
 
     /// The edges a trim of object `h`, of shape `kind`, can meet: all but its own that come near it.
     pub(crate) fn cutting(&self, h: Handle, kind: &EntityKind) -> Vec<Segment> {
-        let own = kind.prims().iter().flat_map(prim_to_segments).fold(Bounds2::EMPTY, |b, sg| b.union(&reach(&sg)));
+        let prims = kind.prims();
+        let own = prims.iter().flat_map(prim_to_segments).fold(Bounds2::EMPTY, |b, sg| b.union(&reach(&sg)));
         // Splines and ellipses are flattened here and cut as the curves they are: with room to spare.
+        // Flattening a spline of thousands of spans can step over one; its control points hold it.
+        let own = prims.iter().fold(own, |b, p| match p {
+            Prim::Spline(sp) => b.union(&Bounds2::from_points(sp.control.iter().copied())),
+            _ => b,
+        });
         let near = own.expand((own.width() + own.height()) * 0.01 + 1e-3);
         self.but(h, |o| o.reach.intersects(&near)).filter(|sg| reach(sg).intersects(&near)).copied().collect()
     }
