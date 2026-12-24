@@ -67,8 +67,8 @@ struct Scan {
     unended: bool,
 }
 
-/// The character of a `\U+XXXX` or `\M+nXXXX` code `s` starts with, and the code's length. A
-/// double-byte `\M+` character is given as a letter without a case.
+/// The character of a `\U+XXXX` or `\M+nXXXX` code `s` starts with, and the code's length. In a
+/// TEXT a number that is no character is shown as typed.
 fn escape(s: &str, markup: Markup) -> Option<(usize, char, Piece)> {
     let hex = |r: Range<usize>| s.get(r).filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit())).and_then(|h| u32::from_str_radix(h, 16).ok());
     if s.starts_with("\\U+") || (markup == Markup::Text && s.starts_with("\\u+")) {
@@ -76,11 +76,15 @@ fn escape(s: &str, markup: Markup) -> Option<(usize, char, Piece)> {
         return Some(match char::from_u32(unit) {
             Some(c @ ('\\' | '{' | '}')) => (7, c, Piece::Code),
             Some(c) => (7, c, Piece::Char),
+            None if markup == Markup::Text => return None,
             None => (7, '\u{fffd}', Piece::Code),
         });
     }
     let double = markup == Markup::MText && s.starts_with("\\M+") && s.as_bytes().get(3).is_some_and(u8::is_ascii_digit);
-    (double && hex(4..8).is_some()).then_some((8, '\u{4e00}', Piece::Code))
+    (double && hex(4..8).is_some()).then(|| {
+        let code: Vec<char> = s.chars().take(8).collect();
+        (8, craft_dxf::mif_escape_at(&code, 0).unwrap_or('\u{fffd}'), Piece::Code)
+    })
 }
 
 /// The `%%` code `s` starts with: its length, and what it shows (nothing for the codes that turn a
