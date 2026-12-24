@@ -967,9 +967,9 @@ fn join_type_add_puts_a_segment_across_the_gap() {
         let (v, _) = joined_as(script, "Both", "0.5", Vec2::ZERO);
         assert!(near(&v, &[(0.0, 0.0), (0.7, 0.0), (1.2, 0.0), (2.4, 0.0)]), "{script}: {:?}", at(&v));
     }
-    // An overlap stays trimmed when the line has no room left for its other corner, at (0.1, 0).
-    let (v, _) = joined_as("LINE 0,0 0.2,0\n\nLINE -0.1,0 0.8,0\n\nLINE 0.7,-0.1 -5.3,0.9\n\n", "Both", "0.5", Vec2::ZERO);
-    assert!(near(&v, &[(0.0, 0.0), (0.2, 0.0), (0.8, 0.0), (0.7, -0.1), (-5.3, 0.9)]), "{:?}", at(&v));
+    // An overlap stays trimmed when the line has no room left for its other corner, at (0.2, 0).
+    let (v, _) = joined_as("LINE 0,0 0.3,0\n\nLINE -0.1,0 1,0\n\nLINE 0.6,0.1 5,1.2\n\n", "Both", "0.5", Vec2::ZERO);
+    assert!(near(&v, &[(0.0, 0.0), (0.3, 0.0), (1.0, 0.0), (0.6, 0.1), (5.0, 1.2)]), "{:?}", at(&v));
 
     // #4204: an arc (a half circle of radius 5) beside a gap stays on its own circle.
     for kind in ["Add", "Both"] {
