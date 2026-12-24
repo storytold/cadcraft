@@ -190,7 +190,7 @@ fn last_end(s: &Session, vertical: bool) -> Option<CurveEnd> {
             EntityKind::LwPolyline(p) if !p.closed => {
                 let segs = Polyline { vertices: p.vertices.clone(), closed: false }.segments();
                 if let Some(sg) = segs.last() {
-                    return Some(CurveEnd { at: sg.end().to3(p.elevation), dir: sg.tangent(1.0), arc: matches!(sg, Segment::Arc { .. }) });
+                    return Some(CurveEnd { at: sg.end().to3(end_heights(e).1), dir: sg.tangent(1.0), arc: matches!(sg, Segment::Arc { .. }) });
                 }
             }
             _ => {}

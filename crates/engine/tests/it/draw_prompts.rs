@@ -1,8 +1,8 @@
 //! Command-line behaviour of the SPLINE, POLYGON and CIRCLE prompt machines.
 
-use cadcraft_doc::EntityKind;
+use cadcraft_doc::{EntityKind, Handle};
 use cadcraft_engine::Session;
-use cadcraft_geom::Vec2;
+use cadcraft_geom::{Vec2, Vec3};
 
 fn last(s: &Session) -> EntityKind {
     s.doc().unwrap().model.iter().last().map(|e| e.kind.clone()).unwrap()
@@ -177,6 +177,29 @@ fn line_enter_continues_the_last_line_or_arc() {
     let mut s = Session::new();
     s.script("LINE\n\n").unwrap();
     assert!(s.running.is_none() && logged(&s, "No line or arc to continue."));
+}
+
+/// A polyline's elevation runs along its normal: one facing down at elevation 5 lies at Z -5, and
+/// the line continued from it starts there.
+#[test]
+fn line_enter_continues_a_polyline_at_its_world_height() {
+    for (normal_z, height) in [(-1.0, -5.0), (1.0, 5.0)] {
+        let mut s = Session::new();
+        let made = s.execute("pline", &serde_json::json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        let handle = Handle::parse_hex(made["handle"].as_str().unwrap()).unwrap();
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(handle, |e| {
+                e.common.extrusion = Vec3::new(0.0, 0.0, normal_z);
+                if let EntityKind::LwPolyline(p) = &mut e.kind {
+                    p.elevation = 5.0;
+                }
+            })
+            .unwrap();
+        s.script("LINE\n\n@0,5\n\n").unwrap();
+        let EntityKind::Line(l) = last(&s) else { panic!("no line") };
+        assert_eq!((l.a.z, l.b.z), (height, height), "normal Z {normal_z}");
+    }
 }
 
 /// The end Enter continued from belongs to the space it was found in: a program switching to
