@@ -4,20 +4,26 @@
 //! Its own test binary: the plotter hook and the system printers are process-wide and set once.
 
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use cadcraft_doc::{DevicePaper, PlotterConfig};
+use cadcraft_doc::{DevicePaper, PlotStyleTable, PlotterConfig};
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{IoHooks, base64_decode, set_io};
 use cadcraft_engine::cmd::plotters::{PlotterStore, SystemPrinters, set_plotter_store, set_system_printers};
 use cadcraft_ui_egui::{CadApp, Services, menus};
+use egui::accesskit::Role;
 use egui::vec2;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable, by};
 use serde_json::{Value, json};
+
+#[path = "support/temp_dir.rs"]
+mod temp_dir;
+
+use temp_dir::TempDir;
 
 /// A white pixel, for a preview.
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC";
@@ -95,22 +101,17 @@ fn press(h: &mut Harness<'_, CadApp>, label: &str) {
     h.run_steps(5);
 }
 
-fn pdf(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("cadcraft-export-{name}-{}.pdf", std::process::id()))
-}
-
-/// The options of the PDF just written to `file`, which is removed.
+/// The options of the PDF just written to `file`.
 fn written(file: &Path) -> Value {
-    let bytes = std::fs::read(file).unwrap();
-    let _ = std::fs::remove_file(file);
-    assert!(bytes.starts_with(b"%PDF"));
+    assert!(std::fs::read(file).unwrap().starts_with(b"%PDF"));
     PLOTTED.take().unwrap()
 }
 
 #[test]
 fn export_to_pdf_offers_the_plot_settings_then_asks_for_the_file() {
     let _alone = alone();
-    let file = pdf("settings");
+    let dir = TempDir::new("export-pdf");
+    let file = dir.join("plan.pdf");
     let (mut h, asked) = export(session(), &file, 1);
     assert!(asked.borrow().is_empty(), "the settings come first");
     assert!(h.query_by_label("Export to PDF").is_some(), "the dialog says what it does");
@@ -138,7 +139,8 @@ fn a_layouts_own_device_neither_prints_nor_changes_the_export() {
         s.execute("plottermanager", &json!({})).unwrap();
         s.execute("pagesetup", &json!({ "layout": "Layout1", "device": device, "paper": paper })).unwrap();
         s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
-        let file = pdf(&device.replace(' ', ""));
+        let dir = TempDir::new("export-pdf");
+        let file = dir.join("plan.pdf");
         let (mut h, asked) = export(s, &file, 0);
         assert!(h.query_by_label("Apply to Layout").is_none(), "{device}");
         press(&mut h, "OK");
@@ -160,10 +162,34 @@ fn a_layouts_own_device_neither_prints_nor_changes_the_export() {
     assert_eq!(JOBS.load(Ordering::Relaxed), 0, "nothing is printed");
 }
 
+/// The dialog says what an export of the layout as it is set up plots, and that export takes
+/// nothing into the drawing.
+#[test]
+fn a_layouts_saved_plot_area_is_shown_and_its_plot_styles_stay_where_they_are() {
+    let _alone = alone();
+    cadcraft_doc::set_plot_style_folder(vec![PlotStyleTable::color_dependent("Site.ctb", "", |_| None)]);
+    for (area, shown) in [("window", "Window"), ("extents", "Extents"), ("layout", "Layout")] {
+        let mut s = session();
+        s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+        let page = &mut s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+        (page.plot_area, page.plot_window, page.plot_style_table) = (area.into(), [0.5, 0.5, 5.0, 3.0], "Site.ctb".into());
+        let tables = s.doc().unwrap().plot_style_tables.len();
+        let dir = TempDir::new("export-pdf");
+        let file = dir.join("plan.pdf");
+        let (mut h, _) = export(s, &file, 0);
+        let listed = h.get(by().label("Plot area").role(Role::ComboBox)).accesskit_node().value();
+        assert_eq!(listed.as_deref(), Some(shown));
+        press(&mut h, "OK");
+        written(&file);
+        assert_eq!(h.state().session.doc().unwrap().plot_style_tables.len(), tables, "the folder's table is not copied in");
+    }
+}
+
 #[test]
 fn the_preview_of_an_export_exports() {
     let _alone = alone();
-    let file = pdf("preview");
+    let dir = TempDir::new("export-pdf");
+    let file = dir.join("plan.pdf");
     let (mut h, asked) = export(session(), &file, 0);
     press(&mut h, "Preview");
     assert_eq!(h.state().ui.dialog.as_deref(), Some("preview"));
@@ -183,7 +209,8 @@ fn the_preview_of_an_export_exports() {
 #[test]
 fn several_sheets_export_to_one_file() {
     let _alone = alone();
-    let file = pdf("sheets");
+    let dir = TempDir::new("export-pdf");
+    let file = dir.join("plan.pdf");
     let (mut h, asked) = export(session(), &file, 0);
     press(&mut h, "Plot several sheets");
     press(&mut h, "All layouts");

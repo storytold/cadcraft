@@ -1276,13 +1276,17 @@ fn plot_page(d: &cadcraft_doc::Drawing, target: &str) -> cadcraft_doc::PageSetup
 }
 
 /// [`plot_page`], and for Export to PDF as `exportpdf` alone plots it, on the sheet as it is: the
-/// layout's device, which the dialog does not show, has no say in the papers. Fit to paper counts
-/// only for a saved plot window or the extents, not for a layout's whole sheet.
+/// layout's device, which the dialog does not show, has no say in the papers. The area is the saved
+/// window or extents, if any, and Fit to paper counts only for those, not for a whole sheet.
 fn start_page(d: &cadcraft_doc::Drawing, target: &str, export: bool) -> cadcraft_doc::PageSetup {
     let mut page = plot_page(d, target);
     if export && let Some(l) = d.layouts.iter().find(|l| l.name == target) {
+        let saved = cadcraft_render::paper::saved_plot(&l.page);
         page.device.clear();
-        page.scale_to_fit = cadcraft_render::paper::saved_plot(&l.page).fit;
+        page.scale_to_fit = saved.fit;
+        if saved.window.is_some() || l.page.plot_area.eq_ignore_ascii_case("extents") {
+            page.plot_area = l.page.plot_area.to_ascii_lowercase();
+        }
     }
     page
 }
@@ -1416,9 +1420,15 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
 fn export_params(d: &cadcraft_doc::Drawing, st: &PlotState, preview_dpi: Option<f64>) -> Value {
     let mut p = plot_params(st, None);
     if let Some(o) = p.as_object_mut() {
-        o.insert("plotStyleTable".into(), json!(style_label(&st.page)));
+        let own = start_page(d, &st.target, true);
+        // A table named to the plot is also kept in the drawing, so only one picked here is named.
+        let table = style_label(&st.page);
+        if table == style_label(&own) {
+            o.remove("plotStyleTable");
+        } else {
+            o.insert("plotStyleTable".into(), json!(table));
+        }
         if st.target != "Model" {
-            let own = start_page(d, &st.target, true);
             // The sheet is still the layout's own, whose size can differ from that of the standard
             // paper of its name.
             let sheet = |p: &cadcraft_doc::PageSetup| (p.paper.clone(), p.width_mm, p.height_mm);
