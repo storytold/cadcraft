@@ -1628,8 +1628,8 @@ pub fn pick_in(d: &Drawing, space: &Space, frozen: &[String], p: Vec2, aperture:
 /// ([`hit_geom_cache`]): following the zoom exactly, every wheel notch would make all of it again.
 fn pick_tolerance(aperture: f64) -> f64 {
     let quarter = aperture / 4.0;
-    let band = 2f64.powi(quarter.log2().floor() as i32);
-    if quarter.is_normal() && band.is_normal() { band } else { quarter }
+    // The power of two from the exponent bits: `log2` rounds up to it just below one.
+    if quarter.is_normal() && quarter > 0.0 { f64::from_bits(quarter.to_bits() & f64::INFINITY.to_bits()) } else { quarter }
 }
 
 /// Candidates [`pick_with`] takes from the tree and sorts; with more, it reads the index topmost
@@ -3624,6 +3624,9 @@ mod hit_geom_cache_tests {
             let tol = pick_tolerance(aperture);
             assert!(tol <= aperture / 4.0 && tol > aperture / 8.0 * (1.0 - 1e-12), "{tol} for {aperture}");
         }
+        // Just under a power of two, where a rounded logarithm lands on it.
+        let under = 4096.0_f64.next_down();
+        assert!(pick_tolerance(under) <= under / 4.0);
         assert_eq!(pick_tolerance(4.0), pick_tolerance(7.9));
         assert_ne!(pick_tolerance(4.0), pick_tolerance(8.0));
         for odd in [0.0, f64::MIN_POSITIVE / 2.0, f64::INFINITY] {

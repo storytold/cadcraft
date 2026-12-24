@@ -206,8 +206,8 @@ pub struct CanvasState {
     /// a resting pointer (trackpad scroll) moves the point, and a zoom about the pointer keeps the
     /// point but changes the pick aperture; either repicks.
     hover_world: Option<(Vec2, f64)>,
-    /// When the wheel (or a pinch) last zoomed, in egui's time: what is under the pointer is picked
-    /// again once it rests ([`ZOOM_REST`]).
+    /// When the wheel (or a pinch) last zoomed, in egui's time: while the same point stays under
+    /// the pointer, what is there is picked again once the zoom rests ([`ZOOM_REST`]).
     zoomed_at: Option<f64>,
     /// The layers frozen in the active viewport when the object and the cycling badge under the
     /// cursor were last worked out ([`cadcraft_engine::DocState::viewport_frozen`]).
@@ -994,8 +994,11 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
     if inside && selecting && app.session.pending_window.is_none() {
         let view = raw_world.map(|w| (w, scale));
         // Still zooming: the highlight stays until the wheel rests, and a frame then picks again.
+        // Not once the view has panned, which brings another point under a resting pointer (a
+        // zoom about it keeps the point, to within rounding).
         let rest = app.canvas.zoomed_at.map_or(0.0, |at| ZOOM_REST - (ui.input(|i| i.time) - at));
-        let zooming = rest > 0.0 && rest <= ZOOM_REST && hover_pos == app.canvas.hover_at && !refrozen && !switched;
+        let same_point = raw_world.zip(app.canvas.hover_world).is_some_and(|(w, (was, _))| w.dist(was) * scale < 0.5);
+        let zooming = rest > 0.0 && rest <= ZOOM_REST && hover_pos == app.canvas.hover_at && same_point && !refrozen && !switched;
         if zooming && view != app.canvas.hover_world {
             ui.ctx().request_repaint_after_secs(rest as f32);
         } else if (hover_pos != app.canvas.hover_at || view != app.canvas.hover_world || refrozen || switched)

@@ -359,6 +359,12 @@ fn zooming_picks_under_the_pointer_again_once_the_wheel_rests() {
     let on_line = app.canvas.xf.unwrap().to_screen(Vec2::new(50.0, 0.0));
     frame(&mut app, vec![egui::Event::PointerMoved(on_line)], time + 0.01);
     assert_eq!(app.canvas.hover, line);
+    // So is a view that pans under the resting pointer just after a notch.
+    let state = app.session.state_mut().unwrap();
+    let view = state.view();
+    state.set_view_quiet(cadcraft_engine::View { center: view.center + Vec2::new(0.0, view.height / 4.0), ..view });
+    frame(&mut app, Vec::new(), time + 0.02);
+    assert_eq!(app.canvas.hover, None);
 }
 
 /// The text painted by one frame of the app at `pointer`.
