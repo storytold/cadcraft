@@ -80,6 +80,7 @@ pub(crate) enum Command {
     Convert(ConvertArgs),
     Run(RunArgs),
     Commands(CommandsArgs),
+    Send(SendArgs),
     Mcp(McpArgs),
     Perf(PerfArgs),
     Sample(SampleArgs),
@@ -331,6 +332,25 @@ pub(crate) struct CommandsArgs {
     pub(crate) compact: bool,
 }
 
+/// Send one request to the open app's control port and print the result as one line of JSON
+///
+/// The app must run with `--control PORT` under this account. METHOD goes to the app as given:
+/// `control.methods` lists what it answers. A result that is null prints nothing; a request the app
+/// refuses prints its error and exits 1. The app resolves the paths in JSON in its own folder, so
+/// give them in full.
+#[derive(Args)]
+pub(crate) struct SendArgs {
+    /// The app's --control port (e.g. 127.0.0.1:7979)
+    #[arg(value_name = "HOST:PORT", value_parser = connect_addr)]
+    pub(crate) addr: String,
+    /// The control method, e.g. cmdline.state
+    #[arg(value_parser = method)]
+    pub(crate) method: String,
+    /// The method's parameters, a JSON object
+    #[arg(value_name = "JSON", default_value = "{}", hide_default_value = true, value_parser = method_params)]
+    pub(crate) params: Value,
+}
+
 /// Run the MCP server on stdio: the open CADCraft window while ArtCraft Launcher › Settings › AI
 /// agents lets agents use it, otherwise a headless drawing session
 #[derive(Args)]
@@ -495,6 +515,10 @@ pub(crate) enum ValueError {
     CmdId,
     #[error(transparent)]
     CmdJson(#[from] serde_json::Error),
+    #[error("expected a control method, e.g. cmdline.state")]
+    Method,
+    #[error("expected a JSON object, e.g. {{\"text\": \"line 0,0\"}}")]
+    MethodParams,
     #[error("expected a number of 0 or more, got `{0}`")]
     Tolerance(String),
     #[error("expected one of launch, headless, error, got `{0}`")]
@@ -705,8 +729,20 @@ impl McpArgs {
     }
 }
 
-/// `mcp --connect`: an empty, flag-like or port-less address is an error, never a silent fall back
-/// to a headless session (#103). The host is not resolved here.
+/// `send`'s METHOD: whether the app has it is the app's to say.
+fn method(s: &str) -> Result<String, ValueError> {
+    let s = s.trim();
+    if s.is_empty() { Err(ValueError::Method) } else { Ok(s.to_string()) }
+}
+
+/// `send`'s JSON: an object, as the control protocol's `params` are.
+fn method_params(s: &str) -> Result<Value, ValueError> {
+    let v: Value = serde_json::from_str(s)?;
+    if v.is_object() { Ok(v) } else { Err(ValueError::MethodParams) }
+}
+
+/// `mcp --connect` and `send`: an empty, flag-like or port-less address is an error, never a silent
+/// fall back to a headless session (#103). The host is not resolved here.
 fn connect_addr(s: &str) -> Result<String, ValueError> {
     let s = s.trim();
     let valid = !s.starts_with('-')
