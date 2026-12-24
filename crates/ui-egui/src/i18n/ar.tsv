@@ -1534,6 +1534,7 @@ menu	View	عرض
 	ATTEDIT: another command is still active.	تعذر تنفيذ ATTEDIT: لا يزال أمر آخر نشطاً.
 	Above	فوق
 	Above text	فوق النص
+	Add a boundary to enable OK: use {pick} or {select}.	لتفعيل زر «موافق»، أضف حدوداً باستخدام «{pick}» أو «{select}».
 	Add line family	إضافة مجموعة خطوط
 	Add vertex	إضافة رأس
 	Alias files (PGP)	ملفات الأسماء المختصرة (PGP)
