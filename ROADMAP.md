@@ -117,22 +117,24 @@ and the beta checklist are in [docs/roadmap.md](docs/roadmap.md).
   overwrite existing ones (#1921) is fixed by #1276.
 - A saved DWG that crashed AutoCAD 2021 (#3303; open, can't be reproduced, the file is gone); dimension text lost on save (#3299) was fixed on 2026-11-20.
 - Crashes and hangs with a reproduction: the web build on a large DXF (#1603; bounded by #3594 and
-  #3622, still open), a DWG with 3D content (#2174). The startup reports (#1724, #1631, #3222, #1780 and #2146) are closed.
+  #3622, still open). The startup reports (#1724, #1631, #3222, #1780 and #2146) are closed.
 
 **2. Parity with AutoCAD: the alpha gate rows, then the beta checklist (apart from its items named under tier 3).**
 - It starts on common hardware: the automatic fallback renderer landed (#3685; `CADCRAFT_STENCIL=0`
   is the manual switch since #3336); confirmed on Linux with Intel HD 2500 and HD 3000 graphics (#1724, #3222, #1780), not on Windows; the Metal
   version fix is confirmed on an older Intel Mac (#1631);
-  the reporter of #2146 says 0.22.1 starts on their older Intel Mac (the likely fix is #3686).
+  the reporter of #2146 says 0.22.1 starts on their older Intel Mac (the likely fix is #3686);
+  a report of invisible drawing inside a VMware virtual machine is open and not retried on a current build (#2622).
 - It opens the DWG and DXF files people already have: large files (#3102, #2633, #1088; the 172 MB file of #3102 now opens, slowly), and a corpus of real files run in CI.
-- Saving loses nothing and other CAD programs open the result (#3303, #2632).
+- Saving loses nothing and other CAD programs open the result (#4601, #3451, #2632).
 - Input feels like AutoCAD for Windows: the fixes for clicks while the mouse moves, right-click and
   Space as Enter, and double-click text editing landed (#3307, #3345); waiting for the reporters to
-  confirm (#4330 closes a long fast press-drag window), and table cells are left (#842).
+  confirm (#4330, in the nightlies only, closes a long fast press-drag window), table cells are left (#842), and #3074
+  (a right-click after a typed command) holds the row.
 - The prompt options that still say "not available yet" (gaps F1).
-- Layouts print at scale on a system printer (#3899; no measured print of a layout sheet is
+- Layouts print at scale on a system printer (#3899, in the nightlies only; no measured print of a layout sheet is
   reported); restoring the whole interface takes Options ▸ Reset (#3308), not yet one command.
-- 576 pull requests are open (2026-12-24; 586 on 2026-12-01, when about 230 were mergeable, passed CI and were small). They are
+- 576 pull requests were open on the morning of 2026-12-24 (586 on 2026-12-01, when about 230 were mergeable, passed CI and were small). They are
   reviewed and landed in this order, the longest-waiting authors first within a row.
 
 **3. Lower priority: affects fewer people and nothing breaks without it.**

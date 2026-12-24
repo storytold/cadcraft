@@ -156,7 +156,7 @@ presence: an option that prints "not available yet" doesn't count.
 | Dimensions | 9% | 50% | 25–35 | all core DIM types and associativity; the Dimension Style Manager (#1460); style variables, DIMJOGGED, DIMJOGLINE, DIMBREAK, DIMEDIT, DIMINSPECT, QDIM modes (#507) and TOLERANCE (#420); no smart DIM | [gaps](gaps.md#features) |
 | Text and MTEXT | 6% | 40% | 30–45 | TrueType, formatting codes, stacking; MTEXT prompt options (#408), indents, tabs, bullets, numbering and columns (#547), annotative scaling (#468); in-place editor with formatting toolbar and ruler for new MTEXT (#792; an existing MTEXT opens in it with its contents, #1002); double-click edits existing TEXT in place (#3345, on layouts too, #4303); Text Style manager (#3785); SHX fonts (#1944); no FIELD or SPELL command (open PR #551) | [gaps](gaps.md#features) |
 | Leaders, tables, fields | 4% | 25% | 25–35 | MLEADER options and block content (#408), native MULTILEADER in DXF (#459); MLEADEREDIT, MLEADERALIGN and MLEADERCOLLECT (#816); QLEADER at the command line, without its Settings dialog (#2740, #3532); tables with cell styles, formulas, breaking and CSV data links (#534); no FIELD (open PR #551) | [gaps](gaps.md#features) |
-| Hatch and gradients | 5% | 35% | 15–25 | pick points with islands; 23 patterns of ~85; gradients render flat; origin, gap tolerance, separate hatches, island styles and HATCHEDIT options (#451); Hatch and Gradient / Hatch Edit dialogs (no Preview or Inherit Properties) | [gaps](gaps.md#features) |
+| Hatch and gradients | 5% | 35% | 15–25 | pick points with islands; 23 patterns of ~85; origin, gap tolerance, separate hatches, island styles and HATCHEDIT options (#451); Hatch and Gradient / Hatch Edit dialogs (no Preview or Inherit Properties) | [gaps](gaps.md#features) |
 | Blocks, attributes, xrefs, groups | 9% | 25% | 80–120 | static blocks and attributes; ATTSYNC, BATTMAN editing, DATAEXTRACTION/EATTEXT (#433); xrefs (#525); groups (#417); Block Editor for static blocks (BEDIT, BSAVE, BSAVEAS, BCLOSE); REFEDIT, REFSET and REFCLOSE (#818); XCLIP and XCLIPFRAME (#2354); dynamic block references read and edited, with grips (#838–#883); no dynamic-block authoring, DesignCenter | [gaps](gaps.md#features) |
 | Layouts, viewports, plotting | 9% | 40% | 35–50 | layouts, per-VP layers, page setups, plot styles (CTB/STB), Plot dialog (#160), Plot Preview and PUBLISH (#186), plotter devices (#564), PDF with text, layers and sheets (#567, #571), polygonal/object/clipped viewports (#453), annotative scales (#468), MVIEW Restore (#633); system printers through CUPS and the Windows spooler (#3899); named page setups in DXF and DWG (#3914); several sheets from the Plot dialog (#2084) | [gaps](gaps.md#features) |
 | Inquiry and utilities | 4% | 30% | 30–45 | DIST, AREA, ID, LIST, MEASUREGEOM, CAL, FIND, COUNT across layouts, QuickCalc, COMPARE (#563) and COMPAREEXPORT, MASSPROP on regions (#510), autosave/recovery, AUDIT, RECOVER (#406), OPTIONS (#23); no SPELL (open PR #551), ETRANSMIT | [gaps](gaps.md#features) |
@@ -172,7 +172,7 @@ presence: an option that prints "not available yet" doesn't count.
 | Features (table above) | 35% | 42% | 735–1,115 | estimated | this file |
 | UI/UX fidelity (point entry, snaps, tracking, dynamic input, grips, selection, command line, chrome) | 15% | 48% | 100–160 | estimated, weighted in the doc (48% there since 2026-10-11, #379; this row still read 43%) | [ui-parity](ui-parity.md) |
 | File formats (DWG/DXF fidelity first) | 20% | 30% | 170–280 | estimated | [file-format-parity](file-format-parity.md) |
-| Stability and correctness | 10% | 35% | 30–50 | estimated: about 60 bug fixes merged on 2026-10-10 alone, 415 open issues (`gh issue list`, 2026-10-24), `cargo fmt` fixed on main, CI runs `cargo xtask ci` on every pull request (#1987) | [gaps](gaps.md#stability) |
+| Stability and correctness | 10% | 35% | 30–50 | estimated: about 60 bug fixes merged on 2026-10-10 alone, 811 open issues (`gh issue list`, 2026-12-24), `cargo fmt` fixed on main, CI runs `cargo xtask ci` on every pull request (#1987) | [gaps](gaps.md#stability) |
 | Performance | 5% | 60% | 20–40 | internal numbers only (200k entities fluent); 1M entities and large DWG loads untested; a 10 MB DWG took ~2 min to fail (#57) | [hardware-parity](hardware-parity.md#performance-on-hardware-internal-numbers-only) |
 | Ecosystem and automation (AutoLISP/Visual LISP, .NET/ObjectARX, CUI, APPLOAD, Express Tools, App Store) | 5% | 10% | 120–200 | estimated; MCP, CLI and the control channel are ahead of AutoCAD; AutoLISP core (#855) and SCRIPT (#693) landed, but no Visual LISP, CUI or plug-ins | [gaps](gaps.md#ecosystem-and-automation) |
 | Hardware | 3% | 45% | 15–25 | estimated | [hardware-parity](hardware-parity.md) |
@@ -180,6 +180,14 @@ presence: an option that prints "not available yet" doesn't count.
 | Localization | 3% | 5% | 60–100 | string catalog with 25 language files (counted 2026-12-24; the first was Ukrainian, #36; six of AutoCAD for Mac's 7 other languages, all but Japanese); the 5% and the hours are from 2026-10-10 and not re-scored | [localization-parity](localization-parity.md) |
 | AI features (Autodesk Assistant, Smart Blocks, Markup Assist) | 1% | 20% | 40–80 | none of AutoCAD's in-app AI; agent control over MCP is a different strength | [gaps](gaps.md#ai-features) |
 | **Ready for real work** | 100% | **≈ 39%** | **≈ 1,300–2,100** | | |
+
+Checked against main 00ac0202 on 2026-12-24 and left unchanged: the gaps that the Modify,
+Layers, Leaders, Blocks, Inquiry and 3D rows name are still there, and the Draw row names none.
+Hatch stays at 35%: its flat-gradient gap closed on 2026-10-10 (#302), the day of the scan that
+gave the figure, and the rest it names is still missing. File formats has component weights but no
+score behind each; stability, performance, localization and the discount factors are single
+estimates with no components. None can be recomputed, so their figures are older estimates. Geometry precision, parametric,
+collaboration, ecosystem, hardware, platforms and AI were not checked.
 
 The dimension weights describe what decides whether a professional can switch: features and
 file compatibility dominate.
