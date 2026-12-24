@@ -1161,6 +1161,72 @@ fn pdf_layout_one_to_one_with_viewport() {
     assert!(plot(&d, &paper, &serde_json::json!({"paper": "Z9"})).is_err());
 }
 
+/// A layout plotted at half size: its lines keep their width on paper, or with "Scale
+/// lineweights with the plot" are half as wide too, in a PDF and in a PNG. The options win over
+/// the page setup.
+#[test]
+fn a_layouts_lineweights_follow_the_plot_scale_when_asked() {
+    let mut d = Drawing::new_metric();
+    let mut sheet = cadcraft_doc::Layout::new("SHEET", 3);
+    sheet.page = PageSetup { width_mm: 100.0, height_mm: 100.0, landscape: false, paper_mm: Some(true), ..PageSetup::default() };
+    d.layouts.push(sheet);
+    let space = Space::Paper("SHEET".into());
+    let wide = Common { lineweight: Lineweight::Mm100(200), ..Common::default() };
+    d.add(&space, wide, EntityKind::Line(Line { a: Vec3::new(20.0, 50.0, 0.0), b: Vec3::new(80.0, 50.0, 0.0) })).unwrap();
+    // The line's width on the PDF page and the rows it inks at the middle of the image.
+    let widths_at = |d: &Drawing, scale: f64, scaled: Option<bool>| {
+        let mut o = serde_json::json!({ "scale": scale, "scaleLineweights": scaled });
+        let pdf = widths(&check_pdf(&plot(d, &space, &o).unwrap())).into_iter().fold(0.0, f64::max);
+        o["output"] = "png".into();
+        let png = tiny_skia::Pixmap::decode_png(&crate::plotter::plot(d, &space, &o).unwrap()).unwrap();
+        let x = (f64::from(png.width()) * 0.5 * scale) as u32;
+        let rows = (0..png.height()).filter(|y| png.pixel(x, *y).is_some_and(|p| p.red() < 128)).count();
+        (pdf, rows as f64)
+    };
+    let near = |a: f64, b: f64, by: f64| (a / b - by).abs() < 0.1;
+    let full = widths_at(&d, 1.0, None);
+    let kept = widths_at(&d, 0.5, None);
+    assert!(near(kept.0, full.0, 1.0) && near(kept.1, full.1, 1.0), "at half size {kept:?}, at full size {full:?}");
+    let asked = widths_at(&d, 0.5, Some(true));
+    assert!(near(asked.0, full.0, 0.5) && near(asked.1, full.1, 0.5), "at half size {asked:?}, at full size {full:?}");
+    d.layouts.last_mut().unwrap().page.scale_lineweights = true;
+    assert_eq!(widths_at(&d, 0.5, None), asked, "the page setup asks for it");
+    assert_eq!(widths_at(&d, 0.5, Some(false)), kept, "the plot says otherwise");
+    assert_eq!(widths_at(&d, 1.0, None), full, "nothing to scale at 1:1");
+}
+
+/// Enlarged, a wide line may become wider than an inch, and keeps its proportion there too.
+#[test]
+fn an_enlarged_layouts_lineweights_keep_growing_with_it() {
+    let mut d = Drawing::new_metric();
+    let mut sheet = cadcraft_doc::Layout::new("DETAIL", 3);
+    sheet.page = PageSetup { width_mm: 100.0, height_mm: 100.0, landscape: false, paper_mm: Some(true), ..PageSetup::default() };
+    d.layouts.push(sheet);
+    let space = Space::Paper("DETAIL".into());
+    let wide = Common { lineweight: Lineweight::Mm100(200), ..Common::default() };
+    d.add(&space, wide, EntityKind::Line(Line { a: Vec3::new(1.0, 1.0, 0.0), b: Vec3::new(2.0, 1.0, 0.0) })).unwrap();
+    let width = |scale: f64| {
+        let o = serde_json::json!({ "scale": scale, "scaleLineweights": true });
+        widths(&check_pdf(&plot(&d, &space, &o).unwrap())).into_iter().fold(0.0, f64::max)
+    };
+    let (once, enlarged) = (width(1.0), width(40.0));
+    assert!((enlarged / once - 40.0).abs() < 0.1, "at 1:1 {once}, at 40:1 {enlarged}");
+}
+
+/// A window of model space plotted on a sheet smaller than itself, as one of several `pages`.
+#[test]
+fn a_page_list_scales_its_lineweights_when_asked() {
+    let mut d = Drawing::new_metric();
+    let wide = Common { lineweight: Lineweight::Mm100(200), ..Common::default() };
+    d.add(&Space::Model, wide, EntityKind::Line(Line { a: Vec3::new(100.0, 500.0, 0.0), b: Vec3::new(900.0, 500.0, 0.0) })).unwrap();
+    let width = |scaled: bool| {
+        let o = serde_json::json!({ "pages": [{ "window": [[0, 0], [1000, 1000]], "paper": "A4" }], "scaleLineweights": scaled });
+        widths(&check_pdf(&plot(&d, &Space::Model, &o).unwrap())).into_iter().fold(0.0, f64::max)
+    };
+    let (kept, scaled) = (width(false), width(true));
+    assert!(scaled > 0.0 && scaled < kept * 0.5, "scaled {scaled}, kept {kept}");
+}
+
 #[test]
 fn pdf_hostile_options_and_empty() {
     let d = Drawing::new_metric();

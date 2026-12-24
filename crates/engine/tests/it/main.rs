@@ -198,6 +198,7 @@ mod plot_styles;
 mod point_modifiers;
 mod polyface_explode;
 mod post_command_passes;
+mod preview_scaled_lineweights;
 mod prompt_keywords;
 mod prompt_or_once;
 mod properties_describe;

@@ -544,12 +544,13 @@ pub(super) fn page_setup(t: &T, tags: &[Tag]) -> PageSetup {
         p.device = if dev.is_empty() || dev.eq_ignore_ascii_case("none_device") { "None".into() } else { dev };
     }
     // Plot layout flags: 2 display plot styles, 4 centred, 16 standard scale (75 = 0: scaled
-    // to fit), 128 lineweights.
+    // to fit), 64 lineweights in proportion to the plot scale, 128 lineweights.
     if let Some(flags) = t.i(70) {
         // Kept to be written back (a 16-bit group: only those bits).
         p.file_plot_flags = Some(flags & 0xFFFF);
         p.show_plot_styles = flags & 2 != 0;
         p.center = flags & 4 != 0;
+        p.scale_lineweights = flags & 64 != 0;
         p.lineweights = flags & 128 != 0;
         p.scale_to_fit = flags & 16 != 0 && t.i(75) == Some(0);
     }

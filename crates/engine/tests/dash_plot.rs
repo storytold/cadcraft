@@ -158,7 +158,7 @@ fn pagesetup_script_changes_the_stored_page_setup() {
     let mut s = session();
     let before = page(&mut s, "Layout1");
     let other = page(&mut s, "Layout2");
-    s.script("-PAGESETUP\nLayout1\nCADCraft PDF\nA3\nM P N L 1=2 0,0 Y\ngrayscale.ctb\nY N N N\n").unwrap();
+    s.script("-PAGESETUP\nLayout1\nCADCraft PDF\nA3\nM P N L 1=2 0,0 Y\ngrayscale.ctb\nY Y N N\n").unwrap();
     assert!(s.current_prompt().is_none(), "the command ended: {:?}", s.current_prompt());
     let p = page(&mut s, "Layout1");
     assert_ne!(p, before);
@@ -167,6 +167,7 @@ fn pagesetup_script_changes_the_stored_page_setup() {
     assert_eq!((&p["landscape"], &p["paperMm"], &p["scaleToFit"]), (&json!(false), &json!(true), &json!(false)));
     assert!((p["scale"].as_f64().unwrap() - 0.5).abs() < 1e-9, "1=2 is half a paper unit per drawing unit: {p}");
     assert_eq!(p["plotStyleTable"], "grayscale.ctb");
+    assert_eq!((&p["lineweights"], &p["scaleLineweights"]), (&json!(true), &json!(true)));
     assert_eq!(page(&mut s, "Layout2"), other);
     s.undo().unwrap();
     assert_eq!(page(&mut s, "Layout1"), before, "one undo step takes the page setup back");

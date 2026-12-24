@@ -130,6 +130,9 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     let half = Vec2::new(f64::from(width), f64::from(height)) / (2.0 * k);
     let b = window_bounds.unwrap_or(list.bounds);
     let s = if fit { fit_scale(&b, &sheet, &o) } else { est };
+    if pdf::scales_lineweights(space, &page, &o) {
+        list.scale_lineweights(s);
+    }
     // Plot style ends, joins and fill patterns at the plot scale, as PDF draws them (a layout's
     // are already drawn).
     cadcraft_render::pen::apply(&mut list, s * sheet.unit_mm);
@@ -220,6 +223,9 @@ fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBack
     let mut list = cadcraft_render::build_plot(d, space, &ropts);
     let b = window_bounds.unwrap_or(list.bounds);
     let s = fit_scale(&b, &sheet, &o);
+    if pdf::scales_lineweights(space, &page, &o) {
+        list.scale_lineweights(s);
+    }
     let mm_per_unit = s * sheet.unit_mm;
     cadcraft_render::pen::apply(&mut list, mm_per_unit);
     // Under a twist a world window is a parallelogram in list coordinates: clip to
