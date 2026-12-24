@@ -336,8 +336,9 @@ pub(crate) struct CommandsArgs {
 ///
 /// The app must run with `--control PORT` under this account. METHOD goes to the app as given:
 /// `control.methods` lists what it answers. A result that is null prints nothing; a request the app
-/// refuses prints its error and exits 1. The app resolves the paths in JSON in its own folder, so
-/// give them in full.
+/// refuses prints its error and exits 1. A line that the command line refuses still exits 0: check
+/// `error` in the result. The app resolves the paths in JSON in its own folder, so give them in
+/// full.
 #[derive(Args)]
 pub(crate) struct SendArgs {
     /// The app's --control port (e.g. 127.0.0.1:7979)
@@ -731,8 +732,7 @@ impl McpArgs {
 
 /// `send`'s METHOD: whether the app has it is the app's to say.
 fn method(s: &str) -> Result<String, ValueError> {
-    let s = s.trim();
-    if s.is_empty() { Err(ValueError::Method) } else { Ok(s.to_string()) }
+    if s.trim().is_empty() { Err(ValueError::Method) } else { Ok(s.to_string()) }
 }
 
 /// `send`'s JSON: an object, as the control protocol's `params` are.

@@ -3,6 +3,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -17,7 +18,17 @@ fn send(args: &[&str]) -> (i32, String, String) {
 /// (which gets the request's id) and returns every request it was sent after `hello`.
 fn app(listener: TcpListener, token: String, mut reply: Value) -> JoinHandle<Vec<Value>> {
     std::thread::spawn(move || {
-        let (mut conn, _) = listener.accept().expect("accept");
+        // A `send` that never connects fails the test instead of leaving it waiting.
+        listener.set_nonblocking(true).expect("nonblocking");
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut conn = loop {
+            match listener.accept() {
+                Ok((conn, _)) => break conn,
+                Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+                Err(e) => panic!("nothing connected: {e}"),
+            }
+        };
+        conn.set_nonblocking(false).expect("blocking");
         let mut lines = BufReader::new(conn.try_clone().expect("clone")).lines();
         // `send` ends the connection, which can show as a reset.
         let mut next = || lines.next().and_then(Result::ok).map(|l| serde_json::from_str::<Value>(&l).expect("a request is JSON"));
@@ -50,7 +61,9 @@ fn sent(args: &[&str], reply: Value) -> ((i32, String, String), Vec<Value>, Stri
 #[test]
 fn one_request_is_sent_and_its_result_printed() {
     let result = json!({"prompt": "Specify next point"});
-    let cases = [(&["cmdline.input", r#"{"text":"line 0,0"}"#][..], json!({"text": "line 0,0"})), (&["cmdline.state"], json!({}))];
+    // The method goes to the app as it was typed, whether the app has it or not.
+    let line = r#"{"text":"line 0,0"}"#;
+    let cases = [(&["cmdline.input", line][..], json!({"text": "line 0,0"})), (&["cmdline.state"], json!({})), (&[" ping "], json!({}))];
     for (args, params) in cases {
         let ((code, out, err), requests, token) = sent(args, json!({"ok": true, "result": result}));
         assert_eq!((code, err.as_str()), (0, ""), "{args:?}");

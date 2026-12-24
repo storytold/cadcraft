@@ -117,8 +117,12 @@ cadcraft-cli send 127.0.0.1:7979 ui.screenshot '{"path":"/tmp/window.png"}'
   owner-only file, and sends nothing until the app has proved that it holds the token.
 - `JSON` is an object, `{}` when left out. Anything else, a missing method or an address without a
   port is a usage error (exit 2), and nothing is sent.
-- A request the app refuses, or an app that doesn't answer, prints the error and exits 1. When a
-  reply is lost, `send` doesn't repeat a request that may have changed something; the error says so.
+- A request the app refuses, or an app that doesn't answer, prints the error and exits 1. A line that
+  the command line refuses (`cmdline.input`, `cmdline.key`) still exits 0, because the app took the
+  request: check `error` in the result.
+- When a reply is lost, `send` doesn't repeat a request that may have changed the drawing; the error
+  says so. It may repeat one that only reads it, among them `ui.render` and `ui.screenshot`, which
+  can then write their picture twice.
 - The app resolves paths in `JSON` in its own folder, so give them in full.
 - `CADCRAFT_CONTROL_PORT` isn't read: the address is always given.
 
