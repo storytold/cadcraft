@@ -10,7 +10,7 @@
 //! The clipboard can also travel as DXF text ([`system_text`], [`load_system_text`]), so a front
 //! end can put it on the system clipboard and paste it into another CADCraft window.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, HVal, Handle};
@@ -160,7 +160,7 @@ pub fn system_text(s: &Session) -> Option<String> {
             d.header = c.defs.header.clone();
             merge(&mut d, &c.defs)
         }
-        None => BTreeMap::new(),
+        None => crate::cmd::merge::Renames::default(),
     };
     d.header.set("INSBASE", HVal::Point(s.clipboard_base.to3(0.0)));
     // The text travels as UTF-8 whatever version the source drawing has: written in its own (R12
@@ -351,8 +351,9 @@ fn adopt_pictures(d: &mut Drawing, ents: &[Entity], defs: Option<&Drawing>) {
 
 /// Add `defs`' table records and blocks that `d` doesn't have. Returns the blocks copied, from
 /// their name in `defs` to their name in `d`.
-fn merge(d: &mut Drawing, defs: &Drawing) -> BTreeMap<String, String> {
+fn merge(d: &mut Drawing, defs: &Drawing) -> crate::cmd::merge::Renames {
     use crate::cmd::merge::merge_named as add;
+    let own_dim_styles: BTreeSet<String> = d.dim_styles.iter().map(|t| t.name.to_ascii_lowercase()).collect();
     add(&mut d.layers, &defs.layers, |l| &l.name);
     add(&mut d.linetypes, &defs.linetypes, |l| &l.name);
     add(&mut d.text_styles, &defs.text_styles, |t| &t.name);
@@ -360,12 +361,15 @@ fn merge(d: &mut Drawing, defs: &Drawing) -> BTreeMap<String, String> {
     add(&mut d.mleader_styles, &defs.mleader_styles, |t| &t.name);
     add(&mut d.table_styles, &defs.table_styles, |t| &t.name);
     add(&mut d.mline_styles, &defs.mline_styles, |t| &t.name);
-    let renames = crate::cmd::merge::block_renames(d, defs, None);
+    let map = crate::cmd::merge::block_renames(d, defs, None);
+    let renames = crate::cmd::merge::Renames::new(map.clone());
+    crate::cmd::merge::rename_style_arrows(d, &own_dim_styles, &renames);
     let mut copies = Vec::new();
-    for (from, to) in &renames {
+    for (from, to) in &map {
         let Some(b) = defs.blocks.get(from) else { continue };
         let mut nb = (**b).clone();
         nb.name = to.clone();
+        crate::cmd::merge::remap_array_refs(&mut nb, &renames);
         nb.entities = Default::default();
         for e in b.entities.iter() {
             let old_h = e.handle;
@@ -383,7 +387,7 @@ fn merge(d: &mut Drawing, defs: &Drawing) -> BTreeMap<String, String> {
 
 /// A copy of a clipboard object for `d`: a fresh handle, block references renamed, and links to
 /// objects of the source drawing (associative dimension points) dropped.
-fn adopt(d: &mut Drawing, e: &Entity, renames: &BTreeMap<String, String>) -> Entity {
+fn adopt(d: &mut Drawing, e: &Entity, renames: &crate::cmd::merge::Renames) -> Entity {
     let mut e = e.clone();
     e.handle = d.new_handle();
     match &mut e.kind {
@@ -396,6 +400,15 @@ fn adopt(d: &mut Drawing, e: &Entity, renames: &BTreeMap<String, String>) -> Ent
             dm.assoc.clear();
             if let Some(n) = dm.block.as_ref().and_then(|b| renames.get(b)) {
                 dm.block = Some(n.clone());
+            }
+            crate::cmd::merge::rename_override_arrows(&mut dm.overrides, renames);
+        }
+        EntityKind::Leader(l) => crate::cmd::merge::rename_override_arrows(&mut l.overrides, renames),
+        EntityKind::MLeader(m) => {
+            if let Some(b) = &mut m.block
+                && let Some(n) = renames.get(&b.block)
+            {
+                b.block = n.clone();
             }
         }
         _ => {}

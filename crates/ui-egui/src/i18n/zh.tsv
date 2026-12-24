@@ -343,6 +343,7 @@
 	How to apply:	应用方式:
 	ID Point	点坐标
 	Image Frame	图像边框
+	Image Position Lock	图像位置锁定
 	Import	导入
 	In	放大
 	In-window Menu Bar	窗口内菜单栏
@@ -1553,3 +1554,7 @@ menu	View	视图
 
 # ArtCraft feature naming
 	Additional Tools	其他工具
+	Invert Other Layer States	反转其他图层状态
+	Drawing list	图形列表
+	Scroll tabs left	向左滚动标签页
+	Scroll tabs right	向右滚动标签页

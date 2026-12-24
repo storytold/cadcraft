@@ -433,15 +433,16 @@ fn onto_polyline(sp: &cadcraft_doc::LwPolyline, src: Handle, links: &[Piece], cl
     Some(cadcraft_doc::LwPolyline { vertices: vs, closed, const_width: if other_polyline { 0.0 } else { sp.const_width }, ..sp.clone() })
 }
 
-/// JOIN onto the first object (the source) as AutoCAD 2024 does when the others all lie on its
-/// line or its circle: gaps and overlaps are bridged and the source keeps its handle.
+/// JOIN onto the first object (the source): gaps and overlaps are bridged and the source keeps
+/// its handle.
 ///
-/// - Lines on the source's line make one line, from the source's start end to the farthest
-///   point the way it runs (and back past its start if one reaches behind it).
+/// - Lines on the source's line, level or sloped, make one line, from the source's start end to
+///   the farthest point the way it runs (and back past its start if one reaches behind it).
 /// - Arcs on the source's circle join counterclockwise from the source's start to the farthest
 ///   end; arcs that reach all the way round make a circle, a new object in their place.
 ///
-/// `None` when the objects aren't all of one of those kinds.
+/// With a sloped line source and only lines picked, leave off-axis lines alone if at least one
+/// other line lies on the source. Otherwise return `None` if the picks do not fit this join.
 fn join_on_source(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
     let d = s.doc()?;
     let ents: Vec<std::sync::Arc<Entity>> = hs.iter().filter_map(|h| d.entity(*h).cloned()).collect();
@@ -453,30 +454,41 @@ fn join_on_source(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
     // off its centre and radius, at any size of coordinates (measured at 0, 1000 and 2.4e6), and
     // makes a circle of arcs that come round to less than 1e-6 radians from the source's start.
     let tol = 1e-6;
-    let kind = match &src.kind {
+    let (kind, joined) = match &src.kind {
         EntityKind::Line(l) => {
-            let (a, b) = (l.a.xy(), l.b.xy());
-            let len = a.dist(b);
-            let lines: Vec<&cadcraft_doc::Line> = rest
+            // Compared in space, so sloped lines join too (AutoCAD 2025, #4483). A source whose ends
+            // are less than `tol` apart in height counts as level: there a line may be off by up to
+            // `tol` in plan and in height, each on its own.
+            let run = l.b - l.a;
+            let level = run.z.abs() < tol;
+            let run = if level { run.xy().to3(0.0) } else { run };
+            let len = run.len();
+            let mut lines: Vec<_> = rest
                 .iter()
                 .filter_map(|e| match &e.kind {
-                    EntityKind::Line(o) => Some(o),
+                    EntityKind::Line(o) => Some((e.handle, o)),
                     _ => None,
                 })
                 .collect();
-            let level = |z: f64| (z - l.a.z).abs() < tol;
-            if lines.len() != rest.len() || len <= 0.0 || !level(l.b.z) || !lines.iter().all(|o| level(o.a.z) && level(o.b.z)) {
+            if lines.len() != rest.len() || len <= 0.0 || !len.is_finite() {
                 return Ok(None);
             }
-            let u = (b - a) * (1.0 / len);
-            let on_line = |p: Vec2| (p - a).cross(u).abs() < tol;
-            if !lines.iter().all(|o| on_line(o.a.xy()) && on_line(o.b.xy())) {
+            let u = run * (1.0 / len);
+            let on_line = |p: cadcraft_geom::Vec3| {
+                let off = (p - l.a).cross(u);
+                if level { off.z.abs() < tol && (p.z - l.a.z).abs() < tol } else { off.len() < tol }
+            };
+            // An unrelated line must not force a sloped source and its collinear lines through
+            // the polyline fallback, which would flatten them. Keep the existing level-line path.
+            lines.retain(|(_, o)| on_line(o.a) && on_line(o.b));
+            if lines.is_empty() || (level && lines.len() != rest.len()) {
                 return Ok(None);
             }
-            let ts = lines.iter().flat_map(|o| [o.a.xy(), o.b.xy()]).map(|p| (p - a).dot(u)).chain([0.0, len]);
+            let ts = lines.iter().flat_map(|(_, o)| [o.a, o.b]).map(|p| (p - l.a).dot(u)).chain([0.0, len]);
             let (t0, t1) = ts.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), t| (lo.min(t), hi.max(t)));
-            let at = |t: f64| (a + u * t).to3(l.a.z);
-            EntityKind::Line(cadcraft_doc::Line { a: at(t0), b: if t1 == len { l.b } else { at(t1) } })
+            let at = |t: f64| l.a + u * t;
+            let kind = EntityKind::Line(cadcraft_doc::Line { a: at(t0), b: if t1 == len { l.b } else { at(t1) } });
+            (kind, lines.into_iter().map(|(h, _)| h).collect::<Vec<_>>())
         }
         EntityKind::Arc(g) => {
             let arcs: Vec<&cadcraft_doc::Arc> = rest
@@ -507,16 +519,20 @@ fn join_on_source(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
                 return Ok(Some(nh));
             }
             let end = if far > cadcraft_geom::ccw_sweep(g.start, g.end) { norm_angle(g.start + far) } else { g.end };
-            EntityKind::Arc(cadcraft_doc::Arc { end, ..g.clone() })
+            (EntityKind::Arc(cadcraft_doc::Arc { end, ..g.clone() }), hs[1..].to_vec())
         }
         _ => return Ok(None),
     };
     let src_h = src.handle;
     let doc = s.doc_mut()?;
-    for h in hs.iter().filter(|h| **h != src_h) {
+    for h in &joined {
         doc.remove_entity(*h);
     }
     doc.modify_entity(src_h, |e| e.kind = kind)?;
+    let skipped = rest.len() - joined.len();
+    if skipped != 0 {
+        s.echo(format!("JOIN: {} joined to source; {skipped} left unchanged.", joined.len()));
+    }
     s.set_selection(Vec::new());
     Ok(Some(src_h))
 }

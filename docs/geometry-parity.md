@@ -91,7 +91,7 @@ constraints 10%.
 | JOIN | lines, arcs, polylines, ellipses, splines, helixes | line, arc, polyline into a polyline; elliptical arcs on one ellipse into a larger arc or the full ellipse (gaps close); Close turns a single arc into its circle and a single elliptical arc into its full ellipse; splines with lines, arcs, polylines and elliptical arcs into one exact NURBS (degree elevation, rational arcs; `geom/src/nurbs.rs`); no helixes |
 | BREAK | every curve | line, arc, circle, polyline; a closed polyline loses the stretch from the first to the second point along its vertices and is left open (#1173) |
 | JOIN | lines, arcs, polylines, ellipses, splines, helixes | line, arc, polyline into a polyline; elliptical arcs on one ellipse into a larger arc or the full ellipse (gaps close); splines with lines, arcs, polylines and elliptical arcs into one exact NURBS (degree elevation, rational arcs; `geom/src/nurbs.rs`); no helixes |
-| LENGTHEN | lines, arcs, polylines, elliptical arcs, splines | line, arc, polyline; elliptical arc (arc length along the ellipse); open spline (cut along the curve, or run on along its end tangent) |
+| LENGTHEN | lines, arcs, polylines, elliptical arcs, splines | line (its 3D length, along its slope, #4484; a pick is in plan, so on a vertical line, where both ends are equally near, the command moves end B and only the end grip moves end A), arc, polyline; elliptical arc (arc length along the ellipse); open spline (cut along the curve, or run on along its end tangent) |
 
 Where line and arc are supported the results are exact.
 
@@ -122,8 +122,11 @@ bridges gaps between open curve ends only (`build_gap`). Each
 traced edge keeps the input polyline it came from, so the circular runs of a loop traced around a
 point become arcs again with their corners on the exact curves (`engine/src/cmd/hatch/arcs.rs`,
 #1167): a hatched circle is two half circles and its area is exact. BOUNDARY uses the same tracing,
-so its polylines keep the arcs too, as AutoCAD's do. Missing: ellipses and splines in traced
-boundaries (they stay tessellated), island detection modes beyond the default, boundary sets, and
+so its polylines keep the arcs too, as AutoCAD's do. BOUNDARY (and `-BOUNDARY`) has Advanced options: a boundary set (a new
+selection, or everything), island detection Yes or No, and the object type, Polyline or Region (a
+region keeps its holes and islands; more than 10,000 loops are refused, as in REGION's combining).
+Missing: ellipses and splines in traced
+boundaries (they stay tessellated), island detection modes beyond the default, and
 retained associative boundaries for every case. Pattern
 lines are scanline families clipped against the tessellated loops (`render/src/hatch.rs`).
 
@@ -170,6 +173,7 @@ Total ≈ 90–140 h; items 1–6 parallelise across two or three agents.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-18 | minor | PEDIT Multiple (#4325): lines, arcs and splines are offered for conversion together; Yes on a spline asks for a precision (0–99, default 10, the same segments as SPLINEDIT convert to Polyline) and replaces it with a straight-segment polyline. One selected spline takes the same two questions, then the single-polyline menu |
 | 2026-10-26 | minor | ELLIPSE from axis endpoints matches AutoCAD's stored geometry: the major axis points at the first endpoint (arcs drew on the opposite side of the center), a point at the other-axis prompt gives its distance from the center, and the end-angle prompt offers Included angle |
 | 2026-10-26 | minor | PEDIT Multiple at the command line (#2182): select objects, lines and arcs turned into polylines on Yes, then Close/Open/Join/Width/Fit/Spline/Decurve/Ltype gen/Reverse/Undo apply to all; Join joins the selected objects with each other within a fuzz distance |
 | 2026-10-24 | minor | Re-audit against main 41d9b5e95: polyline offset bulges (#825), fit-spline cap (#773), HPGAPTOL, MASSPROP and test counts checked against main 41d9b5e95 |
@@ -184,3 +188,4 @@ Total ≈ 90–140 h; items 1–6 parallelise across two or three agents.
 | 2026-10-11 | minor | Constraint solver (#546): DOF report, G2 Smooth, ellipse/spline/block geometry, CONSTRAINTINFER |
 | 2026-10-16 | minor | Hatch by internal point keeps exact arcs: circles, arcs and polyline arc segments in traced outer loops and open-curve islands, also after an associative refill (#1167) |
 | 2026-12-06 | trivial | HATCH/GRADIENT/BOUNDARY pick points search a growing window around the point, not the whole drawing: boundaries are found in drawings past the 60,000-segment cap; a window answer stands only when nothing outside it can change the boundary (#1014) |
+| 2026-12-22 | minor | LENGTHEN, and Lengthen from a grip, follow a sloped line in 3D: the length is the 3D one and the moved end keeps the slope; on a vertical line the command always moves end B (#4484) |

@@ -97,6 +97,29 @@ fn to_block(inv: &Mat3, e: &Entity, h: Handle) -> Entity {
     c
 }
 
+/// Map an edited object back once, preserving original locked placement when only its display
+/// values changed. Compare the forward mapping in editor coordinates: an inverse translation
+/// can lose low bits of a small insertion near a large reference. An explicit unlock permits
+/// every representable placement change, including one smaller than the roundoff allowance.
+fn saved_object(inv: &Mat3, r: &RefEdit, original: &Entity, edited: &Entity) -> Entity {
+    let original = r.released.iter().find(|e| e.handle == original.handle).unwrap_or(original);
+    let mut saved = to_block(inv, edited, original.handle);
+    let was_locked = crate::image_lock::is_locked(original);
+    if was_locked || crate::image_lock::is_locked(edited) {
+        let shown = to_host(&r.to_world, original, edited.handle);
+        let unchanged = match (&shown.kind, &edited.kind) {
+            (EntityKind::Image(was), EntityKind::Image(now)) if !was_locked || r.unlocked_images.contains(&original.handle) => {
+                crate::image_lock::same_placement_exactly(was, now)
+            }
+            _ => crate::image_lock::same_entity_placement_rounded(&shown, edited),
+        };
+        if unchanged {
+            crate::image_lock::restore_placement(original, &mut saved);
+        }
+    }
+    saved
+}
+
 fn put(d: &mut Drawing, r: &RefEdit, e: Entity) -> Result<()> {
     d.ensure_layer(&e.common.layer);
     d.space_mut(&r.space).ok_or_else(|| bad("refedit", "the space of the reference is gone"))?.push(e);
@@ -112,6 +135,8 @@ fn hexes(hs: impl IntoIterator<Item = Handle>) -> Vec<String> {
 /// One level of a picked reference: a block, how its objects show in the drawing, and the
 /// reference inside it that leads to the next level (none at the last).
 struct Level {
+    /// The block's table key: its own name can be another spelling's.
+    key: String,
     block: Arc<Block>,
     to_world: Mat3,
     next: Option<Handle>,
@@ -145,7 +170,8 @@ fn unequal_scale() -> crate::EngineError {
 
 /// The levels from top reference `ins` down `path` (references inside the block definitions).
 fn levels(d: &Drawing, ins: &cadcraft_doc::Insert, path: &[Handle]) -> Result<Vec<Level>> {
-    let mut block = d.block(&ins.block).cloned().ok_or_else(|| bad("refedit", format!("block \"{}\" not found", ins.block)))?;
+    let entry = |name: &str| super::block_entry(d, name).map(|(key, block)| (key.clone(), block.clone()));
+    let (mut key, mut block) = entry(&ins.block).ok_or_else(|| bad("refedit", format!("block \"{}\" not found", ins.block)))?;
     if several(ins) {
         return Err(several_refused(&ins.block));
     }
@@ -160,7 +186,7 @@ fn levels(d: &Drawing, ins: &cadcraft_doc::Insert, path: &[Handle]) -> Result<Ve
     for h in path {
         let e = block.entities.get(*h).ok_or_else(|| bad("refedit", format!("object {} is not a reference in block \"{}\"", h.hex(), block.name)))?;
         let EntityKind::Insert(child) = &e.kind else { return Err(bad("refedit", format!("object {} is not a block reference", h.hex()))) };
-        let cb = d.block(&child.block).cloned().ok_or_else(|| bad("refedit", format!("block \"{}\" not found", child.block)))?;
+        let (child_key, cb) = entry(&child.block).ok_or_else(|| bad("refedit", format!("block \"{}\" not found", child.block)))?;
         if several(child) {
             return Err(several_refused(&cb.name));
         }
@@ -168,11 +194,11 @@ fn levels(d: &Drawing, ins: &cadcraft_doc::Insert, path: &[Handle]) -> Result<Ve
         if !editable_transform(&cm, child.scale.x, child.scale.y) {
             return Err(bad("refedit", format!("the nested reference to \"{}\" must be scaled equally in X and Y", cb.name)));
         }
-        out.push(Level { block, to_world: m, next: Some(*h) });
-        block = cb;
+        out.push(Level { key, block, to_world: m, next: Some(*h) });
+        (key, block) = (child_key, cb);
         m = cm;
     }
-    out.push(Level { block, to_world: m, next: None });
+    out.push(Level { key, block, to_world: m, next: None });
     Ok(out)
 }
 
@@ -386,9 +412,11 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
         (Some(Value::Array(a)), _) => {
             a.iter().map(|v| handle_value(v).ok_or_else(|| bad("refedit", format!("`path`: {v} is not an object handle")))).collect::<Result<_>>()?
         }
+        // The exact spelling first.
         (Some(Value::Null) | None, Some(n)) => level_list(d, ih)?
             .into_iter()
-            .find(|(path, name)| !path.is_empty() && name.eq_ignore_ascii_case(n))
+            .filter(|(path, name)| !path.is_empty() && name.eq_ignore_ascii_case(n))
+            .min_by_key(|(_, name)| name != n)
             .map(|(path, _)| path)
             .ok_or_else(|| bad("refedit", format!("no reference to \"{n}\" is nested in this one")))?,
         (Some(Value::Null) | None, None) => Vec::new(),
@@ -402,7 +430,7 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("refedit", format!("\"{}\" is generated geometry and can't be edited in place", blk.name)));
     }
     // An xref's block: where it is written back.
-    let xref = match xref_of(d, &blk.name) {
+    let xref = match xref_of(d, &edit.key) {
         Some((x, inner)) => {
             let (file, baseline) = xref_file(s, &x)?;
             let (src, read_as, head) = load::read_file(&file).map_err(|e| bad("refedit", format!("{}: {e}", file.display())))?;
@@ -451,7 +479,7 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
     s.refedit_instances += 1;
     let mut r = RefEdit {
         instance: s.refedit_instances,
-        block: blk.name.clone(),
+        block: edit.key.clone(),
         insert: ih,
         insert_was_visible: was_visible,
         space,
@@ -459,6 +487,7 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
         items: Vec::new(),
         ghosts: Vec::new(),
         released: Vec::new(),
+        unlocked_images: Vec::new(),
         path: path.clone(),
         xref,
     };
@@ -468,7 +497,7 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
         let h = doc.new_handle();
         put(doc, &r, to_host(&to_world, e, h))?;
         if working {
-            r.items.push(WorkItem { copy: h, source: Some(e.handle) });
+            r.items.push(WorkItem { copy: h, source: Some(e.handle), imported: false });
         } else {
             r.ghosts.push((h, e.handle));
         }
@@ -531,6 +560,22 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
     if let Some(h) = remove.iter().find(|h| !r.is_working(**h)) {
         return Err(bad("refset", format!("object {} is not in the working set", h.hex())));
     }
+    // Adding a host object gives it a new handle in the edited definition when REFCLOSE saves,
+    // so a directly added locked picture would leave its space while still locked. Ghosts map
+    // back to their own source object and a working object is already in the set: neither moves
+    // a picture into the definition.
+    let mut locked: Vec<Handle> = Vec::new();
+    for h in add {
+        if *h == r.insert || r.is_working(*h) || r.ghosts.iter().any(|(g, _)| g == h) {
+            continue;
+        }
+        if d.entity(*h).is_some_and(|e| crate::image_lock::is_locked(e)) {
+            locked.push(*h);
+        }
+    }
+    if !locked.is_empty() {
+        return Err(crate::image_lock::refusal(&locked));
+    }
     let blk = d.block(&r.block).cloned().ok_or_else(|| bad("refset", format!("block \"{}\" is gone; REFCLOSE Discard", r.block)))?;
     let (mut added, mut removed) = (0usize, 0usize);
     let doc = s.doc_mut()?;
@@ -545,18 +590,15 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
             let Some(src) = src.filter(|src| blk.entities.get(*src).is_some()) else { continue };
             r.ghosts.remove(pos);
             doc.remove_entity(*h);
-            let cur = match r.released.iter().position(|e| e.handle == src) {
-                Some(i) => Some(r.released.remove(i)),
-                None => blk.entities.get(src).map(|e| (**e).clone()),
-            };
+            let cur = r.released.iter().find(|e| e.handle == src).or_else(|| blk.entities.get(src).map(AsRef::as_ref));
             if let Some(cur) = cur {
                 let c = doc.new_handle();
-                put(doc, &r, to_host(&r.to_world, &cur, c))?;
-                r.items.push(WorkItem { copy: c, source: Some(src) });
+                put(doc, &r, to_host(&r.to_world, cur, c))?;
+                r.items.push(WorkItem { copy: c, source: Some(src), imported: false });
                 added += 1;
             }
         } else {
-            r.items.push(WorkItem { copy: *h, source: None });
+            r.items.push(WorkItem { copy: *h, source: None, imported: true });
             added += 1;
         }
     }
@@ -567,12 +609,19 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
             && let Some(e) = doc.entity(*h).map(|e| (**e).clone())
         {
             // Back to the block, edits kept, shown faded.
-            let kept = to_block(&inv, &e, src);
+            let kept = match blk.entities.get(src) {
+                Some(original) => saved_object(&inv, &r, original, &e),
+                None => to_block(&inv, &e, src),
+            };
             doc.remove_entity(*h);
             let g = doc.new_handle();
             put(doc, &r, to_host(&r.to_world, &kept, g))?;
             r.ghosts.push((g, src));
-            r.released.push(kept);
+            if let Some(previous) = r.released.iter_mut().find(|e| e.handle == src) {
+                *previous = kept;
+            } else {
+                r.released.push(kept);
+            }
         }
         removed += 1;
     }
@@ -665,7 +714,31 @@ struct Written {
 /// Replace the block's objects by the working set (and move the drawing objects added to it
 /// into the block). Returns the number of objects the block has now.
 fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<usize> {
-    let blk = nd.block(&r.block).cloned().ok_or_else(|| bad("refclose", format!("block \"{}\" is gone; use REFCLOSE Discard", r.block)))?;
+    // A drawing object REFSET added keeps its handle and owning space until this save moves it into
+    // the definition. One that became locked while it stood in the edit would change both under its
+    // lock, so the save is refused before an object leaves its space or takes a definition handle.
+    // A picture the edit created has no earlier space to leave, and a source-backed one stays in
+    // the definition it came from; both keep their existing answers.
+    let locked: Vec<Handle> = r
+        .items
+        .iter()
+        .filter(|i| i.source.is_none() && i.imported)
+        .filter_map(|i| nd.entity(i.copy))
+        .filter(|e| crate::image_lock::is_locked(e))
+        .map(|e| e.handle)
+        .collect();
+    if !locked.is_empty() {
+        return Err(bad(
+            "refclose",
+            format!("{} The edit was not saved (unlock the image, or end it with REFCLOSE Discard).", crate::image_lock::refusal_text(&locked)),
+        ));
+    }
+    // The exact key: a block gone since must not send the edit to another spelling of its name.
+    let (key, blk) = nd
+        .blocks
+        .get_key_value(&r.block)
+        .map(|(key, blk)| (key.clone(), blk.clone()))
+        .ok_or_else(|| bad("refclose", format!("block \"{}\" is gone; use REFCLOSE Discard", r.block)))?;
     let inv = r.to_world.inverse().ok_or_else(|| bad("refclose", "the reference can't be inverted; use REFCLOSE Discard"))?;
     let mut ents: Vec<Entity> = Vec::new();
     for e in blk.entities.iter() {
@@ -673,7 +746,7 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<usize> {
             // A working object the user erased leaves the block.
             Some(i) => {
                 if let Some(c) = nd.entity(i.copy) {
-                    ents.push(to_block(&inv, c, e.handle));
+                    ents.push(saved_object(&inv, r, e, c));
                 }
             }
             None => match r.released.iter().find(|x| x.handle == e.handle) {
@@ -693,12 +766,12 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<usize> {
     if references_block(nd, &ents, &r.block) {
         return Err(bad("refclose", format!("Block \"{}\" would reference itself; remove that reference or use REFCLOSE Discard.", r.block)));
     }
+    check_committed_images(&blk, r, nd, &ents)?;
     let n = ents.len();
     let mut store = EntityStore::new();
     for e in ents {
         store.push(e);
     }
-    let key = nd.blocks.keys().find(|k| k.eq_ignore_ascii_case(&r.block)).cloned().unwrap_or_else(|| r.block.clone());
     let mut nb = (*blk).clone();
     nb.entities = store;
     nd.blocks.insert(key, Arc::new(nb));
@@ -815,11 +888,8 @@ fn put_edit(nd: &Drawing, r: &RefEdit, x: &XrefSource, src: &mut Drawing) -> Res
     match &x.block {
         None => src.model = store,
         Some(name) => {
-            let key = src
-                .blocks
-                .keys()
-                .find(|k| k.eq_ignore_ascii_case(name))
-                .cloned()
+            let key = super::block_entry(src, name)
+                .map(|(key, _)| key.clone())
                 .ok_or_else(|| bad("refclose", format!("block \"{name}\" is gone from {}", file.display())))?;
             if let Some(b) = src.blocks.get_mut(&key) {
                 Arc::make_mut(b).entities = store;
@@ -1058,6 +1128,28 @@ fn replace_file(file: &std::path::Path, real: &std::path::Path, bytes: &[u8]) ->
 
 // ---------------- while editing ----------------
 
+/// A locked image the edit left where the reference showed it must map back to exactly the
+/// block's own placement (the inverse of `to_world`) and keep its lock. A deliberate edit
+/// (unlock, move, lock again) is not compared to the reference: it is what the drafter chose.
+fn check_committed_images(blk: &cadcraft_doc::Block, r: &RefEdit, nd: &Drawing, ents: &[Entity]) -> Result<()> {
+    for e in blk.entities.iter().filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Image(_))) {
+        let Some(item) = r.items.iter().find(|i| i.source == Some(e.handle)) else { continue };
+        let Some(copy) = nd.entity(item.copy) else { continue };
+        // The working copy is what the block gets: a writer that rebuilt the object would drop
+        // the lock here while the copy still has it.
+        if let (cadcraft_doc::EntityKind::Image(_), Some(now)) = (&copy.kind, ents.iter().find(|x| x.handle == e.handle))
+            && copy.common.image_position_locked()
+            && !now.common.image_position_locked()
+        {
+            return Err(bad(
+                "refclose",
+                format!("Image {} would lose its locked position; the edit was not saved (use REFCLOSE Discard).", e.handle.hex()),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// After a command ran: objects it created join the working set, and a command that changed
 /// anything outside the working set is undone (returns the reason).
 pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) -> Option<String> {
@@ -1070,7 +1162,9 @@ pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) ->
         return None;
     }
     let ra = st.doc.refedit.as_ref().filter(|ra| ra.insert == rb.insert)?;
-    let owned: HashSet<Handle> = rb.items.iter().map(|i| i.copy).chain(rb.ghosts.iter().map(|g| g.0)).chain([rb.insert]).collect();
+    // The working set as it was when the command began and as it is now: an object REFSET added while
+    // a typed command was waiting is the working set's, and the command may change it.
+    let owned: HashSet<Handle> = rb.items.iter().chain(&ra.items).map(|i| i.copy).chain(rb.ghosts.iter().map(|g| g.0)).chain([rb.insert]).collect();
     let stores = |d: &Drawing| std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).cloned().collect::<Vec<_>>();
     let touched = stores(before)
         .iter()
@@ -1087,7 +1181,7 @@ pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) ->
     if !new.is_empty()
         && let Some(r) = Arc::make_mut(&mut st.doc).refedit.as_mut()
     {
-        r.items.extend(new.into_iter().map(|copy| WorkItem { copy, source: None }));
+        r.items.extend(new.into_iter().map(|copy| WorkItem { copy, source: None, imported: false }));
     }
     None
 }

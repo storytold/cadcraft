@@ -1,8 +1,11 @@
 //! FILLET and CHAMFER options at the command line: Trim, Multiple, Undo, and CHAMFER's Angle,
 //! mEthod and Polyline.
 
+use std::f64::consts::PI;
+
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::EntityKind;
+use cadcraft_engine::doc::{Arc, Ellipse, EntityKind, Line, LwPolyline, RayLine};
+use cadcraft_engine::geom::{PolyVertex, Vec2, Vec3};
 use serde_json::json;
 
 type Seg = ((f64, f64), (f64, f64));
@@ -120,4 +123,74 @@ fn json_chamfer_angle_and_trim() {
     let hs: Vec<String> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
     s.execute("chamfer", &json!({ "h1": hs[0], "p1": [5, 0], "h2": hs[1], "p2": [10, 5], "length": 2, "angle": 45, "trim": false })).unwrap();
     assert_eq!(lines(&s), vec![((0.0, 0.0), (12.0, 0.0)), ((8.0, 0.0), (10.0, 2.0)), ((10.0, -2.0), (10.0, 12.0))]);
+}
+
+fn line_at_5(a: (f64, f64), b: (f64, f64)) -> EntityKind {
+    EntityKind::Line(Line { a: Vec3::new(a.0, a.1, 5.0), b: Vec3::new(b.0, b.1, 5.0) })
+}
+
+/// Runs `command` on two objects at Z 5 and checks that the three objects it leaves are there too.
+fn check_stays_at_5(command: &str, first: EntityKind, second: EntityKind, params: serde_json::Value) {
+    let mut s = Session::new();
+    let mut p = params;
+    p["h1"] = json!(s.add_entity(first).unwrap().hex());
+    p["h2"] = json!(s.add_entity(second).unwrap().hex());
+    s.execute(command, &p).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(d.model.len(), 3, "{command} {p}");
+    for e in d.model.iter() {
+        let level = match &e.kind {
+            EntityKind::Line(l) => l.a.z == 5.0 && l.b.z == 5.0,
+            EntityKind::Ray(r) => r.base.z == 5.0 && r.dir.z == 0.0,
+            EntityKind::Arc(a) => a.center.z == 5.0,
+            EntityKind::Ellipse(el) => el.center.z == 5.0,
+            _ => false,
+        };
+        assert!(level, "{command} {p}: {:?}", e.kind);
+    }
+}
+
+#[test]
+fn fillet_and_chamfer_keep_the_z_of_lines_rays_and_xlines() {
+    let (a, b) = (line_at_5((0.0, 300.0), (10.0, 300.0)), line_at_5((10.0, 310.0), (10.0, 302.0)));
+    check_stays_at_5("fillet", a.clone(), b.clone(), json!({ "p1": [5, 300], "p2": [10, 306], "radius": 2 }));
+    check_stays_at_5("fillet", a.clone(), b.clone(), json!({ "p1": [5, 300], "p2": [10, 306], "radius": 2, "trim": false }));
+    check_stays_at_5("chamfer", a, b, json!({ "p1": [5, 300], "p2": [10, 306], "d1": 2, "d2": 2 }));
+    let ray = EntityKind::Ray(RayLine { base: Vec3::new(0.0, 300.0, 5.0), dir: Vec3::new(1.0, 0.0, 0.0) });
+    let xline = EntityKind::XLine(RayLine { base: Vec3::new(10.0, 0.0, 5.0), dir: Vec3::new(0.0, 1.0, 0.0) });
+    check_stays_at_5("fillet", ray, xline, json!({ "p1": [15, 300], "p2": [10, 306], "radius": 2 }));
+}
+
+#[test]
+fn fillet_keeps_the_z_of_a_line_and_a_curve() {
+    let arc = EntityKind::Arc(Arc { center: Vec3::new(0.0, 4.0, 5.0), radius: 3.0, start: PI, end: 2.0 * PI });
+    check_stays_at_5("fillet", line_at_5((-10.0, 0.0), (10.0, 0.0)), arc, json!({ "p1": [8, 0], "p2": [3, 4], "radius": 1 }));
+    // The upper half of an ellipse 8 by 4; the picks keep the line right of it and the arc below the line.
+    let ellipse = EntityKind::Ellipse(Ellipse { center: Vec3::new(0.0, 0.0, 5.0), major: Vec3::new(4.0, 0.0, 0.0), ratio: 0.5, start: 0.0, end: PI });
+    let on_ellipse = [4.0 * 5f64.to_radians().cos(), 2.0 * 5f64.to_radians().sin()];
+    check_stays_at_5("fillet", line_at_5((-6.0, 1.0), (6.0, 1.0)), ellipse, json!({ "p1": [5, 1], "p2": on_ellipse, "radius": 0.5 }));
+}
+
+#[test]
+fn untrimmed_corner_of_a_raised_polyline_is_at_its_elevation() {
+    for (command, size) in [("fillet", json!({ "radius": 2 })), ("chamfer", json!({ "d1": 2, "d2": 2 }))] {
+        let mut s = Session::new();
+        let vertices = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)].map(|(x, y)| PolyVertex::new(Vec2::new(x, y))).to_vec();
+        let pl = LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 5.0, plinegen: false };
+        let h = s.add_entity(EntityKind::LwPolyline(pl)).unwrap().hex();
+        let mut p = size;
+        p["h1"] = json!(h);
+        p["h2"] = json!(h);
+        p["p1"] = json!([5, 0]);
+        p["p2"] = json!([10, 5]);
+        p["trim"] = json!(false);
+        s.execute(command, &p).unwrap();
+        let d = s.doc().unwrap();
+        assert_eq!(d.model.len(), 2, "{command}");
+        match &d.model.iter().last().unwrap().kind {
+            EntityKind::Arc(a) => assert_eq!(a.center.z, 5.0),
+            EntityKind::Line(l) => assert_eq!((l.a.z, l.b.z), (5.0, 5.0)),
+            k => panic!("{command}: unexpected {k:?}"),
+        }
+    }
 }

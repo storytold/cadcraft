@@ -32,12 +32,14 @@
     <string>pl</string>
     <string>pt-BR</string>
     <string>ru</string>
+    <string>sk</string>
     <string>sv</string>
     <string>ta</string>
     <string>tr</string>
     <string>uk</string>
     <string>vi</string>
     <string>zh-Hans</string>
+    <string>zh-Hant</string>
   </array>
   <key>CFBundleName</key>
   <string>CADCraft</string>
