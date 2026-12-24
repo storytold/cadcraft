@@ -7,8 +7,8 @@
 //! leaves it behind, and it is then ignored and taken over).
 //!
 //! A lock only informs: opening a drawing someone else has open says so on the command line and
-//! in the status bar, and the drawing opens anyway (their lock stays theirs). Only lock files of
-//! this app instance are ever deleted. The format is CADCraft's own (JSON), not AutoCAD's `.dwl`.
+//! in the status bar, and the drawing opens anyway (their lock stays theirs). The only lock
+//! files ever deleted are this app instance's own and stale ones it takes over. The format is CADCraft's own (JSON), not AutoCAD's `.dwl`.
 
 use std::path::{Path, PathBuf};
 
@@ -115,19 +115,39 @@ mod native {
     }
 
     /// The holder of the lock on `drawing` while its lock is fresh (touched within
-    /// [`STALE_SECS`]); `None` when there is no lock, it is stale or it isn't one of ours.
+    /// [`STALE_SECS`]); `None` when there is no lock, it is stale, it can't be read or it isn't one
+    /// of ours.
     pub fn holder(drawing: &Path) -> Option<Holder> {
+        fresh(drawing).ok().flatten()
+    }
+
+    /// [`holder`], with an error when there is a lock that can't be read: it may be another app's.
+    fn fresh(drawing: &Path) -> std::io::Result<Option<Holder>> {
         let lock = lock_path(drawing);
-        let meta = std::fs::metadata(&lock).ok()?;
-        if !meta.is_file() || meta.len() > MAX_LOCK_BYTES {
-            return None;
-        }
+        let gone = |e: std::io::Error| if e.kind() == std::io::ErrorKind::NotFound { Ok(None) } else { Err(e) };
+        let meta = match std::fs::metadata(&lock) {
+            Ok(meta) if meta.is_file() => meta,
+            Ok(_) => return Ok(None),
+            Err(e) => return gone(e),
+        };
         // A time in the future (clock changes, another computer's clock) counts as fresh.
-        let age = meta.modified().ok().map(|m| SystemTime::now().duration_since(m).unwrap_or_default())?;
+        let Ok(age) = meta.modified().map(|m| SystemTime::now().duration_since(m).unwrap_or_default()) else { return Ok(None) };
         if age >= Duration::from_secs(STALE_SECS) {
-            return None;
+            return Ok(None);
         }
-        serde_json::from_slice(&std::fs::read(&lock).ok()?).ok()
+        read(&lock).or_else(gone)
+    }
+
+    /// Who the lock file `lock` names, however old it is; `None` when it isn't one of ours. At most
+    /// [`MAX_LOCK_BYTES`] are read: anyone who can write to a shared folder can put a large file there.
+    fn read(lock: &Path) -> std::io::Result<Option<Holder>> {
+        use std::io::Read;
+        if !std::fs::metadata(lock)?.is_file() {
+            return Ok(None);
+        }
+        let mut bytes = Vec::new();
+        std::fs::File::open(lock)?.take(MAX_LOCK_BYTES + 1).read_to_end(&mut bytes)?;
+        Ok(if bytes.len() as u64 > MAX_LOCK_BYTES { None } else { serde_json::from_slice(&bytes).ok() })
     }
 
     /// This instance's lock contents for `drawing`, staged next to its lock file.
@@ -169,36 +189,42 @@ mod native {
     /// Take the lock on `drawing` when there is none or it is stale: whether it is now this
     /// instance's. With no lock file it is created atomically (two apps opening the drawing at
     /// once can't both get it); a stale one is replaced and read back, so of two apps taking it
-    /// over at once only the last one keeps it. An error when it could not be taken.
+    /// over at once only the last one keeps it. An error when it could not be taken, or when the
+    /// lock there can't be read and so may be another app's.
     fn claim(drawing: &Path, h: &Holder) -> std::io::Result<bool> {
         let lock = lock_path(drawing);
         // Taken meanwhile by another app (its lock is fresh again): leave it.
-        let taken = || holder(drawing).is_some_and(|o| o.instance != h.instance);
+        let taken = || fresh(drawing).map(|o| o.is_some_and(|o| o.instance != h.instance));
         if !lock.exists() {
-            return create(drawing, h);
+            return create(&stage(drawing, h)?, drawing, h);
         }
-        if taken() {
+        if taken()? {
             return Ok(false);
         }
-        if write(drawing, h).is_err() {
-            // Windows can refuse to rename over the lock for many seconds though no program has it
-            // open (#4836). Deleting it works then.
-            if taken() {
-                return Ok(false);
-            }
-            std::fs::remove_file(&lock)?;
-            return create(drawing, h);
+        let tmp = stage(drawing, h)?;
+        if std::fs::rename(&tmp, &lock).is_ok() {
+            return owned(drawing, &h.instance);
         }
-        Ok(owned(drawing, &h.instance))
+        // Windows can refuse to rename over the lock for many seconds though no program has it open
+        // (#4836). Deleting it works then. The new lock is staged already, so little can keep it
+        // from following.
+        let freed = taken().and_then(|taken| if taken { Ok(false) } else { std::fs::remove_file(&lock).map(|()| true) });
+        match freed {
+            Ok(true) => create(&tmp, drawing, h),
+            left => {
+                let _ = std::fs::remove_file(&tmp);
+                left
+            }
+        }
     }
 
-    /// Create the lock on `drawing`, which has none: whether it is now this instance's.
-    fn create(drawing: &Path, h: &Holder) -> std::io::Result<bool> {
+    /// Create the lock on `drawing`, which has none, from its contents staged at `tmp`: whether it
+    /// is now this instance's.
+    fn create(tmp: &Path, drawing: &Path, h: &Holder) -> std::io::Result<bool> {
         let lock = lock_path(drawing);
-        let tmp = stage(drawing, h)?;
         // A hard link appears with the whole lock written, or fails when the lock exists.
-        let linked = std::fs::hard_link(&tmp, &lock);
-        let _ = std::fs::remove_file(&tmp);
+        let linked = std::fs::hard_link(tmp, &lock);
+        let _ = std::fs::remove_file(tmp);
         match linked {
             Ok(()) => return Ok(true),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
@@ -212,7 +238,7 @@ mod native {
                 }
             }
         }
-        Ok(owned(drawing, &h.instance))
+        owned(drawing, &h.instance)
     }
 
     /// Touch a held lock (its modification time is the heartbeat).
@@ -221,13 +247,13 @@ mod native {
     }
 
     /// Whether the lock on `drawing` names `instance`, however long ago it was touched.
-    fn owned(drawing: &Path, instance: &str) -> bool {
-        std::fs::read(lock_path(drawing)).ok().and_then(|b| serde_json::from_slice::<Holder>(&b).ok()).is_some_and(|h| h.instance == instance)
+    fn owned(drawing: &Path, instance: &str) -> std::io::Result<bool> {
+        Ok(read(&lock_path(drawing))?.is_some_and(|h| h.instance == instance))
     }
 
     /// Delete the lock on `drawing` if it is still `instance`'s.
     fn release(drawing: &Path, instance: &str) {
-        if owned(drawing, instance) {
+        if owned(drawing, instance).unwrap_or(false) {
             let _ = std::fs::remove_file(lock_path(drawing));
         }
     }
@@ -277,13 +303,15 @@ mod native {
         /// taken isn't held, and is tried again soon.
         pub fn sync(&mut self, s: &Session, instance: &str) {
             let open: HashSet<String> = s.docs.iter().filter_map(|d| d.path.clone()).filter(|p| lockable(p)).collect();
-            let gone: Vec<String> = self.held.keys().filter(|p| !open.contains(*p)).cloned().collect();
+            // A lock that could not be taken may still be this app's, from before its folder could
+            // not be reached: released as well.
+            let gone: Vec<String> = self.held.keys().chain(self.failed.keys()).filter(|p| !open.contains(*p)).cloned().collect();
             for p in gone {
                 release(Path::new(&p), instance);
                 self.held.remove(&p);
+                self.failed.remove(&p);
             }
             self.others.retain(|p, _| open.contains(p));
-            self.failed.retain(|p, _| open.contains(p));
             let beat = self.beat;
             for p in open {
                 let path = Path::new(&p);
@@ -295,7 +323,7 @@ mod native {
                     // STALE_SECS): then it is theirs, and noted below. A lock removed meanwhile (by
                     // hand, a sync tool) is taken again below, as is one that names an app that is
                     // gone: touching that one would bring it back to life.
-                    if owned(path, instance) {
+                    if owned(path, instance).unwrap_or(false) {
                         if touch(path).is_err() {
                             let _ = write(path, &me(instance));
                         }
@@ -362,13 +390,12 @@ mod native {
             std::mem::take(&mut self.notes)
         }
 
-        /// The app is closing: release every lock it holds.
+        /// The app is closing: release every lock that is this app's.
         pub fn release_all(&mut self, instance: &str) {
-            for (p, _) in self.held.drain() {
+            for p in self.held.drain().map(|(p, _)| p).chain(self.failed.drain().map(|(p, _)| p)) {
                 release(Path::new(&p), instance);
             }
             self.others.clear();
-            self.failed.clear();
         }
     }
 
@@ -393,6 +420,54 @@ mod native {
             std::fs::OpenOptions::new().write(true).open(lock_path(&file)).unwrap().set_modified(stale).unwrap();
             assert!(claim(&file, &me("2-b")).unwrap(), "a stale lock is taken over");
             assert_eq!(holder(&file).map(|h| h.instance), Some("2-b".to_string()));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A lock that can't be read may be a running app's: it is left alone, and taking it is an
+        /// error, so it is tried again.
+        #[test]
+        fn a_lock_that_cannot_be_read_is_left_alone() {
+            let dir = std::env::temp_dir().join(format!("cadcraft-unread-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("Plan.dxf");
+            let lock = lock_path(&file);
+            assert!(claim(&file, &me("1-a")).unwrap());
+            // Reading is refused while deleting and renaming aren't.
+            #[cfg(windows)]
+            let block = {
+                use std::os::windows::fs::OpenOptionsExt;
+                const FILE_SHARE_DELETE: u32 = 4;
+                std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_DELETE).open(&lock).unwrap()
+            };
+            #[cfg(unix)]
+            std::fs::set_permissions(&lock, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+            // Root reads it all the same.
+            if std::fs::read(&lock).is_err() {
+                assert!(claim(&file, &me("2-b")).is_err());
+            }
+            #[cfg(windows)]
+            drop(block);
+            #[cfg(unix)]
+            std::fs::set_permissions(&lock, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+            assert_eq!(holder(&file).map(|h| h.instance), Some("1-a".to_string()));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A file larger than any lock is not read as one, not even to see whether it is ours.
+        #[test]
+        fn a_file_too_large_for_a_lock_is_not_ours() {
+            let dir = std::env::temp_dir().join(format!("cadcraft-large-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("Plan.dxf");
+            let mut bytes = serde_json::to_vec(&me("1-a")).unwrap();
+            std::fs::write(lock_path(&file), &bytes).unwrap();
+            assert!(owned(&file, "1-a").unwrap());
+            bytes.resize(MAX_LOCK_BYTES as usize + 1, b' ');
+            std::fs::write(lock_path(&file), &bytes).unwrap();
+            assert!(!owned(&file, "1-a").unwrap());
+            assert!(holder(&file).is_none());
             let _ = std::fs::remove_dir_all(&dir);
         }
 

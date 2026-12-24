@@ -115,6 +115,37 @@ fn a_lock_that_could_not_be_taken_is_tried_again() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An app that loses sight of its lock for a while (the shared folder can't be reached) and then
+/// closes the drawing, or itself, before it tries again still takes its lock away.
+#[test]
+fn a_lock_out_of_sight_for_a_while_goes_with_the_drawing() {
+    for quits in [false, true] {
+        let dir = std::env::temp_dir().join(format!("cadcraft-lock-away-{quits}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("Plan.dxf");
+        std::fs::write(&file, cadcraft_io::write(&cadcraft_engine::doc::Drawing::new_metric(), "x.dxf").unwrap()).unwrap();
+        let mut s = session_with(&file.to_string_lossy());
+        let mut locks = Locks::with_heartbeat(Duration::ZERO);
+        locks.sync(&s, "1-a");
+        let (lock, aside) = (lock_path(&file), dir.join("aside"));
+        std::fs::rename(&lock, &aside).unwrap();
+        std::fs::create_dir(&lock).unwrap();
+        locks.sync(&s, "1-a");
+        std::fs::remove_dir(&lock).unwrap();
+        std::fs::rename(&aside, &lock).unwrap();
+        assert_eq!(holder(&file).map(|h| h.instance), Some("1-a".to_string()));
+        if quits {
+            locks.release_all("1-a");
+        } else {
+            s.execute("close", &json!({})).unwrap();
+            locks.sync(&s, "1-a");
+        }
+        assert!(!lock.exists(), "quits: {quits}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// An idle app with every drawing saved (and SAVETIME 0) still wakes up for the lock heartbeat:
 /// otherwise its lock goes stale and another app takes the drawing over without a word.
 #[test]
