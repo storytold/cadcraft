@@ -261,24 +261,27 @@ fn without_handles(kind: &EntityKind) -> EntityKind {
 
 /// Whether two records' or objects' data is equal, numbers within rounding: a save and reopen can
 /// change the last digits of a computed one (a spline's control points, an xline's direction, a
-/// text style's oblique angle, which DXF holds in degrees).
-fn same_data(a: &Value, b: &Value) -> bool {
+/// text style's oblique angle, which DXF holds in degrees). With `zero_exact`, zero is only equal to
+/// zero: a table record's number is stored as it was set, and zero can mean "not set" (a dimension
+/// style's scale or tick size) where a tiny number is a real value.
+fn same_data(a: &Value, b: &Value, zero_exact: bool) -> bool {
     match (a, b) {
         (Value::Number(a), Value::Number(b)) => match (a.as_f64(), b.as_f64()) {
+            (Some(x), Some(y)) if zero_exact && (x == 0.0 || y == 0.0) => x == y,
             // Relative to the size only by a few dozen last digits: a wider margin takes a real
             // move far from the origin for rounding.
             (Some(x), Some(y)) => (x - y).abs() <= 1e-9_f64.max(64.0 * f64::EPSILON * x.abs().max(y.abs())),
             _ => a == b,
         },
-        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_data(a, b)),
-        (Value::Object(a), Value::Object(b)) => a.len() == b.len() && a.iter().all(|(k, a)| b.get(k).is_some_and(|b| same_data(a, b))),
+        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_data(a, b, zero_exact)),
+        (Value::Object(a), Value::Object(b)) => a.len() == b.len() && a.iter().all(|(k, a)| b.get(k).is_some_and(|b| same_data(a, b, zero_exact))),
         _ => a == b,
     }
 }
 
-/// Whether two table records hold the same data ([`same_data`]).
+/// Whether two table records hold the same data ([`same_data`], zero only equal to zero).
 fn same_record<T: Serialize>(a: &T, b: &T) -> bool {
-    matches!((serde_json::to_value(a), serde_json::to_value(b)), (Ok(a), Ok(b)) if same_data(&a, &b))
+    matches!((serde_json::to_value(a), serde_json::to_value(b)), (Ok(a), Ok(b)) if same_data(&a, &b, true))
 }
 
 /// [`same_record`] for text styles, whatever height was last used with each: it changes nothing
@@ -287,15 +290,13 @@ fn same_text_style(existing: &TextStyle, record: &TextStyle) -> bool {
     same_record(existing, &TextStyle { last_height: existing.last_height, ..record.clone() })
 }
 
-/// Whether two objects are the same apart from their handles, and apart from how often a room
-/// label's dead link was cut (a copy that a refresh sealed matches a freshly bound one).
+/// Whether two objects are the same apart from their handles, and apart from what a refresh does to
+/// a room label's dead link and area (a copy it sealed and showed #### matches a freshly bound one).
 fn same_object(a: &Entity, b: &Entity) -> bool {
-    let data = |e: &Entity| {
-        let mut e = e.clone();
-        roomtag::dead_alike(&mut e);
-        serde_json::to_value((&e.common, without_handles(&e.kind))).ok()
-    };
-    matches!((data(a), data(b)), (Some(a), Some(b)) if same_data(&a, &b))
+    let (mut a, mut b) = (a.clone(), b.clone());
+    roomtag::dead_alike(&mut a, &mut b);
+    let data = |e: &Entity| serde_json::to_value((&e.common, without_handles(&e.kind))).ok();
+    matches!((data(&a), data(&b)), (Some(a), Some(b)) if same_data(&a, &b, false))
 }
 
 /// Whether block `existing` is the definition made of `copy`'s properties and `objects`, whatever
@@ -459,23 +460,67 @@ mod tests {
     #[test]
     fn rounding_is_not_a_move_far_from_the_origin() {
         let x = 1e12_f64;
-        assert!(same_data(&x.into(), &x.next_up().into()));
-        assert!(!same_data(&x.into(), &(x + 0.5).into()));
+        assert!(same_data(&x.into(), &x.next_up().into(), false));
+        assert!(!same_data(&x.into(), &(x + 0.5).into(), false));
+    }
+
+    #[test]
+    fn a_record_number_is_not_zero_unless_it_is() {
+        let (zero, tiny): (Value, Value) = (0.0.into(), 1e-10.into());
+        assert!(!same_data(&zero, &tiny, true));
+        assert!(!same_data(&tiny, &zero, true));
+        assert!(same_data(&zero, &(-0.0).into(), true));
+        assert!(same_data(&tiny, &(1e-10 + 1e-20).into(), true));
+        // Computed numbers (an xline's direction) still match across the origin.
+        assert!(same_data(&zero, &tiny, false));
+        let (a, b) = (cadcraft_doc::DimStyle { scale: 0.0, ..Default::default() }, cadcraft_doc::DimStyle { scale: 1e-10, ..Default::default() });
+        assert!(!same_record(&a, &b));
+        assert!(same_record(&a, &a.clone()));
     }
 
     #[test]
     fn a_sealed_room_label_is_the_copy_of_a_cut_one() {
-        let label = |own: &str| {
-            let mut e = Entity::new(Handle(5), EntityKind::Insert(cadcraft_doc::Insert::default()));
+        let label = |own: &str, area: &str| {
+            let text = cadcraft_doc::Text {
+                insert: cadcraft_geom::Vec3::ZERO,
+                align_pt: None,
+                height: 1.0,
+                value: area.into(),
+                rotation: 0.0,
+                width_factor: 1.0,
+                oblique: 0.0,
+                style: "Standard".into(),
+                halign: Default::default(),
+                valign: Default::default(),
+                backwards: false,
+                upside_down: false,
+            };
+            let field = cadcraft_doc::Attrib {
+                tag: "AREA".into(),
+                text,
+                invisible: false,
+                constant: false,
+                prompt: String::new(),
+                props: Default::default(),
+                multiline: None,
+                modes: Default::default(),
+            };
+            let ins = cadcraft_doc::Insert { attribs: vec![field], ..Default::default() };
+            let mut e = Entity::new(Handle(5), EntityKind::Insert(ins));
             let tag = |code, value: &str| cadcraft_doc::RawTag { code, value: value.into() };
             cadcraft_doc::set_xdata_app(&mut e.common.xdata, "CADCRAFT_ROOMTAG", Some(&[tag(1005, "A"), tag(1000, own), tag(1000, "AREA")]));
             e
         };
         // Cut once by the first bind, sealed by a refresh, cut once again by the second bind.
-        assert!(same_object(&label("-7"), &label("--7")));
-        // A live link, or another label's, is not the same.
-        assert!(!same_object(&label("7"), &label("-7")));
-        assert!(!same_object(&label("-8"), &label("--7")));
+        assert!(same_object(&label("-7", "20.00 m²"), &label("--7", "20.00 m²")));
+        // The refresh also shows #### in the first copy's area.
+        assert!(same_object(&label("--7", "####"), &label("-7", "20.00 m²")));
+        assert!(same_object(&label("-7", "20.00 m²"), &label("--7", "####")));
+        // A live link, another label's, or another area is not the same.
+        assert!(!same_object(&label("7", "20.00 m²"), &label("-7", "20.00 m²")));
+        assert!(!same_object(&label("7", "####"), &label("-7", "20.00 m²")));
+        assert!(!same_object(&label("-8", "20.00 m²"), &label("--7", "20.00 m²")));
+        assert!(!same_object(&label("--7", "30.00 m²"), &label("-7", "20.00 m²")));
     }
 
     #[test]
