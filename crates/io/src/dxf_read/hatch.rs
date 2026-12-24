@@ -84,13 +84,16 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
         // between its edges. It is kept apart, edge by edge, for the next save.
         let not_closed = flags & 32 != 0;
         let polyline = flags & 2 != 0;
+        // The most edges read. A path kept for the save is kept whole, as the writer writes its
+        // curves as any number of lines: the tags of the file are its limit.
+        let most = if not_closed { i64::MAX } else { 1_000_000 };
         let (points, edges, closed) = if polyline {
-            let (points, closed) = polyline_boundary(tags, &mut i)?;
+            let (points, closed) = polyline_boundary(tags, &mut i, most)?;
             let whole = 0..points.len();
             (points, vec![whole], closed)
         } else {
             let mut open = EdgeBudget { left: curves.open_left, cut: false };
-            let (points, edges) = edge_boundary(tags, &mut i, if not_closed { &mut open } else { &mut budget })?;
+            let (points, edges) = edge_boundary(tags, &mut i, most, if not_closed { &mut open } else { &mut budget })?;
             curves.open_left = open.left;
             budget.cut |= open.cut;
             (points, edges, true)
@@ -163,13 +166,13 @@ fn seek_code(tags: &[Tag], index: &mut usize, code: i32) {
 }
 
 /// A polyline path's vertices and its closed flag (group 73).
-fn polyline_boundary(tags: &[Tag], index: &mut usize) -> Option<(Vec<PolyVertex>, bool)> {
+fn polyline_boundary(tags: &[Tag], index: &mut usize, most: i64) -> Option<(Vec<PolyVertex>, bool)> {
     let get = |i: usize| tags.get(i);
     let has_bulge = get(*index).filter(|tag| tag.code == 72).map(Tag::i64).unwrap_or(0) != 0;
     let header = *index;
     seek_code(tags, index, 93);
     let closed = tags.get(header..*index).unwrap_or(&[]).iter().find(|tag| tag.code == 73).is_none_or(|tag| tag.i64() != 0);
-    let count = get(*index)?.i64().clamp(0, 1_000_000) as usize;
+    let count = get(*index)?.i64().clamp(0, most) as usize;
     *index += 1;
     let mut vertices = Vec::new();
     for _ in 0..count {
@@ -188,10 +191,10 @@ fn polyline_boundary(tags: &[Tag], index: &mut usize) -> Option<(Vec<PolyVertex>
 
 /// An edge path's points, each edge read on its own and all back to back, and where each edge's
 /// are. [`chain::chain`] joins them.
-fn edge_boundary(tags: &[Tag], index: &mut usize, budget: &mut EdgeBudget) -> Option<(Vec<PolyVertex>, Vec<std::ops::Range<usize>>)> {
+fn edge_boundary(tags: &[Tag], index: &mut usize, most: i64, budget: &mut EdgeBudget) -> Option<(Vec<PolyVertex>, Vec<std::ops::Range<usize>>)> {
     let get = |i: usize| tags.get(i);
     seek_code(tags, index, 93);
-    let count = get(*index)?.i64().clamp(0, 1_000_000) as usize;
+    let count = get(*index)?.i64().clamp(0, most) as usize;
     *index += 1;
     let (mut points, mut edges) = (Vec::new(), Vec::new());
     let mut edge = Vec::new();
