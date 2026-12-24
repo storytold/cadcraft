@@ -44,9 +44,12 @@ pub struct HatchOpenLoop {
 }
 
 impl HatchOpenLoop {
-    /// Move the path with its hatch. An arc stays one, so a non-uniform scale is only right for
-    /// straight edges.
+    /// Move the path with its hatch. An arc stays one, unless `m` would distort it (unequal
+    /// factors): then it is kept as chords.
     pub fn transform(&mut self, m: &Mat3) {
+        if m.similarity_scale().is_none() {
+            self.flatten();
+        }
         let mirror = m.is_mirroring();
         for v in self.edges.iter_mut().flatten() {
             v.p = m.apply(v.p);
@@ -87,6 +90,27 @@ impl HatchOpenLoop {
         });
         ways
     }
+
+    /// Turn each arc into chords within a thousandth of its size, up to a million points.
+    fn flatten(&mut self) {
+        const MAX_POINTS: usize = 1_000_000;
+        let closed = self.polyline == Some(true);
+        let mut left = MAX_POINTS;
+        for edge in self.edges.iter_mut().filter(|e| e.iter().any(|v| v.bulge != 0.0)) {
+            let mut out = Vec::with_capacity(edge.len());
+            for (i, v) in edge.iter().enumerate() {
+                let next = edge.get(i + 1).or_else(|| edge.first().filter(|_| closed));
+                out.push(PolyVertex { bulge: 0.0, ..*v });
+                let Some(w) = next.filter(|_| v.bulge != 0.0 && left > 0) else { continue };
+                let arc = cadcraft_geom::Polyline { vertices: vec![*v, PolyVertex::new(w.p)], closed: false };
+                let b = arc.bounds();
+                let size = (b.max - b.min).len();
+                let points = arc.tessellate(if size.is_finite() && size > 0.0 { size * 1e-3 } else { 1e-6 });
+                let between = points.get(1..points.len().saturating_sub(1)).unwrap_or(&[]);
+                left = left.saturating_sub(between.len());
+                out.extend(between.iter().map(|p| PolyVertex::new(*p)));
+            }
+            *edge = out;
         }
     }
 }

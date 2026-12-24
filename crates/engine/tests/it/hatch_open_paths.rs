@@ -195,3 +195,47 @@ fn a_lisp_edit_of_the_object_ends_the_link() {
         assert_eq!(hatch(&s, h).open_loops[0].sources, want, "{edit}");
     }
 }
+
+fn copied(s: &Session, first: Handle) -> Hatch {
+    let new = s.doc().unwrap().model.iter().find(|e| e.handle != first && matches!(e.kind, EntityKind::Hatch(_)));
+    hatch(s, new.expect("a copy of the hatch").handle)
+}
+
+/// Under unequal factors an arc is an elliptical arc, which a bulge can't hold.
+#[test]
+fn an_unequal_scale_copy_keeps_the_shape_of_a_curved_path() {
+    for polyline in [None, Some(true)] {
+        let (mut s, [square, line, h]) = drawing();
+        change(&mut s, h, |x| {
+            let l = &mut x.open_loops[0];
+            l.polyline = polyline;
+            // A half circle about 20,5; closed, its other half too.
+            l.edges[0][0].bulge = 1.0;
+            l.edges[0][1].bulge = if polyline.is_some() { 1.0 } else { 0.0 };
+        });
+        s.execute("scale", &json!({ "handles": [square.hex(), line.hex(), h.hex()], "base": [0, 0], "x": 2, "y": 1, "copy": true })).unwrap();
+        let x = copied(&s, h);
+        let e = &x.open_loops[0].edges[0];
+        assert!(e.iter().all(|v| v.bulge == 0.0), "{polyline:?}: {e:?}");
+        assert!(e.len() > 8, "{polyline:?}: {} points", e.len());
+        for v in e {
+            let r = ((v.p.x - 40.0) / 10.0).powi(2) + ((v.p.y - 5.0) / 5.0).powi(2);
+            assert!((r - 1.0).abs() < 1e-6, "{polyline:?}: {:?} is off the ellipse", v.p);
+        }
+        let right = e.iter().any(|v| v.p.x > 49.0);
+        let left = e.iter().any(|v| v.p.x < 31.0);
+        assert_eq!(right && left, polyline.is_some(), "both halves only of the closed path");
+    }
+}
+
+#[test]
+fn an_unequal_scale_copy_past_the_number_range_changes_nothing() {
+    let (mut s, [square, line, h]) = drawing();
+    change(&mut s, h, |x| {
+        x.open_loops[0].edges[0] = vec![PolyVertex::new(Vec2::new(1e308, 0.0)), PolyVertex::new(Vec2::new(1.1e308, 0.0))];
+    });
+    let args = json!({ "handles": [square.hex(), line.hex(), h.hex()], "base": [0, 0], "x": 2, "y": 1, "copy": true });
+    let r = s.execute("scale", &args);
+    assert_eq!(s.doc().unwrap().model.iter().count(), 3, "no copy was made");
+    assert!(r.is_err());
+}
