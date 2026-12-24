@@ -8,7 +8,10 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use super::pipeline::build_model_objects;
-use super::{Bounds2, DPrim, DisplayList, Drawing, Entity, Kind, MAX_BLOCK_EXPANSION, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS, Options, Vec2, point};
+use super::{
+    Bounds2, DPrim, DisplayList, Drawing, Entity, Kind, MAX_BLOCK_EXPANSION, MAX_DASH_ELEMENTS, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS, Options, Vec2,
+    point,
+};
 use cadcraft_doc::Space;
 
 /// Block contents counted in a list cut at [`MAX_BLOCK_EXPANSION`] at which it is built whole again.
@@ -18,8 +21,8 @@ const MAX_CUT_EXPANSION: usize = 4 * MAX_BLOCK_EXPANSION;
 /// [`crate::build`] makes of `after`. `view_height` is the height a build would be given now
 /// ([`Options::view_height`]). Only model space is brought up to date.
 ///
-/// [`DisplayList::expanded`] still counts the block contents of the objects that were replaced, so
-/// it is at least what a build would count. In a list that had left something out at a limit
+/// [`DisplayList::expanded`] and [`DisplayList::dash_elements`] still count the objects that were
+/// replaced, so they are at least what a build would count. In a list that had left something out at a limit
 /// ([`DisplayList::truncated`]) the changed objects are drawn up to the limit, and what an unchanged
 /// object lacked it still lacks until the next build, even when objects that went make room for it.
 ///
@@ -39,6 +42,11 @@ pub fn rebuild_changed(list: &mut DisplayList, before: &Drawing, after: &Drawing
     if sized_by_view && !(opts.view_height > 0.0 && opts.view_height == view_height) {
         return false;
     }
+    // A run drawn continuous past a dash limit is not marked, so what goes can't be taken off their
+    // count, and a build may have dashes for it now.
+    if list.undashed > 0 {
+        return false;
+    }
     // Block contents are counted afresh by a full build now and then: a list cut at the limit can
     // hold more of them after an edit, whose objects have the whole limit to themselves.
     if list.truncated && list.expanded >= MAX_CUT_EXPANSION {
@@ -52,13 +60,17 @@ pub fn rebuild_changed(list: &mut DisplayList, before: &Drawing, after: &Drawing
     let fits = points <= MAX_DISPLAY_POINTS
         && list.prims.len() + fresh.prims.len() <= MAX_DISPLAY_PRIMS
         && (list.truncated || (expanded <= MAX_BLOCK_EXPANSION && !fresh.truncated));
-    if opts.cancelled() || !fits {
+    // Dashes are counted as block contents are: those of the objects that went still count.
+    let dash_elements = list.dash_elements.saturating_add(fresh.dash_elements);
+    if opts.cancelled() || !fits || fresh.undashed > 0 || dash_elements > MAX_DASH_ELEMENTS {
         return false;
     }
     let Some(splices) = changes.splices(&fresh) else { return false };
-    apply(list, &fresh, splices);
+    if !apply(list, &fresh, splices) {
+        return false;
+    }
     list.expanded = expanded;
-    list.undashed = list.undashed.saturating_add(fresh.undashed);
+    list.dash_elements = dash_elements;
     true
 }
 
@@ -273,7 +285,10 @@ const MAX_SHIFTS: usize = 4;
 /// what takes the same room (a new colour, a move) is written over, and a few replacements of
 /// another size (an object drawn, or erased) move what is after them. Only when there are more is
 /// the list copied.
-fn apply(list: &mut DisplayList, fresh: &DisplayList, splices: Vec<Splice>) {
+///
+/// False, and nothing done, when the bounds would have to be found again and an image is cut: only
+/// the build that drew it knows which part of it they take in.
+fn apply(list: &mut DisplayList, fresh: &DisplayList, splices: Vec<Splice>) -> bool {
     let edge = Edge(list.bounds);
     let mut at_edge = false;
     let mut resized = 0;
@@ -281,6 +296,9 @@ fn apply(list: &mut DisplayList, fresh: &DisplayList, splices: Vec<Splice>) {
         let old = Spans::of(list.prims.get(gone.clone()).unwrap_or(&[]));
         at_edge |= edge.holds_any(list.verts.get(old.verts.clone())) || edge.holds_any(list.tris.get(old.tris.clone()));
         resized += usize::from(!same_room(gone, &old, new, &Spans::of(fresh.prims.get(new.clone()).unwrap_or(&[]))));
+    }
+    if at_edge && list.images.iter().chain(&fresh.images).any(|i| !i.clips.is_empty()) {
+        return false;
     }
     if resized > MAX_SHIFTS {
         *list = copied(list, fresh, &splices);
@@ -292,6 +310,7 @@ fn apply(list: &mut DisplayList, fresh: &DisplayList, splices: Vec<Splice>) {
     }
     // The bounds shrink only when something at their edge goes.
     list.bounds = if at_edge { bounds(list) } else { list.bounds.union(&fresh.bounds) };
+    true
 }
 
 fn same_room(gone: &Range<usize>, old: &Spans, new: &Range<usize>, from: &Spans) -> bool {
@@ -351,7 +370,6 @@ fn copied(list: &DisplayList, fresh: &DisplayList, splices: &[Splice]) -> Displa
         tris: Vec::with_capacity(list.tris.len() + fresh.tris.len()),
         bounds: list.bounds,
         truncated: list.truncated,
-        undashed: list.undashed,
         ..DisplayList::default()
     };
     let mut from = 0;
