@@ -120,11 +120,13 @@ fn save(s: &mut Session, name: &str, window: Option<Bounds2>, snapshot: bool) ->
                 return Err(EngineError::Other("The window has no area.".into()));
             }
             // In a twisted view the window's box on screen is larger than its world box.
-            let (center, width, height) = crate::View::twisted_box(b, twist);
-            // Turning corners near the number limit can overflow: save no view that can't be restored.
-            if !(center.is_finite() && width.is_finite() && height.is_finite() && width > 1e-12 && height > 1e-12) {
+            // Turning corners near the number limit can overflow, and the box left without them is
+            // not the window's (#3812): save no view of part of it, nor one that can't be restored.
+            let fits = crate::View::twisted_box_whole(b, twist)
+                .filter(|(c, w, h)| c.is_finite() && w.is_finite() && h.is_finite() && *w > 1e-12 && *h > 1e-12);
+            let Some((center, width, height)) = fits else {
                 return Err(EngineError::Other("The window is too large for a twisted view.".into()));
-            }
+            };
             (center, height, width)
         }
         None => {
@@ -149,7 +151,7 @@ fn save(s: &mut Session, name: &str, window: Option<Bounds2>, snapshot: bool) ->
         }
         d.views.retain(|v| !v.name.eq_ignore_ascii_case(old));
     }
-    d.views.push(NamedView { name: name.to_string(), center, height, width, layer_state, twist, layout });
+    d.views.push(NamedView { name: name.to_string(), center, height, width, layer_state, twist, layout, view3d: None });
     let msg = if replaced.is_some() { format!("View \"{name}\" replaced.") } else { format!("View \"{name}\" saved.") };
     Ok(json!({ "name": name, "center": [center.x, center.y], "height": height, "width": width, "message": msg }))
 }

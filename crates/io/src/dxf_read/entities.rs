@@ -245,13 +245,14 @@ fn lwpolyline(tags: &[Tag], c: &mut Common, t: &T) -> Option<EntityKind> {
     crate::dxf_region::from_polyline(tags, pl)
 }
 
-fn spline(t: &T) -> Spline {
+fn spline(t: &T, from_dwg: bool) -> Spline {
     let degree = t.i(71).unwrap_or(3).clamp(1, 10) as usize;
     let knots = t.all_f(40);
     let control = t.pts(10);
     let weights = t.all_f(41);
     let mut fit = t.pts(11);
-    let closed = t.i(70).unwrap_or(0) & 1 != 0;
+    let flags = t.i(70).unwrap_or(0);
+    let closed = flags & 1 != 0;
     // AutoCAD ends a closed spline's fit points with the first again; here it is implied.
     if closed && fit.len() > 3 && fit.first().zip(fit.last()).is_some_and(|(a, b)| a.near(*b, 1e-12)) {
         fit.pop();
@@ -260,16 +261,30 @@ fn spline(t: &T) -> Spline {
     // AutoCAD writes no fit tolerance as 1e-10; read as a tolerance, an approximation could meet it.
     let tolerance = t.fd(44, 0.0);
     let tolerance = if tolerance <= 1e-10 { 0.0 } else { tolerance };
+    // A DWG fit-point record keeps fit data and its knot spacing, not knots: the converter's knots
+    // are its own clamped interpolation, so a square-root or uniform one is rebuilt as ours.
+    let spacing = match flags & 0x1e0 {
+        64 if from_dwg => Some(cadcraft_geom::KnotParam::SqrtChord),
+        128 if from_dwg => Some(cadcraft_geom::KnotParam::Uniform),
+        _ => None,
+    };
     // AutoCAD takes a 12/13 tangent with its length (for a closed spline, its tangent where it
     // closes), keeps it through fit-point edits and writes it back as it read it.
-    let fit_opts = cadcraft_geom::FitOptions { knots: Default::default(), start_tangent: tangent(12), end_tangent: tangent(13), tolerance }
+    let fit_opts = cadcraft_geom::FitOptions { knots: spacing.unwrap_or_default(), start_tangent: tangent(12), end_tangent: tangent(13), tolerance }
         .sanitized_keeping_length();
     let mut sp = Spline { degree, knots, control, weights, fit: fit.clone(), closed, fit_opts };
-    if !sp.is_valid() && fit.len() >= 2 {
+    // Rebuilt only while the fitter passes through the points: an open fit of up to
+    // MAX_INTERP_POINTS, a closed one of one fewer (its fallback adds a point). Above that it makes
+    // them control points, so the converter's curve, which passes through them, is kept with the
+    // spacing for later refits. The cap also bounds the work the rebuild adds to reading the
+    // converter's output.
+    let most = cadcraft_geom::MAX_INTERP_POINTS - usize::from(closed);
+    let rebuilt = (2..=most).contains(&fit.len());
+    if spacing.is_some() && rebuilt || !sp.is_valid() && fit.len() >= 2 {
         sp = Spline::fit_with_end_derivatives(&fit, sp.closed, fit_opts);
     } else if !sp.is_valid() && sp.control.len() >= 2 {
         sp = Spline::from_control(sp.control.clone(), degree);
-    } else if fit.len() >= 3 {
+    } else if spacing.is_none() && fit.len() >= 3 {
         // DXF keeps the knots, not how they were spaced: recover it for later refits.
         sp.fit_opts.knots = sp.infer_knot_param();
     }
@@ -311,12 +326,12 @@ pub(super) fn entity_with_table_budget(
         "ARC" => EntityKind::Arc(arc(&c, &t)),
         "ELLIPSE" => EntityKind::Ellipse(ellipse(&c, &t)),
         "LWPOLYLINE" => lwpolyline(tags, &mut c, &t)?,
-        "SPLINE" => EntityKind::Spline(spline(&t)),
+        "SPLINE" => EntityKind::Spline(spline(&t, from_dwg)),
         "HELIX" => EntityKind::Helix(helix(tags)),
         "RAY" => EntityKind::Ray(RayLine { base: t.p(10), dir: t.p(11) }),
         "XLINE" => EntityKind::XLine(RayLine { base: t.p(10), dir: t.p(11) }),
         "TEXT" => {
-            let mut tx = text_from(&t);
+            let mut tx = text_from(&t, false);
             let n = c.extrusion;
             // A text in a tilted plane: its insertion point, alignment point and rotation are in that
             // plane's OCS, so reading them as WCS ones puts the text millions of units away in a
@@ -458,7 +473,9 @@ pub(super) fn entity_with_table_budget(
                     let dir = m.apply(Vec3::new(a.cos(), a.sin(), 0.0)).xy();
                     if dir.len() > 1e-9 { cadcraft_geom::norm_angle(dir.y.atan2(dir.x)) } else { a }
                 };
-                h.angle = plan_angle(h.angle);
+                if !h.solid {
+                    h.angle = plan_angle(h.angle);
+                }
                 if let Some(g) = h.gradient.as_mut() {
                     g.angle = plan_angle(g.angle);
                 }
@@ -475,9 +492,11 @@ pub(super) fn entity_with_table_budget(
                     v.p.x = -v.p.x;
                     v.bulge = -v.bulge;
                 }
-                let ocs_angle = h.angle;
-                h.angle = cadcraft_geom::norm_angle(std::f64::consts::PI - h.angle);
-                super::hatch::mirror_pattern_lines(&mut h.pattern_lines, h.origin, h.scale, ocs_angle, h.angle);
+                if !h.solid {
+                    let ocs_angle = h.angle;
+                    h.angle = cadcraft_geom::norm_angle(std::f64::consts::PI - h.angle);
+                    super::hatch::mirror_pattern_lines(&mut h.pattern_lines, h.origin, h.scale, ocs_angle, h.angle);
+                }
             }
             k
         }
@@ -544,6 +563,23 @@ pub(super) fn entity_with_table_budget(
         }),
     };
     Some((c, k))
+}
+
+/// The groups of another program's table from its `AcDbTable` subclass on, without extended data,
+/// when they can be written back as they are: none holds a handle or names an object other than
+/// the table style (342) and the block record (343), which the writer points at its own. A table
+/// with a field or a block in a cell names one (a pointer group), and is written from the model
+/// instead.
+fn keepable_table_groups(tags: &[Tag]) -> Option<Vec<RawTag>> {
+    let start = tags.iter().position(|x| x.code == 100 && x.str() == "AcDbTable")? + 1;
+    let tail = tags.get(start..).unwrap_or(&[]);
+    let end = tail.iter().position(|x| x.code >= 1000).unwrap_or(tail.len());
+    let groups = tail.get(..end).unwrap_or(&[]);
+    // Subclass markers inside the range mean a layout this does not know.
+    // Handles (5, 105), pointers (the file's own classification, but for 342/343) and anything
+    // negative are not written back as read.
+    let pointer = |c: i32| c < 0 || matches!(c, 5 | 105) || (crate::dxf_raw::is_pointer(c) && c != 342 && c != 343);
+    (!groups.iter().any(|x| x.code == 100 || pointer(x.code))).then(|| groups.iter().map(|x| RawTag { code: x.code, value: x.str() }).collect())
 }
 
 /// An ACAD_TABLE entity: sizes, cell texts and merges (DXF Reference), plus CADCraft's
@@ -712,6 +748,11 @@ pub(super) fn entity_extras(kind: &str, tags: &[Tag], h: Handle, k: &mut EntityK
         }
         ("DIMENSION", EntityKind::Dimension(dm)) => {
             dm.overrides = crate::dxf_ext::read_dstyle(tags, &rx.styles, &rx.brs, &rx.ltypes);
+            if dm.overrides.get("textInside") == Some(&serde_json::Value::Bool(true))
+                && let Some(before) = crate::dxf_ext::read_text_inside_before(tags)
+            {
+                dm.overrides.insert(cadcraft_doc::Dimension::TEXT_INSIDE_BEFORE.into(), before);
+            }
             dm.assoc = crate::dxf_ext::read_assoc(tags);
             if let Some(center) = crate::dxf_ext::read_arclen(tags) {
                 dm.kind = DimKind::ArcLength;
@@ -736,10 +777,16 @@ pub(super) fn entity_extras(kind: &str, tags: &[Tag], h: Handle, k: &mut EntityK
             let t = T(tags);
             if let Some(b) = t.s(2) {
                 rx.table_blocks.insert(b.to_ascii_uppercase());
+                *rx.table_block_claims.entry(b.to_ascii_uppercase()).or_default() += 1;
             }
             let ours = crate::dxf_ext::xdata(tags, crate::dxf_ext::APP).iter().any(|t| t.code == 1000 && t.str() == "TABLE");
             if !ours {
                 rx.table_style_fix.push((h, t.s(342).map(|sh| sh.trim().to_ascii_uppercase()).unwrap_or_default()));
+                if let (Some(b), Some(groups)) = (t.s(2), keepable_table_groups(tags)) {
+                    let b = b.to_ascii_uppercase();
+                    *rx.table_keep_blocks.entry(b.clone()).or_default() += 1;
+                    rx.table_keep.push((h, b, groups));
+                }
             }
         }
         // Keyed by the handle the entity was given, so an IMAGE whose repeated handle was
@@ -912,7 +959,7 @@ pub(super) fn insert_attribs(recs: &[(String, &[Tag])], i: &mut usize, left_tilt
             let (own, embedded) = split_embedded(t2);
             let multiline = multiline_attrib(embedded, &common(&tt));
             let own = T(own);
-            let mut text = text_from(&own);
+            let mut text = text_from(&own, true);
             // An ATTRIB keeps no plane of its own: one in a tilted plane is drawn as seen from above,
             // unless its reference is left in its own tilted plane.
             if !left_tilted {
