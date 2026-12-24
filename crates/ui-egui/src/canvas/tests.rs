@@ -872,6 +872,7 @@ fn aids_ignore_the_sheet_only_while_the_comparison_dims_the_view() {
         other_name: String::new(),
         other: std::sync::Arc::new(cadcraft_doc::Drawing::default()),
         other_path: None,
+        xdata: false,
         added: Vec::new(),
         removed: Vec::new(),
         changed: Vec::new(),
