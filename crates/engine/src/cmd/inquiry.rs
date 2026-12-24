@@ -519,7 +519,8 @@ fn too_large(a: f64, per: f64) -> Option<&'static str> {
 pub fn hatch_area(h: &cadcraft_doc::Hatch, max_work: usize) -> Option<(f64, f64)> {
     // Odd parity, as drawn: a loop nested inside an odd number of other loops is an unfilled
     // island. The loops the fill keeps (a repeated loop once; an outer loop and an island
-    // that are the same boundary cancel), each measured exactly with its arcs.
+    // that are the same boundary cancel; a path that isn't closed takes no part), each measured
+    // exactly with its arcs.
     let kept = cadcraft_render::hatch_fill_loop_indices(h, 1e-3);
     let vertices: usize = kept.iter().map(|(_, l)| l.len()).sum();
     if kept.len().saturating_mul(vertices) > max_work {
@@ -561,6 +562,8 @@ pub(super) fn object_area(s: &Session, h: Handle) -> Result<(f64, f64)> {
             // fall short as the ellipse flattens: 0.3% on a 100:1 one).
             (cadcraft_geom::PI * a * b, arc.arc_length_from(0.0, cadcraft_geom::TAU))
         }
+        // Paths that aren't closed bound no area: nothing to measure when the hatch has no other.
+        EntityKind::Hatch(hh) if !hh.loops.iter().any(cadcraft_doc::HatchLoop::encloses) => return Err(bad("area", "object has no area")),
         EntityKind::Hatch(hh) => hatch_area(hh, usize::MAX).ok_or_else(|| bad("area", "object has no area"))?,
         EntityKind::Region(r) => (r.area(), r.perimeter()),
         // Like an open polyline: the area closed by the chord, the perimeter its own length.

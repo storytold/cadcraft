@@ -3,8 +3,9 @@
 
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{EntityCodec, set_entity_codec};
-use cadcraft_engine::doc::{EntityKind, Handle, Hatch, HatchOpenLoop};
-use cadcraft_engine::geom::{PolyVertex, Vec2};
+use cadcraft_engine::doc::{Common, EntityKind, Handle, Hatch, HatchLoop, HatchOpenLoop, Space};
+use cadcraft_engine::geom::{Bounds2, PolyVertex, Vec2};
+use cadcraft_engine::select::{pick, select_window};
 use serde_json::{Value, json};
 
 fn handle(v: &Value) -> Handle {
@@ -255,4 +256,71 @@ fn an_unequal_scale_copy_of_some_of_a_paths_objects_is_not_linked() {
         assert_eq!(x.open_loops[0].sources.len(), links, "all selected: {all}");
         s.execute("undo", &json!({})).unwrap();
     }
+}
+
+const RING: [(f64, f64); 4] = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+/// Stored as open: no side from (2, 8) back to (2, 2).
+const CUP: [(f64, f64); 4] = [(2.0, 2.0), (8.0, 2.0), (8.0, 8.0), (2.0, 8.0)];
+
+fn path(at: &[(f64, f64)], open: bool) -> HatchLoop {
+    let vertices = at.iter().map(|(x, y)| PolyVertex::new(Vec2::new(*x, *y))).collect();
+    HatchLoop { vertices, outer: true, boundary_flags: None, open, sources: Vec::new() }
+}
+
+/// A drawing of one solid hatch with these paths.
+fn solid(loops: Vec<HatchLoop>, open_loops: Vec<HatchOpenLoop>) -> (Session, Handle) {
+    let (first, [_, _, h]) = drawing();
+    let mut s = Session::new();
+    let kind = Hatch { pattern: "SOLID".into(), solid: true, associative: false, loops, open_loops, ..hatch(&first, h) };
+    let h = s.doc_mut().unwrap().add(&Space::Model, Common::default(), EntityKind::Hatch(kind)).unwrap();
+    (s, h)
+}
+
+/// The object a click at (x, y) finds.
+fn click(s: &Session, x: f64, y: f64) -> Option<Handle> {
+    pick(s.doc().unwrap(), &Space::Model, Vec2::new(x, y), 0.1)
+}
+
+/// The objects a box selection finds.
+fn boxed(s: &Session, (x0, y0): (f64, f64), (x1, y1): (f64, f64), crossing: bool) -> Vec<Handle> {
+    select_window(s.doc().unwrap(), &Space::Model, Bounds2::new(Vec2::new(x0, y0), Vec2::new(x1, y1)), crossing)
+}
+
+/// AREA and a click take the fill as it is drawn: a path that isn't closed cuts nothing out of it.
+#[test]
+fn area_and_picking_leave_out_a_path_that_is_not_closed() {
+    let (mut s, h) = solid(vec![path(&RING, false), path(&CUP, true)], Vec::new());
+    let r = s.execute("area", &json!({ "handle": h.hex() })).unwrap();
+    assert_eq!((r["area"].as_f64(), r["perimeter"].as_f64()), (Some(100.0), Some(40.0)));
+    assert_eq!(click(&s, 5.0, 5.0), Some(h));
+    // Its last point on its first closes it: an island, as drawn.
+    let again = [&CUP[..], &CUP[..1]].concat();
+    let (mut s, h) = solid(vec![path(&RING, false), path(&again, true)], Vec::new());
+    assert_eq!(s.execute("area", &json!({ "handle": h.hex() })).unwrap()["area"].as_f64(), Some(64.0));
+    assert_eq!(click(&s, 5.0, 5.0), None);
+}
+
+/// A solid hatch with no closed path fills nothing: no area, and no object under a click inside
+/// the shape. It is still found on its stored sides and by a window.
+#[test]
+fn a_solid_hatch_with_only_an_open_path_is_selected_by_its_sides() {
+    let (mut s, h) = solid(vec![path(&CUP, true)], Vec::new());
+    let e = s.execute("area", &json!({ "handle": h.hex() })).unwrap_err().to_string();
+    assert!(e.contains("object has no area"), "{e}");
+    assert_eq!(click(&s, 5.0, 5.0), None);
+    assert_eq!(click(&s, 5.0, 2.0), Some(h), "on a stored side");
+    assert_eq!(boxed(&s, (0.0, 0.0), (10.0, 10.0), false), [h], "window");
+    assert_eq!(boxed(&s, (4.0, 1.0), (6.0, 3.0), true), [h], "crossing a stored side");
+}
+
+/// A solid hatch whose only path is one of separate edges draws nothing and has no extents: a box
+/// doesn't find it, Select All does.
+#[test]
+fn a_solid_hatch_of_separate_edges_only_is_found_by_select_all() {
+    let edges = CUP.windows(2).map(|w| w.iter().map(|(x, y)| PolyVertex::new(Vec2::new(*x, *y))).collect()).collect();
+    let (mut s, h) = solid(Vec::new(), vec![HatchOpenLoop { edges, polyline: None, boundary_flags: 33, sources: Vec::new() }]);
+    assert!(s.execute("area", &json!({ "handle": h.hex() })).is_err());
+    assert_eq!((click(&s, 5.0, 5.0), click(&s, 5.0, 2.0)), (None, None));
+    s.execute("selectall", &json!({})).unwrap();
+    assert!(s.state().unwrap().selection.contains(&h));
 }

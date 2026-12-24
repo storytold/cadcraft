@@ -15,7 +15,6 @@ use cadcraft_color::{Color, Rgb};
 use cadcraft_doc::library::{PatternLine, effective_hatch_pattern_scale, pattern_for};
 use cadcraft_doc::{Drawing, Entity, Gradient, Hatch, HatchLoop, HatchOpenLoop};
 use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Vec2, point_in_polygon};
-use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Draw a hatch entity: `rgb` is its resolved colour, `tol` the chord tolerance.
@@ -30,19 +29,11 @@ pub(super) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, h: &Hatch, rgb: Ink, 
     // extents, as they count it too.
     let filled = h.solid || h.pattern.eq_ignore_ascii_case("SOLID") || h.gradient.is_some();
     if (b.opts.fill || !filled) && h.loops.iter().any(|l| !l.encloses()) {
-        let mut open = h.clone();
-        open.loops.retain(|l| !l.encloses());
-        let tris = b.region_tris(&fill_loops(&open, tol));
+        let open: Vec<Vec<Vec2>> = kept_loops(h, tol, |l| !l.encloses()).into_iter().map(|(_, l)| l).collect();
+        let tris = b.region_tris(&open);
         b.unpainted(ctx, &tris);
     }
     let sides = if filled { Vec::new() } else { open_sides(h, tol) };
-    let h = &*if h.loops.iter().any(|l| !l.encloses()) {
-        let mut closed = h.clone();
-        closed.loops.retain(HatchLoop::encloses);
-        Cow::Owned(closed)
-    } else {
-        Cow::Borrowed(h)
-    };
     let loops = fill_loops(h, tol);
     // Gradient and background colours given ByLayer follow the hatch's own layer.
     let layer = if e.common.layer == "0" { ctx.block_layer.as_deref().unwrap_or("0") } else { e.common.layer.as_str() };
@@ -212,12 +203,18 @@ const MAX_DEDUP_COMPARISONS: u64 = 50_000_000;
 /// detection style (DXF group 75), filled with odd parity: 0 normal keeps every loop (islands
 /// within islands alternate), 1 outer keeps the outermost loops and their first islands, 2
 /// ignore keeps only the outermost loops. Nesting depth = how many other loops enclose a loop.
+/// A loop that bounds no area ([`HatchLoop::encloses`]) takes no part.
 pub fn fill_loops(h: &Hatch, tol: f64) -> Vec<Vec<Vec2>> {
     fill_loop_indices(h, tol).into_iter().map(|(_, l)| l).collect()
 }
 
 /// [`fill_loops`] with the index in `h.loops` of each loop kept (AREA measures those exactly).
 pub fn fill_loop_indices(h: &Hatch, tol: f64) -> Vec<(usize, Vec<Vec2>)> {
+    kept_loops(h, tol, HatchLoop::encloses)
+}
+
+/// [`fill_loop_indices`] among the loops `takes_part` picks, each closed whether or not it is stored so.
+fn kept_loops(h: &Hatch, tol: f64, takes_part: impl Fn(&HatchLoop) -> bool) -> Vec<(usize, Vec<Vec2>)> {
     // One point budget for all the loops: many short arcs across loops must not add up unbounded.
     let mut budget = cadcraft_geom::MAX_TESSELLATED_POINTS;
     // Source loops that are the same boundary up to start vertex and winding are tessellated once and
@@ -229,6 +226,7 @@ pub fn fill_loop_indices(h: &Hatch, tol: f64) -> Vec<(usize, Vec<Vec2>)> {
         .loops
         .iter()
         .enumerate()
+        .filter(|(_, l)| takes_part(l))
         .map(|(i, l)| {
             let pts = tessellated
                 .entry(canonical_key(&l.vertices))
@@ -825,7 +823,7 @@ impl Family<'_> {
         let edges: u64 = local.iter().chain(&sides).map(|l| l.len() as u64).sum();
         let sort_levels = if edges > 1 { (u64::BITS - (edges - 1).leading_zeros()) as u64 } else { 0 };
         let crossings_charge = edges.saturating_add(edges.saturating_mul(sort_levels)) / 8 + 1;
-        for k in k0..=k1 {
+        for k in (first..=k1).step_by(step) {
             if out.len() >= self.max_runs || crossings_charge > *work || is_set(cancel) {
                 return;
             }

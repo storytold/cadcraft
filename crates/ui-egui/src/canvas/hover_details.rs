@@ -516,6 +516,33 @@ mod tests {
         }
     }
 
+    /// A path stored as not closed isn't filled, so it cuts nothing out of the area and has none itself.
+    #[test]
+    fn a_hatchs_area_leaves_out_a_path_that_is_not_closed() {
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [10, 10] })).unwrap();
+        s.execute("hatch", &json!({ "points": [[5, 5]], "pattern": "SOLID" })).unwrap();
+        let h = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Hatch(_))).unwrap().handle;
+        for (closed_too, want) in [(true, Some(100.0)), (false, None)] {
+            s.doc_mut()
+                .unwrap()
+                .modify_entity(h, |e| {
+                    let EntityKind::Hatch(hatch) = &mut e.kind else { panic!("not a hatch") };
+                    let mut open = hatch.loops[0].clone();
+                    open.open = true;
+                    open.vertices.iter_mut().for_each(|v| v.p = v.p * 0.6 + Vec2::new(2.0, 2.0));
+                    hatch.loops.truncate(usize::from(closed_too));
+                    hatch.loops.push(open);
+                })
+                .unwrap();
+            let app = CadApp::new(std::mem::replace(&mut s, Session::new()), crate::Services::default());
+            let rows = describe(&app, h, None).unwrap().1;
+            let got = rows.iter().any(|(name, _)| name == "Area").then(|| number(&rows, "Area"));
+            assert!(got.is_some() == want.is_some() && got.zip(want).is_none_or(|(g, w)| close(g, w)), "{closed_too}: {got:?}, not {want:?}");
+            s = app.session;
+        }
+    }
+
     /// The card is worked out in a frame of the canvas, so a hatch with too many loops to measure at once
     /// has no area on it, and AREA still measures it.
     #[test]
