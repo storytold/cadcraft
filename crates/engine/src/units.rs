@@ -259,11 +259,15 @@ fn parse_mixed(s: &str) -> Option<f64> {
     };
     match parts.as_slice() {
         // A number or fraction as it stands (`6.5`, `1e-3`, `3/4`); else a hyphen after the first
-        // character joins a whole number to its fraction. One with no fraction after it (`6-1`)
-        // is no distance. A leading minus was taken off by the caller.
+        // character joins a whole number (digits only) to its fraction. One with no fraction after
+        // it (`6-1`) is no distance. A leading minus was taken off by the caller.
         [a] => frac(a).or_else(|| {
             let i = a.get(1..)?.find('-')? + 1;
-            whole_and_fraction(a.get(..i)?, a.get(i + 1..)?)
+            let whole = a.get(..i)?;
+            if !whole.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            whole_and_fraction(whole, a.get(i + 1..)?)
         }),
         [a, b] => whole_and_fraction(a, b),
         _ => None,
@@ -688,6 +692,10 @@ mod tests {
         assert_eq!(parse_distance("-1'6-1/2\""), Some(-18.5));
         // Still refused: no fraction after the hyphen, a signed or doubled one, a zero denominator.
         for t in ["6-1", "6--1/2", "6-+1/2", "6-1/-2", "6-1/0", "6-", "6-/2", "6-1/2/3", "-6-"] {
+            assert_eq!(parse_distance(t), None, "{t}");
+        }
+        // Only a whole number takes a hyphenated fraction: a decimal or an exponent does not.
+        for t in ["6.5-1/2", "1e3-1/2", ".5-1/2", "1'6.5-1/2\""] {
             assert_eq!(parse_distance(t), None, "{t}");
         }
         // A plain number with an exponent is still one number, in inches after feet too.
