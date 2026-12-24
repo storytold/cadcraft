@@ -32,9 +32,10 @@ fn hatch_of(e: &Entity) -> &Hatch {
     }
 }
 
-/// Whether a LISP call answered something other than nil.
+/// Whether a LISP call answered something other than nil; a call that ends in an error has no
+/// answer.
 fn answers(s: &mut Session, code: &str) -> bool {
-    s.execute("lisp", &json!({ "code": code })).unwrap()["value"] != "nil"
+    s.execute("lisp", &json!({ "code": code })).unwrap()["value"].as_str().is_some_and(|v| v != "nil")
 }
 
 /// The vertices of a hatch's first loop, rounded and in order of x then y.
@@ -63,9 +64,23 @@ fn entmod_takes_a_hatchs_own_list_and_keeps_its_boundary() {
             format!(r#"(setq e (entget (handent "{hatch}"))) (entmod (subst (cons 8 "FILL") (assoc 8 e) (subst (cons 41 3.0) (assoc 41 e) e)))"#);
         assert!(answers(&mut s, &edit), "round {round}: an edited list");
         let edited = entity(&s, &hatch);
-        assert!(hatch_of(&edited).scale > now.scale, "round {round}");
+        assert!((hatch_of(&edited).scale - 3.0).abs() < 1e-9, "round {round}: the scale the list gave, was {}", now.scale);
         assert_eq!(edited.common.layer, "FILL", "round {round}");
     }
+}
+
+/// A list that moves a corner gives the hatch that outline, and the hatch is then no longer linked
+/// to the rectangle it was made from, as any hatch reshaped on its own: a later change of the
+/// rectangle would put the rectangle back.
+#[test]
+fn entmod_unlinks_a_loop_whose_outline_the_list_changes() {
+    let (mut s, hatch) = hatched(false);
+    let edit = format!(r#"(setq e (entget (handent "{hatch}"))) (entmod (subst '(10 14.0 0.0) '(10 10.0 0.0) e))"#);
+    assert!(answers(&mut s, &edit));
+    let edited = entity(&s, &hatch);
+    let h = hatch_of(&edited);
+    assert!(corners(h).contains(&(14, 0)) && !corners(h).contains(&(10, 0)), "{:?}", corners(h));
+    assert!(h.loops.iter().all(|l| l.sources.is_empty()), "{:?}", h.loops);
 }
 
 #[test]

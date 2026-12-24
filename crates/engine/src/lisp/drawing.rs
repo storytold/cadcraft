@@ -1308,7 +1308,9 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     }
     // The objects a hatch's loops were made from are not in its list (which objects still
     // stand by the hatch is the drawing's to say, not one entity's): they are kept loop by loop
-    // while the list has as many loops as the hatch, so an associative hatch stays linked.
+    // while the list has as many loops as the hatch, so an associative hatch stays linked. A
+    // list that gives a loop another outline is a hatch reshaped on its own, which the pass
+    // after the command unlinks (`cmd::hatch::assoc`).
     if let (cadcraft_doc::EntityKind::Hatch(new), cadcraft_doc::EntityKind::Hatch(was)) = (&mut kind, &old.kind)
         && new.loops.len() == was.loops.len()
     {
