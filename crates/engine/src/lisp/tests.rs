@@ -80,7 +80,8 @@ fn arithmetic_follows_autolisp() {
 /// `=` answers for the symbols `type` returns, which is how AutoLISP routines test a type:
 /// `(= (type x) 'INT)`. Coercing the symbol to a number failed the whole routine with "bad
 /// argument type" instead, so a routine written for AutoLISP stopped at its first type test
-/// (#1597). The ordering comparisons are still numbers and strings, as AutoLISP has them.
+/// (#1597). The ordering comparisons are still numbers and strings, plus nil against anything,
+/// as AutoLISP has them.
 #[test]
 fn equality_compares_symbols_as_autolisp_does() {
     let mut s = session();
@@ -108,6 +109,48 @@ fn equality_compares_symbols_as_autolisp_does() {
 
     // Ordering still refuses what AutoLISP refuses.
     assert_eq!(eval(&mut s, "(< 'a 'b)"), Err("bad argument type: numberp: A".into()));
+}
+
+/// The ordering comparisons take nil as below anything else, and equal to itself, so `(> var 0)`
+/// guards a variable that was never set (#2984). Each answer was checked in AutoCAD 2026: nil is
+/// not 0 there, since `(< nil -1e300)` and `(< nil 0)` are T.
+#[test]
+fn ordering_takes_nil_as_below_anything_else() {
+    let mut s = session();
+    for (code, want) in [
+        ("(> nil 0)", "nil"),
+        ("(>= nil 0)", "nil"),
+        ("(< nil 1)", "T"),
+        ("(<= nil 0)", "T"),
+        ("(< nil 0)", "T"),
+        ("(< nil 0.0)", "T"),
+        ("(> nil -1)", "nil"),
+        ("(< nil -1e300)", "T"),
+        ("(< 0 nil)", "nil"),
+        ("(> 0 nil)", "T"),
+        ("(>= 0 nil)", "T"),
+        ("(< nil \"a\")", "T"),
+        ("(> \"a\" nil)", "T"),
+        ("(< nil \"\")", "T"),
+        ("(>= nil \"\")", "nil"),
+        ("(< nil 'a)", "T"),
+        ("(>= nil 'a)", "nil"),
+        ("(> 'a nil)", "T"),
+        ("(< nil T)", "T"),
+        ("(> T nil)", "T"),
+        ("(< nil '(1))", "T"),
+        ("(> '(1) nil)", "T"),
+        ("(< nil nil)", "nil"),
+        ("(> nil nil)", "nil"),
+        ("(<= nil nil)", "T"),
+        ("(>= nil nil)", "T"),
+        ("(< 1 2 nil)", "nil"),
+        ("(> 3 nil 1)", "nil"),
+    ] {
+        assert_eq!(ok(&mut s, code), want, "{code}");
+    }
+    // A pair without nil is still refused: `'a` against `1` here, as in AutoCAD 2026.
+    assert_eq!(eval(&mut s, "(< nil 'a 1)"), Err("bad argument type: numberp: A".into()));
 }
 
 #[test]
@@ -926,6 +969,32 @@ fn entlast_follows_edits_within_one_routine() {
     }
 }
 
+/// entmake and entmod refuse a linetype that has no LTYPE record (#4540).
+#[test]
+fn entmake_and_entmod_refuse_a_linetype_without_a_record() {
+    let mut s = session();
+    assert_eq!(ok(&mut s, "(entmake '((0 . \"LINE\") (6 . \"NOSUCH\") (10 0 0 0) (11 5 0 0)))"), "nil");
+    assert_eq!(s.doc().unwrap().model.iter().count(), 0);
+    ok(&mut s, "(entmake '((0 . \"LINE\") (10 0 0 0) (11 5 0 0)))");
+    // A group 6 is checked both among the common groups and appended after the line's own groups.
+    assert_eq!(ok(&mut s, "(entmod (append (entget (entlast)) '((6 . \"NOSUCH\"))))"), "nil");
+    assert_eq!(ok(&mut s, "(entmod (cons '(6 . \"NOSUCH\") (entget (entlast))))"), "nil");
+    assert_eq!(ok(&mut s, "(assoc 6 (entget (entlast)))"), "nil");
+    for name in ["ByBlock", "Continuous"] {
+        let code = format!("(entmod (cons '(6 . \"{name}\") (entget (entlast))))");
+        assert_ne!(ok(&mut s, &code), "nil", "{name}");
+        let h = s.doc().unwrap().model.iter().next().unwrap().handle;
+        assert!(s.doc().unwrap().entity(h).unwrap().common.linetype.eq_ignore_ascii_case(name), "{name}");
+        s.doc_mut().unwrap().modify_entity(h, |e| e.common.linetype = "ByLayer".into()).unwrap();
+    }
+    // A name the entity already has, as a file can give it, doesn't block other edits.
+    let h = s.doc().unwrap().model.iter().next().unwrap().handle;
+    s.doc_mut().unwrap().modify_entity(h, |e| e.common.linetype = "GONE".into()).unwrap();
+    ok(&mut s, "(setq d (entget (entlast))) (entmod (subst (cons 8 \"MOVED\") (assoc 8 d) d))");
+    let e = s.doc().unwrap().entity(h).unwrap().clone();
+    assert_eq!((e.common.layer.as_str(), e.common.linetype.as_str()), ("MOVED", "GONE"));
+}
+
 /// entmod of a block reference keeps its attributes and their values: they aren't in its list
 /// (in AutoCAD they are entities of their own, which entmod of the INSERT leaves alone).
 #[test]
@@ -1328,6 +1397,24 @@ fn selection_sets_and_filters() {
     assert_eq!(ok(&mut s, "(ssname (ssget \"X\") 99)"), "nil");
 }
 
+/// The layout tab (410) and the space (67) filter a selection, though a model space object has no
+/// group 67 of its own (#4495).
+#[test]
+fn selection_filters_by_layout_and_space() {
+    let mut s = session();
+    ok(&mut s, "(command \"_.LINE\" '(0 0) '(1 0) \"\") (command \"_.LINE\" '(0 1) '(1 1) \"\")");
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    ok(&mut s, "(command \"_.LINE\" '(0 2) '(1 2) \"\")");
+    let mut count = |filter: &str| ok(&mut s, &format!("(setq ss (ssget \"_X\" (list '(0 . \"LINE\") {filter}))) (if ss (sslength ss) 0)"));
+    assert_eq!(count("'(410 . \"Model\")"), "2");
+    assert_eq!(count("(cons 410 (getvar \"CTAB\"))"), "1");
+    assert_eq!(count("'(410 . \"layout*\")"), "1", "a pattern, in any case");
+    assert_eq!(count("'(410 . \"Layout2\")"), "0");
+    assert_eq!(count("'(67 . 0)"), "2");
+    assert_eq!(count("'(67 . 1)"), "1");
+    assert_eq!(count("'(-4 . \"<NOT\") '(67 . 1) '(-4 . \"NOT>\")"), "2");
+}
+
 #[test]
 fn tables_and_variables() {
     let mut s = session();
@@ -1339,6 +1426,26 @@ fn tables_and_variables() {
     assert_eq!(ok(&mut s, "(setvar \"OSMODE\" 0)"), "0");
     assert_eq!(ok(&mut s, "(getvar \"OSMODE\")"), "0");
     assert_eq!(ok(&mut s, "(getvar \"NOSUCHVAR\")"), "nil");
+}
+
+#[test]
+fn tblsearch_block_reports_xref_flags_and_path() {
+    let mut s = session();
+    let d = s.doc_mut().unwrap();
+    d.blocks.insert("plain".to_string(), std::sync::Arc::new(cadcraft_doc::Block::new("plain")));
+    let mut b = cadcraft_doc::Block::new("xr");
+    b.xref_path = Some("c:/x/src.dxf".into());
+    b.xref_overlay = true;
+    b.xref_status = cadcraft_doc::XrefStatus::Loaded;
+    d.blocks.insert("xr".to_string(), std::sync::Arc::new(b));
+    let mut attached = cadcraft_doc::Block::new("xa");
+    attached.xref_path = Some("c:/x/other.dxf".into());
+    d.blocks.insert("xa".to_string(), std::sync::Arc::new(attached));
+    assert_eq!(ok(&mut s, "(cdr (assoc 70 (tblsearch \"BLOCK\" \"xa\")))"), "4");
+    assert_eq!(ok(&mut s, "(cdr (assoc 70 (tblsearch \"BLOCK\" \"xr\")))"), "44");
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (tblsearch \"BLOCK\" \"xr\")))"), "\"c:/x/src.dxf\"");
+    assert_eq!(ok(&mut s, "(cdr (assoc 70 (tblsearch \"BLOCK\" \"plain\")))"), "0");
+    assert_eq!(ok(&mut s, "(assoc 1 (tblsearch \"BLOCK\" \"plain\"))"), "nil");
 }
 
 #[test]
@@ -1644,6 +1751,164 @@ fn a_named_object_holds_for_its_own_input_in_its_own_space() {
     ok(&mut s, &format!("(command \"_.BREAK\" (handent \"{}\"))", p.hex()));
     assert!(s.prompt_text().contains("Select object"), "{}", s.prompt_text());
     s.cancel();
+}
+
+/// How many times `shown successfully loaded.` is in the log.
+fn loaded_lines(s: &Session, shown: &str) -> usize {
+    s.log.iter().filter(|l| **l == format!("{shown} successfully loaded.")).count()
+}
+
+/// A file that waits for input is not loaded yet: the line comes when its last form has run, and
+/// not at all when the run ends in an error, in Esc or under an `*error*` handler (#4009).
+#[test]
+fn a_loaded_file_that_waits_reports_success_when_it_finishes() {
+    let mut s = session();
+    let r = s.lisp_load("wait.lsp", "(setq a (getint)) (setq b (* a 2))", false).unwrap();
+    assert!(r.is_none() && s.lisp_running(), "the file does not wait");
+    assert_eq!(loaded_lines(&s, "wait.lsp"), 0, "success reported while the file waits: {:?}", s.log);
+    s.cmdline("7").unwrap();
+    assert!(!s.lisp_running());
+    assert_eq!(to_text(&s.lisp_var("B"), true), "14");
+    assert_eq!(loaded_lines(&s, "wait.lsp"), 1, "{:?}", s.log);
+    // A wait inside a function the file calls, and a second wait after the first.
+    let r = s.lisp_load("two.lsp", "(defun f () (getint)) (setq c (+ (f) (getint)))", false).unwrap();
+    assert!(r.is_none());
+    s.cmdline("1").unwrap();
+    assert_eq!(loaded_lines(&s, "two.lsp"), 0, "reported after the first of two waits: {:?}", s.log);
+    s.cmdline("2").unwrap();
+    assert_eq!(to_text(&s.lisp_var("C"), true), "3");
+    assert_eq!(loaded_lines(&s, "two.lsp"), 1, "{:?}", s.log);
+}
+
+#[test]
+fn a_loaded_file_that_waits_and_then_fails_is_not_reported_loaded() {
+    // The error itself, then the same with an `*error*` handler that returns normally.
+    for (name, text) in [("bad.lsp", "(getint) (/ 1 0)"), ("handled.lsp", "(defun *error* (m) (princ)) (getint) (/ 1 0)")] {
+        let mut s = session();
+        let r = s.lisp_load(name, text, false).unwrap();
+        assert!(r.is_none() && s.lisp_running(), "{name} does not wait");
+        s.cmdline("7").unwrap();
+        assert!(!s.lisp_running(), "{name} still running");
+        assert_eq!(loaded_lines(&s, name), 0, "{name} reported loaded after it failed: {:?}", s.log);
+        if name == "bad.lsp" {
+            assert!(s.log.iter().any(|l| l.contains("divide by zero")), "{:?}", s.log);
+        }
+    }
+}
+
+#[test]
+fn a_loaded_file_that_waits_and_is_stopped_with_esc_is_not_reported_loaded() {
+    let mut s = session();
+    let r = s.lisp_load("esc.lsp", "(getint) (setq done 1)", false).unwrap();
+    assert!(r.is_none());
+    s.cancel();
+    assert!(!s.lisp_running());
+    assert_eq!(loaded_lines(&s, "esc.lsp"), 0, "{:?}", s.log);
+    assert!(s.lisp_var("DONE").is_nil());
+}
+
+/// A file that finishes during the call keeps the line it has always had (once), and one that
+/// fails during the call has none; a blocking load never waits.
+#[test]
+fn a_loaded_file_that_does_not_wait_is_reported_at_once() {
+    let mut s = session();
+    let r = s.lisp_load("now.lsp", "(setq a 1)", false).unwrap();
+    assert!(matches!(r, Some(Ok(_))));
+    assert_eq!(loaded_lines(&s, "now.lsp"), 1, "{:?}", s.log);
+    let r = s.lisp_load("boom.lsp", "(/ 1 0)", false).unwrap();
+    assert!(matches!(r, Some(Err(_))));
+    assert_eq!(loaded_lines(&s, "boom.lsp"), 0, "{:?}", s.log);
+    // Blocking: the wait is answered with nil, so the file ends and says so.
+    let r = s.lisp_load("block.lsp", "(setq b (getint)) (setq c 1)", true).unwrap();
+    assert!(matches!(r, Some(Ok(_))), "{r:?}");
+    assert_eq!(loaded_lines(&s, "block.lsp"), 1, "{:?}", s.log);
+}
+
+/// The typed command, which reaches `lisp_load` through the command's own prompt.
+#[test]
+fn appload_typed_reports_a_waiting_file_when_it_finishes() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-appload-wait-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Wait.lsp");
+    std::fs::write(&path, "(setq z (getint))").unwrap();
+    let mut s = session();
+    s.cmdline("APPLOAD").unwrap();
+    s.cmdline(&path.to_string_lossy()).unwrap();
+    assert!(s.lisp_running(), "the file does not wait");
+    assert_eq!(loaded_lines(&s, "Wait.lsp"), 0, "{:?}", s.log);
+    s.cmdline("5").unwrap();
+    assert_eq!(to_text(&s.lisp_var("Z"), true), "5");
+    assert_eq!(loaded_lines(&s, "Wait.lsp"), 1, "{:?}", s.log);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn var_text(s: &Session, name: &str) -> String {
+    to_text(&s.lisp_var(name), true)
+}
+
+/// A script line that answers `(getstring T)` is the whole line, spaces included, as at a CAD
+/// prompt for free text and as the command line takes it (#4011): at the top level of a routine, in
+/// a `mapcar` lambda, in a function, after an earlier input on the same line, and with the rest of the
+/// script going on after it.
+#[test]
+fn a_script_line_answers_getstring_t_whole() {
+    let cases = [
+        ("(setq r (getstring T \"Name: \"))", "hello big world", "\"hello big world\""),
+        ("(mapcar '(lambda (x) (setq r (getstring T))) '(1))", "hello big world", "\"hello big world\""),
+        ("(defun f () (setq r (getstring T))) (f)", "two  spaces here", "\"two  spaces here\""),
+        ("(progn (setq n (getint)) (setq r (getstring T)))", "7 hello big world", "\"hello big world\""),
+    ];
+    let mut bad = Vec::new();
+    for (code, line, want) in cases {
+        let mut s = session();
+        if let Err(e) = s.script(&format!("{code}\n{line}\n(setq after 1)\n")) {
+            bad.push(format!("{code}: {e}"));
+            continue;
+        }
+        let (r, a, n) = (var_text(&s, "R"), var_text(&s, "AFTER"), var_text(&s, "N"));
+        if r != want || a != "1" || (code.contains("getint") && n != "7") {
+            bad.push(format!("{code}: R = {r}, AFTER = {a}, N = {n}, wanted R = {want}"));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// A file name with spaces typed by a script is one name (`getfiled`, new-file mode).
+#[test]
+fn a_script_line_answers_getfiled_whole() {
+    let path = std::env::temp_dir().join("cadcraft 4011 no such file.txt").to_string_lossy().replace('\\', "/");
+    let mut s = session();
+    s.script(&format!("(setq f (getfiled \"Save\" \"\" \"txt\" 33))\n{path}\n")).unwrap();
+    assert_eq!(var_text(&s, "F"), format!("\"{path}\""));
+}
+
+/// What must not change: `getstring` without T stops at the first space (the rest of the script
+/// line is not its text), a prompt with keywords reads one word, numbers are read one a token, and
+/// the typed command line and a programmatic run's `inputs` still give the whole text.
+#[test]
+fn other_lisp_input_is_read_as_before() {
+    // `getstring` without T: a word is an answer, so two words are two answers.
+    let mut s = session();
+    s.script("(setq r (list (getstring) (getstring)))\nhello big\n").unwrap();
+    assert_eq!(var_text(&s, "R"), "(\"hello\" \"big\")");
+    // A keyword prompt takes the first word of the line, which is the keyword.
+    let mut s = session();
+    let _ = s.script("(initget 1 \"Yes No\")\n(setq r (getstring T))\nyes more words\n");
+    assert_eq!(var_text(&s, "R"), "\"Yes\"");
+    // Two integers on one line are two answers.
+    let mut s = session();
+    s.script("(setq r (list (getint) (getint)))\n5 6\n").unwrap();
+    assert_eq!(var_text(&s, "R"), "(5 6)");
+    // The command line takes the whole line at `(getstring T)`.
+    let mut s = session();
+    s.cmdline("(setq r (getstring T))").unwrap();
+    s.cmdline("hello big world").unwrap();
+    assert_eq!(var_text(&s, "R"), "\"hello big world\"");
+    // A programmatic run gets its `inputs` as they are.
+    let mut s = session();
+    let r = s.lisp_eval("(getstring T)", false, true, vec![Value::str("hello big world")]).unwrap();
+    assert!(matches!(&r, Some(Ok(v)) if to_text(v, true) == "\"hello big world\""), "{r:?}");
 }
 
 #[test]
@@ -2283,6 +2548,23 @@ fn an_empty_block_has_no_first_entity() {
 }
 
 #[test]
+fn close_reports_a_failed_write_and_keeps_the_stream() {
+    let mut s = session();
+    let dir = std::env::temp_dir().join(format!("cadcraft-lisp-close-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.to_string_lossy().replace('\\', "/");
+    // A directory cannot be opened for writing, so the buffered output cannot be saved.
+    ok(&mut s, &format!("(setq f (open \"{path}\" \"w\"))"));
+    ok(&mut s, "(write-line \"data\" f)");
+    let err = eval(&mut s, "(close f)").unwrap_err();
+    assert!(err.contains("cannot write file"), "{err}");
+    // The stream is still open, so closing it again reports the same failure instead of "bad argument".
+    let err = eval(&mut s, "(close f)").unwrap_err();
+    assert!(err.contains("cannot write file"), "{err}");
+    let _ = std::fs::remove_dir(&dir);
+}
+
+#[test]
 fn angtof_reads_the_string_in_the_given_units() {
     let mut s = Session::new();
     assert_eq!(ok(&mut s, "(angtof \"1.5\" 3)"), "1.5");
@@ -2432,6 +2714,30 @@ fn atof_out_of_range_exponent_reads_whole_token() {
     assert_eq!(ok(&mut s, "(> (atof \"1e400\") 1e300)"), "T");
     assert_eq!(ok(&mut s, "(< (atof \"-1e400\") -1e300)"), "T");
     assert_eq!(ok(&mut s, "(= (atof \"1e-400\") 0.0)"), "T");
+}
+
+/// #3002: routines that update menus or the status line called `menucmd` and `grtext`, which were
+/// undefined, so the routine stopped with "no function definition". Headless they show nothing but
+/// return as AutoLISP does: `grtext` its text, `menucmd` nil (or the text of a plain `M=` string).
+#[test]
+fn menucmd_and_grtext_are_defined() {
+    let mut s = session();
+    assert_eq!(ok(&mut s, "(list (type menucmd) (type grtext))"), "(SUBR SUBR)");
+    assert_eq!(ok(&mut s, "(grtext -1 \"Working...\")"), "\"Working...\"");
+    assert_eq!(ok(&mut s, "(grtext -2 \"x\" 1)"), "\"x\"");
+    assert_eq!(ok(&mut s, "(grtext)"), "nil");
+    assert_eq!(eval(&mut s, "(grtext -1)"), Err("too few arguments".into()));
+    assert_eq!(eval(&mut s, "(grtext \"a\" \"b\")"), Err("bad argument type: fixnump: \"a\"".into()));
+    assert_eq!(eval(&mut s, "(grtext -1 2)"), Err("bad argument type: stringp: 2".into()));
+    assert_eq!(ok(&mut s, "(menucmd \"P1=*\")"), "nil");
+    assert_eq!(ok(&mut s, "(menucmd \"M=plain\")"), "\"plain\"");
+    assert_eq!(ok(&mut s, "(menucmd \"m=\")"), "\"\"");
+    assert_eq!(eval(&mut s, "(menucmd 1)"), Err("bad argument type: stringp: 1".into()));
+    assert_eq!(eval(&mut s, "(menucmd)"), Err("too few arguments".into()));
+    // DIESEL is not evaluated: nil, and the command line says why.
+    s.log.clear();
+    assert_eq!(ok(&mut s, "(menucmd \"M=$(getvar,clayer)\")"), "nil");
+    assert!(s.log.iter().any(|l| l.contains("DIESEL")), "{:?}", s.log);
 }
 
 /// #1927: with a support folder, a relative `load` name is found there, never through the
@@ -2622,6 +2928,31 @@ fn entmod_of_an_attrib_changes_only_its_value() {
     // The edit is one undo step: the value goes back with it.
     s.undo().unwrap();
     assert_eq!(attribute_values(&s), [("T1".into(), "A1".into()), ("T2".into(), "P2".into())]);
+}
+
+/// entmod of a centred ATTRIB returns the record as it now stands: the value
+/// edit spends its baseline, so the returned group 10 is the recomputed start
+/// for the new value, not the submitted list's stored point.
+#[test]
+fn entmod_of_a_centred_attrib_returns_the_refreshed_baseline() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    let h = inserted(&mut s, json!({ "T1": "A" }));
+    // Centre the attribute on its insertion point, as a centred ATTDEF reads.
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            if let cadcraft_doc::EntityKind::Insert(i) = &mut e.kind {
+                let a = &mut i.attribs[0];
+                a.text.halign = cadcraft_doc::HAlign::Center;
+                a.text.align_pt = Some(a.text.insert);
+            }
+        })
+        .unwrap();
+    ok(&mut s, "(setq a (entnext i) d (entget a))");
+    let submitted_x: f64 = ok(&mut s, "(car (cdr (assoc 10 d)))").parse().unwrap();
+    let returned_x: f64 = ok(&mut s, "(car (cdr (assoc 10 (entmod (subst (cons 1 \"WW\") (assoc 1 d) d)))) )").parse().unwrap();
+    assert!(returned_x < submitted_x - 1.0, "returned group 10 {returned_x} is the recomputed baseline, submitted {submitted_x}");
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget a)))"), "\"WW\"");
 }
 
 #[test]
@@ -3279,4 +3610,29 @@ fn a_string_a_ctx_built_in_hands_back_is_charged_once() {
     let n: u64 = ok(&mut s, "(strlen (rtos 1.5 2 2))").parse().unwrap();
     assert_eq!(least_budget(&mut s, "(strlen (rtos 1.5 2 2))"), n);
     ok(&mut s, "(setq b nil c nil)");
+}
+
+/// A load the start refuses leaves the source registered under its name as it was (#4012): a
+/// second file of the same name dropped while the first waits is refused and does not replace the
+/// first's source, and a file that does not read leaves no source behind.
+#[test]
+fn a_refused_load_leaves_the_registered_source_as_it_was() {
+    let mut s = session();
+    let r = s.lisp_load("same.lsp", "(setq a (getint)) (setq which 1)", false).unwrap();
+    assert!(r.is_none() && s.lisp_running(), "the first file does not wait");
+    // The second is refused while the first waits, and the first's source stays.
+    assert!(s.lisp_load("same.lsp", "(setq which 2)", false).is_err());
+    s.cmdline("7").unwrap();
+    assert!(!s.lisp_running());
+    assert_eq!(to_text(&s.lisp_var("WHICH"), true), "1");
+    ok(&mut s, "(load \"same\")");
+    assert_eq!(to_text(&s.lisp_var("WHICH"), true), "1", "a later load ran the refused text");
+}
+
+/// A file that does not read, under a name nothing was registered under, leaves no source behind.
+#[test]
+fn an_unreadable_load_registers_nothing() {
+    let mut s = session();
+    assert!(s.lisp_load("unread.lsp", "(setq x", false).is_err());
+    assert!(s.lisp_file("unread").is_none(), "a source that did not read stayed registered");
 }

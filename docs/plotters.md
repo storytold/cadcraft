@@ -108,7 +108,8 @@ spooler of craft-libs:
 ```
 
 - `output` is `pdf`, `png` or `svg`.
-- `resolution` is in dots per inch (50–2400) and applies to PNG.
+- `resolution` is in dots per inch (50–2400) and applies to PNG. A PNG plot holds at most 40 megapixels and
+  16384 pixels a side; a sheet past that is drawn at a lower resolution, and the plot says which.
 - `orientation` (`portrait` or `landscape`) is used when a page setup switches to the device.
 - Paper sizes are in millimetres on the portrait sheet. `margins` are left, bottom, right and
   top, in mm.
@@ -157,11 +158,21 @@ In the file name, characters other than letters, digits, spaces and `-_()+,` bec
     `center: false` with `offset: [x, y]` to place the plotted bounds' lower-left corner from the
     printable area's lower-left origin; offsets are millimetres, default to `[0, 0]`, and are
     bounded to ±100,000 mm. PDF and PNG support these controls. SVG plots keep their extents view;
-    an active offset is rejected rather than ignored. Layout plots do not use model offsets.
+    an active offset is rejected rather than ignored. A layout's saved plot window or extents sit by its
+    page setup's centring and plot offset, or by the call's `center` and `offset` (an `offset` without
+    `center` places the plot there); its whole-sheet and SVG plots take neither.
+  - For Model plots, `plotArea: "window"` with `window: [[x1, y1], [x2, y2]]` plots that rectangle.
+    `twist` (degrees) is the twist of the view the window was picked in: the window is square to
+    that view, where it must have a width and a height, and the plot is turned with it alone,
+    whatever view is current. Without `twist` the corners are taken as given and turned with the
+    current view. A `window` sent with its `twist` needs no `plotArea`.
   - `exportpdf` takes the same options and always writes PDF.
+- `plotwindow {p1, p2}` takes two corners (drawing coordinates) picked in the current view and
+  returns `{window, twist}`. Pass both to `plot`: in a turned view the corners alone are another
+  rectangle.
 
 Model-space PDF plots apply the device paper's margins as the printable area (#633; `io/src/pdf.rs`),
-as PNG plots do. SVG plots show a layout's whole sheet, or the model-space extents.
+as PNG plots do. SVG plots show a layout's whole sheet, or the model-space extents or window.
 
 ## At the command line: -PLOT and -PAGESETUP
 
@@ -181,9 +192,12 @@ above with the answers and add no plot behaviour of their own.
   6. whether to plot upside down;
   7. the plot area: `Display`, `Extents`, `Limits`, `View` or `Window` on the Model tab (`Window`
      then asks two corners, `View` a model space view's name); on a layout, what a plot of it
-     covers: `Layout`, its sheet, or `Window` when its page setup stores a plot window;
+     covers: `Layout`, its sheet, or `Window` or `Extents` when its page setup stores a plot window
+     or the extents (`Layout` is then refused, except on an SVG device, which plots the whole sheet: change the stored area with `-PAGESETUP`, or give
+     the scripted `plot` command `fit: false` without a `scale` for the plain sheet);
   8. the scale, as `plotted units=drawing units` (`1=50`), or `Fit`;
-  9. the offset, as `x,y`, or `Center` on the Model tab (an SVG device there takes only `Center`,
+  9. the offset, as `x,y`, or `Center` (the Model tab, and a layout that plots its stored window or extents, where the
+     default is the stored placement; an SVG device on the Model tab takes only `Center`,
      its default: an SVG plot of model space keeps its extents view);
   10. whether to plot with plot styles, then the plot style table (`.` for none);
   11. whether to plot with lineweights;
@@ -209,7 +223,7 @@ another one than the sheet; Enter keeps it and `Layout` sets it back to the shee
 - A wrong answer is told and the question is asked again. So is an answer that is not available
   yet, which is never accepted without effect: a named page setup, plotting upside down, a
   hidden, shaded or rendered plot, a plot area other than the one a plot of the layout covers
-  or an offset other than `0,0` on a layout, an offset for an SVG plot of model space, drawing
+  or an offset other than `0,0` on a layout that plots its sheet, an offset for an SVG plot of model space, drawing
   limits without an area, a twisted view, a file name whose type is not the one the device
   writes, scaling lineweights, plotting paper space first, hiding paper space objects, and
   saving a page setup on the Model tab (model space stores none).

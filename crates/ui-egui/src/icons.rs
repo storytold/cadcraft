@@ -131,6 +131,7 @@ pub enum Icon {
     Constraint,
     Coincident,
     Parallel,
+    ParallelCheck,
     Perpendicular,
     Horizontal,
     Vertical,
@@ -1069,6 +1070,12 @@ fn paint_constraints(pen: &Pen<'_>, icon: Icon, b: Color32, a: Color32, dim: boo
         Parallel => {
             pen.l(4.0, 18.0, 16.0, 4.0);
             pen.la(9.0, 20.0, 21.0, 6.0);
+        }
+        ParallelCheck => {
+            pen.l(3.0, 13.0, 13.0, 3.0);
+            pen.l(3.0, 19.0, 17.0, 5.0);
+            pen.la(12.0, 17.0, 15.0, 20.0);
+            pen.la(15.0, 20.0, 21.0, 12.0);
         }
         Perpendicular => {
             pen.l(4.0, 20.0, 20.0, 20.0);

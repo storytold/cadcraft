@@ -1,9 +1,5 @@
 use super::list::preview_options;
-use super::{Bounds2, CanvasState, Color32, DisplayList, Handle, Kind, ListKey, Mat3, Pos2, Rect, Rgb, Shape, Stroke, Vec2, Xf, vec2};
-
-fn color32(c: Rgb) -> Color32 {
-    Color32::from_rgb(c.0, c.1, c.2)
-}
+use super::{Bounds2, CanvasState, Color32, DisplayList, Handle, Kind, ListKey, Mat3, Pos2, Rect, Rgb, Shape, Stroke, Vec2, Weights, Xf, vec2};
 
 /// A primitive's colour on `bg`, with its transparency.
 fn prim_color32(prim: &cadcraft_render::DPrim, bg: Rgb) -> Color32 {
@@ -124,24 +120,27 @@ pub(super) fn dashed_path(clip: Rect, pts: &[Pos2], along: f64, stroke: Stroke, 
 }
 
 /// Draw a display list.
-pub(crate) fn draw_list(p: &egui::Painter, xf: &Xf, list: &DisplayList, bg: Rgb, lwdisplay: bool) {
+pub(crate) fn draw_list(p: &egui::Painter, xf: &Xf, list: &DisplayList, bg: Rgb, weights: Weights) {
     let vis = xf.world_bounds();
     super::images::draw(p, xf, list);
     let mut shapes: Vec<Shape> = Vec::with_capacity(list.prims.len());
     let px = 1.0 / xf.scale;
+    let ppp = p.ctx().pixels_per_point();
     for prim in &list.prims {
         let col = prim_color32(prim, bg);
         let pts = list.points(prim);
         match prim.kind {
             Kind::Polyline => {
                 let bb = Bounds2::from_points(pts.iter().copied());
-                if !bb.intersects(&vis) {
+                let w = weights.points(prim.lw, ppp);
+                if !bb.expand(0.5 * f64::from(w) * px).intersects(&vis) {
                     continue;
                 }
-                let w = if lwdisplay && prim.lw > 0.0 { (prim.lw * 3.78).clamp(1.0, 12.0) } else { 1.0 };
-                // Skip sub-pixel objects except as a dot.
-                if bb.width() < px && bb.height() < px {
-                    shapes.push(Shape::rect_filled(Rect::from_center_size(xf.to_screen(bb.center()), vec2(1.0, 1.0)), 0.0, col));
+                // Objects smaller than a point are one dot; on a layout those smaller than a pixel,
+                // as wide as the line.
+                let (small, dot) = if matches!(weights, Weights::Paper(_)) { (px / f64::from(ppp), w) } else { (px, 1.0) };
+                if bb.width() < small && bb.height() < small {
+                    shapes.push(Shape::rect_filled(Rect::from_center_size(xf.to_screen(bb.center()), vec2(dot, dot)), 0.0, col));
                     continue;
                 }
                 let screen: Vec<Pos2> = pts.iter().map(|q| xf.to_screen(*q)).collect();
@@ -154,8 +153,9 @@ pub(crate) fn draw_list(p: &egui::Painter, xf: &Xf, list: &DisplayList, bg: Rgb,
                 }
             }
             Kind::Tris | Kind::Mask => {
-                // A wipeout's mask hides what was drawn before it with the background colour.
-                let col = if prim.kind == Kind::Mask { color32(bg) } else { col };
+                // A wipeout's mask covers what was drawn before it with the background colour,
+                // faded by the wipeout's transparency (a transparent wipeout fades, as in AutoCAD).
+                let col = if prim.kind == Kind::Mask { Color32::from_rgba_unmultiplied(bg.0, bg.1, bg.2, prim.alpha()) } else { col };
                 let mut mesh = egui::Mesh::default();
                 for tri in pts.chunks(3) {
                     if let [a, b, c] = tri {
@@ -191,10 +191,11 @@ pub(crate) fn draw_list(p: &egui::Painter, xf: &Xf, list: &DisplayList, bg: Rgb,
     p.extend(shapes);
 }
 
-/// Draw the selection highlight (as `look` says) through the GPU: its vertex data is
-/// rebuilt only when the display list, the selection or the vertex origin changes. Dashing every
-/// selected line and tessellating it as egui shapes each frame made large selections sluggish.
-/// `prims`: the selection's primitives in `list`, asked for only when the vertex data is rebuilt.
+/// Draw the selection or hover highlight (as `look` says) through the GPU on `layer`: its vertex
+/// data is rebuilt only when the display list, the highlighted objects or the vertex origin
+/// changes. Dashing every highlighted line and tessellating it as egui shapes each frame made large
+/// selections, and hovering dense blocks, sluggish (#4448).
+/// `prims`: the primitives of `sel` in `list`, asked for only when the vertex data is rebuilt.
 /// `stencil`: [`crate::gpu::Stencil::Inside`] keeps it inside a clipped viewport's outline.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_highlight_gpu(
@@ -208,6 +209,7 @@ pub(super) fn draw_highlight_gpu(
     look: Look,
     hl: (&mut Option<u64>, &crate::gpu::MeshSlot, &mut Vec2, &mut Vec<usize>),
     stencil: crate::gpu::Stencil,
+    layer: usize,
 ) {
     let (hl_key, hl_slot, hl_origin, hl_infinite) = hl;
     let hl_hash = |o: Vec2| {
@@ -239,9 +241,10 @@ pub(super) fn draw_highlight_gpu(
             offset: [(hl_origin.x - xf.center.x) as f32, (hl_origin.y - xf.center.y) as f32],
             scale: xf.scale as f32,
             center: [center.x, center.y],
-            layer: crate::gpu::LAYER_HIGHLIGHT,
+            layer,
             xform: xf.gpu_xform(*hl_origin, Mat3::IDENTITY),
             dash: if look.dashed { 10.0 } else { 0.0 },
+            points_per_mm: 0.0,
             stencil,
         },
     ));
@@ -285,7 +288,7 @@ pub(super) fn draw_drag_gpu(
             cadcraft_render::build_entities(doc, drag.handles.iter().filter_map(|h| doc.entity(*h)).map(|e| e.as_ref()), &opts)
         };
         let origin = if list.bounds.is_empty() { Vec2::ZERO } else { list.bounds.center() };
-        let mesh = crate::gpu::build_mesh(&list, origin, bg, false);
+        let mesh = crate::gpu::build_mesh(&list, origin, bg, Weights::Off);
         if let Ok(mut slot) = c.drag_slot.lock() {
             *slot = Some(mesh);
         }
@@ -306,31 +309,32 @@ pub(super) fn draw_drag_gpu(
             layer: crate::gpu::LAYER_DRAG,
             xform: xf.gpu_xform(o, drag.matrix),
             dash: 0.0,
+            points_per_mm: 0.0,
             stencil: crate::gpu::Stencil::Off,
         },
     ));
 }
 
 /// Identifies the GPU vertex data of list `key` / `list_gen` converted at `origin` against `bg`.
-pub(super) fn list_mesh_key(key: &ListKey, list_gen: u64, origin: Vec2, bg: Rgb, lwdisplay: bool) -> u64 {
+pub(super) fn list_mesh_key(key: &ListKey, list_gen: u64, origin: Vec2, bg: Rgb, weights: Weights) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (key, list_gen, origin.x.to_bits(), origin.y.to_bits(), bg.0, bg.1, bg.2, lwdisplay).hash(&mut h);
+    (key, list_gen, origin.x.to_bits(), origin.y.to_bits(), bg.0, bg.1, bg.2, weights.mesh_key()).hash(&mut h);
     h.finish()
 }
 
 /// Draw the display list through the GPU paint callback (uploading it when it changed), plus
 /// the infinite lines, which are clipped to the view on the CPU every frame.
-pub(super) fn draw_list_gpu(c: &mut CanvasState, p: &egui::Painter, xf: &Xf, bg: Rgb, lwdisplay: bool) {
+pub(super) fn draw_list_gpu(c: &mut CanvasState, p: &egui::Painter, xf: &Xf, bg: Rgb, weights: Weights) {
     let Some(list) = &c.list else { return };
     let view_height = f64::from(xf.rect.height()) / xf.scale.max(1e-300);
-    let reuse = c.mesh_key == Some(list_mesh_key(&c.key, c.list_gen, c.mesh_origin, bg, lwdisplay))
+    let reuse = c.mesh_key == Some(list_mesh_key(&c.key, c.list_gen, c.mesh_origin, bg, weights))
         && crate::gpu::origin_usable(c.mesh_origin, &list.bounds, xf.center, view_height);
     let origin = if reuse { c.mesh_origin } else { crate::gpu::choose_origin(&list.bounds, xf.center, view_height) };
-    let key = list_mesh_key(&c.key, c.list_gen, origin, bg, lwdisplay);
+    let key = list_mesh_key(&c.key, c.list_gen, origin, bg, weights);
     if c.mesh_key != Some(key) {
         let t0 = crate::now_ms();
-        let mesh = crate::gpu::build_mesh(list, origin, bg, lwdisplay);
+        let mesh = crate::gpu::build_mesh(list, origin, bg, weights);
         if let Ok(mut slot) = c.mesh_slot.lock() {
             *slot = Some(mesh);
         }
@@ -352,6 +356,7 @@ pub(super) fn draw_list_gpu(c: &mut CanvasState, p: &egui::Painter, xf: &Xf, bg:
             layer: crate::gpu::LAYER_DRAWING,
             xform: xf.gpu_xform(c.mesh_origin, Mat3::IDENTITY),
             dash: 0.0,
+            points_per_mm: weights.points_per_mm(),
             stencil: crate::gpu::Stencil::Off,
         },
     ));
@@ -752,5 +757,47 @@ mod zoomed_highlight_tests {
         assert_eq!(dashed_rect(SCREEN, small, stroke, 4.0, 4.0).len(), 10 + 5 + 10 + 5);
         // Off screen, nothing.
         assert!(dashed_rect(SCREEN, small.translate(egui::vec2(5000.0, 0.0)), stroke, 4.0, 4.0).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod mask_tests {
+    use super::*;
+
+    /// The CPU canvas paints a mask in the background colour at the mask's own alpha: opaque at
+    /// 0 %, half at 50 %.
+    #[test]
+    fn cpu_masks_take_their_transparency() {
+        let p = |x, y| Vec2::new(x, y);
+        let mut list = DisplayList { tris: vec![p(0.0, 0.0), p(7.0, 0.0), p(7.0, 3.0)], ..Default::default() };
+        list.prims.push(cadcraft_render::DPrim {
+            handle: Handle(256),
+            color: Rgb(255, 0, 0),
+            aci7: false,
+            lw: 0.0,
+            transparency: 0,
+            kind: Kind::Mask,
+            start: 0,
+            len: 3,
+        });
+        let mask_color = |list: &DisplayList| {
+            let ctx = egui::Context::default();
+            let rect = Rect::from_min_size(Pos2::ZERO, vec2(600.0, 400.0));
+            let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
+                draw_list(ui.painter(), &Xf { rect, center: Vec2::ZERO, scale: 11.0, twist: 0.0 }, list, Rgb(10, 20, 30), Weights::Off);
+            });
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Mesh(m) => m.vertices.first().map(|v| v.color),
+                    _ => None,
+                })
+                .expect("the mask's mesh")
+        };
+        assert_eq!(mask_color(&list), Color32::from_rgba_unmultiplied(10, 20, 30, 255));
+        list.prims[0].transparency = 50;
+        assert_eq!(mask_color(&list), Color32::from_rgba_unmultiplied(10, 20, 30, 128));
     }
 }

@@ -1,5 +1,7 @@
 use super::blocks::table_size;
-use super::common::{attrib_common, common, common_x, dim_xdata, dstyle_xdata, layer_and_props, multiline_tags, oblique_52, text_tags};
+use super::common::{
+    attrib_common, background_tags, common, common_x, contents_tags, dim_xdata, dstyle_xdata, layer_and_props, multiline_tags, oblique_52, text_tags,
+};
 use super::ctx::Ctx;
 use super::layout::paper_view;
 use super::{
@@ -222,7 +224,15 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         EntityKind::Spline(s) => {
             w.s(0, "SPLINE");
             common(w, e, owner, paper, "AcDbSpline");
-            let flags = 8 | i64::from(s.closed) | if s.is_periodic() { 2 } else { 0 } | if s.weights.is_empty() { 0 } else { 4 };
+            // A fit spline's square-root (64) or uniform (128) knot spacing: a DWG keeps fit data
+            // without knots, so the DWG writer stores it from here (chord, 0, is its default).
+            let spacing = match s.fit_opts.knots {
+                _ if s.fit.is_empty() => 0,
+                cadcraft_geom::KnotParam::Chord => 0,
+                cadcraft_geom::KnotParam::SqrtChord => 64,
+                cadcraft_geom::KnotParam::Uniform => 128,
+            };
+            let flags = 8 | i64::from(s.closed) | if s.is_periodic() { 2 } else { 0 } | if s.weights.is_empty() { 0 } else { 4 } | spacing;
             // AutoCAD 2024 rebuilds a spline with fit data from its fit points and end tangents,
             // whatever its flags say. A closed one starts at its first fit point, has it again at
             // the end and its tangent where it closes at both ends: without the point AutoCAD
@@ -240,7 +250,7 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
             w.i(74, (s.fit.len() + usize::from(closing)) as i64);
             w.f(42, 1e-10);
             w.f(43, 1e-10);
-            // Fit data: tolerance and end tangents (the knot parametrisation is implied by the knots).
+            // Fit data: tolerance and end tangents (the knot spacing is in group 70).
             if !s.fit.is_empty() {
                 w.f(44, s.fit_opts.tolerance);
                 let (lo, hi) = s.domain();
@@ -319,7 +329,7 @@ fn write_text_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: boo
             w.s(0, "TEXT");
             common(w, e, owner, paper, "AcDbText");
             thickness(w, e);
-            text_tags(w, d, t, None, None, (e.handle, 0));
+            text_tags(w, d, t, None, None, (e.handle, 0), e.common.matches_layout_orientation());
             cx.anno_xdata(w, e);
         }
         // Closed polylines, one per loop (`dxf_region`): REGION's own data is ACIS.
@@ -340,7 +350,7 @@ fn write_text_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: boo
         EntityKind::AttDef(a) => {
             w.s(0, "ATTDEF");
             common(w, e, owner, paper, "AcDbText");
-            text_tags(w, d, &a.text, Some((a, cx.target)), Some(&a.prompt), (e.handle, 0));
+            text_tags(w, d, &a.text, Some((a, cx.target)), Some(&a.prompt), (e.handle, 0), false);
             if cx.target >= Version::R2007 {
                 multiline_tags(w, a, true);
             }
@@ -359,16 +369,7 @@ fn write_text_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: boo
             w.i(71, i64::from(t.attach));
             // Drawing direction: 5, by style.
             w.i(72, 5);
-            // Long contents go in 250-char 3-chunks, the remainder in 1.
-            let chars: Vec<char> = crate::dxf_read::mtext_dxf::encode_contents(&t.contents).chars().collect();
-            let chunks: Vec<String> = chars.chunks(250).map(|c| c.iter().collect()).collect();
-            let n = chunks.len();
-            for (i, c) in chunks.iter().enumerate() {
-                w.s(if i + 1 == n { 1 } else { 3 }, c.clone());
-            }
-            if n == 0 {
-                w.s(1, "");
-            }
+            contents_tags(w, &t.contents);
             w.s(7, &t.style);
             if t.rotation != 0.0 {
                 w.f(50, t.rotation.to_degrees());
@@ -376,30 +377,8 @@ fn write_text_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: boo
             // Line spacing style: 1 = at least, 2 = exactly.
             w.i(73, if t.line_spacing_exact { 2 } else { 1 });
             w.f(44, t.line_spacing);
-            // Why: Strict DXF parsers (e.g. AutoCAD 2027) reject conditional MTEXT background tags
-            // (63/421/45) when group 90 disables the mask or color bit; emit only tags active for
-            // the current bitmask, and keep them before column tags (75/101) where the reader stops.
-            if let Some(bg) = &t.background {
-                let mask = bg.mask & 0x03;
-                if mask != 0 {
-                    w.i(90, i64::from(mask));
-                    let uses_window_bg = (mask & 2) != 0;
-                    if !uses_window_bg
-                        && (mask & 1) != 0
-                        && let Some(c) = bg.color
-                    {
-                        match c {
-                            Color::True(rgb) => {
-                                w.i(63, i64::from(cadcraft_color::nearest_aci(rgb)));
-                                w.i(421, i64::from(rgb.to_u32()));
-                            }
-                            c => w.i(63, i64::from(c.to_aci())),
-                        }
-                    }
-                    let scale = if bg.scale.is_finite() { bg.scale.clamp(1.0, 5.0) } else { 1.5 };
-                    w.f(45, scale);
-                }
-            }
+            // Before the column tags (75/101), where the reader stops.
+            background_tags(w, t);
             w.t.extend(crate::dxf_read::mtext_dxf::column_tags(t, cx.target >= Version::R2018 && !cx.legacy_columns));
             cx.anno_xdata(w, e);
         }
@@ -417,7 +396,7 @@ fn write_insert_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: b
         if !i.attribs.is_empty() {
             w.i(66, 1);
         }
-        w.s(2, &i.block);
+        w.s(2, cx.block_renames.get(&i.block.to_ascii_uppercase()).map(|s| s.as_str()).unwrap_or(&i.block));
         w.p(10, i.insert);
         w.f(41, i.scale.x);
         w.f(42, i.scale.y);
@@ -457,7 +436,7 @@ pub(super) fn attrib_record(w: &mut W, d: &Drawing, e: &Entity, index: usize, a:
         w.i(60, 1);
     }
     w.s(100, "AcDbText");
-    text_tags(w, d, &a.text, Some((a, cx.target)), None, (e.handle, index));
+    text_tags(w, d, &a.text, Some((a, cx.target)), None, (e.handle, index), false);
     if cx.target >= Version::R2007 {
         multiline_tags(w, a, false);
     }
@@ -477,6 +456,9 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
     if let EntityKind::Dimension(dm) = &e.kind {
         w.s(0, "DIMENSION");
         common_x(w, e, owner, paper, "AcDbDimension", cx.assoc.get(&e.handle));
+        // What a negative DIMLFAC does follows the dimension's own space, as in its *D block;
+        // `paper` is false for the entities of later layouts, written inside their blocks.
+        let in_paper = d.space_of(e.handle).is_some_and(|s| s.is_paper());
         let bname = cx.dim_blocks.get(&e.handle).cloned().or_else(|| dm.block.clone()).unwrap_or_default();
         w.s(2, bname);
         w.p(10, dm.defpt);
@@ -487,7 +469,10 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
             Some(EntityKind::Dimension(s)) => s,
             _ => dm,
         };
-        let g = cadcraft_render::dimension_geometry(at, &style, d.header.f64("DIMSCALE", 1.0));
+        // Measured in the dimension's space, as its regenerated block is (a negative DIMLFAC
+        // scales the text in paper space only).
+        let font = cadcraft_render::DimText { width_factor: 1.0, ..Default::default() };
+        let g = cadcraft_render::dimension_geometry_in(at, &style, d.header.f64("DIMSCALE", 1.0), &font, in_paper);
         // The text midpoint: where the user put it, or, for a dimension unchanged since it was
         // read (its block written as read), where the file had it, which is where that block
         // draws the text; otherwise where the regenerated block puts it.
@@ -516,14 +501,7 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
         // space and its absolute value in paper space (Autodesk's model/paper-space rule). A
         // dimension unchanged since it was read keeps the file's value (what its block shows); a
         // file that left it at 0 gets it computed.
-        let measurement = match dm.kind {
-            DimKind::Angular | DimKind::Angular3P => g.measurement,
-            _ => {
-                let factor = style.with_overrides(&dm.overrides).linear_factor;
-                let factor = if factor < 0.0 { if paper { factor.abs() } else { 1.0 } } else { factor };
-                g.measurement * factor
-            }
-        };
+        let measurement = dm.with_factor(g.measurement, &style, in_paper);
         w.f(42, if as_read && dm.measurement != 0.0 && dm.measurement.is_finite() { dm.measurement } else { measurement });
         if !dm.text.is_empty() {
             w.s(1, crate::dxf_read::mtext_dxf::encode_line(&dm.text));
@@ -583,7 +561,7 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
     }
 }
 
-fn write_table_entity(w: &mut W, _d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx) {
+fn write_table_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx) {
     if let EntityKind::Table(t) = &e.kind {
         // Tables without a generated block (none expected) are not written.
         let Some((bname, brh)) = cx.tables.get(&e.handle) else { return };
@@ -592,6 +570,17 @@ fn write_table_entity(w: &mut W, _d: &Drawing, e: &Entity, owner: &str, paper: b
         w.s(2, bname);
         w.p(10, t.insert);
         w.s(100, "AcDbTable");
+        if let Some(k) = cx.kept_table(d, t, &e.common.layer) {
+            // As read, but for the handles of the style and the block, which are this file's.
+            for g in &k.groups {
+                match g.code {
+                    342 => w.s(342, cx.table_style(&t.style)),
+                    343 => w.s(343, brh),
+                    _ => w.s(g.code, &g.value),
+                }
+            }
+            return;
+        }
         w.i(280, 0);
         w.s(342, cx.table_style(&t.style));
         w.s(343, brh);
@@ -736,7 +725,7 @@ fn write_annotations_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, pap
 
 /// Writes a HATCH: its pattern name, solid and associative flags, its boundary loops, and for a
 /// pattern fill its angle, scale, double flag and pattern lines.
-fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, _cx: &Ctx) {
+fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx) {
     if let EntityKind::Hatch(h) = &e.kind {
         w.s(0, "HATCH");
         common(w, e, owner, paper, "AcDbHatch");
@@ -827,7 +816,12 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         }
         w.i(98, 0);
         if let Some(g) = &h.gradient {
-            gradient(w, g);
+            // A DXF before 2004 has no gradient groups, and AutoCAD 2027 refuses one with them
+            // (#4756). The DWG bridge's text is R2000 but takes them for any DWG version.
+            if cx.bridge || cx.target >= Version::R2004 {
+                gradient_groups(w, g);
+            }
+            gradient_xdata(w, g);
         }
         hatch_xdata(w, h);
     }
@@ -958,15 +952,38 @@ fn write_other_entity(w: &mut W, _d: &Drawing, e: &Entity, owner: &str, paper: b
     }
 }
 
-/// A multileader for a file older than 2007 (no MULTILEADER): a LEADER per leader line, ending
-/// at the landing, plus its MTEXT or its block's INSERT, with the multileader's properties.
+/// A multileader for a file older than 2007 (no MULTILEADER): a LEADER per leader line, running
+/// along the landing, plus its MTEXT or its block's INSERT, with the multileader's properties. The
+/// leaders carry the multileader's own arrowhead, not the current dimension style's.
 fn mleader_fallback(w: &mut W, d: &Drawing, e: &Entity, m: &MLeader, owner: &str, paper: bool, cx: &Ctx) {
     let part = |w: &mut W, kind: EntityKind| Entity { handle: Handle::parse_hex(&w.h()).unwrap_or(Handle(0)), common: e.common.clone(), kind };
     let style = d.header.str("DIMSTYLE", "Standard");
-    for arm in m.leaders.iter().take(64) {
+    let overrides: serde_json::Map<String, serde_json::Value> =
+        [("arrowSize", m.arrow_size.into()), ("scale", 1.0.into()), ("leaderArrowBlock", "".into())]
+            .map(|(k, v)| (k.to_string(), v))
+            .into_iter()
+            .collect();
+    let leader = |vertices: Vec<Vec3>, arrow: bool, spline: bool| {
+        EntityKind::Leader(Leader { vertices, arrow, spline, style: style.clone(), overrides: overrides.clone() })
+    };
+    // The landing runs from the leader lines' common end toward the content.
+    let content = m.text.as_ref().map(|t| t.insert).or(m.block.as_ref().map(|b| b.insert));
+    let landing_end = content.filter(|_| m.dogleg > 0.0).map(|c| {
+        let dogleg = if c.x >= m.landing.x { m.dogleg } else { -m.dogleg };
+        m.landing + Vec3::new(dogleg, 0.0, 0.0)
+    });
+    for (i, arm) in m.leaders.iter().take(64).enumerate() {
         let mut vertices = arm.clone();
         vertices.push(m.landing);
-        let le = part(w, EntityKind::Leader(Leader { vertices, arrow: true, spline: m.spline, style: style.clone(), overrides: Default::default() }));
+        // One leader carries the landing they share. A spline would bend through it.
+        if let Some(end) = landing_end.filter(|_| i == 0 && !m.spline) {
+            vertices.push(end);
+        }
+        let le = part(w, leader(vertices, true, m.spline));
+        entity(w, d, &le, owner, paper, cx);
+    }
+    if let Some(end) = landing_end.filter(|_| m.spline && !m.leaders.is_empty()) {
+        let le = part(w, leader(vec![m.landing, end], false, false));
         entity(w, d, &le, owner, paper, cx);
     }
     if let Some(t) = &m.text {
@@ -981,10 +998,8 @@ fn mleader_fallback(w: &mut W, d: &Drawing, e: &Entity, m: &MLeader, owner: &str
 
 /// A hatch's gradient fill (DXF Reference, HATCH group codes 450–470): two-colour gradient
 /// with its rotation (radians), shift (0 = centered, 1 = shifted) and per-colour 463 records
-/// carrying ACI (63) and, for true colours, the RGB value (421). Those groups belong to R2004+
-/// files, so the same gradient also travels as `CADCRAFT` xdata, which survives this R2000
-/// file's conversion to DWG (where the native fields don't exist).
-fn gradient(w: &mut W, g: &Gradient) {
+/// carrying ACI (63) and, for true colours, the RGB value (421).
+fn gradient_groups(w: &mut W, g: &Gradient) {
     w.i(450, 1);
     w.i(451, 0);
     w.f(460, g.angle);
@@ -1003,6 +1018,11 @@ fn gradient(w: &mut W, g: &Gradient) {
         }
     }
     w.s(470, &g.name);
+}
+
+/// The same gradient as `CADCRAFT` xdata, for the files without [`gradient_groups`]: DXF and DWG
+/// before 2004.
+fn gradient_xdata(w: &mut W, g: &Gradient) {
     w.s(1001, dxf_ext::APP);
     w.s(1000, "GRADIENT");
     // A 1000 group holds at most 255 bytes; cut at a character boundary.

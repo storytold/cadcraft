@@ -4,11 +4,12 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use cadcraft_doc::{Drawing, EntityKind, Insert};
+use cadcraft_doc::{Drawing, EntityKind, Handle, Insert};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
 use crate::cmd::curves::KW;
+use crate::cmd::machines::{SelOutcome, SelectPhase};
 use crate::cmd::qselect::wildcard;
 use crate::cmd::table::make_table;
 use crate::cmd::{CommandSpec, bad, bool_or, point_param, str_param, targets};
@@ -19,6 +20,24 @@ const MAX_TABLE_ROWS: usize = 2000;
 const MAX_TABLE_COLS: usize = 200;
 /// Attribute columns kept at most.
 const MAX_TAGS: usize = 190;
+/// Memory the attribute values of one extraction may hold across all its references (each row owns
+/// a copy of its values, constants included): their tag and value text plus [`VALUE_SLOT`] per value.
+/// Far above any real schedule; an error, never a silent cut.
+const MAX_VALUE_BYTES: usize = 1 << 30;
+/// What one copied value costs beyond its text: the `(tag, value)` pair of strings that holds it.
+const VALUE_SLOT: usize = std::mem::size_of::<(String, String)>();
+
+/// Add `add` bytes to `used`; an error past `limit`.
+fn charge(used: &mut usize, add: usize, limit: usize) -> Result<()> {
+    *used = used.saturating_add(add);
+    if *used > limit {
+        return Err(bad(
+            "dataextraction",
+            format!("the attribute text of the block references passes {} MiB; narrow `blocks`, `tags` or `handles`", limit >> 20),
+        ));
+    }
+    Ok(())
+}
 
 const PARAMS: &str = "{blocks?: \"A*,B\" (block names, wildcards, default *), tags?: attribute tags to include (wildcards, default *), handles? (default: the block references in model space and every layout), combine?: bool (default true: identical rows once, with a Count column; false: one row per reference with handle, layer, position and rotation), file?: path (.csv; .txt is tab-separated), at?: [x,y] (insert a table there), title?: table title} → {columns, rows, file?, table?}";
 
@@ -34,7 +53,7 @@ pub(super) fn dataextraction_spec() -> CommandSpec {
 /// editing elsewhere and reading back with ATTIN.
 pub(super) fn attout_spec() -> CommandSpec {
     CommandSpec::new("attout", "Export Attribute Values...", run_attout)
-        .params("{file: path (always tab-separated), blocks?: \"A*,B\" (block names, wildcards, default *), tags?: attribute tags to include (wildcards, default *), handles? (default: the block references in model space and every layout)} → {columns, rows, file}")
+        .params("{file: path (always tab-separated), blocks?: \"A*,B\" (block names, wildcards, default *), tags?: attribute tags to include (wildcards, default *), handles? (default: the block references in model space and every layout)} → {columns, rows, file, attinRefuses?: why ATTIN will not read the file back (it is written all the same)}")
         .interactive(|_| Ok(Box::new(ExtractM { attout: true, ..ExtractM::default() })))
 }
 
@@ -177,6 +196,8 @@ fn found(s: &Session, p: &Value, o: &Options) -> Result<Vec<Found>> {
     };
     let selected = selected_tags(&ents, d, o);
     let mut out = Vec::new();
+    let mut used = 0usize;
+    let mut const_sizes: HashMap<String, Vec<(String, usize)>> = HashMap::new();
     let mut consts: HashMap<String, Vec<(String, String)>> = HashMap::new();
     for e in &ents {
         let EntityKind::Insert(ins) = &e.kind else { continue };
@@ -185,18 +206,52 @@ fn found(s: &Session, p: &Value, o: &Options) -> Result<Vec<Found>> {
             continue;
         }
         let block = d.block(&ins.block).map(|b| b.name.clone()).unwrap_or_else(|| ins.block.clone());
+        // Charged from the lengths, before any text is copied.
+        let selected_bytes: usize = ins
+            .attribs
+            .iter()
+            .filter(|a| selected.contains(&a.tag.to_ascii_uppercase()))
+            .map(|a| a.text.value.len() + a.tag.len() + VALUE_SLOT)
+            .sum();
+        // The constants this row copies (those its own attributes do not override), from the lengths.
+        let first_of_block = !const_sizes.contains_key(&block);
+        let consts_sizes = const_sizes.entry(block.clone()).or_insert_with(|| {
+            // As `constants` copies them: the first definition of each tag.
+            let mut v: Vec<(String, usize)> = Vec::new();
+            for e in d.block(&ins.block).map(|b| b.entities.iter()).into_iter().flatten() {
+                if let EntityKind::AttDef(a) = &e.kind
+                    && a.constant
+                    && selected.iter().any(|t| t == &a.tag.to_ascii_uppercase())
+                    && !v.iter().any(|(t, _)| t.eq_ignore_ascii_case(&a.tag))
+                {
+                    v.push((a.tag.to_ascii_uppercase(), a.tag.len() + a.text.value.len() + VALUE_SLOT));
+                }
+            }
+            v
+        });
+        if first_of_block {
+            // The per-block cache of constants is one more copy of them, made once.
+            charge(&mut used, consts_sizes.iter().map(|(_, n)| *n).fold(0, usize::saturating_add), MAX_VALUE_BYTES)?;
+        }
+        let const_bytes: usize = consts_sizes
+            .iter()
+            .filter(|(tag, _)| !ins.attribs.iter().any(|a| a.tag.eq_ignore_ascii_case(tag)))
+            .map(|(_, n)| *n)
+            .fold(0, usize::saturating_add);
+        charge(&mut used, selected_bytes.saturating_add(const_bytes), MAX_VALUE_BYTES)?;
+        let values = values(
+            ins,
+            // Keyed by the resolved definition's exact name: `Part` and `PART` can both exist.
+            consts.entry(block.clone()).or_insert_with(|| d.block(&ins.block).map(|b| constants(b, &selected)).unwrap_or_default()),
+            &selected,
+        );
         out.push(Found {
             handle: e.handle.hex(),
             layer: e.common.layer.clone(),
             at: ins.insert.xy(),
             rotation: ins.rotation.to_degrees(),
             block: block.clone(),
-            values: values(
-                ins,
-                // Keyed by the resolved definition's exact name: `Part` and `PART` can both exist.
-                consts.entry(block.clone()).or_insert_with(|| d.block(&ins.block).map(|b| constants(b, &selected)).unwrap_or_default()),
-                &selected,
-            ),
+            values,
         });
     }
     Ok(out)
@@ -308,6 +363,7 @@ fn insert_table(s: &mut Session, at: Vec2, title: Option<&str>, columns: &[Strin
 
 /// Extract; write `file` and insert a table at `at` when given.
 fn extract(s: &mut Session, p: &Value, o: &Options, file: Option<&str>, at: Option<Vec2>, title: Option<&str>) -> Result<Value> {
+    crate::cmd::file::update_room_labels(s)?;
     let found = found(s, p, o)?;
     let (columns, rows) = table(&found, o);
     let mut r = json!({
@@ -319,8 +375,15 @@ fn extract(s: &mut Session, p: &Value, o: &Options, file: Option<&str>, at: Opti
     }
     if let Some(path) = file {
         let tab = o.tab || std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("txt"));
-        write_file(path, &csv(&columns, &rows, if tab { '\t' } else { ',' }))?;
+        let text = csv(&columns, &rows, if tab { '\t' } else { ',' });
+        write_file(path, &text)?;
         r["file"] = json!(path);
+        // ATTOUT's file is for ATTIN: say so now when ATTIN's limits will keep it from coming back.
+        if o.tab
+            && let Some(why) = super::attin::refusal(&text)
+        {
+            r["attinRefuses"] = json!(why);
+        }
     }
     if let Some(at) = at {
         r["table"] = json!(insert_table(s, at, title, &columns, &rows)?);
@@ -362,16 +425,27 @@ enum Stage {
     #[default]
     Blocks,
     Combine,
+    /// The options of the Combine prompt: each returns to it.
+    Tags,
+    Objects,
+    Title,
     Output,
     Point,
     File,
 }
 
-/// DATAEXTRACTION at the command line: blocks, combine, then a table and/or a file.
+/// DATAEXTRACTION at the command line: blocks, combine, then a table and/or a file. The combine
+/// prompt also takes Tags, Objects and tItle, so the answers a script gives without them still fit.
 #[derive(Default)]
 struct ExtractM {
     stage: Stage,
     blocks: Option<String>,
+    /// Attribute tags to include; `None` is all of them.
+    tags: Option<String>,
+    /// The references to extract from; `None` is every one in the drawing.
+    objects: Option<Vec<Handle>>,
+    sel: SelectPhase,
+    title: Option<String>,
     combine: bool,
     table: bool,
     file: bool,
@@ -384,7 +458,7 @@ impl ExtractM {
     fn options(&self) -> Options {
         Options {
             blocks: self.blocks.clone().unwrap_or_else(|| "*".into()),
-            tags: "*".into(),
+            tags: self.tags.clone().unwrap_or_else(|| "*".into()),
             combine: self.combine && !self.attout,
             tab: self.attout,
         }
@@ -399,11 +473,18 @@ impl ExtractM {
     }
 
     fn finish(&mut self, s: &mut Session, file: Option<&str>) -> Result<Step> {
-        let r = extract(s, &json!({}), &self.options(), file, self.at, None)?;
+        let p = match &self.objects {
+            Some(hs) => json!({ "handles": hs.iter().map(|h| h.hex()).collect::<Vec<_>>() }),
+            None => json!({}),
+        };
+        let r = extract(s, &p, &self.options(), file, self.at, self.title.as_deref())?;
         let n = r["rows"].as_array().map_or(0, Vec::len);
         s.echo(format!("{n} row{} extracted.", if n == 1 { "" } else { "s" }));
         if let Some(f) = r["file"].as_str() {
             s.echo(format!("Written to {f}."));
+        }
+        if let Some(why) = r["attinRefuses"].as_str() {
+            s.echo(format!("ATTIN will not read this file back: {why}."));
         }
         Ok(Step::Done)
     }
@@ -425,7 +506,10 @@ impl Interactive for ExtractM {
     fn prompt(&self, s: &Session) -> Prompt {
         match self.stage {
             Stage::Blocks => Prompt::new("Enter block names to extract", Accept::TEXT).default("*"),
-            Stage::Combine => Prompt::new("Combine identical rows?", KW).kw(&["Yes", "No"]).default("Yes"),
+            Stage::Combine => Prompt::new("Combine identical rows?", KW).kw(&["Yes", "No", "Tags", "Objects", "tItle"]).default("Yes"),
+            Stage::Tags => Prompt::new("Enter attribute tags to include", Accept::TEXT).default(self.tags.clone().unwrap_or_else(|| "*".into())),
+            Stage::Objects => self.sel.prompt(),
+            Stage::Title => Prompt::new("Enter table title", Accept::TEXT).default(self.title.clone().unwrap_or_else(|| "none".into())),
             Stage::Output => Prompt::new("Where should the data go?", KW).kw(&["Table", "File", "Both"]).default("Table"),
             Stage::Point => Prompt::new("Specify insertion point of the table", Accept::POINT),
             Stage::File => Prompt::new("Enter file name", Accept::TEXT).default(self.default_file(s)),
@@ -444,11 +528,55 @@ impl Interactive for ExtractM {
             }
             Stage::Combine => {
                 self.combine = match &i {
+                    Input::Keyword(k) if k == "Tags" => {
+                        self.stage = Stage::Tags;
+                        return Ok(Step::Continue);
+                    }
+                    Input::Keyword(k) if k == "Objects" => {
+                        self.sel = SelectPhase::default();
+                        self.stage = Stage::Objects;
+                        return Ok(Step::Continue);
+                    }
+                    Input::Keyword(k) if k == "tItle" => {
+                        self.stage = Stage::Title;
+                        return Ok(Step::Continue);
+                    }
                     Input::Keyword(k) if k == "No" => false,
                     Input::Keyword(_) | Input::Enter => true,
                     _ => return Err(EngineError::Other("Invalid option keyword.".into())),
                 };
                 self.stage = Stage::Output;
+            }
+            Stage::Tags => {
+                match &i {
+                    Input::Text(t) if !t.trim().is_empty() => self.tags = Some(t.trim().to_string()),
+                    Input::Text(_) | Input::Enter => {}
+                    _ => return Ok(Step::Continue),
+                }
+                self.stage = Stage::Combine;
+            }
+            Stage::Objects => {
+                if i == Input::Cancel {
+                    return Ok(Step::Cancel);
+                }
+                self.objects = match self.sel.feed(s, &i)? {
+                    SelOutcome::More => return Ok(Step::Continue),
+                    SelOutcome::Empty => None,
+                    SelOutcome::Done(hs) => {
+                        // Not left selected: the next command would take them without asking.
+                        s.set_selection(Vec::new());
+                        Some(hs)
+                    }
+                };
+                self.stage = Stage::Combine;
+            }
+            Stage::Title => {
+                match &i {
+                    Input::Text(t) if !t.trim().is_empty() => self.title = Some(t.trim().to_string()),
+                    Input::Text(_) | Input::Enter => {}
+                    _ => return Ok(Step::Continue),
+                }
+                self.stage = Stage::Combine;
             }
             Stage::Output => {
                 (self.table, self.file) = match &i {
@@ -482,6 +610,15 @@ impl Interactive for ExtractM {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn attribute_text_is_charged_against_one_budget() {
+        let mut used = 0;
+        assert!(super::charge(&mut used, 60, 100).is_ok());
+        assert!(super::charge(&mut used, 40, 100).is_ok());
+        assert!(super::charge(&mut used, 1, 100).is_err());
+        assert!(super::charge(&mut used, usize::MAX, 100).is_err());
+    }
+
     use super::*;
 
     #[test]
