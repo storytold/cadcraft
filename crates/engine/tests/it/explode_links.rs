@@ -164,23 +164,39 @@ fn pieces_let_go_of_objects_that_are_not_in_the_block() {
 
 #[test]
 fn a_turned_mirrored_or_stretched_reference_keeps_the_points_on_the_pieces() {
-    for (scale, rotation) in [(json!(2), 0.0), (json!(1), 90.0), (json!([-1, 1]), 30.0), (json!([2, 1]), 0.0)] {
-        let what = format!("scale {scale}, rotation {rotation}");
+    let near_origin = [100.0, 0.0];
+    // Map coordinates: small objects, a long way from the origin.
+    let far = [500_000.0, 5_500_000.0];
+    for (at, scale, rotation) in [
+        (far, json!(0.1), 90.0),
+        (far, json!([-0.1, 0.1]), 30.0),
+        (near_origin, json!(2), 0.0),
+        (near_origin, json!(1), 90.0),
+        (near_origin, json!([-1, 1]), 30.0),
+        (near_origin, json!([2, 1]), 0.0),
+        (near_origin, json!([-2, 1]), 0.0),
+    ] {
+        let what = format!("at {at:?}, scale {scale}, rotation {rotation}");
         let mut s = session();
         let circle = run(&mut s, "circle", json!({ "center": [0, 0], "radius": 5 }))["handle"].clone();
         let hatch = run(&mut s, "hatch", json!({ "points": [[0, 0]] }))["handle"].clone();
         let radius = run(&mut s, "dimradius", json!({ "handle": circle, "at": [8, 3] }))["handle"].clone();
         let arc = run(&mut s, "arc", json!({ "p1": [30, 0], "p2": [35, 5], "p3": [30, 10] }))["handle"].clone();
         let across = run(&mut s, "dimaligned", json!({ "p1": [30, 0], "p2": [30, 10], "at": [25, 5] }))["handle"].clone();
-        exploded(&mut s, &[circle, hatch, radius, arc, across], [100.0, 0.0], scale.clone(), rotation, "explode");
+        exploded(&mut s, &[circle, hatch, radius, arc, across], at, scale.clone(), rotation, "explode");
 
-        let stretched = scale == json!([2, 1]);
+        let stretched = scale == json!([2, 1]) || scale == json!([-2, 1]);
         let dims = dimensions(&s);
         // The circle of a stretched reference is an ellipse: only its centre is still a point of it.
         assert_attached(&s, dims[0], if stretched { &["defpt"] } else { &["defpt", "p15"] }, &format!("radius, {what}"));
         assert_attached(&s, dims[1], &["p13", "p14"], &format!("arc, {what}"));
         let d = s.doc().unwrap();
-        assert!(sources(hatches(&s)[0]).iter().all(|h| d.entity(*h).is_some()), "{what}: the hatch names nothing else");
+        let bounds = sources(hatches(&s)[0]);
+        assert!(bounds.iter().all(|h| d.entity(*h).is_some()), "{what}: the hatch names nothing else");
+        // A stretched circle, or a small one that is turned, doesn't pass the check of a new hatch.
+        if at == near_origin && !stretched {
+            assert_eq!(bounds.len(), 1, "{what}: the hatch is still linked to its circle");
+        }
     }
 }
 

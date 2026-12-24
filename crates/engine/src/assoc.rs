@@ -174,16 +174,16 @@ pub(crate) fn resnap(d: &Drawing, ents: &mut [Entity]) {
             let kind = &ents.get(*at.get(&a.handle)?)?.kind;
             let snap = match &a.snap {
                 // Two lines still cross where they did; `d` doesn't have the other one yet.
-                AssocSnap::Intersection { .. } => a.snap.clone(),
-                snap if snap_on(d, kind, snap).is_some_and(|q| close(p, q)) => snap.clone(),
-                AssocSnap::OnCircle { .. } => {
-                    let center = snap_on(d, kind, &AssocSnap::Center)?;
-                    let snap = AssocSnap::OnCircle { angle: center.angle_to(p) };
-                    snap_on(d, kind, &snap).filter(|q| close(p, *q))?;
-                    snap
+                AssocSnap::Intersection { .. } => return Some(a.clone()),
+                AssocSnap::OnCircle { .. } => AssocSnap::OnCircle { angle: snap_on(d, kind, &AssocSnap::Center)?.angle_to(p) },
+                // The nearer end: far from the origin `close` takes both ends of a small arc.
+                AssocSnap::Start | AssocSnap::End if matches!(kind, EntityKind::Arc(_) | EntityKind::Ellipse(_)) => {
+                    let dist = |s: &AssocSnap| snap_on(d, kind, s).map_or(f64::MAX, |q| p.dist(q));
+                    if dist(&AssocSnap::End) < dist(&AssocSnap::Start) { AssocSnap::End } else { AssocSnap::Start }
                 }
-                snap => candidates(kind).into_iter().find(|(s, q)| same_kind(snap, s) && close(p, *q))?.0,
+                snap => snap.clone(),
             };
+            snap_on(d, kind, &snap).filter(|q| close(p, *q))?;
             Some(DimAssoc { snap, ..a.clone() })
         };
         let assoc = dm.assoc.iter().filter_map(snapped).collect();
