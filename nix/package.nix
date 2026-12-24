@@ -12,8 +12,6 @@
 #   * `CRAFT_FONTS_DIR` embeds the fonts from storytold/craft-fonts (the `craft-fonts` flake input, pinned to
 #     the revision the release workflow uses); without it everything builds and runs, but some
 #     scripts (e.g. Japanese, Chinese) have no glyphs;
-#   * `CRAFT_I18N_DIR` embeds the translations from storytold/craft-i18n at the
-#     revision in `craft-i18n.rev`; without it the interface is English only;
 #   * `doCheck` is off: the UI crate's gpu_* tests need a wgpu adapter the Nix sandbox lacks
 #     (`cargo xtask ci` is the gate). `pkgs.cadcraft.overrideAttrs { doCheck = true; }` runs it.
 #
@@ -55,8 +53,6 @@
   autoAddDriverRunpath ? null,
   # storytold/craft-fonts checkout (flake input). `null` builds without the embedded fonts.
   craft-fonts ? null,
-  # storytold/craft-i18n checkout at the SHA in craft-i18n.rev. `null` builds English only.
-  craft-i18n ? null,
   # Release date for the AppStream metadata (YYYY-MM-DD); the flake derives it from its own commit.
   buildDate ? "1970-01-01",
 }:
@@ -172,17 +168,11 @@ rustPlatform.buildRustPackage {
     libxrandr
   ];
 
-  env =
-    lib.optionalAttrs (craft-fonts != null) {
-      CRAFT_FONTS_DIR = toString craft-fonts;
-      # A malformed font input must fail the build rather than silently ship without glyphs.
-      CRAFT_FONTS_REQUIRED = "1";
-    }
-    // lib.optionalAttrs (craft-i18n != null) {
-      CRAFT_I18N_DIR = toString craft-i18n;
-      # A malformed translations input must fail the build rather than silently ship English only.
-      CRAFT_I18N_REQUIRED = "1";
-    };
+  env = lib.optionalAttrs (craft-fonts != null) {
+    CRAFT_FONTS_DIR = toString craft-fonts;
+    # A malformed font input must fail the build rather than silently ship without glyphs.
+    CRAFT_FONTS_REQUIRED = "1";
+  };
 
   postInstall = ''
     # Desktop integration: byte-for-byte the files the .deb/.rpm/.AppImage install.

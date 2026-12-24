@@ -42,16 +42,8 @@
         else
           "1970-01-01";
 
-      # The translations the build embeds, at the revision the release workflow uses: `craft-i18n.rev`
-      # is the only pin, so there is nothing to bump here.
-      craft-i18n = builtins.fetchGit {
-        url = "https://github.com/storytold/craft-i18n";
-        rev = lib.trim (builtins.readFile ./craft-i18n.rev);
-        shallow = true;
-      };
-
       packageArgs = {
-        inherit craft-fonts craft-i18n buildDate;
+        inherit craft-fonts buildDate;
       };
 
       forAllSystems = f: lib.genAttrs systems (system: f (import nixpkgs { inherit system; }) system);
@@ -107,10 +99,6 @@
             // lib.optionalAttrs (craft-fonts != null) {
               # Embedded fonts in `cargo run` too; build.rs reads this as CRAFT_FONTS_DIR.
               CRAFT_FONTS_DIR = toString craft-fonts;
-            }
-            // {
-              # Embedded translations in `cargo run` too; build.rs reads these.
-              CRAFT_I18N_DIR = toString craft-i18n;
             }
           );
         }
