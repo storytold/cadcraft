@@ -121,9 +121,11 @@ pub enum ShortcutAction {
     PasteImage(Vec<u8>),
 }
 
-/// The actions the Cut/Copy/Paste events of this frame ask for. Pasted DXF text that isn't our
-/// own last copy (another CADCraft's) becomes the clipboard first; non-DXF tab-separated table text
-/// starts `pastetable`; other plain text stays in this window's events for the command line.
+/// The actions the Cut/Copy/Paste events of this frame ask for. Complete pasted DXF text that
+/// isn't our own last copy (another CADCraft's) becomes the clipboard first, except from a stale
+/// answer while a paste prompt its request did not start is open (`protects_open_paste`); non-DXF
+/// tab-separated table text starts `pastetable`; other plain text stays in this window's events for
+/// the command line.
 ///
 /// `fired` holds the events a floating panel's window ran as framework commands ([`CadApp::queue_fired_edits`]); they
 /// come before this window's own.
@@ -157,12 +159,11 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
             egui::Event::Paste(text) => {
                 // The oldest request sent in an earlier frame and still unanswered gets this
                 // `Paste`. It completes the held command only if the command asked for that
-                // request; otherwise it answers one whose command is gone and pastes nothing. With
-                // no such request it is an ordinary Ctrl+V.
+                // request; otherwise it is stale: its command no longer waits, and it starts no
+                // paste of its own. With no such request it is an ordinary Ctrl+V.
                 let (answered, held) = take_answer(app);
                 // Whether this text made another window's objects the clipboard.
                 let mut loaded = false;
-                // The text is the system clipboard's either way, so a stale answer still counts.
                 if clipboard::incomplete_system_text(&text) {
                     recover_incomplete_dxf(app, local_copy.as_ref(), &text, answered, held, paste_cmd(), &mut out);
                     continue;
@@ -180,6 +181,8 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                     // its local-object fallback is its concern.
                     true
                 } else {
+                    // A stale answer's text is the system clipboard's too, so it is loaded like
+                    // any other, unless a paste prompt is open that its request did not start.
                     let keep = protects_open_paste(app, held.is_none(), answered);
                     let drawing;
                     (drawing, loaded) = system_drawing(app, &text, &mut last_hash, keep);
