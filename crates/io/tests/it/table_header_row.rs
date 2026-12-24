@@ -1,6 +1,6 @@
 //! The title, header and data rows of a table another program made (#3694).
 
-#![cfg(not(all(target_os = "freebsd", target_arch = "aarch64")))]
+#![cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 
 use acadrust::entities::{EntityType, table::Table as ForeignTable};
 use cadcraft_doc::{Common, Drawing, EntityKind, Space, Table, TableCell, TableStyle};
@@ -52,10 +52,13 @@ fn each_row_gets_the_cell_style_the_file_gives_it() {
         ([2, 3, 2, 3], ["Header", "Data", "Header", "Data"]),
         // A cell style of the user's own is not taken for a header.
         ([1, 101, 3, 3], ["Title", "Data", "Data", "Data"]),
+        ([101, 101, 101, 101], ["Title", "Data", "Data", "Data"]),
         // No row has a number: as the table style shows.
         ([0, 0, 0, 0], ["Title", "Header", "Data", "Data"]),
     ] {
         let bytes = foreign(acadrust::DxfVersion::AC1032, true, |t| {
+            // The table's name is not read as the start of a row.
+            t.name = "TABLEROW_BEGIN".into();
             for (row, n) in t.rows.iter_mut().zip(numbers) {
                 row.style_id = n;
             }

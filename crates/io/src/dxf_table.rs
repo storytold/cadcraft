@@ -177,7 +177,8 @@ pub(crate) fn content_row_styles(tags: &[Tag]) -> Vec<i64> {
         match t.code {
             1 => in_row = t.str() == "TABLEROW_BEGIN",
             90 if std::mem::take(&mut in_row) => out.push(t.i64()),
-            _ => {}
+            // The number comes right after the mark; a name or a text that reads the same has none.
+            _ => in_row = false,
         }
     }
     out
@@ -187,8 +188,8 @@ pub(crate) fn content_row_styles(tags: &[Tag]) -> Vec<i64> {
 /// row (`rows`, see [`content_row_styles`]) when the file has them, else the first row and the next
 /// one unless they are `suppressed`.
 pub(crate) fn set_row_kinds(t: &mut Table, rows: &[i64], suppressed: (bool, bool)) {
-    // A file that names no title, header or data row says nothing about them.
-    let known = rows.len() == t.row_heights.len() && rows.iter().any(|n| (1..=3).contains(n));
+    // A file that gives no row a cell style says nothing about them.
+    let known = rows.len() == t.row_heights.len() && rows.iter().any(|n| (1..=3).contains(n) || *n > 100);
     let rows = if known { rows } else { &[] };
     let kind = |row: usize| match rows.get(row) {
         Some(1) => Some(CellStyle::TITLE),

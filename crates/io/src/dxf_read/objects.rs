@@ -289,12 +289,16 @@ impl<'a> Objects<'a> {
     /// table's extension dictionary, so its owners lead to the table.
     fn table_contents_by_table(&self) -> HashMap<Handle, &'a [Tag]> {
         let mut out = HashMap::new();
+        // Many of them can name the same record or dictionary, whose groups are read once.
+        let (mut records, mut dictionaries) = (HashMap::new(), HashMap::new());
         for tags in &self.table_contents {
-            let table = owner(tags)
-                .and_then(|record| owner(self.xrecords.get(&record)?))
-                .and_then(|dictionary| owner(self.dictionaries.get(&Handle::parse_hex(&dictionary)?)?))
-                .and_then(|table| Handle::parse_hex(&table));
-            if let Some(table) = table {
+            let Some(record) = owner(tags) else { continue };
+            let dictionary: &Option<Handle> =
+                records.entry(record).or_insert_with_key(|record| owner(self.xrecords.get(record)?).and_then(|h| Handle::parse_hex(&h)));
+            let Some(dictionary) = *dictionary else { continue };
+            let table: &Option<Handle> =
+                dictionaries.entry(dictionary).or_insert_with(|| owner(self.dictionaries.get(&dictionary)?).and_then(|h| Handle::parse_hex(&h)));
+            if let Some(table) = *table {
                 out.entry(table).or_insert(*tags);
             }
         }
