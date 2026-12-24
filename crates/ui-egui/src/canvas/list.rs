@@ -140,6 +140,7 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
     let t0 = crate::now_ms();
     let opts = cadcraft_render::Options {
         tolerance: 2f64.powi(band(px)) * 0.5,
+        coarser_hatches: &[],
         // Two pixels at the band's finest zoom: the list serves every zoom in the band, so its
         // level of detail must hold at the finest one.
         min_dash: 2f64.powi(lod_band) * 2.0,
@@ -154,6 +155,7 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
         on_screen: true,
         skip_viewport: split,
         cancel: None,
+        clip_frames: false,
         view_twist: 0.0,
         view_center: cadcraft_geom::Vec2::ZERO,
     };

@@ -58,13 +58,16 @@ fn stretch(s: &mut Session, cmd: &str, p: &Value) -> Result<Value> {
         if o == h || edits.iter().any(|(x, _)| *x == o) || curves::is_locked(s, o) {
             continue;
         }
-        let Ok(oe) = curves::entity(s, o) else { continue };
+        let Some(oe) = curves::entity(s, o).ok().filter(|e| !crate::image_lock::is_locked(e)) else { continue };
         if let Some(j) = shown_own_grips(doc, &oe, view).iter().position(|g| g.near(from, tol))
             && let Some(ne) = stretch_shown(doc, &oe, j, to, view)
         {
             edits.push((o, ne));
         }
     }
+    // A grip stretch that would translate a locked image refuses the whole edit, before any
+    // object changes.
+    crate::image_lock::refuse_entities(s, edits.iter().map(|(h, _)| *h), false)?;
     let d = s.doc_mut()?;
     for (o, ne) in &mut edits {
         let (k, moves) = (&mut ne.kind, &ne.common.anno_moves);
@@ -263,9 +266,9 @@ fn run_grip(_s: &mut Session, _p: &Value) -> Result<Value> {
 const MAX_GRIPS: usize = 1000;
 
 /// The objects as they'd be after moving the grips `hot` by `delta`, with the grips of `others`
-/// that sit on a hot grip's point (connected objects stay connected). Locked objects and edits
-/// that would be degenerate are left out; several hot grips of one object move together.
-pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle], delta: Vec2) -> Vec<(Handle, Entity)> {
+/// that sit on a hot grip's point (connected objects stay connected). In-place edits skip
+/// passive image locks. Copy mode can place a copy of a locked image at the new position.
+pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle], delta: Vec2, copy: bool) -> Vec<(Handle, Entity)> {
     let Ok(d) = s.doc() else { return Vec::new() };
     let view = s.anno_view();
     // Every grip to move, per object, with its target point.
@@ -286,7 +289,11 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
             if o == h {
                 continue;
             }
-            if let Some(j) = d.entity(o).and_then(|e| shown_own_grips(d, e, view).iter().position(|g| g.near(from, tol))) {
+            if let Some(j) = d
+                .entity(o)
+                .filter(|e| copy || !crate::image_lock::is_locked(e))
+                .and_then(|e| shown_own_grips(d, e, view).iter().position(|g| g.near(from, tol)))
+            {
                 add(o, j, from + delta);
             }
         }
@@ -325,15 +332,19 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
 /// Stretch the grips `hot` by `delta` (see [`stretched`]). With `copy` the stretched objects are
 /// added as copies and the originals stay. Returns the edited (or new) objects.
 pub(super) fn stretch_grips(s: &mut Session, hot: &[(Handle, usize)], others: &[Handle], delta: Vec2, copy: bool) -> Result<Vec<Handle>> {
-    let edits = stretched(s, hot, others, delta);
+    let edits = stretched(s, hot, others, delta, copy);
+    crate::image_lock::refuse_entities(s, edits.iter().map(|(h, _)| *h), copy)?;
     let d = s.doc_mut()?;
     let mut out = Vec::new();
-    for (h, ne) in edits {
+    let mut copies = Vec::new();
+    for (h, mut ne) in edits {
         if copy {
             let Some(sp) = d.space_of(h) else { continue };
             let nh = d.new_handle();
             if let Some(st) = d.space_mut(&sp) {
+                super::blocks::roomtag::cut(&mut ne);
                 st.push(Entity { handle: nh, ..ne });
+                copies.push((h, nh));
                 out.push(nh);
             }
         } else {
@@ -344,6 +355,7 @@ pub(super) fn stretch_grips(s: &mut Session, hot: &[(Handle, usize)], others: &[
             out.push(h);
         }
     }
+    super::blocks::roomtag::relink(d, &copies);
     Ok(out)
 }
 

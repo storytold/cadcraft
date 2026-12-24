@@ -512,6 +512,7 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
     for e in src.entities.iter() {
         let Some(&handle) = copies.get(&e.handle) else { continue };
         let mut copy = Entity { handle, ..Entity::clone(e) };
+        super::blocks::roomtag::cut(&mut copy);
         // A clipped viewport takes the copy of its boundary, not the one left on the source layout.
         if let EntityKind::Viewport(v) = &mut copy.kind {
             v.clip = v.clip.map(|c| copies.get(&c).copied().unwrap_or(c));
@@ -530,6 +531,8 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
         flags: src.flags,
         block_name: None,
     });
+    // The labels of the copy follow the copies of their outlines.
+    super::blocks::roomtag::relink(d, &copies.into_iter().collect::<Vec<_>>());
     Ok(json!({ "name": to }))
 }
 
@@ -1204,6 +1207,7 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     if is_image && sheets.as_ref().is_some_and(|names| names.len() > 1) {
         return Err(bad(cmd, "`layouts` with several sheets needs PDF output; PNG and SVG hold one sheet, so plot each layout separately"));
     }
+    super::file::update_room_labels(s)?;
     // The Model tab plots in its live view: on a tiled Model tab the current tile's twist and
     // centre live in the session, while the drawing's saved `*Active` tiles stay at the first
     // tile's view (the untiled record alone follows view changes). Send the override when the

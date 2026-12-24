@@ -251,3 +251,49 @@ fn ordinary_values_are_not_placeholders() {
     assert!(saved.contains("last and {last}"), "the text is stored literally");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Closing a non-active drawing does not change the active drawing UID, so `{last}` is preserved.
+#[test]
+fn last_is_preserved_when_closing_a_non_active_drawing() {
+    let out = run(&[
+        "run",
+        "--metric",
+        "--cmd",
+        r#"new {"metric":true}"#,
+        "--cmd",
+        r#"line {"points":[[0,0],[10,0]]}"#,
+        "--cmd",
+        r#"close {"index":0}"#,
+        "--cmd",
+        r#"erase {"handles":["{last}"]}"#,
+        "--cmd",
+        r#"entities {"type":"LINE"}"#,
+    ]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "exit {:?}\nstdout: {stdout}\nstderr: {stderr}", out.status);
+    let r = last_json(&stdout);
+    assert_eq!(r["count"].as_u64(), Some(0), "the line in the active drawing was erased: {stdout}");
+}
+
+/// Switching to the already-active drawing (case-insensitive `DOCUMENT.SWITCH`) keeps `{last}`.
+#[test]
+fn last_is_preserved_when_document_switch_targets_active_drawing() {
+    let out = run(&[
+        "run",
+        "--metric",
+        "--cmd",
+        r#"line {"points":[[0,0],[10,0]]}"#,
+        "--cmd",
+        r#"DOCUMENT.SWITCH {"index":0}"#,
+        "--cmd",
+        r#"erase {"handles":["{last}"]}"#,
+        "--cmd",
+        r#"entities {"type":"LINE"}"#,
+    ]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "exit {:?}\nstdout: {stdout}\nstderr: {stderr}", out.status);
+    let r = last_json(&stdout);
+    assert_eq!(r["count"].as_u64(), Some(0), "the line in the active drawing was erased: {stdout}");
+}

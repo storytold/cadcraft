@@ -64,8 +64,12 @@ pub(crate) fn after_open(s: &mut Session, i: usize) {
     let (refit, twist) = (crate::view::saved_view(&st.doc).is_none(), st.model_view().twist);
     // open_drawing has already said so when the shown view was the refused Model fit.
     let host_too_large = st.view_refused();
+    // Room labels corrected on opening are a change to save.
+    let unchanged = Arc::ptr_eq(&st.doc, &st.saved);
     let out = load::load_all(Arc::make_mut(&mut st.doc), path.as_deref());
-    st.saved = st.doc.clone();
+    if unchanged {
+        st.saved = st.doc.clone();
+    }
     let ext = st.doc.extents(&cadcraft_doc::Space::Model);
     if refit && !ext.is_empty() {
         // Extents too large for a view keep the view open_drawing chose.
@@ -345,7 +349,7 @@ fn run_dash_xref(s: &mut Session, p: &Value) -> Result<Value> {
             let mut d = s.doc()?.clone();
             let mut notes = Vec::new();
             for n in &names {
-                notes.extend(bind::bind(&mut d, n, insert).map_err(|e| bad("-xref", e))?);
+                notes.extend(bind::bind(&mut d, n, insert)?);
             }
             *s.doc_mut()? = d;
             for n in &names {

@@ -414,16 +414,22 @@ fn explode_in(
         let own_pieces = !matches!(e.kind, EntityKind::Insert(_));
         let d = s.doc_mut()?;
         let Some(removed) = d.remove_entity(*h) else { continue };
+        let mut copies = Vec::new();
         for mut p in parts {
             if own_pieces {
                 p.common.xdata.clear();
             }
+            let old = p.handle;
             p.handle = d.new_handle();
+            crate::cmd::blocks::roomtag::cut(&mut p);
+            copies.push((old, p.handle));
             out.push(p.handle);
             if let Some(st) = d.space_mut(space) {
                 st.push(p);
             }
         }
+        // Room labels of a file inserted exploded: its block still has their links.
+        crate::cmd::blocks::roomtag::relink(d, &copies);
         if !own_pieces && let Some(names) = s.record_names() {
             names.erased(&removed);
         }

@@ -119,9 +119,13 @@ fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usi
         }
         Source::Objects(hs, base) => {
             let m = Mat3::translate(-base);
+            // The written drawing has the dynamic blocks without the blocks they came from.
+            super::roomtag::check_copy(src, cmd, hs.iter().filter_map(|h| src.entity(*h)).map(AsRef::as_ref))?;
             with_objects(src, hs.iter().filter_map(|h| src.entity(*h)).map(|e| moved(e, &m)))
         }
     };
+    let mut d = std::sync::Arc::new(d);
+    super::roomtag::refresh(&mut d);
     let hooks = super::super::file::io().ok_or_else(|| bad(cmd, "file formats are not available in this build"))?;
     let bytes = (hooks.write)(&d, path).map_err(|e| bad(cmd, e))?;
     // Through a temporary file, as SAVE writes, so a failed write keeps the file it replaces.
@@ -171,10 +175,15 @@ fn with_objects(src: &Drawing, ents: impl Iterator<Item = Entity>) -> Drawing {
     for h in kept {
         d.bump_handseed(h);
     }
+    let mut copies = Vec::new();
     for mut e in ents {
+        let old = e.handle;
         e.handle = d.new_handle();
+        super::roomtag::cut(&mut e);
+        copies.push((old, e.handle));
         d.model.push(e);
     }
+    super::roomtag::relink(&mut d, &copies);
     super::purge::purge_unused(&mut d);
     d
 }

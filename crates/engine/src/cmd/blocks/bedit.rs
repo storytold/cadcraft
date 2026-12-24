@@ -54,7 +54,8 @@ fn editing_a_block(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
-/// Commands that leave model space, which the Block Editor is: not available while it is open.
+/// Commands that leave model space, which the Block Editor is, or that link objects of the drawing:
+/// not available while it is open.
 const NOT_IN_EDITOR: &[&str] = &[
     "layout",
     "layout.new",
@@ -68,6 +69,7 @@ const NOT_IN_EDITOR: &[&str] = &[
     "mspace",
     "pspace",
     "chspace",
+    "roomtag",
 ];
 
 /// Why command `id` can't run now, when the Block Editor is open and it is one of [`NOT_IN_EDITOR`].
@@ -87,7 +89,7 @@ pub(super) fn block_of(d: &Drawing, h: Handle) -> Option<String> {
 /// The dynamic block whose anonymous block `name` is (a dynamic block reference with values of
 /// its own shows one, `*U12`): its BLOCK_RECORD's `AcDbBlockRepBTag` xdata names the dynamic
 /// block's record. `None` for other blocks.
-fn dynamic_definition(d: &Drawing, name: &str) -> Option<String> {
+pub(super) fn dynamic_definition(d: &Drawing, name: &str) -> Option<String> {
     if !name.starts_with('*') {
         return None;
     }
@@ -244,10 +246,14 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
     let st = s.state()?;
     let name = st.block_editor().unwrap_or_default().to_string();
     let saved = save && st.block_unsaved();
-    s.state_mut()?.close_block_editor(save)?;
+    let st = s.state_mut()?;
+    st.close_block_editor(save)?;
+    // The drawing is back: its room labels take the block's new sample at once.
+    let notes = super::roomtag::refresh(&mut st.doc).notes();
     if saved {
         s.echo(format!("Block \"{name}\" saved."));
     }
+    notes.into_iter().for_each(|n| s.echo(n));
     Ok(json!({ "block": name, "saved": saved }))
 }
 
