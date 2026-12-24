@@ -14,15 +14,19 @@ use egui_kittest::kittest::{NodeT, Queryable};
 /// The hooks every module of this binary installs: each file reads as a new metric drawing, with
 /// the layouts Layout1 and Layout2.
 fn hooks() {
-    set_io(IoHooks { read: |_, _| Ok(Drawing::new_metric()), write: |_, _| Err("no writer in this test".into()), plot: None });
+    set_io(IoHooks { read: |_, _| Ok(Drawing::new_metric()), write: |_, _| Ok(b"WRITTEN".to_vec()), plot: None });
 }
 
 /// An app whose file dialog answers with this source file, which exists; what it holds is up to
 /// [`hooks`].
 fn harness() -> Harness<'static, CadApp> {
+    with(Services { pick_open: Some(Box::new(|| Some(FILE.to_string()))), ..Services::default() })
+}
+
+const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+
+fn with(services: Services) -> Harness<'static, CadApp> {
     hooks();
-    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
-    let services = Services { pick_open: Some(Box::new(move || Some(file.to_string()))), ..Services::default() };
     let mut h = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
         |ui, app: &mut CadApp| {
             app.logic(ui.ctx());
@@ -98,6 +102,32 @@ fn another_drawing_shown_meanwhile_ends_the_question() {
     h.run_steps(3);
     assert!(!asking(&h) && !h.state().shows_modal());
     assert!(h.state().session.docs.iter().all(|d| d.doc.layouts.len() == 2));
+}
+
+/// A dialog that is answered later: the command that ran when it was asked for ends, as with any
+/// command from a menu, but one started since goes on and the file is not used.
+#[test]
+fn a_command_started_while_the_dialog_was_open_goes_on() {
+    type Done = Box<dyn FnOnce(Option<String>) + Send>;
+    for started_since in [false, true] {
+        let answer: std::rc::Rc<std::cell::RefCell<Option<Done>>> = std::rc::Rc::default();
+        let slot = answer.clone();
+        let mut h = with(Services {
+            pick_open: Some(Box::new(|| None)),
+            start_pick: Some(Box::new(move |_, done| *slot.borrow_mut() = Some(done))),
+            ..Services::default()
+        });
+        h.state_mut().session.start("line").unwrap();
+        menus::activate(h.state_mut(), "layout.template");
+        h.run_steps(2);
+        if started_since {
+            h.state_mut().session.start("circle").unwrap();
+        }
+        answer.borrow_mut().take().unwrap()(Some(FILE.to_string()));
+        h.run_steps(4);
+        assert_eq!(asking(&h), !started_since);
+        assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), started_since.then_some("circle"));
+    }
 }
 
 #[test]

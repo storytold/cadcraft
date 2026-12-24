@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use cadcraft_doc::foreign::{Foreign, is_handle_group};
+use cadcraft_doc::foreign::{Foreign, ForeignObject, is_handle_group};
 use cadcraft_doc::{AssocSnap, DimAssoc, Drawing, Entity, EntityKind, Group, Handle, Layout, PageSetup, RawTag, Ucs};
 use serde_json::{Value, json};
 
@@ -132,7 +132,8 @@ impl Source {
         // What the layouts need of the file, and nothing else.
         let mut src = template_of(&src, names)?;
         let host = s.state()?.path.clone();
-        self.fix_paths(&mut src, host.as_deref());
+        let elsewhere = self.fix_paths(&mut src, host.as_deref());
+        let fields = take_attdef_fields(&mut src);
 
         let mut d = s.doc()?.clone();
         let had = |it: &mut dyn Iterator<Item = &String>| it.map(|n| n.to_ascii_lowercase()).collect::<BTreeSet<String>>();
@@ -158,9 +159,10 @@ impl Source {
         let constraints = copy_constraints(&mut d, &src, &placed);
         let copies: Vec<(Handle, Handle)> = links.iter().map(|(from, to)| (*from, *to)).collect();
         modify::keep_read_records(&mut d, modify::read_records(&src.foreign, &copies));
-        let cleared = adopt_record_xdicts(&mut d, &src, &copied, &placed) + copy_fields(&mut d, &src, &links);
+        let cleared = adopt_record_xdicts(&mut d, &src, &copied, &placed) + copy_fields(&mut d, &fields, &links);
 
         let mut notes = src.read_notes.clone();
+        notes.extend(elsewhere);
         if constraints > 0 {
             notes.push(format!("Dimensional constraints left out: {constraints}."));
         }
@@ -171,24 +173,39 @@ impl Source {
         let xrefs: Vec<String> =
             copied.iter().filter(|b| d.block(&b.to).is_some_and(|b| b.xref_path.is_some() && !b.name.contains('|'))).map(|b| b.to.clone()).collect();
         notes.extend(xref::load::load_each(&mut d, &xrefs, host.as_deref(), false).iter().map(xref::load::Outcome::message));
-        notes.extend(image::load_added(&mut d, &image::paths(&src), host.as_deref()));
+        let (own, theirs) = (image::paths(s.doc()?), image::paths(&src));
+        let images: Vec<String> = image::paths(&d).into_iter().filter(|p| !own.contains(p) || theirs.contains(p)).collect();
+        notes.extend(image::load_added(&mut d, &images, host.as_deref()));
         let layouts: Vec<Value> = added.iter().map(|(from, to)| json!({ "name": to, "from": from.name })).collect();
         *s.doc_mut()? = d;
         Ok(json!({ "file": self.name, "layouts": layouts, "clearedReferences": cleared, "notes": notes }))
     }
 
     /// The images and xrefs of `src` are named relative to its folder. Where that names another
-    /// file from this drawing's folder (`host`), or none, name the file in full.
-    fn fix_paths(&self, src: &mut Drawing, host: Option<&str>) {
-        let Some(from) = self.path.as_deref() else { return };
+    /// file from this drawing's folder (`host`), or none, name the file in full. Returns a note for
+    /// each that is missing there while this drawing's folder has a file of that name, which is then
+    /// what the layout shows.
+    fn fix_paths(&self, src: &mut Drawing, host: Option<&str>) -> Vec<String> {
+        let mut notes = Vec::new();
+        let Some(from) = self.path.as_deref() else { return notes };
         let there = std::path::absolute(from).ok().and_then(|p| p.to_str().map(str::to_string)).unwrap_or_else(|| from.to_string());
-        let full = |path: &str| -> Option<String> {
-            let file = xref::find_file(path, Some(&there))?;
-            let here = host.and_then(|h| xref::find_file(path, Some(h)));
+        let mut named: BTreeSet<String> = image::paths(src).into_iter().collect();
+        named.extend(src.blocks.values().filter_map(|b| b.xref_path.clone()));
+        let mut full: BTreeMap<String, String> = BTreeMap::new();
+        for path in named {
+            let here = host.and_then(|h| xref::find_file(&path, Some(h)));
+            let Some(file) = xref::find_file(&path, Some(&there)) else {
+                if let Some(here) = here {
+                    notes.push(format!("{path}: not found from the folder of {}; {} is shown instead.", self.name, here.display()));
+                }
+                continue;
+            };
             let same = here.is_some_and(|h| std::fs::canonicalize(h).ok().is_some_and(|h| std::fs::canonicalize(&file).is_ok_and(|f| f == h)));
-            if same { None } else { file.to_str().map(str::to_string).filter(|f| f != path) }
-        };
-        let image = |e: &Entity| if let EntityKind::Image(i) = &e.kind { full(&i.path) } else { None };
+            if let Some(file) = file.to_str().filter(|f| !same && *f != path) {
+                full.insert(path, file.to_string());
+            }
+        }
+        let image = |e: &Entity| if let EntityKind::Image(i) = &e.kind { full.get(&i.path).cloned() } else { None };
         let put = |e: &mut Entity, path: String| {
             if let EntityKind::Image(i) = &mut e.kind {
                 i.path = path;
@@ -198,8 +215,8 @@ impl Source {
             l.entities.modify_each(image, put);
         }
         for b in src.blocks.values_mut() {
-            let path = b.xref_path.as_deref().and_then(full);
-            let images = b.entities.iter().any(|e| matches!(e.kind, EntityKind::Image(_)));
+            let path = b.xref_path.as_ref().and_then(|p| full.get(p)).cloned();
+            let images = b.entities.iter().any(|e| image(e).is_some());
             if path.is_none() && !images {
                 continue;
             }
@@ -209,6 +226,7 @@ impl Source {
             }
             b.entities.modify_each(image, put);
         }
+        notes
     }
 }
 
@@ -437,39 +455,58 @@ fn copy_constraints(d: &mut Drawing, src: &Drawing, placed: &BTreeMap<Handle, Ha
     left_out
 }
 
+/// The dictionary at `root` and what it holds, when that is a field. One that holds annotation
+/// scales too stays behind: they name the file's scale list.
+fn field_tree(index: &BTreeMap<Handle, &ForeignObject>, root: Option<Handle>) -> Option<Vec<Handle>> {
+    let tree = Foreign::tree_in(index, root?);
+    let kinds = || tree.iter().filter_map(|h| index.get(h)).map(|o| o.kind.to_ascii_uppercase());
+    (kinds().any(|k| k == "FIELD") && !kinds().any(|k| k.contains("CONTEXTDATA"))).then_some(tree)
+}
+
+/// Take the fields off the attribute definitions of `src`, and return what the file kept before
+/// that, for [`copy_fields`]. [`adopt`] would copy them while the handles of the other objects are
+/// not known yet, and a field can name one.
+fn take_attdef_fields(src: &mut Drawing) -> Arc<Foreign> {
+    let all = src.foreign.clone();
+    let index = all.object_index();
+    let stores = src.layouts.iter().map(|l| &l.entities).chain(src.blocks.values().map(|b| &b.entities));
+    let definitions = stores.flat_map(|s| s.iter()).filter(|e| matches!(e.kind, EntityKind::AttDef(_))).map(|e| e.handle);
+    let with_field: Vec<Handle> = definitions.filter(|h| field_tree(&index, all.entities.get(h).and_then(|x| x.xdict)).is_some()).collect();
+    for h in with_field {
+        if let Some(x) = Arc::make_mut(&mut src.foreign).entities.get_mut(&h) {
+            x.xdict = None;
+        }
+    }
+    all
+}
+
 /// The fields (texts another program keeps up to date: a date, a sheet name) of the copied objects
 /// and of their attributes, with the extended data of the attributes. CADCraft shows their text as
 /// it was last worked out and keeps the field for the program that made it. Returns how many links
 /// to objects that were not copied went.
-fn copy_fields(d: &mut Drawing, src: &Drawing, links: &BTreeMap<Handle, Handle>) -> usize {
-    let index = src.foreign.object_index();
-    let field_tree = |root: Option<Handle>| -> Option<Vec<Handle>> {
-        let tree = Foreign::tree_in(&index, root?);
-        let kinds = || tree.iter().filter_map(|h| index.get(h)).map(|o| o.kind.to_ascii_uppercase());
-        // A dictionary that holds annotation scales too stays behind: they name the file's scale list.
-        (kinds().any(|k| k == "FIELD") && !kinds().any(|k| k.contains("CONTEXTDATA"))).then_some(tree)
-    };
+fn copy_fields(d: &mut Drawing, src: &Foreign, links: &BTreeMap<Handle, Handle>) -> usize {
+    let index = src.object_index();
     let mut cleared = 0;
     let mut take = |d: &mut Drawing, tree: &[Handle], owner: Handle| -> Option<Handle> {
         let fresh: Vec<Handle> = (0..tree.len() + 2).map(|_| d.new_handle()).collect();
-        cleared += Arc::make_mut(&mut d.foreign).adopt_linked_tree(&src.foreign, &index, tree, &fresh, owner, links);
+        cleared += Arc::make_mut(&mut d.foreign).adopt_linked_tree(src, &index, tree, &fresh, owner, links);
         fresh.first().copied()
     };
     for (from, to) in links {
-        // An attribute definition has brought its own ([`adopt`]).
+        // An attribute definition has brought another dictionary of its own ([`adopt`]).
         if d.foreign.entities.get(to).is_some_and(|x| x.xdict.is_some()) {
             continue;
         }
-        if let Some(tree) = field_tree(src.foreign.entities.get(from).and_then(|x| x.xdict)) {
+        if let Some(tree) = field_tree(&index, src.entities.get(from).and_then(|x| x.xdict)) {
             let xdict = take(d, &tree, *to);
             Arc::make_mut(&mut d.foreign).entities.entry(*to).or_default().xdict = xdict;
         }
     }
     // An attribute is known by its reference's handle, its tag and its place.
-    for ((kind, key), kept) in src.foreign.records.iter().filter(|((kind, _), _)| kind == "ATTRIB") {
+    for ((kind, key), kept) in src.records.iter().filter(|((kind, _), _)| kind == "ATTRIB") {
         let Some((insert, rest)) = key.split_once('/') else { continue };
         let Some(to) = Handle::parse_hex(insert).and_then(|h| links.get(&h)) else { continue };
-        let tree = field_tree(kept.xdict);
+        let tree = field_tree(&index, kept.xdict);
         if tree.is_none() && kept.xdata.is_empty() {
             continue;
         }

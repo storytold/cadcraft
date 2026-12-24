@@ -283,6 +283,10 @@ fn images_and_xrefs_are_found_from_the_templates_folder() {
     dir.file("office/logo.png", &logo);
     let mut stamp = Session::new();
     run(&mut stamp, "circle", json!({ "center": [0, 0], "radius": 3 }));
+    // The xref shows a picture of its own.
+    dir.file("office/seal.png", &logo);
+    let seal = dir.path_str("office/seal.png");
+    run(&mut stamp, "imageattach", json!({ "path": seal, "at": [0, 0], "width": 2 }));
     save(&mut stamp, &dir, "office/stamp.dxf");
     let mut office = Session::new();
     let path = save(&mut office, &dir, "office/office.dxf");
@@ -299,7 +303,10 @@ fn images_and_xrefs_are_found_from_the_templates_folder() {
     let image = l.entities.iter().find_map(|e| if let EntityKind::Image(i) = &e.kind { Some(i.path.clone()) } else { None }).unwrap();
     assert!(d.rasters.get(&image).is_some(), "{image}: {r}");
     let stamp = d.block("stamp").unwrap();
-    assert_eq!((stamp.xref_status, stamp.entities.iter().count()), (cadcraft_engine::doc::XrefStatus::Loaded, 1), "{r}");
+    assert_eq!((stamp.xref_status, stamp.entities.iter().count()), (cadcraft_engine::doc::XrefStatus::Loaded, 2), "{r}");
+    let shown = stamp.entities.iter().find_map(|e| if let EntityKind::Image(i) = &e.kind { Some(i.path.clone()) } else { None }).unwrap();
+    assert!(d.rasters.get(&shown).is_some(), "the xref's picture {shown}: {r}");
+    assert_eq!(r["notes"].as_array().unwrap().iter().filter(|n| n.as_str().unwrap().contains("instead")).count(), 0, "{r}");
     // Saved and opened again they are still found.
     run(&mut s, "qsave", json!({}));
     let job = s.state().unwrap().path.clone().unwrap();
@@ -307,6 +314,30 @@ fn images_and_xrefs_are_found_from_the_templates_folder() {
     let d = s.doc().unwrap();
     assert!(d.rasters.get(&image).is_some());
     assert_eq!(d.block("stamp").unwrap().xref_status, cadcraft_engine::doc::XrefStatus::Loaded);
+}
+
+/// A reference whose file is gone from the template's folder shows this drawing's file of the same
+/// name, as any reference does, and the command says so.
+#[test]
+fn a_file_of_the_same_name_shown_instead_is_reported() {
+    hooks();
+    let dir = TempDir::new("layout-template");
+    std::fs::create_dir_all(dir.path_str("office")).unwrap();
+    std::fs::create_dir_all(dir.path_str("job")).unwrap();
+    let mut stamp = Session::new();
+    run(&mut stamp, "circle", json!({ "center": [0, 0], "radius": 3 }));
+    let gone = save(&mut stamp, &dir, "office/stamp.dxf");
+    save(&mut stamp, &dir, "job/stamp.dxf");
+    let mut office = Session::new();
+    let path = save(&mut office, &dir, "office/office.dxf");
+    run(&mut office, "layout.set", json!({ "name": "Layout1" }));
+    run(&mut office, "xattach", json!({ "path": "stamp.dxf" }));
+    run(&mut office, "qsave", json!({}));
+    std::fs::remove_file(gone).unwrap();
+    let mut s = Session::new();
+    save(&mut s, &dir, "job/job.dxf");
+    let r = run(&mut s, "layout.template", json!({ "path": path, "layouts": ["Layout1"] }));
+    assert!(r["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().starts_with("stamp.dxf: not found")), "{r}");
 }
 
 /// A text and an attribute whose value a program keeps up to date (a field) keep the field, and
@@ -331,17 +362,23 @@ fn fields_and_geometric_constraints_come_along() {
     length.kind = ConstraintKind::Radius;
     src.constraints.push(length);
     let f = std::sync::Arc::make_mut(&mut src.foreign);
-    let mut field = |root: u64, owner: Handle, code: &str| {
+    let mut field = |root: u64, owner: Handle, code: &str, names: Option<Handle>| {
         let tag = |code, value: &str| RawTag { code, value: value.into() };
         let hex = |n: u64| Handle(root + n).hex();
         let mut object = |n: u64, kind: &str, tags| f.objects.push(ForeignObject { handle: Handle(root + n), kind: kind.into(), tags });
         object(0, "DICTIONARY", vec![tag(5, &hex(0)), tag(330, &owner.hex()), tag(100, "AcDbDictionary"), tag(3, "ACAD_FIELD"), tag(360, &hex(1))]);
         object(1, "DICTIONARY", vec![tag(5, &hex(1)), tag(330, &hex(0)), tag(100, "AcDbDictionary"), tag(3, "TEXT"), tag(360, &hex(2))]);
-        object(2, "FIELD", vec![tag(5, &hex(2)), tag(330, &hex(1)), tag(100, "AcDbField"), tag(1, "_text"), tag(2, code)]);
+        let mut tags = vec![tag(5, &hex(2)), tag(330, &hex(1)), tag(100, "AcDbField"), tag(1, "_text"), tag(2, code)];
+        tags.extend(names.map(|h| tag(331, &h.hex())));
+        object(2, "FIELD", tags);
         ForeignExtra { xdict: Some(Handle(root)), ..Default::default() }
     };
-    let on_text = field(0x9000, handle(&text), "AcVar Date");
-    let on_attribute = field(0x9100, Handle(0x9200), "AcVar Project");
+    let on_text = field(0x9000, handle(&text), "AcVar Date", None);
+    let on_attribute = field(0x9100, Handle(0x9200), "AcVar Project", None);
+    // The attribute's definition, in the block, has a field that names the text on the sheet.
+    let definition = src.blocks["TB"].entities.iter().find(|e| matches!(e.kind, EntityKind::AttDef(_))).unwrap().handle;
+    let on_definition = field(0x9300, definition, "AcObjProp", Some(handle(&text)));
+    f.entities.insert(definition, on_definition);
     f.entities.insert(handle(&text), on_text);
     // An attribute is no entity of the drawing: its handle in the file (0x9200) names this record.
     let attribute = ("ATTRIB".to_string(), format!("{}/PROJECT/0", handle(&insert).hex()));
@@ -373,6 +410,13 @@ fn fields_and_geometric_constraints_come_along() {
     assert_eq!(fields(d), ["AcVar Date", "AcVar Project"]);
     let again = cadcraft_io::read(&cadcraft_io::write(d, "job.dxf").unwrap(), "job.dxf").unwrap();
     assert_eq!(fields(&again), ["AcVar Date", "AcVar Project"]);
+    for d in [d, &again] {
+        let text = of_kind(d.layout("A3 Sheet").unwrap(), |k| matches!(k, EntityKind::Text(_)))[0].handle;
+        let definition = d.block("TB").unwrap().entities.iter().find(|e| matches!(e.kind, EntityKind::AttDef(_))).unwrap().handle;
+        let tree = d.foreign.tree(d.foreign.entities[&definition].xdict.expect("a dictionary"));
+        let field = d.foreign.objects.iter().find(|o| o.kind == "FIELD" && tree.contains(&o.handle)).unwrap();
+        assert_eq!(field.tags.iter().find(|t| t.code == 331).unwrap().value, text.hex(), "the text's copy");
+    }
     let left_out = r["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().starts_with("Dimensional constraints left out: 1"));
     assert!(left_out, "{r}");
 }

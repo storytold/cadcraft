@@ -43,11 +43,12 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
         app.set_status(hint);
         return Some(Ok(Value::Null));
     }
-    let was_prompting = app.session.prompting();
+    let running = |app: &CadApp| app.session.running.as_ref().map(|r| r.id.clone());
+    let was = running(app).filter(|_| app.session.prompting());
     app.pick_then(Pick::Open, move |app, path| {
         // As a command started from a menu: one that was running ends, one begun since stays.
         if app.session.prompting() {
-            if !was_prompting {
+            if running(app) != was {
                 return Err(crate::tl!("Another command started while the file dialog was open; choose Layout from Template again.").to_string());
             }
             app.session.cancel();
@@ -151,8 +152,7 @@ pub fn prompt(app: &mut CadApp, ctx: &egui::Context) {
         ui.add_space(10.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let size = vec2(84.0, 22.0);
-            let ok = egui::Button::new(RichText::new(crate::tl!("OK")).color(t.text)).fill(t.accent).min_size(size);
-            if ui.add_enabled(all || some, ok).clicked() {
+            if ui.add_enabled(all || some, egui::Button::new(crate::tl!("OK")).min_size(size)).clicked() {
                 action = Some(Action::Add);
             }
             if ui.add(egui::Button::new(crate::tl!("Cancel")).min_size(size)).clicked() {
