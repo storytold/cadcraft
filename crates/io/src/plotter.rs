@@ -952,6 +952,35 @@ mod tests {
         }
     }
 
+    /// An infinite line in a sheet near the limit of f64 is cut to the picture without overflow:
+    /// its ends are never written as zeros, and it reaches the far edge of the picture.
+    #[test]
+    fn svg_cuts_an_infinite_line_in_a_huge_sheet_to_the_picture() {
+        let sp = Space::Paper("L1".into());
+        // (window, scale, base x, ray): a window near the origin, a ray in the far half of a sheet
+        // 1.485e308 across, and a line on the left edge of a window 8e307 wide.
+        let cases = [
+            ([-1e307, -1e307, 1e307, 1e307], 5e-306, 0.0, false),
+            ([5.9e307, -5e306, 6.9e307, 5e306], 2e-306, 1.3e308, true),
+            ([-4e307, -4e307, 4e307, 4e307], 2e-306, -4e307, true),
+            ([-4e307, -4e307, 4e307, 4e307], 2e-306, -4e307, false),
+        ];
+        for (window, scale, x, ray) in cases {
+            let mut d = saved_drawing(window, scale, false);
+            let line = cadcraft_doc::RayLine { base: Vec3::new(x, 0.0, 0.0), dir: Vec3::new(1.0, 0.0, 0.0) };
+            let kind = if ray { EntityKind::Ray(line) } else { EntityKind::XLine(line) };
+            d.add(&sp, Common::default(), kind).unwrap();
+            let svg = String::from_utf8(plot(&d, &sp, &json!({"output": "svg"})).unwrap()).unwrap();
+            let width = view_box(&svg)[2];
+            let tag = svg.split("<line").nth(1).expect("the infinite line is drawn");
+            let attr = |name: &str| -> f64 { tag.split(&format!("{name}=\"")).nth(1).unwrap().split('"').next().unwrap().parse().unwrap() };
+            let (x1, x2) = (attr("x1"), attr("x2"));
+            assert!(x1.is_finite() && x2.is_finite() && x1 < x2, "{window:?} {x}: {x1} to {x2}");
+            assert!(x2 >= width, "{window:?} {x}: the line reaches the picture's far edge ({x2} of {width})");
+            assert!(ray || x1 <= 0.0, "{window:?} {x}: a full line reaches the near edge ({x1})");
+        }
+    }
+
     /// A layout with no saved setup (`PageSetup::default()`) plots as the options say: nothing is
     /// filled in from it.
     #[test]

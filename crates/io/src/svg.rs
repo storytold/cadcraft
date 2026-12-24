@@ -2,7 +2,7 @@
 
 use cadcraft_color::Rgb;
 use cadcraft_doc::{Drawing, Space};
-use cadcraft_geom::Bounds2;
+use cadcraft_geom::{Bounds2, Vec2};
 use cadcraft_render::Kind;
 
 /// The background of an SVG export.
@@ -82,6 +82,29 @@ pub fn export_noted_with(d: &Drawing, space: &Space, window: Option<Bounds2>, tr
 
 /// Opacity for a transparent primitive, a transparent wipeout's mask included (none for an
 /// opaque one).
+/// The part of the line (a ray from `base`, or both ways) through `base` along `dir` that lies in
+/// the box `lo`..`hi`, as its two ends, or `None` when it has no finite part there. Every sum is
+/// of a point in the box and a distance inside it, so none overflows when the box is finite.
+fn clip_infinite(base: Vec2, dir: Vec2, lo: Vec2, hi: Vec2, ray: bool) -> Option<(Vec2, Vec2)> {
+    let (mut t0, mut t1) = (if ray { 0.0 } else { f64::NEG_INFINITY }, f64::INFINITY);
+    for (p, d, l, h) in [(base.x, dir.x, lo.x, hi.x), (base.y, dir.y, lo.y, hi.y)] {
+        if d == 0.0 {
+            if !(l..=h).contains(&p) {
+                return None;
+            }
+        } else {
+            let (a, b) = ((l - p) / d, (h - p) / d);
+            t0 = t0.max(a.min(b));
+            t1 = t1.min(a.max(b));
+        }
+    }
+    if !(t0 <= t1 && t0.is_finite() && t1.is_finite()) {
+        return None;
+    }
+    let (a, e) = (base + dir * t0, base + dir * t1);
+    (a.is_finite() && e.is_finite()).then_some((a, e))
+}
+
 fn opacity(p: &cadcraft_render::DPrim) -> Option<String> {
     (p.transparency != 0).then(|| format!("{:.2}", f64::from(p.alpha()) / 255.0))
 }
@@ -227,21 +250,23 @@ fn export_list_impl(
             }
             Kind::Infinite { ray } => {
                 if let (Some(bp), Some(dir)) = (pts.first(), pts.get(1)) {
-                    // Keep the extension finite for a picture near the limit of f64, where the sum
-                    // (or the distance) overflows; a line still reaching past the picture is drawn.
-                    let far = ((vw + vh) * 2.0 + if window.is_some() { bp.dist(b.center()) } else { 0.0 }).min(f64::MAX / 4.0);
-                    let a = if ray { *bp } else { *bp - *dir * far };
-                    let e = *bp + *dir * far;
-                    // The writer would write non-finite endpoints as zeros: draw nothing instead.
-                    if !(a.is_finite() && e.is_finite()) {
-                        continue;
-                    }
+                    // Cut the line to the picture, plus room for its stroke, in picture coordinates:
+                    // nothing is added to a far coordinate, so no sum can overflow (the writer
+                    // would write an infinity as 0), however large the picture is.
+                    let paper_width = if p.lw == 0.0 { 0.01 } else { f64::from(p.lw) };
+                    let width =
+                        mm_per_unit.filter(|mm| *mm > 0.0 && mm.is_finite()).map(|mm| paper_width / mm).filter(|w| w.is_finite()).unwrap_or(stroke);
+                    let margin = (vw.max(vh) * 0.05).max(2.0 * width).min(f64::MAX / 4.0);
+                    let base = Vec2::new(tx(bp.x), ty(bp.y));
+                    let (lo, hi) = (Vec2::new(-margin, -margin), Vec2::new((vw + margin).min(f64::MAX), (vh + margin).min(f64::MAX)));
+                    // A line with no finite part in the picture is not drawn.
+                    let Some((a, e)) = clip_infinite(base, Vec2::new(dir.x, -dir.y), lo, hi, ray) else { continue };
                     let mut tag = writer
                         .tag("line")
-                        .attr("x1", num(tx(a.x), dp))
-                        .attr("y1", num(ty(a.y), dp))
-                        .attr("x2", num(tx(e.x), dp))
-                        .attr("y2", num(ty(e.y), dp))
+                        .attr("x1", num(a.x, dp))
+                        .attr("y1", num(a.y, dp))
+                        .attr("x2", num(e.x, dp))
+                        .attr("y2", num(e.y, dp))
                         .attr("stroke", &c);
                     if let Some(op) = &op {
                         tag = tag.attr("opacity", op);
