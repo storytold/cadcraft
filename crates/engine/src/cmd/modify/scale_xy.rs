@@ -176,22 +176,22 @@ fn check_conversion(d: &Drawing, curves: &HashSet<Handle>, edits: &HashMap<Handl
 
 // In place, the after-command pass retraces every associative hatch on the scaled
 // sources, the unselected ones too, and unlinks one whose boundary no longer encloses an
-// area. Run that pass on a preview first and refuse the edit instead of unlinking.
+// area. Run that pass on a preview first and refuse the edit instead of unlinking, or of moving a
+// pattern origin out of the number range.
 fn check_hatches(before: &std::sync::Arc<Drawing>, handles: &[Handle], edits: &HashMap<Handle, EntityKind>, m: &Mat3, uid: u64) -> Result<()> {
-    let hatches = |d: &Drawing| -> Vec<(Handle, bool, bool)> {
-        let mut out = Vec::new();
-        for store in std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)) {
-            for e in store.iter() {
-                if let EntityKind::Hatch(h) = &e.kind {
-                    let on_scaled = h.loops.iter().flat_map(|l| &l.sources).any(|s| edits.contains_key(s));
-                    out.push((e.handle, h.associative, on_scaled));
-                }
+    // The associative hatches with closed loops on the scaled sources, and those with open paths only.
+    let (mut linked, mut open) = (Vec::new(), Vec::new());
+    for store in std::iter::once(&before.model).chain(before.layouts.iter().map(|l| &l.entities)) {
+        for e in store.iter() {
+            let EntityKind::Hatch(h) = &e.kind else { continue };
+            if h.associative && h.loops.iter().flat_map(|l| &l.sources).any(|s| edits.contains_key(s)) {
+                linked.push(e.handle);
+            } else if h.associative && h.open_loops.iter().flat_map(|l| &l.sources).any(|s| edits.contains_key(s)) {
+                open.push(e.handle);
             }
         }
-        out
-    };
-    let linked: Vec<Handle> = hatches(before).into_iter().filter(|&(_, assoc, on_scaled)| assoc && on_scaled).map(|(h, ..)| h).collect();
-    if linked.is_empty() {
+    }
+    if linked.is_empty() && open.is_empty() {
         return Ok(());
     }
     let mut preview = (**before).clone();
@@ -206,6 +206,9 @@ fn check_hatches(before: &std::sync::Arc<Drawing>, handles: &[Handle], edits: &H
     let mut after = std::sync::Arc::new(preview);
     let scale = crate::assoc::HatchScaleXY { before: before.clone(), uid, matrix: *m, sources: edits.clone() };
     crate::cmd::hatch::refill_scaled(&mut after, before, &scale, &[]);
+    if linked.iter().chain(&open).any(|h| matches!(after.entity(*h).map(|e| &e.kind), Some(EntityKind::Hatch(f)) if !f.origin.is_finite())) {
+        return Err(bad("scale", "Scaled geometry exceeds numeric limits"));
+    }
     let unlinked: Vec<String> = linked
         .iter()
         .filter(|h| !matches!(after.entity(**h).map(|e| &e.kind), Some(EntityKind::Hatch(f)) if f.associative))
@@ -284,14 +287,19 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
     let mut copied_fills = 0;
     let mut preview = None;
     for (h, fill) in fills {
-        let mut sources = fill.loops.iter().flat_map(|l| &l.sources);
         if !copy {
-            if !sources.chain(fill.open_loops.iter().flat_map(|l| &l.sources)).any(|src| edits.contains_key(src)) {
+            let mut sources = fill.loops.iter().flat_map(|l| &l.sources).chain(fill.open_loops.iter().flat_map(|l| &l.sources));
+            if !sources.any(|src| edits.contains_key(src)) {
                 skipped.push(h.hex());
             }
             continue;
         }
-        if fill.loops.is_empty() || fill.loops.iter().any(|l| l.sources.is_empty()) || !sources.all(|src| edits.contains_key(src)) {
+        // The closed loops decide it, or the open paths of a hatch that has no others.
+        let mut paths: Vec<&Vec<Handle>> = fill.loops.iter().map(|l| &l.sources).collect();
+        if paths.is_empty() {
+            paths = fill.open_loops.iter().map(|l| &l.sources).collect();
+        }
+        if paths.is_empty() || paths.iter().any(|p| p.is_empty() || !p.iter().all(|src| edits.contains_key(src))) {
             skipped.push(h.hex());
             continue;
         }

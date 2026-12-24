@@ -335,3 +335,44 @@ fn an_unequal_scale_in_place_takes_a_hatch_of_open_paths_only_along() {
     assert!(x.associative);
     assert_eq!((x.open_loops[0].edges[0][0].p, x.open_loops[0].sources.as_slice()), (Vec2::new(40.0, 0.0), &[line][..]));
 }
+
+/// The same for a copy, which is linked to the copied objects.
+#[test]
+fn an_unequal_scale_copy_takes_a_hatch_of_open_paths_only_along() {
+    for with_line in [true, false] {
+        let (mut s, [square, line, h]) = drawing();
+        change(&mut s, h, |x| x.loops.clear());
+        let other = if with_line { line } else { square };
+        let args = json!({ "handles": [other.hex(), h.hex()], "base": [0, 0], "x": 2, "y": 1, "copy": true });
+        let r = s.execute("scale", &args).unwrap();
+        if !with_line {
+            assert_eq!(r["skipped"], json!([h.hex()]), "its object isn't copied");
+            continue;
+        }
+        assert_eq!(r["skipped"], json!([]));
+        let x = copied(&s, h);
+        assert!(x.associative);
+        assert_eq!((x.open_loops[0].edges[0][0].p, x.open_loops[0].sources.as_slice()), (Vec2::new(40.0, 0.0), &[handle(&r["handles"][0])][..]));
+    }
+}
+
+/// Typed, the hatches follow after the numbers are checked, so SCALE XY looks at their origins first.
+#[test]
+fn an_unequal_scale_keeps_the_pattern_origin_in_the_number_range() {
+    for closed_path in [true, false] {
+        let (mut s, [_, line, h]) = drawing();
+        change(&mut s, h, |x| {
+            x.origin = Vec2::new(1e308, 0.0);
+            if !closed_path {
+                x.loops.clear();
+            }
+        });
+        for input in ["SCALE", "ALL", "", "0,0", "XY", "2", "1"] {
+            let _ = s.cmdline(input);
+        }
+        s.cancel();
+        assert_eq!(hatch(&s, h).origin, Vec2::new(1e308, 0.0), "closed path: {closed_path}");
+        let EntityKind::Line(l) = &s.doc().unwrap().entity(line).unwrap().kind else { panic!() };
+        assert_eq!(l.a.x, 20.0, "nothing was scaled");
+    }
+}
