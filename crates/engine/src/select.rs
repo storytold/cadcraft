@@ -1447,20 +1447,21 @@ fn in_blank_mtext(d: &Drawing, e: &Entity, p: Vec2) -> bool {
 
 /// The box of a linear or aligned dimension that may move its text off the dimension line
 /// (DIMTMOVE 1 and 2, #2513), drawn from its definition: the document's box ([`entity_bounds`])
-/// has room only beside the definition points, and the moved text can stand past it. `None` for
-/// any other object; a dimension drawn from its block is measured by the block.
+/// has room only beside the definition points, and the moved text can stand past it. The text's
+/// part is its turned box, which a pick tests. `None` for any other object; a dimension drawn from
+/// its block is measured by the block.
 fn moved_dimension_box(d: &Drawing, e: &Entity) -> Option<Bounds2> {
     let EntityKind::Dimension(dm) = &e.kind else { return None };
     let from_block = || dm.block.as_ref().is_some_and(|n| d.block(n).is_some());
-    let moves = || d.dim_style(&dm.style).is_some_and(|s| s.with_overrides(&dm.overrides).text_move != 0);
+    let moves = || d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides).text_move != 0;
     if !matches!(dm.kind, cadcraft_doc::DimKind::Linear { .. } | cadcraft_doc::DimKind::Aligned) || dm.user_text_pos || from_block() || !moves() {
         return None;
     }
     let shown = d.anno_shown(e);
     let EntityKind::Dimension(dm) = &shown else { return None };
     let g = cadcraft_render::dimension_in_space(d, dm, d.space_of(e.handle).is_some_and(|s| s.is_paper()));
-    let points = g.lines.iter().chain(&g.text).chain(g.text_glyphs.iter().flatten()).flatten();
-    Some(Bounds2::from_points(points.copied().filter(|p| p.is_finite())))
+    let text = text_box(g.text.iter().chain(g.text_glyphs.iter().flatten()).flatten().copied(), g.text_angle);
+    Some(Bounds2::from_points(g.lines.iter().chain(&text).flatten().copied().filter(|p| p.is_finite())))
 }
 
 /// Drawn bounds extended by the text a dimension moves off its line and by a blank MTEXT frame,
