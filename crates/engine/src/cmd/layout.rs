@@ -527,6 +527,8 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
         flags: src.flags,
         block_name: None,
     });
+    // The labels of the copy follow the copies of their outlines.
+    super::blocks::roomtag::relink(d, &copies.into_iter().collect::<Vec<_>>());
     Ok(json!({ "name": to }))
 }
 

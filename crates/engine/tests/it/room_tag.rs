@@ -1603,7 +1603,12 @@ fn a_copied_layout_and_a_replaced_block() {
     run(&mut s, "layout.copy", json!({ "from": "Layout1", "to": "Second" }));
     let second = s.doc().unwrap().layout("Second").unwrap();
     let copy = second.entities.iter().find(|e| matches!(e.kind, EntityKind::Insert(_))).unwrap().handle;
-    assert_eq!((area(&mut s, copy), area(&mut s, t)), (UNKNOWN.into(), "20.00 m²".into()));
+    assert_eq!((area(&mut s, copy), area(&mut s, t)), ("20.00 m²".into(), "20.00 m²".into()));
+    // The copy follows the copy of its outline, not the outline on the source layout.
+    let copy_outline =
+        s.doc().unwrap().layout("Second").unwrap().entities.iter().find(|e| matches!(e.kind, EntityKind::LwPolyline(_))).unwrap().handle;
+    double(&mut s, copy_outline);
+    assert_eq!((area(&mut s, copy), area(&mut s, t)), ("80.00 m²".into(), "20.00 m²".into()));
 
     run(&mut s, "blockreplace", json!({ "block": "TAG", "with": "OTHER" }));
     assert_eq!(area(&mut s, t), "AREA: 20.0 m²");
