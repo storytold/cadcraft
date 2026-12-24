@@ -670,9 +670,10 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
         let host = s.state().ok().and_then(|st| st.path.clone());
         // Those the xref showed before the edit: what the edit erased or gave another file is not among its images now.
         let pictures = crate::cmd::image::loaded_in(s.doc()?, std::slice::from_ref(&x.xref));
-        notes.extend(load::load(&mut nd, &x.xref, host.as_deref(), false).iter().map(load::Outcome::message));
+        let out = load::load(&mut nd, &x.xref, host.as_deref(), false);
+        notes.extend(out.iter().map(load::Outcome::message));
         crate::cmd::image::let_go(&mut nd, pictures);
-        notes.extend(crate::cmd::image::load_xref_pictures(&mut nd, host.as_deref()));
+        notes.extend(crate::cmd::image::load_xref_pictures(&mut nd, &out, host.as_deref()));
     }
     *s.doc_mut()? = nd;
     // The objects the edit managed were its own: OOPS doesn't bring them back after it.
@@ -1231,7 +1232,9 @@ pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) ->
         EntityKind::Image(i) => Some(i.path.clone()),
         _ => None,
     };
-    let ours: HashSet<String> = rb.items.iter().filter(|i| i.imported || i.attached).filter_map(|i| image(before, i.copy)).collect();
+    // Those REFSET added while the command waited are there only now.
+    let had = rb.items.iter().map(|i| (before, i)).chain(ra.items.iter().map(|i| (&st.doc, i)));
+    let ours: HashSet<String> = had.filter(|(_, i)| i.imported || i.attached).filter_map(|(d, i)| image(d, i.copy)).collect();
     let attached = |h: Handle| image(&st.doc, h).is_some_and(|path| id == "imageattach" || ours.contains(&path));
     let new: Vec<WorkItem> = new.into_iter().map(|copy| WorkItem { copy, source: None, imported: false, attached: attached(copy) }).collect();
     if !new.is_empty()

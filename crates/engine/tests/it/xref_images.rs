@@ -176,23 +176,43 @@ fn image_named(s: &Session, working: &Value, path: &str) -> Value {
     working.as_array().unwrap().iter().find(named).unwrap().clone()
 }
 
+/// `path`, a file here, by a network path: through the computer's own administrative share. `None` where that is not open.
+#[cfg(windows)]
+fn on_network(path: &str) -> Option<String> {
+    let (drive, rest) = path.split_once(':')?;
+    let path = format!(r"\\localhost\{drive}${}", rest.replace('/', "\\"));
+    std::path::Path::new(&path).is_file().then_some(path)
+}
+
 /// An xref chosen on a network share shows its pictures from there, not those of the same name beside this drawing.
 #[cfg(windows)]
 #[test]
 fn an_xref_on_a_network_share_shows_its_own_images() {
     let dir = TempDir::new("xref-images-share");
     files(&dir);
-    // The folder through the computer's own administrative share, where that is open.
-    let part = dir.path_str("parts/part.dxf").replace('/', "\\");
-    let (drive, rest) = part.split_once(':').unwrap();
-    let part = format!(r"\\localhost\{drive}${rest}");
-    if !std::path::Path::new(&part).is_file() {
-        return;
-    }
+    let Some(part) = on_network(&dir.path_str("parts/part.dxf")) else { return };
     let mut s = Session::new();
     run(&mut s, "saveas", json!({ "path": dir.path_str("job/share.dxf") }));
     run(&mut s, "xattach", json!({ "path": part }));
     assert_eq!(shown(&s, "part")[0], Some(10));
+}
+
+/// A drawing beside this one that is shown for an xref with a network path doesn't lead to pictures on that share.
+#[cfg(windows)]
+#[test]
+fn a_drawing_shown_for_one_on_a_network_share_loads_no_images_from_there() {
+    let dir = TempDir::new("xref-images-refused");
+    let mut s = files(&dir);
+    std::fs::copy(dir.path_str("parts/seal.png"), dir.path_str("parts/gone.png")).unwrap();
+    let Some(gone) = on_network(&dir.path_str("parts/gone.png")) else { return };
+    let part = gone.replace("gone.png", "none.dxf");
+    // Beside this drawing there is a `seal.png`, but no `gone.png`.
+    let text = std::fs::read_to_string(dir.path_str("parts/part.dxf")).unwrap();
+    std::fs::write(dir.path_str("job/none.dxf"), text.replace("gone.png", &gone)).unwrap();
+    run(&mut s, "-xref", json!({ "option": "path", "names": "part", "path": part }));
+    assert_eq!(shown(&s, "part"), [Some(200), None]);
+    run(&mut s, "-xref", json!({ "option": "reload", "names": "part" }));
+    assert_eq!(shown(&s, "part"), [Some(200), None]);
 }
 
 /// A block both drawings define alike can be used in the edit when the xref also names its picture another way.

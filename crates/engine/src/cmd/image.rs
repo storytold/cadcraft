@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 mod paste;
 
+use super::blocks::xref::load::Outcome;
 use super::file::base64_decode;
 use super::{CommandSpec, bad, point_value, str_param};
 use crate::image_lock::{self, ImageStore};
@@ -312,23 +313,21 @@ pub(crate) fn load_pictures_of(d: &mut Drawing) {
     }
 }
 
-/// The pictures an xref just loaded, reloaded or saved back brought into `d`, a drawing at `host`: its image files, and
-/// those of its OLE objects ([`load_pictures_of`]). Returns one message per file that could not be loaded.
-pub(crate) fn load_xref_pictures(d: &mut Drawing, host: Option<&str>) -> Vec<String> {
+/// The pictures the xrefs just loaded, reloaded or saved back (`out`) brought into `d`, a drawing at `host`: their image
+/// files, and those of their OLE objects ([`load_pictures_of`]). Returns one message per file that could not be loaded.
+pub(crate) fn load_xref_pictures(d: &mut Drawing, out: &[Outcome], host: Option<&str>) -> Vec<String> {
     load_pictures_of(d);
     let network = |path: &str| path.trim().starts_with(r"\\") || path.trim().starts_with("//");
-    // An xref the user chose on a network share, which a path saved in a drawing elsewhere doesn't lead to: its pictures
-    // may come from that share too.
-    let share = |b: &Block| {
-        let xref = d.block(b.name.split('|').next()?)?;
-        xref.xref_path.clone().filter(|p| xref.xref_status == cadcraft_doc::XrefStatus::Loaded && network(p))
-    };
-    let mut shown: BTreeMap<Option<String>, Vec<&Image>> = BTreeMap::new();
+    // The file each was read from, which need not be the one its saved path names: that path may have been refused.
+    let loaded = out.iter().filter(|o| !o.name.is_empty() && o.status == cadcraft_doc::XrefStatus::Loaded);
+    let files: BTreeMap<String, &str> = loaded.map(|o| (o.name.to_lowercase(), o.detail.as_str())).collect();
+    let mut shown: BTreeMap<Option<&str>, Vec<&Image>> = BTreeMap::new();
     for b in d.blocks.values().filter(|b| b.xref_path.is_some() || b.name.contains('|')) {
-        let share = share(b);
+        let Some(file) = b.name.split('|').next().and_then(|n| files.get(&n.to_lowercase()).copied()) else { continue };
         for e in b.entities.iter() {
             if let EntityKind::Image(i) = &e.kind {
-                shown.entry(share.clone().filter(|_| network(&i.path))).or_default().push(i);
+                // An xref read from a network share, which only the user can choose: its pictures may come from that share too.
+                shown.entry(Some(file).filter(|f| network(f) && network(&i.path))).or_default().push(i);
             }
         }
     }
@@ -336,7 +335,7 @@ pub(crate) fn load_xref_pictures(d: &mut Drawing, host: Option<&str>) -> Vec<Str
     let mut notes = Vec::new();
     for (share, images) in shown {
         let already = rasters.bytes();
-        notes.extend(load_missing(&distinct_paths(images.into_iter()), share.as_deref().or(host), &mut rasters, already));
+        notes.extend(load_missing(&distinct_paths(images.into_iter()), share.or(host), &mut rasters, already));
     }
     d.rasters = rasters;
     notes
