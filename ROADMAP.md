@@ -121,7 +121,8 @@ and the beta checklist are in [docs/roadmap.md](docs/roadmap.md).
 
 **2. Parity with AutoCAD: the alpha gate rows, then the beta checklist (apart from its items named under tier 3).**
 - It starts on common hardware: the automatic fallback renderer landed (#3685; `CADCRAFT_STENCIL=0`
-  is the manual switch since #3336); confirmed on Linux with Intel HD 2500 and HD 3000 graphics (#1724, #3222, #1780), not on Windows;
+  is the manual switch since #3336); confirmed on Linux with Intel HD 2500 and HD 3000 graphics (#1724, #3222, #1780), not on Windows; the Metal
+  version fix is confirmed on an older Intel Mac (#1631);
   the reporter of #2146 says 0.22.1 starts on their older Intel Mac (the likely fix is #3686).
 - It opens the DWG and DXF files people already have: large files (#3102, #2633, #1088; the 172 MB file of #3102 now opens, slowly), and a corpus of real files run in CI.
 - Saving loses nothing and other CAD programs open the result (#3303, #2632).
