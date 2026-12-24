@@ -1038,3 +1038,51 @@ fn enter_on_a_locked_displacement_prompt_moves_the_drawing_by_the_same_vector() 
     assert!(start.near(locked_x_displacement(), 1e-6), "start moved by the UCS vector: {start:?}");
     assert!(end.near(Vec2::new(10.0, 0.0), 1e-6), "the end outside the window stays: {end:?}");
 }
+
+/// #1072: after an edit, and after its undo and redo, only the changed objects are built. They are
+/// put in the display list the canvas has, which stays where it is in memory, and the next frame
+/// shows them.
+#[test]
+fn an_edit_is_drawn_without_building_the_whole_drawing_again() {
+    use cadcraft_render::raster::{RasterOptions, View, render};
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    for i in 0..40 {
+        app.run("line", serde_json::json!({ "points": [[0, i], [30, i]] })).unwrap();
+    }
+    app.session.zoom_extents().unwrap();
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    painted_text(&mut app, &ctx, pos2(700.0, 450.0));
+    let line = app.session.doc().unwrap().model.handles()[20].hex();
+    let listed = |app: &CadApp| app.canvas.list.as_ref().unwrap().verts.as_ptr();
+    // Whether anything is drawn within a quarter unit of (15, y), as the list draws it.
+    let drawn = |app: &CadApp, y: f64| {
+        let list = app.canvas.list.as_ref().unwrap();
+        let view = View { center: Vec2::new(15.0, y), scale: 40.0, width: 20, height: 20 };
+        let picture = render(list, &view, &RasterOptions::default()).unwrap();
+        picture.pixels().iter().any(|p| *p != picture.pixels()[0])
+    };
+    let whole = |app: &CadApp| {
+        let (list, st) = (app.canvas.list.as_ref().unwrap(), app.session.state().unwrap());
+        let full = cadcraft_render::build(&st.doc, &st.space, &app.canvas.built_of.as_ref().unwrap().opts);
+        assert_eq!((&list.prims, &list.verts), (&full.prims, &full.verts));
+    };
+    let at = listed(&app);
+    assert!(drawn(&app, 20.0) && !drawn(&app, 20.5));
+    for step in ["move", "undo", "redo"] {
+        match step {
+            "move" => drop(app.run("move", serde_json::json!({ "handles": [line], "delta": [0, 0.5] })).unwrap()),
+            "undo" => assert!(app.session.undo().is_ok()),
+            _ => assert!(app.session.redo().is_ok()),
+        }
+        painted_text(&mut app, &ctx, pos2(700.0, 450.0));
+        let moved = step != "undo";
+        assert_eq!((drawn(&app, 20.0), drawn(&app, 20.5)), (!moved, moved), "{step}");
+        assert_eq!(listed(&app), at, "{step} built the whole drawing");
+        whole(&app);
+    }
+    // A layer's colour reaches every object on it.
+    app.run("layer.set", serde_json::json!({ "name": "0", "color": 3 })).unwrap();
+    painted_text(&mut app, &ctx, pos2(700.0, 450.0));
+    whole(&app);
+}
