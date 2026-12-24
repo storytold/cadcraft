@@ -453,7 +453,7 @@ fn not_deleted_alert(ctx: &egui::Context, message: &mut Option<String>) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             close = ui.add(egui::Button::new(crate::tl!("OK")).min_size(vec2(84.0, 22.0))).clicked();
         });
-        close |= ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape));
+        close |= ui.input(|i| i.key_pressed(egui::Key::Enter)) || crate::framework::escape_pressed(ui.ctx());
     });
     if close {
         *message = None;
@@ -885,7 +885,10 @@ mod tests {
         // accessible names yet, which this test is not about.
         let builder = egui_kittest::Harness::builder()
             .with_size(vec2(1400.0, 900.0))
-            .with_context_setup(|ctx| crate::theme::install_fonts(ctx, "en"))
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::theme::install_fonts(ctx, "en");
+            })
             .with_accessibility_check(false);
         let mut h = builder.build_ui_state(
             |ui, app: &mut CadApp| {
@@ -905,5 +908,11 @@ mod tests {
         h.get_by_label("OK").click();
         h.run_steps(3);
         assert!(h.query_by_label(alert).is_none(), "OK closes the alert");
+        h.get_by_label("Delete Layer").click();
+        h.run_steps(3);
+        assert!(h.query_by_label(alert).is_some());
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(h.query_by_label(alert).is_none(), "Escape closes the alert");
     }
 }
