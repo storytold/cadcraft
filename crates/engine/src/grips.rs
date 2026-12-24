@@ -4,7 +4,7 @@
 //! The UI calls [`Session::grip_edit`]; every edit runs through a `grip.*` command so it is
 //! undoable and reachable from scripts, the control channel and MCP.
 
-use cadcraft_doc::{DimKind, Drawing, Entity, EntityKind, Handle, LwPolyline};
+use cadcraft_doc::{DimKind, Drawing, Entity, EntityKind, Handle, LwPolyline, MText};
 use cadcraft_geom::{Arc, EPS, Mat3, Polyline, Vec2, Vec3, norm_angle};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -580,7 +580,7 @@ impl Session {
 /// the annotation scale it shows at and its position there. `view`: the active viewport's scale
 /// in MSPACE ([`crate::DocState::anno_view`]), else the current annotation scale applies.
 pub fn shown_grips(d: &Drawing, e: &Entity, view: Option<f64>) -> Vec<Vec2> {
-    let mut g = entity_grips(d, &d.anno_shown_in(e, view));
+    let mut g = entity_grips(d, e, view);
     // A clipped reference's boundary vertices follow its own grips.
     g.extend(clip::vertex_grips(d, e));
     g
@@ -596,23 +596,28 @@ pub fn shown_own_grips(d: &Drawing, e: &Entity, view: Option<f64>) -> Vec<Vec2> 
     d.anno_shown_in(e, view).grips()
 }
 
-/// The grips of `kind`. An MTEXT also has width and column-height grips, which depend on its
-/// layout, so they need the drawing (its text styles); every other kind is [`EntityKind::grips`].
-pub fn entity_grips(d: &Drawing, kind: &EntityKind) -> Vec<Vec2> {
-    if let EntityKind::MText(t) = kind
-        && let Some(g) = mtext::grips(d, t)
-    {
-        return g;
+/// The text of `e` when it has frame grips (width, column height): an MTEXT that is not
+/// annotative, neither itself nor by its style. Listing, picking and stretching all ask here.
+fn framed_mtext<'a>(d: &Drawing, e: &'a Entity) -> Option<&'a MText> {
+    match &e.kind {
+        EntityKind::MText(t) if !cadcraft_doc::is_annotative(e) && !d.annotative_by_style(&e.kind) => Some(t),
+        _ => None,
     }
-    kind.grips()
 }
 
-/// `kind` with grip `index` of [`entity_grips`] moved to `to`, or `None` when that grip can't
-/// move there.
-pub fn stretch_entity_grip(d: &Drawing, kind: &EntityKind, index: usize, to: Vec2) -> Option<EntityKind> {
-    match kind {
-        EntityKind::MText(t) => mtext::stretch(d, t, index, to),
-        _ => stretch_grip(kind, index, to),
+/// The grips of `e` as it shows, without a clipped reference's boundary vertices. Frame grips
+/// depend on the text's layout, so they need the drawing (its text styles); everything else has
+/// [`EntityKind::grips`].
+pub fn entity_grips(d: &Drawing, e: &Entity, view: Option<f64>) -> Vec<Vec2> {
+    framed_mtext(d, e).and_then(|t| mtext::grips(d, t)).unwrap_or_else(|| d.anno_shown_in(e, view).grips())
+}
+
+/// For an object drawn as stored: its kind with grip `index` of [`entity_grips`] moved to `to`,
+/// or `None` when that grip can't move there.
+pub fn stretch_entity_grip(d: &Drawing, e: &Entity, index: usize, to: Vec2) -> Option<EntityKind> {
+    match framed_mtext(d, e) {
+        Some(t) => mtext::stretch(d, t, index, to),
+        None => stretch_grip(&e.kind, index, to),
     }
 }
 
@@ -627,10 +632,10 @@ pub fn stretch_shown(d: &Drawing, e: &Entity, index: usize, to: Vec2, view: Opti
         return clip::stretch(d, e, &[(i, to)]);
     }
     let (Some(scale), cadcraft_doc::AnnoDraw::Scaled { factor, by }) = (d.anno_shown_scale_in(e, view), d.anno_draw_in(e, view)) else {
-        return with(stretch_entity_grip(d, &e.kind, index, to)?);
+        return with(stretch_entity_grip(d, e, index, to)?);
     };
     let shown = d.anno_placed(e, factor, by).kind;
-    let from = *entity_grips(d, &shown).get(index)?;
+    let from = *shown.grips().get(index)?;
     let delta = to - from;
     if !delta.is_finite() {
         return None;
@@ -645,7 +650,7 @@ pub fn stretch_shown(d: &Drawing, e: &Entity, index: usize, to: Vec2, view: Opti
         return with(stretch_grip(&e.kind, index, stored + delta)?);
     }
     // A shape grip: stretch the object as it shows, then take it back to paper size.
-    let mut k = stretch_entity_grip(d, &shown, index, to)?;
+    let mut k = stretch_grip(&shown, index, to)?;
     cadcraft_doc::shift_position(&mut k, -by);
     let k = match (k, &e.kind) {
         (EntityKind::Dimension(mut dm), EntityKind::Dimension(old)) => {
@@ -669,16 +674,10 @@ pub fn stretch_shown(d: &Drawing, e: &Entity, index: usize, to: Vec2, view: Opti
 /// paper size. A multileader's text or a block attribute stored at 0 is drawn at its resolved
 /// height ([`Drawing::text_height`], [`Drawing::mtext_height`]); that height scaled back to paper
 /// would store a real height the user never set. Only a height the edit changed (`edited` differs
-/// from `shown`) is written back from the resolved one. An MTEXT's width and column-height grips never
-/// change its character height, so the height it stored comes back exactly, not rounded by the
-/// scale and its inverse.
+/// from `shown`) is written back from the resolved one. A TEXT or MTEXT has no height grip, so its
+/// stretch never reaches this helper (`cadcraft_doc::is_position_grip`).
 fn keep_unedited_heights(back: &mut EntityKind, stored: &EntityKind, shown: &EntityKind, edited: &EntityKind) {
     match (back, stored, shown, edited) {
-        (EntityKind::MText(b), EntityKind::MText(s), EntityKind::MText(sh), EntityKind::MText(k)) => {
-            if k.height == sh.height {
-                b.height = s.height;
-            }
-        }
         (EntityKind::MLeader(b), EntityKind::MLeader(s), EntityKind::MLeader(sh), EntityKind::MLeader(k)) => {
             if let (Some(bt), Some(st), Some(sht), Some(kt)) = (b.text.as_mut(), s.text.as_ref(), sh.text.as_ref(), k.text.as_ref())
                 && kt.height == sht.height

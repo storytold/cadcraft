@@ -116,7 +116,7 @@ dimensions are edited).
 | Feature | AutoCAD | CADCraft |
 |---|---|---|
 | Stretch grips per object type | yes | lines (midpoint moves), arcs (start/mid/end), ellipses (axes), polylines (vertices; segment midpoints move or reshape the bulge), dimensions (text and definition points), MLEADER, viewport, wipeout (one grip per logical corner, including coincident corners; an explicit closing marker follows the first vertex), spline (`grips.rs`) |
-| Text/MText grips | position, width, column grips | TEXT: move; MTEXT: insertion, width (the first column's) and, with columns, first-column height grips, following the rotation, annotation scale and attachment point; no per-column or gutter grips |
+| Text/MText grips | position, width, column grips | TEXT: move; MTEXT that is not annotative, by itself or by its text style: insertion, width (the first column's) and, with columns, first-column height grips, following the rotation and attachment point; annotative MTEXT: move; no per-column or gutter grips |
 | Hot-grip modes with Space/Enter cycling | Stretch, Move, Rotate, Scale, Mirror | yes (`canvas.rs:58-67`) |
 | Hot-grip options: Base point, Copy, Undo, Reference, eXit | yes | yes (`cmd/griphot.rs`, #425) |
 | Several hot grips at once (Shift-click) | yes | yes; STRETCH moves them together (`cmd/griphot.rs`) |
@@ -211,7 +211,7 @@ dimensions are edited).
 | Date | Change | Summary |
 |---|---|---|
 | 2026-12-16 | minor | Plain-text paste is routed to the command line rather than stale copied objects; native macOS paste accelerators are left to winit's clipboard events (explicit drawing menu actions stay unchanged, but those native items no longer display key equivalents); copying objects that cannot be saved as DXF (over 50,000 objects, or a failed DXF write) now puts a local-copy marker on the system clipboard instead of leaving the earlier text there, and another CADCraft window refuses to paste that marker; Unicode, whitespace, hidden overlay, focused fields, oversized payloads and DXF drawing paste covered by regression tests |
-| 2026-12-14 | minor | MTEXT width and column-height grips (click the grip, then a point; width, and with columns the first column's height; character height unchanged) |
+| 2026-12-14 | minor | Width and column-height grips for MTEXT that is not annotative, by itself or by its text style (click the grip, then a point; width, and with columns the first column's height; character height unchanged) |
 | 2026-10-27 | minor | WIPEOUT grips treat implicit and explicit closure alike; moving the first vertex carries the closing marker, and moving endpoints together keeps both corners editable. Open/closed polyline flags and coincident polyline vertices remain independent (#2256) |
 | 2026-10-26 | minor | Browser host stores bounded, validated panel layout separately from drawing state; malformed or unsupported records retain defaults. Native workspace storage is unchanged. |
 | 2026-10-24 | minor | Re-audit against main 41d9b5e95: evidence text for TK and typed snap overrides, PolarSnap, Dynamic Input, hot-grip options, dynamic block grips, SCRIPT, ZOOM Realtime/Dynamic, named views and VPORTS; headline no longer lists selection cycling as missing; the 48% and the area percentages are not re-measured |

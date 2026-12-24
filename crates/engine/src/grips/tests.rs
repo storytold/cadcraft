@@ -253,14 +253,14 @@ fn grips_on_locked_layers_and_hostile_values() {
         [(false, 5.0, 1.0, 0.0), (true, 0.0, 1.0, 0.5), (true, 5.0, 0.0, f64::NAN), (false, -1.0, 1e-300, 1e300)]
     {
         let made = s.execute("mtext", &json!({ "at": [0, 5], "text": "AAAA AAAA AAAA", "height": 1, "width": 5 })).unwrap();
-        let Some(EntityKind::MText(mut m)) = s.doc().unwrap().entity(h(&made)).map(|e| e.kind.clone()) else { panic!("not MTEXT") };
+        let Some(mut text) = s.doc().unwrap().entity(h(&made)).map(|e| (**e).clone()) else { panic!("no MTEXT") };
+        let EntityKind::MText(m) = &mut text.kind else { panic!("not MTEXT") };
         (m.width, m.height, m.rotation) = (width, height, rotation);
         m.columns = columns.then(|| cadcraft_doc::MTextColumns { count: 2, height: 3.0, ..Default::default() });
-        let text = EntityKind::MText(m);
         let d = s.doc().unwrap();
         for i in 0..5 {
             for to in [v(0.0, 0.0), v(1e9, -1e9), v(f64::NAN, 0.0), v(f64::INFINITY, f64::NEG_INFINITY), v(3.0, -4.0)] {
-                let _ = entity_grips(d, &text);
+                let _ = entity_grips(d, &text, None);
                 let _ = stretch_entity_grip(d, &text, i, to);
             }
         }

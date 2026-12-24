@@ -164,21 +164,86 @@ fn preview_cancel_and_hostile_points_leave_the_drawing_alone() {
     assert_eq!(text(&s, h), before);
 }
 
-#[test]
-fn an_annotative_text_is_stretched_at_the_size_it_shows() {
-    let mut s = Session::new();
-    s.execute("style", &json!({ "name": "Notes", "annotative": true, "current": true })).unwrap();
-    let r = s.execute("mtext", &json!({"at":[0,0],"text":"AAAA AAAA AAAA","height":0.25,"width":2})).unwrap();
-    let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
-    s.execute("setvar", &json!({ "name": "CANNOSCALE", "value": "1:50" })).unwrap();
-    s.execute("objectscale", &json!({ "handles": [h.hex()], "add": "1:50" })).unwrap();
-    let before = text(&s, h);
+fn set_annotative(s: &mut Session, h: Handle, on: bool) {
+    s.execute("properties.set", &json!({ "handles": [h.hex()], "annotative": on })).unwrap();
+}
+
+/// An MTEXT with only its insertion grip: the frame grips are answered like any grip that is not
+/// there, from every way in, and the insertion grip still moves the text.
+fn assert_only_the_insertion_grip(s: &mut Session, h: Handle) {
+    let before = text(s, h);
     let grips = s.grips_of(h).unwrap();
-    assert!((grips[1].x - grips[0].x - 100.0).abs() < 1e-6, "the grip is at the shown width, 2 x 50");
-    s.grip_edit(h, 1, Vec2::new(grips[0].x + 150.0, grips[0].y), GripMode::Stretch).unwrap();
-    let after = text(&s, h);
-    assert!((after.width - 3.0).abs() < 1e-9, "stored at paper size: {}", after.width);
-    assert_eq!((after.height, after.insert), (before.height, before.insert));
+    assert_eq!(grips.len(), 1, "{grips:?}");
+    let to = grips[0] + Vec2::new(40.0, 3.0);
+    let modes = [GripMode::Stretch, GripMode::Move, GripMode::Rotate, GripMode::Scale, GripMode::Mirror];
+    let no_start = s.start_grip_edit(&[(h, 7)]).unwrap_err().to_string();
+    for i in [1, 2] {
+        for mode in modes {
+            let missing = s.grip_edit(h, 7, to, mode).unwrap_err().to_string();
+            assert_eq!(s.grip_edit(h, i, to, mode).unwrap_err().to_string(), missing, "grip {i}, {mode:?}");
+        }
+        assert!(s.execute("grip.stretch", &json!({ "grips": [[h.hex(), i]], "delta": [1, 0] })).is_err(), "grip {i}");
+        assert!(s.execute("grip.move", &json!({ "handle": h.hex(), "index": i, "to": [1, 1] })).is_err(), "grip {i}");
+        assert_eq!(s.start_grip_edit(&[(h, i)]).unwrap_err().to_string(), no_start, "grip {i}");
+    }
+    assert_eq!(text(s, h), before);
+    s.grip_edit(h, 0, to, GripMode::Stretch).unwrap();
+    assert!(s.grips_of(h).unwrap()[0].near(to, 1e-6));
+    s.undo().unwrap();
+    assert_eq!(text(s, h), before);
+}
+
+#[test]
+fn an_annotative_text_has_only_its_insertion_grip() {
+    // Made annotative by its text style, then by the object's own property.
+    for by_style in [true, false] {
+        let mut s = Session::new();
+        if by_style {
+            s.execute("style", &json!({ "name": "Notes", "annotative": true, "current": true })).unwrap();
+        }
+        let r = s.execute("mtext", &json!({"at":[0,5],"text":"AAAA AAAA AAAA","height":1,"width":5})).unwrap();
+        let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+        edit(&mut s, h, |t| t.columns = Some(columns(MTextColumnType::Static, false, vec![])));
+        if !by_style {
+            set_annotative(&mut s, h, true);
+        }
+        // At 1:1, at another scale, and through a viewport that shows that other scale.
+        assert_only_the_insertion_grip(&mut s, h);
+        s.execute("objectscale", &json!({ "handles": [h.hex()], "add": "1:50" })).unwrap();
+        s.execute("setvar", &json!({ "name": "CANNOSCALE", "value": "1:50" })).unwrap();
+        assert_only_the_insertion_grip(&mut s, h);
+        s.execute("setvar", &json!({ "name": "CANNOSCALE", "value": "1:1" })).unwrap();
+        s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+        let vp = s.execute("mview", &json!({ "p1": [0, 0], "p2": [200, 100] })).unwrap();
+        let vh = vp["viewports"][0].as_str().and_then(Handle::parse_hex).unwrap();
+        s.execute("viewport.set", &json!({ "handle": vh.hex(), "scale": "1:50", "center": [0, 0] })).unwrap();
+        s.execute("mspace", &json!({ "handle": vh.hex() })).unwrap();
+        assert_only_the_insertion_grip(&mut s, h);
+    }
+}
+
+#[test]
+fn a_text_whose_style_is_annotative_has_only_its_insertion_grip() {
+    // The style turned annotative after the text was made, so the object holds no scale itself.
+    let (mut s, h) = setup();
+    let style = text(&s, h).style;
+    s.execute("style", &json!({ "name": style, "annotative": true })).unwrap();
+    assert!(s.doc().unwrap().entity(h).unwrap().common.anno_scales.is_empty());
+    assert_only_the_insertion_grip(&mut s, h);
+}
+
+#[test]
+fn switching_to_annotative_and_back_takes_and_returns_the_frame_grips() {
+    let (mut s, h) = setup();
+    edit(&mut s, h, |t| t.columns = Some(columns(MTextColumnType::Static, false, vec![])));
+    let framed = s.grips_of(h).unwrap();
+    assert_eq!(framed.len(), 3);
+    set_annotative(&mut s, h, true);
+    assert_only_the_insertion_grip(&mut s, h);
+    set_annotative(&mut s, h, false);
+    assert_eq!(s.grips_of(h).unwrap(), framed);
+    s.grip_edit(h, 1, framed[1] + Vec2::new(2.0, 0.0), GripMode::Stretch).unwrap();
+    assert!(text(&s, h).width > 5.0);
 }
 
 #[test]
