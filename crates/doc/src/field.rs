@@ -66,6 +66,10 @@ pub(crate) struct FieldCache {
     /// What each `FIELD` object a text links shows (with no [`TextField::loaded`], which is each
     /// text's own), `None` for one that cannot be read; not made until the first lookup.
     fields: Option<HashMap<Handle, Option<TextField>>>,
+    /// Whether each `FIELD` object looked at has no cached text, and whether each child field
+    /// looked at has one ([`Foreign::uncached`]).
+    uncached: HashMap<Handle, bool>,
+    child_shows: HashMap<Handle, bool>,
     /// The bytes read from the field objects.
     parsed: usize,
     /// The bytes made by putting children's texts into them.
@@ -375,7 +379,7 @@ pub struct TextField {
     /// The text the field showed when the file was saved (group 301).
     pub cached: Arc<str>,
     /// What the text read as when the file was loaded, for a field with no cached text of its
-    /// own (or one that could not be read then): the field shows only while the text still has it (an empty text counts). `None` when
+    /// own: the field shows only while the text still has it (an empty text counts). `None` when
     /// it is not known.
     pub loaded: Option<String>,
 }
@@ -387,19 +391,39 @@ impl Foreign {
         self.objects.get(self.object_index.position(&self.objects, h)?)
     }
 
-    /// Whether the text entity `entity` links a field, whether or not [`Self::text_field`] can
-    /// read it: that depends on the limits, and an edit of the text takes the field out anyway.
-    pub fn has_text_field(&self, entity: Handle) -> bool {
-        self.entities.get(&entity).and_then(|x| x.xdict).is_some_and(|x| self.links_field(x))
+    /// Whether the text entity `entity` links a field with no cached text: neither its own nor,
+    /// as a compound field keeps it, its children's. Said by the field objects alone, so it holds
+    /// whether or not [`Self::text_field`] can read the field, which depends on the limits.
+    pub fn text_field_uncached(&self, entity: Handle) -> bool {
+        self.entities.get(&entity).and_then(|x| x.xdict).is_some_and(|x| self.uncached(x))
     }
 
-    /// [`Self::has_text_field`] for the attribute [`Self::attrib_field`] names.
-    pub fn has_attrib_field(&self, insert: Handle, tag: &str, nth: usize) -> bool {
-        self.records.get(&attrib_key(insert, tag, nth)).and_then(|x| x.xdict).is_some_and(|x| self.links_field(x))
+    /// [`Self::text_field_uncached`] for the attribute [`Self::attrib_field`] names.
+    pub fn attrib_field_uncached(&self, insert: Handle, tag: &str, nth: usize) -> bool {
+        self.records.get(&attrib_key(insert, tag, nth)).and_then(|x| x.xdict).is_some_and(|x| self.uncached(x))
     }
 
-    fn links_field(&self, xdict: Handle) -> bool {
-        self.object_index.fields(&self.objects, |cache| self.field_object(xdict, cache)).is_some()
+    fn uncached(&self, xdict: Handle) -> bool {
+        self.object_index.fields(&self.objects, |cache| {
+            let Some(field) = self.field_object(xdict, cache) else { return false };
+            if let Some(&known) = cache.uncached.get(&field) {
+                return known;
+            }
+            let uncached = self.object(field).is_some_and(|o| {
+                o.tags.iter().find(|t| t.code == 301).is_none_or(|t| t.value.is_empty())
+                    && !child_handles(o).any(|c| *cache.child_shows.entry(c).or_insert_with(|| self.has_cached_text(c)))
+            });
+            cache.uncached.insert(field, uncached);
+            uncached
+        })
+    }
+
+    /// Whether the field object `h` has cached text, read or not: a code this reader refuses
+    /// does not take the text away.
+    fn has_cached_text(&self, h: Handle) -> bool {
+        self.object(h)
+            .filter(|o| o.kind.eq_ignore_ascii_case("FIELD"))
+            .is_some_and(|o| o.tags.iter().find(|t| t.code == 301).is_some_and(|t| !t.value.is_empty()))
     }
 
     /// The field of the text entity `entity`, if its extension dictionary holds one
@@ -773,7 +797,8 @@ impl Foreign {
     }
 
     /// Every `FIELD` object an entity or record links as looked up, with the codes of its
-    /// children put in, in handle order; the others take nothing from the budget. One whose code
+    /// children put in, in handle order. The budget comes from the bytes of those fields and of
+    /// every field they reach as a child; others add nothing to it. One whose code
     /// would pass [`MAX_CODE`], or does not fit in what is left of the budget, has none: its text
     /// shows as stored, as with any field that cannot be read. Fields that share a code and
     /// children are put together once between them.
@@ -784,12 +809,19 @@ impl Foreign {
         let mut handles: Vec<Handle> = xdicts.filter_map(|x| self.field_object(x, cache)).collect();
         handles.sort_unstable_by_key(|h| h.0);
         handles.dedup();
-        // All read first: the budget is that of all of them.
+        // All read first: the budget is that of all of them and of every field under them. The
+        // linked ones come first in the queue, and only they are expanded.
         let mut made: HashMap<Handle, Option<TextField>> = handles.iter().map(|&h| (h, None)).collect();
+        let linked = handles.len();
+        let mut seen: HashSet<Handle> = handles.iter().copied().collect();
+        let mut queue = handles;
         let mut children = HashMap::new();
         let mut read = Vec::new();
-        for h in handles {
-            let Some(parsed) = self.object(h).and_then(|o| self.parse_field(o)) else { continue };
+        let mut i = 0;
+        while let Some(h) = queue.get(i).copied() {
+            i += 1;
+            let field = self.object(h).filter(|o| o.kind.eq_ignore_ascii_case("FIELD"));
+            let Some(parsed) = field.and_then(|o| self.parse_field(o)) else { continue };
             cache.parsed += parsed.code.len() + parsed.own.len() + parsed.children.len() * size_of::<Handle>();
             for &c in parsed.children.iter() {
                 children.entry(c).or_insert_with(|| {
@@ -799,8 +831,13 @@ impl Foreign {
                     }
                     child
                 });
+                if seen.insert(c) {
+                    queue.push(c);
+                }
             }
-            read.push((h, parsed));
+            if i <= linked {
+                read.push((h, parsed));
+            }
         }
         let budget = EXPANDED_FLOOR.saturating_add(EXPANDED_PER_PARSED.saturating_mul(cache.parsed));
         let mut expansions: HashMap<(Arc<str>, Arc<[Handle]>), Option<Expanded>> = HashMap::new();
@@ -856,19 +893,7 @@ impl Foreign {
         if own.len() > MAX_CODE {
             return None;
         }
-        // A compound field (`%<\_FldIdx 0>%`) names its child fields by index: the 360 handles
-        // between the child count (90) and the next numeric group (97), in order. A child that
-        // is not a plain field keeps its index mark, which no evaluation matches.
-        let children = field
-            .tags
-            .iter()
-            .skip_while(|t| t.code != 90)
-            .skip(1)
-            .take_while(|t| t.code != 97)
-            .filter(|t| t.code == 360)
-            .filter_map(|t| Handle::parse_hex(t.value.trim()))
-            .take(MAX_CHILDREN)
-            .collect();
+        let children = child_handles(field).collect();
         Some(Parsed { code: code.into(), own: own.into(), children })
     }
 
@@ -883,6 +908,21 @@ impl Foreign {
         let shown = o.tags.iter().find(|t| t.code == 301).map(|t| t.value.as_str()).unwrap_or_default();
         Some(Child { mark: format!("%<{inner}>%").into(), shown: shown.into() })
     }
+}
+
+/// The child fields a compound field (`%<\_FldIdx 0>%`) names by index: the 360 handles between
+/// the child count (90) and the next numeric group (97), in order. A child that is not a plain
+/// field keeps its index mark, which no evaluation matches.
+fn child_handles(field: &ForeignObject) -> impl Iterator<Item = Handle> + '_ {
+    field
+        .tags
+        .iter()
+        .skip_while(|t| t.code != 90)
+        .skip(1)
+        .take_while(|t| t.code != 97)
+        .filter(|t| t.code == 360)
+        .filter_map(|t| Handle::parse_hex(t.value.trim()))
+        .take(MAX_CHILDREN)
 }
 
 /// The dictionary entry `key` of a dictionary's groups: the places of the key (group 3) and of

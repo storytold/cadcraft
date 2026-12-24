@@ -182,7 +182,9 @@ pub(crate) fn adopt_record_xdicts(d: &mut Drawing, src: &Drawing, copied: &[Copi
         // Two records that name one dictionary share its copy.
         let shared = links.contains_key(&root);
         let copy = *links.entry(root).or_insert_with(|| d.new_handle());
-        Arc::make_mut(&mut d.foreign).records.entry(own).or_default().xdict = Some(copy);
+        let f = Arc::make_mut(&mut d.foreign);
+        f.records.entry(own).or_default().xdict = Some(copy);
+        f.forget_fields();
         if !shared {
             roots.push((root, copy, owner));
         }
@@ -231,10 +233,12 @@ pub(crate) fn adopt_record_xdicts(d: &mut Drawing, src: &Drawing, copied: &[Copi
 /// would take over the old block's dictionary.
 pub(crate) fn forget_record_xdict(d: &mut Drawing, name: &str) {
     let key = (BLOCK_ROLES[0].to_string(), name.to_ascii_uppercase());
-    if d.foreign.records.get(&key).is_some_and(|x| x.xdict.is_some())
-        && let Some(x) = Arc::make_mut(&mut d.foreign).records.get_mut(&key)
-    {
-        x.xdict = None;
+    if d.foreign.records.get(&key).is_some_and(|x| x.xdict.is_some()) {
+        let f = Arc::make_mut(&mut d.foreign);
+        if let Some(x) = f.records.get_mut(&key) {
+            x.xdict = None;
+        }
+        f.forget_fields();
     }
 }
 
@@ -678,6 +682,34 @@ mod tests {
         lt.name = "DASHED2".into();
         d.linetypes.push(lt);
         bound(&mut d, "LTYPE", "DASHED2");
+    }
+
+    /// Which fields fit depends on every link, so dropping a record's link forgets those worked
+    /// out so far.
+    #[test]
+    fn dropping_a_records_link_forgets_the_fields_worked_out() {
+        use cadcraft_doc::RawTag;
+        use cadcraft_doc::foreign::{ForeignExtra, ForeignObject};
+
+        let mut d = Drawing::new_metric();
+        let text = d.new_handle();
+        let [dictionary, fields, field] = [d.new_handle(), d.new_handle(), d.new_handle()];
+        let object = |handle, kind: &str, tags: &[(i32, String)]| ForeignObject {
+            handle,
+            kind: kind.into(),
+            tags: tags.iter().map(|(code, value)| RawTag { code: *code, value: value.clone() }).collect(),
+        };
+        let f = Arc::make_mut(&mut d.foreign);
+        f.objects.push(object(dictionary, "DICTIONARY", &[(3, "ACAD_FIELD".into()), (350, fields.hex())]));
+        f.objects.push(object(fields, "DICTIONARY", &[(3, "TEXT".into()), (350, field.hex())]));
+        f.objects.push(object(field, "FIELD", &[(2, "\\AcVar ctab".into()), (301, "MODEL".into())]));
+        f.entities.insert(text, ForeignExtra { xdict: Some(dictionary), ..Default::default() });
+        let key = (BLOCK_ROLES[0].to_string(), "TB".to_string());
+        f.records.insert(key, ForeignExtra { xdict: Some(dictionary), ..Default::default() });
+        assert!(d.foreign.text_field(text).is_some());
+        assert!(d.foreign.object_index.field_cache_bytes() > 0);
+        forget_record_xdict(&mut d, "tb");
+        assert_eq!(d.foreign.object_index.field_cache_bytes(), 0);
     }
 
     #[test]

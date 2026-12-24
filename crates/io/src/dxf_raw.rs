@@ -548,7 +548,6 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
     }
     put_xdata(d, xdata_of);
     keep_attrib_dictionaries(&mut f, (&blocks, &entities), &kept);
-    keep_text_values(&mut f, d);
     for (kind, _, t) in tables.iter().chain(blocks.iter().filter(|(k, _, _)| *k == "BLOCK")) {
         let Some(key) = head(t).handle.and_then(|h| ids.get(&h).cloned()) else { continue };
         let x = extra(kind, t, *kind == "BLOCK", false, &kept);
@@ -556,6 +555,8 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
             f.records.entry(key).or_insert(x);
         }
     }
+    // After every link is in: fields are looked up through them.
+    keep_text_values(&mut f, d);
     keep_placements(&mut f, d);
     // The classes of kept objects and of entities of types CADCraft doesn't model.
     let mut types: HashSet<String> = f.objects.iter().map(|o| up(&o.kind)).collect();
@@ -686,7 +687,7 @@ fn keep_attrib_dictionaries(f: &mut Foreign, (blocks, entities): (&Recs, &Recs),
     }
 }
 
-/// What each text whose field has no cached text, or cannot be read, read as at load, the empty
+/// What each text whose field has no cached text read as at load, the empty
 /// text too: the field shows only while its text still reads so
 /// ([`cadcraft_doc::field::TextField::loaded`]), and an edited text is saved without it. A text
 /// longer than the field code limit is not recorded.
@@ -699,17 +700,14 @@ fn keep_text_values(f: &mut Foreign, d: &Drawing) {
             EntityKind::AttDef(a) => &a.text.value,
             _ => continue,
         };
-        if value.len() <= cadcraft_doc::field::MAX_CODE && f.has_text_field(e.handle) && f.text_field(e.handle).is_none_or(|x| x.cached.is_empty()) {
+        if value.len() <= cadcraft_doc::field::MAX_CODE && f.text_field_uncached(e.handle) {
             values.push((e.handle, value.clone()));
         }
     }
     f.text_values.extend(values);
     let mut values = Vec::new();
     for_each_attrib(d, |insert, tag, nth, value| {
-        if value.len() <= cadcraft_doc::field::MAX_CODE
-            && f.has_attrib_field(insert, tag, nth)
-            && f.attrib_field(insert, tag, nth).is_none_or(|x| x.cached.is_empty())
-        {
+        if value.len() <= cadcraft_doc::field::MAX_CODE && f.attrib_field_uncached(insert, tag, nth) {
             values.push((cadcraft_doc::field::attrib_key(insert, tag, nth), value.to_string()));
         }
     });

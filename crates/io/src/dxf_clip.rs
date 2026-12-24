@@ -360,6 +360,7 @@ fn forget(f: &mut Foreign, idx: &Index, h: Handle, all_gone: &mut HashSet<Handle
         if f.entities.get(&h).is_some_and(|x| x.is_empty()) {
             f.entities.remove(&h);
         }
+        f.forget_fields();
     }
     all_gone.extend(gone);
 }
@@ -504,6 +505,7 @@ pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
                 idx.insert(h, f.objects.len());
                 f.objects.push(dictionary(h, insert));
                 f.entities.entry(insert).or_default().xdict = Some(h);
+                f.forget_fields();
                 h
             }
         };
