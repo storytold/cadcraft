@@ -112,6 +112,34 @@ fn torient_goes_by_the_ucs_and_takes_an_angle() {
 }
 
 #[test]
+fn torient_turns_slanted_text_and_text_between_two_points_in_one_place() {
+    let mut s = Session::new();
+    // The slant leans the letters out of the box they are placed by.
+    let h = made(&mut s, "text", json!({"at": [10, 5], "text": "HIH", "height": 2, "rotation": 180}));
+    change(&mut s, h, |t| t.oblique = std::f64::consts::FRAC_PI_4);
+    let before = ink(s.doc().unwrap(), text(&s, h));
+    s.execute("torient", &json!({"handles": [h.hex()]})).unwrap();
+    same(before, ink(s.doc().unwrap(), text(&s, h)), "slanted");
+
+    // Fit text whose two points are one is drawn at the rotation it is stored with.
+    for justify in ["A", "F"] {
+        let h = made(&mut s, "text", json!({"at": [10, 5], "text": "HIH", "height": 2, "justify": justify, "rotation": 180}));
+        let t = text(&s, h);
+        assert!(t.align_pt.is_none_or(|p| p.xy() == t.insert.xy()), "the case this test is about");
+        let before = ink(s.doc().unwrap(), t);
+        assert_eq!(s.execute("torient", &json!({"handles": [h.hex()]})).unwrap()["changed"], 1);
+        same(before, ink(s.doc().unwrap(), text(&s, h)), justify);
+        assert_eq!(degrees(text(&s, h).rotation), 0.0);
+    }
+
+    // Texts in one line are in one line after it, whichever letters they have.
+    let row = ["Room", "gym"].map(|t| made(&mut s, "text", json!({"at": [10, 5], "text": t, "height": 2, "rotation": 180})));
+    s.execute("torient", &json!({"handles": row.map(|h| h.hex())})).unwrap();
+    let [a, b] = row.map(|h| text(&s, h).insert.y);
+    assert!((a - b).abs() < 1e-9, "{a} and {b}");
+}
+
+#[test]
 fn torient_turns_mtext_about_its_lines_and_attributes_each_by_itself() {
     let mut s = Session::new();
     // A short line at the left of a wide column.
@@ -174,6 +202,18 @@ fn textfit_changes_the_width_and_nothing_else() {
         assert!((to.y - from.y).abs() < 1e-9 && (ink.max.y - up).abs() < 1e-9, "{justify}: the height stays");
         assert!(ink.min.x >= start - 0.1 && ink.max.x <= start + 30.1, "{justify}: {ink:?} from {start}");
     }
+}
+
+/// A text written backwards runs from its start to the left.
+#[test]
+fn textfit_measures_a_backwards_text_the_way_it_runs() {
+    let mut s = Session::new();
+    let h = made(&mut s, "text", json!({"at": [0, 0], "text": "Hello", "height": 2}));
+    change(&mut s, h, |t| t.backwards = true);
+    assert!(s.execute("textfit", &json!({"handle": h.hex(), "end": [10, 0]})).is_err(), "behind its start");
+    s.execute("textfit", &json!({"handle": h.hex(), "end": [-10, 0]})).unwrap();
+    let ink = ink(s.doc().unwrap(), text(&s, h));
+    assert!(ink.max.x <= 0.1 && ink.min.x >= -10.1 && ink.width() > 8.0, "{ink:?}");
 }
 
 #[test]

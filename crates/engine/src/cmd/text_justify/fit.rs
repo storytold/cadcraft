@@ -51,7 +51,8 @@ fn fitted(d: &Drawing, t: &Text, start: Option<Vec2>, reach: Reach) -> std::resu
     let width = match reach {
         Reach::Width(w) => w,
         // Along the text: a point off its line, as at a cell's edge, does not turn it.
-        Reach::To(p) => (p - start).dot(Vec2::from_angle(f.rot)),
+        // One written backwards runs the other way.
+        Reach::To(p) => (p - start).dot(Vec2::from_angle(f.rot)) * if f.backwards { -1.0 } else { 1.0 },
     };
     if !(width.is_finite() && width > 0.0) {
         return Err("The text must end after it starts.".into());

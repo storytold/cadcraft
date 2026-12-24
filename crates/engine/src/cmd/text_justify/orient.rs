@@ -51,6 +51,14 @@ impl Facing {
     }
 }
 
+/// The middle of what is drawn across a text that faces `rot`, at half its height: `middle` is the
+/// middle of its box. Slanted letters lean out of the box, and lines can be shorter than it. Up and
+/// down the box counts, not the letters: `Room` and `gym` turned side by side stay in one line.
+fn middle_of(drawn: impl Iterator<Item = Vec2>, middle: Vec2, rot: f64) -> Vec2 {
+    let drawn = Bounds2::from_points(drawn.map(|p| p.rotate(-rot)));
+    if drawn.is_empty() { middle } else { Vec2::new(drawn.center().x, middle.rotate(-rot).y).rotate(rot) }
+}
+
 /// The turn that makes `t` face as asked, about its middle; none when it already does.
 fn text_turn(d: &Drawing, t: &Text, facing: Facing) -> Option<(Vec2, f64)> {
     let sized = Text { height: d.text_height(t), ..t.clone() };
@@ -58,7 +66,8 @@ fn text_turn(d: &Drawing, t: &Text, facing: Facing) -> Option<(Vec2, f64)> {
     // Written backwards and upside down, a text looks turned half way round.
     let seen = if f.backwards && f.upside_down { f.rot + PI } else { f.rot };
     let by = facing.turn(seen)?;
-    let middle = text_anchor(&sized, &f, (HAlign::Center, VAlign::Middle));
+    let shaped = cadcraft_render::place_text_entity(d, t, &t.value).0;
+    let middle = middle_of(shaped.outlines().into_iter().flatten(), text_anchor(&sized, &f, (HAlign::Center, VAlign::Middle)), f.rot);
     (middle.x.is_finite() && middle.y.is_finite()).then_some((middle, by))
 }
 
@@ -68,9 +77,9 @@ fn mtext_turn(d: &Drawing, m: &MText, facing: Facing) -> Option<(Vec2, f64)> {
     let by = facing.turn(m.rotation)?;
     let probe = MText { insert: Vec3::new(0.0, 0.0, 0.0), rotation: 0.0, ..m.clone() };
     let laid = cadcraft_render::layout_mtext_entity(d, &probe);
-    // The layout's box is as wide as the column; the lines are as wide as what they draw.
-    let drawn = Bounds2::from_points(laid.strokes.iter().flatten().copied());
-    let middle = if drawn.is_empty() { Vec2::ZERO } else { Vec2::new(drawn.center().x, laid.bounds.center().y) };
+    // The layout's box is as wide as the column; with nothing drawn the text turns where it is.
+    let drawn = laid.strokes.iter().any(|s| !s.is_empty());
+    let middle = if drawn { middle_of(laid.strokes.iter().flatten().copied(), laid.bounds.center(), 0.0) } else { Vec2::ZERO };
     (middle.x.is_finite() && middle.y.is_finite()).then(|| (m.insert.xy() + middle.rotate(m.rotation), by))
 }
 

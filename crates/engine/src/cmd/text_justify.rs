@@ -121,12 +121,12 @@ fn frame(d: &Drawing, t: &Text) -> Frame {
         backwards: t.backwards,
         upside_down: t.upside_down,
     };
-    if let (true, Some(end)) = (two_points(t.halign), t.align_pt) {
-        // As the renderer fits it between its points.
+    // As the renderer fits it between its points; with both in one place it is drawn as it is.
+    if let (true, Some(end)) = (two_points(t.halign), t.align_pt.filter(|end| t.insert.xy().dist(end.xy()) > 1e-12)) {
         let len = t.insert.xy().dist(end.xy());
         let plain = TextParams { h: cadcraft_fonts::Align::Left, v: cadcraft_fonts::VAlign::Baseline, align_pt: None, ..p };
         let w = place(&f.font, &t.value, &plain).0.width;
-        if w > 1e-12 && len > 1e-12 {
+        if w > 1e-12 {
             let k = len / w;
             if t.halign == HAlign::Aligned {
                 f.height *= k;
