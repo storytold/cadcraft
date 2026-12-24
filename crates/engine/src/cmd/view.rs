@@ -404,6 +404,7 @@ fn run_layout_set(s: &mut Session, p: &Value) -> Result<Value> {
         Space::Paper(l.name.clone())
     };
     s.pending_window = None;
+    s.space_switches = s.space_switches.wrapping_add(1);
     let (vw, vh) = s.viewport_px;
     let st = s.state_mut()?;
     st.space = space.clone();
