@@ -464,7 +464,19 @@ fn split_thai(word: Vec<(Seg, usize)>) -> Vec<Vec<(Seg, usize)>> {
 /// Whether `t` is spread by `f`'s tracking. Right-to-left text is shaped as a whole, so it keeps
 /// its normal spacing.
 fn tracked(f: &Fmt, t: &str) -> bool {
-    (f.tracking - 1.0).abs() > 1e-9 && !crate::bidi::has_rtl(t)
+    (f.tracking - 1.0).abs() > 1e-9 && !decoded_rtl(t)
+}
+
+/// Whether `t` holds right-to-left text once its `%%` codes and `\U+XXXX` escapes are read: the
+/// characters tracking spreads are the decoded ones, not the spelling of the codes.
+fn decoded_rtl(t: &str) -> bool {
+    crate::bidi::has_rtl(t) || (t.contains(['%', '\\']) && crate::decode_controls(t).iter().any(|&(c, ..)| crate::bidi::is_rtl(c)))
+}
+
+/// Whether `seg` is text that decodes to no character (`%%u` alone, say): it draws nothing, so
+/// it neither ends a word's tracking nor settles the tracking owed before it.
+fn decodes_empty(seg: &Seg) -> bool {
+    matches!(seg, Seg::Text(t) if t.contains('%') && crate::decode_controls(t).is_empty())
 }
 
 /// `t` cut where tracking spreads it: each piece is a grapheme cluster (UAX #29), what a reader
@@ -547,7 +559,7 @@ fn text_width_in(f: &Fmt, t: &str) -> f64 {
 
 /// Whether `seg` is right-to-left text, which tracking leaves as it is (see [`tracked`]).
 fn seg_rtl(seg: &Seg) -> bool {
-    matches!(seg, Seg::Text(t) if crate::bidi::has_rtl(t))
+    matches!(seg, Seg::Text(t) if decoded_rtl(t))
 }
 
 /// The width of a space between words in format `f`, tracked like any character, except next to
@@ -573,10 +585,12 @@ fn seg_trail(seg: &Seg, f: &Fmt) -> f64 {
 }
 
 /// The width of a word's segments set one after the other, each in its format: the tracking after
-/// every segment but the last counts.
+/// every segment but the last one that draws something counts (a segment that decodes to no
+/// character, see [`decodes_empty`], has nothing after it to track).
 fn run_width<'f>(segments: &[(Seg, usize)], fmt: impl Fn(usize) -> &'f Fmt) -> f64 {
     let widths: f64 = segments.iter().map(|(segment, format)| seg_width(segment, fmt(*format))).sum();
-    let trails: f64 = segments.iter().rev().skip(1).map(|(segment, format)| seg_trail(segment, fmt(*format))).sum();
+    let trails: f64 =
+        segments.iter().filter(|(segment, _)| !decodes_empty(segment)).rev().skip(1).map(|(segment, format)| seg_trail(segment, fmt(*format))).sum();
     widths + trails
 }
 
@@ -805,9 +819,15 @@ fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64) -> Vec<Line
                     }
                     pending_space = None;
                     for (segment, format) in segments {
-                        settle(&mut line);
+                        // A segment that draws nothing leaves the tracking before it pending.
+                        let empty = decodes_empty(segment);
+                        if !empty {
+                            settle(&mut line);
+                        }
                         let segment_width = seg_width(segment, fmt(*format));
-                        line.trail = seg_trail(segment, fmt(*format));
+                        if !empty {
+                            line.trail = seg_trail(segment, fmt(*format));
+                        }
                         line.max_h = line.max_h.max(fmt(*format).height);
                         let at = line.chars;
                         let plain = seg_plain(segment);
@@ -1054,6 +1074,24 @@ mod tests {
         assert!(!tracked(&base, hebrew));
         assert!((text_width_in(&base, hebrew) - text_width(&base.font, hebrew, 1.0, 1.0)).abs() < 1e-12);
         assert!(tracked(&base, "HH"));
+        // Right-to-left characters a `\U+XXXX` escape stands for count as well.
+        assert!(!tracked(&base, "\\U+05E9\\U+05DC"));
+        assert!(tracked(&base, "H%%d"));
+    }
+
+    /// A segment that decodes to no character draws nothing, so the tracking after the text
+    /// before it counts only once something visible follows (both layouts).
+    #[test]
+    fn tracking_waits_for_a_visible_character_after_a_segment_that_decodes_to_nothing() {
+        let width = |s: &str| {
+            let b = lay(s, 0.0).bounds;
+            b.max.x - b.min.x
+        };
+        for para in ["", "\\pxi0;"] {
+            let at = |s: &str| width(&format!("{para}{s}"));
+            assert!((at("\\T2;H{\\C1;%%u}") - at("\\T2;H")).abs() < 1e-6);
+            assert!((at("\\T2;H{\\C1;%%u}X") - at("\\T2;H{\\C2;X}")).abs() < 1e-6);
+        }
     }
 
     /// Tracking spreads what a reader sees as characters: grapheme clusters, so a joined emoji,
