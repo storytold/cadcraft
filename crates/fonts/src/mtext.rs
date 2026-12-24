@@ -522,10 +522,11 @@ impl Tracked {
         track_clusters(&self.text)
     }
 
-    /// Whether the character at byte `at` is underlined and overlined.
-    fn rules_at(&self, at: usize) -> (bool, bool) {
-        let i = self.rules.partition_point(|&(start, ..)| start < at);
-        self.rules.get(i).map_or((false, false), |&(_, under, over)| (under, over))
+    /// Whether any character at the bytes `from..to` (a cluster) is underlined, and whether any is
+    /// overlined: a toggle typed inside a cluster rules the whole of it.
+    fn rules_in(&self, from: usize, to: usize) -> (bool, bool) {
+        let i = self.rules.partition_point(|&(start, ..)| start < from);
+        self.rules.iter().skip(i).take_while(|&&(start, ..)| start < to).fold((false, false), |(u, o), &(_, under, over)| (u || under, o || over))
     }
 }
 
@@ -642,7 +643,7 @@ fn seg_shape(seg: &Seg, format: &Fmt, origin_x: f64, budget: &Allowance) -> Shap
                 let piece = put(cluster, height, Vec2::new(at, 0.0));
                 spent += Allowance::cost(&piece);
                 out.extend(piece);
-                let (under, over) = text.rules_at(start);
+                let (under, over) = text.rules_in(start, start + cluster.len());
                 let end = if under || over { at + text_width(&format.font, cluster, height, format.wf) } else { at };
                 spans.push((at, end, under, over));
                 start += cluster.len();
@@ -1044,6 +1045,16 @@ mod tests {
         let end = |s: &str| lay(s, 0.0).bounds.max.x;
         assert!(rule[0].x > end("\\T2;A"), "{rule:?}");
         assert!((rule[1].x - end("\\T2;ABC")).abs() < 1e-6, "{rule:?}");
+    }
+
+    /// A toggle typed inside a tracked cluster rules the whole cluster: `%%u` between a letter and
+    /// its vowel sign still draws the line.
+    #[test]
+    fn a_toggle_inside_a_tracked_cluster_rules_the_cluster() {
+        for (coded, plain) in [("\u{915}%%u\u{93E}%%u", "\u{915}\u{93E}"), ("\u{915}%%o\u{93E}%%o", "\u{915}\u{93E}")] {
+            let ruled = lay(&format!("\\T2;{coded}"), 0.0).strokes.len();
+            assert_eq!(ruled, lay(&format!("\\T2;{plain}"), 0.0).strokes.len() + 1, "{coded}");
+        }
     }
 
     /// The format allows tracking from 0.75 to 4 times: a value outside is held to the nearest end, and
