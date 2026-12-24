@@ -309,9 +309,8 @@ fn insert_distance(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], p: Vec2
         win,
         &mut boxes,
     );
-    let size = boxes.bytes();
+    boxes.trim(hit_geom_cache::MAX_IDLE_BOX_BYTES, hit_geom_cache::MAX_BOX_BYTES);
     drop(boxes);
-    hit_geom_cache::boxes_grown(&kept, size);
     insert_polylines_near(&near, Some(win)).iter().map(|pl| dist_to_polyline(pl, p)).fold(f64::INFINITY, f64::min)
 }
 
@@ -538,9 +537,12 @@ mod hit_geom_cache {
     /// cache, rather than pushing out everything else.
     const MAX_ENTRY_BYTES: usize = MAX_BYTES / 8;
 
-    /// The most the boxes of block objects ([`Cache::boxes`]) may take beside the entries: those of
-    /// some 500,000 objects. Past it they are measured again as they are needed.
-    pub(super) const MAX_BOX_BYTES: usize = MAX_BYTES;
+    /// The most the boxes of block objects ([`Cache::boxes`]) may take beside the entries when the
+    /// picks have moved on from some of the blocks: those of some 500,000 objects.
+    pub(super) const MAX_IDLE_BOX_BYTES: usize = MAX_BYTES;
+    /// The most they may take while the picks use them all: those of more than the 2,000,000
+    /// objects one build draws of blocks. Past it they are measured again as they are needed.
+    pub(super) const MAX_BOX_BYTES: usize = 5 * MAX_BYTES;
 
     /// About how many bytes an entry holds: the copy of the object it is checked against (by its
     /// serialised size, so a proxy object's tags and graphics, which can run to megabytes, count)
@@ -634,7 +636,7 @@ mod hit_geom_cache {
         /// The boxes of block objects measured by picks on references kept in part
         /// ([`Hit::partial`]), for the next: they depend on the context alone, so one set serves
         /// every reference and every tolerance (each zoom level has its own). Counted apart from
-        /// `bytes`, up to [`MAX_BOX_BYTES`] ([`boxes_grown`]).
+        /// `bytes`, up to [`MAX_BOX_BYTES`].
         boxes: Arc<Mutex<BlockBoxes>>,
     }
 
@@ -828,17 +830,6 @@ mod hit_geom_cache {
     pub(super) fn block_boxes(d: &Drawing, frozen: &[String]) -> Arc<Mutex<BlockBoxes>> {
         let generation = generation_in_scope(d, frozen);
         lock().as_ref().filter(|c| c.generation == generation).map(|c| c.boxes.clone()).unwrap_or_default()
-    }
-
-    /// Says that `boxes` ([`block_boxes`]) now take `size` bytes: past [`MAX_BOX_BYTES`] they are
-    /// not kept for the next pick.
-    pub(super) fn boxes_grown(boxes: &Arc<Mutex<BlockBoxes>>, size: usize) {
-        if size > MAX_BOX_BYTES
-            && let Some(c) = lock().as_mut()
-            && Arc::ptr_eq(&c.boxes, boxes)
-        {
-            c.boxes = Default::default();
-        }
     }
 }
 
@@ -4012,9 +4003,9 @@ mod hit_geom_cache_tests {
     }
 
     /// The boxes a pick measures of a huge block's objects serve picks at every zoom level and on
-    /// every reference to it, and past their limit are not kept.
+    /// every reference to it.
     #[test]
-    fn the_boxes_of_a_huge_block_are_kept_once_and_within_a_limit() {
+    fn the_boxes_of_a_huge_block_are_kept_once() {
         let (mut d, e) = huge_block_with_a_hatch();
         let EntityKind::Insert(mut ins) = e.kind.clone() else { panic!("a reference") };
         ins.insert = Vec3::new(0.0, 5_000.0, 0.0);
@@ -4029,13 +4020,6 @@ mod hit_geom_cache_tests {
         let _ = insert_distance(&d, &e, 0.2, &[], Vec2::new(5.0, 3.0), 1.0);
         let _ = insert_distance(&d, &other, 0.1, &[], Vec2::new(5.0, 5_003.0), 0.5);
         assert_eq!(size(), measured, "another zoom level or reference measures nothing more");
-        let still_kept = || Arc::ptr_eq(&boxes, &hit_geom_cache::block_boxes(&d, &[]));
-        hit_geom_cache::boxes_grown(&boxes, hit_geom_cache::MAX_BOX_BYTES);
-        assert!(still_kept(), "boxes within the limit are kept");
-        hit_geom_cache::boxes_grown(&Arc::default(), hit_geom_cache::MAX_BOX_BYTES + 1);
-        assert!(still_kept(), "nor does another set, replaced since, take them away");
-        hit_geom_cache::boxes_grown(&boxes, hit_geom_cache::MAX_BOX_BYTES + 1);
-        assert!(!still_kept(), "boxes past it are not");
     }
 
     /// An object too large to keep (a proxy object carrying megabytes of data) is drawn again each
