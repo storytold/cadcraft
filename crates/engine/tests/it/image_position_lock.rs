@@ -241,6 +241,7 @@ fn direct_placement_edits_refuse_atomically_and_unlock_allows_them() {
     refused(&mut s, "grip.stretch", json!({ "handle": hx, "index": 0, "to": [5, 5] }));
     refused(&mut s, "grip.move", json!({ "handles": [hx], "base": [0, 0], "to": [5, 5], "mode": "move" }));
     refused(&mut s, "grip.rotate", json!({ "handles": [hx], "base": [0, 0], "angle": 45 }));
+    refused(&mut s, "grip.mirror", json!({ "handles": [hx], "base": [0, 0], "to": [10, 10] }));
     refused(&mut s, "stretch", json!({ "window": [[-10, -10], [20, 10]], "delta": [5, 0] }));
     refused(&mut s, "stretch", json!({ "fence": [[-1, 2], [9, 2]], "delta": [5, 0] }));
     refused(&mut s, "chspace", json!({ "handles": [hx], "to": "Layout1" }));

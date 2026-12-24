@@ -175,6 +175,7 @@ pub(crate) fn mirror_kind(k: &mut EntityKind, m: &Mat3) {
 
 /// The grip edit's MIRROR: [`transform_entities`], with hatch fills as MIRROR leaves them.
 pub(crate) fn mirror_grips(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
+    crate::image_lock::refuse_moved(s, hs, copy)?;
     refuse_ole_frames(s, hs, m, copy)?;
     let pairs = clip_pairs(s, hs);
     let done = edit_entities(s, hs, copy, &pairs, |e| {
