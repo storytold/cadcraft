@@ -265,3 +265,62 @@ fn a_list_cut_at_a_limit_shows_the_edit() {
     assert!(list.truncated);
     assert_eq!(list.prims, build(&erased, &Space::Model, &opts()).prims);
 }
+
+/// Runs past a dash limit are drawn continuous. Which ones, and how many, depends on every other
+/// run, so such an edit is left to a full build.
+#[test]
+fn dash_limits_are_left_to_a_full_build() {
+    let mut empty = Drawing::new_imperial();
+    // 1,024 elements in a period of 1: a line of 1,950 visits nearly 2,000,000 of them.
+    let mut pattern = vec![1.0 / 1024.0];
+    pattern.resize(1024, -1.0 / 1024.0);
+    empty.linetypes.push(cadcraft_doc::Linetype::simple("FINE", "", &pattern));
+    empty.linetypes.push(cadcraft_doc::Linetype::simple("LONG", "", &[0.5, -0.25]));
+    let add = |d: &mut Drawing, linetype: &str, len: f64| {
+        let common = Common { linetype: linetype.into(), ..Common::default() };
+        let y = d.model.len() as f64;
+        d.add(&Space::Model, common, EntityKind::Line(Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(len, y, 0.0) })).unwrap()
+    };
+    let o = Options::default();
+    let update = |list: &mut DisplayList, a: &Drawing, b: &Drawing| rebuild_changed(list, a, b, &Space::Model, &o, 0.0);
+    // The whole build's limit: one more line than it has dashes for.
+    let mut fits = empty.clone();
+    let mut last = Handle(0);
+    while build(&fits, &Space::Model, &o).undashed == 0 {
+        last = add(&mut fits, "FINE", 1950.0);
+        assert!(fits.model.len() < 100);
+    }
+    let past = fits.clone();
+    fits.model.remove(last);
+    let mut list = build(&fits, &Space::Model, &o);
+    assert_eq!(list.undashed, 0);
+    assert!(!update(&mut list, &fits, &past));
+    // One run's limit: erased, it is no longer counted.
+    let mut long = empty.clone();
+    let h = add(&mut long, "LONG", 750_000.75);
+    let mut list = build(&long, &Space::Model, &o);
+    assert_eq!(list.undashed, 1);
+    assert!(!update(&mut list, &long, &empty));
+    let mut list = build(&empty, &Space::Model, &o);
+    assert!(!update(&mut list, &empty, &long), "{h:?}");
+}
+
+/// The bounds take in the part of a cut image that shows, which its corners don't tell.
+#[test]
+fn bounds_with_a_cut_image_are_left_to_a_full_build() {
+    let before = drawing(60);
+    let whole = build(&before, &Space::Model, &opts());
+    let mut list = whole.clone();
+    let square = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)].map(|(x, y)| Vec2::new(x, y));
+    list.images[0].clips = vec![square.to_vec()];
+    let at_edge = |h: &Handle| {
+        let points = whole.prims.iter().filter(|p| p.handle == *h).flat_map(|p| whole.points(p));
+        points.into_iter().any(|q| q.x <= whole.bounds.min.x || q.y >= whole.bounds.max.y)
+    };
+    let (edge, inside): (Vec<_>, Vec<_>) = before.model.handles().into_iter().partition(at_edge);
+    for (h, done) in [(edge[0], false), (inside[5], true)] {
+        let mut after = before.clone();
+        after.model.remove(h);
+        assert_eq!(update(&mut list.clone(), &before, &after), done);
+    }
+}
