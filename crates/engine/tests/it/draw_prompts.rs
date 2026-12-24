@@ -161,12 +161,18 @@ fn line_enter_continues_the_last_line_or_arc() {
     s.script("3\n").unwrap();
     // Relative polar tracking measures from the segment drawn.
     assert!(s.last_segment.is_some_and(|(a, b)| a.near(at(10.0, 0.0), 1e-9) && b.near(at(10.0, -3.0), 1e-9)), "{:?}", s.last_segment);
-    // Undo asks for the length again; then points as usual.
-    s.script("U\n4\n@1,0\n\n").unwrap();
+    // Undo asks for the length again, and once more for the first point, where Enter finds the
+    // same end; then points as usual.
+    s.script("U\nU\n\n4\n@1,0\n\n").unwrap();
     let lines = drawn_lines(&s);
     let near = |a: Vec2, b: Vec2| a.near(b, 1e-9);
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert!(near(lines[0].0, at(10.0, 0.0)) && near(lines[0].1, at(10.0, -4.0)) && near(lines[1].1, at(11.0, -4.0)), "{lines:?}");
+
+    // A first point given after Undo is an ordinary one: the next point is asked, not a length.
+    let mut s = Session::new();
+    s.script("ARC 0,0 5,5 10,0\nLINE\n\nU\n20,0\n@1,0\n\n").unwrap();
+    assert_eq!(drawn_lines(&s), [(at(20.0, 0.0), at(21.0, 0.0))]);
 
     let mut s = Session::new();
     s.script("LINE\n\n").unwrap();

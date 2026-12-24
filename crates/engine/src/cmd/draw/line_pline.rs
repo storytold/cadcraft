@@ -133,7 +133,7 @@ impl Interactive for LineM {
     fn prompt(&self, _s: &Session) -> Prompt {
         match self.pts.len() {
             1 if self.tangent.is_some() => {
-                Prompt::new("Specify length of line", Accept::POINT_OR_NUMBER).base_opt(self.pts.last().copied()).distance()
+                Prompt::new("Specify length of line", Accept::POINT_OR_NUMBER).kw(&["Undo"]).base_opt(self.pts.last().copied()).distance()
             }
             0 if self.first.is_some() => Prompt::new("Specify next point", Accept::POINT).kw(&["Undo"]).deferred(),
             0 => Prompt::new("Specify first point", Accept::POINT).deferred(),
@@ -166,7 +166,7 @@ impl Interactive for LineM {
                 _ => {}
             }
         }
-        if self.tangent.is_some() && self.pts.len() == 1 {
+        if self.tangent.is_some() && self.pts.len() == 1 && !matches!(&i, Input::Keyword(k) if k == "Undo") {
             let len = match &i {
                 Input::Text(t) => number(t).ok_or_else(|| crate::EngineError::Other("Requires numeric distance or point.".into()))?,
                 Input::Point(p) => self.pts.last().map_or(0.0, |a| a.dist(*p)),
@@ -222,6 +222,14 @@ impl Interactive for LineM {
                 }
                 self.pts.pop();
                 self.zs.pop();
+                if self.pts.is_empty() {
+                    self.tangent = None;
+                } else if let (Some(_), [a], [z]) = (self.tangent, self.pts.as_slice(), self.zs.as_slice()) {
+                    // LASTPOINT tells which way a clockwise arc ran: Enter must find the same end
+                    // again after the next Undo.
+                    s.last_point = *a;
+                    s.last_point_z = (*a, *z);
+                }
                 Ok(Step::Continue)
             }
             Input::Keyword(k) if k == "Close" => {
