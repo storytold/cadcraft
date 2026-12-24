@@ -104,7 +104,11 @@ fn drawn_lines(
         if !ran_out {
             break;
         }
-        (out, ran_out) = lines(&fill_loops(h, tol * factor));
+        let (again, short) = lines(&fill_loops(h, tol * factor));
+        // Flatter arcs can reach a little further, and a family then pass the limit on its lines.
+        if again.len() >= out.len() {
+            (out, ran_out) = (again, short);
+        }
     }
     out
 }
@@ -1007,20 +1011,30 @@ mod tests {
         assert_eq!(drawn_region(&ignore, 0.05, crate::Options::default().coarser_hatches, true), drawn_region(&plain, 0.05, &[], true));
     }
 
-    /// Lines across thousands of discs sampled finely, more work than one hatch may take, still reach
-    /// the far end of the hatch when the arcs may be flatter.
+    /// Lines across thousands of discs sampled finely, more work than one hatch may take, are all
+    /// drawn when the arcs may be flatter.
     #[test]
     fn lines_across_many_finely_drawn_discs_are_all_drawn() {
         let h = Hatch { pattern: "ANSI31".into(), solid: false, ..discs(in_rows(4000), 0) };
         let d = Drawing::new_metric();
-        let extent = |tol: f64, coarser: &[f64]| {
+        let count = |tol: f64, coarser: &[f64]| {
             let (loops, _, left) = drawn_region(&h, tol, coarser, false);
-            let lines = drawn_lines(&h, loops, tol, left, |loops| pattern_lines_until(&d, &h, loops, 0.0, None, None));
-            Bounds2::from_points(lines.into_iter().flatten())
+            drawn_lines(&h, loops, tol, left, |loops| pattern_lines_until(&d, &h, loops, 0.0, None, None)).len()
         };
-        let whole = extent(0.05, &[]);
-        assert!(!extent(0.005, &[]).expand(1.0).contains_box(&whole), "the lines fit without it");
-        assert!(extent(0.005, &[3.0, 10.0]).expand(1.0).contains_box(&whole));
+        // A line that only grazes a disc may miss its flatter copy.
+        let most = count(0.05, &[]) * 99 / 100;
+        assert!(count(0.005, &[]) < most, "the lines fit without it");
+        assert!(count(0.005, &[3.0, 10.0]) >= most);
+    }
+
+    /// Lines that didn't all fit are kept when flatter arcs give fewer still.
+    #[test]
+    fn a_flatter_try_never_leaves_fewer_lines() {
+        let h = discs(in_rows(2), 0);
+        let line = vec![Vec2::ZERO, Vec2::new(1.0, 0.0)];
+        let fine = fill_loops(&h, 0.005);
+        let lines = |loops: &[Vec<Vec2>]| if loops == fine { (vec![line.clone(); 3], true) } else { (Vec::new(), false) };
+        assert_eq!(drawn_lines(&h, fine.clone(), 0.005, &[3.0, 10.0], lines).len(), 3);
     }
 
     /// A disc a file holds twice is dropped, not cancelled out, also after more discs than the budget
