@@ -9,9 +9,10 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use cadcraft_doc::{Drawing, EntityStore, MAX_BLOCK_DEPTH, XrefStatus};
+use cadcraft_doc::{Drawing, EntityKind, EntityStore, MAX_BLOCK_DEPTH, XrefStatus};
 
 use super::load::{Sym, has_prefix, rename_refs};
+use crate::cmd::{bad, blocks::roomtag};
 
 /// The xref a dependent name belongs to and the rest of the name (`xref|rest`).
 fn split(name: &str) -> Option<(&str, &str)> {
@@ -104,16 +105,31 @@ const TABLES: [Sym; 7] = [Sym::Linetype, Sym::Style, Sym::Layer, Sym::DimStyle, 
 
 /// XREF Bind: xref `key` (loaded) becomes a normal block, its dependent symbols the host's.
 /// Returns the messages to show.
-pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> Result<Vec<String>, String> {
-    let b = d.block(key).ok_or_else(|| format!("no xref \"{key}\""))?;
+pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> crate::Result<Vec<String>> {
+    let b = d.block(key).ok_or_else(|| bad("-xref", format!("no xref \"{key}\"")))?;
     if b.xref_path.is_none() {
-        return Err(format!("\"{key}\" is not an xref"));
+        return Err(bad("-xref", format!("\"{key}\" is not an xref")));
     }
     if b.xref_status != XrefStatus::Loaded {
-        return Err(format!("xref \"{key}\" is not loaded"));
+        return Err(bad("-xref", format!("xref \"{key}\" is not loaded")));
     }
     let key = b.name.clone();
     let prefix = format!("{key}|");
+    if insert {
+        let destination = |name: &str| {
+            let rest = name.get(prefix.len()..).filter(|_| has_prefix(name, &prefix))?;
+            d.block(&bound_name(d, Sym::Block, &key, rest, true, None))
+        };
+        // Check the root and the dependent blocks that will survive the merge.
+        let copied = d.blocks.values().filter(|b| has_prefix(&b.name, &prefix) && destination(&b.name).is_none());
+        for e in std::iter::once(b).chain(copied).flat_map(|b| b.entities.iter()) {
+            if let EntityKind::Insert(ins) = &e.kind
+                && let (Some(saved), Some(current)) = (d.block(&ins.block), destination(&ins.block))
+            {
+                roomtag::check_reused_definition(d, e, saved, current).map_err(|why| bad("-xref", why))?;
+            }
+        }
+    }
     let mut map: HashMap<(Sym, String), String> = HashMap::new();
     let mut bound_blocks = vec![key.clone()];
     let mut renamed_layers: HashMap<String, String> = HashMap::new();
@@ -164,12 +180,14 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> Result<Vec<Strin
             t.text_style = n;
         }
     }
-    for name in bound_blocks {
-        if let Some(b) = d.blocks.get_mut(&name) {
+    for name in &bound_blocks {
+        if let Some(b) = d.blocks.get_mut(name) {
             let b = Arc::make_mut(b);
             let mut store = EntityStore::new();
             for e in b.entities.iter() {
                 let mut e = (**e).clone();
+                // Loaded objects keep source links for REFEDIT. Once bound they are host objects.
+                roomtag::cut(&mut e);
                 rename_refs(&mut e, &get);
                 store.push(e);
             }
@@ -182,6 +200,7 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> Result<Vec<Strin
         b.xref_overlay = false;
         b.xref_status = XrefStatus::NotLoaded;
     }
+    roomtag::check_transferred_blocks(d, "-xref", &bound_blocks)?;
     notes.extend(crate::cmd::hatch::recheck_traced(d, &merged_layers));
     Ok(notes)
 }
@@ -264,6 +283,7 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize) -> Result<Strin
             for e in b.entities.iter() {
                 let mut e = (**e).clone();
                 e.handle = d.new_handle();
+                roomtag::cut(&mut e);
                 rename_refs(&mut e, &get);
                 nb.entities.push(e);
             }

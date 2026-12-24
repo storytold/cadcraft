@@ -229,6 +229,7 @@ mod rename_keeps_extras;
 mod rename_material_plotstyle;
 mod repeated_handles;
 mod revcloud_recognised;
+mod room_tag;
 mod rotate_reference;
 mod rotation_grip_input;
 #[cfg(not(target_arch = "wasm32"))]

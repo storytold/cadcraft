@@ -294,6 +294,7 @@ pub(super) fn edit_entities(
             let Some(e) = d.entity(*h).map(|e| (**e).clone()) else { continue };
             let nh = d.new_handle();
             let mut ne = e;
+            crate::cmd::blocks::roomtag::cut(&mut ne);
             edit(&mut ne);
             ne.handle = nh;
             if let Some(st) = d.space_mut(&sp) {
@@ -322,6 +323,7 @@ pub(super) fn edit_entities(
             }
         }
         crate::cmd::groups::replicate_groups_for_copies(d, &copies);
+        crate::cmd::blocks::roomtag::relink(d, &copies);
         let picked = read_records(&d.foreign, &copies);
         keep_read_records(d, picked);
     }

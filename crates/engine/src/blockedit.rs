@@ -197,9 +197,6 @@ impl BlockEdit {
         };
         // Block names are case-insensitive: an existing block keeps its name's spelling.
         let key = crate::cmd::blocks::block_entry(&d, name).map(|(key, _)| key.clone()).unwrap_or_else(|| name.to_string());
-        if !b.name.eq_ignore_ascii_case(name) {
-            b.name = key.clone();
-        }
         b.base.x = self.base.x;
         b.base.y = self.base.y;
         b.entities = entities;
@@ -245,11 +242,31 @@ impl DocState {
     /// block, so a crash doesn't lose them. An error when the editor's changes can't be put in the
     /// block (it would contain itself): the host drawing alone would lose them.
     pub fn recovery_drawing(&self) -> Result<Arc<Drawing>> {
-        match &self.block_edit {
-            Some(be) if self.block_unsaved() => be.compose(&self.doc, &be.name).map(Arc::new),
-            Some(be) => Ok(be.host.doc.clone()),
-            None => Ok(self.doc.clone()),
-        }
+        let mut d = match &self.block_edit {
+            Some(be) if self.block_unsaved() => {
+                let mut d = Arc::new(be.compose(&self.doc, &be.name)?);
+                // A refused edit can make the displayed area unreliable. Mark affected labels
+                // for recovery before the changed heading can be mistaken for user-entered text.
+                if !be.current && crate::cmd::blocks::roomtag::invalid_host_redefinition(&be.host.doc, &d, None).is_some() {
+                    // Labels the definitions already saved leave out of date (a heading BSAVE changed)
+                    // are brought up to date first: only those the refused edit itself changes are held.
+                    let mut host = be.host.doc.clone();
+                    crate::cmd::blocks::roomtag::refresh(&mut host);
+                    let held = Arc::make_mut(&mut d);
+                    held.model = host.model.clone();
+                    held.layouts = host.layouts.clone();
+                    crate::cmd::blocks::roomtag::hold(&mut d);
+                    return Ok(d);
+                }
+                d
+            }
+            Some(be) => be.host.doc.clone(),
+            None => return Ok(self.doc.clone()),
+        };
+        // The room labels as BCLOSE leaves them: one showing the block's old heading would read as
+        // text entered elsewhere when the file is recovered, and lose its link.
+        crate::cmd::blocks::roomtag::refresh(&mut d);
+        Ok(d)
     }
 
     /// Open the Block Editor on block `name` (BEDIT).
@@ -321,6 +338,11 @@ impl DocState {
         let Some(be) = &self.block_edit else { return Err(EngineError::Other("The Block Editor is not open.".into())) };
         let name = as_name.unwrap_or(&be.name).to_string();
         let d = be.compose(&self.doc, &name)?;
+        if !be.current
+            && let Some(why) = crate::cmd::blocks::roomtag::invalid_host_redefinition(&be.host.doc, &d, None)
+        {
+            return Err(EngineError::Other(why));
+        }
         let original = d.block(&name).map(|b| b.entities.clone()).unwrap_or_default();
         let name = d.block(&name).map(|b| b.name.clone()).unwrap_or(name);
         // When BSAVEAS saves the block under another name, the editor's drawing and each undo and
