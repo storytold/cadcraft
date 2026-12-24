@@ -367,18 +367,23 @@ fn run_layerp(s: &mut Session, _p: &Value) -> Result<Value> {
     let layers: Vec<Layer> = serde_json::from_str(&d.header.str(LAYERP, "")).map_err(|_| bad("layerp", "No previous layer state."))?;
     // The current layer can't be frozen, and what is drawn on one that is off isn't seen. So one that
     // was so then gives way to the layer that was current then (LAYWALK shows a layer and makes it
-    // current).
+    // current), or stays in view when there is no such layer to go back to.
     let hidden = |name: &str| layers.iter().any(|l| !l.visible() && l.name.eq_ignore_ascii_case(name));
-    let then = d.header.str(LAYERP_CURRENT, "");
-    if hidden(&d.header.str("CLAYER", "0"))
-        && !hidden(&then)
-        && let Some(name) = d.layer(&then).map(|l| l.name.clone())
-    {
-        d.header.set_str("CLAYER", &name);
+    let (now, then) = (d.header.str("CLAYER", "0"), d.header.str(LAYERP_CURRENT, ""));
+    let mut stays = false;
+    if hidden(&now) && !then.is_empty() && !then.eq_ignore_ascii_case(&now) {
+        match d.layer(&then).map(|l| l.name.clone()).filter(|n| !hidden(n)) {
+            Some(name) => d.header.set_str("CLAYER", &name),
+            None => stays = true,
+        }
     }
     // The settings of the layers the drawing has, not the table as it was: a layer keeps the name it
     // was given since, one added since stays and one deleted since doesn't come back.
     restore_layers(d, layers);
+    if stays && let Some(l) = d.layer_mut(&now) {
+        l.on = true;
+        return Ok(json!({ "message": format!("Restored previous layer states. {now} is the current layer and stays on.") }));
+    }
     Ok(json!({"message": "Restored previous layer states."}))
 }
 

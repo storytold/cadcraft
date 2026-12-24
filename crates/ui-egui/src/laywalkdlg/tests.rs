@@ -198,6 +198,11 @@ fn tab_reaches_a_row_out_of_view() {
     press(&mut h, Modifiers::NONE, Key::Tab);
     press(&mut h, Modifiers::NONE, Key::ArrowDown);
     assert_eq!((shown(&h), focused(&h)), (vec!["L02".to_string()], Some(row_id("l02"))));
+
+    // With the focus in the list, the wheel scrolls away from it freely.
+    h.input_mut().events.push(egui::Event::MouseWheel { unit, delta, phase, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE });
+    h.run_steps(30);
+    assert!(h.state().lay_walk.as_ref().unwrap().offset > 4.0 * ROW);
 }
 
 /// Without its window nothing would say that layers are out of view.

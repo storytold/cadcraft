@@ -236,7 +236,8 @@ impl List<'_> {
         let r = ui.interact(rect, row_id(k), Sense::click());
         let (enabled, on) = (ui.is_enabled(), self.walk.shows(layer));
         r.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, enabled, on, &layer.name));
-        if r.has_focus() {
+        // Only then: the wheel may scroll away from the row that has the focus.
+        if r.gained_focus() {
             self.st.focus = true;
             ui.ctx().request_repaint();
         }

@@ -200,6 +200,14 @@ fn previous_layer_turns_a_kept_layer_off_again() {
     s.execute("layerp", &json!({})).unwrap();
     assert_eq!(visible(&doc(&s)), before);
     assert_eq!(doc(&s).header.str("CLAYER", ""), "A-WALL");
+
+    // With no such layer any more, the current one stays on rather than take objects out of view.
+    s.execute("layer.new", &json!({ "name": "TEMP", "current": true })).unwrap();
+    s.execute("laywalk", &json!({ "layers": ["B-TEXT"] })).unwrap();
+    s.execute("layer.delete", &json!({ "name": "TEMP" })).unwrap();
+    let r = s.execute("layerp", &json!({})).unwrap();
+    assert_eq!(doc(&s).header.str("CLAYER", ""), "B-TEXT");
+    assert!(doc(&s).layer("B-TEXT").unwrap().visible() && r["message"].as_str().unwrap().contains("B-TEXT"), "{r}");
 }
 
 /// A name can start with a space; typed after a comma, a space is only between names.
@@ -208,6 +216,10 @@ fn a_name_is_looked_up_as_it_is_first() {
     let mut s = session();
     s.execute("layer.new", &json!({ "name": "X" })).unwrap();
     s.doc_mut().unwrap().layer_mut("X").unwrap().name = " A-WALL".into();
+    s.cmdline("-LAYWALK").unwrap();
+    s.cmdline("\" A-WALL\"").unwrap();
+    assert_eq!(shown(&s), [" A-WALL"]);
+    s.cancel();
     s.execute("laywalk", &json!({ "layers": [" a-wall"] })).unwrap();
     assert_eq!(visible(&doc(&s)), [" A-WALL"]);
     s.execute("laywalk", &json!({ "layers": "0, B-TEXT" })).unwrap();
