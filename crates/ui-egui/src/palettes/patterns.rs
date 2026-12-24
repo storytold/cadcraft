@@ -7,6 +7,12 @@ use std::sync::Arc;
 
 use cadcraft_engine::geom::Vec2;
 use cadcraft_engine::{Input, PatternChoice, Picker, pattern_choices_in};
+use craft::ui::buttons::ToggleButton;
+use craft::ui::contract::{Bind, Entry, Props, Show, Sizing};
+use craft::ui::dialog::Dialog;
+use craft::ui::display::Text;
+use craft::ui::pickers::Select;
+use craft::ui::text::TextField;
 use egui::{Align2, Rect, Sense, Stroke, pos2, vec2};
 
 use crate::CadApp;
@@ -99,20 +105,17 @@ pub(crate) fn manager(ui: &mut egui::Ui, current: &str, choices: &[PatternChoice
     let id = ui.make_persistent_id("hatch-gallery-settings");
     let (mut view, mut filtering, mut filter): (View, bool, String) = ui.data_mut(|data| data.get_temp(id)).unwrap_or_default();
     ui.horizontal(|ui| {
-        let label = ui.label(crate::tl!("View"));
-        egui::ComboBox::from_id_salt("hatch-view")
-            .selected_text(view.label())
-            .show_ui(ui, |ui| {
-                for v in View::ALL {
-                    ui.selectable_value(&mut view, v, v.label());
-                }
-            })
-            .response
-            .labelled_by(label.id);
-        ui.toggle_value(&mut filtering, crate::tl!("Filter"));
+        let label = Text::new(crate::tl!("View")).show(ui);
+        let modes = View::ALL.map(|v| Entry::new(v, v.label()));
+        Select::new(crate::tl!("View"), Bind::bound(&mut view), &modes).show(ui).response.labelled_by(label.id);
+        ToggleButton::new(crate::tl!("Filter"), Bind::bound(&mut filtering)).show(ui);
     });
     if filtering {
-        ui.add(egui::TextEdit::singleline(&mut filter).hint_text(crate::tl!("Search for pattern")));
+        TextField::new(crate::tl!("Search for pattern"), Bind::bound(&mut filter))
+            .limit(None)
+            .placeholder(crate::tl!("Search for pattern"))
+            .keeps_on_escape()
+            .show(ui);
     }
     let chosen = egui::ScrollArea::vertical()
         .id_salt("hatch_swatches")
@@ -135,7 +138,9 @@ fn gallery(ui: &mut egui::Ui, current: &str, filter: &str, side: Option<f32>, de
         {
             let Some(side) = side else {
                 let label = if details { format!("{}    {}", s.name, s.description) } else { s.name.clone() };
-                if ui.add_sized([row_width, LABEL_H + GAP], egui::Button::selectable(s.name.eq_ignore_ascii_case(current), label)).clicked() {
+                let (rect, _) = ui.allocate_exact_size(vec2(row_width, (LABEL_H + GAP).max(24.0)), Sense::hover());
+                let selected = s.name.eq_ignore_ascii_case(current);
+                if ToggleButton::new(label, Bind::given(selected)).id_salt(&s.name).show_at(ui, rect).clicks > 0 {
                     chosen = Some(s.name.clone());
                 }
                 continue;
@@ -155,11 +160,22 @@ fn gallery(ui: &mut egui::Ui, current: &str, filter: &str, side: Option<f32>, de
     chosen
 }
 
-/// The Properties palette's pattern menu: the swatch grid, scrolling; returns the pattern
-/// clicked.
-pub fn menu(ui: &mut egui::Ui, current: &str, d: &cadcraft_doc::Drawing) -> Option<String> {
-    ui.set_width(MENU_COLUMNS * (CELL + GAP));
-    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| grid(ui, current, "", &pattern_choices_in(d))).inner
+/// A pattern grid anchored to the current pattern in Properties.
+pub fn picker(ui: &mut egui::Ui, current: &str, d: &cadcraft_doc::Drawing) -> Option<String> {
+    use craft::ui::contract::ShowContainer as _;
+    let opener = craft::ui::buttons::Button::new(current.to_owned()).size(craft::theme::ControlSize::Sm).show(ui).response;
+    let mut picked = None;
+    craft::ui::popover::Popover::new(crate::tl!("Pattern"), Bind::kept())
+        .id_salt("properties_pattern")
+        .overlay(|overlay| overlay.opened_by(&opener, craft::ui::contract::Trigger::Click))
+        .show(ui, |ui, _| {
+            ui.set_width(MENU_COLUMNS * (CELL + GAP));
+            picked = egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| grid(ui, current, "", &pattern_choices_in(d))).inner;
+            if picked.is_some() {
+                craft::ui::runtime::overlay::close_popups(ui.ctx());
+            }
+        });
+    picked
 }
 
 /// The picker window while the prompt offers one (HATCH's boundary and pattern prompts,
@@ -170,14 +186,23 @@ pub fn prompt_picker(app: &mut CadApp, ctx: &egui::Context) {
     let mut filter: String = ctx.data_mut(|d| d.get_temp(filter_id)).unwrap_or_default();
     let mut chosen = None;
     let area = ctx.content_rect();
-    egui::Window::new(crate::tl!("Hatch Pattern"))
-        .id(egui::Id::unique("Hatch Pattern"))
-        .collapsible(true)
-        .resizable(true)
-        .default_size(vec2(5.0 * (CELL + GAP) + 12.0, 5.0 * (CELL + LABEL_H + GAP) + 40.0))
-        .default_pos(pos2(area.max.x - 5.0 * (CELL + GAP) - 330.0, area.min.y + 120.0))
-        .show(ctx, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut filter).hint_text(crate::tl!("Search for pattern")).desired_width(f32::INFINITY))
+    crate::dialogs::placed_tool(
+        ctx,
+        egui::Id::unique("Hatch Pattern"),
+        Dialog::new(crate::tl!("Hatch Pattern"))
+            .opened(Bind::given(true))
+            .closable(false)
+            .resizable(true)
+            .overlay(|layer| layer.size(vec2(5.0 * (CELL + GAP) + 12.0, 5.0 * (CELL + LABEL_H + GAP) + 40.0)))
+            .first_place(pos2(area.max.x - 5.0 * (CELL + GAP) - 330.0, area.min.y + 120.0), egui::Align2::LEFT_TOP),
+        |ui| {
+            TextField::new(crate::tl!("Search for pattern"), Bind::bound(&mut filter))
+                .limit(None)
+                .placeholder(crate::tl!("Search for pattern"))
+                .sizing(Sizing::FillWidth)
+                .keeps_on_escape()
+                .show(ui)
+                .response
                 .on_hover_text(crate::tl!("Search for pattern"));
             ui.add_space(4.0);
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -185,7 +210,8 @@ pub fn prompt_picker(app: &mut CadApp, ctx: &egui::Context) {
                     chosen = grid(ui, &current, &filter, &pattern_choices_in(d));
                 }
             });
-        });
+        },
+    );
     ctx.data_mut(|d| d.insert_temp(filter_id, filter));
     if let Some(name) = chosen {
         app.cmd.buffer.clear();

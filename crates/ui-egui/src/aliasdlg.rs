@@ -6,6 +6,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Bind, Props as _, Show};
+use craft::ui::display::Text;
+use craft::ui::style::TypeRole;
+use craft::ui::text::TextField;
 use egui::{RichText, vec2};
 use serde_json::{Map, Value, json};
 
@@ -248,15 +253,24 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     if std::mem::take(&mut st.raise) {
         ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, id));
     }
+    // Filtering can reduce hundreds of rows to none. Let the window follow the
+    // grid's measured height as the filter, form and import prompt change.
     egui::Window::new(crate::tl!("Command Aliases")).id(id).open(open).collapsible(false).default_size(vec2(480.0, 460.0)).show(ctx, |ui| {
         match &st.file {
-            Some(f) => ui.label(crate::tf!("Alias file: {file}", file = f)),
-            None => ui.label(crate::tl!("No alias file loaded. REINIT replaces these aliases with a file's.")),
+            Some(f) => Text::new(crate::tf!("Alias file: {file}", file = f)).show(ui),
+            None => Text::new(crate::tl!("No alias file loaded. REINIT replaces these aliases with a file's.")).show(ui),
         };
-        ui.label(RichText::new(crate::tl!("Aliases are saved in your CADCraft profile and survive restarts.")).small());
+        Text::new(crate::tl!("Aliases are saved in your CADCraft profile and survive restarts.")).role(TypeRole::Caption).show(ui);
         ui.horizontal(|ui| {
-            let label = ui.label(crate::tl!("Filter"));
-            ui.text_edit_singleline(&mut st.filter).labelled_by(label.id);
+            let label = Text::new(crate::tl!("Filter")).show(ui);
+            TextField::new(crate::tl!("Filter"), Bind::bound(&mut st.filter))
+                .width_chars(35)
+                .size(craft::theme::ControlSize::Sm)
+                .limit(None)
+                .keeps_on_escape()
+                .show(ui)
+                .response
+                .labelled_by(label.id);
         });
         // An alias file writes LINE as *LINE, and the command line also takes _LINE and .LINE.
         let f = st.filter.trim().trim_start_matches(['*', '_', '.']).to_ascii_lowercase();
@@ -271,10 +285,13 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         let mut selected_shown = false;
         st.picked = st.picked.take().filter(|p| without.contains(&p.as_str()));
         let picked = st.picked.clone();
-        egui::ScrollArea::vertical().max_height(240.0).auto_shrink([false, true]).show(ui, |ui| {
+        // Leave room for the form and actions on short screens.
+        let reserve = if st.form.is_some() || st.confirm_import { 350.0 } else { 200.0 };
+        let list_height = (ctx.content_rect().height() - reserve).clamp(80.0, 240.0);
+        egui::ScrollArea::vertical().max_height(list_height).auto_shrink([false, true]).show(ui, |ui| {
             egui::Grid::new("alias_rows").striped(true).num_columns(3).show(ui, |ui| {
-                ui.strong(crate::tl!("Alias"));
-                ui.strong(crate::tl!("Command"));
+                Text::new(crate::tl!("Alias")).role(TypeRole::BodyStrong).show(ui);
+                Text::new(crate::tl!("Command")).role(TypeRole::BodyStrong).show(ui);
                 ui.label("");
                 ui.end_row();
                 for name in names {
@@ -287,6 +304,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     }
                     let selected = st.selected.as_deref() == Some(name.as_str());
                     selected_shown |= selected;
+                    // Size to the entire alias on the first grid pass. An elided
+                    // toggle cannot distinguish aliases with a common prefix.
                     let text = RichText::new(name.to_ascii_uppercase());
                     if ui.selectable_label(selected, if mine { text } else { text.weak() }).clicked() {
                         st.selected = Some(name.clone());
@@ -298,7 +317,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                         (true, false) => "",
                         (false, _) => crate::tl!("built-in"),
                     };
-                    ui.label(RichText::new(note).small());
+                    Text::new(note.to_string()).role(TypeRole::Caption).show(ui);
                     ui.end_row();
                 }
                 for id in without {
@@ -318,24 +337,28 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         let sel_mine = sel.as_ref().is_some_and(|s| st.user.contains_key(s));
         let sel_known = sel.as_ref().is_some_and(|s| sel_mine || built.contains_key(s));
         ui.horizontal(|ui| {
-            if ui.button(crate::tl!("Add…")).clicked() {
+            if Button::new(crate::tl!("Add…")).tight().size(craft::theme::ControlSize::Sm).show(ui).clicked() {
                 st.form = Some(Form { command: picked.unwrap_or_default().to_ascii_uppercase(), ..Form::default() });
                 st.error = None;
             }
-            if ui.add_enabled(sel_known, egui::Button::new(crate::tl!("Edit…"))).clicked()
+            if Button::new(crate::tl!("Edit…")).tight().size(craft::theme::ControlSize::Sm).enabled(sel_known).show(ui).clicked()
                 && let Some(s) = &sel
             {
                 let command = st.user.get(s).or_else(|| built.get(s)).cloned().unwrap_or_default();
                 st.form = Some(Form { alias: s.to_ascii_uppercase(), command: command.to_ascii_uppercase(), editing: sel_mine.then(|| s.clone()) });
                 st.error = None;
             }
-            if ui.add_enabled(sel_mine, egui::Button::new(crate::tl!("Remove"))).clicked()
+            if Button::new(crate::tl!("Remove")).tight().size(craft::theme::ControlSize::Sm).enabled(sel_mine).show(ui).clicked()
                 && let Some(s) = &sel
             {
                 st.user.remove(s);
             }
-            let import = ui
-                .add_enabled(can_pick, egui::Button::new(crate::tl!("Import…")))
+            let import = Button::new(crate::tl!("Import…"))
+                .tight()
+                .size(craft::theme::ControlSize::Sm)
+                .enabled(can_pick)
+                .show(ui)
+                .response
                 .on_disabled_hover_text(crate::tl!("Run ALIASEDIT with the file's contents using its text parameter."));
             if import.clicked() {
                 if import_replaces_something(st) {
@@ -347,13 +370,13 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         });
         if st.confirm_import {
             ui.group(|ui| {
-                ui.label(crate::tf!("Importing a file replaces your {n} aliases, and any changes not applied yet.", n = st.user.len()));
+                Text::new(crate::tf!("Importing a file replaces your {n} aliases, and any changes not applied yet.", n = st.user.len())).show(ui);
                 ui.horizontal(|ui| {
-                    if ui.button(crate::tl!("Import and replace")).clicked() {
+                    if Button::new(crate::tl!("Import and replace")).tight().size(craft::theme::ControlSize::Sm).show(ui).clicked() {
                         st.confirm_import = false;
                         import_clicked = true;
                     }
-                    if ui.button(crate::tl!("Keep my aliases")).clicked() {
+                    if Button::new(crate::tl!("Keep my aliases")).tight().size(craft::theme::ControlSize::Sm).show(ui).clicked() {
                         st.confirm_import = false;
                     }
                 });
@@ -364,11 +387,23 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         if let Some(form) = st.form.as_mut() {
             ui.group(|ui| {
                 egui::Grid::new("alias_form").num_columns(2).show(ui, |ui| {
-                    let alias_label = ui.label(crate::tl!("Alias"));
-                    ui.text_edit_singleline(&mut form.alias).labelled_by(alias_label.id);
+                    let alias_label = Text::new(crate::tl!("Alias")).show(ui);
+                    TextField::new(crate::tl!("Alias"), Bind::bound(&mut form.alias))
+                        .width_chars(35)
+                        .size(craft::theme::ControlSize::Sm)
+                        .limit(None)
+                        .show(ui)
+                        .response
+                        .labelled_by(alias_label.id);
                     ui.end_row();
-                    let command_label = ui.label(crate::tl!("Command"));
-                    ui.text_edit_singleline(&mut form.command).labelled_by(command_label.id);
+                    let command_label = Text::new(crate::tl!("Command")).show(ui);
+                    TextField::new(crate::tl!("Command"), Bind::bound(&mut form.command))
+                        .width_chars(35)
+                        .size(craft::theme::ControlSize::Sm)
+                        .limit(None)
+                        .show(ui)
+                        .response
+                        .labelled_by(command_label.id);
                     ui.end_row();
                 });
                 // A few commands starting with what was typed, to pick from.
@@ -376,15 +411,15 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 if !typed.is_empty() && cadcraft_engine::find_command(&typed).is_none() {
                     ui.horizontal_wrapped(|ui| {
                         for c in cadcraft_engine::command_specs().iter().filter(|c| c.id.starts_with(&typed)).take(8) {
-                            if ui.small_button(c.id.to_ascii_uppercase()).clicked() {
+                            if Button::new(c.id.to_ascii_uppercase()).tight().size(craft::theme::ControlSize::Sm).show(ui).clicked() {
                                 form.command = c.id.to_ascii_uppercase();
                             }
                         }
                     });
                 }
                 ui.horizontal(|ui| {
-                    save = ui.button(crate::tl!("Save alias")).clicked();
-                    discard = ui.button(crate::tl!("Discard")).clicked();
+                    save = Button::new(crate::tl!("Save alias")).tight().size(craft::theme::ControlSize::Sm).show(ui).clicked();
+                    discard = Button::new(crate::tl!("Discard")).tight().size(craft::theme::ControlSize::Sm).show(ui).clicked();
                 });
             });
         }
@@ -404,14 +439,14 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             }
             let more = st.warnings.len().saturating_sub(3);
             if more > 0 {
-                ui.label(crate::tf!("{n} more warnings; see the command line.", n = more));
+                Text::new(crate::tf!("{n} more warnings; see the command line.", n = more)).show(ui);
             }
         }
         ui.separator();
         ui.horizontal(|ui| {
-            ok = ui.button(crate::tl!("OK")).clicked();
-            cancel = ui.button(crate::tl!("Cancel")).clicked();
-            apply_clicked = ui.button(crate::tl!("Apply")).clicked();
+            ok = Button::new(crate::tl!("OK")).tight().size(craft::theme::ControlSize::Sm).show(ui).clicked();
+            cancel = Button::new(crate::tl!("Cancel")).tight().size(craft::theme::ControlSize::Sm).show(ui).clicked();
+            apply_clicked = Button::new(crate::tl!("Apply")).tight().size(craft::theme::ControlSize::Sm).show(ui).clicked();
         });
     });
     if import_clicked {

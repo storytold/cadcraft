@@ -18,13 +18,19 @@ fn palettes(lunits: i64) -> Harness<'static, CadApp> {
     app.run("select", json!({ "handles": [h["handle"]] })).unwrap();
     // Install the production font chain before the first pass; the fixture draws palettes
     // directly and would otherwise fall back to egui's fonts instead of the app's chain.
-    let mut h = Harness::builder().with_size(vec2(400.0, 1400.0)).with_context_setup(|ctx| theme::install_fonts(ctx, "en")).build_ui_state(
-        |ui, app: &mut CadApp| {
-            app.logic(&ui.ctx().clone());
-            cadcraft_ui_egui::palettes::right_palettes(app, ui);
-        },
-        app,
-    );
+    let mut h = Harness::builder()
+        .with_size(vec2(400.0, 1400.0))
+        .with_context_setup(|ctx| {
+            cadcraft_ui_egui::framework::install_headless(ctx);
+            theme::install_fonts(ctx, "en");
+        })
+        .build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(&ui.ctx().clone());
+                cadcraft_ui_egui::palettes::right_palettes(app, ui);
+            },
+            app,
+        );
     h.run_steps(4);
     h
 }
@@ -36,7 +42,7 @@ fn height(app: &CadApp) -> f64 {
 
 /// The text box showing `shown` (its text run child carries the same value).
 fn field<'h>(h: &'h Harness<'static, CadApp>, shown: &'h str) -> egui_kittest::Node<'h> {
-    h.get(by().role(egui::accesskit::Role::TextInput).value(shown))
+    h.get(by().role(egui::accesskit::Role::TextInput).value(shown).predicate(|node| !node.is_hidden()))
 }
 
 fn type_into(h: &mut Harness<'static, CadApp>, shown: &str, text: &str) {

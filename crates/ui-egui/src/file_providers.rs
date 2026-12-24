@@ -2,11 +2,17 @@
 //!
 //! Requests own immutable native project captures. A host result never selects a live tab,
 //! revision, filesystem path or account. This module contains no storage or authentication.
-use cadcraft_engine::DocState;
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
+
+use cadcraft_engine::DocState;
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Props as _, Show as _, Sizing};
+use craft::ui::display::{Divider, Shade, Text};
+use craft::ui::style::TypeRole;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 const MAX_BYTES: usize = 80 * 1024 * 1024;
 const MAX_PENDING: usize = 16;
@@ -482,6 +488,22 @@ impl Host {
         s.finished.push_back(Terminal { request: request.into(), metadata, owner: TerminalOwner::Open });
         s.flush_finished();
     }
+    /// A provider command in the main menu returns the resource id, never its display name.
+    pub(crate) fn recent_menu(&self, ui: &mut egui::Ui) -> Option<String> {
+        use craft::ui::menu::MenuItem;
+        let resources = self.state().resources.clone();
+        if resources.is_empty() {
+            MenuItem::new(crate::tl!("No recent files from this provider")).enabled(false).show(ui);
+        }
+        let mut selected = None;
+        for resource in resources {
+            if MenuItem::new(resource.name.replace('&', "&&")).tooltip(resource.updated_at).show(ui).ran {
+                selected = Some(resource.id);
+            }
+        }
+        selected
+    }
+
     /// Draw the recent lists and return a selected resource; the caller dispatches its command.
     pub fn recent_ui(&self, ui: &mut egui::Ui) -> Option<String> {
         let selected = self.provider_recent_ui(ui);
@@ -495,13 +517,13 @@ impl Host {
         };
         let label = label.filter(|_| enabled)?;
         ui.add_space(12.0);
-        ui.strong(format!("Recent files — {label}"));
+        Text::new(format!("Recent files — {label}")).role(TypeRole::BodyStrong).sizing(Sizing::FillWidth).show(ui);
         if resources.is_empty() {
-            ui.weak("No recent files from this provider");
+            Text::new(crate::tl!("No recent files from this provider")).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
         }
         let mut selected = None;
         for resource in resources {
-            if ui.button(&resource.name).on_hover_text(&resource.updated_at).clicked() {
+            if Button::new(resource.name).tooltip(resource.updated_at).show(ui).clicked() {
                 selected = Some(resource.id);
                 ui.ctx().request_repaint();
             }
@@ -510,8 +532,8 @@ impl Host {
     }
     pub(crate) fn device_recent_ui(&self, ui: &mut egui::Ui) {
         if self.enabled() {
-            ui.separator();
-            ui.weak("Recent files on this device");
+            Divider::horizontal().show(ui);
+            Text::new(crate::tl!("Recent files on this device")).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
         }
     }
 }

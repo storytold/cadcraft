@@ -31,10 +31,8 @@ fn harness() -> Harness<'static, CadApp> {
 }
 
 fn double_click_label(h: &mut Harness<'_, CadApp>, label: &str) {
-    // Click the visible name label itself. The expression field beside it is `labelled_by` that
-    // label, and kittest's `get_by_label` deliberately returns the labelled widget (the field),
-    // so a plain `get_by_label` would double-click the wrong node. `include_labels` plus the
-    // Label role selects the row's name text, keeping this a real pointer/keyboard test.
+    // The visible parameter name and its expression field have the same accessible
+    // name. Double-click the label itself to begin renaming.
     let pos = h.get(By::new().role(Role::Label).label(label).include_labels()).rect().center();
     h.event(Event::PointerMoved(pos));
     h.run_steps(2);
@@ -64,7 +62,7 @@ fn double_click_types_a_new_name_and_enter_renames() {
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
     assert_eq!(parameters(&h), vec![("width".into(), "4".into()), ("user2".into(), "width*2".into())]);
-    assert!(h.query_by_label("width").is_some(), "the table shows the new name");
+    assert!(h.query(By::new().role(Role::Label).label("width").include_labels()).is_some(), "the table shows the new name");
     assert!(h.state().cmd.buffer.is_empty());
 }
 

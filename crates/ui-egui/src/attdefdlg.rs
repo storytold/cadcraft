@@ -160,16 +160,16 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 ui.vertical(|ui| {
                     ui.label(RichText::new(crate::tl!("Attribute")).color(t.text_dim));
                     egui::Grid::new("attdef-attribute").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
-                        ui.label(crate::tl!("Tag"));
-                        if ui.add(egui::TextEdit::singleline(&mut st.tag).desired_width(260.0)).changed() {
+                        let label = ui.label(crate::tl!("Tag"));
+                        if ui.add(egui::TextEdit::singleline(&mut st.tag).desired_width(260.0)).labelled_by(label.id).changed() {
                             st.error = None;
                         }
                         ui.end_row();
-                        ui.label(crate::tl!("Prompt"));
-                        ui.add_enabled(!st.constant, egui::TextEdit::singleline(&mut st.prompt).desired_width(260.0));
+                        let label = ui.label(crate::tl!("Prompt"));
+                        ui.add_enabled(!st.constant, egui::TextEdit::singleline(&mut st.prompt).desired_width(260.0)).labelled_by(label.id);
                         ui.end_row();
-                        ui.label(if st.constant { crate::tl!("Value") } else { crate::tl!("Default") });
-                        ui.add(egui::TextEdit::singleline(&mut st.default).desired_width(260.0));
+                        let label = ui.label(if st.constant { crate::tl!("Value") } else { crate::tl!("Default") });
+                        ui.add(egui::TextEdit::singleline(&mut st.default).desired_width(260.0)).labelled_by(label.id);
                         ui.end_row();
                     });
                 });
@@ -183,11 +183,11 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                         ui.checkbox(&mut st.on_screen, crate::tl!("Specify on-screen"));
                         ui.add_enabled_ui(!st.on_screen, |ui| {
                             egui::Grid::new("attdef-point").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
-                                ui.label("X:");
-                                ui.add(egui::TextEdit::singleline(&mut st.x).desired_width(90.0));
+                                let label = ui.label("X:");
+                                ui.add(egui::TextEdit::singleline(&mut st.x).desired_width(90.0)).labelled_by(label.id);
                                 ui.end_row();
-                                ui.label("Y:");
-                                ui.add(egui::TextEdit::singleline(&mut st.y).desired_width(90.0));
+                                let label = ui.label("Y:");
+                                ui.add(egui::TextEdit::singleline(&mut st.y).desired_width(90.0)).labelled_by(label.id);
                                 ui.end_row();
                             });
                         });
@@ -197,7 +197,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     ui.label(RichText::new(crate::tl!("Text Settings")).color(t.text_dim));
                     ui.add_enabled_ui(!st.align_below, |ui| {
                         egui::Grid::new("attdef-text").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
-                            ui.label(crate::tl!("Justification"));
+                            let label = ui.label(crate::tl!("Justification"));
                             egui::ComboBox::from_id_salt("attdef-justify")
                                 .width(180.0)
                                 .selected_text(crate::i18n::justify(&st.justification))
@@ -205,29 +205,36 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                                     for (name, _) in JUSTIFICATIONS {
                                         ui.selectable_value(&mut st.justification, name.to_string(), crate::i18n::justify(name));
                                     }
-                                });
+                                })
+                                .response
+                                .labelled_by(label.id);
                             ui.end_row();
-                            ui.label(crate::tl!("Text style"));
-                            egui::ComboBox::from_id_salt("attdef-style").width(180.0).selected_text(st.style.clone()).show_ui(ui, |ui| {
-                                for n in &styles {
-                                    ui.selectable_value(&mut st.style, n.clone(), n);
-                                }
-                            });
+                            let label = ui.label(crate::tl!("Text style"));
+                            egui::ComboBox::from_id_salt("attdef-style")
+                                .width(180.0)
+                                .selected_text(st.style.clone())
+                                .show_ui(ui, |ui| {
+                                    for n in &styles {
+                                        ui.selectable_value(&mut st.style, n.clone(), n);
+                                    }
+                                })
+                                .response
+                                .labelled_by(label.id);
                             ui.end_row();
-                            ui.label(crate::tl!("Height"));
+                            let label = ui.label(crate::tl!("Height"));
                             match fixed {
                                 // A fixed-height style: its height, not to be changed here.
                                 Some(h) => {
                                     let mut shown = number_text(h);
-                                    ui.add_enabled(false, egui::TextEdit::singleline(&mut shown).desired_width(90.0));
+                                    ui.add_enabled(false, egui::TextEdit::singleline(&mut shown).desired_width(90.0)).labelled_by(label.id);
                                 }
                                 None => {
-                                    ui.add(egui::TextEdit::singleline(&mut st.height).desired_width(90.0));
+                                    ui.add(egui::TextEdit::singleline(&mut st.height).desired_width(90.0)).labelled_by(label.id);
                                 }
                             }
                             ui.end_row();
-                            ui.label(crate::tl!("Rotation"));
-                            ui.add(egui::TextEdit::singleline(&mut st.rotation).desired_width(90.0));
+                            let label = ui.label(crate::tl!("Rotation"));
+                            ui.add(egui::TextEdit::singleline(&mut st.rotation).desired_width(90.0)).labelled_by(label.id);
                             ui.end_row();
                         });
                     });

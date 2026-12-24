@@ -17,7 +17,7 @@ use serde_json::json;
 pub static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 fn harness(app: CadApp, render: bool) -> Harness<'static, CadApp> {
-    let builder = Harness::builder().with_size(egui::vec2(900.0, 700.0));
+    let builder = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(900.0, 700.0));
     let builder = if render { builder.wgpu() } else { builder };
     let mut h = builder.build_ui_state(
         |ui, app: &mut CadApp| {
@@ -250,4 +250,30 @@ fn the_filter_finds_commands_without_an_alias() {
     fill(&mut h, "zzqd", "QDIM");
     assert!(user(&h).contains(&("zzqd".into(), "qdim".into())));
     assert!(h.query_by_role_and_label(Role::Button, "QDIM").is_none(), "its alias has the row now");
+}
+
+#[test]
+fn filtering_reclaims_space_and_the_keyboard_can_open_the_form() {
+    use egui::accesskit::Role;
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = harness(opened(), false);
+    let bounds = |h: &Harness<'_, CadApp>| h.get_by_role_and_label(Role::Window, "Command Aliases").rect();
+    let full = bounds(&h);
+    h.get_by_role_and_label(Role::TextInput, "Filter").focus();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "Filter").type_text("circle");
+    h.run_steps(4);
+    let filtered = bounds(&h);
+    assert!(filtered.height() < full.height(), "a filtered list leaves no empty rows");
+    let add = h.get_by_label("Add…");
+    add.focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    let expanded = bounds(&h);
+    assert!(expanded.height() > filtered.height());
+    for action in ["Save alias", "Discard", "Apply"] {
+        let rect = h.get_by_label(action).rect();
+        assert!(rect.is_positive() && expanded.contains_rect(rect), "{action} must stay inside the window");
+    }
 }

@@ -7,9 +7,12 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use egui::{RichText, vec2};
+use craft::ui::contract::{Bind, Show, ShowContainer};
+use craft::ui::dialog::Dialog;
+use craft::ui::display::{Shade, Text};
+use craft::ui::sections::{DialogRole, FooterButton, Section};
+use craft::ui::style::TypeRole;
 
-use crate::theme::Tokens;
 use crate::{CadApp, now_ms};
 
 /// Where crash reports go, under the settings folder.
@@ -95,28 +98,13 @@ impl CadApp {
 
 /// The notice after a panic. It doesn't block the drawing: the user needs to be able to save.
 fn notice(app: &mut CadApp, ctx: &egui::Context) {
-    let Some(message) = app.fault.message.clone() else { return };
-    let t = Tokens::get();
-    let mut dismiss = false;
-    egui::Window::new("Internal error")
-        .id(egui::Id::unique("cc_fault_notice"))
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_TOP, vec2(0.0, 48.0))
-        .show(ctx, |ui| {
-            ui.set_width(440.0);
-            ui.label("Part of CADCraft failed, and the app kept running.");
-            ui.label(saved_text(app.fault.autosaved));
-            ui.label(RichText::new("Save your work and restart CADCraft.").strong());
-            ui.add_space(4.0);
-            details(ui, t, &message);
-            // A row just as tall as the button (a plain right-to-left layout takes the rest).
-            ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Dismiss").clicked() {
-                    dismiss = true;
-                }
-            });
-        });
+    let Some(message) = &app.fault.message else { return };
+    let dismiss = crate::modal::notice(ctx, app.canvas.rect, "cc_fault_notice", crate::tl!("Internal error"), |ui| {
+        Text::new(crate::tl!("Part of CADCraft failed, and the app kept running.")).show(ui);
+        Text::new(saved_text(app.fault.autosaved)).show(ui);
+        Text::new(crate::tl!("Save your work and restart CADCraft.")).role(TypeRole::BodyStrong).show(ui);
+        details(ui, message);
+    });
     if dismiss {
         app.fault.message = None;
     }
@@ -124,43 +112,38 @@ fn notice(app: &mut CadApp, ctx: &egui::Context) {
 
 /// All that's left once the interface keeps panicking.
 fn broken_window(app: &CadApp, ctx: &egui::Context) {
-    let t = Tokens::get();
-    egui::Window::new("CADCraft has to close")
-        .id(egui::Id::unique("cc_fault_broken"))
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
-        .show(ctx, |ui| {
-            ui.set_width(440.0);
-            ui.label("Part of CADCraft keeps failing, so it can't continue.");
-            ui.label(saved_text(app.fault.autosaved));
-            ui.label(RichText::new("Drawing Recovery offers them at the next start.").strong());
-            ui.add_space(4.0);
+    let mut ui = egui::Ui::new(ctx.clone(), egui::Id::unique("cc_fault_broken"), egui::UiBuilder::new());
+    let shown = Dialog::prompt(crate::tl!("CADCraft has to close"))
+        .opened(Bind::given(true))
+        .closable(false)
+        .buttons([FooterButton::new(crate::tl!("Close CADCraft"), DialogRole::Accept)])
+        .show(&mut ui, |ui, _| {
+            Text::new(crate::tl!("Part of CADCraft keeps failing, so it can't continue.")).show(ui);
+            Text::new(saved_text(app.fault.autosaved)).show(ui);
+            Text::new(crate::tl!("Drawing Recovery offers them at the next start.")).role(TypeRole::BodyStrong).show(ui);
             if let Some(message) = &app.fault.message {
-                details(ui, t, message);
+                details(ui, message);
             }
-            ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Close CADCraft").clicked() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-            });
         });
+    if shown.output.picked.is_some() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
 }
 
 fn saved_text(autosaved: usize) -> String {
     match autosaved {
-        0 => "No drawing needed a new recovery copy.".to_string(),
-        1 => "A recovery copy of the drawing with unsaved changes was autosaved.".to_string(),
-        k => format!("Recovery copies of {k} drawings with unsaved changes were autosaved."),
+        0 => crate::tl!("No drawing needed a new recovery copy.").to_string(),
+        1 => crate::tl!("A recovery copy of the drawing with unsaved changes was autosaved.").to_string(),
+        k => crate::tf!("Recovery copies of {count} drawings with unsaved changes were autosaved.", count = k),
     }
 }
 
-fn details(ui: &mut egui::Ui, t: Tokens, message: &str) {
-    ui.collapsing("Details", |ui| {
-        ui.label(RichText::new(message).color(t.text_dim).monospace());
+fn details(ui: &mut egui::Ui, message: &str) {
+    Section::new(crate::tl!("Details")).initially_open(false).show(ui, |ui, _| {
+        Text::new(message.to_owned()).shade(Shade::Muted).role(TypeRole::Mono).show(ui);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(path) = report::last() {
-            ui.label(RichText::new(format!("Report: {}", path.display())).color(t.text_dim).monospace());
+            Text::new(crate::tf!("Report: {path}", path = path.display())).shade(Shade::Muted).role(TypeRole::Mono).show(ui);
         }
     });
 }

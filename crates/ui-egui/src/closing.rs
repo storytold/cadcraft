@@ -13,11 +13,11 @@
 
 use std::collections::VecDeque;
 
-use egui::{RichText, vec2};
+use craft::ui::dialog::Prompt;
+use craft::ui::sections::DialogRole;
 use serde_json::{Value, json};
 
 use crate::CadApp;
-use crate::theme::Tokens;
 
 /// The user's answer to "Save changes to …?".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -234,43 +234,28 @@ impl CadApp {
 }
 
 /// The "Save changes to …?" modal while a close request waits for an answer.
-pub fn prompt(app: &mut CadApp, ctx: &egui::Context) {
-    if app.closing.is_none() {
-        return;
-    }
-    let Some(title) = app.close_prompt().map(str::to_string) else {
+pub fn prompt(app: &mut CadApp, ui: &mut egui::Ui) {
+    let Some(closing) = &app.closing else { return };
+    let (Some(drawing), Some(title)) = (closing.asking, app.close_prompt()) else {
         app.advance_close();
         return;
     };
-    let t = Tokens::get();
-    let mut choice = None;
-    crate::modal::instant(ctx, egui::Id::unique("cc_close_prompt")).show(ctx, |ui| {
-        ui.set_width(360.0);
-        ui.label(RichText::new(crate::tl!("CADCraft")).strong());
-        ui.add_space(4.0);
-        ui.label(crate::tf!("Save changes to {name}?", name = title));
-        ui.label(RichText::new(crate::tl!("Your changes will be lost if you don't save them.")).color(t.text_dim));
-        ui.add_space(10.0);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let size = vec2(84.0, 22.0);
-            let save = ui.add(egui::Button::new(RichText::new(crate::tl!("Save")).color(t.text)).fill(t.accent).min_size(size));
-            if save.clicked() {
-                choice = Some(Choice::Save);
-            }
-            if ui.add(egui::Button::new(crate::tl!("Cancel")).min_size(size)).clicked() {
-                choice = Some(Choice::Cancel);
-            }
-            if ui.add(egui::Button::new(crate::tl!("Don't Save")).min_size(size)).clicked() {
-                choice = Some(Choice::Discard);
-            }
-        });
-        if crate::framework::escape_pressed(ui.ctx()) {
-            choice = Some(Choice::Cancel);
-        }
-    });
+    let prompt = Prompt::new(crate::tl!("CADCraft"), crate::tf!("Save changes to {name}?", name = title))
+        .note(crate::tl!("Your changes will be lost if you don't save them."));
+    let choice = crate::modal::save_choice(
+        ui,
+        "cc_close_prompt",
+        drawing,
+        prompt,
+        [
+            (Choice::Save, crate::tl!("Save"), DialogRole::Accept),
+            (Choice::Discard, crate::tl!("Don't Save"), DialogRole::Alternate),
+            (Choice::Cancel, crate::tl!("Cancel"), DialogRole::Cancel),
+        ],
+    );
     if let Some(c) = choice {
         app.answer_close(c);
-        ctx.request_repaint();
+        ui.ctx().request_repaint();
     }
 }
 

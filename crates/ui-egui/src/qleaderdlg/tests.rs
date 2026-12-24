@@ -304,7 +304,7 @@ fn keys_go_to_a_framework_dialog_over_the_dialog() {
         let screen = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0)));
         let mut output = ctx.run_ui(egui::RawInput { screen_rect: screen, ..Default::default() }, |ui| app.ui(ui));
         output.textures_delta.clear();
-        app.framework_dialogs.open(craft_ui::dialog::HostedAlert::new(craft_ui::dialog::Alert::new("Alert", "Over the dialog")));
+        app.framework_dialogs.open(craft::ui::dialog::HostedAlert::new(craft::ui::dialog::Alert::new("Alert", "Over the dialog")));
         let input = egui::RawInput {
             screen_rect: screen,
             events: vec![egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],

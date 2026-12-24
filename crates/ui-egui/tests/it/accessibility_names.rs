@@ -27,6 +27,9 @@ fn harness(app: CadApp) -> Harness<'static, CadApp> {
 fn unnamed_text_inputs(h: &Harness<'_, CadApp>) -> Vec<String> {
     let text_inputs = h.query_all_by_role(Role::TextInput).chain(h.query_all_by_role(Role::MultilineTextInput));
     text_inputs
+        // Craft folds its private egui editor into the public field. Only the latter
+        // is part of the accessible controls.
+        .filter(|node| !node.accesskit_node().is_hidden())
         .filter(|node| {
             let node = node.accesskit_node();
             node.label().as_deref().is_none_or(str::is_empty) && node.labelled_by().next().is_none()
@@ -83,7 +86,11 @@ fn parameters_manager_fields_have_a_semantic_label() {
     let h = harness(app);
     let unnamed = unnamed_text_inputs(&h);
     assert!(unnamed.is_empty(), "unnamed text inputs in the Parameters Manager: {unnamed:?}");
-    let labels: Vec<String> = h.query_all_by_role(Role::TextInput).filter_map(|node| node.accesskit_node().label()).collect();
+    let labels: Vec<String> = h
+        .query_all_by_role(Role::TextInput)
+        .filter(|node| !node.accesskit_node().is_hidden())
+        .filter_map(|node| node.accesskit_node().label())
+        .collect();
     assert!(labels.iter().any(|label| label == "user1"), "the first expression field is named by its parameter: {labels:?}");
     assert!(labels.iter().any(|label| label == "user2"), "the second expression field is named by its parameter: {labels:?}");
 }

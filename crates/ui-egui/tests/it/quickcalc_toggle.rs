@@ -40,7 +40,7 @@ fn restarting_restores_calculator_data_and_ui_edits_are_saved_when_hidden() {
     let mut h = harness_from_prefs(&prefs, screenshot.is_some());
     h.state_mut().run("ui.panel.quickcalc", Value::Null).unwrap();
     h.run_steps(5);
-    assert!(h.query_all(by().value("2+3")).next().is_some());
+    assert!(h.query_by_role_and_label(Role::Button, "2+3").is_some());
     expression(&h).click();
     h.run_steps(3);
     expression(&h).type_text("ans+width");
@@ -99,7 +99,7 @@ fn platform_shortcut_toggles_with_expression_focus_and_preserves_drafting() {
         assert!(!h.state().ui.docking.layout().contains(&Panel::QuickCalc), "text focus must not swallow the toggle");
         h.key_press_modifiers(modifiers, Key::Num8);
         h.run_steps(5);
-        assert_eq!(h.get(by().role(Role::TextInput).value("2+3")).value().as_deref(), Some("2+3"));
+        assert_eq!(h.get(by().role(Role::TextInput).value("2+3").predicate(|node| !node.is_hidden())).value().as_deref(), Some("2+3"));
         assert_eq!(h.state().ui.docking.layout().floating.iter().find(|group| group.contains(&Panel::QuickCalc)).unwrap().rect, floating);
         assert_eq!(h.state().session.running.as_ref().unwrap().id, "line");
         assert_eq!(h.state().cmd.buffer, "12,34");
@@ -122,7 +122,7 @@ fn window_menu_toggle_preserves_calculator_history_and_command_line_input() {
     h.run_steps(3);
     h.get_by_role_and_label(Role::Button, "=").click();
     h.run_steps(3);
-    assert!(h.query_all(by().value("2+3")).next().is_some());
+    assert!(h.query_by_role_and_label(Role::Button, "2+3").is_some());
     h.state_mut().start("line");
     h.state_mut().cmd.buffer = "12,34".into();
     menus::activate(h.state_mut(), id);
@@ -130,8 +130,8 @@ fn window_menu_toggle_preserves_calculator_history_and_command_line_input() {
     assert!(!h.state().ui.docking.layout().contains(&Panel::QuickCalc));
     menus::activate(h.state_mut(), id);
     h.run_steps(5);
-    assert!(h.query_all(by().value("2+3")).next().is_some(), "closing must not discard calculation history");
-    assert_eq!(h.get(by().role(Role::TextInput).value("5")).value().as_deref(), Some("5"));
+    assert!(h.query_by_role_and_label(Role::Button, "2+3").is_some(), "closing must not discard calculation history");
+    assert_eq!(h.get(by().role(Role::TextInput).value("5").predicate(|node| !node.is_hidden())).value().as_deref(), Some("5"));
     assert_eq!(h.state().session.running.as_ref().unwrap().id, "line");
     assert_eq!(h.state().cmd.buffer, "12,34");
 }
@@ -190,4 +190,33 @@ fn quickcalc_shortcut_does_not_bypass_the_unsaved_drawing_prompt() {
     h.run_steps(4);
     assert!(!h.state().ui.docking.layout().contains(&Panel::QuickCalc));
     assert!(h.state().closing.is_some());
+}
+
+#[test]
+fn history_buttons_recall_the_expression_and_result() {
+    let prefs = json!({"quickcalc": {"history": [["2+3", "5"]]}}).to_string();
+    let mut h = harness_from_prefs(&prefs, false);
+    h.state_mut().run("ui.panel.quickcalc", Value::Null).unwrap();
+    h.run_steps(5);
+    for value in ["2+3", "5"] {
+        h.get_by_role_and_label(Role::Button, value).click();
+        h.run_steps(3);
+        assert_eq!(expression(&h).value().as_deref(), Some(value));
+    }
+}
+
+#[test]
+fn converting_millimetres_to_inches_can_insert_the_result() {
+    let mut h = harness();
+    h.state_mut().run("ui.panel.quickcalc", Value::Null).unwrap();
+    h.run_steps(5);
+    h.get_by_role_and_label(Role::TextInput, "Value").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::TextInput, "Value").type_text("25.4");
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Convert").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "1").click();
+    h.run_steps(3);
+    assert_eq!(expression(&h).value().as_deref(), Some("1"));
 }

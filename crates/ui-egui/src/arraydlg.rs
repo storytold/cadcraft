@@ -5,6 +5,12 @@
 use cadcraft_doc::Space;
 use cadcraft_engine::{ArrayLive, ArrayLiveKind};
 use cadcraft_geom::Vec2;
+use craft::ui::buttons::Button;
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, Props as _, Show as _, Sizing};
+use craft::ui::dialog::Dialog;
+use craft::ui::display::Text;
+use craft::ui::text::NumberField;
 
 use crate::CadApp;
 use crate::theme::Tokens;
@@ -131,44 +137,86 @@ enum Action {
     Keyword(&'static str),
 }
 
-/// A clamped 1..=1_000_000 DragValue; returns the widget response so the caller can label it.
-fn count_field(ui: &mut egui::Ui, v: &mut u32) -> egui::Response {
-    ui.add(egui::DragValue::new(v).range(1..=1_000_000))
+/// The live array stores whole counts. Opening a drawing must leave them unchanged.
+fn count_field(ui: &mut egui::Ui, name: &'static str, v: &mut u32) -> egui::Response {
+    let edit = NumberField::named(name, Bind::given(f64::from(*v)))
+        .range(1.0..=1_000_000.0)
+        .whole_only(true)
+        .max_decimals(0)
+        .sizing(Sizing::Content)
+        .show(ui)
+        .edit;
+    let mut value = f64::from(*v);
+    let response = live_number(edit, &mut value);
+    *v = value as u32;
+    response
+}
+
+/// Array geometry updates while the user types. Craft's changed flag covers a
+/// commit, while a valid partial edit can already carry the next preview value.
+fn live_number(edit: craft::ui::contract::EditResponse<f64>, value: &mut f64) -> egui::Response {
+    let next = edit.value().copied();
+    let mut response = edit.response;
+    if let Some(next) = next
+        && *value != next
+    {
+        *value = next;
+        response.mark_changed();
+    }
+    response
 }
 
 /// The fields both kinds have; the counts come back through the caller's locals.
 fn common_fields(ui: &mut egui::Ui, rows: &mut u32, levels: &mut u32, live: &mut ArrayLive, associative: bool) -> (bool, bool) {
     let mut changed = false;
     let mut lost_focus = false;
-    egui::Grid::new("array_common").num_columns(2).spacing(egui::vec2(12.0, 6.0)).show(ui, |ui| {
-        let label = ui.label(crate::tl!("Rows"));
-        let r = count_field(ui, rows).labelled_by(label.id);
+    egui::Grid::new("array_common").num_columns(2).min_col_width(120.0).spacing(egui::vec2(12.0, 6.0)).show(ui, |ui| {
+        let label = Text::new(crate::tl!("Rows")).show(ui);
+        let r = count_field(ui, crate::tl!("Rows"), rows).labelled_by(label.id);
         changed |= r.changed();
         lost_focus |= r.lost_focus();
         ui.end_row();
-        let label = ui.label(crate::tl!("Levels"));
-        let r = count_field(ui, levels).labelled_by(label.id);
+        let label = Text::new(crate::tl!("Levels")).show(ui);
+        let r = count_field(ui, crate::tl!("Levels"), levels).labelled_by(label.id);
         changed |= r.changed();
         lost_focus |= r.lost_focus();
         ui.end_row();
-        let label = ui.label(crate::tl!("Row spacing"));
-        let r = ui.add(egui::DragValue::new(&mut live.row_spacing).speed(0.1)).labelled_by(label.id);
+        let label = Text::new(crate::tl!("Row spacing")).show(ui);
+        let edit = NumberField::named(crate::tl!("Row spacing"), Bind::given(live.row_spacing))
+            .step_keeps_decimals()
+            .max_decimals(9)
+            .step(0.1)
+            .show(ui)
+            .edit;
+        let r = live_number(edit, &mut live.row_spacing).labelled_by(label.id);
         changed |= r.changed();
         lost_focus |= r.lost_focus();
         ui.end_row();
-        let label = ui.label(crate::tl!("Level spacing"));
-        let r = ui.add(egui::DragValue::new(&mut live.level_spacing).speed(0.1)).labelled_by(label.id);
+        let label = Text::new(crate::tl!("Level spacing")).show(ui);
+        let edit = NumberField::named(crate::tl!("Level spacing"), Bind::given(live.level_spacing))
+            .step_keeps_decimals()
+            .max_decimals(9)
+            .step(0.1)
+            .show(ui)
+            .edit;
+        let r = live_number(edit, &mut live.level_spacing).labelled_by(label.id);
         changed |= r.changed();
         lost_focus |= r.lost_focus();
         ui.end_row();
-        let label = ui.label(crate::tl!("Row elevation"));
-        let r = ui.add(egui::DragValue::new(&mut live.row_elevation).speed(0.1)).labelled_by(label.id);
+        let label = Text::new(crate::tl!("Row elevation")).show(ui);
+        let edit = NumberField::named(crate::tl!("Row elevation"), Bind::given(live.row_elevation))
+            .step_keeps_decimals()
+            .max_decimals(9)
+            .step(0.1)
+            .show(ui)
+            .edit;
+        let r = live_number(edit, &mut live.row_elevation).labelled_by(label.id);
         changed |= r.changed();
         lost_focus |= r.lost_focus();
         ui.end_row();
     });
     if associative {
-        let r = ui.checkbox(&mut live.associative, crate::tl!("Associative"));
+        let r = Checkbox::new(Bind::bound(&mut live.associative)).label(crate::tl!("Associative")).show(ui).response;
         changed |= r.changed();
         lost_focus |= r.lost_focus();
     }
@@ -179,14 +227,20 @@ fn common_fields(ui: &mut egui::Ui, rows: &mut u32, levels: &mut u32, live: &mut
 fn rect_fields(ui: &mut egui::Ui, cols: &mut u32, live: &mut ArrayLive) -> (bool, bool) {
     let mut changed = false;
     let mut lost_focus = false;
-    egui::Grid::new("array_rect").num_columns(2).spacing(egui::vec2(12.0, 6.0)).show(ui, |ui| {
-        let label = ui.label(crate::tl!("Columns"));
-        let r = count_field(ui, cols).labelled_by(label.id);
+    egui::Grid::new("array_rect").num_columns(2).min_col_width(120.0).spacing(egui::vec2(12.0, 6.0)).show(ui, |ui| {
+        let label = Text::new(crate::tl!("Columns")).show(ui);
+        let r = count_field(ui, crate::tl!("Columns"), cols).labelled_by(label.id);
         changed |= r.changed();
         lost_focus |= r.lost_focus();
         ui.end_row();
-        let label = ui.label(crate::tl!("Column spacing"));
-        let r = ui.add(egui::DragValue::new(&mut live.col_spacing).speed(0.1)).labelled_by(label.id);
+        let label = Text::new(crate::tl!("Column spacing")).show(ui);
+        let edit = NumberField::named(crate::tl!("Column spacing"), Bind::given(live.col_spacing))
+            .step_keeps_decimals()
+            .max_decimals(9)
+            .step(0.1)
+            .show(ui)
+            .edit;
+        let r = live_number(edit, &mut live.col_spacing).labelled_by(label.id);
         changed |= r.changed();
         lost_focus |= r.lost_focus();
         ui.end_row();
@@ -199,49 +253,59 @@ fn polar_fields(ui: &mut egui::Ui, center: &mut Vec2, items: &mut u32, live: &mu
     let mut changed = false;
     let mut lost_focus = false;
     let mut center_changed = false;
-    egui::Grid::new("array_polar").num_columns(2).spacing(egui::vec2(12.0, 6.0)).show(ui, |ui| {
-        let label = ui.label(crate::tl!("Center X"));
-        let r = ui.add(egui::DragValue::new(&mut center.x).speed(0.1)).labelled_by(label.id);
+    egui::Grid::new("array_polar").num_columns(2).min_col_width(120.0).spacing(egui::vec2(12.0, 6.0)).show(ui, |ui| {
+        let label = Text::new(crate::tl!("Center X")).show(ui);
+        let edit = NumberField::named(crate::tl!("Center X"), Bind::given(center.x)).step_keeps_decimals().max_decimals(9).step(0.1).show(ui).edit;
+        let r = live_number(edit, &mut center.x).labelled_by(label.id);
         changed |= r.changed();
         center_changed |= r.changed();
         lost_focus |= r.lost_focus();
         ui.end_row();
-        let label = ui.label(crate::tl!("Center Y"));
-        let r = ui.add(egui::DragValue::new(&mut center.y).speed(0.1)).labelled_by(label.id);
+        let label = Text::new(crate::tl!("Center Y")).show(ui);
+        let edit = NumberField::named(crate::tl!("Center Y"), Bind::given(center.y)).step_keeps_decimals().max_decimals(9).step(0.1).show(ui).edit;
+        let r = live_number(edit, &mut center.y).labelled_by(label.id);
         changed |= r.changed();
         center_changed |= r.changed();
         lost_focus |= r.lost_focus();
         ui.end_row();
         if pick {
             ui.label("");
-            let r = ui.button(crate::tl!("Pick center"));
+            let r = Button::new(crate::tl!("Pick center")).show(ui).response;
             lost_focus |= r.lost_focus();
             if r.clicked() {
                 *action = Action::PickCenter;
             }
             ui.end_row();
         }
-        let label = ui.label(crate::tl!("Items"));
-        let r = count_field(ui, items).labelled_by(label.id);
+        let label = Text::new(crate::tl!("Items")).show(ui);
+        let r = count_field(ui, crate::tl!("Items"), items).labelled_by(label.id);
         changed |= r.changed();
         lost_focus |= r.lost_focus();
         ui.end_row();
         let mut between = live.between.unwrap_or(0.0);
-        let label = ui.label(crate::tl!("Angle between"));
-        let r = ui.add(egui::DragValue::new(&mut between).speed(0.1).suffix("°")).labelled_by(label.id);
+        let label = Text::new(crate::tl!("Angle between")).show(ui);
+        let edit = NumberField::named(crate::tl!("Angle between"), Bind::given(between))
+            .step_keeps_decimals()
+            .max_decimals(9)
+            .step(0.1)
+            .unit("°")
+            .show(ui)
+            .edit;
+        let r = live_number(edit, &mut between).labelled_by(label.id);
         if r.changed() {
             live.between = Some(between);
             changed = true;
         }
         lost_focus |= r.lost_focus();
         ui.end_row();
-        let label = ui.label(crate::tl!("Fill angle"));
-        let r = ui.add(egui::DragValue::new(&mut live.fill).speed(1.0).suffix("°")).labelled_by(label.id);
+        let label = Text::new(crate::tl!("Fill angle")).show(ui);
+        let edit = NumberField::named(crate::tl!("Fill angle"), Bind::given(live.fill)).step_keeps_decimals().max_decimals(9).unit("°").show(ui).edit;
+        let r = live_number(edit, &mut live.fill).labelled_by(label.id);
         changed |= r.changed();
         lost_focus |= r.lost_focus();
         ui.end_row();
         ui.label("");
-        let r = ui.checkbox(&mut live.rotate, crate::tl!("Rotate items"));
+        let r = Checkbox::new(Bind::bound(&mut live.rotate)).label(crate::tl!("Rotate items")).show(ui).response;
         changed |= r.changed();
         lost_focus |= r.lost_focus();
         ui.end_row();
@@ -318,67 +382,61 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let mut changed = false;
     let mut lost_focus = false;
     let mut center_changed = false;
-    egui::Window::new(title)
-        .id(egui::Id::unique("array_dialog"))
-        .open(open)
-        .collapsible(false)
-        .resizable(true)
-        .max_size(ctx.input(|i| i.viewport_rect()).size() - egui::vec2(16.0, 16.0))
-        .show(ctx, |ui| {
-            // The parameter fields scroll; the error, hint and buttons stay outside.
-            egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
-                let fields = ui.add_enabled_ui(!selecting, |ui| {
-                    let mut lost_focus = false;
-                    let (changed, lf, cc) = match live.kind {
-                        ArrayLiveKind::Rectangular => {
-                            let (changed, lf) = rect_fields(ui, &mut cols, &mut edited);
-                            (changed, lf, true)
-                        }
-                        ArrayLiveKind::Polar => polar_fields(ui, &mut center, &mut items, &mut edited, &mut action, !live.edit),
-                    };
-                    lost_focus |= lf;
-                    let (common_changed, common_lf) = common_fields(ui, &mut rows, &mut levels, &mut edited, !live.edit);
-                    lost_focus |= common_lf;
-                    center_changed = cc;
-                    (changed | common_changed, lost_focus)
-                });
-                changed |= fields.inner.0;
-                lost_focus |= fields.inner.1;
+    crate::dialogs::tool(ctx, egui::Id::unique("array_dialog"), Dialog::new(title.to_string()).opened(Bind::bound(open)).resizable(true), |ui| {
+        // The parameter fields scroll; the error, hint and buttons stay outside.
+        egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+            let fields = ui.add_enabled_ui(!selecting, |ui| {
+                let mut lost_focus = false;
+                let (changed, lf, cc) = match live.kind {
+                    ArrayLiveKind::Rectangular => {
+                        let (changed, lf) = rect_fields(ui, &mut cols, &mut edited);
+                        (changed, lf, true)
+                    }
+                    ArrayLiveKind::Polar => polar_fields(ui, &mut center, &mut items, &mut edited, &mut action, !live.edit),
+                };
+                lost_focus |= lf;
+                let (common_changed, common_lf) = common_fields(ui, &mut rows, &mut levels, &mut edited, !live.edit);
+                lost_focus |= common_lf;
+                center_changed = cc;
+                (changed | common_changed, lost_focus)
             });
-            if let Some(e) = &st.error {
-                ui.colored_label(Tokens::get().warn, e);
+            changed |= fields.inner.0;
+            lost_focus |= fields.inner.1;
+        });
+        if let Some(e) = &st.error {
+            ui.colored_label(Tokens::get().warn, e);
+        }
+        if let Some(h) = &st.hint {
+            Text::new(crate::i18n::t(h).to_string()).show(ui);
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            let (ok_label, cancel) = buttons(live.edit);
+            if Button::new(ok_label).enabled(!selecting).show(ui).clicked() {
+                action = Action::Ok;
             }
-            if let Some(h) = &st.hint {
-                ui.label(crate::i18n::t(h));
+            if cancel && Button::new(crate::tl!("Cancel")).show(ui).clicked() {
+                action = Action::Cancel;
             }
-            ui.separator();
-            ui.horizontal(|ui| {
-                let (ok_label, cancel) = buttons(live.edit);
-                if ui.add_enabled(!selecting, egui::Button::new(ok_label)).clicked() {
-                    action = Action::Ok;
-                }
-                if cancel && ui.button(crate::tl!("Cancel")).clicked() {
-                    action = Action::Cancel;
-                }
-                // Edit-only actions: sent to the running command only at the Main prompt.
-                let at_main = app.session.current_prompt().is_some_and(|p| p.keywords.iter().any(|k| k == "REPlace"));
-                if live.edit && at_main && !selecting {
-                    for (label, kw) in [
-                        (crate::tl!("Source"), "Source"),
-                        (crate::tl!("Replace"), "REPlace"),
-                        (crate::tl!("Base point"), "Base point"),
-                        (crate::tl!("Reset"), "RESet"),
-                    ] {
-                        if ui.button(label).clicked() {
-                            action = Action::Keyword(kw);
-                        }
+            // Edit-only actions: sent to the running command only at the Main prompt.
+            let at_main = app.session.current_prompt().is_some_and(|p| p.keywords.iter().any(|k| k == "REPlace"));
+            if live.edit && at_main && !selecting {
+                for (label, kw) in [
+                    (crate::tl!("Source"), "Source"),
+                    (crate::tl!("Replace"), "REPlace"),
+                    (crate::tl!("Base point"), "Base point"),
+                    (crate::tl!("Reset"), "RESet"),
+                ] {
+                    if Button::new(label).show(ui).clicked() {
+                        action = Action::Keyword(kw);
                     }
                 }
-                if selecting {
-                    ui.label(crate::tl!("Select objects first"));
-                }
-            });
+            }
+            if selecting {
+                Text::new(crate::tl!("Select objects first")).show(ui);
+            }
         });
+    });
     edited.cols = u64::from(cols);
     edited.rows = u64::from(rows);
     edited.levels = u64::from(levels);

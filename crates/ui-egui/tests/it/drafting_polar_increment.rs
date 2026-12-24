@@ -12,13 +12,14 @@ fn shown_increment(degrees: f64) -> (String, f64, f64) {
     app.run("setvar", json!({"name": "POLARANG", "value": degrees})).unwrap();
     let stored = app.session.settings.polarang;
     app.ui.dialog = Some("dsettings".into());
-    let mut h = Harness::builder().with_size(egui::vec2(800.0, 600.0)).build_ui_state(
-        |ui, app: &mut CadApp| {
-            theme::apply(ui.ctx(), egui::Theme::Dark, false);
-            dialogs::show(app, ui.ctx());
-        },
-        app,
-    );
+    let mut h =
+        Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(800.0, 600.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                theme::apply(ui.ctx(), egui::Theme::Dark, false);
+                dialogs::show(app, ui.ctx());
+            },
+            app,
+        );
     h.run_steps(5);
     let combo = h.get_by_role(Role::ComboBox).accesskit_node().value().unwrap_or_default().to_string();
     (combo, stored, h.state().session.settings.polarang)

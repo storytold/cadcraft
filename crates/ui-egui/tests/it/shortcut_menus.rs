@@ -181,3 +181,29 @@ fn every_id_is_a_command() {
         );
     }
 }
+
+#[test]
+fn properties_background_opens_only_its_shortcut_menu() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{Queryable, by};
+
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(cadcraft_ui_egui::framework::install_headless)
+        .with_size(egui::vec2(1600.0, 1000.0))
+        .build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            CadApp::new(Session::new(), Services::default()),
+        );
+    h.run_steps(5);
+    let hide = || by().role(Role::MenuItem).label("Hide Palette");
+    assert!(h.query(hide()).is_none());
+    h.get(by().role(Role::Label).label("Plot style table")).click_secondary();
+    h.run_steps(4);
+    h.get(hide()).click();
+    h.run_steps(5);
+    assert!(h.query(hide()).is_none());
+    assert!(h.query(by().role(Role::ComboBox).label("Plot style table")).is_none());
+}

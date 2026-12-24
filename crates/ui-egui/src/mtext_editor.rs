@@ -8,8 +8,18 @@
 use std::sync::Arc;
 
 use cadcraft_engine::mtext_edit::{CharFmt, Flag, Formatted, ListStyle, MTextColor, ParaAlign, TabKind};
+use craft::behavior::IconId;
+use craft::ui::buttons::{Button, IconButton};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft::ui::contract::{MemoKey, MemoProps};
+use craft::ui::display::{Shade, Text};
+use craft::ui::pickers::Select;
+use craft::ui::primitives::{Glyph, IconSpec};
+use craft::ui::style::TypeRole;
+use craft::ui::style::UiTokens;
+use craft::ui::text::{NumberField, NumberFit};
 use egui::text::{CCursor, CCursorRange, LayoutJob};
-use egui::{Align2, Color32, FontId, Rect, RichText, Sense, Shape, Stroke, TextFormat, pos2, vec2};
+use egui::{Align2, Color32, FontId, Rect, Sense, Shape, Stroke, TextFormat, pos2, vec2};
 
 use crate::CadApp;
 use crate::theme::Tokens;
@@ -167,14 +177,14 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
             text_box(ui, &mut st, base_h, px, width, &t);
             ui.horizontal(|ui| {
                 ui.add_space(4.0);
-                if ui.button(crate::tl!("OK")).clicked() {
+                if Button::new(crate::tl!("OK")).show(ui).clicked() {
                     done = Done::Ok;
                 }
-                if ui.button(crate::tl!("Cancel")).clicked() {
+                if Button::new(crate::tl!("Cancel")).show(ui).clicked() {
                     done = Done::Cancel;
                 }
                 let finish = if ui.ctx().os().is_mac() { crate::tl!("⌘↩ to finish") } else { crate::tl!("Ctrl+Enter to finish") };
-                ui.label(RichText::new(finish).small().color(t.text_dim));
+                Text::new(finish.to_string()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
             });
         });
     });
@@ -280,50 +290,16 @@ fn font_list(ui: &mut egui::Ui, font: Option<&str>, base: &str) -> Option<String
     let shown = font.unwrap_or(base);
     let shown =
         if known(shown) || cadcraft_fonts::ttf::available(shown) { shown.to_string() } else { crate::tf!("{font} (not installed)", font = shown) };
-    let search = egui::Id::unique("mtext_font_search");
-    let mut picked = None;
-    let list = egui::ComboBox::from_id_salt("mtext_font")
-        .width(120.0)
-        // Room for the search field and the list's own scroll area.
-        .height(340.0)
-        .selected_text(shown)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show_ui(ui, |ui| {
-            // Typing searches from the moment the list opens.
-            let before = ui.data(|d| d.get_temp::<String>(search));
-            let opened = before.is_none();
-            let mut typed = before.unwrap_or_default();
-            let field = ui.add(egui::TextEdit::singleline(&mut typed).hint_text(crate::tl!("Search fonts")).desired_width(200.0));
-            let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let filter = typed.trim().to_lowercase();
-            ui.data_mut(|d| d.insert_temp(search, typed));
-            let current = font.filter(|f| !known(f));
-            let found: Vec<&str> = current.into_iter().chain(families.iter().copied()).filter(|f| f.to_lowercase().contains(&filter)).collect();
-            // Enter takes the first match; with nothing typed it only closes the list.
-            if entered && (filter.is_empty() || !found.is_empty()) {
-                picked = found.first().filter(|_| !filter.is_empty()).map(|f| (*f).to_string());
-                ui.close();
-            } else if opened || entered {
-                field.request_focus();
-            }
-            field.accessible_name(crate::tl!("Search fonts"));
-            egui::ScrollArea::vertical().id_salt("mtext_font_list").max_height(280.0).show(ui, |ui| {
-                if found.is_empty() {
-                    ui.label(crate::tl!("Nothing found"));
-                }
-                for fam in found {
-                    if ui.selectable_label(font.unwrap_or(base).eq_ignore_ascii_case(fam), fam).clicked() {
-                        picked = Some(fam.to_string());
-                        ui.close();
-                    }
-                }
-            });
-        });
-    if picked.is_some() || list.inner.is_none() {
-        ui.data_mut(|d| d.remove::<String>(search));
-    }
-    list.response.accessible_name(crate::tl!("Font"));
-    picked
+    // A font that is none of the families is shown, not listed.
+    let entries: Vec<Entry<String>> = families.iter().map(|f| Entry::new(f.to_string(), f.to_string())).collect();
+    let current = families.iter().find(|f| f.eq_ignore_ascii_case(font.unwrap_or(base))).map_or_else(|| font.unwrap_or(base).to_string(), |f| (*f).to_string());
+    let list = Select::new(crate::tl!("Font"), Bind::given(current), &entries)
+        .searchable()
+        .search_label(crate::tl!("Search fonts"))
+        .no_matches(crate::tl!("Nothing found"))
+        .unlisted_label(shown)
+        .show(ui);
+    list.events.committed().cloned()
 }
 
 /// MTEXT formatting toolbar for the current selection: font, height, bold/italic/underline/overline, colour, alignment, lists, tab, degree/plus-minus and Diameter. Font, bold/italic/underline/overline, ByLayer/object/palette colour, alignment, list, tab and special-character changes refocus the editor; height and custom RGB colour changes do not.
@@ -348,13 +324,13 @@ fn toolbar(ui: &mut egui::Ui, st: &mut State, base_h: f64) {
             });
         }
         ui.separator();
-        for (flag, label, tip) in [
-            (Flag::Bold, RichText::new("B").strong(), crate::tl!("Bold")),
-            (Flag::Italic, RichText::new("I").italics(), crate::tl!("Italic")),
-            (Flag::Underline, RichText::new("U").underline(), crate::tl!("Underline")),
-            (Flag::Overline, RichText::new("O").strikethrough(), crate::tl!("Overline")),
+        for (flag, icon, tip) in [
+            (Flag::Bold, IconSpec::svg(IconId::new("text_bold")), crate::tl!("Bold")),
+            (Flag::Italic, IconSpec::svg(IconId::new("text_italic")), crate::tl!("Italic")),
+            (Flag::Underline, IconSpec::svg(IconId::new("text_underline")), crate::tl!("Underline")),
+            (Flag::Overline, IconSpec::glyph(&FormattingIcon::Overline), crate::tl!("Overline")),
         ] {
-            if ui.selectable_label(flag_of(&cur, flag), label).on_hover_text(tip).clicked() {
+            if formatting_button(ui, icon, tip, Some(flag_of(&cur, flag))) {
                 toggle(st, flag);
                 refocus = true;
             }
@@ -362,69 +338,73 @@ fn toolbar(ui: &mut egui::Ui, st: &mut State, base_h: f64) {
         // Colour
         let swatch_default = ui.visuals().text_color();
         let swatch = run_color32(cur.color, swatch_default);
-        ui.menu_button(RichText::new("A").color(swatch).strong(), |ui| {
-            if ui.button(crate::tl!("ByLayer")).clicked() {
-                change(st, |c| c.color = Some(MTextColor::Aci(256)));
-                refocus = true;
-                ui.close();
-            }
-            // No inline colour: the run is drawn in the MTEXT's own colour, which is not ByBlock (the block reference's colour).
-            if ui.button(crate::tl!("Object color")).clicked() {
-                change(st, |c| c.color = None);
-                refocus = true;
-                ui.close();
-            }
-            ui.horizontal(|ui| {
-                for v in SWATCHES {
-                    let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
-                    ui.painter().rect_filled(r, 2.0, color32(MTextColor::Aci(v)));
-                    if resp.clicked() {
-                        change(st, |c| c.color = Some(MTextColor::Aci(v)));
-                        refocus = true;
-                        ui.close();
+        let opener = IconButton::new(IconSpec::glyph(&FormattingIcon::Color(swatch)))
+            .label(crate::tl!("Text color"))
+            .tooltip(crate::tl!("Text color"))
+            .show(ui)
+            .response;
+        craft::ui::popover::Popover::new(crate::tl!("Text color"), Bind::kept())
+            .id_salt("mtext_color")
+            .overlay(|overlay| overlay.opened_by(&opener, craft::ui::contract::Trigger::Click))
+            .show(ui, |ui, _| {
+                if Button::new(crate::tl!("ByLayer")).show(ui).clicked() {
+                    change(st, |c| c.color = Some(MTextColor::Aci(256)));
+                    refocus = true;
+                    craft::ui::runtime::overlay::close_popups(ui.ctx());
+                }
+                if Button::new(crate::tl!("Object color")).show(ui).clicked() {
+                    change(st, |c| c.color = None);
+                    refocus = true;
+                    craft::ui::runtime::overlay::close_popups(ui.ctx());
+                }
+                ui.horizontal(|ui| {
+                    for v in SWATCHES {
+                        let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
+                        ui.painter().rect_filled(r, 2.0, color32(MTextColor::Aci(v)));
+                        if resp.clicked() {
+                            change(st, |c| c.color = Some(MTextColor::Aci(v)));
+                            refocus = true;
+                            craft::ui::runtime::overlay::close_popups(ui.ctx());
+                        }
                     }
+                });
+                let mut rgb = picker_rgb(cur.color, swatch_default);
+                if ui.color_edit_button_srgb(&mut rgb).changed() {
+                    let v = (u32::from(rgb[0]) << 16) | (u32::from(rgb[1]) << 8) | u32::from(rgb[2]);
+                    change(st, |c| c.color = Some(MTextColor::Rgb(v)));
                 }
             });
-            let mut rgb = picker_rgb(cur.color, swatch_default);
-            if ui.color_edit_button_srgb(&mut rgb).changed() {
-                let v = (u32::from(rgb[0]) << 16) | (u32::from(rgb[1]) << 8) | u32::from(rgb[2]);
-                change(st, |c| c.color = Some(MTextColor::Rgb(v)));
-            }
-        })
-        .response
-        .accessible_name(crate::tl!("Text color"))
-        .on_hover_text(crate::tl!("Text color"));
         ui.separator();
         // Paragraph alignment
         let para = st.fmt.para(st.fmt.paragraph_of(range.start));
-        for (al, tip) in [
-            (ParaAlign::Left, crate::tl!("Left")),
-            (ParaAlign::Center, crate::i18n::justify("Center")),
-            (ParaAlign::Right, crate::tl!("Right")),
-            (ParaAlign::Justify, crate::tl!("Justify")),
+        for (al, icon, tip) in [
+            (ParaAlign::Left, "align_left", crate::tl!("Left")),
+            (ParaAlign::Center, "align_center", crate::i18n::justify("Center")),
+            (ParaAlign::Right, "align_right", crate::tl!("Right")),
+            (ParaAlign::Justify, "align_justify", crate::tl!("Justify")),
         ] {
             let on = para.align == al;
-            if formatting_button(ui, FormattingIcon::Align(al), tip, on) {
+            if formatting_button(ui, IconSpec::svg(IconId::new(icon)), tip, Some(on)) {
                 st.fmt.edit_paras(range.clone(), |p| p.align = if on { ParaAlign::Default } else { al });
                 refocus = true;
             }
         }
         ui.separator();
         // Lists and special characters
-        if formatting_button(ui, FormattingIcon::Bullets, crate::tl!("Bulleted list"), false) {
+        if formatting_button(ui, IconSpec::svg(IconId::new("list")), crate::tl!("Bulleted list"), None) {
             st.fmt.make_list(range.clone(), ListStyle::Bullet, 3.0 * base_h);
             refocus = true;
         }
-        if formatting_button(ui, FormattingIcon::Numbers, crate::tl!("Numbered list"), false) {
+        if formatting_button(ui, IconSpec::svg(IconId::new("list_numbered")), crate::tl!("Numbered list"), None) {
             st.fmt.make_list(range.clone(), ListStyle::Number, 3.0 * base_h);
             refocus = true;
         }
-        if formatting_button(ui, FormattingIcon::Tab, crate::tl!("Insert tab"), false) {
+        if formatting_button(ui, IconSpec::glyph(&FormattingIcon::Tab), crate::tl!("Insert tab"), None) {
             insert(st, "\t");
             refocus = true;
         }
         for (glyph, tip, code) in [("°", crate::tl!("Degree"), "°"), ("±", crate::tl!("Plus/minus"), "±")] {
-            if ui.button(glyph).on_hover_text(tip).clicked() {
+            if Button::new(glyph.to_string()).show(ui).response.on_hover_text(tip).clicked() {
                 insert(st, code);
                 refocus = true;
             }
@@ -441,68 +421,67 @@ fn toolbar(ui: &mut egui::Ui, st: &mut State, base_h: f64) {
     }
 }
 
-/// Formatting marks use geometry so the toolbar works with the bundled font stack on web too.
+/// The two drafting marks without a standard icon. Draw them directly so
+/// they also work without a font containing combining marks.
+#[derive(Hash)]
 enum FormattingIcon {
-    Align(ParaAlign),
-    Bullets,
-    Numbers,
+    Overline,
+    Color(Color32),
     Tab,
 }
 
-/// Glyph-only MTEXT toolbar button: paints `icon`, exposes `label` as its accessible name and tooltip, and returns whether it was clicked.
-fn formatting_button(ui: &mut egui::Ui, icon: FormattingIcon, label: &str, selected: bool) -> bool {
-    let response = ui
-        .add(egui::Button::new(" ").selected(selected).min_size(vec2(22.0, ui.spacing().interact_size.y)))
-        .accessible_name(label)
-        .on_hover_text(label);
-    let painter = ui.painter();
-    let c = response.rect.center();
-    let color = if response.enabled() { ui.visuals().text_color() } else { ui.visuals().weak_text_color() };
-    let stroke = Stroke::new(1.2, color);
-    match icon {
-        FormattingIcon::Align(align) => {
-            for row in 0..3 {
-                let width = if row == 1 && align != ParaAlign::Justify { 8.0 } else { 14.0 };
-                let x = match align {
-                    ParaAlign::Center => -width / 2.0,
-                    ParaAlign::Right => 7.0 - width,
-                    _ => -7.0,
-                };
-                let y = (row as f32 - 1.0) * 4.0;
-                painter.line_segment([c + vec2(x, y), c + vec2(x + width, y)], stroke);
+impl MemoProps for FormattingIcon {
+    fn key(&self, key: &mut MemoKey) {
+        key.feed_hash(self);
+    }
+}
+
+impl Glyph for FormattingIcon {
+    fn paint(&self, painter: &egui::Painter, _tokens: &UiTokens, rect: Rect, color: Color32, _mirrored: bool) {
+        let c = rect.center();
+        let stroke = Stroke::new(1.2, color);
+        match self {
+            Self::Color(ink) => {
+                painter.text(c - vec2(0.0, 2.0), Align2::CENTER_CENTER, "A", crate::theme::body(), color);
+                painter.rect_filled(Rect::from_center_size(c + vec2(0.0, 6.0), vec2(14.0, 3.0)), 0.5, *ink);
             }
-        }
-        FormattingIcon::Bullets | FormattingIcon::Numbers => {
-            for row in 0..3 {
-                let y = (row as f32 - 1.0) * 5.0;
-                if matches!(icon, FormattingIcon::Bullets) {
-                    painter.circle_filled(c + vec2(-6.0, y), 1.2, color);
-                } else {
-                    painter.text(c + vec2(-6.0, y), Align2::CENTER_CENTER, (row + 1).to_string(), FontId::proportional(7.0), color);
+            Self::Overline => {
+                painter.circle_stroke(c + vec2(0.0, 1.5), 4.7, stroke);
+                painter.line_segment([c + vec2(-5.0, -6.0), c + vec2(5.0, -6.0)], stroke);
+            }
+            Self::Tab => {
+                for [a, b] in [
+                    [vec2(-7.0, 0.0), vec2(4.0, 0.0)],
+                    [vec2(0.0, -4.0), vec2(4.0, 0.0)],
+                    [vec2(0.0, 4.0), vec2(4.0, 0.0)],
+                    [vec2(7.0, -5.0), vec2(7.0, 5.0)],
+                ] {
+                    painter.line_segment([c + a, c + b], stroke);
                 }
-                painter.line_segment([c + vec2(-2.0, y), c + vec2(7.0, y)], stroke);
-            }
-        }
-        FormattingIcon::Tab => {
-            for [a, b] in [
-                [vec2(-7.0, 0.0), vec2(4.0, 0.0)],
-                [vec2(0.0, -4.0), vec2(4.0, 0.0)],
-                [vec2(0.0, 4.0), vec2(4.0, 0.0)],
-                [vec2(7.0, -5.0), vec2(7.0, 5.0)],
-            ] {
-                painter.line_segment([c + a, c + b], stroke);
             }
         }
     }
-    response.clicked()
+}
+
+fn formatting_button(ui: &mut egui::Ui, icon: IconSpec<'_>, label: &str, selected: Option<bool>) -> bool {
+    let button = IconButton::new(icon).label(label.to_owned()).tooltip(label.to_owned());
+    let button = if let Some(on) = selected { button.selected(on) } else { button };
+    button.show(ui).clicked()
 }
 
 /// The MTEXT toolbar's height field. It has no visible caption, so the AccessKit label carries
 /// the meaning of its hover tooltip; a tooltip alone leaves an unnamed spin button.
 fn height_field(ui: &mut egui::Ui, height: &mut f64, base_h: f64) -> bool {
-    ui.add(egui::DragValue::new(height).speed(base_h * 0.02).range(base_h * 0.05..=base_h * 50.0).max_decimals(4))
+    NumberField::named(crate::tl!("Text height"), Bind::bound(height))
+        .scrub_step(base_h * 0.02)
+        .range(base_h * 0.05..=base_h * 50.0)
+        .max_decimals(4)
+        .sizing(Sizing::Content)
+        .fit(NumberFit::Value)
+        .show(ui)
+        .edit
+        .response
         .on_hover_text(crate::tl!("Text height"))
-        .accessible_name(crate::tl!("Text height"))
         .changed()
 }
 
@@ -511,8 +490,7 @@ fn height_field(ui: &mut egui::Ui, height: &mut f64, base_h: f64) -> bool {
 /// rather than shaped from text. The semantic button name keeps the glyph-only control
 /// discoverable to accessibility tools.
 fn diameter_button(ui: &mut egui::Ui) -> bool {
-    let min_size = vec2(22.0, ui.spacing().interact_size.y);
-    let resp = ui.add(egui::Button::new(" ").min_size(min_size)).on_hover_text(crate::tl!("Diameter"));
+    let resp = Button::new(" ").show(ui).response.on_hover_text(crate::tl!("Diameter"));
     let color = if resp.enabled() { ui.visuals().text_color() } else { ui.visuals().weak_text_color() };
     let stroke = Stroke::new(1.4, color);
     let center = resp.rect.center();
@@ -748,7 +726,14 @@ mod tests {
             focused: true,
             target: None,
         };
-        let mut harness = Harness::builder().with_size(vec2(1100.0, 300.0)).build_ui_state(|ui, state| toolbar(ui, state, 2.5), state);
+        let mut harness = Harness::builder()
+            .with_max_steps(10)
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::theme::install_fonts(ctx, "en");
+            })
+            .with_size(vec2(1100.0, 300.0))
+            .build_ui_state(|ui, state| toolbar(ui, state, 2.5), state);
         harness.run();
         harness.get_by_role_and_label(Role::Button, "Text color").click();
         harness.run();
@@ -771,7 +756,14 @@ mod tests {
             focused: true,
             target: None,
         };
-        let mut harness = Harness::builder().with_size(vec2(1100.0, 300.0)).build_ui_state(|ui, state| toolbar(ui, state, 2.5), state);
+        let mut harness = Harness::builder()
+            .with_max_steps(10)
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::theme::install_fonts(ctx, "en");
+            })
+            .with_size(vec2(1100.0, 300.0))
+            .build_ui_state(|ui, state| toolbar(ui, state, 2.5), state);
         harness.run();
         harness.get_by_role_and_label(Role::Button, "Text color").click();
         harness.run();
@@ -795,13 +787,19 @@ mod tests {
             focused: false,
             target: None,
         };
-        let mut harness = Harness::builder().with_size(vec2(1100.0, 300.0)).with_context_setup(install_diameter_glyph).build_ui_state(
-            |ui, state| {
-                toolbar(ui, state, 2.5);
-                text_box(ui, state, 2.5, 20.0, 1000.0, &Tokens::get());
-            },
-            state,
-        );
+        let mut harness = Harness::builder()
+            .with_size(vec2(1100.0, 300.0))
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                install_diameter_glyph(ctx);
+            })
+            .build_ui_state(
+                |ui, state| {
+                    toolbar(ui, state, 2.5);
+                    text_box(ui, state, 2.5, 20.0, 1000.0, &Tokens::get());
+                },
+                state,
+            );
         harness.run();
         harness.get_by_role_and_label(Role::Button, "Diameter").click();
         harness.run();
@@ -825,7 +823,7 @@ mod tests {
             focused: false,
             target: None,
         };
-        let mut harness = Harness::builder().with_size(vec2(1100.0, 300.0)).build_ui_state(
+        let mut harness = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1100.0, 300.0)).build_ui_state(
             |ui, state| {
                 toolbar(ui, state, 2.5);
                 text_box(ui, state, 2.5, 20.0, 1000.0, &Tokens::get());
@@ -853,9 +851,27 @@ mod tests {
             focused: false,
             target: None,
         };
-        let mut harness = Harness::builder().with_size(vec2(1100.0, 120.0)).build_ui(move |ui| toolbar(ui, &mut state, 2.5));
+        let mut harness = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(vec2(1100.0, 120.0))
+            .build_ui(move |ui| toolbar(ui, &mut state, 2.5));
         harness.run();
-        for name in ["Left", "Center", "Right", "Justify", "Bulleted list", "Numbered list", "Insert tab", "Diameter", "Text color", "Font"] {
+        for name in [
+            "Bold",
+            "Italic",
+            "Underline",
+            "Overline",
+            "Left",
+            "Center",
+            "Right",
+            "Justify",
+            "Bulleted list",
+            "Numbered list",
+            "Insert tab",
+            "Diameter",
+            "Text color",
+            "Font",
+        ] {
             assert!(harness.query_by_label(name).is_some(), "missing semantic control {name}");
         }
         assert!(harness.unnamed_widgets().is_empty(), "unnamed controls: {:?}", harness.unnamed_widgets());
@@ -889,7 +905,7 @@ mod tests {
         assert!(slash, "the diameter sign's slash is painted");
         assert!(!text.contains('\u{2300}'), "U+2300 must not be shaped from a font: {text:?}");
 
-        let mut harness = Harness::builder().with_size(vec2(240.0, 80.0)).build_ui(|ui| {
+        let mut harness = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(240.0, 80.0)).build_ui(|ui| {
             diameter_button(ui);
         });
         harness.run();
@@ -902,7 +918,7 @@ mod tests {
     /// Bundled fonts only: no system face can mask a missing glyph in the harness.
     #[test]
     fn height_field_is_named_for_accessibility_under_bundled_fonts() {
-        let mut harness = Harness::builder().with_size(vec2(360.0, 80.0)).build_ui(|ui| {
+        let mut harness = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(360.0, 80.0)).build_ui(|ui| {
             let mut height = 2.5;
             height_field(ui, &mut height, 2.5);
         });

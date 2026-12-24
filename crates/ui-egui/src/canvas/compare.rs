@@ -7,6 +7,9 @@ use std::sync::Arc;
 use cadcraft_engine::cmd::file::compare::Comparison;
 use cadcraft_engine::doc::{Drawing, Handle};
 use cadcraft_render::DisplayList;
+use craft::ui::buttons::Button;
+use craft::ui::contract::Show as _;
+use craft::ui::display::{Shade, Text};
 use egui::{Rect, RichText, Stroke, vec2};
 use serde_json::json;
 
@@ -86,25 +89,25 @@ pub(super) fn paint(app: &mut CadApp, ctx: &egui::Context, p: &egui::Painter, xf
         egui::Frame::new().fill(t.cmd_bg).stroke(Stroke::new(1.0, t.cmd_border)).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("■").color(t.compare_this));
-                ui.label(RichText::new(crate::tf!("Only in this drawing: {n}", n = added)).color(t.text));
+                Text::new(crate::tf!("Only in this drawing: {n}", n = added)).show(ui);
                 ui.label(RichText::new("■").color(t.compare_other));
-                ui.label(RichText::new(crate::tf!("Only in {name}: {n}", name = name, n = removed)).color(t.text));
-                ui.label(RichText::new(crate::tf!("Changed: {n}", n = changed)).color(t.text));
+                Text::new(crate::tf!("Only in {name}: {n}", name = name, n = removed)).show(ui);
+                Text::new(crate::tf!("Changed: {n}", n = changed)).show(ui);
                 ui.separator();
                 if areas > 0 {
                     let shown = at.map_or_else(|| "–".to_string(), |i| (i + 1).to_string());
-                    ui.label(RichText::new(format!("{shown}/{areas}")).color(t.text_dim));
+                    Text::new(format!("{shown}/{areas}")).shade(Shade::Muted).show(ui);
                 }
-                if ui.button("◀").on_hover_text(crate::tl!("Previous Change")).clicked() {
+                if Button::new("◀").show(ui).response.on_hover_text(crate::tl!("Previous Change")).clicked() {
                     action = Some("compare.previous");
                 }
-                if ui.button("▶").on_hover_text(crate::tl!("Next Change")).clicked() {
+                if Button::new("▶").show(ui).response.on_hover_text(crate::tl!("Next Change")).clicked() {
                     action = Some("compare.next");
                 }
-                if ui.button(crate::tl!("Export")).on_hover_text(crate::tl!("Export Comparison")).clicked() {
+                if Button::new(crate::tl!("Export")).show(ui).response.on_hover_text(crate::tl!("Export Comparison")).clicked() {
                     action = Some("compareexport");
                 }
-                if ui.button("×").on_hover_text(crate::tl!("Close Comparison")).clicked() {
+                if Button::new("×").show(ui).response.on_hover_text(crate::tl!("Close Comparison")).clicked() {
                     action = Some("compareclose");
                 }
             });
