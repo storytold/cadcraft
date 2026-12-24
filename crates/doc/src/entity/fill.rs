@@ -37,6 +37,28 @@ impl HatchLoop {
     /// retained, so saving the loop as a polyline changes its geometry rather than only how
     /// the boundary is encoded.
     pub const SAMPLED_CURVE: i64 = 1 << 6;
+
+    /// The corners of the closed boundary: a path stored as open draws its last side by repeating
+    /// its first point, which a closed one doesn't.
+    pub fn corners(&self) -> &[PolyVertex] {
+        match self.vertices.as_slice() {
+            [first, .., last] if self.open && first.p.near(last.p, 1e-9) => &self.vertices[..self.vertices.len() - 1],
+            all => all,
+        }
+    }
+
+    /// The loop as a path of one edge, which [`HatchOpenLoop::moves_from`] and
+    /// [`HatchOpenLoop::transform`] take.
+    pub fn as_path(&self) -> HatchOpenLoop {
+        HatchOpenLoop { edges: vec![self.vertices.clone()], polyline: Some(!self.open), boundary_flags: 0, sources: self.sources.clone() }
+    }
+
+    /// Move a loop stored as open as it is, instead of filling it again from its objects (closed).
+    pub fn transform_open(&mut self, m: &Mat3) {
+        let mut path = self.as_path();
+        path.transform(m);
+        self.vertices = path.edges.into_iter().flatten().collect();
+    }
 }
 
 /// A boundary path stored as not closed (DXF group 92 bit 32): its edges are out of order or
@@ -174,6 +196,21 @@ pub struct Hatch {
     /// Boundary paths that enclose nothing: kept for the next save, and sides for pattern lines.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub open_loops: Vec<HatchOpenLoop>,
+}
+
+impl Hatch {
+    /// Link the open paths of a copy to the copies of their objects, each to all of them or to none:
+    /// the old handles may be those of other objects where the copy goes.
+    pub fn relink_open_paths(&mut self, copies: &std::collections::HashMap<Handle, Handle>) {
+        if self.open_loops.iter().all(|l| l.sources.is_empty()) {
+            return;
+        }
+        for l in &mut self.open_loops {
+            l.sources = l.sources.iter().map(|s| copies.get(s).copied()).collect::<Option<_>>().unwrap_or_default();
+        }
+        let sources = self.loops.iter().map(|l| &l.sources).chain(self.open_loops.iter().map(|l| &l.sources));
+        self.associative &= sources.into_iter().any(|s| !s.is_empty());
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

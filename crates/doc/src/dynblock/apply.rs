@@ -1446,8 +1446,9 @@ fn apply(
         }
     }
     follow_outlines(&mut b, &src, &copies);
-    refill_hatches(&mut b);
-    unlink_open_paths(&mut b, &src, copies.iter().chain(repeats.iter().map(|(a, b)| (a, b))));
+    let all = || copies.iter().chain(repeats.iter().map(|(a, b)| (a, b)));
+    refill_hatches(&mut b, &src, all());
+    unlink_open_paths(&mut b, &src, all());
     let def_record = Some(record_handle(d, definition).unwrap_or_else(|| {
         let h = d.new_handle();
         let f = std::sync::Arc::make_mut(&mut d.foreign);
@@ -1747,6 +1748,18 @@ fn follow_outlines(b: &mut Block, before: &Block, copies: &HashMap<Handle, Handl
     }
 }
 
+/// Whether `l` and its objects in `b` are `was` and its objects in `before`, moved together.
+fn moved_together(b: &Block, before: &Block, l: &HatchOpenLoop, was: &HatchOpenLoop) -> bool {
+    l.moves_from(was).iter().any(|m| {
+        was.sources.iter().zip(&l.sources).all(|(s, ns)| match (before.entities.get(*s), b.entities.get(*ns)) {
+            (Some(x), Some(y)) => x.kind.is_moved(&y.kind, m),
+            // Missing from the block already: left as it was read.
+            (None, None) => true,
+            _ => false,
+        })
+    })
+}
+
 /// End the links of the paths of associative hatches that aren't closed when the change left them
 /// and their objects apart: such a path is never filled again from its objects. `copies`: each
 /// object of `before` and a copy of it in `b`.
@@ -1757,17 +1770,8 @@ fn unlink_open_paths<'a>(b: &mut Block, before: &Block, copies: impl Iterator<It
             continue;
         }
         let Some(EntityKind::Hatch(now)) = b.entities.get(*new).map(|e| &e.kind) else { continue };
-        let linked = |l: &HatchOpenLoop, sl: &HatchOpenLoop| {
-            l.moves_from(sl).iter().any(|m| {
-                sl.sources.iter().zip(&l.sources).all(|(s, ns)| match (before.entities.get(*s), b.entities.get(*ns)) {
-                    (Some(x), Some(y)) => x.kind.is_moved(&y.kind, m),
-                    // Missing from the block already: left as it was read.
-                    (None, None) => true,
-                    _ => false,
-                })
-            })
-        };
-        let stale: Vec<bool> = now.open_loops.iter().zip(&was.open_loops).map(|(l, sl)| !l.sources.is_empty() && !linked(l, sl)).collect();
+        let stale = |(l, sl): (&HatchOpenLoop, &HatchOpenLoop)| !l.sources.is_empty() && !moved_together(b, before, l, sl);
+        let stale: Vec<bool> = now.open_loops.iter().zip(&was.open_loops).map(stale).collect();
         if !stale.contains(&true) {
             continue;
         }
@@ -1782,8 +1786,9 @@ fn unlink_open_paths<'a>(b: &mut Block, before: &Block, copies: impl Iterator<It
 }
 
 /// Associative hatches of block `b` whose loop is one closed polyline of the block take its
-/// outline again (it may have been stretched).
-fn refill_hatches(b: &mut Block) {
+/// outline again (it may have been stretched). A loop stored as open that only moved together with
+/// its polyline stays open. `copies`: each object of `before` and a copy of it in `b`.
+fn refill_hatches<'a>(b: &mut Block, before: &Block, copies: impl Iterator<Item = (&'a Handle, &'a Handle)>) {
     // Each loop gets its own copy of the outline, so many small loops on one big outline multiply it;
     // past this many vertices in all, the remaining loops keep the outline they have.
     const MAX_REFILLED_VERTICES: usize = 4_000_000;
@@ -1797,11 +1802,20 @@ fn refill_hatches(b: &mut Block) {
         })
         .collect();
     let hatches: Vec<Handle> = b.entities.iter().filter(|e| matches!(&e.kind, EntityKind::Hatch(h) if h.associative)).map(|e| e.handle).collect();
+    let olds: HashMap<Handle, Handle> = copies.map(|(old, new)| (*new, *old)).collect();
     for h in hatches {
+        let was = olds.get(&h).and_then(|old| before.entities.get(*old));
+        let kept: Vec<bool> = match (b.entities.get(h).map(|e| &e.kind), was.map(|e| &e.kind)) {
+            (Some(EntityKind::Hatch(now)), Some(EntityKind::Hatch(was))) => {
+                now.loops.iter().zip(&was.loops).map(|(l, sl)| l.open && moved_together(b, before, &l.as_path(), &sl.as_path())).collect()
+            }
+            _ => Vec::new(),
+        };
         b.entities.modify(h, |e| {
             if let EntityKind::Hatch(hh) = &mut e.kind {
-                for l in &mut hh.loops {
-                    if let [s] = l.sources.as_slice()
+                for (i, l) in hh.loops.iter_mut().enumerate() {
+                    if kept.get(i) != Some(&true)
+                        && let [s] = l.sources.as_slice()
                         && let Some(vs) = outlines.get(s)
                         && let Some(left) = budget.checked_sub(vs.len())
                     {

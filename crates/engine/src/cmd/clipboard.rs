@@ -10,7 +10,7 @@
 //! The clipboard can also travel as DXF text ([`system_text`], [`load_system_text`]), so a front
 //! end can put it on the system clipboard and paste it into another CADCraft window.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::merge::Renames;
@@ -451,6 +451,7 @@ fn adopt(d: &mut Drawing, e: &Entity, renames: &Renames) -> Entity {
                 i.block = n.clone();
             }
         }
+        EntityKind::Hatch(h) => h.relink_open_paths(&HashMap::new()),
         EntityKind::Dimension(dm) => {
             dm.assoc.clear();
             if let Some(n) = dm.block.as_ref().and_then(|b| renames.get(b)) {

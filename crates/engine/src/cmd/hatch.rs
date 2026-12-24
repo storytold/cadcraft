@@ -23,8 +23,8 @@ use crate::{Accept, EngineError, Input, Interactive, Picker, Prompt, Result, Ses
 mod arcs;
 mod assoc;
 pub(crate) use assoc::{
-    MAX_NEW_CHECKED, changes_record, detach, recheck_traced, refill_associative, refill_erased_boundaries, rename_traced_layers, retrace_copy,
-    traced_without,
+    MAX_NEW_CHECKED, changes_record, detach, recheck_traced, refill_associative, refill_erased_boundaries, relink_open_paths, rename_traced_layers,
+    retrace_copy, traced_without,
 };
 mod edit;
 mod pick;
@@ -992,7 +992,7 @@ const LOOP_EPS: f64 = 1e-6;
 /// The loop's vertices without those that only split a straight edge: what [`same_joined`]
 /// compares. Join each loop once, then compare the results pair by pair.
 fn joined_vertices(l: &HatchLoop) -> Vec<PolyVertex> {
-    join_collinear(&l.vertices, LOOP_EPS)
+    join_collinear(l.corners(), LOOP_EPS)
 }
 
 /// True when two loops joined by [`joined_vertices`] have the same vertex sequence (ignoring
@@ -1021,6 +1021,20 @@ fn same_vertices_within(a: &[PolyVertex], b: &[PolyVertex], eps: f64) -> bool {
         })
 }
 
+/// Take the loop `other` with the same corners into `l`: its objects and, when `l` is stored as open
+/// and `other` is closed, its shape, since only that one encloses an area for sure.
+fn absorb(l: &mut HatchLoop, other: &HatchLoop) {
+    if l.open && !other.open {
+        l.vertices.clone_from(&other.vertices);
+        l.open = false;
+    }
+    for s in &other.sources {
+        if !l.sources.contains(s) {
+            l.sources.push(*s);
+        }
+    }
+}
+
 /// Deduplicate boundary loops that describe the same boundary in the same role. A loop that is
 /// one pick's outer loop and another's island (a pick inside a circle and one around it) stays
 /// twice: merged, the island would be gone and the even-odd fill would leave the circle empty.
@@ -1030,11 +1044,7 @@ fn dedup_loops(loops: &mut Vec<HatchLoop>) {
     for l in loops.drain(..) {
         let jl = joined_vertices(&l);
         if let Some(i) = unique.iter().zip(&joined).position(|(u, ju)| u.outer == l.outer && same_joined(ju, &jl)) {
-            for s in l.sources {
-                if !unique[i].sources.contains(&s) {
-                    unique[i].sources.push(s);
-                }
-            }
+            absorb(&mut unique[i], &l);
         } else {
             unique.push(l);
             joined.push(jl);

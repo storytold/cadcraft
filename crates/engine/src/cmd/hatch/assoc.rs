@@ -25,8 +25,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use cadcraft_doc::{
-    Drawing, Entity, EntityKind, Handle, Hatch, HatchLoop, HatchOpenLoop, RawTag, ViewportBounds, check_xdata_groups, set_xdata_app, xdata_apps,
-    xdata_of,
+    Drawing, Entity, EntityKind, EntityStore, Handle, Hatch, HatchLoop, HatchOpenLoop, RawTag, ViewportBounds, check_xdata_groups, set_xdata_app,
+    xdata_apps, xdata_of,
 };
 use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Vec2, region, shoelace};
 
@@ -265,6 +265,10 @@ fn outline_of(vs: &[PolyVertex], tol: f64) -> Vec<Vec2> {
 /// bulge cannot describe the affine image of a circular arc. `frozen`: the layers whose block parts
 /// the hatch was traced without.
 pub(crate) fn retrace_copy(before: &Drawing, after: &Drawing, l: &mut HatchLoop, m: &cadcraft_geom::Mat3, frozen: &[String]) -> bool {
+    if l.open {
+        l.transform_open(m);
+        return true;
+    }
     let Refill::Loop(vertices) = refill(before, after, l, None, false, &mut HashSet::new(), Trace { transform: Some(m), frozen }) else {
         return false;
     };
@@ -477,6 +481,18 @@ pub(crate) fn detach(h: &mut Hatch) {
     h.open_loops.iter_mut().for_each(|l| l.sources.clear());
 }
 
+/// [`Hatch::relink_open_paths`] for every hatch of `st`, all of it copied from elsewhere.
+pub(crate) fn relink_open_paths(st: &mut EntityStore, copies: &HashMap<Handle, Handle>) {
+    let hatches: Vec<Handle> = st.iter().filter(|e| matches!(&e.kind, EntityKind::Hatch(h) if !h.open_loops.is_empty())).map(|e| e.handle).collect();
+    for h in hatches {
+        st.modify(h, |e| {
+            if let EntityKind::Hatch(h) = &mut e.kind {
+                h.relink_open_paths(copies);
+            }
+        });
+    }
+}
+
 /// Loops of `h` that aren't loops of `prev` (a hatch split by HATCHEDIT, or one that lost an
 /// island, keeps the rest unchanged).
 fn reshaped(prev: &Hatch, h: &Hatch) -> bool {
@@ -625,6 +641,19 @@ fn follow(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, erased_s
         }
         let from = if prev.is_some() { before } else { after };
         let prev_l = prev.filter(|p| p.loops.len() == h.loops.len()).and_then(|p| p.loops.get(i));
+        // A path stored as open that only moved or was scaled with its objects isn't traced again.
+        if l.open && !erased_source {
+            if let Some(m) = matrix_for(l) {
+                let mut moved = l.clone();
+                moved.transform_open(m);
+                out[i] = Some(moved);
+                continue;
+            }
+            if prev_l.is_some_and(|p| path_linked(before, after, Some(&p.as_path()), false, &l.as_path())) {
+                out[i] = Some(l.clone());
+                continue;
+            }
+        }
         match refill(from, after, l, prev_l, hatch_changed, &mut used, Trace { transform: matrix_for(l), frozen: &kept }) {
             Refill::Loop(vertices) => {
                 let sources = l.sources.iter().copied().filter(|s| exists(after, *s)).take(MAX_SOURCES).collect();

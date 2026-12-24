@@ -10,12 +10,13 @@
 //! loaded further up (a circular reference) is not loaded again. Every failure leaves the xref's
 //! block empty with a status saying why; nothing here stops the host drawing from opening.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cadcraft_doc::{Attrib, Drawing, Entity, EntityKind, EntityStore, MAX_BLOCK_DEPTH, XrefStatus};
 
+use crate::cmd::hatch::relink_open_paths;
 use crate::doc_path::{self, Refused};
 
 /// Most objects the xrefs of one drawing load in one go (nested xrefs included).
@@ -653,17 +654,23 @@ fn import(d: &mut Drawing, key: &str, x: &Drawing, cx: &mut Ctx) -> Result<(), S
             a.editing = None;
             a
         });
-        for e in b.entities.iter() {
-            let e = adopt(d, e);
+        let mut copies = HashMap::new();
+        for old in b.entities.iter() {
+            let e = adopt(d, old);
+            copies.insert(old.handle, e.handle);
             nb.entities.push(e);
         }
+        relink_open_paths(&mut nb.entities, &copies);
         d.blocks.insert(nb.name.clone(), Arc::new(nb));
     }
     let mut store = EntityStore::new();
-    for e in x.model.iter() {
-        let e = adopt(d, e);
+    let mut copies = HashMap::new();
+    for old in x.model.iter() {
+        let e = adopt(d, old);
+        copies.insert(old.handle, e.handle);
         store.push(e);
     }
+    relink_open_paths(&mut store, &copies);
     let base = x.header.point("INSBASE").filter(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite()).unwrap_or_default();
     let units = u8::try_from(x.header.i64("INSUNITS", 0)).unwrap_or(0);
     if let Some(b) = d.blocks.get_mut(key) {

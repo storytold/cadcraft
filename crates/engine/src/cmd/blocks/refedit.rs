@@ -893,7 +893,7 @@ fn put_edit(nd: &Drawing, r: &RefEdit, x: &XrefSource, src: &mut Drawing) -> Res
         return Err(bad("refclose", why));
     }
     let prefix = format!("{}|", x.xref);
-    let map: HashMap<Handle, Handle> = x.sources.iter().copied().collect();
+    let mut map: HashMap<Handle, Handle> = x.sources.iter().copied().collect();
     let mut store = EntityStore::new();
     let mut wanted: Vec<(Sym, String)> = Vec::new();
     // The file's own dimensions attached to objects, in the part the edit replaces.
@@ -909,8 +909,10 @@ fn put_edit(nd: &Drawing, r: &RefEdit, x: &XrefSource, src: &mut Drawing) -> Res
     for e in blk.entities.iter() {
         let mut e = (**e).clone();
         let source = map.get(&e.handle).copied();
+        let old = e.handle;
         e.handle = source.unwrap_or_else(|| src.new_handle());
         if source.is_none() {
+            map.insert(old, e.handle);
             added.push(e.handle);
             super::roomtag::cut(&mut e);
         }
@@ -927,6 +929,7 @@ fn put_edit(nd: &Drawing, r: &RefEdit, x: &XrefSource, src: &mut Drawing) -> Res
         }
         store.push(e);
     }
+    crate::cmd::hatch::relink_open_paths(&mut store, &map);
     bring_symbols(nd, src, &prefix, wanted, MAX_SYMBOLS)?;
     match &x.block {
         None => src.model = store,

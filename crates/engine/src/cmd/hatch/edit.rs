@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 
 use super::assoc::{detach, same_shape};
 use super::{
-    GRADIENT_NAMES, ORIGIN_KW, OriginMode, closed_loop, dedup_loops, gradient_name, island_style, joined_vertices, loops_at, loops_from_handles,
-    same_joined,
+    GRADIENT_NAMES, ORIGIN_KW, OriginMode, absorb, closed_loop, dedup_loops, gradient_name, island_style, joined_vertices, loops_at,
+    loops_from_handles, same_joined,
 };
 use crate::cmd::helpers::lwpoly;
 use crate::cmd::{bad, bool_or, point_param, points_param, size_param, str_param, targets};
@@ -66,15 +66,7 @@ pub(super) fn run_hatchgenerateboundary(s: &mut Session, p: &Value) -> Result<Va
             // The elevation runs along the hatch's normal: one facing down Z (mirrored) lies at its
             // negative, where the polyline, facing up, goes.
             let z = if e.common.extrusion.z < 0.0 { -x.elevation } else { x.elevation };
-            loops.extend(x.loops.iter().map(|l| {
-                let mut vs = l.vertices.clone();
-                // A path stored open draws its last side by repeating its first point; the closed
-                // polyline has that side anyway.
-                if l.open && vs.len() > 1 && vs[0].p.near(vs[vs.len() - 1].p, 1e-9) {
-                    vs.pop();
-                }
-                (vs, z)
-            }));
+            loops.extend(x.loops.iter().map(|l| (l.corners().to_vec(), z)));
         }
     }
     if !found {
@@ -444,13 +436,7 @@ fn edit_loops(h: &mut Hatch, added: &[HatchLoop], removed: &[usize]) -> Result<(
     for a in added {
         let ja = joined_vertices(a);
         match joined.iter().position(|j| same_joined(j, &ja)).and_then(|i| h.loops.get_mut(i)) {
-            Some(l) => {
-                for s in &a.sources {
-                    if !l.sources.contains(s) {
-                        l.sources.push(*s);
-                    }
-                }
-            }
+            Some(l) => absorb(l, a),
             None => {
                 h.loops.push(a.clone());
                 joined.push(ja);
@@ -564,7 +550,7 @@ pub(super) fn run_hatchedit(s: &mut Session, p: &Value) -> Result<Value> {
         if recreate {
             let mut new = Vec::new();
             for l in &h.loops {
-                new.push(s.add_entity(lwpoly(l.vertices.clone(), true))?);
+                new.push(s.add_entity(lwpoly(l.corners().to_vec(), true))?);
             }
             if associate {
                 for (l, n) in h.loops.iter_mut().zip(&new) {
