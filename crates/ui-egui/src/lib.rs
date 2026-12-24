@@ -1095,9 +1095,10 @@ impl CadApp {
         if !started {
             self.launch_lisp.target = self.session.state().ok().map(|s| s.uid);
         }
-        let mut first = true;
+        let mut first = !started;
         while !self.session.lisp_running() && !self.launch_lisp.files.is_empty() {
-            // A file may have switched or closed drawings as it loaded: the next one goes into the
+            // The startup files above, or a file as it loaded, may have switched or closed drawings:
+            // every file but the launch's very first (whose target was just taken) goes into the
             // target again, waits while a command runs elsewhere, or is not loaded once it is closed.
             if !first {
                 match self.select_launch_drawing() {

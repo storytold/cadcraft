@@ -187,6 +187,24 @@ fn queued_launch_lisp_files_go_back_to_their_drawing_after_a_file_changes_drawin
     assert_eq!(app.session.lisp_var("B").as_number(), Some(1.0));
 }
 
+/// Nor do startup files that only run when the queue goes on, in a drawing that had none yet.
+#[test]
+fn queued_launch_lisp_files_go_back_to_their_drawing_after_startup_files_change_drawings() {
+    let dir = crate::temp_dir::TempDir::new("launch-lisp-startup");
+    let first = dir.file("first.lsp", b"(setq p (getpoint \"\nPick: \"))");
+    let second = dir.file("second.lsp", b"(setq b 1)");
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let started = app.session.state().unwrap().uid;
+    app.open_lisp_files_after_reads([std::path::PathBuf::from(&first), std::path::PathBuf::from(&second)]);
+    dir.file("acaddoc.lsp", b"(command \"NEW\")");
+    app.session.set_lisp_support_dir(Some(dir.to_path_buf()));
+    app.session.cancel();
+    app.finish_opening();
+    assert_eq!(app.session.docs.len(), 2, "the startup file made a drawing: {:?}", app.session.log);
+    assert_eq!(app.session.state().unwrap().uid, started, "the second file went back to the first drawing");
+    assert_eq!(app.session.lisp_var("B").as_number(), Some(1.0));
+}
+
 /// Going back to the drawing of the first file does not end a command started in another drawing:
 /// the files wait until it ends.
 #[test]
