@@ -134,6 +134,21 @@ fn a_z_answered_to_a_routine_does_not_reach_its_next_command() {
     }
 }
 
+/// A distance has no Z of its own: after a point answered with one, a routine draws with it what
+/// the same input typed draws (#3787).
+#[test]
+fn a_distance_after_an_answered_point_is_as_typed() {
+    let mut typed = Session::new();
+    for t in ["line", "0,0,0", "1,2,7", "5", ""] {
+        typed.cmdline(t).unwrap();
+    }
+    let mut routine = Session::new();
+    routine.cmdline(r#"(command "_.LINE" '(0 0 0) pause 5 "")"#).unwrap();
+    routine.cmdline("1,2,7").unwrap();
+    assert_eq!(lines(&typed).len(), 2);
+    assert_eq!(lines(&routine), lines(&typed));
+}
+
 /// `getpoint` returns the Z typed or snapped to, and `command` gives a point list's Z to the
 /// command, so a point asked for and drawn keeps its Z, even after another command (#3787).
 #[test]
@@ -166,6 +181,17 @@ fn a_routines_points_keep_their_z_in_a_raised_ucs() {
         s.cmdline(typed).unwrap();
         assert_eq!(z(&mut s), ucs_z, "{typed}");
         assert_eq!(points(&s), vec![Vec3::new(1.0, 2.0, 5.0 + ucs_z)], "{typed}");
+    }
+    // A relative point is level with the last one, also when that is at world z = 0.
+    for (typed, at) in [("@1,0", Vec2::new(2.0, 2.0)), ("@1<0", Vec2::new(2.0, 2.0)), ("@", Vec2::new(1.0, 2.0))] {
+        let mut s = Session::new();
+        s.execute("ucs", &serde_json::json!({ "option": "origin", "origin": [0, 0, 5] })).unwrap();
+        s.cmdline("point").unwrap();
+        s.cmdline("*1,2,0").unwrap();
+        s.cmdline(r#"(progn (setq p (getpoint)) (command "_.POINT" p))"#).unwrap();
+        s.cmdline(typed).unwrap();
+        assert_eq!(z(&mut s), -5.0, "{typed}");
+        assert_eq!(points(&s).last(), Some(&at.to3(0.0)), "{typed}");
     }
     let mut s = Session::new();
     survey(&mut s);
