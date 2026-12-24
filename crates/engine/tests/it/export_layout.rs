@@ -81,7 +81,7 @@ fn open(path: &str) -> Drawing {
 
 fn export(s: &mut Session, dir: &TempDir, file: &str) -> (Value, Drawing) {
     let path = dir.path_str(file);
-    let r = run(s, "exportlayout", json!({ "path": path, "name": LAYOUT }));
+    let r = run(s, "exportlayout", json!({ "path": path, "name": LAYOUT, "overwrite": true }));
     (r, open(&path))
 }
 
@@ -378,6 +378,24 @@ fn the_open_drawing_and_its_file_stay_as_they_are() {
     assert!(!dir.join("x.dxf").exists());
 }
 
+/// Without the command line's question a file is replaced only when the call says so.
+#[test]
+fn a_call_replaces_a_file_only_when_told_to() {
+    let dir = TempDir::new("exportlayout");
+    let mut s = session();
+    objects(&mut s);
+    sheet(&mut s);
+    let taken = dir.path_str("taken.dxf");
+    std::fs::write(&taken, b"old").unwrap();
+    for p in [json!({ "path": taken }), json!({ "path": taken, "overwrite": false })] {
+        let e = s.execute("exportlayout", &p).unwrap_err().to_string();
+        assert!(e.contains("overwrite"), "says how: {e}");
+        assert_eq!(std::fs::read(&taken).unwrap(), b"old");
+    }
+    run(&mut s, "exportlayout", json!({ "path": taken, "overwrite": true }));
+    assert!(open(&taken).model.len() > 20);
+}
+
 #[test]
 fn the_command_line_asks_for_the_file_and_offers_to_open_it() {
     let dir = TempDir::new("exportlayout");
@@ -521,9 +539,14 @@ fn a_spline_a_little_over_the_edge_is_cut() {
 fn assert_ends_at_7(new: &Drawing) {
     let reach = |e: &Entity| match &e.kind {
         EntityKind::Spline(c) => {
-            // Each knot span by itself: the bulge takes a very small part of the whole range.
-            let spans = c.knots[c.degree..=c.control.len()].windows(2);
-            spans.flat_map(|k| (0..=10_000).map(|i| c.eval(k[0] + (k[1] - k[0]) * f64::from(i) / 10_000.0).x)).fold(f64::MIN, f64::max)
+            // Each knot span by itself, closer together toward its ends: a bulge can take a very
+            // small part of the whole range.
+            let spans = c.knots[c.degree..=c.control.len()].windows(2).filter(|k| k[0] < k[1]);
+            let steps = if c.control.len() > 100 { 10 } else { 10_000 };
+            let near = |i: i32| 10_f64.powf(-12.0 * f64::from(i) / f64::from(steps));
+            spans
+                .flat_map(|k| (0..=steps).flat_map(|i| [near(i), 1.0 - near(i)]).map(|t| c.eval(k[0] + (k[1] - k[0]) * t).x))
+                .fold(f64::MIN, f64::max)
         }
         EntityKind::Insert(ins) => ins.clip.iter().flat_map(|c| &c.points).map(|p| p.x).fold(f64::MIN, f64::max),
         _ => f64::MIN,
@@ -554,6 +577,29 @@ fn cut_bulge(dir: &TempDir, weights: Vec<f64>) {
     s.doc_mut().unwrap().add(&Space::Model, Default::default(), EntityKind::Spline(curve)).unwrap();
     viewport(&mut s, [1.0, 1.0], [7.0, 7.0], [(far + measured) / 2.0 - 7.5, 6.0], 0.4);
     let (r, new) = export(&mut s, dir, "bulge.dxf");
+    assert_eq!(r["trimmed"].as_u64().unwrap() + r["clipped"].as_u64().unwrap(), 1, "{r}");
+    assert_ends_at_7(&new);
+}
+
+/// A curve of more pieces than are measured one by one can hide a spike between two points.
+#[test]
+fn a_spike_in_a_spline_of_very_many_pieces_is_cut() {
+    let dir = TempDir::new("exportlayout");
+    let mut s = session();
+    // One piece can need more points than are taken, too.
+    let control = [[0.0, 0.0], [1e9, 6.0], [0.0, 12.0]].map(|[x, y]| Vec2::new(x, y)).to_vec();
+    let huge = cadcraft_geom::Spline { degree: 2, knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], control, ..Default::default() };
+    assert!(huge.tessellates_within(1e4) && !huge.tessellates_within(1e-4));
+    let n = 5000_u32;
+    let mut control: Vec<Vec2> = (0..=n).map(|i| Vec2::new(0.0, 12.0 * f64::from(i) / f64::from(n))).collect();
+    control[2501].x = 8.0;
+    let knots = std::iter::once(0).chain(0..=n).chain(std::iter::once(n)).map(f64::from).collect();
+    let curve = cadcraft_geom::Spline { degree: 1, knots, control, ..Default::default() };
+    assert!(curve.tessellate(1e-4).iter().all(|p| p.x < 5.0), "the case this test is about");
+    s.doc_mut().unwrap().add(&Space::Model, Default::default(), EntityKind::Spline(curve)).unwrap();
+    // It shows x up to 5 at the viewport's right side.
+    viewport(&mut s, [1.0, 1.0], [7.0, 7.0], [-2.5, 6.0], 0.4);
+    let (r, new) = export(&mut s, &dir, "spike.dxf");
     assert_eq!(r["trimmed"].as_u64().unwrap() + r["clipped"].as_u64().unwrap(), 1, "{r}");
     assert_ends_at_7(&new);
 }

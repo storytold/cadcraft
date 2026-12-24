@@ -53,7 +53,7 @@ const MAX_LOOKED: usize = 50_000_000;
 pub(super) fn spec() -> CommandSpec {
     CommandSpec::new(CMD, "Export Layout to Model...", run)
         .menu(&["File", "Export Layout to Model..."])
-        .params("{path: .dwg or .dxf file to create, name?: layout (default: the current one)} → {name, path, bytes, objects, viewports, trimmed, clipped, bound?: [xref names], attached?: [xref names it still needs], leftOut?: {objects, viewports}}")
+        .params("{path: .dwg or .dxf file to create, overwrite?: bool (default false: a file already there is left as it is and the call fails), name?: layout (default: the current one)} → {name, path, bytes, objects, viewports, trimmed, clipped, bound?: [xref names], attached?: [xref names it still needs], leftOut?: {objects, viewports}}")
         .interactive(|_| Ok(Box::new(ExportM::default())))
 }
 
@@ -840,7 +840,7 @@ fn folder(path: &str) -> Option<std::path::PathBuf> {
     std::path::absolute(if parent.as_os_str().is_empty() { Path::new(".") } else { parent }).ok()
 }
 
-/// `exportlayout {path, name?}`: write a layout as a drawing of its own.
+/// `exportlayout {path, name?, overwrite?}`: write a layout as a drawing of its own.
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let path = drawing_path(str_param(p, "path").ok_or_else(|| bad(CMD, "`path` is required"))?)?;
     if s.doc()?.refedit.is_some() {
@@ -851,6 +851,10 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     if s.docs.iter().filter_map(|d| d.path.as_deref()).any(|open| same_file(open, &path)) {
         return Err(bad(CMD, format!("{path} is open: export to another file")));
     }
+    let overwrite = crate::cmd::file::overwrite_param(CMD, p)?;
+    let vacant =
+        || if !overwrite && exists(&path) { Err(bad(CMD, format!("{path} already exists: pass overwrite: true to replace it"))) } else { Ok(()) };
+    vacant()?;
     let name = match str_param(p, "name") {
         Some(n) => n.to_string(),
         None => current_layout(s).ok_or_else(|| bad(CMD, "the drawing has no layout"))?,
@@ -867,6 +871,8 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let hooks = io().ok_or_else(|| bad(CMD, "file formats are not available in this build"))?;
     let bytes = (hooks.write)(&new, &path).map_err(|e| bad(CMD, e))?;
     let made_folder = new_folder(&path);
+    // Again: making the drawing can take a while.
+    vacant()?;
     store(CMD, &path, &bytes)?;
 
     let mut r = json!({
@@ -936,8 +942,9 @@ enum ExportM {
 }
 
 impl ExportM {
-    fn write(&mut self, s: &mut Session, path: &str) -> Result<Step> {
-        match run(s, &json!({ "path": path })) {
+    /// `overwrite`: the user said to replace the file there.
+    fn write(&mut self, s: &mut Session, path: &str, overwrite: bool) -> Result<Step> {
+        match run(s, &json!({ "path": path, "overwrite": overwrite })) {
             // The web build hands the file to the browser: there is no path to open.
             Ok(_) if cfg!(target_arch = "wasm32") => Ok(Step::Done),
             Ok(r) => {
@@ -992,10 +999,10 @@ impl Interactive for ExportM {
                     *self = ExportM::Replace(path);
                     return Ok(Step::Continue);
                 }
-                self.write(s, &path)
+                self.write(s, &path, false)
             }
             ExportM::Replace(path) => match &i {
-                Input::Keyword(k) if k == "Yes" => self.write(s, &path),
+                Input::Keyword(k) if k == "Yes" => self.write(s, &path, true),
                 // No, the default: another name.
                 Input::Keyword(_) | Input::Enter => Ok(Step::Continue),
                 _ => {

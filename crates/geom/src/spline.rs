@@ -175,11 +175,6 @@ impl Spline {
             return self.control.clone();
         }
         let tol = tol.max(1e-9);
-        // With every weight 1 (or none) the curve is the non-rational one.
-        let polynomial = self.weights.iter().all(|w| *w == 1.0);
-        // A span's bound covers the curve up to its end knot, but the span's last step is drawn to
-        // the next span's first point, so at a jump the bound does not hold.
-        let jumps = !polynomial && self.jumps();
         // With no span, or more spans than the cap has segments, the spline takes one grid over
         // its domain; that is settled before any span's bound is computed, as none would be used.
         let count = self.indexed_knot_spans().take(MAX_SAMPLES + 1).count();
@@ -187,39 +182,7 @@ impl Spline {
             return self.samples(self.sample_count(tol).max(1)).collect();
         }
         // Each span with its control-polygon length and the segments it needs by itself.
-        let spans: Vec<_> = self
-            .indexed_knot_spans()
-            .map(|(j, a, b)| {
-                let length: f64 = self
-                    .control
-                    .get(j..=j + self.degree)
-                    .unwrap_or(&[])
-                    .windows(2)
-                    .filter_map(|w| w.first().zip(w.get(1)).map(|(a, b)| a.dist(*b)))
-                    .sum();
-                // A count that keeps the span within the tolerance, when one is known, and the
-                // count the span takes without one.
-                if polynomial {
-                    let need = self.span_sag_segments(j, b - a, tol).unwrap_or_else(|| self.segments_for(length / tol)).max(1);
-                    (a, b, length, Some(need), need)
-                } else {
-                    // With positive weights the span and its chord lie in the hull of its
-                    // control points, which is no wider than their polygon is long, and its
-                    // chord error is bounded (`rational_span_sag_segments`). A control point
-                    // past the end of the weights has weight 1, as in `eval_valid`.
-                    let positive = self.span_weights_positive(j);
-                    let unbounded = if positive && length <= tol { 1 } else { self.segments_for(length / tol) }.max(1);
-                    let bound = if !positive || jumps {
-                        None
-                    } else if length <= tol {
-                        Some(1)
-                    } else {
-                        self.rational_span_sag_segments(j, a, b, tol)
-                    };
-                    (a, b, length, bound, unbounded)
-                }
-            })
-            .collect();
+        let spans = self.span_needs(tol);
         // A rational spline samples by its spans' bounds only when every span has one (each
         // weight it uses is positive, and the curve does not jump at an interior knot), none
         // asks for more than its count without a bound, and together they fit under the cap;
@@ -229,7 +192,7 @@ impl Spline {
         // spline is either sampled by its bounds, with no more points than before, or sampled
         // exactly as before. By its bounds, each span is within the tolerance of its chords. A
         // non-rational span's need is its bound either way.
-        let bounded = spans.iter().all(|s| s.3.is_some_and(|n| n <= s.4)) && spans.iter().filter_map(|s| s.3).sum::<usize>() <= MAX_SAMPLES;
+        let bounded = needs_hold(&spans);
         let spans: Vec<_> = spans
             .into_iter()
             .map(|(a, b, length, bound, unbounded)| (a, b, length, if bounded { bound.map_or(unbounded, |n| n.max(1)) } else { unbounded }))
@@ -286,6 +249,60 @@ impl Spline {
         }
         out.push(self.eval_valid(hi, lo, hi));
         out
+    }
+
+    /// Whether [`Spline::tessellate`] at `tol` is sure to stay within `tol` of the curve. Not when
+    /// it has more knot spans than are sampled one by one, when its spans need more points than
+    /// are taken, or when its weights leave no bound: then it can run far out between two points.
+    pub fn tessellates_within(&self, tol: f64) -> bool {
+        if !self.is_valid() || !(1..=MAX_SAMPLES).contains(&self.indexed_knot_spans().take(MAX_SAMPLES + 1).count()) {
+            return false;
+        }
+        let spans = self.span_needs(tol.max(1e-9));
+        // A span that needs more than the cap says the cap (`sag_segments`).
+        needs_hold(&spans) && spans.iter().filter_map(|s| s.3).sum::<usize>() < MAX_SAMPLES
+    }
+
+    /// Each knot span with its control-polygon length and the segments it needs by itself: a count
+    /// that keeps it within the tolerance, when one is known, and the count it takes without one.
+    fn span_needs(&self, tol: f64) -> Vec<SpanNeed> {
+        // With every weight 1 (or none) the curve is the non-rational one.
+        let polynomial = self.weights.iter().all(|w| *w == 1.0);
+        // A span's bound covers the curve up to its end knot, but the span's last step is drawn to
+        // the next span's first point, so at a jump the bound does not hold.
+        let jumps = !polynomial && self.jumps();
+        self.indexed_knot_spans()
+            .map(|(j, a, b)| {
+                let length: f64 = self
+                    .control
+                    .get(j..=j + self.degree)
+                    .unwrap_or(&[])
+                    .windows(2)
+                    .filter_map(|w| w.first().zip(w.get(1)).map(|(a, b)| a.dist(*b)))
+                    .sum();
+                // A count that keeps the span within the tolerance, when one is known, and the
+                // count the span takes without one.
+                if polynomial {
+                    let need = self.span_sag_segments(j, b - a, tol).unwrap_or_else(|| self.segments_for(length / tol)).max(1);
+                    (a, b, length, Some(need), need)
+                } else {
+                    // With positive weights the span and its chord lie in the hull of its
+                    // control points, which is no wider than their polygon is long, and its
+                    // chord error is bounded (`rational_span_sag_segments`). A control point
+                    // past the end of the weights has weight 1, as in `eval_valid`.
+                    let positive = self.span_weights_positive(j);
+                    let unbounded = if positive && length <= tol { 1 } else { self.segments_for(length / tol) }.max(1);
+                    let bound = if !positive || jumps {
+                        None
+                    } else if length <= tol {
+                        Some(1)
+                    } else {
+                        self.rational_span_sag_segments(j, a, b, tol)
+                    };
+                    (a, b, length, bound, unbounded)
+                }
+            })
+            .collect()
     }
 
     /// How many segments a tessellation at `tol` takes: the control-polygon length guides it,
@@ -552,6 +569,15 @@ impl Spline {
 /// Most segments `tessellate` and `bounds` evaluate for one spline (#268: a high degree on many
 /// control points took minutes).
 const MAX_SAMPLES: usize = 4000;
+
+/// A knot span: its ends, its control-polygon length, the segments that keep it within the
+/// tolerance when known, and those it takes otherwise ([`Spline::span_needs`]).
+type SpanNeed = (f64, f64, f64, Option<usize>, usize);
+
+/// Whether every span has a count that keeps it within the tolerance, and they fit under the cap.
+fn needs_hold(spans: &[SpanNeed]) -> bool {
+    spans.iter().all(|s| s.3.is_some_and(|n| n <= s.4)) && spans.iter().filter_map(|s| s.3).sum::<usize>() <= MAX_SAMPLES
+}
 
 /// The fewest equal steps over a span's own parameter (0 to 1) that keep its chords within
 /// `tol` of a curve whose second derivative there is at most `most`: a chord over a step `h`
