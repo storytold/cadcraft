@@ -91,4 +91,7 @@ fn fingers_zoom_when_options_say_so_and_pan_with_shift() {
     for modifiers in [Modifiers::CTRL, Modifiers::NONE] {
         assert!(scroll(&mut h, Source::Trackpad, Phase::Move, vec2(0.0, 20.0), modifiers).0 > 1.0, "{modifiers:?}");
     }
+    // A diagonal Ctrl scroll whose directions cancel out zooms by nothing; it does not pan instead.
+    scroll(&mut h, Source::Trackpad, Phase::Start, Vec2::ZERO, both);
+    assert_eq!(scroll(&mut h, Source::Trackpad, Phase::Move, vec2(20.0, -20.0), both), (1.0, STILL));
 }

@@ -28,12 +28,15 @@ pub(super) fn wheel_zoom_points(events: &[egui::Event], opts: &egui::InputOption
     if points.is_finite() { points } else { 0.0 }
 }
 
-/// This frame's finger scroll in both directions, whatever ⇧ makes of it in egui.
-pub(super) fn finger_scroll_points(events: &[egui::Event]) -> egui::Vec2 {
+/// This frame's finger scroll in both directions, whatever ⇧ makes of it in egui. Scrolls with the
+/// zoom modifier are egui's to zoom with, also when their two directions cancel out.
+pub(super) fn finger_scroll_points(events: &[egui::Event], opts: &egui::InputOptions) -> egui::Vec2 {
     let points: egui::Vec2 = events
         .iter()
         .filter_map(|e| match e {
-            egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, .. } => Some(*delta),
+            egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, modifiers, .. } if !modifiers.matches_any(opts.zoom_modifier) => {
+                Some(*delta)
+            }
             _ => None,
         })
         .fold(egui::Vec2::ZERO, |sum, delta| sum + delta);

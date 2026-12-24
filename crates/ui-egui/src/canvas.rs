@@ -418,7 +418,7 @@ fn handle_scroll_zoom(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>,
     // egui turns a ⇧ scroll sideways; where ⇧ is what makes the fingers pan, they pan both ways.
     let pan = match app.options.trackpad_zooms {
         true if as_pinch => egui::Vec2::ZERO,
-        true => ui.input(|i| finger_scroll_points(&i.raw.events)),
+        true => ui.input(|i| finger_scroll_points(&i.raw.events, &opts)),
         false => p.scroll,
     };
     if inside
