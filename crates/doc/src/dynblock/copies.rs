@@ -7,6 +7,7 @@
 
 use super::apply::{dictionary, dictionary_entry, tag};
 use super::reference::shown_record;
+use super::{DynamicBlock, ParameterKind};
 use crate::foreign::{Foreign, ForeignExtra, ForeignObject};
 use crate::{Handle, RawTag};
 
@@ -36,6 +37,30 @@ pub fn representation<'a>(f: &Foreign, object: impl Fn(Handle) -> Option<&'a For
 pub fn set_representation(f: &mut Foreign, insert: Handle, xdict: Handle, root: Handle) {
     f.objects.push(dictionary(xdict, insert, &[("AcDbBlockRepresentation", root)]));
     f.entities.entry(insert).or_default().xdict = Some(xdict);
+}
+
+/// Whether a reference's values for dynamic block `a` mean the same in dynamic block `b` (the block
+/// of that name in another drawing): both have the same parameters, by the graph ids the values are
+/// kept under, with the same names and the same named states. Where things are may differ.
+pub fn same_parameters(a: &DynamicBlock, b: &DynamicBlock) -> bool {
+    let of = |m: &DynamicBlock| {
+        let mut all: Vec<_> = m
+            .parameters
+            .iter()
+            .map(|p| {
+                let states: Vec<String> = match &p.kind {
+                    ParameterKind::Visibility { states, .. } => states.iter().map(|s| s.name.clone()).collect(),
+                    ParameterKind::Flip { states, .. } => states.to_vec(),
+                    _ => Vec::new(),
+                };
+                let labels: Vec<String> = p.kind.labels().into_iter().map(str::to_string).collect();
+                (p.node, format!("{:?}", std::mem::discriminant(&p.kind)), labels, states)
+            })
+            .collect();
+        all.sort();
+        all
+    };
+    of(a) == of(b)
 }
 
 /// The file handle of the dynamic block's BLOCK_RECORD that the record of an anonymous block names

@@ -24,7 +24,7 @@ mod copies;
 mod grips;
 mod reference;
 pub use apply::{align_grip, drag_grip, grip_stops, set_property};
-pub use copies::{Representation, made_from, made_from_xdata, representation, set_representation};
+pub use copies::{Representation, made_from, made_from_xdata, representation, same_parameters, set_representation};
 pub use grips::{DynGrip, GripPart, GripShape, grips};
 pub use reference::{CustomProperty, Reference, Value, custom_properties, reference};
 

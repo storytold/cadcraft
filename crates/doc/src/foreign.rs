@@ -497,6 +497,9 @@ pub fn data_store_owner(record: &[RawTag]) -> Option<&RawTag> {
 }
 
 impl Foreign {
+    /// How many objects [`Foreign::tree_in`] gives at most: one this long may be cut short.
+    pub const MAX_TREE: usize = 4096;
+
     /// The kept objects by handle (the first of any that share one). A caller that copies several
     /// trees from one drawing builds it once and passes it to [`Foreign::tree_in`] and
     /// [`Foreign::adopt_linked_tree`].
@@ -525,7 +528,7 @@ impl Foreign {
             i += 1;
             let Some(o) = by_handle.get(&h) else { continue };
             for c in o.tags.iter().filter(|t| matches!(t.code, 350 | 360)).filter_map(|t| Handle::parse_hex(t.value.trim())) {
-                if out.len() < 4096 && by_handle.contains_key(&c) && seen.insert(c) {
+                if out.len() < Self::MAX_TREE && by_handle.contains_key(&c) && seen.insert(c) {
                     out.push(c);
                 }
             }

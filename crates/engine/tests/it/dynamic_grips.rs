@@ -27,7 +27,7 @@ pub(crate) fn session() -> (Session, Handle) {
 }
 
 /// As [`session`], with the fixture's text changed by `edit` first.
-fn session_with(edit: impl Fn(String) -> String) -> (Session, Handle) {
+pub(crate) fn session_with(edit: impl Fn(String) -> String) -> (Session, Handle) {
     let grip = "0 BLOCKLINEARGRIP\n5 68\n330 61\n100 AcDbEvalExpr\n90 9\n98 33\n99 232\n100 AcDbBlockElement\n300 End Grip\n98 33\n99 232\n1071 0\n";
     let src = include_str!("../../../io/tests/data/dynblock_door.txt")
         .replace("\r\n", "\n")

@@ -6,8 +6,9 @@
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::clipboard;
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
-use cadcraft_engine::doc::dynblock::made_from;
-use cadcraft_engine::doc::{EntityKind, Handle};
+use cadcraft_engine::doc::dynblock::{made_from, representation};
+use cadcraft_engine::doc::foreign::{Foreign, ForeignObject};
+use cadcraft_engine::doc::{EntityKind, Handle, RawTag};
 use serde_json::{Value, json};
 
 use crate::dynamic_grips;
@@ -252,4 +253,71 @@ fn a_plain_block_of_the_same_name_leaves_the_pasted_reference_as_it_looks() {
     assert!(block_of(&s, pasted).starts_with('*'));
     assert_eq!(reference(&mut s, pasted), Value::Null);
     assert!(s.doc().unwrap().foreign.entities.get(&pasted).is_none_or(|x| x.xdict.is_none()));
+}
+
+/// A drawing that has a Door of its own keeps it. The pasted reference is one of its states when
+/// that Door has the same parameters; when it has others, the values would mean something else, so
+/// the reference shows what it showed.
+#[test]
+fn a_pasted_reference_joins_a_dynamic_block_here_only_with_the_same_parameters() {
+    for (name, joins) in [("Width", true), ("Span", false)] {
+        let (mut s, h) = door();
+        s.execute("copyclip", &json!({ "handles": [h.hex()] })).unwrap();
+        let (other, _) = dynamic_grips::session_with(|src| src.replace("Width", name));
+        s.open_drawing(other.doc().unwrap().clone(), "other", None);
+        s.execute("pasteclip", &json!({ "at": [0, 0] })).unwrap();
+        let pasted = *references(&s).last().unwrap();
+        assert!(block_of(&s, pasted).starts_with('*'), "{name}");
+        assert_eq!(property(&mut s, pasted, "Width"), if joins { json!("30.0000") } else { Value::Null }, "{name}");
+        assert_eq!(reference(&mut s, pasted).is_null(), !joins, "{name}");
+    }
+}
+
+/// A representation with more objects than a copy takes is not copied in part: the copy would share
+/// the rest with its original and change it.
+#[test]
+fn a_representation_too_large_to_copy_leaves_the_copy_plain() {
+    let (mut s, h) = door();
+    {
+        let d = s.doc_mut().unwrap();
+        let f = std::sync::Arc::make_mut(&mut d.foreign);
+        let index = f.object_index();
+        let root = representation(f, |h| index.get(&h).copied(), h).unwrap().root;
+        drop(index);
+        let first = f.objects.iter().map(|o| o.handle.0).max().unwrap() + 1000;
+        let many: Vec<Handle> = (first..first + Foreign::MAX_TREE as u64).map(Handle).collect();
+        f.objects.extend(many.iter().map(|h| ForeignObject { handle: *h, kind: "XRECORD".into(), tags: Vec::new() }));
+        let tags = &mut f.objects.iter_mut().find(|o| o.handle == root).unwrap().tags;
+        for h in many {
+            tags.extend([RawTag { code: 3, value: h.hex() }, RawTag { code: 360, value: h.hex() }]);
+        }
+    }
+    s.execute("copy", &json!({ "handles": [h.hex()], "delta": [0, 200] })).unwrap();
+    let copy = references(&s).into_iter().find(|c| *c != h).unwrap();
+    assert_eq!((reference(&mut s, copy), property(&mut s, h, "Width")), (Value::Null, json!("30.0000")));
+}
+
+/// Two arrays whose source blocks hold the same reference (ARRAYEDIT's base point gives one of them
+/// a source block of its own): pasted together, the items of both stay dynamic, each on its own.
+#[test]
+fn two_arrays_of_one_reference_pasted_together_stay_dynamic() {
+    let (mut s, h) = door();
+    let grid = json!({ "handles": [h.hex()], "rows": 1, "cols": 3, "rowSpacing": 200, "colSpacing": 200, "associative": true });
+    s.execute("arrayrect", &grid).unwrap();
+    let array = references(&s)[0];
+    s.execute("copy", &json!({ "handles": [array.hex()], "delta": [0, 500] })).unwrap();
+    let arrays = references(&s);
+    s.execute("arrayedit", &json!({ "handle": arrays[1].hex(), "base": [110, 500] })).unwrap();
+    let arrays: Vec<String> = references(&s).into_iter().map(Handle::hex).collect();
+    s.execute("copyclip", &json!({ "handles": arrays })).unwrap();
+    s.open_drawing(cadcraft_engine::doc::Drawing::new_metric(), "other", None);
+    s.execute("pasteclip", &json!({ "at": [0, 0] })).unwrap();
+    for array in references(&s) {
+        s.execute("explode", &json!({ "handles": [array.hex()] })).unwrap();
+    }
+    let doors = references(&s);
+    assert_eq!(doors.len(), 6);
+    set(&mut s, doors[0], "Width", "36");
+    let widths: Vec<_> = doors.iter().map(|h| property(&mut s, *h, "Width")).collect();
+    assert_eq!(widths, ["36.0000", "30.0000", "30.0000", "30.0000", "30.0000", "30.0000"].map(|w| json!(w)));
 }

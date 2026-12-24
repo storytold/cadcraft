@@ -24,6 +24,8 @@ use crate::{Result, Session};
 
 /// More objects than this aren't mirrored to (or read from) the system clipboard.
 const MAX_SYSTEM_OBJECTS: usize = 50_000;
+/// The longest clipboard text another window reads, and so the longest one is given.
+const MAX_SYSTEM_BYTES: usize = 256 << 20;
 /// Bounds the walk through nested block references.
 const MAX_WALK: usize = 5_000_000;
 
@@ -192,7 +194,7 @@ pub fn system_text(s: &Session) -> Option<String> {
     if let Some(c) = &s.clipboard_source {
         super::merge::adopt_record_xdicts(&mut d, &c.defs, &blocks, &copies);
     }
-    let bytes = (hooks.write)(&d, "clipboard.dxf").ok()?;
+    let bytes = (hooks.write)(&d, "clipboard.dxf").ok().filter(|b| b.len() <= MAX_SYSTEM_BYTES)?;
     String::from_utf8(bytes).ok()
 }
 
@@ -201,7 +203,7 @@ pub fn system_text(s: &Session) -> Option<String> {
 /// isn't a DXF drawing with objects.
 pub fn load_system_text(s: &mut Session, text: &str) -> bool {
     let mut lines = text.lines().map(str::trim);
-    if lines.next() != Some("0") || lines.next() != Some("SECTION") || text.len() > 256 << 20 {
+    if lines.next() != Some("0") || lines.next() != Some("SECTION") || text.len() > MAX_SYSTEM_BYTES {
         return false;
     }
     let Some(hooks) = super::file::io() else { return false };
