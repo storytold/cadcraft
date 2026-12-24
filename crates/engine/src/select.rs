@@ -518,6 +518,7 @@ mod hit_geom_cache {
         list.prims.retain(|p| matches!(p.kind, Kind::Tris | Kind::Mask));
         list.prims.shrink_to_fit();
         list.verts = Vec::new();
+        list.unpainted = Vec::new();
         list.images = Vec::new();
         list.prim_layers = Vec::new();
         list.texts = Vec::new();
@@ -3034,6 +3035,14 @@ mod tests {
         assert!(drawn.prims.len() > 10_000, "the pattern draws {} dashes", drawn.prims.len());
         // Hit testing uses the line without laying out every dash.
         assert_eq!(hit_polylines(&d, e, 0.01).len(), 1);
+    }
+
+    /// The unpainted areas of open hatch paths only count in a list's box: no hit test reads them,
+    /// so they are not kept with an object's hit geometry.
+    #[test]
+    fn hit_geometry_does_not_keep_unpainted_areas() {
+        let list = cadcraft_render::DisplayList { unpainted: vec![Vec2::ZERO; 3], ..Default::default() };
+        assert!(hit_geom_cache::fills_only(list).0.unpainted.is_empty());
     }
 
     /// A dashed line in a block is hit across its gaps, as one outside a block is.
