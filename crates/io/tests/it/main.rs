@@ -99,6 +99,7 @@ mod mtext_chunk_caret_pair;
 mod mtext_columns_roundtrip;
 mod mtext_embedded_object;
 mod mtext_line_spacing;
+mod mtext_relative_height;
 mod multiline_attributes;
 mod named_page_setups;
 #[cfg(not(target_arch = "wasm32"))]
@@ -156,6 +157,7 @@ mod view_centre_twist;
 mod view_tables_roundtrip;
 mod view_target;
 mod viewport_clip_roundtrip;
+mod viewport_layer_overrides;
 mod viewport_ucs_roundtrip;
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 mod visualstyle_dwg;

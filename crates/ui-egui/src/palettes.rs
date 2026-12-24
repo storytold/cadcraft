@@ -419,6 +419,27 @@ fn arrow_through_layer_names(ui: &mut egui::Ui, rows: &[(egui::Response, bool)],
 /// Tallest a drop-down list of layers (or linetypes) grows before it scrolls.
 const LAYER_MENU_HEIGHT: f32 = 300.0;
 
+/// The saved layer state the state box names: the one last restored in this drawing (`picked`, by
+/// the palette, the Layer Properties Manager or the command line) while the layers still match it;
+/// else, of the states the layers match, the one whose mask covers the most
+/// properties (the first of equals), as a narrow state matches wherever a fuller one does; `None`
+/// when no saved state matches. Returns its index in `d.layer_states`.
+fn shown_layer_state(d: &cadcraft_doc::Drawing, picked: Option<&str>) -> Option<usize> {
+    let applied = |s: &cadcraft_doc::LayerState| cadcraft_engine::cmd::layer_state_is_applied(d, s);
+    if let Some(i) = picked.and_then(|p| d.layer_states.iter().position(|s| s.name == p)).filter(|&i| applied(&d.layer_states[i])) {
+        return Some(i);
+    }
+    let covered = |s: &cadcraft_doc::LayerState| (s.mask & cadcraft_doc::LayerState::ALL & !512).count_ones();
+    let mut best: Option<(usize, u32)> = None;
+    for (i, s) in d.layer_states.iter().enumerate() {
+        let n = covered(s);
+        if best.is_none_or(|(_, b)| n > b) && applied(s) {
+            best = Some((i, n));
+        }
+    }
+    best.map(|(i, _)| i)
+}
+
 pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
     section_header(ui, "Layers");
@@ -458,6 +479,8 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
     let mut layers: Vec<(String, bool, bool, bool, Color)> = d.layers.iter().map(|l| (l.name.clone(), l.on, l.frozen, l.locked, l.color)).collect();
     layers.sort_by_key(|l| crate::layers::natural_lower(&l.0));
     let cur_info = layers.iter().find(|l| l.0.eq_ignore_ascii_case(&cur)).cloned();
+    let mut restore_state: Option<String> = None;
+    let picked_state = app.session.try_state().and_then(|st| st.restored_layer_state.clone());
     let mut set_current = None;
     let mut toggle: Option<(String, &str, bool)> = None;
     ui.horizontal(|ui| {
@@ -521,16 +544,40 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.add_space(8.0);
         let w = ui.available_width() - 10.0;
-        let (rect, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
+        let (rect, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
         ui.painter().rect_filled(rect, 3.0, t.control);
-        ui.painter().text(
-            pos2(rect.left() + 8.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            crate::tl!("Unsaved Layer State"),
-            crate::theme::body(),
-            t.text,
-        );
+        // A saved state the drawing's layers already match (every layer it names has the properties
+        // its mask covers, as a restore would leave them) is the one shown, and the only row marked
+        // in the list; with none, the layers are an unsaved state.
+        let shown = shown_layer_state(d, picked_state.as_deref());
+        let label: String = shown.map_or_else(|| crate::tl!("Unsaved Layer State").into(), |i| d.layer_states[i].name.clone());
+        let combo_focused = resp.has_focus();
+        // A long name is cut short before the chevron, and shown whole on hover.
+        let mut job = egui::text::LayoutJob::simple_singleline(label.clone(), crate::theme::body(), t.text);
+        job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 30.0).max(0.0));
+        let galley = ui.painter().layout_job(job);
+        let resp = if galley.elided { resp.on_hover_text(&label) } else { resp };
+        ui.painter().galley(pos2(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0), galley, t.text);
         icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.right() - 12.0, rect.center().y), vec2(12.0, 12.0)), Icon::ChevronDown, false);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &label));
+        egui::Popup::from_toggle_button_response(&resp).width(w).show(|ui| {
+            egui::ScrollArea::vertical().id_salt("layer_states_menu").max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
+                let mut rows = Vec::with_capacity(d.layer_states.len());
+                for (i, s) in d.layer_states.iter().enumerate() {
+                    let row = ui.selectable_label(shown == Some(i), &s.name);
+                    if row.clicked() {
+                        restore_state = Some(s.name.clone());
+                        ui.close();
+                    }
+                    let focused = row.has_focus();
+                    rows.push((row, focused));
+                }
+                arrow_through_layer_names(ui, &rows, combo_focused, shown);
+                if d.layer_states.is_empty() {
+                    ui.label(egui::RichText::new(crate::tl!("No saved layer states")).color(t.text_dim));
+                }
+            });
+        });
     });
     ui.add_space(4.0);
     let label = if app.ui.show_layer_list { "Hide Layer List" } else { "Show Layer List" };
@@ -574,6 +621,9 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
     }
     if let Some(n) = set_current {
         let _ = app.run("layer.current", json!({ "name": n }));
+    }
+    if let Some(n) = restore_state {
+        let _ = app.run("layerstate.restore", json!({ "name": n }));
     }
     if let Some((n, k, v)) = toggle {
         let (command, params) = crate::layers::state_action(ui.input(|i| i.modifiers.shift), &n, k, v);
@@ -797,10 +847,21 @@ fn report_bad(app: &mut CadApp, bad: Option<String>) {
 
 /// A drop-down of `items` showing `current`; returns the item clicked.
 fn pick_menu(ui: &mut egui::Ui, current: &str, items: impl IntoIterator<Item = String>) -> Option<String> {
+    pick_menu_response(ui, current, items).0
+}
+
+/// [`pick_menu`] named "label: current" for assistive technology, for a row labelled `label`.
+fn pick_menu_named(ui: &mut egui::Ui, label: &str, current: &str, items: impl IntoIterator<Item = String>) -> Option<String> {
+    let (picked, button) = pick_menu_response(ui, current, items);
+    button.accessible_name(format!("{}: {current}", crate::i18n::t(label)));
+    picked
+}
+
+fn pick_menu_response(ui: &mut egui::Ui, current: &str, items: impl IntoIterator<Item = String>) -> (Option<String>, egui::Response) {
     // Names are the drawing's own; only the ByLayer/ByBlock keywords are translated.
     let shown = |s: &str| if ["ByLayer", "ByBlock"].contains(&s) { crate::i18n::t(s).to_string() } else { s.to_string() };
     let mut out = None;
-    ui.menu_button(shown(current), |ui| {
+    let menu = ui.menu_button(shown(current), |ui| {
         // A drawing can have more layers or linetypes than fit on the screen (#3400).
         egui::ScrollArea::vertical().max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
             for it in items {
@@ -811,7 +872,7 @@ fn pick_menu(ui: &mut egui::Ui, current: &str, items: impl IntoIterator<Item = S
             }
         });
     });
-    out
+    (out, menu.response)
 }
 
 /// Like [`pick_menu`], but returns the picked item's position. Two items can carry the same
@@ -1587,6 +1648,12 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                             set = Some(json!({ "handles": ids, "text": s }));
                         }
                     });
+                    prop_row(ui, "Text style", |ui| {
+                        let styles = d.text_styles.iter().map(|st| st.name.clone());
+                        if let Some(n) = pick_menu_named(ui, "Text style", &tx.style, styles) {
+                            set = Some(json!({ "handles": ids, "style": n }));
+                        }
+                    });
                     num(ui, "Text height", "height", len(tx.height), &mut set, &mut bad, ids);
                 }
             }
@@ -2016,6 +2083,53 @@ mod tests {
             output.textures_delta.clear();
         }
         texts
+    }
+
+    /// The Door fixture's `code value` lines as DXF pairs.
+    fn dxf(src: &str) -> String {
+        src.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(|l| {
+                let (code, value) = l.split_once(' ').unwrap_or((l, ""));
+                format!("{code}\n{value}\n")
+            })
+            .collect()
+    }
+
+    /// An app whose drawing holds two references to the dynamic Door block, each changed so it
+    /// points at its own anonymous `*U…` block, as a real dynamic reference does.
+    fn app_with_two_door_references() -> CadApp {
+        let src = include_str!("../../io/tests/data/dynblock_door.txt").replace("\r\n", "\n");
+        let d = cadcraft_io::read_dxf(dxf(&src).as_bytes()).expect("the Door fixture reads");
+        let mut s = Session::empty();
+        s.open_drawing(d, "door", None);
+        let handles: Vec<Value> = [[100.0, 0.0], [100.0, 0.0]]
+            .map(|at| s.execute("insert", &json!({ "name": "Door", "at": at })).expect("Door inserts")["handle"].clone())
+            .to_vec();
+        for h in &handles {
+            s.execute("blocks.reference.set", &json!({ "handle": h, "name": "Visibility1", "value": "Closed" })).expect("Visibility1 sets");
+        }
+        {
+            let block = |h: &Value| match &s.doc().unwrap().entity(cadcraft_doc::Handle::parse_hex(h.as_str().unwrap()).unwrap()).unwrap().kind {
+                EntityKind::Insert(i) => i.block.clone(),
+                _ => panic!("the handle is not an insert"),
+            };
+            assert!(handles.iter().all(|h| block(h).starts_with("*U")), "the changed references point at anonymous blocks");
+        }
+        s.execute("select", &json!({ "handles": handles })).expect("the references select");
+        CadApp::new(s, Services::default())
+    }
+
+    /// Several references to one dynamic block show its name, not the anonymous `*U…` blocks
+    /// they point at; that fix had no regression test.
+    #[test]
+    fn several_dynamic_block_references_show_the_block_name() {
+        let mut app = app_with_two_door_references();
+        let texts = painted_texts(&mut app, properties_section);
+        assert!(texts.iter().any(|t| t == "Door"), "the dynamic block name shows; painted: {texts:?}");
+        assert!(!texts.iter().any(|t| t == VARIES), "both references show the same name; painted: {texts:?}");
+        assert!(!texts.iter().any(|t| t.starts_with("*U")), "no anonymous block name shows; painted: {texts:?}");
     }
 
     /// An attribute tag is the drawing's text: in Spanish `To` is still `To`, not `A`, while the

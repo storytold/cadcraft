@@ -258,8 +258,9 @@ impl Call<'_> {
 }
 
 /// The objects `properties.set` leaves alone, as CHPROP, MATCHPROP and MOVE do: those on locked
-/// layers and, while a reference is edited in place, those outside the working set. DIMOVERRIDE
-/// leaves the same dimensions alone ([`LeftOut::split_dimensions`]).
+/// layers and, while a reference is edited in place, those outside the working set. LAYMCH, LAYCUR
+/// and FIND's replacing leave the same objects alone, DIMOVERRIDE the same dimensions
+/// ([`LeftOut::split_dimensions`]).
 #[derive(Default)]
 pub(in crate::cmd) struct LeftOut {
     locked: usize,
@@ -269,7 +270,7 @@ pub(in crate::cmd) struct LeftOut {
 impl LeftOut {
     /// `hs` without the objects that can't be edited, each object once, and how many those were. A
     /// handle that names no object is an error, before anything changes.
-    fn split(s: &Session, hs: Vec<Handle>) -> Result<(Vec<Handle>, LeftOut)> {
+    pub(in crate::cmd) fn split(s: &Session, hs: Vec<Handle>) -> Result<(Vec<Handle>, LeftOut)> {
         let d = s.doc()?;
         let working = working_set(d);
         let mut seen = std::collections::HashSet::new();
@@ -338,6 +339,18 @@ impl LeftOut {
     /// `changed` objects, and a `message` saying so when any were: after the command's own
     /// message, when `r` has one.
     pub(in crate::cmd) fn add_to(&self, r: &mut Value, changed: usize) {
+        let note = self.note(changed);
+        let Some(o) = r.as_object_mut() else { return };
+        o.insert("locked".into(), json!(self.locked + self.outside));
+        if let Some(note) = note {
+            let said = o.get("message").and_then(Value::as_str).map(str::to_string);
+            o.insert("message".into(), json!(said.into_iter().chain([note]).collect::<Vec<_>>().join(" ")));
+        }
+    }
+
+    /// What to say about the objects left out by a command that changed `changed` objects; nothing
+    /// when none were.
+    pub(in crate::cmd) fn note(&self, changed: usize) -> Option<String> {
         let mut notes = Vec::new();
         match self.locked {
             0 => {}
@@ -352,12 +365,7 @@ impl LeftOut {
         if changed == 0 && !notes.is_empty() {
             notes.push("Nothing was changed.".to_string());
         }
-        let Some(o) = r.as_object_mut() else { return };
-        o.insert("locked".into(), json!(self.locked + self.outside));
-        if !notes.is_empty() {
-            let said = o.get("message").and_then(Value::as_str).map(str::to_string);
-            o.insert("message".into(), json!(said.into_iter().chain(notes).collect::<Vec<_>>().join(" ")));
-        }
+        (!notes.is_empty()).then(|| notes.join(" "))
     }
 }
 
@@ -436,6 +444,14 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                     ),
                 ));
             }
+            // The position lock is a picture's own xdata; only the lock command changes it.
+            // A call that gives the same lock data back is an ordinary rewrite and stays allowed.
+            if crate::image_lock::xdata_changes_lock(e, changes.iter().map(|(app, groups)| (app.as_str(), groups.as_deref()))) {
+                return Err(bad(
+                    "properties.set",
+                    format!("{}: the image position is locked; change it only with IMAGEPOSITIONLOCK, not through xdata", h.hex()),
+                ));
+            }
             // On a leader that holds for the DSTYLE list of its `ACAD` run (its overrides); the
             // rest of the run is kept raw and may be set.
             if let Some((app, _)) =
@@ -452,6 +468,12 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
             }
             let mut after = e.common.xdata.clone();
             super::xdata::apply(&mut after, changes);
+            if crate::cmd::hatch::changes_record(e, &after) {
+                return Err(bad(
+                    "properties.set",
+                    format!("{}: the frozen layers a hatch is traced without are kept by CADCraft and can't be set as raw data", h.hex()),
+                ));
+            }
             if after.len() > cadcraft_doc::MAX_XDATA_GROUPS {
                 return Err(bad("properties.set", format!("{}: xdata would exceed {} groups", h.hex(), cadcraft_doc::MAX_XDATA_GROUPS)));
             }
@@ -647,7 +669,7 @@ fn dogleg_dir(m: &cadcraft_doc::MLeader, content_x: f64) -> f64 {
 }
 
 /// A multileader's landing (dogleg) length and arrowhead size (#3134), zero for none, and its
-/// text: its contents (#1081) and height.
+/// text: its contents (#1081), style and height.
 fn mleader<'c>(m: &mut cadcraft_doc::MLeader, c: &'c Call<'_>, h: Handle, used: &mut Used<'c>) {
     // The attached text and block move with the landing's end. A length whose move would overflow
     // is not applied, so it is reported as ignored rather than leaving the content behind.
@@ -683,6 +705,10 @@ fn mleader<'c>(m: &mut cadcraft_doc::MLeader, c: &'c Call<'_>, h: Handle, used: 
     if let Some(v) = str_param(c.p, "text") {
         t.contents = v.replace('\n', "\\P");
         used.insert("text");
+    }
+    if let Some(st) = &c.text_style {
+        t.style.clone_from(st);
+        used.insert("style");
     }
     if let Some(x) = c.num("height").filter(|x| *x > 0.0) {
         t.height = x;

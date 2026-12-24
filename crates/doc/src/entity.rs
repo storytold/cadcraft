@@ -54,7 +54,7 @@ pub use xdata::{
 };
 
 pub use block::{Attrib, AttribModes, AttribProps, Insert, MultilineAttrib, TagKey, mtext_literal};
-pub use common::{Common, Handle, Lineweight, RawTag, Transparency};
+pub use common::{Common, Handle, IMAGE_LOCK_APP, IMAGE_LOCK_PAYLOAD, Lineweight, RawTag, Transparency, xdata_locks_position};
 pub use curves::{Arc, Circle, Ellipse, Face3d, Line, LwPolyline, Point, PolyfaceMesh, Polyline3d, RayLine, Solid};
 pub use dim::{AssocSnap, DimAssoc, DimBreak, DimKind, DimMarks, Dimension, Inspection, JoggedRadius, Leader, MLeader};
 pub use fill::{Gradient, Hatch, HatchLoop};
@@ -533,7 +533,13 @@ impl EntityKind {
     /// already scales (text and helix heights, an insert's Z scale) are left alone; splines,
     /// regions and wipeouts lie in the XY plane.
     pub fn scale_heights(&mut self, base_z: f64, f: f64) {
-        let scale = |h: &mut f64| *h = base_z + (*h - base_z) * f;
+        self.place_heights(base_z, f, base_z);
+    }
+
+    /// [`EntityKind::scale_heights`] with the height `base_z` landing at `at_z`: the heights of a
+    /// block's object where a reference to the block draws it.
+    pub fn place_heights(&mut self, base_z: f64, f: f64, at_z: f64) {
+        let scale = |h: &mut f64| *h = at_z + (*h - base_z) * f;
         let z = |p: &mut Vec3| scale(&mut p.z);
         let text_z = |t: &mut Text| {
             z(&mut t.insert);

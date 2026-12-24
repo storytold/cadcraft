@@ -987,6 +987,12 @@ fn entity_from_list(ctx: &Ctx<'_>, list: &Value) -> Result<ListedEntity, LispErr
     }
 }
 
+/// Whether an entity can be given the linetype `name`: ByLayer, ByBlock or one with an LTYPE
+/// record.
+fn known_linetype(ctx: &Ctx<'_>, name: &str) -> bool {
+    ["ByLayer", "ByBlock"].iter().any(|n| name.eq_ignore_ascii_case(n)) || ctx.s.doc().is_ok_and(|d| d.linetype(name).is_some())
+}
+
 pub fn entmake(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     arity(&a, 0, 1)?;
     let Some(list) = a.first().filter(|v| !v.is_nil()) else { return Ok(Flow::Value(Value::Nil)) };
@@ -1001,6 +1007,9 @@ pub fn entmake(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         Ok(x) => x,
         Err(_) => return Ok(Flow::Value(Value::Nil)),
     };
+    if !known_linetype(ctx, &common.linetype) {
+        return Ok(Flow::Value(Value::Nil));
+    }
     if let Some((_, ents)) = ctx.env.pending_block.as_mut() {
         // Into the block being defined; it is added to the drawing, with handles and the layers
         // its entities name, at ENDBLK (a refused or dropped definition leaves nothing behind).
@@ -1213,6 +1222,10 @@ fn end_block(ctx: &mut Ctx<'_>) -> Value {
     if crate::cmd::blocks::references_block(d, &ents, &b.name) {
         return Value::Nil;
     }
+    if let Some(why) = crate::cmd::blocks::roomtag::invalid_redefinition(d, &b.name, ents.iter()) {
+        ctx.s.echo(why);
+        return Value::Nil;
+    }
     for mut e in ents {
         d.ensure_layer(&e.common.layer);
         e.handle = d.new_handle();
@@ -1245,14 +1258,24 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     if !kind_name.eq_ignore_ascii_case(old.kind.dxf_name()) {
         return Ok(Flow::Value(Value::Nil));
     }
+    // A linetype without a record isn't given to an entity; one it already names is left as it is.
+    if !common.linetype.eq_ignore_ascii_case(&old.common.linetype) && !known_linetype(ctx, &common.linetype) {
+        return Ok(Flow::Value(Value::Nil));
+    }
     // Xdata stays unless the list has a -3 group, which replaces the data of the applications it
     // names (one with no groups removes it) and leaves the others alone, as in AutoCAD.
     common.xdata = old.common.xdata.clone();
     if let Some(apps) = &xdata {
+        // The position lock is the picture's own data, and this list is raw xdata: a call that
+        // would add or remove it is refused whole, as the lock command is the only writer. A
+        // call that gives the same lock data back stays allowed.
+        if crate::image_lock::xdata_changes_lock(&old, apps.iter().map(|(app, groups)| (app.as_str(), Some(groups.as_slice())))) {
+            return Ok(Flow::Value(Value::Nil));
+        }
         for (app, groups) in apps {
             cadcraft_doc::set_xdata_app(&mut common.xdata, app, Some(groups));
         }
-        if common.xdata.len() > cadcraft_doc::MAX_XDATA_GROUPS {
+        if common.xdata.len() > cadcraft_doc::MAX_XDATA_GROUPS || crate::cmd::hatch::changes_record(&old, &common.xdata) {
             return Ok(Flow::Value(Value::Nil));
         }
     }
@@ -1262,6 +1285,20 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         && new.attribs.is_empty()
     {
         new.attribs = was.attribs.clone();
+    }
+    // An image's position lock is the entity's own metadata, and entmod rebuilds the entity from
+    // a list that need not carry it. A locked placement is not changed through entmod at all
+    // (the lock command is the only way to unlock); otherwise the metadata is kept, so an
+    // ordinary value edit does not silently unlock the image.
+    if let (cadcraft_doc::EntityKind::Image(was), cadcraft_doc::EntityKind::Image(now)) = (&old.kind, &kind)
+        && old.common.image_position_locked()
+    {
+        // The list is stored as given, so the comparison is exact: a requested value that
+        // differs at all is a different placement, however small the difference.
+        if !crate::image_lock::same_placement_exactly(was, now) {
+            return Ok(Flow::Value(Value::Nil));
+        }
+        common.set_image_position_locked(true);
     }
     // A leader's style overrides are read from its `ACAD` DSTYLE xdata with the file's handle
     // tables, which a list has not: they are kept from the leader, and a list that gives a
@@ -1299,33 +1336,36 @@ pub fn entupd(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
 
 /// `(entdel ename)`: delete an entity, or bring back one this routine's drawing deleted.
 pub fn entdel(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    use crate::cmd::blocks::roomtag;
     arity(&a, 1, 1)?;
     // An INSERT's ATTRIB or SEQEND is the reference's: it is not deleted on its own (#1660).
     if matches!(a[0], Value::Record(_)) {
         return Ok(Flow::Value(Value::Nil));
     }
     let h = ename(&a[0])?;
-    let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
+    let Ok(d) = ctx.s.doc() else { return Ok(Flow::Value(Value::Nil)) };
     if let Some(space) = d.space_of(h) {
+        let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
         if let Some(e) = d.remove_entity(h) {
+            let label_definition = roomtag::saved_definition(d, &e);
             // The names of its records went with it: `entdel` bringing it back brings none back.
             if let Some(names) = ctx.s.record_names() {
                 names.erased(&e);
             }
-            ctx.env.deleted.insert(h, (space, e));
+            ctx.env.deleted.insert(h, super::DeletedEntity { space, entity: e, label_definition });
             ctx.s.touch();
             return Ok(Flow::Value(Value::Ename(h)));
         }
         return Ok(Flow::Value(Value::Nil));
     }
-    match ctx.env.deleted.remove(&h) {
-        Some((space, e)) => {
-            let restored = d.space_mut(&space).map(|store| store.push(Entity::clone(&e))).is_some();
-            ctx.s.touch();
-            Ok(Flow::Value(if restored { Value::Ename(h) } else { Value::Nil }))
-        }
-        None => Ok(Flow::Value(Value::Nil)),
+    if let Some(t) = ctx.env.deleted.get(&h) {
+        roomtag::check_restoration(d, "entdel", &t.entity, t.label_definition.as_deref()).map_err(|e| LispError::new(e.to_string()))?;
     }
+    let Some(t) = ctx.env.deleted.remove(&h) else { return Ok(Flow::Value(Value::Nil)) };
+    let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
+    let restored = d.space_mut(&t.space).map(|store| store.push(Entity::clone(&t.entity))).is_some();
+    ctx.s.touch();
+    Ok(Flow::Value(if restored { Value::Ename(h) } else { Value::Nil }))
 }
 
 /// `b` holds the same handles as `a`, in the same chunks and order. A chunk `b` still shares
