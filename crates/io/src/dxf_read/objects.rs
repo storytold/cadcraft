@@ -23,6 +23,8 @@ pub(super) struct Objects<'a> {
     xrecord_order: Vec<String>,
     /// TABLESTYLE objects: (handle, groups).
     table_styles: Vec<(String, &'a [Tag])>,
+    /// TABLECONTENT objects.
+    table_contents: Vec<&'a [Tag]>,
     /// DIMASSOC objects.
     dimassocs: Vec<&'a [Tag]>,
     /// MLEADERSTYLE objects: (handle, groups).
@@ -97,6 +99,7 @@ impl<'a> Objects<'a> {
                 }
             }
             "TABLESTYLE" if self.table_styles.len() < MAX_OBJECTS => self.table_styles.push((h, tags)),
+            "TABLECONTENT" if self.table_contents.len() < MAX_OBJECTS => self.table_contents.push(tags),
             "DIMASSOC" if self.dimassocs.len() < MAX_OBJECTS => self.dimassocs.push(tags),
             "MLEADERSTYLE" if self.mleader_styles.len() < MAX_OBJECTS => self.mleader_styles.push((h, tags)),
             "GROUP" if self.groups.len() < MAX_OBJECTS => self.groups.push((h, tags)),
@@ -258,23 +261,44 @@ impl<'a> Objects<'a> {
     }
 
     fn apply_table_style_fixes(&self, d: &mut Drawing, rx: &Rx) {
-        for (h, sh) in &rx.table_style_fix {
+        let contents = if rx.table_style_fix.is_empty() { HashMap::new() } else { self.table_contents_by_table() };
+        for (h, sh, off) in &rx.table_style_fix {
             let name = self.names.get(sh).cloned();
             // A table from another writer has no scale of its own: its text height is its
             // style's, so every cell style height applies as it is.
-            let height = {
-                let style = name.as_deref().unwrap_or("Standard");
-                d.table_styles.by_name(style).map_or(cadcraft_doc::TableStyle::default().text_height, |s| s.text_height)
+            let (height, title, header) = {
+                let default = cadcraft_doc::TableStyle::default();
+                let style = d.table_styles.by_name(name.as_deref().unwrap_or("Standard")).unwrap_or(&default);
+                (style.text_height, style.title, style.header)
             };
+            let suppressed = (off.0.unwrap_or(!title), off.1.unwrap_or(!header));
+            let rows = contents.get(h).map(|tags| crate::dxf_table::content_row_styles(tags)).unwrap_or_default();
             let _ = d.modify_entity(*h, |e| {
                 if let EntityKind::Table(t) = &mut e.kind {
                     if let Some(name) = name {
                         t.style = name;
                     }
                     t.text_height = height;
+                    crate::dxf_table::set_row_kinds(t, &rows, suppressed);
                 }
             });
         }
+    }
+
+    /// The TABLECONTENT of each table: it belongs to an XRECORD (`ACAD_XREC_ROUNDTRIP`) in the
+    /// table's extension dictionary, so its owners lead to the table.
+    fn table_contents_by_table(&self) -> HashMap<Handle, &'a [Tag]> {
+        let mut out = HashMap::new();
+        for tags in &self.table_contents {
+            let table = owner(tags)
+                .and_then(|record| owner(self.xrecords.get(&record)?))
+                .and_then(|dictionary| owner(self.dictionaries.get(&Handle::parse_hex(&dictionary)?)?))
+                .and_then(|table| Handle::parse_hex(&table));
+            if let Some(table) = table {
+                out.entry(table).or_insert(*tags);
+            }
+        }
+        out
     }
 
     /// Give each table of another program the groups and `*T` block it was read with, as the
