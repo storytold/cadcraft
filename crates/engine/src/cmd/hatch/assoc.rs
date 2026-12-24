@@ -25,8 +25,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use cadcraft_doc::{
-    Drawing, Entity, EntityKind, Handle, Hatch, HatchLoop, HatchOpenLoop, RawTag, ViewportBounds, check_xdata_groups, set_xdata_app, xdata_apps,
-    xdata_of,
+    Drawing, Entity, EntityKind, EntityStore, Handle, Hatch, HatchLoop, HatchOpenLoop, RawTag, ViewportBounds, check_xdata_groups, set_xdata_app,
+    xdata_apps, xdata_of,
 };
 use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Vec2, region, shoelace};
 
@@ -479,6 +479,18 @@ pub(crate) fn detach(h: &mut Hatch) {
     h.associative = false;
     h.loops.iter_mut().for_each(|l| l.sources.clear());
     h.open_loops.iter_mut().for_each(|l| l.sources.clear());
+}
+
+/// [`Hatch::relink_open_paths`] for every hatch of `st`, all of it copied from elsewhere.
+pub(crate) fn relink_open_paths(st: &mut EntityStore, copies: &HashMap<Handle, Handle>) {
+    let hatches: Vec<Handle> = st.iter().filter(|e| matches!(&e.kind, EntityKind::Hatch(h) if !h.open_loops.is_empty())).map(|e| e.handle).collect();
+    for h in hatches {
+        st.modify(h, |e| {
+            if let EntityKind::Hatch(h) = &mut e.kind {
+                h.relink_open_paths(copies);
+            }
+        });
+    }
 }
 
 /// Loops of `h` that aren't loops of `prev` (a hatch split by HATCHEDIT, or one that lost an

@@ -184,6 +184,7 @@ fn with_objects(src: &Drawing, ents: impl Iterator<Item = Entity>) -> Drawing {
         d.model.push(e);
     }
     super::roomtag::relink(&mut d, &copies);
+    crate::cmd::hatch::relink_open_paths(&mut d.model, &copies.into_iter().collect());
     super::purge::purge_unused(&mut d);
     d
 }

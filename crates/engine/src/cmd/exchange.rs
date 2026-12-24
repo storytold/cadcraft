@@ -7,7 +7,7 @@
 //! stays I/O-agnostic; the JSON forms never open dialogs (the UI asks for files when these
 //! commands come from a menu, the tool bar or the command line).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use super::merge::Renames;
@@ -452,6 +452,7 @@ fn adopt(d: &mut Drawing, e: &Entity, renames: &Renames) -> Entity {
                 i.block = n.clone();
             }
         }
+        EntityKind::Hatch(h) => h.relink_open_paths(&HashMap::new()),
         EntityKind::Dimension(dm) => {
             dm.assoc.clear();
             if let Some(n) = dm.block.as_ref().and_then(|b| renames.get(b)) {

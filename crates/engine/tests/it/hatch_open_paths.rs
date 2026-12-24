@@ -474,3 +474,68 @@ fn a_scale_xy_copy_of_a_path_stored_as_open_stays_open() {
         assert!(c.loops[0].vertices.iter().any(|v| v.p.near(Vec2::new(20.0, 10.0 * f64::from(y)), 1e-9)), "{x}, {y}: {:?}", c.loops[0].vertices);
     }
 }
+
+/// The hatches of a drawing, in its blocks too, each with the objects its open path names (`None`
+/// for a handle no object beside it has).
+fn linked_lines(d: &cadcraft_engine::doc::Drawing) -> Vec<Vec<Option<f64>>> {
+    let mut out = Vec::new();
+    for st in std::iter::once(&d.model).chain(d.blocks.values().map(|b| &b.entities)) {
+        for e in st.iter() {
+            let EntityKind::Hatch(h) = &e.kind else { continue };
+            let length = |s: &Handle| match &st.get(*s)?.kind {
+                EntityKind::Line(l) => Some((l.b - l.a).len()),
+                _ => Some(-1.0),
+            };
+            out.push(h.open_loops[0].sources.iter().map(length).collect());
+        }
+    }
+    out
+}
+
+/// Where objects get new handles, an open path is linked to the copy of its object or to nothing,
+/// never to whatever has the old handle there.
+#[test]
+fn an_open_path_in_another_drawing_names_no_other_object() {
+    crate::refedit_xref::hooks();
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("hatch-open-paths-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+    let (mut s, [square, line, h]) = drawing();
+    // A closed path would take the links with it where it loses its own.
+    change(&mut s, h, |x| x.loops.clear());
+    let mut wrong = Vec::new();
+    let mut check = |route: &str, links: Vec<Vec<Option<f64>>>, want: &[Option<f64>]| {
+        if links.is_empty() || links.iter().any(|l| l != want) {
+            wrong.push(format!("{route}: {links:?}"));
+        }
+    };
+    let file = path("source.dxf");
+    std::fs::write(&file, cadcraft_io::write(s.doc().unwrap(), "source.dxf").unwrap()).unwrap();
+    // Its line, 10 long, has the second handle; written first, it gets the first one.
+    s.execute("wblock", &json!({ "path": path("w.dxf"), "handles": [line.hex(), square.hex(), h.hex()] })).unwrap();
+    let written = |name: &str| cadcraft_io::read(&std::fs::read(path(name)).unwrap(), name).unwrap();
+    check("wblock", linked_lines(&written("w.dxf")), &[Some(10.0)]);
+
+    s.execute("copyclip", &json!({ "handles": [line.hex(), square.hex(), h.hex()] })).unwrap();
+    s.open_drawing(cadcraft_engine::doc::Drawing::new_metric(), "other", None);
+    s.execute("pasteclip", &json!({ "at": [0, 0] })).unwrap();
+    check("pasteclip", linked_lines(s.doc().unwrap()), &[]);
+
+    for command in ["import", "insert", "xattach"] {
+        // Its first objects have the handles of the file's.
+        let mut s = Session::new();
+        s.execute("circle", &json!({ "center": [0, 0], "radius": 5 })).unwrap();
+        s.execute(command, &json!({ "path": file, "file": file, "name": "SRC", "at": [100, 0] })).unwrap();
+        check(command, linked_lines(s.doc().unwrap()), if command == "xattach" { &[Some(10.0)] } else { &[] });
+        if command == "xattach" {
+            let r = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Insert(_))).unwrap().handle;
+            s.execute("refedit", &json!({ "handle": r.hex() })).unwrap();
+            s.execute("line", &json!({ "points": [[100, 20], [110, 20]] })).unwrap();
+            s.execute("refclose", &json!({ "option": "save" })).unwrap();
+            // The edit itself ends the link.
+            check("refclose", linked_lines(&written("source.dxf")), &[]);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

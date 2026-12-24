@@ -23,8 +23,8 @@ use crate::{Accept, EngineError, Input, Interactive, Picker, Prompt, Result, Ses
 mod arcs;
 mod assoc;
 pub(crate) use assoc::{
-    MAX_NEW_CHECKED, changes_record, detach, recheck_traced, refill_associative, refill_erased_boundaries, rename_traced_layers, retrace_copy,
-    traced_without,
+    MAX_NEW_CHECKED, changes_record, detach, recheck_traced, refill_associative, refill_erased_boundaries, relink_open_paths, rename_traced_layers,
+    retrace_copy, traced_without,
 };
 mod edit;
 mod pick;

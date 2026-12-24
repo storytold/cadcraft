@@ -177,6 +177,21 @@ pub struct Hatch {
     pub open_loops: Vec<HatchOpenLoop>,
 }
 
+impl Hatch {
+    /// Link the open paths of a copy to the copies of their objects, each to all of them or to none:
+    /// the old handles may be those of other objects where the copy goes.
+    pub fn relink_open_paths(&mut self, copies: &std::collections::HashMap<Handle, Handle>) {
+        if self.open_loops.iter().all(|l| l.sources.is_empty()) {
+            return;
+        }
+        for l in &mut self.open_loops {
+            l.sources = l.sources.iter().map(|s| copies.get(s).copied()).collect::<Option<_>>().unwrap_or_default();
+        }
+        let sources = self.loops.iter().map(|l| &l.sources).chain(self.open_loops.iter().map(|l| &l.sources));
+        self.associative &= sources.into_iter().any(|s| !s.is_empty());
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Gradient {
