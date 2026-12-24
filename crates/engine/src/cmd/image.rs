@@ -106,11 +106,16 @@ fn full_path(path: &str) -> bool {
     std::path::Path::new(path.trim()).is_absolute() || b.starts_with(b"\\\\") || matches!(b, [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic())
 }
 
-/// The contents of the image file saved as `path` in a drawing at `host`.
-fn read_file(path: &str, host: Option<&str>) -> std::result::Result<Vec<u8>, String> {
+/// The contents of the image file saved as `path` in a drawing at `host`. The loaders share `searches`, the folders that
+/// may still be searched for a name in other letter case.
+fn read_file(path: &str, host: Option<&str>, searches: &Mutex<usize>) -> std::result::Result<Vec<u8>, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let file = super::blocks::xref::find_file(path, host).ok_or_else(|| {
+        use super::blocks::xref::find_file_within;
+        // The one name that is not there waits for its turn to search, not the files found as they are spelled.
+        let file = find_file_within(path, host, &mut 0)
+            .or_else(|| find_file_within(path, host, &mut searches.lock().unwrap_or_else(PoisonError::into_inner)));
+        let file = file.ok_or_else(|| {
             // An unsaved drawing has no folder for a relative path to be relative to.
             if host.is_none() && !full_path(path) { "file not found (save the drawing first, or give a full path)" } else { "file not found" }
         })?;
@@ -127,7 +132,7 @@ fn read_file(path: &str, host: Option<&str>) -> std::result::Result<Vec<u8>, Str
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (path, host);
+        let _ = (path, host, searches);
         Err("files are not available on the web".into())
     }
 }
@@ -189,7 +194,8 @@ pub(crate) fn after_open(s: &mut Session, i: usize) {
         return;
     }
     // The pictures of the OLE objects count against the same memory limit as the image files.
-    notes.extend(load_missing(&paths, st.path.as_deref(), &mut rasters, ole_bytes));
+    let files: Vec<(&str, Option<&str>)> = paths.iter().map(|p| (p.as_str(), st.path.as_deref())).collect();
+    notes.extend(load_missing(&files, &mut rasters, ole_bytes, MAX_IMAGE_FILES));
     if !rasters.is_empty() {
         // Loading pixels is not a change to the drawing. A drawing counts as unchanged while
         // it is the very one that was saved, so the saved one follows.
@@ -313,30 +319,36 @@ pub(crate) fn load_pictures_of(d: &mut Drawing) {
     }
 }
 
+/// The image files of the xrefs of one load.
+pub(crate) struct XrefImages {
+    /// The folders that may still be searched for a name in other letter case.
+    searches: usize,
+    /// Each file found, by its full name, with the drawing it was found from. That drawing's place says what may be read:
+    /// one on a network share, which only the user can choose, may show files of that share.
+    found: BTreeMap<String, Arc<str>>,
+}
+
+impl Default for XrefImages {
+    fn default() -> Self {
+        Self { searches: MAX_IMAGE_FILES, found: BTreeMap::new() }
+    }
+}
+
 /// The pictures the xrefs just loaded, reloaded or saved back (`out`) brought into `d`, a drawing at `host`: their image
-/// files, and those of their OLE objects ([`load_pictures_of`]). Returns one message per file that could not be loaded.
-pub(crate) fn load_xref_pictures(d: &mut Drawing, out: &[Outcome], host: Option<&str>) -> Vec<String> {
+/// files, and those of their OLE objects ([`load_pictures_of`]). An image none of the xrefs found (`images`) is looked for
+/// from `host`, as an image of `d` itself is. Returns one message per file that could not be loaded.
+pub(crate) fn load_xref_pictures(d: &mut Drawing, out: &[Outcome], host: Option<&str>, images: XrefImages) -> Vec<String> {
     load_pictures_of(d);
-    let network = |path: &str| path.trim().starts_with(r"\\") || path.trim().starts_with("//");
-    // The file each was read from, which need not be the one its saved path names: that path may have been refused.
     let loaded = out.iter().filter(|o| !o.name.is_empty() && o.status == cadcraft_doc::XrefStatus::Loaded);
-    let files: BTreeMap<String, &str> = loaded.map(|o| (o.name.to_lowercase(), o.detail.as_str())).collect();
-    let mut shown: BTreeMap<Option<&str>, Vec<&Image>> = BTreeMap::new();
-    for b in d.blocks.values().filter(|b| b.xref_path.is_some() || b.name.contains('|')) {
-        let Some(file) = b.name.split('|').next().and_then(|n| files.get(&n.to_lowercase()).copied()) else { continue };
-        for e in b.entities.iter() {
-            if let EntityKind::Image(i) = &e.kind {
-                // An xref read from a network share, which only the user can choose: its pictures may come from that share too.
-                shown.entry(Some(file).filter(|f| network(f) && network(&i.path))).or_default().push(i);
-            }
-        }
-    }
+    let loaded: BTreeSet<String> = loaded.map(|o| o.name.to_ascii_lowercase()).collect();
+    let of_them = |b: &Block| b.name.split('|').next().is_some_and(|n| loaded.contains(&n.to_ascii_lowercase()));
+    let shown = d.blocks.values().filter(|b| of_them(b)).flat_map(|b| b.entities.iter());
+    let paths = distinct_paths(shown.filter_map(|e| if let EntityKind::Image(i) = &e.kind { Some(i) } else { None }));
+    let from = |path: &str| images.found.get(path).map(AsRef::as_ref).or(host);
+    let files: Vec<(&str, Option<&str>)> = paths.iter().map(|p| (p.as_str(), from(p))).collect();
     let mut rasters = d.rasters.clone();
-    let mut notes = Vec::new();
-    for (share, images) in shown {
-        let already = rasters.bytes();
-        notes.extend(load_missing(&distinct_paths(images.into_iter()), share.or(host), &mut rasters, already));
-    }
+    let already = rasters.bytes();
+    let notes = load_missing(&files, &mut rasters, already, images.searches);
     d.rasters = rasters;
     notes
 }
@@ -397,9 +409,13 @@ fn rename_files(d: &mut Drawing, names: &BTreeMap<String, String>) {
 }
 
 /// Name in full the images of `d`, read from `file` to be shown in another drawing as an xref: from the folder of that one
-/// a relative path is another file, or none. `searches` is shared by the xrefs of one load.
-pub(crate) fn name_in_full(d: &mut Drawing, file: &str, searches: &mut usize) {
-    let names = full_names(d, Some(file), searches);
+/// a relative path is another file, or none. `images` is shared by the xrefs of one load.
+pub(crate) fn name_in_full(d: &mut Drawing, file: &str, images: &mut XrefImages) {
+    let names = full_names(d, Some(file), &mut images.searches);
+    let from: Arc<str> = file.into();
+    for full in names.values() {
+        images.found.entry(full.clone()).or_insert_with(|| from.clone());
+    }
     rename_files(d, &names);
 }
 
@@ -412,8 +428,8 @@ pub(crate) fn name_for_source(d: &mut Drawing, host: Option<&str>, source: &Draw
     let full = |found: &BTreeMap<String, String>, path: &str, from: Option<&str>| {
         found.get(path).cloned().or_else(|| place(path, from)?.to_str().map(str::to_string))
     };
-    let mut searches = MAX_IMAGE_FILES;
-    let in_source = full_names(source, Some(file), &mut searches);
+    // Each drawing has searches of its own: names that are gone from one must not hide the files of the other.
+    let in_source = full_names(source, Some(file), &mut { MAX_IMAGE_FILES });
     let mut theirs: BTreeMap<String, String> = BTreeMap::new();
     // Each name there with its file: one picture can have several.
     let mut spelled: BTreeMap<String, String> = BTreeMap::new();
@@ -427,7 +443,7 @@ pub(crate) fn name_for_source(d: &mut Drawing, host: Option<&str>, source: &Draw
             theirs.entry(f).or_insert(path);
         }
     }
-    let here = full_names(d, host, &mut searches);
+    let here = full_names(d, host, &mut { MAX_IMAGE_FILES });
     let name = |path: String| {
         // Gone here and there under one name: nothing tells the two apart.
         if !here.contains_key(&path) && gone.contains(&path) {
@@ -447,19 +463,20 @@ pub(crate) fn name_for_source(d: &mut Drawing, host: Option<&str>, source: &Draw
     }
 }
 
-/// Read and decode into `rasters` the files of `paths` that are not in it yet, for a drawing at
-/// `host`. Returns one message per file that could not be loaded.
-fn load_missing(paths: &[String], host: Option<&str>, rasters: &mut cadcraft_doc::Rasters, already: u64) -> Vec<String> {
+/// Read and decode into `rasters` the image files that are not in it yet: each of `files` is a path and the drawing it is
+/// looked for from. No more than `searches` folders are searched for a name in other letter case. Returns one message per
+/// file that could not be loaded.
+fn load_missing(files: &[(&str, Option<&str>)], rasters: &mut cadcraft_doc::Rasters, already: u64, searches: usize) -> Vec<String> {
     let mut notes = Vec::new();
-    let mut missing: Vec<&str> = paths.iter().map(String::as_str).filter(|p| rasters.get(p).is_none()).collect();
+    let mut missing: Vec<(&str, Option<&str>)> = files.iter().copied().filter(|(path, _)| rasters.get(path).is_none()).collect();
     if missing.len() > MAX_IMAGE_FILES {
         missing.truncate(MAX_IMAGE_FILES);
         notes.push(format!("Images: only the first {MAX_IMAGE_FILES} image files are loaded"));
     }
-    let decoded = decode_files(&missing, host, already);
+    let decoded = decode_files(&missing, already, searches);
     // Kept in the order the drawing uses them, up to the memory limit.
     let mut kept_bytes = already;
-    for (path, result) in missing.iter().zip(decoded) {
+    for ((path, _), result) in missing.iter().zip(decoded) {
         match result {
             Ok(r) => {
                 kept_bytes = kept_bytes.saturating_add(bytes_of(&r));
@@ -479,20 +496,21 @@ fn over_limit(path: &str) -> String {
     format!("Image {path}: not loaded (more than {} MB of images)", MAX_LOADED_BYTES >> 20)
 }
 
-/// Read and decode the image files `paths` of a drawing at `host`, a few at a time (decoding is
-/// what opening a drawing with large images waits for). The results are in the order of `paths`.
-fn decode_files(paths: &[&str], host: Option<&str>, already: u64) -> Vec<std::result::Result<Raster, String>> {
+/// Read and decode the image `files`, each a path and the drawing it is looked for from, a few at a time (decoding is
+/// what opening a drawing with large images waits for). The results are in the order of `files`.
+fn decode_files(files: &[(&str, Option<&str>)], already: u64, searches: usize) -> Vec<std::result::Result<Raster, String>> {
     // Decoded bytes so far (`already` are kept from elsewhere), shared by the loaders: past the limit no further file is
     // started.
     let budget = Budget { spent: Mutex::new(Spent { decoded: already, decoding: 0 }), ..Budget::default() };
-    let load = |path: &str| -> std::result::Result<Raster, String> {
+    let searches = Mutex::new(searches);
+    let load = |(path, host): (&str, Option<&str>)| -> std::result::Result<Raster, String> {
         let mut decoding = budget.start().ok_or_else(|| format!("not loaded (more than {} MB of images)", MAX_LOADED_BYTES >> 20))?;
-        let r = read_file(path, host).and_then(|bytes| decode(&bytes))?;
+        let r = read_file(path, host, &searches).and_then(|bytes| decode(&bytes))?;
         decoding.bytes = bytes_of(&r);
         Ok(r)
     };
-    let mut results: Vec<Option<std::result::Result<Raster, String>>> = paths.iter().map(|_| None).collect();
-    let loaders = loader_count(paths.len());
+    let mut results: Vec<Option<std::result::Result<Raster, String>>> = files.iter().map(|_| None).collect();
+    let loaders = loader_count(files.len());
     if loaders > 1 {
         // Each loader takes the next file nobody has started.
         let next = AtomicUsize::new(0);
@@ -503,8 +521,8 @@ fn decode_files(paths: &[&str], host: Option<&str>, already: u64) -> Vec<std::re
                 let mut done = Vec::new();
                 loop {
                     let index = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(path) = paths.get(index) else { break };
-                    done.push((index, load(path)));
+                    let Some(file) = files.get(index) else { break };
+                    done.push((index, load(*file)));
                 }
                 done
             })
@@ -520,7 +538,7 @@ fn decode_files(paths: &[&str], host: Option<&str>, already: u64) -> Vec<std::re
         }
     }
     // One loader, or files a loader that could not start or finish left behind.
-    results.into_iter().zip(paths).map(|(result, path)| result.unwrap_or_else(|| load(path))).collect()
+    results.into_iter().zip(files).map(|(result, file)| result.unwrap_or_else(|| load(*file))).collect()
 }
 
 /// The decoded bytes the loaders of one drawing share.
@@ -792,7 +810,7 @@ fn pixels(s: &Session, p: &Value, path: &str) -> Result<Arc<Raster>> {
                 return Ok(loaded.clone());
             }
             let host = s.state()?.path.clone();
-            read_file(path, host.as_deref()).map_err(|e| bad(ID, format!("{path}: {e}")))?
+            read_file(path, host.as_deref(), &Mutex::new(1)).map_err(|e| bad(ID, format!("{path}: {e}")))?
         }
     };
     Ok(Arc::new(decode(&bytes).map_err(|e| bad(ID, format!("{path}: {e}")))?))
@@ -1259,7 +1277,7 @@ mod tests {
     #[test]
     fn decode_files_finishes_when_every_file_fails() {
         let paths = ["a.png", "b.png", "c.png", "d.png", "e.png", "f.png"];
-        let results = decode_files(&paths, None, 0);
+        let results = decode_files(&paths.map(|p| (p, None)), 0, 0);
         assert_eq!(results.len(), paths.len());
         assert!(results.iter().all(std::result::Result::is_err), "none of these files exists");
     }
@@ -1289,10 +1307,10 @@ mod tests {
     /// started, and the refusal says why (not that the file is missing).
     #[test]
     fn bytes_kept_by_ole_pictures_count_against_the_image_limit() {
-        let results = decode_files(&["a.png"], None, MAX_LOADED_BYTES + 1);
+        let results = decode_files(&[("a.png", None)], MAX_LOADED_BYTES + 1, 0);
         let reason = results.into_iter().next().and_then(std::result::Result::err).unwrap_or_default();
         assert!(reason.contains("more than"), "{reason}");
-        let results = decode_files(&["a.png"], None, 0);
+        let results = decode_files(&[("a.png", None)], 0, 0);
         let reason = results.into_iter().next().and_then(std::result::Result::err).unwrap_or_default();
         assert!(!reason.contains("more than"), "{reason}");
     }

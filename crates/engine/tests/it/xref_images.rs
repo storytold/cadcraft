@@ -215,6 +215,30 @@ fn a_drawing_shown_for_one_on_a_network_share_loads_no_images_from_there() {
     assert_eq!(shown(&s, "part"), [Some(200), None]);
 }
 
+/// An xref on a network share that shows a drawing on this computer lends it no way to pictures on that share.
+#[cfg(windows)]
+#[test]
+fn an_xref_on_a_network_share_lends_a_nested_drawing_no_images_from_it() {
+    let dir = TempDir::new("xref-images-lent");
+    let mut s = files(&dir);
+    for folder in ["far", "plan"] {
+        std::fs::create_dir_all(dir.path_str(folder)).unwrap();
+    }
+    std::fs::copy(dir.path_str("parts/seal.png"), dir.path_str("far/gone.png")).unwrap();
+    let Some(gone) = on_network(&dir.path_str("far/gone.png")) else { return };
+    let text = std::fs::read_to_string(dir.path_str("parts/part.dxf")).unwrap();
+    std::fs::write(dir.path_str("parts/part.dxf"), text.replace("gone.png", &gone)).unwrap();
+    let mut plan = Session::new();
+    run(&mut plan, "saveas", json!({ "path": dir.path_str("plan/plan.dxf") }));
+    run(&mut plan, "xattach", json!({ "path": dir.path_str("parts/part.dxf") }));
+    // An image of the drawing on the share itself is its own to show.
+    run(&mut plan, "imageattach", json!({ "path": dir.path_str("job/seal.png"), "at": [0, 0], "width": 2 }));
+    run(&mut plan, "qsave", json!({}));
+    run(&mut s, "xattach", json!({ "path": on_network(&dir.path_str("plan/plan.dxf")).unwrap() }));
+    assert_eq!(shown(&s, "plan|part"), [Some(10), None]);
+    assert_eq!(shown(&s, "plan"), [Some(200)]);
+}
+
 /// A block both drawings define alike can be used in the edit when the xref also names its picture another way.
 #[test]
 fn an_edit_in_place_takes_a_block_whose_picture_has_two_names() {

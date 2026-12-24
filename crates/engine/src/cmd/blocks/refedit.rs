@@ -670,10 +670,8 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
         let host = s.state().ok().and_then(|st| st.path.clone());
         // Those the xref showed before the edit: what the edit erased or gave another file is not among its images now.
         let pictures = crate::cmd::image::loaded_in(s.doc()?, std::slice::from_ref(&x.xref));
-        let out = load::load(&mut nd, &x.xref, host.as_deref(), false);
-        notes.extend(out.iter().map(load::Outcome::message));
         crate::cmd::image::let_go(&mut nd, pictures);
-        notes.extend(crate::cmd::image::load_xref_pictures(&mut nd, &out, host.as_deref()));
+        notes.extend(load::load(&mut nd, &x.xref, host.as_deref(), false).iter().map(load::Outcome::message));
     }
     *s.doc_mut()? = nd;
     // The objects the edit managed were its own: OOPS doesn't bring them back after it.

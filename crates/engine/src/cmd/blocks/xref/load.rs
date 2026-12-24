@@ -115,9 +115,15 @@ pub(crate) struct Outcome {
 impl Outcome {
     pub fn message(&self) -> String {
         match self.status {
+            XrefStatus::Loaded if self.name.is_empty() => self.detail.clone(),
             XrefStatus::Loaded => format!("\"{}\" loaded from {}.", self.name, self.detail),
             _ => format!("Xref \"{}\" not loaded: {}.", self.name, self.detail),
         }
+    }
+
+    /// A message about an image of the xrefs.
+    fn image(note: String) -> Self {
+        Self { name: String::new(), status: XrefStatus::Loaded, detail: note }
     }
 }
 
@@ -134,8 +140,8 @@ struct Ctx {
     bytes: u64,
     /// Messages about nested xrefs.
     notes: Vec<String>,
-    /// The folders that may still be searched for the images of the xrefs, by names in other letter case.
-    image_searches: usize,
+    /// The image files the referenced drawings name.
+    images: crate::cmd::image::XrefImages,
 }
 
 /// Decoded sources for one traversal. Only keep the drawing *before* loading children:
@@ -438,7 +444,8 @@ pub(crate) fn load_all(d: &mut Drawing, host: Option<&str>) -> Vec<Outcome> {
         .filter(|b| b.xref_path.is_some() && b.xref_status != XrefStatus::Unloaded && !b.name.contains('|'))
         .map(|b| b.name.clone())
         .collect();
-    load_each(d, &names, host, false)
+    // Opening goes on to load the images of the whole drawing.
+    import_each(d, &names, host, false, &mut Ctx::new(host))
 }
 
 /// Load (or reload) xref `name` of `d` from its file; `host` is the drawing's own path, and
@@ -448,9 +455,16 @@ pub(crate) fn load(d: &mut Drawing, name: &str, host: Option<&str>, chosen: bool
     load_each(d, std::slice::from_ref(&name.to_string()), host, chosen)
 }
 
-/// [`load`] the xrefs `names` within one set of limits.
+/// [`load`] the xrefs `names`, with their pictures, within one set of limits.
 pub(crate) fn load_each(d: &mut Drawing, names: &[String], host: Option<&str>, chosen: bool) -> Vec<Outcome> {
     let mut cx = Ctx::new(host);
+    let mut out = import_each(d, names, host, chosen, &mut cx);
+    let notes = crate::cmd::image::load_xref_pictures(d, &out, host, cx.images);
+    out.extend(notes.into_iter().map(Outcome::image));
+    out
+}
+
+fn import_each(d: &mut Drawing, names: &[String], host: Option<&str>, chosen: bool, cx: &mut Ctx) -> Vec<Outcome> {
     // Names are case-insensitive, so a name that differs only by case from an earlier one is the same xref.
     let mut seen = std::collections::HashMap::new();
     let pictures = crate::cmd::image::loaded_in(d, names);
@@ -459,7 +473,7 @@ pub(crate) fn load_each(d: &mut Drawing, names: &[String], host: Option<&str>, c
         .flat_map(|n| match seen.entry(n.to_ascii_lowercase()) {
             std::collections::hash_map::Entry::Vacant(v) => {
                 v.insert(n.as_str());
-                load_with(d, n, host, chosen, &mut cx)
+                load_with(d, n, host, chosen, cx)
             }
             // Reported, not silent: the skipped xref keeps its status and is not loaded here.
             std::collections::hash_map::Entry::Occupied(o) => vec![Outcome {
@@ -476,7 +490,7 @@ pub(crate) fn load_each(d: &mut Drawing, names: &[String], host: Option<&str>, c
 impl Ctx {
     fn new(host: Option<&str>) -> Self {
         let host_file = host.map(Path::new).filter(|p| p.file_name().is_some());
-        Ctx { chain: host_file.map(canonical).into_iter().collect(), image_searches: crate::cmd::image::MAX_IMAGE_FILES, ..Self::default() }
+        Ctx { chain: host_file.map(canonical).into_iter().collect(), ..Self::default() }
     }
 }
 
@@ -544,7 +558,7 @@ fn fetch(
     cx.chain.push(canon);
     // Before the nested xrefs come in: theirs are named from their own folders.
     if let Some(file) = file.to_str() {
-        crate::cmd::image::name_in_full(&mut x, file, &mut cx.image_searches);
+        crate::cmd::image::name_in_full(&mut x, file, &mut cx.images);
     }
     let nested: Vec<String> =
         x.blocks.values().filter(|b| b.xref_path.is_some() && !b.xref_overlay && !b.name.contains('|')).map(|b| b.name.clone()).collect();

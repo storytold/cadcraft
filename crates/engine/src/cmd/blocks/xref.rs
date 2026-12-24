@@ -198,10 +198,8 @@ fn attach(s: &mut Session, name: &str, path: &str, overlay: bool) -> Result<Stri
         Some(o) => return Err(bad("xattach", format!("{path} can't be attached: {}", o.detail))),
         None => return Err(bad("xattach", format!("{path} can't be attached"))),
     }
-    let notes = crate::cmd::image::load_xref_pictures(&mut d, &out, host.as_deref());
     *s.doc_mut()? = d;
     echo_all(s, &out);
-    notes.into_iter().for_each(|n| s.echo(n));
     Ok(name.to_string())
 }
 
@@ -329,9 +327,7 @@ fn run_dash_xref(s: &mut Session, p: &Value) -> Result<Value> {
         "reload" | "r" => {
             let names = named(s, "-xref", p)?;
             let out = load::load_each(s.doc_mut()?, &names, host.as_deref(), false);
-            let notes = crate::cmd::image::load_xref_pictures(s.doc_mut()?, &out, host.as_deref());
             echo_all(s, &out);
-            notes.into_iter().for_each(|n| s.echo(n));
             Ok(
                 json!({ "xrefs": out.iter().filter(|o| !o.name.is_empty()).map(|o| json!({"name": o.name, "status": o.status.label(), "detail": o.detail})).collect::<Vec<_>>() }),
             )
@@ -382,9 +378,7 @@ fn run_dash_xref(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
             let out = load::load_each(d, &names, host.as_deref(), true);
-            let notes = crate::cmd::image::load_xref_pictures(s.doc_mut()?, &out, host.as_deref());
             echo_all(s, &out);
-            notes.into_iter().for_each(|n| s.echo(n));
             Ok(json!({ "xrefs": names, "path": path }))
         }
         "type" => {
