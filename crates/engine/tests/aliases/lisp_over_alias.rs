@@ -263,3 +263,21 @@ fn a_command_that_ends_a_waiting_routine_keeps_repeat() {
     assert!(!s.prompting(), "the routine ended");
     assert_eq!(s.last_command.as_deref(), Some("document.next"));
 }
+
+#[test]
+fn repeat_is_declined_while_a_routine_runs_between_frames() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = Session::new();
+    s.cmdline("LINE 0,0 10,10 ").unwrap();
+    // E is also the alias of ERASE. The loop is long enough to need more than one frame.
+    s.cmdline("(defun c:e () (setq i 0) (while (< i 400000) (setq i (1+ i))) (princ))").unwrap();
+    s.cmdline("e").unwrap();
+    assert!(s.lisp_busy(), "the routine gave the interface a frame");
+    let line = s.doc().unwrap().model.handles()[0];
+    s.set_selection(vec![line]);
+    assert_eq!(s.repeat_command(), None);
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    assert_eq!(lines(&s), 1, "Enter did not run ERASE");
+    s.lisp_run_until_input();
+    assert_eq!(s.repeat_command(), Some("e"));
+}

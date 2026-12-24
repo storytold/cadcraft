@@ -807,6 +807,10 @@ impl CadApp {
         if !lisp_wins && menus::run_ui_command(self, ui_name, &Value::Null).is_some() {
             return;
         }
+        if unknown_app_name(&lower) {
+            self.session.echo(cadcraft_engine::EngineError::UnknownCommand(name.to_string()).to_string());
+            return;
+        }
         self.sync_bars();
         if let Err(e) = self.session.start(name) {
             self.session.echo(e.to_string());
@@ -851,6 +855,7 @@ impl CadApp {
             self.start(&name);
             return None;
         }
+        let mut unknown = None;
         if !self.session.prompting() {
             let first = text.split_whitespace().next().unwrap_or("");
             // `cmd {json}` is a programmatic call: the engine runs it with those parameters.
@@ -892,12 +897,18 @@ impl CadApp {
                 }
                 return None;
             }
+            if !json_form && unknown_app_name(&name) {
+                unknown = Some(cadcraft_engine::EngineError::UnknownCommand(first.to_string()));
+            }
             // A bare PASTECLIP, PASTEBLOCK or PASTEORIG reads the system clipboard first.
             if text.trim() == first && !lisp_wins && clipboard::defer(self, &cadcraft_engine::cmd::resolve_alias(&name), Some(text)) {
                 return None;
             }
         }
-        let r = self.session.cmdline(text);
+        let r = match unknown {
+            Some(e) => Err(e),
+            None => self.session.cmdline(text),
+        };
         self.sync_bars();
         let e = match (r, fallback) {
             (Ok(()), _) => return None,
@@ -1650,6 +1661,12 @@ impl CadApp {
 /// a routine of that name does not take it, as it does not take a built-in command's own name.
 fn app_owns_name(lower: &str) -> bool {
     lower.starts_with("ui.") || lower == "textscr"
+}
+
+/// A `ui.` name no command has: it is still the app's, so the engine is not asked for a routine
+/// of that name (`_ui.name` runs one).
+fn unknown_app_name(lower: &str) -> bool {
+    lower.starts_with("ui.") && cadcraft_engine::cmd::find_command(lower).is_none()
 }
 
 /// Ask for a painted frame while no frame is being painted. Native eframe honours the viewport

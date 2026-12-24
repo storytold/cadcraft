@@ -150,16 +150,19 @@ impl Session {
     }
 
     /// The command Enter and the Repeat menu run again: `last_command`, unless it names a LISP
-    /// command of another drawing (whose same-named routine here is a different one) or one this
-    /// drawing no longer defines.
+    /// command of another drawing (whose same-named routine here is a different one), one this
+    /// drawing no longer defines, or any LISP command while a routine runs.
     pub fn repeat_command(&self) -> Option<&str> {
         let last = self.last_command.as_deref()?;
         match &self.repeat_lisp {
-            // Another drawing's routine, or one this drawing no longer defines (`(setq c:ls nil)`):
+            // Another drawing's routine, one this drawing no longer defines (`(setq c:ls nil)`),
+            // or any while a routine gives the interface a frame, when no `c:` name is looked up:
             // the name would start a built-in alias, not what was repeated.
             Some((name, uid))
                 if name == last
-                    && (self.state().map(|s| s.uid).ok() != Some(*uid) || !self.lisp_commands().iter().any(|c| c.eq_ignore_ascii_case(name))) =>
+                    && (self.lisp_running()
+                        || self.state().map(|s| s.uid).ok() != Some(*uid)
+                        || !self.lisp_commands().iter().any(|c| c.eq_ignore_ascii_case(name))) =>
             {
                 None
             }

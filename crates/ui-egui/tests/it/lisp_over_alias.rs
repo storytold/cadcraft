@@ -149,3 +149,15 @@ fn the_repeat_row_of_a_routine_named_like_an_app_command_runs_the_routine() {
     assert_eq!(circles(&app), 2, "the routine again");
     assert!(!app.quit_requested, "the app did not quit");
 }
+
+#[test]
+fn an_unknown_ui_name_does_not_run_a_routine_of_that_name() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.session.cmdline("(defun c:ui.foo () (command \"_.CIRCLE\" '(0 0) 5) (princ))").unwrap();
+    app.cmdline("ui.foo");
+    app.start("ui.foo");
+    assert_eq!(circles(&app), 0, "the name stays with the app");
+    // The underscore spelling asks for the routine.
+    app.cmdline("_ui.foo");
+    assert_eq!(circles(&app), 1);
+}
