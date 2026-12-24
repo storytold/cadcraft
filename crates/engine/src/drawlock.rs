@@ -196,7 +196,7 @@ mod native {
         // Taken meanwhile by another app (its lock is fresh again): leave it.
         let taken = || fresh(drawing).map(|o| o.is_some_and(|o| o.instance != h.instance));
         if !lock.exists() {
-            return create(&stage(drawing, h)?, drawing, h);
+            return create(drawing, h);
         }
         if taken()? {
             return Ok(false);
@@ -205,38 +205,47 @@ mod native {
         if std::fs::rename(&tmp, &lock).is_ok() {
             return owned(drawing, &h.instance);
         }
-        // Windows can refuse to rename over the lock for many seconds though no program has it open
-        // (#4836). Deleting it works then. The new lock is staged already, so little can keep it
-        // from following.
-        let freed = taken().and_then(|taken| if taken { Ok(false) } else { std::fs::remove_file(&lock).map(|()| true) });
-        match freed {
-            Ok(true) => create(&tmp, drawing, h),
-            left => {
-                let _ = std::fs::remove_file(&tmp);
-                left
-            }
+        let _ = std::fs::remove_file(&tmp);
+        // Windows can refuse for many seconds to rename over a lock that was made as a hard link, as
+        // earlier versions made them, though no program has it open (#4836). Deleting it works then.
+        if taken()? {
+            return Ok(false);
         }
+        std::fs::remove_file(&lock)?;
+        create(drawing, h)
     }
 
-    /// Create the lock on `drawing`, which has none, from its contents staged at `tmp`: whether it
-    /// is now this instance's.
-    fn create(tmp: &Path, drawing: &Path, h: &Holder) -> std::io::Result<bool> {
+    /// Create the lock on `drawing`, which has none: whether it is now this instance's. Others see
+    /// it with all its contents or not at all.
+    fn create(drawing: &Path, h: &Holder) -> std::io::Result<bool> {
         let lock = lock_path(drawing);
-        // A hard link appears with the whole lock written, or fails when the lock exists.
-        let linked = std::fs::hard_link(tmp, &lock);
-        let _ = std::fs::remove_file(tmp);
-        match linked {
-            Ok(()) => return Ok(true),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
-            // No hard links on this file system: create it only if it isn't there.
-            Err(_) => {
-                use std::io::Write;
-                match std::fs::OpenOptions::new().write(true).create_new(true).open(&lock) {
-                    Ok(mut f) => f.write_all(&serde_json::to_vec(h).unwrap_or_default())?,
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
-                    Err(e) => return Err(e),
-                }
+        // Not on Windows, see [`claim`]: there the file can't be opened by others until it is whole.
+        if !cfg!(windows) {
+            let tmp = stage(drawing, h)?;
+            // A hard link appears with the whole lock written, or fails when the lock exists.
+            let linked = std::fs::hard_link(&tmp, &lock);
+            let _ = std::fs::remove_file(&tmp);
+            match linked {
+                Ok(()) => return Ok(true),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+                // No hard links on this file system.
+                Err(_) => {}
             }
+        }
+        // Only if it isn't there, a symlink included.
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
+        let mut file = match options.open(&lock) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+            r => r?,
+        };
+        let written = std::io::Write::write_all(&mut file, &serde_json::to_vec(h).unwrap_or_default());
+        drop(file);
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&lock);
+            return Err(e);
         }
         owned(drawing, &h.instance)
     }
@@ -451,6 +460,32 @@ mod native {
             #[cfg(unix)]
             std::fs::set_permissions(&lock, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
             assert_eq!(holder(&file).map(|h| h.instance), Some("1-a".to_string()));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A lock that is just being made is not taken for a file that isn't one, which could be
+        /// replaced: whoever reads it finds all of it or can't read it.
+        #[test]
+        fn a_lock_is_never_seen_half_written() {
+            let dir = std::env::temp_dir().join(format!("cadcraft-whole-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("Plan.dxf");
+            let done = std::sync::atomic::AtomicBool::new(false);
+            std::thread::scope(|threads| {
+                threads.spawn(|| {
+                    for _ in 0..2000 {
+                        let _ = create(&file, &me("1-a"));
+                        let _ = std::fs::remove_file(lock_path(&file));
+                    }
+                    done.store(true, std::sync::atomic::Ordering::Relaxed);
+                });
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    if let Ok(seen) = read(&lock_path(&file)) {
+                        assert_eq!(seen.map(|h| h.instance), Some("1-a".to_string()));
+                    }
+                }
+            });
             let _ = std::fs::remove_dir_all(&dir);
         }
 
