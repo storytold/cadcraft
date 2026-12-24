@@ -2,12 +2,15 @@
 //! the comparison colours (only in this drawing / only in the other one), their areas are
 //! outlined, and a bar shows the counts with previous / next area and close.
 
+use craft::ui::display::{Divider, Shade, Text};
 use std::sync::Arc;
 
 use cadcraft_engine::cmd::file::compare::Comparison;
 use cadcraft_engine::doc::{Drawing, Handle};
 use cadcraft_render::DisplayList;
-use egui::{Rect, RichText, Stroke, vec2};
+use craft::ui::buttons::Button;
+use craft::ui::contract::Show as _;
+use egui::{Rect, Stroke, vec2};
 use serde_json::json;
 
 use super::{Xf, draw_highlight};
@@ -85,26 +88,30 @@ pub(super) fn paint(app: &mut CadApp, ctx: &egui::Context, p: &egui::Painter, xf
     egui::Area::new(id().with("bar")).order(egui::Order::Foreground).fixed_pos(rect.center_top() + vec2(-200.0, 8.0)).show(ctx, |ui| {
         egui::Frame::new().fill(t.cmd_bg).stroke(Stroke::new(1.0, t.cmd_border)).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("■").color(t.compare_this));
-                ui.label(RichText::new(crate::tf!("Only in this drawing: {n}", n = added)).color(t.text));
-                ui.label(RichText::new("■").color(t.compare_other));
-                ui.label(RichText::new(crate::tf!("Only in {name}: {n}", name = name, n = removed)).color(t.text));
-                ui.label(RichText::new(crate::tf!("Changed: {n}", n = changed)).color(t.text));
-                ui.separator();
+                let marker = |ui: &mut egui::Ui, color| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
+                    ui.painter().rect_filled(rect, 0.0, color);
+                };
+                marker(ui, t.compare_this);
+                Text::new(crate::tf!("Only in this drawing: {n}", n = added)).show(ui);
+                marker(ui, t.compare_other);
+                Text::new(crate::tf!("Only in {name}: {n}", name = name, n = removed)).show(ui);
+                Text::new(crate::tf!("Changed: {n}", n = changed)).show(ui);
+                Divider::vertical().show(ui);
                 if areas > 0 {
                     let shown = at.map_or_else(|| "–".to_string(), |i| (i + 1).to_string());
-                    ui.label(RichText::new(format!("{shown}/{areas}")).color(t.text_dim));
+                    Text::new(format!("{shown}/{areas}")).shade(Shade::Muted).show(ui);
                 }
-                if ui.button("◀").on_hover_text(crate::tl!("Previous Change")).clicked() {
+                if Button::new("◀").show(ui).response.on_hover_text(crate::tl!("Previous Change")).clicked() {
                     action = Some("compare.previous");
                 }
-                if ui.button("▶").on_hover_text(crate::tl!("Next Change")).clicked() {
+                if Button::new("▶").show(ui).response.on_hover_text(crate::tl!("Next Change")).clicked() {
                     action = Some("compare.next");
                 }
-                if ui.button(crate::tl!("Export")).on_hover_text(crate::tl!("Export Comparison")).clicked() {
+                if Button::new(crate::tl!("Export")).show(ui).response.on_hover_text(crate::tl!("Export Comparison")).clicked() {
                     action = Some("compareexport");
                 }
-                if ui.button("×").on_hover_text(crate::tl!("Close Comparison")).clicked() {
+                if Button::new("×").show(ui).response.on_hover_text(crate::tl!("Close Comparison")).clicked() {
                     action = Some("compareclose");
                 }
             });

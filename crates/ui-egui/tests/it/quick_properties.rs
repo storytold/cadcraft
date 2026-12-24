@@ -19,7 +19,7 @@ fn texts(app: &CadApp) -> Vec<(String, String)> {
 }
 
 fn field<'h>(h: &'h Harness<'static, CadApp>, shown: &'h str) -> egui_kittest::Node<'h> {
-    h.get(by().role(egui::accesskit::Role::TextInput).value(shown))
+    h.get(by().role(egui::accesskit::Role::TextInput).value(shown).predicate(|node| !node.is_hidden()))
 }
 
 #[test]
@@ -32,13 +32,17 @@ fn text_typed_in_one_drawing_never_reaches_another() {
     let first = app.session.active;
     // Quick Properties' Layer and Linetype boxes have no accessible name yet, which this test
     // does not cover.
-    let mut h = Harness::builder().with_size(vec2(1200.0, 900.0)).with_accessibility_check(false).build_ui_state(
-        |ui, app: &mut CadApp| {
-            app.logic(ui.ctx());
-            cadcraft_ui_egui::quick::quick_properties(app, ui.ctx());
-        },
-        app,
-    );
+    let mut h = Harness::builder()
+        .with_context_setup(cadcraft_ui_egui::framework::install_headless)
+        .with_size(vec2(1200.0, 900.0))
+        .with_accessibility_check(false)
+        .build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                cadcraft_ui_egui::quick::quick_properties(app, ui.ctx());
+            },
+            app,
+        );
     h.run_steps(4);
     // Typed into the Contents field, not confirmed yet.
     field(&h, "First").focus();

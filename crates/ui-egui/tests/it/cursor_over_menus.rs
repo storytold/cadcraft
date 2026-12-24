@@ -49,7 +49,7 @@ fn the_menu_bar_brings_the_os_cursor_back() {
 
     // Pointing at a menu title: the crosshair (and the hidden OS cursor) must not leak out of the
     // drawing area.
-    harness.get_by_role_and_label(Role::Button, "File").hover();
+    harness.get_by_role_and_label(Role::MenuItem, "File").hover();
     harness.run_steps(3);
     assert_ne!(cursor(&harness), egui::CursorIcon::None, "the menu bar keeps a visible OS cursor");
     assert_eq!(cursor(&harness), egui::CursorIcon::Default);
@@ -61,7 +61,7 @@ fn the_menu_bar_brings_the_os_cursor_back() {
 #[test]
 fn an_open_menu_keeps_the_os_cursor_visible_over_the_drawing() {
     let mut harness = harness();
-    let title = harness.get_by_role_and_label(Role::Button, "View");
+    let title = harness.get_by_role_and_label(Role::MenuItem, "View");
     title.click();
     harness.run_steps(3);
 
@@ -115,7 +115,7 @@ fn show_system_cursor_restores_the_arrow_off_the_canvas() {
     hover_canvas(&mut harness);
     assert_eq!(cursor(&harness), egui::CursorIcon::Crosshair);
 
-    harness.get_by_role_and_label(Role::Button, "File").hover();
+    harness.get_by_role_and_label(Role::MenuItem, "File").hover();
     harness.run_steps(3);
     assert_eq!(cursor(&harness), egui::CursorIcon::Default, "not the drafting crosshair over the menu bar");
 }

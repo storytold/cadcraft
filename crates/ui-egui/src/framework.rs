@@ -10,18 +10,18 @@
 
 use std::sync::{Arc, OnceLock};
 
-use craft_host::target::ShellInfo;
-use craft_host::{AppInfo, Host};
-use craft_keymap::Overrides;
-use craft_ui::fonts::{I18nScripts, SystemFonts, UiFonts};
-use craft_ui::runtime::commands::{CommandInput, CommandSet as _, EditCommands, FirePhase, FireSource, Fired, NavCommand};
-use craft_ui::runtime::env::{RootEnv, Scale};
-use craft_ui::runtime::focus::{EditSet, KeepKeys, KeyUse};
-use craft_ui::runtime::frame::{FrameInput, FrameOutput};
-use craft_ui::runtime::keys::{Intent, with_window_intents};
-use craft_ui::runtime::overlay::{self, OpenFilter};
-use craft_ui::shell::embed::{self, CloseDecision};
-use craft_window::system::WindowSystem;
+use craft::host::target::ShellInfo;
+use craft::host::{AppInfo, Host};
+use craft::keymap::Overrides;
+use craft::ui::fonts::{I18nScripts, SystemFonts, UiFonts};
+use craft::ui::runtime::commands::{CommandInput, CommandSet as _, EditCommands, FirePhase, FireSource, Fired, NavCommand};
+use craft::ui::runtime::env::{RootEnv, Scale};
+use craft::ui::runtime::focus::{EditSet, KeepKeys, KeyUse};
+use craft::ui::runtime::frame::{FrameInput, FrameOutput};
+use craft::ui::runtime::keys::{Intent, with_window_intents};
+use craft::ui::runtime::overlay::{self, OpenFilter};
+use craft::ui::shell::embed::{self, CloseDecision};
+use craft::window::system::WindowSystem;
 use egui::ViewportId;
 
 use crate::CadApp;
@@ -30,11 +30,11 @@ use crate::options::INTERFACE_SCALES;
 /// Each pass of the root window, first in `App::ui`: hands the runtime the native window it answers the hit test of
 /// (Windows) and fits the window to its monitor once.
 #[cfg(not(target_arch = "wasm32"))]
-pub use craft_ui::shell::embed::before_ui;
+pub use craft::ui::shell::embed::before_ui;
 
 /// The override variable's prefix: `CADCRAFT_TITLEBAR`.
 #[cfg(not(target_arch = "wasm32"))]
-const PREFIX: craft_window::Prefix = craft_window::Prefix::new("CADCRAFT");
+const PREFIX: craft::window::Prefix = craft::window::Prefix::new("CADCRAFT");
 
 /// The scripts of the interface languages, for the font stack.
 static SCRIPTS: I18nScripts = I18nScripts;
@@ -46,7 +46,7 @@ fn ui_fonts() -> UiFonts<'static> {
 }
 
 fn install_with(ctx: &egui::Context, shell: ShellInfo, windows: Arc<dyn WindowSystem>, frame: Option<Decision>) -> Result<(), String> {
-    let mut spec = craft_ui::InstallSpec::new(shell, windows).app_id(crate::os_window::app_id());
+    let mut spec = craft::ui::InstallSpec::new(shell, windows).app_id(crate::os_window::app_id());
     if let Some(frame) = frame {
         spec = spec.frame(frame);
     }
@@ -58,25 +58,140 @@ fn install_with(ctx: &egui::Context, shell: ShellInfo, windows: Arc<dyn WindowSy
 /// `CADCRAFT_TITLEBAR=system` keeps the macOS title bar. `None` where the system decides alone.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn frame_decision(forced_x11: bool) -> Option<Decision> {
-    use craft_host::target::Backend;
+    use craft::host::target::Backend;
     let backend = if forced_x11 { Backend::X11 } else { Backend::from_env() };
-    cfg!(target_os = "macos").then(|| craft_window::policy::decide_for(PREFIX, backend, craft_window::policy::TitleBarPref::Integrated))
+    cfg!(target_os = "macos").then(|| craft::window::policy::decide_for(PREFIX, backend, craft::window::policy::TitleBarPref::Integrated))
 }
 
 /// Installs the runtime on the desktop window's context, once, before the first pass. `forced_x11` when the app
 /// opens its window through XWayland; `frame` is [`frame_decision`]'s.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn install(ctx: &egui::Context, forced_x11: bool, frame: Option<Decision>) -> Result<(), String> {
-    use craft_host::target::Backend;
+    use craft::host::target::Backend;
     let backend = if forced_x11 { Backend::X11 } else { Backend::from_env() };
-    install_with(ctx, ShellInfo::default().backend(backend), Arc::new(craft_window::system::SystemWindows), frame)
+    install_with(ctx, ShellInfo::default().backend(backend), Arc::new(craft::window::system::SystemWindows), frame)
+}
+
+/// Use CADCraft's existing interface palette in both the shared widgets and the
+/// surrounding drawing tools. Keep one definition per surface for the token cache.
+fn cad_theme(dialog: bool) -> Option<Arc<craft::theme::ThemeDef>> {
+    use crate::theme::Tokens;
+    use craft::theme::{ColorToken as C, ModePins, Pins, Rgba, ThemeDef, ThemeId};
+
+    fn colors(mode: egui::Theme, dialog: bool) -> Pins {
+        let t = Tokens::of(mode);
+        [
+            (C::SurfaceBackground, t.chrome_dark),
+            (C::SurfaceChrome, t.chrome),
+            (C::SurfacePanel, if dialog { t.chrome } else { t.panel }),
+            (C::SurfaceRaised, t.chrome),
+            (C::SurfaceSunken, t.field),
+            (C::SurfaceControl, t.control),
+            (C::TextNormal, t.text),
+            (C::TextMuted, t.text_dim),
+            (C::TextFaint, t.text_faint),
+            (C::TextDisabled, t.text_faint),
+            (C::TextOnSelected, t.text),
+            (C::LineBorder, t.border),
+            (C::LineDivider, t.border),
+            (C::LineControlEdge, t.field),
+            (C::LineFocus, t.accent),
+            (C::AccentSolid, t.accent),
+            (C::AccentSoft, t.tab_active),
+            (C::AccentBorder, t.accent),
+            (C::StateHover, t.control_hover),
+            (C::StatePressed, t.accent),
+            (C::StateSelected, t.select_bg),
+            (C::StateDisabledFill, t.panel),
+        ]
+        .into_iter()
+        .map(|(token, color)| (token, Rgba(color.to_srgba_unmultiplied())))
+        .collect()
+    }
+
+    static ROOT: OnceLock<Option<Arc<ThemeDef>>> = OnceLock::new();
+    static DIALOG: OnceLock<Option<Arc<ThemeDef>>> = OnceLock::new();
+    let cache = if dialog { &DIALOG } else { &ROOT };
+    cache
+        .get_or_init(|| {
+            let mut theme = craft::theme::builtins().iter().find(|t| t.id == ThemeId::suite_default())?.clone();
+            theme.id = ThemeId::parse(if dialog { "cadcraft.dialog" } else { "cadcraft.interface" }).ok()?;
+            theme.name = "CADCraft".into();
+            theme
+                .shape
+                .get_or_insert(craft::theme::ShapeSeed {
+                    radius: None,
+                    radius_offset: None,
+                    button_radius: None,
+                    edge: None,
+                    knob: None,
+                    wells: None,
+                })
+                .button_radius = Some(3.0);
+            theme.pins = ModePins { dark: colors(egui::Theme::Dark, dialog), light: colors(egui::Theme::Light, dialog) };
+            Some(Arc::new(theme))
+        })
+        .clone()
+}
+
+/// Craft uses the panel token for both docked palettes and floating dialogs.
+/// CADCraft uses its window fill for the latter, including in light mode.
+pub(crate) fn dialog_theme() -> craft::ui::contract::ThemeScope {
+    let scope = craft::ui::contract::ThemeScope::new();
+    match cad_theme(true) {
+        Some(theme) => scope.theme(theme),
+        None => scope,
+    }
+}
+
+/// Match the font roles and control heights in `theme::apply`. Keep the
+/// allocation stable so Craft can cache the resolved sizes across frames.
+fn cad_sizes() -> Arc<craft::theme::AppSizes> {
+    static SIZES: OnceLock<Arc<craft::theme::AppSizes>> = OnceLock::new();
+    SIZES.get_or_init(|| Arc::new(craft::theme::AppSizes::parse_or_default(include_bytes!("sizes.json")))).clone()
+}
+
+/// The button of a dropdown uses the same fill as other command buttons.
+/// Reserve the sunken fill for values that accept text.
+pub(crate) fn select<'a, T: craft::behavior::Value + 'static>(
+    label: impl Into<craft::ui::runtime::env::Label>,
+    value: craft::ui::contract::Bind<'a, T>,
+    entries: &'a [craft::ui::contract::Entry<T>],
+) -> craft::ui::pickers::Select<'a, T> {
+    craft::ui::pickers::Select::new(label, value, entries).look(craft::ui::pickers::SelectLook::Filled)
+}
+
+fn cad_root() -> RootEnv {
+    let mut root = RootEnv::new().density(craft::theme::Size::Compact);
+    root.sizes = cad_sizes();
+    // The ruled header leaves room below the close action. Match that gap to
+    // the space inside the top border so the button sits midway to the divider.
+    root.values.set(craft::ui::dialog::DialogHeaderLook::Ruled);
+    root.values.set(craft::ui::dialog::DialogTitleAlign::Centre);
+    root.values.set(craft::ui::tabs::DialogTabLook::Filled);
+    root.values.set(craft::ui::choice::ChoiceLook::Well);
+    root.values.set(craft::ui::menu::MenuTitleLook::Button);
+    root.values.set(craft::ui::sections::DialogButtonLook::Filled);
+    root.values.set(craft::ui::buttons::PushButtonLook::Filled);
+    root.values.set(craft::ui::buttons::TextToggleLook::new(craft::ui::buttons::ActiveLook::Solid).flat());
+    match cad_theme(false) {
+        Some(theme) => root.library_theme(theme),
+        None => root,
+    }
 }
 
 /// Installs the runtime on a context with no native window of its own: the browser build's canvas and test windows.
 pub fn install_headless(ctx: &egui::Context) {
-    if let Err(error) = install_with(ctx, ShellInfo::default(), Arc::new(craft_window::system::NoWindows), None) {
+    if let Err(error) = install_with(ctx, ShellInfo::default(), Arc::new(craft::window::system::NoWindows), None) {
         log::warn!("{error}");
+        return;
     }
+    // Standalone views have no eframe raw-input hook. Seed the same initial
+    // appearance and function-key bindings as the drawing window. The web
+    // shell supplies the user's preferences on its first frame.
+    embed::before_input(ctx, |_| {
+        FrameInput::new(cad_root().mode(craft::theme::Mode::Dark)).commands(CommandInput::new().overrides(command_overrides())).host(host())
+    });
 }
 
 /// Who CADCraft is to the framework's dock and dialogs (the update dialogs show its name and icon).
@@ -146,10 +261,11 @@ impl CadApp {
     fn frame_input(&mut self, ctx: &egui::Context, output: FrameOutput) -> FrameInput {
         self.queue_fired_edits(ctx, &output.fired);
         let mode = match self.ui.theme.resolve(ctx.system_theme()) {
-            egui::Theme::Light => craft_theme::Mode::Light,
-            egui::Theme::Dark => craft_theme::Mode::Dark,
+            egui::Theme::Light => craft::theme::Mode::Light,
+            egui::Theme::Dark => craft::theme::Mode::Dark,
         };
-        let root = RootEnv::new().mode(mode).scale(Scale::new(self.options.interface_scale));
+        let motion = if self.shows_animations() { craft::behavior::MotionMode::Full } else { craft::behavior::MotionMode::Off };
+        let root = cad_root().mode(mode).motion(motion).scale(Scale::new(self.options.interface_scale));
         let app_modal = crate::docking::native_input_blocked(self, ctx).then_some(ViewportId::ROOT);
         FrameInput::new(root).commands(CommandInput::new().overrides(command_overrides())).host(Arc::clone(&self.framework_host)).app_modal(app_modal)
     }
@@ -210,13 +326,16 @@ pub(crate) fn drawing_id() -> egui::Id {
 pub(crate) fn host_canvas(ctx: &egui::Context, keeps_tab: bool) {
     const KEYS: KeyUse = KeyUse::CANVAS.with_edits(EditSet::ALL);
     let keys = if keeps_tab { KEYS.with_keep(KeepKeys::Tab) } else { KEYS };
-    craft_ui::runtime::focus::host_canvas(ctx, drawing_id(), keys);
+    craft::ui::runtime::focus::host_canvas(ctx, drawing_id(), keys);
 }
 
-/// Whether a modal dialog, CADCraft's, egui's or the framework's, or an egui menu or popup is up. A framework menu holds
+/// Whether a modal dialog, CADCraft's, egui's or the framework's, or a menu or picker is up. A framework menu holds
 /// the focus in its own layer.
 pub(crate) fn overlay_open(app: &CadApp, ctx: &egui::Context) -> bool {
-    crate::docking::native_input_blocked(app, ctx) || egui::Popup::is_any_open(ctx) || overlay::any_open(ctx, OpenFilter::Modal)
+    crate::docking::native_input_blocked(app, ctx)
+        || egui::Popup::is_any_open(ctx)
+        || overlay::any_open(ctx, OpenFilter::Modal)
+        || !overlay::open_popups(ctx).is_empty()
 }
 
 /// Whether a widget other than the drawing has the keyboard. The command line and CADCraft's shortcuts have it
@@ -242,17 +361,37 @@ pub(crate) fn window_cancel_pending(ctx: &egui::Context) -> bool {
 }
 
 /// The window frame the app decides, for the main window's builder and the runtime.
-pub use craft_window::policy::Decision;
+pub use craft::window::policy::Decision;
 
 /// `builder` with the decided `frame` applied: the macOS inset frame's full-size content view and hidden title.
 pub fn apply_frame(builder: egui::ViewportBuilder, frame: Option<&Decision>) -> egui::ViewportBuilder {
     match frame {
-        Some(decision) => craft_window::policy::apply(builder, &decision.frame),
+        Some(decision) => craft::window::policy::apply(builder, &decision.frame),
         None => builder,
     }
 }
 
 /// Whether CADCraft draws the title row: the frame is not the system's.
 pub fn draws_title_row(frame: Option<&Decision>) -> bool {
-    frame.is_some_and(|decision| !matches!(decision.frame, craft_window::policy::Frame::Native))
+    frame.is_some_and(|decision| !matches!(decision.frame, craft::window::policy::Frame::Native))
+}
+
+#[test]
+fn compact_sizes_are_accepted_by_the_framework() {
+    // One invalid value discards the whole file, including glyphs and typography.
+    let sizes = craft::theme::AppSizes::parse(include_bytes!("sizes.json")).unwrap();
+    assert!(!sizes.is_empty());
+}
+
+/// A drawing preview is rendered by the CAD engine and cached by its manager.
+/// Let Craft place and describe the texture without uploading a second copy.
+pub(crate) fn preview(ui: &mut egui::Ui, texture: &egui::TextureHandle, size: egui::Vec2) {
+    use craft::ui::{contract::Show as _, display::Picture, list::ThumbAspect};
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let aspect = ThumbAspect::of_size(size.x, size.y);
+    Picture::painter(crate::tl!("Preview"), aspect, |cx, rect| {
+        let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+        cx.with_draw(|draw| draw.texture(rect, texture.id(), uv));
+    })
+    .show_at(ui, rect);
 }

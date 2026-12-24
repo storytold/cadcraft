@@ -7,12 +7,17 @@
 //! and the DXF round trip behave exactly as before. The double-click keeps its in-place editing
 //! (#842); the window is the shortcut menu's way in.
 
-use egui::RichText;
+use cadcraft_engine::doc::EntityKind;
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Bind, Props, Show as _, ShowContainer as _, Sizing};
+use craft::ui::dialog::Dialog;
+use craft::ui::display::{Shade, Text};
+use craft::ui::layout_components::Row;
+use craft::ui::style::TypeRole;
+use craft::ui::text::TextField;
 use serde_json::json;
 
 use crate::CadApp;
-use crate::theme::Tokens;
-use cadcraft_engine::doc::EntityKind;
 
 /// The text the window starts with, in the form the user edits: MText line breaks are `\P` in
 /// the drawing and a newline here, and an empty dimension text means the measured value, shown
@@ -44,6 +49,8 @@ struct State {
     /// The UI pass the window last showed in. A window that missed a pass was closed some other
     /// way (another dialog took its place), and its edit is not the user's any more.
     pass: u64,
+    /// Isolates the text field's undo history across openings of this object.
+    opened_at: u64,
 }
 
 /// Read the object the window is for. A handle that no longer exists, or an object that is not
@@ -64,7 +71,6 @@ fn initial(app: &CadApp, hex: &str) -> State {
 /// The Edit Text window for `spec`, which is `textedit:<hex handle>` so the handle survives the
 /// dialog dispatch without a new field in the saved UI state.
 pub fn dialog(app: &mut CadApp, ctx: &egui::Context, spec: &str, open: &mut bool) {
-    let t = Tokens::get();
     let hex = spec.strip_prefix("textedit:").unwrap_or_default().to_string();
     let sid = egui::Id::unique("textedit_state").with(&hex);
     let cached: Option<State> = ctx.data_mut(|d| d.get_temp(sid));
@@ -73,12 +79,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, spec: &str, open: &mut bool
         // Shown in the last pass: the same window, still open.
         Some(s) if s.pass.saturating_add(1) >= pass => s,
         // Closed without passing through here: start from the drawing again, with a fresh field.
-        Some(s) => {
-            let field = egui::Id::unique("textedit_field").with(s.uid).with(&s.handle);
-            ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(field));
-            initial(app, &hex)
-        }
-        None => initial(app, &hex),
+        _ => State { opened_at: pass, ..initial(app, &hex) },
     };
     st.pass = pass;
     // The window's own close button and the two buttons below all decide the same thing, so the
@@ -89,36 +90,44 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, spec: &str, open: &mut bool
     // The field's undo history is keyed by drawing and handle: two edits on the same drawing
     // must not share a Ctrl+Z trail, and neither must an edit on two different drawings.
     let field = egui::Id::unique("textedit_field").with(st.uid).with(&st.handle);
-    egui::Window::new(crate::tl!("Edit Text"))
-        .id(egui::Id::unique("Edit Text"))
-        .open(&mut keep)
-        .collapsible(false)
-        .resizable(true)
-        .default_width(440.0)
-        .show(ctx, |ui| {
+    crate::dialogs::tool(
+        ctx,
+        egui::Id::unique("Edit Text"),
+        Dialog::new(crate::tl!("Edit Text")).least_width(craft::ui::contract::LeastWidth::Points(426)).opened(Bind::bound(&mut keep)).resizable(true),
+        |ui| {
+            ui.set_min_width(440.0_f32.min(ui.available_width()));
             let head = format!("{} · {}", crate::i18n::t(&st.kind), st.handle);
-            ui.label(RichText::new(head).color(t.text_faint).small());
-            let edit = if st.multiline { egui::TextEdit::multiline(&mut st.text).desired_rows(3) } else { egui::TextEdit::singleline(&mut st.text) };
-            let r = ui.add(edit.id(field).desired_width(f32::INFINITY).hint_text(crate::tl!("Text")));
-            // Ctrl+Enter commits from inside the field, so a multiline text can keep plain Enter;
-            // a one-line field commits on Enter too.
-            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (r.has_focus() && enter && ui.input(|i| i.modifiers.ctrl)) || (!st.multiline && r.lost_focus() && enter) {
+            Text::new(head.to_string()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+            let mut edit = TextField::new(crate::tl!("Text"), Bind::bound(&mut st.text))
+                .id(field)
+                .edit_target(st.opened_at)
+                .limit(None)
+                .sizing(Sizing::FillWidth)
+                .placeholder(crate::tl!("Text"))
+                .submits();
+            if st.multiline {
+                edit = edit.lines(3);
+            }
+            let rows = if st.multiline { 3.0 } else { 1.0 };
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), rows * ui.spacing().interact_size.y), egui::Sense::hover());
+            if edit.show_at(ui, rect).submitted {
                 commit = true;
             }
-            ui.horizontal(|ui| {
-                if ui.button(crate::tl!("OK")).clicked() {
+            Row::new().show(ui, |ui, _| {
+                if Button::new(crate::tl!("OK")).show(ui).clicked() {
                     commit = true;
                 }
-                if ui.button(crate::tl!("Cancel")).clicked() {
+                if Button::new(crate::tl!("Cancel")).show(ui).clicked() {
                     cancel = true;
                 }
-                ui.label(RichText::new(crate::tl!("Ctrl+Enter to apply")).color(t.text_faint).small());
+                let shortcut = if ui.ctx().os().is_mac() { crate::tl!("Cmd+Enter to apply") } else { crate::tl!("Ctrl+Enter to apply") };
+                Text::new(shortcut).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
             });
             if !st.message.is_empty() {
-                ui.label(RichText::new(st.message.as_str()).color(t.warn).small());
+                Text::new(st.message.clone()).tone(craft::theme::variant::Tone::Warn).role(TypeRole::Caption).show(ui);
             }
-        });
+        },
+    );
     if cancel {
         keep = false;
     }
@@ -146,14 +155,34 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, spec: &str, open: &mut bool
     *open = keep;
     // The state lives exactly as long as the window does: a closed window leaves nothing
     // behind, so reopening it reads the drawing's text instead of an edit the user cancelled.
-    // The field's own persisted state goes with it — otherwise the undo history would offer a
-    // previous object's text to whoever is edited next.
     if keep {
         ctx.data_mut(|d| d.insert_temp(sid, st));
     } else {
-        ctx.data_mut(|d| {
-            d.remove_temp::<State>(sid);
-            d.remove::<egui::text_edit::TextEditState>(field);
-        });
+        ctx.data_mut(|d| d.remove_temp::<State>(sid));
     }
+}
+
+#[test]
+fn text_dialog_macos_multiline_shortcut_applies() {
+    use egui_kittest::kittest::Queryable;
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    let note = app.run("mtext", json!({"at":[0,0],"text":"Notes","height":1})).unwrap();
+    app.ui.dialog = Some(format!("textedit:{}", note["handle"].as_str().unwrap()));
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(crate::framework::install_headless)
+        .with_size(egui::vec2(900.0, 600.0))
+        .build_ui_state(|ui, app: &mut CadApp| crate::dialogs::show(app, ui.ctx()), app);
+    h.ctx.set_os(egui::os::OperatingSystem::Mac);
+    h.run_steps(9);
+    h.get_by_label("Text").focus();
+    h.run_steps(2);
+    assert!(h.get_by_label("Text").is_focused());
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().ui.dialog.is_some(), "plain Enter adds a line");
+    assert!(h.get_by_label("Text").is_focused());
+    h.get_by_label("Cmd+Enter to apply");
+    h.key_press_modifiers(egui::Modifiers { command: true, mac_cmd: true, ..Default::default() }, egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().ui.dialog.is_none(), "the advertised shortcut submits the draft");
 }

@@ -67,9 +67,12 @@ fn palette(app: CadApp) -> egui_kittest::Harness<'static, CadApp> {
 
 /// Focus the attribute field showing `shown` and key `text` into it, leaving it uncommitted.
 fn type_pending(harness: &mut egui_kittest::Harness<'_, CadApp>, shown: &str, text: &str) {
-    use egui_kittest::kittest::Queryable;
-    let field =
-        harness.get_all_by_role(egui::accesskit::Role::TextInput).find(|n| n.value().as_deref() == Some(shown)).expect("the attribute's field");
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let field = harness
+        .get_all_by_role(egui::accesskit::Role::TextInput)
+        .filter(|node| !node.accesskit_node().is_hidden())
+        .find(|n| n.value().as_deref() == Some(shown))
+        .expect("the attribute's field");
     field.focus();
     harness.run();
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
@@ -79,8 +82,12 @@ fn type_pending(harness: &mut egui_kittest::Harness<'_, CadApp>, shown: &str, te
 
 /// The texts the text fields show, the command line's included.
 fn fields(harness: &egui_kittest::Harness<'_, CadApp>) -> Vec<String> {
-    use egui_kittest::kittest::Queryable;
-    let mut vs: Vec<String> = harness.get_all_by_role(egui::accesskit::Role::TextInput).filter_map(|n| n.value()).collect();
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut vs: Vec<String> = harness
+        .get_all_by_role(egui::accesskit::Role::TextInput)
+        .filter(|node| !node.accesskit_node().is_hidden())
+        .filter_map(|n| n.value())
+        .collect();
     vs.sort();
     vs
 }
@@ -153,7 +160,7 @@ fn the_attribute_menu_cancels_an_active_command_and_opens_the_editor() {
 #[test]
 fn an_attribute_with_line_breaks_can_be_edited_with_the_keyboard() {
     use egui::accesskit::Role;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
 
     let (mut app, handle) = app_with_reference();
     app.run("attedit", json!({ "handle": handle.hex(), "at": { "1": "old\nnote" } })).unwrap();
@@ -165,6 +172,7 @@ fn an_attribute_with_line_breaks_can_be_edited_with_the_keyboard() {
     let note = harness
         .query_all_by_role(Role::TextInput)
         .chain(harness.query_all_by_role(Role::MultilineTextInput))
+        .filter(|node| !node.accesskit_node().is_hidden())
         .find(|node| node.value().as_deref() == Some("old\nnote"))
         .expect("the note editor");
     note.focus();
@@ -177,7 +185,7 @@ fn an_attribute_with_line_breaks_can_be_edited_with_the_keyboard() {
     harness.run();
 
     assert_eq!(harness.state().attedit.rows[1].typed, "first\nsecond");
-    let editor = harness.get_by_role_and_label(Role::Window, "Attribute Editor");
+    let editor = harness.get_by_role_and_label(Role::Dialog, "Attribute Editor");
     editor.get_by_role_and_label(Role::MultilineTextInput, "NOTE");
     editor.get_by_role_and_label(Role::TextInput, "NO");
     editor.get_by_label("Apply").click();

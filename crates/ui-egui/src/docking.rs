@@ -7,14 +7,13 @@
 
 use std::sync::Arc;
 
-use craft_behavior::DockSide;
-use craft_behavior::dock::{Action, Column, DockEdge, DockError, DockPlacement, Group, Layout, Location, Node, Permissions, SplitSize, Target};
-use craft_behavior::flow::Axis;
-use craft_ui::contract::{Bind, BodyCx, MemoKey, MemoProps, PlainData, SizeLimits, Tracked};
-use craft_ui::docking::{DockConfig, DockHeights, DockPanels, DockSides, GroupAt, PanelSpec, PanelSpecs};
-use craft_ui::patterns::dock::DockArea;
-use craft_ui::primitives::{Glyph, IconSpec};
-use craft_ui::style::UiTokens;
+use craft::behavior::DockSide;
+use craft::behavior::dock::{Action, Column, DockEdge, DockError, DockPlacement, Group, Layout, Location, Node, Permissions, SplitSize, Target};
+use craft::behavior::flow::Axis;
+use craft::ui::contract::{Bind, BodyCx, PlainData, SizeLimits, Tracked};
+use craft::ui::docking::{DockConfig, DockHeights, DockPanels, DockSides, GroupAt, PanelSpec, PanelSpecs};
+use craft::ui::patterns::dock::DockArea;
+use craft::ui::primitives::IconSpec;
 use egui::{Rect, pos2, vec2};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -76,16 +75,20 @@ impl Panel {
     }
     /// The icon a palette shows in a column collapsed to icons.
     pub fn icon(self) -> Option<crate::icons::Icon> {
+        self.glyph().copied()
+    }
+
+    fn glyph(self) -> Option<&'static crate::icons::Icon> {
         use crate::icons::Icon;
         match self {
             Self::Canvas => None,
-            Self::ToolSets => Some(Icon::Switcher),
-            Self::QuickCalc => Some(Icon::Table),
-            Self::PlotStyles | Self::TextStyles => Some(Icon::Table),
-            Self::Layers => Some(Icon::Layers),
-            Self::Properties => Some(Icon::Properties),
-            Self::ExternalRefs => Some(Icon::Attach),
-            Self::Blocks => Some(Icon::Blocks),
+            Self::ToolSets => Some(&Icon::Switcher),
+            Self::QuickCalc => Some(&Icon::Table),
+            Self::PlotStyles | Self::TextStyles => Some(&Icon::Table),
+            Self::Layers => Some(&Icon::Layers),
+            Self::Properties => Some(&Icon::Properties),
+            Self::ExternalRefs => Some(&Icon::Attach),
+            Self::Blocks => Some(&Icon::Blocks),
         }
     }
     /// Palettes outside the default arrangement, opened on request (QUICKCALC).
@@ -102,7 +105,7 @@ fn tabs(panel: Panel) -> Node<Panel> {
 }
 
 /// The saved panel arrangement: craft-ui's workspace over CADCraft's panels.
-pub type Workspace = craft_behavior::dock::Workspace<Panel>;
+pub type Workspace = craft::behavior::dock::Workspace<Panel>;
 
 /// The saved panel identities changed with the Text Style Manager. Version 2 uses the
 /// same dock columns and can still be read; older versions used split frames.
@@ -155,7 +158,7 @@ fn dock_groups(layout: &Layout<Panel>, side: DockEdge) -> Vec<Vec<Vec<Panel>>> {
     let mut seen = 0usize;
     while let Some(node) = nodes.pop() {
         seen = seen.saturating_add(1);
-        if seen > 4 * craft_behavior::dock::MAX_PANELS {
+        if seen > 4 * craft::behavior::dock::MAX_PANELS {
             break;
         }
         match node {
@@ -526,7 +529,7 @@ impl PanelSpecs<Panel> for DockSpecs {
         let label = Panel::EVERY.iter().position(|p| p == panel).and_then(|index| self.labels.get(index)).cloned().unwrap_or_default();
         // Every panel is CADCraft's own egui code: the dock runs it with the window's style.
         let mut spec = PanelSpec::new(label).limits(panel_limits(panel)).host_body();
-        if let Some(glyph) = PanelGlyph::of(*panel) {
+        if let Some(glyph) = panel.glyph() {
             spec = spec.icon(IconSpec::glyph(glyph));
         }
         match panel {
@@ -547,45 +550,6 @@ fn refresh_specs(app: &mut crate::CadApp) {
     let labels: Vec<String> = Panel::EVERY.iter().map(|panel| crate::i18n::t(panel.label()).to_string()).collect();
     if app.dock.specs.labels != labels {
         app.dock.specs.labels = labels;
-    }
-}
-
-/// A palette's icon in a column collapsed to icons and in its flyout cell, painted by CADCraft's own icon painter.
-#[derive(Debug, PartialEq)]
-struct PanelGlyph(crate::icons::Icon);
-
-impl PanelGlyph {
-    fn of(panel: Panel) -> Option<&'static PanelGlyph> {
-        use crate::icons::Icon;
-        static TOOL_SETS: PanelGlyph = PanelGlyph(Icon::Switcher);
-        static QUICK_CALC: PanelGlyph = PanelGlyph(Icon::Table);
-        static LAYERS: PanelGlyph = PanelGlyph(Icon::Layers);
-        static PROPERTIES: PanelGlyph = PanelGlyph(Icon::Properties);
-        static EXTERNAL_REFS: PanelGlyph = PanelGlyph(Icon::Attach);
-        static BLOCKS: PanelGlyph = PanelGlyph(Icon::Blocks);
-        match panel {
-            Panel::Canvas => None,
-            Panel::ToolSets => Some(&TOOL_SETS),
-            Panel::QuickCalc | Panel::PlotStyles | Panel::TextStyles => Some(&QUICK_CALC),
-            Panel::Layers => Some(&LAYERS),
-            Panel::Properties => Some(&PROPERTIES),
-            Panel::ExternalRefs => Some(&EXTERNAL_REFS),
-            Panel::Blocks => Some(&BLOCKS),
-        }
-    }
-}
-
-impl MemoProps for PanelGlyph {
-    fn key(&self, key: &mut MemoKey) {
-        key.feed_hash(&self.0);
-    }
-}
-
-impl Glyph for PanelGlyph {
-    /// CADCraft's icons keep their own colours (blue for created geometry, orange for picked points), so the dock's
-    /// ink is not applied.
-    fn paint(&self, painter: &egui::Painter, _tokens: &UiTokens, rect: Rect, _color: egui::Color32, _mirrored: bool) {
-        crate::icons::paint(painter, rect, self.0, false);
     }
 }
 
@@ -656,7 +620,7 @@ pub fn show(app: &mut crate::CadApp, ui: &mut egui::Ui) {
     let _ = sync(&mut workspace, app);
     let stale = workspace != rendered;
     if stale {
-        craft_ui::runtime::drag::cancel(ui.ctx(), craft_behavior::CancelReason::HostChanged);
+        craft::ui::runtime::drag::cancel(ui.ctx(), craft::behavior::CancelReason::HostChanged);
     }
     publish_visibility(app, &workspace);
     app.ui.docking = workspace;

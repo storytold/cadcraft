@@ -338,7 +338,7 @@ fn the_open_and_save_tab_sets_what_proxy_objects_become_through_the_options_comm
 #[test]
 fn the_ai_agents_tab_shows_the_launchers_switch() {
     use cadcraft_ui_egui::agents::Agents;
-    use craft_automation::agents::{AgentLink, AgentSwitch};
+    use craft::automation::agents::{AgentLink, AgentSwitch};
     let ctx = egui::Context::default();
     cadcraft_ui_egui::framework::install_headless(&ctx);
     let mut a = app();

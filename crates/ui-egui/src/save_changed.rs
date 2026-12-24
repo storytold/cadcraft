@@ -13,14 +13,13 @@
 //! Programmatic saves (`engine.execute`, the control channel, MCP, scripts) never ask: they get the
 //! engine's refusal, which says how to save anyway.
 
-use egui::{RichText, vec2};
-use serde_json::{Value, json};
-
 use cadcraft_engine::cmd::file::on_disk;
 use cadcraft_engine::disk_stamp::OnDisk;
+use craft::ui::dialog::Prompt;
+use craft::ui::sections::DialogRole;
+use serde_json::{Value, json};
 
 use crate::CadApp;
-use crate::theme::Tokens;
 
 /// The user's answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,54 +115,37 @@ impl CadApp {
 }
 
 /// The question, while a save waits for an answer. Cancel is what Escape does.
-pub fn prompt(app: &mut CadApp, ctx: &egui::Context) {
-    let Some(pending) = app.save_changed.clone() else { return };
-    let t = Tokens::get();
+pub fn prompt(app: &mut CadApp, ui: &mut egui::Ui) {
+    let Some(pending) = app.save_changed.as_ref() else { return };
     let path = std::path::Path::new(pending.path());
     let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| pending.path().to_string());
-    let mut choice = None;
-    crate::modal::instant(ctx, egui::Id::unique("cc_save_changed_prompt")).show(ctx, |ui| {
-        ui.set_width(420.0);
-        match &pending.unchecked {
-            None => {
-                ui.label(RichText::new(crate::tf!("{name} changed on disk", name = file)).strong());
-                ui.add_space(4.0);
-                ui.label(crate::tl!(
-                    "Another program or person saved this file after you opened it. Overwrite replaces their changes with this drawing."
-                ));
-            }
-            Some(why) => {
-                ui.label(RichText::new(crate::tf!("{name} could not be checked", name = file)).strong());
-                ui.add_space(4.0);
-                ui.label(crate::tf!(
-                    "The file could not be read to check whether someone else saved it ({reason}). Overwrite may replace their changes.",
-                    reason = why
-                ));
-            }
-        }
-        ui.label(
-            RichText::new(crate::tl!("Save As keeps both: this drawing goes to a new file and the file on disk stays as it is.")).color(t.text_dim),
-        );
-        ui.add_space(10.0);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let size = vec2(96.0, 22.0);
-            let save_as = ui.add(egui::Button::new(RichText::new(crate::tl!("Save As...")).color(t.text)).fill(t.accent).min_size(size));
-            if save_as.clicked() {
-                choice = Some(Choice::SaveAs);
-            }
-            if ui.add(egui::Button::new(crate::tl!("Cancel")).min_size(size)).clicked() {
-                choice = Some(Choice::Cancel);
-            }
-            if ui.add(egui::Button::new(crate::tl!("Overwrite")).min_size(size)).clicked() {
-                choice = Some(Choice::Overwrite);
-            }
-        });
-        if crate::framework::escape_pressed(ui.ctx()) {
-            choice = Some(Choice::Cancel);
-        }
-    });
+    let prompt = match &pending.unchecked {
+        None => Prompt::new(
+            crate::tf!("{name} changed on disk", name = file),
+            crate::tl!("Another program or person saved this file after you opened it. Overwrite replaces their changes with this drawing."),
+        ),
+        Some(why) => Prompt::new(
+            crate::tf!("{name} could not be checked", name = file),
+            crate::tf!(
+                "The file could not be read to check whether someone else saved it ({reason}). Overwrite may replace their changes.",
+                reason = why
+            ),
+        ),
+    }
+    .note(crate::tl!("Save As keeps both: this drawing goes to a new file and the file on disk stays as it is."));
+    let choice = crate::modal::save_choice(
+        ui,
+        "cc_save_changed_prompt",
+        pending.uid,
+        prompt,
+        [
+            (Choice::SaveAs, crate::tl!("Save As..."), DialogRole::Accept),
+            (Choice::Overwrite, crate::tl!("Overwrite"), DialogRole::Destructive),
+            (Choice::Cancel, crate::tl!("Cancel"), DialogRole::Cancel),
+        ],
+    );
     if let Some(c) = choice {
         app.answer_save_changed(c);
-        ctx.request_repaint();
+        ui.ctx().request_repaint();
     }
 }

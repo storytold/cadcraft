@@ -8,11 +8,18 @@
 
 use cadcraft_engine::doc::EntityKind;
 use cadcraft_engine::geom::Vec2;
-use egui::RichText;
+use craft::behavior::ColumnWidth;
+use craft::ui::buttons::Button;
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer as _};
+use craft::ui::dialog::Dialog;
+use craft::ui::display::{Shade, Text};
+use craft::ui::layout::GridFit;
+use craft::ui::layout_components::{Grid, Stack};
+use craft::ui::text::TextField;
 use serde_json::{Value, json};
 
 use crate::CadApp;
-use crate::theme::Tokens;
 
 /// Justifications as the dialog and the Properties palette name them, with TEXT's codes.
 pub const JUSTIFICATIONS: [(&str, &str); 15] = [
@@ -129,7 +136,6 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         *open = false;
         return;
     }
-    let t = Tokens::get();
     let Ok(d) = app.session.doc() else {
         *open = false;
         return;
@@ -138,118 +144,139 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let fixed = d.text_style(&app.attdef.style).map(|s| s.height).filter(|h| *h > 0.0);
     let previous = has_previous(app);
     let (mut ok, mut cancel) = (false, false);
-    egui::Window::new(crate::tl!("Attribute Definition"))
-        .id(egui::Id::unique("Attribute Definition"))
-        .open(open)
-        .collapsible(false)
-        .resizable(false)
-        .pivot(egui::Align2::CENTER_CENTER)
-        .default_pos(ctx.content_rect().center())
-        .show(ctx, |ui| {
-            let st = &mut app.attdef;
-            ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(150.0);
-                    ui.label(RichText::new(crate::tl!("Mode")).color(t.text_dim));
-                    ui.checkbox(&mut st.invisible, crate::tl!("Invisible"));
-                    ui.checkbox(&mut st.constant, crate::tl!("Constant"));
-                    ui.checkbox(&mut st.verify, crate::tl!("Verify"));
-                    ui.checkbox(&mut st.preset, crate::tl!("Preset"));
-                    ui.checkbox(&mut st.lock_position, crate::tl!("Lock position"));
-                });
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(crate::tl!("Attribute")).color(t.text_dim));
-                    egui::Grid::new("attdef-attribute").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
-                        ui.label(crate::tl!("Tag"));
-                        if ui.add(egui::TextEdit::singleline(&mut st.tag).desired_width(260.0)).changed() {
-                            st.error = None;
-                        }
-                        ui.end_row();
-                        ui.label(crate::tl!("Prompt"));
-                        ui.add_enabled(!st.constant, egui::TextEdit::singleline(&mut st.prompt).desired_width(260.0));
-                        ui.end_row();
-                        ui.label(if st.constant { crate::tl!("Value") } else { crate::tl!("Default") });
-                        ui.add(egui::TextEdit::singleline(&mut st.default).desired_width(260.0));
-                        ui.end_row();
-                    });
-                });
+    let dialog = Dialog::new(crate::tl!("Attribute Definition")).opened(Bind::bound(open));
+    crate::dialogs::placed_tool(ctx, egui::Id::unique("Attribute Definition"), dialog, |ui| {
+        let st = &mut app.attdef;
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(150.0);
+                Text::new(crate::tl!("Mode")).shade(Shade::Muted).show(ui);
+                Checkbox::new(Bind::bound(&mut st.invisible)).label(crate::tl!("Invisible")).show(ui);
+                Checkbox::new(Bind::bound(&mut st.constant)).label(crate::tl!("Constant")).show(ui);
+                Checkbox::new(Bind::bound(&mut st.verify)).label(crate::tl!("Verify")).show(ui);
+                Checkbox::new(Bind::bound(&mut st.preset)).label(crate::tl!("Preset")).show(ui);
+                Checkbox::new(Bind::bound(&mut st.lock_position)).label(crate::tl!("Lock position")).show(ui);
             });
-            ui.add_space(6.0);
-            ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(150.0);
-                    ui.label(RichText::new(crate::tl!("Insertion Point")).color(t.text_dim));
-                    ui.add_enabled_ui(!st.align_below, |ui| {
-                        ui.checkbox(&mut st.on_screen, crate::tl!("Specify on-screen"));
-                        ui.add_enabled_ui(!st.on_screen, |ui| {
-                            egui::Grid::new("attdef-point").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
-                                ui.label("X:");
-                                ui.add(egui::TextEdit::singleline(&mut st.x).desired_width(90.0));
-                                ui.end_row();
-                                ui.label("Y:");
-                                ui.add(egui::TextEdit::singleline(&mut st.y).desired_width(90.0));
-                                ui.end_row();
-                            });
-                        });
-                    });
-                });
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(crate::tl!("Text Settings")).color(t.text_dim));
-                    ui.add_enabled_ui(!st.align_below, |ui| {
-                        egui::Grid::new("attdef-text").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
-                            ui.label(crate::tl!("Justification"));
-                            egui::ComboBox::from_id_salt("attdef-justify")
-                                .width(180.0)
-                                .selected_text(crate::i18n::justify(&st.justification))
-                                .show_ui(ui, |ui| {
-                                    for (name, _) in JUSTIFICATIONS {
-                                        ui.selectable_value(&mut st.justification, name.to_string(), crate::i18n::justify(name));
-                                    }
-                                });
-                            ui.end_row();
-                            ui.label(crate::tl!("Text style"));
-                            egui::ComboBox::from_id_salt("attdef-style").width(180.0).selected_text(st.style.clone()).show_ui(ui, |ui| {
-                                for n in &styles {
-                                    ui.selectable_value(&mut st.style, n.clone(), n);
-                                }
-                            });
-                            ui.end_row();
-                            ui.label(crate::tl!("Height"));
-                            match fixed {
-                                // A fixed-height style: its height, not to be changed here.
-                                Some(h) => {
-                                    let mut shown = number_text(h);
-                                    ui.add_enabled(false, egui::TextEdit::singleline(&mut shown).desired_width(90.0));
-                                }
-                                None => {
-                                    ui.add(egui::TextEdit::singleline(&mut st.height).desired_width(90.0));
-                                }
-                            }
-                            ui.end_row();
-                            ui.label(crate::tl!("Rotation"));
-                            ui.add(egui::TextEdit::singleline(&mut st.rotation).desired_width(90.0));
-                            ui.end_row();
-                        });
-                    });
-                });
-            });
-            ui.add_space(6.0);
-            ui.add_enabled(previous, egui::Checkbox::new(&mut st.align_below, crate::tl!("Align below previous attribute definition")));
-            if let Some(e) = &st.error {
-                ui.colored_label(t.warn, e);
-            }
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(crate::tl!("Cancel")).clicked() {
-                        cancel = true;
+            Stack::new().show(ui, |ui, _| {
+                Text::new(crate::tl!("Attribute")).shade(Shade::Muted).show(ui);
+                Grid::new(&[ColumnWidth::Content; 2]).fit(GridFit::Fixed).id_salt("attdef-attribute").show(ui, |ui, _| {
+                    let label = Text::new(crate::tl!("Tag")).show(ui);
+                    if TextField::new(crate::tl!("Tag"), Bind::bound(&mut st.tag))
+                        .width_chars(30)
+                        .limit(None)
+                        .show(ui)
+                        .response
+                        .labelled_by(label.id)
+                        .changed()
+                    {
+                        st.error = None;
                     }
-                    if ui.button(crate::tl!("OK")).clicked() {
-                        ok = true;
-                    }
+
+                    let label = Text::new(crate::tl!("Prompt")).show(ui);
+                    TextField::new(crate::tl!("Prompt"), Bind::bound(&mut st.prompt))
+                        .width_chars(30)
+                        .limit(None)
+                        .enabled(!st.constant)
+                        .show(ui)
+                        .response
+                        .labelled_by(label.id);
+
+                    let caption = (if st.constant { crate::tl!("Value") } else { crate::tl!("Default") }).to_string();
+                    let label = Text::new(caption.clone()).show(ui);
+                    TextField::new(caption.clone(), Bind::bound(&mut st.default)).width_chars(30).limit(None).show(ui).response.labelled_by(label.id);
                 });
             });
         });
+        ui.add_space(6.0);
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(150.0);
+                Text::new(crate::tl!("Insertion Point")).shade(Shade::Muted).show(ui);
+                ui.add_enabled_ui(!st.align_below, |ui| {
+                    Checkbox::new(Bind::bound(&mut st.on_screen)).label(crate::tl!("Specify on-screen")).show(ui);
+                    ui.add_enabled_ui(!st.on_screen, |ui| {
+                        Grid::new(&[ColumnWidth::Content; 2]).fit(GridFit::Fixed).id_salt("attdef-point").show(ui, |ui, _| {
+                            let label = Text::new("X:").show(ui);
+                            TextField::new("X:", Bind::bound(&mut st.x)).width_chars(10).limit(None).show(ui).response.labelled_by(label.id);
+
+                            let label = Text::new("Y:").show(ui);
+                            TextField::new("Y:", Bind::bound(&mut st.y)).width_chars(10).limit(None).show(ui).response.labelled_by(label.id);
+                        });
+                    });
+                });
+            });
+            ui.vertical(|ui| {
+                Text::new(crate::tl!("Text Settings")).shade(Shade::Muted).show(ui);
+                ui.add_enabled_ui(!st.align_below, |ui| {
+                    Grid::new(&[ColumnWidth::Content; 2]).fit(GridFit::Fixed).id_salt("attdef-text").show(ui, |ui, _| {
+                        let label = Text::new(crate::tl!("Justification")).show(ui);
+                        let entries = JUSTIFICATIONS
+                            .iter()
+                            .map(|(name, _)| Entry::new(name.to_string(), crate::i18n::justify(name).to_string()))
+                            .collect::<Vec<_>>();
+                        crate::framework::select(crate::tl!("Justification"), Bind::bound(&mut st.justification), &entries)
+                            .show(ui)
+                            .response
+                            .labelled_by(label.id);
+
+                        let label = Text::new(crate::tl!("Text style")).show(ui);
+                        let entries = styles.iter().map(|n| Entry::new(n.clone(), n.clone())).collect::<Vec<_>>();
+                        crate::framework::select(crate::tl!("Text style"), Bind::bound(&mut st.style), &entries)
+                            .show(ui)
+                            .response
+                            .labelled_by(label.id);
+
+                        let label = Text::new(crate::tl!("Height")).show(ui);
+                        match fixed {
+                            // A fixed-height style: its height, not to be changed here.
+                            Some(h) => {
+                                let mut shown = number_text(h);
+                                TextField::new(crate::tl!("Height"), Bind::bound(&mut shown))
+                                    .width_chars(10)
+                                    .limit(None)
+                                    .enabled(false)
+                                    .show(ui)
+                                    .response
+                                    .labelled_by(label.id);
+                            }
+                            None => {
+                                TextField::new(crate::tl!("Height"), Bind::bound(&mut st.height))
+                                    .width_chars(10)
+                                    .limit(None)
+                                    .show(ui)
+                                    .response
+                                    .labelled_by(label.id);
+                            }
+                        }
+
+                        let label = Text::new(crate::tl!("Rotation")).show(ui);
+                        TextField::new(crate::tl!("Rotation"), Bind::bound(&mut st.rotation))
+                            .width_chars(10)
+                            .limit(None)
+                            .show(ui)
+                            .response
+                            .labelled_by(label.id);
+                    });
+                });
+            });
+        });
+        ui.add_space(6.0);
+        Checkbox::new(Bind::bound(&mut st.align_below)).label(crate::tl!("Align below previous attribute definition")).enabled(previous).show(ui);
+        if let Some(e) = &st.error {
+            Text::new(e.clone()).tone(craft::theme::variant::Tone::Warn).show(ui);
+        }
+        crate::dialogs::rule(ui);
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if Button::new(crate::tl!("Cancel")).show(ui).clicked() {
+                    cancel = true;
+                }
+                if Button::new(crate::tl!("OK")).show(ui).clicked() {
+                    ok = true;
+                }
+            });
+        });
+    });
     if cancel || (ok && confirm(app)) {
         *open = false;
     }

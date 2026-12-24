@@ -6,8 +6,11 @@
 //! the running command, so undo, scripts and the command line work as before.
 
 use cadcraft_engine::{EditorKind, Input, TextEditor};
+use craft::ui::contract::Show as _;
+use craft::ui::display::{Shade, Text};
+use craft::ui::style::TypeRole;
 use egui::text::{CCursor, CCursorRange};
-use egui::{Color32, FontId, Key, LayerId, RichText, Stroke, pos2};
+use egui::{Color32, FontId, Key, LayerId, Stroke, pos2};
 
 use crate::CadApp;
 use crate::theme::Tokens;
@@ -126,6 +129,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
                         .frame(egui::Frame::NONE)
                         .desired_width(width)
                         .show(ui);
+                    out.response.response.clone().accessible_name(crate::tl!("Text"));
                     // It opens with the whole text selected, as AutoCAD's does: typing replaces it.
                     if !st.focused {
                         out.response.request_focus();
@@ -138,7 +142,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
                         done = Done::Ok;
                     }
                     if let EditorKind::Dimension { measured } = &ed.kind {
-                        ui.label(RichText::new(format!("<> = {measured}")).small().color(t.text_dim));
+                        Text::new(format!("<> = {measured}")).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
                     }
                 });
         });

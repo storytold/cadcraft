@@ -14,19 +14,25 @@ fn palettes() -> Harness<'static, CadApp> {
     let l = app.run("line", json!({ "points": [[0, 0], [2, 0]] })).unwrap();
     app.run("block", json!({ "name": "Door", "base": [0, 0], "handles": l["handles"], "description": "Hinged door" })).unwrap();
     app.run("bedit", json!({ "name": "Door" })).unwrap();
-    let mut h = Harness::builder().with_size(vec2(400.0, 1400.0)).build_ui_state(
-        |ui, app: &mut CadApp| {
-            app.logic(&ui.ctx().clone());
-            cadcraft_ui_egui::palettes::right_palettes(app, ui);
-        },
-        app,
-    );
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            cadcraft_ui_egui::framework::install_headless(ctx);
+            cadcraft_ui_egui::theme::install_fonts(ctx, "en");
+        })
+        .with_size(vec2(400.0, 1400.0))
+        .build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(&ui.ctx().clone());
+                cadcraft_ui_egui::palettes::right_palettes(app, ui);
+            },
+            app,
+        );
     h.run_steps(4);
     h
 }
 
 fn field<'h>(h: &'h Harness<'static, CadApp>, shown: &'h str) -> egui_kittest::Node<'h> {
-    h.get(by().role(egui::accesskit::Role::TextInput).value(shown))
+    h.get(by().role(egui::accesskit::Role::TextInput).value(shown).predicate(|node| !node.is_hidden()))
 }
 
 #[test]

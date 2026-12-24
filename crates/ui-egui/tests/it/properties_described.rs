@@ -25,7 +25,12 @@ fn harness(setup: impl FnOnce(&mut CadApp), render: bool) -> Harness<'static, Ca
         let all: Vec<String> = app.session.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
         app.run("select", json!({ "handles": all })).unwrap();
     }
-    let builder = Harness::builder().with_size(vec2(400.0, 3000.0));
+    let builder = Harness::builder()
+        .with_context_setup(|ctx| {
+            cadcraft_ui_egui::framework::install_headless(ctx);
+            cadcraft_ui_egui::theme::install_fonts(ctx, "en");
+        })
+        .with_size(vec2(400.0, 3000.0));
     let builder = if render { builder.wgpu() } else { builder };
     let mut h = builder.build_ui_state(
         move |ui, app: &mut CadApp| {
@@ -42,7 +47,7 @@ fn harness(setup: impl FnOnce(&mut CadApp), render: bool) -> Harness<'static, Ca
 }
 
 fn field<'h>(h: &'h Harness<'static, CadApp>, shown: &'h str) -> egui_kittest::Node<'h> {
-    h.get(by().role(egui::accesskit::Role::TextInput).value(shown))
+    h.get(by().role(egui::accesskit::Role::TextInput).value(shown).predicate(|node| !node.is_hidden()))
 }
 
 fn type_into(h: &mut Harness<'static, CadApp>, shown: &str, text: &str) {
@@ -125,16 +130,16 @@ fn an_mtext_style_is_picked_from_the_drawing_styles() {
         app.run("style", json!({ "name": "Notes", "current": false })).unwrap();
         app.run("mtext", json!({ "at": [0, 0], "text": "One", "height": 2.5 })).unwrap();
     });
-    h.get_by_role_and_label(Role::Button, "Annotative: No");
-    h.get_by_role_and_label(Role::Button, "Style: Standard").click();
+    h.get(by().role(Role::ComboBox).label("Annotative").value("No"));
+    h.get(by().role(Role::ComboBox).label("Style").value("Standard")).click();
     h.run_steps(3);
-    h.get_by_label("Notes").click();
+    h.get_by_role_and_label(Role::ListBoxOption, "Notes").click();
     h.run_steps(3);
     assert_eq!(mtext(h.state()).style, "Notes");
     // Justify is a choice too.
-    h.get_by_role_and_label(Role::Button, "Justification: Top left").click();
+    h.get(by().role(Role::ComboBox).label("Justification").value("Top left")).click();
     h.run_steps(3);
-    h.get_by_label("Middle center").click();
+    h.get_by_role_and_label(Role::ListBoxOption, "Middle center").click();
     h.run_steps(3);
     assert_eq!(mtext(h.state()).attach, 5);
 }
@@ -155,8 +160,8 @@ fn a_fixed_height_text_style_shows_the_height_it_fixes() {
         app.run("dimlinear", json!({ "p1": [0, 0], "p2": [10, 0], "at": [5, 3] })).unwrap();
     });
     // No field to type a height into: neither the style's fixed height nor DIMTXT.
-    assert!(h.query(by().role(egui::accesskit::Role::TextInput).value("0.5000")).is_none());
-    assert!(h.query(by().role(egui::accesskit::Role::TextInput).value("0.1230")).is_none());
+    assert!(h.query(by().role(egui::accesskit::Role::TextInput).value("0.5000").predicate(|node| !node.is_hidden())).is_none());
+    assert!(h.query(by().role(egui::accesskit::Role::TextInput).value("0.1230").predicate(|node| !node.is_hidden())).is_none());
 }
 
 #[test]
@@ -170,6 +175,34 @@ fn a_value_the_engine_refuses_is_reported() {
     assert_eq!(mtext(h.state()).line_spacing, 1.25);
     let log: Vec<&String> = h.state().session.log[before..].iter().collect();
     assert!(log.iter().any(|l| l.contains("Line space factor")), "{log:?}");
+}
+
+#[test]
+fn mixed_layers_change_only_when_a_choice_is_committed() {
+    let mut h = palettes(|app| {
+        for (i, name) in ["Walls", "Doors"].into_iter().enumerate() {
+            app.run("layer.new", json!({"name":name})).unwrap();
+            app.run("layer.current", json!({"name":name})).unwrap();
+            app.run("line", json!({"points":[[0,i],[5,i]]})).unwrap();
+        }
+    });
+    let layers = |app: &CadApp| app.session.doc().unwrap().model.iter().map(|e| e.common.layer.clone()).collect::<Vec<_>>();
+    let original = layers(h.state());
+    assert_eq!(original, ["Walls", "Doors"]);
+    h.get(by().role(Role::ComboBox).label("Layer").value("*VARIES*")).click();
+    h.run_steps(3);
+    h.key_press(Key::ArrowDown);
+    h.run_steps(3);
+    assert_eq!(layers(h.state()), original);
+    h.key_press(Key::Escape);
+    h.run_steps(4);
+    assert_eq!(layers(h.state()), original);
+    h.get(by().role(Role::ComboBox).label("Layer").value("*VARIES*")).click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ListBoxOption, "Doors").click();
+    h.run_steps(4);
+    assert_eq!(layers(h.state()), ["Doors", "Doors"]);
+    h.get(by().role(Role::ComboBox).label("Layer").value("Doors"));
 }
 
 #[test]
@@ -249,9 +282,9 @@ fn an_angular_dimension_edits_the_angular_precision() {
         app.run("dimangular", json!({ "vertex": [0, 0], "p1": [10, 0], "p2": [0, 10], "at": [5, 5] })).unwrap();
     });
     // Radians: the row shows DIMADEC, and the choice changes the precision the text is drawn with.
-    h.get_by_role_and_label(Role::Button, "Angle precision: 0r").click();
+    h.get(by().role(Role::ComboBox).label("Angle precision").value("0r")).click();
     h.run_steps(3);
-    h.get_by_label("0.00r").click();
+    h.get_by_role_and_label(Role::ListBoxOption, "0.00r").click();
     h.run_steps(3);
     let d = &dims(h.state())[0];
     assert_eq!(d.overrides.get("angularDecimals"), Some(&json!(2)));
@@ -265,9 +298,9 @@ fn a_precision_sample_is_taken_by_position_not_by_its_text() {
         app.run("dimstyle", json!({ "name": "Standard", "DIMAUNIT": 1 })).unwrap();
         app.run("dimangular", json!({ "vertex": [0, 0], "p1": [10, 0], "p2": [0, 10], "at": [5, 5] })).unwrap();
     });
-    h.get_by_role_and_label(Role::Button, "Angle precision: 0°").click();
+    h.get(by().role(Role::ComboBox).label("Angle precision").value("0°")).click();
     h.run_steps(3);
-    let samples: Vec<_> = h.get_all_by_label("0°0'0\"").collect();
+    let samples: Vec<_> = h.get_all(by().role(Role::ListBoxOption).label("0°0'0\"")).collect();
     assert_eq!(samples.len(), 6, "precisions 3 to 8 share one sample");
     // The second of them is precision 4; matching the label's text would give 3.
     samples[1].click();

@@ -9,7 +9,7 @@
 
 use std::sync::mpsc::Sender;
 
-use craft_ui::runtime::windows::{ScreenshotSlot, WindowHost};
+use craft::ui::runtime::windows::{ScreenshotSlot, WindowHost};
 use serde_json::{Value, json};
 use web_time::{Duration, Instant};
 
@@ -389,10 +389,10 @@ fn identity_change(app: &CadApp, ctx: &egui::Context, shot: &Shot) -> Option<&'s
 
 /// Issue settled requests from the first non-discarded UI pass.
 ///
-/// A pass is skipped only when `craft_ui::runtime::frame::will_rerun` says it will run again, and
+/// A pass is skipped only when `craft::ui::runtime::frame::will_rerun` says it will run again, and
 /// the final pass of a multi-pass frame reports false; a hidden `run_logic` tick never reaches `issue` at all.
 pub(crate) fn issue(app: &mut CadApp, ctx: &egui::Context) {
-    if craft_ui::runtime::frame::will_rerun(ctx) {
+    if craft::ui::runtime::frame::will_rerun(ctx) {
         return;
     }
     // The draw may have moved the focus or switched drawings: observe that before judging.

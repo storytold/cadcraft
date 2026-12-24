@@ -48,7 +48,10 @@ fn frame(h: &mut Harness<'static, CadApp>) {
 }
 
 fn harness(app: CadApp) -> Harness<'static, CadApp> {
-    let mut h = Harness::builder().with_size(vec2(900.0, 700.0)).build_ui_state(|ui, app: &mut CadApp| dialogs::show(app, ui.ctx()), app);
+    let mut h = Harness::builder()
+        .with_context_setup(cadcraft_ui_egui::framework::install_headless)
+        .with_size(vec2(900.0, 700.0))
+        .build_ui_state(|ui, app: &mut CadApp| dialogs::show(app, ui.ctx()), app);
     h.run_steps(3);
     h
 }
@@ -62,7 +65,7 @@ fn values(app: &CadApp) -> Option<Vec<(String, String)>> {
 }
 
 fn field<'h>(h: &'h Harness<'static, CadApp>, shown: &'h str) -> egui_kittest::Node<'h> {
-    h.get(by().role(Role::TextInput).value(shown))
+    h.get(by().role(Role::TextInput).value(shown).predicate(|node| !node.is_hidden()))
 }
 
 fn replace(h: &mut Harness<'static, CadApp>, shown: &str, with: &str) {
@@ -151,7 +154,7 @@ fn ok_gives_the_values_to_insert() {
     let mut a = app();
     insert(&mut a);
     let mut h = harness(a);
-    h.get_by_label("Edit Attributes");
+    h.get_by_role_and_label(Role::Dialog, "Edit Attributes");
     // The fields are named by their prompts.
     assert_eq!(h.get_by_label("Room").value().as_deref(), Some("101"));
     replace(&mut h, "1", "3");
@@ -161,7 +164,7 @@ fn ok_gives_the_values_to_insert() {
     let app = h.state();
     assert!(app.session.running.is_none(), "{}", app.session.prompt_text());
     assert_eq!(values(app), Some(vec![("A".into(), "205".into()), ("B".into(), "3".into())]));
-    assert!(h.query_by_label("Edit Attributes").is_none(), "closed");
+    assert!(h.query_by_role_and_label(Role::Dialog, "Edit Attributes").is_none(), "closed");
 }
 
 #[test]
@@ -286,7 +289,7 @@ fn a_script_never_opens_the_dialog() {
     // A script that ends before the first attribute answer leaves INSERT waiting.
     a.session.script("-INSERT T 50,0 1 1 0\n").unwrap();
     let h = harness(a);
-    assert!(h.query_by_label("Edit Attributes").is_none(), "a script never opens the dialog");
+    assert!(h.query_by_role_and_label(Role::Dialog, "Edit Attributes").is_none(), "a script never opens the dialog");
     assert!(h.state().session.prompt_text().contains("Room"), "asked at the command line");
 }
 
@@ -297,7 +300,7 @@ fn a_lisp_insert_never_opens_the_dialog() {
     // and it ends before the first attribute answer.
     a.run("lisp", json!({ "code": "(command \"-INSERT\" \"T\" \"0,0\" 1 1 0)" })).unwrap();
     let h = harness(a);
-    assert!(h.query_by_label("Edit Attributes").is_none(), "a LISP-started INSERT never opens the dialog");
+    assert!(h.query_by_role_and_label(Role::Dialog, "Edit Attributes").is_none(), "a LISP-started INSERT never opens the dialog");
     assert!(h.state().session.prompt_text().contains("Room"), "asked at the command line");
 }
 
@@ -314,14 +317,14 @@ fn a_lisp_insert_token_replacing_a_command_never_opens_the_dialog() {
     // The token reaches the typed-input path while LINE runs, not the idle start: the INSERT
     // that replaces LINE is still the routine's, so ATTDIA 1 opens no dialog.
     let h = harness(lisp_token_replaces_line("'-INSERT", ""));
-    assert!(h.query_by_label("Edit Attributes").is_none(), "a LISP token never opens the dialog");
+    assert!(h.query_by_role_and_label(Role::Dialog, "Edit Attributes").is_none(), "a LISP token never opens the dialog");
     assert!(h.state().session.prompt_text().contains("Room"), "asked at the command line");
 }
 
 #[test]
 fn a_lisp_minsert_token_replacing_a_command_never_opens_the_dialog() {
     let h = harness(lisp_token_replaces_line("'MINSERT", " 1 1"));
-    assert!(h.query_by_label("Edit Attributes").is_none(), "a LISP token never opens the dialog");
+    assert!(h.query_by_role_and_label(Role::Dialog, "Edit Attributes").is_none(), "a LISP token never opens the dialog");
     assert!(h.state().session.prompt_text().contains("Room"), "asked at the command line");
 }
 
@@ -331,7 +334,7 @@ fn a_person_typing_a_transparent_insert_still_opens_the_dialog() {
     let mut a = app();
     a.cmdline("LINE 0,0 '-INSERT T 50,0 1 1 0");
     let h = harness(a);
-    h.get_by_label("Edit Attributes");
+    h.get_by_role_and_label(Role::Dialog, "Edit Attributes");
     assert!(h.state().session.attribute_entry().is_some());
 }
 
@@ -346,7 +349,7 @@ fn a_person_replacing_paused_lisp_keeps_their_insert_dialog() {
     a.cmdline("'-INSERT T 50,0 1 1 0");
     assert!(a.session.attribute_entry().is_some(), "the person's INSERT asks in the dialog: {}", a.session.prompt_text());
     let h = harness(a);
-    h.get_by_label("Edit Attributes");
+    h.get_by_role_and_label(Role::Dialog, "Edit Attributes");
     assert_eq!(h.state().session.command_origin(), cadcraft_engine::Origin::Person);
 }
 
@@ -358,7 +361,7 @@ fn a_person_replacing_paused_lisp_keeps_their_minsert_dialog() {
     a.cmdline("'-MINSERT T 50,0 1 1 0 1 1");
     assert!(a.session.attribute_entry().is_some(), "the person's MINSERT asks in the dialog: {}", a.session.prompt_text());
     let h = harness(a);
-    h.get_by_label("Edit Attributes");
+    h.get_by_role_and_label(Role::Dialog, "Edit Attributes");
     assert_eq!(h.state().session.command_origin(), cadcraft_engine::Origin::Person);
 }
 
@@ -368,7 +371,7 @@ fn a_typed_or_menu_insert_still_opens_the_dialog() {
     let mut a = app();
     insert(&mut a);
     let h = harness(a);
-    h.get_by_label("Edit Attributes");
+    h.get_by_role_and_label(Role::Dialog, "Edit Attributes");
     assert!(h.state().session.attribute_entry().is_some());
 
     // Started from Insert ▸ Block….
@@ -379,7 +382,7 @@ fn a_typed_or_menu_insert_still_opens_the_dialog() {
         a.session.input(i).unwrap();
     }
     let h = harness(a);
-    h.get_by_label("Edit Attributes");
+    h.get_by_role_and_label(Role::Dialog, "Edit Attributes");
     assert!(h.state().session.attribute_entry().is_some());
 }
 
@@ -391,7 +394,7 @@ fn a_fresh_session_starts_with_attdia_1() {
     assert!(a.session.settings.attdia);
     insert(&mut a);
     let h = harness(a);
-    h.get_by_label("Edit Attributes");
+    h.get_by_role_and_label(Role::Dialog, "Edit Attributes");
     assert!(h.state().session.attribute_entry().is_some());
 }
 
@@ -412,7 +415,7 @@ fn a_canvas_click_does_not_take_the_first_value_or_close_the_dialog() {
             a,
         );
     h.run_steps(3);
-    h.get_by_label("Edit Attributes");
+    h.get_by_role_and_label(Role::Dialog, "Edit Attributes");
     replace(&mut h, "101", "202");
     // A click on empty canvas away from the dialog reaches INSERT as Input::Point.
     let rect = h.state().canvas.rect.expect("the canvas is drawn");
@@ -422,7 +425,7 @@ fn a_canvas_click_does_not_take_the_first_value_or_close_the_dialog() {
     h.run_steps(1);
     h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
     h.run_steps(3);
-    h.get_by_label("Edit Attributes");
+    h.get_by_role_and_label(Role::Dialog, "Edit Attributes");
     assert!(h.state().session.attribute_entry().is_some(), "the point did not close the dialog");
     field(&h, "202");
     h.get_by_label("OK").click();
@@ -436,13 +439,13 @@ fn no_dialog_with_attdia_0_or_from_json() {
     a.run("setvar", json!({ "name": "ATTDIA", "value": 0 })).unwrap();
     insert(&mut a);
     let h = harness(a);
-    assert!(h.query_by_label("Edit Attributes").is_none());
+    assert!(h.query_by_role_and_label(Role::Dialog, "Edit Attributes").is_none());
     assert!(h.state().session.prompt_text().contains("Room"), "asked at the command line");
 
     let mut a = app();
     a.run("insert", json!({ "name": "T", "at": [0, 0], "attribs": { "A": "x" } })).unwrap();
     let h = harness(a);
-    assert!(h.query_by_label("Edit Attributes").is_none());
+    assert!(h.query_by_role_and_label(Role::Dialog, "Edit Attributes").is_none());
     assert_eq!(values(h.state()), Some(vec![("A".into(), "x".into()), ("B".into(), "1".into())]));
 }
 

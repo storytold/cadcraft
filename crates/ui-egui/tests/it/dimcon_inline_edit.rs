@@ -280,7 +280,7 @@ fn switching_drawing_tabs_drops_pending_edit_without_writing_to_other_drawing() 
 
     // Click the other drawing's tab: switching drawings before the canvas draws must drop the
     // pending inline edit instead of committing `99` to the other drawing's `d1`.
-    h.get_by_label("Second drawing").click();
+    h.get_by_role_and_label(Role::Tab, "Second drawing").click();
     h.run_steps(3);
 
     assert_eq!(h.state().session.active, second);
@@ -288,7 +288,7 @@ fn switching_drawing_tabs_drops_pending_edit_without_writing_to_other_drawing() 
     assert_eq!(d1_expr(&h), "10", "the second drawing's d1 was not overwritten");
     assert!((line_length(&h) - 10.0).abs() < 1e-6);
 
-    h.get_by_label("First drawing").click();
+    h.get_by_role_and_label(Role::Tab, "First drawing").click();
     h.run_steps(3);
     assert_eq!(h.state().session.active, first);
     assert_eq!(d1_expr(&h), "20", "the first drawing's pending edit was dropped");

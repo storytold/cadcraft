@@ -387,13 +387,19 @@ pub fn choose_snap(app: &mut CadApp, id: &str) {
 
 /// Lay out menu groups, separated by lines; the chosen item's id lands in `clicked`.
 pub fn groups_ui(ui: &mut egui::Ui, groups: &[Vec<Entry>], clicked: &mut Option<String>) {
-    for (i, group) in groups.iter().enumerate() {
-        if i > 0 {
-            ui.separator();
+    use craft::ui::contract::{Show as _, ShowContainer as _};
+    craft::ui::menu::Menu::inline(crate::tl!("Shortcut menu")).show(ui, |ui, _| {
+        for (i, group) in groups.iter().enumerate() {
+            if i > 0 {
+                craft::ui::display::Divider::horizontal().show(ui);
+            }
+            for entry in group {
+                entry_ui(ui, entry, clicked);
+            }
         }
-        for e in group {
-            entry_ui(ui, e, clicked);
-        }
+    });
+    if clicked.is_some() {
+        ui.close();
     }
 }
 

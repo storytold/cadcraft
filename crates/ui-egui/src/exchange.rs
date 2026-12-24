@@ -2,8 +2,20 @@
 //! three ask for a file, PREVIEW shows the plot in a window. Calls with parameters (scripts, the
 //! control channel, MCP) never get here and never open a dialog: they run the engine commands.
 
+use craft::behavior::ColumnWidth;
+use craft::theme::variant::Tone;
+use craft::ui::contract::{Bind, Props as _, Show, ShowContainer as _, Sizing};
+use craft::ui::layout::GridFit;
+use craft::ui::layout_components::{Grid, Row};
+use craft::ui::style::TypeRole;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use craft::ui::buttons::Button;
+use craft::ui::choice::Checkbox;
+use craft::ui::dialog::Dialog;
+use craft::ui::display::Text;
+use craft::ui::runtime::focus::FocusRequest;
+use craft::ui::text::{NumberField, TextField};
 use egui::TextureHandle;
 use serde_json::{Value, json};
 
@@ -92,45 +104,88 @@ pub fn pdf_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     };
     let name = std::path::Path::new(&state.path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let (mut import, mut cancel) = (false, false);
-    egui::Window::new(crate::tl!("Import PDF")).id(egui::Id::unique("cc_pdf_import")).open(open).collapsible(false).resizable(false).show(
+    let height = if state.error.is_some() { 296.0 } else { 262.0 };
+    crate::dialogs::tool(
         ctx,
+        egui::Id::unique("cc_pdf_import"),
+        Dialog::new(crate::tl!("Import PDF")).opened(Bind::bound(open)).resizable(true).overlay(|o| o.size(egui::vec2(340.0, height))),
         |ui| {
-            ui.label(&name);
+            Text::new(name.to_string()).show(ui);
             ui.horizontal(|ui| {
-                let label = ui.label(crate::tl!("Page number"));
-                let page = ui.add(egui::DragValue::new(&mut state.page).range(1..=100_000)).labelled_by(label.id);
-                if state.focus_page {
-                    page.request_focus();
-                    state.focus_page = false;
+                let label = Text::new(crate::tl!("Page number")).show(ui);
+                let mut page = NumberField::named(crate::tl!("Page number"), Bind::given(f64::from(state.page)))
+                    .range(1.0..=100_000.0)
+                    .whole_only(true)
+                    .max_decimals(0)
+                    .sizing(Sizing::Content);
+                if std::mem::take(&mut state.focus_page) {
+                    page = page.request_focus(FocusRequest::Take);
+                }
+                let edit = page.show(ui).edit;
+                // A fresh import starts in the page editor. Its Escape cancels this import.
+                cancel |= edit.escaped
+                    || (!craft::ui::runtime::keys::escape_places(ctx).is_empty()
+                        && (craft::ui::runtime::focus::is_focused(ctx, edit.response.id) || edit.response.lost_focus() || edit.text_lost_focus));
+                edit.response.labelled_by(label.id);
+                if let Some(value) = edit.events.value() {
+                    state.page = *value as u32;
                 }
             });
-            ui.horizontal(|ui| {
-                let label = ui.label(crate::tl!("Scale factor"));
-                ui.add(egui::DragValue::new(&mut state.scale).speed(0.1).range(1e-9..=1e9).clamp_existing_to_range(false)).labelled_by(label.id);
+            Row::new().show(ui, |ui, _| {
+                let label = Text::new(crate::tl!("Scale factor")).show(ui);
+                NumberField::named(crate::tl!("Scale factor"), Bind::bound(&mut state.scale))
+                    .step(0.1)
+                    .step_keeps_decimals()
+                    .max_decimals(9)
+                    .range(1e-9..=1e9)
+                    .show(ui)
+                    .edit
+                    .response
+                    .labelled_by(label.id);
             });
-            ui.horizontal(|ui| {
-                let label = ui.label(crate::tl!("Insertion X"));
-                ui.add(egui::DragValue::new(&mut state.at[0]).speed(1.0).range(-1e9..=1e9).clamp_existing_to_range(false)).labelled_by(label.id);
-                let label = ui.label(crate::tl!("Insertion Y"));
-                ui.add(egui::DragValue::new(&mut state.at[1]).speed(1.0).range(-1e9..=1e9).clamp_existing_to_range(false)).labelled_by(label.id);
+            Row::new().show(ui, |ui, _| {
+                let label = Text::new(crate::tl!("Insertion X")).show(ui);
+                NumberField::named(crate::tl!("Insertion X"), Bind::bound(&mut state.at[0]))
+                    .step_keeps_decimals()
+                    .max_decimals(9)
+                    .range(-1e9..=1e9)
+                    .show(ui)
+                    .edit
+                    .response
+                    .labelled_by(label.id);
+                let label = Text::new(crate::tl!("Insertion Y")).show(ui);
+                NumberField::named(crate::tl!("Insertion Y"), Bind::bound(&mut state.at[1]))
+                    .step_keeps_decimals()
+                    .max_decimals(9)
+                    .range(-1e9..=1e9)
+                    .show(ui)
+                    .edit
+                    .response
+                    .labelled_by(label.id);
             });
-            ui.horizontal(|ui| {
-                let label = ui.label(crate::tl!("Password"));
-                ui.add(egui::TextEdit::singleline(&mut state.password).password(true)).labelled_by(label.id);
+            Row::new().show(ui, |ui, _| {
+                let label = Text::new(crate::tl!("Password")).show(ui);
+                TextField::new(crate::tl!("Password"), Bind::bound(&mut state.password))
+                    .limit(None)
+                    .masked()
+                    .sizing(Sizing::FillWidth)
+                    .show(ui)
+                    .response
+                    .labelled_by(label.id);
             });
-            ui.checkbox(&mut state.text, crate::tl!("Import text as TEXT"));
-            ui.checkbox(&mut state.fills, crate::tl!("Import filled shapes as solid hatches"));
-            ui.checkbox(&mut state.lineweights, crate::tl!("Use the PDF's line widths"));
+            Checkbox::new(Bind::bound(&mut state.text)).label(crate::tl!("Import text as TEXT")).show(ui);
+            Checkbox::new(Bind::bound(&mut state.fills)).label(crate::tl!("Import filled shapes as solid hatches")).show(ui);
+            Checkbox::new(Bind::bound(&mut state.lineweights)).label(crate::tl!("Use the PDF's line widths")).show(ui);
+            Row::new().show(ui, |ui, _| {
+                import = Button::new(crate::tl!("Import Page")).show(ui).clicked();
+                cancel |= Button::new(crate::tl!("Cancel")).show(ui).clicked();
+            });
+            // Keep the retry button in place when a reader reports an error.
             if let Some(error) = &state.error {
-                let t = crate::theme::Tokens::get();
-                let shown = ui.label(egui::RichText::new(crate::tf!("Import failed: {error}", error = error)).color(t.warn));
+                let shown = Text::new(crate::tf!("Import failed: {error}", error = error)).tone(Tone::Warn).show(ui);
                 // Focus stays on the Import button, so the failure is announced.
                 ui.ctx().accesskit_node_builder(shown.id, |node| node.set_live(egui::accesskit::Live::Assertive));
             }
-            ui.horizontal(|ui| {
-                import = ui.button(crate::tl!("Import Page")).clicked();
-                cancel = ui.button(crate::tl!("Cancel")).clicked();
-            });
         },
     );
     if crate::framework::escape_pressed(ctx) {
@@ -300,60 +355,61 @@ pub fn publish_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
 
     let mut do_publish: Option<(Vec<String>, bool)> = None;
     let mut keep_open = *open;
-    egui::Window::new(crate::tl!("Batch Publish"))
-        .id(egui::Id::unique("cc_batch_publish"))
-        .open(&mut keep_open)
-        .collapsible(false)
+    // Reserve the header and footer independently of the scrolling sheet list.
+    // The list needs one row per sheet and one for its column headings.
+    const LIST_HEIGHT: f32 = 260.0;
+    let rows = (sheets.len() + 1) as f32;
+    let height = 132.0 + (rows * 26.0).min(LIST_HEIGHT);
+    let dialog = Dialog::new(crate::tl!("Batch Publish"))
+        .opened(Bind::bound(&mut keep_open))
         .resizable(true)
-        .default_width(520.0)
-        .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                if ui.button(crate::tl!("Select All")).clicked() {
-                    state.excluded.clear();
-                }
-                if ui.button(crate::tl!("Clear All")).clicked() {
-                    state.excluded = sheets.iter().map(|s| s.name.clone()).collect();
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(crate::tf!("{selected}/{total} selected", selected = selected_count, total = sheets.len()));
-                });
+        .overlay(|layer| layer.size(egui::vec2(520.0, height)));
+    crate::dialogs::tool(ctx, egui::Id::unique("cc_batch_publish"), dialog, |ui| {
+        ui.horizontal(|ui| {
+            if Button::new(crate::tl!("Select All")).show(ui).clicked() {
+                state.excluded.clear();
+            }
+            if Button::new(crate::tl!("Clear All")).show(ui).clicked() {
+                state.excluded = sheets.iter().map(|s| s.name.clone()).collect();
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                Text::new(crate::tf!("{selected}/{total} selected", selected = selected_count, total = sheets.len())).show(ui);
             });
-            ui.separator();
-            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                egui::Grid::new("publish_sheets_grid").num_columns(3).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
-                    ui.strong(crate::tl!("Layout"));
-                    ui.strong(crate::tl!("Page Setup"));
-                    ui.strong(crate::tl!("Plot Style"));
-                    ui.end_row();
-                    for s in &sheets {
-                        let mut checked = !state.excluded.contains(&s.name);
-                        if ui.checkbox(&mut checked, &s.name).changed() {
-                            if checked {
-                                state.excluded.remove(&s.name);
-                            } else {
-                                state.excluded.insert(s.name.clone());
-                            }
+        });
+        crate::dialogs::rule(ui);
+        egui::ScrollArea::both().max_height(LIST_HEIGHT).show(ui, |ui| {
+            Grid::new(&[ColumnWidth::Content; 3]).fit(GridFit::Fixed).id_salt("publish_sheets_grid").show(ui, |ui, _| {
+                Text::new(crate::tl!("Layout")).role(TypeRole::BodyStrong).show(ui);
+                Text::new(crate::tl!("Page Setup")).role(TypeRole::BodyStrong).show(ui);
+                Text::new(crate::tl!("Plot Style")).role(TypeRole::BodyStrong).show(ui);
+                for s in &sheets {
+                    let mut checked = !state.excluded.contains(&s.name);
+                    if Checkbox::new(Bind::bound(&mut checked)).label(s.name.clone()).show(ui).response.changed() {
+                        if checked {
+                            state.excluded.remove(&s.name);
+                        } else {
+                            state.excluded.insert(s.name.clone());
                         }
-                        ui.label(&s.paper);
-                        ui.label(&s.ctb);
-                        ui.end_row();
                     }
-                });
-            });
-            ui.separator();
-            ui.checkbox(&mut state.single_pdf, crate::tl!("Publish to single multi-page PDF"));
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                let can_publish = selected_count > 0;
-                if ui.add_enabled(can_publish, egui::Button::new(crate::tl!("Publish..."))).clicked() {
-                    let chosen: Vec<String> = sheets.iter().filter(|s| !state.excluded.contains(&s.name)).map(|s| s.name.clone()).collect();
-                    do_publish = Some((chosen, state.single_pdf));
-                }
-                if ui.button(crate::tl!("Cancel")).clicked() {
-                    *open = false;
+                    Text::new(s.paper.clone()).show(ui);
+                    Text::new(s.ctb.clone()).show(ui);
                 }
             });
         });
+        crate::dialogs::rule(ui);
+        Checkbox::new(Bind::bound(&mut state.single_pdf)).label(crate::tl!("Publish to single multi-page PDF")).show(ui);
+        ui.add_space(6.0);
+        Row::new().show(ui, |ui, _| {
+            let can_publish = selected_count > 0;
+            if Button::new(crate::tl!("Publish...")).enabled(can_publish).show(ui).clicked() {
+                let chosen: Vec<String> = sheets.iter().filter(|s| !state.excluded.contains(&s.name)).map(|s| s.name.clone()).collect();
+                do_publish = Some((chosen, state.single_pdf));
+            }
+            if Button::new(crate::tl!("Cancel")).show(ui).clicked() {
+                *open = false;
+            }
+        });
+    });
     if !keep_open {
         *open = false;
     }
@@ -385,22 +441,24 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         }
     };
     let (mut close, mut print) = (false, false);
-    egui::Window::new("Plot Preview").open(open).collapsible(false).resizable(false).show(ctx, |ui| {
+    crate::dialogs::tool(ctx, egui::Id::unique("Plot Preview"), Dialog::new("Plot Preview").opened(Bind::bound(open)), |ui| {
         match &preview.shown {
             Ok((tex, info)) => {
-                ui.label(info);
+                Text::new(info.to_string()).show(ui);
                 let size = tex.size_vec2();
-                let k = (760.0 / size.x).min(540.0 / size.y).min(1.0);
-                ui.image((tex.id(), size * k));
+                // Leave room for the title, paper description and print actions.
+                let height = (crate::dialogs::tool_height(ctx) - 104.0).clamp(1.0, 540.0);
+                let k = (760.0 / size.x).min(height / size.y).min(1.0);
+                crate::framework::preview(ui, tex, size * k);
             }
             Err(e) => {
-                ui.label(e);
+                Text::new(e.to_string()).show(ui);
             }
         }
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            print = ui.button("Print...").clicked();
-            close = ui.button("Close").clicked();
+        Row::new().show(ui, |ui, _| {
+            print = Button::new("Print...").show(ui).clicked();
+            close = Button::new("Close").show(ui).clicked();
         });
     });
     if crate::framework::escape_pressed(ctx) {
@@ -739,6 +797,32 @@ mod tests {
         app.finish_pick(&ctx);
         assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("line"), "LINE was not cancelled");
         assert!(status(&app).starts_with("APPLOAD: another command started"), "{:?}", app.status);
+    }
+
+    #[test]
+    fn publish_keeps_sheet_actions_visible() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let (mut app, _) = app();
+        for sheet in 3..=20 {
+            app.run("layout.new", json!({ "name": format!("Layout{sheet}") })).unwrap();
+        }
+        let mut h = egui_kittest::Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(egui::vec2(900.0, 600.0))
+            .build_ui_state(|ui, app: &mut CadApp| super::publish_dialog(app, ui.ctx(), &mut true), app);
+        h.run_steps(4);
+        let dialog = h.get_by_role_and_label(Role::Dialog, "Batch Publish").rect();
+        for action in ["Publish...", "Cancel"] {
+            let button = h.get_by_role_and_label(Role::Button, action).rect();
+            assert!(
+                button.height() >= 20.0 && dialog.contains_rect(button),
+                "{action} must stay visible below a long list of sheets, got {button:?} in {dialog:?}"
+            );
+        }
+        h.get_by_label("Clear All").click();
+        h.run_steps(3);
+        assert!(h.get_by_label("Publish...").accesskit_node().is_disabled());
     }
 
     #[test]

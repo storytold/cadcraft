@@ -27,6 +27,9 @@ fn harness(app: CadApp) -> Harness<'static, CadApp> {
 fn unnamed_text_inputs(h: &Harness<'_, CadApp>) -> Vec<String> {
     let text_inputs = h.query_all_by_role(Role::TextInput).chain(h.query_all_by_role(Role::MultilineTextInput));
     text_inputs
+        // Craft folds its private egui editor into the public field. Only the latter
+        // is part of the accessible controls.
+        .filter(|node| !node.accesskit_node().is_hidden())
         .filter(|node| {
             let node = node.accesskit_node();
             node.label().as_deref().is_none_or(str::is_empty) && node.labelled_by().next().is_none()
@@ -83,7 +86,11 @@ fn parameters_manager_fields_have_a_semantic_label() {
     let h = harness(app);
     let unnamed = unnamed_text_inputs(&h);
     assert!(unnamed.is_empty(), "unnamed text inputs in the Parameters Manager: {unnamed:?}");
-    let labels: Vec<String> = h.query_all_by_role(Role::TextInput).filter_map(|node| node.accesskit_node().label()).collect();
+    let labels: Vec<String> = h
+        .query_all_by_role(Role::TextInput)
+        .filter(|node| !node.accesskit_node().is_hidden())
+        .filter_map(|node| node.accesskit_node().label())
+        .collect();
     assert!(labels.iter().any(|label| label == "user1"), "the first expression field is named by its parameter: {labels:?}");
     assert!(labels.iter().any(|label| label == "user2"), "the second expression field is named by its parameter: {labels:?}");
 }
@@ -136,4 +143,55 @@ fn options_proxy_objects_choice_is_a_named_combo_box_with_its_value() {
     let combo = h.get_by_role_and_label(Role::ComboBox, "Proxy objects of opened drawings");
     assert_eq!(combo.accesskit_node().value().as_deref(), Some("Stay as they were read"));
     assert!(combo.accesskit_node().labelled_by().next().is_some(), "labelled by the visible label");
+}
+
+#[test]
+fn linetype_scale_field_is_visible_below_a_scrolling_list() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.run("linetype", json!({ "load": "*" })).unwrap();
+    menus::activate(&mut app, "linetype");
+    let mut h = harness(app);
+    h.run_steps(6);
+    let window = h.get_by_role_and_label(Role::Dialog, "Linetype Manager").rect();
+    let scale = h.get_by_role_and_label(Role::TextInput, "Global scale factor").rect();
+    assert!(
+        window.contains_rect(scale) && scale.height() >= h.ctx.global_style().spacing.interact_size.y - 1.0,
+        "clipped scale field {scale:?} in {window:?}"
+    );
+}
+
+#[test]
+fn drawing_tools_keep_footer_buttons_visible_in_a_short_window() {
+    for (tool, title, buttons) in [
+        ("hatch", "Hatch and Gradient", &["OK", "Cancel"][..]),
+        ("plot", "Plot", &["Apply to Layout", "Preview", "OK", "Cancel"]),
+        ("preview", "Plot Preview", &["Print...", "Close"]),
+    ] {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.run("ui.sample", json!({})).unwrap();
+        if tool == "preview" {
+            cadcraft_ui_egui::exchange::route(&mut app, tool).unwrap();
+        } else {
+            app.ui.dialog = Some(tool.into());
+        }
+        let mut h =
+            Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(900.0, 600.0)).build_ui_state(
+                |ui, app: &mut CadApp| {
+                    app.logic(ui.ctx());
+                    app.ui(ui);
+                },
+                app,
+            );
+        h.run_steps(9);
+        if tool == "plot" {
+            h.get_by_role_and_label(Role::Button, "Plot several sheets").click();
+            h.run_steps(12);
+        }
+        let dialog = h.get_by_role_and_label(Role::Dialog, title).rect();
+        let min_height = h.ctx.global_style().spacing.interact_size.y - 1.0;
+        for label in buttons {
+            let rect = h.query_all_by_role_and_label(Role::Button, label).last().unwrap().rect();
+            assert!(dialog.contains_rect(rect) && rect.height() >= min_height, "{label} clipped in {title} at {rect:?} in {dialog:?}");
+        }
+    }
 }

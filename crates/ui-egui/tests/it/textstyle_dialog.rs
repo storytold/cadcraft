@@ -64,7 +64,7 @@ fn textstyle_automation_does_not_open_the_fallback_dialog() {
 /// The test window. The dialog lists the fonts of the machine the test runs on, and a family can be
 /// named in a script egui's own fonts lack (Arabic, on macOS): those names draw as boxes here.
 fn window() -> egui_kittest::HarnessBuilder<CadApp> {
-    Harness::builder().with_size(vec2(1000.0, 560.0)).allow_missing_glyphs()
+    Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(vec2(1000.0, 560.0)).allow_missing_glyphs()
 }
 
 /// The dialog open on a new drawing after `setup`.
@@ -93,36 +93,42 @@ fn harness(setup: impl FnOnce(&mut CadApp), render: bool) -> Harness<'static, Ca
     h
 }
 
-/// Clicks the button (or list entry) `label`.
+/// Clicks the picker option `label`.
+fn pick(h: &mut Harness<'static, CadApp>, label: &str) {
+    h.get(by().label(label).role(Role::ListBoxOption)).click();
+    h.run_steps(3);
+}
+
+fn search_font(h: &mut Harness<'static, CadApp>, name: &str) {
+    h.input_mut().events.push(egui::Event::Text(name.into()));
+    h.run_steps(3);
+}
+
 fn click(h: &mut Harness<'static, CadApp>, label: &str) {
     h.get(by().label(label).role(Role::Button)).click();
     h.run_steps(3);
 }
 
-/// Clicks the entry `label` of the context menu that is open. The dialog has a button of the same
-/// name (Rename), and the menu's entry comes after it: with only one match the menu is not open,
-/// and that button is not clicked in its place.
+/// Select the menu entry, independently of the main button with the same label.
 fn click_menu_item(h: &mut Harness<'static, CadApp>, row: &str, label: &str) {
     let entry = open_menu(h, row, label);
     menu_entry(h, label, entry).click();
     h.run_steps(3);
 }
 
-/// Opens row `row`'s context menu and returns where its entry `label` is: the button that came
-/// with the menu, never the dialog's own button of the same name (the tree's order between the
-/// two is not fixed, and the dialog's may be the enabled one)
+/// Verify that a secondary click opened the row menu and added the expected item.
 fn open_menu(h: &mut Harness<'static, CadApp>, row: &str, label: &str) -> egui::Rect {
-    let before: Vec<egui::Rect> = h.get_all(by().label(label).role(Role::Button)).map(|n| n.rect()).collect();
+    let before: Vec<egui::Rect> = h.query_all(by().label(label).role(Role::MenuItem)).map(|n| n.rect()).collect();
     h.get(by().label(row).role(Role::Button)).click_secondary();
     h.run_steps(3);
-    let after: Vec<egui::Rect> = h.get_all(by().label(label).role(Role::Button)).map(|n| n.rect()).collect();
+    let after: Vec<egui::Rect> = h.get_all(by().label(label).role(Role::MenuItem)).map(|n| n.rect()).collect();
     assert_eq!(after.len(), before.len() + 1, "the context menu is open and has {label}");
     after.into_iter().find(|r| !before.contains(r)).expect("the menu's entry")
 }
 
 /// The context menu's entry `label` at `rect` (see [`open_menu`]).
 fn menu_entry<'h>(h: &'h Harness<'static, CadApp>, label: &'h str, rect: egui::Rect) -> egui_kittest::Node<'h> {
-    h.get_all(by().label(label).role(Role::Button)).find(|n| n.rect() == rect).expect("the menu's entry is still there")
+    h.get_all(by().label(label).role(Role::MenuItem)).find(|n| n.rect() == rect).expect("the menu's entry is still there")
 }
 
 /// Ticks or clears the checkbox `label`.
@@ -136,7 +142,7 @@ fn enabled(h: &Harness<'static, CadApp>, label: &str) -> bool {
 }
 
 fn field<'h>(h: &'h Harness<'static, CadApp>, shown: &'h str) -> egui_kittest::Node<'h> {
-    h.get(by().role(Role::TextInput).value(shown))
+    h.get(by().role(Role::TextInput).value(shown).predicate(|n| !n.is_hidden()))
 }
 
 fn type_into(h: &mut Harness<'static, CadApp>, shown: &str, text: &str) {
@@ -246,7 +252,7 @@ fn an_emptied_field_says_why_and_closing_forgets_the_note() {
     assert!(h.query_by_label(WHY).is_some(), "an emptied field is refused with the reason, not put back silently");
     assert_eq!(style(&h, "Standard").width_factor, 1.0);
     // Closed and opened again, the dialog shows the saved values and no old refusal.
-    click(&mut h, "Close");
+    click(&mut h, "Close Text Style");
     assert!(h.state().ui.dialog.is_none());
     h.state_mut().ui.dialog = Some("textstyle".into());
     h.run_steps(4);
@@ -320,8 +326,10 @@ fn an_installed_shx_font_can_be_selected_and_applied() {
     let mut h = dialog(|_| {});
     h.get(by().role(Role::ComboBox).value(cadcraft_fonts::BUILTIN_FONT)).click();
     h.run_steps(3);
-    type_into(&mut h, "", "cadcraft-textstyle-picker");
-    click(&mut h, name);
+    h.get(by().label("Search fonts").role(Role::TextInput)).type_text("cadcraft-textstyle-picker");
+    h.run_steps(2);
+    h.get(by().label(name).role(Role::ListBoxOption)).click();
+    h.run_steps(3);
     assert_ne!(style(&h, "Standard").font, name, "selection waits for Apply");
     click(&mut h, "Apply");
     assert_eq!(style(&h, "Standard").font, name);
@@ -359,7 +367,7 @@ fn leaving_edits_asks_first() {
     assert_eq!(style(&h, "Standard").oblique, 0.0, "the edits were dropped");
     // Now Notes is chosen: an edit, then Close, then Yes saves it.
     check(&mut h, "Backwards");
-    click(&mut h, "Close");
+    click(&mut h, "Close Text Style");
     click(&mut h, "Yes");
     assert!(style(&h, "Notes").backwards);
     assert!(h.state().ui.dialog.is_none(), "closed");
@@ -394,7 +402,7 @@ fn switching_drawings_discards_pending_edits() {
     // The new drawing's field shows its own height, not the 7 typed in the other drawing
     field(&h, "0.0000");
     assert!(h.query(by().value("7").role(Role::TextInput)).is_none(), "the typed 7 did not cross the switch");
-    click(&mut h, "Close");
+    click(&mut h, "Close Text Style");
     assert!(h.state().ui.dialog.is_none());
 }
 
@@ -517,7 +525,7 @@ fn set_current_rename_and_delete() {
     // In use only lists the current style and the styles in use.
     h.get(by().role(Role::ComboBox).value("All styles")).click();
     h.run_steps(3);
-    click(&mut h, "Styles in use");
+    pick(&mut h, "Styles in use");
     assert!(h.query(by().label("Unused").role(Role::Button)).is_none());
     h.get(by().label("Used").role(Role::Button));
 }
@@ -531,11 +539,11 @@ fn fonts_are_picked_by_family_and_style() {
     });
     h.get(by().role(Role::ComboBox).value(cadcraft_fonts::BUILTIN_FONT)).click();
     h.run_steps(3);
-    type_into(&mut h, "", "dialog test");
-    click(&mut h, "CADCraft Dialog Test");
+    search_font(&mut h, "dialog test");
+    pick(&mut h, "CADCraft Dialog Test");
     h.get(by().role(Role::ComboBox).value("Regular")).click();
     h.run_steps(3);
-    click(&mut h, "Bold");
+    pick(&mut h, "Bold");
     click(&mut h, "Apply");
     assert_eq!(style(&h, "Standard").font, "cadcraft-dialog-test-bd.ttf");
     // A font that isn't installed is shown as such.
@@ -692,10 +700,10 @@ fn textstyle_panel_keeps_focus_after_popup_and_drawing_switch() {
     h.get(by().label("Font Name").role(Role::ComboBox)).focus();
     h.run_steps(2);
     press(&mut h, Key::Enter);
-    h.get(by().label("CADCraft Stroke").role(Role::Button));
+    h.get(by().label("CADCraft Stroke").role(Role::ListBoxOption));
     press(&mut h, Key::Escape);
     h.run_steps(3);
-    assert!(h.query_all(by().label("CADCraft Stroke").role(Role::Button)).next().is_none());
+    assert!(h.query_all(by().label("CADCraft Stroke").role(Role::ListBoxOption)).next().is_none());
     assert_eq!(focus_name(&h).as_deref(), Some("Font Name"));
     h.get(by().label("Height").role(Role::TextInput)).focus();
     h.run_steps(2);
@@ -818,7 +826,7 @@ fn dialog_controls(h: &Harness<'static, CadApp>) -> Vec<(Role, String)> {
         let n = node.accesskit_node();
         let role = n.role();
         let control = matches!(role, Role::Button | Role::CheckBox | Role::ComboBox | Role::TextInput);
-        if control && !n.is_disabled() {
+        if control && !n.is_disabled() && !n.is_hidden() {
             out.push((role, n.label().unwrap_or_default()));
         }
         for c in node.children() {
@@ -888,8 +896,9 @@ fn the_keyboard_chooses_a_style_and_a_font_then_applies() {
     // The font by keyboard: the family list opens from the keys, and Enter takes the family.
     tab_to(&mut h, "Font Name");
     press(&mut h, Key::Enter);
-    h.get(by().label("CADCraft Keyboard Test").role(Role::Button));
-    tab_to(&mut h, "CADCraft Keyboard Test");
+    search_font(&mut h, "Keyboard Test");
+    h.get(by().label("CADCraft Keyboard Test").role(Role::ListBoxOption));
+    press(&mut h, Key::ArrowDown);
     press(&mut h, Key::Enter);
     assert_eq!(focus_name(&h).as_deref(), Some("Font Name"), "choosing a family gives the focus back to the font box");
     // Apply from the keys.
@@ -952,9 +961,10 @@ fn a_menu_choice_that_turns_off_the_control_last_focused_leaves_the_focus_in_the
     press(&mut h, Key::Enter);
     // The main Set Current button has the focus; the menu's Set Current turns that button off.
     tab_to(&mut h, "Set Current");
-    let entry = open_menu(&mut h, "Spare", "Set Current");
-    menu_entry(&h, "Set Current", entry).focus();
-    h.run_steps(2);
+    open_menu(&mut h, "Spare", "Set Current");
+    // The pointer opened the menu. Home selects its first command for the keyboard.
+    press(&mut h, Key::Home);
+    assert_eq!(focus_role_and_name(&h), Some((Role::MenuItem, "Set Current".to_owned())));
     press(&mut h, Key::Enter);
     h.run_steps(4);
     assert_eq!(h.state().session.doc().unwrap().header.str("TEXTSTYLE", ""), "Spare", "the menu made Spare current");
@@ -969,7 +979,7 @@ fn a_filter_choice_that_hides_the_last_focused_row_leaves_the_focus_in_the_dialo
     tab_to(&mut h, "Spare");
     h.get(by().role(Role::ComboBox).label("Styles")).click();
     h.run_steps(3);
-    tab_to(&mut h, "Styles in use");
+    press(&mut h, Key::ArrowDown);
     press(&mut h, Key::Enter);
     h.run_steps(4);
     assert!(h.query_all(by().label("Spare").role(Role::Button)).next().is_none(), "the filter hides Spare");
@@ -1027,9 +1037,9 @@ fn escape_cancels_the_innermost_thing_before_it_closes_the_dialog() {
     // The font list: Escape closes the list, not the dialog.
     tab_to(&mut h, "Font Name");
     press(&mut h, Key::Enter);
-    h.get(by().label("CADCraft Stroke").role(Role::Button));
+    h.get(by().label("CADCraft Stroke").role(Role::ListBoxOption));
     press(&mut h, Key::Escape);
-    assert!(h.query_all(by().label("CADCraft Stroke").role(Role::Button)).next().is_none(), "Escape closes the font list");
+    assert!(h.query_all(by().label("CADCraft Stroke").role(Role::ListBoxOption)).next().is_none(), "Escape closes the font list");
     assert_eq!(h.state().ui.dialog.as_deref(), Some("textstyle"), "and the dialog stays open");
     assert_eq!(focus_name(&h).as_deref(), Some("Font Name"), "the focus returns to the font box");
     // The New page: Escape goes back to the styles, as its Cancel button does.
@@ -1083,7 +1093,7 @@ fn a_second_escape_after_a_closed_font_list_closes_the_dialog() {
     let mut h = dialog(|_| {});
     tab_to(&mut h, "Font Name");
     press(&mut h, Key::Enter);
-    h.get(by().label("CADCraft Stroke").role(Role::Button));
+    h.get(by().label("CADCraft Stroke").role(Role::ListBoxOption));
     press(&mut h, Key::Escape);
     assert_eq!(h.state().ui.dialog.as_deref(), Some("textstyle"), "the first Escape closes only the list");
     // No Tab and no pointer in between: the focus is where the dialog's Escape finds it.
@@ -1112,9 +1122,9 @@ fn a_choice_by_the_keyboard_closes_the_style_filter_list_and_keeps_the_focus() {
     let mut h = dialog(|_| {});
     tab_to(&mut h, "Styles");
     press(&mut h, Key::Enter);
-    tab_to(&mut h, "Styles in use");
+    press(&mut h, Key::ArrowDown);
     press(&mut h, Key::Enter);
-    assert!(h.query_all(by().label("Styles in use").role(Role::Button)).next().is_none(), "the list closed");
+    assert!(h.query_all(by().label("Styles in use").role(Role::ListBoxOption)).next().is_none(), "the list closed");
     assert_eq!(focus_name(&h).as_deref(), Some("Styles"), "the focus is on the filter box");
     assert_eq!(h.get(by().role(Role::ComboBox).label("Styles")).accesskit_node().value().as_deref(), Some("Styles in use"));
     // And the dialog still has the keys: the next Escape closes it.
@@ -1169,7 +1179,7 @@ fn a_click_on_another_window_while_a_list_is_open_takes_the_keys_from_the_dialog
     h.run_steps(4);
     tab_to(&mut h, "Font Name");
     press(&mut h, Key::Enter);
-    h.get(by().label("CADCraft Stroke").role(Role::Button));
+    h.get(by().label("CADCraft Stroke").role(Role::ListBoxOption));
     // A click on the other window's title bar closes the list.
     let other = h.get(by().label("Other window").role(Role::Window)).rect();
     let click = other.left_top() + vec2(30.0, 8.0);
@@ -1184,7 +1194,7 @@ fn a_click_on_another_window_while_a_list_is_open_takes_the_keys_from_the_dialog
         });
     }
     h.run_steps(3);
-    assert!(h.query_all(by().label("CADCraft Stroke").role(Role::Button)).next().is_none(), "the click closed the list");
+    assert!(h.query_all(by().label("CADCraft Stroke").role(Role::ListBoxOption)).next().is_none(), "the click closed the list");
     press(&mut h, Key::Escape);
     assert_eq!(h.state().ui.dialog.as_deref(), Some("textstyle"), "the person went to the other window: its Escape is not the dialog's");
 }
@@ -1211,7 +1221,7 @@ fn a_click_on_an_editor_over_the_drawing_while_a_list_is_open_takes_the_keys_fro
     h.run_steps(4);
     tab_to(&mut h, "Font Name");
     press(&mut h, Key::Enter);
-    h.get(by().label("CADCraft Stroke").role(Role::Button));
+    h.get(by().label("CADCraft Stroke").role(Role::ListBoxOption));
     // A click on the editor closes the list and gives the editor the focus.
     let click = h.get(by().label("Editor field").role(Role::TextInput)).rect().center();
     h.input_mut().events.push(egui::Event::PointerMoved(click));
@@ -1225,7 +1235,7 @@ fn a_click_on_an_editor_over_the_drawing_while_a_list_is_open_takes_the_keys_fro
         });
     }
     h.run_steps(4);
-    assert!(h.query_all(by().label("CADCraft Stroke").role(Role::Button)).next().is_none(), "the click closed the list");
+    assert!(h.query_all(by().label("CADCraft Stroke").role(Role::ListBoxOption)).next().is_none(), "the click closed the list");
     assert_eq!(focus_name(&h).as_deref(), Some("Editor field"), "the editor has the focus");
     press(&mut h, Key::Escape);
     assert_eq!(h.state().ui.dialog.as_deref(), Some("textstyle"), "the Escape was the editor's, not the dialog's");
@@ -1251,7 +1261,7 @@ fn a_click_on_a_window_over_the_dialog_takes_the_keys_from_it() {
     );
     h.run_steps(4);
     // The other window opens over the middle of the dialog, so a click on it is inside the dialog's area.
-    let area = h.get(by().label("Text Style").role(Role::Window)).rect();
+    let area = h.get(by().label("Text Style").role(Role::Dialog)).rect();
     at.set(Some(area.center() - vec2(60.0, 40.0)));
     h.run_steps(4);
     let other = h.get(by().label("Other window").role(Role::Window)).rect();
@@ -1290,9 +1300,11 @@ fn escape_after_a_closed_context_menu_closes_the_dialog() {
     // The context menu is the pointer's way to Set Current, Rename and Delete.
     h.get(by().label("Spare").role(Role::Button)).click_secondary();
     h.run_steps(3);
-    assert_eq!(h.query_all(by().label("Rename").role(Role::Button)).count(), 2, "the menu's entry and the dialog's own button");
+    h.get(by().label("Rename").role(Role::MenuItem));
+    h.get(by().label("Rename").role(Role::Button));
     press(&mut h, Key::Escape);
-    assert_eq!(h.query_all(by().label("Rename").role(Role::Button)).count(), 1, "Escape closes the menu: only the dialog's own button is left");
+    assert!(h.query(by().label("Rename").role(Role::MenuItem)).is_none(), "Escape closes the menu");
+    h.get(by().label("Rename").role(Role::Button));
     assert_eq!(h.state().ui.dialog.as_deref(), Some("textstyle"), "and leaves the dialog open");
     // The focus is nowhere now, and the next Escape still reaches the dialog.
     press(&mut h, Key::Escape);
@@ -1318,15 +1330,17 @@ fn a_font_list_closed_while_another_window_has_the_focus_does_not_take_it_back()
     h.run_steps(4);
     tab_to(&mut h, "Font Name");
     press(&mut h, Key::Enter);
-    h.get(by().label("CADCraft Stroke").role(Role::Button));
+    h.get(by().label("CADCraft Stroke").role(Role::ListBoxOption));
+    h.run_steps(3);
+    assert_eq!(focus_name(&h).as_deref(), Some("Search fonts"));
     // The focus moves to the other window while the list stays open (set up through the
     // accessibility tree, as a screen reader would).
     h.get(by().label("Other field").role(Role::TextInput)).focus();
     h.run_steps(3);
     assert_eq!(focus_name(&h).as_deref(), Some("Other field"));
-    h.get(by().label("CADCraft Stroke").role(Role::Button));
+    h.get(by().label("CADCraft Stroke").role(Role::ListBoxOption));
     press(&mut h, Key::Escape);
-    assert!(h.query_all(by().label("CADCraft Stroke").role(Role::Button)).next().is_none(), "Escape closes the list");
+    assert!(h.query_all(by().label("CADCraft Stroke").role(Role::ListBoxOption)).next().is_none(), "Escape closes the list");
     // Escape clears the focus or leaves it with the other window; no control of the dialog may take it.
     assert!(
         matches!(focus_name(&h).as_deref(), None | Some("Other field")),
@@ -1396,7 +1410,7 @@ fn a_chosen_style_hidden_by_the_filter_still_leaves_the_dialog_a_focus() {
     click(&mut h, "Spare");
     h.get(by().role(Role::ComboBox).label("Styles")).click();
     h.run_steps(3);
-    click(&mut h, "Styles in use");
+    pick(&mut h, "Styles in use");
     assert!(h.query_all(by().label("Spare").role(Role::Button)).next().is_none(), "the filter hides Spare");
     // Closed and opened again, the dialog still takes the focus: on the first style it shows.
     press(&mut h, Key::Escape);

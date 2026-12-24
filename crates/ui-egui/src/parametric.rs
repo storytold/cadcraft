@@ -8,6 +8,14 @@
 
 use cadcraft_doc::{ConstraintKind, DistAxis, Drawing, EntityKind, GeomRef, Handle, Sub};
 use cadcraft_geom::Vec2;
+use craft::theme::variant::Tone;
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Bind, Props as _, Show as _};
+use craft::ui::dialog::Dialog;
+use craft::ui::display::{Shade, Text};
+use craft::ui::runtime::focus::FocusRequest;
+use craft::ui::style::TypeRole;
+use craft::ui::text::TextField;
 use egui::{Color32, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -69,6 +77,8 @@ struct InlineEdit {
     original: String,
     buf: String,
     at: Pos2,
+    opened_at: u64,
+    needs_focus: bool,
 }
 
 /// Per-drawing-revision cache of the constraint glyphs (inspect is not free on big drawings).
@@ -526,8 +536,11 @@ pub fn take_keyboard(app: &mut CadApp) -> bool {
 }
 
 pub fn dismiss_inline(app: &mut CadApp, ctx: &egui::Context) {
-    if app.canvas.param.editing.take().is_some() {
-        ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(egui::Id::unique("dimcon_edit_te")));
+    if app.canvas.param.editing.take().is_some()
+        && craft::ui::runtime::focus::is_focused(ctx, egui::Id::unique("dimcon_edit_te"))
+        && let Some(widget) = ctx.memory(|m| m.focused())
+    {
+        ctx.memory_mut(|m| m.surrender_focus(widget));
     }
     app.canvas.param.took_keyboard = false;
 }
@@ -537,9 +550,7 @@ pub fn draw_overlay(app: &mut CadApp, ui: &mut egui::Ui, painter: &egui::Painter
     refresh(app);
     let Ok(d) = app.session.doc() else { return };
     if d.constraints.is_empty() {
-        if app.canvas.param.editing.take().is_some() {
-            ui.ctx().data_mut(|d| d.remove::<egui::text_edit::TextEditState>(egui::Id::unique("dimcon_edit_te")));
-        }
+        dismiss_inline(app, ui.ctx());
         return;
     }
     let t = Tokens::get();
@@ -557,14 +568,13 @@ fn act_take(app: &mut CadApp, act: Option<Act>, ui: &mut egui::Ui) -> Option<()>
     let te_id = egui::Id::unique("dimcon_edit_te");
     let uid = app.session.state().ok()?.uid;
     if let Some(Act::Edit(name, expr, at)) = act {
-        ui.ctx().data_mut(|d| d.remove::<egui::text_edit::TextEditState>(te_id));
-        app.canvas.param.editing = Some(InlineEdit { uid, name, original: expr.clone(), buf: expr, at });
+        let opened_at = ui.ctx().cumulative_pass_nr();
+        app.canvas.param.editing = Some(InlineEdit { uid, name, original: expr.clone(), buf: expr, at, opened_at, needs_focus: true });
     }
     // The inline expression editor.
     let mut edit = app.canvas.param.editing.clone()?;
     if edit.uid != uid {
-        ui.ctx().data_mut(|d| d.remove::<egui::text_edit::TextEditState>(te_id));
-        app.canvas.param.editing = None;
+        dismiss_inline(app, ui.ctx());
         return None;
     }
     app.canvas.param.took_keyboard = true;
@@ -572,20 +582,26 @@ fn act_take(app: &mut CadApp, act: Option<Act>, ui: &mut egui::Ui) -> Option<()>
     egui::Area::new(egui::Id::unique("dimcon_edit")).order(egui::Order::Foreground).fixed_pos(edit.at - vec2(0.0, 12.0)).show(ui.ctx(), |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
             ui.horizontal(|ui| {
-                let label = ui.label(format!("{} =", edit.name));
-                let opening = egui::TextEdit::load_state(ui.ctx(), te_id).is_none();
-                let r = ui.add(egui::TextEdit::singleline(&mut edit.buf).desired_width(140.0).id(te_id)).labelled_by(label.id);
-                if opening {
-                    r.request_focus();
-                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), te_id) {
-                        let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(edit.buf.chars().count()));
-                        state.cursor.set_char_range(Some(all));
-                        state.store(ui.ctx(), te_id);
-                    }
+                let caption = format!("{} =", edit.name);
+                let label = Text::new(caption.clone()).show(ui);
+                let mut field = TextField::new(caption, Bind::bound(&mut edit.buf))
+                    .id(te_id)
+                    .edit_target((uid, &edit.name, edit.opened_at))
+                    .limit(None)
+                    .width_chars(16)
+                    .select_on_focus()
+                    .submits();
+                // The first pass of a new egui area only measures it. A sizing pass
+                // registers no focus stops, so make the request on the first live pass.
+                if edit.needs_focus && !ui.is_sizing_pass() {
+                    field = field.request_focus(FocusRequest::Take);
+                    edit.needs_focus = false;
                 }
-                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                let r = field.show(ui);
+                r.response.labelled_by(label.id);
+                if r.escaped {
                     done = Some(false);
-                } else if r.lost_focus() {
+                } else if r.submitted || r.text_lost_focus {
                     let trimmed = edit.buf.trim();
                     done = Some(!trimmed.is_empty() && trimmed != edit.original.trim());
                 }
@@ -594,12 +610,10 @@ fn act_take(app: &mut CadApp, act: Option<Act>, ui: &mut egui::Ui) -> Option<()>
     });
     match done {
         Some(true) => {
-            ui.ctx().data_mut(|d| d.remove::<egui::text_edit::TextEditState>(te_id));
             app.canvas.param.editing = None;
             let _ = app.run("parameters", json!({ "name": edit.name, "expr": edit.buf.trim() }));
         }
         Some(false) => {
-            ui.ctx().data_mut(|d| d.remove::<egui::text_edit::TextEditState>(te_id));
             app.canvas.param.editing = None;
         }
         None => app.canvas.param.editing = Some(edit),
@@ -644,7 +658,6 @@ struct Row {
 
 /// The Parameters Manager (PARAMETERS): name / expression / value; edit, add, delete.
 pub fn parameters_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
-    let t = Tokens::get();
     let rows: Vec<Row> = app
         .session
         .execute("parameters", &json!({}))
@@ -655,17 +668,18 @@ pub fn parameters_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool)
     let filter_id = egui::Id::unique("par_filter");
     let mut filter = ctx.data_mut(|d| d.get_temp::<String>(filter_id)).unwrap_or_default();
     let mut action: Option<Value> = None;
-    // The name being renamed in place: (old name, text typed so far).
-    let rename_id = egui::Id::unique("par_rename");
-    let mut renaming = ctx.data_mut(|d| d.get_temp::<(String, String)>(rename_id));
-    egui::Window::new(crate::tl!("Parameters Manager"))
-        .id(egui::Id::unique("Parameters Manager"))
-        .open(open)
-        .default_size(vec2(560.0, 300.0))
-        .resizable(true)
-        .show(ctx, |ui| {
+    // The name being renamed in place: (old name, text typed so far, opening).
+    let drawing = app.session.state().ok().map(|s| s.uid);
+    let rename_id = egui::Id::unique(("par_rename", drawing));
+    let mut renaming = ctx.data_mut(|d| d.get_temp::<(String, String, bool)>(rename_id));
+    crate::dialogs::tool(
+        ctx,
+        egui::Id::unique("Parameters Manager"),
+        Dialog::new(crate::tl!("Parameters Manager")).opened(Bind::bound(open)).resizable(true).overlay(|layer| layer.size(vec2(560.0, 300.0))),
+        |ui| {
             ui.horizontal(|ui| {
-                if ui.button(crate::tl!("ƒx  New User Parameter")).on_hover_text(crate::tl!("Creates a user parameter")).clicked() {
+                if Button::new(crate::tl!("ƒx  New User Parameter")).show(ui).response.on_hover_text(crate::tl!("Creates a user parameter")).clicked()
+                {
                     let mut n = 1;
                     while rows.iter().any(|r| r.name == format!("user{n}")) {
                         n += 1;
@@ -673,72 +687,74 @@ pub fn parameters_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool)
                     action = Some(json!({ "name": format!("user{n}"), "expr": "1" }));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut filter).hint_text(crate::tl!("Search for parameter")).desired_width(170.0))
-                        .accessible_name(crate::tl!("Search for parameter"));
+                    TextField::new(crate::tl!("Search for parameter"), Bind::bound(&mut filter))
+                        .placeholder(crate::tl!("Search for parameter"))
+                        .limit(None)
+                        .width_chars(19)
+                        .keeps_on_escape()
+                        .show(ui);
                 });
             });
-            ui.separator();
+            crate::dialogs::rule(ui);
             let f = filter.to_ascii_lowercase();
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
                 egui::Grid::new("par_grid").striped(true).num_columns(5).spacing(vec2(12.0, 4.0)).min_col_width(60.0).show(ui, |ui| {
                     for h in ["Name", "Expression", "Value", "Type", ""] {
-                        ui.label(egui::RichText::new(crate::i18n::t(h)).strong());
+                        Text::new(crate::i18n::t(h).to_string()).role(TypeRole::BodyStrong).show(ui);
                     }
                     ui.end_row();
                     for (kind, title) in [("dimensional", "Dimensional Constraint Parameters"), ("user", "User Parameters")] {
                         let group: Vec<&Row> =
                             rows.iter().filter(|r| r.kind == kind && (f.is_empty() || r.name.to_ascii_lowercase().contains(&f))).collect();
-                        ui.label(egui::RichText::new(crate::i18n::t(title)).color(t.text_dim).small());
+                        let heading = crate::i18n::t(title).to_string();
+                        Text::new(heading.clone()).sample(heading).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
                         ui.end_row();
                         for r in group {
-                            let mut name_label = None;
-                            if let Some((old, buf)) = renaming.as_mut().filter(|(old, _)| *old == r.name) {
-                                if let Some(name) = rename_field(ui, rename_id.with("te"), old, buf) {
+                            if let Some((old, buf, opening)) = renaming.as_mut().filter(|(old, _, _)| *old == r.name) {
+                                if let Some(name) = rename_field(ui, rename_id.with("te"), old, buf, std::mem::take(opening)) {
                                     if !name.is_empty() && name != *old {
                                         action = Some(json!({ "name": old.clone(), "rename": name }));
                                     }
                                     renaming = None;
                                 }
                             } else {
-                                let label = ui.add(egui::Label::new(&r.name).selectable(false).sense(egui::Sense::click()));
+                                let label = crate::dialogs::choice(ui, r.name.clone(), false, false).response.clone();
                                 if label.double_clicked() {
-                                    renaming = Some((r.name.clone(), r.name.clone()));
+                                    renaming = Some((r.name.clone(), r.name.clone(), true));
                                 }
-                                name_label = Some(label.id);
                             }
-                            let id = egui::Id::unique(("par_expr", &r.name));
-                            if let Some(v) = expr_field(ui, id, &r.expr, name_label) {
+                            let id = egui::Id::unique(("par_expr", drawing, &r.name));
+                            if let Some(v) = named_expression(ui, id, &r.expr, &r.name, None).filter(|text| !text.is_empty()) {
                                 action = Some(json!({ "name": r.name, "expr": v }));
                             }
                             match (&r.value, &r.error) {
-                                (Some(v), _) => ui.label(trim_num(*v, 4)),
-                                (None, Some(e)) => {
-                                    ui.label(egui::RichText::new(crate::tl!("error")).color(Color32::from_rgb(0xff, 0x8a, 0x6a))).on_hover_text(e)
-                                }
-                                _ => ui.label(""),
+                                (Some(v), _) => Text::new(trim_num(*v, 4)).show(ui),
+                                (None, Some(e)) => Text::new(crate::tl!("error")).tone(Tone::Warn).show(ui).on_hover_text(e),
+                                _ => Text::new("").show(ui),
                             };
-                            ui.label(
-                                egui::RichText::new(crate::i18n::t(if kind == "user" { "User" } else { r.description.as_str() })).color(t.text_dim),
-                            );
+                            Text::new(crate::i18n::t(if kind == "user" { "User" } else { r.description.as_str() }).to_string())
+                                .shade(Shade::Muted)
+                                .show(ui);
                             if kind == "user" {
-                                if ui.small_button(crate::tl!("Delete")).clicked() {
+                                if Button::new(crate::tl!("Delete")).size(craft::theme::ControlSize::Sm).show(ui).clicked() {
                                     action = Some(json!({ "delete": r.name }));
                                 }
                             } else {
-                                ui.label("");
+                                Text::new("").show(ui);
                             }
                             ui.end_row();
                         }
                     }
                 });
             });
-        });
+        },
+    );
     ctx.data_mut(|d| {
         d.insert_temp(filter_id, filter);
         if let Some(r) = renaming {
             d.insert_temp(rename_id, r);
         } else {
-            d.remove_temp::<(String, String)>(rename_id);
+            d.remove_temp::<(String, String, bool)>(rename_id);
         }
     });
     if let Some(p) = action {
@@ -748,25 +764,20 @@ pub fn parameters_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool)
 
 /// The in-place name editor: focused with the old name selected when it opens, so typing goes
 /// here and not to the command line. `Some` when it closes: the new name on Enter, `""` otherwise.
-fn rename_field(ui: &mut egui::Ui, id: egui::Id, old: &str, buf: &mut String) -> Option<String> {
-    // The id must be the same on every frame; `Id::unique` hashes its source deterministically.
-    // A `TextEdit` stores its state while it renders, so after requesting focus here the
-    // select-all range is loaded from that state and takes effect on the next frame.
-    let opening = egui::TextEdit::load_state(ui.ctx(), id).is_none();
-    let resp = ui.add(egui::TextEdit::singleline(buf).id(id).desired_width(120.0)).accessible_name(crate::tl!("Name"));
+fn rename_field(ui: &mut egui::Ui, id: egui::Id, old: &str, buf: &mut String, opening: bool) -> Option<String> {
+    let mut field =
+        TextField::new(crate::tl!("Name"), Bind::bound(buf)).id(id).edit_target(old).limit(None).width_chars(13).select_on_focus().submits();
     if opening {
-        resp.request_focus();
-        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) {
-            let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(old.chars().count()));
-            state.cursor.set_char_range(Some(all));
-            state.store(ui.ctx(), id);
-        }
+        field = field.request_focus(FocusRequest::Take);
     }
-    resp.lost_focus().then(|| {
-        let name = if ui.input(|i| i.key_pressed(egui::Key::Enter)) { buf.trim().to_string() } else { String::new() };
-        ui.ctx().data_mut(|d| d.remove::<egui::text_edit::TextEditState>(id));
-        name
-    })
+    let resp = field.show(ui);
+    if resp.submitted {
+        Some(buf.trim().to_owned())
+    } else if resp.escaped || resp.text_lost_focus {
+        Some(String::new())
+    } else {
+        None
+    }
 }
 
 /// A text field committing on Enter / focus loss when changed.
@@ -780,19 +791,43 @@ pub fn expr_field(ui: &mut egui::Ui, id: egui::Id, value: &str, label: Option<eg
 /// [`expr_field`], also committing a field the user emptied (as `""`), for a caller that refuses
 /// that entry and says why rather than quietly putting the value back.
 pub fn expr_commit(ui: &mut egui::Ui, id: egui::Id, value: &str, label: Option<egui::Id>) -> Option<String> {
-    let mut buf = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.to_string());
-    let resp = expr_editor(ui, id, &mut buf, label);
-    // Focus from memory: `Response::has_focus` is false while the OS window is unfocused,
-    // which dropped the pending edit (matches `palettes::edit_field`).
-    if ui.memory(|m| m.has_focus(id.with("te"))) {
-        ui.data_mut(|d| d.insert_temp(id, buf.clone()));
+    named_expression(ui, id, value, crate::tl!("Value"), label)
+}
+
+// Parameter labels become an editor themselves on double-click. Keep the expression's
+// name available while the corresponding label is absent from the accessibility tree.
+fn named_expression(ui: &mut egui::Ui, id: egui::Id, value: &str, name: &str, label: Option<egui::Id>) -> Option<String> {
+    let mut buf = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.to_owned());
+    let resp = expression_editor(ui, id, name, label, &mut buf);
+    if editing(ui, id, &resp) {
+        ui.data_mut(|d| d.insert_temp(id, buf));
     } else {
         ui.data_mut(|d| d.remove::<String>(id));
     }
-    (resp.lost_focus() && buf.trim() != value).then(|| buf.trim().to_string())
+    // Only a commit from this field can change a drawing. A pending value
+    // left over from a different document is not an edit.
+    resp.events.committed().map(|text| text.trim()).filter(|text| *text != value).map(str::to_owned)
 }
 
-/// The same editor, with its buffer owned by a longer-lived draft rather than the widget.
+fn expression_editor(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    name: &str,
+    label: Option<egui::Id>,
+    buf: &mut String,
+) -> craft::ui::contract::EditResponse<String> {
+    let resp = TextField::new(name.to_owned(), Bind::bound(buf)).id(id.with("te")).limit(None).width_chars(17).submits().show(ui);
+    if let Some(label) = label {
+        resp.response.clone().labelled_by(label);
+    }
+    resp
+}
+
+fn editing(ui: &egui::Ui, id: egui::Id, resp: &craft::ui::contract::EditResponse<String>) -> bool {
+    !resp.submitted && !resp.escaped && craft::ui::runtime::focus::is_focused(ui.ctx(), id.with("te"))
+}
+
+/// A docked editor owns its draft even when the panel is hidden.
 pub(crate) fn retained_expr_commit(
     ui: &mut egui::Ui,
     id: egui::Id,
@@ -801,23 +836,14 @@ pub(crate) fn retained_expr_commit(
     buffer: &mut Option<String>,
 ) -> Option<String> {
     let pending = buffer.is_some();
-    let mut buf = buffer.take().unwrap_or_else(|| value.to_string());
-    let resp = expr_editor(ui, id, &mut buf, label);
-    if ui.memory(|m| m.has_focus(id.with("te"))) {
+    let mut buf = buffer.take().unwrap_or_else(|| value.to_owned());
+    let resp = expression_editor(ui, id, crate::tl!("Value"), label, &mut buf);
+    if editing(ui, id, &resp) {
         *buffer = (buf != value).then_some(buf);
-        None
-    } else {
-        // A field may have lost its focus during passes in which its panel was hidden.
-        ((pending || resp.lost_focus()) && buf.trim() != value).then(|| buf.trim().to_string())
+        return None;
     }
-}
-
-fn expr_editor(ui: &mut egui::Ui, id: egui::Id, buf: &mut String, label: Option<egui::Id>) -> egui::Response {
-    let resp = ui.add(egui::TextEdit::singleline(buf).id(id.with("te")).desired_width(150.0));
-    match label {
-        Some(label) => resp.labelled_by(label),
-        None => resp.accessible_name(crate::tl!("Value")),
-    }
+    // The field can lose focus while its panel is hidden.
+    (!resp.escaped && (pending || resp.events.committed().is_some()) && buf.trim() != value).then(|| buf.trim().to_owned())
 }
 
 #[cfg(test)]
@@ -847,9 +873,11 @@ mod tests {
     #[test]
     fn pending_expression_survives_window_blur() {
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         let id = egui::Id::unique("e");
         frame(&ctx, true, vec![]);
-        ctx.memory_mut(|m| m.request_focus(id.with("te")));
+        use craft::ui::runtime::focus::{self, FocusTarget};
+        assert!(focus::request(&ctx, FocusTarget::Id(id.with("te"))));
         frame(&ctx, true, vec![egui::Event::Text("+2".into())]);
         frame(&ctx, false, vec![egui::Event::WindowFocused(false)]);
         frame(&ctx, true, vec![egui::Event::WindowFocused(true)]);

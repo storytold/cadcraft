@@ -39,7 +39,7 @@ fn frame<R>(
 fn opacity_of(shapes: &[egui::epaint::ClippedShape], text: &str) -> Option<u8> {
     fn find(shape: &egui::Shape, text: &str) -> Option<u8> {
         match shape {
-            egui::Shape::Text(s) if s.galley.text().contains(text) => Some(s.fallback_color.a()),
+            egui::Shape::Text(s) if s.galley.text().contains(text) => Some((f32::from(s.fallback_color.a()) * s.opacity_factor).round() as u8),
             egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, text)),
             _ => None,
         }
