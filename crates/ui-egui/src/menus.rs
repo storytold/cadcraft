@@ -92,6 +92,7 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("ui.toggle.toolsets", "Tool Sets", &["Window", "Tool Sets"], Some("Cmd+3")),
     ("ui.panel.properties", "Properties Inspector", &["Window", "Properties Inspector"], Some("Cmd+1")),
     ("ui.panel.layers", "Layers Palette", &["Window", "Layers Palette"], None),
+    ("ui.panel.textstyles", "Text Style Manager", &["Window", "Text Style Manager"], None),
     ("ui.toggle.quickcalc", "QuickCalc", &["Window", "QuickCalc"], Some("Cmd+8")),
     ("ui.panel.quickcalc", "QuickCalc", &[], None),
     ("ui.toggle.systemcursor", "Show System Cursor", &["View", "Accessibility", "Show System Cursor"], None),
@@ -171,6 +172,9 @@ fn route_ui_subsystems(app: &mut CadApp, id: &str, params: &Value) -> Option<Res
         return Some(r);
     }
     if let Some(r) = crate::wblock::route(app, id, params) {
+        return Some(r);
+    }
+    if let Some(r) = crate::attdefdlg::route(app, id, params) {
         return Some(r);
     }
     if let Some(r) = crate::managers::route(app, id, params) {
@@ -1280,6 +1284,10 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
     let mut queue: Vec<QueuedShortcut> = Vec::new();
     let mut seen_cmds: Vec<String> = Vec::new();
     let mut pasted_table = false;
+    // A Paste event in this frame may stay for the command line (or be rejected): do not run its
+    // keyboard chord too. Read it before `shortcut_actions` takes the frame's events.
+    let command_line_paste =
+        float_edits.iter().any(|e| matches!(e, egui::Event::Paste(_))) || ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
     for action in crate::clipboard::shortcut_actions(app, ctx, float_edits) {
         match action {
             crate::clipboard::ShortcutAction::Command(id) => {
@@ -1298,7 +1306,11 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
     }
     ctx.input_mut(|i| {
         for (s, id) in &pairs {
-            if i.consume_shortcut(s) && !(pasted_table && matches!(id.as_str(), "pasteclip" | "pasteblock")) && !seen_cmds.contains(id) {
+            if i.consume_shortcut(s)
+                && !(pasted_table && matches!(id.as_str(), "pasteclip" | "pasteblock"))
+                && !(command_line_paste && crate::clipboard::paste_id(id).is_some())
+                && !seen_cmds.contains(id)
+            {
                 seen_cmds.push(id.clone());
                 queue.push(QueuedShortcut::Command { id: id.clone(), from_clipboard: false });
             }

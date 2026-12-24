@@ -492,6 +492,14 @@ fn records_near(
 /// removed before it, or added. Further off it counts as changed, and its start is computed.
 const MAX_MOVED_ATTRIBS: usize = 64;
 
+/// Whether the text style `name` still draws its texts as `read`, the style it was then, does. The
+/// height last used with the style is no part of that: it is only offered for the next text.
+fn draws_as_read(d: &Drawing, name: &str, read: &cadcraft_doc::TextStyle) -> bool {
+    let default = cadcraft_doc::TextStyle::default();
+    let now = d.text_style(name).unwrap_or(&default);
+    now == read || *now == cadcraft_doc::TextStyle { last_height: now.last_height, ..read.clone() }
+}
+
 /// Whether `t` is as `original` was read, with the text style `style` it had then, in what
 /// places its baseline start relative to its alignment point ([`changed_since_read`]).
 fn as_read(d: &Drawing, t: &Text, original: &Text, style: &cadcraft_doc::TextStyle) -> bool {
@@ -509,7 +517,7 @@ fn as_read(d: &Drawing, t: &Text, original: &Text, style: &cadcraft_doc::TextSty
     same_offset
         && original.value == t.value
         && original.style == t.style
-        && d.text_style(&t.style).map_or_else(|| *style == cadcraft_doc::TextStyle::default(), |now| now == style)
+        && draws_as_read(d, &t.style, style)
         && original.halign == t.halign
         && original.valign == t.valign
         && relative_match(original.width_factor, t.width_factor)
@@ -547,7 +555,7 @@ fn imported_fit_height(d: &Drawing, t: &Text, original: &Text, style: &cadcraft_
     let scale = imported_fit_scale(original, t)?;
     let same = original.value == t.value
         && original.style == t.style
-        && d.text_style(&t.style).map_or_else(|| *style == cadcraft_doc::TextStyle::default(), |now| now == style)
+        && draws_as_read(d, &t.style, style)
         && original.halign == t.halign
         && original.valign == t.valign
         && original.oblique == t.oblique

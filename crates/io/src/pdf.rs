@@ -41,8 +41,15 @@ mod outline;
 
 /// PDF points per millimetre.
 const PT_PER_MM: f64 = 72.0 / 25.4;
+/// Chord tolerance on paper (mm), finer than a dot of a 2400 dpi plotter, so a small arc shows no flats.
+const TOLERANCE_MM: f64 = 0.005;
+/// How much flatter the arcs of a hatch with thousands of round loops may be, so that it is still
+/// filled: at most a dot of a 500 dpi plotter.
+const COARSER_HATCHES: &[f64] = &[3.0, 10.0];
 /// Largest sheet side we accept, in millimetres (PDF viewers cap pages at 200 inches anyway).
 const MAX_SHEET_MM: f64 = 5080.0;
+/// Maximum per-side variation treated as the same paper for a saved PDF half-turn.
+const SAME_PAPER_TOLERANCE_MM: f64 = 0.5;
 /// Most sheets (pages) in one file.
 pub const MAX_PAGES: usize = 256;
 /// Most PDF layers in one file; objects on further layers print without one.
@@ -85,8 +92,13 @@ pub struct PdfOptions {
     /// Model space only: plot this rectangle (drawing units), fitted to the printable area,
     /// instead of the extents. Ignored for layouts.
     pub window: Option<Bounds2>,
+    /// Model space, with [`PdfOptions::window`]: the twist (radians, as VIEWTWIST) of the view the
+    /// window was picked in (#3401). The window is then square to that view (drawing coordinates
+    /// turned by it about the origin) and the plot turns by it instead of by the current view, so
+    /// `Some(0.0)` plots unturned. `None`: a window in drawing coordinates, turned with the view.
+    pub twist: Option<f64>,
     /// The PLOT Display rectangle is already in the turned view's coordinates.
-    /// Other windows are in world coordinates and turn with the drawing.
+    /// Other windows without a [`PdfOptions::twist`] are in world coordinates and turn with the drawing.
     pub window_in_view: bool,
     /// Drawing layers become PDF layers (optional content groups). Default on.
     pub layers: bool,
@@ -134,6 +146,7 @@ impl Default for PdfOptions {
             compress: false,
             title: String::new(),
             window: None,
+            twist: None,
             window_in_view: false,
             layers: true,
             include_off_layers: false,
@@ -150,7 +163,8 @@ impl Default for PdfOptions {
 
 impl PdfOptions {
     /// Parse `{paper?, width?, height?, landscape?, fit?, scale?, center?, offset?: [x,y] mm,
-    /// lineweights?, compress?, title?, window?: [[x1, y1], [x2, y2]], margins?: [l, b, r, t] (mm),
+    /// lineweights?, compress?, title?, window?: [[x1, y1], [x2, y2]], twist?: degrees (with a
+    /// window, the view it is square to), margins?: [l, b, r, t] (mm),
     /// plotArea?: display (window already in view coordinates), hyperlinks?: bool,
     /// plotTransparency?: bool, modelView?: {twist: radians, center: [x, y]}}`.
     pub fn from_json(v: &Value) -> PdfOptions {
@@ -178,6 +192,7 @@ impl PdfOptions {
             compress: v.get("compress").and_then(Value::as_bool).unwrap_or(true),
             title: v.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
             window: window(v.get("window")),
+            twist: num("twist").map(f64::to_radians),
             window_in_view: v.get("plotArea").and_then(Value::as_str).is_some_and(|area| area.eq_ignore_ascii_case("display")),
             margins: margins(v.get("margins")),
             hyperlinks: v.get("hyperlinks").and_then(Value::as_bool).unwrap_or(true),
@@ -185,10 +200,6 @@ impl PdfOptions {
             plot_transparency: v.get("plotTransparency").and_then(Value::as_bool),
             model_view: model_view(v.get("modelView")),
         }
-    }
-
-    pub(crate) fn window_twist(&self, view_twist: Option<(f64, Vec2)>) -> Option<(f64, Vec2)> {
-        if self.window_in_view { None } else { view_twist }
     }
 }
 
@@ -612,13 +623,21 @@ pub(crate) fn with_saved_setup(d: &Drawing, space: &Space, o: &PdfOptions) -> Pd
     o
 }
 
-/// The model-space plot twist and centre: the live Model tab view [`PdfOptions::model_view`]
-/// when the engine supplied one, else the drawing's saved `*Active` viewport tile.
+/// The one twist (and its centre) a model-space plot turns by: that of the view its window was
+/// picked in ([`PdfOptions::twist`]), else the live Model tab view [`PdfOptions::model_view`] when
+/// the engine supplied one, else the drawing's saved `*Active` viewport tile.
 pub(crate) fn plot_view_twist(d: &Drawing, o: &PdfOptions) -> Option<(f64, Vec2)> {
-    match o.model_view {
-        Some((twist, center)) => Drawing::model_plot_twist(twist, center),
-        None => d.active_model_view_twist(),
+    match (o.window.and(o.twist), o.model_view) {
+        (Some(twist), _) => Drawing::model_plot_twist(twist, Vec2::ZERO),
+        (None, Some((twist, center))) => Drawing::model_plot_twist(twist, center),
+        (None, None) => d.active_model_view_twist(),
     }
+}
+
+/// How a plot turned by `twist` turns its window on the sheet: with the drawing, except a window
+/// already square to the turned view ([`PdfOptions::window_in_view`], or its own [`PdfOptions::twist`]).
+pub(crate) fn window_turn(o: &PdfOptions, twist: Option<(f64, Vec2)>) -> Option<(f64, Vec2)> {
+    twist.filter(|_| !o.window_in_view && o.twist.is_none())
 }
 
 /// The bounds of `b` turned by a plot's view twist about its centre (`b` itself without one).
@@ -635,12 +654,13 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     let o = &saved;
     let page = page_for(d, space, o)?;
     // The landscape flag accounts for the quarter-turn parity, but loses which of the two
-    // opposite directions the file requested. Use the saved direction only while its paper
-    // size and orientation still describe the effective setup (as the DXF writer does).
+    // opposite directions the file requested. Match the short and long sides independently of
+    // dimension order, allowing small device-reported size differences but not a change of
+    // paper or orientation.
     let half_turn = page.file_paper.is_some_and(|(w, h, rotation)| {
         matches!(rotation, 2 | 3)
-            && (w.min(h) - page.width_mm).abs() < 1e-6
-            && (w.max(h) - page.height_mm).abs() < 1e-6
+            && (w.min(h) - page.width_mm.min(page.height_mm)).abs() <= SAME_PAPER_TOLERANCE_MM
+            && (w.max(h) - page.width_mm.max(page.height_mm)).abs() <= SAME_PAPER_TOLERANCE_MM
             && (matches!(rotation, 1 | 3) != (w > h)) == page.landscape
     });
     let unit_mm = paper::page_unit_mm(d, &page);
@@ -650,6 +670,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     let mut ropts = cadcraft_render::Options {
         transparency: o.plot_transparency.unwrap_or(page.plot_transparency),
         tolerance: 0.001,
+        coarser_hatches: COARSER_HATCHES,
         min_dash: 0.0,
         text: true,
         linetypes: true,
@@ -661,6 +682,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
         on_screen: false,
         skip_viewport: None,
         cancel: None,
+        clip_frames: false,
         view_twist: 0.0,
         view_center: Vec2::ZERO,
     };
@@ -672,14 +694,13 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     }
     let k = unit_mm * PT_PER_MM;
     let window = o.window.filter(|w| !w.is_empty());
-    let window_twist = o.window_twist(twist);
+    let window_twist = window_turn(o, twist);
     let window_bounds = window.map(|w| turned_bounds(w, window_twist));
     let fit = o.fit.unwrap_or(matches!(space, Space::Model));
-    // Chord tolerance: about 0.05 mm on paper.
     // The scale is fitted to the turned bounds, so the estimate is too.
     let estimate_bounds = window_bounds.unwrap_or_else(|| turned_bounds(d.extents(space), twist));
     let est = plot_scale(&estimate_bounds, &sheet, fit, o.scale);
-    let tol = 0.05 / unit_mm / est.max(1e-300);
+    let tol = TOLERANCE_MM / unit_mm / est.max(1e-300);
     let tolerance = if tol.is_finite() && tol > 0.0 { tol } else { ropts.tolerance };
     // Relative point sizes follow the plotted window (else the extents).
     let view_height = window.map(|w| w.height()).unwrap_or(0.0);
@@ -1570,6 +1591,42 @@ mod saved_setup_tests {
         assert!(cadcraft_geom::point_in_polygon(poly, centre), "window centre inside the polygon clip");
         let past_edge = to_pt(cadcraft_geom::Vec2::new(110.0, 50.0).rotate(std::f64::consts::FRAC_PI_4));
         assert!(!cadcraft_geom::point_in_polygon(poly, past_edge), "past the window edge is outside the polygon clip");
+    }
+
+    /// #3401: a window with the twist of the view it was picked in turns the sheet by that twist
+    /// alone, not also by the live or the saved view's, and covers the same area in PNG and PDF.
+    #[test]
+    fn a_window_with_its_own_twist_turns_once_and_covers_the_same_area_as_png() {
+        let t = 30f64.to_radians();
+        let mut d = Drawing::new_metric();
+        // A cross along the turned axes, through the window's centre and past its sides.
+        for (a, b) in [((-100.0, 30.0), (200.0, 30.0)), ((50.0, -100.0), (50.0, 200.0))] {
+            let at = |(x, y): (f64, f64)| {
+                let p = Vec2::new(x, y).rotate(-t);
+                Vec3::new(p.x, p.y, 0.0)
+            };
+            d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: at(a), b: at(b) })).unwrap();
+        }
+        let view = Vec2::new(60.0, -20.0);
+        d.vports.push(cadcraft_doc::VportConfig {
+            name: cadcraft_doc::VportConfig::ACTIVE.into(),
+            tiles: vec![cadcraft_doc::VportTile { twist: t, center: view, ..Default::default() }],
+        });
+        let o = json!({"output": "png", "resolution": 100, "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10],
+            "window": [[0, 0], [100, 60]], "twist": 30, "modelView": {"twist": 0.9, "center": [view.x, view.y]}});
+        let p = sheet(&d, &Space::Model, &PdfOptions::from_json(&o), &[]).unwrap();
+        assert!((p.list.verts[0].y - p.list.verts[1].y).abs() < 1e-9, "the line is level: {:?}", p.list.verts);
+        assert!(p.clip_poly.is_none(), "the window is square to the sheet");
+        assert!((p.clip_pt.width() / p.clip_pt.height() - 100.0 / 60.0).abs() < 1e-9, "{:?}", p.clip_pt);
+        // The cross reaches all four sides, so its ink spans the window.
+        let pm = tiny_skia::Pixmap::decode_png(&crate::plotter::plot(&d, &Space::Model, &o).unwrap()).unwrap();
+        let ink: Vec<Vec2> = (0..pm.height())
+            .flat_map(|y| (0..pm.width()).map(move |x| (x, y)))
+            .filter(|(x, y)| pm.pixel(*x, *y).is_some_and(|c| c.red() < 200))
+            .map(|(x, y)| Vec2::new(f64::from(x) + 0.5, f64::from(pm.height() - y) - 0.5) * (72.0 / 100.0))
+            .collect();
+        let ink = Bounds2::from_points(ink);
+        assert!((ink.min - p.clip_pt.min).len() < 2.0 && (ink.max - p.clip_pt.max).len() < 2.0, "PNG {ink:?}, PDF {:?}", p.clip_pt);
     }
 
     #[test]

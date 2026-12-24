@@ -12,6 +12,7 @@
 //! registers an application name.
 
 use std::collections::HashMap;
+use std::f64::consts::{PI, TAU};
 
 use std::sync::{Arc, Mutex};
 
@@ -280,7 +281,7 @@ fn point_group(code: i32) -> bool {
 /// Groups 50–58 are angles: degrees in a DXF file, radians in entity lists (DXF Reference,
 /// group code value types). `f` converts each one; an MTEXT's 50 after its column type (75) is
 /// a column height.
-fn convert_angles(kind: &str, tags: &mut [Tag], f: fn(f64) -> f64) {
+pub(super) fn convert_angles(kind: &str, tags: &mut [Tag], f: fn(f64) -> f64) {
     let mtext = kind.eq_ignore_ascii_case("MTEXT");
     for t in tags {
         if mtext && t.code == 75 {
@@ -986,6 +987,12 @@ fn entity_from_list(ctx: &Ctx<'_>, list: &Value) -> Result<ListedEntity, LispErr
     }
 }
 
+/// Whether an entity can be given the linetype `name`: ByLayer, ByBlock or one with an LTYPE
+/// record.
+fn known_linetype(ctx: &Ctx<'_>, name: &str) -> bool {
+    ["ByLayer", "ByBlock"].iter().any(|n| name.eq_ignore_ascii_case(n)) || ctx.s.doc().is_ok_and(|d| d.linetype(name).is_some())
+}
+
 pub fn entmake(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     arity(&a, 0, 1)?;
     let Some(list) = a.first().filter(|v| !v.is_nil()) else { return Ok(Flow::Value(Value::Nil)) };
@@ -1000,6 +1007,9 @@ pub fn entmake(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         Ok(x) => x,
         Err(_) => return Ok(Flow::Value(Value::Nil)),
     };
+    if !known_linetype(ctx, &common.linetype) {
+        return Ok(Flow::Value(Value::Nil));
+    }
     if let Some((_, ents)) = ctx.env.pending_block.as_mut() {
         // Into the block being defined; it is added to the drawing, with handles and the layers
         // its entities name, at ENDBLK (a refused or dropped definition leaves nothing behind).
@@ -1055,7 +1065,8 @@ fn style_annotative(groups: &[RawTag]) -> bool {
 /// - a name that is empty, invalid or already in use (any case);
 /// - a missing group 70, and a shape-file record (70 bit 1), which STYLE can't make;
 /// - a number that isn't one, or isn't usable: a height below 0, a width factor that isn't in
-///   (0, 100], an oblique angle beyond ±85°, a value that isn't finite;
+///   (0, 100], an oblique angle that, wrapped to the range -180° to 180° (345° is -15°, and any
+///   number of turns is taken), is beyond ±85°, a value that isn't finite;
 /// - text that isn't text (a number in group 2, 3 or 4);
 /// - a `-3` group that is malformed, or names an application other than `ACAD` and
 ///   `AcadAnnotative` (there is nowhere to keep its data);
@@ -1093,19 +1104,32 @@ fn make_style(ctx: &mut Ctx<'_>, list: &Value, tags: &[Tag]) -> Value {
         Some(craft_dxf::Value::Real(r)) if r.is_finite() => Some(*r as i64),
         Some(_) => None,
     };
-    let (Some(flags), Some(gen_flags), Some(height), Some(width_factor), Some(oblique)) =
-        (integer(70), integer(71), real(40, 0.0), real(41, 1.0), real(50, 0.0))
+    let last_height = real(42, cadcraft_doc::TextStyle::default().last_height);
+    let (Some(flags), Some(gen_flags), Some(height), Some(last_height), Some(width_factor), Some(oblique)) =
+        (integer(70), integer(71), real(40, 0.0), last_height, real(41, 1.0), real(50, 0.0))
     else {
         return Value::Nil;
     };
+    // A file may hold a slant to the left as 345° instead of -15°, and `entget` lists it so. The
+    // list's angle is wrapped to -180°..180° before the limit is checked, and the style keeps the
+    // wrapped angle; the list returned is the one given.
+    let limit = 85f64.to_radians();
+    let oblique = if oblique.abs() > PI {
+        let wrapped = (oblique + PI).rem_euclid(TAU) - PI;
+        // The turns taken off round the result: an angle within that rounding of ±85° is the limit.
+        if (wrapped.abs() - limit).abs() < 1e-9 { limit.copysign(wrapped) } else { wrapped }
+    } else {
+        oblique
+    };
     // A shape-file record (70 bit 1) can't be made this way; STYLE's oblique limit is ±85°.
-    if flags & 1 != 0 || oblique.abs() > 85f64.to_radians() {
+    if flags & 1 != 0 || oblique.abs() > limit {
         return Value::Nil;
     }
     let style = cadcraft_doc::TextStyle {
         font: font.unwrap_or_else(|| cadcraft_doc::TextStyle::default().font),
         big_font,
         height,
+        last_height,
         width_factor,
         oblique,
         backwards: gen_flags & 2 != 0,
@@ -1116,6 +1140,7 @@ fn make_style(ctx: &mut Ctx<'_>, list: &Value, tags: &[Tag]) -> Value {
     };
     if !(style.height.is_finite()
         && style.height >= 0.0
+        && style.last_height.is_finite()
         && style.width_factor.is_finite()
         && style.width_factor > 0.0
         && style.width_factor <= 100.0
@@ -1197,6 +1222,10 @@ fn end_block(ctx: &mut Ctx<'_>) -> Value {
     if crate::cmd::blocks::references_block(d, &ents, &b.name) {
         return Value::Nil;
     }
+    if let Some(why) = crate::cmd::blocks::roomtag::invalid_redefinition(d, &b.name, ents.iter()) {
+        ctx.s.echo(why);
+        return Value::Nil;
+    }
     for mut e in ents {
         d.ensure_layer(&e.common.layer);
         e.handle = d.new_handle();
@@ -1229,14 +1258,24 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     if !kind_name.eq_ignore_ascii_case(old.kind.dxf_name()) {
         return Ok(Flow::Value(Value::Nil));
     }
+    // A linetype without a record isn't given to an entity; one it already names is left as it is.
+    if !common.linetype.eq_ignore_ascii_case(&old.common.linetype) && !known_linetype(ctx, &common.linetype) {
+        return Ok(Flow::Value(Value::Nil));
+    }
     // Xdata stays unless the list has a -3 group, which replaces the data of the applications it
     // names (one with no groups removes it) and leaves the others alone, as in AutoCAD.
     common.xdata = old.common.xdata.clone();
     if let Some(apps) = &xdata {
+        // The position lock is the picture's own data, and this list is raw xdata: a call that
+        // would add or remove it is refused whole, as the lock command is the only writer. A
+        // call that gives the same lock data back stays allowed.
+        if crate::image_lock::xdata_changes_lock(&old, apps.iter().map(|(app, groups)| (app.as_str(), Some(groups.as_slice())))) {
+            return Ok(Flow::Value(Value::Nil));
+        }
         for (app, groups) in apps {
             cadcraft_doc::set_xdata_app(&mut common.xdata, app, Some(groups));
         }
-        if common.xdata.len() > cadcraft_doc::MAX_XDATA_GROUPS {
+        if common.xdata.len() > cadcraft_doc::MAX_XDATA_GROUPS || crate::cmd::hatch::changes_record(&old, &common.xdata) {
             return Ok(Flow::Value(Value::Nil));
         }
     }
@@ -1246,6 +1285,20 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         && new.attribs.is_empty()
     {
         new.attribs = was.attribs.clone();
+    }
+    // An image's position lock is the entity's own metadata, and entmod rebuilds the entity from
+    // a list that need not carry it. A locked placement is not changed through entmod at all
+    // (the lock command is the only way to unlock); otherwise the metadata is kept, so an
+    // ordinary value edit does not silently unlock the image.
+    if let (cadcraft_doc::EntityKind::Image(was), cadcraft_doc::EntityKind::Image(now)) = (&old.kind, &kind)
+        && old.common.image_position_locked()
+    {
+        // The list is stored as given, so the comparison is exact: a requested value that
+        // differs at all is a different placement, however small the difference.
+        if !crate::image_lock::same_placement_exactly(was, now) {
+            return Ok(Flow::Value(Value::Nil));
+        }
+        common.set_image_position_locked(true);
     }
     // A leader's style overrides are read from its `ACAD` DSTYLE xdata with the file's handle
     // tables, which a list has not: they are kept from the leader, and a list that gives a
@@ -1283,33 +1336,36 @@ pub fn entupd(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
 
 /// `(entdel ename)`: delete an entity, or bring back one this routine's drawing deleted.
 pub fn entdel(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    use crate::cmd::blocks::roomtag;
     arity(&a, 1, 1)?;
     // An INSERT's ATTRIB or SEQEND is the reference's: it is not deleted on its own (#1660).
     if matches!(a[0], Value::Record(_)) {
         return Ok(Flow::Value(Value::Nil));
     }
     let h = ename(&a[0])?;
-    let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
+    let Ok(d) = ctx.s.doc() else { return Ok(Flow::Value(Value::Nil)) };
     if let Some(space) = d.space_of(h) {
+        let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
         if let Some(e) = d.remove_entity(h) {
+            let label_definition = roomtag::saved_definition(d, &e);
             // The names of its records went with it: `entdel` bringing it back brings none back.
             if let Some(names) = ctx.s.record_names() {
                 names.erased(&e);
             }
-            ctx.env.deleted.insert(h, (space, e));
+            ctx.env.deleted.insert(h, super::DeletedEntity { space, entity: e, label_definition });
             ctx.s.touch();
             return Ok(Flow::Value(Value::Ename(h)));
         }
         return Ok(Flow::Value(Value::Nil));
     }
-    match ctx.env.deleted.remove(&h) {
-        Some((space, e)) => {
-            let restored = d.space_mut(&space).map(|store| store.push(Entity::clone(&e))).is_some();
-            ctx.s.touch();
-            Ok(Flow::Value(if restored { Value::Ename(h) } else { Value::Nil }))
-        }
-        None => Ok(Flow::Value(Value::Nil)),
+    if let Some(t) = ctx.env.deleted.get(&h) {
+        roomtag::check_restoration(d, "entdel", &t.entity, t.label_definition.as_deref()).map_err(|e| LispError::new(e.to_string()))?;
     }
+    let Some(t) = ctx.env.deleted.remove(&h) else { return Ok(Flow::Value(Value::Nil)) };
+    let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
+    let restored = d.space_mut(&t.space).map(|store| store.push(Entity::clone(&t.entity))).is_some();
+    ctx.s.touch();
+    Ok(Flow::Value(if restored { Value::Ename(h) } else { Value::Nil }))
 }
 
 /// `b` holds the same handles as `a`, in the same chunks and order. A chunk `b` still shares
@@ -1642,7 +1698,16 @@ fn matches_filter(d: &cadcraft_doc::Drawing, e: &Entity, f: &Filter) -> bool {
         }
         None => vec![Value::cons(Value::Int(0), Value::str(e.kind.dxf_name())), Value::cons(Value::Int(8), Value::str(&e.common.layer))],
     };
-    let groups = groups();
+    let mut groups = groups();
+    // The layout tab (410) as `entget` lists it, and the space: 67 is 0 in model space too, where
+    // the record has no such group.
+    let (paper, tab) = match space_of(d, e.handle) {
+        Some(Space::Paper(name)) => (1, name),
+        _ => (0, "Model".into()),
+    };
+    groups.retain(|g| g.car().as_number() != Some(67.0));
+    groups.push(Value::cons(Value::Int(67), Value::Int(paper)));
+    groups.push(Value::cons(Value::Int(410), Value::str(&tab)));
     eval_filter(&groups, f)
 }
 
