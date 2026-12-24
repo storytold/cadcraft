@@ -188,11 +188,15 @@ pub(crate) fn scale_entities(s: &mut Session, hs: &[Handle], base: Vec3, f: f64,
     refuse_ole_frames(s, hs, &m, copy)?;
     say_skipped(s, hs);
     let pairs = clip_pairs(s, hs);
+    let originals = if copy { Some(s.state()?.doc.clone()) } else { None };
     edit_entities(s, hs, copy, &pairs, |e| {
         e.kind.transform(&m);
         e.common.transform_moves(&m);
         e.kind.scale_heights(base.z, f);
         e.common.thickness *= f;
+        if let Some(d) = &originals {
+            crate::assoc::refresh_copy(e, d);
+        }
     })
 }
 

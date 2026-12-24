@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use super::super::machines::{SelOutcome, SelectPhase};
 use super::super::{bad, point_param, point_req, points_param, str_param, targets};
+use super::common::add_measured;
 use super::{MAX_CHAIN, assoc_enabled, dim};
 
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
@@ -212,9 +213,7 @@ pub(super) fn run(s: &mut Session, p: &Value) -> Result<Value> {
                 _ => ix.auto_assoc(&[("p13", dm.p13.xy()), ("p14", dm.p14.xy())]),
             };
         }
-        let h = s.add_dimension(k)?;
-        s.last_dim = Some(h);
-        out.push(h.hex());
+        out.push(add_measured(s, k)?.hex());
     }
     Ok(json!({ "handles": out }))
 }
