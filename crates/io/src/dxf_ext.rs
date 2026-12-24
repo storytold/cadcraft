@@ -180,7 +180,9 @@ pub(crate) enum K {
     Block,
     /// Handle of an LTYPE record (DIMLTYPE, DIMLTEX1, DIMLTEX2); "" (ByBlock) isn't written.
     Linetype,
-    /// An angle: degrees in the style, radians in the file (DIMJOGANG).
+    /// The jog angle (DIMJOGANG): degrees in the style and in DIMSTYLE groups, radians in xdata and
+    /// the header. Groups and xdata are read in either unit ([`jog_degrees`]). A non-default angle
+    /// is written both as a group and as xdata from R2004 on.
     Angle,
 }
 
@@ -271,7 +273,10 @@ pub(crate) const DIMPOST: i32 = 3;
 /// DIMLTYPE, DIMLTEX1, DIMLTEX2. Files of a variable's [`newer_since`] version or later get it as
 /// a DIMSTYLE group (R2004, and R2007 for DIMTFILL and DIMTFILLCLR); older files get it in a
 /// style's `CADCRAFT` "DIMVARS" xdata (`1070 <code>` then the value, like DSTYLE) instead of a
-/// group an older reader doesn't expect. The reader takes both.
+/// group an older reader doesn't expect. The reader takes both, the xdata over the group, except
+/// for DIMJOGANG, where a usable group comes before the xdata. A non-default DIMJOGANG goes in
+/// the xdata (in radians) as well in files that have the group, for CADCraft versions that read
+/// the group as radians and let the xdata override it (#4757).
 pub(crate) const NEWER_CODES: &[i32] = &[49, 50, 69, 70, 90, 290, 345, 346, 347];
 /// The first version with [`NEWER_CODES`] as DIMSTYLE groups, except DIMTFILL and DIMTFILLCLR
 /// (see [`newer_since`]): the others came with AutoCAD 2006, whose files are the 2004 format
@@ -348,10 +353,12 @@ fn canonical_uncached(field: &'static str, v: &Value) -> Option<Value> {
     serde_json::to_value(&st).ok()?.get(field).cloned()
 }
 
-/// A dimension variable encoded for a group: real, integer, string or handle.
+/// A dimension variable encoded for a group: real, angle, integer, string or handle.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum DimVal {
     Real(f64),
+    /// Degrees, as a DIMSTYLE group holds it; xdata and the header hold radians.
+    Angle(f64),
     Int(i64),
     Str(String),
     Handle(String),
@@ -375,8 +382,17 @@ pub(crate) fn encode(kind: K, v: &Value, style: Lookup, block: Lookup, ltype: Lo
             DimVal::Handle(if name.trim().is_empty() { "0".to_string() } else { block(name)? })
         }
         K::Linetype => DimVal::Handle(ltype(v.as_str().filter(|n| !n.trim().is_empty())?)?),
-        K::Angle => DimVal::Real(v.as_f64().filter(|x| x.is_finite())?.to_radians()),
+        K::Angle => DimVal::Angle(v.as_f64().filter(|x| x.is_finite())?),
     })
+}
+
+/// A jog angle from a DIMSTYLE group or xdata, in degrees, or `None` when a style can't take it.
+/// A group holds degrees, but CADCraft used to write radians there (#4757), and xdata holds
+/// radians. The angles a style takes, 5 to 90 degrees, are 0.087 to 1.571 in radians, so the value
+/// tells the unit.
+fn jog_degrees(x: f64) -> Option<f64> {
+    // Rounded so that whole degrees come back whole.
+    [x, x.to_degrees()].into_iter().map(|deg| (deg * 1e9).round() / 1e9).find(|deg| (5.0..=90.0).contains(deg))
 }
 
 /// Decode a group value into the JSON a [`DimStyle`] field takes. `styles` / `blocks` /
@@ -410,14 +426,7 @@ pub(crate) fn decode(
             let h = t.str().trim().to_ascii_uppercase();
             if h.is_empty() || h == "0" { Value::String(String::new()) } else { Value::String(ltypes.get(&h)?.clone()) }
         }
-        K::Angle => {
-            // Rounded so that whole degrees come back whole.
-            let x = (t.f64().to_degrees() * 1e9).round() / 1e9;
-            if !x.is_finite() {
-                return None;
-            }
-            serde_json::json!(x)
-        }
+        K::Angle => serde_json::json!(jog_degrees(t.f64())?),
     })
 }
 

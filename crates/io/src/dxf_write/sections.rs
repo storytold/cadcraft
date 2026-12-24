@@ -316,6 +316,12 @@ fn write_dimstyles(w: &mut W, d: &Drawing, cx: &mut Ctx, version: Version) {
                 if matches!(*code, 69 | 70) && v.get(*field) == defaults.get(*field) {
                     continue;
                 }
+                // The jog angle also goes in radians in the xdata, which CADCraft versions that
+                // took group 50 as radians apply over the group, so they keep the angle (#4757).
+                if matches!(enc, DimVal::Angle(_)) && v.get(*field) != defaults.get(*field) {
+                    newer.i(1070, i64::from(*code));
+                    newer.dimval(*code, enc.clone(), true);
+                }
                 w.dimval(*code, enc, false);
             } else if v.get(*field) != defaults.get(*field) {
                 newer.i(1070, i64::from(*code));
