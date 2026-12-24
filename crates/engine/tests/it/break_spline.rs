@@ -389,27 +389,78 @@ fn a_break_from_end_to_end_removes_the_spline_and_undo_brings_it_back() {
     assert_eq!(splines(&s), vec![orig]);
 }
 
-/// A knot can lie so close to the start of the range that the stretch from the start can't be cut
-/// out to be measured, while what lies after the break still can. That stretch is then not taken
-/// for something removed: the break is refused and the spline stays as it was. With the knot
+/// A knot can lie extremely close to the start of the range. A range end is no cut, so that knot
+/// does not get in the way of a break that does not cut near it: from the start to a point (one
+/// piece left), from end to end (none left) and at one point far from the knot (two pieces) all
+/// go through, as they do with the knot further off.
+#[test]
+fn a_knot_extremely_close_to_an_end_does_not_refuse_a_break_elsewhere() {
+    let pts = [(0.0, 0.0), (50.0, 50.0), (100.0, 50.0), (100.0, 0.0)];
+    let (start, inside, end) = ([0, 0], [100, 25], [100, 0]);
+    for first_knot in [0.25, 1e-300] {
+        for (to, left) in [(inside, 1), (end, 0)] {
+            let mut s = Session::new();
+            let h = s.add_entity(EntityKind::Spline(linear_spline(pts, [first_knot, 0.5]))).unwrap();
+            let r = s.execute("break", &json!({ "handle": h.hex(), "p1": start, "p2": to }));
+            assert!(r.is_ok(), "knot {first_knot}, to {to:?}: {r:?}");
+            assert_eq!(splines(&s).len(), left, "knot {first_knot}, to {to:?}");
+        }
+        let mut s = Session::new();
+        let h = s.add_entity(EntityKind::Spline(linear_spline(pts, [first_knot, 0.5]))).unwrap();
+        s.execute("breakatpoint", &json!({ "handle": h.hex(), "at": inside })).unwrap();
+        assert_eq!(splines(&s).len(), 2, "knot {first_knot}, at {inside:?}");
+    }
+}
+
+fn unclamped_cubic() -> Spline {
+    let pts = [(0.0, 0.0), (10.0, 30.0), (20.0, -10.0), (30.0, 30.0), (40.0, 0.0), (50.0, 20.0)];
+    Spline { degree: 3, knots: (0..10).map(f64::from).collect(), control: pts.iter().map(|(x, y)| Vec2::new(*x, *y)).collect(), ..Spline::default() }
+}
+
+/// A uniform cubic with knots 0 to 9 has the domain [3, 6] and does not start on its first control
+/// point. A break a hair inside its start splits off nothing, as it does with clamped knots: it is
+/// refused, and no piece of a few nano-units is left. A break in the middle still gives two pieces.
+#[test]
+fn a_break_just_inside_the_end_of_an_unclamped_spline_is_refused_and_one_in_the_middle_is_not() {
+    let sp = unclamped_cubic();
+    assert_eq!(sp.domain(), (3.0, 6.0));
+    for t in [3.0 + 1e-9, 6.0 - 1e-9] {
+        let at = sp.eval(t);
+        let mut s = Session::new();
+        let h = s.add_entity(EntityKind::Spline(sp.clone())).unwrap();
+        let r = s.execute("breakatpoint", &json!({ "handle": h.hex(), "at": [at.x, at.y] }));
+        assert!(r.is_err_and(|e| e.to_string().contains("Cannot break that object.")), "at t = {t}");
+        assert_eq!(splines(&s), vec![sp.clone()], "at t = {t}");
+    }
+    let at = sp.eval(4.5);
+    let mut s = Session::new();
+    let h = s.add_entity(EntityKind::Spline(sp.clone())).unwrap();
+    s.execute("breakatpoint", &json!({ "handle": h.hex(), "at": [at.x, at.y] })).unwrap();
+    assert_split_keeps_the_curve(&sp, &splines(&s), at);
+}
+
+/// A cut that falls on a span so short in parameter that the knots can't be scaled clear of it
+/// can't be made, so the pieces on either side of it can't be measured. The break is then refused
+/// and the spline stays as it was, whether it would leave one piece or none. With the knot
 /// further off the same breaks go through.
 #[test]
 fn a_break_whose_removed_stretch_cannot_be_measured_is_refused() {
     let pts = [(0.0, 0.0), (50.0, 50.0), (100.0, 50.0), (100.0, 0.0)];
     let (start, inside, end) = ([0, 0], [100, 25], [100, 0]);
-    // From the start to a point, which leaves one piece, and from end to end, which leaves none.
-    for (to, left) in [(inside, 1), (end, 0)] {
-        for (first_knot, cut) in [(0.25, true), (1e-300, false)] {
+    // A pick on the first span, then a point (one piece left) or the end (none left).
+    let picks = [[40, 40], start];
+    for (from, to, left) in [(picks[0], inside, 2), (picks[0], end, 1), (start, inside, 1), (start, end, 0)] {
+        for (first_knot, short_cut) in [(0.25, false), (1e-300, true)] {
             let mut s = Session::new();
             let sp = linear_spline(pts, [first_knot, 0.5]);
             let h = s.add_entity(EntityKind::Spline(sp.clone())).unwrap();
-            let r = s.execute("break", &json!({ "handle": h.hex(), "p1": start, "p2": to }));
-            if cut {
-                assert!(r.is_ok(), "to {to:?}: {r:?}");
-                assert_eq!(splines(&s).len(), left, "to {to:?}");
+            let r = s.execute("break", &json!({ "handle": h.hex(), "p1": from, "p2": to }));
+            if short_cut && from == picks[0] {
+                assert!(r.is_err_and(|e| e.to_string().contains("Cannot break that object.")), "{from:?} to {to:?}");
+                assert_eq!(splines(&s), vec![sp], "{from:?} to {to:?}");
             } else {
-                assert!(r.is_err_and(|e| e.to_string().contains("Cannot break that object.")), "to {to:?}");
-                assert_eq!(splines(&s), vec![sp], "to {to:?}");
+                assert!(r.is_ok(), "knot {first_knot}, {from:?} to {to:?}: {r:?}");
+                assert_eq!(splines(&s).len(), left, "knot {first_knot}, {from:?} to {to:?}");
             }
         }
     }

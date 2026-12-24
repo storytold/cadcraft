@@ -131,6 +131,14 @@ fn break_spline(sp: &cadcraft_geom::Spline, p1: Vec2, p2: Vec2) -> Option<Vec<ca
     if !(lo.is_finite() && hi.is_finite() && hi > lo) {
         return None;
     }
+    // Cut the clamped form of the curve, the same curve and domain. An unclamped spline's cut
+    // makes no cut at the range end, so a piece from there would keep control points far from
+    // the curve, and neither `is_point` nor `on_knot` could measure what the piece is.
+    let clamped = sp.clamped()?;
+    if clamped.domain() != (lo, hi) {
+        return None;
+    }
+    let sp = &clamped;
     // One place on the drawing is measured by the size of the curve, wherever it lies, with
     // room for the rounding of coordinates that far from the origin.
     let frame = cadcraft_geom::Bounds2::from_points(sp.control.iter().copied());
@@ -194,9 +202,11 @@ fn cut_between(sp: &cadcraft_geom::Spline, from: f64, to: f64) -> Option<cadcraf
         return None;
     }
     // How near a cut comes to the other cut or to a knot it is not on. Near zero that can be far
-    // less than the 1e-12 above while the whole range is long.
-    let cuts = [from, to];
-    let nearest = sp.knots.iter().chain(&cuts).flat_map(|k| cuts.map(|c| (k - c).abs())).filter(|d| *d > 0.0).fold(f64::INFINITY, f64::min);
+    // less than the 1e-12 above while the whole range is long. A range end is no cut:
+    // `sub_between` makes none there, so it needs no room from the knots.
+    let cuts: Vec<f64> = [(from, lo), (to, hi)].into_iter().filter(|(c, end)| c != end).map(|(c, _)| c).collect();
+    let nearest =
+        sp.knots.iter().chain(&cuts).flat_map(|k| cuts.iter().map(move |c| (k - c).abs())).filter(|d| *d > 0.0).fold(f64::INFINITY, f64::min);
     // That gets at least 1 long, as far as the knots stay well inside f64 (under 2^900). It can
     // need a factor past what one f64 holds (2^1030 for a range of 2^-970), so the doublings are
     // counted and applied as two factors, each well inside f64.
