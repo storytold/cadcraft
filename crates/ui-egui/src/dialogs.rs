@@ -2,18 +2,29 @@
 //! Layer Properties Manager ([`crate::layers`]), Quick Select ([`crate::quick`]), Parameters
 //! Manager ([`crate::parametric`]) and the style and settings managers ([`crate::managers`]).
 
+use craft::behavior::ColumnWidth;
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Checkbox, Radio, RadioGroup};
 use craft::ui::contract::{Bind, Entry, Props, Show, ShowContainer, Sizing};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::{Shade, Text};
-use craft::ui::layout_components::Row;
+use craft::ui::layout::GridFit;
+use craft::ui::layout_components::{Grid, Row};
 use craft::ui::style::TypeRole;
 use craft::ui::text::{NumberField, NumberFit, TextField};
 use egui::vec2;
 use serde_json::json;
 
 use crate::CadApp;
+
+/// HostStyle runs a CAD form in a host region, outside Craft's column layout.
+/// Offer the divider the whole column without making an autosized form wider.
+pub(crate) fn rule(ui: &mut egui::Ui) {
+    let width = if ui.is_sizing_pass() { ui.min_rect().width() } else { ui.available_width() };
+    let height = ui.visuals().widgets.noninteractive.bg_stroke.width;
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
+    craft::ui::display::Divider::horizontal().show_at(ui, rect);
+}
 
 /// A compact single-choice row. The current drawing setting can differ from the
 /// selected row in a manager, so bold and selected remain independent.
@@ -209,7 +220,7 @@ fn dsettings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     Radio::new(true).label(crate::tl!("Isometric snap")).show(ui);
                 });
             });
-            ui.horizontal(|ui| {
+            Row::new().show(ui, |ui, _| {
                 let x_label = Text::new(crate::tl!("Snap X spacing")).show(ui);
                 NumberField::named(crate::tl!("Snap X spacing"), Bind::bound(&mut snapunit.x))
                     .step(0.05)
@@ -244,7 +255,7 @@ fn dsettings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 });
             });
             ui.add_enabled_ui(s.polarsnap, |ui| {
-                ui.horizontal(|ui| {
+                Row::new().show(ui, |ui, _| {
                     let label = Text::new(crate::tl!("Polar distance")).show(ui);
                     NumberField::named(crate::tl!("Polar distance"), Bind::bound(&mut s.polardist))
                         .step(0.05)
@@ -260,7 +271,7 @@ fn dsettings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 });
             });
             Checkbox::new(Bind::bound(&mut s.gridmode)).label(crate::tl!("Grid On (F7)")).show(ui);
-            ui.horizontal(|ui| {
+            Row::new().show(ui, |ui, _| {
                 let grid_label = Text::new(crate::tl!("Grid spacing")).show(ui);
                 NumberField::named(crate::tl!("Grid spacing"), Bind::bound(&mut gridunit.x))
                     .step(0.05)
@@ -286,14 +297,14 @@ fn dsettings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     s.gridmajor = *value as u32;
                 }
             });
-            ui.separator();
+            rule(ui);
             Text::new(crate::tl!("Polar Tracking")).role(TypeRole::Heading).show(ui);
             Checkbox::new(Bind::bound(&mut s.polarmode)).label(crate::tl!("Polar Tracking On (F10)")).show(ui);
             // POLARANG is held in radians and 15 or 30 come back as 14.999999999999998: round like
             // the additional angles, and write back only a newly picked angle.
             let current = (s.polarang.to_degrees() * 1e6).round() / 1e6;
             let mut deg = current;
-            ui.horizontal(|ui| {
+            Row::new().show(ui, |ui, _| {
                 let label = Text::new(crate::tl!("Increment angle")).show(ui);
                 let angles = [90.0, 45.0, 30.0, 22.5, 18.0, 15.0, 10.0, 5.0].map(|a| Entry::new(a, format!("{a}")));
                 let combo = crate::framework::select(crate::tl!("Increment angle"), Bind::bound(&mut deg), &angles)
@@ -305,7 +316,7 @@ fn dsettings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 s.polarang = deg.to_radians();
             }
             tracking_options(ui, s);
-            ui.separator();
+            rule(ui);
             Text::new(crate::tl!("Object Snap")).role(TypeRole::Heading).show(ui);
             let mut on = s.osmode & cadcraft_engine::snap::mode::OFF == 0;
             if Checkbox::new(Bind::bound(&mut on)).label(crate::tl!("Object Snap On (F3)")).show(ui).response.changed() {
@@ -315,8 +326,8 @@ fn dsettings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     s.osmode |= cadcraft_engine::snap::mode::OFF;
                 }
             }
-            egui::Grid::new("osnap_grid").num_columns(2).show(ui, |ui| {
-                for (i, (bit, name)) in cadcraft_engine::snap::mode::ALL.iter().enumerate() {
+            Grid::new(&[ColumnWidth::Content; 2]).fit(GridFit::Fixed).id_salt("osnap_grid").show(ui, |ui, _| {
+                for (bit, name) in &cadcraft_engine::snap::mode::ALL {
                     let mut v = s.osmode & bit != 0;
                     if Checkbox::new(Bind::bound(&mut v)).label(crate::i18n::t(name).to_string()).show(ui).response.changed() {
                         if v {
@@ -325,12 +336,9 @@ fn dsettings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                             s.osmode &= !bit;
                         }
                     }
-                    if i % 2 == 1 {
-                        ui.end_row();
-                    }
                 }
             });
-            ui.separator();
+            rule(ui);
             Checkbox::new(Bind::bound(&mut s.dynmode)).label(crate::tl!("Enable Dynamic Input (F12)")).show(ui);
             // Pointer input format for second and next points (DYNPIFORMAT, DYNPICOORDS).
             ui.indent("dynpi", |ui| {
@@ -523,16 +531,16 @@ fn units(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             ui.end_row();
             Text::new(crate::tl!("Sample output")).role(TypeRole::BodyStrong).show(ui);
             ui.end_row();
-            ui.label("");
+            Text::new("").show(ui);
             Text::new(format!("{},{},{}", format_distance(1.5, *lu, *lp), format_distance(2.0039, *lu, *lp), format_distance(0.0, *lu, *lp)))
                 .show(ui);
             ui.end_row();
-            ui.label("");
+            Text::new("").show(ui);
             Text::new(format_angle(45f64.to_radians(), *au, *ap)).show(ui);
             ui.end_row();
         });
-        ui.separator();
-        ui.horizontal(|ui| {
+        rule(ui);
+        Row::new().show(ui, |ui, _| {
             apply = Button::new(crate::tl!("OK")).show(ui).clicked();
             cancel = Button::new(crate::tl!("Cancel")).show(ui).clicked();
         });
@@ -567,7 +575,7 @@ fn about(ctx: &egui::Context, open: &mut bool) {
                 [crate::tl!("About"), crate::tl!("Contributors"), crate::tl!("Models")],
             ) as u8;
             ui.data_mut(|d| d.insert_temp(tab_id, tab));
-            ui.separator();
+            rule(ui);
             match tab {
                 1 => crate::credits::contributors_ui(ui),
                 2 => crate::credits::models_ui(ui),
@@ -602,7 +610,7 @@ fn commands(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         |ui| {
             let id = ui.scope_id().with("cmdfilter");
             let mut filter = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_default();
-            ui.horizontal(|ui| {
+            Row::new().show(ui, |ui, _| {
                 let label = Text::new(crate::tl!("Filter")).show(ui);
                 TextField::new(crate::tl!("Filter"), Bind::bound(&mut filter)).limit(None).keeps_on_escape().show(ui).response.labelled_by(label.id);
             });

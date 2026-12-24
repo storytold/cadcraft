@@ -12,13 +12,14 @@ use serde_json::{Value, json};
 fn harness() -> Harness<'static, CadApp> {
     let mut app = CadApp::new(Session::new(), Services::default());
     app.run("ui.spacemouse", Value::Null).expect("opens the dialog");
-    let mut h = Harness::builder().with_size(egui::vec2(900.0, 700.0)).build_ui_state(
-        |ui, app: &mut CadApp| {
-            theme::apply(ui.ctx(), egui::Theme::Dark, false);
-            dialogs::show(app, ui.ctx());
-        },
-        app,
-    );
+    let mut h =
+        Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(900.0, 700.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                theme::apply(ui.ctx(), egui::Theme::Dark, false);
+                dialogs::show(app, ui.ctx());
+            },
+            app,
+        );
     h.run_steps(3);
     h
 }
@@ -57,7 +58,11 @@ fn reset_all_restores_the_defaults() {
 #[test]
 fn picking_none_unbinds_a_button_and_reset_brings_it_back() {
     let mut h = harness();
-    h.get_all_by_role(egui::accesskit::Role::ComboBox).next().expect("the first row's picker").click();
+    let picker = h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Button 1");
+    assert!(picker.rect().is_positive());
+    picker.click();
+    h.run_steps(3);
+    h.get_by_label("Search commands").type_text("None");
     h.run_steps(3);
     h.get_by_label("None").click();
     h.run_steps(3);

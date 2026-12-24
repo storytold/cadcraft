@@ -3,11 +3,13 @@
 //! block's name and Save Block, Save Block As and Close Block Editor.
 
 use cadcraft_engine::geom::Vec2;
+use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Props as _, Show as _};
-use craft::ui::display::Text;
+use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
+use craft::ui::display::{Divider, Text};
+use craft::ui::layout_components::Row;
 use craft::ui::style::TypeRole;
-use egui::{Rect, RichText, Stroke, vec2};
+use egui::{Rect, Stroke, vec2};
 use serde_json::json;
 
 use super::Xf;
@@ -48,13 +50,13 @@ pub(super) fn paint(app: &mut CadApp, ctx: &egui::Context, p: &egui::Painter, xf
         ctx,
         |ui| {
             egui::Frame::new().fill(t.cmd_bg).stroke(Stroke::new(1.0, t.accent)).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
-                ui.horizontal(|ui| {
+                Row::new().show(ui, |ui, _| {
                     Text::new(crate::tl!("Block Editor")).tone(craft::theme::variant::Tone::Accent).role(TypeRole::BodyStrong).show(ui);
                     Text::new(name.to_string()).show(ui);
                     if unsaved {
-                        ui.label(RichText::new("●").color(t.warn)).on_hover_text(crate::tl!("Unsaved changes"));
+                        Text::new("●").tone(Tone::Warn).show(ui).on_hover_text(crate::tl!("Unsaved changes"));
                     }
-                    ui.separator();
+                    Divider::vertical().show(ui);
                     if Button::new(crate::tl!("Save Block")).enabled(unsaved).show(ui).clicked() {
                         action = Some(("bsave", false));
                     }

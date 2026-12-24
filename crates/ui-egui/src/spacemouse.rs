@@ -201,41 +201,48 @@ fn navigate(app: &mut CadApp, params: &Value) -> Result<Value, String> {
 /// 3D Mouse window showing connection status, detected device/detail, the navigation settings and
 /// the button bindings, with a Calibrate action (which stays here even if the buttons are cleared).
 pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
-    crate::dialogs::tool(ctx, egui::Id::unique("spacemouse"), Dialog::new(crate::tl!("3D Mouse")).opened(Bind::bound(open)), |ui| {
-        Text::new(crate::i18n::t(app.spacemouse.status.message()).to_string()).show(ui);
-        if let Some(device) = &app.spacemouse.device {
-            Text::new(device.to_string()).show(ui);
-        }
-        if let Some(detail) = &app.spacemouse.detail {
-            Text::new(detail.to_string()).show(ui);
-        }
-        ui.separator();
-        let mut settings = app.spacemouse.settings.clone();
-        let mut changed =
-            Checkbox::new(Bind::bound(&mut settings.enabled)).label(crate::tl!("Enable 3D mouse navigation")).show(ui).response.changed();
-        for (label, speed) in [(crate::tl!("Pan sensitivity"), &mut settings.pan_speed), (crate::tl!("Zoom sensitivity"), &mut settings.zoom_speed)] {
-            changed |= SliderField::new(label, Bind::bound(speed), 0.1..=3.0).typed_decimals(4).show(ui).edit.events.value().is_some();
-        }
-        changed |= Checkbox::new(Bind::bound(&mut settings.reverse_zoom)).label(crate::tl!("Reverse zoom direction")).show(ui).response.changed();
-        changed |= Checkbox::new(Bind::bound(&mut settings.invert_pan_x)).label(crate::tl!("Reverse left/right pan")).show(ui).response.changed();
-        changed |= Checkbox::new(Bind::bound(&mut settings.invert_pan_y)).label(crate::tl!("Reverse up/down pan")).show(ui).response.changed();
-        ui.separator();
-        changed |= buttons_ui::section(ui, &app.spacemouse, &mut settings);
-        if changed && let Err(error) = app.run("ui.spacemouse", json!({"settings": settings})) {
-            app.set_status(error);
-        }
-        ui.separator();
-        if Button::new(crate::tl!("Calibrate"))
-            .enabled(matches!(app.spacemouse.status, Status::Connected | Status::Calibrating))
-            .show(ui)
-            .response
-            .clicked()
-        {
-            let _ = app.run("ui.spacemouse.calibrate", Value::Null);
-        }
-        Text::new(crate::tl!("Move sideways to pan; push/pull or twist to zoom.")).show(ui);
-        Text::new(crate::tl!("Press a device button to find its row. Calibrate always stays available here.")).show(ui);
-    });
+    crate::dialogs::tool(
+        ctx,
+        egui::Id::unique("spacemouse"),
+        Dialog::new(crate::tl!("3D Mouse")).resizable(true).overlay(|layer| layer.size(egui::vec2(446.0, 476.0))).opened(Bind::bound(open)),
+        |ui| {
+            Text::new(crate::i18n::t(app.spacemouse.status.message()).to_string()).show(ui);
+            if let Some(device) = &app.spacemouse.device {
+                Text::new(device.to_string()).show(ui);
+            }
+            if let Some(detail) = &app.spacemouse.detail {
+                Text::new(detail.to_string()).show(ui);
+            }
+            crate::dialogs::rule(ui);
+            let mut settings = app.spacemouse.settings.clone();
+            let mut changed =
+                Checkbox::new(Bind::bound(&mut settings.enabled)).label(crate::tl!("Enable 3D mouse navigation")).show(ui).response.changed();
+            for (label, speed) in
+                [(crate::tl!("Pan sensitivity"), &mut settings.pan_speed), (crate::tl!("Zoom sensitivity"), &mut settings.zoom_speed)]
+            {
+                changed |= SliderField::new(label, Bind::bound(speed), 0.1..=3.0).typed_decimals(4).show(ui).edit.events.value().is_some();
+            }
+            changed |= Checkbox::new(Bind::bound(&mut settings.reverse_zoom)).label(crate::tl!("Reverse zoom direction")).show(ui).response.changed();
+            changed |= Checkbox::new(Bind::bound(&mut settings.invert_pan_x)).label(crate::tl!("Reverse left/right pan")).show(ui).response.changed();
+            changed |= Checkbox::new(Bind::bound(&mut settings.invert_pan_y)).label(crate::tl!("Reverse up/down pan")).show(ui).response.changed();
+            crate::dialogs::rule(ui);
+            changed |= buttons_ui::section(ui, &app.spacemouse, &mut settings);
+            if changed && let Err(error) = app.run("ui.spacemouse", json!({"settings": settings})) {
+                app.set_status(error);
+            }
+            crate::dialogs::rule(ui);
+            if Button::new(crate::tl!("Calibrate"))
+                .enabled(matches!(app.spacemouse.status, Status::Connected | Status::Calibrating))
+                .show(ui)
+                .response
+                .clicked()
+            {
+                let _ = app.run("ui.spacemouse.calibrate", Value::Null);
+            }
+            Text::new(crate::tl!("Move sideways to pan; push/pull or twist to zoom.")).show(ui);
+            Text::new(crate::tl!("Press a device button to find its row. Calibrate always stays available here.")).show(ui);
+        },
+    );
 }
 
 #[cfg(test)]

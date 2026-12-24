@@ -3,11 +3,12 @@
 //! build.rs from contributors/contributors.json; nothing is
 //! read at run time.
 
+use craft::ui::contract::{Bind, Entry, Show, ShowContainer as _};
+use craft::ui::display::{Divider, Shade, Text};
+use craft::ui::layout_components::Row;
 use std::cmp::Ordering;
 
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, Entry, Show};
-use craft::ui::display::{Shade, Text};
 use craft::ui::style::TypeRole;
 use egui::RichText;
 
@@ -218,14 +219,14 @@ impl Default for View {
 pub fn contributors_ui(ui: &mut egui::Ui) {
     let id = egui::Id::unique("credits_view");
     let mut v = ui.data_mut(|d| d.get_temp::<View>(id)).unwrap_or_default();
-    ui.horizontal_wrapped(|ui| {
+    Row::new().wrap(true).show(ui, |ui, _| {
         Text::new(crate::tl!("Show")).show(ui);
         for m in NameMode::ALL {
             if crate::dialogs::choice(ui, crate::i18n::t(m.label()), v.names == m, false).clicks > 0 {
                 v.names = m;
             }
         }
-        ui.separator();
+        Divider::vertical().show(ui);
         Text::new(crate::tl!("Sort")).show(ui);
         let choices = SortKey::ALL.map(|k| Entry::new(k, crate::i18n::t(k.label().0)));
         let before = v.key;
@@ -237,7 +238,7 @@ pub fn contributors_ui(ui: &mut egui::Ui) {
         {
             v.ascending = !v.ascending;
         }
-        ui.separator();
+        Divider::vertical().show(ui);
         if crate::dialogs::choice(ui, crate::tl!("Grab bag"), !v.table, false).clicks > 0 {
             v.table = false;
         }
@@ -246,16 +247,15 @@ pub fn contributors_ui(ui: &mut egui::Ui) {
         }
     });
     let list = sorted(CONTRIBUTORS, v.names, v.key, v.ascending);
-    ui.label(
-        RichText::new(crate::tf!(
-            "{contributors} · {commits}",
-            contributors = crate::i18n::count(list.len() as u64, "{n} contributor", "{n} contributors"),
-            commits = crate::i18n::count(TOTAL_COMMITS, "{n} commit", "{n} commits")
-        ))
-        .small()
-        .weak(),
-    );
-    ui.separator();
+    Text::new(crate::tf!(
+        "{contributors} · {commits}",
+        contributors = crate::i18n::count(list.len() as u64, "{n} contributor", "{n} contributors"),
+        commits = crate::i18n::count(TOTAL_COMMITS, "{n} commit", "{n} commits")
+    ))
+    .role(TypeRole::Caption)
+    .shade(Shade::Muted)
+    .show(ui);
+    crate::dialogs::rule(ui);
     if list.is_empty() {
         Text::new(crate::tl!("No contributor data was built into this copy.")).show(ui);
     } else if v.table {
@@ -264,7 +264,7 @@ pub fn contributors_ui(ui: &mut egui::Ui) {
         egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| table(ui, &list, &mut v));
     } else {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
+            Row::new().wrap(true).show(ui, |ui, _| {
                 for (i, c) in list.iter().enumerate() {
                     if i > 0 {
                         Text::new("·").shade(Shade::Muted).show(ui);
@@ -424,7 +424,7 @@ fn table(ui: &mut egui::Ui, list: &[&Contributor], v: &mut View) {
                     });
                     for text in cells {
                         row.col(|ui| {
-                            aligned(ui, true, |ui| ui.label(text));
+                            aligned(ui, true, |ui| Text::new(text.to_string()).show(ui));
                         });
                     }
                 });
@@ -475,7 +475,7 @@ pub fn models_ui(ui: &mut egui::Ui) {
                     body.row(h, |mut row| {
                         for (text, r) in cells.into_iter().zip(right) {
                             row.col(|ui| {
-                                aligned(ui, r, |ui| ui.label(text));
+                                aligned(ui, r, |ui| Text::new(text.to_string()).show(ui));
                             });
                         }
                     });

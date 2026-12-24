@@ -5,10 +5,12 @@
 //! JSON calls never open the dialog.
 
 use cadcraft_engine::doc::{Drawing, EntityKind, Handle};
+use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, Props as _, Show as _};
+use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::{Shade, Text};
+use craft::ui::layout_components::Row as UiRow;
 use craft::ui::runtime::focus::FocusRequest;
 use craft::ui::style::TypeRole;
 use craft::ui::text::TextField;
@@ -16,7 +18,6 @@ use egui::vec2;
 use serde_json::{Map, Value, json};
 
 use crate::CadApp;
-use crate::theme::Tokens;
 
 /// One attribute row: what the drawing had when the dialog opened, and what is typed now.
 #[derive(Clone, Debug)]
@@ -200,7 +201,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         *open = false;
         return;
     }
-    let t = Tokens::get();
+
     let mut choice: Option<&str> = None;
     let st = &mut app.attedit;
     crate::dialogs::placed_tool(
@@ -212,7 +213,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             .resizable(true),
         |ui| {
             ui.set_min_width(460.0_f32.min(ui.available_width()));
-            ui.horizontal(|ui| {
+            UiRow::new().show(ui, |ui, _| {
                 Text::new(crate::tl!("Block:")).shade(Shade::Muted).show(ui);
                 Text::new(st.block.to_string()).show(ui);
             });
@@ -257,10 +258,10 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             });
             if let Some(e) = &st.error {
                 ui.add_space(4.0);
-                ui.colored_label(t.warn, e);
+                Text::new(e.to_string()).tone(Tone::Warn).show(ui);
             }
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            UiRow::new().show(ui, |ui, _| {
                 let dirty = !changed(&st.rows).is_empty();
                 if Button::new(crate::tl!("OK")).show(ui).clicked() {
                     choice = Some("ok");

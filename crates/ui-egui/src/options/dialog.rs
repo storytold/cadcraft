@@ -59,7 +59,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
     // A centred tool needs a stable hit target from its first frame. Seed the
     // height from the selected page, keeping the short pages compact.
     let height = match tab {
-        "files" => 442.0,
+        "files" => 452.0,
         "selection" => 436.0,
         "display" => 362.0,
         "preferences" => 348.0,
@@ -78,7 +78,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
         if let Some(to) = crate::tab_wheel::turned_to(ui, bar, shown, TABS.len()) {
             next_tab = TABS.get(to).map(|(id, _)| *id);
         }
-        ui.separator();
+        crate::dialogs::rule(ui);
         ui.add_space(4.0);
         let top = ui.cursor().top();
         match tab {
@@ -95,7 +95,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
         }
         // Leave a minimum working area even on the shorter pages.
         ui.add_space((MIN_TAB_HEIGHT - (ui.cursor().top() - top)).max(8.0));
-        ui.separator();
+        crate::dialogs::rule(ui);
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if Button::new(crate::tl!("Close")).show(ui).clicked() {
@@ -236,11 +236,10 @@ fn animations_label(a: AnimationPref) -> &'static str {
 /// A colour button, its hex value and a Default button; a change goes into `changes` under `key`.
 /// `label` is the visible row label, so a screen reader names the colour well by it.
 fn color_row(ui: &mut egui::Ui, current: Option<Color32>, default: Color32, key: &str, changes: &mut Map<String, Value>, label: egui::Id) {
-    ui.horizontal(|ui| {
+    Row::new().show(ui, |ui, _| {
         let shown = current.unwrap_or(default);
-        let mut rgb = [shown.r(), shown.g(), shown.b()];
-        if ui.color_edit_button_srgb(&mut rgb).labelled_by(label).changed() {
-            changes.insert(key.into(), json!(super::hex(Color32::from_rgb(rgb[0], rgb[1], rgb[2]))));
+        if let Some(color) = crate::layers::true_color(ui, shown, Some(label)) {
+            changes.insert(key.into(), json!(super::hex(color)));
         }
         Text::new(super::hex(shown).to_string()).role(TypeRole::Mono).show(ui);
         if Button::new(crate::tl!("Default")).enabled(current.is_some()).show(ui).clicked() {
@@ -435,21 +434,19 @@ fn files(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
 
 /// PROXYOBJECTSIMPORT: what the custom objects (proxies) of a drawing become as it opens.
 fn proxy_row(ui: &mut egui::Ui, app: &CadApp, changes: &mut Map<String, Value>) {
-    let caption = ui.label(crate::tl!("Proxy objects of opened drawings"));
+    let caption = Text::new(crate::tl!("Proxy objects of opened drawings")).show(ui);
     let name = |v: u8| match v {
         1 => crate::tl!("Become ordinary objects"),
         2 => crate::tl!("Become blocks"),
         _ => crate::tl!("Stay as they were read"),
     };
     let current = app.session.settings.proxy_objects_import.min(2);
-    let mut value = current;
-    let combo = egui::ComboBox::from_id_salt("options_proxy_objects_import").selected_text(name(value)).show_ui(ui, |ui| {
-        for v in 0..=2u8 {
-            ui.selectable_value(&mut value, v, name(v));
-        }
-    });
+    let entries = (0..=2u8).map(|v| Entry::new(v, name(v))).collect::<Vec<_>>();
+    let combo = crate::framework::select(crate::tl!("Proxy objects of opened drawings"), Bind::given(current), &entries)
+        .id_salt("options_proxy_objects_import")
+        .show(ui);
     combo.response.labelled_by(caption.id);
-    if value != current {
+    if let Some(&value) = combo.events.committed().filter(|&&v| v != current) {
         changes.insert("PROXYOBJECTSIMPORT".into(), json!(value));
     }
 }
@@ -597,7 +594,7 @@ fn drafting(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>, s
     });
     hint(ui, crate::tl!("The aperture is how near the cursor must come to a point for an object snap to find it."));
     ui.add_space(8.0);
-    ui.horizontal(|ui| {
+    Row::new().show(ui, |ui, _| {
         Text::new(crate::tl!("Snap, grid, polar tracking and Dynamic Input:")).show(ui);
         if Button::new(crate::tl!("Drafting Settings...")).show(ui).clicked() {
             *start = Some("dsettings");
@@ -834,7 +831,7 @@ fn visual_effects(ctx: &egui::Context, st: &cadcraft_engine::Settings, open: &mu
                     }
                 }
             });
-            ui.separator();
+            crate::dialogs::rule(ui);
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if Button::new(crate::tl!("Close")).show(ui).clicked() {
@@ -1033,7 +1030,7 @@ fn right_click_window(o: &super::UiOptions, ctx: &egui::Context, open: &mut bool
                     }
                 });
             });
-            ui.separator();
+            crate::dialogs::rule(ui);
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if Button::new(crate::tl!("Close")).show(ui).clicked() {

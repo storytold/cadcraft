@@ -5,6 +5,9 @@
 //! to save the changes not saved yet. JSON calls (`bedit {name}`) and a selected block reference
 //! skip it.
 
+use craft::theme::variant::Tone;
+use craft::ui::contract::{Bind, Props as _, Show, ShowContainer as _};
+use craft::ui::layout_components::Row;
 use std::sync::Arc;
 
 use cadcraft_color::Rgb;
@@ -13,7 +16,6 @@ use cadcraft_engine::doc::{Drawing, EntityKind};
 use cadcraft_geom::Vec2;
 use cadcraft_render::DisplayList;
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, Props as _, Show};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::{Shade, Text};
 use craft::ui::text::TextField;
@@ -67,7 +69,7 @@ pub fn authoring_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) 
             ui.set_max_width(420.0);
             Text::new(format!("{name} {}", crate::i18n::t("contains authoring elements. Open in Block Editor?"))).show(ui);
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            Row::new().show(ui, |ui, _| {
                 if Button::new(crate::tl!("Yes")).show(ui).clicked() {
                     choice = Some("yes");
                 }
@@ -225,13 +227,13 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     ui.add_space(4.0);
                     Text::new(crate::tl!("Description")).shade(Shade::Muted).show(ui);
                     let text = if description.is_empty() { "—".to_string() } else { description.clone() };
-                    ui.add(egui::Label::new(text).wrap());
+                    Text::new(text).show(ui);
                 });
             });
             if let Some(e) = &app.bedit.error {
-                ui.colored_label(t.warn, e);
+                Text::new(e.to_string()).tone(Tone::Warn).show(ui);
             }
-            ui.separator();
+            crate::dialogs::rule(ui);
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if Button::new(crate::tl!("Cancel")).show(ui).clicked() {
@@ -262,7 +264,7 @@ fn save_question(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             ui.set_max_width(420.0);
             Text::new(crate::tf!("Save changes to block \"{name}\"?", name = current)).show(ui);
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            Row::new().show(ui, |ui, _| {
                 if Button::new(crate::tl!("Yes")).show(ui).clicked() {
                     answer = Some(Some(true));
                 }

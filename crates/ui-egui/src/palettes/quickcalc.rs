@@ -2,17 +2,19 @@
 //! variables are evaluated by `cal`; values are read from the drawing by `quickcalc.pick`, whose
 //! point prompts run on the command line like any other command.
 
+use craft::behavior::ColumnWidth;
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, Entry, Props, Show, ShowContainer, Sizing};
 use craft::ui::display::{Shade, Text};
+use craft::ui::layout::GridFit;
+use craft::ui::layout_components::{Grid, Row};
 use craft::ui::sections::Section;
 use craft::ui::style::TypeRole;
 use craft::ui::text::TextField;
-use egui::{RichText, vec2};
+use egui::vec2;
 use serde_json::{Value, json};
 
 use crate::CadApp;
-use crate::theme::Tokens;
 
 /// What `quickcalc.pick` writes to the command history before the value it read.
 const PICKED: &str = "QuickCalc: ";
@@ -299,7 +301,6 @@ fn value_row(ui: &mut egui::Ui, value: &mut String) {
 
 /// Quick Calculator dock body: expression entry with evaluation, variables and unit conversion.
 pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
-    let t = Tokens::get();
     let mut st = std::mem::take(&mut app.quickcalc);
     st.collect(app);
     egui::ScrollArea::vertical().id_salt("dock-quickcalc").auto_shrink([false, false]).show(ui, |ui| {
@@ -322,7 +323,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         if let Some(e) = &st.error {
             ui.horizontal(|ui| {
                 ui.add_space(6.0);
-                ui.label(RichText::new(e).color(t.text_dim).font(crate::theme::small()));
+                Text::new(e.to_string()).shade(Shade::Muted).role(TypeRole::Caption).show(ui);
             });
         }
         ui.horizontal_wrapped(|ui| {
@@ -358,12 +359,12 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                 }
             }
         });
-        ui.separator();
+        crate::dialogs::rule(ui);
         // History: click an entry to reuse its expression, its result with the second button.
         Section::new(crate::tl!("History")).id_salt("qc-history").show(ui, |ui, _| {
             let mut reuse = None;
             for (expr, result) in st.history.iter().rev().take(20) {
-                ui.horizontal(|ui| {
+                Row::new().show(ui, |ui, _| {
                     if Button::new(expr.to_string()).size(craft::theme::ControlSize::Sm).sizing(Sizing::Content).show(ui).clicked() {
                         reuse = Some(expr.clone());
                     }
@@ -383,7 +384,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         // Units conversion.
         Section::new(crate::tl!("Units Conversion")).id_salt("qc-units").show(ui, |ui, _| {
             let tables = st.units(app);
-            egui::Grid::new("qc-units-grid").num_columns(2).spacing(vec2(6.0, 4.0)).show(ui, |ui| {
+            Grid::new(&[ColumnWidth::Content; 2]).fit(GridFit::Fixed).id_salt("qc-units-grid").show(ui, |ui, _| {
                 Text::new(crate::tl!("Type")).show(ui);
                 let kinds = KINDS.iter().enumerate().map(|(i, (_, label))| Entry::new(i, crate::i18n::t(label))).collect::<Vec<_>>();
                 let before = st.kind;
@@ -392,7 +393,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                     st.default_pair();
                     st.conv_result.clear();
                 }
-                ui.end_row();
+
                 let units = tables
                     .get(st.kind)
                     .into_iter()
@@ -403,13 +404,11 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                 for (label, salt, sel) in [(crate::tl!("From"), "qc-from", &mut st.from), (crate::tl!("To"), "qc-to", &mut st.to)] {
                     Text::new(label).show(ui);
                     crate::framework::select(label, Bind::bound(sel), &units).id_salt(salt).show(ui);
-                    ui.end_row();
                 }
                 value_row(ui, &mut st.conv_value);
-                ui.end_row();
             });
             // The label column can be narrower than the action, especially in a dock.
-            ui.horizontal_wrapped(|ui| {
+            Row::new().wrap(true).show(ui, |ui, _| {
                 if Button::new(crate::tl!("Convert")).sizing(Sizing::Content).show(ui).clicked() {
                     st.convert(app);
                 }
@@ -425,7 +424,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         Section::new(crate::tl!("Variables")).id_salt("qc-vars").show(ui, |ui, _| {
             let mut remove = None;
             for (i, (name, v)) in st.vars.iter().enumerate() {
-                ui.horizontal(|ui| {
+                Row::new().show(ui, |ui, _| {
                     if Button::new(name.to_string()).size(craft::theme::ControlSize::Sm).sizing(Sizing::Content).show(ui).clicked() {
                         st.input.push_str(name);
                     }
@@ -438,7 +437,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
             if let Some(i) = remove {
                 st.vars.remove(i);
             }
-            ui.horizontal(|ui| {
+            Row::new().show(ui, |ui, _| {
                 TextField::new(crate::tl!("Name"), Bind::bound(&mut st.var_name)).limit(None).placeholder(crate::tl!("Name")).width_chars(6).show(ui);
                 Text::new("=").show(ui);
                 TextField::new(crate::tl!("Expression"), Bind::bound(&mut st.var_expr))

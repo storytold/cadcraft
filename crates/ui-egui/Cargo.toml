@@ -10,7 +10,7 @@ rust-version = "1.95"
 workspace = true
 
 [dependencies]
-craft = { workspace = true, features = ["ui", "window", "keymap-egui", "image-codecs"] }
+craft = { workspace = true, features = ["ui", "window", "keymap-egui", "image-codecs", "color-ui"] }
 cadcraft-geom = { workspace = true }
 cadcraft-color = { workspace = true }
 cadcraft-doc = { workspace = true }

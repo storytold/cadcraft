@@ -2,7 +2,11 @@
 //! picker and a reset, and a reset for the whole table. It edits a copy of the settings; the
 //! dialog sends the result through `ui.spacemouse`, which validates it.
 
-use egui::{RichText, TextEdit, Ui};
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Bind, Entry, Props as _, Show};
+use craft::ui::display::{Shade, Text};
+use craft::ui::style::TypeRole;
+use egui::Ui;
 use serde_json::Value;
 
 use super::bindings::{self, Binding, Buttons, MAX_BUTTONS};
@@ -18,34 +22,36 @@ enum Pick {
 
 /// Draws the section; true when `settings.buttons` was edited.
 pub(super) fn section(ui: &mut Ui, state: &State, settings: &mut Settings) -> bool {
-    ui.label(RichText::new(crate::tl!("Buttons")).strong());
+    Text::new(crate::tl!("Buttons")).role(TypeRole::BodyStrong).show(ui);
     // The two default buttons, any button the device has reported and any that is bound.
     let last = settings.buttons.keys().copied().chain([2, state.highest_button]).max().unwrap_or(2).min(MAX_BUTTONS);
     let defaults = bindings::default_buttons();
+    let entries = choices();
     let mut changed = false;
     egui::ScrollArea::vertical().max_height(280.0).id_salt("spacemouse_buttons").show(ui, |ui| {
         for index in 1..=last {
-            changed |= row(ui, state, &mut settings.buttons, &defaults, index);
+            changed |= row(ui, state, &mut settings.buttons, &defaults, index, &entries);
         }
     });
-    if ui.add_enabled(settings.buttons != defaults, egui::Button::new(crate::tl!("Reset all bindings"))).clicked() {
+    if Button::new(crate::tl!("Reset all bindings")).enabled(settings.buttons != defaults).show(ui).clicked() {
         settings.buttons = defaults;
         changed = true;
     }
     changed
 }
 
-fn row(ui: &mut Ui, state: &State, buttons: &mut Buttons, defaults: &Buttons, index: u8) -> bool {
+fn row(ui: &mut Ui, state: &State, buttons: &mut Buttons, defaults: &Buttons, index: u8, entries: &[Entry<Option<&'static str>>]) -> bool {
     let held = state.held & (1u32 << (index - 1)) != 0;
-    let mut name = RichText::new(crate::tf!("Button {n}", n = index));
-    if held {
-        name = name.strong().background_color(Tokens::get().select_bg);
-    }
+    let name = crate::tf!("Button {n}", n = index);
     let current = buttons.get(&index).cloned();
     let mut changed = false;
     ui.horizontal(|ui| {
-        let label = ui.add_sized([72.0, ui.spacing().interact_size.y], egui::Label::new(name));
-        match picker(ui, index, label.id, current.as_ref()) {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(72.0, ui.spacing().interact_size.y), egui::Sense::hover());
+        if held {
+            ui.painter().rect_filled(rect, 0.0, Tokens::get().select_bg);
+        }
+        let label = Text::new(name.clone()).role(if held { TypeRole::BodyStrong } else { TypeRole::Body }).show_at(ui, rect);
+        match picker(ui, index, name, label.id, current.as_ref(), entries) {
             Pick::Keep => {}
             Pick::Clear => {
                 buttons.remove(&index);
@@ -58,9 +64,10 @@ fn row(ui: &mut Ui, state: &State, buttons: &mut Buttons, defaults: &Buttons, in
                 changed = true;
             }
         }
-        if ui
-            .add_enabled(buttons.get(&index) != defaults.get(&index), egui::Button::new(crate::tl!("Reset")))
-            .on_hover_text(crate::tl!("Restore this button's default"))
+        if Button::new(crate::tl!("Reset"))
+            .enabled(buttons.get(&index) != defaults.get(&index))
+            .tooltip(crate::tl!("Restore this button's default"))
+            .show(ui)
             .clicked()
         {
             match defaults.get(&index) {
@@ -74,55 +81,36 @@ fn row(ui: &mut Ui, state: &State, buttons: &mut Buttons, defaults: &Buttons, in
         let text: String = binding.params.to_string().chars().take(64).collect();
         ui.horizontal(|ui| {
             ui.add_space(78.0);
-            ui.weak(text).on_hover_text(crate::tl!("Parameters, set through the ui.spacemouse control method"));
+            Text::new(text).shade(Shade::Muted).show(ui).on_hover_text(crate::tl!("Parameters, set through the ui.spacemouse control method"));
         });
     }
     changed
 }
 
-/// `Label (id)`, the label translated.
-fn describe(id: &str) -> String {
-    let label = bindings::bindable_commands().iter().find(|c| c.0 == id).map_or(id, |c| c.1);
-    format!("{} ({id})", crate::i18n::t(label))
+/// Match command IDs and both names, keeping the closed face short.
+fn choices() -> Vec<Entry<Option<&'static str>>> {
+    let mut entries = vec![Entry::new(None, crate::tl!("None"))];
+    for &(id, english) in bindings::bindable_commands() {
+        let translated = crate::i18n::t(english);
+        let short = format!("{translated} ({id})");
+        let full = if translated == english { short.clone() } else { format!("{short} · {english}") };
+        entries.push(Entry::new(Some(id), full).closed_label(short));
+    }
+    entries
 }
 
-/// A combo box over every bindable command with a search field (matching ids and English or
-/// translated labels) and a None choice.
-fn picker(ui: &mut Ui, index: u8, label: egui::Id, current: Option<&Binding>) -> Pick {
-    let selected = current.map_or_else(|| crate::tl!("None").to_string(), |b| describe(&b.command));
-    let filter_id = egui::Id::unique(("spacemouse_button_filter", index));
-    let mut pick = Pick::Keep;
-    let combo = egui::ComboBox::from_id_salt(("spacemouse_button", index)).selected_text(selected).width(260.0).show_ui(ui, |ui| {
-        let mut filter: String = ui.data_mut(|d| d.get_temp(filter_id)).unwrap_or_default();
-        let edit = ui.add(TextEdit::singleline(&mut filter).hint_text(crate::tl!("Search commands")).desired_width(f32::INFINITY));
-        edit.request_focus();
-        if ui.selectable_label(current.is_none(), crate::tl!("None")).clicked() {
-            pick = Pick::Clear;
-        }
-        let needle = filter.trim().to_lowercase();
-        let matches: Vec<_> = bindings::bindable_commands()
-            .iter()
-            .filter(|(id, label)| {
-                needle.is_empty()
-                    || id.contains(needle.as_str())
-                    || label.to_lowercase().contains(&needle)
-                    || crate::i18n::t(label).to_lowercase().contains(&needle)
-            })
-            .collect();
-        let row_height = ui.spacing().interact_size.y;
-        egui::ScrollArea::vertical().max_height(240.0).show_rows(ui, row_height, matches.len(), |ui, range| {
-            for &&(id, _) in matches.get(range).unwrap_or_default() {
-                if ui.selectable_label(current.is_some_and(|b| b.command == id), describe(id)).clicked() {
-                    pick = Pick::Command(id);
-                }
-            }
-        });
-        if matches!(pick, Pick::Keep) {
-            ui.data_mut(|d| d.insert_temp(filter_id, filter));
-        } else {
-            ui.data_mut(|d| d.remove::<String>(filter_id));
-        }
-    });
-    combo.response.labelled_by(label);
-    pick
+fn picker(ui: &mut Ui, index: u8, name: String, label: egui::Id, current: Option<&Binding>, entries: &[Entry<Option<&'static str>>]) -> Pick {
+    let selected = current.and_then(|binding| bindings::bindable_commands().iter().find(|(id, _)| binding.command == *id).map(|&(id, _)| id));
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(260.0, ui.spacing().interact_size.y), egui::Sense::hover());
+    let pick = crate::framework::select(name, Bind::given(selected), entries)
+        .id_salt(("spacemouse_button", index))
+        .searchable()
+        .search_label(crate::tl!("Search commands"))
+        .show_at(ui, rect);
+    pick.response.labelled_by(label);
+    match pick.events.committed() {
+        Some(Some(id)) => Pick::Command(id),
+        Some(None) => Pick::Clear,
+        None => Pick::Keep,
+    }
 }

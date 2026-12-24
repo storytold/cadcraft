@@ -1,19 +1,21 @@
 //! Write Block (WBLOCK) dialog: choose source (block / objects / entire drawing), set the
 //! insertion base point and pick the destination file.
 
+use craft::behavior::ColumnWidth;
+use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Radio, RadioGroup};
 use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::Text;
-use craft::ui::layout_components::Row;
+use craft::ui::layout::GridFit;
+use craft::ui::layout_components::{Grid, Row};
 use craft::ui::style::TypeRole;
 use craft::ui::text::TextField;
-use egui::vec2;
+
 use serde_json::json;
 
 use crate::CadApp;
-use crate::theme::Tokens;
 
 /// Which pick session is pending (dialog is hidden while the user picks on canvas).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -154,7 +156,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         *open = false;
         return;
     }
-    let t = Tokens::get();
+
     let block_names: Vec<String> = app
         .session
         .doc()
@@ -205,13 +207,12 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                             pick_base = true;
                         }
                     });
-                    egui::Grid::new("wblock_base").num_columns(2).spacing(vec2(6.0, 4.0)).show(ui, |ui| {
+                    Grid::new(&[ColumnWidth::Content; 2]).fit(GridFit::Fixed).id_salt("wblock_base").show(ui, |ui, _| {
                         Text::new("X").show(ui);
                         TextField::new(crate::tl!("X"), Bind::bound(&mut app.wblock.base_x)).limit(None).placeholder("0").width_chars(13).show(ui);
-                        ui.end_row();
+
                         Text::new("Y").show(ui);
                         TextField::new(crate::tl!("Y"), Bind::bound(&mut app.wblock.base_y)).limit(None).placeholder("0").width_chars(13).show(ui);
-                        ui.end_row();
                     });
                 });
 
@@ -219,7 +220,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 ui.horizontal(|ui| {
                     let n = app.wblock.picked_handles.len();
                     if n == 0 {
-                        ui.colored_label(t.warn, crate::tl!("No objects selected"));
+                        Text::new(crate::tl!("No objects selected")).tone(Tone::Warn).show(ui);
                     } else {
                         Text::new(crate::i18n::count(n as u64, "{n} object selected", "{n} objects selected")).show(ui);
                     }
@@ -238,7 +239,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             Text::new(crate::tl!("Destination")).role(TypeRole::BodyStrong).show(ui);
             ui.add_space(4.0);
             Text::new(crate::tl!("File name and path")).show(ui);
-            ui.horizontal(|ui| {
+            Row::new().show(ui, |ui, _| {
                 TextField::new(crate::tl!("File name and path"), Bind::bound(&mut app.wblock.path))
                     .limit(None)
                     .placeholder("/path/to/output.dxf")
@@ -252,11 +253,11 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
 
         if let Some(e) = &app.wblock.error {
             ui.add_space(4.0);
-            ui.colored_label(t.warn, e);
+            Text::new(e.to_string()).tone(Tone::Warn).show(ui);
         }
 
         ui.add_space(6.0);
-        ui.separator();
+        crate::dialogs::rule(ui);
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if Button::new(crate::tl!("Cancel")).show(ui).clicked() {

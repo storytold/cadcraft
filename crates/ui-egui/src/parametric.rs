@@ -8,6 +8,7 @@
 
 use cadcraft_doc::{ConstraintKind, DistAxis, Drawing, EntityKind, GeomRef, Handle, Sub};
 use cadcraft_geom::Vec2;
+use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::dialog::Dialog;
@@ -736,7 +737,7 @@ pub fn parameters_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool)
                     ui.ctx().accesskit_node_builder(shown.id, |node| node.set_live(egui::accesskit::Live::Polite));
                 }
             });
-            ui.separator();
+            crate::dialogs::rule(ui);
             let f = filter.to_ascii_lowercase();
             egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
                 egui::Grid::new("par_grid").striped(true).num_columns(5).spacing(vec2(12.0, 4.0)).min_col_width(60.0).show(ui, |ui| {
@@ -759,7 +760,7 @@ pub fn parameters_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool)
                                     renaming = None;
                                 }
                             } else {
-                                let label = ui.add(egui::Label::new(&r.name).selectable(false).sense(egui::Sense::click()));
+                                let label = crate::dialogs::choice(ui, r.name.clone(), false, false).response.clone();
                                 if label.double_clicked() {
                                     renaming = Some((r.name.clone(), r.name.clone(), true));
                                 }
@@ -770,10 +771,8 @@ pub fn parameters_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool)
                             }
                             match (&r.value, &r.error) {
                                 (Some(v), _) => Text::new(trim_num(*v, 4)).show(ui),
-                                (None, Some(e)) => {
-                                    ui.label(egui::RichText::new(crate::tl!("error")).color(Color32::from_rgb(0xff, 0x8a, 0x6a))).on_hover_text(e)
-                                }
-                                _ => ui.label(""),
+                                (None, Some(e)) => Text::new(crate::tl!("error")).tone(Tone::Warn).show(ui).on_hover_text(e),
+                                _ => Text::new("").show(ui),
                             };
                             Text::new(crate::i18n::t(if kind == "user" { "User" } else { r.description.as_str() }).to_string())
                                 .shade(Shade::Muted)
@@ -887,24 +886,20 @@ pub fn expr_commit(ui: &mut egui::Ui, id: egui::Id, value: &str, label: Option<e
 // Parameter labels become an editor themselves on double-click. Keep the expression's
 // name available while the corresponding label is absent from the accessibility tree.
 fn named_expression(ui: &mut egui::Ui, id: egui::Id, value: &str, name: &str, label: Option<egui::Id>) -> Option<String> {
-    committed_text(ui, id, value, name, label).map(|text| text.trim().to_owned()).filter(|text| text != value)
+    edit_field(ui, id, value, name, label).events.committed().map(|text| text.trim()).filter(|text| *text != value).map(str::to_owned)
 }
 
 /// Quick Properties preserves spaces in drawing text and allows an empty dimension override.
 pub(crate) fn text_commit(ui: &mut egui::Ui, id: egui::Id, value: &str, label: Option<egui::Id>) -> Option<String> {
-    committed_text(ui, id, value, crate::tl!("Value"), label).filter(|text| text != value)
+    edit_field(ui, id, value, crate::tl!("Value"), label).events.committed().filter(|text| *text != value).cloned()
 }
 
-fn committed_text(ui: &mut egui::Ui, id: egui::Id, value: &str, name: &str, label: Option<egui::Id>) -> Option<String> {
+fn edit_field(ui: &mut egui::Ui, id: egui::Id, value: &str, name: &str, label: Option<egui::Id>) -> craft::ui::contract::EditResponse<String> {
     let typed = ui.data(|d| d.get_temp::<String>(id));
     let was_typed = typed.is_some();
     let mut buf = typed.unwrap_or_else(|| value.to_string());
-    let resp = TextField::new(name.to_owned(), Bind::bound(&mut buf)).id(id.with("te")).limit(None).width_chars(17).submits().show(ui);
-    if let Some(label) = label {
-        resp.response.labelled_by(label);
-    }
-    // Retain the pending edit while the OS window is unfocused.
-    if !resp.submitted && !resp.escaped && craft::ui::runtime::focus::is_focused(ui.ctx(), id.with("te")) {
+    let resp = expression_editor(ui, id, name, label, &mut buf);
+    if editing(ui, id, &resp) {
         // Until something is typed the field follows `value`, or leaving it would write back what an
         // undo had changed.
         if was_typed || resp.response.changed() {
@@ -913,10 +908,30 @@ fn committed_text(ui: &mut egui::Ui, id: egui::Id, value: &str, name: &str, labe
     } else {
         ui.data_mut(|d| d.remove::<String>(id));
     }
-    resp.events.committed().map(ToOwned::to_owned)
+    // Only a commit from this field can change a drawing. A pending value
+    // left over from a different document is not an edit.
+    resp
 }
 
-/// The same editor, with its buffer owned by a longer-lived draft rather than the widget.
+fn expression_editor(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    name: &str,
+    label: Option<egui::Id>,
+    buf: &mut String,
+) -> craft::ui::contract::EditResponse<String> {
+    let resp = TextField::new(name.to_owned(), Bind::bound(buf)).id(id.with("te")).limit(None).width_chars(17).submits().show(ui);
+    if let Some(label) = label {
+        resp.response.clone().labelled_by(label);
+    }
+    resp
+}
+
+fn editing(ui: &egui::Ui, id: egui::Id, resp: &craft::ui::contract::EditResponse<String>) -> bool {
+    !resp.submitted && !resp.escaped && craft::ui::runtime::focus::is_focused(ui.ctx(), id.with("te"))
+}
+
+/// A docked editor owns its draft even when the panel is hidden.
 pub(crate) fn retained_expr_commit(
     ui: &mut egui::Ui,
     id: egui::Id,
@@ -925,18 +940,14 @@ pub(crate) fn retained_expr_commit(
     buffer: &mut Option<String>,
 ) -> Option<String> {
     let pending = buffer.is_some();
-    let mut buf = buffer.take().unwrap_or_else(|| value.to_string());
-    let resp = TextField::new(crate::tl!("Value").to_owned(), Bind::bound(&mut buf)).id(id.with("te")).limit(None).width_chars(17).submits().show(ui);
-    if let Some(label) = label {
-        resp.response.labelled_by(label);
-    }
-    if craft::ui::runtime::focus::is_focused(ui.ctx(), id.with("te")) {
+    let mut buf = buffer.take().unwrap_or_else(|| value.to_owned());
+    let resp = expression_editor(ui, id, crate::tl!("Value"), label, &mut buf);
+    if editing(ui, id, &resp) {
         *buffer = (buf != value).then_some(buf);
-        None
-    } else {
-        // A field may have lost its focus during passes in which its panel was hidden.
-        ((pending || resp.text_lost_focus || resp.submitted) && buf.trim() != value).then(|| buf.trim().to_string())
+        return None;
     }
+    // The field can lose focus while its panel is hidden.
+    (!resp.escaped && (pending || resp.events.committed().is_some()) && buf.trim() != value).then(|| buf.trim().to_owned())
 }
 
 #[cfg(test)]

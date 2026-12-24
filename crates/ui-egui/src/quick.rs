@@ -7,6 +7,7 @@ use craft::ui::choice::{Checkbox, Radio, RadioGroup};
 use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::{Shade, Text};
+use craft::ui::layout_components::Stack;
 use craft::ui::text::TextField;
 use egui::{Pos2, vec2};
 use serde_json::{Value, json};
@@ -117,7 +118,7 @@ pub fn qselect_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             egui::Frame::NONE.fill(t.chrome_dark).corner_radius(3).inner_margin(4).show(ui, |ui| {
                 egui::ScrollArea::vertical().max_height(150.0).min_scrolled_height(150.0).show(ui, |ui| {
                     ui.set_width(212.0);
-                    ui.vertical(|ui| {
+                    Stack::new().show(ui, |ui, _| {
                         for p in &props {
                             if crate::dialogs::choice(ui, crate::i18n::t(&pretty(p)), st.property == *p, false).clicks > 0 {
                                 st.property = p.clone();
@@ -176,14 +177,14 @@ pub fn qselect_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             }
             ui.end_row();
         });
-        ui.separator();
+        crate::dialogs::rule(ui);
         Text::new(crate::tl!("How to apply:")).show(ui);
         RadioGroup::new(crate::tl!("How to apply:"), Bind::bound(&mut st.exclude)).show(ui, |ui, _| {
             Radio::new(false).label(crate::tl!("Include in new selection set")).show(ui);
             Radio::new(true).label(crate::tl!("Exclude from new selection set")).show(ui);
         });
         Checkbox::new(Bind::bound(&mut st.append)).label(crate::tl!("Append to current selection set")).show(ui);
-        ui.separator();
+        crate::dialogs::rule(ui);
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if Button::new(crate::tl!("  OK  ")).show(ui).clicked() {
