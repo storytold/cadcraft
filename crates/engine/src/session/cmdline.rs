@@ -330,6 +330,9 @@ struct TypedNames {
     /// commas, so it would name other objects), a space at either end (the commands trim a name,
     /// so it would name another one) or is followed by text that is not a comma.
     bad: bool,
+    /// Whether some pair of quotes holds a comma: the part of `bad` that splitting the list would
+    /// turn into other names.
+    comma: bool,
     /// Where the input ended: the first space outside quotes.
     end: Option<usize>,
 }
@@ -352,6 +355,7 @@ fn typed_names(typed: &str, to_space: bool) -> TypedNames {
                 out.bad |= name.is_empty() || name.trim() != name;
             }
             _ if out.open => {
+                out.comma |= c == ',';
                 out.bad |= c == ',';
                 out.text.push(c);
             }
@@ -381,13 +385,15 @@ fn quoted_names(typed: &str) -> Option<String> {
     (names.quoted && !names.open && !names.bad).then_some(names.text)
 }
 
-/// [`next_token`] where names are asked for: a space inside quotes belongs to the name. Quotes that
-/// are never closed or do not hold a name are ordinary characters: kept together, `"a b,*"` would be a
-/// list with every name in it.
+/// [`next_token`] where names are asked for: a space inside quotes belongs to the name. Quotes
+/// that are never closed or hold a comma are ordinary characters, so a space in them ends the
+/// input: kept together, `"a b,*"` would be a list with every name in it. Quotes that hold no name for another reason (a space at an end,
+/// text right after them) stay together too, so that no part of them answers a prompt that is
+/// still open after refusing the whole; the command gets them as typed.
 fn next_name(rest: &str) -> (&str, Option<&str>) {
     let names = typed_names(rest, true);
     match names.end {
-        _ if !names.quoted || names.open || names.bad => next_token(rest),
+        _ if !names.quoted || names.open || names.comma => next_token(rest),
         Some(i) => (&rest[..i], rest.get(i + 1..)),
         None => (rest, None),
     }

@@ -68,7 +68,7 @@ field. `engine.commands` returns a separate command catalog, not a list of addit
 
 | Method | Params | What it does |
 |---|---|---|
-| `cmdline.input` | `{text}` | Type a line at the command line exactly like a user. Starts commands by name/alias and answers prompts (points `x,y`, `@dx,dy`, `@d<a`, distances, keywords, empty = Enter). Spaces act as Enter except at text prompts. Put a name with spaces in double quotes (`"Wall Exit",Doors`; wildcards work inside them too; quotes that hold no name, a comma, or a space at either end, or are followed by text other than a comma, are read as typed) where these commands ask for one: `-LAYER`, `LAYMCH`, `LAYMRG`, `LAYDEL`, `COPYTOLAYER`, `VPLAYER`, `-PURGE`, `-RENAME` and `SETVAR CLAYER`. |
+| `cmdline.input` | `{text}` | Type a line at the command line exactly like a user. Starts commands by name/alias and answers prompts (points `x,y`, `@dx,dy`, `@d<a`, distances, keywords, empty = Enter). Spaces act as Enter except at text prompts. Put a name with spaces in double quotes (`"Wall Exit",Doors`; wildcards work inside them too; quotes that hold no name, a comma, or a space at either end, or are followed by text other than a comma, are read as typed, as one input, unless they hold a comma or are not closed: then a space inside them ends the input) where these commands ask for one: `-LAYER`, `LAYMCH`, `LAYMRG`, `LAYDEL`, `COPYTOLAYER`, `VPLAYER`, `-PURGE`, `-RENAME` and `SETVAR CLAYER`. |
 | `cmdline.script` | `{text}` | Run a multi-line script (like `.scr` files). |
 | `cmdline.key` | `{key: "enter"\|"escape"}` | Press Enter or Escape. Replies like `cmdline.input`: the state, `output`, and `error` when Enter was refused. |
 | `cmdline.state` | | Current prompt, keywords, accepted input kinds, history tail. |

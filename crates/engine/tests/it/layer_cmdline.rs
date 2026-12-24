@@ -151,11 +151,11 @@ fn a_quoted_layer_name_keeps_its_spaces_on_a_line_and_in_a_script() {
 
     // Quotes that hold no name are read as typed. They match nothing and use the prompt up, so the
     // blank after them does not take its default (every layer at PURGE, the current one at Color).
-    // A space inside them ends the input: the `*` after it is no name to purge.
-    for name in ["\"\"", "\"Wall,Door\"", "\"Wall", "\"Wall Exit,*,Door\"", "\"Wall\"Exit", "\"Wall \"", "\" * \""] {
-        // SETVAR asks again after refusing a word, so a `*` in a refused quote answers it.
-        let setvar = (!name.contains('*') || name.contains(',')).then(|| format!("SETVAR CLAYER {name} "));
-        for line in [format!("-PURGE LA {name}  N"), format!("-LAYER C 1 {name} ")].into_iter().chain(setvar) {
+    // A space inside quotes that hold a comma or are not closed ends the input: the `*` after it is
+    // no name to purge. Quotes with a space at an end stay together, so that no part of them
+    // answers a prompt that is still open after refusing them (`A` for ` A `).
+    for name in ["\"\"", "\"Wall,Door\"", "\"Wall", "\"Wall Exit,*,Door\"", "\"Wall\"Exit", "\"Wall \"", "\" * \"", "\" A \"", "\" Wall \""] {
+        for line in [format!("-PURGE LA {name}  N"), format!("-LAYER C 1 {name} "), format!("SETVAR CLAYER {name} ")] {
             let mut s = session();
             let before = s.doc().unwrap().layers.clone();
             s.cmdline(&line).unwrap();
@@ -163,4 +163,15 @@ fn a_quoted_layer_name_keeps_its_spaces_on_a_line_and_in_a_script() {
             assert!(s.doc().unwrap().layers == before && current(&s) == "0", "{line}: {:?}", s.log);
         }
     }
+
+    // A quoted name with a space at an end acts on no layer state and no layer: the parts of it
+    // do not answer a prompt that stays open (`St1` for ` St1 `, `Wall` for ` Wall `).
+    let mut s = session();
+    s.script("-LAYER A S St1 \n\n").unwrap();
+    s.cmdline("-LAYER A D \" St1 \" ").unwrap();
+    s.cancel();
+    assert!(s.doc().unwrap().layer_states.iter().any(|st| st.name == "St1"), "{:?}", s.log);
+    s.cmdline("SETVAR CLAYER \" Wall \" ").unwrap();
+    s.cancel();
+    assert_eq!(current(&s), "0", "{:?}", s.log);
 }
