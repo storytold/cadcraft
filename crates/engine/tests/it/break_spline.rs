@@ -439,6 +439,31 @@ fn a_break_just_inside_the_end_of_an_unclamped_spline_is_refused_and_one_in_the_
     assert_split_keeps_the_curve(&sp, &splines(&s), at);
 }
 
+/// An unclamped spline can have knots as close to an end of its range as a clamped one, or all
+/// of them close together. None is taken for another: a break away from them goes through, and
+/// its pieces lie on the curve.
+#[test]
+fn an_unclamped_spline_with_very_close_knots_is_broken_on_the_curve() {
+    let linear = |step: f64| Spline {
+        degree: 1,
+        knots: vec![-1.0, 0.0, step, 1.0, 2.0],
+        control: [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0)].iter().map(|(x, y)| Vec2::new(*x, *y)).collect(),
+        ..Spline::default()
+    };
+    let mut cubic = unclamped_cubic();
+    for k in &mut cubic.knots {
+        *k *= 0.9e-12;
+    }
+    let (lo, hi) = cubic.domain();
+    let middle = cubic.eval(f64::midpoint(lo, hi));
+    for (sp, at) in [(linear(5e-13), Vec2::new(100.0, 50.0)), (linear(1e-300), Vec2::new(100.0, 50.0)), (cubic, middle)] {
+        let mut s = Session::new();
+        let h = s.add_entity(EntityKind::Spline(sp.clone())).unwrap();
+        s.execute("breakatpoint", &json!({ "handle": h.hex(), "at": [at.x, at.y] })).unwrap();
+        assert_split_keeps_the_curve(&sp, &splines(&s), at);
+    }
+}
+
 /// A cut that falls on a span so short in parameter that the knots can't be scaled clear of it
 /// can't be made, so the pieces on either side of it can't be measured. The break is then refused
 /// and the spline stays as it was, whether it would leave one piece or none. With the knot

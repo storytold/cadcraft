@@ -497,6 +497,37 @@ impl Spline {
         s.is_valid().then_some(s)
     }
 
+    /// [`Spline::clamped`] with no tolerance in parameter: only a knot equal to an end of the
+    /// range counts as one at that end, so a knot close by, however close, is left what it is.
+    /// The result is open, without fit data. `None` on an invalid spline, one too large to take
+    /// another knot, or one whose new control points aren't finite.
+    pub fn clamped_exactly(&self) -> Option<Spline> {
+        if !self.is_valid() {
+            return None;
+        }
+        let p = self.degree;
+        let (lo, hi) = self.domain();
+        let mut s = self.clone();
+        for end in [lo, hi] {
+            // With `degree` knots at an end the curve there is on a control point.
+            for _ in s.knots.iter().filter(|k| **k == end).count()..p {
+                s = s.insert_knot(end)?;
+            }
+        }
+        // What shapes the range: the control points from the one the curve starts on to the one
+        // it ends on, and the knots between the two ends.
+        let after_lo = s.knots.partition_point(|k| *k <= lo);
+        let before_hi = s.knots.partition_point(|k| *k < hi);
+        let shaping = after_lo.checked_sub(p + 1)?..before_hi;
+        let mut knots = vec![lo; p + 1];
+        knots.extend_from_slice(s.knots.get(after_lo..before_hi)?);
+        knots.extend(std::iter::repeat_n(hi, p + 1));
+        let control = s.control.get(shaping.clone())?.to_vec();
+        let weights = if s.weights.is_empty() { Vec::new() } else { s.weights.get(shaping)?.to_vec() };
+        let s = Spline { degree: p, knots, control, weights, ..Spline::default() };
+        (s.is_valid() && s.control.iter().all(|c| c.is_finite())).then_some(s)
+    }
+
     /// Reversed direction: control points, weights, fit points and knots (and the fit end
     /// tangents swap ends and turn round). A closed spline still starts at its first fit point.
     pub fn reversed(&self) -> Spline {

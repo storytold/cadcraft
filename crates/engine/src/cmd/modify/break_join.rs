@@ -133,12 +133,10 @@ fn break_spline(sp: &cadcraft_geom::Spline, p1: Vec2, p2: Vec2) -> Option<Vec<ca
     }
     // Cut the clamped form of the curve, the same curve and domain. An unclamped spline's cut
     // makes no cut at the range end, so a piece from there would keep control points far from
-    // the curve, and neither `is_point` nor `on_knot` could measure what the piece is.
-    let clamped = sp.clamped()?;
-    if clamped.domain() != (lo, hi) {
-        return None;
-    }
-    let sp = &clamped;
+    // the curve, and neither `is_point` nor `on_knot` could measure what the piece is. It is
+    // clamped exactly: `Spline::clamped` takes knots within 1e-12 for one, and nothing has
+    // scaled them apart here as `cut_between` does.
+    let sp = &sp.clamped_exactly()?;
     // One place on the drawing is measured by the size of the curve, wherever it lies, with
     // room for the rounding of coordinates that far from the origin.
     let frame = cadcraft_geom::Bounds2::from_points(sp.control.iter().copied());
