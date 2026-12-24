@@ -1195,6 +1195,24 @@ fn a_layouts_lineweights_follow_the_plot_scale_when_asked() {
     assert_eq!(widths_at(&d, 1.0, None), full, "nothing to scale at 1:1");
 }
 
+/// Enlarged, a wide line may become wider than an inch, and keeps its proportion there too.
+#[test]
+fn an_enlarged_layouts_lineweights_keep_growing_with_it() {
+    let mut d = Drawing::new_metric();
+    let mut sheet = cadcraft_doc::Layout::new("DETAIL", 3);
+    sheet.page = PageSetup { width_mm: 100.0, height_mm: 100.0, landscape: false, paper_mm: Some(true), ..PageSetup::default() };
+    d.layouts.push(sheet);
+    let space = Space::Paper("DETAIL".into());
+    let wide = Common { lineweight: Lineweight::Mm100(200), ..Common::default() };
+    d.add(&space, wide, EntityKind::Line(Line { a: Vec3::new(1.0, 1.0, 0.0), b: Vec3::new(2.0, 1.0, 0.0) })).unwrap();
+    let width = |scale: f64| {
+        let o = serde_json::json!({ "scale": scale, "scaleLineweights": true });
+        widths(&check_pdf(&plot(&d, &space, &o).unwrap())).into_iter().fold(0.0, f64::max)
+    };
+    let (once, enlarged) = (width(1.0), width(40.0));
+    assert!((enlarged / once - 40.0).abs() < 0.1, "at 1:1 {once}, at 40:1 {enlarged}");
+}
+
 /// A window of model space plotted on a sheet smaller than itself, as one of several `pages`.
 #[test]
 fn a_page_list_scales_its_lineweights_when_asked() {

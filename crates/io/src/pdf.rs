@@ -56,6 +56,8 @@ const MAX_LINKS: usize = 10_000;
 const MAX_URL: usize = 2048;
 /// The most link annotations in one PDF, over all pages (a page holds at most [`MAX_LINKS`]).
 const MAX_FILE_ANNOTATIONS: usize = 100_000;
+/// The widest stroke, in points: as wide as the largest PDF page, so it covers any page it crosses.
+const MAX_STROKE_PT: f64 = 14_400.0;
 /// Longest title and page label written (characters).
 const MAX_TEXT: usize = 1000;
 
@@ -1273,7 +1275,7 @@ fn marks(
         // A wipeout's mask hides what is under it, or fades it when the wipeout is transparent.
         let t = prim.transparency.min(cadcraft_render::MAX_TRANSPARENCY);
         let w = f64::from(prim.lw) * PT_PER_MM;
-        let w = if w.is_finite() && w > 0.0 { w.min(100.0) } else { 0.0 };
+        let w = if w.is_finite() && w > 0.0 { w.min(MAX_STROKE_PT) } else { 0.0 };
         let m = Mark { rgb, t, w };
         match prim.kind {
             Kind::Polyline | Kind::Infinite { .. } => polyline(s, &mut batch, p, prim, raw, m),
