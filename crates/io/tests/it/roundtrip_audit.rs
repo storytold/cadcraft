@@ -756,6 +756,23 @@ fn unknown_entity_ends_a_102_group_at_a_named_closer() {
     }
 }
 
+/// Any 102 value that doesn't open a group ends it, as in the scans of the written tags, so a `5`
+/// after one is the entity's own (dropped for the written handle), not group data.
+#[test]
+fn unknown_entity_ends_a_102_group_at_any_102_value_that_opens_none() {
+    let widget = "0 ACME_WIDGET\n5 30\n";
+    let entities = ENTITIES.replace(widget, &format!("{widget}102 {{ACME_DATA\n300 payload\n102 opaque\n5 DEADBEEF\n102 }}\n"));
+    assert_ne!(entities, ENTITIES, "fixture edit");
+    let (_, a, b) = saves(&dxf(&[HEADER, TABLES, BLOCKS, &entities, OBJECTS].concat()));
+    for o in [&a, &b] {
+        let model = entity_by_text(o, "ACME_WIDGET", "widget-in-model");
+        assert_eq!(group(model, "ACME_DATA"), ["payload"]);
+        assert_eq!(model.iter().filter(|t| t.code == 5).count(), 1, "one handle");
+        assert!(!model.iter().any(|t| t.str() == "DEADBEEF"), "the handle after the group is not written");
+        assert_eq!(model.iter().filter(|t| t.code == 330).count(), 1, "one owner");
+    }
+}
+
 /// The DWG bridge's reader skips a group it doesn't know up to a plain `102 }`, so neither a named
 /// closer nor a missing one may hide the entities that follow.
 #[cfg(not(target_arch = "wasm32"))]

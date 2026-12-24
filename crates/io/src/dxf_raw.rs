@@ -1546,8 +1546,10 @@ pub(crate) fn unknown_entity(u: &Unknown, e: &Entity, owner: &str, paper: bool) 
             };
             if v.starts_with('{') && in_group.is_none() {
                 in_group = Some(skip);
-            } else if v.ends_with('}') {
-                // `}`, or a closer that names its group (`ATTRRECORD}`).
+            } else if !v.starts_with('{') {
+                // `}`, a closer that names its group (`ATTRRECORD}`), or any other 102 value that
+                // doesn't open a group: where every scan of the written tags (`drop_groups`,
+                // `outside_groups`, `head`) ends a group too, so they agree on what is inside it.
                 in_group = None;
             }
             if !skip {
