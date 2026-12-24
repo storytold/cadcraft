@@ -379,7 +379,15 @@ fn write_text_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: boo
             w.f(44, t.line_spacing);
             // Before the column tags (75/101), where the reader stops.
             background_tags(w, t);
-            w.t.extend(crate::dxf_read::mtext_dxf::column_tags(t, cx.target >= Version::R2018 && !cx.legacy_columns));
+            let embedded = cx.target >= Version::R2018 && !cx.legacy_columns;
+            if let Some(c) = t.columns.as_ref().filter(|c| cx.bridge && c.heights.is_empty()) {
+                // The height all columns have: the DWG writer takes it from here only.
+                w.f(46, c.height);
+            }
+            w.t.extend(crate::dxf_read::mtext_dxf::column_tags(t, embedded));
+            if cx.target < Version::R2018 {
+                w.xdata(crate::dxf_read::mtext_dxf::columns_xdata(t));
+            }
             cx.anno_xdata(w, e);
         }
         _ => {}

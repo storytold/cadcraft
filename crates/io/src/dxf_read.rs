@@ -455,6 +455,8 @@ fn read_budgeted(
     rx.check()?;
     crate::dxf_image::resolve(&secs, &mut d, &rx.image_defs);
     crate::dxf_mline::resolve(&secs, &mut d);
+    // Before the scale contexts: these widths are at the default scale.
+    mtext_dxf::narrow_linked_columns(&secs, &mut d);
     // Annotation scale contexts, after CADCraft's own record (they are newer when AutoCAD edited
     // the file since).
     crate::dxf_anno::resolve(&secs, &mut d);

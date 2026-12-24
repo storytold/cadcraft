@@ -2188,6 +2188,7 @@ pub(super) fn tags_kept_for(
             strings,
             old_visual_styles,
             bridge,
+            columns_from_xdata: bridge && target >= Version::R2018,
             renames: crate::dxf_raw::BlockRenames { user: &cx.block_renames, dim: &cx.dim_block_renames, layout: &layout_sources },
         },
     );
