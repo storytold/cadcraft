@@ -515,6 +515,12 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
         if let EntityKind::Viewport(v) = &mut copy.kind {
             v.clip = v.clip.map(|c| copies.get(&c).copied().unwrap_or(c));
         }
+        // An associative hatch follows the copy of its boundary.
+        if let EntityKind::Hatch(h) = &mut copy.kind {
+            for src in h.loops.iter_mut().flat_map(|l| &mut l.sources) {
+                *src = copies.get(src).copied().unwrap_or(*src);
+            }
+        }
         store.push(copy);
     }
     d.layouts.push(Layout {
