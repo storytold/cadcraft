@@ -810,7 +810,10 @@ impl Session {
             self.lisp_abort("Function cancelled");
             return true;
         }
-        match req.answer(self, input) {
+        let answer = req.answer(self, input);
+        // The press has been read: a routine resuming below is no longer answering it.
+        self.empty_pick = false;
+        match answer {
             input::Answer::Value(v) => {
                 if let Some(r) = self.lisp.run.as_mut() {
                     r.waiting = None;

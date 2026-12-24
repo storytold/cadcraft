@@ -321,6 +321,8 @@ impl Session {
         self.feed_typed = typed;
         let r = self.input_to_command(input);
         self.feed_typed = None;
+        // The press is done before a paused routine resumes for it.
+        self.empty_pick = false;
         self.lisp_after_command_input();
         r
     }

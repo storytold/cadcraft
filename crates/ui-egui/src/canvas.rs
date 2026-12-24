@@ -1278,7 +1278,11 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     let xf = active_vp
         .as_ref()
         .and_then(|_| {
-            let h = app.session.state().ok()?.mspace?;
+            let st = app.session.state().ok()?;
+            if app.canvas.list.is_none() || app.canvas.key.0 != st.uid {
+                return None;
+            }
+            let h = st.mspace?;
             let (_, vp) = app.canvas.embedded_vps.iter().find(|(sh, _)| *sh == h)?;
             projection_xf(&xf_paper, vp)
         })

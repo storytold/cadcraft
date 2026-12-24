@@ -599,7 +599,10 @@ fn an_uncovered_click_answers_a_lisp_pick_as_a_miss() {
 /// the view panned quietly so that line is visible only in the area still waiting to be drawn.
 /// Runs `setup` before the quiet pan, then returns the harness, the screen point at `model`, and
 /// the world point it maps to.
-fn unrendered_far_click_with(model: Vec2, setup: impl FnOnce(&mut Session)) -> (Harness<'static, CadApp>, egui::Pos2, Vec2) {
+fn unrendered_far_click_with(
+    model: Vec2,
+    setup: impl FnOnce(&mut Session),
+) -> (Harness<'static, CadApp>, egui::Pos2, Vec2, cadcraft_ui_egui::canvas::Xf) {
     let mut d = Drawing::new_imperial();
     d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(20.0, 0.0, 0.0) })).unwrap();
     let _hidden_for_now =
@@ -643,11 +646,12 @@ fn unrendered_far_click_with(model: Vec2, setup: impl FnOnce(&mut Session)) -> (
     let xf = cadcraft_ui_egui::canvas::Xf { rect, center: current.center, scale: f64::from(rect.height()) / current.height, twist: current.twist };
     let at = xf.to_screen(model);
     let raw = xf.to_world(at);
-    (h, at, raw)
+    (h, at, raw, xf)
 }
 
 fn unrendered_far_click(model: Vec2) -> (Harness<'static, CadApp>, egui::Pos2, Vec2) {
-    unrendered_far_click_with(model, |_| {})
+    let (h, at, raw, _) = unrendered_far_click_with(model, |_| {});
+    (h, at, raw)
 }
 
 fn unrendered_far_line() -> (Harness<'static, CadApp>, egui::Pos2) {
@@ -659,7 +663,7 @@ fn unrendered_far_line() -> (Harness<'static, CadApp>, egui::Pos2) {
 /// that the viewport has not drawn; the point stays at the grid point the cursor showed.
 #[test]
 fn an_uncovered_click_does_not_resolve_a_snap_override_against_unseen_geometry() {
-    let (mut h, at, _) = unrendered_far_click_with(Vec2::new(-59.65, -4.85), |s| {
+    let (mut h, at, _, _) = unrendered_far_click_with(Vec2::new(-59.65, -4.85), |s| {
         s.settings.snapmode = true;
         s.start("line").unwrap();
         s.cmdline("end").unwrap();
@@ -670,6 +674,29 @@ fn an_uncovered_click_does_not_resolve_a_snap_override_against_unseen_geometry()
     assert_eq!(s.snap_override(), None, "the click consumed the one-shot override");
     assert!(s.last_point.near(Vec2::new(-59.5, -5.0), 1e-6), "the click used the grid point the cursor showed: {:?}", s.last_point);
     assert!(s.last_point.dist(Vec2::new(-60.0, -5.0)) > 0.1, "the click snapped to unseen geometry: {:?}", s.last_point);
+}
+
+/// An uncovered press at Select objects must not open an implied window that a drag would then
+/// complete against live geometry the viewport has not drawn.
+#[test]
+fn an_uncovered_press_drag_does_not_select_unseen_objects() {
+    let (mut h, at, _, xf) = unrendered_far_click_with(Vec2::new(-55.5, -4.8), |s| {
+        s.start("select").unwrap();
+    });
+    let release = xf.to_screen(Vec2::new(-66.0, 1.0));
+    h.event(Event::PointerMoved(at));
+    h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    for i in 1..=3 {
+        h.event(Event::PointerMoved(at + (release - at) * (i as f32 / 3.0)));
+        h.run_steps(1);
+    }
+    h.event(Event::PointerMoved(release));
+    h.event(Event::PointerButton { pos: release, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    let s = &h.state().session;
+    assert!(s.selection().is_empty(), "unseen geometry was selected: {:?}", s.selection());
+    assert!(s.pending_window.is_none(), "a coverage miss opened an implied window");
 }
 
 /// A layout list that draws the active viewport apart still embeds the views of the other

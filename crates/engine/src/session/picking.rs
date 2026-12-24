@@ -80,14 +80,14 @@ impl Session {
     }
 
     /// A click with no command running where nothing is presented to pick, as on an unrendered
-    /// part of the active viewport: it starts the same implied selection window an empty click
-    /// does. A click closing an open window keeps [`Self::idle_click`]'s behaviour.
+    /// part of the active viewport: a coverage miss, so it does nothing (it must not open an
+    /// implied window from a hit that was never confirmed). A click closing an open window keeps
+    /// [`Self::idle_click`]'s behaviour.
     pub fn idle_click_empty(&mut self, p: Vec2, shift: bool) -> Result<()> {
         self.lisp_settle_answer();
         if self.pending_window.is_some() {
             return self.idle_click(p, shift);
         }
-        self.pending_window = Some(PendingWindow { corner: p, during_command: false });
         Ok(())
     }
 
@@ -105,7 +105,8 @@ impl Session {
             && self.select_mode.is_none()
             && self.current_prompt().is_some_and(|q| q.accept.select)
         {
-            self.pending_window = Some(PendingWindow { corner: p, during_command: true });
+            // A coverage miss is not a confirmed empty hit: it must not open an implied window
+            // (which a drag would complete against live geometry the viewport has not drawn).
             return Ok(());
         }
         self.empty_pick = true;
@@ -294,7 +295,25 @@ mod tests {
         assert!(s.log.iter().any(|l| l.contains("*Invalid selection*")), "{:?}", s.log);
 
         let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.start("select").unwrap();
         s.click_empty(Vec2::new(5.0, 0.0), false).unwrap();
-        assert!(s.pending_window.is_some(), "an idle empty click still opens an implied window");
+        assert!(s.pending_window.is_none(), "an uncovered press at Select objects does not open an implied window");
+        assert!(s.running.is_some(), "the selection command still waits");
+
+        let mut s = Session::new();
+        s.click_empty(Vec2::new(5.0, 0.0), false).unwrap();
+        assert!(s.pending_window.is_none(), "an uncovered idle click does not open an implied window");
+    }
+
+    #[test]
+    fn an_empty_point_only_marks_the_press_not_the_routine_it_resumes() {
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.cmdline(r#"(progn (getpoint) (command "_.BREAK" '(5 0) '(6 0)))"#).unwrap();
+        assert!(s.prompting(), "the routine waits for its point");
+        s.input_point_empty(Vec2::new(1.0, -1.0)).unwrap();
+        assert!(s.running.is_none(), "the resumed routine's command finished: {:?}", s.log);
+        assert!(!s.log.iter().any(|l| l.contains("*Invalid selection*")), "{:?}", s.log);
     }
 }
