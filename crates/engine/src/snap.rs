@@ -690,7 +690,7 @@ pub(crate) fn gather_in(
             leaves_with_sources(d, ins, z, e.handle, &mut budget, frozen, &mut sink, &mut src);
         }
         if let EntityKind::Dimension(dm) = &e.kind {
-            sink.dimension(d, dm, &mut budget, frozen);
+            sink.dimension(d, dm, space.is_paper(), &mut budget, frozen);
         }
         // A proxy snaps to what its graphics draw, and a dimension kept as read to the objects of
         // the block it draws through a reference in them (#3438).
@@ -1173,7 +1173,7 @@ impl Sink<'_> {
     /// A dimension snaps to what it draws, as in AutoCAD (into its block): the objects of its
     /// block when the drawing has one (read from a file), else the lines generated from it
     /// (Endpoint on their ends); Node on its definition points.
-    fn dimension(&mut self, d: &Drawing, dm: &cadcraft_doc::Dimension, budget: &mut usize, frozen: &[String]) {
+    fn dimension(&mut self, d: &Drawing, dm: &cadcraft_doc::Dimension, paper: bool, budget: &mut usize, frozen: &[String]) {
         match dm.block.as_ref().and_then(|n| d.block(n)) {
             Some(blk) => {
                 block_leaves(d, &dimension_reference(blk, dm), &Mat3::IDENTITY, None, 0, budget, Inside::snapped(frozen), &mut |be, m, _| {
@@ -1181,7 +1181,7 @@ impl Sink<'_> {
                 });
             }
             None => {
-                let g = cadcraft_render::dimension_in(d, dm);
+                let g = cadcraft_render::dimension_in_space(d, dm, paper);
                 for line in &g.lines {
                     let (Some(a), Some(b)) = (line.first(), line.last()) else { continue };
                     if self.osmode & mode::END != 0 {

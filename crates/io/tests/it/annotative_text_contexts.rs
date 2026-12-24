@@ -916,3 +916,57 @@ fn hostile_context_positions_do_not_panic() {
         let _ = save(&d);
     }
 }
+
+/// An annotative dimension over 100 units in `space` whose number fits between the extension lines
+/// as measured in model space but not as drawn in paper space with DIMLFAC -1000 (#4203).
+fn narrow_dimension(space: &Space) -> (Drawing, Handle) {
+    let mut d = Drawing::default();
+    for st in d.dim_styles.iter_mut().filter(|s| s.name == "Standard") {
+        (st.text_height, st.arrow_size, st.text_gap, st.linear_factor) = (9.0, 9.0, 4.5, -1000.0);
+    }
+    let common = Common { anno_scales: vec![AnnoScale::new("1:1", 1.0, 1.0)], ..Common::default() };
+    let dim = Dimension {
+        kind: DimKind::Linear { rotation: 0.0 },
+        defpt: Vec3::new(100.0, 30.0, 0.0),
+        text_mid: Vec3::ZERO,
+        p13: Vec3::ZERO,
+        p14: Vec3::new(100.0, 0.0, 0.0),
+        p15: Vec3::ZERO,
+        p16: Vec3::ZERO,
+        text: String::new(),
+        style: "Standard".into(),
+        measurement: 100.0,
+        text_rotation: 0.0,
+        user_text_pos: false,
+        block: None,
+        overrides: Default::default(),
+        assoc: Vec::new(),
+        marks: Default::default(),
+        insertion_point: Vec3::ZERO,
+    };
+    let h = d.add(space, common, EntityKind::Dimension(dim)).unwrap();
+    (d, h)
+}
+
+#[test]
+fn a_dimension_context_holds_the_text_position_the_dimension_is_drawn_at() {
+    for (space, paper) in [(Space::Paper("Layout1".into()), true), (Space::Model, false)] {
+        let (d, h) = narrow_dimension(&space);
+        let Some(EntityKind::Dimension(dm)) = d.entity(h).map(|e| &e.kind) else { panic!("dimension") };
+        let drawn = cadcraft_render::dimension_in_space(&d, dm, paper).text_pos;
+        assert!(drawn.dist(cadcraft_render::dimension_in_space(&d, dm, !paper).text_pos) > 1.0);
+        let text = save(&d);
+        let ctx = contexts_of(&text, &h.hex());
+        assert_eq!(ctx.len(), 1, "paper: {paper}");
+        let (x, y) = (num(&ctx[0].tags, 10), num(&ctx[0].tags, 20));
+        assert!((x - drawn.x).abs() < 1e-9 && (y - drawn.y).abs() < 1e-9, "paper: {paper}: ({x}, {y}), drawn {drawn:?}");
+        // Read back with the context marked as placed by the user (294 = 0), the text is where the
+        // dimension draws it, so the scale needs no offset.
+        let placed = text.replace("\r\n", "\n").replace("\n294\n1\n", "\n294\n0\n");
+        assert_ne!(placed, text.replace("\r\n", "\n"));
+        let back = cadcraft_io::read_dxf(placed.as_bytes()).unwrap();
+        let common = &back.entity(h).unwrap().common;
+        assert_eq!(common.anno_scales.len(), 1, "paper: {paper}");
+        assert!(common.moved_at("1:1").len() < 1e-9, "paper: {paper}: {:?}", common.moved_at("1:1"));
+    }
+}

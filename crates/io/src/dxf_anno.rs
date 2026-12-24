@@ -88,6 +88,13 @@ fn shared_at_scale(e: &Entity, f: f64) -> Entity {
     out
 }
 
+/// Where the text of the dimension `e` is drawn: in paper space, a negative DIMLFAC scales the
+/// number, so the text may be placed elsewhere than in model space.
+fn drawn_text_pos(d: &Drawing, e: &Entity, dm: &cadcraft_doc::Dimension) -> cadcraft_geom::Vec2 {
+    let paper = d.space_of(e.handle).is_some_and(|s| s.is_paper());
+    cadcraft_render::dimension_in_space(d, dm, paper).text_pos
+}
+
 /// The point that places `e` (as written at some scale): a text's start or alignment point, an
 /// MText's insertion point, a dimension's text position, a multileader's landing.
 fn anchor(d: &Drawing, e: &Entity) -> Option<cadcraft_geom::Vec2> {
@@ -96,7 +103,7 @@ fn anchor(d: &Drawing, e: &Entity) -> Option<cadcraft_geom::Vec2> {
         EntityKind::Text(t) => t.insert.xy(),
         EntityKind::MText(t) => t.insert.xy(),
         EntityKind::Dimension(dm) if dm.user_text_pos => dm.text_mid.xy(),
-        EntityKind::Dimension(dm) => cadcraft_render::dimension_in(d, dm).text_pos,
+        EntityKind::Dimension(dm) => drawn_text_pos(d, e, dm),
         EntityKind::MLeader(m) => m.landing.xy(),
         _ => return None,
     };
@@ -351,7 +358,7 @@ fn context_groups(out: &mut Vec<Tag>, d: &Drawing, e: &Entity, c: &Context, mlea
             out.push(Tag::s(100, "AcDbDimensionObjectContextData"));
             out.push(Tag::s(2, c.block.clone().unwrap_or_default()));
             out.push(Tag::i(293, 0));
-            let text = if dm.user_text_pos { dm.text_mid } else { cadcraft_render::dimension_in(d, dm).text_pos.to3(0.0) };
+            let text = if dm.user_text_pos { dm.text_mid } else { drawn_text_pos(d, e, dm).to3(0.0) };
             p(out, 10, text, false);
             out.push(Tag::i(294, i64::from(!dm.user_text_pos)));
             out.push(Tag::f(140, dm.text_rotation));

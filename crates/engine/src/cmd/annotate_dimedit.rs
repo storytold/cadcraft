@@ -418,7 +418,8 @@ fn run_jogline(s: &mut Session, p: &Value) -> Result<Value> {
         Some(at) => at,
         None => {
             // Halfway between the text and the first extension line.
-            let t = cadcraft_render::dimension_in(d, dm).text_pos;
+            let paper = d.space_of(h).is_some_and(|s| s.is_paper());
+            let t = cadcraft_render::dimension_in_space(d, dm, paper).text_pos;
             f1.mid(f1 + dir * (t - f1).dot(dir))
         }
     };
@@ -579,7 +580,8 @@ fn run_dimbreak(s: &mut Session, p: &Value) -> Result<Value> {
                 let Some(EntityKind::Dimension(dm)) = d.entity(*h).map(|e| &e.kind) else { continue };
                 let mut plain = dm.clone();
                 plain.marks.breaks.clear();
-                let g = cadcraft_render::dimension_in(d, &plain);
+                let paper = d.space_of(*h).is_some_and(|s| s.is_paper());
+                let g = cadcraft_render::dimension_in_space(d, &plain, paper);
                 let prims: Vec<Prim> = others.iter().filter(|(o, _)| o != h).flat_map(|(_, p)| p.iter().cloned()).collect();
                 plan.push((*h, crossings(&g.lines, &prims)));
             }
