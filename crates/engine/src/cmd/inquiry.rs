@@ -14,7 +14,7 @@ use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 mod arcs;
 mod loops;
 mod regions;
-mod shapes;
+pub(crate) mod shapes;
 mod usage;
 
 /// The inquiry commands: distances, points, listing, area, time and status, the drawing and
@@ -52,9 +52,9 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("entities", "Query Entities", run_entities)
             .params("{type?, layer?, selected?: bool (default false; true = current selection in active space), window?: [[x,y],[x,y]], crossing?: bool (default true; false = entirely inside), xdata?: true | \"APP\" | [\"APP\", …] (add each entity's extended data {\"APP\": [[code, value], …]}; a name also keeps only entities carrying that application's data), limit?, offset?} → {count (all matches), returned, offset, entities}")
             .noundo(),
-        CommandSpec::new("shapes", "Analyze Shapes", shapes::run).params(shapes::PARAMS).noundo(),
+        CommandSpec::new("shapes", "Analyze Shapes", shapes::run).params(shapes::PARAMS).noundo().report_only(),
         CommandSpec::new("usage", "Analyze Usage", usage::run).params(usage::PARAMS).noundo(),
-        CommandSpec::new("loops", "Implied Loops", loops::run).params(loops::PARAMS).noundo(),
+        CommandSpec::new("loops", "Implied Loops", loops::run).params(loops::PARAMS).noundo().report_only(),
         CommandSpec::new("texts", "Query Texts", run_texts)
             .params("{contains?: text (any case; `query` is the same filter), layer?, window?: [[x,y],[x,y]] (by insertion point), limit? (default 200), offset?} → {count (all matches), returned, offset, texts: [{handle, type, layer, text, at, height, rotation (degrees), style, tag? (attributes)}]}: the readable text of TEXT, MTEXT (formatting removed), block attributes and multileaders")
             .noundo(),
@@ -79,6 +79,26 @@ pub fn specs() -> Vec<CommandSpec> {
 fn fmt_d(s: &Session, v: f64) -> String {
     let h = s.try_doc().map(|d| (d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4))).unwrap_or((2, 4));
     format_distance(v, h.0, h.1)
+}
+/// An area. Decimal, scientific and fractional units show the plain number; architectural and
+/// engineering units, whose distances are feet and inches, show square inches with the square
+/// feet after it, as `2853856.0000 sq in (19818.4444 sq ft)` (issue #1956). An area is never
+/// written as a feet-and-inches length.
+fn fmt_area(s: &Session, v: f64) -> String {
+    let (u, p) = s.try_doc().map(|d| (d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4))).unwrap_or((2, 4));
+    area_string(v, u, p)
+}
+
+pub(crate) fn area_string(v: f64, lunits: i64, luprec: i64) -> String {
+    match lunits {
+        3 | 4 => {
+            let p = luprec.clamp(0, 8) as usize;
+            format!("{} sq in ({} sq ft)", crate::units::fixed(v, p), crate::units::fixed(v / 144.0, p))
+        }
+        // Fractional units are unitless, and a fraction of a square unit reads as a length.
+        5 => format_distance(v, 2, luprec),
+        _ => format_distance(v, lunits, luprec),
+    }
 }
 /// Format an angle with the drawing's `AUNITS` and `AUPREC` (decimal degrees, whole degrees by
 /// default).
@@ -376,7 +396,7 @@ fn list_text(s: &Session, h: Handle) -> String {
                 fmt_d(s, c.center.z),
                 fmt_d(s, c.radius),
                 fmt_d(s, c.radius * cadcraft_geom::TAU),
-                fmt_d(s, c.radius * c.radius * cadcraft_geom::PI)
+                fmt_area(s, c.radius * c.radius * cadcraft_geom::PI)
             ));
         }
         EntityKind::Arc(a) => {
@@ -394,7 +414,7 @@ fn list_text(s: &Session, h: Handle) -> String {
             let pl = Polyline { vertices: p.vertices.clone(), closed: p.closed };
             t.push_str(&format!("\n            {}\n    Constant width    {}", if p.closed { "Closed" } else { "Open" }, fmt_d(s, p.const_width)));
             if p.closed {
-                t.push_str(&format!("\n             area   {}\n        perimeter   {}", fmt_d(s, pl.area().abs()), fmt_d(s, pl.len())));
+                t.push_str(&format!("\n             area   {}\n        perimeter   {}", fmt_area(s, pl.area().abs()), fmt_d(s, pl.len())));
             } else {
                 t.push_str(&format!("\n           length   {}", fmt_d(s, pl.len())));
             }
@@ -469,7 +489,7 @@ fn run_area(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn area_text(s: &Session, a: f64, per: f64) -> String {
-    format!("Area = {}, Perimeter = {}", fmt_d(s, a), fmt_d(s, per))
+    format!("Area = {}, Perimeter = {}", fmt_area(s, a), fmt_d(s, per))
 }
 
 /// MEASUREGEOM's Volume option: the area of a polygon of three or more points, or of a 2D object
@@ -514,6 +534,38 @@ fn too_large(a: f64, per: f64) -> Option<&'static str> {
     }
 }
 
+/// Area of what a hatch fills, as drawn, and the length of its loops; `None` when comparing every
+/// loop with every other would take more than `max_work` (loops × vertices).
+pub fn hatch_area(h: &cadcraft_doc::Hatch, max_work: usize) -> Option<(f64, f64)> {
+    // Odd parity, as drawn: a loop nested inside an odd number of other loops is an unfilled
+    // island. The loops the fill keeps (a repeated loop once; an outer loop and an island
+    // that are the same boundary cancel), each measured exactly with its arcs.
+    let kept = cadcraft_render::hatch_fill_loop_indices(h, 1e-3);
+    let vertices: usize = kept.iter().map(|(_, l)| l.len()).sum();
+    if kept.len().saturating_mul(vertices) > max_work {
+        return None;
+    }
+    let geoms: Vec<Polyline> =
+        kept.iter().filter_map(|(i, _)| h.loops.get(*i)).map(|l| Polyline { vertices: l.vertices.clone(), closed: true }).collect();
+    let polys: Vec<Vec<Vec2>> = kept.into_iter().map(|(_, p)| p).collect();
+    // Nested as the fill nests them: loops may share an edge.
+    let depths = cadcraft_render::hatch_nesting_depths(&polys.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    let nested = |areas: &[f64]| -> f64 { areas.iter().zip(&depths).map(|(a, depth)| if depth % 2 == 0 { *a } else { -a }).sum() };
+    let by_nesting = nested(&geoms.iter().map(|g| g.area().abs()).collect::<Vec<_>>());
+    let perimeter = geoms.iter().map(Polyline::len).sum();
+    // That is the area unless loops cross each other or themselves. Then what they cut each other
+    // into is measured, or how much crossing changes the area of the flattened loops when they are
+    // too many or too fine for that.
+    let filled = cadcraft_geom::bool2d::even_odd_area(&geoms).ok().or_else(|| {
+        let flat = cadcraft_render::flat_fill(&geoms)?;
+        let change = flat.filled - nested(&flat.loops);
+        (change.abs() > flat.slack).then_some(by_nesting + change)
+    });
+    // A difference this small is rounding.
+    let area = filled.filter(|a| (a - by_nesting).abs() > a.abs() * 1e-9).unwrap_or(by_nesting);
+    Some((area, perimeter))
+}
+
 /// Area and perimeter of a closed object (AREA's Object option).
 pub(super) fn object_area(s: &Session, h: Handle) -> Result<(f64, f64)> {
     let d = s.doc()?;
@@ -537,23 +589,7 @@ pub(super) fn object_area(s: &Session, h: Handle) -> Result<(f64, f64)> {
             // fall short as the ellipse flattens: 0.3% on a 100:1 one).
             (cadcraft_geom::PI * a * b, arc.arc_length_from(0.0, cadcraft_geom::TAU))
         }
-        EntityKind::Hatch(hh) => {
-            // Odd parity, as drawn: a loop nested inside an odd number of other loops is an unfilled
-            // island. The loops the fill keeps (a repeated loop once; an outer loop and an island
-            // that are the same boundary cancel), each measured exactly with its arcs.
-            let kept = cadcraft_render::hatch_fill_loop_indices(hh, 1e-3);
-            let geoms: Vec<Polyline> =
-                kept.iter().filter_map(|(i, _)| hh.loops.get(*i)).map(|l| Polyline { vertices: l.vertices.clone(), closed: true }).collect();
-            let polys: Vec<Vec<Vec2>> = kept.into_iter().map(|(_, p)| p).collect();
-            // Nested as the fill nests them: loops may share an edge.
-            let depths = cadcraft_render::hatch_nesting_depths(&polys.iter().map(Vec::as_slice).collect::<Vec<_>>());
-            let mut total = (0.0, 0.0);
-            for (g, depth) in geoms.iter().zip(depths) {
-                total.0 += if depth % 2 == 0 { g.area().abs() } else { -g.area().abs() };
-                total.1 += g.len();
-            }
-            total
-        }
+        EntityKind::Hatch(hh) => hatch_area(hh, usize::MAX).ok_or_else(|| bad("area", "object has no area"))?,
         EntityKind::Region(r) => (r.area(), r.perimeter()),
         // Like an open polyline: the area closed by the chord, the perimeter its own length.
         EntityKind::Spline(sp) if sp.is_valid() => {
@@ -1219,7 +1255,7 @@ impl AreaM {
         }
         self.total = total;
         s.area = total;
-        s.echo(format!("Total area = {}", fmt_d(s, self.total)));
+        s.echo(format!("Total area = {}", fmt_area(s, self.total)));
         Step::Continue
     }
     /// Close the boundary picked so far (Enter or Total at the next-point prompt).

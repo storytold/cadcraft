@@ -79,6 +79,7 @@ pub mod plotstyles;
 pub mod quick;
 pub mod save_changed;
 pub mod save_loss;
+pub mod saveas;
 pub mod shortcut_menus;
 pub mod theme;
 pub mod title_bar;
@@ -150,7 +151,8 @@ pub struct UiState {
     /// The format Save As suggests: "dxf" or "dwg", for new drawings and opened files alike.
     pub save_format: SaveFormat,
     /// The version ("2000" … "2018") Save As and Export write DXF and DWG files in, for every
-    /// drawing, an opened one too. Save (QSAVE) of an opened file keeps that file's version.
+    /// drawing, an opened one too; the Save As dialog starts from it. Save (QSAVE) of an opened
+    /// file keeps that file's version.
     pub save_version: String,
     /// Drawings opened from a path, newest first (File ▸ Open Recent and the Start page).
     pub recent_files: Vec<String>,
@@ -212,6 +214,7 @@ impl SaveFormat {
 }
 
 impl Default for UiState {
+    /// The interface as a first start shows it: every panel and bar on, the default save format and version.
     fn default() -> Self {
         UiState {
             docking: docking::default_workspace(),
@@ -362,6 +365,8 @@ pub struct CadApp {
     open_error: Option<String>,
     /// Drawings being read on worker threads ([`opening`]).
     pub opening: opening::Opening,
+    /// The Save As dialog's choices while it is open ([`saveas`]).
+    pub saveas: Option<saveas::SaveAsState>,
     /// LISP files named at launch that wait for the drawings being read ([`Self::open_lisp_files_after_reads`]).
     launch_lisp: LaunchLisp,
     pub integrated_titlebar: bool,
@@ -518,6 +523,7 @@ impl CadApp {
         // The window draws frames, and `logic` ticks the session in each: an expression typed at
         // a prompt runs a slice per frame, so Esc reaches it.
         session.lisp_by_frames(true);
+        session.no_file_system = services.no_file_system;
         CadApp {
             system_languages: Vec::new(),
             system_animations: None,
@@ -536,6 +542,7 @@ impl CadApp {
             status: None,
             open_error: None,
             opening: opening::Opening::default(),
+            saveas: None,
             launch_lisp: LaunchLisp::default(),
             integrated_titlebar: false,
             title_bar: None,
@@ -1019,6 +1026,27 @@ impl CadApp {
         capture::cancel_all(self);
     }
 
+    /// A file dropped on the window. A PDF dropped while a drawing is shown is meant for that
+    /// drawing: the Import PDF window opens for it, as after PDFIMPORT's file picker. On the Start
+    /// page, and for every other file, it opens as [`Self::open_path`] opens it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_dropped(&mut self, path: &Path) {
+        let pdf = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+        if !pdf || self.session.docs.is_empty() || self.ui.start_tab {
+            return self.open_path(path);
+        }
+        // PDFIMPORT takes its path as text: a name that is not Unicode is refused as opening it is.
+        let Some(text) = path.to_str() else { return self.open_path(path) };
+        // One window at a time: another dialog, a prompt such as "Save changes?", a file dialog,
+        // INSERT's Edit Attributes, or the options of a PDF dropped just before, stays.
+        let busy = self.ui.dialog.is_some() || self.shows_modal() || self.pending_pick.is_some();
+        if busy || self.session.attribute_entry().is_some() {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            return self.set_status(tf!("{name} was not imported: close the open window first.", name = name));
+        }
+        exchange::import_pdf_window(self, text.to_string());
+    }
+
     /// Open the drawing at `path`. Natively the file is read on a worker thread while an
     /// "Opening ..." card shows ([`opening`]); [`Self::finish_opening`] adds it when ready. On the
     /// web it opens at once. An already open drawing is selected without re-reading it, retaining
@@ -1301,6 +1329,7 @@ impl CadApp {
         capture::drain(self, ctx);
         self.gpu_fault_tick(ctx);
         managers::plot_window_resume(self, ctx);
+        managers::textstyle::forget_draft_of_other_drawing(self, ctx);
         hatchdlg::resume(self);
         wblock::resume(self);
         // What follows is frame work, once per layout frame or hidden tick.
@@ -1493,7 +1522,7 @@ impl CadApp {
             for file in dropped {
                 let path = file.path();
                 if !path.as_os_str().is_empty() {
-                    self.open_path(path);
+                    self.open_dropped(path);
                 }
             }
         }

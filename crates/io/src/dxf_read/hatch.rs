@@ -79,8 +79,8 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
         // and don't count as a coarse read.
         let not_closed = flags & 32 != 0;
         let mut discarded = EdgeBudget { left: 0, cut: false };
-        let mut verts = if flags & 2 != 0 {
-            polyline_boundary(tags, &mut i)?
+        let (mut verts, sampled_curve) = if flags & 2 != 0 {
+            (polyline_boundary(tags, &mut i)?, false)
         } else {
             edge_boundary(tags, &mut i, if not_closed { &mut discarded } else { &mut budget })?
         };
@@ -95,6 +95,8 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
         // no pixel size (group 47) with it — AutoCAD rejects the bit without one
         // (observed, #3664), and the writer clears it too (#3972).
         let stored = if has_pixel { flags } else { flags & !4 };
+        // An elliptic or spline edge was read as sampled points, not as the exact curve.
+        let stored = if sampled_curve { stored | HatchLoop::SAMPLED_CURVE } else { stored };
         loops.push(HatchLoop { vertices: verts, outer, boundary_flags: Some(stored), sources });
     }
     curves.left = curves.left.saturating_sub(start_left.saturating_sub(budget.left));
@@ -167,8 +169,9 @@ fn polyline_boundary(tags: &[Tag], index: &mut usize) -> Option<Vec<PolyVertex>>
     Some(vertices)
 }
 
-/// An edge path's vertices. Each edge is read on its own, then [`chain::chain`] joins them.
-fn edge_boundary(tags: &[Tag], index: &mut usize, budget: &mut EdgeBudget) -> Option<Vec<PolyVertex>> {
+/// An edge path's vertices, and whether an elliptic or spline edge was sampled into them. Each
+/// edge is read on its own, then [`chain::chain`] joins them.
+fn edge_boundary(tags: &[Tag], index: &mut usize, budget: &mut EdgeBudget) -> Option<(Vec<PolyVertex>, bool)> {
     let get = |i: usize| tags.get(i);
     seek_code(tags, index, 93);
     let count = get(*index)?.i64().clamp(0, 1_000_000) as usize;
@@ -176,6 +179,7 @@ fn edge_boundary(tags: &[Tag], index: &mut usize, budget: &mut EdgeBudget) -> Op
     // Every edge's points back to back, and where each edge's are.
     let (mut points, mut edges) = (Vec::new(), Vec::new());
     let mut edge = Vec::new();
+    let mut sampled_curve = false;
     for _ in 0..count {
         seek_code(tags, index, 72);
         let kind = get(*index)?.i64();
@@ -187,13 +191,14 @@ fn edge_boundary(tags: &[Tag], index: &mut usize, budget: &mut EdgeBudget) -> Op
             4 => spline_edge(tags, index, &mut edge, budget),
             _ => {}
         }
+        sampled_curve |= matches!(kind, 3 | 4) && !edge.is_empty();
         if !edge.is_empty() {
             let start = points.len();
             points.append(&mut edge);
             edges.push(start..points.len());
         }
     }
-    Some(chain::chain(&points, &edges))
+    Some((chain::chain(&points, &edges), sampled_curve))
 }
 
 fn edge_value(tags: &[Tag], index: usize) -> f64 {
