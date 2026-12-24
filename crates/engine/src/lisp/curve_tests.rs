@@ -109,6 +109,25 @@ fn an_arc_facing_down_runs_from_its_own_start() {
     is_t(&mut s, "(equal (cdr (assoc 210 (entget e))) '(0.0 0.0 -1.0) 1e-9)");
 }
 
+/// The start and end an arc is asked for are the ones `entget` and a saved file give, whatever its
+/// normal: straight down past angle 0, a whole turn, and tilted, which is written without its normal.
+#[test]
+fn an_arc_facing_down_is_measured_as_it_is_written() {
+    let mut s = session();
+    for (from, to, normal) in [(350, 20, "0.0 0.0 -1.0"), (50, 50, "0.0 0.0 -1.0"), (90, 180, "0.1 0.0 -1.0")] {
+        ok(
+            &mut s,
+            &format!(
+                "(entmake (list '(0 . \"ARC\") '(10 0.0 0.0 0.0) '(40 . 10.0) (cons 50 (* {from} (/ pi 180))) (cons 51 (* {to} (/ pi 180))) '(210 {normal})))"
+            ),
+        );
+        ok(&mut s, "(setq e (entlast) g (entget e) a (cdr (assoc 50 g)) b (cdr (assoc 51 g)) side (if (assoc 210 g) -1 1))");
+        is_t(&mut s, "(equal (vlax-curve-getStartParam e) a 1e-9)");
+        is_t(&mut s, "(equal (vlax-curve-getStartPoint e) (list (* side 10 (cos a)) (* 10 (sin a)) 0.0) 1e-9)");
+        is_t(&mut s, "(equal (vlax-curve-getEndPoint e) (list (* side 10 (cos b)) (* 10 (sin b)) 0.0) 1e-9)");
+    }
+}
+
 #[test]
 fn a_circle_is_closed_and_periodic() {
     let mut s = session();

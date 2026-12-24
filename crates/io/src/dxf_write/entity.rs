@@ -1033,7 +1033,7 @@ fn gradient_xdata(w: &mut W, g: &Gradient) {
 /// (#4695): with its normal, the centre and the angles seen from below. Seen from above its angles run
 /// the other way, so without the normal its start and end would change places.
 fn write_arc(w: &mut W, e: &Entity, a: &cadcraft_doc::Arc) {
-    if faces_straight_down(e) {
+    if e.common.faces_straight_down() {
         if e.common.thickness != 0.0 {
             w.f(39, e.common.thickness);
         }
@@ -1052,12 +1052,6 @@ fn write_arc(w: &mut W, e: &Entity, a: &cadcraft_doc::Arc) {
         w.f(50, a.start.to_degrees());
         w.f(51, a.end.to_degrees());
     }
-}
-
-/// Whether the normal of `e` is 0,0,-1, up to the noise in x and y the reader allows for.
-fn faces_straight_down(e: &Entity) -> bool {
-    let n = e.common.extrusion;
-    n.is_finite() && n.z < 0.0 && n.x.hypot(n.y) <= 1e-3 * n.len()
 }
 
 /// Group 39 (thickness) of the entities whose DXF Reference record has one; only when set. They
