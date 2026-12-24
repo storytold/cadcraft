@@ -4778,3 +4778,45 @@ fn a_build_near_a_point_visits_only_the_objects_there() {
         assert_eq!(drawn_points(&list), [Vec2::new(3_210.0, 50.0), Vec2::new(3_210.0, 51.0)]);
     }
 }
+
+/// Past its limit a set of block boxes lets go of the blocks no longer used, not of those that
+/// picks go on using by turns: each would be measured again every time. Past the limit for all of
+/// them the longest unused goes first.
+#[test]
+fn block_boxes_let_go_of_blocks_no_longer_used() {
+    let mut d = Drawing::new_metric();
+    let mut refs = Vec::new();
+    for (b, name) in ["A", "B", "C"].into_iter().enumerate() {
+        let mut blk = cadcraft_doc::Block::new(name);
+        for i in 0..1_000 {
+            let (h, x) = (10_000 * (b as u64 + 1) + i, i as f64);
+            let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(x, 0.0, 0.0), b: Vec3::new(x, 1.0, 0.0) });
+            blk.entities.push(Entity::new(cadcraft_doc::Handle(h), line));
+        }
+        d.blocks.insert(name.into(), std::sync::Arc::new(blk));
+        let h = d.add(&Space::Model, Common::default(), insert_of(name)).unwrap();
+        refs.push(d.model.get(h).unwrap().as_ref().clone());
+    }
+    let win = Bounds2::new(Vec2::new(500.0, 0.5), Vec2::new(500.0, 0.5)).expand(0.25);
+    let mut kept = BlockBoxes::default();
+    // Builds near a block of each letter, and how many of the three blocks are kept after.
+    let one = {
+        let mut kept = BlockBoxes::default();
+        assert_eq!(near(&d, &refs[0], win, &mut kept).prims.len(), 1);
+        kept.bytes()
+    };
+    let mut use_blocks = |order: &str, idle: usize, max: usize| {
+        for c in order.bytes() {
+            assert_eq!(near(&d, &refs[usize::from(c - b'A')], win, &mut kept).prims.len(), 1);
+            kept.trim(idle, max);
+        }
+        kept.bytes() / one
+    };
+    assert_eq!(use_blocks("ABABAB", one, 3 * one), 2, "both are in use, past the idle limit");
+    assert_eq!(use_blocks("C", one, 3 * one), 3, "so are all three");
+    assert_eq!(use_blocks(&"C".repeat(20), one, 3 * one), 1, "the two left alone are let go");
+    assert_eq!(use_blocks("ABC", 3 * one, 3 * one), 3, "none goes within the idle limit");
+    assert_eq!(use_blocks(&"C".repeat(20), 3 * one, 3 * one), 3, "however long it is left alone");
+    assert_eq!(use_blocks("A", one, 2 * one), 2, "past the limit for all, one goes though in use");
+    assert_eq!(use_blocks("A", 0, 0), 0, "and one that is too large alone");
+}
