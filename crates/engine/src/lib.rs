@@ -28,6 +28,7 @@ mod finite;
 pub mod grip_dims;
 pub mod grips;
 mod guard;
+pub mod image_lock;
 pub mod keyboard;
 pub mod launch_defaults;
 pub mod lisp;

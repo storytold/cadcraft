@@ -257,9 +257,10 @@ impl CanvasState {
         self.vp.key.and(self.vp.paper_bounds()).map(|b| (b, self.vp.builds))
     }
 
-    /// The details card for the object under the cursor: its title and (label, value) rows.
+    /// The details card for the object under the cursor: its title and (label, value) rows. `None`
+    /// until the cursor has rested on the object and the card is worked out.
     pub fn hover_details(&self) -> Option<(&str, &[(String, String)])> {
-        self.hover_details.as_ref().map(|t| (t.title.as_str(), t.rows.as_slice()))
+        self.hover_details.as_ref().filter(|t| t.described).map(|t| (t.title.as_str(), t.rows.as_slice()))
     }
 
     /// Open the selection cycling list over `items` at `at`, as a click over them does.

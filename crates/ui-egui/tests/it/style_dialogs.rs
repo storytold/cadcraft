@@ -13,7 +13,6 @@ fn menu_items_open_their_dialogs() {
     for (cmd, dialog) in [
         ("pagesetup", "pagesetup"),
         ("linetype", "linetype"),
-        ("style", "textstyle"),
         ("dimstyle", "dimstyle"),
         ("dimstyle.dimension", "dimstyle"),
         ("tablestyle", "tablestyle"),
@@ -35,11 +34,14 @@ fn menu_items_open_their_dialogs() {
     app.ui.dialog = None;
     assert!(app.cmdline("PTYPE").is_none(), "bare PTYPE is not an error");
     assert_eq!(app.ui.dialog.as_deref(), Some("ptype"), "PTYPE opens the Point Style dialog");
+    // On the start tab there is no dock workspace to show the text style manager.
+    app.ui.start_tab = true;
     for typed in ["style", "ST"] {
         app.ui.dialog = None;
         assert!(app.cmdline(typed).is_none(), "bare {typed} is not an error");
         assert_eq!(app.ui.dialog.as_deref(), Some("textstyle"), "{typed}");
     }
+    app.ui.start_tab = false;
     for typed in ["dimstyle", "D", "DST", "DDIM"] {
         app.ui.dialog = None;
         assert!(app.cmdline(typed).is_none(), "bare {typed} is not an error");
