@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
-use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, Image, Raster};
+use cadcraft_doc::{Block, Drawing, Entity, EntityKind, Handle, Image, Raster};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
@@ -324,11 +324,50 @@ pub(crate) fn load_xref_pictures(d: &mut Drawing, host: Option<&str>) -> Vec<Str
     notes
 }
 
+/// The image files loaded in `d` that its xrefs `names` show.
+pub(crate) fn loaded_in(d: &Drawing, names: &[String]) -> BTreeSet<String> {
+    if d.rasters.is_empty() {
+        return BTreeSet::new();
+    }
+    let names: BTreeSet<String> = names.iter().map(|n| n.to_lowercase()).collect();
+    let of_them = |b: &Block| b.name.split('|').next().is_some_and(|n| names.contains(&n.to_lowercase()));
+    let shown = d.blocks.values().filter(|b| of_them(b)).flat_map(|b| b.entities.iter());
+    let paths = shown.filter_map(|e| if let EntityKind::Image(i) = &e.kind { Some(&i.path) } else { None });
+    paths.filter(|p| d.rasters.get(p).is_some()).cloned().collect()
+}
+
+/// Drop the loaded image files `files` that no image of `d` shows any more: they count against what a drawing may load.
+pub(crate) fn let_go(d: &mut Drawing, mut files: BTreeSet<String>) {
+    if files.is_empty() {
+        return;
+    }
+    for i in images(d) {
+        files.remove(&i.path);
+    }
+    for f in files {
+        d.rasters.remove(&f);
+    }
+}
+
 /// The images of `d`, the drawing in `file`, that are found from there under another name than their full one, each with
-/// that. No more files are looked for than are loaded.
+/// that. No more files are looked for than are loaded at once; the rest are named as if they were where their path says,
+/// so that a later load doesn't look for them from another drawing.
 fn full_names(d: &Drawing, file: Option<&str>) -> BTreeMap<String, String> {
-    let full = |path: &String| super::blocks::xref::find_file(path, file)?.to_str().map(str::to_string).filter(|f| f != path);
-    paths(d).into_iter().take(MAX_IMAGE_FILES).filter_map(|path| full(&path).map(|f| (path, f))).collect()
+    let full = |(n, path): (usize, &String)| {
+        let found = if n < MAX_IMAGE_FILES {
+            super::blocks::xref::find_file(path, file)
+        } else {
+            crate::doc_path::resolve(path, file.map(std::path::Path::new)).ok()
+        };
+        found?.to_str().map(str::to_string).filter(|f| f != path)
+    };
+    paths(d).iter().enumerate().filter_map(|(n, path)| Some((path.clone(), full((n, path))?))).collect()
+}
+
+fn put_path(e: &mut Entity, path: String) {
+    if let EntityKind::Image(i) = &mut e.kind {
+        i.path = path;
+    }
 }
 
 /// Give each image of `d` whose file `names` has the name there.
@@ -337,14 +376,9 @@ fn rename_files(d: &mut Drawing, names: &BTreeMap<String, String>) {
         return;
     }
     let new = |e: &Entity| if let EntityKind::Image(i) = &e.kind { names.get(&i.path).cloned() } else { None };
-    let put = |e: &mut Entity, path: String| {
-        if let EntityKind::Image(i) = &mut e.kind {
-            i.path = path;
-        }
-    };
-    d.model.modify_each(new, put);
+    d.model.modify_each(new, put_path);
     for b in d.blocks.values_mut().filter(|b| b.entities.iter().any(|e| new(e).is_some())) {
-        Arc::make_mut(b).entities.modify_each(new, put);
+        Arc::make_mut(b).entities.modify_each(new, put_path);
     }
 }
 
@@ -355,15 +389,18 @@ pub(crate) fn name_in_full(d: &mut Drawing, file: &str) {
     rename_files(d, &names);
 }
 
-/// The reverse, for `d` (a drawing at `host`) before objects of it are written into `source`, an xref's drawing as read from
-/// `file`: the names [`name_in_full`] changed become the file's own again, and images of `d` itself are named in full.
-pub(crate) fn name_for_source(d: &mut Drawing, host: Option<&str>, source: &Drawing, file: &str) {
-    let theirs = full_names(source, Some(file));
+/// The reverse, for `d` (a drawing at `host`) before the objects of its block `block` are written into `source`, an xref's
+/// drawing as read from `file`: images of `d` itself are named in full, or as the file names the same picture. Those of the
+/// block in `own` came from the file and still show what they did, so they get the name given there, the file's own,
+/// whether or not the picture can be found now.
+pub(crate) fn name_for_source(d: &mut Drawing, host: Option<&str>, source: &Drawing, file: &str, block: &str, own: &BTreeMap<Handle, String>) {
     let mut names = full_names(d, host);
-    // What the xref's folder doesn't have was not renamed.
-    names.retain(|path, _| theirs.contains_key(path) || !images(source).any(|i| i.path == *path));
-    names.extend(theirs.into_iter().map(|(own, full)| (full, own)));
+    names.extend(full_names(source, Some(file)).into_iter().map(|(own, full)| (full, own)));
     rename_files(d, &names);
+    let key = super::blocks::block_entry(d, block).map(|(key, _)| key.clone());
+    if let Some(b) = key.and_then(|key| d.blocks.get_mut(&key)) {
+        Arc::make_mut(b).entities.modify_each(|e| own.get(&e.handle).cloned(), put_path);
+    }
 }
 
 /// Read and decode into `rasters` the files of `paths` that are not in it yet, for a drawing at

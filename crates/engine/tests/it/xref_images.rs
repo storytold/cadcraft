@@ -89,3 +89,82 @@ fn an_edit_in_place_keeps_the_names_of_the_xrefs_images() {
     assert!(std::path::Path::new(&names[2]).is_absolute(), "{names:?}");
     assert_eq!(paths(part.block("B").unwrap().entities.iter().map(|e| &e.kind)), ["seal.png"]);
 }
+
+/// Images nobody moved keep the way the file spells them, each its own, and when their picture went missing during the
+/// edit while this drawing has another of that name.
+#[test]
+fn an_edit_in_place_keeps_each_spelling_of_a_picture() {
+    let dir = TempDir::new("xref-images-spelling");
+    let mut s = files(&dir);
+    let (file, seal) = (dir.path_str("parts/part.dxf"), dir.path_str("parts/seal.png"));
+    let mut part = Session::new();
+    run(&mut part, "open", json!({ "path": file }));
+    run(&mut part, "imageattach", json!({ "path": seal, "at": [9, 0], "width": 2 }));
+    run(&mut part, "qsave", json!({}));
+    run(&mut s, "-xref", json!({ "option": "reload", "names": "part" }));
+    let names = |file: &str| {
+        let part: Drawing = cadcraft_io::read(&std::fs::read(file).unwrap(), std::path::Path::new(file)).unwrap();
+        paths(part.model.iter().map(|e| &e.kind))
+    };
+    let before = names(&file);
+    assert_eq!(before, ["seal.png", "gone.png", seal.as_str()]);
+    for gone in [false, true] {
+        run(&mut s, "refedit", json!({ "name": "part" }));
+        if gone {
+            std::fs::remove_file(&seal).unwrap();
+        }
+        run(&mut s, "refclose", json!({ "option": "save" }));
+        assert_eq!(names(&file), before, "picture gone: {gone}");
+    }
+}
+
+/// An image of a nested xref that is not beside its own drawing is not taken from beside the drawing between.
+#[test]
+fn a_nested_xrefs_image_is_not_taken_from_the_drawing_between() {
+    let dir = TempDir::new("xref-images-nested");
+    let mut s = files(&dir);
+    std::fs::create_dir_all(dir.path_str("plan")).unwrap();
+    std::fs::copy(dir.path_str("job/seal.png"), dir.path_str("plan/seal.png")).unwrap();
+    std::fs::copy(dir.path_str("job/seal.png"), dir.path_str("plan/gone.png")).unwrap();
+    let mut plan = Session::new();
+    run(&mut plan, "saveas", json!({ "path": dir.path_str("plan/plan.dxf") }));
+    run(&mut plan, "xattach", json!({ "path": "../parts/part.dxf" }));
+    run(&mut plan, "qsave", json!({}));
+    run(&mut s, "xattach", json!({ "path": "../plan/plan.dxf" }));
+    assert_eq!(shown(&s, "plan|part"), [Some(10), None]);
+}
+
+/// Pictures only an xref showed go with it, and those another image shows stay.
+#[test]
+fn an_xref_that_goes_takes_its_pictures_along() {
+    let dir = TempDir::new("xref-images-gone");
+    for option in ["unload", "detach", "path"] {
+        let mut s = files(&dir);
+        run(&mut s, "imageattach", json!({ "path": "seal.png", "at": [0, 0], "width": 2 }));
+        let loaded = s.doc().unwrap().rasters.len();
+        let mut part = Session::new();
+        run(&mut part, "saveas", json!({ "path": dir.path_str("parts/empty.dxf") }));
+        run(&mut s, "-xref", json!({ "option": option, "names": "part", "path": "../parts/empty.dxf" }));
+        assert_eq!(s.doc().unwrap().rasters.len(), loaded - 1, "{option}");
+    }
+}
+
+/// No more than 1000 image files are loaded at once. A reload goes on with the rest, still from the xref's folder.
+#[test]
+fn images_past_the_first_load_are_the_xrefs_own_too() {
+    let dir = TempDir::new("xref-images-many");
+    let mut s = files(&dir);
+    let seal = std::fs::read(dir.path_str("parts/seal.png")).unwrap();
+    let mut part = Session::new();
+    run(&mut part, "open", json!({ "path": dir.path_str("parts/part.dxf") }));
+    for n in 0..1000 {
+        dir.file(&format!("parts/{n}.png"), seal.clone());
+        run(&mut part, "imageattach", json!({ "path": format!("{n}.png"), "at": [0, 0], "width": 2 }));
+    }
+    run(&mut part, "qsave", json!({}));
+    std::fs::copy(dir.path_str("job/seal.png"), dir.path_str("job/999.png")).unwrap();
+    for _ in 0..2 {
+        run(&mut s, "-xref", json!({ "option": "reload", "names": "part" }));
+    }
+    assert_eq!(shown(&s, "part").last(), Some(&Some(10)));
+}

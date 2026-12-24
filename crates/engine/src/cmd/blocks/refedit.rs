@@ -27,7 +27,7 @@
 //! Not yet: annotative scale contexts, attribute synchronisation and xrefs nested in xrefs (open
 //! those with XOPEN).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, Handle, RefEdit, WorkItem, XrefSource, XrefStatus};
@@ -660,7 +660,7 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
             }
             // The file first: when it can't be written the edit stays open (Discard ends it).
             let host = s.state().ok().and_then(|st| st.path.clone());
-            written = Some(write_back(&nd, &r, x, host.as_deref())?);
+            written = Some(write_back(s.doc()?, &nd, &r, x, host.as_deref())?);
         }
     }
     nd.end_refedit_discard(&r);
@@ -784,8 +784,24 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<usize> {
 
 // ---------------- writing an xref back ----------------
 
-/// Write the edited block of `nd` (committed; its file is `host`) into xref source `x`.
-fn write_back(nd: &Drawing, r: &RefEdit, x: &XrefSource, host: Option<&str>) -> Result<Written> {
+/// The images of the edited block of `nd` that came from the xref's drawing `src` and still name the file they did in
+/// `before`, the drawing before the edit was committed: by handle, each with its name in `src`.
+fn own_image_names(before: &Drawing, nd: &Drawing, r: &RefEdit, x: &XrefSource, src: &Drawing) -> BTreeMap<Handle, String> {
+    let path = |st: &EntityStore, h: Handle| match &st.get(h)?.kind {
+        EntityKind::Image(i) => Some(i.path.clone()),
+        _ => None,
+    };
+    let theirs = match &x.block {
+        None => Some(&src.model),
+        Some(n) => src.block(n).map(|b| &b.entities),
+    };
+    let (Some(was), Some(now), Some(theirs)) = (before.block(&r.block), nd.block(&r.block), theirs) else { return BTreeMap::new() };
+    let same = |h: Handle| path(&now.entities, h).is_some_and(|p| path(&was.entities, h) == Some(p));
+    x.sources.iter().filter(|(h, _)| same(*h)).filter_map(|(h, source)| Some((*h, path(theirs, *source)?))).collect()
+}
+
+/// Write the edited block of `nd` (committed; it was `before`, and its file is `host`) into xref source `x`.
+fn write_back(before: &Drawing, nd: &Drawing, r: &RefEdit, x: &XrefSource, host: Option<&str>) -> Result<Written> {
     let file = std::path::Path::new(&x.file);
     let real = std::path::Path::new(&x.real);
     // Under the automation roots, the file written and its backup, before anything is read or
@@ -801,7 +817,8 @@ fn write_back(nd: &Drawing, r: &RefEdit, x: &XrefSource, host: Option<&str>) -> 
     // What is written over is what was just read, and that is the file the edit began with.
     unchanged(file, x, read_as)?;
     let mut nd = nd.clone();
-    crate::cmd::image::name_for_source(&mut nd, host, &src, &x.file);
+    let own = own_image_names(before, &nd, r, x, &src);
+    crate::cmd::image::name_for_source(&mut nd, host, &src, &x.file, &r.block, &own);
     let dropped = put_edit(&nd, r, x, &mut src)?;
     // The xref is loaded again from the file: one it could no longer load is not written.
     let objects = load::object_count(&src);

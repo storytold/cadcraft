@@ -451,7 +451,8 @@ pub(crate) fn load_each(d: &mut Drawing, names: &[String], host: Option<&str>, c
     let mut cx = Ctx::new(host);
     // Names are case-insensitive, so a name that differs only by case from an earlier one is the same xref.
     let mut seen = std::collections::HashMap::new();
-    names
+    let pictures = crate::cmd::image::loaded_in(d, names);
+    let out = names
         .iter()
         .flat_map(|n| match seen.entry(n.to_ascii_lowercase()) {
             std::collections::hash_map::Entry::Vacant(v) => {
@@ -465,7 +466,9 @@ pub(crate) fn load_each(d: &mut Drawing, names: &[String], host: Option<&str>, c
                 detail: format!("xref \"{n}\" not loaded: it differs only by case from \"{}\"", o.get()),
             }],
         })
-        .collect()
+        .collect();
+    crate::cmd::image::let_go(d, pictures);
+    out
 }
 
 impl Ctx {
@@ -535,6 +538,10 @@ fn fetch(
     let (mut x, read_as, _) =
         read(&file, Some((&canon, depth)), cx).map_err(|e| (XrefStatus::Unresolved, format!("{}: {e}", file.to_string_lossy())))?;
     cx.chain.push(canon);
+    // Before the nested xrefs come in: theirs are named from their own folders.
+    if let Some(file) = file.to_str() {
+        crate::cmd::image::name_in_full(&mut x, file);
+    }
     let nested: Vec<String> =
         x.blocks.values().filter(|b| b.xref_path.is_some() && !b.xref_overlay && !b.name.contains('|')).map(|b| b.name.clone()).collect();
     for n in nested {
@@ -544,9 +551,6 @@ fn fetch(
         }
     }
     cx.chain.pop();
-    if let Some(file) = file.to_str() {
-        crate::cmd::image::name_in_full(&mut x, file);
-    }
     Ok((x, file, read_as))
 }
 
@@ -696,15 +700,19 @@ pub(crate) fn clear(d: &mut Drawing, key: &str) {
 
 /// Unload xref `key`: it stays attached but shows nothing until it is reloaded.
 pub(crate) fn unload(d: &mut Drawing, key: &str) {
+    let pictures = crate::cmd::image::loaded_in(d, std::slice::from_ref(&key.to_string()));
     clear(d, key);
     set_status(d, key, XrefStatus::Unloaded);
+    crate::cmd::image::let_go(d, pictures);
 }
 
 /// Detach xref `key`: its definition, every reference to it and every symbol it brought go.
 /// Returns how many references were erased.
 pub(crate) fn detach(d: &mut Drawing, key: &str) -> usize {
+    let pictures = crate::cmd::image::loaded_in(d, std::slice::from_ref(&key.to_string()));
     clear(d, key);
     d.blocks.remove(key);
+    crate::cmd::image::let_go(d, pictures);
     let prefix = format!("{key}|");
     let mine = |n: &str| has_prefix(n, &prefix);
     d.layers.retain(|t| !mine(&t.name));
