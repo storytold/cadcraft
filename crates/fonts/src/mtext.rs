@@ -636,6 +636,7 @@ fn seg_shape(seg: &Seg, format: &Fmt, origin_x: f64, budget: &Allowance) -> Shap
             let mut start = 0;
             let mut at = origin_x;
             let mut spent = 0;
+            let (mut was_under, mut was_over) = (false, false);
             for (cluster, advance) in clusters.iter().zip(track_advances(format, &clusters)) {
                 if !budget.covers(spent) {
                     break;
@@ -644,6 +645,10 @@ fn seg_shape(seg: &Seg, format: &Fmt, origin_x: f64, budget: &Allowance) -> Shap
                 spent += Allowance::cost(&piece);
                 out.extend(piece);
                 let (under, over) = text.rules_in(start, start + cluster.len());
+                // A line starts where the rule turns on and costs its two end points, kept twice
+                // like any others; a run of ruled clusters is one line.
+                spent += 4 * (usize::from(under && !was_under) + usize::from(over && !was_over));
+                (was_under, was_over) = (under, over);
                 let end = if under || over { at + text_width(&format.font, cluster, height, format.wf) } else { at };
                 spans.push((at, end, under, over));
                 start += cluster.len();
@@ -1160,6 +1165,23 @@ mod tests {
         let cut = seg_shape(&text, &f, 0.0, &budget);
         assert_eq!(Allowance::cost(&cut), 6 * one, "it stops one character past the budget");
         assert!(!Allowance(5 * one).charge(&cut), "and the layout then drops the segment");
+    }
+
+    /// The lines a tracked segment's `%%u` / `%%o` draw count against the allowance as it is
+    /// shaped, though the characters they rule have no points of their own (spaces): a long
+    /// run of toggles stops early, and a line over many ruled characters is still one line.
+    #[test]
+    fn a_tracked_segments_rules_count_against_the_allowance() {
+        let f = Fmt { font: TextFont::Stroke, height: 1.0, color: None, under: false, over: false, wf: 1.0, tracking: 2.0, oblique: 0.0, valign: 1 };
+        let toggled = Seg::Text("%%u%%032%%u%%032".repeat(500));
+        let all = seg_shape(&toggled, &f, 0.0, &Allowance::new());
+        assert_eq!(all.strokes.len(), 500, "with room, every line is drawn");
+        let cut = seg_shape(&toggled, &f, 0.0, &Allowance(40));
+        assert!(cut.strokes.len() < 20, "it stops once the lines outgrow the budget: {}", cut.strokes.len());
+        assert!(!Allowance(40).charge(&cut), "and the layout then drops the segment");
+        let steady = Seg::Text(format!("%%u{}", "%%032".repeat(500)));
+        let line = seg_shape(&steady, &f, 0.0, &Allowance(4));
+        assert_eq!(line.strokes.len(), 1, "one line over all of them");
     }
 
     /// The points of all the segments of one layout are charged against one allowance.
