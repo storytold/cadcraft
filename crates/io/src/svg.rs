@@ -227,9 +227,15 @@ fn export_list_impl(
             }
             Kind::Infinite { ray } => {
                 if let (Some(bp), Some(dir)) = (pts.first(), pts.get(1)) {
-                    let far = (vw + vh) * 2.0 + if window.is_some() { bp.dist(b.center()) } else { 0.0 };
+                    // Keep the extension finite for a picture near the limit of f64, where the sum
+                    // (or the distance) overflows; a line still reaching past the picture is drawn.
+                    let far = ((vw + vh) * 2.0 + if window.is_some() { bp.dist(b.center()) } else { 0.0 }).min(f64::MAX / 4.0);
                     let a = if ray { *bp } else { *bp - *dir * far };
                     let e = *bp + *dir * far;
+                    // The writer would write non-finite endpoints as zeros: draw nothing instead.
+                    if !(a.is_finite() && e.is_finite()) {
+                        continue;
+                    }
                     let mut tag = writer
                         .tag("line")
                         .attr("x1", num(tx(a.x), dp))

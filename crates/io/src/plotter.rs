@@ -934,6 +934,24 @@ mod tests {
         }
     }
 
+    /// An infinite line in a sheet near the limit of f64 keeps its direction: its extension is
+    /// kept finite, and never written as zeros.
+    #[test]
+    fn svg_keeps_an_infinite_line_in_a_huge_sheet_off_the_origin() {
+        let sp = Space::Paper("L1".into());
+        let mut d = saved_drawing([-1e307, -1e307, 1e307, 1e307], 5e-306, false);
+        let base = Vec3::new(0.0, 100.0, 0.0);
+        d.add(&sp, Common::default(), EntityKind::XLine(cadcraft_doc::RayLine { base, dir: Vec3::new(1.0, 0.0, 0.0) })).unwrap();
+        if let Ok(svg) = plot(&d, &sp, &json!({"output": "svg"})) {
+            let svg = String::from_utf8(svg).unwrap();
+            assert!(svg.contains("<line"), "the infinite line is drawn");
+            for tag in svg.split("<line").skip(1) {
+                let attr = |name: &str| -> f64 { tag.split(&format!("{name}=\"")).nth(1).unwrap().split('"').next().unwrap().parse().unwrap() };
+                assert!(attr("x1").is_finite() && attr("x2").is_finite() && attr("x1") != attr("x2"), "{tag}");
+            }
+        }
+    }
+
     /// A layout with no saved setup (`PageSetup::default()`) plots as the options say: nothing is
     /// filled in from it.
     #[test]
