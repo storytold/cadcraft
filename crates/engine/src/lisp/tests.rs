@@ -969,6 +969,32 @@ fn entlast_follows_edits_within_one_routine() {
     }
 }
 
+/// entmake and entmod refuse a linetype that has no LTYPE record (#4540).
+#[test]
+fn entmake_and_entmod_refuse_a_linetype_without_a_record() {
+    let mut s = session();
+    assert_eq!(ok(&mut s, "(entmake '((0 . \"LINE\") (6 . \"NOSUCH\") (10 0 0 0) (11 5 0 0)))"), "nil");
+    assert_eq!(s.doc().unwrap().model.iter().count(), 0);
+    ok(&mut s, "(entmake '((0 . \"LINE\") (10 0 0 0) (11 5 0 0)))");
+    // A group 6 is checked both among the common groups and appended after the line's own groups.
+    assert_eq!(ok(&mut s, "(entmod (append (entget (entlast)) '((6 . \"NOSUCH\"))))"), "nil");
+    assert_eq!(ok(&mut s, "(entmod (cons '(6 . \"NOSUCH\") (entget (entlast))))"), "nil");
+    assert_eq!(ok(&mut s, "(assoc 6 (entget (entlast)))"), "nil");
+    for name in ["ByBlock", "Continuous"] {
+        let code = format!("(entmod (cons '(6 . \"{name}\") (entget (entlast))))");
+        assert_ne!(ok(&mut s, &code), "nil", "{name}");
+        let h = s.doc().unwrap().model.iter().next().unwrap().handle;
+        assert!(s.doc().unwrap().entity(h).unwrap().common.linetype.eq_ignore_ascii_case(name), "{name}");
+        s.doc_mut().unwrap().modify_entity(h, |e| e.common.linetype = "ByLayer".into()).unwrap();
+    }
+    // A name the entity already has, as a file can give it, doesn't block other edits.
+    let h = s.doc().unwrap().model.iter().next().unwrap().handle;
+    s.doc_mut().unwrap().modify_entity(h, |e| e.common.linetype = "GONE".into()).unwrap();
+    ok(&mut s, "(setq d (entget (entlast))) (entmod (subst (cons 8 \"MOVED\") (assoc 8 d) d))");
+    let e = s.doc().unwrap().entity(h).unwrap().clone();
+    assert_eq!((e.common.layer.as_str(), e.common.linetype.as_str()), ("MOVED", "GONE"));
+}
+
 /// entmod of a block reference keeps its attributes and their values: they aren't in its list
 /// (in AutoCAD they are entities of their own, which entmod of the INSERT leaves alone).
 #[test]

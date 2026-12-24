@@ -73,7 +73,7 @@ mod web {
             storage.set_string(cadcraft_ui_egui::options::PROFILE_KEY, self.0.profile_json());
             storage.set_string(cadcraft_ui_egui::PREFS_KEY, self.0.prefs_json());
             match crate::panel_layout::save(&self.0.ui) {
-                Ok(layout) => storage.set_string(crate::panel_layout::KEY, layout),
+                Ok(layout) => storage.set_string(&crate::panel_layout::storage_key(cadcraft_ui_egui::docking::LAYOUT_VERSION), layout),
                 Err(error) => log::warn!("panel layout was not saved: {error}"),
             }
         }
@@ -223,8 +223,9 @@ mod web {
                         if let Some(prefs) = cc.storage.and_then(|s| s.get_string(cadcraft_ui_egui::PREFS_KEY)) {
                             app.load_prefs(&prefs);
                         }
-                        if let Some(layout) = cc.storage.and_then(|s| s.get_string(crate::panel_layout::KEY))
-                            && let Err(error) = crate::panel_layout::restore(&mut app.ui, &layout)
+                        if let Some(layout) = cc.storage.and_then(|s| {
+                            crate::panel_layout::storage_keys(cadcraft_ui_egui::docking::LAYOUT_VERSION).find_map(|key| s.get_string(&key))
+                        }) && let Err(error) = crate::panel_layout::restore(&mut app.ui, &layout)
                         {
                             log::warn!("panel layout was not restored: {error}");
                         }

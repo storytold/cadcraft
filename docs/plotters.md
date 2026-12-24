@@ -109,7 +109,8 @@ spooler of craft-libs:
 ```
 
 - `output` is `pdf`, `png`, `jpg` or `svg`.
-- `resolution` is in dots per inch (50–2400) and applies to PNG and JPEG.
+- `resolution` is in dots per inch (50–2400) and applies to PNG and JPEG. A PNG or JPEG plot holds at most
+  40 megapixels and 16384 pixels a side; a sheet past that is drawn at a lower resolution, and the plot says which.
 - `orientation` (`portrait` or `landscape`) is used when a page setup switches to the device.
 - Paper sizes are in millimetres on the portrait sheet. `margins` are left, bottom, right and
   top, in mm.
