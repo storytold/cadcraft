@@ -658,6 +658,7 @@
 	Revision Cloud	修订云线
 	Revolve	旋转
 	Right	右
+	Room Label...	房间标签...
 	Rotate	旋转
 	Rotation	旋转
 	S	S
@@ -665,6 +666,7 @@
 	Save (⌘S)	保存 (⌘S)
 	Save As	另存为
 	Save As...	另存为...
+	Save As (file picker)	另存为（选择文件）
 	Save as New Style...	另存为新样式...
 	Save Layer State	保存图层状态
 	Save State	保存状态
@@ -940,6 +942,7 @@
 	Text Editor	文字编辑器
 	Text Height	文字高度
 	Text Style	文字样式
+	Text Style Manager	文字样式管理器
 	Text Style...	文字样式...
 	Text height	文字高度
 	Text override	文字替代

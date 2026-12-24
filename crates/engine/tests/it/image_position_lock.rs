@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 fn hooks() {
     cadcraft_io::dwg_worker::allow_in_process();
+    crate::refedit_xref::hooks();
     set_io(IoHooks {
         read: |b, name| cadcraft_io::read(b, name).map_err(|e| e.to_string()),
         write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),

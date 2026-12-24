@@ -15,18 +15,21 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("audit", "Audit", run_audit)
             .menu(&["File", "Drawing Utilities", "Audit"])
             .params("{fix?: bool} → {errors, fixed, issues: [{kind, location, handle?, message, fix}], message, warnings?: file read notes}")
+            .report_only()
             .interactive(|_| Ok(Box::new(Audit))),
         CommandSpec::new("recover", "Recover...", run_recover)
             .menu(&["File", "Drawing Utilities", "Recover..."])
             .params("{path, copy?: bool (an unsaved copy without a file name), title?} | {data: base64, name} → {index, uid, errors, fixed, issues, message, warnings?: file read notes, view_refused: too large to fit in a view, saved_view: opened on a view that was set for it}")
             .enabled(always)
             .noundo()
+            .report_only()
             .interactive(|_| Ok(Box::new(Recover))),
         CommandSpec::new("drawingrecovery", "Drawing Recovery Manager...", run_drawingrecovery)
             .menu(&["File", "Drawing Utilities", "Drawing Recovery Manager..."])
             .params("{action?: list|open|discard (default list), path? (one of the listed files)} → {files: [{path, drawing, modified, bytes}]} | (open: as RECOVER)")
             .enabled(always)
-            .noundo(),
+            .noundo()
+            .report_only(),
     ]
 }
 
@@ -145,6 +148,7 @@ fn run_recover(s: &mut Session, p: &Value) -> Result<Value> {
         let saved = st.saved.clone();
         st.restore_drawing(saved);
     }
+    let labels = crate::cmd::blocks::roomtag::refresh_opened(&mut st.doc).opening_notes();
     if copy && !st.is_dirty() {
         // An unsaved copy (Drawing Recovery): closing it asks to save it under a name.
         st.saved = Arc::new((*st.doc).clone());
@@ -153,6 +157,7 @@ fn run_recover(s: &mut Session, p: &Value) -> Result<Value> {
     if view_refused {
         s.echo(crate::view::OPEN_TOO_LARGE);
     }
+    labels.into_iter().for_each(|n| s.echo(n));
     let mut r = audit_result(s, &report)?;
     r["index"] = json!(i);
     r["uid"] = json!(uid);
