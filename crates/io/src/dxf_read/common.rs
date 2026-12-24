@@ -63,6 +63,11 @@ pub(super) fn outside_app(tags: &[Tag]) -> impl Iterator<Item = (usize, &Tag)> {
     })
 }
 
+/// The first group `code` of `tags` outside application-defined groups.
+pub(super) fn first_outside_app(tags: &[Tag], code: i32) -> Option<&Tag> {
+    outside_app(tags).find(|(_, t)| t.code == code).map(|(_, t)| t)
+}
+
 /// The AcDbEntity group codes a writer can put after the entity's own subclass marker instead
 /// (DXF Reference, Common Group Codes for Entities): paper space, layout, layer, linetype,
 /// material, colour, lineweight, linetype scale, visibility, true colour, colour name,
@@ -133,7 +138,7 @@ pub(super) fn entity_groups(tags: &[Tag]) -> Cow<'_, [Tag]> {
 
 pub(super) fn common(t: &T) -> Common {
     let groups = entity_groups(t.0);
-    let own = |code| outside_app(&groups).find(|(_, g)| g.code == code).map(|(_, g)| g);
+    let own = |code| first_outside_app(&groups, code);
     let mut c = Common {
         layer: own(8).map_or_else(|| "0".into(), Tag::str),
         linetype: own(6).map_or_else(|| "ByLayer".into(), Tag::str),

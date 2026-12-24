@@ -1,4 +1,4 @@
-use super::common::{T, common, entity_groups, ocs, off_axis, outside_app, plan_frame, plan_of_tilted, run_points, tilted};
+use super::common::{T, common, entity_groups, first_outside_app, ocs, off_axis, outside_app, plan_frame, plan_of_tilted, run_points, tilted};
 use super::hatch::{CurvePoints, hatch};
 use super::mtext_dxf;
 use super::text::{attdef, attrib_modes, attrib_props, flatten_tilted, mtext_from, multiline_attrib, split_embedded, text_from};
@@ -977,7 +977,7 @@ pub(super) fn insert_attribs(recs: &[(String, &[Tag])], i: &mut usize, left_tilt
                 props: attrib_props(&tt),
                 multiline,
                 // Hidden (group 60) with its definition by a visibility state.
-                modes: AttribModes { hidden: own.i(60).unwrap_or(0) & 1 != 0, ..attrib_modes(own.0) },
+                modes: AttribModes { hidden: first_outside_app(own.0, 60).map_or(0, Tag::i64) & 1 != 0, ..attrib_modes(own.0) },
             });
             *i += 1;
         } else {

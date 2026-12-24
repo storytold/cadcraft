@@ -465,6 +465,22 @@ fn application_group_codes_are_not_common_groups() {
     assert_eq!(read, [(own_colour, none.as_str()), (own_colour, none.as_str()), (own_colour, "ByBlock"), (own_colour, none.as_str())]);
 }
 
+/// Nor are they an ATTRIB's own layer, colour, linetype, lineweight or visibility.
+#[test]
+fn application_group_codes_are_not_an_attributes_own_properties() {
+    let app = "102\n{APP\n8\nTheirs\n6\nTHEIRS\n62\n1\n370\n50\n60\n1\n102\n}\n";
+    let text = format!(
+        "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nB\n70\n0\n10\n0\n20\n0\n30\n0\n3\nB\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n0\nINSERT\n8\nHost\n2\nB\n10\n0\n20\n0\n66\n1\n0\nATTRIB\n100\nAcDbEntity\n{app}8\nOwn\n\
+         100\nAcDbText\n10\n0\n20\n0\n40\n1\n1\nA\n100\nAcDbAttribute\n2\nT\n70\n0\n0\nSEQEND\n0\nENDSEC\n0\nEOF\n"
+    );
+    let d = read(text.as_bytes(), "a.dxf").unwrap();
+    let insert = d.model.iter().find_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i) } else { None }).unwrap();
+    let a = &insert.attribs[0];
+    assert_eq!((a.props.layer.as_deref(), a.props.color, a.props.linetype.as_deref(), a.props.lineweight), (Some("Own"), None, None, None));
+    assert!(!a.modes.hidden);
+}
+
 /// Several SORTENTSTABLEs for one space sort it once, in the last table's order.
 #[test]
 fn repeated_sortents_tables_use_the_last() {
