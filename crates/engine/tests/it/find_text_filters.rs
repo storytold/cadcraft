@@ -147,7 +147,10 @@ fn a_twisted_viewport_shows_the_turned_area() {
 
 #[test]
 fn a_clipped_viewport_shows_only_what_is_inside_its_outline() {
-    let pts = [("kept", [0.0, 0.0]), ("cut", [80.0, 0.0])];
+    // Clipping a viewport shrinks its rectangle to the outline's bounding box, so a rectangular outline
+    // cannot tell the outline from the rectangle. A triangle can: "cut" is inside the bounding box
+    // but outside the outline (a plain rectangle test keeps it).
+    let pts = [("kept", [-20.0, -20.0]), ("cut", [40.0, 40.0])];
     let mut s = one_viewport(&pts, |_| {});
     assert_eq!(shown(&mut s).len(), 2);
     let h = {
@@ -155,7 +158,7 @@ fn a_clipped_viewport_shows_only_what_is_inside_its_outline() {
         d.layout("T").unwrap().entities.iter().find(|e| matches!(&e.kind, cadcraft_doc::EntityKind::Viewport(v) if v.id != 1)).unwrap().handle
     };
     s.execute("layout.set", &json!({"name": "T"})).unwrap();
-    s.execute("vpclip", &json!({"handle": h.hex(), "points": [[450, 450], [550, 450], [550, 550], [450, 550]]})).unwrap();
+    s.execute("vpclip", &json!({"handle": h.hex(), "points": [[450, 450], [550, 450], [450, 550]]})).unwrap();
     s.execute("layout.set", &json!({"name": "Model"})).unwrap();
     assert_eq!(shown(&mut s), ["kept"]);
 }
