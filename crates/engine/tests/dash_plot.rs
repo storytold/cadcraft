@@ -593,7 +593,7 @@ fn a_layout_is_offered_the_plot_area_it_really_plots() {
     s.execute("plot", &json!({ "layout": "Layout1", "fit": false, "scale": 1, "path": sheet })).unwrap();
 
     // A stored area that changes nothing in a plot (and a window with no size) is the sheet.
-    for (area, window) in [("extents", [0.0; 4]), ("display", [0.0; 4]), ("limits", [0.0; 4]), ("window", [0.0; 4])] {
+    for (area, window) in [("display", [0.0; 4]), ("limits", [0.0; 4]), ("window", [0.0; 4])] {
         store_plot_area(&mut s, "Layout1", area, window);
         s.script("-PLOT Y\nLayout1\n\n\nM P N\n").unwrap();
         let question = asked(&s);
@@ -618,6 +618,15 @@ fn a_layout_is_offered_the_plot_area_it_really_plots() {
     assert!(question.contains("<Window>"), "{question}");
     s.cmdline("L").unwrap();
     assert_eq!(asked(&s), question, "the stored window is plotted, not the sheet");
+    s.input(Input::Cancel).unwrap();
+
+    // Stored extents are what the plot covers too (#3821): shown, and the sheet is refused.
+    store_plot_area(&mut s, "Layout1", "extents", [0.0; 4]);
+    s.script("-PLOT Y\nLayout1\n\n\nM P N\n").unwrap();
+    let question = asked(&s);
+    assert!(question.contains("<Extents>"), "{question}");
+    s.cmdline("L").unwrap();
+    assert_eq!(asked(&s), question, "the stored extents are plotted, not the sheet");
     s.input(Input::Cancel).unwrap();
 
     // -PAGESETUP shows what the file stored and keeps it unless Layout is answered.
@@ -746,4 +755,130 @@ fn enter_keeps_a_custom_sheet_on_the_layouts_device() {
     s.script(&format!("-PLOT Y\nLayout1\nPortrait PDF 4080\nA4\nM\n\nN L F 0,0 Y\n.\nY N N N\n{a4}\nY Y\n")).unwrap();
     assert!(s.current_prompt().is_none(), "the command ended: {:?}", s.current_prompt());
     assert!(is_sheet(media(&a4), (210.0 / 25.4 * 72.0, 297.0 / 25.4 * 72.0), false), "{:?}", media(&a4));
+}
+
+/// The saved "Center the plot" and plot offset move the extents a layout plots (#3821): `plot` with
+/// only the layout, the device and the file takes them from the page setup, as the issue's call does.
+#[test]
+fn a_saved_extents_plot_follows_the_centre_flag_and_the_plot_offset() {
+    use cadcraft_engine::doc::geom::Vec3;
+    use cadcraft_engine::doc::{Common, EntityKind, Line, Space};
+    let mut s = session();
+    let dir = TempDir::new("dash-plot-saved-extents");
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "device": "CADCraft PDF", "paper": "A4", "landscape": true })).unwrap();
+    let paper = Space::Paper("Layout1".into());
+    let line = EntityKind::Line(Line { a: Vec3::new(10.0, 10.0, 0.0), b: Vec3::new(60.0, 40.0, 0.0) });
+    s.doc_mut().unwrap().add(&paper, Common::default(), line).unwrap();
+    let plotted = |s: &mut Session, name: &str, area: &str, center: bool, offset: [f64; 2]| {
+        store_plot_area(s, "Layout1", area, [0.0; 4]);
+        let page = &mut s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+        (page.center, page.plot_offset, page.scale_to_fit) = (center, offset, false);
+        let path = out(&dir, name);
+        s.execute("plot", &json!({ "layout": "Layout1", "device": "CADCraft PDF", "path": path })).unwrap();
+        std::fs::read(&path).unwrap()
+    };
+    let centred = plotted(&mut s, "centred.pdf", "extents", true, [0.0, 0.0]);
+    let corner = plotted(&mut s, "corner.pdf", "extents", false, [0.0, 0.0]);
+    let moved = plotted(&mut s, "moved.pdf", "extents", false, [10.0, 0.0]);
+    assert_ne!(centred, corner, "not centred, the extents leave the centre");
+    assert_ne!(corner, moved, "the plot offset moves them");
+    // The sheet itself has no extents to place: the flag and the offset change nothing.
+    let sheet_a = plotted(&mut s, "sheet_a.pdf", "layout", true, [0.0, 0.0]);
+    let sheet_b = plotted(&mut s, "sheet_b.pdf", "layout", false, [10.0, 0.0]);
+    assert!(sheet_a == sheet_b, "the layout plot area keeps the sheet's own origin");
+}
+
+/// The detailed -PLOT and -PAGESETUP offset question on a layout with stored extents offers the
+/// placement the page setup stores, takes another offset (which -PLOT plots at and -PAGESETUP
+/// stores), and a layout that plots its sheet still takes only 0,0 (#3821).
+#[test]
+fn the_offset_question_of_a_layout_with_stored_extents_follows_the_stored_placement() {
+    use cadcraft_engine::doc::geom::Vec3;
+    use cadcraft_engine::doc::{Common, EntityKind, Line, Space};
+    let mut s = session();
+    let dir = TempDir::new("dash-plot-stored-offset");
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "device": "CADCraft PDF", "paper": "A4", "landscape": false })).unwrap();
+    let paper = Space::Paper("Layout1".into());
+    let line = EntityKind::Line(Line { a: Vec3::new(10.0, 10.0, 0.0), b: Vec3::new(60.0, 40.0, 0.0) });
+    s.doc_mut().unwrap().add(&paper, Common::default(), line).unwrap();
+    let store = |s: &mut Session, area: &str, center: bool, offset: [f64; 2]| {
+        store_plot_area(s, "Layout1", area, [0.0; 4]);
+        let page = &mut s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+        (page.center, page.plot_offset) = (center, offset);
+    };
+    // -PLOT to the offset question, then the rest; `answer` is typed at the offset question.
+    let plot = |s: &mut Session, name: &str, answer: &str| -> (String, Vec<u8>) {
+        s.script("-PLOT Y\nLayout1\n\n\nM P N\nE 1=1\n").unwrap();
+        let question = asked(s);
+        s.cmdline(answer).unwrap();
+        let path = out(&dir, name);
+        s.script(&format!("Y\n.\nY N N N\n{path}\nN Y\n")).unwrap();
+        assert!(s.current_prompt().is_none(), "{name}: the command ended: {:?}", s.current_prompt());
+        (question, std::fs::read(&path).unwrap())
+    };
+    store(&mut s, "extents", false, [20.0, 15.0]);
+    let (question, saved) = plot(&mut s, "saved.pdf", "");
+    assert!(question.to_lowercase().contains("offset") && question.contains("<20,15>"), "the stored offset is the default: {question}");
+    // 0,0 is an answer too, not the default left in: the extents sit at the printable corner.
+    let (_, corner) = plot(&mut s, "corner.pdf", "0,0");
+    assert_ne!(corner, saved, "the answered 0,0 is plotted, not the stored 20,15");
+    store(&mut s, "extents", false, [0.0, 0.0]);
+    let (question, stored_corner) = plot(&mut s, "stored_corner.pdf", "");
+    assert!(question.contains("<0,0>"), "{question}");
+    assert!(corner == stored_corner, "the answer 0,0 plots as a stored 0,0 does");
+    // Another offset is taken, and centring is the stored default when it is stored.
+    store(&mut s, "extents", false, [20.0, 15.0]);
+    let (_, moved) = plot(&mut s, "moved.pdf", "5,5");
+    assert!(moved != saved && moved != corner, "an offset answered on stored extents is plotted");
+    store(&mut s, "extents", true, [20.0, 15.0]);
+    let (question, centred) = plot(&mut s, "centred.pdf", "");
+    assert!(question.contains("<Center>"), "{question}");
+    let (_, keyword) = plot(&mut s, "keyword.pdf", "C");
+    assert!(centred == keyword && centred != saved, "Center plots the extents centred");
+    let (_, off_centre) = plot(&mut s, "off_centre.pdf", "20,15");
+    assert!(off_centre == saved, "an answered offset beats the stored centring");
+    // A stored window is placed the same way.
+    store_plot_area(&mut s, "Layout1", "window", [0.0, 0.0, 100.0, 50.0]);
+    s.script("-PLOT Y\nLayout1\n\n\nM P N\nW 1=1\n").unwrap();
+    assert!(asked(&s).contains("<Center>"), "{}", asked(&s));
+    s.input(Input::Cancel).unwrap();
+    // -PAGESETUP stores the answered placement on the layout.
+    store(&mut s, "extents", true, [0.0, 0.0]);
+    s.script("-PAGESETUP\nLayout1\n\n\nM P N\n\n1=1 7,8 Y\n.\nY N N N\n").unwrap();
+    assert!(s.current_prompt().is_none(), "the command ended: {:?}", s.current_prompt());
+    let p = page(&mut s, "Layout1");
+    assert_eq!((&p["center"], &p["plotOffset"]), (&json!(false), &json!([7.0, 8.0])), "{p}");
+    s.script("-PAGESETUP\nLayout1\n\n\nM P N\n\n1=1 C Y\n.\nY N N N\n").unwrap();
+    let p = page(&mut s, "Layout1");
+    assert_eq!((&p["center"], &p["plotOffset"]), (&json!(true), &json!([7.0, 8.0])), "{p}");
+    // A stored pair the plots refuse is shown as 0,0, the offset Enter plots at.
+    for bad in [[5.0, f64::NAN], [5.0, 1e12]] {
+        store(&mut s, "extents", false, bad);
+        s.script("-PLOT Y\nLayout1\n\n\nM P N\nE 1=1\n").unwrap();
+        assert!(asked(&s).contains("<0,0>"), "{bad:?}: {}", asked(&s));
+        s.input(Input::Cancel).unwrap();
+    }
+    // -PAGESETUP answered Layout holds the sheet to 0,0; set for an SVG device it still edits the stored placement.
+    store(&mut s, "extents", true, [0.0, 0.0]);
+    s.script("-PAGESETUP\nLayout1\n\n\nM P N\nL 1=1\n").unwrap();
+    let question = asked(&s);
+    assert!(question.contains("<0,0>"), "Layout answered: {question}");
+    let said = s.log.len();
+    s.cmdline("5,5").unwrap();
+    assert_eq!(asked(&s), question, "5,5 is refused for the sheet");
+    assert!(s.log.len() > said);
+    s.input(Input::Cancel).unwrap();
+    s.script("-PAGESETUP\nLayout1\nCADCraft SVG\n\nM P N\n\n1=1\n").unwrap();
+    assert!(asked(&s).contains("<Center>"), "an SVG page keeps its stored placement: {}", asked(&s));
+    s.input(Input::Cancel).unwrap();
+    // A layout that plots its sheet in place still takes only 0,0.
+    store(&mut s, "layout", false, [20.0, 15.0]);
+    s.script("-PLOT Y\nLayout1\n\n\nM P N\nL 1=1\n").unwrap();
+    let question = asked(&s);
+    assert!(question.contains("<0,0>"), "the sheet in place: {question}");
+    let said = s.log.len();
+    s.cmdline("5,5").unwrap();
+    assert_eq!(asked(&s), question, "5,5 is refused for the sheet");
+    assert!(s.log.len() > said && s.log.iter().any(|l| l.contains("only the offset 0,0")), "{:?}", s.log);
+    s.input(Input::Cancel).unwrap();
 }
