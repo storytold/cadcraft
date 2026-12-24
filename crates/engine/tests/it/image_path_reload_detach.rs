@@ -127,6 +127,22 @@ fn reload_reads_the_file_again() {
     assert_eq!(row(&mut s, "logo")["pixels"], read);
 }
 
+/// Enter at -IMAGE's names prompt for Reload reads them all again, as the JSON form without
+/// `names` does.
+#[test]
+fn enter_at_the_reload_names_prompt_reloads_every_image() {
+    let dir = folder("reload-enter");
+    std::fs::write(dir.join("logo.png"), png(4)).unwrap();
+    let mut s = session_in(&dir);
+    put(&mut s, "logo.png", "logo");
+    s.execute("image", &json!({ "option": "reload" })).unwrap();
+    let before = row(&mut s, "logo")["pixels"].clone();
+    std::fs::write(dir.join("logo.png"), png(8)).unwrap();
+    s.cmdline("-image reload ").unwrap();
+    assert!(s.current_prompt().is_none(), "the command ended");
+    assert_ne!(row(&mut s, "logo")["pixels"], before, "the file was read again: {:?}", s.log);
+}
+
 #[test]
 fn reload_keeps_the_pixels_of_an_image_whose_file_cant_be_read() {
     let dir = folder("reload-keeps");

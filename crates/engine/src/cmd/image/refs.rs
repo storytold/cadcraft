@@ -378,7 +378,9 @@ impl Interactive for DashImageM {
         let text = if s.in_script { Accept { number: true, ..Accept::TEXT } } else { Accept::TEXT };
         match &self.stage {
             Stage::Option => Prompt::new("Enter an option", crate::cmd::curves::KW).kw(&["?", "Path", "Reload", "Detach"]).default("?"),
+            // Enter lists or reloads them all, as the JSON form without `names` does.
             Stage::Names("?") => Prompt::new("Enter image name(s) to list", text).quoted_names().default("*"),
+            Stage::Names("reload") => Prompt::new("Enter image name(s) to reload", text).quoted_names().default("*"),
             Stage::Names(op) => Prompt::new(format!("Enter image name(s) to {op}"), text).quoted_names(),
             Stage::NewPath(names) => Prompt::new(format!("Enter new path for \"{names}\""), text).quoted_names(),
         }
@@ -413,7 +415,7 @@ impl Interactive for DashImageM {
                 let op = *op;
                 let names = match text(&i) {
                     Some(t) => t,
-                    None if op == "?" => "*".into(),
+                    None if matches!(op, "?" | "reload") => "*".into(),
                     None => return Ok(Step::Done),
                 };
                 if op == "path" {
