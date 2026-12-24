@@ -473,6 +473,28 @@ fn apply_right_click(o: &mut UiOptions, c: &UiChanges) {
     }
 }
 
+/// The menu bar, bars and panels as a first start shows them; every other preference stays. Both
+/// RESTOREINTERFACE and Reset to Defaults go through here.
+pub(crate) fn restore_layout(app: &mut CadApp) {
+    let d = crate::UiState::default();
+    // The panel arrangement goes through the dock, which also sets the panels' visibility.
+    // Resetting it has no way to fail.
+    let _ = crate::docking::command(app, true, &Value::Null);
+    let ui = &mut app.ui;
+    ui.show_toolbar = d.show_toolbar;
+    ui.show_file_tabs = d.show_file_tabs;
+    ui.show_status_bar = d.show_status_bar;
+    ui.show_command_line = d.show_command_line;
+    ui.show_viewcube = d.show_viewcube;
+    ui.show_layer_list = d.show_layer_list;
+    ui.toolset_tab = d.toolset_tab;
+    ui.collapsed_groups = d.collapsed_groups;
+    ui.hidden_tools = d.hidden_tools;
+    // Where the host has no native menu bar the in-window one is the only menu: it must be there
+    // (#1240).
+    ui.in_window_menu = !app.native_menus;
+}
+
 /// The interface preferences back to their defaults (the interface language stays).
 fn reset_ui(app: &mut CadApp) {
     // Everything interface, back to its defaults: a hidden menu bar, tool bar, palettes or
@@ -495,9 +517,7 @@ fn reset_ui(app: &mut CadApp) {
         last_pgp_dir,
         ..Default::default()
     };
-    // Where the host has no native menu bar the in-window one is the only menu: the reset must
-    // leave it in place (#1240).
-    app.ui.in_window_menu = !app.native_menus;
+    restore_layout(app);
     app.ui.system_cursor = app.system_cursor_default;
     app.options = UiOptions::default();
 }

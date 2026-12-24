@@ -950,11 +950,12 @@ fn switch_on_hover(ctx: &egui::Context, titles: &[egui::Response]) {
     }
 }
 
-/// Activate a menu command. QuickCalc toggles transparently, and Reference Manager closes its
-/// palette when it is open (typed XREF only opens it); other items clear pending command-line
-/// text and start their command interactively.
+/// Activate a menu command. QuickCalc and RESTOREINTERFACE run transparently, and Reference Manager
+/// closes its palette when it is open (typed XREF only opens it); other items clear pending
+/// command-line text and start their command interactively.
 pub fn activate(app: &mut CadApp, id: &str) {
-    if id == "ui.toggle.quickcalc" {
+    // Neither cancels a command waiting for input.
+    if matches!(id, "ui.toggle.quickcalc" | "restoreinterface") {
         run_transparent(app, id);
         return;
     }
@@ -1060,8 +1061,9 @@ fn text_command(id: &str, mac: bool) -> Option<TextCommand> {
 pub fn run_transparent(app: &mut CadApp, id: &str) {
     match app.session.execute(id, &json!({})) {
         Ok(v) => {
-            if let Some(m) = v.get("message").and_then(Value::as_str) {
-                app.session.echo(m.to_string());
+            // One history entry per line: the history gives each entry one row.
+            for line in v.get("message").and_then(Value::as_str).into_iter().flat_map(str::lines) {
+                app.session.echo(line.to_string());
             }
         }
         Err(_) => {
@@ -1113,7 +1115,33 @@ pub(crate) fn builtin_shortcuts() -> Vec<(egui::KeyboardShortcut, &'static str)>
         (sc(Modifiers::NONE, Key::F10), "polar"),
         (sc(Modifiers::NONE, Key::F11), "otrack"),
         (sc(Modifiers::NONE, Key::F12), "dynmode"),
+        (restore_shortcut(), "restoreinterface"),
     ]
+}
+
+/// RESTOREINTERFACE's key, which no other command can take ([`crate::keys::allowed`]).
+pub(crate) fn restore_shortcut() -> egui::KeyboardShortcut {
+    egui::KeyboardShortcut::new(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::F12)
+}
+
+/// Whether the restore key was pressed in `viewport`, taking its events so nothing else reads them.
+/// Alt must be up: the chord with Alt is one a user can give a command. A held key's repeats are
+/// taken and run nothing. While a shortcut is recorded every key is the recorder's.
+pub(crate) fn take_restore_key(ctx: &egui::Context, viewport: egui::ViewportId) -> bool {
+    if crate::keys::recording(ctx) {
+        return false;
+    }
+    let restore = restore_shortcut().logical_key;
+    ctx.input_mut_for(viewport, |input| {
+        let mut pressed = false;
+        input.events.retain(|e| {
+            let egui::Event::Key { key, pressed: true, repeat, modifiers, .. } = e else { return true };
+            let hit = *key == restore && modifiers.command && modifiers.shift && !modifiers.alt;
+            pressed |= hit && !repeat;
+            !hit
+        });
+        pressed
+    })
 }
 
 /// Where an Alt tap stands between frames: `None` while Alt is up, `Some(true)` while it is down with
@@ -1286,6 +1314,11 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
     }
     let pairs = crate::keys::effective_cached(ctx, &app.ui.shortcuts);
     crate::clipboard::mirror(app, ctx);
+    // Restoring the interface works from anywhere: with a text field focused, on the Start page and
+    // with every bar hidden.
+    if take_restore_key(ctx, ctx.viewport_id()) {
+        run_transparent(app, "restoreinterface");
+    }
     if app.closing.is_some() {
         return;
     }
@@ -1444,6 +1477,23 @@ mod tests {
             }
         }
         Some(egui::KeyboardShortcut::new(m, egui::Key::from_name(key)?))
+    }
+
+    /// A floating panel's own window has its own input: the key is taken from it there.
+    #[test]
+    fn the_restore_key_is_taken_from_the_window_it_was_pressed_in() {
+        let ctx = egui::Context::default();
+        let float = egui::ViewportId::from_hash_of("float");
+        let chord = |modifiers, repeat| egui::Event::Key { key: egui::Key::F12, physical_key: None, pressed: true, repeat, modifiers };
+        let plain = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+        ctx.input_mut_for(float, |i| i.events.push(chord(plain, false)));
+        assert!(!super::take_restore_key(&ctx, egui::ViewportId::ROOT));
+        assert!(super::take_restore_key(&ctx, float));
+        assert!(ctx.input_for(float, |i| i.events.is_empty()));
+        ctx.input_mut_for(float, |i| i.events.push(chord(plain, true)));
+        assert!(!super::take_restore_key(&ctx, float), "a held key restores once");
+        ctx.input_mut_for(float, |i| i.events.push(chord(plain | egui::Modifiers::ALT, false)));
+        assert!(!super::take_restore_key(&ctx, float), "with Alt it is another key");
     }
 
     #[test]

@@ -770,7 +770,7 @@ impl CadApp {
             return r;
         }
         // The bars as the interface shows them now (a `ui.set` may have just changed one), and any
-        // MENUBAR or TOOLBAR request applied at once.
+        // MENUBAR, TOOLBAR or RESTOREINTERFACE request applied at once.
         self.sync_bars();
         let r = self.session.execute(id, &params).map_err(|error| match &error {
             cadcraft_engine::EngineError::BadParams { cmd, msg } if cmd == "hatch.capture" => match msg.as_str() {
@@ -891,9 +891,13 @@ impl CadApp {
         Some(e)
     }
 
-    /// Apply a menu bar / tool bar change MENUBAR or TOOLBAR asked for, and report the bars shown.
+    /// Apply a menu bar / tool bar change MENUBAR, TOOLBAR or RESTOREINTERFACE asked for, and report
+    /// the bars shown.
     fn sync_bars(&mut self) {
         let b = std::mem::take(&mut self.session.bars_request);
+        if b.restore {
+            options::restore_layout(self);
+        }
         if let Some(on) = b.menubar {
             self.ui.in_window_menu = on;
         }

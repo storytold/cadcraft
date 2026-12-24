@@ -4,6 +4,9 @@
 //!
 //! The UI owns the bars: it reports what it shows in [`Session::bars_shown`] and applies
 //! [`Session::bars_request`], which these commands set.
+//!
+//! RESTOREINTERFACE is CADCraft's own: the one command (and key, Cmd+Shift+F12) that brings the
+//! menu bar and the default panels back from any state.
 
 use serde_json::{Value, json};
 
@@ -23,12 +26,14 @@ impl Default for InterfaceBars {
     }
 }
 
-/// A change MENUBAR or TOOLBAR asked for: only the bars a command set, so the UI leaves the other
-/// as it is (it may have been changed since).
+/// A change MENUBAR, TOOLBAR or RESTOREINTERFACE asked for. MENUBAR and TOOLBAR set only their own
+/// bar, so the UI leaves the other as it is (it may have been changed since).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BarsRequest {
     pub menubar: Option<bool>,
     pub toolbar: Option<bool>,
+    /// RESTOREINTERFACE: every bar and panel goes back to its default, before the two above apply.
+    pub restore: bool,
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -44,6 +49,12 @@ pub fn specs() -> Vec<CommandSpec> {
             .enabled(always)
             .noundo()
             .interactive(|_| Ok(Box::new(ToolbarM))),
+        CommandSpec::new("restoreinterface", "Restore Interface", run_restore)
+            .menu(&["Window", "Restore Interface"])
+            .key("Cmd+Shift+F12")
+            .params("{} (menu bar, bars and panels back to their defaults; the drawing and other options stay)")
+            .enabled(always)
+            .noundo(),
     ]
 }
 
@@ -75,6 +86,15 @@ fn run_toolbar(s: &mut Session, p: &Value) -> Result<Value> {
     let show = show.as_bool().ok_or_else(|| bad("toolbar", "`show` must be true or false"))?;
     set_toolbar(s, show);
     Ok(json!({ "show": show }))
+}
+
+fn run_restore(s: &mut Session, _: &Value) -> Result<Value> {
+    s.bars_shown = InterfaceBars::default();
+    s.bars_request = BarsRequest { restore: true, ..BarsRequest::default() };
+    Ok(json!({
+        "restored": true,
+        "message": "Interface restored: the menu bar, bars, panels and Tool Sets are back to their defaults.\nThe drawing, undo history, keyboard shortcuts, aliases, profiles and other options are unchanged.",
+    }))
 }
 
 /// Typed MENUBAR: "Enter new value for MENUBAR <1>:".
@@ -130,5 +150,31 @@ impl Interactive for ToolbarM {
         };
         run_toolbar(s, &json!({ "show": show }))?;
         Ok(Step::Done)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn restoreinterface_asks_for_every_bar_and_panel_and_touches_nothing_else() {
+        let mut s = Session::new();
+        s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+        s.execute("menubar", &json!({"value": 0})).unwrap();
+        s.execute("toolbar", &json!({"show": false})).unwrap();
+        let drawing = s.doc().unwrap().clone();
+        let out = s.execute("restoreinterface", &json!({})).unwrap();
+        assert_eq!(out["restored"], true);
+        assert!(out["message"].as_str().is_some_and(|m| m.contains("unchanged")));
+        assert_eq!(s.bars_shown, InterfaceBars::default());
+        // The hidden bars' own requests are gone: the restore is the last word.
+        assert_eq!(s.bars_request, BarsRequest { restore: true, ..BarsRequest::default() });
+        assert_eq!(s.doc().unwrap(), &drawing);
+        // It adds no undo step: U takes back the line.
+        s.execute("u", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().model.iter().count(), 0);
     }
 }

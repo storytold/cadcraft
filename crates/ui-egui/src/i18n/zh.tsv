@@ -652,6 +652,7 @@
 	Requires a point (x,y, @dx,dy or @d<a).	需要一个点 (x,y, @dx,dy 或 @d<a)。
 	Reset Palettes	重置选项板
 	Restore	恢复
+	Restore Interface	恢复界面
 	Restore Layer State	恢复图层状态
 	Reverse	反向
 	Reverse the order	反转顺序

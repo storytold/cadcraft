@@ -258,7 +258,7 @@ pub struct Session {
     pub wblock_picks: Option<cmd::blocks::WblockPicks>,
     /// The window's menu bar and tool bar as the UI shows them (it reports them every frame).
     pub bars_shown: cmd::interface::InterfaceBars,
-    /// The bars MENUBAR or TOOLBAR asked to change, for the UI to apply.
+    /// The bars MENUBAR, TOOLBAR or RESTOREINTERFACE asked to change, for the UI to apply.
     pub bars_request: cmd::interface::BarsRequest,
     /// The host has no file system (the web): a plotted or exported file a typed call gets back
     /// as base64 is not printed in the command history.

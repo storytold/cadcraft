@@ -624,7 +624,7 @@ pub fn show(app: &mut crate::CadApp, ui: &mut egui::Ui) {
     };
     app.dock.specs = specs;
     // Keys typed in a floating panel's own OS window run the main window's shortcuts and command line; while one of that
-    // window's widgets has the keyboard, only the keyboard zoom reads them. Files dropped on one open like files dropped
+    // window's widgets has the keyboard, only the keyboard zoom and the restore key read them. Files dropped on one open like files dropped
     // on the main window.
     let ctx = ui.ctx().clone();
     for (_, viewport) in &output.windows {
@@ -633,6 +633,11 @@ pub fn show(app: &mut crate::CadApp, ui: &mut egui::Ui) {
         }
         if focused_windows.contains(viewport) {
             app.zoom_keys(&ctx, *viewport);
+            // The restore key works from a field there too. The next frame applies it.
+            if crate::menus::take_restore_key(&ctx, *viewport) {
+                crate::menus::run_transparent(app, "restoreinterface");
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            }
             continue;
         }
         let (events, modifiers) =

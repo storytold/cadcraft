@@ -24,8 +24,8 @@ const MAX_LEN: usize = 64;
 
 /// Commands whose built-in key is handled outside the shortcut table and stays as it is: the
 /// clipboard keys, Shift ones included, arrive as clipboard events, Delete belongs to the command
-/// line, Cmd+Q to the macOS app menu.
-const FIXED: &[&str] = &["copyclip", "cutclip", "pasteclip", "copybase", "pasteblock", "erase.selection", "ui.quit"];
+/// line, Cmd+Q to the macOS app menu, and Cmd+Shift+F12 always restores the interface.
+const FIXED: &[&str] = &["copyclip", "cutclip", "pasteclip", "copybase", "pasteblock", "erase.selection", "ui.quit", "restoreinterface"];
 
 /// The dialog name in `UiState::dialog`.
 pub const DIALOG: &str = "shortcuts";
@@ -93,7 +93,8 @@ pub fn format(m: Modifiers, k: Key) -> String {
 
 /// Whether `s` can be a user shortcut: with Cmd, Ctrl or Alt, or a function or paging key alone.
 /// The keys the drawing area and the command line live on (letters as typing, Space, Enter, Tab,
-/// Esc, Delete, Backspace, the arrows), the clipboard keys and Cmd+Q never are.
+/// Esc, Delete, Backspace, the arrows), the clipboard keys, Cmd+Q and Cmd+Shift+F12 (restore the
+/// interface) never are.
 pub fn allowed(s: &KeyboardShortcut) -> bool {
     let k = s.logical_key;
     let never =
@@ -105,7 +106,7 @@ pub fn allowed(s: &KeyboardShortcut) -> bool {
     let command = m.command || m.ctrl || m.mac_cmd;
     // Cmd+C, X and V arrive as clipboard events whatever else is held (Shift+Cmd+C is Copy with
     // Base Point, Shift+Cmd+V Paste as Block).
-    let reserved = command && ([Key::C, Key::X, Key::V].contains(&k) || k == Key::Q && !m.shift && !m.alt);
+    let reserved = command && ([Key::C, Key::X, Key::V].contains(&k) || k == Key::Q && !m.shift && !m.alt || k == Key::F12 && m.shift && !m.alt);
     let alone_ok = matches!(k, Key::PageUp | Key::PageDown | Key::Home | Key::End) || k.name().starts_with('F') && k.name().len() > 1;
     !reserved && (command || m.alt || alone_ok)
 }
@@ -706,6 +707,20 @@ mod tests {
         // One key for two commands (an edited file): the first keeps it, the other is dropped.
         c.load_prefs(r#"{"shortcuts": {"arc": "Cmd+K", "line": "Cmd+K", "circle": "Cmd+J"}}"#);
         assert_eq!(c.ui.shortcuts, UserKeys::from([("arc".to_string(), "Cmd+K".to_string()), ("circle".to_string(), "Cmd+J".to_string())]));
+    }
+
+    #[test]
+    fn the_restore_key_is_reserved() {
+        for taken in ["Cmd+Shift+F12", "Ctrl+Shift+F12"] {
+            assert!(!allowed(&key(taken)), "{taken}");
+        }
+        for free in ["Cmd+F12", "Shift+Cmd+F11", "Alt+F12"] {
+            assert!(allowed(&key(free)), "{free}");
+        }
+        // No other built-in shortcut is the same key press on this platform.
+        let restore = crate::menus::restore_shortcut();
+        let same_key: Vec<_> = defaults().into_iter().filter(|(s, _)| same(s, &restore)).map(|(_, id)| id).collect();
+        assert_eq!(same_key, ["restoreinterface"]);
     }
 
     /// Window ▸ Reset Palettes puts the palettes back, not the user's shortcuts.
