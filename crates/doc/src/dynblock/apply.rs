@@ -1807,6 +1807,7 @@ fn refill_hatches(b: &mut Block) {
                     {
                         budget = left;
                         l.vertices.clone_from(vs);
+                        l.open = false;
                     }
                 }
             }
