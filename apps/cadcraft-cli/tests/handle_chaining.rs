@@ -130,6 +130,40 @@ fn a_group_name_that_looks_like_a_handle_is_not_last() {
     assert_eq!(left, ["100"], "the group name 100 did not replace the handle 101 the line command returned: {stdout}");
 }
 
+/// The references ATTIN reports for a tag it ignored are a diagnosis, not what the command returned
+/// to act on: `{last}` stays the line drawn before it (#4751).
+#[test]
+fn references_attin_reports_are_not_last() {
+    let run_steps = |steps: &[&str]| {
+        let mut args = vec!["run", "--metric"];
+        for &step in steps {
+            args.extend(["--cmd", step]);
+        }
+        let out = run(&args);
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(out.status.success(), "exit {:?}\nstdout: {stdout}\nstderr: {}", out.status, String::from_utf8_lossy(&out.stderr));
+        stdout
+    };
+    let setup = [
+        r#"attdef {"tag":"FIXED","default":"A","constant":true,"at":[0,0],"height":1}"#,
+        r#"block {"name":"B","base":[0,0],"handles":["{last}"],"keep":"delete"}"#,
+        r#"insert {"name":"B","at":[5,5]}"#,
+    ];
+    // The same steps give the same handle in the runs below.
+    let inserted = last_json(&run_steps(&setup));
+    let reference = inserted["handle"].as_str().expect("INSERT returns its handle");
+    for (tag, key) in [("NOPE", "unknownTags"), ("FIXED", "constantTags")] {
+        let attin = format!("attin {}", serde_json::json!({"text": format!("Handle\t{tag}\r\n{reference}\tother\r\n")}));
+        let line = r#"line {"points":[[0,0],[10,0]]}"#;
+        let stdout = run_steps(&[setup[0], setup[1], setup[2], line, &attin, r#"erase {"handles":["{last}"]}"#, "entities {}"]);
+        let report = stdout.lines().find(|l| l.contains(key)).unwrap_or_else(|| panic!("no {key} in {stdout:?}"));
+        assert!(report.contains(reference), "ATTIN names the reference: {report}");
+        let r = last_json(&stdout);
+        let left: Vec<&str> = r["entities"].as_array().into_iter().flatten().filter_map(|e| e["handle"].as_str()).collect();
+        assert_eq!(left, [reference], "{key}: the line was erased, not the block reference: {stdout}");
+    }
+}
+
 /// `new` makes another drawing current: the handle an earlier `--cmd` returned in the old drawing
 /// is not a handle of the new one.
 #[test]
@@ -250,4 +284,50 @@ fn ordinary_values_are_not_placeholders() {
     let saved = std::fs::read_to_string(&out_dxf).expect("saved DXF");
     assert!(saved.contains("last and {last}"), "the text is stored literally");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Closing a non-active drawing does not change the active drawing UID, so `{last}` is preserved.
+#[test]
+fn last_is_preserved_when_closing_a_non_active_drawing() {
+    let out = run(&[
+        "run",
+        "--metric",
+        "--cmd",
+        r#"new {"metric":true}"#,
+        "--cmd",
+        r#"line {"points":[[0,0],[10,0]]}"#,
+        "--cmd",
+        r#"close {"index":0}"#,
+        "--cmd",
+        r#"erase {"handles":["{last}"]}"#,
+        "--cmd",
+        r#"entities {"type":"LINE"}"#,
+    ]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "exit {:?}\nstdout: {stdout}\nstderr: {stderr}", out.status);
+    let r = last_json(&stdout);
+    assert_eq!(r["count"].as_u64(), Some(0), "the line in the active drawing was erased: {stdout}");
+}
+
+/// Switching to the already-active drawing (case-insensitive `DOCUMENT.SWITCH`) keeps `{last}`.
+#[test]
+fn last_is_preserved_when_document_switch_targets_active_drawing() {
+    let out = run(&[
+        "run",
+        "--metric",
+        "--cmd",
+        r#"line {"points":[[0,0],[10,0]]}"#,
+        "--cmd",
+        r#"DOCUMENT.SWITCH {"index":0}"#,
+        "--cmd",
+        r#"erase {"handles":["{last}"]}"#,
+        "--cmd",
+        r#"entities {"type":"LINE"}"#,
+    ]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "exit {:?}\nstdout: {stdout}\nstderr: {stderr}", out.status);
+    let r = last_json(&stdout);
+    assert_eq!(r["count"].as_u64(), Some(0), "the line in the active drawing was erased: {stdout}");
 }

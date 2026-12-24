@@ -11,6 +11,9 @@ use super::{
 pub struct Options {
     /// Chord tolerance in world units (about half a pixel at the current zoom).
     pub tolerance: f64,
+    /// How many times flatter than `tolerance` a hatch's arcs may be sampled, in the order tried,
+    /// when its loops are otherwise too many to fill or to test for islands. Empty = never.
+    pub coarser_hatches: &'static [f64],
     /// Two pixels in world units: shorter dashes are continuous and filled font text uses
     /// screen-size detail. Zero keeps full detail (plots and image/vector exports).
     pub min_dash: f64,
@@ -46,6 +49,9 @@ pub struct Options {
     /// rebuild the view no longer needs). A cancelled build returns a partial list, which the
     /// caller must discard; see [`Options::cancelled`].
     pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Draw every XCLIP boundary's frame, whatever XCLIPFRAME says: picking selects a clipped
+    /// reference by its boundary also where the frame is hidden. Off by default.
+    pub clip_frames: bool,
     /// Model-space plot only: rotate the built points by this view twist (radians,
     /// counterclockwise) about `view_center`, as a model plot shows the saved view
     /// (DXF VPORT group 51). Zero (every other build) leaves the list in plan.
@@ -65,6 +71,7 @@ impl Default for Options {
     fn default() -> Self {
         Options {
             tolerance: 0.001,
+            coarser_hatches: &[],
             min_dash: 0.0,
             text: true,
             linetypes: true,
@@ -77,6 +84,7 @@ impl Default for Options {
             transparency: false,
             on_screen: false,
             cancel: None,
+            clip_frames: false,
             view_twist: 0.0,
             view_center: Vec2::ZERO,
         }
@@ -385,6 +393,7 @@ pub fn build_entities_near<'a, I: IntoIterator<Item = &'a Entity>>(
     win: Bounds2,
     kept: &mut crate::BlockBoxes,
 ) -> DisplayList {
+    kept.builds += 1;
     build_entities_with(d, ents, opts, frozen, false, Some((win, kept)))
 }
 

@@ -25,8 +25,8 @@ fn attrib(tag: &str, modes: AttribModes) -> Attrib {
     Attrib { tag: tag.into(), text, invisible: false, constant: false, prompt: String::new(), props: Default::default(), multiline: None, modes }
 }
 
-const ALL: AttribModes = AttribModes { verify: true, preset: true, lock_position: true, hidden: false };
-const LOCKED: AttribModes = AttribModes { verify: false, preset: false, lock_position: true, hidden: false };
+const ALL: AttribModes = AttribModes { verify: true, preset: true, lock_position: true, hidden: false, field_length: 0 };
+const LOCKED: AttribModes = AttribModes { verify: false, preset: false, lock_position: true, hidden: false, field_length: 0 };
 
 /// Block TAG with definitions A (every mode) and B (none), and a reference whose A is locked.
 fn drawing() -> Drawing {
@@ -120,6 +120,88 @@ fn a_280_before_the_tag_is_the_version_not_lock_position() {
         })
         .collect();
     assert!(!modes(&read_dxf(text.as_bytes()).expect("read")).0[0].lock_position);
+}
+
+fn dxf_text(p: &[(i32, String)]) -> String {
+    p.iter().map(|(c, v)| format!("{c}\n{v}\n")).collect()
+}
+
+/// The 73 right after the flags in each attribute's own subclass, one per ATTDEF and ATTRIB.
+fn field_lengths(p: &[(i32, String)]) -> Vec<Option<String>> {
+    let subclass = |(c, v): &(i32, String)| *c == 100 && v.starts_with("AcDbAttribute");
+    let mut out = Vec::new();
+    for (at, _) in p.iter().enumerate().filter(|(_, g)| subclass(g)) {
+        let flags = p[at..].iter().position(|(c, _)| *c == 70).map(|k| at + k).expect("flags");
+        out.push(p.get(flags + 1).filter(|(c, _)| *c == 73).map(|(_, v)| v.clone()));
+    }
+    out
+}
+
+/// The field length (group 73 after the flags) of ATTDEFs and ATTRIBs is kept on a save, and is
+/// not their vertical alignment, which stays in 74 (#4176).
+#[test]
+fn field_length_survives_a_save() {
+    let mut d = drawing();
+    // Definition A and the reference's A are top-aligned, so a 73 misread as the alignment shows.
+    let top = |t: &mut Text| {
+        t.valign = VAlign::Top;
+        t.align_pt = Some(t.insert);
+    };
+    let block = Arc::make_mut(d.blocks.get_mut("TAG").expect("block"));
+    let mut def = block.entities.iter().next().expect("definition").as_ref().clone();
+    if let EntityKind::AttDef(a) = &mut def.kind {
+        top(&mut a.text);
+    }
+    assert!(block.entities.replace(def));
+    let mut reference = d.model.iter().next().expect("reference").as_ref().clone();
+    if let EntityKind::Insert(i) = &mut reference.kind {
+        top(&mut i.attribs[0].text);
+    }
+    assert!(d.model.replace(reference));
+    let mut p = pairs(&cadcraft_io::write(&d, "x.dxf").expect("dxf"));
+    assert_eq!(field_lengths(&p), [None, None, None, None], "nothing to write before it is set");
+    // Another program's file: every attribute has field length 6. Application-defined groups
+    // with a 73 of their own are before it, one of them ahead of the subclass marker with a
+    // marker of its own.
+    let marks: Vec<usize> = p.iter().enumerate().filter(|(_, (c, v))| *c == 100 && v.starts_with("AcDbAttribute")).map(|(i, _)| i).collect();
+    for at in marks.into_iter().rev() {
+        let flags = at + p[at..].iter().position(|(c, _)| *c == 70).expect("flags");
+        p.insert(flags + 1, (73, "6".into()));
+        for g in [(102, "{ACME_APP"), (73, "19"), (102, "}")].into_iter().rev() {
+            p.insert(at + 1, (g.0, g.1.into()));
+        }
+        let marker = p[at].1.clone();
+        for g in [(102, "{ACME_APP"), (100, marker.as_str()), (73, "23"), (102, "}")].into_iter().rev() {
+            p.insert(at, (g.0, g.1.into()));
+        }
+    }
+    let read = read_dxf(dxf_text(&p).as_bytes()).expect("read");
+    let (defs, refs) = modes(&read);
+    assert!(defs.iter().chain(&refs).all(|m| m.field_length == 6), "read: {defs:?} {refs:?}");
+    let valigns = |d: &Drawing| -> Vec<VAlign> {
+        let defs = d
+            .block("TAG")
+            .expect("block")
+            .entities
+            .iter()
+            .filter_map(|e| if let EntityKind::AttDef(a) = &e.kind { Some(a.text.valign) } else { None });
+        let refs = d
+            .model
+            .iter()
+            .filter_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i.attribs.iter().map(|a| a.text.valign)) } else { None })
+            .flatten();
+        defs.chain(refs).collect()
+    };
+    assert_eq!(valigns(&read), valigns(&d), "a field length is not a vertical alignment");
+    let saved = cadcraft_io::write(&read, "x.dxf").expect("save");
+    let six = Some("6".to_string());
+    assert_eq!(field_lengths(&pairs(&saved)), [six.clone(), six.clone(), six.clone(), six], "saved");
+    let again = cadcraft_io::read(&saved, "x.dxf").expect("reopen");
+    assert_eq!(modes(&again), modes(&read), "reopened");
+    assert_eq!(valigns(&again), valigns(&d), "reopened");
+    cadcraft_io::dwg_worker::allow_in_process();
+    let dwg = cadcraft_io::write(&read, "x.dwg").expect("dwg");
+    assert_eq!(modes(&cadcraft_io::read(&dwg, "x.dwg").expect("reopen dwg")), modes(&read), "dwg");
 }
 
 /// The Constant mode (flag 2) of an ATTRIB attached to an INSERT, not only of an ATTDEF (#2246).

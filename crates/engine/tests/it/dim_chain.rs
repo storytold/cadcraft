@@ -2,7 +2,7 @@
 //! drawing per point), the same associations as DIMREASSOCIATE, and a cap on the input size.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{DimAssoc, EntityKind, Handle};
+use cadcraft_engine::doc::{DimAssoc, DimKind, EntityKind, Handle};
 use serde_json::{Value, json};
 
 fn assoc_of(s: &Session, handles: &[Value]) -> Vec<Vec<DimAssoc>> {
@@ -51,4 +51,46 @@ fn chains_attach_like_dimreassociate_and_long_chains_are_capped() {
     let e = s.execute("dimbaseline", &json!({"points": too_many})).unwrap_err();
     assert!(e.to_string().contains("100000"), "{e}");
     assert_eq!(s.doc().unwrap().model.iter().count(), n);
+}
+
+/// Each dimension DIMCONTINUE, DIMBASELINE and QDIM add reports its own measurement at once, the
+/// one it has after save and reopen, and its number sits on its own span (#4705).
+#[test]
+fn added_dimensions_report_the_measurement_they_have_once_reopened() {
+    for (command, params) in [
+        ("dimcontinue", json!({"points": [[150, 0], [170, 0]]})),
+        ("dimbaseline", json!({"points": [[150, 0], [170, 0]]})),
+        ("qdim", json!({"at": [50, 40]})),
+        ("qdim", json!({"at": [50, 40], "mode": "ordinate"})),
+        ("qdim", json!({"at": [50, 40], "mode": "radius"})),
+    ] {
+        let mut s = Session::new();
+        let mut objs = s.execute("line", &json!({"points": [[0, 0], [100, 0], [130, 0]]})).unwrap()["handles"].as_array().unwrap().clone();
+        s.execute("circle", &json!({"center": [200, 0], "radius": 7})).unwrap();
+        objs.extend(s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, EntityKind::Circle(_))).map(|e| json!(e.handle.hex())));
+        s.execute("dimlinear", &json!({"p1": [0, 0], "p2": [100, 0], "at": [50, 15]})).unwrap();
+        let mut params = params;
+        if command == "qdim" {
+            params["handles"] = json!(objs);
+        }
+        let what = format!("{command} {params}");
+        let added = s.execute(command, &params).unwrap()["handles"].as_array().unwrap().clone();
+        assert!(!added.is_empty(), "{what}");
+
+        let d = s.doc().unwrap();
+        let reopened = cadcraft_io::read_dxf(cadcraft_io::write_dxf(d).as_bytes()).unwrap();
+        for h in added {
+            let h = Handle::parse_hex(h.as_str().unwrap()).unwrap();
+            let (EntityKind::Dimension(now), EntityKind::Dimension(saved)) = (&d.entity(h).unwrap().kind, &reopened.entity(h).unwrap().kind) else {
+                panic!("{what}: not a dimension");
+            };
+            let (a, b) = (now.measurement, saved.measurement);
+            assert!((a - b).abs() < 1e-9, "{what}: {a}, but {b} once reopened");
+            if matches!(now.kind, DimKind::Linear { .. }) {
+                let (from, to) = (now.p13.x.min(now.p14.x), now.p13.x.max(now.p14.x));
+                assert!((a - (to - from)).abs() < 1e-9, "{what}: {a} for a span from {from} to {to}");
+                assert!(from < now.text_mid.x && now.text_mid.x < to, "{what}: number at {:?}", now.text_mid);
+            }
+        }
+    }
 }

@@ -10,6 +10,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use super::merge::Renames;
+
 use cadcraft_color::Rgb;
 use cadcraft_doc::{Drawing, Entity, EntityKind, Space};
 use cadcraft_geom::{Bounds2, Mat3, Vec2};
@@ -143,6 +145,7 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
     if asked_background.is_some() && format != "svg" {
         return Err(bad("export", "`background` applies to SVG files only"));
     }
+    super::file::update_room_labels(s)?;
     let (bytes, notes) = if opts.version.is_some() || opts.binary {
         let w =
             super::file::write_as().ok_or_else(|| bad("export", "exporting at a chosen version or as binary DXF is not available in this build"))?;
@@ -239,12 +242,15 @@ fn run_import(s: &mut Session, p: &Value) -> Result<Value> {
         return import_pdf(s, "import", p, &bytes, &name, at, scale);
     }
     let hooks = io().ok_or_else(|| bad("import", "file formats are not available in this build"))?;
-    let src = (hooks.read)(&bytes, &name).map_err(|e| bad("import", e))?;
-    import_drawing(s, &src, at, scale, &source_name(&name))
+    let mut src = (hooks.read)(&bytes, &name).map_err(|e| bad("import", e))?;
+    let notes = super::blocks::roomtag::receive(&mut src).notes();
+    let imported = import_drawing(s, &src, at, scale, &source_name(&name))?;
+    notes.into_iter().for_each(|n| s.echo(n));
+    Ok(imported)
 }
 
 /// Convert millimetres to the current drawing's `$INSUNITS`.
-fn units_per_mm(d: &Drawing) -> f64 {
+pub(crate) fn units_per_mm(d: &Drawing) -> f64 {
     match d.header.i64("INSUNITS", 4) {
         1 => 1.0 / 25.4,
         2 => 1.0 / 304.8,
@@ -327,17 +333,19 @@ fn import_pdf(s: &mut Session, cmd: &str, p: &Value, bytes: &[u8], name: &str, a
 /// `at`), with the layers, linetypes, styles and blocks it needs (each block with its record's
 /// extension dictionary).
 fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &str) -> Result<Value> {
+    use super::blocks::roomtag;
+    // The copied dynamic blocks no longer know the blocks they came from.
+    roomtag::check_copy(src, "import", src.model.iter().map(AsRef::as_ref))?;
     let m = Mat3::scale(scale, scale).then(Mat3::translate(at));
     let moved = at != Vec2::ZERO || scale != 1.0;
     let space = s.space();
-    let d = s.doc_mut()?;
-    let own_dim_styles: BTreeSet<String> = d.dim_styles.iter().map(|t| t.name.to_ascii_lowercase()).collect();
-    let (layers, styles) = merge_tables(d, src);
-    let map = crate::cmd::merge::block_renames(d, src, None);
-    let renames = crate::cmd::merge::Renames::new(map.clone());
-    crate::cmd::merge::rename_style_arrows(d, &own_dim_styles, &renames);
     let mut copied = Vec::new();
-    for (from, to) in &map {
+    let mut d = s.doc()?.clone();
+    let own_dim_styles: BTreeSet<String> = d.dim_styles.iter().map(|t| t.name.to_ascii_lowercase()).collect();
+    let (layers, styles) = merge_tables(&mut d, src);
+    let renames = Renames::new(crate::cmd::merge::block_renames(&d, src, None));
+    crate::cmd::merge::rename_style_arrows(&mut d, &own_dim_styles, &renames);
+    for (from, to) in &renames.exact {
         let Some(b) = src.blocks.get(from) else { continue };
         let mut nb = (**b).clone();
         nb.name = to.clone();
@@ -345,18 +353,21 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
         nb.entities = Default::default();
         let mut objects = BTreeMap::new();
         for e in b.entities.iter() {
-            let c = adopt(d, e, &renames);
+            let c = adopt(&mut d, e, &renames);
             objects.insert(e.handle, c.handle);
             nb.entities.push(c);
         }
         d.blocks.insert(to.clone(), Arc::new(nb));
         copied.push(crate::cmd::merge::CopiedBlock { from: from.clone(), to: to.clone(), objects });
     }
+    roomtag::check_reused_definitions(&d, src, "import", src.model.iter().map(AsRef::as_ref), &renames)?;
+    roomtag::check_transferred_blocks(&d, "import", renames.exact.values())?;
     let mut handles = Vec::new();
     let mut placed = BTreeMap::new();
     for e in src.model.iter() {
         let old = e.handle;
-        let mut e = adopt(d, e, &renames);
+        let mut e = adopt(&mut d, e, &renames);
+        roomtag::check_transfer(&d, "import", [&e])?;
         placed.insert(old, e.handle);
         if moved {
             e.kind.transform(&m);
@@ -368,7 +379,9 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
         }
     }
     // After the model space's objects: a dictionary's link to one of them follows it to its copy.
-    let cleared = crate::cmd::merge::adopt_record_xdicts(d, src, &copied, &placed);
+    let cleared = crate::cmd::merge::adopt_record_xdicts(&mut d, src, &copied, &placed);
+    roomtag::relink(&mut d, &placed.into_iter().collect::<Vec<_>>());
+    *s.doc_mut()? = d;
     s.set_selection(handles.clone());
     // The objects as ZOOM Extents counts them: none on a frozen layer.
     let d = s.doc()?;
@@ -386,7 +399,7 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
         "handles": handles.iter().map(|h| h.hex()).collect::<Vec<_>>(),
         "layers": layers,
         "styles": styles,
-        "blocks": map.len(),
+        "blocks": renames.exact.len(),
         "clearedReferences": cleared,
         "message": format!("{} objects imported from {file}{}", handles.len(), cleared_note(cleared)),
     }))
@@ -429,9 +442,10 @@ fn merge_tables(d: &mut Drawing, src: &Drawing) -> (usize, usize) {
 
 /// A copy of a source entity for this drawing: a fresh handle, block references renamed, and
 /// links to other source objects (associative dimension points) dropped.
-fn adopt(d: &mut Drawing, e: &Entity, renames: &crate::cmd::merge::Renames) -> Entity {
+fn adopt(d: &mut Drawing, e: &Entity, renames: &Renames) -> Entity {
     let mut e = e.clone();
     e.handle = d.new_handle();
+    super::blocks::roomtag::cut(&mut e);
     match &mut e.kind {
         EntityKind::Insert(i) => {
             if let Some(n) = renames.get(&i.block) {

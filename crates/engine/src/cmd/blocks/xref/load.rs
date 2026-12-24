@@ -539,6 +539,8 @@ fn fetch(
     cx.files += 1;
     let (mut x, read_as, _) =
         read(&file, Some((&canon, depth)), cx).map_err(|e| (XrefStatus::Unresolved, format!("{}: {e}", file.to_string_lossy())))?;
+    // Its labels keep what they show here, written back by REFEDIT and once bound.
+    crate::cmd::blocks::roomtag::receive(&mut x);
     cx.chain.push(canon);
     // Before the nested xrefs come in: theirs are named from their own folders.
     if let Some(file) = file.to_str() {

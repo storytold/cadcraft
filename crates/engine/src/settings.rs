@@ -23,7 +23,7 @@ pub struct Settings {
     pub gridunit: Vec2,
     /// Major grid line every N minor lines (GRIDMAJOR).
     pub gridmajor: u32,
-    /// ZOOMFACTOR: how far one mouse wheel step zooms (3..=100).
+    /// ZOOMFACTOR: by how many percent one mouse wheel notch zooms (3..=100).
     pub zoomfactor: u32,
     /// ZOOMWHEEL: `false` (0, the default) a forward wheel turn zooms in; `true` (1) it zooms out.
     pub zoomwheel: bool,
