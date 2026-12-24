@@ -2,7 +2,8 @@
 //! while the command waits is in no snapshot taken before it, so Undo refuses to go past it.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Drawing, Handle};
+use cadcraft_engine::doc::{Drawing, EntityKind, Handle};
+use cadcraft_engine::geom::PolyVertex;
 use serde_json::json;
 
 fn session(lines: &[&str]) -> Session {
@@ -43,6 +44,15 @@ fn assert_refused(s: &mut Session, line: Handle) {
     assert!(drawing(s) == before, "a refused Undo changes nothing");
     assert!(s.running.is_some(), "the command keeps running");
     assert!(s.log.iter().any(|l| l.starts_with("Cannot undo")), "{:?}", s.log);
+}
+
+/// A step made after a refusal can still be undone.
+fn undoes_a_later_step(s: &mut Session, step: &[&str]) {
+    let before = drawing(s);
+    typed(s, step);
+    assert!(drawing(s).model != before.model, "the step is made: {:?}", s.log);
+    s.cmdline("U").unwrap();
+    assert!(drawing(s).model == before.model, "the step is undone: {:?}", s.log);
 }
 
 #[test]
@@ -113,6 +123,7 @@ fn mocoro_undo_does_not_take_back_an_outside_edit() {
     s.script("MOCORO ALL  0,0 M 10,0\n").unwrap();
     let line = outside(&mut s);
     assert_refused(&mut s, line);
+    undoes_a_later_step(&mut s, &["M", "20,0"]);
 }
 
 #[test]
@@ -136,6 +147,7 @@ fn pedit_multiple_undo_does_not_take_back_an_outside_edit() {
     typed(&mut s, &["PLINE 0,0 10,0 10,10", "", "PLINE 20,0 30,0 30,10", "", "PEDIT", "M", "ALL", "", "W", "0.5"]);
     let line = outside(&mut s);
     assert_refused(&mut s, line);
+    undoes_a_later_step(&mut s, &["W", "1"]);
 }
 
 fn set_ltscale(s: &mut Session) {
@@ -195,4 +207,43 @@ fn undo_keeps_a_viewport_scale_set_from_outside() {
     s.cmdline("U").unwrap();
     assert!(s.doc().unwrap().model == start.model, "the corner is undone: {:?}", s.log);
     assert!(s.doc().unwrap().entity(viewport).unwrap().kind == scaled, "the scale stays");
+}
+
+/// Two polylines in PEDIT Multiple, after Fit. Returns the first one's handle.
+fn fitted_polylines(s: &mut Session) -> Handle {
+    typed(s, &["PLINE 0,0 10,0 10,10", "", "PLINE 20,0 30,0 30,10", "", "PEDIT", "M", "ALL", "", "F"]);
+    s.doc().unwrap().model.iter().next().unwrap().handle
+}
+
+fn vertices(s: &Session, h: Handle) -> Vec<PolyVertex> {
+    match &s.doc().unwrap().entity(h).unwrap().kind {
+        EntityKind::LwPolyline(p) => p.vertices.clone(),
+        _ => panic!("not a polyline"),
+    }
+}
+
+#[test]
+fn pedit_multiple_decurve_keeps_an_outside_move() {
+    // Also after the Fit was undone: no step is left, but the vertices for Decurve still are.
+    for undo_first in [false, true] {
+        let mut s = session(&[]);
+        let h = fitted_polylines(&mut s);
+        if undo_first {
+            s.cmdline("U").unwrap();
+        }
+        s.execute("move", &json!({ "handles": [h.hex()], "delta": [0, 100] })).unwrap();
+        s.cmdline("D").unwrap();
+        let v = vertices(&s, h);
+        assert!(v.iter().all(|v| v.p.y > 50.0), "the move stays, undo first {undo_first}: {v:?}");
+    }
+}
+
+#[test]
+fn pedit_multiple_decurve_still_restores_after_an_edit_elsewhere() {
+    let mut s = session(&[]);
+    let h = fitted_polylines(&mut s);
+    let fitted = vertices(&s, h).len();
+    outside(&mut s);
+    s.cmdline("D").unwrap();
+    assert!(vertices(&s, h).len() < fitted, "the vertices Fit added are gone");
 }

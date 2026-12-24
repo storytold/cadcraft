@@ -33,6 +33,11 @@ impl Watch {
         self.left = s.state().ok().map(|st| st.doc.clone());
     }
 
+    /// The drawing as the command's last input left it.
+    pub(crate) fn left(&self) -> Option<&Arc<Drawing>> {
+        self.left.as_ref()
+    }
+
     /// What Undo says when the command holds no step.
     pub(crate) fn nothing(&self) -> &'static str {
         if self.outdated { REFUSED } else { "Nothing to undo." }

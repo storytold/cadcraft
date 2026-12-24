@@ -694,12 +694,19 @@ impl Interactive for PeditM {
         }
     }
     fn before_input(&mut self, s: &Session) {
+        // Decurve must not write old vertices over a polyline that was edited outside.
+        if let (Some(left), Ok(st)) = (self.mwatch.left(), s.state()) {
+            self.morig.retain(|h, _| left.entity(*h).map(|e| &e.kind) == st.doc.entity(*h).map(|e| &e.kind));
+        }
         if self.mwatch.enter(s, !self.mundo.is_empty()) {
             self.mundo.clear();
         }
     }
     fn after_input(&mut self, s: &Session) {
-        self.mwatch.leave(s);
+        // Holding the drawing makes the next edit copy it: only when there is something to guard.
+        if !self.mundo.is_empty() || !self.morig.is_empty() {
+            self.mwatch.leave(s);
+        }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         let kw = |i: &Input| match i {
