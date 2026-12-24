@@ -1897,12 +1897,21 @@ impl Map<'_> {
     /// to no object of the file is left to the application that wrote it, not cleared: it stays as read
     /// unless it was a kept object's (renumbered here), a written record holds it now, or it is not
     /// below the seed, where a new object could take it, now or once the file is reopened.
+    ///
+    /// An arbitrary handle (320–329) is one the DXF reference says is taken as is, so one to no object
+    /// of the file stays as read, even above the seed, unless it named a kept object or a record that
+    /// is gone since, or a written record holds it now: a reader would take it for a reference to that
+    /// record, and a later save would renumber it. One that named a deleted entity stays as read.
     fn group(&self, r: &RawTag) -> Tag {
         if !is_pointer(r.code) {
             return tag(r);
         }
         let mapped = self.get(&r.value).unwrap_or_else(|| {
             let v = norm(&r.value);
+            let named = self.raw.contains(&v) || handle(&v).is_some_and(|h| self.f.targets.contains_key(&h));
+            if matches!(r.code, 320..=329) && !named && !self.taken.contains(&v) {
+                return r.value.clone();
+            }
             let free = handle(&v).is_some_and(|h| h.0 < self.seed) && !self.raw.contains(&v) && !self.taken.contains(&v);
             if r.code == 1005 && free { v } else { "0".into() }
         });
@@ -1930,15 +1939,17 @@ impl Map<'_> {
             i += 1;
             if r.code == 102 && r.value.trim().starts_with('{') {
                 // A `{NAME` group is a handle list (`{ACAD_REACTORS 330 … }`) only when every
-                // group inside it is a reference. Application data groups also use 102 brackets
-                // with mixed values and their own closing form — the AcDs thumbnail schema's
+                // group inside it is a reference under one code. Application data groups also use 102
+                // brackets with mixed values and their own closing form — the AcDs thumbnail schema's
                 // `{ATTRRECORD 341 h 2 name 280 1 291 1 ATTRRECORD}` — and collapsing those into
                 // a handle list rewrote the handle under the LAST code read (291, a bool) and
-                // dropped the rest, which strict DXF readers reject. Those are written as read,
-                // references remapped, by the plain path below.
+                // dropped the rest, which strict DXF readers reject. References under different
+                // codes are a record too (a layer's linetype in one viewport: `335` viewport,
+                // `343` linetype). Those are written as read, references remapped, by the plain
+                // path below: a dangling one becomes null, so the others keep their places.
                 let end = (i..o.tags.len()).find(|&k| o.tags[k].code == 102).unwrap_or(o.tags.len());
                 let inner = &o.tags[i..end];
-                if !inner.is_empty() && !inner.iter().all(|n| is_pointer(n.code)) {
+                if inner.first().is_some_and(|f| !is_pointer(f.code) || inner.iter().any(|n| n.code != f.code)) {
                     out.push(tag(r));
                     continue;
                 }
@@ -2193,7 +2204,8 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     // original name) may also be, for another record (a layout that kept it).
     let written_roles = roles.clone();
     add_source_roles(&mut roles, d, &renames, layout_src);
-    let mut written: HashSet<String> = recs.iter().filter_map(|r| head(body(r)).handle).collect();
+    // Group 5 of the header is `$HANDSEED`, the next free handle, not a record's.
+    let mut written: HashSet<String> = recs.iter().filter(|r| r.sec != "HEADER").filter_map(|r| head(body(r)).handle).collect();
     // The written CLASSES as numbered (500 for the first): the writer's own, then the kept ones it
     // doesn't write (appended below, in this order). A kept proxy's group 91 is renumbered to its
     // class's place here; a proxy whose class isn't written is dropped (#1812).
@@ -2834,6 +2846,8 @@ fn add_appids(out: &mut Vec<Tag>, kept: &[String]) {
     }
     // New handles above the seed, which is then moved past them.
     let mut fresh = Fresh::new(out);
+    // An arbitrary handle saved as read ([`Map::group`]) names no record: these must not take its number.
+    fresh.used.extend(out.iter().filter(|t| matches!(t.code, 320..=329)).filter_map(|t| Handle::parse_hex(&t.str())).map(|h| h.0));
     let mut add = Vec::new();
     for app in &missing {
         add.extend([
@@ -2861,6 +2875,32 @@ fn seed_index(tags: &[Tag]) -> Option<usize> {
 /// The header's next free handle.
 fn seed(tags: &[Tag]) -> u64 {
     seed_index(tags).and_then(|i| tags.get(i)).and_then(|t| Handle::parse_hex(&t.str())).map_or(0, |h| h.0)
+}
+
+/// How far above the seed the DWG encoder may number the records it adds, far more than it does.
+const ENCODER_ROOM: u64 = 0x1_0000;
+
+/// Moves the header's next free handle past the arbitrary handles (320–329) saved as read just above
+/// it: the DWG encoder numbers the records it adds from there, and none of them may take the number of
+/// a handle that names no record ([`Map::group`]). Handles further up are out of its reach, and following
+/// them could use up the numbers left for new objects.
+pub(crate) fn seed_past_arbitrary_handles(tags: &mut [Tag]) {
+    let Some(at) = seed_index(tags) else { return };
+    let old = seed(tags);
+    let mut held: Vec<u64> = tags
+        .iter()
+        .filter(|t| matches!(t.code, 320..=329))
+        .filter_map(|t| Handle::parse_hex(&t.str()))
+        .map(|h| h.0)
+        .filter(|h| (old..cadcraft_doc::HANDLE_LIMIT).contains(h))
+        .collect();
+    held.sort_unstable();
+    let next = held.into_iter().fold(old, |next, h| if h.saturating_sub(next) < ENCODER_ROOM { h + 1 } else { next });
+    if next != old
+        && let Some(t) = tags.get_mut(at)
+    {
+        *t = Tag::s(5, format!("{next:X}"));
+    }
 }
 
 /// New handles for records added to written tags: above the seed and every handle written, and

@@ -71,7 +71,7 @@ fn structural_start(d: &Drawing) -> u64 {
 }
 
 /// Every handle an object holds, plus the drawing's next one.
-fn entity_handles(d: &Drawing) -> impl Iterator<Item = u64> + '_ {
+pub(crate) fn entity_handles(d: &Drawing) -> impl Iterator<Item = u64> + '_ {
     let model = d.model.iter().map(|e| e.handle.0);
     let layouts = d.layouts.iter().flat_map(|l| l.entities.iter()).map(|e| e.handle.0);
     let blocks = d.blocks.values().flat_map(|b| b.entities.iter()).map(|e| e.handle.0);
@@ -231,6 +231,7 @@ pub const DWG_MAX_LINETYPE_ELEMENTS: usize = 255;
 pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwritten) {
     let (mut tags, _, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true);
     bridge_markers(&mut tags);
+    crate::dxf_raw::seed_past_arbitrary_handles(&mut tags);
     (craft_dxf::write_ascii(&tags), craft_dwg::Unwritten::new())
 }
 
