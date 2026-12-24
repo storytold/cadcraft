@@ -280,12 +280,26 @@ impl Interactive for DviewM {
                 // Offered as it would be typed: clockwise is positive when ANGDIR is 1.
                 let cur = if s.angle_settings().clockwise { -cur } else { cur };
                 let center = s.state().map(|st| st.view().center).ok();
-                Prompt::new("Specify view twist angle", Accept::POINT_OR_NUMBER).default(crate::units::format_angle(cur, au, ap)).base_opt(center)
+                Prompt::new("Specify view twist angle", Accept::POINT_OR_NUMBER)
+                    .default(crate::units::format_angle(cur, au, ap))
+                    .base_opt(center)
+                    .scalar()
             }
             Stage::PanBase => Prompt::new("Specify displacement base point", Accept::POINT),
             Stage::PanSecond(b) => Prompt::new("Specify second point", Accept::POINT).base(b),
             Stage::Zoom => Prompt::new("Specify zoom scale factor", Accept::NUMBER).default("1"),
         }
+    }
+    fn live_value(&self, s: &Session, c: Vec2) -> Option<String> {
+        if self.stage != Stage::Twist {
+            return None;
+        }
+        let center = s.state().map(|st| st.view().center).ok()?;
+        let a = center.angle_to(c);
+        let (au, ap) = s.doc().map(|d| (d.header.i64("AUNITS", 0), d.header.i64("AUPREC", 0))).unwrap_or((0, 0));
+        // Offered as it would be typed: clockwise is positive when ANGDIR is 1.
+        let shown = if s.angle_settings().clockwise { -a } else { a };
+        Some(crate::units::format_angle(shown, au, ap))
     }
     fn cancelled(&mut self, s: &mut Session) {
         if let Err(e) = self.end(s) {
@@ -427,6 +441,19 @@ impl Interactive for DviewM {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The TWist angle prompt shows the live angle from the view centre to the cursor.
+    #[test]
+    fn the_twist_prompt_has_a_live_angle() {
+        let mut s = Session::new();
+        s.cmdline("dview").unwrap();
+        s.cmdline("").unwrap();
+        s.cmdline("TWist").unwrap();
+        assert_eq!(s.current_prompt().unwrap().message, "Specify view twist angle");
+        let center = s.state().unwrap().view().center;
+        let value = s.live_value(center + Vec2::new(10.0, 10.0)).expect("a live twist angle");
+        assert!(!value.is_empty(), "an angle is shown");
+    }
 
     #[test]
     fn the_sample_house_fits_the_unit_square() {

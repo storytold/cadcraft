@@ -105,6 +105,13 @@ pub struct Prompt {
     /// pointer boxes.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub distance: bool,
+    /// The prompt asks for a scalar value (an angle, scale factor, spacing, height, etc.)
+    /// using `Accept::POINT_OR_NUMBER` without `distance`: Dynamic Input shows one scalar box
+    /// rather than the two pointer boxes. Only where a point answers with that same value
+    /// (measured from the base point): where a point is a corner or the first of two points,
+    /// the prompt keeps the pointer boxes, since Tab has to type the separator there.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub scalar: bool,
     /// The prompt picks one object whatever it says: an AutoLISP `entsel`/`nentsel`, whose message
     /// the routine writes, so it cannot be read for the word "Select" (#1598).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -241,6 +248,11 @@ impl Prompt {
     /// Asks for a distance from the base (the `distance` field).
     pub fn distance(mut self) -> Self {
         self.distance = true;
+        self
+    }
+    /// Show one scalar box in Dynamic Input for a `POINT_OR_NUMBER` prompt (the `scalar` field).
+    pub fn scalar(mut self) -> Self {
+        self.scalar = true;
         self
     }
     /// Accept deferred tangent/perpendicular snaps (the `deferred` field).

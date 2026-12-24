@@ -265,9 +265,9 @@ impl Interactive for TextM {
                 // An annotative style's text is sized as it measures on paper.
                 let annotative = s.doc().is_ok_and(|d| d.text_style(&self.style(s)).is_some_and(|st| st.annotative));
                 let ask = if annotative { "Specify paper text height" } else { "Specify height" };
-                Prompt::new(ask, Accept::POINT_OR_NUMBER).default(format!("{th:.4}")).base(a)
+                Prompt::new(ask, Accept::POINT_OR_NUMBER).default(format!("{th:.4}")).base(a).scalar()
             }
-            (Some(a), Some(_), None) => Prompt::new("Specify rotation angle of text", Accept::POINT_OR_NUMBER).default("0").base(a),
+            (Some(a), Some(_), None) => Prompt::new("Specify rotation angle of text", Accept::POINT_OR_NUMBER).default("0").base(a).scalar(),
             _ => Prompt::new("Enter text", Accept::TEXT),
         }
     }
@@ -365,6 +365,45 @@ impl Interactive for TextM {
             _ => {}
         }
         Ok(Step::Continue)
+    }
+    /// TEXT's height is the distance from the start point to the cursor; its rotation is the
+    /// direction from the start point, shown as typed directions are (ANGBASE, UCS, ANGDIR).
+    fn live_value(&self, s: &Session, c: Vec2) -> Option<String> {
+        let a = self.at?;
+        match (self.height, self.rotation) {
+            (None, _) => {
+                let (lu, lp) = s.try_doc().map(|d| (d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4))).unwrap_or((2, 4));
+                Some(crate::units::format_distance(a.dist(c), lu, lp))
+            }
+            (Some(_), None) => {
+                let au = s.angle_settings();
+                let (aunits, auprec) = s.try_doc().map(|d| (d.header.i64("AUNITS", 0), d.header.i64("AUPREC", 0))).unwrap_or((0, 0));
+                Some(crate::units::format_angle(au.shown(a.angle_to(c)), aunits, auprec))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_height_and_rotation_show_live_values_from_the_start_point() {
+        let mut s = Session::new();
+        for t in ["text", "0,0"] {
+            s.cmdline(t).unwrap();
+        }
+        assert_eq!(s.current_prompt().unwrap().message, "Specify height");
+        let (lu, lp) = {
+            let d = s.doc().unwrap();
+            (d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4))
+        };
+        assert_eq!(s.live_value(Vec2::new(3.0, 4.0)), Some(crate::units::format_distance(5.0, lu, lp)));
+        s.cmdline("2").unwrap();
+        assert_eq!(s.current_prompt().unwrap().message, "Specify rotation angle of text");
+        assert_eq!(s.live_value(Vec2::new(0.0, 10.0)), Some(crate::units::format_angle(std::f64::consts::FRAC_PI_2, 0, 0)));
     }
 }
 

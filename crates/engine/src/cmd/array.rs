@@ -790,7 +790,7 @@ impl Interactive for RectM {
         }
         let cols = || Prompt::new("Enter the number of columns", Accept::NUMBER).default(self.cols.to_string());
         let rows = || Prompt::new("Enter the number of rows", Accept::NUMBER).default(self.rows.to_string());
-        let dist = |m: &str, d: f64| Prompt::new(m, Accept::POINT_OR_NUMBER).default(fmt(d)).base(self.base);
+        let dist = |m: &str, d: f64| Prompt::new(m, Accept::POINT_OR_NUMBER).default(fmt(d)).base(self.base).scalar();
         match self.stage {
             Main => Prompt::new("Select grip to edit array", Accept::POINT)
                 .kw(&["ASsociative", "Base point", "COUnt", "Spacing", "COLumns", "Rows", "Levels", "eXit"])
@@ -1257,7 +1257,7 @@ impl Interactive for PolarM {
         if !self.sel.done {
             return self.sel.prompt();
         }
-        let dist = |m: &str, d: f64| Prompt::new(m, Accept::POINT_OR_NUMBER).default(fmt(d)).base(self.center);
+        let dist = |m: &str, d: f64| Prompt::new(m, Accept::POINT_OR_NUMBER).default(fmt(d)).base(self.center).scalar();
         match self.stage {
             Center => Prompt::new("Specify center point of array", Accept::POINT).kw(&["Base point", "Axis of rotation"]),
             CenterBase | Base => Prompt::new("Specify base point", Accept::POINT).kw(&["Key point"]).default("centroid"),

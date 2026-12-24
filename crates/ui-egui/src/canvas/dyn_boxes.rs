@@ -2,9 +2,10 @@ use super::widgets::draw_lock;
 use super::{CadApp, Color32, Pos2, Rect, Shape, Stroke, Tokens, Vec2, pos2, vec2};
 
 /// The Dynamic Input tooltip beside the cursor, styled like the command line. At a point prompt
-/// it shows the pair of value boxes, a view of the command-line text (see [`crate::dyninput`]);
-/// otherwise the prompt with what is being typed, or the live distance and angle. With `fields`
-/// (a distance prompt's field is on show, [`crate::grip_dyn`]) only the prompt and its options.
+/// it shows the pair of value boxes, a view of the command-line text (see [`crate::dyninput`]),
+/// and at a scalar prompt one value box; otherwise the prompt with what is being typed, or the
+/// live distance and angle. With `fields` (a distance prompt's field is on show,
+/// [`crate::grip_dyn`]) only the prompt and its options.
 pub(super) fn dynamic_input(app: &mut CadApp, p: &egui::Painter, hover: Pos2, fields: bool) {
     app.cmd.option_rows.clear();
     // While the options menu is open the tooltip stays where it opened, so the menu can be reached.
@@ -22,12 +23,12 @@ pub(super) fn dynamic_input(app: &mut CadApp, p: &egui::Painter, hover: Pos2, fi
     // An angle about the base (a rotation grip): one angle box, as AutoCAD shows it.
     if !fields
         && prompt.angle
-        && crate::cmdline::dyn_frame(app).is_some()
+        && crate::cmdline::scalar_box(app)
         && let Some(c) = app.canvas.cursor
     {
         let message = if show_prompt { crate::i18n::t(&prompt.message) } else { "" };
         let typed = !app.cmd.buffer.is_empty();
-        let value = if typed { app.cmd.buffer.clone() } else { app.session.live_value(c).unwrap_or_default() };
+        let value = if typed { app.cmd.buffer.clone() } else { scalar_box_text(&app.session, &prompt, c) };
         let r = value_box(p, at, message, &value, typed, None, options);
         options_menu(app, p, r, hover);
         return;
@@ -41,6 +42,20 @@ pub(super) fn dynamic_input(app: &mut CadApp, p: &egui::Painter, hover: Pos2, fi
         let typed = !app.cmd.buffer.is_empty();
         let (value, note) = factor_box_texts(&app.session, &prompt, &app.cmd.buffer, c);
         let r = value_box(p, at, message, &value, typed, note.as_deref(), options);
+        options_menu(app, p, r, hover);
+        return;
+    }
+    // Any other scalar prompt (ROTATE's angle, array spacing, an insertion rotation): one value box
+    // holding what was typed (or the command's live value), even with DYNPROMPT = 0, instead of
+    // the two pointer boxes.
+    if !fields
+        && crate::cmdline::scalar_box(app)
+        && let Some(c) = app.canvas.cursor
+    {
+        let message = if show_prompt { crate::i18n::t(&prompt.message) } else { "" };
+        let typed = !app.cmd.buffer.is_empty();
+        let value = if typed { app.cmd.buffer.clone() } else { scalar_box_text(&app.session, &prompt, c) };
+        let r = value_box(p, at, message, &value, typed, None, options);
         options_menu(app, p, r, hover);
         return;
     }
@@ -82,6 +97,13 @@ pub(super) fn dynamic_input(app: &mut CadApp, p: &egui::Painter, hover: Pos2, fi
         options_hint(p, r);
     }
     options_menu(app, p, r, hover);
+}
+
+/// What a scalar box shows before anything is typed: the command's live value at the cursor,
+/// else the prompt's default when it is a number (TEXT's height, INSERT's rotation, array spacing),
+/// else nothing.
+fn scalar_box_text(session: &cadcraft_engine::Session, prompt: &cadcraft_engine::Prompt, c: Vec2) -> String {
+    session.live_value(c).or_else(|| prompt.default.as_deref().filter(|d| d.trim().parse::<f64>().is_ok()).map(str::to_owned)).unwrap_or_default()
 }
 
 /// What the scale factor box shows with the cursor at `c` and `typed` on the command line: the
@@ -372,6 +394,38 @@ mod tests {
         // No size known (nothing but construction lines): the factor alone.
         let no_size = cadcraft_engine::Prompt { factor_size: None, ..prompt };
         assert_eq!(factor_box_texts(&s, &no_size, "", c).1, None);
+    }
+
+    /// A scalar prompt with no live value falls back to its numeric default until something is
+    /// typed; a word default (INSERT's Z scale) stays out of the value box. The prompt is built
+    /// directly so the test does not depend on any command's live value.
+    #[test]
+    fn a_scalar_box_without_a_live_value_shows_its_numeric_default() {
+        let s = cadcraft_engine::Session::new();
+        let c = Vec2::new(10.0, 0.0);
+        assert_eq!(s.live_value(c), None, "no running command means no live value");
+        let numeric = cadcraft_engine::Prompt::new("Specify height", cadcraft_engine::Accept::POINT_OR_NUMBER).scalar().default("0.2000");
+        assert_eq!(scalar_box_text(&s, &numeric, c), "0.2000");
+        let word = cadcraft_engine::Prompt { default: Some("use X scale factor".into()), ..numeric };
+        assert_eq!(scalar_box_text(&s, &word, c), "", "a word default is not a value");
+    }
+
+    /// A scalar prompt's live value takes precedence over its numeric default: TEXT's height is
+    /// the distance from its start point to the cursor.
+    #[test]
+    fn a_scalar_box_with_a_live_value_shows_the_live_value() {
+        let mut s = cadcraft_engine::Session::new();
+        for t in ["text", "0,0"] {
+            s.cmdline(t).unwrap();
+        }
+        let prompt = s.current_prompt().unwrap();
+        assert_eq!(prompt.message, "Specify height");
+        let default = prompt.default.clone().expect("height has a numeric default");
+        let c = Vec2::new(10.0, 0.0);
+        let live = s.live_value(c).expect("TEXT's height has a live value from the start point");
+        let shown = scalar_box_text(&s, &prompt, c);
+        assert_eq!(shown, live);
+        assert_ne!(shown, default, "the live height wins over the default");
     }
 
     /// The size note's colour has the 4.5:1 text contrast on the tooltip in both themes, whatever

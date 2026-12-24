@@ -734,14 +734,14 @@ impl Interactive for DashAtteditM {
             }
             Stage::Position => Prompt::new("Enter new text insertion point", Accept::POINT),
             Stage::Height => {
-                let p = Prompt::new("Enter new text height", Accept::POINT_OR_NUMBER);
+                let p = Prompt::new("Enter new text height", Accept::POINT_OR_NUMBER).scalar();
                 match cur_text {
                     Some(t) => p.default(format!("{:.4}", t.height)),
                     None => p,
                 }
             }
             Stage::Angle => {
-                let p = Prompt::new("Enter new text rotation angle", Accept::POINT_OR_NUMBER);
+                let p = Prompt::new("Enter new text rotation angle", Accept::POINT_OR_NUMBER).scalar();
                 match cur_text {
                     Some(t) => p.default(format!("{:.4}", t.rotation.to_degrees())),
                     None => p,

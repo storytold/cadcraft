@@ -54,17 +54,17 @@ pub struct CmdLine {
 pub const MAX_LINES: usize = 12;
 const LINE_H: f32 = 16.0;
 
-/// The Dynamic Input frame for the prompt on screen, or `None` when the value boxes are not live
-/// (Dynamic Input off, no point prompt, a prompt asking for a scale factor, which shows its own
-/// box instead, or a pending selection window).
+/// The Dynamic Input frame for the pointer boxes on screen, or `None` when they are not live
+/// (Dynamic Input off, no point prompt, a prompt showing its one scalar value box instead, or a
+/// pending selection window).
 pub fn dyn_frame(app: &CadApp) -> Option<crate::dyninput::Frame> {
-    entry_frame(app).filter(|_| !app.session.current_prompt().is_some_and(|p| p.factor))
+    entry_frame(app).filter(|_| !scalar_box(app))
 }
 
 /// The frame a typed point is read in at the prompt on screen with Dynamic Input on: as
-/// [`dyn_frame`], and also at a scale factor prompt, where a point typed instead of a factor
-/// (`40<90`, `3,4`) is still measured from the base point, holds the cursor and is used up by a
-/// click, as with the pointer boxes.
+/// [`dyn_frame`], and also at a scalar prompt, where a point typed instead of a value (`40<90`,
+/// `3,4`) is still measured from the base point, holds the cursor and is used up by a click, as
+/// with the pointer boxes.
 pub fn entry_frame(app: &CadApp) -> Option<crate::dyninput::Frame> {
     let st = &app.session.settings;
     if !st.dynmode || app.session.pending_window.is_some() {
@@ -75,10 +75,24 @@ pub fn entry_frame(app: &CadApp) -> Option<crate::dyninput::Frame> {
     Some(crate::dyninput::Frame { base: p.base, cartesian: st.dynpi_cartesian || p.xy, absolute: st.dynpi_absolute, ucs })
 }
 
+/// Whether the prompt on screen asks for one scalar value rather than a point: a point prompt
+/// that also takes a number, not a distance (`SCALE` factor, `ROTATE` angle, array spacing...).
+fn scalar_prompt(p: cadcraft_engine::Prompt) -> bool {
+    // A scale factor (`SCALE`, `MOCORO Scale`, `grip SCALE`) is one value too, even without
+    // `.scalar()`: its box is the factor box.
+    cadcraft_engine::pointmod::accepts(&p) && p.accept.number && !p.distance && (p.scalar || p.angle || p.factor)
+}
+
+/// Whether the prompt on screen shows Dynamic Input's single scalar value box
+/// ([`scalar_prompt`]): Dynamic Input on, no pending selection window.
+pub fn scalar_box(app: &CadApp) -> bool {
+    app.session.settings.dynmode && app.session.pending_window.is_none() && app.session.current_prompt().is_some_and(scalar_prompt)
+}
+
 /// Whether the prompt on screen shows Dynamic Input's scale factor box
-/// ([`cadcraft_engine::Prompt::factor`]): Dynamic Input on, no pending selection window.
+/// ([`cadcraft_engine::Prompt::factor`]): a scalar box whose prompt asks for a scale factor.
 pub fn factor_box(app: &CadApp) -> bool {
-    app.session.settings.dynmode && app.session.pending_window.is_none() && app.session.current_prompt().is_some_and(|p| p.factor)
+    scalar_box(app) && app.session.current_prompt().is_some_and(|p| p.factor)
 }
 
 /// The factor typed in the scale factor box: the command line's `text` read as SCALE reads a
@@ -88,9 +102,9 @@ pub fn typed_factor(text: &str) -> Option<f64> {
 }
 
 /// Whether Tab on the command line has something to act on: a running command or LISP prompt, typed
-/// text, the Dynamic Input or grip value boxes, or a snap marker under the cursor.
+/// text, the Dynamic Input edit frame (or grip value boxes), or a snap marker under the cursor.
 pub(crate) fn tab_has_work(app: &CadApp) -> bool {
-    app.session.prompting() || !app.cmd.buffer.is_empty() || dyn_frame(app).is_some() || app.canvas.snap.is_some()
+    app.session.prompting() || !app.cmd.buffer.is_empty() || entry_frame(app).is_some() || app.canvas.snap.is_some()
 }
 
 /// Tab on the command line: cycle the object snaps under the cursor, type the Dynamic Input
@@ -104,34 +118,49 @@ fn tab(app: &mut CadApp) {
     if crate::grip_dyn::tab(app) {
         return;
     }
-    // The scale factor box is the only box: Tab types no separator and completes no command name
-    // (a factor such as 3 would become 3DPOLY); it still cycles the snaps under the cursor.
-    if factor_box(app) && !(app.cmd.buffer.is_empty() && app.canvas.snap.is_some()) {
+    // A scalar prompt has one value box: Tab types no separator and completes no command name
+    // (such a value as 3 would become 3DPOLY). A point already typed (`3,4`, `4<90`) still
+    // locks its second coordinate, as it does with the pointer boxes, and over a snap with
+    // nothing typed Tab cycles the snaps under the cursor.
+    if scalar_box(app) {
+        if app.cmd.buffer.is_empty() && app.canvas.snap.is_some() {
+            app.canvas.snap_tab = true;
+        } else if let Some(f) = entry_frame(app)
+            && crate::dyninput::is_split(&app.cmd.buffer, &f)
+        {
+            lock_second(app, &f);
+        }
         return;
     }
     // Over a snap marker with nothing typed, Tab cycles the candidate snaps.
     if app.cmd.buffer.is_empty() && app.canvas.snap.is_some() {
         app.canvas.snap_tab = true;
-    } else if let Some(f) = dyn_frame(app)
+    } else if let Some(f) = entry_frame(app)
         && let Some(sep) = crate::dyninput::tab_separator(&app.cmd.buffer, &f)
     {
         app.cmd.buffer.push(sep);
-    } else if let Some(f) = dyn_frame(app)
+    } else if let Some(f) = entry_frame(app)
         && crate::dyninput::is_split(&app.cmd.buffer, &f)
     {
-        if app.cmd.first_active() {
-            // Back in the first box: Tab moves on to the second one again.
-            app.cmd.first_active = None;
-        } else {
-            // Leaving the second box: a typed value locks as well (both values typed), and Tab
-            // wraps around to the first box so its value can be changed.
-            if crate::dyninput::can_lock_second(&app.cmd.buffer, &f) {
-                app.cmd.locked_second = Some(app.cmd.buffer.clone());
-            }
-            app.cmd.first_active = Some(app.cmd.buffer.clone());
-        }
+        lock_second(app, &f);
     } else if let Some(s) = suggestions_in(&app.session, &app.cmd.buffer).get(app.cmd.suggestion_index().unwrap_or(0)) {
         app.cmd.buffer = s.id.clone();
+    }
+}
+
+/// Tab in a split entry: move between its two boxes, locking a fully typed second value so a
+/// click keeps it.
+fn lock_second(app: &mut CadApp, f: &crate::dyninput::Frame) {
+    if app.cmd.first_active() {
+        // Back in the first box: Tab moves on to the second one again.
+        app.cmd.first_active = None;
+    } else {
+        // Leaving the second box: a typed value locks as well (both values typed), and Tab
+        // wraps around to the first box so its value can be changed.
+        if crate::dyninput::can_lock_second(&app.cmd.buffer, f) {
+            app.cmd.locked_second = Some(app.cmd.buffer.clone());
+        }
+        app.cmd.first_active = Some(app.cmd.buffer.clone());
     }
 }
 
@@ -266,18 +295,19 @@ impl CmdLine {
 
     /// Forget the first-box record once the command line no longer holds its text (Escape, history
     /// recall, a picked option or a click cleared or replaced it), so typing the same text again later
-    /// does not reactivate the first box without Tab. `dyn_live` is false while the Dynamic Input
-    /// boxes are not on screen (F12 turned it off): the record goes too, and Backspace and typing
-    /// edit the end of the command line again.
-    fn forget_stale_first(&mut self, dyn_live: bool) {
-        if !dyn_live || !self.first_active() {
+    /// does not reactivate the first box without Tab. `edit_live` is false while the Dynamic Input
+    /// edit frame is off (F12 turned it off, or no point prompt accepts input): the record goes too,
+    /// and Backspace and typing edit the end of the command line again.
+    fn forget_stale_first(&mut self, edit_live: bool) {
+        if !edit_live || !self.first_active() {
             self.first_active = None;
         }
     }
 
     /// Type `text` at the command line: at the end, or into the first Dynamic Input box when Tab
     /// wrapped around to it (the second value, and its lock, are kept). `frame` is the Dynamic
-    /// Input frame on screen (`dyn_frame`), which decides whether a separator may switch formats.
+    /// Input edit frame ([`entry_frame`], also on show at a scalar prompt), which decides whether
+    /// a separator may switch formats.
     fn type_text(&mut self, text: &str, frame: Option<crate::dyninput::Frame>) {
         if self.first_active()
             && let Some(f) = frame
@@ -485,7 +515,7 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
     // Numbers and points: the keypad's decimal key is a decimal point, a prompt taking text keeps its comma.
     let mut keypad = crate::NumpadDecimal::default();
     for mut ev in events {
-        app.cmd.forget_stale_first(dyn_frame(app).is_some());
+        app.cmd.forget_stale_first(entry_frame(app).is_some());
         // Asked per event: an Enter earlier in the same batch can move on to a text prompt.
         let numeric = keypad_types_point(app);
         keypad.step(&mut ev, numeric);
@@ -539,7 +569,7 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
                     submit(app);
                 } else {
                     app.cmd.preedit.clear();
-                    let f = dyn_frame(app);
+                    let f = entry_frame(app);
                     app.cmd.type_text(&t, f);
                 }
             }
@@ -550,7 +580,7 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
             egui::Event::Ime(egui::ImeEvent::Commit(text)) => {
                 app.cmd.preedit.clear();
                 if text != "\n" && text != "\r" {
-                    let f = dyn_frame(app);
+                    let f = entry_frame(app);
                     app.cmd.type_text(&text, f);
                 }
             }
@@ -622,7 +652,7 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
         }
         app.cmd.note_typing();
     }
-    app.cmd.forget_stale_first(dyn_frame(app).is_some());
+    app.cmd.forget_stale_first(entry_frame(app).is_some());
 }
 
 /// What Escape does, and the right-click or menu "Cancel" that stand for it: what was typed so far
@@ -1849,6 +1879,186 @@ mod dyn_tab_tests {
         })
     }
 
+    /// MOCORO Scale is a factor prompt without `.scalar()`: it shows the one factor box (and no
+    /// pointer boxes), and Tab types no separator there.
+    #[test]
+    fn the_mocoro_scale_factor_prompt_shows_one_factor_box() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.session.settings.dynmode = true;
+        app.cmdline("line 0,0 10,0");
+        app.cmdline("");
+        app.cmdline("mocoro");
+        app.cmdline("all");
+        app.cmdline("");
+        // The base point first, then the Scale option.
+        app.cmdline("0,0");
+        app.cmdline("Scale");
+        assert_eq!(app.session.current_prompt().unwrap().message, "Specify scale factor");
+        assert!(factor_box(&app), "a scale factor prompt is a factor box");
+        assert!(scalar_box(&app));
+        assert!(dyn_frame(&app).is_none(), "no pointer boxes at the factor prompt");
+        app.cmd.buffer = "3".into();
+        tab(&mut app);
+        assert_eq!(app.cmd.buffer, "3", "Tab types no separator at the factor box");
+        submit(&mut app);
+        assert_eq!(line_length(&app), Some(30.0), "the typed factor scales the line");
+        // MOCORO goes back to its option prompt; Enter ends it.
+        app.cmdline("");
+        assert!(app.session.running.is_none(), "{:?}", app.session.log);
+    }
+
+    /// Tab at a scalar prompt with a split point already typed (`3,4`, `4<90`) still locks the
+    /// second coordinate, as with the pointer boxes; it only never types a new separator.
+    #[test]
+    fn tab_at_a_scalar_prompt_locks_a_typed_split_point() {
+        let (mut app, _, _) = scale_at_factor();
+        for split in ["3,4", "4<90"] {
+            app.cmd.locked_second = None;
+            app.cmd.first_active = None;
+            app.cmd.buffer = split.into();
+            tab(&mut app);
+            assert_eq!(app.cmd.locked_second.as_deref(), Some(split), "{split}: Tab locks the typed second value");
+        }
+    }
+
+    /// SCALE Reference's reference length takes a typed length or two points: `3`, Tab, `4` is
+    /// the point (3,4), not the number 34.
+    #[test]
+    fn scale_reference_takes_two_points_separated_by_tab() {
+        let (mut app, ctx, _) = scale_at_factor();
+        run_frame(&mut app, &ctx, typed("R\t"));
+        assert_eq!(app.cmd.buffer, "R");
+        submit(&mut app);
+        assert_eq!(app.session.current_prompt().unwrap().message, "Specify reference length");
+        assert!(!scalar_box(&app), "the reference length takes a point too");
+        run_frame(&mut app, &ctx, typed("3\t4"));
+        assert_eq!(app.cmd.buffer, "3,4");
+        // The first point then asks for the second: the reference length is their distance, 10
+        // (the entry is relative to the first point, as Dynamic Input reads the boxes).
+        submit(&mut app);
+        assert_eq!(app.session.current_prompt().unwrap().message, "Specify second point");
+        app.cmd.buffer = "10,0".into();
+        submit(&mut app);
+        // A new length of 20 scales the 10-long line by 2.
+        app.cmd.buffer = "20".into();
+        submit(&mut app);
+        assert!(app.session.running.is_none(), "{:?}", app.session.log);
+        assert_eq!(line_length(&app), Some(20.0));
+    }
+
+    /// A headless app with Dynamic Input on, a line drawn and the pointer over the canvas.
+    fn app_with_line() -> (CadApp, egui::Context) {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.session.settings.dynmode = true;
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        run_frame(&mut app, &ctx, Vec::new());
+        let center = app.canvas.rect.map_or(egui::pos2(700.0, 450.0), |r| r.center());
+        run_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(center)]);
+        app.cmdline("line 0,0 10,0");
+        app.cmdline("");
+        (app, ctx)
+    }
+
+    /// Run `commands`, then check the prompt and type `3`, Tab, `4` at it.
+    fn tab_through(app: &mut CadApp, ctx: &egui::Context, commands: &[&str], prompt: &str) {
+        for c in commands {
+            app.cmdline(c);
+        }
+        run_frame(app, ctx, Vec::new());
+        assert_eq!(app.session.current_prompt().unwrap().message, prompt, "{:?}", app.session.log);
+        run_frame(app, ctx, typed("3\t4"));
+    }
+
+    /// A point answers these prompts with a corner or the first of two points, so they keep the
+    /// pointer boxes and Tab's separator: `3`, Tab, `4` is the point (3,4) (`3<4` where there is a
+    /// base point and the format is polar), not the number 34. The separator and the next prompt
+    /// are the ones a point gives.
+    #[test]
+    fn prompts_where_a_point_is_a_corner_or_a_first_point_keep_the_tab_separator() {
+        const ARRAY_ROWS: &str = "Enter the distance between rows or specify unit cell (---)";
+        const MINSERT_ROWS: &str = "Enter distance between rows or specify unit cell (---)";
+        // (commands that reach the prompt, its message, what `3`, Tab, `4` reads, the prompt after Enter)
+        let cases: [(&[&str], &str, &str, &str); 10] = [
+            (&["offset"], "Specify offset distance", "3,4", "Specify second point"),
+            (&["-array", "all", "", "R", "2", "2"], ARRAY_ROWS, "3,4", "Specify opposite corner"),
+            (&["-insert", "B", "scale"], "Specify scale factor for XYZ axes", "3,4", "Specify second point"),
+            (&["-insert", "B", "X"], "Specify X scale factor", "3,4", "Specify second point"),
+            (&["-insert", "B", "Y"], "Specify Y scale factor", "3,4", "Specify second point"),
+            (&["-insert", "B", "Z"], "Specify Z scale factor", "3,4", "Specify second point"),
+            (&["-insert", "B", "20,10"], "Enter X scale factor, specify opposite corner", "3<4", "Specify rotation angle"),
+            // After XYZ the X scale still takes the opposite corner, and Z is asked next.
+            (&["-insert", "B", "20,10", "XYZ"], "Specify X scale factor", "3<4", "Specify Z scale factor or"),
+            (&["minsert", "B", "20,10", "1", "", "0", "2", "2"], MINSERT_ROWS, "3,4", "Specify opposite corner"),
+            (&["minsert", "B", "20,10", "1", "", "0", "2", "2", "5"], "Specify distance between columns (|||)", "3,4", "Specify second point"),
+        ];
+        for (commands, prompt, buffer, next) in cases {
+            let (mut app, ctx) = app_with_line();
+            let line = app.session.doc().unwrap().model.last().unwrap().handle.hex();
+            // Keep the line: the -ARRAY case selects it.
+            let block = serde_json::json!({"name": "B", "base": [0, 0], "keep": "retain", "handles": [line]});
+            app.session.execute("-block", &block).unwrap();
+            tab_through(&mut app, &ctx, commands, prompt);
+            assert!(!scalar_box(&app), "{prompt}: a point is not a number here");
+            assert_eq!(app.cmd.buffer, buffer, "{prompt}");
+            submit(&mut app);
+            assert_eq!(app.session.current_prompt().map(|p| p.message), Some(next.to_owned()), "{prompt}: {:?}", app.session.log);
+        }
+    }
+
+    /// INSERT's rotation angle takes a number, or a point measured from the insertion point as
+    /// the same number: it keeps the one value box, and Tab leaves what was typed.
+    #[test]
+    fn a_prompt_that_reads_a_point_as_the_same_number_keeps_one_scalar_box() {
+        let (mut app, ctx) = app_with_line();
+        let line = app.session.doc().unwrap().model.last().unwrap().handle.hex();
+        app.session.execute("-block", &serde_json::json!({"name": "B", "base": [0, 0], "handles": [line]})).unwrap();
+        for c in ["-insert", "B", "20,10", "1", ""] {
+            app.cmdline(c);
+        }
+        run_frame(&mut app, &ctx, Vec::new());
+        assert_eq!(app.session.current_prompt().unwrap().message, "Specify rotation angle", "{:?}", app.session.log);
+        assert!(scalar_box(&app));
+        assert!(dyn_frame(&app).is_none());
+        run_frame(&mut app, &ctx, typed("3\t"));
+        assert_eq!(app.cmd.buffer, "3");
+    }
+
+    /// ROTATE Reference's new angle is a scalar prompt with the live angle from the base point,
+    /// as ROTATE's own angle prompt.
+    #[test]
+    fn rotate_reference_new_angle_has_a_live_value() {
+        let (mut app, ctx, center) = rotate_at_angle();
+        run_frame(&mut app, &ctx, typed("R\t"));
+        submit(&mut app);
+        app.cmd.buffer = "0".into();
+        submit(&mut app);
+        assert_eq!(app.session.current_prompt().unwrap().message, "Specify the new angle");
+        let at = center + egui::vec2(100.0, -50.0);
+        run_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+        let c = app.canvas.cursor.expect("cursor over the canvas");
+        assert!(app.session.live_value(c).is_some(), "the new angle has a live value at the cursor");
+    }
+
+    /// At a scalar prompt, editing a split point after Tab works on the first box through the
+    /// edit frame (`entry_frame`): Backspace removes the first value, not the second, and typing
+    /// replaces the first value while `<90` and its lock stay.
+    #[test]
+    fn a_scalar_prompt_edits_the_first_value_of_a_split_point() {
+        let (mut app, ctx, _) = rotate_at_angle();
+        run_frame(&mut app, &ctx, typed("4<90\t"));
+        assert_eq!(app.cmd.buffer, "4<90");
+        assert!(app.cmd.first_active() && app.cmd.second_locked(), "Tab wrapped to the first box and locked the second");
+        let back = egui::Key::Backspace;
+        let m = egui::Modifiers::NONE;
+        run_frame(&mut app, &ctx, vec![egui::Event::Key { key: back, physical_key: None, pressed: true, repeat: false, modifiers: m }]);
+        assert_eq!(app.cmd.buffer, "<90", "Backspace edits the first value, not the angle");
+        assert!(app.cmd.first_active() && app.cmd.second_locked(), "the first box and the second lock stay");
+        run_frame(&mut app, &ctx, typed("5"));
+        assert_eq!(app.cmd.buffer, "5<90", "typing replaces the first value and keeps the angle");
+        assert!(app.cmd.first_active() && app.cmd.second_locked());
+    }
+
     #[test]
     fn the_scale_factor_prompt_shows_one_number_box() {
         // #3788: no distance-and-angle pointer boxes at the factor prompt, so Tab types no `<`
@@ -1924,6 +2134,296 @@ mod dyn_tab_tests {
         assert!((len - 10.0 * f).abs() < 1e-6, "{len} for the factor {f} at {c:?}");
     }
 
+    /// A 10-long line from the origin, ROTATE of it at "Specify rotation angle" with the base
+    /// point at the origin, Dynamic Input on and the pointer over the canvas.
+    fn rotate_at_angle() -> (CadApp, egui::Context, egui::Pos2) {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.session.settings.dynmode = true;
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        run_frame(&mut app, &ctx, Vec::new());
+        let center = app.canvas.rect.map_or(egui::pos2(700.0, 450.0), |r| r.center());
+        run_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(center)]);
+        app.run("ucsicon", serde_json::json!({"on": false})).unwrap();
+        app.cmdline("line 0,0 10,0");
+        app.cmdline("");
+        app.cmdline("rotate");
+        app.cmdline("all");
+        app.cmdline("");
+        app.cmdline("0,0");
+        run_frame(&mut app, &ctx, Vec::new());
+        (app, ctx, center)
+    }
+
+    #[test]
+    fn a_rotation_angle_prompt_shows_one_scalar_box() {
+        // #3477: a non-distance numeric prompt shows one scalar box, and its typed value stays
+        // at the cursor even with DYNPROMPT = 0.
+        let (mut app, ctx, center) = rotate_at_angle();
+        assert!(scalar_box(&app));
+        assert!(!factor_box(&app));
+        assert!(dyn_frame(&app).is_none(), "pointer boxes at the rotation angle prompt");
+        app.session.settings.dynprompt = false;
+        app.ui.show_command_line = false;
+        assert!(scalar_box(&app), "DYNMODE on, DYNPROMPT off");
+        let at = center + egui::vec2(130.0, -70.0);
+        run_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+        // Before anything is typed, the box shows the live angle from the base point.
+        let c = app.canvas.cursor.expect("cursor over the canvas");
+        let live = app.session.live_value(c).expect("ROTATE's live angle");
+        let text = crate::canvas::tests::painted_text(&mut app, &ctx, at);
+        assert!(text.lines().any(|l| l == live), "live angle {live:?} not in the scalar box:\n{text}");
+        run_frame(&mut app, &ctx, typed("45"));
+        let text = crate::canvas::tests::painted_text(&mut app, &ctx, at);
+        assert!(text.lines().any(|l| l == "45"), "typed angle not in the cursor box:\n{text}");
+        assert!(!text.lines().any(|l| matches!(l, "X" | "Y" | "<")), "pointer box labels:\n{text}");
+        submit(&mut app);
+        assert!(app.session.running.is_none(), "{:?}", app.session.log);
+        let b = line_end(&app).unwrap();
+        assert!((b.angle().to_degrees() - 45.0).abs() < 1e-6, "{b:?}");
+        assert!((b.len() - 10.0).abs() < 1e-6, "{b:?}");
+    }
+
+    #[test]
+    fn tab_at_a_scalar_prompt_leaves_the_number_and_enter_uses_it() {
+        let (mut app, ctx, _) = rotate_at_angle();
+        run_frame(&mut app, &ctx, typed("3\t"));
+        assert_eq!(app.cmd.buffer, "3");
+        submit(&mut app);
+        assert!(app.session.running.is_none(), "{:?}", app.session.log);
+        let b = line_end(&app).unwrap();
+        assert!((b.angle().to_degrees() - 3.0).abs() < 1e-6, "{b:?}");
+        assert!((b.len() - 10.0).abs() < 1e-6, "{b:?}");
+    }
+
+    #[test]
+    fn a_split_point_entry_at_a_scalar_prompt_completes_from_the_base_point() {
+        // The base is not the origin, so completing relative to it is not the same as absolute.
+        for (text, want) in [("4<90", Vec2::new(100.0, 10.0)), ("3,4", Vec2::new(100.0, 0.0) + Vec2::new(0.6, 0.8) * 10.0)] {
+            let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+            app.session.settings.dynmode = true;
+            app.cmdline("line 100,0 110,0");
+            app.cmdline("");
+            app.cmdline("rotate");
+            app.cmdline("all");
+            app.cmdline("");
+            app.cmdline("100,0");
+            assert!(scalar_box(&app));
+            assert!(entry_frame(&app).is_some(), "{text}: split entries are still read in the point frame");
+            app.cmd.buffer = text.into();
+            submit(&mut app);
+            assert!(app.session.running.is_none(), "{text}: {:?}", app.session.log);
+            let b = line_end(&app).unwrap();
+            assert!(b.dist(want) < 1e-6, "{text}: {b:?} vs {want:?}");
+        }
+    }
+
+    #[test]
+    fn other_non_distance_numeric_prompts_also_show_one_scalar_box() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.session.settings.dynmode = true;
+        // TEXT's height prompt is POINT_OR_NUMBER with a base point, where a point is the same
+        // number measured from it. (OFFSET's distance prompt is POINT_OR_NUMBER too, but a point
+        // there is the first of two points: see the corner and first-point test above.)
+        app.cmdline("text");
+        app.cmdline("0,0");
+        assert_eq!(app.session.current_prompt().unwrap().message, "Specify height");
+        assert!(scalar_box(&app));
+        assert!(!factor_box(&app));
+        assert!(dyn_frame(&app).is_none());
+    }
+
+    #[test]
+    fn distance_and_plain_point_prompts_keep_their_existing_input() {
+        // LINE's second point is a plain point prompt: pointer boxes and Tab's separator stay.
+        let mut app = line_from_origin();
+        assert!(!scalar_box(&app));
+        assert!(dyn_frame(&app).is_some());
+        type_in(&mut app, "40");
+        tab(&mut app);
+        assert_eq!(app.cmd.buffer, "40<");
+
+        // CIRCLE's radius prompt has .distance(): its own distance field, not a scalar box.
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.session.settings.dynmode = true;
+        app.cmdline("circle");
+        app.cmdline("0,0");
+        assert_eq!(app.session.current_prompt().unwrap().message, "Specify radius of circle");
+        assert!(app.session.current_prompt().unwrap().distance);
+        assert!(!scalar_box(&app));
+        assert!(!factor_box(&app));
+        assert!(dyn_frame(&app).is_some());
+        app.cmdline("25");
+        let radius = app.session.doc().unwrap().model.iter().find_map(|e| match &e.kind {
+            EntityKind::Circle(c) => Some(c.radius),
+            _ => None,
+        });
+        assert_eq!(radius, Some(25.0));
+    }
+
+    #[test]
+    fn inserts_second_point_prompt_keeps_the_pointer_boxes_and_tab_separator() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.session.settings.dynmode = true;
+        app.run("line", serde_json::json!({"points": [[0, 0], [10, 0]]})).unwrap();
+        let handles: Vec<String> = app.session.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+        app.run("block", serde_json::json!({"name": "B1", "base": [0, 0], "keep": "delete", "handles": handles})).unwrap();
+        app.cmdline("insert");
+        app.cmdline("B1");
+        app.cmdline("scale");
+        app.cmdline("3,4");
+        assert_eq!(app.session.current_prompt().unwrap().message, "Specify second point");
+        assert!(!scalar_box(&app), "INSERT's second point asks for a point, not one scalar value");
+        assert!(dyn_frame(&app).is_some());
+        type_in(&mut app, "4");
+        tab(&mut app);
+        assert_eq!(app.cmd.buffer, "4<");
+        type_in(&mut app, "90");
+        submit(&mut app);
+        assert_eq!(app.session.current_prompt().map(|p| p.message), Some("Specify insertion point".to_owned()), "{:?}", app.session.log);
+        app.cmdline("0,0");
+        app.cmdline("0");
+        assert!(app.session.running.is_none(), "{:?}", app.session.log);
+    }
+
+    #[test]
+    fn zoom_window_prompt_keeps_two_pointer_boxes_for_tab_entry() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), Default::default());
+        app.session.settings.dynmode = true;
+        app.cmdline("zoom");
+        assert!(!scalar_box(&app), "ZOOM corner/scale prompt must keep two pointer boxes");
+        assert!(dyn_frame(&app).is_some());
+        type_in(&mut app, "3");
+        tab(&mut app);
+        assert_eq!(app.cmd.buffer, "3,");
+        type_in(&mut app, "4");
+        submit(&mut app);
+        assert_eq!(app.session.current_prompt().map(|p| p.message), Some("Specify opposite corner".to_owned()), "{:?}", app.session.log);
+        app.cmdline("10,10");
+        assert!(app.session.running.is_none(), "{:?}", app.session.log);
+    }
+
+    #[test]
+    fn turning_dynamic_input_off_hides_the_scalar_box() {
+        let (mut app, ctx, center) = rotate_at_angle();
+        app.session.settings.dynmode = false;
+        // Keep the command line hidden so only a box at the cursor could paint the typed value.
+        app.ui.show_command_line = false;
+        run_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(center)]);
+        run_frame(&mut app, &ctx, typed("45"));
+        assert!(!scalar_box(&app));
+        assert!(dyn_frame(&app).is_none());
+        let text = crate::canvas::tests::painted_text(&mut app, &ctx, center);
+        assert!(!text.lines().any(|l| l == "45"), "scalar box shown with DYNMODE off:\n{text}");
+        assert!(!text.lines().any(|l| matches!(l, "X" | "Y" | "<")), "pointer boxes with DYNMODE off:\n{text}");
+    }
+
+    #[test]
+    fn scalar_box_reads_negative_and_decimal_numbers() {
+        for (text, want_deg) in [("-45", -45.0_f64), ("-0.5", -0.5), (".25", 0.25)] {
+            let (mut app, ctx, center) = rotate_at_angle();
+            app.session.settings.dynprompt = false;
+            app.ui.show_command_line = false;
+            let at = center + egui::vec2(130.0, -70.0);
+            run_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+            run_frame(&mut app, &ctx, typed(text));
+            let painted = crate::canvas::tests::painted_text(&mut app, &ctx, at);
+            assert!(painted.lines().any(|l| l == text), "{text} not shown in scalar box:\n{painted}");
+            submit(&mut app);
+            assert!(app.session.running.is_none(), "{text}: {:?}", app.session.log);
+            let b = line_end(&app).unwrap();
+            let want = Vec2::from_angle(want_deg.to_radians()) * 10.0;
+            assert!(b.dist(want) < 1e-6, "{text}: {b:?} vs {want:?}");
+        }
+    }
+
+    #[test]
+    fn scalar_prompt_keywords_still_submit_and_tab_keeps_them() {
+        // R = Reference: Tab leaves it as typed, Enter takes the option.
+        let (mut app, ctx, _) = rotate_at_angle();
+        run_frame(&mut app, &ctx, typed("R\t"));
+        assert_eq!(app.cmd.buffer, "R");
+        submit(&mut app);
+        assert_eq!(app.session.current_prompt().unwrap().message, "Specify the reference angle");
+        // The reference angle takes a typed angle or two points: pointer boxes, so Tab types
+        // the separator rather than leaving `34`.
+        assert!(!scalar_box(&app), "the reference angle prompt is not a scalar prompt");
+        assert!(dyn_frame(&app).is_some());
+        run_frame(&mut app, &ctx, typed("3\t4"));
+        assert_eq!(app.cmd.buffer, "3,4");
+
+        // C = Copy: the option runs and the angle prompt stays.
+        let (mut app, ctx, _) = rotate_at_angle();
+        run_frame(&mut app, &ctx, typed("C"));
+        assert_eq!(app.cmd.buffer, "C");
+        submit(&mut app);
+        assert_eq!(app.session.current_prompt().unwrap().message, "Specify rotation angle");
+        app.cmd.buffer = "30".into();
+        submit(&mut app);
+        assert!(app.session.running.is_none(), "{:?}", app.session.log);
+        let lines = app.session.doc().unwrap().model.iter().filter(|e| matches!(e.kind, EntityKind::Line(_))).count();
+        assert_eq!(lines, 2, "Copy left the original and rotated a copy");
+    }
+
+    #[test]
+    fn tab_at_a_scalar_prompt_never_types_a_separator() {
+        let (mut app, ctx, _) = rotate_at_angle();
+        for _ in 0..3 {
+            run_frame(&mut app, &ctx, typed("\t"));
+        }
+        assert_eq!(app.cmd.buffer, "");
+        run_frame(&mut app, &ctx, typed("45"));
+        for _ in 0..3 {
+            run_frame(&mut app, &ctx, typed("\t"));
+        }
+        assert_eq!(app.cmd.buffer, "45");
+    }
+
+    #[test]
+    fn the_rotation_grip_angle_box_is_unchanged() {
+        // The dynamic block's rotation grip marks its prompt angle and shows the command's live
+        // angle in one box, as before the generic scalar box.
+        let src = include_str!("../../io/tests/data/dynblock_symbol.txt").replace("\r\n", "\n");
+        let dxf = src
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(|l| {
+                let (code, value) = l.split_once(' ').unwrap_or((l, ""));
+                format!("{code}\n{value}\n")
+            })
+            .collect::<String>();
+        let d = cadcraft_io::read_dxf(dxf.as_bytes()).unwrap();
+        let mut session = cadcraft_engine::Session::empty();
+        session.open_drawing(d, "symbol", None);
+        let made = session.execute("insert", &serde_json::json!({"name": "Symbol", "at": [100, 100]})).unwrap();
+        let h = cadcraft_doc::Handle::parse_hex(made["handle"].as_str().unwrap()).unwrap();
+        let mut app = CadApp::new(session, crate::Services::default());
+        app.run("ucsicon", serde_json::json!({"on": false})).unwrap();
+        app.session.settings.dynmode = true;
+        app.session.settings.dynprompt = false;
+        app.ui.show_command_line = false;
+        app.session.start_dyn_grip(h, 15, cadcraft_engine::doc::dynblock::GripPart::End).unwrap();
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        run_frame(&mut app, &ctx, Vec::new());
+        let center = app.canvas.rect.map_or(egui::pos2(700.0, 450.0), |r| r.center());
+        let at = center + egui::vec2(100.0, -50.0);
+        run_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+        assert!(app.session.current_prompt().is_some_and(|p| p.angle), "{:?}", app.session.current_prompt());
+        assert!(scalar_box(&app));
+        assert!(!factor_box(&app));
+        assert!(dyn_frame(&app).is_none());
+        let c = app.canvas.cursor.expect("cursor over the canvas");
+        let live = app.session.live_value(c).expect("the rotation grip's live angle");
+        let text = crate::canvas::tests::painted_text(&mut app, &ctx, at);
+        assert!(text.lines().any(|l| l == live), "live angle {live:?} not in the angle box:\n{text}");
+        run_frame(&mut app, &ctx, typed("45"));
+        let text = crate::canvas::tests::painted_text(&mut app, &ctx, at);
+        assert!(text.lines().any(|l| l == "45"), "typed angle not in the angle box:\n{text}");
+        assert!(!text.lines().any(|l| matches!(l, "X" | "Y" | "<")), "pointer box labels:\n{text}");
+    }
+
     #[test]
     fn other_point_prompts_keep_the_pointer_boxes() {
         let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
@@ -1935,20 +2435,33 @@ mod dyn_tab_tests {
         app.cmdline("");
         app.cmdline("0,0");
         assert!(!factor_box(&app));
+        assert!(scalar_box(&app));
+        assert!(dyn_frame(&app).is_none(), "pointer boxes at the rotation angle prompt");
+        app.session.cancel();
+        app.session.set_selection(Vec::new());
+        // LINE's second point is a point prompt: the pointer boxes stay.
+        app.cmdline("line");
+        app.cmdline("0,0");
+        assert!(!factor_box(&app));
+        assert!(!scalar_box(&app));
         assert!(dyn_frame(&app).is_some_and(|f| f.base.is_some()));
         app.session.cancel();
         app.session.set_selection(Vec::new());
-        // SCALE's base point prompt is a point prompt.
+        // SCALE's base point prompt is a point prompt; its factor prompt is a scalar box.
         app.cmdline("scale");
         app.cmdline("all");
         app.cmdline("");
         assert!(!factor_box(&app));
+        assert!(!scalar_box(&app));
         assert!(dyn_frame(&app).is_some());
-        // Dynamic Input off: no box at all.
         app.cmdline("0,0");
         assert!(factor_box(&app));
+        assert!(scalar_box(&app));
+        assert!(dyn_frame(&app).is_none());
+        // Dynamic Input off: no box at all.
         app.session.settings.dynmode = false;
         assert!(!factor_box(&app));
+        assert!(!scalar_box(&app));
     }
 
     #[test]

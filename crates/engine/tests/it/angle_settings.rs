@@ -144,6 +144,31 @@ fn rotate_reference_angles_follow_angbase_and_angdir() {
     }
 }
 
+/// ROTATE Reference's new angle live value is a direction, shown from ANGBASE in the ANGDIR
+/// sense (and the UCS), matching what its typed input reads: with ANGBASE 45 and ANGDIR 1 a
+/// cursor due east (world 0°) shows 45, which typed back is the same east direction.
+#[test]
+fn rotate_reference_live_value_follows_angbase_and_angdir() {
+    let mut s = Session::new();
+    setvar(&mut s, "ANGBASE", json!(45));
+    setvar(&mut s, "ANGDIR", json!(1));
+    setvar(&mut s, "AUPREC", json!(0));
+    s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    // Reference 45 (= east here): the new angle is the direction from the base point.
+    for t in ["rotate", "all", "", "0,0", "r", "45"] {
+        s.cmdline(t).unwrap();
+    }
+    assert_eq!(s.current_prompt().unwrap().message, "Specify the new angle");
+    assert_eq!(s.live_value(Vec2::new(10.0, 0.0)).as_deref(), Some("45"), "east is 45° from ANGBASE 45° clockwise");
+    assert_eq!(s.live_value(Vec2::new(0.0, 10.0)).as_deref(), Some("315"), "north is 315° from ANGBASE 45° clockwise");
+    // Typing the shown value picks the same east direction as the reference: no turn.
+    s.cmdline("45").unwrap();
+    match &s.doc().unwrap().model.last().unwrap().kind {
+        EntityKind::Line(l) => assert_near(l.b.xy(), 10.0, 0.0, "ROTATE Reference typed shown live value"),
+        k => panic!("expected a line, got {k:?}"),
+    }
+}
+
 #[test]
 fn json_and_default_parsing_keep_degrees_from_east() {
     let mut s = Session::new();
