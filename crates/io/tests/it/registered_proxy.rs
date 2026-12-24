@@ -306,3 +306,25 @@ fn ambiguous_fallback_classes_are_reported_without_losing_plain_geometry() {
         assert!(drawing.model.iter().all(|e| matches!(e.kind, EntityKind::Line(_))));
     }
 }
+
+/// #4808: a proxy stays in its group through DWG as well; an older DWG, which can't hold the proxy,
+/// keeps the group's other members.
+#[test]
+fn a_proxy_stays_in_its_group() {
+    let mut drawing = check(&source(DxfVersion::AC1032), "source.dwg");
+    let members: Vec<_> = drawing.model.iter().map(|e| e.handle).collect();
+    drawing.groups.push(cadcraft_doc::Group { name: "NOTES".into(), description: String::new(), selectable: true, members });
+    for (name, version, kept) in [
+        ("a.dwg", Version::R2018, 2),
+        ("a.dwg", Version::R2013, 2),
+        ("a.dwg", Version::R2010, 1),
+        ("a.dxf", Version::R2018, 2),
+        ("a.dxf", Version::R2000, 2),
+    ] {
+        let options = SaveOptions { version: Some(version), ..Default::default() };
+        let r = cadcraft_io::read(&cadcraft_io::write_with(&drawing, name, &options).unwrap(), name).unwrap();
+        let group = &r.groups[0];
+        assert_eq!(group.members.len(), kept, "{name} {version:?}");
+        assert!(group.members.iter().all(|h| r.entity(*h).is_some()), "{name} {version:?}");
+    }
+}

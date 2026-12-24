@@ -850,6 +850,54 @@ fn owner_of(owner: Option<String>, handle: &str, hard: &HashMap<String, Vec<Stri
     })
 }
 
+/// Entity types CADCraft doesn't model that the DWG writer has a form for in every version, spelled
+/// as it reads them (it doesn't know a type in other letter case).
+const DWG_FORMS: &[&str] = &[
+    "3DSOLID",
+    "REGION",
+    "BODY",
+    "SURFACE",
+    "PLANESURFACE",
+    "EXTRUDEDSURFACE",
+    "LOFTEDSURFACE",
+    "REVOLVEDSURFACE",
+    "SWEPTSURFACE",
+    "NURBSURFACE",
+    "MESH",
+    "OLEFRAME",
+    "OLE2FRAME",
+    "ARCALIGNEDTEXT",
+    "RTEXT",
+    "SHAPE",
+    "MPOLYGON",
+    "ARC_DIMENSION",
+    "LARGE_RADIAL_DIMENSION",
+    "PDFUNDERLAY",
+    "DWFUNDERLAY",
+    "DGNUNDERLAY",
+    "LIGHT",
+    "CAMERA",
+    "SECTIONOBJECT",
+    "SECTIONLINE",
+    "DRAWINGVIEW",
+    "ACDBVIEWREPBLOCKREFERENCE",
+    "POSITIONMARKER",
+    "GEOPOSITIONMARKER",
+    "COORDINATION_MODEL",
+    "NAVISWORKSMODEL",
+    "ACDBPOINTCLOUD",
+    "POINTCLOUD",
+    "ACDBPOINTCLOUDEX",
+    "POINTCLOUDEX",
+];
+
+/// Whether the DWG writer is known to keep an entity of a type CADCraft doesn't model: one it has a
+/// form for ([`DWG_FORMS`]) and, from 2013 (`modern`), a proxy. It leaves the others out of the file
+/// but not out of the groups that name them.
+fn dwg_writes(kind: &str, modern: bool) -> bool {
+    DWG_FORMS.contains(&kind) || (modern && kind.eq_ignore_ascii_case("ACAD_PROXY_ENTITY"))
+}
+
 /// Proxy records (DXF Reference, ACAD_PROXY_OBJECT and ACAD_PROXY_ENTITY): another application's
 /// objects and entities, whose class is named by number in group 91.
 fn is_proxy(kind: &str) -> bool {
@@ -2146,7 +2194,7 @@ fn entity_extra<'a>(f: &'a Foreign, xd: &XdataOf, h: Handle) -> Option<Cow<'a, F
 }
 
 /// Every Unknown entity's handle (upper case).
-fn unknown_handles(d: &Drawing) -> HashSet<String> {
+pub(crate) fn unknown_handles(d: &Drawing) -> HashSet<String> {
     all_entities(d).filter(|e| matches!(e.kind, EntityKind::Unknown(_))).map(|e| e.handle.hex()).collect()
 }
 
@@ -2287,6 +2335,14 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
             written.extend(head(t.get(1..).unwrap_or(&[])).handle);
         }
     }
+    // Members of a GROUP this file doesn't hold: raw records just dropped, and those the DWG
+    // writer leaves out without taking them off the list.
+    let kept_raw = |e: &Entity| match &e.kind {
+        EntityKind::Unknown(u) => written.contains(&e.handle.hex()) && (!bridge || dwg_writes(&u.dxf_type, target_modern)),
+        _ => true,
+    };
+    let left_out: HashSet<String> =
+        if d.groups.is_empty() { HashSet::new() } else { all_entities(d).filter(|e| !kept_raw(e)).map(|e| e.handle.hex()).collect() };
     let root = objects.first().filter(|(k, _, _)| is_dictionary(k)).map(|(_, s, _)| *s);
     let root_keys: HashSet<String> =
         objects.iter().find(|(_, s, _)| Some(*s) == root).map(|(_, _, t)| entries(t).into_iter().map(|(k, _)| up(&k)).collect()).unwrap_or_default();
@@ -2398,7 +2454,12 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     let mut out: Vec<Tag> = Vec::with_capacity(tags.len() + f.objects.iter().map(|o| o.tags.len() + 1).sum::<usize>());
     let mut block = String::new();
     for r in &recs {
-        let b = body(r);
+        let mut b = body(r);
+        let members: Vec<Tag>;
+        if r.kind == "GROUP" && !left_out.is_empty() {
+            members = b.iter().filter(|t| !(t.code == 340 && left_out.contains(&norm(&t.str())))).cloned().collect();
+            b = &members;
+        }
         if r.kind == "BLOCK" {
             block = up(&val(b, 2).unwrap_or_default());
         }
