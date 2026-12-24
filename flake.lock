@@ -3,27 +3,27 @@
     "craft-fonts": {
       "flake": false,
       "locked": {
-        "lastModified": 1792808533,
-        "narHash": "sha256-jZ3VBAJDofB6RvsS7GGV5lLT4xiShIjpz5XHBCD2oUc=",
+        "lastModified": 1794427070,
+        "narHash": "sha256-sVQRMhUURWT+ptV8M5sTIH1xHUUXE+C7TZ63/GIPhQU=",
         "owner": "storytold",
         "repo": "craft-fonts",
-        "rev": "b076417b5880bd4154bd22f00695b1d28c6bea83",
+        "rev": "c1db6d1a8ed772191241c3d185e2104be84d8691",
         "type": "github"
       },
       "original": {
         "owner": "storytold",
         "repo": "craft-fonts",
-        "rev": "b076417b5880bd4154bd22f00695b1d28c6bea83",
+        "rev": "c1db6d1a8ed772191241c3d185e2104be84d8691",
         "type": "github"
       }
     },
     "nixpkgs": {
       "locked": {
-        "lastModified": 1791594108,
-        "narHash": "sha256-XK4KceonkwD8LuMAt/vNrz982mXJM5jeHAxMwsUXXAQ=",
+        "lastModified": 1797460341,
+        "narHash": "sha256-NxW4dvb9hbBje56jymYsBWiG0ychvcbDJknuLDnO7zE=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "6510408d147d8c5e6d76043e899e9251756f6a75",
+        "rev": "23bf3288d87fd6d46b0f2ef6e7050b770839f5d6",
         "type": "github"
       },
       "original": {

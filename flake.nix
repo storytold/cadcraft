@@ -1,17 +1,18 @@
 {
-  description = "CadCraft — computer-aided design, a free alternative to AutoCAD, in pure Rust";
+  description = "CADCraft: open-source computer-aided design app in Rust";
 
   inputs = {
-    # CadCraft needs edition 2024 and rustc ≥ 1.95 (Cargo.lock: egui 0.36), so the flake tracks unstable. Consumers on a
+    # CADCraft needs edition 2024 and rustc ≥ 1.95 (workspace `rust-version`), so the flake tracks unstable. Consumers on a
     # release channel that ships rustc ≥ 1.95 can retarget it: `inputs.cadcraft.inputs.nixpkgs.follows = "nixpkgs";`
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
     # Optional build input of the repository: the fonts that the build embeds when `CRAFT_FONTS_DIR`
     # is set. Official releases always build with them; without them everything works but some
-    # scripts have no glyphs. Pinned to the revision the release workflow uses — bump deliberately
-    # (`nix flake update craft-fonts`).
+    # scripts have no glyphs. Pinned to `craft-fonts-ref` in
+    # .github/workflows/release.yml: when that moves, change the URL here and run
+    # `nix flake update craft-fonts`.
     craft-fonts = {
-      url = "github:storytold/craft-fonts/b076417b5880bd4154bd22f00695b1d28c6bea83";
+      url = "github:storytold/craft-fonts/c1db6d1a8ed772191241c3d185e2104be84d8691";
       flake = false;
     };
   };
@@ -28,7 +29,6 @@
       systems = [
         "x86_64-linux"
         "aarch64-linux"
-        "aarch64-darwin"
       ];
 
       # The AppStream metadata carries a release date. The flake source's own commit date is
@@ -42,8 +42,16 @@
         else
           "1970-01-01";
 
+      # The translations the build embeds, at the revision the release workflow uses: `craft-i18n.rev`
+      # is the only pin, so there is nothing to bump here.
+      craft-i18n = builtins.fetchGit {
+        url = "https://github.com/storytold/craft-i18n";
+        rev = lib.trim (builtins.readFile ./craft-i18n.rev);
+        shallow = true;
+      };
+
       packageArgs = {
-        inherit craft-fonts buildDate;
+        inherit craft-fonts craft-i18n buildDate;
       };
 
       forAllSystems = f: lib.genAttrs systems (system: f (import nixpkgs { inherit system; }) system);
@@ -100,6 +108,10 @@
               # Embedded fonts in `cargo run` too; build.rs reads this as CRAFT_FONTS_DIR.
               CRAFT_FONTS_DIR = toString craft-fonts;
             }
+            // {
+              # Embedded translations in `cargo run` too; build.rs reads these.
+              CRAFT_I18N_DIR = toString craft-i18n;
+            }
           );
         }
       );
@@ -108,7 +120,7 @@
         pkgs: system: {
           cadcraft = self.packages.${system}.cadcraft;
 
-          # `nix fmt` formats the flake; this keeps it formatted.
+          # `nix fmt` formats the tree; this keeps the Nix files formatted.
           formatting = pkgs.runCommand "cadcraft-nix-formatting" { nativeBuildInputs = [ pkgs.nixfmt ]; } ''
             nixfmt --check ${./flake.nix} ${./nix}
             touch $out
@@ -116,6 +128,7 @@
         }
       );
 
-      formatter = forAllSystems (pkgs: _: pkgs.nixfmt);
+      # `nix fmt` formats the whole tree (treefmt-based, nixfmt for *.nix); explicit paths also work.
+      formatter = forAllSystems (pkgs: _: pkgs.nixfmt-tree);
     };
 }
