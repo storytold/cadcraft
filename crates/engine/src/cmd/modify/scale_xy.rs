@@ -205,7 +205,7 @@ fn check_hatches(before: &std::sync::Arc<Drawing>, handles: &[Handle], edits: &H
     }
     let mut after = std::sync::Arc::new(preview);
     let scale = crate::assoc::HatchScaleXY { before: before.clone(), uid, matrix: *m, sources: edits.clone() };
-    crate::cmd::hatch::refill_scaled(&mut after, before, &scale, &[]);
+    crate::cmd::hatch::refill_associative(&mut after, before, Some(&scale), &[], &[]);
     if linked.iter().chain(&open).any(|h| matches!(after.entity(*h).map(|e| &e.kind), Some(EntityKind::Hatch(f)) if !f.origin.is_finite())) {
         return Err(bad("scale", "Scaled geometry exceeds numeric limits"));
     }

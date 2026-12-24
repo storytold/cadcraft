@@ -376,3 +376,40 @@ fn an_unequal_scale_keeps_the_pattern_origin_in_the_number_range() {
         assert_eq!(l.a.x, 20.0, "nothing was scaled");
     }
 }
+
+/// The end of a LISP routine compares with the drawing before it, across the SCALE XY it ran. (A path
+/// with a corner: a straight one scaled by any two factors is also one turned and scaled evenly.)
+#[test]
+fn an_unequal_scale_in_a_lisp_routine_keeps_the_link() {
+    set_entity_codec(EntityCodec { groups: cadcraft_io::entity_groups, entity: cadcraft_io::entity_from_groups });
+    let edit = "(progn (setq d (entget e)) (entmod (subst (list 10 18.0 0.0) (assoc 10 d) d)))";
+    let scale = "(command \"_.SCALE\" \"_ALL\" \"\" \"0,0\" \"_XY\" 2 1)";
+    let cases = [
+        (scale.to_string(), 40.0, true),
+        (format!("{scale} (command \"_.MOVE\" \"_ALL\" \"\" \"0,0\" \"5,0\") {scale}"), 90.0, true),
+        (format!("{edit} {scale}"), 40.0, false),
+        (format!("{scale} {edit}"), 40.0, false),
+    ];
+    for (code, x, linked) in cases {
+        for programmatic in [false, true] {
+            let (mut s, [.., h]) = drawing();
+            let line = handle(&s.execute("pline", &json!({ "points": [[20, 0], [20, 10], [25, 10]] })).unwrap()["handle"]);
+            change(&mut s, h, |x| {
+                x.loops.clear();
+                x.open_loops[0].edges.push(vec![PolyVertex::new(Vec2::new(20.0, 10.0)), PolyVertex::new(Vec2::new(25.0, 10.0))]);
+                x.open_loops[0].sources = vec![line];
+            });
+            let code = format!("(progn (setq e (handent \"{}\")) {code} (princ))", line.hex());
+            if programmatic {
+                s.execute("lisp", &json!({ "code": code })).unwrap();
+            } else {
+                s.cmdline(&code).unwrap();
+            }
+            let now = hatch(&s, h);
+            assert_eq!(now.open_loops[0].edges[0][0].p, Vec2::new(x, 0.0), "{code}");
+            let want: &[Handle] = if linked { &[line] } else { &[] };
+            assert_eq!(now.open_loops[0].sources, want, "programmatic {programmatic}: {code}");
+            assert_eq!(now.associative, linked);
+        }
+    }
+}
