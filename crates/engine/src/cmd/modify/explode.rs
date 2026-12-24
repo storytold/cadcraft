@@ -247,9 +247,11 @@ fn explode_dimension(d: &cadcraft_doc::Drawing, e: &Entity, dm: &cadcraft_doc::D
     }
     v.extend(marks(true).filter_map(&line_entity));
     // The text, and the part after `\X` below the dimension line as an MTEXT of its own, as the
-    // dimension's `*D` block has them (#4861).
-    let texts = std::iter::once((g.value.clone(), g.text_pos)).chain(g.below.clone());
-    for (contents, at) in texts.filter(|(t, _)| !t.is_empty()) {
+    // dimension's `*D` block has them (#4861). The text above is the geometry's MTEXT contents,
+    // so it follows what that method gives; the part below is plain text.
+    let above = (!g.value.is_empty()).then(|| (g.mtext_contents(), g.text_pos));
+    let below = g.below.iter().filter(|(t, _)| !t.is_empty()).map(|(t, at)| (cadcraft_render::DimGeometry::mtext_code(t), *at));
+    for (contents, at) in above.into_iter().chain(below) {
         v.push(Entity {
             handle: Handle(0),
             common: e.common.clone(),
@@ -260,7 +262,7 @@ fn explode_dimension(d: &cadcraft_doc::Drawing, e: &Entity, dm: &cadcraft_doc::D
                 attach: 5,
                 rotation: g.text_angle,
                 style: style.text_style.clone(),
-                contents: cadcraft_render::DimGeometry::mtext_code(&contents),
+                contents,
                 line_spacing: 1.0,
                 line_spacing_exact: false,
                 columns: None,
