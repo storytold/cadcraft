@@ -223,3 +223,26 @@ fn an_open_path_of_more_than_a_million_edges_is_read_whole() {
     let l = &hatch(&d).open_loops[0];
     assert_eq!((l.edges.len(), l.sources.as_slice()), (1, &[Handle(0x1A0)][..]));
 }
+
+/// The objects of a path that isn't written don't name the hatch either.
+#[test]
+fn an_object_of_a_path_left_out_has_no_reactor() {
+    let mut d = read_dxf(drawing(1, &[path(33, &open_edges(), &["1A0"])]).as_bytes()).unwrap();
+    // Whether an object names the hatch among its reactors.
+    let named = |dxf: &str| {
+        let lines: Vec<&str> = dxf.lines().map(str::trim).collect();
+        lines.windows(3).any(|w| w == ["{ACAD_REACTORS", "330", "1A1"])
+    };
+    assert!(named(&write_dxf(&d)), "a written path's object names the hatch");
+    let h = d.model.iter().find(|e| matches!(e.kind, EntityKind::Hatch(_))).map(|e| e.handle).unwrap();
+    d.space_mut(&Space::Model).unwrap().modify(h, |e| {
+        let EntityKind::Hatch(h) = &mut e.kind else { return };
+        let mut empty = h.open_loops[0].clone();
+        empty.edges = vec![vec![empty.edges[0][0]]];
+        h.open_loops[0].sources.clear();
+        h.open_loops.push(empty);
+    });
+    let text = write_dxf(&d);
+    assert!(boundary(&text).contains(&(91, "1".to_string())));
+    assert!(!named(&text));
+}
