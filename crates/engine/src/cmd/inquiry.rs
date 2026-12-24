@@ -93,8 +93,9 @@ pub(crate) fn area_string(v: f64, lunits: i64, luprec: i64) -> String {
     match lunits {
         3 | 4 => {
             let p = luprec.clamp(0, 8) as usize;
-            format!("{v:.p$} sq in ({:.p$} sq ft)", v / 144.0)
+            format!("{} sq in ({} sq ft)", crate::units::fixed(v, p), crate::units::fixed(v / 144.0, p))
         }
+        // Fractional units are unitless, and a fraction of a square unit reads as a length.
         5 => format_distance(v, 2, luprec),
         _ => format_distance(v, lunits, luprec),
     }
@@ -395,7 +396,7 @@ fn list_text(s: &Session, h: Handle) -> String {
                 fmt_d(s, c.center.z),
                 fmt_d(s, c.radius),
                 fmt_d(s, c.radius * cadcraft_geom::TAU),
-                fmt_d(s, c.radius * c.radius * cadcraft_geom::PI)
+                fmt_area(s, c.radius * c.radius * cadcraft_geom::PI)
             ));
         }
         EntityKind::Arc(a) => {
