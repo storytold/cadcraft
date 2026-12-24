@@ -300,3 +300,38 @@ fn an_unequal_scale_copy_of_some_of_a_paths_objects_is_not_linked() {
         s.execute("undo", &json!({})).unwrap();
     }
 }
+
+/// In place, the closed path is traced again from its scaled object; the open one goes along when
+/// its own objects were scaled or, having none, when the whole closed boundary was.
+#[test]
+fn an_unequal_scale_in_place_takes_the_open_path_along() {
+    for (line_too, linked, x) in [(true, true, 40.0), (false, true, 20.0), (false, false, 40.0)] {
+        let (mut s, [square, line, h]) = drawing();
+        if !linked {
+            change(&mut s, h, |x| x.open_loops[0].sources.clear());
+        }
+        let mut handles = vec![square.hex(), h.hex()];
+        if line_too {
+            handles.push(line.hex());
+        }
+        s.execute("scale", &json!({ "handles": handles, "base": [0, 0], "x": 2, "y": 1 })).unwrap();
+        let now = hatch(&s, h);
+        assert!(now.associative && now.loops[0].vertices.iter().any(|v| v.p.x > 19.9), "the closed path followed");
+        let l = &now.open_loops[0];
+        assert_eq!(l.edges[0][0].p, Vec2::new(x, 0.0), "line scaled: {line_too}, linked: {linked}");
+        let want: &[Handle] = if linked { &[line] } else { &[] };
+        assert_eq!(l.sources, want, "line scaled: {line_too}, linked: {linked}");
+    }
+}
+
+/// The same for a hatch whose only path is open, and the command doesn't say it left it out.
+#[test]
+fn an_unequal_scale_in_place_takes_a_hatch_of_open_paths_only_along() {
+    let (mut s, [_, line, h]) = drawing();
+    change(&mut s, h, |x| x.loops.clear());
+    let r = s.execute("scale", &json!({ "handles": [line.hex(), h.hex()], "base": [0, 0], "x": 2, "y": 1 })).unwrap();
+    assert_eq!(r["skipped"], json!([]));
+    let x = hatch(&s, h);
+    assert!(x.associative);
+    assert_eq!((x.open_loops[0].edges[0][0].p, x.open_loops[0].sources.as_slice()), (Vec2::new(40.0, 0.0), &[line][..]));
+}

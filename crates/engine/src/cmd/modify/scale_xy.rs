@@ -286,7 +286,7 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
     for (h, fill) in fills {
         let mut sources = fill.loops.iter().flat_map(|l| &l.sources);
         if !copy {
-            if !sources.any(|src| edits.contains_key(src)) {
+            if !sources.chain(fill.open_loops.iter().flat_map(|l| &l.sources)).any(|src| edits.contains_key(src)) {
                 skipped.push(h.hex());
             }
             continue;
