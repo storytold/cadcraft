@@ -102,7 +102,7 @@ pub fn pdf_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     crate::dialogs::tool(
         ctx,
         egui::Id::unique("cc_pdf_import"),
-        Dialog::new(crate::tl!("Import PDF")).opened(Bind::bound(open)).resizable(true).overlay(|o| o.size(egui::vec2(400.0, 310.0))),
+        Dialog::new(crate::tl!("Import PDF")).opened(Bind::bound(open)).resizable(true).overlay(|o| o.size(egui::vec2(400.0, 350.0))),
         |ui| {
             Text::new(name.to_string()).show(ui);
             ui.horizontal(|ui| {
@@ -170,16 +170,17 @@ pub fn pdf_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             Checkbox::new(Bind::bound(&mut state.text)).label(crate::tl!("Import text as TEXT")).show(ui);
             Checkbox::new(Bind::bound(&mut state.fills)).label(crate::tl!("Import filled shapes as solid hatches")).show(ui);
             Checkbox::new(Bind::bound(&mut state.lineweights)).label(crate::tl!("Use the PDF's line widths")).show(ui);
+            ui.horizontal(|ui| {
+                import = Button::new(crate::tl!("Import Page")).show(ui).clicked();
+                cancel |= Button::new(crate::tl!("Cancel")).show(ui).clicked();
+            });
+            // Keep the retry button in place when a reader reports an error.
             if let Some(error) = &state.error {
                 let t = crate::theme::Tokens::get();
                 let shown = ui.label(egui::RichText::new(crate::tf!("Import failed: {error}", error = error)).color(t.warn));
                 // Focus stays on the Import button, so the failure is announced.
                 ui.ctx().accesskit_node_builder(shown.id, |node| node.set_live(egui::accesskit::Live::Assertive));
             }
-            ui.horizontal(|ui| {
-                import = Button::new(crate::tl!("Import Page")).show(ui).clicked();
-                cancel |= Button::new(crate::tl!("Cancel")).show(ui).clicked();
-            });
         },
     );
     if crate::framework::escape_pressed(ctx) {

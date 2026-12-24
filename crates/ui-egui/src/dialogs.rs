@@ -60,6 +60,7 @@ pub(crate) fn placed_tool<R>(
     let opacity = ctx.animate_bool_with_time(fade, true, host.style().animation_time);
     dialog
         .id(id)
+        .theme(crate::framework::dialog_theme())
         .modeless()
         .overlay(|layer| layer.focus(craft::ui::runtime::focus::FocusPolicy::PANE).opacity(opacity))
         .show(&mut host, |ui, _| {

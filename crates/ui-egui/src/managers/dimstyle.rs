@@ -178,8 +178,14 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
         (egui::Id::unique((STATE, "new")), dialog)
     } else if matches!(st.page, Page::List) {
         (egui::Id::unique((STATE, "list")), dialog.resizable(true).overlay(|layer| layer.size(vec2(720.0, 405.0))))
+    } else if matches!(st.page, Page::Compare) {
+        (egui::Id::unique((STATE, "compare")), dialog.resizable(true).overlay(|layer| layer.size(vec2(720.0, 450.0))))
     } else {
-        (egui::Id::unique(STATE), dialog.resizable(true).overlay(|layer| layer.size(vec2(720.0, 480.0))))
+        // Short pages need only the preview height. Long pages scroll the
+        // settings column independently, leaving the action row in view.
+        let rows = DIM_PROPS.iter().filter(|p| tab_of(p) == st.tab).count();
+        let height = (rows as f32 * 30.0).clamp(225.0, 330.0) + 136.0;
+        (egui::Id::unique(STATE), dialog.resizable(true).overlay(|layer| layer.size(vec2(720.0, height))))
     };
     crate::dialogs::tool(ctx, id, dialog, |ui| match st.page {
         Page::List => list_page(ui, d, &mut st, &current, &overrides, &mut actions),
@@ -482,7 +488,8 @@ fn edit_page(ui: &mut egui::Ui, d: &Drawing, st: &mut State, actions: &mut Vec<(
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
             ui.set_width(360.0);
-            egui::ScrollArea::vertical().id_salt(("dimstyle_tab", st.tab)).max_height(330.0).auto_shrink([false, true]).show(ui, |ui| {
+            let height = (ui.clip_rect().bottom() - ui.cursor().top() - 42.0).clamp(225.0, 330.0);
+            egui::ScrollArea::vertical().id_salt(("dimstyle_tab", st.tab)).max_height(height).auto_shrink([false, true]).show(ui, |ui| {
                 egui::Grid::new(("dimstyle_fields", st.tab)).num_columns(2).min_col_width(142.0).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
                     fields(ui, d, st);
                 });

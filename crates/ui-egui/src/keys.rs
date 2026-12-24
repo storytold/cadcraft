@@ -432,10 +432,15 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         }
     }
     let mut reset_all = false;
-    crate::dialogs::tool(
+    // Recording must leave the drawing available for selection and in-place editing.
+    crate::dialogs::placed_tool(
         ctx,
         egui::Id::unique("shortcuts_dialog"),
-        Dialog::new(crate::tl!("Keyboard Shortcuts")).opened(Bind::bound(open)).resizable(true).overlay(|layer| layer.size(vec2(600.0, 520.0))),
+        Dialog::new(crate::tl!("Keyboard Shortcuts"))
+            .opened(Bind::bound(open))
+            .resizable(true)
+            .first_place(ctx.content_rect().right_top(), egui::Align2::RIGHT_TOP)
+            .overlay(|layer| layer.size(vec2(600.0, 520.0))),
         |ui| {
             ui.horizontal(|ui| {
                 let label = Text::new(crate::tl!("Filter")).show(ui);
