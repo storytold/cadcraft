@@ -431,10 +431,7 @@ fn run_xbind(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("xbind", format!("no xref-dependent symbol matches \"{pattern}\"")));
     }
     let mut d = s.doc()?.clone();
-    let mut bound = Vec::new();
-    for n in &names {
-        bound.push(bind::xbind(&mut d, sym, n).map_err(|e| bad("xbind", e))?);
-    }
+    let bound = bind::xbind(&mut d, sym, &names).map_err(|e| bad("xbind", e))?;
     *s.doc_mut()? = d;
     s.echo(format!("{} symbol(s) bound.", bound.len()));
     Ok(json!({ "bound": bound }))
