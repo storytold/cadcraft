@@ -43,3 +43,41 @@ fn exploded_dimension_text_matches_the_drawn_text() {
     assert!(near(a, std::f64::consts::FRAC_PI_2) && near(m.rotation, a), "drawn {a}, exploded {}", m.rotation);
     assert_eq!(m.contents, "30.0000");
 }
+
+/// Draw a dimension whose text has a part after `\X`, explode it, and return each MTEXT's
+/// contents with its distance from the dimension line through `a` and `b` (positive on the left
+/// of `a` to `b`).
+fn explode_with_text_below(cmd: &str, mut p: Value, text: &str, [a, b]: [[f64; 2]; 2]) -> Vec<(String, f64)> {
+    let mut s = Session::new();
+    p["text"] = json!(text);
+    let r = s.execute(cmd, &p).unwrap();
+    s.execute("explode", &json!({"handles": [r["handle"]]})).unwrap();
+    let along = [b[0] - a[0], b[1] - a[1]];
+    let len = along[0].hypot(along[1]);
+    let texts = s.doc().unwrap().model.iter().filter_map(|e| match &e.kind {
+        EntityKind::MText(m) => Some((m.contents.clone(), (along[0] * (m.insert.y - a[1]) - along[1] * (m.insert.x - a[0])) / len)),
+        _ => None,
+    });
+    texts.collect()
+}
+
+/// The part of a dimension's text after `\X` is drawn below the dimension line; EXPLODE keeps
+/// it, as an MTEXT of its own on the other side of the line from the rest (issue #4861).
+#[test]
+fn exploded_dimension_keeps_the_text_below_the_line() {
+    let linear = json!({"p1": [0, 0], "p2": [40, 0], "at": [20, 10]});
+    let aligned = json!({"p1": [0, 0], "p2": [30, 40], "at": [0, 25]});
+    // The aligned dimension's line is parallel to its points, through `at`.
+    let cases = [
+        ("dimlinear", linear, "<>\\X(REF)", "(REF)", [[0.0, 10.0], [40.0, 10.0]]),
+        ("dimaligned", aligned, "30 MIN.\\X50 MAX.", "50 MAX.", [[0.0, 25.0], [30.0, 65.0]]),
+    ];
+    for (cmd, p, text, below, line) in cases {
+        let texts = explode_with_text_below(cmd, p, text, line);
+        let [(above_text, above_side), (below_text, below_side)] = texts.as_slice() else {
+            panic!("{cmd}: the text above and the text below, got {texts:?}");
+        };
+        assert!(below_text == below && !above_text.contains(below), "{cmd}: {texts:?}");
+        assert!(above_side * below_side < 0.0, "{cmd}: one on each side of the dimension line, {texts:?}");
+    }
+}
