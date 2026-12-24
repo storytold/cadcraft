@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
-use cadcraft_doc::{Drawing, EntityKind, Handle, Image, Raster};
+use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, Image, Raster};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
@@ -83,9 +83,13 @@ fn images(d: &Drawing) -> impl Iterator<Item = &Image> {
 
 /// The image files `d` names, each once, in the order they are first used.
 fn paths(d: &Drawing) -> Vec<String> {
+    distinct_paths(images(d))
+}
+
+fn distinct_paths<'a>(images: impl Iterator<Item = &'a Image>) -> Vec<String> {
     let mut seen = BTreeSet::new();
     let mut paths = Vec::new();
-    for i in images(d) {
+    for i in images {
         if !i.path.trim().is_empty() && seen.insert(i.path.as_str()) {
             paths.push(i.path.clone());
         }
@@ -306,6 +310,60 @@ pub(crate) fn load_pictures_of(d: &mut Drawing) {
     if load_ole_pictures(d, &mut rasters).0 {
         d.rasters = rasters;
     }
+}
+
+/// The pictures an xref just loaded, reloaded or saved back brought into `d`, a drawing at `host`: its image files, and
+/// those of its OLE objects ([`load_pictures_of`]). Returns one message per file that could not be loaded.
+pub(crate) fn load_xref_pictures(d: &mut Drawing, host: Option<&str>) -> Vec<String> {
+    load_pictures_of(d);
+    let of_xrefs = d.blocks.values().filter(|b| b.xref_path.is_some() || b.name.contains('|')).flat_map(|b| b.entities.iter());
+    let paths = distinct_paths(of_xrefs.filter_map(|e| if let EntityKind::Image(i) = &e.kind { Some(i) } else { None }));
+    let mut rasters = d.rasters.clone();
+    let notes = load_missing(&paths, host, &mut rasters, d.rasters.bytes());
+    d.rasters = rasters;
+    notes
+}
+
+/// The images of `d`, the drawing in `file`, that are found from there under another name than their full one, each with
+/// that. No more files are looked for than are loaded.
+fn full_names(d: &Drawing, file: Option<&str>) -> BTreeMap<String, String> {
+    let full = |path: &String| super::blocks::xref::find_file(path, file)?.to_str().map(str::to_string).filter(|f| f != path);
+    paths(d).into_iter().take(MAX_IMAGE_FILES).filter_map(|path| full(&path).map(|f| (path, f))).collect()
+}
+
+/// Give each image of `d` whose file `names` has the name there.
+fn rename_files(d: &mut Drawing, names: &BTreeMap<String, String>) {
+    if names.is_empty() {
+        return;
+    }
+    let new = |e: &Entity| if let EntityKind::Image(i) = &e.kind { names.get(&i.path).cloned() } else { None };
+    let put = |e: &mut Entity, path: String| {
+        if let EntityKind::Image(i) = &mut e.kind {
+            i.path = path;
+        }
+    };
+    d.model.modify_each(new, put);
+    for b in d.blocks.values_mut().filter(|b| b.entities.iter().any(|e| new(e).is_some())) {
+        Arc::make_mut(b).entities.modify_each(new, put);
+    }
+}
+
+/// Name in full the images of `d`, read from `file` to be shown in another drawing as an xref: from the folder of that one
+/// a relative path is another file, or none.
+pub(crate) fn name_in_full(d: &mut Drawing, file: &str) {
+    let names = full_names(d, Some(file));
+    rename_files(d, &names);
+}
+
+/// The reverse, for `d` (a drawing at `host`) before objects of it are written into `source`, an xref's drawing as read from
+/// `file`: the names [`name_in_full`] changed become the file's own again, and images of `d` itself are named in full.
+pub(crate) fn name_for_source(d: &mut Drawing, host: Option<&str>, source: &Drawing, file: &str) {
+    let theirs = full_names(source, Some(file));
+    let mut names = full_names(d, host);
+    // What the xref's folder doesn't have was not renamed.
+    names.retain(|path, _| theirs.contains_key(path) || !images(source).any(|i| i.path == *path));
+    names.extend(theirs.into_iter().map(|(own, full)| (full, own)));
+    rename_files(d, &names);
 }
 
 /// Read and decode into `rasters` the files of `paths` that are not in it yet, for a drawing at

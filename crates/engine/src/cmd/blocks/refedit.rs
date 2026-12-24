@@ -659,22 +659,23 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
                 ));
             }
             // The file first: when it can't be written the edit stays open (Discard ends it).
-            written = Some(write_back(&nd, &r, x)?);
+            let host = s.state().ok().and_then(|st| st.path.clone());
+            written = Some(write_back(&nd, &r, x, host.as_deref())?);
         }
     }
     nd.end_refedit_discard(&r);
-    let mut notes = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
     if let (Some(x), Some(_)) = (&r.xref, &written) {
         let host = s.state().ok().and_then(|st| st.path.clone());
-        notes = load::load(&mut nd, &x.xref, host.as_deref(), false);
-        crate::cmd::image::load_pictures_of(&mut nd);
+        notes.extend(load::load(&mut nd, &x.xref, host.as_deref(), false).iter().map(load::Outcome::message));
+        notes.extend(crate::cmd::image::load_xref_pictures(&mut nd, host.as_deref()));
     }
     *s.doc_mut()? = nd;
     // The objects the edit managed were its own: OOPS doesn't bring them back after it.
     s.state_mut()?.erased.forget(|h| r.owns(h));
     s.set_selection(Vec::new());
-    for o in notes {
-        s.echo(o.message());
+    for n in notes {
+        s.echo(n);
     }
     let mut out = json!({ "block": r.block, "saved": save, "objects": objects });
     if let (Some(x), Some(w)) = (&r.xref, written) {
@@ -783,8 +784,8 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<usize> {
 
 // ---------------- writing an xref back ----------------
 
-/// Write the edited block of `nd` (committed) into xref source `x`.
-fn write_back(nd: &Drawing, r: &RefEdit, x: &XrefSource) -> Result<Written> {
+/// Write the edited block of `nd` (committed; its file is `host`) into xref source `x`.
+fn write_back(nd: &Drawing, r: &RefEdit, x: &XrefSource, host: Option<&str>) -> Result<Written> {
     let file = std::path::Path::new(&x.file);
     let real = std::path::Path::new(&x.real);
     // Under the automation roots, the file written and its backup, before anything is read or
@@ -799,7 +800,9 @@ fn write_back(nd: &Drawing, r: &RefEdit, x: &XrefSource) -> Result<Written> {
     let (mut src, read_as, _) = load::read_file(file).map_err(|e| bad("refclose", format!("{}: {e}", file.display())))?;
     // What is written over is what was just read, and that is the file the edit began with.
     unchanged(file, x, read_as)?;
-    let dropped = put_edit(nd, r, x, &mut src)?;
+    let mut nd = nd.clone();
+    crate::cmd::image::name_for_source(&mut nd, host, &src, &x.file);
+    let dropped = put_edit(&nd, r, x, &mut src)?;
     // The xref is loaded again from the file: one it could no longer load is not written.
     let objects = load::object_count(&src);
     if objects > load::MAX_XREF_OBJECTS {

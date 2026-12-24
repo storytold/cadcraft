@@ -544,6 +544,9 @@ fn fetch(
         }
     }
     cx.chain.pop();
+    if let Some(file) = file.to_str() {
+        crate::cmd::image::name_in_full(&mut x, file);
+    }
     Ok((x, file, read_as))
 }
 
