@@ -228,39 +228,46 @@ pub(crate) fn fillet_polyline(s: &mut Session, h: Handle, r: f64) -> Result<usiz
     }
     // Drop fillets that do not fit their segments. First those that would take an arc's place, which
     // spares the corner beside them; an arc that stays may leave its other neighbour less room than
-    // its fillet would have, so until none is dropped. Then the corners left, beside the arcs that stay.
+    // its fillet would have, so the segments beside it are looked at again. Then the corners left,
+    // beside the arcs that stay.
     let segments = if pl.closed { m } else { m - 1 };
     let room = |i: usize, after: f64, before: f64| after + before <= point(i).dist(point(i + 1)) + 1e-9;
     let fits =
         |corners: &[PlineCorner], i: usize| room(i, corners.get(i).map_or(0.0, |c| c.cut.1), corners.get((i + 1) % m).map_or(0.0, |c| c.cut.0));
-    let mut dropped = true;
-    while dropped {
-        dropped = false;
-        // An arc stays if its fillet does not fit even beside the least its neighbour can take.
-        for i in 0..segments {
+    // The segments before and after corner k.
+    let beside = |k: usize| [(k + m - 1) % m, k].into_iter().filter(move |&i| i < segments);
+    // An arc stays if its fillet does not fit even beside the least its neighbour can take. Looks at
+    // the segments in `queue`, and at those beside each arc that stays.
+    let settle = |corners: &mut [PlineCorner], queue: &mut Vec<usize>| {
+        while let Some(i) = queue.pop() {
             let j = (i + 1) % m;
             let (Some(a), Some(b)) = (corners.get(i), corners.get(j)) else { continue };
             let stays = [(i, a.takes_arc() && !room(i, a.cut.1, b.least_cut().0)), (j, b.takes_arc() && !room(i, a.least_cut().1, b.cut.0))];
             for (k, stay) in stays {
                 if let Some(c) = corners.get_mut(k).filter(|_| stay) {
                     c.keep();
-                    dropped = true;
+                    queue.extend(beside(k));
                 }
             }
         }
-        if dropped {
+    };
+    let mut queue: Vec<usize> = (0..segments).collect();
+    settle(&mut corners, &mut queue);
+    // Then two arcs whose fillets do not fit together both stay, a pair at a time. Keeping arcs makes
+    // no new pair of this kind, so one pass finds them all.
+    for i in 0..segments {
+        let j = (i + 1) % m;
+        let takes_arc = |k: usize| corners.get(k).is_some_and(PlineCorner::takes_arc);
+        if fits(&corners, i) || !takes_arc(i) || !takes_arc(j) {
             continue;
         }
-        // Then two arcs whose fillets do not fit together both stay, a pair at a time.
-        let takes_arc = |k: usize| corners.get(k).is_some_and(PlineCorner::takes_arc);
-        if let Some(i) = (0..segments).find(|&i| !fits(&corners, i) && takes_arc(i) && takes_arc((i + 1) % m)) {
-            for k in [i, (i + 1) % m] {
-                if let Some(c) = corners.get_mut(k) {
-                    c.keep();
-                    dropped = true;
-                }
+        for k in [i, j] {
+            if let Some(c) = corners.get_mut(k) {
+                c.keep();
+                queue.extend(beside(k));
             }
         }
+        settle(&mut corners, &mut queue);
     }
     for i in 0..segments {
         if fits(&corners, i) {
