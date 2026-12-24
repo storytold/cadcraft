@@ -2779,9 +2779,10 @@ fn refedit_fades_objects_built_on_all_cores() {
         insert_was_visible: true,
         space: Space::Model,
         to_world: cadcraft_geom::Mat3::IDENTITY,
-        items: vec![cadcraft_doc::WorkItem { copy: working, source: None }],
+        items: vec![cadcraft_doc::WorkItem { copy: working, source: None, imported: true }],
         ghosts: Vec::new(),
         released: Vec::new(),
+        unlocked_images: Vec::new(),
         path: Vec::new(),
         xref: None,
     });
