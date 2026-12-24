@@ -59,16 +59,21 @@ the rest.
 
 `{last}` is checked against the drawing the app has open. `ui.inspect` reports each open
 drawing's `uid`, an id unique for the app's lifetime, so a file closed and opened again gets a new
-one. Before each command, `run` reads the open drawing's id once; `{last}` is checked against
-that read, and if the command returns a handle, the id is read again afterwards. If another drawing
-is open (opened or switched to by a step, a click in the window or another client), or the id
-changed while the command ran, the run fails rather than apply the handle there. So does a
-release whose `ui.inspect` has no `uid`. The ids are read only when some step uses `{last}`. The
-protocol has no drawing selector, so two switches are not caught: one in the moment between that
-read and the command itself, and one away and back to the same drawing while a command runs.
+one. Before each step, `run` reads the open drawing's id once, and if a command returns a handle, the
+id is read again afterwards. If any read since the handle came back saw another drawing (opened or
+switched to by a step, a click in the window or another client), or the id changed while the command
+ran, the run fails rather than use the handle, also when the first drawing is open again, as headless.
+So does a release whose `ui.inspect` has no `uid`. The ids are read only when some step uses a
+remembered handle. The protocol has no drawing selector, so two switches are not caught: one in the
+moment between that read and the step itself, and one away and back to the same drawing while a step
+runs.
+
+For the same reason every step, `--save` and `--export` act on the drawing that is open when the app
+gets the request. If you or another client switch drawings during a run, later steps change the other
+drawing and a save writes that one, so leave the drawing open until the run ends.
 
 The handles a `--commands` file keeps with `as` and `append_to` follow the same rule: `{ref:name}` is
-filled in only while the drawing they came from is the open one.
+filled in only while the drawing they came from stays the open one.
 
 In the open app `{last}` is the last value in a handle field of a command's result that reads
 as a handle. Headless also checks that the object exists in the drawing; here the drawing is

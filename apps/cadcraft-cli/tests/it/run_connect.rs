@@ -489,6 +489,53 @@ fn a_binding_is_refused_once_another_drawing_could_be_open() {
     }
 }
 
+/// `run` with an app that has drawing 1 open, shows drawing 2 from `away` until `back`, and returns
+/// handles A1, A2… from `line`. Says whether `erase` was sent, with which handles.
+fn run_away_and_back(args: &[&str]) -> (Output, Option<Value>) {
+    let uid = AtomicU64::new(1);
+    let lines = AtomicU64::new(0);
+    let (addr, rx) = fake_app(move |req| {
+        // A command, or a script's text.
+        let what = req["params"]["command"].as_str().or(req["params"]["text"].as_str());
+        match (req["method"].as_str(), what) {
+            (Some("ui.inspect"), _) => return inspect(uid.load(Ordering::SeqCst)),
+            (_, Some("away")) => uid.store(2, Ordering::SeqCst),
+            (_, Some("back")) => uid.store(1, Ordering::SeqCst),
+            (_, Some("line")) => return json!({"result": {"handles": [format!("A{}", lines.fetch_add(1, Ordering::SeqCst) + 1)]}}),
+            _ => {}
+        }
+        json!({"result": null})
+    });
+    let out = run(&[&["--connect", addr.as_str()], args].concat());
+    let erase = requests(&rx).into_iter().find(|r| r["params"]["command"] == "erase");
+    (out, erase.map(|r| r["params"]["params"]["handles"].clone()))
+}
+
+#[test]
+fn handles_are_forgotten_once_another_drawing_was_open_as_headless() {
+    let erase = |handles: Value| json!({"command": "erase", "params": {"handles": handles}});
+    let (line, away, back) = (json!({"command": "line", "append_to": "edges"}), json!({"command": "away"}), json!({"command": "back"}));
+    let by_ref = CommandsFile::new("back-ref", &json!([line, away, back, erase(json!("{ref:edges}"))]));
+    let by_last = CommandsFile::new("back-last", &json!([line, away, back, erase(json!(["{last}"]))]));
+    for args in [
+        &["--commands", by_ref.path()][..],
+        &["--commands", by_last.path()],
+        &["--cmd", "line", "--cmd", "away", "--cmd", "back", "--cmd", ERASE_LAST],
+        &["--cmd", "line", "--script", "away", "--script", "back", "--cmd", ERASE_LAST],
+    ] {
+        let (out, erased) = run_away_and_back(args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("another drawing"), "{args:?}: {stderr}");
+        assert_eq!(erased, None, "{args:?}: the handle was never sent");
+    }
+    // A group started again after the switch holds only what was added since.
+    let again = CommandsFile::new("back-again", &json!([line, away, back, line, erase(json!("{ref:edges}"))]));
+    let (out, erased) = run_away_and_back(&["--commands", again.path()]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(erased, Some(json!(["A2"])));
+}
+
 #[test]
 fn a_bad_commands_file_fails_before_connecting() {
     // Nothing listens here: reaching the app at all would fail with "cannot reach" instead.

@@ -589,8 +589,8 @@ fn report_saved(path: &str, r: &Value, io: &mut Streams) {
     }
 }
 
-/// Why a remembered handle is refused when another drawing is open.
-const ANOTHER_DRAWING: &str = "the app has another drawing open than the one its handle came from";
+/// Why a remembered handle is refused once another drawing was open.
+const ANOTHER_DRAWING: &str = "the app has had another drawing open since its handle came back";
 
 /// Why a remembered handle is refused when its drawing can't be told.
 const UNKNOWN_DRAWING: &str =
@@ -617,51 +617,81 @@ fn placeholders<'a>(p: &'a ResolvedValue, out: &mut Vec<Option<&'a str>>) {
     }
 }
 
-/// The handles a connected run remembers, each with the id of the drawing it came from (`None`: it
-/// can't be told, so it is never filled in).
+/// Where a handle a connected run remembers came from.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Origin {
+    /// The drawing with this id, the open one at every read since.
+    Open(u64),
+    /// A drawing that was not the open one at some read since. As headless, coming back to it
+    /// doesn't bring its handles back.
+    Left,
+    /// It can't be told.
+    #[default]
+    Unknown,
+}
+
+impl Origin {
+    /// This origin after a read that saw drawing `open`.
+    fn after(self, open: Option<u64>) -> Self {
+        match self {
+            Self::Open(id) if open != Some(id) => Self::Left,
+            other => other,
+        }
+    }
+}
+
+/// The handles a connected run remembers, each with its [`Origin`].
 #[derive(Default)]
 struct Remembered {
-    last: Option<(Handle, Option<u64>)>,
+    last: Option<(Handle, Origin)>,
     /// The `as` and `append_to` bindings. They belong to one drawing, as headless.
     bindings: Bindings,
-    bindings_of: Option<u64>,
+    bindings_of: Origin,
     budget: Budget,
 }
 
 impl Remembered {
-    /// Whether a handle from drawing `of` may be sent now that drawing `open` is open.
-    fn check(step: &str, placeholder: &str, of: Option<u64>, open: Option<u64>) -> Result<(), RunError> {
-        let why = match (of, open) {
-            (Some(a), Some(b)) if a == b => return Ok(()),
-            (Some(_), Some(_)) => ANOTHER_DRAWING,
-            _ => UNKNOWN_DRAWING,
+    /// Note which drawing a read saw open. Every read goes through here.
+    fn saw(&mut self, open: Option<u64>) {
+        if let Some((_, of)) = &mut self.last {
+            *of = of.after(open);
+        }
+        self.bindings_of = self.bindings_of.after(open);
+    }
+
+    /// Whether a handle from `of` may be sent.
+    fn check(step: &str, placeholder: &str, of: Origin) -> Result<(), RunError> {
+        let why = match of {
+            Origin::Open(_) => return Ok(()),
+            Origin::Left => ANOTHER_DRAWING,
+            Origin::Unknown => UNKNOWN_DRAWING,
         };
         Err(RunError::Stale { step: step.to_string(), placeholder: placeholder.to_string(), why })
     }
 
-    /// `{last}` for `step`, checked against the open drawing; `None` when nothing returned one yet.
-    fn last(&self, step: &str, open: Option<u64>) -> Result<Option<Handle>, RunError> {
-        self.last.map(|(h, of)| Self::check(step, LAST_HANDLE, of, open).map(|()| h)).transpose()
+    /// `{last}` for `step`; `None` when nothing returned a handle yet.
+    fn last(&self, step: &str) -> Result<Option<Handle>, RunError> {
+        self.last.map(|(h, of)| Self::check(step, LAST_HANDLE, of).map(|()| h)).transpose()
     }
 
-    /// Check every handle `params` refers to against the open drawing. A name bound to nothing is
-    /// left for [`fill_refs`] to report.
-    fn check_refs(&self, step: &str, params: &ResolvedValue, open: Option<u64>) -> Result<(), RunError> {
+    /// Check every handle `params` refers to. A name bound to nothing is left for [`fill_refs`] to
+    /// report.
+    fn check_refs(&self, step: &str, params: &ResolvedValue) -> Result<(), RunError> {
         let mut used = Vec::new();
         placeholders(params, &mut used);
         for name in used {
             match name {
-                None => self.last(step, open).map(|_| ())?,
-                Some(n) if self.bindings.contains_key(n) => Self::check(step, &format!("{{ref:{n}}}"), self.bindings_of, open)?,
+                None => self.last(step).map(|_| ())?,
+                Some(n) if self.bindings.contains_key(n) => Self::check(step, &format!("{{ref:{n}}}"), self.bindings_of)?,
                 Some(_) => {}
             }
         }
         Ok(())
     }
 
-    /// Remember what an entry returned under its binding name. Handles of another drawing replace
-    /// the earlier bindings, which headless clears when the active drawing changes.
-    fn bind(&mut self, spec: BindingSpec, returned: &[Handle], of: Option<u64>) -> Result<(), EntryError> {
+    /// Remember what an entry returned under its binding name. Handles from elsewhere replace the
+    /// earlier bindings, which headless clears when the active drawing changes.
+    fn bind(&mut self, spec: BindingSpec, returned: &[Handle], of: Origin) -> Result<(), EntryError> {
         if self.bindings_of != of {
             self.bindings.clear();
             self.budget = Budget::default();
@@ -728,6 +758,13 @@ fn run_connected(a: &RunArgs, addr: &str, file_steps: Vec<FileCmd>, io: &mut Str
     let mut kept = Remembered::default();
     let mut runtime_budget = Budget::default();
     for (step, ready) in steps {
+        // One read of the open drawing before each step: remembered handles are checked against
+        // it and it is the "before" of the handles a command may return, so no switch can fall
+        // between a check and the step except after this read (see docs/cli.md).
+        let before = if chains { app.open_drawing(&step)? } else { None };
+        if chains {
+            kept.saw(before);
+        }
         if let Ready::Script(body) = ready {
             let r = app.call(&step, "cmdline.script", json!({"text": body}))?;
             for l in r.get("output").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
@@ -735,20 +772,16 @@ fn run_connected(a: &RunArgs, addr: &str, file_steps: Vec<FileCmd>, io: &mut Str
             }
             continue;
         }
-        // One read of the open drawing before the command: remembered handles are checked against
-        // it and it is the "before" of the handles the command may return, so no switch can fall
-        // between a check and the command except after this read (see docs/cli.md).
-        let before = if chains { app.open_drawing(&step)? } else { None };
         let entry_error = |index: usize, source: EntryError| RunError::CommandsEntry { path: commands_path.clone(), index, source };
         let (id, params, binding) = match ready {
             Ready::Script(_) => continue,
             Ready::Cmd(CmdStep { id, params }) => {
-                let h = if mentions_last(&params) { kept.last(&step, before)? } else { None };
+                let h = if mentions_last(&params) { kept.last(&step)? } else { None };
                 let params = fill_last(&params, h).map_err(|source| RunError::CmdLast { id: id.clone(), source })?;
                 (id, params, None)
             }
             Ready::FileCmd(FileCmd { index, id, params, binding }) => {
-                kept.check_refs(&step, &params, before)?;
+                kept.check_refs(&step, &params)?;
                 let last = kept.last.map(|(h, _)| h);
                 let params = fill_refs(&params, last, &kept.bindings, &mut runtime_budget).map_err(|e| entry_error(index, e))?;
                 (id, params, binding.map(|b| (index, b)))
@@ -765,9 +798,10 @@ fn run_connected(a: &RunArgs, addr: &str, file_steps: Vec<FileCmd>, io: &mut Str
         // never recorded as the drawing switched to. Such handles are never filled in.
         let of = if chains && !returned.is_empty() {
             let after = app.open_drawing(&step)?;
-            before.filter(|b| after == Some(*b))
+            kept.saw(after);
+            before.filter(|b| after == Some(*b)).map_or(Origin::Unknown, Origin::Open)
         } else {
-            None
+            Origin::Unknown
         };
         if let Some((index, spec)) = binding {
             kept.bind(spec, &returned, of).map_err(|e| entry_error(index, e))?;
