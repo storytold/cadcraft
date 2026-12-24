@@ -9,7 +9,7 @@ use crate::{CadApp, Pick};
 
 /// IMAGE (without JSON parameters) opens the palette. The automation command still lists files.
 pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
-    if params.is_null() && cadcraft_engine::cmd::resolve_alias(id) == "image" {
+    if params.is_null() && cadcraft_engine::cmd::resolve_alias(id.trim_start_matches(['_', '.'])) == "image" {
         return Some(crate::docking::command(app, false, &json!({"operation": "open", "panel": Panel::Images.id()})));
     }
     None
@@ -26,7 +26,7 @@ struct Row {
 
 type Rows = ((u64, u64), std::sync::Arc<Vec<Row>>);
 
-/// List the file references of the whole drawing, as the original manager did.
+/// List the file references of the whole drawing, as in the author's earlier CADCraft manager (Dievartis/cadcraft).
 fn rows(app: &mut CadApp, ui: &egui::Ui) -> std::sync::Arc<Vec<Row>> {
     let Ok(st) = app.session.state() else { return Default::default() };
     let key = (st.uid, st.revision);
@@ -80,6 +80,46 @@ impl Default for ImportSizing {
     }
 }
 
+/// Keep the host's asynchronous picker separate from the engine's IMAGEATTACH command.
+/// pick_then binds the drawing. Also check the layout and viewport before using its answer.
+fn pick_image(app: &mut CadApp, sizing: ImportSizing) -> Option<Result<Value, String>> {
+    let state = app.session.try_state()?;
+    let target = (state.uid, state.space.clone(), state.mspace);
+    app.pick_then(Pick::Image, move |app, picked| {
+        if !app.session.try_state().is_some_and(|s| (s.uid, &s.space, s.mspace) == (target.0, &target.1, target.2)) {
+            return Err(crate::tl!("The drawing space changed. Choose the image again.").to_string());
+        }
+        let path = crate::xrefs::relative_to_host(app, &picked);
+        app.run("imageattach", json!({"path": path, "dpi": sizing.dpi, "autoDpi": sizing.automatic, "unitMm": sizing.unit_mm}))
+    })
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ImageSelection {
+    None,
+    One(Handle),
+    Multiple,
+}
+
+// A file can have many independent placements. Follow the visible selection in the
+// editing space, including inside a layout viewport, without changing the drawing.
+fn image_selection(app: &CadApp) -> ImageSelection {
+    let Some(store) = app.session.doc().ok().and_then(|d| d.space(&app.session.space())) else { return ImageSelection::None };
+    let mut images = app.session.selection().into_iter().filter(|h| store.get(*h).is_some_and(|e| matches!(e.kind, EntityKind::Image(_))));
+    match (images.next(), images.next()) {
+        (Some(_), Some(_)) => ImageSelection::Multiple,
+        (Some(h), None) => ImageSelection::One(h),
+        _ => ImageSelection::None,
+    }
+}
+
+fn placement_label(app: &CadApp, h: Handle) -> String {
+    match app.session.doc().ok().and_then(|d| d.entity(h)).map(|e| &e.kind) {
+        Some(EntityKind::Image(i)) => format!("{}  ({:.2}, {:.2})", h.hex(), i.insert.x, i.insert.y),
+        _ => h.hex(),
+    }
+}
+
 pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
     let Some(uid) = app.session.try_state().map(|st| st.uid) else {
         ui.label(crate::tl!("No drawing is open."));
@@ -103,10 +143,33 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
     let rows = rows(app, ui);
     let search_id = egui::Id::unique("raster-image-search");
     let mut search = ui.data(|d| d.get_temp::<String>(search_id)).unwrap_or_default();
-    let query = search.to_lowercase();
-    let visible = |r: &Row| query.is_empty() || r.name.to_lowercase().contains(&query) || r.path.to_lowercase().contains(&query);
     let selected_id = egui::Id::unique("raster-image-selection");
     let mut selected: Option<(u64, String)> = ui.data(|d| d.get_temp(selected_id));
+    let handle_id = egui::Id::unique("raster-image-placement");
+    let pick_id = egui::Id::unique("raster-image-canvas-selection");
+    let pick = image_selection(app);
+    // Only a change on the canvas supersedes an explicit choice in the palette.
+    let changed = ui.data_mut(|d| {
+        let last = d.get_temp::<(u64, ImageSelection)>(pick_id);
+        d.insert_temp(pick_id, (uid, pick));
+        last != Some((uid, pick))
+    });
+    if changed {
+        ui.data_mut(|d| d.remove::<(Handle, usize)>(handle_id));
+        if let ImageSelection::One(h) = pick
+            && let Some(e) = app.session.doc().ok().and_then(|d| d.entity(h))
+            && let EntityKind::Image(i) = &e.kind
+            && let Some(row) = rows.iter().find(|r| r.path == i.path)
+        {
+            let query = search.to_lowercase();
+            if !row.name.to_lowercase().contains(&query) && !row.path.to_lowercase().contains(&query) {
+                search.clear();
+            }
+            selected = Some((uid, row.path.clone()));
+        }
+    }
+    let query = search.to_lowercase();
+    let visible = |r: &Row| query.is_empty() || r.name.to_lowercase().contains(&query) || r.path.to_lowercase().contains(&query);
     if !selected.as_ref().is_some_and(|(id, path)| *id == uid && rows.iter().any(|r| &r.path == path && visible(r))) {
         selected = rows.iter().find(|r| visible(r)).map(|r| (uid, r.path.clone()));
     }
@@ -126,27 +189,25 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
                 .collect()
         })
         .unwrap_or_default();
-    let handle_id = egui::Id::unique("raster-image-placement");
-    let mut handle = ui.data(|d| d.get_temp::<(u64, Handle)>(handle_id)).filter(|(id, h)| *id == uid && placements.contains(h)).map(|(_, h)| h);
-    if handle.is_none() && placements.len() == 1 {
-        handle = placements.first().copied();
-    }
+    // COPY clears the drawing selection. Do not silently keep editing the
+    // original when it is no longer the only placement of the file.
+    let mut handle = match pick {
+        ImageSelection::One(h) if changed && placements.contains(&h) => Some(h),
+        ImageSelection::Multiple => None,
+        _ if placements.len() == 1 => placements.first().copied(),
+        _ => ui
+            .data(|d| d.get_temp::<(Handle, usize)>(handle_id))
+            .filter(|(h, count)| *count == placements.len() && placements.contains(h))
+            .map(|(h, _)| h),
+    };
     let can_attach = app.services.pick_image.is_some();
     ui.horizontal_wrapped(|ui| {
         if ui.add_enabled(can_attach, egui::Button::new(crate::tl!("Attach..."))).clicked()
-            && let Some(Err(e)) = app.pick_then(Pick::Image, move |app, path| {
-                app.run("imageattach", json!({"path": path, "dpi": sizing.dpi, "autoDpi": sizing.automatic, "unitMm": sizing.unit_mm}))
-            })
+            && let Some(Err(e)) = pick_image(app, sizing)
         {
             app.set_status(e);
         }
-        if ui.add_enabled(selected_path.is_some() && !app.services.no_file_system, egui::Button::new(crate::tl!("Reload"))).clicked()
-            && let Some(path) = selected_path
-            && let Err(e) = app.run("imagereload", json!({"path": path}))
-        {
-            app.set_status(e);
-        }
-        if ui.add_enabled(handle.is_some(), egui::Button::new(crate::tl!("Detach"))).clicked()
+        if ui.add_enabled(handle.is_some(), egui::Button::new(crate::tl!("Erase this placement"))).clicked()
             && let Some(h) = handle
             && let Err(e) = app.run("erase", json!({"handles": [h.hex()]}))
         {
@@ -191,9 +252,9 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
             d.remove::<(u64, String)>(selected_id);
         }
     });
-    // The handles above belong to the previous row. Do not edit or detach one on a row switch.
+    // The handles above belong to the previous row. Do not edit or erase one on a row switch.
     if previous != selected {
-        ui.data_mut(|d| d.remove::<(u64, Handle)>(handle_id));
+        ui.data_mut(|d| d.remove::<(Handle, usize)>(handle_id));
         ui.ctx().request_repaint();
         return;
     }
@@ -206,84 +267,124 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
     ui.label(crate::tl!("Path:"));
     ui.label(&row.path);
     ui.label(crate::tf!("Status: {status}", status = status_label(&row.status)));
-    ui.label(crate::tf!("{count} reference(s)", count = row.references));
+    ui.label(crate::i18n::count(row.references as u64, "{n} reference", "{n} references"));
+    if pick == ImageSelection::Multiple {
+        ui.label(crate::tl!("Select one image in the drawing, or clear the selection to choose a placement here."));
+        return;
+    }
     if placements.len() > 1 {
         let label = ui.label(crate::tl!("Placement to edit"));
         egui::ComboBox::from_id_salt("image-reference-choice")
-            .selected_text(handle.map_or_else(|| crate::tl!("Select a placement").to_string(), |h| h.hex()))
+            .selected_text(handle.map_or_else(|| crate::tl!("Select a placement").to_string(), |h| placement_label(app, h)))
             .show_ui(ui, |ui| {
                 for h in &placements {
-                    ui.selectable_value(&mut handle, Some(*h), h.hex());
+                    ui.selectable_value(&mut handle, Some(*h), placement_label(app, *h));
                 }
             })
             .response
             .labelled_by(label.id);
     }
+    ui.data_mut(|d| match handle {
+        Some(h) => {
+            d.insert_temp(handle_id, (h, placements.len()));
+        }
+        None => d.remove::<(Handle, usize)>(handle_id),
+    });
     if let Some(h) = handle {
-        ui.data_mut(|d| d.insert_temp(handle_id, (uid, h)));
         let image = app.session.doc().ok().and_then(|d| d.entity(h)).and_then(|e| match &e.kind {
-            EntityKind::Image(i) => Some(i.clone()),
+            EntityKind::Image(i) => Some((i.clone(), e.common.image_position_locked())),
             _ => None,
         });
-        if let Some(image) = image {
-            ui.push_id((uid, h.hex()), |ui| edit_placement(app, ui, h, &image));
+        if let Some((image, locked)) = image {
+            ui.push_id((uid, h.hex()), |ui| edit_placement(app, ui, h, &image, locked));
         }
     } else {
-        ui.label(crate::tl!("Select a placement in the current space to edit or detach it."));
+        ui.label(crate::tl!("Select a placement in the current space to edit or erase it."));
     }
     ui.separator();
     ui.label(RichText::new(crate::tl!("Plot / PDF")).strong());
     ui.label(crate::tl!("The loaded image is included in PDF output when its layer is plotted."));
 }
 
-/// The placement and display controls from the fork; each change goes through IMAGEEDIT.
-fn edit_placement(app: &mut CadApp, ui: &mut egui::Ui, handle: Handle, image: &cadcraft_engine::doc::Image) {
+/// A number belongs to the widget during a drag or text edit. Only the final change
+/// reaches IMAGEEDIT. A different placement or a drawing revision invalidates the draft.
+fn edit_number<T: Copy + PartialEq + Send + Sync + 'static>(
+    ui: &mut egui::Ui,
+    key: &str,
+    revision: u64,
+    initial: T,
+    show: impl FnOnce(&mut egui::Ui, &mut T) -> egui::Response,
+) -> Option<T> {
+    let id = ui.make_persistent_id(("image-edit", key));
+    let pending = ui.data(|d| d.get_temp::<(u64, T)>(id)).filter(|(rev, _)| *rev == revision);
+    let mut value = pending.map_or(initial, |(_, v)| v);
+    let response = show(ui, &mut value);
+    if !response.changed() && pending.is_none() {
+        return None;
+    }
+    if !response.drag_stopped() && !response.lost_focus() && (response.dragged() || response.is_pointer_button_down_on() || response.has_focus()) {
+        ui.data_mut(|d| d.insert_temp(id, (revision, value)));
+        return None;
+    }
+    ui.data_mut(|d| d.remove::<(u64, T)>(id));
+    (value != initial).then_some(value)
+}
+
+/// Placement controls adapted from the author's earlier CADCraft work (Dievartis/cadcraft).
+fn edit_placement(app: &mut CadApp, ui: &mut egui::Ui, handle: Handle, image: &cadcraft_engine::doc::Image, locked: bool) {
+    let Some(revision) = app.session.try_state().map(|st| st.revision) else { return };
     let mut params = json!({"handle": handle.hex()});
     egui::CollapsingHeader::new(crate::tl!("Placement")).default_open(true).show(ui, |ui| {
-        let mut x = image.insert.x;
-        let mut y = image.insert.y;
-        let mut changed = false;
-        ui.horizontal_wrapped(|ui| {
-            let label = ui.label("X:");
-            changed |= ui.add(egui::DragValue::new(&mut x)).labelled_by(label.id).changed();
-            let label = ui.label("Y:");
-            changed |= ui.add(egui::DragValue::new(&mut y)).labelled_by(label.id).changed();
-        });
-        if changed {
-            params["insert"] = json!([x, y, image.insert.z]);
+        if locked {
+            ui.label(crate::tl!("Image position is locked."));
         }
-        let old_width = image.size.x * image.u.xy().len();
-        let old_height = image.size.y * image.v.xy().len();
-        let (mut width, mut height) = (old_width, old_height);
-        let lock_id = egui::Id::unique("image-aspect-lock");
-        let mut lock: bool = ui.data(|d| d.get_temp(lock_id)).unwrap_or(true);
-        ui.checkbox(&mut lock, crate::tl!("Lock aspect ratio"));
-        ui.data_mut(|d| d.insert_temp(lock_id, lock));
-        let mut width_changed = false;
-        let mut height_changed = false;
-        ui.horizontal_wrapped(|ui| {
-            let label = ui.label(crate::tl!("Width:"));
-            width_changed = ui.add(egui::DragValue::new(&mut width).range(0.000001..=1e12)).labelled_by(label.id).changed();
-            let label = ui.label(crate::tl!("Height:"));
-            height_changed = ui.add(egui::DragValue::new(&mut height).range(0.000001..=1e12)).labelled_by(label.id).changed();
-        });
-        if width_changed || height_changed {
-            if lock && old_width > 0.0 && old_height > 0.0 {
-                if width_changed {
-                    height = old_height * width / old_width;
-                } else {
-                    width = old_width * height / old_height;
+        ui.add_enabled_ui(!locked, |ui| {
+            let number = |ui: &mut egui::Ui, key: &str, label: &str, initial: f64| {
+                let label = ui.label(label);
+                edit_number(ui, key, revision, initial, |ui, value| {
+                    let drag = egui::DragValue::new(value);
+                    let drag = match key {
+                        "width" | "height" => drag.range(0.000001..=1e12),
+                        "rotation" => drag.suffix("°"),
+                        _ => drag,
+                    };
+                    ui.add(drag).labelled_by(label.id)
+                })
+            };
+            ui.horizontal_wrapped(|ui| {
+                let x = number(ui, "x", crate::tl!("X:"), image.insert.x);
+                let y = number(ui, "y", crate::tl!("Y:"), image.insert.y);
+                if x.is_some() || y.is_some() {
+                    params["insert"] = json!([x.unwrap_or(image.insert.x), y.unwrap_or(image.insert.y), image.insert.z]);
                 }
-            }
-            params["width"] = json!(width);
-            params["height"] = json!(height);
-        }
-        let mut angle = image.u.y.atan2(image.u.x).to_degrees();
-        ui.horizontal_wrapped(|ui| {
-            let label = ui.label(crate::tl!("Rotation:"));
-            if ui.add(egui::DragValue::new(&mut angle).suffix("°")).labelled_by(label.id).changed() {
-                params["rotation"] = json!(angle);
-            }
+            });
+            let old_width = image.size.x * image.u.xy().len();
+            let old_height = image.size.y * image.v.xy().len();
+            let lock_id = egui::Id::unique("image-aspect-lock");
+            let mut lock: bool = ui.data(|d| d.get_temp(lock_id)).unwrap_or(true);
+            ui.checkbox(&mut lock, crate::tl!("Lock aspect ratio"));
+            ui.data_mut(|d| d.insert_temp(lock_id, lock));
+            ui.horizontal_wrapped(|ui| {
+                let width = number(ui, "width", crate::tl!("Width:"), old_width);
+                let height = number(ui, "height", crate::tl!("Height:"), old_height);
+                if width.is_some() || height.is_some() {
+                    let (mut w, mut h) = (width.unwrap_or(old_width), height.unwrap_or(old_height));
+                    if lock && old_width > 0.0 && old_height > 0.0 {
+                        if width.is_some() {
+                            h = old_height * w / old_width;
+                        } else {
+                            w = old_width * h / old_height;
+                        }
+                    }
+                    params["width"] = json!(w);
+                    params["height"] = json!(h);
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                if let Some(angle) = number(ui, "rotation", crate::tl!("Rotation:"), image.u.y.atan2(image.u.x).to_degrees()) {
+                    params["rotation"] = json!(angle);
+                }
+            });
         });
     });
     egui::CollapsingHeader::new(crate::tl!("Display")).default_open(true).show(ui, |ui| {
@@ -292,8 +393,7 @@ fn edit_placement(app: &mut CadApp, ui: &mut egui::Ui, handle: Handle, image: &c
             ("contrast", crate::tl!("Contrast"), image.contrast),
             ("fade", crate::tl!("Fade"), image.fade),
         ] {
-            let mut value = initial;
-            if ui.add(egui::Slider::new(&mut value, 0..=100).text(label)).changed() {
+            if let Some(value) = edit_number(ui, key, revision, initial, |ui, v| ui.add(egui::Slider::new(v, 0..=100).text(label))) {
                 params[key] = json!(value);
             }
         }
@@ -320,6 +420,172 @@ fn edit_placement(app: &mut CadApp, ui: &mut egui::Ui, handle: Handle, image: &c
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui_kittest::kittest::{Queryable, by};
+
+    #[test]
+    fn image_manager_prefixes_open_the_panel_without_changing_json_listing() -> Result<(), String> {
+        for name in ["_IMAGE", ".IMAGE", "_.IM"] {
+            let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+            assert!(route(&mut app, name, &json!({})).is_none());
+            route(&mut app, name, &Value::Null).ok_or("missing route")??;
+            assert!(app.ui.docking.layout().contains(&Panel::Images));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn image_manager_attach_uses_the_project_path_and_file_dpi() {
+        let folder = std::env::temp_dir().join("cadcraft-image-project");
+        let file = folder.join("plan.png");
+        let services = crate::Services { pick_image: Some(Box::new(move || Some(file.to_string_lossy().into_owned()))), ..Default::default() };
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), services);
+        app.session.state_mut().unwrap().path = Some(folder.join("drawing.dxf").to_string_lossy().into_owned());
+        // An already loaded file is reused only if the relative reference matches.
+        let raster = cadcraft_engine::doc::Raster::new(2, 1, vec![255; 8]).unwrap().with_dpi(Some([254.0, 254.0]));
+        app.session.doc_mut().unwrap().rasters.insert("plan.png", std::sync::Arc::new(raster));
+        let result = pick_image(&mut app, ImportSizing::default()).unwrap().unwrap();
+        assert_eq!(result["path"], "plan.png");
+        assert!((result["size"][0].as_f64().unwrap() - 0.2).abs() < 1e-9);
+    }
+
+    #[test]
+    fn image_manager_rejects_a_picker_answer_after_a_layout_change() {
+        let services = crate::Services {
+            pick_image: Some(Box::new(|| None)),
+            start_pick: Some(Box::new(|_, answer| answer(Some("maps/plan.png".into())))),
+            ..Default::default()
+        };
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), services);
+        pick_image(&mut app, ImportSizing::default()).unwrap().unwrap();
+        app.session.state_mut().unwrap().space = cadcraft_engine::doc::Space::Paper("Layout1".into());
+        app.finish_pick(&egui::Context::default());
+        assert!(app.status.as_ref().is_some_and(|(msg, _)| msg.contains("drawing space changed")));
+        assert_eq!(app.run("image", json!({})).unwrap()["images"], json!([]));
+    }
+
+    fn panel_harness(app: CadApp) -> egui_kittest::Harness<'static, CadApp> {
+        egui_kittest::Harness::builder()
+            .with_size(egui::vec2(650.0, 850.0))
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::theme::install_fonts(ctx, "en");
+            })
+            .build_ui_state(|ui, app: &mut CadApp| section(app, ui), app)
+    }
+
+    #[test]
+    fn image_manager_erases_only_the_chosen_placement() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        let image = cadcraft_engine::doc::Image { name: "Map".into(), path: "map.png".into(), ..Default::default() };
+        let first = app.session.add_entity(EntityKind::Image(image.clone())).unwrap();
+        let second = app.session.add_entity(EntityKind::Image(image)).unwrap();
+        let mut harness = panel_harness(app);
+        harness.run();
+        harness.get(by().role(egui::accesskit::Role::ComboBox).label("Placement to edit")).click();
+        harness.run();
+        harness.get_by_label(&placement_label(harness.state(), first)).click();
+        harness.run();
+        harness.get_by_label("Erase this placement").click();
+        harness.run();
+        let d = harness.state().session.doc().unwrap();
+        assert!(d.entity(first).is_none() && d.entity(second).is_some());
+        harness.state_mut().run("undo", json!({})).unwrap();
+        assert!(harness.state().session.doc().unwrap().entity(first).is_some());
+    }
+
+    #[test]
+    fn image_manager_copy_contrast_follows_the_selected_placement() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        let image = cadcraft_engine::doc::Image { name: "Map".into(), path: "map.png".into(), ..Default::default() };
+        let original = app.session.add_entity(EntityKind::Image(image)).unwrap();
+        let mut harness = panel_harness(app);
+        harness.run();
+        let result = harness.state_mut().run("copy", json!({"handles": [original.hex()], "delta": [20, 0], "count": 2})).unwrap();
+        let copy = |i: usize| Handle::parse_hex(result["handles"][i].as_str().unwrap()).unwrap();
+        let (middle, last) = (copy(0), copy(1));
+        harness.state_mut().session.set_selection(vec![last]);
+        harness.run();
+        let rect = harness.get(by().role(egui::accesskit::Role::Slider).label("Contrast")).rect();
+        harness.hover_at(rect.center());
+        harness.run();
+        harness.drag_at(rect.center());
+        harness.step();
+        harness.hover_at(rect.center() + egui::vec2(rect.width() * 0.3, 0.0));
+        harness.step();
+        harness.drop_at(rect.center() + egui::vec2(rect.width() * 0.3, 0.0));
+        harness.run();
+        let contrasts = |app: &CadApp| {
+            [original, middle, last].map(|h| match &app.session.doc().unwrap().entity(h).unwrap().kind {
+                EntityKind::Image(i) => i.contrast,
+                _ => panic!("expected an image"),
+            })
+        };
+        let values = contrasts(harness.state());
+        assert!(matches!(values, [50, 50, 51..=100]), "contrasts: {values:?}");
+        harness.state_mut().run("undo", json!({})).unwrap();
+        assert_eq!(contrasts(harness.state()), [50; 3]);
+    }
+
+    #[test]
+    fn image_manager_copy_requires_an_unambiguous_target() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        let image = cadcraft_engine::doc::Image { name: "Map".into(), path: "map.png".into(), ..Default::default() };
+        let original = app.session.add_entity(EntityKind::Image(image)).unwrap();
+        let mut harness = panel_harness(app);
+        harness.run();
+        let result = harness.state_mut().run("copy", json!({"handles": [original.hex()], "delta": [20, 0]})).unwrap();
+        let copy = Handle::parse_hex(result["handles"][0].as_str().unwrap()).unwrap();
+        harness.run();
+        assert!(harness.query(by().role(egui::accesskit::Role::Slider).label("Contrast")).is_none());
+        harness.state_mut().session.set_selection(vec![copy]);
+        harness.run();
+        assert!(harness.query(by().role(egui::accesskit::Role::Slider).label("Contrast")).is_some());
+        harness.state_mut().session.set_selection(vec![original, copy]);
+        harness.run();
+        assert!(harness.query(by().role(egui::accesskit::Role::Slider).label("Contrast")).is_none());
+        harness.state_mut().session.set_selection(vec![]);
+        harness.run();
+        assert!(harness.query(by().role(egui::accesskit::Role::Slider).label("Contrast")).is_none());
+        harness.get(by().role(egui::accesskit::Role::ComboBox).label("Placement to edit")).click();
+        harness.run();
+        harness.get_by_label(&placement_label(harness.state(), copy)).click();
+        harness.run();
+        harness.get_by_label("Erase this placement").click();
+        harness.run();
+        let d = harness.state().session.doc().unwrap();
+        assert!(d.entity(original).is_some() && d.entity(copy).is_none());
+    }
+
+    #[test]
+    fn image_manager_one_drag_is_one_undo_step() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        let image = cadcraft_engine::doc::Image { name: "Map".into(), path: "map.png".into(), ..Default::default() };
+        let h = app.session.add_entity(EntityKind::Image(image)).unwrap();
+        let brightness = |app: &CadApp| match &app.session.doc().unwrap().entity(h).unwrap().kind {
+            EntityKind::Image(i) => i.brightness,
+            _ => panic!("expected an image"),
+        };
+        let initial = brightness(&app);
+        let mut harness = panel_harness(app);
+        harness.run();
+        let rect = harness.get(by().role(egui::accesskit::Role::Slider).label("Brightness")).rect();
+        harness.hover_at(rect.center());
+        harness.run();
+        harness.drag_at(rect.center());
+        harness.step();
+        let mut at = rect.center();
+        for i in 1..=3 {
+            at.x = rect.center().x + rect.width() * (i as f32 * 0.1);
+            harness.hover_at(at);
+            harness.step();
+            assert_eq!(brightness(harness.state()), initial);
+        }
+        harness.drop_at(at);
+        harness.run();
+        assert!(brightness(harness.state()) > initial);
+        harness.state_mut().run("undo", json!({})).unwrap();
+        assert_eq!(brightness(harness.state()), initial);
+    }
 
     #[test]
     fn image_palette_keeps_the_headless_listing_available() -> Result<(), String> {

@@ -27,7 +27,7 @@ pub enum Kind {
     Image { index: u32 },
 }
 
-/// Per-placement adjustment, using the image manager's brightness/contrast curve.
+/// Per-placement adjustment, using the curve from the author's earlier CADCraft work (Dievartis/cadcraft).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ImageTone {
     pub brightness: u8,
@@ -220,6 +220,28 @@ impl DisplayList {
     pub fn fill_outlines(&self, p: &DPrim) -> Vec<Vec<Vec2>> {
         match p.kind {
             Kind::Tris | Kind::Mask => outline::fill_outlines(self.points(p)),
+            _ => Vec::new(),
+        }
+    }
+    /// [`DisplayList::fill_outlines`] inside `win`: what lies in `win` of the boundary of the
+    /// region filled. Only the triangles whose box meets `win` are outlined: an edge in `win`
+    /// belongs only to such triangles, so it is boundary here when it is in the whole outline,
+    /// and the edges left by the others lie on them, outside `win`. A pick near a point outlines
+    /// the part of a wide polyline of twenty thousand vertices around it, not all of it.
+    pub fn fill_outlines_near(&self, p: &DPrim, win: &Bounds2) -> Vec<Vec<Vec2>> {
+        match p.kind {
+            Kind::Tris | Kind::Mask => {
+                let near: Vec<Vec2> = self
+                    .points(p)
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .filter(|t| Bounds2::from_points(t.iter().copied()).intersects(win))
+                    .flatten()
+                    .copied()
+                    .collect();
+                outline::fill_outlines(&near)
+            }
             _ => Vec::new(),
         }
     }

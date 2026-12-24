@@ -10,6 +10,7 @@ use cadcraft_render::{DisplayList, Kind};
 use egui::{Color32, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
 
 use crate::CadApp;
+use crate::gpu::Weights;
 use crate::theme::Tokens;
 
 mod area_fill;
@@ -37,7 +38,7 @@ use dyn_boxes::dynamic_input;
 pub(crate) use dyn_boxes::length_units;
 use grid::draw_grid;
 use grips::{click_grip, draw_selection_grips, grip_at, grip_menu, grip_options};
-use list::{AnnoOthers, OnlyList, PrimIndex, draw_anno_others, ensure_list, rebuilt_preview};
+use list::{AnnoOthers, OnlyList, PrimIndex, draw_anno_others, ensure_list, rebuilt_preview, weights};
 #[cfg(test)]
 use list::{preview_options, prims_of};
 use pick::{array_at, edit_text_at, hatch_at, wheel_zoom_points};
@@ -141,6 +142,11 @@ pub struct CanvasState {
     hl_origin: Vec2,
     /// Selected infinite lines (clipped and drawn on the CPU each frame).
     hl_infinite: Vec<usize>,
+    /// The model-space hover highlight on the GPU, as `hl_*` for the selection.
+    hover_hl_key: Option<u64>,
+    hover_hl_slot: crate::gpu::MeshSlot,
+    hover_hl_origin: Vec2,
+    hover_hl_infinite: Vec<usize>,
     /// The selection and hover highlights inside the active MSPACE viewport (see [`VpHighlight`]).
     vp_sel: VpHighlight,
     vp_hover: VpHighlight,
@@ -252,9 +258,10 @@ impl CanvasState {
         self.vp.key.and(self.vp.paper_bounds()).map(|b| (b, self.vp.builds))
     }
 
-    /// The details card for the object under the cursor: its title and (label, value) rows.
+    /// The details card for the object under the cursor: its title and (label, value) rows. `None`
+    /// until the cursor has rested on the object and the card is worked out.
     pub fn hover_details(&self) -> Option<(&str, &[(String, String)])> {
-        self.hover_details.as_ref().map(|t| (t.title.as_str(), t.rows.as_slice()))
+        self.hover_details.as_ref().filter(|t| t.described).map(|t| (t.title.as_str(), t.rows.as_slice()))
     }
 
     /// Open the selection cycling list over `items` at `at`, as a click over them does.
@@ -295,7 +302,7 @@ impl CanvasState {
             if let Ok(mut slot) = self.mesh_slot.lock() {
                 *slot = Some(m.data);
             }
-            self.mesh_key = Some(list_mesh_key(&key, self.list_gen, m.origin, m.bg, m.lwdisplay));
+            self.mesh_key = Some(list_mesh_key(&key, self.list_gen, m.origin, m.bg, m.weights));
             self.mesh_origin = m.origin;
             self.mesh_ms = m.ms;
             self.infinite = m.infinite;
@@ -499,6 +506,7 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
     // The active viewport's contents, drawn apart from the layout's list, under its own objects.
     // `masked`: its outline is in the stencil buffer this frame.
     let mut masked = false;
+    let weights = weights(&app.session, xf_paper.scale);
     if let Some(only) = app.session.display_only() {
         // A command that shows only some objects while it runs (DVIEW's preview set): those,
         // in the view being changed (inside the active viewport, clipped to it).
@@ -515,18 +523,18 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
                 active_vp.as_ref().zip(active_clip.as_ref()).map(|(vp, c)| c.polygon().iter().map(|q| vp.paper_to_model(*q)).collect::<Vec<_>>());
             app.canvas.only.update(st, &only, scale, outline.as_deref());
         }
-        draw_list(&painter.with_clip_rect(clip), &xf, &app.canvas.only.list, bg, app.session.settings.lwdisplay);
+        draw_list(&painter.with_clip_rect(clip), &xf, &app.canvas.only.list, bg, weights);
     } else {
         if let Some(f) = ensure_vp_content(app, &xf_paper, ui.ctx()) {
             let gpu = app.canvas.gpu.is_some();
             let clipped = painter.with_clip_rect(f.on_screen.intersect(rect));
-            draw_vp_content(&mut app.canvas.vp, gpu, &clipped, &f, &xf_paper, bg, app.session.settings.lwdisplay);
+            draw_vp_content(&mut app.canvas.vp, gpu, &clipped, &f, &xf_paper, bg, weights);
             masked = gpu && f.outline.is_some();
         }
         if app.canvas.gpu.is_some() {
-            draw_list_gpu(&mut app.canvas, painter, &xf_paper, bg, app.session.settings.lwdisplay);
+            draw_list_gpu(&mut app.canvas, painter, &xf_paper, bg, weights);
         } else if let Some(list) = &app.canvas.list {
-            draw_list(painter, &xf_paper, list, bg, app.session.settings.lwdisplay);
+            draw_list(painter, &xf_paper, list, bg, weights);
         }
     }
     if let Some(vp) = &active_vp {
@@ -576,7 +584,7 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
                     let list_id = c.vp_sel.list_gen | 1 << 63;
                     let stencil = if masked { crate::gpu::Stencil::Inside } else { crate::gpu::Stencil::Off };
                     let hl = (&mut c.hl_key, &c.hl_slot, &mut c.hl_origin, &mut c.hl_infinite);
-                    draw_highlight_gpu(&clipped, &xf, list, list_id, all, sel, t.selection, look, hl, stencil);
+                    draw_highlight_gpu(&clipped, &xf, list, list_id, all, sel, t.selection, look, hl, stencil, crate::gpu::LAYER_HIGHLIGHT);
                     draw_highlight(&clipped, &xf, list, &c.hl_infinite, t.selection, look);
                 } else {
                     draw_highlight(&clipped, &xf, list, &all(), t.selection, look);
@@ -594,6 +602,10 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
         hl_slot,
         hl_origin,
         hl_infinite,
+        hover_hl_key,
+        hover_hl_slot,
+        hover_hl_origin,
+        hover_hl_infinite,
         anno_others,
         ..
     } = &mut app.canvas
@@ -603,7 +615,26 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
         } else if let Some(h) = *hover
             && !sel.contains(&h)
         {
-            draw_highlight(painter, &xf, list, &prim_index.prims(*list_gen, list, &[h]), t.hover, preview_look);
+            if gpu.is_some() {
+                let hl = (hover_hl_key, &*hover_hl_slot, hover_hl_origin, &mut *hover_hl_infinite);
+                let prims = || prim_index.prims(*list_gen, list, &[h]);
+                draw_highlight_gpu(
+                    painter,
+                    &xf,
+                    list,
+                    *list_gen,
+                    prims,
+                    &[h],
+                    t.hover,
+                    preview_look,
+                    hl,
+                    crate::gpu::Stencil::Off,
+                    crate::gpu::LAYER_HOVER,
+                );
+                draw_highlight(painter, &xf, list, hover_hl_infinite, t.hover, preview_look);
+            } else {
+                draw_highlight(painter, &xf, list, &prim_index.prims(*list_gen, list, &[h]), t.hover, preview_look);
+            }
         }
         if let Some(look) = selection_look {
             if !sel.is_empty() {
@@ -623,6 +654,7 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
                     look,
                     hl,
                     crate::gpu::Stencil::Off,
+                    crate::gpu::LAYER_HIGHLIGHT,
                 );
                 draw_highlight(painter, &xf, list, hl_infinite, t.selection, look);
             } else {
@@ -637,6 +669,7 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
     let ui = &mut *frame.ui;
     let painter = frame.painter;
     let t = frame.tokens;
+    let paper_for_aids = aid_paper(app, paper_rect);
     let rect = frame.rect;
     let full = frame.full;
     let tiles = frame.tiles;
@@ -706,7 +739,7 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
     {
         // A stretched grip shows its dimensions instead of the pointer boxes; a prompt asking for
         // a distance shows its one field and keeps the prompt and its options.
-        let fields = crate::grip_dyn::draw(app, painter);
+        let fields = crate::grip_dyn::draw(app, painter, AidSurface { model: t.canvas, paper: paper_for_aids });
         if !fields || app.session.current_prompt().is_some_and(|p| p.distance) {
             dynamic_input(app, painter, hp, fields);
         }
@@ -775,6 +808,54 @@ fn unit_circle(xf: &Xf, base: Vec2, r: f64) -> Option<UnitArc> {
         .collect();
     // Wrapped into one turn, so the pattern's seam stays at angle 0 wherever the view lies.
     Some(UnitArc { pts, along: radius * start.rem_euclid(TAU) })
+}
+
+/// The sheet the aids are drawn over: while a comparison is shown it dims the whole view, sheet
+/// and surround alike, so they are then drawn as on a drawing area with no sheet.
+fn aid_paper(app: &CadApp, paper_rect: Option<Rect>) -> Option<Rect> {
+    if compare::shown(app).is_some() { None } else { paper_rect }
+}
+
+/// What the drawing-area aids (grip dimension lines, the unit circle) are drawn over: the model
+/// background, or on a layout tab the sheet with the grey surround around it. No one ink holds
+/// 3:1 on both the white sheet and the surround, so [`AidSurface::paint`] draws the aids once per
+/// region with the ink of the surface that region shows.
+#[derive(Clone, Copy)]
+pub(crate) struct AidSurface {
+    pub model: Color32,
+    pub paper: Option<Rect>,
+}
+
+impl AidSurface {
+    /// `draw` is called with a painter clipped to one region and the (ink, faint ink) pair for it:
+    /// once for the model background, or once for the part of the clip over the sheet and once for
+    /// each of up to four strips of it over the surround.
+    pub fn paint(&self, painter: &egui::Painter, t: &Tokens, mut draw: impl FnMut(&egui::Painter, (Color32, Color32))) {
+        let Some(paper) = self.paper else { return draw(painter, t.aids_over(self.model)) };
+        for (region, on_sheet) in Self::regions(painter.clip_rect(), paper) {
+            let ink = if on_sheet { t.aids_over(t.paper) } else { Tokens::aids_over_sheet_surround() };
+            draw(&painter.with_clip_rect(region), ink);
+        }
+    }
+
+    /// The parts of `clip` over the sheet (`true`) and over the surround (`false`): they do not
+    /// overlap and together cover `clip` exactly. Empty parts are left out.
+    fn regions(clip: Rect, paper: Rect) -> Vec<(Rect, bool)> {
+        let inner = clip.intersect(paper);
+        if inner.width() <= 0.0 || inner.height() <= 0.0 {
+            return vec![(clip, false)];
+        }
+        [
+            (inner, true),
+            (Rect::from_min_max(clip.min, pos2(clip.max.x, inner.min.y)), false),
+            (Rect::from_min_max(pos2(clip.min.x, inner.max.y), clip.max), false),
+            (Rect::from_min_max(pos2(clip.min.x, inner.min.y), pos2(inner.min.x, inner.max.y)), false),
+            (Rect::from_min_max(pos2(inner.max.x, inner.min.y), pos2(clip.max.x, inner.max.y)), false),
+        ]
+        .into_iter()
+        .filter(|(r, _)| r.width() > 0.0 && r.height() > 0.0)
+        .collect()
+    }
 }
 
 /// The dashed unit circle ([`unit_circle`]) as shapes, its dashes running on unbroken round the
@@ -1013,6 +1094,8 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                             crate::dyngrips::click(app, g);
                         } else if let Some(g) = grip_at(app, &xf, Some(at)) {
                             click_grip(app, g, m.shift);
+                        } else if let Some(h) = crate::clipgrips::at(app, &xf, Some(at)) {
+                            crate::clipgrips::click(app, h);
                         }
                     }
                     continue;
@@ -1086,7 +1169,8 @@ pub(crate) fn focus_opened(app: &mut CadApp, ctx: &egui::Context) {
 /// visible (#1701), and so do the menus painted on the canvas itself (see [`over_canvas_menu`]).
 pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
-    let full = ui.available_rect_before_wrap();
+    let area = ui.available_rect_before_wrap();
+    let full = crate::cmdline::dock(app, area);
     // Tiled model viewports (VPORTS): the current tile is the drawing area below; `draw_tiles`
     // draws the others.
     let tiles = tile_rects(app, full);
@@ -1223,6 +1307,8 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
             crate::dyngrips::click(app, g);
         } else if let Some(g) = grip_at(app, &xf, hover_pos) {
             click_grip(app, g, mods.shift);
+        } else if let Some(h) = crate::clipgrips::at(app, &xf, hover_pos) {
+            crate::clipgrips::click(app, h);
         } else if let Err(e) = app.session.idle_click(raw_world.unwrap_or(p), mods.shift) {
             app.session.echo(e.to_string());
         }
@@ -1350,7 +1436,7 @@ fn press_takes(app: &mut CadApp, xf: &Xf, pos: Pos2) -> bool {
     if app.session.prompting() {
         return true;
     }
-    crate::dyngrips::at(app, xf, Some(pos)).is_none() && grip_at(app, xf, Some(pos)).is_none()
+    crate::dyngrips::at(app, xf, Some(pos)).is_none() && crate::clipgrips::at(app, xf, Some(pos)).is_none() && grip_at(app, xf, Some(pos)).is_none()
 }
 
 /// Toggle the unsnapped vertex under the pointer, or submit the normal snapped point.
@@ -1471,7 +1557,7 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
     }));
     ensure_list(app, &xf_paper, &views, ui.ctx());
     let sheet = app.canvas.list.as_ref().and_then(|l| l.sheet);
-    let surround = Color32::from_rgb(0x50, 0x57, 0x63);
+    let surround = crate::theme::SHEET_SURROUND;
     let (bg, paper_rect) = match sheet {
         Some(sh) => {
             // Paper space: grey surround, the sheet with a shadow, the printable area dashed.
@@ -1580,7 +1666,7 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
             let transparency = app.session.settings.transparency_display;
             draw_drag_gpu(&mut app.canvas, painter, &xf, &st.doc, &drag, (&app.session.clipboard, serial), bg, transparency);
             let list = rebuilt_preview(&st.doc, extra.iter(), scale);
-            draw_list(painter, &xf, &list, bg, false);
+            draw_list(painter, &xf, &list, bg, Weights::Off);
         }
     } else if let (Some(c), true) = (cursor, app.session.prompting()) {
         let ents = app.session.preview(c);
@@ -1592,7 +1678,7 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
                 painter.add(Shape::mesh(mesh));
             }
             let list = rebuilt_preview(&st.doc, ents.iter(), scale);
-            draw_list(painter, &xf, &list, bg, false);
+            draw_list(painter, &xf, &list, bg, Weights::Off);
         }
     }
     // After the reLative option of SCALE, grip SCALE or MOCORO's Scale, the factor prompt marks the
@@ -1600,7 +1686,11 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
     if let Some(p) = app.session.current_prompt()
         && let (Some(base), Some(r)) = (p.base, p.factor_unit)
     {
-        painter.extend(unit_circle_shapes(&xf, painter.clip_rect(), base, r, Stroke::new(1.0, t.text_faint)));
+        let clip = painter.clip_rect();
+        let paper_for_aids = aid_paper(app, paper_rect);
+        AidSurface { model: t.canvas, paper: paper_for_aids }.paint(painter, &t, |p, (_, faint)| {
+            p.extend(unit_circle_shapes(&xf, clip, base, r, Stroke::new(1.0, faint)));
+        });
     }
     // Pending selection window: an implied one, or a typed W, C or BOX after its first corner.
     // Each is drawn to the point its closing click selects with: an implied window to the pointer
@@ -1609,8 +1699,14 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
     if let Some(c) = band_to
         && let Some((corner, crossing)) = selection_band(&app.session, c)
     {
-        // The world box it selects (turned in a twisted view).
-        let corners = [corner, Vec2::new(c.x, corner.y), c, Vec2::new(corner.x, c.y)].map(|q| xf.to_screen(q));
+        // What it selects: a drag window is aligned with the screen (turned in the drawing in a twisted
+        // view), a typed W, C or BOX is the world box.
+        let world = if app.session.pending_window.is_some() {
+            app.session.window_corners(corner, c)
+        } else {
+            [corner, Vec2::new(c.x, corner.y), c, Vec2::new(corner.x, c.y)]
+        };
+        let corners = world.map(|q| xf.to_screen(q));
         if let Some(fill) = selection_area_fill(&app.session.settings, crossing) {
             painter.add(Shape::convex_polygon(corners.to_vec(), fill, Stroke::NONE));
         }

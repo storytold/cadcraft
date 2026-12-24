@@ -20,7 +20,7 @@ pub(crate) fn viewport(b: &mut Builder, d: &Drawing, e: &Entity, vp: &cadcraft_d
         return;
     }
     let poly = viewport_clip(d, e.handle, vp);
-    // Border (on the viewport's layer; layer off hides only the border).
+    // Border (on the viewport's layer; that layer off or frozen hides only the border).
     if poly.is_none() {
         entity(b, &top_ctx(d, Mat3::IDENTITY, e.handle, &[], &[]), e);
     }
@@ -39,9 +39,10 @@ pub(crate) fn viewport(b: &mut Builder, d: &Drawing, e: &Entity, vp: &cadcraft_d
 }
 
 /// Whether a viewport draws anything: id 1 is the paper-space view itself, and a hidden viewport
-/// or one on a frozen layer shows neither its border nor its contents.
+/// shows neither its border nor its contents. A viewport whose own layer is frozen still shows
+/// model space (#4610): freezing the viewports' layer is how sheets hide the borders.
 fn viewport_shown(d: &Drawing, e: &Entity, vp: &cadcraft_doc::Viewport) -> bool {
-    vp.id != 1 && e.common.visible && !d.is_hidden_object(e.handle) && !d.layer(&e.common.layer).is_some_and(|l| l.frozen)
+    vp.id != 1 && e.common.visible && !d.is_hidden_object(e.handle)
 }
 
 /// A viewport's rectangle on paper; `None` for an unusable size or centre.
@@ -138,9 +139,13 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
     // spent so a viewport's contents cannot start over with a fresh allowance and exceed the
     // documented limit (CWE-400). Both the serial sub-builder and the parallel chunks share it.
     let budget = std::sync::atomic::AtomicUsize::new(b.list.expanded);
+    // In a plotted viewport, relative POINT diameters use half its paper height as
+    // their percentage basis (#4382), not the layout's extents. POINT drawing already
+    // compensates for the model-to-paper transform. Leave on-screen sizing alone.
+    let plot_opts = b.plotting.then(|| Options { view_height: vp.height * 0.5, ..b.opts.clone() });
     let mut sub = Builder {
         list: DisplayList::default(),
-        opts: b.opts,
+        opts: plot_opts.as_ref().unwrap_or(b.opts),
         plotting: b.plotting,
         straight: b.straight,
         styles: b.styles,

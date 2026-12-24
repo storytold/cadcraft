@@ -1133,6 +1133,26 @@ fn cancel_keeps_partial_line_as_one_undo() {
 }
 
 #[test]
+fn an_edit_in_another_drawing_does_not_take_the_running_command() {
+    let mut s = Session::new();
+    s.execute("circle", &json!({ "center": [0, 0], "radius": 1 })).unwrap();
+    s.cmdline("line 0,0 10,0").unwrap();
+    assert!(s.running.is_some());
+    s.docs.push(DocState::new(cadcraft_doc::Drawing::new_metric(), "other", None));
+    s.active = 1;
+    s.execute("line", &json!({ "points": [[0, 0], [5, 0]] })).unwrap();
+    assert_eq!(s.docs[1].undo.len(), 1, "only the line drawn in this drawing");
+    assert!(s.docs[1].undo[0].doc.model.is_empty(), "not the first drawing's circle");
+    assert!(s.running.as_ref().unwrap().before.model.iter().any(|e| e.kind.type_name() == "Circle"));
+    s.cancel();
+    assert!(s.running.is_none());
+    assert!(s.docs[1].undo.iter().all(|snap| snap.doc.model.iter().all(|e| e.kind.type_name() != "Circle")));
+    s.active = 0;
+    assert_eq!(s.undo().unwrap().as_deref(), Some("Line"));
+    assert_eq!(kinds(&s), vec!["Circle"]);
+}
+
+#[test]
 fn every_interactive_command_starts_and_cancels() {
     for c in command_specs().iter().filter(|c| c.interactive.is_some()) {
         let mut s = Session::new();
@@ -1237,6 +1257,35 @@ fn area_of_hatch_excludes_island() {
     let h = s.doc().unwrap().model.iter().find_map(|e| if let EntityKind::Hatch(_) = &e.kind { Some(e.handle) } else { None }).unwrap();
     let r = s.execute("area", &json!({"handle": h.hex()})).unwrap();
     assert!((r["area"].as_f64().unwrap() - 68.0).abs() < 1e-6);
+}
+
+/// #4350: loops that share an edge, or part of one, are added or subtracted by what they enclose.
+#[test]
+fn area_of_hatch_whose_loops_share_an_edge() {
+    let square = [[0, 0], [10, 0], [10, 10], [0, 10]];
+    let cases = [
+        ("island on the top edge", square, [[2, 10], [8, 10], [8, 8], [2, 8]], 88.0),
+        ("the outer loop starts on the shared edge", [[10, 10], [0, 10], [0, 0], [10, 0]], [[2, 10], [8, 10], [8, 8], [2, 8]], 88.0),
+        ("a rectangle beside the bottom edge", square, [[2, 0], [8, 0], [8, -3], [2, -3]], 118.0),
+        ("two parallelograms side by side", [[0, 0], [10, 1], [10, 11], [0, 10]], [[0, 0], [10, 1], [10, -2], [0, -3]], 130.0),
+    ];
+    for (name, a, b, want) in cases {
+        let mut s = Session::new();
+        s.execute("rectang", &json!({"p1": [0, 0], "p2": [1, 1]})).unwrap();
+        s.execute("hatch", &json!({"points": [[0.5, 0.5]], "pattern": "SOLID"})).unwrap();
+        let h = s.doc().unwrap().model.iter().find_map(|e| if let EntityKind::Hatch(_) = &e.kind { Some(e.handle) } else { None }).unwrap();
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                let EntityKind::Hatch(hatch) = &mut e.kind else { panic!("not a hatch") };
+                let drawn = hatch.loops[0].clone();
+                let vertices = |l: [[i32; 2]; 4]| l.map(|[x, y]| cadcraft_geom::PolyVertex::new(Vec2::new(f64::from(x), f64::from(y)))).to_vec();
+                hatch.loops = [a, b].map(|l| cadcraft_doc::HatchLoop { vertices: vertices(l), ..drawn.clone() }).to_vec();
+            })
+            .unwrap();
+        let r = s.execute("area", &json!({"handle": h.hex()})).unwrap();
+        assert!((r["area"].as_f64().unwrap() - want).abs() < 1e-9, "{name}: {}", r["area"]);
+    }
 }
 
 #[test]

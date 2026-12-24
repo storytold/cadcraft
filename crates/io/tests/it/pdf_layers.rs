@@ -293,6 +293,76 @@ fn portrait_media_turns_landscape_sheets_for_printers() {
     assert!(cms(&portrait).is_empty());
 }
 
+fn plot_a4_with_saved_rotation(rotation: i64, options: serde_json::Value) -> pdf_read::Page {
+    let mut d = Drawing::new_metric();
+    let space = Space::Paper("Layout1".into());
+    add_line(&mut d, &space, "0", (20.0, 20.0), (120.0, 20.0));
+    add_line(&mut d, &space, "0", (120.0, 20.0), (120.0, 60.0));
+
+    let page = &mut d.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+    page.paper = "A4".into();
+    page.width_mm = 210.0;
+    page.height_mm = 297.0;
+    page.landscape = matches!(rotation, 1 | 3);
+    page.file_paper = Some((210.0, 297.0, rotation));
+    let dxf = cadcraft_io::write(&d, "rotation.dxf").unwrap();
+    let reopened = cadcraft_io::read(&dxf, "rotation.dxf").unwrap();
+    assert_eq!(reopened.layout("Layout1").unwrap().page.file_paper, Some((210.0, 297.0, rotation)));
+    read(&plot(&reopened, &space, &raw(options)).unwrap()).pages.into_iter().next().unwrap()
+}
+
+fn check_saved_half_turn(size_mm: (f64, f64), options: serde_json::Value, turns: bool) {
+    let points = |page: &pdf_read::Page| -> Vec<Vec<f64>> {
+        pdf_read::drawn(&page.content).into_iter().filter(|o| matches!(o.op.as_str(), "m" | "l")).map(|o| o.nums).collect()
+    };
+    for (a, b) in [(0, 2), (1, 3)] {
+        let (normal, opposite) = (plot_a4_with_saved_rotation(a, options.clone()), plot_a4_with_saved_rotation(b, options.clone()));
+        assert_eq!(normal.media, opposite.media, "group 73 values {a} and {b} must keep the same page size; options: {options}");
+        let (w, h) = if a == 0 { size_mm } else { (size_mm.1, size_mm.0) };
+        assert!(
+            (normal.media[2] - w * 72.0 / 25.4).abs() < 0.02 && (normal.media[3] - h * 72.0 / 25.4).abs() < 0.02,
+            "wrong media for group 73 {a}: {:?}; options: {options}",
+            normal.media
+        );
+        let (first, second) = (points(&normal), points(&opposite));
+        assert!(!first.is_empty(), "the asymmetric mark must be plotted");
+        if !turns {
+            assert_eq!(first, second, "different paper must not use the saved half-turn; options: {options}");
+            continue;
+        }
+        assert_ne!(first, second, "opposite group 73 rotations {a} and {b} must not plot identical marks; options: {options}");
+        assert_eq!(first.len(), second.len());
+        for (p, q) in first.iter().zip(&second) {
+            assert!(
+                (p[0] + q[0] - normal.media[2]).abs() < 0.02 && (p[1] + q[1] - normal.media[3]).abs() < 0.02,
+                "group 73 values {a} and {b}: {p:?} and {q:?} must differ by a half-turn about the page centre; options: {options}"
+            );
+        }
+    }
+}
+
+#[test]
+fn opposite_dxf_plot_rotations_turn_the_pdf_marks() {
+    check_saved_half_turn((210.0, 297.0), json!({}), true);
+    check_saved_half_turn((210.0, 297.0), json!({"width": 210.0, "height": 297.0}), true);
+}
+
+#[test]
+fn a_small_paper_size_difference_keeps_the_saved_half_turn() {
+    check_saved_half_turn((209.9, 297.0), json!({"width": 209.9, "height": 297.0}), true);
+}
+
+#[test]
+fn reversed_paper_dimensions_keep_the_saved_half_turn() {
+    check_saved_half_turn((210.0, 297.0), json!({"width": 297.0, "height": 210.0}), true);
+}
+
+#[test]
+fn different_paper_does_not_inherit_the_saved_half_turn() {
+    check_saved_half_turn((297.0, 420.0), json!({"width": 297.0, "height": 420.0}), false);
+    check_saved_half_turn((210.0, 296.4), json!({"width": 210.0, "height": 296.4}), false);
+}
+
 /// The page-space centre and bounds of each image drawn (`Do`): the image's unit square mapped
 /// through the transformation matrix it is drawn under.
 fn image_boxes(content: &str) -> Vec<((f64, f64), [f64; 4])> {

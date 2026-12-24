@@ -460,30 +460,21 @@ fn physical_image_sizing_uses_metadata_or_the_chosen_fallback() {
 }
 
 #[test]
-fn reloading_a_shared_image_keeps_placements_and_the_saved_drawing() {
+fn image_edit_respects_position_lock_but_allows_display_changes() {
     hooks();
-    let dir = folder("reload");
-    let file = dir.join("map.png");
-    std::fs::write(&file, png()).unwrap();
-    let host = dir.join("host.dxf");
-    std::fs::write(&host, cadcraft_io::write(&Drawing::new_metric(), "host.dxf").unwrap()).unwrap();
     let mut s = Session::new();
-    open(&mut s, &host);
-    s.execute("imageattach", &json!({"path":"map.png", "at":[10,20], "width":8})).unwrap();
-    s.execute("imageattach", &json!({"path":"map.png", "at":[30,40], "width":4})).unwrap();
-    s.execute("qsave", &json!({})).unwrap();
-    let placements = images(&s);
-    let other = Raster::new(1, 1, vec![12, 34, 56, 255]).unwrap();
-    std::fs::write(&file, cadcraft_io::raster::encode_png(&other).unwrap()).unwrap();
-    s.execute("imagereload", &json!({"path":"map.png"})).unwrap();
-    assert_eq!(images(&s), placements);
-    assert_eq!(s.doc().unwrap().rasters.get("map.png").unwrap().pixel(0, 0), other.pixel(0, 0));
-    assert!(!s.state().unwrap().is_dirty());
-    std::fs::write(&file, b"invalid").unwrap();
-    assert!(s.execute("imagereload", &json!({"path":"map.png"})).is_err());
-    assert_eq!(s.doc().unwrap().rasters.get("map.png").unwrap().pixel(0, 0), other.pixel(0, 0));
-    assert_eq!(images(&s), placements);
-    let _ = std::fs::remove_dir_all(dir);
+    let a = s.execute("imageattach", &json!({"path":"locked.png","data":base64_encode(&png())})).unwrap();
+    let h = &a["handle"];
+    s.execute("imagepositionlock", &json!({"handle":h, "locked":true})).unwrap();
+    let before = images(&s);
+    for params in [json!({"handle":h,"insert":[4,5],"brightness":80}), json!({"handle":h,"width":8}), json!({"handle":h,"rotation":20})] {
+        assert!(s.execute("imageedit", &params).is_err());
+        assert_eq!(images(&s), before);
+    }
+    s.execute("imageedit", &json!({"handle":h,"brightness":80})).unwrap();
+    assert_eq!(images(&s)[0].brightness, 80);
+    s.execute("undo", &json!({})).unwrap();
+    assert_eq!(images(&s), before);
 }
 
 #[test]

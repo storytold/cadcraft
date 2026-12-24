@@ -66,3 +66,21 @@ pub fn encode_png(raster: &Raster) -> Result<Vec<u8>> {
     cadcraft_render::raster::write_rgba_png(&mut out, raster.width(), raster.height(), raster.rgba()).ok_or_else(|| bad("PNG encoding failed"))?;
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use craft_image_codecs::{EncodeOptions, Image};
+
+    #[test]
+    fn image_manager_reads_print_resolution_from_png_jpeg_and_tiff() {
+        // Generate the pixels here, with different horizontal and vertical resolutions.
+        let mut source = Image::from_u8(8, 4, ChannelLayout::Rgb, [40, 80, 120].repeat(32)).unwrap();
+        source.meta.dpi = Some((300.0, 150.0));
+        for format in [Format::Png, Format::Jpeg, Format::Tiff] {
+            let bytes = craft_image_codecs::encode(&source, format, &EncodeOptions::default()).unwrap();
+            let [x, y] = decode(&bytes).unwrap().dpi().unwrap_or_else(|| panic!("missing DPI in {format:?}"));
+            assert!((x - 300.0).abs() < 0.1 && (y - 150.0).abs() < 0.1, "{format:?}: {x}, {y}");
+        }
+    }
+}
