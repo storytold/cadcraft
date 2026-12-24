@@ -269,6 +269,21 @@ fn path_onto_a_file_another_image_uses_reports_that_definition() {
     assert!(rows[0]["references"].as_u64().is_some_and(|n| n > 1), "it counts both images: {r}");
 }
 
+#[test]
+fn path_onto_another_definitions_file_takes_its_name() {
+    let dir = folder("rename");
+    std::fs::write(dir.join("b.png"), png(4)).unwrap();
+    let mut s = session_in(&dir);
+    // The moved image comes first in the drawing, so its name would name the file's row.
+    put(&mut s, "a.png", "a");
+    put(&mut s, "b.png", "b");
+    let r = s.execute("image", &json!({ "option": "path", "names": "a", "path": "b.png" })).unwrap();
+    assert_eq!((r["images"][0]["name"].clone(), r["images"][0]["references"].clone()), (json!("b"), json!(2)), "{r}");
+    assert!(s.execute("image", &json!({ "names": "a" })).is_err(), "no image answers to the old name");
+    let r = s.execute("image", &json!({ "option": "detach", "names": "b" })).unwrap();
+    assert_eq!((r["erased"].clone(), image_count(&s)), (json!(2), 0), "the file's name reaches every image of it");
+}
+
 // The refusals below come from #4192 (`repath`), there for `path` only; here they hold for
 // `detach` too.
 

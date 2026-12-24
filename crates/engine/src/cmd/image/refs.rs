@@ -74,12 +74,21 @@ fn dispatch(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             let found = resolve(&definitions(s.doc()?), &pats, cmd)?;
             let old: BTreeSet<&str> = found.iter().map(|(_, f)| f.as_str()).collect();
             check_editable(s.doc()?, &old, cmd)?;
+            // A file is one definition: the images take the name the new file already has in the
+            // drawing (as IMAGEATTACH names a new image of a file it has), else the first matching
+            // definition's, so no name is left that only some of the file's images answer to.
+            let name = super::images(s.doc()?)
+                .find(|i| i.path == path && !i.name.is_empty())
+                .map(|i| i.name.clone())
+                .or_else(|| found.first().map(|(n, _)| n.clone()))
+                .unwrap_or_default();
             let d = s.doc_mut()?;
             for_images(d, &|i| old.contains(i.path.as_str()), &mut |store, hs| {
                 for h in hs {
                     store.modify(*h, |e| {
                         if let EntityKind::Image(i) = &mut e.kind {
                             i.path.clone_from(&path);
+                            i.name.clone_from(&name);
                         }
                     });
                 }
@@ -87,7 +96,7 @@ fn dispatch(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             // The pixels of the old files stay: an erased image OOPS brings back, or an undo, still
             // shows them. They count against the memory limit the new file is loaded under.
             load(s, std::slice::from_ref(&path), false)?;
-            // The new file may already be another definition's, which then names the row.
+            // The row of the new file: the definition that now has every image of it.
             report(s, std::slice::from_ref(&path))
         }
         "detach" | "d" => {
