@@ -1364,10 +1364,11 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                 let _ = app.session.input(Input::Keyword("Copy".into()));
             }
             let point = raw_world.unwrap_or(p);
-            let result = if app.session.picking_objects() && !content_covers_model(app, point) {
+            let covered = content_covers_model(app, point);
+            let result = if app.session.picking_objects() && !covered {
                 app.session.click_empty(p, mods.shift)
             } else {
-                pick_command_point(app, p, point, mods.shift, dyn_frame)
+                pick_command_point(app, p, point, mods.shift, dyn_frame, covered)
             };
             if let Err(e) = result {
                 app.session.echo(e.to_string());
@@ -1517,12 +1518,20 @@ fn press_takes(app: &mut CadApp, xf: &Xf, pos: Pos2) -> bool {
 }
 
 /// Toggle the unsnapped vertex under the pointer, or submit the normal snapped point.
-fn pick_command_point(app: &mut CadApp, p: Vec2, raw: Vec2, shift: bool, frame: Option<crate::dyninput::Frame>) -> cadcraft_engine::Result<()> {
+fn pick_command_point(
+    app: &mut CadApp,
+    p: Vec2,
+    raw: Vec2,
+    shift: bool,
+    frame: Option<crate::dyninput::Frame>,
+    covered: bool,
+) -> cadcraft_engine::Result<()> {
     let mut vertex = raw;
     // A locked value on a displacement prompt is a vector, as Enter makes it: the text Enter
     // sends (`#x,y` in the UCS), not the world point the boxes hold, which would carry the UCS
     // origin into the displacement.
     let mut typed = None;
+    let mut held = false;
     if let Some(f) = frame.as_ref()
         && let Some(entry) = crate::dyninput::parse(&app.cmd.buffer, f)
     {
@@ -1531,6 +1540,7 @@ fn pick_command_point(app: &mut CadApp, p: Vec2, raw: Vec2, shift: bool, frame: 
         }
         if crate::dyninput::holds_cursor(&entry, app.cmd.second_locked()) {
             vertex = p;
+            held = true;
         }
         // Clicking places the point; a value typed into the Dynamic Input boxes is used up.
         app.cmd.clear_entry();
@@ -1542,18 +1552,19 @@ fn pick_command_point(app: &mut CadApp, p: Vec2, raw: Vec2, shift: bool, frame: 
         // Toggle uses the raw pointer, consuming any one-shot NON override.
         app.session.point_mods.retain(|m| !matches!(m, cadcraft_engine::pointmod::Frame::Snap { mode: 0 }));
         app.session.input(Input::Keyword("Toggle".into()))?;
-        return app.session.input(Input::Point(vertex));
+        return if !covered && !held { app.session.input_point_empty(vertex) } else { app.session.input(Input::Point(vertex)) };
     }
     if app.session.running.as_ref().is_some_and(|r| r.machine.picks_raw_vertex())
         && app.session.point_mods.iter().all(|m| matches!(m, cadcraft_engine::pointmod::Frame::Snap { mode: 0 }))
     {
-        return app.session.input(Input::Point(vertex));
+        return if !covered && !held { app.session.input_point_empty(vertex) } else { app.session.input(Input::Point(vertex)) };
     }
     if let Some(text) = typed {
         return app.session.cmdline(&text);
     }
     match app.canvas.snap {
         Some(hit) => app.session.input_snapped(hit),
+        None if !covered && !held => app.session.input_point_empty(p),
         None => app.session.input(Input::Point(p)),
     }
 }
@@ -1578,7 +1589,7 @@ fn press_at(app: &mut CadApp, xf: &Xf, ctx: &egui::Context, pos: Pos2, mods: egu
         let result = if !covered && app.session.picking_objects() {
             app.session.click_empty(p, mods.shift)
         } else {
-            pick_command_point(app, p, raw, mods.shift, dyn_frame)
+            pick_command_point(app, p, raw, mods.shift, dyn_frame, covered)
         };
         if let Err(e) = result {
             app.session.echo(e.to_string());

@@ -597,8 +597,9 @@ fn an_uncovered_click_answers_a_lisp_pick_as_a_miss() {
 
 /// A separately drawn active viewport holding a line far outside its initially built area, with
 /// the view panned quietly so that line is visible only in the area still waiting to be drawn.
-/// Returns the screen point of the line at the current view.
-fn unrendered_far_line() -> (Harness<'static, CadApp>, egui::Pos2) {
+/// Runs `setup` before the quiet pan, then returns the harness, the screen point at `model`, and
+/// the world point it maps to.
+fn unrendered_far_click_with(model: Vec2, setup: impl FnOnce(&mut Session)) -> (Harness<'static, CadApp>, egui::Pos2, Vec2) {
     let mut d = Drawing::new_imperial();
     d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(20.0, 0.0, 0.0) })).unwrap();
     let _hidden_for_now =
@@ -629,6 +630,7 @@ fn unrendered_far_line() -> (Harness<'static, CadApp>, egui::Pos2) {
         .unwrap();
     let mut h = harness_with(d, active);
     wait_for(&mut h, |app| app.canvas.viewport_content().is_some() && !app.canvas.building());
+    setup(&mut h.state_mut().session);
     // Pan quietly far enough that the far line enters the viewport outside the area the
     // installed content list was built for.
     let view = h.state().session.state().unwrap().view();
@@ -639,7 +641,35 @@ fn unrendered_far_line() -> (Harness<'static, CadApp>, egui::Pos2) {
     let rect = h.state().canvas.rect.expect("the canvas has a rect");
     let current = h.state().session.state().unwrap().view();
     let xf = cadcraft_ui_egui::canvas::Xf { rect, center: current.center, scale: f64::from(rect.height()) / current.height, twist: current.twist };
-    (h, xf.to_screen(Vec2::new(-57.5, 0.0)))
+    let at = xf.to_screen(model);
+    let raw = xf.to_world(at);
+    (h, at, raw)
+}
+
+fn unrendered_far_click(model: Vec2) -> (Harness<'static, CadApp>, egui::Pos2, Vec2) {
+    unrendered_far_click_with(model, |_| {})
+}
+
+fn unrendered_far_line() -> (Harness<'static, CadApp>, egui::Pos2) {
+    let (h, at, _) = unrendered_far_click(Vec2::new(-57.5, 0.0));
+    (h, at)
+}
+
+/// An uncovered press must not let a pending one-shot object snap resolve against live geometry
+/// that the viewport has not drawn; the point stays at the grid point the cursor showed.
+#[test]
+fn an_uncovered_click_does_not_resolve_a_snap_override_against_unseen_geometry() {
+    let (mut h, at, _) = unrendered_far_click_with(Vec2::new(-59.65, -4.85), |s| {
+        s.settings.snapmode = true;
+        s.start("line").unwrap();
+        s.cmdline("end").unwrap();
+    });
+    assert_eq!(h.state().session.snap_override(), Some(cadcraft_engine::snap::mode::END));
+    click_at(&mut h, at);
+    let s = &h.state().session;
+    assert_eq!(s.snap_override(), None, "the click consumed the one-shot override");
+    assert!(s.last_point.near(Vec2::new(-59.5, -5.0), 1e-6), "the click used the grid point the cursor showed: {:?}", s.last_point);
+    assert!(s.last_point.dist(Vec2::new(-60.0, -5.0)) > 0.1, "the click snapped to unseen geometry: {:?}", s.last_point);
 }
 
 /// A layout list that draws the active viewport apart still embeds the views of the other

@@ -114,7 +114,18 @@ impl Session {
         r
     }
 
-    /// Whether this input is the press [`Session::click_empty`] sent as an empty pick.
+    /// A point clicked where the viewport has not drawn the model around it: point modifiers
+    /// that snap (`END`, `MID`…) skip live geometry, as the cursor preview did, and the point
+    /// keeps the grid snap and ortho the cursor showed. Explicit typed points never come here.
+    pub fn input_point_empty(&mut self, p: Vec2) -> Result<()> {
+        self.empty_pick = true;
+        let r = self.input(Input::Point(p));
+        self.empty_pick = false;
+        r
+    }
+
+    /// Whether this input is the press [`Session::click_empty`] or [`Session::input_point_empty`]
+    /// sent for an area the active viewport has not drawn yet.
     pub(crate) fn click_is_empty(&self) -> bool {
         self.empty_pick
     }

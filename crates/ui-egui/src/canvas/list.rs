@@ -154,7 +154,6 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
     // viewport's view when its contents stay in the list (a clipped viewport without a stencil
     // buffer): realtime navigation changes those without a new revision.
     let split = split_viewport(st, stencil_clip(app)).map(|(h, ..)| h);
-    let embedded_vps = embedded_vps(st, split);
     let vp_view = {
         use std::hash::{Hash, Hasher};
         let mut s = std::collections::hash_map::DefaultHasher::new();
@@ -218,6 +217,7 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
     // A build for another view, or for a drawing that has since changed, is no longer wanted:
     // dropping it cancels it.
     app.canvas.job = None;
+    let embedded_vps = embedded_vps(st, split);
     let t0 = crate::now_ms();
     let opts = cadcraft_render::Options {
         tolerance: 2f64.powi(band(px)) * 0.5,
