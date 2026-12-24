@@ -593,8 +593,9 @@ fn blank(s: &str) -> bool {
     s.replace("\\~", " ").chars().all(char::is_whitespace)
 }
 
-/// Approximate box of an MTEXT, from its attachment point and its shown runs (each at its own inline
-/// height and width), at the height it is laid out at ([`Drawing::mtext_height`]).
+/// Approximate box of an MTEXT, from its attachment point, its shown runs (each at its own inline
+/// height, width and obliquing) and where its paragraphs are aligned in the wrap width, at the height
+/// it is laid out at ([`Drawing::mtext_height`]).
 fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
     let sized;
     let t = match d.mtext_height(t) {
@@ -615,7 +616,7 @@ fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
     // widest glyphs out of the box, and spatial picking then rejects points on those strokes
     // before testing glyph geometry. Inline `\H` and `\W` codes scale the runs after them, as the
     // layout does.
-    let cadcraft_geom::MTextSize { width: estimate, height: mut h, mut rise, mut fall, offset, aligned } =
+    let cadcraft_geom::MTextSize { width: estimate, height: mut h, mut rise, mut fall, offset, lean_left, lean_right, attached, placed } =
         cadcraft_geom::mtext_size(&t.contents, t.height, (STROKE_ADV_MAX + 1.6) / 6.0, t.line_spacing, t.line_spacing_exact);
     if t.width > 0.0 {
         // The estimate does not wrap, so a wrapped text is never boxed shorter than one plain-height
@@ -624,25 +625,39 @@ fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
         h = h.max(t.height * 1.66 * lines as f64);
     }
     // The wrap width only narrows the box: a garbage width must not stretch the drawing extents (#2465).
-    // Indents and tab stops add to the text's own width. An aligned paragraph can sit anywhere in its
-    // column, so it takes the whole of it.
+    // Indents and tab stops add to the text's own width.
     let shown = estimate + offset;
     let mut w = match t.width {
-        column if column > 0.0 && column.is_finite() && aligned => column,
         column if column > 0.0 => column.min(shown),
         _ => shown,
     };
+    // How far the attachment point is along the box, as a share of its width.
+    let anchor = match t.attach {
+        2 | 5 | 8 => 0.5,
+        3 | 6 | 9 => 1.0,
+        _ => 0.0,
+    };
+    let mut x0 = -anchor * w;
+    let mut x1 = x0 + w;
+    // A paragraph aligned to another side than the attachment is drawn there in the wrap column, so
+    // the box reaches from the leftmost place a line takes to the rightmost. Measured from the
+    // anchor, a line that stays on the attachment's side is free of the column's width.
+    if let Some((low, high)) = placed.filter(|_| t.width > 0.0 && t.width.is_finite()) {
+        let (low, high) = if attached { (low.min(anchor), high.max(anchor)) } else { (low, high) };
+        x0 = (low - anchor) * t.width - low * w;
+        x1 = (high - anchor) * t.width + (1.0 - high) * w;
+    }
     if let Some(c) = t.columns.as_ref().filter(|_| t.width > 0.0) {
         // Columns side by side, the text flowing down each in turn.
         w = c.total_width(t.width);
         h = if c.max_height() > 0.0 { c.max_height() } else { h };
         (rise, fall) = (0.0, 0.0);
+        x0 = -anchor * w;
+        x1 = x0 + w;
     }
-    let (dx, dy) = match t.attach {
-        2 | 5 | 8 => (-w / 2.0, 0.0),
-        3 | 6 | 9 => (-w, 0.0),
-        _ => (0.0, 0.0),
-    };
+    // Oblique ink leans past the ends of its line.
+    x0 -= lean_left;
+    x1 += lean_right;
     let top = match t.attach {
         4..=6 => h / 2.0,
         7..=9 => h,
@@ -650,13 +665,8 @@ fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
     };
     let o = t.insert.xy();
     // Tall glyphs and runs may rise above the block's top, and descenders and underlines fall below its bottom, without moving the attachment.
-    let pts = [
-        Vec2::new(dx, top + rise + dy),
-        Vec2::new(dx + w, top + rise + dy),
-        Vec2::new(dx + w, top - h - fall + dy),
-        Vec2::new(dx, top - h - fall + dy),
-    ]
-    .map(|p| o + p.rotate(t.rotation));
+    let pts = [Vec2::new(x0, top + rise), Vec2::new(x1, top + rise), Vec2::new(x1, top - h - fall), Vec2::new(x0, top - h - fall)]
+        .map(|p| o + p.rotate(t.rotation));
     Bounds2::from_points(pts)
 }
 
@@ -1087,6 +1097,18 @@ mod tests {
         // ((STROKE_ADV_MAX + 1.6) / 6 heights each) wide.
         assert!(b.max.x <= 10.0 + 2.0 * 2.5 * ((STROKE_ADV_MAX + 1.6) / 6.0) + 1e-9, "box ends at x = {}", b.max.x);
         assert!(b.min.x >= 10.0 - 1e-9);
+    }
+
+    /// A paragraph aligned to the attachment's own side is drawn at the insertion point, so a huge
+    /// wrap width must not stretch its box either.
+    #[test]
+    fn a_huge_wrap_width_does_not_inflate_a_paragraph_aligned_with_its_attachment() {
+        for (contents, attach) in [(r"\pxqc;AB", 5), (r"\pxql;AB", 1), (r"\pxqr;AB", 3), (r"\pxqj;AB", 1), (r"\pxqd;AB", 1)] {
+            let t = crate::MText { attach, ..mtext(contents, 300_000_009_519_104.0) };
+            let b = bounds(EntityKind::MText(t));
+            let plain = bounds(EntityKind::MText(crate::MText { attach, ..mtext("AB", 0.0) }));
+            assert!((b.min.x - plain.min.x).abs() < 1e-9 && (b.max.x - plain.max.x).abs() < 1e-9, "{contents} at {attach}: {b:?}");
+        }
     }
 
     /// A wrap width narrower than the text still bounds the box to that width.

@@ -188,6 +188,12 @@ fn an_mtext_box_holds_aligned_indented_and_tabbed_paragraphs() {
         ("tab stop", "\\pxt8;A\tB", 0.0),
         ("default tab stop", "A\tB", 0.0),
         ("tabs past the last stop", "\\pxt2;A\t\t\tB", 0.0),
+        ("a default line before a right one", r"A\P\pxqr;TITLE", 20.0),
+        ("centred then left", r"\pxqc;TITLE\P\pxql;B", 20.0),
+        ("right with a right indent", r"\pxr5,qr;TITLE", 20.0),
+        ("justified single word", r"\pxqj;TITLE", 20.0),
+        ("distributed words", r"\pxqd;A B", 20.0),
+        ("oblique, right in a column", r"\pxqr;\Q45;TITLE", 20.0),
     ];
     let mut failures = Vec::new();
     let mut count = 0;
@@ -233,4 +239,36 @@ fn a_wrapped_mtext_box_is_no_shorter_than_its_shown_lines() {
             assert!(b.height() >= floor - 1e-9, "{s:?} width {width} attach {attach}: box height {} is under {floor}", b.height());
         }
     }
+}
+
+/// Marks that no character stands for (decorated non-breaking spaces, a stack's bar or slash), a
+/// stack's room that no width factor narrows, oblique ink, and formats past the renderer's limit.
+#[test]
+fn a_no_wrap_mtext_box_holds_lines_without_characters_leaning_ink_and_ignored_formats() {
+    let spent = format!("{}\\H0.001x;A", "\\C1;".repeat(100_000));
+    let inputs = [
+        ("underlined non-breaking space", r"\L\~\l"),
+        ("overlined non-breaking space", r"{\O\~}"),
+        ("underlined non-breaking space in a group", "{\\L\u{a0}}"),
+        ("bare stack bar", r"\S/;"),
+        ("bare slanted stack", r"\S#;"),
+        ("empty stack", r"\S;"),
+        ("narrow fraction", r"\W0.02;\S1/2;"),
+        ("narrow slanted stack", r"\W0.02;\S1#2;"),
+        ("leaning right", r"\Q80;\H0.1x;A"),
+        ("leaning left", r"\Q-80;\H0.1x;A"),
+        ("leaning underlined descenders", r"\Q80;\Lgypq"),
+        ("formats past the limit", spent.as_str()),
+    ];
+    let mut failures = Vec::new();
+    let mut count = 0;
+    for (name, s) in inputs {
+        for attach in [1u8, 3, 5, 7] {
+            count += 1;
+            let t = mtext(s, 1.0, attach, 1.0, false, 0.0);
+            assert!(!rendered(&t).0.is_empty(), "{name} draws something");
+            check_contains(name, &t, &mut failures);
+        }
+    }
+    assert!(failures.is_empty(), "{} of {count} boxes miss ink:\n{}", failures.len(), failures.join("\n"));
 }
