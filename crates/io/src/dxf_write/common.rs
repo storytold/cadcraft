@@ -613,6 +613,12 @@ pub(super) fn text_tags(
                     resolved.rotation = t.insert.xy().angle_to(second.xy());
                 }
             }
+        } else if t.halign == HAlign::Fit {
+            // The factor is measured at the height the text is drawn at (a stored height of 0 reads
+            // as 1e-9), with the tag for a definition with no default value. The height stays as stored.
+            let drawn = Text { height: d.text_height(t), ..t.clone() };
+            let tag = attrib.filter(|_| attdef_prompt.is_some() && t.value.is_empty()).map(|(a, _)| a.tag.as_str());
+            resolved = Text { height: t.height, ..cadcraft_render::fitted_text_entity(d, &drawn, tag.unwrap_or(&t.value)) };
         } else {
             resolved = cadcraft_render::fitted_text_entity(d, t, &t.value);
         }
