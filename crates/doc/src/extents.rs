@@ -615,7 +615,7 @@ fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
     // the widest stroke glyph ('m') plus its gap is over one cap-height, so anything less cuts the
     // widest glyphs out of the box, and spatial picking then rejects points on those strokes
     // before testing glyph geometry. Inline `\H` and `\W` codes scale the runs after them, as the
-    // layout does.
+    // layout does. East Asian wide characters take more ([`cadcraft_geom::mtext_size`]).
     let cadcraft_geom::MTextSize { width: estimate, height: mut h, mut rise, mut fall, offset, lean_left, lean_right, attached, placed } =
         cadcraft_geom::mtext_size(&t.contents, t.height, (STROKE_ADV_MAX + 1.6) / 6.0, t.line_spacing, t.line_spacing_exact);
     if t.width > 0.0 {
@@ -1109,6 +1109,15 @@ mod tests {
             let plain = bounds(EntityKind::MText(crate::MText { attach, ..mtext("AB", 0.0) }));
             assert!((b.min.x - plain.min.x).abs() < 1e-9 && (b.max.x - plain.max.x).abs() < 1e-9, "{contents} at {attach}: {b:?}");
         }
+    }
+
+    /// A TrueType font draws a CJK glyph wider than the widest stroke glyph's footprint, so wide
+    /// characters get more room than other characters, with or without a font code.
+    #[test]
+    fn mtext_extents_give_east_asian_wide_characters_more_room() {
+        let width = |contents: &str| bounds(EntityKind::MText(mtext(contents, 0.0))).width();
+        assert!(width("\u{6280}\u{672f}\u{8981}\u{6c42}") > width("ABCD"));
+        assert!(width("{\\fSimSun|b0|i0|c134|p2;\u{6280}\u{672f}\u{8981}\u{6c42}}") > width("{\\fSimSun|b0|i0|c134|p2;ABCD}"));
     }
 
     /// A wrap width narrower than the text still bounds the box to that width.

@@ -1,5 +1,23 @@
 //! MTEXT inline-format helpers shared by the crates above the geometry layer.
 
+/// Whether `c` is an East Asian wide character (CJK ideographs and punctuation, kana, Hangul,
+/// fullwidth forms): drawn in a square cell, like a big font's characters.
+pub fn is_wide(c: char) -> bool {
+    matches!(u32::from(c),
+        0x1100..=0x115F
+            | 0x2E80..=0x303E
+            | 0x3041..=0x33FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xA000..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x20000..=0x3FFFD)
+}
+
 /// Whether an MTEXT's contents show nothing: empty, or only spaces, paragraph breaks and formatting
 /// codes that draw no line. An underlined or overlined `\~` and a stack with a bar or a slash draw
 /// one without any character. Text without codes is checked as it is, without allocating.
@@ -24,13 +42,17 @@ pub fn plain_mtext(s: &str) -> String {
 /// Approximate the unwrapped `(width, height)` of the text an MTEXT shows, following the rules
 /// `cadcraft_fonts::layout_mtext_with` lays it out by. Every drawn character advances `advance`
 /// text heights at its own height and width factor, so inline `\H` and `\W` codes (absolute or
-/// relative, nested groups restored at their closing brace) scale the run that follows them.
+/// relative, nested groups restored at their closing brace) scale the run that follows them. An East
+/// Asian wide character ([`is_wide`]) advances at least 1.6: a TrueType font draws it an em wide,
+/// with the text height as its cap height.
 /// Spaces that are not drawn (at a line start, or the extra ones in a row) take no room. A line is
 /// as tall as its tallest drawn run (tall glyphs, overlines and stacked text reach further above it,
 /// descenders and stacked text below); the lines are `line_spacing` apart by the renderer's pitch
 /// (5/3 of the line's height, or of the entity height when `exact`). Inline `\Q` obliquing leans the
 /// ink past the ends of a line. Format codes past the renderer's limit are ignored, as it ignores
-/// them. `\T` tracking and the text style's width factor and obliquing are not measured.
+/// them. `\T` tracking and the text style's width factor and obliquing are not measured, and no font
+/// is loaded: another TrueType glyph wider than `advance` (`@` or `W` in some fonts), or a wide one
+/// of a font whose cap height is under 0.625 em, can draw past the estimate.
 pub fn mtext_size(s: &str, base: f64, advance: f64, line_spacing: f64, exact: bool) -> MTextSize {
     formatted_mtext(s, base, advance, line_spacing, exact).size
 }
@@ -69,6 +91,10 @@ const DESCENT: f64 = 2.0 / 6.0;
 /// How far the tallest stroke-font glyph (a capital with a circumflex, 9 grid units) reaches above
 /// the baseline, in text heights. It also covers an overline (drawn at 1.2) and a stack's upper text.
 const GLYPH_REACH: f64 = 1.5;
+
+/// The least a wide character advances, in text heights: one em of a TrueType font whose cap height,
+/// which is the text height, is 0.625 em.
+const WIDE_ADVANCE: f64 = 1.6;
 
 /// The largest indent or tab position the renderer accepts (`MAX_UNITS` in `fonts/src/mtext/para.rs`).
 const MAX_UNITS: f64 = 10_000.0;
@@ -248,8 +274,11 @@ impl Lines {
     }
 
     /// A character other than a space or a tab.
-    fn drawn_char(&mut self, format: Format) {
+    fn drawn_char(&mut self, c: char, format: Format) {
         self.word_char(format.height, format.factor);
+        if is_wide(c) {
+            self.width += format.height * format.factor * (WIDE_ADVANCE - self.advance).max(0.0);
+        }
         self.ink(format);
     }
 
@@ -373,7 +402,7 @@ fn formatted_mtext(s: &str, base: f64, advance: f64, line_spacing: f64, exact: b
         '\n' => lines.end_line(format.height, align),
         ' ' => lines.space(format.height, format.factor),
         '\t' => lines.tab(format.height),
-        _ => lines.drawn_char(format),
+        _ => lines.drawn_char(c, format),
     };
     for token in Tokens::new(s, StackMode::Plain) {
         // The format a code asks for; `None` when the token is no format code.
