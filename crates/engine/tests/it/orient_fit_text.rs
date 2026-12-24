@@ -118,8 +118,9 @@ fn torient_turns_slanted_text_and_text_between_two_points_in_one_place() {
     let h = made(&mut s, "text", json!({"at": [10, 5], "text": "HIH", "height": 2, "rotation": 180}));
     change(&mut s, h, |t| t.oblique = std::f64::consts::FRAC_PI_4);
     let before = ink(s.doc().unwrap(), text(&s, h));
-    s.execute("torient", &json!({"handles": [h.hex()]})).unwrap();
+    assert_eq!(s.execute("torient", &json!({"handles": [h.hex()]})).unwrap()["changed"], 1);
     same(before, ink(s.doc().unwrap(), text(&s, h)), "slanted");
+    assert_eq!(degrees(text(&s, h).rotation), 0.0);
 
     // Fit text whose two points are one is drawn at the rotation it is stored with.
     for justify in ["A", "F"] {
@@ -205,6 +206,22 @@ fn textfit_changes_the_width_and_nothing_else() {
 }
 
 /// A text written backwards runs from its start to the left.
+#[test]
+fn textfit_to_the_width_a_text_has_is_no_change() {
+    let mut s = Session::new();
+    for justify in ["L", "C", "MR", "F"] {
+        let h = made(&mut s, "text", json!({"at": [10, 5], "text": "Room", "height": 2, "justify": justify, "rotation": 30}));
+        let fit = json!({"handle": h.hex(), "width": 9});
+        assert_eq!(s.execute("textfit", &fit).unwrap()["changed"], 1, "{justify}");
+        // Something to redo, which a step that changes nothing would lose.
+        made(&mut s, "text", json!({"at": [0, 0], "text": "x", "height": 1}));
+        s.undo().unwrap();
+        let r = s.execute("textfit", &fit).unwrap();
+        assert_eq!((&r["changed"], &r["ignored"]), (&json!(0), &json!(1)), "{justify}");
+        assert!(s.redo().unwrap().is_some(), "{justify}");
+    }
+}
+
 #[test]
 fn textfit_measures_a_backwards_text_the_way_it_runs() {
     let mut s = Session::new();

@@ -82,6 +82,18 @@ fn fitted(d: &Drawing, t: &Text, start: Option<Vec2>, reach: Reach) -> std::resu
     Ok(new)
 }
 
+/// Whether `new`, from [`fitted`], is drawn as `old` is: the text had that width and start already.
+fn as_it_was(old: &Text, new: &Text) -> bool {
+    let near = |a: f64, b: f64| (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0);
+    let at = |a: Vec2, b: Vec2| near(a.x, b.x) && near(a.y, b.y);
+    let placed = if two_points(new.halign) {
+        at(old.insert.xy(), new.insert.xy()) && old.align_pt.zip(new.align_pt).is_some_and(|(a, b)| at(a.xy(), b.xy()))
+    } else {
+        near(old.rotation, new.rotation) && at(old.justify_point(), new.justify_point())
+    };
+    placed && (old.halign, old.valign) == (new.halign, new.valign) && near(old.height, new.height) && near(old.width_factor, new.width_factor)
+}
+
 /// The single-line text of an object that can be fitted.
 fn text_of(kind: &mut EntityKind) -> Option<&mut Text> {
     match kind {
@@ -100,9 +112,12 @@ fn apply(s: &mut Session, hs: Vec<Handle>, start: Option<Vec2>, reach: Reach) ->
         let Some(e) = d.entity(*h) else { continue };
         let mut kind = e.kind.clone();
         let Some(t) = text_of(&mut kind) else { continue };
-        *t = fitted(d, t, start, reach).map_err(|why| bad("textfit", why))?;
-        factor = json!(t.width_factor);
-        edits.push((*h, kind));
+        let new = fitted(d, t, start, reach).map_err(|why| bad("textfit", why))?;
+        factor = json!(new.width_factor);
+        if !as_it_was(t, &new) {
+            *t = new;
+            edits.push((*h, kind));
+        }
     }
     let changed = edits.len();
     if changed > 0 {
