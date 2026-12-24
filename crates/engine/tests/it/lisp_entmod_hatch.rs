@@ -169,3 +169,40 @@ fn entmod_far_from_the_origin_unlinks_a_loop_a_small_edit_changes() {
     s.cmdline("(entmod (subst '(10 1000000010.5 0.0) '(10 1000000010.0 0.0) e))").unwrap();
     assert!(!linked(&s), "a corner moved by half a unit");
 }
+
+/// The pattern lines a hatch is written with (each line's angle, base point, offset and dashes
+/// as drawn), rounded.
+fn drawn_lines(s: &Session, h: &str) -> Vec<(i32, i64)> {
+    let (_, tags) = cadcraft_io::entity_groups(s.doc().unwrap(), &entity(s, h));
+    tags.iter().filter(|t| matches!(t.code, 53 | 43 | 44 | 45 | 46 | 49)).map(|t| (t.code, (t.f64() * 1e6).round() as i64)).collect()
+}
+
+/// A list that changes only the pattern scale (41), the angle (52) or the pattern name (2)
+/// still holds the lines as they were drawn before. The hatch is then drawn as HATCHEDIT with
+/// that scale, angle or pattern draws it, not with the old lines under the new value.
+#[test]
+fn entmod_of_the_scale_angle_or_pattern_draws_as_hatchedit_does() {
+    let edits = [
+        ("(cons 41 3.0) (assoc 41 e)", json!({ "scale": 3 })),
+        ("(cons 52 (/ pi 6)) (assoc 52 e)", json!({ "angle": 30 })),
+        (r#"(cons 2 "ANSI37") (assoc 2 e)"#, json!({ "pattern": "ANSI37" })),
+    ];
+    for (subst, hatchedit) in edits {
+        let (mut by_list, hatch) = hatched(false);
+        let first = drawn_lines(&by_list, &hatch);
+        assert!(answers(&mut by_list, &format!(r#"(setq e (entget (handent "{hatch}"))) (entmod (subst {subst} e))"#)), "{subst}");
+        let (mut by_command, other) = hatched(false);
+        let mut params = hatchedit.clone();
+        params["handles"] = json!([other]);
+        by_command.execute("hatchedit", &params).unwrap();
+        let edited = drawn_lines(&by_list, &hatch);
+        assert_ne!(edited, first, "{subst}: the lines change");
+        assert_eq!(edited, drawn_lines(&by_command, &other), "{subst}: as HATCHEDIT {hatchedit} draws it");
+    }
+    // Back at the first scale the hatch has its first lines again.
+    let (mut s, hatch) = hatched(false);
+    let first = drawn_lines(&s, &hatch);
+    assert!(answers(&mut s, &format!(r#"(setq e (entget (handent "{hatch}"))) (entmod (subst (cons 41 3.0) (assoc 41 e) e))"#)));
+    s.execute("hatchedit", &json!({ "handles": [hatch], "scale": 1 })).unwrap();
+    assert_eq!(drawn_lines(&s, &hatch), first);
+}

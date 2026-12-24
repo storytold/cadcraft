@@ -1259,6 +1259,24 @@ fn same_outline(a: &[cadcraft_geom::PolyVertex], b: &[cadcraft_geom::PolyVertex]
     a.len() == b.len() && a.iter().zip(b).all(|(p, q)| p.p.near(q.p, tol) && (p.bulge - q.bulge).abs() <= 1e-9)
 }
 
+/// A hatch's pattern definition groups: the line count (78) and the groups of each line after
+/// it (angle 53, base point 43/44, offset 45/46, dash count 79 and dashes 49).
+fn pattern_line_groups(tags: &[Tag]) -> &[Tag] {
+    let Some(at) = tags.iter().position(|t| t.code == 78) else { return &[] };
+    let (_, from) = tags.split_at(at);
+    let lines = from.iter().skip(1).take_while(|t| matches!(t.code, 53 | 43 | 44 | 45 | 46 | 79 | 49)).count();
+    from.get(..=lines).unwrap_or(from)
+}
+
+/// Whether a hatch list (`listed`) holds the pattern lines the hatch itself is written with
+/// (`own`), and holds any: the same groups with the same values, within the rounding of an
+/// angle that a list has in radians.
+fn same_pattern_lines(listed: &[Tag], own: &[Tag]) -> bool {
+    let (listed, own) = (pattern_line_groups(listed), pattern_line_groups(own));
+    let same = |a: f64, b: f64| (a - b).abs() <= 8.0 * f64::EPSILON * a.abs().max(b.abs());
+    listed.len() > 1 && listed.len() == own.len() && listed.iter().zip(own).all(|(l, o)| l.code == o.code && same(l.f64(), o.f64()))
+}
+
 pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     arity(&a, 1, 1)?;
     let list = &a[0];
@@ -1326,6 +1344,32 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     // DSTYLE list as raw xdata was refused above (`entity_from_list`).
     if let (cadcraft_doc::EntityKind::Leader(new), cadcraft_doc::EntityKind::Leader(was)) = (&mut kind, &old.kind) {
         new.overrides.clone_from(&was.overrides);
+    }
+    // A hatch's list holds its pattern lines as they are drawn: at the hatch's scale and angle.
+    // A list that still holds the hatch's own lines, as `entget` gave them, means the pattern
+    // the hatch has, so the hatch keeps its definition and a new scale (41) or angle (52) in
+    // the list changes how it is drawn; read from the list, the old lines would be taken for
+    // lines of the new scale and drawn as before. Under another pattern name (2) the hatch
+    // takes that pattern's lines, as HATCHEDIT's pattern edit does. A list with other lines
+    // defines them itself.
+    if let (cadcraft_doc::EntityKind::Hatch(new), cadcraft_doc::EntityKind::Hatch(was)) = (&mut kind, &old.kind)
+        && !new.solid
+        && !was.solid
+    {
+        let groups = codec()?.groups;
+        let (name, mut listed) = list_to_groups(list)?;
+        convert_angles(&name, &mut listed, f64::to_degrees);
+        let own = ctx.s.doc().ok().map(|d| (groups)(d, &old).1).unwrap_or_default();
+        if same_pattern_lines(&listed, &own) {
+            new.pattern_lines.clone_from(&was.pattern_lines);
+            if !new.pattern.eq_ignore_ascii_case(&was.pattern) {
+                if cadcraft_doc::library::pattern(&new.pattern).is_some() {
+                    new.pattern_lines.clear();
+                } else if let Some(user) = crate::cmd::hatch::user_pattern(&new.pattern) {
+                    new.pattern_lines = user.lines;
+                }
+            }
+        }
     }
     // The objects a hatch's loops were made from are not in its list (which objects still
     // stand by the hatch is the drawing's to say, not one entity's): they are kept while the
