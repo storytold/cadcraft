@@ -344,6 +344,9 @@ fn a_solid_hatch_of_separate_edges_only_is_found_by_select_all() {
     let (mut s, h) = solid(Vec::new(), vec![HatchOpenLoop { edges, polyline: None, boundary_flags: 33, sources: Vec::new() }]);
     assert!(s.execute("area", &json!({ "handle": h.hex() })).is_err());
     assert_eq!((click(&s, 5.0, 5.0), click(&s, 5.0, 2.0)), (None, None));
+    for crossing in [false, true] {
+        assert!(boxed(&s, (0.0, 0.0), (10.0, 10.0), crossing).is_empty(), "crossing: {crossing}");
+    }
     s.execute("selectall", &json!({})).unwrap();
     assert!(s.state().unwrap().selection.contains(&h));
 }
