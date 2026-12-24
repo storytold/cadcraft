@@ -947,6 +947,87 @@ fn unknown_bounds<'a>(
         .fold(Bounds2::EMPTY, |b, g| b.union(&bounds_in(d, g, depth + 1, blocks, in_drawing, count, frozen)))
 }
 
+/// Bounds of a block reference (`Insert`), including any active XCLIP boundary, grid array, and
+/// visible attributes ([`bounds_in`] says what the maps, `count` and `frozen` are). Anything
+/// other than a block reference has none.
+fn insert_bounds<'a>(
+    d: &'a Drawing,
+    e: &Entity,
+    depth: usize,
+    blocks: &mut Blocks<'a>,
+    in_drawing: &mut Blocks<'a>,
+    count: Counting,
+    frozen: &[String],
+) -> Bounds2 {
+    let EntityKind::Insert(ins) = &e.kind else {
+        return Bounds2::EMPTY;
+    };
+    if depth >= MAX_BLOCK_DEPTH {
+        return Bounds2::EMPTY;
+    }
+    // A reference to a missing block (an unloaded xref, a purged definition) or to an empty
+    // one draws nothing, so it contributes nothing: ZOOM Extents must not fly off to its
+    // insertion point. Attributes below still count, and so does an active XCLIP boundary
+    // where it is selectable or drawn (see below).
+    let mut b = Bounds2::EMPTY;
+    let mut defs = None;
+    // What the reference's layer hides of its block's layer "0".
+    let inside = count.inside(d, e);
+    if let Some(blk) = d.block(&ins.block) {
+        let m = ins.transform(blk.base.xy());
+        let c = contents(d, blk, depth, blocks, in_drawing, inside, frozen);
+        defs = c.map(|c| &c.defs);
+        let mut inner = c.map_or(Bounds2::EMPTY, |c| c.in_reference(ins));
+        // XCLIP: the reference app selects a clipped reference by its boundary whatever a
+        // viewport draws inside it, so a clipped reference keeps the box the drawing gives it.
+        if !frozen.is_empty()
+            && let Some(c) = ins.clip.as_ref().filter(|c| c.active())
+            && (c.inverted || inner.is_empty())
+        {
+            inner = drawing_contents(d, blk, depth, inside, in_drawing).map_or(Bounds2::EMPTY, |c| c.in_reference(ins));
+        }
+        b = if inner.is_empty() { Bounds2::EMPTY } else { Bounds2::from_points(inner.corners().map(|c| m.apply(c))) };
+        // XCLIP: an active boundary is itself selectable (even when every block part is
+        // hidden) and its box is part of the reference's bounds (for an inverted clip,
+        // unioned with the block's). The drawing's extents count only what is drawn: with
+        // XCLIPFRAME 0 the frame is not. Nor is the frame of a reference whose layer "0" is
+        // hidden (a nested one that takes a layer that is off), and it is not picked either.
+        // Where the frame does not count, the box only replaces drawn contents.
+        if let Some(c) = ins.clip.as_ref().filter(|c| c.active()) {
+            let cb = Bounds2::from_points(c.polygon().into_iter().map(|p| m.apply(p)));
+            let frame_counts = if count.off_counts { d.header.i64("XCLIPFRAME", 2) != 0 } else { !inside.zero_hidden };
+            if frame_counts {
+                b = if c.inverted { b.union(&cb) } else { cb };
+            } else if !c.inverted && !b.is_empty() {
+                b = cb;
+            }
+        }
+        if ins.cols > 1 || ins.rows > 1 {
+            // The grid's four corner copies (as many as are drawn): turned, the far corner
+            // alone misses the side ones.
+            let (rows, cols) = ins.array_size();
+            let (last_row, last_col) = (rows.saturating_sub(1), cols.saturating_sub(1));
+            let one = b;
+            for (r, c) in [(0, last_col), (last_row, 0), (last_row, last_col)] {
+                let off = ins.copy_offset(r, c);
+                b = b.union(&Bounds2::from_points(one.corners().map(|p| p + off)));
+            }
+        }
+    }
+    for a in &ins.attribs {
+        // An attribute set on layer "0" itself is on layer 0 where its reference is, not on
+        // the reference's layer (as the renderer draws it).
+        let at = if a.props.layer.is_some() { count } else { inside };
+        if !a.invisible && layer_counts(d, attrib_layer(defs, a), at, frozen) {
+            b = b.union(&match a.multiline_text() {
+                Some(m) => mtext_box(d, &m),
+                None => text_box(d, &a.text, drawn_text(&a.text.value)),
+            });
+        }
+    }
+    b
+}
+
 /// [`entity_bounds`] with the bounds of block contents (in block coordinates) already computed,
 /// by block name and depth: every further reference to a block at that depth (and hidden state) reuses them instead of
 /// expanding the block again, so nested or self-referencing blocks cost at most one pass over each
@@ -980,64 +1061,7 @@ fn bounds_in<'a>(
         EntityKind::Text(t) => text_box(d, t, drawn_text(&t.value)),
         EntityKind::AttDef(a) => text_box(d, &a.text, drawn_text(&a.tag)),
         EntityKind::MText(t) => mtext_box(d, t),
-        EntityKind::Insert(ins) => {
-            if depth >= MAX_BLOCK_DEPTH {
-                return Bounds2::EMPTY;
-            }
-            // A reference to a missing block (an unloaded xref, a purged definition) or to an empty
-            // one draws nothing, so it contributes nothing: ZOOM Extents must not fly off to its
-            // insertion point. Attributes below still count.
-            let mut b = Bounds2::EMPTY;
-            let mut defs = None;
-            // What the reference's layer hides of its block's layer "0".
-            let inside = count.inside(d, e);
-            if let Some(blk) = d.block(&ins.block) {
-                let m = ins.transform(blk.base.xy());
-                let c = contents(d, blk, depth, blocks, in_drawing, inside, frozen);
-                defs = c.map(|c| &c.defs);
-                let mut inner = c.map_or(Bounds2::EMPTY, |c| c.in_reference(ins));
-                // XCLIP: the reference app selects a clipped reference by its boundary whatever a
-                // viewport draws inside it, so a clipped reference keeps the box the drawing gives it.
-                // One that is not inverted and has a part drawn gets the boundary's box below as it is.
-                if !frozen.is_empty()
-                    && let Some(c) = ins.clip.as_ref().filter(|c| c.active())
-                    && (c.inverted || inner.is_empty())
-                {
-                    inner = drawing_contents(d, blk, depth, inside, in_drawing).map_or(Bounds2::EMPTY, |c| c.in_reference(ins));
-                }
-                b = if inner.is_empty() { Bounds2::EMPTY } else { Bounds2::from_points(inner.corners().map(|c| m.apply(c))) };
-                // XCLIP: the reference app takes the boundary's box, also where it reaches past the
-                // block or misses it (an inverted clip can show anything, so it keeps the block's).
-                if let Some(c) = ins.clip.as_ref().filter(|c| c.active() && !c.inverted)
-                    && !b.is_empty()
-                {
-                    b = Bounds2::from_points(c.polygon().into_iter().map(|p| m.apply(p)));
-                }
-                if ins.cols > 1 || ins.rows > 1 {
-                    // The grid's four corner copies (as many as are drawn): turned, the far corner
-                    // alone misses the side ones.
-                    let (rows, cols) = ins.array_size();
-                    let (last_row, last_col) = (rows.saturating_sub(1), cols.saturating_sub(1));
-                    let one = b;
-                    for (r, c) in [(0, last_col), (last_row, 0), (last_row, last_col)] {
-                        let off = ins.copy_offset(r, c);
-                        b = b.union(&Bounds2::from_points(one.corners().map(|p| p + off)));
-                    }
-                }
-            }
-            for a in &ins.attribs {
-                // An attribute set on layer "0" itself is on layer 0 where its reference is, not on
-                // the reference's layer (as the renderer draws it).
-                let at = if a.props.layer.is_some() { count } else { inside };
-                if !a.invisible && layer_counts(d, attrib_layer(defs, a), at, frozen) {
-                    b = b.union(&match a.multiline_text() {
-                        Some(m) => mtext_box(d, &m),
-                        None => text_box(d, &a.text, drawn_text(&a.text.value)),
-                    });
-                }
-            }
-            b
-        }
+        EntityKind::Insert(_) => insert_bounds(d, e, depth, blocks, in_drawing, count, frozen),
         EntityKind::Dimension(dm) => {
             let pts: Vec<Vec2> = match dm.kind {
                 crate::DimKind::Linear { .. } | crate::DimKind::Aligned | crate::DimKind::ArcLength => vec![dm.defpt.xy(), dm.p13.xy(), dm.p14.xy()],
@@ -1569,10 +1593,10 @@ mod tests {
         let (drawn, seen) = (entity_bounds(&d, &clipped, 0), view.entity_bounds(&d, &clipped));
         assert_eq!((drawn.min, drawn.max), boundary);
         assert_eq!((seen.min, seen.max), boundary, "a clipped reference no part of which is drawn keeps its boundary");
-        assert_eq!(ys(entity_bounds(&d, &clipped_inverted, 0)), (50.0, 50.0));
-        assert_eq!(ys(view.entity_bounds(&d, &clipped_inverted)), (50.0, 50.0), "and one clipped the other way its block's box");
-        assert_eq!(ys(entity_bounds(&d, &clipped_partly, 0)), (0.0, 50.0));
-        assert_eq!(ys(view.entity_bounds(&d, &clipped_partly)), (0.0, 50.0), "with a part drawn too");
+        assert_eq!(ys(entity_bounds(&d, &clipped_inverted, 0)), (40.0, 60.0));
+        assert_eq!(ys(view.entity_bounds(&d, &clipped_inverted)), (40.0, 60.0), "and one clipped the other way its block's box and its boundary's");
+        assert_eq!(ys(entity_bounds(&d, &clipped_partly, 0)), (0.0, 60.0));
+        assert_eq!(ys(view.entity_bounds(&d, &clipped_partly)), (0.0, 60.0), "with a part drawn too");
         assert!(entity_bounds(&d, &tagged, 0).max.y >= 70.0);
         assert_eq!(ys(view.entity_bounds(&d, &tagged)), (0.0, 0.0), "an attribute on the frozen layer");
         assert_eq!(ys(entity_bounds(&d, &scaled, 0)), (0.0, 50.0));

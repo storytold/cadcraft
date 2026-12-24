@@ -11,6 +11,9 @@ use super::{
 pub struct Options {
     /// Chord tolerance in world units (about half a pixel at the current zoom).
     pub tolerance: f64,
+    /// How many times flatter than `tolerance` a hatch's arcs may be sampled, in the order tried,
+    /// when its loops are otherwise too many to fill or to test for islands. Empty = never.
+    pub coarser_hatches: &'static [f64],
     /// Two pixels in world units: shorter dashes are continuous and filled font text uses
     /// screen-size detail. Zero keeps full detail (plots and image/vector exports).
     pub min_dash: f64,
@@ -46,6 +49,9 @@ pub struct Options {
     /// rebuild the view no longer needs). A cancelled build returns a partial list, which the
     /// caller must discard; see [`Options::cancelled`].
     pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Draw every XCLIP boundary's frame, whatever XCLIPFRAME says: picking selects a clipped
+    /// reference by its boundary also where the frame is hidden. Off by default.
+    pub clip_frames: bool,
     /// Model-space plot only: rotate the built points by this view twist (radians,
     /// counterclockwise) about `view_center`, as a model plot shows the saved view
     /// (DXF VPORT group 51). Zero (every other build) leaves the list in plan.
@@ -65,6 +71,7 @@ impl Default for Options {
     fn default() -> Self {
         Options {
             tolerance: 0.001,
+            coarser_hatches: &[],
             min_dash: 0.0,
             text: true,
             linetypes: true,
@@ -77,6 +84,7 @@ impl Default for Options {
             transparency: false,
             on_screen: false,
             cancel: None,
+            clip_frames: false,
             view_twist: 0.0,
             view_center: Vec2::ZERO,
         }
@@ -143,6 +151,16 @@ pub(crate) fn build_space_within(
     max_prims: usize,
     max_dashes: usize,
 ) -> DisplayList {
+    let sheet = match space {
+        Space::Paper(name) => paper::sheet(d, name),
+        Space::Model => None,
+    };
+    // For a sheet plot without a supplied view height, size the layout's own relative
+    // POINTs from the sheet rather than from the extents of its contents. The separate
+    // options leave the model geometry inside floating viewports on its own sizing path.
+    let paper_point_opts = sheet
+        .filter(|_| plotting && !(opts.view_height.is_finite() && opts.view_height > 0.0))
+        .map(|sheet| Options { view_height: sheet.size.y * 0.5, ..opts.clone() });
     let opts = &with_point_view(d, space, opts);
     let styler = style_table(d, space, opts, plotting).map(|t| plotstyle::Styler::new(d, t));
     let (points, prims, dashes) =
@@ -169,9 +187,7 @@ pub(crate) fn build_space_within(
         fade: fade.as_ref(),
         ole_keys: Default::default(),
     };
-    if let Space::Paper(name) = space {
-        b.list.sheet = paper::sheet(d, name);
-    }
+    b.list.sheet = sheet;
     if let Some(store) = d.space(space) {
         let paper = matches!(space, Space::Paper(_));
         // A layout's paper-space viewport (id 1) freezes layers for the layout's own objects, as
@@ -194,7 +210,9 @@ pub(crate) fn build_space_within(
                 }
                 continue;
             }
+            b.opts = paper_point_opts.as_ref().unwrap_or(opts);
             entity(&mut b, &top_ctx(d, Mat3::IDENTITY, e.handle, &paper_frozen, &[]), e);
+            b.opts = opts;
         }
     }
     // A layout is drawn in paper units, so its pens become geometry now.

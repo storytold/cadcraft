@@ -6,7 +6,7 @@ pub(in crate::cmd) mod purge;
 
 use std::sync::Arc;
 
-use cadcraft_doc::{Attrib, Block, Drawing, Entity, EntityKind, HAlign, Handle, Insert, Text, VAlign};
+use cadcraft_doc::{Attrib, Block, Drawing, Entity, EntityKind, Handle, Insert};
 use cadcraft_geom::{Vec2, Vec3};
 use serde_json::{Value, json};
 
@@ -18,6 +18,7 @@ use super::has_doc;
 use crate::{Accept, AttribAsk, AttribEntry, EngineError, Input, Interactive, Origin, Prompt, Result, Session, Step};
 
 mod attdef;
+pub(crate) use attdef::valid_tag;
 pub(crate) mod attedit;
 mod attin;
 mod burst;
@@ -52,10 +53,16 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("minsert", "Multiple Insert", run_minsert)
             .params("{name, file?: DXF/DWG path (as INSERT), at: [x,y], scale?: number | [x, y], rotation? (degrees), basePoint?: [x,y], attribs?: {TAG: value}, rows?: 1..32767 (default 1), columns?: 1..32767 (default 1), rowSpacing?, columnSpacing? (along the reference's own axes, not scaled with it)}")
             .interactive(|s| Ok(Box::new(InsertM { minsert: true, person: s.command_origin() == Origin::Person, ..InsertM::default() }))),
-        CommandSpec::new("attdef", "Define Attributes...", run_attdef)
+        CommandSpec::new("attdef", "Define Attributes...", attdef::run_attdef)
             .menu(&["Draw", "Block", "Define Attributes..."])
             .alias(&["att", "-attdef"])
-            .params("{tag, prompt?, default?, at, height?, invisible?, justify?: L|C|R|M|TL|TC|TR|ML|MC|MR|BL|BC|BR, style? (default the current text style)}")
+            .params(
+                "{tag, prompt? (default: the tag), default?, at | below: true (one line under the previous definition, with its text settings), \
+                 height? (default: the style's fixed height, else TEXTSIZE), rotation? (degrees), \
+                 justify?: L|C|R|A|M|F|TL|TC|TR|ML|MC|MR|BL|BC|BR, end? (A and F: the baseline's second endpoint; \
+                 default: the tag's own width along rotation), style? (default: the current style), \
+                 invisible?, constant?, verify?, preset?, lockPosition?}",
+            )
             .interactive(|_| Ok(Box::new(attdef::AttdefM::default()))),
         attedit::attedit_spec(),
         attedit::dash_attedit_spec(),
@@ -210,6 +217,15 @@ pub(crate) fn make_block(s: &mut Session, name: &str, base: Vec2, hs: &[Handle],
     let d = s.doc()?;
     let name = block_entry(d, name).map_or(name, |(key, _)| key).to_owned();
     let name = name.as_str();
+    // Converting or deleting moves the selection into the definition, so a directly selected
+    // locked picture would leave its space while still locked. Retain only copies, which the
+    // lock allows. A block reference whose definition holds a locked picture is a parent.
+    if keep != Keep::Retain {
+        let locked: Vec<Handle> = hs.iter().copied().filter(|h| d.entity(*h).is_some_and(|e| crate::image_lock::is_locked(e))).collect();
+        if !locked.is_empty() {
+            return Err(crate::image_lock::refusal(&locked));
+        }
+    }
     let ents: Vec<Entity> = hs.iter().filter_map(|h| d.entity(*h).map(|e| (**e).clone())).collect();
     if ents.is_empty() {
         return Err(bad("block", "no objects selected"));
@@ -524,16 +540,6 @@ fn current_style_values(s: &Session) -> StyleValues {
     style_values(s, &name).ok().flatten().unwrap_or((name, 1.0, 0.0, (false, false)))
 }
 
-/// A justification code as `-ATTDEF` takes it, typed or in `justify`. Align and Fit run between
-/// two baseline points; `attdef` has one, so it can't express them.
-fn attdef_justify(code: &str) -> Result<(HAlign, VAlign)> {
-    let j = super::draw::justify(code.trim()).ok_or_else(|| bad("attdef", "unknown justification"))?;
-    if matches!(j.0, HAlign::Aligned | HAlign::Fit) {
-        return Err(bad("attdef", "Align and Fit need two points, which attdef doesn't take yet; use L, C, R, M or TL … BR"));
-    }
-    Ok(j)
-}
-
 /// The named text style with its width factor and oblique angle, or the error both the JSON form
 /// and the typed `Style` option give for a style the drawing doesn't have.
 fn resolve_style(s: &Session, name: &str) -> Result<StyleValues> {
@@ -548,65 +554,6 @@ fn opt_str_param<'a>(cmd: &str, p: &'a Value, key: &str) -> Result<Option<&'a st
         Some(Value::String(v)) => Ok(Some(v)),
         Some(v) => Err(bad(cmd, format!("`{key}` must be a string, got {v}"))),
     }
-}
-
-/// An attribute definition at `at` with justification `j` (as TEXT: any but Left keeps `at` as
-/// its alignment point) in text style `style`.
-#[allow(clippy::too_many_arguments)]
-fn attdef_kind(
-    tag: &str,
-    prompt: &str,
-    default: &str,
-    at: Vec2,
-    height: f64,
-    invisible: bool,
-    j: (HAlign, VAlign),
-    style: StyleValues,
-) -> EntityKind {
-    let (halign, valign) = j;
-    let (style, width_factor, oblique, (backwards, upside_down)) = style;
-    let left = halign == HAlign::Left && valign == VAlign::Baseline;
-    EntityKind::AttDef(Attrib {
-        tag: tag.to_ascii_uppercase(),
-        text: Text {
-            insert: v3(at),
-            align_pt: if left { None } else { Some(v3(at)) },
-            height,
-            value: default.into(),
-            rotation: 0.0,
-            width_factor,
-            oblique,
-            style,
-            halign,
-            valign,
-            backwards,
-            upside_down,
-        },
-        invisible,
-        constant: false,
-        prompt: prompt.into(),
-        props: Default::default(),
-        multiline: None,
-        modes: Default::default(),
-    })
-}
-
-fn run_attdef(s: &mut Session, p: &Value) -> Result<Value> {
-    let tag = str_param(p, "tag").ok_or_else(|| bad("attdef", "`tag` is required"))?;
-    if tag.contains(' ') || tag.is_empty() {
-        return Err(bad("attdef", "tag must be non-empty without spaces"));
-    }
-    let at = point_req("attdef", p, "at")?;
-    let h = f64_or(p, "height", s.doc()?.header.f64("TEXTSIZE", 0.2));
-    // Justification and text style as TEXT and MTEXT take them (#1658).
-    let j = attdef_justify(opt_str_param("attdef", p, "justify")?.unwrap_or("L"))?;
-    let style = match opt_str_param("attdef", p, "style")? {
-        Some(n) => resolve_style(s, n)?,
-        None => current_style_values(s),
-    };
-    let (prompt, default) = (str_param(p, "prompt").unwrap_or(tag), str_param(p, "default").unwrap_or(""));
-    let k = attdef_kind(tag, prompt, default, at, h, bool_or(p, "invisible", false), j, style);
-    Ok(json!({ "handle": s.add_entity(k)?.hex() }))
 }
 
 fn run_base(s: &mut Session, p: &Value) -> Result<Value> {

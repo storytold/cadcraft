@@ -344,14 +344,18 @@ pub fn is_proxy(kind: &str) -> bool {
 }
 
 /// Whether a proxy's groups (after its type) give it a separate string stream: a size above 0 in
-/// group 96 (2007) or 162 (2010 and later) after the `AcDbProxy…` marker. Before 2007 a proxy's
+/// group 96 (2007) or 162 (2010 and later) after the `AcDbProxy…` marker and outside the `102 {NAME` …
+/// `102 }` groups. Before 2007 a proxy's
 /// strings are part of its data, so a file of an earlier version has no form for one that keeps
 /// them apart (#3229).
 pub fn proxy_has_string_stream<S: AsRef<str>>(groups: impl IntoIterator<Item = (i32, S)>) -> bool {
     let mut own = false;
+    let mut in_group = false;
     for (code, value) in groups {
         let v = value.as_ref().trim();
         match code {
+            102 => in_group = v.starts_with('{'),
+            _ if in_group => {}
             100 => own = own || v.to_ascii_lowercase().starts_with("acdbproxy"),
             96 | 162 if own && v.parse::<i64>().is_ok_and(|n| n > 0) => return true,
             _ => {}
@@ -669,6 +673,12 @@ mod tests {
 
     fn key(k: &str, n: &str) -> ForeignKey {
         (k.to_string(), n.to_string())
+    }
+
+    #[test]
+    fn an_applications_group_gives_a_proxy_no_string_stream() {
+        assert!(proxy_has_string_stream([(100, "AcDbProxyEntity"), (162, "8")]));
+        assert!(!proxy_has_string_stream([(100, "AcDbProxyEntity"), (102, "{ACME"), (162, "8"), (102, "}")]));
     }
 
     #[test]

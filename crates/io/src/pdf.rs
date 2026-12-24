@@ -41,8 +41,15 @@ mod outline;
 
 /// PDF points per millimetre.
 const PT_PER_MM: f64 = 72.0 / 25.4;
+/// Chord tolerance on paper (mm), finer than a dot of a 2400 dpi plotter, so a small arc shows no flats.
+const TOLERANCE_MM: f64 = 0.005;
+/// How much flatter the arcs of a hatch with thousands of round loops may be, so that it is still
+/// filled: at most a dot of a 500 dpi plotter.
+const COARSER_HATCHES: &[f64] = &[3.0, 10.0];
 /// Largest sheet side we accept, in millimetres (PDF viewers cap pages at 200 inches anyway).
 const MAX_SHEET_MM: f64 = 5080.0;
+/// Maximum per-side variation treated as the same paper for a saved PDF half-turn.
+const SAME_PAPER_TOLERANCE_MM: f64 = 0.5;
 /// Most sheets (pages) in one file.
 pub const MAX_PAGES: usize = 256;
 /// Most PDF layers in one file; objects on further layers print without one.
@@ -647,12 +654,13 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     let o = &saved;
     let page = page_for(d, space, o)?;
     // The landscape flag accounts for the quarter-turn parity, but loses which of the two
-    // opposite directions the file requested. Use the saved direction only while its paper
-    // size and orientation still describe the effective setup (as the DXF writer does).
+    // opposite directions the file requested. Match the short and long sides independently of
+    // dimension order, allowing small device-reported size differences but not a change of
+    // paper or orientation.
     let half_turn = page.file_paper.is_some_and(|(w, h, rotation)| {
         matches!(rotation, 2 | 3)
-            && (w.min(h) - page.width_mm).abs() < 1e-6
-            && (w.max(h) - page.height_mm).abs() < 1e-6
+            && (w.min(h) - page.width_mm.min(page.height_mm)).abs() <= SAME_PAPER_TOLERANCE_MM
+            && (w.max(h) - page.width_mm.max(page.height_mm)).abs() <= SAME_PAPER_TOLERANCE_MM
             && (matches!(rotation, 1 | 3) != (w > h)) == page.landscape
     });
     let unit_mm = paper::page_unit_mm(d, &page);
@@ -662,6 +670,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     let mut ropts = cadcraft_render::Options {
         transparency: o.plot_transparency.unwrap_or(page.plot_transparency),
         tolerance: 0.001,
+        coarser_hatches: COARSER_HATCHES,
         min_dash: 0.0,
         text: true,
         linetypes: true,
@@ -673,6 +682,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
         on_screen: false,
         skip_viewport: None,
         cancel: None,
+        clip_frames: false,
         view_twist: 0.0,
         view_center: Vec2::ZERO,
     };
@@ -687,11 +697,10 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     let window_twist = window_turn(o, twist);
     let window_bounds = window.map(|w| turned_bounds(w, window_twist));
     let fit = o.fit.unwrap_or(matches!(space, Space::Model));
-    // Chord tolerance: about 0.05 mm on paper.
     // The scale is fitted to the turned bounds, so the estimate is too.
     let estimate_bounds = window_bounds.unwrap_or_else(|| turned_bounds(d.extents(space), twist));
     let est = plot_scale(&estimate_bounds, &sheet, fit, o.scale);
-    let tol = 0.05 / unit_mm / est.max(1e-300);
+    let tol = TOLERANCE_MM / unit_mm / est.max(1e-300);
     let tolerance = if tol.is_finite() && tol > 0.0 { tol } else { ropts.tolerance };
     // Relative point sizes follow the plotted window (else the extents).
     let view_height = window.map(|w| w.height()).unwrap_or(0.0);
