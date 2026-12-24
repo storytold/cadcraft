@@ -289,7 +289,8 @@ fn font_list(ui: &mut egui::Ui, font: Option<&str>, base: &str) -> Option<String
         if known(shown) || cadcraft_fonts::ttf::available(shown) { shown.to_string() } else { crate::tf!("{font} (not installed)", font = shown) };
     // A font that is none of the families is shown, not listed.
     let entries: Vec<Entry<String>> = families.iter().map(|f| Entry::new(f.to_string(), f.to_string())).collect();
-    let current = families.iter().find(|f| f.eq_ignore_ascii_case(font.unwrap_or(base))).map_or_else(|| font.unwrap_or(base).to_string(), |f| (*f).to_string());
+    let current =
+        families.iter().find(|f| f.eq_ignore_ascii_case(font.unwrap_or(base))).map_or_else(|| font.unwrap_or(base).to_string(), |f| (*f).to_string());
     let list = crate::framework::select(crate::tl!("Font"), Bind::given(current), &entries)
         .searchable()
         .search_label(crate::tl!("Search fonts"))

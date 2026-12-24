@@ -11,7 +11,7 @@ use craft::ui::layout::GridFit;
 use craft::ui::layout_components::{Grid, Row};
 use std::collections::{BTreeMap, BTreeSet};
 
-use craft::ui::buttons::Button;
+use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::display::Text;
 use craft::ui::style::TypeRole;
 use craft::ui::text::TextField;
@@ -253,7 +253,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let Some(st) = app.alias_dlg.as_mut() else { return };
     let id = egui::Id::unique("aliasedit_dialog");
     if std::mem::take(&mut st.raise) {
-        ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, id));
+        craft::ui::runtime::overlay::raise(ctx, id);
     }
     // Filtering can reduce hundreds of rows to none. Let the window follow the
     // grid's measured height as the filter, form and import prompt change.
@@ -303,7 +303,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         // Leave room for the form and actions on short screens.
         let reserve = if st.form.is_some() || st.confirm_import { 350.0 } else { 200.0 };
         let list_height = (ctx.content_rect().height() - reserve).clamp(80.0, 240.0);
-        egui::ScrollArea::vertical().max_height(list_height).auto_shrink([false, true]).show(ui, |ui| {
+        egui::ScrollArea::both().max_height(list_height).auto_shrink([false, true]).show(ui, |ui| {
             egui::Grid::new("alias_rows").striped(true).num_columns(3).show(ui, |ui| {
                 Text::new(crate::tl!("Alias")).role(TypeRole::BodyStrong).show(ui);
                 Text::new(crate::tl!("Command")).role(TypeRole::BodyStrong).show(ui);
@@ -319,7 +319,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     }
                     let selected = st.selected.as_deref() == Some(name.as_str());
                     selected_shown |= selected;
-                    if crate::dialogs::choice(ui, name.to_ascii_uppercase(), selected, false).clicks > 0 {
+                    let alias = ToggleButton::new(name.to_ascii_uppercase(), Bind::given(selected)).size(craft::theme::ControlSize::Sm);
+                    if crate::dialogs::grid_cell(ui, alias).clicks > 0 {
                         st.selected = Some(name.clone());
                         st.picked = None;
                     }
@@ -330,7 +331,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                         (true, false) => "",
                         (false, _) => crate::tl!("built-in"),
                     };
-                    Text::new(note.to_string()).role(TypeRole::Caption).show(ui);
+                    crate::dialogs::grid_cell(ui, crate::dialogs::grid_label(note).role(TypeRole::Caption));
                     ui.end_row();
                 }
                 for id in without {
@@ -341,7 +342,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                         st.picked = Some(id.to_string());
                         st.selected = None;
                     }
-                    ui.label(RichText::new(crate::tl!("no alias")).small());
+                    Text::new(crate::tl!("no alias")).role(TypeRole::Caption).show(ui);
                     ui.end_row();
                 }
             });
@@ -500,6 +501,30 @@ mod tests {
     /// The alias store is process-wide, so the tests that load files take turns and clear it.
     fn alone() -> MutexGuard<'static, ()> {
         super::lock_alias_store()
+    }
+
+    #[test]
+    fn repeating_aliasedit_raises_the_existing_dialog() {
+        use craft::ui::runtime::overlay;
+        let _guard = alone();
+        let mut app = CadApp::new(Session::new(), Services::default());
+        open(&mut app);
+        let other = egui::Id::unique("other_tool");
+        let mut h = egui_kittest::Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(egui::vec2(900.0, 700.0))
+            .build_ui_state(
+                |ui, app: &mut CadApp| {
+                    crate::dialogs::show(app, ui.ctx());
+                    crate::dialogs::tool(ui.ctx(), other, craft::ui::dialog::Dialog::new("Other"), |_| {});
+                },
+                app,
+            );
+        h.run_steps(4);
+        assert_eq!(overlay::top(&h.ctx), Some(other));
+        open(h.state_mut());
+        h.run_steps(3);
+        assert_eq!(overlay::top(&h.ctx), Some(egui::Id::unique("aliasedit_dialog")));
     }
 
     fn temp_dir(name: &str) -> PathBuf {

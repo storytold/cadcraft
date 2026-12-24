@@ -478,7 +478,9 @@ pub(super) fn show(
         });
         egui::ScrollArea::vertical().id_salt("pstyle_rows_vertical").max_height(height - 30.0).auto_shrink([false, false]).show(ui, |ui| {
             for st in &rows {
-                ui.push_id((&table.name, &st.name), |ui| {
+                // A field keeps a draft between passes. Scope it to the drawing and source of
+                // this table, while keeping it stable through edits and sorting.
+                ui.push_id((&state.table, &st.name), |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = COLUMN_GAP;
                         let mut checked = state.selected.contains(&st.name);
@@ -679,4 +681,32 @@ fn picking_index_color_7_for_a_style_stores_black() {
     assert_eq!(picked_rgb(Color::Index(7)), cadcraft_color::Rgb(0, 0, 0));
     assert_eq!(picked_rgb(Color::Index(1)), aci_rgb(1));
     assert_eq!(picked_rgb(Color::True(cadcraft_color::Rgb(1, 2, 3))), cadcraft_color::Rgb(1, 2, 3));
+}
+
+#[test]
+fn screening_drafts_stay_with_the_drawing() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let table = cadcraft_doc::PlotStyleTable::named("Plan.stb", "", vec![cadcraft_doc::PlotStyle::object("Walls")]);
+    let drawing = Drawing::default();
+    let mut h =
+        egui_kittest::Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1200.0, 500.0)).build_ui_state(
+            |ui, uid: &mut u64| {
+                let edits = show(ui, &table, &[], &drawing, (*uid, 0), "drawing", None);
+                assert!(edits.is_empty(), "a draft should not edit the other drawing");
+            },
+            1,
+        );
+    h.run_steps(3);
+    let value = |h: &egui_kittest::Harness<'_, u64>| h.get_by_label("Screening Walls").accesskit_node().value().unwrap().to_string();
+    let stored = value(&h);
+    h.get_by_label("Screening Walls").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(2);
+    h.get_by_label("Screening Walls").type_text("80");
+    h.run_steps(2);
+    assert_ne!(value(&h), stored);
+    *h.state_mut() = 2;
+    h.run_steps(3);
+    assert_eq!(value(&h), stored);
 }

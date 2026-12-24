@@ -387,7 +387,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                             cols.extend(["VP Freeze", "VP Color"]);
                         }
                         cols.extend(["New VP Freeze", "Description"]);
-                        egui::Grid::new("lpm_grid").striped(true).num_columns(cols.len()).spacing(vec2(10.0, 3.0)).min_row_height(22.0).show(
+                        egui::Grid::new("lpm_grid").striped(true).num_columns(cols.len()).spacing(vec2(7.0, 3.0)).min_row_height(22.0).show(
                             ui,
                             |ui| {
                                 for h in &cols {
@@ -397,7 +397,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                                             st.sort_desc = !st.sort_desc;
                                         }
                                     } else {
-                                        Text::new(crate::i18n::t(h).to_string()).role(TypeRole::BodyStrong).show(ui);
+                                        crate::dialogs::grid_cell(ui, crate::dialogs::grid_label(crate::i18n::t(h)).role(TypeRole::BodyStrong));
                                     }
                                 }
                                 ui.end_row();

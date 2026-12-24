@@ -695,7 +695,15 @@ fn page_setup(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
                 }
                 // Layout plotting always prints the whole sheet, so only that area is offered.
                 let unit_mm = cadcraft_render::paper::page_unit_mm(d, page);
-                let rows = PageRows { device: true, areas: &["layout"], scale: Some(unit_mm), center: true, paper_mm: Some(unit_mm == 1.0), unit_mm, svg_at_one: svg_plots_at_one(d, name, page, &choices.devices) };
+                let rows = PageRows {
+                    device: true,
+                    areas: &["layout"],
+                    scale: Some(unit_mm),
+                    center: true,
+                    paper_mm: Some(unit_mm == 1.0),
+                    unit_mm,
+                    svg_at_one: svg_plots_at_one(d, name, page, &choices.devices),
+                };
                 egui::Grid::new("pagesetup_grid").num_columns(2).min_col_width(88.0).spacing(vec2(10.0, 6.0)).show(right, |ui| {
                     if let Some((k, v)) =
                         page_rows(ui, egui::Id::unique(("pagesetup", uid, name, opened)), page, &rows, &choices, None, chosen.len() > 1)

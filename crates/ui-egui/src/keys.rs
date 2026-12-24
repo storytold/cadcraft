@@ -517,9 +517,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                             |overrides| {
                                 overrides.values.set(craft::ui::buttons::TextToggleLook::new(craft::ui::buttons::ActiveLook::Solid));
                             },
-                            |ui| {
-                                ToggleButton::new(text, Bind::given(recording.as_deref() == Some(id))).id_salt(id).enabled(!fixed).show_at(ui, rect)
-                            },
+                            |ui| ToggleButton::new(text, Bind::given(recording.as_deref() == Some(id))).id_salt(id).enabled(!fixed).show_at(ui, rect),
                         );
                         if recorder.clicks > 0 {
                             // The next key belongs to the recorder, even if the filter was editing.

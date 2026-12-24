@@ -120,7 +120,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, spec: &str, open: &mut bool
                 if Button::new(crate::tl!("Cancel")).show(ui).clicked() {
                     cancel = true;
                 }
-                Text::new(crate::tl!("Ctrl+Enter to apply")).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+                let shortcut = if ui.ctx().os().is_mac() { crate::tl!("Cmd+Enter to apply") } else { crate::tl!("Ctrl+Enter to apply") };
+                Text::new(shortcut).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
             });
             if !st.message.is_empty() {
                 Text::new(st.message.clone()).tone(craft::theme::variant::Tone::Warn).role(TypeRole::Caption).show(ui);
@@ -159,4 +160,29 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, spec: &str, open: &mut bool
     } else {
         ctx.data_mut(|d| d.remove_temp::<State>(sid));
     }
+}
+
+#[test]
+fn text_dialog_macos_multiline_shortcut_applies() {
+    use egui_kittest::kittest::Queryable;
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    let note = app.run("mtext", json!({"at":[0,0],"text":"Notes","height":1})).unwrap();
+    app.ui.dialog = Some(format!("textedit:{}", note["handle"].as_str().unwrap()));
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(crate::framework::install_headless)
+        .with_size(egui::vec2(900.0, 600.0))
+        .build_ui_state(|ui, app: &mut CadApp| crate::dialogs::show(app, ui.ctx()), app);
+    h.ctx.set_os(egui::os::OperatingSystem::Mac);
+    h.run_steps(9);
+    h.get_by_label("Text").focus();
+    h.run_steps(2);
+    assert!(h.get_by_label("Text").is_focused());
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().ui.dialog.is_some(), "plain Enter adds a line");
+    assert!(h.get_by_label("Text").is_focused());
+    h.get_by_label("Cmd+Enter to apply");
+    h.key_press_modifiers(egui::Modifiers { command: true, mac_cmd: true, ..Default::default() }, egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().ui.dialog.is_none(), "the advertised shortcut submits the draft");
 }

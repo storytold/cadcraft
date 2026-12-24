@@ -461,9 +461,7 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
             });
         },
     );
-    let focused = ctx
-        .memory(|m| m.focused())
-        .filter(|f| ctx.read_response(*f).is_some_and(|r| r.layer_id == window.response.layer_id));
+    let focused = ctx.memory(|m| m.focused()).filter(|f| ctx.read_response(*f).is_some_and(|r| r.layer_id == window.response.layer_id));
     if let Some((k, mut v)) = set {
         // A rotation is typed as shown; properties.set takes it from +X counterclockwise.
         if k == "rotation"

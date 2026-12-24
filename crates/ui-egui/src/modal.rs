@@ -5,6 +5,17 @@ use craft::ui::dialog::{Dialog, Prompt};
 use craft::ui::sections::{DialogRole, FooterButton};
 use egui::{Context, Id, Ui, UiBuilder};
 
+/// A modal with no fade-in. An `egui::Modal` normally shows a frame late and then fades in over
+/// `animation_time`: its area's first frame only measures it and draws nothing. An alert that
+/// answers a key press or menu choice should be there at once, so on its first show this asks egui
+/// to run the pass again with the measured size, and the first frame presented already draws it.
+pub fn instant(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
+    if egui::AreaState::load(ctx, id).is_none() {
+        ctx.request_discard("an instant modal's first show only measures it");
+    }
+    egui::Modal::new(id).area(egui::Modal::default_area(id).fade_in(false))
+}
+
 /// The pending CAD operation owns the question's lifetime. A close can immediately ask again
 /// for the next drawing, and a save can ask a second, different question in the same pass.
 /// Prompt returns indices in declaration order even when the platform reorders the buttons.
