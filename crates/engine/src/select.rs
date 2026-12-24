@@ -670,6 +670,10 @@ mod hit_geom_cache {
         /// window its polylines and then its fills, so without it such an object was drawn two or
         /// three times per cursor move. Dropped with the scope.
         static LARGE: RefCell<Option<((u64, (Handle, u64)), Entry)>> = const { RefCell::new(None) };
+        /// In the open [`scope`], the address of the set of block boxes ([`block_boxes`]) that
+        /// has been told a pick began (`BlockBoxes::begin_pick`), 0 before. Every scope is one
+        /// pick, however many block references it tests.
+        static PICK_BEGUN: Cell<usize> = const { Cell::new(0) };
     }
 
     #[cfg(test)]
@@ -716,6 +720,7 @@ mod hit_geom_cache {
     pub(super) struct Scope<'a> {
         previous: Option<(usize, usize, usize, Option<u64>)>,
         previous_large: Option<((u64, (Handle, u64)), Entry)>,
+        previous_begun: usize,
         _drawing: PhantomData<&'a Drawing>,
         /// It restores its thread's scope when dropped, so it stays on that thread.
         _thread: PhantomData<*const ()>,
@@ -723,13 +728,20 @@ mod hit_geom_cache {
 
     pub(super) fn scope<'a>(d: &'a Drawing, frozen: &'a [String]) -> Scope<'a> {
         let current = (std::ptr::from_ref(d) as usize, frozen.as_ptr() as usize, frozen.len(), None);
-        Scope { previous: CURRENT.replace(Some(current)), previous_large: LARGE.take(), _drawing: PhantomData, _thread: PhantomData }
+        Scope {
+            previous: CURRENT.replace(Some(current)),
+            previous_large: LARGE.take(),
+            previous_begun: PICK_BEGUN.replace(0),
+            _drawing: PhantomData,
+            _thread: PhantomData,
+        }
     }
 
     impl Drop for Scope<'_> {
         fn drop(&mut self) {
             CURRENT.set(self.previous);
             LARGE.set(self.previous_large.take());
+            PICK_BEGUN.set(self.previous_begun);
         }
     }
 
@@ -826,10 +838,17 @@ mod hit_geom_cache {
 
     /// The boxes of block objects measured so far for `d` seen through `frozen`
     /// ([`Cache::boxes`]): used only while the block definitions they were measured of are
-    /// unchanged, as [`BlockBoxes`] asks.
+    /// unchanged, as [`BlockBoxes`] asks. The first time in a [`scope`] (or outside one, each
+    /// time) it tells the set that a pick began, so that it spares the blocks of this pick
+    /// however many references the pick tests.
     pub(super) fn block_boxes(d: &Drawing, frozen: &[String]) -> Arc<Mutex<BlockBoxes>> {
         let generation = generation_in_scope(d, frozen);
-        lock().as_ref().filter(|c| c.generation == generation).map(|c| c.boxes.clone()).unwrap_or_default()
+        let boxes: Arc<Mutex<BlockBoxes>> = lock().as_ref().filter(|c| c.generation == generation).map(|c| c.boxes.clone()).unwrap_or_default();
+        let at = Arc::as_ptr(&boxes) as usize;
+        if CURRENT.get().is_none() || PICK_BEGUN.replace(at) != at {
+            boxes.lock().unwrap_or_else(PoisonError::into_inner).begin_pick();
+        }
+        boxes
     }
 }
 

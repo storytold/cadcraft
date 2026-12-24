@@ -227,8 +227,12 @@ struct Cull<'a> {
 #[derive(Default)]
 pub struct BlockBoxes {
     blocks: std::collections::HashMap<usize, BlockIndex>,
-    /// How many builds have used the set, for [`BlockBoxes::trim`].
+    /// How many builds have used the set: the number of the last one ([`BlockIndex::used`]).
     builds: u64,
+    /// `builds` when the current pick began, and when the one before it did
+    /// ([`BlockBoxes::begin_pick`]), for [`BlockBoxes::trim`].
+    pick_from: u64,
+    previous_from: u64,
 }
 
 impl BlockBoxes {
@@ -238,21 +242,40 @@ impl BlockBoxes {
         self.blocks.values().map(BlockIndex::bytes).sum()
     }
 
+    /// Marks the start of a pick: the builds that follow, up to the next call, are one pick's,
+    /// however many references it tests ([`BlockBoxes::trim`] spares the blocks of this pick and
+    /// the one before it). A caller that builds near a point and keeps the set calls it once per
+    /// pick; without it the set takes everything built to be one pick.
+    pub fn begin_pick(&mut self) {
+        self.previous_from = self.pick_from;
+        self.pick_from = self.builds;
+    }
+
     /// Lets go of whole blocks, the longest unused first, while the set takes more than `idle`
-    /// bytes in blocks that none of the last few builds used, or more than `max` in any. The
-    /// blocks under a resting or slowly moving cursor are used by every pick there: letting go of
-    /// one of them for another would measure each of them again on every move.
+    /// bytes, or more than `max` when counting only blocks that neither the current pick nor the
+    /// one before it ([`BlockBoxes::begin_pick`]) used. The blocks under a resting or slowly
+    /// moving cursor are used by every pick there, however many of them a pick tests: letting go
+    /// of one of them for another would measure each of them again on every move.
     pub fn trim(&mut self, idle: usize, max: usize) {
-        /// More builds than one pick makes, for the references that overlap at a point.
-        const IN_USE: u64 = 16;
         let mut bytes = self.bytes();
-        while bytes > idle {
-            let Some((&key, ix)) = self.blocks.iter().min_by_key(|(_, ix)| ix.used) else { return };
-            if bytes <= max && ix.used + IN_USE > self.builds {
-                return;
+        if bytes <= idle {
+            return;
+        }
+        // Sorted once, longest unused first: removing a block leaves the order of the others.
+        let mut order: Vec<(u64, usize, usize)> = self.blocks.iter().map(|(&key, ix)| (ix.used, key, ix.bytes())).collect();
+        order.sort_unstable();
+        let mut dropped = false;
+        for (used, key, size) in order {
+            if bytes <= idle || (bytes <= max && used > self.previous_from) {
+                break;
             }
-            bytes -= ix.bytes();
+            bytes -= size;
             self.blocks.remove(&key);
+            dropped = true;
+        }
+        if dropped {
+            // The table keeps its room for the most blocks it held, which `bytes` doesn't count.
+            self.blocks.shrink_to_fit();
         }
     }
 }
@@ -265,7 +288,7 @@ struct BlockIndex {
     boxes: Vec<Option<Bounds2>>,
     tree: rstar::RTree<PlacedBox>,
     unboxed: Vec<usize>,
-    /// The last build that looked here ([`BlockBoxes::builds`]).
+    /// The number of the last build that looked here ([`BlockBoxes::builds`]).
     used: u64,
 }
 
