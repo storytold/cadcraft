@@ -197,17 +197,23 @@ fn set_area(s: &mut Session, p: &Value, h: Handle) -> Result<Value> {
     Ok(json!({ "layout": layout, "handle": h.hex(), "center": [center.x, center.y], "height": height }))
 }
 
-/// The model windows the viewports of the layout called `name` (any case) show, or `None` when
-/// there is no such layout.
-pub(crate) fn layout_windows(d: &cadcraft_doc::Drawing, name: &str) -> Option<Vec<Bounds2>> {
-    let l = d.layouts.iter().find(|l| l.name.eq_ignore_ascii_case(name))?;
+/// The viewports of the layout called `name` (any case) that show model space, with their
+/// handles, or `None` when there is no such layout. A viewport that is off shows nothing.
+pub(crate) fn layout_viewports(d: &cadcraft_doc::Drawing, name: &str) -> Option<Vec<(Handle, Viewport)>> {
+    let l = d.layout(name)?;
     Some(
         l.entities
             .iter()
             .filter_map(|e| match &e.kind {
-                EntityKind::Viewport(v) => window(v).map(|[a, b]| Bounds2::new(a, b)),
+                EntityKind::Viewport(v) if v.on && window(v).is_some() => Some((e.handle, v.clone())),
                 _ => None,
             })
             .collect(),
     )
+}
+
+/// Does one of `viewports` show the model point `at`: its sheet image (twist and scale applied)
+/// is inside the viewport's clip outline, or its rectangle when it is not clipped?
+pub(crate) fn shows(d: &cadcraft_doc::Drawing, viewports: &[(Handle, Viewport)], at: Vec2) -> bool {
+    viewports.iter().any(|(h, v)| super::viewports::contains(d, *h, v, v.model_to_paper(at)))
 }

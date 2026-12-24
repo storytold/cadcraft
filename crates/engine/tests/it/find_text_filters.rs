@@ -74,3 +74,88 @@ fn an_unknown_layout_is_an_error_not_every_text() {
     let mut s = session();
     assert!(s.execute("texts", &json!({"layout": "Nope"})).is_err());
 }
+
+#[test]
+fn block_and_tag_take_comma_separated_lists() {
+    let mut s = session();
+    let one = texts(&mut s, json!({"block": "TB1"}));
+    let both = texts(&mut s, json!({"block": "TB1,TB2"}));
+    assert!(!one.is_empty() && both.len() > one.len());
+    let item = texts(&mut s, json!({"tag": "item_number"}));
+    let two_tags = texts(&mut s, json!({"tag": "ITEM_NUMBER, PART_NUMBER"}));
+    assert!(!item.is_empty() && two_tags.len() > item.len());
+}
+
+#[test]
+fn contains_and_query_may_be_given_together_only_when_they_agree() {
+    let mut s = session();
+    assert!(s.execute("texts", &json!({"contains": "note one", "query": "note two"})).is_err());
+    let agreed = texts(&mut s, json!({"contains": "NOTE ONE", "query": "note one"}));
+    assert!(!agreed.is_empty());
+}
+
+#[test]
+fn a_layout_is_found_by_its_name_as_given() {
+    let mut s = session();
+    s.execute("layout.new", &json!({"name": "Étage 1", "window": [[-50, -50], [100, 50]]})).unwrap();
+    assert!(!texts(&mut s, json!({"layout": "Étage 1"})).is_empty());
+}
+
+/// Model texts at the given points on one layout "T" whose only viewport is 200 x 100 at scale 1
+/// centred on the sheet point (500, 500), showing model (0, 0) there. Back in model space.
+fn one_viewport(points: &[(&str, [f64; 2])], edit: impl FnOnce(&mut cadcraft_doc::Viewport)) -> Session {
+    let mut s = Session::new();
+    for (t, at) in points {
+        s.execute("text", &json!({"at": at, "height": 1.0, "text": t})).unwrap();
+    }
+    s.execute("layout.new", &json!({"name": "T", "viewport": true, "window": [[-100, -50], [100, 50]]})).unwrap();
+    let d = s.doc_mut().unwrap();
+    let h = d.layout("T").unwrap().entities.iter().find(|e| matches!(&e.kind, cadcraft_doc::EntityKind::Viewport(v) if v.id != 1)).unwrap().handle;
+    d.modify_entity(h, |e| {
+        if let cadcraft_doc::EntityKind::Viewport(v) = &mut e.kind {
+            v.center = cadcraft_geom::Vec3::new(500.0, 500.0, 0.0);
+            (v.width, v.height, v.view_height, v.view_center) = (200.0, 100.0, 100.0, cadcraft_geom::Vec2::ZERO);
+            edit(v);
+        }
+    })
+    .unwrap();
+    s
+}
+
+fn shown(s: &mut Session) -> Vec<String> {
+    texts(s, json!({"layout": "T"})).iter().map(|r| r["text"].as_str().unwrap().to_string()).collect()
+}
+
+#[test]
+fn a_viewport_that_is_off_shows_no_texts() {
+    let pts = [("inside", [10.0, 10.0])];
+    let mut on = one_viewport(&pts, |_| {});
+    assert_eq!(shown(&mut on), ["inside"]);
+    let mut off = one_viewport(&pts, |v| v.on = false);
+    assert!(shown(&mut off).is_empty());
+}
+
+#[test]
+fn a_twisted_viewport_shows_the_turned_area() {
+    // Twisted 90 degrees, the sheet's 200 x 100 rectangle shows a model area 100 wide and 200 tall.
+    let pts = [("tall", [0.0, 90.0]), ("wide", [90.0, 0.0])];
+    let mut plain = one_viewport(&pts, |_| {});
+    assert_eq!(shown(&mut plain), ["wide"]);
+    let mut turned = one_viewport(&pts, |v| v.twist = std::f64::consts::FRAC_PI_2);
+    assert_eq!(shown(&mut turned), ["tall"]);
+}
+
+#[test]
+fn a_clipped_viewport_shows_only_what_is_inside_its_outline() {
+    let pts = [("kept", [0.0, 0.0]), ("cut", [80.0, 0.0])];
+    let mut s = one_viewport(&pts, |_| {});
+    assert_eq!(shown(&mut s).len(), 2);
+    let h = {
+        let d = s.doc().unwrap();
+        d.layout("T").unwrap().entities.iter().find(|e| matches!(&e.kind, cadcraft_doc::EntityKind::Viewport(v) if v.id != 1)).unwrap().handle
+    };
+    s.execute("layout.set", &json!({"name": "T"})).unwrap();
+    s.execute("vpclip", &json!({"handle": h.hex(), "points": [[450, 450], [550, 450], [550, 550], [450, 550]]})).unwrap();
+    s.execute("layout.set", &json!({"name": "Model"})).unwrap();
+    assert_eq!(shown(&mut s), ["kept"]);
+}
