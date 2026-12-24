@@ -97,9 +97,9 @@ fn drawn_region<'a>(h: &Hatch, tol: f64, coarser: &'a [f64], fill: bool) -> (Vec
 
 /// The pattern lines `lines` makes over `loops`. While it runs out of work before the last of them,
 /// the arcs are sampled again, `coarser` times flatter in turn, and all the lines made anew: slightly
-/// flatter arcs are better than missing lines. A try is not taken when it has no lines, fewer lines,
-/// or none of a family that had some (a limit can reject a whole family). Also the loops the lines
-/// were made over, when those are not `loops`.
+/// flatter arcs are better than missing lines. A try is not taken when it has no lines, none of a
+/// family that had some (a limit can reject a whole family), or fewer lines and ran out as well. Also
+/// the loops the lines were made over, when those are not `loops`.
 fn drawn_lines(
     h: &Hatch,
     loops: &[Vec<Vec2>],
@@ -115,8 +115,9 @@ fn drawn_lines(
         }
         let loops = fill_loops(h, tol * factor);
         let again = lines(&loops);
-        // Flatter arcs can reach a little further, and a family then pass the limit on its lines.
-        if !again.runs.is_empty() && again.runs.len() >= out.runs.len() && again.has_families_of(&out) {
+        // Flatter arcs can reach a little further, and a family then pass the limit on its lines. A
+        // try that wasn't cut short can have fewer lines: those that only graze an arc are gone.
+        if !again.runs.is_empty() && (!again.ran_out || again.runs.len() >= out.runs.len()) && again.has_families_of(&out) {
             (out, resampled) = (again, Some(loops));
         }
     }
@@ -1059,18 +1060,23 @@ mod tests {
         assert!(count(0.005, &[3.0, 10.0]) >= most);
     }
 
-    /// Lines that didn't all fit are kept when flatter arcs give fewer still, or lose a family.
+    /// Lines that didn't all fit are kept when flatter arcs give fewer still, or lose a family, but
+    /// not when flatter arcs give all the lines there are.
     #[test]
     fn a_flatter_try_never_leaves_fewer_lines() {
         let h = discs(in_rows(2), 0);
         let line = vec![Vec2::ZERO, Vec2::new(1.0, 0.0)];
         let fine = fill_loops(&h, 0.005);
-        let runs = |n: usize, families: [bool; 2]| PatternRuns { runs: vec![line.clone(); n], ran_out: true, families: families.to_vec() };
-        for (n, families) in [(0, [false, false]), (2, [true, true]), (4, [false, true])] {
-            let lines = |loops: &[Vec<Vec2>]| if loops == fine { runs(3, [true, false]) } else { runs(n, families) };
+        let runs = |n: usize, ran_out: bool, families: [bool; 2]| PatternRuns { runs: vec![line.clone(); n], ran_out, families: families.to_vec() };
+        let drawn = |n: usize, ran_out: bool, families: [bool; 2]| {
+            let lines = |loops: &[Vec<Vec2>]| if loops == fine { runs(3, true, [true, false]) } else { runs(n, ran_out, families) };
             let (out, resampled) = drawn_lines(&h, &fine, 0.005, &[3.0, 10.0], lines);
-            assert!(out.len() == 3 && resampled.is_none(), "took {n} runs of families {families:?}");
+            (out.len(), resampled.is_some())
+        };
+        for (n, ran_out, families) in [(0, false, [false, false]), (2, true, [true, true]), (4, true, [false, true]), (2, false, [false, true])] {
+            assert_eq!(drawn(n, ran_out, families), (3, false), "took {n} runs of families {families:?}, ran out: {ran_out}");
         }
+        assert_eq!(drawn(2, false, [true, true]), (2, true), "all the lines there are");
     }
 
     /// A background is filled over the same boundary as pattern lines that needed flatter arcs, though
