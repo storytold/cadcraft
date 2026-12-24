@@ -881,6 +881,64 @@ fn an_associative_hatch_follows_its_stretched_boundary() {
     assert_eq!(hatch_loops(&d, r), [stretched.clone(), stretched, rect.to_vec(), off.to_vec(), rect.to_vec()]);
 }
 
+/// A path that isn't closed is never filled again from its objects: where the stretch moves one of
+/// them away from it, its link ends, and the hatch's with its last one.
+#[test]
+fn a_stretch_ends_the_link_of_an_open_path_it_leaves_behind() {
+    let line = |h: &str, a: (f64, f64), b: (f64, f64)| {
+        format!("0 LINE\n5 {h}\n330 1D\n100 AcDbEntity\n8 0\n100 AcDbLine\n10 {}\n20 {}\n30 0\n11 {}\n21 {}\n31 0\n", a.0, a.1, b.0, b.1)
+    };
+    let open_hatch = |h: &str, a: (f64, f64), b: (f64, f64), source: &str| {
+        format!(
+            "0 HATCH\n5 {h}\n330 1D\n100 AcDbEntity\n8 0\n100 AcDbHatch\n10 0\n20 0\n30 0\n210 0\n220 0\n230 1\n2 SOLID\n70 1\n71 1\n91 1\n\
+             92 33\n93 1\n72 1\n10 {}\n20 {}\n11 {}\n21 {}\n97 1\n330 {source}\n75 0\n76 1\n98 0\n",
+            a.0, a.1, b.0, b.1
+        )
+    };
+    let (bottom, left) = (((20.0, -1.0), (36.0, -1.0)), ((20.0, 1.0), (20.0, -1.0)));
+    let objects = [
+        line("36", bottom.0, bottom.1),
+        line("39", left.0, left.1),
+        open_hatch("3A", bottom.0, bottom.1, "36"),
+        open_hatch("3B", left.0, left.1, "39"),
+    ]
+    .concat();
+    let src = fixture()
+        .replace("71 1\n330 30\n1010 40", "71 2\n330 30\n330 36\n1010 40")
+        .replace("21 25\n31 0\n0 ENDBLK\n", &format!("21 25\n31 0\n{objects}0 ENDBLK\n"));
+    let (mut d, r) = door_reference(&src);
+    let links = |d: &cadcraft_doc::Drawing| -> Vec<(bool, usize)> {
+        let b = d.block(&block_of(d, &r.hex())).unwrap();
+        let hatches = b.entities.iter().filter_map(|e| if let cadcraft_doc::EntityKind::Hatch(h) = &e.kind { Some(h) } else { None });
+        hatches.map(|h| (h.associative, h.open_loops[0].sources.len())).collect()
+    };
+    cadcraft_doc::dynblock::set_property(&mut d, r, "Width", "30").unwrap();
+    assert_eq!(links(&d), [(false, 0), (true, 1)]);
+}
+
+/// A path stored as open that is filled again from its closed polyline is closed, as the polyline is.
+#[test]
+fn a_path_stored_as_open_is_closed_when_filled_again_from_its_polyline() {
+    let rect = [(20.0, -1.0), (36.0, -1.0), (36.0, 1.0), (20.0, 1.0)];
+    let polyline =
+        "0 LWPOLYLINE\n5 36\n330 1D\n100 AcDbEntity\n8 0\n100 AcDbPolyline\n90 4\n70 1\n10 20\n20 -1\n10 36\n20 -1\n10 36\n20 1\n10 20\n20 1\n";
+    let hatches = [hatch("3A", true, &rect, &["36"]), hatch("3B", false, &rect, &["36"])].concat().replace("72 0\n73 1\n", "72 0\n73 0\n");
+    let src = fixture()
+        .replace("71 1\n330 30\n1010 40", "71 2\n330 30\n330 36\n1010 40")
+        .replace("21 25\n31 0\n0 ENDBLK\n", &format!("21 25\n31 0\n{polyline}{hatches}0 ENDBLK\n"));
+    let (mut d, r) = door_reference(&src);
+    let open = |d: &cadcraft_doc::Drawing| -> Vec<bool> {
+        let b = d.block(&block_of(d, &r.hex())).unwrap();
+        let hatches = b.entities.iter().filter_map(|e| if let cadcraft_doc::EntityKind::Hatch(h) = &e.kind { Some(h) } else { None });
+        hatches.map(|h| h.loops[0].open).collect()
+    };
+    assert_eq!(open(&d), [true, true]);
+    cadcraft_doc::dynblock::set_property(&mut d, r, "Width", "30").unwrap();
+    let stretched = vec![(20.0, -1.0), (30.0, -1.0), (30.0, 1.0), (20.0, 1.0)];
+    assert_eq!(hatch_loops(&d, r), [stretched, rect.to_vec()]);
+    assert_eq!(open(&d), [false, true], "the hatch that isn't linked keeps its path as it was");
+}
+
 #[test]
 fn a_hatch_vertex_among_too_many_boundary_points_keeps_its_loop() {
     // Lines 36 to 39 outline (20,-1)-(35,1), and the stretch acts on 36 (bottom), 37 (right) and 38

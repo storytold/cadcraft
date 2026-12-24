@@ -18,7 +18,7 @@ use cadcraft_geom::{Mat3, Vec2, Vec3};
 
 use super::{ActionKind, DynamicBlock, ParameterKind, Value, dynamic_block, reference};
 use crate::foreign::{ForeignExtra, ForeignObject};
-use crate::{Block, Drawing, Entity, EntityKind, HAlign, Handle, RawTag, Text, VAlign};
+use crate::{Block, Drawing, Entity, EntityKind, HAlign, Handle, HatchOpenLoop, RawTag, Text, VAlign};
 
 /// Xdata application naming a copied object's object in the dynamic block (its element tag).
 const ETAG: &str = "AcDbBlockRepETag";
@@ -1420,12 +1420,12 @@ fn apply(
                 r.handle = repeat_handles.get(&(e.handle, k)).copied().unwrap_or_else(|| d.new_handle());
                 // A loop whose outline is repeated at this place follows that copy of it.
                 if let (EntityKind::Hatch(h), EntityKind::Hatch(src_h)) = (&mut r.kind, &e.kind) {
-                    for (l, sl) in h.loops.iter_mut().zip(&src_h.loops) {
-                        for (s, orig) in l.sources.iter_mut().zip(&sl.sources) {
-                            let same_place = arrays.get(orig).and_then(|o| o.get(k)) == Some(v);
-                            if let Some(rh) = repeat_handles.get(&(*orig, k)).filter(|_| same_place) {
-                                *s = *rh;
-                            }
+                    let loops = h.loops.iter_mut().zip(&src_h.loops).map(|(l, sl)| (&mut l.sources, &sl.sources));
+                    let open = h.open_loops.iter_mut().zip(&src_h.open_loops).map(|(l, sl)| (&mut l.sources, &sl.sources));
+                    for (s, orig) in loops.chain(open).flat_map(|(s, orig)| s.iter_mut().zip(orig)) {
+                        let same_place = arrays.get(orig).and_then(|o| o.get(k)) == Some(v);
+                        if let Some(rh) = repeat_handles.get(&(*orig, k)).filter(|_| same_place) {
+                            *s = *rh;
                         }
                     }
                 }
@@ -1447,6 +1447,7 @@ fn apply(
     }
     follow_outlines(&mut b, &src, &copies);
     refill_hatches(&mut b);
+    unlink_open_paths(&mut b, &src, copies.iter().chain(repeats.iter().map(|(a, b)| (a, b))));
     let def_record = Some(record_handle(d, definition).unwrap_or_else(|| {
         let h = d.new_handle();
         let f = std::sync::Arc::make_mut(&mut d.foreign);
@@ -1746,6 +1747,40 @@ fn follow_outlines(b: &mut Block, before: &Block, copies: &HashMap<Handle, Handl
     }
 }
 
+/// End the links of the paths of associative hatches that aren't closed when the change left them
+/// and their objects apart: such a path is never filled again from its objects. `copies`: each
+/// object of `before` and a copy of it in `b`.
+fn unlink_open_paths<'a>(b: &mut Block, before: &Block, copies: impl Iterator<Item = (&'a Handle, &'a Handle)>) {
+    for (old, new) in copies {
+        let Some(EntityKind::Hatch(was)) = before.entities.get(*old).map(|e| &e.kind) else { continue };
+        if !was.associative || was.open_loops.iter().all(|l| l.sources.is_empty()) {
+            continue;
+        }
+        let Some(EntityKind::Hatch(now)) = b.entities.get(*new).map(|e| &e.kind) else { continue };
+        let linked = |l: &HatchOpenLoop, sl: &HatchOpenLoop| {
+            l.moves_from(sl).iter().any(|m| {
+                sl.sources.iter().zip(&l.sources).all(|(s, ns)| match (before.entities.get(*s), b.entities.get(*ns)) {
+                    (Some(x), Some(y)) => x.kind.is_moved(&y.kind, m),
+                    // Missing from the block already: left as it was read.
+                    (None, None) => true,
+                    _ => false,
+                })
+            })
+        };
+        let stale: Vec<bool> = now.open_loops.iter().zip(&was.open_loops).map(|(l, sl)| !l.sources.is_empty() && !linked(l, sl)).collect();
+        if !stale.contains(&true) {
+            continue;
+        }
+        b.entities.modify(*new, |e| {
+            let EntityKind::Hatch(h) = &mut e.kind else { return };
+            for (l, _) in h.open_loops.iter_mut().zip(&stale).filter(|(_, stale)| **stale) {
+                l.sources.clear();
+            }
+            h.associative = h.loops.iter().map(|l| &l.sources).chain(h.open_loops.iter().map(|l| &l.sources)).any(|s| !s.is_empty());
+        });
+    }
+}
+
 /// Associative hatches of block `b` whose loop is one closed polyline of the block take its
 /// outline again (it may have been stretched).
 fn refill_hatches(b: &mut Block) {
@@ -1772,6 +1807,7 @@ fn refill_hatches(b: &mut Block) {
                     {
                         budget = left;
                         l.vertices.clone_from(vs);
+                        l.open = false;
                     }
                 }
             }

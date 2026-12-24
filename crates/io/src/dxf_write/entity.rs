@@ -9,6 +9,13 @@ use super::{
     Version, W, dxf_ext,
 };
 
+/// Whether an open path is written: one with no edges left is no boundary, so it is neither
+/// written nor counted, and its objects have no part in the hatch.
+fn is_written(l: &cadcraft_doc::HatchOpenLoop) -> bool {
+    let least = if l.polyline.is_some() { 1 } else { 2 };
+    l.edges.iter().any(|e| e.len() >= least)
+}
+
 /// The persistent reactors of boundary objects: each source object of an associative hatch in
 /// the same space or block → the hatches it bounds (AutoCAD links the two both ways; without the
 /// reactor the hatch no longer follows its boundary there).
@@ -21,7 +28,7 @@ pub(super) fn hatch_reactors(d: &Drawing) -> HashMap<Handle, Vec<String>> {
             if !h.associative {
                 continue;
             }
-            for s in h.loops.iter().flat_map(|l| &l.sources).chain(h.open_loops.iter().flat_map(|l| &l.sources)) {
+            for s in h.loops.iter().flat_map(|l| &l.sources).chain(h.open_loops.iter().filter(|l| is_written(l)).flat_map(|l| &l.sources)) {
                 if *s != e.handle && st.contains(*s) {
                     let r = out.entry(*s).or_default();
                     let own = e.handle.hex();
@@ -803,12 +810,11 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         w.s(2, &h.pattern);
         w.i(70, i64::from(h.solid));
         w.i(71, i64::from(h.associative));
-        // A path with no edges left is no boundary: it is neither written nor counted.
         let open_loops: Vec<(&cadcraft_doc::HatchOpenLoop, Vec<HatchEdge>)> = h
             .open_loops
             .iter()
+            .filter(|l| is_written(l))
             .map(|l| (l, if l.polyline.is_some() { Vec::new() } else { l.edges.iter().flat_map(|e| hatch_edges(e)).collect() }))
-            .filter(|(l, edges)| if l.polyline.is_some() { l.edges.iter().any(|e| !e.is_empty()) } else { !edges.is_empty() })
             .collect();
         w.i(91, h.loops.len().saturating_add(open_loops.len()) as i64);
         // Derived (4) is written only with the pixel size the file gave this hatch. AutoCAD

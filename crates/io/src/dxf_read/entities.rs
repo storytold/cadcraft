@@ -455,10 +455,7 @@ pub(super) fn entity_with_table_budget(
         "HATCH" => {
             let mut k = hatch(tags, &t, curves)?;
             if let EntityKind::Hatch(h) = &mut k
-                && tilted(c.extrusion, || {
-                    let open = h.open_loops.iter().flat_map(|l| &l.edges).flat_map(|e| run_points(e, h.elevation, false));
-                    h.loops.iter().flat_map(|l| run_points(&l.vertices, h.elevation, true)).chain(open)
-                })
+                && tilted_hatch(c.extrusion, h)
             {
                 // In a tilted plane (a terrain face, a slope): the boundary as seen from above,
                 // at its mean height, and the pattern direction and origin projected the same way.
@@ -466,20 +463,23 @@ pub(super) fn entity_with_table_budget(
                 let m = cadcraft_geom::Mat4::ocs(n);
                 let (mut sum, mut count) = (0.0, 0usize);
                 for l in &mut h.loops {
-                    let (v, z) = plan_of_tilted(n, h.elevation, &l.vertices, true);
+                    let (v, z) = plan_of_tilted(n, h.elevation, &l.vertices, !l.open);
                     sum += z * v.len() as f64;
                     count += v.len();
                     l.vertices = v;
                 }
                 // The paths that enclose nothing set the height only of a hatch with no others.
                 let flat = count == 0;
-                for edge in h.open_loops.iter_mut().flat_map(|l| &mut l.edges) {
-                    let (v, z) = plan_of_tilted(n, h.elevation, edge, false);
-                    if flat {
-                        sum += z * v.len() as f64;
-                        count += v.len();
+                for l in &mut h.open_loops {
+                    let closed = l.polyline == Some(true);
+                    for edge in &mut l.edges {
+                        let (v, z) = plan_of_tilted(n, h.elevation, edge, closed);
+                        if flat {
+                            sum += z * v.len() as f64;
+                            count += v.len();
+                        }
+                        *edge = v;
                     }
-                    *edge = v;
                 }
                 // The pattern keeps the spacing and dashes of its plane: only its direction turns.
                 let plan_angle = |a: f64| {
@@ -1078,4 +1078,12 @@ fn thickness_along_z(c: &mut Common) {
     if c.extrusion.z < 0.0 {
         c.thickness = -c.thickness;
     }
+}
+
+/// [`tilted`] for a hatch in the plane of `n`. The paths that enclose nothing are looked at apart:
+/// one far away must not make the move of the filled loops look negligible.
+fn tilted_hatch(n: Vec3, h: &cadcraft_doc::Hatch) -> bool {
+    let z = h.elevation;
+    tilted(n, || h.loops.iter().flat_map(move |l| run_points(&l.vertices, z, !l.open)))
+        || tilted(n, || h.open_loops.iter().flat_map(move |l| l.edges.iter().flat_map(move |e| run_points(e, z, l.polyline == Some(true)))))
 }

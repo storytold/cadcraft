@@ -166,3 +166,83 @@ fn an_open_path_with_no_edges_is_left_out() {
     });
     assert_same(&boundary(&write_dxf(&d)), &want, "only the path with edges");
 }
+
+/// `text` with its hatch in the plane of `n`.
+fn in_plane(text: &str, n: (f64, f64, f64)) -> String {
+    let plan = "210\n0\n220\n0\n230\n1\n";
+    assert_eq!(text.matches(plan).count(), 1);
+    text.replace(plan, &format!("210\n{}\n220\n{}\n230\n{}\n", n.0, n.1, n.2))
+}
+
+/// A polyline path of three vertices, 0,0 2,0 2,2, with a half circle on the side back to the first.
+fn half_circle_last(flags: i64, closed: i64) -> String {
+    format!("92\n{flags}\n72\n1\n73\n{closed}\n93\n3\n10\n0\n20\n0\n42\n0\n10\n2\n20\n0\n42\n0\n10\n2\n20\n2\n42\n1\n97\n0\n")
+}
+
+/// In a tilted plane arcs become chords. Whether a polyline path has a side back to its first
+/// point is its own closed flag (73), not whether the path is flagged as not closed (92 bit 32).
+#[test]
+fn a_tilted_path_keeps_the_last_side_its_flag_says() {
+    let n = (0.0, 0.6, 0.8);
+    let d = read_dxf(in_plane(&drawing(1, &[half_circle_last(34, 1)]), n).as_bytes()).unwrap();
+    let l = &hatch(&d).open_loops[0];
+    assert_eq!(l.polyline, Some(true));
+    assert!(l.edges[0].len() > 8, "the arc of the last side: {:?}", l.edges[0]);
+
+    let d = read_dxf(in_plane(&drawing(1, &[half_circle_last(2, 0)]), n).as_bytes()).unwrap();
+    let l = &hatch(&d).loops[0];
+    assert!(l.open);
+    assert_eq!(l.vertices.len(), 3, "no last side: {:?}", l.vertices);
+}
+
+/// Whether a small tilt shows is judged against the size of what is looked at: an open path far
+/// away must not decide it for the filled one.
+#[test]
+fn a_far_open_path_leaves_the_tilt_of_the_filled_one() {
+    let square = [((0.0, 0.0), (1.0, 0.0)), ((1.0, 0.0), (1.0, 1.0)), ((1.0, 1.0), (0.0, 1.0)), ((0.0, 1.0), (0.0, 0.0))];
+    let square: Vec<String> = square.into_iter().map(|(a, b)| line(a, b)).collect();
+    let far = path(33, &[line((1e9, 0.0), (1.1e9, 0.0))], &[]);
+    let lowest = |paths: &[String]| {
+        // 10 up in a plane tilted by a millionth: 1e-5 aside as seen from above.
+        let text = in_plane(&drawing(1, paths), (0.0, 1e-6, 1.0)).replace("AcDbHatch\n10\n0\n20\n0\n30\n0\n", "AcDbHatch\n10\n0\n20\n0\n30\n10\n");
+        let d = read_dxf(text.as_bytes()).unwrap();
+        hatch(&d).loops[0].vertices.iter().map(|v| v.p.y).fold(f64::INFINITY, f64::min)
+    };
+    let alone = lowest(&[path(17, &square, &[])]);
+    assert!((alone.abs() - 1e-5).abs() < 1e-8, "{alone}");
+    assert_eq!(lowest(&[path(17, &square, &[]), far]), alone);
+}
+
+/// A curve is written as any number of lines, so a path that is only kept is read however many
+/// edges it has. (Edges of an unknown kind keep this one small.)
+#[test]
+fn an_open_path_of_more_than_a_million_edges_is_read_whole() {
+    let mut edges = vec!["72\n9\n".to_string(); 1_000_001];
+    edges.push(line((3.0, 4.0), (5.0, 6.0)));
+    let d = read_dxf(drawing(1, &[path(33, &edges, &["1A0"])]).as_bytes()).unwrap();
+    let l = &hatch(&d).open_loops[0];
+    assert_eq!((l.edges.len(), l.sources.as_slice()), (1, &[Handle(0x1A0)][..]));
+}
+
+/// The objects of a path that isn't written don't name the hatch either.
+#[test]
+fn an_object_of_a_path_left_out_has_no_reactor() {
+    let mut d = read_dxf(drawing(1, &[path(33, &open_edges(), &["1A0"])]).as_bytes()).unwrap();
+    // Whether an object names the hatch among its reactors.
+    let named = |dxf: &str| {
+        let lines: Vec<&str> = dxf.lines().map(str::trim).collect();
+        lines.windows(3).any(|w| w == ["{ACAD_REACTORS", "330", "1A1"])
+    };
+    assert!(named(&write_dxf(&d)), "a written path's object names the hatch");
+    let h = d.model.iter().find(|e| matches!(e.kind, EntityKind::Hatch(_))).map(|e| e.handle).unwrap();
+    d.space_mut(&Space::Model).unwrap().modify(h, |e| {
+        let EntityKind::Hatch(h) = &mut e.kind else { return };
+        let mut empty = h.open_loops[0].clone();
+        empty.edges = vec![vec![empty.edges[0][0]]];
+        h.open_loops[0].sources.clear();
+        h.open_loops.push(empty);
+    });
+    let text = write_dxf(&d);
+    assert!(boundary(&text).contains(&(91, "1".to_string())));
+    assert!(!named(&text));
+}

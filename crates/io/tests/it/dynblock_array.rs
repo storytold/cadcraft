@@ -224,7 +224,7 @@ fn hatched_row() -> (Drawing, Handle) {
         "2 SOLID",
         "70 1",
         "71 1",
-        "91 1",
+        "91 2",
         "92 3",
         "72 0",
         "73 1",
@@ -237,6 +237,16 @@ fn hatched_row() -> (Drawing, Handle) {
         "20 2",
         "10 0",
         "20 2",
+        "97 1",
+        "330 30",
+        // A path that isn't closed, from the square too.
+        "92 33",
+        "93 1",
+        "72 1",
+        "10 0",
+        "20 0",
+        "11 2",
+        "21 0",
         "97 1",
         "330 30",
         "75 0",
@@ -288,6 +298,7 @@ fn a_repeated_associative_hatch_follows_its_own_outline() {
     for h in hatches {
         let EntityKind::Hatch(hh) = &h.kind else { continue };
         let [src] = hh.loops[0].sources.as_slice() else { panic!("one source") };
+        assert_eq!(hh.open_loops[0].sources, [*src], "its open path comes from the same square");
         let (_, outline_x) = outlines.iter().find(|(oh, _)| oh == src).expect("the loop names a square of this block");
         // Each hatch fills the square at its own place, not the first one.
         assert!((first_x(h).unwrap() - outline_x).abs() < 1e-9, "{} vs {outline_x}", first_x(h).unwrap());

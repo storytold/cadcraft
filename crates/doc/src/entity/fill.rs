@@ -10,7 +10,8 @@ pub struct HatchLoop {
     /// DXF group 92 bits as read, except Derived (4) cleared when the hatch's pixel
     /// size (group 47) was not read with it (AutoCAD rejects the bit without one,
     /// observed #3664; the writer clears it too, #3972). At write the writer sets
-    /// Polyline (2) and derives External (1) from `outer`.
+    /// Polyline (2) and derives External (1) from `outer`. The internal
+    /// [`Self::SAMPLED_CURVE`] bit may also be set (see there); the writer never writes it.
     /// None uses the flags of a locally created loop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boundary_flags: Option<i64>,
@@ -30,6 +31,12 @@ impl HatchLoop {
     pub fn encloses(&self) -> bool {
         !self.open || matches!(self.vertices.as_slice(), [a, .., b] if a.p.near(b.p, 1e-9))
     }
+
+    /// Internal `boundary_flags` bit, never a DXF group 92 bit: the reader sets it when an
+    /// elliptic or spline edge was sampled into this loop's vertices. The exact curve is not
+    /// retained, so saving the loop as a polyline changes its geometry rather than only how
+    /// the boundary is encoded.
+    pub const SAMPLED_CURVE: i64 = 1 << 6;
 }
 
 /// A boundary path stored as not closed (DXF group 92 bit 32): its edges are out of order or
@@ -58,15 +65,73 @@ impl HatchOpenLoop {
         self.edges.iter().map(|e| Polyline { vertices: e.clone(), closed: self.polyline == Some(true) })
     }
 
-    /// Move the path with its hatch. An arc stays one, so a non-uniform scale is only right for
-    /// straight edges.
+    /// Move the path with its hatch. An arc stays one, unless `m` would distort it (unequal
+    /// factors): then it is kept as chords.
     pub fn transform(&mut self, m: &Mat3) {
+        if m.similarity_scale().is_none() {
+            self.flatten();
+        }
         let mirror = m.is_mirroring();
         for v in self.edges.iter_mut().flatten() {
             v.p = m.apply(v.p);
             if mirror {
                 v.bulge = -v.bulge;
             }
+        }
+    }
+
+    /// The moves, turns, mirrorings and uniform scales that make `prev` this path; none when it
+    /// was changed any other way. A straight path has more than one: both ways round it.
+    pub fn moves_from(&self, prev: &HatchOpenLoop) -> Vec<Mat3> {
+        if self.edges == prev.edges {
+            return vec![Mat3::IDENTITY];
+        }
+        if self.edges.len() != prev.edges.len() || self.edges.iter().zip(&prev.edges).any(|(a, b)| a.len() != b.len()) {
+            return Vec::new();
+        }
+        let pairs = || prev.edges.iter().flatten().zip(self.edges.iter().flatten());
+        let Some((a, b)) = pairs().next().map(|(a, b)| (a.p, b.p)) else { return Vec::new() };
+        let mut ways = vec![Mat3::translate(b - a)];
+        // The point farthest from the first one gives the turn and the scale.
+        let far = pairs().map(|(p, q)| (p.p - a, q.p - b)).max_by(|x, y| x.0.len().total_cmp(&y.0.len()));
+        if let Some((u, v)) = far.filter(|(u, _)| u.len() > 1e-9) {
+            let n = u.dot(u);
+            let about = |m: Mat3| {
+                let e = b - m.apply_vec(a);
+                Mat3 { e: e.x, f: e.y, ..m }
+            };
+            let (c, s) = (u.dot(v) / n, u.cross(v) / n);
+            ways.push(about(Mat3 { a: c, b: s, c: -s, d: c, e: 0.0, f: 0.0 }));
+            let (c, s) = ((u.x * v.x - u.y * v.y) / n, (u.x * v.y + u.y * v.x) / n);
+            ways.push(about(Mat3 { a: c, b: s, c: s, d: -c, e: 0.0, f: 0.0 }));
+        }
+        ways.retain(|m| {
+            let turn = if m.is_mirroring() { -1.0 } else { 1.0 };
+            pairs().all(|(p, q)| m.apply(p.p).near(q.p, 1e-6) && (p.bulge * turn - q.bulge).abs() <= 1e-9)
+        });
+        ways
+    }
+
+    /// Turn each arc into chords within a thousandth of its size, up to a million points.
+    fn flatten(&mut self) {
+        const MAX_POINTS: usize = 1_000_000;
+        let closed = self.polyline == Some(true);
+        let mut left = MAX_POINTS;
+        for edge in self.edges.iter_mut().filter(|e| e.iter().any(|v| v.bulge != 0.0)) {
+            let mut out = Vec::with_capacity(edge.len());
+            for (i, v) in edge.iter().enumerate() {
+                let next = edge.get(i + 1).or_else(|| edge.first().filter(|_| closed));
+                out.push(PolyVertex { bulge: 0.0, ..*v });
+                let Some(w) = next.filter(|_| v.bulge != 0.0 && left > 0) else { continue };
+                let arc = cadcraft_geom::Polyline { vertices: vec![*v, PolyVertex::new(w.p)], closed: false };
+                let b = arc.bounds();
+                let size = (b.max - b.min).len();
+                let points = arc.tessellate(if size.is_finite() && size > 0.0 { size * 1e-3 } else { 1e-6 });
+                let between = points.get(1..points.len().saturating_sub(1)).unwrap_or(&[]);
+                left = left.saturating_sub(between.len());
+                out.extend(between.iter().map(|p| PolyVertex::new(*p)));
+            }
+            *edge = out;
         }
     }
 }

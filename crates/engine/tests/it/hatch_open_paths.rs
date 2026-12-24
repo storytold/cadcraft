@@ -2,6 +2,7 @@
 //! stays true when commands change the hatch or the objects its paths came from.
 
 use cadcraft_engine::Session;
+use cadcraft_engine::cmd::file::{EntityCodec, set_entity_codec};
 use cadcraft_engine::doc::{EntityKind, Handle, Hatch, HatchOpenLoop};
 use cadcraft_engine::geom::{PolyVertex, Vec2};
 use serde_json::{Value, json};
@@ -142,5 +143,116 @@ fn a_copy_is_not_linked_to_the_object_of_the_first_path() {
             assert!(!x.open_loops[0].sources.contains(&line), "paste {paste}, {closed_path}: {:?}", x.open_loops[0].sources);
             assert_eq!(hatch(&s, h).open_loops[0].sources, [line], "the first hatch keeps its link");
         }
+    }
+}
+
+/// A block reference has one grip, at its insertion point: turned about it, the reference is
+/// elsewhere though its grips are not.
+#[test]
+fn a_reference_turned_about_its_insertion_point_ends_the_link() {
+    let (mut s, [_, line, h]) = drawing();
+    s.execute("block", &json!({ "name": "BREAK", "base": [20, 0], "handles": [line.hex()], "keep": "delete" })).unwrap();
+    let r = handle(&s.execute("insert", &json!({ "name": "BREAK", "at": [20, 0] })).unwrap()["handle"]);
+    change(&mut s, h, |x| x.open_loops[0].sources = vec![r]);
+    s.execute("line", &json!({ "points": [[50, 0], [60, 0]] })).unwrap();
+    assert_eq!(hatch(&s, h).open_loops[0].sources, [r], "linked to the reference");
+    s.execute("rotate", &json!({ "handles": [r.hex()], "base": [20, 0], "angle": 30 })).unwrap();
+    assert!(hatch(&s, h).open_loops[0].sources.is_empty());
+}
+
+#[test]
+fn turning_mirroring_or_scaling_everything_keeps_the_link() {
+    let edits: [(&str, Value); 3] = [
+        ("rotate", json!({ "base": [0, 0], "angle": 30 })),
+        ("mirror", json!({ "p1": [0, 0], "p2": [1, 3], "erase": true })),
+        ("scale", json!({ "base": [1, 1], "factor": 2 })),
+    ];
+    for (command, args) in edits {
+        for bulge in [0.0, 0.5] {
+            let (mut s, [square, line, h]) = drawing();
+            change(&mut s, h, |x| x.open_loops[0].edges[0][0].bulge = bulge);
+            let mut args = args.clone();
+            args["handles"] = json!([square.hex(), line.hex(), h.hex()]);
+            s.execute(command, &args).unwrap();
+            let x = hatch(&s, h);
+            assert_ne!(x.open_loops[0].edges[0][1].p, Vec2::new(20.0, 10.0), "{command}: the path went along");
+            assert_eq!(x.open_loops[0].sources, [line], "{command}, bulge {bulge}");
+            assert!(x.associative, "{command}");
+        }
+    }
+}
+
+#[test]
+fn a_lisp_edit_of_the_object_ends_the_link() {
+    set_entity_codec(EntityCodec { groups: cadcraft_io::entity_groups, entity: cadcraft_io::entity_from_groups });
+    for (edit, linked) in [("(subst (list 11 30.0 10.0 0.0) (assoc 11 d) d)", false), ("(append d (list (cons 62 1)))", true)] {
+        let (mut s, [_, line, h]) = drawing();
+        let was = s.doc().unwrap().entity(line).unwrap().clone();
+        // Typed: the `lisp` command would run the pass of every command.
+        s.cmdline(&format!("(progn (setq d (entget (handent \"{}\"))) (entmod {edit}))", line.hex())).unwrap();
+        assert_ne!(*s.doc().unwrap().entity(line).unwrap(), was, "entmod changed the line: {edit}");
+        let want: &[Handle] = if linked { &[line] } else { &[] };
+        assert_eq!(hatch(&s, h).open_loops[0].sources, want, "{edit}");
+    }
+}
+
+fn copied(s: &Session, first: Handle) -> Hatch {
+    let new = s.doc().unwrap().model.iter().find(|e| e.handle != first && matches!(e.kind, EntityKind::Hatch(_)));
+    hatch(s, new.expect("a copy of the hatch").handle)
+}
+
+/// Under unequal factors an arc is an elliptical arc, which a bulge can't hold.
+#[test]
+fn an_unequal_scale_copy_keeps_the_shape_of_a_curved_path() {
+    for polyline in [None, Some(true)] {
+        let (mut s, [square, line, h]) = drawing();
+        change(&mut s, h, |x| {
+            let l = &mut x.open_loops[0];
+            l.polyline = polyline;
+            // A half circle about 20,5; closed, its other half too.
+            l.edges[0][0].bulge = 1.0;
+            l.edges[0][1].bulge = if polyline.is_some() { 1.0 } else { 0.0 };
+        });
+        s.execute("scale", &json!({ "handles": [square.hex(), line.hex(), h.hex()], "base": [0, 0], "x": 2, "y": 1, "copy": true })).unwrap();
+        let x = copied(&s, h);
+        let e = &x.open_loops[0].edges[0];
+        assert!(e.iter().all(|v| v.bulge == 0.0), "{polyline:?}: {e:?}");
+        assert!(e.len() > 8, "{polyline:?}: {} points", e.len());
+        for v in e {
+            let r = ((v.p.x - 40.0) / 10.0).powi(2) + ((v.p.y - 5.0) / 5.0).powi(2);
+            assert!((r - 1.0).abs() < 1e-6, "{polyline:?}: {:?} is off the ellipse", v.p);
+        }
+        let right = e.iter().any(|v| v.p.x > 49.0);
+        let left = e.iter().any(|v| v.p.x < 31.0);
+        assert_eq!(right && left, polyline.is_some(), "both halves only of the closed path");
+    }
+}
+
+#[test]
+fn an_unequal_scale_copy_past_the_number_range_changes_nothing() {
+    let (mut s, [square, line, h]) = drawing();
+    change(&mut s, h, |x| {
+        x.open_loops[0].edges[0] = vec![PolyVertex::new(Vec2::new(1e308, 0.0)), PolyVertex::new(Vec2::new(1.1e308, 0.0))];
+    });
+    let args = json!({ "handles": [square.hex(), line.hex(), h.hex()], "base": [0, 0], "x": 2, "y": 1, "copy": true });
+    let r = s.execute("scale", &args);
+    assert_eq!(s.doc().unwrap().model.iter().count(), 3, "no copy was made");
+    assert!(r.is_err());
+}
+
+#[test]
+fn an_unequal_scale_copy_of_some_of_a_paths_objects_is_not_linked() {
+    let (mut s, [square, line, h]) = drawing();
+    let other = handle(&s.execute("line", &json!({ "points": [[20, 10], [25, 10]] })).unwrap()["handles"][0]);
+    change(&mut s, h, |x| x.open_loops[0].sources = vec![line, other]);
+    for (all, links) in [(false, 0), (true, 2)] {
+        let mut handles = vec![square.hex(), line.hex(), h.hex()];
+        if all {
+            handles.push(other.hex());
+        }
+        s.execute("scale", &json!({ "handles": handles, "base": [0, 0], "x": 2, "y": 1, "copy": true })).unwrap();
+        let x = copied(&s, h);
+        assert_eq!(x.open_loops[0].sources.len(), links, "all selected: {all}");
+        s.execute("undo", &json!({})).unwrap();
     }
 }

@@ -653,45 +653,27 @@ fn follow(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, erased_s
     (nh != *h).then(|| Followed::new(nh))
 }
 
-/// Whether `now` is `was` moved by `by`, as far as a boundary object's shape goes.
-fn moved_by(was: &EntityKind, now: &EntityKind, by: Vec2) -> bool {
-    let near = |a: &[Vec2], b: &[Vec2]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (*a + by).near(*b, 1e-6));
-    if std::mem::discriminant(was) != std::mem::discriminant(now) || !near(&was.grips(), &now.grips()) {
-        return false;
-    }
-    match (was, now) {
-        (EntityKind::LwPolyline(a), EntityKind::LwPolyline(b)) => {
-            a.closed == b.closed && a.vertices.len() == b.vertices.len() && a.vertices.iter().zip(&b.vertices).all(|(a, b)| a.bulge == b.bulge)
-        }
-        _ => true,
-    }
-}
-
 /// Whether the path `l`, that isn't closed, still comes from its objects. It is never traced again,
-/// so it does only while neither changed, or both moved together. `prev`: the path before the
-/// change; `None` for a new hatch, whose path keeps new objects only (a copy's are the first one's).
+/// so it does only while neither changed, or both were moved, turned, mirrored or scaled together.
+/// `prev`: the path before the change; `None` for a new hatch, whose path keeps new objects only (a
+/// copy's are the first one's).
 fn path_linked(before: &Drawing, after: &Drawing, prev: Option<&HatchOpenLoop>, new_hatch: bool, l: &HatchOpenLoop) -> bool {
     if new_hatch {
         return l.sources.iter().all(|s| exists(after, *s) && !exists(before, *s));
     }
-    let Some(prev) = prev.filter(|p| p.edges.len() == l.edges.len()) else { return false };
-    let first = |l: &HatchOpenLoop| l.edges.iter().flatten().next().map(|v| v.p);
-    let by = first(prev).zip(first(l)).map_or(Vec2::ZERO, |(a, b)| b - a);
-    let same_path = prev.edges == l.edges
-        || prev.edges.iter().zip(&l.edges).all(|(a, b)| {
-            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.bulge == b.bulge && (a.p + by).near(b.p, 1e-6))
-        });
-    same_path
-        && l.sources.iter().all(|s| match (before.entity(*s), after.entity(*s)) {
-            (Some(a), Some(b)) => (by == Vec2::ZERO && Arc::ptr_eq(a, b)) || moved_by(&a.kind, &b.kind, by),
+    let Some(prev) = prev else { return false };
+    l.moves_from(prev).iter().any(|m| {
+        l.sources.iter().all(|s| match (before.entity(*s), after.entity(*s)) {
+            (Some(a), Some(b)) => (*m == cadcraft_geom::Mat3::IDENTITY && Arc::ptr_eq(a, b)) || a.kind.is_moved(&b.kind, m),
             // Missing from the file already: left as it was read.
             (None, None) => true,
             _ => false,
         })
+    })
 }
 
 /// End the links of the paths of `h` that no longer come from their objects (see `path_linked`),
-/// and of the hatch when none is left. `erased`: only objects a LISP routine erased count.
+/// and of the hatch when none is left. `erased`: the objects a LISP routine erased, when one ran.
 /// Returns the changed hatch.
 fn unlink_paths(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, erased: Option<&dyn Fn(Handle) -> bool>) -> Option<Hatch> {
     if h.open_loops.iter().all(|l| l.sources.is_empty()) {
@@ -703,7 +685,11 @@ fn unlink_paths(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, er
         _ => None,
     };
     let linked = |i: usize, l: &HatchOpenLoop| match erased {
-        Some(erased) => !l.sources.iter().any(|s| erased(*s) && !exists(after, *s)),
+        // A hatch the routine made has nothing to compare with.
+        Some(erased) => {
+            !l.sources.iter().any(|s| erased(*s) && !exists(after, *s))
+                && prev.is_none_or(|p| path_linked(before, after, p.open_loops.get(i), false, l))
+        }
         None => path_linked(before, after, prev.and_then(|p| p.open_loops.get(i)), prev.is_none(), l),
     };
     let stale: Vec<usize> =
@@ -731,8 +717,9 @@ pub fn update(after: &mut Arc<Drawing>, before: &Drawing, frozen: &[String]) -> 
     update_hatches(after, before, None, Pass { scale: None, frozen })
 }
 
-/// A LISP routine may use `entdel` without starting a command. At the end of the routine, refresh
-/// only hatches that still have an erased source. A source brought back by `entdel` or Undo is live.
+/// A LISP routine may use `entdel` or `entmod` without starting a command. At the end of the
+/// routine, refresh only hatches that still have an erased source, and end the links of the paths
+/// that aren't closed when their objects changed. A source brought back by `entdel` or Undo is live.
 pub fn refill_erased_boundaries(after: &mut Arc<Drawing>, before: &Drawing, erased: impl Fn(Handle) -> bool) -> Vec<String> {
     update_hatches(after, before, Some(&erased), Pass::default())
 }
