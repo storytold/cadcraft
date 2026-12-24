@@ -3,8 +3,8 @@
 //! layer (its block's layer 0) is not drawn and gives nothing.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{EntityKind, Handle, Space};
-use cadcraft_engine::geom::{Bounds2, Vec2};
+use cadcraft_engine::doc::{Block, Common, Entity, EntityKind, Handle, Insert, Line, Space, Unknown};
+use cadcraft_engine::geom::{Bounds2, Vec2, Vec3};
 use cadcraft_engine::select;
 use cadcraft_engine::snap::{self, mode};
 use serde_json::json;
@@ -84,6 +84,28 @@ fn object_snaps_and_trim_edges_take_the_same_parts() {
     assert!((l.a.y.min(l.b.y) - 5.0).abs() < 1e-9 && (l.a.y.max(l.b.y) - 8.0).abs() < 1e-9, "{l:?}");
 }
 
+/// What the active viewport freezes does not cut there, and does in another viewport.
+#[test]
+fn a_part_frozen_in_the_viewport_does_not_cut() {
+    let (mut s, ..) = session();
+    let cut = Handle::parse_hex(s.execute("line", &json!({ "points": [[4, -5], [4, 8]] })).unwrap()["handles"][0].as_str().unwrap()).unwrap();
+    s.execute("xline", &json!({ "base": [0, 2], "angle": 0 })).unwrap();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let r = s.execute("mview", &json!({ "count": 2, "p1": [20, 20], "p2": [220, 120] })).unwrap();
+    s.execute("vplayer", &json!({ "handles": [r["viewports"][0]], "freeze": ["OWN"] })).unwrap();
+    // The construction line at y 2 cuts in both viewports, the line on OWN at y 5 in the second.
+    let mut above = |viewport: usize| {
+        s.execute("mspace", &json!({ "handle": r["viewports"][viewport] })).unwrap();
+        s.execute("trim", &json!({ "handle": cut.hex(), "pick": [4, 7] })).unwrap();
+        let left: Vec<f64> =
+            s.doc().unwrap().model.iter().filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some(l.a.y.max(l.b.y)) } else { None }).collect();
+        s.undo().unwrap();
+        left
+    };
+    assert_eq!(above(0), vec![2.0], "OWN is frozen here");
+    assert_eq!(above(1), vec![5.0]);
+}
+
 /// The same reference inside another block, which is on a layer that is on.
 #[test]
 fn a_nested_reference_on_a_layer_that_is_off_snaps_by_its_own_layers() {
@@ -132,4 +154,28 @@ fn references_on_layer_0_and_construction_lines_follow_the_rule() {
     assert_eq!(s.selection(), [mixed, endless], "not the reference that draws nothing");
     let round = Bounds2::new(Vec2::new(-1.0, 4.0), Vec2::new(11.0, 6.0));
     assert_eq!(select::select_window(s.doc().unwrap(), &M, round, false), vec![mixed], "a window round all that is drawn");
+}
+
+/// A proxy in the block counts by the graphics it draws, not by its own layer.
+#[test]
+fn a_proxy_that_draws_nothing_does_not_show_its_reference() {
+    let (mut s, mixed, plain) = session();
+    s.execute("erase", &json!({ "handles": [mixed.hex(), plain.hex()] })).unwrap();
+    let mut add = |name: &str, layer: &str| {
+        let on = |layer: &str, kind| {
+            let mut e = Entity::new(Handle(0), kind);
+            e.common.layer = layer.into();
+            e
+        };
+        let graphics = vec![on(layer, EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(5.0, 0.0, 0.0) }))];
+        let mut block = Block::new(name);
+        block.entities.push(on("OWN", EntityKind::Unknown(Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics })));
+        let d = s.doc_mut().unwrap();
+        d.blocks.insert(name.into(), std::sync::Arc::new(block));
+        d.add(&M, Common { layer: "INS".into(), ..Default::default() }, EntityKind::Insert(Insert { block: name.into(), ..Default::default() }))
+            .unwrap()
+    };
+    let (_, drawn) = (add("DARK", "INS"), add("LIT", "0"));
+    s.script("SELECT ALL\n\n").unwrap();
+    assert_eq!(s.selection(), [drawn]);
 }

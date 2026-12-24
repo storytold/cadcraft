@@ -1386,7 +1386,14 @@ pub(crate) fn last_in(store: &cadcraft_doc::EntityStore, space: &Space, frozen: 
 /// which the renderer still draws. `frozen` are the layers frozen in the viewport looked through;
 /// whether the layer of `e` itself is one of them is the caller's to check.
 pub(crate) fn shown(d: &Drawing, e: &Entity, frozen: &[String]) -> bool {
-    d.is_visible(e) || matches!(&e.kind, EntityKind::Insert(ins) if d.in_extents(e) && crate::snap::reference_draws(d, &e.common.layer, ins, frozen))
+    shown_within(d, e, frozen, &mut { crate::snap::MAX_BLOCK_LEAVES })
+}
+
+/// [`shown`] going through at most `budget` objects of blocks, which goes down by those gone
+/// through: one count for a walk over many objects.
+pub(crate) fn shown_within(d: &Drawing, e: &Entity, frozen: &[String], budget: &mut usize) -> bool {
+    d.is_visible(e)
+        || matches!(&e.kind, EntityKind::Insert(ins) if d.in_extents(e) && crate::snap::reference_draws_within(d, &e.common.layer, ins, frozen, budget))
 }
 
 /// Whether a selection can take `e`: the drawing shows it ([`shown`]), it is not

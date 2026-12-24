@@ -636,11 +636,14 @@ pub(crate) fn gather_in(
     let mut src = Sources::default();
     let mut count = 0usize;
     let mut budget = MAX_BLOCK_LEAVES;
+    // One bound for looking whether the references on layers that are off draw anything, apart from
+    // the snaps' own, so that many of them neither slow a snap down nor take its budget.
+    let mut looked = MAX_BLOCK_LEAVES;
     for (e, known) in crate::select::candidates(d, space, ix, &probe.expand(aperture), true, false)? {
         if crate::select::is_sheet_viewport(space, e)
             || frozen.iter().any(|l| l.eq_ignore_ascii_case(&e.common.layer))
             || Some(e.handle) == skip
-            || !crate::select::shown(d, e, frozen)
+            || !crate::select::shown_within(d, e, frozen, &mut looked)
         {
             continue;
         }
@@ -1259,18 +1262,11 @@ impl<'a> Inside<'a> {
 /// drawing as it bounds a snap query. A dimension and a record kept as read come as they are, so
 /// what an object gives inside a reference is what the same object gives outside one. `layer` is
 /// the layer the reference is on. TRIM and EXTEND take their edges inside a reference from here.
-pub(crate) fn reference_leaves(d: &Drawing, ins: &Insert, layer: &str, budget: &mut usize, f: &mut dyn FnMut(&EntityKind, &Mat3)) {
-    block_leaves(
-        d,
-        ins,
-        layer,
-        &Mat3::IDENTITY,
-        None,
-        0,
-        budget,
-        Inside { frozen: &[], expand: false, visit_expanded_dim: false },
-        &mut |be, m, _| f(&be.kind, m),
-    );
+/// `frozen` are the layers frozen in the viewport, whose objects do not come.
+pub(crate) fn reference_leaves(d: &Drawing, ins: &Insert, layer: &str, frozen: &[String], budget: &mut usize, f: &mut dyn FnMut(&EntityKind, &Mat3)) {
+    block_leaves(d, ins, layer, &Mat3::IDENTITY, None, 0, budget, Inside { frozen, expand: false, visit_expanded_dim: false }, &mut |be, m, _| {
+        f(&be.kind, m)
+    });
 }
 
 /// Calls `f` with each object drawn by a block reference and the transform placing it, nested
@@ -1386,20 +1382,13 @@ pub(crate) fn drawn_inside(d: &Drawing, e: &Entity, layer: &str, frozen: &[Strin
 }
 
 /// Whether the block reference `ins`, on `layer`, draws anything: an attribute, or an object of its
-/// block or of one nested in it. Stops at the first one found, or after [`MAX_BLOCK_LEAVES`]
-/// objects.
-pub(crate) fn reference_draws(d: &Drawing, layer: &str, ins: &Insert, frozen: &[String]) -> bool {
-    let mut budget = MAX_BLOCK_LEAVES;
-    reference_draws_within(d, layer, ins, frozen, &mut budget)
-}
-
-/// [`reference_draws`] going through at most `budget` objects, which goes down by those gone
-/// through: one count for a walk over many references.
+/// block or of one nested in it. Stops at the first one found, or after `budget` objects, which
+/// goes down by those gone through: one count for a walk over many references.
 pub(crate) fn reference_draws_within(d: &Drawing, layer: &str, ins: &Insert, frozen: &[String], budget: &mut usize) -> bool {
     contents_drawn(d, ins, (layer, "0"), frozen, 0, budget)
 }
 
-/// [`reference_draws`] for a reference `depth` blocks down. `outer` is what layer 0 means where it
+/// [`reference_draws_within`] for a reference `depth` blocks down. `outer` is what layer 0 means where it
 /// is; `budget` is how many objects may still be looked at.
 fn contents_drawn(d: &Drawing, ins: &Insert, (layer, outer): (&str, &str), frozen: &[String], depth: usize, budget: &mut usize) -> bool {
     let block = d.block(&ins.block);
@@ -1426,6 +1415,25 @@ fn contents_drawn(d: &Drawing, ins: &Insert, (layer, outer): (&str, &str), froze
                     a.constant
                         && cadcraft_render::attribute_shown(a.invisible, attmode)
                         && !ins.attribs.iter().any(|c| cadcraft_doc::TagKey(&c.tag) == tag)
+                }
+                // By its graphics, as the renderer draws them, or by its picture.
+                EntityKind::Unknown(u) => {
+                    u.is_ole_frame()
+                        || u.graphics.iter().any(|g| {
+                            if *budget == 0 {
+                                return false;
+                            }
+                            *budget -= 1;
+                            drawn_inside(d, g, layer_inside(be, layer), frozen)
+                                && match &g.kind {
+                                    EntityKind::Insert(inner) => {
+                                        let held = layer_inside(be, layer);
+                                        depth + 1 < MAX_BLOCK_DEPTH
+                                            && contents_drawn(d, inner, (layer_inside(g, held), held), frozen, depth + 1, budget)
+                                    }
+                                    _ => true,
+                                }
+                        })
                 }
                 _ => true,
             };
