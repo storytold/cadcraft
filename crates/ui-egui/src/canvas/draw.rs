@@ -188,10 +188,11 @@ pub(crate) fn draw_list(p: &egui::Painter, xf: &Xf, list: &DisplayList, bg: Rgb,
     p.extend(shapes);
 }
 
-/// Draw the selection highlight (as `look` says) through the GPU: its vertex data is
-/// rebuilt only when the display list, the selection or the vertex origin changes. Dashing every
-/// selected line and tessellating it as egui shapes each frame made large selections sluggish.
-/// `prims`: the selection's primitives in `list`, asked for only when the vertex data is rebuilt.
+/// Draw the selection or hover highlight (as `look` says) through the GPU on `layer`: its vertex
+/// data is rebuilt only when the display list, the highlighted objects or the vertex origin
+/// changes. Dashing every highlighted line and tessellating it as egui shapes each frame made large
+/// selections, and hovering dense blocks, sluggish (#4448).
+/// `prims`: the primitives of `sel` in `list`, asked for only when the vertex data is rebuilt.
 /// `stencil`: [`crate::gpu::Stencil::Inside`] keeps it inside a clipped viewport's outline.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_highlight_gpu(
@@ -205,6 +206,7 @@ pub(super) fn draw_highlight_gpu(
     look: Look,
     hl: (&mut Option<u64>, &crate::gpu::MeshSlot, &mut Vec2, &mut Vec<usize>),
     stencil: crate::gpu::Stencil,
+    layer: usize,
 ) {
     let (hl_key, hl_slot, hl_origin, hl_infinite) = hl;
     let hl_hash = |o: Vec2| {
@@ -236,7 +238,7 @@ pub(super) fn draw_highlight_gpu(
             offset: [(hl_origin.x - xf.center.x) as f32, (hl_origin.y - xf.center.y) as f32],
             scale: xf.scale as f32,
             center: [center.x, center.y],
-            layer: crate::gpu::LAYER_HIGHLIGHT,
+            layer,
             xform: xf.gpu_xform(*hl_origin, Mat3::IDENTITY),
             dash: if look.dashed { 10.0 } else { 0.0 },
             stencil,

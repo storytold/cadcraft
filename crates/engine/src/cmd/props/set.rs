@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use cadcraft_color::Color;
 use cadcraft_doc::{
-    AnnoScale, Arc, Circle, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Hatch, Insert, Line, Lineweight, MText, Text,
+    AnnoScale, Arc, Attrib, Circle, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Hatch, Insert, Line, Lineweight, MText, Text,
     Transparency, VAlign, Viewport,
 };
 use cadcraft_geom::{Vec2, Vec3};
@@ -145,17 +145,22 @@ impl Prepared {
         for h in hs {
             let Some(e) = d.entity(*h) else { continue };
             match &e.kind {
-                EntityKind::Text(t) if two_points => {
+                EntityKind::Text(_) | EntityKind::AttDef(_) if two_points => {
+                    // What is drawn: a text's contents, an attribute definition's tag as it is stored
+                    // (trimmed and upper-cased, below).
+                    let (t, value) = match &e.kind {
+                        EntityKind::AttDef(a) => (&a.text, str_param(p, "tag").map_or_else(|| a.tag.clone(), |t| t.trim().to_ascii_uppercase())),
+                        EntityKind::Text(t) => (t, str_param(p, "text").unwrap_or(&t.value).to_string()),
+                        _ => continue,
+                    };
                     // The text as this call leaves it: its contents, style, height, width factor
                     // and rotation, where the call sets them too.
                     let num = |k: &str| p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite());
                     let style = str_param(p, "style").and_then(|n| d.text_style(n)).map_or(t.style.as_str(), |s| s.name.as_str());
-                    let value = str_param(p, "text").unwrap_or(&t.value);
                     let height = num("height").filter(|x| *x > 0.0).unwrap_or(t.height);
                     let width_factor = num("widthFactor").filter(|x| *x > 0.0).unwrap_or(t.width_factor);
                     let rotation = num("rotation").map_or(t.rotation, f64::to_radians);
-                    let font = cadcraft_render::style_font(&d.text_style(style).cloned().unwrap_or_default());
-                    let w = cadcraft_fonts::text_width(&font, value, height, width_factor);
+                    let w = crate::cmd::draw::styled_width(d.text_style(style), &value, height, width_factor);
                     let w = if w.is_finite() && w > 1e-9 { w } else { height.max(1e-9) };
                     out.ends.insert(*h, Vec2::polar(t.justify_point(), w, rotation));
                 }
@@ -233,6 +238,8 @@ struct Call<'a> {
     linetype: Option<String>,
     dim_style: Option<String>,
     text_style: Option<String>,
+    /// An attribute definition's new tag: a word, in capitals.
+    tag: Option<String>,
     dim_vars: DimVars,
     prep: Prepared,
     anno_scale: AnnoScale,
@@ -296,6 +303,18 @@ impl LeftOut {
         Ok((free, out))
     }
 
+    /// For a command that edits the one object `h`: the refusal when it can't be edited, saying
+    /// which of the two reasons holds.
+    pub(in crate::cmd) fn refuse(s: &Session, h: Handle) -> Result<()> {
+        let d = s.doc()?;
+        let mut out = LeftOut::default();
+        if !d.entity(h).is_some_and(|e| out.leaves(d, working_set(d).as_ref(), h, e)) {
+            return Ok(());
+        }
+        let why = if out.outside > 0 { "The object is not in the working set." } else { "The object is on a locked layer." };
+        Err(crate::EngineError::Other(why.into()))
+    }
+
     /// Counts `e` when it can't be edited; whether it was counted.
     fn leaves(&mut self, d: &Drawing, working: Option<&std::collections::HashSet<Handle>>, h: Handle, e: &Entity) -> bool {
         if working.is_some_and(|w| !w.contains(&h)) {
@@ -316,7 +335,8 @@ impl LeftOut {
     }
 
     /// Adds `locked` (how many objects were left out) to the result `r` of a command that changed
-    /// `changed` objects, and a `message` saying so when any were.
+    /// `changed` objects, and a `message` saying so when any were: after the command's own
+    /// message, when `r` has one.
     pub(in crate::cmd) fn add_to(&self, r: &mut Value, changed: usize) {
         let mut notes = Vec::new();
         match self.locked {
@@ -335,7 +355,8 @@ impl LeftOut {
         let Some(o) = r.as_object_mut() else { return };
         o.insert("locked".into(), json!(self.locked + self.outside));
         if !notes.is_empty() {
-            o.insert("message".into(), json!(notes.join(" ")));
+            let said = o.get("message").and_then(Value::as_str).map(str::to_string);
+            o.insert("message".into(), json!(said.into_iter().chain(notes).collect::<Vec<_>>().join(" ")));
         }
     }
 }
@@ -385,6 +406,16 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     let text_style = str_param(p, "style")
         .map(|n| d.text_style(n).map(|st| st.name.clone()).ok_or_else(|| bad("properties.set", format!("text style `{n}` not found"))))
         .transpose()?;
+    let tag = str_param(p, "tag")
+        .map(|t| {
+            let t = t.trim();
+            if !crate::cmd::blocks::valid_tag(t) {
+                Err(bad("properties.set", "an attribute tag must not be empty or contain spaces (or tabs)"))
+            } else {
+                Ok(t.to_ascii_uppercase())
+            }
+        })
+        .transpose()?;
     let dim_vars = DimVars::new(d, p)?;
     // xdata is checked before anything changes (`ensure_layer` below adds a layer the drawing
     // keeps even when the command then fails): no object may end up with more xdata than a
@@ -421,6 +452,12 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
             }
             let mut after = e.common.xdata.clone();
             super::xdata::apply(&mut after, changes);
+            if crate::cmd::hatch::changes_record(e, &after) {
+                return Err(bad(
+                    "properties.set",
+                    format!("{}: the frozen layers a hatch is traced without are kept by CADCraft and can't be set as raw data", h.hex()),
+                ));
+            }
             if after.len() > cadcraft_doc::MAX_XDATA_GROUPS {
                 return Err(bad("properties.set", format!("{}: xdata would exceed {} groups", h.hex(), cadcraft_doc::MAX_XDATA_GROUPS)));
             }
@@ -489,6 +526,7 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
         linetype,
         dim_style,
         text_style,
+        tag,
         dim_vars,
         prep,
         anno_scale,
@@ -518,6 +556,7 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                     text(t, &c, h, took);
                     text_position(t, &c, took);
                 }
+                EntityKind::AttDef(a) => attdef(a, &c, h, took),
                 EntityKind::MText(t) => mtext(t, &c, took),
                 EntityKind::MLeader(m) => mleader(m, &c, h, took),
                 EntityKind::LwPolyline(pl) => {
@@ -716,16 +755,24 @@ fn line(l: &mut Line, c: &Call<'_>, used: &mut Used<'_>) {
     {
         used.insert("end");
     }
-    // Length / angle keep the start point and move the end point.
+    // Length / angle keep the start point and move the end point. The length is the 3D one and
+    // keeps the line's slope (#4505); the angle turns the line in plan.
     let (a, b) = (l.a.xy(), l.b.xy());
-    let length = c.num("length").filter(|x| *x > 0.0 && *x < 1e15);
-    let len = length.unwrap_or_else(|| a.dist(b));
+    let (run, rise, full) = (a.dist(b), l.b.z - l.a.z, (l.b - l.a).len());
+    // A slope can't be scaled when its length is past the largest number, or so small that it is
+    // stored rounded.
+    let length = c.num("length").filter(|x| *x > 0.0 && *x < 1e15 && (rise == 0.0 || full.is_normal()));
+    // `d * x / full`, in the order that neither overflows nor drops a tiny `d` on the way.
+    let scaled = |d: f64, x: f64| if x >= 1.0 && (d * x).is_finite() { d * x / full } else { d / full * x };
+    let (len, z) = match length {
+        Some(x) if rise != 0.0 => (scaled(run, x), l.a.z + scaled(rise, x)),
+        _ => (length.unwrap_or(run), l.b.z),
+    };
     let ang = c.num("angle").map(f64::to_radians).unwrap_or_else(|| a.angle_to(b));
     if length.is_some() || c.num("angle").is_some() {
-        let e = Vec2::polar(a, len, ang);
+        let e = Vec2::polar(a, len, ang).to3(z);
         if e.is_finite() {
-            l.b.x = e.x;
-            l.b.y = e.y;
+            l.b = e;
             if length.is_some() {
                 used.insert("length");
             }
@@ -844,6 +891,33 @@ fn text(t: &mut Text, c: &Call<'_>, h: Handle, used: &mut Used<'_>) {
         set_justify(t, ha, va, c.prep.ends.get(&h).copied());
         used.insert("justify");
     }
+}
+
+/// An attribute definition: its tag, prompt and modes, and its text as TEXT's (`text` is the
+/// default value; aligned or fit, it spans the tag, which is what is drawn).
+fn attdef(a: &mut Attrib, c: &Call<'_>, h: Handle, used: &mut Used<'_>) {
+    if let Some(t) = &c.tag {
+        a.tag.clone_from(t);
+        used.insert("tag");
+    }
+    if let Some(v) = str_param(c.p, "prompt") {
+        a.prompt = v.to_string();
+        used.insert("prompt");
+    }
+    for (key, flag) in [
+        ("invisible", &mut a.invisible),
+        ("constant", &mut a.constant),
+        ("verify", &mut a.modes.verify),
+        ("preset", &mut a.modes.preset),
+        ("lockPosition", &mut a.modes.lock_position),
+    ] {
+        if let Some(b) = c.p.get(key).and_then(Value::as_bool) {
+            *flag = b;
+            used.insert(key);
+        }
+    }
+    text(&mut a.text, c, h, used);
+    text_position(&mut a.text, c, used);
 }
 
 /// Where TEXT is: its position (the point it's placed by), and an aligned or fit text's second
@@ -1085,6 +1159,93 @@ mod tests {
             EntityKind::Hatch(ha) => ha.clone(),
             other => panic!("{h:?} is a {}", other.type_name()),
         }
+    }
+
+    #[test]
+    fn a_sloped_lines_length_is_its_3d_length() {
+        // From (1, 2, 3), `d` to the end; the values set; the end and the length after (#4505).
+        let v = |p: [f64; 3]| cadcraft_geom::Vec3::new(p[0], p[1], p[2]);
+        for (d, set, end, length) in [
+            ([3.0, 0.0, 4.0], json!({}), [3.0, 0.0, 4.0], 5.0),
+            ([3.0, 0.0, 4.0], json!({ "length": 10 }), [6.0, 0.0, 8.0], 10.0),
+            ([2.0, 3.0, 6.0], json!({ "length": 3.5 }), [1.0, 1.5, 3.0], 3.5),
+            ([3.0, 0.0, -4.0], json!({ "length": 10 }), [6.0, 0.0, -8.0], 10.0),
+            // The angle turns the line in plan and leaves its length and slope.
+            ([3.0, 0.0, 4.0], json!({ "angle": 90 }), [0.0, 3.0, 4.0], 5.0),
+            ([3.0, 0.0, 4.0], json!({ "length": 10, "angle": 90 }), [0.0, 6.0, 8.0], 10.0),
+            // A vertical line stays vertical.
+            ([0.0, 0.0, 4.0], json!({ "length": 10 }), [0.0, 0.0, 10.0], 10.0),
+            // A level line as before.
+            ([3.0, 4.0, 0.0], json!({ "length": 10 }), [6.0, 8.0, 0.0], 10.0),
+        ] {
+            let mut s = Session::new();
+            let start = v([1.0, 2.0, 3.0]);
+            let h = s.add_entity(EntityKind::Line(Line { a: start, b: start + v(d) })).unwrap();
+            let mut p = set.clone();
+            p["handles"] = json!([h.hex()]);
+            if set != json!({}) {
+                s.execute("properties.set", &p).unwrap();
+            }
+            let got = s.execute("properties", &json!({ "handles": [h.hex()] })).unwrap()["objects"][0]["length"].as_f64().unwrap();
+            assert!((got - length).abs() < 1e-9, "{d:?} {set}: length {got}");
+            let EntityKind::Line(l) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("not a line") };
+            assert_eq!(l.a, start);
+            assert!((l.b - start - v(end)).len() < 1e-9, "{d:?} {set}: {l:?}");
+        }
+    }
+
+    #[test]
+    fn a_slope_too_long_or_too_short_to_scale_keeps_its_ends() {
+        for d in [1.5e308, 5e-324] {
+            let mut s = Session::new();
+            let (a, b) = (cadcraft_geom::Vec3::new(0.0, 0.0, 0.0), cadcraft_geom::Vec3::new(d, 0.0, d));
+            let h = s.add_entity(EntityKind::Line(Line { a, b })).unwrap();
+            let r = s.execute("properties.set", &json!({ "handles": [h.hex()], "length": 10 })).unwrap();
+            assert_eq!((&r["changed"], &r["ignored"]), (&json!(0), &json!(["length"])));
+            let EntityKind::Line(l) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("not a line") };
+            assert_eq!((l.a, l.b), (a, b));
+        }
+    }
+
+    #[test]
+    fn an_extreme_slope_is_kept_when_its_length_is_set() {
+        // The run and rise from the origin, the length set, and the run and rise after.
+        for (d, length, end) in
+            [([1e10, 5e-324], 1e14, [1e14, 4.9407e-320]), ([3e-300, 4e-300], 5e-10, [3e-10, 4e-10]), ([3e300, 4e300], 5e14, [3e14, 4e14])]
+        {
+            let mut s = Session::new();
+            let (a, b) = (cadcraft_geom::Vec3::new(0.0, 0.0, 0.0), cadcraft_geom::Vec3::new(d[0], 0.0, d[1]));
+            let h = s.add_entity(EntityKind::Line(Line { a, b })).unwrap();
+            s.execute("properties.set", &json!({ "handles": [h.hex()], "length": length })).unwrap();
+            let EntityKind::Line(l) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("not a line") };
+            // 5e-324 is stored as 4.9407e-324, and what comes of it to about four digits.
+            let near = |got: f64, want: f64| (got / want - 1.0).abs() < 1e-4;
+            assert!(near(l.b.x, end[0]) && near(l.b.z, end[1]), "{d:?} to {length}: {l:?}");
+        }
+    }
+
+    #[test]
+    fn a_level_lines_length_and_angle_are_set_exactly() {
+        let at = |x: f64, y: f64, z: f64| cadcraft_geom::Vec3::new(x, y, z);
+        let mut s = Session::new();
+        let h = s.add_entity(EntityKind::Line(Line { a: at(0.0, 0.0, 0.9), b: at(11.0, 0.0, 0.9) })).unwrap();
+        s.execute("properties.set", &json!({ "handles": [h.hex()], "length": 15 })).unwrap();
+        let end = |s: &Session| match &s.doc().unwrap().entity(h).unwrap().kind {
+            EntityKind::Line(l) => l.b,
+            k => panic!("not a line: {k:?}"),
+        };
+        assert_eq!(end(&s), at(15.0, 0.0, 0.9));
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                if let EntityKind::Line(l) = &mut e.kind {
+                    l.a.z = 0.2;
+                }
+            })
+            .unwrap();
+        // 0.2 + (0.9 - 0.2) is not 0.9: the angle leaves the end's Z alone.
+        s.execute("properties.set", &json!({ "handles": [h.hex()], "angle": 0 })).unwrap();
+        assert_eq!(end(&s), at(15.0, 0.0, 0.9));
     }
 
     #[test]

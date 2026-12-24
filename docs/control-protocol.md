@@ -179,7 +179,9 @@ run holds its dimension-style overrides (set those through `textHeight`, `arrowS
 other dimension properties). On a leader the `DSTYLE` list of its `ACAD` run (a `1000 DSTYLE`
 group followed by `1002 {`) holds its dimension-style overrides in the same way: `ACAD` data
 with such a list is refused and nothing changes, while the rest of a leader's `ACAD` data can
-be set and is kept beside the overrides. `ACAD` data on any other object is kept as it is. The change is
+be set and is kept beside the overrides. `ACAD` data on any other object is kept as it is. On a
+hatch, `CADCRAFT_HATCH_FROZEN` (the frozen layers it is traced without) may only be given back as
+it is: a call that would add, change or remove it is refused. The change is
 one undo step, like any other property edit. In AutoLISP the same data is the `-3` group of `entget`, `entmod` and `entmake`
 (see [autolisp.md](autolisp.md)).
 
@@ -270,7 +272,7 @@ Select a language with `engine.execute` and the UI command `ui.language`:
 {"id":1,"method":"engine.execute","params":{"command":"ui.language","params":{"lang":"uk"}}}
 ```
 
-Supported values are `auto`, `en`, `uk`, `pt-BR`, `de`, `es`, `cs`, `ru`, `fr`, `zh`, `it`, `ko`, `sv`, `ar`, `hu`, `tr`, `bs`, `el`, `ka`, `ta`, `nl`, `pt-PT` and `bn`.
+Supported values are `auto`, `en`, `uk`, `pt-BR`, `de`, `es`, `cs`, `ru`, `fr`, `zh`, `zh-TW`, `it`, `ko`, `sv`, `ar`, `hu`, `tr`, `bs`, `el`, `ka`, `ta`, `nl`, `pt-PT` and `bn`.
 Chinese needs an installed CJK font, Arabic an installed Arabic font, Tamil an installed Tamil font
 or the `Taml` face from craft-fonts, Bangla an installed Bangla font or the `Beng` face; Korean needs a font covering the Korean interface from the
 optional craft-fonts input or the operating system; Georgian needs the `Geor` face from craft-fonts (an installed font
