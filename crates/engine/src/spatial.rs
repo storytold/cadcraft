@@ -15,7 +15,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex};
 
-use cadcraft_doc::{Block, BlockBoundsCache, DimStyle, Drawing, Entity, EntityKind, EntityStore, Space, entity_bounds_cached};
+use cadcraft_doc::{Block, BlockBoundsCache, DimStyle, Drawing, Entity, EntityKind, EntityStore, Space, TextStyle, entity_bounds_cached};
 use cadcraft_geom::Bounds2;
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, Envelope, RTree, RTreeObject};
@@ -103,6 +103,11 @@ struct Context {
     /// frame is measured by its frame once its picture is loaded, by its proxy graphics before.
     /// A drawing's pictures load just after it opens, while its index may be building ([`warm`]).
     ole: Vec<cadcraft_doc::OleKey>,
+    /// Full text styles: MTEXT broadphase bounds depend on font, width factor, obliquing and height.
+    text_styles: Vec<TextStyle>,
+    // Why: MTEXT broadphase bounds depend on loaded outline/SHX fonts and fallback tables;
+    // invalidate cached chunks whenever the global font revision changes.
+    fonts: [u64; 3],
 }
 
 impl Context {
@@ -116,6 +121,8 @@ impl Context {
             hidden_layers: hidden_layers(d).map(str::to_owned).collect(),
             text_heights: text_heights(d).collect(),
             ole: d.rasters.ole_keys().collect(),
+            text_styles: d.text_styles.to_vec(),
+            fonts: cadcraft_fonts::ttf::revision(),
         }
     }
 
@@ -130,6 +137,8 @@ impl Context {
             && self.hidden_layers.iter().map(String::as_str).eq(hidden_layers(d))
             && self.text_heights.iter().copied().eq(text_heights(d))
             && self.ole.iter().copied().eq(d.rasters.ole_keys())
+            && self.text_styles == *d.text_styles
+            && self.fonts == cadcraft_fonts::ttf::revision()
     }
 }
 
@@ -148,12 +157,6 @@ pub struct SpatialIndex {
     len: usize,
 }
 
-/// What the bounds of text stored without a height depend on: TEXTSIZE and each text style's
-/// fixed height.
-fn text_heights(d: &Drawing) -> impl Iterator<Item = u64> + '_ {
-    std::iter::once(d.header.f64("TEXTSIZE", 2.5).to_bits()).chain(d.text_styles.iter().map(|s| s.height.to_bits()))
-}
-
 /// What annotative objects' bounds depend on besides the objects themselves.
 fn anno_key(d: &Drawing) -> (u64, bool) {
     (d.current_anno_scale().factor().to_bits(), d.anno_all_visible())
@@ -161,6 +164,12 @@ fn anno_key(d: &Drawing) -> (u64, bool) {
 
 fn hidden_layers(d: &Drawing) -> impl Iterator<Item = &str> {
     d.layers.iter().filter(|l| !l.visible()).map(|l| l.name.as_str())
+}
+
+/// What the bounds of text stored without a height depend on: TEXTSIZE and each text style's
+/// fixed height.
+fn text_heights(d: &Drawing) -> impl Iterator<Item = u64> + '_ {
+    std::iter::once(d.header.f64("TEXTSIZE", 2.5).to_bits()).chain(d.text_styles.iter().map(|s| s.height.to_bits()))
 }
 
 /// A copy of `tree` with `removed` taken out and `inserted` added, or `None` when the caller must
@@ -1095,6 +1104,40 @@ mod tests {
             }
             prev = inc;
         }
+    }
+
+    #[test]
+    fn font_revision_invalidates_spatial_index() {
+        let mut d = drawing(1, MIN_INDEXED);
+        d.add(
+            &Space::Model,
+            Common::default(),
+            EntityKind::MText(cadcraft_doc::MText {
+                insert: v3(10.0, 10.0),
+                height: 2.5,
+                width: 0.0,
+                attach: 1,
+                contents: "HELLO".into(),
+                style: "Standard".into(),
+                rotation: 0.0,
+                line_spacing: 1.0,
+                line_spacing_exact: false,
+                columns: None,
+                background: None,
+            }),
+        )
+        .unwrap();
+        let ix = SpatialIndex::build(&d, &d.model);
+        assert!(ix.matches(&d, &d.model));
+
+        cadcraft_fonts::ttf::register("spatial-index-font-rev-test.ttf", Vec::new());
+        assert!(!ix.matches(&d, &d.model), "registering a font must invalidate SpatialIndex");
+
+        let rebuilt = SpatialIndex::build_from(&d, &d.model, Some(&ix));
+        let fresh = SpatialIndex::build(&d, &d.model);
+        let last = u32::try_from(MIN_INDEXED).unwrap();
+        assert!(rebuilt.matches(&d, &d.model));
+        assert_eq!(rebuilt.bounds(last), fresh.bounds(last));
     }
 
     /// A query waits only for a background build it can use: one in another context (block
