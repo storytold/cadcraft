@@ -297,6 +297,7 @@ pub(super) fn edit_entities(
             let Some(sp) = d.space_of(*h) else { continue };
             let Some(e) = d.entity(*h).filter(|e| e.kind.transforms()).map(|e| (**e).clone()) else { continue };
             let mut ne = e;
+            crate::cmd::blocks::roomtag::cut(&mut ne);
             edit(&mut ne);
             if !crate::finite::entity_is_finite(d, &ne) {
                 return Err(crate::EngineError::Other(crate::finite::too_large(*h)));
@@ -339,6 +340,7 @@ pub(super) fn edit_entities(
             }
         }
         crate::cmd::groups::replicate_groups_for_copies(d, &copies);
+        crate::cmd::blocks::roomtag::relink(d, &copies);
         let picked = read_records(&d.foreign, &copies);
         keep_read_records(d, picked);
     }

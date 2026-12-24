@@ -139,17 +139,8 @@ fn references<'a>(d: &cadcraft_doc::Drawing, ents: impl Iterator<Item = &'a Arc<
     .collect()
 }
 
-/// Apply `f` to every reference of block `name` (in model space, layouts and other blocks);
-/// returns how many references there were.
-fn update_references(d: &mut cadcraft_doc::Drawing, name: &str, mut f: impl FnMut(&mut Insert)) -> usize {
-    update_reference_entities(d, name, |e| {
-        if let EntityKind::Insert(ins) = &mut e.kind {
-            f(ins);
-        }
-    })
-}
-
-/// [`update_references`], with `f` given the whole object.
+/// Apply an edit to every reference of block `name` in model space, layouts and other blocks.
+/// Returns how many references there were.
 pub(super) fn update_reference_entities(d: &mut cadcraft_doc::Drawing, name: &str, mut update: impl FnMut(&mut Entity)) -> usize {
     let mut n = 0;
     let spaces: Vec<cadcraft_doc::Space> =
@@ -187,15 +178,24 @@ pub(super) fn reference_count(d: &cadcraft_doc::Drawing, name: &str) -> usize {
     spaces.chain(d.blocks.iter().filter(|(k, _)| k.as_str() != name).map(|(_, b)| &b.entities)).map(|st| references(d, st.iter(), name).len()).sum()
 }
 
-/// Rename the attributes tagged `old` (any case) to `new` on every reference of block `name`, so
-/// their values survive a tag change of the definition. Returns how many references there were.
-pub(super) fn rename_tag(s: &mut Session, name: &str, old: &str, new: &str) -> Result<usize> {
-    let d = s.doc_mut()?;
-    Ok(update_references(d, name, |ins| {
-        for a in ins.attribs.iter_mut().filter(|a| a.tag.eq_ignore_ascii_case(old)) {
-            a.tag = new.to_string();
+/// Carry values over when references are synced now. With sync deferred, remember the new
+/// room-label field while leaving reference attribute names as they were.
+pub(super) fn rename_tag(s: &mut Session, name: &str, old: &str, new: &str, sync_now: bool) -> Result<()> {
+    let old = old.trim();
+    let mut linked = false;
+    update_reference_entities(s.doc_mut()?, name, |e| {
+        if let Some(area) = super::roomtag::rename_attribute(e, old, new) {
+            linked |= area;
+        } else if sync_now && let EntityKind::Insert(ins) = &mut e.kind {
+            for a in ins.attribs.iter_mut().filter(|a| a.tag.eq_ignore_ascii_case(old)) {
+                a.tag = new.to_string();
+            }
         }
-    }))
+    });
+    if linked && !sync_now {
+        s.echo(format!("Room label attribute renamed to {new}. Run ATTSYNC to show its area."));
+    }
+    Ok(())
 }
 
 /// The attribute definitions of `blk` that references carry (constant ones are not).
@@ -221,8 +221,16 @@ pub(super) fn entry(s: &Session, name: &str) -> Result<(String, Arc<Block>)> {
 pub(super) fn sync(s: &mut Session, name: &str) -> Result<(String, usize)> {
     let (key, blk) = entry(s, name)?;
     let defs = attdefs(&blk);
+    super::roomtag::check_sync_tags(s.doc()?, &key, &defs, None, "attsync")?;
+    super::roomtag::check_unit_change(s.doc()?, &key, &blk, None, true, "attsync")?;
     let d = s.doc_mut()?;
-    let n = update_references(d, &key, |ins| ins.attribs = synced(&blk, &defs, ins));
+    let n = update_reference_entities(d, &key, |e| {
+        super::roomtag::prepare_field_sync(e);
+        if let EntityKind::Insert(ins) = &mut e.kind {
+            ins.attribs = synced(&blk, &defs, ins);
+            super::roomtag::complete_field_sync(e);
+        }
+    });
     // The references have new ATTRIBs: names given to the old ones hold no longer (#1660).
     s.state_mut()?.expire_names();
     Ok((key, n))

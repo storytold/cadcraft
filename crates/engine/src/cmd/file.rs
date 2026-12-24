@@ -913,6 +913,7 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
             *st.drawing_arc_mut() = d;
         }
     }
+    refresh_output(s, path)?;
     let (bytes, notes) = if is_drawing_file(path) {
         let d = drawing_to_save(s)?;
         write_bytes(&d, cmd, path, opts)?
@@ -931,6 +932,22 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
         }
     }
     Ok((n, notes))
+}
+
+fn refresh_output(s: &mut Session, path: &str) -> Result<()> {
+    if !is_drawing_file(path) {
+        return update_room_labels(s);
+    }
+    let notes = super::blocks::roomtag::refresh(s.state_mut()?.drawing_arc_mut()).notes();
+    notes.into_iter().for_each(|n| s.echo(n));
+    Ok(())
+}
+
+/// Refresh room labels before a command writes or copies their shown text, even inside a LISP routine.
+pub(crate) fn update_room_labels(s: &mut Session) -> Result<()> {
+    let notes = super::blocks::roomtag::refresh(&mut s.state_mut()?.doc).notes();
+    notes.into_iter().for_each(|n| s.echo(n));
+    Ok(())
 }
 
 /// The active drawing as a save writes it: with the Model tab's view as it is on screen as the view
@@ -1326,6 +1343,7 @@ fn run_bytes(s: &mut Session, p: &Value) -> Result<Value> {
     let lost = not_saved_as(s.doc()?, version);
     let name = format!("drawing.{fmt}");
     // A drawing file is the drawing outside the Block Editor; an image is what is shown.
+    refresh_output(s, &name)?;
     let d: &Drawing = if is_drawing_file(&name) { s.state()?.drawing() } else { s.doc()? };
     let (bytes, notes) = write_bytes(d, "document.bytes", &name, &opts)?;
     let mut r = json!({ "data": base64_encode(&bytes), "bytes": bytes.len() });
