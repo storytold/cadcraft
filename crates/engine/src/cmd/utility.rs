@@ -44,6 +44,12 @@ pub fn specs() -> Vec<CommandSpec> {
             .params("{vertex, p1, p2} | {h1, h2}")
             .noundo()
             .interactive(|_| Ok(Box::<AngleM>::default())),
+        CommandSpec::new("parallel.check", "Check Parallel", parallel::run)
+            .menu(&["Tools", "Inquiry", "Check Parallel"])
+            .alias(&["parallel"])
+            .params(parallel::PARAMS)
+            .noundo()
+            .interactive(|_| Ok(Box::<parallel::ParallelM>::default())),
         CommandSpec::new("volume.measure", "Volume", super::inquiry::run_volume)
             .menu(&["Tools", "Inquiry", "Volume"])
             .params("{points: [[x,y],...] (3 or more) | handle (a closed 2D object), height} → {volume, area, height}")
@@ -55,6 +61,8 @@ pub fn specs() -> Vec<CommandSpec> {
 // ---------------- CAL ----------------
 
 mod calc;
+mod parallel;
+pub(super) use calc::num_text;
 
 /// What QuickCalc's "get from the drawing" picks put on the command line before the value (the
 /// palette reads it back from there).
@@ -280,11 +288,11 @@ fn run_find(s: &mut Session, p: &Value) -> Result<Value> {
     // The whole current space by default; the Find window narrows it to the objects its result
     // list already holds, so Replace All touches exactly what the user can see.
     let hs: Vec<Handle> = match p.get("handles").and_then(Value::as_array) {
-        Some(a) => a.iter().filter_map(|v| v.as_str().and_then(Handle::parse_hex)).collect(),
+        Some(a) => super::distinct(a.iter().filter_map(|v| v.as_str().and_then(Handle::parse_hex))),
         None => d.space(&space).map(|st| st.handles()).unwrap_or_default(),
     };
     let mut found: Vec<Value> = Vec::new();
-    let mut total = 0;
+    let mut total: u64 = 0;
     let mut edits: Vec<(Handle, EntityKind)> = Vec::new();
     for h in hs {
         let Some(e) = d.entity(h) else { continue };
@@ -320,11 +328,12 @@ fn run_find(s: &mut Session, p: &Value) -> Result<Value> {
                     apply(&mut t.contents)
                 }
             }
-            EntityKind::Table(t) => t.cells.iter_mut().flatten().for_each(|c| apply(&mut c.text)),
+            // A formula cell's text is computed, so recalculation would discard a replacement in it.
+            EntityKind::Table(t) => t.cells.iter_mut().flatten().filter(|c| rep.is_none() || c.formula.is_none()).for_each(|c| apply(&mut c.text)),
             _ => {}
         }
         if hits > 0 {
-            total += hits;
+            total += hits as u64;
             let (text, at, len) = snippet.unwrap_or_default();
             found.push(json!({
                 "handle": h.hex(),
@@ -339,8 +348,22 @@ fn run_find(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
+    // Replacing leaves the objects that can't be edited as they are, and counts only what it changes;
+    // finding lists them all.
+    let (free, left_out) = super::props::LeftOut::split(s, edits.iter().map(|(h, _)| *h).collect())?;
+    if free.len() < edits.len() {
+        let free: std::collections::HashSet<Handle> = free.into_iter().collect();
+        edits.retain(|(h, _)| free.contains(h));
+        found.retain(|v| v["handle"].as_str().and_then(Handle::parse_hex).is_some_and(|h| free.contains(&h)));
+        total = found.iter().filter_map(|v| v["count"].as_u64()).sum();
+    }
     let n = edits.len();
-    if rep.is_some() {
+    if rep.is_none() {
+        let sel: Vec<Handle> = found.iter().filter_map(|v| v["handle"].as_str().and_then(Handle::parse_hex)).collect();
+        s.set_selection(sel);
+    } else if !edits.is_empty() {
+        // With nothing to edit, `doc_mut` must not run: it would record an empty undo step.
+        let hs: Vec<Handle> = edits.iter().map(|(h, _)| *h).collect();
         let doc = s.doc_mut()?;
         for (h, k) in edits {
             doc.modify_entity(h, |e| {
@@ -350,12 +373,15 @@ fn run_find(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             })?;
         }
-    } else {
-        let sel: Vec<Handle> = found.iter().filter_map(|v| v["handle"].as_str().and_then(Handle::parse_hex)).collect();
-        s.set_selection(sel);
+        // Formula cells show a result computed from other cells, which may have just changed.
+        super::table::recalc(s, Some(hs))?;
     }
-    let msg =
+    let mut msg =
         if rep.is_some() { format!("{total} replacement(s) in {n} object(s)") } else { format!("{total} match(es) in {} object(s)", found.len()) };
+    if let Some(note) = left_out.note(n) {
+        msg.push_str(". ");
+        msg.push_str(&note);
+    }
     Ok(json!({ "matches": found, "total": total, "message": msg }))
 }
 

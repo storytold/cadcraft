@@ -175,7 +175,11 @@ fn stem(title: &str) -> String {
 
 fn snapshot(cur: &Drawing, c: &Comparison, folders: &Folders) -> Snapshot {
     let other: &Drawing = &c.other;
+    // A drawing of its own: the handles it takes below must not move the open drawing's floor.
     let mut d = cur.clone();
+    d.detach_floor();
+    // Its objects are all in model space: it opens there, whatever tab the drawing was saved on.
+    d.header.set_i64("TILEMODE", 1);
     if folders.here.is_some() {
         for b in d.blocks.values_mut().filter(|b| has_relative_paths(b)) {
             rebase_block(Arc::make_mut(b), folders.here.as_deref());
@@ -455,15 +459,9 @@ fn tinted_dim_style(d: &mut Drawing, name: &str, color: Color, tinted: &mut Tint
     if let Some(n) = tinted.names.get(&key) {
         return Some(n.clone());
     }
-    let st = d.dim_styles.iter().find(|s| s.name.eq_ignore_ascii_case(name))?.clone();
+    let st = d.dim_style(name)?.clone();
     let base = format!("COMPARE_{}_{}", tag(color), st.name);
-    let new = tinted.next.find(
-        "dimension style",
-        &base,
-        d.dim_styles.len(),
-        |i| suffixed(&base, i),
-        |n| d.dim_styles.iter().any(|s| s.name.eq_ignore_ascii_case(n)),
-    );
+    let new = tinted.next.find("dimension style", &base, d.dim_styles.len(), |i| suffixed(&base, i), |n| d.dim_style(n).is_some());
     d.dim_styles.push(DimStyle {
         name: new.clone(),
         dim_line_color: Color::ByBlock,
