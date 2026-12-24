@@ -759,6 +759,10 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
     let Some(store) = st.doc.space(&st.space) else { return Ok(json!({ "count": 0, "returned": 0, "offset": offset, "texts": [] })) };
     let mut found: Vec<Value> = Vec::new();
     for e in store.iter() {
+        // Only an attribute row can be on another layer than its entity: skip the rest before decoding their text.
+        if !matches!(e.kind, EntityKind::Insert(_)) && layer.as_ref().is_some_and(|l| e.common.layer.to_lowercase() != *l) {
+            continue;
+        }
         let mut push = |ty: &str, value: String, at: cadcraft_geom::Vec3, height: f64, rotation: f64, style: &str, tag: Option<(&str, &str)>| {
             let value = value.trim().to_string();
             let row_layer = tag.map_or(e.common.layer.as_str(), |(_, l)| l);
