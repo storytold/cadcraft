@@ -196,6 +196,7 @@ pub(crate) fn build_space_within(
         #[cfg(not(target_arch = "wasm32"))]
         if !paper && !plotting && b.styles.is_none() && store.len() >= 2 * PARALLEL_CHUNK {
             build_parallel(&mut b, d, &store.iter().collect::<Vec<_>>());
+            b.list.dash_elements = dashes.load(std::sync::atomic::Ordering::Relaxed);
             return b.list;
         }
         let mut viewports = 0usize;
@@ -220,6 +221,9 @@ pub(crate) fn build_space_within(
         pen::apply_within(&mut b.list, sheet.unit_mm, b.max_points);
     }
     twist_view(&mut b.list, opts);
+    if *space == Space::Model {
+        b.list.dash_elements = dashes.load(std::sync::atomic::Ordering::Relaxed);
+    }
     b.list
 }
 
@@ -367,13 +371,18 @@ pub(crate) fn build_model_objects(d: &Drawing, ents: &[&std::sync::Arc<Entity>],
         ole_keys: Default::default(),
     };
     #[cfg(not(target_arch = "wasm32"))]
-    if ents.len() >= 2 * PARALLEL_CHUNK {
+    let parallel = ents.len() >= 2 * PARALLEL_CHUNK;
+    #[cfg(target_arch = "wasm32")]
+    let parallel = false;
+    if parallel {
+        #[cfg(not(target_arch = "wasm32"))]
         build_parallel(&mut b, d, ents);
-        return b.list;
+    } else {
+        for e in ents {
+            entity(&mut b, &top_ctx(d, Mat3::IDENTITY, e.handle, &[], &[]), e);
+        }
     }
-    for e in ents {
-        entity(&mut b, &top_ctx(d, Mat3::IDENTITY, e.handle, &[], &[]), e);
-    }
+    b.list.dash_elements = dashes.load(std::sync::atomic::Ordering::Relaxed);
     b.list
 }
 
