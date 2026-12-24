@@ -21,6 +21,8 @@ use cadcraft_doc::{Drawing, Handle, Space};
 use cadcraft_geom::{Bounds2, Vec2};
 use cadcraft_render::{DisplayList, Kind, Options};
 
+use crate::gpu::Weights;
+
 /// What a background build draws: a whole space, or the model space seen through one viewport.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum BuildTarget {
@@ -45,7 +47,7 @@ pub(super) struct MeshRequest {
     pub view_height: f64,
     pub model_bg: Rgb,
     pub paper_bg: Rgb,
-    pub lwdisplay: bool,
+    pub weights: Weights,
     /// Create the GPU buffers on the worker too, so the frame that swaps the list in only swaps
     /// buffers (`None`: the paint callback uploads them).
     pub device: Option<egui_wgpu::wgpu::Device>,
@@ -62,7 +64,7 @@ pub(super) struct BuiltMesh {
     pub data: crate::gpu::MeshData,
     pub origin: Vec2,
     pub bg: Rgb,
-    pub lwdisplay: bool,
+    pub weights: Weights,
     /// Indices of the infinite lines (drawn on the CPU in GPU mode).
     pub infinite: Vec<usize>,
     pub ms: f64,
@@ -156,7 +158,7 @@ fn run_until(req: Request, mut cancelled: impl FnMut(&Options) -> bool) -> Optio
             let origin = crate::gpu::choose_origin(&list.bounds, m.view_center, m.view_height);
             let bg = if list.sheet.is_some() { m.paper_bg } else { m.model_bg };
             // Cancelled while converting: no result at all, not a list without its mesh.
-            let mut data = crate::gpu::build_mesh_until(&list, origin, bg, m.lwdisplay, || cancelled(&req.opts))?;
+            let mut data = crate::gpu::build_mesh_until(&list, origin, bg, m.weights, || cancelled(&req.opts))?;
             if cancelled(&req.opts) {
                 return None;
             }
@@ -164,7 +166,7 @@ fn run_until(req: Request, mut cancelled: impl FnMut(&Options) -> bool) -> Optio
                 data.upload_now(device);
             }
             let infinite = list.prims.iter().enumerate().filter(|(_, p)| matches!(p.kind, Kind::Infinite { .. })).map(|(i, _)| i).collect();
-            Some(BuiltMesh { data, origin, bg, lwdisplay: m.lwdisplay, infinite, ms: crate::now_ms() - t1 })
+            Some(BuiltMesh { data, origin, bg, weights: m.weights, infinite, ms: crate::now_ms() - t1 })
         }
     };
     Some(Built { list, build_ms, mesh })
@@ -232,7 +234,7 @@ mod tests {
                 view_height: 20.0,
                 model_bg: Rgb(0, 0, 0),
                 paper_bg: Rgb(255, 255, 255),
-                lwdisplay: false,
+                weights: Weights::Off,
                 device: None,
             }),
         };
@@ -292,7 +294,7 @@ mod tests {
                 view_height: 10.0,
                 model_bg: Rgb(255, 255, 255),
                 paper_bg: Rgb(255, 255, 255),
-                lwdisplay: false,
+                weights: Weights::Off,
                 device: None,
             }),
         };
@@ -336,13 +338,13 @@ mod tests {
                 view_height: 20.0,
                 model_bg: Rgb(0, 0, 0),
                 paper_bg: Rgb(255, 255, 255),
-                lwdisplay: false,
+                weights: Weights::Off,
                 device: None,
             }),
         };
         let list = cadcraft_render::build(&doc, &Space::Model, &Options::default());
         let mut converting = 0;
-        let Some(_) = crate::gpu::build_mesh_until(&list, Vec2::ZERO, Rgb(0, 0, 0), false, || {
+        let Some(_) = crate::gpu::build_mesh_until(&list, Vec2::ZERO, Rgb(0, 0, 0), Weights::Off, || {
             converting += 1;
             false
         }) else {

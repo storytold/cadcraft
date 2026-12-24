@@ -1,5 +1,5 @@
 use super::draw::draw_list;
-use super::{Bounds2, CadApp, DisplayList, Handle, Kind, Mat3, Rect, Rgb, Vec2, Xf, rebuild};
+use super::{Bounds2, CadApp, DisplayList, Handle, Kind, Mat3, Rect, Rgb, Vec2, Weights, Xf, rebuild};
 
 /// The active MSPACE viewport when its contents are drawn apart from the layout's list (see
 /// [`VpContent`]), with its clip outline when it is clipped. A clipped viewport is clipped with
@@ -228,7 +228,7 @@ impl VpContent {
             if let Ok(mut slot) = self.mesh_slot.lock() {
                 *slot = Some(m.data);
             }
-            self.mesh_key = Some(vp_mesh_key(self.builds, m.origin, m.bg, m.lwdisplay));
+            self.mesh_key = Some(vp_mesh_key(self.builds, m.origin, m.bg, m.weights));
             self.mesh_origin = m.origin;
         }
         built.build_ms
@@ -406,6 +406,7 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
     let request = job_key(build.key, build.view, build.twist, build.area);
     let gpu = app.canvas.gpu.is_some();
     let device = app.canvas.gpu_device.clone();
+    let weights = super::list::weights(&app.session, xf_paper.scale);
     let c = &mut app.canvas.vp;
     if build.view != c.last_view {
         c.last_view = build.view;
@@ -421,7 +422,7 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
                 view_height: f64::from(xf_paper.rect.height()) / xf_paper.scale.max(1e-300),
                 model_bg: bg,
                 paper_bg: bg,
-                lwdisplay,
+                weights,
                 device: device.clone(),
             });
             let req = rebuild::Request {
@@ -457,21 +458,21 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
 }
 
 /// The GPU mesh key of the active viewport's contents: build serialization, vertex origin,
-/// background and lineweight display.
-fn vp_mesh_key(builds: u64, origin: Vec2, bg: Rgb, lwdisplay: bool) -> u64 {
+/// background and lineweight weights.
+fn vp_mesh_key(builds: u64, origin: Vec2, bg: Rgb, weights: Weights) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (builds, origin.x.to_bits(), origin.y.to_bits(), bg.0, bg.1, bg.2, lwdisplay).hash(&mut h);
+    (builds, origin.x.to_bits(), origin.y.to_bits(), bg.0, bg.1, bg.2, weights.mesh_key()).hash(&mut h);
     h.finish()
 }
 
 /// Draw the active viewport's contents (see [`VpContent`]) as [`ensure_vp_content`] set out;
 /// `p` clips them to the viewport's rectangle, and a clipped viewport's outline is masked with
 /// the stencil buffer first.
-pub(super) fn draw_vp_content(c: &mut VpContent, gpu: bool, p: &egui::Painter, f: &VpFrame, xf_paper: &Xf, bg: Rgb, lwdisplay: bool) {
+pub(super) fn draw_vp_content(c: &mut VpContent, gpu: bool, p: &egui::Painter, f: &VpFrame, xf_paper: &Xf, bg: Rgb, weights: Weights) {
     let xf = &f.xf;
     if !gpu {
-        draw_list(p, xf, &c.list, bg, lwdisplay);
+        draw_list(p, xf, &c.list, bg, weights);
         return;
     }
     // Images first, under the lines, as in `draw_list_gpu` (`p` clips them to the viewport's
@@ -482,13 +483,13 @@ pub(super) fn draw_vp_content(c: &mut VpContent, gpu: bool, p: &egui::Painter, f
         draw_vp_mask(c, p, outline, xf_paper);
         stencil = crate::gpu::Stencil::Inside;
     }
-    let mesh_hash = |o: Vec2| vp_mesh_key(c.builds, o, bg, lwdisplay);
+    let mesh_hash = |o: Vec2| vp_mesh_key(c.builds, o, bg, weights);
     let view_height = f64::from(xf.rect.height()) / xf.scale.max(1e-300);
     let reuse = c.mesh_key == Some(mesh_hash(c.mesh_origin)) && crate::gpu::origin_usable(c.mesh_origin, &c.list.bounds, xf.center, view_height);
     let origin = if reuse { c.mesh_origin } else { crate::gpu::choose_origin(&c.list.bounds, xf.center, view_height) };
     let key = mesh_hash(origin);
     if c.mesh_key != Some(key) {
-        let mesh = crate::gpu::build_mesh(&c.list, origin, bg, lwdisplay);
+        let mesh = crate::gpu::build_mesh(&c.list, origin, bg, weights);
         if let Ok(mut slot) = c.mesh_slot.lock() {
             *slot = Some(mesh);
         }
@@ -507,6 +508,7 @@ pub(super) fn draw_vp_content(c: &mut VpContent, gpu: bool, p: &egui::Painter, f
             layer: crate::gpu::LAYER_VIEWPORT,
             xform: xf.gpu_xform(c.mesh_origin, Mat3::IDENTITY),
             dash: 0.0,
+            points_per_mm: weights.points_per_mm(),
             stencil,
         },
     ));
@@ -545,7 +547,7 @@ fn draw_vp_mask(c: &mut VpContent, p: &egui::Painter, outline: &[Vec2], xf_paper
         });
         let origin = if fan.bounds.is_empty() { Vec2::ZERO } else { fan.bounds.center() };
         if let Ok(mut slot) = c.mask_slot.lock() {
-            *slot = Some(crate::gpu::build_mesh(&fan, origin, Rgb(0, 0, 0), false));
+            *slot = Some(crate::gpu::build_mesh(&fan, origin, Rgb(0, 0, 0), Weights::Off));
         }
         c.mask_key = Some(key);
         c.mask_origin = origin;
@@ -562,6 +564,7 @@ fn draw_vp_mask(c: &mut VpContent, p: &egui::Painter, outline: &[Vec2], xf_paper
             layer: crate::gpu::LAYER_MASK,
             xform: xf_paper.gpu_xform(c.mask_origin, Mat3::IDENTITY),
             dash: 0.0,
+            points_per_mm: 0.0,
             stencil: crate::gpu::Stencil::Mask,
         },
     ));
@@ -838,14 +841,14 @@ mod tests {
                 data: crate::gpu::MeshData::default(),
                 origin,
                 bg: old_bg,
-                lwdisplay: false,
+                weights: Weights::Off,
                 infinite: Vec::new(),
                 ms: 0.0,
             }),
         };
         let mut c = VpContent::default();
         c.install_build(key, (Vec2::ZERO, 10.0), 0.0, Bounds2::new(Vec2::ZERO, Vec2::new(8.0, 6.0)), built);
-        assert_eq!(c.mesh_key, Some(vp_mesh_key(1, origin, old_bg, false)));
-        assert_ne!(c.mesh_key, Some(vp_mesh_key(1, origin, new_bg, false)));
+        assert_eq!(c.mesh_key, Some(vp_mesh_key(1, origin, old_bg, Weights::Off)));
+        assert_ne!(c.mesh_key, Some(vp_mesh_key(1, origin, new_bg, Weights::Off)));
     }
 }

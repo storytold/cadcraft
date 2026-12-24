@@ -68,7 +68,7 @@ field. `engine.commands` returns a separate command catalog, not a list of addit
 
 | Method | Params | What it does |
 |---|---|---|
-| `cmdline.input` | `{text}` | Type a line at the command line exactly like a user. Starts commands by name/alias and answers prompts (points `x,y`, `@dx,dy`, `@d<a`, distances, keywords, empty = Enter). Spaces act as Enter except at text prompts. |
+| `cmdline.input` | `{text}` | Type a line at the command line exactly like a user. Starts commands by name/alias and answers prompts (points `x,y`, `@dx,dy`, `@d<a`, distances, keywords, empty = Enter). Spaces act as Enter except at text prompts. Put a name with spaces in double quotes (`"Wall Exit",Doors`; wildcards work inside them too; quotes that hold no name, a comma, or a space at either end, or are followed by text other than a comma, are read as typed, as one input, unless they hold a comma or are not closed: then a space inside them ends the input) where these commands ask for one: `-LAYER`, `LAYMCH`, `LAYMRG`, `LAYDEL`, `COPYTOLAYER`, `VPLAYER`, `-PURGE`, `-RENAME` and `SETVAR CLAYER`. |
 | `cmdline.script` | `{text}` | Run a multi-line script (like `.scr` files). |
 | `cmdline.key` | `{key: "enter"\|"escape"}` | Press Enter or Escape. Replies like `cmdline.input`: the state, `output`, and `error` when Enter was refused. |
 | `cmdline.state` | | Current prompt, keywords, accepted input kinds, history tail. |
@@ -270,7 +270,7 @@ The app and the headless session reply with the same fields.
 `cmdline.input` adds:
 
 - `output`: the history lines the input added. This includes the error message when the line was refused.
-- `error`: the error message, only when the line was refused (unknown command, invalid input…).
+- `error`: the error message, only when the line was refused: an unknown command, or an input the running command refused. A running command asks again and takes the next input of the line, so it may have ended all the same: check `running` before you send the line again. The input may be one inside a script the line started (`SCRIPT`, or a LISP routine that runs one before the reply is sent), not the submitted line: the line itself was taken, and the script may have changed the drawing, so do not send it again on `error` alone. The app works a long LISP routine out over the next frames, so its reply to the line is provisional: it does not say whether the command accepted the routine's value. A refusal that comes then, of the value or of a script the routine runs, is never in `error`. If a `cmdline.input`, `cmdline.script` or `cmdline.key` Enter request comes next and settles the routine, that reply's `output` has the refusal (still not `error`). Other requests can settle it too, such as a `ui.pointer` click, but their replies have no `output`: look in the `history` (`state.history` in a `ui.pointer` reply). If the frames emitted the refusal before the next request, it is in no `output`, only in the `history`, which holds just the last 20 lines, so later lines push it out. After a LISP value that may still be running, read `running` and `prompt` from the state rather than expecting a refusal in a reply. Many prompts still report a refusal only in `output`, or not at all, so a reply without `error` does not prove that the input was accepted.
 
 A refused line still replies `"ok": true`, because the text was typed. Check `error`.
 

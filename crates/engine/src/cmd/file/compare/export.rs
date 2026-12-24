@@ -211,7 +211,7 @@ fn snapshot(cur: &Drawing, c: &Comparison, folders: &Folders) -> Result<Snapshot
     merge(&mut d.mline_styles, &other.mline_styles, |t| &t.name);
 
     // Compared again, so edits made since COMPARE ran are classified as they are now.
-    let diff = super::diff(cur, other, &c.space);
+    let diff = super::diff(cur, other, &c.space, c.xdata);
     let ours: HashSet<Handle> = diff.added.iter().copied().chain(diff.changed.iter().map(|(a, ..)| *a)).collect();
     let here: Vec<(&Entity, Color)> = cur
         .space(&c.space)

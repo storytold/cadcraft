@@ -31,7 +31,8 @@ fn stretched_pieces(be: &Entity, m: &Mat3) -> Option<Vec<Entity>> {
                 && p.const_width == 0.0
                 && p.vertices.iter().all(|v| v.start_width == 0.0 && v.end_width == 0.0) =>
         {
-            let z = p.elevation;
+            // The pieces hold world heights; a polyline facing down has its elevation along -Z.
+            let z = if crate::cmd::curves::faces_down(be) { -p.elevation } else { p.elevation };
             let pl = Polyline { vertices: p.vertices.clone(), closed: p.closed };
             pl.segments()
                 .into_iter()
@@ -51,6 +52,45 @@ fn stretched_pieces(be: &Entity, m: &Mat3) -> Option<Vec<Entity>> {
     Some(kinds.into_iter().map(|kind| Entity { handle: Handle(0), common: common.clone(), kind }).collect())
 }
 
+/// Put `piece`, made from the object `from` of block `blk` and already placed in plan, at the
+/// heights the reference `ins` (with properties `common`) draws it at: Z from the block's base
+/// point, times the reference's Z scale, from its insertion point. A reference in a tilted or
+/// mirrored plane leaves the heights alone, as [`crate::snap::plan_z`] does; splines, regions,
+/// wipeouts and proxies hold no height.
+pub(crate) fn place_in_z(
+    common: &cadcraft_doc::Common,
+    ins: &cadcraft_doc::Insert,
+    blk: &cadcraft_doc::Block,
+    from: &EntityKind,
+    piece: &mut Entity,
+) {
+    if let Some(z) = crate::snap::plan_z(common, ins, (0.0, 1.0)) {
+        place_at(z, blk.base.z, from, piece);
+    }
+}
+
+/// [`place_in_z`] with the reference's height already worked out: `base_z`, the Z of the block's
+/// base point, lands at `at`, and heights from there are times `f`.
+pub(crate) fn place_at((at, f): (f64, f64), base_z: f64, from: &EntityKind, piece: &mut Entity) {
+    // The elevation of a polyline or hatch runs along its normal: for one facing down it is the
+    // height's negative, so the heights it is placed by are negated too.
+    let down = piece.common.extrusion.z < 0.0 && matches!(piece.kind, EntityKind::LwPolyline(_) | EntityKind::Hatch(_));
+    let up = if down { -1.0 } else { 1.0 };
+    piece.kind.place_heights(up * base_z, f, up * at);
+    piece.common.thickness *= f;
+    // Sizes along Z, which the plan transform scaled by the X and Y scale.
+    match (from, &mut piece.kind) {
+        (EntityKind::Helix(h), EntityKind::Helix(p)) => p.height = h.height * f,
+        (EntityKind::Insert(i), EntityKind::Insert(p)) => p.scale.z = i.scale.z * f,
+        (EntityKind::MLeader(m), EntityKind::MLeader(p)) => {
+            if let (Some(b), Some(pb)) = (&m.block, &mut p.block) {
+                pb.scale.z = b.scale.z * f;
+            }
+        }
+        _ => {}
+    }
+}
+
 fn explode_block_ref(d: &cadcraft_doc::Drawing, e: &Entity, ins: &cadcraft_doc::Insert) -> Option<Vec<Entity>> {
     if let Some(items) = crate::cmd::array::explode_array(d, e) {
         return Some(items);
@@ -66,11 +106,15 @@ fn explode_block_ref(d: &cadcraft_doc::Drawing, e: &Entity, ins: &cadcraft_doc::
         blk.entities
             .iter()
             .flat_map(|be| {
-                stretched.then(|| stretched_pieces(be, &m)).flatten().unwrap_or_else(|| {
+                let mut pieces = stretched.then(|| stretched_pieces(be, &m)).flatten().unwrap_or_else(|| {
                     let mut ne = (**be).clone();
                     ne.kind.transform(&m);
                     vec![ne]
-                })
+                });
+                for ne in &mut pieces {
+                    place_in_z(&e.common, ins, blk, &be.kind, ne);
+                }
+                pieces
             })
             .map(|mut ne| {
                 inherit_from_reference(d, e, &mut ne, is_proxy_block(blk));

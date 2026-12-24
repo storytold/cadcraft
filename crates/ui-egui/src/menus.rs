@@ -88,6 +88,7 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     (PROVIDER_RECENT_OPEN, "Open Provider File", &[], None),
     ("ui.newtemplate", "New from Template...", &["File", "New from Template..."], None),
     ("ui.saveas", "Save As...", &[], None),
+    ("ui.saveas.pick", "Save As (file picker)", &[], None),
     ("ui.sample", "Open Sample Drawing", &["Help", "Open Sample Drawing"], None),
     ("ui.toggle.toolsets", "Tool Sets", &["Window", "Tool Sets"], Some("Cmd+3")),
     ("ui.panel.properties", "Properties Inspector", &["Window", "Properties Inspector"], Some("Cmd+1")),
@@ -431,7 +432,7 @@ fn user_qsave(app: &mut CadApp) -> Option<Result<Value, String>> {
         return Some(crate::file_provider_app::save(app, false));
     }
     if app.session.state().is_ok_and(|s| s.path.is_none()) {
-        return run_ui_command(app, "ui.saveas", &Value::Null);
+        return run_ui_command(app, "ui.saveas.pick", &Value::Null);
     }
     if app.hold_lossy_save() {
         return Some(Ok(Value::Null));
@@ -454,6 +455,20 @@ fn run_settings_and_close_command(app: &mut CadApp, id: &str, params: &Value) ->
         return Some(result);
     }
     None
+}
+
+/// The Save As dialog (file type, version, binary DXF), opened on the suggested `format` or the
+/// default save format.
+fn open_saveas_dialog(app: &mut CadApp, params: &Value) -> Result<Value, String> {
+    let format = suggested_save_format(params, app.ui.save_format)?;
+    crate::saveas::open(app);
+    if let Some(state) = app.saveas.as_mut() {
+        state.file_type = match format {
+            crate::SaveFormat::Dxf => crate::saveas::FileType::Dxf,
+            crate::SaveFormat::Dwg => crate::saveas::FileType::Dwg,
+        };
+    }
+    Ok(Value::Null)
 }
 
 fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
@@ -521,7 +536,12 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
                 Ok(Value::Null)
             })
             .unwrap_or(Ok(Value::Null)),
-        "ui.saveas" | "saveas" if no_path => {
+        // Save As from the menu, the tool bar, a shortcut or typed: the Save As dialog (file type,
+        // version, binary DXF) before the host's file picker.
+        "ui.saveas" | "saveas" if no_path => open_saveas_dialog(app, params),
+        // The picker alone, in the default format and version: QSAVE of a drawing with no file
+        // yet, and the close prompt's Save, which must finish in this call.
+        "ui.saveas.pick" if no_path => {
             let title = app.session.state().map(|s| s.title.clone()).ok();
             // `format` ("dxf" or "dwg") is only this dialog's suggestion. Without it, Save As uses
             // the user's default format, and neither call changes that default.
@@ -531,7 +551,14 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             };
             let name = format.suggested_name(title.as_deref());
             // Bound to this drawing: the answer saves it, not whichever drawing is active then.
-            app.pick_then(Pick::Save(name), |app, p| {
+            app.pick_then(Pick::Save(name), move |app, p| {
+                // A picked `.dxf` or `.dwg` is the format written, as the picker's file type says;
+                // any other name (`plan`, `plan.v2`) gets the default format's extension.
+                let typed = std::path::Path::new(&p).extension().and_then(|e| e.to_str()).and_then(crate::SaveFormat::parse);
+                let p = match typed {
+                    Some(_) => p,
+                    None => crate::saveas::destination(&p, format.as_str()).inspect_err(|e| app.session.echo(e.clone()))?,
+                };
                 let params = crate::exchange::version_params(&app.ui, &p);
                 // Onto the drawing's own file, which another program changed: ask first.
                 if app.hold_changed_save(&p, crate::save_changed::Save::SaveAs(params.clone())) {
@@ -1276,9 +1303,19 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
     // (such as Copy followed by Paste) dispatch in arrival order instead of PasteTable running
     // ahead of earlier commands.
     enum QueuedShortcut {
-        Command { id: String, from_clipboard: bool },
+        Command { id: String, from_clipboard: bool, recovered_serial: Option<u64> },
         PasteTable(String),
         PasteImage(Vec<u8>),
+    }
+
+    /// Whether the command `id` is already in this frame's queue. A recovered paste only stands for
+    /// its own copy: it does not stop a later paste of the same command, which a complete clipboard
+    /// from another window brought in the same frame, from running when the recovery is refused.
+    fn queued(queue: &[QueuedShortcut], seen: &[String], id: &str, recovered: Option<u64>) -> bool {
+        seen.iter().any(|s| s == id)
+            || recovered.is_some_and(|serial| {
+                queue.iter().any(|q| matches!(q, QueuedShortcut::Command { id: i, recovered_serial: Some(s), .. } if i == id && *s == serial))
+            })
     }
 
     let mut queue: Vec<QueuedShortcut> = Vec::new();
@@ -1289,12 +1326,18 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
     let command_line_paste =
         float_edits.iter().any(|e| matches!(e, egui::Event::Paste(_))) || ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
     for action in crate::clipboard::shortcut_actions(app, ctx, float_edits) {
+        let recovered_serial = match &action {
+            crate::clipboard::ShortcutAction::RecoveredPaste { serial, .. } => Some(*serial),
+            _ => None,
+        };
         match action {
-            crate::clipboard::ShortcutAction::Command(id) => {
+            crate::clipboard::ShortcutAction::Command(id) | crate::clipboard::ShortcutAction::RecoveredPaste { id, .. } => {
                 let id = id.to_string();
-                if !seen_cmds.contains(&id) {
-                    seen_cmds.push(id.clone());
-                    queue.push(QueuedShortcut::Command { id, from_clipboard: true });
+                if !queued(&queue, &seen_cmds, &id, recovered_serial) {
+                    if recovered_serial.is_none() {
+                        seen_cmds.push(id.clone());
+                    }
+                    queue.push(QueuedShortcut::Command { id, from_clipboard: true, recovered_serial });
                 }
             }
             crate::clipboard::ShortcutAction::PasteTable(tsv) => {
@@ -1312,12 +1355,12 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
                 && !seen_cmds.contains(id)
             {
                 seen_cmds.push(id.clone());
-                queue.push(QueuedShortcut::Command { id: id.clone(), from_clipboard: false });
+                queue.push(QueuedShortcut::Command { id: id.clone(), from_clipboard: false, recovered_serial: None });
             }
         }
     });
     for item in queue {
-        let (id, from_clipboard) = match item {
+        let (id, from_clipboard, recovered_serial) = match item {
             QueuedShortcut::PasteTable(tsv) => {
                 app.cmd.buffer.clear();
                 if let Err(e) = app.session.start_paste_table(&tsv, None) {
@@ -1332,12 +1375,12 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
                 }
                 continue;
             }
-            QueuedShortcut::Command { id, from_clipboard } => (id, from_clipboard),
+            QueuedShortcut::Command { id, from_clipboard, recovered_serial } => (id, from_clipboard, recovered_serial),
         };
         let id = id.as_str();
         // A paste command bound to another key has read nothing yet: it is held like a menu paste.
         if let Some(id) = crate::clipboard::paste_id(id).filter(|_| from_clipboard) {
-            crate::clipboard::run_read(app, id);
+            crate::clipboard::run_read(app, id, recovered_serial);
             continue;
         }
         // ISOPLANE (F5, Ctrl+E) switches the plane without cancelling the active command.

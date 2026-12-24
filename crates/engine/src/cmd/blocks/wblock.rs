@@ -97,8 +97,8 @@ fn run_dash_wblock(s: &mut Session, p: &Value) -> Result<Value> {
 /// (#4422); an unknown code keeps the source's units.
 fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usize, BTreeMap<String, usize>, Version, Vec<String>)> {
     let src = s.doc()?;
-    // The base point becomes the written drawing's origin: by default 0,0 for objects and the
-    // block's base point for a block.
+    // The base point becomes the written drawing's origin in X and Y: by default 0,0 for objects
+    // and the block's base point for a block.
     let d = match what {
         Source::Whole => {
             // The written drawing is a drawing of its own.
@@ -110,6 +110,10 @@ fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usi
             let b = src.block(name).ok_or_else(|| bad(cmd, format!("no block `{name}`")))?;
             let m = Mat3::translate(-base.unwrap_or(b.base.xy()));
             let mut d = with_objects(src, b.entities.iter().map(|e| moved(e, &m)));
+            // `moved` works in X and Y only, and some kinds hold no Z it could shift: the objects
+            // keep their heights and $INSBASE the base point's, so INSERT puts them back at the
+            // same height (#4423). `base` is a 2D point and says nothing about Z.
+            d.header.set("INSBASE", cadcraft_doc::HVal::Point(Vec3::new(0.0, 0.0, b.base.z)));
             // The block's coordinates are in its own units; a unitless block, or one with a code
             // outside $INSUNITS' 1 to 24 (a malformed file's), keeps the source's.
             if (1..=24).contains(&b.units) {
