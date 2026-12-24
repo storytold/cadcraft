@@ -3,8 +3,9 @@
 //! drawing, and its start snapshot (a drawing of the first one) lands on the second one's Undo
 //! stack: one Undo then replaces a drawing with the other.
 use cadcraft_doc::Handle;
+use cadcraft_engine::cmd::file::{EntityCodec, set_entity_codec};
 use cadcraft_engine::doc::color::Color;
-use cadcraft_engine::doc::{Entity, EntityKind, Insert};
+use cadcraft_engine::doc::{Block, Entity, EntityKind, Insert};
 use cadcraft_engine::geom::{Vec2, Vec3};
 use cadcraft_engine::lisp::value::to_text;
 use cadcraft_engine::{Input, Session};
@@ -176,6 +177,26 @@ fn bedit_on_the_block_already_open_leaves_a_waiting_command_running() {
 
     assert!(in_editor(&s));
     assert!(s.running.is_some(), "nothing changed, so the command keeps waiting");
+}
+
+/// `TAG` and `tag` are two blocks, so going from one to the other swaps the drawing.
+#[test]
+fn switching_to_the_other_spelling_ends_a_typed_command() {
+    for (from, to) in [("TAG", "tag"), ("tag", "TAG")] {
+        let mut s = host();
+        for name in ["TAG", "tag"] {
+            s.doc_mut().unwrap().blocks.insert(name.into(), std::sync::Arc::new(Block::new(name)));
+        }
+        s.execute("bedit", &json!({ "name": from })).unwrap();
+        let e = line(&mut s, [0.0, 50.0], [10.0, 50.0]);
+        copy_waiting(&mut s, e);
+
+        s.execute("bedit", &json!({ "name": to, "save": false })).unwrap();
+
+        assert!(s.running.is_none(), "{from} to {to}");
+        assert_eq!(s.state().unwrap().block_editor(), Some(to));
+        assert_eq!(undo_len(&s), 0, "{from} to {to}");
+    }
 }
 
 #[test]
@@ -473,6 +494,8 @@ fn a_failed_direct_erase_after_a_routine_closed_the_editor_keeps_redo() {
 /// A block definition that is refused (it would insert itself) changes nothing: Redo stays.
 #[test]
 fn a_refused_block_definition_after_a_routine_closed_the_editor_keeps_redo() {
+    // `entmake` of an entity needs the entity-list codec, which the file I/O layer installs.
+    set_entity_codec(EntityCodec { groups: cadcraft_io::entity_groups, entity: cadcraft_io::entity_from_groups });
     let mut s = Session::new();
     let l = line(&mut s, [20.0, 20.0], [22.0, 20.0]);
     s.execute("block", &json!({ "name": "Door", "base": [20.0, 20.0], "handles": [l.hex()] })).unwrap();
