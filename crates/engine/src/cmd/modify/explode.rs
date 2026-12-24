@@ -69,13 +69,17 @@ pub(crate) fn place_in_z(
     }
 }
 
+/// Whether the heights `e` stores are the negative of its Z: the elevation of a polyline or hatch
+/// runs along its normal, which may point down.
+pub(crate) fn heights_run_down(e: &Entity) -> bool {
+    e.common.extrusion.z < 0.0 && matches!(e.kind, EntityKind::LwPolyline(_) | EntityKind::Hatch(_))
+}
+
 /// [`place_in_z`] with the reference's height already worked out: `base_z`, the Z of the block's
 /// base point, lands at `at`, and heights from there are times `f`.
 pub(crate) fn place_at((at, f): (f64, f64), base_z: f64, from: &EntityKind, piece: &mut Entity) {
-    // The elevation of a polyline or hatch runs along its normal: for one facing down it is the
-    // height's negative, so the heights it is placed by are negated too.
-    let down = piece.common.extrusion.z < 0.0 && matches!(piece.kind, EntityKind::LwPolyline(_) | EntityKind::Hatch(_));
-    let up = if down { -1.0 } else { 1.0 };
+    // Where the heights are stored negated, those they are placed by are negated too.
+    let up = if heights_run_down(piece) { -1.0 } else { 1.0 };
     piece.kind.place_heights(up * base_z, f, up * at);
     piece.common.thickness *= f;
     // Sizes along Z, which the plan transform scaled by the X and Y scale.

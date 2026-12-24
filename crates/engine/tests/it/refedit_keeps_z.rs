@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Block, Common, Entity, EntityKind, Handle, Insert, Line, Space};
-use cadcraft_engine::geom::Vec3;
+use cadcraft_engine::doc::{Arc as CircleArc, Block, Common, Entity, EntityKind, Handle, Helix, Insert, Line, LwPolyline, Space};
+use cadcraft_engine::geom::{PolyVertex, Vec2, Vec3};
 use serde_json::{Value, json};
 
 fn line(a: (f64, f64, f64), b: (f64, f64, f64)) -> EntityKind {
@@ -100,6 +100,79 @@ fn heights_nobody_edited_go_back_exactly() {
     }
 }
 
+/// The elevation of a polyline facing down is the negative of its Z. An edit that makes an object
+/// store its height that way, or no longer, changes what the same number means: it isn't put back.
+#[test]
+fn a_height_stored_the_other_way_round_is_not_put_back() {
+    let down = Vec3::new(0.0, 0.0, -1.0);
+    let z = |s: &Session| {
+        let es = objects(s, "B");
+        let EntityKind::LwPolyline(p) = &es[0].kind else { panic!("not a polyline: {:?}", es[0].kind) };
+        p.elevation * es[0].common.extrusion.z
+    };
+    let edit = |s: &mut Session, at: f64| {
+        let a = place(s, Common::default(), reference("B", Vec3::new(0.0, 0.0, at), Vec3::new(1.0, 1.0, 1.0)));
+        let r = s.execute("refedit", &json!({ "handle": a })).unwrap();
+        r["working"][0].as_str().unwrap().to_string()
+    };
+    // An arc facing down at Z -10, shown at Z 0, becomes a polyline.
+    let mut s = Session::new();
+    block(&mut s, "B", 0.0, vec![EntityKind::Arc(CircleArc { center: Vec3::new(0.0, 0.0, -10.0), radius: 2.0, start: 0.0, end: 1.0 })]);
+    let b = s.doc_mut().unwrap().blocks.get_mut("B").unwrap();
+    let h = b.entities.iter().next().unwrap().handle;
+    let mut arc = (**b.entities.get(h).unwrap()).clone();
+    arc.common.extrusion = down;
+    let mut store = cadcraft_engine::doc::EntityStore::new();
+    store.push(arc);
+    Arc::make_mut(b).entities = store;
+    let w = edit(&mut s, 10.0);
+    s.execute("pedit", &json!({ "handle": w, "option": "width", "width": 0.5, "convert": true })).unwrap();
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    assert!(near(z(&s), -10.0), "{}", z(&s));
+
+    // A polyline at elevation 5, shown at 15, is turned over: it is at Z -15 then, -25 in the block.
+    let mut s = Session::new();
+    let vertices = vec![PolyVertex::new(Vec2::new(0.0, 0.0)), PolyVertex::new(Vec2::new(4.0, 0.0))];
+    block(&mut s, "B", 0.0, vec![EntityKind::LwPolyline(LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 5.0, plinegen: false })]);
+    let w = edit(&mut s, 10.0);
+    s.doc_mut().unwrap().modify_entity(Handle::parse_hex(&w).unwrap(), |e| e.common.extrusion = down).unwrap();
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    assert!(near(z(&s), -25.0), "{}", z(&s));
+}
+
+/// The sizes along Z that nobody changed go back exactly, as the heights do.
+#[test]
+fn z_sizes_nobody_edited_go_back_exactly() {
+    let size = 0.7;
+    assert_ne!(size * 3.0 * (1.0 / 3.0), size, "a size that shows it");
+    let mut s = Session::new();
+    block(&mut s, "IN", 0.0, vec![line((0.0, 0.0, 0.0), (1.0, 0.0, 0.0))]);
+    let helix = EntityKind::Helix(Helix {
+        center: Vec3::ZERO,
+        base_radius: 1.0,
+        top_radius: 1.0,
+        height: size,
+        turns: 3.0,
+        start_angle: 0.0,
+        ccw: true,
+        constrain: Default::default(),
+    });
+    block(&mut s, "B", 0.0, vec![helix, reference("IN", Vec3::new(5.0, 0.0, 0.0), Vec3::new(1.0, 1.0, size))]);
+    let a = place(&mut s, Common::default(), reference("B", Vec3::new(0.0, 0.0, 10.0), Vec3::new(1.0, 1.0, 3.0)));
+    let r = s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.execute("move", &json!({ "handles": r["working"], "delta": [0, 5] })).unwrap();
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    let sizes: Vec<f64> = objects(&s, "B")
+        .iter()
+        .map(|e| match &e.kind {
+            EntityKind::Helix(h) => h.height,
+            EntityKind::Insert(i) => i.scale.z,
+            k => panic!("unexpected {k:?}"),
+        })
+        .collect();
+    assert_eq!(sizes, [size, size]);
+}
+
 /// The heights of a nested reference add up, for the edited block and for its parent's objects.
 #[test]
 fn a_nested_reference_is_edited_at_its_height() {
@@ -119,12 +192,12 @@ fn a_nested_reference_is_edited_at_its_height() {
     assert_eq!(line_z(&objects(&s, "IN")), vec![(3.0, 3.0)]);
 }
 
-/// A reference with a Z scale of 0 or in a tilted plane can't take heights back: its block is
+/// A reference with a Z scale of 0, or next to it, or in a tilted plane can't take heights back: its block is
 /// edited at its own heights, and nothing is lost.
 #[test]
 fn heights_that_cannot_go_back_are_left_alone() {
     let tilted = Common { extrusion: Vec3::new(0.6, 0.0, 0.8), ..Common::default() };
-    for (common, zs) in [(Common::default(), 0.0), (tilted, 1.0)] {
+    for (common, zs) in [(Common::default(), 0.0), (Common::default(), 1e-13), (tilted, 1.0)] {
         let mut s = Session::new();
         block(&mut s, "B", 0.0, vec![line((0.0, 0.0, 5.0), (4.0, 0.0, 7.0))]);
         let a = place(&mut s, common, reference("B", Vec3::new(30.0, 40.0, 10.0), Vec3::new(1.0, 1.0, zs)));

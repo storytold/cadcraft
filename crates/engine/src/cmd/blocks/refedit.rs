@@ -42,7 +42,7 @@ use super::super::machines::{SelOutcome, SelectPhase};
 use super::references_block;
 use super::xref::load::{self, Sym};
 use crate::cmd::file::Version;
-use crate::cmd::modify::place_at;
+use crate::cmd::modify::{heights_run_down, place_at};
 use crate::cmd::{CommandSpec, bad, bool_or, has_doc, str_param, targets};
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -108,8 +108,20 @@ fn to_block(inv: &Mat3, heights: Option<(f64, f64)>, e: &Entity, h: Handle) -> E
     c
 }
 
-/// Give `saved` the heights of `original` where the edit left them as `shown`: up to the reference
-/// and back they can lose their last digits.
+/// The size along Z that [`place_at`] scales with the heights, for the kinds that store one.
+fn z_size(k: &mut EntityKind) -> Option<&mut f64> {
+    match k {
+        EntityKind::Helix(h) => Some(&mut h.height),
+        EntityKind::Insert(i) => Some(&mut i.scale.z),
+        EntityKind::MLeader(m) => m.block.as_mut().map(|b| &mut b.scale.z),
+        _ => None,
+    }
+}
+
+/// Give `saved` the heights and Z sizes of `original` where the edit left them as `shown`: up to
+/// the reference and back they can lose their last digits. Not the heights of an object the edit
+/// made store them the other way round (another kind, or turned over): the same number is another
+/// height there.
 fn keep_unedited_heights(saved: &mut Entity, original: &Entity, shown: &Entity, edited: &Entity) {
     let heights = |e: &Entity| {
         let out = RefCell::new(Vec::new());
@@ -117,13 +129,19 @@ fn keep_unedited_heights(saved: &mut Entity, original: &Entity, shown: &Entity, 
         out.into_inner()
     };
     let (was, seen, now) = (heights(original), heights(shown), heights(edited));
-    if was.len() == now.len() && seen.len() == now.len() {
+    if was.len() == now.len() && seen.len() == now.len() && heights_run_down(shown) == heights_run_down(edited) {
         let kept = RefCell::new(was.iter().zip(seen.iter().zip(&now)).map(|(was, (seen, now))| (seen == now).then_some(*was)));
         saved.kind.each_height(|h| {
             if let Some(Some(was)) = kept.borrow_mut().next() {
                 *h = was;
             }
         });
+    }
+    let size = |e: &Entity| z_size(&mut e.kind.clone()).copied();
+    if size(edited) == size(shown)
+        && let (Some(was), Some(saved)) = (size(original), z_size(&mut saved.kind))
+    {
+        *saved = was;
     }
     if edited.common.thickness == shown.common.thickness {
         saved.common.thickness = original.common.thickness;
@@ -213,6 +231,8 @@ fn unequal_scale() -> crate::EngineError {
 fn heights_through(common: &cadcraft_doc::Common, ins: &cadcraft_doc::Insert, b: &Block, outer: Option<(f64, f64)>) -> Option<(f64, f64)> {
     let (at, zs) = crate::snap::plan_z(common, ins, outer?)?;
     let z0 = at - zs * b.base.z;
+    // As small as [`editable_transform`] refuses in plan: heights scaled by less are lost among the
+    // last digits of the reference's own Z.
     (z0.is_finite() && zs.abs() >= 1e-12).then_some((z0, zs))
 }
 
