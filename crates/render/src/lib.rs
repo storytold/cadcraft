@@ -225,13 +225,35 @@ struct Cull<'a> {
 /// a set holds only while those definitions are alive: the caller keeps one no longer than that.
 /// It holds no object, only places and boxes: some 70 bytes an object of the blocks drawn.
 #[derive(Default)]
-pub struct BlockBoxes(std::collections::HashMap<usize, BlockIndex>);
+pub struct BlockBoxes {
+    blocks: std::collections::HashMap<usize, BlockIndex>,
+    /// How many builds have used the set, for [`BlockBoxes::trim`].
+    builds: u64,
+}
 
 impl BlockBoxes {
     /// About how many bytes the boxes and their trees hold: a caller that keeps them counts them,
     /// as they grow with each block first met.
     pub fn bytes(&self) -> usize {
-        self.0.values().map(BlockIndex::bytes).sum()
+        self.blocks.values().map(BlockIndex::bytes).sum()
+    }
+
+    /// Lets go of whole blocks, the longest unused first, while the set takes more than `idle`
+    /// bytes in blocks that none of the last few builds used, or more than `max` in any. The
+    /// blocks under a resting or slowly moving cursor are used by every pick there: letting go of
+    /// one of them for another would measure each of them again on every move.
+    pub fn trim(&mut self, idle: usize, max: usize) {
+        /// More builds than one pick makes, for the references that overlap at a point.
+        const IN_USE: u64 = 16;
+        let mut bytes = self.bytes();
+        while bytes > idle {
+            let Some((&key, ix)) = self.blocks.iter().min_by_key(|(_, ix)| ix.used) else { return };
+            if bytes <= max && ix.used + IN_USE > self.builds {
+                return;
+            }
+            bytes -= ix.bytes();
+            self.blocks.remove(&key);
+        }
     }
 }
 
@@ -243,6 +265,8 @@ struct BlockIndex {
     boxes: Vec<Option<Bounds2>>,
     tree: rstar::RTree<PlacedBox>,
     unboxed: Vec<usize>,
+    /// The last build that looked here ([`BlockBoxes::builds`]).
+    used: u64,
 }
 
 /// A box in a [`BlockIndex`]'s tree with the place of its object.
@@ -402,7 +426,7 @@ impl<'a> Cull<'a> {
         let Some(win) = self.win else { return true };
         let known = kept
             .borrow()
-            .0
+            .blocks
             .get(&(std::ptr::from_ref(blk) as usize))
             .filter(|ix| ix.token == blk.entities.content_token())
             .and_then(|ix| ix.boxes.get(at).copied());
@@ -433,7 +457,7 @@ impl<'a> Cull<'a> {
         let key = std::ptr::from_ref(blk) as usize;
         let token = blk.entities.content_token();
         let mut kept = kept.borrow_mut();
-        if kept.0.get(&key).is_none_or(|ix| ix.token != token) {
+        if kept.blocks.get(&key).is_none_or(|ix| ix.token != token) {
             let mut boxes: Vec<Option<Bounds2>> = Vec::with_capacity(blk.entities.len());
             for e in blk.entities.iter() {
                 if cancelled() {
@@ -455,9 +479,11 @@ impl<'a> Cull<'a> {
                     })
                     .collect(),
             );
-            kept.0.insert(key, BlockIndex { token, boxes, tree, unboxed });
+            kept.blocks.insert(key, BlockIndex { token, boxes, tree, unboxed, used: 0 });
         }
-        let ix = kept.0.get(&key)?;
+        let build = kept.builds;
+        let ix = kept.blocks.get_mut(&key)?;
+        ix.used = build;
         let found = ix.tree.locate_in_envelope_intersecting(rstar::AABB::from_corners([local.min.x, local.min.y], [local.max.x, local.max.y]));
         let mut places: Vec<usize> = found.map(|g| g.data).chain(ix.unboxed.iter().copied()).collect();
         places.sort_unstable();
