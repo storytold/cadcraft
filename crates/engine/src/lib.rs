@@ -260,6 +260,9 @@ pub struct Session {
     pub bars_shown: cmd::interface::InterfaceBars,
     /// The bars MENUBAR or TOOLBAR asked to change, for the UI to apply.
     pub bars_request: cmd::interface::BarsRequest,
+    /// The host has no file system (the web): a plotted or exported file a typed call gets back
+    /// as base64 is not printed in the command history.
+    pub no_file_system: bool,
     /// The object named with a point for the input a prompt picking one object is taking
     /// ([`Session::input_object`]): a pick at exactly that point picks that object
     /// ([`Session::pick_object`]).
@@ -348,6 +351,7 @@ impl Session {
             wblock_picks: None,
             bars_shown: Default::default(),
             bars_request: Default::default(),
+            no_file_system: false,
             pick_hint: None,
             attdef_answers: None,
         }
