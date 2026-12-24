@@ -143,9 +143,9 @@ pub fn arc_ser(st: Vec2, en: Vec2, radius: f64) -> Option<Arc> {
     finite_arc(Arc::new(c, r, c.angle_to(st), c.angle_to(en)))
 }
 
-/// End point and outgoing unit tangent of the last line/arc/open polyline in the current space
-/// (ARC "Continue" and LINE continuation).
-pub fn last_curve_end(s: &Session) -> Option<(Vec2, Vec2)> {
+/// End point, outgoing unit tangent and Z at the end of the last line/arc/open polyline in the
+/// current space (ARC "Continue").
+pub fn last_curve_end(s: &Session) -> Option<(Vec2, Vec2, f64)> {
     let d = s.doc().ok()?;
     let space = s.space();
     let store = d.space(&space)?;
@@ -154,7 +154,7 @@ pub fn last_curve_end(s: &Session) -> Option<(Vec2, Vec2)> {
             EntityKind::Line(l) => {
                 let dir = (l.b.xy() - l.a.xy()).normalized();
                 if dir != Vec2::ZERO {
-                    return Some((l.b.xy(), dir));
+                    return Some((l.b.xy(), dir, l.b.z));
                 }
             }
             EntityKind::Arc(a) => {
@@ -163,14 +163,14 @@ pub fn last_curve_end(s: &Session) -> Option<(Vec2, Vec2)> {
                 // from the last picked point (LASTPOINT), leaving it in the drawing direction.
                 let tol = 1e-9 * g.radius.max(1.0);
                 if g.start_point().near(s.last_point, tol) && !g.end_point().near(s.last_point, tol) {
-                    return Some((g.start_point(), -Vec2::from_angle(g.start).perp()));
+                    return Some((g.start_point(), -Vec2::from_angle(g.start).perp(), a.center.z));
                 }
-                return Some((g.end_point(), Vec2::from_angle(g.end).perp()));
+                return Some((g.end_point(), Vec2::from_angle(g.end).perp(), a.center.z));
             }
             EntityKind::LwPolyline(p) if !p.closed => {
                 let segs = Polyline { vertices: p.vertices.clone(), closed: false }.segments();
                 if let Some(sg) = segs.last() {
-                    return Some((sg.end(), sg.tangent(1.0)));
+                    return Some((sg.end(), sg.tangent(1.0), p.elevation));
                 }
             }
             _ => {}
