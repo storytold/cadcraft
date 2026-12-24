@@ -240,8 +240,12 @@ fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBack
         let to_drawing = |q: Vec2| (q - to) / s + from;
         let (min, max) = (to_drawing(Vec2::ZERO), to_drawing(sheet.size));
         let span = max - min;
+        // The writer takes the sheet's size from the two rounded corners. Far from the origin they
+        // round to the spacing of the coordinates, and the sheet's shape drifts: refuse that.
+        let want = sheet.size / s;
+        let true_to_size = (span.x - want.x).abs() <= 1e-4 * want.x && (span.y - want.y).abs() <= 1e-4 * want.y;
         // The SVG writer needs finite coordinates and clamps spans smaller than 1e-9.
-        if !(s.is_finite() && s > 0.0 && span.is_finite() && span.x > 1e-9 && span.y > 1e-9) {
+        if !(s.is_finite() && s > 0.0 && span.is_finite() && span.x > 1e-9 && span.y > 1e-9 && true_to_size) {
             return Err(IoError::Format("the plot scale cannot represent the sheet in SVG".into()));
         }
         let area = paper::plot_area(&sheet.printable, Some((&window, from, s, to)));
@@ -920,6 +924,14 @@ mod tests {
         // An SVG cannot hold a sheet this small in drawing units: an error, not a distorted picture.
         let d = saved_drawing([0.0, 0.0, 100.0, 60.0], 1e12, false);
         assert!(plot(&d, &sp, &json!({"output": "svg"})).is_err());
+        // Nor one whose corners round to the spacing of huge coordinates: the sheet's shape would drift.
+        let d = saved_drawing([1e18, 1e18, 1e18 + 128.0, 1e18 + 128.0], 1.0, true);
+        assert!(plot(&d, &sp, &json!({"output": "svg"})).is_err());
+        // A sheet of huge span still has a finite picture height.
+        let d = saved_drawing([0.0, 0.0, 100.0, 60.0], 1e-305, false);
+        if let Ok(svg) = plot(&d, &sp, &json!({"output": "svg"})) {
+            assert!(!String::from_utf8(svg).unwrap().contains("inf"));
+        }
     }
 
     /// A layout with no saved setup (`PageSetup::default()`) plots as the options say: nothing is

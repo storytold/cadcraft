@@ -156,7 +156,7 @@ fn export_list_impl(
         .root()
         .attr("viewBox", format!("0 0 {} {}", num(vw, dp), num(vh, dp)))
         .attr("width", format!("{:.0}", 1600.0))
-        .attr("height", format!("{:.0}", 1600.0 * vh / vw))
+        .attr("height", format!("{:.0}", 1600.0 * (vh / vw)))
         .open();
     if background == SvgBackground::White {
         writer.tag("rect").attr("width", "100%").attr("height", "100%").attr("fill", "white").empty();
