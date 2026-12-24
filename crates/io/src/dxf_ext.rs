@@ -181,7 +181,8 @@ pub(crate) enum K {
     /// Handle of an LTYPE record (DIMLTYPE, DIMLTEX1, DIMLTEX2); "" (ByBlock) isn't written.
     Linetype,
     /// The jog angle (DIMJOGANG): degrees in the style and in DIMSTYLE groups, radians in xdata and
-    /// the header. Groups and xdata are read in either unit ([`jog_degrees`]).
+    /// the header. Groups and xdata are read in either unit ([`jog_degrees`]). A non-default angle
+    /// is written both as a group and as xdata from R2004 on.
     Angle,
 }
 
@@ -272,7 +273,9 @@ pub(crate) const DIMPOST: i32 = 3;
 /// DIMLTYPE, DIMLTEX1, DIMLTEX2. Files of a variable's [`newer_since`] version or later get it as
 /// a DIMSTYLE group (R2004, and R2007 for DIMTFILL and DIMTFILLCLR); older files get it in a
 /// style's `CADCRAFT` "DIMVARS" xdata (`1070 <code>` then the value, like DSTYLE) instead of a
-/// group an older reader doesn't expect. The reader takes both.
+/// group an older reader doesn't expect. The reader takes both. A non-default DIMJOGANG goes in
+/// the xdata (in radians) as well in files that have the group, for CADCraft versions that read
+/// the group as radians and let the xdata override it (#4757).
 pub(crate) const NEWER_CODES: &[i32] = &[49, 50, 69, 70, 90, 290, 345, 346, 347];
 /// The first version with [`NEWER_CODES`] as DIMSTYLE groups, except DIMTFILL and DIMTFILLCLR
 /// (see [`newer_since`]): the others came with AutoCAD 2006, whose files are the 2004 format
