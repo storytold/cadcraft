@@ -18,6 +18,7 @@ mod psltscale;
 mod raster_points;
 mod render_props;
 mod text_without_height;
+mod update_after_edit;
 mod viewport_frozen_layer;
 mod wide_pline_linetype;
 mod wipeout_mask;
