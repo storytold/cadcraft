@@ -128,6 +128,7 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
         let area = rect.expand(rect.width().max(rect.height()) * 0.5);
         let opts = cadcraft_render::Options {
             tolerance: 2f64.powi(band) * 0.5,
+            coarser_hatches: &[],
             min_dash: 2f64.powi(band) * 2.0,
             text: true,
             linetypes: true,

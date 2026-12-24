@@ -11,6 +11,9 @@ use super::{
 pub struct Options {
     /// Chord tolerance in world units (about half a pixel at the current zoom).
     pub tolerance: f64,
+    /// How many times flatter than `tolerance` a hatch's arcs may be sampled, in the order tried,
+    /// when its loops are otherwise too many to fill or to test for islands. Empty = never.
+    pub coarser_hatches: &'static [f64],
     /// Two pixels in world units: shorter dashes are continuous and filled font text uses
     /// screen-size detail. Zero keeps full detail (plots and image/vector exports).
     pub min_dash: f64,
@@ -68,6 +71,7 @@ impl Default for Options {
     fn default() -> Self {
         Options {
             tolerance: 0.001,
+            coarser_hatches: &[],
             min_dash: 0.0,
             text: true,
             linetypes: true,
