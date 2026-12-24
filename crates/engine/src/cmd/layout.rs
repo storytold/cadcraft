@@ -19,7 +19,7 @@ mod areas;
 mod plot_prompts;
 mod plotstyle;
 pub(crate) use plotstyle::keep_used_folder_copies;
-pub use to_model::suggested_export;
+pub use to_model::{asks_to_replace, keeps_export_path, suggested_export};
 mod prompts;
 mod viewports;
 

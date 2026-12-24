@@ -138,6 +138,8 @@ impl Region {
     /// clipped instead: another kind, or one that TRIM can't cut at the outline.
     pub(super) fn trim(&self, d: &Drawing, kind: &EntityKind, tests: &mut usize) -> Option<Vec<EntityKind>> {
         match kind {
+            // Its steps are not sure to show all of it.
+            EntityKind::Spline(c) if uneven(c) => return None,
             EntityKind::Line(_) | EntityKind::Arc(_) | EntityKind::Circle(_) | EntityKind::Ellipse(_) | EntityKind::Spline(_) => {}
             EntityKind::LwPolyline(p) if width(p) == 0.0 => {}
             _ => return None,
@@ -160,6 +162,13 @@ impl Region {
         }
         None
     }
+}
+
+/// Whether the weights of a spline differ so much that it can run far between two points measured on
+/// it: with a weight a hundred times another, or one that is zero or less.
+fn uneven(c: &cadcraft_geom::Spline) -> bool {
+    let (least, most) = c.weights.iter().fold((f64::INFINITY, 0.0_f64), |(a, b), w| (a.min(*w), b.max(*w)));
+    !c.weights.is_empty() && !(c.weights.iter().all(|w| w.is_finite()) && least > 0.0 && most <= 100.0 * least)
 }
 
 /// The greatest width of a polyline.

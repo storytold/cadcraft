@@ -400,7 +400,9 @@ fn the_command_line_asks_for_the_file_and_offers_to_open_it() {
     s.input(Input::Text(taken.clone())).unwrap();
     s.input(Input::Enter).unwrap();
     assert_eq!(std::fs::read(&taken).unwrap(), b"old", "No is the default");
-    s.input(Input::Text(taken.clone())).unwrap();
+    // Spaces and quotes around the name, in any order, are not part of it.
+    s.input(Input::Text(format!("\" {taken}\""))).unwrap();
+    assert_eq!(std::fs::read(&taken).unwrap(), b"old", "asked about as well");
     s.cmdline("Y").unwrap();
     assert_ne!(std::fs::read(&taken).unwrap(), b"old");
     s.cmdline("Y").unwrap();
@@ -512,7 +514,11 @@ fn a_spline_a_little_over_the_edge_is_cut() {
     viewport(&mut s, [1.0, 1.0], [7.0, 7.0], [edge - 7.5, 6.0], 0.4);
     let (r, new) = export(&mut s, &dir, "spline.dxf");
     assert_eq!(r["trimmed"].as_u64().unwrap() + r["clipped"].as_u64().unwrap(), 1, "{r}");
-    // Nothing of the curve shows past the right side of the viewport, at 7 on the sheet.
+    assert_ends_at_7(&new);
+}
+
+/// Nothing of the curve in `new` shows past the right side of the viewport, at 7 on the sheet.
+fn assert_ends_at_7(new: &Drawing) {
     let reach = |e: &Entity| match &e.kind {
         EntityKind::Spline(c) => {
             // Each knot span by itself: the bulge takes a very small part of the whole range.
@@ -530,24 +536,45 @@ fn a_spline_a_little_over_the_edge_is_cut() {
 #[test]
 fn a_spline_with_a_bulge_that_is_not_measured_is_cut() {
     let dir = TempDir::new("exportlayout");
+    // The second is drawn without its bulge, but another program may draw it.
+    for weights in [vec![1.0, 1e3, 1e6], vec![1.0, 1e5, 1e10]] {
+        cut_bulge(&dir, weights);
+    }
+}
+
+fn cut_bulge(dir: &TempDir, weights: Vec<f64>) {
     let mut s = session();
     // The weights make it reach its middle control point at the very start of the parameter range.
+    let peak = 1.0 / weights[1];
     let control = [[0.0, 3.0], [16.0, 6.0], [0.0, 9.0]].map(|[x, y]| Vec2::new(x, y)).to_vec();
-    let curve =
-        cadcraft_geom::Spline { degree: 2, knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], control, weights: vec![1.0, 1e3, 1e6], ..Default::default() };
-    let far = (0..=100_000).map(|i| curve.eval(f64::from(i) / 1e7).x).fold(0.0, f64::max);
+    let curve = cadcraft_geom::Spline { degree: 2, knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], control, weights, ..Default::default() };
+    let far = (0..=100_000).map(|i| curve.eval(peak * f64::from(i) / 1e4).x).fold(0.0, f64::max);
     let measured = curve.bounds().max.x;
     assert!(far > 1.5 * measured, "the case this test is about: {far} and {measured}");
     s.doc_mut().unwrap().add(&Space::Model, Default::default(), EntityKind::Spline(curve)).unwrap();
     viewport(&mut s, [1.0, 1.0], [7.0, 7.0], [(far + measured) / 2.0 - 7.5, 6.0], 0.4);
-    let (r, _) = export(&mut s, &dir, "bulge.dxf");
+    let (r, new) = export(&mut s, dir, "bulge.dxf");
     assert_eq!(r["trimmed"].as_u64().unwrap() + r["clipped"].as_u64().unwrap(), 1, "{r}");
+    assert_ends_at_7(&new);
 }
 
 /// Blocks are drawn only so deep in each other. What a block shows there says nothing about the
 /// same block in the drawing itself.
 #[test]
 fn a_block_met_too_deep_is_still_looked_into_elsewhere() {
+    let door = EntityKind::Insert(cadcraft_engine::doc::Insert { block: "DOOR".into(), ..Default::default() });
+    // The picture of another application's object is one level more, without a block in it too.
+    let line = cadcraft_engine::doc::Line { a: cadcraft_geom::Vec3::new(3.0, 40.0, 0.0), b: cadcraft_geom::Vec3::new(3.0, 46.0, 0.0) };
+    let common = cadcraft_engine::doc::Common { layer: "Doors".into(), ..Default::default() };
+    let graphics = vec![Entity { handle: Handle(0), common, kind: EntityKind::Line(line) }];
+    let picture = EntityKind::Unknown(cadcraft_engine::doc::Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics });
+    for last in [door, picture] {
+        look_deep(&last);
+    }
+}
+
+/// With `last` in the block at the limit.
+fn look_deep(last: &EntityKind) {
     let dir = TempDir::new("exportlayout");
     let mut s = session();
     objects(&mut s);
@@ -555,11 +582,11 @@ fn a_block_met_too_deep_is_still_looked_into_elsewhere() {
     let insert = |block: &str| EntityKind::Insert(cadcraft_engine::doc::Insert { block: block.into(), ..Default::default() });
     let d = s.doc_mut().unwrap();
     let deep = cadcraft_engine::doc::MAX_BLOCK_DEPTH;
-    // Block 1 holds block 2 twice, and so on; the one at the limit holds a door and a line.
+    // Block 1 holds block 2 twice, and so on; the one at the limit holds `last` and a line.
     for n in 1..=deep {
         let mut block = cadcraft_engine::doc::Block::new(&format!("NEST{n}"));
         let line = cadcraft_engine::doc::Line { a: cadcraft_geom::Vec3::new(2.0, 40.0, 0.0), b: cadcraft_geom::Vec3::new(9.0, 46.0, 0.0) };
-        let parts = if n == deep { vec![insert("DOOR"), EntityKind::Line(line)] } else { vec![insert(&format!("NEST{}", n + 1)); 2] };
+        let parts = if n == deep { vec![last.clone(), EntityKind::Line(line)] } else { vec![insert(&format!("NEST{}", n + 1)); 2] };
         for (i, kind) in parts.into_iter().enumerate() {
             block.entities.push(Entity { handle: Handle((0xf000 + 16 * n + i) as u64), common: common("Walls"), kind });
         }

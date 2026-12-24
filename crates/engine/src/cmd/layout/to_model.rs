@@ -234,9 +234,10 @@ impl View {
         let mut levels = 1;
         for e in d.block(name).into_iter().flat_map(|b| b.entities.iter()) {
             let inner = match &e.kind {
+                // Its picture is a level too.
                 EntityKind::Unknown(u) => {
                     let inner = u.graphics.iter().filter_map(|g| block_in(&g.kind));
-                    inner.map(|b| 2 + self.levels(d, b, depth + 2)).max().unwrap_or(0)
+                    2 + inner.map(|b| self.levels(d, b, depth + 2)).max().unwrap_or(0)
                 }
                 k => block_in(k).map_or(0, |b| 1 + self.levels(d, b, depth + 1)),
             };
@@ -796,9 +797,25 @@ fn settings(d: &mut Drawing, page_mm: f64) {
     }
 }
 
+/// `path` without the spaces and quotes around it, in any order: what is left stays as it is when
+/// it is looked at again, so the file asked about is the file written.
+fn bare(path: &str) -> &str {
+    path.trim_matches(|c: char| c == '"' || c.is_whitespace())
+}
+
+/// Whether EXPORTLAYOUT writes to `path` just as it is given.
+pub fn keeps_export_path(path: &str) -> bool {
+    drawing_path(path).is_ok_and(|p| p == path)
+}
+
+/// Whether EXPORTLAYOUT is asking now whether to replace a file.
+pub fn asks_to_replace(s: &Session) -> bool {
+    s.current_prompt().is_some_and(|p| p.message.ends_with(REPLACE))
+}
+
 /// `path` with `.dwg` added when it has no extension; an error for any other file type.
 fn drawing_path(path: &str) -> Result<String> {
-    let path = path.trim().trim_matches('"');
+    let path = bare(path);
     if path.is_empty() {
         return Err(bad(CMD, "`path` is empty"));
     }
@@ -906,6 +923,9 @@ fn exists(path: &str) -> bool {
     cfg!(not(target_arch = "wasm32")) && crate::file_access::check_write(path).is_ok() && Path::new(path).exists()
 }
 
+/// The end of the question whether to replace a file.
+const REPLACE: &str = " already exists, do you want to replace it?";
+
 /// EXPORTLAYOUT at the command line: the file, whether to replace one, whether to open it.
 #[derive(Default)]
 enum ExportM {
@@ -949,7 +969,7 @@ impl Interactive for ExportM {
             ExportM::File => {
                 Prompt::new("Enter name of drawing to create", Accept::TEXT).default(default_path(s, &current_layout(s).unwrap_or_default()))
             }
-            ExportM::Replace(path) => Prompt::new(format!("{path} already exists, do you want to replace it?"), KW).kw(&["Yes", "No"]).default("N"),
+            ExportM::Replace(path) => Prompt::new(format!("{path}{REPLACE}"), KW).kw(&["Yes", "No"]).default("N"),
             ExportM::Open(_) => Prompt::new("Open the new drawing?", KW).kw(&["Yes", "No"]).default("N"),
         }
     }
@@ -957,7 +977,7 @@ impl Interactive for ExportM {
         match std::mem::take(self) {
             ExportM::File => {
                 let typed = match &i {
-                    Input::Text(t) if !t.trim().trim_matches('"').is_empty() => t.clone(),
+                    Input::Text(t) if !bare(t).is_empty() => t.clone(),
                     Input::Text(_) | Input::Enter => default_path(s, &current_layout(s).unwrap_or_default()),
                     _ => return Ok(Step::Continue),
                 };

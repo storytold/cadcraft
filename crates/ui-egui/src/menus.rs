@@ -599,11 +599,10 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
                 }
                 // The dialog asked before giving a file that is there. It did not for a name the
                 // command changes: one without an extension, or with spaces or quotes at an end.
-                let file = std::path::Path::new(&path);
-                let replace = file.extension().is_some() && path.trim().trim_matches('"') == path && file.exists();
+                let replace = cadcraft_engine::cmd::keeps_export_path(&path) && std::path::Path::new(&path).exists();
                 app.start_after_pick("exportlayout", was_prompting)?;
                 app.session.input(cadcraft_engine::Input::Text(path)).map_err(|e| e.to_string())?;
-                if replace {
+                if replace && cadcraft_engine::cmd::asks_to_replace(&app.session) {
                     app.session.input(cadcraft_engine::Input::Keyword("Yes".into())).map_err(|e| e.to_string())?;
                 }
                 // Refused, it asks for another name. The name came from the dialog, so end it and
