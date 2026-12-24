@@ -111,8 +111,9 @@ pub(crate) fn hatch_groups(tags: &[Tag], h: &Hatch) -> Option<KeptGroups> {
 pub(crate) fn mleader_groups(tags: &[Tag], d: &Drawing, m: &MLeader) -> Option<KeptGroups> {
     let start = tags.iter().position(|t| t.code == 100 && t.str().trim() == "AcDbMLeader")? + 1;
     let rest = tags.get(start..)?;
-    let own = rest.get(..rest.iter().position(|t| t.code >= 1000).unwrap_or(rest.len()))?;
-    if own.iter().any(|t| t.code == 330 && t.str().trim() != "0") {
+    let (own, after) = rest.split_at_checked(rest.iter().position(|t| t.code >= 1000).unwrap_or(rest.len()))?;
+    // The reader takes its groups from the whole record: one after the xdata would be lost here.
+    if after.iter().any(|t| t.code < 1000) || own.iter().any(|t| t.code == 330 && t.str().trim() != "0") {
         return None;
     }
     Some(KeptGroups { fingerprint: mleader_fingerprint(d, m), always: Vec::new(), parts: vec![(0, own.iter().map(raw).collect())] })

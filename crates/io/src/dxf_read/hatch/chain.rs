@@ -44,7 +44,9 @@ const MEET_SHARE: f64 = 1e-6;
 /// list goes from the first loop's start to each later loop and back, and closes each later loop
 /// straight from its last point to its first. An even-odd fill crosses each of those jumps
 /// twice, so it fills each loop as a loop of its own.
-pub(super) fn chain(points: &[PolyVertex], edges: &[Range<usize>]) -> Vec<PolyVertex> {
+///
+/// `left_out` is set when an edge is not in the vertices.
+pub(super) fn chain(points: &[PolyVertex], edges: &[Range<usize>], left_out: &mut bool) -> Vec<PolyVertex> {
     let mut out = Vec::with_capacity(points.len().saturating_add(edges.len()));
     let chained = Frame::of(points).and_then(|frame| {
         if runs_on(points, edges, frame.tol) {
@@ -110,6 +112,7 @@ pub(super) fn chain(points: &[PolyVertex], edges: &[Range<usize>]) -> Vec<PolyVe
             }
         }
     }
+    *left_out |= loops.iter().flatten().map(|run| run.len()).sum::<usize>() < edges.len();
     let mut anchor = None;
     for runs in &loops {
         let placed: Vec<(usize, bool)> = runs.iter().flat_map(|run| order.get(run.clone()).unwrap_or_default().iter().copied()).collect();

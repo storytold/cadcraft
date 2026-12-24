@@ -36,6 +36,8 @@ const NO_COLOR: i64 = -939_524_096;
 pub(crate) struct Pending {
     style: Option<String>,
     attribs: Vec<(String, String)>,
+    /// The record holds more leaders, lines, vertices or attribute values than are read.
+    pub(crate) cut: bool,
 }
 
 /// A point read group by group (x, then y and z).
@@ -109,14 +111,33 @@ struct Parsed {
     block_scale_ctx: P,
     block_rotation_ctx: Option<f64>,
     roots: Vec<Root>,
+    /// Something was past a cap and left out.
+    cut: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Level {
+pub(crate) enum Level {
     Entity,
     Context,
     Root,
     Line,
+}
+
+impl Level {
+    /// The level after group `t` of a multileader's record: the sections open and close as
+    /// [`parse`] reads them.
+    pub(crate) fn after(self, t: &Tag) -> Self {
+        let opens = |name: &str| t.str().trim_start().starts_with(name);
+        match (self, t.code) {
+            (Level::Entity, 300) if opens("CONTEXT_DATA") => Level::Context,
+            (Level::Context, 302) if opens("LEADER") => Level::Root,
+            (Level::Root, 304) if opens("LEADER_LINE") => Level::Line,
+            (Level::Context | Level::Root | Level::Line, 301) => Level::Entity,
+            (Level::Root | Level::Line, 303) => Level::Context,
+            (Level::Line, 305) => Level::Root,
+            _ => self,
+        }
+    }
 }
 
 fn handle(t: &Tag) -> Option<String> {
@@ -160,10 +181,12 @@ fn parse(tags: &[Tag]) -> Parsed {
                 // Block attribute values: ATTDEF handle (330), index, width, then the text (302).
                 330 => attrib = handle(t),
                 302 => {
-                    if let Some(h) = attrib.take()
-                        && p.attribs.len() < MAX_ATTRIBS
-                    {
-                        p.attribs.push((h, t.str()));
+                    if let Some(h) = attrib.take() {
+                        if p.attribs.len() < MAX_ATTRIBS {
+                            p.attribs.push((h, t.str()));
+                        } else {
+                            p.cut = true;
+                        }
                     }
                 }
                 _ => {}
@@ -172,6 +195,7 @@ fn parse(tags: &[Tag]) -> Parsed {
                 301 => lvl = Level::Entity,
                 302 if t.str().trim_start().starts_with("LEADER") => {
                     root_kept = p.roots.len() < MAX_ROOTS;
+                    p.cut |= !root_kept;
                     if root_kept {
                         p.roots.push(Root::default());
                     }
@@ -214,6 +238,7 @@ fn parse(tags: &[Tag]) -> Parsed {
                 301 => lvl = Level::Entity,
                 304 if t.str().trim_start().starts_with("LEADER_LINE") => {
                     line_kept = root_kept && lines < MAX_LINES;
+                    p.cut |= !line_kept;
                     if line_kept && let Some(r) = p.roots.last_mut() {
                         r.lines.push(Vec::new());
                         lines += 1;
@@ -239,6 +264,7 @@ fn parse(tags: &[Tag]) -> Parsed {
                 301 => lvl = Level::Entity,
                 10 => {
                     vertex_kept = line_kept && vertices < MAX_VERTICES;
+                    p.cut |= !vertex_kept;
                     if vertex_kept && let Some(l) = p.roots.last_mut().and_then(|r| r.lines.last_mut()) {
                         l.push(Vec3::new(f, 0.0, 0.0));
                         vertices += 1;
@@ -373,7 +399,7 @@ pub(crate) fn resolve(tags: &[Tag], m: &mut MLeader, styles: &HashMap<String, St
             None => m.block = None,
         }
     }
-    Pending { style: p.style, attribs: p.attribs }
+    Pending { style: p.style, attribs: p.attribs, cut: p.cut }
 }
 
 /// Multileader style names (by MLEADERSTYLE handle, from the ACAD_MLEADERSTYLE dictionary) and

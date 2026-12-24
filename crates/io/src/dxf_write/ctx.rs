@@ -1,5 +1,6 @@
 use super::{DimVal, Drawing, Entity, Handle, HashMap, K, MLeader, Tag, Vec3, Version, W, dxf_ext};
 use crate::dxf_ext::ByName;
+use crate::dxf_mleader::Level;
 
 /// The `DIMASSOC` object of an associative dimension (stored in the dimension's extension
 /// dictionary under `ACAD_DIMASSOC`).
@@ -115,7 +116,10 @@ impl Ctx {
         }
         let (_, groups) = kept.parts.first()?;
         let mut out = Vec::with_capacity(groups.len());
+        // A pointer code names another kind of record at each level of the sections.
+        let mut level = Level::Entity;
         for g in groups {
+            level = level.after(&crate::dxf_raw::tag(g));
             if !crate::dxf_raw::is_pointer(g.code) {
                 out.push(crate::dxf_raw::tag(g));
                 continue;
@@ -127,18 +131,16 @@ impl Ctx {
                     let (kind, name) = d.foreign.targets.get(&h)?;
                     // The group names the kind of record it points at: a handle of another kind
                     // (a source file's mistake) is not re-pointed by what it happens to name.
-                    let expected: &[&str] = match g.code {
-                        // Entity level: the style; in a context: the text style. A linetype is accepted too, for a
-                        // leader line's own override (the public leader line page lists no such code).
-                        340 => &["STYLE", "NOD/ACAD_MLEADERSTYLE", "LTYPE"],
-                        341 => &["LTYPE", "BLOCK_RECORD"],
-                        343 => &["STYLE"],
-                        344 => &["BLOCK_RECORD"],
-                        // Arrowheads are blocks.
-                        342 | 345 => &["BLOCK_RECORD"],
-                        _ => &[],
+                    let expected: &[&str] = match (level, g.code) {
+                        (Level::Entity, 340) => &["NOD/ACAD_MLEADERSTYLE"],
+                        (Level::Entity, 341) | (Level::Line, 340) => &["LTYPE"],
+                        (Level::Entity | Level::Context, 343) | (Level::Context, 340) => &["STYLE"],
+                        // Block content, and arrowheads, which are blocks.
+                        (Level::Entity, 342 | 344 | 345) | (Level::Context, 341) | (Level::Line, 341) => &["BLOCK_RECORD"],
+                        // A group no level is known to hold: the model's groups stand.
+                        _ => return None,
                     };
-                    if !expected.is_empty() && !expected.contains(&kind.as_str()) {
+                    if !expected.contains(&kind.as_str()) {
                         return None;
                     }
                     match kind.as_str() {

@@ -336,3 +336,92 @@ fn a_block_multileader_and_an_mleader_record_of_its_handle_keep_their_own_groups
     let inner = record(&recs[..entities], "MULTILEADER");
     assert_eq!(numbers(inner, 174).first(), Some(&(ATTACHMENT as f64)), "the renumbered leader keeps its attachment");
 }
+
+/// The index of the value line of the first group `code` of the first multileader record that
+/// comes after the line `after`.
+fn value_after(lines: &[String], after: &str, code: &str) -> usize {
+    let start = (1..lines.len()).find(|&i| lines[i].trim() == "MULTILEADER" && lines[i - 1].trim() == "0").unwrap();
+    let from = start + lines[start..].iter().position(|l| l.trim() == after).unwrap();
+    // `after` is a group code line: its value follows, then the next code.
+    let pairs = (from + 2..lines.len() - 1).step_by(2);
+    let end = pairs.clone().find(|&i| lines[i].trim() == "0").unwrap();
+    pairs.take_while(|&i| i < end).find(|&i| lines[i].trim() == code).unwrap() + 1
+}
+
+/// Whether the saved multileader has the kept groups, told by its attachment.
+fn kept(text: &str) -> bool {
+    let d = cadcraft_io::read_dxf(text.as_bytes()).unwrap();
+    let recs = records(&save(&d));
+    numbers(record(&recs, "MULTILEADER"), 174).first() == Some(&(ATTACHMENT as f64))
+}
+
+/// [`patched_source`] with group `code` naming a linetype inserted right after the line `after`
+/// of the multileader record.
+fn with_linetype_pointer(after: &str, code: i32) -> String {
+    let source = patched_source();
+    let ltype = record_of(&source, "LTYPE");
+    let mut lines: Vec<String> = source.lines().map(str::to_string).collect();
+    let start = (1..lines.len()).find(|&i| lines[i].trim() == "MULTILEADER" && lines[i - 1].trim() == "0").unwrap();
+    let at = start + lines[start..].iter().position(|l| l.trim() == after).unwrap() + 1;
+    lines.splice(at..at, [code.to_string(), ltype]);
+    lines.join("\n") + "\n"
+}
+
+// A group code names another kind of record at each level of the multileader's sections.
+#[test]
+fn a_linetype_where_a_level_names_another_kind_is_not_repointed() {
+    for (after, code) in [("CONTEXT_DATA{", 340), ("CONTEXT_DATA{", 341), ("LEADER{", 340)] {
+        assert!(!kept(&with_linetype_pointer(after, code)), "group {code} after {after}");
+    }
+    let source = patched_source();
+    for kind in ["LTYPE", "STYLE"] {
+        let mut lines: Vec<String> = source.lines().map(str::to_string).collect();
+        let style = value_after(&lines, "301", "340");
+        lines[style] = record_of(&source, kind);
+        assert!(!kept(&(lines.join("\n") + "\n")), "the entity's multileader style pointer names a {kind}");
+    }
+}
+
+// The reader takes its groups from the whole record, the kept groups end at the xdata.
+#[test]
+fn a_multileader_with_groups_after_its_xdata_is_written_from_the_model() {
+    let source = patched_source();
+    let mut lines: Vec<String> = source.lines().map(str::to_string).collect();
+    let start = (1..lines.len()).find(|&i| lines[i].trim() == "MULTILEADER" && lines[i - 1].trim() == "0").unwrap();
+    // After the context's closing pair, ahead of the entity's groups.
+    let at = start + lines[start..].iter().position(|l| l.trim() == "301").unwrap() + 2;
+    lines.splice(at..at, ["1001", "ACAD", "1000", "x"].map(str::to_string));
+    assert!(!kept(&(lines.join("\n") + "\n")));
+}
+
+#[test]
+fn a_leader_lines_own_linetype_is_repointed() {
+    assert!(kept(&with_linetype_pointer("LEADER_LINE{", 340)));
+}
+
+#[test]
+fn a_pointer_group_the_reference_does_not_list_is_not_repointed() {
+    assert!(!kept(&with_linetype_pointer("CONTEXT_DATA{", 350)));
+}
+
+// Past the reader's caps the model lacks leaders the record holds.
+#[test]
+fn a_multileader_cut_at_a_reader_cap_is_written_from_the_model() {
+    let source = patched_source();
+    let lines: Vec<&str> = source.lines().collect();
+    let start = (1..lines.len()).find(|&i| lines[i].trim() == "MULTILEADER" && lines[i - 1].trim() == "0").unwrap();
+    let section = |open: &str, close: &str| {
+        let from = start + lines[start..].iter().position(|l| l.trim() == open).unwrap() - 1;
+        let to = from + lines[from..].iter().position(|l| l.trim() == close).unwrap() + 2;
+        (from, to)
+    };
+    for (open, close, copies) in [("LEADER{", "303", 256), ("LEADER_LINE{", "305", 4096)] {
+        let (from, to) = section(open, close);
+        let mut patched = lines[..to].to_vec();
+        for _ in 0..copies {
+            patched.extend_from_slice(&lines[from..to]);
+        }
+        patched.extend_from_slice(&lines[to..]);
+        assert!(!kept(&(patched.join("\n") + "\n")), "{copies} more {open} sections");
+    }
+}

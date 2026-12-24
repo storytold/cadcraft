@@ -402,3 +402,99 @@ fn a_hatch_renumbered_for_its_handle_keeps_its_own_edges() {
     let edge_hatches = saved.split("\nHATCH").skip(1).filter(|r| values(&hatch_groups(&format!("0\nHATCH{r}")), 72).contains(&4.0)).count();
     assert_eq!(edge_hatches, 2, "both keep their spline edge");
 }
+
+/// [`source`] read after `edges` took the place of the spline edge of its first loop, which then
+/// counts `count` edges.
+fn with_edges(count: usize, edges: &str) -> Drawing {
+    let text = source().replacen("93\n2\n", &format!("93\n{count}\n"), 1).replace(&spline_edge(), edges);
+    assert_ne!(text, source(), "the edges are patched in");
+    cadcraft_io::read_dxf(text.as_bytes()).unwrap()
+}
+
+/// The first hatch's first loop is written from the model: no spline edge is in the saved record.
+fn assert_from_model(d: &Drawing, why: &str) {
+    let g = hatch_groups(&save(d));
+    assert!(!g.is_empty(), "the hatch is written");
+    assert!(!values(&g, 72).contains(&4.0), "{why}: {g:?}");
+}
+
+// An arc or ellipse edge without its direction (73) makes the reader take the next group for it,
+// here the loop's source count: the edges as read are not the record's.
+#[test]
+fn an_edge_that_swallows_the_source_count_keeps_no_edges() {
+    let arc = "72\n2\n10\n0\n20\n5\n40\n5\n50\n270\n51\n90\n";
+    let ellipse = "72\n3\n10\n0\n20\n5\n11\n5\n21\n0\n40\n0.5\n50\n0\n51\n180\n";
+    for last in [arc, ellipse] {
+        let d = with_edges(3, &format!("{}{last}", spline_edge()));
+        assert_from_model(&d, "the source count would be written twice");
+    }
+}
+
+#[test]
+fn an_edge_of_a_type_the_reader_does_not_read_keeps_no_edges() {
+    let d = with_edges(3, &format!("{}72\n5\n", spline_edge()));
+    assert_from_model(&d, "the model lacks an edge");
+}
+
+#[test]
+fn a_spline_with_more_points_than_it_counts_keeps_no_edges() {
+    let d = with_edges(2, &format!("{}10\n50\n20\n50\n", spline_edge()));
+    assert_from_model(&d, "the model lacks a point");
+}
+
+#[test]
+fn a_spline_without_fit_points_keeps_its_tangents() {
+    let d = with_edges(2, &format!("{}97\n0\n12\n1\n22\n0\n13\n1\n23\n0\n", spline_edge()));
+    let g = hatch_groups(&save(&d));
+    assert!(values(&g, 72).contains(&4.0), "the spline edge is kept: {g:?}");
+    assert!(g.iter().any(|(c, _)| *c == 12) && g.iter().any(|(c, _)| *c == 13), "both tangents are kept: {g:?}");
+}
+
+#[test]
+fn a_fit_count_goes_before_an_end_tangent_without_a_start_one() {
+    let old = source().replace("AC1027", "AC1018").replace(&spline_edge(), &format!("{}13\n1\n23\n0\n", spline_edge()));
+    let d = cadcraft_io::read_dxf(old.as_bytes()).unwrap();
+    let g = hatch_groups(&save(&d));
+    let tangent = g.iter().position(|(c, _)| *c == 13).unwrap_or_else(|| panic!("the tangent is kept: {g:?}"));
+    assert_eq!(g[tangent - 1], (97, "0".to_string()), "{g:?}");
+}
+
+// From 2010 a spline edge counts its fit points, 0 included, also when another edge follows.
+#[test]
+fn a_spline_without_fit_points_before_another_edge_is_kept() {
+    let line = "72\n1\n10\n0\n20\n0\n11\n0\n21\n0\n";
+    let d = with_edges(3, &format!("{}97\n0\n{line}", spline_edge()));
+    let g = hatch_groups(&save(&d));
+    assert!(values(&g, 72).contains(&4.0), "the spline edge is kept: {g:?}");
+}
+
+/// Two line edges closing the loop's own first one (0,0 to 10,0) into a triangle, then a cubic
+/// spline edge with these knots and control points, away from the triangle.
+fn triangle_and_spline(knots: &[i32], control: &[[i32; 2]]) -> String {
+    let line = |a: [i32; 2], b: [i32; 2]| format!("72\n1\n10\n{}\n20\n{}\n11\n{}\n21\n{}\n", a[0], a[1], b[0], b[1]);
+    let mut s = format!("{}{}", line([10, 0], [0, 10]), line([0, 10], [0, 0]));
+    s.push_str(&format!("72\n4\n94\n3\n73\n0\n74\n0\n95\n{}\n96\n{}\n", knots.len(), control.len()));
+    for k in knots {
+        s.push_str(&format!("40\n{k}\n"));
+    }
+    for p in control {
+        s.push_str(&format!("10\n{}\n20\n{}\n", p[0], p[1]));
+    }
+    s
+}
+
+// The control points close but the unclamped curve does not: the model leaves the edge out.
+#[test]
+fn a_spline_left_out_though_its_control_points_close_keeps_no_edges() {
+    let edges = triangle_and_spline(&[0, 1, 2, 3, 4, 5, 6, 7], &[[20, 0], [25, 5], [30, 0], [20, 0]]);
+    assert_from_model(&with_edges(4, &edges), "the model lacks the spline");
+}
+
+// A periodic curve closes though its control points do not: it is a loop of its own.
+#[test]
+fn a_closed_spline_with_open_control_points_is_kept() {
+    let (a, b, c) = ([20, 0], [30, 0], [25, 8]);
+    let edges = triangle_and_spline(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9], &[a, b, c, a, b, c]);
+    let g = hatch_groups(&save(&with_edges(4, &edges)));
+    assert!(values(&g, 72).contains(&4.0), "the spline edge is kept: {g:?}");
+}

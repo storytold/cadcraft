@@ -756,8 +756,8 @@ fn write_annotations_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, pap
 fn write_kept_edges(w: &mut W, groups: &[cadcraft_doc::RawTag], fit_counts: bool) {
     let mut uncounted = false;
     for tag in groups.iter().map(crate::dxf_raw::tag) {
-        // The count comes before the tangents (12/22, 13/23) and the next edge.
-        if uncounted && matches!(tag.code, 72 | 12) {
+        // The count comes before the tangents (12/22, 13/23, either alone) and the next edge.
+        if uncounted && matches!(tag.code, 72 | 12 | 13) {
             w.i(97, 0);
             uncounted = false;
         }
