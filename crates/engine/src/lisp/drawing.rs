@@ -1238,6 +1238,12 @@ fn end_block(ctx: &mut Ctx<'_>) -> Value {
     Value::str(&name)
 }
 
+/// Whether two hatch loops have the same outline: the same vertices and bulges, within the
+/// rounding of a list that was read back.
+fn same_outline(a: &[cadcraft_geom::PolyVertex], b: &[cadcraft_geom::PolyVertex]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(p, q)| p.p.near(q.p, 1e-9 * (1.0 + p.p.len().max(q.p.len()))) && (p.bulge - q.bulge).abs() <= 1e-9)
+}
+
 pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     arity(&a, 1, 1)?;
     let list = &a[0];
@@ -1307,15 +1313,22 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         new.overrides.clone_from(&was.overrides);
     }
     // The objects a hatch's loops were made from are not in its list (which objects still
-    // stand by the hatch is the drawing's to say, not one entity's): they are kept loop by loop
-    // while the list has as many loops as the hatch, so an associative hatch stays linked. A
-    // list that gives a loop another outline is a hatch reshaped on its own, which the pass
-    // after the command unlinks (`cmd::hatch::assoc`).
+    // stand by the hatch is the drawing's to say, not one entity's): they are kept while the
+    // list leaves every loop with the outline it had, so an associative hatch stays linked. A
+    // list that gives a loop another outline, or other loops, is a hatch reshaped on its own:
+    // it is unlinked, as the pass after a command unlinks one, since a later change of its
+    // objects would put their outline back. That pass does not run for an expression typed at
+    // the command line, so it is done here.
     if let (cadcraft_doc::EntityKind::Hatch(new), cadcraft_doc::EntityKind::Hatch(was)) = (&mut kind, &old.kind)
-        && new.loops.len() == was.loops.len()
+        && was.loops.iter().any(|l| !l.sources.is_empty())
     {
-        for (l, kept) in new.loops.iter_mut().zip(&was.loops).filter(|(l, _)| l.sources.is_empty()) {
-            l.sources.clone_from(&kept.sources);
+        let same = new.loops.len() == was.loops.len() && new.loops.iter().zip(&was.loops).all(|(l, kept)| same_outline(&l.vertices, &kept.vertices));
+        if same {
+            for (l, kept) in new.loops.iter_mut().zip(&was.loops).filter(|(l, _)| l.sources.is_empty()) {
+                l.sources.clone_from(&kept.sources);
+            }
+        } else {
+            crate::cmd::hatch::detach(new);
         }
     }
     let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };

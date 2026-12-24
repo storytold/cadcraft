@@ -83,6 +83,22 @@ fn entmod_unlinks_a_loop_whose_outline_the_list_changes() {
     assert!(h.loops.iter().all(|l| l.sources.is_empty()), "{:?}", h.loops);
 }
 
+/// The same typed at the command line, where no command runs around the expression: the hatch is
+/// unlinked too, so a later move of the rectangle leaves it with the outline the list gave.
+#[test]
+fn entmod_at_the_command_line_unlinks_a_loop_whose_outline_the_list_changes() {
+    let (mut s, hatch) = hatched(false);
+    let rectangle = s.doc().unwrap().model.iter().find(|e| !matches!(e.kind, EntityKind::Hatch(_))).unwrap().handle.hex();
+    s.cmdline(&format!(r#"(setq e (entget (handent "{hatch}")))"#)).unwrap();
+    s.cmdline("(entmod (subst '(10 14.0 0.0) '(10 10.0 0.0) e))").unwrap();
+    let edited = entity(&s, &hatch);
+    let h = hatch_of(&edited);
+    assert!(corners(h).contains(&(14, 0)), "{:?}", corners(h));
+    assert!(!h.associative && h.loops.iter().all(|l| l.sources.is_empty()), "{:?}", h.loops);
+    s.execute("move", &json!({ "handles": [rectangle], "from": [0, 0], "to": [0, 50] })).unwrap();
+    assert_eq!(corners(hatch_of(&entity(&s, &hatch))), corners(h), "the hatch stays where the list put it");
+}
+
 #[test]
 fn entmake_copies_a_hatch_from_its_list() {
     let (mut s, hatch) = hatched(false);
