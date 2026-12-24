@@ -120,7 +120,7 @@ pub(super) fn record_viewport_edit(s: &mut Session, before: (Arc<cadcraft_doc::D
         EntityKind::Viewport(vp) => Some(vp.view_twist()),
         _ => None,
     });
-    if old == viewport_twist(s, h) || s.lisp_groups_undo() {
+    if old == viewport_twist(s, h) || s.lisp_records_steps() {
         return Ok(());
     }
     let st = s.state_mut()?;

@@ -114,8 +114,10 @@ fn check_target(s: &Session, name: &str, create: bool) -> Result<()> {
 /// Open the Block Editor on block `name` and frame its objects. While it is open on another
 /// block it switches: the changes not saved yet are saved first with `save` Some(true),
 /// discarded with Some(false); with None there must be none. The block to switch to is checked
-/// before anything is saved or closed, so a refused switch leaves the editor as it was.
-fn open(s: &mut Session, name: &str, create: bool, save: Option<bool>) -> Result<Value> {
+/// before anything is saved or closed, so a refused switch leaves the editor as it was. With
+/// `ends_pending` (the JSON command) a command or routine waiting for input ends first; the
+/// BEDIT and BCLOSE commands pass false, as a routine that paused in them is the one driving them.
+fn open(s: &mut Session, name: &str, create: bool, save: Option<bool>, ends_pending: bool) -> Result<Value> {
     let mut saved = None;
     if let Some(current) = s.state()?.block_editor().map(str::to_string) {
         if s.state()?.edits_block(name) {
@@ -123,23 +125,68 @@ fn open(s: &mut Session, name: &str, create: bool, save: Option<bool>) -> Result
             return Ok(json!({ "block": current, "new": false }));
         }
         check_target(s, name, create)?;
+        // A refusal for a missing save choice changes nothing, so it comes before the waiting
+        // command ends (the command's own changes are judged again after it ends).
+        if s.state()?.block_unsaved() && save.is_none() {
+            return Err(unsaved_changes(&current));
+        }
+        if ends_pending {
+            s.state()?.check_block_save(save == Some(true))?;
+            end_pending_command(s)?;
+        }
         let save = match (s.state()?.block_unsaved(), save) {
             (false, _) => false,
             (true, Some(save)) => save,
-            (true, None) => {
-                return Err(bad(
-                    "bedit",
-                    format!("Block \"{current}\" has changes not saved; pass `save: true` to save them or `save: false` to discard them"),
-                ));
-            }
+            (true, None) => return Err(unsaved_changes(&current)),
         };
-        saved = close(s, save)?.get("saved").cloned();
+        saved = close(s, save, false)?.get("saved").cloned();
+    }
+    if ends_pending {
+        // A request that would be refused changes nothing: it is judged before anything ends.
+        if !name.eq_ignore_ascii_case(crate::blockedit::CURRENT_DRAWING) {
+            s.state()?.editor_target(name, create)?;
+        }
+        end_pending_command(s)?;
     }
     let mut r = open_closed(s, name, create)?;
     if let (Some(v), Some(o)) = (saved, r.as_object_mut()) {
         o.insert("saved".into(), v);
     }
     Ok(r)
+}
+
+/// Cancel the command a person typed that is still waiting at a prompt, before the drawing it
+/// runs in is swapped for another (the Block Editor's, or the host's), as starting another
+/// command cancels it first. Left running, it would end in the other drawing and push its start
+/// snapshot, a copy of this one, onto that drawing's Undo stack (#4309). A transparent command
+/// over it, and a LISP routine waiting for input, end the way Esc ends them. A routine's `*error*`
+/// handler that waits for input too needs one more Esc, so this cancels until nothing waits, at
+/// most [`MAX_CANCELS`] times. It refuses, with nothing swapped, when something still waits then,
+/// or when a handler left the Block Editor on another block than the one the request was made
+/// for (the save or discard choice belongs to that block).
+fn end_pending_command(s: &mut Session) -> Result<()> {
+    let editor = s.state()?.block_editor().map(str::to_string);
+    for _ in 0..MAX_CANCELS {
+        if s.running.is_none() && !s.lisp_waiting() {
+            break;
+        }
+        s.cancel();
+    }
+    if s.running.is_some() || s.lisp_waiting() {
+        return Err(bad("bedit", "a command or routine is still waiting for input; end it with Esc first"));
+    }
+    if s.state()?.block_editor().map(str::to_string) != editor {
+        return Err(bad("bedit", "the Block Editor changed while the running command ended; run this again"));
+    }
+    Ok(())
+}
+
+/// Esc presses [`end_pending_command`] gives a waiting command: the command (and a transparent
+/// one over it), the LISP routine, then its `*error*` handler.
+const MAX_CANCELS: usize = 4;
+
+fn unsaved_changes(block: &str) -> EngineError {
+    bad("bedit", format!("Block \"{block}\" has changes not saved; pass `save: true` to save them or `save: false` to discard them"))
 }
 
 /// [`open`] with the Block Editor closed.
@@ -204,7 +251,7 @@ fn run_bedit(s: &mut Session, p: &Value) -> Result<Value> {
         check_target(s, name, create)?;
         return Ok(json!({ "block": name, "checked": true }));
     }
-    open(s, name, create, p.get("save").and_then(Value::as_bool))
+    open(s, name, create, p.get("save").and_then(Value::as_bool), true)
 }
 
 fn run_bsave(s: &mut Session, _p: &Value) -> Result<Value> {
@@ -239,7 +286,11 @@ fn run_bsaveas(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "block": name }))
 }
 
-fn close(s: &mut Session, save: bool) -> Result<Value> {
+fn close(s: &mut Session, save: bool, ends_pending: bool) -> Result<Value> {
+    if ends_pending && s.state()?.block_editor().is_some() {
+        s.state()?.check_block_save(save)?;
+        end_pending_command(s)?;
+    }
     let st = s.state()?;
     let name = st.block_editor().unwrap_or_default().to_string();
     let saved = save && st.block_unsaved();
@@ -251,7 +302,7 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
 }
 
 fn run_bclose(s: &mut Session, p: &Value) -> Result<Value> {
-    close(s, bool_or(p, "save", true))
+    close(s, bool_or(p, "save", true), true)
 }
 
 // ---------------- interactive ----------------
@@ -274,7 +325,7 @@ impl BeditM {
             self.pending = Some(name.trim().to_string());
             return Ok(Step::Continue);
         }
-        open(s, name, false, Some(false)).map(|_| Step::Done)
+        open(s, name, false, Some(false), false).map(|_| Step::Done)
     }
 }
 
@@ -303,8 +354,8 @@ impl Interactive for BeditM {
                 _ => return Ok(Step::Continue),
             };
             return match answer.trim().chars().next().map(|c| c.to_ascii_uppercase()) {
-                Some('Y') => open(s, &name, false, Some(true)).map(|_| Step::Done),
-                Some('N') => open(s, &name, false, Some(false)).map(|_| Step::Done),
+                Some('Y') => open(s, &name, false, Some(true), false).map(|_| Step::Done),
+                Some('N') => open(s, &name, false, Some(false), false).map(|_| Step::Done),
                 _ => Err(EngineError::Other("Enter Yes or No.".into())),
             };
         }
@@ -342,7 +393,7 @@ impl Interactive for BcloseM {
         "BCLOSE"
     }
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
-        if s.state()?.block_unsaved() { Ok(Step::Continue) } else { close(s, false).map(|_| Step::Done) }
+        if s.state()?.block_unsaved() { Ok(Step::Continue) } else { close(s, false, false).map(|_| Step::Done) }
     }
     fn prompt(&self, s: &Session) -> Prompt {
         let name = s.state().ok().and_then(|st| st.block_editor().map(str::to_string)).unwrap_or_default();
@@ -355,8 +406,8 @@ impl Interactive for BcloseM {
             _ => return Ok(Step::Continue),
         };
         match answer.trim().chars().next().map(|c| c.to_ascii_uppercase()) {
-            Some('Y') => close(s, true).map(|_| Step::Done),
-            Some('N') => close(s, false).map(|_| Step::Done),
+            Some('Y') => close(s, true, false).map(|_| Step::Done),
+            Some('N') => close(s, false, false).map(|_| Step::Done),
             _ => Err(EngineError::Other("Enter Yes or No.".into())),
         }
     }

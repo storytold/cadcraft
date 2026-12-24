@@ -271,15 +271,7 @@ impl DocState {
             });
             return Ok(());
         }
-        let (key, block) = match crate::cmd::blocks::block_entry(&self.doc, name) {
-            None if create => (name.to_string(), Arc::new(cadcraft_doc::Block::new(name))),
-            found => {
-                if let Some(why) = refusal(&self.doc, name) {
-                    return Err(EngineError::Other(why));
-                }
-                found.map(|(k, b)| (k.clone(), b.clone())).ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))?
-            }
-        };
+        let (key, block) = self.editor_target(name, create)?.unwrap_or_else(|| (name.to_string(), Arc::new(cadcraft_doc::Block::new(name))));
         let base = block.base.xy();
         let mut d = (*self.doc).clone();
         d.model = if base == Vec2::ZERO { block.entities.clone() } else { moved(&block.entities, &Mat3::translate(-base)) };
@@ -292,6 +284,28 @@ impl DocState {
         self.doc = editor.clone();
         self.enter_block_editor(BlockEdit { name: key, host, saved: editor, original: block.entities.clone(), base, current: false });
         Ok(())
+    }
+
+    /// The block table key and block [`Self::open_block_editor`] would open on `name`, or why it
+    /// would refuse; `None` when `create` starts a new one.
+    pub(crate) fn editor_target(&self, name: &str, create: bool) -> Result<Option<(String, Arc<cadcraft_doc::Block>)>> {
+        let found = crate::cmd::blocks::block_entry(&self.doc, name);
+        if found.is_none() && create {
+            return Ok(None);
+        }
+        if let Some(why) = refusal(&self.doc, name) {
+            return Err(EngineError::Other(why));
+        }
+        found.map(|(k, b)| Some((k.clone(), b.clone()))).ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))
+    }
+
+    /// Why saving the Block Editor's unsaved changes would be refused, when `save` asks for it.
+    pub(crate) fn check_block_save(&self, save: bool) -> Result<()> {
+        match &self.block_edit {
+            // The save's own judgement, made on a copy.
+            Some(be) if save && !be.current && self.block_unsaved() => be.compose(&self.doc, &be.name).map(|_| ()),
+            _ => Ok(()),
+        }
     }
 
     /// Start editing in the Block Editor `be` (the drawing is already the editor's): a fresh
@@ -309,6 +323,7 @@ impl DocState {
         self.views.clear();
         self.view_history.clear();
         self.block_edit = Some(be);
+        self.editor_epoch = crate::doc_state::next_editor_epoch();
         self.revision += 1;
         // The editor's drawing is another drawing with the host's handles: a name given in the
         // host must not resolve in it (BCLOSE ends the editor's names the same way, #1660).
@@ -373,6 +388,7 @@ impl DocState {
         }
         let Some(be) = self.block_edit.take() else { return Ok(()) };
         let host = *be.host;
+        self.editor_epoch = host.editor_epoch;
         self.doc = host.doc;
         self.undo = host.undo;
         self.redo = host.redo;

@@ -35,7 +35,7 @@ impl Session {
             return Err(EngineError::Disabled(spec.id.into(), why));
         }
         let before = self.state().ok().map(|s| (s.doc.clone(), s.selection.clone(), s.uid));
-        let editing = self.state().is_ok_and(|s| s.block_edit.is_some());
+        let editor_epoch = self.state().ok().map(|s| s.editor_epoch);
         let run = spec.run;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(self, params)));
         let result = match result {
@@ -61,16 +61,19 @@ impl Session {
             (Some(m), Ok(_)) => Err(EngineError::Other(m)),
             (_, r) => r,
         };
-        // Opening or closing the Block Editor swaps the whole drawing. OPTIONS changes only
-        // header spacing, so it must not re-solve constraints or update geometry either.
-        if spec.id != "options" && self.state().is_ok_and(|s| s.block_edit.is_some()) == editing {
+        // Opening, switching or closing the Block Editor swaps the whole drawing: nothing in it
+        // changed, and what `before` holds is another drawing than the one now active. A refused
+        // request can have been through a switch too (a handler ran while its command ended).
+        // OPTIONS changes only header spacing, so it must not re-solve constraints or update
+        // geometry either.
+        if spec.id != "options" && self.state().ok().map(|s| s.editor_epoch) == editor_epoch {
             self.after_command(before.as_ref().map(|b| &b.0), before.as_ref().map(|b| b.2), spec.undoable && result.is_ok());
         }
         let result = match (result, &before) {
             (Ok(v), Some((doc, sel, uid))) if spec.undoable => self.refuse_non_finite(Some(*uid), doc, sel, spec.id).map(|()| v),
             (r, _) => r,
         };
-        let grouped = self.lisp_groups_undo();
+        let grouped = self.lisp_records_steps();
         let mut in_routine = None;
         // The drawing this edit started from, so a command that has not changed the drawing yet
         // does not later record this step as its own when it is cancelled.
@@ -134,6 +137,16 @@ impl Session {
     pub fn touch(&mut self) {
         if let Ok(st) = self.state_mut() {
             st.revision += 1;
+        }
+    }
+
+    /// `touch` for a direct edit that went through: a routine whose editor changed under it
+    /// keeps no undo step for it, and the edit ends what Redo could bring back.
+    pub(crate) fn edited(&mut self) {
+        let foreign = self.lisp_foreign_routine();
+        self.touch();
+        if foreign && let Ok(st) = self.state_mut() {
+            st.redo.clear();
         }
     }
 

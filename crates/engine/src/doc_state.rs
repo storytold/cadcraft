@@ -48,6 +48,11 @@ pub struct DocState {
     /// The Block Editor (BEDIT), when it is open: `doc` is then the editor's drawing, and the
     /// drawing itself waits in it ([`DocState::drawing`]).
     pub block_edit: Option<blockedit::BlockEdit>,
+    /// Which Block Editor session this state is in: opening or switching the editor starts a new
+    /// one (a number no other had), and closing it gives back the drawing's own, though `uid`
+    /// stays. What was taken in another session (a routine's start snapshot) is a drawing of that
+    /// one, and never a step of this one's history.
+    pub(crate) editor_epoch: u64,
     /// What the drawing's file held when it was read or last saved here: a save over it checks
     /// that nobody else wrote it in between ([`crate::disk_stamp`]).
     pub disk: Option<crate::disk_stamp::DiskStamp>,
@@ -74,6 +79,13 @@ pub struct DocState {
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static NEXT_EDITOR_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// A Block Editor session number no earlier one had ([`DocState::editor_epoch`]; a drawing outside
+/// the editor has 0).
+pub(crate) fn next_editor_epoch() -> u64 {
+    NEXT_EDITOR_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
 
 impl DocState {
     pub fn new(mut doc: Drawing, title: &str, path: Option<String>) -> Self {
@@ -101,6 +113,7 @@ impl DocState {
             uid: NEXT_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             binary_dxf: false,
             block_edit: None,
+            editor_epoch: 0,
             disk: None,
             ucs_tilted_noted: false,
             erased: Default::default(),

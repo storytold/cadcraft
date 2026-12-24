@@ -663,7 +663,7 @@ impl Session {
         // A transparent command's changes belong to the command it ran inside, and a command a
         // LISP routine ran belongs to the routine's single undo step (the routine keeps it for U
         // inside it).
-        if self.suspended.is_some() || (self.lisp_groups_undo() && !host) {
+        if self.suspended.is_some() || (self.lisp_records_steps() && !host) {
             if self.state().is_ok_and(|st| st.uid == run.doc_uid)
                 && let Ok(st) = self.state_mut()
                 && !Arc::ptr_eq(&run.before, &st.doc)
