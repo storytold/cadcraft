@@ -93,7 +93,7 @@ pub(super) struct LineM {
 impl LineM {
     /// Enter at the first point: start where the last line or arc ended, tangent to an arc.
     fn continue_last(&mut self, s: &mut Session) -> Step {
-        let Some(end) = curves::last_curve_end(s) else {
+        let Some(end) = curves::last_drawn_end(s) else {
             s.echo("No line or arc to continue.");
             return Step::Done;
         };
@@ -182,6 +182,8 @@ impl Interactive for LineM {
                 self.zs.push(z);
                 s.last_point = b;
                 s.last_point_z = (b, z);
+                // A typed length is no point, and a picked one is not where the line ends.
+                s.last_segment = Some((a, b));
             }
             return Ok(Step::Continue);
         }

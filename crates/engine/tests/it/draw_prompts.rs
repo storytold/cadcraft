@@ -145,6 +145,12 @@ fn line_enter_continues_the_last_line_or_arc() {
     let level = |e: &EntityKind| matches!(e, EntityKind::Line(l) if l.a.z == 5.0 && l.b.z == 5.0);
     assert_eq!(s.doc().unwrap().model.iter().filter(|e| level(&e.kind)).count(), 2);
 
+    // A vertical line's top end.
+    let mut s = Session::new();
+    s.script("LINE 0,0,0 10,0,0\n\nLINE 3,3,0 3,3,5\n\nLINE\n\n@0,5\n\n").unwrap();
+    let EntityKind::Line(l) = last(&s) else { panic!("no line") };
+    assert!((l.a.z, l.b.z) == (5.0, 5.0) && l.b.xy().near(at(3.0, 8.0), 1e-9), "{l:?}");
+
     // A half circle drawn clockwise from 0,0 over 5,5 to 10,0 leaves downwards.
     let mut s = Session::new();
     s.script("ARC 0,0 5,5 10,0\n").unwrap();
@@ -153,6 +159,8 @@ fn line_enter_continues_the_last_line_or_arc() {
     let Some(EntityKind::Line(l)) = shown.first().map(|e| &e.kind) else { panic!("no rubber band") };
     assert!(l.b.xy().near(at(10.0, -5.0), 1e-9), "{l:?}");
     s.script("3\n").unwrap();
+    // Relative polar tracking measures from the segment drawn.
+    assert!(s.last_segment.is_some_and(|(a, b)| a.near(at(10.0, 0.0), 1e-9) && b.near(at(10.0, -3.0), 1e-9)), "{:?}", s.last_segment);
     // Undo asks for the length again; then points as usual.
     s.script("U\n4\n@1,0\n\n").unwrap();
     let lines = drawn_lines(&s);

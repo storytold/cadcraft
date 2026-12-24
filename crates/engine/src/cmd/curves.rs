@@ -147,14 +147,24 @@ pub fn arc_ser(st: Vec2, en: Vec2, radius: f64) -> Option<Arc> {
 #[derive(Clone, Copy)]
 pub struct CurveEnd {
     pub at: Vec3,
-    /// Unit tangent, leaving the curve.
+    /// Unit tangent, leaving the curve; zero for a vertical line ([`last_drawn_end`] only).
     pub dir: Vec2,
     /// It is an arc, or a polyline's arc segment.
     pub arc: bool,
 }
 
-/// The end of the last line/arc/open polyline in the current space (ARC and LINE continue it).
+/// The end of the last line/arc/open polyline in the current space, for ARC, which leaves it
+/// tangent: a vertical line has no direction in the plane and is passed over.
 pub fn last_curve_end(s: &Session) -> Option<CurveEnd> {
+    last_end(s, false)
+}
+
+/// The same for LINE, which only starts there: a vertical line counts too.
+pub fn last_drawn_end(s: &Session) -> Option<CurveEnd> {
+    last_end(s, true)
+}
+
+fn last_end(s: &Session, vertical: bool) -> Option<CurveEnd> {
     let d = s.doc().ok()?;
     let space = s.space();
     let store = d.space(&space)?;
@@ -162,7 +172,7 @@ pub fn last_curve_end(s: &Session) -> Option<CurveEnd> {
         match &e.kind {
             EntityKind::Line(l) => {
                 let dir = (l.b.xy() - l.a.xy()).normalized();
-                if dir != Vec2::ZERO {
+                if dir != Vec2::ZERO || (vertical && l.a != l.b) {
                     return Some(CurveEnd { at: l.b, dir, arc: false });
                 }
             }
