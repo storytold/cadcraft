@@ -413,3 +413,13 @@ fn an_unequal_scale_in_a_lisp_routine_keeps_the_link() {
         }
     }
 }
+
+/// Picking an associative hatch picks the objects of its open paths too.
+#[test]
+fn picking_the_hatch_takes_the_objects_of_its_open_paths() {
+    let (mut s, [square, line, h]) = drawing();
+    s.settings.pickstyle = 2;
+    change(&mut s, h, |x| (x.solid, x.pattern) = (true, "SOLID".into()));
+    s.idle_click(Vec2::new(5.0, 5.0), false).unwrap();
+    assert_eq!(s.selection(), [h, square, line]);
+}

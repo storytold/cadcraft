@@ -85,11 +85,9 @@ pub(crate) fn expand(s: &Session, hs: Vec<Handle>) -> Vec<Handle> {
                 && let cadcraft_doc::EntityKind::Hatch(hatch) = &e.kind
             {
                 let mut seen_src: HashSet<Handle> = HashSet::new();
-                for l in &hatch.loops {
-                    for src in &l.sources {
-                        if seen_src.insert(*src) {
-                            related.push(*src);
-                        }
+                for src in hatch.loops.iter().flat_map(|l| &l.sources).chain(hatch.open_loops.iter().flat_map(|l| &l.sources)) {
+                    if seen_src.insert(*src) {
+                        related.push(*src);
                     }
                 }
             }
