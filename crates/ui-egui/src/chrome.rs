@@ -86,7 +86,7 @@ pub fn title_and_toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
         // focusable, so Tab still starts at the first tool button.
         if !app.native_menus && !app.ui.in_window_menu {
             ui.interact(r, ui.scope_id().with("restore_menu_bar"), Sense::CLICK).context_menu(|ui| {
-                if ui.button(crate::tl!("Show Menu Bar")).clicked() {
+                if Button::new(crate::tl!("Show Menu Bar")).show(ui).clicked() {
                     app.ui.in_window_menu = true;
                     ui.close();
                 }

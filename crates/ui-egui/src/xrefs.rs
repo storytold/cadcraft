@@ -9,7 +9,7 @@ use craft::ui::contract::{Bind, Props, Show, ShowContainer, Sizing};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::Row as RadioRow;
 use craft::ui::text::TextField;
-use egui::RichText;
+
 use serde_json::{Value, json};
 
 use crate::docking::Panel;
@@ -135,7 +135,6 @@ enum Act {
 
 /// The palette body.
 pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
-    let t = crate::theme::Tokens::get();
     let rows = rows(app, ui);
     let sel_id = egui::Id::unique("xref-selected");
     let path_id = egui::Id::unique("xref-path-edit");
@@ -175,7 +174,8 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
                         ui.data_mut(|d| d.remove::<String>(path_id));
                     }
                     let bad = matches!(r.status.as_str(), "Not Found" | "Unresolved");
-                    ui.label(RichText::new(crate::i18n::t(&r.status)).color(if bad { t.warn } else { t.text }));
+                    let status = Text::new(crate::i18n::t(&r.status).to_owned());
+                    if bad { status.tone(craft::theme::variant::Tone::Warn) } else { status }.show(ui);
                     Text::new(crate::i18n::t(if r.overlay { "Overlay" } else { "Attach" }).to_string()).show(ui);
                     Text::new(r.path.to_string()).show(ui).on_hover_text(crate::tf!("References: {n}", n = r.references));
                     ui.end_row();
@@ -191,7 +191,7 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
     });
     if let Some(r) = selected.as_ref().and_then(|s| rows.iter().find(|r| &r.name == s)) {
         ui.add_space(8.0);
-        ui.separator();
+        crate::dialogs::rule(ui);
         details(ui, r, path_id, &mut act);
     }
     match act {

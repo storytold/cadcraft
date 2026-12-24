@@ -5,17 +5,15 @@
 //! [`cadcraft_engine::mtext_edit::Formatted`]; this file only draws and forwards edits. TEXTEDIT
 //! (and so a double-click) on an existing MTEXT opens it here with its contents (#842).
 
+use craft::ui::display::{Divider, Shade, Text};
 use std::sync::Arc;
 
 use cadcraft_engine::mtext_edit::{CharFmt, Flag, Formatted, ListStyle, MTextColor, ParaAlign, TabKind};
 use craft::behavior::IconId;
 use craft::ui::buttons::{Button, IconButton};
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing};
-use craft::ui::contract::{MemoKey, MemoProps};
-use craft::ui::display::{Shade, Text};
+use craft::ui::contract::{Bind, Entry, MemoKey, MemoProps, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::primitives::{Glyph, IconSpec};
-use craft::ui::style::TypeRole;
-use craft::ui::style::UiTokens;
+use craft::ui::style::{TypeRole, UiTokens};
 use craft::ui::text::{NumberField, NumberFit};
 use egui::text::{CCursor, CCursorRange, LayoutJob};
 use egui::{Align2, Color32, FontId, Rect, Sense, Shape, Stroke, TextFormat, pos2, vec2};
@@ -296,7 +294,7 @@ fn toolbar(ui: &mut egui::Ui, st: &mut State, base_h: f64) {
                 c.height_rel = None;
             });
         }
-        ui.separator();
+        Divider::vertical().show(ui);
         for (flag, icon, tip) in [
             (Flag::Bold, IconSpec::svg(IconId::new("text_bold")), crate::tl!("Bold")),
             (Flag::Italic, IconSpec::svg(IconId::new("text_italic")), crate::tl!("Italic")),
@@ -332,22 +330,23 @@ fn toolbar(ui: &mut egui::Ui, st: &mut State, base_h: f64) {
                 }
                 ui.horizontal(|ui| {
                     for v in SWATCHES {
-                        let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
-                        ui.painter().rect_filled(r, 2.0, color32(MTextColor::Aci(v)));
-                        if resp.clicked() {
+                        let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                        let color = color32(MTextColor::Aci(v));
+                        let swatch = craft::ui::choice::Swatch::new(format!("ACI {v}"), craft::theme::Srgba::from(color)).show_at(ui, r);
+                        if swatch.clicked {
                             change(st, |c| c.color = Some(MTextColor::Aci(v)));
                             refocus = true;
                             craft::ui::runtime::overlay::close_popups(ui.ctx());
                         }
                     }
                 });
-                let mut rgb = picker_rgb(cur.color, swatch_default);
-                if ui.color_edit_button_srgb(&mut rgb).changed() {
-                    let v = (u32::from(rgb[0]) << 16) | (u32::from(rgb[1]) << 8) | u32::from(rgb[2]);
+                let [r, g, b] = picker_rgb(cur.color, swatch_default);
+                if let Some(rgb) = crate::layers::true_color(ui, Color32::from_rgb(r, g, b), None) {
+                    let v = (u32::from(rgb.r()) << 16) | (u32::from(rgb.g()) << 8) | u32::from(rgb.b());
                     change(st, |c| c.color = Some(MTextColor::Rgb(v)));
                 }
             });
-        ui.separator();
+        Divider::vertical().show(ui);
         // Paragraph alignment
         let para = st.fmt.para(st.fmt.paragraph_of(range.start));
         for (al, icon, tip) in [
@@ -362,7 +361,7 @@ fn toolbar(ui: &mut egui::Ui, st: &mut State, base_h: f64) {
                 refocus = true;
             }
         }
-        ui.separator();
+        Divider::vertical().show(ui);
         // Lists and special characters
         if formatting_button(ui, IconSpec::svg(IconId::new("list")), crate::tl!("Bulleted list"), None) {
             st.fmt.make_list(range.clone(), ListStyle::Bullet, 3.0 * base_h);

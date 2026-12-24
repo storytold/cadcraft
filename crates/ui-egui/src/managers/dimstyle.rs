@@ -4,6 +4,8 @@
 //! Alternate Units, Tolerances), from the engine's table of dimension properties; the preview
 //! draws sample dimensions with the settings being edited.
 
+use craft::theme::variant::Tone;
+use craft::ui::layout_components::{Row, Stack};
 use std::hash::{Hash, Hasher};
 
 use cadcraft_engine::doc::{DimStyle, Drawing, EntityKind};
@@ -15,7 +17,7 @@ use craft::ui::display::{Shade, Text};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::style::TypeRole;
 use craft::ui::text::TextField;
-use egui::{RichText, vec2};
+use egui::vec2;
 use serde_json::{Map, Value, json};
 
 use crate::CadApp;
@@ -301,7 +303,7 @@ fn list_page(
             if let Some((from, to)) = &mut st.renaming {
                 let from = from.clone();
                 let mut done = false;
-                ui.horizontal(|ui| {
+                Row::new().show(ui, |ui, _| {
                     let r = TextField::new(crate::tl!("Name"), Bind::bound(to)).limit(None).width_chars(13).submits().show(ui);
                     let name = to.trim().to_string();
                     // Only a name the rename takes: a refused one would leave the list on another
@@ -324,7 +326,7 @@ fn list_page(
             }
         });
         // The preview and description of the chosen style.
-        ui.vertical(|ui| {
+        Stack::new().show(ui, |ui, _| {
             let shown = if st.selected == OVERRIDES {
                 d.dim_style(current).cloned().unwrap_or_default().with_overrides(overrides)
             } else {
@@ -457,7 +459,7 @@ fn new_page(ui: &mut egui::Ui, d: &Drawing, st: &mut State) {
         let start = crate::framework::select(crate::tl!("Start with"), Bind::bound(&mut st.start_with), &styles).show(ui);
         start.response.labelled_by(start_label.id);
         ui.end_row();
-        ui.label("");
+        Text::new("").show(ui);
         Checkbox::new(Bind::bound(&mut st.new_annotative)).label(crate::tl!("Annotative")).show(ui);
         ui.end_row();
     });
@@ -483,7 +485,7 @@ fn new_page(ui: &mut egui::Ui, d: &Drawing, st: &mut State) {
 
 fn edit_page(ui: &mut egui::Ui, d: &Drawing, st: &mut State, actions: &mut Vec<(&'static str, Value)>) {
     st.tab = crate::dialogs::page_tabs::<TABS>(ui, crate::tl!("Dimension Style"), st.tab, std::array::from_fn(tab_label));
-    ui.separator();
+    crate::dialogs::rule(ui);
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
             ui.set_width(360.0);
@@ -498,11 +500,11 @@ fn edit_page(ui: &mut egui::Ui, d: &Drawing, st: &mut State, actions: &mut Vec<(
             preview(ui, d, &from_json(&st.values), vec2(300.0, 225.0));
         });
     });
-    ui.separator();
+    crate::dialogs::rule(ui);
     if let Some(e) = &st.error {
-        ui.label(RichText::new(e.as_str()).color(Tokens::get().warn));
+        Text::new(e.as_str().to_string()).tone(Tone::Warn).show(ui);
     }
-    ui.horizontal(|ui| {
+    Row::new().show(ui, |ui, _| {
         if Button::new(crate::tl!("OK")).show(ui).clicked() {
             let changed: Map<String, Value> = st
                 .values
@@ -580,7 +582,7 @@ fn fields(ui: &mut egui::Ui, d: &Drawing, st: &mut State) {
                 let (lead, trail) = if p.field == "angularZeroSuppression" { (1, 2) } else { (4, 8) };
                 Text::new(crate::i18n::t(p.label).to_string()).show(ui);
                 let mut b = bits;
-                ui.horizontal(|ui| {
+                Row::new().show(ui, |ui, _| {
                     let mut l = b & lead != 0;
                     let mut t = b & trail != 0;
                     if Checkbox::new(Bind::bound(&mut l)).label(crate::tl!("Leading")).show(ui).response.changed() {
@@ -612,7 +614,7 @@ fn fields(ui: &mut egui::Ui, d: &Drawing, st: &mut State) {
                 if p.field == "textHeight"
                     && let Some((name, h)) = &fixed
                 {
-                    ui.add_enabled(false, egui::Label::new(cadcraft_engine::units::format_distance(*h, lu, lp))).on_disabled_hover_text(crate::tf!(
+                    Text::new(cadcraft_engine::units::format_distance(*h, lu, lp)).enabled(false).show(ui).on_disabled_hover_text(crate::tf!(
                         "Set by text style \"{style}\", which has a fixed height. Give the style a height of 0 to use the dimension text height.",
                         style = name
                     ));
@@ -706,9 +708,9 @@ fn compare_page(ui: &mut egui::Ui, d: &Drawing, st: &mut State, current: &str, o
     if !names.contains(&st.selected) {
         st.selected = current.to_string();
     }
-    ui.horizontal(|ui| {
+    Row::new().show(ui, |ui, _| {
         let compare_label = Text::new(crate::tl!("Compare")).show(ui);
-        let choices = names.into_iter().map(|n| Entry::new(n.clone(), n)).collect::<Vec<_>>();
+        let choices = names.iter().map(|n| Entry::new(n.clone(), n.clone())).collect::<Vec<_>>();
         let a = crate::framework::select(crate::tl!("Compare"), Bind::bound(&mut st.selected), &choices).show(ui);
         a.response.labelled_by(compare_label.id);
         let with_label = Text::new(crate::tl!("With")).show(ui);
@@ -780,7 +782,7 @@ fn preview(ui: &mut egui::Ui, d: &Drawing, style: &DimStyle, size: egui::Vec2) {
     };
     match tex {
         Some(t) => {
-            ui.image((t.id(), size));
+            crate::framework::preview(ui, &t, size);
         }
         None => {
             ui.allocate_space(size);

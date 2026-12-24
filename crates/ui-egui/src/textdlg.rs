@@ -9,9 +9,10 @@
 
 use cadcraft_engine::doc::EntityKind;
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, Props, Show as _, Sizing};
+use craft::ui::contract::{Bind, Props, Show as _, ShowContainer as _, Sizing};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::{Shade, Text};
+use craft::ui::layout_components::Row;
 use craft::ui::style::TypeRole;
 use craft::ui::text::TextField;
 use serde_json::json;
@@ -112,7 +113,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, spec: &str, open: &mut bool
             if edit.show_at(ui, rect).submitted {
                 commit = true;
             }
-            ui.horizontal(|ui| {
+            Row::new().show(ui, |ui, _| {
                 if Button::new(crate::tl!("OK")).show(ui).clicked() {
                     commit = true;
                 }

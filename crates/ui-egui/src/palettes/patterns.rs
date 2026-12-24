@@ -2,13 +2,14 @@
 //! and HATCHEDIT's prompts and in the Properties palette, so a pattern is chosen by its look
 //! instead of by typing its name.
 
+use craft::ui::contract::{Bind, Entry, Props, Show, ShowContainer as _, Sizing};
+use craft::ui::layout_components::Row;
 use std::cell::RefCell;
 use std::sync::Arc;
 
 use cadcraft_engine::geom::Vec2;
 use cadcraft_engine::{Input, PatternChoice, Picker, pattern_choices_in};
 use craft::ui::buttons::ToggleButton;
-use craft::ui::contract::{Bind, Entry, Props, Show, Sizing};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::Text;
 use craft::ui::text::TextField;
@@ -103,7 +104,7 @@ pub(crate) fn manager(ui: &mut egui::Ui, current: &str, choices: &[PatternChoice
     use crate::blocks_palette::View;
     let id = ui.make_persistent_id("hatch-gallery-settings");
     let (mut view, mut filtering, mut filter): (View, bool, String) = ui.data_mut(|data| data.get_temp(id)).unwrap_or_default();
-    ui.horizontal(|ui| {
+    Row::new().show(ui, |ui, _| {
         let label = Text::new(crate::tl!("View")).show(ui);
         let modes = View::ALL.map(|v| Entry::new(v, v.label()));
         crate::framework::select(crate::tl!("View"), Bind::bound(&mut view), &modes).show(ui).response.labelled_by(label.id);

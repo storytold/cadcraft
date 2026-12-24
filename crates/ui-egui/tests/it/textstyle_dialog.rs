@@ -326,8 +326,10 @@ fn an_installed_shx_font_can_be_selected_and_applied() {
     let mut h = dialog(|_| {});
     h.get(by().role(Role::ComboBox).value(cadcraft_fonts::BUILTIN_FONT)).click();
     h.run_steps(3);
-    type_into(&mut h, "", "cadcraft-textstyle-picker");
-    click(&mut h, name);
+    h.get(by().label("Search fonts").role(Role::TextInput)).type_text("cadcraft-textstyle-picker");
+    h.run_steps(2);
+    h.get(by().label(name).role(Role::ListBoxOption)).click();
+    h.run_steps(3);
     assert_ne!(style(&h, "Standard").font, name, "selection waits for Apply");
     click(&mut h, "Apply");
     assert_eq!(style(&h, "Standard").font, name);
@@ -698,10 +700,10 @@ fn textstyle_panel_keeps_focus_after_popup_and_drawing_switch() {
     h.get(by().label("Font Name").role(Role::ComboBox)).focus();
     h.run_steps(2);
     press(&mut h, Key::Enter);
-    h.get(by().label("CADCraft Stroke").role(Role::Button));
+    h.get(by().label("CADCraft Stroke").role(Role::ListBoxOption));
     press(&mut h, Key::Escape);
     h.run_steps(3);
-    assert!(h.query_all(by().label("CADCraft Stroke").role(Role::Button)).next().is_none());
+    assert!(h.query_all(by().label("CADCraft Stroke").role(Role::ListBoxOption)).next().is_none());
     assert_eq!(focus_name(&h).as_deref(), Some("Font Name"));
     h.get(by().label("Height").role(Role::TextInput)).focus();
     h.run_steps(2);

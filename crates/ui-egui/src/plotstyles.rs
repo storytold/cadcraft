@@ -13,16 +13,15 @@ use craft::ui::contract::{Bind, Entry, Props, Show, ShowContainer};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, FieldGroup};
-use craft::ui::layout_components::Stack;
+use craft::ui::layout_components::{Row, Stack};
 use craft::ui::runtime::focus::Initial;
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::text::TextField;
-use egui::{RichText, vec2};
+use egui::vec2;
 use serde_json::{Value, json};
 
 use crate::{CadApp, Pick};
 mod grid;
-use crate::theme::Tokens;
 
 /// Open the dockable palette for a typed or menu-invoked STYLESMANAGER (no parameters), with the plot style
 /// folder read again so files added outside CADCraft show.
@@ -165,7 +164,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
 
 pub fn panel(app: &mut CadApp, ui: &mut egui::Ui) {
     if app.ui.dialog.as_deref().is_some_and(|n| n.starts_with("stylesmanager")) {
-        ui.label(crate::tl!("Editing plot styles in the dialog."));
+        Text::new(crate::tl!("Editing plot styles in the dialog.")).show(ui);
         return;
     }
     let ctx = ui.ctx().clone();
@@ -464,7 +463,6 @@ fn table_action(app: &CadApp, ctx: &egui::Context, form: &mut Pop, has_folder: b
 /// `grid_height`: the height of the style grid when the window around it has none of its own (the
 /// dialog: a grid that took all the height it is offered would grow the window each frame).
 fn content(app: &mut CadApp, ctx: &egui::Context, ui: &mut egui::Ui, grid_height: Option<f32>) -> Action {
-    let t = Tokens::get();
     let Ok(d) = app.session.doc() else {
         Text::new(crate::tl!("Open a drawing first.")).show(ui);
         return None;
@@ -547,7 +545,7 @@ fn content(app: &mut CadApp, ctx: &egui::Context, ui: &mut egui::Ui, grid_height
     let mut action: Action = None;
     let set = |table: &str, style: Value| Some(("stylesmanager", json!({ "action": "set", "name": table, "style": style })));
     ui.scope(|ui| {
-        ui.horizontal_wrapped(|ui| {
+        Row::new().wrap(true).show(ui,|ui,_| {
                 let table_label = Text::new(crate::tl!("Plot style table")).show(ui);
                 let shown = format!("{sel}  ({})", source(place));
                 let choices = entries.iter().map(|(n, w)| Entry::new((n.clone(), *w), format!("{n}  ({})", source(w)))).collect::<Vec<_>>();
@@ -592,7 +590,7 @@ fn content(app: &mut CadApp, ctx: &egui::Context, ui: &mut egui::Ui, grid_height
                 crate::tl!("A built-in table: editing it keeps an edited copy in the drawing.")
             };
             Text::new(where_text.to_string()).shade(Shade::Muted).show(ui);
-            ui.horizontal(|ui| {
+            Row::new().show(ui,|ui,_| {
                 let l = Text::new(crate::tl!("Description")).show(ui);
                 let r = TextField::new(crate::tl!("Description"), Bind::bound(&mut description))
                     .limit(None)
@@ -611,15 +609,12 @@ fn content(app: &mut CadApp, ctx: &egui::Context, ui: &mut egui::Ui, grid_height
                 }
             });
             if let Some((name, current, show)) = &layout {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(crate::tf!(
+                Row::new().show(ui,|ui,_| {
+                    Text::new(crate::tf!(
                             "Layout {name}: {table}",
                             name = name,
                             table = if current.is_empty() { crate::i18n::t("None") } else { current.as_str() }
-                        ))
-                        .color(t.text_dim),
-                    );
+                        )).shade(Shade::Muted).show(ui);
                     if Button::new(crate::tl!("Use for this layout")).enabled(!current.eq_ignore_ascii_case(&sel)).show(ui).clicked() {
                         action = Some(("pagesetup", json!({ "layout": name, "plotStyleTable": sel })));
                     }
@@ -630,21 +625,18 @@ fn content(app: &mut CadApp, ctx: &egui::Context, ui: &mut egui::Ui, grid_height
                 });
             }
             if let Some(current) = &model_table {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(crate::tf!(
+                Row::new().show(ui,|ui,_| {
+                    Text::new(crate::tf!(
                             "Model: {table}",
                             table = if current.is_empty() { crate::i18n::t("None") } else { current.as_str() }
-                        ))
-                        .color(t.text_dim),
-                    );
+                        )).shade(Shade::Muted).show(ui);
                     if Button::new(crate::tl!("Use for Model")).enabled(!current.eq_ignore_ascii_case(&sel)).show(ui).clicked() {
                         action = Some(("pagesetup", json!({ "layout": "Model", "plotStyleTable": sel })));
                     }
                 });
             }
-            ui.separator();
-        ui.horizontal_wrapped(|ui| {
+            crate::dialogs::rule(ui);
+        Row::new().wrap(true).show(ui,|ui,_| {
             if Button::new(crate::tl!("Import JSON into drawing...")).enabled(!busy).show(ui).clicked(){
                 action=Some(("plotstyle.import",Value::Null));
             }
@@ -654,7 +646,7 @@ fn content(app: &mut CadApp, ctx: &egui::Context, ui: &mut egui::Ui, grid_height
             }
         });
         let Some(table) = &table else {
-            ui.label(crate::tl!("No plot style tables."));
+            Text::new(crate::tl!("No plot style tables.")).show(ui);
             return;
         };
         let named = !table.is_color_dependent();
@@ -670,9 +662,9 @@ fn content(app: &mut CadApp, ctx: &egui::Context, ui: &mut egui::Ui, grid_height
             edits = grid::show(ui, table, &linetypes, d, (doc.uid, doc.revision), shown_place, height);
         }
         if named {
-            ui.separator();
-            ui.horizontal(|ui| {
-                let label = ui.label(crate::tl!("New style"));
+            crate::dialogs::rule(ui);
+            Row::new().show(ui,|ui,_| {
+                let label = Text::new(crate::tl!("New style")).show(ui);
                 TextField::new(crate::tl!("New style"),Bind::bound(&mut new_style)).limit(None).width_chars(20).show(ui).response.labelled_by(label.id);
                 if Button::new(crate::tl!("Add")).enabled(!new_style.trim().is_empty()).show(ui).clicked() {
                     action = set(&table.name, json!({ "name": new_style.trim() }));
@@ -680,23 +672,23 @@ fn content(app: &mut CadApp, ctx: &egui::Context, ui: &mut egui::Ui, grid_height
                 }
             });
         }
-        ui.separator();
+        crate::dialogs::rule(ui);
         match &folder {
             Some(f) => {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(crate::tl!("Plot styles folder:")).color(t.text_faint));
-                    ui.add(egui::Label::new(RichText::new(f).color(t.text_faint).monospace()).selectable(true));
+                Row::new().wrap(true).show(ui,|ui,_| {
+                    Text::new(crate::tl!("Plot styles folder:")).shade(Shade::Faint).show(ui);
+                    craft::ui::text::SelectableText::new(crate::tl!("Plot styles folder:"), f).mono().show(ui);
                 });
                 if app.services.open_folder.is_some() && Button::new(crate::tl!("Open folder")).show(ui).clicked() {
                     open_folder = Some(f.clone());
                 }
             }
             None => {
-                ui.label(RichText::new(crate::tl!("There is no plot styles folder here: tables are kept in the drawing.")).color(t.text_faint));
+                Text::new(crate::tl!("There is no plot styles folder here: tables are kept in the drawing.")).shade(Shade::Faint).show(ui);
             }
         }
         for w in &warnings {
-            ui.label(RichText::new(crate::tf!("Skipped: {why}", why = w.as_str())).color(t.text_faint));
+            Text::new(crate::tf!("Skipped: {why}", why = w.as_str())).shade(Shade::Faint).show(ui);
         }
     });
     // A draft typed for the entry shown this frame stays with that entry; another one chosen
@@ -769,13 +761,17 @@ mod rgb_tests {
         use egui_kittest::kittest::Queryable;
         route(&mut app, "stylesmanager", &Value::Null).unwrap().unwrap();
         assert!(app.ui.docking.layout().contains(&crate::docking::Panel::PlotStyles));
-        let mut h = egui_kittest::Harness::builder().with_accessibility_check(false).with_size(egui::vec2(1600., 800.)).build_ui_state(
-            |ui, app: &mut CadApp| {
-                set_temp(ui.ctx(), "pstyle_sel", cadcraft_doc::DEFAULT_CTB.to_owned());
-                panel(app, ui);
-            },
-            app,
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_accessibility_check(false)
+            .with_size(egui::vec2(1600., 800.))
+            .build_ui_state(
+                |ui, app: &mut CadApp| {
+                    set_temp(ui.ctx(), "pstyle_sel", cadcraft_doc::DEFAULT_CTB.to_owned());
+                    panel(app, ui);
+                },
+                app,
+            );
         h.get_by_label("Show only used colors").click();
         h.run();
         h.get_by_label("Grayscale #3478B6").click();

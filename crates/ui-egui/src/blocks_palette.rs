@@ -12,6 +12,7 @@
 //! tile on screen, a few per frame, under a deadline and a size limit, and a panic or a refused
 //! picture never stops the block from being placed.
 
+use craft::theme::variant::Tone;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -22,14 +23,13 @@ use cadcraft_engine::Input;
 use cadcraft_engine::doc::{Block, Drawing, Entity, EntityKind, HatchLoop, Insert, MAX_BLOCK_DEPTH};
 use cadcraft_engine::geom::{Bounds2, Vec2};
 use cadcraft_engine::render::{DisplayList, Kind, Options, build_entities};
-use craft::ui::buttons::Button;
-use craft::ui::buttons::ToggleButton;
+use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, Props, Show, Sizing};
 use craft::ui::display::{Shade, Text};
 use craft::ui::style::TypeRole;
 use craft::ui::text::{NumberField, NumberFit, TextField};
-use egui::{Color32, Pos2, RichText, Sense, Stroke, vec2};
+use egui::{Color32, Pos2, Sense, Stroke, vec2};
 use serde_json::{Value, json};
 
 use crate::CadApp;
@@ -839,7 +839,6 @@ enum Act {
 
 /// The palette body.
 pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
-    let t = crate::theme::Tokens::get();
     let state_id = egui::Id::unique("blocks-state");
     let mut st: State = ui.data(|d| d.get_temp(state_id)).unwrap_or_default();
     let mut act = None;
@@ -897,7 +896,7 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
     {
         ui.horizontal(|ui| {
             ui.add_space(8.0);
-            ui.label(RichText::new(crate::tf!("Only the first {n} are shown.", n = listing.items.len())).color(t.warn));
+            Text::new(crate::tf!("Only the first {n} are shown.", n = listing.items.len())).tone(Tone::Warn).show(ui);
         });
     }
 
@@ -930,7 +929,7 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
     });
 
     ui.add_space(4.0);
-    ui.separator();
+    crate::dialogs::rule(ui);
     let placing = app.session.prompt_text() != "Command:";
     ui.add_enabled_ui(!placing, |ui| options(ui, &mut st));
 
@@ -1041,7 +1040,6 @@ fn short(path: &str) -> &str {
 
 /// The library list with what manages it: add (picked or typed), refresh, remove.
 fn libraries_bar(ui: &mut egui::Ui, st: &mut State, act: &mut Option<Act>) {
-    let t = crate::theme::Tokens::get();
     ui.horizontal(|ui| {
         ui.add_space(8.0);
         if Button::new(crate::tl!("Open Library...")).show(ui).response.on_hover_text(crate::tl!("Add a drawing file as a block library")).clicked() {
@@ -1106,7 +1104,7 @@ fn libraries_bar(ui: &mut egui::Ui, st: &mut State, act: &mut Option<Act>) {
     ui.horizontal(|ui| {
         ui.add_space(8.0);
         if let Some(p) = &st.library {
-            ui.add(egui::Label::new(RichText::new(p).color(t.text_dim).small()).truncate());
+            Text::new(p.to_string()).shade(Shade::Muted).role(TypeRole::Caption).elide(craft::ui::display::Elide::End).show(ui);
         }
     });
 }
@@ -1251,7 +1249,7 @@ fn options(ui: &mut egui::Ui, st: &mut State) {
     });
     ui.horizontal(|ui| {
         ui.add_space(8.0);
-        ui.label(RichText::new(crate::tl!("Click a block, then pick its insertion point.")).color(crate::theme::Tokens::get().text_dim));
+        Text::new(crate::tl!("Click a block, then pick its insertion point.")).shade(Shade::Muted).show(ui);
     });
 }
 

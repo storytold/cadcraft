@@ -3,11 +3,14 @@
 //! `battman` command (`app.run`), so it is undoable and scriptable.
 
 use cadcraft_doc::EntityKind;
+use craft::behavior::ColumnWidth;
 use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::{Shade, Text};
+use craft::ui::layout::GridFit;
+use craft::ui::layout_components::{Grid, Row as UiRow};
 use craft::ui::style::TypeRole;
 use craft::ui::text::TextField;
 use egui::vec2;
@@ -108,7 +111,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
             Text::new("This drawing has no blocks with attributes.").show(ui);
             return;
         }
-        ui.horizontal(|ui| {
+        UiRow::new().show(ui, |ui, _| {
             Text::new("Block:").show(ui);
             let choices = blocks.iter().map(|b| Entry::new(b.clone(), b.clone())).collect::<Vec<_>>();
             let before = block.clone();
@@ -118,7 +121,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
             }
             Text::new(format!("Found in drawing: {refs}")).shade(Shade::Muted).show(ui);
         });
-        ui.separator();
+        crate::dialogs::rule(ui);
         {
             egui::ScrollArea::vertical().max_height(180.0).auto_shrink([false, true]).show(ui, |ui| {
                 egui::Grid::new("battman_grid").striped(true).num_columns(4).spacing(vec2(16.0, 4.0)).show(ui, |ui| {
@@ -138,7 +141,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
                     }
                 });
             });
-            ui.horizontal(|ui| {
+            UiRow::new().show(ui, |ui, _| {
                 if Button::new("Sync").show(ui).response.on_hover_text("Bring every reference in line with these definitions").clicked() {
                     action = act(json!({ "name": block, "action": "sync" }), true);
                 }
@@ -155,26 +158,26 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
                 }
             });
         }
-        ui.separator();
+        crate::dialogs::rule(ui);
         if let Some(r) = sel.as_ref().and_then(|s| rows.iter().find(|r| r.tag == *s)) {
             Text::new(format!("Edit attribute {}", r.tag)).role(TypeRole::BodyStrong).show(ui);
             let edit = |key: &str, v: Value| json!({ "name": block, "action": "edit", "tag": r.tag, key: v });
-            egui::Grid::new("battman_edit").num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
+            Grid::new(&[ColumnWidth::Content; 2]).fit(GridFit::Fixed).id_salt("battman_edit").show(ui, |ui, _| {
                 if let Some(v) = text_field(ui, egui::Id::unique(("battman_tag", &block, &r.tag)), &r.tag, "Tag") {
                     action = act(edit("newTag", json!(v)), apply);
                     sel = Some(v.trim().to_ascii_uppercase());
                 }
-                ui.end_row();
+
                 if let Some(v) = text_field(ui, egui::Id::unique(("battman_prompt", &block, &r.tag)), &r.prompt, "Prompt") {
                     action = act(edit("prompt", json!(v)), apply);
                 }
-                ui.end_row();
+
                 if let Some(v) = text_field(ui, egui::Id::unique(("battman_default", &block, &r.tag)), &r.default, "Default") {
                     action = act(edit("default", json!(v)), apply);
                 }
-                ui.end_row();
+
                 Text::new("Mode").show(ui);
-                ui.horizontal(|ui| {
+                UiRow::new().show(ui, |ui, _| {
                     let (mut inv, mut con) = (r.invisible, r.constant);
                     if Checkbox::new(Bind::bound(&mut inv)).label("Invisible").show(ui).response.changed() {
                         action = act(edit("invisible", json!(inv)), apply);
@@ -183,12 +186,12 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
                         action = act(edit("constant", json!(con)), apply);
                     }
                 });
-                ui.end_row();
+
                 let height = text_field(ui, egui::Id::unique(("battman_height", &block, &r.tag)), &fmt_num(r.height), "Height");
                 if let Some(h) = height.and_then(|v| v.trim().parse::<f64>().ok()).filter(|h| h.is_finite() && *h > 0.0) {
                     action = act(edit("height", json!(h)), apply);
                 }
-                ui.end_row();
+
                 Text::new("Layer").show(ui);
                 let choices = layers.iter().map(|l| Entry::new(l.clone(), l.clone())).collect::<Vec<_>>();
                 let mut layer = r.layer.clone();
@@ -196,10 +199,9 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
                 if layer != r.layer {
                     action = act(edit("layer", json!(layer)), apply);
                 }
-                ui.end_row();
             });
         }
-        ui.separator();
+        crate::dialogs::rule(ui);
         Checkbox::new(Bind::bound(&mut apply)).label("Apply changes to existing references").show(ui);
     });
     set_temp(ctx, "battman_block", block);

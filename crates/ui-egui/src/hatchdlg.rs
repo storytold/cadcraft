@@ -5,18 +5,19 @@
 use cadcraft_color::Color;
 use cadcraft_doc::{Drawing, EntityKind, Handle, Space};
 use cadcraft_engine::{HatchPicks, PickMode};
+use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Checkbox, Radio, RadioGroup};
 use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer, Sizing};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::Text;
+use craft::ui::layout_components::Row;
 use craft::ui::style::TypeRole;
 use craft::ui::text::{NumberField, NumberFit, TextField};
 use egui::vec2;
 use serde_json::{Value, json};
 
 use crate::CadApp;
-use crate::theme::Tokens;
 
 /// The gradient shapes the dialog offers; each can also be inverted (`INV` + name).
 pub(crate) const SHAPES: [&str; 5] = ["LINEAR", "CYLINDER", "CURVED", "SPHERICAL", "HEMISPHERICAL"];
@@ -604,10 +605,10 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             });
         });
         if let Some(e) = &st.error {
-            ui.colored_label(Tokens::get().warn, e);
+            Text::new(e.to_string()).tone(Tone::Warn).show(ui);
         }
-        ui.separator();
-        ui.horizontal(|ui| {
+        crate::dialogs::rule(ui);
+        Row::new().show(ui, |ui, _| {
             let valid = st.fill.gradient || st.custom.as_ref().is_none_or(|draft| draft.encode().is_some());
             let ready = valid && (!st.edit.is_empty() || !(st.points.is_empty() && st.handles.is_empty()));
             if Button::new(crate::tl!("OK")).enabled(ready).show(ui).clicked() {
@@ -713,14 +714,14 @@ fn custom_pattern_ui(ui: &mut egui::Ui, custom: &mut Option<CustomPattern>, capt
         *action = Action::SavePattern;
     }
     if !valid {
-        ui.colored_label(Tokens::get().warn, crate::tl!("Check the pattern name, spacing and dash values."));
+        Text::new(crate::tl!("Check the pattern name, spacing and dash values.")).tone(Tone::Warn).show(ui);
     }
 }
 
 /// Pattern/gradient fill selector and its controls; an origin pick is reported through `action`.
 fn fill_ui(ui: &mut egui::Ui, f: &mut Fill, choices: &[cadcraft_engine::PatternChoice], saved_source: &mut Option<String>, action: &mut Action) {
     f.gradient = crate::dialogs::page_tabs(ui, crate::tl!("Hatch"), usize::from(f.gradient), [crate::tl!("Pattern"), crate::tl!("Gradient")]) == 1;
-    ui.separator();
+    crate::dialogs::rule(ui);
     if f.gradient {
         egui::Grid::new("hatch_gradient").num_columns(2).min_col_width(48.0).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
             Text::new(crate::tl!("Color 1")).show(ui);
@@ -737,10 +738,10 @@ fn fill_ui(ui: &mut egui::Ui, f: &mut Fill, choices: &[cadcraft_engine::PatternC
             let choices = SHAPES.map(|k| Entry::new(k.to_string(), shape_label(k)));
             crate::framework::select(crate::tl!("Shape"), Bind::bound(&mut f.shape), &choices).show(ui);
             ui.end_row();
-            ui.label("");
+            Text::new("").show(ui);
             Checkbox::new(Bind::bound(&mut f.inverted)).label(crate::tl!("Inverted")).show(ui);
             ui.end_row();
-            ui.label("");
+            Text::new("").show(ui);
             Checkbox::new(Bind::bound(&mut f.centered)).label(crate::tl!("Centered")).show(ui);
             ui.end_row();
             Text::new(crate::tl!("Angle")).show(ui);
@@ -782,7 +783,7 @@ fn fill_ui(ui: &mut egui::Ui, f: &mut Fill, choices: &[cadcraft_engine::PatternC
             ui.end_row();
         });
     }
-    ui.separator();
+    crate::dialogs::rule(ui);
     Text::new(crate::tl!("Hatch origin")).role(TypeRole::BodyStrong).show(ui);
     RadioGroup::new(crate::tl!("Hatch origin"), Bind::bound(&mut f.specified)).show(ui, |ui, _| {
         Radio::new(false).label(crate::tl!("Use current origin")).show(ui);
@@ -822,7 +823,7 @@ fn options_ui(ui: &mut egui::Ui, st: &mut HatchDlgState, action: &mut Action) {
         if Button::new(crate::tl!("Add: Select objects")).show(ui).clicked() {
             *action = Action::Pick(PickMode::Objects);
         }
-        ui.horizontal(|ui| {
+        Row::new().show(ui, |ui, _| {
             Text::new(crate::tf!("Boundaries picked: {n}", n = st.points.len() + st.handles.len())).show(ui);
             let any = !(st.points.is_empty() && st.handles.is_empty());
             if Button::new(crate::tl!("Clear")).enabled(any).show(ui).clicked() {
@@ -846,7 +847,7 @@ fn options_ui(ui: &mut egui::Ui, st: &mut HatchDlgState, action: &mut Action) {
             });
             Text::new(crate::tl!("Select boundaries to remove")).show(ui);
         }
-        ui.separator();
+        crate::dialogs::rule(ui);
     }
     Text::new(crate::tl!("Options")).role(TypeRole::BodyStrong).show(ui);
     Checkbox::new(Bind::bound(&mut st.fill.associative)).label(crate::tl!("Associative")).show(ui);

@@ -5,7 +5,7 @@ use cadcraft_doc::EntityKind;
 use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing};
-use craft::ui::display::Text;
+use craft::ui::display::{Shade, Text};
 use craft::ui::form::{SliderField, SliderFieldLayout};
 use craft::ui::popover::Popover;
 use craft::ui::text::TextField;
@@ -582,7 +582,7 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
             egui::ScrollArea::vertical().id_salt("layer_states_menu").max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
                 let mut rows = Vec::with_capacity(d.layer_states.len());
                 for (i, s) in d.layer_states.iter().enumerate() {
-                    let row = ui.selectable_label(shown == Some(i), &s.name);
+                    let row = crate::dialogs::choice(ui, s.name.clone(), shown == Some(i), false).response.clone();
                     if row.clicked() {
                         restore_state = Some(s.name.clone());
                         ui.close();
@@ -592,7 +592,7 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
                 }
                 arrow_through_layer_names(ui, &rows, combo_focused, shown, layer_key(ui.ctx()));
                 if d.layer_states.is_empty() {
-                    ui.label(egui::RichText::new(crate::tl!("No saved layer states")).color(t.text_dim));
+                    Text::new(crate::tl!("No saved layer states")).shade(Shade::Muted).show(ui);
                 }
             });
         });
@@ -774,26 +774,33 @@ struct PendingMulti {
 /// references had when it was typed: when any of them changed since (an ATTEDIT, an undo) the text
 /// is dropped and `stale` set, as [`attr_field`] does for one reference, rather than written over the
 /// new values.
-fn several_attr_field(ui: &mut egui::Ui, id: egui::Id, shown: &str, seen: u64, stale: &mut bool) -> Option<String> {
+fn several_attr_field(ui: &mut egui::Ui, id: egui::Id, tag: &str, shown: &str, seen: u64, stale: &mut bool) -> Option<String> {
     let te = id.with("te");
-    let w = ui.available_width();
     let pending = ui.data(|d| d.get_temp::<PendingMulti>(id));
-    if let Some(p) = pending.as_ref().filter(|p| p.seen != seen) {
-        *stale |= p.text != p.shown;
-        ui.data_mut(|d| d.remove::<PendingMulti>(id));
-        ui.memory_mut(|m| m.surrender_focus(te));
-        let mut buf = shown.to_string();
-        ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut buf).id(te).font(crate::theme::body()).interactive(false));
-        return None;
-    }
-    let mut buf = pending.map_or_else(|| shown.to_string(), |p| p.text);
-    let resp = ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut buf).id(te).font(crate::theme::body()));
-    if ui.memory(|m| m.has_focus(te)) {
-        ui.data_mut(|d| d.insert_temp(id, PendingMulti { seen, shown: shown.to_string(), text: buf.clone() }));
+    let replaced = pending.as_ref().is_some_and(|p| p.seen != seen);
+    let mut buf = match pending {
+        Some(p) if replaced => {
+            *stale |= p.text != p.shown;
+            shown.to_owned()
+        }
+        Some(p) => p.text,
+        None => shown.to_owned(),
+    };
+    let resp = TextField::new(tag.to_owned(), Bind::bound(&mut buf))
+        .id(te)
+        .edit_target(seen)
+        .enabled(!replaced)
+        .sizing(Sizing::FillWidth)
+        .limit(None)
+        .submits()
+        .show(ui);
+    let committed = resp.events.committed();
+    if !replaced && committed.is_none() && craft::ui::runtime::focus::is_focused(ui.ctx(), te) {
+        ui.data_mut(|d| d.insert_temp(id, PendingMulti { seen, shown: shown.to_string(), text: buf }));
     } else {
         ui.data_mut(|d| d.remove::<PendingMulti>(id));
     }
-    (resp.lost_focus() && buf != shown).then_some(buf)
+    committed.filter(|text| !replaced && text.as_str() != shown).cloned()
 }
 
 /// Drop pending text when the row changed or disappeared. Return true if the field must ignore this frame's input.
@@ -1334,7 +1341,7 @@ fn several_attribute_rows(
                     ui.memory_mut(|m| m.surrender_focus(id.with("te")));
                 }
                 value_box(ui, &value.replace('\n', " "), false, false);
-            } else if let Some(v) = several_attr_field(ui, id, value, *seen, stale) {
+            } else if let Some(v) = several_attr_field(ui, id, tag, value, *seen, stale) {
                 *att_set = Some(json!({ "handles": ids, "values": { tag.clone(): v } }));
             }
         });
@@ -1587,7 +1594,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                         craft::ui::runtime::overlay::close_popups(ui.ctx());
                     }
                 }
-                ui.separator();
+                crate::dialogs::rule(ui);
                 // A fixed percentage, committed when the drag or edit ends.
                 let cur = tr.parse::<u8>().ok();
                 let pct = SliderField::new(

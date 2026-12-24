@@ -12,6 +12,7 @@
 
 use craft::ui::contract::overlay::Anchor;
 use craft::ui::contract::{Props as _, Show, ShowContainer, Trigger};
+use craft::ui::display::Divider;
 use craft::ui::menu::{Menu, MenuItem};
 use egui::{Color32, CursorIcon, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use serde_json::json;
@@ -287,14 +288,14 @@ fn ucs_menu(app: &mut CadApp, ui: &mut egui::Ui, popup: Menu<'_>) {
             action = Some(("ucs.world", json!({})));
         }
         for n in &names {
-            if MenuItem::new(n.clone()).radio_mark(current.eq_ignore_ascii_case(n)).show(ui).ran {
+            if MenuItem::new(n.replace('&', "&&")).radio_mark(current.eq_ignore_ascii_case(n)).show(ui).ran {
                 action = Some(("ucs", json!({"option": "named", "action": "restore", "name": n})));
             }
         }
         if !u.is_world() && current.is_empty() {
             MenuItem::new("Unnamed").radio_mark(true).enabled(false).show(ui);
         }
-        ui.separator();
+        Divider::horizontal().show(ui);
         if MenuItem::new("Hide UCS Icon").show(ui).ran {
             action = Some(("ui.toggle.ucsicon", json!({"on": false})));
         }

@@ -6,6 +6,10 @@
 //! the command. The dialogs read the drawing and change it only through the same commands
 //! (`app.run`), so every change is undoable and scriptable.
 
+use craft::behavior::ColumnWidth;
+use craft::theme::variant::Tone;
+use craft::ui::layout::GridFit;
+use craft::ui::layout_components::{Grid, Row};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use craft::ui::buttons::Button;
@@ -13,7 +17,6 @@ use craft::ui::choice::{Checkbox, Radio, RadioGroup};
 use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer, Sizing, Trigger};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::{Shade, Text};
-use craft::ui::layout_components::Row;
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::style::TypeRole;
 use craft::ui::text::{NumberField, TextField};
@@ -168,7 +171,7 @@ fn linetype(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         egui::Id::unique("Linetype Manager"),
         Dialog::new("Linetype Manager").opened(Bind::bound(open)).resizable(true).overlay(|layer| layer.size(vec2(520.0, 380.0))),
         |ui| {
-            ui.horizontal(|ui| {
+            Row::new().show(ui, |ui, _| {
                 let load = Button::new(crate::tl!("Load...")).show(ui);
                 Menu::new(crate::tl!("Load...")).id_salt("ltmgr_load").opened_by(&load, Trigger::Click).show(ui, |ui, _| {
                     if library.is_empty() {
@@ -198,7 +201,7 @@ fn linetype(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                 }
             });
             Text::new(format!("Current linetype: {current}")).shade(Shade::Muted).show(ui);
-            ui.separator();
+            crate::dialogs::rule(ui);
             egui::ScrollArea::vertical().max_height(240.0).auto_shrink([false, true]).show(ui, |ui| {
                 egui::Grid::new("ltmgr_grid").striped(true).min_col_width(120.0).num_columns(3).spacing(vec2(16.0, 4.0)).show(ui, |ui| {
                     for h in ["Linetype", "Appearance", "Description"] {
@@ -222,8 +225,8 @@ fn linetype(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                     }
                 });
             });
-            ui.separator();
-            ui.horizontal(|ui| {
+            crate::dialogs::rule(ui);
+            Row::new().show(ui, |ui, _| {
                 let label = Text::new("Global scale factor").show(ui);
                 if let Some(v) = num_field(ui, "ltmgr_scale", ltscale, Some(label.id)).filter(|v| *v > 0.0) {
                     action = Some(("ltscale", json!({ "scale": v })));
@@ -332,7 +335,7 @@ fn point_style(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action
             }
         });
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
+        Row::new().show(ui, |ui, _| {
             let label = Text::new("Point Size").show(ui);
             if let Some(v) = num_field(ui, "ptype_size", size, Some(label.id)).filter(|v| *v > 0.0) {
                 action = set(mode, v, rel);
@@ -442,7 +445,6 @@ fn mleader_style(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Acti
 /// A style list (set current, new) beside the selected style's properties. `cmd` takes
 /// `{name, <field>: value, current?}`.
 fn style_manager(ctx: &egui::Context, open: &mut bool, title: &str, cmd: &'static str, current: &str, styles: &[Style]) -> Action {
-    let t = Tokens::get();
     let sel_key = format!("{cmd}_sel");
     let new_key = format!("{cmd}_new");
     let err_key = format!("{cmd}_err");
@@ -459,7 +461,7 @@ fn style_manager(ctx: &egui::Context, open: &mut bool, title: &str, cmd: &'stati
             .overlay(|layer| layer.size(vec2(540.0, if cmd == "tablestyle" { 200.0 } else { 228.0 }))),
         |ui| {
             Text::new(format!("Current style: {current}")).shade(Shade::Muted).show(ui);
-            ui.separator();
+            crate::dialogs::rule(ui);
             ui.columns(2, |cols| {
                 let [left, right] = cols else { return };
                 Text::new("Styles").role(TypeRole::BodyStrong).show(left);
@@ -494,7 +496,7 @@ fn style_manager(ctx: &egui::Context, open: &mut bool, title: &str, cmd: &'stati
                 });
                 Text::new(format!("Properties of {sel}")).role(TypeRole::BodyStrong).show(right);
                 if let Some(err) = &err_msg {
-                    right.colored_label(t.warn, err);
+                    Text::new(err.to_string()).tone(Tone::Warn).show(right);
                 }
                 let Some(style) = styles.iter().find(|s| s.name == sel) else { return };
                 egui::ScrollArea::vertical().id_salt((cmd, "props_scroll")).max_height(200.0).auto_shrink([false, true]).show(right, |right| {
@@ -525,7 +527,7 @@ fn style_manager(ctx: &egui::Context, open: &mut bool, title: &str, cmd: &'stati
                                     }
                                 }
                                 Field::Bool(key, label, v) => {
-                                    ui.label("");
+                                    Text::new("").show(ui);
                                     let mut b = *v;
                                     Checkbox::new(Bind::bound(&mut b)).label((*label).to_string()).show(ui).response.changed().then(|| {
                                         err_msg = None;
@@ -836,13 +838,13 @@ fn size_rows(ui: &mut egui::Ui, page: &cadcraft_doc::PageSetup, unit_mm: f64, id
         ui.end_row();
     }
     if wrong {
-        ui.label("");
+        Text::new("").show(ui);
         let text = if inches {
             crate::tf!("Type a size from {min} to {max} in", min = fmt_num(1.0 / 25.4), max = fmt_num(max / 25.4))
         } else {
             crate::tf!("Type a size from {min} to {max} mm", min = 1, max = fmt_num(max))
         };
-        let shown = ui.colored_label(Tokens::get().warn, text);
+        let shown = Text::new(text.to_string()).tone(Tone::Warn).show(ui);
         ui.ctx().accesskit_node_builder(shown.id, |node| node.set_live(egui::accesskit::Live::Polite));
         ui.end_row();
     }
@@ -1040,7 +1042,7 @@ fn page_rows(
         change = Some(("plotArea", json!(value)));
     }
     ui.end_row();
-    ui.label("");
+    Text::new("").show(ui);
     let mut fit = page.scale_to_fit;
     if Checkbox::new(Bind::bound(&mut fit)).label(crate::tl!("Fit to paper")).show(ui).response.changed() {
         change = Some(("scaleToFit", json!(fit)));
@@ -1057,7 +1059,7 @@ fn page_rows(
             });
         ui.end_row();
         for (i, label) in [(0, crate::tl!("X offset (mm)")), (1, crate::tl!("Y offset (mm)"))] {
-            let field_label = ui.label(label);
+            let field_label = Text::new(label.to_string()).show(ui);
             ui.add_enabled_ui(supported && !*center, |ui| {
                 if let Some(v) = num_field(ui, ("plot_offset", i), offset_mm[i], Some(field_label.id)) {
                     offset_mm[i] = v;
@@ -1068,8 +1070,8 @@ fn page_rows(
             ui.end_row();
         }
         if supported && !*center && offset_mm.iter().any(|v| !v.is_finite() || v.abs() > cadcraft_render::paper::MAX_PLOT_OFFSET_MM) {
-            ui.label("");
-            ui.colored_label(Tokens::get().warn, crate::tl!("Offsets must be within ±100000 mm"));
+            Text::new("").show(ui);
+            Text::new(crate::tl!("Offsets must be within ±100000 mm")).tone(Tone::Warn).show(ui);
             ui.end_row();
         }
     }
@@ -1085,20 +1087,20 @@ fn page_rows(
         ui.end_row();
     }
     if rows.center {
-        ui.label("");
+        Text::new("").show(ui);
         let mut center = page.center;
         if Checkbox::new(Bind::bound(&mut center)).label(crate::tl!("Center the plot")).show(ui).response.changed() {
             change = Some(("center", json!(center)));
         }
         ui.end_row();
     }
-    ui.label("");
+    Text::new("").show(ui);
     let mut lw = page.lineweights;
     if Checkbox::new(Bind::bound(&mut lw)).label(crate::tl!("Plot object lineweights")).show(ui).response.changed() {
         change = Some(("lineweights", json!(lw)));
     }
     ui.end_row();
-    ui.label("");
+    Text::new("").show(ui);
     let mut transparency = page.plot_transparency;
     if Checkbox::new(Bind::bound(&mut transparency))
         .label(crate::tl!("Plot transparency"))
@@ -1111,7 +1113,7 @@ fn page_rows(
     }
     ui.end_row();
     let label = Text::new(crate::tl!("Plot style table")).show(ui);
-    ui.horizontal(|ui| {
+    Row::new().show(ui, |ui, _| {
         let mut tables = vec![Entry::new("None".to_owned(), crate::tl!("None"))];
         tables.extend(choices.styles.iter().map(|n| Entry::new(n.clone(), n.clone())));
         let current =
@@ -1552,19 +1554,21 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     let (mut cancel, mut action, mut pick, mut preview) = (false, None, false, false);
     let mut menu = None;
     crate::dialogs::placed_tool(ctx, egui::Id::unique("Plot"), Dialog::new(crate::tl!("Plot")).opened(Bind::bound(open)), |ui| {
-        egui::Grid::new("plot_target").num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
+        Grid::new(&[ColumnWidth::Content; 2]).fit(GridFit::Fixed).id_salt("plot_target").show(ui, |ui, _| {
             Text::new(crate::tl!("Layout")).show(ui);
             let layouts = targets.iter().map(|n| Entry::new(n.clone(), shown(n))).collect::<Vec<_>>();
-            let layout = crate::framework::select(crate::tl!("Layout"), Bind::bound(&mut st.target), &layouts).show(ui);
-            if layout.events.committed().is_some() {
+            let layout = crate::framework::select(crate::tl!("Layout"), Bind::given(st.target.clone()), &layouts).show(ui);
+            if let Some(target) = layout.events.committed() {
+                st.target.clone_from(target);
                 st.page = plot_page(d, &st.target);
                 st.sheets = vec![st.target.clone()];
             }
-            ui.end_row();
         });
         // Several sheets in one PDF: tick them here. Each plots with its own page setup.
-        egui::CollapsingHeader::new(crate::tl!("Plot several sheets")).id_salt("plot_several").default_open(st.sheets.len() > 1).show(ui, |ui| {
-            ui.horizontal(|ui| {
+        let sheets_id = ui.scope_id().with("plot_several");
+        let mut expanded = ui.data(|d| d.get_temp(sheets_id)).unwrap_or(st.sheets.len() > 1);
+        craft::ui::sections::Section::new(crate::tl!("Plot several sheets")).id(sheets_id).open(Bind::bound(&mut expanded)).show(ui, |ui, _| {
+            Row::new().show(ui, |ui, _| {
                 if Button::new(crate::tl!("All layouts"))
                     .show(ui)
                     .response
@@ -1594,8 +1598,9 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                 }
             });
         });
+        ui.data_mut(|d| d.insert_temp(sheets_id, expanded));
         let several = st.sheets.len() > 1;
-        ui.separator();
+        crate::dialogs::rule(ui);
         if several {
             Text::new(crate::tf!(
                 "{n} sheets in one PDF, each with its own page setup (change them in the Page Setup Manager):",
@@ -1604,7 +1609,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
             .shade(Shade::Muted)
             .show(ui);
             for n in &st.sheets {
-                ui.label(sheet_summary(d, n));
+                Text::new(sheet_summary(d, n)).show(ui);
             }
         }
         if !several {
@@ -1640,8 +1645,8 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                     }
                     if model && st.page.plot_area == "window" {
                         for (i, label) in [(0, crate::tl!("First corner")), (2, crate::tl!("Opposite corner"))] {
-                            ui.label(label);
-                            ui.horizontal(|ui| {
+                            Text::new(label.to_string()).show(ui);
+                            Row::new().show(ui, |ui, _| {
                                 for (j, axis) in ["X", "Y"].iter().enumerate() {
                                     let axis_label = Text::new((*axis).to_string()).show(ui);
                                     let k = i + j;
@@ -1654,7 +1659,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                             });
                             ui.end_row();
                         }
-                        ui.label("");
+                        Text::new("").show(ui);
                         pick = Button::new(crate::tl!("Window <"))
                             .show(ui)
                             .response
@@ -1666,7 +1671,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                 sheet_sketch(ui, &st.page, &t);
             });
         }
-        ui.separator();
+        crate::dialogs::rule(ui);
         // After the size rows, so text they dropped this pass no longer holds the buttons.
         let sized = !size_invalid(ctx, salt, unit_mm);
         if !sized {
@@ -1863,45 +1868,41 @@ fn constraint_settings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -
         if Checkbox::new(Bind::bound(&mut bars)).label("Show constraint bars").show(ui).response.changed() {
             action = set("barsVisible", json!(bars));
         }
-        ui.horizontal(|ui| {
+        Row::new().show(ui, |ui, _| {
             let label = Text::new("Constraint bar transparency (%)").show(ui);
             if let Some(v) = num_field(ui, "csettings_transp", f64::from(s.bar_transparency), Some(label.id)) {
                 action = set("barTransparency", json!(v));
             }
         });
-        ui.separator();
+        crate::dialogs::rule(ui);
         Text::new("Dimensional").role(TypeRole::Heading).show(ui);
         let mut dims = s.dims_visible;
         if Checkbox::new(Bind::bound(&mut dims)).label("Show dynamic constraints").show(ui).response.changed() {
             action = set("dimsVisible", json!(dims));
         }
-        ui.separator();
+        crate::dialogs::rule(ui);
         Text::new("AutoConstrain").role(TypeRole::Heading).show(ui);
         Text::new("Constraint types AUTOCONSTRAIN applies").shade(Shade::Muted).show(ui);
-        egui::Grid::new("csettings_types").num_columns(3).show(ui, |ui| {
-            for (i, ty) in types.iter().enumerate() {
+        Grid::new(&[ColumnWidth::Content; 3]).fit(GridFit::Fixed).id_salt("csettings_types").show(ui, |ui, _| {
+            for ty in &types {
                 let mut on = s.auto_types.iter().any(|a| a.eq_ignore_ascii_case(ty));
                 if Checkbox::new(Bind::bound(&mut on)).label(ty.as_str().to_string()).show(ui).response.changed() {
                     let list: Vec<&String> =
                         types.iter().filter(|x| if *x == ty { on } else { s.auto_types.iter().any(|a| a.eq_ignore_ascii_case(x)) }).collect();
                     action = set("autoTypes", json!(list));
                 }
-                if i % 3 == 2 {
-                    ui.end_row();
-                }
             }
         });
-        egui::Grid::new("csettings_tol").num_columns(2).min_col_width(154.0).show(ui, |ui| {
+        Grid::new(&[ColumnWidth::Content; 2]).fit(GridFit::Fixed).id_salt("csettings_tol").show(ui, |ui, _| {
             let label = Text::new("Distance tolerance").show(ui);
             if let Some(v) = num_field(ui, "csettings_dist", s.distance_tolerance, Some(label.id)) {
                 action = set("distanceTolerance", json!(v));
             }
-            ui.end_row();
+
             let label = Text::new("Angle tolerance (degrees)").show(ui);
             if let Some(v) = num_field(ui, "csettings_angle", s.angle_tolerance, Some(label.id)) {
                 action = set("angleTolerance", json!(v));
             }
-            ui.end_row();
         });
     });
     action

@@ -8,11 +8,11 @@ use cadcraft_doc::{Handle, Layer, Lineweight};
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer as _, Sizing};
 use craft::ui::dialog::Dialog;
-use craft::ui::display::{Shade, Text};
+use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::runtime::focus::FocusRequest;
 use craft::ui::style::TypeRole;
 use craft::ui::text::{NumberField, TextField};
-use egui::{Color32, Rect, RichText, Sense, Stroke, pos2, vec2};
+use egui::{Color32, Rect, Sense, Stroke, pos2, vec2};
 use serde_json::{Value, json};
 
 use crate::CadApp;
@@ -85,7 +85,7 @@ pub fn color_palette(ui: &mut egui::Ui, id: egui::Id, current: Color, by: bool) 
     let mut out = None;
     tab = crate::dialogs::page_tabs(ui, crate::tl!("Color"), usize::from(tab), [crate::tl!("Index Color"), crate::tl!("True Color")]) as u8;
     ui.data_mut(|d| d.insert_temp(tab_id, tab));
-    ui.separator();
+    crate::dialogs::rule(ui);
     let cell = |ui: &mut egui::Ui, color: Color, out: &mut Option<Color>| {
         let size = 11.0;
         let (r, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
@@ -138,33 +138,46 @@ pub fn color_palette(ui: &mut egui::Ui, id: egui::Id, current: Color, by: bool) 
     } else {
         let rid = id.with("rgb");
         let start = current.resolve(Color::Index(7), Color::Index(7));
-        let mut c = ui.data_mut(|d| d.get_temp::<[u8; 3]>(rid)).unwrap_or([start.0, start.1, start.2]);
-        let mut c32 = Color32::from_rgb(c[0], c[1], c[2]);
-        egui::color_picker::color_picker_color32(ui, &mut c32, egui::color_picker::Alpha::Opaque);
-        c = [c32.r(), c32.g(), c32.b()];
-        ui.horizontal(|ui| {
-            for (i, l) in ["R", "G", "B"].iter().enumerate() {
-                Text::new((*l).to_string()).show(ui);
-                if let Some(v) = c.get_mut(i) {
-                    let channel = NumberField::named(*l, Bind::given(f64::from(*v)))
-                        .range(0.0..=255.0)
-                        .whole_only(true)
-                        .max_decimals(0)
-                        .sizing(Sizing::Content)
-                        .show(ui);
-                    if let Some(value) = channel.edit.value() {
-                        *v = *value as u8;
-                    }
-                }
-            }
-        });
-        ui.data_mut(|d| d.insert_temp(rid, c));
+        let mut color = ui.data(|d| d.get_temp::<Color32>(rid)).unwrap_or_else(|| rgb32(start));
+        spectrum(ui, &mut color);
         if Button::new(crate::tl!("Apply true color")).show(ui).clicked() {
-            out = Some(Color::True(cadcraft_color::Rgb(c[0], c[1], c[2])));
-            ui.data_mut(|d| d.remove::<[u8; 3]>(rid));
+            out = Some(Color::True(Rgb(color.r(), color.g(), color.b())));
+            ui.data_mut(|d| d.remove::<Color32>(rid));
+        } else {
+            ui.data_mut(|d| d.insert_temp(rid, color));
         }
     }
     out
+}
+
+/// CAD true colours have no alpha. The compact picker supplies the channel
+/// fields and the hex editor as well as the hue and saturation controls.
+fn spectrum(ui: &mut egui::Ui, color: &mut Color32) -> bool {
+    use craft::color_ui::ui::{ColorPicker, PickedColor};
+    let mut picked = PickedColor::rgb((*color).into());
+    let _ = ColorPicker::new(crate::tl!("Color"), Bind::bound(&mut picked)).alpha(false).eyedropper(false).hex_unfocused(true).show(ui);
+    let next = Color32::from(picked.color);
+    let changed = next != *color;
+    *color = next;
+    changed
+}
+
+/// An editable true-colour swatch for preferences and formatted text.
+pub(crate) fn true_color(ui: &mut egui::Ui, color: Color32, label: Option<egui::Id>) -> Option<Color32> {
+    let name = crate::tl!("Color");
+    let well = craft::ui::choice::Swatch::new(name, craft::theme::Srgba::from(color)).show(ui);
+    if let Some(label) = label {
+        well.response.clone().labelled_by(label);
+    }
+    let mut next = color;
+    let mut changed = false;
+    craft::ui::popover::Popover::new(name, Bind::kept())
+        .id(well.response.id.with("rgb"))
+        .overlay(|overlay| overlay.opened_by(&well.response, craft::ui::contract::Trigger::Click))
+        .show(ui, |ui, _| {
+            changed = spectrum(ui, &mut next);
+        });
+    changed.then_some(next)
 }
 
 /// A small horizontal bar showing a lineweight.
@@ -229,7 +242,6 @@ pub(crate) fn natural_lower(s: &str) -> String {
 
 /// The Layer Properties Manager window.
 pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
-    let t = Tokens::get();
     let sid = egui::Id::unique("lpm_state");
     let mut st: LpmState = ctx.data_mut(|d| d.get_temp(sid)).unwrap_or_default();
     let mut actions: Vec<(&str, Value)> = Vec::new();
@@ -288,7 +300,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 {
                     actions.push(("layer.current", json!({ "name": s })));
                 }
-                ui.separator();
+                Divider::vertical().show(ui);
                 // Layer states.
                 Text::new(crate::tl!("Layer State")).show(ui);
                 let label = st.state_sel.clone().unwrap_or_else(|| crate::tl!("Unsaved Layer State").into());
@@ -339,7 +351,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     ui.add_space(18.0);
                 });
             });
-            ui.separator();
+            crate::dialogs::rule(ui);
             // The overlay can scroll the entire form. Reserve the summary row
             // before sizing the table so it stays visible below the scrollbar.
             let footer = ui.text_style_height(&egui::TextStyle::Small) + 4.0 * ui.spacing().item_spacing.y;
@@ -365,7 +377,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                         Text::new(crate::tf!("Viewport {id}", id = h.hex())).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
                     }
                 });
-                ui.separator();
+                Divider::vertical().show(ui);
                 // ----- the table -----
                 ui.vertical(|ui| {
                     egui::ScrollArea::both().id_salt("lpm_table").auto_shrink([false, false]).max_height(avail).show(ui, |ui| {
@@ -381,13 +393,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                                 for h in &cols {
                                     if *h == "Name" {
                                         let arrow = if st.sort_desc { " ▼" } else { " ▲" };
-                                        if ui
-                                            .add(
-                                                egui::Label::new(RichText::new(format!("{}{arrow}", crate::tl!("Name"))).strong())
-                                                    .sense(Sense::click()),
-                                            )
-                                            .clicked()
-                                        {
+                                        if crate::dialogs::choice(ui, format!("{}{arrow}", crate::tl!("Name")), false, true).clicks > 0 {
                                             st.sort_desc = !st.sort_desc;
                                         }
                                     } else {
@@ -416,18 +422,17 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     });
                 });
             });
-            ui.separator();
+            crate::dialogs::rule(ui);
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(crate::tf!(
-                        "Layers displayed: {shown} of {total}.   Current layer: {layer}",
-                        shown = shown.len(),
-                        total = total,
-                        layer = cur
-                    ))
-                    .small()
-                    .color(t.text_dim),
-                );
+                Text::new(crate::tf!(
+                    "Layers displayed: {shown} of {total}.   Current layer: {layer}",
+                    shown = shown.len(),
+                    total = total,
+                    layer = cur
+                ))
+                .role(TypeRole::Caption)
+                .shade(Shade::Muted)
+                .show(ui);
             });
         },
     );
@@ -523,7 +528,7 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
                 }
             }
             if !library.is_empty() {
-                ui.separator();
+                crate::dialogs::rule(ui);
                 let load = Button::new(crate::tl!("Load...")).show(ui).response;
                 craft::ui::menu::Menu::new(crate::tl!("Load..."))
                     .id_salt(("linetype_load", &name))
@@ -662,8 +667,9 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
             }
         }
         _ => {
-            let text = if l.description.is_empty() { RichText::new("—").color(t.text_faint) } else { RichText::new(&l.description) };
-            let r = ui.add_sized([200.0, 20.0], egui::Label::new(text).sense(Sense::click()).truncate());
+            let text = if l.description.is_empty() { "—" } else { &l.description };
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(200.0, 20.0), Sense::hover());
+            let r = craft::ui::buttons::ToggleButton::new(text.to_owned(), Bind::given(false)).show_at(ui, rect).response.clone();
             if r.on_hover_text(crate::tl!("Double-click to edit the description")).double_clicked() {
                 st.describing = Some((name.clone(), l.description.clone(), true));
             }

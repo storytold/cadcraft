@@ -5,6 +5,8 @@
 //! Recording a shortcut (click, press the keys, Esc to cancel) and the conflict rules come from
 //! the storey shortcuts of #1703 (@Alex-BB44).
 
+use craft::theme::variant::Tone;
+use craft::ui::style::TypeRole;
 use std::collections::BTreeMap;
 
 use craft::ui::buttons::{Button, ToggleButton};
@@ -12,11 +14,10 @@ use craft::ui::contract::{Bind, Props as _, Show};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::{Shade, Text};
 use craft::ui::text::TextField;
-use egui::{Key, KeyboardShortcut, Modifiers, RichText, vec2};
+use egui::{Key, KeyboardShortcut, Modifiers, vec2};
 use serde_json::{Value, json};
 
 use crate::CadApp;
-use crate::theme::Tokens;
 
 /// The user's shortcuts: command id → registry shortcut ("Cmd+Shift+K"). Empty: the command has
 /// none (its built-in one is removed).
@@ -397,7 +398,6 @@ fn label_of(id: &str) -> String {
 /// The Keyboard Shortcuts dialog: every command with its shortcut, a filter, a click to record a
 /// new one. Changes apply at once.
 pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
-    let t = Tokens::get();
     let mac = ctx.os().is_mac();
     let rec_id = egui::Id::unique(RECORDING);
     let filter_id = egui::Id::unique("user_keys_filter");
@@ -461,14 +461,14 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             egui::ScrollArea::vertical().max_height(360.0).auto_shrink([false, true]).show_rows(ui, row_h, rows.len(), |ui, range| {
                 for (id, label, detail) in rows.get(range).unwrap_or_default() {
                     ui.horizontal(|ui| {
-                        let cell = |ui: &mut egui::Ui, w: f32, text: RichText| {
+                        let cell = |ui: &mut egui::Ui, w: f32, text: Text| {
                             ui.allocate_ui_with_layout(vec2(w, row_h - 4.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                                 ui.set_width(w);
-                                ui.add(egui::Label::new(text).truncate());
+                                text.elide(craft::ui::display::Elide::End).show(ui);
                             });
                         };
-                        cell(ui, 190.0, RichText::new(label.as_str()));
-                        cell(ui, 140.0, RichText::new(detail.as_str()).color(t.text_dim).small());
+                        cell(ui, 190.0, Text::new(label.clone()));
+                        cell(ui, 140.0, Text::new(detail.clone()).shade(Shade::Muted).role(TypeRole::Caption));
                         let fixed = FIXED.contains(id);
                         let key = shown(&app.ui.shortcuts, id, default_key(id));
                         let text = if recording.as_deref() == Some(*id) {
@@ -511,22 +511,21 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             });
             match &note {
                 Some((n, true)) => {
-                    ui.colored_label(t.warn, n.as_str());
+                    Text::new(n.as_str().to_string()).tone(Tone::Warn).show(ui);
                 }
                 Some((n, false)) if !n.is_empty() => {
                     Text::new(n.as_str().to_string()).shade(Shade::Muted).show(ui);
                 }
                 _ => {}
             }
-            ui.separator();
+            crate::dialogs::rule(ui);
             ui.horizontal(|ui| {
                 reset_all = Button::new(crate::tl!("Reset to Defaults")).show(ui).clicked();
             });
-            ui.label(
-                RichText::new(crate::tl!("A shortcut you give wins over CADCraft's own. Changes apply at once and are kept for next time."))
-                    .color(t.text_dim)
-                    .small(),
-            );
+            Text::new(crate::tl!("A shortcut you give wins over CADCraft's own. Changes apply at once and are kept for next time."))
+                .shade(Shade::Muted)
+                .role(TypeRole::Caption)
+                .show(ui);
         },
     );
     if reset_all {

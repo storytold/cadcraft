@@ -382,3 +382,16 @@ fn compact_sizes_are_accepted_by_the_framework() {
     let sizes = craft::theme::AppSizes::parse(include_bytes!("sizes.json")).unwrap();
     assert!(!sizes.is_empty());
 }
+
+/// A drawing preview is rendered by the CAD engine and cached by its manager.
+/// Let Craft place and describe the texture without uploading a second copy.
+pub(crate) fn preview(ui: &mut egui::Ui, texture: &egui::TextureHandle, size: egui::Vec2) {
+    use craft::ui::{contract::Show as _, display::Picture, list::ThumbAspect};
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let aspect = ThumbAspect::of_size(size.x, size.y);
+    Picture::painter(crate::tl!("Preview"), aspect, |cx, rect| {
+        let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+        cx.with_draw(|draw| draw.texture(rect, texture.id(), uv));
+    })
+    .show_at(ui, rect);
+}

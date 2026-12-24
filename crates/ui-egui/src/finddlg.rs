@@ -9,18 +9,21 @@
 //! Everything the engine cannot answer is left out rather than faked: the search covers the
 //! current space, and the note under the switches says so in as many words.
 
+use craft::behavior::ColumnWidth;
 use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Props, Show, Sizing};
+use craft::ui::contract::{Bind, Props, Show, ShowContainer as _, Sizing};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::{Shade, Text};
+use craft::ui::layout::GridFit;
+use craft::ui::layout_components::{Grid, Row as UiRow};
+use craft::ui::primitives::Span;
 use craft::ui::style::TypeRole;
 use craft::ui::text::TextField;
-use egui::{Color32, Sense, TextFormat};
+use egui::{Color32, Sense};
 use serde_json::{Value, json};
 
 use crate::CadApp;
-use crate::theme::{self, Tokens};
 
 /// One object the search hit, as the engine reports it.
 #[derive(Clone, Default)]
@@ -156,7 +159,7 @@ fn replace(app: &mut CadApp, st: &mut State, only: Option<usize>) {
 
 /// The Find and Replace window.
 pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
-    let t = Tokens::get();
+    let t = crate::theme::Tokens::get();
     let sid = egui::Id::unique("find_state");
     let mut st: State = ctx.data_mut(|d| d.get_temp(sid)).unwrap_or_default();
     // A handle from an earlier drawing or space now names whatever object took its place; if
@@ -183,7 +186,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         egui::Id::unique("Find and Replace"),
         Dialog::new(crate::tl!("Find and Replace")).opened(Bind::bound(open)).resizable(true).overlay(|layer| layer.size(egui::vec2(480.0, 358.0))),
         |ui| {
-            egui::Grid::new("find_fields").num_columns(2).min_col_width(94.0).spacing(egui::vec2(10.0, 6.0)).show(ui, |ui| {
+            Grid::new(&[ColumnWidth::Content; 2]).fit(GridFit::Fixed).id_salt("find_fields").show(ui, |ui, _| {
                 Text::new(crate::tl!("Find what:")).show(ui);
                 let r = TextField::new(crate::tl!("Find what:"), Bind::bound(&mut st.find))
                     .limit(None)
@@ -195,7 +198,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 if r.submitted {
                     do_search = true;
                 }
-                ui.end_row();
+
                 Text::new(crate::tl!("Replace with:")).show(ui);
                 TextField::new(crate::tl!("Replace with:"), Bind::bound(&mut st.replace))
                     .limit(None)
@@ -203,15 +206,14 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     .placeholder(crate::tl!("Replacement text"))
                     .sizing(Sizing::FillWidth)
                     .show(ui);
-                ui.end_row();
             });
-            ui.horizontal(|ui| {
+            UiRow::new().show(ui, |ui, _| {
                 Checkbox::new(Bind::bound(&mut st.match_case)).label(crate::tl!("Match case")).show(ui);
                 Checkbox::new(Bind::bound(&mut st.whole_word)).label(crate::tl!("Whole words")).show(ui);
             });
             Text::new(crate::tl!("Searches the current space.")).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
             ui.add_space(2.0);
-            ui.separator();
+            crate::dialogs::rule(ui);
             let found = if st.rows.is_empty() { crate::tl!("Nothing found").to_string() } else { st.rows.len().to_string() };
             Text::new(format!("{} · {found}", crate::tl!("Results"))).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
             // The modeless overlay scrolls its body, so its available height
@@ -232,13 +234,9 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                                 });
                             });
                             let (before, hit, after) = row.pieces();
-                            let mut job = egui::text::LayoutJob::default();
-                            let plain = TextFormat { font_id: theme::small(), color: t.text, ..Default::default() };
-                            let marked = TextFormat { font_id: theme::mono(), color: accent(), ..Default::default() };
-                            job.append(&before, 0.0, plain.clone());
-                            job.append(&hit, 0.0, marked);
-                            job.append(&after, 0.0, plain);
-                            ui.add(egui::Label::new(job).wrap());
+                            Text::styled(vec![Span::new(before), Span::new(hit).mono().highlight(), Span::new(after)])
+                                .role(TypeRole::Caption)
+                                .show(ui);
                         });
                         let click = ui.interact(inner.response.rect, ui.scope_id().with(("find_row", i)), Sense::click());
                         if click.clicked() {
@@ -303,10 +301,4 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     } else {
         ctx.data_mut(|d| d.remove_temp::<State>(sid));
     }
-}
-
-/// The colour a hit is drawn in: the theme's point colour, the same orange the drawing uses for
-/// points and grips, so the highlight belongs to the drawing rather than to the interface.
-fn accent() -> Color32 {
-    Tokens::get().icon_point
 }

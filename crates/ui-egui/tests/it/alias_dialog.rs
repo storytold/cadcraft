@@ -223,7 +223,7 @@ fn filtering_reclaims_space_and_the_keyboard_can_open_the_form() {
     use egui::accesskit::Role;
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let mut h = harness(opened(), false);
-    let bounds = |h: &Harness<'_, CadApp>| h.get_by_role_and_label(Role::Window, "Command Aliases").rect();
+    let bounds = |h: &Harness<'_, CadApp>| h.get_by_role_and_label(Role::Dialog, "Command Aliases").rect();
     let full = bounds(&h);
     h.get_by_role_and_label(Role::TextInput, "Filter").focus();
     h.run_steps(2);

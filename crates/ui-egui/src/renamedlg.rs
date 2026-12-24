@@ -1,14 +1,16 @@
 //! Browse named drawing objects and apply the registered RENAME command.
 
 use cadcraft_doc::Drawing;
+use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, Props as _, Show};
+use craft::ui::contract::{Bind, Props as _, Show, ShowContainer as _};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::Text;
+use craft::ui::layout_components::Row;
 use craft::ui::text::TextField;
 use serde_json::json;
 
-use crate::{CadApp, theme::Tokens};
+use crate::CadApp;
 
 const TABLES: &[(&str, &str)] = &[
     ("block", "Blocks"),
@@ -137,9 +139,9 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             let edit = TextField::new(crate::tl!("New name"), Bind::bound(&mut st.new_name)).limit(None).submits().show(ui);
             edit.response.labelled_by(label.id);
             if let Some(msg) = &st.error {
-                ui.colored_label(Tokens::get().warn, msg);
+                Text::new(msg.to_string()).tone(Tone::Warn).show(ui);
             }
-            ui.horizontal(|ui| {
+            Row::new().show(ui, |ui, _| {
                 let ready = !st.selected.is_empty() && !st.new_name.trim().is_empty() && st.new_name.trim() != st.selected;
                 apply = Button::new(crate::tl!("Rename")).enabled(ready).show(ui).clicked() || (ready && edit.submitted);
                 close = Button::new(crate::tl!("Close")).show(ui).clicked();

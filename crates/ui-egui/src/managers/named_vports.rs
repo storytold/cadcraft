@@ -6,9 +6,10 @@
 use cadcraft_doc::{Space, VportConfig, VportTile};
 use cadcraft_engine::Input;
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, Props as _, Show as _};
+use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::{Shade, Text};
+use craft::ui::layout_components::Row;
 use egui::{Sense, Stroke, vec2};
 use serde_json::{Value, json};
 
@@ -64,7 +65,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
             } else {
                 Text::new("Saved model space configurations to place in this layout").shade(Shade::Muted).show(ui);
             }
-            ui.separator();
+            crate::dialogs::rule(ui);
             if configs.is_empty() {
                 Text::new("This drawing has no named viewport configurations.").show(ui);
             }
@@ -85,8 +86,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
                 let tiles = sel.as_ref().and_then(|s| configs.iter().find(|c| c.0 == *s)).map(|c| c.1.as_slice()).unwrap_or_default();
                 preview(ui, tiles, &t);
             });
-            ui.separator();
-            ui.horizontal(|ui| {
+            crate::dialogs::rule(ui);
+            Row::new().show(ui, |ui, _| {
                 let hint = if model { "Show this configuration's viewports" } else { "Place this configuration's viewports in the layout" };
                 if Button::new("Restore").enabled(sel.is_some()).show(ui).response.on_hover_text(hint).clicked() {
                     restore = true;
