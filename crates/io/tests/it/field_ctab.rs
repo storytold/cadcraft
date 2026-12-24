@@ -987,6 +987,30 @@ fn a_child_field_linked_from_elsewhere_is_kept() {
     assert_the_field_stays(&d);
 }
 
+#[test]
+fn a_shared_field_keeps_the_dictionary_its_xdata_names() {
+    let (mut d, _, dict) = one_field();
+    let b = d.add(&Space::Paper("S1".into()), Common::default(), EntityKind::Text(text("MODEL", 40.0))).unwrap();
+    let (_, fields) = name_the_same_fields(&mut d, b, dict);
+    object_mut(&mut d, fields).tags.extend([tag(1001, "MYAPP"), tag(1005, &dict.hex())]);
+    assert_the_field_stays(&d);
+}
+
+#[test]
+fn a_nested_dictionary_survives_removing_the_last_named_field() {
+    let (mut d, _, dict) = one_field();
+    let x = d.new_handle();
+    object_mut(&mut d, dict).tags.extend([tag(102, "{ACAD_XDICTIONARY"), tag(360, &x.hex()), tag(102, "}")]);
+    Arc::make_mut(&mut d.foreign).objects.push(ForeignObject {
+        handle: x,
+        kind: "DICTIONARY".into(),
+        tags: vec![tag(5, &x.hex()), tag(330, &dict.hex()), tag(1001, "MYAPP"), tag(1000, "nested data")],
+    });
+    let (_, again, texts) = saved_after_an_edit(&d);
+    assert!(shows_edit(&again, texts[0]));
+    assert!(again.foreign.objects.iter().any(|o| o.tags.iter().any(|t| t.value == "nested data")));
+}
+
 /// An extension dictionary something else owns too is left as it is, with its text's link.
 #[test]
 fn an_extension_dictionary_linked_from_elsewhere_is_left_as_it_is() {

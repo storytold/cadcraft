@@ -867,7 +867,11 @@ fn retained_objects(
                     continue;
                 }
                 if is_xdict(current) {
-                    break entries(tags).iter().any(|(key, _)| !modelled_xdict_key(key, of_insert(tags, inserts, records)));
+                    // The last named entry can disappear while a nested extension dictionary
+                    // still carries data. An owner pointer alone can also belong to a stale child.
+                    let nested = header.xdict.as_ref().and_then(|h| by_handle.get(h)).and_then(|&i| objects.get(i));
+                    break nested.is_some_and(|(kind, _, child)| is_dictionary(kind) && head(child).owner.as_ref() == Some(&handle))
+                        || entries(tags).iter().any(|(key, _)| !modelled_xdict_key(key, of_insert(tags, inserts, records)));
                 }
                 break self::handle(&owner).and_then(|owner| entities.get(&owner)) == Some(&true);
             };
