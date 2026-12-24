@@ -170,7 +170,17 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> crate::Result<Ve
             map.insert((sym, old.to_ascii_uppercase()), new);
         }
     }
+    // What is kept unmodelled for a layer follows it, as in any rename.
+    for (old, new) in &renamed_layers {
+        cadcraft_doc::foreign::Foreign::rename_shared(&mut d.foreign, &["LAYER"], old, new);
+    }
     let get = |sym: Sym, n: &str| map.get(&(sym, n.to_ascii_uppercase())).cloned();
+    // The xref's layers that went into a layer the drawing already had.
+    let merged: HashMap<String, String> =
+        bound_layers.iter().filter(|(old, _)| !renamed_layers.contains_key(*old)).map(|(old, new)| (old.clone(), new.clone())).collect();
+    let own: Vec<String> = crate::cmd::layer::bind_in_viewports(d, &renamed_layers, &merged).into_iter().map(|l| format!("\"{l}\"")).collect();
+    let kept_own = (!own.is_empty())
+        .then(|| format!("Already in the drawing: {}. Viewports keep the drawing's freeze and color for these, not the xref's.", own.join(", ")));
     crate::cmd::layer::rename_in_states(d, &renamed_layers);
     let mut notes = crate::cmd::hatch::rename_traced_layers(d, &bound_layers);
     for l in d.layers.iter_mut().chain(d.layer_states.iter_mut().flat_map(|st| st.layers.iter_mut())) {
@@ -210,6 +220,7 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> crate::Result<Ve
     }
     roomtag::check_transferred_blocks(d, "-xref", &bound_blocks)?;
     notes.extend(crate::cmd::hatch::recheck_traced(d, &merged_layers));
+    notes.extend(kept_own);
     Ok(notes)
 }
 
