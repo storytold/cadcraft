@@ -43,6 +43,7 @@ const NO_OR: &[&str] = &[
     "Enter an option",
     "Enter an option to change",
     "Enter attribute visibility setting",
+    "Enter join type",
     "Enter justification",
     "Enter layout option",
     "Enter leader format option",
