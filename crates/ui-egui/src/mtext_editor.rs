@@ -673,11 +673,11 @@ fn text_box(ui: &mut egui::Ui, st: &mut State, base_h: f64, px: f32, width: f32,
         .show(ui);
     out.response.response.clone().accessible_name(crate::tl!("Text"));
     // The editor takes the focus on opening, after a toolbar button, while the text is empty, and
-    // whenever nothing else has it or a click gives it to the drawing: a closed list, a height
+    // whenever nothing else has it or a press gave it to the drawing: a closed list, a pan, a height
     // entered. A field of the toolbar the user is in keeps it, and so does an open list.
     let ctx = ui.ctx();
     let free = !crate::framework::widget_has_keyboard(ctx);
-    let left = !egui::Popup::is_any_open(ctx) && (ctx.memory(|m| m.focused().is_none()) || ctx.input(|i| i.pointer.any_click()));
+    let left = !egui::Popup::is_any_open(ctx) && (ctx.memory(|m| m.focused().is_none()) || ctx.input(|i| i.pointer.any_released()));
     if !out.response.has_focus() && (!st.focused || (free && (left || (buf.is_empty() && st.fmt.is_empty())))) {
         out.response.request_focus();
         // With the characters that were selected, which the box drops while it has no focus.

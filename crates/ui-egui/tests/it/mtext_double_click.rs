@@ -138,7 +138,7 @@ fn a_font_is_chosen_by_keyboard() {
 /// is clicked or the drawing is, and never to the command line, where a line replaces the text.
 #[test]
 fn the_editor_keeps_the_keyboard() {
-    let leave: [(&str, fn(&mut Harness<'static, CadApp>)); 4] = [
+    let leave: [(&str, fn(&mut Harness<'static, CadApp>)); 5] = [
         ("Esc in the font list", |h| {
             open_fonts(h);
             h.key_press(Key::Escape);
@@ -155,6 +155,15 @@ fn the_editor_keeps_the_keyboard() {
         ("a click in the drawing", |h| {
             let at: Pos2 = h.state().canvas.xf.unwrap().to_screen(Vec2::new(-8.0, 9.0));
             click_at(h, at, 1);
+        }),
+        ("panning with the middle button", |h| {
+            let at: Pos2 = h.state().canvas.xf.unwrap().to_screen(Vec2::new(-8.0, 9.0));
+            let to = at + vec2(60.0, 40.0);
+            let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Middle, pressed, modifiers: Modifiers::NONE };
+            for e in [Event::PointerMoved(at), button(at, true), Event::PointerMoved(to), button(to, false)] {
+                h.event(e);
+                h.run_steps(1);
+            }
         }),
     ];
     for (name, leave) in leave {
