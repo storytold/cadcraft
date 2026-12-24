@@ -4352,6 +4352,45 @@ fn runs_seen_through_a_viewport_are_counted_and_spend_the_layout_dash_budget() {
     assert_eq!(l.undashed, 2);
 }
 
+/// A cancelled build does not go on reading the model behind a spent block budget: its list is
+/// discarded, so it is left unmarked (#4110).
+#[test]
+fn a_cancelled_build_stops_the_scan_behind_a_spent_block_budget() {
+    let d = sample();
+    let view = vp(Vec2::new(5.0, 5.0), 20.0, 20.0, Vec2::new(5.0, 5.0), 20.0, 2);
+    let area = Bounds2::from_points([Vec2::new(-5.0, -5.0), Vec2::new(15.0, 15.0)]);
+    let marked = |cancelled: bool| {
+        let opts = Options { cancel: Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(cancelled))), ..Default::default() };
+        let (points, prims, dashes) =
+            (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+        let loops = std::sync::OnceLock::new();
+        let mut b = Builder {
+            list: DisplayList { expanded: MAX_BLOCK_EXPANSION, ..DisplayList::default() },
+            opts: &opts,
+            plotting: false,
+            straight: false,
+            styles: None,
+            named: None,
+            shared_budget: None,
+            transparency: 0,
+            own_transparency: 0,
+            points: &points,
+            max_points: MAX_DISPLAY_POINTS,
+            prims: &prims,
+            max_prims: MAX_DISPLAY_PRIMS,
+            dashes: &dashes,
+            max_dashes: MAX_DASH_ELEMENTS,
+            loops: &loops,
+            fade: None,
+            ole_keys: Default::default(),
+        };
+        crate::viewports::contents(&mut b, &d, &view, area, &crate::Clip::Rect(area), 1.0);
+        b.list.left_out
+    };
+    assert!(marked(false), "the model behind the viewport is left out");
+    assert!(!marked(true), "a cancelled build stops the scan");
+}
+
 /// Viewports after a spent layout build draw nothing, and the list says what they leave out: also
 /// when the build was spent by a list filled exactly, before anything was left out. A list that
 /// left out only dashes still draws them.
