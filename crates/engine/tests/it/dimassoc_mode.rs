@@ -1,6 +1,7 @@
 //! DIMASSOC 1 creates dimension objects without coupling them to source geometry; 2 couples them.
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::{Dimension, EntityKind, Handle};
+use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
 /// Read the single entity handle returned by a dimension command.
@@ -154,4 +155,241 @@ fn radial_commands_do_not_link_polyline_arcs_to_standalone_arcs() {
         let from_arc = handle(&s.execute(cmd, &json!({"handle": upper.hex(), "at": [5, 8], "centerOverride": [3, 2]})).unwrap());
         assert!(dimension(&s, from_arc).assoc.iter().any(|link| link.handle == upper), "standalone arc {cmd}");
     }
+}
+
+/// ROTATE and MIRROR of an arc or circle with its radius or diameter dimension keep the arrows on
+/// the curve in the turned direction, and the dimension still follows the curve afterwards.
+#[test]
+fn radial_dimensions_turn_with_their_curve() {
+    let curves = [("arc", json!({"center": [0, 0], "radius": 100, "start": 0, "end": 90})), ("circle", json!({"center": [0, 0], "radius": 100}))];
+    let tip = Vec2::new(130.0, 110.0).normalized() * 100.0;
+    // About the centre of the curve, where a circle itself does not change, and about another point.
+    let edits = [
+        ("rotate", json!({"base": [0, 0], "angle": 90})),
+        ("rotate", json!({"base": [300, 0], "angle": 90})),
+        // About the tip of the arrow, which stays where it is.
+        ("rotate", json!({"base": [tip.x, tip.y], "angle": 90})),
+        ("mirror", json!({"p1": [200, 0], "p2": [200, 10], "erase": true})),
+    ];
+    for (curve, shape) in &curves {
+        for dim in ["dimradius", "dimdiameter"] {
+            for (edit, how) in &edits {
+                let what = format!("{curve}, {dim}, {edit} {how}");
+                let mut s = Session::new();
+                mode(&mut s, 2);
+                let source = handle(&s.execute(curve, shape).unwrap());
+                let d = handle(&s.execute(dim, &json!({"handle": source.hex(), "at": [130, 110]})).unwrap());
+                let before = dimension(&s, d);
+                let mut params = how.clone();
+                params["handles"] = json!([source.hex(), d.hex()]);
+                s.execute(edit, &params).unwrap();
+                let turned = dimension(&s, d);
+                // The arrow points to the text, as before the edit.
+                let gap = |d: &Dimension| d.text_mid.xy().dist(d.p15.xy());
+                assert!((gap(&turned) - gap(&before)).abs() < 1e-6, "{what}: the arrow stayed behind: {turned:?}");
+                s.execute("scale", &json!({"handles": [source.hex()], "base": [0, 0], "factor": 2})).unwrap();
+                assert!((dimension(&s, d).measurement - 2.0 * before.measurement).abs() < 1e-6, "{what}: no longer follows the {curve}");
+            }
+        }
+    }
+}
+
+/// A rounded corner between two walls: the arc of radius 100 runs from (900, 0) to (1000, 100).
+fn rounded_corner(s: &mut Session) -> Handle {
+    let corner = (std::f64::consts::PI / 8.0).tan();
+    handle(&s.execute("pline", &json!({"vertices": [[0, 500], [0, 0], {"p": [900, 0], "bulge": corner}, [1000, 100], [1000, 800]]})).unwrap())
+}
+
+/// #3744: a radius, diameter or jogged dimension of a polyline's arc segment follows the polyline
+/// when it changes, with undo and after a round trip through DXF and DWG.
+#[test]
+fn radial_dimensions_follow_a_polyline_arc() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    for (cmd, typed) in [("dimradius", "960,20 1200,-200"), ("dimdiameter", "960,20 1200,-200"), ("dimjogged", "960,20 700,200 1200,-200 1100,-100")]
+    {
+        for by_pick in [false, true] {
+            let what = format!("{cmd}, picked: {by_pick}");
+            let mut s = Session::new();
+            mode(&mut s, 2);
+            let pl = rounded_corner(&mut s);
+            let d = if by_pick {
+                s.script(&format!("{cmd} {typed}\n")).unwrap();
+                s.last_dim.unwrap()
+            } else {
+                handle(&s.execute(cmd, &json!({"handle": pl.hex(), "at": [1200, -200], "centerOverride": [700, 200]})).unwrap())
+            };
+            let before = dimension(&s, d);
+            let double = json!({"handles": [pl.hex()], "base": [0, 0], "factor": 2});
+            s.execute("scale", &double).unwrap();
+            let after = dimension(&s, d);
+            assert!((after.measurement - 2.0 * before.measurement).abs() < 1e-6, "{what}: {after:?}");
+            assert!(after.p15.xy().dist(before.p15.xy() * 2.0) < 1e-6, "{what}: the arrow is not on the arc: {after:?}");
+            s.undo().unwrap();
+            assert_eq!(dimension(&s, d).p15, before.p15, "{what}: undo");
+
+            for name in ["arc.dxf", "arc.dwg"] {
+                let bytes = cadcraft_io::write(s.doc().unwrap(), name).unwrap();
+                let mut s = Session::new();
+                s.open_drawing(cadcraft_io::read(&bytes, name).unwrap(), name, None);
+                s.execute("scale", &double).unwrap();
+                assert!((dimension(&s, d).measurement - 2.0 * before.measurement).abs() < 1e-6, "{what}: no longer follows after {name}");
+            }
+        }
+    }
+}
+
+/// The dimension stays on its arc when an edit gives the vertices of the polyline other numbers,
+/// or leaves only a part of the polyline, and still follows the arc afterwards.
+#[test]
+fn a_radius_dimension_stays_on_its_arc_when_the_polyline_is_renumbered() {
+    let edits = [
+        ("fillet", json!({"p1": [0, 250], "p2": [400, 0], "radius": 50})),
+        ("reverse", json!({})),
+        ("rotate", json!({"base": [0, 0], "angle": 90})),
+        ("mirror", json!({"p1": [0, 0], "p2": [0, 10], "erase": true})),
+        ("break", json!({"p1": [200, 0], "p2": [500, 0]})),
+    ];
+    for (edit, how) in &edits {
+        let mut s = Session::new();
+        mode(&mut s, 2);
+        let pl = rounded_corner(&mut s);
+        let d = handle(&s.execute("dimradius", &json!({"handle": pl.hex(), "at": [1200, -200]})).unwrap());
+        let before = dimension(&s, d);
+        let mut params = how.clone();
+        params["handles"] = json!([pl.hex(), d.hex()]);
+        for key in ["handle", "h1", "h2"] {
+            params[key] = json!(pl.hex());
+        }
+        if let Err(e) = s.execute(edit, &params) {
+            panic!("{edit}: {e}");
+        }
+        let link = dimension(&s, d).assoc.first().map(|a| a.handle).unwrap_or_else(|| panic!("{edit}: the link was dropped"));
+        assert!((dimension(&s, d).measurement - before.measurement).abs() < 1e-6, "{edit}: moved to another arc");
+        s.execute("scale", &json!({"handles": [link.hex()], "base": [0, 0], "factor": 2})).unwrap();
+        assert!((dimension(&s, d).measurement - 2.0 * before.measurement).abs() < 1e-6, "{edit}: no longer follows the arc");
+    }
+}
+
+/// A polyline mirrored onto its own vertices takes the dimension of its arc along.
+#[test]
+fn a_radius_dimension_follows_a_symmetric_polyline() {
+    let mut s = Session::new();
+    mode(&mut s, 2);
+    let outline = json!({"vertices": [{"p": [-10, -10], "bulge": 1}, [10, -10], [10, 10], [-10, 10]], "closed": true});
+    let pl = handle(&s.execute("pline", &outline).unwrap());
+    let d = handle(&s.execute("dimradius", &json!({"handle": pl.hex(), "point": [0, -20], "at": [0, -25]})).unwrap());
+    let before = dimension(&s, d);
+    s.execute("mirror", &json!({"handles": [pl.hex()], "p1": [0, 0], "p2": [10, 0], "erase": true})).unwrap();
+    let after = dimension(&s, d);
+    assert!(!after.assoc.is_empty() && after.defpt.y > 0.0 && before.defpt.y < 0.0, "{after:?}");
+}
+
+/// A closed slot turned onto itself looks as before, and so does its dimension.
+#[test]
+fn a_radius_dimension_stays_when_the_outline_is_turned_onto_itself() {
+    let edits = [("rotate", json!({"base": [0, 0], "angle": 180})), ("mirror", json!({"p1": [0, -1], "p2": [0, 1], "erase": true}))];
+    for (edit, mut params) in edits {
+        let mut s = Session::new();
+        mode(&mut s, 2);
+        let slot = json!({"vertices": [{"p": [-20, 5], "bulge": 1}, [-20, -5], {"p": [20, -5], "bulge": 1}, [20, 5]], "closed": true});
+        let pl = handle(&s.execute("pline", &slot).unwrap());
+        let d = handle(&s.execute("dimradius", &json!({"handle": pl.hex(), "point": [-25, 0], "at": [-30, 0]})).unwrap());
+        let before = dimension(&s, d);
+        params["handles"] = json!([pl.hex()]);
+        s.execute(edit, &params).unwrap();
+        let after = dimension(&s, d);
+        assert!(!after.assoc.is_empty() && after.p15.xy().dist(before.p15.xy()) < 1e-6, "{edit}: {after:?}");
+    }
+}
+
+/// Coordinates of a survey are millions of units, and an edit there may move a point by a few.
+#[test]
+fn a_radius_dimension_turns_with_its_arc_at_survey_coordinates() {
+    let (x, y) = (5e6, 4e6);
+    let arcs = [
+        ("arc", json!({"center": [x + 5.0, y], "radius": 5, "start": 180, "end": 360})),
+        ("pline", json!({"vertices": [{"p": [x, y], "bulge": 1}, [x + 10.0, y], [x + 10.0, y + 30.0]]})),
+    ];
+    for (curve, shape) in arcs {
+        let mut s = Session::new();
+        mode(&mut s, 2);
+        let source = handle(&s.execute(curve, &shape).unwrap());
+        let d = handle(&s.execute("dimradius", &json!({"handle": source.hex(), "point": [x + 5.0, y - 5.0], "at": [x + 5.0, y - 9.0]})).unwrap());
+        s.execute("rotate", &json!({"handles": [source.hex(), d.hex()], "base": [x, y], "angle": 37})).unwrap();
+        let after = dimension(&s, d);
+        let (to_tip, to_text) = (after.p15.xy() - after.defpt.xy(), after.text_mid.xy() - after.defpt.xy());
+        assert!(!after.assoc.is_empty() && to_tip.normalized().dist(to_text.normalized()) < 1e-3, "{curve}: the arrow stayed behind: {after:?}");
+    }
+}
+
+/// When BREAK leaves both ends of an arc, the dimension goes with the end its arrow is on.
+#[test]
+fn a_radius_dimension_goes_with_the_piece_under_its_arrow() {
+    // The arc is the lower half of a circle, cut to the left of the middle and to the right of it.
+    for (arrow, cut) in [([18.5, -3.5], [[10.7, -2.5], [12.5, -4.3]]), ([11.5, -3.5], [[17.5, -4.3], [19.3, -2.5]])] {
+        let mut s = Session::new();
+        mode(&mut s, 2);
+        let pl = handle(&s.execute("pline", &json!({"vertices": [{"p": [10, 0], "bulge": 1}, [20, 0]]})).unwrap());
+        let d = handle(&s.execute("dimradius", &json!({"handle": pl.hex(), "point": arrow, "at": [15, -20]})).unwrap());
+        let tip = dimension(&s, d).p15.xy();
+        s.execute("break", &json!({"handle": pl.hex(), "p1": cut[0], "p2": cut[1]})).unwrap();
+        let links = dimension(&s, d).assoc;
+        let on = s.doc().unwrap().entity(links.first().expect("still attached").handle).unwrap().kind.clone();
+        let EntityKind::LwPolyline(piece) = on else { panic!("{on:?}") };
+        let (from, to) = (piece.vertices[0].p, piece.vertices[piece.vertices.len() - 1].p);
+        assert!((from.x.min(to.x)..=from.x.max(to.x)).contains(&tip.x), "the arrow at {tip:?} is not on the piece {from:?} to {to:?}");
+    }
+}
+
+/// A dimension whose arc is cut off stays where it is and is no longer attached, instead of
+/// moving to another arc of the polyline.
+#[test]
+fn a_radius_dimension_is_released_when_its_arc_is_removed() {
+    let mut s = Session::new();
+    mode(&mut s, 2);
+    let pl = handle(
+        &s.execute(
+            "pline",
+            &json!({"vertices": [[0, 0], {"p": [100, 0], "bulge": 1}, [100, 50], {"p": [0, 50], "bulge": -1}, [0, 200], [300, 200]]}),
+        )
+        .unwrap(),
+    );
+    let d = handle(&s.execute("dimradius", &json!({"handle": pl.hex(), "point": [125, 25], "at": [160, 25]})).unwrap());
+    let before = dimension(&s, d);
+    assert!(!before.assoc.is_empty());
+    s.execute("break", &json!({"handle": pl.hex(), "p1": [0, 0], "p2": [50, 50]})).unwrap();
+    let after = dimension(&s, d);
+    assert!(after.assoc.is_empty(), "{after:?}");
+    assert_eq!((after.defpt, after.p15), (before.defpt, before.p15));
+}
+
+/// The same when another arc of the polyline is on the circle of the removed one.
+#[test]
+fn a_radius_dimension_does_not_move_to_the_opposite_arc_of_its_circle() {
+    let mut s = Session::new();
+    mode(&mut s, 2);
+    let quarter = (std::f64::consts::PI / 8.0).tan();
+    let vertices = json!([{"p": [10, 0], "bulge": quarter}, [0, 10], {"p": [-10, 0], "bulge": quarter}, [0, -10]]);
+    let pl = handle(&s.execute("pline", &json!({ "vertices": vertices })).unwrap());
+    let d = handle(&s.execute("dimradius", &json!({"handle": pl.hex(), "point": [7, 7], "at": [12, 12]})).unwrap());
+    assert!(!dimension(&s, d).assoc.is_empty());
+    s.execute("break", &json!({"handle": pl.hex(), "p1": [10, 0], "p2": [0, 10]})).unwrap();
+    assert!(dimension(&s, d).assoc.is_empty(), "{:?}", dimension(&s, d).assoc);
+}
+
+/// DIMREASSOCIATE attaches a radius dimension to the polyline arc its arrow is on, before a
+/// standalone arc that only continues the same circle.
+#[test]
+fn a_radius_dimension_is_reattached_to_the_arc_under_its_arrow() {
+    let mut s = Session::new();
+    mode(&mut s, 2);
+    // The rest of the circle of the rounded corner.
+    let rest = handle(&s.execute("arc", &json!({"center": [900, 100], "radius": 100, "start": 0, "end": 270})).unwrap());
+    let pl = rounded_corner(&mut s);
+    let d = handle(&s.execute("dimradius", &json!({"handle": pl.hex(), "at": [1200, -200]})).unwrap());
+    s.execute("dimdisassociate", &json!({"handles": [d.hex()]})).unwrap();
+    assert!(dimension(&s, d).assoc.is_empty());
+    s.execute("dimreassociate", &json!({"handles": [d.hex()]})).unwrap();
+    let links = dimension(&s, d).assoc;
+    assert!(!links.is_empty() && links.iter().all(|a| a.handle == pl && a.handle != rest), "{links:?}");
 }
