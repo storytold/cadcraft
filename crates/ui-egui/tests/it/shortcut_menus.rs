@@ -207,3 +207,50 @@ fn properties_background_opens_only_its_shortcut_menu() {
     assert!(h.query(hide()).is_none());
     assert!(h.query(by().role(Role::ComboBox).label("Plot style table")).is_none());
 }
+
+fn shortcut_harness(app: CadApp) -> egui_kittest::Harness<'static, CadApp> {
+    egui_kittest::Harness::builder()
+        .with_context_setup(cadcraft_ui_egui::framework::install_headless)
+        .with_size(egui::vec2(1280.0, 840.0))
+        .build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        )
+}
+
+#[test]
+fn right_clicking_a_layout_tab_opens_its_menu_without_switching_layouts() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+
+    let mut h = shortcut_harness(CadApp::new(Session::new(), Services::default()));
+    h.run_steps(6);
+    h.get_by_role_and_label(Role::Tab, "Layout1").click_secondary();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::MenuItem, "Rename Layout");
+    assert_eq!(h.state().session.layout_space(), cadcraft_engine::doc::Space::Model);
+}
+
+#[test]
+fn right_clicking_a_layer_changes_it_only_after_set_current() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+
+    let mut app = CadApp::new(Session::default(), Services::default());
+    app.run("ui.sample", json!({})).unwrap();
+    app.ui.show_layer_list = true;
+    let mut h = shortcut_harness(app);
+    h.run_steps(8);
+    let current = |app: &CadApp| app.session.doc().unwrap().header.str("CLAYER", "0").to_owned();
+    let before = current(h.state());
+    assert_ne!(before, "Center");
+    h.get_by_role_and_label(Role::Button, "Center").click_secondary();
+    h.run_steps(5);
+    assert_eq!(current(h.state()), before);
+    h.get_by_role_and_label(Role::MenuItem, "Set Current").click();
+    h.run_steps(5);
+    assert_eq!(current(h.state()), "Center");
+}

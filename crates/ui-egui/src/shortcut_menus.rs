@@ -271,7 +271,13 @@ pub fn palette(app: &mut CadApp, ui: &mut egui::Ui, content: fn(&mut CadApp, &mu
     // Sensing clicks on the whole background takes primary presses from Craft fields.
     // Open here after the rows have had the chance to open their own menus.
     let background = ui.scope(|ui| content(app, ui)).response;
-    let mut menu = egui::Popup::context_menu(&background);
+    attach_region(app, ui, &background, groups);
+}
+
+/// A Craft control can handle the press inside its bounds before its outer response sees it.
+/// Give menus on its children priority over the menu for the whole region.
+pub fn attach_region(app: &mut CadApp, ui: &egui::Ui, background: &egui::Response, groups: impl FnOnce(&CadApp) -> Vec<Vec<Entry>>) {
+    let mut menu = egui::Popup::context_menu(background);
     if ui.input(|i| i.pointer.secondary_clicked()) && ui.rect_contains_pointer(background.rect) && !crate::framework::overlay_open(app, ui.ctx()) {
         menu = menu.open_memory(egui::SetOpenCommand::Bool(true));
     }

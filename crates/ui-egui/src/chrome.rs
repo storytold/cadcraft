@@ -666,7 +666,7 @@ pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
             if clicked(&resp) {
                 switch = Some(name.clone());
             }
-            crate::shortcut_menus::attach(app, &resp, |app| crate::shortcut_menus::layout_tab_entries(app, name));
+            crate::shortcut_menus::attach_region(app, ui, &resp, |app| crate::shortcut_menus::layout_tab_entries(app, name));
             x += w + 2.0;
             if i == 0 {
                 let pr = Rect::from_min_size(pos2(x, r.top() + 5.0), vec2(16.0, 16.0));

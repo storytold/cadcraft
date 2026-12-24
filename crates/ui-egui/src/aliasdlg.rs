@@ -259,7 +259,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         ui.horizontal(|ui| {
             let label = Text::new(crate::tl!("Filter")).show(ui);
             TextField::new(crate::tl!("Filter"), Bind::bound(&mut st.filter))
-                .width_chars(35)
+                .width_chars(34)
                 .size(craft::theme::ControlSize::Sm)
                 .limit(None)
                 .keeps_on_escape()
@@ -312,24 +312,23 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         let sel_mine = sel.as_ref().is_some_and(|s| st.user.contains_key(s));
         let sel_known = sel.as_ref().is_some_and(|s| sel_mine || built.contains_key(s));
         ui.horizontal(|ui| {
-            if Button::new(crate::tl!("Add…")).tight().size(craft::theme::ControlSize::Sm).show(ui).clicked() {
+            if Button::new(crate::tl!("Add…")).size(craft::theme::ControlSize::Sm).show(ui).clicked() {
                 st.form = Some(Form::default());
                 st.error = None;
             }
-            if Button::new(crate::tl!("Edit…")).tight().size(craft::theme::ControlSize::Sm).enabled(sel_known).show(ui).clicked()
+            if Button::new(crate::tl!("Edit…")).size(craft::theme::ControlSize::Sm).enabled(sel_known).show(ui).clicked()
                 && let Some(s) = &sel
             {
                 let command = st.user.get(s).or_else(|| built.get(s)).cloned().unwrap_or_default();
                 st.form = Some(Form { alias: s.to_ascii_uppercase(), command: command.to_ascii_uppercase(), editing: sel_mine.then(|| s.clone()) });
                 st.error = None;
             }
-            if Button::new(crate::tl!("Remove")).tight().size(craft::theme::ControlSize::Sm).enabled(sel_mine).show(ui).clicked()
+            if Button::new(crate::tl!("Remove")).size(craft::theme::ControlSize::Sm).enabled(sel_mine).show(ui).clicked()
                 && let Some(s) = &sel
             {
                 st.user.remove(s);
             }
             let import = Button::new(crate::tl!("Import…"))
-                .tight()
                 .size(craft::theme::ControlSize::Sm)
                 .enabled(can_pick)
                 .show(ui)
@@ -347,11 +346,11 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             ui.group(|ui| {
                 Text::new(crate::tf!("Importing a file replaces your {n} aliases, and any changes not applied yet.", n = st.user.len())).show(ui);
                 ui.horizontal(|ui| {
-                    if Button::new(crate::tl!("Import and replace")).tight().size(craft::theme::ControlSize::Sm).show(ui).clicked() {
+                    if Button::new(crate::tl!("Import and replace")).size(craft::theme::ControlSize::Sm).show(ui).clicked() {
                         st.confirm_import = false;
                         import_clicked = true;
                     }
-                    if Button::new(crate::tl!("Keep my aliases")).tight().size(craft::theme::ControlSize::Sm).show(ui).clicked() {
+                    if Button::new(crate::tl!("Keep my aliases")).size(craft::theme::ControlSize::Sm).show(ui).clicked() {
                         st.confirm_import = false;
                     }
                 });
@@ -364,7 +363,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 egui::Grid::new("alias_form").num_columns(2).show(ui, |ui| {
                     let alias_label = Text::new(crate::tl!("Alias")).show(ui);
                     TextField::new(crate::tl!("Alias"), Bind::bound(&mut form.alias))
-                        .width_chars(35)
+                        .width_chars(34)
                         .size(craft::theme::ControlSize::Sm)
                         .limit(None)
                         .show(ui)
@@ -373,7 +372,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     ui.end_row();
                     let command_label = Text::new(crate::tl!("Command")).show(ui);
                     TextField::new(crate::tl!("Command"), Bind::bound(&mut form.command))
-                        .width_chars(35)
+                        .width_chars(34)
                         .size(craft::theme::ControlSize::Sm)
                         .limit(None)
                         .show(ui)
@@ -386,15 +385,15 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 if !typed.is_empty() && cadcraft_engine::find_command(&typed).is_none() {
                     ui.horizontal_wrapped(|ui| {
                         for c in cadcraft_engine::command_specs().iter().filter(|c| c.id.starts_with(&typed)).take(8) {
-                            if Button::new(c.id.to_ascii_uppercase()).tight().size(craft::theme::ControlSize::Sm).show(ui).clicked() {
+                            if Button::new(c.id.to_ascii_uppercase()).size(craft::theme::ControlSize::Sm).show(ui).clicked() {
                                 form.command = c.id.to_ascii_uppercase();
                             }
                         }
                     });
                 }
                 ui.horizontal(|ui| {
-                    save = Button::new(crate::tl!("Save alias")).tight().size(craft::theme::ControlSize::Sm).show(ui).clicked();
-                    discard = Button::new(crate::tl!("Discard")).tight().size(craft::theme::ControlSize::Sm).show(ui).clicked();
+                    save = Button::new(crate::tl!("Save alias")).size(craft::theme::ControlSize::Sm).show(ui).clicked();
+                    discard = Button::new(crate::tl!("Discard")).size(craft::theme::ControlSize::Sm).show(ui).clicked();
                 });
             });
         }
@@ -419,9 +418,9 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         }
         ui.separator();
         ui.horizontal(|ui| {
-            ok = Button::new(crate::tl!("OK")).tight().size(craft::theme::ControlSize::Sm).show(ui).clicked();
-            cancel = Button::new(crate::tl!("Cancel")).tight().size(craft::theme::ControlSize::Sm).show(ui).clicked();
-            apply_clicked = Button::new(crate::tl!("Apply")).tight().size(craft::theme::ControlSize::Sm).show(ui).clicked();
+            ok = Button::new(crate::tl!("OK")).size(craft::theme::ControlSize::Sm).show(ui).clicked();
+            cancel = Button::new(crate::tl!("Cancel")).size(craft::theme::ControlSize::Sm).show(ui).clicked();
+            apply_clicked = Button::new(crate::tl!("Apply")).size(craft::theme::ControlSize::Sm).show(ui).clicked();
         });
     });
     if import_clicked {

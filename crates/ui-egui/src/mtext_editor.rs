@@ -13,7 +13,6 @@ use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::contract::{MemoKey, MemoProps};
 use craft::ui::display::{Shade, Text};
-use craft::ui::pickers::Select;
 use craft::ui::primitives::{Glyph, IconSpec};
 use craft::ui::style::TypeRole;
 use craft::ui::style::UiTokens;
@@ -283,7 +282,7 @@ fn toolbar(ui: &mut egui::Ui, st: &mut State, base_h: f64) {
             .chain(cur.font.clone().filter(|f| !FAMILIES.contains(&f.as_str())))
             .map(|fam| Entry::new(fam.clone(), fam))
             .collect::<Vec<_>>();
-        let font = Select::new(crate::tl!("Font"), Bind::given(shown.clone()), &families).unlisted_label(shown).show(ui);
+        let font = crate::framework::select(crate::tl!("Font"), Bind::given(shown.clone()), &families).unlisted_label(shown).show(ui);
         if let Some(family) = font.events.committed() {
             change(st, |c| c.font = Some(family.clone()));
             refocus = true;

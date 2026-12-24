@@ -14,7 +14,6 @@ use craft::ui::dialog::Dialog;
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::Stack;
-use craft::ui::pickers::Select;
 use craft::ui::runtime::focus::Initial;
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::text::TextField;
@@ -396,7 +395,7 @@ fn new_table_fields(ui: &mut egui::Ui, sources: &[Vec<Entry<String>>; 2], f: &mu
         Field::new(crate::tl!("Start from")).show(ui, |ui, _| {
             let entries = &sources[usize::from(f.named)];
             let from = f.from.clone();
-            let selected = Select::new(crate::tl!("Start from"), Bind::bound(&mut f.from), entries).unlisted_label(from).show(ui);
+            let selected = crate::framework::select(crate::tl!("Start from"), Bind::bound(&mut f.from), entries).unlisted_label(from).show(ui);
             if selected.events.committed().is_some() {
                 f.from_where = None;
             }
@@ -552,7 +551,7 @@ fn content(app: &mut CadApp, ctx: &egui::Context, ui: &mut egui::Ui, grid_height
                 let table_label = Text::new(crate::tl!("Plot style table")).show(ui);
                 let shown = format!("{sel}  ({})", source(place));
                 let choices = entries.iter().map(|(n, w)| Entry::new((n.clone(), *w), format!("{n}  ({})", source(w)))).collect::<Vec<_>>();
-                let picker = Select::new(crate::tl!("Plot style table"), Bind::given((sel.clone(), place)), &choices).unlisted_label(shown).show(ui);
+                let picker = crate::framework::select(crate::tl!("Plot style table"), Bind::given((sel.clone(), place)), &choices).unlisted_label(shown).show(ui);
                 if let Some((n, w)) = picker.events.committed() {
                     sel = n.clone();
                     place = *w;

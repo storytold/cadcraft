@@ -27,7 +27,6 @@ use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, Props, Show, Sizing};
 use craft::ui::display::{Shade, Text};
-use craft::ui::pickers::Select;
 use craft::ui::style::TypeRole;
 use craft::ui::text::{NumberField, NumberFit, TextField};
 use egui::{Color32, Pos2, RichText, Sense, Stroke, vec2};
@@ -872,7 +871,7 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
         });
         let view_label = Text::new(crate::tl!("View")).show(ui);
         let modes = View::ALL.map(|v| Entry::new(v, v.label()));
-        Select::new(crate::tl!("View"), Bind::bound(&mut st.view), &modes).show(ui).response.labelled_by(view_label.id);
+        crate::framework::select(crate::tl!("View"), Bind::bound(&mut st.view), &modes).show(ui).response.labelled_by(view_label.id);
     });
     ui.add_space(4.0);
 

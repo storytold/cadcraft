@@ -85,7 +85,11 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     // confirmed at the dialog this one replaced.
     let fresh = st.shown_at == now;
     let mut done = Done::No;
-    crate::dialogs::placed_tool(ctx, window_id(&entry), Dialog::new(crate::tl!("Edit Attributes")).opened(Bind::given(true)).closable(false), |ui| {
+    let dialog = Dialog::new(crate::tl!("Edit Attributes"))
+        .opened(Bind::given(true))
+        .closable(false)
+        .least_width(craft::ui::contract::LeastWidth::Points(352));
+    crate::dialogs::placed_tool(ctx, window_id(&entry), dialog, |ui| {
         ui.horizontal(|ui| {
             Text::new(crate::tl!("Block name:")).show(ui);
             Text::new(entry.block.to_string()).role(TypeRole::BodyStrong).show(ui);

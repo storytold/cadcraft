@@ -9,7 +9,6 @@ use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer as _, Sizing};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::{Shade, Text};
-use craft::ui::pickers::Select;
 use craft::ui::runtime::focus::FocusRequest;
 use craft::ui::style::TypeRole;
 use craft::ui::text::{NumberField, TextField};
@@ -297,7 +296,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 if saved_states.is_empty() {
                     saved_states.push(Entry::heading(crate::tl!("No saved layer states")));
                 }
-                Select::new(crate::tl!("Layer State"), Bind::bound(&mut st.state_sel), &saved_states).unlisted_label(label).show(ui);
+                crate::framework::select(crate::tl!("Layer State"), Bind::bound(&mut st.state_sel), &saved_states).unlisted_label(label).show(ui);
                 let has = st.state_sel.is_some();
                 if Button::new(crate::tl!("Restore")).enabled(has).show(ui).clicked()
                     && let Some(s) = &st.state_sel

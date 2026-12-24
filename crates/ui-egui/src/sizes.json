@@ -1,0 +1,24 @@
+{
+  "compact": {
+    "typography.body.size": 12.5,
+    "typography.body.line_height": 15,
+    "typography.body_strong.size": 12.5,
+    "typography.label.size": 12.5,
+    "typography.caption.size": 11.5,
+    "typography.mono.size": 12,
+    "typography.heading.size": 18,
+    "typography.heading.line_height": 22,
+    "size.control.md": 21,
+    "size.control.sm": 21,
+    "size.dialog.least": 326,
+    "size.icon.sm": 14,
+    "size.icon.glyph_md": 16,
+    "size.icon.glyph_sm": 14,
+    "size.length.field.md": 180,
+    "space.pad.dialog": 7,
+    "space.pad.control": 4,
+    "space.gap.inline": 3,
+    "radius.control": 5,
+    "radius.surface": 6
+  }
+}

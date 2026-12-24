@@ -36,7 +36,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
         crate::dialogs::tool(
             ctx,
             egui::Id::unique("Named Viewports"),
-            Dialog::new("Named Viewports").opened(Bind::bound(open)).resizable(true).overlay(|o| o.size(egui::vec2(460.0, 290.0))),
+            Dialog::new("Named Viewports").opened(Bind::bound(open)).resizable(true).overlay(|o| o.size(egui::vec2(420.0, 254.0))),
             |ui| {
                 Text::new("Open a drawing first.").show(ui);
             },
@@ -56,7 +56,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
     crate::dialogs::tool(
         ctx,
         egui::Id::unique("Named Viewports"),
-        Dialog::new("Named Viewports").opened(Bind::bound(open)).resizable(true).overlay(|o| o.size(egui::vec2(460.0, 290.0))),
+        Dialog::new("Named Viewports").opened(Bind::bound(open)).resizable(true).overlay(|o| o.size(egui::vec2(420.0, 254.0))),
         |ui| {
             ui.set_min_width(400.0_f32.min(ui.available_width()));
             if model {

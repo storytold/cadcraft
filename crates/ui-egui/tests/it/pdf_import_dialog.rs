@@ -75,7 +75,10 @@ fn page_focus_placement_acceptance_and_escape_cancellation_work() {
     h.get_by_role_and_label(Role::Button, "Import Page").click();
     h.run_steps(3);
     assert!(h.state().ui.dialog.is_some(), "a failed import keeps the options window open");
-    assert_eq!(h.get_by_label_contains("Import failed").accesskit_node().live(), Live::Assertive);
+    let message = h.get_by_label_contains("Import failed");
+    assert_eq!(message.accesskit_node().live(), Live::Assertive);
+    let window = h.get_by_role_and_label(Role::Dialog, "Import PDF").rect();
+    assert!(window.contains_rect(message.rect()), "the reader error must be visible without scrolling");
 
     set_number(&mut h, "Page number", 2.0);
     set_number(&mut h, "Scale factor", 2.0);

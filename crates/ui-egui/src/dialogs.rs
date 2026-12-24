@@ -8,7 +8,6 @@ use craft::ui::contract::{Bind, Entry, Props, Show, ShowContainer, Sizing};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::Row;
-use craft::ui::pickers::Select;
 use craft::ui::style::TypeRole;
 use craft::ui::text::{NumberField, NumberFit, TextField};
 use egui::vec2;
@@ -156,7 +155,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
 fn dsettings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let settings = app.session.drafting_settings();
     let (mut snapunit, mut gridunit) = (settings.snapunit, settings.gridunit);
-    let dialog = Dialog::new(crate::tl!("Drafting Settings")).opened(Bind::bound(open));
+    let dialog = Dialog::new(crate::tl!("Drafting Settings")).least_width(craft::ui::contract::LeastWidth::Points(386)).opened(Bind::bound(open));
     tool(ctx, egui::Id::unique("Drafting Settings"), dialog, |ui| {
         egui::ScrollArea::vertical().show(ui, |ui| {
             let s = &mut app.session.settings;
@@ -256,7 +255,9 @@ fn dsettings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             ui.horizontal(|ui| {
                 let label = Text::new(crate::tl!("Increment angle")).show(ui);
                 let angles = [90.0, 45.0, 30.0, 22.5, 18.0, 15.0, 10.0, 5.0].map(|a| Entry::new(a, format!("{a}")));
-                let combo = Select::new(crate::tl!("Increment angle"), Bind::bound(&mut deg), &angles).unlisted_label(format!("{current}")).show(ui);
+                let combo = crate::framework::select(crate::tl!("Increment angle"), Bind::bound(&mut deg), &angles)
+                    .unlisted_label(format!("{current}"))
+                    .show(ui);
                 combo.response.labelled_by(label.id);
             });
             if deg != current {
@@ -414,7 +415,7 @@ const INSERTION_UNITS: [&str; 25] = [
 /// A combo box over `(value, label)` options.
 fn pick(ui: &mut egui::Ui, salt: &'static str, label: &'static str, value: &mut i64, options: &[(i64, String)]) {
     let entries = options.iter().map(|(v, name)| Entry::new(*v, name.clone())).collect::<Vec<_>>();
-    Select::new(label, Bind::bound(value), &entries).id_salt(salt).show(ui);
+    crate::framework::select(label, Bind::bound(value), &entries).id_salt(salt).show(ui);
 }
 
 /// Length precision choices for a LUNITS format. Architectural (4) and Fractional (5) step through
@@ -447,7 +448,7 @@ fn units(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     crate::dialogs::tool(ctx, egui::Id::unique("Drawing Units"), Dialog::new(title.to_string()).opened(Bind::bound(open)), |ui| {
         let [lu, lp, au, ap, ins] = &mut v;
         let types = |t: &[(i64, &str)]| t.iter().map(|(k, l)| (*k, crate::i18n::t(l).to_string())).collect::<Vec<_>>();
-        egui::Grid::new("units_grid").num_columns(2).min_col_width(156.0).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
+        egui::Grid::new("units_grid").num_columns(2).min_col_width(180.0).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
             Text::new(crate::tl!("Length")).role(TypeRole::BodyStrong).show(ui);
             ui.end_row();
             Text::new(crate::tl!("Type")).show(ui);
@@ -507,12 +508,14 @@ fn units(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
 /// About window with About, Contributors and Models tabs, version, licence and project links.
 fn about(ctx: &egui::Context, open: &mut bool) {
     let tab_id = egui::Id::unique("about_tab");
+    // The credit tables need room for rows below their headings.
+    let mut tab = ctx.data_mut(|d| d.get_temp::<u8>(tab_id)).unwrap_or(0);
+    let height = if tab == 0 { 232.0 } else { 420.0 };
     crate::dialogs::tool(
         ctx,
         egui::Id::unique("About CADCraft"),
-        Dialog::new(crate::tl!("About CADCraft")).opened(Bind::bound(open)).resizable(true).overlay(|layer| layer.size(vec2(820.0, 252.0))),
+        Dialog::new(crate::tl!("About CADCraft")).opened(Bind::bound(open)).resizable(true).overlay(|layer| layer.size(vec2(820.0, height))),
         |ui| {
-            let mut tab = ui.data_mut(|d| d.get_temp::<u8>(tab_id)).unwrap_or(0);
             tab = page_tabs(
                 ui,
                 crate::tl!("About CADCraft"),
@@ -599,7 +602,7 @@ fn language(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         |ui| {
             let entries = crate::i18n::Preference::for_picker().into_iter().map(|p| Entry::new(p, p.name())).collect::<Vec<_>>();
             let mut preference = app.ui.interface_language;
-            Select::new(crate::tl!("Interface language"), Bind::bound(&mut preference), &entries).show(ui);
+            crate::framework::select(crate::tl!("Interface language"), Bind::bound(&mut preference), &entries).show(ui);
             if preference != app.ui.interface_language {
                 let _ = app.run("ui.language", serde_json::json!({"lang": preference.code()}));
                 ui.ctx().request_repaint();

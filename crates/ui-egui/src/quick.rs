@@ -7,7 +7,6 @@ use craft::ui::choice::{Checkbox, Radio, RadioGroup};
 use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::{Shade, Text};
-use craft::ui::pickers::Select;
 use craft::ui::text::TextField;
 use egui::{Pos2, vec2};
 use serde_json::{Value, json};
@@ -84,12 +83,13 @@ pub fn qselect_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let has_sel = !app.session.selection().is_empty();
     let mut run: Option<Value> = None;
     let mut close = false;
-    crate::dialogs::tool(ctx, egui::Id::unique("Quick Select"), Dialog::new(crate::tl!("Quick Select")).opened(Bind::bound(open)), |ui| {
+    let dialog = Dialog::new(crate::tl!("Quick Select")).least_width(craft::ui::contract::LeastWidth::Points(366)).opened(Bind::bound(open));
+    crate::dialogs::tool(ctx, egui::Id::unique("Quick Select"), dialog, |ui| {
         ui.set_min_width(380.0_f32.min(ui.available_width()));
         egui::Grid::new("qs_grid").num_columns(2).min_col_width(94.0).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
             Text::new(crate::tl!("Apply to:")).show(ui);
             let scopes = [Entry::new(false, crate::tl!("Entire drawing")), Entry::new(true, crate::tl!("Current selection")).enabled(has_sel)];
-            Select::new(crate::tl!("Apply to:"), Bind::bound(&mut st.apply_selection), &scopes).show(ui);
+            crate::framework::select(crate::tl!("Apply to:"), Bind::bound(&mut st.apply_selection), &scopes).show(ui);
             ui.end_row();
             Text::new(crate::tl!("Object type:")).show(ui);
             let types: Vec<(String, u64)> = st
@@ -105,7 +105,7 @@ pub fn qselect_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             let mut choices = vec![Entry::new("Multiple".to_string(), crate::tl!("Multiple"))];
             choices.extend(types.iter().map(|(n, c)| Entry::new(n.clone(), format!("{} ({c})", crate::i18n::t(n)))));
             let shown = crate::i18n::t(&st.ty).to_string();
-            Select::new(crate::tl!("Object type:"), Bind::bound(&mut st.ty), &choices).unlisted_label(shown).show(ui);
+            crate::framework::select(crate::tl!("Object type:"), Bind::bound(&mut st.ty), &choices).unlisted_label(shown).show(ui);
             ui.end_row();
             Text::new(crate::tl!("Properties:")).show(ui);
             let props: Vec<String> = st
@@ -129,7 +129,7 @@ pub fn qselect_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             ui.end_row();
             Text::new(crate::tl!("Operator:")).show(ui);
             let operators = OPERATORS.iter().map(|(op, label)| Entry::new(op.to_string(), crate::i18n::t(label).to_string())).collect::<Vec<_>>();
-            Select::new(crate::tl!("Operator:"), Bind::bound(&mut st.operator), &operators).show(ui);
+            crate::framework::select(crate::tl!("Operator:"), Bind::bound(&mut st.operator), &operators).show(ui);
             ui.end_row();
             let value_label = Text::new(crate::tl!("Value:")).show(ui);
             let choices: Vec<String> = match st.property.as_str() {
@@ -314,7 +314,11 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
     crate::dialogs::placed_tool(
         ctx,
         egui::Id::unique(("quick_properties", &drawing, &st.sel)),
-        Dialog::new(title.to_string()).opened(Bind::given(true)).closable(false).first_place(at, egui::Align2::LEFT_TOP),
+        Dialog::new(title.to_string())
+            .least_width(craft::ui::contract::LeastWidth::Points(240))
+            .opened(Bind::given(true))
+            .closable(false)
+            .first_place(at, egui::Align2::LEFT_TOP),
         |ui| {
             ui.set_min_width(250.0_f32.min(ui.available_width()));
             egui::Grid::new("qp_grid").num_columns(2).spacing(vec2(10.0, 4.0)).min_col_width(80.0).show(ui, |ui| {
@@ -327,7 +331,8 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
                 Text::new(crate::tl!("Layer")).shade(Shade::Muted).show(ui);
                 let choices = layers.iter().cloned().map(|v| Entry::new(v.clone(), v)).collect::<Vec<_>>();
                 let mut selected = layer.clone();
-                Select::new(crate::tl!("Layer"), Bind::bound(&mut selected), &choices).unlisted_label(layer.clone()).show(ui);
+                let (rect, _) = ui.allocate_exact_size(vec2(150.0, ui.spacing().interact_size.y), egui::Sense::hover());
+                crate::framework::select(crate::tl!("Layer"), Bind::bound(&mut selected), &choices).unlisted_label(layer.clone()).show_at(ui, rect);
                 if selected != layer {
                     set = Some(("layer".into(), json!(selected)));
                 }
@@ -339,7 +344,10 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
                     .map(|v| Entry::new(v.clone(), v))
                     .collect::<Vec<_>>();
                 let mut selected = linetype.clone();
-                Select::new(crate::tl!("Linetype"), Bind::bound(&mut selected), &choices).unlisted_label(linetype.clone()).show(ui);
+                let (rect, _) = ui.allocate_exact_size(vec2(150.0, ui.spacing().interact_size.y), egui::Sense::hover());
+                crate::framework::select(crate::tl!("Linetype"), Bind::bound(&mut selected), &choices)
+                    .unlisted_label(linetype.clone())
+                    .show_at(ui, rect);
                 if selected != linetype {
                     set = Some(("linetype".into(), json!(selected)));
                 }

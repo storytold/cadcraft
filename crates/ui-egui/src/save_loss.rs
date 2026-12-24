@@ -176,6 +176,7 @@ pub fn prompt(app: &mut CadApp, ui: &mut egui::Ui) {
         crate::tf!("Saving {name} will remove content", name = file),
         crate::tf!("This format can't keep these objects yet: {objects}.", objects = pending.summary()),
     )
+    .box_width(craft::ui::contract::LeastWidth::Points(410))
     .paragraph(keeps)
     .note(on_disk);
     let choice = crate::modal::save_choice(

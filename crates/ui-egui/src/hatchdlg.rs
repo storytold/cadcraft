@@ -10,7 +10,6 @@ use craft::ui::choice::{Checkbox, Radio, RadioGroup};
 use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer, Sizing};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::Text;
-use craft::ui::pickers::Select;
 use craft::ui::style::TypeRole;
 use craft::ui::text::{NumberField, NumberFit, TextField};
 use egui::vec2;
@@ -723,7 +722,7 @@ fn fill_ui(ui: &mut egui::Ui, f: &mut Fill, choices: &[cadcraft_engine::PatternC
     f.gradient = crate::dialogs::page_tabs(ui, crate::tl!("Hatch"), usize::from(f.gradient), [crate::tl!("Pattern"), crate::tl!("Gradient")]) == 1;
     ui.separator();
     if f.gradient {
-        egui::Grid::new("hatch_gradient").num_columns(2).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
+        egui::Grid::new("hatch_gradient").num_columns(2).min_col_width(48.0).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
             Text::new(crate::tl!("Color 1")).show(ui);
             if let Some(c) = crate::layers::color_button(ui, egui::Id::unique("hatch_color1"), f.color1, false, 160.0) {
                 f.color1 = c;
@@ -736,7 +735,7 @@ fn fill_ui(ui: &mut egui::Ui, f: &mut Fill, choices: &[cadcraft_engine::PatternC
             ui.end_row();
             Text::new(crate::tl!("Shape")).show(ui);
             let choices = SHAPES.map(|k| Entry::new(k.to_string(), shape_label(k)));
-            Select::new(crate::tl!("Shape"), Bind::bound(&mut f.shape), &choices).show(ui);
+            crate::framework::select(crate::tl!("Shape"), Bind::bound(&mut f.shape), &choices).show(ui);
             ui.end_row();
             ui.label("");
             Checkbox::new(Bind::bound(&mut f.inverted)).label(crate::tl!("Inverted")).show(ui);
@@ -809,7 +808,7 @@ fn fill_ui(ui: &mut egui::Ui, f: &mut Fill, choices: &[cadcraft_engine::PatternC
         }
         ui.add_enabled_ui(f.origin.is_none(), |ui| {
             let choices = ORIGIN_MODES.map(|k| Entry::new(k.to_string(), origin_label(k)));
-            Select::new(crate::tl!("Origin"), Bind::bound(&mut f.origin_mode), &choices).show(ui);
+            crate::framework::select(crate::tl!("Origin"), Bind::bound(&mut f.origin_mode), &choices).show(ui);
         });
     });
 }

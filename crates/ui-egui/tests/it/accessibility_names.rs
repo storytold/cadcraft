@@ -144,3 +144,18 @@ fn options_proxy_objects_choice_is_a_named_combo_box_with_its_value() {
     assert_eq!(combo.accesskit_node().value().as_deref(), Some("Stay as they were read"));
     assert!(combo.accesskit_node().labelled_by().next().is_some(), "labelled by the visible label");
 }
+
+#[test]
+fn linetype_scale_field_is_visible_below_a_scrolling_list() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.run("linetype", json!({ "load": "*" })).unwrap();
+    menus::activate(&mut app, "linetype");
+    let mut h = harness(app);
+    h.run_steps(6);
+    let window = h.get_by_role_and_label(Role::Dialog, "Linetype Manager").rect();
+    let scale = h.get_by_role_and_label(Role::TextInput, "Global scale factor").rect();
+    assert!(
+        window.contains_rect(scale) && scale.height() >= h.ctx.global_style().spacing.interact_size.y - 1.0,
+        "clipped scale field {scale:?} in {window:?}"
+    );
+}

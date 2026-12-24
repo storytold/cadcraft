@@ -15,7 +15,6 @@ use craft::ui::dialog::Dialog;
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::Row;
 use craft::ui::menu::{Menu, MenuItem};
-use craft::ui::pickers::Select;
 use craft::ui::style::TypeRole;
 use craft::ui::text::{NumberField, TextField};
 use egui::{Sense, Stroke, vec2};
@@ -167,7 +166,7 @@ fn linetype(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     crate::dialogs::tool(
         ctx,
         egui::Id::unique("Linetype Manager"),
-        Dialog::new("Linetype Manager").opened(Bind::bound(open)).resizable(true).overlay(|layer| layer.size(vec2(520.0, 360.0))),
+        Dialog::new("Linetype Manager").opened(Bind::bound(open)).resizable(true).overlay(|layer| layer.size(vec2(520.0, 380.0))),
         |ui| {
             ui.horizontal(|ui| {
                 let load = Button::new(crate::tl!("Load...")).show(ui);
@@ -454,7 +453,10 @@ fn style_manager(ctx: &egui::Context, open: &mut bool, title: &str, cmd: &'stati
     crate::dialogs::tool(
         ctx,
         egui::Id::unique(title),
-        Dialog::new(title.to_string()).opened(Bind::bound(open)).resizable(true).overlay(|layer| layer.size(vec2(540.0, 265.0))),
+        Dialog::new(title.to_string())
+            .opened(Bind::bound(open))
+            .resizable(true)
+            .overlay(|layer| layer.size(vec2(540.0, if cmd == "tablestyle" { 200.0 } else { 228.0 }))),
         |ui| {
             Text::new(format!("Current style: {current}")).shade(Shade::Muted).show(ui);
             ui.separator();
@@ -496,7 +498,7 @@ fn style_manager(ctx: &egui::Context, open: &mut bool, title: &str, cmd: &'stati
                 }
                 let Some(style) = styles.iter().find(|s| s.name == sel) else { return };
                 egui::ScrollArea::vertical().id_salt((cmd, "props_scroll")).max_height(200.0).auto_shrink([false, true]).show(right, |right| {
-                    egui::Grid::new((cmd, "props")).num_columns(2).spacing(vec2(10.0, 6.0)).show(right, |ui| {
+                    egui::Grid::new((cmd, "props")).num_columns(2).min_col_width(100.0).spacing(vec2(10.0, 6.0)).show(right, |ui| {
                         for f in &style.fields {
                             let change = match f {
                                 Field::Num(key, label, v, rule) => {
@@ -533,8 +535,11 @@ fn style_manager(ctx: &egui::Context, open: &mut bool, title: &str, cmd: &'stati
                                 Field::Choice(key, label, v, choices) => {
                                     Text::new((*label).to_string()).show(ui);
                                     let options = choices.iter().map(|c| Entry::new(c.clone(), c.clone())).collect::<Vec<_>>();
-                                    let choice =
-                                        Select::new(*label, Bind::given(v.clone()), &options).id_salt((cmd, *key)).unlisted_label(v.clone()).show(ui);
+                                    let choice = crate::framework::select(*label, Bind::given(v.clone()), &options)
+                                        .id_salt((cmd, *key))
+                                        .sizing(Sizing::Content)
+                                        .unlisted_label(v.clone())
+                                        .show(ui);
                                     choice.events.committed().filter(|c| *c != v).map(|c| {
                                         err_msg = None;
                                         (*key, json!(c))
@@ -598,7 +603,7 @@ fn page_setup(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
     crate::dialogs::tool(
         ctx,
         egui::Id::unique("Page Setup Manager"),
-        Dialog::new("Page Setup Manager").opened(Bind::bound(open)).resizable(true),
+        Dialog::new("Page Setup Manager").least_width(craft::ui::contract::LeastWidth::Points(682)).opened(Bind::bound(open)).resizable(true),
         |ui| {
             if layouts.is_empty() {
                 Text::new("This drawing has no layouts.").show(ui);
@@ -631,7 +636,7 @@ fn page_setup(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
                 // Layout plotting always prints the whole sheet, so only that area is offered.
                 let unit_mm = cadcraft_render::paper::page_unit_mm(d, page);
                 let rows = PageRows { areas: &["layout"], scale: true, center: true, paper_mm: Some(unit_mm == 1.0), unit_mm };
-                egui::Grid::new("pagesetup_grid").num_columns(2).spacing(vec2(10.0, 6.0)).show(right, |ui| {
+                egui::Grid::new("pagesetup_grid").num_columns(2).min_col_width(88.0).spacing(vec2(10.0, 6.0)).show(right, |ui| {
                     if let Some((k, v)) =
                         page_rows(ui, egui::Id::unique(("pagesetup", uid, name, opened)), page, &rows, &choices, None, chosen.len() > 1)
                     {
@@ -948,8 +953,10 @@ fn page_rows(
         Entry::new(dev.name.clone(), dev.name.clone()).description(format!("{} ({})", dev.description, dev.output.as_str().to_uppercase()))
     }));
     let selected = device.map_or_else(|| device_label(page).to_owned(), |d| d.name.clone());
-    let printer =
-        Select::new(crate::tl!("Printer/plotter"), Bind::given(selected.clone()), &devices).id(salt.with("device")).unlisted_label(selected).show(ui);
+    let printer = crate::framework::select(crate::tl!("Printer/plotter"), Bind::given(selected.clone()), &devices)
+        .id(salt.with("device"))
+        .unlisted_label(selected)
+        .show(ui);
     if let Some(name) = printer.events.committed() {
         change = Some(("device", json!(name)));
     }
@@ -966,10 +973,12 @@ fn page_rows(
         Some(dev) => papers.extend(dev.papers.iter().map(|p| Entry::new(Some(p.name.clone()), p.name.clone()))),
         None => papers.extend(cadcraft_render::PAPER_SIZES.iter().map(|p| Entry::new(Some(p.name.to_owned()), p.name))),
     }
-    let paper = Select::new(crate::tl!("Paper size"), Bind::given((!custom).then(|| page.paper.clone())), &papers)
+    // Keep the list of large sheet names from widening both columns of Page Setup.
+    let (rect, _) = ui.allocate_exact_size(vec2(200.0, ui.spacing().interact_size.y), egui::Sense::hover());
+    let paper = crate::framework::select(crate::tl!("Paper size"), Bind::given((!custom).then(|| page.paper.clone())), &papers)
         .id(salt.with("paper"))
         .unlisted_label(page.paper.clone())
-        .show(ui);
+        .show_at(ui, rect);
     match paper.events.committed() {
         Some(Some(name)) if force || custom || name != &page.paper => change = Some(("paper", json!(name))),
         Some(None) if force || !custom => {
@@ -1022,7 +1031,7 @@ fn page_rows(
     }
     Text::new(crate::tl!("Plot area")).show(ui);
     let areas = rows.areas.iter().map(|a| Entry::new(a.to_string(), crate::i18n::t(area_label(a)).to_owned())).collect::<Vec<_>>();
-    let area = Select::new(crate::tl!("Plot area"), Bind::given(page.plot_area.clone()), &areas)
+    let area = crate::framework::select(crate::tl!("Plot area"), Bind::given(page.plot_area.clone()), &areas)
         .id(salt.with("area"))
         .enabled(areas.len() > 1)
         .unlisted_label(area_label(&page.plot_area).to_owned())
@@ -1107,7 +1116,7 @@ fn page_rows(
         tables.extend(choices.styles.iter().map(|n| Entry::new(n.clone(), n.clone())));
         let current =
             choices.styles.iter().find(|n| n.eq_ignore_ascii_case(&page.plot_style_table)).cloned().unwrap_or_else(|| style_label(page).to_owned());
-        let menu = Select::new(crate::tl!("Plot style table"), Bind::given(current.clone()), &tables)
+        let menu = crate::framework::select(crate::tl!("Plot style table"), Bind::given(current.clone()), &tables)
             .id(salt.with("styles"))
             .unlisted_label(current)
             .list_actions(|ui, _| {
@@ -1546,7 +1555,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         egui::Grid::new("plot_target").num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
             Text::new(crate::tl!("Layout")).show(ui);
             let layouts = targets.iter().map(|n| Entry::new(n.clone(), shown(n))).collect::<Vec<_>>();
-            let layout = Select::new(crate::tl!("Layout"), Bind::bound(&mut st.target), &layouts).show(ui);
+            let layout = crate::framework::select(crate::tl!("Layout"), Bind::bound(&mut st.target), &layouts).show(ui);
             if layout.events.committed().is_some() {
                 st.page = plot_page(d, &st.target);
                 st.sheets = vec![st.target.clone()];
@@ -1600,7 +1609,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         }
         if !several {
             ui.horizontal_top(|ui| {
-                egui::Grid::new("plot_grid").num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
+                egui::Grid::new("plot_grid").num_columns(2).min_col_width(88.0).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
                     let rows = if model {
                         PageRows { areas: MODEL_AREAS, scale: true, center: false, paper_mm: None, unit_mm: 1.0 }
                     } else {
@@ -1882,7 +1891,7 @@ fn constraint_settings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -
                 }
             }
         });
-        egui::Grid::new("csettings_tol").num_columns(2).show(ui, |ui| {
+        egui::Grid::new("csettings_tol").num_columns(2).min_col_width(154.0).show(ui, |ui| {
             let label = Text::new("Distance tolerance").show(ui);
             if let Some(v) = num_field(ui, "csettings_dist", s.distance_tolerance, Some(label.id)) {
                 action = set("distanceTolerance", json!(v));

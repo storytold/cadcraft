@@ -440,11 +440,17 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             .opened(Bind::bound(open))
             .resizable(true)
             .first_place(ctx.content_rect().right_top(), egui::Align2::RIGHT_TOP)
-            .overlay(|layer| layer.size(vec2(600.0, 520.0))),
+            .overlay(|layer| layer.size(vec2(600.0, 488.0))),
         |ui| {
             ui.horizontal(|ui| {
                 let label = Text::new(crate::tl!("Filter")).show(ui);
-                TextField::new(crate::tl!("Filter"), Bind::bound(&mut filter)).limit(None).keeps_on_escape().show(ui).response.labelled_by(label.id);
+                TextField::new(crate::tl!("Filter"), Bind::bound(&mut filter))
+                    .limit(None)
+                    .width_chars(34)
+                    .keeps_on_escape()
+                    .show(ui)
+                    .response
+                    .labelled_by(label.id);
             });
             let f = filter.trim().to_lowercase();
             let rows: Vec<(&'static str, String, String)> = rows()
@@ -471,8 +477,16 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                             key.as_deref().map_or_else(|| crate::tl!("None").to_string(), |k| crate::menus::shortcut_label(k, mac))
                         };
                         let (rect, _) = ui.allocate_exact_size(vec2(120.0, row_h - 4.0), egui::Sense::hover());
-                        let recorder =
-                            ToggleButton::new(text, Bind::given(recording.as_deref() == Some(*id))).id_salt(*id).enabled(!fixed).show_at(ui, rect);
+                        // Keep the editable shortcut distinct from the two columns of plain text.
+                        let recorder = craft::ui::runtime::env::with_env(
+                            ui,
+                            |overrides| {
+                                overrides.values.set(craft::ui::buttons::TextToggleLook::new(craft::ui::buttons::ActiveLook::Solid));
+                            },
+                            |ui| {
+                                ToggleButton::new(text, Bind::given(recording.as_deref() == Some(*id))).id_salt(*id).enabled(!fixed).show_at(ui, rect)
+                            },
+                        );
                         if recorder.clicks > 0 {
                             // The next key belongs to the recorder, even if the filter was editing.
                             ctx.memory_mut(|memory| memory.stop_text_input());

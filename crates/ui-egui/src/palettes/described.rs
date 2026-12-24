@@ -10,7 +10,6 @@ use cadcraft_engine::properties::{Description, Kind, Row, VARIES};
 use cadcraft_engine::units::AngleSettings;
 use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer, Sizing};
 use craft::ui::menu::{Menu, MenuItem};
-use craft::ui::pickers::Select;
 use egui::{Sense, pos2, vec2};
 use serde_json::{Value, json};
 
@@ -144,7 +143,7 @@ fn described_row(ui: &mut egui::Ui, rows: &Rows<'_>, row: &Row, edit: &mut Optio
     let t = Tokens::get();
     let key = row.key;
     let mut picked: Option<Value> = None;
-    ui.horizontal(|ui| {
+    super::property_line(ui, |ui| {
         // The label: in the accent color where a dimension overrides its style, with a menu
         // that goes back to the style's value.
         let color = if row.overridden { t.accent } else { t.text_dim };
@@ -203,7 +202,7 @@ fn described_row(ui: &mut egui::Ui, rows: &Rows<'_>, row: &Row, edit: &mut Optio
                 // current entry and stays untouched when the list is dismissed.
                 let current = if row.varies { Value::Null } else { row.value.clone() };
                 let choices = property_choices(row, d);
-                let picker = Select::new(label.to_owned(), Bind::given(current), &choices)
+                let picker = crate::framework::select(label.to_owned(), Bind::given(current), &choices)
                     .id(id)
                     .size(craft::theme::ControlSize::Sm)
                     .sizing(Sizing::FillWidth)

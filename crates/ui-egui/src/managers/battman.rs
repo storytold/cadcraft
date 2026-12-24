@@ -8,7 +8,6 @@ use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::{Shade, Text};
-use craft::ui::pickers::Select;
 use craft::ui::style::TypeRole;
 use craft::ui::text::TextField;
 use egui::vec2;
@@ -54,7 +53,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
         crate::dialogs::tool(
             ctx,
             egui::Id::unique("Block Attribute Manager"),
-            Dialog::new("Block Attribute Manager").opened(Bind::bound(open)),
+            Dialog::new("Block Attribute Manager").least_width(craft::ui::contract::LeastWidth::Points(446)).opened(Bind::bound(open)),
             |ui| {
                 Text::new("Open a drawing first.").show(ui);
             },
@@ -102,7 +101,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
         }
         Some(("battman", p))
     };
-    crate::dialogs::tool(ctx, egui::Id::unique("Block Attribute Manager"), Dialog::new("Block Attribute Manager").opened(Bind::bound(open)), |ui| {
+    let dialog = Dialog::new("Block Attribute Manager").least_width(craft::ui::contract::LeastWidth::Points(446)).opened(Bind::bound(open));
+    crate::dialogs::tool(ctx, egui::Id::unique("Block Attribute Manager"), dialog, |ui| {
         ui.set_min_width(460.0_f32.min(ui.available_width()));
         if blocks.is_empty() {
             Text::new("This drawing has no blocks with attributes.").show(ui);
@@ -112,7 +112,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
             Text::new("Block:").show(ui);
             let choices = blocks.iter().map(|b| Entry::new(b.clone(), b.clone())).collect::<Vec<_>>();
             let before = block.clone();
-            Select::new(crate::tl!("Block"), Bind::bound(&mut block), &choices).show(ui);
+            crate::framework::select(crate::tl!("Block"), Bind::bound(&mut block), &choices).show(ui);
             if before != block {
                 sel = None;
             }
@@ -192,7 +192,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
                 Text::new("Layer").show(ui);
                 let choices = layers.iter().map(|l| Entry::new(l.clone(), l.clone())).collect::<Vec<_>>();
                 let mut layer = r.layer.clone();
-                Select::new(crate::tl!("Layer"), Bind::bound(&mut layer), &choices).unlisted_label(r.layer.clone()).show(ui);
+                crate::framework::select(crate::tl!("Layer"), Bind::bound(&mut layer), &choices).unlisted_label(r.layer.clone()).show(ui);
                 if layer != r.layer {
                     action = act(edit("layer", json!(layer)), apply);
                 }

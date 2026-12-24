@@ -696,7 +696,7 @@ pub fn parameters_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool)
             });
             ui.separator();
             let f = filter.to_ascii_lowercase();
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
                 egui::Grid::new("par_grid").striped(true).num_columns(5).spacing(vec2(12.0, 4.0)).min_col_width(60.0).show(ui, |ui| {
                     for h in ["Name", "Expression", "Value", "Type", ""] {
                         Text::new(crate::i18n::t(h).to_string()).role(TypeRole::BodyStrong).show(ui);
@@ -705,7 +705,8 @@ pub fn parameters_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool)
                     for (kind, title) in [("dimensional", "Dimensional Constraint Parameters"), ("user", "User Parameters")] {
                         let group: Vec<&Row> =
                             rows.iter().filter(|r| r.kind == kind && (f.is_empty() || r.name.to_ascii_lowercase().contains(&f))).collect();
-                        Text::new(crate::i18n::t(title).to_string()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                        let heading = crate::i18n::t(title).to_string();
+                        Text::new(heading.clone()).sample(heading).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
                         ui.end_row();
                         for r in group {
                             if let Some((old, buf, opening)) = renaming.as_mut().filter(|(old, _, _)| *old == r.name) {

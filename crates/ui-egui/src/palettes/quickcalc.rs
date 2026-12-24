@@ -5,7 +5,6 @@
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, Entry, Props, Show, ShowContainer, Sizing};
 use craft::ui::display::{Shade, Text};
-use craft::ui::pickers::Select;
 use craft::ui::sections::Section;
 use craft::ui::style::TypeRole;
 use craft::ui::text::TextField;
@@ -388,7 +387,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                 Text::new(crate::tl!("Type")).show(ui);
                 let kinds = KINDS.iter().enumerate().map(|(i, (_, label))| Entry::new(i, crate::i18n::t(label))).collect::<Vec<_>>();
                 let before = st.kind;
-                Select::new(crate::tl!("Type"), Bind::bound(&mut st.kind), &kinds).show(ui);
+                crate::framework::select(crate::tl!("Type"), Bind::bound(&mut st.kind), &kinds).show(ui);
                 if before != st.kind {
                     st.default_pair();
                     st.conv_result.clear();
@@ -403,7 +402,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                     .collect::<Vec<_>>();
                 for (label, salt, sel) in [(crate::tl!("From"), "qc-from", &mut st.from), (crate::tl!("To"), "qc-to", &mut st.to)] {
                     Text::new(label).show(ui);
-                    Select::new(label, Bind::bound(sel), &units).id_salt(salt).show(ui);
+                    crate::framework::select(label, Bind::bound(sel), &units).id_salt(salt).show(ui);
                     ui.end_row();
                 }
                 value_row(ui, &mut st.conv_value);

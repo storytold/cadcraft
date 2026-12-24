@@ -11,7 +11,6 @@ use craft::ui::dialog::Dialog;
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::{SliderField, SliderFieldLayout};
 use craft::ui::layout_components::Row;
-use craft::ui::pickers::Select;
 use craft::ui::style::TypeRole;
 use craft::ui::text::{NumberField, TextField};
 use egui::{Color32, Sense, Stroke, vec2};
@@ -45,11 +44,11 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
     // A centred tool needs a stable hit target from its first frame. Seed the
     // height from the selected page, keeping the short pages compact.
     let height = match tab {
-        "files" => 470.0,
-        "selection" => 460.0,
-        "display" => 410.0,
-        "preferences" => 362.0,
-        _ => 344.0,
+        "files" => 442.0,
+        "selection" => 436.0,
+        "display" => 362.0,
+        "preferences" => 348.0,
+        _ => 316.0,
     };
     let dialog = Dialog::new(crate::tl!("Options")).opened(Bind::bound(open)).resizable(true).overlay(|layer| layer.size(vec2(WIDTH + 16.0, height)));
     crate::dialogs::placed_tool(ctx, egui::Id::unique("cc_options"), dialog, |ui| {
@@ -220,7 +219,7 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
         let theme_caption = Text::new(crate::tl!("Interface theme")).show(ui);
         let mut theme = app.ui.theme;
         let entries = ThemePref::ALL.map(|t| Entry::new(t, theme_label(t)));
-        let theme_combo = Select::new(crate::tl!("Interface theme"), Bind::bound(&mut theme), &entries).show(ui);
+        let theme_combo = crate::framework::select(crate::tl!("Interface theme"), Bind::bound(&mut theme), &entries).show(ui);
         theme_combo.response.labelled_by(theme_caption.id);
         if theme != app.ui.theme {
             changes.insert("theme".into(), json!(theme.as_str()));
@@ -230,7 +229,7 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
         let animations_caption = Text::new(crate::tl!("Animation effects")).show(ui);
         let mut animations = app.ui.animations;
         let entries = AnimationPref::ALL.map(|a| Entry::new(a, animations_label(a)));
-        let animations_combo = Select::new(crate::tl!("Animation effects"), Bind::bound(&mut animations), &entries).show(ui);
+        let animations_combo = crate::framework::select(crate::tl!("Animation effects"), Bind::bound(&mut animations), &entries).show(ui);
         animations_combo.response.labelled_by(animations_caption.id);
         if animations != app.ui.animations {
             changes.insert("animations".into(), json!(animations.as_str()));
@@ -242,7 +241,8 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
         let percent = |s: f32| format!("{} %", (s * 100.0).round());
         let entries = [75u16, 100, 125, 150, 175, 200, 250, 300].map(|n| Entry::new(f32::from(n) / 100.0, format!("{n} %")));
         let mut selected = scale;
-        let scale_combo = Select::new(crate::tl!("Interface scale"), Bind::bound(&mut selected), &entries).unlisted_label(percent(scale)).show(ui);
+        let scale_combo =
+            crate::framework::select(crate::tl!("Interface scale"), Bind::bound(&mut selected), &entries).unlisted_label(percent(scale)).show(ui);
         if (scale - selected).abs() >= 1e-4 {
             changes.insert("interfaceScale".into(), json!(selected));
         }
@@ -393,7 +393,7 @@ fn save_version_row(ui: &mut egui::Ui, app: &CadApp, changes: &mut Map<String, V
     let current = crate::SaveVersion::parse(&app.ui.save_version).unwrap_or_default();
     let mut version = current;
     let entries = crate::SaveVersion::ALL.map(|v| Entry::new(v, v.year()));
-    let version_combo = Select::new(crate::tl!("Default save version"), Bind::bound(&mut version), &entries).show(ui);
+    let version_combo = crate::framework::select(crate::tl!("Default save version"), Bind::bound(&mut version), &entries).show(ui);
     version_combo.response.labelled_by(version_caption.id);
     if version != current {
         changes.insert("saveVersion".into(), json!(version.year()));
@@ -671,10 +671,7 @@ fn visual_effects(ctx: &egui::Context, st: &cadcraft_engine::Settings, open: &mu
     crate::dialogs::placed_tool(
         ctx,
         egui::Id::unique("cc_visual_effects"),
-        Dialog::new(crate::tl!("Visual Effect Settings"))
-            .opened(Bind::bound(open))
-            .resizable(true)
-            .overlay(|layer| layer.size(vec2(WIDTH + 16.0, 392.0))),
+        Dialog::new(crate::tl!("Visual Effect Settings")).opened(Bind::bound(open)).resizable(true).overlay(|layer| layer.size(vec2(424.0, 356.0))),
         |ui| {
             ui.columns(2, |cols| {
                 let [left, right] = cols else { return };
@@ -790,7 +787,7 @@ fn preferences(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>
         let language_caption = Text::new(crate::tl!("Interface language")).show(ui);
         let mut lang = app.ui.interface_language;
         let entries = crate::i18n::Preference::for_picker().into_iter().map(|p| Entry::new(p, p.name())).collect::<Vec<_>>();
-        let language_combo = Select::new(crate::tl!("Interface language"), Bind::bound(&mut lang), &entries).show(ui);
+        let language_combo = crate::framework::select(crate::tl!("Interface language"), Bind::bound(&mut lang), &entries).show(ui);
         language_combo.response.labelled_by(language_caption.id);
         if lang != app.ui.interface_language {
             changes.insert("interfaceLanguage".into(), json!(lang.code()));
@@ -855,7 +852,7 @@ fn right_click_window(o: &super::UiOptions, ctx: &egui::Context, open: &mut bool
         Dialog::new(crate::tl!("Right-Click Customization"))
             .opened(Bind::bound(open))
             .resizable(true)
-            .overlay(|layer| layer.size(vec2(480.0, 540.0))),
+            .overlay(|layer| layer.size(vec2(480.0, 526.0))),
         |ui| {
             ui.set_width(460.0);
             let mut timed = o.time_sensitive_right_click;

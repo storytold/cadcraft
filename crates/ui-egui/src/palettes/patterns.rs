@@ -11,7 +11,6 @@ use craft::ui::buttons::ToggleButton;
 use craft::ui::contract::{Bind, Entry, Props, Show, Sizing};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::Text;
-use craft::ui::pickers::Select;
 use craft::ui::text::TextField;
 use egui::{Align2, Rect, Sense, Stroke, pos2, vec2};
 
@@ -107,7 +106,7 @@ pub(crate) fn manager(ui: &mut egui::Ui, current: &str, choices: &[PatternChoice
     ui.horizontal(|ui| {
         let label = Text::new(crate::tl!("View")).show(ui);
         let modes = View::ALL.map(|v| Entry::new(v, v.label()));
-        Select::new(crate::tl!("View"), Bind::bound(&mut view), &modes).show(ui).response.labelled_by(label.id);
+        crate::framework::select(crate::tl!("View"), Bind::bound(&mut view), &modes).show(ui).response.labelled_by(label.id);
         ToggleButton::new(crate::tl!("Filter"), Bind::bound(&mut filtering)).show(ui);
     });
     if filtering {
@@ -193,7 +192,7 @@ pub fn prompt_picker(app: &mut CadApp, ctx: &egui::Context) {
             .opened(Bind::given(true))
             .closable(false)
             .resizable(true)
-            .overlay(|layer| layer.size(vec2(5.0 * (CELL + GAP) + 12.0, 5.0 * (CELL + LABEL_H + GAP) + 40.0)))
+            .overlay(|layer| layer.size(vec2(5.0 * (CELL + GAP) + 20.0, 5.0 * (CELL + LABEL_H + GAP) + 40.0)))
             .first_place(pos2(area.max.x - 5.0 * (CELL + GAP) - 330.0, area.min.y + 120.0), egui::Align2::LEFT_TOP),
         |ui| {
             TextField::new(crate::tl!("Search for pattern"), Bind::bound(&mut filter))
@@ -205,7 +204,7 @@ pub fn prompt_picker(app: &mut CadApp, ctx: &egui::Context) {
                 .response
                 .on_hover_text(crate::tl!("Search for pattern"));
             ui.add_space(4.0);
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(5.0 * (CELL + LABEL_H + GAP) - 34.0).auto_shrink([false, true]).show(ui, |ui| {
                 if let Ok(d) = app.session.doc() {
                     chosen = grid(ui, &current, &filter, &pattern_choices_in(d));
                 }

@@ -8,7 +8,6 @@ use std::cmp::Ordering;
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, Entry, Show};
 use craft::ui::display::{Shade, Text};
-use craft::ui::pickers::Select;
 use craft::ui::style::TypeRole;
 use egui::RichText;
 
@@ -230,7 +229,7 @@ pub fn contributors_ui(ui: &mut egui::Ui) {
         Text::new(crate::tl!("Sort")).show(ui);
         let choices = SortKey::ALL.map(|k| Entry::new(k, crate::i18n::t(k.label().0)));
         let before = v.key;
-        Select::new(crate::tl!("Sort"), Bind::bound(&mut v.key), &choices).show(ui);
+        crate::framework::select(crate::tl!("Sort"), Bind::bound(&mut v.key), &choices).show(ui);
         if before != v.key {
             v.ascending = v.key.default_ascending();
         }

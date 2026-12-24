@@ -10,7 +10,7 @@ use craft::ui::contract::{Bind, Props as _, Show, Sizing};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::Text;
 use craft::ui::runtime::focus::FocusRequest;
-use craft::ui::text::{NumberField, NumberFit, TextField};
+use craft::ui::text::{NumberField, TextField};
 use egui::TextureHandle;
 use serde_json::{Value, json};
 
@@ -99,10 +99,11 @@ pub fn pdf_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     };
     let name = std::path::Path::new(&state.path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let (mut import, mut cancel) = (false, false);
+    let height = if state.error.is_some() { 296.0 } else { 262.0 };
     crate::dialogs::tool(
         ctx,
         egui::Id::unique("cc_pdf_import"),
-        Dialog::new(crate::tl!("Import PDF")).opened(Bind::bound(open)).resizable(true).overlay(|o| o.size(egui::vec2(400.0, 350.0))),
+        Dialog::new(crate::tl!("Import PDF")).opened(Bind::bound(open)).resizable(true).overlay(|o| o.size(egui::vec2(340.0, height))),
         |ui| {
             Text::new(name.to_string()).show(ui);
             ui.horizontal(|ui| {
@@ -132,8 +133,6 @@ pub fn pdf_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     .step_keeps_decimals()
                     .max_decimals(9)
                     .range(1e-9..=1e9)
-                    .sizing(Sizing::Content)
-                    .fit(NumberFit::Value)
                     .show(ui)
                     .edit
                     .response
@@ -145,8 +144,6 @@ pub fn pdf_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     .step_keeps_decimals()
                     .max_decimals(9)
                     .range(-1e9..=1e9)
-                    .sizing(Sizing::Content)
-                    .fit(NumberFit::Value)
                     .show(ui)
                     .edit
                     .response
@@ -156,8 +153,6 @@ pub fn pdf_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     .step_keeps_decimals()
                     .max_decimals(9)
                     .range(-1e9..=1e9)
-                    .sizing(Sizing::Content)
-                    .fit(NumberFit::Value)
                     .show(ui)
                     .edit
                     .response
@@ -165,7 +160,13 @@ pub fn pdf_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             });
             ui.horizontal(|ui| {
                 let label = Text::new(crate::tl!("Password")).show(ui);
-                TextField::new(crate::tl!("Password"), Bind::bound(&mut state.password)).limit(None).masked().show(ui).response.labelled_by(label.id);
+                TextField::new(crate::tl!("Password"), Bind::bound(&mut state.password))
+                    .limit(None)
+                    .masked()
+                    .sizing(Sizing::FillWidth)
+                    .show(ui)
+                    .response
+                    .labelled_by(label.id);
             });
             Checkbox::new(Bind::bound(&mut state.text)).label(crate::tl!("Import text as TEXT")).show(ui);
             Checkbox::new(Bind::bound(&mut state.fills)).label(crate::tl!("Import filled shapes as solid hatches")).show(ui);

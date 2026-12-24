@@ -78,7 +78,15 @@ fn cad_theme(dialog: bool) -> Option<Arc<craft::theme::ThemeDef>> {
     use crate::theme::Tokens;
     use craft::theme::{ColorToken as C, ModePins, Pins, Rgba, ThemeDef, ThemeId};
 
-    fn colors(t: Tokens, dialog: bool) -> Pins {
+    fn colors(mode: egui::Theme, dialog: bool) -> Pins {
+        let t = Tokens::of(mode);
+        let band = match mode {
+            egui::Theme::Dark => egui::Visuals::dark(),
+            egui::Theme::Light => egui::Visuals::light(),
+        }
+        .widgets
+        .open
+        .weak_bg_fill;
         [
             (C::SurfaceBackground, t.chrome_dark),
             (C::SurfaceChrome, t.chrome),
@@ -93,13 +101,15 @@ fn cad_theme(dialog: bool) -> Option<Arc<craft::theme::ThemeDef>> {
             (C::TextOnSelected, t.text),
             (C::LineBorder, t.border),
             (C::LineDivider, t.border),
+            (C::LineControlEdge, t.field),
             (C::LineFocus, t.accent),
             (C::AccentSolid, t.accent),
             (C::AccentSoft, t.tab_active),
             (C::AccentBorder, t.accent),
-            (C::StateHover, t.control_hover),
+            // The dialog header uses the hover token for the title band.
+            (C::StateHover, if dialog { band } else { t.control_hover }),
             (C::StatePressed, t.accent),
-            (C::StateSelected, t.tab_active),
+            (C::StateSelected, t.select_bg),
             (C::StateDisabledFill, t.panel),
         ]
         .into_iter()
@@ -125,8 +135,8 @@ fn cad_theme(dialog: bool) -> Option<Arc<craft::theme::ThemeDef>> {
                     knob: None,
                     wells: None,
                 })
-                .button_radius = Some(5.0);
-            theme.pins = ModePins { dark: colors(Tokens::DARK, dialog), light: colors(Tokens::LIGHT, dialog) };
+                .button_radius = Some(3.0);
+            theme.pins = ModePins { dark: colors(egui::Theme::Dark, dialog), light: colors(egui::Theme::Light, dialog) };
             Some(Arc::new(theme))
         })
         .clone()
@@ -142,8 +152,32 @@ pub(crate) fn dialog_theme() -> craft::ui::contract::ThemeScope {
     }
 }
 
+/// Match the font roles and control heights in `theme::apply`. Keep the
+/// allocation stable so Craft can cache the resolved sizes across frames.
+fn cad_sizes() -> Arc<craft::theme::AppSizes> {
+    static SIZES: OnceLock<Arc<craft::theme::AppSizes>> = OnceLock::new();
+    SIZES.get_or_init(|| Arc::new(craft::theme::AppSizes::parse_or_default(include_bytes!("sizes.json")))).clone()
+}
+
+/// The button of a dropdown uses the same fill as other command buttons.
+/// Reserve the sunken fill for values that accept text.
+pub(crate) fn select<'a, T: craft::behavior::Value + 'static>(
+    label: impl Into<craft::ui::runtime::env::Label>,
+    value: craft::ui::contract::Bind<'a, T>,
+    entries: &'a [craft::ui::contract::Entry<T>],
+) -> craft::ui::pickers::Select<'a, T> {
+    craft::ui::pickers::Select::new(label, value, entries).look(craft::ui::pickers::SelectLook::Filled)
+}
+
 fn cad_root() -> RootEnv {
     let mut root = RootEnv::new().density(craft::theme::Size::Compact);
+    root.sizes = cad_sizes();
+    root.values.set(craft::ui::dialog::DialogHeaderLook::Band);
+    root.values.set(craft::ui::dialog::DialogTitleAlign::Centre);
+    root.values.set(craft::ui::tabs::DialogTabLook::Filled);
+    root.values.set(craft::ui::choice::ChoiceLook::Well);
+    root.values.set(craft::ui::menu::MenuTitleLook::Button);
+    root.values.set(craft::ui::sections::DialogButtonLook::Filled);
     root.values.set(craft::ui::buttons::PushButtonLook::Filled);
     root.values.set(craft::ui::buttons::TextToggleLook::new(craft::ui::buttons::ActiveLook::Solid).flat());
     match cad_theme(false) {
@@ -346,4 +380,11 @@ pub fn apply_frame(builder: egui::ViewportBuilder, frame: Option<&Decision>) -> 
 /// Whether CADCraft draws the title row: the frame is not the system's.
 pub fn draws_title_row(frame: Option<&Decision>) -> bool {
     frame.is_some_and(|decision| !matches!(decision.frame, craft::window::policy::Frame::Native))
+}
+
+#[test]
+fn compact_sizes_are_accepted_by_the_framework() {
+    // One invalid value discards the whole file, including glyphs and typography.
+    let sizes = craft::theme::AppSizes::parse(include_bytes!("sizes.json")).unwrap();
+    assert!(!sizes.is_empty());
 }
