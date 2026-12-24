@@ -1712,6 +1712,7 @@ menu	View	عرض
 	Edit this plot style table in the Plot Style Manager	تحرير جدول أنماط الطباعة هذا في مدير أنماط الطباعة
 	Edit...	تحرير...
 	Editing plot styles in the dialog.	يتم تحرير أنماط الطباعة في النافذة.
+	Editing text styles in the dialog.	يتم تحرير أنماط النص في النافذة.
 	Effects	تأثيرات
 	Enter Trim mode option	أدخل خيار وضع التشذيب
 	Enter UCS name(s) to delete	أدخل أسماء UCS لحذفها
@@ -2098,6 +2099,7 @@ menu	View	عرض
 	Next Drawing	الرسم التالي
 	Next point (Press ENTER to end tracking)	النقطة التالية (اضغط ENTER لإنهاء التعقب)
 	No complete line segments in the selected tile.	لا توجد قطع خطية كاملة في وحدة التكرار المحددة.
+	No drawing open.	لا يوجد رسم مفتوح.
 	No file picker available for export.	لا تتوفر نافذة لاختيار ملف للتصدير.
 	No file picker available for import.	لا تتوفر نافذة لاختيار ملف للاستيراد.
 	No mark: undo everything?	لا توجد علامة: هل تريد التراجع عن كل شيء؟
@@ -2539,6 +2541,7 @@ menu	View	عرض
 	Tag: {tag}	وسم: {tag}
 	Text Settings	إعدادات النص
 	Text Style	نمط النص
+	Text Style Manager	مدير أنماط النص
 	Text alignment X	محاذاة النص X
 	Text alignment Y	محاذاة النص Y
 	Text and arrows	نص وأسهم
@@ -2663,4 +2666,5 @@ menu	View	عرض
 	{objects} written to "{path}".	تمت الكتابة إلى "{path}" ({objects}).
 	{property}: that value can't be used here.	{property}: لا يمكن استخدام هذه القيمة هنا.
 	{selected}/{total} selected	المحددة: {selected}/{total}
+	{sheet} (prints only this sheet)	{sheet} (تُطبع هذه الورقة فقط)
 	{style} (annotative)	{style} (توضيحي)
