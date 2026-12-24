@@ -162,7 +162,12 @@ impl Source {
         let cleared = adopt_record_xdicts(&mut d, &src, &copied, &placed) + copy_fields(&mut d, &fields, &links);
 
         let mut notes = src.read_notes.clone();
-        notes.extend(elsewhere);
+        // Of the files, those that came along: this drawing's block of the same name was kept over the file's.
+        let mut came: BTreeSet<&str> = src.layouts.iter().flat_map(|l| l.entities.iter()).filter_map(|e| image_path(e)).collect();
+        for b in src.blocks.iter().filter(|(name, _)| renames.exact.contains_key(*name)).map(|(_, b)| b) {
+            came.extend(b.xref_path.as_deref().into_iter().chain(b.entities.iter().filter_map(|e| image_path(e))));
+        }
+        notes.extend(elsewhere.into_iter().filter(|(path, _)| came.contains(path.as_str())).map(|(_, note)| note));
         if constraints > 0 {
             notes.push(format!("Dimensional constraints left out: {constraints}."));
         }
@@ -182,10 +187,10 @@ impl Source {
     }
 
     /// The images and xrefs of `src` are named relative to its folder. Where that names another
-    /// file from this drawing's folder (`host`), or none, name the file in full. Returns a note for
-    /// each that is missing there while this drawing's folder has a file of that name, which is then
-    /// what the layout shows.
-    fn fix_paths(&self, src: &mut Drawing, host: Option<&str>) -> Vec<String> {
+    /// file from this drawing's folder (`host`), or none, name the file in full. Returns the path and
+    /// a note for each that is missing there while this drawing's folder has a file of that name,
+    /// which is then what the layout shows.
+    fn fix_paths(&self, src: &mut Drawing, host: Option<&str>) -> Vec<(String, String)> {
         let mut notes = Vec::new();
         let Some(from) = self.path.as_deref() else { return notes };
         let there = std::path::absolute(from).ok().and_then(|p| p.to_str().map(str::to_string)).unwrap_or_else(|| from.to_string());
@@ -196,7 +201,8 @@ impl Source {
             let here = host.and_then(|h| xref::find_file(&path, Some(h)));
             let Some(file) = xref::find_file(&path, Some(&there)) else {
                 if let Some(here) = here {
-                    notes.push(format!("{path}: not found from the folder of {}; {} is shown instead.", self.name, here.display()));
+                    let note = format!("{path}: not found from the folder of {}; {} is shown instead.", self.name, here.display());
+                    notes.push((path, note));
                 }
                 continue;
             };
@@ -205,7 +211,7 @@ impl Source {
                 full.insert(path, file.to_string());
             }
         }
-        let image = |e: &Entity| if let EntityKind::Image(i) = &e.kind { full.get(&i.path).cloned() } else { None };
+        let image = |e: &Entity| full.get(image_path(e)?).cloned();
         let put = |e: &mut Entity, path: String| {
             if let EntityKind::Image(i) = &mut e.kind {
                 i.path = path;
@@ -228,6 +234,11 @@ impl Source {
         }
         notes
     }
+}
+
+/// The file an image names.
+fn image_path(e: &Entity) -> Option<&str> {
+    if let EntityKind::Image(i) = &e.kind { Some(&i.path) } else { None }
 }
 
 /// The bytes of the file at `path`, held to the automation roots.

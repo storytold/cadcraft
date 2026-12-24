@@ -43,15 +43,14 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
         app.set_status(hint);
         return Some(Ok(Value::Null));
     }
-    let running = |app: &CadApp| app.session.running.as_ref().map(|r| r.id.clone());
-    let was = running(app).filter(|_| app.session.prompting());
-    app.pick_then(Pick::Open, move |app, path| {
-        // As a command started from a menu: one that was running ends, one begun since stays.
+    // As any command from a menu: one that is running ends.
+    if app.services.pick_open.is_some() && app.pending_pick.is_none() && app.session.prompting() {
+        app.session.cancel();
+    }
+    app.pick_then(Pick::Open, |app, path| {
+        // One begun while the dialog was open stays.
         if app.session.prompting() {
-            if running(app) != was {
-                return Err(crate::tl!("Another command started while the file dialog was open; choose Layout from Template again.").to_string());
-            }
-            app.session.cancel();
+            return Err(crate::tl!("Another command started while the file dialog was open; choose Layout from Template again.").to_string());
         }
         let done = choose(app, path);
         if let Err(e) = &done {

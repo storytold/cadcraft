@@ -337,7 +337,15 @@ fn a_file_of_the_same_name_shown_instead_is_reported() {
     let mut s = Session::new();
     save(&mut s, &dir, "job/job.dxf");
     let r = run(&mut s, "layout.template", json!({ "path": path, "layouts": ["Layout1"] }));
-    assert!(r["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().starts_with("stamp.dxf: not found")), "{r}");
+    let reported = |r: &Value| r["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().starts_with("stamp.dxf: not found"));
+    assert!(reported(&r), "{r}");
+    // Not where this drawing's own block of that name is what the layout shows.
+    let mut own = Session::new();
+    let circle = run(&mut own, "circle", json!({ "center": [0, 0], "radius": 1 }))["handle"].clone();
+    run(&mut own, "block", json!({ "name": "stamp", "base": [0, 0], "handles": [circle] }));
+    save(&mut own, &dir, "job/own.dxf");
+    let r = run(&mut own, "layout.template", json!({ "path": path, "layouts": ["Layout1"] }));
+    assert!(!reported(&r), "{r}");
 }
 
 /// A text and an attribute whose value a program keeps up to date (a field) keep the field, and
