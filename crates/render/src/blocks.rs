@@ -5,7 +5,7 @@ use cadcraft_doc::TagKey;
 use super::draw::{claim_layer, common_layer, entity, named_layer};
 use super::props::{resolve, resolve_common, transparency};
 use super::text_entity::{mtext, place_text_entity};
-use super::{Builder, Clip, Color, Ctx, Entity, EntityKind, Ink, Lineweight, Mat3, Vec2, append_clipped_keep, clip, pen};
+use super::{Builder, Clip, Color, Ctx, Entity, EntityKind, Ink, Lineweight, Mat3, Place, Turns, Vec2, append_clipped_keep, clip, pen};
 
 pub(crate) fn sub_ctx<'a>(ctx: &Ctx<'a>, e: &Entity, m: Mat3) -> Ctx<'a> {
     let layer = if e.common.layer == "0" { ctx.block_layer.clone() } else { Some(e.common.layer.clone()) };
@@ -49,6 +49,7 @@ pub(crate) fn sub_ctx<'a>(ctx: &Ctx<'a>, e: &Entity, m: Mat3) -> Ctx<'a> {
         block: ctx.block,
         // A block inside a dimension's block (an arrowhead) is an ordinary block.
         dim_block: false,
+        turns: ctx.turns,
     }
 }
 
@@ -78,6 +79,46 @@ fn exact_quarter_turn(angle: f64) -> Option<Mat3> {
         PI => Some(Mat3::scale(-1.0, -1.0)),
         a if a == PI + FRAC_PI_2 => Some(Mat3 { a: 0.0, b: -1.0, c: 1.0, d: 0.0, ..Mat3::IDENTITY }),
         _ => None,
+    }
+}
+
+/// The quarter turn that `angle` is within two rounding units of.
+fn near_quarter_turn(angle: f64) -> Option<Mat3> {
+    use std::f64::consts::{FRAC_PI_2, PI, TAU};
+    let turned = angle.rem_euclid(TAU);
+    [0.0, FRAC_PI_2, PI, PI + FRAC_PI_2, TAU]
+        .into_iter()
+        .find(|quarter| (turned - quarter).abs() <= 2.0 * f64::EPSILON * quarter.max(FRAC_PI_2))
+        .and_then(exact_quarter_turn)
+}
+
+impl Turns {
+    /// The axes to turn a reference's contents by in place of its own `angle`, if this build does.
+    fn axes(&self, angle: f64) -> Option<Mat3> {
+        let exact = match self.place {
+            Place::Drawn => return None,
+            Place::NearAxes => return near_quarter_turn(angle),
+            Place::Axes => exact_quarter_turn(angle),
+        };
+        match exact {
+            Some(axes) if axes != Mat3::rotate(angle) => self.off_drawn.set(true),
+            None if near_quarter_turn(angle).is_some() => self.near_axes.set(true),
+            _ => {}
+        }
+        exact
+    }
+
+    /// The transform of contents placed by `m` in a reference drawn through `outer`; `drawn` is
+    /// the one the drawing composes.
+    fn compose(&self, outer: &Mat3, m: Mat3, drawn: Mat3) -> Mat3 {
+        if self.place == Place::Drawn {
+            return drawn;
+        }
+        let stable = outer.then_before_stable(m);
+        if stable != drawn {
+            self.off_drawn.set(true);
+        }
+        stable
     }
 }
 
@@ -140,8 +181,8 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
         // The reference's attributes by tag, gathered at the first constant definition that asks
         // and kept for the others and every copy.
         let mut carried = None;
-        // Picking straight edges places the copies along a quarter turn's exact axes.
-        let rotation = if b.straight { exact_quarter_turn(ins.rotation) } else { None };
+        // Picking straight edges may place the copies along a quarter turn's exact axes.
+        let rotation = ctx.turns.and_then(|t| t.axes(ins.rotation));
         'copies: for m in ins.copy_transforms_turned(blk.base.xy(), rotation) {
             // Before the copy is set up (its transform, XCLIP region and part): a block with
             // no objects never reaches the check on its objects below.
@@ -152,8 +193,8 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
                 break 'copies;
             }
             let mut sub = Ctx { block: Some(blk), block_pstyle: b.named, block_transparency: own, ..sub_ctx(ctx, e, m) };
-            if b.straight {
-                sub.xf = ctx.xf.then_before_stable(m);
+            if let Some(turns) = ctx.turns {
+                sub.xf = turns.compose(&ctx.xf, m, sub.xf);
             }
             // XCLIP: the copy is drawn on its own, then cut to the boundary.
             let clip = xclip_region(ins, &sub.xf);

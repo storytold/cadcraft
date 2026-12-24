@@ -121,6 +121,33 @@ struct Ctx<'a> {
     /// The entities drawn are a dimension's block: its POINT objects are the dimension's
     /// definition points, drawn as dots whatever the point style (`PDMODE`).
     dim_block: bool,
+    /// How a selection along a fence places block contents (see [`Turns`]); `None` for every other
+    /// build.
+    turns: Option<&'a Turns>,
+}
+
+/// How one build for a selection along a fence places what block references hold. The transform
+/// of a turned reference is rounded, so its edges can be drawn a rounding off the axis they are
+/// meant to lie on. A fence may follow either, so [`any_straight_build`] tries both.
+#[derive(Default)]
+struct Turns {
+    place: Place,
+    /// Set by a build on [`Place::Axes`] that placed something other than [`Place::Drawn`] does.
+    off_drawn: std::cell::Cell<bool>,
+    /// Set by a build on [`Place::Axes`] that met a turn only [`Place::NearAxes`] takes as exact.
+    near_axes: std::cell::Cell<bool>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Place {
+    /// On the exact axes for an exact quarter turn, with the roundoff of nested turns that cancel
+    /// taken off.
+    #[default]
+    Axes,
+    /// As [`Place::Axes`], a turn within rounding of a quarter turn counting as one.
+    NearAxes,
+    /// With the transforms the drawing uses.
+    Drawn,
 }
 
 impl Ctx<'_> {
@@ -139,7 +166,7 @@ struct Builder<'a> {
     /// Plotting: skip layers marked "do not plot".
     plotting: bool,
     /// Selection-only: keep what an object draws straight and leave curves out, rather than
-    /// drawing their chords (see [`build_straight_entities_in_viewport`]).
+    /// drawing their chords (see [`any_straight_build`]).
     straight: bool,
     /// The plot style table drawn with.
     styles: Option<&'a plotstyle::Styler>,
@@ -1046,9 +1073,7 @@ mod viewports;
 pub use dim_block::dim_block_entities;
 pub use dim_draw::{dim_text, dimension_in, dimension_in_space};
 pub use display::{DImage, DPrim, DisplayList, Kind, MAX_TRANSPARENCY, NO_LAYER, PlotText, VIEWPORT_CONTENT, alpha};
-pub use pipeline::{
-    Options, build, build_entities, build_entities_in_viewport, build_entities_near, build_plot, build_straight_entities_in_viewport,
-};
+pub use pipeline::{Options, any_straight_build, build, build_entities, build_entities_in_viewport, build_entities_near, build_plot};
 use props::{default_lineweight, resolve_common};
 use text_entity::text_style;
 pub use text_entity::{fitted_text_entity, layout_mtext_entity, place_text_entity, style_font, text_align};
