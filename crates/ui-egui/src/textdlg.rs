@@ -92,7 +92,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, spec: &str, open: &mut bool
     crate::dialogs::tool(
         ctx,
         egui::Id::unique("Edit Text"),
-        Dialog::new(crate::tl!("Edit Text")).opened(Bind::bound(&mut keep)).resizable(true),
+        Dialog::new(crate::tl!("Edit Text")).least_width(craft::ui::contract::LeastWidth::Points(426)).opened(Bind::bound(&mut keep)).resizable(true),
         |ui| {
             ui.set_min_width(440.0_f32.min(ui.available_width()));
             let head = format!("{} · {}", crate::i18n::t(&st.kind), st.handle);
@@ -107,7 +107,9 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, spec: &str, open: &mut bool
             if st.multiline {
                 edit = edit.lines(3);
             }
-            if edit.show(ui).submitted {
+            let rows = if st.multiline { 3.0 } else { 1.0 };
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), rows * ui.spacing().interact_size.y), egui::Sense::hover());
+            if edit.show_at(ui, rect).submitted {
                 commit = true;
             }
             ui.horizontal(|ui| {

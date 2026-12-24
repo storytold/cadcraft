@@ -13,7 +13,6 @@ use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer};
 use craft::ui::display::{Shade, Text};
 use craft::ui::menu::{Menu, MenuItem};
-use craft::ui::pickers::Select;
 use craft::ui::style::TypeRole;
 use craft::ui::text::TextField;
 use egui::{RichText, vec2};
@@ -177,7 +176,7 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
     let (id, dialog) = if matches!(st.page, Page::New) {
         (egui::Id::unique((STATE, "new")), dialog)
     } else if matches!(st.page, Page::List) {
-        (egui::Id::unique((STATE, "list")), dialog.resizable(true).overlay(|layer| layer.size(vec2(720.0, 405.0))))
+        (egui::Id::unique((STATE, "list")), dialog.resizable(true).overlay(|layer| layer.size(vec2(720.0, 370.0))))
     } else if matches!(st.page, Page::Compare) {
         (egui::Id::unique((STATE, "compare")), dialog.resizable(true))
     } else {
@@ -298,7 +297,7 @@ fn list_page(
                 });
             });
             let filters = [Entry::new(false, crate::tl!("All styles")), Entry::new(true, crate::tl!("Styles in use"))];
-            Select::new(crate::tl!("List"), Bind::bound(&mut st.in_use_only), &filters).show(ui);
+            crate::framework::select(crate::tl!("List"), Bind::bound(&mut st.in_use_only), &filters).show(ui);
             if let Some((from, to)) = &mut st.renaming {
                 let from = from.clone();
                 let mut done = false;
@@ -455,7 +454,7 @@ fn new_page(ui: &mut egui::Ui, d: &Drawing, st: &mut State) {
         ui.end_row();
         let start_label = Text::new(crate::tl!("Start with")).show(ui);
         let styles = d.dim_styles.iter().map(|s| Entry::new(s.name.clone(), s.name.clone())).collect::<Vec<_>>();
-        let start = Select::new(crate::tl!("Start with"), Bind::bound(&mut st.start_with), &styles).show(ui);
+        let start = crate::framework::select(crate::tl!("Start with"), Bind::bound(&mut st.start_with), &styles).show(ui);
         start.response.labelled_by(start_label.id);
         ui.end_row();
         ui.label("");
@@ -646,7 +645,7 @@ fn fields(ui: &mut egui::Ui, d: &Drawing, st: &mut State) {
                 ]
                 .map(|(name, aci)| Entry::new(cadcraft_color::Color::from_aci(aci), crate::i18n::t(name)));
                 let mut picked = c;
-                Select::new(crate::i18n::t(p.label), Bind::bound(&mut picked), &colors)
+                crate::framework::select(crate::i18n::t(p.label), Bind::bound(&mut picked), &colors)
                     .id(egui::Id::unique(id))
                     .unlisted_label(crate::i18n::t(&c.name()).to_string())
                     .show(ui);
@@ -691,7 +690,7 @@ fn combo(ui: &mut egui::Ui, id: egui::Id, label: &str, cur: &Value, options: Vec
     let entries = options.into_iter().map(|(v, text)| Entry::new(v, text)).collect::<Vec<_>>();
     let mut value = cur.clone();
     let fallback = cur.as_str().map_or_else(|| cur.to_string(), str::to_owned);
-    Select::new(crate::i18n::t(label).to_string(), Bind::bound(&mut value), &entries).id(id).unlisted_label(fallback).show(ui);
+    crate::framework::select(crate::i18n::t(label).to_string(), Bind::bound(&mut value), &entries).id(id).unlisted_label(fallback).show(ui);
     (value != *cur).then_some(value)
 }
 
@@ -710,10 +709,10 @@ fn compare_page(ui: &mut egui::Ui, d: &Drawing, st: &mut State, current: &str, o
     ui.horizontal(|ui| {
         let compare_label = Text::new(crate::tl!("Compare")).show(ui);
         let choices = names.into_iter().map(|n| Entry::new(n.clone(), n)).collect::<Vec<_>>();
-        let a = Select::new(crate::tl!("Compare"), Bind::bound(&mut st.selected), &choices).show(ui);
+        let a = crate::framework::select(crate::tl!("Compare"), Bind::bound(&mut st.selected), &choices).show(ui);
         a.response.labelled_by(compare_label.id);
         let with_label = Text::new(crate::tl!("With")).show(ui);
-        let b = Select::new(crate::tl!("With"), Bind::bound(&mut st.compare_with), &choices).show(ui);
+        let b = crate::framework::select(crate::tl!("With"), Bind::bound(&mut st.compare_with), &choices).show(ui);
         b.response.labelled_by(with_label.id);
     });
     let style = |n: &str| {

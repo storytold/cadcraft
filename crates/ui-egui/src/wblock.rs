@@ -7,7 +7,6 @@ use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::Text;
 use craft::ui::layout_components::Row;
-use craft::ui::pickers::Select;
 use craft::ui::style::TypeRole;
 use craft::ui::text::TextField;
 use egui::vec2;
@@ -185,7 +184,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             RadioGroup::new(crate::tl!("Source"), Bind::bound(&mut app.wblock.source)).show(ui, |ui, _| {
                 Row::new().show(ui, |ui, _| {
                     Radio::new(Source::Block).label(crate::tl!("Block")).show(ui);
-                    Select::new(crate::tl!("Block name"), Bind::bound(&mut app.wblock.block_name), &blocks)
+                    crate::framework::select(crate::tl!("Block name"), Bind::bound(&mut app.wblock.block_name), &blocks)
                         .enabled(block_enabled)
                         .unlisted_label(crate::tl!("(select)"))
                         .show(ui);

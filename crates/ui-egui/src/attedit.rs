@@ -206,7 +206,10 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     crate::dialogs::placed_tool(
         ctx,
         egui::Id::unique("Attribute Editor"),
-        Dialog::new(crate::tl!("Attribute Editor")).opened(Bind::bound(open)).resizable(true),
+        Dialog::new(crate::tl!("Attribute Editor"))
+            .least_width(craft::ui::contract::LeastWidth::Points(446))
+            .opened(Bind::bound(open))
+            .resizable(true),
         |ui| {
             ui.set_min_width(460.0_f32.min(ui.available_width()));
             ui.horizontal(|ui| {

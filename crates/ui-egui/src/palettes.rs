@@ -7,7 +7,6 @@ use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::Text;
 use craft::ui::form::{SliderField, SliderFieldLayout};
-use craft::ui::pickers::Select;
 use craft::ui::popover::Popover;
 use craft::ui::text::TextField;
 use egui::{Color32, Rect, Sense, Stroke, pos2, vec2};
@@ -637,7 +636,7 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
                 if row.clicks > 0 {
                     set_current = Some(name.clone());
                 }
-                crate::shortcut_menus::attach(app, &r, |app| crate::shortcut_menus::layer_entries(app, name));
+                crate::shortcut_menus::attach_region(app, ui, &r, |app| crate::shortcut_menus::layer_entries(app, name));
             });
         }
     }
@@ -653,6 +652,15 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
     }
 }
 
+/// All Properties rows share the layer selector's trailing gutter, including
+/// read-only values and fields supplied by the engine description.
+fn property_line(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.set_max_width((ui.available_width() - 10.0).max(0.0));
+        add(ui);
+    });
+}
+
 /// Properties row: a right-aligned translated label in a 106-point layout box that exposes a Label node to accessibility and names the control added by `add`.
 fn prop_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
     data_row(ui, crate::i18n::t(label), add);
@@ -662,9 +670,7 @@ fn prop_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
 /// name that happens to match an interface string must not be translated.
 fn data_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
     let t = Tokens::get();
-    ui.horizontal(|ui| {
-        // Reserve the same trailing gutter as the layer selector above the properties.
-        ui.set_max_width((ui.available_width() - 10.0).max(0.0));
+    property_line(ui, |ui| {
         let mut job = egui::text::LayoutJob::simple(label.to_string(), crate::theme::body(), t.text_dim, 106.0);
         job.halign = egui::Align::RIGHT;
         let galley = ui.painter().layout_job(job);
@@ -677,7 +683,7 @@ fn data_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
 
 fn value_box(ui: &mut egui::Ui, text: &str, combo: bool, enabled: bool) -> egui::Response {
     let t = Tokens::get();
-    let w = ui.available_width() - 10.0;
+    let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 20.0), Sense::click());
     ui.painter().rect_filled(rect, 2.0, if enabled { t.control } else { t.panel });
     if !enabled {
@@ -825,7 +831,7 @@ struct PendingMulti {
 /// new values.
 fn several_attr_field(ui: &mut egui::Ui, id: egui::Id, shown: &str, seen: u64, stale: &mut bool) -> Option<String> {
     let te = id.with("te");
-    let w = ui.available_width() - 10.0;
+    let w = ui.available_width();
     let pending = ui.data(|d| d.get_temp::<PendingMulti>(id));
     if let Some(p) = pending.as_ref().filter(|p| p.seen != seen) {
         *stale |= p.text != p.shown;
@@ -931,7 +937,7 @@ fn pick_menu(ui: &mut egui::Ui, label: &str, current: &str, items: impl IntoIter
             Entry::new(it, text)
         })
         .collect::<Vec<_>>();
-    Select::new(crate::i18n::t(label).to_owned(), Bind::given(current.to_owned()), &entries)
+    crate::framework::select(crate::i18n::t(label).to_owned(), Bind::given(current.to_owned()), &entries)
         .size(craft::theme::ControlSize::Sm)
         .sizing(Sizing::FillWidth)
         .list_width(190.0)
@@ -961,7 +967,7 @@ fn lineweight_menu(ui: &mut egui::Ui, current: &str) -> Option<Value> {
             Entry::new(Some(weight), crate::i18n::t(&name).to_owned())
         })
         .collect::<Vec<_>>();
-    let pick = Select::new(crate::tl!("Lineweight"), Bind::given(selected), &choices)
+    let pick = crate::framework::select(crate::tl!("Lineweight"), Bind::given(selected), &choices)
         .size(craft::theme::ControlSize::Sm)
         .sizing(Sizing::FillWidth)
         .unlisted_label(crate::i18n::t(current).to_owned())
@@ -988,7 +994,7 @@ fn closed_menu(ui: &mut egui::Ui, closed: &str, ids: &[String], set: &mut Option
 /// them was picked (#3691).
 fn pick_menu_index(ui: &mut egui::Ui, label: &str, current: &str, items: impl IntoIterator<Item = String>) -> Option<usize> {
     let entries = items.into_iter().enumerate().map(|(index, label)| Entry::new(index, label)).collect::<Vec<_>>();
-    Select::new(label.to_owned(), Bind::given(usize::MAX), &entries)
+    crate::framework::select(label.to_owned(), Bind::given(usize::MAX), &entries)
         .size(craft::theme::ControlSize::Sm)
         .sizing(Sizing::FillWidth)
         .unlisted_label(current.to_owned())
@@ -1105,7 +1111,7 @@ fn properties_header(app: &mut CadApp, ui: &mut egui::Ui) {
             .collect::<Vec<_>>();
         let current = (entries.len() == 1).then_some(0);
         ui.allocate_ui(vec2(w, 20.0), |ui| {
-            let kind = Select::new(crate::tl!("Object type"), Bind::given(current), &entries)
+            let kind = crate::framework::select(crate::tl!("Object type"), Bind::given(current), &entries)
                 .size(craft::theme::ControlSize::Sm)
                 .sizing(Sizing::FillWidth)
                 .enabled(count > 0)
@@ -1238,7 +1244,7 @@ fn plot_style_table_row(
             .collect::<Vec<_>>();
         let width = (ui.available_width() - 65.0).max(40.0);
         ui.allocate_ui(vec2(width, 20.0), |ui| {
-            let table = Select::new(crate::tl!("Plot style table"), Bind::given(shown.clone()), &entries)
+            let table = crate::framework::select(crate::tl!("Plot style table"), Bind::given(shown.clone()), &entries)
                 .id_salt(("properties_plot_table", sheet))
                 .unlisted_label(shown)
                 .size(craft::theme::ControlSize::Sm)
@@ -1458,7 +1464,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui, sel: &[cadcraft_engin
         prop_row(ui, "Color", |ui| {
             let color = h.i64("CECOLOR", 256) as i16;
             let entries = PALETTE_COLORS.map(|(name, index)| Entry::new(index, crate::i18n::t(name).to_owned()));
-            let pick = Select::new(crate::tl!("Color"), Bind::given(color), &entries)
+            let pick = crate::framework::select(crate::tl!("Color"), Bind::given(color), &entries)
                 .unlisted_label(Color::from_aci(color).name())
                 .size(craft::theme::ControlSize::Sm)
                 .sizing(Sizing::FillWidth)

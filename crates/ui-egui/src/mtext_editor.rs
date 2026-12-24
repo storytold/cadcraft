@@ -13,7 +13,6 @@ use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::contract::{MemoKey, MemoProps};
 use craft::ui::display::{Shade, Text};
-use craft::ui::pickers::Select;
 use craft::ui::primitives::{Glyph, IconSpec};
 use craft::ui::style::TypeRole;
 use craft::ui::style::UiTokens;
@@ -293,7 +292,7 @@ fn font_list(ui: &mut egui::Ui, font: Option<&str>, base: &str) -> Option<String
     // A font that is none of the families is shown, not listed.
     let entries: Vec<Entry<String>> = families.iter().map(|f| Entry::new(f.to_string(), f.to_string())).collect();
     let current = families.iter().find(|f| f.eq_ignore_ascii_case(font.unwrap_or(base))).map_or_else(|| font.unwrap_or(base).to_string(), |f| (*f).to_string());
-    let list = Select::new(crate::tl!("Font"), Bind::given(current), &entries)
+    let list = crate::framework::select(crate::tl!("Font"), Bind::given(current), &entries)
         .searchable()
         .search_label(crate::tl!("Search fonts"))
         .no_matches(crate::tl!("Nothing found"))
