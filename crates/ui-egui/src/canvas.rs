@@ -981,7 +981,7 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
         }
         _ => false,
     };
-    if inside && selecting && app.session.pending_window.is_none() {
+    if inside && selecting && app.session.selection_window().is_none() {
         let view = raw_world.map(|w| (w, scale));
         if (hover_pos != app.canvas.hover_at || view != app.canvas.hover_world || refrozen || switched)
             && let (Some(w), Ok(st)) = (raw_world, app.session.state())
@@ -1097,10 +1097,28 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                     }
                     continue;
                 }
-                // PICKDRAG off: a window takes two clicks, a drag doesn't close it (#1032).
-                if app.session.settings.pickdrag && p.released_as_drag(pos, now) && p.opened_window && app.session.pending_window.is_some() {
+                // The release closes the selection window its press opened: always with PICKDRAG 1,
+                // after a drag with 2; with 0 a window takes two clicks (#1032). Any selection
+                // window closes so: the session's, or a command's own (TRIM's Crossing, a typed
+                // W or C).
+                let closes = match app.session.settings.pickdrag {
+                    1 => true,
+                    2 => p.released_as_drag(pos, now),
+                    _ => false,
+                };
+                if closes && p.opened_window && app.session.selection_window().is_some() {
                     let end = xf.to_world(pos);
-                    let done = if app.session.prompting() { app.session.input(Input::Point(end)) } else { app.session.idle_click(end, mods.shift) };
+                    let done = if app.session.pending_window.is_none() {
+                        // A command's own window or a typed one ends where a click there would put
+                        // its corner: a typed one takes object snaps.
+                        let dyn_frame = crate::cmdline::entry_frame(app);
+                        track_cursor(app, Some(end), &xf, ui.ctx(), dyn_frame);
+                        pick_command_point(app, app.canvas.cursor.unwrap_or(end), end, mods.shift, dyn_frame)
+                    } else if app.session.prompting() {
+                        app.session.input(Input::Point(end))
+                    } else {
+                        app.session.idle_click(end, mods.shift)
+                    };
                     if let Err(e) = done {
                         app.session.echo(e.to_string());
                     }
@@ -1479,9 +1497,9 @@ fn pick_command_point(app: &mut CadApp, p: Vec2, raw: Vec2, shift: bool, frame: 
 
 /// Act on a press at `pos`: at a prompt the point goes in (snapped as the cursor would be there);
 /// with no command running it picks the object there or sets a selection window's corner.
-/// Returns whether the press opened a selection window.
+/// Returns whether the press opened a selection window ([`cadcraft_engine::Session::selection_window`]).
 fn press_at(app: &mut CadApp, xf: &Xf, ctx: &egui::Context, pos: Pos2, mods: egui::Modifiers) -> bool {
-    let had_window = app.session.pending_window.is_some();
+    let had_window = app.session.selection_window().is_some();
     let raw = xf.to_world(pos);
     // A point typed into the Dynamic Input boxes holds the cursor, and a click uses it up; at a
     // scale factor prompt too, which shows one box but reads a typed point the same way.
@@ -1500,28 +1518,7 @@ fn press_at(app: &mut CadApp, xf: &Xf, ctx: &egui::Context, pos: Pos2, mods: egu
     } else if let Err(e) = app.session.idle_click(raw, mods.shift) {
         app.session.echo(e.to_string());
     }
-    !had_window && app.session.pending_window.is_some()
-}
-
-/// The selection rectangle to draw from its first corner to the cursor at `c`: that corner, and
-/// whether it is a crossing area. An implied window (a click on empty space) crosses when the
-/// cursor went leftwards on screen. A `W` or `C` typed at "Select objects" is a window or a
-/// crossing whichever way the cursor goes, and `BOX` crosses when the cursor is left of the first
-/// corner, as [`cadcraft_engine::select::SelectMode::select_in`] selects. `None` while no
-/// rectangle has its first corner.
-fn selection_band(session: &cadcraft_engine::Session, c: Vec2) -> Option<(Vec2, bool)> {
-    use cadcraft_engine::select::SelectKind;
-    if let Some(pw) = session.pending_window {
-        return Some((pw.corner, session.window_is_crossing(pw.corner, c)));
-    }
-    let mode = session.select_mode.as_ref()?;
-    let corner = mode.pts.first().copied()?;
-    match mode.kind {
-        SelectKind::Window => Some((corner, false)),
-        SelectKind::Crossing => Some((corner, true)),
-        SelectKind::Box => Some((corner, c.x < corner.x)),
-        SelectKind::Fence | SelectKind::WPolygon | SelectKind::CPolygon | SelectKind::Group => None,
-    }
+    !had_window && app.session.selection_window().is_some()
 }
 
 fn paint_canvas(frame: CanvasPaint<'_>) {
@@ -1688,21 +1685,20 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
             p.extend(unit_circle_shapes(&xf, clip, base, r, Stroke::new(1.0, faint)));
         });
     }
-    // Pending selection window: an implied one, or a typed W, C or BOX after its first corner.
-    // Each is drawn to the point its closing click selects with: an implied window to the pointer
-    // itself, a typed one to the cursor as snaps and the other drawing aids hold it.
+    // The selection window waiting for its opposite corner, whoever opened it. It is drawn to the
+    // point its closing click selects with: an implied window to the pointer itself, a command's
+    // own or a typed W, C or BOX to the cursor as snaps and the other drawing aids hold it.
     let band_to = if app.session.pending_window.is_some() { raw_world } else { app.canvas.cursor };
-    if let Some(c) = band_to
-        && let Some((corner, crossing)) = selection_band(&app.session, c)
-    {
+    if let (Some(w), Some(c)) = (app.session.selection_window(), band_to) {
         // What it selects: a drag window is aligned with the screen (turned in the drawing in a twisted
-        // view), a typed W, C or BOX is the world box.
+        // view), a command's own or typed window is the world box.
         let world = if app.session.pending_window.is_some() {
-            app.session.window_corners(corner, c)
+            app.session.window_corners(w.corner, c)
         } else {
-            [corner, Vec2::new(c.x, corner.y), c, Vec2::new(corner.x, c.y)]
+            [w.corner, Vec2::new(c.x, w.corner.y), c, Vec2::new(w.corner.x, c.y)]
         };
         let corners = world.map(|q| xf.to_screen(q));
+        let crossing = app.session.selection_window_crossing(&w, c);
         if let Some(fill) = selection_area_fill(&app.session.settings, crossing) {
             painter.add(Shape::convex_polygon(corners.to_vec(), fill, Stroke::NONE));
         }

@@ -10,7 +10,7 @@ use cadcraft_geom::{Bounds2, Line, Segment, Vec2, line_line};
 use serde_json::{Value, json};
 
 use super::curves::KW;
-use super::helpers::{line, lwpoly, rect_vertices};
+use super::helpers::{line, lwpoly};
 use super::modify::{
     CUT_ONCE, Edges, Overlay, edge_segments, edge_segments_over, extend, extend_kind, extended, json_pick_error, trim, trim_kind, trimmed,
 };
@@ -563,7 +563,8 @@ impl Interactive for TrimM {
             },
             Stage::QuickFence(a) => Prompt::new("Specify next fence point", Accept::POINT).base(*a),
             Stage::Crossing(None) => Prompt::new("Specify first corner", Accept::POINT),
-            Stage::Crossing(Some(_)) => Prompt::new("Specify opposite corner", Accept::POINT),
+            // A selection window like any other: drawn as a crossing, closed by a drag (PICKDRAG).
+            Stage::Crossing(Some(a)) => Prompt::new("Specify opposite corner", Accept::POINT).window(*a, Some(true)),
             Stage::Mode => {
                 let extending = self.extend ^ (s.shift_down && s.person_input());
                 let msg = if extending { "Enter an extend mode option" } else { "Enter a trim mode option" };
@@ -772,7 +773,6 @@ impl Interactive for TrimM {
                 .filter_map(|w| Some(line(*w.first()?, *w.get(1)?)))
                 .collect(),
             Stage::QuickFence(a) => vec![line(*a, c)],
-            Stage::Crossing(Some(a)) => vec![lwpoly(rect_vertices(*a, c), true)],
             _ => Vec::new(),
         }
     }

@@ -12,7 +12,7 @@ impl Session {
         // prompt first, and may be the corner of a window of its own or end the command.
         self.lisp_settle_answer();
         let during_command = self.running.is_some();
-        if !self.settings.pickdrag || !corner.is_finite() || (during_command && !self.current_prompt().is_some_and(|p| p.accept.select)) {
+        if self.settings.pickdrag == 0 || !corner.is_finite() || (during_command && !self.current_prompt().is_some_and(|p| p.accept.select)) {
             return false;
         }
         self.pending_window = Some(PendingWindow { corner, during_command });
@@ -26,6 +26,14 @@ impl Session {
         (p - corner).rotate(twist).x < 0.0
     }
 
+    /// Whether the selection window `w` dragged to `p` is a crossing: as its command fixed it
+    /// (TRIM's Crossing, a typed `W` or `C`), else as it was dragged on screen
+    /// ([`Self::window_is_crossing`]), or for a typed `BOX` along the drawing's X axis, as
+    /// [`select::SelectMode::select_in`] selects.
+    pub fn selection_window_crossing(&self, w: &crate::SelectWindow, p: Vec2) -> bool {
+        w.crossing.unwrap_or_else(|| if w.typed { p.x < w.corner.x } else { self.window_is_crossing(w.corner, p) })
+    }
+
     /// The corners, in drawing coordinates, of the selection window dragged from `corner` to `p`:
     /// a rectangle aligned with the screen, so in a twisted view it is turned in the drawing.
     pub fn window_corners(&self, corner: Vec2, p: Vec2) -> [Vec2; 4] {
@@ -34,19 +42,28 @@ impl Session {
         [Vec2::new(0.0, 0.0), Vec2::new(d.x, 0.0), d, Vec2::new(0.0, d.y)].map(|v| corner + v.rotate(-twist))
     }
 
-    /// The objects a selection window dragged from `corner` to `p` takes. At a twist that is a
-    /// whole number of quarter turns the window on screen is exactly the box between the two
-    /// corners, so it takes what the box takes; at any other twist it is a turned rectangle.
-    pub(super) fn drag_window_hits(&self, corner: Vec2, p: Vec2) -> Result<Vec<Handle>> {
-        let crossing = self.window_is_crossing(corner, p);
-        let (space, frozen) = (self.space(), self.viewport_frozen());
+    /// The area of the selection window dragged from `corner` to `p`. At a twist that is a whole
+    /// number of quarter turns the window on screen is exactly the box between the two corners; at
+    /// any other twist it is a turned rectangle.
+    pub(super) fn drag_window_area(&self, corner: Vec2, p: Vec2) -> select::SelectArea {
         let twist = self.state().map_or(0.0, |st| st.view().twist);
         // The rounding a twist set as an angle in degrees carries.
         let quarter_turns = twist / std::f64::consts::FRAC_PI_2;
-        Ok(if !twist.is_finite() || (quarter_turns - quarter_turns.round()).abs() < 1e-9 {
-            select::select_window_in(self.doc()?, &space, frozen, Bounds2::new(corner, p), crossing)
+        if !twist.is_finite() || (quarter_turns - quarter_turns.round()).abs() < 1e-9 {
+            select::SelectArea::Box(Bounds2::new(corner, p))
         } else {
-            select::select_turned_window_in(self.doc()?, &space, frozen, &self.window_corners(corner, p), crossing)
+            select::SelectArea::Polygon(self.window_corners(corner, p).to_vec())
+        }
+    }
+
+    /// The objects a selection window dragged from `corner` to `p` takes: a box takes what the box
+    /// takes, and a turned rectangle follows the same rules.
+    pub(super) fn drag_window_hits(&self, corner: Vec2, p: Vec2) -> Result<Vec<Handle>> {
+        let crossing = self.window_is_crossing(corner, p);
+        let (space, frozen) = (self.space(), self.viewport_frozen());
+        Ok(match self.drag_window_area(corner, p) {
+            select::SelectArea::Box(bx) => select::select_window_in(self.doc()?, &space, frozen, bx, crossing),
+            select::SelectArea::Polygon(_) => select::select_turned_window_in(self.doc()?, &space, frozen, &self.window_corners(corner, p), crossing),
         })
     }
 
@@ -92,6 +109,24 @@ impl Session {
             sel.extend(hs);
         }
         self.set_selection(sel);
+    }
+
+    /// The window or polygon the pick just handed to the running command was made with, taken
+    /// so it is read once: STRETCH moves the vertices inside it (#1116). `None` for a single
+    /// pick, a fence, All, Last or Previous.
+    pub fn take_pick_area(&mut self) -> Option<select::PickArea> {
+        self.pick_area.take()
+    }
+
+    /// The selection window waiting for its opposite corner: the one a click on empty space
+    /// opened (with or without a command), or one a command opened itself and asks for the corner
+    /// of ([`crate::Prompt::window`]: TRIM's Crossing, a typed `W` or `C`). The UI draws them all
+    /// alike and lets a drag close them (PICKDRAG).
+    pub fn selection_window(&self) -> Option<crate::SelectWindow> {
+        match self.pending_window {
+            Some(pw) => Some(crate::SelectWindow { corner: pw.corner, crossing: None, typed: false }),
+            None => self.current_prompt().and_then(|p| p.window),
+        }
     }
 
     /// Whether a click at `p` selects objects by picking: no command running, or a command at

@@ -418,7 +418,7 @@ fn a_dragged_window_comes_after_a_pending_expressions_point() {
     let (kept, inside) = (Vec2::new(5.0, 5.0), Vec2::new(15.0, 15.0));
     for frames in [false, true] {
         let mut s = session(frames);
-        s.settings.pickdrag = true;
+        s.settings.pickdrag = 2;
         s.cmdline("circle 5,5 1").unwrap();
         s.cmdline("circle 15,15 1").unwrap();
         s.cmdline("erase").unwrap();

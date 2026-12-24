@@ -2,7 +2,7 @@
 //! back, each VPORTS tile keeps its own (DXF VPORT group 51), and VIEW Save/Restore keep it.
 
 use cadcraft_engine::geom::Vec2;
-use cadcraft_engine::{Session, View, sysvars};
+use cadcraft_engine::{Input, Session, View, sysvars};
 use serde_json::json;
 
 fn session() -> Session {
@@ -345,4 +345,27 @@ fn preview_follows_the_active_tiles_live_twist() {
     stale.activate_tile(other).unwrap();
     stale.execute("dview", &json!({ "twist": 0 })).unwrap();
     assert_eq!(preview(&mut stale), plain_png, "the untwisted active tile plots untwisted");
+}
+
+#[test]
+fn stretch_moves_the_vertices_inside_the_screen_aligned_window_in_a_twisted_view() {
+    let mut s = session();
+    s.execute("dview", &json!({ "twist": 45 })).unwrap();
+    let twist = view(&s).twist;
+    // Drawing coordinates of a point given along the screen's axes.
+    let at = |x: f64, y: f64| Vec2::new(x, y).rotate(-twist);
+    // One end is in the window on screen but outside the box of its corners; the other the reverse.
+    let (inner, outer) = (at(122.0, 100.0), at(110.0, 108.0));
+    let line = s.execute("line", &json!({ "points": [[inner.x, inner.y], [outer.x, outer.y]] })).unwrap();
+    let line = cadcraft_doc::Handle::parse_hex(line["handles"][0].as_str().unwrap()).unwrap();
+    s.cmdline("stretch").unwrap();
+    s.input(Input::Point(at(125.0, 95.0))).unwrap();
+    s.input(Input::Point(at(105.0, 105.0))).unwrap();
+    s.input(Input::Enter).unwrap();
+    s.input(Input::Point(Vec2::ZERO)).unwrap();
+    let by = Vec2::new(3.0, 1.0);
+    s.input(Input::Point(by)).unwrap();
+    let cadcraft_doc::EntityKind::Line(l) = &s.doc().unwrap().entity(line).unwrap().kind else { panic!("not a line") };
+    assert!(l.a.xy().dist(inner + by) < 1e-6, "the end inside the window on screen did not move");
+    assert!(l.b.xy().dist(outer) < 1e-6, "the end outside the window on screen moved");
 }

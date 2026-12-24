@@ -242,6 +242,7 @@ mod select_underscore_keywords;
 mod selection_anno_display;
 mod selection_cycling;
 mod selection_modes;
+mod selection_windows;
 mod setbylayer;
 mod setvar_cecolor;
 mod setvar_coverage;

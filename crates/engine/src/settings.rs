@@ -92,9 +92,10 @@ pub struct Settings {
     /// become as it opens: 0 they stay as read, 1 ordinary objects, 2 one block each. CADCraft only,
     /// and 0 by default: saving then writes the pictures in place of the custom objects.
     pub proxy_objects_import: u8,
-    /// PICKDRAG: false = two-click windows (0), true = clicks or dragging (2).
-    /// Drag-only mode (1) is not supported yet.
-    pub pickdrag: bool,
+    /// PICKDRAG: how a selection window's second corner is given: 0 by a second click, 1 where
+    /// the button that set the first corner comes up (drag), 2 either way (a drag held past the
+    /// press tolerance closes it on release, a click leaves it for the next click).
+    pub pickdrag: u8,
     /// PICKSTYLE: bit 1 picks whole selectable groups ([`cmd::groups`]), bit 2 picks an
     /// associative hatch's boundary objects with it.
     pub pickstyle: u8,
@@ -211,7 +212,7 @@ impl Default for Settings {
             pickadd: true,
             copymode: false,
             proxy_objects_import: 0,
-            pickdrag: true,
+            pickdrag: 2,
             pickstyle: 1,
             groupdisplaymode: 2,
             gripsize: 5.0,
