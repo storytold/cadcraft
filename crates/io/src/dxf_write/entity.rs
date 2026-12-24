@@ -138,12 +138,7 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         EntityKind::Arc(a) => {
             w.s(0, "ARC");
             common(w, e, owner, paper, "AcDbCircle");
-            thickness(w, e);
-            w.p(10, a.center);
-            w.f(40, a.radius);
-            w.s(100, "AcDbArc");
-            w.f(50, a.start.to_degrees());
-            w.f(51, a.end.to_degrees());
+            write_arc(w, e, a);
         }
         EntityKind::Ellipse(el) => {
             w.s(0, "ELLIPSE");
@@ -1032,6 +1027,37 @@ fn gradient_xdata(w: &mut W, g: &Gradient) {
     w.i(1070, i64::from(g.centered));
     w.s(1000, g.color1.name());
     w.s(1000, g.color2.name());
+}
+
+/// The groups of the arc `a` from its circle on. One facing straight down is written as it was read
+/// (#4695): with its normal, the centre and the angles seen from below. Seen from above its angles run
+/// the other way, so without the normal its start and end would change places.
+fn write_arc(w: &mut W, e: &Entity, a: &cadcraft_doc::Arc) {
+    if faces_straight_down(e) {
+        if e.common.thickness != 0.0 {
+            w.f(39, e.common.thickness);
+        }
+        w.p(10, Vec3::new(-a.center.x, a.center.y, -a.center.z));
+        w.f(40, a.radius);
+        w.p(210, Vec3::new(0.0, 0.0, -1.0));
+        w.s(100, "AcDbArc");
+        let below = |angle: f64| cadcraft_geom::norm_angle(std::f64::consts::PI - angle).to_degrees();
+        w.f(50, below(a.end));
+        w.f(51, below(a.start));
+    } else {
+        thickness(w, e);
+        w.p(10, a.center);
+        w.f(40, a.radius);
+        w.s(100, "AcDbArc");
+        w.f(50, a.start.to_degrees());
+        w.f(51, a.end.to_degrees());
+    }
+}
+
+/// Whether the normal of `e` is 0,0,-1, up to the noise in x and y the reader allows for.
+fn faces_straight_down(e: &Entity) -> bool {
+    let n = e.common.extrusion;
+    n.is_finite() && n.z < 0.0 && n.x.hypot(n.y) <= 1e-3 * n.len()
 }
 
 /// Group 39 (thickness) of the entities whose DXF Reference record has one; only when set. They
