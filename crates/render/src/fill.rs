@@ -87,16 +87,21 @@ pub fn flat_fill(loops: &[Polyline]) -> Option<FlatFill> {
     })
 }
 
-/// What `f` gives for the lowest of the steps 0 to `last` it gives anything for, taking it to give something for every step
-/// past that one too. The two ends are tried first and then the steps between them by halves: where no step gives anything
-/// `f` runs twice at most, and otherwise far fewer times than there are steps.
+/// What `f` gives for the lowest of the steps 0 to `last` it gives anything for, without going through them all. It is taken
+/// to give nothing up to that step and something from there to whichever answers first of the last step and one at three
+/// quarters of the way; the steps before that one are then tried by halves. The second is for a hatch near the limit of the
+/// fill: arcs flattened to a chord or two can cross more edges than finer ones do, so the coarsest can fail where that one
+/// does not.
 fn finest_step<T>(last: u32, mut f: impl FnMut(u32) -> Option<T>) -> Option<T> {
     let first = f(0);
     if first.is_some() || last == 0 {
         return first;
     }
-    let mut best = f(last)?;
     let (mut fails, mut gives) = (0, last);
+    let mut best = f(last).or_else(|| {
+        gives = last * 3 / 4;
+        f(gives)
+    })?;
     while gives - fails > 1 {
         let mid = fails + (gives - fails) / 2;
         match f(mid) {
@@ -1308,18 +1313,23 @@ pub(crate) mod tests {
     }
 
     /// A hatch no tolerance can fill costs a few fills, not one for each tolerance, and one that some can still gets the
-    /// finest of them.
+    /// finest of them, also when the coarsest can't: a 675-point star with arcs for half of its edges has some such.
     #[test]
     fn the_finest_step_is_found_in_a_few_tries() {
-        let last = 13;
-        for gives in 0..=last + 1 {
-            let mut tries = 0;
-            let found = finest_step(last, |n| {
-                tries += 1;
-                (n >= gives).then_some(n)
-            });
-            assert_eq!(found, Some(gives).filter(|g| *g <= last));
-            assert!(tries <= last / 2, "{tries} tries for step {gives}");
+        let steps = 14;
+        let coarse = steps * 3 / 4;
+        for first in 0..=steps {
+            for end in first.max(coarse)..=steps {
+                let mut tries = 0;
+                let found = finest_step(steps - 1, |n| {
+                    tries += 1;
+                    (first..end).contains(&n).then_some(n)
+                });
+                if first < coarse || end == steps {
+                    assert_eq!(found, Some(first).filter(|n| *n < end), "steps {first} to {end}");
+                }
+                assert!(tries <= steps / 2, "{tries} tries for steps {first} to {end}");
+            }
         }
     }
 
