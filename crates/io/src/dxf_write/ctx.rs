@@ -137,6 +137,11 @@ impl Ctx {
     pub(super) fn native_mleader(&self) -> bool {
         self.target >= Version::R2007
     }
+    /// Whether `e` is written with annotation scale contexts: from the 2007 format, where the DWG
+    /// writer keeps them too. CADCraft's own record holds the scales of the other objects.
+    pub(super) fn writes_contexts(&self, e: &Entity) -> bool {
+        self.target >= Version::R2007 && crate::dxf_anno::has_contexts(e) && (!self.bridge || crate::dxf_anno::dwg_keeps_contexts(e))
+    }
     /// Annotative object `e` as its groups are written: at its default annotation scale (`None`:
     /// not written with contexts, as it is).
     pub(super) fn at_default(&self, e: &Entity) -> Option<Entity> {

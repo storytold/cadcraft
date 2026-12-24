@@ -47,6 +47,13 @@ pub(crate) fn has_contexts(e: &Entity) -> bool {
     cadcraft_doc::is_annotative(e) && matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::Dimension(_) | EntityKind::MLeader(_))
 }
 
+/// Whether the DWG writer keeps the contexts of `e`. It (acadrust 0.6.9) writes a multileader's
+/// context without the flags that follow a leader count of 0, so nothing reads it back:
+/// CADCraft's own record keeps the scales of a multileader without leaders there.
+pub(crate) fn dwg_keeps_contexts(e: &Entity) -> bool {
+    !matches!(&e.kind, EntityKind::MLeader(m) if m.leaders.is_empty())
+}
+
 /// The scales `e` is written at (valid, each name once) and which of them is the default: the
 /// current annotation scale when `e` supports it, else its first.
 pub(crate) fn scales(d: &Drawing, e: &Entity) -> (Vec<AnnoScale>, usize) {
@@ -119,8 +126,10 @@ fn context_anchor(e: &Entity, g: &[Tag]) -> Option<cadcraft_geom::Vec2> {
         // Only a text the user placed (294 = 0) holds its own position.
         EntityKind::Dimension(_) => g.iter().find(|t| t.code == 294).is_some_and(|t| t.i64() == 0).then(|| xy(10)).flatten(),
         EntityKind::MLeader(_) => {
+            // A DWG's text has the body in its braces, which AutoCAD's DXF leaves out.
+            let open = g.iter().position(|t| t.code == 300 && t.str().trim_start().starts_with("CONTEXT_DATA"));
             let mut tags = vec![Tag::s(100, "AcDbMLeader"), Tag::s(300, "CONTEXT_DATA{")];
-            tags.extend(g.iter().cloned());
+            tags.extend(g.iter().skip(open.map_or(0, |i| i + 1)).cloned());
             tags.push(Tag::s(301, "}"));
             let p = crate::dxf_mleader::read(&tags).landing.xy();
             p.is_finite().then_some(p)
@@ -263,8 +272,10 @@ fn dictionary(out: &mut Vec<Tag>, h: &str, owner: &str, cloning: bool, entries: 
 
 /// The objects of annotative object `e` planned as `o`: its extension dictionary (unless the
 /// DIMASSOC's holds the manager), the context manager, the dictionary of contexts and the
-/// contexts. `mleader` gives a multileader's groups as the entity writer writes them.
-pub(crate) fn objects(d: &Drawing, e: &Entity, o: &Obj, mleader: &dyn Fn(&MLeader) -> Vec<Tag>) -> Vec<Tag> {
+/// contexts. `mleader` gives a multileader's groups as the entity writer writes them. For the DWG
+/// `bridge` a multileader's context keeps its `CONTEXT_DATA{` braces, by which the DWG writer
+/// finds it.
+pub(crate) fn objects(d: &Drawing, e: &Entity, o: &Obj, bridge: bool, mleader: &dyn Fn(&MLeader) -> Vec<Tag>) -> Vec<Tag> {
     let mut out = Vec::new();
     let eh = e.handle.hex();
     if o.own_xdict {
@@ -284,15 +295,15 @@ pub(crate) fn objects(d: &Drawing, e: &Entity, o: &Obj, mleader: &dyn Fn(&MLeade
         out.push(Tag::i(290, i64::from(c.default)));
         out.push(Tag::s(100, "AcDbAnnotScaleObjectContextData"));
         out.push(Tag::s(340, c.scale.clone()));
-        context_groups(&mut out, d, &at_scale(e, c.factor), c, mleader);
+        context_groups(&mut out, d, &at_scale(e, c.factor), c, bridge, mleader);
     }
     out
 }
 
 /// What a context holds of `e` (already at the context's scale).
-fn context_groups(out: &mut Vec<Tag>, d: &Drawing, e: &Entity, c: &Context, mleader: &dyn Fn(&MLeader) -> Vec<Tag>) {
+fn context_groups(out: &mut Vec<Tag>, d: &Drawing, e: &Entity, c: &Context, bridge: bool, mleader: &dyn Fn(&MLeader) -> Vec<Tag>) {
     match &e.kind {
-        // The multileader's `CONTEXT_DATA{` body, without its braces.
+        // The multileader's `CONTEXT_DATA{` body, without its braces unless for the bridge.
         EntityKind::MLeader(m) => {
             let mut tags = mleader(m);
             mleader_at(&mut tags, c.factor);
@@ -301,7 +312,8 @@ fn context_groups(out: &mut Vec<Tag>, d: &Drawing, e: &Entity, c: &Context, mlea
             if let (Some(a), Some(b)) = (open, close)
                 && a < b
             {
-                out.extend(tags.get(a + 1..b).unwrap_or(&[]).iter().cloned());
+                let body = if bridge { a..b + 1 } else { a + 1..b };
+                out.extend(tags.get(body).unwrap_or(&[]).iter().cloned());
             }
         }
         EntityKind::Text(t) => {
