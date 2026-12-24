@@ -132,7 +132,8 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize, Opti
     let fit = matches!(space, Space::Model) || o.fit == Some(true);
     let window = o.window.filter(|w| !w.is_empty());
     // A layout over a saved window is placed like model space, the window on the printable area.
-    let placed = fit || window.is_some();
+    // So is a layout's extents (a saved "extents" plot area), centred or at the plot offset (#3821).
+    let placed = fit || window.is_some() || o.extents;
     // A model plot shows the saved view, twist included, as AutoCAD plots it.
     let twist = if matches!(space, Space::Model) { pdf::plot_view_twist(d, &o) } else { None };
     let window_twist = pdf::window_turn(&o, twist);
@@ -160,7 +161,7 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize, Opti
     cadcraft_render::pen::apply(&mut list, s * sheet.unit_mm);
     let (from, to) = if placed {
         // A window is placed like model space, whatever the space (as in PDF).
-        pdf::placement(if window.is_some() { &Space::Model } else { space }, &b, fit, &sheet, &o)
+        pdf::placement(if window.is_some() || o.extents { &Space::Model } else { space }, &b, fit, &sheet, &o)
     } else {
         (Vec2::ZERO, Vec2::ZERO)
     };
@@ -661,6 +662,22 @@ mod tests {
         (row - 2..=row + 2).any(|r| (c0..=c1).any(|c| pm.pixel(c as u32, r as u32).is_some_and(|p| p.red() < 200)))
     }
 
+    /// The ink's bounding box in mm from the sheet's bottom-left corner, for failure messages.
+    fn ink_box(png: &[u8]) -> String {
+        let pm = tiny_skia::Pixmap::decode_png(png).unwrap();
+        let k = f64::from(pm.width()) / 297.0;
+        let (mut x0, mut x1, mut y0, mut y1) = (u32::MAX, 0, u32::MAX, 0);
+        for y in 0..pm.height() {
+            for x in 0..pm.width() {
+                if pm.pixel(x, y).is_some_and(|p| p.red() < 200) {
+                    (x0, x1, y0, y1) = (x0.min(x), x1.max(x), y0.min(y), y1.max(y));
+                }
+            }
+        }
+        let h = f64::from(pm.height());
+        format!("ink x {:.1}..{:.1} mm, y {:.1}..{:.1} mm", f64::from(x0) / k, f64::from(x1) / k, (h - f64::from(y1)) / k, (h - f64::from(y0)) / k)
+    }
+
     const LAYOUT_PNG: &str = r#"{"output": "png", "resolution": 100}"#;
 
     /// Without scale to fit, a saved window is still placed (centred on the printable area, 1:1) as PDF
@@ -672,6 +689,53 @@ mod tests {
         // The 100 mm line is centred on the sheet: 98.5 to 198.5 mm. At the origin it would end at 100 mm.
         assert!(inked(&png, 140.0, 160.0, 105.0), "the window's line crosses the sheet centre");
         assert!(!inked(&png, 10.0, 90.0, 105.0), "nothing at the sheet origin");
+    }
+
+    /// The saved layout of `layout_drawing` with its plot area changed to the extents (not a window).
+    fn extents_layout(center: bool, offset: [f64; 2]) -> Drawing {
+        let mut d = layout_drawing(false);
+        let page = &mut d.layouts.iter_mut().find(|l| l.name == "L1").unwrap().page;
+        page.plot_area = "extents".into();
+        page.center = center;
+        page.plot_offset = offset;
+        d
+    }
+
+    /// A saved extents plot area honours "Center the plot" in a PNG (#3821): the extents (-3,0)-(100,60)
+    /// are centred on the printable area, so the line at y = 30 (30 mm above the extents' bottom)
+    /// crosses the sheet centre at 105 mm, not the origin corner.
+    #[test]
+    fn png_centres_the_saved_extents() {
+        let d = extents_layout(true, [0.0; 2]);
+        let png = plot(&d, &Space::Paper("L1".into()), &serde_json::from_str(LAYOUT_PNG).unwrap()).unwrap();
+        assert!(inked(&png, 140.0, 160.0, 105.0), "the line sits at the sheet centre");
+        assert!(!inked(&png, 20.0, 90.0, 30.0), "nothing is left in the corner at the origin");
+    }
+
+    /// Not centred, the extents' lower-left corner goes to the printable corner moved by the plot
+    /// offset: (-3,0) at (10 + 20, 10 + 15) mm, so the line is 30 mm above 25 mm and spans 33 to 133 mm.
+    #[test]
+    fn png_places_the_saved_extents_at_the_plot_offset() {
+        let d = extents_layout(false, [20.0, 15.0]);
+        let png = plot(&d, &Space::Paper("L1".into()), &serde_json::from_str(LAYOUT_PNG).unwrap()).unwrap();
+        assert!(inked(&png, 60.0, 100.0, 55.0), "the line is at the offset: {}", ink_box(&png));
+        assert!(!inked(&png, 140.0, 160.0, 105.0), "and not at the centre");
+        assert!(!inked(&png, 140.0, 280.0, 55.0), "it ends at 133 mm");
+    }
+
+    /// The plain 1:1 plot of the sheet (`fit: false` with no scale) and the layout plot area keep
+    /// the layout's own origin, whatever the centre flag says.
+    #[test]
+    fn png_keeps_the_sheet_origin_for_the_plain_plot_and_the_layout_area() {
+        let sp = Space::Paper("L1".into());
+        let plain = plot(&extents_layout(true, [0.0; 2]), &sp, &json!({"output": "png", "resolution": 100, "fit": false})).unwrap();
+        let mut by_area = extents_layout(true, [20.0, 15.0]);
+        by_area.layouts.iter_mut().find(|l| l.name == "L1").unwrap().page.plot_area = "layout".into();
+        let area = plot(&by_area, &sp, &serde_json::from_str(LAYOUT_PNG).unwrap()).unwrap();
+        for png in [plain, area] {
+            assert!(inked(&png, 20.0, 90.0, 30.0), "the line is at the sheet origin: {}", ink_box(&png));
+            assert!(!inked(&png, 140.0, 160.0, 105.0));
+        }
     }
 
     /// An explicit scale overrides a saved scale to fit, and the PNG uses it.

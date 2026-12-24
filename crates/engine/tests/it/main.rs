@@ -200,6 +200,7 @@ mod pedit_splinedit;
 mod pick_text;
 mod pickdrag;
 mod pline_arc_xline_options;
+mod plot_offset_reset;
 mod plot_styles;
 mod point_modifiers;
 mod polyface_explode;
