@@ -442,6 +442,7 @@ fn autolisp_sees_the_whole_value_as_group_1() {
 
 #[test]
 fn a_dwg_keeps_nothing_as_read_for_a_dxf_save() {
+    cadcraft_io::dwg_worker::allow_in_process();
     // A DWG is read through DXF groups its converter made, not as AutoCAD saved them.
     let d = read_dxf(dxf(&stored_line_fixture()).as_bytes()).unwrap();
     let dwg = cadcraft_io::write_with(&d, "x.dwg", &SaveOptions { version: Some(Version::R2018), binary: false }).unwrap();
