@@ -22,6 +22,24 @@ impl Entity {
         Entity { handle, common: Common::default(), kind }
     }
 }
+/// Whether two values are the same but for rounding in their numbers. `key`: the field they are
+/// from; an angle may be a full turn away.
+fn near_values(key: &str, a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => {
+            let (Some(x), Some(y)) = (x.as_f64(), y.as_f64()) else { return x == y };
+            let turn = (x - y).rem_euclid(cadcraft_geom::TAU);
+            (x - y).abs() <= 1e-6_f64.max(1e-12 * x.abs())
+                || (matches!(key, "start" | "end" | "angle" | "rotation") && turn.min(cadcraft_geom::TAU - turn) <= 1e-6)
+        }
+        (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| near_values(key, x, y)),
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len() && x.iter().all(|(k, x)| y.get(k).is_some_and(|y| near_values(k, x, y)))
+        }
+        _ => a == b,
+    }
+}
 fn one() -> f64 {
     1.0
 }
@@ -528,6 +546,31 @@ impl EntityKind {
     /// its file tags (`Unknown`) is left as it is, except an OLE frame.
     pub fn transforms(&self) -> bool {
         !matches!(self, EntityKind::Unknown(u) if !u.is_ole_frame())
+    }
+
+    /// Whether `now` is this object after `m`, within rounding, as seen from above: heights and
+    /// a polyline's widths don't count.
+    pub fn is_moved(&self, now: &EntityKind, m: &Mat3) -> bool {
+        if std::mem::discriminant(self) != std::mem::discriminant(now) {
+            return false;
+        }
+        let (mut a, mut b) = (self.clone(), now.clone());
+        a.transform(m);
+        for k in [&mut a, &mut b] {
+            k.scale_heights(0.0, 0.0);
+            if let EntityKind::LwPolyline(p) = k {
+                (p.const_width, p.plinegen) = (0.0, false);
+                for v in &mut p.vertices {
+                    (v.start_width, v.end_width) = (0.0, 0.0);
+                }
+            }
+        }
+        // Every field takes part, so a kind of object with more to it than points can't be missed.
+        a == b
+            || match (serde_json::to_value(&a), serde_json::to_value(&b)) {
+                (Ok(a), Ok(b)) => near_values("", &a, &b),
+                _ => false,
+            }
     }
 
     /// Scale every height of the object by `f` about the height `base_z`: the Z of its points,

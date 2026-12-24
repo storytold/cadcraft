@@ -144,3 +144,39 @@ fn a_copy_is_not_linked_to_the_object_of_the_first_path() {
         }
     }
 }
+
+/// A block reference has one grip, at its insertion point: turned about it, the reference is
+/// elsewhere though its grips are not.
+#[test]
+fn a_reference_turned_about_its_insertion_point_ends_the_link() {
+    let (mut s, [_, line, h]) = drawing();
+    s.execute("block", &json!({ "name": "BREAK", "base": [20, 0], "handles": [line.hex()], "keep": "delete" })).unwrap();
+    let r = handle(&s.execute("insert", &json!({ "name": "BREAK", "at": [20, 0] })).unwrap()["handle"]);
+    change(&mut s, h, |x| x.open_loops[0].sources = vec![r]);
+    s.execute("line", &json!({ "points": [[50, 0], [60, 0]] })).unwrap();
+    assert_eq!(hatch(&s, h).open_loops[0].sources, [r], "linked to the reference");
+    s.execute("rotate", &json!({ "handles": [r.hex()], "base": [20, 0], "angle": 30 })).unwrap();
+    assert!(hatch(&s, h).open_loops[0].sources.is_empty());
+}
+
+#[test]
+fn turning_mirroring_or_scaling_everything_keeps_the_link() {
+    let edits: [(&str, Value); 3] = [
+        ("rotate", json!({ "base": [0, 0], "angle": 30 })),
+        ("mirror", json!({ "p1": [0, 0], "p2": [1, 3], "erase": true })),
+        ("scale", json!({ "base": [1, 1], "factor": 2 })),
+    ];
+    for (command, args) in edits {
+        for bulge in [0.0, 0.5] {
+            let (mut s, [square, line, h]) = drawing();
+            change(&mut s, h, |x| x.open_loops[0].edges[0][0].bulge = bulge);
+            let mut args = args.clone();
+            args["handles"] = json!([square.hex(), line.hex(), h.hex()]);
+            s.execute(command, &args).unwrap();
+            let x = hatch(&s, h);
+            assert_ne!(x.open_loops[0].edges[0][1].p, Vec2::new(20.0, 10.0), "{command}: the path went along");
+            assert_eq!(x.open_loops[0].sources, [line], "{command}, bulge {bulge}");
+            assert!(x.associative, "{command}");
+        }
+    }
+}

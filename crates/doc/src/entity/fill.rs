@@ -55,6 +55,40 @@ impl HatchOpenLoop {
             }
         }
     }
+
+    /// The moves, turns, mirrorings and uniform scales that make `prev` this path; none when it
+    /// was changed any other way. A straight path has more than one: both ways round it.
+    pub fn moves_from(&self, prev: &HatchOpenLoop) -> Vec<Mat3> {
+        if self.edges == prev.edges {
+            return vec![Mat3::IDENTITY];
+        }
+        if self.edges.len() != prev.edges.len() || self.edges.iter().zip(&prev.edges).any(|(a, b)| a.len() != b.len()) {
+            return Vec::new();
+        }
+        let pairs = || prev.edges.iter().flatten().zip(self.edges.iter().flatten());
+        let Some((a, b)) = pairs().next().map(|(a, b)| (a.p, b.p)) else { return Vec::new() };
+        let mut ways = vec![Mat3::translate(b - a)];
+        // The point farthest from the first one gives the turn and the scale.
+        let far = pairs().map(|(p, q)| (p.p - a, q.p - b)).max_by(|x, y| x.0.len().total_cmp(&y.0.len()));
+        if let Some((u, v)) = far.filter(|(u, _)| u.len() > 1e-9) {
+            let n = u.dot(u);
+            let about = |m: Mat3| {
+                let e = b - m.apply_vec(a);
+                Mat3 { e: e.x, f: e.y, ..m }
+            };
+            let (c, s) = (u.dot(v) / n, u.cross(v) / n);
+            ways.push(about(Mat3 { a: c, b: s, c: -s, d: c, e: 0.0, f: 0.0 }));
+            let (c, s) = ((u.x * v.x - u.y * v.y) / n, (u.x * v.y + u.y * v.x) / n);
+            ways.push(about(Mat3 { a: c, b: s, c: s, d: -c, e: 0.0, f: 0.0 }));
+        }
+        ways.retain(|m| {
+            let turn = if m.is_mirroring() { -1.0 } else { 1.0 };
+            pairs().all(|(p, q)| m.apply(p.p).near(q.p, 1e-6) && (p.bulge * turn - q.bulge).abs() <= 1e-9)
+        });
+        ways
+    }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
