@@ -340,6 +340,14 @@ fn area_of_thousands_of_boundaries_that_cross_is_what_is_filled() {
     assert!(row.iter().map(Vec::len).sum::<usize>() > bool2d::MAX_INPUT_SEGMENTS);
     let (a, want) = (area(row), f64::from(n) * 2.25 - f64::from(n - 1) * 2.0 * 0.75);
     assert!((a - want).abs() < want * 1e-9, "{a} {want}");
+    // A bowtie of more than half as many edges as a fill can have.
+    let side = 30_000;
+    let to = f64::from(side);
+    let corners = [(0.0, 0.0), (to, to), (to, 0.0), (0.0, to)].map(|(x, y)| Vec2::new(x, y));
+    let bowtie = corners.iter().zip(corners.iter().cycle().skip(1));
+    let bowtie = bowtie.flat_map(|(a, b)| (0..side).map(move |i| PolyVertex::new(a.lerp(*b, f64::from(i) / to))));
+    let (a, want) = (area(vec![bowtie.collect()]), to * to / 2.0);
+    assert!((a - want).abs() < want * 1e-9, "{a} {want}");
     // A square with as many thin rings in it. Drawn with straight edges their circles cross, but they don't.
     let circle = |x: f64, y: f64, r: f64, turn: f64| {
         let at = |a: f64| PolyVertex::with_bulge(Vec2::new(x + r * a.cos(), y + r * a.sin()), 1.0);

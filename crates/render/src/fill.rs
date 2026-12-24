@@ -59,13 +59,17 @@ pub fn flat_fill(loops: &[Polyline]) -> Option<FlatFill> {
     let tries = if arcs.is_empty() { 1 } else { 14 };
     (0..tries).find_map(|n| {
         let tol = finest * 10_f64.powf(f64::from(n) / 2.0);
-        let mut left = MAX_FILL_EDGES + 1;
+        // Points are counted before those two segments share are joined: two for each straight one.
+        let mut left = 2 * MAX_FILL_EDGES + 1;
         let mut flat: Vec<Vec<Vec2>> = Vec::with_capacity(loops.len());
         for l in loops {
             flat.push(l.tessellate_within(tol, &mut left).iter().map(|p| *p - origin).collect());
             if left == 0 {
                 return None;
             }
+        }
+        if flat.iter().map(Vec::len).sum::<usize>() > MAX_FILL_EDGES {
+            return None;
         }
         let (triangles, whole) = triangulate_evenodd_whole(&flat);
         let filled = triangles.as_chunks::<3>().0.iter().map(|t| cadcraft_geom::shoelace(t).abs()).sum();
