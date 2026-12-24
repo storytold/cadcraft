@@ -361,16 +361,10 @@ struct Navigation<'a> {
     pointer: PointerInput,
 }
 
-fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) -> Option<(bool, bool)> {
-    let p = nav.pointer;
-    let inside = p.hover_pos.is_some_and(|at| nav.rect.contains(at) && ui.ctx().layer_id_at(at) == Some(ui.layer_id()) && nav.response.hovered());
-    let on_menu = p.hover_pos.is_some_and(|at| over_canvas_menu(app, at));
-    if p.mods.shift != app.session.shift_down || p.mods.ctrl != app.session.ctrl_down {
-        ui.ctx().request_repaint();
-    }
-    app.session.ctrl_down = p.mods.ctrl;
-    app.session.shift_down = p.mods.shift;
-    ui.input(|i| {
+/// Note what drives a scroll and the modifiers held during it. Called once a frame, also while the
+/// drawing is not shown: a scroll that starts then still lets go of the last one's modifiers.
+pub(crate) fn note_scroll(app: &mut CadApp, ctx: &egui::Context) {
+    ctx.input(|i| {
         for event in &i.raw.events {
             // Only macOS names the source. A wheel there may scroll by points too, when its
             // driver smooths it, so the unit does not tell it from a trackpad (#4220).
@@ -385,6 +379,17 @@ fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) ->
             }
         }
     });
+}
+
+fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) -> Option<(bool, bool)> {
+    let p = nav.pointer;
+    let inside = p.hover_pos.is_some_and(|at| nav.rect.contains(at) && ui.ctx().layer_id_at(at) == Some(ui.layer_id()) && nav.response.hovered());
+    let on_menu = p.hover_pos.is_some_and(|at| over_canvas_menu(app, at));
+    if p.mods.shift != app.session.shift_down || p.mods.ctrl != app.session.ctrl_down {
+        ui.ctx().request_repaint();
+    }
+    app.session.ctrl_down = p.mods.ctrl;
+    app.session.shift_down = p.mods.shift;
     handle_scroll_zoom(app, ui, nav, inside);
     handle_button_navigation(app, nav, inside);
     if nav.response.dragged_by(egui::PointerButton::Primary) && app.session.realtime_zoom_active() {
@@ -419,10 +424,9 @@ fn handle_scroll_zoom(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>,
     // let go. The same scroll must not zoom or pan again below.
     let pinch = ui.input(|i| crate::animation::zoom_delta(i, &opts, app.shows_animations()));
     let pinched = (pinch - 1.0).abs() > 1e-4;
-    let as_pinch = app.options.trackpad_zooms && pinched;
     // egui turns a ⇧ scroll sideways; where ⇧ is what makes the fingers pan, they pan both ways.
     let pan = match app.options.trackpad_zooms {
-        true if as_pinch => egui::Vec2::ZERO,
+        true if pinched => egui::Vec2::ZERO,
         true => ui.input(|i| finger_scroll_points(&i.raw.events, &opts)),
         false => p.scroll,
     };
@@ -437,7 +441,7 @@ fn handle_scroll_zoom(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>,
     let wheel = ui.input(|i| wheel_zoom_points(&i.raw.events, &opts, nav.rect.height()));
     if inside
         && !app.canvas.scroll_pans
-        && !as_pinch
+        && !pinched
         && wheel != 0.0
         && let Some(at) = p.hover_pos
     {

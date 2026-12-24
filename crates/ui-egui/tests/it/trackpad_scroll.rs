@@ -36,10 +36,13 @@ fn scroll(h: &mut Harness<'_, CadApp>, source: Source, phase: Phase, delta: Vec2
     let shown: Vec<_> = h.ctx.memory(|m| m.layer_ids().filter(|l| m.areas().is_visible(l)).collect());
     // Shown only when the test fails.
     println!(
-        "{source:?} {phase:?} {delta:?} {modifiers:?}: zoom and pan {change:?}, egui's zoom {}, pointer {at:?} on {:?}, drawing {:?}, layers {shown:?}",
+        "{source:?} {phase:?} {delta:?} {modifiers:?}: zoom and pan {change:?}, egui's zoom {}, pointer {at:?} on {:?}, drawing {:?}, layers {shown:?}, trackpad zooms {}, time {}, pass {}",
         h.ctx.input(|i| i.zoom_delta()),
         h.ctx.layer_id_at(at),
-        h.state().canvas.rect
+        h.state().canvas.rect,
+        h.state().options.trackpad_zooms,
+        h.ctx.input(|i| i.time),
+        h.ctx.cumulative_pass_nr()
     );
     // The drawing hides the system cursor while it has the pointer. Without it a scroll does
     // nothing, which would pass for one that rightly does not pan.
@@ -48,6 +51,22 @@ fn scroll(h: &mut Harness<'_, CadApp>, source: Source, phase: Phase, delta: Vec2
 }
 
 const STILL: (f64, f64) = (0.0, 0.0);
+
+/// egui zooms with a scroll until it ends, also after Ctrl is let go. The wheel's own zoom must not
+/// come on top.
+#[test]
+fn a_wheel_zooms_once_when_ctrl_is_let_go_during_the_scroll() {
+    let mut h = harness();
+    let [held, let_go] = [Modifiers::CTRL, Modifiers::NONE].map(|last| {
+        for phase in [Phase::Start, Phase::Move] {
+            let (unit, delta) = (egui::MouseWheelUnit::Point, vec2(0.0, 20.0));
+            h.input_mut().events.push(egui::Event::MouseWheel { unit, delta, phase, source: Source::Wheel, modifiers: Modifiers::CTRL });
+        }
+        scroll(&mut h, Source::Wheel, Phase::Move, vec2(0.0, 20.0), last).0
+    });
+    assert!(held > 1.0);
+    assert!((let_go - held).abs() < 1e-6, "{let_go} and {held}");
+}
 
 #[test]
 fn a_wheel_that_scrolls_by_points_zooms_and_fingers_pan() {
@@ -81,6 +100,16 @@ fn fingers_zoom_when_options_say_so_and_pan_with_shift() {
         assert!(pan.0 < 0.0 && pan.1 > 0.0, "{source:?}: {pan:?}");
     }
     scroll(&mut h, Source::Trackpad, Phase::Start, Vec2::ZERO, Modifiers::NONE);
+    assert!(scroll(&mut h, Source::Trackpad, Phase::Move, vec2(0.0, 20.0), Modifiers::NONE).0 > 1.0);
+
+    // Shift ends with its scroll, also when the next one starts while the drawing is not shown.
+    scroll(&mut h, Source::Trackpad, Phase::Start, Vec2::ZERO, Modifiers::SHIFT);
+    h.state_mut().ui.start_tab = true;
+    let (unit, delta) = (egui::MouseWheelUnit::Point, Vec2::ZERO);
+    h.input_mut().events.push(egui::Event::MouseWheel { unit, delta, phase: Phase::Start, source: Source::Trackpad, modifiers: Modifiers::NONE });
+    h.step();
+    h.state_mut().ui.start_tab = false;
+    h.run_steps(3);
     assert!(scroll(&mut h, Source::Trackpad, Phase::Move, vec2(0.0, 20.0), Modifiers::NONE).0 > 1.0);
 
     // Ctrl zooms like a pinch until the fingers lift: no pan with it, also after Ctrl is let go.
