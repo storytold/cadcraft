@@ -109,6 +109,22 @@ fn esc_leaves_the_images_as_they_were() {
     assert_eq!((of(&s, h), s.image_adjust()), ((50, 50, 0), None));
 }
 
+/// An image whose layer was locked after it was picked stays as it was, and the command says so.
+#[test]
+fn an_image_locked_meanwhile_is_reported() {
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({ "name": "L" })).unwrap();
+    let (a, b) = (add(&mut s, 50, 0, "0"), add(&mut s, 50, 0, "L"));
+    s.set_selection(vec![a, b]);
+    s.start("imageadjust").unwrap();
+    s.set_image_adjust(ImageSettings { fade: Some(40), ..ImageSettings::default() });
+    s.execute("layer.set", &json!({ "name": "L", "locked": true })).unwrap();
+    let before = s.log_mark();
+    s.cmdline("").unwrap();
+    assert_eq!((of(&s, a), of(&s, b)), ((50, 50, 40), (50, 50, 0)));
+    assert!(s.log_since(before).iter().any(|l| l.contains("locked layer")), "{:?}", s.log_since(before));
+}
+
 /// OK in the window ends the command even while its command line waits for a value.
 #[test]
 fn a_commit_ends_the_command_at_any_prompt() {

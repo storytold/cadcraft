@@ -20,7 +20,14 @@ pub fn open(app: &mut CadApp) {
         return;
     }
     app.image_dlg = true;
+    app.image_dlg_started = Some(app.session.commands_started);
     resume(app);
+}
+
+/// Whether the last command started was IMAGEADJUST with its window, so that repeating it opens the window again.
+/// -IMAGEADJUST has the same name in the session but stays on the command line.
+pub fn owns_repeat(app: &CadApp) -> bool {
+    app.image_dlg_started == Some(app.session.commands_started)
 }
 
 /// Double-click on image `h`: its window at once, whatever PICKFIRST says. An image on a locked

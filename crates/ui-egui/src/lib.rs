@@ -464,6 +464,8 @@ pub struct CadApp {
     pub array_dlg: Option<arraydlg::ArrayDlgState>,
     /// The Adjust Image window was asked for and its command still runs ([`imagedlg`]).
     pub image_dlg: bool,
+    /// Which command (`Session::commands_started`) last asked for that window.
+    pub image_dlg_started: Option<u64>,
     /// The Edit Attributes dialog ([`attedit`]).
     pub attedit: attedit::State,
     /// The Edit Block Definition dialog ([`bedit`]).
@@ -589,6 +591,7 @@ impl CadApp {
             rename_dlg: None,
             array_dlg: None,
             image_dlg: false,
+            image_dlg_started: None,
             attedit: attedit::State::default(),
             bedit: bedit::State::default(),
             wblock: wblock::State::default(),
@@ -826,7 +829,7 @@ impl CadApp {
         if text.trim().is_empty()
             && !self.session.prompting()
             && let Some(name) = self.session.last_command.clone()
-            && (arraydlg::owns_repeat(&name) || name == "imageadjust")
+            && (arraydlg::owns_repeat(&name) || (name == "imageadjust" && imagedlg::owns_repeat(self)))
         {
             self.start(&name);
             return None;

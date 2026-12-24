@@ -203,7 +203,11 @@ impl ImageAdjustM {
                 }
                 o.insert("handles".into(), json!(left));
             }
-            run(s, &p)?;
+            // What was locked since the images were picked is left as it was: say so.
+            let r = run(s, &p)?;
+            if let Some(m) = r.get("message").and_then(Value::as_str) {
+                s.echo(m.to_string());
+            }
         }
         Ok(Step::Done)
     }

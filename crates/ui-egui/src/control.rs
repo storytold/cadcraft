@@ -381,12 +381,10 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
                     app.session.cancel();
                     None
                 }
-                // As pressing Enter in the command line: a refused Enter is echoed to the history.
-                _ => app.session.input(Input::Enter).err().map(|e| e.to_string()),
+                // As pressing Enter in the empty command line: repeats a command with its window, and a refused Enter is
+                // echoed to the history.
+                _ => app.cmdline(""),
             };
-            if let Some(e) = &error {
-                app.session.echo(e.clone());
-            }
             let out: Vec<String> = app.session.log_since(before).to_vec();
             let mut st = cmdline_state(app);
             if let Some(o) = st.as_object_mut() {

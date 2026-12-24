@@ -211,6 +211,37 @@ fn the_window_closes_with_its_command() {
     }
 }
 
+/// Enter repeats the command the way it was last started: IMAGEADJUST with its window, -IMAGEADJUST on the command line.
+/// Enter sent through the control channel does the same.
+#[test]
+fn enter_repeats_the_form_that_was_used() {
+    use cadcraft_ui_egui::control::{ControlRequest, handle};
+    for by_control in [false, true] {
+        let (mut h, [a, _]) = harness();
+        h.state_mut().session.set_selection(vec![a]);
+        for (typed, window) in [("imageadjust", true), ("-imageadjust", false), ("iad", true)] {
+            h.state_mut().cmdline(typed);
+            h.run_steps(3);
+            assert_eq!(shown(&h), window, "{typed}");
+            h.state_mut().session.cancel();
+            h.run_steps(3);
+            h.state_mut().session.set_selection(vec![a]);
+            if by_control {
+                let ctx = h.ctx.clone();
+                handle(h.state_mut(), &ctx, &ControlRequest::new("cmdline.key", json!({ "key": "enter" })).0);
+            } else {
+                h.state_mut().cmdline("");
+            }
+            h.run_steps(3);
+            assert!(h.state().session.image_adjust().is_some(), "{typed} repeated");
+            assert_eq!(shown(&h), window, "{typed} repeated, control: {by_control}");
+            h.state_mut().session.cancel();
+            h.run_steps(3);
+            h.state_mut().session.set_selection(vec![a]);
+        }
+    }
+}
+
 #[test]
 fn the_shortcut_menu_offers_it_for_images_only() {
     let (mut h, [a, _]) = harness();
