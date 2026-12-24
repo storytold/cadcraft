@@ -39,6 +39,7 @@ mod insert_attrib_dialog;
 mod instant_modals;
 mod keyboard_zoom;
 mod layer_list_keys;
+mod layer_state_dropdown;
 mod layout_mode;
 mod lisp_esc_at_prompt;
 mod lisp_files;
