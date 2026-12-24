@@ -42,6 +42,24 @@ impl LocalCopy {
         let time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos();
         Self { serial, marker: format!("{LOCAL_COPY_PREFIX}{time}-{sequence}") }
     }
+
+    /// Identify our copy even if the clipboard transport truncates the DXF. A DXF group 999
+    /// comment after the first section name is ignored by other drawing readers.
+    fn mark_dxf(&self, text: &mut String) {
+        if let Some((at, _)) = text.match_indices('\n').nth(3) {
+            let newline = if text[..at].ends_with('\r') { "\r\n" } else { "\n" };
+            text.insert_str(at + 1, &format!("999{newline}{}{newline}", self.marker));
+        }
+    }
+
+    fn marked_dxf(&self, text: &str) -> bool {
+        let mut lines = text.lines().skip(4);
+        lines.next().is_some_and(|line| line.trim() == "999") && lines.next() == Some(self.marker.as_str())
+    }
+
+    fn matches_session(&self, session: &Session) -> bool {
+        !session.clipboard.is_empty() && session.clipboard_source.as_ref().is_some_and(|src| src.uid.is_some() && src.serial == self.serial)
+    }
 }
 
 /// Line endings normalised (pasted text arrives with `\n`), so our own text is recognised.
@@ -65,9 +83,11 @@ pub fn mirror(app: &CadApp, ctx: &egui::Context) {
         return;
     }
     ctx.data_mut(|d| d.insert_temp(serial_id(), src.serial));
-    if let Some(text) = clipboard::system_text(&app.session) {
+    if let Some(mut text) = clipboard::system_text(&app.session) {
+        let copy = LocalCopy::new(src.serial);
+        copy.mark_dxf(&mut text);
         ctx.data_mut(|d| {
-            d.remove::<LocalCopy>(local_copy_id());
+            d.insert_temp(local_copy_id(), copy);
             d.insert_temp(text_id(), hash(&text));
         });
         ctx.copy_text(text);
@@ -132,15 +152,25 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                 // no such request it is an ordinary Ctrl+V.
                 let (answered, held) = take_answer(app);
                 // The text is the system clipboard's either way, so a stale answer still counts.
-                let drawing_payload = if text.starts_with(LOCAL_COPY_PREFIX) {
+                let drawing_payload = if clipboard::incomplete_system_text(&text) {
                     if held.is_none() && answered.is_some() {
                         continue;
                     }
-                    let matches_copy = local_copy.as_ref().is_some_and(|copy| {
-                        copy.marker == text
-                            && !app.session.clipboard.is_empty()
-                            && app.session.clipboard_source.as_ref().is_some_and(|src| src.uid.is_some() && src.serial == copy.serial)
-                    });
+                    if local_copy.as_ref().is_some_and(|copy| copy.marked_dxf(&text) && copy.matches_session(&app.session)) {
+                        app.session.echo(crate::i18n::t("Incomplete system clipboard DXF. Using the original drawing copy."));
+                        true
+                    } else {
+                        // Do not mistake broken DXF for command-line text, or paste a previous,
+                        // unrelated drawing copy when the request was for this payload.
+                        app.paste.cancel();
+                        app.session.echo(crate::i18n::t("Incomplete system clipboard DXF. Paste cancelled."));
+                        continue;
+                    }
+                } else if text.starts_with(LOCAL_COPY_PREFIX) {
+                    if held.is_none() && answered.is_some() {
+                        continue;
+                    }
+                    let matches_copy = local_copy.as_ref().is_some_and(|copy| copy.marker == text && copy.matches_session(&app.session));
                     if !matches_copy && held.is_none() {
                         app.session.echo("These clipboard objects are only available in the CADCraft window that copied them.");
                         continue;
@@ -519,5 +549,59 @@ mod picture_size_tests {
         assert!(!fits([20_000, 20_000]));
         assert!(!fits([usize::MAX, 2]), "the size does not overflow");
         assert!(!fits([0, 5]));
+    }
+}
+
+#[cfg(test)]
+mod incomplete_dxf_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn local_copy_with_two_lines() -> (CadApp, LocalCopy) {
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        let a = app.session.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+        let b = app.session.execute("line", &json!({"points": [[0, 1], [10, 1]]})).unwrap();
+        app.session.execute("copyclip", &json!({"handles": [a["handles"][0], b["handles"][0]]})).unwrap();
+        assert_eq!(app.session.clipboard.len(), 2);
+        let copy = LocalCopy::new(app.session.clipboard_source.as_ref().unwrap().serial);
+        (app, copy)
+    }
+
+    /// Original synthetic content, cut after its first entity.
+    fn truncated_dxf() -> String {
+        "0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n10\n21\n0\n".into()
+    }
+
+    fn paste(app: &mut CadApp, copy: LocalCopy, text: String) -> Vec<ShortcutAction> {
+        let ctx = egui::Context::default();
+        ctx.data_mut(|d| d.insert_temp(local_copy_id(), copy));
+        ctx.begin_pass(egui::RawInput { events: vec![egui::Event::Paste(text)], ..Default::default() });
+        let actions = shortcut_actions(app, &ctx, Vec::new());
+        assert!(!ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)))));
+        let mut out = ctx.end_pass();
+        out.textures_delta.clear();
+        actions
+    }
+
+    #[test]
+    fn incomplete_own_copy_pastes_the_intact_local_objects() {
+        let (mut app, copy) = local_copy_with_two_lines();
+        let mut text = truncated_dxf();
+        copy.mark_dxf(&mut text);
+        let actions = paste(&mut app, copy, text.replace('\n', "\r\n"));
+        assert_eq!(actions, [ShortcutAction::Command("pasteclip")]);
+        assert_eq!(app.session.clipboard.len(), 2);
+        assert!(app.session.log.iter().any(|s| s.contains("Using the original drawing copy")));
+    }
+
+    #[test]
+    fn incomplete_foreign_copy_cannot_replace_or_paste_unrelated_local_objects() {
+        let (mut app, copy) = local_copy_with_two_lines();
+        let mut text = truncated_dxf();
+        LocalCopy::new(copy.serial).mark_dxf(&mut text);
+        let actions = paste(&mut app, copy, text);
+        assert!(actions.is_empty());
+        assert_eq!(app.session.clipboard.len(), 2);
+        assert!(app.session.log.iter().any(|s| s.contains("Paste cancelled")));
     }
 }

@@ -26,3 +26,32 @@ fn open_audit_and_recover_warn_about_a_partial_read_without_counting_it_as_a_rep
         assert!(!s.state().unwrap().is_dirty(), "{cmd}");
     }
 }
+
+#[test]
+fn truncated_dxf_clipboard_does_not_replace_a_complete_copy() {
+    use cadcraft_engine::cmd::clipboard;
+
+    crate::refedit_xref::hooks();
+    // Original, synthetic fixture: two lines. A transport cut after the first complete
+    // entity leaves parseable drawing data, but no ENDSEC or EOF.
+    let first = "0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n10\n21\n0\n";
+    let second = "0\nLINE\n8\n0\n10\n0\n20\n1\n11\n10\n21\n1\n0\nENDSEC\n0\nEOF\n";
+    let full = format!("{first}{second}");
+    let recovered = cadcraft_io::read(first.as_bytes(), "partial.dxf").unwrap();
+    assert_eq!(recovered.model.len(), 1);
+    assert!(!recovered.read_notes.is_empty());
+
+    let mut s = Session::new();
+    assert!(clipboard::load_system_text(&mut s, &full));
+    assert_eq!(s.clipboard.len(), 2);
+    assert!(!clipboard::load_system_text(&mut s, first));
+    assert_eq!(s.clipboard.len(), 2, "a partial DXF must not replace the complete copy");
+
+    let mut empty = Session::new();
+    assert!(!clipboard::load_system_text(&mut empty, first));
+    assert!(empty.clipboard.is_empty());
+    // A copy marker in the DXF comment must not prevent a complete inter-window paste.
+    let marked = full.replacen("2\nENTITIES\n", "2\nENTITIES\n999\nCADCraft clipboard synthetic marker\n", 1);
+    assert!(clipboard::load_system_text(&mut empty, &marked.replace('\n', "\r\n")));
+    assert_eq!(empty.clipboard.len(), 2);
+}
