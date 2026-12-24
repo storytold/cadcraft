@@ -326,8 +326,9 @@ struct TypedNames {
     quoted: bool,
     /// Whether the last quote is still open.
     open: bool,
-    /// Whether some pair of quotes holds nothing, or a comma, which no name has: the commands
-    /// split a list at its commas, so it would name other objects.
+    /// Whether some pair of quotes holds nothing, a comma (the commands split a list at its
+    /// commas, so it would name other objects), a space at either end (the commands trim a name,
+    /// so it would name another one) or is followed by text that is not a comma.
     bad: bool,
     /// Where the input ended: the first space outside quotes.
     end: Option<usize>,
@@ -338,25 +339,33 @@ struct TypedNames {
 fn typed_names(typed: &str, to_space: bool) -> TypedNames {
     let mut out = TypedNames::default();
     let mut name_starts = true;
-    // Whether the quotes last opened have nothing but spaces after them so far.
-    let mut blank = false;
+    // Where in `out.text` the name in the quotes last opened starts.
+    let mut start = 0;
+    // Whether the character before is the closing quote of a name.
+    let mut closed = false;
     for (i, c) in typed.char_indices() {
         match c {
             '"' if out.open => {
+                let name = &out.text[start..];
                 out.open = false;
-                out.bad |= blank;
+                closed = true;
+                out.bad |= name.is_empty() || name.trim() != name;
             }
             _ if out.open => {
-                blank &= c.is_whitespace();
                 out.bad |= c == ',';
                 out.text.push(c);
             }
-            '"' if name_starts => (out.open, out.quoted, name_starts, blank) = (true, true, false, true),
+            '"' if name_starts => {
+                (out.open, out.quoted, name_starts) = (true, true, false);
+                start = out.text.len();
+            }
             ' ' | '\t' if to_space => {
                 out.end = Some(i);
                 break;
             }
             _ => {
+                out.bad |= closed && c != ',';
+                closed = false;
                 name_starts = c == ',' || (name_starts && c.is_whitespace());
                 out.text.push(c);
             }
@@ -366,14 +375,14 @@ fn typed_names(typed: &str, to_space: bool) -> TypedNames {
 }
 
 /// The names in `typed` without their quotes; `None` when none is in quotes, a quote is not
-/// closed, or some quotes hold no name.
+/// closed, or some quotes do not hold a name (see [`TypedNames::bad`]).
 fn quoted_names(typed: &str) -> Option<String> {
     let names = typed_names(typed, false);
     (names.quoted && !names.open && !names.bad).then_some(names.text)
 }
 
 /// [`next_token`] where names are asked for: a space inside quotes belongs to the name. Quotes that
-/// are never closed or hold no name are ordinary characters: kept together, `"a b,*"` would be a
+/// are never closed or do not hold a name are ordinary characters: kept together, `"a b,*"` would be a
 /// list with every name in it.
 fn next_name(rest: &str) -> (&str, Option<&str>) {
     let names = typed_names(rest, true);

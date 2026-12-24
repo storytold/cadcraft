@@ -133,7 +133,8 @@ pub struct Prompt {
     pub takes_block: bool,
     /// The prompt asks for a name, or a list of them, where Space ends the input: a name with
     /// spaces is typed in double quotes (`"Wall Exit",Doors`), as in a script. The quotes are not
-    /// part of the name.
+    /// part of the name. A name that is empty, holds a comma, begins or ends with a space, or is
+    /// followed by text other than a comma is not read so: it is taken as typed.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub quoted_names: bool,
     /// The point asked for is a displacement: a vector along the current UCS's axes, not a place
