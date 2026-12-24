@@ -1767,13 +1767,15 @@ fn renamed_user_blocks(d: &Drawing, layout_names: &HashSet<String>, dim_plan: &s
 /// file ends up in) has, and the foreign objects the file keeps, by their handles in the drawing.
 /// `bridge`: the text is for the DWG bridge, not a DXF file. The versions alone can't say so: an
 /// R2000 DWG is bridged from R2000 text. The bridge's linetypes keep at most
-/// [`super::DWG_MAX_LINETYPE_ELEMENTS`] elements; the last value counts those cut.
+/// [`super::DWG_MAX_LINETYPE_ELEMENTS`] elements; the last value counts those cut. `saved_as`: the
+/// file name (no folder, no extension) the drawing is saved under, if it is going to a file.
 pub(super) fn tags_kept_for(
     d: &Drawing,
     version: Version,
     target: Version,
     frozen_341: bool,
     bridge: bool,
+    saved_as: Option<&str>,
 ) -> (Vec<Tag>, std::collections::HashSet<Handle>, usize) {
     // An in-place block edit in progress is not written: the drawing as before it.
     let committed = d.committed();
@@ -2167,6 +2169,7 @@ pub(super) fn tags_kept_for(
             strings,
             bridge,
             renames: crate::dxf_raw::BlockRenames { user: &cx.block_renames, dim: &cx.dim_block_renames, layout: &layout_sources },
+            saved_as,
         },
     );
     // Kept constraint groups go in the order their reader expects: a DXF's own version. The

@@ -5635,7 +5635,7 @@ fn raster_class_applications_in_dxf_and_dwg_bridge() {
     let image = Image { path: "logo.png".into(), ..Image::default() };
     d.add(&Space::Model, Common::default(), EntityKind::Image(image)).unwrap();
 
-    let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018);
+    let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018, std::path::Path::new("raster.dwg"));
     for (text, expected) in [(write_dxf(&d), "ISM"), (bridge, "ObjectDBX Classes")] {
         let pairs = dxf_pairs(&text);
         let classes = dxf_records(&pairs, "CLASS");
