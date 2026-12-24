@@ -224,7 +224,8 @@ pub(super) fn draw_ordinate(config: &DimConfig<'_>, g: &mut DimGeometry, text_an
     let feature = d.p13.xy();
     let leader_end = d.p14.xy();
     let origin = d.defpt.xy();
-    let meas = if x_type { (feature.x - origin.x).abs() } else { (feature.y - origin.y).abs() };
+    // Signed: a feature left of or below the datum reads negative.
+    let meas = if x_type { feature.x - origin.x } else { feature.y - origin.y };
     g.mtext = linear_text(meas, d, st, "");
     g.measurement = meas;
     let (tw, _) = measure(&g.mtext);
