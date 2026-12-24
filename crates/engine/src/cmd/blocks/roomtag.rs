@@ -1564,11 +1564,11 @@ fn starter(s: &Session, h: f64) -> Block {
     for (i, (tag, prompt, sample)) in
         [("NAME", "Room name", ""), ("NUMBER", "Room number", ""), ("AREA", "Room area", "0.00")].into_iter().enumerate()
     {
-        let kind = super::attdef_kind(tag, prompt, sample, Vec2::new(0.0, -(i as f64) * 1.5 * h), h, false, justify, style.clone());
+        let kind = super::attdef::attdef_kind(tag, prompt, sample, Vec2::new(0.0, -(i as f64) * 1.5 * h), h, justify, style.clone());
         block.entities.push(Entity::new(Handle(i as u64 + 1), kind));
     }
     let unit = s.try_doc().and_then(|d| drawing_units(d).1).map_or(DRAWING_UNIT, Unit::label);
-    if let EntityKind::AttDef(a) = super::attdef_kind("UNIT", "", unit, Vec2::new(7.0 * h, -3.0 * h), h, false, justify, style) {
+    if let EntityKind::AttDef(a) = super::attdef::attdef_kind("UNIT", "", unit, Vec2::new(7.0 * h, -3.0 * h), h, justify, style) {
         let mut e = Entity::new(Handle(4), EntityKind::Text(a.text));
         set_xdata_app(&mut e.common.xdata, STARTER_UNIT, Some(&[RawTag { code: 1000, value: "UNIT".into() }]));
         block.entities.push(e);

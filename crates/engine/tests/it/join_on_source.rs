@@ -165,6 +165,45 @@ fn sloped_lines_on_the_source_line_make_one_sloped_line() {
 }
 
 #[test]
+fn an_unrelated_line_does_not_flatten_a_sloped_join() {
+    let mut s = Session::new();
+    let a = line3(&mut s, [0.0, 100.0, 0.0], [3.0, 100.0, 4.0]);
+    let b = line3(&mut s, [3.0, 100.0, 4.0], [6.0, 100.0, 8.0]);
+    let c = line(&mut s, [50.0, 150.0], [60.0, 150.0]);
+    let before = objects(&s);
+
+    let mark = s.log_mark();
+    let joined = join(&mut s, &[a, b, c]);
+    let after = objects(&s);
+    assert_eq!(after.len(), 2, "the joined line and the unrelated line should remain: {after:?}");
+    assert_eq!(after.iter().find(|(h, _)| *h == c), before.iter().find(|(h, _)| *h == c));
+    let (_, EntityKind::Line(l)) = after.iter().find(|(h, _)| *h == joined).unwrap() else {
+        panic!("JOIN must keep a sloped LINE, not flatten it into a polyline: {after:?}");
+    };
+    assert_eq!(joined, a, "the joined line should keep the source handle");
+    assert!(s.log_since(mark).iter().any(|m| m == "JOIN: 1 joined to source; 1 left unchanged."));
+    let got = [l.a.x, l.a.y, l.a.z, l.b.x, l.b.y, l.b.z];
+    let want = [0.0, 100.0, 0.0, 6.0, 100.0, 8.0];
+    assert!(got.iter().zip(want).all(|(g, w)| near(*g, w)), "{got:?}, not {want:?}");
+
+    s.undo().unwrap();
+    assert_eq!(objects(&s), before);
+}
+
+#[test]
+fn a_level_line_source_with_an_unrelated_line_still_uses_the_polyline_fallback() {
+    let mut s = Session::new();
+    let a = line(&mut s, [0.0, 100.0], [3.0, 100.0]);
+    let b = line(&mut s, [3.0, 100.0], [6.0, 100.0]);
+    let c = line(&mut s, [50.0, 150.0], [60.0, 150.0]);
+    let joined = join(&mut s, &[a, b, c]);
+    let after = objects(&s);
+    assert_eq!(after.len(), 2, "{after:?}");
+    assert!(after.iter().any(|(h, kind)| *h == c && matches!(kind, EntityKind::Line(_))));
+    assert!(after.iter().any(|(h, kind)| *h == joined && matches!(kind, EntityKind::LwPolyline(p) if p.vertices.len() == 3)));
+}
+
+#[test]
 fn arcs_on_the_source_circle_join_counterclockwise_from_its_start() {
     // (source, others, AutoCAD's end angle) in degrees, radius 5 round (0, 0): a gap, others
     // before the source with the larger and the smaller gap, an overlap, three, one inside, one

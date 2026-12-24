@@ -20,7 +20,7 @@ fn catalog_is_valid_and_preserves_placeholders_and_ellipses() {
         let (catalog, errors) = parse(language.source);
         assert!(errors.is_empty(), "{}: {errors:?}", language.code);
         for ((context, key), value) in catalog {
-            assert!(["", "menu", "@plural"].contains(&context), "unknown context: {context}");
+            assert!(["", "menu", "justify", "@plural"].contains(&context), "unknown context: {context}");
             let forms: Vec<_> = if context == "@plural" { value.split('|').collect() } else { vec![value] };
             if context == "@plural" {
                 assert_eq!(forms.len(), language.plural_forms, "{}: {key}", language.code);
@@ -185,8 +185,10 @@ fn missing_marked_ui_literals(language: &str) -> BTreeSet<String> {
         "arraydlg",
         "aliasdlg",
         "keys",
+        "attdefdlg",
         "mtext_editor",
         "layers",
+        "managers",
         "bedit",
         "palettes",
         "managers/textstyle",
@@ -626,6 +628,44 @@ fn dialogs_render_in_every_language_and_keep_their_source_ids() {
     }
 }
 
+/// The Plot dialog's title, labels, choices and buttons follow the interface language (#3080). The
+/// catalogs had them, but the dialog drew English literals.
+#[test]
+fn plot_dialog_follows_the_interface_language() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.ui.interface_language = Preference::parse("pt-BR").unwrap();
+    app.ui.dialog = Some("plot".into());
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    app.logic(&ctx);
+    let text = render(&mut app, &ctx);
+    for source in [
+        "Plot",
+        "Printer/plotter",
+        "Paper size",
+        "Orientation",
+        "Portrait",
+        "Landscape",
+        "Plot area",
+        "Fit to paper",
+        "Plot offset",
+        "Center the plot",
+        "X offset (mm)",
+        "Y offset (mm)",
+        "Scale",
+        "Plot object lineweights",
+        "Plot transparency",
+        "Preview",
+        "Apply to Layout",
+    ] {
+        let shown = tr("pt-BR", source);
+        assert_ne!(shown, source, "pt-BR translates {source:?}");
+        // A whole painted line, so "Plotar" isn't matched inside "Plotar transparência".
+        assert!(text.lines().any(|line| line == shown), "{source:?} as {shown:?} in {text}");
+    }
+    assert_eq!(app.ui.dialog.as_deref(), Some("plot"));
+}
+
 /// The letters of every catalog have glyphs in both UI families. Latin, Cyrillic and Greek come
 /// from egui's bundled fonts alone, as in the web build; the scripts they lack (and Vietnamese's
 /// tone-marked letters) need a font that `install_fonts` finds, and are checked only where one is
@@ -815,6 +855,42 @@ fn chinese_menus_and_commands_are_fully_translated() {
     assert_eq!(missing_commands_menus_tools_and_snap_labels("zh"), Vec::<String>::new());
 }
 
+#[test]
+fn traditional_chinese_registration_locale_and_counts() {
+    assert!(Preference::for_picker().contains(&Preference::TraditionalChinese));
+    assert_eq!(Preference::parse("zh-TW"), Some(Preference::TraditionalChinese));
+    assert_eq!(Preference::TraditionalChinese.resolve(&[]), "zh-TW");
+    assert_eq!(Preference::Chinese.resolve(&[]), "zh");
+    assert_eq!(locale_language("zh-Hant"), Some("zh-TW"));
+    assert_eq!(locale_language("zh-TW"), Some("zh-TW"));
+    assert_eq!(locale_language("zh_TW.UTF-8"), Some("zh-TW"));
+    assert_eq!(locale_language("zh-HK"), Some("zh-TW"));
+    assert_eq!(locale_language("zh-MO"), Some("zh-TW"));
+    assert_eq!(locale_language("zh-TW-u-nu-hanidec"), Some("zh-TW"));
+    assert_eq!(locale_language("zh-Hans"), Some("zh"));
+    assert_eq!(locale_language("zh-Hans-TW"), Some("zh"));
+    assert_eq!(locale_language("zh-CN"), Some("zh"));
+    assert_eq!(locale_language("zh"), Some("zh"));
+    assert_eq!(Preference::Auto.resolve(&["zh-TW".into()]), "zh-TW");
+    assert_eq!(Preference::Auto.resolve(&["zh-Hant".into()]), "zh-TW");
+    let zh_tw = LANGUAGES.iter().find(|l| l.code == "zh-TW").unwrap();
+    assert_eq!(zh_tw.plural_forms, 2);
+    with_language("zh-TW", || {
+        assert_eq!(count(1, "{n} commit", "{n} commits"), "1 次提交");
+        assert_eq!(count(5, "{n} commit", "{n} commits"), "5 次提交");
+        assert_eq!(count(1, "{n} contributor", "{n} contributors"), "1 位貢獻者");
+        assert_eq!(count(2, "{n} contributor", "{n} contributors"), "2 位貢獻者");
+        assert_eq!(menu("Dimension"), "標註");
+        assert_eq!(menu("Draw"), "繪圖");
+        assert_eq!(menu("Edit"), "編輯");
+        assert_eq!(menu("Modify"), "修改");
+        assert_eq!(menu("View"), "檢視");
+        assert_eq!(t("Dimension"), "標註");
+        assert_eq!(t("Layers"), "圖層");
+        assert_eq!(t("Properties"), "性質");
+    });
+}
+
 /// Bosnian counts: 1, 21 `one`; 2–4, 22–24 (not 12–14) `few`; everything else `other`.
 #[test]
 fn bosnian_counts_take_one_few_other() {
@@ -992,30 +1068,6 @@ fn arabic_tells_stretch_trim_and_point_from_their_neighbours() {
     ] {
         assert!(tr("ar", prompt).contains(verb), "{prompt}");
     }
-}
-
-#[test]
-fn traditional_chinese_hidden_until_catalog_wired_and_locale_distinguishes_from_simplified() {
-    assert!(!Preference::for_picker().contains(&Preference::TraditionalChinese));
-    assert_eq!(Preference::parse("zh-TW"), Some(Preference::TraditionalChinese));
-    assert_eq!(Preference::TraditionalChinese.resolve(&[]), "zh-TW");
-    assert_eq!(Preference::Chinese.resolve(&[]), "zh");
-
-    assert_eq!(locale_language("zh-Hant"), Some("zh-TW"));
-    assert_eq!(locale_language("zh-TW"), Some("zh-TW"));
-    assert_eq!(locale_language("zh_TW.UTF-8"), Some("zh-TW"));
-    assert_eq!(locale_language("zh-HK"), Some("zh-TW"));
-    assert_eq!(locale_language("zh-MO"), Some("zh-TW"));
-    assert_eq!(locale_language("zh-TW-u-nu-hanidec"), Some("zh-TW"));
-
-    assert_eq!(locale_language("zh-Hans"), Some("zh"));
-    assert_eq!(locale_language("zh-Hans-TW"), Some("zh"));
-    assert_eq!(locale_language("zh-CN"), Some("zh"));
-    assert_eq!(locale_language("zh"), Some("zh"));
-
-    // Before zh-TW's catalog is embedded, Auto keeps the existing Simplified Chinese fallback.
-    assert_eq!(Preference::Auto.resolve(&["zh-TW".into()]), "zh");
-    assert_eq!(Preference::Auto.resolve(&["zh-Hant".into()]), "zh");
 }
 
 #[test]
