@@ -1079,6 +1079,10 @@ fn arabic_dimensions_wipeout_and_perpendicular_have_their_own_words() {
     }
     assert_eq!(tr("ar", "Wipeout"), "حجب");
     for (a, b) in [("Wipeout", "Erase"), ("Wipeout", "Clear"), ("Perpendicular", "Vertical")] {
+        // A missing row falls back to English, which differs too.
+        for key in [a, b] {
+            assert_ne!(tr("ar", key), key, "{key} is not translated");
+        }
         assert_ne!(tr("ar", a), tr("ar", b), "{a} and {b} share a word");
     }
 }
