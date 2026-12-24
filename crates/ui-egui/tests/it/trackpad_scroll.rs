@@ -31,7 +31,20 @@ fn scroll(h: &mut Harness<'_, CadApp>, source: Source, phase: Phase, delta: Vec2
     h.input_mut().events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, phase, source, modifiers });
     h.step();
     let after = view(h);
-    (before.height / after.height, (after.center.x - before.center.x, after.center.y - before.center.y))
+    let change = (before.height / after.height, (after.center.x - before.center.x, after.center.y - before.center.y));
+    let at = h.ctx.input(|i| i.pointer.hover_pos()).unwrap();
+    let shown: Vec<_> = h.ctx.memory(|m| m.layer_ids().filter(|l| m.areas().is_visible(l)).collect());
+    // Shown only when the test fails.
+    println!(
+        "{source:?} {phase:?} {delta:?} {modifiers:?}: zoom and pan {change:?}, egui's zoom {}, pointer {at:?} on {:?}, drawing {:?}, layers {shown:?}",
+        h.ctx.input(|i| i.zoom_delta()),
+        h.ctx.layer_id_at(at),
+        h.state().canvas.rect
+    );
+    // The drawing hides the system cursor while it has the pointer. Without it a scroll does
+    // nothing, which would pass for one that rightly does not pan.
+    assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::None, "the drawing has the pointer");
+    change
 }
 
 const STILL: (f64, f64) = (0.0, 0.0);
@@ -81,7 +94,7 @@ fn fingers_zoom_when_options_say_so_and_pan_with_shift() {
     // Fingers that rest long enough for egui to forget Ctrl go on zooming.
     h.run_steps(8);
     assert!(scroll(&mut h, Source::Trackpad, Phase::Start, Vec2::ZERO, Modifiers::CTRL).0 >= 1.0);
-    scroll(&mut h, Source::Trackpad, Phase::Move, vec2(0.0, 20.0), Modifiers::CTRL);
+    assert!(scroll(&mut h, Source::Trackpad, Phase::Move, vec2(0.0, 20.0), Modifiers::CTRL).0 > 1.0);
     h.run_steps(8);
     assert!(scroll(&mut h, Source::Trackpad, Phase::Move, vec2(0.0, 20.0), Modifiers::NONE).0 > 1.0);
 
