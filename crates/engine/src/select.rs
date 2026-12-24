@@ -25,9 +25,13 @@ pub fn hit_polylines(d: &Drawing, e: &Entity, tol: f64) -> Vec<Vec<Vec2>> {
 /// layers frozen in that viewport are not drawn there, so they are not hit, and the box around a
 /// dimension or multileader is the box around the parts that are drawn ([`bounds_in`]). A
 /// dimension's definition points stay in the broad-phase bounds, but are not pick lines.
+///
+/// This is the geometry that is drawn, for the commands that trace or cut along it (HATCH, TRIM,
+/// EXTEND, EXTRIM, OFFSET): the frame of an XCLIP boundary is in it only where XCLIPFRAME shows
+/// it. Selection also picks a reference by a boundary whose frame is hidden ([`insert_geometry`]).
 pub(crate) fn hit_polylines_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>, tol: f64) -> Vec<Vec<Vec2>> {
     if matches!(e.kind, EntityKind::Insert(_)) {
-        return insert_geometry(d, e, tol, view.frozen()).polys.to_vecs();
+        return drawn_insert_polylines(d, e, tol, view.frozen());
     }
     match &e.kind {
         EntityKind::Text(_)
@@ -333,6 +337,23 @@ fn whole_insert_geometry(d: &Drawing, e: &Entity, tol: f64, frozen: &[String]) -
     let polys = insert_polylines(&list);
     let (list, image_tris) = hit_geom_cache::fills_only(list);
     hit_geom_cache::Hit { list, image_tris, polys, bounds: Bounds2::EMPTY, text, partial: false }
+}
+
+/// The polylines the block reference `e` draws, as XCLIPFRAME shows the frames of its XCLIP
+/// boundaries (see [`hit_polylines_in`]). With the frames shown they are those of
+/// [`insert_geometry`], kept; with them hidden that geometry has them too (for selection), so
+/// the reference is drawn again without them, as these commands need it once per object.
+fn drawn_insert_polylines(d: &Drawing, e: &Entity, tol: f64, frozen: &[String]) -> Vec<Vec<Vec2>> {
+    if d.header.i64("XCLIPFRAME", 2) != 0 {
+        return insert_geometry(d, e, tol, frozen).polys.to_vecs();
+    }
+    let list = cadcraft_render::build_entities_in_viewport(
+        d,
+        std::iter::once(e),
+        &cadcraft_render::Options { tolerance: tol, linetypes: false, ..Default::default() },
+        frozen,
+    );
+    insert_polylines(&list).to_vecs()
 }
 
 /// The polylines a block reference is hit along, from what it draws (`list`).
@@ -1232,8 +1253,10 @@ fn selection_polylines<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds
 /// reference's rays and infinite lines, as the box of [`in_window_in`] does: the bounds of a block
 /// do not reach along them, so nothing of them has to lie inside the window.
 fn selection_polylines_of<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>, tol: f64, finite: bool) -> Vec<Vec<Vec2>> {
-    let mut polys = if finite && matches!(e.kind, EntityKind::Insert(_)) {
-        insert_geometry(d, e, tol, view.frozen()).polys.finite_vecs()
+    let mut polys = if matches!(e.kind, EntityKind::Insert(_)) {
+        // Including the boundary of an XCLIP whose frame is hidden: it selects the reference.
+        let hit = insert_geometry(d, e, tol, view.frozen());
+        if finite { hit.polys.finite_vecs() } else { hit.polys.to_vecs() }
     } else {
         hit_polylines_in(d, e, view, tol)
     };
@@ -3693,6 +3716,23 @@ mod xclip_selection_tests {
             assert_eq!(select_fence(&d, &Space::Model, &fence), vec![h], "fence frame={frame}");
             let poly = [Vec2::new(4.0, 34.0), Vec2::new(6.0, 36.0), Vec2::new(6.0, 34.0)];
             assert_eq!(select_polygon(&d, &Space::Model, &poly, true), vec![h], "crossing polygon frame={frame}");
+        }
+    }
+
+    #[test]
+    fn a_hidden_frame_is_not_geometry_to_trace_or_cut_along() {
+        // HATCH, TRIM, EXTEND, EXTRIM and OFFSET read `hit_polylines`: the frame of the boundary
+        // is in it where XCLIPFRAME shows it, and not where it hides it, though selection still
+        // picks the reference by that boundary.
+        let clip = ClipBoundary::new(vec![Vec2::new(0.0, 30.0), Vec2::new(10.0, 30.0), Vec2::new(0.0, 40.0)]);
+        for frame in [0, 2] {
+            let (mut d, h) = insert_with_line("BC", (0.0, 30.0), (10.0, 30.0), "Hidden", clip.clone());
+            d.header.set_i64("XCLIPFRAME", frame);
+            d.layers.iter_mut().find(|l| l.name == "Hidden").unwrap().frozen = true;
+            let e = d.entity(h).unwrap();
+            assert_eq!(hit_polylines(&d, e, 0.01).is_empty(), frame == 0, "drawn polylines frame={frame}");
+            let fence = [Vec2::new(4.0, 34.0), Vec2::new(6.0, 36.0)];
+            assert_eq!(select_fence(&d, &Space::Model, &fence), vec![h], "fence frame={frame}");
         }
     }
 
