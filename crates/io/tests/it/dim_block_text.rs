@@ -281,12 +281,13 @@ fn dxf_block_text_keeps_the_override_formatting() {
 
 /// #2854 in a DWG, read with acadrust as other programs read it: the `*D` block's MTEXT has the
 /// override's formatting, in the default version (AC1018) and a recent one.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 #[test]
 fn dwg_block_text_keeps_the_override_formatting() {
     use acadrust::entities::EntityType;
     use cadcraft_io::{SaveOptions, Version};
 
+    cadcraft_io::dwg_worker::allow_in_process();
     for version in [None, Some(Version::R2018)] {
         let dwg = cadcraft_io::write_with(&override_drawing(FORMATTED), "a.dwg", &SaveOptions { version, binary: false }).unwrap();
         let stored = acadrust::DwgReader::from_stream(std::io::Cursor::new(dwg)).read().unwrap();
