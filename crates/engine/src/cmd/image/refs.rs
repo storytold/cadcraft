@@ -70,8 +70,7 @@ fn dispatch(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             if path.len() > MAX_PATH {
                 return Err(bad(cmd, "`path` is too long"));
             }
-            let pats = patterns(p, cmd)?.ok_or_else(|| bad(cmd, "`names` is required"))?;
-            let found = resolve(&definitions(s.doc()?), &pats, cmd)?;
+            let found = changed(s, p, cmd)?;
             let old: BTreeSet<&str> = found.iter().map(|(_, f)| f.as_str()).collect();
             check_editable(s.doc()?, &old, cmd)?;
             // A file is one definition: the images take the name the new file already has in the
@@ -100,8 +99,7 @@ fn dispatch(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             report(s, std::slice::from_ref(&path), None, notes)
         }
         "detach" | "d" => {
-            let pats = patterns(p, cmd)?.ok_or_else(|| bad(cmd, "`names` is required"))?;
-            let found = resolve(&definitions(s.doc()?), &pats, cmd)?;
+            let found = changed(s, p, cmd)?;
             let old: BTreeSet<&str> = found.iter().map(|(_, f)| f.as_str()).collect();
             check_editable(s.doc()?, &old, cmd)?;
             let d = s.doc_mut()?;
@@ -122,48 +120,79 @@ fn dispatch(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     }
 }
 
+/// The definitions `path` or `detach` changes: those `names` names, which it must give, and at
+/// least one.
+fn changed(s: &Session, p: &Value, cmd: &str) -> Result<Vec<(String, String)>> {
+    let pats = patterns(p, cmd)?.ok_or_else(|| bad(cmd, "`names` is required"))?;
+    let found = resolve(&definitions(s.doc()?), &pats, cmd)?;
+    if found.is_empty() {
+        // Only `*` in a drawing with no images gets here.
+        return Err(bad(cmd, "the drawing has no images"));
+    }
+    Ok(found)
+}
+
 /// The definitions of `d`: name and file, in the order the drawing first uses them.
 fn definitions(d: &Drawing) -> Vec<(String, String)> {
     let name_of = |path: &str| super::images(d).find(|i| i.path == path).map(|i| i.name.clone()).unwrap_or_default();
     paths(d).into_iter().map(|f| (name_of(&f), f)).collect()
 }
 
-/// `names` as patterns (`A,B*`, or a list of them): `None` when omitted.
+/// The texts of `names` (`A,B*`, or a list of them): `None` when omitted.
 fn patterns(p: &Value, cmd: &str) -> Result<Option<Vec<String>>> {
-    let texts: Vec<&str> = match p.get("names") {
+    let texts: Vec<String> = match p.get("names") {
         None | Some(Value::Null) => return Ok(None),
-        Some(Value::String(t)) => vec![t.as_str()],
-        Some(Value::Array(a)) => a.iter().map(|v| v.as_str().ok_or_else(|| bad(cmd, "`names` must be text"))).collect::<Result<_>>()?,
+        Some(Value::String(t)) => vec![t.clone()],
+        Some(Value::Array(a)) => {
+            a.iter().map(|v| v.as_str().map(str::to_string).ok_or_else(|| bad(cmd, "`names` must be text"))).collect::<Result<_>>()?
+        }
         Some(_) => return Err(bad(cmd, "`names` must be text")),
     };
-    let pats: Vec<String> = texts.iter().flat_map(|t| t.split(',')).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect();
-    if pats.is_empty() {
-        return Err(bad(cmd, "`names` is empty"));
-    }
-    if pats.len() > MAX_PATTERNS {
+    if texts.len() > MAX_PATTERNS {
         return Err(bad(cmd, format!("more than {MAX_PATTERNS} name patterns")));
     }
-    // The matcher reads only so many characters: a longer pattern is refused, not compared cut short.
-    if pats.iter().any(|p| p.chars().count() > MAX_PATTERN) {
-        return Err(bad(cmd, format!("a name pattern is longer than {MAX_PATTERN} characters")));
-    }
-    Ok(Some(pats))
+    Ok(Some(texts))
 }
 
-/// The definitions of `defs` each pattern names, each once; a pattern that names none is an error.
-/// A name longer than the matcher reads never matches.
-fn resolve(defs: &[(String, String)], pats: &[String], cmd: &str) -> Result<Vec<(String, String)>> {
+/// The definitions of `defs` that the texts `names` name, each once. A text that is a definition's
+/// name, commas and all, names it; any other is split at its commas. Each part names the definitions
+/// whose name it is, else those it matches as a pattern (`*` any run, `?` one character, `#` one
+/// digit), so `plan#` reaches the image named so; case doesn't count. A part that names none is an
+/// error, except `*`: a drawing with no images has none to list or read again. A pattern longer than
+/// the matcher reads is refused, and a name longer than it reads matches no pattern.
+fn resolve(defs: &[(String, String)], names: &[String], cmd: &str) -> Result<Vec<(String, String)>> {
+    let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+    let mut parts: Vec<&str> = Vec::new();
+    for t in names.iter().map(|t| t.trim()) {
+        if !t.is_empty() && defs.iter().any(|(n, _)| same(n, t)) {
+            parts.push(t);
+        } else {
+            parts.extend(t.split(',').map(str::trim).filter(|p| !p.is_empty()));
+        }
+    }
+    if parts.is_empty() {
+        return Err(bad(cmd, "`names` is empty"));
+    }
+    if parts.len() > MAX_PATTERNS {
+        return Err(bad(cmd, format!("more than {MAX_PATTERNS} name patterns")));
+    }
     let mut out: Vec<(String, String)> = Vec::new();
-    for pat in pats {
-        let mut any = false;
-        for d in defs.iter().filter(|(n, _)| n.chars().count() <= MAX_NAME && wildcard(pat, n)) {
-            any = true;
+    for part in parts {
+        let mut hits: Vec<&(String, String)> = defs.iter().filter(|(n, _)| same(n, part)).collect();
+        if hits.is_empty() {
+            // The matcher reads only so many characters: a longer pattern is refused, not compared cut short.
+            if part.chars().count() > MAX_PATTERN {
+                return Err(bad(cmd, format!("a name pattern is longer than {MAX_PATTERN} characters")));
+            }
+            hits = defs.iter().filter(|(n, _)| n.chars().count() <= MAX_NAME && wildcard(part, n)).collect();
+        }
+        if hits.is_empty() && part != "*" {
+            return Err(bad(cmd, format!("no image matches \"{part}\"")));
+        }
+        for d in hits {
             if !out.contains(d) {
                 out.push(d.clone());
             }
-        }
-        if !any {
-            return Err(bad(cmd, format!("no image matches \"{pat}\"")));
         }
     }
     Ok(out)

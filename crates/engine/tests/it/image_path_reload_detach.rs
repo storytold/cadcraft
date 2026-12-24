@@ -396,3 +396,33 @@ fn path_and_detach_keep_the_pixels_an_erased_image_shows_again() {
     s.execute("oops", &json!({})).unwrap();
     assert_eq!(row_at(&mut s, "c.png")["status"], "Loaded");
 }
+
+#[test]
+fn a_drawing_with_no_images_lists_none_and_reloads_none() {
+    let dir = folder("none");
+    let mut s = session_in(&dir);
+    assert_eq!(s.execute("image", &json!({ "option": "reload" })).unwrap()["images"], json!([]));
+    assert_eq!(s.execute("image", &json!({ "option": "?", "names": "*" })).unwrap()["images"], json!([]));
+    s.cmdline("-image ? ").unwrap();
+    assert!(s.log.iter().any(|l| l.contains("Total image(s): 0")), "{:?}", s.log);
+    // Changing nothing is still refused, and leaves no step to undo.
+    let steps = s.state().unwrap().undo.len();
+    assert!(s.execute("image", &json!({ "option": "detach", "names": "*" })).is_err());
+    assert_eq!(s.state().unwrap().undo.len(), steps);
+}
+
+#[test]
+fn a_name_is_matched_exactly_before_it_is_read_as_a_pattern() {
+    let dir = folder("exact");
+    let mut s = session_in(&dir);
+    put(&mut s, "a.png", "plan#");
+    put(&mut s, "b.png", "site, north");
+    put(&mut s, "c.png", "plan1");
+    let names = |r: Value| -> Vec<Value> { r["images"].as_array().unwrap().iter().map(|r| r["name"].clone()).collect() };
+    assert_eq!(names(s.execute("image", &json!({ "names": "PLAN#" })).unwrap()), vec![json!("plan#")], "# is the name's own");
+    assert_eq!(names(s.execute("image", &json!({ "names": "site, north" })).unwrap()), vec![json!("site, north")], "so is the comma");
+    assert_eq!(names(s.execute("image", &json!({ "names": "pla?#" })).unwrap()), vec![json!("plan1")], "a pattern is still one");
+    let r = s.execute("image", &json!({ "option": "detach", "names": "plan#" })).unwrap();
+    assert_eq!(r["detached"], json!(["plan#"]), "{r}");
+    assert_ne!(row(&mut s, "plan1"), Value::Null, "the image the pattern would match stays");
+}
