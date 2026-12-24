@@ -378,6 +378,10 @@ pub trait Interactive: Send {
     fn name(&self) -> &'static str;
     fn prompt(&self, s: &Session) -> Prompt;
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step>;
+    /// Called just before and just after each [`Interactive::input`] of a running command: what
+    /// a command with its own Undo needs to notice that the drawing changed in between.
+    fn before_input(&mut self, _s: &Session) {}
+    fn after_input(&mut self, _s: &Session) {}
     /// Called once when the command starts (may finish at once, e.g. with a pickfirst selection).
     fn begin(&mut self, _s: &mut Session) -> Result<Step> {
         Ok(Step::Continue)

@@ -3,6 +3,7 @@ use super::{
     SelectPhase, Session, Spline, Step, Value, Vec2, Vec3, as_lwpoly, bad, bool_or, curves, f64_or, f64_req, json, line, line_line_infinite, number,
     other, pedit_vertex, point_req, polyline_of, set_kind, set_polyline, str_param, targets,
 };
+use crate::cmd::own_undo::Watch;
 
 /// Fit curve: a tangent-continuous pair of arcs (biarc) per segment through every vertex,
 /// following the tangent directions given per vertex (Edit vertex Tangent).
@@ -563,6 +564,8 @@ pub(super) struct PeditM {
     pub(super) msplines: Vec<Handle>,
     /// Multiple: each polyline's vertices before its first Fit or Spline, which Decurve restores.
     pub(super) morig: std::collections::HashMap<Handle, Vec<PolyVertex>>,
+    /// Multiple: keeps `mundo` from taking back an edit made outside the command.
+    pub(super) mwatch: Watch,
 }
 
 /// A Yes/No answer: Enter is Yes, anything but Y/Yes/N/No is refused so the question is asked again.
@@ -689,6 +692,14 @@ impl Interactive for PeditM {
             PPhase::VTangent => Prompt::new("Specify direction of vertex tangent", Accept::POINT_OR_NUMBER)
                 .base_opt(self.poly(s).and_then(|p| p.vertices.get(self.vertex).map(|v| v.p))),
         }
+    }
+    fn before_input(&mut self, s: &Session) {
+        if self.mwatch.enter(s, !self.mundo.is_empty()) {
+            self.mundo.clear();
+        }
+    }
+    fn after_input(&mut self, s: &Session) {
+        self.mwatch.leave(s);
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         let kw = |i: &Input| match i {

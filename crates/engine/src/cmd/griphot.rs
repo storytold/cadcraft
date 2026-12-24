@@ -6,6 +6,7 @@
 //! The UI starts it with [`Session::start_grip_edit`]; typed, `GRIP` asks for the grips first.
 //! The whole grip edit, copies included, is one undo step.
 
+use crate::cmd::own_undo::OwnUndo;
 use std::sync::Arc;
 
 use cadcraft_doc::{Drawing, EntityKind, Handle};
@@ -54,7 +55,7 @@ pub(crate) struct GripEdit {
     copy: bool,
     ask: Ask,
     /// The drawing before each edit made in Copy mode (Undo).
-    undo: Vec<Arc<Drawing>>,
+    undo: OwnUndo<()>,
     /// SCALE: the extents of what the scale changes ([`Self::measure`]), measured when the mode
     /// becomes SCALE and again when Copy is chosen there.
     extents: Option<cadcraft_geom::Bounds2>,
@@ -97,7 +98,7 @@ impl GripEdit {
             mode: GripMode::Stretch,
             copy: false,
             ask: Ask::Mode,
-            undo: Vec::new(),
+            undo: OwnUndo::default(),
             extents: None,
             relative: false,
         };
@@ -268,7 +269,7 @@ impl GripEdit {
         }
         self.ask = Ask::Mode;
         if self.copy {
-            self.undo.push(before);
+            self.undo.push(before, ());
             Ok(Step::Continue)
         } else {
             Ok(Step::Done)
@@ -326,15 +327,11 @@ impl GripEdit {
                     Ok(Step::Continue)
                 }
                 "Undo" => match self.undo.pop() {
-                    Some(doc) => {
-                        // Settings changed meanwhile stay. The drawing put back is an earlier
-                        // one: names of INSERT records end with it.
-                        let header = s.doc()?.header.clone();
-                        s.state_mut()?.restore_drawing(doc);
-                        s.doc_mut()?.header = header;
+                    Ok((doc, ())) => {
+                        crate::cmd::own_undo::put_back(s, doc)?;
                         Ok(Step::Continue)
                     }
-                    None => Err(other("Nothing to undo.")),
+                    Err(why) => Err(other(why)),
                 },
                 "Reference" if matches!(self.mode, GripMode::Rotate | GripMode::Scale) => {
                     self.ask = Ask::RefFirst;
@@ -353,7 +350,7 @@ impl GripEdit {
             },
             // Enter cycles the modes; after copies it ends the edit.
             Input::Enter => {
-                if !self.undo.is_empty() {
+                if self.undo.made_steps() {
                     return Ok(Step::Done);
                 }
                 self.next_mode(s);
@@ -489,6 +486,12 @@ impl Interactive for GripEdit {
         }
     }
 
+    fn before_input(&mut self, s: &Session) {
+        self.undo.enter(s);
+    }
+    fn after_input(&mut self, s: &Session) {
+        self.undo.leave(s);
+    }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if self.picking {
             return match i {

@@ -188,6 +188,7 @@ mod open_on_layout;
 mod options_profile;
 mod osnap_opened_drawings;
 mod overkill;
+mod own_undo_outside_edit;
 mod parallel_display_list;
 mod paste_image;
 mod pedit_heights;
