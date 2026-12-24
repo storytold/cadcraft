@@ -231,8 +231,7 @@ pub(crate) fn make_block(s: &mut Session, name: &str, base: Vec2, hs: &[Handle],
     b.base = v3(base);
     b.description = description.to_string();
     let doc = s.doc_mut()?;
-    for mut e in ents {
-        e.handle = doc.new_handle();
+    for e in wblock::with_new_handles(doc, ents.into_iter()) {
         b.entities.push(e);
     }
     doc.blocks.insert(name.to_string(), Arc::new(b));

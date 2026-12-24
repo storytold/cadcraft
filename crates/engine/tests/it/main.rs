@@ -29,6 +29,7 @@ mod audit_read_notes;
 mod base64_compat;
 mod block_description;
 mod block_keep;
+mod block_links;
 mod block_redefine;
 mod blockreplace;
 mod break_closed_polyline;

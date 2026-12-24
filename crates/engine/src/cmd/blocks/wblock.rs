@@ -171,25 +171,32 @@ fn with_objects(src: &Drawing, ents: impl Iterator<Item = Entity>) -> Drawing {
     for h in kept {
         d.bump_handseed(h);
     }
-    let mut copies = HashMap::new();
-    let mut written: Vec<Entity> = Vec::new();
-    for mut e in ents {
-        let handle = d.new_handle();
-        copies.insert(e.handle, handle);
-        e.handle = handle;
-        written.push(e);
-    }
-    // Once every object has its new handle: a link can name an object that comes later.
-    for mut e in written {
-        relink(&mut e.kind, &copies);
+    for e in with_new_handles(&mut d, ents) {
         d.model.push(e);
     }
     super::purge::purge_unused(&mut d);
     d
 }
 
-/// Point the links of an associative dimension or hatch at the written `copies` (old handle to
-/// new) of the objects it follows. A dimension point whose object isn't written is no longer
+/// `ents` with new handles of `d`, and their links to each other following ([`relink`]).
+pub(super) fn with_new_handles(d: &mut Drawing, ents: impl Iterator<Item = Entity>) -> Vec<Entity> {
+    let mut copies = HashMap::new();
+    let mut out: Vec<Entity> = Vec::new();
+    for mut e in ents {
+        let handle = d.new_handle();
+        copies.insert(e.handle, handle);
+        e.handle = handle;
+        out.push(e);
+    }
+    // Once every object has its new handle: a link can name an object that comes later.
+    for e in &mut out {
+        relink(&mut e.kind, &copies);
+    }
+    out
+}
+
+/// Point the links of an associative dimension or hatch at the `copies` (old handle to
+/// new) of the objects it follows. A dimension point whose object has no copy is no longer
 /// attached, and a hatch that misses any of its boundary objects is no longer associative.
 fn relink(kind: &mut EntityKind, copies: &HashMap<Handle, Handle>) {
     match kind {
