@@ -431,6 +431,42 @@ fn a_resized_named_page_setup_keeps_its_own_half_turn() {
     assert_eq!(page.file_paper, Some((297.0, 209.9, 2)));
 }
 
+#[test]
+fn resizing_to_a_square_keeps_the_orientation_and_half_turn_of_layouts_and_named_setups() {
+    use cadcraft_doc::{NamedPageSetup, PageSetup};
+
+    for (w, h, rotation) in [(210.2, 210.0, 2), (210.2, 210.0, 3), (210.0, 210.2, 2), (210.0, 210.2, 3)] {
+        let landscape = (rotation == 3) != (w > h);
+        let page = PageSetup {
+            paper: "Custom".into(),
+            width_mm: 210.0,
+            height_mm: 210.2,
+            landscape,
+            file_paper: Some((w, h, rotation)),
+            ..PageSetup::default()
+        };
+        let mut d = Drawing::new_metric();
+        d.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page = page.clone();
+        d.page_setups.push(NamedPageSetup { name: "Saved turn".into(), model: false, page, file: None });
+
+        let reopen = |drawing: &Drawing| cadcraft_io::read(&cadcraft_io::write(drawing, "square.dxf").unwrap(), "square.dxf").unwrap();
+        let mut d = reopen(&d);
+        let page = &mut d.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+        assert_eq!((page.landscape, page.file_paper), (landscape, Some((w, h, rotation))));
+        page.height_mm = 210.0;
+        let page = &mut d.page_setups[0].page;
+        assert_eq!((page.landscape, page.file_paper), (landscape, Some((w, h, rotation))));
+        page.height_mm = 210.0;
+        page.file_paper = None; // A named setup also retains its own convention after replacement.
+
+        let reopened = reopen(&d);
+        for page in [&reopened.layout("Layout1").unwrap().page, &reopened.page_setups[0].page] {
+            assert_eq!((page.width_mm, page.height_mm, page.landscape), (210.0, 210.0, landscape));
+            assert_eq!(page.file_paper, Some((210.0, 210.0, if landscape { 3 } else { 2 })));
+        }
+    }
+}
+
 /// The page-space centre and bounds of each image drawn (`Do`): the image's unit square mapped
 /// through the transformation matrix it is drawn under.
 fn image_boxes(content: &str) -> Vec<((f64, f64), [f64; 4])> {

@@ -2252,6 +2252,11 @@ fn file_paper_for_page(page: &PageSetup, (w, h, rotation): (f64, f64, i64)) -> O
         Some((w, h, rotation))
     } else if crate::pdf::saved_half_turn_fits(page, (w, h, rotation)) {
         let (short, long) = (page.width_mm.min(page.height_mm), page.width_mm.max(page.height_mm));
+        if short == long {
+            // Equal sides cannot carry the old dimension order: encode the orientation in
+            // the rotation itself, keeping the half-turn.
+            return Some((short, long, if page.landscape { 3 } else { 2 }));
+        }
         Some(if w > h { (long, short, rotation) } else { (short, long, rotation) })
     } else {
         None
