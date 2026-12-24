@@ -119,8 +119,9 @@ pub struct DisplayList {
     /// ran out (block expansion, points, primitives, a fill or clip cap, plot style geometry).
     /// It implies [`DisplayList::truncated`], but not the other way round: dashed runs drawn
     /// continuous ([`DisplayList::undashed`] counts them) and top-level objects past a spent
-    /// budget that are hidden or on an off or frozen layer set `truncated` alone. Contents of a
-    /// block reference past a spent budget set it whether or not they would have been drawn.
+    /// budget that would not have been drawn (hidden, on an off or frozen layer, or annotative
+    /// and hidden at the view's scale) set `truncated` alone. Contents of a block reference past
+    /// a spent budget set it whether or not they would have been drawn.
     /// Plots and exports tell the user when it is set (#4110).
     pub left_out: bool,
     /// Dashed runs drawn continuous because of a dash limit: one run repeating its pattern past

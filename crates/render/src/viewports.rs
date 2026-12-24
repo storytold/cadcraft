@@ -137,9 +137,10 @@ pub(crate) fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport
     // marks the list, as a visit past the budget would have (a budget used up exactly has not
     // yet); one that shows none of them leaves nothing out. Objects are matched by their box, so a
     // viewport whose only objects are hidden (their visibility flag, HIDEOBJECTS or ISOLATEOBJECTS,
-    // or an off, frozen or viewport-frozen layer) leaves nothing out. Once the list says so the
-    // later viewports do not scan again: the scan could only set what is already set. The checks
-    // that read no geometry go first, and a cancelled build (its list is discarded) stops the scan.
+    // or an off, frozen or viewport-frozen layer) or not drawn anyway (see `would_draw`) leaves
+    // nothing out. Once the list says so the later viewports do not scan again: the scan could only
+    // set what is already set. The checks that read no geometry go first, and a cancelled build (its
+    // list is discarded) stops the scan.
     if b.list.expanded >= MAX_BLOCK_EXPANSION {
         if b.list.left_out {
             return;
@@ -147,7 +148,7 @@ pub(crate) fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport
         let cull = Cull::with(d, cull_win, &xf, decorated);
         let c = content_ctx(d, vp, xf, 1.0, &cull);
         let mut model = d.model.iter().take_while(|_| !b.opts.cancelled());
-        if model.any(|me| !d.is_hidden_object(me.handle) && crate::draw::would_draw(&c, me, b.plotting) && seen(&cull, me, &win)) {
+        if model.any(|me| !d.is_hidden_object(me.handle) && crate::draw::would_draw(&c, me, b) && seen(&cull, me, &win)) {
             b.list.truncated = true;
             b.list.left_out = true;
         }

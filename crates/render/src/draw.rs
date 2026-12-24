@@ -11,6 +11,7 @@ use super::{
     Builder, Ctx, DimGeometry, Drawing, Entity, EntityKind, Handle, Ink, Mat3, Polyline, Prim, Vec2, dim, fill, hatch, linetype, linetype_text,
     mline, point, table, tolerance, wide,
 };
+use cadcraft_doc::AnnoDraw;
 use cadcraft_geom::Segment;
 
 /// The layer an object with properties `c` is drawn on, as an index in the layer table: layer 0
@@ -52,8 +53,8 @@ pub(crate) fn entity(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     // computed).
     if b.spent() {
         b.list.truncated = true;
-        // An object that is not drawn anyway (hidden, on an off or frozen layer) is not left out.
-        b.list.left_out |= would_draw(ctx, e, b.plotting);
+        // An object that is not drawn anyway (see [`would_draw`]) is not left out.
+        b.list.left_out |= would_draw(ctx, e, b);
         return;
     }
     // The entity's named plot style and transparency (set by `entity_parts`), for everything it
@@ -67,11 +68,33 @@ pub(crate) fn entity(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     claim_layer(b, ctx, || common_layer(ctx, &e.common));
 }
 
-/// Whether `e` would draw anything: it is shown, or it is a block reference on a layer that is off,
-/// whose objects on layers of their own still show ([`drawn`]). Its block is not read, so one with
-/// everything on layer 0 counts too.
-pub(crate) fn would_draw(ctx: &Ctx, e: &Entity, plotting: bool) -> bool {
-    is_shown(ctx, e, plotting) || (matches!(e.kind, EntityKind::Insert(_)) && contents_outlive_layer(ctx, e))
+/// Whether `e` would draw anything in build `b`: it is shown, or it is a block reference on a layer
+/// that is off, whose objects on layers of their own still show ([`drawn`]). Not when the draw path
+/// skips it whatever its layer: an annotative object hidden at the view's scale ([`anno_mode`]), text
+/// while text is off, or a record that is no OLE frame and has no proxy graphics. Its block is not
+/// read, so one with everything on layer 0 counts too.
+pub(crate) fn would_draw(ctx: &Ctx, e: &Entity, b: &Builder) -> bool {
+    let skipped = match &e.kind {
+        EntityKind::Text(_) | EntityKind::MText(_) => !b.opts.text,
+        EntityKind::Unknown(u) => u.graphics.is_empty() && !u.is_ole_frame(),
+        _ => false,
+    };
+    !skipped
+        && anno_mode(ctx, e) != AnnoDraw::Hidden
+        && (is_shown(ctx, e, b.plotting) || (matches!(e.kind, EntityKind::Insert(_)) && contents_outlive_layer(ctx, e)))
+}
+
+/// How `e` draws in `ctx` as an annotative object. Only a top-level one is scaled, at the view's
+/// annotation scale: a viewport's scale for model space seen through it, else the drawing's
+/// (CANNOSCALE in model space, 1:1 on paper).
+fn anno_mode(ctx: &Ctx, e: &Entity) -> AnnoDraw {
+    if ctx.depth != 0 || !cadcraft_doc::is_annotative(e) {
+        AnnoDraw::Plain
+    } else if ctx.top == VIEWPORT_CONTENT {
+        cadcraft_doc::anno_draw(e, 1.0 / ctx.xf.scale_factor().max(1e-12), ctx.d.anno_all_visible())
+    } else {
+        ctx.d.anno_draw(e)
+    }
 }
 
 /// Whether `e`, `visible` as resolved, is drawn: `None` not at all, `Some(true)` in full,
@@ -108,23 +131,15 @@ fn refedit_fade(b: &Builder, ctx: &Ctx, e: &Entity) -> u8 {
 }
 
 fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
-    // A top-level annotative object draws at the view's annotation scale: a viewport's scale for
-    // model space seen through it, else the drawing's (CANNOSCALE in model space, 1:1 on paper).
-    if ctx.depth == 0 && cadcraft_doc::is_annotative(e) {
-        let mode = if ctx.top == VIEWPORT_CONTENT {
-            cadcraft_doc::anno_draw(e, 1.0 / ctx.xf.scale_factor().max(1e-12), ctx.d.anno_all_visible())
-        } else {
-            ctx.d.anno_draw(e)
-        };
-        match mode {
-            cadcraft_doc::AnnoDraw::Hidden => return,
-            cadcraft_doc::AnnoDraw::Scaled { factor, by } => {
-                let mut scaled = ctx.d.anno_placed(e, factor, by);
-                scaled.common.anno_scales.clear();
-                return entity_parts(b, ctx, &scaled);
-            }
-            cadcraft_doc::AnnoDraw::Plain => {}
+    // A top-level annotative object draws at the view's annotation scale.
+    match anno_mode(ctx, e) {
+        AnnoDraw::Hidden => return,
+        AnnoDraw::Scaled { factor, by } => {
+            let mut scaled = ctx.d.anno_placed(e, factor, by);
+            scaled.common.anno_scales.clear();
+            return entity_parts(b, ctx, &scaled);
         }
+        AnnoDraw::Plain => {}
     }
     let (rgb, lw, lt, ltscale, visible, layer_transparency, fade) = resolve(ctx, e, b.plotting);
     let Some(shown) = drawn(ctx, e, visible) else { return };

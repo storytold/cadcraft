@@ -4495,6 +4495,62 @@ fn objects_that_are_not_drawn_anyway_are_not_left_out_by_a_spent_build() {
     assert!(!hidden.left_out, "a hidden second line is not");
 }
 
+/// Nor is one that the draw path skips whatever its layer: an annotative object hidden at the view's
+/// scale (ANNOALLVISIBLE off), a record without proxy graphics or text while text is off (#4110).
+/// Checked through a viewport after the block budget and in model space after the point budget.
+#[test]
+fn objects_skipped_whatever_their_layer_are_not_left_out_by_a_spent_build() {
+    let paper = Space::Paper("Layout1".into());
+    let text = |scale: Option<f64>| {
+        let t = cadcraft_doc::Text {
+            insert: Vec3::new(5.0, 5.0, 0.0),
+            align_pt: None,
+            height: 1.0,
+            value: "CAD".into(),
+            rotation: 0.0,
+            width_factor: 1.0,
+            oblique: 0.0,
+            style: "Standard".into(),
+            halign: Default::default(),
+            valign: Default::default(),
+            backwards: false,
+            upside_down: false,
+        };
+        let mut common = Common::default();
+        common.anno_scales.extend(scale.map(|units| cadcraft_doc::AnnoScale::new("S", 1.0, units)));
+        (common, EntityKind::Text(t))
+    };
+    let record = || {
+        let unknown = cadcraft_doc::Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics: Vec::new() };
+        (Common::default(), EntityKind::Unknown(unknown))
+    };
+    // Whether the model object is said to be left out, through a 1:1 viewport and in model space.
+    let left_out = |(common, kind): (Common, EntityKind), all_visible: bool, text_on: bool| {
+        let opts = Options { text: text_on, ..Default::default() };
+        let mut d = Drawing::new_imperial();
+        d.header.set_i64("ANNOALLVISIBLE", i64::from(all_visible));
+        d.blocks.insert("B".into(), std::sync::Arc::new(cadcraft_doc::Block::new("B")));
+        let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) });
+        d.add(&Space::Model, Common::default(), line).unwrap();
+        d.add(&Space::Model, common, kind).unwrap();
+        let EntityKind::Insert(mut ins) = insert_of("B") else { panic!("an insert") };
+        (ins.cols, ins.rows) = (10_000, u32::try_from(MAX_BLOCK_EXPANSION / 10_000).unwrap());
+        d.add(&paper, Common::default(), EntityKind::Insert(ins)).unwrap();
+        // The window shows the object and not the line, which is left out either way.
+        d.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::new(5.0, 5.0), 4.0, 4.0, Vec2::new(5.0, 5.0), 4.0, 2))).unwrap();
+        let through = build(&d, &paper, &opts);
+        assert!(through.expanded == MAX_BLOCK_EXPANSION, "{} visits", through.expanded);
+        let model = crate::pipeline::build_space_within(&d, &Space::Model, &opts, false, 2, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS);
+        (through.left_out, model.left_out)
+    };
+    assert_eq!(left_out(text(None), false, true), (true, true), "plain text");
+    assert_eq!(left_out(text(Some(1.0)), false, true), (true, true), "annotative text at the view's scale");
+    assert_eq!(left_out(text(Some(2.0)), true, true), (true, true), "shown at its own scale by ANNOALLVISIBLE");
+    assert_eq!(left_out(text(Some(2.0)), false, true), (false, false), "hidden at the view's scale");
+    assert_eq!(left_out(record(), false, true), (false, false), "nothing to draw");
+    assert_eq!(left_out(text(None), false, false), (false, false), "text off");
+}
+
 /// A block reference on a layer that is off still shows what its block has on other layers, so a
 /// spent build that skips it left something out (#4110). One on a frozen layer shows nothing.
 #[test]
