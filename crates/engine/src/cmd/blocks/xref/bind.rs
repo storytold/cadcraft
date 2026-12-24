@@ -10,7 +10,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, Handle, MAX_BLOCK_DEPTH, Named, NamedList, XrefStatus};
+use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, Handle, MAX_BLOCK_DEPTH, Named, NamedList, TextStyle, XrefStatus};
+use serde::Serialize;
 use serde_json::Value;
 
 use super::load::{Sym, has_prefix, rename_refs};
@@ -212,14 +213,16 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> crate::Result<Ve
     Ok(notes)
 }
 
-/// XBIND table records can reuse an occupied numbered name only when the definitions
-/// match after dependencies have been bound. Use the existing spelling for the comparison.
-fn xbind_record<T: PartialEq + Named>(
+/// XBIND table records can reuse an occupied numbered name only when `same` finds the existing
+/// record and the new one equal, after dependencies have been bound. Use the existing spelling for
+/// the comparison.
+fn xbind_record<T: Named>(
     table: &mut NamedList<T>,
     key: &str,
     rest: &str,
     mut record: T,
     set_name: impl Fn(&mut T, String),
+    same: impl Fn(&T, &T) -> bool,
 ) -> Option<String> {
     for n in 0..10_000 {
         let candidate = format!("{key}${n}${rest}");
@@ -227,7 +230,7 @@ fn xbind_record<T: PartialEq + Named>(
         if let Some(existing) = table.by_name(&candidate) {
             let actual = existing.name();
             set_name(&mut record, actual.to_string());
-            if existing == &record {
+            if same(existing, &record) {
                 return Some(actual.to_string());
             }
         } else {
@@ -256,18 +259,32 @@ fn without_handles(kind: &EntityKind) -> EntityKind {
     kind
 }
 
-/// Whether two objects' data is equal, numbers within rounding: a save and reopen can change the
-/// last digits of a computed one (a spline's control points, an xline's direction).
+/// Whether two records' or objects' data is equal, numbers within rounding: a save and reopen can
+/// change the last digits of a computed one (a spline's control points, an xline's direction, a
+/// text style's oblique angle, which DXF holds in degrees).
 fn same_data(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Number(a), Value::Number(b)) => match (a.as_f64(), b.as_f64()) {
-            (Some(x), Some(y)) => (x - y).abs() <= 1e-9_f64.max(1e-12 * x.abs().max(y.abs())),
+            // Relative to the size only by a few dozen last digits: a wider margin takes a real
+            // move far from the origin for rounding.
+            (Some(x), Some(y)) => (x - y).abs() <= 1e-9_f64.max(64.0 * f64::EPSILON * x.abs().max(y.abs())),
             _ => a == b,
         },
         (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_data(a, b)),
         (Value::Object(a), Value::Object(b)) => a.len() == b.len() && a.iter().all(|(k, a)| b.get(k).is_some_and(|b| same_data(a, b))),
         _ => a == b,
     }
+}
+
+/// Whether two table records hold the same data ([`same_data`]).
+fn same_record<T: Serialize>(a: &T, b: &T) -> bool {
+    matches!((serde_json::to_value(a), serde_json::to_value(b)), (Ok(a), Ok(b)) if same_data(&a, &b))
+}
+
+/// [`same_record`] for text styles, whatever height was last used with each: it changes nothing
+/// drawn.
+fn same_text_style(existing: &TextStyle, record: &TextStyle) -> bool {
+    same_record(existing, &TextStyle { last_height: existing.last_height, ..record.clone() })
 }
 
 /// Whether two objects are the same apart from their handles.
@@ -346,22 +363,22 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize, copied: &mut Ha
             if dep(&l.linetype) {
                 l.linetype = xbind_in(d, Sym::Linetype, &l.linetype, depth + 1, copied)?;
             }
-            xbind_record(&mut d.layers, key, &rest, l, |t, new| t.name = new)
+            xbind_record(&mut d.layers, key, &rest, l, |t, new| t.name = new, same_record)
         }
         Sym::Linetype => {
             let Some(t) = d.linetype(name).cloned() else { return Err(format!("no linetype \"{name}\"")) };
-            xbind_record(&mut d.linetypes, key, &rest, t, |t, new| t.name = new)
+            xbind_record(&mut d.linetypes, key, &rest, t, |t, new| t.name = new, same_record)
         }
         Sym::Style => {
             let Some(t) = d.text_style(name).cloned() else { return Err(format!("no text style \"{name}\"")) };
-            xbind_record(&mut d.text_styles, key, &rest, t, |t, new| t.name = new)
+            xbind_record(&mut d.text_styles, key, &rest, t, |t, new| t.name = new, same_text_style)
         }
         Sym::DimStyle => {
             let Some(mut t) = d.dim_style(name).cloned() else { return Err(format!("no dimension style \"{name}\"")) };
             if dep(&t.text_style) {
                 t.text_style = xbind_in(d, Sym::Style, &t.text_style, depth + 1, copied)?;
             }
-            xbind_record(&mut d.dim_styles, key, &rest, t, |t, new| t.name = new)
+            xbind_record(&mut d.dim_styles, key, &rest, t, |t, new| t.name = new, same_record)
         }
         Sym::Block => {
             let Some(b) = d.block(name).cloned() else { return Err(format!("no block \"{name}\"")) };
@@ -432,6 +449,13 @@ mod tests {
         d.ensure_layer("SITE|Defpoints");
         rename_symbol(&mut d, Sym::Layer, "SITE|Defpoints", "Defpoints", false);
         assert!(!d.layer("Defpoints").unwrap().plot);
+    }
+
+    #[test]
+    fn rounding_is_not_a_move_far_from_the_origin() {
+        let x = 1e12_f64;
+        assert!(same_data(&x.into(), &x.next_up().into()));
+        assert!(!same_data(&x.into(), &(x + 0.5).into()));
     }
 
     #[test]

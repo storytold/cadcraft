@@ -9,7 +9,9 @@ use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use cadcraft_engine::doc::color::Color;
 use cadcraft_engine::doc::geom::{Bounds2, Vec3};
-use cadcraft_engine::doc::{Block, Circle, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line, Linetype, MAX_BLOCK_DEPTH, XrefStatus};
+use cadcraft_engine::doc::{
+    Block, Circle, DimStyle, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line, Linetype, MAX_BLOCK_DEPTH, TextStyle, XrefStatus,
+};
 use serde_json::json;
 
 #[path = "support/temp_dir.rs"]
@@ -403,6 +405,9 @@ fn xbind_layer_fixture(tag: &str, layer_collision: bool, linetype_collision: boo
     source.layers.iter_mut().find(|l| l.name == "Walls").unwrap().linetype = "GuideDash".into();
     source.layers.push(Layer { name: "Roof".into(), linetype: "GuideDash".into(), ..Layer::default() });
     source.linetypes.push(Linetype::simple("GuideDash", "Source dash", &[2.0, -1.0]));
+    // Degrees in the file and radians in the drawing: a save and reopen changes its last digit.
+    source.text_styles.push(TextStyle { name: "Slant".into(), oblique: 12f64.to_radians(), ..TextStyle::default() });
+    source.dim_styles.push(DimStyle { name: "Slant".into(), text_style: "Slant".into(), ..DimStyle::default() });
     save(&source, &dir.join("site.dxf"));
     let host_path = dir.join("host.dxf");
     let mut host = host_with(&[("site.dxf", false)]);
@@ -492,6 +497,44 @@ fn xbind_layer_reuses_equal_local_definitions_across_commands() {
     assert_eq!(d.linetype("site$1$GuideDash").unwrap().pattern_length(), 3.0);
     assert!(d.linetype("site$2$GuideDash").is_none());
     assert!(d.layer("site$1$Walls").is_none());
+}
+
+#[test]
+fn xbind_styles_are_reused_after_reopening_and_a_changed_last_height() {
+    let (dir, _) = xbind_layer_fixture("xbind-style-repeat", false, false);
+    let bind = |s: &mut Session, ext: &str| {
+        let r = s.execute("xbind", &json!({ "type": "dimstyle", "names": "site|Slant" })).unwrap();
+        assert_eq!(r["bound"], json!(["site$0$Slant"]), "{ext}");
+        let d = s.doc().unwrap();
+        assert_eq!(d.dim_style("site$0$Slant").unwrap().text_style, "site$0$Slant", "{ext}");
+        assert!(d.text_style("site$1$Slant").is_none() && d.dim_style("site$1$Slant").is_none(), "{ext}");
+    };
+    let path = dir.join("site.dxf");
+    let original = std::fs::read(&path).unwrap();
+    for ext in ["dxf", "dwg"] {
+        std::fs::write(&path, &original).unwrap();
+        let host = dir.join(format!("host.{ext}"));
+        save(&host_with(&[("site.dxf", false)]), &host);
+        let mut s = Session::new();
+        open(&mut s, &host);
+        bind(&mut s, ext);
+        // Twice: the saved copy is the one whose angle has been through the file again.
+        for _ in 0..2 {
+            s.execute("qsave", &json!({})).unwrap();
+            s = Session::new();
+            open(&mut s, &host);
+            bind(&mut s, ext);
+        }
+
+        // The referenced file has stored another last-used height since.
+        let mut source = cadcraft_io::read(&original, "site.dxf").unwrap();
+        source.text_styles.iter_mut().for_each(|t| t.last_height = 3.7);
+        save(&source, &path);
+        let mut s = Session::new();
+        open(&mut s, &host);
+        assert_eq!(s.doc().unwrap().text_style("site|Slant").unwrap().last_height, 3.7, "{ext}");
+        bind(&mut s, ext);
+    }
 }
 
 #[test]
