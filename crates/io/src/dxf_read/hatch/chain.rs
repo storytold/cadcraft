@@ -132,9 +132,9 @@ pub(super) fn chain(points: &[PolyVertex], edges: &[Range<usize>]) -> Vec<PolyVe
     out
 }
 
-/// Whether the edges of a path meet end to end in closed runs, none left open, and a run encloses
-/// an area. Edges that only run back along themselves enclose none. `false` when the lookups pass
-/// their budget ([`CHECKS_PER_END`]).
+/// Whether the edges of a path meet end to end in closed runs, none left open, and a run is more
+/// than edges back along one line ([`run_has_area`]). `false` when the lookups pass their budget
+/// ([`CHECKS_PER_END`]).
 pub(super) fn closes(points: &[PolyVertex], edges: &[Range<usize>]) -> bool {
     let Some(frame) = Frame::of(points) else { return false };
     let Some((order, run_ends)) = runs(&frame, points, edges, CHECKS_PER_END, None) else { return false };
@@ -146,11 +146,7 @@ pub(super) fn closes(points: &[PolyVertex], edges: &[Range<usize>]) -> bool {
         if !at(run.first()).zip(at(run.last())).is_some_and(|((start, _), (_, end))| end.near(start, frame.tol)) {
             return false;
         }
-        let mut vertices = Vec::new();
-        for &(edge, turned) in run {
-            append(&mut vertices, edges.get(edge).map_or(&[][..], |edge| edge_points(points, edge)), turned);
-        }
-        encloses |= cadcraft_geom::Polyline { vertices, closed: true }.area().abs() > frame.tol * frame.tol;
+        encloses |= run_has_area(points, edges, run, frame.tol);
     }
     encloses
 }

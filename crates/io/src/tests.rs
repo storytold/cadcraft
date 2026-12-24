@@ -6542,8 +6542,8 @@ fn hatch_loop_not_closed_is_skipped_whole_wherever_it_is() {
 }
 
 /// A loop flagged as not closed whose edges do meet (#4907) is read as a closed one: also when its
-/// corners differ by rounding, or its edges are out of order, turned around or curved. One edge
-/// short, or running back along itself, it encloses nothing and is left out.
+/// corners differ by rounding, its edges are out of order, turned around or curved, or it crosses
+/// itself. One edge short, or running back along itself, it encloses nothing and is left out.
 #[test]
 fn hatch_loop_flagged_not_closed_is_kept_when_its_edges_meet() {
     let line = |x0: f64, y0: f64, x1: f64, y1: f64| format!("72\n1\n10\n{x0}\n20\n{y0}\n11\n{x1}\n21\n{y1}\n");
@@ -6559,14 +6559,24 @@ fn hatch_loop_flagged_not_closed_is_kept_when_its_edges_meet() {
         "72\n4\n94\n2\n73\n0\n74\n0\n95\n6\n96\n3\n40\n0\n40\n1\n40\n2\n40\n3\n40\n4\n40\n5\n10\n0\n20\n0\n10\n2\n20\n0\n10\n2\n20\n2\n".to_string();
     let past_its_ends = [unclamped.clone(), line(2.0, 2.0, 0.0, 0.0)];
     let at_its_ends = [unclamped, line(2.0, 1.0, 1.0, 0.0)];
-    for (name, edges, area) in [
-        ("rounded corners", &sides[..], 2.0),
-        ("mixed edges", &mixed, 2.0),
-        ("half a circle", &half, half_circle),
-        ("three sides", &sides[..3], 0.0),
-        ("a line there and back", &there_and_back, 0.0),
-        ("a line between the ends of a spline's control points", &past_its_ends, 0.0),
-        ("a line between the ends of the spline", &at_its_ends, 1.0 / 3.0),
+    // Two equal triangles, turning opposite ways: their signed areas cancel out.
+    let bow_tie = [line(0.0, 0.0, 1.0, 1.0), line(1.0, 1.0, 1.0, 0.0), line(1.0, 0.0, 0.0, 1.0), line(0.0, 1.0, 0.0, 0.0)];
+    // A spline from (0,0) to (1,2), with (1,0) and (0,1) between: that outline encloses as much on
+    // each side of the line, the curve does not.
+    let uneven = [
+        "72\n4\n94\n2\n73\n0\n74\n0\n95\n7\n96\n4\n40\n0\n40\n1\n40\n2\n40\n3\n40\n4\n40\n5\n40\n6\n10\n-1\n20\n0\n10\n1\n20\n0\n10\n0\n20\n1\n10\n2\n20\n3\n".to_string(),
+        line(1.0, 2.0, 0.0, 0.0),
+    ];
+    for (name, edges, kept, area) in [
+        ("a loop that crosses itself", &bow_tie[..], true, 0.0),
+        ("rounded corners", &sides[..], true, 2.0),
+        ("mixed edges", &mixed, true, 2.0),
+        ("half a circle", &half, true, half_circle),
+        ("three sides", &sides[..3], false, 0.0),
+        ("a line there and back", &there_and_back, false, 0.0),
+        ("a line between the ends of a spline's control points", &past_its_ends, false, 0.0),
+        ("a line between the ends of the spline", &at_its_ends, true, 1.0 / 3.0),
+        ("a line across the outline of a spline's control points", &uneven, true, 1.0 / 12.0),
     ] {
         let text = |flags: i32| {
             format!(
@@ -6579,7 +6589,7 @@ fn hatch_loop_flagged_not_closed_is_kept_when_its_edges_meet() {
         let flagged = loops(33);
         let got = cadcraft_doc::Region { loops: flagged.clone() }.area();
         assert!((got - area).abs() < 0.01, "{name}: area {got}");
-        assert_eq!(flagged, if area > 0.0 { loops(1) } else { Vec::new() }, "{name}");
+        assert_eq!(flagged, if kept { loops(1) } else { Vec::new() }, "{name}");
     }
 }
 
