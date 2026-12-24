@@ -342,9 +342,15 @@ fn whole_insert_geometry(d: &Drawing, e: &Entity, tol: f64, frozen: &[String]) -
 /// The polylines the block reference `e` draws, as XCLIPFRAME shows the frames of its XCLIP
 /// boundaries (see [`hit_polylines_in`]). With the frames shown they are those of
 /// [`insert_geometry`], kept; with them hidden that geometry has them too (for selection), so
-/// the reference is drawn again without them, as these commands need it once per object.
+/// a reference that can draw one ([`can_draw_a_clip_frame`]) is drawn again without them, as
+/// these commands need it once per object. One that cannot (most of them) has the same
+/// polylines either way and keeps using the cached geometry.
 fn drawn_insert_polylines(d: &Drawing, e: &Entity, tol: f64, frozen: &[String]) -> Vec<Vec<Vec2>> {
-    if d.header.i64("XCLIPFRAME", 2) != 0 {
+    let clipped = match &e.kind {
+        EntityKind::Insert(ins) => can_draw_a_clip_frame(d, ins),
+        _ => false,
+    };
+    if d.header.i64("XCLIPFRAME", 2) != 0 || !clipped {
         return insert_geometry(d, e, tol, frozen).polys.to_vecs();
     }
     let list = cadcraft_render::build_entities_in_viewport(
@@ -354,6 +360,28 @@ fn drawn_insert_polylines(d: &Drawing, e: &Entity, tol: f64, frozen: &[String]) 
         frozen,
     );
     insert_polylines(&list).to_vecs()
+}
+
+/// Whether the block reference `ins` or a block nested in it (also among the parts of a record
+/// kept as read) has an active XCLIP boundary: the only way it can draw a clip frame. Layers
+/// that hide the boundary's reference are not looked at, so it errs towards true.
+fn can_draw_a_clip_frame(d: &Drawing, ins: &cadcraft_doc::Insert) -> bool {
+    fn walk(d: &Drawing, ins: &cadcraft_doc::Insert, depth: usize, seen: &mut std::collections::HashSet<String>) -> bool {
+        if ins.clip.as_ref().is_some_and(|c| c.active()) {
+            return true;
+        }
+        // A block already looked into had no clip, whichever reference came to it.
+        if depth >= cadcraft_doc::MAX_BLOCK_DEPTH || !seen.insert(ins.block.clone()) {
+            return false;
+        }
+        let Some(blk) = d.block(&ins.block) else { return false };
+        blk.entities.iter().any(|be| match &be.kind {
+            EntityKind::Insert(inner) => walk(d, inner, depth + 1, seen),
+            EntityKind::Unknown(u) => u.graphics.iter().any(|g| matches!(&g.kind, EntityKind::Insert(inner) if walk(d, inner, depth + 1, seen))),
+            _ => false,
+        })
+    }
+    walk(d, ins, 0, &mut std::collections::HashSet::new())
 }
 
 /// The polylines a block reference is hit along, from what it draws (`list`).
@@ -3734,6 +3762,35 @@ mod xclip_selection_tests {
             let fence = [Vec2::new(4.0, 34.0), Vec2::new(6.0, 36.0)];
             assert_eq!(select_fence(&d, &Space::Model, &fence), vec![h], "fence frame={frame}");
         }
+    }
+
+    #[test]
+    fn with_frames_hidden_only_a_reference_that_can_draw_one_is_drawn_again() {
+        let clip = ClipBoundary::new(vec![Vec2::new(0.0, 30.0), Vec2::new(10.0, 30.0), Vec2::new(0.0, 40.0)]);
+        let (mut d, h) = insert_with_line("BC", (0.0, 30.0), (10.0, 30.0), "Hidden", clip.clone());
+        d.header.set_i64("XCLIPFRAME", 0);
+        d.layers.iter_mut().find(|l| l.name == "Hidden").unwrap().frozen = true;
+        // A reference to a block that holds the clipped reference draws the frame as well, so it
+        // is drawn again without it too.
+        let mut outer = Block::new("OUT");
+        let inner = Insert { block: "BC".into(), clip: Some(clip), ..Default::default() };
+        outer.entities.push(Entity::new(Handle(20), EntityKind::Insert(inner)));
+        d.blocks.insert("OUT".into(), std::sync::Arc::new(outer));
+        let o = d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "OUT".into(), ..Default::default() })).unwrap();
+        assert!(hit_polylines(&d, d.entity(o).unwrap(), 0.01).is_empty(), "the nested boundary's frame is hidden");
+        // One with no clip anywhere in it keeps its cached geometry, drawn once.
+        d.model.modify(h, |e| {
+            if let EntityKind::Insert(ins) = &mut e.kind {
+                ins.clip = None;
+            }
+        });
+        d.layers.iter_mut().find(|l| l.name == "Hidden").unwrap().frozen = false;
+        let e = d.entity(h).unwrap();
+        let before = WHOLE_BUILDS.get();
+        let first = hit_polylines(&d, e, 0.01);
+        assert_eq!(hit_polylines(&d, e, 0.01), first);
+        assert!(!first.is_empty());
+        assert_eq!(WHOLE_BUILDS.get() - before, 1, "built once, then kept");
     }
 
     #[test]
