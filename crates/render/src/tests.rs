@@ -604,6 +604,44 @@ fn viewport_points(l: &DisplayList) -> Vec<Vec<Vec2>> {
     l.prims.iter().filter(|p| p.handle == VIEWPORT_CONTENT).map(|p| l.points(p).to_vec()).collect()
 }
 
+/// Width on paper of a POINT drawn directly in the layout, not inside a viewport.
+fn plotted_paper_space_point_width(pdsize: f64, upper_y: f64) -> f64 {
+    let mut d = Drawing::new_metric();
+    let paper = Space::Paper("Layout1".into());
+    d.header.set_i64("PDMODE", 65); // Square without the centre dot.
+    d.header.set_f64("PDSIZE", pdsize);
+    let point = EntityKind::Point(cadcraft_doc::Point { p: Vec3::new(25.0, 75.0, 0.0), angle: 0.0 });
+    let handle = d.add(&paper, Common::default(), point).unwrap();
+    for (id, y) in [(2, 75.0), (3, upper_y)] {
+        let viewport = vp(Vec2::new(100.0, y), 120.0, 60.0, Vec2::ZERO, 60.0, id);
+        d.add(&paper, Common::default(), EntityKind::Viewport(viewport)).unwrap();
+    }
+    let list = build_plot(&d, &paper, &Options::default());
+    let mut marks = list.prims.iter().filter(|p| p.handle == handle);
+    let mark = marks.next().expect("paper-space POINT square");
+    assert_eq!(list.points(mark).len(), 5);
+    assert!(marks.next().is_none());
+    Bounds2::from_points(list.points(mark).iter().copied()).width()
+}
+
+#[test]
+fn plotted_paper_space_point_relative_size_does_not_follow_viewport_movement() {
+    for pdsize in [-10.0, 0.0] {
+        let first = plotted_paper_space_point_width(pdsize, 145.0);
+        let second = plotted_paper_space_point_width(pdsize, 225.0);
+        assert!(first > 0.0 && second > 0.0);
+        assert!((first - second).abs() < 1e-9, "moving a viewport changed paper-space PDSIZE={pdsize} from {first} to {second}");
+    }
+}
+
+#[test]
+fn plotted_paper_space_point_fixed_size_is_unchanged() {
+    for upper_y in [145.0, 225.0] {
+        let width = plotted_paper_space_point_width(10.0, upper_y);
+        assert!((width - 10.0).abs() < 1e-9, "fixed paper-space PDSIZE width: {width}");
+    }
+}
+
 /// Diameter on paper of a model POINT's circle in the lower layout viewport.
 fn plotted_lower_viewport_point_diameter(pdsize: f64, upper_y: f64, lower_view_height: f64) -> f64 {
     let mut d = Drawing::new_metric();

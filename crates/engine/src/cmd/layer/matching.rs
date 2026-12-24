@@ -41,6 +41,10 @@ impl LayerMatch {
         let r = super::run_laymch(s, &json!({ "handles": handles, "layer": layer }))?;
         let n = r.get("changed").and_then(Value::as_u64).unwrap_or_default();
         s.echo(format!("{n} object(s) moved to layer \"{layer}\"."));
+        // The objects left out: on locked layers, or outside the working set.
+        if let Some(m) = r.get("message").and_then(Value::as_str) {
+            s.echo(m.to_string());
+        }
         Ok(Self::done(s))
     }
 

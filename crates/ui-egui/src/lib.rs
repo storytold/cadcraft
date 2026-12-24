@@ -21,6 +21,7 @@ pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
 pub mod agents;
 pub mod aliasdlg;
 pub mod animation;
+pub mod attdefdlg;
 pub mod attedit;
 pub mod attentry;
 pub mod autosave;
@@ -471,6 +472,8 @@ pub struct CadApp {
     /// The startup update check and its prompt (desktop; [`updates_ui`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub updates_rt: updates_ui::Runtime,
+    /// The Attribute Definition dialog ([`attdefdlg`]).
+    pub attdef: attdefdlg::State,
 }
 
 /// The numeric keypad's decimal key types a point at the command line, whatever the system's
@@ -588,6 +591,7 @@ impl CadApp {
             #[cfg(not(target_arch = "wasm32"))]
             updates_rt: updates_ui::Runtime::default(),
             pending_pick: None,
+            attdef: attdefdlg::State::default(),
         }
     }
 
