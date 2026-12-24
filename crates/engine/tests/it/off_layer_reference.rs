@@ -42,6 +42,23 @@ fn session() -> (Session, Handle, Handle) {
     (s, mixed, plain)
 }
 
+/// A line from 0 to 5 at `y` on `layer`, for a block or a proxy.
+fn part(y: f64, layer: &str) -> Entity {
+    let mut e = Entity::new(Handle(0), EntityKind::Line(Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(5.0, y, 0.0) }));
+    e.common.layer = layer.into();
+    e
+}
+
+/// A reference on INS at `x`,0 to a new block `name` of `parts`.
+fn reference(s: &mut Session, name: &str, parts: Vec<Entity>, x: f64) -> Handle {
+    let mut block = Block::new(name);
+    parts.into_iter().for_each(|e| block.entities.push(e));
+    let d = s.doc_mut().unwrap();
+    d.blocks.insert(name.into(), std::sync::Arc::new(block));
+    let ins = Insert { block: name.into(), insert: Vec3::new(x, 0.0, 0.0), ..Default::default() };
+    d.add(&M, Common { layer: "INS".into(), ..Default::default() }, EntityKind::Insert(ins)).unwrap()
+}
+
 fn end_at(s: &Session, x: f64, y: f64) -> bool {
     snap::osnap(s.doc().unwrap(), &M, Vec2::new(x + 0.05, y - 0.04), 0.5, mode::END, None, false).is_some()
 }
@@ -90,6 +107,12 @@ fn a_part_frozen_in_the_viewport_does_not_cut() {
     let (mut s, ..) = session();
     let cut = Handle::parse_hex(s.execute("line", &json!({ "points": [[4, -5], [4, 8]] })).unwrap()["handles"][0].as_str().unwrap()).unwrap();
     s.execute("xline", &json!({ "base": [0, 2], "angle": 0 })).unwrap();
+    // A proxy the viewport shows, one of its lines on OWN.
+    let mut proxy = part(0.0, "SHOWN");
+    let graphics = vec![part(4.0, "OWN"), part(-9.0, "SHOWN")];
+    proxy.kind = EntityKind::Unknown(Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics });
+    s.execute("layer.new", &json!({ "name": "SHOWN" })).unwrap();
+    reference(&mut s, "PROXY", vec![proxy], 0.0);
     s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
     let r = s.execute("mview", &json!({ "count": 2, "p1": [20, 20], "p2": [220, 120] })).unwrap();
     s.execute("vplayer", &json!({ "handles": [r["viewports"][0]], "freeze": ["OWN"] })).unwrap();
@@ -162,20 +185,36 @@ fn a_proxy_that_draws_nothing_does_not_show_its_reference() {
     let (mut s, mixed, plain) = session();
     s.execute("erase", &json!({ "handles": [mixed.hex(), plain.hex()] })).unwrap();
     let mut add = |name: &str, layer: &str| {
-        let on = |layer: &str, kind| {
-            let mut e = Entity::new(Handle(0), kind);
-            e.common.layer = layer.into();
-            e
-        };
-        let graphics = vec![on(layer, EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(5.0, 0.0, 0.0) }))];
-        let mut block = Block::new(name);
-        block.entities.push(on("OWN", EntityKind::Unknown(Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics })));
-        let d = s.doc_mut().unwrap();
-        d.blocks.insert(name.into(), std::sync::Arc::new(block));
-        d.add(&M, Common { layer: "INS".into(), ..Default::default() }, EntityKind::Insert(Insert { block: name.into(), ..Default::default() }))
-            .unwrap()
+        let graphics = vec![part(0.0, layer)];
+        let mut proxy = part(0.0, "OWN");
+        proxy.kind = EntityKind::Unknown(Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics });
+        reference(&mut s, name, vec![proxy], 0.0)
     };
     let (_, drawn) = (add("DARK", "INS"), add("LIT", "0"));
     s.script("SELECT ALL\n\n").unwrap();
     assert_eq!(s.selection(), [drawn]);
+}
+
+/// One look goes through at most 20,000 objects of blocks: a crowded reference on a layer that is
+/// off neither hides the end of a line beside the cursor nor takes the edges of one that is on.
+#[test]
+fn a_crowded_reference_on_a_layer_that_is_off_takes_nothing_from_the_others() {
+    let crowded = |layer: &str| {
+        let (mut s, ..) = session();
+        let crowd = (0..20_000).map(|i| Entity { handle: Handle(0x10_0000 + i), ..part(0.0, layer) }).collect();
+        let h = reference(&mut s, "CROWD", crowd, 1000.0);
+        let Some(EntityKind::Insert(ins)) = s.doc().unwrap().entity(h).map(|e| &e.kind) else { panic!("no reference") };
+        assert_eq!(s.doc().unwrap().block(&ins.block).unwrap().entities.len(), 20_000);
+        s
+    };
+    let mut s = crowded("0");
+    insert(&mut s, "MIXED", 100.0, "INS");
+    assert!(end_at(&s, 110.0, 5.0));
+
+    let mut s = crowded("OWN");
+    insert(&mut s, "PLAIN", 200.0, "OWN");
+    let cut = s.execute("line", &json!({ "points": [[204, -5], [204, 8]] })).unwrap()["handles"][0].clone();
+    s.execute("trim", &json!({ "handle": cut, "pick": [204, -3] })).unwrap();
+    let EntityKind::Line(l) = &s.doc().unwrap().model.iter().last().unwrap().kind else { panic!("no line") };
+    assert!(l.a.y.min(l.b.y).abs() < 1e-9, "cut at the line of the reference that is on: {l:?}");
 }

@@ -640,15 +640,15 @@ pub(crate) fn gather_in(
     // the snaps' own, so that many of them neither slow a snap down nor take its budget.
     let mut looked = MAX_BLOCK_LEAVES;
     for (e, known) in crate::select::candidates(d, space, ix, &probe.expand(aperture), true, false)? {
-        if crate::select::is_sheet_viewport(space, e)
-            || frozen.iter().any(|l| l.eq_ignore_ascii_case(&e.common.layer))
-            || Some(e.handle) == skip
-            || !crate::select::shown_within(d, e, frozen, &mut looked)
-        {
+        if crate::select::is_sheet_viewport(space, e) || frozen.iter().any(|l| l.eq_ignore_ascii_case(&e.common.layer)) || Some(e.handle) == skip {
             continue;
         }
         let inf = crate::select::is_infinite(e);
         if !inf && !crate::select::bounds_of(d, e, known).expand(aperture).intersects(&probe) {
+            continue;
+        }
+        // Only for what is in reach, so that nothing far away uses the bound up.
+        if !crate::select::shown_within(d, e, frozen, &mut looked) {
             continue;
         }
         // A blank MTEXT frame covering the cursor is for picking: it neither uses up the candidate

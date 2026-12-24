@@ -37,18 +37,20 @@ pub(crate) fn edge_segments_over(s: &Session, edges: Edges, exclude: Handle, ove
     let mut out = Vec::new();
     // One bound for the objects visited inside all the references together: Quick mode looks at
     // every reference of the space on every preview, so a bound for each reference alone would
-    // leave the whole look unbounded. References past the bound give no edges inside them.
-    let mut budget = crate::snap::MAX_BLOCK_LEAVES;
+    // leave the whole look unbounded. References past the bound give no edges inside them. Those on
+    // layers that are off have a bound of their own, so they take no edge from those that are on.
+    let (mut budget, mut budget_off) = (crate::snap::MAX_BLOCK_LEAVES, crate::snap::MAX_BLOCK_LEAVES);
     // The layers the viewport worked through leaves out of what a reference draws.
     let frozen = s.state()?.viewport_frozen();
-    let mut add = |kind: &EntityKind, layer: &str| {
-        push_edge(&mut out, d, kind, edges.implied, None);
+    let mut add = |kind: &EntityKind, layer: &str, on: bool| {
+        push_edge(&mut out, d, kind, frozen, edges.implied, None);
         // A block reference is an edge by what it draws: the objects inside it that are drawn,
         // nested references expanded, each placed by the reference and giving the edges the same
         // object gives outside a block. The reference's own attributes are not among them.
         if let EntityKind::Insert(ins) = kind {
-            crate::snap::reference_leaves(d, ins, layer, frozen, &mut budget, &mut |part, place| {
-                push_edge(&mut out, d, part, edges.implied, Some(place))
+            let budget = if on { &mut budget } else { &mut budget_off };
+            crate::snap::reference_leaves(d, ins, layer, frozen, budget, &mut |part, place| {
+                push_edge(&mut out, d, part, frozen, edges.implied, Some(place))
             });
         }
     };
@@ -62,7 +64,8 @@ pub(crate) fn edge_segments_over(s: &Session, edges: Edges, exclude: Handle, ove
     let mut looked = crate::snap::MAX_BLOCK_LEAVES;
     let mut drawn = std::collections::HashMap::new();
     let mut visit = |e: &Entity| {
-        let shown = d.is_visible(e)
+        let on = d.is_visible(e);
+        let shown = on
             || match &e.kind {
                 EntityKind::Insert(ins) if d.in_extents(e) && !crate::select::on_frozen_layer(frozen, e) => {
                     let (block, layer) = (ins.block.to_ascii_lowercase(), e.common.layer.to_ascii_lowercase());
@@ -77,11 +80,11 @@ pub(crate) fn edge_segments_over(s: &Session, edges: Edges, exclude: Handle, ove
             Some(pieces) => {
                 for (h, k) in pieces {
                     if *h != exclude && is_edge(h) {
-                        add(k, &e.common.layer);
+                        add(k, &e.common.layer, on);
                     }
                 }
             }
-            None if e.handle != exclude && is_edge(&e.handle) => add(&e.kind, &e.common.layer),
+            None if e.handle != exclude && is_edge(&e.handle) => add(&e.kind, &e.common.layer, on),
             None => {}
         }
     };
@@ -108,10 +111,10 @@ pub(crate) fn edge_segments_over(s: &Session, edges: Edges, exclude: Handle, ove
 /// [`implied_edge`]). `place`: the transform of the block reference that draws `kind`, for an
 /// object inside one; a circle or an arc under a non-uniform scale is then the ellipse it is
 /// drawn as. A proxy gives the graphics drawing `d` draws of it ([`drawn_prims`]).
-fn push_edge(out: &mut Vec<Segment>, d: &Drawing, kind: &EntityKind, implied: bool, place: Option<&Mat3>) {
+fn push_edge(out: &mut Vec<Segment>, d: &Drawing, kind: &EntityKind, frozen: &[String], implied: bool, place: Option<&Mat3>) {
     let prims = match implied.then(|| implied_edge(kind, place)).flatten() {
         Some(prims) => prims,
-        None => drawn_prims(d, kind).iter().map(|p| placed(p, place)).collect(),
+        None => drawn_prims(d, kind, frozen).iter().map(|p| placed(p, place)).collect(),
     };
     for p in &prims {
         out.extend(prim_to_segments(p));
@@ -119,11 +122,12 @@ fn push_edge(out: &mut Vec<Segment>, d: &Drawing, kind: &EntityKind, implied: bo
 }
 
 /// The primitives `kind` gives as an edge. A proxy (a record kept as read) gives those of the
-/// graphics it draws in drawing `d`: a graphic that is hidden or on a layer that is off or frozen
-/// is not drawn and is no edge, in a block reference and in the drawing itself.
-fn drawn_prims(d: &Drawing, kind: &EntityKind) -> Vec<Prim> {
+/// graphics it draws in drawing `d`: a graphic that is hidden or on a layer that is off or frozen,
+/// for the drawing or in the active viewport (`frozen`), is not drawn and is no edge, in a block
+/// reference and in the drawing itself.
+fn drawn_prims(d: &Drawing, kind: &EntityKind, frozen: &[String]) -> Vec<Prim> {
     match kind {
-        EntityKind::Unknown(u) => crate::snap::drawn_graphics(d, u, &[]).flat_map(|g| g.kind.prims()).collect(),
+        EntityKind::Unknown(u) => crate::snap::drawn_graphics(d, u, frozen).flat_map(|g| g.kind.prims()).collect(),
         k => k.prims(),
     }
 }
