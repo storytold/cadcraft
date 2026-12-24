@@ -1091,9 +1091,19 @@ fn text_outlines<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>, 
 /// The outlines (closed, in drawing coordinates) of the boxes around the text of a dimension,
 /// multileader or block reference (its attributes, its block's own text and the text of the
 /// block references nested in it), turned with the text. Points are picked inside them; window, crossing and fence selection test them with the
-/// object's lines.
+/// object's lines. An annotative dimension's or multileader's text is taken as it draws at the
+/// current annotation scale; none at a scale that hides it.
 fn text_outlines_of(d: &Drawing, e: &Entity, view: &ViewportBounds<'_>) -> Vec<Vec<Vec2>> {
-    match &e.kind {
+    let placed;
+    let kind = match (&e.kind, d.anno_draw(e)) {
+        (EntityKind::Dimension(_) | EntityKind::MLeader(_), cadcraft_doc::AnnoDraw::Scaled { factor, by }) => {
+            placed = d.anno_placed(e, factor, by);
+            &placed.kind
+        }
+        (EntityKind::Dimension(_) | EntityKind::MLeader(_), cadcraft_doc::AnnoDraw::Hidden) => return Vec::new(),
+        (kind, _) => kind,
+    };
+    match kind {
         // A dimension with a block (as AutoCAD saves them) is drawn from that block: its text is
         // the text there, not the text the dimension's own geometry would place.
         EntityKind::Dimension(dm) => match dm.block.as_ref().and_then(|n| d.block(n)) {
