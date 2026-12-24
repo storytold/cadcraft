@@ -286,33 +286,46 @@ pub(super) fn edit_entities(
     if !any {
         return Ok(Vec::new());
     }
+    // The copies are made and checked before any is added: a copy with infinite or undefined
+    // numbers (a scaled length, a measurement with DIMLFAC applied) is refused with the drawing
+    // untouched, instead of being seen in it until the command ends. The edit runs while the
+    // copy still has its original's handle.
+    let mut candidates: Vec<(Handle, cadcraft_doc::Space, Entity)> = Vec::new();
+    if copy {
+        let d = s.doc()?;
+        for h in hs {
+            let Some(sp) = d.space_of(*h) else { continue };
+            let Some(e) = d.entity(*h).filter(|e| e.kind.transforms()).map(|e| (**e).clone()) else { continue };
+            let mut ne = e;
+            edit(&mut ne);
+            if !crate::finite::entity_is_finite(d, &ne) {
+                return Err(crate::EngineError::Other(crate::finite::too_large(*h)));
+            }
+            candidates.push((*h, sp, ne));
+        }
+    }
     let d = s.doc_mut()?;
     let mut out = Vec::new();
     let mut copies = Vec::new();
-    for h in hs {
-        let Some(sp) = d.space_of(*h) else { continue };
-        if d.entity(*h).is_some_and(|e| !e.kind.transforms()) {
+    for (h, sp, mut ne) in candidates {
+        let nh = d.new_handle();
+        ne.handle = nh;
+        if let Some(st) = d.space_mut(&sp) {
+            st.push(ne);
+            out.push(nh);
+            copies.push((h, nh));
+        }
+    }
+    for h in hs.iter().filter(|_| !copy) {
+        if d.space_of(*h).is_none() || d.entity(*h).is_some_and(|e| !e.kind.transforms()) {
             continue;
         }
-        if copy {
-            let Some(e) = d.entity(*h).map(|e| (**e).clone()) else { continue };
-            let nh = d.new_handle();
-            let mut ne = e;
-            edit(&mut ne);
-            ne.handle = nh;
-            if let Some(st) = d.space_mut(&sp) {
-                st.push(ne);
-                out.push(nh);
-                copies.push((*h, nh));
-            }
-        } else {
-            let locked = d.entity(*h).and_then(|e| d.layer(&e.common.layer)).is_some_and(|l| l.locked);
-            if locked {
-                continue;
-            }
-            d.modify_entity(*h, &edit)?;
-            out.push(*h);
+        let locked = d.entity(*h).and_then(|e| d.layer(&e.common.layer)).is_some_and(|l| l.locked);
+        if locked {
+            continue;
         }
+        d.modify_entity(*h, &edit)?;
+        out.push(*h);
     }
     if copy && !copies.is_empty() {
         let map: std::collections::HashMap<Handle, Handle> = copies.iter().copied().collect();

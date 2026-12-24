@@ -334,6 +334,14 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
 pub(super) fn stretch_grips(s: &mut Session, hot: &[(Handle, usize)], others: &[Handle], delta: Vec2, copy: bool) -> Result<Vec<Handle>> {
     let edits = stretched(s, hot, others, delta, copy);
     crate::image_lock::refuse_entities(s, edits.iter().map(|(h, _)| *h), copy)?;
+    // A copy is added to the drawing the command goes on in, so it is checked first, as in
+    // `edit_entities`: a copy with infinite or undefined numbers is refused, the drawing untouched.
+    if copy {
+        let d = s.doc()?;
+        if let Some((h, _)) = edits.iter().find(|(_, ne)| !crate::finite::entity_is_finite(d, ne)) {
+            return Err(crate::EngineError::Other(crate::finite::too_large(*h)));
+        }
+    }
     let d = s.doc_mut()?;
     let mut out = Vec::new();
     for (h, ne) in edits {
