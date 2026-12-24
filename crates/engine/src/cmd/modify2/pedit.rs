@@ -200,6 +200,8 @@ pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f6
     }
     let (mut st_h, mut en_h) = curves::end_heights(&e);
     let mut joined = Vec::new();
+    // The segments of the chain that start where two objects were joined.
+    let mut joints: Vec<usize> = Vec::new();
     while let (Some(st), Some(en)) = (chain.start(), chain.end()) {
         let meets = |c: &Chain, (ah, bh): (f64, f64)| {
             c.start().zip(c.end()).is_some_and(|(a, b)| at(a, ah, en, en_h) || at(b, bh, en, en_h) || at(a, ah, st, st_h) || at(b, bh, st, st_h))
@@ -213,6 +215,7 @@ pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f6
         // of the chain goes on by the nearer one, not by whichever way it was drawn. Ends that meet
         // only within the 1e-6 floor (always so with no fuzz) go on as drawn, as before.
         let nearer = |drawn: Vec2, other: Vec2, end: Vec2| fuzz > 0.0 && drawn.dist(end) <= fuzz && other.dist(end) < drawn.dist(end);
+        let (before, added) = (chain.segs.len(), c.segs.len());
         let (a_en, b_en, a_st, b_st) = (at(a, ah, en, en_h), at(b, bh, en, en_h), at(a, ah, st, st_h), at(b, bh, st, st_h));
         if a_en && !(b_en && nearer(a, b, en)) {
             chain.segs.extend(c.segs);
@@ -231,6 +234,12 @@ pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f6
             chain.segs = v;
             st_h = bh;
         }
+        if a_en || b_en {
+            joints.push(before);
+        } else {
+            joints.iter_mut().for_each(|j| *j += added);
+            joints.push(added);
+        }
         joined.push(oh);
     }
     if joined.is_empty() {
@@ -239,11 +248,14 @@ pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f6
     chain.closed = chain.start().zip(chain.end()).is_some_and(|(a, b)| at(a, st_h, b, en_h)) && chain.segs.len() > 1;
     // The requested fuzz, not `tol`: below 1e-6 no end moves further than ten of it.
     if fuzz > 0.0 {
+        if kind == JoinType::Both {
+            trim_overlaps(&mut chain, fuzz);
+        }
         if kind != JoinType::Add {
             meet_lines_at_corners(&mut chain, fuzz, kind);
         }
         if kind != JoinType::Extend {
-            bridge_gaps(&mut chain);
+            bridge_gaps(&mut chain, &joints);
         }
     }
     base.vertices = chain.vertices();
@@ -264,7 +276,7 @@ pub(crate) enum JoinType {
     /// other gap the segment before it runs on to the next one's start.
     #[default]
     Extend,
-    /// A straight segment between the two ends; no object is changed.
+    /// A straight segment between the two ends, which stay where they are.
     Add,
     /// Extend where two lines have a corner, Add across every other gap.
     Both,
@@ -292,13 +304,23 @@ impl JoinType {
     }
 }
 
-/// Put a straight segment across every gap left in `chain`, so each segment keeps its own ends.
-/// Ends within 1e-6 meet with no fuzz at all, so they are no gap.
-fn bridge_gaps(chain: &mut Chain) {
+/// Put a straight segment across every gap left in `chain` before the segments `joints`, where two
+/// objects were joined, and where it closes, so each segment keeps its own ends. Ends within 1e-6
+/// meet with no fuzz at all, so they are no gap. Inside an object there is none either: a nearly
+/// flat arc of a polyline only rounds its end by more than that.
+fn bridge_gaps(chain: &mut Chain, joints: &[usize]) {
     let first = chain.start().filter(|_| chain.closed);
     let mut segs: Vec<Segment> = Vec::with_capacity(chain.segs.len());
-    for seg in std::mem::take(&mut chain.segs) {
-        add_across(&mut segs, seg.start());
+    let mut joint = vec![false; chain.segs.len()];
+    for j in joints {
+        if let Some(at) = joint.get_mut(*j) {
+            *at = true;
+        }
+    }
+    for (seg, joint) in std::mem::take(&mut chain.segs).into_iter().zip(joint) {
+        if joint {
+            add_across(&mut segs, seg.start());
+        }
         segs.push(seg);
     }
     if let Some(start) = first {
@@ -349,8 +371,8 @@ const SHORTEST: f64 = 1e-9;
 /// drop the first line's end (#4151 review).
 ///
 /// With the join type Both, the gaps left over get a segment ([`bridge_gaps`]), so a side of a line
-/// without a corner keeps its end, a line that keeps its ends moves no neighbour, and two lines
-/// along one line meet at an end of one of them instead of getting a segment that runs back.
+/// without a corner keeps its end and a line that keeps its ends moves no neighbour. Lines along
+/// one line have been trimmed before ([`trim_overlaps`]).
 pub(super) fn meet_lines_at_corners(chain: &mut Chain, fuzz: f64, kind: JoinType) {
     let both = kind == JoinType::Both;
     let n = chain.segs.len();
@@ -363,11 +385,7 @@ pub(super) fn meet_lines_at_corners(chain: &mut Chain, fuzz: f64, kind: JoinType
             if a.b == b.a || a.b.dist(b.a) > fuzz {
                 return None;
             }
-            // The end `near` moves to the crossing, within reach and on the same side of `far`.
-            let keeps =
-                |x: Vec2, far: Vec2, near: Vec2| near.dist(x) <= CORNER_REACH * fuzz && (near - far).dot(x - far) > SHORTEST * (near - far).len2();
-            let meets = |x: &Vec2| keeps(*x, a.a, a.b) && keeps(*x, b.b, b.a);
-            if both && along_one_line(a, b) { [b.a, a.b].into_iter().find(meets) } else { crossing(a, b).filter(meets) }
+            crossing(a, b).filter(|x| meet_at(a, b, *x, fuzz))
         })
         .collect();
     let corner = |i: usize| corners.get(i).copied().flatten();
@@ -380,7 +398,7 @@ pub(super) fn meet_lines_at_corners(chain: &mut Chain, fuzz: f64, kind: JoinType
         let (a, b) = (line(i)?, line(j)?);
         Some(match (kept(whole, i), kept(whole, j)) {
             (false, false) => (x, x),
-            _ if both && !along_one_line(a, b) => (a.b, b.a),
+            _ if both => (a.b, b.a),
             (true, false) => (a.b, a.b),
             (false, true) => (b.a, b.a),
             (true, true) => (a.b, b.a),
@@ -430,7 +448,7 @@ pub(super) fn meet_lines_at_corners(chain: &mut Chain, fuzz: f64, kind: JoinType
         if let Some(Segment::Line(l)) = chain.segs.get_mut((i + 1) % n) {
             l.a = q;
         }
-        if p != q {
+        if p != q && !both {
             bridges.push((i, p, q));
         }
     }
@@ -439,10 +457,53 @@ pub(super) fn meet_lines_at_corners(chain: &mut Chain, fuzz: f64, kind: JoinType
     }
 }
 
+/// Whether `b`, starting within `fuzz` of `a`'s end, can meet it at `x`: neither end moves further
+/// than [`CORNER_REACH`] allows, and each stays on its own side of the line's far end.
+fn meet_at(a: Line, b: Line, x: Vec2, fuzz: f64) -> bool {
+    let keeps = |far: Vec2, near: Vec2| near.dist(x) <= CORNER_REACH * fuzz && (near - far).dot(x - far) > SHORTEST * (near - far).len2();
+    keeps(a.a, a.b) && keeps(b.b, b.a)
+}
+
+/// Make two lines in a row along one line meet at an end of one of them, so that no segment has to
+/// run back across their overlap. The lines of a run are taken one after the other, each as the one
+/// before left it, so none is turned round. Whichever way the chain runs they are taken the same
+/// way, to the right (or up), meeting at the first end that will do, which leaves the most of the
+/// lines after it.
+fn trim_overlaps(chain: &mut Chain, fuzz: f64) {
+    let n = chain.segs.len();
+    // The two lines at the gap after segment i, and whether they run to the right.
+    let pair = |segs: &[Segment], i: usize| {
+        let (Some(Segment::Line(a)), Some(Segment::Line(b))) = (segs.get(i).copied(), segs.get((i + 1) % n).copied()) else { return None };
+        let along = (a.b - a.a) + (b.b - b.a);
+        along_one_line(a, b).then_some((a, b, along, along.x > 0.0 || (along.x == 0.0 && along.y > 0.0)))
+    };
+    // An open chain starts after its last segment; a closed one after a corner, so that no run of
+    // lines is cut in two.
+    let last = if chain.closed { (0..n).find(|i| pair(&chain.segs, *i).is_none()).unwrap_or(0) } else { n.saturating_sub(1) };
+    let gaps: Vec<usize> = (1..n).map(|k| (last + k) % n).collect();
+    for (i, right) in gaps.iter().map(|i| (*i, true)).chain(gaps.iter().rev().map(|i| (*i, false))) {
+        let Some((a, b, along, _)) = pair(&chain.segs, i).filter(|p| p.3 == right) else { continue };
+        if a.b == b.a || a.b.dist(b.a) > fuzz {
+            continue;
+        }
+        let ends = if (along.dot(b.a - a.b) > 0.0) == right { [a.b, b.a] } else { [b.a, a.b] };
+        let Some(x) = ends.into_iter().find(|x| meet_at(a, b, *x, fuzz)) else { continue };
+        if let Some(seg) = chain.segs.get_mut(i) {
+            *seg = Segment::Line(Line::new(a.a, x));
+        }
+        if let Some(seg) = chain.segs.get_mut((i + 1) % n) {
+            *seg = Segment::Line(Line::new(x, b.b));
+        }
+    }
+}
+
 /// Whether `a` and `b` lie along one line and run the same way.
 fn along_one_line(a: Line, b: Line) -> bool {
-    let along = (a.b - a.a).normalized();
-    [b.a, b.b].iter().all(|p| along.cross(*p - a.a).abs() <= 1e-6) && along.dot(b.b - b.a) > 0.0
+    let holds = |l: Line, m: Line| {
+        let along = (l.b - l.a).normalized();
+        [m.a, m.b].iter().all(|p| along.cross(*p - l.a).abs() <= 1e-6)
+    };
+    holds(a, b) && holds(b, a) && (a.b - a.a).dot(b.b - b.a) > 0.0
 }
 
 /// Where the lines through `a` and `b` cross, worked out from their points taken in one order

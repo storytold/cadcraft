@@ -959,6 +959,18 @@ fn join_type_add_puts_a_segment_across_the_gap() {
     let (v, _) = joined_as("LINE 0,0 0.2,0\n\nLINE -0.1,0 10,0\n\n", "Both", "0.5", Vec2::ZERO);
     assert!(near(&v, &[(0.0, 0.0), (0.2, 0.0), (10.0, 0.0)]), "{:?}", at(&v));
 
+    // Run from right to left, the overlap ends at the same place.
+    let (v, _) = joined_as("LINE 20,0 10,0\n\nLINE 0,0 10.3,0\n\n", "Both", "0.5", Vec2::ZERO);
+    assert!(near(&v, &[(0.0, 0.0), (10.0, 0.0), (20.0, 0.0)]), "{:?}", at(&v));
+    // So do those of three lines in a row.
+    for script in ["LINE 0,0 1,0\n\nLINE 0.7,0 1.4,0\n\nLINE 1.2,0 2.4,0\n\n", "LINE 2.4,0 1.2,0\n\nLINE 0.7,0 1.4,0\n\nLINE 0,0 1,0\n\n"] {
+        let (v, _) = joined_as(script, "Both", "0.5", Vec2::ZERO);
+        assert!(near(&v, &[(0.0, 0.0), (0.7, 0.0), (1.2, 0.0), (2.4, 0.0)]), "{script}: {:?}", at(&v));
+    }
+    // An overlap stays trimmed when the line has no room left for its other corner, at (0.1, 0).
+    let (v, _) = joined_as("LINE 0,0 0.2,0\n\nLINE -0.1,0 0.8,0\n\nLINE 0.7,-0.1 -5.3,0.9\n\n", "Both", "0.5", Vec2::ZERO);
+    assert!(near(&v, &[(0.0, 0.0), (0.2, 0.0), (0.8, 0.0), (0.7, -0.1), (-5.3, 0.9)]), "{:?}", at(&v));
+
     // #4204: an arc (a half circle of radius 5) beside a gap stays on its own circle.
     for kind in ["Add", "Both"] {
         let (v, _) = joined_as("LINE 0,0 10,0\n\nARC C 10.3,5 10.3,0 10.3,10\n", kind, "0.5", Vec2::ZERO);
@@ -982,4 +994,17 @@ fn json_join_takes_the_join_type() {
     assert_eq!(s.doc().unwrap().model.len(), 2, "a refused join type changes nothing");
     join(&mut s, "both").unwrap();
     assert_eq!(only_polyline(&s).0.len(), 4);
+}
+
+/// A segment goes only where two objects are joined, not at a vertex of a polyline after an arc so
+/// flat that its end is rounded.
+#[test]
+fn join_type_add_leaves_the_vertices_of_a_polyline() {
+    let mut s = Session::new();
+    let r = s.execute("pline", &json!({ "vertices": [{ "p": [0, 0], "bulge": 1e-9 }, [200, 110], [200, 130]] })).unwrap();
+    let h = r["handle"].as_str().unwrap().to_string();
+    lines(&mut s, &[[200.0, 130.3, 230.0, 135.0]]);
+    let other = s.doc().unwrap().model.iter().last().unwrap().handle.hex();
+    s.execute("pedit", &json!({ "handle": h, "option": "join", "join": [other], "fuzz": 0.5, "joinType": "add" })).unwrap();
+    assert_eq!(only_polyline(&s).0.len(), 5);
 }
