@@ -1383,3 +1383,26 @@ fn a_shared_dictionary_keeps_its_other_entry_when_every_sharer_is_edited() {
         assert_eq!(dangling(&again), [], "{sharers}");
     }
 }
+
+/// A save that drops the field of many texts sharing one dictionary looks through it, and for
+/// its next owner, a number of times that does not grow with them.
+#[test]
+fn many_edited_sharers_of_a_dictionary_take_linear_work() {
+    let work = |sharers: usize| {
+        let (mut d, a, dict) = one_field();
+        let mut texts = vec![a];
+        for _ in 1..sharers {
+            let h = d.add(&Space::Paper("S1".into()), Common::default(), EntityKind::Text(text("MODEL", 20.0))).unwrap();
+            Arc::make_mut(&mut d.foreign).entities.insert(h, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
+            texts.push(h);
+        }
+        // The dictionary is as long as its sharers are many.
+        object_mut(&mut d, dict).tags.extend((0..sharers).flat_map(|i| [tag(3, &format!("KEY{i}")), tag(360, "0")]));
+        let foreign = Arc::make_mut(&mut d.foreign);
+        foreign.drop_fields(&texts, &[], [], None);
+        assert_eq!(foreign.entities.values().filter(|x| x.xdict == Some(dict)).count(), 1, "{sharers}: one keeps it");
+        foreign.object_index.save_work()
+    };
+    let (few, many) = (work(100), work(200));
+    assert!(many <= 2 * few + 16, "twice the sharers, at most about twice the work: {few} {many}");
+}

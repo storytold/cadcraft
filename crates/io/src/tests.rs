@@ -951,6 +951,47 @@ fn many_parent_fields_file(parents: usize) -> String {
     s
 }
 
+/// Fields that share a code and children are put together once between them, not at every
+/// lookup.
+#[test]
+fn many_fields_over_one_child_are_expanded_a_bounded_number_of_times() {
+    let expansions = |parents: usize, passes: usize| {
+        let d = read(many_parent_fields_file(parents).as_bytes(), "x.dxf").unwrap();
+        for _ in 0..passes {
+            let fields = d.model.iter().filter(|e| d.foreign.text_field(e.handle).is_some()).count();
+            assert_eq!(fields, parents);
+        }
+        d.foreign.object_index.field_expansions()
+    };
+    assert_eq!(expansions(2, 1), 1, "one code over one child");
+    assert_eq!(expansions(2, 3), 1, "a lookup again expands nothing");
+    assert_eq!(expansions(200, 3), 1, "the expansions do not grow with the fields");
+}
+
+/// Fields that differ can each name one long child: they are put together only as far as the
+/// file is long for, once, and the rest show their text as stored.
+#[test]
+fn differing_fields_over_one_long_child_are_expanded_within_a_budget() {
+    let looked = |parents: usize| {
+        let mut file = many_parent_fields_file(parents);
+        for i in 0..parents {
+            let f = 0x5000 + i;
+            file = file.replacen(&format!("5\n{f:X}\n330\n{:X}\n2\n", 0x3000 + i), &format!("5\n{f:X}\n330\n{:X}\n2\n{i} ", 0x3000 + i), 1);
+        }
+        let d = read(file.as_bytes(), "x.dxf").unwrap();
+        let lookup = || d.model.iter().filter_map(|e| d.foreign.text_field(e.handle)).map(|f| f.code.len()).sum::<usize>();
+        let first = lookup();
+        let expansions = d.foreign.object_index.field_expansions();
+        assert_eq!(lookup(), first);
+        assert_eq!(d.foreign.object_index.field_expansions(), expansions, "{parents}: a lookup again expands nothing");
+        (expansions, first)
+    };
+    let (few, many) = (looked(200), looked(400));
+    assert!(few.0 > 1 && few.0 < 200, "some are expanded, not all: {}", few.0);
+    assert!(many.0 <= few.0 + 1, "twice the fields expand no more: {} {}", few.0, many.0);
+    assert!(many.1 < 2 * few.1, "nor do the codes handed out grow by a child each: {} {}", few.1, many.1);
+}
+
 /// Many small fields can name one long child: what is kept of them must not be a copy of the
 /// child's text for each.
 #[test]

@@ -172,6 +172,10 @@ pub struct ObjectIndex {
     fields: std::sync::Mutex<Option<(Shape, crate::field::FieldCache)>>,
     /// How many field codes were read into that (for tests).
     field_reads: std::sync::atomic::AtomicUsize,
+    /// How many fields had their children's texts put in (for tests).
+    field_expansions: std::sync::atomic::AtomicUsize,
+    /// The dictionary groups and holders looked through to drop edited fields (for tests).
+    save_work: std::sync::atomic::AtomicUsize,
 }
 
 type Shape = (usize, Option<Handle>, Option<Handle>);
@@ -259,6 +263,24 @@ impl ObjectIndex {
 
     pub(crate) fn count_field_read(&self) {
         self.field_reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn count_field_expansion(&self) {
+        self.field_expansions.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// How many fields had their children's texts put in.
+    pub fn field_expansions(&self) -> usize {
+        self.field_expansions.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(crate) fn count_save_work(&self, n: usize) {
+        self.save_work.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The dictionary groups and holders [`Foreign::drop_fields`] has looked through.
+    pub fn save_work(&self) -> usize {
+        self.save_work.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The bytes of the strings and handles kept for those fields (for tests).
