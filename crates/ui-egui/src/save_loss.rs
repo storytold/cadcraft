@@ -127,7 +127,7 @@ impl CadApp {
 enum Keeps {
     /// A DXF before 2007 leaves out proxies whose strings it can't hold (#3229).
     Dxf2007,
-    /// A DXF of 2013 or later leaves out a solid's SAT text.
+    /// A DXF of 2013 or later leaves out a solid's SAT text and visual styles in the older layout.
     Dxf2010,
     /// A DXF before 2013 leaves out a solid whose geometry only the data store holds (#2334), and
     /// 2013 keeps the proxies a file before 2007 leaves out too.
@@ -142,9 +142,10 @@ fn keeps_hint(path: &std::path::Path, lost: &BTreeMap<String, usize>, version: V
     if cadcraft_doc::Format::from_path(path) != Some(cadcraft_doc::Format::Dxf) {
         return Keeps::Dxf;
     }
-    // A 2013 or later file only leaves out solids with SAT text alone. Before 2013 it leaves out
-    // solids whose geometry is in the data store, and before 2007 also proxies, with what they
-    // own (an XRECORD, a DICTIONARY).
+    // A 2013 or later file only leaves out solids with SAT text alone and visual styles in the
+    // layout from before 2013 (#4785); 2010 keeps both. Before 2013 it leaves out solids whose
+    // geometry is in the data store, and before 2007 also proxies, with what they own (an XRECORD,
+    // a DICTIONARY).
     if version >= Version::R2013 {
         Keeps::Dxf2010
     } else if lost.keys().any(|k| ["3DSOLID", "REGION", "BODY"].iter().any(|m| k.eq_ignore_ascii_case(m))) {

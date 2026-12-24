@@ -17,7 +17,7 @@ use crate::theme::Tokens;
 /// Smallest and largest size of the text in the box, in points: the box stays readable at any zoom.
 const MIN_PX: f32 = 13.0;
 const MAX_PX: f32 = 36.0;
-/// Families the font list offers besides the one set in the text.
+/// Families the font list offers where no installed font is known (the web build).
 const FAMILIES: [&str; 6] = ["Arial", "Times New Roman", "Courier New", "Verdana", "Georgia", "Calibri"];
 /// The standard colours (ACI 1..=7) of the colour menu.
 const SWATCHES: [u16; 7] = [1, 2, 3, 4, 5, 6, 7];
@@ -73,8 +73,8 @@ struct State {
     sel: (usize, usize),
     /// A caret position to set on the text box in the next frame (after a toolbar insertion).
     caret: Option<usize>,
-    /// The text box has had keyboard focus: it takes it once when the editor opens, so typing
-    /// goes into the text, not to the command line.
+    /// The text box has had the keyboard focus. It takes it when the editor opens and again after
+    /// a toolbar button, which clears this.
     focused: bool,
     /// The MTEXT the state was made for (its insertion point and contents when it opened): a
     /// state kept for another one is not reused, so one MTEXT's text never goes to the next.
@@ -112,12 +112,15 @@ fn picker_rgb(c: Option<MTextColor>, default: Color32) -> [u8; 3] {
     [k.r(), k.g(), k.b()]
 }
 
-/// Show the editor while MTEXT, or TEXTEDIT on an MTEXT, collects its text; clears its state
-/// when neither is running.
+/// The MTEXT the editor is open on: MTEXT, or TEXTEDIT on an MTEXT, is collecting its text.
+pub(crate) fn editing(app: &CadApp) -> Option<cadcraft_engine::doc::MText> {
+    let mtext = app.session.editing_mtext()?;
+    app.session.current_prompt().is_some_and(|p| p.accept.text && !p.accept.point).then_some(mtext)
+}
+
+/// Show the editor while it is open ([`editing`]); clears its state when it is not.
 pub fn show(app: &mut CadApp, ctx: &egui::Context) {
-    let mtext = app.session.editing_mtext();
-    let asking = app.session.current_prompt().is_some_and(|p| p.accept.text && !p.accept.point);
-    let (Some(mt), true) = (mtext, asking) else {
+    let Some(mt) = editing(app) else {
         ctx.data_mut(|d| d.remove::<State>(state_id()));
         return;
     };
@@ -150,6 +153,8 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     let max_x = (rect.right() - width - 8.0).max(rect.left());
     let pos = pos2(at.x.clamp(rect.left(), max_x), at.y.clamp(rect.top() + st.top, (rect.bottom() - 120.0).max(rect.top() + st.top)));
 
+    // Read before the editor draws: a list closes itself on an Escape while it is drawn.
+    let popup_open = egui::Popup::is_any_open(ctx);
     let mut done = Done::No;
     let top_start = pos.y - st.top;
     egui::Area::new(egui::Id::unique("mtext_editor_area")).order(egui::Order::Foreground).fixed_pos(pos2(pos.x, top_start)).show(ctx, |ui| {
@@ -173,9 +178,10 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
             });
         });
     });
-    // Esc or Ctrl+Enter while a shortcut is being recorded is the recorder's.
+    // Esc or Ctrl+Enter while a shortcut is being recorded is the recorder's; an Esc in an open
+    // list closes the list and keeps the text.
     let recording = crate::keys::recording(ctx);
-    if !recording && crate::framework::escape_pressed(ctx) {
+    if !recording && !popup_open && crate::framework::escape_pressed(ctx) {
         done = Done::Cancel;
     } else if !recording && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter)) {
         done = Done::Ok;
@@ -258,6 +264,68 @@ fn set_flag(c: &mut CharFmt, f: Flag, on: bool) {
     }
 }
 
+/// The font list: the installed families, with a search field; the picked one, if any. `font` is
+/// the selection's inline font, `base` the one shown without it.
+fn font_list(ui: &mut egui::Ui, font: Option<&str>, base: &str) -> Option<String> {
+    let installed = crate::managers::installed_fonts(ui.ctx());
+    // Sorted by family. A name with a leading dot is a system font macOS keeps out of font lists; one
+    // with a character of the MTEXT codes can't be written in them.
+    let listed = |f: &&str| !f.starts_with('.') && !f.contains([';', '|', '{', '}', '\\']);
+    let mut families: Vec<&str> = installed.iter().map(|e| e.family.as_str()).filter(listed).collect();
+    families.dedup();
+    if families.is_empty() {
+        families.extend(FAMILIES);
+    }
+    let known = |f: &str| families.iter().any(|x| x.eq_ignore_ascii_case(f));
+    let shown = font.unwrap_or(base);
+    let shown =
+        if known(shown) || cadcraft_fonts::ttf::available(shown) { shown.to_string() } else { crate::tf!("{font} (not installed)", font = shown) };
+    let search = egui::Id::unique("mtext_font_search");
+    let mut picked = None;
+    let list = egui::ComboBox::from_id_salt("mtext_font")
+        .width(120.0)
+        // Room for the search field and the list's own scroll area.
+        .height(340.0)
+        .selected_text(shown)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show_ui(ui, |ui| {
+            // Typing searches from the moment the list opens.
+            let before = ui.data(|d| d.get_temp::<String>(search));
+            let opened = before.is_none();
+            let mut typed = before.unwrap_or_default();
+            let field = ui.add(egui::TextEdit::singleline(&mut typed).hint_text(crate::tl!("Search fonts")).desired_width(200.0));
+            let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let filter = typed.trim().to_lowercase();
+            ui.data_mut(|d| d.insert_temp(search, typed));
+            let current = font.filter(|f| !known(f));
+            let found: Vec<&str> = current.into_iter().chain(families.iter().copied()).filter(|f| f.to_lowercase().contains(&filter)).collect();
+            // Enter takes the first match; with nothing typed it only closes the list.
+            if entered && (filter.is_empty() || !found.is_empty()) {
+                picked = found.first().filter(|_| !filter.is_empty()).map(|f| (*f).to_string());
+                ui.close();
+            } else if opened || entered {
+                field.request_focus();
+            }
+            field.accessible_name(crate::tl!("Search fonts"));
+            egui::ScrollArea::vertical().id_salt("mtext_font_list").max_height(280.0).show(ui, |ui| {
+                if found.is_empty() {
+                    ui.label(crate::tl!("Nothing found"));
+                }
+                for fam in found {
+                    if ui.selectable_label(font.unwrap_or(base).eq_ignore_ascii_case(fam), fam).clicked() {
+                        picked = Some(fam.to_string());
+                        ui.close();
+                    }
+                }
+            });
+        });
+    if picked.is_some() || list.inner.is_none() {
+        ui.data_mut(|d| d.remove::<String>(search));
+    }
+    list.response.accessible_name(crate::tl!("Font"));
+    picked
+}
+
 /// MTEXT formatting toolbar for the current selection: font, height, bold/italic/underline/overline, colour, alignment, lists, tab, degree/plus-minus and Diameter. Font, bold/italic/underline/overline, ByLayer/object/palette colour, alignment, list, tab and special-character changes refocus the editor; height and custom RGB colour changes do not.
 fn toolbar(ui: &mut egui::Ui, st: &mut State, base_h: f64) {
     let cur = current(st);
@@ -266,20 +334,10 @@ fn toolbar(ui: &mut egui::Ui, st: &mut State, base_h: f64) {
     ui.horizontal_wrapped(|ui| {
         ui.add_space(4.0);
         // Font
-        let shown = cur.font.clone().unwrap_or_else(|| st.fmt.base_font.clone());
-        egui::ComboBox::from_id_salt("mtext_font")
-            .width(120.0)
-            .selected_text(shown.clone())
-            .show_ui(ui, |ui| {
-                for fam in FAMILIES.iter().map(ToString::to_string).chain(cur.font.clone().filter(|f| !FAMILIES.contains(&f.as_str()))) {
-                    if ui.selectable_label(shown == fam, &fam).clicked() {
-                        change(st, |c| c.font = Some(fam.clone()));
-                        refocus = true;
-                    }
-                }
-            })
-            .response
-            .accessible_name(crate::tl!("Font"));
+        if let Some(fam) = font_list(ui, cur.font.as_deref(), &st.fmt.base_font) {
+            change(st, |c| c.font = Some(fam.clone()));
+            refocus = true;
+        }
         // Height
         let mut h = cur.height.unwrap_or(base_h);
         if height_field(ui, &mut h, base_h) {
@@ -377,7 +435,9 @@ fn toolbar(ui: &mut egui::Ui, st: &mut State, base_h: f64) {
         }
     });
     if refocus {
-        ui.ctx().memory_mut(|m| m.request_focus(edit_id()));
+        // The text box takes the focus once it is drawn: a click here is outside it, and an Enter
+        // that chose a font is not a line break.
+        st.focused = false;
     }
 }
 
@@ -551,10 +611,12 @@ fn ruler(ui: &mut egui::Ui, st: &mut State, px: f32, width: f32, base_h: f64) {
 fn text_box(ui: &mut egui::Ui, st: &mut State, base_h: f64, px: f32, width: f32, t: &Tokens) {
     let id = edit_id();
     if let Some(at) = st.caret.take() {
+        st.sel = (at, at);
         let mut s = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
         s.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(at))));
         s.store(ui.ctx(), id);
     }
+    let selected = st.sel;
     let fmt = st.fmt.clone();
     let default_color = t.text;
     let mut layouter = move |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| -> Arc<egui::Galley> {
@@ -610,11 +672,22 @@ fn text_box(ui: &mut egui::Ui, st: &mut State, base_h: f64, px: f32, width: f32,
         .layouter(&mut layouter)
         .show(ui);
     out.response.response.clone().accessible_name(crate::tl!("Text"));
-    // On opening, and while the text is empty, the editor takes the focus; a field of the toolbar
-    // the user clicked keeps it.
-    let free = !crate::framework::widget_has_keyboard(ui.ctx());
-    if !out.response.has_focus() && (!st.focused || (buf.is_empty() && st.fmt.is_empty() && free)) {
+    // The editor takes the focus on opening, after a toolbar button, while the text is empty, and
+    // whenever nothing else has it or a press gave it to the drawing: a closed list, a pan, a height
+    // entered. A field of the toolbar the user is in keeps it, and so does an open list.
+    let ctx = ui.ctx();
+    let free = !crate::framework::widget_has_keyboard(ctx);
+    let left = !egui::Popup::is_any_open(ctx) && (ctx.memory(|m| m.focused().is_none()) || ctx.input(|i| i.pointer.any_released()));
+    if !out.response.has_focus() && (!st.focused || (free && (left || (buf.is_empty() && st.fmt.is_empty())))) {
         out.response.request_focus();
+        // With the characters that were selected, which the box drops while it has no focus.
+        if st.caret.is_none() {
+            let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+            state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(selected.1), CCursor::new(selected.0))));
+            state.store(ctx, id);
+        }
+        st.focused = true;
+        return;
     }
     st.focused = true;
     if out.response.changed() {

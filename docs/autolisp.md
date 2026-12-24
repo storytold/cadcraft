@@ -148,6 +148,11 @@ it keeps them and their values. `entlast` and `entnext` see every change a routi
 own `entmake`, `entmod` and `entdel` included. `(getvar "HANDSEED")` is the next handle the
 drawing gives out, in hex.
 
+`entmake` and `entmod` take a group 6 linetype only when it is ByLayer, ByBlock or a linetype
+the drawing has, and answer nil otherwise: load a linetype before naming it. This includes
+`(entmake (entget e))` of an entity whose linetype the drawing has no record of. `entmod` still
+takes a list that keeps the entity's current linetype.
+
 Extended data (xdata) is the `-3` group, as in AutoCAD. `(entget ename '("APP" "PE_*"))` adds
 `(-3 ("APP" (1000 . "text") (1070 . 3) (1040 . 2.5) (1010 x y z) (1005 . "2A") …) …)` for the
 applications whose names match (any case, `wcmatch` wildcards; `'("*")` lists every
@@ -158,7 +163,9 @@ which replaces the data of the applications it names and removes one listed with
 in a file (`entmod` and `entmake` answer nil to a bad `-3`). Data the drawing writes from its
 own model is refused the same way: `ACAD` on a dimension, and on a leader an `ACAD` run with a
 `DSTYLE` list (`(1000 . "DSTYLE") (1002 . "{") …`), which holds the dimension-style overrides;
-the rest of a leader's `ACAD` data can be set and is kept. `(regapp "APP")` returns the name
+the rest of a leader's `ACAD` data can be set and is kept. On a hatch, `entmod` answers nil
+to a `-3` group that would add, change or remove `CADCRAFT_HATCH_FROZEN` (the frozen layers it
+is traced without). `(regapp "APP")` returns the name
 when it is new and nil when the drawing already has that application's xdata (or `regapp`
 registered it); saving writes an APPID record for every application with xdata anyway, and
 `tblsearch "APPID"` lists them.

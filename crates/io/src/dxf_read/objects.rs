@@ -575,6 +575,11 @@ pub(super) fn page_setup(t: &T, tags: &[Tag]) -> PageSetup {
         _ => "layout",
     }
     .into();
+    // Plot origin offset (groups 46, 47), in millimetres. The pair is kept when both values are
+    // sane lengths, as a plot takes it, else it reads as none: a group that is there but is not a
+    // finite number counts as bad, one that is missing as 0. A page setup that sets an offset asks
+    // the same rule of the kept groups.
+    p.plot_offset = cadcraft_doc::plot_offset_from_tags(t.0, cadcraft_render::paper::MAX_PLOT_OFFSET_MM).unwrap_or([0.0; 2]);
     p.plot_window = [t.fd(48, 0.0), t.fd(49, 0.0), t.fd(140, 0.0), t.fd(141, 0.0)].map(|v| if v.is_finite() { v } else { 0.0 });
     p.plot_style_table = t.s(7).unwrap_or_default();
     // Paper image origin: kept as the file has it, so a save puts the sheet back where it was (#2109).

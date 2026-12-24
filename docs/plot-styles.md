@@ -195,8 +195,14 @@ Binary `.ctb`/`.stb` files are not read. We haven't found a public specification
   (default `Normal`). Layers and objects point at them with group 390. An object without a 390
   is `ByLayer`. `ByBlock` isn't written, so it reads back as `ByLayer`.
 - Tables kept in the drawing travel in the `CADCRAFT_PLOTSTYLES` XRECORD (JSON) of the named
-  object dictionary. The record is at most 64 MiB, the most that is read back: tables that
-  would not fit go on in `CADCRAFT_PLOTSTYLES_2`, `_3` and so on, so none is lost on reopening.
-  The payload is version `1`, and version `2` when a table holds exact RGB entries or the tables
-  go on in a further record: a CADCraft that only reads version `1` then refuses the record
-  instead of keeping the indexed styles and dropping the rest.
+  object dictionary, and in `CADCRAFT_PLOTSTYLES_2`, `_3` and so on after it. A record is at most
+  64 MiB, the most that is read back, and tables that would not fit go on in the next one. The
+  first 1,000 tables of the drawing that can be read back are kept; the rest are not written. A
+  table without a name is not one of them.
+- Tables without exact RGB entries come first, as payload version `1`. Tables with them follow in
+  records of their own, as version `2`. A CADCraft that only reads version `1` reads the first
+  record alone, and only when that is version `1`: it keeps the tables there, and when it saves
+  the drawing the others are gone.
+- If a file holds two tables of one name (in any letter case, ignoring spaces around the name),
+  the first is used. So a table that comes after one of the same name with exact RGB entries
+  stays after it, also as version `2`.

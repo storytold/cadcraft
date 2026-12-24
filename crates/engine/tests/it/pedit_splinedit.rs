@@ -505,3 +505,36 @@ fn the_json_polyline_precision_is_a_whole_number_from_0_to_99() {
     assert_eq!(a, b);
     assert_eq!(a, c);
 }
+
+/// SPLINEDIT Add at an end of an open spline, or past it, keeps the curve: its shape and both end
+/// points. The knot went in at the end parameter itself, which left the curve ending at the origin.
+#[test]
+fn a_control_point_added_at_an_end_keeps_the_spline() {
+    for at in [[10.0, 10.0], [90.0, 45.0], [120.0, 60.0], [-20.0, 0.0]] {
+        let mut s = Session::new();
+        let c = h(&s.execute("spline", &json!({ "control": [[10, 10], [30, 60], [60, -10], [90, 45]] })).unwrap());
+        let before = spline(&s, &c);
+        let ends = |sp: &Spline| {
+            let (lo, hi) = sp.domain();
+            [sp.eval(lo), sp.eval(hi)]
+        };
+        s.execute("splinedit", &json!({ "handle": c, "option": "vertexadd", "at": at })).unwrap();
+        let after = spline(&s, &c);
+        assert!(after.is_valid() && after.control.len() > before.control.len(), "{at:?}");
+        assert!(shape_gap(&before, &after) < 1e-6 && shape_gap(&after, &before) < 1e-6, "{at:?}: the shape changed");
+        for (was, is) in ends(&before).into_iter().zip(ends(&after)) {
+            assert!(was.dist(is) < 1e-6, "{at:?}: an end moved from {was:?} to {is:?}");
+        }
+        let last = after.tessellate(0.01).last().copied();
+        assert!(last.is_some_and(|p| p.dist(ends(&before)[1]) < 1e-6), "{at:?}: drawn to {last:?}");
+    }
+
+    // The same at the seam of a closed spline, where the control points are clamped first.
+    let mut s = Session::new();
+    let c = h(&s.execute("spline", &json!({ "fit": [[0, 0], [4, 0], [4, 4], [0, 4]], "closed": true })).unwrap());
+    let before = spline(&s, &c);
+    let seam = before.eval(before.domain().0);
+    s.execute("splinedit", &json!({ "handle": c, "option": "vertexadd", "at": [seam.x, seam.y] })).unwrap();
+    let after = spline(&s, &c);
+    assert!(after.closed && after.is_valid() && shape_gap(&before, &after) < 1e-6 && shape_gap(&after, &before) < 1e-6);
+}
