@@ -1168,6 +1168,19 @@ fn script_c_at_a_line_prompt_is_not_circle() {
 }
 
 #[test]
+fn script_a_command_after_a_radius_prompt_does_not_take_the_default_radius() {
+    // With CIRCLERAD set, an Enter at CIRCLE's radius prompt draws the circle at that
+    // radius. A following command line must not be turned into that Enter: `zoom e`
+    // stays an (invalid) answer to the radius prompt, as it was before #2711, and no
+    // circle is drawn.
+    let mut s = Session::new();
+    s.doc_mut().unwrap().header.set_f64("CIRCLERAD", 7.0);
+    s.script("circle 0,0\nzoom e\n").unwrap();
+    assert_eq!(kinds(&s), Vec::<&str>::new());
+    assert!(s.prompt_text().contains("radius"), "{}", s.prompt_text());
+}
+
+#[test]
 fn script_next_command_waits_for_a_yielding_lisp_routine() {
     // The routine yields while the LINE it started is mid-argument; the CIRCLE line must not
     // cancel it: the routine finishes its own line first, then CIRCLE runs.
