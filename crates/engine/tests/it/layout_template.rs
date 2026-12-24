@@ -316,6 +316,75 @@ fn images_and_xrefs_are_found_from_the_templates_folder() {
     assert_eq!(d.block("stamp").unwrap().xref_status, cadcraft_engine::doc::XrefStatus::Loaded);
 }
 
+/// The layers of an xref on the sheet keep the settings the template has for them, also when the xref has to get
+/// another name here.
+#[test]
+fn the_layers_of_an_xref_keep_the_templates_settings() {
+    hooks();
+    // The second is a generated name: where it is taken, the template's gets another.
+    for (name, taken) in [("title", false), ("$TD_AUDIT_GENERATED_(1)", true)] {
+        let dir = TempDir::new("layout-template-xref-layers");
+        let mut title = Session::new();
+        for layer in ["Guides", "Frame", "Text"] {
+            run(&mut title, "layer.new", json!({ "name": layer, "color": 1, "current": true }));
+            run(&mut title, "line", json!({ "points": [[0, 0], [9, 9]] }));
+        }
+        save(&mut title, &dir, "title.dxf");
+        let mut office = Session::new();
+        let path = save(&mut office, &dir, "office.dxf");
+        let viewport = run(&mut office, "layout.new", json!({ "name": "A1" }))["viewport"].clone();
+        run(&mut office, "layout.set", json!({ "name": "A1" }));
+        run(&mut office, "xattach", json!({ "path": "title.dxf", "name": name }));
+        run(&mut office, "linetype", json!({ "load": "HIDDEN" }));
+        run(&mut office, "layer.set", json!({ "name": format!("{name}|Guides"), "frozen": true }));
+        run(&mut office, "layer.set", json!({ "name": format!("{name}|Frame"), "color": 6, "linetype": "HIDDEN" }));
+        run(&mut office, "viewport.set", json!({ "handle": viewport, "freeze": [format!("{name}|Text")] }));
+        run(&mut office, "qsave", json!({}));
+
+        let mut s = Session::new();
+        save(&mut s, &dir, "job.dxf");
+        if taken {
+            run(&mut s, "xattach", json!({ "path": "title.dxf", "name": name }));
+        }
+        let r = run(&mut s, "layout.template", json!({ "path": path, "layouts": ["A1"] }));
+        let d = s.doc().unwrap();
+        let l = d.layout("A1").unwrap();
+        let xref = l.entities.iter().find_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i.block.clone()) } else { None }).unwrap();
+        assert_eq!(xref != name, taken, "{r}");
+        let layer = |x: &str, n: &str| d.layer(&format!("{x}|{n}")).unwrap_or_else(|| panic!("{x}|{n}: {r}")).clone();
+        assert!(layer(&xref, "Guides").frozen);
+        let frame = layer(&xref, "Frame");
+        assert_eq!((frame.color, frame.linetype.as_str()), (cadcraft_engine::doc::color::Color::Index(6), "HIDDEN"));
+        assert!(d.linetype("HIDDEN").is_some());
+        let of_sheet = l.entities.iter().filter_map(|e| if let EntityKind::Viewport(v) = &e.kind { Some(&v.frozen_layers) } else { None });
+        assert_eq!(of_sheet.flatten().collect::<Vec<_>>(), [&format!("{xref}|Text")]);
+        if taken {
+            assert!(!layer(name, "Guides").frozen, "this drawing's own xref keeps its settings");
+        }
+    }
+}
+
+/// A damaged file with two layouts of one name gives both, each once.
+#[test]
+fn two_layouts_of_one_name_both_come() {
+    hooks();
+    let dir = TempDir::new("layout-template-twice");
+    let mut two = Session::new();
+    for (name, x) in [("One", 3), ("Two", 7)] {
+        run(&mut two, "layout.new", json!({ "name": name }));
+        run(&mut two, "layout.set", json!({ "name": name }));
+        run(&mut two, "line", json!({ "points": [[0, 0], [x, 0]] }));
+    }
+    let path = save(&mut two, &dir, "two.dxf");
+    let text = String::from_utf8(std::fs::read(&path).unwrap()).unwrap();
+    std::fs::write(&path, text.replace("\nTwo\n", "\nOne\n").replace("\r\nTwo\r\n", "\r\nOne\r\n")).unwrap();
+    let mut s = Session::new();
+    let r = run(&mut s, "layout.template", json!({ "path": path, "layouts": "One" }));
+    let d = s.doc().unwrap();
+    let ends = |n: &str| of_kind(d.layout(n).unwrap(), |k| matches!(k, EntityKind::Line(l) if l.b.x > 5.0)).len();
+    assert_eq!(ends("One") + ends("One (2)"), 1, "{r}");
+}
+
 /// A reference whose file is gone from the template's folder shows this drawing's file of the same
 /// name, as any reference does, and the command says so.
 #[test]

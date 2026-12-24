@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use super::super::blocks::insert_file::{adopt, copy_blocks, merge_tables};
 use super::super::blocks::xref;
 use super::super::file::{base64_decode, io};
-use super::super::merge::{CopiedBlock, Renames, adopt_record_xdicts, block_renames, rename_style_arrows};
+use super::super::merge::{CopiedBlock, Renames, adopt_record_xdicts, block_renames, merge_named, rename_style_arrows};
 use super::super::qselect::wildcard;
 use super::super::{bad, bool_or, groups, image, modify, str_param};
 use super::saveas::template_of;
@@ -138,16 +138,25 @@ impl Source {
         let mut d = s.doc()?.clone();
         let had = |it: &mut dyn Iterator<Item = &String>| it.map(|n| n.to_ascii_lowercase()).collect::<BTreeSet<String>>();
         let own_dim_styles = had(&mut d.dim_styles.iter().map(|t| &t.name));
-        merge_tables(&mut d, &src);
         let renames = Renames::new(block_renames(&d, &src, None));
+        keep_xref_layers(&mut src, &self.drawing, &renames);
+        merge_tables(&mut d, &src);
         rename_style_arrows(&mut d, &own_dim_styles, &renames);
         let copied = copy_blocks(&mut d, &src, &renames);
 
         let mut links: BTreeMap<Handle, Handle> = BTreeMap::new();
         let mut added = Vec::new();
-        for name in names {
-            let Some(l) = src.layout(name) else { return Err(self.no_layout(name)) };
-            added.push((l, copy_layout(&mut d, &src, l, &renames, &mut links)));
+        let mut asked = BTreeSet::new();
+        for name in names.iter().filter(|n| asked.insert(*n)) {
+            // A damaged file can have more than one of a name.
+            let mut found: Vec<&Layout> = src.layouts.iter().filter(|l| l.name == *name).collect();
+            if found.is_empty() {
+                return Err(self.no_layout(name));
+            }
+            found.sort_by_key(|l| l.tab_order);
+            for l in found {
+                added.push((l, copy_layout(&mut d, &src, l, &renames, &mut links)));
+            }
         }
         let placed = links.clone();
         links.extend(copied.iter().flat_map(|b| b.objects.iter().map(|(from, to)| (*from, *to))));
@@ -233,6 +242,46 @@ impl Source {
             b.entities.modify_each(image, put);
         }
         notes
+    }
+}
+
+/// Give `src` back the layers `file` has for the xrefs that come along, with their settings there and the linetypes they
+/// name: `src` was read without loading its xrefs, so nothing is on those layers and PURGE took them. The layers of an
+/// xref that gets another name here get it too.
+fn keep_xref_layers(src: &mut Drawing, file: &Drawing, renames: &Renames) {
+    let xrefs = src.blocks.values().filter(|b| b.xref_path.is_some());
+    let xrefs: BTreeMap<String, String> = xrefs.filter_map(|b| Some((b.name.to_ascii_uppercase(), renames.get(&b.name)?.clone()))).collect();
+    let here = |n: &str| n.split_once('|').and_then(|(x, own)| Some(format!("{}|{own}", xrefs.get(&x.to_ascii_uppercase())?)));
+    let layers: Vec<_> = file.layers.iter().filter(|l| here(&l.name).is_some()).cloned().collect();
+    let used: BTreeSet<String> = layers.iter().map(|l| l.linetype.to_ascii_uppercase()).collect();
+    let linetypes: Vec<_> = file.linetypes.iter().filter(|t| used.contains(&t.name.to_ascii_uppercase())).cloned().collect();
+    let used: BTreeSet<String> = linetypes.iter().flat_map(|t| &t.pattern).filter_map(|e| Some(e.style.as_ref()?.to_ascii_uppercase())).collect();
+    let styles: Vec<_> = file.text_styles.iter().filter(|t| used.contains(&t.name.to_ascii_uppercase())).cloned().collect();
+    merge_named(&mut src.layers, &layers, |l| &l.name);
+    merge_named(&mut src.linetypes, &linetypes, |t| &t.name);
+    merge_named(&mut src.text_styles, &styles, |t| &t.name);
+    if xrefs.iter().all(|(from, to)| to.eq_ignore_ascii_case(from)) {
+        return;
+    }
+    let rename = |n: &mut String| {
+        if let Some(to) = here(n) {
+            *n = to;
+        }
+    };
+    for l in &mut src.layers {
+        rename(&mut l.name);
+        rename(&mut l.linetype);
+    }
+    src.linetypes.iter_mut().for_each(|t| rename(&mut t.name));
+    for l in &mut src.layouts {
+        l.entities.modify_each(
+            |e| matches!(e.kind, EntityKind::Viewport(_)).then_some(()),
+            |e, ()| {
+                if let EntityKind::Viewport(v) = &mut e.kind {
+                    v.frozen_layers.iter_mut().chain(v.layer_colors.iter_mut().map(|(n, _)| n)).for_each(rename);
+                }
+            },
+        );
     }
 }
 
