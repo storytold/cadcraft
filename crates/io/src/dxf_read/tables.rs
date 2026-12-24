@@ -284,7 +284,12 @@ pub(super) fn tables(tags: &[Tag], d: &mut Drawing, rx: &mut Rx) -> crate::Resul
                         fields.insert(field.to_string(), v);
                     }
                 }
-                fields.extend(crate::dxf_ext::read_newer_dimvars(tg, &rx.styles, &rx.brs, &rx.ltypes));
+                // The xdata is the fallback for a variable with no usable group: a file can carry
+                // both (the jog angle, for older CADCraft versions), and another editor may have
+                // changed the group but left the xdata as it was.
+                for (field, v) in crate::dxf_ext::read_newer_dimvars(tg, &rx.styles, &rx.brs, &rx.ltypes) {
+                    fields.entry(field).or_insert(v);
+                }
                 let mut st = DimStyle { name: name.clone(), annotative: annotative(tg), ..DimStyle::default() };
                 st.apply_fields(&fields);
                 dim_style_names.put(&mut d.dim_styles, &name, st);

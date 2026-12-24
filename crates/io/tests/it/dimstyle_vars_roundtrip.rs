@@ -166,6 +166,10 @@ fn jog_angle_is_also_written_in_radians_in_xdata_from_2004() {
     let no_group = text.replacen("\r\n 50\r\n30.0\r\n", "\r\n 50\r\n1e300\r\n", 1);
     assert_ne!(no_group, text);
     assert!((read(&no_group) - 30.0).abs() < 1e-9);
+    // A group edited by another program wins over the xdata it left as it was.
+    let edited = text.replacen("\r\n 50\r\n30.0\r\n", "\r\n 50\r\n60.0\r\n", 1);
+    assert_ne!(edited, text);
+    assert!((read(&edited) - 60.0).abs() < 1e-9);
     // A default angle needs no xdata.
     let mut plain = drawing();
     plain.dim_styles.iter_mut().for_each(|s| s.jog_angle = 45.0);
