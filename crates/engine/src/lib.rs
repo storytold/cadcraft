@@ -215,6 +215,9 @@ pub struct Session {
     pub clipboard: Vec<Entity>,
     pub clipboard_base: Vec2,
     pub pending_window: Option<PendingWindow>,
+    /// The document and selection at the press that opened `pending_window` with no command
+    /// running and no Shift, until [`Session::idle_release`] takes them.
+    idle_press_state: Option<(u64, Vec<Handle>)>,
     /// A selection mode typed at "Select objects" (W, C, F, WP, CP) collecting its points.
     pub select_mode: Option<select::SelectMode>,
     /// SIngle typed at "Select objects": the next selection ends the prompt.
@@ -313,6 +316,7 @@ impl Session {
             clipboard: Vec::new(),
             clipboard_base: Vec2::ZERO,
             pending_window: None,
+            idle_press_state: None,
             select_mode: None,
             select_single: false,
             untitled_counter: 0,
