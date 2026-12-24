@@ -1799,6 +1799,8 @@ pub(super) fn tags_kept_for(
     // An in-place block edit in progress is not written: the drawing as before it.
     let committed = d.committed();
     let d: &Drawing = &committed;
+    let switched = crate::dxf_msltscale::prepare(d);
+    let d: &Drawing = switched.as_ref().unwrap_or(d);
     // XCLIP boundaries go into the foreign data the raw writer places on the references.
     let clipped = crate::dxf_clip::prepare(d);
     let d: &Drawing = clipped.as_ref().unwrap_or(d);

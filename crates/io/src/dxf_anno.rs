@@ -451,7 +451,10 @@ pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
         }
     });
     current_scale(&objs, d);
-    model_linetype_scaling(&objs, d);
+    let read = |name: &str| dictionary_variable(&objs, name);
+    if let Some(on) = crate::dxf_msltscale::said(read("MSLTSCALE").as_deref(), read("CANNOSCALE").is_some()) {
+        d.header.set_i64("MSLTSCALE", i64::from(on));
+    }
     if !objs.values().any(|(k, _)| k.ends_with("OBJECTCONTEXTDATA_CLASS")) {
         return;
     }
@@ -547,14 +550,6 @@ fn current_scale(objs: &HashMap<Handle, (String, &[Tag])>, d: &mut Drawing) {
     let name = name.trim();
     if d.anno_scale(name).is_some_and(AnnoScale::is_valid) {
         d.header.set_str("CANNOSCALE", name);
-    }
-}
-
-/// `MSLTSCALE` (model-space linetypes scaled by the annotation scale), which AutoCAD keeps in the
-/// same dictionary, not in the header: 0 or 1. A value that is not a number is passed over.
-fn model_linetype_scaling(objs: &HashMap<Handle, (String, &[Tag])>, d: &mut Drawing) {
-    if let Some(n) = dictionary_variable(objs, "MSLTSCALE").and_then(|v| v.trim().parse::<i64>().ok()) {
-        d.header.set_i64("MSLTSCALE", i64::from(n != 0));
     }
 }
 

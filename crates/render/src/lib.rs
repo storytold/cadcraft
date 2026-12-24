@@ -1047,7 +1047,8 @@ pub use dim_block::dim_block_entities;
 pub use dim_draw::{dim_text, dimension_in, dimension_in_space};
 pub use display::{DImage, DPrim, DisplayList, Kind, MAX_TRANSPARENCY, NO_LAYER, PlotText, VIEWPORT_CONTENT, alpha};
 pub use pipeline::{
-    Options, build, build_entities, build_entities_in_viewport, build_entities_near, build_plot, build_straight_entities_in_viewport,
+    Options, build, build_entities, build_entities_in, build_entities_in_viewport, build_entities_near, build_plot,
+    build_straight_entities_in_viewport,
 };
 use props::{default_lineweight, resolve_common};
 use text_entity::text_style;

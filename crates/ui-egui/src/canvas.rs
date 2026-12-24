@@ -1687,8 +1687,8 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
         if let Ok(st) = app.session.state() {
             let serial = app.session.clipboard_source.as_ref().map_or(0, |c| c.serial);
             let transparency = app.session.settings.transparency_display;
-            draw_drag_gpu(&mut app.canvas, painter, &xf, &st.doc, &drag, (&app.session.clipboard, serial), bg, transparency);
-            let list = rebuilt_preview(&st.doc, extra.iter(), scale);
+            draw_drag_gpu(&mut app.canvas, painter, &xf, (&st.doc, &st.space), &drag, (&app.session.clipboard, serial), bg, transparency);
+            let list = rebuilt_preview((&st.doc, &st.space), extra.iter(), scale);
             draw_list(painter, &xf, &list, bg, Weights::Off);
         }
     } else if let (Some(c), true) = (cursor, app.session.prompting()) {
@@ -1700,7 +1700,7 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
             if let Some(mesh) = area_preview_fill(app.session.active_command_id(), &ents, &xf, &mut app.canvas.area_preview_cache) {
                 painter.add(Shape::mesh(mesh));
             }
-            let list = rebuilt_preview(&st.doc, ents.iter(), scale);
+            let list = rebuilt_preview((&st.doc, &st.space), ents.iter(), scale);
             draw_list(painter, &xf, &list, bg, Weights::Off);
         }
     }

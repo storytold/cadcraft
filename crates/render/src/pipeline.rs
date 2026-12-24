@@ -103,10 +103,13 @@ pub fn build_plot(d: &Drawing, space: &Space, opts: &Options) -> DisplayList {
 }
 
 /// The extra linetype scale of model space drawn on its own (its tab, a model-space plot): with
-/// `MSLTSCALE` 1, model-space linetypes are scaled by the current annotation scale, so at 1:50 a
-/// pattern 2.5 units long repeats every 125 units. Seen through a layout viewport the viewport's
-/// own scale applies instead (`PSLTSCALE`, [`super::viewports`]). `MSLTSCALE` is 0 unless the
-/// drawing says otherwise, so a drawing without it is drawn as before.
+/// `MSLTSCALE` 1 it is the current annotation scale's factor. Autodesk's help says of the variable:
+/// "Scales linetypes displayed on the model tab by the annotation scale"
+/// (<https://help.autodesk.com/view/ACD/2023/ENU/?guid=GUID-023B046C-56EA-463C-A867-DF713666A69E>).
+/// Which way is seen in Autodesk's sample `civil_example-imperial.dwg`, at 1:50: in the preview
+/// picture AutoCAD stored in it, a PHANTOM line (a pattern 2.5 units long) repeats about every 125
+/// units. Seen through a layout viewport the viewport's own scale applies instead (`PSLTSCALE`,
+/// [`super::viewports`]). The reader sets the variable; a drawing without it is drawn unscaled.
 pub(crate) fn model_lt_factor(d: &Drawing) -> f64 {
     if d.header.i64("MSLTSCALE", 0) == 0 {
         return 1.0;
@@ -390,7 +393,14 @@ pub fn build_entities<'a, I: IntoIterator<Item = &'a Entity>>(d: &Drawing, ents:
 /// viewport tests objects against this, so a part the viewport does not draw is not hit, and the
 /// highlight of an object seen through the viewport is built from it.
 pub fn build_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity>>(d: &Drawing, ents: I, opts: &Options, frozen: &[String]) -> DisplayList {
-    build_entities_with(d, ents, opts, frozen, false, None)
+    build_entities_with(d, ents, opts, frozen, false, None, 1.0)
+}
+
+/// [`build_entities`] as `space` draws them: what is dragged, pasted or rebuilt there while a
+/// command runs keeps the dash lengths it has in the full [`build`] ([`model_lt_factor`]).
+pub fn build_entities_in<'a, I: IntoIterator<Item = &'a Entity>>(d: &Drawing, space: &Space, ents: I, opts: &Options) -> DisplayList {
+    let lt_factor = if matches!(space, Space::Model) { model_lt_factor(d) } else { 1.0 };
+    build_entities_with(d, ents, opts, &[], false, None, lt_factor)
 }
 
 /// [`build_entities_in_viewport`] of what can come inside `win` (drawing coordinates): the
@@ -409,7 +419,7 @@ pub fn build_entities_near<'a, I: IntoIterator<Item = &'a Entity>>(
     kept: &mut crate::BlockBoxes,
 ) -> DisplayList {
     kept.builds += 1;
-    build_entities_with(d, ents, opts, frozen, false, Some((win, kept)))
+    build_entities_with(d, ents, opts, frozen, false, Some((win, kept)), 1.0)
 }
 
 /// [`build_entities_in_viewport`] for a selection that asks which objects draw straight pieces
@@ -425,7 +435,7 @@ pub fn build_straight_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity
     frozen: &[String],
 ) -> DisplayList {
     let opts = Options { text: false, linetypes: false, ..opts.clone() };
-    build_entities_with(d, ents, &opts, frozen, true, None)
+    build_entities_with(d, ents, &opts, frozen, true, None, 1.0)
 }
 
 fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
@@ -435,6 +445,7 @@ fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
     frozen: &[String],
     straight: bool,
     near: Option<(Bounds2, &mut crate::BlockBoxes)>,
+    lt_factor: f64,
 ) -> DisplayList {
     let ents: Vec<&Entity> = ents.into_iter().collect();
     // Only previews holding points need the model extents for relative point sizes.
@@ -474,7 +485,7 @@ fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
         ..crate::Cull::with(d, win, &Mat3::IDENTITY, d.linetypes.iter().any(crate::decorated))
     });
     for e in ents {
-        entity(&mut b, &Ctx { selecting: true, cull: cull.as_ref(), ..top_ctx(d, Mat3::IDENTITY, e.handle, frozen, &[]) }, e);
+        entity(&mut b, &Ctx { selecting: true, cull: cull.as_ref(), lt_factor, ..top_ctx(d, Mat3::IDENTITY, e.handle, frozen, &[]) }, e);
     }
     b.list
 }

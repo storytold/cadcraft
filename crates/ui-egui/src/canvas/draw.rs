@@ -255,6 +255,7 @@ pub(super) fn draw_highlight_gpu(
 /// zoom band changes), and each frame only the transform in the view uniform moves. Rebuilding
 /// the transformed copies as egui shapes every frame was slow with heavy selections and could
 /// overflow the GPU buffer limit.
+/// `space` is the one shown, whose linetype scale the preview has.
 /// `clipboard` is the session's clipboard and its serial (dragged when `drag.clipboard`, by PASTE).
 /// `transparency`: TRANSPARENCYDISPLAY (dragged objects keep their transparency).
 #[allow(clippy::too_many_arguments)]
@@ -262,7 +263,7 @@ pub(super) fn draw_drag_gpu(
     c: &mut CanvasState,
     p: &egui::Painter,
     xf: &Xf,
-    doc: &cadcraft_doc::Drawing,
+    (doc, space): (&cadcraft_doc::Drawing, &cadcraft_doc::Space),
     drag: &cadcraft_engine::Drag,
     clipboard: (&[cadcraft_doc::Entity], u64),
     bg: Rgb,
@@ -283,9 +284,9 @@ pub(super) fn draw_drag_gpu(
         let band_scale = 2f64.powi(band);
         let opts = cadcraft_render::Options { transparency, ..preview_options(band_scale) };
         let list = if drag.clipboard {
-            cadcraft_render::build_entities(doc, clipboard.0.iter(), &opts)
+            cadcraft_render::build_entities_in(doc, space, clipboard.0.iter(), &opts)
         } else {
-            cadcraft_render::build_entities(doc, drag.handles.iter().filter_map(|h| doc.entity(*h)).map(|e| e.as_ref()), &opts)
+            cadcraft_render::build_entities_in(doc, space, drag.handles.iter().filter_map(|h| doc.entity(*h)).map(|e| e.as_ref()), &opts)
         };
         let origin = if list.bounds.is_empty() { Vec2::ZERO } else { list.bounds.center() };
         let mesh = crate::gpu::build_mesh(&list, origin, bg, Weights::Off);

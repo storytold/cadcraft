@@ -1,8 +1,9 @@
-//! PSLTSCALE: model-space linetypes seen through a layout viewport (issue #257).
+//! PSLTSCALE: model-space linetypes seen through a layout viewport (issue #257). MSLTSCALE: those on
+//! the model tab.
 
 use cadcraft_doc::{Common, Drawing, EntityKind, Line, Space, Viewport, library};
 use cadcraft_geom::{Vec2, Vec3};
-use cadcraft_render::{Kind, Options, VIEWPORT_CONTENT, build};
+use cadcraft_render::{Kind, Options, VIEWPORT_CONTENT, build, build_entities_in, build_plot};
 
 /// A metric drawing with a 1000-unit DASHED line (pattern 0.5 on, 0.25 off) in model space,
 /// seen through a 1:100 viewport on Layout1.
@@ -68,4 +69,49 @@ fn model_space_ignores_psltscale() {
     // The second dash (the first is cut where the centred pattern meets the line's start).
     let second = l.prims.iter().filter(|p| p.kind == Kind::Polyline).nth(1).map(|p| l.points(p).to_vec()).unwrap();
     assert!((second[0].dist(second[1]) - 0.5).abs() < 1e-9);
+}
+
+/// [`drawing`] at an annotation scale of 1:50 with MSLTSCALE `on`, and `more` copies of its line.
+fn at_1_50(on: i64, more: usize) -> Drawing {
+    let mut d = drawing(1);
+    d.header.set_str("CANNOSCALE", "1:50");
+    d.header.set_i64("MSLTSCALE", on);
+    let line = d.model.iter().next().unwrap().as_ref().clone();
+    for _ in 0..more {
+        d.add(&Space::Model, line.common.clone(), line.kind.clone()).unwrap();
+    }
+    d
+}
+
+/// The longest dash of a list.
+fn longest(l: &cadcraft_render::DisplayList) -> f64 {
+    let dashes = l.prims.iter().filter(|p| p.kind == Kind::Polyline);
+    dashes.map(|p| l.points(p).windows(2).map(|w| w[0].dist(w[1])).sum::<f64>()).fold(0.0, f64::max)
+}
+
+/// With MSLTSCALE on, a line's dashes on the model tab are 50 times as long at 1:50: drawn alone,
+/// among enough lines for the build on all cores, plotted, and as a preview while it is dragged.
+#[test]
+fn msltscale_scales_every_picture_of_model_space_alike() {
+    let opts = Options::default();
+    for (on, dash) in [(1, 25.0), (0, 0.5)] {
+        let d = at_1_50(on, 0);
+        let ents = || d.model.iter().map(|e| e.as_ref());
+        let pictures = [
+            ("on screen", build(&d, &Space::Model, &opts)),
+            ("on all cores", build(&at_1_50(on, 600), &Space::Model, &opts)),
+            ("plotted", build_plot(&d, &Space::Model, &opts)),
+            ("dragged", build_entities_in(&d, &Space::Model, ents(), &opts)),
+        ];
+        for (what, l) in pictures {
+            assert!((longest(&l) - dash).abs() < 1e-6, "MSLTSCALE {on}, {what}: {}", longest(&l));
+        }
+        // On a layout the annotation scale has no part in it.
+        assert!((longest(&build_entities_in(&d, &Space::Paper("Layout1".into()), ents(), &opts)) - 0.5).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn msltscale_leaves_the_view_through_a_viewport_to_psltscale() {
+    assert_eq!(dash_lengths(&at_1_50(1, 0)), dash_lengths(&at_1_50(0, 0)));
 }

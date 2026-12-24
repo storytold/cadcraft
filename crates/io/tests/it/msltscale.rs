@@ -1,7 +1,7 @@
 //! MSLTSCALE: with it on, model space drawn on its own scales linetypes by the current annotation
 //! scale. AutoCAD keeps it in the named object dictionary's `AcDbVariableDictionary` (a
-//! DICTIONARYVAR, as for CANNOSCALE), not in the header, so the reader never saw it and every
-//! dashed line in a drawing at 1:50 was drawn 50 times too dense.
+//! DICTIONARYVAR, as for CANNOSCALE), not in the header: it is read from there, and a value changed
+//! since is saved there.
 //!
 //! The fixture is synthetic: a metric drawing at 1:50 with one DASHED line (0.5 on, 0.25 off) and
 //! the variable dictionary holding MSLTSCALE.
@@ -92,6 +92,22 @@ fn drawing(value: Option<&str>) -> Drawing {
     cadcraft_io::read_dxf(text.as_bytes()).unwrap()
 }
 
+/// The fixture as a file holds it that says nothing of MSLTSCALE but has a current annotation scale.
+fn with_scale_only() -> Drawing {
+    let mut d = drawing(Some("1"));
+    let f = std::sync::Arc::make_mut(&mut d.foreign);
+    let rename = |tags: &mut Vec<cadcraft_doc::RawTag>, from: &str, to: &str| {
+        tags.iter_mut().filter(|t| t.value == from).for_each(|t| t.value = to.into());
+    };
+    for o in &mut f.objects {
+        rename(&mut o.tags, "MSLTSCALE", "CANNOSCALE");
+        if o.kind == "DICTIONARYVAR" {
+            rename(&mut o.tags, "1", "1:50");
+        }
+    }
+    cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap()
+}
+
 /// The longest dash model space draws.
 fn longest_dash(d: &Drawing) -> f64 {
     let l = build(d, &Space::Model, &Options::default());
@@ -112,5 +128,43 @@ fn msltscale_from_the_variable_dictionary_scales_model_space_linetypes() {
     for d in [drawing(Some("0")), drawing(None)] {
         let dash = longest_dash(&d);
         assert!((dash - 0.5).abs() < 1e-6, "dash {dash}");
+    }
+}
+
+/// A file with a current annotation scale is from a release that has MSLTSCALE, whose initial value
+/// is 1: it is on when the file doesn't say.
+#[test]
+fn a_file_with_an_annotation_scale_and_no_msltscale_means_1() {
+    let d = with_scale_only();
+    assert_eq!((d.header.str("CANNOSCALE", "").as_str(), d.header.i64("MSLTSCALE", 0)), ("1:50", 1));
+    assert!((longest_dash(&d) - 25.0).abs() < 1e-6, "dash {}", longest_dash(&d));
+}
+
+/// A value set in the drawing (SETVAR puts it in the header) is the one the saved file has,
+/// whatever the file had: the entry, the dictionary without it, or neither.
+#[test]
+fn a_changed_msltscale_is_saved() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut names = vec!["x.dxf"];
+    if cfg!(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))) {
+        names.push("x.dwg");
+    }
+    let sources = [
+        ("switched off in the file", drawing(Some("0"))),
+        ("switched on in the file", drawing(Some("1"))),
+        ("with a scale only", with_scale_only()),
+        ("without the entry", drawing(None)),
+        ("made here", Drawing::new_metric()),
+    ];
+    for name in names {
+        for (what, d) in &sources {
+            let read = d.header.i64("MSLTSCALE", 0);
+            let mut d = d.clone();
+            for value in [1 - read, read] {
+                d.header.set_i64("MSLTSCALE", value);
+                d = cadcraft_io::read(&cadcraft_io::write(&d, name).unwrap(), name).unwrap();
+                assert_eq!(d.header.i64("MSLTSCALE", 0), value, "{what}, saved as {name}");
+            }
+        }
     }
 }
