@@ -862,7 +862,7 @@ pub(crate) fn shortcut_label(s: &str, mac: bool) -> String {
 pub(crate) fn entry_ui(ui: &mut egui::Ui, entry: &Entry, clicked: &mut Option<String>) {
     match entry {
         Entry::Item { label, id, shortcut, enabled } => {
-            let mut row = MenuItem::new(crate::i18n::t(label).replace('&', "&&")).enabled(*enabled).compact(true);
+            let mut row = MenuItem::new(crate::i18n::t(label).replace('&', "&&")).enabled(*enabled);
             if let Some(shortcut) = shortcut {
                 row = row.shortcut(shortcut_label(shortcut, ui.ctx().os().is_mac()));
             }

@@ -115,3 +115,15 @@ fn submenus_open_and_close_with_their_menu() {
     assert!(shown(&harness, IN_EDIT), "pointing at Edit switches menus with a submenu open");
     assert!(!shown(&harness, IN_ZOOM) && !shown(&harness, IN_VIEW), "View and its submenu close");
 }
+
+#[test]
+fn dimension_commands_keep_the_standard_menu_row_spacing() {
+    let mut h = harness();
+    click_title(&mut h, "Dimension");
+    let row = |label: &str| h.get_by_role_and_label(Role::MenuItem, label).rect();
+    let linear = row("Linear");
+    let aligned = row("Aligned");
+    // CADCraft's menu rows were 20 points high with a four-point gap.
+    // Craft includes that gap in the pointer target.
+    assert!(aligned.center().y - linear.center().y >= 24.0, "crowded dimension commands: {linear:?}, {aligned:?}");
+}
