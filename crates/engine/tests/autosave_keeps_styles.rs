@@ -9,8 +9,9 @@ use serde_json::json;
 #[path = "support/temp_dir.rs"]
 mod temp_dir;
 
-/// A DXF 2010 with a line and a visual style in the layout of 2010. The values are made up.
-const OLD: &str = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1024\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n0\nSECTION\n2\n\
+/// A DXF 2010 with a line and a visual style in the layout of 2010, and a header variable of the
+/// autosave record's name, which means nothing. The values are made up.
+const OLD: &str = "0\nSECTION\n2\nHEADER\n9\n$CADCRAFT_OLDERSTYLES\n1\n1\n9\n$ACADVER\n1\nAC1024\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n0\nSECTION\n2\n\
     ENTITIES\n0\nLINE\n5\n30\n100\nAcDbEntity\n8\n0\n100\nAcDbLine\n10\n0\n20\n0\n30\n0\n11\n10\n21\n5\n\
     31\n0\n0\nENDSEC\n0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n5\nC\n330\n0\n100\nAcDbDictionary\n3\n\
     ACAD_VISUALSTYLE\n350\n20\n0\nDICTIONARY\n5\n20\n330\nC\n100\nAcDbDictionary\n3\nMyStyle\n350\n21\n0\n\
@@ -42,6 +43,8 @@ fn an_autosave_after_a_save_in_a_newer_version_keeps_the_older_styles() {
     s.execute("open", &json!({ "path": at("old.dxf") })).unwrap();
     let r = s.execute("saveas", &json!({ "path": at("new.dxf"), "version": 2018 })).unwrap();
     assert_eq!(r["notSaved"], json!({ "VISUALSTYLE": 1 }));
+    let saved = std::fs::read_to_string(at("new.dxf")).unwrap();
+    assert!(!saved.contains("CADCRAFT_OLDERSTYLES"), "only an autosave has the record");
     s.execute("line", &json!({ "points": [[1, 1], [7, 3]] })).unwrap();
 
     // Twice: the autosave of a recovered drawing is no different.

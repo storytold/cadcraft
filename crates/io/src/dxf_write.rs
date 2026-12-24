@@ -184,7 +184,7 @@ pub(crate) fn recovery_tags(d: &Drawing, version: Version) -> Option<Vec<Tag>> {
         return None;
     }
     let mut d = d.clone();
-    d.header.set_str(crate::dxf_ext::OLDER_STYLES_KEY, "1");
+    std::sync::Arc::make_mut(&mut d.foreign).older_styles = true;
     Some(file_tags(&d, version, true).0)
 }
 
