@@ -14,6 +14,10 @@ pub(crate) fn transform_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy:
 /// [`transform_entities`] without the command line note about the objects left out, for a caller
 /// that makes several copies of the same objects and says it once ([`say_skipped`]).
 pub(crate) fn transform_entities_quiet(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
+    // A direct image placement edit (MOVE, ROTATE, SCALE, MIRROR, ALIGN, MOCORO and the grip
+    // modes) refuses the whole edit when an image's position is locked; COPY places new objects
+    // and is allowed. Preflight, so a mixed selection changes nothing.
+    crate::image_lock::refuse_moved(s, hs, copy)?;
     refuse_ole_frames(s, hs, m, copy)?;
     let pairs = clip_pairs(s, hs);
     edit_entities(s, hs, copy, &pairs, |e| {
@@ -26,6 +30,7 @@ pub(crate) fn transform_entities_quiet(s: &mut Session, hs: &[Handle], m: &Mat3,
 /// command: discovering partners scans every entity, so a copy loop must not
 /// pay it per copy.
 pub(crate) fn transform_entities_paired(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool, pairs: &[(Handle, Handle)]) -> Result<Vec<Handle>> {
+    crate::image_lock::refuse_moved(s, hs, copy)?;
     refuse_ole_frames(s, hs, m, copy)?;
     edit_entities(s, hs, copy, pairs, |e| {
         e.kind.transform(m);
@@ -38,6 +43,7 @@ pub(crate) fn transform_entities_paired(s: &mut Session, hs: &[Handle], m: &Mat3
 /// boundary whole must not drag its unselected viewport along. (Grip edits go
 /// through the coupled paths, like MOVE.)
 pub(crate) fn transform_entities_uncoupled(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
+    crate::image_lock::refuse_moved(s, hs, copy)?;
     refuse_ole_frames(s, hs, m, copy)?;
     edit_entities(s, hs, copy, &[], |e| {
         e.kind.transform(m);
@@ -68,6 +74,57 @@ pub(crate) fn clip_pairs(s: &Session, hs: &[Handle]) -> Vec<(Handle, Handle)> {
             }
         })
         .collect()
+}
+
+/// Every handle an edit of `hs` touches: the unique seeds plus the clipped-viewport/boundary
+/// partners `pairs` couples to them, skipping a partner on a locked layer for an in-place edit.
+fn expanded_handles(s: &Session, hs: &[Handle], copy: bool, pairs: &[(Handle, Handle)]) -> Vec<Handle> {
+    // Each handle once: a repeated target would be edited (or copied) twice, and on a copy
+    // the source-to-copy map could keep only one destination, leaving the other copy
+    // pointing at the original.
+    let mut seen0: std::collections::HashSet<Handle> = std::collections::HashSet::new();
+    let deduped: Vec<Handle> = hs.iter().copied().filter(|h| seen0.insert(*h)).collect();
+    let mut expanded: Vec<Handle> = deduped.clone();
+    {
+        // A partner on a locked layer is not added: an explicit edit of the
+        // unlocked side must not drag a locked partner along.
+        let partner_locked =
+            |p: Handle| -> bool { !copy && s.doc().ok().and_then(|d| d.entity(p).and_then(|e| d.layer(&e.common.layer))).is_some_and(|l| l.locked) };
+        // A seed on a locked layer is skipped below, so its pair is dropped too:
+        // moving only the unlocked partner would misalign the two.
+        let seed_locked =
+            |p: Handle| -> bool { !copy && s.doc().ok().and_then(|d| d.entity(p).and_then(|e| d.layer(&e.common.layer))).is_some_and(|l| l.locked) };
+        let mut seen: std::collections::HashSet<Handle> = expanded.iter().copied().collect();
+        for h in &deduped {
+            if seed_locked(*h) {
+                continue;
+            }
+            for (vp, clip) in pairs {
+                let partner = if *vp == *h {
+                    Some(*clip)
+                } else if *clip == *h {
+                    Some(*vp)
+                } else {
+                    None
+                };
+                if let Some(p) = partner
+                    && !partner_locked(p)
+                    && seen.insert(p)
+                {
+                    expanded.push(p);
+                }
+            }
+        }
+    }
+    expanded
+}
+
+/// Refuse before any write when an edit that would touch `hs` (including their viewport partners)
+/// moves a locked image. A copy-only edit places new objects and is allowed.
+pub(crate) fn refuse_coupled_moved(s: &Session, hs: &[Handle], copy: bool) -> Result<()> {
+    let pairs = clip_pairs(s, hs);
+    let expanded = expanded_handles(s, hs, copy, &pairs);
+    crate::image_lock::refuse_moved(s, &expanded, copy)
 }
 
 /// How many objects one coupled copy of `hs` makes: the deduplicated live handles plus
@@ -113,6 +170,10 @@ pub(super) fn mirror_kind(k: &mut EntityKind, m: &Mat3) {
 
 /// Reflect selected entities with the command policy that retains individual hatch fill directions.
 pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
+    // MIRROR keeps the source by default, which places copies and is allowed. MIRROR that erases
+    // its source moves the objects, so a locked picture's placement is refused here, before any
+    // copy is made.
+    crate::image_lock::refuse_moved(s, hs, copy)?;
     refuse_ole_frames(s, hs, m, copy)?;
     say_skipped(s, hs);
     let pairs = clip_pairs(s, hs);
@@ -123,6 +184,7 @@ pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bo
 /// and every height of the objects about its Z, their thickness too.
 pub(crate) fn scale_entities(s: &mut Session, hs: &[Handle], base: Vec3, f: f64, copy: bool) -> Result<Vec<Handle>> {
     let m = Mat3::scale_about(base.xy(), f);
+    crate::image_lock::refuse_moved(s, hs, copy)?;
     refuse_ole_frames(s, hs, &m, copy)?;
     say_skipped(s, hs);
     let pairs = clip_pairs(s, hs);
@@ -199,49 +261,16 @@ pub(super) fn edit_entities(
     pairs: &[(Handle, Handle)],
     edit: impl Fn(&mut Entity),
 ) -> Result<Vec<Handle>> {
-    // Each handle once: a repeated target would be edited (or copied) twice, and on a copy
-    // the source-to-copy map could keep only one destination, leaving the other copy
-    // pointing at the original.
-    let mut seen0: std::collections::HashSet<Handle> = std::collections::HashSet::new();
-    let deduped: Vec<Handle> = hs.iter().copied().filter(|h| seen0.insert(*h)).collect();
-    let hs: &[Handle] = &deduped;
     // A clipped viewport and its boundary transform together (F15): transforming either
     // carries the other (`pairs`, gathered by the caller before any edit; on a copy, the
     // copied viewport is repointed at the copied boundary below). Stretch passes no
     // pairs and keeps unselected partners where they are.
-    let mut expanded: Vec<Handle> = hs.to_vec();
-    {
-        // A partner on a locked layer is not added: an explicit edit of the
-        // unlocked side must not drag a locked partner along.
-        let partner_locked =
-            |p: Handle| -> bool { !copy && s.doc().ok().and_then(|d| d.entity(p).and_then(|e| d.layer(&e.common.layer))).is_some_and(|l| l.locked) };
-        // A seed on a locked layer is skipped below, so its pair is dropped too:
-        // moving only the unlocked partner would misalign the two.
-        let seed_locked =
-            |p: Handle| -> bool { !copy && s.doc().ok().and_then(|d| d.entity(p).and_then(|e| d.layer(&e.common.layer))).is_some_and(|l| l.locked) };
-        let mut seen: std::collections::HashSet<Handle> = expanded.iter().copied().collect();
-        for h in hs {
-            if seed_locked(*h) {
-                continue;
-            }
-            for (vp, clip) in pairs {
-                let partner = if *vp == *h {
-                    Some(*clip)
-                } else if *clip == *h {
-                    Some(*vp)
-                } else {
-                    None
-                };
-                if let Some(p) = partner
-                    && !partner_locked(p)
-                    && seen.insert(p)
-                {
-                    expanded.push(p);
-                }
-            }
-        }
-    }
+    let expanded = expanded_handles(s, hs, copy, pairs);
     let hs: &[Handle] = &expanded;
+    // Coupling can add a partner the caller did not name (a viewport's boundary entity, whose
+    // handle a malformed file may name an IMAGE through). Refuse the whole edit if any object
+    // that will actually move is a locked image, before any write.
+    crate::image_lock::refuse_moved(s, hs, copy)?;
     // Nothing to edit leaves the drawing untouched, so the command records no empty undo step.
     let any = {
         let d = s.doc()?;

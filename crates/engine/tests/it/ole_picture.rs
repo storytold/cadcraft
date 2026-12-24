@@ -283,6 +283,7 @@ fn open_with_layout(tilemode: i32, sheet: Option<(cadcraft_engine::geom::Vec2, f
     use cadcraft_engine::cmd::file::{IoHooks, set_image_decoder, set_io};
     use cadcraft_engine::doc::{Layout, Line, Viewport};
     use cadcraft_engine::geom::Vec3;
+    crate::refedit_xref::hooks();
     set_io(IoHooks {
         read: |b, name| cadcraft_io::read(b, name).map_err(|e| e.to_string()),
         write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
