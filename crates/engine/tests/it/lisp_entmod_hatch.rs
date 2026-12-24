@@ -123,3 +123,26 @@ fn entmake_reads_a_hatchs_edges_from_list_points() {
     let made = s.doc().unwrap().model.iter().last().unwrap().clone();
     assert_eq!(corners(hatch_of(&made)), [(0, 0), (0, 30), (20, 0), (20, 30)]);
 }
+
+/// A polyline drawn back to its first point without being closed is a boundary too, and a hatch
+/// made from it keeps the repeated point. Its unchanged list still leaves the hatch linked.
+#[test]
+fn entmod_keeps_the_link_to_a_polyline_drawn_back_to_its_start() {
+    set_entity_codec(EntityCodec { groups: cadcraft_io::entity_groups, entity: cadcraft_io::entity_from_groups });
+    let mut s = Session::new();
+    let pl = s.execute("pline", &json!({ "vertices": [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]] })).unwrap();
+    let r = s.execute("hatch", &json!({ "handles": [pl["handle"]], "pattern": "ANSI31", "associative": true })).unwrap();
+    let hatch = r["handle"].as_str().unwrap().to_string();
+    let sources = |h: &Hatch| h.loops.iter().map(|l| l.sources.clone()).collect::<Vec<_>>();
+    let was = sources(hatch_of(&entity(&s, &hatch)));
+    assert!(was.iter().any(|l| !l.is_empty()), "the hatch is linked to the polyline");
+    for typed in [false, true] {
+        let code = format!(r#"(entmod (entget (handent "{hatch}")))"#);
+        if typed {
+            s.cmdline(&code).unwrap();
+        } else {
+            assert!(answers(&mut s, &code));
+        }
+        assert_eq!(sources(hatch_of(&entity(&s, &hatch))), was, "typed at the command line: {typed}");
+    }
+}
