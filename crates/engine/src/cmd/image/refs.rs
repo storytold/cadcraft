@@ -302,9 +302,9 @@ fn report(s: &mut Session, files: &[String], read: Option<&BTreeSet<String>>, no
     Ok(out)
 }
 
-/// Typed text without the quotes around it, or `None` for Enter. A line typed at one of these
-/// free-text prompts reaches it as typed, quotes included; on one line with the command, the
-/// command line has already taken them off.
+/// Typed text without the quotes around it, or `None` for Enter. The command line takes the
+/// quotes off a name or path in them; quotes it reads as typed (one that holds a comma) reach the
+/// prompt with them.
 fn text(i: &Input) -> Option<String> {
     match i {
         Input::Text(t) | Input::Keyword(t) => {
@@ -350,14 +350,16 @@ impl Interactive for DashImageM {
     fn prompt(&self, s: &Session) -> Prompt {
         // Typed at the command line, the line is the name or path, spaces and all. A script reads
         // one up to a space, as it reads any input, so `-image path logo "site plans/a.png"` fits on
-        // one line and the next line is the next command; quotes keep one with spaces whole. (A
-        // script hands a free-text prompt the rest of its line.)
+        // one line and the next line is the next command. (A script hands a free-text prompt the
+        // rest of its line.) There, and after the command on one line, a name or path with spaces
+        // is typed in double quotes, as at the prompts that ask for layer names
+        // ([`Prompt::quoted_names`]); quotes that hold a comma don't keep spaces.
         let text = if s.in_script { Accept { number: true, ..Accept::TEXT } } else { Accept::TEXT };
         match &self.stage {
             Stage::Option => Prompt::new("Enter an option", crate::cmd::curves::KW).kw(&["?", "Path", "Reload", "Detach"]).default("?"),
-            Stage::Names("?") => Prompt::new("Enter image name(s) to list", text).default("*"),
-            Stage::Names(op) => Prompt::new(format!("Enter image name(s) to {op}"), text),
-            Stage::NewPath(names) => Prompt::new(format!("Enter new path for \"{names}\""), text),
+            Stage::Names("?") => Prompt::new("Enter image name(s) to list", text).quoted_names().default("*"),
+            Stage::Names(op) => Prompt::new(format!("Enter image name(s) to {op}"), text).quoted_names(),
+            Stage::NewPath(names) => Prompt::new(format!("Enter new path for \"{names}\""), text).quoted_names(),
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {

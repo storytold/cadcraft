@@ -102,9 +102,13 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("constraintinfer", "Infer Constraints", run_constraintinfer)
             .params("{value?: 0|1} sets CONSTRAINTINFER (no value: reports it)")
             .interactive(|_| Ok(Box::new(InferM))),
-        CommandSpec::new("constraints.inspect", "Inspect Constraints", run_inspect).noundo().params("{} → constraints, glyph anchors, parameters, settings, dof"),
+        CommandSpec::new("constraints.inspect", "Inspect Constraints", run_inspect)
+            .noundo()
+            .report_only()
+            .params("{} → constraints, glyph anchors, parameters, settings, dof"),
         CommandSpec::new("constraints.dof", "Degrees of Freedom", run_dof)
             .noundo()
+            .report_only()
             .params("{handles? | handle?} (default: the selection, else every constrained object) → {dof, status: unconstrained|under|fully|over|unknown, redundant, constraints, objects: [{handle, type, params, dof, status}], message}"),
     ]
 }

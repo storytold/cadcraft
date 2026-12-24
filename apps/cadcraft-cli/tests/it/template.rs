@@ -324,6 +324,31 @@ fn bindings_and_last_survive_noop_close_and_document_switch() {
     assert_eq!(v["entityCount"].as_u64(), Some(0), "both lines were erased: {v}");
 }
 
+/// A command that only reports on objects leaves `{last}` as it was, as with `--cmd` (#4835), while
+/// an `as` on its own entry names the object it reports on.
+#[test]
+fn a_report_keeps_last_and_can_still_be_named() {
+    let s = Scratch::new("report-last");
+    let commands = s.write_json(
+        "report.json",
+        &json!([
+            {"command":"circle","params":{"center":[0,0],"radius":5},"as":"circle"},
+            {"command":"line","params":{"points":[[20,0],[30,0]]}},
+            {"command":"properties","params":{"handles":["{ref:circle}"]},"as":"reported"},
+            {"command":"erase","params":{"handles":["{last}"]}},
+            {"command":"entities"},
+            {"command":"erase","params":{"handles":["{ref:reported}"]}},
+            {"command":"entities"}
+        ]),
+    );
+    let r = invoke(&["run", "--metric", "--commands", &commands]);
+    assert_eq!(r.code, 0, "stdout: {}\nstderr: {}", r.stdout, r.stderr);
+    let lines = json_lines(&r.stdout);
+    assert_eq!(lines[4]["count"].as_u64(), Some(1), "the line was erased: {}", lines[4]);
+    assert_eq!(lines[4]["entities"][0]["type"].as_str(), Some("Circle"), "the circle is left: {}", lines[4]);
+    assert_eq!(lines[6]["count"].as_u64(), Some(0), "the named circle was erased: {}", lines[6]);
+}
+
 /// A binding that needs a returned handle fails with exit 1 when the command returns none, without
 /// saving; the successful engine result line is still published before the binding error.
 #[test]

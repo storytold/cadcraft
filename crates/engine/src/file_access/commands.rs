@@ -261,6 +261,7 @@ pub const NO_FILES: &[&str] = &[
     "overkill",
     "block",
     "-block",
+    "roomtag",
     "attdef",
     "attedit",
     "-attedit",

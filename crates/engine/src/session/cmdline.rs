@@ -25,12 +25,20 @@ impl Session {
         if self.current_prompt().is_some_and(|p| p.accept.text && !p.accept.point && !p.accept.number) {
             return true;
         }
+        if self.takes_quoted_names() && typed_names(typed, false).open {
+            return true;
+        }
         let accepts_lisp = match self.current_prompt() {
             None => self.lisp_prompt().is_none(),
             Some(p) => !p.accept.text && self.lisp_prompt().is_none() && !self.lisp_groups_undo(),
         };
         let rest = if self.running.is_none() { typed.trim_start() } else { typed };
         accepts_lisp && matches!(lisp_token_end(rest), Some(None))
+    }
+
+    /// Whether the running command asks for names, which may be typed in double quotes.
+    fn takes_quoted_names(&self) -> bool {
+        self.current_prompt().is_some_and(|p| p.quoted_names)
     }
 
     /// One line of input: each space ends an input and an empty input (two spaces in a row, a
@@ -67,7 +75,7 @@ impl Session {
                     let id = cmd::resolve_alias(&name.to_ascii_lowercase());
                     let r = self.execute(&id, &params)?;
                     if !r.is_null() {
-                        self.echo(r.to_string());
+                        self.echo_result(&id, r);
                     }
                     return Ok(());
                 }
@@ -75,7 +83,7 @@ impl Session {
                 return self.typed(rest);
             }
             first = false;
-            let (tok, more) = next_token(rest);
+            let (tok, more) = if self.takes_quoted_names() { next_name(rest) } else { next_token(rest) };
             if self.running.is_some() || self.lisp_prompt().is_some() {
                 self.typed(tok)?;
             } else if tok.trim().is_empty() {
@@ -93,6 +101,18 @@ impl Session {
                 Some(more) => rest = more,
                 None => return Ok(()),
             }
+        }
+    }
+
+    /// Echo what a typed `cmd {json}` call of command `id` returned. With no file system a
+    /// plotted or exported file comes back as base64 `data`, which a person can't use: the
+    /// history leaves it out and says how to get a download instead (#134).
+    fn echo_result(&mut self, id: &str, mut r: Value) {
+        let file = self.no_file_system && matches!(id, "plot" | "-plot" | "exportpdf" | "publish" | "pdfbook" | "export");
+        let hidden = file && leave_out_data(&mut r);
+        self.echo(r.to_string());
+        if hidden {
+            self.echo("The file is not shown here. To get it as a file, add \"path\" with a file name.".to_string());
         }
     }
 
@@ -149,6 +169,8 @@ impl Session {
             crate::keyboard::greek_fold(tt)
                 .and_then(|_| cmd::hatch::pattern_named(tt))
                 .or_else(|| self.doc().ok().and_then(|d| cmd::hatch::turkish_pattern_named(d, tt)))
+        } else if prompt.takes_block && self.running.as_ref().is_some_and(|r| r.id == "roomtag") {
+            self.try_doc().and_then(|d| cmd::blocks::block_entry(d, tt)).map(|(key, _)| key.clone()).or_else(|| self.greek_block_name(tt))
         } else if prompt.takes_block {
             self.layout_block_name(tt)
         } else {
@@ -165,6 +187,14 @@ impl Session {
             && !(prompt.accept.number && tt.parse::<f64>().is_ok())
         {
             return self.input(Input::Keyword(k));
+        }
+        // A name in quotes is that name, never a keyword or a point. Quotes that don't hold one are
+        // read as typed, as without this: that uses the prompt up, so what follows on the line does
+        // not answer it (a blank would take the default, which is every name at PURGE).
+        if prompt.quoted_names
+            && let Some(names) = quoted_names(tt)
+        {
+            return self.input(Input::Text(names));
         }
         if prompt.accept.point {
             self.note_tilted_ucs();
@@ -241,8 +271,7 @@ impl Session {
 
     /// Run a script, as AutoCAD reads one: a space or a line end ends an input, and an empty
     /// input (two spaces in a row, a space at the end of a line, an empty line) is Enter. At
-    /// free-text prompts spaces are part of the text, and an input in double quotes keeps its
-    /// spaces and loses the quotes (a file name). Lines starting with `;` are comments.
+    /// free-text prompts spaces are part of the text. Lines starting with `;` are comments.
     ///
     /// A script cannot run a script: the SCRIPT command (or another `cmd {json}` call) inside a
     /// running one is refused, so two files that run each other cannot recurse until the stack dies.
@@ -277,6 +306,19 @@ impl Session {
     }
 }
 
+/// Remove the base64 `data` of a file result: the result's own, and each sheet's or book's
+/// (PUBLISH, PDFBOOK). True when there was any.
+fn leave_out_data(r: &mut Value) -> bool {
+    let take = |v: &mut Value| v.as_object_mut().is_some_and(|o| o.remove("data").is_some());
+    let mut any = take(r);
+    for key in ["sheets", "books"] {
+        for one in r.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
+            any |= take(one);
+        }
+    }
+    any
+}
+
 /// Typed text that is LISP: `(expression)` or `!variable`.
 fn lisp_expression(t: &str) -> bool {
     let t = t.trim();
@@ -284,10 +326,8 @@ fn lisp_expression(t: &str) -> bool {
 }
 
 /// The next command-line input in `rest` and what follows it: up to a space or tab, except that
-/// a LISP expression runs to its closing parenthesis (including comments and quoted strings),
-/// and an input in double quotes keeps the spaces inside it and is passed on without its quotes,
-/// whatever prompt it answers (`"site plans/a.png"` is `site plans/a.png`). With no closing
-/// quote, spaces split the input as usual; `""` stays as it is.
+/// a LISP expression runs to its closing parenthesis (spaces, quoted strings and comments
+/// inside it).
 fn next_token(rest: &str) -> (&str, Option<&str>) {
     match lisp_token_end(rest) {
         Some(Some(end)) => {
@@ -297,20 +337,92 @@ fn next_token(rest: &str) -> (&str, Option<&str>) {
         }
         // Unbalanced: all of it (the reader reports the error).
         Some(None) => (rest, None),
-        None => {
-            // A quoted input ends at the first space or tab after its closing quote (at `close`).
-            let close = rest.strip_prefix('"').and_then(|r| r.find('"')).map(|i| i + 1);
-            let from = close.map_or(0, |c| c + 1);
-            let (tok, more) = match rest[from..].find([' ', '\t']) {
-                Some(i) => (&rest[..from + i], Some(&rest[from + i + 1..])),
-                None => (rest, None),
-            };
-            match close {
-                // The whole input is in the quotes, and there is something in them.
-                Some(c) if c > 1 && tok.len() == c + 1 => (&rest[1..c], more),
-                _ => (tok, more),
+        None => match rest.split_once([' ', '\t']) {
+            Some((tok, more)) => (tok, Some(more)),
+            None => (rest, None),
+        },
+    }
+}
+
+/// A list of names as typed at a prompt that asks for names ([`crate::Prompt::quoted_names`]).
+#[derive(Default)]
+struct TypedNames {
+    /// The names without the quotes around them.
+    text: String,
+    /// Whether any name was in quotes.
+    quoted: bool,
+    /// Whether the last quote is still open.
+    open: bool,
+    /// Whether some pair of quotes holds nothing, a comma (the commands split a list at its
+    /// commas, so it would name other objects), a space at either end (the commands trim a name,
+    /// so it would name another one) or is followed by text that is not a comma.
+    bad: bool,
+    /// Whether some pair of quotes holds a comma: the part of `bad` that splitting the list would
+    /// turn into other names.
+    comma: bool,
+    /// Where the input ended: the first space outside quotes.
+    end: Option<usize>,
+}
+
+/// Reads names separated by commas, each of which may be in double quotes, up to the first space
+/// outside them (`to_space`) or to the end. A quote inside a name (`3"pipe`) is part of it.
+fn typed_names(typed: &str, to_space: bool) -> TypedNames {
+    let mut out = TypedNames::default();
+    let mut name_starts = true;
+    // Where in `out.text` the name in the quotes last opened starts.
+    let mut start = 0;
+    // Whether the character before is the closing quote of a name.
+    let mut closed = false;
+    for (i, c) in typed.char_indices() {
+        match c {
+            '"' if out.open => {
+                let name = &out.text[start..];
+                out.open = false;
+                closed = true;
+                out.bad |= name.is_empty() || name.trim() != name;
+            }
+            _ if out.open => {
+                out.comma |= c == ',';
+                out.bad |= c == ',';
+                out.text.push(c);
+            }
+            '"' if name_starts => {
+                (out.open, out.quoted, name_starts) = (true, true, false);
+                start = out.text.len();
+            }
+            ' ' | '\t' if to_space => {
+                out.end = Some(i);
+                break;
+            }
+            _ => {
+                out.bad |= closed && c != ',';
+                closed = false;
+                name_starts = c == ',' || (name_starts && c.is_whitespace());
+                out.text.push(c);
             }
         }
+    }
+    out
+}
+
+/// The names in `typed` without their quotes; `None` when none is in quotes, a quote is not
+/// closed, or some quotes do not hold a name (see [`TypedNames::bad`]).
+fn quoted_names(typed: &str) -> Option<String> {
+    let names = typed_names(typed, false);
+    (names.quoted && !names.open && !names.bad).then_some(names.text)
+}
+
+/// [`next_token`] where names are asked for: a space inside quotes belongs to the name. Quotes
+/// that are never closed or hold a comma are ordinary characters, so a space in them ends the
+/// input: kept together, `"a b,*"` would be a list with every name in it. Quotes that hold no name for another reason (a space at an end,
+/// text right after them) stay together too, so that no part of them answers a prompt that is
+/// still open after refusing the whole; the command gets them as typed.
+fn next_name(rest: &str) -> (&str, Option<&str>) {
+    let names = typed_names(rest, true);
+    match names.end {
+        _ if !names.quoted || names.open || names.comma => next_token(rest),
+        Some(i) => (&rest[..i], rest.get(i + 1..)),
+        None => (rest, None),
     }
 }
 
@@ -396,21 +508,6 @@ mod tests {
         s.cmdline("(getpoint)").unwrap();
         assert!(!s.space_is_text("(+ 1"));
         s.cancel();
-    }
-
-    /// A quoted input reaches any command's prompt whole and without its quotes, not only -IMAGE's:
-    /// a layer name with a space, typed on one line.
-    #[test]
-    fn a_quoted_input_reaches_the_prompt_without_its_quotes() {
-        let mut s = Session::new();
-        s.cmdline("-LAYER M \"North wall\" ").unwrap();
-        assert!(s.running.is_none(), "{}", s.prompt_text());
-        let d = s.doc().unwrap();
-        assert!(d.layer("North wall").is_some(), "{:?}", s.log);
-        assert_eq!(d.header.str("CLAYER", "0"), "North wall");
-        // Not closed, or more after the closing quote: spaces split it as before.
-        assert_eq!(next_token("\"a b"), ("\"a", Some("b")));
-        assert_eq!(next_token("\"a b\"c d"), ("\"a b\"c", Some("d")));
     }
 
     /// SOLİD is the keys of Solid at HATCH's pattern prompt, which takes no scale; once a loaded

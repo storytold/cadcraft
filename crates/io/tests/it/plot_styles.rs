@@ -134,8 +134,8 @@ fn pdf_applies_a_named_table_from_the_drawing() {
 }
 
 /// A table with exact `#RRGGBB` entries is saved as payload version 2, so a build that knows only
-/// version 1 refuses the record instead of keeping the 255 indexed styles; tables without them
-/// stay at version 1.
+/// version 1 doesn't read it as its 255 indexed styles; tables without them stay at version 1, in
+/// the record that build reads.
 #[test]
 fn exact_rgb_tables_are_written_as_a_newer_payload_version() {
     use cadcraft_doc::{PlotStyle, PlotStyleTable};
@@ -146,6 +146,48 @@ fn exact_rgb_tables_are_written_as_a_newer_payload_version() {
     exact.styles.push(PlotStyle { name: "#3478B6".into(), color: Some(cadcraft_color::Rgb(1, 2, 3)), ..PlotStyle::default() });
     d.plot_style_tables.push(exact);
     let text = write_dxf(&d);
-    assert!(text.contains("{\"version\":2,") && !text.contains("{\"version\":1,"));
+    let (first, second) = (text.find("{\"version\":1,").unwrap(), text.find("{\"version\":2,").unwrap());
+    assert!(text[first..second].contains("monochrome.ctb") && !text[first..second].contains("grayscale.ctb"));
     assert_eq!(read_dxf(text.as_bytes()).unwrap().plot_style_tables, d.plot_style_tables);
+    // The DWG bridge is unavailable on wasm and FreeBSD ARM64.
+    if cfg!(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))) {
+        cadcraft_io::dwg_worker::allow_in_process();
+        let dwg = cadcraft_io::write(&d, "x.dwg").unwrap();
+        assert_eq!(cadcraft_io::read(&dwg, "x.dwg").unwrap().plot_style_tables, d.plot_style_tables);
+    }
+}
+
+/// A file can hold two tables of one name (the app makes no such pair), and page setups use the
+/// first. Saving keeps it the first, whichever of them has exact `#RRGGBB` entries.
+#[test]
+fn saving_keeps_which_of_two_tables_of_one_name_is_used() {
+    use cadcraft_doc::{PlotStyle, PlotStyleTable, plot_style_table};
+    let plain = PlotStyleTable::color_dependent("own.ctb", "", |_| None);
+    let mut exact = PlotStyleTable::color_dependent("OWN.CTB", "", |_| None);
+    exact.styles.push(PlotStyle { name: "#3478B6".into(), ..PlotStyle::default() });
+    let other = PlotStyleTable::builtin("monochrome.ctb").unwrap();
+    for [first, second] in [[&exact, &plain], [&plain, &exact]] {
+        let mut d = Drawing::new_metric();
+        d.plot_style_tables = vec![first.clone(), second.clone(), other.clone()];
+        let back = read_dxf(write_dxf(&d).as_bytes()).unwrap();
+        assert_eq!(plot_style_table(&back, "own.ctb").as_ref(), Some(first));
+        // None of them is lost, and saving again changes nothing.
+        assert_eq!(back.plot_style_tables.len(), 3);
+        assert_eq!(read_dxf(write_dxf(&back).as_bytes()).unwrap().plot_style_tables, back.plot_style_tables);
+    }
+}
+
+/// The reader trims table names, so two names that differ only by surrounding spaces are one name
+/// to the writer too.
+#[test]
+fn saving_keeps_which_of_two_tables_is_used_when_names_differ_by_spaces() {
+    use cadcraft_doc::{PlotStyle, PlotStyleTable, plot_style_table};
+    let mut exact = PlotStyleTable::color_dependent("own.ctb", "", |_| None);
+    exact.styles.push(PlotStyle { name: "#3478B6".into(), ..PlotStyle::default() });
+    let plain = PlotStyleTable::color_dependent(" own.ctb ", "", |_| None);
+    let mut d = Drawing::new_metric();
+    d.plot_style_tables = vec![exact.clone(), plain];
+    let back = read_dxf(write_dxf(&d).as_bytes()).unwrap();
+    assert_eq!(back.plot_style_tables.len(), 2);
+    assert_eq!(plot_style_table(&back, "own.ctb").as_ref(), Some(&exact));
 }

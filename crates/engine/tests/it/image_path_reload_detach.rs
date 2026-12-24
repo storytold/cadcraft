@@ -208,6 +208,20 @@ fn the_command_line_form_keeps_a_quoted_path_with_spaces() {
     assert_eq!((r["path"].clone(), r["status"].clone()), (json!("site plans/north logo.png"), json!("Loaded")), "the whole path, read: {r}");
 }
 
+/// The names prompt reads a name in quotes as the prompts for layer names do: one with a space
+/// fits on the line with the command.
+#[test]
+fn the_command_line_form_keeps_a_quoted_name_with_spaces() {
+    let dir = folder("cmdline-name");
+    let mut s = session_in(&dir);
+    put(&mut s, "a.png", "north logo");
+    put(&mut s, "b.png", "north");
+    s.cmdline("-image detach \"north logo\"").unwrap();
+    assert!(s.current_prompt().is_none(), "the command ended");
+    assert_eq!(row(&mut s, "north logo"), Value::Null, "{:?}", s.log);
+    assert_ne!(row(&mut s, "north"), Value::Null, "only the image so named");
+}
+
 #[test]
 fn path_and_detach_are_undone() {
     let dir = folder("undo");

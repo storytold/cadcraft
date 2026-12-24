@@ -261,16 +261,18 @@ fn zoom_dynamic_places_and_sizes_the_view_box() {
 fn zoomfactor_scales_the_wheel() {
     let mut s = session();
     assert_eq!(s.execute("getvar", &json!({ "name": "ZOOMFACTOR" })).unwrap()["value"], json!(60));
-    let at60 = s.wheel_zoom_factor(50.0);
+    // One notch, 40 points on the desktop, magnifies by ZOOMFACTOR percent.
+    assert!(close(s.wheel_zoom_factor(40.0), 1.6));
     for bad in [json!(2), json!(101), json!("x")] {
         assert!(s.execute("setvar", &json!({ "name": "ZOOMFACTOR", "value": bad })).is_err());
     }
     s.execute("setvar", &json!({ "name": "ZOOMFACTOR", "value": 100 })).unwrap();
-    let at100 = s.wheel_zoom_factor(50.0);
+    assert!(close(s.wheel_zoom_factor(40.0), 2.0));
+    // Notches multiply, a part of one zooms by its part, and as many back undo them.
+    assert!(close(s.wheel_zoom_factor(120.0), 8.0) && close(s.wheel_zoom_factor(20.0), 2f64.sqrt()));
+    assert!(close(s.wheel_zoom_factor(120.0) * s.wheel_zoom_factor(-120.0), 1.0));
     s.execute("setvar", &json!({ "name": "ZOOMFACTOR", "value": 3 })).unwrap();
-    let at3 = s.wheel_zoom_factor(50.0);
-    assert!(at100 > at60 && at60 > at3 && at3 > 1.0, "{at3} {at60} {at100}");
-    assert!(close(s.wheel_zoom_factor(-50.0), 1.0 / at3));
+    assert!(close(s.wheel_zoom_factor(40.0), 1.03) && close(s.wheel_zoom_factor(-40.0), 1.0 / 1.03));
     assert_eq!(s.wheel_zoom_factor(f64::INFINITY), 1.0);
 }
 
@@ -313,4 +315,31 @@ fn restoring_a_views_layer_snapshot_keeps_the_current_layer_thawed() {
     let frozen = |name: &str| s.doc().unwrap().layer(name).unwrap().frozen;
     assert!(!frozen("GUIDE"), "the current layer");
     assert!(frozen("OTHER"), "the snapshot is restored on the other layers");
+}
+
+/// A 3D view from a file keeps its direction through a rename, but a view saved again in CADCraft
+/// is the plan view on screen; undo brings the 3D one back.
+#[test]
+fn a_3d_view_saved_again_becomes_a_plan_view() {
+    let mut s = session();
+    let view3d = cadcraft_doc::View3d {
+        direction: cadcraft_doc::geom::Vec3::new(1.0, 1.0, 1.0),
+        target: cadcraft_doc::geom::Vec3::ZERO,
+        center: Vec2::new(5.0, 5.0),
+        lens_length: 50.0,
+        front_clip: 0.0,
+        back_clip: 0.0,
+        mode: 0,
+    };
+    let iso = cadcraft_doc::NamedView { name: "ISO".into(), height: 60.0, width: 90.0, view3d: Some(view3d), ..Default::default() };
+    s.doc_mut().unwrap().views.push(iso);
+    s.execute("rename", &json!({ "table": "view", "from": "ISO", "to": "Corner" })).unwrap();
+    let kept = |s: &Session| s.doc().unwrap().views.iter().find(|v| v.name.eq_ignore_ascii_case("corner")).unwrap().view3d;
+    assert_eq!(kept(&s), Some(view3d));
+    for again in [json!({ "option": "save", "name": "corner" }), json!({ "option": "window", "name": "corner", "p1": [0, 0], "p2": [40, 10] })] {
+        s.execute("view", &again).unwrap();
+        assert_eq!(kept(&s), None, "{again}");
+        s.undo().unwrap();
+        assert_eq!(kept(&s), Some(view3d), "undo of {again}");
+    }
 }
