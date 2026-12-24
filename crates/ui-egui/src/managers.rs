@@ -644,7 +644,7 @@ fn page_setup(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
                         ui.end_row();
                     }
                     if changed {
-                        action = Some(("pagesetup", json!({ "layout": name, "window": [[win[0], win[1]], [win[2], win[3]]] })));
+                        action = Some(("pagesetup", pagesetup_change(&chosen, name, "window", json!([[win[0], win[1]], [win[2], win[3]]]))));
                     }
                     if cadcraft_render::paper::window_from_array(page.plot_window).is_err() {
                         ui.label("");
@@ -1333,6 +1333,16 @@ struct PlotState {
     offset_mm: [f64; 2],
 }
 
+/// Load the dialog's `target` page setup, its window squared to the current Model view, and
+/// start without an area edit. Every reload of `st.page` goes through here so a previous
+/// sheet's window or area-change flag never carries over.
+fn reload_plot_page(d: &cadcraft_doc::Drawing, view_twist: f64, st: &mut PlotState) {
+    let target = st.target.clone();
+    st.page = plot_page(d, &target);
+    (st.window, st.twist) = plot_window_in_view(d, &target, &st.page, view_twist);
+    st.area_changed = false;
+}
+
 /// The page setup a plot of `target` starts from: the layout's (keeping its stored `plot_area`
 /// intact until changed), or model-space defaults (fitted extents on A4 in metric drawings, ANSI A
 /// otherwise).
@@ -1615,7 +1625,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     // Layouts deleted since the dialog was last open drop out of the ticked sheets.
     let current = app.session.layout_space().tab_name().to_string();
     if sync_sheets(&mut st.sheets, &mut st.target, &targets, &current) {
-        st.page = plot_page(d, &st.target);
+        reload_plot_page(d, view_twist, &mut st);
     }
     let model = st.target == "Model";
     let choices = PageChoices::new(ctx, d);
@@ -1649,11 +1659,9 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
             egui::ComboBox::from_id_salt("plot_layout").selected_text(shown(&st.target)).width(190.0).show_ui(ui, |ui| {
                 for n in &targets {
                     if ui.selectable_label(*n == st.target, shown(n)).clicked() && (*n != st.target || st.sheets.len() > 1) {
-                        st.page = plot_page(d, n);
-                        (st.window, st.twist) = plot_window_in_view(d, n, &st.page, view_twist);
                         st.target = n.clone();
-                        st.area_changed = false;
                         st.sheets = vec![n.clone()];
+                        reload_plot_page(d, view_twist, &mut st);
                     }
                 }
             });
@@ -1665,9 +1673,8 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                 if ui.small_button(crate::tl!("All layouts")).on_hover_text(crate::tl!("Every layout, in tab order (not the Model tab)")).clicked() {
                     st.sheets = targets.iter().filter(|n| *n != "Model").cloned().collect();
                     if let Some(first) = st.sheets.first().cloned() {
-                        st.page = plot_page(d, &first);
                         st.target = first;
-                        (st.window, st.twist) = plot_window_in_view(d, &st.target, &st.page, view_twist);
+                        reload_plot_page(d, view_twist, &mut st);
                     }
                 }
                 if ui.small_button(crate::tl!("Only this one")).clicked() {
@@ -1681,8 +1688,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                         toggle_sheet(&mut st.sheets, &targets, n, on);
                         // The target stays one of the ticked sheets: the dialog edits and previews it.
                         if sync_sheets(&mut st.sheets, &mut st.target, &targets, &current) {
-                            st.page = plot_page(d, &st.target);
-                            (st.window, st.twist) = plot_window_in_view(d, &st.target, &st.page, view_twist);
+                            reload_plot_page(d, view_twist, &mut st);
                         }
                     }
                 }
@@ -1760,7 +1766,9 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
             || !page_is_svg(&st.page, &choices)
             || cadcraft_render::paper::PlotArea::for_layout(&st.page.plot_area) == cadcraft_render::paper::PlotArea::Layout;
         let valid_window = !st.page.plot_area.eq_ignore_ascii_case("window") || cadcraft_render::paper::window_from_array(st.window).is_ok();
-        let window_ok = svg_area_ok && valid_window;
+        // Several sheets each plot with their own page setup, so the hidden target window cannot
+        // block OK (or Preview): only the single-sheet settings are validated here.
+        let window_ok = several || (svg_area_ok && valid_window);
         let disabled_why = if !svg_area_ok {
             crate::tl!("CADCraft SVG plots a layout's whole sheet: choose Layout, or plot with PDF or PNG.")
         } else {
@@ -2267,6 +2275,118 @@ mod plot_dialog_tests {
         assert!(apply.accesskit_node().is_disabled(), "Apply to Layout must be disabled when window is degenerate");
     }
 
+    /// With several sheets ticked each plots its own page setup; a degenerate hidden window on
+    /// the target sheet must not disable OK.
+    #[test]
+    fn plot_dialog_ok_stays_enabled_when_several_sheets_are_ticked() {
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT, Queryable},
+        };
+
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        app.run("layout.set", json!({ "name": "Layout1" })).unwrap();
+        let mut st = state("Layout1");
+        st.generation = PLOT_GEN.load(Ordering::Relaxed);
+        st.uid = drawing_uid(&app);
+        st.sheets = vec!["Layout1".into(), "Layout2".into()];
+        st.page.plot_area = "window".into();
+        st.window = [0.0, 0.0, 0.0, 0.0];
+
+        let mut h = Harness::builder().with_size(egui::vec2(720.0, 620.0)).with_accessibility_check(false).build_ui_state(
+            |ui, (app, open): &mut (CadApp, bool)| {
+                let _ = plot(app, ui.ctx(), open);
+            },
+            (app, true),
+        );
+        set_temp(&h.ctx, "plot_state", st);
+        h.run_steps(3);
+        let ok = h.get_by_role_and_label(egui::accesskit::Role::Button, "OK");
+        assert!(!ok.accesskit_node().is_disabled(), "OK must stay enabled for several sheets with their own page setups");
+    }
+
+    /// Reloading the page setup resets both the area-change flag and the window/twist, including
+    /// the deleted-target sync, "All layouts", and unticking the target sheet.
+    #[test]
+    fn plot_dialog_reloads_clear_the_area_flag_and_window() {
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        let setup = |app: &mut CadApp| {
+            app.run("pagesetup", json!({ "layout": "Layout1", "plotArea": "window", "window": [[10, 20], [60, 45]] })).unwrap();
+            app.run("pagesetup", json!({ "layout": "Layout2", "plotArea": "window", "window": [[100, 200], [300, 400]] })).unwrap();
+        };
+        let build = |app: CadApp, st: PlotState| {
+            let mut h = Harness::builder().with_size(egui::vec2(720.0, 620.0)).with_accessibility_check(false).build_ui_state(
+                |ui, (app, open): &mut (CadApp, bool)| {
+                    let _ = plot(app, ui.ctx(), open);
+                },
+                (app, true),
+            );
+            set_temp(&h.ctx, "plot_state", st);
+            h.run_steps(3);
+            h
+        };
+
+        // First sync: the target layout was deleted, so the dialog falls back to Layout2.
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        setup(&mut app);
+        let mut st = state("Layout1");
+        st.generation = PLOT_GEN.load(Ordering::Relaxed);
+        st.uid = drawing_uid(&app);
+        st.target = "Gone".into();
+        st.sheets = vec!["Gone".into(), "Layout2".into()];
+        st.window = [0.0, 0.0, 1.0, 1.0];
+        st.twist = 0.5;
+        st.area_changed = true;
+        let h = build(app, st);
+        let st = temp::<PlotState>(&h.ctx, "plot_state").unwrap();
+        assert_eq!((st.target.as_str(), st.sheets.as_slice()), ("Layout2", &["Layout2".to_string()][..]));
+        assert_eq!(st.window, [100.0, 200.0, 300.0, 400.0]);
+        assert!(!st.area_changed, "a reloaded page must not keep the old area edit");
+
+        // "All layouts" reloads the first layout and clears both stale fields.
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        setup(&mut app);
+        let mut st = state("Model");
+        st.generation = PLOT_GEN.load(Ordering::Relaxed);
+        st.uid = drawing_uid(&app);
+        st.sheets = vec!["Model".into(), "Layout2".into()];
+        st.window = [0.0, 0.0, 1.0, 1.0];
+        st.twist = 0.5;
+        st.area_changed = true;
+        let mut h = build(app, st);
+        h.get_by_label("Plot several sheets").click();
+        h.run_steps(2);
+        h.get_by_label("All layouts").click();
+        h.run_steps(3);
+        let st = temp::<PlotState>(&h.ctx, "plot_state").unwrap();
+        assert_eq!(st.target, "Layout1");
+        assert_eq!(st.window, [10.0, 20.0, 60.0, 45.0]);
+        assert_eq!(st.twist, 0.0);
+        assert!(!st.area_changed, "All layouts reloads the page setup");
+
+        // Unticking the target sheet moves to Layout2 and reloads its window and area flag.
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        setup(&mut app);
+        let mut st = state("Layout1");
+        st.generation = PLOT_GEN.load(Ordering::Relaxed);
+        st.uid = drawing_uid(&app);
+        st.sheets = vec!["Layout1".into(), "Layout2".into()];
+        st.window = [0.0, 0.0, 1.0, 1.0];
+        st.twist = 0.5;
+        st.area_changed = true;
+        let mut h = build(app, st);
+        h.get_by_label("Plot several sheets").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Layout1").click();
+        h.run_steps(3);
+        let st = temp::<PlotState>(&h.ctx, "plot_state").unwrap();
+        assert_eq!((st.target.as_str(), st.sheets.as_slice()), ("Layout2", &["Layout2".to_string()][..]));
+        assert_eq!(st.window, [100.0, 200.0, 300.0, 400.0]);
+        assert_eq!(st.twist, 0.0);
+        assert!(!st.area_changed, "ticking sheets reloads the page setup");
+    }
+
     #[test]
     fn pagesetup_window_corner_ids_are_distinct_per_layout() {
         use egui_kittest::{
@@ -2648,6 +2768,8 @@ mod page_setup_selection_tests {
         assert_eq!(one, json!({ "layout": "Layout1", "paper": "A3" }));
         let many = pagesetup_change(&["Layout1".to_string(), "Sheet 3".to_string()], "Sheet 3", "plotStyleTable", json!("monochrome.ctb"));
         assert_eq!(many, json!({ "layouts": ["Layout1", "Sheet 3"], "plotStyleTable": "monochrome.ctb" }));
+        let window = pagesetup_change(&["Layout1".to_string(), "Sheet 3".to_string()], "Sheet 3", "window", json!([[0, 0], [10, 10]]));
+        assert_eq!(window, json!({ "layouts": ["Layout1", "Sheet 3"], "window": [[0, 0], [10, 10]] }));
         // And the engine takes exactly that.
         let mut app = crate::CadApp::new(cadcraft_engine::Session::default(), crate::Services::default());
         app.run("layout.new", json!({ "name": "Sheet 3" })).unwrap();

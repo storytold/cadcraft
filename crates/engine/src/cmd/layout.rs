@@ -1373,22 +1373,7 @@ fn plot_area_turned(
     live_display: bool,
     per_sheet: bool,
 ) -> Result<(String, Option<Bounds2>, Option<f64>)> {
-    let (area, window) = plot_area(s, p, cmd, space, live_display, per_sheet)?;
-    if area == "window"
-        && window.is_some()
-        && *space == Space::Model
-        && let Some(t) = sent_twist(p)
-        && let Some((a, b)) = plot_window_corners(p, cmd)?
-    {
-        let t = t.as_f64().filter(|t| t.is_finite()).ok_or_else(|| bad(cmd, "`twist` must be a number of degrees"))?;
-        let twist = super::plotters::window_twist(t);
-        let w = Bounds2::new(a.rotate(twist), b.rotate(twist));
-        if !super::plotters::has_area(&w, twist) {
-            return Err(bad(cmd, "the plot area is empty"));
-        }
-        return Ok((area, Some(w), Some(twist)));
-    }
-    Ok((area, window, None))
+    plot_area_with_twist(s, p, cmd, space, live_display, per_sheet, sent_twist(p))
 }
 
 /// The area a plot covers, as the plotter's `plotArea` and an explicit window: the page setup's
@@ -1396,6 +1381,22 @@ fn plot_area_turned(
 /// model `limits`. With `per_sheet`, the options go to several sheets: a window or display the
 /// caller did not give explicitly is left for each sheet to resolve.
 fn plot_area(s: &Session, p: &Value, cmd: &str, space: &Space, live_display: bool, per_sheet: bool) -> Result<(String, Option<Bounds2>)> {
+    plot_area_with_twist(s, p, cmd, space, live_display, per_sheet, None).map(|(area, window, _)| (area, window))
+}
+
+/// [`plot_area`] with the `twist` a caller may send with a Model `window`. The raw corners must
+/// be finite; for a twisted Model window they are in the frame of the view it was picked in, so
+/// their non-degeneracy is checked after turning them into that view's coordinates: two world
+/// corners with the same X or Y can still form a valid window in a turned view.
+fn plot_area_with_twist(
+    s: &Session,
+    p: &Value,
+    cmd: &str,
+    space: &Space,
+    live_display: bool,
+    per_sheet: bool,
+    sent_twist: Option<&Value>,
+) -> Result<(String, Option<Bounds2>, Option<f64>)> {
     use cadcraft_render::paper::PlotArea;
     let model = matches!(space, Space::Model);
     let asked = match str_param(p, "plotArea") {
@@ -1407,7 +1408,44 @@ fn plot_area(s: &Session, p: &Value, cmd: &str, space: &Space, live_display: boo
         Space::Model => cadcraft_render::paper::model_page(d),
         Space::Paper(n) => d.layout(n).map(|l| l.page.clone()).ok_or_else(|| bad(cmd, format!("no layout `{n}`")))?,
     };
-    let window = plot_window_param(p, cmd)?;
+    let raw = plot_window_corners(p, cmd)?;
+    let asked_area = match asked {
+        Some(a) => a,
+        // An explicit rectangle is a window plot when the caller names no area.
+        None if raw.is_some() => PlotArea::Window,
+        None if model => PlotArea::Extents,
+        None => PlotArea::for_layout(&page.plot_area),
+    };
+    let twist = if model && asked_area == PlotArea::Window && raw.is_some() {
+        match sent_twist {
+            Some(t) => {
+                let degrees = t.as_f64().filter(|t| t.is_finite()).ok_or_else(|| bad(cmd, "`twist` must be a number of degrees"))?;
+                Some(super::plotters::window_twist(degrees))
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+    let window = match raw {
+        None => None,
+        Some((a, b)) => match twist {
+            Some(twist) => {
+                if !a.is_finite() || !b.is_finite() {
+                    return Err(bad(cmd, "the plot window needs four finite coordinates"));
+                }
+                let w = Bounds2::new(a.rotate(twist), b.rotate(twist));
+                if !w.min.is_finite() || !w.max.is_finite() || !(w.width().is_finite() && w.height().is_finite()) {
+                    return Err(bad(cmd, "the plot window is too large: its width and height must be finite"));
+                }
+                if !super::plotters::has_area(&w, twist) {
+                    return Err(bad(cmd, "the plot area is empty"));
+                }
+                Some(w)
+            }
+            None => Some(cadcraft_render::paper::window_from_corners(a, b).map_err(|e| bad(cmd, e))?),
+        },
+    };
     let area = match asked {
         Some(a) => a,
         // An explicit rectangle is a window plot when the caller names no area.
@@ -1421,11 +1459,11 @@ fn plot_area(s: &Session, p: &Value, cmd: &str, space: &Space, live_display: boo
     if per_sheet && (p.get("plotArea").is_some() || p.get("window").is_some()) {
         match area {
             PlotArea::Limits => return Err(bad(cmd, "`plotArea` limits is only available in Model space")),
-            PlotArea::Layout => return Ok(("layout".to_string(), None)),
-            PlotArea::Extents => return Ok(("extents".to_string(), None)),
-            PlotArea::Window => return Ok(("window".to_string(), window)),
+            PlotArea::Layout => return Ok(("layout".to_string(), None, None)),
+            PlotArea::Extents => return Ok(("extents".to_string(), None, None)),
+            PlotArea::Window => return Ok(("window".to_string(), window, twist.filter(|_| window.is_some()))),
             // A single current sheet's display keeps its live view below; other sheets fall back.
-            PlotArea::Display if !live_display => return Ok(("display".to_string(), None)),
+            PlotArea::Display if !live_display => return Ok(("display".to_string(), None, None)),
             PlotArea::Display => {}
         }
     }
@@ -1440,7 +1478,8 @@ fn plot_area(s: &Session, p: &Value, cmd: &str, space: &Space, live_display: boo
         PlotArea::Display => ("display".to_string(), frame.window),
         PlotArea::Limits => ("window".to_string(), frame.window),
     };
-    Ok((area, window))
+    let twist = twist.filter(|_| area == "window" && window.is_some());
+    Ok((area, window, twist))
 }
 
 /// The current view of `space` as a drawing-space rectangle, using the viewport's aspect;

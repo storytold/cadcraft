@@ -230,6 +230,19 @@ fn stored_view_area_on_layout_plots_sheet_without_overwriting_to_display() {
     assert_eq!(s.doc().unwrap().layout("Sheet").unwrap().page.plot_area, "view");
 }
 
+/// A turned Model window is a rectangle in the view it was picked in: world corners sharing X
+/// still plot when the twist makes them a real rectangle, and only a window degenerate in the
+/// turned view is refused.
+#[test]
+fn a_twisted_model_window_with_world_corners_sharing_x_plots() {
+    let mut s = session();
+    let dir = TempDir::new("plot-layout-twisted-model-window");
+    let r = plot(&mut s, &dir, json!({"layout": "Model", "plotArea": "window", "window": [[0, 0], [0, 10]], "twist": 45}));
+    assert_eq!(r["pages"], json!(1), "{r}");
+    let err = s.execute("plot", &json!({"layout": "Model", "plotArea": "window", "window": [[0, 0], [1, 1]], "twist": 45})).unwrap_err().to_string();
+    assert!(err.contains("window") || err.contains("area"), "{err}");
+}
+
 #[test]
 fn stored_degenerate_window_falls_back_to_sheet_for_default_plot_and_exportpdf_all() {
     let mut s = session();

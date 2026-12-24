@@ -607,6 +607,31 @@ fn a_plot_area_resolves_per_sheet_and_a_dead_view_is_none() {
     assert_eq!(current_view(&s, &Space::Paper("Never".into())), None);
 }
 
+/// A Model window sent with a twist is validated in the turned view's coordinates: two world
+/// corners that share X or Y can be a real rectangle after the turn, while corners that line up
+/// in the turned view must still be refused.
+#[test]
+fn a_twisted_model_window_is_judged_after_rotation() {
+    let s = session_with_model();
+    let turned = json!({ "plotArea": "window", "window": [[0, 0], [0, 10]], "twist": 45.0 });
+    let (area, window, twist) = plot_area_turned(&s, &turned, "plot", &Space::Model, true, false).unwrap();
+    assert_eq!(area, "window");
+    let twist = twist.expect("the twist is kept with the window");
+    let w = window.expect("the twisted window");
+    let expected = Bounds2::new(Vec2::ZERO.rotate(twist), Vec2::new(0.0, 10.0).rotate(twist));
+    assert!((w.min.dist(expected.min) < 1e-9 && w.max.dist(expected.max) < 1e-9), "turn corners into view coordinates: {w:?} != {expected:?}");
+    assert!(w.width() > 0.0 && w.height() > 0.0 && w.width() * w.height() > 1.0, "the view rectangle has area: {w:?}");
+
+    // With the same 45 degree twist, (0, 0)..(1, 1) collapses to a line in view coordinates.
+    for corners in [json!([[0, 0], [1, 1]]), json!([[0, 0], [1, -1]]), json!([[0, 0], [0, 0]])] {
+        let p = json!({ "plotArea": "window", "window": corners, "twist": 45.0 });
+        assert!(plot_area_turned(&s, &p, "plot", &Space::Model, true, false).is_err(), "{corners} is degenerate after the turn");
+    }
+    // Without a twist, raw world degeneracy is still refused.
+    let p = json!({ "plotArea": "window", "window": [[0, 0], [0, 10]] });
+    assert!(plot_area_turned(&s, &p, "plot", &Space::Model, true, false).is_err());
+}
+
 #[test]
 fn hostile_layout_params() {
     let mut s = session_with_model();
