@@ -1928,6 +1928,7 @@ pub(super) fn tags_kept_for(
     if let Some(name) = d.header.get("CMLEADERSTYLE").and_then(HVal::as_str) {
         xrecords.push((dxf_ext::MLEADER_STYLE_KEY.into(), w.h(), vec![name.to_string()]));
     }
+    xrecords.extend(d.header.get(dxf_ext::OLDER_STYLES_KEY).map(|_| (dxf_ext::OLDER_STYLES_KEY.into(), w.h(), vec!["1".into()])));
     let ucs_name = model_ucs(d).name;
     if !ucs_name.is_empty() {
         xrecords.push((dxf_ext::UCS_NAME_KEY.into(), w.h(), vec![ucs_name]));
