@@ -559,7 +559,7 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
                 painter.rect_stroke(r, 0.0, heavy, egui::StrokeKind::Middle);
             }
         }
-        if let Ok(st) = app.session.state() {
+        if let (Ok(st), Ok(doc)) = (app.session.state(), app.session.shown_doc()) {
             // A clipped viewport's outline bounds (its outline is masked when `masked`).
             let bounds = active_clip.as_ref().map_or(r, |c| {
                 let b = c.bounds();
@@ -572,7 +572,7 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
             } else if let Some(h) = c.hover
                 && !sel.contains(&h)
             {
-                c.vp_hover.update(st, &[h], scale);
+                c.vp_hover.update(st, &doc, &[h], scale);
                 let list = &c.vp_hover.list;
                 draw_highlight(&clipped, &xf, list, &(0..list.prims.len()).collect::<Vec<_>>(), t.hover, preview_look);
             }
@@ -580,7 +580,7 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
                 && !sel.is_empty()
             {
                 draw_anno_others(&mut c.anno_others, &app.session, &clipped, &xf, sel, look);
-                c.vp_sel.update(st, sel, scale);
+                c.vp_sel.update(st, &doc, sel, scale);
                 let list = &c.vp_sel.list;
                 let all = || (0..list.prims.len()).collect::<Vec<_>>();
                 if c.gpu.is_some() {

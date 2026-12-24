@@ -216,20 +216,21 @@ pub(super) struct AnnoOthers {
 impl AnnoOthers {
     pub(super) fn update(&mut self, session: &cadcraft_engine::Session, sel: &[Handle], scale: f64) -> &DisplayList {
         let tolerance = viewport_highlight_tolerance(scale);
-        let key = session.state().ok().map(|st| {
+        let doc = session.shown_doc().ok();
+        let key = session.state().ok().zip(doc.as_ref()).map(|(st, doc)| {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             let on = session.settings.selectionannodisplay;
             // An unlocked viewport's zoom changes its scale without a new revision.
             let vp_scale = st.anno_view().map(f64::to_bits);
-            (st.uid, st.revision, std::sync::Arc::as_ptr(&st.doc) as usize, tolerance.to_bits(), sel, on, st.mspace, vp_scale).hash(&mut h);
+            (st.uid, st.revision, std::sync::Arc::as_ptr(doc) as usize, tolerance.to_bits(), sel, on, st.mspace, vp_scale).hash(&mut h);
             h.finish()
         });
         if self.key != key {
             let others = session.selection_anno_others();
-            self.list = match session.state() {
-                Ok(st) if !others.is_empty() => {
-                    cadcraft_render::build_entities(&st.doc, others.iter(), &cadcraft_render::Options { tolerance, ..Default::default() })
+            self.list = match &doc {
+                Some(doc) if !others.is_empty() => {
+                    cadcraft_render::build_entities(doc, others.iter(), &cadcraft_render::Options { tolerance, ..Default::default() })
                 }
                 _ => DisplayList::default(),
             };

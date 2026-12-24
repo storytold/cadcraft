@@ -747,19 +747,19 @@ pub(crate) fn matches_filter(q: &str, name: &str) -> bool {
     if !q.contains('*') && !q.contains('?') {
         return name.contains(q);
     }
-    wild(q.as_bytes(), name.as_bytes())
+    wild(&q.chars().collect::<Vec<_>>(), &name.chars().collect::<Vec<_>>())
 }
 
-fn wild(p: &[u8], t: &[u8]) -> bool {
+fn wild(p: &[char], t: &[char]) -> bool {
     let (mut pi, mut ti, mut star, mut mark) = (0usize, 0usize, None::<usize>, 0usize);
     while ti < t.len() {
         match p.get(pi) {
-            Some(b'*') => {
+            Some('*') => {
                 star = Some(pi);
                 pi += 1;
                 mark = ti;
             }
-            Some(&c) if c == b'?' || Some(&c) == t.get(ti) => {
+            Some(&c) if c == '?' || Some(&c) == t.get(ti) => {
                 pi += 1;
                 ti += 1;
             }
@@ -773,7 +773,7 @@ fn wild(p: &[u8], t: &[u8]) -> bool {
             },
         }
     }
-    p.iter().skip(pi).all(|c| *c == b'*')
+    p.iter().skip(pi).all(|c| *c == '*')
 }
 
 #[cfg(test)]
@@ -808,6 +808,7 @@ mod tests {
         assert!(matches_filter("wal", "walls"));
         assert!(matches_filter("w*s", "walls"));
         assert!(matches_filter("?alls", "walls"));
+        assert!(matches_filter("a-?", "a-墙") && !matches_filter("a-??", "a-墙"), "a character, not a byte");
         assert!(!matches_filter("x*", "walls"));
     }
 

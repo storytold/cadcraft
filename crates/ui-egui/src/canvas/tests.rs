@@ -240,22 +240,22 @@ fn viewport_highlight_is_tessellated_once_per_selection_and_zoom_band() {
     let st = cadcraft_engine::DocState::new(d, "highlight", None);
     let points = |l: &DisplayList| l.prims.iter().map(|p| l.points(p).len()).sum::<usize>();
     let (mut sel, mut hover) = (VpHighlight::default(), VpHighlight::default());
-    sel.update(&st, &[a], 10.0);
+    sel.update(&st, &st.doc, &[a], 10.0);
     let (first, segments) = (sel.list_gen, points(&sel.list));
     assert!(!sel.list.prims.is_empty());
     // Every frame of a pan, zooming within the 2x band, and the hover moving: the same list.
-    sel.update(&st, &[a], 10.0);
-    sel.update(&st, &[a], 12.0);
-    hover.update(&st, &[b], 12.0);
-    hover.update(&st, &[a], 12.0);
+    sel.update(&st, &st.doc, &[a], 10.0);
+    sel.update(&st, &st.doc, &[a], 12.0);
+    hover.update(&st, &st.doc, &[b], 12.0);
+    hover.update(&st, &st.doc, &[a], 12.0);
     assert_eq!(sel.list_gen, first);
     // Zooming in past the band tessellates finer.
-    sel.update(&st, &[a], 40.0);
+    sel.update(&st, &st.doc, &[a], 40.0);
     assert_ne!(sel.list_gen, first);
     assert!(points(&sel.list) > segments);
     // A different selection is rebuilt.
     let zoomed = sel.list_gen;
-    sel.update(&st, &[a, b], 40.0);
+    sel.update(&st, &st.doc, &[a, b], 40.0);
     assert_ne!(sel.list_gen, zoomed);
     assert_eq!(sel.list.prims.iter().map(|p| p.handle).collect::<std::collections::BTreeSet<_>>().len(), 2);
 }
@@ -601,7 +601,7 @@ fn the_viewport_highlight_leaves_out_objects_the_viewport_does_not_draw() {
     let (mut app, shown, hidden, a, b) = lines_in_two_viewports();
     /// The objects `highlight` outlines for the selection of both lines.
     fn outlined(app: &CadApp, highlight: &mut VpHighlight, both: [Handle; 2]) -> Vec<Handle> {
-        highlight.update(app.session.state().unwrap(), &both, 10.0);
+        highlight.update(app.session.state().unwrap(), &app.session.shown_doc().unwrap(), &both, 10.0);
         highlight.list.prims.iter().map(|p| p.handle).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
     }
     let both = [shown, hidden];
@@ -618,6 +618,12 @@ fn the_viewport_highlight_leaves_out_objects_the_viewport_does_not_draw() {
     app.session.execute("vplayer", &serde_json::json!({ "handles": [b], "freeze": ["Hidden"] })).unwrap();
     assert_eq!(outlined(&app, &mut highlight, both), [shown]);
     app.session.execute("vplayer", &serde_json::json!({ "handles": [b], "thaw": ["Hidden"] })).unwrap();
+    assert_eq!(outlined(&app, &mut highlight, both), both);
+    // LAYWALK shows only some layers in the drawing area: nothing else is outlined meanwhile.
+    app.session.cmdline("-LAYWALK").unwrap();
+    app.session.cmdline("Hidden").unwrap();
+    assert_eq!(outlined(&app, &mut highlight, both), [hidden]);
+    app.session.cancel();
     assert_eq!(outlined(&app, &mut highlight, both), both);
 }
 
@@ -640,7 +646,7 @@ fn the_viewport_highlight_of_a_reference_leaves_out_the_parts_the_viewport_does_
     assert_eq!(app.session.doc().unwrap().model.handles(), [reference], "the reference must be the one object in model space");
     /// The heights at which `highlight` draws something for the reference.
     fn heights(app: &CadApp, highlight: &mut VpHighlight, reference: Handle) -> Vec<f64> {
-        highlight.update(app.session.state().unwrap(), &[reference], 10.0);
+        highlight.update(app.session.state().unwrap(), &app.session.shown_doc().unwrap(), &[reference], 10.0);
         let mut ys: Vec<f64> = highlight.list.prims.iter().map(|p| highlight.list.points(p)[0].y).collect();
         ys.sort_by(f64::total_cmp);
         ys

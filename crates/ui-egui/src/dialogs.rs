@@ -28,6 +28,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     crate::attentry::show(app, ctx);
     crate::line_editor::show(app, ctx);
     crate::quick::quick_properties(app, ctx);
+    crate::laywalkdlg::end_without_window(app);
     let Some(d) = app.ui.dialog.clone() else { return };
     let mut open = true;
     match d.as_str() {

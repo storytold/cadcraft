@@ -34,7 +34,15 @@ pub struct WalkLayer {
     pub visible: bool,
 }
 
-/// The running LAYWALK, for its window. Layers are named by their lower-case names.
+impl WalkLayer {
+    /// The name the walk knows it by: without regard to ASCII case, as the drawing looks layers up,
+    /// so `Ä` and `ä` are two layers.
+    pub fn key(&self) -> String {
+        key(&self.name)
+    }
+}
+
+/// The running LAYWALK, for its window. Layers are named by their keys ([`WalkLayer::key`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayerWalk {
     /// The drawing's layers by name, ignoring case.
@@ -60,7 +68,7 @@ fn shows(chosen: Option<&HashSet<String>>, held: &HashSet<String>, layer: &WalkL
 }
 
 fn key(name: &str) -> String {
-    name.to_lowercase()
+    name.to_ascii_lowercase()
 }
 
 /// The drawing's layers with how many objects each has.
@@ -95,14 +103,14 @@ fn walk_layers(d: &Drawing) -> Vec<WalkLayer> {
             visible: l.on && !l.frozen,
         })
         .collect();
-    v.sort_by_cached_key(|l| key(&l.name));
+    v.sort_by_cached_key(|l| l.name.to_lowercase());
     v
 }
 
 /// The layers `names` stand for: each a layer's name, else a pattern (`A-*`), without regard to
 /// case. One that matches no layer is refused, so nothing is taken for shown that isn't.
 fn resolve<'a>(layers: &[WalkLayer], names: impl IntoIterator<Item = &'a str>) -> std::result::Result<HashSet<String>, String> {
-    let keys: HashSet<String> = layers.iter().map(|l| key(&l.name)).collect();
+    let keys: HashSet<String> = layers.iter().map(WalkLayer::key).collect();
     let mut out = HashSet::new();
     for n in names.into_iter().map(str::trim).filter(|n| !n.is_empty()) {
         let k = key(n);
@@ -110,7 +118,8 @@ fn resolve<'a>(layers: &[WalkLayer], names: impl IntoIterator<Item = &'a str>) -
             out.insert(k);
             continue;
         }
-        let hits: Vec<&String> = keys.iter().filter(|l| wild_match(l, &k)).collect();
+        let pattern = n.to_lowercase();
+        let hits: Vec<&String> = keys.iter().filter(|l| wild_match(&l.to_lowercase(), &pattern)).collect();
         if hits.is_empty() {
             return Err(format!("No layer matches \"{n}\"."));
         }
@@ -119,7 +128,8 @@ fn resolve<'a>(layers: &[WalkLayer], names: impl IntoIterator<Item = &'a str>) -
     if out.is_empty() { Err("Enter a layer name.".into()) } else { Ok(out) }
 }
 
-/// Put `keep` on and thawed, and turn the other visible layers off. True when that changes one.
+/// Put `keep` on and thawed, and turn the other layers off, the frozen ones too: thawed later, they
+/// stay out of view. True when that changes one.
 fn set_shown(layers: &mut [Layer], keep: &HashSet<String>) -> bool {
     let mut changed = false;
     for l in layers {
@@ -127,7 +137,7 @@ fn set_shown(layers: &mut [Layer], keep: &HashSet<String>) -> bool {
             changed |= !l.on || l.frozen;
             l.on = true;
             l.frozen = false;
-        } else if l.on && !l.frozen {
+        } else if l.on {
             changed = true;
             l.on = false;
         }

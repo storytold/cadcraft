@@ -352,15 +352,29 @@ fn run_current(s: &mut Session, p: &Value) -> Result<Value> {
 /// The header variables that keep a copy of the layers, as JSON: LAYERP's and LAYUNISO's.
 const LAYERP: &str = "CADCRAFT_LAYERP";
 const LAYISO: &str = "CADCRAFT_LAYISO";
+/// The header variable that keeps the current layer of [`LAYERP`]'s copy.
+const LAYERP_CURRENT: &str = "CADCRAFT_LAYERPCURRENT";
 
 fn prev_push(d: &mut cadcraft_doc::Drawing) {
     let snap = serde_json::to_string(&d.layers).unwrap_or_default();
     d.header.set_str(LAYERP, &snap);
+    let current = d.header.str("CLAYER", "0");
+    d.header.set_str(LAYERP_CURRENT, &current);
 }
 
 fn run_layerp(s: &mut Session, _p: &Value) -> Result<Value> {
     let d = s.doc_mut()?;
     let layers: Vec<Layer> = serde_json::from_str(&d.header.str(LAYERP, "")).map_err(|_| bad("layerp", "No previous layer state."))?;
+    // The current layer can't be frozen, so one that was frozen then gives way to the layer that was
+    // current then (LAYWALK thaws a layer and makes it current).
+    let frozen = |name: &str| layers.iter().any(|l| l.frozen && l.name.eq_ignore_ascii_case(name));
+    let then = d.header.str(LAYERP_CURRENT, "");
+    if frozen(&d.header.str("CLAYER", "0"))
+        && !frozen(&then)
+        && let Some(name) = d.layer(&then).map(|l| l.name.clone())
+    {
+        d.header.set_str("CLAYER", &name);
+    }
     // The settings of the layers the drawing has, not the table as it was: a layer keeps the name it
     // was given since, one added since stays and one deleted since doesn't come back.
     restore_layers(d, layers);
@@ -639,6 +653,9 @@ pub(crate) fn rename_in_states(d: &mut cadcraft_doc::Drawing, renames: &std::col
             layers.retain_mut(follow);
             d.header.set_str(key, &serde_json::to_string(&layers).unwrap_or_default());
         }
+    }
+    if let Some(new) = renames.get(&d.header.str(LAYERP_CURRENT, "").to_ascii_lowercase()) {
+        d.header.set_str(LAYERP_CURRENT, new);
     }
     for st in &mut d.layer_states {
         st.layers.retain_mut(follow);

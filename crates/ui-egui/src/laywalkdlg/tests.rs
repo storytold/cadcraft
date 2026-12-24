@@ -73,7 +73,7 @@ fn the_arrow_keys_show_the_layer_they_reach() {
     assert_eq!(shown(&h), ["L01", "L02", "L04"]);
     // A row outside the part of the list on show is scrolled to and takes the focus.
     press(&mut h, Modifiers::NONE, Key::End);
-    let last = natural_lower(&h.state().session.layer_walk().unwrap().layers.last().unwrap().name);
+    let last = h.state().session.layer_walk().unwrap().layers.last().unwrap().key();
     assert_eq!(focused(&h), Some(row_id(&last)));
     press(&mut h, Modifiers::NONE, Key::PageUp);
     assert_eq!(shown(&h).len(), 1);
@@ -131,6 +131,52 @@ fn clicks_choose_and_hold_layers() {
     h.run_steps(3);
     assert!(h.query_by_label("L02").is_none() && h.query_by_label("L01").is_some());
     assert_eq!(shown(&h), ["L01", "L02"], "what is listed is not what is shown");
+}
+
+/// Holding a layer that is off before any is chosen shows it beside the ones on show.
+#[test]
+fn a_layer_held_first_comes_into_view() {
+    let mut h = window();
+    h.state_mut().run("layer.set", json!({ "name": "L03", "on": false })).unwrap();
+    h.run_steps(3);
+    let before = shown(&h);
+    h.get_by_label("Hold L03").click();
+    h.run_steps(3);
+    let now = shown(&h);
+    assert!(now.contains(&"L03".to_string()) && before.iter().all(|l| now.contains(l)), "{now:?}");
+}
+
+/// The search leaves out the row the keyboard was on: Tab reaches the list at another row, and
+/// the arrow keys go on from there.
+#[test]
+fn the_arrow_keys_work_after_a_search() {
+    let mut h = window();
+    h.get_by_label("L02").click();
+    h.run_steps(3);
+    h.get_by_label("Search for layer").focus();
+    h.run_steps(2);
+    h.input_mut().events.push(egui::Event::Text("L1".into()));
+    h.run_steps(3);
+    press(&mut h, Modifiers::NONE, Key::Tab);
+    press(&mut h, Modifiers::NONE, Key::Tab);
+    assert_eq!(focused(&h), Some(row_id("l10")));
+    press(&mut h, Modifiers::NONE, Key::ArrowDown);
+    assert_eq!((shown(&h), focused(&h)), (vec!["L11".to_string()], Some(row_id("l11"))));
+}
+
+/// Without its window nothing would say that layers are out of view.
+#[test]
+fn the_walk_ends_with_its_window() {
+    for (id, then) in [("ui.dialog.close", None), ("ui.dialog.layers", Some("layers"))] {
+        let mut h = window();
+        let before = shown(&h);
+        h.state_mut().cmdline("L01");
+        h.run_steps(3);
+        h.state_mut().run(id, json!({})).unwrap();
+        h.run_steps(3);
+        assert!(h.state().session.running.is_none(), "{id}");
+        assert_eq!((shown(&h), h.state().ui.dialog.as_deref()), (before, then), "{id}");
+    }
 }
 
 /// What the window reports to a screen reader: roles, names, which rows are chosen, the count.

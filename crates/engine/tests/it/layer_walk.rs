@@ -164,6 +164,46 @@ fn keep_leaves_the_layers_on_as_one_step() {
     assert_eq!(visible(&doc(&s)), before, "Previous Layer brings them back too");
 }
 
+/// A layer that is on but frozen is out of view now, and has to stay out when it is thawed later.
+#[test]
+fn keep_turns_off_frozen_layers_too() {
+    let mut s = session();
+    s.execute("laywalk", &json!({ "layers": ["0"] })).unwrap();
+    assert!(doc(&s).layer("A-DOOR").is_some_and(|l| l.frozen && !l.on));
+    s.execute("layer.set", &json!({ "name": "A-DOOR", "frozen": false })).unwrap();
+    assert_eq!(visible(&doc(&s)), ["0"]);
+}
+
+/// Keep thaws a frozen layer and makes it current. The current layer can't be frozen, so
+/// Previous Layer has to bring the current layer back as well.
+#[test]
+fn previous_layer_freezes_a_kept_layer_again() {
+    let mut s = session();
+    let before = doc(&s);
+    s.execute("laywalk", &json!({ "layers": ["A-DOOR"] })).unwrap();
+    assert_eq!(doc(&s).header.str("CLAYER", ""), "A-DOOR");
+    // The layer that was current may have another name by then.
+    s.execute("layer.set", &json!({ "name": "A-WALL", "newName": "A-WALL2" })).unwrap();
+    s.execute("layerp", &json!({})).unwrap();
+    assert!(doc(&s).layer("A-DOOR").unwrap().frozen);
+    assert_eq!(doc(&s).header.str("CLAYER", ""), "A-WALL2");
+    assert_eq!(visible(&doc(&s)).len(), visible(&before).len());
+}
+
+/// Two layers whose names differ only in the case of a letter outside ASCII are two layers.
+#[test]
+fn names_are_told_apart_as_the_drawing_does() {
+    let mut s = session();
+    for name in ["Ä", "ä"] {
+        s.execute("layer.new", &json!({ "name": name, "current": true })).unwrap();
+        s.execute("line", &json!({ "points": [[0, 0], [1, 0]] })).unwrap();
+    }
+    let r = s.execute("laywalk", &json!({})).unwrap();
+    assert!(r["layers"].as_array().unwrap().iter().filter(|l| l["name"] == "Ä" || l["name"] == "ä").all(|l| l["objects"] == 1), "{r}");
+    s.execute("laywalk", &json!({ "layers": "Ä" })).unwrap();
+    assert_eq!(visible(&doc(&s)), ["Ä"]);
+}
+
 #[test]
 fn the_json_form_lists_and_keeps() {
     let mut s = session();

@@ -117,7 +117,7 @@ impl List<'_> {
     fn now(&self) -> HashSet<String> {
         match &self.walk.chosen {
             Some(c) => c.clone(),
-            None => self.walk.layers.iter().filter(|l| l.visible).map(|l| natural_lower(&l.name)).collect(),
+            None => self.walk.layers.iter().filter(|l| l.visible).map(WalkLayer::key).collect(),
         }
     }
 
@@ -196,7 +196,8 @@ impl List<'_> {
             self.keys.iter().position(|k| c.contains(k))
         });
         let stop = stop.unwrap_or(0);
-        if self.st.focus && !self.keys.is_empty() {
+        // The keyboard is on that row from here on, also when the search left its last one out.
+        if !self.keys.is_empty() {
             self.st.cursor = self.keys.get(stop).cloned();
         }
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -309,12 +310,34 @@ impl List<'_> {
             if !set.remove(&k) {
                 set.insert(k.clone());
             }
+            // Held before a layer is chosen, it joins the ones on show.
+            if self.walk.chosen.is_none() {
+                self.chosen = Some(self.now());
+            }
             self.held = Some(set);
             self.st.cursor = Some(k);
         }
         hold.on_hover_text(crate::tl!("Keep this layer in view while you look at others"));
         if cut {
             r.on_hover_text(&layer.name);
+        }
+    }
+}
+
+/// End the walk when its window was closed or another took its place: without the window nothing
+/// would say that layers are out of view, or put them back.
+pub(crate) fn end_without_window(app: &mut CadApp) {
+    if app.ui.dialog.as_deref() == Some(DIALOG) {
+        return;
+    }
+    let Some(st) = app.lay_walk.take() else { return };
+    let here = app.session.state().is_ok_and(|s| s.uid == st.uid);
+    let walks = |app: &CadApp| app.session.layer_walk().is_some() || app.session.suspended.as_ref().is_some_and(|r| r.id == "laywalk");
+    if here && walks(app) {
+        app.session.cancel();
+        // The first one ended a transparent command inside the walk.
+        if walks(app) {
+            app.session.cancel();
         }
     }
 }
@@ -343,7 +366,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         .filter(|l| !st.used_only || l.objects > 0)
         .filter(|l| q.is_empty() || matches_filter(&q, &natural_lower(&l.name)))
         .collect();
-    let keys = rows.iter().map(|l| natural_lower(&l.name)).collect();
+    let keys = rows.iter().map(|l| l.key()).collect();
     let (mut chosen, mut held, mut send) = (None, None, None);
     let title = crate::tl!("Browse Layers");
     egui::Window::new(title)
