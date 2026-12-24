@@ -197,7 +197,8 @@ Binary `.ctb`/`.stb` files are not read. We haven't found a public specification
 - Tables kept in the drawing travel in the `CADCRAFT_PLOTSTYLES` XRECORD (JSON) of the named
   object dictionary, and in `CADCRAFT_PLOTSTYLES_2`, `_3` and so on after it. A record is at most
   64 MiB, the most that is read back, and tables that would not fit go on in the next one. The
-  first 1,000 tables of the drawing are kept; the rest are not written.
+  first 1,000 tables of the drawing that can be read back are kept; the rest are not written. A
+  table without a name is not one of them.
 - Tables without exact RGB entries come first, as payload version `1`. Tables with them follow in
   records of their own, as version `2`. A CADCraft that only reads version `1` reads the first
   record alone, and only when that is version `1`: it keeps the tables there, and when it saves
