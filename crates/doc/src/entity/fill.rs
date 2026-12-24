@@ -32,6 +32,15 @@ impl HatchLoop {
     /// the boundary is encoded.
     pub const SAMPLED_CURVE: i64 = 1 << 6;
 
+    /// The corners of the closed boundary: a path stored as open draws its last side by repeating
+    /// its first point, which a closed one doesn't.
+    pub fn corners(&self) -> &[PolyVertex] {
+        match self.vertices.as_slice() {
+            [first, .., last] if self.open && first.p.near(last.p, 1e-9) => &self.vertices[..self.vertices.len() - 1],
+            all => all,
+        }
+    }
+
     /// The loop as a path of one edge, which [`HatchOpenLoop::moves_from`] and
     /// [`HatchOpenLoop::transform`] take.
     pub fn as_path(&self) -> HatchOpenLoop {

@@ -475,6 +475,28 @@ fn a_scale_xy_copy_of_a_path_stored_as_open_stays_open() {
     }
 }
 
+/// A closed boundary added to a hatch takes the place of a path with the same corners stored as
+/// open, which may enclose nothing; one the hatch already has isn't lost to such a path.
+#[test]
+fn hatchedit_lets_a_closed_boundary_replace_the_same_path_stored_as_open() {
+    let (mut s, [square, _, h]) = drawing();
+    stored_open(&mut s, h);
+    s.execute("hatchedit", &json!({ "handles": [h.hex()], "addBoundary": [square.hex()] })).unwrap();
+    let x = hatch(&s, h);
+    assert_eq!((x.loops.len(), x.loops[0].open), (1, false));
+
+    let (mut s, [_, _, h]) = drawing();
+    change(&mut s, h, |x| {
+        let mut open = x.loops[0].clone();
+        open.open = true;
+        x.loops.insert(0, open);
+    });
+    let other = handle(&s.execute("rectang", &json!({ "p1": [40, 0], "p2": [50, 10] })).unwrap()["handle"]);
+    s.execute("hatchedit", &json!({ "handles": [h.hex()], "addBoundary": [other.hex()] })).unwrap();
+    let x = hatch(&s, h);
+    assert_eq!(x.loops.iter().map(|l| l.open).collect::<Vec<_>>(), [false, false]);
+}
+
 /// The hatches of a drawing, in its blocks too, each with the objects its open path names (`None`
 /// for a handle no object beside it has).
 fn linked_lines(d: &cadcraft_engine::doc::Drawing) -> Vec<Vec<Option<f64>>> {
@@ -538,4 +560,30 @@ fn an_open_path_in_another_drawing_names_no_other_object() {
     }
     let _ = std::fs::remove_dir_all(&dir);
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A path stored as open that repeats its first point has the corners of the closed boundary: the
+/// boundary isn't added a second time, which would empty the fill, nor drawn with a corner twice.
+#[test]
+fn hatchedit_knows_a_circle_stored_as_open_by_its_repeated_point() {
+    let circle = || {
+        let mut s = Session::new();
+        let c = handle(&s.execute("circle", &json!({ "center": [0, 0], "radius": 5 })).unwrap()["handle"]);
+        let h = handle(&s.execute("hatch", &json!({ "handles": [c.hex()] })).unwrap()["handle"]);
+        change(&mut s, h, |x| {
+            let first = x.loops[0].vertices[0];
+            x.loops[0].vertices.push(PolyVertex::new(first.p));
+            x.loops[0].open = true;
+        });
+        let n = hatch(&s, h).loops[0].vertices.len();
+        (s, c, h, n)
+    };
+    let (mut s, c, h, _) = circle();
+    s.execute("hatchedit", &json!({ "handles": [h.hex()], "addBoundary": [c.hex()] })).unwrap();
+    assert_eq!(hatch(&s, h).loops.len(), 1);
+
+    let (mut s, _, h, n) = circle();
+    let made = s.execute("hatchedit", &json!({ "handles": [h.hex()], "recreate": true })).unwrap();
+    let EntityKind::LwPolyline(p) = &s.doc().unwrap().entity(handle(&made["handles"][0])).unwrap().kind else { panic!("{made}") };
+    assert_eq!((p.closed, p.vertices.len()), (true, n - 1));
 }
