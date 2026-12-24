@@ -117,6 +117,8 @@ pub struct CanvasState {
     /// The area `list` was built for (hatch patterns exist only inside it); a view leaving it
     /// rebuilds the list.
     window: Option<Bounds2>,
+    /// What `list` was built of, for bringing it up to date after an edit.
+    built_of: Option<list::BuiltOf>,
     /// A rebuild for a new view running on a worker thread (see [`rebuild`]); `list` is drawn
     /// meanwhile.
     job: Option<rebuild::Job>,
@@ -296,6 +298,11 @@ impl CanvasState {
             highlight_key: self.hl_key,
             highlight_origin: self.hl_origin,
         }
+    }
+
+    /// No drawing is open: let go of the last one.
+    pub(crate) fn drawings_closed(&mut self) {
+        self.built_of = None;
     }
 
     /// Put a finished background build in place, with its GPU vertex data when it has some.
