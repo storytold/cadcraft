@@ -115,13 +115,27 @@ fn reload_reads_the_file_again() {
 
     std::fs::write(dir.join("logo.png"), png(8)).unwrap();
     let r = s.execute("image", &json!({ "option": "reload", "names": "logo" })).unwrap();
-    assert_eq!(r["images"][0]["status"], "Loaded");
-    assert_ne!(row(&mut s, "logo")["pixels"], before, "the new file's pixels");
+    assert_eq!((r["images"][0]["status"].clone(), r["images"][0]["reloaded"].clone()), (json!("Loaded"), json!(true)));
+    let read = row(&mut s, "logo")["pixels"].clone();
+    assert_ne!(read, before, "the new file's pixels");
 
-    // The file gone: the status says so.
+    // The file gone: the result says it was not read again, and the pixels read before stay.
     std::fs::remove_file(dir.join("logo.png")).unwrap();
     let r = s.execute("image", &json!({ "option": "reload", "names": "logo" })).unwrap();
-    assert_eq!(r["images"][0]["status"], "Not Found");
+    assert_eq!((r["images"][0]["reloaded"].clone(), r["images"][0]["foundAt"].clone()), (json!(false), Value::Null), "{r}");
+    assert!(r["notes"].as_array().is_some_and(|n| !n.is_empty()), "and why: {r}");
+    assert_eq!(row(&mut s, "logo")["pixels"], read);
+}
+
+#[test]
+fn reload_keeps_the_pixels_of_an_image_whose_file_cant_be_read() {
+    let dir = folder("reload-keeps");
+    let mut s = session_in(&dir);
+    // Attached from handed-over bytes: its pixels are all there is of it.
+    attach(&mut s, "a.png", "a");
+    let r = s.execute("image", &json!({ "option": "reload", "names": "a" })).unwrap();
+    assert_eq!(r["images"][0]["reloaded"], false, "{r}");
+    assert_eq!(row(&mut s, "a")["status"], "Loaded", "the picture is still there");
 }
 
 #[test]

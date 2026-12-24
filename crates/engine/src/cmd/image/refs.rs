@@ -5,10 +5,10 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, Handle, Image};
+use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, Handle, Image, Rasters};
 use serde_json::{Value, json};
 
-use super::{MAX_PATH, load_missing, paths, run_image};
+use super::{MAX_PATH, bytes_of, load_missing, paths, run_image};
 use crate::cmd::qselect::wildcard;
 use crate::cmd::{bad, str_param};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Snapshot, Step};
@@ -62,8 +62,8 @@ fn dispatch(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             let pats = patterns(p, cmd)?.unwrap_or_else(|| vec!["*".into()]);
             let found = resolve(&definitions(s.doc()?), &pats, cmd)?;
             let files: Vec<String> = found.iter().map(|(_, f)| f.clone()).collect();
-            load(s, &files, true)?;
-            report(s, &files)
+            let (read, notes) = load(s, &files, true)?;
+            report(s, &files, Some(&read), notes)
         }
         "path" | "p" => {
             let path = str_param(p, "path").map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad(cmd, "`path` is required"))?.to_string();
@@ -95,9 +95,9 @@ fn dispatch(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             });
             // The pixels of the old files stay: an erased image OOPS brings back, or an undo, still
             // shows them. They count against the memory limit the new file is loaded under.
-            load(s, std::slice::from_ref(&path), false)?;
+            let (_, notes) = load(s, std::slice::from_ref(&path), false)?;
             // The row of the new file: the definition that now has every image of it.
-            report(s, std::slice::from_ref(&path))
+            report(s, std::slice::from_ref(&path), None, notes)
         }
         "detach" | "d" => {
             let pats = patterns(p, cmd)?.ok_or_else(|| bad(cmd, "`names` is required"))?;
@@ -218,44 +218,59 @@ fn check_editable(d: &Drawing, old: &BTreeSet<&str>, cmd: &str) -> Result<()> {
     Ok(())
 }
 
-/// Read the files `files` into the drawing: those not loaded yet, or with `again` all of them (a
-/// file that can't be read any more is dropped). Problems are reported; the status says the rest.
-fn load(s: &mut Session, files: &[String], again: bool) -> Result<()> {
+/// Read the files `files` into the drawing: those not loaded yet, or with `again` all of them. A
+/// file read again replaces its pixels only once it is decoded: one that can't be read now (gone,
+/// or attached from handed-over bytes) keeps the pixels it had. Returns the files read, and what
+/// could not be loaded, which is also echoed.
+fn load(s: &mut Session, files: &[String], again: bool) -> Result<(BTreeSet<String>, Vec<String>)> {
     let host = s.state()?.path.clone();
     let mut rasters = s.doc()?.rasters.clone();
-    if again {
-        for f in files {
-            rasters.remove(f);
+    // Read again into a set of their own. The pixels the drawing holds count against the memory
+    // limit, except those the files read again replace.
+    let mut fresh = if again { Rasters::default() } else { rasters.clone() };
+    let replaced = if again { files.iter().filter_map(|f| rasters.get(f)).map(|r| bytes_of(r)).fold(0, u64::saturating_add) } else { 0 };
+    let notes = load_missing(files, host.as_deref(), &mut fresh, rasters.bytes().saturating_sub(replaced));
+    let read: BTreeSet<String> = files.iter().filter(|f| fresh.get(f).is_some() && (again || rasters.get(f).is_none())).cloned().collect();
+    for f in &read {
+        if let Some(r) = fresh.get(f) {
+            rasters.insert(f, r.clone());
         }
     }
-    // The pixels the drawing already holds count against the memory limit.
-    let already = rasters.bytes();
-    let notes = load_missing(files, host.as_deref(), &mut rasters, already);
-    // Pixels are a cache of the files, not part of the drawing: a drawing that was as saved stays so.
-    let st = s.state_mut()?;
-    let unchanged = Arc::ptr_eq(&st.doc, &st.saved);
-    Arc::make_mut(&mut st.doc).rasters = rasters;
-    if unchanged {
-        st.saved = st.doc.clone();
+    if !read.is_empty() {
+        // Pixels are a cache of the files, not part of the drawing: a drawing that was as saved stays so.
+        let st = s.state_mut()?;
+        let unchanged = Arc::ptr_eq(&st.doc, &st.saved);
+        Arc::make_mut(&mut st.doc).rasters = rasters;
+        if unchanged {
+            st.saved = st.doc.clone();
+        }
+        st.revision += 1;
     }
-    st.revision += 1;
-    for n in notes {
-        s.echo(n);
+    for n in &notes {
+        s.echo(n.clone());
     }
-    Ok(())
+    Ok((read, notes))
 }
 
-/// The listing rows (as IMAGE lists them) of the definitions of `files`, echoed. A definition is
-/// one file, so its file picks its row whatever name the listing gives it.
-fn report(s: &mut Session, files: &[String]) -> Result<Value> {
+/// The listing rows (as IMAGE lists them) of the definitions of `files`, echoed, and the `notes` of
+/// loading them. A definition is one file, so its file picks its row whatever name the listing gives
+/// it. With `read` (reload), each row says whether its file was read again.
+fn report(s: &mut Session, files: &[String], read: Option<&BTreeSet<String>>, notes: Vec<String>) -> Result<Value> {
     let all = run_image(s, &json!({}))?;
-    let rows: Vec<Value> =
+    let mut rows: Vec<Value> =
         all["images"].as_array().map(|a| a.iter().filter(|r| files.iter().any(|f| r["path"] == json!(f))).cloned().collect()).unwrap_or_default();
-    for r in &rows {
+    for r in &mut rows {
+        if let Some(read) = read {
+            r["reloaded"] = json!(r["path"].as_str().is_some_and(|f| read.contains(f)));
+        }
         let f = |k: &str| r[k].as_str().unwrap_or_default().to_string();
         s.echo(format!("Image \"{}\": {} ({})", f("name"), f("status"), f("path")));
     }
-    Ok(json!({ "images": rows }))
+    let mut out = json!({ "images": rows });
+    if !notes.is_empty() {
+        out["notes"] = json!(notes);
+    }
+    Ok(out)
 }
 
 /// Typed text without the quotes around it, or `None` for Enter. A line typed at one of these
