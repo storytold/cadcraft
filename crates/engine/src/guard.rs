@@ -187,6 +187,23 @@ impl Interactive for Guarded {
             None
         })
     }
+    fn image_adjust(&self) -> Option<crate::ImageAdjust> {
+        if self.broken.get().is_some() {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.image_adjust())).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in prompt"));
+            None
+        })
+    }
+    fn set_image_adjust(&mut self, set: crate::ImageSettings) {
+        if self.broken.get().is_some() {
+            return;
+        }
+        if catch_unwind(AssertUnwindSafe(|| self.inner.set_image_adjust(set))).is_err() {
+            self.broken.set(Some("panic in prompt"));
+        }
+    }
     fn array_live(&self) -> Option<crate::ArrayLive> {
         if self.broken.get().is_some() {
             return None;

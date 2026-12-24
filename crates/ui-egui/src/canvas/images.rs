@@ -13,8 +13,9 @@ use std::collections::hash_map::Entry;
 use std::sync::{Arc, Mutex, Weak};
 
 use cadcraft_doc::Raster;
+use cadcraft_engine::ImageAdjust;
 use cadcraft_geom::{Bounds2, Vec2};
-use cadcraft_render::{DImage, DisplayList, Kind};
+use cadcraft_render::{DImage, DisplayList, Kind, Tone};
 use egui::{Color32, Mesh, Rect, Shape, TextureHandle, TextureOptions, epaint::Vertex, pos2};
 
 use super::Xf;
@@ -32,14 +33,17 @@ struct Level {
     height: usize,
     /// Its pixels; empty for the first level, which is the raster's own.
     rgba: Vec<u8>,
-    /// Tiles uploaded so far, by column and row.
-    tiles: HashMap<(usize, usize), TextureHandle>,
+    /// Tiles uploaded so far, by column, row and the brightness and contrast they are drawn with.
+    tiles: HashMap<(usize, usize, Tone), TextureHandle>,
 }
 
 /// The pyramid of one image; it goes when its pixels do.
 struct Pyramid {
     pixels: Weak<Raster>,
     levels: Vec<Level>,
+    /// The brightness and contrast settings its tiles are for, each with the last egui pass that
+    /// had an image with them.
+    tones: HashMap<Tone, u64>,
 }
 
 /// Pyramids by the address of the pixels they were made from, kept between frames. Behind a
@@ -79,7 +83,11 @@ fn level_for(img: &DImage, px_per_unit: f64) -> usize {
 impl Pyramid {
     fn new(raster: &Arc<Raster>) -> Option<Pyramid> {
         let (width, height) = (usize::try_from(raster.width()).ok()?, usize::try_from(raster.height()).ok()?);
-        Some(Pyramid { pixels: Arc::downgrade(raster), levels: vec![Level { width, height, rgba: Vec::new(), tiles: HashMap::new() }] })
+        Some(Pyramid {
+            pixels: Arc::downgrade(raster),
+            levels: vec![Level { width, height, rgba: Vec::new(), tiles: HashMap::new() }],
+            tones: HashMap::new(),
+        })
     }
 
     /// Make the levels up to `wanted` (fewer for a small image); the index of the last one to use.
@@ -102,9 +110,10 @@ impl Pyramid {
     }
 }
 
-/// The texture of tile (`col`, `row`), `side` pixels on a side at most, of level `l`.
-fn tile(ctx: &egui::Context, l: &mut Level, raster: &Raster, side: usize, col: usize, row: usize) -> Option<TextureHandle> {
-    if let Some(t) = l.tiles.get(&(col, row)) {
+/// The texture of tile `at` (column, row, tone), `side` pixels on a side at most, of level `l`.
+fn tile(ctx: &egui::Context, l: &mut Level, raster: &Raster, side: usize, at: (usize, usize, Tone)) -> Option<TextureHandle> {
+    let (col, row, tone) = at;
+    if let Some(t) = l.tiles.get(&at) {
         return Some(t.clone());
     }
     let rgba = if l.rgba.is_empty() { raster.rgba() } else { &l.rgba };
@@ -115,10 +124,11 @@ fn tile(ctx: &egui::Context, l: &mut Level, raster: &Raster, side: usize, col: u
         let start = r.checked_mul(l.width)?.checked_add(x)?.checked_mul(4)?;
         bytes.extend_from_slice(rgba.get(start..start.checked_add(w.checked_mul(4)?)?)?);
     }
+    tone.apply(&mut bytes);
     let name = format!("raster-{:x}-{}x{}-{col}-{row}", std::ptr::from_ref(raster) as usize, l.width, l.height);
     let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &bytes);
     let texture = ctx.load_texture(name, image, TextureOptions::LINEAR);
-    l.tiles.insert((col, row), texture.clone());
+    l.tiles.insert(at, texture.clone());
     Some(texture)
 }
 
@@ -159,12 +169,47 @@ fn axis_rect(outline: &[Vec2]) -> Option<Bounds2> {
     outline.iter().all(on_a_corner).then_some(bounds)
 }
 
+/// Set (or with `None` clear) the running IMAGEADJUST: until the next call its images are drawn
+/// with its values instead of the drawing's.
+pub(super) fn set_preview(ctx: &egui::Context, adjust: Option<ImageAdjust>) {
+    ctx.data_mut(|d| d.insert_temp(preview_id(), adjust.filter(|a| !a.images.is_empty()).map(Arc::new)));
+}
+
+fn preview_id() -> egui::Id {
+    egui::Id::unique("cadcraft-image-adjust")
+}
+
+/// `img` as it is drawn while `adjust` runs.
+fn previewed<'a>(img: &'a DImage, adjust: Option<&ImageAdjust>) -> std::borrow::Cow<'a, DImage> {
+    use std::borrow::Cow;
+    let Some(set) = adjust.filter(|a| a.images.contains(&img.object)).map(|a| a.set) else { return Cow::Borrowed(img) };
+    let tone = Tone { brightness: set.brightness.unwrap_or(img.tone.brightness), contrast: set.contrast.unwrap_or(img.tone.contrast) };
+    Cow::Owned(DImage { tone, fade: set.fade.unwrap_or(img.fade), ..img.clone() })
+}
+
 /// Draw the images of `list`.
 pub(super) fn draw(p: &egui::Painter, xf: &Xf, list: &DisplayList) {
-    // Pyramids whose pixels are gone (drawing closed, image undone) go, also when the list has
-    // no images left to draw.
+    let adjust: Option<Arc<ImageAdjust>> = p.ctx().data(|d| d.get_temp(preview_id())).flatten();
+    let shown: Vec<_> = list.images.iter().map(|i| previewed(i, adjust.as_deref())).collect();
     if let Ok(mut pyramids) = textures(p.ctx()).0.lock() {
+        // Pyramids whose pixels are gone (drawing closed, image undone) go, also when the list has
+        // no images left to draw.
         pyramids.retain(|_, pyramid| pyramid.pixels.strong_count() > 0);
+        // So do the tiles of a brightness and contrast no image has any more: a slider makes new
+        // ones at every step. A pass can draw several lists (a layout and its viewport), so a
+        // tone goes only when the pass before this one had no image with it either.
+        let now = p.ctx().cumulative_pass_nr();
+        for (key, pyramid) in pyramids.iter_mut() {
+            pyramid.tones.extend(shown.iter().filter(|i| Arc::as_ptr(&i.raster) as usize == *key).map(|i| (i.tone, now)));
+            pyramid.tones.retain(|_, last| last.saturating_add(1) >= now);
+            if pyramid.tones.is_empty() {
+                continue;
+            }
+            let Pyramid { levels, tones, .. } = pyramid;
+            for l in levels {
+                l.tiles.retain(|(_, _, tone), _| tones.contains_key(tone));
+            }
+        }
     }
     if list.images.is_empty() {
         return;
@@ -172,7 +217,7 @@ pub(super) fn draw(p: &egui::Painter, xf: &Xf, list: &DisplayList) {
     let vis = xf.world_bounds();
     for prim in &list.prims {
         if let Kind::Image { index } = prim.kind
-            && let Some(img) = list.images.get(index as usize)
+            && let Some(img) = shown.get(index as usize)
             && Bounds2::from_points(img.corners()).intersects(&vis)
         {
             draw_one(p, xf, img, prim.alpha());
@@ -240,10 +285,11 @@ fn draw_one(p: &egui::Painter, xf: &Xf, img: &DImage, alpha: u8) {
             if mesh.indices.is_empty() {
                 continue;
             }
-            let Some(texture) = tile(ctx, level, raster, side, col, row) else { continue };
+            let at = (col, row, img.tone);
+            let Some(texture) = tile(ctx, level, raster, side, at) else { continue };
             mesh.texture_id = texture.id();
             p.with_clip_rect(cut.rect).add(Shape::mesh(mesh));
-            drawn.push((col, row));
+            drawn.push(at);
         }
     }
     if pyramid.texels() > MAX_UPLOADED_TEXELS {
@@ -296,7 +342,7 @@ fn triangles(img: &DImage, outline: Option<&[Vec2]>) -> Vec<Vec2> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cadcraft_doc::{Common, Drawing, EntityKind, Image, Space};
+    use cadcraft_doc::{Common, Drawing, EntityKind, Handle, Image, Space};
     use cadcraft_geom::Vec3;
     use cadcraft_render::{Options, build};
     use egui::epaint::ClippedShape;
@@ -364,7 +410,16 @@ mod tests {
 
     #[test]
     fn the_level_follows_the_zoom() {
-        let img = |px: f64| DImage { raster: raster(1, 1), origin: v(0.0, 0.0), right: v(px, 0.0), down: v(0.0, -px), clips: Vec::new(), fade: 0 };
+        let img = |px: f64| DImage {
+            raster: raster(1, 1),
+            origin: v(0.0, 0.0),
+            right: v(px, 0.0),
+            down: v(0.0, -px),
+            clips: Vec::new(),
+            fade: 0,
+            tone: Tone::default(),
+            object: Handle(0),
+        };
         // One raster pixel to a screen pixel or larger: all of them.
         assert_eq!(level_for(&img(1.0), 1.0), 0);
         assert_eq!(level_for(&img(1.0), 5.0), 0);
@@ -544,6 +599,35 @@ mod tests {
             assert_eq!(kinds.iter().position(|m| *m), Some(0), "the image comes first: {kinds:?}");
             assert_eq!(kinds.iter().filter(|m| **m).count(), 1);
         }
+    }
+
+    /// Dragging a slider over an image makes a tile for each value it passes; only those of the
+    /// last frames stay uploaded.
+    #[test]
+    fn tiles_of_values_passed_over_are_let_go() {
+        let l = list(|_| {});
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
+        let xf = Xf { rect, center: v(5.0, 5.0), scale: 10.0, twist: 0.0 };
+        let mut most = 0;
+        for brightness in 0..=100 {
+            set_preview(
+                &ctx,
+                Some(ImageAdjust {
+                    images: vec![l.images[0].object],
+                    set: cadcraft_engine::ImageSettings { brightness: Some(brightness), ..Default::default() },
+                    ..Default::default()
+                }),
+            );
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
+                draw(&ui.ctx().layer_painter(egui::LayerId::background()), &xf, &l);
+            });
+            out.textures_delta.clear();
+            let tiles: usize = textures(&ctx).0.lock().unwrap().values().flat_map(|p| &p.levels).map(|l| l.tiles.len()).sum();
+            assert!(tiles > 0, "the image is drawn");
+            most = most.max(tiles);
+        }
+        assert!(most <= 3, "{most} tiles for one image");
     }
 
     #[test]

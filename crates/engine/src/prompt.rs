@@ -448,6 +448,13 @@ pub trait Interactive: Send {
     fn attribute_entry(&self) -> Option<AttribEntry> {
         None
     }
+    /// The images, values in common and values set of the running IMAGEADJUST, for the Adjust
+    /// Image window and the canvas, which shows them before they are kept.
+    fn image_adjust(&self) -> Option<crate::ImageAdjust> {
+        None
+    }
+    /// Replace what the running IMAGEADJUST has set, as the window's sliders change it.
+    fn set_image_adjust(&mut self, _set: crate::ImageSettings) {}
     /// The live parameters of the running array (ARRAYRECT / ARRAYPOLAR), for the array window.
     fn array_live(&self) -> Option<crate::ArrayLive> {
         None

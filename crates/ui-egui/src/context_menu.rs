@@ -168,7 +168,7 @@ fn object_commands(app: &CadApp) -> Vec<(&'static str, Option<&'static str>)> {
         EntityKind::Dimension(_) => vec![("dimtedit", None)],
         EntityKind::MLeader(_) => vec![("mleaderedit", None)],
         EntityKind::Viewport(_) => vec![("vpclip", None)],
-        EntityKind::Image(_) => vec![("imageclip", None)],
+        EntityKind::Image(_) => vec![("imageadjust", Some("Adjust Image...")), ("imageclip", None)],
         _ => Vec::new(),
     }
 }

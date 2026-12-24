@@ -435,6 +435,34 @@ fn pdf_keeps_distinct_xobjects_for_2x1_and_1x2_transparent_rasters() {
     assert_eq!(dims, vec![(1, 2), (2, 1)], "2x1 and 1x2 transparent rasters must not collide");
 }
 
+/// Images of one file at different brightness and contrast are each plotted as adjusted, and
+/// those set alike still share one stored picture.
+#[test]
+fn pdf_plots_each_image_with_its_own_brightness_and_contrast() {
+    use craft_pdf::syntax::object::{Dict, Stream};
+    let mut d = drawing();
+    d.rasters.insert("test.png", std::sync::Arc::new(cadcraft_doc::Raster::new(1, 1, vec![100, 100, 100, 255]).unwrap()));
+    for (n, (brightness, contrast)) in [(50, 50), (80, 50), (80, 50), (50, 90)].into_iter().enumerate() {
+        let img = cadcraft_doc::Image {
+            insert: Vec3::new(20.0 * n as f64, 0.0, 0.0),
+            u: Vec3::new(10.0, 0.0, 0.0),
+            v: Vec3::new(0.0, 10.0, 0.0),
+            size: cadcraft_geom::Vec2::new(1.0, 1.0),
+            path: "test.png".into(),
+            name: "test".into(),
+            brightness,
+            contrast,
+            ..cadcraft_doc::Image::default()
+        };
+        d.add(&Space::Model, Common::default(), EntityKind::Image(img)).unwrap();
+    }
+    let bytes = plot(&d, &Space::Model, &json!({"compress": false})).unwrap();
+    let pdf = craft_pdf::open_slice(&bytes, None).expect("valid PDF");
+    let xobjs = pdf.pages()[0].raw().get::<Dict<'_>>(b"Resources").unwrap().get::<Dict<'_>>(b"XObject").unwrap();
+    let pictures = xobjs.keys().filter(|k| xobjs.get::<Stream<'_>>(k.as_ref()).is_some_and(|st| st.dict().get::<i64>(b"Width").is_some())).count();
+    assert_eq!(pictures, 3, "as attached, brighter (shared by two) and more contrast");
+}
+
 /// The text layer reads as typed (issue #2899): the shaper splits sara am into nikhahit and
 /// sara aa and draws the nikhahit before the tone mark, so in น้ำ the sara aa carries ำ, after
 /// the tone mark, and the nikhahit is drawn as an outline. Every glyph is still drawn.

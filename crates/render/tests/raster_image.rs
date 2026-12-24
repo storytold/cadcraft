@@ -611,3 +611,39 @@ fn a_drawing_without_the_setting_shows_the_frame() {
         }
     }
 }
+
+/// Brightness and contrast change the pixels drawn: brighter is lighter, less contrast is nearer
+/// to grey, and the values an image is attached with leave the file's own.
+#[test]
+fn brightness_and_contrast_change_the_pixels() {
+    let light = |i: Image| quarters(&drawing(i, true)).map(|c| c[..3].iter().map(|v| i32::from(*v)).sum::<i32>());
+    let plain = light(image());
+    for (brighter, was) in light(Image { brightness: 75, ..image() })[..3].iter().zip(plain) {
+        assert!(*brighter > was, "{brighter} is not lighter than {was}");
+    }
+    for (darker, was) in light(Image { brightness: 25, ..image() }).iter().zip(plain) {
+        assert!(*darker < was, "{darker} is not darker than {was}");
+    }
+    let spread = |i: Image| {
+        let [r, g, ..] = quarters(&drawing(i, true))[0];
+        i32::from(r) - i32::from(g)
+    };
+    assert!(spread(Image { contrast: 20, ..image() }) < spread(image()), "less contrast");
+    // The ends of the scales.
+    shows(quarters(&drawing(Image { brightness: 100, ..image() }, true)), [WHITE; 4]);
+    shows(quarters(&drawing(Image { brightness: 0, ..image() }, true)), [[0, 0, 0, 255]; 4]);
+    let [a, b, c, d] = quarters(&drawing(Image { contrast: 0, ..image() }, true));
+    assert!(a == b && b == c && c == d, "one grey: {a:?} {b:?} {c:?} {d:?}");
+}
+
+/// Every brightness and contrast keeps the order of light and dark, so a picture never turns
+/// partly negative, whatever a file says.
+#[test]
+fn every_tone_keeps_light_lighter_than_dark() {
+    for brightness in [0, 1, 49, 50, 51, 99, 100, 255] {
+        for contrast in [0, 1, 49, 50, 51, 99, 100, 255] {
+            let Some(t) = (cadcraft_render::Tone { brightness, contrast }).table() else { continue };
+            assert!(t.is_sorted(), "{brightness} {contrast}");
+        }
+    }
+}

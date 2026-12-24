@@ -3,7 +3,7 @@
 //! value reads in the drawing's units, and whether it can be edited. `properties.describe`
 //! returns the same description, so the palette, Quick Properties and agents read one list.
 //!
-//! Text, MText, Dimension and layout viewports have their own groups; other objects have the
+//! Text, MText, Dimension, images and layout viewports have their own groups; other objects have the
 //! General group only (the palette draws their rows itself). Dimension rows are the dimension style variables,
 //! valued as the dimension draws them (its style with its overrides); setting one stores a
 //! per-dimension override, as AutoCAD's Properties palette does (DIMOVERRIDE).
@@ -11,7 +11,7 @@
 use std::collections::HashSet;
 
 use cadcraft_doc::{
-    Attrib, DimKind, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Lineweight, MText, Text, Transparency, VAlign, Viewport,
+    Attrib, DimKind, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Image, Lineweight, MText, Text, Transparency, VAlign, Viewport,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -125,6 +125,8 @@ pub enum Kind {
     Contents,
     /// A plain number (factors, scales).
     Number,
+    /// A whole number from 0 to 100.
+    Percent,
     /// A length in drawing units.
     Distance,
     /// A layout viewport's scale: `value` is paper units per model unit, `display` a ratio such
@@ -185,6 +187,7 @@ pub fn describe(d: &Drawing, handles: &[Handle], filter: Option<&str>) -> Descri
         let viewports: Vec<&Viewport> =
             ents.iter().filter_map(|e| if let EntityKind::Viewport(v) = &e.kind { Some(v) } else { None }).filter(|v| !v.is_sheet()).collect();
         let attdefs: Vec<&Attrib> = ents.iter().filter_map(|e| if let EntityKind::AttDef(a) = &e.kind { Some(a) } else { None }).collect();
+        let images: Vec<&Image> = ents.iter().filter_map(|e| if let EntityKind::Image(i) = &e.kind { Some(i) } else { None }).collect();
         // Type groups only when every described object is of that type (AutoCAD shows the
         // common properties of a mixed selection).
         if texts.len() == ents.len() {
@@ -195,6 +198,8 @@ pub fn describe(d: &Drawing, handles: &[Handle], filter: Option<&str>) -> Descri
             groups.extend(dimension_groups(&c, &ents, &dims));
         } else if only_viewports && !viewports.is_empty() {
             groups.push(viewport_group(&c, &viewports));
+        } else if images.len() == ents.len() {
+            groups.push(image_group(&c, &images));
         } else if attdefs.len() == ents.len() {
             groups.extend(attdef_groups(&c, &ents, &attdefs));
         }
@@ -480,6 +485,14 @@ pub fn parse_scale(text: &str) -> Option<f64> {
 }
 
 /// Layout viewports: the lock, and the scale the lock keeps.
+fn image_group(c: &Ctx, images: &[&Image]) -> Group {
+    let row = |key, label, value: fn(&Image) -> u8| c.row(key, label, Kind::Percent, images.iter().map(|i| json!(value(i))));
+    Group {
+        name: "Image",
+        rows: vec![row("brightness", "Brightness", |i| i.brightness), row("contrast", "Contrast", |i| i.contrast), row("fade", "Fade", |i| i.fade)],
+    }
+}
+
 fn viewport_group(c: &Ctx, vps: &[&Viewport]) -> Group {
     // A viewport without a usable view (a height or view height that isn't positive, or a
     // quotient that vanishes or overflows) has no scale to show.

@@ -64,6 +64,7 @@ pub mod gpu;
 pub mod grip_dyn;
 pub mod i18n;
 pub mod icons;
+pub mod imagedlg;
 pub mod keys;
 pub mod layers;
 pub mod layout_mode;
@@ -461,6 +462,8 @@ pub struct CadApp {
     rename_dlg: Option<renamedlg::State>,
     /// The Array dialog while open or picking ([`arraydlg`]).
     pub array_dlg: Option<arraydlg::ArrayDlgState>,
+    /// The Adjust Image window was asked for and its command still runs ([`imagedlg`]).
+    pub image_dlg: bool,
     /// The Edit Attributes dialog ([`attedit`]).
     pub attedit: attedit::State,
     /// The Edit Block Definition dialog ([`bedit`]).
@@ -585,6 +588,7 @@ impl CadApp {
             hatch_dlg: None,
             rename_dlg: None,
             array_dlg: None,
+            image_dlg: false,
             attedit: attedit::State::default(),
             bedit: bedit::State::default(),
             wblock: wblock::State::default(),
@@ -817,12 +821,12 @@ impl CadApp {
     pub fn cmdline_or(&mut self, text: &str, fallback: Option<&str>) -> Option<String> {
         self.sync_bars();
         // Repeating the last command (empty line + Enter, or Space, which trims to empty) opens the
-        // window of a command that has one (ARRAYRECT, ARRAYPOLAR); every other empty submit keeps
+        // window of a command that has one (ARRAYRECT, ARRAYPOLAR, IMAGEADJUST); every other empty submit keeps
         // the engine's Enter repeat, so the Paste Table payload restore is untouched.
         if text.trim().is_empty()
             && !self.session.prompting()
             && let Some(name) = self.session.last_command.clone()
-            && arraydlg::owns_repeat(&name)
+            && (arraydlg::owns_repeat(&name) || name == "imageadjust")
         {
             self.start(&name);
             return None;
@@ -1302,6 +1306,7 @@ impl CadApp {
         self.gpu_fault_tick(ctx);
         managers::plot_window_resume(self, ctx);
         hatchdlg::resume(self);
+        imagedlg::resume(self);
         wblock::resume(self);
         // What follows is frame work, once per layout frame or hidden tick.
         if ctx.current_pass_index() != 0 {

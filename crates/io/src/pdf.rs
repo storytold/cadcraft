@@ -519,7 +519,7 @@ fn write_pdf(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions, text_as
         let mut writer = Writer::new(settings, metadata);
         let mut fonts = fonts::Fonts::new(!text_as_geometry);
         let mut groups = Groups::default();
-        let mut images: std::collections::HashMap<(usize, u32, u32), KrillaImage> = std::collections::HashMap::new();
+        let mut images: ImageCache = std::collections::HashMap::new();
         // Link annotations of the whole file: each page keeps its own copy of the targets, so the
         // pages times the links must not multiply without a bound.
         let mut annotations_left = MAX_FILE_ANNOTATIONS;
@@ -988,7 +988,7 @@ fn write_page(
     p: &SheetPage,
     groups: &Groups,
     fonts: &mut fonts::Fonts,
-    images: &mut std::collections::HashMap<(usize, u32, u32), KrillaImage>,
+    images: &mut ImageCache,
     portrait_media: bool,
 ) -> std::result::Result<(), Failure> {
     // A twisted window clips further to its rotated polygon (as PNG blanks to it).
@@ -1059,7 +1059,7 @@ struct StrokeStyle {
 
 /// Encode a raster as PNG so the PDF preserves exact `(width, height)` in `IHDR` (avoiding
 /// `KrillaImage::from_rgba8`'s dimension-blind pixel hash) and omits `/SMask` for opaque images.
-fn encode_png(r: &cadcraft_doc::Raster) -> Option<Vec<u8>> {
+fn encode_png(r: &cadcraft_doc::Raster, tone: cadcraft_render::Tone) -> Option<Vec<u8>> {
     use craft_image_codecs::{ChannelLayout, EncodeOptions, Image as CodecImage, PngRows};
     let (w, h) = (r.width(), r.height());
     let stride = usize::try_from(w).ok()?.checked_mul(4).filter(|n| *n > 0)?;
@@ -1070,16 +1070,19 @@ fn encode_png(r: &cadcraft_doc::Raster) -> Option<Vec<u8>> {
     let opaque = r.opaque();
     let layout = if opaque { ChannelLayout::Rgb } else { ChannelLayout::Rgba };
     let mut rows = r.rgba().chunks_exact(stride);
+    let table = tone.table();
     let make_row = |rgba_row: &[u8]| -> Option<CodecImage> {
-        let bytes = if opaque {
-            let mut rgb = Vec::with_capacity(usize::try_from(w).ok()?.checked_mul(3)?);
-            for px in rgba_row.as_chunks::<4>().0 {
-                rgb.extend_from_slice(&px[..3]);
+        let channels = if opaque { 3 } else { 4 };
+        let mut bytes = Vec::with_capacity(usize::try_from(w).ok()?.checked_mul(channels)?);
+        for px in rgba_row.as_chunks::<4>().0 {
+            let mut px = *px;
+            if let Some(t) = &table {
+                for v in &mut px[..3] {
+                    *v = t[usize::from(*v)];
+                }
             }
-            rgb
-        } else {
-            rgba_row.to_vec()
-        };
+            bytes.extend_from_slice(&px[..channels]);
+        }
         CodecImage::from_u8(w, 1, layout, bytes).ok()
     };
     let first = make_row(rows.next()?)?;
@@ -1093,17 +1096,23 @@ fn encode_png(r: &cadcraft_doc::Raster) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn krilla_image(r: &std::sync::Arc<cadcraft_doc::Raster>, cache: &mut std::collections::HashMap<(usize, u32, u32), KrillaImage>) -> KrillaImage {
-    let key = (std::sync::Arc::as_ptr(r) as usize, r.width(), r.height());
+/// The images written so far, by their pixels, size and tone: one picture placed twice is stored
+/// once, unless its brightness or contrast differ.
+type ImageCache = std::collections::HashMap<(usize, u32, u32, cadcraft_render::Tone), KrillaImage>;
+
+fn krilla_image(r: &std::sync::Arc<cadcraft_doc::Raster>, tone: cadcraft_render::Tone, cache: &mut ImageCache) -> KrillaImage {
+    let key = (std::sync::Arc::as_ptr(r) as usize, r.width(), r.height(), tone);
     if let Some(existing) = cache.get(&key) {
         return existing.clone();
     }
-    let img = if let Some(png) = encode_png(r)
+    let img = if let Some(png) = encode_png(r, tone)
         && let Ok(kimg) = KrillaImage::from_png(png.into(), true)
     {
         kimg
     } else {
-        KrillaImage::from_rgba8(r.rgba().to_vec(), r.width(), r.height())
+        let mut rgba = r.rgba().to_vec();
+        tone.apply(&mut rgba);
+        KrillaImage::from_rgba8(rgba, r.width(), r.height())
     };
     cache.insert(key, img.clone());
     img
@@ -1111,13 +1120,7 @@ fn krilla_image(r: &std::sync::Arc<cadcraft_doc::Raster>, cache: &mut std::colle
 
 /// Draw a raster image onto the Y-up PDF surface, respecting its world-to-page transform,
 /// clip outlines and fade/transparency.
-fn draw_raster_image(
-    s: &mut Surface<'_>,
-    p: &SheetPage,
-    img: &cadcraft_render::DImage,
-    t: u8,
-    cache: &mut std::collections::HashMap<(usize, u32, u32), KrillaImage>,
-) {
+fn draw_raster_image(s: &mut Surface<'_>, p: &SheetPage, img: &cadcraft_render::DImage, t: u8, cache: &mut ImageCache) {
     let (w, h) = (img.raster.width(), img.raster.height());
     if w == 0 || h == 0 {
         return;
@@ -1151,7 +1154,7 @@ fn draw_raster_image(
         let Some(path) = pb.finish() else { return };
         clip_paths.push(path);
     }
-    let k_img = krilla_image(&img.raster, cache);
+    let k_img = krilla_image(&img.raster, img.tone, cache);
     let clips_pushed = clip_paths.len();
     for path in &clip_paths {
         s.push_clip_path(path, &FillRule::EvenOdd);
@@ -1233,13 +1236,7 @@ fn krilla_failure(e: KrillaError) -> Failure {
 /// Primitives that stand for a glyph in an embeddable font (see [`fonts::Fonts`]) are written
 /// as text instead: the glyph at font size 1 under its glyph matrix (the matrix axes are one
 /// em).
-fn marks(
-    s: &mut Surface<'_>,
-    p: &SheetPage,
-    groups: &Groups,
-    fonts: &mut fonts::Fonts,
-    images: &mut std::collections::HashMap<(usize, u32, u32), KrillaImage>,
-) -> std::result::Result<(), Failure> {
+fn marks(s: &mut Surface<'_>, p: &SheetPage, groups: &Groups, fonts: &mut fonts::Fonts, images: &mut ImageCache) -> std::result::Result<(), Failure> {
     let list = &p.list;
     let texts = fonts::texts(list);
     let white = Rgb(255, 255, 255);

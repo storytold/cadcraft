@@ -1,10 +1,10 @@
 # Parity checklist
 
-> **Generated:** 2026-12-18 by `cargo xtask parity`. Do not edit by hand.
+> **Generated:** 2026-12-24 by `cargo xtask parity`. Do not edit by hand.
 
 Menu-breadth parity: a reference menu item counts as covered when a CADCraft command is registered under the same menu label. It measures breadth, not depth; see [target-app-parity.md](target-app-parity.md) for the weighted assessment.
 
-**Menu breadth: 306 / 491 items (62%)** · 499 registered commands.
+**Menu breadth: 307 / 491 items (63%)** · 507 registered commands.
 
 | Menu | Items | Covered | % |
 |---|---|---|---|
@@ -16,11 +16,11 @@ Menu-breadth parity: a reference menu item counts as covered when a CADCraft com
 | Tools | 85 | 71 | 84% |
 | Draw | 87 | 56 | 64% |
 | Dimension | 28 | 28 | 100% |
-| Modify | 113 | 54 | 48% |
+| Modify | 113 | 55 | 49% |
 | Window | 22 | 3 | 14% |
 | Help | 8 | 0 | 0% |
 
-**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 306 yes, 185 no (window 32, os 6, engine-gap 147), 0 partial, 0 unknown.**
+**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 307 yes, 184 no (window 32, os 6, engine-gap 146), 0 partial, 0 unknown.**
 
 A covered item is `headless: yes`: the command that covers it is in the engine registry that `cadcraft-cli` and the MCP server load. An item not covered carries its hand mark from `HEADLESS` in `xtask/src/parity.rs`, or `unknown`.
 
@@ -126,7 +126,6 @@ A covered item is `headless: yes`: the command that covers it is in the engine r
 - Draw > 3D Modeling > Setup > Drawing: headless: no, reach: engine-gap (3D solid and surface creation could be commands)
 - Draw > 3D Modeling > Setup > Profile: headless: no, reach: engine-gap (3D solid and surface creation could be commands)
 - Modify > Object > External Reference > Frame: headless: no, reach: engine-gap (the frame setting could be a command)
-- Modify > Object > Image > Adjust...: headless: no, reach: engine-gap (image settings could be commands)
 - Modify > Object > Image > Quality: headless: no, reach: engine-gap (image settings could be commands)
 - Modify > Object > Image > Transparency: headless: no, reach: engine-gap (image settings could be commands)
 - Modify > Object > Image > Frame: headless: no, reach: engine-gap (image settings could be commands)

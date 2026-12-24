@@ -153,7 +153,7 @@ fn described_row(ui: &mut egui::Ui, rows: &Rows<'_>, row: &Row, edit: &mut Optio
                     }
                 }
             }
-            Kind::Number | Kind::Distance => picked = number(edit_field(ui, id, shown), bad).map(|v| json!(v)),
+            Kind::Number | Kind::Percent | Kind::Distance => picked = number(edit_field(ui, id, shown), bad).map(|v| json!(v)),
             Kind::Angle | Kind::Direction => {
                 if let Some(typed) = edit_field(ui, id, shown) {
                     // A direction is typed as the drawing measures directions (from ANGBASE in the

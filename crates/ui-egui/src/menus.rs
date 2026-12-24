@@ -684,6 +684,13 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             crate::arraydlg::open_edit(app);
             Ok(Value::Null)
         }
+        // Typed or from a menu (no parameters): IMAGEADJUST starts the command and opens the Adjust
+        // Image window on it. -IMAGEADJUST stays on the command line, and JSON calls keep the JSON
+        // form.
+        "imageadjust" | "iad" if params.is_null() && app.session.state().is_ok() => {
+            crate::imagedlg::open(app);
+            Ok(Value::Null)
+        }
         // Typed or from the Tools menu: the Command Aliases dialog. JSON calls keep the JSON form.
         "rename" | "ren" if params.is_null() && app.session.doc().is_ok() => {
             crate::renamedlg::open(app);

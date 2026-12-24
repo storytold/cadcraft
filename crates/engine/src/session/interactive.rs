@@ -906,6 +906,32 @@ impl Session {
         let extra = d.extra.iter().map(|k| Entity { handle: Handle(0), common: common.clone(), kind: k.clone() }).collect();
         Some((d, extra))
     }
+    /// The running IMAGEADJUST ([`Interactive::image_adjust`]), also while a transparent command
+    /// (`'ZOOM`) holds it up.
+    pub fn image_adjust(&self) -> Option<crate::ImageAdjust> {
+        [&self.running, &self.suspended].into_iter().flatten().find_map(|r| r.machine.image_adjust())
+    }
+
+    /// Change what the running IMAGEADJUST has set; nothing without one.
+    pub fn set_image_adjust(&mut self, set: crate::ImageSettings) {
+        // As in the array window: the value the frames are working out comes first.
+        self.lisp_settle_answer();
+        if let Some(r) = self.running.as_mut() {
+            r.machine.set_image_adjust(set);
+        }
+    }
+
+    /// Finish the running IMAGEADJUST and keep its values: `Ok(true)` when the command ended,
+    /// `Ok(false)` when there is none or it is still asking for images.
+    pub fn commit_image_adjust(&mut self) -> Result<bool> {
+        self.lisp_settle_answer();
+        if !self.running.as_ref().and_then(|r| r.machine.image_adjust()).is_some_and(|a| !a.images.is_empty()) {
+            return Ok(false);
+        }
+        self.feed(Some(Input::Keyword("eXit".into())))?;
+        Ok(self.running.is_none())
+    }
+
     /// The live parameters of the running array command ([`Interactive::array_live`]).
     pub fn array_live(&self) -> Option<crate::ArrayLive> {
         let r = self.running.as_ref()?;
