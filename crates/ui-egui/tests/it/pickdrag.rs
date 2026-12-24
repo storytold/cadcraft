@@ -1,5 +1,6 @@
 //! OPTIONS checkbox and real pointer gestures share the saved PICKDRAG preference.
 use cadcraft_engine::Session;
+use cadcraft_engine::doc::EntityKind;
 use cadcraft_engine::geom::Vec2;
 use cadcraft_ui_egui::{CadApp, Services};
 use egui::{Event, Modifiers, PointerButton, Pos2, vec2};
@@ -163,4 +164,52 @@ fn default_mode_keeps_drag_selection_available() {
     drag(&mut h, xf.to_screen(Vec2::new(-2.0, -2.0)), xf.to_screen(Vec2::new(12.0, 2.0)));
     assert!(h.state().session.pending_window.is_none());
     assert_eq!(h.state().session.selection().len(), 1);
+}
+
+/// A line that left the selection keeps no hot grip: stretching another line's grip leaves it
+/// alone, also when it was deselected by two clicks that reached the app in one frame.
+#[test]
+fn a_deselected_line_is_not_stretched_with_the_others() {
+    for one_frame in [false, true] {
+        let mut h = harness();
+        h.state_mut().session.execute("line", &json!({"points":[[0,5],[10,5]]})).unwrap();
+        h.state_mut().run("options", json!({"PICKDESELECT":1})).unwrap();
+        for y in [0.0, 5.0] {
+            h.state_mut().session.idle_click(Vec2::new(5.0, y), false).unwrap();
+        }
+        let xf = h.state().canvas.xf.unwrap();
+        let at = |x, y| xf.to_screen(Vec2::new(x, y));
+        h.hover_at(at(5.0, -3.0));
+        h.run_steps(2);
+        let click = |h: &mut Harness<'_, CadApp>, p, modifiers| {
+            button_with(h, p, true, modifiers);
+            button_with(h, p, false, modifiers);
+            h.run_steps(5);
+        };
+        for y in [0.0, 5.0] {
+            click(&mut h, at(10.0, y), Modifiers::SHIFT);
+        }
+        assert_eq!(h.state().canvas.hot_grips.len(), 2);
+
+        if one_frame {
+            // Empty space, then the second line.
+            for pos in [at(-3.0, -4.0), at(2.5, 5.0)] {
+                h.input_mut().events.push(Event::PointerMoved(pos));
+                for pressed in [true, false] {
+                    h.input_mut().events.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+                }
+            }
+            h.run_steps(5);
+        } else {
+            click(&mut h, at(7.5, 0.0), Modifiers::SHIFT);
+        }
+        assert_eq!(h.state().session.selection().len(), 1, "one frame: {one_frame}");
+
+        click(&mut h, at(10.0, 5.0), Modifiers::NONE);
+        click(&mut h, at(9.0, 5.0), Modifiers::NONE);
+        let model = &h.state().session.doc().unwrap().model;
+        let ends: Vec<f64> = model.iter().filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some(l.b.x) } else { None }).collect();
+        assert_eq!(ends[0], 10.0, "the deselected line stays; one frame: {one_frame}");
+        assert!(ends[1] < 9.5, "the selected line is stretched: {ends:?}");
+    }
 }
