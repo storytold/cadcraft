@@ -1280,6 +1280,16 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
         PasteImage(Vec<u8>),
     }
 
+    /// Whether the command `id` is already in this frame's queue. A recovered paste only stands for
+    /// its own copy: it does not stop a later paste of the same command, which a complete clipboard
+    /// from another window brought in the same frame, from running when the recovery is refused.
+    fn queued(queue: &[QueuedShortcut], seen: &[String], id: &str, recovered: Option<u64>) -> bool {
+        seen.iter().any(|s| s == id)
+            || recovered.is_some_and(|serial| {
+                queue.iter().any(|q| matches!(q, QueuedShortcut::Command { id: i, recovered_serial: Some(s), .. } if i == id && *s == serial))
+            })
+    }
+
     let mut queue: Vec<QueuedShortcut> = Vec::new();
     let mut seen_cmds: Vec<String> = Vec::new();
     let mut pasted_table = false;
@@ -1295,8 +1305,10 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
         match action {
             crate::clipboard::ShortcutAction::Command(id) | crate::clipboard::ShortcutAction::RecoveredPaste { id, .. } => {
                 let id = id.to_string();
-                if !seen_cmds.contains(&id) {
-                    seen_cmds.push(id.clone());
+                if !queued(&queue, &seen_cmds, &id, recovered_serial) {
+                    if recovered_serial.is_none() {
+                        seen_cmds.push(id.clone());
+                    }
                     queue.push(QueuedShortcut::Command { id, from_clipboard: true, recovered_serial });
                 }
             }

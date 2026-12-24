@@ -133,6 +133,8 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
     let shift = ctx.input(|i| i.modifiers.shift);
     let own = ctx.input_mut(|i| std::mem::take(&mut i.events));
     let mut last_hash = ctx.data(|d| d.get_temp::<u64>(text_id()));
+    // Whether an earlier event of this frame replaced the clipboard with another window's objects.
+    let mut loaded = false;
     let local_copy = ctx.data(|d| d.get_temp::<LocalCopy>(local_copy_id()));
     let mut kept = Vec::with_capacity(own.len());
     let mut out = Vec::new();
@@ -183,12 +185,14 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                         true
                     } else if clipboard::load_system_text(&mut app.session, &text) {
                         last_hash = Some(h);
+                        loaded = true;
                         true
                     } else {
                         false
                     }
                 };
                 if held.is_none() && answered.is_some() {
+                    restart_open_paste(app, loaded, &mut out);
                     continue;
                 }
                 // While the user is typing or a command asks for input, a TSV clipboard paste is
@@ -300,6 +304,16 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
     out
 }
 
+/// A late answer (its paste already ran with this window's copy) that loaded another window's
+/// objects: a paste prompt still open holds the replaced copy and would cancel at the click, so
+/// it starts again and shows and places the newer objects.
+fn restart_open_paste(app: &CadApp, loaded: bool, out: &mut Vec<ShortcutAction>) {
+    let running = app.session.running.as_ref().and_then(|r| paste_id(&r.id)).filter(|id| *id != "pasteorig");
+    if let Some(id) = running.filter(|_| loaded) {
+        out.push(ShortcutAction::Command(id));
+    }
+}
+
 /// An incomplete DXF can only recover the particular local copy it identifies. A stale reply
 /// must neither start a paste nor cancel a newer request.
 fn recover_incomplete_dxf(
@@ -321,7 +335,7 @@ fn recover_incomplete_dxf(
     match held {
         Some(p) if p.line.is_some() => {
             if confirm_recovery(app, copy.serial) {
-                run_now(app, p);
+                run_now_expecting(app, p, Some(copy.serial));
             }
         }
         p => out.push(ShortcutAction::RecoveredPaste { id: p.map_or(id, |p| p.id), serial: copy.serial }),
@@ -527,12 +541,20 @@ fn run_now(app: &mut CadApp, p: Pending) {
     app.paste.running = false;
 }
 
+/// [`run_now`] for a paste that may only use the copy `serial` (a recovered one): starting the command can
+/// cancel the one running, and that may copy something else before the paste reads the clipboard.
+fn run_now_expecting(app: &mut CadApp, p: Pending, serial: Option<u64>) {
+    app.session.paste_expects = serial;
+    run_now(app, p);
+    app.session.paste_expects = None;
+}
+
 /// Run `id`, a paste command whose `Paste` event has been read.
 pub fn run_read(app: &mut CadApp, id: &'static str, recovered_serial: Option<u64>) {
     if recovered_serial.is_some_and(|serial| !confirm_recovery(app, serial)) {
         return;
     }
-    run_now(app, Pending { id, line: None, doc: active_doc(app), inputs: app.session.inputs });
+    run_now_expecting(app, Pending { id, line: None, doc: active_doc(app), inputs: app.session.inputs }, recovered_serial);
 }
 
 /// Once per frame: ask the window for the system clipboard for a newly held paste, and give up on

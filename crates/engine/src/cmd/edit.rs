@@ -658,6 +658,10 @@ impl Interactive for PasteM {
             return Ok(Step::Done);
         }
         self.serial = s.clipboard_source.as_ref().map(|src| src.serial);
+        if s.paste_expects.take().is_some_and(|expected| Some(expected) != self.serial) {
+            s.echo("Clipboard changed. Paste cancelled.");
+            return Ok(Step::Done);
+        }
         if self.mode == PasteMode::Orig {
             paste(s, Vec2::ZERO)?;
             return Ok(Step::Done);

@@ -80,3 +80,28 @@ fn interactive_paste_cancels_if_the_clipboard_changes_before_placement() {
         assert!(s.log.iter().any(|line| line.contains("Paste cancelled")));
     }
 }
+
+#[test]
+fn recovered_paste_cancels_if_another_copy_appears_before_the_prompt_starts() {
+    for command in ["pasteclip", "pasteblock"] {
+        let mut s = Session::new();
+        let first = s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+        let second = s.execute("line", &json!({"points": [[0, 1], [10, 1]]})).unwrap();
+        s.execute("copyclip", &json!({"handles": [first["handles"][0]]})).unwrap();
+        let confirmed = s.clipboard_source.as_ref().unwrap().serial;
+        // A copy made while the command starts (a paused routine's error handler) replaces the confirmed one.
+        s.execute("copybase", &json!({"handles": [second["handles"][0]], "base": [5, 5]})).unwrap();
+        s.paste_expects = Some(confirmed);
+        s.start(command).unwrap();
+        assert!(s.running.is_none());
+        assert_eq!(s.doc().unwrap().model.len(), 2, "{command} must not use the newer copy");
+        assert!(s.log.iter().any(|line| line.contains("Paste cancelled")));
+        assert!(s.paste_expects.is_none());
+
+        // The confirmed copy still pastes.
+        let current = s.clipboard_source.as_ref().unwrap().serial;
+        s.paste_expects = Some(current);
+        s.start(command).unwrap();
+        assert!(s.running.is_some(), "{command} starts on the confirmed copy");
+    }
+}
