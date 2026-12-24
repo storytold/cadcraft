@@ -143,6 +143,15 @@ pub struct Session {
     /// The command suspended while a transparent command (`'ZOOM`, `'PAN`…) prompts inside it;
     /// it resumes when that command ends. One level, as in AutoCAD.
     pub suspended: Option<Running>,
+    /// What was pending at the prompt of the suspended command: it comes back with the command.
+    suspended_input: session::PendingInput,
+    /// The value CAL ended with, as typed text: the answer to the prompt of the command it ran
+    /// inside.
+    pub(crate) cal_answer: Option<String>,
+    /// How many times MSPACE, PSPACE or a layout switch changed the edit space, each of which
+    /// drops the live selection window: a window kept for a suspended command is only as good as
+    /// the count it was kept at.
+    pub(crate) space_switches: u64,
     /// The command history. It is trimmed from the front when it grows long, so to find the lines
     /// echoed since some moment keep a [`Session::log_mark`], not an index into it.
     pub log: Vec<String>,
@@ -251,6 +260,9 @@ pub struct Session {
     pub bars_shown: cmd::interface::InterfaceBars,
     /// The bars MENUBAR or TOOLBAR asked to change, for the UI to apply.
     pub bars_request: cmd::interface::BarsRequest,
+    /// The host has no file system (the web): a plotted or exported file a typed call gets back
+    /// as base64 is not printed in the command history.
+    pub no_file_system: bool,
     /// The object named with a point for the input a prompt picking one object is taking
     /// ([`Session::input_object`]): a pick at exactly that point picks that object
     /// ([`Session::pick_object`]).
@@ -296,6 +308,9 @@ impl Session {
             in_script: false,
             program_input: false,
             suspended: None,
+            suspended_input: session::PendingInput::default(),
+            cal_answer: None,
+            space_switches: 0,
             log: Vec::new(),
             echoed: 0,
             refusal: None,
@@ -341,6 +356,7 @@ impl Session {
             wblock_picks: None,
             bars_shown: Default::default(),
             bars_request: Default::default(),
+            no_file_system: false,
             pick_hint: None,
             empty_pick: false,
             attdef_answers: None,

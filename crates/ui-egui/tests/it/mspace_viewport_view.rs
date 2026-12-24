@@ -13,6 +13,8 @@ use egui::{Event, Modifiers, PointerButton, vec2};
 use egui_kittest::Harness;
 use serde_json::json;
 
+use crate::gpu_origin_stability::{SETTLE_ATTEMPTS, font_stamp};
+
 /// Model space: a line from (0,0) to (20,0). Layout1: an 8×6 viewport centred at (5,4) on paper,
 /// looking at model (10,0) 40 units high (0.15 paper units per model unit), so the line spans
 /// paper x 3.5..6.5 at y 4. `clipped`: the viewport is clipped by a circle of radius 2.9.
@@ -131,8 +133,27 @@ fn click_at(h: &mut Harness<'_, CadApp>, at: egui::Pos2) {
     h.run_steps(1);
 }
 
+/// Run a check that counts rebuilds. Another test of this binary that registers a font meanwhile
+/// also rebuilds the contents (see `font_stamp`), so a failure counts only when the fonts stayed
+/// the same; otherwise the check runs again from the start.
+fn with_steady_fonts(check: fn()) {
+    for _ in 0..SETTLE_ATTEMPTS {
+        let stamp = font_stamp();
+        match std::panic::catch_unwind(check) {
+            Ok(()) => return,
+            Err(failure) if font_stamp() == stamp => std::panic::resume_unwind(failure),
+            Err(_) => {}
+        }
+    }
+    panic!("the font set kept changing during every attempt");
+}
+
 #[test]
 fn panning_inside_the_active_viewport_moves_its_contents_without_rebuilding() {
+    with_steady_fonts(panning_moves_the_contents);
+}
+
+fn panning_moves_the_contents() {
     let mut h = harness(false);
     let (before, builds) = content(&h);
     assert!(spans(before, 3.5, 6.5), "{before:?}");
@@ -160,6 +181,10 @@ fn panning_inside_the_active_viewport_moves_its_contents_without_rebuilding() {
 
 #[test]
 fn zooming_inside_the_active_viewport_rebuilds_per_2x_and_once_it_settles() {
+    with_steady_fonts(zooming_rebuilds_the_contents);
+}
+
+fn zooming_rebuilds_the_contents() {
     let mut h = harness(false);
     let (_, builds) = content(&h);
     let rev = revision(&h);

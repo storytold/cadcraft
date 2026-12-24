@@ -52,9 +52,9 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("entities", "Query Entities", run_entities)
             .params("{type?, layer?, selected?: bool (default false; true = current selection in active space), window?: [[x,y],[x,y]], crossing?: bool (default true; false = entirely inside), xdata?: true | \"APP\" | [\"APP\", …] (add each entity's extended data {\"APP\": [[code, value], …]}; a name also keeps only entities carrying that application's data), limit?, offset?} → {count (all matches), returned, offset, entities}")
             .noundo(),
-        CommandSpec::new("shapes", "Analyze Shapes", shapes::run).params(shapes::PARAMS).noundo(),
+        CommandSpec::new("shapes", "Analyze Shapes", shapes::run).params(shapes::PARAMS).noundo().report_only(),
         CommandSpec::new("usage", "Analyze Usage", usage::run).params(usage::PARAMS).noundo(),
-        CommandSpec::new("loops", "Implied Loops", loops::run).params(loops::PARAMS).noundo(),
+        CommandSpec::new("loops", "Implied Loops", loops::run).params(loops::PARAMS).noundo().report_only(),
         CommandSpec::new("texts", "Query Texts", run_texts)
             .params("{contains?: text (any case; `query` is the same filter), layer?, window?: [[x,y],[x,y]] (by insertion point), limit? (default 200), offset?} → {count (all matches), returned, offset, texts: [{handle, type, layer, text, at, height, rotation (degrees), style, tag? (attributes)}]}: the readable text of TEXT, MTEXT (formatting removed), block attributes and multileaders")
             .noundo(),
@@ -534,8 +534,8 @@ fn too_large(a: f64, per: f64) -> Option<&'static str> {
     }
 }
 
-/// Area of what a hatch fills and the length of its loops; `None` when comparing every loop with every
-/// other would take more than `max_work` (loops × vertices).
+/// Area of what a hatch fills, as drawn, and the length of its loops; `None` when comparing every
+/// loop with every other would take more than `max_work` (loops × vertices).
 pub fn hatch_area(h: &cadcraft_doc::Hatch, max_work: usize) -> Option<(f64, f64)> {
     // Odd parity, as drawn: a loop nested inside an odd number of other loops is an unfilled
     // island. The loops the fill keeps (a repeated loop once; an outer loop and an island
@@ -550,12 +550,20 @@ pub fn hatch_area(h: &cadcraft_doc::Hatch, max_work: usize) -> Option<(f64, f64)
     let polys: Vec<Vec<Vec2>> = kept.into_iter().map(|(_, p)| p).collect();
     // Nested as the fill nests them: loops may share an edge.
     let depths = cadcraft_render::hatch_nesting_depths(&polys.iter().map(Vec::as_slice).collect::<Vec<_>>());
-    let mut total = (0.0, 0.0);
-    for (g, depth) in geoms.iter().zip(depths) {
-        total.0 += if depth % 2 == 0 { g.area().abs() } else { -g.area().abs() };
-        total.1 += g.len();
-    }
-    Some(total)
+    let nested = |areas: &[f64]| -> f64 { areas.iter().zip(&depths).map(|(a, depth)| if depth % 2 == 0 { *a } else { -a }).sum() };
+    let by_nesting = nested(&geoms.iter().map(|g| g.area().abs()).collect::<Vec<_>>());
+    let perimeter = geoms.iter().map(Polyline::len).sum();
+    // That is the area unless loops cross each other or themselves. Then what they cut each other
+    // into is measured, or how much crossing changes the area of the flattened loops when they are
+    // too many or too fine for that.
+    let filled = cadcraft_geom::bool2d::even_odd_area(&geoms).ok().or_else(|| {
+        let flat = cadcraft_render::flat_fill(&geoms)?;
+        let change = flat.filled - nested(&flat.loops);
+        (change.abs() > flat.slack).then_some(by_nesting + change)
+    });
+    // A difference this small is rounding.
+    let area = filled.filter(|a| (a - by_nesting).abs() > a.abs() * 1e-9).unwrap_or(by_nesting);
+    Some((area, perimeter))
 }
 
 /// Area and perimeter of a closed object (AREA's Object option).

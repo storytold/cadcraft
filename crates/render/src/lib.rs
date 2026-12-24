@@ -36,7 +36,7 @@ pub use dim::{
     ArrowGeom, Arrowhead, DimGeometry, DimText, LineRole, arrow, arrowhead, dimension_geometry, dimension_geometry_in, dimension_geometry_with,
     format_linear_value,
 };
-pub use fill::triangulate_evenodd;
+pub use fill::{FlatFill, flat_fill, triangulate_evenodd};
 pub use hatch::{
     fill_loop_indices as hatch_fill_loop_indices, fill_loops as hatch_fill_loops, nesting_depths as hatch_nesting_depths, pattern_swatch,
 };
