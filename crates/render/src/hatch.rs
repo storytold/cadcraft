@@ -45,16 +45,22 @@ pub(super) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, h: &Hatch, rgb: Ink, 
         }
         return;
     }
-    if let (Some(bg), Some(tris)) = (h.background, tris) {
-        b.tris(ctx, ink(bg, layer_color, ctx.block_color), &tris);
-    }
     // The area being looked at, in the hatch's units.
     let view = b.opts.view.and_then(|v| {
         let inv = ctx.xf.inverse()?;
         Some(Bounds2::from_points(v.corners().iter().map(|p| inv.apply(*p))))
     });
     let cancel = b.opts.cancel.clone();
-    let lines = drawn_lines(h, loops, tol, coarser, |loops| pattern_lines_until(ctx.d, h, loops, px, view.as_ref(), cancel.as_deref()));
+    let (lines, resampled) = drawn_lines(h, &loops, tol, coarser, |loops| pattern_lines_until(ctx.d, h, loops, px, view.as_ref(), cancel.as_deref()));
+    // The background goes under the lines, over the same boundary as theirs.
+    if let (Some(bg), Some(mut tris)) = (h.background, tris) {
+        if let Some(loops) = resampled {
+            let (again, whole) = super::fill::triangulate_evenodd_whole(&loops);
+            b.list.truncated |= !whole;
+            tris = again;
+        }
+        b.tris(ctx, ink(bg, layer_color, ctx.block_color), &tris);
+    }
     for seg in lines {
         if seg.len() == 1 {
             if let Some(p) = seg.first() {
@@ -89,28 +95,32 @@ fn drawn_region<'a>(h: &Hatch, tol: f64, coarser: &'a [f64], fill: bool) -> (Vec
     (loops, region, left)
 }
 
-/// The pattern lines `lines` makes over `loops`. While it runs out of work before the last of them
-/// (it says so with the lines), the arcs are sampled again, `coarser` times flatter in turn, and all
-/// the lines made anew: slightly flatter arcs are better than missing lines.
+/// The pattern lines `lines` makes over `loops`. While it runs out of work before the last of them,
+/// the arcs are sampled again, `coarser` times flatter in turn, and all the lines made anew: slightly
+/// flatter arcs are better than missing lines. A try is not taken when it has no lines, fewer lines,
+/// or none of a family that had some (a limit can reject a whole family). Also the loops the lines
+/// were made over, when those are not `loops`.
 fn drawn_lines(
     h: &Hatch,
-    loops: Vec<Vec<Vec2>>,
+    loops: &[Vec<Vec2>],
     tol: f64,
     coarser: &[f64],
-    lines: impl Fn(&[Vec<Vec2>]) -> (Vec<Vec<Vec2>>, bool),
-) -> Vec<Vec<Vec2>> {
-    let (mut out, mut ran_out) = lines(&loops);
+    lines: impl Fn(&[Vec<Vec2>]) -> PatternRuns,
+) -> (Vec<Vec<Vec2>>, Option<Vec<Vec<Vec2>>>) {
+    let mut out = lines(loops);
+    let mut resampled = None;
     for factor in coarser {
-        if !ran_out {
+        if !out.ran_out {
             break;
         }
-        let (again, short) = lines(&fill_loops(h, tol * factor));
+        let loops = fill_loops(h, tol * factor);
+        let again = lines(&loops);
         // Flatter arcs can reach a little further, and a family then pass the limit on its lines.
-        if again.len() >= out.len() {
-            (out, ran_out) = (again, short);
+        if !again.runs.is_empty() && again.runs.len() >= out.runs.len() && again.has_families_of(&out) {
+            (out, resampled) = (again, Some(loops));
         }
     }
-    out
+    (out.runs, resampled)
 }
 
 /// Upper bound on loop count × vertex count for island detection (the nesting test compares
@@ -634,12 +644,29 @@ pub fn reads_solid(d: &Drawing, h: &Hatch, px: f64) -> bool {
 /// the part of the hatch inside it is generated; `None` = all of it.
 #[cfg(test)]
 pub fn pattern_lines(d: &Drawing, h: &Hatch, loops: &[Vec<Vec2>], px: f64, view: Option<&Bounds2>) -> Vec<Vec<Vec2>> {
-    pattern_lines_until(d, h, loops, px, view, None).0
+    pattern_lines_until(d, h, loops, px, view, None).runs
+}
+
+/// The pattern lines of one hatch, as far as its limits let them be made.
+pub(crate) struct PatternRuns {
+    /// The runs in world coordinates.
+    pub(crate) runs: Vec<Vec<Vec2>>,
+    /// Lines are missing because the work allowance ran out, which loops of fewer vertices could
+    /// avoid.
+    ran_out: bool,
+    /// Whether each line family reached has any runs, in the pattern's order.
+    families: Vec<bool>,
+}
+
+impl PatternRuns {
+    /// Whether every family with runs in `other` has some here too.
+    fn has_families_of(&self, other: &PatternRuns) -> bool {
+        other.families.iter().enumerate().all(|(i, drawn)| !drawn || self.families.get(i) == Some(&true))
+    }
 }
 
 /// [`pattern_lines`] that stops early (with what it has) once `cancel` is set: a dense pattern
-/// over a large area is where most of a cancelled build's time would go. Also whether lines are
-/// missing because the work allowance ran out, which loops of fewer vertices could avoid.
+/// over a large area is where most of a cancelled build's time would go.
 pub(crate) fn pattern_lines_until(
     d: &Drawing,
     h: &Hatch,
@@ -647,7 +674,7 @@ pub(crate) fn pattern_lines_until(
     px: f64,
     view: Option<&Bounds2>,
     cancel: Option<&AtomicBool>,
-) -> (Vec<Vec<Vec2>>, bool) {
+) -> PatternRuns {
     pattern_lines_within(d, h, loops, px, view, cancel, MAX_RUNS, MAX_HATCH_WORK)
 }
 
@@ -662,11 +689,12 @@ fn pattern_lines_within(
     cancel: Option<&AtomicBool>,
     max_runs: usize,
     work_limit: u64,
-) -> (Vec<Vec<Vec2>>, bool) {
+) -> PatternRuns {
     let lines = lines_of(d, h);
     let scale = effective_hatch_pattern_scale(h.scale);
     let px = if px.is_finite() && px > 0.0 { px } else { 0.0 };
     let mut out = Vec::new();
+    let mut families = Vec::with_capacity(lines.len());
     // Shared work budget across all families and spans, counting dash-processing steps even when
     // they emit no geometry: gap-only families produce no runs, so `out.len()` alone cannot bound
     // their cost (CWE-400).
@@ -675,6 +703,7 @@ fn pattern_lines_within(
         // A family with dashes but no positive (ink) element can never draw: skip it so its gaps
         // are not swept at all.
         if !fam.dashes.is_empty() && !fam.dashes.iter().any(|d| *d >= 0.0) {
+            families.push(false);
             continue;
         }
         let ang = fam.angle.to_radians() + h.angle;
@@ -682,15 +711,18 @@ fn pattern_lines_within(
         let delta = Vec2::new(fam.delta.0, fam.delta.1).rotate(ang) * scale;
         let spacing = (Vec2::new(fam.delta.0, fam.delta.1).y * scale).abs();
         if !spacing.is_finite() || spacing < 1e-9 {
+            families.push(false);
             continue;
         }
         let dashes: Vec<f64> = fam.dashes.iter().map(|d| d * scale).collect();
+        let before = out.len();
         Family { max_runs, origin, ang, delta, spacing, dashes: &dashes }.sweep(loops, px, view, cancel, &mut out, &mut work);
+        families.push(out.len() > before);
         if out.len() >= max_runs || is_set(cancel) {
             break;
         }
     }
-    (out, work.ran_out && !is_set(cancel))
+    PatternRuns { runs: out, ran_out: work.ran_out && !is_set(cancel), families }
 }
 
 /// The work allowance of one hatch's lines.
@@ -767,7 +799,7 @@ pub fn pattern_swatch(lines: &[PatternLine], side: f64) -> Vec<Vec<Vec2>> {
     // The generator stops at the swatch's own limits, so a compact pattern is never made in full
     // (about a million runs) to keep a few thousand.
     let loops = [square];
-    let render = |h: &Hatch| pattern_lines_within(&Drawing::default(), h, &loops, 0.0, None, None, MAX_SWATCH_RUNS, MAX_SWATCH_WORK).0;
+    let render = |h: &Hatch| pattern_lines_within(&Drawing::default(), h, &loops, 0.0, None, None, MAX_SWATCH_RUNS, MAX_SWATCH_WORK).runs;
     let mut runs = render(&h);
     if runs.is_empty() {
         let full = estimate(false);
@@ -1019,7 +1051,7 @@ mod tests {
         let d = Drawing::new_metric();
         let count = |tol: f64, coarser: &[f64]| {
             let (loops, _, left) = drawn_region(&h, tol, coarser, false);
-            drawn_lines(&h, loops, tol, left, |loops| pattern_lines_until(&d, &h, loops, 0.0, None, None)).len()
+            drawn_lines(&h, &loops, tol, left, |loops| pattern_lines_until(&d, &h, loops, 0.0, None, None)).0.len()
         };
         // A line that only grazes a disc may miss its flatter copy.
         let most = count(0.05, &[]) * 99 / 100;
@@ -1027,14 +1059,33 @@ mod tests {
         assert!(count(0.005, &[3.0, 10.0]) >= most);
     }
 
-    /// Lines that didn't all fit are kept when flatter arcs give fewer still.
+    /// Lines that didn't all fit are kept when flatter arcs give fewer still, or lose a family.
     #[test]
     fn a_flatter_try_never_leaves_fewer_lines() {
         let h = discs(in_rows(2), 0);
         let line = vec![Vec2::ZERO, Vec2::new(1.0, 0.0)];
         let fine = fill_loops(&h, 0.005);
-        let lines = |loops: &[Vec<Vec2>]| if loops == fine { (vec![line.clone(); 3], true) } else { (Vec::new(), false) };
-        assert_eq!(drawn_lines(&h, fine.clone(), 0.005, &[3.0, 10.0], lines).len(), 3);
+        let runs = |n: usize, families: [bool; 2]| PatternRuns { runs: vec![line.clone(); n], ran_out: true, families: families.to_vec() };
+        for (n, families) in [(0, [false, false]), (2, [true, true]), (4, [false, true])] {
+            let lines = |loops: &[Vec<Vec2>]| if loops == fine { runs(3, [true, false]) } else { runs(n, families) };
+            let (out, resampled) = drawn_lines(&h, &fine, 0.005, &[3.0, 10.0], lines);
+            assert!(out.len() == 3 && resampled.is_none(), "took {n} runs of families {families:?}");
+        }
+    }
+
+    /// A background is filled over the same boundary as pattern lines that needed flatter arcs, though
+    /// it would have fitted without them.
+    #[test]
+    fn a_background_shares_the_boundary_of_flatter_pattern_lines() {
+        let h = Hatch { pattern: "ANSI31".into(), solid: false, background: Some(Color::Index(1)), ..discs(in_rows(3000), 0) };
+        assert!(filled(&h, 0.005, &[]).1, "the background fits without it");
+        let mut d = Drawing::new_metric();
+        d.add(&cadcraft_doc::Space::Model, Default::default(), cadcraft_doc::EntityKind::Hatch(h.clone())).unwrap();
+        let opts = crate::Options { tolerance: 0.005, coarser_hatches: &[3.0, 10.0], ..Default::default() };
+        let list = crate::build(&d, &cadcraft_doc::Space::Model, &opts);
+        let area: f64 = list.tris.chunks(3).map(|t| ((t[1] - t[0]).cross(t[2] - t[0]) / 2.0).abs()).sum();
+        // Flatter chords cut more off each disc.
+        assert!(area > 0.0 && area < filled(&h, 0.005, &[]).0 * 0.999, "background of {area}");
     }
 
     /// A disc a file holds twice is dropped, not cancelled out, also after more discs than the budget
