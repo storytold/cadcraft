@@ -5,8 +5,9 @@
 //! the names and whether to verify each one, as AutoCAD's -PURGE does.
 
 use std::collections::{HashSet, VecDeque};
+use std::sync::Arc;
 
-use cadcraft_doc::{Drawing, EntityKind, Handle, STANDARD_MLINE_STYLE};
+use cadcraft_doc::{Block, Drawing, EntityKind, Handle, STANDARD_MLINE_STYLE};
 use serde_json::{Map, Value, json};
 
 use super::super::qselect::wildcard;
@@ -147,12 +148,31 @@ pub(in crate::cmd) fn override_name(v: &Value) -> Option<String> {
 
 /// The arrowhead block names a dimension's overrides set.
 pub(in crate::cmd) fn override_arrows(dm: &cadcraft_doc::Dimension) -> impl Iterator<Item = String> + '_ {
-    dm.overrides.iter().filter(|(k, _)| is_arrow_override(k)).filter_map(|(_, v)| override_name(v)).filter(|n| !n.is_empty())
+    arrows_in(&dm.overrides)
 }
 
-/// Upper-case names of blocks reachable from model space, the layouts and dimensions, and the
-/// arrowhead blocks dimension styles and dimension overrides name.
+/// The arrowhead block names a leader's overrides set (its DIMLDRBLK), as [`override_arrows`]
+/// gives a dimension's.
+pub(in crate::cmd) fn leader_override_arrows(l: &cadcraft_doc::Leader) -> impl Iterator<Item = String> + '_ {
+    arrows_in(&l.overrides)
+}
+
+/// The arrowhead block names a set of dimension style overrides names.
+fn arrows_in(overrides: &serde_json::Map<String, Value>) -> impl Iterator<Item = String> + '_ {
+    overrides.iter().filter(|(k, _)| is_arrow_override(k)).filter_map(|(_, v)| override_name(v)).filter(|n| !n.is_empty())
+}
+
+/// Upper-case names of the blocks in use ([`used_definitions`]). Names that differ only by case
+/// count as one, so none of them is unused while another is used.
 pub(in crate::cmd) fn used_blocks(d: &Drawing) -> HashSet<String> {
+    let used = used_definitions(d);
+    d.blocks.iter().filter(|(_, b)| used.contains(&std::ptr::from_ref(*b))).map(|(key, _)| key.to_ascii_uppercase()).collect()
+}
+
+/// The definitions of blocks reachable from model space, the layouts and dimensions, the
+/// arrowhead blocks dimension styles and dimension or leader overrides name, and the source and
+/// replacement blocks an associative array's parameters name.
+pub(in crate::cmd) fn used_definitions(d: &Drawing) -> HashSet<*const Arc<Block>> {
     let mut used = HashSet::new();
     let mut frontier: Vec<String> = Vec::new();
     for st in &d.dim_styles {
@@ -170,6 +190,7 @@ pub(in crate::cmd) fn used_blocks(d: &Drawing) -> HashSet<String> {
                 frontier.extend(dm.block.clone());
                 frontier.extend(override_arrows(dm));
             }
+            EntityKind::Leader(l) => frontier.extend(leader_override_arrows(l)),
             EntityKind::MLeader(m) => frontier.extend(m.block.as_ref().map(|b| b.block.clone())),
             // A dimension kept as read draws, and is saved with, the block it names (#3438).
             EntityKind::Unknown(u) => frontier.extend(u.dimension_block().map(str::to_string)),
@@ -178,10 +199,9 @@ pub(in crate::cmd) fn used_blocks(d: &Drawing) -> HashSet<String> {
     }
     // Each block is walked once, so this ends, cycles included.
     while let Some(n) = frontier.pop() {
-        if !used.insert(n.to_ascii_uppercase()) {
-            continue;
-        }
-        if let Some(b) = d.block(&n) {
+        if let Some(b) = d.block(&n)
+            && used.insert(std::ptr::from_ref(b))
+        {
             for e in b.entities.iter() {
                 match &e.kind {
                     EntityKind::Insert(i) => frontier.push(i.block.clone()),
@@ -189,10 +209,16 @@ pub(in crate::cmd) fn used_blocks(d: &Drawing) -> HashSet<String> {
                         frontier.extend(dm.block.clone());
                         frontier.extend(override_arrows(dm));
                     }
+                    EntityKind::Leader(l) => frontier.extend(leader_override_arrows(l)),
                     EntityKind::MLeader(m) => frontier.extend(m.block.as_ref().map(|b| b.block.clone())),
                     EntityKind::Unknown(u) => frontier.extend(u.dimension_block().map(str::to_string)),
                     _ => {}
                 }
+            }
+            // A replacement outside a shrunk array's item grid comes back when the array grows.
+            if let Some(a) = &b.array {
+                frontier.push(a.source.clone());
+                frontier.extend(a.replaced.iter().map(|r| r.block.clone()));
             }
         }
     }
@@ -242,7 +268,7 @@ pub(in crate::cmd) fn candidates(d: &Drawing, kind: Kind) -> Vec<String> {
     match kind {
         Kind::Blocks => {
             let used = used_blocks(d);
-            d.blocks.values().filter(|b| !used.contains(&b.name.to_ascii_uppercase())).map(|b| b.name.clone()).collect()
+            d.blocks.keys().filter(|k| !used.contains(&k.to_ascii_uppercase())).cloned().collect()
         }
         Kind::Layers => {
             let used = super::super::layer::used_layers(d);
@@ -336,10 +362,7 @@ fn purge_one(s: &mut Session, kind: Kind, name: &str) -> Result<bool> {
     let gone = match kind {
         Kind::Layers => return Ok(call(s, "layer.delete", &json!({ "name": n })).is_ok()),
         Kind::TextStyles => return Ok(call(s, "style.delete", &json!({ "name": n })).is_ok()),
-        Kind::Blocks => {
-            let key = d.blocks.keys().find(|k| k.eq_ignore_ascii_case(name)).cloned();
-            key.is_some_and(|k| d.blocks.remove(&k).is_some())
-        }
+        Kind::Blocks => d.blocks.remove(name).is_some(),
         Kind::Linetypes => retain(&mut d.linetypes, |t| &t.name, name),
         Kind::Dimstyles => retain(&mut d.dim_styles, |t| &t.name, name),
         Kind::MleaderStyles => retain(&mut d.mleader_styles, |t| &t.name, name),
@@ -370,10 +393,7 @@ pub(in crate::cmd) fn purge_unused(d: &mut Drawing) {
         for kind in ALL {
             for name in candidates(d, *kind) {
                 removed |= match kind {
-                    Kind::Blocks => {
-                        let key = d.blocks.keys().find(|k| k.eq_ignore_ascii_case(&name)).cloned();
-                        key.is_some_and(|k| d.blocks.remove(&k).is_some())
-                    }
+                    Kind::Blocks => d.blocks.remove(&name).is_some(),
                     Kind::Layers => retain(&mut d.layers, |l| &l.name, &name),
                     Kind::TextStyles => retain(&mut d.text_styles, |t| &t.name, &name),
                     Kind::Linetypes => retain(&mut d.linetypes, |t| &t.name, &name),

@@ -326,7 +326,13 @@ pub struct PolyClip {
     band_h: f64,
     /// The region as triangles (for clipping fills), with each triangle's bounds.
     tris: Vec<([Vec2; 3], Bounds2)>,
+    /// Whether `tris` cover the whole region: false when they stopped at the fill cap (#3636).
+    tris_whole: bool,
 }
+
+/// Most (input triangle, region triangle) pairs one clip examines: a crafted file can hold millions of
+/// each, and pairs that clip to nothing never grow the output (#4268).
+const MAX_CLIP_PAIRS: usize = 64_000_000;
 
 impl PolyClip {
     /// A clip region for `poly` (see [`clean_polygon`]); `None` for a degenerate outline.
@@ -336,7 +342,7 @@ impl PolyClip {
         let band_h = bounds.height() / BANDS as f64;
         let mut bands: Vec<Vec<u32>> = vec![Vec::new(); BANDS];
         let n = poly.len();
-        let mut clip = PolyClip { poly: Vec::new(), bounds, bands: Vec::new(), band_h, tris: Vec::new() };
+        let mut clip = PolyClip { poly: Vec::new(), bounds, bands: Vec::new(), band_h, tris: Vec::new(), tris_whole: true };
         for i in 0..n {
             let (Some(a), Some(b)) = (poly.get(i), poly.get((i + 1) % n)) else { continue };
             let (lo, hi) = (clip.band(a.y.min(b.y)), clip.band(a.y.max(b.y)));
@@ -344,7 +350,8 @@ impl PolyClip {
                 band.push(i as u32);
             }
         }
-        let tris = crate::fill::triangulate_evenodd(std::slice::from_ref(&poly));
+        let (tris, whole) = crate::fill::triangulate_evenodd_whole(std::slice::from_ref(&poly));
+        clip.tris_whole = whole;
         clip.tris = tris
             .as_chunks::<3>()
             .0
@@ -362,6 +369,21 @@ impl PolyClip {
     }
     pub fn bounds(&self) -> Bounds2 {
         self.bounds
+    }
+    /// Whether [`PolyClip::clip_triangles`] may leave out part of fill `tris` (three corners each)
+    /// that lies inside the region: the region's own triangles stopped at the fill cap (a hostile
+    /// outline, #3636), and one of `tris` is not wholly inside, so it is cut against triangles
+    /// that may stop short of it. Its parts past them are then left out: a fill cut to such a
+    /// region is drawn too little, never past the outline. It errs towards true: a triangle within
+    /// the region's bounds but outside its outline is cut against the triangles too, and counts.
+    pub fn may_leave_out(&self, tris: &[Vec2]) -> bool {
+        !self.tris_whole
+            && tris.as_chunks::<3>().0.iter().any(|&[a, b, c]| {
+                // As clip_triangles: one it can't keep whole is cut against the triangles.
+                let inside =
+                    || [a, b, c].iter().all(|p| self.contains(*p)) && [(a, b), (b, c), (c, a)].iter().all(|(p, q)| self.crossings(*p, *q).is_empty());
+                Bounds2::from_points([a, b, c]).intersects(&self.bounds) && !inside()
+            })
     }
     fn band(&self, y: f64) -> usize {
         let k = (y - self.bounds.min.y) / self.band_h;
@@ -466,9 +488,15 @@ impl PolyClip {
         self.clip_triangles_within(tris, usize::MAX).0
     }
     /// [`PolyClip::clip_triangles`] up to `max` points; false with the triangles that fit when it
-    /// stopped there (or past 6,000,000 points, for hostile files).
+    /// stopped there (or past 6,000,000 points or `MAX_CLIP_PAIRS` triangle pairs, for hostile files).
     pub fn clip_triangles_within(&self, tris: &[Vec2], max: usize) -> (Vec<Vec2>, bool) {
+        self.clip_triangles_budget(tris, max, MAX_CLIP_PAIRS)
+    }
+    /// [`PolyClip::clip_triangles_within`] that also stops (false) once more than `budget`
+    /// (input triangle, region triangle) pairs were examined, however little each one yields.
+    fn clip_triangles_budget(&self, tris: &[Vec2], max: usize, budget: usize) -> (Vec<Vec2>, bool) {
         let mut out = Vec::new();
+        let mut pairs = 0usize;
         for t in tris.as_chunks::<3>().0 {
             let tb = Bounds2::from_points(t.iter().copied());
             if !tb.intersects(&self.bounds) {
@@ -480,6 +508,10 @@ impl PolyClip {
                     return (out, false);
                 }
                 continue;
+            }
+            pairs = pairs.saturating_add(self.tris.len());
+            if pairs > budget {
+                return (out, false);
             }
             for (c, cb) in &self.tris {
                 if !cb.intersects(&tb) {
@@ -655,6 +687,33 @@ mod tests {
         assert!(c.clip_polyline(&[Vec2::new(f64::NAN, 0.0), Vec2::new(1.0, 1.0)]).is_empty());
     }
 
+    /// A region whose triangles stop at the fill cap (#3636): a fill cut against them may lose
+    /// what lies past them, and says so; one wholly inside, or away from the region, is not cut
+    /// against them and says nothing. Nothing is drawn past the outline.
+    #[test]
+    fn a_region_past_the_fill_cap_says_which_fills_it_may_cut_short() {
+        let square = |x: f64, y: f64, s: f64| {
+            let (a, b, c, d) = (Vec2::new(x, y), Vec2::new(x + s, y), Vec2::new(x + s, y + s), Vec2::new(x, y + s));
+            vec![a, b, c, a, c, d]
+        };
+        // Strips leaning each way, all crossing: the first leaning right runs from 0 <= x <= 0.5
+        // at the bottom to 1024 <= x <= 1024.5 at the top, and the others cross it below y = 512.
+        let strips = PolyClip::new(&crate::fill::tests::lattice(512)).unwrap();
+        // Inside the first strip, near the bottom.
+        let inside = square(0.3, 0.1, 0.1);
+        assert!(!strips.may_leave_out(&inside) && strips.clip_triangles(&inside) == inside);
+        // Across its left edge near the top, above where the region's triangles stop.
+        let top = square(999.9, 1000.0, 0.2);
+        assert!(strips.may_leave_out(&top) && strips.clip_triangles(&top).is_empty());
+        // Corners inside it but edges across the strips crossing it: cut against the triangles too.
+        let far = Vec2::new(600.25, 600.0);
+        assert!(strips.contains(far) && strips.may_leave_out(&[Vec2::new(0.3, 0.1), Vec2::new(0.4, 0.1), far]));
+        assert!(!strips.may_leave_out(&square(3000.0, 0.0, 1.0)));
+        // A region filled whole leaves nothing out.
+        let whole = PolyClip::new(&crate::fill::tests::lattice(21)).unwrap();
+        assert!(!whole.may_leave_out(&top) && !whole.clip_triangles(&top).is_empty());
+    }
+
     #[test]
     fn clips_stop_at_their_cap_and_say_so() {
         // A zigzag across the rectangle's top edge: a piece for each dip below it.
@@ -716,6 +775,19 @@ mod tests {
         let away: Vec<Vec2> = [Vec2::new(20.0, 20.0), Vec2::new(21.0, 20.0), Vec2::new(20.0, 21.0)].iter().copied().cycle().take(30).collect();
         assert_eq!(c.clip_triangles_outside_within(&away, 10), (away[..9].to_vec(), false));
         assert_eq!(c.clip_triangles_outside_within(&away, 30), (away.clone(), true));
+    }
+
+    #[test]
+    fn clip_triangles_stops_at_the_pair_budget() {
+        // Triangles that cross the outline reach the region triangles; every pair counts, even empty ones.
+        let c = notched();
+        let tri = [Vec2::new(-5.0, 0.0), Vec2::new(5.0, 0.0), Vec2::new(5.0, 10.0)];
+        let tris: Vec<Vec2> = tri.iter().copied().cycle().take(3 * 1000).collect();
+        let (_, whole) = c.clip_triangles_budget(&tris, usize::MAX, c.tris.len() * 999);
+        assert!(!whole);
+        let (out, whole) = c.clip_triangles_budget(&tris, usize::MAX, c.tris.len() * 1000);
+        assert!(whole && !out.is_empty());
+        assert_eq!(c.clip_triangles_within(&tris, usize::MAX), (out, true));
     }
 
     #[test]

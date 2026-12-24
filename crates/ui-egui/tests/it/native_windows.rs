@@ -143,3 +143,24 @@ fn copy_pressed_in_a_floating_panel_reaches_the_app() {
     pump(&mut app, &ctx);
     assert_eq!(app.session.clipboard.len(), 1, "copied once");
 }
+
+/// Ctrl+V with a picture on the clipboard, pressed in a floating panel with nothing focused there, is the runtime's
+/// `edit.paste` carrying the picture: the app asks for an insertion point, as it does for the main window's picture.
+#[test]
+fn a_picture_pasted_in_a_floating_panel_starts_the_picture_paste() {
+    use craft_ui::runtime::commands::{ClipContent, CommandSet as _, EditCommands, FirePhase, FireSource, Fired};
+    cadcraft_engine::cmd::file::set_image_decoder(|b| cadcraft_io::raster::decode(b).map_err(|e| e.to_string()));
+    let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
+    let mut app = CadApp::new(Session::new(), Services::default());
+    pump(&mut app, &ctx);
+    assert!(app.session.running.is_none());
+
+    let mut content = ClipContent::default();
+    content.image = Some(std::sync::Arc::new(egui::ColorImage::filled([4, 2], egui::Color32::RED)));
+    let mut paste = Fired::new(EditCommands::Paste.id().into(), FireSource::Key, FirePhase::Press, 0.0).mods(craft_keymap::Mods::CMD);
+    paste.pasted = Some(content);
+    app.queue_fired_edits(&ctx, &[paste]);
+    pump(&mut app, &ctx);
+    assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("pasteimage"));
+}

@@ -2,7 +2,8 @@
 //!
 //! The command-line text is the single source of truth; the boxes are a view of it:
 //! - `40` is typing in the first box (X, or the distance for second and next points, which
-//!   default to polar as in AutoCAD; DYNPIFORMAT = 1 makes them Cartesian).
+//!   default to polar as in AutoCAD; DYNPIFORMAT = 1 makes them Cartesian). RECTANG's other
+//!   corner is always X and Y (`Prompt::xy`), so `40` Tab `30` is a 40 by 30 rectangle.
 //! - `40,` locks X = 40 and moves to Y; `40<` locks the distance and moves to the angle. A locked
 //!   value holds the cursor.
 //! - Tab types the separator for the format on show, so `40` Tab `90` reads `40<90`; Tab after the
@@ -47,7 +48,8 @@ impl Format {
 pub struct Frame {
     /// The prompt's base point (the last point), if it has one.
     pub base: Option<Vec2>,
-    /// DYNPIFORMAT = 1: second and next points start Cartesian instead of polar.
+    /// DYNPIFORMAT = 1, or a prompt that asks for X and Y: second and next points start Cartesian
+    /// instead of polar.
     pub cartesian: bool,
     /// DYNPICOORDS = 1: second and next points are absolute instead of relative.
     pub absolute: bool,
@@ -397,6 +399,23 @@ mod tests {
         // cursor keeps its distance from the base and turns onto the typed angle.
         let e = parse("<90", &f).unwrap();
         assert!(close(Some(constrain(&e, &f, Vec2::new(100.0, 65.0), true)), Vec2::new(95.0, 60.0)));
+    }
+
+    #[test]
+    fn a_locked_displacement_clicked_is_the_vector_enter_sends() {
+        // The UCS at (100, 50) turned 90°, a displacement prompt (no base): `3,` locks X = 3.
+        let ucs =
+            cadcraft_engine::ucs::UcsFrame::WORLD.with_origin(cadcraft_geom::Vec3::new(100.0, 50.0, 0.0)).rotated_z(std::f64::consts::FRAC_PI_2);
+        let f = Frame { ucs, ..Frame::default() };
+        let cursor = Vec2::new(80.0, 99.0);
+        let e = parse("3,", &f).unwrap();
+        // A click holds the locked point in the world; the displacement is that point less the UCS origin.
+        let clicked = constrain(&e, &f, cursor, false) - Vec2::new(100.0, 50.0);
+        // Enter sends text the command line reads as a vector in the UCS (no origin added).
+        let t = complete(&e, &f, cursor, Vec2::ZERO).unwrap();
+        let angles = cadcraft_engine::units::AngleSettings { ucs: f.ucs.rotation(), ..Default::default() };
+        let typed = cadcraft_engine::prompt::parse_point_in(&t, Vec2::ZERO, &angles, &f.ucs.with_origin(cadcraft_geom::Vec3::ZERO));
+        assert!(close(typed, clicked), "Enter {typed:?} against the click {clicked:?}");
     }
 
     #[test]

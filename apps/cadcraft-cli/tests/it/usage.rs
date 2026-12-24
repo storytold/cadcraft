@@ -151,7 +151,9 @@ fn subcommand_help_requests() {
                 "mcp --help",
                 &["mcp", "--help"],
                 0,
-                Line("Run the MCP server on stdio: a headless drawing session, or a bridge to the running app"),
+                Line(
+                    "Run the MCP server on stdio: the open CADCraft window while ArtCraft Launcher › Settings › AI agents lets agents use it, otherwise a headless drawing session",
+                ),
                 Empty,
             ),
             case(
@@ -791,6 +793,7 @@ fn bad_values() {
                 Line("error: --cmd erase: `{last}` needs an earlier --cmd in this run to have returned a handle"),
             ),
             case("--script-file missing", &["run", "--sample", "--script-file", "missing.scr"], 1, Empty, Starts("error: missing.scr:")),
+            case("--commands missing", &["run", "--sample", "--commands", "missing.json"], 1, Empty, Starts("error: --commands missing.json:")),
         ],
     );
 }

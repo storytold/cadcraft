@@ -7,6 +7,8 @@
 //! [`Session::input`], [`Session::cmdline`]) exactly like typing at AutoCAD's command line.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
+#[cfg(not(target_arch = "wasm32"))]
+pub mod agent_settings;
 pub mod array_live;
 
 pub mod assoc;
@@ -18,6 +20,7 @@ pub mod blockedit;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod capped_read;
 pub mod cmd;
+pub mod disk_stamp;
 pub mod doc_path;
 pub mod drawlock;
 pub mod file_access;
@@ -25,7 +28,9 @@ mod finite;
 pub mod grip_dims;
 pub mod grips;
 mod guard;
+pub mod image_lock;
 pub mod keyboard;
+pub mod launch_defaults;
 pub mod lisp;
 pub mod mtext_edit;
 pub mod pointmod;
@@ -46,7 +51,7 @@ pub mod units;
 use std::sync::Arc;
 
 use cadcraft_doc::{Common, Drawing, Entity, EntityKind, Handle, Space};
-use cadcraft_geom::{Bounds2, Vec2};
+use cadcraft_geom::{Bounds2, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -56,9 +61,17 @@ pub use cadcraft_fonts as fonts;
 pub use cadcraft_geom as geom;
 pub use cadcraft_render as render;
 pub use cmd::blocks::WblockPicks;
-pub use cmd::hatch::{HatchPicks, PatternChoice, PickMode, pattern_choices};
+pub use cmd::blocks::attedit::{AttributeRow, attributes};
+pub use cmd::hatch::{HatchPicks, PatternChoice, PickMode, pattern_choices, pattern_choices_in, register_drawing_patterns};
 pub use cmd::{CommandInfo, CommandSpec, command_specs, find_command};
 pub use prompt::{Accept, AttribAsk, AttribEntry, DisplayOnly, Drag, EditorKind, Input, Interactive, Picker, Prompt, Step, TextEditor};
+
+/// The most selected objects [`Session::selection_anno_others`] shows at their other scales (as
+/// grips, a big selection is drawn without them).
+pub const MAX_ANNO_OTHERS: usize = 200;
+/// The most faded representations [`Session::selection_anno_others`] makes for a whole selection
+/// (each selected object can support many scales).
+pub const MAX_ANNO_FADED: usize = 1000;
 
 mod doc_state;
 mod error;
@@ -102,6 +115,9 @@ pub struct Session {
     /// Monotonic count of changes to the open drawings and the active one. A screenshot queued
     /// across a switch is rejected even when a later switch returns to the same drawing.
     pub doc_epoch: u64,
+    /// How many REFEDIT edits were started in this session ([`cmd::blocks::refedit`]). Kept here,
+    /// not in a drawing, so undo can't roll it back and give an edit's number out again.
+    pub(crate) refedit_instances: u64,
     pub settings: Settings,
     pub running: Option<Running>,
     /// How many commands were started, nested transparent ones left out.
@@ -135,8 +151,26 @@ pub struct Session {
     /// Last TSV payload and optional text height passed to [`Session::start_paste_table`], so
     /// pressing Enter to repeat `pastetable` restarts interactive placement.
     pub(crate) last_paste_table: Option<(String, Option<f64>)>,
+    /// The last picture passed to [`Session::start_paste_image`] (PNG file contents), so that Enter repeats `pasteimage`.
+    pub(crate) last_paste_image: Option<Vec<u8>>,
     /// LASTPOINT.
     pub last_point: Vec2,
+    /// LASTPOINT's Z, as `(last_point, z)`: it holds only while `last_point` is still that point
+    /// (whatever sets `last_point` without a Z puts it back on z = 0). See [`Session::last_point3`].
+    last_point_z: (Vec2, f64),
+    /// The Z of the point being entered: the third number of a typed point
+    /// ([`prompt::parse_point3_with`]), 0 for a picked one. See [`Session::point_z`].
+    point_z: f64,
+    /// How the point being entered was typed, `(vector, place)`: the numbers typed as a world
+    /// vector ([`Session::parse_typed_displacement`]) and the point they name (what LASTPOINT
+    /// gets). Set by the command line around the input; `None` for a picked point.
+    point_typed: Option<(Vec2, Vec2)>,
+    /// `point_typed` on its way from `Session::input` to `feed`, which takes it.
+    feed_typed: Option<(Vec2, Vec2)>,
+    /// The last point entered in the command the user is in, `(place, vector)`, when it was typed
+    /// ([`Session::first_point_as_displacement`]). A transparent command running inside it
+    /// leaves it alone.
+    last_point_vec: Option<(Vec2, Vec2)>,
     /// AREA and PERIMETER: the last area AREA or MEASUREGEOM measured (in their Add and Subtract
     /// modes the running total) and that area's perimeter. Not saved, as in AutoCAD.
     pub area: f64,
@@ -162,6 +196,10 @@ pub struct Session {
     /// change behavior on Ctrl — currently only ARC's "hold Ctrl to switch direction" — read
     /// this instead of receiving modifiers through `Input`, which stays free of UI state.
     pub ctrl_down: bool,
+    /// Whether Shift is held right now (from the UI, overwritten every frame). TRIM/EXTEND read
+    /// this to temporarily toggle the active mode, as in AutoCAD; commands should gate it through
+    /// [`Session::person_input`], which is false for program-fed input.
+    pub shift_down: bool,
     /// Origin of the point currently being fed by `input_snapped`; never reused by typed points.
     picked_viewport: Option<snap::ViewportPoint>,
     /// The last drawing comparison (COMPARE), drawn over the drawing it was made for.
@@ -185,14 +223,18 @@ pub struct Session {
     pub last_used: LastUsed,
     /// Where `clipboard` came from and the layers, styles and blocks its objects need.
     pub clipboard_source: Option<cmd::clipboard::ClipSource>,
-    /// The window last picked with PLOTWINDOW (the Plot dialog's "Window <").
-    pub plot_window: Option<cadcraft_geom::Bounds2>,
+    /// The window last picked with PLOTWINDOW (the Plot dialog's "Window <"): its lower-left and
+    /// upper-right corners as the view showed them, in drawing coordinates, and that view's twist
+    /// in radians (in a turned view the corners are not the world box's, #3401).
+    pub plot_window: Option<([cadcraft_geom::Vec2; 2], f64)>,
     /// AutoLISP: each drawing's symbols and the routine running ([`lisp`]).
     lisp: lisp::LispState,
     /// How the last LISP run ended (its value or error message).
     lisp_last: Option<std::result::Result<lisp::value::Value, String>>,
     /// What the last HATCHPICK kept (the Hatch and Gradient dialog's picks).
     pub hatch_picks: Option<cmd::hatch::HatchPicks>,
+    /// Exact SCALE XY source geometry, consumed by the post-command pass.
+    pub(crate) hatch_scale_xy: Option<assoc::HatchScaleXY>,
     /// What the last WBLOCKPICK kept (the Write Block dialog's picks).
     pub wblock_picks: Option<cmd::blocks::WblockPicks>,
     /// The window's menu bar and tool bar as the UI shows them (it reports them every frame).
@@ -203,6 +245,9 @@ pub struct Session {
     /// ([`Session::input_object`]): a pick at exactly that point picks that object
     /// ([`Session::pick_object`]).
     pick_hint: Option<(Handle, Vec2)>,
+    /// The Attribute Definition dialog's answers for the ATTDEF it starts to pick the start point
+    /// on screen (everything but the point); the command takes them when it begins.
+    pub attdef_answers: Option<Value>,
 }
 
 impl Default for Session {
@@ -219,10 +264,13 @@ impl Session {
     }
     /// A session with no open drawing (the Start tab).
     pub fn empty() -> Self {
+        // The user's plot style folder, read once per process (STYLESMANAGER reads it again).
+        cmd::plotstyle_folder::read_once();
         Session {
             docs: Vec::new(),
             active: 0,
             doc_epoch: 0,
+            refedit_instances: 0,
             settings: Settings::default(),
             running: None,
             commands_started: 0,
@@ -236,7 +284,13 @@ impl Session {
             echoed: 0,
             last_command: None,
             last_paste_table: None,
+            last_paste_image: None,
             last_point: Vec2::ZERO,
+            last_point_z: (Vec2::ZERO, 0.0),
+            point_z: 0.0,
+            point_typed: None,
+            feed_typed: None,
+            last_point_vec: None,
             area: 0.0,
             perimeter: 0.0,
             distance: 0.0,
@@ -246,6 +300,7 @@ impl Session {
             cursor: Vec2::ZERO,
             cursor_deferred: None,
             ctrl_down: false,
+            shift_down: false,
             picked_viewport: None,
             compare: None,
             tracking: snap::tracking::Tracker::default(),
@@ -263,10 +318,12 @@ impl Session {
             lisp: lisp::LispState::default(),
             lisp_last: None,
             hatch_picks: None,
+            hatch_scale_xy: None,
             wblock_picks: None,
             bars_shown: Default::default(),
             bars_request: Default::default(),
             pick_hint: None,
+            attdef_answers: None,
         }
     }
 
@@ -276,12 +333,24 @@ impl Session {
     pub fn state_mut(&mut self) -> Result<&mut DocState> {
         self.docs.get_mut(self.active).ok_or(EngineError::NoDocument)
     }
+    pub fn try_state(&self) -> Option<&DocState> {
+        self.docs.get(self.active)
+    }
+    pub fn try_state_mut(&mut self) -> Option<&mut DocState> {
+        self.docs.get_mut(self.active)
+    }
+    pub fn try_doc(&self) -> Option<&Drawing> {
+        self.try_state().map(|st| &*st.doc)
+    }
     pub fn doc(&self) -> Result<&Drawing> {
         Ok(&self.state()?.doc)
     }
-    /// Copy-on-write access to the drawing.
+    /// Copy-on-write access to the drawing. The revision changes too: a drawing nothing else holds
+    /// is edited in place, so a cache keyed by the drawing's pointer alone would miss the edit.
     pub fn doc_mut(&mut self) -> Result<&mut Drawing> {
-        Ok(Arc::make_mut(&mut self.state_mut()?.doc))
+        let st = self.state_mut()?;
+        st.revision += 1;
+        Ok(Arc::make_mut(&mut st.doc))
     }
     /// Settings for the active drawing, without caching drawing variables in the profile.
     pub fn drafting_settings(&self) -> Settings {
@@ -367,10 +436,47 @@ impl Session {
 
     /// Add an entity to the current space with current properties.
     pub fn add_entity(&mut self, kind: EntityKind) -> Result<Handle> {
-        let common = self.current_common();
+        self.add_entity_on(kind, None)
+    }
+
+    /// Add a new dimension: like [`Session::add_entity`], on the DIMLAYER layer when one is set.
+    pub fn add_dimension(&mut self, kind: EntityKind) -> Result<Handle> {
+        let layer = Some(self.settings.dimlayer.clone()).filter(|l| !l.is_empty());
+        self.add_entity_on(kind, layer.as_deref())
+    }
+
+    /// Add an entity to the current space with current properties, except its layer: `layer`
+    /// names the one to put it on (made when the drawing has none of that name), `None` is the
+    /// current layer.
+    pub fn add_entity_on(&mut self, kind: EntityKind, layer: Option<&str>) -> Result<Handle> {
+        let mut common = self.current_common();
+        // The layer made here, to take it away again if the entity cannot be added.
+        let mut made: Option<String> = None;
+        if let Some(name) = layer {
+            let d = self.doc_mut()?;
+            // An existing layer keeps its own spelling: names match without case.
+            common.layer = match d.layer(name) {
+                Some(existing) => existing.name.clone(),
+                None => {
+                    d.ensure_layer(name);
+                    made = Some(name.to_string());
+                    name.to_string()
+                }
+            };
+        }
+        let h = self.add_entity_with(kind, common);
+        if h.is_err()
+            && let Some(name) = made
+            && let Ok(d) = self.doc_mut()
+        {
+            d.layers.retain(|l| l.name != name);
+        }
+        h
+    }
+
+    fn add_entity_with(&mut self, kind: EntityKind, mut common: Common) -> Result<Handle> {
         let space = self.space();
         let true_color = self.doc()?.header.get("CECOLOR_RGB").and_then(|v| v.as_i64());
-        let mut common = common;
         if let Some(rgb) = true_color {
             common.color = cadcraft_color::Color::True(cadcraft_color::Rgb::from_u32(rgb as u32));
         }
@@ -395,6 +501,11 @@ impl Session {
         }
         let h = self.doc_mut()?.add(&space, common, kind)?;
         Ok(h)
+    }
+
+    /// The annotation scale of the active MSPACE viewport ([`DocState::anno_view`]).
+    pub fn anno_view(&self) -> Option<f64> {
+        self.state().ok().and_then(DocState::anno_view)
     }
 
     /// World units per pixel at the current view.

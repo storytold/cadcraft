@@ -113,7 +113,7 @@ fn drawn(d: &Drawing, h: Handle) -> Vec<Entity> {
     let by_block = Common { layer: "0".into(), color: Color::ByBlock, linetype: "ByBlock".into(), lineweight: Lineweight::ByBlock, ..r.clone() };
     // The block's definitions by tag, gathered once for all the attributes (#1923).
     let defs = b.attdefs_by_tag();
-    out.extend(ins.attribs.iter().filter(|a| !a.invisible).map(|a| {
+    out.extend(ins.attribs.iter().filter(|a| a.shown()).map(|a| {
         let def = defs.get(&TagKey(&a.tag)).map(|e| &e.common);
         let own = a.props.over(def.unwrap_or(&by_block));
         let mut common = under(&own, r);
@@ -207,7 +207,9 @@ impl Interactive for DynGripEdit {
         if self.shape != GripShape::Rotation {
             return None;
         }
+        // A scratch copy: the handles the drag takes must not raise the drawing's floor.
         let mut d = s.doc().ok()?.clone();
+        d.detach_floor();
         dynblock::drag_grip(&mut d, self.handle, self.node, self.part, c).ok()?;
         let (_, props) = dynblock::custom_properties(&d, self.handle)?;
         props.into_iter().find(|p| p.name.eq_ignore_ascii_case(&self.property)).map(|p| format!("{}°", p.value))
@@ -218,6 +220,7 @@ impl Interactive for DynGripEdit {
     fn preview_objects(&self, s: &Session, c: Vec2) -> Vec<Entity> {
         let Ok(d) = s.doc() else { return Vec::new() };
         let mut d = d.clone();
+        d.detach_floor();
         match drag_in(s, &mut d, self.handle, self.node, self.part, c) {
             Ok(()) => drawn(&d, self.handle),
             Err(_) => Vec::new(),
@@ -230,6 +233,9 @@ impl Session {
     /// UI's click on a dynamic grip). A list grip (visibility, lookup) or a flip grip has no
     /// drag: the UI offers the choices, or flips, with `blocks.reference.set`.
     pub fn start_dyn_grip(&mut self, handle: Handle, node: i32, part: GripPart) -> Result<()> {
+        // The value of an expression the frames are working out answers its prompt before the
+        // command it was typed in is cancelled for the grip.
+        self.lisp_settle_answer();
         if self.running.is_some() {
             self.cancel();
         }
@@ -246,7 +252,8 @@ impl Session {
         let machine = crate::guard::Guarded::wrap(Box::new(edit));
         let st = self.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
-        self.running = Some(Running { id: "grip".into(), machine, before, selection_before });
+        let started = before.clone();
+        self.running = Some(Running { id: "grip".into(), machine, before, started, selection_before, doc_uid: st.uid });
         self.pending_window = None;
         self.point_mods.clear();
         self.echo(label);
@@ -280,6 +287,8 @@ mod tests {
                 style: "Standard".into(),
                 halign: Default::default(),
                 valign: Default::default(),
+                backwards: false,
+                upside_down: false,
             },
             invisible: false,
             constant: false,

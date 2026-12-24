@@ -1,10 +1,12 @@
-use super::{EngineError, Input, Result, Session, Value, Vec2, cmd, lisp, prompt, snap, units};
+use super::{EngineError, Input, Result, Session, Value, Vec2, Vec3, cmd, lisp, prompt, snap, units};
 
 impl Session {
     /// Process one line typed at the command line (Enter pressed). Spaces separate inputs as in a
     /// script line (see [`Session::script`]), so `MOVE L  0,0 5,5` ends the selection with the
     /// second space and `ERASE L ` with the trailing one. Input after the command ends is ignored.
     pub fn cmdline(&mut self, text: &str) -> Result<()> {
+        // The line is typed at the prompt that follows the value the frames are working out.
+        self.lisp_settle_answer();
         let t = text.trim_end_matches(['\r', '\n']);
         // The command line types spaces literally at free-text prompts: the line is one input.
         if self.current_prompt().is_some_and(|p| p.accept.text && !p.accept.point && !p.accept.number) {
@@ -33,8 +35,8 @@ impl Session {
 
     /// One line of input: each space ends an input and an empty input (two spaces in a row, a
     /// trailing space, an empty line) is Enter, which at `Command:` repeats the last command. In a
-    /// script, a free-text prompt (TEXT/MTEXT contents) takes the rest of the line, a prompt with
-    /// keywords still splits so `I 15` reaches the keyword and the value, and the line goes on
+    /// script, a free-text prompt (TEXT/MTEXT contents, a LISP `(getstring T)` or `getfiled`) takes
+    /// the rest of the line, a prompt with keywords still splits so `I 15` reaches the keyword and the value, and the line goes on
     /// after its command ends; at the command line the rest after the command ends is ignored.
     fn input_line(&mut self, line: &str, script: bool) -> Result<()> {
         let mut rest = line;
@@ -44,6 +46,13 @@ impl Session {
             // comes after that routine: carry it on first, as the window's frames would.
             if script {
                 self.lisp_run_until_input();
+            } else {
+                self.lisp_settle_answer();
+            }
+            // A script line that answers a LISP prompt for a whole line of text (`(getstring T)`)
+            // is that text, as at a CAD prompt for free text and as the command line takes it.
+            if script && self.lisp_takes_line() {
+                return self.typed(rest);
             }
             if self.running.is_none() {
                 if !script && !first {
@@ -122,20 +131,7 @@ impl Session {
                     return Ok(());
                 }
             };
-            return match v {
-                lisp::value::Value::Nil => Ok(()),
-                lisp::value::Value::Int(i) => self.typed_token(&i.to_string(), false),
-                lisp::value::Value::Real(r) => self.typed_token(&format!("{r}"), false),
-                lisp::value::Value::Str(s) => self.typed_token(&s, false),
-                other => match other.as_point() {
-                    // A point from LISP is in the current UCS, as typed coordinates are.
-                    Some(p) => self.input(Input::Point(self.input_ucs().to_wcs(Vec2::new(p[0], p[1])))),
-                    None => {
-                        self.echo(format!("Invalid input: {}", lisp::value::to_text(&other, true)));
-                        Ok(())
-                    }
-                },
-            };
+            return self.lisp_answer(v);
         }
         // At "Select objects" prompts the selection modes (Previous, Last, ALL) win over a command
         // keyword sharing the letter (HATCH's "picK internal point" against `P`). A word typed with
@@ -147,11 +143,14 @@ impl Session {
             matches!(keys.as_str(), "all" | "l" | "last" | "p" | "previous")
         };
         // A Greek word that is an existing name at a prompt that takes one is that name, in any case:
-        // ΣΟΛΙΔ is also the keys of Solid.
+        // ΣΟΛΙΔ is also the keys of Solid. So is a word with the Turkish İ or ı: SOLİD is a pattern
+        // of that name, loaded or carried by a hatch in the drawing, before it is Solid.
         let existing = if matches!(prompt.picker, Some(crate::Picker::HatchPattern(_))) {
-            crate::keyboard::greek_fold(tt).and_then(|_| cmd::hatch::pattern_named(tt))
+            crate::keyboard::greek_fold(tt)
+                .and_then(|_| cmd::hatch::pattern_named(tt))
+                .or_else(|| self.doc().ok().and_then(|d| cmd::hatch::turkish_pattern_named(d, tt)))
         } else if prompt.takes_block {
-            self.greek_block_name(tt)
+            self.layout_block_name(tt)
         } else {
             None
         };
@@ -169,9 +168,27 @@ impl Session {
         }
         if prompt.accept.point {
             self.note_tilted_ucs();
-            if let Some(p) = self.parse_typed_point(tt, self.last_point) {
+            // A displacement is typed as the vector, not as a place the UCS origin is added to.
+            if prompt.displacement
+                && self.point_mods.is_empty()
+                && let Some(v) = self.parse_typed_displacement(tt)
+            {
+                let at = self.parse_typed_point3(tt, self.last_point3());
+                self.point_typed = Some((v, at.map_or(v, Vec3::xy)));
+                self.point_z = at.map_or(0.0, |p| p.z);
+                let r = self.input(Input::Point(v));
+                self.point_z = 0.0;
+                self.point_typed = None;
+                return r;
+            }
+            if let Some(p) = self.parse_typed_point3(tt, self.last_point3()) {
                 self.last_polar = prompt::parse_polar_text(tt, &self.angle_settings());
-                return self.input(Input::Point(p));
+                self.point_z = p.z;
+                self.point_typed = self.parse_typed_displacement(tt).map(|v| (v, p.xy()));
+                let r = self.input(Input::Point(p.xy()));
+                self.point_z = 0.0;
+                self.point_typed = None;
+                return r;
             }
             // Direct distance entry along the tracking path the cursor is on, from the point it
             // comes from (an acquired or temporary tracking point needs no base point).
@@ -194,6 +211,32 @@ impl Session {
             }
         }
         self.input(Input::Text(tt.to_string()))
+    }
+
+    /// Answer the running command's prompt with the value of a LISP expression typed at it.
+    pub(crate) fn lisp_answer(&mut self, v: lisp::value::Value) -> Result<()> {
+        match v {
+            lisp::value::Value::Nil => Ok(()),
+            lisp::value::Value::Int(i) => self.typed_token(&i.to_string(), false),
+            lisp::value::Value::Real(r) => self.typed_token(&format!("{r}"), false),
+            lisp::value::Value::Str(s) => self.typed_token(&s, false),
+            other => match other.as_point() {
+                // A point from LISP is in the current UCS, as typed coordinates are, and a 3D
+                // point keeps its Z, as a typed `x,y,z` does.
+                Some(p) => {
+                    let ucs = self.input_ucs();
+                    let xy = ucs.to_wcs(Vec2::new(p[0], p[1]));
+                    self.point_z = p.get(2).copied().filter(|z| z.is_finite()).map_or(0.0, |z| ucs.to_wcs3(Vec3::new(p[0], p[1], z)).z);
+                    let r = self.input(Input::Point(xy));
+                    self.point_z = 0.0;
+                    r
+                }
+                None => {
+                    self.echo(format!("Invalid input: {}", lisp::value::to_text(&other, true)));
+                    Ok(())
+                }
+            },
+        }
     }
 
     /// Run a script, as AutoCAD reads one: a space or a line end ends an input, and an empty
@@ -346,5 +389,32 @@ mod tests {
         s.cmdline("(getpoint)").unwrap();
         assert!(!s.space_is_text("(+ 1"));
         s.cancel();
+    }
+
+    /// SOLİD is the keys of Solid at HATCH's pattern prompt, which takes no scale; once a loaded
+    /// pattern has that name, typing it chooses that pattern, which asks its scale. So does a
+    /// pattern that only a hatch in the drawing still carries.
+    #[test]
+    fn a_loaded_pattern_named_like_the_turkish_keys_of_solid_is_that_pattern_at_the_pattern_prompt() {
+        fn asked(s: &mut Session) -> String {
+            s.start("hatch").unwrap();
+            s.input(Input::Keyword("Pattern".into())).unwrap();
+            s.cmdline("SOLİD").unwrap();
+            let asked = s.prompt_text();
+            s.cancel();
+            asked
+        }
+        let mut s = Session::new();
+        s.execute("rectang", &serde_json::json!({ "p1": [0, 0], "p2": [10, 10] })).unwrap();
+        let solid = asked(&mut s);
+        assert!(!solid.contains("scale"), "Solid: {solid}");
+        s.execute("hatch.patterns", &serde_json::json!({ "text": "*SOLİD, test\n0,0,0,0,1\n" })).unwrap();
+        let loaded = asked(&mut s);
+        assert!(loaded.contains("scale"), "the loaded pattern: {loaded}");
+        // A hatch drawn with it carries the definition, which stays when the loaded patterns go.
+        s.execute("hatch", &serde_json::json!({ "points": [[5, 5]], "pattern": "SOLİD" })).unwrap();
+        s.execute("hatch.patterns", &serde_json::json!({ "clear": true })).unwrap();
+        let carried = asked(&mut s);
+        assert!(carried.contains("scale"), "the pattern the drawing carries: {carried}");
     }
 }

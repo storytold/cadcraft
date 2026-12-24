@@ -188,7 +188,9 @@ fn load(s: &mut Session, files: &[String], again: bool) -> Result<()> {
             rasters.remove(f);
         }
     }
-    let notes = load_missing(files, host.as_deref(), &mut rasters);
+    // The pixels the drawing already holds count against the memory limit.
+    let already = rasters.bytes();
+    let notes = load_missing(files, host.as_deref(), &mut rasters, already);
     // Pixels are a cache of the files, not part of the drawing: a drawing that was as saved stays so.
     let st = s.state_mut()?;
     let unchanged = Arc::ptr_eq(&st.doc, &st.saved);
