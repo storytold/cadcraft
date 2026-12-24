@@ -1070,6 +1070,18 @@ fn arabic_tells_stretch_trim_and_point_from_their_neighbours() {
     }
 }
 
+/// Dimension read «تأشير» (marking) in most Arabic rows and «بُعد» in the rest (#3081). Wipeout
+/// shared Erase's word and Perpendicular shared Vertical's, each in one menu or list.
+#[test]
+fn arabic_dimensions_wipeout_and_perpendicular_have_their_own_words() {
+    for row in include_str!("ar.tsv").lines().filter(|l| !l.starts_with('#')) {
+        assert!(!row.contains("تأشير"), "{row}");
+    }
+    for (a, b) in [("Wipeout", "Erase"), ("Perpendicular", "Vertical")] {
+        assert_ne!(tr("ar", a), tr("ar", b), "{a} and {b} share a word");
+    }
+}
+
 #[test]
 fn dutch_and_european_portuguese_registration_and_plurals() {
     assert_eq!(Preference::parse("nl"), Some(Preference::Dutch));
