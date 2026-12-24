@@ -269,7 +269,8 @@ impl EntityKind {
                 // Pattern lines also run between the sides of the paths that enclose nothing.
                 let lines = !h.solid && h.gradient.is_none();
                 let open = h.open_loops.iter().filter(|_| lines).flat_map(HatchOpenLoop::sides);
-                let loops = h.loops.iter().map(|l| Polyline { vertices: l.vertices.clone(), closed: true });
+                // A path stored as open has no side from its last point back to its first.
+                let loops = h.loops.iter().map(|l| Polyline { vertices: l.vertices.clone(), closed: !l.open });
                 loops.chain(open).flat_map(|p| p.segments()).map(Prim::Seg).collect()
             }
             EntityKind::Wipeout(w) => {

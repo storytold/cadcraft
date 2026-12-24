@@ -5,7 +5,8 @@ use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{EntityCodec, set_entity_codec};
 use cadcraft_engine::doc::{Common, EntityKind, Handle, Hatch, HatchLoop, HatchOpenLoop, Space};
 use cadcraft_engine::geom::{Bounds2, PolyVertex, Vec2};
-use cadcraft_engine::select::{pick, select_window};
+use cadcraft_engine::select::{pick, select_fence, select_window};
+use cadcraft_engine::snap::{mode, osnap};
 use serde_json::{Value, json};
 
 fn handle(v: &Value) -> Handle {
@@ -311,6 +312,28 @@ fn a_solid_hatch_with_only_an_open_path_is_selected_by_its_sides() {
     assert_eq!(click(&s, 5.0, 2.0), Some(h), "on a stored side");
     assert_eq!(boxed(&s, (0.0, 0.0), (10.0, 10.0), false), [h], "window");
     assert_eq!(boxed(&s, (4.0, 1.0), (6.0, 3.0), true), [h], "crossing a stored side");
+}
+
+/// The side a path stored as open doesn't have is not there for a click, a crossing box, a fence
+/// or an object snap.
+#[test]
+fn the_missing_side_of_an_open_path_is_not_found() {
+    let snapped = |s: &Session, x: f64, y: f64| {
+        let hit = osnap(s.doc().unwrap(), &Space::Model, Vec2::new(x, y), 0.5, mode::MID | mode::HATCH, None, false);
+        hit.map(|hit| hit.point)
+    };
+    let fence = |s: &Session, x: f64| select_fence(s.doc().unwrap(), &Space::Model, &[Vec2::new(x - 0.5, 5.0), Vec2::new(x + 0.5, 5.0)]);
+    for open in [false, true] {
+        let (mut s, h) = solid(vec![path(&CUP, open)], Vec::new());
+        change(&mut s, h, |x| (x.solid, x.pattern, x.scale) = (false, "ANSI31".into(), 1000.0));
+        let there = if open { vec![] } else { vec![h] };
+        assert_eq!(click(&s, 2.0, 5.0), there.first().copied(), "open: {open}");
+        assert_eq!(boxed(&s, (1.5, 4.5), (2.5, 5.5), true), there, "open: {open}");
+        assert_eq!(fence(&s, 2.0), there, "open: {open}");
+        assert_eq!(snapped(&s, 2.0, 5.0), (!open).then_some(Vec2::new(2.0, 5.0)), "open: {open}");
+        // The side across from it is.
+        assert_eq!((click(&s, 8.0, 5.0), snapped(&s, 8.0, 5.0)), (Some(h), Some(Vec2::new(8.0, 5.0))), "open: {open}");
+    }
 }
 
 /// A solid hatch whose only path is one of separate edges draws nothing and has no extents: a box
