@@ -18,6 +18,10 @@ use serde::{Deserialize, Serialize};
 pub const HEARTBEAT_SECS: u64 = 60;
 /// A lock not touched for this long is stale, in seconds.
 pub const STALE_SECS: u64 = 5 * 60;
+/// The first wait before a lock that could not be taken is tried again; it doubles each time, up to
+/// the heartbeat.
+#[cfg(not(target_arch = "wasm32"))]
+const RETRY: std::time::Duration = std::time::Duration::from_secs(1);
 /// Largest lock file read (bytes): anything bigger isn't ours.
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_LOCK_BYTES: u64 = 4096;
@@ -80,7 +84,7 @@ mod native {
     use std::collections::{HashMap, HashSet};
     use std::time::{Duration, Instant, SystemTime};
 
-    use super::{HEARTBEAT_SECS, Holder, MAX_LOCK_BYTES, Path, PathBuf, STALE_SECS, lock_path, lockable};
+    use super::{HEARTBEAT_SECS, Holder, MAX_LOCK_BYTES, Path, PathBuf, RETRY, STALE_SECS, lock_path, lockable};
     use crate::Session;
 
     /// This user's name, from the environment.
@@ -165,36 +169,50 @@ mod native {
     /// Take the lock on `drawing` when there is none or it is stale: whether it is now this
     /// instance's. With no lock file it is created atomically (two apps opening the drawing at
     /// once can't both get it); a stale one is replaced and read back, so of two apps taking it
-    /// over at once only the last one keeps it.
+    /// over at once only the last one keeps it. An error when it could not be taken.
     fn claim(drawing: &Path, h: &Holder) -> std::io::Result<bool> {
         let lock = lock_path(drawing);
-        if lock.exists() {
-            // Taken meanwhile by another app (its lock is fresh again): leave it.
-            if holder(drawing).is_some_and(|o| o.instance != h.instance) {
+        // Taken meanwhile by another app (its lock is fresh again): leave it.
+        let taken = || holder(drawing).is_some_and(|o| o.instance != h.instance);
+        if !lock.exists() {
+            return create(drawing, h);
+        }
+        if taken() {
+            return Ok(false);
+        }
+        if write(drawing, h).is_err() {
+            // Windows can refuse to rename over the lock for many seconds though no program has it
+            // open (#4836). Deleting it works then.
+            if taken() {
                 return Ok(false);
             }
-            write(drawing, h)?;
-        } else {
-            let tmp = stage(drawing, h)?;
-            // A hard link appears with the whole lock written, or fails when the lock exists.
-            let linked = std::fs::hard_link(&tmp, &lock);
-            let _ = std::fs::remove_file(&tmp);
-            match linked {
-                Ok(()) => return Ok(true),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
-                // No hard links on this file system: create it only if it isn't there.
-                Err(_) => {
-                    use std::io::Write;
-                    match std::fs::OpenOptions::new().write(true).create_new(true).open(&lock) {
-                        Ok(mut f) => f.write_all(&serde_json::to_vec(h).unwrap_or_default())?,
-                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
-                        Err(e) => return Err(e),
-                    }
+            std::fs::remove_file(&lock)?;
+            return create(drawing, h);
+        }
+        Ok(owned(drawing, &h.instance))
+    }
+
+    /// Create the lock on `drawing`, which has none: whether it is now this instance's.
+    fn create(drawing: &Path, h: &Holder) -> std::io::Result<bool> {
+        let lock = lock_path(drawing);
+        let tmp = stage(drawing, h)?;
+        // A hard link appears with the whole lock written, or fails when the lock exists.
+        let linked = std::fs::hard_link(&tmp, &lock);
+        let _ = std::fs::remove_file(&tmp);
+        match linked {
+            Ok(()) => return Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+            // No hard links on this file system: create it only if it isn't there.
+            Err(_) => {
+                use std::io::Write;
+                match std::fs::OpenOptions::new().write(true).create_new(true).open(&lock) {
+                    Ok(mut f) => f.write_all(&serde_json::to_vec(h).unwrap_or_default())?,
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+                    Err(e) => return Err(e),
                 }
             }
         }
-        let back = std::fs::read(&lock).ok().and_then(|b| serde_json::from_slice::<Holder>(&b).ok());
-        Ok(back.is_some_and(|b| b.instance == h.instance))
+        Ok(owned(drawing, &h.instance))
     }
 
     /// Touch a held lock (its modification time is the heartbeat).
@@ -202,12 +220,15 @@ mod native {
         std::fs::OpenOptions::new().write(true).open(lock_path(drawing))?.set_modified(SystemTime::now())
     }
 
+    /// Whether the lock on `drawing` names `instance`, however long ago it was touched.
+    fn owned(drawing: &Path, instance: &str) -> bool {
+        std::fs::read(lock_path(drawing)).ok().and_then(|b| serde_json::from_slice::<Holder>(&b).ok()).is_some_and(|h| h.instance == instance)
+    }
+
     /// Delete the lock on `drawing` if it is still `instance`'s.
     fn release(drawing: &Path, instance: &str) {
-        let lock = lock_path(drawing);
-        let ours = std::fs::read(&lock).ok().and_then(|b| serde_json::from_slice::<Holder>(&b).ok()).is_some_and(|h| h.instance == instance);
-        if ours {
-            let _ = std::fs::remove_file(lock);
+        if owned(drawing, instance) {
+            let _ = std::fs::remove_file(lock_path(drawing));
         }
     }
 
@@ -230,6 +251,9 @@ mod native {
         held: HashMap<String, Instant>,
         /// Drawings open here that someone else holds, with when that was last checked.
         others: HashMap<String, Instant>,
+        /// Drawings whose lock could not be taken (another program has the file open, or the folder
+        /// can't be written to), with when that was last tried and how long to wait.
+        failed: HashMap<String, (Instant, Duration)>,
         /// What to tell the user (someone else has a drawing open), taken by [`Locks::take_notes`].
         notes: Vec<String>,
     }
@@ -243,13 +267,14 @@ mod native {
     impl Locks {
         /// Locks touched (and others' looked at again) every `beat` instead of [`HEARTBEAT_SECS`].
         pub fn with_heartbeat(beat: Duration) -> Self {
-            Locks { beat, held: HashMap::new(), others: HashMap::new(), notes: Vec::new() }
+            Locks { beat, held: HashMap::new(), others: HashMap::new(), failed: HashMap::new(), notes: Vec::new() }
         }
 
         /// Bring the locks in line with the drawings open in `s`: take the lock of a drawing just
         /// opened from a file (or note who else has it open), touch held locks every
         /// [`HEARTBEAT_SECS`], take over a lock its holder let go stale, and release the locks of
-        /// drawings no longer open here (closed, or saved under another name).
+        /// drawings no longer open here (closed, or saved under another name). A lock that can't be
+        /// taken isn't held, and is tried again soon.
         pub fn sync(&mut self, s: &Session, instance: &str) {
             let open: HashSet<String> = s.docs.iter().filter_map(|d| d.path.clone()).filter(|p| lockable(p)).collect();
             let gone: Vec<String> = self.held.keys().filter(|p| !open.contains(*p)).cloned().collect();
@@ -258,6 +283,7 @@ mod native {
                 self.held.remove(&p);
             }
             self.others.retain(|p, _| open.contains(p));
+            self.failed.retain(|p, _| open.contains(p));
             let beat = self.beat;
             for p in open {
                 let path = Path::new(&p);
@@ -266,9 +292,10 @@ mod native {
                         continue;
                     }
                     // Still ours? Another app may have taken it over (this one was asleep past
-                    // STALE_SECS): then it is theirs, and noted below.
-                    if holder(path).is_none_or(|h| h.instance == instance) {
-                        // A lock removed meanwhile (by hand, a sync tool) is written again.
+                    // STALE_SECS): then it is theirs, and noted below. A lock removed meanwhile (by
+                    // hand, a sync tool) is taken again below, as is one that names an app that is
+                    // gone: touching that one would bring it back to life.
+                    if owned(path, instance) {
                         if touch(path).is_err() {
                             let _ = write(path, &me(instance));
                         }
@@ -276,6 +303,11 @@ mod native {
                         continue;
                     }
                     self.held.remove(&p);
+                }
+                if let Some((at, wait)) = self.failed.get(&p)
+                    && at.elapsed() < *wait
+                {
+                    continue;
                 }
                 if let Some(at) = self.others.get(&p)
                     && at.elapsed() < beat
@@ -287,6 +319,7 @@ mod native {
                         if !self.others.contains_key(&p) {
                             self.notes.push(also_open(path, &p, &h));
                         }
+                        self.failed.remove(&p);
                         self.others.insert(p, Instant::now());
                     }
                     _ => match claim(path, &me(instance)) {
@@ -295,24 +328,33 @@ mod native {
                             if let Some(h) = holder(path).filter(|h| h.instance != instance) {
                                 self.notes.push(also_open(path, &p, &h));
                             }
+                            self.failed.remove(&p);
                             self.others.insert(p, Instant::now());
                         }
-                        // No lock, a stale one or our own: now ours (a folder we can't write
-                        // to just gets no lock).
-                        _ => {
+                        // No lock, a stale one or our own: now ours.
+                        Ok(true) => {
                             self.others.remove(&p);
+                            self.failed.remove(&p);
                             self.held.insert(p, Instant::now());
+                        }
+                        // Not ours, so not held. A folder we can't write to just gets no lock: the
+                        // waits grow to the heartbeat, and nothing is said.
+                        Err(_) => {
+                            self.others.remove(&p);
+                            let wait = self.failed.get(&p).map_or(RETRY, |(_, wait)| wait.saturating_mul(2)).min(beat);
+                            self.failed.insert(p, (Instant::now(), wait));
                         }
                     },
                 }
             }
         }
 
-        /// How long until [`Locks::sync`] next has a lock to touch or look at again (the
-        /// shortest wait over held locks and others'), so an idle host still wakes up for it;
-        /// `None` when no drawing open here has a lock.
+        /// How long until [`Locks::sync`] next has a lock to touch, look at again or try to take
+        /// again (the shortest wait over held locks, others' and those that failed), so an idle
+        /// host still wakes up for it; `None` when no drawing open here can have a lock.
         pub fn next_beat(&self) -> Option<Duration> {
-            self.held.values().chain(self.others.values()).map(|at| self.beat.saturating_sub(at.elapsed())).min()
+            let beats = self.held.values().chain(self.others.values()).map(|at| self.beat.saturating_sub(at.elapsed()));
+            beats.chain(self.failed.values().map(|(at, wait)| wait.saturating_sub(at.elapsed()))).min()
         }
 
         /// The notes [`Locks::sync`] made since the last call.
@@ -326,6 +368,7 @@ mod native {
                 release(Path::new(&p), instance);
             }
             self.others.clear();
+            self.failed.clear();
         }
     }
 

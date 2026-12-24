@@ -84,6 +84,37 @@ fn a_second_app_is_told_who_has_the_drawing_and_the_lock_follows_the_first() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A lock that can't be taken isn't held: it is tried again soon, and a crashed app's lock found
+/// there then is taken over, not brought back to life by a heartbeat (#4836). A folder in the lock's
+/// place stands for whatever is in the way.
+#[test]
+fn a_lock_that_could_not_be_taken_is_tried_again() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-lock-retry-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Plan.dxf");
+    std::fs::write(&file, cadcraft_io::write(&cadcraft_engine::doc::Drawing::new_metric(), "x.dxf").unwrap()).unwrap();
+    let s = session_with(&file.to_string_lossy());
+    let lock = lock_path(&file);
+    std::fs::create_dir(&lock).unwrap();
+    let (mut idle, mut locks) = (Locks::default(), Locks::with_heartbeat(Duration::ZERO));
+    idle.sync(&s, "1-a");
+    let heartbeat = Duration::from_secs(cadcraft_engine::drawlock::HEARTBEAT_SECS);
+    assert!(idle.next_beat().is_some_and(|d| d < heartbeat / 2), "{:?}", idle.next_beat());
+    locks.sync(&s, "2-b");
+    assert!(locks.take_notes().is_empty());
+
+    std::fs::remove_dir(&lock).unwrap();
+    std::fs::write(&lock, r#"{"user":"u","host":"h","instance":"9-crashed","opened":0}"#).unwrap();
+    let stale = SystemTime::now() - Duration::from_secs(cadcraft_engine::drawlock::STALE_SECS + 60);
+    std::fs::OpenOptions::new().write(true).open(&lock).unwrap().set_modified(stale).unwrap();
+    locks.sync(&s, "2-b");
+    assert_eq!(holder(&file).map(|h| h.instance), Some("2-b".to_string()));
+    locks.release_all("2-b");
+    assert!(!lock.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An idle app with every drawing saved (and SAVETIME 0) still wakes up for the lock heartbeat:
 /// otherwise its lock goes stale and another app takes the drawing over without a word.
 #[test]
