@@ -244,21 +244,24 @@ impl BlockBoxes {
 
     /// Marks the start of a pick: the builds that follow, up to the next call, are one pick's,
     /// however many references it tests ([`BlockBoxes::trim`] spares the blocks of this pick and
-    /// the one before it). A caller that builds near a point and keeps the set calls it once per
-    /// pick; without it the set takes everything built to be one pick.
+    /// the one before it while the set is within its `max`). A caller that builds near a point and
+    /// keeps the set calls it once per pick; without it the set takes everything built to be one
+    /// pick.
     pub fn begin_pick(&mut self) {
         self.previous_from = self.pick_from;
         self.pick_from = self.builds;
     }
 
     /// Lets go of whole blocks, the longest unused first, while the set takes more than `idle`
-    /// bytes, or more than `max` when counting only blocks that neither the current pick nor the
-    /// one before it ([`BlockBoxes::begin_pick`]) used. The blocks under a resting or slowly
-    /// moving cursor are used by every pick there, however many of them a pick tests: letting go
-    /// of one of them for another would measure each of them again on every move.
+    /// bytes: those that neither the current pick nor the one before it
+    /// ([`BlockBoxes::begin_pick`]) used, and, while it takes more than `max` bytes in all, those
+    /// they used too. The blocks under a resting or slowly moving cursor are used by every pick
+    /// there, however many of them a pick tests: letting go of one of them for another would
+    /// measure each of them again on every move.
     pub fn trim(&mut self, idle: usize, max: usize) {
         let mut bytes = self.bytes();
-        if bytes <= idle {
+        // Within `max` with every block in use none goes, so there is nothing to sort.
+        if bytes <= idle || (bytes <= max && self.blocks.values().all(|ix| ix.used > self.previous_from)) {
             return;
         }
         // Sorted once, longest unused first: removing a block leaves the order of the others.

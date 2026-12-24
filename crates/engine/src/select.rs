@@ -840,7 +840,7 @@ mod hit_geom_cache {
     /// ([`Cache::boxes`]): used only while the block definitions they were measured of are
     /// unchanged, as [`BlockBoxes`] asks. The first time in a [`scope`] (or outside one, each
     /// time) it tells the set that a pick began, so that it spares the blocks of this pick
-    /// however many references the pick tests.
+    /// however many references the pick tests, up to [`MAX_BOX_BYTES`].
     pub(super) fn block_boxes(d: &Drawing, frozen: &[String]) -> Arc<Mutex<BlockBoxes>> {
         let generation = generation_in_scope(d, frozen);
         let boxes: Arc<Mutex<BlockBoxes>> = lock().as_ref().filter(|c| c.generation == generation).map(|c| c.boxes.clone()).unwrap_or_default();
