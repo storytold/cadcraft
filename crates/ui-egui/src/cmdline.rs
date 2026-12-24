@@ -1,5 +1,6 @@
-//! The floating command line: history, the active prompt with clickable keywords, typed input
-//! (keyboard focus stays on the drawing — typing anywhere goes here) and AutoComplete.
+//! The command line, floating over the drawing or docked below it: history, the active prompt with
+//! clickable keywords, typed input (keyboard focus stays on the drawing — typing anywhere goes
+//! here) and AutoComplete.
 
 use std::collections::HashSet;
 
@@ -43,6 +44,8 @@ pub struct CmdLine {
     /// The command line's editing rectangle and caret (screen) from the last frame, for the IME's
     /// composition window (see `enable_ime`).
     pub ime_rect: Option<(Rect, Rect)>,
+    /// The strip below the drawing the command line is docked in ([`dock`]); `None` while it floats.
+    strip: Option<Rect>,
     /// The command line's IME context generation: a new one each time it starts collecting text,
     /// as egui asks of an IME owner that (re)gains focus.
     ime_generation: u64,
@@ -53,6 +56,10 @@ pub struct CmdLine {
 /// The most history lines the command line shows above its bar.
 pub const MAX_LINES: usize = 12;
 const LINE_H: f32 = 16.0;
+/// The height of the bar the input is typed in.
+const BAR_H: f32 = 24.0;
+/// The room around the history lines of the docked strip.
+const STRIP_GAP: f32 = 9.0;
 
 /// The Dynamic Input frame for the prompt on screen, or `None` when the value boxes are not live
 /// (Dynamic Input off, no point prompt, a prompt asking for a scale factor, which shows its own
@@ -744,7 +751,23 @@ pub fn submit(app: &mut CadApp) {
     app.cmdline_or(&text, completion.as_deref());
 }
 
+/// Dock the command line at the bottom of `area` when Options say so: take its strip off `area`
+/// and return what is left for the drawing. The strip has room for the bar and the history lines
+/// asked for, whether or not there are that many yet, and is at most half of `area`.
+pub fn dock(app: &mut CadApp, area: Rect) -> Rect {
+    app.cmd.strip = (app.options.dock_command_line && app.ui.show_command_line).then(|| {
+        let lines = match app.ui.history_lines.min(MAX_LINES) {
+            0 => 0.0,
+            n => LINE_H * n as f32 + STRIP_GAP,
+        };
+        let h = (BAR_H + lines).min((area.height() * 0.5).max(BAR_H)).min(area.height());
+        area.with_min_y(area.bottom() - h)
+    });
+    app.cmd.strip.map_or(area, |strip| area.with_max_y(strip.top()))
+}
+
 fn visible_lines(app: &CadApp, canvas: Rect, bar: Rect) -> usize {
+    let canvas = app.cmd.strip.unwrap_or(canvas);
     let available = ((bar.top() - canvas.top() - 8.0).max(0.0) / LINE_H) as usize;
     app.ui.history_lines.min(MAX_LINES).min(available)
 }
@@ -849,13 +872,27 @@ impl PromptLayout {
     }
 }
 
-/// Draw the floating command bar and its history over the bottom-centre of `canvas`; the bar is 48 % of the canvas width, clamped to 360–760 points and never wider than the canvas minus 8 points.
+/// Draw the command bar and its history. Docked, they fill the strip [`dock`] took below `canvas`.
+/// Otherwise they float over the bottom-centre of `canvas`; the bar is 48 % of the canvas width,
+/// clamped to 360–760 points and never wider than the canvas minus 8 points.
 pub fn show(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect) {
     let t = Tokens::get();
-    let w = (canvas.width() * 0.48).clamp(360.0, 760.0).min((canvas.width() - 8.0).max(0.0));
-    let h = 24.0;
-    let entry = Rect::from_min_size(pos2(canvas.center().x - w / 2.0, canvas.bottom() - h - 10.0), vec2(w, h));
+    let h = BAR_H;
+    let strip = app.cmd.strip;
+    // A long prompt, AutoComplete and the full history reach up over the drawing.
+    let canvas = strip.map_or(canvas, |s| canvas.union(s));
+    let entry = if let Some(s) = strip {
+        s.with_min_y(s.bottom() - h)
+    } else {
+        let w = (canvas.width() * 0.48).clamp(360.0, 760.0).min((canvas.width() - 8.0).max(0.0));
+        Rect::from_min_size(pos2(canvas.center().x - w / 2.0, canvas.bottom() - h - 10.0), vec2(w, h))
+    };
+    let w = entry.width();
     let p = ui.painter_at(canvas);
+    if let Some(s) = strip {
+        p.rect_filled(s, 0.0, t.cmd_bg);
+        p.hline(s.x_range(), s.top(), Stroke::new(1.0, t.cmd_border));
+    }
     let font = crate::theme::body();
     let input = p.layout_no_wrap(app.cmd.buffer.clone(), font.clone(), t.text);
     let preedit = (!app.cmd.preedit.is_empty()).then(|| p.layout_no_wrap(app.cmd.preedit.clone(), font, t.text));
@@ -874,7 +911,9 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect) {
     if !lines.is_empty() {
         let lh = 16.0;
         let hr = Rect::from_min_size(pos2(bar.left(), bar.top() - lh * lines.len() as f32 - 4.0), vec2(w, lh * lines.len() as f32 + 2.0));
-        p.rect_filled(hr, 3.0, t.cmd_history);
+        if strip.is_none() {
+            p.rect_filled(hr, 3.0, t.cmd_history);
+        }
         for (i, l) in lines.iter().enumerate() {
             p.text(pos2(hr.left() + 8.0, hr.top() + 1.0 + lh * i as f32), egui::Align2::LEFT_TOP, l, crate::theme::small(), t.text_dim);
         }
@@ -987,9 +1026,10 @@ fn zones(app: &CadApp, canvas: Rect, bar: Rect) -> Zones {
         let h = full.min((canvas.height() * 0.5).max(3.0 * LINE_H));
         Rect::from_min_size(pos2(bar.left(), bar.top() - h - 4.0), vec2(bar.width(), h + 2.0))
     });
-    let top = window.or(lines).map_or(bar.top(), |r| r.top());
+    let strip = app.cmd.strip;
+    let top = window.or(strip).or(lines).map_or(bar.top(), |r| r.top()).min(bar.top());
     let grip = Rect::from_min_max(pos2(bar.left(), top - 3.0), pos2(bar.right(), top + 3.0));
-    let mut all = bar.union(grip);
+    let mut all = strip.map_or(bar, |s| s.union(bar)).union(grip);
     if !app.session.prompting() {
         let k = suggestions_in(&app.session, &app.cmd.buffer).len();
         if k > 0 {
@@ -1019,6 +1059,8 @@ fn history(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, bar: Rect) {
         && let Some(o) = ui.input(|i| i.pointer.press_origin())
         && on_grip(o)
     {
+        // A long prompt fills the strip's lines while it is on; the strip still has room for them.
+        let bar = app.cmd.strip.map_or(bar, |s| s.with_min_y(s.bottom() - BAR_H));
         app.cmd.resize_from = Some((o.y, visible_lines(app, canvas, bar)));
     }
     if let Some((y0, n0)) = app.cmd.resize_from {
