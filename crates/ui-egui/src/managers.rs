@@ -1407,6 +1407,26 @@ fn plot_window_in_view(d: &cadcraft_doc::Drawing, target: &str, page: &cadcraft_
     ([lo.x, lo.y, hi.x, hi.y], t)
 }
 
+/// Whether the dialog's plot window is a rectangle the plotter accepts. In Model space a turn of
+/// the view can make two world corners sharing X or Y a real window, so a twisted Model window is
+/// checked after turning its corners into the view frame (as the engine does), while the raw
+/// corners must still be finite. Layout windows keep their sheet frame and plain check.
+fn plot_window_ok(model: bool, window: [f64; 4], twist: f64) -> bool {
+    if !window.iter().all(|v| v.is_finite()) {
+        return false;
+    }
+    let twist = if model { cadcraft_doc::Drawing::model_plot_twist(twist, cadcraft_geom::Vec2::ZERO).map_or(0.0, |(t, _)| t) } else { 0.0 };
+    if twist == 0.0 {
+        return cadcraft_render::paper::window_from_array(window).is_ok();
+    }
+    let a = cadcraft_geom::Vec2::new(window[0], window[1]).rotate(twist);
+    let b = cadcraft_geom::Vec2::new(window[2], window[3]).rotate(twist);
+    let w = cadcraft_geom::Bounds2::new(a, b);
+    let size = w.min.x.abs().max(w.min.y.abs()).max(w.max.x.abs()).max(w.max.y.abs());
+    let tol = 1e-9_f64.max(4.0 * f64::EPSILON * size);
+    w.min.is_finite() && w.max.is_finite() && w.width().is_finite() && w.height().is_finite() && w.width() > tol && w.height() > tol
+}
+
 /// Tick or untick `name` among the sheets to plot. `targets` lists every sheet in tab order, which
 /// is the order of the result. At least one sheet always stays.
 fn toggle_sheet(sheets: &mut Vec<String>, targets: &[String], name: &str, on: bool) {
@@ -1800,7 +1820,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         let svg_area_ok = model
             || !page_is_svg(&st.page, &choices)
             || cadcraft_render::paper::PlotArea::for_layout(&st.page.plot_area) == cadcraft_render::paper::PlotArea::Layout;
-        let valid_window = !st.page.plot_area.eq_ignore_ascii_case("window") || cadcraft_render::paper::window_from_array(st.window).is_ok();
+        let valid_window = !st.page.plot_area.eq_ignore_ascii_case("window") || plot_window_ok(model, st.window, st.twist);
         // Several sheets each plot with their own page setup, so the hidden target window cannot
         // block OK (or Preview): only the single-sheet settings are validated here.
         let window_ok = several || (svg_area_ok && valid_window);
@@ -2366,6 +2386,49 @@ mod plot_dialog_tests {
         h.run_steps(3);
         let ok = h.get_by_role_and_label(egui::accesskit::Role::Button, "OK");
         assert!(!ok.accesskit_node().is_disabled(), "OK must stay enabled for several sheets with their own page setups");
+    }
+
+    /// In a turned Model view, a window's world corners can share X or Y yet have an area once
+    /// turned by the view twist. OK and Preview must stay enabled; a window that collapses after
+    /// the turn must still keep them disabled.
+    #[test]
+    fn plot_dialog_validates_a_twisted_model_window_in_the_view_frame() {
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT, Queryable},
+        };
+
+        let check = |mut st: PlotState, enabled: bool| {
+            let app = CadApp::new(Session::new(), crate::Services::default());
+            st.generation = PLOT_GEN.load(Ordering::Relaxed);
+            st.uid = drawing_uid(&app);
+            let mut h = Harness::builder().with_size(egui::vec2(720.0, 620.0)).with_accessibility_check(false).build_ui_state(
+                |ui, (app, open): &mut (CadApp, bool)| {
+                    let _ = plot(app, ui.ctx(), open);
+                },
+                (app, true),
+            );
+            set_temp(&h.ctx, "plot_state", st);
+            h.run_steps(3);
+            for label in ["OK", "Preview"] {
+                let button = h.get_by_role_and_label(egui::accesskit::Role::Button, label);
+                assert_eq!(!button.accesskit_node().is_disabled(), enabled, "{label} enabled state for {enabled}");
+            }
+        };
+
+        for window in [[0.0, 0.0, 10.0, 0.0], [0.0, 0.0, 0.0, 10.0]] {
+            let mut st = state("Model");
+            st.page.plot_area = "window".into();
+            st.window = window;
+            st.twist = std::f64::consts::FRAC_PI_4;
+            check(st, true);
+        }
+
+        let mut st = state("Model");
+        st.page.plot_area = "window".into();
+        st.window = [0.0, 0.0, 1.0, 1.0];
+        st.twist = std::f64::consts::FRAC_PI_4;
+        check(st, false);
     }
 
     /// Reloading the page setup resets both the area-change flag and the window/twist, including
