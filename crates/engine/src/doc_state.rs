@@ -66,6 +66,11 @@ pub struct DocState {
     /// The Model fit could not fit the drawing in a view (#3812), at open, after the xref pass or
     /// after RECOVER's repair. What OPEN and RECOVER report and say is [`Self::view_refused`].
     pub(crate) open_fit_refused: bool,
+    /// The name of the saved layer state last restored in this drawing (`layerstate.restore`, by
+    /// any route), followed through a rename and dropped with a delete. When several saved states
+    /// match the layers, the Layers palette names this one. Kept with the open drawing only, never
+    /// saved.
+    pub restored_layer_state: Option<String>,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -102,6 +107,7 @@ impl DocState {
             fonts_noted: String::new(),
             chosen_links: Default::default(),
             open_fit_refused: false,
+            restored_layer_state: None,
         }
     }
     /// The drawing has changes not saved to its file, or the Block Editor has changes not yet

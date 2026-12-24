@@ -19,6 +19,9 @@ use crate::{IoError, PdfOptions, Result, pdf};
 /// Largest PNG plot (pixels); larger sheets are drawn at a lower resolution.
 pub const MAX_PNG_PIXELS: f64 = 40.0e6;
 
+/// Longest side of a PNG plot (pixels); longer sheets are drawn at a lower resolution.
+const MAX_PNG_SIDE: u32 = 16384;
+
 /// Plot `space` with JSON options (the engine's `plot` hook): PDF unless `output` is `png` or
 /// `svg`. `margins: [l, b, r, t]` (mm) bound the printable area of this plot (model space or a
 /// layout).
@@ -26,8 +29,9 @@ pub fn plot(d: &Drawing, space: &Space, opts: &Value) -> Result<Vec<u8>> {
     plot_noted(d, space, opts).map(|(bytes, _)| bytes)
 }
 
-/// [`plot`], also returning what the plot draws short of the drawing because of a render limit,
-/// one note each ([`crate::undashed_note`]).
+/// [`plot`], also returning what the plot draws short of what was asked because of a limit, one
+/// note each: a PNG's lower resolution ([`resolution_note`]) and dashed runs drawn continuous
+/// ([`crate::undashed_note`]).
 pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, Vec<String>)> {
     pdf::validate_plot_offset_json(opts)?;
     let output = opts.get("output").and_then(Value::as_str).map(str::to_ascii_lowercase);
@@ -53,13 +57,32 @@ pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, 
         }
         _ => d,
     };
+    let mut resolution = None;
     let (bytes, undashed) = match output.as_deref() {
         None | Some("pdf") => pdf::plot_noted(d, space, opts)?,
-        Some("png") => png(d, space, opts)?,
+        Some("png") => {
+            let (bytes, undashed, note) = png(d, space, opts)?;
+            resolution = note;
+            (bytes, undashed)
+        }
         Some("svg") => svg(d, space, opts, background)?,
         Some(other) => return Err(IoError::Unsupported(other.to_string())),
     };
-    Ok((bytes, crate::undashed_note(undashed).into_iter().collect()))
+    Ok((bytes, resolution.into_iter().chain(crate::undashed_note(undashed)).collect()))
+}
+
+/// The note for a PNG plot of `width` x `height` pixels drawn at `used` dpi because `asked` dpi is
+/// past the size limits ([`MAX_PNG_PIXELS`], [`MAX_PNG_SIDE`]), or `None` when it was not lowered.
+fn resolution_note(asked: f64, used: f64, width: u32, height: u32) -> Option<String> {
+    (used < asked).then(|| {
+        // Rounded down, so a slightly lowered resolution never reads as the one asked for.
+        format!(
+            "PNG plotted at {} dpi instead of {} ({width} x {height} pixels): a PNG plot is limited to {} megapixels and {MAX_PNG_SIDE} pixels a side; plot to PDF for the full resolution",
+            used.floor(),
+            asked.ceil(),
+            MAX_PNG_PIXELS / 1.0e6
+        )
+    })
 }
 
 /// The `background` option of an SVG plot (`white` by default).
@@ -85,21 +108,23 @@ fn fit_scale(b: &Bounds2, sheet: &Sheet, o: &PdfOptions) -> f64 {
     pdf::plot_scale(b, sheet, o.fit != Some(false), o.scale)
 }
 
-/// The PNG plot and the dashed runs it drew continuous because of a dash limit.
-fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
+/// The PNG plot, the dashed runs it drew continuous because of a dash limit, and the note for a
+/// resolution lowered to fit the size limits.
+fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize, Option<String>)> {
     let o = pdf::with_saved_setup(d, space, &PdfOptions::from_json(opts));
     let (sheet, page) = sheet(d, space, &o)?;
     let dpi = opts.get("resolution").and_then(Value::as_f64).filter(|r| r.is_finite()).unwrap_or(300.0).clamp(50.0, 2400.0);
     // Pixels per paper unit, lowered so the image stays within the caps.
     let mut k = sheet.unit_mm / 25.4 * dpi;
     let (w, h) = (sheet.size.x * k, sheet.size.y * k);
-    let shrink = (MAX_PNG_PIXELS / (w * h).max(1.0)).sqrt().min(16384.0 / w.max(h).max(1.0)).min(1.0);
+    let shrink = (MAX_PNG_PIXELS / (w * h).max(1.0)).sqrt().min(f64::from(MAX_PNG_SIDE) / w.max(h).max(1.0)).min(1.0);
     if !(shrink.is_finite() && shrink > 0.0) {
         return Err(IoError::Format("the sheet is too large to plot as an image".into()));
     }
     k *= shrink;
-    let px = |v: f64| (v * k).round().clamp(1.0, 16384.0) as u32;
+    let px = |v: f64| (v * k).round().clamp(1.0, f64::from(MAX_PNG_SIDE)) as u32;
     let (width, height) = (px(sheet.size.x), px(sheet.size.y));
+    let note = resolution_note(dpi, dpi * shrink, width, height);
     let lineweights = o.lineweights.unwrap_or(if space.is_paper() { page.lineweights } else { true });
     let table = cadcraft_doc::plot_style_table(d, &page.plot_style_table).map(Arc::new);
     // Paper units per drawing unit: the fitted scale for model space or a fitted layout, else the
@@ -110,7 +135,7 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     let placed = fit || window.is_some();
     // A model plot shows the saved view, twist included, as AutoCAD plots it.
     let twist = if matches!(space, Space::Model) { pdf::plot_view_twist(d, &o) } else { None };
-    let window_twist = o.window_twist(twist);
+    let window_twist = pdf::window_turn(&o, twist);
     let window_bounds = window.map(|w| pdf::turned_bounds(w, window_twist));
     let est = if fit {
         // The scale is fitted to the turned bounds, so the estimate is too.
@@ -179,7 +204,7 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
         pm = raster::downscale_box(&pm, width, height, ss);
     }
     let png = raster::encode_png(&pm).ok_or_else(|| IoError::Format("render failed".into()))?;
-    Ok((png, list.undashed))
+    Ok((png, list.undashed, note))
 }
 
 /// The SVG plot and the dashed runs it drew continuous because of a dash limit.
@@ -189,15 +214,12 @@ fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBack
         let (sheet, page) = sheet(d, space, &o)?;
         let transparency = o.plot_transparency.unwrap_or(page.plot_transparency);
         let table = if page.show_plot_styles { cadcraft_doc::plot_style_table(d, &page.plot_style_table).map(Arc::new) } else { None };
-        let ropts = cadcraft_render::Options {
-            transparency,
-            lineweights: o.lineweights.unwrap_or(page.lineweights),
-            plot_style_table: table,
-            ..Default::default()
-        };
+        let lineweights = o.lineweights.unwrap_or(page.lineweights);
+        let ropts = cadcraft_render::Options { transparency, lineweights, plot_style_table: table, ..Default::default() };
         // Plot the layout with the same frame visibility as PDF and PNG.
         let list = cadcraft_render::build_plot(d, space, &ropts);
-        return Ok((crate::svg::export_list_with(&list, Some(sheet.bounds()), None, background).into_bytes(), list.undashed));
+        let svg = crate::svg::export_plot_list(&list, Some(sheet.bounds()), None, background, lineweights.then_some(sheet.unit_mm));
+        return Ok((svg.into_bytes(), list.undashed));
     };
     // Model space as plotted: the plot style table, lineweights, and the table's ends, joins and
     // fills at the scale that fits the window (or the extents) on the device's paper.
@@ -207,7 +229,7 @@ fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBack
     let lineweights = o.lineweights.unwrap_or(true);
     // A model plot shows the saved view, twist included, as in PDF/PNG.
     let twist = pdf::plot_view_twist(d, &o);
-    let window_twist = o.window_twist(twist);
+    let window_twist = pdf::window_turn(&o, twist);
     let window_bounds = window.map(|w| pdf::turned_bounds(w, window_twist));
     // The scale is fitted to the turned bounds, so the estimate is too.
     let est = fit_scale(&window_bounds.unwrap_or_else(|| pdf::turned_bounds(d.extents(space), twist)), &sheet, &o);
@@ -223,14 +245,16 @@ fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBack
     let mut list = cadcraft_render::build_plot(d, space, &ropts);
     let b = window_bounds.unwrap_or(list.bounds);
     let s = fit_scale(&b, &sheet, &o);
-    cadcraft_render::pen::apply(&mut list, s * sheet.unit_mm);
+    let mm_per_unit = s * sheet.unit_mm;
+    cadcraft_render::pen::apply(&mut list, mm_per_unit);
     // Under a twist a world window is a parallelogram in list coordinates: clip to
     // it with an SVG clipPath, not just the viewBox rectangle.
     let clip_poly: Option<Vec<Vec2>> = match (window_twist, window) {
         (Some((t, c)), Some(w)) => Some(w.corners().iter().map(|p| c + (*p - c).rotate(t)).collect()),
         _ => None,
     };
-    Ok((crate::svg::export_list_with(&list, window_bounds, clip_poly.as_deref(), background).into_bytes(), list.undashed))
+    let svg = crate::svg::export_plot_list(&list, window_bounds, clip_poly.as_deref(), background, lineweights.then_some(mm_per_unit));
+    Ok((svg.into_bytes(), list.undashed))
 }
 
 #[cfg(test)]
@@ -252,6 +276,25 @@ mod tests {
         d
     }
 
+    /// #3401: a window in a turned view (`twist`, degrees) plots the drawing turned with the view:
+    /// a line along the turned X axis comes out level; without the twist it does not.
+    #[test]
+    fn a_turned_window_plots_the_drawing_as_the_view_shows_it() {
+        let end = Vec2::new(100.0, 0.0).rotate(-30f64.to_radians());
+        let mut d = Drawing::new_metric();
+        d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(end.x, end.y, 0.0) })).unwrap();
+        let ys = |twist: f64| -> Vec<f64> {
+            let opts = json!({"output": "svg", "twist": twist, "window": [[-10, -60], [110, 10]]});
+            let svg = String::from_utf8(plot(&d, &Space::Model, &opts).unwrap()).unwrap();
+            let pts = svg.split("points=\"").nth(1).unwrap().split('"').next().unwrap();
+            pts.split_whitespace().map(|xy| xy.split(',').nth(1).unwrap().parse().unwrap()).collect()
+        };
+        let level = ys(30.0);
+        assert!(level.len() == 2 && (level[0] - level[1]).abs() < 1e-6, "{level:?}");
+        let plain = ys(0.0);
+        assert!((plain[0] - plain[1]).abs() > 1.0, "{plain:?}");
+    }
+
     #[test]
     fn png_and_svg_devices() {
         let d = drawing();
@@ -268,6 +311,29 @@ mod tests {
         assert!(plot(&d, &layout, &json!({"output": "png", "resolution": f64::NAN, "margins": [1, 2, 3]})).is_ok());
         assert!(plot(&d, &Space::Model, &json!({"output": "dwf"})).is_err());
         assert!(plot(&d, &Space::Model, &json!({})).unwrap().starts_with(b"%PDF"));
+    }
+
+    /// A sheet past the size limits is drawn at a lower resolution, and the plot says so.
+    #[test]
+    fn a_png_plotted_below_the_asked_resolution_says_so() {
+        let d = drawing();
+        let notes = |resolution: u32, width: u32, height: u32| {
+            let opts = json!({"output": "png", "resolution": resolution, "width": width, "height": height, "landscape": false});
+            let (png, notes) = plot_noted(&d, &Space::Model, &opts).unwrap();
+            (png_size(&png), notes)
+        };
+        // An A1 sheet at 300 dpi would be 70 megapixels.
+        let ((w, h), n) = notes(300, 594, 841);
+        assert_eq!(n.len(), 1, "{n:?}");
+        assert!(n[0].starts_with("PNG plotted at 227 dpi instead of 300 "), "{n:?}");
+        assert!(n[0].contains(&format!("({w} x {h} pixels)")), "{n:?}");
+        // A long strip is limited by its side, not by its area.
+        let ((_, h), n) = notes(300, 100, 3000);
+        assert_eq!(h, 16384);
+        assert!(n.len() == 1 && n[0].starts_with("PNG plotted at 138 dpi instead of 300 "), "{n:?}");
+        // A sheet within the limits keeps its resolution and has no note.
+        let (size, n) = notes(300, 210, 297);
+        assert_eq!((size, n), ((2480, 3508), Vec::new()));
     }
 
     #[test]
@@ -354,6 +420,110 @@ mod tests {
         let svg = String::from_utf8(plot(&d, &Space::Model, &display).unwrap()).unwrap();
         assert_eq!(view_box(&svg), [0.0, 0.0, 100.0, 50.0], "Display keeps the SVG view rectangle");
         assert!(!svg.contains("twist-window"), "Display has no slanted clip");
+    }
+
+    fn svg_stroke_widths(space: &Space, lineweights: bool, scale: f64) -> Vec<f64> {
+        let mut d = Drawing::new_metric();
+        for (y, weight) in [(20.0, 25), (40.0, 70)] {
+            let common = Common { lineweight: cadcraft_doc::Lineweight::Mm100(weight), ..Default::default() };
+            let line = Line { a: Vec3::new(20.0, y, 0.0), b: Vec3::new(120.0, y, 0.0) };
+            d.add(space, common, EntityKind::Line(line)).unwrap();
+        }
+        let opts = json!({"output": "svg", "lineweights": lineweights, "fit": false, "scale": scale});
+        svg_polyline_widths(&d, space, &opts)
+    }
+
+    fn svg_polyline_widths(d: &Drawing, space: &Space, opts: &Value) -> Vec<f64> {
+        let svg = String::from_utf8(plot(d, space, opts).unwrap()).unwrap();
+        svg.match_indices("<polyline")
+            .map(|(i, _)| {
+                let (tag, _) = svg[i..].split_once('>').unwrap();
+                let (_, value) = tag.split_once("stroke-width=\"").unwrap();
+                value.split_once('"').unwrap().0.parse().unwrap()
+            })
+            .collect()
+    }
+
+    fn assert_svg_lineweights(space: &Space, mm_per_unit: f64) {
+        let hairlines = svg_stroke_widths(space, false, 0.5);
+        assert_eq!(hairlines.len(), 2, "both ordinary lines must be written");
+        assert!(hairlines[0] > 0.0 && hairlines[0] == hairlines[1], "lineweights off keeps a common hairline: {hairlines:?}");
+        let weights = svg_stroke_widths(space, true, 0.5);
+        assert_eq!(weights.len(), 2, "both ordinary lines must be written");
+        for (width, expected_mm) in weights.into_iter().zip([0.25, 0.70]) {
+            assert!((width * mm_per_unit - expected_mm).abs() < 1e-5, "{space:?}: expected {expected_mm} mm, got SVG width {width}");
+        }
+    }
+
+    #[test]
+    fn svg_plot_honors_model_lineweights() {
+        // At 1:2, one metric drawing unit is half a millimetre on paper.
+        assert_svg_lineweights(&Space::Model, 0.5);
+    }
+
+    #[test]
+    fn svg_plot_preserves_tiny_scaled_lineweights() {
+        // Exercise both fixed-decimal and exponent formatting.
+        for scale in [1e6, 1e10] {
+            let widths = svg_stroke_widths(&Space::Model, true, scale);
+            assert_eq!(widths.len(), 2, "both ordinary lines must be written");
+            for (width, expected_mm) in widths.into_iter().zip([0.25, 0.70]) {
+                assert!((width * scale - expected_mm).abs() < 1e-5, "scale {scale}: expected {expected_mm} mm, got SVG width {width}");
+            }
+        }
+    }
+
+    #[test]
+    fn svg_plot_honors_layout_lineweights() {
+        // Layout marks are already in paper units (millimetres here).
+        assert_svg_lineweights(&Space::Paper("Layout1".into()), 1.0);
+    }
+
+    #[test]
+    fn svg_plot_zero_lineweight_stays_thinner_on_a0() {
+        let mut d = Drawing::new_metric();
+        let space = Space::Paper("Layout1".into());
+        for (y, weight) in [(20.0, 0), (40.0, 25)] {
+            let common = Common { lineweight: cadcraft_doc::Lineweight::Mm100(weight), ..Default::default() };
+            let line = Line { a: Vec3::new(20.0, y, 0.0), b: Vec3::new(120.0, y, 0.0) };
+            d.add(&space, common, EntityKind::Line(line)).unwrap();
+        }
+        let widths = svg_polyline_widths(&d, &space, &json!({"output": "svg", "paper": "A0", "lineweights": true}));
+        assert_eq!(widths.len(), 2);
+        assert!((widths[1] - 0.25).abs() < 1e-5, "the weighted line must be 0.25 mm: {widths:?}");
+        assert!(widths[0] > 0.0 && widths[0] < widths[1], "zero lineweight must be visible and thinner: {widths:?}");
+    }
+
+    #[test]
+    fn svg_plot_disabled_lineweights_keep_table_borders_at_the_hairline() {
+        use cadcraft_doc::{CellStyle, Lineweight, Table, TableCell, TableStyle};
+        let mut d = Drawing::new_metric();
+        let space = Space::Paper("Layout1".into());
+        let mut cell = CellStyle::default();
+        for border in cell.borders.as_array_mut() {
+            border.lineweight = Lineweight::Mm100(70);
+        }
+        let mut style = TableStyle { name: "Wide borders".into(), ..TableStyle::metric() };
+        style.set_cell_style(cell);
+        let table = Table {
+            insert: Vec3::new(20.0, 40.0, 0.0),
+            col_widths: vec![40.0],
+            row_heights: vec![10.0],
+            cells: vec![vec![TableCell::default()]],
+            style: style.name.clone(),
+            ..Default::default()
+        };
+        d.table_styles.push(style);
+        let line = Line { a: Vec3::new(20.0, 10.0, 0.0), b: Vec3::new(60.0, 10.0, 0.0) };
+        d.add(&space, Common::default(), EntityKind::Line(line)).unwrap();
+        let off = json!({"output": "svg", "lineweights": false});
+        let hairline = svg_polyline_widths(&d, &space, &off)[0];
+        d.add(&space, Common::default(), EntityKind::Table(table)).unwrap();
+        let on_widths = svg_polyline_widths(&d, &space, &json!({"output": "svg", "lineweights": true}));
+        assert!(on_widths.iter().any(|w| (w - 0.70).abs() < 1e-5), "fixture must plot the weighted border: {on_widths:?}");
+        let off_widths = svg_polyline_widths(&d, &space, &off);
+        assert!(off_widths.len() > 1 && hairline > 0.0);
+        assert!(off_widths.iter().all(|&w| w == hairline), "all strokes must use the same hairline: {off_widths:?}");
     }
 
     #[test]

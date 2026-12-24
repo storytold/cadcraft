@@ -138,9 +138,13 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
     // spent so a viewport's contents cannot start over with a fresh allowance and exceed the
     // documented limit (CWE-400). Both the serial sub-builder and the parallel chunks share it.
     let budget = std::sync::atomic::AtomicUsize::new(b.list.expanded);
+    // In a plotted viewport, relative POINT diameters use half its paper height as
+    // their percentage basis (#4382), not the layout's extents. POINT drawing already
+    // compensates for the model-to-paper transform. Leave on-screen sizing alone.
+    let plot_opts = b.plotting.then(|| Options { view_height: vp.height * 0.5, ..b.opts.clone() });
     let mut sub = Builder {
         list: DisplayList::default(),
-        opts: b.opts,
+        opts: plot_opts.as_ref().unwrap_or(b.opts),
         plotting: b.plotting,
         straight: b.straight,
         styles: b.styles,

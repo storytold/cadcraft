@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use cadcraft_color::Color;
 use cadcraft_doc::{
-    AnnoScale, Arc, Circle, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Hatch, Insert, Line, Lineweight, MText, Text,
+    AnnoScale, Arc, Attrib, Circle, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Hatch, Insert, Line, Lineweight, MText, Text,
     Transparency, VAlign, Viewport,
 };
 use cadcraft_geom::{Vec2, Vec3};
@@ -145,17 +145,22 @@ impl Prepared {
         for h in hs {
             let Some(e) = d.entity(*h) else { continue };
             match &e.kind {
-                EntityKind::Text(t) if two_points => {
+                EntityKind::Text(_) | EntityKind::AttDef(_) if two_points => {
+                    // What is drawn: a text's contents, an attribute definition's tag as it is stored
+                    // (trimmed and upper-cased, below).
+                    let (t, value) = match &e.kind {
+                        EntityKind::AttDef(a) => (&a.text, str_param(p, "tag").map_or_else(|| a.tag.clone(), |t| t.trim().to_ascii_uppercase())),
+                        EntityKind::Text(t) => (t, str_param(p, "text").unwrap_or(&t.value).to_string()),
+                        _ => continue,
+                    };
                     // The text as this call leaves it: its contents, style, height, width factor
                     // and rotation, where the call sets them too.
                     let num = |k: &str| p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite());
                     let style = str_param(p, "style").and_then(|n| d.text_style(n)).map_or(t.style.as_str(), |s| s.name.as_str());
-                    let value = str_param(p, "text").unwrap_or(&t.value);
                     let height = num("height").filter(|x| *x > 0.0).unwrap_or(t.height);
                     let width_factor = num("widthFactor").filter(|x| *x > 0.0).unwrap_or(t.width_factor);
                     let rotation = num("rotation").map_or(t.rotation, f64::to_radians);
-                    let font = cadcraft_render::style_font(&d.text_style(style).cloned().unwrap_or_default());
-                    let w = cadcraft_fonts::text_width(&font, value, height, width_factor);
+                    let w = crate::cmd::draw::styled_width(d.text_style(style), &value, height, width_factor);
                     let w = if w.is_finite() && w > 1e-9 { w } else { height.max(1e-9) };
                     out.ends.insert(*h, Vec2::polar(t.justify_point(), w, rotation));
                 }
@@ -233,6 +238,8 @@ struct Call<'a> {
     linetype: Option<String>,
     dim_style: Option<String>,
     text_style: Option<String>,
+    /// An attribute definition's new tag: a word, in capitals.
+    tag: Option<String>,
     dim_vars: DimVars,
     prep: Prepared,
     anno_scale: AnnoScale,
@@ -251,8 +258,9 @@ impl Call<'_> {
 }
 
 /// The objects `properties.set` leaves alone, as CHPROP, MATCHPROP and MOVE do: those on locked
-/// layers and, while a reference is edited in place, those outside the working set. DIMOVERRIDE
-/// leaves the same dimensions alone ([`LeftOut::split_dimensions`]).
+/// layers and, while a reference is edited in place, those outside the working set. LAYMCH, LAYCUR
+/// and FIND's replacing leave the same objects alone, DIMOVERRIDE the same dimensions
+/// ([`LeftOut::split_dimensions`]).
 #[derive(Default)]
 pub(in crate::cmd) struct LeftOut {
     locked: usize,
@@ -262,7 +270,7 @@ pub(in crate::cmd) struct LeftOut {
 impl LeftOut {
     /// `hs` without the objects that can't be edited, each object once, and how many those were. A
     /// handle that names no object is an error, before anything changes.
-    fn split(s: &Session, hs: Vec<Handle>) -> Result<(Vec<Handle>, LeftOut)> {
+    pub(in crate::cmd) fn split(s: &Session, hs: Vec<Handle>) -> Result<(Vec<Handle>, LeftOut)> {
         let d = s.doc()?;
         let working = working_set(d);
         let mut seen = std::collections::HashSet::new();
@@ -296,6 +304,18 @@ impl LeftOut {
         Ok((free, out))
     }
 
+    /// For a command that edits the one object `h`: the refusal when it can't be edited, saying
+    /// which of the two reasons holds.
+    pub(in crate::cmd) fn refuse(s: &Session, h: Handle) -> Result<()> {
+        let d = s.doc()?;
+        let mut out = LeftOut::default();
+        if !d.entity(h).is_some_and(|e| out.leaves(d, working_set(d).as_ref(), h, e)) {
+            return Ok(());
+        }
+        let why = if out.outside > 0 { "The object is not in the working set." } else { "The object is on a locked layer." };
+        Err(crate::EngineError::Other(why.into()))
+    }
+
     /// Counts `e` when it can't be edited; whether it was counted.
     fn leaves(&mut self, d: &Drawing, working: Option<&std::collections::HashSet<Handle>>, h: Handle, e: &Entity) -> bool {
         if working.is_some_and(|w| !w.contains(&h)) {
@@ -316,8 +336,21 @@ impl LeftOut {
     }
 
     /// Adds `locked` (how many objects were left out) to the result `r` of a command that changed
-    /// `changed` objects, and a `message` saying so when any were.
+    /// `changed` objects, and a `message` saying so when any were: after the command's own
+    /// message, when `r` has one.
     pub(in crate::cmd) fn add_to(&self, r: &mut Value, changed: usize) {
+        let note = self.note(changed);
+        let Some(o) = r.as_object_mut() else { return };
+        o.insert("locked".into(), json!(self.locked + self.outside));
+        if let Some(note) = note {
+            let said = o.get("message").and_then(Value::as_str).map(str::to_string);
+            o.insert("message".into(), json!(said.into_iter().chain([note]).collect::<Vec<_>>().join(" ")));
+        }
+    }
+
+    /// What to say about the objects left out by a command that changed `changed` objects; nothing
+    /// when none were.
+    pub(in crate::cmd) fn note(&self, changed: usize) -> Option<String> {
         let mut notes = Vec::new();
         match self.locked {
             0 => {}
@@ -332,11 +365,7 @@ impl LeftOut {
         if changed == 0 && !notes.is_empty() {
             notes.push("Nothing was changed.".to_string());
         }
-        let Some(o) = r.as_object_mut() else { return };
-        o.insert("locked".into(), json!(self.locked + self.outside));
-        if !notes.is_empty() {
-            o.insert("message".into(), json!(notes.join(" ")));
-        }
+        (!notes.is_empty()).then(|| notes.join(" "))
     }
 }
 
@@ -385,6 +414,16 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     let text_style = str_param(p, "style")
         .map(|n| d.text_style(n).map(|st| st.name.clone()).ok_or_else(|| bad("properties.set", format!("text style `{n}` not found"))))
         .transpose()?;
+    let tag = str_param(p, "tag")
+        .map(|t| {
+            let t = t.trim();
+            if !crate::cmd::blocks::valid_tag(t) {
+                Err(bad("properties.set", "an attribute tag must not be empty or contain spaces (or tabs)"))
+            } else {
+                Ok(t.to_ascii_uppercase())
+            }
+        })
+        .transpose()?;
     let dim_vars = DimVars::new(d, p)?;
     // xdata is checked before anything changes (`ensure_layer` below adds a layer the drawing
     // keeps even when the command then fails): no object may end up with more xdata than a
@@ -405,6 +444,14 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                     ),
                 ));
             }
+            // The position lock is a picture's own xdata; only the lock command changes it.
+            // A call that gives the same lock data back is an ordinary rewrite and stays allowed.
+            if crate::image_lock::xdata_changes_lock(e, changes.iter().map(|(app, groups)| (app.as_str(), groups.as_deref()))) {
+                return Err(bad(
+                    "properties.set",
+                    format!("{}: the image position is locked; change it only with IMAGEPOSITIONLOCK, not through xdata", h.hex()),
+                ));
+            }
             // On a leader that holds for the DSTYLE list of its `ACAD` run (its overrides); the
             // rest of the run is kept raw and may be set.
             if let Some((app, _)) =
@@ -421,6 +468,12 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
             }
             let mut after = e.common.xdata.clone();
             super::xdata::apply(&mut after, changes);
+            if crate::cmd::hatch::changes_record(e, &after) {
+                return Err(bad(
+                    "properties.set",
+                    format!("{}: the frozen layers a hatch is traced without are kept by CADCraft and can't be set as raw data", h.hex()),
+                ));
+            }
             if after.len() > cadcraft_doc::MAX_XDATA_GROUPS {
                 return Err(bad("properties.set", format!("{}: xdata would exceed {} groups", h.hex(), cadcraft_doc::MAX_XDATA_GROUPS)));
             }
@@ -489,6 +542,7 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
         linetype,
         dim_style,
         text_style,
+        tag,
         dim_vars,
         prep,
         anno_scale,
@@ -518,6 +572,7 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                     text(t, &c, h, took);
                     text_position(t, &c, took);
                 }
+                EntityKind::AttDef(a) => attdef(a, &c, h, took),
                 EntityKind::MText(t) => mtext(t, &c, took),
                 EntityKind::MLeader(m) => mleader(m, &c, h, took),
                 EntityKind::LwPolyline(pl) => {
@@ -852,6 +907,33 @@ fn text(t: &mut Text, c: &Call<'_>, h: Handle, used: &mut Used<'_>) {
         set_justify(t, ha, va, c.prep.ends.get(&h).copied());
         used.insert("justify");
     }
+}
+
+/// An attribute definition: its tag, prompt and modes, and its text as TEXT's (`text` is the
+/// default value; aligned or fit, it spans the tag, which is what is drawn).
+fn attdef(a: &mut Attrib, c: &Call<'_>, h: Handle, used: &mut Used<'_>) {
+    if let Some(t) = &c.tag {
+        a.tag.clone_from(t);
+        used.insert("tag");
+    }
+    if let Some(v) = str_param(c.p, "prompt") {
+        a.prompt = v.to_string();
+        used.insert("prompt");
+    }
+    for (key, flag) in [
+        ("invisible", &mut a.invisible),
+        ("constant", &mut a.constant),
+        ("verify", &mut a.modes.verify),
+        ("preset", &mut a.modes.preset),
+        ("lockPosition", &mut a.modes.lock_position),
+    ] {
+        if let Some(b) = c.p.get(key).and_then(Value::as_bool) {
+            *flag = b;
+            used.insert(key);
+        }
+    }
+    text(&mut a.text, c, h, used);
+    text_position(&mut a.text, c, used);
 }
 
 /// Where TEXT is: its position (the point it's placed by), and an aligned or fit text's second

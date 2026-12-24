@@ -291,6 +291,7 @@ fn vp_needs_rebuild(c: &VpContent, vp: &cadcraft_doc::Viewport, rect: Bounds2, k
 fn vp_options(band: i32, lwdisplay: bool, paper_height: f64, area: Bounds2, transparency: bool) -> cadcraft_render::Options {
     cadcraft_render::Options {
         tolerance: 2f64.powi(band) * 0.5,
+        coarser_hatches: &[],
         min_dash: 2f64.powi(band) * 2.0,
         text: true,
         linetypes: true,
@@ -303,6 +304,7 @@ fn vp_options(band: i32, lwdisplay: bool, paper_height: f64, area: Bounds2, tran
         transparency,
         on_screen: true,
         cancel: None,
+        clip_frames: false,
         view_twist: 0.0,
         view_center: cadcraft_geom::Vec2::ZERO,
     }

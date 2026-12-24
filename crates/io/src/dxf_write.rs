@@ -71,7 +71,7 @@ fn structural_start(d: &Drawing) -> u64 {
 }
 
 /// Every handle an object holds, plus the drawing's next one.
-fn entity_handles(d: &Drawing) -> impl Iterator<Item = u64> + '_ {
+pub(crate) fn entity_handles(d: &Drawing) -> impl Iterator<Item = u64> + '_ {
     let model = d.model.iter().map(|e| e.handle.0);
     let layouts = d.layouts.iter().flat_map(|l| l.entities.iter()).map(|e| e.handle.0);
     let blocks = d.blocks.values().flat_map(|b| b.entities.iter()).map(|e| e.handle.0);
@@ -173,10 +173,17 @@ fn tags_kept(d: &Drawing, version: Version) -> (Vec<Tag>, std::collections::Hash
 /// with a capital U, and it discards a DXF that writes any other spelling. The DWG bridge's reader
 /// (acadrust) matches the marker exactly and knows only the lower-case form, so a drawing read from
 /// a DWG carries that here; ordinary DXF output is where it must be spelled AutoCAD's way.
+/// Text inside an application's `102 {NAME` … `102 }` group is its own and is left as it is.
 fn capitalize_lookup_marker(tags: &mut [Tag]) {
-    for t in tags.iter_mut().filter(|t| t.code == 100) {
-        if t.str().trim().eq_ignore_ascii_case("AcDbBlockLookupParameter") {
-            *t = Tag::s(100, "AcDbBlockLookUpParameter");
+    let mut in_group = false;
+    for t in tags.iter_mut() {
+        match t.code {
+            0 => in_group = false,
+            102 => in_group = t.str().trim().starts_with('{'),
+            100 if !in_group && t.str().trim().eq_ignore_ascii_case("AcDbBlockLookupParameter") => {
+                *t = Tag::s(100, "AcDbBlockLookUpParameter");
+            }
+            _ => {}
         }
     }
 }
@@ -231,6 +238,7 @@ pub const DWG_MAX_LINETYPE_ELEMENTS: usize = 255;
 pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwritten) {
     let (mut tags, _, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true);
     bridge_markers(&mut tags);
+    crate::dxf_raw::seed_past_arbitrary_handles(&mut tags);
     (craft_dxf::write_ascii(&tags), craft_dwg::Unwritten::new())
 }
 
@@ -301,9 +309,16 @@ fn bridge_markers(tags: &mut [Tag]) {
             }
         }
     }
-    for t in tags.iter_mut().filter(|t| t.code == 100) {
-        if t.str().trim().eq_ignore_ascii_case("AcDbBlockLookupParameter") {
-            *t = Tag::s(100, "AcDbBlockLookupParameter");
+    // Not inside an application's `102 {NAME` group, whose text is its own.
+    let mut in_group = false;
+    for t in tags.iter_mut() {
+        match t.code {
+            0 => in_group = false,
+            102 => in_group = t.str().trim().starts_with('{'),
+            100 if !in_group && t.str().trim().eq_ignore_ascii_case("AcDbBlockLookupParameter") => {
+                *t = Tag::s(100, "AcDbBlockLookupParameter");
+            }
+            _ => {}
         }
     }
 }
@@ -354,5 +369,26 @@ mod tests {
         assert_eq!(action[0].str().trim(), "AcDbBlockLookupAction");
         capitalize_lookup_marker(&mut tags);
         assert_eq!(tags[1].str().trim(), "AcDbBlockLookUpParameter");
+    }
+
+    #[test]
+    fn an_applications_102_group_keeps_its_text_when_the_lookup_marker_is_spelled() {
+        let group = || {
+            vec![
+                Tag::s(0, "ACME_WIDGET"),
+                Tag::s(102, "{ACME"),
+                Tag::s(100, "acdbblocklookupparameter"),
+                Tag::s(102, "}"),
+                Tag::s(100, "acdbblocklookupparameter"),
+            ]
+        };
+        let mut tags = group();
+        capitalize_lookup_marker(&mut tags);
+        assert_eq!(tags[2].str(), "acdbblocklookupparameter");
+        assert_eq!(tags[4].str(), "AcDbBlockLookUpParameter");
+        let mut tags = group();
+        bridge_markers(&mut tags);
+        assert_eq!(tags[2].str(), "acdbblocklookupparameter");
+        assert_eq!(tags[4].str(), "AcDbBlockLookupParameter");
     }
 }

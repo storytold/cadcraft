@@ -28,6 +28,7 @@ mod finite;
 pub mod grip_dims;
 pub mod grips;
 mod guard;
+pub mod image_lock;
 pub mod keyboard;
 pub mod launch_defaults;
 pub mod lisp;
@@ -118,6 +119,7 @@ pub struct Session {
     /// not in a drawing, so undo can't roll it back and give an edit's number out again.
     pub(crate) refedit_instances: u64,
     pub settings: Settings,
+    room_label_defaults: cmd::blocks::roomtag::Defaults,
     pub running: Option<Running>,
     /// How many commands were started, nested transparent ones left out.
     pub commands_started: u64,
@@ -222,8 +224,10 @@ pub struct Session {
     pub last_used: LastUsed,
     /// Where `clipboard` came from and the layers, styles and blocks its objects need.
     pub clipboard_source: Option<cmd::clipboard::ClipSource>,
-    /// The window last picked with PLOTWINDOW (the Plot dialog's "Window <").
-    pub plot_window: Option<cadcraft_geom::Bounds2>,
+    /// The window last picked with PLOTWINDOW (the Plot dialog's "Window <"): its lower-left and
+    /// upper-right corners as the view showed them, in drawing coordinates, and that view's twist
+    /// in radians (in a turned view the corners are not the world box's, #3401).
+    pub plot_window: Option<([cadcraft_geom::Vec2; 2], f64)>,
     /// AutoLISP: each drawing's symbols and the routine running ([`lisp`]).
     lisp: lisp::LispState,
     /// How the last LISP run ended (its value or error message).
@@ -242,6 +246,9 @@ pub struct Session {
     /// ([`Session::input_object`]): a pick at exactly that point picks that object
     /// ([`Session::pick_object`]).
     pick_hint: Option<(Handle, Vec2)>,
+    /// The Attribute Definition dialog's answers for the ATTDEF it starts to pick the start point
+    /// on screen (everything but the point); the command takes them when it begins.
+    pub attdef_answers: Option<Value>,
 }
 
 impl Default for Session {
@@ -266,6 +273,7 @@ impl Session {
             doc_epoch: 0,
             refedit_instances: 0,
             settings: Settings::default(),
+            room_label_defaults: Default::default(),
             running: None,
             commands_started: 0,
             inputs: 0,
@@ -317,6 +325,7 @@ impl Session {
             bars_shown: Default::default(),
             bars_request: Default::default(),
             pick_hint: None,
+            attdef_answers: None,
         }
     }
 

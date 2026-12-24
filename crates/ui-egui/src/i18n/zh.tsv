@@ -343,6 +343,7 @@
 	How to apply:	应用方式:
 	ID Point	点坐标
 	Image Frame	图像边框
+	Image Position Lock	图像位置锁定
 	Import	导入
 	In	放大
 	In-window Menu Bar	窗口内菜单栏
@@ -657,6 +658,7 @@
 	Revision Cloud	修订云线
 	Revolve	旋转
 	Right	右
+	Room Label...	房间标签...
 	Rotate	旋转
 	Rotation	旋转
 	S	S
@@ -939,6 +941,7 @@
 	Text Editor	文字编辑器
 	Text Height	文字高度
 	Text Style	文字样式
+	Text Style Manager	文字样式管理器
 	Text Style...	文字样式...
 	Text height	文字高度
 	Text override	文字替代
