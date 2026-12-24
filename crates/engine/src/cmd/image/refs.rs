@@ -8,7 +8,7 @@ use std::sync::Arc;
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, Handle, Image, Rasters};
 use serde_json::{Value, json};
 
-use super::{MAX_PATH, bytes_of, load_missing, paths, run_image};
+use super::{MAX_LOADED_BYTES, MAX_PATH, bytes_of, load_missing, over_limit, paths, run_image};
 use crate::cmd::qselect::wildcard;
 use crate::cmd::{bad, str_param};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Snapshot, Step};
@@ -258,13 +258,8 @@ fn load(s: &mut Session, files: &[String], again: bool) -> Result<(BTreeSet<Stri
     // limit, except those the files read again replace.
     let mut fresh = if again { Rasters::default() } else { rasters.clone() };
     let replaced = if again { files.iter().filter_map(|f| rasters.get(f)).map(|r| bytes_of(r)).fold(0, u64::saturating_add) } else { 0 };
-    let notes = load_missing(files, host.as_deref(), &mut fresh, rasters.bytes().saturating_sub(replaced));
-    let read: BTreeSet<String> = files.iter().filter(|f| fresh.get(f).is_some() && (again || rasters.get(f).is_none())).cloned().collect();
-    for f in &read {
-        if let Some(r) = fresh.get(f) {
-            rasters.insert(f, r.clone());
-        }
-    }
+    let mut notes = load_missing(files, host.as_deref(), &mut fresh, rasters.bytes().saturating_sub(replaced));
+    let read = take_read(&mut rasters, &fresh, files, again, MAX_LOADED_BYTES, &mut notes);
     if !read.is_empty() {
         // Pixels are a cache of the files, not part of the drawing: a drawing that was as saved stays so.
         let st = s.state_mut()?;
@@ -279,6 +274,32 @@ fn load(s: &mut Session, files: &[String], again: bool) -> Result<(BTreeSet<Stri
         s.echo(n.clone());
     }
     Ok((read, notes))
+}
+
+/// Put into `rasters` the pixels `fresh` holds of `files` it has not loaded (with `again`, of those
+/// it has too), in order, while the pixels it then holds stay within `limit`. The files were read
+/// as if each would replace its pixels; one that could not be read keeps them, and they still count,
+/// so the new pixels of a later file that don't fit beside them are left out with a note and that
+/// file keeps its old ones. Returns the files whose pixels were put in.
+fn take_read(rasters: &mut Rasters, fresh: &Rasters, files: &[String], again: bool, limit: u64, notes: &mut Vec<String>) -> BTreeSet<String> {
+    let mut held = rasters.bytes();
+    let mut read = BTreeSet::new();
+    for f in files {
+        let Some(r) = fresh.get(f) else { continue };
+        let old = rasters.get(f).map(|o| bytes_of(o));
+        if old.is_some() && !again {
+            continue;
+        }
+        let after = held.saturating_sub(old.unwrap_or(0)).saturating_add(bytes_of(r));
+        if after > limit {
+            notes.push(over_limit(f));
+            continue;
+        }
+        held = after;
+        rasters.insert(f, r.clone());
+        read.insert(f.clone());
+    }
+    read
 }
 
 /// The listing rows (as IMAGE lists them) of the definitions of `files`, echoed, and the `notes` of
@@ -419,5 +440,43 @@ impl Interactive for DashImageM {
                 Ok(Step::Done)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use cadcraft_doc::{Raster, Rasters};
+
+    use super::take_read;
+
+    /// Pixels of `w` x 1, `4 * w` bytes.
+    fn px(w: usize) -> Arc<Raster> {
+        Arc::new(Raster::new(u32::try_from(w).unwrap(), 1, vec![255; 4 * w]).unwrap())
+    }
+
+    /// A file that could not be read again keeps its pixels, and they count: a larger new picture
+    /// of another file that does not fit beside them is left out, and is put in once it fits.
+    #[test]
+    fn pixels_read_again_stay_within_the_limit_beside_those_kept() {
+        let files = ["a.png".to_string(), "b.png".to_string()];
+        let mut held = Rasters::default();
+        held.insert("a.png", px(10));
+        held.insert("b.png", px(10));
+        // Only b was read again.
+        let mut fresh = Rasters::default();
+        fresh.insert("b.png", px(20));
+        let limit = held.bytes() + 20;
+
+        let (mut rasters, mut notes) = (held.clone(), Vec::new());
+        let read = take_read(&mut rasters, &fresh, &files, true, limit, &mut notes);
+        assert!(rasters.bytes() <= limit, "{} of {limit}", rasters.bytes());
+        assert!(read.is_empty() && !notes.is_empty(), "{read:?} {notes:?}");
+
+        let (mut rasters, mut notes) = (held.clone(), Vec::new());
+        let read = take_read(&mut rasters, &fresh, &files, true, limit * 2, &mut notes);
+        assert!(read.contains("b.png") && notes.is_empty(), "{read:?} {notes:?}");
+        assert!(rasters.bytes() > held.bytes(), "the new pixels are in");
     }
 }
