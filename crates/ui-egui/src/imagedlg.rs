@@ -20,14 +20,14 @@ pub fn open(app: &mut CadApp) {
         return;
     }
     app.image_dlg = true;
-    app.image_dlg_started = Some(app.session.commands_started);
+    app.image_dlg_started = Some(app.session.last_command_number);
     resume(app);
 }
 
-/// Whether the last command started was IMAGEADJUST with its window, so that repeating it opens the window again.
+/// Whether the command Enter repeats is IMAGEADJUST with its window, so that repeating it opens the window again.
 /// -IMAGEADJUST has the same name in the session but stays on the command line.
 pub fn owns_repeat(app: &CadApp) -> bool {
-    app.image_dlg_started == Some(app.session.commands_started)
+    app.image_dlg_started == Some(app.session.last_command_number)
 }
 
 /// Double-click on image `h`: its window at once, whatever PICKFIRST says. An image on a locked
@@ -173,7 +173,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             fade: edited(shown.fade, was.fade),
         }
     };
-    if edits.over(live.set) != live.set {
+    // Reset counts also when nothing is left to reset: a value still being worked out for a prompt must not come after it.
+    if reset || edits.over(live.set) != live.set {
         // A value the frames are working out for a prompt comes first, and stays unless it was
         // for the setting changed here.
         app.session.lisp_settle_answer();

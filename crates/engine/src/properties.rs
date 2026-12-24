@@ -484,7 +484,7 @@ pub fn parse_scale(text: &str) -> Option<f64> {
     crate::cmd::parse_scale(&json!(text))
 }
 
-/// Layout viewports: the lock, and the scale the lock keeps.
+/// Images: how they are shown.
 fn image_group(c: &Ctx, images: &[&Image]) -> Group {
     let row = |key, label, value: fn(&Image) -> u8| c.row(key, label, Kind::Percent, images.iter().map(|i| json!(value(i))));
     Group {
@@ -493,6 +493,7 @@ fn image_group(c: &Ctx, images: &[&Image]) -> Group {
     }
 }
 
+/// Layout viewports: the lock, and the scale the lock keeps.
 fn viewport_group(c: &Ctx, vps: &[&Viewport]) -> Group {
     // A viewport without a usable view (a height or view height that isn't positive, or a
     // quotient that vanishes or overflows) has no scale to show.

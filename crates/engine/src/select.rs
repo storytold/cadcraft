@@ -316,9 +316,8 @@ fn insert_distance(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], p: Vec2
         win,
         &mut boxes,
     );
-    let size = boxes.bytes();
+    boxes.trim(hit_geom_cache::MAX_IDLE_BOX_BYTES, hit_geom_cache::MAX_BOX_BYTES);
     drop(boxes);
-    hit_geom_cache::boxes_grown(&kept, size);
     insert_polylines_near(&near, Some(win)).iter().map(|pl| dist_to_polyline(pl, p)).fold(f64::INFINITY, f64::min)
 }
 
@@ -590,9 +589,12 @@ mod hit_geom_cache {
     /// cache, rather than pushing out everything else.
     const MAX_ENTRY_BYTES: usize = MAX_BYTES / 8;
 
-    /// The most the boxes of block objects ([`Cache::boxes`]) may take beside the entries: those of
-    /// some 500,000 objects. Past it they are measured again as they are needed.
-    pub(super) const MAX_BOX_BYTES: usize = MAX_BYTES;
+    /// The most the boxes of block objects ([`Cache::boxes`]) may take beside the entries when the
+    /// picks have moved on from some of the blocks: those of some 500,000 objects.
+    pub(super) const MAX_IDLE_BOX_BYTES: usize = MAX_BYTES;
+    /// The most they may take while the picks use them all: those of more than the 2,000,000
+    /// objects one build draws of blocks. Past it they are measured again as they are needed.
+    pub(super) const MAX_BOX_BYTES: usize = 5 * MAX_BYTES;
 
     /// About how many bytes an entry holds: the copy of the object it is checked against (by its
     /// serialised size, so a proxy object's tags and graphics, which can run to megabytes, count)
@@ -686,7 +688,7 @@ mod hit_geom_cache {
         /// The boxes of block objects measured by picks on references kept in part
         /// ([`Hit::partial`]), for the next: they depend on the context alone, so one set serves
         /// every reference and every tolerance (each zoom level has its own). Counted apart from
-        /// `bytes`, up to [`MAX_BOX_BYTES`] ([`boxes_grown`]).
+        /// `bytes`, up to [`MAX_BOX_BYTES`].
         boxes: Arc<Mutex<BlockBoxes>>,
     }
 
@@ -720,6 +722,10 @@ mod hit_geom_cache {
         /// window its polylines and then its fills, so without it such an object was drawn two or
         /// three times per cursor move. Dropped with the scope.
         static LARGE: RefCell<Option<((u64, (Handle, u64)), Entry)>> = const { RefCell::new(None) };
+        /// In the open [`scope`], the address of the set of block boxes ([`block_boxes`]) that
+        /// has been told a pick began (`BlockBoxes::begin_pick`), 0 before. Every scope is one
+        /// pick, however many block references it tests.
+        static PICK_BEGUN: Cell<usize> = const { Cell::new(0) };
     }
 
     #[cfg(test)]
@@ -766,6 +772,7 @@ mod hit_geom_cache {
     pub(super) struct Scope<'a> {
         previous: Option<(usize, usize, usize, Option<u64>)>,
         previous_large: Option<((u64, (Handle, u64)), Entry)>,
+        previous_begun: usize,
         _drawing: PhantomData<&'a Drawing>,
         /// It restores its thread's scope when dropped, so it stays on that thread.
         _thread: PhantomData<*const ()>,
@@ -773,13 +780,20 @@ mod hit_geom_cache {
 
     pub(super) fn scope<'a>(d: &'a Drawing, frozen: &'a [String]) -> Scope<'a> {
         let current = (std::ptr::from_ref(d) as usize, frozen.as_ptr() as usize, frozen.len(), None);
-        Scope { previous: CURRENT.replace(Some(current)), previous_large: LARGE.take(), _drawing: PhantomData, _thread: PhantomData }
+        Scope {
+            previous: CURRENT.replace(Some(current)),
+            previous_large: LARGE.take(),
+            previous_begun: PICK_BEGUN.replace(0),
+            _drawing: PhantomData,
+            _thread: PhantomData,
+        }
     }
 
     impl Drop for Scope<'_> {
         fn drop(&mut self) {
             CURRENT.set(self.previous);
             LARGE.set(self.previous_large.take());
+            PICK_BEGUN.set(self.previous_begun);
         }
     }
 
@@ -876,21 +890,17 @@ mod hit_geom_cache {
 
     /// The boxes of block objects measured so far for `d` seen through `frozen`
     /// ([`Cache::boxes`]): used only while the block definitions they were measured of are
-    /// unchanged, as [`BlockBoxes`] asks.
+    /// unchanged, as [`BlockBoxes`] asks. The first time in a [`scope`] (or outside one, each
+    /// time) it tells the set that a pick began, so that it spares the blocks of this pick
+    /// however many references the pick tests, up to [`MAX_BOX_BYTES`].
     pub(super) fn block_boxes(d: &Drawing, frozen: &[String]) -> Arc<Mutex<BlockBoxes>> {
         let generation = generation_in_scope(d, frozen);
-        lock().as_ref().filter(|c| c.generation == generation).map(|c| c.boxes.clone()).unwrap_or_default()
-    }
-
-    /// Says that `boxes` ([`block_boxes`]) now take `size` bytes: past [`MAX_BOX_BYTES`] they are
-    /// not kept for the next pick.
-    pub(super) fn boxes_grown(boxes: &Arc<Mutex<BlockBoxes>>, size: usize) {
-        if size > MAX_BOX_BYTES
-            && let Some(c) = lock().as_mut()
-            && Arc::ptr_eq(&c.boxes, boxes)
-        {
-            c.boxes = Default::default();
+        let boxes: Arc<Mutex<BlockBoxes>> = lock().as_ref().filter(|c| c.generation == generation).map(|c| c.boxes.clone()).unwrap_or_default();
+        let at = Arc::as_ptr(&boxes) as usize;
+        if CURRENT.get().is_none() || PICK_BEGUN.replace(at) != at {
+            boxes.lock().unwrap_or_else(PoisonError::into_inner).begin_pick();
         }
+        boxes
     }
 }
 
@@ -1499,9 +1509,30 @@ fn in_blank_mtext(d: &Drawing, e: &Entity, p: Vec2) -> bool {
     q.x >= x0 && q.x <= x1 && q.y >= y0 && q.y <= y1
 }
 
-/// Drawn bounds extended by a blank MTEXT frame, including a multileader's text content.
-/// Use the same bounds for a scan and for the spatial index.
+/// The box of a linear or aligned dimension that may move its text off the dimension line
+/// (DIMTMOVE 1 and 2, #2513), drawn from its definition: the document's box ([`entity_bounds`])
+/// has room only beside the definition points, and the moved text can stand past it. The text's
+/// part is its turned box, which a pick tests. `None` for any other object; a dimension drawn from
+/// its block is measured by the block.
+fn moved_dimension_box(d: &Drawing, e: &Entity) -> Option<Bounds2> {
+    let EntityKind::Dimension(dm) = &e.kind else { return None };
+    let from_block = || dm.block.as_ref().is_some_and(|n| d.block(n).is_some());
+    let moves = || d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides).text_move != 0;
+    if !matches!(dm.kind, cadcraft_doc::DimKind::Linear { .. } | cadcraft_doc::DimKind::Aligned) || dm.user_text_pos || from_block() || !moves() {
+        return None;
+    }
+    let shown = d.anno_shown(e);
+    let EntityKind::Dimension(dm) = &shown else { return None };
+    let g = cadcraft_render::dimension_in_space(d, dm, d.space_of(e.handle).is_some_and(|s| s.is_paper()));
+    let text = text_box(g.text.iter().chain(g.text_glyphs.iter().flatten()).flatten().copied(), g.text_angle);
+    Some(Bounds2::from_points(g.lines.iter().chain(&text).flatten().copied().filter(|p| p.is_finite())))
+}
+
+/// Drawn bounds extended by the text a dimension moves off its line and by a blank MTEXT frame,
+/// including a multileader's text content. Use the same bounds for a scan and for the spatial
+/// index.
 pub(crate) fn pick_bounds(d: &Drawing, e: &Entity, drawn: Bounds2) -> Bounds2 {
+    let drawn = moved_dimension_box(d, e).map_or(drawn, |b| drawn.union(&b));
     match blank_mtext_box(d, e) {
         Some(frame) => drawn.union(&frame),
         None => drawn,
@@ -1677,6 +1708,15 @@ pub fn pick_in(d: &Drawing, space: &Space, frozen: &[String], p: Vec2, aperture:
     pick_with(d, space, &ix, frozen, p, aperture)
 }
 
+/// The chord tolerance a pick with `aperture` measures at: a quarter of the aperture or finer,
+/// the same over each twofold zoom. The hit geometry kept between picks belongs to a tolerance
+/// ([`hit_geom_cache`]): following the zoom exactly, every wheel notch would make all of it again.
+fn pick_tolerance(aperture: f64) -> f64 {
+    let quarter = aperture / 4.0;
+    // The power of two from the exponent bits: `log2` rounds up to it just below one.
+    if quarter.is_normal() && quarter > 0.0 { f64::from_bits(quarter.to_bits() & f64::INFINITY.to_bits()) } else { quarter }
+}
+
 /// Candidates [`pick_with`] takes from the tree and sorts; with more, it reads the index topmost
 /// first instead (see [`SpatialIndex::top_down`]).
 const PICK_SORTED_MAX: usize = 1024;
@@ -1718,7 +1758,7 @@ pub(crate) fn pick_scanning(
         let view = &mut *view.borrow_mut();
         selectable(d, space, e, frozen)
             && (is_infinite(e) || touch_box_in(d, e, known, view).expand(aperture).intersects(&probe))
-            && entity_distance_in(d, e, view, p, aperture / 4.0, aperture) <= aperture
+            && entity_distance_in(d, e, view, p, pick_tolerance(aperture), aperture) <= aperture
     };
     // Candidates come topmost first: the first within the aperture is the one.
     let topmost = |ix: &SpatialIndex, cands: Vec<u32>, below: u32| {
@@ -1771,7 +1811,7 @@ pub fn pick_all_in(d: &Drawing, space: &Space, frozen: &[String], p: Vec2, apert
         .filter(|(e, known)| {
             selectable(d, space, e, frozen)
                 && (is_infinite(e) || touch_box_in(d, e, *known, &mut view).expand(aperture).intersects(&probe))
-                && entity_distance_in(d, e, &mut view, p, aperture / 4.0, aperture) <= aperture
+                && entity_distance_in(d, e, &mut view, p, pick_tolerance(aperture), aperture) <= aperture
         })
         .map(|(e, _)| e.handle)
         .collect()
@@ -2400,6 +2440,47 @@ mod tests {
         d.add(&Space::Model, Common::default(), EntityKind::Dimension(dim)).unwrap();
         assert!(select_fence_crossings_in(&d, &Space::Model, &[], &fence).is_empty(), "fixture has no crossings");
         assert!(select_fence(&d, &Space::Model, &fence).is_empty(), "along the arc's chord");
+    }
+
+    /// Text that DIMTMOVE 1 or 2 moves off the dimension line is picked where it is drawn, also
+    /// past the room the document's box has round the definition points (#2513).
+    #[test]
+    fn text_a_dimension_moves_off_its_line_is_picked_on_it() {
+        for text_move in [1, 2] {
+            for line in [0.30, -0.30] {
+                let mut d = Drawing::new_metric();
+                let mut style = cadcraft_doc::DimStyle { name: "Plan".into(), ..Default::default() };
+                (style.scale, style.text_height, style.text_gap, style.arrow_size) = (50.0, 0.0025, 0.0008, 0.0015);
+                (style.ext_extend, style.text_above, style.decimals, style.text_move) = (0.0015, 1, 2, text_move);
+                (style.text_inside_horizontal, style.text_outside_horizontal) = (false, false);
+                d.dim_styles.push(style);
+                let dim = cadcraft_doc::Dimension {
+                    kind: cadcraft_doc::DimKind::Linear { rotation: 0.0 },
+                    defpt: Vec3::new(0.0, line, 0.0),
+                    text_mid: Vec3::ZERO,
+                    p13: Vec3::ZERO,
+                    p14: Vec3::new(0.10, 0.0, 0.0),
+                    p15: Vec3::ZERO,
+                    p16: Vec3::ZERO,
+                    text: String::new(),
+                    style: "Plan".into(),
+                    measurement: 0.0,
+                    text_rotation: 0.0,
+                    user_text_pos: false,
+                    block: None,
+                    insertion_point: Vec3::ZERO,
+                    overrides: Default::default(),
+                    assoc: Vec::new(),
+                    marks: Default::default(),
+                };
+                let text = Bounds2::from_points(cadcraft_render::dimension_in(&d, &dim).text.iter().flatten().copied());
+                let h = d.add(&Space::Model, Common::default(), EntityKind::Dimension(dim)).unwrap();
+                for part in [0.1, 0.5, 0.9] {
+                    let p = text.min + Vec2::new(text.width() * part, text.height() / 2.0);
+                    assert_eq!(pick(&d, &Space::Model, p, 1e-4), Some(h), "DIMTMOVE {text_move}, line at {line}, {part} along the text");
+                }
+            }
+        }
     }
 
     /// A block's closed polyline draws its sides straight: a fence along one runs along it,
@@ -3970,6 +4051,25 @@ mod hit_geom_cache_tests {
         d.add(space, Common::default(), EntityKind::Insert(insert)).unwrap()
     }
 
+    /// Picks at every zoom level within a factor of two share the kept geometry, and it is never
+    /// coarser than a quarter of the aperture.
+    #[test]
+    fn a_small_zoom_keeps_the_hit_geometry() {
+        for step in 0..200 {
+            let aperture = 1e-3 * 1.14f64.powi(step);
+            let tol = pick_tolerance(aperture);
+            assert!(tol <= aperture / 4.0 && tol > aperture / 8.0 * (1.0 - 1e-12), "{tol} for {aperture}");
+        }
+        // Just under a power of two, where a rounded logarithm lands on it.
+        let under = 4096.0_f64.next_down();
+        assert!(pick_tolerance(under) <= under / 4.0);
+        assert_eq!(pick_tolerance(4.0), pick_tolerance(7.9));
+        assert_ne!(pick_tolerance(4.0), pick_tolerance(8.0));
+        for odd in [0.0, f64::MIN_POSITIVE / 2.0, f64::INFINITY] {
+            assert_eq!(pick_tolerance(odd), odd / 4.0);
+        }
+    }
+
     /// An annotative block reference draws at the annotation scale in model space and 1:1 in a
     /// layout: moved from one to the other unchanged (as CHSPACE moves it with no viewport), it is
     /// picked where it now draws, not where its model-space geometry was cached.
@@ -4376,9 +4476,9 @@ mod hit_geom_cache_tests {
     }
 
     /// The boxes a pick measures of a huge block's objects serve picks at every zoom level and on
-    /// every reference to it, and past their limit are not kept.
+    /// every reference to it.
     #[test]
-    fn the_boxes_of_a_huge_block_are_kept_once_and_within_a_limit() {
+    fn the_boxes_of_a_huge_block_are_kept_once() {
         let (mut d, e) = huge_block_with_a_hatch();
         let EntityKind::Insert(mut ins) = e.kind.clone() else { panic!("a reference") };
         ins.insert = Vec3::new(0.0, 5_000.0, 0.0);
@@ -4393,13 +4493,6 @@ mod hit_geom_cache_tests {
         let _ = insert_distance(&d, &e, 0.2, &[], Vec2::new(5.0, 3.0), 1.0);
         let _ = insert_distance(&d, &other, 0.1, &[], Vec2::new(5.0, 5_003.0), 0.5);
         assert_eq!(size(), measured, "another zoom level or reference measures nothing more");
-        let still_kept = || Arc::ptr_eq(&boxes, &hit_geom_cache::block_boxes(&d, &[]));
-        hit_geom_cache::boxes_grown(&boxes, hit_geom_cache::MAX_BOX_BYTES);
-        assert!(still_kept(), "boxes within the limit are kept");
-        hit_geom_cache::boxes_grown(&Arc::default(), hit_geom_cache::MAX_BOX_BYTES + 1);
-        assert!(still_kept(), "nor does another set, replaced since, take them away");
-        hit_geom_cache::boxes_grown(&boxes, hit_geom_cache::MAX_BOX_BYTES + 1);
-        assert!(!still_kept(), "boxes past it are not");
     }
 
     /// An object too large to keep (a proxy object carrying megabytes of data) is drawn again each

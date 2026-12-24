@@ -120,6 +120,7 @@ pub struct Session {
     /// not in a drawing, so undo can't roll it back and give an edit's number out again.
     pub(crate) refedit_instances: u64,
     pub settings: Settings,
+    room_label_defaults: cmd::blocks::roomtag::Defaults,
     pub running: Option<Running>,
     /// How many commands were started, nested transparent ones left out.
     pub commands_started: u64,
@@ -148,7 +149,12 @@ pub struct Session {
     pub log: Vec<String>,
     /// Lines [`Session::echo`] has added to `log`, trimmed and cleared ones included.
     echoed: u64,
+    /// The message of the first input a running command refused ([`Session::take_refusal`]).
+    refusal: Option<String>,
     pub last_command: Option<String>,
+    /// The number in `commands_started` of the start that set `last_command`: a command that was refused is counted
+    /// there too, but Enter does not repeat it.
+    pub last_command_number: u64,
     /// Last TSV payload and optional text height passed to [`Session::start_paste_table`], so
     /// pressing Enter to repeat `pastetable` restarts interactive placement.
     pub(crate) last_paste_table: Option<(String, Option<f64>)>,
@@ -273,6 +279,7 @@ impl Session {
             doc_epoch: 0,
             refedit_instances: 0,
             settings: Settings::default(),
+            room_label_defaults: Default::default(),
             running: None,
             commands_started: 0,
             inputs: 0,
@@ -283,7 +290,9 @@ impl Session {
             suspended: None,
             log: Vec::new(),
             echoed: 0,
+            refusal: None,
             last_command: None,
+            last_command_number: 0,
             last_paste_table: None,
             last_paste_image: None,
             last_point: Vec2::ZERO,
@@ -405,6 +414,22 @@ impl Session {
         if self.log.len() > 5000 {
             self.log.drain(..1000);
         }
+    }
+
+    /// Report an input the running command does not take; the command keeps asking.
+    pub(crate) fn refuse(&mut self, msg: impl Into<String>) {
+        let m = msg.into();
+        // What a LISP routine feeds a command itself is not an input of the person or client.
+        if !self.program_input {
+            self.refusal.get_or_insert_with(|| m.clone());
+        }
+        self.echo(m);
+    }
+
+    /// The message of the first input a running command refused since this was last called. It is
+    /// already in the history: such a refusal is no `Err`, because the command keeps asking.
+    pub fn take_refusal(&mut self) -> Option<String> {
+        self.refusal.take()
     }
 
     /// A mark in the command history: the number of lines echoed so far. Unlike an index into

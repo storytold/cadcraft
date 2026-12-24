@@ -66,6 +66,7 @@ pub use txt2mtxt::Txt2MtxtOptions;
 mod ucs;
 mod utility;
 mod view;
+pub use view::WHEEL_NOTCH;
 
 pub mod curves;
 pub mod helpers;

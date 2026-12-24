@@ -242,6 +242,42 @@ fn enter_repeats_the_form_that_was_used() {
     }
 }
 
+/// A command refused in between is not the one Enter repeats: the window comes back with IMAGEADJUST.
+#[test]
+fn a_refused_command_does_not_take_the_window_from_the_repeat() {
+    let (mut h, [a, _]) = harness();
+    h.state_mut().session.set_selection(vec![a]);
+    h.state_mut().cmdline("imageadjust");
+    h.run_steps(3);
+    h.state_mut().session.cancel();
+    h.run_steps(3);
+    assert!(h.state_mut().session.start("refclose").is_err(), "no edit in place to close");
+    h.state_mut().session.set_selection(vec![a]);
+    h.state_mut().cmdline("");
+    h.run_steps(3);
+    assert!(shown(&h) && h.state().session.image_adjust().is_some());
+}
+
+/// Reset wins over an answer that is still being worked out, also when everything was reset before.
+#[test]
+fn a_second_reset_wins_over_an_answer_still_worked_out() {
+    let (mut h, [a, _]) = harness();
+    click(&mut h, Vec2::new(0.0, 5.0), PointerButton::Primary, 2);
+    let reset = |h: &mut Harness<'_, CadApp>| {
+        h.get_by_role_and_label(egui::accesskit::Role::Window, "Adjust Image").get_by_label("Reset").click();
+        h.run_steps(3);
+    };
+    reset(&mut h);
+    h.state_mut().session.cmdline("Fade").unwrap();
+    h.state_mut().session.cmdline("(progn (repeat 3000000 (setq n 1)) 35)").unwrap();
+    assert!(h.state().session.lisp_busy(), "still working");
+    reset(&mut h);
+    assert!(!h.state().session.lisp_busy(), "the answer came first");
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert_eq!(of(&h, a), (50, 50, 0));
+}
+
 #[test]
 fn the_shortcut_menu_offers_it_for_images_only() {
     let (mut h, [a, _]) = harness();

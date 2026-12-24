@@ -1,14 +1,15 @@
 //! COMPARE: compare the drawing with another one (a file read through the io hooks, or an open
 //! drawing). Objects are matched by geometry and properties first (preferring the same handle),
 //! then by handle: the same handle with other geometry or properties is a change. What is left
-//! is only in this drawing or only in the other. The comparison stays on the session for the
+//! is only in this drawing or only in the other. With `xdata: true`, objects that only differ in
+//! their xdata are changes too. The comparison stays on the session for the
 //! canvas overlay, next/previous navigation and COMPAREEXPORT until COMPARECLOSE.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use cadcraft_doc::{BlockBoundsCache, Drawing, Entity, EntityKind, Handle, MAX_BLOCK_DEPTH, Space, entity_bounds_cached};
+use cadcraft_doc::{BlockBoundsCache, Drawing, Entity, EntityKind, Handle, MAX_BLOCK_DEPTH, Space, entity_bounds_cached, xdata_apps};
 use cadcraft_geom::{Bounds2, Vec2};
 use serde_json::{Value, json};
 
@@ -42,11 +43,14 @@ pub struct Comparison {
     /// The other drawing's file, when it has one: COMPAREEXPORT resolves its relative xref
     /// paths from that file's folder.
     pub other_path: Option<String>,
+    /// Whether the objects' xdata was compared too.
+    pub xdata: bool,
     /// Only in this drawing (handles here).
     pub added: Vec<Handle>,
     /// Only in the other drawing (handles there).
     pub removed: Vec<Handle>,
-    /// The same handle in both with other geometry or properties: (here, there).
+    /// The same handle in both with other geometry or properties, or (when compared) the same
+    /// object with other xdata: (here, there).
     pub changed: Vec<(Handle, Handle)>,
     /// Objects found in both.
     pub common: usize,
@@ -69,8 +73,11 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("compare", "Compare Drawings...", run_compare)
             .menu(&["Tools", "Compare Drawings..."])
             .params(
-                "{path} | {data: base64, name} | {document: index or title} → {other, added: [{handle, type}], removed, \
-                 changed: [{handle, other, type, what}], counts: {added, removed, changed, common}, regions, truncated, message}",
+                "{path} | {data: base64, name} | {document: index or title}, xdata: false → {other, added: [{handle, type}], removed, \
+                 changed: [{handle, other, type, what, xdata}], counts: {added, removed, changed, common}, regions, truncated, message}. \
+                 `xdata: true` also compares the objects' xdata (not that of objects inside blocks, nor extension dictionaries): \
+                 an object that differs only there is changed, with `what` = xdata, and its `xdata` lists the applications that \
+                 differ. Handles in xdata are compared only between objects with the same handle",
             )
             .noundo()
             .interactive(|_| Ok(Box::new(CompareM))),
@@ -249,13 +256,56 @@ fn properties(e: &Entity) -> u64 {
     h.finish()
 }
 
+/// An object's xdata by application (upper case), whatever their order, with each value in one
+/// form: numbers by their exact value, layer names in lower case. Handles are kept only when
+/// `handles` is set; otherwise only whether there is one, as another program numbers them anew.
+fn xdata_groups(e: &Entity, handles: bool) -> BTreeMap<String, Vec<(i32, String)>> {
+    let mut out: BTreeMap<String, Vec<(i32, String)>> = BTreeMap::new();
+    for (app, groups) in xdata_apps(&e.common.xdata) {
+        out.entry(app.to_ascii_uppercase()).or_default().extend(groups.iter().map(|t| {
+            let v = t.value.trim();
+            let v = match t.code {
+                1002 => v.to_string(),
+                1003 => v.to_ascii_lowercase(),
+                1004 => v.to_ascii_uppercase(),
+                1005 => match Handle::parse_hex(v) {
+                    Some(h) if handles || h.0 == 0 => h.hex(),
+                    Some(_) => "handle".to_string(),
+                    None => v.to_string(),
+                },
+                1010..=1059 => v.parse::<f64>().map_or_else(|_| v.to_string(), |f| format!("{:e}", if f == 0.0 { 0.0 } else { f })),
+                1060..=1071 => v.parse::<i64>().map_or_else(|_| v.to_string(), |n| n.to_string()),
+                _ => t.value.clone(),
+            };
+            (t.code, v)
+        }));
+    }
+    out
+}
+
+/// The applications whose xdata differs between two matched objects, as written.
+fn xdata_changes(a: &Entity, b: &Entity) -> Vec<String> {
+    let handles = a.handle == b.handle;
+    let (x, y) = (xdata_groups(a, handles), xdata_groups(b, handles));
+    let mut out = BTreeMap::new();
+    for (app, _) in xdata_apps(&a.common.xdata).into_iter().chain(xdata_apps(&b.common.xdata)) {
+        let key = app.to_ascii_uppercase();
+        if x.get(&key) != y.get(&key) {
+            out.entry(key).or_insert_with(|| app.to_string());
+        }
+    }
+    out.into_values().collect()
+}
+
 struct Obj<'a> {
     e: &'a Arc<Entity>,
     geom: u64,
     props: u64,
+    /// Its xdata without the handles in it; the same for all objects when xdata is not compared.
+    xdata: u64,
 }
 
-fn objects<'a>(d: &'a Drawing, space: &Space, truncated: &mut bool) -> Vec<Obj<'a>> {
+fn objects<'a>(d: &'a Drawing, space: &Space, xdata: bool, truncated: &mut bool) -> Vec<Obj<'a>> {
     let mut sg = Signer::new(d);
     let Some(store) = d.space(space) else { return Vec::new() };
     let mut out = Vec::new();
@@ -264,7 +314,11 @@ fn objects<'a>(d: &'a Drawing, space: &Space, truncated: &mut bool) -> Vec<Obj<'
             *truncated = true;
             break;
         }
-        out.push(Obj { e, geom: sg.geometry(&e.kind, 0), props: properties(e) });
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        if xdata {
+            xdata_groups(e, false).hash(&mut h);
+        }
+        out.push(Obj { e, geom: sg.geometry(&e.kind, 0), props: properties(e), xdata: h.finish() });
     }
     out
 }
@@ -273,21 +327,47 @@ fn objects<'a>(d: &'a Drawing, space: &Space, truncated: &mut bool) -> Vec<Obj<'
 struct Diff {
     added: Vec<Handle>,
     removed: Vec<Handle>,
-    /// (here, there, geometry differs, properties differ).
-    changed: Vec<(Handle, Handle, bool, bool)>,
+    /// (here, there, geometry differs, properties differ, applications whose xdata differs).
+    changed: Vec<(Handle, Handle, bool, bool, Vec<String>)>,
     common: usize,
     truncated: bool,
 }
 
-/// Compare `cur`'s `space` with the same space of `other`.
-fn diff(cur: &Drawing, other: &Drawing, space: &Space) -> Diff {
+/// Pair the objects left with equal geometry and properties (and equal xdata, when `exact`),
+/// whatever their handles.
+fn pair_equal<'o, 'd>(a: &'o [Obj<'d>], b: &'o [Obj<'d>], a_left: &mut [bool], b_left: &mut [bool], exact: bool) -> Vec<(&'o Obj<'d>, &'o Obj<'d>)> {
+    let key = |o: &Obj<'_>| (o.geom, o.props, if exact { o.xdata } else { 0 });
+    let mut by_sig: HashMap<(u64, u64, u64), Vec<usize>> = HashMap::new();
+    for (j, q) in b.iter().enumerate().rev() {
+        if b_left.get(j).copied().unwrap_or(false) {
+            by_sig.entry(key(q)).or_default().push(j);
+        }
+    }
+    let mut pairs = Vec::new();
+    for (i, o) in a.iter().enumerate() {
+        if !a_left.get(i).copied().unwrap_or(false) {
+            continue;
+        }
+        if let Some(j) = by_sig.get_mut(&key(o)).and_then(Vec::pop)
+            && let Some(q) = b.get(j)
+            && let (Some(al), Some(bl)) = (a_left.get_mut(i), b_left.get_mut(j))
+        {
+            (*al, *bl) = (false, false);
+            pairs.push((o, q));
+        }
+    }
+    pairs
+}
+
+/// Compare `cur`'s `space` with the same space of `other`, with the objects' xdata when `xdata`.
+fn diff(cur: &Drawing, other: &Drawing, space: &Space, xdata: bool) -> Diff {
     let mut truncated = false;
-    let a = objects(cur, space, &mut truncated);
-    let b = objects(other, space, &mut truncated);
+    let a = objects(cur, space, xdata, &mut truncated);
+    let b = objects(other, space, xdata, &mut truncated);
     let mut b_left: Vec<bool> = vec![true; b.len()];
     let mut a_left: Vec<bool> = vec![true; a.len()];
     let by_handle: HashMap<Handle, usize> = b.iter().enumerate().map(|(i, o)| (o.e.handle, i)).collect();
-    let mut common = 0;
+    let mut pairs = Vec::new();
     // 1. The same handle, geometry and properties.
     for (i, o) in a.iter().enumerate() {
         if let Some(&j) = by_handle.get(&o.e.handle)
@@ -297,27 +377,16 @@ fn diff(cur: &Drawing, other: &Drawing, space: &Space) -> Diff {
             && let (Some(al), Some(bl)) = (a_left.get_mut(i), b_left.get_mut(j))
         {
             (*al, *bl) = (false, false);
-            common += 1;
+            pairs.push((o, q));
         }
     }
     // 2. Equal geometry and properties under another handle (a file from another program).
-    let mut by_sig: HashMap<(u64, u64), Vec<usize>> = HashMap::new();
-    for (j, q) in b.iter().enumerate().rev() {
-        if b_left.get(j).copied().unwrap_or(false) {
-            by_sig.entry((q.geom, q.props)).or_default().push(j);
-        }
+    // Those with equal xdata first, so that one of several identical objects finds its own.
+    pairs.extend(pair_equal(&a, &b, &mut a_left, &mut b_left, true));
+    if xdata {
+        pairs.extend(pair_equal(&a, &b, &mut a_left, &mut b_left, false));
     }
-    for (i, o) in a.iter().enumerate() {
-        if !a_left.get(i).copied().unwrap_or(false) {
-            continue;
-        }
-        if let Some(j) = by_sig.get_mut(&(o.geom, o.props)).and_then(Vec::pop)
-            && let (Some(al), Some(bl)) = (a_left.get_mut(i), b_left.get_mut(j))
-        {
-            (*al, *bl) = (false, false);
-            common += 1;
-        }
-    }
+    let apps = |o: &Obj<'_>, q: &Obj<'_>| if xdata { xdata_changes(o.e, q.e) } else { Vec::new() };
     // 3. The same handle and type, other geometry or properties: changed.
     let mut changed = Vec::new();
     for (i, o) in a.iter().enumerate() {
@@ -331,7 +400,17 @@ fn diff(cur: &Drawing, other: &Drawing, space: &Space) -> Diff {
             && let (Some(al), Some(bl)) = (a_left.get_mut(i), b_left.get_mut(j))
         {
             (*al, *bl) = (false, false);
-            changed.push((o.e.handle, q.e.handle, o.geom != q.geom, o.props != q.props));
+            changed.push((o.e.handle, q.e.handle, o.geom != q.geom, o.props != q.props, apps(o, q)));
+        }
+    }
+    // 4. Equal geometry and properties, other xdata: changed too.
+    let mut common = 0;
+    for (o, q) in pairs {
+        let apps = apps(o, q);
+        if apps.is_empty() {
+            common += 1;
+        } else {
+            changed.push((o.e.handle, q.e.handle, false, false, apps));
         }
     }
     let added = a.iter().zip(&a_left).filter(|(_, l)| **l).map(|(o, _)| o.e.handle).collect();
@@ -368,6 +447,11 @@ fn listed(d: &Drawing, hs: &[Handle]) -> Vec<Value> {
 }
 
 fn run_compare(s: &mut Session, p: &Value) -> Result<Value> {
+    let xdata = match p.get("xdata") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(bad("compare", "`xdata` must be true or false")),
+    };
     let (other, name) = other_drawing(s, p)?;
     let other_path = export::source_path(s, p, &other);
     let st = s.state()?;
@@ -375,7 +459,7 @@ fn run_compare(s: &mut Session, p: &Value) -> Result<Value> {
     if Arc::ptr_eq(&cur, &other) {
         return Err(bad("compare", "a drawing can't be compared with itself"));
     }
-    let Diff { added, removed, changed, common, truncated } = diff(&cur, &other, &space);
+    let Diff { added, removed, changed, common, truncated } = diff(&cur, &other, &space, xdata);
     let mut boxes = Vec::new();
     // One block-bounds cache for each drawing, so a block many differing entities refer to is
     // measured once, not once per entity.
@@ -388,7 +472,7 @@ fn run_compare(s: &mut Session, p: &Value) -> Result<Value> {
     }
     added.iter().for_each(|h| bound(&mut boxes, &cur, *h, &mut cur_cache));
     removed.iter().for_each(|h| bound(&mut boxes, &other, *h, &mut other_cache));
-    for (a, b, _, _) in &changed {
+    for (a, b, ..) in &changed {
         bound(&mut boxes, &cur, *a, &mut cur_cache);
         bound(&mut boxes, &other, *b, &mut other_cache);
     }
@@ -396,14 +480,19 @@ fn run_compare(s: &mut Session, p: &Value) -> Result<Value> {
     let ch: Vec<Value> = changed
         .iter()
         .take(MAX_LISTED)
-        .filter_map(|(a, b, geom, props)| {
+        .filter_map(|(a, b, geom, props, apps)| {
             let x = cur.entity(*a)?;
             let what = match (geom, props) {
                 (true, true) => "geometry and properties",
                 (true, false) => "geometry",
-                _ => "properties",
+                (false, true) => "properties",
+                (false, false) => "xdata",
             };
-            Some(json!({ "handle": a.hex(), "other": b.hex(), "type": x.kind.type_name(), "what": what }))
+            let mut v = json!({ "handle": a.hex(), "other": b.hex(), "type": x.kind.type_name(), "what": what });
+            if let Some(o) = v.as_object_mut().filter(|_| !apps.is_empty()) {
+                o.insert("xdata".into(), json!(apps));
+            }
+            Some(v)
         })
         .collect();
     let message = format!(
@@ -423,8 +512,9 @@ fn run_compare(s: &mut Session, p: &Value) -> Result<Value> {
         "truncated": truncated,
         "message": message,
     });
-    let changed = changed.into_iter().map(|(a, b, _, _)| (a, b)).collect();
-    s.compare = Some(Comparison { uid, space, other_name: name, other, other_path, added, removed, changed, common, truncated, regions, at: None });
+    let changed = changed.into_iter().map(|(a, b, ..)| (a, b)).collect();
+    s.compare =
+        Some(Comparison { uid, space, other_name: name, other, other_path, xdata, added, removed, changed, common, truncated, regions, at: None });
     s.touch();
     Ok(out)
 }

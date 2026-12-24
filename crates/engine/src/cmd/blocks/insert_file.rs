@@ -17,7 +17,7 @@ use super::super::modify::explode_kind;
 use super::purge::{Kind, candidates, leader_override_arrows, override_arrows, scan_reads_everything};
 use super::{referenced_block, references_block, valid_block_name};
 use crate::cmd::merge::{Renames, rename_override_arrows, rename_style_arrows};
-use crate::cmd::{bad, str_param};
+use crate::cmd::{bad, bool_or, str_param};
 use crate::{EngineError, Result, Session};
 
 /// A drawing file named at the block name prompt.
@@ -39,9 +39,17 @@ impl FileRef {
 
     /// Read the file and (re)define its block. Returns the block's name and how many links in the
     /// copied blocks' extension dictionaries were removed ([`define_from`]).
-    pub fn define(&self, s: &mut Session) -> Result<(String, usize)> {
-        let src = read_drawing(&self.path)?;
-        define_from(s, &src, &self.name, false, None)
+    pub fn define(&self, s: &mut Session, exploded: bool) -> Result<(String, usize)> {
+        let mut src = read_drawing(&self.path)?;
+        let notes = super::roomtag::receive(&mut src).notes();
+        // Exploded, its room labels follow their outlines again, though their dynamic blocks no
+        // longer know the blocks they came from. In the block they only show ####.
+        if exploded {
+            super::roomtag::check_copy(&src, "insert", src.model.iter().map(AsRef::as_ref))?;
+        }
+        let name = define_from(s, &src, &self.name, false, None)?;
+        notes.into_iter().for_each(|n| s.echo(n));
+        Ok(name)
     }
 }
 
@@ -202,13 +210,20 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
         d.ensure_layer(&c.common.layer);
         ents.push(c);
     }
+    // For an exploded insertion: in the block itself the links end.
+    super::roomtag::relink_objects(&mut ents, &objects);
     if references_block(&d, &ents, &name) {
         return Err(bad("insert", format!("Block \"{name}\" references itself.")));
     }
     for e in ents {
         b.entities.push(e);
     }
+    if let Some(why) = super::roomtag::invalid_redefinition(&d, &name, b.entities.iter().map(AsRef::as_ref)) {
+        return Err(bad("insert", why));
+    }
     d.blocks.insert(name.clone(), Arc::new(b));
+    super::roomtag::check_reused_definitions(&d, src, "insert", src.model.iter().map(AsRef::as_ref), &renames)?;
+    super::roomtag::check_transferred_blocks(&d, "insert", renames.exact.values().chain(std::iter::once(&name)))?;
     if only_needed {
         drop_unused_new(&mut d, &before, &name);
     }
@@ -369,6 +384,7 @@ fn adopt(d: &mut Drawing, src: &Drawing, e: &Entity, renames: &Renames) -> Entit
     let mut e = e.clone();
     let old = e.handle;
     e.handle = d.new_handle();
+    super::roomtag::cut(&mut e);
     // An attribute definition keeps its field: its extension dictionary and the objects in it.
     if matches!(e.kind, EntityKind::AttDef(_))
         && let Some(root) = src.foreign.entities.get(&old).and_then(|x| x.xdict)
@@ -413,13 +429,18 @@ pub(super) fn explode_insert(s: &mut Session, h: Handle) -> Result<Vec<Handle>> 
     let d = s.doc_mut()?;
     d.remove_entity(h);
     let mut out = Vec::new();
+    let mut copies = Vec::new();
     for mut p in parts {
+        let old = p.handle;
         p.handle = d.new_handle();
+        super::roomtag::cut(&mut p);
+        copies.push((old, p.handle));
         out.push(p.handle);
         if let Some(st) = d.space_mut(&space) {
             st.push(p);
         }
     }
+    super::roomtag::relink(d, &copies);
     Ok(out)
 }
 
@@ -435,7 +456,7 @@ pub(super) fn json_params(s: &mut Session, p: &Value) -> Result<(Value, Option<u
     }
     if let Some(path) = str_param(&p, "file").map(str::to_string) {
         let n = name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| stem(&path));
-        let (n, c) = FileRef { name: n, path, explicit: true }.define(s)?;
+        let (n, c) = FileRef { name: n, path, explicit: true }.define(s, bool_or(&p, "explode", false))?;
         name = Some(n);
         cleared = Some(c);
     }
