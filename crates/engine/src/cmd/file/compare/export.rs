@@ -168,6 +168,23 @@ fn has_relative_paths(b: &Block) -> bool {
         })
 }
 
+/// Rebase the files the objects and blocks of `d` refer to.
+pub(crate) fn rebase_drawing(d: &mut Drawing, folder: Option<&Path>) {
+    let relative: Vec<String> = d.blocks.values().filter(|b| has_relative_paths(b)).map(|b| b.name.clone()).collect();
+    for name in relative {
+        if let Some(b) = d.blocks.get_mut(&name) {
+            rebase_block(Arc::make_mut(b), folder);
+        }
+    }
+    let mut model = EntityStore::new();
+    for e in d.model.iter() {
+        let mut e = (**e).clone();
+        rebase(&mut e.kind, folder);
+        model.push(e);
+    }
+    d.model = model;
+}
+
 /// A drawing title without its file extension.
 fn stem(title: &str) -> String {
     std::path::Path::new(title).file_stem().map(|n| n.to_string_lossy().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| title.to_string())

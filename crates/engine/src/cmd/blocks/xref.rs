@@ -6,7 +6,7 @@
 //! with the host. Symbols that come with it are named `xref|name` ([`load`]). Bind turns it into
 //! a normal block of the host drawing ([`bind`]).
 
-mod bind;
+pub(crate) mod bind;
 pub(crate) mod load;
 
 use std::sync::Arc;

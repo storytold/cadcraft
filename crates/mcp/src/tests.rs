@@ -515,9 +515,11 @@ fn a_read_root_alone_still_draws_but_writes_nothing() {
     refused(&mut s, "save", json!({"path": out("a.dxf")}));
     refused(&mut s, "execute", json!({"command": "saveas", "params": {"path": out("b.dxf")}}));
     refused(&mut s, "execute", json!({"command": "wblock", "params": {"path": out("c.dxf")}}));
+    refused(&mut s, "execute", json!({"command": "exportlayout", "params": {"path": out("g.dxf")}}));
     refused(&mut s, "render", json!({"path": out("d.png")}));
     let _ = call(&mut s, 97, "tools/call", json!({"name": "command_line", "arguments": {"text": format!("zoom e save {}", out("e.dxf"))}}));
     let _ = call(&mut s, 96, "tools/call", json!({"name": "script", "arguments": {"text": format!("circle 0,0 1\nsave {}\n", out("f.dxf"))}}));
+    let _ = call(&mut s, 95, "tools/call", json!({"name": "script", "arguments": {"text": format!("exportlayout\n{}\n", out("h.dxf"))}}));
     let written: Vec<_> = std::fs::read_dir(&outside).unwrap().filter_map(Result::ok).map(|e| e.file_name()).collect();
     assert!(written.is_empty(), "nothing is written outside the roots: {written:?}");
 }

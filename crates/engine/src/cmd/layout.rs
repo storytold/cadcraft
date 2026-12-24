@@ -19,6 +19,7 @@ mod areas;
 mod plot_prompts;
 mod plotstyle;
 pub(crate) use plotstyle::keep_used_folder_copies;
+pub use to_model::suggested_export_name;
 mod prompts;
 mod viewports;
 
@@ -45,6 +46,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("layout.rename", "Rename Layout", run_rename).params("{from?: current layout, to}"),
         CommandSpec::new("layout.copy", "Copy Layout", run_copy).params("{from, to?}"),
         CommandSpec::new("layout.list", "List Layouts", run_list).params("→ [{name, tabOrder, page, viewports}]").noundo(),
+        to_model::spec(),
         CommandSpec::new("layout.saveas", "Save Layout as Template", saveas::run_saveas)
             .params("{name?: layout (default: the current layout, else the first tab), path: .dwt (or .dwg, .dxf; no extension adds .dwt)} → {name, path, bytes, notSaved?, warnings?}")
             .noundo(),
@@ -556,6 +558,9 @@ fn run_list(s: &mut Session, _p: &Value) -> Result<Value> {
 
 /// LAYOUT SAveas: a layout written as a drawing template.
 mod saveas;
+
+/// EXPORTLAYOUT: a layout as a drawing of its own.
+mod to_model;
 
 /// `-LAYOUT`-style dispatcher.
 fn run_layout(s: &mut Session, p: &Value) -> Result<Value> {

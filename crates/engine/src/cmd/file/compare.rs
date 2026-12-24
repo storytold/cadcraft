@@ -19,6 +19,7 @@ use super::{base64_decode, io};
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
 mod export;
+pub(crate) use export::rebase_drawing;
 
 /// Objects compared per drawing; more are left out (and the result says so).
 pub const MAX_OBJECTS: usize = 200_000;
