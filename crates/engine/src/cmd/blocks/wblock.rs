@@ -97,8 +97,8 @@ fn run_dash_wblock(s: &mut Session, p: &Value) -> Result<Value> {
 /// (#4422); an unknown code keeps the source's units.
 fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usize, BTreeMap<String, usize>, Version, Vec<String>)> {
     let src = s.doc()?;
-    // The base point becomes the written drawing's origin: by default 0,0 for objects and the
-    // block's base point for a block.
+    // The base point becomes the written drawing's origin in X and Y: by default 0,0 for objects
+    // and the block's base point for a block.
     let d = match what {
         Source::Whole => {
             // The written drawing is a drawing of its own.
@@ -110,6 +110,10 @@ fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usi
             let b = src.block(name).ok_or_else(|| bad(cmd, format!("no block `{name}`")))?;
             let m = Mat3::translate(-base.unwrap_or(b.base.xy()));
             let mut d = with_objects(src, b.entities.iter().map(|e| moved(e, &m)));
+            // `moved` works in X and Y only, and some kinds hold no Z it could shift: the objects
+            // keep their heights and $INSBASE the base point's, so INSERT puts them back at the
+            // same height (#4423). `base` is a 2D point and says nothing about Z.
+            d.header.set("INSBASE", cadcraft_doc::HVal::Point(Vec3::new(0.0, 0.0, b.base.z)));
             // The block's coordinates are in its own units; a unitless block, or one with a code
             // outside $INSUNITS' 1 to 24 (a malformed file's), keeps the source's.
             if (1..=24).contains(&b.units) {
@@ -119,9 +123,13 @@ fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usi
         }
         Source::Objects(hs, base) => {
             let m = Mat3::translate(-base);
+            // The written drawing has the dynamic blocks without the blocks they came from.
+            super::roomtag::check_copy(src, cmd, hs.iter().filter_map(|h| src.entity(*h)).map(AsRef::as_ref))?;
             with_objects(src, hs.iter().filter_map(|h| src.entity(*h)).map(|e| moved(e, &m)))
         }
     };
+    let mut d = std::sync::Arc::new(d);
+    super::roomtag::refresh(&mut d);
     let hooks = super::super::file::io().ok_or_else(|| bad(cmd, "file formats are not available in this build"))?;
     let bytes = (hooks.write)(&d, path).map_err(|e| bad(cmd, e))?;
     // Through a temporary file, as SAVE writes, so a failed write keeps the file it replaces.
@@ -171,10 +179,15 @@ fn with_objects(src: &Drawing, ents: impl Iterator<Item = Entity>) -> Drawing {
     for h in kept {
         d.bump_handseed(h);
     }
+    let mut copies = Vec::new();
     for mut e in ents {
+        let old = e.handle;
         e.handle = d.new_handle();
+        super::roomtag::cut(&mut e);
+        copies.push((old, e.handle));
         d.model.push(e);
     }
+    super::roomtag::relink(&mut d, &copies);
     super::purge::purge_unused(&mut d);
     d
 }

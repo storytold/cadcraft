@@ -22,7 +22,10 @@ use crate::{Accept, EngineError, Input, Interactive, Picker, Prompt, Result, Ses
 
 mod arcs;
 mod assoc;
-pub(crate) use assoc::{MAX_NEW_CHECKED, detach, refill_erased_boundaries, refill_scaled, retrace_copy};
+pub(crate) use assoc::{
+    MAX_NEW_CHECKED, changes_record, detach, recheck_traced, refill_erased_boundaries, refill_scaled, rename_traced_layers, retrace_copy,
+    traced_without,
+};
 mod edit;
 mod pick;
 mod window;

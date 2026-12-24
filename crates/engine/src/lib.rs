@@ -28,6 +28,7 @@ mod finite;
 pub mod grip_dims;
 pub mod grips;
 mod guard;
+pub mod image_lock;
 pub mod keyboard;
 pub mod launch_defaults;
 pub mod lisp;
@@ -118,6 +119,7 @@ pub struct Session {
     /// not in a drawing, so undo can't roll it back and give an edit's number out again.
     pub(crate) refedit_instances: u64,
     pub settings: Settings,
+    room_label_defaults: cmd::blocks::roomtag::Defaults,
     pub running: Option<Running>,
     /// How many commands were started, nested transparent ones left out.
     pub commands_started: u64,
@@ -155,6 +157,8 @@ pub struct Session {
     pub log: Vec<String>,
     /// Lines [`Session::echo`] has added to `log`, trimmed and cleared ones included.
     echoed: u64,
+    /// The message of the first input a running command refused ([`Session::take_refusal`]).
+    refusal: Option<String>,
     pub last_command: Option<String>,
     /// Last TSV payload and optional text height passed to [`Session::start_paste_table`], so
     /// pressing Enter to repeat `pastetable` restarts interactive placement.
@@ -219,7 +223,14 @@ pub struct Session {
     pub viewport_px: (f64, f64),
     pub clipboard: Vec<Entity>,
     pub clipboard_base: Vec2,
+    /// The serial of the copy the UI confirmed for the paste it is about to start (a recovered
+    /// paste): the paste cancels instead of starting on another copy that appeared while the
+    /// command started (a paused routine's `*error*` handler can copy). Taken by the paste.
+    pub paste_expects: Option<u64>,
     pub pending_window: Option<PendingWindow>,
+    /// The document and selection at the press that opened `pending_window` with no command
+    /// running and no Shift, until [`Session::idle_release`] takes them.
+    idle_press_state: Option<(u64, Vec<Handle>)>,
     /// A selection mode typed at "Select objects" (W, C, F, WP, CP) collecting its points.
     pub select_mode: Option<select::SelectMode>,
     /// SIngle typed at "Select objects": the next selection ends the prompt.
@@ -280,6 +291,7 @@ impl Session {
             doc_epoch: 0,
             refedit_instances: 0,
             settings: Settings::default(),
+            room_label_defaults: Default::default(),
             running: None,
             commands_started: 0,
             person_starts: 0,
@@ -293,6 +305,7 @@ impl Session {
             suspended: None,
             log: Vec::new(),
             echoed: 0,
+            refusal: None,
             last_command: None,
             last_paste_table: None,
             last_paste_image: None,
@@ -318,7 +331,9 @@ impl Session {
             viewport_px: (1200.0, 800.0),
             clipboard: Vec::new(),
             clipboard_base: Vec2::ZERO,
+            paste_expects: None,
             pending_window: None,
+            idle_press_state: None,
             select_mode: None,
             select_single: false,
             untitled_counter: 0,
@@ -415,6 +430,22 @@ impl Session {
         if self.log.len() > 5000 {
             self.log.drain(..1000);
         }
+    }
+
+    /// Report an input the running command does not take; the command keeps asking.
+    pub(crate) fn refuse(&mut self, msg: impl Into<String>) {
+        let m = msg.into();
+        // What a LISP routine feeds a command itself is not an input of the person or client.
+        if !self.program_input {
+            self.refusal.get_or_insert_with(|| m.clone());
+        }
+        self.echo(m);
+    }
+
+    /// The message of the first input a running command refused since this was last called. It is
+    /// already in the history: such a refusal is no `Err`, because the command keeps asking.
+    pub fn take_refusal(&mut self) -> Option<String> {
+        self.refusal.take()
     }
 
     /// A mark in the command history: the number of lines echoed so far. Unlike an index into

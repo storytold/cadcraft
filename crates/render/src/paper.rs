@@ -435,6 +435,18 @@ pub struct SavedPlot {
     pub center: bool,
 }
 
+impl SavedPlot {
+    /// Paper units per drawing unit a layout plots at on `sheet`: the saved scale, or the one that
+    /// fits its plot window on the printable area. Fitted to its extents, which a page setup does
+    /// not say, it counts as 1:1.
+    pub fn scale_on(&self, sheet: &Sheet) -> f64 {
+        let (true, Some(w)) = (self.fit, &self.window) else { return self.scale.unwrap_or(1.0) };
+        let p = &sheet.printable;
+        let s = (p.width() / w.width().max(1e-12)).min(p.height() / w.height().max(1e-12));
+        if s.is_finite() && s > 0.0 { s } else { 1.0 }
+    }
+}
+
 /// The saved plot settings of `page`. A layout plotted over its whole sheet ("layout" plot area)
 /// has nothing to fit, so scale to fit only counts for a window or the extents.
 pub fn saved_plot(page: &PageSetup) -> SavedPlot {
