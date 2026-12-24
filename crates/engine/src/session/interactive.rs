@@ -629,7 +629,7 @@ impl Session {
         // routine (Esc, or the expression failed): it is no command of the routine's.
         let host = self.lisp_host_ends(self.suspended.is_some());
         if find_command(&run.id).is_some_and(|c| c.undoable)
-            && let Err(e) = self.refuse_non_finite(None, &run.started, &run.selection_before, &run.id)
+            && let Err(e) = self.refuse_non_finite_since(&run.started, &run.before, &run.selection_before, &run.id)
         {
             self.echo(e.to_string());
         }
@@ -660,6 +660,17 @@ impl Session {
             self.echo(m);
         }
         self.after_command(Some(&run.started), None, true);
+        // The passes above can leave what the command did not: a dimension's cached measurement
+        // with DIMLFAC applied can overflow. As in `execute`, the check runs on the drawing the
+        // command leaves behind (a no-op when the first check already put the drawing back). Both
+        // checks look for the command's bad objects since the drawing it opened on, and go back to
+        // the undo baseline, not to that drawing: an edit a program made meanwhile (`execute`
+        // advances the baseline) is accepted work and stays, unless the baseline holds a bad object.
+        if find_command(&run.id).is_some_and(|c| c.undoable)
+            && let Err(e) = self.refuse_non_finite_since(&run.started, &run.before, &run.selection_before, &run.id)
+        {
+            self.echo(e.to_string());
+        }
         // A transparent command's changes belong to the command it ran inside, and a command a
         // LISP routine ran belongs to the routine's single undo step (the routine keeps it for U
         // inside it).
