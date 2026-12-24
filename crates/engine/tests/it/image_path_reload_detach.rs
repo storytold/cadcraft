@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use cadcraft_engine::Session;
-use cadcraft_engine::cmd::file::{IoHooks, set_image_decoder, set_io};
+use cadcraft_engine::cmd::file::{IoHooks, base64_encode, set_image_decoder, set_io};
 use cadcraft_engine::doc::geom::{Vec2, Vec3};
 use cadcraft_engine::doc::{Common, Drawing, EntityKind, Image, Raster, Space};
 use serde_json::{Value, json};
@@ -65,6 +65,23 @@ fn row(s: &mut Session, name: &str) -> Value {
 
 fn image_count(s: &Session) -> usize {
     s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, EntityKind::Image(_))).count()
+}
+
+/// Attach an image whose pixels are handed over, with no file to read them from again; its handle.
+fn attach(s: &mut Session, path: &str, name: &str) -> String {
+    let r = s.execute("imageattach", &json!({ "path": path, "data": base64_encode(&png(4)), "name": name })).unwrap();
+    r["handle"].as_str().unwrap().to_string()
+}
+
+/// The listing row of the file `path`.
+fn row_at(s: &mut Session, path: &str) -> Value {
+    let l = s.execute("image", &json!({})).unwrap()["images"].clone();
+    l.as_array().unwrap().iter().find(|r| r["path"] == path).cloned().unwrap_or(Value::Null)
+}
+
+/// `path` and `detach` of the definition `name`.
+fn edits(name: &str) -> [Value; 2] {
+    [json!({ "option": "path", "names": name, "path": "x.png" }), json!({ "option": "detach", "names": name })]
 }
 
 #[test]
@@ -250,4 +267,103 @@ fn path_onto_a_file_another_image_uses_reports_that_definition() {
     assert_eq!(rows.len(), 1, "the one definition both now share: {r}");
     assert_eq!((rows[0]["path"].clone(), rows[0]["status"].clone()), (json!("b.png"), json!("Loaded")));
     assert!(rows[0]["references"].as_u64().is_some_and(|n| n > 1), "it counts both images: {r}");
+}
+
+// The refusals below come from #4192 (`repath`), there for `path` only; here they hold for
+// `detach` too.
+
+#[test]
+fn an_image_on_a_locked_layer_is_refused_also_inside_a_block() {
+    let dir = folder("locked");
+    let mut s = session_in(&dir);
+    put(&mut s, "a.png", "a");
+    s.execute("layer.set", &json!({ "name": "0", "locked": true })).unwrap();
+    for p in edits("a") {
+        let e = s.execute("image", &p).unwrap_err().to_string();
+        assert!(e.contains("locked"), "{e}");
+    }
+    assert_eq!((image_count(&s), row(&mut s, "a")["path"].clone()), (1, json!("a.png")), "nothing was changed");
+    s.execute("layer.set", &json!({ "name": "0", "locked": false })).unwrap();
+
+    // Also inside a block definition.
+    let h = attach(&mut s, "b.png", "inblock");
+    s.execute("block", &json!({ "name": "B", "base": [0, 0], "handles": [h], "keep": "delete" })).unwrap();
+    s.execute("layer.set", &json!({ "name": "0", "locked": true })).unwrap();
+    for p in edits("inblock") {
+        assert!(s.execute("image", &p).is_err(), "{p}");
+    }
+    assert_eq!(row(&mut s, "inblock")["path"], "b.png");
+    s.execute("layer.set", &json!({ "name": "0", "locked": false })).unwrap();
+    s.execute("image", &json!({ "option": "path", "names": "inblock", "path": "x.png" })).unwrap();
+    assert_eq!(row(&mut s, "inblock")["path"], "x.png", "unlocked, it changes");
+}
+
+#[test]
+fn an_xrefs_images_are_left_to_its_own_drawing() {
+    let dir = folder("xref");
+    std::fs::write(dir.join("site.png"), png(4)).unwrap();
+    hooks();
+    let mut x = Session::new();
+    x.execute("saveas", &json!({ "path": dir.join("site.dxf").to_string_lossy() })).unwrap();
+    x.execute("imageattach", &json!({ "path": "site.png" })).unwrap();
+    x.execute("qsave", &json!({})).unwrap();
+
+    let mut s = session_in(&dir);
+    s.execute("xattach", &json!({ "path": "site.dxf" })).unwrap();
+    assert_ne!(row(&mut s, "site"), Value::Null, "the xref's image is listed");
+    for p in edits("site") {
+        let e = s.execute("image", &p).unwrap_err().to_string();
+        assert!(e.contains("xref"), "{e}");
+    }
+    assert_eq!(row(&mut s, "site")["path"], "site.png", "nothing was changed");
+}
+
+#[test]
+fn an_open_refedit_refuses_path_and_detach() {
+    let dir = folder("refedit");
+    let mut s = session_in(&dir);
+    let h = attach(&mut s, "a.png", "a");
+    s.execute("block", &json!({ "name": "B", "base": [0, 0], "handles": [h], "keep": "delete" })).unwrap();
+    let r = s.execute("insert", &json!({ "name": "B", "at": [10, 0] })).unwrap();
+    s.execute("refedit", &json!({ "handle": r["handle"] })).unwrap();
+    for p in edits("a") {
+        let e = s.execute("image", &p).unwrap_err().to_string();
+        assert!(e.contains("REFEDIT"), "{e}");
+    }
+    s.execute("refclose", &json!({ "save": false })).unwrap();
+    assert_eq!(row(&mut s, "a")["path"], "a.png", "nothing was changed");
+    s.execute("image", &json!({ "option": "detach", "names": "a" })).unwrap();
+    assert_eq!(row(&mut s, "a"), Value::Null, "closed, it goes");
+}
+
+#[test]
+fn a_pattern_longer_than_the_matcher_reads_is_refused() {
+    let dir = folder("long");
+    let mut s = session_in(&dir);
+    let name = "a".repeat(1024);
+    put(&mut s, "a.png", &name);
+    for p in edits(&format!("{name}Z")) {
+        assert!(s.execute("image", &p).is_err(), "not compared cut short");
+    }
+    assert_eq!((image_count(&s), row(&mut s, &name)["path"].clone()), (1, json!("a.png")));
+}
+
+#[test]
+fn path_and_detach_keep_the_pixels_an_erased_image_shows_again() {
+    let dir = folder("oops");
+    let mut s = session_in(&dir);
+    // Two images of one file whose pixels were handed over: no file to read them from again.
+    let erased = attach(&mut s, "a.png", "a");
+    attach(&mut s, "a.png", "a");
+    s.execute("erase", &json!({ "handles": [erased] })).unwrap();
+    s.execute("image", &json!({ "option": "path", "names": "a", "path": "b.png" })).unwrap();
+    s.execute("oops", &json!({})).unwrap();
+    assert_eq!(row_at(&mut s, "a.png")["status"], "Loaded", "the image OOPS brought back has its picture");
+
+    let erased = attach(&mut s, "c.png", "c");
+    attach(&mut s, "c.png", "c");
+    s.execute("erase", &json!({ "handles": [erased] })).unwrap();
+    s.execute("image", &json!({ "option": "detach", "names": "c" })).unwrap();
+    s.execute("oops", &json!({})).unwrap();
+    assert_eq!(row_at(&mut s, "c.png")["status"], "Loaded");
 }

@@ -5,13 +5,20 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use cadcraft_doc::{Drawing, EntityKind, EntityStore, Handle, Image};
+use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, Handle, Image};
 use serde_json::{Value, json};
 
 use super::{MAX_PATH, load_missing, paths, run_image};
 use crate::cmd::qselect::wildcard;
 use crate::cmd::{bad, str_param};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Snapshot, Step};
+
+/// Longest name pattern taken: what [`wildcard`] reads in full.
+const MAX_PATTERN: usize = 1024;
+/// Longest image name a pattern is compared with: [`wildcard`] reads no more of it.
+const MAX_NAME: usize = 4096;
+/// Most name patterns taken in one request.
+const MAX_PATTERNS: usize = 256;
 
 /// `{option, names?, path?}` of IMAGE and -IMAGE; `cmd` names the command in errors. `path` and
 /// `detach` change the drawing and are one undo step each; the listing and `reload` only read, and
@@ -66,6 +73,7 @@ fn dispatch(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             let pats = patterns(p, cmd)?.ok_or_else(|| bad(cmd, "`names` is required"))?;
             let found = resolve(&definitions(s.doc()?), &pats, cmd)?;
             let old: BTreeSet<&str> = found.iter().map(|(_, f)| f.as_str()).collect();
+            check_editable(s.doc()?, &old, cmd)?;
             let d = s.doc_mut()?;
             for_images(d, &|i| old.contains(i.path.as_str()), &mut |store, hs| {
                 for h in hs {
@@ -76,7 +84,8 @@ fn dispatch(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
                     });
                 }
             });
-            drop_unused(d, &old);
+            // The pixels of the old files stay: an erased image OOPS brings back, or an undo, still
+            // shows them. They count against the memory limit the new file is loaded under.
             load(s, std::slice::from_ref(&path), false)?;
             // The new file may already be another definition's, which then names the row.
             report(s, std::slice::from_ref(&path))
@@ -85,13 +94,14 @@ fn dispatch(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             let pats = patterns(p, cmd)?.ok_or_else(|| bad(cmd, "`names` is required"))?;
             let found = resolve(&definitions(s.doc()?), &pats, cmd)?;
             let old: BTreeSet<&str> = found.iter().map(|(_, f)| f.as_str()).collect();
+            check_editable(s.doc()?, &old, cmd)?;
             let d = s.doc_mut()?;
+            // The pixels stay loaded, as for `path`.
             let erased = for_images(d, &|i| old.contains(i.path.as_str()), &mut |store, hs| {
                 for h in hs {
                     store.remove(*h);
                 }
             });
-            drop_unused(d, &old);
             s.set_selection(Vec::new());
             let names: Vec<&str> = found.iter().map(|(n, _)| n.as_str()).collect();
             for n in &names {
@@ -121,15 +131,23 @@ fn patterns(p: &Value, cmd: &str) -> Result<Option<Vec<String>>> {
     if pats.is_empty() {
         return Err(bad(cmd, "`names` is empty"));
     }
+    if pats.len() > MAX_PATTERNS {
+        return Err(bad(cmd, format!("more than {MAX_PATTERNS} name patterns")));
+    }
+    // The matcher reads only so many characters: a longer pattern is refused, not compared cut short.
+    if pats.iter().any(|p| p.chars().count() > MAX_PATTERN) {
+        return Err(bad(cmd, format!("a name pattern is longer than {MAX_PATTERN} characters")));
+    }
     Ok(Some(pats))
 }
 
 /// The definitions of `defs` each pattern names, each once; a pattern that names none is an error.
+/// A name longer than the matcher reads never matches.
 fn resolve(defs: &[(String, String)], pats: &[String], cmd: &str) -> Result<Vec<(String, String)>> {
     let mut out: Vec<(String, String)> = Vec::new();
     for pat in pats {
         let mut any = false;
-        for d in defs.iter().filter(|(n, _)| wildcard(pat, n)) {
+        for d in defs.iter().filter(|(n, _)| n.chars().count() <= MAX_NAME && wildcard(pat, n)) {
             any = true;
             if !out.contains(d) {
                 out.push(d.clone());
@@ -170,12 +188,25 @@ fn for_images(d: &mut Drawing, hit: &dyn Fn(&Image) -> bool, act: &mut dyn FnMut
     n
 }
 
-/// Forget the pixels of the files of `old` that no image names any more.
-fn drop_unused(d: &mut Drawing, old: &BTreeSet<&str>) {
-    let used: BTreeSet<String> = paths(d).into_iter().collect();
-    for f in old.iter().filter(|f| !used.contains(**f)) {
-        d.rasters.remove(f);
+/// Refuse a change to the images of the files `old` that could not stand, before anything is
+/// changed: while a block reference is edited in place (REFEDIT), when such an image is on a locked
+/// layer (also inside a block definition), or when one belongs to an attached xref, whose images
+/// are its own drawing's (the change would be lost when the drawing is saved and opened again).
+fn check_editable(d: &Drawing, old: &BTreeSet<&str>, cmd: &str) -> Result<()> {
+    if d.refedit.is_some() {
+        return Err(bad(cmd, "not while a block reference is being edited (REFEDIT): close it first"));
     }
+    let hit = |e: &Entity| matches!(&e.kind, EntityKind::Image(i) if old.contains(i.path.as_str()));
+    let stores = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).chain(d.blocks.values().map(|b| &b.entities));
+    let locked = stores.flat_map(|st| st.iter()).filter(|e| hit(e) && d.layer(&e.common.layer).is_some_and(|l| l.locked)).count();
+    if locked > 0 {
+        return Err(bad(cmd, format!("{locked} matching image(s) are on locked layers: unlock them first")));
+    }
+    let in_xref = |b: &Block| b.xref_path.is_some() || b.name.contains('|');
+    if d.blocks.values().any(|b| in_xref(b) && b.entities.iter().any(|e| hit(e))) {
+        return Err(bad(cmd, "a matching image belongs to an xref: change it in the xref's own drawing"));
+    }
+    Ok(())
 }
 
 /// Read the files `files` into the drawing: those not loaded yet, or with `again` all of them (a
