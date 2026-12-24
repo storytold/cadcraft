@@ -1118,7 +1118,9 @@ fn plot_style_records_within(tables: &[PlotStyleTable], budget: usize) -> Vec<Ve
     let mut ordered: Vec<(u32, &PlotStyleTable)> = Vec::with_capacity(tables.len());
     // The reader keeps this many, so they are chosen before the order changes.
     for table in tables.iter().take(MAX_PLOT_STYLE_TABLES) {
-        let name = table.name.to_ascii_uppercase();
+        // The name as the reader will have it (trimmed, at most 255 characters), which is what a
+        // page setup's name is compared with, ignoring ASCII case.
+        let name = table.name.trim().chars().take(255).collect::<String>().to_ascii_uppercase();
         if table.has_rgb_entries() || exact.contains(&name) {
             exact.insert(name);
             ordered.push((PLOT_STYLES_VERSION_RGB, table));

@@ -176,3 +176,18 @@ fn saving_keeps_which_of_two_tables_of_one_name_is_used() {
         assert_eq!(read_dxf(write_dxf(&back).as_bytes()).unwrap().plot_style_tables, back.plot_style_tables);
     }
 }
+
+/// The reader trims table names, so two names that differ only by surrounding spaces are one name
+/// to the writer too.
+#[test]
+fn saving_keeps_which_of_two_tables_is_used_when_names_differ_by_spaces() {
+    use cadcraft_doc::{PlotStyle, PlotStyleTable, plot_style_table};
+    let mut exact = PlotStyleTable::color_dependent("own.ctb", "", |_| None);
+    exact.styles.push(PlotStyle { name: "#3478B6".into(), ..PlotStyle::default() });
+    let plain = PlotStyleTable::color_dependent(" own.ctb ", "", |_| None);
+    let mut d = Drawing::new_metric();
+    d.plot_style_tables = vec![exact.clone(), plain];
+    let back = read_dxf(write_dxf(&d).as_bytes()).unwrap();
+    assert_eq!(back.plot_style_tables.len(), 2);
+    assert_eq!(plot_style_table(&back, "own.ctb").as_ref(), Some(&exact));
+}
