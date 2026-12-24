@@ -104,14 +104,9 @@ fn tabs(panel: Panel) -> Node<Panel> {
 /// The saved panel arrangement: craft-ui's workspace over CADCraft's panels.
 pub type Workspace = craft_behavior::dock::Workspace<Panel>;
 
-/// The saved panel identities changed with the Layer Properties Manager. Version 3 was
-/// reserved for the Text Style Manager; version 2 and 3 use the same dock columns.
-pub const LAYOUT_VERSION: u32 = 4;
-
-/// Layouts of older compatible versions can be migrated into the new storage slot.
-pub fn supports_layout_version(version: u64) -> bool {
-    (2..=u64::from(LAYOUT_VERSION)).contains(&version)
-}
+/// The panel layout's shape version, saved beside it. Layouts saved without it, or with an
+/// older one, are the split frames from before the dock columns and give way to the default.
+pub const LAYOUT_VERSION: u32 = 2;
 
 /// Width of the left dock's Tool Sets column.
 pub const TOOL_SETS_WIDTH: f32 = 220.0;
@@ -525,13 +520,17 @@ impl LiveDock {
 struct DockSpecs {
     /// The tab names, in [`Panel::EVERY`] order.
     labels: Vec<String>,
+    /// Whether each panel belongs to the manager's dock column, in the same order.
+    wide_panels: Vec<bool>,
 }
 
 impl PanelSpecs<Panel> for DockSpecs {
     fn spec(&self, panel: &Panel) -> PanelSpec {
-        let label = Panel::EVERY.iter().position(|p| p == panel).and_then(|index| self.labels.get(index)).cloned().unwrap_or_default();
+        let index = Panel::EVERY.iter().position(|p| p == panel);
+        let label = index.and_then(|i| self.labels.get(i)).cloned().unwrap_or_default();
+        let wide = index.and_then(|i| self.wide_panels.get(i)).copied().unwrap_or(false);
         // Every panel is CADCraft's own egui code: the dock runs it with the window's style.
-        let mut spec = PanelSpec::new(label).limits(panel_limits(panel)).host_body();
+        let mut spec = PanelSpec::new(label).limits(panel_limits(panel, wide)).host_body();
         if let Some(glyph) = PanelGlyph::of(*panel) {
             spec = spec.icon(IconSpec::glyph(glyph));
         }
@@ -548,8 +547,24 @@ impl PanelSpecs<Panel> for DockSpecs {
     }
 }
 
-/// Reads the panel names in the interface language, moving the specs' revision only when one changed.
+/// Only the column containing the manager gets the wider size limits.
+fn wide_column_panels(layout: &Layout<Panel>) -> Vec<Panel> {
+    [DockEdge::Start, DockEdge::End]
+        .into_iter()
+        .flat_map(|side| dock_groups(layout, side))
+        .filter(|column| column.iter().flatten().any(|p| *p == Panel::LayerManager))
+        .flatten()
+        .flatten()
+        .collect()
+}
+
+/// Refresh names and size limits only when the corresponding specs change.
 fn refresh_specs(app: &mut crate::CadApp) {
+    let wide = wide_column_panels(app.ui.docking.layout());
+    let wide_panels: Vec<bool> = Panel::EVERY.iter().map(|p| wide.contains(p)).collect();
+    if app.dock.specs.wide_panels != wide_panels {
+        app.dock.specs.wide_panels = wide_panels;
+    }
     let labels: Vec<String> = Panel::EVERY.iter().map(|panel| crate::i18n::t(panel.label()).to_string()).collect();
     if app.dock.specs.labels != labels {
         app.dock.specs.labels = labels;
@@ -754,7 +769,7 @@ impl DockPanels<Panel> for Panels<'_> {
 }
 
 /// The panels' body limits: a minimum size and a maximum width.
-fn panel_limits(panel: &Panel) -> SizeLimits {
+fn panel_limits(panel: &Panel, wide: bool) -> SizeLimits {
     let (min, max_width) = match panel {
         Panel::Canvas => (vec2(300.0, 180.0), SizeLimits::BOUND),
         Panel::QuickCalc => (vec2(240.0, 160.0), 600.0),
@@ -764,13 +779,26 @@ fn panel_limits(panel: &Panel) -> SizeLimits {
         Panel::LayerManager => (vec2(300.0, 240.0), SizeLimits::BOUND),
         Panel::PlotStyles => (vec2(300.0, 220.0), SizeLimits::BOUND),
     };
-    SizeLimits::new(min, vec2(max_width, SizeLimits::BOUND))
+    SizeLimits::new(min, vec2(if wide { SizeLimits::BOUND } else { max_width }, SizeLimits::BOUND))
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_layer_manager_column_can_grow_beyond_its_normal_limit() {
+        let mut workspace = default_workspace();
+        assert!(wide_column_panels(workspace.layout()).is_empty());
+        reveal_panel(&mut workspace, Panel::LayerManager).unwrap();
+        let wide = wide_column_panels(workspace.layout());
+        assert!(wide.contains(&Panel::LayerManager));
+        assert!(wide.contains(&Panel::Layers));
+        assert!(wide.contains(&Panel::Properties));
+        assert!(!wide.contains(&Panel::ToolSets));
+        assert!(!wide.contains(&Panel::Canvas));
+    }
 
     #[test]
     fn an_opened_panel_is_raised_for_one_frame() {

@@ -1,7 +1,9 @@
-//! The Layer Properties Manager (LAYER): filter tree, layer table with inline editing, colour /
+//! The Layer Properties Manager (LAYER): search, layer table with inline editing, colour /
 //! linetype / lineweight pickers, layer states and, inside a layout viewport, the VP Freeze and
 //! VP Color columns. Every change runs an engine command (`layer.*`, `layerstate.*`, `vplayer`,
 //! `linetype`).
+
+use std::{collections::HashSet, sync::Arc};
 
 use cadcraft_color::{Color, Rgb};
 use cadcraft_doc::{Handle, Layer, Lineweight};
@@ -21,11 +23,8 @@ struct LpmState {
     selected: Option<String>,
     selection: Vec<String>,
     visible: Vec<String>,
-    filters: Vec<(String, String)>,
-    active_filter: Option<usize>,
-    filter_open: bool,
-    filter_name: String,
-    filter_pattern: String,
+    used_revision: Option<u64>,
+    used: Arc<HashSet<String>>,
     drawing_uid: Option<u64>,
     revision: Option<u64>,
     allow_transfer: bool,
@@ -65,8 +64,23 @@ pub fn color_button(ui: &mut egui::Ui, id: egui::Id, current: Color, by: bool, w
 /// `current` remains the value selected in the palette and `label` remains its logical name
 /// (for example, a blue swatch can still be labelled `ByLayer`).
 pub fn color_button_resolved(ui: &mut egui::Ui, id: egui::Id, current: Color, resolved: Rgb, label: &str, by: bool, width: f32) -> Option<Color> {
+    color_button_named(ui, ColorButtonArgs { id, current, resolved, label, by, width }, None)
+}
+
+struct ColorButtonArgs<'a> {
+    id: egui::Id,
+    current: Color,
+    resolved: Rgb,
+    label: &'a str,
+    by: bool,
+    width: f32,
+}
+
+fn color_button_named(ui: &mut egui::Ui, args: ColorButtonArgs<'_>, accessible: Option<&str>) -> Option<Color> {
+    let ColorButtonArgs { id, current, resolved, label, by, width } = args;
     let t = Tokens::get();
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 20.0), Sense::click());
+    let resp = if let Some(accessible) = accessible { resp.accessible_name(accessible) } else { resp };
     let p = ui.painter();
     if resp.hovered() {
         p.rect_filled(rect, 2.0, t.control_hover.gamma_multiply(0.5));
@@ -242,23 +256,31 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
 }
 
 pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
+    egui::Frame::NONE.inner_margin(egui::Margin::same(6)).show(ui, |ui| section_body(app, ui));
+}
+
+fn section_body(app: &mut CadApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let t = Tokens::get();
     let sid = egui::Id::unique("lpm_state");
     let mut st: LpmState = ctx.data_mut(|d| d.get_temp(sid)).unwrap_or_default();
-    st.filters.clone_from(&app.ui.layer_filters);
     let mut actions: Vec<(&str, Value)> = Vec::new();
     let Ok(dst) = app.session.state() else {
         return;
     };
     if st.drawing_uid != Some(dst.uid) {
-        st = LpmState { drawing_uid: Some(dst.uid), filters: st.filters, ..Default::default() };
+        st = LpmState { drawing_uid: Some(dst.uid), ..Default::default() };
     }
     sync_layer_revision(&mut st, dst.revision);
     let d = &dst.doc;
-    st.allow_transfer = d.refedit.is_none();
+    st.allow_transfer = d.refedit.is_none() && !dst.block_edit.as_ref().is_some_and(|b| !b.current);
+    if !st.allow_transfer {
+        st.pending_delete.clear();
+        st.destination.clear();
+    }
     let cur = d.header.str("CLAYER", "0");
-    let used = used_layers(d);
+    let used = cached_used_layers(&mut st, dst.revision, d);
+    let panel_center = ui.available_rect_before_wrap().center();
     let vp: Option<(Handle, cadcraft_doc::Viewport)> = dst.active_viewport();
     let linetypes: cadcraft_doc::NamedList<cadcraft_doc::Linetype> = d.linetypes.clone();
     let library: Vec<String> = cadcraft_doc::library::standard_linetypes().into_iter().map(|l| l.name).filter(|n| d.linetype(n).is_none()).collect();
@@ -269,20 +291,20 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
         layers.reverse();
     }
     let total = layers.len();
-    let q = st.search.to_lowercase();
-    st.selection.retain(|n| d.layer(n).is_some());
-    if st.selected.as_ref().is_none_or(|n| !st.selection.contains(n)) {
-        st.selected = st.selection.last().cloned();
-    }
-    let shown: Vec<Layer> = layers
-        .into_iter()
-        .filter(|l| st.filter == 0 || used.contains(&l.name.to_ascii_lowercase()))
-        .filter(|l| q.is_empty() || crate_wild(&q, &l.name.to_lowercase()))
-        .filter(|l| {
-            st.active_filter.and_then(|i| st.filters.get(i)).is_none_or(|(_, pattern)| crate_wild(&pattern.to_lowercase(), &l.name.to_lowercase()))
-        })
-        .collect();
+    // Search and the built-in used-layers view take no permanent table width.
+    ui.horizontal_wrapped(|ui| {
+        let search_width = ui.available_width().clamp(80.0, 160.0);
+        ui.add(egui::TextEdit::singleline(&mut st.search).hint_text(crate::tl!("Search for layer")).desired_width(search_width))
+            .accessible_name(crate::tl!("Search for layer"));
+        ui.selectable_value(&mut st.filter, 0, crate::tl!("All"));
+        ui.selectable_value(&mut st.filter, 1, crate::tl!("All Used Layers"));
+        if let Some((h, _)) = &vp {
+            ui.label(RichText::new(crate::tf!("Viewport {id}", id = h.hex())).small().color(t.text_dim));
+        }
+    });
+    let shown = visible_layers(layers, &st.search, st.filter != 0, &used);
     st.visible = shown.iter().map(|l| l.name.clone()).collect();
+    retain_visible_selection(&mut st);
     // ----- tool row -----
     ui.horizontal_wrapped(|ui| {
         if icons::button(ui, Icon::Plus, 24.0, "New Layer", false).clicked() {
@@ -314,16 +336,21 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
         // Layer states.
         ui.label(crate::tl!("Layer State"));
         let label = st.state_sel.clone().unwrap_or_else(|| crate::tl!("Unsaved Layer State").into());
-        egui::ComboBox::from_id_salt("lpm_states").selected_text(label).width(170.0).show_ui(ui, |ui| {
-            for s in &states {
-                if ui.selectable_label(st.state_sel.as_deref() == Some(s), s).clicked() {
-                    st.state_sel = Some(s.clone());
+        egui::ComboBox::from_id_salt("lpm_states")
+            .selected_text(label)
+            .width(170.0)
+            .show_ui(ui, |ui| {
+                for s in &states {
+                    if ui.selectable_label(st.state_sel.as_deref() == Some(s), s).clicked() {
+                        st.state_sel = Some(s.clone());
+                    }
                 }
-            }
-            if states.is_empty() {
-                ui.label(RichText::new(crate::tl!("No saved layer states")).color(t.text_dim));
-            }
-        });
+                if states.is_empty() {
+                    ui.label(RichText::new(crate::tl!("No saved layer states")).color(t.text_dim));
+                }
+            })
+            .response
+            .accessible_name(crate::tl!("Layer State"));
         let has = st.state_sel.is_some();
         if ui.add_enabled(has, egui::Button::new(crate::tl!("Restore"))).clicked()
             && let Some(s) = &st.state_sel
@@ -343,101 +370,48 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
             st.state_sel = Some(n);
             st.state_name.clear();
         }
-        ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut st.search).hint_text(crate::tl!("Search for layer")).desired_width(160.0))
-                .on_hover_text(crate::tl!("Search for layer"));
-            icons::paint(ui.painter(), Rect::from_center_size(ui.cursor().right_center() - vec2(8.0, 0.0), vec2(14.0, 14.0)), Icon::Search, false);
-            ui.add_space(18.0);
-        });
     });
     ui.separator();
     // A fixed-height table: the window keeps its size instead of growing to the screen.
     let avail = (ui.available_height() - 42.0).max(80.0);
-    ui.horizontal_top(|ui| {
-        // Cap the row: the vertical separator below takes all the height it is offered, and a
-        // resizable window offers its whole previous height, so the window grew every frame (#29).
-        ui.set_max_height(avail);
-        // ----- filter tree -----
-        ui.allocate_ui_with_layout(vec2(150.0, avail), egui::Layout::top_down(egui::Align::Min), |ui| {
-            ui.set_min_width(150.0);
-            ui.label(RichText::new(crate::tl!("Filters")).small().color(t.text_dim));
-            for (i, l) in ["All", "All Used Layers"].iter().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.add_space(if i == 0 { 0.0 } else { 14.0 });
-                    if ui.selectable_label(st.filter == i as u8, crate::i18n::t(l)).clicked() {
-                        st.filter = i as u8;
-                        st.active_filter = None;
+    egui::ScrollArea::both().id_salt("lpm_table").auto_shrink([false, false]).max_height(avail).show(ui, |ui| {
+        let mut cols: Vec<&str> = vec!["Status", "Name", "On", "Freeze", "Lock", "Plot", "Color", "Linetype", "Lineweight", "Transparency"];
+        if vp.is_some() {
+            cols.extend(["VP Freeze", "VP Color"]);
+        }
+        cols.extend(["New VP Freeze", "Description"]);
+        egui::Grid::new("lpm_grid").striped(true).num_columns(cols.len()).spacing(vec2(10.0, 3.0)).min_row_height(22.0).show(ui, |ui| {
+            for h in &cols {
+                if *h == "Name" {
+                    let arrow = if st.sort_desc { " ▼" } else { " ▲" };
+                    if ui.add(egui::Label::new(RichText::new(format!("{}{arrow}", crate::tl!("Name"))).strong()).sense(Sense::click())).clicked() {
+                        st.sort_desc = !st.sort_desc;
                     }
-                });
-            }
-            egui::ScrollArea::vertical().max_height((avail - 130.0).max(30.0)).show(ui, |ui| {
-                for (i, (name, _)) in st.filters.iter().enumerate() {
-                    if ui.selectable_label(st.active_filter == Some(i), name).clicked() {
-                        st.active_filter = Some(i);
-                        st.filter = 0;
-                    }
+                } else {
+                    ui.label(RichText::new(crate::i18n::t(h)).strong());
                 }
-            });
-            if ui.button(crate::tl!("New filter")).clicked() {
-                st.filter_open = true;
             }
-            if let Some(i) = st.active_filter
-                && ui.button(crate::tl!("Delete filter")).clicked()
-            {
-                st.filters.remove(i);
-                st.active_filter = None;
+            ui.end_row();
+            for l in &shown {
+                row(
+                    ui,
+                    LayerRow {
+                        layer: l,
+                        current: &cur,
+                        used: &used,
+                        viewport: vp.as_ref(),
+                        linetypes: &linetypes,
+                        library: &library,
+                        state: &mut st,
+                        actions: &mut actions,
+                    },
+                );
+                ui.end_row();
             }
-            ui.add_space(8.0);
-            if let Some((h, _)) = &vp {
-                ui.label(RichText::new(crate::tf!("Viewport {id}", id = h.hex())).small().color(t.text_dim));
-            }
-        });
-        ui.separator();
-        // ----- the table -----
-        ui.vertical(|ui| {
-            egui::ScrollArea::both().id_salt("lpm_table").auto_shrink([false, false]).max_height(avail).show(ui, |ui| {
-                let mut cols: Vec<&str> = vec!["Status", "Name", "On", "Freeze", "Lock", "Plot", "Color", "Linetype", "Lineweight", "Transparency"];
-                if vp.is_some() {
-                    cols.extend(["VP Freeze", "VP Color"]);
-                }
-                cols.extend(["New VP Freeze", "Description"]);
-                egui::Grid::new("lpm_grid").striped(true).num_columns(cols.len()).spacing(vec2(10.0, 3.0)).min_row_height(22.0).show(ui, |ui| {
-                    for h in &cols {
-                        if *h == "Name" {
-                            let arrow = if st.sort_desc { " ▼" } else { " ▲" };
-                            if ui
-                                .add(egui::Label::new(RichText::new(format!("{}{arrow}", crate::tl!("Name"))).strong()).sense(Sense::click()))
-                                .clicked()
-                            {
-                                st.sort_desc = !st.sort_desc;
-                            }
-                        } else {
-                            ui.label(RichText::new(crate::i18n::t(h)).strong());
-                        }
-                    }
-                    ui.end_row();
-                    for l in &shown {
-                        row(
-                            ui,
-                            LayerRow {
-                                layer: l,
-                                current: &cur,
-                                used: &used,
-                                viewport: vp.as_ref(),
-                                linetypes: &linetypes,
-                                library: &library,
-                                state: &mut st,
-                                actions: &mut actions,
-                            },
-                        );
-                        ui.end_row();
-                    }
-                });
-            });
         });
     });
     ui.separator();
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(
             RichText::new(crate::tf!(
                 "Layers displayed: {shown} of {total}.   Current layer: {layer}",
@@ -449,25 +423,42 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
             .color(t.text_dim),
         );
     });
-    filter_editor(&ctx, &mut st);
-    if !st.pending_delete.is_empty() {
-        egui::Window::new(crate::tl!("Delete Layer")).id(egui::Id::unique("lpm_delete")).collapsible(false).show(&ctx, |ui| {
-            ui.label(st.pending_delete.join(", "));
-            ui.label(crate::tl!("Transfer all objects to another layer before deletion"));
-            egui::ComboBox::from_id_salt("lpm_destination").selected_text(&st.destination).show_ui(ui, |ui| {
-                for l in d.layers.iter().filter(|l| !l.name.contains('|') && !st.pending_delete.iter().any(|n| n.eq_ignore_ascii_case(&l.name))) {
-                    ui.selectable_value(&mut st.destination, l.name.clone(), &l.name);
+    // A single empty layer can be deleted directly. The engine checks again before mutating.
+    if st.allow_transfer
+        && st.pending_delete.len() == 1
+        && !used.contains(&st.pending_delete[0].to_ascii_lowercase())
+        && !st.pending_delete[0].eq_ignore_ascii_case(&cur)
+    {
+        actions.push(("layer.delete", json!({"name": st.pending_delete[0]})));
+    } else if !st.pending_delete.is_empty() {
+        let mut open = true;
+        egui::Window::new(crate::tl!("Delete Layer"))
+            .id(egui::Id::unique("lpm_delete"))
+            .open(&mut open)
+            .collapsible(false)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(panel_center)
+            .show(&ctx, |ui| {
+                ui.label(st.pending_delete.join(", "));
+                ui.label(crate::tl!("Transfer all objects to another layer before deletion"));
+                let label = if st.destination.is_empty() { crate::tl!("Choose a layer") } else { &st.destination };
+                egui::ComboBox::from_id_salt("lpm_destination").selected_text(label).show_ui(ui, |ui| {
+                    for l in d.layers.iter().filter(|l| !l.name.contains('|') && !st.pending_delete.iter().any(|n| n.eq_ignore_ascii_case(&l.name))) {
+                        ui.selectable_value(&mut st.destination, l.name.clone(), &l.name);
+                    }
+                });
+                if ui.add_enabled(st.allow_transfer && !st.destination.is_empty(), egui::Button::new(crate::tl!("Transfer and delete"))).clicked() {
+                    actions.push(("laymrg", json!({"from": st.pending_delete, "to": st.destination})));
+                }
+                if ui.button(crate::tl!("Cancel")).clicked() {
+                    st.pending_delete.clear();
                 }
             });
-            if ui.add_enabled(st.allow_transfer && !st.destination.is_empty(), egui::Button::new(crate::tl!("Transfer and delete"))).clicked() {
-                actions.push(("laymrg", json!({"from": st.pending_delete, "to": st.destination})));
-            }
-            if ui.button(crate::tl!("Cancel")).clicked() {
-                st.pending_delete.clear();
-            }
-        });
+        if !open {
+            st.pending_delete.clear();
+            st.destination.clear();
+        }
     }
-    app.ui.layer_filters.clone_from(&st.filters);
     for (c, p) in actions {
         run_layer_action(app, &mut st, c, p);
     }
@@ -490,7 +481,7 @@ fn sync_layer_revision(st: &mut LpmState, revision: u64) {
 
 fn run_layer_action(app: &mut CadApp, st: &mut LpmState, cmd: &str, params: Value) {
     // An earlier action in this same pass can have invalidated a queued confirmation.
-    if cmd == "laymrg" && st.pending_delete.is_empty() {
+    if matches!(cmd, "laymrg" | "layer.delete") && st.pending_delete.is_empty() {
         return;
     }
     let renamed = if cmd == "layer.set" {
@@ -505,6 +496,10 @@ fn run_layer_action(app: &mut CadApp, st: &mut LpmState, cmd: &str, params: Valu
     let before = app.session.state().ok().map(|s| s.revision);
     let success = app.run(cmd, params).is_ok();
     let after = app.session.state().ok().map(|s| s.revision);
+    if cmd == "layer.delete" {
+        st.pending_delete.clear();
+        st.destination.clear();
+    }
     if success {
         if cmd == "laymrg" || before != after {
             // A successful transfer closes the confirmation; other changes invalidate it.
@@ -527,40 +522,6 @@ fn run_layer_action(app: &mut CadApp, st: &mut LpmState, cmd: &str, params: Valu
     st.revision = after;
 }
 
-fn filter_editor(ctx: &egui::Context, st: &mut LpmState) {
-    if !st.filter_open {
-        return;
-    }
-    let mut open = true;
-    let mut finished = false;
-    egui::Window::new(crate::tl!("New filter")).id(egui::Id::unique("lpm_filter_editor")).open(&mut open).collapsible(false).resizable(false).show(
-        ctx,
-        |ui| {
-            let label = ui.label(crate::tl!("Filter Name"));
-            ui.text_edit_singleline(&mut st.filter_name).labelled_by(label.id);
-            let label = ui.label(crate::tl!("Filter Pattern"));
-            ui.add(egui::TextEdit::singleline(&mut st.filter_pattern).hint_text("A*")).labelled_by(label.id);
-            ui.horizontal(|ui| {
-                let valid = !st.filter_name.trim().is_empty() && !st.filter_pattern.trim().is_empty();
-                if ui.add_enabled(valid, egui::Button::new(crate::tl!("Save"))).clicked() {
-                    st.filters.push((st.filter_name.trim().to_string(), st.filter_pattern.trim().to_string()));
-                    st.active_filter = Some(st.filters.len() - 1);
-                    st.filter = 0;
-                    finished = true;
-                }
-                if ui.button(crate::tl!("Cancel")).clicked() {
-                    finished = true;
-                }
-            });
-        },
-    );
-    if !open || finished {
-        st.filter_open = false;
-        st.filter_name.clear();
-        st.filter_pattern.clear();
-    }
-}
-
 /// One Layer Properties Manager row.
 struct LayerRow<'a> {
     layer: &'a Layer,
@@ -573,22 +534,54 @@ struct LayerRow<'a> {
     actions: &'a mut Vec<(&'static str, Value)>,
 }
 
+pub(crate) fn state_button(ui: &mut egui::Ui, icon: Icon, size: f32, tip: &str, selected: bool) -> egui::Response {
+    icons::button_bare(ui, icon, size, tip, selected).on_hover_text(format!(
+        "{}\n{}",
+        crate::i18n::t(tip),
+        crate::tl!("Shift-click: invert this state on all other layers")
+    ))
+}
+
+pub(crate) fn state_action(shift: bool, name: &str, property: &str, value: bool) -> (&'static str, Value) {
+    if shift { ("layer.invertothers", json!({"name":name,"property":property})) } else { ("layer.set", json!({"name":name,property:value})) }
+}
+
+fn layer_color_button(ui: &mut egui::Ui, id: egui::Id, color: Color, property: &str, layer: &str) -> Option<Color> {
+    let label = color.name();
+    let accessible = format!("{}: {layer}", crate::i18n::t(property));
+    color_button_named(
+        ui,
+        ColorButtonArgs { id, current: color, resolved: color.resolve(Color::WHITE, Color::WHITE), label: &label, by: false, width: 96.0 },
+        Some(&accessible),
+    )
+}
+
 fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
     let LayerRow { layer: l, current: cur, used, viewport: vp, linetypes, library, state: st, actions } = args;
     let t = Tokens::get();
     let name = layer_identity(ui, l, cur, used, st, actions);
     let start = actions.len();
     // On / Freeze / Lock / Plot.
-    if icons::button(ui, if l.on { Icon::Bulb } else { Icon::BulbOff }, 20.0, "On/Off", false).clicked() {
-        actions.push(("layer.set", json!({ "name": name, "on": !l.on })));
+    if state_button(ui, if l.on { Icon::Bulb } else { Icon::BulbOff }, 20.0, "On/Off", false)
+        .accessible_name(format!("{}: {}", crate::tl!("On/Off"), name))
+        .clicked()
+    {
+        actions.push(state_action(ui.input(|i| i.modifiers.shift), &name, "on", !l.on));
     }
-    if icons::button(ui, if l.frozen { Icon::Snowflake } else { Icon::Sun }, 20.0, "Freeze/Thaw in all viewports", false).clicked() {
-        actions.push(("layer.set", json!({ "name": name, "frozen": !l.frozen })));
+    if state_button(ui, if l.frozen { Icon::Snowflake } else { Icon::Sun }, 20.0, "Freeze/Thaw in all viewports", false)
+        .accessible_name(format!("{}: {}", crate::tl!("Freeze/Thaw in all viewports"), name))
+        .clicked()
+    {
+        actions.push(state_action(ui.input(|i| i.modifiers.shift), &name, "frozen", !l.frozen));
     }
-    if icons::button(ui, if l.locked { Icon::Lock } else { Icon::Unlock }, 20.0, "Lock/Unlock", false).clicked() {
-        actions.push(("layer.set", json!({ "name": name, "locked": !l.locked })));
+    if state_button(ui, if l.locked { Icon::Lock } else { Icon::Unlock }, 20.0, "Lock/Unlock", false)
+        .accessible_name(format!("{}: {}", crate::tl!("Lock/Unlock"), name))
+        .clicked()
+    {
+        actions.push(state_action(ui.input(|i| i.modifiers.shift), &name, "locked", !l.locked));
     }
-    let pr = icons::button(ui, Icon::Plot, 20.0, if l.plot { "Plot (click: do not plot)" } else { "Do not plot (click: plot)" }, false);
+    let pr = icons::button(ui, Icon::Plot, 20.0, if l.plot { "Plot (click: do not plot)" } else { "Do not plot (click: plot)" }, false)
+        .accessible_name(format!("{}: {}", crate::tl!("Plot"), name));
     if !l.plot {
         let r = pr.rect.shrink(3.0);
         ui.painter().line_segment([r.left_bottom(), r.right_top()], Stroke::new(1.6, Color32::from_rgb(0xe0, 0x50, 0x50)));
@@ -597,7 +590,7 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
         actions.push(("layer.set", json!({ "name": name, "plot": !l.plot })));
     }
     // Color.
-    if let Some(c) = color_button(ui, egui::Id::unique(("lpm_color", &name)), l.color, false, 96.0) {
+    if let Some(c) = layer_color_button(ui, egui::Id::unique(("lpm_color", &name)), l.color, "Color", &name) {
         actions.push(("layer.set", json!({ "name": name, "color": c.name() })));
     }
     // Linetype.
@@ -617,6 +610,7 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
             resp
         })
         .inner;
+    let lt_resp = lt_resp.accessible_name(format!("{}: {}", crate::tl!("Linetype"), name));
     egui::Popup::from_toggle_button_response(&lt_resp)
         .id(egui::Id::unique(("lpm_lt", &name)))
         .width(240.0)
@@ -673,6 +667,7 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
             resp
         })
         .inner;
+    let lw_resp = lw_resp.accessible_name(format!("{}: {}", crate::tl!("Lineweight"), name));
     egui::Popup::from_toggle_button_response(&lw_resp)
         .id(egui::Id::unique(("lpm_lw", &name)))
         .width(170.0)
@@ -707,7 +702,7 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
     // Transparency (commits when the drag or edit ends).
     let tid = egui::Id::unique(("lpm_tr", &name));
     let mut tr = ui.data_mut(|d| d.get_temp::<u8>(tid)).unwrap_or(l.transparency);
-    let r = ui.add(egui::DragValue::new(&mut tr).range(0..=90).speed(0.5));
+    let r = ui.add(egui::DragValue::new(&mut tr).range(0..=90).speed(0.5)).accessible_name(format!("{}: {}", crate::tl!("Transparency"), name));
     if r.dragged() || r.has_focus() {
         ui.data_mut(|d| d.insert_temp(tid, tr));
     }
@@ -720,13 +715,16 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
     // VP Freeze / VP Color (inside a layout viewport).
     if let Some((h, v)) = vp {
         let vf = v.frozen_layers.iter().any(|f| f.eq_ignore_ascii_case(&name));
-        if icons::button(ui, if vf { Icon::Snowflake } else { Icon::Sun }, 20.0, "Freeze/Thaw in the current viewport", false).clicked() {
+        if icons::button(ui, if vf { Icon::Snowflake } else { Icon::Sun }, 20.0, "Freeze/Thaw in the current viewport", false)
+            .accessible_name(format!("{}: {}", crate::tl!("VP Freeze"), name))
+            .clicked()
+        {
             let key = if vf { "thaw" } else { "freeze" };
             actions.push(("vplayer", json!({ "handle": h.hex(), key: [name] })));
         }
         let vc = v.layer_colors.iter().find(|(n, _)| n.eq_ignore_ascii_case(&name)).map(|(_, c)| *c);
         ui.horizontal(|ui| {
-            if let Some(c) = color_button(ui, egui::Id::unique(("lpm_vpcolor", &name)), vc.unwrap_or(l.color), false, 96.0) {
+            if let Some(c) = layer_color_button(ui, egui::Id::unique(("lpm_vpcolor", &name)), vc.unwrap_or(l.color), "VP Color", &name) {
                 actions.push(("vplayer", json!({ "handle": h.hex(), "colors": { name.clone(): c.name() } })));
             }
             if vc.is_some() && ui.small_button("×").on_hover_text(crate::tl!("Remove the viewport override")).clicked() {
@@ -735,7 +733,8 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
         });
     }
     // New VP Freeze.
-    let nvf = icons::button(ui, if l.vp_freeze_new { Icon::Snowflake } else { Icon::Sun }, 20.0, "Freeze in new viewports", false);
+    let nvf = icons::button(ui, if l.vp_freeze_new { Icon::Snowflake } else { Icon::Sun }, 20.0, "Freeze in new viewports", false)
+        .accessible_name(format!("{}: {}", crate::tl!("New VP Freeze"), name));
     {
         // A small "new" mark distinguishes it from the Freeze column.
         let r = nvf.rect;
@@ -749,7 +748,7 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
         Some((n, mut buf)) if n.eq_ignore_ascii_case(&name) => {
             let r = ui
                 .add(egui::TextEdit::singleline(&mut buf).desired_width(200.0).id(egui::Id::unique(("lpm_desc", &name))))
-                .accessible_name(crate::tl!("Description"));
+                .accessible_name(format!("{}: {}", crate::tl!("Description"), name));
             if !r.has_focus() && !r.lost_focus() {
                 r.request_focus();
             }
@@ -765,7 +764,10 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
         _ => {
             let text = if l.description.is_empty() { RichText::new("—").color(t.text_faint) } else { RichText::new(&l.description) };
             let r = ui.add_sized([200.0, 20.0], egui::Label::new(text).sense(Sense::click()).truncate());
-            if r.on_hover_text(crate::tl!("Double-click to edit the description")).double_clicked() {
+            if r.accessible_name(format!("{}: {}", crate::tl!("Description"), name))
+                .on_hover_text(crate::tl!("Double-click to edit the description"))
+                .double_clicked()
+            {
                 st.describing = Some((name.clone(), l.description.clone()));
             }
         }
@@ -774,13 +776,14 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
 }
 
 fn batch_row_actions(st: &LpmState, name: &str, actions: &mut [(&'static str, Value)]) {
-    if st.selection.len() > 1 && st.selection.iter().any(|selected| selected == name) {
+    let names: Vec<&String> = st.selection.iter().filter(|n| st.visible.contains(n)).collect();
+    if names.len() > 1 && names.iter().any(|selected| selected.as_str() == name) {
         for (cmd, p) in actions {
             if *cmd == "layer.set" {
                 if let Some(props) = p.as_object_mut() {
                     props.remove("name");
                 }
-                *p = json!({"names": st.selection, "properties": p});
+                *p = json!({"names": names, "properties": p});
                 *cmd = "layer.setmany";
             }
         }
@@ -813,7 +816,7 @@ fn layer_identity(
     } else {
         "Layer is empty (double-click to make current)"
     };
-    if sresp.on_hover_text(crate::i18n::t(tip)).double_clicked() {
+    if sresp.accessible_name(format!("{}: {}", crate::i18n::t(tip), name)).on_hover_text(crate::i18n::t(tip)).double_clicked() {
         actions.push(("layer.current", json!({ "name": name })));
     }
     // Name (double-click or F2-style rename).
@@ -821,7 +824,7 @@ fn layer_identity(
         Some((n, mut buf)) if n.eq_ignore_ascii_case(&name) => {
             let r = ui
                 .add(egui::TextEdit::singleline(&mut buf).desired_width(150.0).id(egui::Id::unique(("lpm_rename", &name))))
-                .accessible_name(crate::tl!("Name"));
+                .accessible_name(format!("{}: {}", crate::tl!("Name"), name));
             if !r.has_focus() && !r.lost_focus() {
                 r.request_focus();
             }
@@ -837,6 +840,7 @@ fn layer_identity(
         }
         _ => {
             let (nr, r) = ui.allocate_exact_size(vec2(150.0, 20.0), Sense::click());
+            let r = r.accessible_name(name.as_str());
             if selected {
                 ui.painter().rect_filled(nr, 2.0, t.accent.gamma_multiply(0.45));
             } else if r.hovered() {
@@ -887,27 +891,32 @@ fn layer_identity(
     name
 }
 
-fn used_layers(d: &cadcraft_doc::Drawing) -> std::collections::HashSet<String> {
-    let mut set = std::collections::HashSet::new();
-    let ents = d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())).chain(d.blocks.values().flat_map(|b| b.entities.iter()));
-    for e in ents.take(5_000_000) {
-        if !set.contains(&e.common.layer.to_ascii_lowercase()) {
-            set.insert(e.common.layer.to_ascii_lowercase());
-        }
-        let insert = match &e.kind {
-            cadcraft_doc::EntityKind::Insert(i) => Some(i),
-            cadcraft_doc::EntityKind::MLeader(m) => m.block.as_ref(),
-            _ => None,
-        };
-        if let Some(i) = insert {
-            set.extend(i.attribs.iter().filter_map(|a| a.props.layer.as_ref()).map(|l| l.to_ascii_lowercase()));
-        }
-        // Layers proxy graphics draw on are in use too (as in the engine's PURGE scan).
-        if let cadcraft_doc::EntityKind::Unknown(u) = &e.kind {
-            set.extend(u.graphics.iter().map(|g| g.common.layer.to_ascii_lowercase()));
-        }
+/// Reuse the scan on idle frames. The state is reset on drawing uid changes, and this
+/// revision is deliberately separate from selection invalidation after a panel command.
+fn cached_used_layers(st: &mut LpmState, revision: u64, d: &cadcraft_doc::Drawing) -> Arc<HashSet<String>> {
+    if st.used_revision != Some(revision) {
+        st.used = Arc::new(cadcraft_engine::cmd::layers_in_use(d));
+        st.used_revision = Some(revision);
     }
-    set
+    Arc::clone(&st.used)
+}
+
+/// The displayed rows, independent of docking and selection. Future drawing-owned property
+/// and group filters can be combined here without changing the panel's placement.
+fn visible_layers(layers: Vec<Layer>, search: &str, used_only: bool, used: &HashSet<String>) -> Vec<Layer> {
+    let q = search.to_lowercase();
+    layers
+        .into_iter()
+        .filter(|l| !used_only || used.contains(&l.name.to_ascii_lowercase()))
+        .filter(|l| q.is_empty() || crate_wild(&q, &l.name.to_lowercase()))
+        .collect()
+}
+
+fn retain_visible_selection(st: &mut LpmState) {
+    st.selection.retain(|n| st.visible.contains(n));
+    if st.selected.as_ref().is_none_or(|n| !st.selection.contains(n)) {
+        st.selected = st.selection.last().cloned();
+    }
 }
 
 /// Layer search: plain text matches anywhere; `*` / `?` are wildcards.
@@ -949,12 +958,56 @@ mod tests {
     use super::*;
 
     #[test]
-    fn layer_filters_survive_preferences_roundtrip() {
+    fn used_layer_scan_is_reused_until_the_drawing_changes() {
         let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
-        app.ui.layer_filters = vec![("Walls".into(), "W*".into())];
-        let mut restored = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
-        restored.load_prefs(&app.prefs_json());
-        assert_eq!(restored.ui.layer_filters, app.ui.layer_filters);
+        let mut st = LpmState::default();
+        let dst = app.session.state().unwrap();
+        let first = cached_used_layers(&mut st, dst.revision, &dst.doc);
+        assert!(Arc::ptr_eq(&first, &cached_used_layers(&mut st, dst.revision, &dst.doc)));
+        app.run("layer.new", json!({"name":"Walls","current":true})).unwrap();
+        app.run("line", json!({"points":[[0,0],[1,1]]})).unwrap();
+        let dst = app.session.state().unwrap();
+        let second = cached_used_layers(&mut st, dst.revision, &dst.doc);
+        assert!(!Arc::ptr_eq(&first, &second));
+        assert!(second.contains("walls"));
+    }
+
+    #[test]
+    fn row_actions_include_the_layer_name_for_accessibility() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        for name in ["Walls", "Doors"] {
+            app.run("layer.new", json!({"name":name})).unwrap();
+        }
+        let h = egui_kittest::Harness::builder()
+            .with_size(vec2(1400.0, 550.0))
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::theme::install_fonts(ctx, "en");
+            })
+            .build_ui_state(|ui, app: &mut CadApp| section(app, ui), app);
+        assert!(h.get_by_label("Walls").rect().width() > 0.0);
+        assert!(h.get_by_label("On/Off: Walls").rect().width() > 0.0);
+        assert!(h.get_by_label("On/Off: Doors").rect().width() > 0.0);
+        assert!(h.get_by_label("Lock/Unlock: Doors").rect().width() > 0.0);
+    }
+
+    #[test]
+    fn search_removes_hidden_layers_from_the_selection_and_batch() {
+        let used = HashSet::from(["wall1".into(), "wall2".into()]);
+        let rows = visible_layers(vec![Layer::new("Wall1"), Layer::new("Door"), Layer::new("Wall2")], "wall*", true, &used);
+        let mut st = LpmState {
+            selection: vec!["Wall1".into(), "Door".into(), "Wall2".into()],
+            selected: Some("Door".into()),
+            visible: rows.iter().map(|l| l.name.clone()).collect(),
+            ..Default::default()
+        };
+        let mut actions = [("layer.set", json!({"name":"Wall1","locked":true}))];
+        batch_row_actions(&st, "Wall1", &mut actions);
+        assert_eq!(actions[0], ("layer.setmany", json!({"names":["Wall1","Wall2"],"properties":{"locked":true}})));
+        retain_visible_selection(&mut st);
+        assert_eq!(st.selection, vec!["Wall1".to_string(), "Wall2".to_string()]);
+        assert_eq!(st.selected.as_deref(), Some("Wall2"));
     }
 
     #[test]

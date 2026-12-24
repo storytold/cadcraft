@@ -168,6 +168,9 @@ pub(super) fn run_laymrg(s: &mut Session, p: &Value) -> Result<Value> {
     if d.refedit.is_some() {
         return Err(bad("laymrg", "finish REFEDIT before merging layers"));
     }
+    if s.state()?.block_edit.as_ref().is_some_and(|b| !b.current) {
+        return Err(bad("laymrg", "finish the Block Editor before merging layers"));
+    }
     if let Some(a) = p.get("from").and_then(Value::as_array)
         && (a.len() > 10_000 || a.iter().any(|n| !n.is_string()))
     {

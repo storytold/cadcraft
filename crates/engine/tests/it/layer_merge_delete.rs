@@ -120,7 +120,7 @@ fn laymrg_refusals() {
 fn laymrg_respects_exact_layer_names_and_rejects_oversized_lists() {
     let mut s = Session::new();
     for name in ["Source", " Source ", "Target", " Target "] {
-        s.execute("layer.new", &json!({"name":name})).unwrap();
+        s.doc_mut().unwrap().layers.push(cadcraft_engine::doc::Layer::new(name));
     }
     line_on(&mut s, " Source ", 0.0);
     line_on(&mut s, "Source", 1.0);
@@ -253,4 +253,46 @@ fn grouped_edits_allow_unrelated_changes_to_a_frozen_current_layer() {
     assert!(s.doc().unwrap().layer("A").unwrap().frozen);
     assert!(s.execute("layer.setmany", &json!({"names": ["B", "A"], "properties": {"frozen": true}})).is_err());
     assert!(!s.doc().unwrap().layer("B").unwrap().frozen);
+}
+
+#[test]
+fn layer_transfer_and_empty_delete_refuse_named_block_editing() {
+    let mut s = drawing();
+    s.execute("bedit", &json!({"name":"Part"})).unwrap();
+    let before = s.doc().unwrap().clone();
+    let undo = s.state().unwrap().undo.len();
+    for (command, params) in [("laymrg", json!({"from":["A"],"to":"B"})), ("layer.delete", json!({"name":"C"}))] {
+        let err = s.execute(command, &params).unwrap_err();
+        assert!(err.to_string().contains("Block Editor"), "{err}");
+    }
+    assert_eq!(s.doc().unwrap(), &before);
+    assert_eq!(s.state().unwrap().undo.len(), undo);
+}
+
+#[test]
+fn grouped_plot_enable_skips_only_defpoints() {
+    let mut s = drawing();
+    assert!(s.doc().unwrap().layer("Defpoints").is_some());
+    s.execute("layer.set", &json!({"name":"A","plot":false})).unwrap();
+    let before = s.state().unwrap().undo.len();
+    let output = s.execute("layer.setmany", &json!({"names":["Defpoints","A"],"properties":{"plot":true,"locked":true}})).unwrap();
+    assert!(output["message"].as_str().unwrap().contains("Defpoints"));
+    assert!(s.doc().unwrap().layer("A").unwrap().plot);
+    assert!(!s.doc().unwrap().layer("Defpoints").unwrap().plot);
+    assert!(s.doc().unwrap().layer("Defpoints").unwrap().locked);
+    assert_eq!(s.state().unwrap().undo.len(), before + 1);
+    s.undo().unwrap();
+    assert!(!s.doc().unwrap().layer("A").unwrap().plot);
+    assert!(!s.doc().unwrap().layer("Defpoints").unwrap().locked);
+}
+
+#[test]
+fn grouped_edit_prefers_exact_layer_names_before_trimming() {
+    let mut s = drawing();
+    s.doc_mut().unwrap().layers.push(cadcraft_engine::doc::Layer::new(" A "));
+    s.execute("layer.setmany", &json!({"names":[" A "," B "],"properties":{"locked":true}})).unwrap();
+    let d = s.doc().unwrap();
+    assert!(d.layer(" A ").unwrap().locked);
+    assert!(!d.layer("A").unwrap().locked);
+    assert!(d.layer("B").unwrap().locked);
 }

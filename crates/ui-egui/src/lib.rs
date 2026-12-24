@@ -21,6 +21,7 @@ pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
 pub mod agents;
 pub mod aliasdlg;
 pub mod animation;
+pub mod attdefdlg;
 pub mod attedit;
 pub mod attentry;
 pub mod autosave;
@@ -56,6 +57,7 @@ pub mod xrefs;
 
 pub mod blocks_palette;
 
+pub mod clipgrips;
 pub mod dyngrips;
 pub mod dyninput;
 pub mod gpu;
@@ -152,7 +154,6 @@ pub struct UiState {
     pub save_version: String,
     /// Drawings opened from a path, newest first (File ▸ Open Recent and the Start page).
     pub recent_files: Vec<String>,
-    pub(crate) layer_filters: Vec<(String, String)>,
     pub(crate) hatch_patterns: std::collections::BTreeMap<String, String>,
     /// The folder the last APPLOAD file came from: the next pick starts there.
     pub last_lisp_dir: Option<String>,
@@ -239,7 +240,6 @@ impl Default for UiState {
             save_format: SaveFormat::default(),
             save_version: SaveVersion::default().year().to_string(),
             recent_files: Vec::new(),
-            layer_filters: Vec::new(),
             hatch_patterns: Default::default(),
             last_lisp_dir: None,
             last_pgp_dir: None,
@@ -320,6 +320,16 @@ struct PendingPick {
     then: PickDone,
 }
 
+/// The LISP files a launch named, until they are loaded ([`CadApp::open_lisp_files_after_reads`]).
+#[derive(Default)]
+struct LaunchLisp {
+    files: Vec<std::path::PathBuf>,
+    /// The drawings that were being read when the files were queued, in launch order: the ones
+    /// the files were named with. Empty when nothing was being read, and the files load into the
+    /// active drawing.
+    drawings: Vec<std::path::PathBuf>,
+}
+
 pub struct CadApp {
     pub system_languages: Vec<String>,
     /// Whether the operating system shows animations, as the host reads it; `None` when the OS
@@ -352,6 +362,8 @@ pub struct CadApp {
     open_error: Option<String>,
     /// Drawings being read on worker threads ([`opening`]).
     pub opening: opening::Opening,
+    /// LISP files named at launch that wait for the drawings being read ([`Self::open_lisp_files_after_reads`]).
+    launch_lisp: LaunchLisp,
     pub integrated_titlebar: bool,
     /// Both frames of Use system title bar, where it applies ([`title_bar::TitleBar`]).
     title_bar: Option<title_bar::TitleBar>,
@@ -460,6 +472,8 @@ pub struct CadApp {
     /// The startup update check and its prompt (desktop; [`updates_ui`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub updates_rt: updates_ui::Runtime,
+    /// The Attribute Definition dialog ([`attdefdlg`]).
+    pub attdef: attdefdlg::State,
 }
 
 /// The numeric keypad's decimal key types a point at the command line, whatever the system's
@@ -522,6 +536,7 @@ impl CadApp {
             status: None,
             open_error: None,
             opening: opening::Opening::default(),
+            launch_lisp: LaunchLisp::default(),
             integrated_titlebar: false,
             title_bar: None,
             control_rx: None,
@@ -576,6 +591,7 @@ impl CadApp {
             #[cfg(not(target_arch = "wasm32"))]
             updates_rt: updates_ui::Runtime::default(),
             pending_pick: None,
+            attdef: attdefdlg::State::default(),
         }
     }
 
@@ -901,9 +917,6 @@ impl CadApp {
         if self.spacemouse.settings != spacemouse::Settings::default() {
             prefs["spacemouse"] = json!(self.spacemouse.settings);
         }
-        if !self.ui.layer_filters.is_empty() {
-            prefs["layerFilters"] = json!(self.ui.layer_filters);
-        }
         if !self.ui.hatch_patterns.is_empty() {
             prefs["hatchPatterns"] = json!(self.ui.hatch_patterns);
         }
@@ -925,11 +938,6 @@ impl CadApp {
     /// Restore preferences saved by [`Self::prefs_json`]; unknown or malformed values are ignored.
     pub fn load_prefs(&mut self, json: &str) {
         let Ok(v) = serde_json::from_str::<Value>(json) else { return };
-        if let Some(filters) = v.get("layerFilters")
-            && let Ok(filters) = serde_json::from_value::<Vec<(String, String)>>(filters.clone())
-        {
-            self.ui.layer_filters = filters;
-        }
         if let Some(patterns) = v["hatchPatterns"].as_object() {
             for (name, text) in patterns {
                 if let Some(text) = text.as_str()
@@ -1041,6 +1049,63 @@ impl CadApp {
         }
     }
 
+    /// Load LISP files named at launch once the drawings named with them have been read. A routine
+    /// lives in the drawing that was active when it was loaded, so with a read still running the
+    /// files wait for [`Self::finish_opening`], which loads them into the first of those drawings
+    /// (in launch order) that opened, switching to it when another is active. When none opened (the
+    /// reads failed or were cancelled) the files are not loaded, and the command line says so:
+    /// the stand-in or another drawing is not the one they were named with. With no read running
+    /// they load at once into the active drawing.
+    pub fn open_lisp_files_after_reads(&mut self, files: impl IntoIterator<Item = std::path::PathBuf>) {
+        self.launch_lisp.files.extend(files);
+        if self.opening.busy() {
+            self.launch_lisp.drawings = self.opening.paths();
+        }
+        self.load_pending_lisp();
+    }
+
+    /// Load the files [`Self::open_lisp_files_after_reads`] kept, unless a read is still running.
+    /// A file leaves the queue when it is tried; while a routine runs (one of the files may wait
+    /// for input) the rest stay queued, and the next [`Self::finish_opening`] goes on.
+    fn load_pending_lisp(&mut self) {
+        if self.opening.busy() || self.launch_lisp.files.is_empty() || self.session.lisp_running() {
+            return;
+        }
+        if !self.launch_lisp.drawings.is_empty() && !self.select_launch_drawing() {
+            let files = std::mem::take(&mut self.launch_lisp.files);
+            self.launch_lisp.drawings.clear();
+            for f in files {
+                self.session.echo(format!("{}: not loaded, the drawing it was named with did not open", f.display()));
+            }
+            return;
+        }
+        // The drawing's startup files come first, as they do before a routine of the first frame.
+        self.session.lisp_tick();
+        while !self.session.lisp_running() && !self.launch_lisp.files.is_empty() {
+            let f = self.launch_lisp.files.remove(0);
+            self.open_path(&f);
+        }
+        if self.launch_lisp.files.is_empty() {
+            self.launch_lisp.drawings.clear();
+        }
+    }
+
+    /// Make the first drawing the launch named that is open the active one. False when none is
+    /// open (it failed, was cancelled, or was closed since).
+    fn select_launch_drawing(&mut self) -> bool {
+        let docs = &self.session.docs;
+        let target = self
+            .launch_lisp
+            .drawings
+            .iter()
+            .find_map(|p| docs.iter().position(|d| d.path.as_deref().is_some_and(|dp| opening::same_path(Path::new(dp), p))));
+        let Some(index) = target else { return false };
+        if self.session.state().is_ok_and(|s| s.uid == docs[index].uid) {
+            return true;
+        }
+        self.run("document.switch", json!({"index": index})).is_ok()
+    }
+
     /// OPEN typed at the command line with the file to open (`OPEN C:\plans\big.dwg`, or the JSON
     /// form with only a path, `open {"path": "…"}`): read in the background as File ▸ Open reads it
     /// ([`Self::open_path`]), so a large drawing doesn't freeze the window. False, and the line runs
@@ -1054,7 +1119,8 @@ impl CadApp {
     }
 
     /// Add the files whose background read has finished; report the ones that failed as a failed
-    /// OPEN is reported. Called every frame.
+    /// OPEN is reported. Called every frame. Once no read is left, it loads the LISP files that
+    /// waited for them ([`Self::open_lisp_files_after_reads`]).
     pub fn finish_opening(&mut self) {
         for (path, outcome) in self.opening.poll() {
             // A drawing may have been opened or saved at this path while the read was pending.
@@ -1076,6 +1142,7 @@ impl CadApp {
             }
             self.opened(r);
         }
+        self.load_pending_lisp();
     }
 
     /// Cancel the drawings being read in the background (the Opening card's Cancel, or Esc with
@@ -1116,8 +1183,13 @@ impl CadApp {
     /// Load a LISP file: its routine runs and may wait for the user (APPLOAD typed or from the
     /// menu runs this way too).
     fn load_lisp(&mut self, name: &str, text: &str) {
+        // A refused file (no drawing open, a routine running, a syntax error) shows in the status
+        // bar too: the Start page has no command line. Not through `open_failed`, which would also
+        // report it to a page embedding the web app as a file that couldn't be opened.
         if let Err(e) = self.session.lisp_load(name, text, false) {
-            self.session.echo(e.to_string());
+            let e = e.to_string();
+            self.session.echo(e.clone());
+            self.set_status(e);
         }
     }
 
@@ -1564,7 +1636,7 @@ pub fn now_ms() -> f64 {
 }
 
 /// A LISP source file, by its name.
-fn is_lisp_file(name: impl AsRef<Path>) -> bool {
+pub fn is_lisp_file(name: impl AsRef<Path>) -> bool {
     name.as_ref().extension().is_some_and(|e| e.eq_ignore_ascii_case("lsp"))
 }
 

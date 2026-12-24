@@ -355,6 +355,7 @@ pub const NO_FILES: &[&str] = &[
     "layer.new",
     "layer.set",
     "layer.setmany",
+    "layer.invertothers",
     "layer.current",
     "layer.delete",
     "copytolayer",

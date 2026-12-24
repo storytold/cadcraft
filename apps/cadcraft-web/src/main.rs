@@ -223,11 +223,8 @@ mod web {
                         if let Some(prefs) = cc.storage.and_then(|s| s.get_string(cadcraft_ui_egui::PREFS_KEY)) {
                             app.load_prefs(&prefs);
                         }
-                        if let Some(layout) = cc.storage.and_then(|s| {
-                            s.get_string(crate::panel_layout::KEY)
-                                .or_else(|| s.get_string(crate::panel_layout::PREVIOUS_KEY))
-                                .or_else(|| s.get_string(crate::panel_layout::LEGACY_KEY))
-                        }) && let Err(error) = crate::panel_layout::restore(&mut app.ui, &layout)
+                        if let Some(layout) = cc.storage.and_then(|s| s.get_string(crate::panel_layout::KEY))
+                            && let Err(error) = crate::panel_layout::restore(&mut app.ui, &layout)
                         {
                             log::warn!("panel layout was not restored: {error}");
                         }
