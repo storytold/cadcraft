@@ -39,7 +39,6 @@ pub(crate) fn hit_polylines_in<'a>(d: &'a Drawing, e: &Entity, view: &mut Viewpo
         | EntityKind::Dimension(_)
         | EntityKind::AttDef(_)
         | EntityKind::Table(_)
-        | EntityKind::Tolerance(_)
         | EntityKind::MLeader(_)
         | EntityKind::Image(_)
         | EntityKind::Unknown(_)
@@ -61,6 +60,7 @@ pub(crate) fn hit_polylines_in<'a>(d: &'a Drawing, e: &Entity, view: &mut Viewpo
                 None => vec![vec![c[0], c[1], c[2], c[3], c[0]]],
             }
         }
+        EntityKind::Tolerance(t) => frame_lines(cadcraft_render::tolerance_in(d, t)),
         // An OLE object's frame is drawn, so it is picked on its outline (the corners the extents and
         // the renderer use); a frame with no width or height is drawn as a line, so it is picked as
         // one. It stays out of prims(), which TRIM, object snap and the dimension commands read.
@@ -994,6 +994,14 @@ pub fn entity_distance(d: &Drawing, e: &Entity, p: Vec2, tol: f64) -> f64 {
 /// entity ([`hit_polylines_in`]). A distance over `reach` may come back as any larger value (a
 /// pick only asks whether the object is within its aperture).
 fn entity_distance_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>, p: Vec2, tol: f64, reach: f64) -> f64 {
+    // A tolerance frame is hit on its lines and inside its cells.
+    if let EntityKind::Tolerance(t) = &e.kind {
+        let g = cadcraft_render::tolerance_in(d, t);
+        if g.rows.iter().any(|r| point_in_polygon(r, p)) {
+            return 0.0;
+        }
+        return frame_lines(g).iter().map(|pl| dist_to_polyline(pl, p)).fold(f64::INFINITY, f64::min);
+    }
     // A single-line text is hit on and inside the box around what it draws ([`drawn_text_box`]),
     // not the document's box, which reaches past the letters.
     let drawn = drawn_text_box(d, e);
@@ -1010,8 +1018,7 @@ fn entity_distance_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<
     } else {
         hit_polylines_in(d, e, view, tol).iter().map(|pl| dist_to_polyline(pl, p)).fold(f64::INFINITY, f64::min)
     };
-    let filled = matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_) | EntityKind::Table(_))
-        || matches!(e.kind, EntityKind::Tolerance(_));
+    let filled = matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_) | EntityKind::Table(_));
     let inside = match &drawn {
         Some(outline) => point_in_polygon(outline, p),
         None => filled && entity_bounds(d, e, 0).contains(p),
@@ -1530,10 +1537,24 @@ fn moved_dimension_box(d: &Drawing, e: &Entity) -> Option<Bounds2> {
     Some(Bounds2::from_points(g.lines.iter().chain(&text).flatten().copied().filter(|p| p.is_finite())))
 }
 
+/// The lines a feature control frame draws around its cells; a frame with no text is the point it
+/// stands at.
+fn frame_lines(g: cadcraft_doc::GdtLayout) -> Vec<Vec<Vec2>> {
+    if g.rows.is_empty() {
+        return vec![closed(g.bounds.corners())];
+    }
+    g.frame.into_iter().filter_map(|p| if let cadcraft_doc::GdtPrim::Line(l) = p { Some(l) } else { None }).collect()
+}
+
 /// Drawn bounds extended by the text a dimension moves off its line and by a blank MTEXT frame,
-/// including a multileader's text content. Use the same bounds for a scan and for the spatial
-/// index.
+/// including a multileader's text content. A tolerance frame's are measured with its font: the
+/// document's box ([`entity_bounds`]) only estimates the width of its text. Use the same bounds for
+/// a scan and for the spatial index.
 pub(crate) fn pick_bounds(d: &Drawing, e: &Entity, drawn: Bounds2) -> Bounds2 {
+    if let EntityKind::Tolerance(t) = &e.kind {
+        let frame = cadcraft_render::tolerance_in(d, t).bounds;
+        return if frame.min.is_finite() && frame.max.is_finite() { frame } else { drawn };
+    }
     let drawn = moved_dimension_box(d, e).map_or(drawn, |b| drawn.union(&b));
     match blank_mtext_box(d, e) {
         Some(frame) => drawn.union(&frame),
