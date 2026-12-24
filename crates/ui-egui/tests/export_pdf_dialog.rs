@@ -101,9 +101,10 @@ fn press(h: &mut Harness<'_, CadApp>, label: &str) {
     h.run_steps(5);
 }
 
-/// The options of the PDF just written to `file`.
+/// The options of the PDF just written to `file`, which is removed: the next export writes its own.
 fn written(file: &Path) -> Value {
     assert!(std::fs::read(file).unwrap().starts_with(b"%PDF"));
+    std::fs::remove_file(file).unwrap();
     PLOTTED.take().unwrap()
 }
 

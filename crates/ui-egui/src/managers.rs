@@ -1441,7 +1441,9 @@ fn export_params(d: &cadcraft_doc::Drawing, st: &PlotState, preview_dpi: Option<
             if st.page.scale_to_fit == own.scale_to_fit {
                 o.remove("fit");
             } else if !st.page.scale_to_fit {
-                o.insert("scale".into(), json!(st.page.scale));
+                // Files can store a scale of 0 beside Fit to paper.
+                let scale = Some(st.page.scale).filter(|s| s.is_finite() && *s > 0.0);
+                o.insert("scale".into(), json!(scale.unwrap_or(1.0)));
             }
         }
         if let Some(dpi) = preview_dpi {
@@ -1501,7 +1503,8 @@ fn plot_salt(st: &PlotState) -> egui::Id {
 
 /// The Plot dialog: what to plot, on which paper and at what scale; OK asks where to save the PDF
 /// (where the host has a file dialog) and runs `plot` with those settings. For Export to PDF
-/// (`export`) it offers no printer, runs `exportpdf` and leaves the page setup alone.
+/// (`export`) it offers no printer and runs `exportpdf`: no layout's page setup changes, and a plot
+/// style table picked there is kept in the drawing as `plot` keeps it.
 fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) -> Action {
     let t = Tokens::get();
     let uid = drawing_uid(app);
@@ -2151,13 +2154,26 @@ mod plot_dialog_tests {
         to_scale(&mut st);
         assert!(plot(&plain, &Space::Model, &export_params(&plain, &st, Some(50.0))) == plot(&plain, &Space::Model, &png));
         // A sheet turned in the dialog has its margins turned too, as one turned in the page setup.
-        let turned = json!(!plot_page(&plain, "Layout1").landscape);
+        // The margins place a window fitted to the paper.
+        let layout1 = Space::Paper("Layout1".into());
+        let fitted = |scale| {
+            let mut d = plain.clone();
+            let page = &mut d.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+            (page.plot_area, page.plot_window, page.scale_to_fit, page.scale) = ("window".into(), [0.5, 0.5, 5.0, 3.0], true, scale);
+            d
+        };
+        let (d, mut set_up) = (fitted(1.0), fitted(1.0));
+        let page = &mut set_up.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+        let turned = json!(!page.landscape);
+        apply_page_change(page, "landscape", &turned);
+        assert_ne!(page.margins_mm, d.layout("Layout1").unwrap().page.margins_mm);
         let turn = |st: &mut PlotState| apply_page_change(&mut st.page, "landscape", &turned);
-        let mut st = PlotState { page: plot_page(&plain, "Layout1"), ..state("Layout1") };
-        turn(&mut st);
-        s.execute("pagesetup", &apply_params(&st)).unwrap();
-        let set_up = plot(s.doc().unwrap(), &Space::Paper("Layout1".into()), &json!({}));
-        assert!(exported(&plain, "Layout1", &turn) == set_up);
+        assert!(exported(&d, "Layout1", &turn) == plot(&set_up, &layout1, &json!({})));
+        // A file can store no scale beside Fit to paper: unticked, that is 1:1.
+        let unfit = |st: &mut PlotState| st.page.scale_to_fit = false;
+        let mut st = PlotState { export: true, page: start_page(&fitted(0.0), "Layout1", true), ..state("Layout1") };
+        unfit(&mut st);
+        assert_eq!(export_params(&fitted(0.0), &st, None)["scale"], json!(1.0));
     }
 
     /// A sheet of the user's own size (a road strip) plots on the layout's device by its size and
