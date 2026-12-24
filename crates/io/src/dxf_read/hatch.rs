@@ -35,9 +35,6 @@ struct EdgeBudget {
     left: usize,
     /// An edge was read coarsely.
     cut: bool,
-    /// A coarse spline still starts and ends where its curve does ([`edge_loops`], which must
-    /// join the edges as the sampled read does).
-    curve_ends: bool,
 }
 
 impl EdgeBudget {
@@ -60,7 +57,7 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
     let n_loops = t.i(91).unwrap_or(0).clamp(0, 100_000) as usize;
     // A Derived (4) loop bit is only writable with the hatch's pixel size (group 47).
     let has_pixel = t.f(47).is_some_and(|size| size.is_finite() && size > 0.0);
-    let mut budget = EdgeBudget { left: curves.left.min(MAX_HATCH_CURVE_POINTS), cut: false, curve_ends: false };
+    let mut budget = EdgeBudget { left: curves.left.min(MAX_HATCH_CURVE_POINTS), cut: false };
     let start_left = budget.left;
     let mut loops = Vec::new();
     // Walk the boundary data after the 91 tag.
@@ -75,8 +72,7 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
         let flags = get(i)?.i64();
         i += 1;
         let outer = flags & 1 != 0;
-        // What the edge walk passes over matters only to the kept edges ([`edge_loops`]).
-        let mut verts = if flags & 2 != 0 { polyline_boundary(tags, &mut i)? } else { edge_boundary(tags, &mut i, &mut budget, &mut false)? };
+        let mut verts = if flags & 2 != 0 { polyline_boundary(tags, &mut i)? } else { edge_boundary(tags, &mut i, &mut budget)? };
         if verts.len() > 1 && verts.first().map(|f| f.p).zip(verts.last().map(|l| l.p)).is_some_and(|(a, b)| a.near(b, 1e-9)) {
             verts.pop();
         }
@@ -139,7 +135,7 @@ pub(crate) fn edge_loops(tags: &[Tag]) -> Vec<(usize, Vec<Tag>)> {
     let Some(at) = tags.iter().position(|x| x.code == 91) else { return out };
     let count = tags.get(at).map(Tag::i64).unwrap_or(0).clamp(0, 100_000) as usize;
     let mut i = at + 1;
-    let mut budget = EdgeBudget { left: 0, cut: false, curve_ends: true };
+    let mut budget = EdgeBudget { left: 0, cut: false };
     for k in 0..count {
         seek_code(tags, &mut i, 92);
         let Some(flags) = tags.get(i).map(Tag::i64) else { return Vec::new() };
@@ -155,8 +151,7 @@ pub(crate) fn edge_loops(tags: &[Tag]) -> Vec<(usize, Vec<Tag>)> {
             }
         } else {
             let from = i;
-            let mut unread = false;
-            if edge_boundary(tags, &mut i, &mut budget, &mut unread).is_none() {
+            if edge_boundary(tags, &mut i, &mut budget).is_none() {
                 return Vec::new();
             }
             // The last spline edge's tangents (12/22, 13/23) come after its fit points.
@@ -166,8 +161,8 @@ pub(crate) fn edge_loops(tags: &[Tag]) -> Vec<(usize, Vec<Tag>)> {
             }
             let body = tags.get(from..to).unwrap_or(&[]);
             // The loop's source count comes next: else an edge took it, or left groups unread.
-            let whole = !unread && body.first().is_some_and(|x| x.code == 93) && tags.get(to).is_some_and(|x| x.code == 97);
-            if whole && body.iter().any(|x| x.code == 72 && matches!(x.i64(), 3 | 4)) {
+            let ends_whole = body.first().is_some_and(|x| x.code == 93) && tags.get(to).is_some_and(|x| x.code == 97);
+            if ends_whole && body.iter().any(|x| x.code == 72 && matches!(x.i64(), 3 | 4)) && edges_whole(tags, from, &mut budget) {
                 out.push((k, body.to_vec()));
             }
         }
@@ -204,24 +199,16 @@ fn polyline_boundary(tags: &[Tag], index: &mut usize) -> Option<Vec<PolyVertex>>
 }
 
 /// An edge path's vertices. Each edge is read on its own, then [`chain::chain`] joins them.
-/// `unread` is set when the vertices do not hold all the file gave: a group passed over on the
-/// way to an edge (other than a spline's tangents, which the model has no use for), an edge
-/// count past the cap, an edge of an unknown type or one with no points, or an edge left out
-/// when the edges are joined.
-fn edge_boundary(tags: &[Tag], index: &mut usize, budget: &mut EdgeBudget, unread: &mut bool) -> Option<Vec<PolyVertex>> {
+fn edge_boundary(tags: &[Tag], index: &mut usize, budget: &mut EdgeBudget) -> Option<Vec<PolyVertex>> {
     let get = |i: usize| tags.get(i);
     seek_code(tags, index, 93);
-    let declared = get(*index)?.i64();
-    let count = declared.clamp(0, 1_000_000) as usize;
-    *unread |= usize::try_from(declared) != Ok(count);
+    let count = get(*index)?.i64().clamp(0, 1_000_000) as usize;
     *index += 1;
     // Every edge's points back to back, and where each edge's are.
     let (mut points, mut edges) = (Vec::new(), Vec::new());
     let mut edge = Vec::new();
     for _ in 0..count {
-        let from = *index;
         seek_code(tags, index, 72);
-        *unread |= tags.get(from..*index).unwrap_or(&[]).iter().any(|x| !matches!(x.code, 12 | 22 | 13 | 23));
         let kind = get(*index)?.i64();
         *index += 1;
         match kind {
@@ -229,16 +216,57 @@ fn edge_boundary(tags: &[Tag], index: &mut usize, budget: &mut EdgeBudget, unrea
             2 => circular_edge(tags, index, &mut edge),
             3 => elliptic_edge(tags, index, &mut edge, budget),
             4 => spline_edge(tags, index, &mut edge, budget),
-            _ => *unread = true,
+            _ => {}
         }
-        *unread |= edge.is_empty();
         if !edge.is_empty() {
             let start = points.len();
             points.append(&mut edge);
             edges.push(start..points.len());
         }
     }
-    Some(chain::chain(&points, &edges, unread))
+    Some(chain::chain(&points, &edges))
+}
+
+/// Whether [`edge_boundary`] takes in all the edge path at `index` (its 93 on) holds. It does not
+/// when a group is passed over on the way to an edge (other than a spline's tangents, which the
+/// model has no use for), the edge count is past the cap, an edge is of an unknown type or has
+/// no points, or an edge is left out when the edges are joined. The same walk, edge by edge.
+fn edges_whole(tags: &[Tag], mut index: usize, budget: &mut EdgeBudget) -> bool {
+    let index = &mut index;
+    seek_code(tags, index, 93);
+    let Some(declared) = tags.get(*index).map(Tag::i64) else { return false };
+    let count = declared.clamp(0, 1_000_000) as usize;
+    if usize::try_from(declared) != Ok(count) {
+        return false;
+    }
+    *index += 1;
+    let (mut points, mut edges) = (Vec::new(), Vec::new());
+    let mut edge = Vec::new();
+    for _ in 0..count {
+        let from = *index;
+        seek_code(tags, index, 72);
+        if tags.get(from..*index).unwrap_or(&[]).iter().any(|x| !matches!(x.code, 12 | 22 | 13 | 23)) {
+            return false;
+        }
+        let Some(kind) = tags.get(*index).map(Tag::i64) else { return false };
+        *index += 1;
+        match kind {
+            1 => line_edge(tags, index, &mut edge),
+            2 => circular_edge(tags, index, &mut edge),
+            3 => elliptic_edge(tags, index, &mut edge, budget),
+            4 => spline_edge(tags, index, &mut edge, budget),
+            _ => return false,
+        }
+        if edge.is_empty() {
+            return false;
+        }
+        let start = points.len();
+        points.append(&mut edge);
+        edges.push(start..points.len());
+    }
+    let mut left_out = false;
+    chain::chain_noting(&points, &edges, &mut left_out);
+    !left_out
 }
 
 fn edge_value(tags: &[Tag], index: usize) -> f64 {
@@ -366,14 +394,13 @@ fn spline_edge(tags: &[Tag], index: &mut usize, vertices: &mut Vec<PolyVertex>, 
     if weights.len() != control.len() {
         weights.clear();
     }
-    // Past the allowance the edge is its control polygon (or fit points): no more points than
-    // the file gives.
+    // Past the allowance the edge is its control polygon (or fit points), ending where the curve
+    // does: no more points than the file gives. A curve through fit points only ends on its
+    // first and last, so there is nothing to solve for.
     let sample = budget.sample();
-    // A curve through fit points only ends on its first and last: no need to solve for it.
-    if !sample && (!budget.curve_ends || (control.is_empty() && fit.len() > 1)) {
-        let points = if control.is_empty() { fit } else { control };
-        let skip = usize::from(vertices.last().zip(points.first()).is_some_and(|(last, point)| last.p.near(*point, 1e-9)));
-        vertices.extend(points.into_iter().skip(skip).map(PolyVertex::new));
+    if !sample && control.is_empty() && fit.len() > 1 {
+        let skip = usize::from(vertices.last().zip(fit.first()).is_some_and(|(last, point)| last.p.near(*point, 1e-9)));
+        vertices.extend(fit.into_iter().skip(skip).map(PolyVertex::new));
         return;
     }
     let spline = Spline { degree, knots, control, weights, ..Spline::default() };
