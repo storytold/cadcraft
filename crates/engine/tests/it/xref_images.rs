@@ -136,12 +136,7 @@ fn an_edit_in_place_names_copies_and_images_that_are_gone() {
     let lost = run(&mut s, "imageattach", json!({ "path": "lost.png", "at": [20, 0], "width": 2 }))["handle"].clone();
     std::fs::remove_file(dir.path_str("job/lost.png")).unwrap();
     let working = run(&mut s, "refedit", json!({ "name": "part" }))["working"].clone();
-    let d = s.doc().unwrap();
-    let is_gone = |h: &&Value| {
-        let e = d.entity(cadcraft_engine::doc::Handle::parse_hex(h.as_str().unwrap()).unwrap()).unwrap();
-        matches!(&e.kind, EntityKind::Image(i) if i.path == "gone.png")
-    };
-    let gone = working.as_array().unwrap().iter().find(is_gone).unwrap().clone();
+    let gone = image_named(&s, &working, "gone.png");
     run(&mut s, "copy", json!({ "handles": [gone], "from": [0, 0], "to": [0, 9] }));
     run(&mut s, "refset", json!({ "option": "add", "handles": [lost] }));
     run(&mut s, "refclose", json!({ "option": "save" }));
@@ -159,12 +154,45 @@ fn an_edit_in_place_names_an_image_it_attaches_from_this_drawing() {
     let mut s = files(&dir);
     let here = dir.path_str("job/gone.png");
     std::fs::copy(dir.path_str("job/seal.png"), &here).unwrap();
-    run(&mut s, "refedit", json!({ "name": "part" }));
-    run(&mut s, "imageattach", json!({ "path": "gone.png", "at": [20, 0], "width": 2 }));
+    let working = run(&mut s, "refedit", json!({ "name": "part" }))["working"].clone();
+    // A copy of the xref's own, made first, stays the xref's. One of the attached image doesn't, also with that one gone.
+    let gone = image_named(&s, &working, "gone.png");
+    run(&mut s, "copy", json!({ "handles": [gone], "from": [0, 0], "to": [0, 9] }));
+    let attached = run(&mut s, "imageattach", json!({ "path": "gone.png", "at": [20, 0], "width": 2 }))["handle"].clone();
+    run(&mut s, "copy", json!({ "handles": [attached], "from": [0, 0], "to": [0, 9] }));
+    run(&mut s, "erase", json!({ "handles": [attached] }));
     run(&mut s, "refclose", json!({ "option": "save" }));
     let names = saved(&dir.path_str("parts/part.dxf"), "B").0;
-    assert_eq!(names[..2], ["seal.png", "gone.png"]);
-    assert_eq!(std::path::Path::new(&names[2]), std::path::Path::new(&here));
+    assert_eq!(names[..3], ["seal.png", "gone.png", "gone.png"]);
+    assert_eq!((names.len(), std::path::Path::new(&names[3])), (4, std::path::Path::new(&here)));
+}
+
+/// The image among the working set `working` that names `path`.
+fn image_named(s: &Session, working: &Value, path: &str) -> Value {
+    let named = |h: &&Value| {
+        let e = s.doc().unwrap().entity(cadcraft_engine::doc::Handle::parse_hex(h.as_str().unwrap()).unwrap()).unwrap();
+        matches!(&e.kind, EntityKind::Image(i) if i.path == path)
+    };
+    working.as_array().unwrap().iter().find(named).unwrap().clone()
+}
+
+/// An xref chosen on a network share shows its pictures from there, not those of the same name beside this drawing.
+#[cfg(windows)]
+#[test]
+fn an_xref_on_a_network_share_shows_its_own_images() {
+    let dir = TempDir::new("xref-images-share");
+    files(&dir);
+    // The folder through the computer's own administrative share, where that is open.
+    let part = dir.path_str("parts/part.dxf").replace('/', "\\");
+    let (drive, rest) = part.split_once(':').unwrap();
+    let part = format!(r"\\localhost\{drive}${rest}");
+    if !std::path::Path::new(&part).is_file() {
+        return;
+    }
+    let mut s = Session::new();
+    run(&mut s, "saveas", json!({ "path": dir.path_str("job/share.dxf") }));
+    run(&mut s, "xattach", json!({ "path": part }));
+    assert_eq!(shown(&s, "part")[0], Some(10));
 }
 
 /// A block both drawings define alike can be used in the edit when the xref also names its picture another way.

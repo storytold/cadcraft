@@ -316,10 +316,28 @@ pub(crate) fn load_pictures_of(d: &mut Drawing) {
 /// those of its OLE objects ([`load_pictures_of`]). Returns one message per file that could not be loaded.
 pub(crate) fn load_xref_pictures(d: &mut Drawing, host: Option<&str>) -> Vec<String> {
     load_pictures_of(d);
-    let of_xrefs = d.blocks.values().filter(|b| b.xref_path.is_some() || b.name.contains('|')).flat_map(|b| b.entities.iter());
-    let paths = distinct_paths(of_xrefs.filter_map(|e| if let EntityKind::Image(i) = &e.kind { Some(i) } else { None }));
+    let network = |path: &str| path.trim().starts_with(r"\\") || path.trim().starts_with("//");
+    // An xref the user chose on a network share, which a path saved in a drawing elsewhere doesn't lead to: its pictures
+    // may come from that share too.
+    let share = |b: &Block| {
+        let xref = d.block(b.name.split('|').next()?)?;
+        xref.xref_path.clone().filter(|p| xref.xref_status == cadcraft_doc::XrefStatus::Loaded && network(p))
+    };
+    let mut shown: BTreeMap<Option<String>, Vec<&Image>> = BTreeMap::new();
+    for b in d.blocks.values().filter(|b| b.xref_path.is_some() || b.name.contains('|')) {
+        let share = share(b);
+        for e in b.entities.iter() {
+            if let EntityKind::Image(i) = &e.kind {
+                shown.entry(share.clone().filter(|_| network(&i.path))).or_default().push(i);
+            }
+        }
+    }
     let mut rasters = d.rasters.clone();
-    let notes = load_missing(&paths, host, &mut rasters, d.rasters.bytes());
+    let mut notes = Vec::new();
+    for (share, images) in shown {
+        let already = rasters.bytes();
+        notes.extend(load_missing(&distinct_paths(images.into_iter()), share.as_deref().or(host), &mut rasters, already));
+    }
     d.rasters = rasters;
     notes
 }

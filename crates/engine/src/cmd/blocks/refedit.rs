@@ -795,7 +795,7 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<(usize, HashSet<Handle>
 /// The images of the edited block of `nd` that came from the xref's drawing `src` and still name the file they did in
 /// `before`, the drawing before the edit was committed: by handle, each with its name in `src`. So do those the edit made
 /// that name such a file, as a copy does, but not those that were `added` from the drawing or attached: there the name is
-/// from the drawing's folder, and so it is taken to be for a copy when both have it.
+/// from the drawing's folder.
 fn own_image_names(before: &Drawing, nd: &Drawing, r: &RefEdit, added: &HashSet<Handle>, x: &XrefSource, src: &Drawing) -> BTreeMap<Handle, String> {
     let path = |st: &EntityStore, h: Handle| match &st.get(h)?.kind {
         EntityKind::Image(i) => Some(i.path.clone()),
@@ -814,11 +814,6 @@ fn own_image_names(before: &Drawing, nd: &Drawing, r: &RefEdit, added: &HashSet<
             names.insert(*h, name.clone());
         }
         by_file.entry(file).or_insert(name);
-    }
-    for h in added {
-        if let Some(file) = path(&now.entities, *h) {
-            by_file.remove(&file);
-        }
     }
     let sources: HashSet<Handle> = x.sources.iter().map(|(h, _)| *h).collect();
     for e in now.entities.iter().filter(|e| !sources.contains(&e.handle) && !added.contains(&e.handle)) {
@@ -1230,10 +1225,19 @@ pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) ->
     for store in stores(&st.doc) {
         new.extend(store.iter().map(|e| e.handle).filter(|h| h.0 >= seed && !ra.owns(*h)));
     }
+    // A copy names the file its original does. When the xref and this drawing both have an image of that name in the edit,
+    // it is taken to be a copy of this drawing's, whose picture it shows.
+    let image = |d: &Drawing, h: Handle| match &d.entity(h)?.kind {
+        EntityKind::Image(i) => Some(i.path.clone()),
+        _ => None,
+    };
+    let ours: HashSet<String> = rb.items.iter().filter(|i| i.imported || i.attached).filter_map(|i| image(before, i.copy)).collect();
+    let attached = |h: Handle| image(&st.doc, h).is_some_and(|path| id == "imageattach" || ours.contains(&path));
+    let new: Vec<WorkItem> = new.into_iter().map(|copy| WorkItem { copy, source: None, imported: false, attached: attached(copy) }).collect();
     if !new.is_empty()
         && let Some(r) = Arc::make_mut(&mut st.doc).refedit.as_mut()
     {
-        r.items.extend(new.into_iter().map(|copy| WorkItem { copy, source: None, imported: false, attached: id == "imageattach" }));
+        r.items.extend(new);
     }
     None
 }
