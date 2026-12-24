@@ -654,7 +654,7 @@ fn run_refclose(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Whether a command other than REFCLOSE, or a LISP routine, has not finished.
 fn unfinished(s: &Session) -> bool {
-    s.running.iter().chain(&s.suspended).any(|r| r.id != "refclose") || s.lisp_prompt().is_some()
+    s.running.iter().chain(&s.suspended).any(|r| r.id != "refclose") || s.lisp_running()
 }
 
 /// Why Discard can't tell that no new object holds the only copy of something the drawing had
@@ -698,7 +698,13 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
     }
     let mut kept = None;
     if !save && let Some(why) = keeps_new(s, &r, &nd) {
-        let n = r.items.iter().filter(|i| r.created.contains(&i.copy) && nd.entity(i.copy).is_some()).count();
+        let mut left: HashSet<Handle> = r.items.iter().map(|i| i.copy).filter(|h| r.created.contains(h) && nd.entity(*h).is_some()).collect();
+        // What a command still running has added joins the edit only when the command ends.
+        let uid = s.state()?.uid;
+        for run in s.running.iter().chain(&s.suspended).filter(|run| run.id != "refclose" && run.doc_uid == uid) {
+            left.extend(new_since(&run.started, &nd).filter(|h| !r.owns(*h) && !r.created.contains(h) && !r.originals.contains(*h)));
+        }
+        let n = left.len();
         r.created.clear();
         if n > 0 {
             kept = Some((n, format!("{n} object(s) made during the edit were kept: {why}.")));
@@ -1197,6 +1203,16 @@ fn check_committed_images(blk: &cadcraft_doc::Block, r: &RefEdit, nd: &Drawing, 
     Ok(())
 }
 
+/// The objects of model space and the layouts that are new since the drawing was `before`: their
+/// handles were given out since. An object erased before then that `entdel` brought back is not:
+/// its handle is below the seed, or, a file's handle in the reserved range, was never given out.
+fn new_since<'a>(before: &'a Drawing, d: &'a Drawing) -> impl Iterator<Item = Handle> + 'a {
+    std::iter::once(&d.model)
+        .chain(d.layouts.iter().map(|l| &l.entities))
+        .flat_map(|store| store.iter().map(|e| e.handle))
+        .filter(move |h| h.0 >= before.handseed && d.gave_out(*h) && before.entity(*h).is_none())
+}
+
 /// After a command ran: objects it created join the working set, and a command that changed
 /// anything outside the working set is undone (returns the reason).
 pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) -> Option<String> {
@@ -1226,15 +1242,8 @@ pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) ->
         st.restore_drawing(before.clone());
         return Some("Only the working set can be edited during REFEDIT (REFSET adds objects, REFCLOSE ends the edit).".into());
     }
-    let seed = before.handseed;
-    let mut new: Vec<Handle> = Vec::new();
-    for store in stores(&st.doc) {
-        // New: above the seed and not there before (a file's object with a handle in the reserved
-        // range is above the seed too; the seed keeps out an object erased before the edit that
-        // `entdel` brought back while the command waited). One REFSET removed while the command
-        // waited is not the command's to add again.
-        new.extend(store.iter().map(|e| e.handle).filter(|h| h.0 >= seed && before.entity(*h).is_none() && !ra.owns(*h) && !ra.created.contains(h)));
-    }
+    // One REFSET removed while the command waited is not the command's to add again.
+    let new: Vec<Handle> = new_since(before, &st.doc).filter(|h| !ra.owns(*h) && !ra.created.contains(h)).collect();
     // A layout made by the command keeps its own objects (LAYOUT New and Copy): the layout stays.
     let on_new_layout = |h: Handle| st.doc.layouts.iter().any(|l| before.layout(&l.name).is_none() && l.entities.contains(h));
     // A command still running when REFCLOSE ended its edit is not part of the edit that replaced it.

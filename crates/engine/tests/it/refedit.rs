@@ -771,6 +771,23 @@ fn discard_keeps_an_object_whose_handle_is_in_the_reserved_range() {
 }
 
 #[test]
+fn discard_keeps_a_reserved_handle_object_entdel_brought_back_while_a_command_waited() {
+    let (mut s, a, _) = setup();
+    let old = reserved_line(&mut s);
+    let before = placed(&s);
+    s.cmdline(&format!(r#"(setq e (handent "{old}"))"#)).unwrap();
+    s.cmdline("(entdel e)").unwrap();
+    assert!(!placed(&s).contains(&old), "erased before the edit: {:?}", s.log);
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.cmdline("circle 105,5").unwrap();
+    s.cmdline("(progn (entdel e) 2)").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert!(placed(&s).contains(&old), "{:?}", s.log);
+    discard(&mut s);
+    assert_eq!(placed(&s), before);
+}
+
+#[test]
 fn refclose_save_leaves_an_object_with_a_reserved_handle_in_the_drawing() {
     let (mut s, a, _) = setup();
     let old = reserved_line(&mut s);
@@ -1217,6 +1234,45 @@ fn discard_keeps_what_was_drawn_while_a_lisp_routine_waits_for_input() {
     let drawn = made(&mut s, "line", json!({ "points": [[100, 30], [110, 30]] }));
     s.cmdline("(setq p (getpoint))").unwrap();
     kept(&mut s, &drawn);
+}
+
+#[test]
+fn discard_keeps_what_was_drawn_when_a_lisp_routine_discards() {
+    // The routine goes on after REFCLOSE, and what it does then can't be told.
+    let (mut s, a, _) = setup();
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    let drawn = made(&mut s, "line", json!({ "points": [[100, 30], [110, 30]] }));
+    s.cmdline(r#"(command "refclose" "d")"#).unwrap();
+    assert!(s.doc().unwrap().refedit.is_none(), "{:?}", s.log);
+    assert!(drawn.iter().all(|h| placed(&s).contains(h)), "{:?}", s.log);
+    assert!(s.log.iter().any(|l| l.contains("were kept")), "{:?}", s.log);
+}
+
+#[test]
+fn discard_counts_what_a_command_still_running_has_added() {
+    let (mut s, a, _) = setup();
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    let mut drawn = made(&mut s, "line", json!({ "points": [[100, 30], [110, 30]] }));
+    let before = placed(&s);
+    s.start("line").unwrap();
+    s.input(point(100.0, 20.0)).unwrap();
+    s.input(point(110.0, 20.0)).unwrap();
+    drawn.extend(placed(&s).difference(&before).cloned());
+    assert_eq!(drawn.len(), 2, "one line drawn and one segment of the running LINE");
+    let out = s.execute("refclose", &json!({ "option": "discard" })).unwrap();
+    assert_eq!(out["kept"], 2, "{out}");
+    assert!(drawn.iter().all(|h| placed(&s).contains(h)), "{:?}", s.log);
+}
+
+#[test]
+fn discard_does_not_count_what_a_command_added_before_the_edit() {
+    let (mut s, a, _) = setup();
+    s.start("line").unwrap();
+    s.input(point(100.0, 20.0)).unwrap();
+    s.input(point(110.0, 20.0)).unwrap();
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    let out = s.execute("refclose", &json!({ "option": "discard" })).unwrap();
+    assert!(out.get("kept").is_none(), "{out}");
 }
 
 #[test]
