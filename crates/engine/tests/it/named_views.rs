@@ -261,16 +261,18 @@ fn zoom_dynamic_places_and_sizes_the_view_box() {
 fn zoomfactor_scales_the_wheel() {
     let mut s = session();
     assert_eq!(s.execute("getvar", &json!({ "name": "ZOOMFACTOR" })).unwrap()["value"], json!(60));
-    let at60 = s.wheel_zoom_factor(50.0);
+    // One notch, 40 points on the desktop, magnifies by ZOOMFACTOR percent.
+    assert!(close(s.wheel_zoom_factor(40.0), 1.6));
     for bad in [json!(2), json!(101), json!("x")] {
         assert!(s.execute("setvar", &json!({ "name": "ZOOMFACTOR", "value": bad })).is_err());
     }
     s.execute("setvar", &json!({ "name": "ZOOMFACTOR", "value": 100 })).unwrap();
-    let at100 = s.wheel_zoom_factor(50.0);
+    assert!(close(s.wheel_zoom_factor(40.0), 2.0));
+    // Notches multiply, a part of one zooms by its part, and as many back undo them.
+    assert!(close(s.wheel_zoom_factor(120.0), 8.0) && close(s.wheel_zoom_factor(20.0), 2f64.sqrt()));
+    assert!(close(s.wheel_zoom_factor(120.0) * s.wheel_zoom_factor(-120.0), 1.0));
     s.execute("setvar", &json!({ "name": "ZOOMFACTOR", "value": 3 })).unwrap();
-    let at3 = s.wheel_zoom_factor(50.0);
-    assert!(at100 > at60 && at60 > at3 && at3 > 1.0, "{at3} {at60} {at100}");
-    assert!(close(s.wheel_zoom_factor(-50.0), 1.0 / at3));
+    assert!(close(s.wheel_zoom_factor(40.0), 1.03) && close(s.wheel_zoom_factor(-40.0), 1.0 / 1.03));
     assert_eq!(s.wheel_zoom_factor(f64::INFINITY), 1.0);
 }
 
