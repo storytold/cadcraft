@@ -1,0 +1,542 @@
+//! LAYOUT Template: layouts of a drawing template (`.dwt`) or drawing (`.dwg`, `.dxf`) added to
+//! this drawing.
+//!
+//! A layout comes with its page setup, its paper space objects (viewports, title block, notes),
+//! the groups among them and the named objects they use: layers, linetypes, styles, blocks, named
+//! UCSs and its plot style table. A name this drawing already has keeps this drawing's
+//! definition, as for INSERT of a file. The file's model space and other layouts stay behind.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use cadcraft_doc::foreign::{Foreign, is_handle_group};
+use cadcraft_doc::{AssocSnap, DimAssoc, Drawing, Entity, EntityKind, Group, Handle, Layout, PageSetup, RawTag, Ucs};
+use serde_json::{Value, json};
+
+use super::super::blocks::insert_file::{adopt, copy_blocks, merge_tables};
+use super::super::blocks::xref;
+use super::super::file::{base64_decode, io};
+use super::super::merge::{CopiedBlock, Renames, adopt_record_xdicts, block_renames, rename_style_arrows};
+use super::super::qselect::wildcard;
+use super::super::{bad, bool_or, groups, image, modify, str_param};
+use super::saveas::template_of;
+use crate::{Result, Session};
+
+const ID: &str = "layout.template";
+
+/// Settings that name the current layer, linetype or style. PURGE counts what they name as used;
+/// a layout that is added elsewhere doesn't need it.
+const CURRENT: [&str; 7] = ["CLAYER", "CELTYPE", "TEXTSTYLE", "DIMSTYLE", "CMLEADERSTYLE", "CMLSTYLE", "CTABLESTYLE"];
+
+/// A file whose layouts can be added.
+#[derive(Clone, Debug)]
+pub(super) struct Source {
+    drawing: Arc<Drawing>,
+    /// The file's path, which its relative image and xref paths start from; `None` for `data`.
+    path: Option<String>,
+    /// What messages call it.
+    name: String,
+}
+
+impl Source {
+    /// Read the file at `path`; one without an extension is a `.dwt`.
+    pub(super) fn open(path: &str) -> Result<Source> {
+        let path = path.trim();
+        if path.is_empty() {
+            return Err(bad(ID, "`path` is empty"));
+        }
+        let path = if std::path::Path::new(path).extension().is_none() { format!("{path}.dwt") } else { path.to_string() };
+        let bytes = read_bytes(&path)?;
+        Source::read(&bytes, &path, Some(path.clone()))
+    }
+
+    fn read(bytes: &[u8], name: &str, path: Option<String>) -> Result<Source> {
+        let hooks = io().ok_or_else(|| bad(ID, "file formats are not available in this build"))?;
+        let drawing = (hooks.read)(bytes, name).map_err(|e| bad(ID, format!("{name}: {e}")))?;
+        let name = name.rsplit(['/', '\\']).next().unwrap_or(name).to_string();
+        if drawing.layouts.is_empty() {
+            return Err(bad(ID, format!("{name} has no layouts")));
+        }
+        Ok(Source { drawing: Arc::new(drawing), path, name })
+    }
+
+    /// Its layouts in tab order.
+    fn layouts(&self) -> Vec<&Layout> {
+        let mut ls: Vec<&Layout> = self.drawing.layouts.iter().collect();
+        ls.sort_by_key(|l| l.tab_order);
+        ls
+    }
+
+    pub(super) fn names(&self) -> Vec<String> {
+        self.layouts().into_iter().map(|l| l.name.clone()).collect()
+    }
+
+    /// The layouts `text` names, in tab order: one name as it is, else a comma-separated list of
+    /// names and wildcards. A part that names none is an error.
+    pub(super) fn matching(&self, text: &str) -> Result<Vec<String>> {
+        let all = self.names();
+        if let Some(n) = all.iter().find(|n| n.eq_ignore_ascii_case(text.trim())) {
+            return Ok(vec![n.clone()]);
+        }
+        let mut wanted = BTreeSet::new();
+        for part in text.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            let found = all.iter().enumerate().filter(|(_, n)| n.eq_ignore_ascii_case(part) || wildcard(part, n)).map(|(i, _)| i);
+            let found: Vec<usize> = found.collect();
+            if found.is_empty() {
+                return Err(self.no_layout(part));
+            }
+            wanted.extend(found);
+        }
+        if wanted.is_empty() {
+            return Err(bad(ID, "name one or more layouts"));
+        }
+        Ok(all.into_iter().enumerate().filter(|(i, _)| wanted.contains(i)).map(|(_, n)| n).collect())
+    }
+
+    fn no_layout(&self, name: &str) -> crate::EngineError {
+        bad(ID, format!("{} has no layout `{name}`", self.name))
+    }
+
+    /// What `list` reports: each layout, its sheet and the name it would get here.
+    fn describe(&self, d: &Drawing) -> Value {
+        let layouts: Vec<Value> = self
+            .layouts()
+            .into_iter()
+            .map(|l| {
+                let viewports = l.entities.iter().filter(|e| matches!(&e.kind, EntityKind::Viewport(v) if !v.is_sheet())).count();
+                let sheet = l.entities.iter().filter(|e| matches!(&e.kind, EntityKind::Viewport(v) if v.is_sheet())).count();
+                json!({
+                    "name": l.name,
+                    "as": free_name(d, &l.name),
+                    "paper": l.page.paper,
+                    "width": l.page.width_mm,
+                    "height": l.page.height_mm,
+                    "landscape": l.page.landscape,
+                    "viewports": viewports,
+                    "objects": l.entities.len().saturating_sub(viewports + sheet),
+                })
+            })
+            .collect();
+        json!({ "file": self.name, "layouts": layouts })
+    }
+
+    /// Add the layouts `names` after this drawing's own. Nothing changes when it fails.
+    pub(super) fn add(&self, s: &mut Session, names: &[String]) -> Result<Value> {
+        if s.doc()?.refedit.is_some() {
+            return Err(bad(ID, "A block reference is being edited in place: finish with REFCLOSE (Save or Discard) first."));
+        }
+        let mut src = Drawing::clone(&self.drawing);
+        for var in CURRENT {
+            src.header.vars.remove(var);
+        }
+        // What the layouts need of the file, and nothing else.
+        let mut src = template_of(&src, names)?;
+        let host = s.state()?.path.clone();
+        self.fix_paths(&mut src, host.as_deref());
+
+        let mut d = s.doc()?.clone();
+        let had = |it: &mut dyn Iterator<Item = &String>| it.map(|n| n.to_ascii_lowercase()).collect::<BTreeSet<String>>();
+        let own_dim_styles = had(&mut d.dim_styles.iter().map(|t| &t.name));
+        merge_tables(&mut d, &src);
+        let renames = Renames::new(block_renames(&d, &src, None));
+        rename_style_arrows(&mut d, &own_dim_styles, &renames);
+        let copied = copy_blocks(&mut d, &src, &renames);
+
+        let mut links: BTreeMap<Handle, Handle> = BTreeMap::new();
+        let mut added = Vec::new();
+        for name in names {
+            let Some(l) = src.layout(name) else { return Err(self.no_layout(name)) };
+            added.push((l, copy_layout(&mut d, &src, l, &renames, &mut links)));
+        }
+        let placed = links.clone();
+        links.extend(copied.iter().flat_map(|b| b.objects.iter().map(|(from, to)| (*from, *to))));
+        for (from, to) in &added {
+            relink_layout(&mut d, &src, from, to, &links);
+        }
+        relink_blocks(&mut d, &src, &copied, &links);
+        copy_groups(&mut d, &self.drawing, &placed);
+        let constraints = copy_constraints(&mut d, &src, &placed);
+        let copies: Vec<(Handle, Handle)> = links.iter().map(|(from, to)| (*from, *to)).collect();
+        modify::keep_read_records(&mut d, modify::read_records(&src.foreign, &copies));
+        let cleared = adopt_record_xdicts(&mut d, &src, &copied, &placed) + copy_fields(&mut d, &src, &links);
+
+        let mut notes = src.read_notes.clone();
+        if constraints > 0 {
+            notes.push(format!("Dimensional constraints left out: {constraints}."));
+        }
+        if cleared > 0 {
+            notes.push(format!("Links to objects that were not added, removed: {cleared}."));
+        }
+        // The files the layouts show: xrefs first, as they can hold images.
+        let xrefs: Vec<String> =
+            copied.iter().filter(|b| d.block(&b.to).is_some_and(|b| b.xref_path.is_some() && !b.name.contains('|'))).map(|b| b.to.clone()).collect();
+        notes.extend(xref::load::load_each(&mut d, &xrefs, host.as_deref(), false).iter().map(xref::load::Outcome::message));
+        notes.extend(image::load_added(&mut d, &image::paths(&src), host.as_deref()));
+        let layouts: Vec<Value> = added.iter().map(|(from, to)| json!({ "name": to, "from": from.name })).collect();
+        *s.doc_mut()? = d;
+        Ok(json!({ "file": self.name, "layouts": layouts, "clearedReferences": cleared, "notes": notes }))
+    }
+
+    /// The images and xrefs of `src` are named relative to its folder. Where that names another
+    /// file from this drawing's folder (`host`), or none, name the file in full.
+    fn fix_paths(&self, src: &mut Drawing, host: Option<&str>) {
+        let Some(from) = self.path.as_deref() else { return };
+        let there = std::path::absolute(from).ok().and_then(|p| p.to_str().map(str::to_string)).unwrap_or_else(|| from.to_string());
+        let full = |path: &str| -> Option<String> {
+            let file = xref::find_file(path, Some(&there))?;
+            let here = host.and_then(|h| xref::find_file(path, Some(h)));
+            let same = here.is_some_and(|h| std::fs::canonicalize(h).ok().is_some_and(|h| std::fs::canonicalize(&file).is_ok_and(|f| f == h)));
+            if same { None } else { file.to_str().map(str::to_string).filter(|f| f != path) }
+        };
+        let image = |e: &Entity| if let EntityKind::Image(i) = &e.kind { full(&i.path) } else { None };
+        let put = |e: &mut Entity, path: String| {
+            if let EntityKind::Image(i) = &mut e.kind {
+                i.path = path;
+            }
+        };
+        for l in src.layouts.iter_mut() {
+            l.entities.modify_each(image, put);
+        }
+        for b in src.blocks.values_mut() {
+            let path = b.xref_path.as_deref().and_then(full);
+            let images = b.entities.iter().any(|e| matches!(e.kind, EntityKind::Image(_)));
+            if path.is_none() && !images {
+                continue;
+            }
+            let b = Arc::make_mut(b);
+            if path.is_some() {
+                b.xref_path = path;
+            }
+            b.entities.modify_each(image, put);
+        }
+    }
+}
+
+/// The bytes of the file at `path`, held to the automation roots.
+fn read_bytes(path: &str) -> Result<Vec<u8>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::file_access::check_read(path).map_err(|e| bad(ID, e))?;
+        crate::capped_read::read_capped(std::path::Path::new(path), super::super::file::MAX_DRAWING_BYTES)
+            .map_err(|e| bad(ID, format!("{path}: {e}")))
+    }
+    #[cfg(target_arch = "wasm32")]
+    Err(bad(ID, format!("{path}: paths are not available on the web; pass `data`")))
+}
+
+/// `name`, or `name (2)`, `name (3)`… when this drawing has a layout of that name.
+fn free_name(d: &Drawing, name: &str) -> String {
+    let taken = |n: &str| d.layouts.iter().any(|l| l.name.eq_ignore_ascii_case(n));
+    if !taken(name) {
+        return name.to_string();
+    }
+    // Room for the number within the longest layout name.
+    let base: String = name.chars().take(240).collect();
+    (2..=d.layouts.len().saturating_add(2)).map(|i| format!("{base} ({i})")).find(|n| !taken(n)).unwrap_or(base)
+}
+
+/// Copy layout `l` of `src` into `d` as its last tab. `links` gets each object's handle there and
+/// here. Returns the name it got.
+fn copy_layout(d: &mut Drawing, src: &Drawing, l: &Layout, renames: &Renames, links: &mut BTreeMap<Handle, Handle>) -> String {
+    let name = free_name(d, &l.name);
+    let mut entities = cadcraft_doc::EntityStore::new();
+    for e in l.entities.iter() {
+        let c = adopt(d, src, e, renames);
+        d.ensure_layer(&c.common.layer);
+        links.insert(e.handle, c.handle);
+        entities.push(c);
+    }
+    let page = page_of(d, src, &l.page);
+    let ucs = l.ucs.clone().map(|mut u| {
+        u.name = ucs_name(d, src, &u.name).unwrap_or_default();
+        u
+    });
+    let tab_order = d.layouts.iter().map(|l| l.tab_order).max().unwrap_or(0).saturating_add(1);
+    d.layouts.push(Layout {
+        name: name.clone(),
+        tab_order,
+        page,
+        entities,
+        view: l.view,
+        ucs,
+        ucs_previous: Vec::new(),
+        limits: l.limits,
+        flags: l.flags,
+        block_name: None,
+    });
+    name
+}
+
+/// The page setup of a layout of `src` for `d`, which gets the plot style table it names if that
+/// is kept with the file.
+fn page_of(d: &mut Drawing, src: &Drawing, page: &PageSetup) -> PageSetup {
+    let mut page = page.clone();
+    // A page that leaves its unit to the drawing keeps the one it had there.
+    if page.paper_mm.is_none() && cadcraft_render::paper::paper_unit_mm(src) != cadcraft_render::paper::paper_unit_mm(d) {
+        page.paper_mm = Some(cadcraft_render::paper::paper_unit_mm(src) == 1.0);
+    }
+    // Handles of the file (a shade plot object) name other things here.
+    if let Some(kept) = &mut page.file_plot_settings {
+        kept.tags.retain(|t| !is_handle_group(t.code));
+    }
+    let named = |t: &&cadcraft_doc::PlotStyleTable| t.name.eq_ignore_ascii_case(&page.plot_style_table);
+    if !d.plot_style_tables.iter().any(|t| named(&t))
+        && let Some(t) = src.plot_style_tables.iter().find(named)
+    {
+        d.plot_style_tables.push(t.clone());
+    }
+    page
+}
+
+/// The named UCS `name` of `src` in `d`: added when `d` has none of that name. `None` when `src`
+/// has no such UCS, or `d` has another one under the name; the axes stay with what named it.
+fn ucs_name(d: &mut Drawing, src: &Drawing, name: &str) -> Option<String> {
+    let find = |all: &[Ucs]| all.iter().find(|u| u.name.eq_ignore_ascii_case(name)).cloned();
+    let theirs = find(&src.ucss)?;
+    match find(&d.ucss) {
+        Some(ours) => (ours.origin == theirs.origin && ours.x_axis == theirs.x_axis && ours.y_axis == theirs.y_axis).then_some(ours.name),
+        None => {
+            d.ucss.push(theirs.clone());
+            Some(theirs.name)
+        }
+    }
+}
+
+/// Whether object `e` names other objects, which its copy must not name by their handles there.
+fn linked(e: &Entity) -> bool {
+    let kind = match &e.kind {
+        EntityKind::Viewport(_) => true,
+        EntityKind::Hatch(h) => h.loops.iter().any(|l| !l.sources.is_empty()),
+        EntityKind::Dimension(dm) => !dm.assoc.is_empty(),
+        _ => false,
+    };
+    kind || e.common.xdata.iter().any(|t| is_handle_group(t.code))
+}
+
+/// Point the objects of layout `to`, copied from `from`, at one another's copies: a viewport at
+/// its clipping object, a hatch at its boundary objects, a dimension at the objects it measures,
+/// extended data at the objects it names. A link to an object that was not copied goes.
+fn relink_layout(d: &mut Drawing, src: &Drawing, from: &Layout, to: &str, links: &BTreeMap<Handle, Handle>) {
+    let Some(at) = d.layouts.iter().position(|l| l.name == to) else { return };
+    for e in from.entities.iter().filter(|e| linked(e)) {
+        let Some(copy) = links.get(&e.handle) else { continue };
+        let ucs = match &e.kind {
+            EntityKind::Viewport(v) => v.ucs.as_ref().map(|u| {
+                let mut name = |n: &Option<String>| n.as_deref().and_then(|n| ucs_name(d, src, n));
+                (name(&u.named), name(&u.base))
+            }),
+            _ => None,
+        };
+        let Some(l) = d.layouts.get_mut(at) else { return };
+        l.entities.modify(*copy, |c| {
+            relink_one(c, e, links);
+            if let (EntityKind::Viewport(v), Some((named, base))) = (&mut c.kind, ucs)
+                && let Some(u) = &mut v.ucs
+            {
+                // An orthographic UCS without its base is only its axes.
+                if u.base.is_some() && base.is_none() {
+                    u.ortho = 0;
+                }
+                (u.named, u.base) = (named, base);
+            }
+        });
+    }
+}
+
+/// [`relink_layout`] for the objects of the copied blocks.
+fn relink_blocks(d: &mut Drawing, src: &Drawing, copied: &[CopiedBlock], links: &BTreeMap<Handle, Handle>) {
+    for b in copied {
+        let Some(from) = src.blocks.get(&b.from) else { continue };
+        for e in from.entities.iter().filter(|e| linked(e)) {
+            if let Some(copy) = b.objects.get(&e.handle)
+                && let Some(to) = d.blocks.get_mut(&b.to)
+            {
+                Arc::make_mut(to).entities.modify(*copy, |c| relink_one(c, e, links));
+            }
+        }
+    }
+}
+
+/// Point copy `c` of `from` at the copies of what `from` names.
+fn relink_one(c: &mut Entity, from: &Entity, links: &BTreeMap<Handle, Handle>) {
+    relink_tags(&mut c.common.xdata, links);
+    match (&mut c.kind, &from.kind) {
+        (EntityKind::Viewport(v), _) => {
+            v.clip = v.clip.and_then(|h| links.get(&h).copied());
+            // The visual style, sun and the like, which only the file has.
+            v.extra.retain(|t| !is_handle_group(t.code));
+        }
+        (EntityKind::Hatch(h), _) => {
+            for l in &mut h.loops {
+                l.sources = l.sources.iter().filter_map(|h| links.get(h).copied()).collect();
+            }
+            h.associative &= h.loops.iter().any(|l| !l.sources.is_empty());
+        }
+        // `adopt` took the links off; a layout's dimension of model space objects stays without.
+        (EntityKind::Dimension(c), EntityKind::Dimension(from)) => c.assoc = from.assoc.iter().filter_map(|a| relink_assoc(a, links)).collect(),
+        _ => {}
+    }
+}
+
+fn relink_assoc(a: &DimAssoc, links: &BTreeMap<Handle, Handle>) -> Option<DimAssoc> {
+    let snap = match &a.snap {
+        AssocSnap::Intersection { other } => AssocSnap::Intersection { other: *links.get(other)? },
+        other => other.clone(),
+    };
+    Some(DimAssoc { point: a.point.clone(), handle: *links.get(&a.handle)?, snap })
+}
+
+/// Extended data's handles: a copied object's copy, else none.
+fn relink_tags(tags: &mut [RawTag], links: &BTreeMap<Handle, Handle>) {
+    for t in tags.iter_mut().filter(|t| is_handle_group(t.code)) {
+        t.value = Handle::parse_hex(t.value.trim()).and_then(|h| links.get(&h)).map_or_else(|| "0".to_string(), |h| h.hex());
+    }
+}
+
+/// The groups of `file` all of whose objects were copied. One whose name is taken becomes unnamed.
+fn copy_groups(d: &mut Drawing, file: &Drawing, placed: &BTreeMap<Handle, Handle>) {
+    let mut used: BTreeSet<String> = d.groups.iter().map(|g| g.name.to_ascii_uppercase()).collect();
+    let mut unnamed = 0usize;
+    for g in &file.groups {
+        // A file can list objects that are gone.
+        let there = g.members.iter().filter(|h| file.entity(**h).is_some());
+        let Some(members) = there.map(|h| placed.get(h).copied()).collect::<Option<Vec<_>>>() else { continue };
+        if members.is_empty() || d.groups.len() >= groups::MAX_GROUPS {
+            continue;
+        }
+        let mut name = g.name.clone();
+        while !groups::valid_name(&name) || used.contains(&name.to_ascii_uppercase()) {
+            unnamed += 1;
+            name = format!("*A{unnamed}");
+            if !used.contains(&name) {
+                break;
+            }
+        }
+        used.insert(name.to_ascii_uppercase());
+        d.groups.push(Group { name, members, ..g.clone() });
+    }
+}
+
+/// The geometric constraints among the copied objects. Dimensional ones are left out, as their
+/// parameters are the file's: returns how many.
+fn copy_constraints(d: &mut Drawing, src: &Drawing, placed: &BTreeMap<Handle, Handle>) -> usize {
+    let mut left_out = 0;
+    let mut last = d.constraints.iter().map(|c| c.id).max().unwrap_or(0);
+    for c in &src.constraints {
+        let Some(refs) = c.refs.iter().map(|r| Some(cadcraft_doc::GeomRef { handle: *placed.get(&r.handle)?, ..*r })).collect::<Option<Vec<_>>>()
+        else {
+            continue;
+        };
+        if c.kind.is_dimensional() {
+            left_out += 1;
+            continue;
+        }
+        last = last.saturating_add(1);
+        d.constraints.push(cadcraft_doc::Constraint { id: last, refs, ..c.clone() });
+    }
+    left_out
+}
+
+/// The fields (texts another program keeps up to date: a date, a sheet name) of the copied objects
+/// and of their attributes, with the extended data of the attributes. CADCraft shows their text as
+/// it was last worked out and keeps the field for the program that made it. Returns how many links
+/// to objects that were not copied went.
+fn copy_fields(d: &mut Drawing, src: &Drawing, links: &BTreeMap<Handle, Handle>) -> usize {
+    let index = src.foreign.object_index();
+    let field_tree = |root: Option<Handle>| -> Option<Vec<Handle>> {
+        let tree = Foreign::tree_in(&index, root?);
+        let kinds = || tree.iter().filter_map(|h| index.get(h)).map(|o| o.kind.to_ascii_uppercase());
+        // A dictionary that holds annotation scales too stays behind: they name the file's scale list.
+        (kinds().any(|k| k == "FIELD") && !kinds().any(|k| k.contains("CONTEXTDATA"))).then_some(tree)
+    };
+    let mut cleared = 0;
+    let mut take = |d: &mut Drawing, tree: &[Handle], owner: Handle| -> Option<Handle> {
+        let fresh: Vec<Handle> = (0..tree.len() + 2).map(|_| d.new_handle()).collect();
+        cleared += Arc::make_mut(&mut d.foreign).adopt_linked_tree(&src.foreign, &index, tree, &fresh, owner, links);
+        fresh.first().copied()
+    };
+    for (from, to) in links {
+        // An attribute definition has brought its own ([`adopt`]).
+        if d.foreign.entities.get(to).is_some_and(|x| x.xdict.is_some()) {
+            continue;
+        }
+        if let Some(tree) = field_tree(src.foreign.entities.get(from).and_then(|x| x.xdict)) {
+            let xdict = take(d, &tree, *to);
+            Arc::make_mut(&mut d.foreign).entities.entry(*to).or_default().xdict = xdict;
+        }
+    }
+    // An attribute is known by its reference's handle, its tag and its place.
+    for ((kind, key), kept) in src.foreign.records.iter().filter(|((kind, _), _)| kind == "ATTRIB") {
+        let Some((insert, rest)) = key.split_once('/') else { continue };
+        let Some(to) = Handle::parse_hex(insert).and_then(|h| links.get(&h)) else { continue };
+        let tree = field_tree(kept.xdict);
+        if tree.is_none() && kept.xdata.is_empty() {
+            continue;
+        }
+        let key = (kind.clone(), format!("{}/{rest}", to.hex()));
+        let xdict = tree.and_then(|tree| {
+            let owner = d.new_handle();
+            Arc::make_mut(&mut d.foreign).targets.insert(owner, key.clone());
+            take(d, &tree, owner)
+        });
+        let mut xdata = kept.xdata.clone();
+        relink_tags(&mut xdata, links);
+        let extra = Arc::make_mut(&mut d.foreign).records.entry(key).or_default();
+        (extra.xdict, extra.xdata) = (xdict, xdata);
+    }
+    cleared
+}
+
+/// `layout.template {path | data, layouts?, list?}`: add layouts of a file, or list them.
+pub(super) fn run_template(s: &mut Session, p: &Value) -> Result<Value> {
+    let source = match (str_param(p, "path"), str_param(p, "data")) {
+        (Some(path), _) => Source::open(path)?,
+        (None, Some(data)) => {
+            let bytes = base64_decode(data).ok_or_else(|| bad(ID, "invalid base64"))?;
+            Source::read(&bytes, str_param(p, "name").unwrap_or("template.dwt"), None)?
+        }
+        (None, None) => return Err(bad(ID, "`path` or `data` (base64) is required")),
+    };
+    if bool_or(p, "list", false) {
+        return Ok(source.describe(s.doc()?));
+    }
+    let names = match p.get("layouts") {
+        None | Some(Value::Null) => source.names(),
+        Some(Value::String(t)) => source.matching(t)?,
+        Some(Value::Array(all)) => {
+            let mut names: Vec<String> = Vec::new();
+            for v in all {
+                let n = v.as_str().ok_or_else(|| bad(ID, "`layouts` is a list of layout names"))?;
+                let n = source.drawing.layout(n).map(|l| l.name.clone()).ok_or_else(|| source.no_layout(n))?;
+                if !names.contains(&n) {
+                    names.push(n);
+                }
+            }
+            if names.is_empty() {
+                return Err(bad(ID, "name one or more layouts"));
+            }
+            names
+        }
+        Some(_) => return Err(bad(ID, "`layouts` is a list of layout names, or names and wildcards separated by commas")),
+    };
+    let r = source.add(s, &names)?;
+    report(s, &r);
+    Ok(r)
+}
+
+/// Say on the command line what [`Source::add`] did.
+pub(super) fn report(s: &mut Session, r: &Value) {
+    let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+    let file = text(r, "file");
+    for l in r.get("layouts").and_then(Value::as_array).into_iter().flatten() {
+        let (name, from) = (text(l, "name"), text(l, "from"));
+        s.echo(if name == from {
+            format!("Layout \"{name}\" added from {file}.")
+        } else {
+            format!("Layout \"{from}\" added from {file} as \"{name}\".")
+        });
+    }
+    for note in r.get("notes").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+        s.echo(note.to_string());
+    }
+}

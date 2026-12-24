@@ -74,7 +74,7 @@ fn images(d: &Drawing) -> impl Iterator<Item = &Image> {
 }
 
 /// The image files `d` names, each once, in the order they are first used.
-fn paths(d: &Drawing) -> Vec<String> {
+pub(crate) fn paths(d: &Drawing) -> Vec<String> {
     let mut seen = BTreeSet::new();
     let mut paths = Vec::new();
     for i in images(d) {
@@ -298,6 +298,16 @@ pub(crate) fn load_pictures_of(d: &mut Drawing) {
     if load_ole_pictures(d, &mut rasters).0 {
         d.rasters = rasters;
     }
+}
+
+/// Load the image files `added` and the OLE pictures that came into `d`, a drawing at `host`, with
+/// objects of another drawing. Returns one message for each that could not be loaded.
+pub(crate) fn load_added(d: &mut Drawing, added: &[String], host: Option<&str>) -> Vec<String> {
+    let mut rasters = d.rasters.clone();
+    let (_, bytes, mut notes) = load_ole_pictures(d, &mut rasters);
+    notes.extend(load_missing(added, host, &mut rasters, bytes));
+    d.rasters = rasters;
+    notes
 }
 
 /// Read and decode into `rasters` the files of `paths` that are not in it yet, for a drawing at

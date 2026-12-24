@@ -61,6 +61,7 @@ const NOT_IN_EDITOR: &[&str] = &[
     "layout.delete",
     "layout.rename",
     "layout.copy",
+    "layout.template",
     "layout.set",
     "mview",
     "mview.polygonal",

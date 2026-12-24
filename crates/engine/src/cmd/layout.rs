@@ -1,4 +1,4 @@
-//! Layouts, paper-space viewports, page setup and plotting: LAYOUT (new/delete/rename/copy/saveas),
+//! Layouts, paper-space viewports, page setup and plotting: LAYOUT (new/template/delete/rename/copy/saveas),
 //! MVIEW / VPORTS, viewport scale/lock/layer settings, PAGESETUP / -PAGESETUP, PLOT / -PLOT and
 //! EXPORTPDF.
 //!
@@ -26,7 +26,7 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::new("layout", "Layout", run_layout)
             .alias(&["lo"])
-            .params("{option: new|copy|delete|rename|saveas|set|list, name?, to?, path? (saveas)} (typed LAYOUT / -LAYOUT: option prompts)")
+            .params("{option: new|template|copy|delete|rename|saveas|set|list, name?, to?, path? (saveas, template), layouts? (template)} (typed LAYOUT / -LAYOUT: option prompts)")
             .interactive(|_| Ok(Box::new(prompts::LayoutM::default()))),
         CommandSpec::new("layout.new", "New Layout", run_new)
             .menu(&["Insert", "Layout", "New Layout"])
@@ -36,6 +36,10 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["Insert", "Layout", "New Layout from Area..."])
             .params("{name?, viewport?: bool (default true), window?: [[x1,y1],[x2,y2]] (the model area the viewport shows; default the model extents), adapt?: bool (with window: the viewport takes the window's proportion instead of the printable area's)} → {name, viewport} (typed: asks the name, then the area)")
             .interactive(|_| Ok(Box::new(NewLayoutAreaM::default()))),
+        CommandSpec::new("layout.template", "Layout from Template...", template::run_template)
+            .menu(&["Insert", "Layout", "Layout from Template..."])
+            .params("{path: .dwt, .dwg or .dxf (no extension: .dwt) | data: base64 + name?, layouts?: [names] | \"names and wildcards, separated by commas\" (default: all), list?: bool (report the file's layouts, add none)} → {file, layouts: [{name, from}], clearedReferences, notes: [text]}; with list → {file, layouts: [{name, as (the name it would get), paper, width, height (mm), landscape, viewports, objects}]} (typed: asks the file, then the layouts)")
+            .interactive(|_| Ok(Box::new(prompts::LayoutM::from_template()))),
         CommandSpec::new("layout.areas", "Layout Areas", areas::run_areas)
             .params("→ [{layout, tabOrder, handle, window: [[x1,y1],[x2,y2]] (the model area the viewport shows), on, locked, clipped (an object clips the viewport: it keeps its shape)}]")
             .noundo(),
@@ -551,6 +555,8 @@ fn run_list(s: &mut Session, _p: &Value) -> Result<Value> {
 
 /// LAYOUT SAveas: a layout written as a drawing template.
 mod saveas;
+/// LAYOUT Template: layouts added from a template or drawing file.
+mod template;
 
 /// `-LAYOUT`-style dispatcher.
 fn run_layout(s: &mut Session, p: &Value) -> Result<Value> {
@@ -581,8 +587,9 @@ fn run_layout(s: &mut Session, p: &Value) -> Result<Value> {
             (set.run)(s, p)
         }
         "saveas" | "sa" => saveas::run_saveas(s, p),
+        "template" | "t" => template::run_template(s, p),
         "list" | "?" => run_list(s, p),
-        _ => Err(bad("layout", "option must be new, copy, delete, rename, saveas, set or list")),
+        _ => Err(bad("layout", "option must be new, template, copy, delete, rename, saveas, set or list")),
     }
 }
 

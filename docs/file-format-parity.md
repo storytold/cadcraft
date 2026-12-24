@@ -126,7 +126,7 @@ R2000 structure with the selected `$ACADVER`, version-specific groups and UTF-8 
 
 | Format | AutoCAD 2027 | CADCraft | Hours to parity (est.) |
 |---|---|---|---|
-| DWT templates | open, save | NEW/QNEW from `.dwt` and `.dxf` templates, SAVEAS `.dwt` (#552); LAYOUT SAveas writes one layout and the named objects it uses as a `.dwt` (`layout.saveas`) | 0–1 |
+| DWT templates | open, save | NEW/QNEW from `.dwt` and `.dxf` templates, SAVEAS `.dwt` (#552); LAYOUT SAveas writes one layout and the named objects it uses as a `.dwt` (`layout.saveas`), and LAYOUT Template adds layouts of a `.dwt`, `.dwg` or `.dxf` with what they use (`layout.template`, #1183) | 0–1 |
 | DWS standards | open, save, CHECKSTANDARDS | no | 6–10 |
 | PDF output (PLOT, EXPORTPDF) | multi-sheet, layers, searchable text, hyperlinks | vector PDF with lineweights, real text in embedded TrueType subsets, layers (OCG), several sheets per file and hyperlinks (#567, #571); object transparency as PDF alpha when "Plot transparency" is on (the option isn't saved in DXF/DWG: no public plot layout flag) | 1–2 |
 | PDF import (PDFIMPORT) and PDF underlays (PDFATTACH) | yes | **partial**: PDFIMPORT (alias PDFI, #3419, which lands #3375; `crates/io/src/pdf_read.rs`, [pdf-import.md](pdf-import.md)) imports one page as lines, polylines, solid hatches and text; raster images, Type 3 glyphs, gradient and pattern fills are not imported, each named in a read note. PDFATTACH: **no** (no command in `crates`) | not re-estimated (was 15–25) |

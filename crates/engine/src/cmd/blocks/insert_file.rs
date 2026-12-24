@@ -176,22 +176,7 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
     }
     let renames = Renames::new(renames);
     rename_style_arrows(&mut d, &own_dim_styles, &renames);
-    let mut copied = Vec::new();
-    for (from, to) in &renames.exact {
-        let Some(b) = src.blocks.get(from) else { continue };
-        let mut nb = (**b).clone();
-        nb.name = to.clone();
-        crate::cmd::merge::remap_array_refs(&mut nb, &renames);
-        nb.entities = Default::default();
-        let mut objects = BTreeMap::new();
-        for e in b.entities.iter() {
-            let c = adopt(&mut d, src, e, &renames);
-            objects.insert(e.handle, c.handle);
-            nb.entities.push(c);
-        }
-        d.blocks.insert(to.clone(), Arc::new(nb));
-        copied.push(crate::cmd::merge::CopiedBlock { from: from.clone(), to: to.clone(), objects });
-    }
+    let mut copied = copy_blocks(&mut d, src, &renames);
     let mut b = Block::new(&name);
     b.base = src.header.point("INSBASE").filter(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite()).unwrap_or_default();
     let mut ents = Vec::new();
@@ -228,6 +213,28 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
         s.echo(format!("Block \"{name}\" defined{}.", crate::cmd::exchange::cleared_note(cleared)));
     }
     Ok((name, cleared))
+}
+
+/// Copy the blocks of `src` that `renames` names into `d` under their new names, each object under
+/// a fresh handle ([`adopt`]).
+pub(in crate::cmd) fn copy_blocks(d: &mut Drawing, src: &Drawing, renames: &Renames) -> Vec<crate::cmd::merge::CopiedBlock> {
+    let mut copied = Vec::new();
+    for (from, to) in &renames.exact {
+        let Some(b) = src.blocks.get(from) else { continue };
+        let mut nb = (**b).clone();
+        nb.name = to.clone();
+        crate::cmd::merge::remap_array_refs(&mut nb, renames);
+        nb.entities = Default::default();
+        let mut objects = BTreeMap::new();
+        for e in b.entities.iter() {
+            let c = adopt(d, src, e, renames);
+            objects.insert(e.handle, c.handle);
+            nb.entities.push(c);
+        }
+        d.blocks.insert(to.clone(), Arc::new(nb));
+        copied.push(crate::cmd::merge::CopiedBlock { from: from.clone(), to: to.clone(), objects });
+    }
+    copied
 }
 
 /// The tables a drawing merge adds to, in an order where removing the unused entries of one
@@ -352,7 +359,7 @@ fn drop_unused_pass(d: &mut Drawing, before: &TableNames, keep: &str) -> bool {
 
 /// Add the source's layers, linetypes and styles that this drawing doesn't have (a name that
 /// exists keeps this drawing's definition).
-fn merge_tables(d: &mut Drawing, src: &Drawing) {
+pub(in crate::cmd) fn merge_tables(d: &mut Drawing, src: &Drawing) {
     use crate::cmd::merge::merge_named as merge;
     merge(&mut d.layers, &src.layers, |l| &l.name);
     merge(&mut d.linetypes, &src.linetypes, |l| &l.name);
@@ -365,7 +372,7 @@ fn merge_tables(d: &mut Drawing, src: &Drawing) {
 
 /// A copy of a source entity for this drawing: a fresh handle, block references renamed, and
 /// links to other source objects (associative dimension points) dropped.
-fn adopt(d: &mut Drawing, src: &Drawing, e: &Entity, renames: &Renames) -> Entity {
+pub(in crate::cmd) fn adopt(d: &mut Drawing, src: &Drawing, e: &Entity, renames: &Renames) -> Entity {
     let mut e = e.clone();
     let old = e.handle;
     e.handle = d.new_handle();

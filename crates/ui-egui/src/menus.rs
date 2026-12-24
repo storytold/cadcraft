@@ -173,6 +173,9 @@ fn route_ui_subsystems(app: &mut CadApp, id: &str, params: &Value) -> Option<Res
     if let Some(r) = crate::wblock::route(app, id, params) {
         return Some(r);
     }
+    if let Some(r) = crate::layout_template::route(app, id, params) {
+        return Some(r);
+    }
     if let Some(r) = crate::attdefdlg::route(app, id, params) {
         return Some(r);
     }

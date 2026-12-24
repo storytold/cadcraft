@@ -67,6 +67,7 @@ pub mod icons;
 pub mod keys;
 pub mod layers;
 pub mod layout_mode;
+pub mod layout_template;
 pub mod managers;
 pub mod menus;
 pub mod modal;
@@ -442,6 +443,8 @@ pub struct CadApp {
     pub save_loss_accepted: Option<save_loss::Accepted>,
     /// A save waiting for an answer about a file another program changed ([`save_changed`]).
     pub save_changed: Option<save_changed::Pending>,
+    /// A template with several layouts, waiting for which to add ([`layout_template`]).
+    pub layout_template: Option<layout_template::State>,
     /// Autosave (desktop; `None` until [`Self::enable_autosave`]).
     pub autosave: Option<cadcraft_engine::autosave::Autosaver>,
     /// Drawing Recovery: autosave files a crashed app left behind.
@@ -575,6 +578,7 @@ impl CadApp {
             save_loss: None,
             save_loss_accepted: None,
             save_changed: None,
+            layout_template: None,
             autosave: None,
             recovery: autosave::Recovery::default(),
             gpu_faults: std::sync::Arc::default(),
@@ -1350,11 +1354,15 @@ impl CadApp {
         ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
 
-    /// Whether a modal dialog is up: the "Save changes?" prompt, the lossy-save warning, the changed-file question or Drawing Recovery. The
+    /// Whether a modal dialog is up: the "Save changes?" prompt, the lossy-save warning, the changed-file question, Layout from Template or Drawing Recovery. The
     /// floating panels' own OS windows take no input meanwhile (egui's `Modal` blocks only the
     /// main window). The app's other dialogs are ordinary windows that leave the drawing usable.
     pub fn shows_modal(&self) -> bool {
-        self.close_prompt().is_some() || self.save_loss.is_some() || self.save_changed.is_some() || !self.recovery.items.is_empty()
+        self.close_prompt().is_some()
+            || self.save_loss.is_some()
+            || self.save_changed.is_some()
+            || self.layout_template.is_some()
+            || !self.recovery.items.is_empty()
     }
 
     /// Input hook: refresh the raw surface snapshot, put in keys forwarded from floating panels'
@@ -1552,6 +1560,7 @@ impl CadApp {
         closing::prompt(self, ui.ctx());
         save_loss::prompt(self, ui.ctx());
         save_changed::prompt(self, ui.ctx());
+        layout_template::prompt(self, ui.ctx());
         autosave::show(self, ui.ctx());
         autosave::gpu_notice(self, ui.ctx());
         autosave::failure_notice(self, ui.ctx());
