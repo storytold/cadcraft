@@ -51,8 +51,8 @@ enum Done {
     Cancel,
 }
 
-/// An attribute's prompt in the interface language. Without a prompt it is the tag, which is not
-/// translated; ATTDEF's JSON form and the Attribute Editor's rows give the tag as the prompt then.
+/// An attribute's prompt in the interface language. The tag shows unchanged when the prompt is empty or
+/// matches it exactly: a stored prompt doesn't say whether ATTDEF supplied it or the author did.
 pub(crate) fn prompt_label<'a>(tag: &'a str, prompt: &'a str) -> &'a str {
     if prompt.is_empty() || prompt == tag { tag } else { crate::i18n::t(prompt) }
 }
