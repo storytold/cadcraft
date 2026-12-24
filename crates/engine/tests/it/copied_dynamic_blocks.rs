@@ -17,13 +17,18 @@ use crate::temp_dir::TempDir;
 /// A drawing with a reference to Door at (100, 0) whose Width is 30: a state of its own, so it
 /// shows a generated block and only its kept data says it is a Door.
 fn door() -> (Session, Handle) {
+    door_with(|src| src)
+}
+
+/// [`door`], with the drawing's text changed by `edit` first.
+fn door_with(edit: impl Fn(String) -> String) -> (Session, Handle) {
     cadcraft_io::dwg_worker::allow_in_process();
     set_io(IoHooks {
         read: |bytes, name| cadcraft_io::read(bytes, name).map_err(|e| e.to_string()),
         write: |drawing, name| cadcraft_io::write(drawing, name).map_err(|e| e.to_string()),
         plot: None,
     });
-    let (mut s, h) = dynamic_grips::session();
+    let (mut s, h) = dynamic_grips::session_with(edit);
     set(&mut s, h, "Width", "30");
     assert!(block_of(&s, h).starts_with('*'));
     (s, h)
@@ -262,17 +267,25 @@ fn a_plain_block_of_the_same_name_leaves_the_pasted_reference_as_it_looks() {
 fn a_pasted_reference_joins_a_dynamic_block_here_only_with_the_same_parameters() {
     // A reference that keeps no visibility state is in the first one, so that one has to be the same.
     let open = "303 Open\n94 2\n332 31\n332 32\n95 2\n333 63\n333 68\n";
-    let closed = "303 Closed\n94 0\n95 0\n";
-    let first = format!("{open}{closed}");
-    for (name, from, to, joins) in
-        [("Width", "Width", "Width", true), ("Span", "Width", "Span", false), ("Closed first", first.as_str(), &format!("{closed}{open}"), false)]
-    {
-        let (mut s, h) = door();
-        s.execute("copyclip", &json!({ "handles": [h.hex()] })).unwrap();
-        let (other, _) = dynamic_grips::session_with(|src| {
+    let (closed, ajar) = ("303 Closed\n94 0\n95 0\n", "303 Ajar\n94 0\n95 0\n");
+    let two = format!("92 2\n{open}{closed}");
+    let three = |a: &str, b: &str, c: &str| format!("92 3\n{a}{b}{c}");
+    let copied = three(open, closed, ajar);
+    let cases = [
+        ("Width", &two, "Width", "Width".to_string(), true),
+        ("Span", &two, "Width", "Span".to_string(), false),
+        ("the later states in another order", &copied, two.as_str(), three(open, ajar, closed), true),
+        ("another state first", &copied, two.as_str(), three(closed, open, ajar), false),
+        ("one state fewer", &copied, two.as_str(), two.clone(), false),
+    ];
+    for (name, here, from, to, joins) in cases {
+        let edited = |src: String, from: &str, to: &str| {
             assert!(src.contains(from), "{name}");
             src.replace(from, to)
-        });
+        };
+        let (mut s, h) = door_with(|src| edited(src, &two, here));
+        s.execute("copyclip", &json!({ "handles": [h.hex()] })).unwrap();
+        let (other, _) = dynamic_grips::session_with(|src| edited(src, from, &to));
         s.open_drawing(other.doc().unwrap().clone(), "other", None);
         s.execute("pasteclip", &json!({ "at": [0, 0] })).unwrap();
         let pasted = *references(&s).last().unwrap();
