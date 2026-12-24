@@ -109,7 +109,14 @@ fn run_cal(_s: &mut Session, p: &Value) -> Result<Value> {
     Ok(r)
 }
 
-/// CAL at the command line: one expression, its value echoed.
+/// A value CAL gives a prompt: more digits than the text it shows, but not those that only hold
+/// the error of the sum (0.1*3*10 is 3, for a prompt that takes a whole number).
+fn answer_text(n: f64) -> String {
+    format!("{n:.14e}").parse().ok().filter(|r: &f64| r.is_finite()).unwrap_or(n).to_string()
+}
+
+/// CAL at the command line: one expression, its value echoed. Run inside another command (`'CAL`),
+/// the value answers that command's prompt.
 struct CalM;
 
 impl Interactive for CalM {
@@ -125,7 +132,13 @@ impl Interactive for CalM {
             return Ok(Step::Done);
         }
         match calc::eval_val(&t, &serde_json::Map::new()) {
-            Ok(v) => s.echo(v.text()),
+            Ok(v) => {
+                s.echo(v.text());
+                s.cal_answer = Some(match v {
+                    calc::Val::Num(n) => answer_text(n),
+                    calc::Val::Pt(p) => format!("{},{}", answer_text(p.x), answer_text(p.y)),
+                });
+            }
             Err(m) => s.echo(format!("CAL: {m}")),
         }
         Ok(Step::Done)

@@ -1023,6 +1023,28 @@ fn a_locked_click_on_a_displacement_prompt_moves_the_drawing_by_the_ucs_vector()
     assert!(end.near(Vec2::new(10.0, 0.0), 1e-6), "the end outside the window stays: {end:?}");
 }
 
+/// The press that ends a transparent command brings back the selection window that was open: it
+/// opened none itself, so releasing it as a drag must not close that window.
+#[test]
+fn a_press_that_ends_a_transparent_command_opens_no_window() {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    let xf = Xf { rect: Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)), center: Vec2::ZERO, scale: 20.0, twist: 0.0 };
+    app.canvas.xf = Some(xf);
+    let ctx = egui::Context::default();
+    let press = |app: &mut CadApp, x: f64, y: f64| {
+        let at = xf.to_screen(Vec2::new(x, y));
+        press_at(app, &xf, &ctx, at, egui::Modifiers::NONE)
+    };
+    app.session.script("LINE 0,0 1,1\n\n").unwrap();
+    app.start("erase");
+    assert!(press(&mut app, 10.0, 10.0), "a press on empty space opens a window");
+    app.session.cmdline("'ZOOM").unwrap();
+    app.session.cmdline("W").unwrap();
+    press(&mut app, -5.0, -5.0);
+    assert!(!press(&mut app, 5.0, 5.0), "this press only ended ZOOM");
+    assert!(app.session.pending_window.is_some_and(|w| w.corner.near(Vec2::new(10.0, 10.0), 0.5)), "ERASE's window is still open");
+}
+
 /// Enter on the same typed `3,` with the same pointer moves the drawing by the same vector as the
 /// click above, so the two entries agree on the drawing (not only in the helper's text).
 #[test]

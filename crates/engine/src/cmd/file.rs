@@ -232,6 +232,16 @@ pub fn set_dwg_compat_lost(f: DwgCompatLost) {
     let _ = DWG_COMPAT_LOST.set(f);
 }
 
+/// Version-specific DXF omissions of kept objects, counted by the host's actual writer (see
+/// `cadcraft_io::dxf_compat_lost`).
+pub type DxfCompatLost = fn(&Drawing, Version) -> std::collections::BTreeMap<String, usize>;
+
+static DXF_COMPAT_LOST: OnceLock<DxfCompatLost> = OnceLock::new();
+
+pub fn set_dxf_compat_lost(f: DxfCompatLost) {
+    let _ = DXF_COMPAT_LOST.set(f);
+}
+
 /// Notes on what a DWG keeps of a drawing only in part, such as a linetype with more dash
 /// elements than a DWG can count (installed by the app with the DWG writer, a lower layer; see
 /// `cadcraft_io::dwg_notes`).
@@ -1466,11 +1476,13 @@ fn host_dxf_lost(s: &Session, version: Version) -> std::collections::BTreeMap<St
 
 /// What a DXF of `version` leaves out of `d`: solid modeler entities whose ACIS geometry that
 /// version has no place for (#2334: SAT text alone from 2013, data store geometry alone before),
-/// and before 2007 proxies whose strings it can't hold, with the objects that go with them
-/// (#3229). The two never name the same record: a solid lost before 2013 is lost in 2007 too.
+/// before 2007 proxies whose strings it can't hold, with the objects that go with them (#3229),
+/// and from 2013 visual styles that came in the layout of an earlier file (#4785). The first two
+/// never name the same record: a solid lost before 2013 is lost in 2007 too.
 fn dxf_lost(d: &Drawing, version: Version) -> std::collections::BTreeMap<String, usize> {
     let mut lost = cadcraft_doc::foreign::acis_dropped(d, version >= Version::R2013);
-    for (kind, n) in proxies_lost(d, version) {
+    let styles = DXF_COMPAT_LOST.get().map(|f| f(d, version)).unwrap_or_default();
+    for (kind, n) in proxies_lost(d, version).into_iter().chain(styles) {
         let m = lost.entry(kind).or_insert(0);
         *m = m.saturating_add(n);
     }
@@ -1542,7 +1554,8 @@ pub(crate) fn lost_message(path: &str, version: Version, lost: &std::collections
     if lost.is_empty() {
         return None;
     }
-    // Solids (#2334) and, before 2007, proxies and what goes with them (#3229), each with its reason.
+    // Solids (#2334) and, before 2007, proxies and what goes with them (#3229) or, from 2013, visual
+    // styles (#4785), each with its reason.
     let list = |solids: bool| -> Vec<String> {
         lost.iter()
             .filter(|(t, _)| t.as_str() != "attribute lock position")
@@ -1562,10 +1575,12 @@ pub(crate) fn lost_message(path: &str, version: Version, lost: &std::collections
     }
     let others = list(false);
     if !others.is_empty() {
-        parts.push(format!(
-            "Not saved in the DXF file (proxies that keep their strings apart from their data, which DXF before 2007 can't hold, and the objects that go with them; save as 2007 or later to keep them): {}",
-            others.join(", ")
-        ));
+        let why = if version >= Version::R2013 {
+            "visual styles in the layout of 2010 and earlier files, and the objects that go with them; views open in the default style; save as 2010 or earlier to keep them"
+        } else {
+            "proxies that keep their strings apart from their data, which DXF before 2007 can't hold, and the objects that go with them; save as 2007 or later to keep them"
+        };
+        parts.push(format!("Not saved in the DXF file ({why}): {}", others.join(", ")));
     }
     if let Some(n) = lost.get("attribute lock position") {
         parts.push(format!("Not saved in the DXF file (the lock-position flag of attributes exists only in 2007 and later; save as 2007 or later to keep it): {n} attribute lock position"));

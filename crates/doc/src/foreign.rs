@@ -383,6 +383,36 @@ pub fn proxies_dropped_before_2007(d: &crate::Drawing) -> BTreeMap<String, usize
     out
 }
 
+/// Whether a kept object is a VISUALSTYLE in the older of its two layouts, where each property has
+/// a group code of its own (71 for the face lighting model, 72 for its quality…). In the newer one
+/// group 177 is 3 and the properties are a counted list of values with codes 90, 40, 62, 290 and 1.
+///
+/// The older groups are in Autodesk's DXF Reference (2010, pp. 208-210:
+/// <https://images.autodesk.com/adsk/files/acad_dxf1.pdf>), which lists the same ones in its later
+/// editions and has neither 176 nor 177. The newer layout is only known from files others published:
+/// `examples_dxf`, `exploration/acis` and `integration_tests/data` of
+/// <https://github.com/mozman/ezdxf> at 694b8d5a and `samples` of
+/// <https://github.com/DomCR/ACadSharp> at 7a10fa35 (both MIT). In those, 2007 and earlier files
+/// have the older layout without 177, 2010 files have it with 177 = 2, and 2013 and 2018 files have
+/// the newer one. As the reference allows the older layout in any version, this alone is no reason
+/// to leave a style out of a file.
+pub fn old_visual_style(o: &ForeignObject) -> bool {
+    if !o.kind.trim().eq_ignore_ascii_case("VISUALSTYLE") {
+        return false;
+    }
+    let own = o.tags.iter().skip_while(|t| t.code != 100 || t.value.trim() != "AcDbVisualStyle").skip(1);
+    let mut fixed = false;
+    for t in own.take_while(|t| t.code != 100 && t.code < 1000) {
+        match t.code {
+            177 if t.value.trim().parse::<i64>().is_ok_and(|n| n >= 3) => return false,
+            // Codes the counted list never uses.
+            41..=44 | 63..=67 | 71..=79 | 91..=93 | 170 | 171 | 173..=175 => fixed = true,
+            _ => {}
+        }
+    }
+    fixed
+}
+
 /// The entries of a kept dictionary's groups: the place of each key (group 3) that a handle
 /// (group 350 or 360 that reads as one) follows, with that handle. [`Foreign::materials`] lists
 /// them and [`Foreign::rename_material`] renames one of them, so the two agree on what is a

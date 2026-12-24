@@ -544,8 +544,8 @@ fn write_plot_settings(w: &mut W, d: &Drawing, page: &PageSetup, model: bool, na
         (43, page.margins_mm[3]),
         (44, paper_w),
         (45, paper_h),
-        (46, 0.0),
-        (47, 0.0),
+        (46, page.plot_offset[0]),
+        (47, page.plot_offset[1]),
         (48, page.plot_window[0]),
         (49, page.plot_window[1]),
         (140, page.plot_window[2]),
@@ -597,6 +597,9 @@ fn write_plot_settings(w: &mut W, d: &Drawing, page: &PageSetup, model: bool, na
                 || (code == 70 && no_flags)
                 || (code == 75 && stale_75)
                 || (matches!(code, 142 | 143 | 147) && page.scale != kept.page.scale)
+                // The offset is read as a pair: a bad pair reads as 0,0, so a changed value that
+                // equals a zero it was read as would otherwise count as unchanged.
+                || (matches!(code, 46 | 47) && page.plot_offset != kept.page.plot_offset)
                 || (code == 72
                     && (page.paper_mm != kept.page.paper_mm
                         || (page.paper_mm.is_none()
@@ -1784,12 +1787,14 @@ fn renamed_user_blocks(d: &Drawing, layout_names: &HashSet<String>, dim_plan: &s
 /// `bridge`: the text is for the DWG bridge, not a DXF file. The versions alone can't say so: an
 /// R2000 DWG is bridged from R2000 text. The bridge's linetypes keep at most
 /// [`super::DWG_MAX_LINETYPE_ELEMENTS`] elements; the last value counts those cut.
+/// `old_visual_styles`: whether visual styles in the layout from before 2013 are written.
 pub(super) fn tags_kept_for(
     d: &Drawing,
     version: Version,
     target: Version,
     frozen_341: bool,
     bridge: bool,
+    old_visual_styles: bool,
 ) -> (Vec<Tag>, std::collections::HashSet<Handle>, usize) {
     // An in-place block edit in progress is not written: the drawing as before it.
     let committed = d.committed();
@@ -2181,6 +2186,7 @@ pub(super) fn tags_kept_for(
             modern: version >= Version::R2013,
             target_modern: target >= Version::R2013,
             strings,
+            old_visual_styles,
             bridge,
             renames: crate::dxf_raw::BlockRenames { user: &cx.block_renames, dim: &cx.dim_block_renames, layout: &layout_sources },
         },

@@ -38,6 +38,9 @@ pub struct DocState {
     /// -BLOCKREPLACE). A name given before names nothing after one of these, never another
     /// record.
     pub(crate) names_epoch: u64,
+    /// How many times the Block Editor was opened or closed: each puts another drawing on show in
+    /// this document, so a point given before it was given in another drawing.
+    pub(crate) editor_epoch: u64,
     pub space: Space,
     /// Tiled model viewports (VPORTS).
     pub tiles: ModelTiles,
@@ -97,6 +100,7 @@ impl DocState {
             revision: 1,
             regens: 0,
             names_epoch: 0,
+            editor_epoch: 0,
             space: Space::Model,
             tiles: ModelTiles::default(),
             mspace: None,

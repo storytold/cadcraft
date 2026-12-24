@@ -17,6 +17,7 @@ mod point_style;
 mod psltscale;
 mod raster_points;
 mod render_props;
+mod table_lineweights;
 mod text_without_height;
 mod update_after_edit;
 mod viewport_frozen_layer;

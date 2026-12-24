@@ -1424,20 +1424,21 @@ pub(crate) fn kept_as_read(k: &EntityKind) -> bool {
 /// Entities to test, in the order to test them, each with its bounds when already known.
 pub(crate) type Cands<'a> = Box<dyn Iterator<Item = (&'a Entity, Option<Bounds2>)> + 'a>;
 
-/// Whether an MTEXT's contents draw nothing (empty, or only spaces and `\~`): it has no glyph
-/// strokes, and the document's bounds for it are empty so it stays out of the drawing extents.
-/// Called for every MTEXT when the spatial index is built, so it does not allocate.
+/// Whether an MTEXT's contents draw nothing (empty, or only spaces, `\~` and formatting codes that
+/// draw no line, see [`cadcraft_geom::is_blank_mtext`]): it has no glyph strokes, and the
+/// document's bounds for it are empty so it stays out of the drawing extents. The same test as those bounds use, so a text without bounds always has a frame.
 fn is_blank_mtext(t: &cadcraft_doc::MText) -> bool {
-    t.contents.split(r"\~").all(|s| s.chars().all(char::is_whitespace))
+    cadcraft_geom::is_blank_mtext(&t.contents)
 }
 
 /// The frame a blank MTEXT is picked in (#2810), for a top-level MTEXT and for a multileader's
 /// MTEXT content: its insertion point, rotation and the box before turning (`x0, x1, y0, y1`
-/// about the insertion point): its width (the text height when it has none) by its text height,
-/// placed by its attachment point, at the size it draws at the current annotation scale (the
-/// shared `anno_scaled`, which also moves a multileader's text about its landing). `None` for any
-/// other entity, a multileader without text content, a blank MTEXT without a usable size or
-/// position, or an annotative one the current annotation scale hides.
+/// about the insertion point): its width (the text height when it has none) by its text height
+/// (the one it is laid out at, [`Drawing::mtext_height`]), placed by its attachment point, at the
+/// size it draws at the current annotation scale (the shared `anno_scaled`, which also moves a
+/// multileader's text about its landing). `None` for any other entity, a multileader without text
+/// content, a blank MTEXT without a usable position, or an annotative one the current annotation
+/// scale hides.
 fn blank_mtext_frame(d: &Drawing, e: &Entity) -> Option<(Vec2, f64, [f64; 4])> {
     // Kind and blankness first: scaling clones the entity, so only blank text pays for it.
     let text = match &e.kind {
@@ -1467,11 +1468,12 @@ fn blank_mtext_frame(d: &Drawing, e: &Entity) -> Option<(Vec2, f64, [f64; 4])> {
         EntityKind::MLeader(m) => m.text.as_ref()?,
         _ => return None,
     };
-    if !t.height.is_finite() || t.height <= 0.0 || !t.insert.xy().is_finite() || !t.rotation.is_finite() {
+    // A text stored without a height (0, read as 1e-9) is framed at the height it is laid out at.
+    let h = d.mtext_height(t);
+    if !t.insert.xy().is_finite() || !t.rotation.is_finite() {
         return None;
     }
-    let w = if t.width.is_finite() && t.width > 0.0 { t.width } else { t.height };
-    let h = t.height;
+    let w = if t.width.is_finite() && t.width > 0.0 { t.width } else { h };
     let insert = t.insert.xy();
     if !w.is_finite() || !h.is_finite() || !insert.is_finite() {
         return None;
@@ -2871,7 +2873,7 @@ mod tests {
         let blank = |c: &str| matches!(mtext_at(c, 1, 0.0), EntityKind::MText(t) if is_blank_mtext(&t));
         assert!(!blank(r"a\~"));
         assert!(blank(r"\~ \~"));
-        for contents in ["", "   ", r"\~ "] {
+        for contents in ["", "   ", r"\~ ", r"\~\L", r"{\fArial|b0|i0|c0|p34;}"] {
             let mut d = Drawing::new_metric();
             let h = d.add(&Space::Model, Common::default(), mtext_at(contents, 1, 0.0)).unwrap();
             let at = |x: f64, y: f64| pick(&d, &Space::Model, Vec2::new(x, y), 0.1);
@@ -2885,9 +2887,21 @@ mod tests {
         }
     }
 
+    /// A formatting-only MTEXT stored without a height (read as 1e-9) takes no room in the extents,
+    /// so its frame, at the height it is laid out at, is what picks it.
+    #[test]
+    fn a_blank_mtext_without_a_stored_height_is_picked_at_its_layout_height() {
+        let mut d = Drawing::new_metric();
+        let EntityKind::MText(mut t) = mtext_at(r"{\L}", 1, 0.0) else { panic!("mtext") };
+        t.height = 1e-9;
+        let height = d.mtext_height(&t);
+        let h = d.add(&Space::Model, Common::default(), EntityKind::MText(t)).unwrap();
+        assert_eq!(pick(&d, &Space::Model, Vec2::new(5.0, -height / 2.0), height / 100.0), Some(h));
+    }
+
     #[test]
     fn a_blank_mleader_text_is_picked_inside_its_box() {
-        for contents in ["   ", ""] {
+        for contents in ["   ", "", r"{\fArial|b0|i0|c0|p34;}"] {
             let mut s = crate::Session::new();
             let result = s.execute("mleader", &serde_json::json!({ "points": [[0, 0], [20, 0]], "text": "   " })).unwrap();
             let h = Handle::parse_hex(result["handle"].as_str().unwrap()).unwrap();
