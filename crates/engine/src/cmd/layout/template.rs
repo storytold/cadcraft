@@ -13,7 +13,7 @@ use cadcraft_doc::foreign::{Foreign, ForeignObject, is_handle_group};
 use cadcraft_doc::{AssocSnap, DimAssoc, Drawing, Entity, EntityKind, Group, Handle, Layout, PageSetup, RawTag, Ucs};
 use serde_json::{Value, json};
 
-use super::super::blocks::insert_file::{adopt, copy_blocks, merge_tables};
+use super::super::blocks::insert_file::{adopt, blocks_shown_by, copy_blocks, merge_tables};
 use super::super::blocks::xref;
 use super::super::file::{base64_decode, io};
 use super::super::merge::{CopiedBlock, Renames, adopt_record_xdicts, block_renames, merge_named, rename_style_arrows};
@@ -175,9 +175,12 @@ impl Source {
         let cleared = adopt_record_xdicts(&mut d, &src, &copied, &placed) + copy_fields(&mut d, &fields, &links);
 
         let mut notes = src.read_notes.clone();
-        // Of the files, those that came along: this drawing's block of the same name was kept over the file's.
+        // Of the files, those the layouts show: this drawing's block of the same name was kept over the file's, and the
+        // blocks that only that one used came along without being shown.
         let mut came: BTreeSet<&str> = src.layouts.iter().flat_map(|l| l.entities.iter()).filter_map(|e| image_path(e)).collect();
-        for b in src.blocks.iter().filter(|(name, _)| renames.exact.contains_key(*name)).map(|(_, b)| b) {
+        let reached = blocks_shown_by(&src, src.layouts.iter().flat_map(|l| l.entities.iter()), |n| renames.copied_definition(&src, n));
+        let shown = src.blocks.values().filter(|b| renames.exact.contains_key(&b.name) && reached.contains(&b.name.to_ascii_uppercase()));
+        for b in shown {
             came.extend(b.xref_path.as_deref().into_iter().chain(b.entities.iter().filter_map(|e| image_path(e))));
         }
         notes.extend(elsewhere.into_iter().filter(|(path, _)| came.contains(path.as_str())).map(|(_, note)| note));

@@ -285,24 +285,46 @@ impl TableNames {
 /// Upper-case names of the blocks `roots` and every block they need, through nested references,
 /// dimension blocks, multileader block content and dimension arrowheads.
 fn reachable(d: &Drawing, roots: Vec<String>) -> BTreeSet<String> {
+    reachable_by(d, roots, |_| true)
+}
+
+/// [`reachable`] that looks inside a block only when `follow` says so for its name; the names it
+/// does not follow are still in the result.
+fn reachable_by(d: &Drawing, roots: Vec<String>, follow: impl Fn(&str) -> bool) -> BTreeSet<String> {
     let mut seen = BTreeSet::new();
     let mut todo = roots;
     // Each block is walked once, so this ends, cycles included.
     while let Some(n) = todo.pop() {
-        if !seen.insert(n.to_ascii_uppercase()) {
+        if !seen.insert(n.to_ascii_uppercase()) || !follow(&n) {
             continue;
         }
         let Some(b) = d.block(&n) else { continue };
         for e in b.entities.iter() {
-            todo.extend(referenced_block(e));
-            match &e.kind {
-                EntityKind::Dimension(dm) => todo.extend(override_arrows(dm)),
-                EntityKind::Leader(l) => todo.extend(leader_override_arrows(l)),
-                _ => {}
-            }
+            todo.extend(block_roots(e));
         }
     }
     seen
+}
+
+/// The blocks object `e` names: the one it draws and its arrowhead overrides.
+fn block_roots(e: &Entity) -> Vec<String> {
+    let mut roots: Vec<String> = referenced_block(e).into_iter().collect();
+    match &e.kind {
+        EntityKind::Dimension(dm) => roots.extend(override_arrows(dm)),
+        EntityKind::Leader(l) => roots.extend(leader_override_arrows(l)),
+        _ => {}
+    }
+    roots
+}
+
+/// Upper-case names of the blocks the objects `ents` of `src` need, going into the blocks `follow`
+/// names only: those it does not follow are in the result but what they hold is not.
+pub(in crate::cmd) fn blocks_shown_by<'a>(
+    src: &Drawing,
+    ents: impl Iterator<Item = &'a Arc<Entity>>,
+    follow: impl Fn(&str) -> bool,
+) -> BTreeSet<String> {
+    reachable_by(src, ents.flat_map(|e| block_roots(e)).collect(), follow)
 }
 
 /// Upper-case names of the blocks the model space of `src` needs: the ones it refers to, what
@@ -310,12 +332,7 @@ fn reachable(d: &Drawing, roots: Vec<String>) -> BTreeSet<String> {
 fn needed_blocks(src: &Drawing) -> BTreeSet<String> {
     let mut roots: Vec<String> = Vec::new();
     for e in src.model.iter() {
-        roots.extend(referenced_block(e));
-        match &e.kind {
-            EntityKind::Dimension(dm) => roots.extend(override_arrows(dm)),
-            EntityKind::Leader(l) => roots.extend(leader_override_arrows(l)),
-            _ => {}
-        }
+        roots.extend(block_roots(e));
     }
     for st in &src.dim_styles {
         let arrows = [&st.arrow_block, &st.arrow_block1, &st.arrow_block2, &st.leader_arrow_block];

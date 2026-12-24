@@ -143,3 +143,14 @@ fn without_a_file_dialog_the_command_line_asks_and_the_web_says_so() {
     assert!(!app.session.prompting());
     assert!(app.session.log.iter().any(|l| l.contains("not available in the browser")), "{:?}", app.session.log);
 }
+
+/// The command adds every layout of a name, so a file with two of one name gets one row for both.
+#[test]
+fn layouts_of_one_name_share_a_row() {
+    let layout = |name: &str, as_: &str| serde_json::json!({ "name": name, "as": as_, "paper": "A3", "viewports": 1 });
+    let r = serde_json::json!({ "file": "x.dwt", "layouts": [layout("Sheet", "Sheet"), layout("Plan", "Plan"), layout("Sheet", "Sheet (2)")] });
+    let rows = cadcraft_ui_egui::layout_template::rows_of(&r);
+    assert_eq!(rows.iter().map(|r| (r.name.as_str(), r.on)).collect::<Vec<_>>(), [("Sheet", true), ("Plan", false)]);
+    assert!(rows[0].about.contains("2 layouts of this name"), "{}", rows[0].about);
+    assert!(!rows[1].about.contains("of this name"), "{}", rows[1].about);
+}

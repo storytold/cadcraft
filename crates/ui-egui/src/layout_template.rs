@@ -10,11 +10,11 @@ use crate::{CadApp, Pick};
 const COMMAND: &str = "layout.template";
 
 /// A layout the file has, as `layout.template {list: true}` reports it.
-struct Row {
-    name: String,
+pub struct Row {
+    pub name: String,
     /// Its sheet and viewports, and the name it gets here if its own is taken.
-    about: String,
-    on: bool,
+    pub about: String,
+    pub on: bool,
 }
 
 /// The file chosen, while the window asks which of its layouts to add.
@@ -63,26 +63,7 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
 /// Add the layout of the file at `path`, or ask which when it has several.
 fn choose(app: &mut CadApp, path: String) -> Result<Value, String> {
     let r = app.run(COMMAND, json!({ "path": path, "list": true }))?;
-    let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
-    let rows: Vec<Row> = r
-        .get("layouts")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .enumerate()
-        .map(|(i, l)| {
-            let (name, given) = (text(l, "name"), text(l, "as"));
-            let size = |k: &str| l.get(k).and_then(Value::as_f64).map(|v| (v * 10.0).round() / 10.0).unwrap_or_default();
-            let viewports = l.get("viewports").and_then(Value::as_u64).unwrap_or_default();
-            // A paper's name says its size.
-            let paper = Some(text(l, "paper")).filter(|p| !p.is_empty()).unwrap_or_else(|| format!("{} × {} mm", size("width"), size("height")));
-            let mut about = vec![paper, crate::i18n::count(viewports, "{n} viewport", "{n} viewports")];
-            if given != name {
-                about.push(crate::tf!("added as {name}", name = given));
-            }
-            Row { name, about: about.join(", "), on: i == 0 }
-        })
-        .collect();
+    let rows = rows_of(&r);
     if let [only] = rows.as_slice() {
         let name = only.name.clone();
         return add(app, &path, &[name]);
@@ -90,6 +71,41 @@ fn choose(app: &mut CadApp, path: String) -> Result<Value, String> {
     let uid = app.session.state().map_err(|e| e.to_string())?.uid;
     app.layout_template = Some(State { uid, path, file: text(&r, "file"), rows, error: None, focused: false });
     Ok(Value::Null)
+}
+
+fn text(v: &Value, k: &str) -> String {
+    v.get(k).and_then(Value::as_str).unwrap_or_default().to_string()
+}
+
+/// The rows of the window for a listing `r` of the file's layouts.
+pub fn rows_of(r: &Value) -> Vec<Row> {
+    let mut rows: Vec<Row> = Vec::new();
+    // The command adds every layout of a name, each once, and is asked for names: a damaged file with
+    // several of one name gets one row for them, which says so.
+    let mut at: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let mut same: Vec<u64> = Vec::new();
+    for l in r.get("layouts").and_then(Value::as_array).into_iter().flatten() {
+        let (name, given) = (text(l, "name"), text(l, "as"));
+        if let Some(i) = at.get(&name) {
+            same[*i] += 1;
+            continue;
+        }
+        let size = |k: &str| l.get(k).and_then(Value::as_f64).map(|v| (v * 10.0).round() / 10.0).unwrap_or_default();
+        let viewports = l.get("viewports").and_then(Value::as_u64).unwrap_or_default();
+        // A paper's name says its size.
+        let paper = Some(text(l, "paper")).filter(|p| !p.is_empty()).unwrap_or_else(|| format!("{} × {} mm", size("width"), size("height")));
+        let mut about = vec![paper, crate::i18n::count(viewports, "{n} viewport", "{n} viewports")];
+        if given != name {
+            about.push(crate::tf!("added as {name}", name = given));
+        }
+        at.insert(name.clone(), rows.len());
+        same.push(1);
+        rows.push(Row { name, about: about.join(", "), on: rows.is_empty() });
+    }
+    for (row, n) in rows.iter_mut().zip(same).filter(|(_, n)| *n > 1) {
+        row.about = format!("{}, {}", row.about, crate::i18n::count(n, "{n} layout of this name", "{n} layouts of this name"));
+    }
+    rows
 }
 
 /// Add the layouts and open the first of them.

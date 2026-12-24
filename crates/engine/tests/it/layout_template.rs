@@ -417,6 +417,47 @@ fn a_file_of_the_same_name_shown_instead_is_reported() {
     assert!(!reported(&r), "{r}");
 }
 
+/// Where this drawing keeps its own block, one that only the file's block used still comes along, but what it shows
+/// is not on the sheet: no note says that a file is shown instead for it.
+#[test]
+fn a_file_shown_instead_is_not_reported_for_a_block_nothing_shows() {
+    hooks();
+    cadcraft_engine::cmd::file::set_image_decoder(|bytes| cadcraft_io::raster::decode(bytes).map_err(|e| e.to_string()));
+    let dir = TempDir::new("layout-template");
+    std::fs::create_dir_all(dir.path_str("office")).unwrap();
+    std::fs::create_dir_all(dir.path_str("job")).unwrap();
+    let logo = cadcraft_io::raster::encode_png(&cadcraft_engine::doc::Raster::new(2, 1, vec![255; 8]).unwrap()).unwrap();
+    dir.file("job/logo.png", &logo);
+    let mut office = Session::new();
+    let path = save(&mut office, &dir, "office/office.dxf");
+    dir.file("office/logo.png", &logo);
+    let last = |s: &Session| s.doc().unwrap().model.iter().last().unwrap().handle.hex();
+    run(&mut office, "imageattach", json!({ "path": "logo.png", "at": [0, 0], "width": 10 }));
+    let image = last(&office);
+    run(&mut office, "block", json!({ "name": "CHILD", "base": [0, 0], "handles": [image], "keep": "delete" }));
+    run(&mut office, "insert", json!({ "name": "CHILD", "at": [0, 0] }));
+    let child = last(&office);
+    run(&mut office, "block", json!({ "name": "PARENT", "base": [0, 0], "handles": [child], "keep": "delete" }));
+    run(&mut office, "layout.set", json!({ "name": "Layout1" }));
+    run(&mut office, "insert", json!({ "name": "PARENT", "at": [0, 0] }));
+    run(&mut office, "qsave", json!({}));
+    std::fs::remove_file(dir.path_str("office/logo.png")).unwrap();
+    let reported = |r: &Value| r["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().starts_with("logo.png: not found"));
+
+    let mut plain = Session::new();
+    save(&mut plain, &dir, "job/job.dxf");
+    let r = run(&mut plain, "layout.template", json!({ "path": path, "layouts": ["Layout1"] }));
+    assert!(reported(&r), "the picture is shown where the block comes along: {r}");
+
+    let mut own = Session::new();
+    let circle = run(&mut own, "circle", json!({ "center": [0, 0], "radius": 1 }))["handle"].clone();
+    run(&mut own, "block", json!({ "name": "PARENT", "base": [0, 0], "handles": [circle] }));
+    save(&mut own, &dir, "job/own.dxf");
+    let r = run(&mut own, "layout.template", json!({ "path": path, "layouts": ["Layout1"] }));
+    assert!(own.doc().unwrap().block("CHILD").is_some(), "{r}");
+    assert!(!reported(&r), "{r}");
+}
+
 /// A text and an attribute whose value a program keeps up to date (a field) keep the field, and
 /// the geometric constraints among the layout's objects come too. Dimensional ones, whose
 /// parameters are the file's, are left out and reported.
