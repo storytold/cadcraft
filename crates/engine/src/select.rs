@@ -1499,9 +1499,30 @@ fn in_blank_mtext(d: &Drawing, e: &Entity, p: Vec2) -> bool {
     q.x >= x0 && q.x <= x1 && q.y >= y0 && q.y <= y1
 }
 
-/// Drawn bounds extended by a blank MTEXT frame, including a multileader's text content.
-/// Use the same bounds for a scan and for the spatial index.
+/// The box of a linear or aligned dimension that may move its text off the dimension line
+/// (DIMTMOVE 1 and 2, #2513), drawn from its definition: the document's box ([`entity_bounds`])
+/// has room only beside the definition points, and the moved text can stand past it. The text's
+/// part is its turned box, which a pick tests. `None` for any other object; a dimension drawn from
+/// its block is measured by the block.
+fn moved_dimension_box(d: &Drawing, e: &Entity) -> Option<Bounds2> {
+    let EntityKind::Dimension(dm) = &e.kind else { return None };
+    let from_block = || dm.block.as_ref().is_some_and(|n| d.block(n).is_some());
+    let moves = || d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides).text_move != 0;
+    if !matches!(dm.kind, cadcraft_doc::DimKind::Linear { .. } | cadcraft_doc::DimKind::Aligned) || dm.user_text_pos || from_block() || !moves() {
+        return None;
+    }
+    let shown = d.anno_shown(e);
+    let EntityKind::Dimension(dm) = &shown else { return None };
+    let g = cadcraft_render::dimension_in_space(d, dm, d.space_of(e.handle).is_some_and(|s| s.is_paper()));
+    let text = text_box(g.text.iter().chain(g.text_glyphs.iter().flatten()).flatten().copied(), g.text_angle);
+    Some(Bounds2::from_points(g.lines.iter().chain(&text).flatten().copied().filter(|p| p.is_finite())))
+}
+
+/// Drawn bounds extended by the text a dimension moves off its line and by a blank MTEXT frame,
+/// including a multileader's text content. Use the same bounds for a scan and for the spatial
+/// index.
 pub(crate) fn pick_bounds(d: &Drawing, e: &Entity, drawn: Bounds2) -> Bounds2 {
+    let drawn = moved_dimension_box(d, e).map_or(drawn, |b| drawn.union(&b));
     match blank_mtext_box(d, e) {
         Some(frame) => drawn.union(&frame),
         None => drawn,
@@ -2400,6 +2421,47 @@ mod tests {
         d.add(&Space::Model, Common::default(), EntityKind::Dimension(dim)).unwrap();
         assert!(select_fence_crossings_in(&d, &Space::Model, &[], &fence).is_empty(), "fixture has no crossings");
         assert!(select_fence(&d, &Space::Model, &fence).is_empty(), "along the arc's chord");
+    }
+
+    /// Text that DIMTMOVE 1 or 2 moves off the dimension line is picked where it is drawn, also
+    /// past the room the document's box has round the definition points (#2513).
+    #[test]
+    fn text_a_dimension_moves_off_its_line_is_picked_on_it() {
+        for text_move in [1, 2] {
+            for line in [0.30, -0.30] {
+                let mut d = Drawing::new_metric();
+                let mut style = cadcraft_doc::DimStyle { name: "Plan".into(), ..Default::default() };
+                (style.scale, style.text_height, style.text_gap, style.arrow_size) = (50.0, 0.0025, 0.0008, 0.0015);
+                (style.ext_extend, style.text_above, style.decimals, style.text_move) = (0.0015, 1, 2, text_move);
+                (style.text_inside_horizontal, style.text_outside_horizontal) = (false, false);
+                d.dim_styles.push(style);
+                let dim = cadcraft_doc::Dimension {
+                    kind: cadcraft_doc::DimKind::Linear { rotation: 0.0 },
+                    defpt: Vec3::new(0.0, line, 0.0),
+                    text_mid: Vec3::ZERO,
+                    p13: Vec3::ZERO,
+                    p14: Vec3::new(0.10, 0.0, 0.0),
+                    p15: Vec3::ZERO,
+                    p16: Vec3::ZERO,
+                    text: String::new(),
+                    style: "Plan".into(),
+                    measurement: 0.0,
+                    text_rotation: 0.0,
+                    user_text_pos: false,
+                    block: None,
+                    insertion_point: Vec3::ZERO,
+                    overrides: Default::default(),
+                    assoc: Vec::new(),
+                    marks: Default::default(),
+                };
+                let text = Bounds2::from_points(cadcraft_render::dimension_in(&d, &dim).text.iter().flatten().copied());
+                let h = d.add(&Space::Model, Common::default(), EntityKind::Dimension(dim)).unwrap();
+                for part in [0.1, 0.5, 0.9] {
+                    let p = text.min + Vec2::new(text.width() * part, text.height() / 2.0);
+                    assert_eq!(pick(&d, &Space::Model, p, 1e-4), Some(h), "DIMTMOVE {text_move}, line at {line}, {part} along the text");
+                }
+            }
+        }
     }
 
     /// A block's closed polyline draws its sides straight: a fence along one runs along it,
