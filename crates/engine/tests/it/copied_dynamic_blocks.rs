@@ -260,10 +260,19 @@ fn a_plain_block_of_the_same_name_leaves_the_pasted_reference_as_it_looks() {
 /// the reference shows what it showed.
 #[test]
 fn a_pasted_reference_joins_a_dynamic_block_here_only_with_the_same_parameters() {
-    for (name, joins) in [("Width", true), ("Span", false)] {
+    // A reference that keeps no visibility state is in the first one, so that one has to be the same.
+    let open = "303 Open\n94 2\n332 31\n332 32\n95 2\n333 63\n333 68\n";
+    let closed = "303 Closed\n94 0\n95 0\n";
+    let first = format!("{open}{closed}");
+    for (name, from, to, joins) in
+        [("Width", "Width", "Width", true), ("Span", "Width", "Span", false), ("Closed first", first.as_str(), &format!("{closed}{open}"), false)]
+    {
         let (mut s, h) = door();
         s.execute("copyclip", &json!({ "handles": [h.hex()] })).unwrap();
-        let (other, _) = dynamic_grips::session_with(|src| src.replace("Width", name));
+        let (other, _) = dynamic_grips::session_with(|src| {
+            assert!(src.contains(from), "{name}");
+            src.replace(from, to)
+        });
         s.open_drawing(other.doc().unwrap().clone(), "other", None);
         s.execute("pasteclip", &json!({ "at": [0, 0] })).unwrap();
         let pasted = *references(&s).last().unwrap();
@@ -273,28 +282,53 @@ fn a_pasted_reference_joins_a_dynamic_block_here_only_with_the_same_parameters()
     }
 }
 
-/// A representation with more objects than a copy takes is not copied in part: the copy would share
-/// the rest with its original and change it.
-#[test]
-fn a_representation_too_large_to_copy_leaves_the_copy_plain() {
-    let (mut s, h) = door();
-    {
-        let d = s.doc_mut().unwrap();
-        let f = std::sync::Arc::make_mut(&mut d.foreign);
+/// `n` more objects in the representation of each of `references`, the same ones in all.
+fn add_to_representations(s: &mut Session, references: &[Handle], n: usize) {
+    let f = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().foreign);
+    let first = f.objects.iter().map(|o| o.handle.0).max().unwrap() + 1000;
+    let many: Vec<Handle> = (first..first + n as u64).map(Handle).collect();
+    f.objects.extend(many.iter().map(|h| ForeignObject { handle: *h, kind: "XRECORD".into(), tags: Vec::new() }));
+    for h in references {
         let index = f.object_index();
-        let root = representation(f, |h| index.get(&h).copied(), h).unwrap().root;
+        let root = representation(f, |h| index.get(&h).copied(), *h).unwrap().root;
         drop(index);
-        let first = f.objects.iter().map(|o| o.handle.0).max().unwrap() + 1000;
-        let many: Vec<Handle> = (first..first + Foreign::MAX_TREE as u64).map(Handle).collect();
-        f.objects.extend(many.iter().map(|h| ForeignObject { handle: *h, kind: "XRECORD".into(), tags: Vec::new() }));
         let tags = &mut f.objects.iter_mut().find(|o| o.handle == root).unwrap().tags;
-        for h in many {
+        for h in &many {
             tags.extend([RawTag { code: 3, value: h.hex() }, RawTag { code: 360, value: h.hex() }]);
         }
     }
+}
+
+/// Which of the references pasted into a new drawing are dynamic.
+fn pasted_elsewhere(s: &mut Session, handles: &[Handle]) -> Vec<bool> {
+    s.execute("copyclip", &json!({ "handles": handles.iter().map(|h| h.hex()).collect::<Vec<_>>() })).unwrap();
+    s.open_drawing(cadcraft_engine::doc::Drawing::new_metric(), "other", None);
+    s.execute("pasteclip", &json!({ "at": [0, 0] })).unwrap();
+    references(s).into_iter().map(|h| !reference(s, h).is_null()).collect()
+}
+
+/// Two references whose representations have an object in common (an unusual file) don't both stay
+/// dynamic in another drawing: a change to one would write to the other.
+#[test]
+fn pasted_references_share_no_object() {
+    let (mut s, h) = door();
+    s.execute("copy", &json!({ "handles": [h.hex()], "delta": [0, 200] })).unwrap();
+    let both = references(&s);
+    add_to_representations(&mut s, &both, 1);
+    let dynamic = pasted_elsewhere(&mut s, &both);
+    assert_eq!((dynamic.len(), dynamic.iter().filter(|d| **d).count()), (2, 1), "{dynamic:?}");
+}
+
+/// A representation with more objects than a copy takes is not copied in part: the copy would share
+/// the rest with its original and change it, or miss it in another drawing.
+#[test]
+fn a_representation_too_large_to_copy_leaves_the_copy_plain() {
+    let (mut s, h) = door();
+    add_to_representations(&mut s, &[h], Foreign::MAX_TREE);
     s.execute("copy", &json!({ "handles": [h.hex()], "delta": [0, 200] })).unwrap();
     let copy = references(&s).into_iter().find(|c| *c != h).unwrap();
     assert_eq!((reference(&mut s, copy), property(&mut s, h, "Width")), (Value::Null, json!("30.0000")));
+    assert_eq!(pasted_elsewhere(&mut s, &[h]), [false]);
 }
 
 /// Two arrays whose source blocks hold the same reference (ARRAYEDIT's base point gives one of them

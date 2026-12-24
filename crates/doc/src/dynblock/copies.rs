@@ -41,18 +41,24 @@ pub fn set_representation(f: &mut Foreign, insert: Handle, xdict: Handle, root: 
 
 /// Whether a reference's values for dynamic block `a` mean the same in dynamic block `b` (the block
 /// of that name in another drawing): both have the same parameters, by the graph ids the values are
-/// kept under, with the same names and the same named states. Where things are may differ.
+/// kept under, with the same names and the same named states. Where things are may differ, and so
+/// may the order of the visibility states after the first: a reference keeps the name of its state,
+/// and one that keeps none is in the first.
 pub fn same_parameters(a: &DynamicBlock, b: &DynamicBlock) -> bool {
     let of = |m: &DynamicBlock| {
         let mut all: Vec<_> = m
             .parameters
             .iter()
             .map(|p| {
-                let states: Vec<String> = match &p.kind {
+                let mut states: Vec<String> = match &p.kind {
                     ParameterKind::Visibility { states, .. } => states.iter().map(|s| s.name.clone()).collect(),
+                    ParameterKind::Other { dxf_type } => vec![dxf_type.clone()],
                     ParameterKind::Flip { states, .. } => states.to_vec(),
                     _ => Vec::new(),
                 };
+                if let (ParameterKind::Visibility { .. }, Some(rest)) = (&p.kind, states.get_mut(1..)) {
+                    rest.sort();
+                }
                 let labels: Vec<String> = p.kind.labels().into_iter().map(str::to_string).collect();
                 (p.node, format!("{:?}", std::mem::discriminant(&p.kind)), labels, states)
             })

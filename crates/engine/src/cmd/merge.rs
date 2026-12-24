@@ -160,7 +160,8 @@ const BLOCK_ROLES: [&str; 3] = ["BLOCK_RECORD", "BLOCK", "ENDBLK"];
 /// with values of their own keep doing so (#4163): each gets a copy of what says so
 /// ([`representation`]), and the generated block it shows names the dynamic block again. A
 /// reference whose dynamic block is not in this drawing, or is a plain block or one with other
-/// parameters here, gets none and shows its generated block as it is.
+/// parameters here, or whose representation can't be copied whole for it alone, gets none and
+/// shows its generated block as it is.
 /// Returns how many references were cleared. A block whose record has no dictionary gets none, and
 /// loses one kept here under its name for a block that is gone ([`forget_record_xdict`]).
 pub(crate) fn adopt_record_xdicts(d: &mut Drawing, src: &Drawing, copied: &[CopiedBlock], others: &BTreeMap<Handle, Handle>) -> usize {
@@ -214,16 +215,25 @@ pub(crate) fn adopt_record_xdicts(d: &mut Drawing, src: &Drawing, copied: &[Copi
     let usable = usable_definitions(d, src, &renamed, named);
     let mut represented = Vec::new();
     // The reference that got the copy of each representation. The later ones of the same original
-    // get copies of that one, so that each changes on its own.
-    let mut first: HashMap<Handle, Handle> = HashMap::new();
+    // get copies of that one, so that each changes on its own. `None`: the representation is not
+    // copied, as it would share objects a change writes to. It is cut short
+    // ([`Foreign::MAX_TREE`]), or has some of the objects (`owned`) of one copied before it.
+    let mut first: HashMap<Handle, Option<Handle>> = HashMap::new();
+    let mut owned: HashSet<Handle> = HashSet::new();
     let mut again = Vec::new();
     for (rep, to) in shown {
         let Some(here) = dynamic_here(d, &names, &mut ours, &renamed, &usable, rep.definition) else { continue };
         if let Some(holder) = first.get(&rep.root) {
-            again.push((*holder, to));
+            again.extend(holder.map(|h| (h, to)));
             continue;
         }
-        first.insert(rep.root, to);
+        let tree = Foreign::tree_in(&index, rep.root);
+        let whole = tree.len() < Foreign::MAX_TREE && !tree.iter().any(|h| owned.contains(h));
+        first.insert(rep.root, whole.then_some(to));
+        if !whole {
+            continue;
+        }
+        owned.extend(tree);
         links.insert(rep.definition, here);
         represented.push(represent(d, &mut links, &mut roots, rep.root, to));
     }
@@ -285,21 +295,17 @@ fn copy_representations_in(d: &mut Drawing, copies: &[(Handle, Handle)]) {
     }
     let kept = d.foreign.clone();
     let index = kept.object_index();
-    // Each original's extension dictionary and the objects its representation is made of.
-    let mut originals: BTreeMap<Handle, (Handle, Vec<Handle>)> = BTreeMap::new();
-    for (from, _) in copies {
-        if !originals.contains_key(from)
-            && let Some(rep) = representation(&kept, |h| index.get(&h).copied(), *from)
-            && let Some(xdict) = kept.entities.get(from).and_then(|x| x.xdict)
-        {
-            let tree = Foreign::tree_in(&index, rep.root);
-            // Cut short, the copy would share the rest with its original and change it: it stays a
-            // plain reference instead.
-            if tree.len() < Foreign::MAX_TREE {
-                originals.insert(*from, (xdict, tree));
-            }
-        }
-    }
+    // Each original's extension dictionary and the objects its representation is made of. Each is
+    // looked at once, however many copies it has.
+    let representation_of = |from: Handle| {
+        let rep = representation(&kept, |h| index.get(&h).copied(), from)?;
+        let tree = Foreign::tree_in(&index, rep.root);
+        // Cut short, the copy would share the rest with its original and change it: it stays a
+        // plain reference instead.
+        (tree.len() < Foreign::MAX_TREE).then_some((kept.entities.get(&from)?.xdict?, tree))
+    };
+    let distinct: BTreeSet<Handle> = copies.iter().map(|(from, _)| *from).collect();
+    let originals: BTreeMap<Handle, (Handle, Vec<Handle>)> = distinct.into_iter().filter_map(|from| Some((from, representation_of(from)?))).collect();
     if originals.is_empty() {
         return;
     }
