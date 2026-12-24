@@ -673,7 +673,7 @@ fn path_linked(before: &Drawing, after: &Drawing, prev: Option<&HatchOpenLoop>, 
 }
 
 /// End the links of the paths of `h` that no longer come from their objects (see `path_linked`),
-/// and of the hatch when none is left. `erased`: only objects a LISP routine erased count.
+/// and of the hatch when none is left. `erased`: the objects a LISP routine erased, when one ran.
 /// Returns the changed hatch.
 fn unlink_paths(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, erased: Option<&dyn Fn(Handle) -> bool>) -> Option<Hatch> {
     if h.open_loops.iter().all(|l| l.sources.is_empty()) {
@@ -685,7 +685,11 @@ fn unlink_paths(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, er
         _ => None,
     };
     let linked = |i: usize, l: &HatchOpenLoop| match erased {
-        Some(erased) => !l.sources.iter().any(|s| erased(*s) && !exists(after, *s)),
+        // A hatch the routine made has nothing to compare with.
+        Some(erased) => {
+            !l.sources.iter().any(|s| erased(*s) && !exists(after, *s))
+                && prev.is_none_or(|p| path_linked(before, after, p.open_loops.get(i), false, l))
+        }
         None => path_linked(before, after, prev.and_then(|p| p.open_loops.get(i)), prev.is_none(), l),
     };
     let stale: Vec<usize> =
@@ -713,8 +717,9 @@ pub fn update(after: &mut Arc<Drawing>, before: &Drawing, frozen: &[String]) -> 
     update_hatches(after, before, None, Pass { scale: None, frozen })
 }
 
-/// A LISP routine may use `entdel` without starting a command. At the end of the routine, refresh
-/// only hatches that still have an erased source. A source brought back by `entdel` or Undo is live.
+/// A LISP routine may use `entdel` or `entmod` without starting a command. At the end of the
+/// routine, refresh only hatches that still have an erased source, and end the links of the paths
+/// that aren't closed when their objects changed. A source brought back by `entdel` or Undo is live.
 pub fn refill_erased_boundaries(after: &mut Arc<Drawing>, before: &Drawing, erased: impl Fn(Handle) -> bool) -> Vec<String> {
     update_hatches(after, before, Some(&erased), Pass::default())
 }

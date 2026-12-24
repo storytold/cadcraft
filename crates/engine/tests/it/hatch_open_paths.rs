@@ -2,6 +2,7 @@
 //! stays true when commands change the hatch or the objects its paths came from.
 
 use cadcraft_engine::Session;
+use cadcraft_engine::cmd::file::{EntityCodec, set_entity_codec};
 use cadcraft_engine::doc::{EntityKind, Handle, Hatch, HatchOpenLoop};
 use cadcraft_engine::geom::{PolyVertex, Vec2};
 use serde_json::{Value, json};
@@ -178,5 +179,19 @@ fn turning_mirroring_or_scaling_everything_keeps_the_link() {
             assert_eq!(x.open_loops[0].sources, [line], "{command}, bulge {bulge}");
             assert!(x.associative, "{command}");
         }
+    }
+}
+
+#[test]
+fn a_lisp_edit_of_the_object_ends_the_link() {
+    set_entity_codec(EntityCodec { groups: cadcraft_io::entity_groups, entity: cadcraft_io::entity_from_groups });
+    for (edit, linked) in [("(subst (list 11 30.0 10.0 0.0) (assoc 11 d) d)", false), ("(append d (list (cons 62 1)))", true)] {
+        let (mut s, [_, line, h]) = drawing();
+        let was = s.doc().unwrap().entity(line).unwrap().clone();
+        // Typed: the `lisp` command would run the pass of every command.
+        s.cmdline(&format!("(progn (setq d (entget (handent \"{}\"))) (entmod {edit}))", line.hex())).unwrap();
+        assert_ne!(*s.doc().unwrap().entity(line).unwrap(), was, "entmod changed the line: {edit}");
+        let want: &[Handle] = if linked { &[line] } else { &[] };
+        assert_eq!(hatch(&s, h).open_loops[0].sources, want, "{edit}");
     }
 }
