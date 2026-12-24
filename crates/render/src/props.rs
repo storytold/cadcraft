@@ -6,7 +6,12 @@ use super::{Color, Ctx, Drawing, Entity, Ink, Lineweight, ink};
 type Resolved = (Ink, f32, Option<cadcraft_doc::Linetype>, f64, bool, u8, u8);
 
 /// The layer AutoCAD keeps its dynamic dimensional constraints on (DIMENSION objects whose text
-/// is `name=expression`). AutoCAD shows them on screen and never plots them.
+/// is `name=expression`). They "do not display when the drawing is plotted":
+/// <https://help.autodesk.com/cloudhelp/2015/ENU/AutoCAD-LT/files/GUID-F7ED2587-8F25-4770-BD13-C7C95456E707.htm>.
+/// The help doesn't name the layer. The name is in
+/// <https://forum.aspose.com/t/missing-layer-in-the-pdf-rendering-file/272362> and in Autodesk's
+/// sample drawings `architectural_example-imperial.dwg`, `civil_example-imperial.dwg` and
+/// `mechanical_example-imperial.dwg`.
 pub(crate) const DYNAMIC_CONSTRAINT_LAYER: &str = "*LayerNameForDynamicConstraint";
 
 pub(crate) fn resolve(ctx: &Ctx, e: &Entity, plotting: bool) -> Resolved {
