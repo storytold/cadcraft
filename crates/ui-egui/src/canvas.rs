@@ -745,6 +745,9 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
         draw_viewcube(app, ui, rect);
     }
     viewport_label(painter, rect);
+    // A typed selection footprint or open window whose saved points are no longer under the
+    // installed geometry cannot complete against live drawing.
+    discard_uncovered_selection(app);
     // Typing and Escape reach the command line even when its overlay is hidden, unless the
     // inline constraint editor already handled this frame's keys (Enter would otherwise repeat
     // `last_command`, e.g. immediately undoing the edit after Cmd+Z).
@@ -1137,6 +1140,40 @@ fn refresh_pointer_for_projection(app: &mut CadApp, ctx: &egui::Context, inside:
     raw_world
 }
 
+/// Whether the typed selection mode in progress would have its footprint inside the active
+/// viewport's installed coverage, optionally including `extra` as the point about to be added.
+/// Coverage is convex, so covered vertices keep fence and polygon edges covered too; a box checks
+/// the corners of its world bounds.
+fn select_mode_covered(app: &CadApp, extra: Option<Vec2>) -> bool {
+    use cadcraft_engine::select::SelectKind;
+    let Some(mode) = app.session.select_mode.as_ref() else { return true };
+    let covered = |p: Vec2| content_covers_model(app, p);
+    match mode.kind {
+        SelectKind::Window | SelectKind::Crossing | SelectKind::Box => match (mode.pts.first().copied(), mode.pts.get(1).copied().or(extra)) {
+            (Some(a), Some(b)) => Bounds2::new(a, b).corners().into_iter().all(covered),
+            (Some(a), None) => covered(a),
+            (None, Some(b)) => covered(b),
+            (None, None) => true,
+        },
+        SelectKind::Fence | SelectKind::WPolygon | SelectKind::CPolygon => mode.pts.iter().copied().chain(extra).all(covered),
+        SelectKind::Group => true,
+    }
+}
+
+/// Drop selection state whose saved footprint lies in an area of the active viewport the installed
+/// list has not drawn after navigation: an open implied window whose corner is blank, or a typed
+/// selection mode with undrawn vertices. Enter has no new point to reject, so this cancels keyboard
+/// completion (fence/polygon vertices) before it can select live geometry outside the presented view.
+pub(crate) fn discard_uncovered_selection(app: &mut CadApp) {
+    let corner = app.session.pending_window.as_ref().map(|w| w.corner);
+    if corner.is_some_and(|p| !content_covers_model(app, p)) {
+        app.session.cancel_window();
+    }
+    if app.session.select_mode.is_some() && !select_mode_covered(app, None) {
+        app.session.select_mode = None;
+    }
+}
+
 struct PressContext {
     rect: Rect,
     xf: Xf,
@@ -1165,6 +1202,9 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
     let (steps, now, primary_down) = ui.input(|i| (press::steps(&i.events), i.time, i.pointer.primary_down()));
     let mut click_used = false;
     for step in steps {
+        // An earlier step (ending a transparent command) can restore a saved window whose corner
+        // is now in an undrawn area; it must not complete on this step.
+        discard_uncovered_selection(app);
         match step {
             press::Step::Down(pos, m) => {
                 app.canvas.press = None;
@@ -1364,7 +1404,9 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     };
     let xf = interaction_xf(app, xf, &xf_paper, active_vp.as_ref());
     let scale = xf.scale;
+    app.session.view_scale = Some(scale);
     app.canvas.xf = Some(xf);
+    discard_uncovered_selection(app);
     // A clipped active viewport's outline (picks and its heavy border follow it).
     let active_clip = app.session.state().ok().and_then(|st| st.active_viewport().and_then(|(h, v)| cadcraft_render::viewport_clip(&st.doc, h, &v)));
     // Layout mode takes a double-click on a rectangle (it opens the layout) before text or hatch editing could.
@@ -1643,6 +1685,9 @@ fn pick_command_point(
     if let Some(text) = typed {
         return app.session.cmdline(&text);
     }
+    if app.session.select_mode.is_some() && !select_mode_covered(app, Some(p)) {
+        return app.session.input_point_empty(p);
+    }
     match app.canvas.snap {
         Some(hit) => app.session.input_snapped(hit),
         None if !covered && !held => app.session.input_point_empty(p),
@@ -1654,6 +1699,7 @@ fn pick_command_point(
 /// with no command running it picks the object there or sets a selection window's corner.
 /// Returns whether the press opened a selection window.
 fn press_at(app: &mut CadApp, xf: &Xf, ctx: &egui::Context, pos: Pos2, mods: egui::Modifiers) -> bool {
+    discard_uncovered_selection(app);
     let had_window = app.session.pending_window.is_some();
     let nested = app.session.suspended.is_some();
     let raw = xf.to_world(pos);
@@ -1745,6 +1791,7 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
     let projection_changed = adopted.center != xf.center || adopted.scale != xf.scale || adopted.twist != xf.twist;
     let xf = adopted;
     let scale = xf.scale;
+    app.session.view_scale = Some(scale);
     app.canvas.xf = Some(xf);
     let raw_world = if projection_changed { refresh_pointer_for_projection(app, ui.ctx(), inside, hover_pos, &xf) } else { raw_world };
     let sheet = app.canvas.list.as_ref().and_then(|l| l.sheet);

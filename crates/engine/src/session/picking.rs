@@ -3,6 +3,13 @@ use super::{Bounds2, Drawing, Entity, Handle, Input, PendingWindow, Result, Sess
 impl Session {
     // ---------------- picking without a command ----------------
 
+    /// Drop an open selection window and the state of the press that opened it, without
+    /// selecting anything. Used when the presented view no longer covers its corner.
+    pub fn cancel_window(&mut self) {
+        self.pending_window = None;
+        self.idle_press_state = None;
+    }
+
     /// Open a selection window with one corner at `corner`, for press-and-drag selection
     /// (AutoCAD's PICKDRAG = 2: a drag opens the window wherever it starts, even over an object;
     /// the next point, where the drag ends, closes it). Only while objects are being selected: no

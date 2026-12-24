@@ -805,10 +805,10 @@ fn layout_frame(app: &mut CadApp, ctx: &egui::Context, events: Vec<egui::Event>)
 }
 
 /// A layout with one unclipped active viewport drawn apart from the layout list, holding the model
-/// line (0,0)-(20,0) and a second line far to its left. The viewport's stored view is quietly
-/// panned so the far line is only in the blank region the installed viewport content list has not
-/// drawn. Returns the app, its context, the live interaction transform and screen points in the
-/// drawn and undrawn regions.
+/// line (0,0)-(20,0) and two overlapping lines far to its left. The viewport's stored view is
+/// quietly panned so the far lines are only in the blank region the installed viewport content
+/// list has not drawn. Returns the app, its context, the live interaction transform and screen
+/// points in the drawn and undrawn regions.
 fn panned_split_viewport() -> (CadApp, egui::Context, Xf, Pos2, Pos2) {
     use cadcraft_engine::doc::{Common, Drawing, EntityKind, Line, Space, Viewport};
     use cadcraft_engine::geom::Vec3;
@@ -817,6 +817,7 @@ fn panned_split_viewport() -> (CadApp, egui::Context, Xf, Pos2, Pos2) {
     let mut d = Drawing::new_imperial();
     d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(20.0, 0.0, 0.0) })).unwrap();
     d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(-60.0, -5.0, 0.0), b: Vec3::new(-55.0, 5.0, 0.0) })).unwrap();
+    d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(-57.5, -5.0, 0.0), b: Vec3::new(-57.5, 5.0, 0.0) })).unwrap();
     let paper = Space::Paper("Layout1".into());
     d.add(
         &paper,
@@ -932,6 +933,126 @@ fn a_selection_window_closed_in_an_undrawn_area_cancels_instead_of_selecting_liv
     }
 }
 
+/// Shift+Space over a point outside the active viewport's installed coverage must not build a
+/// selection-cycling highlight from live objects in the blank area.
+#[test]
+fn shift_space_over_an_undrawn_area_does_not_build_a_hover_cycle() {
+    let (mut app, ctx, xf, _drawn, _undrawn) = panned_split_viewport();
+    let at = xf.to_screen(Vec2::new(-57.5, 0.0));
+    let raw = xf.to_world(at);
+    let mut input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+        focused: true,
+        max_texture_side: Some(8192),
+        events: vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::Key { key: egui::Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::SHIFT },
+            egui::Event::Text(" ".into()),
+        ],
+        ..Default::default()
+    };
+    app.raw_input_hook(&ctx, &mut input);
+    app.before_input(&ctx);
+    let mut stripped = false;
+    let mut out = ctx.run_ui(input, |ui| {
+        update_hover(&mut app, ui, true, Some(at), Some(raw), xf.scale);
+        stripped = ui.input(|i| {
+            !i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Space, .. }) || matches!(e, egui::Event::Text(t) if t == " "))
+        });
+    });
+    out.textures_delta.clear();
+    assert!(app.canvas.hover_cycle.is_none(), "Shift+Space built a highlight cycle over unseen geometry");
+    assert!(app.canvas.hover.is_none(), "unseen geometry became hovered: {:?}", app.canvas.hover);
+    assert!(stripped, "Shift+Space over the canvas still submitted as Enter");
+}
+
+/// An uncovered press over overlapping live objects must not open the selection-cycling list or
+/// pick through a stale Shift+Space highlight; it continues as an empty click.
+#[test]
+fn an_uncovered_press_does_not_open_or_pick_through_selection_cycling() {
+    let (mut app, ctx, xf, _drawn, _undrawn) = panned_split_viewport();
+    app.session.settings.selection_cycling = true;
+    app.session.settings.selection_cycling_display = 2;
+    let at = xf.to_screen(Vec2::new(-57.5, 0.0));
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    press_frame(&mut app, &ctx, xf, 0.0, vec![egui::Event::PointerMoved(at), button(true)]);
+    assert!(app.canvas.cycle.is_none(), "an uncovered press opened the cycling list over unseen geometry");
+    assert!(app.session.selection().is_empty(), "an uncovered press selected unseen geometry: {:?}", app.session.selection());
+    assert!(app.session.pending_window.is_none(), "an uncovered click did not continue to the empty-click path");
+
+    let far = app.session.doc().unwrap().model.handles()[1];
+    app.canvas.hover_cycle = Some((at, vec![far], 0));
+    press_frame(&mut app, &ctx, xf, 1.0, vec![egui::Event::PointerMoved(at), button(true)]);
+    assert!(app.session.selection().is_empty(), "an uncovered press picked through a stale output cycle: {:?}", app.session.selection());
+    assert!(app.canvas.hover_cycle.is_none(), "the stale highlight cycle was not cleared");
+}
+
+/// A pending selection window whose saved corner lies in an undrawn area must not complete
+/// against live objects when a covered press closes it instead.
+#[test]
+fn a_covered_press_does_not_complete_a_window_whose_corner_is_undrawn() {
+    let (mut app, ctx, xf, _drawn, _undrawn) = panned_split_viewport();
+    app.session.pending_window = Some(cadcraft_engine::PendingWindow { corner: Vec2::new(-61.0, -10.0), during_command: false });
+    let at = xf.to_screen(Vec2::new(-40.0, 10.0));
+    press_at(&mut app, &xf, &ctx, at, egui::Modifiers::NONE);
+    assert!(app.session.selection().is_empty(), "the window completed against unseen geometry: {:?}", app.session.selection());
+    let raw = xf.to_world(at);
+    assert!(
+        app.session.pending_window.is_some_and(|w| w.corner.near(raw, 1e-3)),
+        "the old window was replaced by a fresh one at the press: {:?}",
+        app.session.pending_window
+    );
+}
+
+/// A typed fence or polygon whose saved footprint lies in an undrawn part of the active viewport
+/// must be dropped before Enter completes it against live drawing geometry.
+#[test]
+fn an_uncovered_typed_selection_footprint_is_dropped_before_enter() {
+    use cadcraft_engine::select::{SelectKind, SelectMode};
+    for (kind, pts) in [
+        (SelectKind::Fence, vec![Vec2::new(-57.5, -10.0), Vec2::new(-57.5, 10.0)]),
+        (SelectKind::WPolygon, vec![Vec2::new(-60.0, -5.0), Vec2::new(-50.0, -5.0), Vec2::new(-50.0, 5.0), Vec2::new(-60.0, 5.0)]),
+    ] {
+        let (mut app, ctx, _xf, _drawn, _undrawn) = panned_split_viewport();
+        app.session.start("select").unwrap();
+        app.session.select_mode = Some(SelectMode { kind, pts });
+        layout_frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+        );
+        assert!(app.session.selection().is_empty(), "{kind:?}: unseen live objects were selected: {:?}", app.session.selection());
+        assert!(app.session.select_mode.is_none(), "{kind:?}: the undrawn footprint mode stayed open");
+    }
+}
+
+/// An implied window whose saved corner has left the installed coverage is dropped too; a
+/// covered corner leaves it open.
+#[test]
+fn an_implied_window_whose_corner_became_undrawn_is_dropped() {
+    let (mut app, _ctx, _xf, _drawn, _undrawn) = panned_split_viewport();
+    app.session.pending_window = Some(cadcraft_engine::PendingWindow { corner: Vec2::new(-40.0, 0.0), during_command: false });
+    discard_uncovered_selection(&mut app);
+    assert!(app.session.pending_window.is_some(), "a covered corner keeps the window");
+    app.session.pending_window = Some(cadcraft_engine::PendingWindow { corner: Vec2::new(-57.5, 0.0), during_command: false });
+    discard_uncovered_selection(&mut app);
+    assert!(app.session.pending_window.is_none(), "an undrawn corner drops the window");
+    let covered = cadcraft_engine::select::SelectMode {
+        kind: cadcraft_engine::select::SelectKind::Fence,
+        pts: vec![Vec2::new(-40.0, -5.0), Vec2::new(-40.0, 5.0)],
+    };
+    app.session.select_mode = Some(covered.clone());
+    discard_uncovered_selection(&mut app);
+    assert_eq!(app.session.select_mode.as_ref(), Some(&covered), "a covered footprint stays open");
+    let uncovered = cadcraft_engine::select::SelectMode {
+        kind: cadcraft_engine::select::SelectKind::Fence,
+        pts: vec![Vec2::new(-57.5, -5.0), Vec2::new(-57.5, 5.0)],
+    };
+    app.session.select_mode = Some(uncovered);
+    discard_uncovered_selection(&mut app);
+    assert!(app.session.select_mode.is_none(), "an undrawn footprint is dropped");
+}
+
 /// A quiet pan starts a background rebuild of a clipped viewport while the old list is still
 /// drawn and picked. The frame that adopts the finished list then uses its new projection for the
 /// pointer-derived state too: cursor, hover and the next frame's pick must not stay on the view
@@ -1029,6 +1150,12 @@ fn a_stale_clipped_viewport_hover_uses_the_installed_projection_scale() {
     assert!((xf.scale - live_scale).abs() > 1e-6, "the installed projection lags the stored view's scale");
     let (_, scale) = app.canvas.hover_world.expect("hover was picked");
     assert_eq!(scale.to_bits(), xf.scale.to_bits(), "hover picked with the stored view's scale instead of the installed projection's");
+    assert!((app.session.pixel_size() - 1.0 / xf.scale).abs() < 1e-12, "engine picking uses the stored view's scale: {}", app.session.pixel_size());
+    // The displayed aperture is PICKBOX * 1.5 pixels; 6 points from the line is outside it,
+    // but inside the stored view's larger world aperture after the quiet zoom.
+    let pointer = xf.to_screen(Vec2::new(10.0, -6.0 / xf.scale));
+    press_at(&mut app, &xf, &ctx, pointer, egui::Modifiers::NONE);
+    assert!(app.session.selection().is_empty(), "a covered press picked with the stored view's larger aperture: {:?}", app.session.selection());
 }
 
 /// A quiet pan back to the installed view of a clipped viewport (no stencil buffer) cancels the

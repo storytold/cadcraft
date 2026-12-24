@@ -221,6 +221,11 @@ pub struct Session {
     pub tracking: snap::tracking::Tracker,
     /// Viewport size in pixels (from the UI; used for zoom and pick apertures).
     pub viewport_px: (f64, f64),
+    /// Pixels per drawing unit the canvas is actually showing the current space at, as reported
+    /// by the UI when its interaction transform is installed. Picking and pixel-sized tolerances
+    /// use it when set, so they follow the geometry on screen while a background viewport rebuild
+    /// is pending; navigation still uses `viewport_px` and the stored view.
+    pub view_scale: Option<f64>,
     pub clipboard: Vec<Entity>,
     pub clipboard_base: Vec2,
     /// The serial of the copy the UI confirmed for the paste it is about to start (a recovered
@@ -337,6 +342,7 @@ impl Session {
             compare: None,
             tracking: snap::tracking::Tracker::default(),
             viewport_px: (1200.0, 800.0),
+            view_scale: None,
             clipboard: Vec::new(),
             clipboard_base: Vec2::ZERO,
             paste_expects: None,
@@ -560,8 +566,12 @@ impl Session {
         self.state().ok().and_then(DocState::anno_view)
     }
 
-    /// World units per pixel at the current view.
+    /// World units per pixel at the current view, or at the canvas's installed interaction scale
+    /// when [`Session::view_scale`] is set.
     pub fn pixel_size(&self) -> f64 {
+        if let Some(scale) = self.view_scale.filter(|s| s.is_finite() && *s > 0.0) {
+            return 1.0 / scale;
+        }
         let v = self.state().map(DocState::view).unwrap_or_default();
         v.height / self.viewport_px.1.max(1.0)
     }

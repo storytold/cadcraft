@@ -1,4 +1,5 @@
 use super::grips::grip_at;
+use super::viewport::content_covers_model;
 use super::{CadApp, Handle, Pos2, Rect, Stroke, Tokens, Vec2, Xf, pos2, vec2};
 
 /// The objects under a click that selection cycling lets the user choose between: where the click
@@ -23,13 +24,16 @@ impl CycleList {
 }
 
 /// A click while selection cycling's list is open picks the row under it (anywhere else just
-/// closes the list); otherwise a click over overlapping objects that a pick would choose between
-/// opens the list (SELECTIONCYCLING 2). True when the click was used up here.
+/// closes the list); otherwise a click over overlapping drawn objects that a pick would choose
+/// between opens the list (SELECTIONCYCLING 2), and a Shift+Space highlight at a drawn point picks
+/// it. True when the click was used up here; an uncovered point is left for the empty-click path.
 pub(super) fn cycle_click(app: &mut CadApp, xf: &Xf, hover: Option<Pos2>, world: Option<Vec2>, shift: bool) -> bool {
     // Only where a click picks objects; a click that places a point goes through.
     let picks = app.session.click_picks();
+    let covered = world.is_none_or(|w| content_covers_model(app, w));
     if let Some((_, hs, i)) = app.canvas.hover_cycle.take()
         && picks
+        && covered
         && let Some(h) = hs.get(i % hs.len().max(1))
     {
         if let Err(e) = app.session.pick_cycled(*h, shift) {
@@ -45,6 +49,11 @@ pub(super) fn cycle_click(app: &mut CadApp, xf: &Xf, hover: Option<Pos2>, world:
         return true;
     }
     let (Some(hp), Some(w)) = (hover, world) else { return false };
+    // A blank part of the active viewport has no drawn objects to cycle through; let the press
+    // continue to the coverage-aware empty-click path instead.
+    if !covered {
+        return false;
+    }
     if crate::dyngrips::at(app, xf, hover).is_some() || crate::clipgrips::at(app, xf, hover).is_some() || grip_at(app, xf, hover).is_some() {
         return false;
     }
@@ -59,23 +68,35 @@ pub(super) fn cycle_click(app: &mut CadApp, xf: &Xf, hover: Option<Pos2>, world:
     true
 }
 
-/// Shift+Space over overlapping objects highlights the next one under the cursor, and a click
-/// picks the highlighted one, whether selection cycling is on or not; moving the cursor off the
-/// pick box where it started ends it.
+/// Shift+Space over overlapping drawn objects highlights the next one under the cursor, and a
+/// click picks the highlighted one, whether selection cycling is on or not; moving the cursor off
+/// the pick box where it started ends it, and uncovered points never build or restore the cycle.
 pub(super) fn shift_space_cycle(app: &mut CadApp, ui: &egui::Ui, hover: Option<Pos2>, world: Option<Vec2>) {
     let pick_px = (app.session.settings.pickbox.max(1.0) * 1.5) as f32;
-    let (Some(hp), Some(w)) = (hover, world) else {
-        app.canvas.hover_cycle = None;
-        return;
-    };
-    if app.canvas.hover_cycle.as_ref().is_some_and(|(a, _, _)| a.distance(hp) > pick_px) {
-        app.canvas.hover_cycle = None;
-    }
     // Shift+Space while a shortcut is being recorded is the recorder's.
     let pressed = !crate::keys::recording(ui.ctx())
         && ui.input(|i| {
             i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Space, pressed: true, modifiers, .. } if modifiers.shift))
         });
+    let strip_space = || {
+        // Space is Enter at the command line; this one only steps the highlight.
+        ui.ctx().input_mut(|i| {
+            i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Space, .. }) && !matches!(e, egui::Event::Text(t) if t == " "))
+        });
+    };
+    // Build and restore the highlight only from points the installed viewport content draws.
+    let world = world.filter(|&w| content_covers_model(app, w));
+    let (Some(hp), Some(w)) = (hover, world) else {
+        app.canvas.hover_cycle = None;
+        // Still swallow Shift+Space over the canvas even when there is nothing drawn to step.
+        if pressed && hover.is_some() {
+            strip_space();
+        }
+        return;
+    };
+    if app.canvas.hover_cycle.as_ref().is_some_and(|(a, _, _)| a.distance(hp) > pick_px) {
+        app.canvas.hover_cycle = None;
+    }
     if pressed {
         // With the list open Shift+Space does nothing, and isn't Enter either.
         let next = match app.canvas.hover_cycle.take() {
@@ -84,10 +105,7 @@ pub(super) fn shift_space_cycle(app: &mut CadApp, ui: &egui::Ui, hover: Option<P
             None => Some((hp, app.session.pick_candidates(w), 1)).filter(|(_, hs, _)| hs.len() > 1),
         };
         if next.is_some() || app.canvas.cycle.is_some() {
-            // Space is Enter at the command line; this one only steps the highlight.
-            ui.ctx().input_mut(|i| {
-                i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Space, .. }) && !matches!(e, egui::Event::Text(t) if t == " "))
-            });
+            strip_space();
         }
         app.canvas.hover_cycle = next;
     }

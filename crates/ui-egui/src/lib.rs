@@ -823,6 +823,7 @@ impl CadApp {
     /// the highlighted AutoComplete suggestion.
     pub fn cmdline_or(&mut self, text: &str, fallback: Option<&str>) -> Option<String> {
         self.sync_bars();
+        crate::canvas::discard_uncovered_selection(self);
         // Repeating the last command (empty line + Enter, or Space, which trims to empty) opens the
         // window of a command that has one (ARRAYRECT, ARRAYPOLAR); every other empty submit keeps
         // the engine's Enter repeat, so the Paste Table payload restore is untouched.

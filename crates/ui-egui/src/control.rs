@@ -334,6 +334,8 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
     out
 }
 
+/// Handle one control-channel request against the live app, echoing command output and errors
+/// into the JSON outcome.
 fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Outcome {
     let p = &req.params;
     let s = |k: &str| p.get(k).and_then(Value::as_str);
@@ -371,6 +373,7 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
         }
         "cmdline.script" => {
             let before = app.session.log_mark();
+            crate::canvas::discard_uncovered_selection(app);
             let r = app.session.script(s("text").unwrap_or("")).map_err(|e| e.to_string());
             let out: Vec<String> = app.session.log_since(before).to_vec();
             match r {
@@ -390,6 +393,7 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
                 }
                 // As pressing Enter in the command line: a refused Enter is echoed to the history.
                 _ => {
+                    crate::canvas::discard_uncovered_selection(app);
                     app.session.lisp_settle_answer();
                     app.session.take_refusal();
                     app.session.input(Input::Enter).err().map(|e| e.to_string())
@@ -439,7 +443,10 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
             // The click comes after a value the frames are still working out for a prompt.
             app.session.lisp_settle_answer();
             let r = match s("button").unwrap_or("left") {
-                "right" => app.session.input(Input::Enter),
+                "right" => {
+                    crate::canvas::discard_uncovered_selection(app);
+                    app.session.input(Input::Enter)
+                }
                 _ if app.session.prompting() => app.session.input(Input::Point(wp)),
                 _ => app.session.idle_click(wp, p.get("shift").and_then(Value::as_bool).unwrap_or(false)),
             };
