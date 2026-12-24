@@ -194,34 +194,58 @@ impl Scan {
         })
     }
 
-    /// Read the two parts of the stacked fraction `raw` (at `at` in the text) as
-    /// [`craft_dxf::mtext_tokens::split_stack`] tells them apart: at the first `/`, `#` or `^`
-    /// without a backslash, which only says how the parts are stacked.
+    /// Read the stacked fraction `raw` (at `at` in the text) in the order it is drawn: characters
+    /// given by their number first, then the first `/`, `#` or `^` without a backslash, which only
+    /// says how the two parts are stacked ([`craft_dxf::mtext_tokens::split_stack`]), then the codes
+    /// in each part as they read without their backslashes.
     fn read_stack(&mut self, raw: &str, at: usize) {
+        let mut parts: (Vec<Shown>, Vec<Shown>) = Default::default();
+        let mut mark = None;
         let mut i = 0;
-        let mut split = false;
         while let Some(rest) = raw.get(i..) {
             let mut chars = rest.chars();
             let Some(c) = chars.next() else { break };
             let (len, c, piece) = if let Some(code) = escape(rest, Markup::MText) {
                 code
-            } else if let Some((len, code)) = percent(rest) {
-                if let Some((c, piece)) = code {
-                    self.push(at + i, len, c, piece);
-                }
-                i += len;
-                continue;
             } else if c == '\\' {
                 let Some(c) = chars.next() else { break };
                 (1 + c.len_utf8(), c, if c.is_alphabetic() { Piece::Char } else { Piece::Code })
-            } else if !split && matches!(c, '/' | '#' | '^') {
-                split = true;
-                (1, c, Piece::Edge)
             } else {
                 (c.len_utf8(), c, Piece::Char)
             };
-            self.push(at + i, len, c, piece);
+            let shown = Shown { at: at + i..at + i + len, c, piece };
+            if mark.is_some() {
+                parts.1.push(shown);
+            } else if piece == Piece::Char && matches!(c, '/' | '#' | '^') {
+                mark = Some(Shown { piece: Piece::Edge, ..shown });
+            } else {
+                parts.0.push(shown);
+            }
             i += len;
+        }
+        self.read_part(&parts.0);
+        self.shown.extend(mark);
+        self.read_part(&parts.1);
+    }
+
+    /// Read one part of a stacked fraction, given as the characters its codes are read from.
+    fn read_part(&mut self, part: &[Shown]) {
+        let text: String = part.iter().map(|p| p.c).collect();
+        let mut rest = text.as_str();
+        let mut left = part.iter();
+        while let Some(p) = left.next() {
+            let code = escape(rest, Markup::Text).map(|(len, c, piece)| (len, Some((c, piece)))).or_else(|| percent(rest));
+            let Some((len, shows)) = code else {
+                rest = rest.get(p.c.len_utf8()..).unwrap_or_default();
+                self.shown.push(p.clone());
+                continue;
+            };
+            // A code is all ASCII: as many characters as bytes.
+            rest = rest.get(len..).unwrap_or_default();
+            let end = left.by_ref().take(len.saturating_sub(1)).last().unwrap_or(p).at.end;
+            if let Some((c, piece)) = shows {
+                self.shown.push(Shown { at: p.at.start..end, c, piece });
+            }
         }
     }
 

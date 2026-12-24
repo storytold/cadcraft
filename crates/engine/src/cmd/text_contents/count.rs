@@ -458,6 +458,9 @@ mod tests {
             ("Room", Place::Prefix("{".into()), r"7\{Room"),
             // The `#` that stacks a fraction is not shown; one written with a backslash is.
             (r"\S1\#2#3;", Place::Find("#".into()), r"\S172#3;"),
+            // It can be written as its number too.
+            (r"\S1\U+0023 2#3;", Place::Find("#".into()), r"\S1\U+0023 273;"),
+            (r"\S\%%uA/1;", Place::Find("A".into()), r"\S\%%u7/1;"),
             // An unknown code is shown with its backslash.
             (r"\ab;", Place::Find("a".into()), r"\7b;"),
             (r"\ab;", Place::Find(r"\a".into()), r"7b;"),
@@ -468,6 +471,8 @@ mod tests {
         // The letters of a code are not text.
         assert_eq!(numbered(r"\H2x;y", Markup::MText, &Place::Find("H".into()), "7"), None);
         assert_eq!(numbered(r"\S1#2;", Markup::MText, &Place::Find("#".into()), "7"), None);
+        assert_eq!(numbered(r"\S1\U+0023 2;", Markup::MText, &Place::Find("#".into()), "7"), None);
+        assert_eq!(numbered(r"\S\%%uA/1;", Markup::MText, &Place::Find("u".into()), "7"), None, "it draws a line under the A");
         assert_eq!(numbered(r"a\Pb", Markup::MText, &Place::Find("ab".into()), "7"), None);
     }
 }

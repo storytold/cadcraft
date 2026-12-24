@@ -236,6 +236,7 @@ mod tests {
         assert_eq!(m(r"{\H2x;f}IRST floor's 2ND-storey", Case::Title), r"{\H2x;F}irst Floor's 2nd-Storey");
         assert_eq!(m(r"SEE PLAN. 1.5 MM (TYP.) NEW\PWALLS", Case::Sentence), r"See plan. 1.5 mm (typ.) New\PWalls");
         assert_eq!(m("Wall Type é", Case::Toggle), "wALL tYPE É");
+        assert_eq!(m(r"\S\%%uab/%\%\Ucd;", Case::Title), r"\S\%%uAb/%\%\UCd;", "a `%%u` in a fraction is not a letter");
         for (from, lower) in [("ΟΔΟΣ ΣΑΣ", "οδος σας"), ("ΑΣ'Β", "ασ'β"), ("ΑΣ' Β", "ας' β"), ("1Σ", "1σ"), ("ΑΣ平", "ας平"), (r"ΑΣ\PΒ", r"ας\Pβ")]
         {
             assert_eq!(m(from, Case::Lower), lower);
