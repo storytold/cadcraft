@@ -84,4 +84,11 @@ ignore = [
     # through chrono, and craft-libs depends on it, so a successor is chosen there first; pdfcraft
     # ignores it the same way (storytold/pdfcraft#7647).
     { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; required by the Rust house rules and craft-libs" },
+    # proc-macro-error 1.0.4 is unmaintained (not a vulnerability). It is a dependency of
+    # fmt-derive's proc macro, which storytold/winprint.rs uses (craft-print's Windows printing), so it
+    # runs at compile time and is not in the binaries. No version bump here removes it: fmt-derive
+    # 0.1.2 is its latest release and the fork's main still depends on it. Upstream winprint dropped
+    # fmt-derive in 0.4.2 (ArcticLampyrid/winprint.rs#31); remove this when the fork and craft-libs
+    # have taken that change. pdfcraft ignores the same advisory for the same chain.
+    { id = "RUSTSEC-2024-0370", reason = "proc-macro-error unmaintained; compile-time only, through winprint's fmt-derive; waits on storytold/winprint.rs and craft-libs taking upstream winprint.rs#31" },
 ]
