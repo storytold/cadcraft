@@ -268,3 +268,12 @@ fn an_object_of_a_path_left_out_has_no_reactor() {
     assert!(boundary(&text).contains(&(91, "1".to_string())));
     assert!(!named(&text));
 }
+
+/// The same for one path's edges, whose ends needn't meet.
+#[test]
+fn a_far_edge_leaves_the_tilt_of_the_others() {
+    let edges = [line((0.0, 0.0), (0.0, 1.0)), line((1e9, 0.0), (1e9 + 1.0, 0.0))];
+    let d = read_dxf(in_plane(&drawing(1, &[path(33, &edges, &[])]), (0.0, -0.6, 0.8)).as_bytes()).unwrap();
+    let e = &hatch(&d).open_loops[0].edges[0];
+    assert!(((e[1].p.y - e[0].p.y).abs() - 0.8).abs() < 1e-9, "seen from above: {e:?}");
+}
