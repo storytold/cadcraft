@@ -52,6 +52,7 @@ mod copytolayer;
 mod count;
 mod dash_attedit_locked;
 mod dash_block;
+mod dash_parameters;
 mod dash_units;
 mod data_extraction;
 mod defpoints_never_plots;
