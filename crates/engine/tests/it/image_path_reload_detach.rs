@@ -172,6 +172,21 @@ fn detach_removes_the_definition_and_its_images_only() {
     assert_eq!(s.doc().unwrap().model.len() - image_count(&s), others, "what is not an image stays");
 }
 
+/// -IMAGE ends outside undo: the images it detached still leave their groups, as after the JSON
+/// form, and a group they emptied is gone, its name free again.
+#[test]
+fn detach_at_the_command_line_takes_the_images_out_of_their_groups() {
+    let dir = folder("groups");
+    let mut s = session_in(&dir);
+    let h = attach(&mut s, "a.png", "a");
+    s.execute("group", &json!({ "name": "G", "handles": [h] })).unwrap();
+    s.cmdline("-image detach a").unwrap();
+    assert_eq!(image_count(&s), 0);
+    assert!(s.doc().unwrap().groups.is_empty(), "{:?}", s.doc().unwrap().groups);
+    let h = attach(&mut s, "b.png", "b");
+    assert!(s.execute("group", &json!({ "name": "G", "handles": [h] })).is_ok());
+}
+
 #[test]
 fn unknown_options_names_and_missing_arguments_are_refused() {
     let dir = folder("refused");

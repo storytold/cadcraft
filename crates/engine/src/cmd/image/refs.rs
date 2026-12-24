@@ -30,6 +30,9 @@ pub(super) fn run(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let edits =
         p.get("option").and_then(Value::as_str).is_some_and(|o| matches!(o.trim().to_ascii_lowercase().as_str(), "path" | "p" | "detach" | "d"));
     if edits {
+        // -IMAGE ends outside undo, where the passes after a command don't run: the images
+        // `detach` erased leave their groups here, as after any other erase.
+        crate::cmd::groups::after_command(s, Some(&before.0));
         let snap = Snapshot { label: "Raster Images".into(), doc: before.0, selection: before.1 };
         if s.lisp_groups_undo() {
             s.lisp_record_step(snap);
