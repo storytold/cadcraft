@@ -71,3 +71,231 @@ fn transparent_getvar_sees_the_command_it_runs_inside() {
     assert_eq!(lines(&s), 1);
     assert_eq!(cadcraft_engine::sysvars::get(&s, "CMDACTIVE"), Some(serde_json::json!(0)));
 }
+
+/// `'CAL` typed at a prompt answers it with the value, in full and not as the rounded text shown.
+#[test]
+fn transparent_cal_answers_the_prompt_it_was_typed_at() {
+    use cadcraft_engine::doc::EntityKind;
+    let mut s = Session::new();
+    // A point, then a number.
+    s.script("CIRCLE 'CAL\n[2,3]*2\n'CAL\n10/3\n").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    let made = s.doc().unwrap().model.iter().find_map(|e| if let EntityKind::Circle(c) = &e.kind { Some((c.center, c.radius)) } else { None });
+    let (center, radius) = made.expect("a circle");
+    assert_eq!((center.x, center.y), (4.0, 6.0));
+    assert!((radius - 10.0 / 3.0).abs() < 1e-12, "{radius}");
+
+    // With no value the command still waits, and a value CAL gave on its own answers nothing.
+    s.script("CAL 7\n").unwrap();
+    s.script("CIRCLE 0,0\n'CAL\n2+\n").unwrap();
+    assert_eq!(s.running.as_ref().map(|r| r.id.as_str()), Some("circle"));
+    s.script("'CAL\n\n").unwrap();
+    assert_eq!(s.running.as_ref().map(|r| r.id.as_str()), Some("circle"));
+    assert_eq!(lines(&s), 1);
+}
+
+/// A whole number stays one after a sum that is off by a rounding error.
+#[test]
+fn transparent_cal_answers_a_prompt_for_a_whole_number() {
+    let mut s = Session::new();
+    s.script("POLYGON 'CAL\n0.1*3*10\n0,0 I 5\n").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(lines(&s), 1);
+}
+
+/// What was pending at the prompt (a point modifier, a selection window) is still so when the
+/// command resumes, so a value from `'CAL` goes where it was meant to.
+#[test]
+fn a_transparent_command_keeps_what_was_pending_at_the_prompt() {
+    use cadcraft_engine::{doc::EntityKind, geom::Vec2};
+    let line_ends = |s: &Session| -> Vec<Vec2> {
+        s.doc().unwrap().model.iter().filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some(l.b.xy()) } else { None }).collect()
+    };
+    for (script, end) in [
+        ("LINE 0,0 FROM 'CAL\n[10,10]\n@5,0\n\n", (15.0, 10.0)),
+        ("LINE 0,0 M2P 2,2 'CAL\n[10,10]\n\n", (6.0, 6.0)),
+        ("LINE 0,0 .X 7,1 '-PAN 0,0 1,1 0,3\n\n", (7.0, 3.0)),
+        ("LINE 0,0 FROM 10,10 'ZOOM W 1,1 2,2 @5,0\n\n", (15.0, 10.0)),
+        ("LINE 0,0 M2P 10,10 NON 'ZOOM W 1,1 2,2 @4,0\n\n", (12.0, 10.0)),
+        ("LINE 0,0 <90 'CAL\n5+5\n\n", (0.0, 10.0)),
+    ] {
+        let mut s = Session::new();
+        s.cursor = Vec2::new(0.0, 50.0);
+        s.script(script).unwrap();
+        assert!(s.running.is_none(), "{script}: {}", s.prompt_text());
+        let ends = line_ends(&s);
+        assert!(matches!(ends.as_slice(), [e] if e.near(Vec2::new(end.0, end.1), 1e-9)), "{script}: {ends:?}");
+    }
+
+    // The value is the window's other corner, not a pick: only the line inside goes.
+    let mut s = Session::new();
+    s.script("LINE 0,0 10,0\n\nLINE 1,1 2,2\n\n").unwrap();
+    s.script("ERASE W -1,-1 'CAL\n[5,0]+[0,3]\n\n").unwrap();
+    assert_eq!(line_ends(&s), [Vec2::new(10.0, 0.0)]);
+
+    // `@` for that corner is measured from where it was before the points ZOOM was given.
+    for window in ["W -1,-1", "-1,-1"] {
+        let mut s = Session::new();
+        s.script("LINE 20,20 30,20\n\nLINE 1,1 2,2\n\nLINE 0,0 4,0\n\n").unwrap();
+        s.script(&format!("ERASE {window} 'ZOOM W 100,100 200,200 @1,4\n\n")).unwrap();
+        assert_eq!(line_ends(&s), [Vec2::new(30.0, 20.0)], "{window}");
+    }
+
+    // Esc in the transparent command ends both, and nothing pending is left for the next one.
+    s.script("LINE 0,0 FROM 'CAL\n").unwrap();
+    s.cancel();
+    s.script("LINE 0,0 4,4\n\n").unwrap();
+    assert_eq!(line_ends(&s), [Vec2::new(10.0, 0.0), Vec2::new(4.0, 4.0)]);
+}
+
+/// A value from `'CAL` is one answer to a routine's `pause`, also when a point modifier takes it.
+#[test]
+fn transparent_cal_answers_one_pause() {
+    for typed in [&["'CAL", "[1,1]", "2,5"][..], &["<90", "'CAL", "2+3", "2,5"]] {
+        let mut s = Session::new();
+        s.cmdline("(command \"_.LINE\" \"0,0\" pause pause \"\")").unwrap();
+        for t in typed {
+            s.cmdline(t).unwrap();
+        }
+        assert!(s.running.is_none(), "{typed:?}: {}", s.prompt_text());
+        assert_eq!(lines(&s), 2, "{typed:?}");
+    }
+}
+
+/// Points pending at a prompt belong to the space they were given in: after a switch of tab while a
+/// transparent command runs, they do not come back.
+#[test]
+fn a_tab_switch_inside_a_transparent_command_drops_the_pending_points() {
+    use cadcraft_engine::{doc::EntityKind, doc::Space, geom::Vec2};
+    // The switch is made while ZOOM runs, and `end` is the line drawn or left on the layout.
+    for (pending, then, end) in [
+        ("ERASE -100,-100", "5,5\n\n", (3.0, 3.0)),
+        ("ERASE W -100,-100", "5,5\n\n\n", (3.0, 3.0)),
+        ("LINE 0,0 M2P 10,10", "20,20\n\n", (20.0, 20.0)),
+    ] {
+        let mut s = Session::new();
+        let layout = serde_json::json!({ "name": "Layout1" });
+        s.execute("layout.set", &layout).unwrap();
+        if pending.starts_with("ERASE") {
+            s.script("LINE 2,2 3,3\n\n").unwrap();
+        }
+        s.execute("layout.set", &serde_json::json!({ "name": "Model" })).unwrap();
+        s.script(&format!("{pending} 'ZOOM\n")).unwrap();
+        s.execute("layout.set", &layout).unwrap();
+        s.script("W 0,0 10,10\n").unwrap();
+        s.script(then).unwrap();
+        assert!(s.running.is_none(), "{pending}: {}", s.prompt_text());
+        let store = s.doc().unwrap().space(&Space::Paper("Layout1".into())).unwrap();
+        let ends: Vec<Vec2> = store.iter().filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some(l.b.xy()) } else { None }).collect();
+        assert!(matches!(ends.as_slice(), [e] if e.near(Vec2::new(end.0, end.1), 1e-9)), "{pending}: {ends:?}");
+    }
+}
+
+/// A switch of space made while a transparent command runs clears the live window; one that ends in
+/// the space it started in does not bring the saved window back, nor the point it was measured
+/// from, and a `'CAL` value meant to complete it is not taken as a pick.
+#[test]
+fn a_space_switch_inside_a_transparent_command_drops_the_pending_points() {
+    use cadcraft_engine::{doc::EntityKind, doc::Space, geom::Vec2};
+    let layout = serde_json::json!({ "name": "Layout1" });
+    let switches: [&[&str]; 2] = [&["Model", "Layout1"], &["pspace"]];
+    for switch in switches {
+        for (pending, transparent, answer, then, end) in [
+            ("ERASE W -100,-100", "'ZOOM", "W 0,0 10,10\n", "5,5\n\n\n", (3.0, 3.0)),
+            ("ERASE W -100,-100", "'CAL", "[2,2]\n", "\n", (3.0, 3.0)),
+            ("LINE 0,0 M2P 10,10", "'ZOOM", "W 0,0 10,10\n", "20,20\n\n", (20.0, 20.0)),
+        ] {
+            let mut s = Session::new();
+            s.execute("layout.set", &layout).unwrap();
+            if pending.starts_with("ERASE") {
+                s.script("LINE 2,2 3,3\n\n").unwrap();
+            }
+            s.script(&format!("{pending} {transparent}\n")).unwrap();
+            for step in switch {
+                match *step {
+                    "pspace" => s.execute("pspace", &serde_json::Value::Null).unwrap(),
+                    name => s.execute("layout.set", &serde_json::json!({ "name": name })).unwrap(),
+                };
+            }
+            s.script(answer).unwrap();
+            s.script(then).unwrap();
+            // With nothing picked, ERASE keeps asking for objects.
+            if transparent == "'CAL" {
+                s.cancel();
+            }
+            assert!(s.running.is_none(), "{switch:?} {pending} {transparent}: {}", s.prompt_text());
+            let store = s.doc().unwrap().space(&Space::Paper("Layout1".into())).unwrap();
+            let ends: Vec<Vec2> = store.iter().filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some(l.b.xy()) } else { None }).collect();
+            assert!(matches!(ends.as_slice(), [e] if e.near(Vec2::new(end.0, end.1), 1e-9)), "{switch:?} {pending} {transparent}: {ends:?}");
+        }
+    }
+}
+
+/// A `'CAL` value meant for a point modifier that still waits for its point is no point of the
+/// command once a switch of space has dropped the modifier.
+#[test]
+fn a_space_switch_drops_a_cal_value_meant_for_a_point_modifier() {
+    use cadcraft_engine::{doc::EntityKind, doc::Space, geom::Vec2};
+    let layout = serde_json::json!({ "name": "Layout1" });
+    for (pending, answer) in [("LINE 0,0 FROM", "[10,10]"), ("LINE 0,0 .X", "[7,1]"), ("LINE 0,0 M2P", "[7,1]"), ("LINE 0,0 TK", "[7,1]")] {
+        let mut s = Session::new();
+        s.execute("layout.set", &layout).unwrap();
+        s.script(&format!("{pending} 'CAL\n")).unwrap();
+        s.execute("layout.set", &serde_json::json!({ "name": "Model" })).unwrap();
+        s.execute("layout.set", &layout).unwrap();
+        s.script(&format!("{answer}\n")).unwrap();
+        // LINE still waits for its second point.
+        s.cancel();
+        let store = s.doc().unwrap().space(&Space::Paper("Layout1".into())).unwrap();
+        let ends: Vec<Vec2> = store.iter().filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some(l.b.xy()) } else { None }).collect();
+        assert!(ends.is_empty(), "{pending}: {ends:?}");
+    }
+}
+
+/// A value a point modifier takes as a part of the point it works out (a tracking distance) does not
+/// answer the pause of the routine that waits for that point.
+#[test]
+fn a_cal_value_taken_by_tracking_leaves_the_pause_waiting() {
+    let mut s = Session::new();
+    s.cmdline("(command \"_.LINE\" \"0,0\" \"TK\" \"10,10\" pause pause \"\")").unwrap();
+    for t in ["'CAL", "5", "", "2,5"] {
+        s.cmdline(t).unwrap();
+    }
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(lines(&s), 2);
+}
+
+/// Opening, closing or switching the Block Editor puts another drawing on show in the same space:
+/// the points pending from the one before do not come back.
+#[test]
+fn the_block_editor_inside_a_transparent_command_drops_the_pending_points() {
+    use cadcraft_engine::{doc::EntityKind, geom::Vec2};
+    let json = |v: &str| serde_json::from_str::<serde_json::Value>(v).unwrap();
+    // The block the editor starts on, and what a program runs while ZOOM does.
+    for (from, id, params) in [(None, "bedit", r#"{"name": "A"}"#), (Some("A"), "bclose", "{}"), (Some("A"), "bedit", r#"{"name": "B"}"#)] {
+        for (pending, then, end) in [
+            ("ERASE -100,-100", "5,5\n\n", (3.0, 3.0)),
+            ("ERASE W -100,-100", "5,5\n\n\n", (3.0, 3.0)),
+            ("LINE 0,0 M2P 10,10", "20,20\n\n", (20.0, 20.0)),
+        ] {
+            let mut s = Session::new();
+            s.script("LINE 2,2 3,3\n\n").unwrap();
+            for name in ["A", "B"] {
+                s.execute("bedit", &serde_json::json!({ "name": name, "create": true })).unwrap();
+                s.script("LINE 2,2 3,3\n\n").unwrap();
+                s.execute("bclose", &json("{}")).unwrap();
+            }
+            if let Some(name) = from {
+                s.execute("bedit", &serde_json::json!({ "name": name })).unwrap();
+            }
+            s.script(&format!("{pending} 'ZOOM\n")).unwrap();
+            s.execute(id, &json(params)).unwrap();
+            s.script("W 0,0 10,10\n").unwrap();
+            s.script(then).unwrap();
+            assert!(s.running.is_none(), "{id} {pending}: {}", s.prompt_text());
+            let ends: Vec<Vec2> =
+                s.doc().unwrap().model.iter().filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some(l.b.xy()) } else { None }).collect();
+            assert!(ends.last().is_some_and(|e| e.near(Vec2::new(end.0, end.1), 1e-9)), "{from:?} {id} {pending}: {ends:?}");
+        }
+    }
+}

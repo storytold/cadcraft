@@ -3,7 +3,7 @@
 //! VP Color columns. Every change runs an engine command (`layer.*`, `layerstate.*`, `vplayer`,
 //! `linetype`).
 
-use cadcraft_color::{Color, Rgb, aci_rgb};
+use cadcraft_color::{Color, Rgb};
 use cadcraft_doc::{Handle, Layer, Lineweight};
 use egui::{Color32, Rect, RichText, Sense, Stroke, pos2, vec2};
 use serde_json::{Value, json};
@@ -86,16 +86,20 @@ pub fn color_palette(ui: &mut egui::Ui, id: egui::Id, current: Color, by: bool) 
     });
     ui.data_mut(|d| d.insert_temp(tab_id, tab));
     ui.separator();
-    let cell = |ui: &mut egui::Ui, i: u8, size: f32, out: &mut Option<Color>| {
+    let cell = |ui: &mut egui::Ui, color: Color, out: &mut Option<Color>| {
+        let size = 11.0;
         let (r, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
-        let c = aci_rgb(i);
+        let c = color.resolve(Color::WHITE, Color::WHITE);
         ui.painter().rect_filled(r.shrink(0.5), 0.0, Color32::from_rgb(c.0, c.1, c.2));
-        let sel = current == Color::Index(i);
+        let sel = current == color;
         if sel || resp.hovered() {
             ui.painter().rect_stroke(r, 0.0, Stroke::new(if sel { 2.0 } else { 1.0 }, Color32::WHITE), egui::StrokeKind::Inside);
         }
-        if resp.on_hover_text(crate::tf!("Index color: {index}", index = i)).clicked() {
-            *out = Some(Color::Index(i));
+        let label =
+            if let Color::Index(i) = color { crate::tf!("Index color: {index}", index = format!("{i:03}")) } else { crate::tl!("Black").to_owned() };
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, resp.enabled(), sel, &label));
+        if resp.on_hover_text(label).clicked() {
+            *out = Some(color);
         }
     };
     if tab == 0 {
@@ -104,20 +108,18 @@ pub fn color_palette(ui: &mut egui::Ui, id: egui::Id, current: Color, by: bool) 
         for shade in [0u8, 2, 4, 6, 8, 1, 3, 5, 7, 9] {
             ui.horizontal(|ui| {
                 for hue in 0..24u8 {
-                    cell(ui, 10 + hue * 10 + shade, 11.0, &mut out);
+                    cell(ui, Color::Index(10 + hue * 10 + shade), &mut out);
                 }
             });
         }
-        ui.add_space(6.0);
+        // Keep this final row on a fixed grid. An incomplete row must not stretch its cells.
         ui.horizontal(|ui| {
             for i in 1..=9u8 {
-                cell(ui, i, 18.0, &mut out);
-                ui.add_space(2.0);
+                cell(ui, Color::Index(i), &mut out);
             }
-            ui.add_space(10.0);
-            for i in 250..=255u8 {
-                cell(ui, i, 18.0, &mut out);
-                ui.add_space(2.0);
+            cell(ui, Color::True(Rgb(0, 0, 0)), &mut out);
+            for i in 250..=255 {
+                cell(ui, Color::Index(i), &mut out);
             }
         });
         ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
@@ -431,19 +433,31 @@ struct LayerRow<'a> {
     actions: &'a mut Vec<(&'static str, Value)>,
 }
 
+pub(crate) fn state_button(ui: &mut egui::Ui, icon: Icon, size: f32, tip: &str, selected: bool) -> egui::Response {
+    icons::button_bare(ui, icon, size, tip, selected).on_hover_text(format!(
+        "{}\n{}",
+        crate::i18n::t(tip),
+        crate::tl!("Shift-click: invert this state on all other layers")
+    ))
+}
+
+pub(crate) fn state_action(shift: bool, name: &str, property: &str, value: bool) -> (&'static str, Value) {
+    if shift { ("layer.invertothers", json!({"name":name,"property":property})) } else { ("layer.set", json!({"name":name,property:value})) }
+}
+
 fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
     let LayerRow { layer: l, current: cur, used, viewport: vp, linetypes, library, state: st, actions } = args;
     let t = Tokens::get();
     let name = layer_identity(ui, l, cur, used, st, actions);
     // On / Freeze / Lock / Plot.
-    if icons::button(ui, if l.on { Icon::Bulb } else { Icon::BulbOff }, 20.0, "On/Off", false).clicked() {
-        actions.push(("layer.set", json!({ "name": name, "on": !l.on })));
+    if state_button(ui, if l.on { Icon::Bulb } else { Icon::BulbOff }, 20.0, "On/Off", false).clicked() {
+        actions.push(state_action(ui.input(|i| i.modifiers.shift), &name, "on", !l.on));
     }
-    if icons::button(ui, if l.frozen { Icon::Snowflake } else { Icon::Sun }, 20.0, "Freeze/Thaw in all viewports", false).clicked() {
-        actions.push(("layer.set", json!({ "name": name, "frozen": !l.frozen })));
+    if state_button(ui, if l.frozen { Icon::Snowflake } else { Icon::Sun }, 20.0, "Freeze/Thaw in all viewports", false).clicked() {
+        actions.push(state_action(ui.input(|i| i.modifiers.shift), &name, "frozen", !l.frozen));
     }
-    if icons::button(ui, if l.locked { Icon::Lock } else { Icon::Unlock }, 20.0, "Lock/Unlock", false).clicked() {
-        actions.push(("layer.set", json!({ "name": name, "locked": !l.locked })));
+    if state_button(ui, if l.locked { Icon::Lock } else { Icon::Unlock }, 20.0, "Lock/Unlock", false).clicked() {
+        actions.push(state_action(ui.input(|i| i.modifiers.shift), &name, "locked", !l.locked));
     }
     let pr = icons::button(ui, Icon::Plot, 20.0, if l.plot { "Plot (click: do not plot)" } else { "Do not plot (click: plot)" }, false);
     if !l.plot {
@@ -763,6 +777,29 @@ fn wild(p: &[u8], t: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn black_is_the_tenth_cell_on_the_same_grid() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(420., 420.)).build_ui_state(
+            |ui, value: &mut Color| {
+                if let Some(pick) = color_palette(ui, egui::Id::unique("palette-test"), *value, false) {
+                    *value = pick;
+                }
+            },
+            Color::Index(7),
+        );
+        let first = h.get_by_label("Index color: 001").rect();
+        let second = h.get_by_label("Index color: 002").rect();
+        let black = h.get_by_label("Black").rect();
+        assert_eq!(first.size(), h.get_by_label("Index color: 010").rect().size());
+        assert_eq!(black.size(), first.size());
+        assert_eq!(black.top(), first.top());
+        assert_eq!(black.left() - first.left(), 9.0 * (second.left() - first.left()));
+        h.get_by_label("Black").click();
+        h.run();
+        assert_eq!(*h.state(), Color::True(Rgb(0, 0, 0)));
+    }
 
     #[test]
     fn layer_search() {

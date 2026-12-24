@@ -301,6 +301,64 @@ fn viewport_scale_lock_and_layers() {
     }
 }
 
+/// The paper name of layout `name`.
+fn paper_of(s: &Session, name: &str) -> String {
+    s.doc().unwrap().layout(name).unwrap().page.paper.clone()
+}
+
+/// One change given to several layouts is applied to each, as one undo step.
+#[test]
+fn pagesetup_applies_one_change_to_several_layouts_in_one_step() {
+    let mut s = Session::new();
+    s.execute("layout.new", &json!({"name": "Sheet 3"})).unwrap();
+    let a1 = paper_of(&s, "Layout1");
+    assert_ne!(a1, "ISO A3 (420.00 x 297.00 MM)", "the test needs another starting paper");
+    let r = s.execute("pagesetup", &json!({"layouts": ["Layout1", "layout2"], "paper": "A3", "plotStyleTable": "monochrome.ctb"})).unwrap();
+    assert_eq!(r["layouts"].as_array().map(Vec::len), Some(2));
+    for n in ["Layout1", "Layout2"] {
+        let page = &s.doc().unwrap().layout(n).unwrap().page;
+        assert_eq!((page.width_mm.max(page.height_mm), page.plot_style_table.as_str()), (420.0, "monochrome.ctb"), "{n}");
+    }
+    assert_ne!(paper_of(&s, "Sheet 3"), paper_of(&s, "Layout1"), "a layout not named keeps its settings");
+    // "all" takes every layout; one undo step reverts all of it.
+    s.execute("pagesetup", &json!({"layouts": "all", "landscape": false})).unwrap();
+    assert!(s.doc().unwrap().layouts.iter().all(|l| !l.page.landscape));
+    s.undo().unwrap();
+    assert!(s.doc().unwrap().layouts.iter().any(|l| l.page.landscape), "the whole change is one undo step");
+}
+
+/// A change a layout refuses leaves every layout as it was.
+#[test]
+fn pagesetup_for_several_layouts_is_all_or_nothing() {
+    let mut s = Session::new();
+    let before: Vec<String> = ["Layout1", "Layout2"].iter().map(|n| paper_of(&s, n)).collect();
+    for p in [
+        json!({"layouts": ["Layout1", "Nope"], "paper": "A3"}),
+        json!({"layouts": ["Layout1", "Layout2"], "paper": "Z12"}),
+        json!({"layouts": ["Layout1"], "layout": "Layout2", "paper": "A3"}),
+        json!({"layouts": ["Model"], "paper": "A3"}),
+        json!({"layouts": [], "paper": "A3"}),
+        json!({"layouts": "Layout1", "paper": "A3"}),
+        json!({"layouts": [7], "paper": "A3"}),
+    ] {
+        assert!(s.execute("pagesetup", &p).is_err(), "{p}");
+    }
+    let after: Vec<String> = ["Layout1", "Layout2"].iter().map(|n| paper_of(&s, n)).collect();
+    assert_eq!(before, after, "a refused change leaves every layout as it was");
+}
+
+/// A change a later layout refuses also undoes the layouts already changed.
+#[test]
+fn pagesetup_for_several_layouts_rolls_back_a_partial_change() {
+    let mut s = Session::new();
+    // Layout1 already stores the extents area, so it takes `extents`; Layout2 does not.
+    s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page.plot_area = "extents".into();
+    let before: Vec<String> = ["Layout1", "Layout2"].iter().map(|n| paper_of(&s, n)).collect();
+    let r = s.execute("pagesetup", &json!({"layouts": ["Layout1", "Layout2"], "paper": "A3", "plotArea": "extents"}));
+    assert!(r.is_err(), "Layout2 refuses the extents area");
+    let after: Vec<String> = ["Layout1", "Layout2"].iter().map(|n| paper_of(&s, n)).collect();
+    assert_eq!(before, after, "Layout1 is back as it was after Layout2 refused");
+}
 /// #2836: picking a paper sets the layout's paper units from it. In a new drawing (imperial,
 /// MEASUREMENT 0) ISO A0 was 46.81 x 33.11 units, the inch equivalent; now it is 1189 x 841.
 /// An inch paper gives the layout back the drawing's units.
@@ -370,6 +428,20 @@ fn pagesetup_paper_table() {
 }
 
 #[test]
+fn pagesetup_sets_the_plot_offset_and_refuses_a_bad_one() {
+    // The plot offset (#3821) is a saved page setting: set, reported, and bounded.
+    let mut s = Session::new();
+    let r = s.execute("pagesetup", &json!({"layout": "Layout1", "plotOffset": [12.5, -3]})).unwrap();
+    assert_eq!(r["page"]["plotOffset"], json!([12.5, -3.0]));
+    assert_eq!(s.doc().unwrap().layout("Layout1").unwrap().page.plot_offset, [12.5, -3.0]);
+    for bad in [json!([1]), json!([1, 2, 3]), json!(["1", 2]), json!([1, null]), json!([1e12, 0]), json!(5)] {
+        assert!(s.execute("pagesetup", &json!({"layout": "Layout1", "plotOffset": bad})).is_err(), "{bad}");
+    }
+    assert_eq!(s.doc().unwrap().layout("Layout1").unwrap().page.plot_offset, [12.5, -3.0], "a refused offset changes nothing");
+    assert!(s.execute("pagesetup", &json!({"layout": "Model", "plotOffset": [1, 1]})).is_err(), "Model keeps only its plot style table");
+}
+
+#[test]
 fn pagesetup_paper_units_make_an_inch_sheet_metric() {
     // An ARCH D sheet in a drawing that measures in millimetres (#3249): the page setup's paper
     // units decide the paper-space unit, so the sheet can be 914.4 x 609.6 mm.
@@ -423,6 +495,36 @@ fn pagesetup_same_paper_keeps_explicit_paper_units() {
 fn fake_plot(d: &Drawing, space: &Space, opts: &Value) -> std::result::Result<Vec<u8>, String> {
     let _ = d;
     Ok(format!("%PDF-1.4 fake {space:?} {opts}").into_bytes())
+}
+
+#[test]
+fn a_typed_plot_keeps_the_file_out_of_the_history_where_there_is_no_file_system() {
+    super::super::file::set_io(super::super::file::IoHooks {
+        read: |_, _| Err("no reader in tests".into()),
+        write: |_, _| Err("no writer in tests".into()),
+        plot: Some(fake_plot),
+    });
+    assert!(io().and_then(|h| h.plot).is_some(), "every test that installs hooks gives them a plotter");
+    // `publish` answers with one `data` per sheet, `pdfbook` with one per book.
+    let lines = [r#"plot {"paper":"A4"}"#, r#"print {}"#, r#"-plot {}"#, r#"exportpdf {}"#, r#"publish {}"#, r#"pdfbook {}"#];
+    for line in lines {
+        for no_file_system in [false, true] {
+            let mut s = session_with_model();
+            s.execute("rectang", &json!({"p1": [0, 0], "p2": [420, 297]})).unwrap(); // a sheet frame for PDFBOOK
+            s.no_file_system = no_file_system;
+            let mark = s.log_mark();
+            s.cmdline(line).unwrap();
+            let history = s.log_since(mark).join("\n");
+            assert!(history.contains("\"bytes\""), "{line}: the plot is reported: {history}");
+            // A script or the control channel reads `data` from the history of a desktop session.
+            assert_eq!(history.contains("\"data\""), !no_file_system, "{line}: {history}");
+            assert_eq!(history.contains("\"path\""), no_file_system, "{line}: how to get the file: {history}");
+        }
+    }
+    // The call itself still returns the file.
+    let mut s = session_with_model();
+    s.no_file_system = true;
+    assert!(s.execute("plot", &json!({})).unwrap()["data"].is_string());
 }
 
 #[test]
