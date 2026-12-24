@@ -2,7 +2,6 @@
 //! open drawing with their page setup, objects and the named objects they use, read from real DXF
 //! and DWG files.
 
-use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use cadcraft_engine::doc::{Drawing, Entity, EntityKind, Layout, PlotStyleTable, RawTag, Space, Ucs, Viewport};
 use cadcraft_engine::{Input, Session};
 use cadcraft_geom::Vec3;
@@ -13,11 +12,8 @@ use crate::temp_dir::TempDir;
 fn hooks() {
     #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
     cadcraft_io::dwg_worker::allow_in_process();
-    set_io(IoHooks {
-        read: |bytes, name| cadcraft_io::read(bytes, name).map_err(|e| e.to_string()),
-        write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
-        plot: None,
-    });
+    // One set for the whole test binary, plotting included: the first one installed stays.
+    crate::refedit_xref::hooks();
 }
 
 fn run(s: &mut Session, id: &str, p: Value) -> Value {
