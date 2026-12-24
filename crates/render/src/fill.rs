@@ -28,6 +28,15 @@ pub(crate) fn triangulate_evenodd_whole(loops: &[Vec<Vec2>]) -> (Vec<Vec2>, bool
     triangulate_within(loops, MAX_FILL_POINTS, Rule::EvenOdd)
 }
 
+/// The area [`triangulate_evenodd`] fills, `None` when a cap left part of the region out.
+pub fn evenodd_area(loops: &[Vec<Vec2>]) -> Option<f64> {
+    // About a point of the loops' own: far from the origin the triangles would round.
+    let origin = *loops.iter().find_map(|l| l.first())?;
+    let local: Vec<Vec<Vec2>> = loops.iter().map(|l| l.iter().map(|p| *p - origin).collect()).collect();
+    let (triangles, whole) = triangulate_evenodd_whole(&local);
+    whole.then(|| triangles.as_chunks::<3>().0.iter().map(|t| cadcraft_geom::shoelace(t).abs()).sum())
+}
+
 /// [`triangulate_evenodd_whole`] for the non-zero region: what any loop winds around, so loops
 /// that overlap (wound the same way) fill their union, with no edges inside it.
 pub(crate) fn triangulate_nonzero_whole(loops: &[Vec<Vec2>]) -> (Vec<Vec2>, bool) {
