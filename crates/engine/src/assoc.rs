@@ -429,9 +429,13 @@ fn refresh_stale(prev: &Dimension, dm: &Dimension, d: &Drawing, paper: bool, ref
     if dm.block.is_some() || dm.measurement != prev.measurement {
         return None;
     }
-    // Points that all moved alike, or not at all, measure the same.
+    // The largest coordinate before or after the edit, which sets the size of a rounding step.
+    let magnitude = POINTS.iter().flat_map(|name| [def_point(prev, name), def_point(dm, name)]).flatten();
+    let magnitude = magnitude.map(|p| p.x.abs().max(p.y.abs())).fold(0.0, f64::max);
+    // Points that all moved alike, within rounding, or not at all, measure the same.
     let shift = dm.defpt - prev.defpt;
-    let shifted = |name: &str| def_point(dm, name).zip(def_point(prev, name)).is_some_and(|(now, was)| now - was == shift);
+    let roundoff = 4.0 * f64::EPSILON * magnitude;
+    let shifted = |name: &str| def_point(dm, name).zip(def_point(prev, name)).is_some_and(|(now, was)| (now - was - shift).xy().len() <= roundoff);
     if !refactored && dm.kind == prev.kind && POINTS.iter().all(|name| shifted(name)) {
         return None;
     }
@@ -439,11 +443,14 @@ fn refresh_stale(prev: &Dimension, dm: &Dimension, d: &Drawing, paper: bool, ref
     // Compared before DIMLFAC, which would scale the tolerance too.
     let old = remeasure(&mut was, d, paper);
     let new = remeasure(&mut now, d, paper);
-    // A move or rotation far from the origin only changes the length by a few rounding steps of the
-    // coordinates; a larger difference is an edit, however long the dimension is.
-    let magnitude = POINTS.iter().flat_map(|name| [def_point(prev, name), def_point(dm, name)]).flatten();
-    let magnitude = magnitude.map(|p| p.x.abs().max(p.y.abs())).fold(old.abs(), f64::max);
-    let changed = refactored || (new - old).abs() > (8.0 * f64::EPSILON * magnitude).max(1e-9);
+    // A move or rotation far from the origin only changes a length by a few rounding steps of the
+    // coordinates; a larger difference is an edit, however long the dimension is. An angle is in
+    // radians, so its bound doesn't grow with the coordinates.
+    let bound = match dm.kind {
+        DimKind::Angular | DimKind::Angular3P => 1e-9,
+        _ => (8.0 * f64::EPSILON * magnitude.max(old.abs())).max(1e-9),
+    };
+    let changed = refactored || (new - old).abs() > bound;
     let carry = now.text_mid.xy() - dm.text_mid.xy();
     changed.then_some((now, carry))
 }
