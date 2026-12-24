@@ -463,8 +463,8 @@ pub(super) fn entity_with_table_budget(
                 let m = cadcraft_geom::Mat4::ocs(n);
                 let (mut sum, mut count) = (0.0, 0usize);
                 for l in &mut h.loops {
-                    // Filled up to the side back to its first point, whether or not it is stored closed.
-                    let (v, z) = plan_of_tilted(n, h.elevation, &l.vertices, true);
+                    // An open path that encloses nothing has no side back to its first point.
+                    let (v, z) = plan_of_tilted(n, h.elevation, &l.vertices, l.encloses());
                     sum += z * v.len() as f64;
                     count += v.len();
                     l.vertices = v;
@@ -1085,6 +1085,6 @@ fn thickness_along_z(c: &mut Common) {
 /// one far away must not make the move of the filled loops, or of another path, look negligible.
 fn tilted_hatch(n: Vec3, h: &cadcraft_doc::Hatch) -> bool {
     let z = h.elevation;
-    tilted(n, || h.loops.iter().flat_map(move |l| run_points(&l.vertices, z, true)))
+    tilted(n, || h.loops.iter().flat_map(move |l| run_points(&l.vertices, z, l.encloses())))
         || h.open_loops.iter().any(|l| tilted(n, move || l.edges.iter().flat_map(move |e| run_points(e, z, l.polyline == Some(true)))))
 }
