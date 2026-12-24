@@ -740,8 +740,9 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
     let max_lineweight_mm = if windowed { max_plotted_lineweight_mm(d, lineweights, plot_style_table.as_deref()) } else { 0.0 };
     let gen_view = window.map(|w| {
         // The builder's `view` is in drawing coordinates, before `view_twist` turns the list:
-        // a PLOT Display window is already in the turned view's coordinates, so turn it back.
-        let gen_window = if o.window_in_view { turned_bounds(w, twist.map(|(t, c)| (-t, c))) } else { w };
+        // a window already in the turned view's coordinates (PLOT Display, or one picked with
+        // its own twist) is turned back so hatch generation covers the right drawing area.
+        let gen_window = if window_twist.is_none() { turned_bounds(w, twist.map(|(t, c)| (-t, c))) } else { w };
         // A twisted window is fitted by its turned bounds, so divide the stroke reach by the
         // scale the sheet actually uses for that turned window.
         let pt_per_unit = plot_scale(&window_bounds.unwrap_or(w), &sheet, fit, o.scale) * k;
@@ -844,18 +845,21 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
 }
 
 impl SheetPage {
-    /// Decide which primitives write ink inside `clip_pt` and which drawing layers are used, using
-    /// `fonts`' current embedding state (through a shallow clone probe: faces and fonts hold
-    /// `Arc` buffers and the cache is bounded by `MAX_FONTS`) so text glyphs follow the exact path
-    /// [`marks`] will write. The probe consumes font budget in the same order `marks` calls
-    /// `fonts.font` for visible text primitives, so budget exhaustion gives the same fallback
-    /// glyph by glyph. Layers in `skip_layers` will have no OCG group: `marks` skips them, so they
-    /// are not visible and do not consume the probe's budget. Non-window plots keep every
-    /// primitive as before.
+    /// Decide which primitives write ink inside `clip_pt` (and the twisted window polygon, when
+    /// there is one) and which drawing layers are used, using `fonts`' current embedding state
+    /// (through a shallow clone probe: faces and fonts hold `Arc` buffers and the cache is
+    /// bounded by `MAX_FONTS`) so text glyphs follow the exact path [`marks`] will write. The
+    /// probe consumes font budget in the same order `marks` calls `fonts.font` for visible text
+    /// primitives, so budget exhaustion gives the same fallback glyph by glyph. Layers in
+    /// `skip_layers` will have no OCG group: `marks` skips them, so they are not visible and do
+    /// not consume the probe's budget. Non-window plots keep every primitive as before.
     fn plan(&mut self, d: &Drawing, o: &PdfOptions, fonts: &fonts::Fonts, skip_layers: &std::collections::HashSet<u32>) {
         let texts = fonts::texts(&self.list);
         let mut probe = fonts.clone();
         let mut visible = Vec::with_capacity(self.list.prims.len());
+        // The turned window polygon lies inside `clip_pt`: a mark that only reaches the
+        // rectangle's corner shows nothing on the page.
+        let poly = self.clip_poly.as_deref().and_then(clip::PolyClip::new);
         for (i, prim) in self.list.prims.iter().enumerate() {
             let skipped = self.list.prim_layers.get(i).is_some_and(|l| skip_layers.contains(l));
             let vis = if skipped {
@@ -863,7 +867,7 @@ impl SheetPage {
             } else if !self.windowed {
                 true
             } else if let Kind::Image { index } = prim.kind {
-                self.list.images.get(index as usize).is_some_and(|img| image_emits(img, &self.map, &self.clip_pt))
+                self.list.images.get(index as usize).is_some_and(|img| image_emits(img, &self.map, &self.clip_pt, poly.as_ref()))
             } else {
                 let raw = self.list.points(prim);
                 if raw.iter().any(|q| !q.is_finite()) {
@@ -874,14 +878,16 @@ impl SheetPage {
                         Some(t) if probe.would_embed(&t.glyph.face) => {
                             let vis = glyph_placement(t, &self.map, &self.clip_pt).is_some()
                                 && (!triangle_faces(&clipped_tris(raw, &self.map, &self.clip_pt, true)).is_empty()
-                                    || glyph_ink_meets_clip(t, &self.map, &self.clip_pt));
+                                    || glyph_ink_meets_clip(t, &self.map, &self.clip_pt))
+                                && poly.as_ref().is_none_or(|poly| glyph_ink_meets_poly(t, &self.map, poly));
                             if vis {
                                 let _ = probe.font(&t.glyph.face);
                             }
                             vis
                         }
                         other => {
-                            let vis = emits(prim, raw, &self.map, &self.clip_pt, true);
+                            let vis = emits(prim, raw, &self.map, &self.clip_pt, true)
+                                && poly.as_ref().is_none_or(|poly| emits_in_poly(prim, raw, &self.map, &self.clip_pt, poly));
                             if vis && let Some(t) = other {
                                 let _ = probe.font(&t.glyph.face);
                             }
@@ -1544,9 +1550,10 @@ fn triangle_area(tris: &[Vec2]) -> f64 {
 
 /// Whether `img`'s placed raster actually shows any area inside `clip_pt` (points), with the
 /// same range, transform and clip validity checks [`draw_raster_image`] applies. The rotated
-/// image quad is intersected with the plot window and with every even-odd clip outline (all of
-/// them apply), not just the quad's axis-aligned bounding box.
-fn image_emits(img: &cadcraft_render::DImage, map: &Map, clip_pt: &Bounds2) -> bool {
+/// image quad is intersected with the plot window, with `poly` (the twisted window polygon)
+/// when there is one, and with every even-odd clip outline (all of them apply), not just the
+/// quad's axis-aligned bounding box.
+fn image_emits(img: &cadcraft_render::DImage, map: &Map, clip_pt: &Bounds2, poly: Option<&clip::PolyClip>) -> bool {
     let (w, h) = (f64::from(img.raster.width()), f64::from(img.raster.height()));
     if w == 0.0 || h == 0.0 {
         return false;
@@ -1575,6 +1582,15 @@ fn image_emits(img: &cadcraft_render::DImage, map: &Map, clip_pt: &Bounds2) -> b
     let first = visible[0];
     for pair in visible[1..].windows(2) {
         tris.extend([first, pair[0], pair[1]]);
+    }
+    if let Some(poly) = poly {
+        // A hostile polygon whose triangulation stopped short cannot prove the image gone.
+        if !poly.may_leave_out(&tris) {
+            tris = poly.clip_triangles(&tris);
+            if triangle_area(&tris) <= 1e-12 {
+                return false;
+            }
+        }
     }
     for outline in &img.clips {
         if outline.len() < 3 {
@@ -1623,6 +1639,79 @@ fn emits(prim: &DPrim, raw: &[Vec2], map: &Map, clip_pt: &Bounds2, windowed: boo
         // Placed from its own origin and axes, not from `raw`.
         Kind::Image { .. } => true,
     }
+}
+
+/// Whether `prim` can paint inside the twisted window polygon `poly` (page points), given that
+/// [`emits`] already found it inside the plot rectangle `clip_pt` that bounds the polygon: a mark
+/// that only reaches the rectangle's corner writes no ink (#4320). Strokes keep their reach, so a
+/// stroke whose half-width meets the polygon is kept.
+fn emits_in_poly(prim: &DPrim, raw: &[Vec2], map: &Map, clip_pt: &Bounds2, poly: &clip::PolyClip) -> bool {
+    match prim.kind {
+        Kind::Infinite { .. } | Kind::Polyline => {
+            let w = stroke_width_pt(prim);
+            let Some(pts) = polyline_points(prim, raw, map, &poly.bounds().expand(w + STROKE_MARGIN_PT)) else { return false };
+            if pts.len() < 2 {
+                return false;
+            }
+            if pts.iter().any(|q| poly.contains(*q)) {
+                return true;
+            }
+            let radius = if w > 0.0 { w / 2.0 } else { STROKE_MARGIN_PT };
+            pts.windows(2).any(|seg| segment_near_polygon(seg[0], seg[1], poly.polygon(), radius))
+        }
+        Kind::Point => {
+            let Some(q) = raw.first() else { return false };
+            let c = map.pt(*q);
+            let half = stroke_width_pt(prim).max(0.5) / 2.0;
+            poly.contains(c) || point_polygon_distance(c, poly.polygon()) <= half * std::f64::consts::SQRT_2
+        }
+        // A fill has no stroke reach: only its own area counts.
+        Kind::Tris | Kind::Mask => {
+            let tris = clipped_tris(raw, map, clip_pt, true);
+            poly.may_leave_out(&tris) || !triangle_faces(&poly.clip_triangles(&tris)).is_empty()
+        }
+        // Planned from its own origin and axes by [`image_emits`].
+        Kind::Image { .. } => true,
+    }
+}
+
+/// Whether segments `a`-`b` and `c`-`d` meet. Collinear segments count even when they are far
+/// apart: this test keeps a mark, so it errs towards true.
+fn segments_cross(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool {
+    let side = |p: Vec2, q: Vec2, r: Vec2| (q - p).cross(r - p);
+    side(a, b, c) * side(a, b, d) <= 0.0 && side(c, d, a) * side(c, d, b) <= 0.0
+}
+
+/// The edges of the closed polygon `poly`.
+fn polygon_edges(poly: &[Vec2]) -> impl Iterator<Item = (Vec2, Vec2)> + '_ {
+    poly.iter().copied().zip(poly.iter().copied().cycle().skip(1))
+}
+
+/// Whether the segment `a`-`b` crosses the closed polygon `poly`.
+fn segment_meets_polygon(a: Vec2, b: Vec2, poly: &[Vec2]) -> bool {
+    poly.len() >= 3 && polygon_edges(poly).any(|(c, d)| segments_cross(a, b, c, d))
+}
+
+/// Whether the segment `a`-`b` comes within `radius` of the closed polygon `poly`.
+fn segment_near_polygon(a: Vec2, b: Vec2, poly: &[Vec2], radius: f64) -> bool {
+    if segment_meets_polygon(a, b, poly) {
+        return true;
+    }
+    if !(radius.is_finite() && radius > 0.0) {
+        return false;
+    }
+    // The closest pair between two segments is attained at an endpoint of one of them.
+    polygon_edges(poly).any(|(c, d)| {
+        point_segment_distance(a, c, d) <= radius
+            || point_segment_distance(b, c, d) <= radius
+            || point_segment_distance(c, a, b) <= radius
+            || point_segment_distance(d, a, b) <= radius
+    })
+}
+
+/// Distance from `p` to the closed polygon `poly`'s outline.
+fn point_polygon_distance(p: Vec2, poly: &[Vec2]) -> f64 {
+    polygon_edges(poly).map(|(a, b)| point_segment_distance(p, a, b)).fold(f64::INFINITY, f64::min)
 }
 
 /// The page's marks, clipped to the plot area by the caller. Those of primitives on a layer
@@ -1817,6 +1906,27 @@ fn glyph_ink_meets_clip(t: &cadcraft_render::PlotText, map: &Map, clip: &Bounds2
         rings.push(pts);
     }
     !rings.is_empty() && winding_inside(&rings, clip.center())
+}
+
+/// Whether the filled glyph outline `t` has ink inside the twisted window polygon `poly`.
+fn glyph_ink_meets_poly(t: &cadcraft_render::PlotText, map: &Map, poly: &clip::PolyClip) -> bool {
+    let contours = cadcraft_fonts::ttf::glyph_contours(&t.glyph.face, t.glyph.gid);
+    let g = &t.glyph;
+    let page = |p: Vec2| map.pt(g.origin + g.x * (p.x / 1000.0) + g.y * (p.y / 1000.0));
+    let mut rings = Vec::with_capacity(contours.len());
+    for contour in contours.iter() {
+        let pts: Vec<Vec2> = contour.iter().map(|&p| page(p)).collect();
+        if pts.len() < 2 {
+            continue;
+        }
+        if pts.iter().any(|q| poly.contains(*q)) || pts.windows(2).any(|seg| segment_meets_polygon(seg[0], seg[1], poly.polygon())) {
+            return true;
+        }
+        rings.push(pts);
+    }
+    // No outline edge crosses the polygon: it lies in one region, so a point of it decides.
+    let anchor = poly.bounds().center();
+    !rings.is_empty() && (!poly.contains(anchor) || winding_inside(&rings, anchor))
 }
 
 /// Nonzero-winding point test over closed glyph contours.
@@ -2479,9 +2589,9 @@ mod saved_setup_tests {
             cadcraft_render::DImage { raster, origin: Vec2::ZERO, right: Vec2::new(1.0, 0.0), down: Vec2::new(0.0, 1.0), clips: Vec::new(), fade: 0 };
         let map = Map { from: Vec2::ZERO, s: 1.0, to: Vec2::ZERO, k: 1.0 };
         let rect = |x0: f64, y0: f64, x1: f64, y1: f64| Bounds2::new(Vec2::new(x0, y0), Vec2::new(x1, y1));
-        assert!(image_emits(&img, &map, &rect(0.5, 0.5, 1.5, 1.5)), "overlapping the image");
-        assert!(image_emits(&img, &map, &rect(-1.0, -1.0, 0.5, 0.5)), "touching the image corner");
-        assert!(!image_emits(&img, &map, &rect(3.0, 3.0, 4.0, 4.0)), "entirely outside the image");
+        assert!(image_emits(&img, &map, &rect(0.5, 0.5, 1.5, 1.5), None), "overlapping the image");
+        assert!(image_emits(&img, &map, &rect(-1.0, -1.0, 0.5, 0.5), None), "touching the image corner");
+        assert!(!image_emits(&img, &map, &rect(3.0, 3.0, 4.0, 4.0), None), "entirely outside the image");
     }
 
     #[test]

@@ -266,6 +266,55 @@ fn a_culled_mark_does_not_get_a_link_annotation() {
     );
 }
 
+/// A window picked in a turned view is square to that view: the plot turns by the window's
+/// twist, so hatch generation must cover the drawing area the turned window shows (#4320).
+#[test]
+fn a_window_with_its_own_twist_keeps_its_hatch() {
+    // The window in each view covers the same drawing area [100, 200] x [0, 50].
+    for (twist, window) in [(0.0, [[100.0, 0.0], [200.0, 50.0]]), (90.0, [[-50.0, 100.0], [0.0, 200.0]]), (-90.0, [[0.0, -200.0], [50.0, -100.0]])] {
+        let mut d = Drawing::new_metric();
+        d.layers.push(Layer { name: "Hatch".into(), ..Layer::default() });
+        d.add(&Space::Model, Common { layer: "Hatch".into(), ..Common::default() }, EntityKind::Hatch(hatch((110.0, 10.0, 120.0, 20.0), 1.0)))
+            .unwrap();
+        d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(105.0, 15.0, 0.0), b: Vec3::new(125.0, 15.0, 0.0) })).unwrap();
+        let o = json!({
+            "compress": false, "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10],
+            "window": window, "twist": twist,
+        });
+        let doc = crate::pdf_read::read(&plotter::plot(&d, &Space::Model, &o).unwrap());
+        let ocgs: Vec<&str> = doc.ocgs.iter().map(|g| g.name.as_str()).collect();
+        assert!(ocgs.contains(&"Hatch"), "twist {twist}: the hatch's layer was culled: {ocgs:?}");
+        // The line is one path; the hatch's pattern lines add many more.
+        let marks = crate::pdf_read::drawn(doc.content()).iter().filter(|o| o.op == "m").count();
+        assert!(marks > 1, "twist {twist}: the hatch was not generated ({marks} marks)");
+    }
+}
+
+/// A mark inside the plot rectangle's corner but outside the turned window polygon opens no PDF
+/// layer, while a thick stroke reaching the polygon's edge from outside is kept (#4320).
+#[test]
+fn a_mark_in_the_clip_corner_outside_the_turned_window_opens_no_layer() {
+    let mut d = Drawing::new_metric();
+    d.layers.push(Layer { name: "Corner".into(), ..Layer::default() });
+    d.layers.push(Layer { name: "Edge".into(), ..Layer::default() });
+    let line = |a: (f64, f64), b: (f64, f64)| EntityKind::Line(Line { a: Vec3::new(a.0, a.1, 0.0), b: Vec3::new(b.0, b.1, 0.0) });
+    // The 45-degree turned window [0, 100]^2 is a diamond in the plot rectangle: (-40, 50) is
+    // inside the rectangle's bounds but 40 drawing units outside the diamond.
+    d.add(&Space::Model, Common { layer: "Corner".into(), ..Common::default() }, line((-40.0, 50.0), (-38.0, 52.0))).unwrap();
+    // 0.3 drawing units (1.14 pt at the fit scale) below the window edge, with a 1 mm stroke
+    // whose half-width (1.42 pt) reaches the polygon: kept, not a false cull.
+    let thick = Common { layer: "Edge".into(), lineweight: Lineweight::Mm100(100), ..Common::default() };
+    d.add(&Space::Model, thick, line((40.0, -0.3), (60.0, -0.3))).unwrap();
+    let o = json!({
+        "compress": false, "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10],
+        "window": [[0, 0], [100, 100]], "modelView": {"twist": std::f64::consts::FRAC_PI_4, "center": [0.0, 0.0]},
+    });
+    let doc = crate::pdf_read::read(&plotter::plot(&d, &Space::Model, &o).unwrap());
+    let ocgs: Vec<&str> = doc.ocgs.iter().map(|g| g.name.as_str()).collect();
+    assert!(!ocgs.contains(&"Corner"), "a mark in the rectangle's corner outside the turned window opened a layer: {ocgs:?}");
+    assert!(ocgs.contains(&"Edge"), "a stroke reaching the turned window from outside was culled: {ocgs:?}");
+}
+
 fn raster_image(path: &str, insert: (f64, f64), u: (f64, f64), v: (f64, f64), size: (f64, f64), clip: Vec<Vec2>, clipping: bool) -> Image {
     Image {
         insert: Vec3::new(insert.0, insert.1, 0.0),
