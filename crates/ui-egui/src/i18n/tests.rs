@@ -146,6 +146,8 @@ fn missing_property_labels(language: &str) -> Vec<String> {
         .collect()
 }
 
+/// The command labels, menu names, tool names and snap mode names that `language`'s catalog has no
+/// row for.
 fn missing_commands_menus_tools_and_snap_labels(language: &str) -> Vec<String> {
     let catalog = catalog(language).unwrap();
     let mut sources = BTreeSet::new();
@@ -170,6 +172,7 @@ fn missing_commands_menus_tools_and_snap_labels(language: &str) -> Vec<String> {
     sources.into_iter().filter(|s| !s.is_empty() && !catalog.contains_key(&("", *s))).map(str::to_string).collect()
 }
 
+/// The `tl!`/`tf!` literals of the listed UI source files that `language`'s catalog has no row for.
 fn missing_marked_ui_literals(language: &str) -> BTreeSet<String> {
     let catalog = catalog(language).unwrap();
     let modules = [
@@ -181,6 +184,7 @@ fn missing_marked_ui_literals(language: &str) -> BTreeSet<String> {
         "credits",
         "docking",
         "dialogs",
+        "saveas",
         "hatchdlg",
         "arraydlg",
         "aliasdlg",
@@ -855,6 +859,42 @@ fn chinese_menus_and_commands_are_fully_translated() {
     assert_eq!(missing_commands_menus_tools_and_snap_labels("zh"), Vec::<String>::new());
 }
 
+#[test]
+fn traditional_chinese_registration_locale_and_counts() {
+    assert!(Preference::for_picker().contains(&Preference::TraditionalChinese));
+    assert_eq!(Preference::parse("zh-TW"), Some(Preference::TraditionalChinese));
+    assert_eq!(Preference::TraditionalChinese.resolve(&[]), "zh-TW");
+    assert_eq!(Preference::Chinese.resolve(&[]), "zh");
+    assert_eq!(locale_language("zh-Hant"), Some("zh-TW"));
+    assert_eq!(locale_language("zh-TW"), Some("zh-TW"));
+    assert_eq!(locale_language("zh_TW.UTF-8"), Some("zh-TW"));
+    assert_eq!(locale_language("zh-HK"), Some("zh-TW"));
+    assert_eq!(locale_language("zh-MO"), Some("zh-TW"));
+    assert_eq!(locale_language("zh-TW-u-nu-hanidec"), Some("zh-TW"));
+    assert_eq!(locale_language("zh-Hans"), Some("zh"));
+    assert_eq!(locale_language("zh-Hans-TW"), Some("zh"));
+    assert_eq!(locale_language("zh-CN"), Some("zh"));
+    assert_eq!(locale_language("zh"), Some("zh"));
+    assert_eq!(Preference::Auto.resolve(&["zh-TW".into()]), "zh-TW");
+    assert_eq!(Preference::Auto.resolve(&["zh-Hant".into()]), "zh-TW");
+    let zh_tw = LANGUAGES.iter().find(|l| l.code == "zh-TW").unwrap();
+    assert_eq!(zh_tw.plural_forms, 2);
+    with_language("zh-TW", || {
+        assert_eq!(count(1, "{n} commit", "{n} commits"), "1 次提交");
+        assert_eq!(count(5, "{n} commit", "{n} commits"), "5 次提交");
+        assert_eq!(count(1, "{n} contributor", "{n} contributors"), "1 位貢獻者");
+        assert_eq!(count(2, "{n} contributor", "{n} contributors"), "2 位貢獻者");
+        assert_eq!(menu("Dimension"), "標註");
+        assert_eq!(menu("Draw"), "繪圖");
+        assert_eq!(menu("Edit"), "編輯");
+        assert_eq!(menu("Modify"), "修改");
+        assert_eq!(menu("View"), "檢視");
+        assert_eq!(t("Dimension"), "標註");
+        assert_eq!(t("Layers"), "圖層");
+        assert_eq!(t("Properties"), "性質");
+    });
+}
+
 /// Bosnian counts: 1, 21 `one`; 2–4, 22–24 (not 12–14) `few`; everything else `other`.
 #[test]
 fn bosnian_counts_take_one_few_other() {
@@ -1034,28 +1074,21 @@ fn arabic_tells_stretch_trim_and_point_from_their_neighbours() {
     }
 }
 
+/// The Dimension menu and 32 other rows read «تأشير» (marking) (#3081). Wipeout shared Clear's
+/// word, which is also Erase's, and Perpendicular shared Vertical's in the constraint list.
 #[test]
-fn traditional_chinese_hidden_until_catalog_wired_and_locale_distinguishes_from_simplified() {
-    assert!(!Preference::for_picker().contains(&Preference::TraditionalChinese));
-    assert_eq!(Preference::parse("zh-TW"), Some(Preference::TraditionalChinese));
-    assert_eq!(Preference::TraditionalChinese.resolve(&[]), "zh-TW");
-    assert_eq!(Preference::Chinese.resolve(&[]), "zh");
-
-    assert_eq!(locale_language("zh-Hant"), Some("zh-TW"));
-    assert_eq!(locale_language("zh-TW"), Some("zh-TW"));
-    assert_eq!(locale_language("zh_TW.UTF-8"), Some("zh-TW"));
-    assert_eq!(locale_language("zh-HK"), Some("zh-TW"));
-    assert_eq!(locale_language("zh-MO"), Some("zh-TW"));
-    assert_eq!(locale_language("zh-TW-u-nu-hanidec"), Some("zh-TW"));
-
-    assert_eq!(locale_language("zh-Hans"), Some("zh"));
-    assert_eq!(locale_language("zh-Hans-TW"), Some("zh"));
-    assert_eq!(locale_language("zh-CN"), Some("zh"));
-    assert_eq!(locale_language("zh"), Some("zh"));
-
-    // Before zh-TW's catalog is embedded, Auto keeps the existing Simplified Chinese fallback.
-    assert_eq!(Preference::Auto.resolve(&["zh-TW".into()]), "zh");
-    assert_eq!(Preference::Auto.resolve(&["zh-Hant".into()]), "zh");
+fn arabic_dimensions_wipeout_and_perpendicular_have_their_own_words() {
+    for row in include_str!("ar.tsv").lines().filter(|l| !l.starts_with('#')) {
+        assert!(!row.contains("تأشير"), "{row}");
+    }
+    assert_eq!(tr("ar", "Wipeout"), "حجب");
+    for (a, b) in [("Wipeout", "Erase"), ("Wipeout", "Clear"), ("Perpendicular", "Vertical")] {
+        // A missing row falls back to English, which differs too.
+        for key in [a, b] {
+            assert_ne!(tr("ar", key), key, "{key} is not translated");
+        }
+        assert_ne!(tr("ar", a), tr("ar", b), "{a} and {b} share a word");
+    }
 }
 
 #[test]

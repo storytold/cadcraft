@@ -21,20 +21,36 @@ mod battman;
 mod dimstyle;
 /// Named Viewports (View > Viewports > Named Viewports...).
 mod named_vports;
-/// The Text Style dialog (STYLE).
-mod textstyle;
+/// The Text Style dialog (STYLE) and dockable manager.
+pub(crate) mod textstyle;
+pub(crate) use textstyle::fonts as installed_fonts;
 
-/// Open the dialog for a typed or menu-invoked command. `None` if `id` has no dialog here or the
+/// Open a manager for a typed or menu-invoked command. `None` if `id` has no manager here or the
 /// call carries parameters.
 pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
-    if !params.is_null() {
+    if !params.is_null() && id != "ui.panel.textstyles" {
         return None;
+    }
+    // Both the command and the Window menu raise the same native panel. Outside a drawing
+    // workspace, keep the ordinary dialog available, as STYLESMANAGER does.
+    if matches!(id, "style" | "st" | "ui.panel.textstyles") {
+        if app.ui.start_tab || app.opening.busy() || app.session.docs.is_empty() {
+            // Automation must not unexpectedly open the fallback dialog.
+            if !params.is_null() {
+                return Some(Err("Text Style Manager requires an active drawing workspace.".into()));
+            }
+            app.ui.dialog = Some("textstyle".into());
+            return Some(Ok(Value::Null));
+        }
+        if app.ui.dialog.as_deref() == Some("textstyle") {
+            app.ui.dialog = None;
+        }
+        return Some(crate::docking::command(app, false, &json!({"operation":"open","panel":"textStyles"})));
     }
     let dialog = match id {
         "battman" => "battman",
         "linetype" | "lt" | "ltype" => "linetype",
         "ddptype" | "ptype" => "ptype",
-        "style" | "st" => "textstyle",
         "dimstyle" | "dimstyle.dimension" | "d" | "dst" | "ddim" => "dimstyle",
         "tablestyle" | "ts" => "tablestyle",
         "mleaderstyle" | "mls" => "mleaderstyle",
@@ -1199,7 +1215,7 @@ pub(crate) fn set_flag(ctx: &egui::Context, id: &str, on: bool) {
 const MODEL_AREAS: &[&str] = &["extents", "display", "limits", "window"];
 
 /// The Plot dialog's settings until OK.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct PlotState {
     generation: u32,
     /// The drawing it was opened on: another drawing opens the dialog afresh.
@@ -1276,6 +1292,20 @@ fn sync_sheets(sheets: &mut Vec<String>, target: &mut String, targets: &[String]
 /// sheet plots with its own page setup.
 fn sheets_params(sheets: &[String]) -> Value {
     json!({ "layouts": sheets, "device": "None" })
+}
+
+/// The `plot` parameters of the preview's image: with several sheets ticked those the shown sheet
+/// plots with, else the dialog's settings.
+fn preview_params(st: &PlotState, dpi: f64) -> Value {
+    if st.sheets.len() < 2 {
+        return plot_params(st, Some(dpi));
+    }
+    let mut p = sheets_params(std::slice::from_ref(&st.target));
+    if let Some(o) = p.as_object_mut() {
+        o.insert("output".into(), json!("png"));
+        o.insert("resolution".into(), json!(dpi));
+    }
+    p
 }
 
 /// A sheet's name in the interface language, as the tab bar shows it: only "Model" is translated.
@@ -1443,6 +1473,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
             copies: 1,
         }
     });
+    let before = st.clone();
     // Layouts deleted since the dialog was last open drop out of the ticked sheets.
     let current = app.session.layout_space().tab_name().to_string();
     if sync_sheets(&mut st.sheets, &mut st.target, &targets, &current) {
@@ -1470,6 +1501,11 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     let mut ok = temp::<bool>(ctx, PLOT_NOW) == Some(true);
     set_temp(ctx, PLOT_NOW, ok && unresolved);
     ok &= !unresolved;
+    // It plots the one sheet the preview showed, also with several ticked, and waits for the
+    // printers only while the dialog still holds what was shown.
+    let mut from_preview = ok;
+    // OK clicked in this frame, apart from a Print... that waited: it plots every ticked sheet.
+    let mut clicked = false;
     let (mut cancel, mut action, mut pick, mut preview) = (false, None, false, false);
     let mut menu = None;
     let center = ctx.content_rect().center();
@@ -1601,7 +1637,8 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                 cancel = ui.button(crate::tl!("Cancel")).clicked();
                 let plot = ui.add_enabled(!unresolved && sized, egui::Button::new(crate::tl!("OK")));
                 let why = if unresolved { crate::tl!("Looking for the system printers") } else { crate::tl!("Type a paper size first") };
-                ok |= plot.on_disabled_hover_text(why).clicked();
+                clicked = plot.on_disabled_hover_text(why).clicked();
+                ok |= clicked;
             });
         });
         if unresolved {
@@ -1611,6 +1648,16 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         }
     });
     set_temp(ctx, "plot_state", st.clone());
+    // An OK clicked in this frame is the user's own: it plots what the dialog holds, every ticked
+    // sheet, whether or not a Print... waited with it.
+    if clicked {
+        from_preview = false;
+    }
+    if st != before {
+        // What the preview showed is gone: a waiting Print... plots nothing, but an OK click stays.
+        set_temp(ctx, PLOT_NOW, false);
+        ok &= !from_preview;
+    }
     // The manager takes the dialog's place and brings it back, with these settings, when it closes.
     if let Some(change) = menu
         && plot_style_menu(app, ctx, &change, crate::plotstyles::Assign::PlotDialog, "plot")
@@ -1633,19 +1680,30 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         return action;
     }
     if preview {
+        if st.sheets.len() > 1
+            && let Ok(d) = app.session.doc()
+        {
+            // Its own page setup sizes and labels the image, as it plots with several ticked.
+            st.page = plot_page(d, &st.target);
+        }
         // A sheet about 1600 pixels on its long side.
         let long_in = st.page.width_mm.max(st.page.height_mm).max(1.0) / 25.4;
         let mut info = format!("{} · {}", st.target, st.page.paper);
         if st.page.landscape {
             info.push_str(" · landscape");
         }
-        crate::exchange::preview_plot(app, ctx, plot_params(&st, Some((1600.0 / long_in).clamp(50.0, 300.0))), info);
+        if st.sheets.len() > 1 {
+            info = crate::tf!("{sheet} (prints only this sheet)", sheet = info);
+        }
+        crate::exchange::preview_plot(app, ctx, preview_params(&st, (1600.0 / long_in).clamp(50.0, 300.0)), info);
         return action;
     }
     if ok {
+        // With several ticked, each sheet plots with its own page setup, also the one of a preview.
         let several = st.sheets.len() > 1;
-        let mut params = if several { sheets_params(&st.sheets) } else { plot_params(&st, None) };
-        let what = if several { crate::tf!("{n} sheets", n = st.sheets.len()) } else { st.target.clone() };
+        let sheets = if from_preview { std::slice::from_ref(&st.target) } else { st.sheets.as_slice() };
+        let mut params = if several { sheets_params(sheets) } else { plot_params(&st, None) };
+        let what = if sheets.len() > 1 { crate::tf!("{n} sheets", n = sheets.len()) } else { st.target.clone() };
         // The device as it is now, not as the dialog's device list (kept a while) last saw it: a
         // printer listed since prints rather than asking for a file, and one gone since (a user
         // plotter of that name, say) asks for one. The file type follows that device too.
@@ -1653,6 +1711,11 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         let found = cadcraft_engine::cmd::plotters::find_device(&st.page.device);
         let printer = !several && found.as_ref().is_some_and(|d| d.system);
         let ext = if several { "pdf" } else { found.as_ref().map_or("pdf", |d| d.output.as_str()) };
+        // Also with one sheet left (a plot from the preview): a file name of an image format is
+        // refused, as it is for the several sheets, rather than plotted as that image.
+        if several && let Some(o) = params.as_object_mut() {
+            o.insert("output".into(), json!("pdf"));
+        }
         if printer {
             if let Some(o) = params.as_object_mut() {
                 o.insert("copies".into(), json!(st.copies.max(1)));
@@ -1661,7 +1724,8 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         } else if app.services.pick_save.is_some() {
             let title = app.session.state().map(|s| s.title.clone()).unwrap_or_default();
             let stem = std::path::Path::new(&title).file_stem().map(|s| s.to_string_lossy().to_string()).filter(|s| !s.is_empty());
-            let suggested = format!("{}-{}.{ext}", stem.unwrap_or_else(|| "Drawing".into()), if several { "sheets" } else { st.target.as_str() });
+            let suggested =
+                format!("{}-{}.{ext}", stem.unwrap_or_else(|| "Drawing".into()), if sheets.len() > 1 { "sheets" } else { st.target.as_str() });
             // Cancelling the file dialog keeps the Plot dialog open with its settings.
             let _ = app.pick_then(Pick::Save(suggested), move |app, path| {
                 let mut params = params;
@@ -2009,6 +2073,50 @@ mod plot_dialog_tests {
         let log = app.session.log.len();
         plot_frame(&mut app, &ctx);
         assert!(app.session.log[log..].is_empty(), "nothing plotted: {:?}", &app.session.log[log..]);
+    }
+
+    /// Print... in the preview plots the sheet it showed, not every ticked one (#4514): the file the
+    /// dialog asks for is that sheet's.
+    #[test]
+    fn print_from_the_preview_plots_only_the_sheet_it_shows() {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+        let name = asked.clone();
+        let pick = move |suggested: &str| {
+            *name.borrow_mut() = suggested.to_string();
+            None
+        };
+        let services = crate::Services { pick_save: Some(Box::new(pick)), ..Default::default() };
+        let mut app = CadApp::new(Session::new(), services);
+        // Again if a test running beside this one opened a Plot dialog meanwhile: that opens this
+        // one afresh, which drops the Print....
+        loop {
+            let opened = PLOT_GEN.load(Ordering::Relaxed);
+            plot_frame(&mut app, &ctx);
+            let mut st = temp::<PlotState>(&ctx, "plot_state").unwrap();
+            (st.sheets, st.target) = (vec!["Model".into(), "Layout1".into()], "Layout1".into());
+            st.page = app.session.doc().unwrap().layout("Layout1").unwrap().page.clone();
+            // The image takes the sheet's saved setup too, its scale and margins among it.
+            let mut shown = preview_params(&st, 100.0);
+            shown.as_object_mut().unwrap().retain(|k, _| k != "output" && k != "resolution");
+            assert_eq!(shown, sheets_params(&["Layout1".into()]));
+            set_temp(&ctx, "plot_state", st);
+            set_flag(&ctx, PLOT_NOW, true);
+            plot_frame(&mut app, &ctx);
+            if PLOT_GEN.load(Ordering::Relaxed) == opened {
+                break;
+            }
+        }
+        assert!(asked.borrow().contains("Layout1"), "{asked:?}");
+        // A layout deleted since the preview showed it is not printed as another sheet.
+        asked.borrow_mut().clear();
+        let mut st = temp::<PlotState>(&ctx, "plot_state").unwrap();
+        (st.sheets, st.target) = (vec!["Deleted".into()], "Deleted".into());
+        set_temp(&ctx, "plot_state", st);
+        set_flag(&ctx, PLOT_NOW, true);
+        plot_frame(&mut app, &ctx);
+        assert_eq!(asked.borrow().as_str(), "");
     }
 
     /// The dialog left open on one drawing opens afresh on another, without that drawing's

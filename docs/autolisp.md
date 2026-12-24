@@ -148,6 +148,11 @@ it keeps them and their values. `entlast` and `entnext` see every change a routi
 own `entmake`, `entmod` and `entdel` included. `(getvar "HANDSEED")` is the next handle the
 drawing gives out, in hex.
 
+`entmake` and `entmod` take a group 6 linetype only when it is ByLayer, ByBlock or a linetype
+the drawing has, and answer nil otherwise: load a linetype before naming it. This includes
+`(entmake (entget e))` of an entity whose linetype the drawing has no record of. `entmod` still
+takes a list that keeps the entity's current linetype.
+
 Extended data (xdata) is the `-3` group, as in AutoCAD. `(entget ename '("APP" "PE_*"))` adds
 `(-3 ("APP" (1000 . "text") (1070 . 3) (1040 . 2.5) (1010 x y z) (1005 . "2A") …) …)` for the
 applications whose names match (any case, `wcmatch` wildcards; `'("*")` lists every
@@ -158,7 +163,9 @@ which replaces the data of the applications it names and removes one listed with
 in a file (`entmod` and `entmake` answer nil to a bad `-3`). Data the drawing writes from its
 own model is refused the same way: `ACAD` on a dimension, and on a leader an `ACAD` run with a
 `DSTYLE` list (`(1000 . "DSTYLE") (1002 . "{") …`), which holds the dimension-style overrides;
-the rest of a leader's `ACAD` data can be set and is kept. `(regapp "APP")` returns the name
+the rest of a leader's `ACAD` data can be set and is kept. On a hatch, `entmod` answers nil
+to a `-3` group that would add, change or remove `CADCRAFT_HATCH_FROZEN` (the frozen layers it
+is traced without). `(regapp "APP")` returns the name
 when it is new and nil when the drawing already has that application's xdata (or `regapp`
 registered it); saving writes an APPID record for every application with xdata anyway, and
 `tblsearch "APPID"` lists them.
@@ -191,7 +198,10 @@ default font; `AcadAnnotative` xdata in the `-3` group sets the annotative flag.
 use the style's name are redrawn, as when STYLE makes it. It returns nil and changes nothing for
 a missing group 70 or a name that is empty, invalid or already in use (any case); a shape-file
 record (70 bit 1); a height below 0, a width factor not above 0 or above 100, or an oblique
-angle beyond ±85° (STYLE's limits), or a value that isn't finite; a number in group 2, 3 or 4 or
+angle that is beyond ±85° (STYLE's limits) once it is wrapped to -180° to 180° (a slant of 345°,
+as a file may hold it, is -15°, and the style keeps -15°; the list returned is the one given,
+and any whole number of turns is wrapped, so a number typed in degrees by mistake is read as
+radians), or a value that isn't finite; a number in group 2, 3 or 4 or
 text in a numeric group; a `-3` group that is bad or names an application other than `ACAD` and
 `AcadAnnotative`; and a drawing that holds 100,000 text styles.
 
@@ -222,8 +232,13 @@ most 65,536 such names at once; at the limit `entnext` gives no new one (nil) un
 and make room.
 
 Non-graphic objects (the named object dictionary and its dictionaries, layouts, table records)
-are listed as a DXF file of the drawing holds them, pointers as entity names and group 5 (105 for a DIMSTYLE) as the
-object's own name. An object read from a file keeps that file's handle as its name, so
+are listed as a DXF file of the drawing holds them, pointers as entity names, group 5 (105 for a DIMSTYLE) as the
+object's own name, and the angles of a text style, view or viewport in radians, as `entmake` reads them. Versions up to
+0.22.1 listed these records' groups 50 and 51 (a text style's oblique angle, a view's twist, a
+viewport's snap and twist angles) in degrees as the file holds them, so a script written for
+that output reads a 30° twist as 0.52 now. To run on both, convert degrees with
+`(* a (/ pi 180.0))` where the list is the old one, which a script can tell by reading a record
+whose angle it knows (a view it made with `entmake`, say). Other records are listed as before. An object read from a file keeps that file's handle as its name, so
 `(handent "112C")` with a layer's handle from the file finds it; one the file didn't have gets a
 name of its own (from `7F00000000000000` up). The names of table records, blocks, the named
 object dictionary and its dictionaries' entries stay the same while the drawing is open, also

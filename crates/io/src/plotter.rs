@@ -19,6 +19,9 @@ use crate::{IoError, PdfOptions, Result, pdf};
 /// Largest PNG plot (pixels); larger sheets are drawn at a lower resolution.
 pub const MAX_PNG_PIXELS: f64 = 40.0e6;
 
+/// Longest side of a PNG plot (pixels); longer sheets are drawn at a lower resolution.
+const MAX_PNG_SIDE: u32 = 16384;
+
 /// Plot `space` with JSON options (the engine's `plot` hook): PDF unless `output` is `png` or
 /// `svg`. `margins: [l, b, r, t]` (mm) bound the printable area of this plot (model space or a
 /// layout).
@@ -26,8 +29,9 @@ pub fn plot(d: &Drawing, space: &Space, opts: &Value) -> Result<Vec<u8>> {
     plot_noted(d, space, opts).map(|(bytes, _)| bytes)
 }
 
-/// [`plot`], also returning what the plot draws short of the drawing because of a render limit,
-/// one note each ([`crate::undashed_note`]).
+/// [`plot`], also returning what the plot draws short of what was asked because of a limit, one
+/// note each: a PNG's lower resolution ([`resolution_note`]) and dashed runs drawn continuous
+/// ([`crate::undashed_note`]).
 pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, Vec<String>)> {
     pdf::validate_plot_offset_json(opts)?;
     let output = opts.get("output").and_then(Value::as_str).map(str::to_ascii_lowercase);
@@ -53,13 +57,32 @@ pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, 
         }
         _ => d,
     };
+    let mut resolution = None;
     let (bytes, undashed) = match output.as_deref() {
         None | Some("pdf") => pdf::plot_noted(d, space, opts)?,
-        Some("png") => png(d, space, opts)?,
+        Some("png") => {
+            let (bytes, undashed, note) = png(d, space, opts)?;
+            resolution = note;
+            (bytes, undashed)
+        }
         Some("svg") => svg(d, space, opts, background)?,
         Some(other) => return Err(IoError::Unsupported(other.to_string())),
     };
-    Ok((bytes, crate::undashed_note(undashed).into_iter().collect()))
+    Ok((bytes, resolution.into_iter().chain(crate::undashed_note(undashed)).collect()))
+}
+
+/// The note for a PNG plot of `width` x `height` pixels drawn at `used` dpi because `asked` dpi is
+/// past the size limits ([`MAX_PNG_PIXELS`], [`MAX_PNG_SIDE`]), or `None` when it was not lowered.
+fn resolution_note(asked: f64, used: f64, width: u32, height: u32) -> Option<String> {
+    (used < asked).then(|| {
+        // Rounded down, so a slightly lowered resolution never reads as the one asked for.
+        format!(
+            "PNG plotted at {} dpi instead of {} ({width} x {height} pixels): a PNG plot is limited to {} megapixels and {MAX_PNG_SIDE} pixels a side; plot to PDF for the full resolution",
+            used.floor(),
+            asked.ceil(),
+            MAX_PNG_PIXELS / 1.0e6
+        )
+    })
 }
 
 /// The `background` option of an SVG plot (`white` by default).
@@ -85,21 +108,23 @@ fn fit_scale(b: &Bounds2, sheet: &Sheet, o: &PdfOptions) -> f64 {
     pdf::plot_scale(b, sheet, o.fit != Some(false), o.scale)
 }
 
-/// The PNG plot and the dashed runs it drew continuous because of a dash limit.
-fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
+/// The PNG plot, the dashed runs it drew continuous because of a dash limit, and the note for a
+/// resolution lowered to fit the size limits.
+fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize, Option<String>)> {
     let o = pdf::with_saved_setup(d, space, &PdfOptions::from_json(opts));
     let (sheet, page) = sheet(d, space, &o)?;
     let dpi = opts.get("resolution").and_then(Value::as_f64).filter(|r| r.is_finite()).unwrap_or(300.0).clamp(50.0, 2400.0);
     // Pixels per paper unit, lowered so the image stays within the caps.
     let mut k = sheet.unit_mm / 25.4 * dpi;
     let (w, h) = (sheet.size.x * k, sheet.size.y * k);
-    let shrink = (MAX_PNG_PIXELS / (w * h).max(1.0)).sqrt().min(16384.0 / w.max(h).max(1.0)).min(1.0);
+    let shrink = (MAX_PNG_PIXELS / (w * h).max(1.0)).sqrt().min(f64::from(MAX_PNG_SIDE) / w.max(h).max(1.0)).min(1.0);
     if !(shrink.is_finite() && shrink > 0.0) {
         return Err(IoError::Format("the sheet is too large to plot as an image".into()));
     }
     k *= shrink;
-    let px = |v: f64| (v * k).round().clamp(1.0, 16384.0) as u32;
+    let px = |v: f64| (v * k).round().clamp(1.0, f64::from(MAX_PNG_SIDE)) as u32;
     let (width, height) = (px(sheet.size.x), px(sheet.size.y));
+    let note = resolution_note(dpi, dpi * shrink, width, height);
     let lineweights = o.lineweights.unwrap_or(if space.is_paper() { page.lineweights } else { true });
     let table = cadcraft_doc::plot_style_table(d, &page.plot_style_table).map(Arc::new);
     // Paper units per drawing unit: the fitted scale for model space or a fitted layout, else the
@@ -107,7 +132,8 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     let fit = matches!(space, Space::Model) || o.fit == Some(true);
     let window = o.window.filter(|w| !w.is_empty());
     // A layout over a saved window is placed like model space, the window on the printable area.
-    let placed = fit || window.is_some();
+    // So is a layout's extents (a saved "extents" plot area), centred or at the plot offset (#3821).
+    let placed = fit || window.is_some() || o.extents;
     // A model plot shows the saved view, twist included, as AutoCAD plots it.
     let twist = if matches!(space, Space::Model) { pdf::plot_view_twist(d, &o) } else { None };
     let window_twist = pdf::window_turn(&o, twist);
@@ -135,7 +161,7 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     cadcraft_render::pen::apply(&mut list, s * sheet.unit_mm);
     let (from, to) = if placed {
         // A window is placed like model space, whatever the space (as in PDF).
-        pdf::placement(if window.is_some() { &Space::Model } else { space }, &b, fit, &sheet, &o)
+        pdf::placement(if window.is_some() || o.extents { &Space::Model } else { space }, &b, fit, &sheet, &o)
     } else {
         (Vec2::ZERO, Vec2::ZERO)
     };
@@ -179,7 +205,7 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
         pm = raster::downscale_box(&pm, width, height, ss);
     }
     let png = raster::encode_png(&pm).ok_or_else(|| IoError::Format("render failed".into()))?;
-    Ok((png, list.undashed))
+    Ok((png, list.undashed, note))
 }
 
 /// The SVG plot and the dashed runs it drew continuous because of a dash limit.
@@ -286,6 +312,29 @@ mod tests {
         assert!(plot(&d, &layout, &json!({"output": "png", "resolution": f64::NAN, "margins": [1, 2, 3]})).is_ok());
         assert!(plot(&d, &Space::Model, &json!({"output": "dwf"})).is_err());
         assert!(plot(&d, &Space::Model, &json!({})).unwrap().starts_with(b"%PDF"));
+    }
+
+    /// A sheet past the size limits is drawn at a lower resolution, and the plot says so.
+    #[test]
+    fn a_png_plotted_below_the_asked_resolution_says_so() {
+        let d = drawing();
+        let notes = |resolution: u32, width: u32, height: u32| {
+            let opts = json!({"output": "png", "resolution": resolution, "width": width, "height": height, "landscape": false});
+            let (png, notes) = plot_noted(&d, &Space::Model, &opts).unwrap();
+            (png_size(&png), notes)
+        };
+        // An A1 sheet at 300 dpi would be 70 megapixels.
+        let ((w, h), n) = notes(300, 594, 841);
+        assert_eq!(n.len(), 1, "{n:?}");
+        assert!(n[0].starts_with("PNG plotted at 227 dpi instead of 300 "), "{n:?}");
+        assert!(n[0].contains(&format!("({w} x {h} pixels)")), "{n:?}");
+        // A long strip is limited by its side, not by its area.
+        let ((_, h), n) = notes(300, 100, 3000);
+        assert_eq!(h, 16384);
+        assert!(n.len() == 1 && n[0].starts_with("PNG plotted at 138 dpi instead of 300 "), "{n:?}");
+        // A sheet within the limits keeps its resolution and has no note.
+        let (size, n) = notes(300, 210, 297);
+        assert_eq!((size, n), ((2480, 3508), Vec::new()));
     }
 
     #[test]
@@ -613,6 +662,22 @@ mod tests {
         (row - 2..=row + 2).any(|r| (c0..=c1).any(|c| pm.pixel(c as u32, r as u32).is_some_and(|p| p.red() < 200)))
     }
 
+    /// The ink's bounding box in mm from the sheet's bottom-left corner, for failure messages.
+    fn ink_box(png: &[u8]) -> String {
+        let pm = tiny_skia::Pixmap::decode_png(png).unwrap();
+        let k = f64::from(pm.width()) / 297.0;
+        let (mut x0, mut x1, mut y0, mut y1) = (u32::MAX, 0, u32::MAX, 0);
+        for y in 0..pm.height() {
+            for x in 0..pm.width() {
+                if pm.pixel(x, y).is_some_and(|p| p.red() < 200) {
+                    (x0, x1, y0, y1) = (x0.min(x), x1.max(x), y0.min(y), y1.max(y));
+                }
+            }
+        }
+        let h = f64::from(pm.height());
+        format!("ink x {:.1}..{:.1} mm, y {:.1}..{:.1} mm", f64::from(x0) / k, f64::from(x1) / k, (h - f64::from(y1)) / k, (h - f64::from(y0)) / k)
+    }
+
     const LAYOUT_PNG: &str = r#"{"output": "png", "resolution": 100}"#;
 
     /// Without scale to fit, a saved window is still placed (centred on the printable area, 1:1) as PDF
@@ -624,6 +689,53 @@ mod tests {
         // The 100 mm line is centred on the sheet: 98.5 to 198.5 mm. At the origin it would end at 100 mm.
         assert!(inked(&png, 140.0, 160.0, 105.0), "the window's line crosses the sheet centre");
         assert!(!inked(&png, 10.0, 90.0, 105.0), "nothing at the sheet origin");
+    }
+
+    /// The saved layout of `layout_drawing` with its plot area changed to the extents (not a window).
+    fn extents_layout(center: bool, offset: [f64; 2]) -> Drawing {
+        let mut d = layout_drawing(false);
+        let page = &mut d.layouts.iter_mut().find(|l| l.name == "L1").unwrap().page;
+        page.plot_area = "extents".into();
+        page.center = center;
+        page.plot_offset = offset;
+        d
+    }
+
+    /// A saved extents plot area honours "Center the plot" in a PNG (#3821): the extents (-3,0)-(100,60)
+    /// are centred on the printable area, so the line at y = 30 (30 mm above the extents' bottom)
+    /// crosses the sheet centre at 105 mm, not the origin corner.
+    #[test]
+    fn png_centres_the_saved_extents() {
+        let d = extents_layout(true, [0.0; 2]);
+        let png = plot(&d, &Space::Paper("L1".into()), &serde_json::from_str(LAYOUT_PNG).unwrap()).unwrap();
+        assert!(inked(&png, 140.0, 160.0, 105.0), "the line sits at the sheet centre");
+        assert!(!inked(&png, 20.0, 90.0, 30.0), "nothing is left in the corner at the origin");
+    }
+
+    /// Not centred, the extents' lower-left corner goes to the printable corner moved by the plot
+    /// offset: (-3,0) at (10 + 20, 10 + 15) mm, so the line is 30 mm above 25 mm and spans 33 to 133 mm.
+    #[test]
+    fn png_places_the_saved_extents_at_the_plot_offset() {
+        let d = extents_layout(false, [20.0, 15.0]);
+        let png = plot(&d, &Space::Paper("L1".into()), &serde_json::from_str(LAYOUT_PNG).unwrap()).unwrap();
+        assert!(inked(&png, 60.0, 100.0, 55.0), "the line is at the offset: {}", ink_box(&png));
+        assert!(!inked(&png, 140.0, 160.0, 105.0), "and not at the centre");
+        assert!(!inked(&png, 140.0, 280.0, 55.0), "it ends at 133 mm");
+    }
+
+    /// The plain 1:1 plot of the sheet (`fit: false` with no scale) and the layout plot area keep
+    /// the layout's own origin, whatever the centre flag says.
+    #[test]
+    fn png_keeps_the_sheet_origin_for_the_plain_plot_and_the_layout_area() {
+        let sp = Space::Paper("L1".into());
+        let plain = plot(&extents_layout(true, [0.0; 2]), &sp, &json!({"output": "png", "resolution": 100, "fit": false})).unwrap();
+        let mut by_area = extents_layout(true, [20.0, 15.0]);
+        by_area.layouts.iter_mut().find(|l| l.name == "L1").unwrap().page.plot_area = "layout".into();
+        let area = plot(&by_area, &sp, &serde_json::from_str(LAYOUT_PNG).unwrap()).unwrap();
+        for png in [plain, area] {
+            assert!(inked(&png, 20.0, 90.0, 30.0), "the line is at the sheet origin: {}", ink_box(&png));
+            assert!(!inked(&png, 140.0, 160.0, 105.0));
+        }
     }
 
     /// An explicit scale overrides a saved scale to fit, and the PNG uses it.
