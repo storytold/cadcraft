@@ -1124,6 +1124,45 @@ fn insert_text_outlines(d: &Drawing, e: &Entity, ins: &cadcraft_doc::Insert, vie
     work.out
 }
 
+/// The first attribute definition of each tag in `block`, by its properties.
+pub(crate) fn attribute_definitions(block: Option<&std::sync::Arc<cadcraft_doc::Block>>) -> AttributeDefinitions<'_> {
+    let mut definitions = std::collections::BTreeMap::new();
+    for part in block.into_iter().flat_map(|b| b.entities.iter()) {
+        if let EntityKind::AttDef(definition) = &part.kind {
+            definitions.entry(cadcraft_doc::TagKey(&definition.tag)).or_insert(&part.common);
+        }
+    }
+    definitions
+}
+pub(crate) type AttributeDefinitions<'a> = std::collections::BTreeMap<cadcraft_doc::TagKey<'a>, &'a cadcraft_doc::Common>;
+
+/// Whether the attribute `a` of a block reference is drawn under `attmode` (ATTMODE), its block's
+/// definitions being `definitions`. `layer` is the layer the reference draws on and `outer` is
+/// what layer 0 means where the reference is; `frozen` are the layers frozen in the viewport.
+pub(crate) fn attribute_drawn(
+    d: &Drawing,
+    a: &cadcraft_doc::Attrib,
+    definitions: &AttributeDefinitions<'_>,
+    (layer, outer): (&str, &str),
+    attmode: i64,
+    frozen: &[String],
+) -> bool {
+    let definition = definitions.get(&cadcraft_doc::TagKey(&a.tag));
+    // Definition layer 0 inherits the reference's layer. An explicit layer 0 on the
+    // attribute stays on layer 0 where the reference is.
+    let layer = match a.props.layer.as_deref() {
+        Some("0") => outer,
+        Some(own) => own,
+        None => definition.map(|common| common.layer.as_str()).filter(|l| *l != "0").unwrap_or(layer),
+    };
+    // As the renderer draws it: an attribute a dynamic block's visibility state hides with
+    // its definition is not drawn, so it is not picked either.
+    cadcraft_render::attribute_shown(a.invisible, attmode)
+        && !a.modes.hidden
+        && definition.is_none_or(|common| common.visible)
+        && crate::snap::layer_drawn(d, layer, frozen)
+}
+
 /// Adds to `work.out` the text boxes of the block reference `ins`, drawn `depth` blocks down,
 /// placed in drawing coordinates by `to` (the placement of the references it is nested in). Each
 /// box is placed once, straight into drawing coordinates, so running out of work later never
@@ -1147,31 +1186,12 @@ fn reference_text_outlines<'a>(
     // The attributes ATTDISP shows, as the renderer draws them.
     let attmode = d.header.i64("ATTMODE", 1);
     let block = d.block(&ins.block);
-    let mut definitions = std::collections::BTreeMap::new();
-    for part in block.into_iter().flat_map(|b| b.entities.iter()) {
-        if let EntityKind::AttDef(definition) = &part.kind {
-            definitions.entry(cadcraft_doc::TagKey(&definition.tag)).or_insert(&part.common);
-        }
-    }
+    let definitions = attribute_definitions(block);
     for a in &ins.attribs {
         if !work.take() {
             return;
         }
-        let definition = definitions.get(&cadcraft_doc::TagKey(&a.tag));
-        // Definition layer 0 inherits the reference's layer. An explicit layer 0 on the
-        // attribute stays on layer 0 where the reference is.
-        let layer = match a.props.layer.as_deref() {
-            Some("0") => outer,
-            Some(own) => own,
-            None => definition.map(|common| common.layer.as_str()).filter(|l| *l != "0").unwrap_or(layer),
-        };
-        // As the renderer draws it: an attribute a dynamic block's visibility state hides with
-        // its definition is not drawn, so it is not picked either.
-        let shown = cadcraft_render::attribute_shown(a.invisible, attmode)
-            && !a.modes.hidden
-            && definition.is_none_or(|common| common.visible)
-            && d.layer(layer).is_none_or(cadcraft_doc::Layer::visible)
-            && !view.frozen().iter().any(|name| name.eq_ignore_ascii_case(layer));
+        let shown = attribute_drawn(d, a, &definitions, (layer, outer), attmode, view.frozen());
         if let Some(o) = shown.then(|| attribute_box(d, a)).flatten() {
             work.out.push(o.into_iter().map(|q| to.apply(q)).collect());
         }
@@ -1189,7 +1209,7 @@ fn reference_text_outlines<'a>(
         if depth > 0 && !work.take() {
             break;
         }
-        if view.leaves_out(be) || !part_drawn(d, layer, be) {
+        if !crate::snap::drawn_inside(d, be, layer, view.frozen()) {
             continue;
         }
         match &be.kind {
@@ -1361,7 +1381,15 @@ pub(crate) fn last_in(store: &cadcraft_doc::EntityStore, space: &Space, frozen: 
     store.iter_rev().find(|e| !kept_as_read(&e.kind) && !is_sheet_viewport(space, e) && !on_frozen_layer(frozen, e)).map(|e| e.handle)
 }
 
-/// Whether a selection can take `e`: the drawing shows it ([`Drawing::is_visible`]), it is not
+/// Whether the drawing shows `e`: it is visible ([`Drawing::is_visible`]), or it is a block
+/// reference on a layer that is off whose block has something on a layer of its own that is on,
+/// which the renderer still draws. `frozen` are the layers frozen in the viewport looked through;
+/// whether the layer of `e` itself is one of them is the caller's to check.
+pub(crate) fn shown(d: &Drawing, e: &Entity, frozen: &[String]) -> bool {
+    d.is_visible(e) || matches!(&e.kind, EntityKind::Insert(ins) if d.in_extents(e) && crate::snap::reference_draws(d, &e.common.layer, ins, frozen))
+}
+
+/// Whether a selection can take `e`: the drawing shows it ([`shown`]), it is not
 /// on one of the layers in `frozen`, the layers frozen in the layout viewport the selection is
 /// made through ([`crate::DocState::viewport_frozen`]; empty anywhere else), and commands can
 /// edit it. A viewport shows model space, so `frozen` goes with a selection in model space only.
@@ -1369,8 +1397,8 @@ pub(crate) fn last_in(store: &cadcraft_doc::EntityStore, space: &Space, frozen: 
 /// another record CADCraft keeps as it was read) is drawn and snapped to, but never
 /// selected: commands can't edit it, and saving writes its record as it was read.
 pub(crate) fn selectable(d: &Drawing, space: &Space, e: &Entity, frozen: &[String]) -> bool {
-    d.is_visible(e)
-        && !on_frozen_layer(frozen, e)
+    !on_frozen_layer(frozen, e)
+        && shown(d, e, frozen)
         && (!kept_as_read(&e.kind) || (proxies_pickable() && is_drawn_proxy(&e.kind)))
         && !is_sheet_viewport(space, e)
 }

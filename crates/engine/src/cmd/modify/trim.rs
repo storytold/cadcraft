@@ -39,32 +39,45 @@ pub(crate) fn edge_segments_over(s: &Session, edges: Edges, exclude: Handle, ove
     // every reference of the space on every preview, so a bound for each reference alone would
     // leave the whole look unbounded. References past the bound give no edges inside them.
     let mut budget = crate::snap::MAX_BLOCK_LEAVES;
-    let mut add = |kind: &EntityKind| {
+    let mut add = |kind: &EntityKind, layer: &str| {
         push_edge(&mut out, d, kind, edges.implied, None);
         // A block reference is an edge by what it draws: the objects inside it that are drawn,
         // nested references expanded, each placed by the reference and giving the edges the same
         // object gives outside a block. The reference's own attributes are not among them.
         if let EntityKind::Insert(ins) = kind {
-            crate::snap::reference_leaves(d, ins, &mut budget, &mut |part, place| push_edge(&mut out, d, part, edges.implied, Some(place)));
+            crate::snap::reference_leaves(d, ins, layer, &mut budget, &mut |part, place| push_edge(&mut out, d, part, edges.implied, Some(place)));
         }
     };
     // An object is an edge when it is one of `edges.only` (all of them: `None`). A trim leaves
     // its first piece under the object's handle and the others under new ones, so only the first
     // stays one of the picked edges, as in a run of trims on the drawing itself.
     let is_edge = |h: &Handle| edges.only.is_none_or(|es| es.contains(h));
+    // Whether a reference on a layer that is off draws anything is asked once for each block and
+    // layer, within one bound of its own: a layer of furniture turned off can hold thousands of
+    // references, and they must not use up the edges of those that are on.
+    let mut looked = crate::snap::MAX_BLOCK_LEAVES;
+    let mut drawn = std::collections::HashMap::new();
     let mut visit = |e: &Entity| {
-        if !d.is_visible(e) {
+        let shown = d.is_visible(e)
+            || match &e.kind {
+                EntityKind::Insert(ins) if d.in_extents(e) => {
+                    let (block, layer) = (ins.block.to_ascii_lowercase(), e.common.layer.to_ascii_lowercase());
+                    *drawn.entry((block, layer)).or_insert_with(|| crate::snap::reference_draws_within(d, &e.common.layer, ins, &[], &mut looked))
+                }
+                _ => false,
+            };
+        if !shown {
             return;
         }
         match overlay.get(&e.handle) {
             Some(pieces) => {
                 for (h, k) in pieces {
                     if *h != exclude && is_edge(h) {
-                        add(k);
+                        add(k, &e.common.layer);
                     }
                 }
             }
-            None if e.handle != exclude && is_edge(&e.handle) => add(&e.kind),
+            None if e.handle != exclude && is_edge(&e.handle) => add(&e.kind, &e.common.layer),
             None => {}
         }
     };
