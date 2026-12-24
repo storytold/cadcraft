@@ -60,9 +60,13 @@ static CONTROLLED_READ: OnceLock<ControlledRead> = OnceLock::new();
 
 /// Install the [`ControlledRead`] (optional: without it [`read_file_with`] uses
 /// [`IoHooks::read`], which can only be stopped before and after it runs). Only
-/// [`read_file_with`] uses it; [`read_file`] and every other read keep [`IoHooks::read`].
+/// [`read_file_with`] uses it, for the drawing and its xrefs; [`read_file`] and every other read
+/// keep [`IoHooks::read`].
 pub fn set_controlled_read(f: ControlledRead) {
     let _ = CONTROLLED_READ.set(f);
+}
+pub(crate) fn controlled_read() -> Option<ControlledRead> {
+    CONTROLLED_READ.get().copied()
 }
 
 /// The end of the message of a read stopped by its [`ReadControl`] ([`read_file_with`]).
@@ -542,6 +546,8 @@ pub struct ReadFile {
     name: String,
     path: Option<String>,
     disk: Option<crate::disk_stamp::DiskStamp>,
+    /// What loading its xrefs did, when the read loaded them ([`read_file_with`]).
+    xrefs: Option<super::blocks::xref::LoadedOnRead>,
 }
 
 /// Read and decode `path` (the slow half of `OPEN {path}`). Needs no session; runs anywhere.
@@ -549,10 +555,11 @@ pub fn read_file(path: &std::path::Path) -> std::result::Result<ReadFile, String
     read_file_in(path, None)
 }
 
-/// [`read_file`], reporting its stages to `control` and stopping with an error ending in
-/// [`OPEN_CANCELLED`] once `control` is cancelled. A read cancelled before its last check leaves
-/// nothing behind: the folder searched for the drawing's fonts is added only after that check, so a
-/// Cancel that comes later lets the read finish with the folder already added.
+/// [`read_file`], which also loads the drawing's xrefs (a survey attached to a small plan can take
+/// far longer to read than the plan), reporting its stages to `control` and stopping with an error
+/// ending in [`OPEN_CANCELLED`] once `control` is cancelled. A read cancelled before its last check
+/// leaves nothing behind: the folder searched for the drawing's fonts is added only after that
+/// check, so a Cancel that comes later lets the read finish with the folder already added.
 pub fn read_file_with(path: &std::path::Path, control: &ReadControl) -> std::result::Result<ReadFile, String> {
     read_file_in(path, Some(control))
 }
@@ -588,11 +595,15 @@ fn read_file_in(path: &std::path::Path, given: Option<&ReadControl>) -> std::res
     }
 }
 
-/// Loads what the drawing at `i`, just opened, refers to: its XREFs, then its images. The spatial
-/// index building since it opened measured it without them; where they changed what it measures it
-/// is no longer used, and one is started with them (otherwise this starts nothing).
-fn load_referenced(s: &mut Session, i: usize) {
-    super::blocks::xref::after_open(s, i);
+/// Loads what the drawing at `i`, just opened, refers to: its XREFs (unless its read loaded them:
+/// `xrefs` is then what that did), then its images. The spatial index building since it opened
+/// measured it without what is loaded here; where that changed what it measures it is no longer
+/// used, and one is started with it (otherwise this starts nothing).
+fn load_referenced(s: &mut Session, i: usize, xrefs: Option<&super::blocks::xref::LoadedOnRead>) {
+    match xrefs {
+        Some(loaded) => super::blocks::xref::opened_with(s, i, loaded),
+        None => super::blocks::xref::after_open(s, i),
+    }
     super::image::after_open(s, i);
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(st) = s.docs.get(i) {
@@ -602,9 +613,9 @@ fn load_referenced(s: &mut Session, i: usize) {
 
 /// Add a [`read_file`] result to the session as the active drawing: the fast half of OPEN.
 pub fn finish_open(s: &mut Session, f: ReadFile) -> Result<Value> {
-    let ReadFile { drawing, binary_dxf, name, path, disk } = f;
+    let ReadFile { drawing, binary_dxf, name, path, disk, xrefs } = f;
     let i = add_read(s, drawing, binary_dxf, &name, path, disk);
-    load_referenced(s, i);
+    load_referenced(s, i, xrefs.as_ref());
     Ok(opened(s, i, true))
 }
 
@@ -615,14 +626,15 @@ fn read_bytes(bytes: &[u8], name: &str, path: Option<String>) -> Result<ReadFile
 
 /// [`read_bytes`] with a [`ReadControl`] (`given`), passed to the [`ControlledRead`] when one is
 /// installed (which checks it before it starts) and checked after the format reader: a cancelled
-/// read returns an error before the drawing's folder is added to the font search. Without a
-/// control the format reader is [`IoHooks::read`], as before #3830.
+/// read returns an error before the drawing's folder is added to the font search. A read with a
+/// control also loads the drawing's xrefs. Without a control the format reader is
+/// [`IoHooks::read`], as before #3830.
 fn read_bytes_with(bytes: &[u8], name: &str, path: Option<String>, given: Option<&ReadControl>) -> Result<ReadFile> {
     let plain = ReadControl::default();
     let control = given.unwrap_or(&plain);
-    let drawing = match super::exchange::open_pdf(bytes) {
+    let mut drawing = match super::exchange::open_pdf(bytes) {
         Some(result) => result.map_err(|e| bad("open", e))?,
-        None => match given.and(CONTROLLED_READ.get()) {
+        None => match given.and(controlled_read()) {
             Some(read) => read(bytes, name, control).map_err(|e| bad("open", e))?,
             None => {
                 let hooks = io().ok_or_else(|| bad("open", "file formats are not available in this build"))?;
@@ -637,6 +649,10 @@ fn read_bytes_with(bytes: &[u8], name: &str, path: Option<String>, given: Option
     // A file that isn't a drawing (an imported SVG) gives the drawing no file name: QSAVE then
     // asks where to save instead of exporting over the original.
     let path = path.filter(|p| is_drawing_file(p) && !bytes.starts_with(b"%PDF-"));
+    let xrefs = given.map(|control| super::blocks::xref::load_read(&mut drawing, path.as_deref(), control));
+    if control.cancelled() {
+        return Err(bad("open", OPEN_CANCELLED));
+    }
     // The SHX fonts its text styles name are looked for beside the drawing too.
     if let Some(dir) = path.as_deref().and_then(|p| std::path::Path::new(p).parent()) {
         // A bare file name is in the current folder.
@@ -654,7 +670,7 @@ fn read_bytes_with(bytes: &[u8], name: &str, path: Option<String>, given: Option
         }
     }
     let disk = path.as_ref().map(|_| crate::disk_stamp::DiskStamp::of(bytes));
-    Ok(ReadFile { drawing, binary_dxf: craft_dxf::is_binary(bytes), name: name.to_string(), path, disk })
+    Ok(ReadFile { drawing, binary_dxf: craft_dxf::is_binary(bytes), name: name.to_string(), path, disk, xrefs })
 }
 
 fn add_read(
@@ -703,7 +719,7 @@ fn add_read(
 }
 
 pub(crate) fn open_bytes(s: &mut Session, bytes: &[u8], name: &str, path: Option<String>) -> Result<usize> {
-    let ReadFile { drawing, binary_dxf, name, path, disk } = read_bytes(bytes, name, path)?;
+    let ReadFile { drawing, binary_dxf, name, path, disk, .. } = read_bytes(bytes, name, path)?;
     Ok(add_read(s, drawing, binary_dxf, &name, path, disk))
 }
 
@@ -745,7 +761,7 @@ fn run_open(s: &mut Session, p: &Value) -> Result<Value> {
             let bytes =
                 crate::capped_read::read_capped(std::path::Path::new(path), MAX_DRAWING_BYTES).map_err(|e| bad("open", format!("{path}: {e}")))?;
             let i = open_bytes(s, &bytes, path, Some(path.to_string()))?;
-            load_referenced(s, i);
+            load_referenced(s, i, None);
             return Ok(opened(s, i, true));
         }
         #[cfg(target_arch = "wasm32")]
@@ -755,7 +771,7 @@ fn run_open(s: &mut Session, p: &Value) -> Result<Value> {
     let bytes = base64_decode(data).ok_or_else(|| bad("open", "invalid base64"))?;
     let name = str_param(p, "name").unwrap_or("Drawing.dxf");
     let i = open_bytes(s, &bytes, name, None)?;
-    load_referenced(s, i);
+    load_referenced(s, i, None);
     Ok(opened(s, i, false))
 }
 
