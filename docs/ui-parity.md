@@ -155,7 +155,7 @@ dimensions are edited).
 | UNDO with Mark, Back, BEgin, End, Auto, Control | yes | count only, whole-document snapshots capped at 2,000 (`lib.rs:477`, `edit.rs:56`) |
 | SETVAR for every system variable | ~1,000 sysvars | about 60 session/header variables by name (`sysvars.rs`, counted 2026-10-10); [gaps.md](gaps.md) U10 counts about 150 with the dimension variables; not recounted |
 | Scripts (SCRIPT, `.scr`) | yes | the SCRIPT command runs a `.scr` file (#693); script text via CLI/MCP/control too |
-| Floating/docked command window, transparency, lines of history | yes | floating overlay, history lines setting |
+| Floating/docked command window, transparency, lines of history | yes | floating overlay, or a strip of its own below the drawing (`dockCommandLine`, Options ▸ Display); history lines setting |
 
 ## Chrome and palettes (≈ 45%)
 

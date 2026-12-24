@@ -125,7 +125,7 @@ fn spline_open(sp: &Spline) -> Spline {
     if sp.fit.len() >= 2 { sp.refit(&trim(&sp.fit), false) } else { Spline::from_control(trim(&sp.control), sp.degree) }
 }
 
-fn spline_to_poly(sp: &Spline, precision: usize) -> LwPolyline {
+pub(super) fn spline_to_poly(sp: &Spline, precision: usize) -> LwPolyline {
     let (lo, hi) = sp.domain();
     let n = (precision.clamp(1, 99) * sp.control.len().max(2)).min(MAX_GEN);
     let mut vs = (0..=n).map(|i| PolyVertex::new(sp.eval(lo + (hi - lo) * i as f64 / n as f64))).collect::<Vec<_>>();

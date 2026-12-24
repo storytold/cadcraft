@@ -1090,6 +1090,26 @@ pub struct NamedView {
     /// paper space view whose layout is not known).
     #[serde(default)]
     pub layout: Option<String>,
+    /// The 3D view the file gave (`None`: a plan view). It is only saved back: Restore shows the
+    /// plan view above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view3d: Option<View3d>,
+}
+
+/// A 3D view as its VIEW record gives it, for [`NamedView::view3d`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct View3d {
+    /// From the target towards the viewer.
+    pub direction: Vec3,
+    pub target: Vec3,
+    /// The view centre in display coordinates, whose origin is the target.
+    pub center: Vec2,
+    pub lens_length: f64,
+    pub front_clip: f64,
+    pub back_clip: f64,
+    /// Perspective (1), front clipping (2), back clipping (4), front clip not at the eye (16).
+    pub mode: i64,
 }
 
 /// One tiled model space viewport of a [`VportConfig`] (a VPORT table record): its corners as

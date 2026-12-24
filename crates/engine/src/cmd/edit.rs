@@ -486,6 +486,14 @@ fn cut_to_clip(s: &mut Session, hs: &[Handle], base: Option<Vec2>) -> Result<(us
         let msg = note.map_or_else(|| "Nothing was cut.".to_string(), |m| format!("{m} Nothing was cut."));
         return Ok((0, Some(msg)));
     }
+    // REFCLOSE gives pasted objects new source handles, so a cut label would lose its outline.
+    let d = s.doc()?;
+    if let Some(edit) = d.refedit.as_ref().filter(|r| r.xref.is_some())
+        && hs.iter().any(|&h| d.entity(h).is_some_and(|e| super::blocks::roomtag::is_label(e)) && edit.is_working(h))
+    {
+        let cmd = if base.is_some() { "cutbase" } else { "cutclip" };
+        return Err(bad(cmd, "cutting a room label during an xref edit would break its link. Use MOVE or cut in the source drawing."));
+    }
     let n = copy_to_clip(s, &hs, base)?;
     let d = s.doc_mut()?;
     for h in &hs {
