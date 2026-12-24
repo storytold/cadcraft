@@ -348,6 +348,7 @@ pub(super) fn stretch_grips(s: &mut Session, hot: &[(Handle, usize)], others: &[
     for (h, mut ne) in edits {
         if copy {
             let Some(sp) = d.space_of(h) else { continue };
+            crate::assoc::refresh_copy(&mut ne, d);
             let nh = d.new_handle();
             if let Some(st) = d.space_mut(&sp) {
                 super::blocks::roomtag::cut(&mut ne);

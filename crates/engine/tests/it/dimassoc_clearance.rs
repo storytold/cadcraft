@@ -394,3 +394,158 @@ fn a_refused_interactive_stretch_keeps_an_edit_made_meanwhile() {
     assert_eq!(dim(&s, h).p14, before.p14, "the refused stretch left the dimension as it was");
     assert!(s.doc().unwrap().layer("Meanwhile").is_some(), "the layer made meanwhile is still there");
 }
+
+/// The stored measurement follows a change of the DIMLFAC applied, by the dimension's own
+/// overrides or its style, as the file does; UNDO and REDO bring each value back.
+#[test]
+fn the_measurement_follows_a_change_of_dimlfac() {
+    // The factor set, and the one then applied: a negative one applies in paper space only.
+    for (paper, factor, applied) in [(false, 2.0, 2.0), (false, -2.0, 1.0), (true, -2.0, 2.0)] {
+        // Mode 2 attaches the dimension to the line. A reopened one has the block it was read with.
+        for (mode, reopened, edit) in [1, 2].into_iter().flat_map(|m| [false, true].into_iter().flat_map(move |r| (0..5).map(move |e| (m, r, e)))) {
+            let what = format!("paper {paper}, DIMLFAC {factor}, DIMASSOC {mode}, reopened {reopened}, edit {edit}");
+            let mut s = Session::new();
+            let show = |s: &mut Session| {
+                if paper {
+                    s.execute("layout.set", &json!({"name":"Layout1"})).unwrap();
+                }
+            };
+            show(&mut s);
+            s.execute("setvar", &json!({"name":"DIMASSOC", "value":mode})).unwrap();
+            s.execute("dimstyle", &json!({"name":"Other", "current":false, "DIMLFAC":factor})).unwrap();
+            s.execute("dimstyle", &json!({"name":"Used", "DIMLFAC":0.001})).unwrap();
+            let mut line = |a: [i32; 2], b: [i32; 2]| s.execute("line", &json!({"points":[a, b]})).unwrap()["handles"][0].clone();
+            let (level, upright, _) = (line([1000, 0], [1020, 0]), line([1000, 0], [1000, 20]), line([0, 0], [100, 0]));
+            let angle = handle(&s.execute("dimangular", &json!({"lines":[level, upright], "at":[1010, 10]})).unwrap());
+            let h = handle(&s.execute("dimlinear", &json!({"p1":[0,0], "p2":[100,0], "at":[50,15]})).unwrap());
+            if reopened {
+                let text = cadcraft_io::write_dxf(s.doc().unwrap());
+                s.open_drawing(cadcraft_io::read_dxf(text.as_bytes()).unwrap(), "reopened", None);
+                show(&mut s);
+                assert!(dim(&s, h).block.is_some(), "{what}: the block is kept");
+            }
+            let verify = |s: &Session, length: f64, step: &str| {
+                measured_as_saved(s, &format!("{what}: {step}"));
+                assert!((dim(s, h).measurement - length).abs() < 1e-9, "{what}: {} {step}", dim(s, h).measurement);
+                assert!((dim(s, angle).measurement - std::f64::consts::FRAC_PI_2).abs() < 1e-9, "{what}: the angle {step}");
+            };
+            verify(&s, 0.1, "as made");
+            let both = json!([h.hex(), angle.hex()]);
+            let (command, params) = match edit {
+                0 => ("properties.set", json!({"handles":both, "linearFactor":factor})),
+                1 => ("dimoverride", json!({"handles":both, "DIMLFAC":factor})),
+                2 => ("dimstyle", json!({"name":"Used", "DIMLFAC":factor})),
+                3 => ("properties.set", json!({"handles":both, "dimStyle":"Other"})),
+                // Another variable of the style leaves the value alone.
+                _ => ("dimstyle", json!({"name":"Used", "DIMDEC":1})),
+            };
+            let expected = if edit == 4 { 0.1 } else { 100.0 * applied };
+            s.execute(command, &params).unwrap();
+            verify(&s, expected, command);
+            s.execute("undo", &json!({})).unwrap();
+            verify(&s, 0.1, "after undo");
+            s.execute("redo", &json!({})).unwrap();
+            verify(&s, expected, "after redo");
+        }
+    }
+}
+
+/// A dimension copied by stretching its grip reports its own length; the original keeps its, and
+/// a dimension only moved keeps the value it had.
+#[test]
+fn a_grip_stretched_copy_reports_its_own_measurement() {
+    for mode in [1, 2] {
+        let what = format!("DIMASSOC {mode}");
+        let mut s = Session::new();
+        s.execute("setvar", &json!({"name":"DIMASSOC", "value":mode})).unwrap();
+        s.execute("setvar", &json!({"name":"DIMLFAC", "value":0.001})).unwrap();
+        s.execute("line", &json!({"points":[[0,0],[100,0]]})).unwrap();
+        let h = handle(&s.execute("dimlinear", &json!({"p1":[0,0], "p2":[100,0], "at":[50,15]})).unwrap());
+        let r = s.execute("grip.stretch", &json!({"grips":[[h.hex(), 1]], "delta":[40,0], "handles":[h.hex()], "copy":true})).unwrap();
+        let copy = Handle::parse_hex(r["handles"][0].as_str().unwrap()).unwrap();
+        assert_ne!(copy, h);
+        let verify = |s: &Session| {
+            measured_as_saved(s, &what);
+            assert!((dim(s, h).measurement - 0.1).abs() < 1e-9, "{what}: original {}", dim(s, h).measurement);
+            assert!((dim(s, copy).measurement - 0.14).abs() < 1e-9, "{what}: copy {}", dim(s, copy).measurement);
+        };
+        verify(&s);
+        s.execute("undo", &json!({})).unwrap();
+        assert!(s.doc().unwrap().entity(copy).is_none(), "{what}: undone");
+        s.execute("redo", &json!({})).unwrap();
+        verify(&s);
+        s.execute("move", &json!({"handles":[copy.hex()], "from":[0,0], "to":[7,3]})).unwrap();
+        verify(&s);
+    }
+}
+
+/// A small edit of a very long dimension updates its measurement at once.
+#[test]
+fn a_small_edit_of_a_long_dimension_updates_its_measurement() {
+    let mut s = Session::new();
+    s.execute("setvar", &json!({"name":"DIMASSOC", "value":1})).unwrap();
+    let h = handle(&s.execute("dimlinear", &json!({"p1":[0,0], "p2":[1_000_000,0], "at":[500_000,15]})).unwrap());
+    let before = dim(&s, h).measurement;
+    s.execute("grip.move", &json!({"handle":h.hex(), "index":1, "to":[1_000_000.000_5,0]})).unwrap();
+    let change = dim(&s, h).measurement - before;
+    assert!((change - 0.0005).abs() < 1e-6, "changed by {change}");
+}
+
+/// An angle is in radians: a small edit of one updates it however large the coordinates are.
+#[test]
+fn a_small_edit_of_an_angle_far_from_the_origin_updates_its_measurement() {
+    let mut s = Session::new();
+    s.execute("setvar", &json!({"name":"DIMASSOC", "value":1})).unwrap();
+    let (o, leg) = (1e9, 1e6);
+    let params = json!({"vertex":[o, o], "p1":[o + leg, o], "p2":[o, o + leg], "at":[o + 1000.0, o + 1000.0]});
+    let h = handle(&s.execute("dimangular", &params).unwrap());
+    let before = dim(&s, h).measurement;
+    s.execute("grip.move", &json!({"handle":h.hex(), "index":1, "to":[o + 1.0, o + leg]})).unwrap();
+    let change = dim(&s, h).measurement - before;
+    assert!((change + 1.0 / leg).abs() < 1e-8, "changed by {change}");
+}
+
+/// A point that moves by less than a rounding step of the coordinates still turns a short leg by
+/// more than the radian bound, so the angle is measured again.
+#[test]
+fn a_sub_micro_edit_of_a_short_leg_far_from_the_origin_updates_the_angle() {
+    let mut s = Session::new();
+    s.execute("setvar", &json!({"name":"DIMASSOC", "value":1})).unwrap();
+    let o = 5e6;
+    let params = json!({"vertex":[o, o], "p1":[o + 1.0, o], "p2":[o, o + 1.0], "at":[o + 2.0, o + 2.0]});
+    let h = handle(&s.execute("dimangular", &params).unwrap());
+    let before = dim(&s, h).measurement;
+    // The second leg end moves along x by a few rounding steps of `o`, under 4e-9 units.
+    let to = o + 4e-9;
+    let step = to - o;
+    assert!(step > 2e-9 && step < 4.4e-9, "moved by {step}");
+    s.execute("grip.move", &json!({"handle":h.hex(), "index":1, "to":[to, o + 1.0]})).unwrap();
+    let change = dim(&s, h).measurement - before;
+    assert!((change + step).abs() < 1e-10, "changed by {change}, moved by {step}");
+}
+
+/// A negative DIMLFAC applies in paper space only, so CHSPACE changes the measurement even when the
+/// dimension keeps its points; UNDO and REDO bring each value back.
+#[test]
+fn a_dimension_moved_to_the_other_space_reports_its_measurement_there() {
+    for (from, to, made, moved) in [("Layout1", "Model", 200.0, 100.0), ("Model", "Layout1", 100.0, 200.0)] {
+        let what = format!("from {from} to {to}");
+        let mut s = Session::new();
+        s.execute("layout.set", &json!({"name":from})).unwrap();
+        s.execute("setvar", &json!({"name":"DIMLFAC", "value":-2})).unwrap();
+        let h = handle(&s.execute("dimlinear", &json!({"p1":[0,0], "p2":[100,0], "at":[50,15]})).unwrap());
+        let verify = |s: &Session, length: f64, step: &str| {
+            let d = dim(s, h);
+            assert!((d.p13.x, d.p14.x) == (0.0, 100.0), "{what}: the points {step}");
+            assert!((measured_as_saved(s, &what) - length).abs() < 1e-9, "{what}: {} {step}", d.measurement);
+        };
+        verify(&s, made, "as made");
+        let r = s.execute("chspace", &json!({"handles":[h.hex()], "to":to})).unwrap();
+        assert_eq!(r["moved"], 1, "{what}");
+        verify(&s, moved, "after chspace");
+        s.execute("undo", &json!({})).unwrap();
+        verify(&s, made, "after undo");
+        s.execute("redo", &json!({})).unwrap();
+        verify(&s, moved, "after redo");
+    }
+}
