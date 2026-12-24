@@ -135,9 +135,11 @@ impl<'a> EdgeSet<'a> {
         let prims = kind.prims();
         let own = prims.iter().flat_map(prim_to_segments).fold(Bounds2::EMPTY, |b, sg| b.union(&reach(&sg)));
         // Splines and ellipses are flattened here and cut as the curves they are: with room to spare.
-        // Flattening a spline of thousands of spans can step over one; its control points hold it.
+        // The box takes in what flattening steps over: a span of a spline with thousands, which its
+        // control points hold, and the tip of a thin ellipse.
         let own = prims.iter().fold(own, |b, p| match p {
             Prim::Spline(sp) => b.union(&Bounds2::from_points(sp.control.iter().copied())),
+            Prim::Ellipse(e) => b.union(&e.bounds()),
             _ => b,
         });
         let near = own.expand((own.width() + own.height()) * 0.01 + 1e-3);

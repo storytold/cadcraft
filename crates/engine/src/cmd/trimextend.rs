@@ -177,16 +177,8 @@ fn picks_preview(
     px: f64,
 ) -> Vec<(Handle, EntityKind)> {
     let Ok(d) = s.doc() else { return Vec::new() };
-    if work.is_empty() {
-        return Vec::new();
-    }
-    let mut set = match EdgeSet::gather(s, edges, None) {
-        Ok(set) => set,
-        Err(e) => {
-            log::trace!("trim/extend: no edges: {e}");
-            return Vec::new();
-        }
-    };
+    // Gathered at the first pick that needs them: a window that crosses nothing asks on every move.
+    let mut edge_set: Option<EdgeSet> = None;
     let mut out = Vec::new();
     // Handles for the pieces a trim makes, apart from any in the drawing.
     let mut next = u64::MAX;
@@ -211,6 +203,16 @@ fn picks_preview(
                 .map(|(i, _)| i);
             let Some(i) = target else { continue };
             let Some((ph, piece)) = live.get(i).cloned() else { continue };
+            let set = match &mut edge_set {
+                Some(set) => set,
+                none => match EdgeSet::gather(s, edges, None) {
+                    Ok(set) => none.insert(set),
+                    Err(e) => {
+                        log::trace!("trim/extend: no edges: {e}");
+                        return Vec::new();
+                    }
+                },
+            };
             if extending {
                 match extend_kind(&piece, *x, &set.bounding(ph)) {
                     Ok(grown) => {
@@ -248,10 +250,8 @@ fn picks_preview(
 fn run_picks(s: &mut Session, work: Vec<(Handle, Vec<Vec2>)>, extending: bool, edges: Edges, quick: bool, tol: f64) -> Result<usize> {
     let mut n = 0;
     let mut last_err = None;
-    if work.is_empty() {
-        return Err(EngineError::Other("No objects found.".into()));
-    }
-    let mut set = EdgeSet::gather(s, edges, None)?;
+    // Gathered at the first pick that needs them, before anything has changed.
+    let mut edge_set: Option<EdgeSet> = None;
     for (h, picks) in work {
         // A block reference is refused without looking whether each pick is on it: that draws
         // everything in the block, at every place the fence crosses it.
@@ -272,6 +272,10 @@ fn run_picks(s: &mut Session, work: Vec<(Handle, Vec<Vec2>)>, extending: bool, e
                     .map(|(l, _)| l)
             };
             let Some(t) = target else { continue };
+            let set = match &mut edge_set {
+                Some(set) => set,
+                none => none.insert(EdgeSet::gather(s, edges, None)?),
+            };
             let cut = match s.doc()?.entity(t) {
                 Some(e) if !extending => set.cutting(t, &e.kind),
                 _ => set.bounding(t),
@@ -953,5 +957,28 @@ mod tests {
         };
         assert_eq!(kept("fence"), 1, "cut at the spike, not erased");
         assert_eq!(kept("fence"), kept("pick"));
+    }
+
+    /// The flattened form of a short arc at the tip of a very thin ellipse ends before the tip.
+    #[test]
+    fn a_fence_keeps_an_edge_at_the_tip_of_a_thin_elliptical_arc() {
+        let mut s = Session::new();
+        s.execute("ellipse", &json!({ "center": [0, 0], "major": [1000, 0], "ratio": 0.001, "start": -7.162, "end": 7.162 })).unwrap();
+        s.execute("line", &json!({ "points": [[999.99, -0.5], [999.99, 0.5]] })).unwrap();
+        s.execute("trim", &json!({ "mode": "quick", "fence": [[998, 0.05], [998, 0.08]] })).unwrap();
+        assert!(s.doc().unwrap().model.iter().any(|e| matches!(e.kind, EntityKind::Ellipse(_))), "cut at the edge, not erased");
+    }
+
+    /// A window near a text, but not on it, comes on every move of the cursor: it must not walk
+    /// the drawing for edges nothing will meet.
+    #[test]
+    fn a_window_that_crosses_nothing_does_not_gather_the_edges() {
+        let mut s = Session::new();
+        s.execute("text", &json!({ "at": [0, 0], "height": 1, "text": "I          I" })).unwrap();
+        for p in [json!({ "crossing": [[4, 0.4], [4.1, 0.5]] }), json!({ "crossing": [[400, 0], [401, 1]] })] {
+            GATHERED.set(0);
+            assert!(s.execute("trim", &p).is_err());
+            assert_eq!(GATHERED.get(), 0, "{p}");
+        }
     }
 }
