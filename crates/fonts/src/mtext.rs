@@ -464,7 +464,19 @@ fn split_thai(word: Vec<(Seg, usize)>) -> Vec<Vec<(Seg, usize)>> {
 /// Whether `t` is spread by `f`'s tracking. Right-to-left text is shaped as a whole, so it keeps
 /// its normal spacing.
 fn tracked(f: &Fmt, t: &str) -> bool {
-    (f.tracking - 1.0).abs() > 1e-9 && !crate::bidi::has_rtl(t)
+    (f.tracking - 1.0).abs() > 1e-9 && !decoded_rtl(t)
+}
+
+/// Whether `t` holds right-to-left text once its `%%` codes and `\U+XXXX` escapes are read: the
+/// characters tracking spreads are the decoded ones, not the spelling of the codes.
+fn decoded_rtl(t: &str) -> bool {
+    crate::bidi::has_rtl(t) || (t.contains(['%', '\\']) && crate::decode_controls(t).iter().any(|&(c, ..)| crate::bidi::is_rtl(c)))
+}
+
+/// Whether `seg` is text that decodes to no character (`%%u` alone, say): it draws nothing, so
+/// it neither ends a word's tracking nor settles the tracking owed before it.
+fn decodes_empty(seg: &Seg) -> bool {
+    matches!(seg, Seg::Text(t) if t.contains('%') && crate::decode_controls(t).is_empty())
 }
 
 /// `t` cut where tracking spreads it: each piece is a grapheme cluster (UAX #29), what a reader
@@ -485,6 +497,37 @@ fn track_clusters(t: &str) -> Vec<&str> {
         out.push(&t[start..]);
     }
     out
+}
+
+/// Text spread by tracking: its `%%` codes read before it is cut into clusters, since a cluster on
+/// its own is too short to hold one.
+struct Tracked {
+    /// The characters `t` stands for.
+    text: String,
+    /// For each character of `text`: its byte offset, and whether `%%u` / `%%o` under- or overline it.
+    rules: Vec<(usize, bool, bool)>,
+}
+
+impl Tracked {
+    fn new(t: &str) -> Self {
+        let mut out = Tracked { text: String::with_capacity(t.len()), rules: Vec::new() };
+        for (c, under, over) in crate::decode_controls(t) {
+            out.rules.push((out.text.len(), under, over));
+            out.text.push(c);
+        }
+        out
+    }
+
+    fn clusters(&self) -> Vec<&str> {
+        track_clusters(&self.text)
+    }
+
+    /// Whether any character at the bytes `from..to` (a cluster) is underlined, and whether any is
+    /// overlined: a toggle typed inside a cluster rules the whole of it.
+    fn rules_in(&self, from: usize, to: usize) -> (bool, bool) {
+        let i = self.rules.partition_point(|&(start, ..)| start < from);
+        self.rules.iter().skip(i).take_while(|&&(start, ..)| start < to).fold((false, false), |(u, o), &(_, under, over)| (u || under, o || over))
+    }
 }
 
 /// Each cluster's normal advance in `f`: what it adds to the width of the text when followed by
@@ -508,7 +551,7 @@ fn text_width_in(f: &Fmt, t: &str) -> f64 {
     if !tracked(f, t) {
         return text_width(&f.font, t, f.height, f.wf);
     }
-    let advances = track_advances(f, &track_clusters(t));
+    let advances = track_advances(f, &Tracked::new(t).clusters());
     match advances.split_last() {
         Some((last, steps)) => steps.iter().sum::<f64>() * f.tracking + last,
         None => 0.0,
@@ -517,7 +560,7 @@ fn text_width_in(f: &Fmt, t: &str) -> f64 {
 
 /// Whether `seg` is right-to-left text, which tracking leaves as it is (see [`tracked`]).
 fn seg_rtl(seg: &Seg) -> bool {
-    matches!(seg, Seg::Text(t) if crate::bidi::has_rtl(t))
+    matches!(seg, Seg::Text(t) if decoded_rtl(t))
 }
 
 /// The width of a space between words in format `f`, tracked like any character, except next to
@@ -535,16 +578,20 @@ fn space_width_in(f: &Fmt, before: Option<&Seg>, after: &[(Seg, usize)]) -> f64 
 /// own width, so a line still ends where its last character does.
 fn seg_trail(seg: &Seg, f: &Fmt) -> f64 {
     match seg {
-        Seg::Text(t) if tracked(f, t) => track_clusters(t).last().map_or(0.0, |c| text_width(&f.font, c, f.height, f.wf) * (f.tracking - 1.0)),
+        Seg::Text(t) if tracked(f, t) => {
+            Tracked::new(t).clusters().last().map_or(0.0, |c| text_width(&f.font, c, f.height, f.wf) * (f.tracking - 1.0))
+        }
         _ => 0.0,
     }
 }
 
 /// The width of a word's segments set one after the other, each in its format: the tracking after
-/// every segment but the last counts.
+/// every segment but the last one that draws something counts (a segment that decodes to no
+/// character, see [`decodes_empty`], has nothing after it to track).
 fn run_width<'f>(segments: &[(Seg, usize)], fmt: impl Fn(usize) -> &'f Fmt) -> f64 {
     let widths: f64 = segments.iter().map(|(segment, format)| seg_width(segment, fmt(*format))).sum();
-    let trails: f64 = segments.iter().rev().skip(1).map(|(segment, format)| seg_trail(segment, fmt(*format))).sum();
+    let trails: f64 =
+        segments.iter().filter(|(segment, _)| !decodes_empty(segment)).rev().skip(1).map(|(segment, format)| seg_trail(segment, fmt(*format))).sum();
     widths + trails
 }
 
@@ -583,9 +630,13 @@ fn seg_shape(seg: &Seg, format: &Fmt, origin_x: f64, budget: &Allowance) -> Shap
     match seg {
         Seg::Text(text) if tracked(format, text) => {
             // Each character where its tracked advance puts it.
-            let clusters = track_clusters(text);
+            let text = Tracked::new(text);
+            let clusters = text.clusters();
+            let mut spans = Vec::with_capacity(clusters.len());
+            let mut start = 0;
             let mut at = origin_x;
             let mut spent = 0;
+            let (mut was_under, mut was_over) = (false, false);
             for (cluster, advance) in clusters.iter().zip(track_advances(format, &clusters)) {
                 if !budget.covers(spent) {
                     break;
@@ -593,8 +644,17 @@ fn seg_shape(seg: &Seg, format: &Fmt, origin_x: f64, budget: &Allowance) -> Shap
                 let piece = put(cluster, height, Vec2::new(at, 0.0));
                 spent += Allowance::cost(&piece);
                 out.extend(piece);
+                let (under, over) = text.rules_in(start, start + cluster.len());
+                // A line starts where the rule turns on and costs its two end points, kept twice
+                // like any others; a run of ruled clusters is one line.
+                spent += 4 * (usize::from(under && !was_under) + usize::from(over && !was_over));
+                (was_under, was_over) = (under, over);
+                let end = if under || over { at + text_width(&format.font, cluster, height, format.wf) } else { at };
+                spans.push((at, end, under, over));
+                start += cluster.len();
                 at += advance * format.tracking;
             }
+            out.strokes.extend(crate::decorations(&spans, height));
         }
         Seg::Text(text) => out.extend(put(text, height, Vec2::new(origin_x, 0.0))),
         Seg::Stack(top, bottom, sep) => {
@@ -765,9 +825,15 @@ fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64) -> Vec<Line
                     }
                     pending_space = None;
                     for (segment, format) in segments {
-                        settle(&mut line);
+                        // A segment that draws nothing leaves the tracking before it pending.
+                        let empty = decodes_empty(segment);
+                        if !empty {
+                            settle(&mut line);
+                        }
                         let segment_width = seg_width(segment, fmt(*format));
-                        line.trail = seg_trail(segment, fmt(*format));
+                        if !empty {
+                            line.trail = seg_trail(segment, fmt(*format));
+                        }
                         line.max_h = line.max_h.max(fmt(*format).height);
                         let at = line.chars;
                         let plain = seg_plain(segment);
@@ -956,6 +1022,46 @@ mod tests {
         }
     }
 
+    /// Tracked `%%` codes stand for the same characters as untracked ones, and `%%u` / `%%o` draw
+    /// the line `\L` / `\O` do (#4693).
+    #[test]
+    fn tracked_control_codes_draw_as_what_they_stand_for() {
+        let cases = [("45%%d C", "45° C"), ("%%p5 100%%%", "±5 100%"), ("%%c10%%065B", "⌀10AB"), ("%%uWW", "\\LWW"), ("%%oWW", "\\OWW")];
+        for para in ["", "\\pxi0;"] {
+            for (coded, plain) in cases {
+                let strokes = |text: &str| lay(&format!("{para}\\T2;{text}"), 0.0).strokes;
+                let (coded_strokes, plain_strokes) = (strokes(coded), strokes(plain));
+                assert_eq!(coded_strokes.len(), plain_strokes.len(), "{para}{coded}");
+                let near = |(a, b): (&Vec2, &Vec2)| (*a - *b).len() < 1e-6;
+                assert!(coded_strokes.concat().iter().zip(&plain_strokes.concat()).all(near), "{para}{coded}");
+            }
+        }
+    }
+
+    /// `%%u` around part of a tracked word underlines that part in one line, from its first
+    /// character to the end of its last (#4693).
+    #[test]
+    fn a_tracked_underline_covers_only_the_characters_between_its_codes() {
+        let whole = lay("\\T2;ABCD", 0.0).strokes;
+        let ruled = lay("\\T2;A%%uBC%%uD", 0.0).strokes;
+        let (glyphs, rules) = ruled.split_at(whole.len());
+        assert_eq!(glyphs, whole, "the characters stay where they are");
+        let [rule] = rules else { panic!("one line: {rules:?}") };
+        let end = |s: &str| lay(s, 0.0).bounds.max.x;
+        assert!(rule[0].x > end("\\T2;A"), "{rule:?}");
+        assert!((rule[1].x - end("\\T2;ABC")).abs() < 1e-6, "{rule:?}");
+    }
+
+    /// A toggle typed inside a tracked cluster rules the whole cluster: `%%u` between a letter and
+    /// its vowel sign still draws the line.
+    #[test]
+    fn a_toggle_inside_a_tracked_cluster_rules_the_cluster() {
+        for (coded, plain) in [("\u{915}%%u\u{93E}%%u", "\u{915}\u{93E}"), ("\u{915}%%o\u{93E}%%o", "\u{915}\u{93E}")] {
+            let ruled = lay(&format!("\\T2;{coded}"), 0.0).strokes.len();
+            assert_eq!(ruled, lay(&format!("\\T2;{plain}"), 0.0).strokes.len() + 1, "{coded}");
+        }
+    }
+
     /// The format allows tracking from 0.75 to 4 times: a value outside is held to the nearest end, and
     /// one that isn't a positive number is ignored.
     #[test]
@@ -984,6 +1090,24 @@ mod tests {
         assert!(!tracked(&base, hebrew));
         assert!((text_width_in(&base, hebrew) - text_width(&base.font, hebrew, 1.0, 1.0)).abs() < 1e-12);
         assert!(tracked(&base, "HH"));
+        // Right-to-left characters a `\U+XXXX` escape stands for count as well.
+        assert!(!tracked(&base, "\\U+05E9\\U+05DC"));
+        assert!(tracked(&base, "H%%d"));
+    }
+
+    /// A segment that decodes to no character draws nothing, so the tracking after the text
+    /// before it counts only once something visible follows (both layouts).
+    #[test]
+    fn tracking_waits_for_a_visible_character_after_a_segment_that_decodes_to_nothing() {
+        let width = |s: &str| {
+            let b = lay(s, 0.0).bounds;
+            b.max.x - b.min.x
+        };
+        for para in ["", "\\pxi0;"] {
+            let at = |s: &str| width(&format!("{para}{s}"));
+            assert!((at("\\T2;H{\\C1;%%u}") - at("\\T2;H")).abs() < 1e-6);
+            assert!((at("\\T2;H{\\C1;%%u}X") - at("\\T2;H{\\C2;X}")).abs() < 1e-6);
+        }
     }
 
     /// Tracking spreads what a reader sees as characters: grapheme clusters, so a joined emoji,
@@ -1041,6 +1165,23 @@ mod tests {
         let cut = seg_shape(&text, &f, 0.0, &budget);
         assert_eq!(Allowance::cost(&cut), 6 * one, "it stops one character past the budget");
         assert!(!Allowance(5 * one).charge(&cut), "and the layout then drops the segment");
+    }
+
+    /// The lines a tracked segment's `%%u` / `%%o` draw count against the allowance as it is
+    /// shaped, though the characters they rule have no points of their own (spaces): a long
+    /// run of toggles stops early, and a line over many ruled characters is still one line.
+    #[test]
+    fn a_tracked_segments_rules_count_against_the_allowance() {
+        let f = Fmt { font: TextFont::Stroke, height: 1.0, color: None, under: false, over: false, wf: 1.0, tracking: 2.0, oblique: 0.0, valign: 1 };
+        let toggled = Seg::Text("%%u%%032%%u%%032".repeat(500));
+        let all = seg_shape(&toggled, &f, 0.0, &Allowance::new());
+        assert_eq!(all.strokes.len(), 500, "with room, every line is drawn");
+        let cut = seg_shape(&toggled, &f, 0.0, &Allowance(40));
+        assert!(cut.strokes.len() < 20, "it stops once the lines outgrow the budget: {}", cut.strokes.len());
+        assert!(!Allowance(40).charge(&cut), "and the layout then drops the segment");
+        let steady = Seg::Text(format!("%%u{}", "%%032".repeat(500)));
+        let line = seg_shape(&steady, &f, 0.0, &Allowance(4));
+        assert_eq!(line.strokes.len(), 1, "one line over all of them");
     }
 
     /// The points of all the segments of one layout are charged against one allowance.
@@ -1307,7 +1448,7 @@ mod tests {
 
     /// Stroke-font geometry that isn't a missing-glyph box (Latin letters here).
     fn latin_points(l: &MTextLayout) -> Vec<Vec2> {
-        l.pieces.iter().flat_map(|p| p.shaped.strokes.iter()).filter(|s| !(s.len() == 5 && s.first() == s.last())).flatten().copied().collect()
+        l.pieces.iter().flat_map(|p| p.shaped.strokes.iter()).filter(|s| !crate::is_missing_glyph_box(s)).flatten().copied().collect()
     }
 
     #[test]

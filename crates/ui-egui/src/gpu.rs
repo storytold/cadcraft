@@ -29,7 +29,9 @@ use crate::switch::Switch;
 /// premultiplied by its alpha: transparent objects blend with what is under them).
 const VERTEX_SIZE: usize = 12;
 /// Wide-line / point instance: a, b (2 × f32 each) + colour (4 × u8) + width in points (f32) +
-/// length along its polyline before `a`, in world units (f32; dashing).
+/// length along its polyline before `a`, in world units (f32; dashing). On a layout the width is
+/// in millimetres of its paper, negated ([`Weights::Paper`]), and the last field is the segment's
+/// place in its polyline ([`joint`]).
 const INSTANCE_SIZE: usize = 28;
 /// Vertices (or instances) per GPU buffer; divisible by 2 and 3 so no primitive straddles two.
 const CHUNK: usize = 4_194_300;
@@ -165,13 +167,66 @@ fn push_instance(out: &mut Vec<u8>, a: [f32; 2], b: [f32; 2], c: [u8; 4], width:
     out.extend_from_slice(&start.to_le_bytes());
 }
 
-/// Lineweight in screen points for a primitive (as on the CPU path), or `None` for a hairline.
-pub fn wide_width(lw: f32, lwdisplay: bool) -> Option<f32> {
-    if !lwdisplay || lw <= 0.0 {
-        return None;
+/// How lineweights show on the canvas.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Weights {
+    /// Every line is a hairline (LWDISPLAY off).
+    #[default]
+    Off,
+    /// Model space: a screen width that follows the lineweight but not the zoom.
+    Screen,
+    /// A layout: the width the line has on the paper, at this many screen points per millimetre
+    /// of it, so it grows and shrinks with the sheet and looks as it plots.
+    Paper(f32),
+}
+
+impl Weights {
+    /// The width in screen points of a line `lw` millimetres wide, at `ppp` pixels per point. On a
+    /// layout it is whole pixels and never under one, as the shader draws it.
+    pub fn points(self, lw: f32, ppp: f32) -> f32 {
+        match self {
+            Weights::Paper(per_mm) if lw > 0.0 => (lw * per_mm * ppp).round_ties_even().max(1.0) / ppp,
+            _ => self.stored(lw).unwrap_or(1.0),
+        }
     }
-    let w = (lw * 3.78).clamp(1.0, 12.0);
-    (w > 1.0).then_some(w)
+
+    /// The width vertex data stores for a line `lw` millimetres wide, or `None` for a hairline:
+    /// screen points, or on a layout the millimetres themselves, negated. The shader scales those
+    /// to the view, so zooming uploads nothing.
+    fn stored(self, lw: f32) -> Option<f32> {
+        match self {
+            Weights::Screen if lw > 0.0 => Some((lw * 3.78).min(12.0)).filter(|w| *w > 1.0),
+            Weights::Paper(_) if lw > 0.0 => Some(-lw),
+            _ => None,
+        }
+    }
+
+    /// Screen points per millimetre of paper ([`CanvasCallback::points_per_mm`]); 0 off a layout.
+    pub(crate) fn points_per_mm(self) -> f32 {
+        if let Weights::Paper(per_mm) = self { per_mm } else { 0.0 }
+    }
+
+    /// What vertex data made with these weights is reused by: the zoom is not part of it.
+    pub(crate) fn mesh_key(self) -> u8 {
+        match self {
+            Weights::Off => 0,
+            Weights::Screen => 1,
+            Weights::Paper(_) => 2,
+        }
+    }
+}
+
+/// Where segment `i` of a polyline meets others: 0 at neither end, 1 at its start (the segment
+/// before it covers that end), 2 also at its end (the last one of a closed polyline). The shader
+/// leaves those ends of a transparent line to the other segment: drawn twice, they would show as
+/// darker spots.
+fn joint(pts: &[Vec2], i: usize) -> f32 {
+    let closes = i + 2 == pts.len() && pts.first() == pts.last();
+    match (i, closes) {
+        (0, _) => 0.0,
+        (_, false) => 1.0,
+        (_, true) => 2.0,
+    }
 }
 
 /// `c` with alpha `a`, premultiplied (as the pipelines blend).
@@ -194,7 +249,7 @@ const PRIMS_PER_ASK: usize = 64;
 /// `cancelled` is asked before each [`PRIMS_PER_ASK`] primitives, both while they are counted and
 /// while they are converted; once it answers true the part made so far is thrown away and the
 /// result is `None`. A list of no primitives is never asked.
-pub fn build_mesh_until(list: &DisplayList, origin: Vec2, bg: Rgb, lwdisplay: bool, mut cancelled: impl FnMut() -> bool) -> Option<MeshData> {
+pub fn build_mesh_until(list: &DisplayList, origin: Vec2, bg: Rgb, weights: Weights, mut cancelled: impl FnMut() -> bool) -> Option<MeshData> {
     let (mut lines, mut quads) = (0usize, 0usize);
     for (i, prim) in list.prims.iter().enumerate() {
         if i.is_multiple_of(PRIMS_PER_ASK) && cancelled() {
@@ -202,7 +257,7 @@ pub fn build_mesh_until(list: &DisplayList, origin: Vec2, bg: Rgb, lwdisplay: bo
         }
         let n = list.points(prim).len();
         match prim.kind {
-            Kind::Polyline if wide_width(prim.lw, lwdisplay).is_some() => quads = quads.saturating_add(n.saturating_sub(1)),
+            Kind::Polyline if weights.stored(prim.lw).is_some() => quads = quads.saturating_add(n.saturating_sub(1)),
             Kind::Polyline => lines = lines.saturating_add(n.saturating_sub(1).saturating_mul(2)),
             Kind::Point => quads = quads.saturating_add(n.min(1)),
             _ => {}
@@ -222,11 +277,12 @@ pub fn build_mesh_until(list: &DisplayList, origin: Vec2, bg: Rgb, lwdisplay: bo
         let col = premultiplied(prim.display_rgb(bg), prim.alpha());
         let pts = list.points(prim);
         match prim.kind {
-            Kind::Polyline => match wide_width(prim.lw, lwdisplay) {
+            Kind::Polyline => match weights.stored(prim.lw) {
                 Some(w) => {
-                    for s in pts.windows(2) {
+                    for (i, s) in pts.windows(2).enumerate() {
                         if let [a, b] = s {
-                            push_instance(&mut m.quads, rel(*a, origin), rel(*b, origin), col, w, 0.0);
+                            let start = if w < 0.0 { joint(pts, i) } else { 0.0 };
+                            push_instance(&mut m.quads, rel(*a, origin), rel(*b, origin), col, w, start);
                         }
                     }
                 }
@@ -273,8 +329,8 @@ pub fn build_mesh_until(list: &DisplayList, origin: Vec2, bg: Rgb, lwdisplay: bo
 }
 
 /// [`build_mesh_until`] for a caller with nothing to cancel.
-pub fn build_mesh(list: &DisplayList, origin: Vec2, bg: Rgb, lwdisplay: bool) -> MeshData {
-    build_mesh_until(list, origin, bg, lwdisplay, || false).unwrap_or_default()
+pub fn build_mesh(list: &DisplayList, origin: Vec2, bg: Rgb, weights: Weights) -> MeshData {
+    build_mesh_until(list, origin, bg, weights, || false).unwrap_or_default()
 }
 
 /// Vertex data drawing primitives `prims` of `list` in `color` (the selection highlight), as on
@@ -422,14 +478,17 @@ pub struct CanvasCallback {
     pub scale: f32,
     /// Canvas rect centre in points.
     pub center: [f32; 2],
-    /// Which buffers to draw: [`LAYER_DRAWING`], [`LAYER_DRAG`], [`LAYER_HIGHLIGHT`] or
-    /// [`LAYER_VIEWPORT`].
+    /// Which buffers to draw: [`LAYER_DRAWING`], [`LAYER_DRAG`], [`LAYER_HIGHLIGHT`],
+    /// [`LAYER_VIEWPORT`], [`LAYER_MASK`] or [`LAYER_HOVER`].
     pub layer: usize,
     /// Affine transform applied to the origin-relative positions before `offset`: the linear
     /// part (a, b, c, d as in `Mat3`) and the translation. [`IDENTITY_XFORM`] for the drawing.
     pub xform: [f32; 6],
     /// Dash period in points for wide lines (0 = solid): the selection highlight.
     pub dash: f32,
+    /// Screen points per millimetre of a layout's paper, for lines whose width is stored in
+    /// millimetres ([`Weights::Paper`]).
+    pub points_per_mm: f32,
     /// How the draw uses the stencil buffer.
     pub stencil: Stencil,
 }
@@ -456,6 +515,8 @@ pub const LAYER_HIGHLIGHT: usize = 2;
 pub const LAYER_VIEWPORT: usize = 3;
 /// The outline of the active viewport when it is clipped (stencil only, see [`Stencil`]).
 pub const LAYER_MASK: usize = 4;
+/// The model-space hover highlight, rebuilt only when the hovered object or the drawing changes.
+pub const LAYER_HOVER: usize = 5;
 
 /// Opacity of filled areas in the selection and hover highlight: see-through, so the lines and
 /// text on (and under) a highlighted hatch stay visible, as the reference app's dot pattern does.
@@ -510,7 +571,7 @@ const SHADER: &str = r#"
 struct View {
     a: vec4<f32>, // offset x, offset y (world), scale (device px per unit), 1 = linear output
     b: vec4<f32>, // canvas centre x, y (device px), screen w, h (device px)
-    c: vec4<f32>, // pixels per point, dash period in points (0 = solid)
+    c: vec4<f32>, // pixels per point, dash period in points (0 = solid), points per mm of paper
     d: vec4<f32>, // transform linear part: a, b, c, d (x' = a x + c y, y' = b x + d y)
     e: vec4<f32>, // transform translation x, y (world, origin-relative)
 };
@@ -521,6 +582,11 @@ struct VOut {
     @location(0) color: vec4<f32>,
     // Device pixels along a wide line from its start (dashing).
     @location(1) along: f32,
+    // A line as wide as on paper, for its round ends, in device pixels: the place along it from
+    // its start and across it, its length and its half width (0 = square ends).
+    @location(2) cap: vec4<f32>,
+    // The ends of a transparent line that another segment draws: 0 none, 1 its start, 2 both.
+    @location(3) joint: f32,
 };
 
 fn to_px(p: vec2<f32>) -> vec2<f32> {
@@ -550,6 +616,8 @@ fn vs_line(@location(0) pos: vec2<f32>, @location(1) color: vec4<f32>) -> VOut {
     o.pos = px_to_clip(to_px(pos));
     o.color = out_color(color);
     o.along = 0.0;
+    o.cap = vec4<f32>(0.0);
+    o.joint = 0.0;
     return o;
 }
 
@@ -571,15 +639,28 @@ fn vs_quad(
         dir = d / len;
     }
     let n = vec2<f32>(-dir.y, dir.x);
-    // Width arrives in points.
-    let hw = 0.5 * width * view.c.x;
+    // Width arrives in points, or negated in millimetres of paper: then in whole pixels, so equal
+    // lines look equal wherever they fall, and never under one.
+    let paper = width < 0.0;
+    let hw = 0.5 * select(width * view.c.x, max(round(-width * view.c.z * view.c.x), 1.0), paper);
+    // Too narrow for its ends to show: square ones keep a dot from falling between pixels.
+    let capped = paper && hw > 1.0;
+    let joint = select(0.0, start, paper && color.a < 1.0);
     let t = select(0.0, 1.0, vi == 1u || vi == 4u || vi == 5u);
     let s = select(-1.0, 1.0, vi == 2u || vi == 3u || vi == 5u);
-    let along = mix(pa - dir * hw, pb + dir * hw, t);
+    // A square end left to the segment before it starts where that one stops.
+    let first = select(-hw, hw, joint > 0.0 && !capped);
+    let along = mix(pa + dir * first, pb + dir * hw, t);
     var o: VOut;
     o.pos = px_to_clip(along + n * hw * s);
     o.color = out_color(color);
     o.along = start * view.a.z + mix(-hw, len + hw, t);
+    // A point (PDMODE 0) is a quad with a == b: a negative `along` would dash away half of it.
+    if (all(a == b)) {
+        o.along = start * view.a.z;
+    }
+    o.cap = vec4<f32>(mix(-hw, len + hw, t), hw * s, len, select(0.0, hw, capped));
+    o.joint = joint;
     return o;
 }
 
@@ -588,6 +669,15 @@ fn fs_main(v: VOut) -> @location(0) vec4<f32> {
     if (view.c.y > 0.0) {
         // 6 on, 4 off (as the CPU selection highlight's dashes).
         if (fract(v.along / (view.c.y * view.c.x)) > 0.6) {
+            discard;
+        }
+    }
+    if (v.cap.w > 0.0) {
+        // Round ends and joins, as the plot draws them.
+        let past = vec2<f32>(v.cap.x - clamp(v.cap.x, 0.0, v.cap.z), v.cap.y);
+        let reach = v.cap.w * v.cap.w;
+        let end = vec2<f32>(v.cap.x - v.cap.z, v.cap.y);
+        if (dot(past, past) > reach || (v.joint > 0.5 && dot(v.cap.xy, v.cap.xy) <= reach) || (v.joint > 1.5 && dot(end, end) <= reach)) {
             discard;
         }
     }
@@ -698,7 +788,7 @@ impl Resources {
                 quad: pipeline("cad_clip_quads", "vs_quad", TriangleList, instance_layout(), Stencil::Inside),
             }),
             linear_out: target.format.is_srgb(),
-            layers: (0..=LAYER_MASK).map(|_| layer()).collect(),
+            layers: (0..=LAYER_HOVER).map(|_| layer()).collect(),
         }
     }
 }
@@ -831,7 +921,7 @@ impl egui_wgpu::CallbackTrait for CanvasCallback {
         let [w, h] = screen.size_in_pixels;
         let a = [self.offset[0], self.offset[1], self.scale * ppp, if linear_out { 1.0 } else { 0.0 }];
         let b = [self.center[0] * ppp, self.center[1] * ppp, w.max(1) as f32, h.max(1) as f32];
-        let c = [ppp, self.dash, 0.0, 0.0];
+        let c = [ppp, self.dash, self.points_per_mm, 0.0];
         let [ma, mb, mc, md, tx, ty] = self.xform;
         let d = [ma, mb, mc, md];
         let e = [tx, ty, 0.0, 0.0];
@@ -1003,7 +1093,7 @@ mod tests {
     fn mesh_counts_and_precision() {
         let l = list();
         let origin = Vec2::new(1e6, 1e6);
-        let m = build_mesh(&l, origin, Rgb(255, 255, 255), false);
+        let m = build_mesh(&l, origin, Rgb(255, 255, 255), Weights::Off);
         assert_eq!(m.line_vertices(), 4, "two segments");
         assert_eq!(m.tri_vertices(), 3);
         assert_eq!(m.quad_instances(), 1, "the point marker");
@@ -1022,7 +1112,7 @@ mod tests {
             p.transparency = 50;
         }
         // Colour 7 on a black background is white: half of it, premultiplied.
-        let m = build_mesh(&l, Vec2::ZERO, Rgb(0, 0, 0), false);
+        let m = build_mesh(&l, Vec2::ZERO, Rgb(0, 0, 0), Weights::Off);
         assert_eq!(&m.lines[8..12], &[128, 128, 128, 128]);
         assert_eq!(&m.tris[8..12], &[128, 128, 128, 128]);
         // A transparent wipeout's mask is the background colour with the wipeout's transparency
@@ -1030,12 +1120,12 @@ mod tests {
         if let Some(p) = l.prims.get_mut(1) {
             p.kind = Kind::Mask;
         }
-        let m = build_mesh(&l, Vec2::ZERO, Rgb(10, 20, 30), false);
+        let m = build_mesh(&l, Vec2::ZERO, Rgb(10, 20, 30), Weights::Off);
         assert_eq!(&m.tris[8..12], &[5, 10, 15, 128]);
         if let Some(p) = l.prims.get_mut(1) {
             p.transparency = 0;
         }
-        let m = build_mesh(&l, Vec2::ZERO, Rgb(10, 20, 30), false);
+        let m = build_mesh(&l, Vec2::ZERO, Rgb(10, 20, 30), Weights::Off);
         assert_eq!(&m.tris[8..12], &[10, 20, 30, 255]);
         assert_eq!(premultiplied(Rgb(255, 0, 0), 255), [255, 0, 0, 255], "opaque colours are unchanged");
     }
@@ -1046,11 +1136,29 @@ mod tests {
         if let Some(p) = l.prims.first_mut() {
             p.lw = 0.7;
         }
-        let m = build_mesh(&l, Vec2::ZERO, Rgb(0, 0, 0), true);
+        let m = build_mesh(&l, Vec2::ZERO, Rgb(0, 0, 0), Weights::Screen);
         assert_eq!(m.line_vertices(), 0);
         assert_eq!(m.quad_instances(), 3);
-        assert_eq!(wide_width(0.25, true), None, "thin lineweights stay hairlines");
-        assert_eq!(wide_width(0.7, false), None);
+        assert_eq!(Weights::Screen.stored(0.25), None, "thin lineweights stay hairlines");
+        assert_eq!(Weights::Off.stored(0.7), None);
+    }
+
+    #[test]
+    fn a_layouts_lineweights_follow_the_zoom_without_new_vertex_data() {
+        let mut l = list();
+        if let Some(p) = l.prims.first_mut() {
+            p.lw = 0.25;
+        }
+        let far = build_mesh(&l, Vec2::ZERO, Rgb(0, 0, 0), Weights::Paper(0.5));
+        let near = build_mesh(&l, Vec2::ZERO, Rgb(0, 0, 0), Weights::Paper(50.0));
+        assert_eq!(far.line_vertices(), 0, "a thin line can be wide once zoomed in");
+        assert_eq!(far.quads, near.quads);
+        assert_eq!(Weights::Paper(50.0).stored(0.0), None, "lineweight 0 stays a hairline");
+        // Without a GPU the width is worked out as in the shader: whole pixels, also between points.
+        assert_eq!(Weights::Paper(0.5).points(0.25, 2.0) * 2.0, 1.0, "one pixel when zoomed out");
+        let pixels = Weights::Paper(10.0).points(0.33, 2.0) * 2.0;
+        assert!(pixels.fract() == 0.0 && (pixels - 6.6).abs() < 1.0, "{pixels}");
+        assert_eq!(Weights::Paper(10.0).points(0.25, 1.0), 2.0, "a half goes to the even number, as in WGSL");
     }
 
     #[test]
@@ -1063,10 +1171,10 @@ mod tests {
         prims.extend(l.prims.iter().take(1).map(|p| DPrim { lw: 0.7, ..*p }));
         prims.extend(l.prims.iter().filter(|p| p.kind == Kind::Point).cycle().take(5).copied());
         l.prims = prims;
-        for lwdisplay in [false, true] {
-            let m = build_mesh(&l, Vec2::ZERO, Rgb(0, 0, 0), lwdisplay);
-            assert!(m.line_vertices() > 0 && m.tri_vertices() > 0 && m.quad_instances() >= 6, "{lwdisplay}");
-            assert_eq!([m.lines.capacity(), m.tris.capacity(), m.quads.capacity()], [m.lines.len(), m.tris.len(), m.quads.len()], "{lwdisplay}");
+        for weights in [Weights::Off, Weights::Screen, Weights::Paper(4.0)] {
+            let m = build_mesh(&l, Vec2::ZERO, Rgb(0, 0, 0), weights);
+            assert!(m.line_vertices() > 0 && m.tri_vertices() > 0 && m.quad_instances() >= 6, "{weights:?}");
+            assert_eq!([m.lines.capacity(), m.tris.capacity(), m.quads.capacity()], [m.lines.len(), m.tris.len(), m.quads.len()], "{weights:?}");
         }
     }
 
@@ -1154,7 +1262,7 @@ mod tests {
         let n = 3 * PRIMS_PER_ASK;
         let l = polylines(n, 3);
         let mut asked = 0;
-        let Some(m) = build_mesh_until(&l, Vec2::ZERO, Rgb(0, 0, 0), false, || {
+        let Some(m) = build_mesh_until(&l, Vec2::ZERO, Rgb(0, 0, 0), Weights::Off, || {
             asked += 1;
             false
         }) else {
@@ -1171,7 +1279,7 @@ mod tests {
         let l = polylines(3 * PRIMS_PER_ASK, 3);
         let mut checks = 0;
         assert!(
-            build_mesh_until(&l, Vec2::ZERO, Rgb(0, 0, 0), false, || {
+            build_mesh_until(&l, Vec2::ZERO, Rgb(0, 0, 0), Weights::Off, || {
                 checks += 1;
                 false
             })
@@ -1182,7 +1290,7 @@ mod tests {
         for when in 1..=checks {
             let mut asked = 0;
             assert!(
-                build_mesh_until(&l, Vec2::ZERO, Rgb(0, 0, 0), false, || {
+                build_mesh_until(&l, Vec2::ZERO, Rgb(0, 0, 0), Weights::Off, || {
                     asked += 1;
                     asked == when
                 })
@@ -1249,7 +1357,7 @@ mod tests {
             p.kind = Kind::Mask;
         }
         let bg = Rgb(10, 20, 30);
-        let m = build_mesh(&l, Vec2::ZERO, bg, false);
+        let m = build_mesh(&l, Vec2::ZERO, bg, Weights::Off);
         // The polyline's two segments come before the mask; the point marker after it.
         assert_eq!(m.breaks, vec![[0, 4, 0]]);
         assert_eq!(m.tri_vertices(), 3);

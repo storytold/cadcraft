@@ -8,7 +8,9 @@ use std::sync::Arc;
 use cadcraft_engine::doc::Handle;
 use cadcraft_engine::geom::{Bounds2, Vec2};
 use cadcraft_engine::render::{DPrim, DisplayList, Kind};
-use cadcraft_ui_egui::gpu::{self, CanvasCallback, GpuFaults, LAYER_HIGHLIGHT, LAYER_MASK, LAYER_VIEWPORT, MeshSlot, Stencil};
+use cadcraft_ui_egui::gpu::{
+    self, CanvasCallback, GpuFaults, LAYER_DRAWING, LAYER_HIGHLIGHT, LAYER_MASK, LAYER_VIEWPORT, MeshSlot, Stencil, Weights,
+};
 use egui_wgpu::wgpu;
 use egui_wgpu::{CallbackTrait, ScreenDescriptor};
 
@@ -36,8 +38,19 @@ fn fan(outline: &[Vec2]) -> DisplayList {
 /// A callback drawing `list` on `layer`, one world unit per pixel, world (32, 32) at the centre.
 fn callback(list: &DisplayList, layer: usize, key: u64, stencil: Stencil) -> CanvasCallback {
     let slot: MeshSlot = Arc::default();
-    *slot.lock().unwrap() = Some(gpu::build_mesh(list, Vec2::ZERO, cadcraft_color::Rgb(255, 255, 255), false));
-    CanvasCallback { key, slot, offset: [-32.0, -32.0], scale: 1.0, center: [32.0, 32.0], layer, xform: gpu::IDENTITY_XFORM, dash: 0.0, stencil }
+    *slot.lock().unwrap() = Some(gpu::build_mesh(list, Vec2::ZERO, cadcraft_color::Rgb(255, 255, 255), Weights::Off));
+    CanvasCallback {
+        key,
+        slot,
+        offset: [-32.0, -32.0],
+        scale: 1.0,
+        center: [32.0, 32.0],
+        layer,
+        xform: gpu::IDENTITY_XFORM,
+        dash: 0.0,
+        points_per_mm: 0.0,
+        stencil,
+    }
 }
 
 /// Render the callbacks in order into a white target with a cleared stencil buffer; returns
@@ -174,5 +187,45 @@ fn clipped_viewport_contents_draw_only_inside_their_outline() {
     let px = render(&rs, &[off]);
     assert!(px.iter().all(|d| *d));
     // wgpu reported nothing (validation errors land in the faults instead of panicking).
+    assert_eq!(faults.take(), None);
+}
+
+/// A layout's lines are as wide as on its paper at the current zoom, never vanish when zoomed out,
+/// and end round like the plot's (#4621). The same vertex data serves every zoom.
+#[test]
+fn a_layouts_lines_widen_with_the_zoom_and_end_round() {
+    let rs = crate::software_gpu::render_state();
+    let faults = Arc::new(GpuFaults::default());
+    gpu::install(&rs, &faults, Some(STENCIL));
+    // Two millimetres wide, from world (20, 32) to (44, 32).
+    let line = DisplayList {
+        prims: vec![DPrim {
+            handle: Handle(1),
+            color: cadcraft_color::Rgb(0, 0, 0),
+            aci7: false,
+            lw: 2.0,
+            transparency: 0,
+            kind: Kind::Polyline,
+            start: 0,
+            len: 2,
+        }],
+        verts: vec![Vec2::new(20.0, 32.0), Vec2::new(44.0, 32.0)],
+        bounds: Bounds2::new(Vec2::new(20.0, 32.0), Vec2::new(44.0, 32.0)),
+        ..Default::default()
+    };
+    let slot: MeshSlot = Arc::default();
+    *slot.lock().unwrap() = Some(gpu::build_mesh(&line, Vec2::ZERO, cadcraft_color::Rgb(255, 255, 255), Weights::Paper(1.0)));
+    let at = |points_per_mm| CanvasCallback { slot: slot.clone(), points_per_mm, ..callback(&line, LAYER_DRAWING, 1, Stencil::Off) };
+    let height = |px: &[bool]| (0..SIZE).filter(|y| dark(px, 32, *y)).count();
+
+    let near = render(&rs, &[at(10.0)]);
+    let middle = render(&rs, &[at(5.0)]);
+    let far = render(&rs, &[at(0.001)]);
+    assert!(height(&near).abs_diff(20) <= 1, "two millimetres at ten points each: {}", height(&near));
+    assert_eq!(height(&near), 2 * height(&middle), "twice as wide at twice the zoom");
+    assert_eq!(height(&far), 1, "a hairline once it is narrower than a pixel");
+    // Ten pixels past the end is the tip of the round end; the corner of a square one is outside.
+    assert!(dark(&near, 52, 32) && !dark(&near, 52, 24) && !dark(&near, 52, 40), "a round end");
+    assert_eq!(gpu::layer_uploads(&rs, LAYER_DRAWING), 1, "zooming uploads nothing");
     assert_eq!(faults.take(), None);
 }

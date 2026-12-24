@@ -187,8 +187,8 @@ mod trimext;
 
 use align::{AlignM, run_align};
 use blend::{BlendM, run_blend};
-use fillet::trim_for_fillet;
 pub(crate) use fillet::{fillet_curves, fillet_polyline};
+use fillet::{touch_z, trim_for_fillet};
 pub(crate) use lengthen::LenMode;
 use lengthen::{LengthenM, run_lengthen};
 use ncopy::{NcopyM, run_ncopy};

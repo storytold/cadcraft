@@ -44,6 +44,9 @@ pub(super) struct Ctx {
     pub(super) ltypes: HashMap<String, String>,
     /// Associative dimension → its DIMASSOC object.
     pub(super) assoc: HashMap<Handle, AssocObj>,
+    /// The GROUP objects' handles, in the drawing's group order (named groups only), allocated
+    /// before the entities are written so each member can name its group as a reactor (#4578).
+    pub(super) group_handles: Vec<String>,
     /// Table → (anonymous `*T` block name, BLOCK_RECORD handle).
     pub(super) tables: HashMap<Handle, (String, String)>,
     /// Table style name → TABLESTYLE handle (the first is the fallback).
