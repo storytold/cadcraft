@@ -456,9 +456,13 @@ fn a_sub_micro_edit_of_a_short_leg_far_from_the_origin_updates_the_angle() {
     let params = json!({"vertex":[o, o], "p1":[o + 1.0, o], "p2":[o, o + 1.0], "at":[o + 2.0, o + 2.0]});
     let h = handle(&s.execute("dimangular", &params).unwrap());
     let before = dim(&s, h).measurement;
-    s.execute("grip.move", &json!({"handle":h.hex(), "index":1, "to":[o + 1.0, o + 1.0 - 4e-9]})).unwrap();
+    // The second leg end moves along x by a few rounding steps of `o`, under 4e-9 units.
+    let to = o + 4e-9;
+    let step = to - o;
+    assert!(step > 2e-9 && step < 4.4e-9, "moved by {step}");
+    s.execute("grip.move", &json!({"handle":h.hex(), "index":1, "to":[to, o + 1.0]})).unwrap();
     let change = dim(&s, h).measurement - before;
-    assert!(change.abs() > 2e-9, "changed by {change}");
+    assert!((change + step).abs() < 1e-10, "changed by {change}, moved by {step}");
 }
 
 /// A negative DIMLFAC applies in paper space only, so CHSPACE changes the measurement even when the
