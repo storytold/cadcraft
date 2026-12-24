@@ -102,7 +102,7 @@ fn entmod_and_entmake_keep_a_multileaders_carets() {
         .unwrap();
     let listed = eval(&mut s, "(cdr (assoc 304 (setq e (entget (entlast)))))");
     assert!(listed.contains("10^ 2^IA^JB"), "{listed}");
-    eval(&mut s, "(entmod (subst (cons 304 \"3^ 4^JC\") (assoc 304 e) e))");
+    eval(&mut s, "(entmod (subst (cons 304 \"3^ JC^JD\") (assoc 304 e) e))");
     eval(&mut s, "(entmake (entget (entlast)))");
     let texts: Vec<&str> = s
         .doc()
@@ -111,7 +111,7 @@ fn entmod_and_entmake_keep_a_multileaders_carets() {
         .iter()
         .filter_map(|e| if let EntityKind::MLeader(m) = &e.kind { m.text.as_ref().map(|t| t.contents.as_str()) } else { None })
         .collect();
-    assert_eq!(texts, ["3^4\nC", "3^4\nC"]);
+    assert_eq!(texts, ["3^JC\nD", "3^JC\nD"]);
 }
 
 /// A multileader on a locked layer is refused when it is picked, before the editor opens, and

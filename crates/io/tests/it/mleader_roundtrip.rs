@@ -247,8 +247,8 @@ fn leaders_saying(text: &str, value: &str) -> Drawing {
 }
 
 /// Multileader text takes MTEXT's caret codes and an attribute value a single-line string's: `^J`
-/// a line break (text only), `^I` a tab, `^ ` a caret. A file is written back as it was read
-/// (#4676).
+/// a line break (text only), `^I` a tab, `^ ` a caret. These codes are written back as they were
+/// read (#4676).
 #[test]
 fn caret_codes_in_multileader_strings_are_read_and_written_back() {
     let (file, _) = roundtrip(&leaders_saying("TEXT_HERE", "VALUE_HERE"));
