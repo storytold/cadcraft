@@ -213,9 +213,10 @@ impl Session {
             }
             if let Some(p) = self.parse_typed_point3(tt, self.last_point3()) {
                 self.last_polar = prompt::parse_polar_text(tt, &self.angle_settings());
-                // `x,y` names no Z. A relative point has the last point's, also when that is 0.
-                let relative = tt.trim_start_matches('*').trim_start().starts_with('@');
-                self.point_z = (relative || p.z != 0.0 || tt.split(',').count() == 3).then_some(p.z);
+                // `x,y` names no Z. A relative point has the last point's and `*x,y` is on the world's
+                // plane, also when that Z is 0.
+                let has_z = tt.trim_start().starts_with(['@', '*']);
+                self.point_z = (has_z || p.z != 0.0 || tt.split(',').count() == 3).then_some(p.z);
                 self.point_typed = self.parse_typed_displacement(tt).map(|v| (v, p.xy()));
                 let r = self.input(Input::Point(p.xy()));
                 self.point_z = None;

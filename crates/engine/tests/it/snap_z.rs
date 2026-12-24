@@ -166,6 +166,29 @@ fn getpoint_and_command_carry_a_points_z() {
     assert_eq!(points(&s).last(), Some(&Vec3::new(0.0, 0.0, 1880.0)));
 }
 
+/// `getdist` measures from the point `getpoint` returned to the point entered, both with their Z;
+/// `initget` 64 leaves it out.
+#[test]
+fn getdist_measures_with_the_z_of_both_points() {
+    let cases = [
+        ("(getdist p)", &["3,4,7"][..], 5.0),
+        ("(getdist p)", &["3,4,19"], 13.0),
+        ("(progn (initget 64) (getdist p))", &["3,4,19"], 5.0),
+        ("(getdist)", &["0,0,7", "3,4,7"], 5.0),
+    ];
+    for (code, typed, d) in cases {
+        let mut s = Session::new();
+        s.cmdline(&format!("(progn (setq p (getpoint)) (setq d {code}))")).unwrap();
+        for t in ["0,0,7"].iter().chain(typed) {
+            s.cmdline(t).unwrap();
+        }
+        match s.lisp_eval("d", false, true, Vec::new()) {
+            Ok(Some(Ok(v))) => assert!((v.as_number().unwrap() - d).abs() < 1e-9, "{code} {typed:?}: {v:?}"),
+            other => panic!("{code} {typed:?}: {other:?}"),
+        }
+    }
+}
+
 /// In a UCS raised to z = 5, a routine sees a point's Z from the UCS plane and the drawing keeps
 /// it in the world; a point given without a Z is on that plane.
 #[test]
@@ -174,7 +197,7 @@ fn a_routines_points_keep_their_z_in_a_raised_ucs() {
         Ok(Some(Ok(v))) => v.as_number().unwrap(),
         other => panic!("{other:?}"),
     };
-    for (typed, ucs_z) in [("1,2,7", 7.0), ("1,2,-5", -5.0), ("1,2", 0.0), ("*1,2,7", 2.0)] {
+    for (typed, ucs_z) in [("1,2,7", 7.0), ("1,2,-5", -5.0), ("1,2", 0.0), ("*1,2,7", 2.0), ("*1,2", -5.0)] {
         let mut s = Session::new();
         s.execute("ucs", &serde_json::json!({ "option": "origin", "origin": [0, 0, 5] })).unwrap();
         s.cmdline(r#"(progn (setq p (getpoint)) (command "_.POINT" p))"#).unwrap();
