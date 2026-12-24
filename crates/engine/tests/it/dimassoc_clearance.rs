@@ -446,6 +446,21 @@ fn a_small_edit_of_an_angle_far_from_the_origin_updates_its_measurement() {
     assert!((change + 1.0 / leg).abs() < 1e-8, "changed by {change}");
 }
 
+/// A point that moves by less than a rounding step of the coordinates still turns a short leg by
+/// more than the radian bound, so the angle is measured again.
+#[test]
+fn a_sub_micro_edit_of_a_short_leg_far_from_the_origin_updates_the_angle() {
+    let mut s = Session::new();
+    s.execute("setvar", &json!({"name":"DIMASSOC", "value":1})).unwrap();
+    let o = 5e6;
+    let params = json!({"vertex":[o, o], "p1":[o + 1.0, o], "p2":[o, o + 1.0], "at":[o + 2.0, o + 2.0]});
+    let h = handle(&s.execute("dimangular", &params).unwrap());
+    let before = dim(&s, h).measurement;
+    s.execute("grip.move", &json!({"handle":h.hex(), "index":1, "to":[o + 1.0, o + 1.0 - 4e-9]})).unwrap();
+    let change = dim(&s, h).measurement - before;
+    assert!(change.abs() > 2e-9, "changed by {change}");
+}
+
 /// A negative DIMLFAC applies in paper space only, so CHSPACE changes the measurement even when the
 /// dimension keeps its points; UNDO and REDO bring each value back.
 #[test]

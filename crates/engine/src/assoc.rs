@@ -434,7 +434,10 @@ fn refresh_stale(prev: &Dimension, dm: &Dimension, d: &Drawing, paper: bool, ref
     let magnitude = magnitude.map(|p| p.x.abs().max(p.y.abs())).fold(0.0, f64::max);
     // Points that all moved alike, within rounding, or not at all, measure the same.
     let shift = dm.defpt - prev.defpt;
-    let roundoff = 4.0 * f64::EPSILON * magnitude;
+    // An angle in radians turns by the offset over the length of a leg, so for it any offset
+    // that is not exact is measured, and the radian bound below decides.
+    let angular = matches!(dm.kind, DimKind::Angular | DimKind::Angular3P);
+    let roundoff = if angular { 0.0 } else { 4.0 * f64::EPSILON * magnitude };
     let shifted = |name: &str| def_point(dm, name).zip(def_point(prev, name)).is_some_and(|(now, was)| (now - was - shift).xy().len() <= roundoff);
     if !refactored && dm.kind == prev.kind && POINTS.iter().all(|name| shifted(name)) {
         return None;
@@ -446,10 +449,7 @@ fn refresh_stale(prev: &Dimension, dm: &Dimension, d: &Drawing, paper: bool, ref
     // A move or rotation far from the origin only changes a length by a few rounding steps of the
     // coordinates; a larger difference is an edit, however long the dimension is. An angle is in
     // radians, so its bound doesn't grow with the coordinates.
-    let bound = match dm.kind {
-        DimKind::Angular | DimKind::Angular3P => 1e-9,
-        _ => (8.0 * f64::EPSILON * magnitude.max(old.abs())).max(1e-9),
-    };
+    let bound = if angular { 1e-9 } else { (8.0 * f64::EPSILON * magnitude.max(old.abs())).max(1e-9) };
     let changed = refactored || (new - old).abs() > bound;
     let carry = now.text_mid.xy() - dm.text_mid.xy();
     changed.then_some((now, carry))
