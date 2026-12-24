@@ -149,13 +149,11 @@ pub(super) fn effective_point(app: &mut CadApp, raw: Vec2, xf: &Xf, ctx: &egui::
         }
         return raw;
     }
-    if !super::viewport::content_covers_model(app, raw) {
-        return raw;
-    }
     let (now, shift) = ctx.input(|i| (i.time, i.modifiers.shift));
     let q =
         snap::tracking::CursorQuery { base, deferred, corner, aperture: app.session.settings.aperture / xf.scale, tol: 6.0 / xf.scale, now, shift };
-    let r = app.session.snap_cursor(raw, &q);
+    let drawn = super::viewport::content_covers_model(app, raw);
+    let r = app.session.snap_cursor_drawn(raw, &q, drawn);
     if r.wait {
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(snap::tracking::DWELL / 4.0));
     }

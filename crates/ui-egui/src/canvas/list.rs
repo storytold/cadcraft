@@ -192,6 +192,9 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
             }
         }
     }
+    // A completed job may just have replaced the window: the installed build covers the
+    // current view only as far as its own window says.
+    let inside = app.canvas.window.is_none_or(|w| visible.is_empty() || w.contains_box(&visible));
     if app.canvas.list.is_some() && app.canvas.key == key && inside {
         // A pending build for another view is obsolete once the installed list matches the
         // current view: drop it (cancelling the worker) instead of leaving capture to wait on it.

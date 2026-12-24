@@ -946,12 +946,18 @@ fn handle_double_click(app: &mut CadApp, ctx: DoubleClickContext<'_>) -> Option<
             return None;
         }
     }
+    // The text, hatch and array editor handoffs hit live drawing geometry. Only hand one an
+    // object where the installed viewport content list actually draws geometry: a double-click in
+    // an unrendered part of a rebuilding viewport must not edit something it has not shown.
+    let world = hover.filter(|_| inside).map(|hp| xf.to_world(hp));
+    let presented = world.is_none_or(|w| content_covers_model(app, w));
     // Double-click text to edit it, as in AutoCAD: TEXTEDIT with that object already picked.
     if inside
         && double
         && app.session.running.is_none()
-        && let Some(hp) = hover
-        && edit_text_at(app, xf.to_world(hp))
+        && presented
+        && let Some(w) = world
+        && edit_text_at(app, w)
     {
         return None;
     }
@@ -962,8 +968,9 @@ fn handle_double_click(app: &mut CadApp, ctx: DoubleClickContext<'_>) -> Option<
     if inside
         && double
         && app.session.running.is_none()
-        && let Some(hp) = hover
-        && let Some(h) = hatch_at(app, xf.to_world(hp), scale)
+        && presented
+        && let Some(w) = world
+        && let Some(h) = hatch_at(app, w, scale)
     {
         app.session.set_selection(vec![h]);
         crate::hatchdlg::open_edit(app);
@@ -974,8 +981,9 @@ fn handle_double_click(app: &mut CadApp, ctx: DoubleClickContext<'_>) -> Option<
     if inside
         && double
         && app.session.running.is_none()
-        && let Some(hp) = hover
-        && let Some(h) = array_at(app, xf.to_world(hp), scale)
+        && presented
+        && let Some(w) = world
+        && let Some(h) = array_at(app, w, scale)
     {
         app.session.set_selection(vec![h]);
         crate::arraydlg::open_edit(app);
@@ -1357,7 +1365,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
             }
             let point = raw_world.unwrap_or(p);
             let result = if app.session.picking_objects() && !content_covers_model(app, point) {
-                app.session.click_empty(point, mods.shift)
+                app.session.click_empty(p, mods.shift)
             } else {
                 pick_command_point(app, p, point, mods.shift, dyn_frame)
             };
@@ -1568,7 +1576,7 @@ fn press_at(app: &mut CadApp, xf: &Xf, ctx: &egui::Context, pos: Pos2, mods: egu
             let _ = app.session.input(Input::Keyword("Copy".into()));
         }
         let result = if !covered && app.session.picking_objects() {
-            app.session.click_empty(raw, mods.shift)
+            app.session.click_empty(p, mods.shift)
         } else {
             pick_command_point(app, p, raw, mods.shift, dyn_frame)
         };

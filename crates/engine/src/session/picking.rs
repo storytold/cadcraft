@@ -91,18 +91,32 @@ impl Session {
         Ok(())
     }
 
-    /// A press at `p` that must not pick an object there: at a selection prompt it starts that
-    /// prompt's window, otherwise it is the ordinary input ([`Self::input`]).
+    /// A press at `p` that must not pick an object there (an unrendered part of the active
+    /// viewport): with nothing waiting it is [`Self::idle_click_empty`]; at a command or Lisp
+    /// prompt its pick is empty, so a Lisp routine answers or reports a missed pick and a
+    /// single-object command sees no hit without testing live geometry.
     pub fn click_empty(&mut self, p: Vec2, shift: bool) -> Result<()> {
-        if self.running.is_none() {
+        if self.running.is_none() && self.lisp_prompt().is_none() {
             return self.idle_click_empty(p, shift);
         }
         self.lisp_settle_answer();
-        if self.pending_window.is_none() && self.select_mode.is_none() && self.current_prompt().is_some_and(|q| q.accept.select) {
+        if self.lisp_prompt().is_none()
+            && self.pending_window.is_none()
+            && self.select_mode.is_none()
+            && self.current_prompt().is_some_and(|q| q.accept.select)
+        {
             self.pending_window = Some(PendingWindow { corner: p, during_command: true });
             return Ok(());
         }
-        self.input(Input::Point(p))
+        self.empty_pick = true;
+        let r = self.input(Input::Point(p));
+        self.empty_pick = false;
+        r
+    }
+
+    /// Whether this input is the press [`Session::click_empty`] sent as an empty pick.
+    pub(crate) fn click_is_empty(&self) -> bool {
+        self.empty_pick
     }
 
     /// An idle click that picked `h`, with [`Self::idle_click`]'s PICKADD and Shift rules.
@@ -219,6 +233,9 @@ impl Session {
     /// what that viewport draws: not the objects on the layers frozen in it.
     pub fn pick_object(&self, space: &Space, p: Vec2, aperture: f64) -> Result<Option<Handle>> {
         let d = self.doc()?;
+        if self.click_is_empty() {
+            return Ok(None);
+        }
         if let Some((h, q)) = self.pick_hint
             && q == p
         {
@@ -238,4 +255,35 @@ pub(crate) fn group_10(d: &Drawing, e: &Entity) -> Option<Vec2> {
     let i = tags.iter().position(|t| t.code == 10)?;
     let y = tags.get(i + 1).filter(|t| t.code == 20)?;
     Some(Vec2::new(tags[i].value.as_f64(), y.value.as_f64()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn an_empty_click_answers_prompts_as_a_miss_without_a_window() {
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.cmdline("(setq picked (entsel))").unwrap();
+        assert!(s.prompting());
+        s.click_empty(Vec2::new(5.0, 0.0), false).unwrap();
+        assert!(s.prompting(), "the routine still waits for a pick");
+        assert!(s.pending_window.is_none(), "a Lisp pick does not open a selection window");
+        assert!(s.log.iter().any(|l| l.contains("Missed, try again.")), "{:?}", s.log);
+
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.start("break").unwrap();
+        s.click_empty(Vec2::new(5.0, 0.0), false).unwrap();
+        assert!(s.prompting(), "BREAK asks for its object again after a miss");
+        assert!(s.pending_window.is_none());
+        assert!(s.selection().is_empty(), "the uncovered point did not pick the line");
+        assert!(s.log.iter().any(|l| l.contains("*Invalid selection*")), "{:?}", s.log);
+
+        let mut s = Session::new();
+        s.click_empty(Vec2::new(5.0, 0.0), false).unwrap();
+        assert!(s.pending_window.is_some(), "an idle empty click still opens an implied window");
+    }
 }

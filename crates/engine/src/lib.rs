@@ -246,6 +246,10 @@ pub struct Session {
     /// ([`Session::input_object`]): a pick at exactly that point picks that object
     /// ([`Session::pick_object`]).
     pick_hint: Option<(Handle, Vec2)>,
+    /// The press [`Session::click_empty`] is delivering: a point sent to its command or Lisp
+    /// prompt that cannot pick anything because the active viewport has not drawn that area yet,
+    /// so single-object picks report no hit instead of testing the live model there.
+    empty_pick: bool,
     /// The Attribute Definition dialog's answers for the ATTDEF it starts to pick the start point
     /// on screen (everything but the point); the command takes them when it begins.
     pub attdef_answers: Option<Value>,
@@ -325,6 +329,7 @@ impl Session {
             bars_shown: Default::default(),
             bars_request: Default::default(),
             pick_hint: None,
+            empty_pick: false,
             attdef_answers: None,
         }
     }

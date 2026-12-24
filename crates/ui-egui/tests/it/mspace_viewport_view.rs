@@ -575,6 +575,30 @@ fn a_click_on_a_stale_clipped_viewport_follows_the_projection_shown() {
 /// new model space; a click there must not pick live drawing objects that are not drawn.
 #[test]
 fn a_click_in_an_unrendered_part_of_the_viewport_picks_nothing() {
+    let (mut h, at) = unrendered_far_line();
+    click_at(&mut h, at);
+    assert!(h.state().session.selection().is_empty(), "an unrendered area picked live geometry: {:?}", h.state().session.selection());
+}
+
+/// An uncovered press is delivered to a waiting Lisp pick as a miss, not as the idle implied
+/// selection window.
+#[test]
+fn an_uncovered_click_answers_a_lisp_pick_as_a_miss() {
+    let (mut h, at) = unrendered_far_line();
+    h.state_mut().session.cmdline("(setq picked (entsel))").unwrap();
+    assert!(h.state().session.prompting());
+    click_at(&mut h, at);
+    let s = &h.state().session;
+    assert!(s.prompting(), "the routine still waits for a pick");
+    assert!(s.pending_window.is_none(), "the click did not open an idle selection window");
+    assert!(s.selection().is_empty(), "the click did not pick the unseen line");
+    assert!(s.log.iter().any(|l| l.contains("Missed, try again.")), "{:?}", s.log);
+}
+
+/// A separately drawn active viewport holding a line far outside its initially built area, with
+/// the view panned quietly so that line is visible only in the area still waiting to be drawn.
+/// Returns the screen point of the line at the current view.
+fn unrendered_far_line() -> (Harness<'static, CadApp>, egui::Pos2) {
     let mut d = Drawing::new_imperial();
     d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(20.0, 0.0, 0.0) })).unwrap();
     let _hidden_for_now =
@@ -615,8 +639,7 @@ fn a_click_in_an_unrendered_part_of_the_viewport_picks_nothing() {
     let rect = h.state().canvas.rect.expect("the canvas has a rect");
     let current = h.state().session.state().unwrap().view();
     let xf = cadcraft_ui_egui::canvas::Xf { rect, center: current.center, scale: f64::from(rect.height()) / current.height, twist: current.twist };
-    click_at(&mut h, xf.to_screen(Vec2::new(-57.5, 0.0)));
-    assert!(h.state().session.selection().is_empty(), "an unrendered area picked live geometry: {:?}", h.state().session.selection());
+    (h, xf.to_screen(Vec2::new(-57.5, 0.0)))
 }
 
 /// A layout list that draws the active viewport apart still embeds the views of the other

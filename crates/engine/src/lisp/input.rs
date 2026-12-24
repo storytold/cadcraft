@@ -234,6 +234,9 @@ impl GetRequest {
             Input::Keyword(k) => Ok(Value::str(&k)),
             // Points come back in the current UCS, on its XY plane.
             Input::Point(p) => {
+                if self.kind == GetKind::EntSel && s.click_is_empty() {
+                    return Err("Missed, try again.".into());
+                }
                 let u = s.ucs_point(p);
                 self.point(s, [u.x, u.y, 0.0])
             }

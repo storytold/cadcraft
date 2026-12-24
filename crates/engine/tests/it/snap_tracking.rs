@@ -61,6 +61,21 @@ fn at(s: &mut Session, cursor: Vec2, base: Option<Vec2>) -> CursorSnap {
 }
 
 #[test]
+fn undrawn_cursor_keeps_grid_and_ortho_but_ignores_unseen_geometry() {
+    let mut s = session(mode::END);
+    setvar(&mut s, "SNAPMODE", json!(1));
+    setvar(&mut s, "SNAPUNIT", json!([5, 5]));
+    setvar(&mut s, "ORTHOMODE", json!(1));
+    line(&mut s, (12.0, 4.0), (20.0, 4.0));
+    let q = query(Some(v(0.0, 0.0)), 100.0);
+    let seen = s.snap_cursor(v(12.05, 4.0), &q);
+    assert_eq!(seen.snap.map(|h| h.point), Some(v(12.0, 4.0)), "the drawn endpoint snaps");
+    let unseen = s.snap_cursor_drawn(v(12.05, 4.0), &q, false);
+    assert!(unseen.snap.is_none() && unseen.track.is_none(), "unseen geometry does not snap");
+    assert!(unseen.point.near(v(10.0, 0.0), 1e-9), "grid snap and ortho still shape the cursor: {:?}", unseen.point);
+}
+
+#[test]
 fn default_cursor_tracking_acquires_nested_block_geometry() {
     let mut s = session(mode::END | mode::CEN | mode::INT | mode::EXT);
     assert!(s.settings.otrack);
