@@ -66,6 +66,36 @@ fn unedited_mtext_keeps_direction_height_and_extents() {
     assert_eq!(value(&g, 43), Some(EXTENT_HEIGHT));
 }
 
+/// An MTEXT that is annotative when read is brought to paper size, so the file's sizes, measured
+/// at its scale, are not the model's: it falls back to the written values, also once it stops
+/// being annotative.
+#[test]
+fn an_mtext_annotative_when_read_keeps_no_extents() {
+    let mut d = cadcraft_io::read_dxf(source().as_bytes()).unwrap();
+    let scale = d.anno_scale("1:10").cloned().unwrap();
+    d.header.set_str("CANNOSCALE", "1:10");
+    let h = d.model.iter().find(|e| matches!(e.kind, EntityKind::MText(_))).map(|e| e.handle).unwrap();
+    d.modify_entity(h, |e| cadcraft_doc::set_annotative(e, true, &scale)).unwrap();
+    // The file as another program has it: the text at 1:10, its sizes there beside it.
+    let text = save(&d);
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let marker = lines.iter().position(|l| l.trim() == "AcDbMText").unwrap();
+    // Codes and values alternate after the marker; the sizes go ahead of the attachment (71).
+    let at = (marker + 1..lines.len()).step_by(2).find(|&i| lines[i].trim() == "71").unwrap();
+    let sizes = format!("46\n{DEFINED_HEIGHT}\n42\n{EXTENT_WIDTH}\n43\n{EXTENT_HEIGHT}");
+    lines.splice(at..at, sizes.lines().map(str::to_string));
+    let mut read = cadcraft_io::read_dxf((lines.join("\n") + "\n").as_bytes()).unwrap();
+    let h = read.model.iter().find(|e| matches!(e.kind, EntityKind::MText(_))).map(|e| e.handle).unwrap();
+    read.modify_entity(h, |e| {
+        assert!(cadcraft_doc::is_annotative(e), "read as annotative");
+        cadcraft_doc::set_annotative(e, false, &scale);
+    })
+    .unwrap();
+    let g = mtext_groups(&save(&read));
+    assert!([46, 42, 43].iter().all(|c| value(&g, *c).is_none()), "no size measured at another scale: {g:?}");
+    assert_eq!(value(&g, 72), Some(5.0), "the written value, by style");
+}
+
 #[test]
 fn moving_an_mtext_keeps_its_extents() {
     let mut d = cadcraft_io::read_dxf(source().as_bytes()).unwrap();

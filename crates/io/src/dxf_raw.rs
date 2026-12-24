@@ -710,6 +710,11 @@ fn keep_groups<'a>(
     let mut versioned = false;
     for e in all_entities(d) {
         let Some((kind, tags)) = records_of.get(&e.handle).and_then(|record| at.get(record)) else { continue };
+        // The model holds an annotative object at paper size, the record at a scale's size: the
+        // written values stand.
+        if cadcraft_doc::is_annotative(e) && matches!(e.kind, EntityKind::MText(_) | EntityKind::MLeader(_)) {
+            continue;
+        }
         let kept = match (&e.kind, *kind) {
             (EntityKind::MText(t), "MTEXT") => crate::dxf_kept::mtext_groups(tags, t, d.text_styles.by_name(&t.style)),
             (EntityKind::Hatch(h), "HATCH") => crate::dxf_kept::hatch_groups(tags, h),

@@ -62,7 +62,11 @@ fn patched_source() -> String {
         block: None,
     };
     d.add(&Space::Model, Common::default(), EntityKind::MLeader(m)).unwrap();
-    let text = save(&d);
+    patch(&save(&d))
+}
+
+/// A saved text with the multileader's attachments and landing gap set to values of their own.
+fn patch(text: &str) -> String {
     // Patch the MULTILEADER record: context left/right attachment (174/175) and entity-level
     // attachment (173/95) to 6, the landing gap (145) to a value of its own.
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
@@ -105,6 +109,30 @@ fn kept_groups_have_their_own_version_and_do_not_go_to_an_older_one() {
     let g = record(&recs, "MULTILEADER");
     assert!(!numbers(g, 174).is_empty(), "the multileader is written, with an attachment of the model's");
     assert_ne!(numbers(g, 174).first(), Some(&(ATTACHMENT as f64)), "the kept attachment stays out of an older version");
+}
+
+/// A multileader that is annotative when read is brought to paper size, so the file's groups,
+/// written at its scale, are not the model's: it falls back to the written values, also once it
+/// stops being annotative.
+#[test]
+fn a_multileader_annotative_when_read_keeps_no_groups() {
+    let mut d = cadcraft_io::read_dxf(patched_source().as_bytes()).unwrap();
+    let scale = d.anno_scale("1:10").cloned().unwrap();
+    d.header.set_str("CANNOSCALE", "1:10");
+    let h = d.model.iter().find(|e| matches!(e.kind, EntityKind::MLeader(_))).map(|e| e.handle).unwrap();
+    d.modify_entity(h, |e| set_annotative(e, true, &scale)).unwrap();
+    // The file as another program has it: written at 1:10, with values of its own.
+    let mut read = cadcraft_io::read_dxf(patch(&save(&d)).as_bytes()).unwrap();
+    let h = read.model.iter().find(|e| matches!(e.kind, EntityKind::MLeader(_))).map(|e| e.handle).unwrap();
+    read.modify_entity(h, |e| {
+        assert!(is_annotative(e), "read as annotative");
+        set_annotative(e, false, &scale);
+    })
+    .unwrap();
+    let recs = records(&save(&read));
+    let g = record(&recs, "MULTILEADER");
+    assert!(!numbers(g, 174).is_empty(), "the multileader is written");
+    assert_ne!(numbers(g, 174).first(), Some(&(ATTACHMENT as f64)), "written from the model");
 }
 
 #[test]
