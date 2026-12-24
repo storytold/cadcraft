@@ -233,10 +233,11 @@ impl DocState {
     /// viewport draws them. For hit testing only: the copy's scale list holds that one scale.
     pub fn pick_doc(&self) -> Arc<Drawing> {
         let current = self.doc.current_anno_scale().factor();
+        let mut kept = self.viewport_doc.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(view) = self.anno_view().filter(|f| !cadcraft_doc::same_factor(*f, current)) else {
+            *kept = None;
             return self.doc.clone();
         };
-        let mut kept = self.viewport_doc.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let same = kept.take().filter(|k| std::ptr::eq(k.of.as_ptr(), Arc::as_ptr(&self.doc)));
         let now = if let Some(k) = same.as_ref().filter(|k| k.view == view.to_bits()) {
             k.clone()
