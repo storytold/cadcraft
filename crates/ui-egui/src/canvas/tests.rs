@@ -835,6 +835,93 @@ fn returning_to_the_installed_clipped_viewport_view_cancels_the_obsolete_layout_
     assert!(!app.canvas.geometry_pending());
 }
 
+/// Adopting a finished background rebuild of an embedded viewport view must move the frame's
+/// interaction projection to the view the installed list now draws, so its geometry, grips and
+/// vertex markers share one projection and capture may admit that frame.
+#[test]
+fn an_adopted_layout_rebuild_updates_the_frame_projection_with_its_list() {
+    use cadcraft_engine::doc::{Circle, Common, Drawing, EntityKind, Line, Space, Viewport};
+    use cadcraft_engine::geom::Vec3;
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    let mut d = Drawing::new_imperial();
+    d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(20.0, 0.0, 0.0) })).unwrap();
+    let paper = Space::Paper("Layout1".into());
+    let clip = d.add(&paper, Common::default(), EntityKind::Circle(Circle { center: Vec3::new(5.0, 4.0, 0.0), radius: 2.9 })).unwrap();
+    d.add(
+        &paper,
+        Common::default(),
+        EntityKind::Viewport(Viewport {
+            center: Vec3::new(5.0, 4.0, 0.0),
+            width: 8.0,
+            height: 6.0,
+            view_center: Vec2::new(10.0, 0.0),
+            view_height: 40.0,
+            id: 2,
+            locked: false,
+            frozen_layers: Vec::new(),
+            layer_colors: Vec::new(),
+            clip: Some(clip),
+            on: true,
+            ucs: None,
+            ucs_per_viewport: false,
+            extra: Vec::new(),
+            twist: 0.0,
+        }),
+    )
+    .unwrap();
+    let mut session = cadcraft_engine::Session::empty();
+    session.open_drawing(d, "adoption view", None);
+    session.execute("layout.set", &serde_json::json!({ "name": "Layout1" })).unwrap();
+    session.execute("view.set", &serde_json::json!({ "center": [5, 4], "height": 10 })).unwrap();
+    session.execute("mspace", &serde_json::json!({})).unwrap();
+    let mut app = CadApp::new(session, crate::Services::default());
+    app.canvas.zoom_pending = false;
+    let frame = |app: &mut CadApp, ctx: &egui::Context| {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+            focused: true,
+            max_texture_side: Some(8192),
+            ..Default::default()
+        };
+        app.raw_input_hook(ctx, &mut raw);
+        app.before_input(ctx);
+        let mut out = ctx.run_ui(raw, |ui| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        });
+        out.textures_delta.clear();
+    };
+    frame(&mut app, &ctx);
+    assert!(!app.canvas.building(), "the initial clipped layout list builds synchronously");
+    let installed_center = app.canvas.xf.expect("the initial interaction transform").center;
+    // A quiet pan changes the viewport's stored view; the next frame starts a background rebuild
+    // while still drawing and interacting with the installed list's view.
+    let st = app.session.state_mut().unwrap();
+    let v = st.view();
+    st.set_view_quiet(cadcraft_engine::View { center: v.center - Vec2::new(30.0, 0.0), height: v.height, twist: v.twist });
+    frame(&mut app, &ctx);
+    let mut job = app.canvas.job.take().expect("the pan queued a background layout rebuild");
+    let key = job.key;
+    let embedded = std::mem::take(&mut job.embedded_vps);
+    let (mut job, tx, _cancel) = super::rebuild::Job::pending(key, None);
+    job.embedded_vps = embedded;
+    app.canvas.job = Some(job);
+    tx.send(super::rebuild::Built { list: DisplayList::default(), build_ms: 1.0, mesh: None }).unwrap();
+    // The finished build for the panned view installs during this frame's paint.
+    frame(&mut app, &ctx);
+    let live = app.session.state().unwrap().view();
+    let xf = app.canvas.xf.expect("the adopted frame's interaction transform");
+    assert!(
+        xf.center.dist(live.center) < 1e-9,
+        "the adopted list draws with the panned view's projection: {:?} vs {:?} (installed {:?})",
+        xf.center,
+        live.center,
+        installed_center
+    );
+    assert!(!app.canvas.geometry_pending(), "the adopted list is current, so capture can admit the frame");
+}
+
 /// A retained layout job must not hide that the installed list embeds an older viewport view:
 /// capture would issue a screenshot of the previous view while the job is still running.
 #[test]

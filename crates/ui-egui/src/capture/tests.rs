@@ -778,6 +778,14 @@ fn preview_capture_does_not_wait_for_a_pending_layout_rebuild() {
     let callbacks = screenshot_callbacks(&out);
     out.drop_without_applying_deltas();
     assert!(app.canvas.building(), "the layout rebuild is queued during the preview");
+    let live = app.session.state().unwrap().view();
+    let xf = app.canvas.xf.expect("the preview frame's interaction transform");
+    assert!(
+        xf.center.dist(live.center) < 1e-9,
+        "the preview draws with the live projection, not the stale embedded viewport's: {:?} vs {:?}",
+        xf.center,
+        live.center
+    );
     assert_eq!(callbacks.len(), 1, "the preview capture issues without waiting for the layout rebuild");
     complete(callbacks, [800, 600]);
     drain(&mut app, &ctx);

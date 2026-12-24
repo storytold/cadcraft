@@ -1236,6 +1236,24 @@ pub(crate) fn focus_opened(app: &mut CadApp, ctx: &egui::Context) {
     }
 }
 
+/// The transform the canvas shows and interacts with this frame. The active viewport embedded
+/// in the layout list is drawn with the projection that list was built for, which can lag a quiet
+/// view change while its rebuild runs in the background; picks, snaps, grips and highlights follow
+/// the geometry on screen, not the newer stored view. A display-only preview draws its own list
+/// in the live view, so it uses the live projection instead.
+fn interaction_xf(app: &CadApp, live: Xf, xf_paper: &Xf, active_vp: Option<&cadcraft_doc::Viewport>) -> Xf {
+    if active_vp.is_none() || app.session.display_only().is_some() {
+        return live;
+    }
+    let Some(st) = app.session.state().ok() else { return live };
+    if app.canvas.list.is_none() || app.canvas.key.0 != st.uid {
+        return live;
+    }
+    let Some(h) = st.mspace else { return live };
+    let Some((_, vp)) = app.canvas.embedded_vps.iter().find(|(sh, _)| *sh == h) else { return live };
+    projection_xf(xf_paper, vp).unwrap_or(live)
+}
+
 /// Draw the drawing area and handle its input (zoom and pan, picking, the crosshair) for this
 /// frame.
 ///
@@ -1297,21 +1315,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         }
         Err(_) => (xf, None),
     };
-    // An active viewport embedded in the layout list is drawn with the projection that list was
-    // built for, which can lag a quiet view change while its rebuild runs in the background.
-    // Picks, snaps, grips and highlights follow the geometry on screen, not the newer stored view.
-    let xf = active_vp
-        .as_ref()
-        .and_then(|_| {
-            let st = app.session.state().ok()?;
-            if app.canvas.list.is_none() || app.canvas.key.0 != st.uid {
-                return None;
-            }
-            let h = st.mspace?;
-            let (_, vp) = app.canvas.embedded_vps.iter().find(|(sh, _)| *sh == h)?;
-            projection_xf(&xf_paper, vp)
-        })
-        .unwrap_or(xf);
+    let xf = interaction_xf(app, xf, &xf_paper, active_vp.as_ref());
     app.canvas.xf = Some(xf);
     // A clipped active viewport's outline (picks and its heavy border follow it).
     let active_clip = app.session.state().ok().and_then(|st| st.active_viewport().and_then(|(h, v)| cadcraft_render::viewport_clip(&st.doc, h, &v)));
@@ -1684,6 +1688,11 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
         (xf.world_bounds(), 1.0 / xf.scale)
     }));
     ensure_list(app, &xf_paper, &views, ui.ctx());
+    // Adopting a completed rebuild during this paint changes the projection the installed list
+    // embeds; draw the frame's overlays with that same projection, not the one from before it.
+    let live = active_vp.as_ref().and_then(|vp| projection_xf(&xf_paper, vp)).unwrap_or(xf);
+    let xf = interaction_xf(app, live, &xf_paper, active_vp.as_ref());
+    app.canvas.xf = Some(xf);
     let sheet = app.canvas.list.as_ref().and_then(|l| l.sheet);
     let surround = crate::theme::SHEET_SURROUND;
     let (bg, paper_rect) = match sheet {

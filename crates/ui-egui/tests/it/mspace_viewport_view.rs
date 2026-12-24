@@ -218,6 +218,10 @@ fn zooming_rebuilds_the_contents() {
 
 #[test]
 fn a_settled_zoom_rebuilds_the_viewport_contents_in_the_background() {
+    with_steady_fonts(a_settled_zoom_rebuilds_in_the_background);
+}
+
+fn a_settled_zoom_rebuilds_in_the_background() {
     let mut h = harness(false);
     let (_, builds) = content(&h);
     // One wheel step stays inside the 2x band; once the view has been still for the settle time,
@@ -234,6 +238,10 @@ fn a_settled_zoom_rebuilds_the_viewport_contents_in_the_background() {
 
 #[test]
 fn rapid_view_changes_install_a_finished_build_for_its_own_view() {
+    with_steady_fonts(rapid_view_changes_install_a_finished_build);
+}
+
+fn rapid_view_changes_install_a_finished_build() {
     let mut h = harness(false);
     let (_, builds) = content(&h);
     // Cross the 2x band to start a background rebuild, then change the view again while it
@@ -255,6 +263,10 @@ fn rapid_view_changes_install_a_finished_build_for_its_own_view() {
 
 #[test]
 fn panning_every_frame_past_the_margin_installs_a_build_while_the_motion_continues() {
+    with_steady_fonts(panning_past_the_margin_installs_a_build);
+}
+
+fn panning_past_the_margin_installs_a_build() {
     let mut h = harness(false);
     let (_, builds) = content(&h);
     // One model unit (0.15 paper units) per frame stays inside the half-viewport margin; after
@@ -276,6 +288,10 @@ fn panning_every_frame_past_the_margin_installs_a_build_while_the_motion_continu
 
 #[test]
 fn without_a_stencil_buffer_a_clipped_viewport_updates_the_layout_while_panning_every_frame() {
+    with_steady_fonts(a_clipped_viewport_updates_while_panning_every_frame);
+}
+
+fn a_clipped_viewport_updates_while_panning_every_frame() {
     let mut h = harness(true);
     assert!(h.state().canvas.viewport_content().is_none());
     let mut last = in_layout_list(&h);
@@ -300,6 +316,10 @@ fn without_a_stencil_buffer_a_clipped_viewport_updates_the_layout_while_panning_
 
 #[test]
 fn view_only_document_copies_keep_viewport_rebuilds_in_the_background() {
+    with_steady_fonts(view_only_copies_keep_rebuilds_in_the_background);
+}
+
+fn view_only_copies_keep_rebuilds_in_the_background() {
     let mut h = harness(false);
     let rev = revision(&h);
     let doc_copy = h.state().session.state().unwrap().doc.clone();
@@ -323,6 +343,10 @@ fn view_only_document_copies_keep_viewport_rebuilds_in_the_background() {
 
 #[test]
 fn a_drawing_edit_replaces_a_pending_viewport_rebuild_with_a_synchronous_one() {
+    with_steady_fonts(a_drawing_edit_replaces_a_pending_viewport_rebuild);
+}
+
+fn a_drawing_edit_replaces_a_pending_viewport_rebuild() {
     let mut h = harness(false);
     let (_, builds) = content(&h);
     zoom(&mut h, std::f64::consts::SQRT_2);
@@ -340,6 +364,10 @@ fn a_drawing_edit_replaces_a_pending_viewport_rebuild_with_a_synchronous_one() {
 
 #[test]
 fn without_a_stencil_buffer_a_view_only_document_copy_still_rebuilds_in_the_background() {
+    with_steady_fonts(a_view_only_document_copy_still_rebuilds_in_the_background);
+}
+
+fn a_view_only_document_copy_still_rebuilds_in_the_background() {
     let mut h = harness(true);
     assert!(h.state().canvas.viewport_content().is_none());
     let rev = revision(&h);
@@ -365,6 +393,10 @@ fn without_a_stencil_buffer_a_view_only_document_copy_still_rebuilds_in_the_back
 
 #[test]
 fn a_drawing_edit_replaces_a_pending_clipped_viewport_layout_rebuild() {
+    with_steady_fonts(a_drawing_edit_replaces_a_pending_clipped_layout_rebuild);
+}
+
+fn a_drawing_edit_replaces_a_pending_clipped_layout_rebuild() {
     let mut h = harness(true);
     assert!(h.state().canvas.viewport_content().is_none());
     pan(&mut h, 2.0);
@@ -379,6 +411,10 @@ fn a_drawing_edit_replaces_a_pending_clipped_viewport_layout_rebuild() {
 
 #[test]
 fn leaving_the_viewport_cancels_a_background_rebuild() {
+    with_steady_fonts(leaving_the_viewport_cancels_the_rebuild);
+}
+
+fn leaving_the_viewport_cancels_the_rebuild() {
     let mut h = harness(false);
     zoom(&mut h, std::f64::consts::SQRT_2);
     h.run_steps(1);
@@ -410,6 +446,10 @@ fn undoing_an_interactive_move_restores_the_rendered_drawing() {
 
 #[test]
 fn dview_preview_cancels_a_pending_viewport_rebuild() {
+    with_steady_fonts(dview_preview_cancels_a_pending_rebuild);
+}
+
+fn dview_preview_cancels_a_pending_rebuild() {
     let mut h = harness(false);
     zoom(&mut h, std::f64::consts::SQRT_2);
     h.run_steps(1);
@@ -462,6 +502,10 @@ fn without_a_stencil_buffer_a_clipped_viewport_follows_realtime_navigation_in_th
 
 #[test]
 fn without_a_stencil_buffer_twist_change_rebuilds_the_clipped_viewport_list() {
+    with_steady_fonts(twist_change_rebuilds_the_clipped_viewport_list);
+}
+
+fn twist_change_rebuilds_the_clipped_viewport_list() {
     let mut h = harness(true);
     assert!(h.state().canvas.viewport_content().is_none());
     let rev = revision(&h);
@@ -507,6 +551,10 @@ fn panning_and_returning_to_paper_space_without_a_paint_keeps_the_paper_list_fre
 
 #[test]
 fn leaving_a_clipped_viewport_after_quiet_navigation_keeps_the_paper_list_fresh() {
+    with_steady_fonts(leaving_after_quiet_navigation_keeps_the_paper_list_fresh);
+}
+
+fn leaving_after_quiet_navigation_keeps_the_paper_list_fresh() {
     let mut h = harness(true);
     // Render the paper-space layout at the original viewport view.
     h.state_mut().session.execute("pspace", &json!({})).unwrap();
@@ -530,6 +578,10 @@ fn leaving_a_clipped_viewport_after_quiet_navigation_keeps_the_paper_list_fresh(
 
 #[test]
 fn without_a_stencil_buffer_a_clipped_viewport_view_change_rebuilds_in_the_background() {
+    with_steady_fonts(a_clipped_viewport_view_change_rebuilds_in_the_background);
+}
+
+fn a_clipped_viewport_view_change_rebuilds_in_the_background() {
     let mut h = harness(true);
     assert!(h.state().canvas.viewport_content().is_none());
     let rev = revision(&h);
