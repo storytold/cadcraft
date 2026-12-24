@@ -2,7 +2,7 @@
 
 use cadcraft_geom::{Bounds2, Vec2};
 
-use crate::{Shaped, TextFont, shape_line, text_width};
+use crate::{Shaped, TextFont, shape_line, text_extent, text_width};
 
 pub(crate) mod para;
 
@@ -116,6 +116,19 @@ pub struct MTextLayout {
 /// The points all the segments of one layout may keep together, each counted for both copies the
 /// layout holds: the allowance one shaped line has (`MAX_SHAPED_POINTS`), so a short repeated detailed glyph over many segments cannot multiply it.
 pub(crate) struct Allowance(usize);
+
+/// The points one layout may build to measure its words ([`seg_extent`]): the allowance one
+/// shaped line has. Measuring a word in an outline or stroke font shapes it; once a layout has
+/// measured this many points, its remaining words are measured by their advances and the text
+/// height, as before AutoCAD's drawn-extent rule, so a long text in a detailed font costs no more
+/// than its geometry may.
+pub(crate) struct Measure(std::cell::Cell<usize>);
+
+impl Measure {
+    pub(crate) fn new() -> Self {
+        Measure(std::cell::Cell::new(crate::ttf::MAX_SHAPED_POINTS))
+    }
+}
 
 impl Allowance {
     pub(crate) fn new() -> Self {
@@ -564,6 +577,148 @@ fn seg_width(seg: &Seg, f: &Fmt) -> f64 {
     }
 }
 
+/// The box AutoCAD measures a segment by, from its left end on the baseline ([`text_extent`],
+/// slanted by an oblique angle); a stacked fraction by its width and the text height.
+fn seg_extent(seg: &Seg, f: &Fmt, measure: &Measure) -> Option<Bounds2> {
+    match seg {
+        // Each character where its tracked advance puts it, as `seg_shape` draws them.
+        Seg::Text(t) if tracked(f, t) => {
+            let single = Fmt { tracking: 1.0, ..f.clone() };
+            let clusters = track_clusters(t);
+            let mut at = 0.0;
+            let mut out = None;
+            for (cluster, advance) in clusters.iter().zip(track_advances(f, &clusters)) {
+                let b = seg_extent(&Seg::Text((*cluster).to_string()), &single, measure);
+                out = union(out, b.map(|b| shifted(b, at)));
+                at += advance * f.tracking;
+            }
+            out
+        }
+        // An SHX font's extents come from its cached glyphs; nothing is shaped.
+        Seg::Text(t) if f.font.is_shx() => text_extent(&f.font, t, f.height, f.wf, f.oblique),
+        Seg::Text(_) if measure.0.get() == 0 => Some(Bounds2::new(Vec2::ZERO, Vec2::new(seg_width(seg, f), f.height))),
+        Seg::Text(t) => {
+            let sh = crate::shape_line(&f.font, t, f.height, f.wf, f.oblique);
+            let points = sh.strokes.iter().map(Vec::len).sum::<usize>() + sh.glyphs.iter().flatten().map(Vec::len).sum::<usize>();
+            measure.0.set(measure.0.get().saturating_sub(points));
+            crate::ink_extent(&sh)
+        }
+        Seg::Stack(..) => {
+            let k = f.oblique.tan();
+            let k = if k.is_finite() { k } else { 0.0 };
+            let b = Bounds2::new(Vec2::ZERO, Vec2::new(seg_width(seg, f), f.height));
+            Some(Bounds2::from_points(b.corners().map(|p| Vec2::new(p.x + p.y * k, p.y))))
+        }
+    }
+}
+
+/// Union of two optional boxes.
+fn union(a: Option<Bounds2>, b: Option<Bounds2>) -> Option<Bounds2> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.union(&b)),
+        (a, None) => a,
+        (None, b) => b,
+    }
+}
+
+/// `b` moved right by `dx`.
+fn shifted(b: Bounds2, dx: f64) -> Bounds2 {
+    Bounds2::new(b.min + Vec2::new(dx, 0.0), b.max + Vec2::new(dx, 0.0))
+}
+
+/// The box of a word's segments laid end to end from 0, each in its format.
+fn word_extent<'f>(segments: &[(Seg, usize)], fmt: impl Fn(usize) -> &'f Fmt, measure: &Measure) -> Option<Bounds2> {
+    word_extents(segments, fmt, measure).0
+}
+
+/// [`word_extent`], and the box of each segment from its own left end.
+fn word_extents<'f>(segments: &[(Seg, usize)], fmt: impl Fn(usize) -> &'f Fmt, measure: &Measure) -> (Option<Bounds2>, Vec<Option<Bounds2>>) {
+    let mut x = 0.0;
+    let mut out = None;
+    let mut each = Vec::with_capacity(segments.len());
+    for (segment, format) in segments {
+        let f = fmt(*format);
+        let b = seg_extent(segment, f, measure);
+        out = union(out, b.map(|b| shifted(b, x)));
+        each.push(b);
+        x += seg_width(segment, f) + seg_trail(segment, f);
+    }
+    (out, each)
+}
+
+/// Whether two formats draw alike (AutoCAD merges runs that do into one fragment).
+fn same_format(a: &Fmt, b: &Fmt) -> bool {
+    let same_font = match (&a.font, &b.font) {
+        (TextFont::Stroke, TextFont::Stroke) => true,
+        (TextFont::Outline(x), TextFont::Outline(y)) => x == y,
+        (TextFont::Shx(x), TextFont::Shx(y)) => std::sync::Arc::ptr_eq(x, y) || x.same_fonts(y),
+        _ => false,
+    };
+    same_font
+        && a.height.to_bits() == b.height.to_bits()
+        && a.wf.to_bits() == b.wf.to_bits()
+        && a.tracking.to_bits() == b.tracking.to_bits()
+        && a.oblique.to_bits() == b.oblique.to_bits()
+        && a.color == b.color
+        && a.under == b.under
+        && a.over == b.over
+        && a.valign == b.valign
+}
+
+/// Whether spaces in formats `spaces` between a word ending in format `before` and one starting
+/// in `after` make a fragment of their own (formatted unlike both neighbours). AutoCAD then
+/// doesn't drop the line's leading side bearing: a line holding such a fragment, like one
+/// starting with spaces, is justified from its start (measured against AutoCAD; a run of
+/// spaces that shares the format of either word does not do this).
+fn lone_spaces<'f>(spaces: &[usize], before: usize, after: usize, fmt: impl Fn(usize) -> &'f Fmt) -> bool {
+    !spaces.is_empty() && spaces.iter().all(|&s| !same_format(fmt(s), fmt(before)) && !same_format(fmt(s), fmt(after)))
+}
+
+/// Whether a word that fits ends the line's room: AutoCAD breaks when the room the word needs
+/// reaches the column exactly, not only when it passes it.
+fn overflows(needed: f64, available: f64) -> bool {
+    needed > available - 1e-9
+}
+
+/// The total width of pending spaces, each in its format (AutoCAD keeps every space of a run),
+/// between the segment `before` them on the line and the word `after` ([`space_width_in`]).
+fn spaces_width<'f>(pending: &[usize], fmt: impl Fn(usize) -> &'f Fmt, before: Option<&Seg>, after: &[(Seg, usize)]) -> f64 {
+    pending.iter().map(|&format| space_width_in(fmt(format), before, after)).sum()
+}
+
+/// How far the first line's baseline sits below the top of an MTEXT: its height, or as much
+/// as its drawing reaches above the baseline (accents over capitals), as AutoCAD keeps the
+/// drawing inside the top.
+fn first_drop(height: f64, ext: Option<Bounds2>) -> f64 {
+    ext.map_or(height, |b| height.max(b.max.y))
+}
+
+/// The baseline-to-baseline step from a line of largest text height `prev_h` to the next line
+/// (largest text height `next_h`, drawing `next_ext`) of an MTEXT of height `h`, at AutoCAD's
+/// "at least" spacing with factor 1: a third of `prev_h` and `h` below the baseline, then the
+/// next line's height or its drawing's top if that is higher. Lines all of height `h` step 5/3
+/// `h`; a line twice as high steps `h` more before it and `h`/3 more after it, and a line whose
+/// accents rise above its height steps their excess more before it (measured against AutoCAD
+/// on SHX and TrueType fonts).
+fn line_step(h: f64, prev_h: f64, next_h: f64, next_ext: Option<Bounds2>) -> f64 {
+    (prev_h + h) / 3.0 + first_drop(next_h, next_ext)
+}
+
+/// How far the last line's drawing reaches below its baseline (descenders), which AutoCAD
+/// counts into the MTEXT's height for middle and bottom attachment.
+fn last_descent(ext: Option<Bounds2>) -> f64 {
+    ext.map_or(0.0, |b| (-b.min.y).max(0.0))
+}
+
+/// How much room a word needs at the end of a line, as AutoCAD wraps MTEXT: the width of its
+/// extent, not of its advances. AutoCAD keeps a word on the line when the pen position where the
+/// word starts plus that width fits the column (measured against AutoCAD on SHX and TrueType
+/// fonts: the word's own leading side bearing and the trailing one of its last character don't
+/// count, while the advances before it, spaces included, do).
+fn room_needed(extent: Option<Bounds2>, advance: f64) -> f64 {
+    extent.map_or(advance, |b| b.width())
+}
+
 /// Shape a segment with its left end at `origin_x` on the baseline. `budget` is what is left of
 /// the layout's allowance. A tracked segment is shaped a character at a time and stops once it
 /// has outgrown it, so it holds at most that plus one character's shape (capped like any one
@@ -645,13 +800,15 @@ fn seg_plain(seg: &Seg) -> String {
 }
 
 /// One laid-out piece of a line: a segment (`None`: the space between two words), its format,
-/// x offset, width and the character offset of its text in [`Line::text`].
+/// x offset, width, the character offset of its text in [`Line::text`] and the box it was
+/// measured by ([`seg_extent`], from its own left end).
 struct Item {
     seg: Option<Seg>,
     fmt: usize,
     x: f64,
     w: f64,
     at: usize,
+    ext: Option<Bounds2>,
 }
 
 #[derive(Default)]
@@ -667,13 +824,33 @@ struct Line {
     chars: usize,
     /// Index of the paragraph the line belongs to.
     para: usize,
+    /// What the line draws, from its start ([`seg_extent`] of its words): the line is justified
+    /// by it, as AutoCAD justifies MTEXT lines by their drawn extent rather than their advances.
+    ext: Option<Bounds2>,
+    /// The line holds spaces formatted unlike both neighbouring words ([`lone_spaces`]): AutoCAD
+    /// justifies it by its drawing's width but draws it from its start, without dropping the
+    /// first character's side bearing. (A line starting with spaces is justified from its start
+    /// to the end of its drawing instead: `ext` then reaches back to 0.)
+    keep_start: bool,
 }
 
 impl Line {
+    /// The span the line is justified by: what it draws (from its start, for a line that keeps
+    /// it), its advances when it draws nothing.
+    fn span(&self) -> (f64, f64) {
+        match self.ext {
+            Some(b) if self.keep_start => (0.0, b.width()),
+            Some(b) => (b.min.x, b.max.x),
+            None => (0.0, self.width),
+        }
+    }
+
     /// Put the items in display order for right-to-left text: the Unicode Bidirectional
     /// Algorithm over the line's text (paragraph direction `base`), pieces reordered by the level
     /// of their first character, x offsets recomputed. Lines without right-to-left text are
-    /// left as they are.
+    /// left as they are. The line's drawing ([`Line::ext`]) follows the pieces in display order,
+    /// each by the box it was measured by in logical order (nothing is measured again): its
+    /// height stays, its left and right ends follow the pieces.
     fn reorder_bidi(&mut self, base: Option<bool>) {
         if !crate::bidi::has_rtl(&self.text) {
             return;
@@ -690,6 +867,20 @@ impl Line {
                 self.items.push(it);
             }
         }
+        // Reordering moves pieces sideways only: the height measured in logical order stays.
+        if let Some(logical) = self.ext {
+            // Leading spaces anchor the line where they stand (`ext` reached back to 0 for them).
+            let lead = self.items.iter().any(|it| it.at == 0 && it.seg.is_none());
+            let display = self.items.iter().fold(None, |ext, it| {
+                let drawn = match &it.seg {
+                    Some(_) => it.ext.map(|b| shifted(b, it.x)),
+                    None if lead && it.at == 0 => Some(Bounds2::new(Vec2::new(it.x, 0.0), Vec2::new(it.x + it.w, 0.0))),
+                    None => None,
+                };
+                union(ext, drawn)
+            });
+            self.ext = Some(display.map_or(logical, |d| Bounds2::new(Vec2::new(d.min.x, logical.min.y), Vec2::new(d.max.x, logical.max.y))));
+        }
     }
 }
 
@@ -700,11 +891,16 @@ pub fn layout_mtext(contents: &str, insert: Vec2, height: f64, width: f64, attac
 
 /// The lines of MTEXT without paragraph codes: words wrap at spaces to `width` (0: no wrapping),
 /// and a word too wide for a line of its own wraps between its Thai words.
-fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64) -> Vec<Line> {
+fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64, measure: &Measure) -> Vec<Line> {
     let fmt = |index: usize| fmts.get(index).unwrap_or(base);
     let mut lines = Vec::new();
     let mut line = Line::default();
-    let mut pending_space = None;
+    // Spaces since the last word, each with its format.
+    let mut pending: Vec<usize> = Vec::new();
+    // At the start of a paragraph, where AutoCAD keeps leading spaces (a wrapped line drops them).
+    let mut para_start = true;
+    // Format of the last segment placed on the current line.
+    let mut prev_word_fmt: Option<usize> = None;
     let mut last_fmt = 0usize;
     let mut paragraph = 0usize;
     let finish = |lines: &mut Vec<Line>, line: &mut Line, format: &Fmt, paragraph: usize| {
@@ -726,15 +922,16 @@ fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64) -> Vec<Line
     for atom in atoms {
         match atom {
             Atom::Space(format) => {
-                if !line.items.is_empty() || pending_space.is_some() {
-                    pending_space = Some(*format);
+                if !line.items.is_empty() || para_start {
+                    pending.push(*format);
                 }
                 last_fmt = *format;
             }
             Atom::Para(format) => {
-                pending_space = None;
+                pending.clear();
                 finish(&mut lines, &mut line, fmt(*format), paragraph);
                 paragraph += 1;
+                para_start = true;
                 last_fmt = *format;
             }
             Atom::Word(word) => {
@@ -749,22 +946,41 @@ fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64) -> Vec<Line
                 };
                 for segments in pieces {
                     let word_width = word_width(segments);
+                    let (word_ext, seg_exts) = word_extents(segments, fmt, measure);
                     let before = line.items.iter().rev().find_map(|item| item.seg.as_ref());
-                    let space_width = pending_space.map(|format| space_width_in(fmt(format), before, segments)).unwrap_or(0.0);
-                    if width > 0.0 && !line.items.is_empty() && line.width + line.trail + space_width + word_width > width + 1e-9 {
+                    let space_width = spaces_width(&pending, fmt, before, segments);
+                    // Leading spaces count as the line's first word: AutoCAD wraps a word that
+                    // doesn't fit after them and leaves the spaces on a line of their own.
+                    if width > 0.0
+                        && (!line.items.is_empty() || !pending.is_empty())
+                        && overflows(line.width + line.trail + space_width + room_needed(word_ext, word_width), width)
+                    {
                         finish(&mut lines, &mut line, fmt(last_fmt), paragraph);
-                    } else if !line.items.is_empty() || pending_space.is_some() {
-                        settle(&mut line);
-                        if let Some(format) = pending_space {
-                            let at = line.chars;
-                            line.items.push(Item { seg: None, fmt: format, x: line.width, w: space_width, at });
-                            line.text.push(' ');
-                            line.chars += 1;
-                        }
+                        pending.clear();
+                    }
+                    settle(&mut line);
+                    // A line is justified by its drawing (its first character's side bearing
+                    // dropped), unless it starts with spaces or holds spaces formatted unlike
+                    // both neighbouring words: then AutoCAD justifies it from its start.
+                    let lone = !line.items.is_empty()
+                        && prev_word_fmt.zip(segments.first()).is_some_and(|(before, (_, after))| lone_spaces(&pending, before, *after, fmt));
+                    if line.items.is_empty() && !pending.is_empty() {
+                        line.ext = union(line.ext, Some(Bounds2::new(Vec2::ZERO, Vec2::ZERO)));
+                    } else if lone {
+                        line.keep_start = true;
+                    }
+                    if let Some(&format) = pending.first() {
+                        let at = line.chars;
+                        line.items.push(Item { seg: None, fmt: format, x: line.width, w: space_width, at, ext: None });
+                        line.text.push_str(&" ".repeat(pending.len()));
+                        line.chars += pending.len();
                         line.width += space_width;
                     }
-                    pending_space = None;
-                    for (segment, format) in segments {
+                    pending.clear();
+                    para_start = false;
+                    let start = line.width;
+                    line.ext = union(line.ext, word_ext.map(|b| shifted(b, start)));
+                    for ((segment, format), ext) in segments.iter().zip(seg_exts) {
                         settle(&mut line);
                         let segment_width = seg_width(segment, fmt(*format));
                         line.trail = seg_trail(segment, fmt(*format));
@@ -773,9 +989,10 @@ fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64) -> Vec<Line
                         let plain = seg_plain(segment);
                         line.chars += plain.chars().count();
                         line.text.push_str(&plain);
-                        line.items.push(Item { seg: Some(segment.clone()), fmt: *format, x: line.width, w: segment_width, at });
+                        line.items.push(Item { seg: Some(segment.clone()), fmt: *format, x: line.width, w: segment_width, at, ext });
                         line.width += segment_width;
                         last_fmt = *format;
+                        prev_word_fmt = Some(*format);
                     }
                 }
             }
@@ -801,7 +1018,8 @@ pub fn layout_mtext_with(contents: &str, p: &MTextParams) -> MTextLayout {
     }
     let (atoms, fmts) = parse(contents, base.clone());
     let fmt = |i: usize| fmts.get(i).unwrap_or(&base);
-    let mut lines = plain_lines(&atoms, &fmts, &base, width);
+    let measure = Measure::new();
+    let mut lines = plain_lines(&atoms, &fmts, &base, width, &measure);
     // Right-to-left text: each line in display order, its paragraph's direction from the
     // paragraph's first strong character.
     let mut bases: Vec<Option<bool>> = Vec::new();
@@ -822,19 +1040,33 @@ pub fn layout_mtext_with(contents: &str, p: &MTextParams) -> MTextLayout {
     // Baselines below the top of the first line.
     let mut baselines = Vec::with_capacity(lines.len());
     let mut y = 0.0;
+    let mut prev_h = h;
     for (i, l) in lines.iter().enumerate() {
         let lh = if l.max_h > 0.0 { l.max_h } else { h };
         y -= if i == 0 {
-            lh
+            first_drop(lh, l.ext)
         } else if p.line_spacing_exact {
             h * 5.0 / 3.0 * ls
         } else {
-            lh * 5.0 / 3.0 * ls
+            line_step(h, prev_h, lh, l.ext) * ls
         };
+        prev_h = lh;
         baselines.push(y);
     }
-    let block_h = -y;
-    let block_w = if width > 0.0 { width } else { lines.iter().map(|l| l.width).fold(0.0, f64::max) };
+    let block_h = -y + last_descent(lines.last().and_then(|l| l.ext));
+    // Without a width the block is as wide as the widest line's drawing, the span each line is
+    // justified by: it then starts at, centres on or ends at the insertion point like the lines.
+    let block_w = if width > 0.0 {
+        width
+    } else {
+        lines
+            .iter()
+            .map(|l| {
+                let (lo, hi) = l.span();
+                hi - lo
+            })
+            .fold(0.0, f64::max)
+    };
     let col = (p.attach.clamp(1, 9) - 1) % 3;
     let row = (p.attach.clamp(1, 9) - 1) / 3;
     let top = match row {
@@ -847,10 +1079,13 @@ pub fn layout_mtext_with(contents: &str, p: &MTextParams) -> MTextLayout {
     let mut out = MTextLayout { lines: lines.iter().map(|l| l.text.clone()).collect(), ..Default::default() };
     let mut allowance = Allowance::new();
     for (l, base_y) in lines.iter().zip(baselines) {
+        // Justified by what the line draws: its ink starts at the insertion point (left), is
+        // centred on it, or ends at it (right), as AutoCAD places MTEXT lines.
+        let (lo, hi) = l.span();
         let x0 = match col {
-            0 => 0.0,
-            1 => -l.width / 2.0,
-            _ => -l.width,
+            0 => -lo,
+            1 => -(lo + hi) / 2.0,
+            _ => -hi,
         };
         for it in &l.items {
             let Some(sg) = &it.seg else { continue };
@@ -901,6 +1136,55 @@ mod tests {
         assert_eq!(l.lines[0], "alpha beta gamma");
     }
 
+    /// Measuring words shapes them against one budget per layout; past it a word counts by its
+    /// advances and the text height.
+    #[test]
+    fn a_layout_measures_words_against_one_budget() {
+        let f = Fmt { font: TextFont::Stroke, height: 10.0, color: None, under: false, over: false, wf: 1.0, tracking: 1.0, oblique: 0.0, valign: 1 };
+        let word = Seg::Text("Ag".to_string());
+        let measure = Measure::new();
+        let drawn = seg_extent(&word, &f, &measure).expect("the word draws");
+        assert!(drawn.min.y < 0.0, "measured by its drawing: the g descends");
+        assert!(measure.0.get() < crate::ttf::MAX_SHAPED_POINTS, "and charged");
+        measure.0.set(0);
+        let advance = seg_extent(&word, &f, &measure).expect("a box");
+        assert_eq!((advance.min, advance.max), (Vec2::ZERO, Vec2::new(seg_width(&word, &f), 10.0)));
+    }
+
+    /// A right-to-left line keeps the height measured in logical order when it is reordered,
+    /// also once the measuring budget has run out.
+    #[test]
+    fn bidi_reordering_keeps_the_measured_height_past_the_budget() {
+        let base =
+            Fmt { font: TextFont::Stroke, height: 10.0, color: None, under: false, over: false, wf: 1.0, tracking: 1.0, oblique: 0.0, valign: 1 };
+        let (atoms, fmts) = parse("g\u{5d0}", base.clone());
+        let measure = Measure::new();
+        let mut lines = plain_lines(&atoms, &fmts, &base, 0.0, &measure);
+        let logical = lines[0].ext.expect("the line draws");
+        assert!(logical.min.y < 0.0, "the g descends");
+        measure.0.set(0);
+        lines[0].reorder_bidi(Some(true));
+        let display = lines[0].ext.expect("still measured");
+        assert_eq!((display.min.y, display.max.y), (logical.min.y, logical.max.y));
+    }
+
+    /// Reordering keeps each piece's measured drawing: a line measured before the budget ran
+    /// out stays justified by its ink, not by its advances.
+    #[test]
+    fn bidi_reordering_keeps_the_measured_ends_past_the_budget() {
+        let base =
+            Fmt { font: TextFont::Stroke, height: 10.0, color: None, under: false, over: false, wf: 1.0, tracking: 1.0, oblique: 0.0, valign: 1 };
+        let (atoms, fmts) = parse("A\u{200f}", base.clone());
+        let measure = Measure::new();
+        let mut lines = plain_lines(&atoms, &fmts, &base, 0.0, &measure);
+        let logical = lines[0].ext.expect("the line draws");
+        assert!(logical.width() < lines[0].width - 1e-9, "measured by its drawing, narrower than its advance");
+        measure.0.set(0);
+        lines[0].reorder_bidi(Some(true));
+        let display = lines[0].ext.expect("still measured");
+        assert_eq!((display.min, display.max), (logical.min, logical.max));
+    }
+
     /// `\T` tracking spreads the characters: each one's advance is the factor times its normal
     /// advance, its shape unchanged (#2827). Four equal characters: the last one starts three
     /// tracked advances after the first, so the run is `3 · advance · (factor − 1)` wider.
@@ -940,11 +1224,12 @@ mod tests {
     /// one runs for `\p` codes).
     #[test]
     fn tracking_spreads_the_steps_between_words_and_across_format_changes() {
-        let h = crate::text_width(&TextFont::Stroke, "H", 1.0, 1.0);
         let width = |s: &str| {
             let b = lay(s, 0.0).bounds;
             b.max.x - b.min.x
         };
+        // The block is as wide as its drawing, so without one drawn H the steps are left.
+        let h = width("H");
         for para in ["", "\\pxi0;"] {
             for text in ["HHH HHH", "HH{\\C1;H}H", "H{\\C1;H} H"] {
                 for t in [2.0, 0.8] {
@@ -954,6 +1239,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The box a tracked segment is measured by is the box of what it draws: lines wrap and are
+    /// justified by it, and the next segment of the word follows after the tracked step.
+    #[test]
+    fn tracked_text_is_measured_by_its_drawing() {
+        let f = Fmt { font: TextFont::Stroke, height: 10.0, color: None, under: false, over: false, wf: 1.0, tracking: 2.0, oblique: 0.0, valign: 1 };
+        let near = |a: Bounds2, b: Bounds2| [(a.min, b.min), (a.max, b.max)].iter().all(|(p, q)| (p.x - q.x).hypot(p.y - q.y) < 1e-9);
+        let text = Seg::Text("nAg".to_string());
+        let drawn = crate::ink_extent(&seg_shape(&text, &f, 0.0, &Allowance::new())).expect("draws");
+        let measured = seg_extent(&text, &f, &Measure::new()).expect("draws");
+        assert!(near(drawn, measured), "{drawn:?} vs {measured:?}");
+        // A word in two segments: the step out of the first one is tracked.
+        let (first, second) = (Seg::Text("nA".to_string()), Seg::Text("g".to_string()));
+        let mut drawn = seg_shape(&first, &f, 0.0, &Allowance::new());
+        drawn.extend(seg_shape(&second, &f, seg_width(&first, &f) + seg_trail(&first, &f), &Allowance::new()));
+        let drawn = crate::ink_extent(&drawn).expect("draws");
+        let word = word_extent(&[(first, 0), (second, 0)], |_| &f, &Measure::new()).expect("draws");
+        assert!(near(drawn, word), "{drawn:?} vs {word:?}");
     }
 
     /// The format allows tracking from 0.75 to 4 times: a value outside is held to the nearest end, and
@@ -1209,8 +1513,14 @@ mod tests {
 
     #[test]
     fn stroke_word_space_matches_text() {
+        // The words stand as TEXT draws them, and the block without a width spans their drawing
+        // (AutoCAD sizes it by the widest line's drawing, not its advances).
         let l = layout_mtext("A B", Vec2::ZERO, 1.0, 0.0, 1, 0.0, 1.0);
-        assert!((l.bounds.width() - crate::line_width("A B", 1.0, 1.0)).abs() < 1e-9);
+        let text = crate::ink_extent(&crate::shape_stroke("A B", 1.0, 1.0, 0.0)).expect("draws");
+        let (x0, x1) = l.strokes.iter().flatten().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.x), b.max(p.x)));
+        assert!((x1 - x0 - text.width()).abs() < 1e-9);
+        assert!((l.bounds.width() - text.width()).abs() < 1e-9);
+        assert!(l.bounds.min.x.abs() < 1e-9 && x0.abs() < 1e-9);
     }
 
     fn lay(s: &str, width: f64) -> MTextLayout {
@@ -1222,13 +1532,11 @@ mod tests {
         // An AutoCAD file's `\pi4.8634;` on 4.6652 high text in a 50.2 wide box indents the
         // first line by 4.8634 units.
         let l = layout_mtext("\\pi4.8634;AAA BBB CCC", Vec2::ZERO, 4.6652, 50.2, 1, 0.0, 1.0);
-        // The indent is taken in drawing units (4.8634), not scaled by the text
-        // height: scaled, only 27.5 of the 50.2 box would remain and every word
-        // would wrap onto its own line. At 4.8634 the first line holds
-        // "AAA BBB"; the Hershey metrics make the whole string a hair wider
-        // than the remaining 45.34, so "CCC" wraps alone to the second line.
-        // (The exact break depends on the stroke table's advances.)
-        assert_eq!(l.lines, vec!["AAA BBB", "CCC"]);
+        // The indent is taken in drawing units (4.8634), not scaled by the text height: scaled,
+        // only 27.5 of the 50.2 box would remain and every word would wrap onto its own line.
+        // At 4.8634 the text still fits on one line: "CCC" is measured by its drawing, which
+        // ends inside the remaining 45.34 although its advance would not.
+        assert_eq!(l.lines, vec!["AAA BBB CCC"]);
     }
 
     #[test]
@@ -1241,12 +1549,17 @@ mod tests {
 
     #[test]
     fn absolute_and_relative_height() {
+        // The block spans the drawing: "AB" from its first ink to its last, scaled with the height.
+        let ink = crate::ink_extent(&crate::shape_stroke("AB", 1.0, 1.0, 0.0)).expect("draws");
         let small = lay("AB", 0.0).bounds.width();
+        assert!((small - ink.width()).abs() < 1e-9);
         let abs = lay("\\H2;AB", 0.0);
         assert!((abs.bounds.width() - 2.0 * small).abs() < 1e-6);
         assert!((abs.bounds.height() - 2.0).abs() < 1e-9);
+        // "AB" three times as high, then "AB": from the first ink to the end of the second word.
         let rel = lay("{\\H3x;AB}AB", 0.0);
-        assert!((rel.bounds.width() - 4.0 * small).abs() < 1e-6, "{}", rel.bounds.width());
+        let want = 3.0 * crate::line_width("AB", 1.0, 1.0) + ink.max.x - 3.0 * ink.min.x;
+        assert!((rel.bounds.width() - want).abs() < 1e-6, "{} {want}", rel.bounds.width());
         assert!((rel.bounds.height() - 3.0).abs() < 1e-9);
     }
 

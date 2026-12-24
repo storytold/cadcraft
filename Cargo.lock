@@ -1921,7 +1921,7 @@ dependencies = [
 [[package]]
 name = "craft-shx"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85856141f16244b6487273426b6b72973bc1225c#85856141f16244b6487273426b6b72973bc1225c"
+source = "git+https://github.com/storytold/craft-libs?rev=b675e87a1ef430f15dada340bbf3441b63b51383#b675e87a1ef430f15dada340bbf3441b63b51383"
 
 [[package]]
 name = "craft-stream-codecs"

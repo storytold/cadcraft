@@ -1063,7 +1063,9 @@ fn dimtmove_2_turned_split_text_rows_stay_apart() {
     let apart = below.max.x < above.min.x || above.max.x < below.min.x || below.max.y < above.min.y || above.max.y < below.min.y;
     assert!(apart, "the rows overlap: above {above:?}, below {below:?}");
     let distance = g.text_pos.y - 3.0;
-    assert!((distance - 2.26).abs() < 1e-9, "the text above stays at its distance: {distance}");
+    // Half the row's length, as wide as its drawing (#3010), and 0.06 between it and the line.
+    let expected = above.height() / 2.0 + 0.06;
+    assert!((distance - expected).abs() < 1e-9, "the text above stays at its distance: {distance} vs {expected}");
 }
 
 #[test]

@@ -119,6 +119,9 @@ fn build_table(doc: &cadcraft_doc::Drawing, st: &TableStyle, at: Vec2, data: &[V
     let mut row_heights = Vec::with_capacity(cells.len());
     for row in &cells {
         let mut max_lines = 1usize;
+        // The height the cell text draws: lines whose glyphs rise above the text height step
+        // further apart than 5/3 of it, as AutoCAD lays MTEXT out.
+        let mut drawn_h = 0.0f64;
         for (c, cell) in row.iter().enumerate() {
             if cell.text.is_empty() {
                 continue;
@@ -128,10 +131,14 @@ fn build_table(doc: &cadcraft_doc::Drawing, st: &TableStyle, at: Vec2, data: &[V
             let inner_w = col_widths.get(c).copied().unwrap_or(0.0) - 2.0 * margin_h;
             let wrap_w = if inner_w.is_finite() && inner_w > 0.0 { inner_w } else { 0.0 };
             let mp = cadcraft_render::table_text_mtext_params(doc, &data_cs.text_style, Vec2::ZERO, cell_th, data_cs.align.clamp(1, 9), wrap_w);
-            let line_count = cadcraft_fonts::layout_mtext_with(&cell.text, &mp).lines.len().max(1);
-            max_lines = max_lines.max(line_count);
+            let laid = cadcraft_fonts::layout_mtext_with(&cell.text, &mp);
+            max_lines = max_lines.max(laid.lines.len().max(1));
+            let h = laid.bounds.max.y - laid.bounds.min.y;
+            if h.is_finite() {
+                drawn_h = drawn_h.max(h);
+            }
         }
-        row_heights.push(cell_th * (max_lines as f64 * 5.0 / 3.0) + 2.0 * margin_v);
+        row_heights.push((cell_th * (max_lines as f64 * 5.0 / 3.0)).max(drawn_h) + 2.0 * margin_v);
     }
 
     Table { insert: v3(at), col_widths, row_heights, cells, style: st.name.clone(), text_height: th, title: false, header: false, ..Table::default() }
@@ -406,6 +413,26 @@ mod tests {
                     p.y
                 );
             }
+        }
+    }
+
+    #[test]
+    fn rows_hold_lines_that_rise_above_the_text_height() {
+        // Each line of "ÅÄ" draws above the text height, so its lines step further apart than
+        // 5/3 of it; the row still holds them.
+        let cell = ["\u{c5}\u{c4}"; 12].join("\n");
+        let mut s = Session::new();
+        let res = s.execute("pastetable", &json!({ "tsv": format!("\"{cell}\"\tB"), "at": [0, 0] })).unwrap();
+        let h = cadcraft_doc::Handle::parse_hex(res["handle"].as_str().unwrap()).unwrap();
+        let doc = s.doc().unwrap();
+        let EntityKind::Table(t) = &doc.entity(h).unwrap().kind else { panic!("expected table") };
+        let g = cadcraft_render::table_geometry(doc, t);
+        let tx = g.texts.iter().find(|tx| tx.row == 0 && tx.col == 0).unwrap();
+        let laid = cadcraft_render::layout_table_text(doc, tx);
+        assert_eq!(laid.lines.len(), 12);
+        let (top, bottom) = (t.insert.y, t.insert.y - t.row_heights[0]);
+        for p in laid.strokes.iter().flatten() {
+            assert!(p.y <= top + 1e-6 && p.y >= bottom - 1e-6, "stroke outside row 0 [{bottom}..={top}]: y={}", p.y);
         }
     }
 
