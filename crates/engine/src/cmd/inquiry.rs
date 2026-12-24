@@ -56,7 +56,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("usage", "Analyze Usage", usage::run).params(usage::PARAMS).noundo(),
         CommandSpec::new("loops", "Implied Loops", loops::run).params(loops::PARAMS).noundo(),
         CommandSpec::new("texts", "Query Texts", run_texts)
-            .params("{contains?: text (any case; `query` is the same filter; not both with different values), layer?, tag? (attribute tag; wildcards * ? #; comma-separated list; drops non-attributes), block? (attributes of references to this block; wildcards; comma-separated list), layout? (layout name as given: texts shown by its viewports that are on, through their twist and clip; model space only), window?: [[x,y],[x,y]] (by insertion point), limit? (default 200), offset?} → {count (all matches), returned, offset, texts: [{handle, type, layer, text, at, height, rotation (degrees), style, tag? (attributes)}]}: the readable text of TEXT, MTEXT (formatting removed), block attributes and multileaders")
+            .params("{contains?: text (any case; `query` is the same filter; not both with different values), layer?, tag? (attribute tag; wildcards * ? #; comma-separated list; drops non-attributes), block? (attributes of references to this block; wildcards; comma-separated list), layout? (layout name as given: texts whose insertion point is in the model area its viewports that are on show, through their twist and clip; layer visibility is not checked; model space only), window?: [[x,y],[x,y]] (by insertion point), limit? (default 200), offset?} → {count (all matches), returned, offset, texts: [{handle, type, layer, text, at, height, rotation (degrees), style, tag? (attributes)}]}: the readable text of TEXT, MTEXT (formatting removed), block attributes and multileaders")
             .noundo(),
         CommandSpec::new("countlist", "Count List", count::run_countlist)
             .params("{space?: all (default)|current|model|<layout>, nested?: bool} → per-block counts, as COUNT")
@@ -717,10 +717,14 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
         (None, q) => q,
     };
     let layer = text("layer")?;
-    let tag = text("tag")?;
-    let block = text("block")?;
-    // The layout name is looked up as given: lower-casing would break names like `Étage 1`.
-    let layout = given("layout").map(|v| v.as_str().map(str::to_string).ok_or_else(|| bad(CMD, "`layout` must be a string"))).transpose()?;
+    // Tags, block names and the layout name are matched as given: lower-casing the whole string
+    // would break names like `Étage 1`, or `ΟΣ` (whose final sigma differs from a lone one).
+    let as_given = |k: &str| -> Result<Option<String>> {
+        given(k).map(|v| v.as_str().map(str::to_string).ok_or_else(|| bad(CMD, format!("`{k}` must be a string")))).transpose()
+    };
+    let tag = as_given("tag")?;
+    let block = as_given("block")?;
+    let layout = as_given("layout")?;
     let window = given("window")
         .map(|w| {
             let corners: Option<Vec<Vec2>> = w.as_array().filter(|a| a.len() == 2).and_then(|a| a.iter().map(point_value).collect());
@@ -752,7 +756,7 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
             if value.is_empty()
                 || contains.as_ref().is_some_and(|c| !value.to_lowercase().contains(c.as_str()))
                 || window.as_ref().is_some_and(|w| !w.contains(Vec2::new(at.x, at.y)))
-                || layout_viewports.as_ref().is_some_and(|vs| !crate::cmd::layout::areas::shows(&st.doc, vs, Vec2::new(at.x, at.y)))
+                || layout_viewports.as_ref().is_some_and(|vs| !crate::cmd::layout::areas::shows(vs, Vec2::new(at.x, at.y)))
             {
                 return;
             }

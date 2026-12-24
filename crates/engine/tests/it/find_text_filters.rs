@@ -87,6 +87,19 @@ fn block_and_tag_take_comma_separated_lists() {
 }
 
 #[test]
+fn tag_and_block_match_as_given() {
+    // Lower-cased whole, `ΟΣ` ends in a final sigma; lower-cased letter by letter, it does not.
+    let mut s = Session::new();
+    s.execute("attdef", &json!({"tag": "ΟΣ", "default": "v", "at": [0, 1], "height": 1.0})).unwrap();
+    let hs: Vec<String> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+    s.execute("block", &json!({"name": "ΟΣ", "base": [0, 0], "keep": "delete", "handles": hs})).unwrap();
+    s.execute("insert", &json!({"name": "ΟΣ", "at": [0, 0]})).unwrap();
+    assert!(!texts(&mut s, json!({})).is_empty());
+    assert!(!texts(&mut s, json!({"tag": "ΟΣ"})).is_empty());
+    assert!(!texts(&mut s, json!({"block": "ΟΣ"})).is_empty());
+}
+
+#[test]
 fn contains_and_query_may_be_given_together_only_when_they_agree() {
     let mut s = session();
     assert!(s.execute("texts", &json!({"contains": "note one", "query": "note two"})).is_err());
