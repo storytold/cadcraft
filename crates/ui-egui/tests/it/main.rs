@@ -20,6 +20,7 @@ mod dimcon_inline_edit;
 mod dimension_menu;
 mod dimstyle_dialog;
 mod display_names;
+mod docked_command_line;
 mod docking_workflows;
 mod drafting_polar_increment;
 mod drafting_settings_scroll;
