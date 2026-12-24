@@ -748,7 +748,7 @@ fn connect_addr(s: &str) -> Result<String, ValueError> {
     let valid = !s.starts_with('-')
         && s.rsplit_once(':').is_some_and(|(host, port)| {
             let host = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
-            !host.is_empty() && port.parse::<u16>().is_ok()
+            !host.is_empty() && !host.contains(['[', ']']) && port.parse::<u16>().is_ok()
         });
     if valid { Ok(s.to_string()) } else { Err(ValueError::Connect) }
 }

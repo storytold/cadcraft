@@ -96,7 +96,7 @@ fn bad_arguments_are_usage_errors_and_nothing_is_sent() {
     listener.set_nonblocking(true).expect("nonblocking");
     let addr = listener.local_addr().expect("local addr").to_string();
     let addr = addr.as_str();
-    let missing = [&[][..], &["7979", "ping"], &["", "ping"], &[addr], &[addr, " "]];
+    let missing = [&[][..], &["7979", "ping"], &["[:7979", "ping"], &["", "ping"], &[addr], &[addr, " "]];
     for args in missing.into_iter().chain([&[addr, "ping", "[1]"][..], &[addr, "ping", "{"], &[addr, "ping", ""]]) {
         let (code, out, err) = send(args);
         assert_eq!((code, out.as_str()), (2, ""), "{args:?}: {err}");
