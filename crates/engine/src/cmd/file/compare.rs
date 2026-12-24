@@ -73,8 +73,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 "{path} | {data: base64, name} | {document: index or title} → {other, added: [{handle, type}], removed, \
                  changed: [{handle, other, type, what, detail}], counts: {added, removed, changed, common}, regions, truncated, message}. \
                  detail says what changed inside the object; \"old\" is the value in the other drawing (the one compared with), \"new\" the value in this drawing: \
-                 {text: {old, new}} for TEXT and MTEXT, {attribs: [{tag, old, new}]} for a block reference (null when only one has the tag), \
-                 {moved, scaled, rotated, block: {old, new}} for a reference, {properties: [layer, color, linetype, lineweight, ltscale]} for changed properties; {} when only other geometry changed",
+                 {text: {old, new}} for TEXT and MTEXT, {attribs: [{tag, old, new}]} for a block reference (null when only one has the tag; the nth attribute of a repeated tag is compared with the nth of the other), \
+                 {moved} for TEXT, MTEXT and a reference, {scaled, rotated, block: {old, new}} for a reference, {properties: [layer, color, linetype, lineweight, ltscale]} for changed properties; {} when only other geometry changed",
             )
             .noundo()
             .interactive(|_| Ok(Box::new(CompareM))),
@@ -122,6 +122,12 @@ fn read_path(_path: &str) -> Result<Vec<u8>> {
     Err(bad("compare", "paths are not available on the web: open the other drawing and compare with it by name (`document`)"))
 }
 
+/// A number rounded to 1e-6, the precision at which two drawings are compared.
+pub(super) fn rounded(f: f64) -> f64 {
+    let r = (f * 1e6).round() / 1e6;
+    if r == 0.0 { 0.0 } else { r }
+}
+
 /// Rounds coordinates (1e-6) so that a drawing written and read back still matches itself.
 fn round(v: &mut Value, depth: usize) {
     if depth > 64 {
@@ -130,8 +136,7 @@ fn round(v: &mut Value, depth: usize) {
     match v {
         Value::Number(n) if n.is_f64() => {
             if let Some(f) = n.as_f64() {
-                let r = (f * 1e6).round() / 1e6;
-                *v = json!(if r == 0.0 { 0.0 } else { r });
+                *v = json!(rounded(f));
             }
         }
         Value::Array(a) => a.iter_mut().for_each(|x| round(x, depth + 1)),

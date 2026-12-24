@@ -99,3 +99,100 @@ fn moving_a_reference_is_not_reported_as_an_attribute_change() {
     assert_eq!(d["moved"], true, "{r}");
     assert!(d.get("attribs").is_none(), "{r}");
 }
+
+/// Give the reference of "B" (this drawing) the attribute values `here` and the one of "Drawing1"
+/// (compared with) `there` (all of the tag PART_NUMBER), move the one in "B" by `dx`, and compare.
+fn repeated(here: &[&str], there: &[&str], dx: f64) -> Value {
+    let mut s = base();
+    let h = handle_of(&s, "Block Reference");
+    let set = |s: &mut Session, vals: &[&str], dx: f64| {
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                if let EntityKind::Insert(i) = &mut e.kind {
+                    let first = i.attribs[0].clone();
+                    i.attribs = vals.iter().map(|v| Attrib { text: Text { value: (*v).into(), ..first.text.clone() }, ..first.clone() }).collect();
+                    i.insert.x += dx;
+                }
+            })
+            .unwrap();
+    };
+    set(&mut s, there, 0.0);
+    let d: Drawing = s.doc().unwrap().clone();
+    s.open_drawing(d, "B", None);
+    set(&mut s, here, dx);
+    s.execute("compare", &json!({"document": "drawing1"})).unwrap()
+}
+
+fn changes(r: &Value) -> Vec<(String, Option<String>, Option<String>)> {
+    let list = entry(r, "Block Reference")["detail"]["attribs"].as_array().cloned().unwrap_or_default();
+    let s = |v: &Value| v.as_str().map(str::to_owned);
+    list.iter().map(|a| (a["tag"].as_str().unwrap().to_owned(), s(&a["old"]), s(&a["new"]))).collect()
+}
+
+#[test]
+fn moving_a_reference_with_a_repeated_tag_reports_no_attribute_change() {
+    // "B" moved but its second PART_NUMBER is "B" in both drawings: not a change.
+    let r = repeated(&["A", "B"], &["A", "B"], 3.0);
+    assert!(changes(&r).is_empty(), "{r}");
+    assert_eq!(entry(&r, "Block Reference")["detail"]["moved"], true, "{r}");
+}
+
+#[test]
+fn a_change_of_the_second_of_a_repeated_tag_is_reported() {
+    // This drawing has A, B; the other A, A: the second one changed from "A" to "B".
+    let r = repeated(&["A", "B"], &["A", "A"], 0.0);
+    assert_eq!(changes(&r), vec![("PART_NUMBER".into(), Some("A".into()), Some("B".into()))], "{r}");
+    // The other way round, "B" to "A" is just as visible (it was hidden by matching the first).
+    let r = repeated(&["A", "A"], &["A", "B"], 0.0);
+    assert_eq!(changes(&r), vec![("PART_NUMBER".into(), Some("B".into()), Some("A".into()))], "{r}");
+}
+
+#[test]
+fn an_attribute_added_or_removed_is_reported_with_null() {
+    let r = repeated(&["A", "B"], &["A"], 0.0);
+    assert_eq!(changes(&r), vec![("PART_NUMBER".into(), None, Some("B".into()))], "{r}");
+    let r = repeated(&["A"], &["A", "B"], 0.0);
+    assert_eq!(changes(&r), vec![("PART_NUMBER".into(), Some("B".into()), None)], "{r}");
+}
+
+#[test]
+fn a_text_that_moved_says_so() {
+    let r = compared(|s| {
+        let h = handle_of(s, "Text");
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                if let EntityKind::Text(t) = &mut e.kind {
+                    t.insert.x += 3.0
+                }
+            })
+            .unwrap();
+    });
+    assert_eq!(entry(&r, "Text")["detail"]["moved"], true, "{r}");
+}
+
+#[test]
+fn an_ltscale_difference_below_the_matcher_precision_is_no_change() {
+    let r = compared(|s| {
+        let h = handle_of(s, "Text");
+        s.doc_mut().unwrap().modify_entity(h, |e| e.common.ltscale += 4e-7).unwrap();
+    });
+    assert!(r["changed"].as_array().unwrap().is_empty(), "{r}");
+}
+
+#[test]
+fn a_block_name_that_differs_only_in_case_is_reported_as_a_block_change() {
+    let r = compared(|s| {
+        let h = handle_of(s, "Block Reference");
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                if let EntityKind::Insert(i) = &mut e.kind {
+                    i.block = "part".into()
+                }
+            })
+            .unwrap();
+    });
+    assert!(!entry(&r, "Block Reference")["detail"]["block"].is_null(), "{r}");
+}
