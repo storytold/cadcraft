@@ -37,6 +37,10 @@ impl ImageSettings {
         let same = |a: Option<u8>, b| a.filter(|_| a == b);
         ImageSettings { brightness: same(self.brightness, o.brightness), contrast: same(self.contrast, o.contrast), fade: same(self.fade, o.fade) }
     }
+    /// What the images `hs` have in common; nothing when none of them is left.
+    pub(crate) fn common(s: &Session, hs: &[Handle]) -> Option<Self> {
+        hs.iter().filter_map(|h| image(s, *h)).map(Self::of).reduce(Self::shared)
+    }
     fn write(self, i: &mut Image) {
         for (new, to) in [(self.brightness, &mut i.brightness), (self.contrast, &mut i.contrast), (self.fade, &mut i.fade)] {
             if let Some(v) = new {
@@ -54,7 +58,7 @@ impl ImageSettings {
 pub struct ImageAdjust {
     /// The images it changes; empty while it asks for them.
     pub images: Vec<Handle>,
-    /// What those images have in common in the drawing.
+    /// What those images have in common in the drawing now ([`Session::image_adjust`] looks it up).
     pub shared: ImageSettings,
     /// What has been set so far; the images keep their own where there is no value.
     pub set: ImageSettings,
@@ -163,7 +167,7 @@ impl ImageAdjustM {
         if let Some(m) = note.get("message").and_then(Value::as_str) {
             s.echo(m.to_string());
         }
-        let Some(shared) = images.iter().filter_map(|h| image(s, *h)).map(ImageSettings::of).reduce(ImageSettings::shared) else {
+        let Some(shared) = ImageSettings::common(s, &images) else {
             s.echo("No image selected.");
             self.sel = SelectPhase::default();
             return Ok(());
@@ -175,7 +179,7 @@ impl ImageAdjustM {
             show(shared.contrast),
             show(shared.fade)
         ));
-        self.state = ImageAdjust { images, shared, set: ImageSettings::default() };
+        self.state = ImageAdjust { images, ..ImageAdjust::default() };
         Ok(())
     }
     /// The setting being asked for: its name, value and place.
@@ -216,11 +220,11 @@ impl Interactive for ImageAdjustM {
         }
         Ok(Step::Continue)
     }
-    fn prompt(&self, _s: &Session) -> Prompt {
+    fn prompt(&self, s: &Session) -> Prompt {
         if self.state.images.is_empty() {
             return if self.sel.removing { self.sel.prompt() } else { Prompt::new("Select images", Accept::SELECT) };
         }
-        let shown = self.state.set.over(self.state.shared);
+        let shown = self.state.set.over(ImageSettings::common(s, &self.state.images).unwrap_or_default());
         let (message, value) = match self.ask {
             Ask::Setting => return Prompt::new("Enter an image setting to change", Accept::TEXT).kw(&SETTINGS).default("eXit"),
             Ask::Brightness => ("Enter brightness (0 to 100)", shown.brightness),

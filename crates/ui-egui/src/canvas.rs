@@ -892,6 +892,14 @@ fn handle_double_click(app: &mut CadApp, ctx: DoubleClickContext<'_>) -> Option<
         if active_viewport.is_none() && edit_text_at(app, pp) {
             return None;
         }
+        // The same for an image on the sheet: the Adjust Image window.
+        if active_viewport.is_none()
+            && app.session.running.is_none()
+            && let Some(h) = image_at(app, pp, scale)
+        {
+            crate::imagedlg::open_on(app, h);
+            return Some(true);
+        }
         if !in_active {
             app.canvas.hot_grips.clear();
             app.session.pending_window = None;

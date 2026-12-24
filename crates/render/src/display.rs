@@ -62,6 +62,26 @@ impl Default for Tone {
 }
 
 impl Tone {
+    /// What a value from 0 to 1 becomes, before it is held to that range: `slope` times it plus
+    /// `offset`.
+    fn line(self) -> (f64, f64) {
+        let shift = (f64::from(self.brightness.min(100)) - 50.0) / 100.0;
+        let slope = match self.contrast.min(100) {
+            100 => f64::from(u16::MAX),
+            c => (f64::from(c) / 100.0 * std::f64::consts::FRAC_PI_2).tan(),
+        };
+        (slope, (shift - 0.5) * slope + 0.5 + shift)
+    }
+
+    /// Whether it turns different values into the same darkest or lightest one. Then averaging
+    /// pixels before it is applied is not the same as after.
+    pub fn clips(self) -> bool {
+        let (slope, offset) = self.line();
+        // Within half a step of the 256 values it makes no difference.
+        const NEAR: f64 = 0.5 / 255.0;
+        offset < -NEAR || slope + offset > 1.0 + NEAR
+    }
+
     /// The new value of each red, green or blue value; `None` when nothing changes.
     ///
     /// Contrast spreads the values from (or draws them to) the middle: 0 leaves one grey, 100
@@ -72,14 +92,10 @@ impl Tone {
         if self == Tone::default() {
             return None;
         }
-        let shift = (f64::from(self.brightness.min(100)) - 50.0) / 100.0;
-        let slope = match self.contrast.min(100) {
-            100 => f64::from(u16::MAX),
-            c => (f64::from(c) / 100.0 * std::f64::consts::FRAC_PI_2).tan(),
-        };
+        let (slope, offset) = self.line();
         let mut out = [0u8; 256];
         for (v, o) in (0u8..=255).zip(out.iter_mut()) {
-            let x = (f64::from(v) / 255.0 - 0.5 + shift) * slope + 0.5 + shift;
+            let x = f64::from(v) / 255.0 * slope + offset;
             *o = (x.clamp(0.0, 1.0) * 255.0).round() as u8;
         }
         Some(out)

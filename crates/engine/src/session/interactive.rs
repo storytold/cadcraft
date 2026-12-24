@@ -909,7 +909,10 @@ impl Session {
     /// The running IMAGEADJUST ([`Interactive::image_adjust`]), also while a transparent command
     /// (`'ZOOM`) holds it up.
     pub fn image_adjust(&self) -> Option<crate::ImageAdjust> {
-        [&self.running, &self.suspended].into_iter().flatten().find_map(|r| r.machine.image_adjust())
+        let mut a = [&self.running, &self.suspended].into_iter().flatten().find_map(|r| r.machine.image_adjust())?;
+        // Another command can change the images meanwhile (a transparent one, the control channel).
+        a.shared = crate::ImageSettings::common(self, &a.images).unwrap_or_default();
+        Some(a)
     }
 
     /// Change what the running IMAGEADJUST has set; nothing without one.

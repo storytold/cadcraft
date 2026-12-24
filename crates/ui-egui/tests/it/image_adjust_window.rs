@@ -221,3 +221,63 @@ fn the_shortcut_menu_offers_it_for_images_only() {
     h.run_steps(4);
     assert!(shown(&h));
 }
+
+/// A number typed over *VARIES* counts, also the one the slider rests on; left alone, it doesn't.
+#[test]
+fn any_number_typed_over_varies_counts() {
+    let (mut h, [a, b]) = harness();
+    h.state_mut().run("properties.set", json!({ "handles": [b.hex()], "fade": 20 })).unwrap();
+    h.state_mut().session.set_selection(vec![a, b]);
+    h.state_mut().run("imageadjust", serde_json::Value::Null).unwrap();
+    h.run_steps(3);
+    // Tab through the Brightness slider and number, and Contrast's, to the Fade number.
+    press(&mut h, Key::Tab, 5);
+    h.event(Event::Text("0".into()));
+    h.run_steps(2);
+    let set = h.state().session.image_adjust().unwrap().set;
+    assert_eq!((set.brightness, set.contrast, set.fade), (None, None, Some(0)));
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert_eq!((of(&h, a), of(&h, b)), ((30, 50, 0), (60, 50, 0)));
+}
+
+/// On a layout an image on the sheet opens the window as well; elsewhere the double-click still
+/// goes to the viewport under it.
+#[test]
+fn double_click_adjusts_an_image_on_the_sheet() {
+    let (mut h, [a, _]) = harness();
+    let layout = h.state().session.doc().unwrap().layouts[0].name.clone();
+    h.state_mut().run("layout.set", json!({ "name": layout })).unwrap();
+    let mut image = h.state().session.doc().unwrap().entity(a).unwrap().kind.clone();
+    if let EntityKind::Image(i) = &mut image {
+        i.insert = Vec3::new(1.0, 1.0, 0.0);
+        (i.u, i.v) = (Vec3::new(2.0, 0.0, 0.0), Vec3::new(0.0, 2.0, 0.0));
+    }
+    let on_sheet = h.state_mut().session.doc_mut().unwrap().add(&Space::Paper(layout), Common::default(), image).unwrap();
+    h.state_mut().run("zoom", json!({ "mode": "extents" })).unwrap();
+    h.run_steps(4);
+    click(&mut h, Vec2::new(1.0, 2.0), PointerButton::Primary, 2);
+    assert!(shown(&h), "{:?}", h.state().session.log);
+    assert_eq!(h.state().session.image_adjust().unwrap().images, [on_sheet]);
+}
+
+/// What another command changes meanwhile shows, and an answer the frames are still working out
+/// isn't lost to an edit of another setting.
+#[test]
+fn the_window_keeps_up_with_other_changes() {
+    let (mut h, [a, _]) = harness();
+    click(&mut h, Vec2::new(0.0, 5.0), PointerButton::Primary, 2);
+    h.state_mut().session.execute("properties.set", &json!({ "handles": [a.hex()], "contrast": 80 })).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.state().session.image_adjust().unwrap().shared.contrast, Some(80));
+    h.state_mut().session.cmdline("Fade").unwrap();
+    h.state_mut().session.cmdline("(progn (repeat 3000000 (setq n 1)) 35)").unwrap();
+    assert!(h.state().session.lisp_busy(), "still working");
+    h.key_press(Key::ArrowRight);
+    h.run_steps(2);
+    let set = h.state().session.image_adjust().unwrap().set;
+    assert!(set.brightness.is_some_and(|v| v > 30) && set.fade == Some(35), "{set:?}");
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert_eq!(of(&h, a), (set.brightness.unwrap(), 80, 35));
+}

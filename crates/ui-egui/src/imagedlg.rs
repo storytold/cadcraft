@@ -73,11 +73,17 @@ fn setting(ui: &mut egui::Ui, label: &str, value: &mut Option<u8>, rest: u8) -> 
     let mut v = value.unwrap_or(rest);
     let varies = value.is_none();
     let slider = ui.add(egui::Slider::new(&mut v, 0..=100).show_value(false)).labelled_by(caption.id);
-    let field = egui::DragValue::new(&mut v)
+    // A number typed where the images differ counts whatever it is, also the one the slider rests
+    // on: the box starts between two whole numbers, which nothing typed is equal to.
+    let mut typed = f64::from(v) + if varies { 0.25 } else { 0.0 };
+    let field = egui::DragValue::new(&mut typed)
         .range(0..=100)
+        .max_decimals(0)
         .custom_formatter(move |n, _| if varies { crate::i18n::t(VARIES).to_string() } else { format!("{n:.0}") });
     let field = ui.add(field).labelled_by(caption.id);
-    if slider.changed() || field.changed() {
+    if field.changed() {
+        *value = Some(typed.round() as u8);
+    } else if slider.changed() || (varies && slider.is_pointer_button_down_on()) {
         *value = Some(v);
     }
     ui.end_row();
@@ -107,7 +113,9 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     };
     // A transparent command holds this one up: the window waits.
     let waiting = app.session.running.as_ref().is_none_or(|r| r.machine.image_adjust().is_none());
-    let mut shown = live.set.over(live.shared);
+    let was = live.set.over(live.shared);
+    let mut shown = was;
+    let mut reset = false;
     // An Esc pressed in one of the window's fields; elsewhere it reaches the command itself.
     let mut action = if ctx.input(|i| i.key_pressed(egui::Key::Escape)) { Action::Cancel } else { Action::None };
     egui::Window::new(crate::tl!("Adjust Image")).id(egui::Id::unique("image_adjust")).open(open).collapsible(false).resizable(false).show(
@@ -141,23 +149,30 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                         action = Action::Cancel;
                     }
                     if ui.button(crate::tl!("Reset")).on_hover_text(crate::tl!("Show the images as their files have them")).clicked() {
-                        shown = ImageSettings::DEFAULT;
+                        reset = true;
                     }
                 });
             });
         },
     );
     // Only what was changed here is set: a value left alone stays each image's own.
-    let changed = |new: Option<u8>, was: Option<u8>, set: Option<u8>| if new == was { set } else { new };
-    let was = live.set.over(live.shared);
-    let set = ImageSettings {
-        brightness: changed(shown.brightness, was.brightness, live.set.brightness),
-        contrast: changed(shown.contrast, was.contrast, live.set.contrast),
-        fade: changed(shown.fade, was.fade, live.set.fade),
+    let edited = |new: Option<u8>, was: Option<u8>| new.filter(|_| new != was);
+    let edits = if reset {
+        ImageSettings::DEFAULT
+    } else {
+        ImageSettings {
+            brightness: edited(shown.brightness, was.brightness),
+            contrast: edited(shown.contrast, was.contrast),
+            fade: edited(shown.fade, was.fade),
+        }
     };
-    let set = if shown == ImageSettings::DEFAULT && shown != was { shown } else { set };
-    if set != live.set {
-        app.session.set_image_adjust(set);
+    if edits.over(live.set) != live.set {
+        // A value the frames are working out for a prompt comes first, and stays unless it was
+        // for the setting changed here.
+        app.session.lisp_settle_answer();
+        if let Some(now) = app.session.image_adjust() {
+            app.session.set_image_adjust(edits.over(now.set));
+        }
         // The canvas is drawn before the window: show the new values on the next frame.
         ctx.request_repaint();
     }
