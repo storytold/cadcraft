@@ -90,6 +90,68 @@ fn an_edit_in_place_keeps_the_names_of_the_xrefs_images() {
     assert_eq!(paths(part.block("B").unwrap().entities.iter().map(|e| &e.kind)), ["seal.png"]);
 }
 
+/// The image names in the drawing at `file`, and those in its block `block`.
+fn saved(file: &str, block: &str) -> (Vec<String>, Vec<String>) {
+    let d: Drawing = cadcraft_io::read(&std::fs::read(file).unwrap(), std::path::Path::new(file)).unwrap();
+    (paths(d.model.iter().map(|e| &e.kind)), d.block(block).map(|b| paths(b.entities.iter().map(|e| &e.kind))).unwrap_or_default())
+}
+
+/// A block both drawings define alike, with an image beside them, can be used in the edit, and an image of this drawing
+/// that the xref names too gets the xref's name for it. The picture doesn't have to be there.
+#[test]
+fn an_edit_in_place_takes_a_block_with_an_image_both_drawings_have() {
+    for (host, gone) in [("parts/job.dxf", false), ("parts/job.dxf", true), ("job/job.dxf", true)] {
+        let dir = TempDir::new("xref-images-alike");
+        files(&dir);
+        let part = dir.path_str("parts/part.dxf");
+        // The two define `B` alike: one starts as a copy of the other.
+        std::fs::copy(&part, dir.path_str(host)).unwrap();
+        if gone {
+            std::fs::remove_file(dir.path_str("parts/seal.png")).unwrap();
+            std::fs::remove_file(dir.path_str("job/seal.png")).unwrap();
+        }
+        let mut s = Session::new();
+        run(&mut s, "open", json!({ "path": dir.path_str(host) }));
+        run(&mut s, "xattach", json!({ "path": part }));
+        let insert = run(&mut s, "insert", json!({ "name": "B", "at": [30, 0] }))["handle"].clone();
+        let image = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Image(_))).unwrap().handle.hex();
+        let before = saved(&part, "B");
+        run(&mut s, "refedit", json!({ "name": "part" }));
+        run(&mut s, "refset", json!({ "option": "add", "handles": [insert, image] }));
+        run(&mut s, "refclose", json!({ "option": "save" }));
+        let after = saved(&part, "B");
+        assert_eq!(after.1, before.1, "{host}, gone: {gone}");
+        assert_eq!(after.0, [before.0.as_slice(), &["seal.png".to_string()]].concat(), "{host}, gone: {gone}");
+    }
+}
+
+/// A copy made during the edit is named as the image it was copied from, and an image of this drawing whose picture is
+/// gone still names the place it had here.
+#[test]
+fn an_edit_in_place_names_copies_and_images_that_are_gone() {
+    let dir = TempDir::new("xref-images-copy");
+    let mut s = files(&dir);
+    std::fs::copy(dir.path_str("job/seal.png"), dir.path_str("job/gone.png")).unwrap();
+    std::fs::copy(dir.path_str("job/seal.png"), dir.path_str("job/lost.png")).unwrap();
+    let lost = run(&mut s, "imageattach", json!({ "path": "lost.png", "at": [20, 0], "width": 2 }))["handle"].clone();
+    std::fs::remove_file(dir.path_str("job/lost.png")).unwrap();
+    let working = run(&mut s, "refedit", json!({ "name": "part" }))["working"].clone();
+    let d = s.doc().unwrap();
+    let is_gone = |h: &&Value| {
+        let e = d.entity(cadcraft_engine::doc::Handle::parse_hex(h.as_str().unwrap()).unwrap()).unwrap();
+        matches!(&e.kind, EntityKind::Image(i) if i.path == "gone.png")
+    };
+    let gone = working.as_array().unwrap().iter().find(is_gone).unwrap().clone();
+    run(&mut s, "copy", json!({ "handles": [gone], "from": [0, 0], "to": [0, 9] }));
+    run(&mut s, "refset", json!({ "option": "add", "handles": [lost] }));
+    run(&mut s, "refclose", json!({ "option": "save" }));
+    let mut names = saved(&dir.path_str("parts/part.dxf"), "B").0;
+    names.sort();
+    let lost = names.iter().position(|n| n.ends_with("lost.png")).map(|n| names.remove(n)).unwrap();
+    assert_eq!(names, ["gone.png", "gone.png", "seal.png"]);
+    assert_eq!(std::path::Path::new(&lost), std::path::Path::new(&dir.path_str("job")).join("lost.png"));
+}
+
 /// Images nobody moved keep the way the file spells them, each its own, and when their picture went missing during the
 /// edit while this drawing has another of that name.
 #[test]
@@ -147,9 +209,25 @@ fn an_xref_that_goes_takes_its_pictures_along() {
         run(&mut s, "-xref", json!({ "option": option, "names": "part", "path": "../parts/empty.dxf" }));
         assert_eq!(s.doc().unwrap().rasters.len(), loaded - 1, "{option}");
     }
+    // Erased in an edit in place: the picture is shown by nothing else.
+    let file = dir.path_str("parts/one.dxf");
+    let mut one = Session::new();
+    run(&mut one, "saveas", json!({ "path": file }));
+    run(&mut one, "imageattach", json!({ "path": "seal.png", "at": [0, 0], "width": 2 }));
+    run(&mut one, "line", json!({ "points": [[0, 0], [5, 5]] }));
+    run(&mut one, "qsave", json!({}));
+    let mut s = Session::new();
+    run(&mut s, "saveas", json!({ "path": dir.path_str("job/two.dxf") }));
+    run(&mut s, "xattach", json!({ "path": file }));
+    assert_eq!(s.doc().unwrap().rasters.len(), 1);
+    let working = run(&mut s, "refedit", json!({ "name": "one" }))["working"].clone();
+    run(&mut s, "erase", json!({ "handles": [working[0]] }));
+    run(&mut s, "refclose", json!({ "option": "save" }));
+    assert_eq!((shown(&s, "one").len(), s.doc().unwrap().rasters.len()), (0, 0));
 }
 
-/// No more than 1000 image files are loaded at once. A reload goes on with the rest, still from the xref's folder.
+/// No more than 1000 image files are loaded at once. A reload goes on with the rest, still from the xref's folder, or
+/// from below this drawing's when it is only there.
 #[test]
 fn images_past_the_first_load_are_the_xrefs_own_too() {
     let dir = TempDir::new("xref-images-many");
@@ -161,10 +239,16 @@ fn images_past_the_first_load_are_the_xrefs_own_too() {
         dir.file(&format!("parts/{n}.png"), seal.clone());
         run(&mut part, "imageattach", json!({ "path": format!("{n}.png"), "at": [0, 0], "width": 2 }));
     }
+    for folder in ["parts", "job"] {
+        std::fs::create_dir_all(dir.path_str(&format!("{folder}/maps"))).unwrap();
+        std::fs::copy(dir.path_str("job/seal.png"), dir.path_str(&format!("{folder}/maps/city.png"))).unwrap();
+    }
+    run(&mut part, "imageattach", json!({ "path": "maps/city.png", "at": [0, 0], "width": 2 }));
+    std::fs::remove_file(dir.path_str("parts/maps/city.png")).unwrap();
     run(&mut part, "qsave", json!({}));
     std::fs::copy(dir.path_str("job/seal.png"), dir.path_str("job/999.png")).unwrap();
     for _ in 0..2 {
         run(&mut s, "-xref", json!({ "option": "reload", "names": "part" }));
     }
-    assert_eq!(shown(&s, "part").last(), Some(&Some(10)));
+    assert_eq!(shown(&s, "part")[1001..], [Some(10), Some(200)]);
 }

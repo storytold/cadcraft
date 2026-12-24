@@ -349,19 +349,20 @@ pub(crate) fn let_go(d: &mut Drawing, mut files: BTreeSet<String>) {
     }
 }
 
-/// The images of `d`, the drawing in `file`, that are found from there under another name than their full one, each with
-/// that. No more files are looked for than are loaded at once; the rest are named as if they were where their path says,
-/// so that a later load doesn't look for them from another drawing.
+/// The images of `d`, the drawing in `file`, whose files are found from there: each path with the file's full one. For no
+/// more of them than are loaded at once every place is searched; for the rest only the one the path says.
 fn full_names(d: &Drawing, file: Option<&str>) -> BTreeMap<String, String> {
-    let full = |(n, path): (usize, &String)| {
-        let found = if n < MAX_IMAGE_FILES {
-            super::blocks::xref::find_file(path, file)
-        } else {
-            crate::doc_path::resolve(path, file.map(std::path::Path::new)).ok()
-        };
-        found?.to_str().map(str::to_string).filter(|f| f != path)
+    let there = |p: &std::path::PathBuf| crate::file_access::check_read(p).is_ok() && p.is_file();
+    let find = |n: usize, path: &str| {
+        let found = if n < MAX_IMAGE_FILES { super::blocks::xref::find_file(path, file) } else { place(path, file).filter(there) };
+        found?.to_str().map(str::to_string)
     };
-    paths(d).iter().enumerate().filter_map(|(n, path)| Some((path.clone(), full((n, path))?))).collect()
+    paths(d).iter().enumerate().filter_map(|(n, path)| Some((path.clone(), find(n, path)?))).collect()
+}
+
+/// The place `path`, saved in the drawing in `file`, names, whether or not there is a file.
+fn place(path: &str, file: Option<&str>) -> Option<std::path::PathBuf> {
+    crate::doc_path::resolve(path, file.map(std::path::Path::new)).ok()
 }
 
 fn put_path(e: &mut Entity, path: String) {
@@ -375,7 +376,7 @@ fn rename_files(d: &mut Drawing, names: &BTreeMap<String, String>) {
     if names.is_empty() {
         return;
     }
-    let new = |e: &Entity| if let EntityKind::Image(i) = &e.kind { names.get(&i.path).cloned() } else { None };
+    let new = |e: &Entity| if let EntityKind::Image(i) = &e.kind { names.get(&i.path).filter(|n| **n != i.path).cloned() } else { None };
     d.model.modify_each(new, put_path);
     for b in d.blocks.values_mut().filter(|b| b.entities.iter().any(|e| new(e).is_some())) {
         Arc::make_mut(b).entities.modify_each(new, put_path);
@@ -390,12 +391,35 @@ pub(crate) fn name_in_full(d: &mut Drawing, file: &str) {
 }
 
 /// The reverse, for `d` (a drawing at `host`) before the objects of its block `block` are written into `source`, an xref's
-/// drawing as read from `file`: images of `d` itself are named in full, or as the file names the same picture. Those of the
-/// block in `own` came from the file and still show what they did, so they get the name given there, the file's own,
-/// whether or not the picture can be found now.
+/// drawing as read from `file`: images are named in full, or as the file names the same picture. Those of the block in
+/// `own` came from the file and still show what they did, so they get the name given there, the file's own, whether or
+/// not the picture can be found now.
 pub(crate) fn name_for_source(d: &mut Drawing, host: Option<&str>, source: &Drawing, file: &str, block: &str, own: &BTreeMap<Handle, String>) {
-    let mut names = full_names(d, host);
-    names.extend(full_names(source, Some(file)).into_iter().map(|(own, full)| (full, own)));
+    // A picture that is gone goes by the place its path says.
+    let full = |found: &BTreeMap<String, String>, path: &str, from: Option<&str>| {
+        found.get(path).cloned().or_else(|| place(path, from)?.to_str().map(str::to_string))
+    };
+    let in_source = full_names(source, Some(file));
+    let mut theirs: BTreeMap<String, String> = BTreeMap::new();
+    let mut gone: BTreeSet<String> = BTreeSet::new();
+    for path in paths(source) {
+        if !in_source.contains_key(&path) {
+            gone.insert(path.clone());
+        }
+        if let Some(f) = full(&in_source, &path, Some(file)) {
+            theirs.entry(f).or_insert(path);
+        }
+    }
+    let here = full_names(d, host);
+    let name = |path: String| {
+        // Gone here and there under one name: nothing tells the two apart.
+        if !here.contains_key(&path) && gone.contains(&path) {
+            return None;
+        }
+        let f = full(&here, &path, host)?;
+        Some((path, theirs.get(&f).cloned().unwrap_or(f)))
+    };
+    let names = paths(d).into_iter().filter_map(name).collect();
     rename_files(d, &names);
     let key = super::blocks::block_entry(d, block).map(|(key, _)| key.clone());
     if let Some(b) = key.and_then(|key| d.blocks.get_mut(&key)) {

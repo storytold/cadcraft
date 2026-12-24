@@ -649,7 +649,8 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
     let mut objects = 0;
     let mut written = None;
     if save {
-        objects = commit_block(&mut nd, &r)?;
+        let (n, added) = commit_block(&mut nd, &r)?;
+        objects = n;
         if let Some(x) = &r.xref {
             // Opened in another tab since the edit began: that tab would hold a stale drawing.
             if open_in_another_tab(s, std::path::Path::new(&x.file)) {
@@ -660,14 +661,17 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
             }
             // The file first: when it can't be written the edit stays open (Discard ends it).
             let host = s.state().ok().and_then(|st| st.path.clone());
-            written = Some(write_back(s.doc()?, &nd, &r, x, host.as_deref())?);
+            written = Some(write_back(s.doc()?, &nd, &r, &added, x, host.as_deref())?);
         }
     }
     nd.end_refedit_discard(&r);
     let mut notes: Vec<String> = Vec::new();
     if let (Some(x), Some(_)) = (&r.xref, &written) {
         let host = s.state().ok().and_then(|st| st.path.clone());
+        // Those the xref showed before the edit: what the edit erased or gave another file is not among its images now.
+        let pictures = crate::cmd::image::loaded_in(s.doc()?, std::slice::from_ref(&x.xref));
         notes.extend(load::load(&mut nd, &x.xref, host.as_deref(), false).iter().map(load::Outcome::message));
+        crate::cmd::image::let_go(&mut nd, pictures);
         notes.extend(crate::cmd::image::load_xref_pictures(&mut nd, host.as_deref()));
     }
     *s.doc_mut()? = nd;
@@ -713,8 +717,8 @@ struct Written {
 }
 
 /// Replace the block's objects by the working set (and move the drawing objects added to it
-/// into the block). Returns the number of objects the block has now.
-fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<usize> {
+/// into the block). Returns the number of objects the block has now, and which of them were the drawing's.
+fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<(usize, HashSet<Handle>)> {
     // A drawing object REFSET added keeps its handle and owning space until this save moves it into
     // the definition. One that became locked while it stood in the edit would change both under its
     // lock, so the save is refused before an object leaves its space or takes a definition handle.
@@ -757,11 +761,15 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<usize> {
         }
     }
     let mut moved = Vec::new();
+    let mut added = HashSet::new();
     for i in r.items.iter().filter(|i| i.source.is_none()) {
         if let Some(c) = nd.entity(i.copy).map(|c| (**c).clone()) {
             let h = nd.new_handle();
             ents.push(to_block(&inv, &c, h));
             moved.push(i.copy);
+            if i.imported {
+                added.insert(h);
+            }
         }
     }
     if references_block(nd, &ents, &r.block) {
@@ -779,14 +787,15 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<usize> {
     for h in moved {
         nd.remove_entity(h);
     }
-    Ok(n)
+    Ok((n, added))
 }
 
 // ---------------- writing an xref back ----------------
 
 /// The images of the edited block of `nd` that came from the xref's drawing `src` and still name the file they did in
-/// `before`, the drawing before the edit was committed: by handle, each with its name in `src`.
-fn own_image_names(before: &Drawing, nd: &Drawing, r: &RefEdit, x: &XrefSource, src: &Drawing) -> BTreeMap<Handle, String> {
+/// `before`, the drawing before the edit was committed: by handle, each with its name in `src`. So do those the edit made
+/// that name such a file, as a copy does, but not those that were `added` from the drawing: there the name is its own.
+fn own_image_names(before: &Drawing, nd: &Drawing, r: &RefEdit, added: &HashSet<Handle>, x: &XrefSource, src: &Drawing) -> BTreeMap<Handle, String> {
     let path = |st: &EntityStore, h: Handle| match &st.get(h)?.kind {
         EntityKind::Image(i) => Some(i.path.clone()),
         _ => None,
@@ -796,12 +805,29 @@ fn own_image_names(before: &Drawing, nd: &Drawing, r: &RefEdit, x: &XrefSource, 
         Some(n) => src.block(n).map(|b| &b.entities),
     };
     let (Some(was), Some(now), Some(theirs)) = (before.block(&r.block), nd.block(&r.block), theirs) else { return BTreeMap::new() };
-    let same = |h: Handle| path(&now.entities, h).is_some_and(|p| path(&was.entities, h) == Some(p));
-    x.sources.iter().filter(|(h, _)| same(*h)).filter_map(|(h, source)| Some((*h, path(theirs, *source)?))).collect()
+    let mut names = BTreeMap::new();
+    let mut by_file = BTreeMap::new();
+    for (h, source) in &x.sources {
+        let (Some(file), Some(name)) = (path(&was.entities, *h), path(theirs, *source)) else { continue };
+        if path(&now.entities, *h).as_ref() == Some(&file) {
+            names.insert(*h, name.clone());
+        }
+        by_file.entry(file).or_insert(name);
+    }
+    let sources: HashSet<Handle> = x.sources.iter().map(|(h, _)| *h).collect();
+    for e in now.entities.iter().filter(|e| !sources.contains(&e.handle) && !added.contains(&e.handle)) {
+        if let EntityKind::Image(i) = &e.kind
+            && let Some(name) = by_file.get(&i.path)
+        {
+            names.insert(e.handle, name.clone());
+        }
+    }
+    names
 }
 
 /// Write the edited block of `nd` (committed; it was `before`, and its file is `host`) into xref source `x`.
-fn write_back(before: &Drawing, nd: &Drawing, r: &RefEdit, x: &XrefSource, host: Option<&str>) -> Result<Written> {
+/// `added` are the block's objects that were the drawing's own.
+fn write_back(before: &Drawing, nd: &Drawing, r: &RefEdit, added: &HashSet<Handle>, x: &XrefSource, host: Option<&str>) -> Result<Written> {
     let file = std::path::Path::new(&x.file);
     let real = std::path::Path::new(&x.real);
     // Under the automation roots, the file written and its backup, before anything is read or
@@ -817,7 +843,7 @@ fn write_back(before: &Drawing, nd: &Drawing, r: &RefEdit, x: &XrefSource, host:
     // What is written over is what was just read, and that is the file the edit began with.
     unchanged(file, x, read_as)?;
     let mut nd = nd.clone();
-    let own = own_image_names(before, &nd, r, x, &src);
+    let own = own_image_names(before, &nd, r, added, x, &src);
     crate::cmd::image::name_for_source(&mut nd, host, &src, &x.file, &r.block, &own);
     let dropped = put_edit(&nd, r, x, &mut src)?;
     // The xref is loaded again from the file: one it could no longer load is not written.
