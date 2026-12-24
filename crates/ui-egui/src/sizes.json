@@ -10,6 +10,7 @@
     "typography.heading.line_height": 22,
     "size.control.md": 21,
     "size.control.sm": 21,
+    "size.row.menu": 24,
     "size.dialog.least": 326,
     "size.icon.sm": 14,
     "size.icon.glyph_md": 16,
