@@ -777,8 +777,9 @@ impl Session {
 }
 
 /// How many points one notch of a mouse wheel scrolls: egui's `line_scroll_speed` on the desktop,
-/// where a notch is a line, and the 100 pixels most browsers report for one.
-const WHEEL_NOTCH: f64 = if cfg!(target_arch = "wasm32") { 100.0 } else { 40.0 };
+/// where a notch is a line, and the 100 pixels most browsers report for one. The canvas converts a
+/// notch a browser reports in lines or pages to the same.
+pub const WHEEL_NOTCH: f64 = if cfg!(target_arch = "wasm32") { 100.0 } else { 40.0 };
 
 /// The prompt of realtime PAN; [`Session::realtime_pan_active`] recognises the mode by it.
 const REALTIME_PAN_PROMPT: &str = "Drag to pan; press Esc or Enter to exit";
