@@ -214,4 +214,30 @@ mod tests {
         let corner = path(&[(0.0, 0.0), (2.0, 0.0), (2.0, 2.0)], None);
         assert!(!corner.moves_from(&corner).iter().any(Mat3::is_mirroring));
     }
+
+    /// A hatch that isn't filled has its grip in the middle of its open paths, not at 0,0.
+    #[test]
+    fn a_hatch_of_open_paths_only_has_its_grip_among_them() {
+        let mut h = Hatch {
+            pattern: "SOLID".into(),
+            solid: true,
+            loops: Vec::new(),
+            scale: 1.0,
+            angle: 0.0,
+            associative: false,
+            style: 0,
+            elevation: 0.0,
+            gradient: None,
+            origin: Vec2::ZERO,
+            background: None,
+            pattern_lines: Vec::new(),
+            pixel_size: None,
+            open_loops: vec![path(&[(20.0, 0.0), (20.0, 10.0)], None), path(&[(30.0, 0.0), (40.0, 0.0)], None)],
+        };
+        assert_eq!(crate::EntityKind::Hatch(h.clone()).grips(), [Vec2::new(30.0, 5.0)]);
+        // A filled one has it in the middle of what is filled.
+        let square = [(0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0)].map(|(x, y)| PolyVertex::new(Vec2::new(x, y)));
+        h.loops = vec![HatchLoop { vertices: square.to_vec(), outer: true, boundary_flags: None, open: false, sources: Vec::new() }];
+        assert_eq!(crate::EntityKind::Hatch(h).grips(), [Vec2::new(1.0, 1.0)]);
+    }
 }

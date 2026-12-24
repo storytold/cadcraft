@@ -697,12 +697,16 @@ impl Session {
     /// failed or non-undoable programmatic command, which skips the constraint pass.
     pub(super) fn after_command(&mut self, before: Option<&Arc<Drawing>>, uid: Option<u64>, ok: bool) {
         let scale_xy = self.hatch_scale_xy.take();
+        let routine = self.lisp_take_scaled();
         #[cfg(test)]
         crate::guard::tests::panic_if_armed();
         cmd::groups::after_command(self, before);
         cmd::constraints::after_command(self, before, ok);
-        assoc::after_command_with_scale(self, before, uid, scale_xy.as_ref());
+        assoc::after_command_with_scale(self, before, uid, scale_xy.as_ref(), &routine);
         cmd::blocks::roomtag::after_command(self, before, uid);
+        if let Some(scale) = scale_xy {
+            self.lisp_record_scale(scale);
+        }
     }
 
     fn resume_suspended(&mut self) {

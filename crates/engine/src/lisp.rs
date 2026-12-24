@@ -145,6 +145,9 @@ pub struct LispState {
     active: bool,
     /// The running routine's own undo steps (also while its machine is out of `run`).
     steps: RoutineSteps,
+    /// [`RoutineSteps::scaled`] of the routine that ended last, for the passes after a command that
+    /// ran it (`lisp`), which look at all it did once more.
+    scaled: Vec<(Arc<Drawing>, Arc<Drawing>)>,
     /// Files loaded by APPLOAD, by name, for `(load name)` where there is no file system.
     files: HashMap<String, String>,
     /// What `setenv` set under automation roots, by upper-case name: kept apart from the
@@ -177,6 +180,8 @@ struct RoutineSteps {
     /// at the prompt of, and the one that command interrupted when it is transparent. What they
     /// did is their own undo step, not the routine's ([`Session::lisp_host_ends`]).
     hosts: u8,
+    /// The drawing before and after each SCALE XY the routine ran, at most [`undoctl::MAX_UNDO`].
+    scaled: Vec<(Arc<Drawing>, Arc<Drawing>)>,
 }
 
 /// What a run may use (see [`value`]'s memory notes).
@@ -649,7 +654,8 @@ impl Session {
         {
             // Direct erasures and edits do not run the command's association pass. Keep their hatch
             // edits together with the routine's other changes in the same Undo step.
-            messages = crate::cmd::hatch::refill_erased_boundaries(&mut st.doc, &doc, |handle| env.deleted.contains_key(&handle));
+            messages = crate::cmd::hatch::refill_erased_boundaries(&mut st.doc, &doc, |handle| env.deleted.contains_key(&handle), &steps.scaled);
+            self.lisp.scaled = steps.scaled;
             messages.extend(crate::cmd::blocks::roomtag::refresh(&mut st.doc).notes());
             // Restoring drawing settings can change the Arc without leaving an edit to undo.
             if sel == st.selection && doc.model.content_token() == st.doc.model.content_token() && doc == st.doc {
@@ -924,6 +930,24 @@ impl Session {
         if let Ok(st) = self.state() {
             self.lisp.steps.base = Some((st.doc.clone(), st.selection.clone()));
             self.lisp.steps.redo.clear();
+            self.lisp.steps.scaled.clear();
+        }
+    }
+
+    /// The drawing before and after each SCALE XY of the routine that ended last, once.
+    pub(crate) fn lisp_take_scaled(&mut self) -> Vec<(Arc<Drawing>, Arc<Drawing>)> {
+        std::mem::take(&mut self.lisp.scaled)
+    }
+
+    /// A SCALE XY the running routine ran is done, its hatches included: what it did to them is no
+    /// move, turn or uniform scale, so the routine's end has to know of it.
+    pub(crate) fn lisp_record_scale(&mut self, scale: crate::assoc::HatchScaleXY) {
+        if self.routine_steps() == Some(scale.uid)
+            && self.lisp.steps.scaled.len() < undoctl::MAX_UNDO
+            && let Ok(st) = self.state()
+        {
+            let after = st.doc.clone();
+            self.lisp.steps.scaled.push((scale.before, after));
         }
     }
 

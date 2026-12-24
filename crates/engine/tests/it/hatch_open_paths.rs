@@ -429,3 +429,91 @@ fn an_unequal_scale_in_place_takes_a_hatch_of_open_paths_only_along() {
     assert!(x.associative);
     assert_eq!((x.open_loops[0].edges[0][0].p, x.open_loops[0].sources.as_slice()), (Vec2::new(40.0, 0.0), &[line][..]));
 }
+
+/// The same for a copy, which is linked to the copied objects.
+#[test]
+fn an_unequal_scale_copy_takes_a_hatch_of_open_paths_only_along() {
+    for with_line in [true, false] {
+        let (mut s, [square, line, h]) = drawing();
+        change(&mut s, h, |x| x.loops.clear());
+        let other = if with_line { line } else { square };
+        let args = json!({ "handles": [other.hex(), h.hex()], "base": [0, 0], "x": 2, "y": 1, "copy": true });
+        let r = s.execute("scale", &args).unwrap();
+        if !with_line {
+            assert_eq!(r["skipped"], json!([h.hex()]), "its object isn't copied");
+            continue;
+        }
+        assert_eq!(r["skipped"], json!([]));
+        let x = copied(&s, h);
+        assert!(x.associative);
+        assert_eq!((x.open_loops[0].edges[0][0].p, x.open_loops[0].sources.as_slice()), (Vec2::new(40.0, 0.0), &[handle(&r["handles"][0])][..]));
+    }
+}
+
+/// Typed, the hatches follow after the numbers are checked, so SCALE XY looks at their origins first.
+#[test]
+fn an_unequal_scale_keeps_the_pattern_origin_in_the_number_range() {
+    for closed_path in [true, false] {
+        let (mut s, [_, line, h]) = drawing();
+        change(&mut s, h, |x| {
+            x.origin = Vec2::new(1e308, 0.0);
+            if !closed_path {
+                x.loops.clear();
+            }
+        });
+        for input in ["SCALE", "ALL", "", "0,0", "XY", "2", "1"] {
+            let _ = s.cmdline(input);
+        }
+        s.cancel();
+        assert_eq!(hatch(&s, h).origin, Vec2::new(1e308, 0.0), "closed path: {closed_path}");
+        let EntityKind::Line(l) = &s.doc().unwrap().entity(line).unwrap().kind else { panic!() };
+        assert_eq!(l.a.x, 20.0, "nothing was scaled");
+    }
+}
+
+/// The end of a LISP routine compares with the drawing before it, across the SCALE XY it ran. (A path
+/// with a corner: a straight one scaled by any two factors is also one turned and scaled evenly.)
+#[test]
+fn an_unequal_scale_in_a_lisp_routine_keeps_the_link() {
+    set_entity_codec(EntityCodec { groups: cadcraft_io::entity_groups, entity: cadcraft_io::entity_from_groups });
+    let edit = "(progn (setq d (entget e)) (entmod (subst (list 10 18.0 0.0) (assoc 10 d) d)))";
+    let scale = "(command \"_.SCALE\" \"_ALL\" \"\" \"0,0\" \"_XY\" 2 1)";
+    let cases = [
+        (scale.to_string(), 40.0, true),
+        (format!("{scale} (command \"_.MOVE\" \"_ALL\" \"\" \"0,0\" \"5,0\") {scale}"), 90.0, true),
+        (format!("{edit} {scale}"), 40.0, false),
+        (format!("{scale} {edit}"), 40.0, false),
+    ];
+    for (code, x, linked) in cases {
+        for programmatic in [false, true] {
+            let (mut s, [.., h]) = drawing();
+            let line = handle(&s.execute("pline", &json!({ "points": [[20, 0], [20, 10], [25, 10]] })).unwrap()["handle"]);
+            change(&mut s, h, |x| {
+                x.loops.clear();
+                x.open_loops[0].edges.push(vec![PolyVertex::new(Vec2::new(20.0, 10.0)), PolyVertex::new(Vec2::new(25.0, 10.0))]);
+                x.open_loops[0].sources = vec![line];
+            });
+            let code = format!("(progn (setq e (handent \"{}\")) {code} (princ))", line.hex());
+            if programmatic {
+                s.execute("lisp", &json!({ "code": code })).unwrap();
+            } else {
+                s.cmdline(&code).unwrap();
+            }
+            let now = hatch(&s, h);
+            assert_eq!(now.open_loops[0].edges[0][0].p, Vec2::new(x, 0.0), "{code}");
+            let want: &[Handle] = if linked { &[line] } else { &[] };
+            assert_eq!(now.open_loops[0].sources, want, "programmatic {programmatic}: {code}");
+            assert_eq!(now.associative, linked);
+        }
+    }
+}
+
+/// Picking an associative hatch picks the objects of its open paths too.
+#[test]
+fn picking_the_hatch_takes_the_objects_of_its_open_paths() {
+    let (mut s, [square, line, h]) = drawing();
+    s.settings.pickstyle = 2;
+    change(&mut s, h, |x| (x.solid, x.pattern) = (true, "SOLID".into()));
+    s.idle_click(Vec2::new(5.0, 5.0), false).unwrap();
+    assert_eq!(s.selection(), [h, square, line]);
+}

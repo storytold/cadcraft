@@ -1,5 +1,5 @@
 //! Associative hatches: a hatch keeps the handles of the objects each loop was made from
-//! (`HatchLoop::sources`) and is filled again when a command changes them. [`update`] runs after
+//! (`HatchLoop::sources`) and is filled again when a command changes them. [`refill_associative`] runs after
 //! every command that changed the drawing, next to the associative dimension pass.
 //!
 //! - A changed boundary object: the loop is traced again from its objects. A loop of one region,
@@ -224,6 +224,8 @@ struct Pass<'a> {
     scale: Option<&'a crate::assoc::HatchScaleXY>,
     /// The layers frozen in the active viewport ([`crate::Session::viewport_frozen`]).
     frozen: &'a [String],
+    /// The drawing before and after each SCALE XY of the LISP routine that ended.
+    scaled: &'a [(Arc<Drawing>, Arc<Drawing>)],
 }
 
 fn changed(before: &Drawing, after: &Drawing, h: Handle) -> bool {
@@ -686,17 +688,18 @@ fn scaled_paths(after: &Drawing, h: &Hatch, scale: &crate::assoc::HatchScaleXY) 
 
 /// Scale the paths of `h` that SCALE XY takes along (see `scaled_paths`), end the links of those that
 /// no longer come from their objects (see `path_linked`), and of the hatch when none is left.
-/// `erased`: the objects a LISP routine erased, when one ran. Returns the changed hatch.
+/// `erased`: the objects a LISP routine erased, when one ran. A SCALE XY it ran has ended the links
+/// it breaks already, so a path is compared up to each one and on from it. Returns the changed hatch.
 fn update_paths(
     before: &Drawing,
     after: &Drawing,
     handle: Handle,
     h: &Hatch,
     erased: Option<&dyn Fn(Handle) -> bool>,
-    scale: Option<&crate::assoc::HatchScaleXY>,
+    pass: Pass,
 ) -> Option<Hatch> {
     let was = before.entity(handle);
-    let scale = scale.filter(|_| was.is_some());
+    let scale = pass.scale.filter(|_| was.is_some());
     let scaled = scale.map(|scale| scaled_paths(after, h, scale)).unwrap_or_default();
     if scaled.is_empty() && h.open_loops.iter().all(|l| l.sources.is_empty()) {
         return None;
@@ -705,13 +708,23 @@ fn update_paths(
         Some(EntityKind::Hatch(p)) => Some(p),
         _ => None,
     };
+    let path = |d: &Drawing, i: usize| match d.entity(handle).map(|e| &e.kind) {
+        Some(EntityKind::Hatch(h)) => h.open_loops.get(i).cloned(),
+        _ => None,
+    };
+    let same = |from: &Drawing, to: &Drawing, i: usize| path(to, i).is_some_and(|l| path_linked(from, to, path(from, i).as_ref(), false, &l));
+    let between_scales = |i: usize| {
+        let starts = std::iter::once(before).chain(pass.scaled.iter().map(|(_, a)| &**a));
+        let ends = pass.scaled.iter().map(|(b, _)| &**b).chain([after]);
+        starts.zip(ends).all(|(from, to)| same(from, to, i))
+    };
     let linked = |i: usize, l: &HatchOpenLoop| match erased {
         // A hatch the routine made has nothing to compare with.
         Some(erased) => {
             !l.sources.iter().any(|s| erased(*s) && !exists(after, *s))
-                && prev.is_none_or(|p| path_linked(before, after, p.open_loops.get(i), false, l))
+                && (prev.is_none_or(|p| path_linked(before, after, p.open_loops.get(i), false, l)) || between_scales(i))
         }
-        None => path_linked(before, after, prev.and_then(|p| p.open_loops.get(i)), prev.is_none(), l),
+        None => path_linked(before, after, prev.and_then(|p| p.open_loops.get(i)), prev.is_none(), l) || (prev.is_some() && between_scales(i)),
     };
     let stale: Vec<usize> = h
         .open_loops
@@ -747,20 +760,30 @@ fn update_paths(
 
 /// After a change: fill every associative hatch whose boundary objects changed again, and
 /// unlink hatches that no longer follow their boundary. `frozen`: the layers frozen in the active
-/// viewport, whose block parts a new loop may have been traced without. Returns the messages to show.
-pub fn update(after: &mut Arc<Drawing>, before: &Drawing, frozen: &[String]) -> Vec<String> {
-    update_hatches(after, before, None, Pass { scale: None, frozen })
+/// viewport, whose block parts a new loop may have been traced without. `scale`: the SCALE XY that
+/// made the change; `scaled`: as in [`refill_erased_boundaries`], when it was a LISP routine. Returns
+/// the messages to show.
+pub(crate) fn refill_associative(
+    after: &mut Arc<Drawing>,
+    before: &Drawing,
+    scale: Option<&crate::assoc::HatchScaleXY>,
+    scaled: &[(Arc<Drawing>, Arc<Drawing>)],
+    frozen: &[String],
+) -> Vec<String> {
+    update_hatches(after, before, None, Pass { scale, frozen, scaled })
 }
 
 /// A LISP routine may use `entdel` or `entmod` without starting a command. At the end of the
 /// routine, refresh only hatches that still have an erased source, and end the links of the paths
 /// that aren't closed when their objects changed. A source brought back by `entdel` or Undo is live.
-pub fn refill_erased_boundaries(after: &mut Arc<Drawing>, before: &Drawing, erased: impl Fn(Handle) -> bool) -> Vec<String> {
-    update_hatches(after, before, Some(&erased), Pass::default())
-}
-
-pub(crate) fn refill_scaled(after: &mut Arc<Drawing>, before: &Drawing, scale: &crate::assoc::HatchScaleXY, frozen: &[String]) -> Vec<String> {
-    update_hatches(after, before, None, Pass { scale: Some(scale), frozen })
+/// `scaled`: the drawing before and after each SCALE XY the routine ran.
+pub fn refill_erased_boundaries(
+    after: &mut Arc<Drawing>,
+    before: &Drawing,
+    erased: impl Fn(Handle) -> bool,
+    scaled: &[(Arc<Drawing>, Arc<Drawing>)],
+) -> Vec<String> {
+    update_hatches(after, before, Some(&erased), Pass { scaled, ..Pass::default() })
 }
 
 fn update_hatches(after: &mut Arc<Drawing>, before: &Drawing, erased: Option<&dyn Fn(Handle) -> bool>, pass: Pass) -> Vec<String> {
@@ -775,7 +798,7 @@ fn update_hatches(after: &mut Arc<Drawing>, before: &Drawing, erased: Option<&dy
                 if !h.associative {
                     continue;
                 }
-                let updated = update_paths(before, d, e.handle, h, erased, pass.scale);
+                let updated = update_paths(before, d, e.handle, h, erased, pass);
                 let h = updated.as_ref().unwrap_or(h);
                 if !h.associative || h.loops.iter().all(|l| l.sources.is_empty()) {
                     changes.extend(updated.map(|nh| (e.handle, Followed::new(nh))));

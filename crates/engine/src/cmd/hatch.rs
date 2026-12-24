@@ -23,14 +23,13 @@ use crate::{Accept, EngineError, Input, Interactive, Picker, Prompt, Result, Ses
 mod arcs;
 mod assoc;
 pub(crate) use assoc::{
-    MAX_NEW_CHECKED, changes_record, detach, recheck_traced, refill_erased_boundaries, refill_scaled, rename_traced_layers, retrace_copy,
+    MAX_NEW_CHECKED, changes_record, detach, recheck_traced, refill_associative, refill_erased_boundaries, rename_traced_layers, retrace_copy,
     traced_without,
 };
 mod edit;
 mod pick;
 mod window;
 use super::has_doc;
-pub(crate) use assoc::update as refill_associative;
 pub use pick::{HatchPicks, PickMode};
 
 /// HATCH's parameters, for its JSON form and its catalog entry (the same for -HATCH).

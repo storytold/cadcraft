@@ -1081,10 +1081,10 @@ fn thickness_along_z(c: &mut Common) {
     }
 }
 
-/// [`tilted`] for a hatch in the plane of `n`. Each path that encloses nothing is looked at apart:
-/// one far away must not make the move of the filled loops, or of another path, look negligible.
+/// [`tilted`] for a hatch in the plane of `n`. Each edge of a path that encloses nothing is looked at
+/// apart: one far away must not make the move of the filled loops, or of another edge, look negligible.
 fn tilted_hatch(n: Vec3, h: &cadcraft_doc::Hatch) -> bool {
     let z = h.elevation;
     tilted(n, || h.loops.iter().flat_map(move |l| run_points(&l.vertices, z, l.encloses())))
-        || h.open_loops.iter().any(|l| tilted(n, move || l.edges.iter().flat_map(move |e| run_points(e, z, l.polyline == Some(true)))))
+        || h.open_loops.iter().any(|l| l.edges.iter().any(|e| tilted(n, || run_points(e, z, l.polyline == Some(true)))))
 }

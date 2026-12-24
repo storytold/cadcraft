@@ -469,7 +469,7 @@ pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
 /// finishes. `uid` (when known) is the document the command started in.
 pub fn after_command(s: &mut crate::Session, before: Option<&Arc<Drawing>>, uid: Option<u64>) {
     let scale = s.hatch_scale_xy.take();
-    after_command_with_scale(s, before, uid, scale.as_ref());
+    after_command_with_scale(s, before, uid, scale.as_ref(), &[]);
 }
 
 pub(crate) struct HatchScaleXY {
@@ -479,7 +479,14 @@ pub(crate) struct HatchScaleXY {
     pub sources: std::collections::HashMap<Handle, EntityKind>,
 }
 
-pub(crate) fn after_command_with_scale(s: &mut crate::Session, before: Option<&Arc<Drawing>>, uid: Option<u64>, scale: Option<&HatchScaleXY>) {
+/// `routine`: the drawing before and after each SCALE XY of a LISP routine the command ran.
+pub(crate) fn after_command_with_scale(
+    s: &mut crate::Session,
+    before: Option<&Arc<Drawing>>,
+    uid: Option<u64>,
+    scale: Option<&HatchScaleXY>,
+    routine: &[(Arc<Drawing>, Arc<Drawing>)],
+) {
     let Some(before) = before else { return };
     let mut notes = Vec::new();
     if let Ok(st) = s.state_mut()
@@ -488,11 +495,7 @@ pub(crate) fn after_command_with_scale(s: &mut crate::Session, before: Option<&A
     {
         update(&mut st.doc, before);
         let frozen = st.viewport_frozen().to_vec();
-        notes = if let Some(scale) = scale.filter(|scale| scale.uid == st.uid) {
-            crate::cmd::hatch::refill_scaled(&mut st.doc, before, scale, &frozen)
-        } else {
-            crate::cmd::hatch::refill_associative(&mut st.doc, before, &frozen)
-        };
+        notes = crate::cmd::hatch::refill_associative(&mut st.doc, before, scale.filter(|scale| scale.uid == st.uid), routine, &frozen);
     }
     notes.into_iter().for_each(|n| s.echo(n));
 }
