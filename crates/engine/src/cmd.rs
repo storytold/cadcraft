@@ -28,7 +28,7 @@ mod layer;
 pub(crate) use layer::valid_name as valid_layer_name;
 mod layout;
 pub(crate) use layout::parse_scale;
-pub use layout::suggested_export_name;
+pub use layout::suggested_export;
 mod lisp;
 mod merge;
 mod mleader_content;

@@ -588,13 +588,19 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
         // it and asks whether to open it. Without a picker (the web), or with no layout to export,
         // the command line asks or says why not.
         "exportlayout" if params.is_null() && app.session.state().is_ok() => {
-            let name = cadcraft_engine::cmd::suggested_export_name(&app.session)?;
+            let (layout, name) = cadcraft_engine::cmd::suggested_export(&app.session)?;
             let was_prompting = app.session.prompting();
             return app.pick_then(Pick::Save(name), move |app, path| {
-                // The dialog asked before giving a file that is there. It did not for a name
-                // without an extension, which the command completes: there the command asks.
+                if cadcraft_engine::cmd::suggested_export(&app.session).is_none_or(|(now, _)| now != layout) {
+                    return Err(crate::tf!(
+                        "EXPORTLAYOUT: another layout than \"{layout}\" was made current while the file dialog was open; run it again.",
+                        layout = layout
+                    ));
+                }
+                // The dialog asked before giving a file that is there. It did not for a name the
+                // command changes: one without an extension, or with spaces or quotes at an end.
                 let file = std::path::Path::new(&path);
-                let replace = file.extension().is_some() && file.exists();
+                let replace = file.extension().is_some() && path.trim().trim_matches('"') == path && file.exists();
                 app.start_after_pick("exportlayout", was_prompting)?;
                 app.session.input(cadcraft_engine::Input::Text(path)).map_err(|e| e.to_string())?;
                 if replace {

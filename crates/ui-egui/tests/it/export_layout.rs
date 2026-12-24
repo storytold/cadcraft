@@ -79,6 +79,57 @@ fn replacing_a_file_is_asked_once() {
     assert_eq!(std::fs::read(&file).unwrap(), b"older");
 }
 
+/// The dialog asked about the file it named. The command takes spaces and quotes off the ends of a
+/// name: when that makes it another file, the dialog's answer does not count for it.
+#[test]
+fn the_dialogs_answer_counts_for_the_file_it_named_only() {
+    let dir = TempDir::new("export-layout");
+    let (named, other) = (dir.join("plan.dwg\""), dir.join("plan.dwg"));
+    // Not a file name everywhere.
+    if std::fs::write(&named, "named").is_err() {
+        return;
+    }
+    std::fs::write(&other, "older").unwrap();
+    let (mut app, _) = app(Some(&named));
+    app.start("exportlayout");
+    assert_eq!(std::fs::read(&other).unwrap(), b"older", "{:?}", app.session.log);
+    assert!(prompt(&app).contains("already exists"), "{}", prompt(&app));
+}
+
+/// The save dialog stays open while the program runs: another layout shown meanwhile is not
+/// exported to the file named for the first.
+#[test]
+fn another_layout_shown_while_the_dialog_is_open_is_not_exported() {
+    type Done = Box<dyn FnOnce(Option<String>) + Send>;
+    hooks();
+    let dir = TempDir::new("export-layout");
+    let file = dir.join("late.dwg");
+    let answer: Rc<RefCell<Option<Done>>> = Rc::default();
+    let slot = Rc::clone(&answer);
+    let services = Services {
+        pick_save: Some(Box::new(|_| None)),
+        start_pick: Some(Box::new(move |_, done| *slot.borrow_mut() = Some(done))),
+        ..Services::default()
+    };
+    let mut app = CadApp::new(Session::new(), services);
+    app.session.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    app.session.execute("line", &json!({ "points": [[0, 0], [100, 0]] })).unwrap();
+    app.session.execute("layout.new", &json!({ "name": "Other" })).unwrap();
+    let mut export = |shown: &str| {
+        app.session.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+        app.start("exportlayout");
+        app.session.execute("layout.set", &json!({ "name": shown })).unwrap();
+        answer.borrow_mut().take().unwrap()(Some(file.to_string_lossy().into_owned()));
+        app.logic(&egui::Context::default());
+        (app.session.prompting(), format!("{:?}", app.status))
+    };
+    let (prompting, status) = export("Other");
+    assert!(!prompting && !file.exists());
+    assert!(status.contains("Layout1") && status.contains("EXPORTLAYOUT"), "{status}");
+    let (prompting, status) = export("Layout1");
+    assert!(prompting && file.exists(), "{status}");
+}
+
 /// A sheet with nothing on it: the reason shows, and no prompt is left behind.
 #[test]
 fn a_refused_export_says_why() {

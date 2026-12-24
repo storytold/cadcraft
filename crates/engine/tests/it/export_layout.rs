@@ -510,8 +510,74 @@ fn a_spline_a_little_over_the_edge_is_cut() {
     s.doc_mut().unwrap().add(&Space::Model, Default::default(), EntityKind::Spline(curve)).unwrap();
     let edge = (far + measured) / 2.0;
     viewport(&mut s, [1.0, 1.0], [7.0, 7.0], [edge - 7.5, 6.0], 0.4);
-    let (r, _) = export(&mut s, &dir, "spline.dxf");
+    let (r, new) = export(&mut s, &dir, "spline.dxf");
     assert_eq!(r["trimmed"].as_u64().unwrap() + r["clipped"].as_u64().unwrap(), 1, "{r}");
+    // Nothing of the curve shows past the right side of the viewport, at 7 on the sheet.
+    let reach = |e: &Entity| match &e.kind {
+        EntityKind::Spline(c) => {
+            let ends = (c.knots[c.degree], c.knots[c.control.len()]);
+            (0..=100_000).map(|i| c.eval(ends.0 + (ends.1 - ends.0) * f64::from(i) / 100_000.0).x).fold(f64::MIN, f64::max)
+        }
+        EntityKind::Insert(ins) => ins.clip.iter().flat_map(|c| &c.points).map(|p| p.x).fold(f64::MIN, f64::max),
+        _ => f64::MIN,
+    };
+    let right = new.model.iter().map(|e| reach(e)).fold(f64::MIN, f64::max);
+    assert!(right > 6.0 && right < 7.001, "drawn up to {right}");
+}
+
+/// A curve that runs far out and back between two of the measured points is still cut.
+#[test]
+fn a_spline_with_a_bulge_that_is_not_measured_is_cut() {
+    let dir = TempDir::new("exportlayout");
+    let mut s = session();
+    // The weights make it reach its middle control point at the very start of the parameter range.
+    let control = [[0.0, 3.0], [16.0, 6.0], [0.0, 9.0]].map(|[x, y]| Vec2::new(x, y)).to_vec();
+    let curve =
+        cadcraft_geom::Spline { degree: 2, knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], control, weights: vec![1.0, 1e3, 1e6], ..Default::default() };
+    let far = (0..=100_000).map(|i| curve.eval(f64::from(i) / 1e7).x).fold(0.0, f64::max);
+    let measured = curve.bounds().max.x;
+    assert!(far > 1.5 * measured, "the case this test is about: {far} and {measured}");
+    s.doc_mut().unwrap().add(&Space::Model, Default::default(), EntityKind::Spline(curve)).unwrap();
+    viewport(&mut s, [1.0, 1.0], [7.0, 7.0], [(far + measured) / 2.0 - 7.5, 6.0], 0.4);
+    let (r, _) = export(&mut s, &dir, "bulge.dxf");
+    assert_eq!(r["trimmed"].as_u64().unwrap() + r["clipped"].as_u64().unwrap(), 1, "{r}");
+}
+
+/// Blocks are drawn only so deep in each other. What a block shows there says nothing about the
+/// same block in the drawing itself.
+#[test]
+fn a_block_met_too_deep_is_still_looked_into_elsewhere() {
+    let dir = TempDir::new("exportlayout");
+    let mut s = session();
+    objects(&mut s);
+    let common = |layer: &str| cadcraft_engine::doc::Common { layer: layer.into(), ..Default::default() };
+    let insert = |block: &str| EntityKind::Insert(cadcraft_engine::doc::Insert { block: block.into(), ..Default::default() });
+    let d = s.doc_mut().unwrap();
+    let deep = cadcraft_engine::doc::MAX_BLOCK_DEPTH;
+    // Block 1 holds block 2 twice, and so on; the one at the limit holds a door and a line.
+    for n in 1..=deep {
+        let mut block = cadcraft_engine::doc::Block::new(&format!("NEST{n}"));
+        let line = cadcraft_engine::doc::Line { a: cadcraft_geom::Vec3::new(2.0, 40.0, 0.0), b: cadcraft_geom::Vec3::new(9.0, 46.0, 0.0) };
+        let parts = if n == deep { vec![insert("DOOR"), EntityKind::Line(line)] } else { vec![insert(&format!("NEST{}", n + 1)); 2] };
+        for (i, kind) in parts.into_iter().enumerate() {
+            block.entities.push(Entity { handle: Handle((0xf000 + 16 * n + i) as u64), common: common("Walls"), kind });
+        }
+        d.blocks.insert(format!("NEST{n}"), std::sync::Arc::new(block));
+    }
+    d.add(&Space::Model, common("Walls"), insert("NEST1")).unwrap();
+    d.add(&Space::Model, common("Walls"), insert(&format!("NEST{deep}"))).unwrap();
+    let a = viewport(&mut s, [0.5, 0.5], [5.0, 7.0], [5.0, 20.0], 0.1);
+    run(&mut s, "vplayer", json!({ "handle": a.hex(), "freeze": ["Doors"] }));
+    let (_, new) = export(&mut s, &dir, "deep.dxf");
+    assert_same_picture(s.doc().unwrap(), &new);
+    // The one placed by itself shows its door without what is frozen.
+    let doors = |b: &str| new.block(b).unwrap().entities.iter().any(|e| e.common.layer == "Doors");
+    let shown = new.model.iter().filter_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(&i.block) } else { None });
+    let own: Vec<&String> = shown.filter(|b| b.starts_with(&format!("NEST{deep}"))).collect();
+    assert_eq!(own.len(), 1);
+    let door =
+        new.block(own[0]).unwrap().entities.iter().find_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(&i.block) } else { None }).unwrap();
+    assert!(!doors(door), "{door}");
 }
 
 /// A reference that is not loaded can't become part of the new drawing: the answer names it.

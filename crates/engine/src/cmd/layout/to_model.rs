@@ -177,6 +177,15 @@ impl OwnLayers {
     }
 }
 
+/// The block that `k` draws.
+fn block_in(k: &EntityKind) -> Option<&str> {
+    match k {
+        EntityKind::Insert(ins) | EntityKind::MLeader(MLeader { block: Some(ins), .. }) => Some(&ins.block),
+        EntityKind::Dimension(Dimension { block, .. }) => block.as_deref(),
+        _ => None,
+    }
+}
+
 /// How one viewport (or the sheet itself) shows objects.
 struct View {
     /// Number in the names of layers and blocks made for it (from 1; the sheet: 0).
@@ -186,15 +195,17 @@ struct View {
     /// Layers with properties of their own here: lower-case name to the name of the copy that has
     /// those properties.
     layers: HashMap<String, String>,
-    /// What a block is called as shown here: itself, or a copy.
-    blocks: HashMap<String, String>,
+    /// What a block is called as shown here: itself, or a copy ([`Self::key`]).
+    blocks: HashMap<(String, usize), String>,
     /// Whether a block has contents that look different here ([`Self::touches`]).
-    touched: HashMap<String, bool>,
+    touched: HashMap<(String, usize), bool>,
+    /// How deep the blocks in a block go ([`Self::levels`]).
+    levels: HashMap<String, usize>,
 }
 
 impl View {
     fn new(number: usize, frozen: HashSet<String>, layers: HashMap<String, String>) -> View {
-        View { number, frozen, layers, blocks: HashMap::new(), touched: HashMap::new() }
+        View { number, frozen, layers, blocks: HashMap::new(), touched: HashMap::new(), levels: HashMap::new() }
     }
     fn is_frozen(&self, layer: &str) -> bool {
         !self.frozen.is_empty() && self.frozen.contains(&layer.to_ascii_lowercase())
@@ -208,15 +219,49 @@ impl View {
         !self.frozen.is_empty() || !self.layers.is_empty()
     }
 
+    /// How many blocks deep `name` is, itself included, up to the most that are drawn in each other.
+    /// One that holds itself has that many, and so may one first met near that depth.
+    fn levels(&mut self, d: &Drawing, name: &str, depth: usize) -> usize {
+        let most = cadcraft_doc::MAX_BLOCK_DEPTH;
+        if depth >= most {
+            return most;
+        }
+        let key = name.to_ascii_uppercase();
+        if let Some(n) = self.levels.get(&key) {
+            return *n;
+        }
+        self.levels.insert(key.clone(), most);
+        let mut levels = 1;
+        for e in d.block(name).into_iter().flat_map(|b| b.entities.iter()) {
+            let inner = match &e.kind {
+                EntityKind::Unknown(u) => {
+                    let inner = u.graphics.iter().filter_map(|g| block_in(&g.kind));
+                    inner.map(|b| 2 + self.levels(d, b, depth + 2)).max().unwrap_or(0)
+                }
+                k => block_in(k).map_or(0, |b| 1 + self.levels(d, b, depth + 1)),
+            };
+            levels = levels.max(inner);
+        }
+        let levels = levels.min(most);
+        self.levels.insert(key, levels);
+        levels
+    }
+
+    /// What is known of block `name` at `depth` is kept under this: its depth counts only where
+    /// the blocks in it reach the depth at which no more are drawn.
+    fn key(&mut self, d: &Drawing, name: &str, depth: usize) -> (String, usize) {
+        let all = depth + self.levels(d, name, depth) <= cadcraft_doc::MAX_BLOCK_DEPTH;
+        (name.to_ascii_uppercase(), if all { 0 } else { depth })
+    }
+
     /// Whether anything in block `name`, or in the blocks in it, is on a layer that is frozen or
     /// has properties of its own here: looked at before a block is copied, as most have none.
     fn touches(&mut self, d: &Drawing, name: &str, depth: usize) -> bool {
-        let key = name.to_ascii_uppercase();
+        let Some(b) = d.block(name).filter(|_| depth < cadcraft_doc::MAX_BLOCK_DEPTH) else { return false };
+        let key = self.key(d, name, depth);
         if let Some(t) = self.touched.get(&key) {
             return *t;
         }
-        self.touched.insert(key.clone(), false);
-        let Some(b) = d.block(name).filter(|_| depth < cadcraft_doc::MAX_BLOCK_DEPTH) else { return false };
         let on = |v: &View, l: &str| v.is_frozen(l) || v.layer(l).is_some();
         let own = |v: &View, ins: &Insert| ins.attribs.iter().filter_map(|a| a.props.layer.as_deref()).any(|l| on(v, l));
         let found = b.entities.iter().any(|e| {
@@ -225,7 +270,7 @@ impl View {
                     EntityKind::Insert(ins) => own(self, ins) || self.touches(d, &ins.block, depth + 1),
                     EntityKind::Dimension(Dimension { block: Some(b), .. }) => self.touches(d, b, depth + 1),
                     EntityKind::MLeader(MLeader { block: Some(ins), .. }) => own(self, ins) || self.touches(d, &ins.block, depth + 1),
-                    EntityKind::Unknown(u) => self.touches_picture(d, u, depth),
+                    EntityKind::Unknown(u) => self.touches_picture(d, u, depth + 1),
                     _ => false,
                 }
         });
@@ -239,7 +284,7 @@ impl View {
             && u.graphics.iter().any(|g| {
                 self.is_frozen(&g.common.layer)
                     || self.layer(&g.common.layer).is_some()
-                    || matches!(&g.kind, EntityKind::Insert(ins) if self.touches(d, &ins.block, depth + 1))
+                    || block_in(&g.kind).is_some_and(|b| self.touches(d, b, depth + 1))
             })
     }
 
@@ -270,11 +315,10 @@ impl View {
         if !self.differs() || depth >= cadcraft_doc::MAX_BLOCK_DEPTH || !self.touches(d, name, depth) {
             return Ok(name.to_string());
         }
-        let key = name.to_ascii_uppercase();
+        let key = self.key(d, name, depth);
         if let Some(n) = self.blocks.get(&key) {
             return Ok(n.clone());
         }
-        // A block that holds itself stays as it is.
         self.blocks.insert(key.clone(), name.to_string());
         let Some(b) = d.block(name) else { return Ok(name.to_string()) };
         let mut changed = false;
@@ -458,21 +502,28 @@ fn within(k: &EntityKind, area: &Bounds2) -> Option<EntityKind> {
 }
 
 /// How far an object may draw past its box: the box of text, and of what holds text, is a guess
-/// that wide letters go far beyond, and that of a spline is measured at some of its points.
+/// that wide letters go far beyond.
 fn slack(k: &EntityKind, b: &Bounds2, scale: f64) -> f64 {
     match k {
         EntityKind::Line(_)
         | EntityKind::Arc(_)
         | EntityKind::Circle(_)
         | EntityKind::Ellipse(_)
+        | EntityKind::Spline(_)
         | EntityKind::Hatch(_)
         | EntityKind::Solid(_)
         | EntityKind::Image(_)
         | EntityKind::Wipeout(_) => 0.0,
         EntityKind::LwPolyline(p) => region::width(p) * scale,
-        EntityKind::Spline(_) => 0.05 * b.width().max(b.height()),
         _ => b.width().max(b.height()),
     }
+}
+
+/// A box that holds all of the curve: that of its control points, which holds it when no weight is
+/// zero or less. Empty when there is no such box. Its measured box can miss a bulge.
+fn spline_box(c: &cadcraft_geom::Spline) -> Bounds2 {
+    let sure = c.is_valid() && c.control.iter().all(|p| p.is_finite()) && c.weights.iter().all(|w| w.is_finite() && *w > 0.0);
+    if sure { Bounds2::from_points(c.control.iter().copied()) } else { Bounds2::EMPTY }
 }
 
 /// The viewports of `layout` that the export shows, and how many it leaves out ([`MAX_VIEWPORTS`]).
@@ -676,15 +727,15 @@ impl Job<'_> {
             let place = if endless {
                 Where::Across
             } else {
-                let b = boxes.entity_bounds(d, e);
+                let b = if let EntityKind::Spline(c) = &e.kind { spline_box(c) } else { boxes.entity_bounds(d, e) };
                 if b.is_empty() {
                     Where::Across
                 } else {
                     let on_sheet = Bounds2::from_points(b.corners().map(|p| placing.matrix().apply(p)));
                     let slack = if matches!(e.kind, EntityKind::Point(_)) { point_size * scale } else { slack(&e.kind, &on_sheet, scale) };
                     match region.find(&on_sheet.expand(slack), &mut self.tests) {
-                        // Its box is a guess: see what it draws. Trimming looks closer at a spline.
-                        Where::Across if slack > 0.0 && !matches!(e.kind, EntityKind::Spline(_)) => self.drawn(&placing, &frozen, &region, e),
+                        // Its box is a guess: see what it draws.
+                        Where::Across if slack > 0.0 => self.drawn(&placing, &frozen, &region, e),
                         place => place,
                     }
                 }
@@ -840,10 +891,12 @@ fn default_path(s: &Session, layout: &str) -> String {
     beside_drawing(s, &format!("{}_{layout}", stem.unwrap_or_else(|| "Drawing".into())), "dwg")
 }
 
-/// The file name a save dialog for EXPORTLAYOUT suggests; `None` with no layout to export.
-pub fn suggested_export_name(s: &Session) -> Option<String> {
-    let path = default_path(s, &current_layout(s)?);
-    Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned())
+/// The layout EXPORTLAYOUT exports now and the file name a save dialog suggests for it; `None` with
+/// no layout to export.
+pub fn suggested_export(s: &Session) -> Option<(String, String)> {
+    let layout = current_layout(s)?;
+    let name = Path::new(&default_path(s, &layout)).file_name()?.to_string_lossy().into_owned();
+    Some((layout, name))
 }
 
 /// Whether a file is there to replace; the web has no file system.
