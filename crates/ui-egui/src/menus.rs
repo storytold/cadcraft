@@ -1303,9 +1303,19 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
     // (such as Copy followed by Paste) dispatch in arrival order instead of PasteTable running
     // ahead of earlier commands.
     enum QueuedShortcut {
-        Command { id: String, from_clipboard: bool },
+        Command { id: String, from_clipboard: bool, recovered_serial: Option<u64> },
         PasteTable(String),
         PasteImage(Vec<u8>),
+    }
+
+    /// Whether the command `id` is already in this frame's queue. A recovered paste only stands for
+    /// its own copy: it does not stop a later paste of the same command, which a complete clipboard
+    /// from another window brought in the same frame, from running when the recovery is refused.
+    fn queued(queue: &[QueuedShortcut], seen: &[String], id: &str, recovered: Option<u64>) -> bool {
+        seen.iter().any(|s| s == id)
+            || recovered.is_some_and(|serial| {
+                queue.iter().any(|q| matches!(q, QueuedShortcut::Command { id: i, recovered_serial: Some(s), .. } if i == id && *s == serial))
+            })
     }
 
     let mut queue: Vec<QueuedShortcut> = Vec::new();
@@ -1316,12 +1326,18 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
     let command_line_paste =
         float_edits.iter().any(|e| matches!(e, egui::Event::Paste(_))) || ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
     for action in crate::clipboard::shortcut_actions(app, ctx, float_edits) {
+        let recovered_serial = match &action {
+            crate::clipboard::ShortcutAction::RecoveredPaste { serial, .. } => Some(*serial),
+            _ => None,
+        };
         match action {
-            crate::clipboard::ShortcutAction::Command(id) => {
+            crate::clipboard::ShortcutAction::Command(id) | crate::clipboard::ShortcutAction::RecoveredPaste { id, .. } => {
                 let id = id.to_string();
-                if !seen_cmds.contains(&id) {
-                    seen_cmds.push(id.clone());
-                    queue.push(QueuedShortcut::Command { id, from_clipboard: true });
+                if !queued(&queue, &seen_cmds, &id, recovered_serial) {
+                    if recovered_serial.is_none() {
+                        seen_cmds.push(id.clone());
+                    }
+                    queue.push(QueuedShortcut::Command { id, from_clipboard: true, recovered_serial });
                 }
             }
             crate::clipboard::ShortcutAction::PasteTable(tsv) => {
@@ -1339,12 +1355,12 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
                 && !seen_cmds.contains(id)
             {
                 seen_cmds.push(id.clone());
-                queue.push(QueuedShortcut::Command { id: id.clone(), from_clipboard: false });
+                queue.push(QueuedShortcut::Command { id: id.clone(), from_clipboard: false, recovered_serial: None });
             }
         }
     });
     for item in queue {
-        let (id, from_clipboard) = match item {
+        let (id, from_clipboard, recovered_serial) = match item {
             QueuedShortcut::PasteTable(tsv) => {
                 app.cmd.buffer.clear();
                 if let Err(e) = app.session.start_paste_table(&tsv, None) {
@@ -1359,12 +1375,12 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
                 }
                 continue;
             }
-            QueuedShortcut::Command { id, from_clipboard } => (id, from_clipboard),
+            QueuedShortcut::Command { id, from_clipboard, recovered_serial } => (id, from_clipboard, recovered_serial),
         };
         let id = id.as_str();
         // A paste command bound to another key has read nothing yet: it is held like a menu paste.
         if let Some(id) = crate::clipboard::paste_id(id).filter(|_| from_clipboard) {
-            crate::clipboard::run_read(app, id);
+            crate::clipboard::run_read(app, id, recovered_serial);
             continue;
         }
         // ISOPLANE (F5, Ctrl+E) switches the plane without cancelling the active command.

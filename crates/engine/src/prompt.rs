@@ -393,6 +393,11 @@ pub trait Interactive: Send {
     fn begin(&mut self, _s: &mut Session) -> Result<Step> {
         Ok(Step::Continue)
     }
+    /// The clipboard was replaced on purpose for this command ([`Session::adopt_clipboard`]): a paste
+    /// takes the new copy as the one it was started for. `true` when it did.
+    fn adopt_clipboard(&mut self, _s: &Session) -> bool {
+        false
+    }
     /// Called when the command is cancelled from outside (Esc, or another command starting),
     /// before it finishes: what it records on every exit path.
     fn cancelled(&mut self, _s: &mut Session) {}

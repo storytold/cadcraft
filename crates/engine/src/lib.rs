@@ -214,6 +214,10 @@ pub struct Session {
     pub viewport_px: (f64, f64),
     pub clipboard: Vec<Entity>,
     pub clipboard_base: Vec2,
+    /// The serial of the copy the UI confirmed for the paste it is about to start (a recovered
+    /// paste): the paste cancels instead of starting on another copy that appeared while the
+    /// command started (a paused routine's `*error*` handler can copy). Taken by the paste.
+    pub paste_expects: Option<u64>,
     pub pending_window: Option<PendingWindow>,
     /// The document and selection at the press that opened `pending_window` with no command
     /// running and no Shift, until [`Session::idle_release`] takes them.
@@ -315,6 +319,7 @@ impl Session {
             viewport_px: (1200.0, 800.0),
             clipboard: Vec::new(),
             clipboard_base: Vec2::ZERO,
+            paste_expects: None,
             pending_window: None,
             idle_press_state: None,
             select_mode: None,

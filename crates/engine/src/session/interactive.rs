@@ -110,6 +110,26 @@ impl Session {
         self.program_input
     }
 
+    /// The system clipboard replaced the objects that command number `command` (see
+    /// [`Session::commands_started`]) pastes, after it started on the copy it held: a paste prompt of
+    /// that command, still open or suspended under a transparent command, shows and places the
+    /// objects the clipboard holds now. Nothing changes once another command has started (`false`).
+    pub fn adopt_clipboard(&mut self, command: u64) -> bool {
+        if self.commands_started != command {
+            return false;
+        }
+        let mut adopted = false;
+        if let Some(mut r) = self.running.take() {
+            adopted |= r.machine.adopt_clipboard(self);
+            self.running = Some(r);
+        }
+        if let Some(mut r) = self.suspended.take() {
+            adopted |= r.machine.adopt_clipboard(self);
+            self.suspended = Some(r);
+        }
+        adopted
+    }
+
     /// Start a command by name or alias as if typed at the command line. A script's commands are
     /// the program's ([`Origin::Program`]), as those of [`Session::start_programmatic`] are, and so
     /// is a command started by a token a LISP routine feeds through [`Session::typed`]: `(command
@@ -191,7 +211,11 @@ impl Session {
             // command's Program origin. Origin and number go in after it, so they describe this
             // start and the factory below still sees the origin this command was started with.
             if self.running.is_some() {
+                // The cancellation can run a handler that starts a paste of its own: that paste is
+                // not the one the expectation was set for, so it neither takes nor is refused by it.
+                let expects = self.paste_expects.take();
                 self.cancel();
+                self.paste_expects = expects;
             }
             self.commands_started = self.commands_started.wrapping_add(1);
             self.command_origin = origin;
