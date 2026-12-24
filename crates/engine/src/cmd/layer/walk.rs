@@ -107,14 +107,15 @@ fn walk_layers(d: &Drawing) -> Vec<WalkLayer> {
     v
 }
 
-/// The layers `names` stand for: each a layer's name, else a pattern (`A-*`), without regard to
-/// case. One that matches no layer is refused, so nothing is taken for shown that isn't.
+/// The layers `names` stand for: each a layer's name (as it is, else without the spaces around it),
+/// else a pattern (`A-*`), without regard to case. One that matches no layer is refused, so nothing
+/// is taken for shown that isn't.
 fn resolve<'a>(layers: &[WalkLayer], names: impl IntoIterator<Item = &'a str>) -> std::result::Result<HashSet<String>, String> {
     let keys: HashSet<String> = layers.iter().map(WalkLayer::key).collect();
     let mut out = HashSet::new();
-    for n in names.into_iter().map(str::trim).filter(|n| !n.is_empty()) {
-        let k = key(n);
-        if keys.contains(&k) {
+    for given in names.into_iter().filter(|n| !n.trim().is_empty()) {
+        let n = given.trim();
+        if let Some(k) = [given, n].map(key).into_iter().find(|k| keys.contains(k)) {
             out.insert(k);
             continue;
         }

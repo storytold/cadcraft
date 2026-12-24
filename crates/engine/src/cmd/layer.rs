@@ -365,12 +365,13 @@ fn prev_push(d: &mut cadcraft_doc::Drawing) {
 fn run_layerp(s: &mut Session, _p: &Value) -> Result<Value> {
     let d = s.doc_mut()?;
     let layers: Vec<Layer> = serde_json::from_str(&d.header.str(LAYERP, "")).map_err(|_| bad("layerp", "No previous layer state."))?;
-    // The current layer can't be frozen, so one that was frozen then gives way to the layer that was
-    // current then (LAYWALK thaws a layer and makes it current).
-    let frozen = |name: &str| layers.iter().any(|l| l.frozen && l.name.eq_ignore_ascii_case(name));
+    // The current layer can't be frozen, and what is drawn on one that is off isn't seen. So one that
+    // was so then gives way to the layer that was current then (LAYWALK shows a layer and makes it
+    // current).
+    let hidden = |name: &str| layers.iter().any(|l| !l.visible() && l.name.eq_ignore_ascii_case(name));
     let then = d.header.str(LAYERP_CURRENT, "");
-    if frozen(&d.header.str("CLAYER", "0"))
-        && !frozen(&then)
+    if hidden(&d.header.str("CLAYER", "0"))
+        && !hidden(&then)
         && let Some(name) = d.layer(&then).map(|l| l.name.clone())
     {
         d.header.set_str("CLAYER", &name);

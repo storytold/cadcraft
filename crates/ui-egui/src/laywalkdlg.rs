@@ -211,6 +211,9 @@ impl List<'_> {
             }
         }
         let out = area.show_rows(ui, ROW, self.rows.len(), |ui, range| {
+            if !range.contains(&stop) {
+                self.stop_out_of_view(ui, stop, range.start);
+            }
             for i in range {
                 self.row(ui, i, i == stop);
             }
@@ -222,6 +225,21 @@ impl List<'_> {
             node.set_label(crate::tl!("Layers"));
             node.set_multiselectable();
         });
+    }
+
+    /// The Tab stop `i` where only the rows from `first` on are drawn: Tab still reaches it, and the
+    /// list then scrolls to it.
+    fn stop_out_of_view(&mut self, ui: &egui::Ui, i: usize, first: usize) {
+        let (Some(layer), Some(k)) = (self.rows.get(i), self.keys.get(i)) else { return };
+        let top = ui.cursor().top() + (i as f32 - first as f32) * ROW;
+        let rect = Rect::from_min_size(pos2(ui.cursor().left(), top), vec2(ui.available_width(), ROW));
+        let r = ui.interact(rect, row_id(k), Sense::click());
+        let (enabled, on) = (ui.is_enabled(), self.walk.shows(layer));
+        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, enabled, on, &layer.name));
+        if r.has_focus() {
+            self.st.focus = true;
+            ui.ctx().request_repaint();
+        }
     }
 
     fn row(&mut self, ui: &mut egui::Ui, i: usize, stop: bool) {

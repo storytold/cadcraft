@@ -164,6 +164,42 @@ fn the_arrow_keys_work_after_a_search() {
     assert_eq!((shown(&h), focused(&h)), (vec!["L11".to_string()], Some(row_id("l11"))));
 }
 
+#[test]
+fn tab_reaches_a_row_out_of_view() {
+    let mut h = window();
+    for i in 0..40 {
+        h.state_mut().session.execute("layer.new", &json!({ "name": format!("M{i:02}") })).unwrap();
+    }
+    h.run_steps(3);
+    press(&mut h, Modifiers::NONE, Key::End);
+    assert_eq!(shown(&h), ["M39"]);
+    // The search leaves that row out, and the list stays scrolled down.
+    h.get_by_label("Search for layer").focus();
+    h.run_steps(2);
+    h.input_mut().events.push(egui::Event::Text("L".into()));
+    h.run_steps(3);
+    assert!(h.state().lay_walk.as_ref().unwrap().offset > ROW, "the first row is out of view");
+    press(&mut h, Modifiers::NONE, Key::Tab);
+    press(&mut h, Modifiers::NONE, Key::Tab);
+    assert_eq!((shown(&h), focused(&h)), (vec!["M39".to_string()], Some(row_id("l00"))), "Tab only moves the focus");
+    press(&mut h, Modifiers::NONE, Key::ArrowDown);
+    assert_eq!((shown(&h), focused(&h)), (vec!["L01".to_string()], Some(row_id("l01"))));
+
+    // So does the wheel take the row out of view.
+    h.get_by_label("Search for layer").focus();
+    h.run_steps(2);
+    let at = h.get_by_label("L03").rect().center();
+    h.input_mut().events.push(egui::Event::PointerMoved(at));
+    h.run_steps(2);
+    let (unit, delta, phase) = (egui::MouseWheelUnit::Point, vec2(0.0, -2000.0), egui::TouchPhase::Move);
+    h.input_mut().events.push(egui::Event::MouseWheel { unit, delta, phase, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE });
+    h.run_steps(30);
+    press(&mut h, Modifiers::NONE, Key::Tab);
+    press(&mut h, Modifiers::NONE, Key::Tab);
+    press(&mut h, Modifiers::NONE, Key::ArrowDown);
+    assert_eq!((shown(&h), focused(&h)), (vec!["L02".to_string()], Some(row_id("l02"))));
+}
+
 /// Without its window nothing would say that layers are out of view.
 #[test]
 fn the_walk_ends_with_its_window() {

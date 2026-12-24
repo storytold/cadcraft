@@ -190,6 +190,30 @@ fn previous_layer_freezes_a_kept_layer_again() {
     assert_eq!(visible(&doc(&s)).len(), visible(&before).len());
 }
 
+/// Nor may Previous Layer leave a layer current that it turns off again.
+#[test]
+fn previous_layer_turns_a_kept_layer_off_again() {
+    let mut s = session();
+    let before = visible(&doc(&s));
+    s.execute("laywalk", &json!({ "layers": ["B-TEXT"] })).unwrap();
+    assert_eq!(doc(&s).header.str("CLAYER", ""), "B-TEXT");
+    s.execute("layerp", &json!({})).unwrap();
+    assert_eq!(visible(&doc(&s)), before);
+    assert_eq!(doc(&s).header.str("CLAYER", ""), "A-WALL");
+}
+
+/// A name can start with a space; typed after a comma, a space is only between names.
+#[test]
+fn a_name_is_looked_up_as_it_is_first() {
+    let mut s = session();
+    s.execute("layer.new", &json!({ "name": "X" })).unwrap();
+    s.doc_mut().unwrap().layer_mut("X").unwrap().name = " A-WALL".into();
+    s.execute("laywalk", &json!({ "layers": [" a-wall"] })).unwrap();
+    assert_eq!(visible(&doc(&s)), [" A-WALL"]);
+    s.execute("laywalk", &json!({ "layers": "0, B-TEXT" })).unwrap();
+    assert_eq!(visible(&doc(&s)), ["0", "B-TEXT"]);
+}
+
 /// Two layers whose names differ only in the case of a letter outside ASCII are two layers.
 #[test]
 fn names_are_told_apart_as_the_drawing_does() {
