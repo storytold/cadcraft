@@ -618,9 +618,11 @@ impl PeditM {
     }
     pub(super) fn apply(&mut self, s: &mut Session, opt: &str, p: Value) -> Result<()> {
         let h = self.h.ok_or_else(|| other("No polyline."))?;
+        // The polyline may be gone, and then no step is added: a `pop` would take the one before.
+        let before = self.history.len();
         self.snapshot(s);
         if let Err(e) = pedit_apply(s, h, opt, &p) {
-            self.history.pop();
+            self.history.truncate(before);
             return Err(e);
         }
         Ok(())
@@ -790,6 +792,7 @@ impl Interactive for PeditM {
                         if self.converted.is_some() && curves::is_locked(s, h) {
                             return Err(other("The object is on a locked layer."));
                         }
+                        let before = self.history.len();
                         self.snapshot(s);
                         match (self.poly(s), self.original.clone()) {
                             (Some(mut pl), Some(orig)) => {
@@ -797,7 +800,7 @@ impl Interactive for PeditM {
                                 set_kind(s, h, EntityKind::LwPolyline(pl))?;
                             }
                             _ => {
-                                self.history.pop();
+                                self.history.truncate(before);
                                 self.apply(s, "decurve", json!({}))?;
                             }
                         }

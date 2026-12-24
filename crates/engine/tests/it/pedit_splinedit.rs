@@ -604,6 +604,21 @@ fn pedit_undo_after_join_is_refused_whole() {
     }
     assert_eq!(shapes(&s), before, "only the width is undone");
 
+    // An option refused while the polyline is erased takes no step off: the first Undo after it
+    // undoes the option run since, the second the Join.
+    for option in ["R", "D"] {
+        let (mut s, pline) = joined();
+        s.execute("erase", &json!({ "handles": [pline] })).unwrap();
+        s.cmdline(option).unwrap();
+        s.execute("oops", &json!({})).unwrap();
+        s.cmdline("R").unwrap();
+        assert_ne!(shapes(&s), before, "{option}: reversed");
+        s.cmdline("U").unwrap();
+        assert_eq!(shapes(&s), before, "{option}: only the Reverse is undone");
+        s.cmdline("U").unwrap();
+        assert_eq!(shapes(&s).len(), 2, "{option}: the Join is undone");
+    }
+
     let (mut s, _) = joined();
     s.execute("layer.delete", &json!({ "name": "TMP" })).unwrap();
     let before = shapes(&s);
