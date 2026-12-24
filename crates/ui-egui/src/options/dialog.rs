@@ -262,6 +262,14 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
         changes.insert("systemCursor".into(), json!(system_cursor));
     }
     hint(ui, crate::tl!("Screen magnifiers, screen readers and recorders follow the system cursor."));
+    let mut ribbon = app.ui.show_ribbon;
+    if ui.checkbox(&mut ribbon, crate::tl!("Ribbon")).changed() {
+        changes.insert("showRibbon".into(), json!(ribbon));
+    }
+    hint(
+        ui,
+        crate::tl!("A tabbed command bar under the menu bar, with the Home tab's Draw, Modify, Annotation, Layers, Block and Properties panels."),
+    );
     // Only where the framework's title bar carries the window buttons (GNOME on Wayland); elsewhere
     // the desktop draws the frame. `CADCRAFT_TITLEBAR` overrides the setting, so it isn't offered then.
     if app.system_title_bar_applies() {
