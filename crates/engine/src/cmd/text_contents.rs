@@ -33,13 +33,14 @@ enum Markup {
 /// What a piece of a text is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Piece {
-    /// A character, written as itself or as its `\U+` code.
+    /// A character, written as itself, or a letter by its number (`\U+0041`, `%%065`).
     Char,
     /// A character only a code can write (`%%c`, `\~`, `\{`).
     Code,
     /// The end of a line.
     Break,
-    /// An end of a stacked fraction: the text on its two sides is not one word.
+    /// An end of a stacked fraction or the mark between its two parts: the text on the two sides is
+    /// not one word.
     Edge,
 }
 
@@ -82,20 +83,21 @@ fn escape(s: &str, markup: Markup) -> Option<(usize, char, Piece)> {
     (double && hex(4..8).is_some()).then_some((8, '\u{4e00}', Piece::Code))
 }
 
-/// The `%%` code `s` starts with: its length, and the character it shows (none for the codes that
-/// turn a line under or over the text on and off).
-fn percent(s: &str) -> Option<(usize, Option<char>)> {
+/// The `%%` code `s` starts with: its length, and what it shows (nothing for the codes that turn a
+/// line under or over the text on and off). A letter given by its number is a letter as any other.
+fn percent(s: &str) -> Option<(usize, Option<(char, Piece)>)> {
     let code = s.strip_prefix("%%")?;
     let c = code.chars().next()?.to_ascii_lowercase();
     Some(match c {
-        'd' => (3, Some('°')),
-        'p' => (3, Some('±')),
-        'c' => (3, Some('⌀')),
-        '%' => (3, Some('%')),
+        'd' => (3, Some(('°', Piece::Code))),
+        'p' => (3, Some(('±', Piece::Code))),
+        'c' => (3, Some(('⌀', Piece::Code))),
+        '%' => (3, Some(('%', Piece::Code))),
         'u' | 'o' => (3, None),
         c if c.is_ascii_digit() => {
             let digits: String = code.chars().take(3).take_while(char::is_ascii_digit).collect();
-            (2 + digits.len(), digits.parse().ok().and_then(char::from_u32).or(Some('?')))
+            let c = digits.parse().ok().and_then(char::from_u32).unwrap_or('?');
+            (2 + digits.len(), Some((c, if c.is_alphabetic() { Piece::Char } else { Piece::Code })))
         }
         _ => return None,
     })
@@ -143,8 +145,8 @@ impl Scan {
             return Some(len);
         }
         if let Some((len, c)) = percent(rest) {
-            if let Some(c) = c {
-                self.push(at, len, c, Piece::Code);
+            if let Some((c, piece)) = c {
+                self.push(at, len, c, piece);
             }
             return Some(len);
         }
@@ -177,10 +179,7 @@ impl Scan {
             }
             Token::Stack(raw) => {
                 self.push(at, 0, ' ', Piece::Edge);
-                let mut i = 0;
-                while let Some(r) = raw.get(i..).filter(|r| !r.is_empty()) {
-                    i += self.read(r, at + 2 + i, Markup::Text).unwrap_or(r.len());
-                }
+                self.read_stack(raw, at + 2);
                 self.unended = !ended(raw);
                 let len = 2 + raw.len() + usize::from(ended(raw));
                 self.push(at + len, 0, ' ', Piece::Edge);
@@ -188,11 +187,42 @@ impl Scan {
             }
             // Shown as typed, and with its letter in the other case it could be a code.
             Token::Unknown(c) => {
-                let len = 1 + c.len_utf8();
-                self.push(at, len, c, Piece::Code);
-                len
+                self.push(at, 1, '\\', Piece::Code);
+                self.push(at + 1, c.len_utf8(), c, Piece::Code);
+                1 + c.len_utf8()
             }
         })
+    }
+
+    /// Read the two parts of the stacked fraction `raw` (at `at` in the text) as
+    /// [`craft_dxf::mtext_tokens::split_stack`] tells them apart: at the first `/`, `#` or `^`
+    /// without a backslash, which only says how the parts are stacked.
+    fn read_stack(&mut self, raw: &str, at: usize) {
+        let mut i = 0;
+        let mut split = false;
+        while let Some(rest) = raw.get(i..) {
+            let mut chars = rest.chars();
+            let Some(c) = chars.next() else { break };
+            let (len, c, piece) = if let Some(code) = escape(rest, Markup::MText) {
+                code
+            } else if let Some((len, code)) = percent(rest) {
+                if let Some((c, piece)) = code {
+                    self.push(at + i, len, c, piece);
+                }
+                i += len;
+                continue;
+            } else if c == '\\' {
+                let Some(c) = chars.next() else { break };
+                (1 + c.len_utf8(), c, if c.is_alphabetic() { Piece::Char } else { Piece::Code })
+            } else if !split && matches!(c, '/' | '#' | '^') {
+                split = true;
+                (1, c, Piece::Edge)
+            } else {
+                (c.len_utf8(), c, Piece::Char)
+            };
+            self.push(at + i, len, c, piece);
+            i += len;
+        }
     }
 
     fn push(&mut self, at: usize, len: usize, c: char, piece: Piece) {

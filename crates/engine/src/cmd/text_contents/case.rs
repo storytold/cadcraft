@@ -43,11 +43,24 @@ impl Case {
     }
 }
 
+fn cased(c: char) -> bool {
+    c.is_lowercase() || c.is_uppercase()
+}
+
+/// Whether the first of `pieces` that counts is a letter with a case. Marks inside a word (an
+/// apostrophe, an accent) don't count: `str::to_lowercase` looks for the end of a word past them.
+fn meets_letter<'a>(pieces: impl Iterator<Item = &'a Shown>) -> bool {
+    let passed_over = |c: char| !cased(c) && format!("aΣ{c}a").to_lowercase().contains('σ');
+    pieces.take_while(|p| !matches!(p.piece, Piece::Break | Piece::Edge)).find(|p| !passed_over(p.c)).is_some_and(|p| cased(p.c))
+}
+
 /// The letter at `i` in lower case. A capital sigma that ends a word has a form of its own.
-fn lower(shown: &[Shown], i: usize, in_word: bool) -> String {
+fn lower(shown: &[Shown], i: usize) -> String {
     let Some(p) = shown.get(i) else { return String::new() };
-    if p.c == 'Σ' && in_word && !shown.get(i + 1).is_some_and(|n| n.c.is_alphabetic()) {
-        return "ς".to_string();
+    if p.c == 'Σ' {
+        let (before, after) = (shown.get(..i).unwrap_or_default(), shown.get(i + 1..).unwrap_or_default());
+        let ends_word = meets_letter(before.iter().rev()) && !meets_letter(after.iter());
+        return if ends_word { "ς" } else { "σ" }.to_string();
     }
     p.c.to_lowercase().collect()
 }
@@ -66,9 +79,9 @@ fn change(s: &str, markup: Markup, case: Case) -> String {
             Case::Sentence => start,
             Case::Toggle => p.c.is_lowercase(),
         };
-        let cased = p.piece == Piece::Char && (p.c.is_lowercase() || p.c.is_uppercase());
-        let to = if up { p.c.to_uppercase().collect() } else { lower(&scan.shown, i, word) };
-        new.push((cased && !p.c.to_string().eq(&to)).then_some(to));
+        let letter = p.piece == Piece::Char && cased(p.c);
+        let to = if up { p.c.to_uppercase().collect() } else { lower(&scan.shown, i) };
+        new.push((letter && !p.c.to_string().eq(&to)).then_some(to));
         match (p.piece, p.c) {
             (Piece::Break, _) => (word, start, ended) = (false, true, false),
             (Piece::Edge, _) => word = false,
@@ -214,6 +227,7 @@ mod tests {
         }
         // A letter written as its number changes too.
         assert_eq!(change(r"\U+0430\U+00B0", Markup::Text, Case::Upper), "А\\U+00B0");
+        assert_eq!(change("%%065%%066 %%176", Markup::Text, Case::Lower), "ab %%176");
         assert_eq!(change(r"a\pb", Markup::Text, Case::Upper), r"A\PB", "a TEXT has no MTEXT codes");
     }
 
@@ -222,7 +236,10 @@ mod tests {
         assert_eq!(m(r"{\H2x;f}IRST floor's 2ND-storey", Case::Title), r"{\H2x;F}irst Floor's 2nd-Storey");
         assert_eq!(m(r"SEE PLAN. 1.5 MM (TYP.) NEW\PWALLS", Case::Sentence), r"See plan. 1.5 mm (typ.) New\PWalls");
         assert_eq!(m("Wall Type é", Case::Toggle), "wALL tYPE É");
-        assert_eq!(m("ΟΔΟΣ ΣΑΣ", Case::Lower), "οδος σας");
+        for (from, lower) in [("ΟΔΟΣ ΣΑΣ", "οδος σας"), ("ΑΣ'Β", "ασ'β"), ("ΑΣ' Β", "ας' β"), ("1Σ", "1σ"), ("ΑΣ平", "ας平"), (r"ΑΣ\PΒ", r"ας\Pβ")]
+        {
+            assert_eq!(m(from, Case::Lower), lower);
+        }
         assert_eq!(m("straße 平面圖", Case::Upper), "STRASSE 平面圖");
     }
 }

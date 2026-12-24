@@ -170,7 +170,9 @@ fn tcase_changes_table_cells_but_not_formulas() {
     s.execute("tcase", &json!({"handles": [h], "case": "upper"})).unwrap();
     let EntityKind::Table(t) = kind(&s, &h) else { panic!() };
     let all: Vec<&str> = t.cells.iter().flatten().map(|c| c.text.as_str()).collect();
-    assert!(all.contains(&"DOOR") && all.contains(&"WALL") && !all.contains(&"ABC"), "{all:?}");
+    assert!(all.contains(&"DOOR") && all.contains(&"WALL"), "{all:?}");
+    let c = t.cells.last().unwrap().last().unwrap();
+    assert_eq!((c.text.as_str(), c.formula.as_deref()), ("2", Some("=1+1")));
 }
 
 /// A multiline attribute keeps the formatting of its multiline text, which is what is drawn.
@@ -221,6 +223,15 @@ fn both_run_at_the_command_line() {
     pick(&mut s, &[&two]);
     run(&mut s, &["TCOUNT", "NO", "", "", "O"]);
     assert_eq!(says(&s, &two), "Hall|1");
+
+    // The tag offered is one of a block that can be changed, not of one on a locked layer.
+    let other = door(&mut s, "OTHER", &[("KEY", ""), ("SIZE", "")], json!({"KEY": "K", "SIZE": "S"}));
+    s.execute("layer.new", &json!({"name": "Locked"})).unwrap();
+    s.execute("properties.set", &json!({"handles": [two], "layer": "Locked"})).unwrap();
+    s.execute("layer.set", &json!({"name": "Locked", "locked": true})).unwrap();
+    pick(&mut s, &[&two, &other]);
+    run(&mut s, &["TCOUNT", "", "", "", "O"]);
+    assert_eq!((says(&s, &two).as_str(), says(&s, &other).as_str()), ("Hall|1", "1|S"));
 }
 
 /// Damaged codes are read without a panic, and give a text that reads the same way again.

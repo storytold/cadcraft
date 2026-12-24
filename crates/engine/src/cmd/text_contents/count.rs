@@ -320,7 +320,9 @@ struct CountM {
 
 impl CountM {
     fn selected(&mut self, s: &Session, hs: Vec<Handle>) -> Result<Step> {
-        self.tag = tag_to_ask(s.doc()?, &hs);
+        // Objects that can't be changed have no say in it.
+        let (free, _) = LeftOut::split(s, hs.clone())?;
+        self.tag = tag_to_ask(s.doc()?, &free);
         self.ask = if self.tag.is_some() { Ask::Tag } else { Ask::Sort };
         self.picked = hs;
         Ok(Step::Continue)
@@ -454,12 +456,18 @@ mod tests {
             (r"C{\H2x;#}-#", Place::Find("#".into()), r"C{\H2x;7}-7"),
             (r"N{\H2x;o}. x", Place::Find("No.".into()), r"7{\H2x;} x"),
             ("Room", Place::Prefix("{".into()), r"7\{Room"),
+            // The `#` that stacks a fraction is not shown; one written with a backslash is.
+            (r"\S1\#2#3;", Place::Find("#".into()), r"\S172#3;"),
+            // An unknown code is shown with its backslash.
+            (r"\ab;", Place::Find("a".into()), r"\7b;"),
+            (r"\ab;", Place::Find(r"\a".into()), r"7b;"),
         ] {
             assert_eq!(numbered(from, Markup::MText, &place, "7").as_deref(), Some(want), "{from} {place:?}");
         }
         assert_eq!(numbered("%%uRoom%%u", Markup::Text, &Place::Prefix(sp()), "7").as_deref(), Some("%%u7 Room%%u"));
         // The letters of a code are not text.
         assert_eq!(numbered(r"\H2x;y", Markup::MText, &Place::Find("H".into()), "7"), None);
+        assert_eq!(numbered(r"\S1#2;", Markup::MText, &Place::Find("#".into()), "7"), None);
         assert_eq!(numbered(r"a\Pb", Markup::MText, &Place::Find("ab".into()), "7"), None);
     }
 }
