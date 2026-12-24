@@ -340,15 +340,25 @@ fn spline_edge(tags: &[Tag], index: &mut usize, vertices: &mut Vec<PolyVertex>, 
     if weights.len() != control.len() {
         weights.clear();
     }
+    let spline = Spline { degree, knots, control, weights, ..Spline::default() };
     // Past the allowance the edge is its control polygon (or fit points): no more points than
-    // the file gives.
+    // the file gives. Its ends are the curve's own, which an unclamped knot vector takes off the
+    // first and last control point: whether the loop closes depends on them.
     if !budget.sample() {
-        let points = if control.is_empty() { fit } else { control };
+        let ends = spline.is_valid().then(|| spline.domain()).map(|(from, to)| (spline.eval(from), spline.eval(to)));
+        let mut points = if spline.control.is_empty() { fit } else { spline.control };
+        if let Some((start, end)) = ends {
+            if let Some(first) = points.first_mut() {
+                *first = start;
+            }
+            if let Some(last) = points.last_mut() {
+                *last = end;
+            }
+        }
         let skip = usize::from(vertices.last().zip(points.first()).is_some_and(|(last, point)| last.p.near(*point, 1e-9)));
         vertices.extend(points.into_iter().skip(skip).map(PolyVertex::new));
         return;
     }
-    let spline = Spline { degree, knots, control, weights, ..Spline::default() };
     let spline = if spline.is_valid() {
         spline
     } else if spline.control.is_empty() && fit.len() > 1 {

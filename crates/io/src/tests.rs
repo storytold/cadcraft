@@ -6554,12 +6554,19 @@ fn hatch_loop_flagged_not_closed_is_kept_when_its_edges_meet() {
     let half = ["72\n3\n10\n0\n20\n0\n11\n0\n21\n1\n40\n1\n50\n0\n51\n180\n73\n1\n".to_string(), line(0.0, -1.0, 0.0, 1.0)];
     let there_and_back = [line(0.0, 0.0, 2.0, 1.0), line(2.0, 1.0, 0.0, 0.0)];
     let half_circle = std::f64::consts::FRAC_PI_2;
+    // A spline whose control points start and end at (0,0) and (2,2), and the curve at (1,0) and (2,1).
+    let unclamped =
+        "72\n4\n94\n2\n73\n0\n74\n0\n95\n6\n96\n3\n40\n0\n40\n1\n40\n2\n40\n3\n40\n4\n40\n5\n10\n0\n20\n0\n10\n2\n20\n0\n10\n2\n20\n2\n".to_string();
+    let past_its_ends = [unclamped.clone(), line(2.0, 2.0, 0.0, 0.0)];
+    let at_its_ends = [unclamped, line(2.0, 1.0, 1.0, 0.0)];
     for (name, edges, area) in [
         ("rounded corners", &sides[..], 2.0),
         ("mixed edges", &mixed, 2.0),
         ("half a circle", &half, half_circle),
         ("three sides", &sides[..3], 0.0),
         ("a line there and back", &there_and_back, 0.0),
+        ("a line between the ends of a spline's control points", &past_its_ends, 0.0),
+        ("a line between the ends of the spline", &at_its_ends, 1.0 / 3.0),
     ] {
         let text = |flags: i32| {
             format!(
