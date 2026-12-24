@@ -796,20 +796,25 @@ impl CadApp {
 
     /// Start a command as if typed (interactive when it has prompts).
     pub fn start(&mut self, name: &str) {
+        self.start_or_error(name);
+    }
+
+    /// [`CadApp::start`], also returning the error echoed when the command is refused.
+    fn start_or_error(&mut self, name: &str) -> Option<String> {
         if clipboard::defer(self, name, None) {
-            return;
+            return None;
         }
         // Starting another command drops a paste still waiting for the clipboard.
         if !self.paste.running {
             self.paste.cancel();
         }
         if menus::run_ui_command(self, name, &Value::Null).is_some() {
-            return;
+            return None;
         }
         self.sync_bars();
-        if let Err(e) = self.session.start(name) {
-            self.session.echo(e.to_string());
-        }
+        let error = self.session.start(name).err()?.to_string();
+        self.session.echo(error.clone());
+        Some(error)
     }
 
     /// Submit a line of command-line text. A refused line is echoed to the history; the error is
@@ -831,8 +836,7 @@ impl CadApp {
             && let Some(name) = self.session.last_command.clone()
             && (arraydlg::owns_repeat(&name) || (name == "imageadjust" && imagedlg::owns_repeat(self)))
         {
-            self.start(&name);
-            return None;
+            return self.start_or_error(&name);
         }
         if !self.session.prompting() {
             let first = text.split_whitespace().next().unwrap_or("");
