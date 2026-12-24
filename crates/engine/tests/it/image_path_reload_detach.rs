@@ -324,6 +324,28 @@ fn reload_and_listing_leave_no_undo_step_and_the_saved_drawing_unmodified() {
     assert!(st.undo.len() > steps);
 }
 
+/// In the Block Editor too, reading pixels again leaves a block with nothing to save, and the
+/// drawing as saved.
+#[test]
+fn reload_in_the_block_editor_leaves_the_block_and_the_drawing_unchanged() {
+    let dir = folder("bedit");
+    std::fs::write(dir.join("a.png"), png(4)).unwrap();
+    let mut s = session_in(&dir);
+    let h = attach(&mut s, "a.png", "a");
+    s.execute("block", &json!({ "name": "B", "base": [0, 0], "handles": [h], "keep": "delete" })).unwrap();
+    s.execute("qsave", &json!({})).unwrap();
+    std::fs::write(dir.join("a.png"), png(8)).unwrap();
+    for block in ["B", cadcraft_engine::blockedit::CURRENT_DRAWING] {
+        s.execute("bedit", &json!({ "name": block })).unwrap();
+        let r = s.execute("image", &json!({ "option": "reload" })).unwrap();
+        assert_eq!(r["images"][0]["reloaded"], true, "{block}: {r}");
+        let st = s.state().unwrap();
+        assert!(!st.block_unsaved() && !st.is_dirty(), "{block}: nothing to save");
+        s.execute("bclose", &json!({ "save": false })).unwrap();
+        assert!(!s.state().unwrap().is_dirty(), "{block}: closed");
+    }
+}
+
 #[test]
 fn names_filter_the_listing_without_an_option() {
     let dir = folder("names-list");

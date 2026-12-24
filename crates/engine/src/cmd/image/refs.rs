@@ -267,12 +267,20 @@ fn load(s: &mut Session, files: &[String], again: bool) -> Result<(BTreeSet<Stri
     let mut notes = load_missing(files, host.as_deref(), &mut fresh, rasters.bytes().saturating_sub(replaced));
     let read = take_read(&mut rasters, &fresh, files, again, MAX_LOADED_BYTES, &mut notes);
     if !read.is_empty() {
-        // Pixels are a cache of the files, not part of the drawing: a drawing that was as saved stays so.
+        // Pixels are a cache of the files, not part of the drawing: a drawing that was as saved stays
+        // so. In the Block Editor that is the editor's drawing as last saved into the block; the
+        // drawing outside it, which `saved` is compared with, is not changed.
         let st = s.state_mut()?;
-        let unchanged = Arc::ptr_eq(&st.doc, &st.saved);
+        let unchanged = match &st.block_edit {
+            Some(be) => Arc::ptr_eq(&st.doc, &be.saved),
+            None => Arc::ptr_eq(&st.doc, &st.saved),
+        };
         Arc::make_mut(&mut st.doc).rasters = rasters;
         if unchanged {
-            st.saved = st.doc.clone();
+            match &mut st.block_edit {
+                Some(be) => be.saved = st.doc.clone(),
+                None => st.saved = st.doc.clone(),
+            }
         }
         st.revision += 1;
     }
