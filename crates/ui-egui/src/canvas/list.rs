@@ -212,6 +212,8 @@ pub(super) struct BuiltOf {
     /// The drawing as it was. An edit has left a copy of it for the undo anyway, sharing all it did
     /// not change. It goes with the next list built.
     pub(super) doc: std::sync::Arc<cadcraft_doc::Drawing>,
+    /// [`cadcraft_engine::DocState::regens`] then: a REGEN since asks for everything to be built.
+    regens: u64,
     pub(super) opts: cadcraft_render::Options,
 }
 
@@ -219,7 +221,7 @@ impl BuiltOf {
     /// `None` in a layout: panning inside its viewport changes the drawing in place, which holding
     /// it here would make a copy each time.
     fn of(st: &cadcraft_engine::DocState, opts: cadcraft_render::Options) -> Option<BuiltOf> {
-        (st.space == cadcraft_doc::Space::Model).then(|| BuiltOf { doc: st.doc.clone(), opts })
+        (st.space == cadcraft_doc::Space::Model).then(|| BuiltOf { doc: st.doc.clone(), regens: st.regens, opts })
     }
 }
 
@@ -231,6 +233,9 @@ fn take_in_edit(c: &mut super::CanvasState, st: &cadcraft_engine::DocState, key:
     let to: ListKey = (key.0, key.1, c.key.2, c.key.3, key.4, key.5, key.6, key.7);
     let same_but_edited = (c.key.0, c.key.4, c.key.5, c.key.7) == (key.0, key.4, key.5, key.7) && c.key != to;
     let (true, Some(list), Some(built)) = (same_but_edited, &mut c.list, &mut c.built_of) else { return };
+    if built.regens != st.regens {
+        return;
+    }
     let t0 = crate::now_ms();
     let view_height = st.paper_view().height;
     if !cadcraft_render::rebuild_changed(list, &built.doc, &st.doc, &st.space, &built.opts, view_height) {
@@ -238,6 +243,8 @@ fn take_in_edit(c: &mut super::CanvasState, st: &cadcraft_engine::DocState, key:
     }
     built.doc = st.doc.clone();
     c.key = to;
+    // A build started before the edit is of the drawing as it was.
+    c.job = None;
     c.list_gen = c.list_gen.wrapping_add(1);
     c.build_ms = crate::now_ms() - t0;
 }
