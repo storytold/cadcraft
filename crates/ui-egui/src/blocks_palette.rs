@@ -632,7 +632,10 @@ fn work_of(d: &Drawing, e: &Entity, depth: usize, left: &mut usize) -> Option<()
         EntityKind::Leader(l) => spend(left, l.vertices.len()),
         EntityKind::Wipeout(w) => spend(left, w.boundary.len()),
         EntityKind::Region(r) => spend(left, loop_vertices(&r.loops)),
-        EntityKind::Hatch(h) => spend(left, loop_vertices(&h.loops).saturating_add(h.pattern_lines.len())),
+        EntityKind::Hatch(h) => {
+            let open = total(h.open_loops.iter().flat_map(|l| l.edges.iter().map(Vec::len)));
+            spend(left, loop_vertices(&h.loops).saturating_add(open).saturating_add(h.pattern_lines.len()))
+        }
         EntityKind::Text(t) => spend(left, text_work(&t.value)),
         EntityKind::MText(t) => spend(left, text_work(&t.contents)),
         EntityKind::AttDef(a) => spend(left, text_work(&a.tag)),
@@ -1551,7 +1554,7 @@ mod tests {
     /// Lists of every kind, long texts and the blocks a dimension or a multileader draws count.
     #[test]
     fn work_covers_every_list_and_the_blocks_objects_draw() {
-        use cadcraft_engine::doc::{HatchLoop, LwPolyline, MLine, MLineJust, MLineStyle, Region, Wipeout};
+        use cadcraft_engine::doc::{HatchLoop, HatchOpenLoop, LwPolyline, MLine, MLineJust, MLineStyle, Region, Wipeout};
         use cadcraft_engine::geom::{PolyVertex, Vec2};
         /// Whether an object of this kind is refused before anything is drawn.
         fn too_much(d: &Drawing, kind: EntityKind) -> bool {
@@ -1565,6 +1568,15 @@ mod tests {
         let outline = HatchLoop { vertices: vertices.clone(), outer: true, boundary_flags: None, open: false, sources: Vec::new() };
         let region = Region { loops: vec![outline] };
         assert!(too_much(&d, EntityKind::Region(region)));
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [4, 4] })).unwrap();
+        s.execute("hatch", &json!({ "points": [[2, 2]], "pattern": "ANSI31" })).unwrap();
+        let mut hatch = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Hatch(_))).unwrap().kind.clone();
+        assert!(!too_much(&d, hatch.clone()));
+        if let EntityKind::Hatch(h) = &mut hatch {
+            h.open_loops = vec![HatchOpenLoop { edges: vec![vertices.clone()], polyline: Some(false), boundary_flags: 35, sources: Vec::new() }];
+        }
+        assert!(too_much(&d, hatch), "the sides of a path that isn't closed");
         // An object with nothing in it still takes a visit, for each cell of an array.
         let mut empty = Block::new("EMPTY");
         let nothing = LwPolyline { vertices: Vec::new(), closed: false, const_width: 0.0, elevation: 0.0, plinegen: false };
