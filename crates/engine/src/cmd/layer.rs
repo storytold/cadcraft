@@ -394,22 +394,30 @@ fn run_laymcur(s: &mut Session, p: &Value) -> Result<Value> {
 fn run_laymch(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
     let layer = str_param(p, "layer").ok_or_else(|| bad("laymch", "`layer` is required"))?.to_string();
-    let d = s.doc_mut()?;
-    d.ensure_layer(&layer);
-    for h in &hs {
-        d.modify_entity(*h, |e| e.common.layer = layer.clone())?;
+    move_to_layer(s, hs, &layer)
+}
+
+/// Put `hs` on `layer` (LAYMCH, LAYCUR), leaving the ones that can't be edited as they are and
+/// saying how many those were.
+fn move_to_layer(s: &mut Session, hs: Vec<cadcraft_doc::Handle>, layer: &str) -> Result<Value> {
+    let (hs, left_out) = super::props::LeftOut::split(s, hs)?;
+    // Nothing to move adds no layer and no undo step.
+    if !hs.is_empty() {
+        let d = s.doc_mut()?;
+        d.ensure_layer(layer);
+        for h in &hs {
+            d.modify_entity(*h, |e| e.common.layer = layer.to_string())?;
+        }
     }
-    Ok(json!({ "changed": hs.len() }))
+    let mut r = json!({ "changed": hs.len() });
+    left_out.add_to(&mut r, hs.len());
+    Ok(r)
 }
 
 fn run_laycur(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
-    let d = s.doc_mut()?;
-    let cur = d.header.str("CLAYER", "0");
-    for h in &hs {
-        d.modify_entity(*h, |e| e.common.layer = cur.clone())?;
-    }
-    Ok(json!({ "changed": hs.len() }))
+    let cur = s.doc()?.header.str("CLAYER", "0");
+    move_to_layer(s, hs, &cur)
 }
 
 fn run_layiso(s: &mut Session, p: &Value) -> Result<Value> {

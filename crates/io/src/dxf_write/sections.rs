@@ -1343,7 +1343,8 @@ fn write_objects(w: &mut W, plan: ObjectWritePlan<'_>) {
     // Groups (members that still exist) and multileader styles.
     let group_owner = plan.group_dict.clone();
     let written: std::collections::HashSet<String> = w.t.iter().filter(|t| t.code == 5).map(Tag::str).collect();
-    let groups: Vec<(&Group, String)> = plan.d.groups.iter().filter(|g| !g.name.is_empty()).map(|g| (g, w.h())).collect();
+    let groups: Vec<(&Group, String)> =
+        plan.d.groups.iter().filter(|g| !g.name.is_empty()).zip(plan.cx.group_handles.iter()).map(|(g, h)| (g, h.clone())).collect();
     let mleader_dict = w.h();
     let mleader_handles: Vec<String> = plan.cx.mleader_styles.iter().map(|(_, h)| h.clone()).collect();
     let page_setups = page_setup_handles(w, plan.d);
@@ -1866,6 +1867,29 @@ pub(super) fn tags_kept_for(
     cx.images = crate::dxf_image::plan(every.iter().copied(), image_frame, || w.h());
     cx.mlines = crate::dxf_mline::plan(d, every.iter().copied(), || w.h());
     plan_dimension_associations(d, &all_spaces, &mut w, &mut cx);
+    // GROUP members name their group as a persistent reactor, as AutoCAD writes it (#4578).
+    // The handles are allocated here, before the entities are written, so common_x can give
+    // each member its back-pointer; write_objects reuses them. Entities kept as raw records
+    // (Unknown) are placed by dxf_raw::finish after the GROUP's 340 list is built, so they get
+    // no back-pointer either: both sides agree. Members deduplicate per group, not by scanning
+    // the reactors earlier groups added.
+    let present: std::collections::HashSet<Handle> =
+        every.iter().filter(|e| !matches!(e.kind, cadcraft_doc::EntityKind::Unknown(_))).map(|e| e.handle).collect();
+    cx.group_handles = d
+        .groups
+        .iter()
+        .filter(|g| !g.name.is_empty())
+        .map(|g| {
+            let gh = w.h();
+            let mut seen = std::collections::HashSet::new();
+            for m in g.members.iter().filter(|m| present.contains(m)) {
+                if seen.insert(*m) {
+                    w.reactors.entry(*m).or_default().push(gh.clone());
+                }
+            }
+            gh
+        })
+        .collect();
     let default_table_style = [TableStyle::default()];
     let table_styles: &[TableStyle] = if d.table_styles.is_empty() { &default_table_style } else { &d.table_styles };
     cx.table_styles = table_styles.iter().map(|s| (s.name.clone(), w.h())).collect();
