@@ -9,7 +9,14 @@
 //! Everything the engine cannot answer is left out rather than faked: the search covers the
 //! current space, and the note under the switches says so in as many words.
 
-use egui::{Color32, RichText, Sense, TextFormat};
+use craft::ui::buttons::Button;
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, Props, Show, Sizing};
+use craft::ui::dialog::Dialog;
+use craft::ui::display::{Shade, Text};
+use craft::ui::style::TypeRole;
+use craft::ui::text::TextField;
+use egui::{Color32, Sense, TextFormat};
 use serde_json::{Value, json};
 
 use crate::CadApp;
@@ -171,35 +178,45 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let mut do_replace: Option<Option<usize>> = None;
     let mut do_select_all = false;
     let mut pick: Option<usize> = None;
-    egui::Window::new(crate::tl!("Find and Replace"))
-        .id(egui::Id::unique("Find and Replace"))
-        .open(open)
-        .collapsible(false)
-        .resizable(true)
-        .default_width(480.0)
-        .default_height(400.0)
-        .show(ctx, |ui| {
+    crate::dialogs::tool(
+        ctx,
+        egui::Id::unique("Find and Replace"),
+        Dialog::new(crate::tl!("Find and Replace")).opened(Bind::bound(open)).resizable(true).overlay(|layer| layer.size(egui::vec2(480.0, 400.0))),
+        |ui| {
             egui::Grid::new("find_fields").num_columns(2).spacing(egui::vec2(10.0, 6.0)).show(ui, |ui| {
-                ui.label(crate::tl!("Find what:"));
-                let r = ui.add(egui::TextEdit::singleline(&mut st.find).desired_width(f32::INFINITY).hint_text(crate::tl!("Text to find")));
-                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                Text::new(crate::tl!("Find what:")).show(ui);
+                let r = TextField::new(crate::tl!("Find what:"), Bind::bound(&mut st.find))
+                    .limit(None)
+                    .keeps_on_escape()
+                    .placeholder(crate::tl!("Text to find"))
+                    .sizing(Sizing::FillWidth)
+                    .submits()
+                    .show(ui);
+                if r.submitted {
                     do_search = true;
                 }
                 ui.end_row();
-                ui.label(crate::tl!("Replace with:"));
-                ui.add(egui::TextEdit::singleline(&mut st.replace).desired_width(f32::INFINITY).hint_text(crate::tl!("Replacement text")));
+                Text::new(crate::tl!("Replace with:")).show(ui);
+                TextField::new(crate::tl!("Replace with:"), Bind::bound(&mut st.replace))
+                    .limit(None)
+                    .keeps_on_escape()
+                    .placeholder(crate::tl!("Replacement text"))
+                    .sizing(Sizing::FillWidth)
+                    .show(ui);
                 ui.end_row();
             });
             ui.horizontal(|ui| {
-                ui.checkbox(&mut st.match_case, crate::tl!("Match case"));
-                ui.checkbox(&mut st.whole_word, crate::tl!("Whole words"));
+                Checkbox::new(Bind::bound(&mut st.match_case)).label(crate::tl!("Match case")).show(ui);
+                Checkbox::new(Bind::bound(&mut st.whole_word)).label(crate::tl!("Whole words")).show(ui);
             });
-            ui.label(RichText::new(crate::tl!("Searches the current space.")).color(t.text_faint).small());
+            Text::new(crate::tl!("Searches the current space.")).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
             ui.add_space(2.0);
             ui.separator();
             let found = if st.rows.is_empty() { crate::tl!("Nothing found").to_string() } else { st.rows.len().to_string() };
-            ui.label(RichText::new(format!("{} · {found}", crate::tl!("Results"))).color(t.text_dim).small());
-            let body_h = (ui.available_height() - 76.0).clamp(80.0, 280.0);
+            Text::new(format!("{} · {found}", crate::tl!("Results"))).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+            // The modeless overlay scrolls its body, so its available height
+            // can be unbounded. Reserve space for the actions below the list.
+            let body_h = (ui.clip_rect().bottom() - ui.cursor().top() - 48.0).clamp(80.0, 280.0);
             egui::Frame::NONE.fill(t.field).corner_radius(3).inner_margin(egui::Margin::same(2)).show(ui, |ui| {
                 egui::ScrollArea::vertical().max_height(body_h).auto_shrink([false, false]).show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -208,10 +225,10 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                         let inner = egui::Frame::NONE.fill(bg).corner_radius(2).inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new(crate::i18n::t(&row.kind)).color(t.text_dim).small());
-                                ui.label(RichText::new(row.handle.as_str()).color(t.text_faint).small().monospace());
+                                Text::new(crate::i18n::t(&row.kind).to_string()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                                Text::new(row.handle.as_str().to_string()).role(TypeRole::Mono).shade(Shade::Faint).show(ui);
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    ui.label(RichText::new(format!("×{}", row.count)).color(t.text_faint).small());
+                                    Text::new(format!("×{}", row.count)).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
                                 });
                             });
                             let (before, hit, after) = row.pieces();
@@ -233,28 +250,29 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             });
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                if ui.button(crate::tl!("Find All")).clicked() {
+                if Button::new(crate::tl!("Find All")).show(ui).clicked() {
                     do_search = true;
                 }
                 let has = !st.rows.is_empty();
-                if ui.add_enabled(has, egui::Button::new(crate::tl!("Select All"))).clicked() {
+                if Button::new(crate::tl!("Select All")).enabled(has).show(ui).clicked() {
                     do_select_all = true;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // An empty replacement is deleting the matched text, which is a legitimate
                     // replacement, so the buttons care only about having something to act on.
-                    if ui.add_enabled(has, egui::Button::new(crate::tl!("Replace All"))).clicked() {
+                    if Button::new(crate::tl!("Replace All")).enabled(has).show(ui).clicked() {
                         do_replace = Some(None);
                     }
-                    if ui.add_enabled(st.current.is_some(), egui::Button::new(crate::tl!("Replace"))).clicked() {
+                    if Button::new(crate::tl!("Replace")).enabled(st.current.is_some()).show(ui).clicked() {
                         do_replace = Some(st.current);
                     }
                 });
             });
             if !st.message.is_empty() {
-                ui.label(RichText::new(st.message.as_str()).color(t.text_faint).small());
+                Text::new(st.message.as_str().to_string()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
             }
-        });
+        },
+    );
     if let Some(i) = pick {
         reveal(app, &st, i);
     }

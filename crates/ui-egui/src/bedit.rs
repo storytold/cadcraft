@@ -12,7 +12,12 @@ use cadcraft_engine::blockedit::CURRENT_DRAWING;
 use cadcraft_engine::doc::{Drawing, EntityKind};
 use cadcraft_geom::Vec2;
 use cadcraft_render::DisplayList;
-use egui::{RichText, Stroke, vec2};
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Bind, Props as _, Show};
+use craft::ui::dialog::Dialog;
+use craft::ui::display::{Shade, Text};
+use craft::ui::text::TextField;
+use egui::{Stroke, vec2};
 use serde_json::{Value, json};
 
 use crate::CadApp;
@@ -54,29 +59,27 @@ pub fn authoring_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) 
         .and_then(|p| std::path::Path::new(&p).file_name().map(|f| f.to_string_lossy().into_owned()))
         .unwrap_or_else(|| crate::i18n::t("This drawing").to_string());
     let mut choice: Option<&str> = None;
-    egui::Window::new(crate::tl!("Open in Block Editor"))
-        .id(egui::Id::unique("Open in Block Editor"))
-        .open(open)
-        .collapsible(false)
-        .resizable(false)
-        .pivot(egui::Align2::CENTER_CENTER)
-        .default_pos(ctx.content_rect().center())
-        .show(ctx, |ui| {
+    crate::dialogs::placed_tool(
+        ctx,
+        egui::Id::unique("Open in Block Editor"),
+        Dialog::new(crate::tl!("Open in Block Editor")).opened(Bind::bound(open)),
+        |ui| {
             ui.set_max_width(420.0);
-            ui.label(format!("{name} {}", crate::i18n::t("contains authoring elements. Open in Block Editor?")));
+            Text::new(format!("{name} {}", crate::i18n::t("contains authoring elements. Open in Block Editor?"))).show(ui);
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button(crate::tl!("Yes")).clicked() {
+                if Button::new(crate::tl!("Yes")).show(ui).clicked() {
                     choice = Some("yes");
                 }
-                if ui.button(crate::tl!("No")).clicked() {
+                if Button::new(crate::tl!("No")).show(ui).clicked() {
                     choice = Some("no");
                 }
-                if ui.button(crate::tl!("Cancel")).clicked() {
+                if Button::new(crate::tl!("Cancel")).show(ui).clicked() {
                     choice = Some("cancel");
                 }
             });
-        });
+        },
+    );
     let Some(c) = choice else { return };
     *open = false;
     let r = match c {
@@ -171,20 +174,22 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         save_question(app, ctx, open);
         return;
     }
-    egui::Window::new(crate::tl!("Edit Block Definition"))
-        .id(egui::Id::unique("Edit Block Definition"))
-        .open(open)
-        .collapsible(false)
-        .resizable(false)
-        .pivot(egui::Align2::CENTER_CENTER)
-        .default_pos(ctx.content_rect().center())
-        .show(ctx, |ui| {
-            let name_label = ui.label(crate::tl!("Block to create or edit"));
-            let edit = ui.add(egui::TextEdit::singleline(&mut app.bedit.name).desired_width(460.0)).labelled_by(name_label.id);
-            if edit.changed() {
+    crate::dialogs::placed_tool(
+        ctx,
+        egui::Id::unique("Edit Block Definition"),
+        Dialog::new(crate::tl!("Edit Block Definition")).opened(Bind::bound(open)),
+        |ui| {
+            let name_label = Text::new(crate::tl!("Block to create or edit")).show(ui);
+            let edit = TextField::new(crate::tl!("Block to create or edit"), Bind::bound(&mut app.bedit.name))
+                .limit(None)
+                .width_chars(54)
+                .submits()
+                .show(ui);
+            edit.response.labelled_by(name_label.id);
+            if edit.events.value().is_some() {
                 app.bedit.error = None;
             }
-            if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            if edit.submitted {
                 ok = true;
             }
             ui.add_space(4.0);
@@ -195,12 +200,12 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                         ui.set_width(222.0);
                         ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
                             for n in &names {
-                                let row = ui.selectable_label(existing.as_deref() == Some(n.as_str()), n);
-                                if row.clicked() {
+                                let row = crate::dialogs::choice(ui, n, existing.as_deref() == Some(n.as_str()), false);
+                                if row.clicks > 0 {
                                     app.bedit.name = n.clone();
                                     app.bedit.error = None;
                                 }
-                                if row.double_clicked() {
+                                if row.clicks == 2 {
                                     ok = true;
                                 }
                             }
@@ -208,7 +213,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     });
                 });
                 ui.vertical(|ui| {
-                    ui.label(RichText::new(crate::tl!("Preview")).color(t.text_dim));
+                    Text::new(crate::tl!("Preview")).shade(Shade::Muted).show(ui);
                     let note = if typed.is_empty() {
                         String::new()
                     } else if existing.is_none() {
@@ -218,7 +223,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     };
                     draw_preview(ui, list.as_deref(), &note);
                     ui.add_space(4.0);
-                    ui.label(RichText::new(crate::tl!("Description")).color(t.text_dim));
+                    Text::new(crate::tl!("Description")).shade(Shade::Muted).show(ui);
                     let text = if description.is_empty() { "—".to_string() } else { description.clone() };
                     ui.add(egui::Label::new(text).wrap());
                 });
@@ -229,15 +234,16 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             ui.separator();
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(crate::tl!("Cancel")).clicked() {
+                    if Button::new(crate::tl!("Cancel")).show(ui).clicked() {
                         cancel = true;
                     }
-                    if ui.add_enabled(!typed.is_empty(), egui::Button::new(crate::tl!("OK"))).clicked() {
+                    if Button::new(crate::tl!("OK")).enabled(!typed.is_empty()).show(ui).clicked() {
                         ok = true;
                     }
                 });
             });
-        });
+        },
+    );
     if cancel || (ok && confirm(app)) {
         *open = false;
     }
@@ -248,28 +254,27 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
 fn save_question(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let current = app.session.state().ok().and_then(|st| st.block_editor().map(str::to_string)).unwrap_or_default();
     let mut answer: Option<Option<bool>> = None;
-    egui::Window::new(crate::tl!("Edit Block Definition"))
-        .id(egui::Id::unique("Edit Block Definition"))
-        .collapsible(false)
-        .resizable(false)
-        .pivot(egui::Align2::CENTER_CENTER)
-        .default_pos(ctx.content_rect().center())
-        .show(ctx, |ui| {
+    crate::dialogs::placed_tool(
+        ctx,
+        egui::Id::unique("Edit Block Definition"),
+        Dialog::new(crate::tl!("Edit Block Definition")).opened(Bind::given(true)).closable(false),
+        |ui| {
             ui.set_max_width(420.0);
-            ui.label(crate::tf!("Save changes to block \"{name}\"?", name = current));
+            Text::new(crate::tf!("Save changes to block \"{name}\"?", name = current)).show(ui);
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button(crate::tl!("Yes")).clicked() {
+                if Button::new(crate::tl!("Yes")).show(ui).clicked() {
                     answer = Some(Some(true));
                 }
-                if ui.button(crate::tl!("No")).clicked() {
+                if Button::new(crate::tl!("No")).show(ui).clicked() {
                     answer = Some(Some(false));
                 }
-                if ui.button(crate::tl!("Cancel")).clicked() {
+                if Button::new(crate::tl!("Cancel")).show(ui).clicked() {
                     answer = Some(None);
                 }
             });
-        });
+        },
+    );
     let Some(answer) = answer else { return };
     app.bedit.ask_save = false;
     if let Some(save) = answer

@@ -14,7 +14,7 @@ fn harness(d: Drawing, render: bool) -> Harness<'static, CadApp> {
     session.open_drawing(d, "Drawing", None);
     let mut app = CadApp::new(session, Services::default());
     app.ui.dialog = Some("dsettings".into());
-    let builder = Harness::builder().with_size(egui::vec2(800.0, 600.0));
+    let builder = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(800.0, 600.0));
     let builder = if render { builder.wgpu() } else { builder };
     let mut h = builder.build_ui_state(
         |ui, app: &mut CadApp| {

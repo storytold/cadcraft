@@ -3,6 +3,10 @@
 //! block's name and Save Block, Save Block As and Close Block Editor.
 
 use cadcraft_engine::geom::Vec2;
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Props as _, Show as _};
+use craft::ui::display::Text;
+use craft::ui::style::TypeRole;
 use egui::{Rect, RichText, Stroke, vec2};
 use serde_json::json;
 
@@ -45,21 +49,21 @@ pub(super) fn paint(app: &mut CadApp, ctx: &egui::Context, p: &egui::Painter, xf
         |ui| {
             egui::Frame::new().fill(t.cmd_bg).stroke(Stroke::new(1.0, t.accent)).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(crate::tl!("Block Editor")).color(t.accent).strong());
-                    ui.label(RichText::new(&name).color(t.text));
+                    Text::new(crate::tl!("Block Editor")).tone(craft::theme::variant::Tone::Accent).role(TypeRole::BodyStrong).show(ui);
+                    Text::new(name.to_string()).show(ui);
                     if unsaved {
                         ui.label(RichText::new("●").color(t.warn)).on_hover_text(crate::tl!("Unsaved changes"));
                     }
                     ui.separator();
-                    if ui.add_enabled(unsaved, egui::Button::new(crate::tl!("Save Block"))).clicked() {
+                    if Button::new(crate::tl!("Save Block")).enabled(unsaved).show(ui).clicked() {
                         action = Some(("bsave", false));
                     }
                     // The drawing itself has no block to save under another name.
                     let current = name == cadcraft_engine::blockedit::CURRENT_DRAWING;
-                    if ui.add_enabled(!current, egui::Button::new(crate::tl!("Save Block As"))).clicked() {
+                    if Button::new(crate::tl!("Save Block As")).enabled(!current).show(ui).clicked() {
                         action = Some(("bsaveas", true));
                     }
-                    if ui.button(crate::tl!("Close Block Editor")).clicked() {
+                    if Button::new(crate::tl!("Close Block Editor")).show(ui).clicked() {
                         action = Some(("bclose", true));
                     }
                 });

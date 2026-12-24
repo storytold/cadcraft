@@ -1,6 +1,16 @@
 //! Window chrome: title and tool bar, file tabs, status bar and the Start page.
 
-use craft_behavior::fit::{FitItem, FitKeep};
+use craft::behavior::fit::{FitItem, FitKeep};
+use craft::behavior::{IconId, Proposal};
+use craft::theme::{ControlSize, Variant, variant::Tone};
+use craft::ui::buttons::{Button, IconButton, PressFocus};
+use craft::ui::contract::{Entry, PopupKind, Props as _, SetPosition, Show as _, ShowContainer as _, Trigger, clicked};
+use craft::ui::display::{Divider, Elide, Icon as DisplayIcon, Shade, Text};
+use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::pickers::{Select, SelectLook};
+use craft::ui::primitives::{HAlign, IconSpec};
+use craft::ui::style::TypeRole;
+use craft::ui::tabs::{Tab, TabKind};
 use egui::{Rect, Sense, Stroke, pos2, vec2};
 use serde_json::json;
 
@@ -90,7 +100,7 @@ pub fn title_and_toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
             };
             let row = Rect::from_min_size(r.min, vec2(r.width(), title_h));
             ui.scope_builder(egui::UiBuilder::new().max_rect(row), |ui| {
-                let bar = craft_ui::shell::TitleBar::new().show_titled(ui, craft_ui::shell::Title::new(title), |_, _| {}, |_, _| {});
+                let bar = craft::ui::shell::TitleBar::new().show_titled(ui, craft::ui::shell::Title::new(title), |_, _| {}, |_, _| {});
                 if bar.close_requested {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
@@ -104,7 +114,7 @@ pub fn title_and_toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
             let widths: Vec<_> = TOOLBAR.iter().map(|group| group.len() as f32 * (size + 6.0) - 6.0).collect();
             let available = (row.right() - 12.0 - x).max(0.0);
             let items: Vec<_> = widths.iter().enumerate().map(|(i, w)| FitItem::new(*w, i as u16, FitKeep::Free)).collect();
-            let fit = craft_behavior::fit::fit_items(&items, available, 24.0, 24.0, MORE_WIDTH);
+            let fit = craft::behavior::fit::fit_items(&items, available, 24.0, 24.0, MORE_WIDTH);
             if !fit.overflow.is_empty() && available < MORE_WIDTH {
                 // Very small windows still expose the complete command row by scrolling.
                 ui.scope_builder(egui::UiBuilder::new().max_rect(row.shrink2(vec2(4.0, 0.0))), |ui| {
@@ -130,17 +140,11 @@ pub fn title_and_toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
                 let Some(group) = TOOLBAR.get(*index) else { continue };
                 for (icon, cmd, label, shortcut) in group.iter() {
                     let br = Rect::from_min_size(pos2(x, row.center().y - size / 2.0), vec2(size, size));
-                    let resp = ui.interact(br, ui.scope_id().with(("tb", *cmd)), Sense::click());
-                    if resp.hovered() {
-                        ui.painter().rect_filled(br, 3.0, t.control_hover.gamma_multiply(0.6));
-                    }
-                    icons::paint(ui.painter(), br.shrink(4.0), *icon, false);
                     let tip = match shortcut {
                         Some(sc) => format!("{} ({})", crate::i18n::t(label), crate::menus::shortcut_label(sc, mac)),
                         None => crate::i18n::t(label).to_string(),
                     };
-                    icons::describe_control(ui, &resp, &tip, None, false);
-                    if resp.on_hover_text(tip).clicked() {
+                    if icons::button_at(ui, ui.scope_id().with(("tb", *cmd)), br, *icon, &tip, None).clicked() {
                         clicked = Some(*cmd);
                     }
                     x += size + 6.0;
@@ -149,31 +153,29 @@ pub fn title_and_toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
             }
             if !fit.overflow.is_empty() {
                 let br = Rect::from_min_size(pos2(x, row.center().y - size / 2.0), vec2(MORE_WIDTH, size));
-                let response = ui.interact(br, ui.scope_id().with("toolbar_more"), Sense::click());
-                if response.hovered() {
-                    ui.painter().rect_filled(br, 3.0, t.control_hover.gamma_multiply(0.6));
-                }
-                for offset in [-5.0, 0.0, 5.0] {
-                    ui.painter().circle_filled(br.center() + vec2(offset, 0.0), 1.5, t.text);
-                }
-                icons::describe_control(ui, &response, "More toolbar commands", None, false);
-                egui::Popup::menu(&response).show(|ui| {
+                let label = crate::tl!("More toolbar commands");
+                let more = IconButton::new(IconId::new("more"))
+                    .id_salt("toolbar_more")
+                    .label(label)
+                    .press_focus(PressFocus::Keep)
+                    .popup(PopupKind::Menu)
+                    .show_at(ui, br);
+                crate::control::record_widget(ui, &more.response, label, "button", None);
+                Menu::new(label).id_salt("toolbar_overflow").opened_by(&more, Trigger::Click).show(ui, |ui, _| {
                     for (position, index) in fit.overflow.iter().enumerate() {
                         let Some(group) = TOOLBAR.get(*index) else { continue };
                         if position > 0 {
-                            ui.separator();
+                            Divider::horizontal().show(ui);
                         }
                         for (_, command, label, _) in *group {
-                            let response = ui.button(crate::i18n::t(label));
-                            crate::control::record_widget(ui, &response, label, "button", None);
-                            if response.clicked() {
+                            let item = MenuItem::new(crate::i18n::t(label)).id_salt(*command).show(ui);
+                            crate::control::record_widget(ui, &item.response, label, "button", None);
+                            if item.ran {
                                 clicked = Some(*command);
-                                ui.close();
                             }
                         }
                     }
                 });
-                response.on_hover_text(crate::tl!("More toolbar commands"));
             }
             if let Some(c) = clicked {
                 app.start(c);
@@ -189,13 +191,10 @@ pub fn file_tabs(app: &mut CadApp, ui: &mut egui::Ui) {
         let r = ui.max_rect();
         let mut x = r.left() + 4.0;
         let ib = Rect::from_min_size(pos2(x, r.top() + 4.0), vec2(18.0, 18.0));
-        icons::paint(ui.painter(), ib.shrink(1.0), Icon::Switcher, false);
+        DisplayIcon::new(IconSpec::glyph(&Icon::Switcher)).id_salt("switcher").show_at(ui, ib.shrink(1.0));
         x += 24.0;
         let plus = Rect::from_min_size(pos2(x, r.top() + 4.0), vec2(18.0, 18.0));
-        let presp = ui.interact(plus, ui.scope_id().with("tab+"), Sense::click());
-        icons::paint(ui.painter(), plus.shrink(2.0), Icon::Plus, false);
-        icons::describe_control(ui, &presp, "New Drawing", None, false);
-        if presp.on_hover_text(crate::tl!("New Drawing")).clicked() {
+        if icons::button_at(ui, ui.scope_id().with("tab+"), plus, Icon::Plus, crate::tl!("New Drawing"), None).clicked() {
             app.start("new");
             app.ui.start_tab = false;
         }
@@ -484,31 +483,11 @@ fn visible_tabs(widths: &[f32], active: Option<usize>, room: f32) -> std::ops::R
     start..active + 1
 }
 
-fn draw_status_toggles(
-    app: &mut CadApp,
-    ui: &mut egui::Ui,
-    painter: &egui::Painter,
-    t: Tokens,
-    toggles: &[(Icon, bool, &str, &str)],
-    layout: (Rect, f32, f32),
-) {
-    let (rect, mut rx, size) = layout;
+fn draw_status_toggles(app: &mut CadApp, ui: &mut egui::Ui, toggles: &[(Icon, bool, &str, &str)], rect: Rect, mut rx: f32, size: f32) {
     let mut toggle_cmd = None;
     for &(icon, on, cmd, tip) in toggles {
         let br = Rect::from_min_size(pos2(rx, rect.center().y - size / 2.0), vec2(size, size));
-        let resp = ui.interact(br, ui.scope_id().with(("tg", tip)), Sense::click());
-        if on {
-            painter.rect_filled(br, 3.0, t.toggle_on.gamma_multiply(0.35));
-        } else if resp.hovered() {
-            painter.rect_filled(br, 3.0, t.control_hover.gamma_multiply(0.5));
-        }
-        icons::paint(painter, br.shrink(2.5), icon, false);
-        if on {
-            // Re-tint the icon blue-ish by an underline.
-            painter.hline(br.x_range().shrink(4.0), br.bottom() - 1.0, Stroke::new(1.5, t.toggle_on));
-        }
-        icons::describe_control(ui, &resp, tip, Some(on), false);
-        if resp.on_hover_text(crate::i18n::t(tip)).clicked() {
+        if icons::button_at(ui, ui.scope_id().with(("tg", tip)), br, icon, crate::i18n::t(tip), Some(on)).clicked() {
             toggle_cmd = Some(cmd);
         }
         rx += size + 4.0;
@@ -548,13 +527,22 @@ fn layout_mode_button(app: &mut CadApp, ui: &mut egui::Ui, p: &egui::Painter, t:
     br.left() - 10.0
 }
 
+/// Fit either scale field to the right edge of its slot. Only committed choices change the drawing.
+pub(crate) fn scale_at(ui: &mut egui::Ui, select: Select<'_, usize>, label: &str, right: f32, cy: f32) -> (f32, Option<usize>) {
+    let mut select = select.size(ControlSize::Sm).look(SelectLook::Fitted);
+    let width = select.measure_in(ui, Proposal::Ideal).x.min(182.0);
+    let rect = Rect::from_min_size(pos2(right - width, cy - 9.0), vec2(width, 18.0));
+    let out = select.show_at(ui, rect);
+    crate::control::record_widget(ui, &out.response, label, "button", None);
+    (rect.left(), out.events.committed().copied())
+}
+
 /// Status bar: layout tabs follow the left-hand layout actions, independent of palette docking.
 /// Coordinates and drafting toggles remain on the right.
 pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
     egui::Panel::bottom("cc_status").exact_size(26.0).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {
         let r = ui.max_rect();
-        let p = ui.painter().clone();
         let mut x = r.left() + 8.0;
         // Clear the status message on time even when no input arrives (the app only repaints on input).
         if let Some((_, at)) = &app.status
@@ -563,24 +551,16 @@ pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
             let left = std::time::Duration::try_from_secs_f64((5000.0 - (crate::now_ms() - at)) / 1000.0).unwrap_or_default();
             ui.ctx().request_repaint_after(left);
         }
-        let mut list_button = None;
-        for (icon, tip) in [(Icon::Plus, "New layout"), (Icon::Menu, "Layout list")] {
-            let br = Rect::from_min_size(pos2(x, r.top() + 4.0), vec2(18.0, 18.0));
-            let resp = ui.interact(br, ui.scope_id().with(("sb", tip)), Sense::click());
-            icons::paint(&p, br.shrink(2.0), icon, false);
-            icons::describe_control(ui, &resp, tip, None, false);
-            let resp = resp.on_hover_text(crate::i18n::t(tip));
-            if icon == Icon::Plus {
-                if resp.clicked() {
-                    let _ = app.run("layout.new", json!({}));
-                }
-            } else {
-                list_button = Some(resp);
-            }
-            x += 22.0;
+        let plus = Rect::from_min_size(pos2(x, r.top() + 4.0), vec2(18.0, 18.0));
+        if icons::button_at(ui, ui.scope_id().with("add_layout"), plus, Icon::Plus, crate::tl!("New layout"), None).clicked() {
+            let _ = app.run("layout.new", json!({}));
         }
-
-        x += 8.0;
+        x += 22.0;
+        let list = Rect::from_min_size(pos2(x, r.top() + 4.0), vec2(18.0, 18.0));
+        let list_label = crate::tl!("Layout list");
+        let list_button = icons::button_at(ui, ui.scope_id().with("layout_list"), list, Icon::Menu, list_label, None);
+        let mut layout_menu = Menu::new(list_label).id_salt("layouts").values().opened_by(&list_button, Trigger::Click);
+        x += 30.0;
         // Right side: toggles, right-aligned.
         let s = app.session.settings.clone();
         let anno_all = app.session.doc().is_ok_and(|d| d.anno_all_visible());
@@ -622,11 +602,14 @@ pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
             let model = app.session.state().is_ok_and(|st| st.mspace.is_some());
             let label = if model { "MODEL" } else { "PAPER" };
             let br = Rect::from_min_max(pos2(rx - 60.0, r.center().y - 9.0), pos2(rx - 6.0, r.center().y + 9.0));
-            let resp = ui.interact(br, ui.scope_id().with("mspace_toggle"), Sense::click());
-            p.rect_filled(br, 3.0, if resp.hovered() { t.control_hover } else { t.toggle_on.gamma_multiply(0.25) });
-            p.text(br.center(), egui::Align2::CENTER_CENTER, crate::i18n::t(label), crate::theme::small(), t.text);
-            icons::describe_control(ui, &resp, label, None, false);
-            if resp.on_hover_text(crate::tl!("Switch between model space in a viewport and paper space")).clicked() {
+            let out = Button::new(crate::i18n::t(label))
+                .id_salt("mspace_toggle")
+                .size(ControlSize::Sm)
+                .tight()
+                .tooltip(crate::tl!("Switch between model space in a viewport and paper space"))
+                .show_at(ui, br);
+            crate::control::record_widget(ui, &out.response, label, "button", None);
+            if out.clicked() {
                 let _ = app.run(if model { "pspace" } else { "mspace" }, json!({}));
                 app.canvas.list = None;
             }
@@ -635,7 +618,7 @@ pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
             coord_right = crate::vpscale::status(app, ui, coord_right + 4.0, r.center().y) - 10.0;
         }
         // The Layout Mode toggle, right-aligned before the annotation scale, and left of the sheet toggle in a layout.
-        coord_right = layout_mode_button(app, ui, &p, &t, coord_right, r.center().y);
+        coord_right = layout_mode_button(app, ui, &ui.painter().clone(), &t, coord_right, r.center().y);
         // Layout tabs: Model, "+", then the layouts that fit before the right-hand controls (the
         // current one always); the layout list reaches the rest.
         let mut tabs: Vec<String> = vec!["Model".into()];
@@ -650,9 +633,12 @@ pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
         }
         let shown_name = |i: usize, name: &str| if i == 0 { crate::tl!("Model").to_string() } else { name.to_string() };
         let limit = (coord_right - STATUS_READOUT_MIN).max(x);
-        let labels: Vec<_> =
-            tabs.iter().enumerate().map(|(i, n)| elided(&p, &shown_name(i, n), crate::theme::body(), t.text, LAYOUT_TAB_TEXT)).collect();
-        let widths: Vec<f32> = labels.iter().map(|(g, _)| g.size().x + 26.0 + 2.0).collect();
+        let mut faces: Vec<_> = tabs
+            .iter()
+            .enumerate()
+            .map(|(i, name)| Tab::new(shown_name(i, name)).id_salt(("lt", i)).kind(TabKind::Panel).position(SetPosition::new(i).of(tabs.len())))
+            .collect();
+        let widths: Vec<f32> = faces.iter_mut().map(|tab| tab.measure_in(ui, Proposal::Ideal).x.min(LAYOUT_TAB_TEXT) + 2.0).collect();
         let active_tab = tabs.iter().position(|n| cur.as_deref().is_ok_and(|c| c == n));
         // Model and "+" stay; the layouts share what is left.
         let layouts = widths.get(1..).unwrap_or_default();
@@ -664,35 +650,27 @@ pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
             shown = visible_tabs(layouts, active_layout, room - 22.0);
         }
         let clip = Rect::from_min_max(r.min, pos2(limit.max(r.left()), r.bottom()));
-        let tp = p.with_clip_rect(clip);
         let mut switch = None;
-        for (i, (name, (g, cut))) in tabs.iter().zip(labels).enumerate() {
+        for (i, (name, face)) in tabs.iter().zip(faces).enumerate() {
             if i > 0 && !shown.contains(&(i - 1)) {
                 continue;
             }
-            let w = g.size().x + 26.0;
+            let w = widths[i] - 2.0;
             let tr = Rect::from_min_size(pos2(x, r.top() + 1.0), vec2(w, r.height() - 2.0)).intersect(clip);
-            let active = active_tab == Some(i);
-            let resp = ui.interact(tr, ui.scope_id().with(("lt", i)), Sense::click());
-            if active {
-                tp.rect_filled(tr, 2.0, t.tab_active);
-            } else if resp.hovered() {
-                tp.rect_filled(tr, 2.0, t.control.gamma_multiply(0.5));
+            if !tr.is_positive() {
+                break;
             }
-            tp.galley(pos2(tr.left() + 13.0, tr.center().y - g.size().y / 2.0), g, if active { t.text } else { t.text_dim });
-            icons::describe_control(ui, &resp, name, Some(active), true);
-            let resp = if cut { resp.on_hover_text(shown_name(i, name)) } else { resp };
-            if resp.clicked() {
+            let active = active_tab == Some(i);
+            let resp = face.selected(active).show_at(ui, tr).response;
+            crate::control::record_widget(ui, &resp, name, "tab", Some(active));
+            if clicked(&resp) {
                 switch = Some(name.clone());
             }
             crate::shortcut_menus::attach(app, &resp, |app| crate::shortcut_menus::layout_tab_entries(app, name));
             x += w + 2.0;
             if i == 0 {
                 let pr = Rect::from_min_size(pos2(x, r.top() + 5.0), vec2(16.0, 16.0));
-                let presp = ui.interact(pr, ui.scope_id().with("layout_plus"), Sense::click());
-                icons::paint(&p, pr.shrink(2.0), Icon::Plus, false);
-                icons::describe_control(ui, &presp, "New layout", None, false);
-                if presp.on_hover_text(crate::tl!("New layout")).clicked()
+                if icons::button_at(ui, ui.scope_id().with("layout_plus"), pr, Icon::Plus, crate::tl!("New layout"), None).clicked()
                     && let Ok(v) = app.run("layout.new", json!({}))
                     && let Some(n) = v.get("name").and_then(serde_json::Value::as_str)
                 {
@@ -702,28 +680,15 @@ pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
             }
         }
         // The layouts that didn't fit, behind a button after the last tab shown.
-        let more = hidden.then(|| {
+        if hidden {
             let mr = Rect::from_min_size(pos2(x + 2.0, r.top() + 5.0), vec2(16.0, 16.0));
-            let resp = ui.interact(mr, ui.scope_id().with("layout_more"), Sense::click());
-            if resp.hovered() {
-                p.rect_filled(mr, 3.0, t.control_hover.gamma_multiply(0.5));
-            }
-            icons::paint(&p, mr.shrink(2.0), Icon::ChevronDown, false);
-            icons::describe_control(ui, &resp, "Layout list", None, false);
+            let more = icons::button_at(ui, ui.scope_id().with("layout_more"), mr, Icon::ChevronDown, list_label, None);
+            layout_menu = layout_menu.opened_by(&more, Trigger::Click);
             x += 22.0;
-            resp.on_hover_text(crate::tl!("Layout list"))
-        });
-        for resp in list_button.iter().chain(&more) {
-            egui::Popup::from_toggle_button_response(resp).width(200.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                    for (i, name) in tabs.iter().enumerate() {
-                        if ui.add(egui::Button::selectable(active_tab == Some(i), shown_name(i, name)).truncate()).clicked() {
-                            switch = Some(name.clone());
-                            ui.close();
-                        }
-                    }
-                });
-            });
+        }
+        let entries: Vec<_> = tabs.iter().enumerate().map(|(i, name)| Entry::new(i, shown_name(i, name)).checked(active_tab == Some(i))).collect();
+        if let Some(i) = layout_menu.pick(ui, &entries).picked {
+            switch = tabs.get(i).cloned();
         }
         if let Some(n) = switch {
             let _ = app.run("layout.set", json!({ "name": n }));
@@ -736,19 +701,17 @@ pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
             let left = x + 8.0;
             let width = (coord_right - left).max(0.0);
             if width > 4.0 {
-                let color = if message.is_some() { t.warn } else { t.text };
-                let mut job = egui::text::LayoutJob::simple_singleline(text.clone(), crate::theme::body(), color);
-                job.wrap.max_width = width;
-                job.wrap.max_rows = 1;
-                job.wrap.break_anywhere = true;
-                let galley = p.layout_job(job);
-                let rect = Rect::from_min_max(pos2(left, r.top()), pos2(coord_right, r.bottom()));
-                let text_x = if message.is_some() { left } else { coord_right - galley.size().x };
-                p.with_clip_rect(rect).galley(pos2(text_x, r.center().y - galley.size().y / 2.0), galley, color);
-                ui.interact(rect, ui.scope_id().with("status_readout"), Sense::hover()).on_hover_text(text);
+                let mut readout = Text::new(text.clone()).id_salt("status_readout").elide(Elide::End).tooltip(text);
+                let mut rect = Rect::from_min_max(pos2(left, r.top()), pos2(coord_right, r.bottom()));
+                if message.is_some() {
+                    readout = readout.tone(Tone::Warn);
+                } else {
+                    rect.min.x = coord_right - readout.measure_in(ui, Proposal::Ideal).x.min(width);
+                }
+                readout.show_at(ui, rect);
             }
         }
-        draw_status_toggles(app, ui, &p, t, &toggles, (r, rx, size));
+        draw_status_toggles(app, ui, &toggles, r, rx, size);
     });
 }
 
@@ -760,32 +723,24 @@ pub fn start_page(app: &mut CadApp, ui: &mut egui::Ui) {
     let left = Rect::from_min_size(r.min, vec2(300.0, r.height()));
     p.rect_filled(left, 0.0, t.chrome_dark);
     p.rect_filled(Rect::from_min_max(pos2(left.right(), r.top()), r.max), 0.0, t.chrome);
-    p.text(
-        pos2(left.left() + 34.0, left.top() + 70.0),
-        egui::Align2::LEFT_CENTER,
-        crate::os_window::drawn_name(),
-        egui::FontId::proportional(28.0),
-        t.text,
-    );
-    // A downstream build can add a long `+label`: keep the line inside this column, elided, and
-    // show the whole version on hover (About shows it in full too).
+    let heading = Rect::from_min_size(left.min + vec2(34.0, 50.0), vec2(left.width() - 50.0, 40.0));
+    Text::new(crate::os_window::drawn_name()).role(TypeRole::Display).elide(Elide::End).show_at(ui, heading);
     let version = crate::tf!("Version {version}", version = crate::dialogs::build_version());
-    let mut job = egui::text::LayoutJob::simple_singleline(version.clone(), crate::theme::small(), t.text_faint);
-    job.wrap.max_width = left.width() - 34.0 - 16.0;
-    job.wrap.max_rows = 1;
-    job.wrap.break_anywhere = true;
-    let galley = p.layout_job(job);
-    let version_rect = Rect::from_min_size(pos2(left.left() + 34.0, left.top() + 98.0 - galley.size().y / 2.0), galley.size());
-    p.galley(version_rect.min, galley, t.text_faint);
-    ui.interact(version_rect, ui.scope_id().with("start_version"), Sense::hover()).on_hover_text(version);
+    let version_rect = Rect::from_min_size(heading.left_bottom(), vec2(heading.width(), 18.0));
+    Text::new(version.clone())
+        .id_salt("start_version")
+        .role(TypeRole::Caption)
+        .shade(Shade::Faint)
+        .elide(Elide::End)
+        .tooltip(version)
+        .show_at(ui, version_rect);
     let mut y = left.top() + 140.0;
     let mut action = None;
     for (label, cmd) in [("Open...", "open"), ("New", "new"), ("New (metric)", "new.metric"), ("Open sample drawing", "sample")] {
         let br = Rect::from_min_size(pos2(left.left() + 34.0, y), vec2(220.0, 34.0));
-        let resp = ui.interact(br, ui.scope_id().with(("start", cmd)), Sense::click());
-        p.rect_stroke(br, 2.0, Stroke::new(1.0, if resp.hovered() { t.text } else { t.text_dim }), egui::StrokeKind::Inside);
-        p.text(pos2(br.left() + 16.0, br.center().y), egui::Align2::LEFT_CENTER, crate::i18n::t(label), crate::theme::body(), t.text);
-        if resp.clicked() {
+        let out = Button::new(crate::i18n::t(label)).id_salt(("start", cmd)).align(HAlign::Start).show_at(ui, br);
+        crate::control::record_widget(ui, &out.response, label, "button", None);
+        if out.clicked() {
             action = Some(cmd);
         }
         y += 44.0;
@@ -805,20 +760,22 @@ pub fn start_page(app: &mut CadApp, ui: &mut egui::Ui) {
             let _ = app.run(crate::menus::PROVIDER_RECENT_OPEN, serde_json::json!({"resource":resource}));
         }
     }
-    p.text(pos2(main.left(), local_top), egui::Align2::LEFT_TOP, crate::tl!("Recent"), egui::FontId::proportional(22.0), t.text);
+    let heading = Rect::from_min_size(pos2(main.left(), local_top), vec2(main.width().max(0.0), 30.0));
+    Text::new(crate::tl!("Recent")).role(TypeRole::PageTitle).elide(Elide::End).show_at(ui, heading);
     let mut recent = None;
     let mut y = local_top + 44.0;
     for (i, path) in app.ui.recent_files.iter().enumerate() {
         let row = Rect::from_min_size(pos2(main.left(), y), vec2((r.right() - main.left() - 36.0).clamp(0.0, 640.0), 42.0));
-        let resp = ui.interact(row, ui.scope_id().with(("recent", i)), Sense::click());
-        if resp.hovered() {
-            p.rect_filled(row, 2.0, t.control_hover.gamma_multiply(0.5));
-        }
         let dir = std::path::Path::new(path).parent().map(|d| d.display().to_string()).unwrap_or_default();
-        let clip = p.with_clip_rect(row.shrink(2.0));
-        clip.text(pos2(row.left() + 10.0, row.top() + 13.0), egui::Align2::LEFT_CENTER, crate::menus::file_name(path), crate::theme::body(), t.text);
-        clip.text(pos2(row.left() + 10.0, row.top() + 30.0), egui::Align2::LEFT_CENTER, dir, crate::theme::small(), t.text_faint);
-        if resp.on_hover_text(path).clicked() {
+        let out = Button::new(crate::menus::file_name(path))
+            .id_salt(("recent", i))
+            .align(HAlign::Start)
+            .variant(Variant::GHOST)
+            .detail(dir)
+            .tooltip(path.clone())
+            .show_at(ui, row);
+        crate::control::record_widget(ui, &out.response, path, "button", None);
+        if out.clicked() {
             recent = Some(path.clone());
         }
         y += 46.0;
@@ -826,20 +783,14 @@ pub fn start_page(app: &mut CadApp, ui: &mut egui::Ui) {
     if let Some(path) = recent {
         app.open_path(std::path::Path::new(&path));
     } else if app.ui.recent_files.is_empty() {
-        p.text(
-            pos2(main.center().x, main.center().y),
-            egui::Align2::CENTER_CENTER,
-            crate::tl!("There is nothing here yet."),
-            egui::FontId::proportional(18.0),
-            t.text,
-        );
-        p.text(
-            pos2(main.center().x, main.center().y + 26.0),
-            egui::Align2::CENTER_CENTER,
-            crate::tl!("To get started, create or open a drawing."),
-            crate::theme::body(),
-            t.text_dim,
-        );
+        for (text, offset) in [
+            (Text::new(crate::tl!("There is nothing here yet.")).role(TypeRole::Heading), 0.0),
+            (Text::new(crate::tl!("To get started, create or open a drawing.")).shade(Shade::Muted), 26.0),
+        ] {
+            let mut text = text.elide(Elide::End);
+            let size = text.measure_in(ui, Proposal::Ideal).min(main.size().max(egui::Vec2::ZERO));
+            text.show_at(ui, Rect::from_center_size(main.center() + vec2(0.0, offset), size));
+        }
     }
     match action {
         Some("open") => app.start("ui.open"),

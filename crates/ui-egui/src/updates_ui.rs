@@ -1,10 +1,10 @@
 //! One background update check at startup, the "Update and Restart" prompt, and Help ▸ Check for
 //! Updates… (desktop only; the web build is always the latest). The flow itself is
-//! `craft_update::updater::Updater`; its dialogs run on [`CadApp::framework_dialogs`].
+//! `craft::update::updater::Updater`; its dialogs run on [`CadApp::framework_dialogs`].
 
-use craft_ui::dialog::DialogResult;
-use craft_update::stack_dialogs::{CheckChoice, UpdateCheckDialog, UpdatePromptDialog};
-use craft_update::updater::{Action, Status, Updater};
+use craft::ui::dialog::DialogResult;
+use craft::update::stack_dialogs::{CheckChoice, UpdateCheckDialog, UpdatePromptDialog};
+use craft::update::updater::{Action, Status, Updater};
 
 use crate::CadApp;
 
@@ -173,7 +173,7 @@ mod tests {
         let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
         app.session.execute("circle", &serde_json::json!({ "center": [0, 0], "radius": 1 })).unwrap();
         assert!(app.session.docs.iter().any(|d| d.is_dirty()));
-        let release = craft_update::Release {
+        let release = craft::update::Release {
             tag: "v99.0.0".into(),
             version: None,
             name: "CADCraft v99.0.0".into(),

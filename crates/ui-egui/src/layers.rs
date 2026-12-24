@@ -5,6 +5,14 @@
 
 use cadcraft_color::{Color, Rgb};
 use cadcraft_doc::{Handle, Layer, Lineweight};
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer as _, Sizing};
+use craft::ui::dialog::Dialog;
+use craft::ui::display::{Shade, Text};
+use craft::ui::pickers::Select;
+use craft::ui::runtime::focus::FocusRequest;
+use craft::ui::style::TypeRole;
+use craft::ui::text::{NumberField, TextField};
 use egui::{Color32, Rect, RichText, Sense, Stroke, pos2, vec2};
 use serde_json::{Value, json};
 
@@ -19,10 +27,10 @@ struct LpmState {
     filter: u8,
     search: String,
     selected: Option<String>,
-    /// (layer, buffer) while renaming.
-    renaming: Option<(String, String)>,
-    /// (layer, buffer) while editing the description.
-    describing: Option<(String, String)>,
+    /// (layer, buffer, opening) while renaming.
+    renaming: Option<(String, String, bool)>,
+    /// (layer, buffer, opening) while editing the description.
+    describing: Option<(String, String, bool)>,
     sort_desc: bool,
     state_name: String,
     state_sel: Option<String>,
@@ -73,17 +81,10 @@ pub fn color_button_resolved(ui: &mut egui::Ui, id: egui::Id, current: Color, re
 
 /// The palette body (index colours + true colour).
 pub fn color_palette(ui: &mut egui::Ui, id: egui::Id, current: Color, by: bool) -> Option<Color> {
-    let t = Tokens::get();
     let tab_id = id.with("tab");
     let mut tab = ui.data_mut(|d| d.get_temp::<u8>(tab_id)).unwrap_or(if matches!(current, Color::True(_)) { 1 } else { 0 });
     let mut out = None;
-    ui.horizontal(|ui| {
-        for (i, l) in ["Index Color", "True Color"].iter().enumerate() {
-            if ui.selectable_label(tab == i as u8, crate::i18n::t(l)).clicked() {
-                tab = i as u8;
-            }
-        }
-    });
+    tab = crate::dialogs::page_tabs(ui, crate::tl!("Color"), usize::from(tab), [crate::tl!("Index Color"), crate::tl!("True Color")]) as u8;
     ui.data_mut(|d| d.insert_temp(tab_id, tab));
     ui.separator();
     let cell = |ui: &mut egui::Ui, color: Color, out: &mut Option<Color>| {
@@ -126,15 +127,15 @@ pub fn color_palette(ui: &mut egui::Ui, id: egui::Id, current: Color, by: bool) 
         ui.add_space(6.0);
         if by {
             ui.horizontal(|ui| {
-                if ui.button(crate::tl!("ByLayer")).clicked() {
+                if Button::new(crate::tl!("ByLayer")).show(ui).clicked() {
                     out = Some(Color::ByLayer);
                 }
-                if ui.button(crate::tl!("ByBlock")).clicked() {
+                if Button::new(crate::tl!("ByBlock")).show(ui).clicked() {
                     out = Some(Color::ByBlock);
                 }
             });
         }
-        ui.label(RichText::new(crate::tf!("Current: {color}", color = crate::i18n::t(&current.name()))).small().color(t.text_dim));
+        Text::new(crate::tf!("Current: {color}", color = crate::i18n::t(&current.name()))).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
     } else {
         let rid = id.with("rgb");
         let start = current.resolve(Color::Index(7), Color::Index(7));
@@ -144,14 +145,22 @@ pub fn color_palette(ui: &mut egui::Ui, id: egui::Id, current: Color, by: bool) 
         c = [c32.r(), c32.g(), c32.b()];
         ui.horizontal(|ui| {
             for (i, l) in ["R", "G", "B"].iter().enumerate() {
-                ui.label(*l);
+                Text::new((*l).to_string()).show(ui);
                 if let Some(v) = c.get_mut(i) {
-                    ui.add(egui::DragValue::new(v).range(0..=255));
+                    let channel = NumberField::named(*l, Bind::given(f64::from(*v)))
+                        .range(0.0..=255.0)
+                        .whole_only(true)
+                        .max_decimals(0)
+                        .sizing(Sizing::Content)
+                        .show(ui);
+                    if let Some(value) = channel.edit.value() {
+                        *v = *value as u8;
+                    }
                 }
             }
         });
         ui.data_mut(|d| d.insert_temp(rid, c));
-        if ui.button(crate::tl!("Apply true color")).clicked() {
+        if Button::new(crate::tl!("Apply true color")).show(ui).clicked() {
             out = Some(Color::True(cadcraft_color::Rgb(c[0], c[1], c[2])));
             ui.data_mut(|d| d.remove::<[u8; 3]>(rid));
         }
@@ -252,13 +261,12 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         Some(_) => "Layer Properties Manager — current viewport",
         None => "Layer Properties Manager",
     };
-    egui::Window::new(crate::i18n::t(title))
-        .id(egui::Id::unique("lpm_window"))
-        .open(open)
-        .default_size(vec2(1180.0, 440.0))
-        .min_width(640.0)
-        .resizable(true)
-        .show(ctx, |ui| {
+    crate::dialogs::tool(
+        ctx,
+        egui::Id::unique("lpm_window"),
+        Dialog::new(crate::i18n::t(title).to_string()).opened(Bind::bound(open)).resizable(true).overlay(|layer| layer.size(vec2(1180.0, 440.0))),
+        |ui| {
+            ui.set_min_width(640.0_f32.min(ui.available_width()));
             // ----- tool row -----
             ui.horizontal(|ui| {
                 if icons::button(ui, Icon::Plus, 24.0, "New Layer", false).clicked() {
@@ -268,7 +276,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     }
                     let name = format!("Layer{n}");
                     actions.push(("layer.new", json!({ "name": name })));
-                    st.renaming = Some((name.clone(), name.clone()));
+                    st.renaming = Some((name.clone(), name.clone(), true));
                     st.selected = Some(name);
                 }
                 if icons::button(ui, Icon::Close, 24.0, "Delete Layer", false).clicked()
@@ -283,39 +291,45 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 }
                 ui.separator();
                 // Layer states.
-                ui.label(crate::tl!("Layer State"));
+                Text::new(crate::tl!("Layer State")).show(ui);
                 let label = st.state_sel.clone().unwrap_or_else(|| crate::tl!("Unsaved Layer State").into());
-                egui::ComboBox::from_id_salt("lpm_states").selected_text(label).width(170.0).show_ui(ui, |ui| {
-                    for s in &states {
-                        if ui.selectable_label(st.state_sel.as_deref() == Some(s), s).clicked() {
-                            st.state_sel = Some(s.clone());
-                        }
-                    }
-                    if states.is_empty() {
-                        ui.label(RichText::new(crate::tl!("No saved layer states")).color(t.text_dim));
-                    }
-                });
+                let mut saved_states = states.iter().map(|name| Entry::new(Some(name.clone()), name.clone())).collect::<Vec<_>>();
+                if saved_states.is_empty() {
+                    saved_states.push(Entry::heading(crate::tl!("No saved layer states")));
+                }
+                Select::new(crate::tl!("Layer State"), Bind::bound(&mut st.state_sel), &saved_states).unlisted_label(label).show(ui);
                 let has = st.state_sel.is_some();
-                if ui.add_enabled(has, egui::Button::new(crate::tl!("Restore"))).clicked()
+                if Button::new(crate::tl!("Restore")).enabled(has).show(ui).clicked()
                     && let Some(s) = &st.state_sel
                 {
                     actions.push(("layerstate.restore", json!({ "name": s })));
                 }
-                if ui.add_enabled(has, egui::Button::new(crate::tl!("Delete"))).clicked()
+                if Button::new(crate::tl!("Delete")).enabled(has).show(ui).clicked()
                     && let Some(s) = st.state_sel.take()
                 {
                     actions.push(("layerstate.delete", json!({ "name": s })));
                 }
-                ui.add(egui::TextEdit::singleline(&mut st.state_name).hint_text(crate::tl!("New state name")).desired_width(120.0))
+                TextField::new(crate::tl!("New state name"), Bind::bound(&mut st.state_name))
+                    .limit(None)
+                    .placeholder(crate::tl!("New state name"))
+                    .width_chars(13)
+                    .show(ui)
+                    .response
                     .on_hover_text(crate::tl!("New state name"));
-                if ui.add_enabled(!st.state_name.trim().is_empty(), egui::Button::new(crate::tl!("Save State"))).clicked() {
+                if Button::new(crate::tl!("Save State")).enabled(!st.state_name.trim().is_empty()).show(ui).clicked() {
                     let n = st.state_name.trim().to_string();
                     actions.push(("layerstate.save", json!({ "name": n })));
                     st.state_sel = Some(n);
                     st.state_name.clear();
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut st.search).hint_text(crate::tl!("Search for layer")).desired_width(160.0))
+                    TextField::new(crate::tl!("Search for layer"), Bind::bound(&mut st.search))
+                        .limit(None)
+                        .placeholder(crate::tl!("Search for layer"))
+                        .width_chars(18)
+                        .keeps_on_escape()
+                        .show(ui)
+                        .response
                         .on_hover_text(crate::tl!("Search for layer"));
                     icons::paint(
                         ui.painter(),
@@ -336,18 +350,18 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 // ----- filter tree -----
                 ui.allocate_ui_with_layout(vec2(150.0, avail), egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.set_min_width(150.0);
-                    ui.label(RichText::new(crate::tl!("Filters")).small().color(t.text_dim));
+                    Text::new(crate::tl!("Filters")).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
                     for (i, l) in ["All", "All Used Layers"].iter().enumerate() {
                         ui.horizontal(|ui| {
                             ui.add_space(if i == 0 { 0.0 } else { 14.0 });
-                            if ui.selectable_label(st.filter == i as u8, crate::i18n::t(l)).clicked() {
+                            if crate::dialogs::choice(ui, crate::i18n::t(l), st.filter == i as u8, false).clicks > 0 {
                                 st.filter = i as u8;
                             }
                         });
                     }
                     ui.add_space(8.0);
                     if let Some((h, _)) = &vp {
-                        ui.label(RichText::new(crate::tf!("Viewport {id}", id = h.hex())).small().color(t.text_dim));
+                        Text::new(crate::tf!("Viewport {id}", id = h.hex())).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
                     }
                 });
                 ui.separator();
@@ -376,7 +390,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                                             st.sort_desc = !st.sort_desc;
                                         }
                                     } else {
-                                        ui.label(RichText::new(crate::i18n::t(h)).strong());
+                                        Text::new(crate::i18n::t(h).to_string()).role(TypeRole::BodyStrong).show(ui);
                                     }
                                 }
                                 ui.end_row();
@@ -414,7 +428,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     .color(t.text_dim),
                 );
             });
-        });
+        },
+    );
     ctx.data_mut(|dd| dd.insert_temp(sid, st));
     for (c, p) in actions {
         let _ = app.run(c, p);
@@ -493,7 +508,7 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
         .width(240.0)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            ui.label(RichText::new(crate::tl!("Loaded linetypes")).small().color(t.text_dim));
+            Text::new(crate::tl!("Loaded linetypes")).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
             for lt in linetypes.iter().filter(|x| !["bylayer", "byblock"].contains(&x.name.to_ascii_lowercase().as_str())) {
                 let (r, resp) = ui.allocate_exact_size(vec2(230.0, 20.0), Sense::click());
                 if resp.hovered() || lt.name.eq_ignore_ascii_case(&l.linetype) {
@@ -508,22 +523,22 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
             }
             if !library.is_empty() {
                 ui.separator();
-                ui.menu_button("Load...", |ui| {
-                    egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                let load = Button::new(crate::tl!("Load...")).show(ui).response;
+                craft::ui::menu::Menu::new(crate::tl!("Load..."))
+                    .id_salt(("linetype_load", &name))
+                    .opened_by(&load, craft::ui::contract::Trigger::Click)
+                    .show(ui, |ui, _| {
                         for n in library {
-                            if ui.button(n).clicked() {
+                            if craft::ui::menu::MenuItem::new(n.to_string()).show(ui).ran {
                                 actions.push(("linetype", json!({ "load": n })));
                                 actions.push(("layer.set", json!({ "name": name, "linetype": n })));
-                                ui.close();
                             }
                         }
+                        craft::ui::display::Divider::horizontal().show(ui);
+                        if craft::ui::menu::MenuItem::new(crate::tl!("Load all")).show(ui).ran {
+                            actions.push(("linetype", json!({ "load": "*" })));
+                        }
                     });
-                    ui.separator();
-                    if ui.button(crate::tl!("Load all")).clicked() {
-                        actions.push(("linetype", json!({ "load": "*" })));
-                        ui.close();
-                    }
-                });
             }
         });
     // Lineweight.
@@ -576,17 +591,19 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
             });
         });
     // Transparency (commits when the drag or edit ends).
-    let tid = egui::Id::unique(("lpm_tr", &name));
-    let mut tr = ui.data_mut(|d| d.get_temp::<u8>(tid)).unwrap_or(l.transparency);
-    let r = ui.add(egui::DragValue::new(&mut tr).range(0..=90).speed(0.5));
-    if r.dragged() || r.has_focus() {
-        ui.data_mut(|d| d.insert_temp(tid, tr));
-    }
-    if (r.drag_stopped() || r.lost_focus()) && tr != l.transparency {
-        actions.push(("layer.set", json!({ "name": name, "transparency": tr })));
-        ui.data_mut(|d| d.remove::<u8>(tid));
-    } else if !r.dragged() && !r.has_focus() {
-        ui.data_mut(|d| d.remove::<u8>(tid));
+    let transparency =
+        NumberField::named(crate::tl!("Transparency"), Bind::given(f64::from(l.transparency)).policy(craft::behavior::EditPolicy::OnCommit))
+            .id_salt(("lpm_tr", &name))
+            .whole_only(true)
+            .range(0.0..=90.0)
+            .max_decimals(0)
+            .scrub_step(0.5)
+            .sizing(Sizing::Content)
+            .show(ui);
+    if let Some(&value) = transparency.edit.events.committed()
+        && value as u8 != l.transparency
+    {
+        actions.push(("layer.set", json!({ "name": name, "transparency": value as u8 })));
     }
     // VP Freeze / VP Color (inside a layout viewport).
     if let Some((h, v)) = vp {
@@ -600,7 +617,14 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
             if let Some(c) = color_button(ui, egui::Id::unique(("lpm_vpcolor", &name)), vc.unwrap_or(l.color), false, 96.0) {
                 actions.push(("vplayer", json!({ "handle": h.hex(), "colors": { name.clone(): c.name() } })));
             }
-            if vc.is_some() && ui.small_button("×").on_hover_text(crate::tl!("Remove the viewport override")).clicked() {
+            if vc.is_some()
+                && Button::new("×")
+                    .size(craft::theme::ControlSize::Sm)
+                    .show(ui)
+                    .response
+                    .on_hover_text(crate::tl!("Remove the viewport override"))
+                    .clicked()
+            {
                 actions.push(("vplayer", json!({ "handle": h.hex(), "colors": { name.clone(): Value::Null } })));
             }
         });
@@ -617,27 +641,30 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
     }
     // Description (double-click to edit).
     match st.describing.clone() {
-        Some((n, mut buf)) if n.eq_ignore_ascii_case(&name) => {
-            let r = ui
-                .add(egui::TextEdit::singleline(&mut buf).desired_width(200.0).id(egui::Id::unique(("lpm_desc", &name))))
-                .accessible_name(crate::tl!("Description"));
-            if !r.has_focus() && !r.lost_focus() {
-                r.request_focus();
+        Some((n, mut buf, opening)) if n.eq_ignore_ascii_case(&name) => {
+            let mut field = TextField::new(crate::tl!("Description"), Bind::bound(&mut buf))
+                .id(egui::Id::unique(("lpm_desc", &name)))
+                .width_chars(22)
+                .limit(None)
+                .submits();
+            if opening {
+                field = field.request_focus(FocusRequest::Take);
             }
-            if r.lost_focus() {
-                if !ui.input(|i| i.key_pressed(egui::Key::Escape)) && buf != l.description {
+            let r = field.show(ui);
+            if r.escaped || r.submitted || r.text_lost_focus {
+                if !r.escaped && buf != l.description {
                     actions.push(("layer.set", json!({ "name": name, "description": buf })));
                 }
                 st.describing = None;
             } else {
-                st.describing = Some((n, buf));
+                st.describing = Some((n, buf, false));
             }
         }
         _ => {
             let text = if l.description.is_empty() { RichText::new("—").color(t.text_faint) } else { RichText::new(&l.description) };
             let r = ui.add_sized([200.0, 20.0], egui::Label::new(text).sense(Sense::click()).truncate());
             if r.on_hover_text(crate::tl!("Double-click to edit the description")).double_clicked() {
-                st.describing = Some((name.clone(), l.description.clone()));
+                st.describing = Some((name.clone(), l.description.clone(), true));
             }
         }
     }
@@ -674,22 +701,24 @@ fn layer_identity(
     }
     // Name (double-click or F2-style rename).
     match st.renaming.clone() {
-        Some((n, mut buf)) if n.eq_ignore_ascii_case(&name) => {
-            let r = ui
-                .add(egui::TextEdit::singleline(&mut buf).desired_width(150.0).id(egui::Id::unique(("lpm_rename", &name))))
-                .accessible_name(crate::tl!("Name"));
-            if !r.has_focus() && !r.lost_focus() {
-                r.request_focus();
+        Some((n, mut buf, opening)) if n.eq_ignore_ascii_case(&name) => {
+            let mut field = TextField::new(crate::tl!("Name"), Bind::bound(&mut buf))
+                .id(egui::Id::unique(("lpm_rename", &name)))
+                .width_chars(17)
+                .limit(None)
+                .submits();
+            if opening {
+                field = field.request_focus(FocusRequest::Take);
             }
-            if r.lost_focus() {
-                let cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                if !cancel && buf.trim() != name && !buf.trim().is_empty() {
+            let r = field.show(ui);
+            if r.escaped || r.submitted || r.text_lost_focus {
+                if !r.escaped && buf.trim() != name && !buf.trim().is_empty() {
                     actions.push(("layer.set", json!({ "name": name, "newName": buf.trim() })));
                     st.selected = Some(buf.trim().to_string());
                 }
                 st.renaming = None;
             } else {
-                st.renaming = Some((n, buf));
+                st.renaming = Some((n, buf, false));
             }
         }
         _ => {
@@ -704,18 +733,18 @@ fn layer_identity(
                 st.selected = Some(name.clone());
             }
             if r.double_clicked() && name != "0" && !name.eq_ignore_ascii_case("Defpoints") {
-                st.renaming = Some((name.clone(), name.clone()));
+                st.renaming = Some((name.clone(), name.clone(), true));
             }
             r.context_menu(|ui| {
-                if ui.button(crate::tl!("Set Current")).clicked() {
+                if Button::new(crate::tl!("Set Current")).show(ui).clicked() {
                     actions.push(("layer.current", json!({ "name": name })));
                     ui.close();
                 }
-                if ui.button(crate::tl!("Rename Layer")).clicked() {
-                    st.renaming = Some((name.clone(), name.clone()));
+                if Button::new(crate::tl!("Rename Layer")).show(ui).clicked() {
+                    st.renaming = Some((name.clone(), name.clone(), true));
                     ui.close();
                 }
-                if ui.button(crate::tl!("Delete Layer")).clicked() {
+                if Button::new(crate::tl!("Delete Layer")).show(ui).clicked() {
                     actions.push(("layer.delete", json!({ "name": name })));
                     ui.close();
                 }
@@ -816,6 +845,7 @@ mod tests {
         session.open_drawing(cadcraft_engine::sample::default_sample(), "Bracket", None);
         let mut app = CadApp::new(session, crate::Services::default());
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(1600.0, 1000.0));
         let mut heights = Vec::new();
         for _ in 0..30 {
@@ -825,8 +855,8 @@ mod tests {
                 dialog(&mut app, ui.ctx(), &mut open);
             });
             out.textures_delta.clear();
-            let id = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("lpm_window"));
-            heights.push(ctx.memory(|m| m.area_rect(id.id)).map_or(0.0, |r| r.height()));
+            let id = egui::Id::unique("lpm_window");
+            heights.push(craft::ui::runtime::overlay::entry(&ctx, id).map_or(0.0, |entry| entry.rect.height()));
         }
         let (first, last) = (heights[5], heights[29]);
         assert!(first > 0.0 && first < 700.0 && (last - first).abs() < 0.5, "window height drifted: {heights:?}");

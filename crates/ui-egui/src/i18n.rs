@@ -182,8 +182,10 @@ impl Preference {
             Self::Slovak => "Slovenčina",
             Self::Russian => "Русский",
             Self::French => "Français",
-            Self::Chinese => "简体中文",
-            Self::TraditionalChinese => "繁體中文",
+            Self::Chinese if crate::theme::can_show("zh") => "简体中文",
+            Self::Chinese => "Chinese",
+            Self::TraditionalChinese if crate::theme::can_show("zh") => "繁體中文",
+            Self::TraditionalChinese => "Traditional Chinese",
             Self::Italian => "Italiano",
             Self::Korean => {
                 if crate::theme::shows_hangul(CURRENT.with(Cell::get)) {
@@ -193,7 +195,8 @@ impl Preference {
                 }
             }
             Self::Swedish => "Svenska",
-            Self::Arabic => "العربية",
+            Self::Arabic if crate::theme::can_show("ar") => "العربية",
+            Self::Arabic => "Arabic",
             Self::Hebrew => Self::hebrew_picker_name(crate::theme::can_show("he")),
             Self::Hungarian => "Magyar",
             Self::Turkish => "Türkçe",

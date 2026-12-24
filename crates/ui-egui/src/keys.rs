@@ -7,6 +7,11 @@
 
 use std::collections::BTreeMap;
 
+use craft::ui::buttons::{Button, ToggleButton};
+use craft::ui::contract::{Bind, Props as _, Show};
+use craft::ui::dialog::Dialog;
+use craft::ui::display::{Shade, Text};
+use craft::ui::text::TextField;
 use egui::{Key, KeyboardShortcut, Modifiers, RichText, vec2};
 use serde_json::{Value, json};
 
@@ -427,22 +432,21 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         }
     }
     let mut reset_all = false;
-    egui::Window::new(crate::tl!("Keyboard Shortcuts"))
-        .id(egui::Id::unique("shortcuts_dialog"))
-        .open(open)
-        .collapsible(false)
-        .default_size(vec2(600.0, 520.0))
-        .show(ctx, |ui| {
+    crate::dialogs::tool(
+        ctx,
+        egui::Id::unique("shortcuts_dialog"),
+        Dialog::new(crate::tl!("Keyboard Shortcuts")).opened(Bind::bound(open)).resizable(true).overlay(|layer| layer.size(vec2(600.0, 520.0))),
+        |ui| {
             ui.horizontal(|ui| {
-                let label = ui.label(crate::tl!("Filter"));
-                ui.text_edit_singleline(&mut filter).labelled_by(label.id);
+                let label = Text::new(crate::tl!("Filter")).show(ui);
+                TextField::new(crate::tl!("Filter"), Bind::bound(&mut filter)).limit(None).keeps_on_escape().show(ui).response.labelled_by(label.id);
             });
             let f = filter.trim().to_lowercase();
             let rows: Vec<(&'static str, String, String)> = rows()
                 .into_iter()
                 .filter(|(_, label, detail)| f.is_empty() || label.to_lowercase().contains(&f) || detail.to_lowercase().contains(&f))
                 .collect();
-            let row_h = ui.spacing().interact_size.y + 4.0;
+            let row_h = ui.spacing().interact_size.y.max(24.0) + 4.0;
             egui::ScrollArea::vertical().max_height(360.0).auto_shrink([false, true]).show_rows(ui, row_h, rows.len(), |ui, range| {
                 for (id, label, detail) in rows.get(range).unwrap_or_default() {
                     ui.horizontal(|ui| {
@@ -461,16 +465,25 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                         } else {
                             key.as_deref().map_or_else(|| crate::tl!("None").to_string(), |k| crate::menus::shortcut_label(k, mac))
                         };
-                        let b = egui::Button::new(text).selected(recording.as_deref() == Some(*id)).min_size(vec2(120.0, 0.0));
-                        if ui.add_enabled(!fixed, b).clicked() {
+                        let (rect, _) = ui.allocate_exact_size(vec2(120.0, row_h - 4.0), egui::Sense::hover());
+                        let recorder =
+                            ToggleButton::new(text, Bind::given(recording.as_deref() == Some(*id))).id_salt(*id).enabled(!fixed).show_at(ui, rect);
+                        if recorder.clicks > 0 {
+                            // The next key belongs to the recorder, even if the filter was editing.
+                            ctx.memory_mut(|memory| memory.stop_text_input());
                             recording = Some(id.to_string());
                             note = None;
                         }
-                        if !fixed && key.is_some() && ui.small_button(crate::tl!("Clear")).clicked() {
+                        if !fixed && key.is_some() && Button::new(crate::tl!("Clear")).size(craft::theme::ControlSize::Sm).show(ui).clicked() {
                             let _ = assign(&mut app.ui.shortcuts, id, "");
                         }
                         if app.ui.shortcuts.contains_key(*id)
-                            && ui.small_button(crate::tl!("Default")).on_hover_text(crate::tl!("Back to CADCraft's shortcut")).clicked()
+                            && Button::new(crate::tl!("Default"))
+                                .size(craft::theme::ControlSize::Sm)
+                                .show(ui)
+                                .response
+                                .on_hover_text(crate::tl!("Back to CADCraft's shortcut"))
+                                .clicked()
                         {
                             app.ui.shortcuts.remove(*id);
                         }
@@ -482,20 +495,21 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     ui.colored_label(t.warn, n.as_str());
                 }
                 Some((n, false)) if !n.is_empty() => {
-                    ui.label(RichText::new(n.as_str()).color(t.text_dim));
+                    Text::new(n.as_str().to_string()).shade(Shade::Muted).show(ui);
                 }
                 _ => {}
             }
             ui.separator();
             ui.horizontal(|ui| {
-                reset_all = ui.button(crate::tl!("Reset to Defaults")).clicked();
+                reset_all = Button::new(crate::tl!("Reset to Defaults")).show(ui).clicked();
             });
             ui.label(
                 RichText::new(crate::tl!("A shortcut you give wins over CADCraft's own. Changes apply at once and are kept for next time."))
                     .color(t.text_dim)
                     .small(),
             );
-        });
+        },
+    );
     if reset_all {
         app.ui.shortcuts.clear();
         note = None;

@@ -8,6 +8,14 @@ use std::hash::{Hash, Hasher};
 
 use cadcraft_engine::doc::{DimStyle, Drawing, EntityKind};
 use cadcraft_engine::properties::{DIM_PROPS, DimProp, DimPropKind, dim_options, dim_value, join_post, split_post};
+use craft::ui::buttons::Button;
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer};
+use craft::ui::display::{Shade, Text};
+use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::pickers::Select;
+use craft::ui::style::TypeRole;
+use craft::ui::text::TextField;
 use egui::{RichText, vec2};
 use serde_json::{Map, Value, json};
 
@@ -164,15 +172,21 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
         (Page::Edit, Target::Create) => crate::tf!("New Dimension Style: {style}", style = st.editing),
         (Page::Compare, _) => crate::tl!("Compare Dimension Styles").to_string(),
     };
-    egui::Window::new(title).id(egui::Id::unique(STATE)).open(open).default_size(vec2(720.0, 480.0)).resizable(true).collapsible(false).show(
-        ctx,
-        |ui| match st.page {
-            Page::List => list_page(ui, d, &mut st, &current, &overrides, &mut actions),
-            Page::New => new_page(ui, d, &mut st),
-            Page::Edit => edit_page(ui, d, &mut st, &mut actions),
-            Page::Compare => compare_page(ui, d, &mut st, &current, &overrides),
-        },
-    );
+    let dialog = craft::ui::dialog::Dialog::new(title).opened(Bind::bound(open));
+    // Keep the editor's resize history separate from the three-row creation form.
+    let (id, dialog) = if matches!(st.page, Page::New) {
+        (egui::Id::unique((STATE, "new")), dialog)
+    } else if matches!(st.page, Page::List) {
+        (egui::Id::unique((STATE, "list")), dialog.resizable(true).overlay(|layer| layer.size(vec2(720.0, 405.0))))
+    } else {
+        (egui::Id::unique(STATE), dialog.resizable(true).overlay(|layer| layer.size(vec2(720.0, 480.0))))
+    };
+    crate::dialogs::tool(ctx, id, dialog, |ui| match st.page {
+        Page::List => list_page(ui, d, &mut st, &current, &overrides, &mut actions),
+        Page::New => new_page(ui, d, &mut st),
+        Page::Edit => edit_page(ui, d, &mut st, &mut actions),
+        Page::Compare => compare_page(ui, d, &mut st, &current, &overrides),
+    });
     // Errors are echoed on the command line by `run`; a failed step stops the rest. A value the
     // command left out (`ignored`, such as a text height of 0) counts as refused too, so the page
     // stays open with the edits and says which values were not taken.
@@ -224,60 +238,52 @@ fn list_page(
     overrides: &Map<String, Value>,
     actions: &mut Vec<(&'static str, Value)>,
 ) {
-    let t = Tokens::get();
-    ui.label(RichText::new(crate::tf!("Current dimension style: {style}", style = current)).color(t.text_dim));
+    Text::new(crate::tf!("Current dimension style: {style}", style = current)).shade(Shade::Muted).show(ui);
     ui.add_space(4.0);
     let used = in_use(d);
     ui.horizontal_top(|ui| {
         // The styles, the current style's overrides under it.
         ui.vertical(|ui| {
             ui.set_width(190.0);
-            ui.label(RichText::new(crate::tl!("Styles")).strong());
+            Text::new(crate::tl!("Styles")).role(TypeRole::BodyStrong).show(ui);
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 egui::ScrollArea::vertical().id_salt("dimstyle_list").max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
                     for s in &d.dim_styles {
                         if st.in_use_only && !used.iter().any(|n| n.eq_ignore_ascii_case(&s.name)) && !s.name.eq_ignore_ascii_case(current) {
                             continue;
                         }
-                        let mut label = RichText::new(&s.name);
-                        if s.name.eq_ignore_ascii_case(current) {
-                            label = label.strong();
-                        }
-                        let resp = ui.selectable_label(st.selected == s.name, label);
-                        if resp.clicked() {
+                        let row = crate::dialogs::choice(ui, &s.name, st.selected == s.name, s.name.eq_ignore_ascii_case(current));
+                        let resp = row.edit.response;
+                        if row.clicks > 0 {
                             st.selected = s.name.clone();
                         }
-                        resp.context_menu(|ui| {
-                            if ui.add_enabled(!s.name.eq_ignore_ascii_case(current), egui::Button::new(crate::tl!("Set Current"))).clicked() {
+                        Menu::context(s.name.clone(), &resp).id_salt(("dimstyle", &s.name)).show(ui, |ui, _| {
+                            if MenuItem::new(crate::tl!("Set Current")).enabled(!s.name.eq_ignore_ascii_case(current)).show(ui).ran {
                                 actions.push(("dimstyle.current", json!({ "name": s.name })));
-                                ui.close();
                             }
-                            if ui.button(crate::tl!("Rename")).clicked() {
+                            if MenuItem::new(crate::tl!("Rename")).show(ui).ran {
                                 st.renaming = Some((s.name.clone(), s.name.clone()));
-                                ui.close();
                             }
-                            if ui.add_enabled(deletable(&s.name, current, &used), egui::Button::new(crate::tl!("Delete"))).clicked() {
+                            if MenuItem::new(crate::tl!("Delete")).enabled(deletable(&s.name, current, &used)).show(ui).ran {
                                 actions.push(("dimstyle.delete", json!({ "name": s.name })));
-                                ui.close();
                             }
                         });
                         if s.name.eq_ignore_ascii_case(current) && !overrides.is_empty() {
                             ui.horizontal(|ui| {
                                 ui.add_space(14.0);
-                                let resp = ui.selectable_label(st.selected == OVERRIDES, crate::tl!("<style overrides>"));
-                                if resp.clicked() {
+                                let row = crate::dialogs::choice(ui, crate::tl!("<style overrides>"), st.selected == OVERRIDES, false);
+                                let resp = row.edit.response;
+                                if row.clicks > 0 {
                                     st.selected = OVERRIDES.into();
                                 }
-                                resp.context_menu(|ui| {
-                                    if ui.button(crate::tl!("Save to current style")).clicked() {
+                                Menu::context(crate::tl!("<style overrides>"), &resp).id_salt("overrides").show(ui, |ui, _| {
+                                    if MenuItem::new(crate::tl!("Save to current style")).show(ui).ran {
                                         let mut p = overrides.clone();
                                         p.insert("name".into(), json!(current));
                                         actions.push(("dimstyle", Value::Object(p)));
-                                        ui.close();
                                     }
-                                    if ui.button(crate::tl!("Delete")).clicked() {
+                                    if MenuItem::new(crate::tl!("Delete")).show(ui).ran {
                                         actions.push(("dimstyle.current", json!({ "name": current })));
-                                        ui.close();
                                     }
                                 });
                             });
@@ -285,24 +291,19 @@ fn list_page(
                     }
                 });
             });
-            let filter = egui::ComboBox::from_id_salt("dimstyle_list_filter")
-                .selected_text(if st.in_use_only { crate::tl!("Styles in use") } else { crate::tl!("All styles") })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut st.in_use_only, false, crate::tl!("All styles"));
-                    ui.selectable_value(&mut st.in_use_only, true, crate::tl!("Styles in use"));
-                });
-            filter.response.accessible_name(crate::tl!("List"));
+            let filters = [Entry::new(false, crate::tl!("All styles")), Entry::new(true, crate::tl!("Styles in use"))];
+            Select::new(crate::tl!("List"), Bind::bound(&mut st.in_use_only), &filters).show(ui);
             if let Some((from, to)) = &mut st.renaming {
                 let from = from.clone();
                 let mut done = false;
                 ui.horizontal(|ui| {
-                    let r = ui.add(egui::TextEdit::singleline(to).desired_width(120.0)).accessible_name(crate::tl!("Name"));
+                    let r = TextField::new(crate::tl!("Name"), Bind::bound(to)).limit(None).width_chars(13).submits().show(ui);
                     let name = to.trim().to_string();
                     // Only a name the rename takes: a refused one would leave the list on another
                     // style (one already called that).
                     let usable = !bad_name(&name) && d.dim_style(&name).is_none_or(|s| s.name.eq_ignore_ascii_case(&from));
-                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if ui.add_enabled(usable, egui::Button::new(crate::tl!("OK"))).clicked() || enter && usable {
+                    let enter = r.submitted;
+                    if Button::new(crate::tl!("OK")).enabled(usable).show(ui).clicked() || enter && usable {
                         if name != from {
                             actions.push(("dimstyle.rename", json!({ "from": from, "to": name })));
                             if st.selected == from {
@@ -329,44 +330,52 @@ fn list_page(
             } else {
                 crate::tf!("Preview of: {style}", style = st.selected)
             };
-            ui.label(RichText::new(label).strong());
+            Text::new(label.to_string()).role(TypeRole::BodyStrong).show(ui);
             preview(ui, d, &shown, vec2(320.0, 240.0));
-            ui.label(RichText::new(crate::tl!("Description")).strong());
-            ui.label(description(d, &st.selected, current, overrides));
+            Text::new(crate::tl!("Description")).role(TypeRole::BodyStrong).show(ui);
+            Text::new(description(d, &st.selected, current, overrides).to_string()).show(ui);
         });
         // The buttons.
         ui.vertical(|ui| {
-            let w = vec2(110.0, 22.0);
+            ui.set_width(110.0);
             let is_style = st.selected != OVERRIDES;
-            if ui
-                .add_enabled(is_style && !st.selected.eq_ignore_ascii_case(current), egui::Button::new(crate::tl!("Set Current")).min_size(w))
+            if Button::new(crate::tl!("Set Current"))
+                .enabled(is_style && !st.selected.eq_ignore_ascii_case(current))
+                .sizing(craft::ui::contract::Sizing::FillWidth)
+                .show(ui)
+                .response
                 .clicked()
             {
                 actions.push(("dimstyle.current", json!({ "name": st.selected })));
             }
-            if ui.add(egui::Button::new(crate::tl!("New...")).min_size(w)).clicked() {
+            if Button::new(crate::tl!("New...")).sizing(craft::ui::contract::Sizing::FillWidth).show(ui).clicked() {
                 st.start_with = if is_style { st.selected.clone() } else { current.to_string() };
                 st.new_name = new_name(d, &st.start_with);
                 st.new_annotative = d.dim_style(&st.start_with).is_some_and(|s| s.annotative);
                 st.page = Page::New;
             }
-            if ui.add_enabled(is_style, egui::Button::new(crate::tl!("Modify...")).min_size(w)).clicked()
+            if Button::new(crate::tl!("Modify...")).enabled(is_style).sizing(craft::ui::contract::Sizing::FillWidth).show(ui).clicked()
                 && let Some(s) = d.dim_style(&st.selected)
             {
                 start_edit(st, s.name.clone(), Target::Modify, style_json(s));
             }
-            if ui.add(egui::Button::new(crate::tl!("Override...")).min_size(w)).clicked()
+            if Button::new(crate::tl!("Override...")).sizing(craft::ui::contract::Sizing::FillWidth).show(ui).clicked()
                 && let Some(s) = d.dim_style(current)
             {
                 // The current settings: the style with the overrides it already has.
                 start_edit(st, s.name.clone(), Target::Override, style_json(&s.with_overrides(overrides)));
                 st.original = style_json(s);
             }
-            if ui.add(egui::Button::new(crate::tl!("Compare...")).min_size(w)).clicked() {
+            if Button::new(crate::tl!("Compare...")).sizing(craft::ui::contract::Sizing::FillWidth).show(ui).clicked() {
                 st.compare_with = current.to_string();
                 st.page = Page::Compare;
             }
-            if ui.add_enabled(is_style && deletable(&st.selected, current, &used), egui::Button::new(crate::tl!("Delete")).min_size(w)).clicked() {
+            if Button::new(crate::tl!("Delete"))
+                .enabled(is_style && deletable(&st.selected, current, &used))
+                .sizing(craft::ui::contract::Sizing::FillWidth)
+                .show(ui)
+                .clicked()
+            {
                 actions.push(("dimstyle.delete", json!({ "name": st.selected })));
             }
         });
@@ -429,36 +438,38 @@ fn shown(p: &DimProp, values: &Value) -> String {
 }
 
 fn new_page(ui: &mut egui::Ui, d: &Drawing, st: &mut State) {
-    egui::Grid::new("dimstyle_new").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
-        let name_label = ui.label(crate::tl!("New style name"));
-        ui.add(egui::TextEdit::singleline(&mut st.new_name).desired_width(220.0)).labelled_by(name_label.id);
+    egui::Grid::new("dimstyle_new").num_columns(2).min_col_width(122.0).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
+        let name_label = Text::new(crate::tl!("New style name")).show(ui);
+        TextField::new(crate::tl!("New style name"), Bind::bound(&mut st.new_name))
+            .limit(None)
+            .width_chars(25)
+            .show(ui)
+            .response
+            .labelled_by(name_label.id);
         ui.end_row();
-        let start_label = ui.label(crate::tl!("Start with"));
-        let start = egui::ComboBox::from_id_salt("dimstyle_start_with").selected_text(st.start_with.clone()).width(220.0).show_ui(ui, |ui| {
-            for s in &d.dim_styles {
-                ui.selectable_value(&mut st.start_with, s.name.clone(), &s.name);
-            }
-        });
+        let start_label = Text::new(crate::tl!("Start with")).show(ui);
+        let styles = d.dim_styles.iter().map(|s| Entry::new(s.name.clone(), s.name.clone())).collect::<Vec<_>>();
+        let start = Select::new(crate::tl!("Start with"), Bind::bound(&mut st.start_with), &styles).show(ui);
         start.response.labelled_by(start_label.id);
         ui.end_row();
         ui.label("");
-        ui.checkbox(&mut st.new_annotative, crate::tl!("Annotative"));
+        Checkbox::new(Bind::bound(&mut st.new_annotative)).label(crate::tl!("Annotative")).show(ui);
         ui.end_row();
     });
     let name = st.new_name.trim().to_string();
     let taken = d.dim_style(&name).is_some();
     if taken {
-        ui.label(RichText::new(crate::tl!("A dimension style with this name already exists.")).color(Tokens::get().text_dim));
+        Text::new(crate::tl!("A dimension style with this name already exists.")).shade(Shade::Muted).show(ui);
     }
     ui.add_space(8.0);
     ui.horizontal(|ui| {
-        if ui.add_enabled(!bad_name(&name) && !taken, egui::Button::new(crate::tl!("Continue"))).clicked() {
+        if Button::new(crate::tl!("Continue")).enabled(!bad_name(&name) && !taken).show(ui).clicked() {
             let mut values = d.dim_style(&st.start_with).map(style_json).unwrap_or_default();
             values.insert("name".into(), json!(name));
             values.insert("annotative".into(), json!(st.new_annotative));
             start_edit(st, name, Target::Create, values);
         }
-        if ui.button(crate::tl!("Cancel")).clicked() {
+        if Button::new(crate::tl!("Cancel")).show(ui).clicked() {
             st.page = Page::List;
             st.error = None;
         }
@@ -466,17 +477,13 @@ fn new_page(ui: &mut egui::Ui, d: &Drawing, st: &mut State) {
 }
 
 fn edit_page(ui: &mut egui::Ui, d: &Drawing, st: &mut State, actions: &mut Vec<(&'static str, Value)>) {
-    ui.horizontal(|ui| {
-        for i in 0..TABS {
-            ui.selectable_value(&mut st.tab, i, tab_label(i));
-        }
-    });
+    st.tab = crate::dialogs::page_tabs::<TABS>(ui, crate::tl!("Dimension Style"), st.tab, std::array::from_fn(tab_label));
     ui.separator();
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
             ui.set_width(360.0);
             egui::ScrollArea::vertical().id_salt(("dimstyle_tab", st.tab)).max_height(330.0).auto_shrink([false, true]).show(ui, |ui| {
-                egui::Grid::new(("dimstyle_fields", st.tab)).num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
+                egui::Grid::new(("dimstyle_fields", st.tab)).num_columns(2).min_col_width(142.0).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
                     fields(ui, d, st);
                 });
             });
@@ -490,7 +497,7 @@ fn edit_page(ui: &mut egui::Ui, d: &Drawing, st: &mut State, actions: &mut Vec<(
         ui.label(RichText::new(e.as_str()).color(Tokens::get().warn));
     }
     ui.horizontal(|ui| {
-        if ui.button(crate::tl!("OK")).clicked() {
+        if Button::new(crate::tl!("OK")).show(ui).clicked() {
             let changed: Map<String, Value> = st
                 .values
                 .iter()
@@ -523,7 +530,7 @@ fn edit_page(ui: &mut egui::Ui, d: &Drawing, st: &mut State, actions: &mut Vec<(
             }
             st.after_ok = Some(if st.target == Target::Override { OVERRIDES.into() } else { st.editing.clone() });
         }
-        if ui.button(crate::tl!("Cancel")).clicked() {
+        if Button::new(crate::tl!("Cancel")).show(ui).clicked() {
             st.page = Page::List;
         }
     });
@@ -550,11 +557,11 @@ fn fields(ui: &mut egui::Ui, d: &Drawing, st: &mut State) {
                 let alt = p.field == "altPost";
                 let (lp_, ls_) = if alt { ("Alt prefix", "Alt suffix") } else { ("Dim prefix", "Dim suffix") };
                 let (mut pre2, mut suf2) = (pre.clone(), suf.clone());
-                let pre_label = ui.label(crate::i18n::t(lp_));
-                ui.add(egui::TextEdit::singleline(&mut pre2).desired_width(160.0)).labelled_by(pre_label.id);
+                let pre_label = Text::new(crate::i18n::t(lp_).to_string()).show(ui);
+                TextField::new(crate::i18n::t(lp_), Bind::bound(&mut pre2)).limit(None).width_chars(18).show(ui).response.labelled_by(pre_label.id);
                 ui.end_row();
-                let suf_label = ui.label(crate::i18n::t(ls_));
-                ui.add(egui::TextEdit::singleline(&mut suf2).desired_width(160.0)).labelled_by(suf_label.id);
+                let suf_label = Text::new(crate::i18n::t(ls_).to_string()).show(ui);
+                TextField::new(crate::i18n::t(ls_), Bind::bound(&mut suf2)).limit(None).width_chars(18).show(ui).response.labelled_by(suf_label.id);
                 ui.end_row();
                 if pre2 != pre || suf2 != suf {
                     st.values.insert(p.field.into(), json!(join_post(&pre2, &suf2)));
@@ -565,15 +572,15 @@ fn fields(ui: &mut egui::Ui, d: &Drawing, st: &mut State) {
             "zeroSuppression" | "altZeroSuppression" | "tolZeroSuppression" | "angularZeroSuppression" => {
                 let bits = st.values.get(p.field).and_then(Value::as_u64).unwrap_or(0);
                 let (lead, trail) = if p.field == "angularZeroSuppression" { (1, 2) } else { (4, 8) };
-                ui.label(crate::i18n::t(p.label));
+                Text::new(crate::i18n::t(p.label).to_string()).show(ui);
                 let mut b = bits;
                 ui.horizontal(|ui| {
                     let mut l = b & lead != 0;
                     let mut t = b & trail != 0;
-                    if ui.checkbox(&mut l, crate::tl!("Leading")).changed() {
+                    if Checkbox::new(Bind::bound(&mut l)).label(crate::tl!("Leading")).show(ui).response.changed() {
                         b ^= lead;
                     }
-                    if ui.checkbox(&mut t, crate::tl!("Trailing")).changed() {
+                    if Checkbox::new(Bind::bound(&mut t)).label(crate::tl!("Trailing")).show(ui).response.changed() {
                         b ^= trail;
                     }
                 });
@@ -585,7 +592,7 @@ fn fields(ui: &mut egui::Ui, d: &Drawing, st: &mut State) {
             }
             _ => {}
         }
-        let label = ui.label(crate::i18n::t(p.label));
+        let label = Text::new(crate::i18n::t(p.label).to_string()).show(ui);
         let id = ("dimstyle_field", &st.editing, p.field);
         // A per-end arrowhead left empty shows the one DIMBLK draws.
         let cur = if p.kind == DimPropKind::Arrow {
@@ -615,34 +622,32 @@ fn fields(ui: &mut egui::Ui, d: &Drawing, st: &mut State) {
             }
             DimPropKind::Bool => {
                 let mut b = cur.as_bool().unwrap_or(false);
-                ui.checkbox(&mut b, "").changed().then(|| json!(b))
+                Checkbox::new(Bind::bound(&mut b)).label("").show(ui).response.changed().then(|| json!(b))
             }
             DimPropKind::Color => {
                 let c = serde_json::from_value::<cadcraft_color::Color>(cur.clone()).unwrap_or(cadcraft_color::Color::ByBlock);
-                let mut out = None;
-                egui::ComboBox::from_id_salt(id).selected_text(crate::i18n::t(&c.name())).width(160.0).show_ui(ui, |ui| {
-                    for (n, aci) in [
-                        ("ByBlock", 0),
-                        ("ByLayer", 256),
-                        ("Red", 1),
-                        ("Yellow", 2),
-                        ("Green", 3),
-                        ("Cyan", 4),
-                        ("Blue", 5),
-                        ("Magenta", 6),
-                        ("White", 7),
-                    ] {
-                        if ui
-                            .selectable_label(c.to_aci() == aci && c.name() == cadcraft_color::Color::from_aci(aci).name(), crate::i18n::t(n))
-                            .clicked()
-                        {
-                            out = serde_json::to_value(cadcraft_color::Color::from_aci(aci)).ok();
-                        }
-                    }
-                });
-                out
+                let colors = [
+                    ("ByBlock", 0),
+                    ("ByLayer", 256),
+                    ("Red", 1),
+                    ("Yellow", 2),
+                    ("Green", 3),
+                    ("Cyan", 4),
+                    ("Blue", 5),
+                    ("Magenta", 6),
+                    ("White", 7),
+                ]
+                .map(|(name, aci)| Entry::new(cadcraft_color::Color::from_aci(aci), crate::i18n::t(name)));
+                let mut picked = c;
+                Select::new(crate::i18n::t(p.label), Bind::bound(&mut picked), &colors)
+                    .id(egui::Id::unique(id))
+                    .unlisted_label(crate::i18n::t(&c.name()).to_string())
+                    .show(ui);
+                if picked == c { None } else { serde_json::to_value(picked).ok() }
             }
-            DimPropKind::TextStyle => combo(ui, egui::Id::unique(id), &cur, d.text_styles.iter().map(|s| (json!(s.name), s.name.clone())).collect()),
+            DimPropKind::TextStyle => {
+                combo(ui, egui::Id::unique(id), p.label, &cur, d.text_styles.iter().map(|s| (json!(s.name), s.name.clone())).collect())
+            }
             DimPropKind::Linetype => {
                 let mut names = vec![(json!(""), crate::i18n::t("ByBlock").to_string())];
                 names.extend(
@@ -651,15 +656,15 @@ fn fields(ui: &mut egui::Ui, d: &Drawing, st: &mut State) {
                         .filter(|l| !l.name.eq_ignore_ascii_case("ByLayer") && !l.name.eq_ignore_ascii_case("ByBlock"))
                         .map(|l| (json!(l.name), l.name.clone())),
                 );
-                combo(ui, egui::Id::unique(id), &cur, names)
+                combo(ui, egui::Id::unique(id), p.label, &cur, names)
             }
             DimPropKind::Precision => {
                 let options = dim_options(p, &Value::Object(st.values.clone())).into_iter().map(|o| (o.value, o.label)).collect();
-                combo(ui, egui::Id::unique(id), &cur, options)
+                combo(ui, egui::Id::unique(id), p.label, &cur, options)
             }
             _ => {
                 let options = p.kind.options().into_iter().map(|o| (o.value, crate::i18n::t(&o.label).to_string())).collect();
-                combo(ui, egui::Id::unique(id), &cur, options)
+                combo(ui, egui::Id::unique(id), p.label, &cur, options)
             }
         });
         let new = new.map(|v| match (p.field, v.as_str()) {
@@ -675,20 +680,12 @@ fn fields(ui: &mut egui::Ui, d: &Drawing, st: &mut State) {
 }
 
 /// A drop-down of `options` (value, label) showing `cur`'s label; the value picked.
-fn combo(ui: &mut egui::Ui, id: egui::Id, cur: &Value, options: Vec<(Value, String)>) -> Option<Value> {
-    let shown = options
-        .iter()
-        .find(|(v, _)| v == cur)
-        .map_or_else(|| cur.as_str().map(str::to_string).unwrap_or_else(|| cur.to_string()), |(_, l)| l.clone());
-    let mut out = None;
-    egui::ComboBox::from_id_salt(id).selected_text(shown).width(160.0).show_ui(ui, |ui| {
-        for (v, label) in options {
-            if ui.selectable_label(v == *cur, label).clicked() {
-                out = Some(v);
-            }
-        }
-    });
-    out
+fn combo(ui: &mut egui::Ui, id: egui::Id, label: &str, cur: &Value, options: Vec<(Value, String)>) -> Option<Value> {
+    let entries = options.into_iter().map(|(v, text)| Entry::new(v, text)).collect::<Vec<_>>();
+    let mut value = cur.clone();
+    let fallback = cur.as_str().map_or_else(|| cur.to_string(), str::to_owned);
+    Select::new(crate::i18n::t(label).to_string(), Bind::bound(&mut value), &entries).id(id).unlisted_label(fallback).show(ui);
+    (value != *cur).then_some(value)
 }
 
 fn compare_page(ui: &mut egui::Ui, d: &Drawing, st: &mut State, current: &str, overrides: &Map<String, Value>) {
@@ -701,19 +698,12 @@ fn compare_page(ui: &mut egui::Ui, d: &Drawing, st: &mut State, current: &str, o
         st.selected = current.to_string();
     }
     ui.horizontal(|ui| {
-        let compare_label = ui.label(crate::tl!("Compare"));
-        let a = egui::ComboBox::from_id_salt("dimstyle_compare_a").selected_text(st.selected.clone()).show_ui(ui, |ui| {
-            for n in &names {
-                ui.selectable_value(&mut st.selected, n.clone(), n);
-            }
-        });
+        let compare_label = Text::new(crate::tl!("Compare")).show(ui);
+        let choices = names.into_iter().map(|n| Entry::new(n.clone(), n)).collect::<Vec<_>>();
+        let a = Select::new(crate::tl!("Compare"), Bind::bound(&mut st.selected), &choices).show(ui);
         a.response.labelled_by(compare_label.id);
-        let with_label = ui.label(crate::tl!("With"));
-        let b = egui::ComboBox::from_id_salt("dimstyle_compare_b").selected_text(st.compare_with.clone()).show_ui(ui, |ui| {
-            for n in &names {
-                ui.selectable_value(&mut st.compare_with, n.clone(), n);
-            }
-        });
+        let with_label = Text::new(crate::tl!("With")).show(ui);
+        let b = Select::new(crate::tl!("With"), Bind::bound(&mut st.compare_with), &choices).show(ui);
         b.response.labelled_by(with_label.id);
     });
     let style = |n: &str| {
@@ -727,29 +717,33 @@ fn compare_page(ui: &mut egui::Ui, d: &Drawing, st: &mut State, current: &str, o
     let (a, b) = (style(&st.selected), style(&st.compare_with));
     let same = st.selected == st.compare_with;
     let rows: Vec<&DimProp> = DIM_PROPS.iter().filter(|p| same || dim_value(p, &a) != dim_value(p, &b)).collect();
-    ui.label(if same { crate::tf!("All properties of {style}", style = st.selected) } else { crate::tf!("{count} differences", count = rows.len()) });
+    Text::new(
+        (if same { crate::tf!("All properties of {style}", style = st.selected) } else { crate::tf!("{count} differences", count = rows.len()) })
+            .to_string(),
+    )
+    .show(ui);
     egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-        egui::Grid::new("dimstyle_compare").num_columns(4).striped(true).spacing(vec2(12.0, 4.0)).show(ui, |ui| {
-            ui.label(RichText::new(crate::tl!("Description")).strong());
-            ui.label(RichText::new(crate::tl!("Variable")).strong());
-            ui.label(RichText::new(&st.selected).strong());
+        egui::Grid::new("dimstyle_compare").num_columns(4).min_col_width(136.0).striped(true).spacing(vec2(12.0, 4.0)).show(ui, |ui| {
+            Text::new(crate::tl!("Description")).role(TypeRole::BodyStrong).show(ui);
+            Text::new(crate::tl!("Variable")).role(TypeRole::BodyStrong).show(ui);
+            Text::new(st.selected.to_string()).role(TypeRole::BodyStrong).show(ui);
             if !same {
-                ui.label(RichText::new(&st.compare_with).strong());
+                Text::new(st.compare_with.to_string()).role(TypeRole::BodyStrong).show(ui);
             }
             ui.end_row();
             for p in rows {
                 let var = cadcraft_engine::doc::DIMVARS.iter().find(|(_, f)| *f == p.field).map_or("", |(v, _)| *v);
-                ui.label(crate::i18n::t(p.label));
-                ui.label(var);
-                ui.label(shown(p, &a));
+                Text::new(crate::i18n::t(p.label).to_string()).show(ui);
+                Text::new(var.to_string()).show(ui);
+                Text::new(shown(p, &a).to_string()).show(ui);
                 if !same {
-                    ui.label(shown(p, &b));
+                    Text::new(shown(p, &b).to_string()).show(ui);
                 }
                 ui.end_row();
             }
         });
     });
-    if ui.button(crate::tl!("Close")).clicked() {
+    if Button::new(crate::tl!("Close comparison")).painted(crate::tl!("Close")).show(ui).clicked() {
         st.page = Page::List;
     }
 }

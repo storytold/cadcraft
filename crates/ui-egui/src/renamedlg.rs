@@ -1,7 +1,14 @@
 //! Browse named drawing objects and apply the registered RENAME command.
-use crate::{CadApp, theme::Tokens};
+
 use cadcraft_doc::Drawing;
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Bind, Props as _, Show};
+use craft::ui::dialog::Dialog;
+use craft::ui::display::Text;
+use craft::ui::text::TextField;
 use serde_json::json;
+
+use crate::{CadApp, theme::Tokens};
 
 const TABLES: &[(&str, &str)] = &[
     ("block", "Blocks"),
@@ -88,47 +95,57 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     };
     let mut apply = false;
     let mut close = false;
-    egui::Window::new(crate::tl!("Rename")).id(egui::Id::unique("rename_objects")).open(open).show(ctx, |ui| {
-        ui.columns(2, |cols| {
-            for &(table, label) in TABLES {
-                if cols[0].selectable_label(st.table == table, crate::i18n::t(label)).clicked() && st.table != table {
-                    st.table = table;
-                    st.selected.clear();
-                    st.new_name.clear();
-                    st.filter.clear();
-                    st.error = None;
-                }
-            }
-            let ui = &mut cols[1];
-            let label = ui.label(crate::tl!("Filter"));
-            ui.text_edit_singleline(&mut st.filter).labelled_by(label.id);
-            let entries = names(d, st.table, &st.filter);
-            if !entries.contains(&st.selected.as_str()) {
-                st.selected.clear();
-                st.new_name.clear();
-            }
-            egui::ScrollArea::vertical().max_height(220.).show(ui, |ui| {
-                for name in entries {
-                    if ui.selectable_label(st.selected == name, name).clicked() {
-                        st.selected = name.to_owned();
-                        st.new_name = name.to_owned();
+    crate::dialogs::tool(
+        ctx,
+        egui::Id::unique("rename_objects"),
+        Dialog::new(crate::tl!("Rename")).opened(Bind::bound(open)).resizable(true),
+        |ui| {
+            ui.columns(2, |cols| {
+                for &(table, label) in TABLES {
+                    if crate::dialogs::choice(&mut cols[0], crate::i18n::t(label), st.table == table, false).clicks > 0 && st.table != table {
+                        st.table = table;
+                        st.selected.clear();
+                        st.new_name.clear();
+                        st.filter.clear();
                         st.error = None;
                     }
                 }
+                let ui = &mut cols[1];
+                let label = Text::new(crate::tl!("Filter")).show(ui);
+                TextField::new(crate::tl!("Filter"), Bind::bound(&mut st.filter))
+                    .limit(None)
+                    .keeps_on_escape()
+                    .show(ui)
+                    .response
+                    .labelled_by(label.id);
+                let entries = names(d, st.table, &st.filter);
+                if !entries.contains(&st.selected.as_str()) {
+                    st.selected.clear();
+                    st.new_name.clear();
+                }
+                egui::ScrollArea::vertical().max_height(220.).show(ui, |ui| {
+                    for name in entries {
+                        if crate::dialogs::choice(ui, name, st.selected == name, false).clicks > 0 {
+                            st.selected = name.to_owned();
+                            st.new_name = name.to_owned();
+                            st.error = None;
+                        }
+                    }
+                });
             });
-        });
-        let label = ui.label(crate::tl!("New name"));
-        let edit = ui.text_edit_singleline(&mut st.new_name).labelled_by(label.id);
-        if let Some(msg) = &st.error {
-            ui.colored_label(Tokens::get().warn, msg);
-        }
-        ui.horizontal(|ui| {
-            let ready = !st.selected.is_empty() && !st.new_name.trim().is_empty() && st.new_name.trim() != st.selected;
-            apply = ui.add_enabled(ready, egui::Button::new(crate::tl!("Rename"))).clicked()
-                || (ready && edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-            close = ui.button(crate::tl!("Close")).clicked();
-        });
-    });
+            let label = Text::new(crate::tl!("New name")).show(ui);
+            let edit = TextField::new(crate::tl!("New name"), Bind::bound(&mut st.new_name)).limit(None).submits().show(ui);
+            edit.response.labelled_by(label.id);
+            if let Some(msg) = &st.error {
+                ui.colored_label(Tokens::get().warn, msg);
+            }
+            ui.horizontal(|ui| {
+                let ready = !st.selected.is_empty() && !st.new_name.trim().is_empty() && st.new_name.trim() != st.selected;
+                apply = Button::new(crate::tl!("Rename")).enabled(ready).show(ui).clicked() || (ready && edit.submitted);
+                close = Button::new(crate::tl!("Close")).show(ui).clicked();
+            });
+        },
+    );
     if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         *open = false;
     }

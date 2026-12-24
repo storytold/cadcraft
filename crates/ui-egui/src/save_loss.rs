@@ -12,14 +12,13 @@
 
 use std::collections::BTreeMap;
 
-use egui::{RichText, vec2};
-use serde_json::{Value, json};
-
 use cadcraft_engine::autosave::isavebak;
 use cadcraft_engine::cmd::file::{Version, backup_path, drawing_version, loss_on_save, save_keeps_current};
+use craft::ui::dialog::Prompt;
+use craft::ui::sections::DialogRole;
+use serde_json::{Value, json};
 
 use crate::CadApp;
-use crate::theme::Tokens;
 
 /// How many object types the warning lists; a file can name as many as it likes.
 const MAX_LISTED: usize = 8;
@@ -155,54 +154,44 @@ fn keeps_hint(path: &std::path::Path, lost: &BTreeMap<String, usize>, version: V
 }
 
 /// The warning, while a save waits for an answer. Cancel is what Escape does.
-pub fn prompt(app: &mut CadApp, ctx: &egui::Context) {
-    let Some(pending) = app.save_loss.clone() else { return };
-    let t = Tokens::get();
+pub fn prompt(app: &mut CadApp, ui: &mut egui::Ui) {
+    let Some(pending) = app.save_loss.as_ref() else { return };
     let path = std::path::Path::new(pending.path());
     let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| pending.path().to_string());
     let backup = backup_path(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut choice = None;
-    crate::modal::instant(ctx, egui::Id::unique("cc_save_loss_prompt")).show(ctx, |ui| {
-        ui.set_width(420.0);
-        ui.label(RichText::new(crate::tf!("Saving {name} will remove content", name = file)).strong());
-        ui.add_space(4.0);
-        ui.label(crate::tf!("This format can't keep these objects yet: {objects}.", objects = pending.summary()));
-        let keeps = match keeps_hint(path, &pending.loss.lost, pending.version) {
-            Keeps::Dxf2007 => crate::tl!("DXF 2007 and later keep them. Use Save As to keep them in the drawing."),
-            Keeps::Dxf2013 => crate::tl!("DXF 2013 and later keep them. Use Save As to keep them in the drawing."),
-            Keeps::Dxf2010 => crate::tl!("DXF 2010 and earlier keep them. Use Save As to keep them in the drawing."),
-            Keeps::Dxf => crate::tl!("DXF keeps them. Use Save As to keep them in the drawing."),
-        };
-        ui.label(RichText::new(keeps).color(t.text_dim));
-        let on_disk = if save_keeps_current(path) {
-            crate::tf!("The current file is kept as {name} until the next save.", name = backup)
-        } else if isavebak() {
-            crate::tf!("The current file doesn't look whole, so {name} stays as it is and the current file will be replaced.", name = backup)
-        } else {
-            crate::tl!("Backup copies are off, so the current file will be replaced.").to_string()
-        };
-        ui.label(RichText::new(on_disk).color(t.text_dim));
-        ui.add_space(10.0);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let size = vec2(96.0, 22.0);
-            let save_as = ui.add(egui::Button::new(RichText::new(crate::tl!("Save As...")).color(t.text)).fill(t.accent).min_size(size));
-            if save_as.clicked() {
-                choice = Some(Choice::SaveAs);
-            }
-            if ui.add(egui::Button::new(crate::tl!("Cancel")).min_size(size)).clicked() {
-                choice = Some(Choice::Cancel);
-            }
-            if ui.add(egui::Button::new(crate::tl!("Save Anyway")).min_size(size)).clicked() {
-                choice = Some(Choice::SaveAnyway);
-            }
-        });
-        if crate::framework::escape_pressed(ui.ctx()) {
-            choice = Some(Choice::Cancel);
-        }
-    });
+    let keeps = match keeps_hint(path, &pending.loss.lost, pending.version) {
+        Keeps::Dxf2007 => crate::tl!("DXF 2007 and later keep them. Use Save As to keep them in the drawing."),
+        Keeps::Dxf2013 => crate::tl!("DXF 2013 and later keep them. Use Save As to keep them in the drawing."),
+        Keeps::Dxf2010 => crate::tl!("DXF 2010 and earlier keep them. Use Save As to keep them in the drawing."),
+        Keeps::Dxf => crate::tl!("DXF keeps them. Use Save As to keep them in the drawing."),
+    };
+    let on_disk = if save_keeps_current(path) {
+        crate::tf!("The current file is kept as {name} until the next save.", name = backup)
+    } else if isavebak() {
+        crate::tf!("The current file doesn't look whole, so {name} stays as it is and the current file will be replaced.", name = backup)
+    } else {
+        crate::tl!("Backup copies are off, so the current file will be replaced.").to_string()
+    };
+    let prompt = Prompt::new(
+        crate::tf!("Saving {name} will remove content", name = file),
+        crate::tf!("This format can't keep these objects yet: {objects}.", objects = pending.summary()),
+    )
+    .paragraph(keeps)
+    .note(on_disk);
+    let choice = crate::modal::save_choice(
+        ui,
+        "cc_save_loss_prompt",
+        pending.loss.uid,
+        prompt,
+        [
+            (Choice::SaveAs, crate::tl!("Save As..."), DialogRole::Accept),
+            (Choice::SaveAnyway, crate::tl!("Save Anyway"), DialogRole::Destructive),
+            (Choice::Cancel, crate::tl!("Cancel"), DialogRole::Cancel),
+        ],
+    );
     if let Some(c) = choice {
         app.answer_save_loss(c);
-        ctx.request_repaint();
+        ui.ctx().request_repaint();
     }
 }
 

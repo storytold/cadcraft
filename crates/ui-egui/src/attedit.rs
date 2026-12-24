@@ -5,7 +5,14 @@
 //! JSON calls never open the dialog.
 
 use cadcraft_engine::doc::{Drawing, EntityKind, Handle};
-use egui::{RichText, vec2};
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Bind, Props as _, Show as _};
+use craft::ui::dialog::Dialog;
+use craft::ui::display::{Shade, Text};
+use craft::ui::runtime::focus::FocusRequest;
+use craft::ui::style::TypeRole;
+use craft::ui::text::TextField;
+use egui::vec2;
 use serde_json::{Map, Value, json};
 
 use crate::CadApp;
@@ -196,42 +203,45 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let t = Tokens::get();
     let mut choice: Option<&str> = None;
     let st = &mut app.attedit;
-    egui::Window::new(crate::tl!("Attribute Editor"))
-        .id(egui::Id::unique("Attribute Editor"))
-        .open(open)
-        .collapsible(false)
-        .resizable(true)
-        .default_width(460.0)
-        .pivot(egui::Align2::CENTER_CENTER)
-        .default_pos(ctx.content_rect().center())
-        .show(ctx, |ui| {
+    crate::dialogs::placed_tool(
+        ctx,
+        egui::Id::unique("Attribute Editor"),
+        Dialog::new(crate::tl!("Attribute Editor")).opened(Bind::bound(open)).resizable(true),
+        |ui| {
+            ui.set_min_width(460.0_f32.min(ui.available_width()));
             ui.horizontal(|ui| {
-                ui.label(RichText::new(crate::tl!("Block:")).color(t.text_dim));
-                ui.label(&st.block);
+                Text::new(crate::tl!("Block:")).shade(Shade::Muted).show(ui);
+                Text::new(st.block.to_string()).show(ui);
             });
             ui.add_space(6.0);
             egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                 egui::Grid::new("attedit-rows").num_columns(3).striped(true).spacing(vec2(12.0, 4.0)).show(ui, |ui| {
-                    ui.label(RichText::new(crate::tl!("Tag")).color(t.text_dim));
-                    ui.label(RichText::new(crate::tl!("Prompt")).color(t.text_dim));
-                    ui.label(RichText::new(crate::tl!("Value")).color(t.text_dim));
+                    Text::new(crate::tl!("Tag")).shade(Shade::Muted).show(ui);
+                    Text::new(crate::tl!("Prompt")).shade(Shade::Muted).show(ui);
+                    Text::new(crate::tl!("Value")).shade(Shade::Muted).show(ui);
                     ui.end_row();
                     for (i, r) in st.rows.iter_mut().enumerate() {
                         let current = st.current == Some(i);
                         let tag = if r.invisible { format!("{} ({})", r.tag, crate::i18n::t("invisible")) } else { r.tag.clone() };
-                        let tag_label = ui.label(if current { RichText::new(tag).strong() } else { RichText::new(tag) });
-                        ui.label(&r.prompt);
-                        let edit = if r.multiline || r.value.contains(['\n', '\r']) {
-                            egui::TextEdit::multiline(&mut r.typed).desired_rows(2)
-                        } else {
-                            egui::TextEdit::singleline(&mut r.typed)
-                        };
-                        let resp = ui.add_enabled(r.editable, edit.desired_width(220.0)).labelled_by(tag_label.id);
-                        if resp.has_focus() {
-                            st.current = Some(i);
+                        let caption = Text::new(tag.clone());
+                        let tag_label = if current { caption.role(TypeRole::BodyStrong) } else { caption }.show(ui);
+                        Text::new(r.prompt.to_string()).show(ui);
+                        let mut edit = TextField::new(tag, Bind::bound(&mut r.typed))
+                            .id_salt(("attedit", st.doc, st.handle, i))
+                            .enabled(r.editable)
+                            .width_chars(25)
+                            .limit(None);
+                        if r.multiline || r.value.contains(['\n', '\r']) {
+                            edit = edit.lines(2);
                         }
                         if current && st.focus {
-                            resp.request_focus();
+                            edit = edit.request_focus(FocusRequest::Take);
+                        }
+                        let resp = edit.show(ui).response.labelled_by(tag_label.id);
+                        if !st.focus && craft::ui::runtime::focus::is_focused(ui.ctx(), resp.id) {
+                            st.current = Some(i);
+                        }
+                        if current && st.focus && !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {
                             resp.scroll_to_me(Some(egui::Align::Center));
                             st.focus = false;
                         }
@@ -249,17 +259,18 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let dirty = !changed(&st.rows).is_empty();
-                if ui.button(crate::tl!("OK")).clicked() {
+                if Button::new(crate::tl!("OK")).show(ui).clicked() {
                     choice = Some("ok");
                 }
-                if ui.button(crate::tl!("Cancel")).clicked() {
+                if Button::new(crate::tl!("Cancel")).show(ui).clicked() {
                     choice = Some("cancel");
                 }
-                if ui.add_enabled(dirty, egui::Button::new(crate::tl!("Apply"))).clicked() {
+                if Button::new(crate::tl!("Apply")).enabled(dirty).show(ui).clicked() {
                     choice = Some("apply");
                 }
             });
-        });
+        },
+    );
     match choice {
         Some("ok") => {
             if apply(app) {

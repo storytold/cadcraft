@@ -22,6 +22,14 @@ use cadcraft_engine::Input;
 use cadcraft_engine::doc::{Block, Drawing, Entity, EntityKind, HatchLoop, Insert, MAX_BLOCK_DEPTH};
 use cadcraft_engine::geom::{Bounds2, Vec2};
 use cadcraft_engine::render::{DisplayList, Kind, Options, build_entities};
+use craft::ui::buttons::Button;
+use craft::ui::buttons::ToggleButton;
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, Entry, Props, Show, Sizing};
+use craft::ui::display::{Shade, Text};
+use craft::ui::pickers::Select;
+use craft::ui::style::TypeRole;
+use craft::ui::text::{NumberField, NumberFit, TextField};
 use egui::{Color32, Pos2, RichText, Sense, Stroke, vec2};
 use serde_json::{Value, json};
 
@@ -841,31 +849,30 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
     }
 
     ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui.add_space(8.0);
-        for (tab, label) in [(Tab::Current, crate::tl!("Current Drawing")), (Tab::Libraries, crate::tl!("Libraries"))] {
-            if ui.selectable_label(st.tab == tab, label).clicked() {
-                st.tab = tab;
-            }
-        }
-    });
+    let page = crate::dialogs::page_tabs(
+        ui,
+        crate::tl!("Blocks"),
+        usize::from(st.tab == Tab::Libraries),
+        [crate::tl!("Current Drawing"), crate::tl!("Libraries")],
+    );
+    st.tab = if page == 1 { Tab::Libraries } else { Tab::Current };
     if st.tab == Tab::Libraries {
         libraries_bar(ui, &mut st, &mut act);
     }
     ui.horizontal(|ui| {
         ui.add_space(8.0);
         let w = (ui.available_width() - 150.0).max(80.0);
-        ui.add(egui::TextEdit::singleline(&mut st.filter).hint_text(crate::tl!("Filter")).desired_width(w));
-        let view_label = ui.label(crate::tl!("View"));
-        egui::ComboBox::from_id_salt("blocks-view")
-            .selected_text(st.view.label())
-            .show_ui(ui, |ui| {
-                for v in View::ALL {
-                    ui.selectable_value(&mut st.view, v, v.label());
-                }
-            })
-            .response
-            .labelled_by(view_label.id);
+        ui.allocate_ui(vec2(w, 0.0), |ui| {
+            TextField::new(crate::tl!("Filter"), Bind::bound(&mut st.filter))
+                .limit(None)
+                .placeholder(crate::tl!("Filter"))
+                .sizing(Sizing::FillWidth)
+                .keeps_on_escape()
+                .show(ui)
+        });
+        let view_label = Text::new(crate::tl!("View")).show(ui);
+        let modes = View::ALL.map(|v| Entry::new(v, v.label()));
+        Select::new(crate::tl!("View"), Bind::bound(&mut st.view), &modes).show(ui).response.labelled_by(view_label.id);
     });
     ui.add_space(4.0);
 
@@ -911,7 +918,7 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
                     (_, Tab::Current, _, true) => crate::tl!("This drawing has no blocks.").to_string(),
                     _ => crate::tl!("No block matches the filter.").to_string(),
                 };
-                ui.label(RichText::new(msg).color(t.text_dim));
+                Text::new(msg.to_string()).shade(Shade::Muted).show(ui);
             });
             return;
         }
@@ -1038,11 +1045,13 @@ fn libraries_bar(ui: &mut egui::Ui, st: &mut State, act: &mut Option<Act>) {
     let t = crate::theme::Tokens::get();
     ui.horizontal(|ui| {
         ui.add_space(8.0);
-        if ui.button(crate::tl!("Open Library...")).on_hover_text(crate::tl!("Add a drawing file as a block library")).clicked() {
+        if Button::new(crate::tl!("Open Library...")).show(ui).response.on_hover_text(crate::tl!("Add a drawing file as a block library")).clicked() {
             *act = Some(Act::PickLibrary);
         }
-        if ui
-            .add_enabled(st.library.is_some() && !st.reading, egui::Button::new(crate::tl!("Refresh")))
+        if Button::new(crate::tl!("Refresh"))
+            .enabled(st.library.is_some() && !st.reading)
+            .show(ui)
+            .response
             .on_hover_text(crate::tl!("Read the library again"))
             .clicked()
         {
@@ -1053,12 +1062,20 @@ fn libraries_bar(ui: &mut egui::Ui, st: &mut State, act: &mut Option<Act>) {
     });
     ui.horizontal(|ui| {
         ui.add_space(8.0);
-        let label = ui.label(crate::tl!("Folder or file"));
+        let label = Text::new(crate::tl!("Folder or file")).show(ui);
         let w = (ui.available_width() - 70.0).max(60.0);
-        let edit = ui.add(egui::TextEdit::singleline(&mut st.new_library).desired_width(w)).labelled_by(label.id);
+        let edit = ui
+            .allocate_ui(vec2(w, 0.0), |ui| {
+                TextField::new(crate::tl!("Folder or file"), Bind::bound(&mut st.new_library))
+                    .limit(None)
+                    .sizing(Sizing::FillWidth)
+                    .submits()
+                    .show(ui)
+            })
+            .inner;
+        edit.response.labelled_by(label.id);
         let typed = !st.new_library.trim().is_empty();
-        let add = ui.add_enabled(typed, egui::Button::new(crate::tl!("Add"))).clicked()
-            || (typed && edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+        let add = Button::new(crate::tl!("Add")).enabled(typed).show(ui).clicked() || (typed && edit.submitted);
         if add {
             *act = Some(Act::AddLibrary(st.new_library.trim().to_string()));
         }
@@ -1073,12 +1090,13 @@ fn libraries_bar(ui: &mut egui::Ui, st: &mut State, act: &mut Option<Act>) {
                 ui.add_space(8.0);
                 let on = st.library.as_deref() == Some(path.as_str());
                 let w = (ui.available_width() - 34.0).max(40.0);
-                let row = ui.add_sized([w, 20.0], egui::Button::selectable(on, short(path)).frame_when_inactive(false).truncate());
-                if row.on_hover_text(path).clicked() && !on {
+                let (rect, _) = ui.allocate_exact_size(vec2(w, 24.0), egui::Sense::hover());
+                let row = ToggleButton::new(short(path).to_owned(), Bind::given(on)).id_salt(path).tooltip(path.clone()).show_at(ui, rect);
+                if row.clicks > 0 && !on {
                     st.library = Some(path.clone());
                     st.selected = None;
                 }
-                let remove = ui.small_button("×").on_hover_text(crate::tl!("Remove from the list"));
+                let remove = Button::new("×").size(craft::theme::ControlSize::Sm).show(ui).response.on_hover_text(crate::tl!("Remove from the list"));
                 remove.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} {}", crate::tl!("Remove"), short(path))));
                 if remove.clicked() {
                     *act = Some(Act::RemoveLibrary(path.clone()));
@@ -1098,11 +1116,11 @@ fn libraries_bar(ui: &mut egui::Ui, st: &mut State, act: &mut Option<Act>) {
 fn gallery(ui: &mut egui::Ui, view: View, items: &[&Item], act: &mut Option<Act>, selected: &mut Option<String>, painting: &mut Painting<'_>) {
     let t = crate::theme::Tokens::get();
     let on_menu = |ui: &mut egui::Ui, item: &Item, act: &mut Option<Act>| {
-        if ui.button(crate::tl!("Insert")).clicked() {
+        if Button::new(crate::tl!("Insert")).show(ui).clicked() {
             *act = Some(Act::Insert { item: item.clone(), explode: false });
             ui.close();
         }
-        if ui.button(crate::tl!("Insert and Explode")).clicked() {
+        if Button::new(crate::tl!("Insert and Explode")).show(ui).clicked() {
             *act = Some(Act::Insert { item: item.clone(), explode: true });
             ui.close();
         }
@@ -1189,30 +1207,48 @@ fn options(ui: &mut egui::Ui, st: &mut State) {
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.add_space(8.0);
-        ui.label(RichText::new(crate::tl!("Options")).strong());
+        Text::new(crate::tl!("Options")).role(TypeRole::BodyStrong).show(ui);
     });
     ui.horizontal(|ui| {
         ui.add_space(8.0);
-        ui.checkbox(&mut st.scale_on_screen, crate::tl!("Scale"));
+        Checkbox::new(Bind::bound(&mut st.scale_on_screen)).label(crate::tl!("Scale")).show(ui);
         ui.add_enabled_ui(!st.scale_on_screen, |ui| {
             for (axis, v) in ["X", "Y", "Z"].iter().zip(st.scale.iter_mut()) {
-                let label = ui.label(*axis);
-                ui.add(egui::DragValue::new(v).speed(0.1)).labelled_by(label.id);
+                let label = Text::new((*axis).to_string()).show(ui);
+                NumberField::named(*axis, Bind::bound(v))
+                    .step(0.1)
+                    .step_keeps_decimals()
+                    .max_decimals(9)
+                    .sizing(Sizing::Content)
+                    .fit(NumberFit::Value)
+                    .show(ui)
+                    .edit
+                    .response
+                    .labelled_by(label.id);
             }
         });
     });
     ui.horizontal(|ui| {
         ui.add_space(8.0);
-        ui.checkbox(&mut st.rotation_on_screen, crate::tl!("Rotation"));
+        Checkbox::new(Bind::bound(&mut st.rotation_on_screen)).label(crate::tl!("Rotation")).show(ui);
         ui.add_enabled_ui(!st.rotation_on_screen, |ui| {
-            let label = ui.label(crate::tl!("Angle"));
-            ui.add(egui::DragValue::new(&mut st.rotation).speed(1.0).suffix("°")).labelled_by(label.id);
+            let label = Text::new(crate::tl!("Angle")).show(ui);
+            NumberField::named(crate::tl!("Angle"), Bind::bound(&mut st.rotation))
+                .unit("°")
+                .step_keeps_decimals()
+                .max_decimals(9)
+                .sizing(Sizing::Content)
+                .fit(NumberFit::Value)
+                .show(ui)
+                .edit
+                .response
+                .labelled_by(label.id);
         });
     });
     ui.horizontal(|ui| {
         ui.add_space(8.0);
-        ui.checkbox(&mut st.explode, crate::tl!("Explode"));
-        ui.checkbox(&mut st.repeat, crate::tl!("Repeat Placement"));
+        Checkbox::new(Bind::bound(&mut st.explode)).label(crate::tl!("Explode")).show(ui);
+        Checkbox::new(Bind::bound(&mut st.repeat)).label(crate::tl!("Repeat Placement")).show(ui);
     });
     ui.horizontal(|ui| {
         ui.add_space(8.0);

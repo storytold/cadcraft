@@ -2,6 +2,13 @@
 //! variables are evaluated by `cal`; values are read from the drawing by `quickcalc.pick`, whose
 //! point prompts run on the command line like any other command.
 
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Bind, Entry, Props, Show, ShowContainer, Sizing};
+use craft::ui::display::{Shade, Text};
+use craft::ui::pickers::Select;
+use craft::ui::sections::Section;
+use craft::ui::style::TypeRole;
+use craft::ui::text::TextField;
 use egui::{RichText, vec2};
 use serde_json::{Value, json};
 
@@ -278,8 +285,17 @@ pub fn open(app: &mut CadApp) -> Result<Value, String> {
 /// AccessKit label becomes "Value"), and the placeholder repeats the meaning instead of the
 /// unexplained "1" example.
 fn value_row(ui: &mut egui::Ui, value: &mut String) {
-    let label = ui.label(crate::tl!("Value"));
-    ui.add(egui::TextEdit::singleline(value).hint_text(crate::tl!("Value")).desired_width(120.0)).labelled_by(label.id);
+    let label = Text::new(crate::tl!("Value")).show(ui);
+    let field = TextField::new(crate::tl!("Value"), Bind::bound(value))
+        .limit(None)
+        .placeholder(crate::tl!("Value"))
+        .width_chars(13)
+        .show(ui)
+        .response
+        .labelled_by(label.id);
+    // The visible field owns the accessible name. Also expose the hint that the
+    // text adapter puts on its hidden editor.
+    ui.ctx().accesskit_node_builder(field.id, |node| node.set_placeholder(crate::tl!("Value")));
 }
 
 /// Quick Calculator dock body: expression entry with evaluation, variables and unit conversion.
@@ -291,14 +307,17 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         ui.add_space(6.0);
         ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
         // The expression and its buttons.
-        let w = ui.available_width() - 12.0;
         ui.horizontal(|ui| {
             ui.add_space(6.0);
-            let field = egui::TextEdit::singleline(&mut st.input).hint_text(crate::tl!("Expression")).font(crate::theme::mono()).desired_width(w);
-            let r = ui.add(field);
-            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            let r = TextField::new(crate::tl!("Expression"), Bind::bound(&mut st.input))
+                .limit(None)
+                .placeholder(crate::tl!("Expression"))
+                .sizing(Sizing::FillWidth)
+                .mono()
+                .submits()
+                .show(ui);
+            if r.submitted {
                 st.evaluate(app);
-                r.request_focus();
             }
         });
         if let Some(e) = &st.error {
@@ -309,15 +328,15 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         }
         ui.horizontal_wrapped(|ui| {
             ui.add_space(6.0);
-            if ui.button("=").on_hover_text(crate::tl!("Evaluate")).clicked() {
+            if Button::new("=").show(ui).response.on_hover_text(crate::tl!("Evaluate")).clicked() {
                 st.evaluate(app);
             }
-            if ui.button(crate::tl!("Clear")).clicked() {
+            if Button::new(crate::tl!("Clear")).show(ui).clicked() {
                 st.input.clear();
                 st.error = None;
             }
             let has_value = !st.input.trim().is_empty();
-            if ui.add_enabled(has_value, egui::Button::new(crate::tl!("Paste to Command Line"))).clicked() {
+            if Button::new(crate::tl!("Paste to Command Line")).enabled(has_value).show(ui).clicked() {
                 let v = st.input.trim().trim_start_matches('[').trim_end_matches(']').to_string();
                 app.cmdline(&v);
             }
@@ -325,7 +344,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         // Values read from the drawing.
         ui.horizontal(|ui| {
             ui.add_space(6.0);
-            ui.label(RichText::new(crate::tl!("Get from the Drawing")).color(t.text_dim));
+            Text::new(crate::tl!("Get from the Drawing")).shade(Shade::Muted).show(ui);
         });
         ui.horizontal_wrapped(|ui| {
             ui.add_space(6.0);
@@ -335,25 +354,22 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                 ("Angle", crate::tl!("Angle")),
                 ("Intersection", crate::tl!("Intersection")),
             ] {
-                if ui.add_enabled(st.pending.is_none(), egui::Button::new(label)).clicked() {
+                if Button::new(label.to_string()).enabled(st.pending.is_none()).show(ui).clicked() {
                     st.pick(app, mode);
                 }
             }
         });
         ui.separator();
         // History: click an entry to reuse its expression, its result with the second button.
-        egui::CollapsingHeader::new(crate::tl!("History")).id_salt("qc-history").default_open(true).show(ui, |ui| {
+        Section::new(crate::tl!("History")).id_salt("qc-history").show(ui, |ui, _| {
             let mut reuse = None;
             for (expr, result) in st.history.iter().rev().take(20) {
                 ui.horizontal(|ui| {
-                    if ui.add(egui::Label::new(RichText::new(expr).font(crate::theme::mono())).sense(egui::Sense::click())).clicked() {
+                    if Button::new(expr.to_string()).size(craft::theme::ControlSize::Sm).sizing(Sizing::Content).show(ui).clicked() {
                         reuse = Some(expr.clone());
                     }
-                    ui.label(RichText::new("=").color(t.text_dim));
-                    if ui
-                        .add(egui::Label::new(RichText::new(result).font(crate::theme::mono()).color(t.accent)).sense(egui::Sense::click()))
-                        .clicked()
-                    {
+                    Text::new("=").shade(Shade::Muted).show(ui);
+                    if Button::new(result.to_string()).size(craft::theme::ControlSize::Sm).sizing(Sizing::Content).show(ui).clicked() {
                         reuse = Some(if result.contains(',') { format!("[{result}]") } else { result.clone() });
                     }
                 });
@@ -361,65 +377,61 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
             if let Some(e) = reuse {
                 st.input = e;
             }
-            if !st.history.is_empty() && ui.small_button(crate::tl!("Clear History")).clicked() {
+            if !st.history.is_empty() && Button::new(crate::tl!("Clear History")).size(craft::theme::ControlSize::Sm).show(ui).clicked() {
                 st.history.clear();
             }
         });
         // Units conversion.
-        egui::CollapsingHeader::new(crate::tl!("Units Conversion")).id_salt("qc-units").default_open(true).show(ui, |ui| {
+        Section::new(crate::tl!("Units Conversion")).id_salt("qc-units").show(ui, |ui, _| {
             let tables = st.units(app);
             egui::Grid::new("qc-units-grid").num_columns(2).spacing(vec2(6.0, 4.0)).show(ui, |ui| {
-                ui.label(crate::tl!("Type"));
-                let kind_label = KINDS.get(st.kind).map_or("", |k| k.1);
-                egui::ComboBox::from_id_salt("qc-kind").selected_text(crate::i18n::t(kind_label)).show_ui(ui, |ui| {
-                    for (i, (_, label)) in KINDS.iter().enumerate() {
-                        if ui.selectable_label(st.kind == i, crate::i18n::t(label)).clicked() {
-                            st.kind = i;
-                            st.default_pair();
-                            st.conv_result.clear();
-                        }
-                    }
-                });
+                Text::new(crate::tl!("Type")).show(ui);
+                let kinds = KINDS.iter().enumerate().map(|(i, (_, label))| Entry::new(i, crate::i18n::t(label))).collect::<Vec<_>>();
+                let before = st.kind;
+                Select::new(crate::tl!("Type"), Bind::bound(&mut st.kind), &kinds).show(ui);
+                if before != st.kind {
+                    st.default_pair();
+                    st.conv_result.clear();
+                }
                 ui.end_row();
-                let list = tables.get(st.kind).map(|(_, l)| l.clone()).unwrap_or_default();
-                for (label, salt, which) in [(crate::tl!("From"), "qc-from", 0), (crate::tl!("To"), "qc-to", 1)] {
-                    ui.label(label);
-                    let sel = if which == 0 { &mut st.from } else { &mut st.to };
-                    let shown = list.get(*sel).map(|u| u.1.clone()).unwrap_or_default();
-                    egui::ComboBox::from_id_salt(salt).selected_text(shown).show_ui(ui, |ui| {
-                        for (i, (_, sym)) in list.iter().enumerate() {
-                            if ui.selectable_label(*sel == i, sym).clicked() {
-                                *sel = i;
-                            }
-                        }
-                    });
+                let units = tables
+                    .get(st.kind)
+                    .into_iter()
+                    .flat_map(|(_, list)| list.iter())
+                    .enumerate()
+                    .map(|(i, (_, sym))| Entry::new(i, sym.clone()))
+                    .collect::<Vec<_>>();
+                for (label, salt, sel) in [(crate::tl!("From"), "qc-from", &mut st.from), (crate::tl!("To"), "qc-to", &mut st.to)] {
+                    Text::new(label).show(ui);
+                    Select::new(label, Bind::bound(sel), &units).id_salt(salt).show(ui);
                     ui.end_row();
                 }
                 value_row(ui, &mut st.conv_value);
                 ui.end_row();
-                if ui.button(crate::tl!("Convert")).clicked() {
+            });
+            // The label column can be narrower than the action, especially in a dock.
+            ui.horizontal_wrapped(|ui| {
+                if Button::new(crate::tl!("Convert")).sizing(Sizing::Content).show(ui).clicked() {
                     st.convert(app);
                 }
                 if !st.conv_result.is_empty() {
-                    let r = ui
-                        .add(egui::Label::new(RichText::new(&st.conv_result).font(crate::theme::mono()).color(t.accent)).sense(egui::Sense::click()));
+                    let r = Button::new(st.conv_result.clone()).size(craft::theme::ControlSize::Sm).sizing(Sizing::Content).show(ui);
                     if r.clicked() {
                         st.input.push_str(&st.conv_result);
                     }
                 }
-                ui.end_row();
             });
         });
         // Variables: click one to put its name into the expression.
-        egui::CollapsingHeader::new(crate::tl!("Variables")).id_salt("qc-vars").default_open(true).show(ui, |ui| {
+        Section::new(crate::tl!("Variables")).id_salt("qc-vars").show(ui, |ui, _| {
             let mut remove = None;
             for (i, (name, v)) in st.vars.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    if ui.add(egui::Label::new(RichText::new(name).font(crate::theme::mono())).sense(egui::Sense::click())).clicked() {
+                    if Button::new(name.to_string()).size(craft::theme::ControlSize::Sm).sizing(Sizing::Content).show(ui).clicked() {
                         st.input.push_str(name);
                     }
-                    ui.label(RichText::new(format!("= {}", var_text(v))).font(crate::theme::mono()).color(t.text_dim));
-                    if ui.small_button("×").on_hover_text(crate::tl!("Delete")).clicked() {
+                    Text::new(format!("= {}", var_text(v))).role(TypeRole::Mono).shade(Shade::Muted).show(ui);
+                    if Button::new("×").size(craft::theme::ControlSize::Sm).show(ui).response.on_hover_text(crate::tl!("Delete")).clicked() {
                         remove = Some(i);
                     }
                 });
@@ -428,10 +440,14 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                 st.vars.remove(i);
             }
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut st.var_name).hint_text(crate::tl!("Name")).desired_width(60.0));
-                ui.label("=");
-                ui.add(egui::TextEdit::singleline(&mut st.var_expr).hint_text(crate::tl!("Expression")).desired_width(110.0));
-                if ui.button(crate::tl!("Add")).clicked() {
+                TextField::new(crate::tl!("Name"), Bind::bound(&mut st.var_name)).limit(None).placeholder(crate::tl!("Name")).width_chars(6).show(ui);
+                Text::new("=").show(ui);
+                TextField::new(crate::tl!("Expression"), Bind::bound(&mut st.var_expr))
+                    .limit(None)
+                    .placeholder(crate::tl!("Expression"))
+                    .width_chars(11)
+                    .show(ui);
+                if Button::new(crate::tl!("Add")).show(ui).clicked() {
                     st.add_var(app);
                 }
             });
@@ -534,10 +550,11 @@ mod tests {
     /// system face cannot hide a missing glyph and a bare "1" placeholder cannot pass as a name.
     #[test]
     fn value_field_is_named_by_its_visible_label() {
-        let mut harness = Harness::builder().with_size(egui::vec2(320.0, 80.0)).build_ui(|ui| {
-            let mut value = String::new();
-            value_row(ui, &mut value);
-        });
+        let mut harness =
+            Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(320.0, 80.0)).build_ui(|ui| {
+                let mut value = String::new();
+                value_row(ui, &mut value);
+            });
         harness.run();
         let field = harness.get_by_role_and_label(Role::TextInput, "Value");
         assert!(field.accesskit_node().labelled_by().next().is_some(), "named by the visible Value label");

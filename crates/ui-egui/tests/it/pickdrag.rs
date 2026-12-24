@@ -2,8 +2,12 @@
 use cadcraft_engine::Session;
 use cadcraft_engine::geom::Vec2;
 use cadcraft_ui_egui::{CadApp, Services};
+use egui::accesskit::{Action, ActionData, ActionRequest, Role};
 use egui::{Event, Modifiers, PointerButton, Pos2, vec2};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use serde_json::json;
 
 fn harness() -> Harness<'static, CadApp> {
@@ -36,6 +40,29 @@ fn drag(h: &mut Harness<'_, CadApp>, a: Pos2, b: Pos2) {
     }
     button(h, b, false);
     h.run_steps(2);
+}
+
+#[test]
+fn selection_size_slider_and_number_edit_the_same_saved_preference() {
+    let mut h = harness();
+    h.state_mut().ui.dialog = Some("options:selection".into());
+    h.run_steps(3);
+    let grip = h.state().session.settings.gripsize;
+    for (role, value) in [(Role::Slider, 12.0), (Role::SpinButton, 7.0)] {
+        let (target_node, target_tree) = h.get_by_role_and_label(role, "Pickbox size").accesskit_node().locate();
+        h.event(Event::AccessKitActionRequest(ActionRequest {
+            action: Action::SetValue,
+            target_node,
+            target_tree,
+            data: Some(ActionData::NumericValue(value)),
+        }));
+        h.run_steps(3);
+        assert_eq!(h.state().session.settings.pickbox, value);
+        assert_eq!(h.state().session.settings.gripsize, grip);
+    }
+    let mut restored = CadApp::new(Session::new(), Services::default());
+    restored.load_profile(&h.state().profile_json());
+    assert_eq!(restored.session.settings.pickbox, 7.0);
 }
 
 #[test]

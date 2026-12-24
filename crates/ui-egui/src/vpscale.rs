@@ -3,12 +3,13 @@
 //! `viewport.set`.
 
 use cadcraft_doc::{EntityKind, Handle, Space, Viewport};
-use egui::{Rect, Sense, pos2, vec2};
+use craft::ui::contract::{Bind, Entry, Props as _};
+use craft::ui::pickers::Select;
+use egui::{Rect, pos2, vec2};
 use serde_json::json;
 
 use crate::CadApp;
 use crate::icons::{self, Icon};
-use crate::theme::Tokens;
 
 /// Standard ratio scales (paper units : model units).
 pub const RATIOS: &[(&str, f64)] = &[
@@ -114,19 +115,13 @@ pub fn target(app: &CadApp) -> Option<(Handle, Viewport)> {
 /// Draw the scale list and lock toggle ending at `right`; returns their left edge.
 pub fn status(app: &mut CadApp, ui: &mut egui::Ui, right: f32, cy: f32) -> f32 {
     let Some((h, vp)) = target(app) else { return right };
-    let t = Tokens::get();
     let metric = app.session.doc().is_ok_and(|d| cadcraft_render::paper::paper_unit_mm(d) == 1.0);
     let scale = if vp.view_height > 0.0 { vp.height / vp.view_height } else { 0.0 };
-    let p = ui.painter().clone();
     // Lock toggle.
     let lr = Rect::from_min_size(pos2(right - 20.0, cy - 9.0), vec2(18.0, 18.0));
-    let lresp = ui.interact(lr, ui.scope_id().with("vp_lock"), Sense::click());
-    if lresp.hovered() {
-        p.rect_filled(lr, 3.0, t.control_hover.gamma_multiply(0.5));
-    }
-    icons::paint(&p, lr.shrink(2.0), if vp.locked { Icon::Lock } else { Icon::Unlock }, false);
+    let icon = if vp.locked { Icon::Lock } else { Icon::Unlock };
     let tip = if vp.locked { crate::tl!("Unlock viewport") } else { crate::tl!("Lock viewport") };
-    if lresp.on_hover_text(tip).clicked() {
+    if icons::button_at(ui, ui.scope_id().with("vp_lock"), lr, icon, tip, Some(vp.locked)).clicked() {
         let r = app.run("viewport.set", json!({ "handle": h.hex(), "locked": !vp.locked }));
         app.canvas.list = None;
         if let Err(e) = r {
@@ -134,38 +129,25 @@ pub fn status(app: &mut CadApp, ui: &mut egui::Ui, right: f32, cy: f32) -> f32 {
         }
     }
     // Scale list.
-    let text = label(scale, metric);
-    let g = p.layout_no_wrap(text, crate::theme::small(), if vp.locked { t.text_dim } else { t.text });
-    let w = g.size().x + 22.0;
-    let sr = Rect::from_min_max(pos2(lr.left() - 4.0 - w, cy - 9.0), pos2(lr.left() - 4.0, cy + 9.0));
-    let sresp = ui.interact(sr, ui.scope_id().with("vp_scale"), Sense::click());
-    p.rect_filled(sr, 3.0, if sresp.hovered() { t.control_hover } else { t.control.gamma_multiply(0.5) });
-    p.galley(pos2(sr.left() + 6.0, sr.center().y - g.size().y / 2.0), g, t.text);
-    let (ax, ay) = (sr.right() - 9.0, sr.center().y);
-    p.line_segment([pos2(ax - 3.0, ay - 1.5), pos2(ax, ay + 1.5)], egui::Stroke::new(1.2, t.text_dim));
-    p.line_segment([pos2(ax, ay + 1.5), pos2(ax + 3.0, ay - 1.5)], egui::Stroke::new(1.2, t.text_dim));
-    let sresp = sresp.on_hover_text(if vp.locked { crate::tl!("Viewport is locked") } else { crate::tl!("Viewport scale") });
-    let mut pick = None;
-    if !vp.locked {
-        egui::Popup::from_toggle_button_response(&sresp).width(150.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                for (name, v) in scales(metric) {
-                    if ui.selectable_label(same(v, scale), name).clicked() {
-                        pick = Some(v);
-                        ui.close();
-                    }
-                }
-            });
-        });
-    }
-    if let Some(v) = pick {
+    let choices = scales(metric);
+    let index = choices.iter().position(|(_, value)| same(*value, scale)).unwrap_or(choices.len());
+    let entries: Vec<_> = choices.iter().enumerate().map(|(i, (name, _))| Entry::new(i, *name)).collect();
+    let title = crate::tl!("Viewport scale");
+    let select = Select::new(title, Bind::given(index), &entries)
+        .id_salt("vp_scale")
+        .enabled(!vp.locked)
+        .unlisted_label(label(scale, metric))
+        .list_width(150.0)
+        .tooltip(if vp.locked { crate::tl!("Viewport is locked") } else { title });
+    let (left, pick) = crate::chrome::scale_at(ui, select, title, lr.left() - 4.0, cy);
+    if let Some((_, v)) = pick.and_then(|i| choices.get(i)) {
         let r = app.run("viewport.set", json!({ "handle": h.hex(), "scale": v }));
         app.canvas.list = None;
         if let Err(e) = r {
             app.status = Some((e, crate::now_ms()));
         }
     }
-    sr.left()
+    left
 }
 
 #[cfg(test)]

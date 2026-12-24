@@ -323,7 +323,7 @@ fn ok_commits_once_the_polar_centre_is_given() {
 fn suspended_array_keeps_the_window_and_draws_nothing() {
     let (mut app, _) = ready(ArrayLiveKind::Rectangular);
     let ctx = frames(&mut app);
-    assert!(ctx.memory(|m| m.area_rect(egui::Id::unique("array_dialog"))).is_some());
+    assert!(craft::ui::runtime::overlay::entry(&ctx, egui::Id::unique("array_dialog")).map(|entry| entry.rect).is_some());
     // A transparent 'ZOOM suspends the array.
     app.session.start("'zoom").unwrap();
     assert!(app.session.array_live().is_none());
@@ -338,7 +338,7 @@ fn suspended_array_keeps_the_window_and_draws_nothing() {
 
     // A full frame draws no array window while the array is suspended.
     let ctx = frames(&mut app);
-    assert!(ctx.memory(|m| m.area_rect(egui::Id::unique("array_dialog"))).is_none());
+    assert!(craft::ui::runtime::overlay::entry(&ctx, egui::Id::unique("array_dialog")).map(|entry| entry.rect).is_none());
     assert!(app.array_dlg.is_some());
 }
 
@@ -637,11 +637,8 @@ fn edit_x_keeps_the_changes_like_esc() {
     v.cols = 2;
     apply_live(&mut app, &v, true);
     assert_eq!(app.session.array_live().unwrap().cols, 2);
-    let ctx = frames(&mut app);
-    let mut open = true;
-    dialog(&mut app, &ctx, &mut open);
-    open = false; // the X
-    dialog(&mut app, &ctx, &mut open);
+    let mut window = close_edit_window(app);
+    let app = window.state_mut();
     assert!(app.array_dlg.is_none(), "the X closes the window");
     assert!(app.session.running.is_none(), "the X ends the edit command");
     let stored_cols = |app: &CadApp| {
@@ -652,11 +649,11 @@ fn edit_x_keeps_the_changes_like_esc() {
             ArrayKind::Polar(_) => panic!("the edited array is rectangular"),
         }
     };
-    assert_eq!(stored_cols(&app), 2, "the X keeps the applied change");
+    assert_eq!(stored_cols(app), 2, "the X keeps the applied change");
     assert_eq!(app.session.state().unwrap().undo.len(), undo_before + 1, "exactly one undo step");
     let label = app.session.undo().unwrap();
     assert_eq!(label.as_deref(), Some("Edit Array"));
-    assert_eq!(stored_cols(&app), 3, "one UNDO restores the array from before ARRAYEDIT");
+    assert_eq!(stored_cols(app), 3, "one UNDO restores the array from before ARRAYEDIT");
     assert!(!app.session.state().unwrap().redo.is_empty(), "redo is available after UNDO");
 }
 
@@ -669,11 +666,8 @@ fn edit_x_clean_pushes_no_undo() {
     app.session.set_selection(vec![a]);
     app.cmdline("arrayedit");
     let undo_before = app.session.state().unwrap().undo.len();
-    let ctx = frames(&mut app);
-    let mut open = true;
-    dialog(&mut app, &ctx, &mut open);
-    open = false; // the X
-    dialog(&mut app, &ctx, &mut open);
+    let mut window = close_edit_window(app);
+    let app = window.state_mut();
     assert!(app.array_dlg.is_none(), "a clean X closes the window");
     assert!(app.session.running.is_none(), "a clean X ends the edit command");
     assert_eq!(app.session.state().unwrap().undo.len(), undo_before, "a clean X pushes no undo step");
@@ -692,11 +686,8 @@ fn edit_x_with_undo_control_none_closes_cleanly() {
     let mut v = app.session.array_live().unwrap();
     v.cols = 2;
     apply_live(&mut app, &v, true);
-    let ctx = frames(&mut app);
-    let mut open = true;
-    dialog(&mut app, &ctx, &mut open);
-    open = false; // the X
-    dialog(&mut app, &ctx, &mut open);
+    let mut window = close_edit_window(app);
+    let app = window.state_mut();
     assert!(app.array_dlg.is_none(), "the X closes the window");
     assert!(app.session.running.is_none(), "the X ends the edit command");
     let st = app.session.state().unwrap();
@@ -720,7 +711,7 @@ fn edit_suspended_keeps_the_window_and_the_values() {
     app.cmdline("arrayedit");
     let before = app.session.array_live().unwrap();
     let ctx = frames(&mut app);
-    assert!(ctx.memory(|m| m.area_rect(egui::Id::unique("array_dialog"))).is_some());
+    assert!(craft::ui::runtime::overlay::entry(&ctx, egui::Id::unique("array_dialog")).is_some());
     // A transparent 'ZOOM suspends the array.
     app.session.start("'zoom").unwrap();
     assert!(app.session.array_live().is_none());
@@ -729,7 +720,7 @@ fn edit_suspended_keeps_the_window_and_the_values() {
     assert!(!open, "the caller's open is untouched");
     assert!(app.array_dlg.is_some(), "the state stays");
     let ctx = frames(&mut app);
-    assert!(ctx.memory(|m| m.area_rect(egui::Id::unique("array_dialog"))).is_none(), "no window while suspended");
+    assert!(craft::ui::runtime::overlay::entry(&ctx, egui::Id::unique("array_dialog")).is_none(), "no window while suspended");
     assert!(app.array_dlg.is_some());
     // 'ZOOM Enter (realtime) then Enter (end).
     app.session.input(cadcraft_engine::Input::Enter).unwrap();
@@ -856,4 +847,23 @@ fn edit_window_keeps_the_center_after_an_external_move() {
     let app = h.state();
     assert_eq!(app.session.array_live().unwrap().items, 6);
     assert_eq!(app.session.array_live().unwrap().center, Some(moved), "the external move is kept");
+}
+
+/// Use the title-bar control so that the overlay receives the close on its own pass.
+fn close_edit_window(app: CadApp) -> egui_kittest::Harness<'static, CadApp> {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+
+    let mut h =
+        egui_kittest::Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(900.0, 700.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(5);
+    h.get_by_role_and_label(Role::Dialog, "Edit Array").get_by_role_and_label(Role::Button, "Close").click();
+    h.run_steps(3);
+    h
 }

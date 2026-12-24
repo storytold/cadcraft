@@ -3,6 +3,12 @@
 //! commands (`xref`, `-xref`, `xattach`, `xopen`): it reads the drawing and acts through
 //! [`CadApp::run`] / [`CadApp::start`].
 
+use craft::ui::buttons::Button;
+use craft::ui::choice::{Radio, RadioGroup};
+use craft::ui::contract::{Bind, Props, Show, ShowContainer, Sizing};
+use craft::ui::display::{Shade, Text};
+use craft::ui::layout_components::Row as RadioRow;
+use craft::ui::text::TextField;
 use egui::RichText;
 use serde_json::{Value, json};
 
@@ -141,10 +147,10 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.add_space(8.0);
-        if ui.button(crate::tl!("Attach DWG...")).clicked() {
+        if Button::new(crate::tl!("Attach DWG...")).show(ui).clicked() {
             act = Some(Act::Start("xattach"));
         }
-        if ui.add_enabled(!rows.is_empty(), egui::Button::new(crate::tl!("Reload All"))).clicked() {
+        if Button::new(crate::tl!("Reload All")).enabled(!rows.is_empty()).show(ui).clicked() {
             act = Some(Act::Run("-xref", json!({ "option": "reload", "names": "*" })));
         }
     });
@@ -152,26 +158,26 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
     if rows.is_empty() {
         ui.horizontal(|ui| {
             ui.add_space(8.0);
-            ui.label(RichText::new(crate::tl!("No external references are attached.")).color(t.text_dim));
+            Text::new(crate::tl!("No external references are attached.")).shade(Shade::Muted).show(ui);
         });
     } else {
         ui.horizontal(|ui| {
             ui.add_space(8.0);
             egui::Grid::new("xref-grid").num_columns(4).striped(true).spacing([10.0, 4.0]).show(ui, |ui| {
                 for h in [crate::tl!("Reference Name"), crate::tl!("Status"), crate::tl!("Type"), crate::tl!("Saved Path")] {
-                    ui.label(RichText::new(h).color(t.text_dim));
+                    Text::new(h.to_string()).shade(Shade::Muted).show(ui);
                 }
                 ui.end_row();
                 for r in &rows {
                     let on = selected.as_deref() == Some(r.name.as_str());
-                    if ui.selectable_label(on, &r.name).clicked() {
+                    if crate::dialogs::choice(ui, &r.name, on, false).clicks > 0 {
                         selected = Some(r.name.clone());
                         ui.data_mut(|d| d.remove::<String>(path_id));
                     }
                     let bad = matches!(r.status.as_str(), "Not Found" | "Unresolved");
                     ui.label(RichText::new(crate::i18n::t(&r.status)).color(if bad { t.warn } else { t.text }));
-                    ui.label(crate::i18n::t(if r.overlay { "Overlay" } else { "Attach" }));
-                    ui.label(&r.path).on_hover_text(crate::tf!("References: {n}", n = r.references));
+                    Text::new(crate::i18n::t(if r.overlay { "Overlay" } else { "Attach" }).to_string()).show(ui);
+                    Text::new(r.path.to_string()).show(ui).on_hover_text(crate::tf!("References: {n}", n = r.references));
                     ui.end_row();
                 }
             });
@@ -206,53 +212,71 @@ fn details(ui: &mut egui::Ui, r: &Row, path_id: egui::Id, act: &mut Option<Act>)
     let op = |option: &str| json!({ "option": option, "names": name, "exact": true });
     ui.horizontal_wrapped(|ui| {
         ui.add_space(8.0);
-        if ui.button(crate::tl!("Reload")).clicked() {
+        if Button::new(crate::tl!("Reload")).show(ui).clicked() {
             *act = Some(Act::Run("-xref", op("reload")));
         }
-        if ui.add_enabled(r.status != "Unloaded", egui::Button::new(crate::tl!("Unload"))).clicked() {
+        if Button::new(crate::tl!("Unload")).enabled(r.status != "Unloaded").show(ui).clicked() {
             *act = Some(Act::Run("-xref", op("unload")));
         }
-        if ui.button(crate::tl!("Detach")).clicked() {
+        if Button::new(crate::tl!("Detach")).show(ui).clicked() {
             *act = Some(Act::Run("-xref", op("detach")));
         }
-        if ui
-            .add_enabled(loaded, egui::Button::new(crate::tl!("Bind")))
+        if Button::new(crate::tl!("Bind"))
+            .enabled(loaded)
+            .show(ui)
+            .response
             .on_hover_text(crate::tl!("Make it a block of this drawing; its layers become NAME$0$LAYER"))
             .clicked()
         {
             *act = Some(Act::Run("-xref", op("bind")));
         }
-        if ui
-            .add_enabled(loaded, egui::Button::new(crate::tl!("Insert")))
+        if Button::new(crate::tl!("Insert"))
+            .enabled(loaded)
+            .show(ui)
+            .response
             .on_hover_text(crate::tl!("Make it a block of this drawing, keeping its layer names"))
             .clicked()
         {
             *act = Some(Act::Run("-xref", json!({ "option": "bind", "names": name, "exact": true, "insert": true })));
         }
-        if ui.add_enabled(r.status != "Not Found", egui::Button::new(crate::tl!("Open"))).clicked() {
+        if Button::new(crate::tl!("Open")).enabled(r.status != "Not Found").show(ui).clicked() {
             *act = Some(Act::Run("xopen", json!({ "name": name })));
         }
     });
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.add_space(8.0);
-        ui.label(crate::tl!("Type"));
+        Text::new(crate::tl!("Type")).show(ui);
         let mut overlay = r.overlay;
-        let a = ui.radio_value(&mut overlay, false, crate::tl!("Attach")).clicked();
-        let o = ui.radio_value(&mut overlay, true, crate::tl!("Overlay")).clicked();
-        if (a || o) && overlay != r.overlay {
+        RadioGroup::new(crate::tl!("Type"), Bind::bound(&mut overlay)).show(ui, |ui, _| {
+            RadioRow::new().show(ui, |ui, _| {
+                Radio::new(false).label(crate::tl!("Attach")).show(ui);
+                Radio::new(true).label(crate::tl!("Overlay")).show(ui);
+            });
+        });
+        if overlay != r.overlay {
             *act = Some(Act::Run("-xref", json!({ "option": "type", "names": name, "exact": true, "overlay": overlay })));
         }
     });
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.add_space(8.0);
-        let label = ui.label(crate::tl!("Saved Path"));
+        let label = Text::new(crate::tl!("Saved Path")).show(ui);
         let mut text: String = ui.data(|d| d.get_temp(path_id)).unwrap_or_else(|| r.path.clone());
         let w = (ui.available_width() - 70.0).max(60.0);
-        let edit = ui.add(egui::TextEdit::singleline(&mut text).desired_width(w)).labelled_by(label.id);
-        let apply = ui.add_enabled(!text.trim().is_empty() && text != r.path, egui::Button::new(crate::tl!("Apply"))).clicked()
-            || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && text != r.path);
+        let edit = ui
+            .allocate_ui(egui::vec2(w, 0.0), |ui| {
+                TextField::new(crate::tl!("Saved Path"), Bind::bound(&mut text))
+                    .limit(None)
+                    .sizing(Sizing::FillWidth)
+                    .id(path_id.with("text"))
+                    .submits()
+                    .show(ui)
+            })
+            .inner;
+        edit.response.labelled_by(label.id);
+        let apply = Button::new(crate::tl!("Apply")).enabled(!text.trim().is_empty() && text != r.path).show(ui).clicked()
+            || (edit.submitted && text != r.path);
         if apply {
             *act = Some(Act::Run("-xref", json!({ "option": "path", "names": name, "exact": true, "path": text.trim() })));
             ui.data_mut(|d| d.remove::<String>(path_id));

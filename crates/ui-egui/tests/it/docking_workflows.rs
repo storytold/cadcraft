@@ -2,7 +2,7 @@
 
 use cadcraft_engine::Session;
 use cadcraft_ui_egui::{CadApp, Services, UiState, docking::Panel, menus};
-use craft_behavior::dock::{Action, Column, DockEdge, Layout, Node};
+use craft::behavior::dock::{Action, Column, DockEdge, Layout, Node};
 use egui::{Event, Modifiers, PointerButton, Rect, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -265,7 +265,7 @@ fn automation_reaches_column_and_group_resizes_tab_reorder_and_minimize_through_
 #[test]
 fn grouped_restore_preserves_order_and_rectangle_in_both_close_orders_after_reload() {
     use cadcraft_ui_egui::docking::{default_workspace, permissions, reveal_panel};
-    use craft_behavior::dock::DockPlacement;
+    use craft::behavior::dock::DockPlacement;
     for order in [[Panel::Layers, Panel::Properties], [Panel::Properties, Panel::Layers]] {
         let mut workspace = default_workspace();
         let rect = Rect::from_min_size(egui::pos2(50.0, 60.0), vec2(320.0, 400.0));
@@ -378,7 +378,7 @@ fn explicit_properties_open_restores_closed_panel_and_activates_inactive_tab() {
     harness.run_steps(3);
     let location = harness.state().ui.docking.layout().location(&Panel::Properties).unwrap();
     assert_eq!(location.anchor, Some(Panel::Layers));
-    assert_eq!(harness.state().ui.docking.layout().panel_state(&Panel::Properties), craft_behavior::dock::PanelState::Front);
+    assert_eq!(harness.state().ui.docking.layout().panel_state(&Panel::Properties), craft::behavior::dock::PanelState::Front);
 }
 
 #[test]
@@ -431,7 +431,7 @@ fn properties_typed_in_rendered_command_line_reopens_and_selects_actual_workspac
     h.run_steps(3);
     type_command(&mut h, "PROPERTIES");
     assert!(h.state().ui.docking.layout().floating.iter().any(|group| group.contains(&Panel::Properties)));
-    assert_eq!(h.state().ui.docking.layout().panel_state(&Panel::Properties), craft_behavior::dock::PanelState::Front);
+    assert_eq!(h.state().ui.docking.layout().panel_state(&Panel::Properties), craft::behavior::dock::PanelState::Front);
     assert_eq!(h.state().session.doc().unwrap(), &drawing);
 }
 

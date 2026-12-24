@@ -1,6 +1,8 @@
 //! Menus (in-window menu bar; the native macOS menu is built from the same tree), UI-only
 //! commands and keyboard shortcuts.
 
+use craft::ui::contract::{Props as _, Show as _};
+use craft::ui::menu::{Menu, MenuBar, MenuItem, MenuTitle};
 use serde_json::{Value, json};
 
 use crate::{CadApp, Pick};
@@ -855,22 +857,23 @@ pub(crate) fn shortcut_label(s: &str, mac: bool) -> String {
     format!("{shift}{cmd}{}", s.replace("Cmd+", "").replace("Shift+", ""))
 }
 
-pub(crate) fn entry_ui(ui: &mut egui::Ui, e: &Entry, clicked: &mut Option<String>) {
-    match e {
+/// The native menu and the in-window and context menus share the command tree.
+/// Escape literal ampersands in labels and filenames before Craft parses access keys.
+pub(crate) fn entry_ui(ui: &mut egui::Ui, entry: &Entry, clicked: &mut Option<String>) {
+    match entry {
         Entry::Item { label, id, shortcut, enabled } => {
-            let mut b = egui::Button::new(crate::i18n::t(label));
-            if let Some(s) = shortcut {
-                b = b.shortcut_text(shortcut_label(s, ui.ctx().os().is_mac()));
+            let mut row = MenuItem::new(crate::i18n::t(label).replace('&', "&&")).enabled(*enabled).compact(true);
+            if let Some(shortcut) = shortcut {
+                row = row.shortcut(shortcut_label(shortcut, ui.ctx().os().is_mac()));
             }
-            if ui.add_enabled(*enabled, b).clicked() {
+            if row.show(ui).ran {
                 *clicked = Some(id.clone());
-                ui.close();
             }
         }
         Entry::Sub { label, children } => {
-            ui.menu_button(crate::i18n::menu(label), |ui| {
-                for c in children {
-                    entry_ui(ui, c, clicked);
+            Menu::submenu_row(ui, crate::i18n::menu(label).replace('&', "&&"), |ui, _| {
+                for child in children {
+                    entry_ui(ui, child, clicked);
                 }
             });
         }
@@ -878,48 +881,44 @@ pub(crate) fn entry_ui(ui: &mut egui::Ui, e: &Entry, clicked: &mut Option<String
 }
 
 pub fn menu_bar(app: &mut CadApp, ui: &mut egui::Ui) {
-    let t = crate::theme::Tokens::get();
+    use std::cell::Cell;
     let tree = tree(app);
-    let mut clicked = None;
-    egui::Panel::top("cc_menubar").exact_size(22.0).frame(egui::Frame::NONE.fill(t.chrome_dark).inner_margin(egui::Margin::symmetric(6, 0))).show(
-        ui,
-        |ui| {
-            egui::MenuBar::new().ui(ui, |ui| {
-                // Titles first, so a hovered title can take over before any menu is drawn.
-                let titles: Vec<egui::Response> = tree.iter().map(|(name, _)| ui.add(egui::Button::new(crate::i18n::menu(name)))).collect();
-                switch_on_hover(ui.ctx(), &titles);
-                for ((menu, entries), title) in tree.iter().zip(&titles) {
-                    egui::Popup::menu(title).show(|ui| {
-                        if menu == "File" && app.file_providers.enabled() {
-                            let resource = ui.menu_button("Open Recent — file provider", |ui| app.file_providers.recent_ui(ui)).inner.flatten();
-                            if let Some(resource) = resource
-                                && app.run(PROVIDER_RECENT_OPEN, json!({"resource":resource})).is_ok()
-                            {
-                                ui.close();
-                            }
-                        }
-                        for e in entries {
-                            entry_ui(ui, e, &mut clicked);
+    // Each title owns its body callback. Dispatch once after all the callbacks release
+    // the menu tree, so a command can switch drawings and rebuild the recent list.
+    let command = Cell::new(None);
+    let provider = Cell::new(None);
+    let titles = tree
+        .iter()
+        .map(|(menu, entries)| {
+            let (command, provider, files) = (&command, &provider, &app.file_providers);
+            MenuTitle::new(crate::i18n::menu(menu).to_owned(), move |ui| {
+                if menu == "File" && files.enabled() {
+                    Menu::submenu_row(ui, crate::tl!("Open Recent — file provider"), |ui, _| {
+                        if let Some(resource) = files.recent_menu(ui) {
+                            provider.set(Some(resource));
                         }
                     });
                 }
-            });
-        },
-    );
-    if let Some(id) = clicked {
+                let mut clicked = None;
+                for entry in entries {
+                    entry_ui(ui, entry, &mut clicked);
+                }
+                if clicked.is_some() {
+                    command.set(clicked);
+                }
+            })
+        })
+        .collect();
+    let frame = egui::Frame::NONE.fill(crate::theme::Tokens::get().chrome_dark).inner_margin(egui::Margin::symmetric(6, 0));
+    egui::Panel::top("cc_menubar").resizable(false).frame(frame).show(ui, |ui| {
+        // The native and browser shells explicitly choose whether the in-window menu is visible.
+        // F10 toggles polar tracking. The command recorder also owns Alt chords.
+        MenuBar::new(crate::tl!("Main menu"), titles).keyboard(false).in_view(true).size(craft::theme::ControlSize::Sm).show(ui);
+    });
+    if let Some(resource) = provider.take() {
+        let _ = app.run(PROVIDER_RECENT_OPEN, json!({"resource":resource}));
+    } else if let Some(id) = command.take() {
         activate(app, &id);
-    }
-}
-
-/// While one menu of the bar is open, pointing at another title opens that menu instead.
-fn switch_on_hover(ctx: &egui::Context, titles: &[egui::Response]) {
-    let is_open = |title: &egui::Response| egui::Popup::is_id_open(ctx, egui::Popup::default_response_id(title));
-    if !titles.iter().any(is_open) {
-        return;
-    }
-    // A click on a title toggles its menu by itself.
-    if let Some(title) = titles.iter().find(|t| t.hovered() && !t.clicked() && !is_open(t)) {
-        egui::Popup::open_id(ctx, egui::Popup::default_response_id(title));
     }
 }
 
@@ -968,8 +967,8 @@ pub fn activate_native(app: &mut CadApp, ctx: &egui::Context, id: &str) {
         }
         TextCommand::Events(events) => {
             // The menu took the key from the floating panel's own window: it reaches that window as the key pressed.
-            let host = craft_ui::runtime::windows::WindowHost::of(ctx);
-            let platform = craft_keymap::egui::platform(ctx);
+            let host = craft::ui::runtime::windows::WindowHost::of(ctx);
+            let platform = craft::keymap::egui::platform(ctx);
             for equivalent in events.iter().filter_map(|event| key_equivalent(event, platform)) {
                 host.key_equivalent(window, equivalent);
             }
@@ -978,14 +977,14 @@ pub fn activate_native(app: &mut CadApp, ctx: &egui::Context, id: &str) {
 }
 
 /// The key equivalent the native menu took for `event`: a copy, a cut, or a key press as a tap of its chord.
-fn key_equivalent(event: &egui::Event, platform: craft_keymap::Platform) -> Option<craft_ui::runtime::windows::KeyEquivalent> {
-    use craft_ui::runtime::windows::KeyEquivalent;
+fn key_equivalent(event: &egui::Event, platform: craft::keymap::Platform) -> Option<craft::ui::runtime::windows::KeyEquivalent> {
+    use craft::ui::runtime::windows::KeyEquivalent;
     match event {
         egui::Event::Copy => Some(KeyEquivalent::Copy),
         egui::Event::Cut => Some(KeyEquivalent::Cut),
         egui::Event::Key { key, pressed: true, modifiers, .. } => {
-            let key = craft_keymap::Key::from_egui(*key)?;
-            Some(KeyEquivalent::Tap(craft_keymap::Chord::new(craft_keymap::Mods::from_egui(modifiers, platform), key)))
+            let key = craft::keymap::Key::from_egui(*key)?;
+            Some(KeyEquivalent::Tap(craft::keymap::Chord::new(craft::keymap::Mods::from_egui(modifiers, platform), key)))
         }
         _ => None,
     }
@@ -994,7 +993,7 @@ fn key_equivalent(event: &egui::Event, platform: craft_keymap::Platform) -> Opti
 /// The window whose text field has the keyboard: the window that has the keys (a floating panel's own OS window, or
 /// the main window) while a text field there has the focus.
 pub fn text_field_window(ctx: &egui::Context) -> Option<egui::ViewportId> {
-    let host = craft_ui::runtime::windows::WindowHost::of(ctx);
+    let host = craft::ui::runtime::windows::WindowHost::of(ctx);
     host.typing().then(|| host.key_window())
 }
 

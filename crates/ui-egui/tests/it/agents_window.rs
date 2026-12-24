@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use cadcraft_engine::Session;
 use cadcraft_ui_egui::agents::Agents;
 use cadcraft_ui_egui::{CadApp, Services};
-use craft_automation::agents::{AgentLink, AgentSwitch, TOKEN_FILE};
-use craft_automation::client::ControlClient;
+use craft::automation::agents::{AgentLink, AgentSwitch, TOKEN_FILE};
+use craft::automation::client::ControlClient;
 use serde_json::json;
 
 /// A file an agent asks the window to write outside its folders is refused, one inside them is

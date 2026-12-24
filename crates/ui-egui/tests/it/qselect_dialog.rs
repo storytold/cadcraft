@@ -18,11 +18,12 @@ fn quick_select_finds_text_on_a_layer_named_with_digits() {
     app.run("layer.new", json!({ "name": "ByBlock", "current": true })).unwrap();
     app.run("text", json!({ "at": [0, 20], "text": "c", "height": 2.5 })).unwrap();
     app.ui.dialog = Some("qselect".into());
-    // The dialog's three drop-downs have no accessible name yet; that is not what this test is about.
     let mut h = Harness::builder()
         .with_size(egui::vec2(900.0, 700.0))
-        .with_accessibility_check(false)
-        .with_context_setup(|ctx| theme::install_fonts(ctx, "en"))
+        .with_context_setup(|ctx| {
+            cadcraft_ui_egui::framework::install_headless(ctx);
+            theme::install_fonts(ctx, "en");
+        })
         .build_ui_state(
             |ui, app: &mut CadApp| {
                 theme::apply(ui.ctx(), egui::Theme::Dark, false);
@@ -33,7 +34,7 @@ fn quick_select_finds_text_on_a_layer_named_with_digits() {
     h.run_steps(3);
     h.get_by_label("Layer").click();
     h.run_steps(2);
-    let value = || by().role(egui::accesskit::Role::TextInput).label("Value:");
+    let value = || by().role(egui::accesskit::Role::ComboBox).label("Value:");
     h.get(value()).focus();
     h.run_steps(2);
     h.get(value()).type_text("0");

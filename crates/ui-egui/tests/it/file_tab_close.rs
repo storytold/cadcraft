@@ -30,12 +30,13 @@ fn an_inactive_tabs_close_button_stays_under_the_pointer_and_closes_it() {
     h.get_by_role_and_label(Role::Tab, &first).hover();
     h.run_steps(3);
     let close = format!("Close {first}");
-    h.get_by_label(&close).hover();
+    // The framework exposes the close button's tooltip with the same accessible name.
+    h.get_by_role_and_label(Role::Button, &close).hover();
     for frame in 0..6 {
         h.step();
-        assert!(h.query_by_label(&close).is_some(), "the close button is gone on frame {frame} under the pointer");
+        assert!(h.query_by_role_and_label(Role::Button, &close).is_some(), "the close button is gone on frame {frame} under the pointer");
     }
-    h.get_by_label(&close).click();
+    h.get_by_role_and_label(Role::Button, &close).click();
     h.run_steps(3);
     let titles: Vec<&str> = h.state().session.docs.iter().map(|d| d.title.as_str()).collect();
     assert_eq!(titles.len(), open - 1, "one drawing closed: {titles:?}");

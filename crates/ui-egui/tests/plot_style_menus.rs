@@ -73,7 +73,8 @@ fn create(h: &mut Harness<'_, CadApp>, name: &str, folder: bool) {
 
 /// Close the manager with its window's close button.
 fn close_manager(h: &mut Harness<'_, CadApp>) {
-    h.get_by_label("Close window").click();
+    use egui::accesskit::Role;
+    h.get_by_role_and_label(Role::Dialog, "Plot Style Manager").get_by_role_and_label(Role::Button, "Close").click();
     h.run_steps(5);
 }
 
@@ -132,9 +133,9 @@ fn new_in_the_properties_palette_is_used_by_model() {
     let _serial = isolated();
     // Nothing selected in Model: the palette shows Model's plot style table.
     let mut h = harness(CadApp::new(Session::new(), Services::default()));
-    // The palette's menu is a button showing Model's table, which starts as None.
-    h.get_by_label("None").click();
-    h.run_steps(2);
+    // The selector shows Model's table, which starts as None.
+    h.get(egui_kittest::kittest::by().role(egui::accesskit::Role::ComboBox).label("Plot style table").value("None")).click();
+    h.run_steps(3);
     h.get_by_label("New...").click();
     h.run_steps(5);
     assert_eq!(h.state().ui.dialog.as_deref(), Some("stylesmanager"));

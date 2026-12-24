@@ -1,3 +1,5 @@
+use craft::ui::buttons::Button;
+use craft::ui::contract::Show as _;
 use egui::{Color32, Stroke};
 
 use super::{CadApp, Handle, Input, Pos2, Rect, Xf, vec2};
@@ -135,12 +137,12 @@ pub(super) fn grip_menu(app: &mut CadApp, resp: &egui::Response) {
     let open = crate::context_menu::popup(resp)
         .show(|ui| {
             let vertex = options.contains(&cadcraft_engine::grips::GripAction::RemoveVertex);
-            if ui.button(crate::i18n::t(if vertex { "Stretch Vertex" } else { "Stretch" })).clicked() {
+            if Button::new(crate::i18n::t(if vertex { "Stretch Vertex" } else { "Stretch" }).to_string()).show(ui).clicked() {
                 chosen = Some(None);
                 ui.close();
             }
             for a in &options {
-                if ui.button(crate::i18n::t(a.label())).clicked() {
+                if Button::new(crate::i18n::t(a.label()).to_string()).show(ui).clicked() {
                     chosen = Some(Some(*a));
                     ui.close();
                 }

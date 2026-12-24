@@ -5,10 +5,16 @@
 //! that asked for them, so an INSERT started after a cancel starts again from its own defaults
 //! and takes no confirmation meant for the dialog it replaced.
 
-use egui::{RichText, vec2};
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Bind, Props, Show as _};
+use craft::ui::dialog::Dialog;
+use craft::ui::display::{Shade, Text};
+use craft::ui::runtime::focus::FocusRequest;
+use craft::ui::style::TypeRole;
+use craft::ui::text::TextField;
+use egui::vec2;
 
 use crate::CadApp;
-use crate::theme::Tokens;
 
 /// The values being edited, for the drawing and command that asked for them.
 #[derive(Clone)]
@@ -19,8 +25,8 @@ struct State {
     command: u64,
     block: String,
     values: Vec<String>,
-    /// The first field has had the keyboard focus once.
-    focused: bool,
+    /// Request the first field when this command’s controls have been laid out.
+    needs_focus: bool,
     /// When this owner's dialog appeared ([`egui::InputState::time`]): it takes no answer before
     /// it has been drawn once, so a click or key meant for the dialog it replaced cannot confirm
     /// values nobody has seen.
@@ -57,7 +63,6 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         ctx.data_mut(|d| d.remove::<State>(state_id()));
         return;
     };
-    let t = Tokens::get();
     let now = ctx.input(|i| i.time);
     let mut st = match ctx.data_mut(|d| d.get_temp::<State>(state_id())).filter(|s| s.owns(&entry)) {
         Some(st) => st,
@@ -71,7 +76,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
                 command: entry.command,
                 block: entry.block.clone(),
                 values: entry.rows.iter().map(|r| r.default.clone()).collect(),
-                focused: false,
+                needs_focus: true,
                 shown_at: now,
             }
         }
@@ -80,50 +85,49 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     // confirmed at the dialog this one replaced.
     let fresh = st.shown_at == now;
     let mut done = Done::No;
-    let st_focused = st.focused;
-    st.focused = true;
-    egui::Window::new(crate::tl!("Edit Attributes"))
-        .id(window_id(&entry))
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
-        .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(crate::tl!("Block name:"));
-                ui.label(RichText::new(&entry.block).strong());
-            });
-            ui.separator();
-            egui::ScrollArea::vertical().max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
-                egui::Grid::new("attentry_grid").num_columns(2).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
-                    for (i, (row, value)) in entry.rows.iter().zip(st.values.iter_mut()).enumerate() {
-                        let shown = if row.prompt.is_empty() { row.tag.as_str() } else { row.prompt.as_str() };
-                        let label = ui.label(shown).on_hover_text(crate::tf!("Tag: {tag}", tag = row.tag));
-                        let field = egui::TextEdit::singleline(value)
-                            .id(egui::Id::unique(("attentry_value", entry.drawing, entry.command, i)))
-                            .desired_width(220.0);
-                        let resp = ui.add(field).labelled_by(label.id);
-                        if i == 0 && !st_focused {
-                            resp.request_focus();
-                        }
-                        // Enter in a field is OK, the dialog's default button.
-                        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            done = Done::Ok;
-                        }
-                        ui.end_row();
+    crate::dialogs::placed_tool(ctx, window_id(&entry), Dialog::new(crate::tl!("Edit Attributes")).opened(Bind::given(true)).closable(false), |ui| {
+        ui.horizontal(|ui| {
+            Text::new(crate::tl!("Block name:")).show(ui);
+            Text::new(entry.block.to_string()).role(TypeRole::BodyStrong).show(ui);
+        });
+        ui.separator();
+        egui::ScrollArea::vertical().max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
+            egui::Grid::new("attentry_grid").num_columns(2).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
+                for (i, (row, value)) in entry.rows.iter().zip(st.values.iter_mut()).enumerate() {
+                    let shown = if row.prompt.is_empty() { row.tag.as_str() } else { row.prompt.as_str() };
+                    let label = Text::new(shown.to_owned()).show(ui).on_hover_text(crate::tf!("Tag: {tag}", tag = row.tag));
+                    let mut field = TextField::new(shown.to_owned(), Bind::bound(value))
+                        .id(egui::Id::unique(("attentry_value", entry.drawing, entry.command, i)))
+                        .width_chars(25)
+                        .limit(None)
+                        .submits();
+                    if i == 0 && st.needs_focus && !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {
+                        field = field.request_focus(FocusRequest::Take);
+                        st.needs_focus = false;
                     }
-                });
-            });
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button(crate::tl!("OK")).clicked() {
-                    done = Done::Ok;
+                    let resp = field.show(ui);
+                    resp.response.labelled_by(label.id);
+                    // Enter in a field is OK, the dialog's default button.
+                    if resp.submitted {
+                        done = Done::Ok;
+                    } else if resp.escaped && !crate::keys::recording(ctx) {
+                        done = Done::Cancel;
+                    }
+                    ui.end_row();
                 }
-                if ui.button(crate::tl!("Cancel")).clicked() {
-                    done = Done::Cancel;
-                }
-                ui.label(RichText::new(crate::tl!("Values typed at the command line work too")).small().color(t.text_dim));
             });
         });
+        ui.separator();
+        ui.horizontal(|ui| {
+            if Button::new(crate::tl!("OK")).show(ui).clicked() {
+                done = Done::Ok;
+            }
+            if Button::new(crate::tl!("Cancel")).show(ui).clicked() {
+                done = Done::Cancel;
+            }
+            Text::new(crate::tl!("Values typed at the command line work too")).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+        });
+    });
     // An Esc while a shortcut is being recorded is the recorder's.
     if !crate::keys::recording(ctx) && crate::framework::escape_pressed(ctx) {
         done = Done::Cancel;

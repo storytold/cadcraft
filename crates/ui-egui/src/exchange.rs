@@ -4,6 +4,13 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use craft::ui::buttons::Button;
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, Props as _, Show, Sizing};
+use craft::ui::dialog::Dialog;
+use craft::ui::display::Text;
+use craft::ui::runtime::focus::FocusRequest;
+use craft::ui::text::{NumberField, NumberFit, TextField};
 use egui::TextureHandle;
 use serde_json::{Value, json};
 
@@ -92,35 +99,77 @@ pub fn pdf_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     };
     let name = std::path::Path::new(&state.path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let (mut import, mut cancel) = (false, false);
-    egui::Window::new(crate::tl!("Import PDF")).id(egui::Id::unique("cc_pdf_import")).open(open).collapsible(false).resizable(false).show(
+    crate::dialogs::tool(
         ctx,
+        egui::Id::unique("cc_pdf_import"),
+        Dialog::new(crate::tl!("Import PDF")).opened(Bind::bound(open)).resizable(true).overlay(|o| o.size(egui::vec2(400.0, 310.0))),
         |ui| {
-            ui.label(&name);
+            Text::new(name.to_string()).show(ui);
             ui.horizontal(|ui| {
-                let label = ui.label(crate::tl!("Page number"));
-                let page = ui.add(egui::DragValue::new(&mut state.page).range(1..=100_000)).labelled_by(label.id);
-                if state.focus_page {
-                    page.request_focus();
-                    state.focus_page = false;
+                let label = Text::new(crate::tl!("Page number")).show(ui);
+                let mut page = NumberField::named(crate::tl!("Page number"), Bind::given(f64::from(state.page)))
+                    .range(1.0..=100_000.0)
+                    .whole_only(true)
+                    .max_decimals(0)
+                    .sizing(Sizing::Content);
+                if std::mem::take(&mut state.focus_page) {
+                    page = page.request_focus(FocusRequest::Take);
+                }
+                let edit = page.show(ui).edit;
+                // A fresh import starts in the page editor. Its Escape cancels this import.
+                cancel |= edit.escaped
+                    || (!craft::ui::runtime::keys::escape_places(ctx).is_empty()
+                        && (craft::ui::runtime::focus::is_focused(ctx, edit.response.id) || edit.response.lost_focus() || edit.text_lost_focus));
+                edit.response.labelled_by(label.id);
+                if let Some(value) = edit.events.value() {
+                    state.page = *value as u32;
                 }
             });
             ui.horizontal(|ui| {
-                let label = ui.label(crate::tl!("Scale factor"));
-                ui.add(egui::DragValue::new(&mut state.scale).speed(0.1).range(1e-9..=1e9).clamp_existing_to_range(false)).labelled_by(label.id);
+                let label = Text::new(crate::tl!("Scale factor")).show(ui);
+                NumberField::named(crate::tl!("Scale factor"), Bind::bound(&mut state.scale))
+                    .step(0.1)
+                    .step_keeps_decimals()
+                    .max_decimals(9)
+                    .range(1e-9..=1e9)
+                    .sizing(Sizing::Content)
+                    .fit(NumberFit::Value)
+                    .show(ui)
+                    .edit
+                    .response
+                    .labelled_by(label.id);
             });
             ui.horizontal(|ui| {
-                let label = ui.label(crate::tl!("Insertion X"));
-                ui.add(egui::DragValue::new(&mut state.at[0]).speed(1.0).range(-1e9..=1e9).clamp_existing_to_range(false)).labelled_by(label.id);
-                let label = ui.label(crate::tl!("Insertion Y"));
-                ui.add(egui::DragValue::new(&mut state.at[1]).speed(1.0).range(-1e9..=1e9).clamp_existing_to_range(false)).labelled_by(label.id);
+                let label = Text::new(crate::tl!("Insertion X")).show(ui);
+                NumberField::named(crate::tl!("Insertion X"), Bind::bound(&mut state.at[0]))
+                    .step_keeps_decimals()
+                    .max_decimals(9)
+                    .range(-1e9..=1e9)
+                    .sizing(Sizing::Content)
+                    .fit(NumberFit::Value)
+                    .show(ui)
+                    .edit
+                    .response
+                    .labelled_by(label.id);
+                let label = Text::new(crate::tl!("Insertion Y")).show(ui);
+                NumberField::named(crate::tl!("Insertion Y"), Bind::bound(&mut state.at[1]))
+                    .step_keeps_decimals()
+                    .max_decimals(9)
+                    .range(-1e9..=1e9)
+                    .sizing(Sizing::Content)
+                    .fit(NumberFit::Value)
+                    .show(ui)
+                    .edit
+                    .response
+                    .labelled_by(label.id);
             });
             ui.horizontal(|ui| {
-                let label = ui.label(crate::tl!("Password"));
-                ui.add(egui::TextEdit::singleline(&mut state.password).password(true)).labelled_by(label.id);
+                let label = Text::new(crate::tl!("Password")).show(ui);
+                TextField::new(crate::tl!("Password"), Bind::bound(&mut state.password)).limit(None).masked().show(ui).response.labelled_by(label.id);
             });
-            ui.checkbox(&mut state.text, crate::tl!("Import text as TEXT"));
-            ui.checkbox(&mut state.fills, crate::tl!("Import filled shapes as solid hatches"));
-            ui.checkbox(&mut state.lineweights, crate::tl!("Use the PDF's line widths"));
+            Checkbox::new(Bind::bound(&mut state.text)).label(crate::tl!("Import text as TEXT")).show(ui);
+            Checkbox::new(Bind::bound(&mut state.fills)).label(crate::tl!("Import filled shapes as solid hatches")).show(ui);
+            Checkbox::new(Bind::bound(&mut state.lineweights)).label(crate::tl!("Use the PDF's line widths")).show(ui);
             if let Some(error) = &state.error {
                 let t = crate::theme::Tokens::get();
                 let shown = ui.label(egui::RichText::new(crate::tf!("Import failed: {error}", error = error)).color(t.warn));
@@ -128,8 +177,8 @@ pub fn pdf_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 ui.ctx().accesskit_node_builder(shown.id, |node| node.set_live(egui::accesskit::Live::Assertive));
             }
             ui.horizontal(|ui| {
-                import = ui.button(crate::tl!("Import Page")).clicked();
-                cancel = ui.button(crate::tl!("Cancel")).clicked();
+                import = Button::new(crate::tl!("Import Page")).show(ui).clicked();
+                cancel |= Button::new(crate::tl!("Cancel")).show(ui).clicked();
             });
         },
     );
@@ -385,22 +434,22 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         }
     };
     let (mut close, mut print) = (false, false);
-    egui::Window::new("Plot Preview").open(open).collapsible(false).resizable(false).show(ctx, |ui| {
+    crate::dialogs::tool(ctx, egui::Id::unique("Plot Preview"), Dialog::new("Plot Preview").opened(Bind::bound(open)), |ui| {
         match &preview.shown {
             Ok((tex, info)) => {
-                ui.label(info);
+                Text::new(info.to_string()).show(ui);
                 let size = tex.size_vec2();
                 let k = (760.0 / size.x).min(540.0 / size.y).min(1.0);
                 ui.image((tex.id(), size * k));
             }
             Err(e) => {
-                ui.label(e);
+                Text::new(e.to_string()).show(ui);
             }
         }
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            print = ui.button("Print...").clicked();
-            close = ui.button("Close").clicked();
+            print = Button::new("Print...").show(ui).clicked();
+            close = Button::new("Close").show(ui).clicked();
         });
     });
     if crate::framework::escape_pressed(ctx) {

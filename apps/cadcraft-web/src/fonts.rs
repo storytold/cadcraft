@@ -2,7 +2,7 @@
 //! `cargo xtask web-fonts`). Each file is checked against its Subresource Integrity value from
 //! `crates/fonts/build.rs`.
 
-use craft_ui::fonts::{FetchDone, FetchWake, FontFetcher};
+use craft::ui::fonts::{FetchDone, FetchWake, FontFetcher};
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen_futures::JsFuture;

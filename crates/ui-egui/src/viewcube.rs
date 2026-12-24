@@ -10,6 +10,9 @@
 //! so the compass ring explains that instead of rotating. The UCS menu lists World and the
 //! drawing's named UCSs.
 
+use craft::ui::contract::overlay::Anchor;
+use craft::ui::contract::{Props as _, Show, ShowContainer, Trigger};
+use craft::ui::menu::{Menu, MenuItem};
 use egui::{Color32, CursorIcon, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use serde_json::json;
 
@@ -118,14 +121,12 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, l: &Layout) {
         app.session.echo(NO_TWIST);
     }
     let mut action = None;
-    resp.context_menu(|ui| {
-        if ui.button("Home").clicked() {
+    Menu::context("ViewCube", &resp).id_salt("viewcube_menu").show(ui, |ui, _| {
+        if MenuItem::new("Home").show(ui).ran {
             action = Some(("zoom.extents", json!({})));
-            ui.close();
         }
-        if ui.button("Hide ViewCube").clicked() {
+        if MenuItem::new("Hide ViewCube").show(ui).ran {
             action = Some(("ui.toggle.viewcube", json!({"on": false})));
-            ui.close();
         }
     });
     if let Some((id, params)) = action {
@@ -135,7 +136,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, l: &Layout) {
     // coordinate-system menu.
     let pill = ui.interact(l.pill, ui.scope_id().with("viewcube_wcs"), Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
     let pill = pill.on_hover_text("Coordinate system");
-    ucs_menu(app, egui::Popup::menu(&pill));
+    ucs_menu(app, ui, Menu::new("Coordinate system").id_salt("ucs_pill").opened_by(&pill, Trigger::Click));
 }
 
 /// A small house, drawn in code.
@@ -270,35 +271,32 @@ pub fn ucs_icon(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, place: &IconP
         p.line_segment([o, o + place.x * ARM], st);
         p.line_segment([o, o + place.y * ARM], st);
     }
-    // Opened with `Bool(true)`: a pointer-anchored popup records its position only then.
-    let open = (resp.clicked() || resp.secondary_clicked()).then_some(egui::SetOpenCommand::Bool(true));
-    ucs_menu(app, egui::Popup::menu(&resp).open_memory(open).at_pointer_fixed());
+    // The arms bound a rectangle of drawing as well. Only a hit on an arm opens the menu.
+    let trigger = if near { Trigger::Press } else { Trigger::Manual };
+    ucs_menu(app, ui, Menu::new("Coordinate system").id_salt("ucs_icon").opened_by(&resp, trigger).anchor(Anchor::Pointer));
 }
 
 /// The coordinate-system menu: World, the drawing's named UCSs (picking one makes it current,
 /// through the UCS command) and the icon switch.
-fn ucs_menu(app: &mut CadApp, popup: egui::Popup<'_>) {
+fn ucs_menu(app: &mut CadApp, ui: &mut egui::Ui, popup: Menu<'_>) {
     let (u, current) = app.session.ucs_named();
     let names: Vec<String> = app.session.doc().map(|d| d.ucss.iter().map(|u| u.name.clone()).collect()).unwrap_or_default();
     let mut action: Option<(&str, serde_json::Value)> = None;
-    popup.show(|ui| {
-        if ui.radio(u.is_world() && current.is_empty(), "World (WCS)").clicked() {
+    popup.show(ui, |ui, _| {
+        if MenuItem::new("World (WCS)").radio_mark(u.is_world() && current.is_empty()).show(ui).ran {
             action = Some(("ucs.world", json!({})));
-            ui.close();
         }
         for n in &names {
-            if ui.radio(current.eq_ignore_ascii_case(n), n.as_str()).clicked() {
+            if MenuItem::new(n.clone()).radio_mark(current.eq_ignore_ascii_case(n)).show(ui).ran {
                 action = Some(("ucs", json!({"option": "named", "action": "restore", "name": n})));
-                ui.close();
             }
         }
         if !u.is_world() && current.is_empty() {
-            let _ = ui.radio(true, "Unnamed");
+            MenuItem::new("Unnamed").radio_mark(true).enabled(false).show(ui);
         }
         ui.separator();
-        if ui.button("Hide UCS Icon").clicked() {
+        if MenuItem::new("Hide UCS Icon").show(ui).ran {
             action = Some(("ui.toggle.ucsicon", json!({"on": false})));
-            ui.close();
         }
     });
     if let Some((id, params)) = action {

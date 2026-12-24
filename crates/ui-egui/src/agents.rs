@@ -3,7 +3,7 @@
 //! settings folder, and publishes where in `agent-connection.json` beside it; `cadcraft-cli mcp`
 //! reads that file on every tool call. When the switch turns off, the server stops and the file
 //! goes, without a restart. The link, the switch and the Agents page are the framework's
-//! (`craft_automation::agents`, `craft_automation::ui::agents`); CADCraft runs the requests through
+//! (`craft::automation::agents`, `craft::automation::ui::agents`); CADCraft runs the requests through
 //! its own control methods ([`crate::control::handle`]), held to the agent folders of Options › AI
 //! Agents ([`Agents::roots`]), as the headless server is held to its automation roots.
 //!
@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 
 use cadcraft_engine::agent_settings::{self, AgentSettings};
 use cadcraft_engine::file_access::AutomationRoots;
-use craft_automation::agents::{AgentLink, AgentLinkStatus, AgentSwitch, LinkProblem};
-use craft_ui::runtime::windows::WindowHost;
+use craft::automation::agents::{AgentLink, AgentLinkStatus, AgentSwitch, LinkProblem};
+use craft::ui::runtime::windows::WindowHost;
 use serde_json::{Value, json};
 
 use crate::control::ControlRequest;
@@ -27,7 +27,7 @@ use crate::control::ControlRequest;
 pub struct Agents {
     link: Option<AgentLink>,
     switch: Option<AgentSwitch>,
-    requests: Option<Receiver<craft_automation::ControlRequest>>,
+    requests: Option<Receiver<craft::automation::ControlRequest>>,
     /// `--control` runs a server of its own: the page names the launch options.
     launch_flags: Option<u16>,
     /// Where the agent settings are saved; `None`: nowhere (no settings folder).
@@ -59,7 +59,7 @@ const LOOK_EVERY: Duration = Duration::from_secs(2);
 /// Whether another running CADCraft window has published the agent connection in `dir`: one this
 /// window must not replace, or closing it would leave that window unreachable.
 fn other_window_serves(dir: &Path) -> bool {
-    use craft_control::agents::{PROBE_TIMEOUT, probe, read_connection};
+    use craft::control::agents::{PROBE_TIMEOUT, probe, read_connection};
     read_connection(dir).ok().flatten().is_some_and(|c| c.pid != std::process::id() && probe(c.port, PROBE_TIMEOUT))
 }
 
@@ -95,7 +95,7 @@ impl Agents {
             switch: Some(switch),
             settings_dir,
             settings,
-            default_folder: craft_control::agents::default_folder("CADCraft"),
+            default_folder: craft::control::agents::default_folder("CADCraft"),
             ..Agents::default()
         }
     }
@@ -237,10 +237,10 @@ impl Agents {
         if let (true, Some(port), Some(dir)) = (allowed, self.link.as_ref().and_then(|l| l.status().port), self.settings_dir.as_deref()) {
             if self.looked.is_none_or(|at| at.elapsed() >= self.look_every) {
                 self.looked = Some(Instant::now());
-                let ours = craft_control::agents::read_connection(dir).ok().flatten().is_some_and(|c| c.pid == std::process::id() && c.port == port);
+                let ours = craft::control::agents::read_connection(dir).ok().flatten().is_some_and(|c| c.pid == std::process::id() && c.port == port);
                 if !ours && !other_window_serves(dir) {
-                    let connection = craft_control::agents::Connection::new(port, dir.join(craft_control::agents::TOKEN_FILE), self.app.clone());
-                    if let Err(e) = craft_control::agents::write_connection(dir, &connection) {
+                    let connection = craft::control::agents::Connection::new(port, dir.join(craft::control::agents::TOKEN_FILE), self.app.clone());
+                    if let Err(e) = craft::control::agents::write_connection(dir, &connection) {
                         log::warn!("couldn't publish the agent connection again: {e}");
                     }
                 }
@@ -263,8 +263,8 @@ impl Agents {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use craft_automation::agents::{TOKEN_FILE, read_connection};
-    use craft_automation::client::ControlClient;
+    use craft::automation::agents::{TOKEN_FILE, read_connection};
+    use craft::automation::client::ControlClient;
     use std::time::{Duration, Instant};
 
     fn temp(name: &str) -> PathBuf {
@@ -327,14 +327,14 @@ mod tests {
         // The second window runs in this process too: name another process in the first's file.
         let mut published = read_connection(&dir).unwrap().unwrap();
         published.pid = std::process::id().wrapping_add(1);
-        craft_control::agents::write_connection(&dir, &published).unwrap();
+        craft::control::agents::write_connection(&dir, &published).unwrap();
         let mut second = window();
         second.sync(&ctx);
         assert_eq!(second.status().port, None, "the second waits");
         assert!(second.status().problem.is_some(), "and says why");
         assert_eq!(read_connection(&dir).unwrap().map(|c| c.port), Some(port), "the first's connection stays");
         drop(first);
-        let _ = std::fs::remove_file(dir.join(craft_control::agents::CONNECTION_FILE));
+        let _ = std::fs::remove_file(dir.join(craft::control::agents::CONNECTION_FILE));
         second.sync(&ctx);
         let taken = second.status().port.expect("the second takes over once the first has closed");
         assert_eq!(read_connection(&dir).unwrap().map(|c| c.port), Some(taken));
@@ -357,7 +357,7 @@ mod tests {
         first.sync(&ctx);
         let first_port = first.status().port.unwrap();
         // The race: the second checked before the first published, so it serves too and replaces the file.
-        let _ = std::fs::remove_file(dir.join(craft_control::agents::CONNECTION_FILE));
+        let _ = std::fs::remove_file(dir.join(craft::control::agents::CONNECTION_FILE));
         second.sync(&ctx);
         let second_port = second.status().port.unwrap();
         assert_eq!(read_connection(&dir).unwrap().map(|c| c.port), Some(second_port));

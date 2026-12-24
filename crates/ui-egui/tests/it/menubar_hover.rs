@@ -35,12 +35,17 @@ fn shown(harness: &Harness<'_, CadApp>, label: &str) -> bool {
 }
 
 fn hover_title(harness: &mut Harness<'_, CadApp>, name: &str) {
-    harness.get_by_role_and_label(Role::Button, name).hover();
-    harness.run_steps(3);
+    // Move across the title. The framework distinguishes movement within
+    // the bar from a title that opens under a stationary pointer.
+    let center = harness.get_by_role_and_label(Role::MenuItem, name).rect().center();
+    harness.hover_at(center - vec2(1.0, 0.0));
+    harness.run_steps(1);
+    harness.hover_at(center);
+    harness.run_steps(2);
 }
 
 fn click_title(harness: &mut Harness<'_, CadApp>, name: &str) {
-    harness.get_by_role_and_label(Role::Button, name).click();
+    harness.get_by_role_and_label(Role::MenuItem, name).click();
     harness.run_steps(3);
 }
 
@@ -101,8 +106,8 @@ fn clicking_the_open_title_closes_it() {
 fn submenus_open_and_close_with_their_menu() {
     let mut harness = harness();
     click_title(&mut harness, "View");
-    // egui 0.37 names the submenu button "Zoom"; the arrow is painted, not part of the label.
-    harness.get_by_role_and_label(Role::Button, "Zoom").hover();
+    // The submenu item is named "Zoom"; the arrow is painted, not part of the label.
+    harness.get_by_role_and_label(Role::MenuItem, "Zoom").hover();
     harness.run_steps(3);
     assert!(shown(&harness, IN_ZOOM), "pointing at Zoom opens its submenu");
 

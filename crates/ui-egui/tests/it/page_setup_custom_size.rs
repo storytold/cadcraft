@@ -3,7 +3,7 @@
 
 use cadcraft_engine::Session;
 use cadcraft_ui_egui::{CadApp, Services};
-use egui::vec2;
+use egui::{accesskit::Role, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
@@ -46,9 +46,12 @@ fn page_setup_takes_a_typed_strip_and_refuses_no_size() {
     app.run("pagesetup", json!({ "layout": "Layout1", "device": "CADCraft PDF", "paperUnits": "mm" })).unwrap();
     app.start("pagesetup");
     let mut h = harness(app);
-    h.get_by_label("Paper size").click();
+    h.get_by_role_and_label(Role::ComboBox, "Paper size").click();
     h.run_steps(3);
-    h.get_by_label("Custom size").click();
+    // The list opens scrolled to the current sheet. Custom size is the first entry.
+    h.key_press(egui::Key::Home);
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ListBoxOption, "Custom size").click();
     h.run_steps(5);
     assert!(page(&h).paper.starts_with("User ("), "{}", page(&h).paper);
     type_in(&mut h, "Width (mm)", "5000");
@@ -69,7 +72,7 @@ fn page_setup_takes_a_typed_strip_and_refuses_no_size() {
     type_in(&mut h, "Width (mm)", "0");
     assert!(h.query_by_label_contains("Type a size from 1 to").is_some());
     // Opened again on the very next pass.
-    h.get_by_label("Close window").click();
+    h.get_by_role_and_label(Role::Dialog, "Page Setup Manager").get_by_role_and_label(Role::Button, "Close").click();
     h.step();
     h.state_mut().start("pagesetup");
     h.run_steps(5);
@@ -90,7 +93,7 @@ fn page_setup_takes_a_typed_strip_and_refuses_no_size() {
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.event(egui::Event::Text("3000".into()));
     h.run();
-    h.get_all_by_label("Layout2").find(|n| n.accesskit_node().role() != egui::accesskit::Role::Tab).expect("Layout2 in the list").click();
+    h.get_by_role_and_label(Role::Dialog, "Page Setup Manager").get_by_label("Layout2").click();
     h.run_steps(5);
     assert_eq!(page(&h).height_mm, 3000.0, "Layout1 kept the width typed before Layout2 was picked");
 }
