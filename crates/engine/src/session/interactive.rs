@@ -1,8 +1,8 @@
 use crate::DisplayOnly;
 
 use super::{
-    Arc, Drag, Drawing, EngineError, Entity, Handle, Input, Origin, PendingInput, PendingWindow, Prompt, Result, Running, Session, Snapshot, Step,
-    Value, Vec2, Vec3, assoc, cmd, find_command, guard, pointmod, select, snap, sysvars,
+    Arc, Drag, Drawing, EngineError, Entity, Handle, Input, Origin, PendingInput, PendingWindow, Prompt, Result, Running, Session, Snapshot, Space,
+    Step, Value, Vec2, Vec3, assoc, cmd, find_command, guard, pointmod, select, snap, sysvars,
 };
 
 impl Session {
@@ -324,7 +324,13 @@ impl Session {
         if let Some(a) = self.cal_answer.take()
             && self.running.is_some()
         {
-            return self.typed(&a);
+            let inputs = self.inputs;
+            let r = self.typed(&a);
+            // A distance that a point modifier takes (`<90`, TK) is no input of its own.
+            if self.inputs == inputs {
+                self.lisp_after_command_input();
+            }
+            return r;
         }
         self.lisp_after_command_input();
         r
@@ -714,7 +720,15 @@ impl Session {
         if let Some(outer) = self.suspended.take() {
             self.echo(format!("Resuming {} command.", outer.id.to_ascii_uppercase()));
             self.running = Some(outer);
-            let pending = std::mem::take(&mut self.suspended_input);
+            let mut pending = std::mem::take(&mut self.suspended_input);
+            // Points given in another space do not come back; a typed selection mode starts over.
+            if pending.space != self.pick_space() {
+                pending.point_mods.clear();
+                pending.window = None;
+                if let Some(mode) = &mut pending.select_mode {
+                    mode.pts.clear();
+                }
+            }
             self.point_mods = pending.point_mods;
             self.pending_window = pending.window;
             self.select_mode = pending.select_mode;
@@ -727,10 +741,18 @@ impl Session {
         }
     }
 
+    /// Where a picked point lands: the drawing, its tab and the MSPACE viewport entered.
+    fn pick_space(&self) -> Option<(u64, Space, Option<Handle>)> {
+        let st = self.state().ok()?;
+        Some((st.uid, st.space.clone(), st.active_viewport().map(|(h, _)| h)))
+    }
+
     /// Take what is pending at the prompt, for a transparent command to run inside it.
     fn take_pending_input(&mut self) -> PendingInput {
+        let has_points = self.pending_window.is_some() || self.select_mode.is_some() || self.point_mods.iter().any(|f| f.has_point());
         PendingInput {
-            last_point: self.point_mods.iter().any(|f| f.has_point()).then_some((self.last_point, self.last_point_z)),
+            space: self.pick_space(),
+            last_point: has_points.then_some((self.last_point, self.last_point_z)),
             point_mods: std::mem::take(&mut self.point_mods),
             window: self.pending_window.take(),
             select_mode: self.select_mode.take(),
