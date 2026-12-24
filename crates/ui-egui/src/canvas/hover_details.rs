@@ -222,9 +222,11 @@ pub(super) fn describe(app: &CadApp, h: Handle, at: Option<Vec2>) -> Option<(Str
         }
         EntityKind::Hatch(hx) => {
             rows.push(row(crate::tl!("Pattern"), if hx.solid { crate::tl!("Solid").to_string() } else { hx.pattern.clone() }));
-            // As AREA measures it: what the hatch fills under its island style.
-            if let Some((area, _)) = cadcraft_engine::cmd::hatch_area(hx, MAX_HATCH_WORK)
+            // As AREA measures it: what the hatch fills under its island style, and no row where
+            // AREA refuses (an area or perimeter past f64's range).
+            if let Some((area, perimeter)) = cadcraft_engine::cmd::hatch_area(hx, MAX_HATCH_WORK)
                 && area.is_finite()
+                && perimeter.is_finite()
                 && area > 0.0
             {
                 rows.push(row(crate::tl!("Area"), f.area(area)));
