@@ -2,7 +2,7 @@
 //! circles (TTR/TTT), length parametrisation of curves, spline splitting and picking helpers.
 
 use cadcraft_doc::{Entity, EntityKind, Handle, Prim};
-use cadcraft_geom::{Arc, Circle, EPS, Line, PolyVertex, Polyline, Segment, Spline, TAU, Vec2, circle_circle, line_circle, line_line_infinite};
+use cadcraft_geom::{Arc, Circle, EPS, Line, PolyVertex, Polyline, Segment, Spline, TAU, Vec2, Vec3, circle_circle, line_circle, line_line_infinite};
 
 use crate::{EngineError, Result, Session};
 
@@ -177,6 +177,43 @@ pub fn last_curve_end(s: &Session) -> Option<(Vec2, Vec2)> {
         }
     }
     None
+}
+
+/// Why a picked point can't set the length of a vertical line.
+pub(crate) const VERTICAL_LINE: &str = "The line is vertical; give a length instead of a point.";
+
+/// A line from its fixed end to the end that LENGTHEN moves, in 3D: the moved end stays on the
+/// line's slope (#4484).
+#[derive(Clone, Copy)]
+pub(crate) struct LineRun {
+    from: Vec3,
+    along: Vec3,
+    pub(crate) len: f64,
+}
+
+impl LineRun {
+    /// `None` for a zero-length line, which has no direction, and for one whose length is out of
+    /// range.
+    pub(crate) fn new(from: Vec3, to: Vec3) -> Option<Self> {
+        let along = to - from;
+        let len = along.len();
+        (len > EPS && len.is_finite()).then_some(LineRun { from, along, len })
+    }
+
+    /// The moved end when the line is `len` long, `None` when it is out of range.
+    pub(crate) fn end_at(self, len: f64) -> Option<Vec3> {
+        let part = |v: f64| v / self.len * len;
+        let end = self.from + Vec3::new(part(self.along.x), part(self.along.y), part(self.along.z));
+        end.is_finite().then_some(end)
+    }
+
+    /// The length that puts the end above or below `q`'s foot on the line seen from above. `None`
+    /// for a vertical line, which is a point from there.
+    pub(crate) fn len_to(self, q: Vec2) -> Option<f64> {
+        let plan = self.along.xy();
+        let run = plan.len();
+        (run > EPS * self.len.max(1.0)).then(|| (q - self.from.xy()).dot(plan / run) * (self.len / run))
+    }
 }
 
 /// Signed bulge of the arc from `a` through `m` to `b` (0 when collinear).
@@ -669,30 +706,10 @@ pub fn sub_spline(sp: &Spline, a: f64, b: f64) -> Option<Spline> {
     sp.sub_between(a, b)
 }
 
-/// Parameter of the point on the spline nearest `p`.
+/// Parameter of the point on the spline nearest `p` ([`Spline::nearest_param`]: every knot span
+/// is looked at, however short it is in parameter).
 pub fn spline_param_of(sp: &Spline, p: Vec2) -> f64 {
-    let (lo, hi) = sp.domain();
-    let n = 400;
-    let mut best = (f64::INFINITY, lo);
-    for i in 0..=n {
-        let t = lo + (hi - lo) * i as f64 / n as f64;
-        let d = sp.eval(t).dist(p);
-        if d < best.0 {
-            best = (d, t);
-        }
-    }
-    let step = (hi - lo) / n as f64;
-    let (mut a, mut b) = ((best.1 - step).max(lo), (best.1 + step).min(hi));
-    for _ in 0..60 {
-        let m1 = a + (b - a) / 3.0;
-        let m2 = b - (b - a) / 3.0;
-        if sp.eval(m1).dist(p) < sp.eval(m2).dist(p) {
-            b = m2;
-        } else {
-            a = m1;
-        }
-    }
-    (a + b) / 2.0
+    sp.nearest_param(p)
 }
 
 /// Reverse a spline's direction (control, weights, fit points and knots).

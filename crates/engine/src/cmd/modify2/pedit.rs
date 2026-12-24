@@ -71,7 +71,8 @@ pub(crate) fn fit_vertices(vs: &[PolyVertex], closed: bool, tans: &[Option<Vec2>
 }
 
 /// Spline curve: a cubic B-spline with the vertices as its frame (control points).
-pub(crate) fn spline_vertices(vs: &[PolyVertex], closed: bool, segs: usize) -> Vec<PolyVertex> {
+pub(crate) fn spline_vertices(pl: &LwPolyline, segs: usize) -> Vec<PolyVertex> {
+    let vs = &pl.vertices;
     let pts: Vec<Vec2> = vs.iter().map(|v| v.p).collect();
     let n = pts.len();
     if n < 3 {
@@ -79,7 +80,7 @@ pub(crate) fn spline_vertices(vs: &[PolyVertex], closed: bool, segs: usize) -> V
     }
     let segs = segs.clamp(1, 64).min((MAX_GEN / n).max(1));
     let mut out: Vec<Vec2> = Vec::new();
-    if closed {
+    if pl.closed {
         // Uniform periodic cubic B-spline.
         let at = |i: usize| pts.get(i % n).copied().unwrap_or_default();
         for i in 0..n {
@@ -102,7 +103,37 @@ pub(crate) fn spline_vertices(vs: &[PolyVertex], closed: bool, segs: usize) -> V
             out.push(sp.eval(lo + (hi - lo) * k as f64 / m as f64));
         }
     }
-    out.into_iter().map(PolyVertex::new).collect()
+    let mut vertices: Vec<_> = out.into_iter().map(PolyVertex::new).collect();
+    if !pl.closed && pl.const_width <= 0.0 {
+        // Widths belong to outgoing segments. The final endpoint uses the end of the last drawn segment.
+        let start = vs[0].start_width.max(0.0);
+        let end = vs[n - 2].end_width.max(0.0);
+        if start.is_finite() && end.is_finite() && (start > 0.0 || end > 0.0) {
+            taper_spline_widths(&mut vertices, start, end);
+        }
+    }
+    vertices
+}
+
+/// Taper over the sampled curve's length and match widths at each shared segment endpoint.
+fn taper_spline_widths(vertices: &mut [PolyVertex], start: f64, end: f64) {
+    let segments = vertices.len().saturating_sub(1);
+    let length: f64 = vertices.windows(2).map(|pair| pair[0].p.dist(pair[1].p)).sum();
+    let has_length = length > 0.0 && length.is_finite();
+    let mut travelled = 0.0;
+    let mut width = start;
+    for i in 0..segments {
+        travelled += vertices[i].p.dist(vertices[i + 1].p);
+        let next = if i + 1 == segments {
+            end
+        } else {
+            let t = if has_length { travelled / length } else { (i + 1) as f64 / segments as f64 };
+            start + (end - start) * t
+        };
+        vertices[i].start_width = width;
+        vertices[i].end_width = next;
+        width = next;
+    }
 }
 
 /// Join connected lines/arcs/open polylines onto the ends of polyline `h` (kept in place).
@@ -394,7 +425,7 @@ pub(super) fn pedit_apply(s: &mut Session, h: Handle, opt: &str, p: &Value) -> R
         "fit" | "f" => pl.vertices = fit_vertices(&pl.vertices, pl.closed, &pedit_vertex::tangent_param(p, pl.vertices.len())?),
         "spline" | "s" => {
             let segs = s.doc()?.header.i64("SPLINESEGS", 8).clamp(1, 64) as usize;
-            pl.vertices = spline_vertices(&pl.vertices, pl.closed, segs);
+            pl.vertices = spline_vertices(&pl, segs);
         }
         "decurve" | "d" => pl.vertices.iter_mut().for_each(|v| v.bulge = 0.0),
         "reverse" | "r" => pl.vertices = curves::reverse_vertices(&pl.vertices, pl.closed),
@@ -490,13 +521,17 @@ pub(super) enum PPhase {
     /// The second marker of Break / Straighten.
     VMark,
     VTangent,
-    /// Multiple ([`super::pedit_multi`]): selecting the objects, converting lines and arcs, the
-    /// options, the width for all, Join's fuzz distance.
+    /// Multiple ([`super::pedit_multi`]): selecting the objects, converting lines, arcs and splines,
+    /// the precision of a spline's straight segments, the options, the width for all, Join's fuzz
+    /// distance. One spline uses [`PPhase::SPrecision`] after the usual convert question.
     MSelect,
     MConvert,
+    MPrecision,
     MMain,
     MWidth,
     MFuzz,
+    /// One spline, after Yes: how many straight segments replace it.
+    SPrecision,
 }
 
 #[derive(Default)]
@@ -515,11 +550,17 @@ pub(super) struct PeditM {
     pub(super) tangents: Vec<(Vec2, Vec2)>,
     /// Pieces split off by Break, with the history length after it (erased again by Undo).
     pub(super) split_off: Vec<(usize, Vec<Handle>)>,
+    /// The straight polyline a single spline was turned into, so Undo does not write the spline
+    /// back over a later edit of that polyline.
+    converted: Option<LwPolyline>,
     /// Multiple: the polylines being edited, their selection, and the drawing before each option
     /// (with those polylines and their Decurve record) for Undo.
     pub(super) multi: Vec<Handle>,
     pub(super) msel: SelectPhase,
     pub(super) mundo: Vec<(cadcraft_doc::Drawing, Vec<Handle>, std::collections::HashMap<Handle, Vec<PolyVertex>>)>,
+    /// Multiple: splines accepted at the convert question, waiting for the precision that turns
+    /// them into straight segments.
+    pub(super) msplines: Vec<Handle>,
     /// Multiple: each polyline's vertices before its first Fit or Spline, which Decurve restores.
     pub(super) morig: std::collections::HashMap<Handle, Vec<PolyVertex>>,
 }
@@ -535,6 +576,19 @@ pub(super) fn yes_no(i: &Input) -> Result<bool> {
         },
         _ => Err(other("Enter Yes or No.")),
     }
+}
+
+/// Precision for replacing a spline with straight segments: a whole number from 0 to 99, as typed
+/// (AutoCAD 2024 takes `+5` and `05` and refuses `5.0`). Enter keeps 10, the prompt's default.
+/// The same rule as SPLINEDIT's "convert to Polyline".
+pub(super) fn spline_precision(i: &Input) -> Result<usize> {
+    let n = match i {
+        Input::Text(t) => t.trim().parse::<u64>().ok().filter(|n| *n <= 99),
+        Input::Enter => Some(10),
+        _ => None,
+    }
+    .ok_or_else(|| other("Requires an integer between 0 and 99."))?;
+    Ok(n as usize)
 }
 
 /// Width sets one width for the whole polyline, so the vertices Decurve gives back take it too.
@@ -589,7 +643,7 @@ impl Interactive for PeditM {
                     self.original = self.poly(s).map(|p| p.vertices);
                     self.phase = PPhase::Main;
                 }
-                EntityKind::Line(_) | EntityKind::Arc(_) => {
+                EntityKind::Line(_) | EntityKind::Arc(_) | EntityKind::Spline(_) => {
                     self.h = Some(*h);
                     self.phase = PPhase::Convert;
                 }
@@ -600,11 +654,12 @@ impl Interactive for PeditM {
     }
     fn prompt(&self, s: &Session) -> Prompt {
         match self.phase {
-            PPhase::MSelect | PPhase::MConvert | PPhase::MMain | PPhase::MWidth | PPhase::MFuzz => self.multi_prompt(),
+            PPhase::MSelect | PPhase::MConvert | PPhase::MPrecision | PPhase::MMain | PPhase::MWidth | PPhase::MFuzz => self.multi_prompt(),
             PPhase::Select => Prompt::new("Select polyline", Accept::POINT).kw(&["Multiple"]),
             PPhase::Convert => {
                 Prompt::new("Object selected is not a polyline. Do you want to turn it into one?", curves::KW).kw(&["Yes", "No"]).default("Y")
             }
+            PPhase::SPrecision => Prompt::new("Specify a precision", Accept::NUMBER).default("10"),
             PPhase::Main => {
                 let closed = self.poly(s).is_some_and(|p| p.closed);
                 let first = if closed { "Open" } else { "Close" };
@@ -641,7 +696,7 @@ impl Interactive for PeditM {
             _ => None,
         };
         match self.phase {
-            PPhase::MSelect | PPhase::MConvert | PPhase::MMain | PPhase::MWidth | PPhase::MFuzz => self.multi_input(s, i),
+            PPhase::MSelect | PPhase::MConvert | PPhase::MPrecision | PPhase::MMain | PPhase::MWidth | PPhase::MFuzz => self.multi_input(s, i),
             PPhase::Select => match i {
                 Input::Point(p) => {
                     let h = curves::pick_at(s, p).ok_or_else(|| other("*Invalid selection*"))?;
@@ -652,7 +707,7 @@ impl Interactive for PeditM {
                             self.original = Some(pl.vertices);
                             self.phase = PPhase::Main;
                         }
-                        EntityKind::Line(_) | EntityKind::Arc(_) => self.phase = PPhase::Convert,
+                        EntityKind::Line(_) | EntityKind::Arc(_) | EntityKind::Spline(_) => self.phase = PPhase::Convert,
                         _ => {
                             self.h = None;
                             return Err(other("Object selected is not a polyline."));
@@ -671,9 +726,36 @@ impl Interactive for PeditM {
                     return Ok(Step::Done);
                 }
                 let h = self.h.ok_or_else(|| other("No object."))?;
-                let (pl, normal) = polyline_of(&curves::entity(s, h)?).ok_or_else(|| other("Cannot convert."))?;
+                let e = curves::entity(s, h)?;
+                if matches!(e.kind, EntityKind::Spline(_)) {
+                    self.phase = PPhase::SPrecision;
+                    return Ok(Step::Continue);
+                }
+                let (pl, normal) = polyline_of(&e).ok_or_else(|| other("Cannot convert."))?;
                 self.original = Some(pl.vertices.clone());
                 set_polyline(s, h, pl, normal)?;
+                self.phase = PPhase::Main;
+                Ok(Step::Continue)
+            }
+            PPhase::SPrecision => {
+                let h = self.h.ok_or_else(|| other("No object."))?;
+                // Same refusal as later polyline edits and as SPLINEDIT: do not sample or replace a
+                // spline on a locked layer.
+                if curves::is_locked(s, h) {
+                    return Err(other("The object is on a locked layer."));
+                }
+                let precision = spline_precision(&i)?;
+                let e = curves::entity(s, h)?;
+                let EntityKind::Spline(sp) = &e.kind else { return Err(other("Object selected is not a spline.")) };
+                let pl = super::splinedit::spline_to_poly(sp, precision);
+                self.original = Some(pl.vertices.clone());
+                // The menu's Undo restores this kind, including the spline the conversion replaced.
+                self.snapshot(s);
+                if let Err(err) = set_polyline(s, h, pl.clone(), e.common.extrusion) {
+                    self.history.pop();
+                    return Err(err);
+                }
+                self.converted = Some(pl);
                 self.phase = PPhase::Main;
                 Ok(Step::Continue)
             }
@@ -702,6 +784,10 @@ impl Interactive for PeditM {
                     "decurve" | "d" => {
                         // Within the session, Decurve restores the frame before Fit/Spline.
                         let h = self.h.ok_or_else(|| other("No polyline."))?;
+                        // Only the spline this command converted: other polylines keep the old path.
+                        if self.converted.is_some() && curves::is_locked(s, h) {
+                            return Err(other("The object is on a locked layer."));
+                        }
                         self.snapshot(s);
                         match (self.poly(s), self.original.clone()) {
                             (Some(mut pl), Some(orig)) => {
@@ -717,9 +803,28 @@ impl Interactive for PeditM {
                     "ltype gen" | "l" => self.apply(s, "ltypegen", json!({}))?,
                     "reverse" | "r" => self.apply(s, "reverse", json!({}))?,
                     "undo" | "u" => {
+                        if self.converted.is_some()
+                            && let Some(h) = self.h
+                            && curves::is_locked(s, h)
+                        {
+                            return Err(other("The object is on a locked layer."));
+                        }
                         self.undo_split(s)?;
                         if let (Some(h), Some(k)) = (self.h, self.history.pop()) {
-                            set_kind(s, h, k)?;
+                            let spline = matches!(k, EntityKind::Spline(_));
+                            if spline && !self.converted.as_ref().is_some_and(|pl| matches!(&curves::entity(s, h).ok().as_ref().map(|e| &e.kind), Some(EntityKind::LwPolyline(cur)) if cur == pl))
+                            {
+                                self.history.push(k);
+                                s.echo("Nothing to undo.");
+                            } else {
+                                set_kind(s, h, k)?;
+                                // A restored spline is not a polyline; the convert question can run again.
+                                // A restored polyline stays on the option menu.
+                                if spline {
+                                    self.converted = None;
+                                    self.phase = PPhase::Convert;
+                                }
+                            }
                         }
                     }
                     _ => return Err(other("Invalid option keyword.")),

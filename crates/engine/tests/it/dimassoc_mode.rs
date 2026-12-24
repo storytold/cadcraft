@@ -113,3 +113,45 @@ fn mode_change_keeps_existing_links_and_allows_explicit_reassociation() {
     assert_eq!(dimension(&s, existing).p14.x, 15.0);
     assert_eq!(dimension(&s, new).p14.x, 15.0);
 }
+
+/// Picking a polyline arc must not attach the radius to an unrelated arc on the same circle.
+#[test]
+fn polyline_radius_does_not_follow_a_coincident_arc() {
+    let mut s = Session::new();
+    mode(&mut s, 2);
+    s.script("pline 0,0 A CE 5,0 10,0\n\narc.sca 10,0 5,0 180\n").unwrap();
+    let upper = s.doc().unwrap().model.last().unwrap();
+    assert!(matches!(&upper.kind, EntityKind::Arc(_)));
+    let upper = upper.handle;
+
+    s.script("dimradius 5,-5 5,-8\n").unwrap();
+    let h = s.last_dim.expect("the lower polyline arc should accept DIMRADIUS");
+    let before = dimension(&s, h);
+
+    s.execute("move", &json!({"handles": [upper.hex()], "delta": [20, 0]})).unwrap();
+    let after = dimension(&s, h);
+    assert_eq!((after.defpt, after.p15), (before.defpt, before.p15), "moving only the upper arc must not move the lower radius dimension");
+    assert!(!after.assoc.iter().any(|link| link.handle == upper), "the radius dimension must not link to the upper arc");
+}
+
+/// The other radial entry points must also distinguish a polyline arc from a standalone arc.
+#[test]
+fn radial_commands_do_not_link_polyline_arcs_to_standalone_arcs() {
+    for (cmd, typed_input) in [("dimradius", None), ("dimdiameter", Some("5,-5 5,-8")), ("dimjogged", Some("5,-5 3,-2 5,-8 4,-4"))] {
+        let mut s = Session::new();
+        mode(&mut s, 2);
+        s.script("pline 0,0 A CE 5,0 10,0\n\n").unwrap();
+        let lower = s.doc().unwrap().model.last().unwrap().handle;
+        s.script("arc.sca 10,0 5,0 180\n").unwrap();
+        let upper = s.doc().unwrap().model.last().unwrap().handle;
+
+        if let Some(input) = typed_input {
+            s.script(&format!("{cmd} {input}\n")).unwrap();
+            assert!(!dimension(&s, s.last_dim.unwrap()).assoc.iter().any(|link| link.handle == upper), "typed {cmd}");
+        }
+        let from_polyline = handle(&s.execute(cmd, &json!({"handle": lower.hex(), "at": [5, -8], "centerOverride": [3, -2]})).unwrap());
+        assert!(!dimension(&s, from_polyline).assoc.iter().any(|link| link.handle == upper), "JSON {cmd}");
+        let from_arc = handle(&s.execute(cmd, &json!({"handle": upper.hex(), "at": [5, 8], "centerOverride": [3, 2]})).unwrap());
+        assert!(dimension(&s, from_arc).assoc.iter().any(|link| link.handle == upper), "standalone arc {cmd}");
+    }
+}

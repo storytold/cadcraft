@@ -8,6 +8,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
+use super::template::{self, Param};
 use cadcraft_engine::geom::{Bounds2, Vec2};
 use cadcraft_io::Format;
 use cadcraft_mcp::args::{blank_env_is_unset, name_env_vars};
@@ -203,6 +204,22 @@ impl Background {
 /// Drawings open in the order given, and the last one is current; without any, a new imperial
 /// drawing is used. --script, --script-file and --cmd steps run in the order given, and each
 /// --cmd prints its JSON result on one line (JSON lines); a command with no result prints nothing.
+/// --commands FILE runs a JSON array of {"command": "...", "params": {...}} entries in order like
+/// --cmd steps; it cannot be combined with --script, --script-file or --cmd, and paths inside its
+/// params are relative to the current working directory (not the JSON file's folder). Unlike --cmd,
+/// it trims leading and trailing whitespace from each "command"; an empty or whitespace-only ID is
+/// still a usage error (exit 2). The file is UTF-8, or UTF-16 with a byte-order mark (as Windows
+/// PowerShell 5.1 writes with `>`), and is limited to 16 MiB.
+/// With --commands, --params-file F.json loads a JSON object of template parameters (also UTF-8 or
+/// UTF-16 with a byte-order mark, at most 16 MiB) and repeatable --param K=V adds or overrides them
+/// (a valid JSON value, otherwise a string); both require --commands. In an entry's params, a
+/// JSON string that is solely "{{name}}" takes that parameter's typed value, and "{{expression}}"
+/// evaluates bounded arithmetic (+ - * /, parentheses, numeric parameters and pi). An entry may
+/// also carry "as": "name" (keeps its last returned handle) or "append_to": "group" (appends all
+/// returned handles); a later params string of exactly "{ref:name}" is replaced by the handle or
+/// handle array. Only placeholders written directly in the template are replaced; parameter
+/// values from --param / --params-file stay literal and are forwarded unchanged even if their
+/// text is "{last}" or "{ref:name}".
 /// An image --export (png 2400x1600, svg, pdf) shows model space:
 /// the current view if the steps changed it (zoom, pan, view.set…), otherwise the drawing
 /// extents, unless --window or --view says otherwise.
@@ -214,7 +231,24 @@ impl Background {
     --cmd 'mview {"p1":[20,20],"p2":[200,150]}'        prints {"viewports":["100"]}
     --cmd 'viewport.set {"handle":"{last}","scale":1}' changes viewport 100
   It works in any parameter, at any depth (e.g. "handles":["{last}"]); every other string is
-  passed unchanged. With no earlier returned handle the run fails and says so."#)]
+  passed unchanged. With no earlier returned handle the run fails and says so.
+  Commands that only report on objects (audit, compare, constraints.dof, constraints.inspect,
+  loops, massprop, properties, shapes) leave "{last}" as it was.
+
+--commands templates:
+  --params-file F.json is a JSON object of parameters; --param K=V parses K's value as JSON when
+  valid, otherwise keeps it as a string, and overrides the file on the same key. Both need
+  --commands.
+  In an entry's params, a string solely "{{name}}" takes the parameter's typed JSON value; a
+  string solely "{{expression}}" evaluates + - * /, parentheses, numeric parameters and pi.
+  Missing variables, non-numeric operands, syntax errors, division by zero and non-finite results
+  are usage errors (exit 2) before any drawing opens.
+  An entry may set "as": "name" (its last returned handle) or "append_to": "group" (all returned
+  handles appended to a group), then a later params value of exactly "{ref:name}" is replaced by
+  the handle string or a JSON array of handles. Bindings reset when the active drawing changes,
+  like "{last}". Every entry is checked before any step runs.
+  Only placeholders written directly in the template are replaced; "{last}" or "{ref:name}" text
+  supplied through --param or --params-file is literal data, passed unchanged at any depth."#)]
 pub(crate) struct RunArgs {
     #[arg(value_name = "FILE", help = open_help())]
     pub(crate) files: Vec<PathBuf>,
@@ -233,6 +267,15 @@ pub(crate) struct RunArgs {
     /// An engine command and its JSON parameters (default {}); see "--cmd chaining" in --help
     #[arg(long, value_name = "id {json}", action = ArgAction::Append, value_parser = cmd_step)]
     pub(crate) cmd: Vec<CmdStep>,
+    /// A JSON file with an array of {"command": "...", "params": {...}} entries to run in order
+    #[arg(long, value_name = "F.json", conflicts_with_all = ["script", "script_file", "cmd"])]
+    pub(crate) commands: Option<PathBuf>,
+    /// A template parameter K=V for --commands; repeatable, overrides --params-file
+    #[arg(long, value_name = "K=V", action = ArgAction::Append, value_parser = param_arg, requires = "commands")]
+    pub(crate) param: Vec<Param>,
+    /// A JSON object file of template parameters for --commands
+    #[arg(long, value_name = "F.json", requires = "commands")]
+    pub(crate) params_file: Option<PathBuf>,
     #[arg(long, value_name = "OUT.dxf", help = save_help())]
     pub(crate) save: Option<PathBuf>,
     #[arg(long, value_name = "OUT.png", help = export_help())]
@@ -247,7 +290,7 @@ pub(crate) struct RunArgs {
     #[arg(long)]
     pub(crate) in_place: bool,
     #[command(flatten)]
-    pub(crate) settings: Settings,
+    pub(crate) settings: Box<Settings>,
     /// The drawings, in command-line order, set by [`parse`].
     #[arg(skip)]
     pub(crate) drawings: Vec<Drawing>,
@@ -458,6 +501,8 @@ pub(crate) enum ValueError {
     Tolerance(String),
     #[error("expected one of launch, headless, error, got `{0}`")]
     WhenClosed(String),
+    #[error(transparent)]
+    Param(#[from] template::ParamError),
 }
 
 /// Why `parse` refuses flags clap accepted: clap prints it as a usage error (exit 2).
@@ -475,6 +520,12 @@ enum UsageError {
     /// The output is one of the input files, so writing it would replace the original.
     #[error("{} is an input file, so the result would replace the original: choose another output, or pass --in-place to overwrite it", .0.display())]
     OutIsInput(PathBuf),
+    /// The output is the `--commands` file, which is never a drawing target (even with `--in-place`).
+    #[error("{} is the --commands input file, so the result would overwrite it: choose another output", .0.display())]
+    OutIsCommands(PathBuf),
+    /// The output is the `--params-file`, which is never a drawing target (even with `--in-place`).
+    #[error("{} is the --params-file input file, so the result would overwrite it: choose another output", .0.display())]
+    OutIsParamsFile(PathBuf),
     /// The automation roots confine the headless server; a running app enforces its own access.
     #[error(
         "--automation-read-root and --automation-write-root confine the headless MCP server; a running app enforces its own file access (not yet available: see issue #1585)"
@@ -490,6 +541,8 @@ impl UsageError {
             | Self::BackgroundNeedsSvg { .. }
             | Self::BackgroundNeedsOutput
             | Self::OutIsInput(_)
+            | Self::OutIsCommands(_)
+            | Self::OutIsParamsFile(_)
             | Self::AutomationRootsNeedHeadless => ErrorKind::ArgumentConflict,
         };
         cmd.error(kind, self)
@@ -515,6 +568,11 @@ pub(crate) fn parse_window(text: &str) -> Result<Bounds2, WindowError> {
     let w = Bounds2 { min: Vec2::new(x0, y0), max: Vec2::new(x1, y1) };
     cadcraft_io::check_window(&w)?;
     Ok(w)
+}
+
+/// `run --param K=V`: a valid template parameter name and its JSON-or-string value.
+fn param_arg(s: &str) -> Result<Param, ValueError> {
+    template::parse_param(s).map_err(ValueError::from)
 }
 
 /// `run --cmd 'id {json}'`: the id up to the first space, then JSON parameters (default `{}`).
@@ -589,16 +647,34 @@ fn roots_need_headless(cli: &Cli) -> Option<UsageError> {
         .then_some(UsageError::AutomationRootsNeedHeadless)
 }
 
-/// An output that is the same file as an input, without `--in-place`. An output that doesn't exist
-/// can't be an input, and an I/O error in the comparison is left to the open or write that follows.
+/// An output that is the same file as an input (without `--in-place`), or the `--commands` file
+/// (never overwritable, even with `--in-place`). Also resolves missing parent segments such as
+/// `missing/../file` that `create_dir_all` would later turn into an existing input. An I/O
+/// error in the comparison is left to the open or write that follows.
 fn out_is_input(cli: &Cli) -> Option<UsageError> {
-    let same = |input: &Path, out: &Path| out.exists() && same_file::is_same_file(input, out).unwrap_or(false);
+    let same = |input: &Path, out: &Path| {
+        (out.exists() && same_file::is_same_file(input, out).unwrap_or(false))
+            || crate::roundtrip::resolved(out).is_ok_and(|r| r.exists() && same_file::is_same_file(input, &r).unwrap_or(false))
+    };
     match &cli.command {
         Command::Convert(c) if !c.in_place && same(&c.input, &c.output) => Some(UsageError::OutIsInput(c.output.clone())),
-        Command::Run(r) if !r.in_place => {
-            let inputs = r.drawings.iter().filter_map(|d| if let Drawing::File(f) = d { Some(f) } else { None });
-            let inputs: Vec<&PathBuf> = inputs.collect();
-            [&r.save, &r.export].into_iter().flatten().find(|out| inputs.iter().any(|i| same(i, out))).map(|out| UsageError::OutIsInput(out.clone()))
+        Command::Run(r) => {
+            let outs = [&r.save, &r.export];
+            if let Some(cmds) = &r.commands
+                && let Some(out) = outs.into_iter().flatten().find(|out| same(cmds, out))
+            {
+                return Some(UsageError::OutIsCommands(out.clone()));
+            }
+            if let Some(params) = &r.params_file
+                && let Some(out) = outs.into_iter().flatten().find(|out| same(params, out))
+            {
+                return Some(UsageError::OutIsParamsFile(out.clone()));
+            }
+            if !r.in_place {
+                let inputs: Vec<&PathBuf> = r.drawings.iter().filter_map(|d| if let Drawing::File(f) = d { Some(f) } else { None }).collect();
+                return outs.into_iter().flatten().find(|out| inputs.iter().any(|i| same(i, out))).map(|out| UsageError::OutIsInput(out.clone()));
+            }
+            None
         }
         _ => None,
     }
@@ -858,6 +934,21 @@ mod tests {
         let cmd = |id: &str, params| Step::Cmd(CmdStep { id: id.into(), params });
         assert_eq!(r.drawings, [file("a.dxf"), Drawing::Metric, file("b.dxf"), Drawing::Sample]);
         assert_eq!(r.steps, [Step::Script("S1".into()), cmd("c1", json!({})), Step::ScriptFile("f.scr".into()), cmd("c2", json!({"n": 1}))]);
+    }
+
+    #[test]
+    fn commands_file_cannot_be_mixed_with_other_steps() {
+        let Command::Run(r) = parse_args(&["run", "--commands", "cmds.json"]).unwrap().command else { panic!("not run") };
+        assert_eq!(r.commands, Some(PathBuf::from("cmds.json")));
+        assert!(r.steps.is_empty());
+        for extra in [&["--cmd", "line"][..], &["--script", "LINE"][..], &["--script-file", "a.scr"][..]] {
+            let args: Vec<&str> = ["run", "--commands", "cmds.json"].iter().chain(extra).copied().collect();
+            assert_eq!(parse_args(&args).map(|_| ()).unwrap_err().kind(), ErrorKind::ArgumentConflict, "{extra:?}");
+        }
+        assert_eq!(parse_args(&["run", "--commands"]).map(|_| ()).unwrap_err().kind(), ErrorKind::InvalidValue);
+        // Repeating the file flag is a usage error too (exit 2), never an implicit overwrite.
+        let repeated = ["run", "--commands", "a.json", "--commands", "b.json"];
+        assert_eq!(parse_args(&repeated).map(|_| ()).unwrap_err().exit_code(), 2);
     }
 
     #[test]

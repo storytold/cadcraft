@@ -625,20 +625,26 @@ impl Headless {
             }
             "cmdline.input" => {
                 let before = s.log_mark();
+                s.take_refusal();
                 let r = s.cmdline(&str_p("text").unwrap_or_default());
                 // No frames here: a LISP routine the line started or answered runs on now.
                 s.lisp_run_until_input();
                 // Like the app: a refused line is echoed to the history (and `output`), and also
-                // reported in `error`.
-                if let Err(e) = &r {
-                    s.echo(e.to_string());
-                }
+                // reported in `error`. A running command that refused an input has echoed why, and
+                // keeps asking.
+                let error = match r {
+                    Ok(()) => s.take_refusal(),
+                    Err(e) => {
+                        s.echo(e.to_string());
+                        Some(e.to_string())
+                    }
+                };
                 let out: Vec<String> = s.log_since(before).to_vec();
                 let mut st = state(s);
                 if let Some(o) = st.as_object_mut() {
                     o.insert("output".into(), json!(out));
-                    if let Err(e) = r {
-                        o.insert("error".into(), json!(e.to_string()));
+                    if let Some(e) = error {
+                        o.insert("error".into(), json!(e));
                     }
                 }
                 Ok(st)
@@ -653,24 +659,32 @@ impl Headless {
                 let before = s.log_mark();
                 let r = if str_p("key").is_some_and(|k| k.eq_ignore_ascii_case("escape") || k.eq_ignore_ascii_case("esc")) {
                     s.cancel();
+                    // Escape is never refused: this is about a script a LISP `*error*` ran.
+                    s.take_refusal();
                     Ok(())
                 } else {
+                    s.take_refusal();
                     let r = s.input(cadcraft_engine::Input::Enter);
                     // Enter can repeat a LISP command or answer a routine's prompt.
                     s.lisp_run_until_input();
                     r
                 };
                 // Like the app: a refused Enter is echoed to the history (and `output`), and also
-                // reported in `error`; the call itself succeeds.
-                if let Err(e) = &r {
-                    s.echo(e.to_string());
-                }
+                // reported in `error`; the call itself succeeds. A running command that refused it
+                // has echoed why, and keeps asking.
+                let error = match r {
+                    Ok(()) => s.take_refusal(),
+                    Err(e) => {
+                        s.echo(e.to_string());
+                        Some(e.to_string())
+                    }
+                };
                 let out: Vec<String> = s.log_since(before).to_vec();
                 let mut st = state(s);
                 if let Some(o) = st.as_object_mut() {
                     o.insert("output".into(), json!(out));
-                    if let Err(e) = r {
-                        o.insert("error".into(), json!(e.to_string()));
+                    if let Some(e) = error {
+                        o.insert("error".into(), json!(e));
                     }
                 }
                 Ok(st)

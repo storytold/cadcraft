@@ -4,7 +4,7 @@
 //! typed form takes the objects, then the destination layer (an object on it, or its name with the
 //! Name option, offering to create a name the drawing does not have), then an optional
 //! displacement as COPY takes one. The originals are left as they are; the copies get new handles.
-//! A new layer starts as a copy of the current layer's settings.
+//! A new layer starts as a copy of the current layer's settings (Defpoints never plots).
 
 use cadcraft_geom::{Mat3, Vec2};
 use serde_json::{Value, json};
@@ -54,6 +54,7 @@ pub(super) fn run_copytolayer(s: &mut Session, p: &Value) -> Result<Value> {
         let cur = d.header.str("CLAYER", "0");
         let mut l = d.layer(&cur).cloned().unwrap_or_else(|| cadcraft_doc::Layer::new(&layer));
         l.name = layer.clone();
+        l.plot &= !cadcraft_doc::Layer::never_plots(&layer);
         l.description = String::new();
         s.doc_mut()?.layers.push(l);
     }
@@ -181,7 +182,7 @@ impl Interactive for CopyToLayer {
             Stage::Objects => self.sel.prompt(),
             Stage::Target => Prompt::new("Select object on destination layer", Accept::SELECT).kw(&["Name"]),
             Stage::TargetName => {
-                let mut p = Prompt::new("Enter destination layer name", Accept { point: true, ..NAME });
+                let mut p = Prompt::new("Enter destination layer name", Accept { point: true, ..NAME }).quoted_names();
                 p.picks_one = true;
                 p
             }
