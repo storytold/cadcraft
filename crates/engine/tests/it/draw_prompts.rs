@@ -178,3 +178,23 @@ fn line_enter_continues_the_last_line_or_arc() {
     s.script("LINE\n\n").unwrap();
     assert!(s.running.is_none() && logged(&s, "No line or arc to continue."));
 }
+
+/// The end Enter continued from belongs to the space it was found in: a program switching to
+/// paper space while LINE waits ends LINE instead of drawing from a model-space point.
+#[test]
+fn line_continuation_ends_when_the_space_changes() {
+    let mut s = Session::new();
+    s.script("LINE 0,0 10,0\n\n").unwrap();
+    s.execute("layout.set", &serde_json::json!({ "name": "Layout1" })).unwrap();
+    let vp = s.execute("mview", &serde_json::json!({ "p1": [0, 0], "p2": [200, 100] })).unwrap();
+    s.execute("mspace", &serde_json::json!({ "handle": vp["viewports"][0] })).unwrap();
+    s.script("LINE\n\n").unwrap();
+    assert!(s.running.is_some(), "continues from the model-space line");
+    s.execute("pspace", &serde_json::json!({})).unwrap();
+    let paper = cadcraft_doc::Space::Paper("Layout1".into());
+    let before = s.doc().unwrap().space(&paper).unwrap().iter().count();
+    s.script("10,5\n").unwrap();
+    assert!(s.running.is_none(), "LINE ends");
+    assert_eq!(s.doc().unwrap().space(&paper).unwrap().iter().count(), before, "nothing drawn in paper space");
+    assert_eq!(drawn_lines(&s).len(), 1);
+}

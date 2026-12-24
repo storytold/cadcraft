@@ -88,6 +88,9 @@ pub(super) struct LineM {
     /// Enter at the first point after an arc: the direction the line leaves the arc in. Only its
     /// length is asked.
     tangent: Option<Vec2>,
+    /// The space Enter at the first point found the last line or arc in: the saved start (and
+    /// tangent) mean nothing in another space, so the command ends if the space changes.
+    continued_in: Option<cadcraft_doc::Space>,
 }
 
 impl LineM {
@@ -102,6 +105,7 @@ impl LineM {
         self.pts.push(end.at.xy());
         self.zs.push(end.at.z);
         self.tangent = end.arc.then_some(end.dir);
+        self.continued_in = Some(s.space());
         Step::Continue
     }
     /// The far end of a first line of length `len` tangent to the arc it continues.
@@ -142,6 +146,12 @@ impl Interactive for LineM {
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        if let Some(space) = &self.continued_in
+            && *space != s.space()
+        {
+            s.echo("The space changed since the line was continued; LINE ended.");
+            return Ok(Step::Done);
+        }
         if self.pts.is_empty()
             && let Some(first) = self.first
         {
@@ -224,6 +234,7 @@ impl Interactive for LineM {
                 self.zs.pop();
                 if self.pts.is_empty() {
                     self.tangent = None;
+                    self.continued_in = None;
                 } else if let (Some(_), [a], [z]) = (self.tangent, self.pts.as_slice(), self.zs.as_slice()) {
                     // LASTPOINT tells which way a clockwise arc ran: Enter must find the same end
                     // again after the next Undo.
