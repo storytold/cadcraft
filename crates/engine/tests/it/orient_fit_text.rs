@@ -220,6 +220,11 @@ fn textfit_to_the_width_a_text_has_is_no_change() {
         assert_eq!((&r["changed"], &r["ignored"]), (&json!(0), &json!(1)), "{justify}");
         assert!(s.redo().unwrap().is_some(), "{justify}");
     }
+    // A short move is one also far from the origin.
+    let h = made(&mut s, "text", json!({"at": [1e9, 0], "text": "Room", "height": 2}));
+    s.execute("textfit", &json!({"handle": h.hex(), "width": 9})).unwrap();
+    let r = s.execute("textfit", &json!({"handle": h.hex(), "start": [1e9 + 0.5, 0], "width": 9})).unwrap();
+    assert_eq!((&r["changed"], text(&s, h).insert.x), (&json!(1), 1e9 + 0.5));
 }
 
 #[test]

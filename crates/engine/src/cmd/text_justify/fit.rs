@@ -85,7 +85,8 @@ fn fitted(d: &Drawing, t: &Text, start: Option<Vec2>, reach: Reach) -> std::resu
 /// Whether `new`, from [`fitted`], is drawn as `old` is: the text had that width and start already.
 fn as_it_was(old: &Text, new: &Text) -> bool {
     let near = |a: f64, b: f64| (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0);
-    let at = |a: Vec2, b: Vec2| near(a.x, b.x) && near(a.y, b.y);
+    // Rounding grows with the distance from the origin, and a move that small is none.
+    let at = |a: Vec2, b: Vec2| a.dist(b) <= 1e-9 * old.height.abs() + 16.0 * f64::EPSILON * a.len().max(b.len());
     let placed = if two_points(new.halign) {
         at(old.insert.xy(), new.insert.xy()) && old.align_pt.zip(new.align_pt).is_some_and(|(a, b)| at(a.xy(), b.xy()))
     } else {
