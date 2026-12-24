@@ -155,6 +155,61 @@ fn justifytext_leaves_fit_text_drawn_as_it_was() {
     }
 }
 
+/// A session with a TEXT "71" in an SHX font whose glyphs keep space on both sides of their ink
+/// (compiled from shape source written for the test).
+fn session_with_shx_text(font: &str, p: Value) -> (Session, Handle) {
+    let src = "*0,4,cadcraft bearing test\n21,7,0,0\n*49,16,c49\n2,8,(6,0),1,8,(0,21),8,(5,0),2,8,(9,-21),0\n\
+               *55,16,c55\n2,8,(3,21),1,8,(14,0),8,(-10,-21),2,8,(13,0),0\n";
+    cadcraft_fonts::shx::register(font, &cadcraft_fonts::shx::compile(src).unwrap()).unwrap();
+    let (mut s, h) = session_with_text(p);
+    let mut style = s.doc().unwrap().text_style("Standard").cloned().unwrap();
+    style.name = "Shx".into();
+    style.font = font.into();
+    s.doc_mut().unwrap().text_styles.push(style);
+    s.execute("properties.set", &json!({"handles": [h.hex()], "style": "Shx"})).unwrap();
+    (s, h)
+}
+
+#[test]
+fn justifytext_keeps_shx_text_drawn_where_it_is_to_and_from_fit_and_align() {
+    for oblique in [0, 20] {
+        let (mut s, h) = session_with_shx_text("cadcraft-engine-justify.shx", json!({"at": [10, 5], "text": "71", "height": 21, "rotation": 30}));
+        s.execute("properties.set", &json!({"handles": [h.hex()], "oblique": oblique})).unwrap();
+        let start = ink(s.doc().unwrap(), &text_of(&s, h));
+        for name in ["Fit", "Left", "Align", "MC", "Fit", "Align", "Right"] {
+            s.execute("justifytext", &json!({"handles": [h.hex()], "justify": name})).unwrap();
+            same(&start, &ink(s.doc().unwrap(), &text_of(&s, h)), &format!("{name}, oblique {oblique}"));
+        }
+        // Stretched between its points: the other justifications keep the stretched line.
+        for (two, one) in [("Fit", "Left"), ("Align", "Right")] {
+            s.execute("justifytext", &json!({"handles": [h.hex()], "justify": two})).unwrap();
+            s.execute("properties.set", &json!({"handles": [h.hex()], "alignmentX": 110, "alignmentY": 5})).unwrap();
+            let stretched = ink(s.doc().unwrap(), &text_of(&s, h));
+            s.execute("justifytext", &json!({"handles": [h.hex()], "justify": one})).unwrap();
+            same(&stretched, &ink(s.doc().unwrap(), &text_of(&s, h)), &format!("{two} to {one}, oblique {oblique}"));
+        }
+    }
+}
+
+/// Fit and Align without a second point (Justify in Properties, ATTDEF) put it where the text ends,
+/// so the text keeps its size.
+#[test]
+fn fit_and_align_without_a_second_point_keep_the_size_of_shx_text() {
+    let (mut s, h) = session_with_shx_text("cadcraft-engine-fit.shx", json!({"at": [10, 5], "text": "71", "height": 21}));
+    let before = ink(s.doc().unwrap(), &text_of(&s, h));
+    for name in ["Fit", "Align"] {
+        s.execute("properties.set", &json!({"handles": [h.hex()], "justify": "Left"})).unwrap();
+        s.execute("properties.set", &json!({"handles": [h.hex()], "justify": name})).unwrap();
+        same(&before, &ink(s.doc().unwrap(), &text_of(&s, h)), name);
+    }
+    // So does an attribute definition made aligned or fit with one point: it draws its tag.
+    for name in ["Fit", "Align"] {
+        let a = handle(&s.execute("attdef", &json!({"tag": "71", "at": [10, 5], "height": 21, "style": "Shx", "justify": name})).unwrap());
+        let tag = Text { value: "71".into(), ..text_of(&s, a) };
+        same(&before, &ink(s.doc().unwrap(), &tag), &format!("a definition, {name}"));
+    }
+}
+
 #[test]
 fn justifytext_keeps_mtext_where_it_is() {
     let mut s = Session::new();

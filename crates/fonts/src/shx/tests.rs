@@ -386,7 +386,17 @@ const LEFT_BEARING_FONT: &str = "\
 2,8,(6,0),1,8,(0,21),8,(5,0),2,8,(9,-21),0
 *55,16,c55
 2,8,(3,21),1,8,(14,0),8,(-10,-21),2,8,(13,0),0
+; I: one vertical stroke, 4 into an advance of 8
+*73,14,UCI
+2,8,(4,0),1,8,(0,21),2,8,(4,-21),0
+*32,5,SPACE
+2,8,(10,0),0
 ";
+
+/// The left and right ends of what a line draws.
+fn ink_ends(sh: &crate::Shaped) -> (f64, f64) {
+    sh.strokes.iter().flatten().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, r), q| (l.min(q.x), r.max(q.x)))
+}
 
 #[test]
 fn centred_shx_text_centres_its_ink_when_glyphs_keep_a_left_bearing() {
@@ -405,6 +415,58 @@ fn centred_shx_text_centres_its_ink_when_glyphs_keep_a_left_bearing() {
         }
         let p = TextParams { h: crate::Align::Right, align_pt: Some(at), ..TextParams::new(Vec2::ZERO, h) };
         assert!((at.x - crate::baseline_start(&f, s, &p).x - right).abs() < 1e-9, "{s} right");
+    }
+}
+
+#[test]
+fn centred_shx_text_of_one_stroke_or_leaning_back_has_its_ink_on_the_point() {
+    reg("cadcraft-test-stroke.shx", LEFT_BEARING_FONT);
+    let f = TextFont::resolve_style("CADCRAFT-TEST-STROKE", "", false);
+    for a in [crate::Align::Center, crate::Align::Middle] {
+        // "I" is as wide as its one stroke; the others lean back over their start.
+        for (s, oblique) in [("I", 0.0_f64), ("I", -45.0), ("7", -45.0), ("71", 30.0)] {
+            let p = TextParams { h: a, align_pt: Some(Vec2::new(100.0, 0.0)), oblique: oblique.to_radians(), ..TextParams::new(Vec2::ZERO, 21.0) };
+            let (l, r) = ink_ends(&crate::place(&f, s, &p).0);
+            assert!((f64::midpoint(l, r) - 100.0).abs() < 1e-9, "{s} {oblique} {a:?}: ink {l}..{r}");
+        }
+    }
+}
+
+#[test]
+fn spaces_around_justified_shx_text_do_not_move_its_ink() {
+    reg("cadcraft-test-spaces.shx", LEFT_BEARING_FONT);
+    let f = TextFont::resolve_style("CADCRAFT-TEST-SPACES", "", false);
+    let at = |h, s: &str| {
+        let p = TextParams { h, align_pt: Some(Vec2::new(100.0, 0.0)), ..TextParams::new(Vec2::ZERO, 21.0) };
+        ink_ends(&crate::place(&f, s, &p).0)
+    };
+    for h in [crate::Align::Center, crate::Align::Middle, crate::Align::Right] {
+        let (l, r) = at(h, "71");
+        for s in ["71  ", "  71"] {
+            let (sl, sr) = at(h, s);
+            assert!((sl - l).abs() < 1e-9 && (sr - r).abs() < 1e-9, "{h:?} {s:?}: {sl}..{sr}, not {l}..{r}");
+        }
+    }
+    // Nothing drawn, nothing to go by: the advance.
+    let p = TextParams { h: crate::Align::Right, align_pt: Some(Vec2::new(100.0, 0.0)), ..TextParams::new(Vec2::ZERO, 21.0) };
+    assert!((crate::baseline_start(&f, "  ", &p).x - 80.0).abs() < 1e-9);
+}
+
+#[test]
+fn fitted_shx_text_ends_its_ink_on_the_second_point() {
+    reg("cadcraft-test-fit.shx", LEFT_BEARING_FONT);
+    let f = TextFont::resolve_style("CADCRAFT-TEST-FIT", "", false);
+    for h in [crate::Align::Fit, crate::Align::Aligned] {
+        let p = TextParams { h, align_pt: Some(Vec2::new(100.0, 0.0)), ..TextParams::new(Vec2::ZERO, 21.0) };
+        for s in ["71", "I"] {
+            let upright = crate::fit_params(&f, s, &p);
+            // The line starts at the first point, its left bearing after it, as left-justified text does.
+            let (l, r) = ink_ends(&crate::place(&f, s, &p).0);
+            assert!((r - 100.0).abs() < 1e-9 && l > 1.0, "{h:?} {s}: ink {l}..{r}");
+            // Obliqued text takes the size upright text has, and leans past the point.
+            let leaning = crate::fit_params(&f, s, &TextParams { oblique: 0.3, ..p });
+            assert!((leaning.height - upright.height).abs() < 1e-9 && (leaning.width_factor - upright.width_factor).abs() < 1e-9, "{h:?} {s}");
+        }
     }
 }
 
