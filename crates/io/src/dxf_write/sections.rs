@@ -1928,6 +1928,8 @@ pub(super) fn tags_kept_for(
     if let Some(chunks) = dxf_ext::anno_chunks(d, contexts) {
         xrecords.push((dxf_ext::ANNOTATION_KEY.into(), w.h(), chunks));
     }
+    // Extension values other crates keep on the drawing come last, one XRECORD per key.
+    xrecords.extend(dxf_ext::ext_chunks(d).into_iter().map(|(key, chunks)| (key, w.h(), chunks)));
     // The annotation scale list: the ACAD_SCALELIST dictionary of SCALE objects.
     let scale_dict = w.h();
     // Only a drawing that holds WIPEOUTFRAME (set, or read from a file) gets the object. The DXF
