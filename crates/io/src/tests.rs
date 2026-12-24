@@ -3776,12 +3776,39 @@ fn hatches(d: &Drawing) -> Vec<Hatch> {
     d.model.iter().filter_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h.clone()) } else { None }).collect()
 }
 
+/// `d` as an R2004 DXF, the first version with gradient groups, in ASCII with `\U+` escapes.
+fn dxf_2004(d: &Drawing) -> String {
+    craft_dxf::write_ascii(&dxf_write::tags(d, Version::R2004))
+}
+
+/// #4756: AutoCAD refuses a DXF 2000 with gradient groups, so only 2004 and later have them; the
+/// gradient comes back from the xdata. The DWG bridge's R2000 text keeps them for the DWG writer.
+#[test]
+fn gradient_groups_start_at_dxf_2004() {
+    let (d, gradients) = gradient_sample();
+    // How many hatches have any of the gradient groups.
+    let native = |text: &str| {
+        let pairs = dxf_pairs(text);
+        let is_native = |p: &(String, String)| matches!(p.0.parse::<i32>(), Ok(63 | 421 | 450..=470));
+        dxf_records(&pairs, "HATCH").into_iter().filter(|h| h.iter().any(is_native)).count()
+    };
+    for (version, count) in [(Version::R2000, 0), (Version::R2004, 2), (Version::R2018, 2)] {
+        let bytes = write_with(&d, "g.dxf", &SaveOptions { version: Some(version), binary: false }).unwrap();
+        assert_eq!(native(std::str::from_utf8(&bytes).unwrap()), count, "{version:?}");
+        let back = read(&bytes, "g.dxf").unwrap();
+        assert_eq!(hatches(&back).into_iter().map(|h| h.gradient).collect::<Vec<_>>(), gradients, "{version:?}");
+    }
+    for version in Version::ALL {
+        assert_eq!(native(&dxf_write::dwg_bridge(&d, version).0), 2, "DWG {version:?}");
+    }
+}
+
 /// Issue #80: a DXF save/reopen keeps each hatch's gradient (name, both colours, angle and
 /// centered setting) as native HATCH groups 450–470, and a plain solid stays plain.
 #[test]
 fn gradient_hatch_roundtrips_through_dxf() {
     let (d, gradients) = gradient_sample();
-    let text = write_dxf(&d);
+    let text = dxf_2004(&d);
     for code in ["450", "451", "452", "453", "460", "461", "462", "463", "421", "470"] {
         assert!(text.lines().any(|l| l.trim() == code), "missing group {code}");
     }
@@ -3800,7 +3827,7 @@ fn gradient_hatch_roundtrips_through_dxf() {
 #[test]
 fn gradient_falls_back_to_xdata_and_native_groups_win() {
     let (d, gradients) = gradient_sample();
-    let text = write_dxf(&d);
+    let text = dxf_2004(&d);
     // Strip groups 450–470 and 63/421 (pairs of lines) from every entity.
     let lines: Vec<&str> = text.lines().collect();
     let mut stripped = String::new();
@@ -3868,11 +3895,13 @@ fn hostile_gradient_groups_never_panic() {
             }
         }
         let _ = cadcraft_render::build(&d, &Space::Model, &cadcraft_render::Options::default());
-        let back = read_dxf(write_dxf(&d).as_bytes()).unwrap();
-        assert_eq!(
-            hatches(&back).into_iter().map(|h| h.gradient).collect::<Vec<_>>(),
-            hatches(&d).into_iter().map(|h| h.gradient).collect::<Vec<_>>()
-        );
+        for text in [write_dxf(&d), dxf_2004(&d)] {
+            let back = read_dxf(text.as_bytes()).unwrap();
+            assert_eq!(
+                hatches(&back).into_iter().map(|h| h.gradient).collect::<Vec<_>>(),
+                hatches(&d).into_iter().map(|h| h.gradient).collect::<Vec<_>>()
+            );
+        }
     }
 }
 
@@ -3887,9 +3916,9 @@ fn long_gradient_name_is_cut_only_in_xdata() {
         g.name = name.clone();
     }
     d.add(&Space::Model, Common::default(), EntityKind::Hatch(h)).unwrap();
-    let text = write_dxf(&d);
+    let text = dxf_2004(&d);
     let lines: Vec<&str> = text.lines().collect();
-    // Non-ASCII text is written as \U+ escapes (R2000 files are ANSI).
+    // Non-ASCII text is written as \U+ escapes (R2004 files are ANSI).
     assert!(lines.contains(&"\\U+00C4".repeat(200).as_str()));
     assert!(lines.contains(&"\\U+00C4".repeat(127).as_str()));
     let back = read_dxf(text.as_bytes()).unwrap();
